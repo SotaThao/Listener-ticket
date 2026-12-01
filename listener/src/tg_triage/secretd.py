@@ -22,7 +22,8 @@ from .secret_ipc import (ADMIN_GROUP, DEFAULT_SOCKET, Peer, RemoteError, VERSION
                          send_frame, valid_id, validate_args)
 from . import secret_rotation as rotation
 from .secret_verify import isolated_verify
-from .secrets_store import DEFAULT_ENV_FILE, SecretError, SecretsStore, WriterBusy, model_scope, service_environment
+from .secrets_store import (AuditMigrationError, DEFAULT_ENV_FILE, SecretError, SecretsStore, WriterBusy,
+                            model_scope, service_environment)
 
 STATE = Path("/var/lib/tg-triage-secretd")
 _NO_PREVIOUS = {"available": False, "updated_at": None, "ref": None}
@@ -200,6 +201,7 @@ class SecretDaemon:
         self.stop = threading.Event()
         self.admission = threading.Lock()
         self.worker = None
+        self.audit_warning = None
 
     def _setup(self):
         config, env = self.setup()
@@ -217,16 +219,18 @@ class SecretDaemon:
         return answer
 
     def _status(self):
+        reason = self.store.audit_write_block_reason()
         try:
             config, _ = self._setup()
             model = secret_model_status(config.model)
-            ready = not self.stop.is_set() and not self.jobs.latched()
+            ready = not self.stop.is_set() and not self.jobs.latched() and reason is None
         except (ConfigError, SecretError, OSError, RemoteError):
             model, ready = None, False
         active = self.jobs.unfinished()
         return {"bot": rotation.bot_status(self.unit_run, timeout=rotation.IPC_SHOW_TIMEOUT),
                 "model": model, "previous": self._previous(),
-                "write_ready": ready, "active_job": None if active is None else self.jobs.public(active)}
+                "write_ready": ready, "write_block_reason": reason,
+                "active_job": None if active is None else self.jobs.public(active)}
 
     def _lookup(self, job_id, *, intent=None):
         row = self.jobs.row(job_id)
@@ -292,6 +296,8 @@ class SecretDaemon:
                     fd = stack.enter_context(self.store.writer(blocking=False))
                 except WriterBusy:
                     raise RemoteError("busy", 2) from None
+                except AuditMigrationError as error:
+                    raise RemoteError(error.code) from None
                 if self.stop.is_set() or self.jobs.latched() or self.jobs.unfinished() is not None:
                     raise RemoteError("write_not_ready")
                 found = self._lookup(key, intent=intent)
@@ -389,14 +395,20 @@ class SecretDaemon:
         if not self.admission.acquire(blocking=False):
             return
         try:
+            self.store.require_audit_write_ready()
             if self.worker is not None and self.worker.is_alive():
                 return
             with self.store.writer(blocking=False) as fd:
+                self.audit_warning = None
                 self._recover(fd)
                 if notices and self.reconcile is not None:
                     self.reconcile(self.store.paths.audit_log)
         except WriterBusy:
             pass
+        except AuditMigrationError as error:
+            if error.code != self.audit_warning:
+                LOG.warning("Secret audit writes blocked [%s]: %s", error.code, error)
+                self.audit_warning = error.code
         except (OSError, SecretError, sqlite3.Error):
             LOG.warning("Secret maintenance deferred")
         finally:
@@ -474,6 +486,7 @@ def _require_root():
 
 def _ack_recovery(store, jobs, job_id):
     with store.writer_lock(blocking=False):
+        store.require_audit_write_ready()
         row = jobs.row(job_id)
         if row is None or row["result_code"] not in _RECOVERY_CODES or row["phase"] != "done":
             raise ConfigError("secretd: recovery id not found")
@@ -527,12 +540,14 @@ def run_service(config_path, checked_config, *, acknowledge=None, list_recovery=
                 print(" ".join(entry))
             return 0
         config, _ = setup()
-        for path in (config.secrets.dir, config.secrets.audit_log):
-            _trusted_parents(path)
+        _trusted_parents(config.secrets.dir)
         _trusted_directory(config.secrets.dir)
+        store = SecretsStore(config.secrets)
+        if acknowledge is not None:
+            store.require_audit_write_ready()
+        _trusted_parents(config.secrets.audit_log)
         _trusted_directory(config.secrets.audit_log.parent)
         jobs = Jobs(STATE)
-        store = SecretsStore(config.secrets)
         if acknowledge is not None:
             return _ack_recovery(store, jobs, acknowledge)
         import grp
@@ -559,6 +574,8 @@ def run_service(config_path, checked_config, *, acknowledge=None, list_recovery=
             signal.signal(sig, lambda *_: server.stop.set())
         _serve(server, uid, gid)
         return 0
+    except AuditMigrationError as error:
+        raise ConfigError(str(error)) from None
     except (OSError, KeyError, SecretError, sqlite3.Error):
         raise ConfigError("secretd: unavailable or unsafe service configuration") from None
 

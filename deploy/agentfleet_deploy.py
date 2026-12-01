@@ -9,6 +9,7 @@ import json
 import os
 import platform
 import re
+import shlex
 import shutil
 import sqlite3
 import stat
@@ -43,6 +44,11 @@ LISTENER_HELPER = 'tg-triage-secretd.service'
 LISTENER_WEB_UNITS = (LISTENER_ADMIN, LISTENER_HELPER)
 LISTENER_HELPER_SOURCE = 'tg_triage/secretd.py'
 LISTENER_HELPER_STAGE = 'listener/src/' + LISTENER_HELPER_SOURCE
+LISTENER_STORE_SOURCE = 'tg_triage/secrets_store.py'
+LISTENER_STORE_STAGE = 'listener/src/' + LISTENER_STORE_SOURCE
+LISTENER_AUDIT = Path('/var/lib/tg-triage-audit/secrets-audit.log')
+LISTENER_LEGACY_AUDIT = Path('/var/log/tg-triage/secrets-audit.log')
+LISTENER_AUDIT_MARK = '.audit-var-lib'
 SECRET_JOBS = Path('/var/lib/tg-triage-secretd/jobs.sqlite3')
 
 
@@ -60,9 +66,83 @@ def listener_secrets_dir(config):
         path = Path(secrets.get('dir', '/etc/tg-triage/secrets'))
     except (OSError, ValueError, TypeError, AttributeError):
         raise DeploymentError('Cannot resolve Listener secrets directory') from None
-    if not path.is_absolute():
-        raise DeploymentError('Listener secrets directory must be absolute')
+    if not path.is_absolute() or '..' in path.parts or path.as_posix().startswith('//'):
+        raise DeploymentError('Listener secrets directory must be canonical and absolute')
     return path
+
+
+def _configured_listener_audit(config):
+    try:
+        value = tomllib.loads(config.read_text(encoding='utf-8')).get('secrets', {}).get('audit_log')
+        path = None if value is None else Path(value.strip())
+    except (OSError, ValueError, TypeError, AttributeError):
+        raise DeploymentError('Cannot resolve Listener audit path') from None
+    if path is not None and (not path.is_absolute() or '..' in path.parts or path.as_posix().startswith('//')):
+        raise DeploymentError('Listener audit path must be canonical and absolute')
+    return path
+
+
+def _uses_var_lib_audit(source):
+    if source is None:
+        return False
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        raise DeploymentError('Cannot verify Listener audit default from target code') from None
+    for statement in tree.body:
+        if isinstance(statement, ast.Assign) and any(isinstance(target, ast.Name) and target.id == 'DEFAULT_AUDIT_LOG'
+                                                      for target in statement.targets):
+            value = statement.value
+            return (isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id == 'Path'
+                    and len(value.args) == 1 and isinstance(value.args[0], ast.Constant)
+                    and isinstance(value.args[0].value, str) and Path(value.args[0].value) == LISTENER_AUDIT)
+    return False
+
+
+def listener_audit_path(config, store_source):
+    configured = _configured_listener_audit(config)
+    if configured in (None, LISTENER_LEGACY_AUDIT):
+        return LISTENER_AUDIT if _uses_var_lib_audit(store_source()) else LISTENER_LEGACY_AUDIT
+    return configured
+
+
+def check_listener_audit_target(config, target_config, store_source, *, allow_change=False):
+    """Called under the shared writer lock. A release swap must not revive the archived writer."""
+    try:
+        target = listener_audit_path(target_config, store_source)
+        for path in (listener_secrets_dir(config) / LISTENER_AUDIT_MARK, LISTENER_AUDIT):
+            try:
+                path.lstat()
+            except FileNotFoundError:
+                continue
+            break
+        else:
+            return target, False  # New audit dir is not a preflight dependency.
+        current = _configured_listener_audit(config)
+        if current in (None, LISTENER_LEGACY_AUDIT):
+            current = LISTENER_AUDIT
+    except OSError:
+        raise DeploymentError('Cannot verify Listener audit path for deploy/rollback') from None
+    if target != current and not allow_change:
+        raise DeploymentError('Target would change the active Listener audit path after cutover')
+    return target, target != current
+
+
+def has_listener_audit_fingerprint(config):
+    marker = listener_secrets_dir(config) / LISTENER_AUDIT_MARK
+    try:
+        info = marker.lstat()
+        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size < 512:
+            return False
+        record = json.loads(marker.read_bytes())
+        fingerprint = record['legacy']
+        digest = record['legacy_sha256']
+        return record['version'] == 1 and ((fingerprint is None and digest is None) or (
+            isinstance(fingerprint, list) and len(fingerprint) == 4
+            and all(type(value) is int for value in fingerprint) and min(fingerprint[:3]) >= 0
+            and isinstance(digest, str) and re.fullmatch(r'[0-9a-f]{64}', digest) is not None))
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return False
 
 
 @contextmanager
@@ -427,6 +507,9 @@ class WebResume:
     # stop has an uncertain outcome and needs a fresh state read before start.
     units: dict[str, bool] = field(default_factory=dict)
     code_ready: bool = True
+    audit_path: Path | None = None
+    defer_on_success: bool = False
+    rollback_report: dict | None = None
 
 
 class Deployment:
@@ -473,6 +556,55 @@ class Deployment:
             raise DeploymentError('Cannot confirm Listener web unit state: ' + unit)
         return state['ActiveState']
 
+    def check_helper_audit_mount(self, audit_path):
+        try:
+            result = self.runner([self.settings.systemctl, 'show', LISTENER_HELPER,
+                                  '--property=LoadState', '--property=ReadWritePaths'], timeout=15)
+            properties = dict(line.split('=', 1) for line in (result.stdout or '').splitlines() if '=' in line)
+            if properties.get('LoadState') != 'loaded':
+                raise ValueError()
+            mounts = [Path(entry.removeprefix('-')) for entry in shlex.split(properties['ReadWritePaths'])]
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError):
+            raise DeploymentError('Cannot verify Listener helper ReadWritePaths') from None
+        if not any(path.is_absolute() and '..' not in path.parts and audit_path.parent.is_relative_to(path)
+                   for path in mounts):
+            raise DeploymentError('Listener helper ReadWritePaths does not cover the selected audit directory')
+
+    @staticmethod
+    def helper_audit_ancestors_safe(audit_path):
+        try:
+            for parent in audit_path.parents:
+                info = parent.stat(follow_symlinks=False)
+                if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+                    return False
+        except OSError:
+            return False
+        return True
+
+    def rollback_helper_block(self, audit_path):
+        try:
+            self.check_helper_audit_mount(audit_path)
+        except DeploymentError:
+            return 'audit_mount_unavailable'
+        if not self.helper_audit_ancestors_safe(audit_path):
+            return 'audit_path_unsafe'
+        return None
+
+    @staticmethod
+    def defer_rollback_helper(resume, reason):
+        resume.units.pop(LISTENER_HELPER, None)
+        if resume.rollback_report is not None:
+            resume.rollback_report['helper_restart_deferred'] = reason
+        print('WARNING: Listener helper kept stopped after rollback (' + reason + ')', file=sys.stderr)
+
+    def live_listener_store(self):
+        for site in self.settings.site_paths:
+            try:
+                return (Path(site) / LISTENER_STORE_SOURCE).read_bytes()
+            except FileNotFoundError:
+                continue
+        return None
+
     def stop_web_units(self, resume):
         if self.settings.service != 'listener':
             return
@@ -512,16 +644,16 @@ class Deployment:
             installed = True
         return installed
 
-    def backup_has_listener_helper(self, members):
+    def backup_listener_module(self, members, module):
         paths = {
             (PurePosixPath('code') / Path(site).resolve().relative_to(self.settings.code_dir.resolve()).as_posix()
-             / LISTENER_HELPER_SOURCE).as_posix()
+             / module).as_posix()
             for site in self.settings.site_paths
         }
         matches = [member for member in members if member.name in paths]
         if len(matches) > 1 or any(not member.isfile() for member in matches):
-            raise DeploymentError('Cannot verify Listener helper module in backup')
-        return bool(matches)
+            raise DeploymentError('Cannot verify Listener module in backup')
+        return matches[0] if matches else None
 
     def start_web_units(self, resume):
         if not resume.units:
@@ -545,6 +677,14 @@ class Deployment:
                         # An outstanding stop could still take effect. Do
                         # not give Admin permission to pull the helper in.
                         continue
+                if unit == LISTENER_HELPER and resume.audit_path is not None:
+                    if resume.rollback_report is None:
+                        self.check_helper_audit_mount(resume.audit_path)
+                    else:
+                        reason = self.rollback_helper_block(resume.audit_path)
+                        if reason:
+                            self.defer_rollback_helper(resume, reason)
+                            continue
                 args = [self.settings.systemctl, 'start', unit]
                 if unit == LISTENER_ADMIN and not helper_ready:
                     # GĐ2 Admin Wants the helper. Starting Admin must not pull
@@ -552,7 +692,9 @@ class Deployment:
                     args.append('--job-mode=ignore-dependencies')
                 self.runner(args, timeout=120)
                 helper_ready = unit == LISTENER_HELPER or helper_ready
-            except (subprocess.TimeoutExpired, subprocess.CalledProcessError, OSError, DeploymentError):
+            except DeploymentError as error:
+                failures.append(str(error))
+            except (subprocess.TimeoutExpired, subprocess.CalledProcessError, OSError):
                 failures.append('Cannot resume Listener web unit: ' + unit)
         return failures
 
@@ -567,7 +709,7 @@ class Deployment:
                 print('WARNING: ' + failure, file=sys.stderr)
             raise  # Preserve the original deploy/rollback/stop error.
         else:
-            failures = self.start_web_units(resume)
+            failures = [] if resume.defer_on_success else self.start_web_units(resume)
             if failures:
                 raise DeploymentError('Code operation completed; ' + '; '.join(failures))
 
@@ -651,8 +793,10 @@ class Deployment:
                     raise DeploymentError('Installed bytes differ from staged wheel: ' + name)
         return {'bytes_match': True}
 
-    def rollback(self, backup, before=None, *, restore_db=False):
+    def rollback(self, backup, before=None, *, restore_db=False, allow_audit_path_change=False):
         self.settings.validate()
+        if allow_audit_path_change and self.settings.service != 'listener':
+            raise DeploymentError('--allow-audit-path-change is only for manual Listener rollback')
         with self.release_and_resume() as web:
             if self.settings.service == 'listener':
                 # Manual rollback must not boot a Listener that was stopped at
@@ -660,9 +804,10 @@ class Deployment:
                 before = self.snapshot(self.settings.unit)
             elif before is None:
                 before = {'ActiveState': 'active'}
-            return self._rollback(backup, before, restore_db=restore_db, web=web)
+            return self._rollback(backup, before, restore_db=restore_db, web=web,
+                                  allow_audit_path_change=allow_audit_path_change)
 
-    def _rollback(self, backup, before, *, restore_db=False, web, web_stopped=False):
+    def _rollback(self, backup, before, *, restore_db=False, web, web_stopped=False, allow_audit_path_change=False):
         settings = self.settings
         start_allowed = self.start_allowed(before)
         metadata = json.loads((backup / 'backup.json').read_text(encoding='utf-8'))
@@ -689,9 +834,29 @@ class Deployment:
                     raise DeploymentError('Unsafe backup archive')
                 if member.islnk() and (PurePosixPath(member.linkname).is_absolute() or '..' in PurePosixPath(member.linkname).parts):
                     raise DeploymentError('Unsafe backup hardlink')
+            target_audit, audit_changed, helper_deferred = None, False, None
+            if settings.service == 'listener':
+                def audit_store():
+                    member = self.backup_listener_module(members, LISTENER_STORE_SOURCE)
+                    if member is None:
+                        return None
+                    with archive.extractfile(member) as stream:
+                        return stream.read()
+
+                target_audit, audit_changed = check_listener_audit_target(
+                    settings.config, backup / 'config.toml', audit_store, allow_change=allow_audit_path_change)
+                has_helper = self.backup_listener_module(members, LISTENER_HELPER_SOURCE) is not None
+                resuming_helper = (LISTENER_HELPER in web.units if web_stopped
+                                   else self.web_state(LISTENER_HELPER) == 'active')
+                if resuming_helper:
+                    helper_deferred = self.rollback_helper_block(target_audit) if has_helper else 'target_has_no_helper'
+                if has_helper:
+                    if not web_stopped:
+                        self.provisioning_check()
+                if audit_changed:
+                    print('WARNING: --allow-audit-path-change accepted for Listener rollback. '
+                          'Reconcile legacy audit changes before the next cutover.', file=sys.stderr)
             if not web_stopped:
-                if settings.service == 'listener' and self.backup_has_listener_helper(members):
-                    self.provisioning_check()
                 self.stop_web_units(web)
             self.system('stop')  # Never replace a running process's state.
             with tempfile.TemporaryDirectory(prefix='agentfleet-restore-', dir=settings.code_dir.parent) as directory:
@@ -704,6 +869,9 @@ class Deployment:
         shutil.copy2(backup / 'config.toml', settings.config)
         restore_owner(settings.config, metadata['config'])
         web.code_ready = True
+        web.audit_path = target_audit
+        if helper_deferred:
+            self.defer_rollback_helper(web, helper_deferred)
         if restore_db:
             database = Path(metadata['database'])
             for suffix in ('', '-wal', '-shm'):
@@ -724,6 +892,10 @@ class Deployment:
                   'failed_code_preserved': str(failed)}
         if settings.service == 'listener':
             result['listener_started'] = start_allowed
+            result['allow_audit_path_change'] = allow_audit_path_change
+            result['audit_path_changed'] = audit_changed
+            result['helper_restart_deferred'] = helper_deferred
+            web.rollback_report = result
         return result
 
     def save_result(self, result, backup):
@@ -769,9 +941,21 @@ class Deployment:
         for relative in guard['allowed_removed']:
             print('ALLOW-REMOVED: ' + relative)
         with self.release_and_resume() as web:
-            return self._deploy_locked(manifest, tests, guard, declared, web)
+            target_audit, defer_web = None, False
+            if settings.service == 'listener':
+                target_audit, _ = check_listener_audit_target(
+                    settings.config, settings.config,
+                    lambda: (settings.stage / 'source' / LISTENER_STORE_STAGE).read_bytes()
+                    if LISTENER_STORE_STAGE in manifest['source_files'] else None)
+                defer_web = target_audit == LISTENER_AUDIT and (
+                    not has_listener_audit_fingerprint(settings.config)
+                    or not _uses_var_lib_audit(self.live_listener_store()))
+                if (not defer_web and LISTENER_HELPER_STAGE in manifest['source_files']
+                        and self.web_state(LISTENER_HELPER) == 'active'):
+                    self.check_helper_audit_mount(target_audit)
+            return self._deploy_locked(manifest, tests, guard, declared, web, target_audit, defer_web)
 
-    def _deploy_locked(self, manifest, tests, guard, declared, web):
+    def _deploy_locked(self, manifest, tests, guard, declared, web, target_audit, defer_web):
         settings = self.settings
         before=self.snapshot(settings.unit)
         start_allowed=self.start_allowed(before,deploying=True)
@@ -784,6 +968,15 @@ class Deployment:
                 'warnings':[],'success':False,'start_issued':False,'allowed_removed':guard['allowed_removed']}
         backup=None
         stopped=False
+
+        def finish():
+            if defer_web:
+                result['web_start_deferred'] = 'Owner must run secrets migrate-audit before starting Listener web units'
+            self.save_result(result, backup)
+            web.audit_path = target_audit
+            web.defer_on_success = defer_web
+            return result
+
         try:
             self.stop_web_units(web)
             self.system('stop')
@@ -808,8 +1001,7 @@ class Deployment:
                 result['health_skipped']='listener was stopped and was not started'
                 self.report_other(result)
                 result['success']=True  # Installed and verified, not runtime healthy.
-                self.save_result(result,backup)
-                return result
+                return finish()
             started=datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S.%f UTC')
             deadline=self.clock()+settings.ready_timeout
             result['start_issued']=True  # Even a failed start request may have launched a writer.
@@ -831,7 +1023,7 @@ class Deployment:
                 raise DeploymentError('Target unit inactive or NRestarts changed (must be 0 after manual start)')
             self.report_other(result)
             result['success']=True
-            self.save_result(result,backup)
+            return finish()
         except Exception as error:
             result['success']=False
             result['error']=type(error).__name__+': '+str(error)
@@ -847,7 +1039,6 @@ class Deployment:
             self.report_other(result)
             self.save_result(result,backup)
             raise DeploymentError(json.dumps(result,indent=2,sort_keys=True)) from error
-        return result
 
 
 def main(argv=None):
@@ -859,6 +1050,8 @@ def main(argv=None):
     parser.add_argument('--restore-db', action='store_true', help='Explicitly restore DB with a manual rollback')
     parser.add_argument('--test-paths', action='store_true', help='Allow TEMP paths/units and short health waits for tests only')
     parser.add_argument('--rollback', type=Path, help='Restore this service from a validated deploy backup')
+    parser.add_argument('--allow-audit-path-change', action='store_true',
+                        help='Explicitly allow and record an audit path change on manual Listener rollback')
     parser.add_argument('--code-dir', type=Path)
     parser.add_argument('--config', type=Path)
     parser.add_argument('--state-dir', type=Path)
@@ -875,6 +1068,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.restore_db and args.rollback is None:
         parser.error('--restore-db requires --rollback')
+    if args.allow_audit_path_change and (args.service != 'listener' or args.rollback is None):
+        parser.error('--allow-audit-path-change requires --service listener and --rollback')
     if not args.test_paths:
         defaults=DEFAULTS[args.service]
         for field in ('unit','other_unit','code_dir','config','state_dir'):
@@ -909,9 +1104,12 @@ def main(argv=None):
         if args.rollback is not None:
             settings.validate()
             other_before = deployer.snapshot(settings.other_unit)
-            restored = deployer.rollback(args.rollback.resolve(), restore_db=args.restore_db)
+            restored = deployer.rollback(args.rollback.resolve(), restore_db=args.restore_db,
+                                         allow_audit_path_change=args.allow_audit_path_change)
             other_after = deployer.snapshot(settings.other_unit)
             result = {'service': service, 'rollback': restored, 'other_before': other_before, 'other_after': other_after}
+            if service == 'listener':
+                result['allow_audit_path_change'] = args.allow_audit_path_change
             if other_after != other_before:
                 result['warning']='Other unit changed during manual rollback'
                 print('WARNING: '+result['warning'])

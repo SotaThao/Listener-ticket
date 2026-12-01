@@ -8,13 +8,13 @@ import sys
 import tempfile
 import time
 import unittest
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
-from tg_triage import secret_ipc
+from tg_triage import secret_ipc, secrets_store
 from tg_triage import secret_notices as notices
 
 SENTINEL = "do-not-echo-notice-SENTINEL"
@@ -178,6 +178,47 @@ class ConsumerTests(Fixture, unittest.IsolatedAsyncioTestCase):
     async def drain(self, send, connected=True):
         await notices.deliver_batch(self.outbox, self.receipts, send, lambda: connected,
                                     self.stop, timeout=1)
+
+    async def test_round_e_audit_cutover_replays_cursor_without_resending_or_losing_pending_notice(self):
+        sent, pending, new = event(name="tg-api-id"), event(name="tg-api-hash"), event(name="router-key")
+        send = AsyncMock(return_value=819)
+        self.audit_rows(sent)
+        notices.reconcile(self.audit, self.cursor, self.outbox)
+        await self.drain(send)
+        send.assert_awaited_once_with(notices._text(notices._event(sent)))
+        old_cursor = json.loads(self.cursor.read_text(encoding="ascii"))
+        self.audit_rows(sent, pending)  # An old writer's last completed audit has no outbox yet.
+        old_data = self.audit.read_bytes()
+        active = self.root / "var/lib/tg-triage-audit/secrets-audit.log"
+        store = secrets_store.SecretsStore(secrets_store.SecretPaths(self.root / "secrets", active),
+                                           platform=secrets_store.Platform(unix=False))
+
+        @contextmanager
+        def legacy_reader(path):
+            self.assertEqual(path, self.audit)
+            with path.open("rb") as source:
+                yield source, secrets_store._audit_fingerprint(os.fstat(source.fileno())), lambda: None
+
+        with patch.object(secrets_store, "DEFAULT_AUDIT_LOG", active), \
+                patch.object(secrets_store, "LEGACY_AUDIT_LOG", self.audit), \
+                patch.object(secrets_store, "_legacy_audit_reader", legacy_reader), \
+                patch.object(secrets_store, "_legacy_audit_fingerprint",
+                             side_effect=lambda path: secrets_store._audit_fingerprint(path.lstat())):
+            store.migrate_audit()
+            with store.writer() as fd:
+                self.assertEqual(active.read_bytes(), old_data)
+                store.audit(fd, action="set", name=new["name"], actor=new["actor"], source="ui",
+                            restart_result="not_requested", event_id=new["event_id"])
+        notices.reconcile(active, self.cursor, self.outbox)
+        new_cursor = json.loads(self.cursor.read_text(encoding="ascii"))
+        self.assertNotEqual((new_cursor["dev"], new_cursor["ino"]), (old_cursor["dev"], old_cursor["ino"]))
+        self.assertEqual(new_cursor["offset"], active.stat().st_size)
+        await self.drain(send)
+        await self.drain(send)
+        self.assertCountEqual([call.args[0] for call in send.await_args_list], [
+            notices._text(notices._event(item)) for item in (sent, pending, new)])
+        self.assertEqual(len(self.states()), 3)
+        self.assertEqual(self.audit.read_bytes(), old_data)
 
     async def test_round_d_conflicting_audit_row_is_skipped_and_later_notice_delivered(self):
         first = event(name="tg-api-id")

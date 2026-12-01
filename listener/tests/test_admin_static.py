@@ -219,6 +219,7 @@ window.fetch = async (path, options = {}) => {
     if (experiment.step === "pending") return reply(202, { job: publicJob(post, "stopping", null) });
     if (experiment.step === "busy") return reply(429, { error: "rate_limited", retry_after: 60 });
     if (experiment.step === "offline") return reply(503, { error: "helper_unavailable" });
+    if (experiment.step === "audit") return reply(503, { error: experiment.next });
     return reply(200, { job: publicJob(post, "done", experiment.next) });
   }
   throw new Error("unexpected endpoint");
@@ -308,12 +309,15 @@ function state(state) {
     ["saved_next_start", "success"], ["restart_failed_rolled_back", "rolled-back"],
     ["rollback_failed", "rollback-failed"], ["restart_interrupted", "restart-interrupted"],
     ["rollback_restart_failed", "restart-interrupted"],
-    ["rate_limited", "busy"], ["helper_unavailable", "helper"]
+    ["rate_limited", "busy"], ["helper_unavailable", "helper"],
+    ["audit_migration_required", "helper"], ["audit_legacy_changed", "helper"],
+    ["audit_legacy_unsafe", "helper"], ["audit_legacy_reappeared", "helper"]
   ]) {
     clickAction("set");
     await until(() => !byId("secret-panel").hidden, "reopen editor");
     must(!byId("secret-restart-option").hidden && byId("secret-restart").checked, "running bot not defaulted");
-    experiment.step = code === "helper_unavailable" ? "offline" : code === "rate_limited" ? "busy" : "done";
+    experiment.step = code.startsWith("audit_") ? "audit"
+      : code === "helper_unavailable" ? "offline" : code === "rate_limited" ? "busy" : "done";
     experiment.next = code;
     if (code === "saved_next_start") byId("secret-restart").checked = false;
     fillAndSubmit();
@@ -321,6 +325,22 @@ function state(state) {
     if (code === "helper_unavailable") {
       const commands = byId("secret-recovery-command").innerText;
       must(commands.includes("sudo tg-triage secrets set gh-token") && !commands.includes("--restart"), "unsafe CLI fallback");
+    }
+    if (code === "audit_migration_required") {
+      must(byId("secret-result").innerText.includes("migrate-audit"), "missing explicit audit setup hint");
+      must(byId("secret-recovery-command").querySelector("code").textContent === "sudo tg-triage secrets migrate-audit",
+        "missing explicit audit setup command");
+    }
+    if (code === "audit_legacy_changed") {
+      must(byId("secret-result").innerText.includes("đối soát"), "missing legacy drift hint");
+      must(!byId("secret-recovery-command").children.length, "offered automatic legacy reconciliation");
+    }
+    if (code === "audit_legacy_unsafe") {
+      must(byId("secret-result").innerText.includes("không an toàn"), "unsafe legacy was shown as append-only drift");
+      must(!byId("secret-recovery-command").children.length, "offered audit mutation on unsafe namespace");
+    }
+    if (code === "audit_legacy_reappeared") {
+      must(byId("secret-result").innerText.includes("lại xuất hiện"), "missing retired-reappearance reason");
     }
     if (code === "restart_interrupted") {
       const guidance = byId("secret-result").innerText;

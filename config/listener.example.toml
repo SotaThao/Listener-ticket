@@ -2,8 +2,9 @@ mode = "dry-run"
 
 [secrets]
 dir = "/etc/tg-triage/secrets"
-# Optional override for the root CLI audit log:
-# audit_log = "/var/log/tg-triage/secrets-audit.log"
+# Optional override for the root-only CLI and helper audit log. Custom paths need a private parent
+# and a matching ReadWritePaths entry in the helper unit. The old /var/log default is import-only.
+# audit_log = "/var/lib/tg-triage-audit/secrets-audit.log"
 
 [telegram]
 ignored_command_prefixes = ["/nailhub"] # Other service commands are ignored before storage/triage.

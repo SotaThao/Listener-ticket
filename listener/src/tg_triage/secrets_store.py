@@ -4,21 +4,36 @@ import hashlib
 import json
 import logging
 import os
+import posixpath
 import re
 import shlex
+import shutil
 import stat
+import subprocess
 import tempfile
 import unicodedata
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
-from pathlib import Path
+from fnmatch import fnmatchcase
+from itertools import islice
+from pathlib import Path, PurePosixPath
 from typing import Callable
 from uuid import uuid4
 
 
 DEFAULT_DIR = Path("/etc/tg-triage/secrets")
-DEFAULT_AUDIT_LOG = Path("/var/log/tg-triage/secrets-audit.log")
+DEFAULT_AUDIT_LOG = Path("/var/lib/tg-triage-audit/secrets-audit.log")
+LEGACY_AUDIT_LOG = Path("/var/log/tg-triage/secrets-audit.log")
+LOGROTATE_CONFIG = Path("/etc/logrotate.conf")
+AUDIT_CUTOVER_MARK = ".audit-var-lib"
+_AUDIT_UNINITIALIZED = object()
+AUDIT_BLOCK_MESSAGES = {
+    "audit_migration_required": "secrets: audit not initialized; run sudo tg-triage secrets migrate-audit",
+    "audit_legacy_changed": "secrets: legacy audit changed; reconcile appends or retire using a verified archive (deploy runbook)",
+    "audit_legacy_unsafe": "secrets: legacy audit path is unsafe or unreadable; restore safe access (deploy runbook)",
+    "audit_legacy_reappeared": "secrets: retired legacy audit reappeared; preserve it and follow the deploy runbook",
+}
 DEFAULT_ENV_FILE = Path("/etc/agentfleet/tg-triage.env")
 
 CATALOG = {
@@ -60,6 +75,7 @@ _ACTOR = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.@-]{0,127}")
 _DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _AUDIT_LIMIT = 64 * 1024
 _AUDIT_LINE = 1024
+_AUDIT_RECONCILE_BATCH = 4096
 _LEGACY_OUTCOME = {
     "ok": "ok_restarted", "not_requested": "saved_next_start",
     "validation_failed_rolled_back": "config_invalid_rolled_back",
@@ -73,6 +89,18 @@ LOG = logging.getLogger(__name__)
 
 class WriterBusy(OSError):
     pass
+
+
+class AuditMigrationError(OSError):
+    """Fixed diagnostics safe to show to the operator."""
+
+    def __init__(self, message, *, code=None):
+        super().__init__(message)
+        self.code = code
+
+
+def _audit_block(code):
+    return AuditMigrationError(AUDIT_BLOCK_MESSAGES[code], code=code)
 
 
 class AuditError(OSError):
@@ -121,6 +149,121 @@ class Platform:
 
 
 PLATFORM = Platform()
+
+
+def check_legacy_logrotate():
+    """Ask logrotate itself to resolve its includes, without rotating anything."""
+    try:
+        LOGROTATE_CONFIG.lstat()
+    except FileNotFoundError:
+        return
+    try:
+        result = subprocess.run(["/usr/sbin/logrotate", "--debug", "--state", "/dev/null", str(LOGROTATE_CONFIG)],
+                                check=True, capture_output=True, encoding="utf-8", errors="replace", timeout=15,
+                                env={"LC_ALL": "C"})
+        legacy_dir = PurePosixPath(LEGACY_AUDIT_LOG.as_posix()).parent.parts
+        for line in (result.stderr + "\n" + result.stdout).splitlines():
+            line = line.lstrip()
+            for prefix in ("rotating pattern: ", "considering log "):
+                if not line.startswith(prefix):
+                    continue
+                for token in shlex.split(line[len(prefix):]):
+                    if not token.startswith("/"):
+                        continue
+                    # Match path components, including wildcard rules for a directory whose log is now absent.
+                    parts = PurePosixPath("/" + posixpath.normpath(token).lstrip("/")).parts
+                    if len(parts) >= len(legacy_dir) and all(fnmatchcase(name, pattern)
+                                                           for name, pattern in zip(legacy_dir, parts)):
+                        raise AuditMigrationError("secrets: logrotate covers /var/log/tg-triage; remove that rule before audit migration")
+    except AuditMigrationError:
+        raise
+    except (OSError, subprocess.SubprocessError, ValueError):
+        raise AuditMigrationError("secrets: cannot verify logrotate rules for /var/log/tg-triage") from None
+
+
+def _audit_fingerprint(info):
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+
+@contextmanager
+def _legacy_audit_parent(path):
+    """Transient O_PATH directory pins for no-follow metadata access, not trust for writes."""
+    from .secretd import _trusted_parents
+
+    log_dir = path.parent.parent
+    _trusted_parents(log_dir)
+    dir_flags = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW
+    with ExitStack() as stack:
+        log_fd = os.open(log_dir, dir_flags)
+        stack.callback(os.close, log_fd)
+        info = os.fstat(log_fd)
+        if info.st_uid != 0 or info.st_mode & 0o002:
+            raise OSError("unsafe legacy audit ancestor")
+        parent_fd = os.open(path.parent.name, dir_flags, dir_fd=log_fd)
+        stack.callback(os.close, parent_fd)
+        info = os.fstat(parent_fd)
+        if info.st_uid != 0 or info.st_mode & 0o022:
+            raise OSError("unsafe legacy audit directory")
+        identity = info.st_dev, info.st_ino
+
+        def stat_leaf():
+            info = os.stat(path.name, dir_fd=parent_fd, follow_symlinks=False)
+            parent = os.stat(path.parent.name, dir_fd=log_fd, follow_symlinks=False)
+            if (parent.st_dev, parent.st_ino) != identity:
+                raise OSError("legacy audit directory changed")
+            _check_legacy_audit_stat(info)
+            return info
+
+        yield parent_fd, stat_leaf
+
+
+def _check_legacy_audit_stat(info):
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o077:
+        raise OSError("unsafe legacy audit file")
+
+
+def _legacy_audit_fingerprint(path):
+    # The helper and normal writers only stat the legacy leaf. They never open its contents.
+    try:
+        with _legacy_audit_parent(path) as (_, stat_leaf):
+            return _audit_fingerprint(stat_leaf())
+    except FileNotFoundError:
+        return None
+
+
+@contextmanager
+def _legacy_audit_reader(path):
+    # Only explicit, one-shot root migrate-audit may read through Ubuntu's
+    # group-writable /var/log. No long-running helper or writer uses this reader.
+    with _legacy_audit_parent(path) as (parent_fd, stat_leaf):
+        with _open_pinned_legacy(path, parent_fd, stat_leaf) as opened:
+            yield opened
+
+
+@contextmanager
+def _open_pinned_legacy(path, parent_fd, stat_leaf):
+    """Only explicit migration and retirement may open legacy contents."""
+    expected = stat_leaf()
+    fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOATIME,
+                 dir_fd=parent_fd)
+    with os.fdopen(fd, "rb") as legacy:
+        _check_legacy_audit_stat(os.fstat(fd))
+        fingerprint = _audit_fingerprint(expected)
+
+        def check_unchanged():
+            if any(_audit_fingerprint(item) != fingerprint or item.st_ctime_ns != expected.st_ctime_ns
+                   for item in (os.fstat(fd), stat_leaf())):
+                raise OSError("legacy audit changed during migration")
+
+        check_unchanged()
+        yield legacy, fingerprint, check_unchanged
+
+
+@dataclass(frozen=True)
+class _AuditReceipt:
+    legacy: tuple[int, int, int, int] | None
+    digest: str | None
+    retired: bool = False
 
 
 @dataclass(frozen=True)
@@ -394,7 +537,6 @@ class SecretsStore:
             raise SecretError("secrets.dir", "bad_owner") from None
         self._ensure_dir(self.paths.dir, group, 0o750)
         self._ensure_dir(self._directory(True), 0, 0o700)
-        self._ensure_dir(self.paths.audit_log.parent, 0, 0o700)
         with self._private_fd(self.paths.dir / ".lock", "secrets.dir") as lock:
             if os.name == "posix":
                 import fcntl
@@ -405,10 +547,382 @@ class SecretsStore:
                     raise WriterBusy("secrets writer busy") from None
             yield
 
+    def _ensure_audit_dir(self):
+        path = self.paths.audit_log
+        if path == DEFAULT_AUDIT_LOG and self.platform.unix:
+            from .secretd import _trusted_directory, _trusted_parents
+
+            _trusted_parents(path.parent)  # The private destination directory may not exist yet.
+            self._ensure_dir(path.parent, 0, 0o700)
+            _trusted_directory(path.parent, gid=0, mode=0o700)
+        else:
+            self._ensure_dir(path.parent, 0, 0o700)
+
+    def _audit_cutover_receipt(self):
+        path = self.paths.dir / AUDIT_CUTOVER_MARK
+        try:
+            if os.name != "posix" and path.is_symlink():
+                raise OSError("unsafe audit cutover marker")
+            fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+        except FileNotFoundError:
+            return _AUDIT_UNINITIALIZED
+        with os.fdopen(fd, "rb") as marker:
+            self._check_migration_target(os.fstat(fd))
+            raw = marker.read(512)
+        if not raw:
+            return _AUDIT_UNINITIALIZED  # Round E marks did not prove what was copied.
+        try:
+            record = json.loads(raw)
+            fields = {"version", "legacy", "legacy_sha256"}
+            if (not isinstance(record, dict) or record.keys() not in (fields, fields | {"retired"})
+                    or record["version"] != 1 or type(record.get("retired", False)) is not bool):
+                raise ValueError()
+            fingerprint = record["legacy"]
+            digest = record["legacy_sha256"]
+            retired = record.get("retired", False)
+            if fingerprint is None and digest is None and not retired:
+                return _AuditReceipt(None, None)
+            if (not isinstance(fingerprint, list) or len(fingerprint) != 4
+                    or any(type(value) is not int for value in fingerprint) or min(fingerprint[:3]) < 0
+                    or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)):
+                raise ValueError()
+            return _AuditReceipt(tuple(fingerprint), digest, retired)
+        except (ValueError, RecursionError):
+            raise OSError("invalid audit cutover marker") from None
+
+    def audit_write_block_reason(self):
+        if self.paths.audit_log != DEFAULT_AUDIT_LOG:
+            return None
+        try:
+            previous = self._audit_cutover_receipt()
+        except OSError:
+            return "audit_migration_required"
+        if previous is _AUDIT_UNINITIALIZED:
+            return "audit_migration_required"
+        try:
+            current = _legacy_audit_fingerprint(LEGACY_AUDIT_LOG)
+        except OSError:
+            return "audit_legacy_unsafe"
+        if previous.retired:
+            return None if current is None else "audit_legacy_reappeared"
+        return None if previous.legacy == current else "audit_legacy_changed"
+
+    def require_audit_write_ready(self):
+        reason = self.audit_write_block_reason()
+        if reason:
+            raise _audit_block(reason)
+
+    def migrate_audit(self, *, no_legacy=False, confirm_reconciled=False, archive=None):
+        """Explicit root-only audit import/verification, separate from key migration."""
+        if self.paths.audit_log != DEFAULT_AUDIT_LOG:
+            raise AuditMigrationError("secrets: audit migration requires the default audit path")
+        with self.writer_lock(blocking=False):
+            self._ensure_audit_dir()
+            self._clean_stale_audit_copies()
+            if archive is None:
+                self._migrate_default_audit(no_legacy, confirm_reconciled)
+            else:
+                self._retire_legacy_audit(archive)
+
+    def _clean_stale_audit_copies(self):
+        directory = self.paths.audit_log.parent
+        removed = False
+        for path in directory.glob(".audit-copy-*"):
+            mode = path.lstat().st_mode
+            if stat.S_ISREG(mode) or stat.S_ISLNK(mode):
+                path.unlink()
+                removed = True
+        if removed:
+            self._sync_dir(directory)
+
+    def _check_migration_target(self, info):
+        if not stat.S_ISREG(info.st_mode) or (self.platform.unix and (
+                (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) != (0, 0, 0o600))):
+            raise OSError("unsafe audit migration destination or marker")
+
+    def _save_audit_receipt(self, fingerprint, digest, *, retired=False):
+        record = {"version": 1, "legacy": fingerprint, "legacy_sha256": digest}
+        if retired:
+            record["retired"] = True
+        marker = (json.dumps(record) + "\n").encode("ascii")
+        self._atomic(self.paths.dir / AUDIT_CUTOVER_MARK, marker, private=True)
+
+    @contextmanager
+    def _archive_audit_reader(self, archive):
+        if (not archive.is_absolute() or ".." in archive.parts or archive.as_posix().startswith("//")
+                or archive == self.paths.audit_log or archive.is_relative_to(LEGACY_AUDIT_LOG.parent)):
+            raise AuditMigrationError("secrets: use an absolute archive file separate from the audit logs")
+        with ExitStack() as stack:
+            try:
+                if self.platform.unix:
+                    from .secretd import _trusted_parents
+
+                    _trusted_parents(archive)
+                named = archive.lstat()
+                if not stat.S_ISREG(named.st_mode):
+                    raise OSError()
+                flags = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+                         | getattr(os, "O_NOATIME", 0) | getattr(os, "O_BINARY", 0))
+                fd = os.open(archive, flags)
+                handle = stack.enter_context(os.fdopen(fd, "rb"))
+                info = os.fstat(fd)
+                if (not stat.S_ISREG(info.st_mode) or _audit_fingerprint(named)[:2] != _audit_fingerprint(info)[:2]
+                        or (self.platform.unix and (info.st_uid != 0 or info.st_mode & 0o077
+                                                   or _audit_fingerprint(named) != _audit_fingerprint(info)
+                                                   or named.st_ctime_ns != info.st_ctime_ns))):
+                    raise OSError()
+            except OSError:
+                raise AuditMigrationError("secrets: archive missing or unsafe; use a private root-owned regular file (mode 0600)") from None
+
+            def verify_archive():
+                try:
+                    for current, expected in ((archive.lstat(), named), (os.fstat(fd), info)):
+                        if (_audit_fingerprint(current) != _audit_fingerprint(expected)
+                                or current.st_ctime_ns != expected.st_ctime_ns):
+                            raise OSError()
+                except OSError:
+                    raise AuditMigrationError("secrets: archive changed during legacy retirement") from None
+
+            verify_archive()
+            yield handle, info, verify_archive
+
+    def _retire_legacy_audit(self, archive):
+        receipt = self._audit_cutover_receipt()
+        if receipt is _AUDIT_UNINITIALIZED or receipt.legacy is None:
+            raise AuditMigrationError("secrets: legacy retirement requires an already confirmed legacy audit")
+        active = self.paths.audit_log.lstat()
+        self._check_migration_target(active)
+        confirmed_size = receipt.legacy[2]
+        with self._archive_audit_reader(archive) as (saved, info, verify_archive):
+            if (info.st_dev, info.st_ino) == (active.st_dev, active.st_ino):
+                raise AuditMigrationError("secrets: archive must not share the active audit inode")
+            if info.st_size != confirmed_size or self._audit_prefix_digest(saved, confirmed_size) != receipt.digest:
+                raise AuditMigrationError("secrets: archive does not match the confirmed legacy audit")
+            verify_archive()
+            if self.platform.unix:
+                os.fsync(saved.fileno())
+                self._sync_dir(archive.parent)
+            try:
+                live = _legacy_audit_fingerprint(LEGACY_AUDIT_LOG)
+                if live is not None:
+                    self._remove_confirmed_legacy(saved, info, verify_archive)
+                if _legacy_audit_fingerprint(LEGACY_AUDIT_LOG) is not None:
+                    raise _audit_block("audit_legacy_reappeared")
+            except AuditMigrationError:
+                raise
+            except OSError:
+                raise _audit_block("audit_legacy_unsafe") from None
+            verify_archive()
+            self._save_audit_receipt(receipt.legacy, receipt.digest, retired=True)
+
+    def _remove_confirmed_legacy(self, saved, archived, verify_archive):
+        # Allow removal of the original, including a truncated copy, only when all live
+        # bytes are already represented in its durable archive. Never discard a new tail.
+        path = LEGACY_AUDIT_LOG
+        with _legacy_audit_parent(path) as (parent_fd, stat_leaf):
+            with _open_pinned_legacy(path, parent_fd, stat_leaf) as (legacy, fingerprint, verify_legacy):
+                if fingerprint[:2] == (archived.st_dev, archived.st_ino):
+                    raise AuditMigrationError("secrets: provide a separate archive copy before removing the legacy audit")
+                saved.seek(0)
+                if fingerprint[2] > archived.st_size or not self._same_audit_bytes(legacy, saved, fingerprint[2]):
+                    raise AuditMigrationError("secrets: live legacy audit has unconfirmed bytes; preserve it for reconciliation")
+                verify_archive()
+                verify_legacy()
+                directory = os.open(".", os.O_RDONLY | os.O_DIRECTORY, dir_fd=parent_fd)
+                try:
+                    os.unlink(path.name, dir_fd=parent_fd)
+                    os.fsync(directory)
+                finally:
+                    os.close(directory)
+
+    def _migrate_default_audit(self, no_legacy, confirm_reconciled):
+        path = self.paths.audit_log
+        receipt = self._audit_cutover_receipt()
+        initialized = receipt is not _AUDIT_UNINITIALIZED
+        previous = receipt.legacy if initialized else None
+        changed = _audit_block("audit_legacy_changed")
+        unavailable = AuditMigrationError("secrets: legacy audit missing or unreadable; use --no-legacy only on a fresh install")
+        try:
+            fingerprint = _legacy_audit_fingerprint(LEGACY_AUDIT_LOG)
+        except OSError:
+            if no_legacy:
+                raise AuditMigrationError("secrets: --no-legacy refused because legacy absence could not be verified") from None
+            raise _audit_block("audit_legacy_unsafe") from None
+        if no_legacy and fingerprint is not None:
+            raise AuditMigrationError("secrets: --no-legacy refused because the legacy audit exists")
+        if initialized and receipt.retired:
+            if fingerprint is None:
+                self._check_migration_target(path.lstat())
+                return  # A repeated migration must not remove the retirement record.
+            if not confirm_reconciled:
+                raise _audit_block("audit_legacy_reappeared")
+        if initialized and previous != fingerprint and (not confirm_reconciled or fingerprint is None):
+            raise changed
+        if fingerprint is None and not no_legacy:
+            raise unavailable
+        if confirm_reconciled and not initialized:
+            raise AuditMigrationError("secrets: reconciliation requires a recorded legacy fingerprint")
+
+        try:
+            self._check_migration_target(path.lstat())
+            present = True
+        except FileNotFoundError:
+            if initialized:
+                raise AuditMigrationError("secrets: migrated audit is missing; recover the active log") from None
+            present = False
+        # The marker proves the import. A normal rerun must not compare the active tail with the old log.
+        if initialized and not receipt.retired and fingerprint == previous:
+            return
+
+        def confirm_absent():
+            if _legacy_audit_fingerprint(LEGACY_AUDIT_LOG) is not None:
+                raise AuditMigrationError("secrets: --no-legacy refused because the legacy audit exists")
+
+        with ExitStack() as stack:
+            legacy, check_unchanged = None, confirm_absent
+            if fingerprint is not None:
+                try:
+                    legacy, opened, check_unchanged = stack.enter_context(_legacy_audit_reader(LEGACY_AUDIT_LOG))
+                except FileNotFoundError:
+                    raise unavailable from None
+                except OSError:
+                    raise _audit_block("audit_legacy_unsafe") from None
+                if opened != fingerprint:
+                    raise changed
+            if not present:
+                self._publish_audit_copy(legacy, check_unchanged)
+            else:
+                with self.audit_reader() as (current, _):
+                    if initialized:
+                        self._verify_reconciled_audit(current, legacy, receipt, fingerprint[2])
+                    else:
+                        size = 0 if fingerprint is None else fingerprint[2]
+                        if os.fstat(current.fileno()).st_size != size or (
+                                legacy is not None and not self._same_audit_bytes(current, legacy, size)):
+                            raise AuditMigrationError("secrets: audit destination differs from the legacy log or is not empty")
+                    if self.platform.unix:
+                        os.fsync(current.fileno())
+            self._sync_dir(path.parent)
+            digest = None
+            if legacy is not None:
+                legacy.seek(0)
+                digest = self._audit_prefix_digest(legacy, fingerprint[2])
+            check_unchanged()
+            self._save_audit_receipt(fingerprint, digest)
+
+    @staticmethod
+    def _same_audit_bytes(first, second, size):
+        while size:
+            count = min(size, _AUDIT_LIMIT)
+            chunk = first.read(count)
+            if len(chunk) != count or chunk != second.read(count):
+                return False
+            size -= count
+        return True
+
+    @staticmethod
+    def _audit_prefix_digest(stream, size):
+        digest = hashlib.sha256()
+        while size:
+            count = min(size, _AUDIT_LIMIT)
+            chunk = stream.read(count)
+            if len(chunk) != count:
+                raise OSError("audit truncated during migration")
+            digest.update(chunk)
+            size -= count
+        return digest.hexdigest()
+
+    @staticmethod
+    def _audit_row_keys(stream, start, stop):
+        from .secret_ipc import valid_id
+
+        stream.seek(start)
+        while stream.tell() < stop:
+            line = stream.readline(min(_AUDIT_LINE + 1, stop - stream.tell()))
+            if not line.endswith(b"\n"):
+                raise AuditMigrationError("secrets: cannot verify reconciliation with an oversized or incomplete audit row")
+            try:
+                entry = json.loads(line.decode("utf-8"))
+            except (ValueError, RecursionError):
+                entry = None
+            event_id = entry.get("event_id") if isinstance(entry, dict) else None
+            # Phase 1 rows may lack IDs. Compare the exact line in that case.
+            yield event_id if valid_id(event_id) else line
+
+    def _reject_reconciled_overlap(self, current, earlier_end, legacy, begin, end):
+        reviewed = self._audit_row_keys(legacy, begin, end)
+        # No total log size limit or scratch index. Keep only one batch of reviewed keys in memory.
+        while keys := set(islice(reviewed, _AUDIT_RECONCILE_BATCH)):
+            if any(key in keys for key in self._audit_row_keys(current, 0, earlier_end)):
+                raise AuditMigrationError(
+                    "secrets: reviewed rows already present earlier in the active audit; do not append twice")
+
+    def _verify_reconciled_audit(self, current, legacy, receipt, legacy_size):
+        # Verification only. Owner must append the inspected suffix under the shared lock first.
+        baseline = 0 if receipt.legacy is None else receipt.legacy[2]
+        missing = "secrets: append the reviewed legacy audit suffix before confirming reconciliation"
+        if receipt.legacy is not None and (
+                legacy_size < baseline or self._audit_prefix_digest(legacy, baseline) != receipt.digest):
+            if not receipt.retired:
+                raise AuditMigrationError("secrets: legacy audit is not an append-only continuation of the active audit")
+            # After retirement a rollback can create a new legacy history from byte zero.
+            baseline = 0
+            missing = "secrets: append the entire reviewed reappeared legacy audit before confirming reconciliation"
+        suffix = legacy_size - baseline
+        start = os.fstat(current.fileno()).st_size - suffix
+        if suffix:
+            if baseline:
+                legacy.seek(baseline - 1)
+                if legacy.read(1) != b"\n":
+                    raise AuditMigrationError("secrets: legacy audit suffix does not start at a complete row")
+            legacy.seek(-1, os.SEEK_END)
+            if legacy.read(1) != b"\n":
+                raise AuditMigrationError("secrets: legacy audit suffix ends with an incomplete row")
+            legacy.seek(baseline)
+            if start < 0:
+                raise AuditMigrationError(missing)
+            current.seek(start)
+            if not self._same_audit_bytes(current, legacy, suffix):
+                raise AuditMigrationError(missing)
+            if start:
+                current.seek(start - 1)
+                if current.read(1) != b"\n":
+                    raise AuditMigrationError("secrets: reviewed legacy suffix does not start at a complete active row")
+            self._reject_reconciled_overlap(current, start, legacy, baseline, legacy_size)
+
+        if 0 < baseline < start:
+            # Appending the whole legacy file can repeat the old prefix immediately before
+            # a unique suffix. Only reject if that exact block also overlaps earlier rows.
+            candidate = start - baseline
+            current.seek(candidate - 1)
+            legacy.seek(0)
+            if current.read(1) == b"\n" and self._same_audit_bytes(current, legacy, baseline):
+                self._reject_reconciled_overlap(current, candidate, legacy, 0, baseline)
+
+    def _publish_audit_copy(self, legacy, check_unchanged):
+        path = self.paths.audit_log
+        fd, name = tempfile.mkstemp(prefix=".audit-copy-", dir=path.parent)  # O_EXCL
+        temporary = Path(name)
+        try:
+            with os.fdopen(fd, "wb") as target:
+                if legacy is not None:
+                    shutil.copyfileobj(legacy, target, _AUDIT_LIMIT)
+                target.flush()
+                self.platform.permissions(temporary, 0, 0o600, fd=target.fileno())
+                os.fsync(target.fileno())
+            check_unchanged()
+            # Publish the complete, fsynced inode atomically. link never overwrites
+            # an existing destination, unlike replace, and never leaves a partial log.
+            os.link(temporary, path, follow_symlinks=False)
+        finally:
+            temporary.unlink(missing_ok=True)
+
     @contextmanager
     def audit_writer(self, *, recovery=False):
         """Caller holds writer_lock. Only the explicit root ACK uses recovery mode."""
         path = self.paths.audit_log
+        self.require_audit_write_ready()
+        self._ensure_audit_dir()
         if recovery and self.platform.unix:
             try:
                 info = path.stat(follow_symlinks=False)

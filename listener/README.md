@@ -98,7 +98,10 @@ sudo tg-triage secrets rollback gh-token --restart
 - `--restart` kiểm config, dừng hẳn unit rồi khởi động lại và kiểm journal của
   PID mới. Nếu kiểm tra lỗi, CLI thử khôi phục key cũ. Nếu báo chưa khôi phục
   hoàn chỉnh, Owner cần xử lý thủ công. Mỗi key giữ một bản trong `.prev/`. Audit nằm ở
-  `/var/log/tg-triage/secrets-audit.log` hoặc `[secrets] audit_log`.
+  `/var/lib/tg-triage-audit/secrets-audit.log` (file `0600 root:root`, thư mục
+  `0700 root:root`), hoặc đường dẫn bảo vệ do `[secrets] audit_log` chỉ định.
+  Giá trị mặc định cũ `/var/log/tg-triage/secrets-audit.log` nếu còn trong TOML
+  được hiểu là mặc định mới. Log cũ chỉ dùng để nhập lịch sử, không ghi thêm.
   Vì `--restart` luôn khởi động lại unit kể cả khi bot đang dừng có chủ đích
   (halt H1–H7 hoặc chưa có phiếu GO), khi đó hãy thay key KHÔNG kèm `--restart`.
 - `admin-passwd --out` là lệnh legacy của GĐ1. Lệnh ghi file trực tiếp, không tạo audit
@@ -110,6 +113,19 @@ sudo tg-triage secrets rollback gh-token --restart
   Dùng audit để đối soát. Khi helper không sẵn sàng, trang vẫn đọc metadata và
   có lệnh CLI dự phòng.
 - Khi nâng cấp từ GĐ1, Owner làm theo [thứ tự cut-over GĐ2](../deploy/README.md#listener-key-cut-over-giai-đoạn-2).
+
+Audit mặc định cần Owner chạy `sudo tg-triage secrets migrate-audit` bằng
+wheel mới, trước khi bật helper và sau khi dừng các CLI ghi bản cũ. Chỉ khi
+cài mới thật sự không có legacy mới dùng `--no-legacy`. Không writer nào tự
+nhập log. Khi thiếu xác nhận hoặc fingerprint log cũ đã đổi, CLI, ACK và
+Web đều chặn ghi. Lệnh không đổi key, không restart và không ghi đè log.
+Sau rollback đổi path, Owner đối soát phần append thủ công theo [runbook](../deploy/README.md#chuyển-audit-listener-sang-varlib).
+Không xóa, di chuyển, rotate hay truncate audit cũ ngoài quy trình
+`migrate-audit --retire-legacy --archive <path>`. Không để rule logrotate phủ
+`/var/log/tg-triage`. Nếu báo `audit_legacy_unsafe`, kiểm quyền và đường dẫn
+theo runbook trước khi thử đối soát hoặc retire.
+Nếu rollback tạo lại legacy sau retire, giữ nguyên file và đối soát theo
+runbook. Archive dùng để retire phải là file riêng `0600 root:root`.
 
 ```text
 sudo tg-triage check-config --config /etc/tg-triage/listener.toml --env-file /etc/agentfleet/tg-triage.env

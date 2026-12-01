@@ -1,10 +1,13 @@
 """Offline cut-over and secret storage acceptance tests."""
 
 import contextlib
+import hashlib
 import io
 import json
 import os
 import stat
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -13,7 +16,7 @@ from unittest.mock import patch
 
 from tg_triage import admin, secrets_store as secrets
 from tg_triage.__main__ import main
-from tg_triage.config import ConfigError, _validate_admin_secret_stat, load_config
+from tg_triage.config import ConfigError, _secrets_paths, _validate_admin_secret_stat, load_config
 from tests.helpers import (EXAMPLE, FAKE_HASH, FAKE_MODEL_KEY, FAKE_READ_TOKEN, FAKE_ROUTER_KEY,
                            FAKE_SECRET_TOKEN, FAKE_TG_SECRETS, put_test_secret, write_test_config)
 
@@ -72,6 +75,380 @@ class SecretFixture(unittest.TestCase):
                 .replace("think = true", "think = false")
                 .replace("cloud_consent = false",
                          'cloud_consent = true\nbase_url = "https://api.deepseek.com/"'))
+
+
+class AuditMigrationTests(SecretFixture):
+    def setUp(self):
+        super().setUp()
+        fixture_log = self.audit
+        self.audit = self.root / "var/lib/tg-triage-audit/secrets-audit.log"
+        self.legacy_audit = self.root / "var/log/tg-triage/secrets-audit.log"
+        self.marker = self.directory / secrets.AUDIT_CUTOVER_MARK
+        self.legacy_audit.parent.mkdir(parents=True)
+        old_setting = f'audit_log = {json.dumps(fixture_log.as_posix())}'
+        self.config.write_text(self.config.read_text(encoding="utf-8").replace(old_setting, ""), encoding="utf-8")
+        self.enterContext(patch.object(secrets, "DEFAULT_AUDIT_LOG", self.audit))
+        self.enterContext(patch.object(secrets, "LEGACY_AUDIT_LOG", self.legacy_audit))
+        self.enterContext(patch.object(secrets, "_legacy_audit_reader", self.fixture_reader))
+        self.enterContext(patch.object(secrets, "_legacy_audit_fingerprint", self.fixture_fingerprint))
+        self.logrotate_check = self.enterContext(patch.object(secrets, "check_legacy_logrotate"))
+        self.store = secrets.SecretsStore(secrets.SecretPaths(self.directory, self.audit))
+        self.event_id = "3ac5b60e-86df-4092-b014-261904a16000"
+        entry = {"name": "gh-token", "actor": "owner-test", "ts": "2026-12-01T01:00:00+00:00",
+                 "action": "set", "source": "cli", "restart_result": "ok", "event_id": self.event_id}
+        self.original = (json.dumps(entry) + "\n").encode()
+        self.legacy_audit.write_bytes(self.original)
+
+    @contextlib.contextmanager
+    def fixture_reader(self, path):
+        # The Linux-native tests exercise directory descriptors, DAC and O_NOFOLLOW.
+        self.assertEqual(path, self.legacy_audit)
+        with path.open("rb") as handle:
+            yield handle, self.fixture_fingerprint(path), lambda: None
+
+    def fixture_fingerprint(self, path):
+        self.assertEqual(path, self.legacy_audit)
+        try:
+            return secrets._audit_fingerprint(path.lstat())
+        except FileNotFoundError:
+            return None
+
+    def migrate(self, *flags):
+        with patch.object(sys, "platform", "linux"):
+            return self.invoke("secrets", "migrate-audit", *flags)
+
+    def test_round_e_default_and_legacy_override_converge_but_custom_path_stays_explicit(self):
+        self.assertEqual(_secrets_paths({}).audit_log, self.audit)
+        self.assertEqual(_secrets_paths({"secrets": {"audit_log": self.legacy_audit.as_posix()}}).audit_log, self.audit)
+        other = self.root / "custom/audit"
+        self.assertEqual(_secrets_paths({"secrets": {"audit_log": other.as_posix()}}).audit_log, other)
+
+    def test_round_g_secrets_paths_reject_traversal_and_non_absolute_paths(self):
+        for key in ("dir", "audit_log"):
+            for path in ("/var/lib/tg-triage-audit/../tg-triage-audit/log", "relative/log", "//var/lib/log"):
+                with self.subTest(key=key, path=path), self.assertRaisesRegex(ConfigError, rf"^secrets\.{key}:"):
+                    _secrets_paths({"secrets": {key: path}})
+
+    def test_round_g_retirement_restores_writes_only_from_matching_archive_and_blocks_reappearance(self):
+        self.assertEqual(self.migrate()[0], 0)
+        before = self.marker.read_bytes()
+        active = self.audit.read_bytes()
+        archive = self.root / "archived.audit"
+        self.legacy_audit.unlink()
+        self.assertEqual(self.store.audit_write_block_reason(), "audit_legacy_changed")
+        for mismatch in (b"!" + self.original[1:], self.original + b"unconfirmed\n", self.original[:-1]):
+            archive.write_bytes(mismatch)
+            self.assertIn("archive does not match", self.migrate("--retire-legacy", "--archive", str(archive))[2])
+            self.assertEqual(self.marker.read_bytes(), before)
+            self.assertEqual(self.audit.read_bytes(), active)
+        archive.write_bytes(self.original)
+        self.assertEqual(self.migrate("--retire-legacy", "--archive", str(archive)),
+                         (0, "secrets: legacy audit retired\n", ""))
+        self.assertTrue(json.loads(self.marker.read_bytes())["retired"])
+        self.assertIsNone(self.store.audit_write_block_reason())
+        with self.store.writer():
+            self.assertEqual(self.audit.read_bytes(), active)
+        self.assertEqual(self.migrate()[0], 0)
+        self.legacy_audit.write_bytes(self.original)
+        self.assertEqual(self.store.audit_write_block_reason(), "audit_legacy_reappeared")
+        self.assertIn("retired legacy audit reappeared", self.migrate()[2])
+        self.assertIn("retired legacy audit reappeared", self.install("gh-token", NEXT)[2])
+        self.assertEqual(archive.read_bytes(), self.original)
+
+    def test_round_g_cli_checks_logrotate_and_requires_both_retirement_flags(self):
+        archive = self.root / "archive"
+        for flags in (("--retire-legacy",), ("--archive", str(archive))):
+            with self.subTest(flags=flags):
+                self.assertIn("must be used together", self.migrate(*flags)[2])
+        self.logrotate_check.assert_not_called()
+        self.logrotate_check.side_effect = secrets.AuditMigrationError("secrets: logrotate covers /var/log/tg-triage")
+        self.assertIn("logrotate covers", self.migrate()[2])
+        self.assertFalse(self.audit.exists())
+        self.assertFalse(self.marker.exists())
+
+    def test_round_h_confirm_short_new_history_after_retirement_needs_entire_file(self):
+        self.assertEqual(self.migrate()[0], 0)
+        archive = self.root / "archived.audit"
+        self.legacy_audit.rename(archive)
+        self.assertEqual(self.migrate("--retire-legacy", "--archive", str(archive))[0], 0)
+        retired = self.marker.read_bytes()
+        first, last = b'{"new":1}\n', b'{"new":2}\n'
+        fresh = first + last
+        self.assertLess(len(fresh), len(self.original))
+        self.legacy_audit.write_bytes(fresh)
+        self.assertEqual(self.store.audit_write_block_reason(), "audit_legacy_reappeared")
+        self.audit.write_bytes(self.original + last)
+        expected = self.audit.read_bytes()
+        self.assertIn("append the entire reviewed reappeared legacy audit", self.migrate("--confirm-reconciled")[2])
+        self.assertEqual(self.marker.read_bytes(), retired)
+        self.assertEqual(self.audit.read_bytes(), expected)
+        self.audit.write_bytes(self.original + fresh)
+        self.assertEqual(self.migrate("--confirm-reconciled"), (0, "secrets: audit ready\n", ""))
+        self.assertIsNone(self.store.audit_write_block_reason())
+        self.assertEqual(self.audit.read_bytes(), self.original + fresh)
+        receipt = json.loads(self.marker.read_bytes())
+        self.assertNotIn("retired", receipt)
+        self.assertEqual(receipt["legacy_sha256"], hashlib.sha256(fresh).hexdigest())
+
+    def test_round_i_confirm_rejects_double_append_with_or_without_ids(self):
+        self.assertEqual(self.migrate()[0], 0)
+        before = self.marker.read_bytes()
+        for suffix in (b'{"event_id":"3ac5b60e-86df-4092-b014-261904a16001"}\n', b'{"actor":"phase-one"}\n'):
+            with self.subTest(has_id=b"event_id" in suffix):
+                legacy = self.original + suffix
+                active = legacy + suffix
+                with self.store.writer_lock():
+                    self.legacy_audit.write_bytes(legacy)
+                    self.audit.write_bytes(active)
+                self.assertEqual(self.migrate("--confirm-reconciled"), (
+                    2, "", "ConfigError: secrets: reviewed rows already present earlier in the active audit; do not append twice\n"))
+                self.assertEqual(self.marker.read_bytes(), before)
+                self.assertEqual(self.audit.read_bytes(), active)
+                self.assertEqual(self.legacy_audit.read_bytes(), legacy)
+
+    def test_round_i_confirm_rejects_reappended_retired_prefix_and_accepts_suffix_only(self):
+        self.assertEqual(self.migrate()[0], 0)
+        archive = self.root / "archived.audit"
+        self.legacy_audit.rename(archive)
+        self.assertEqual(self.migrate("--retire-legacy", "--archive", str(archive))[0], 0)
+        before = self.marker.read_bytes()
+        suffix = b'{"event_id":"3ac5b60e-86df-4092-b014-261904a16001"}\n'
+        legacy = self.original + suffix
+        pre_append = self.original + b'{"active_only":true}\n'
+        with self.store.writer_lock():
+            self.legacy_audit.write_bytes(legacy)
+            self.audit.write_bytes(pre_append + legacy)
+        rc, _, err = self.migrate("--confirm-reconciled")
+        self.assertEqual(rc, 2)
+        self.assertIn("reviewed rows already present earlier in the active audit", err)
+        self.assertEqual(self.marker.read_bytes(), before)
+        self.assertEqual(self.audit.read_bytes(), pre_append + legacy)
+        self.assertEqual(self.legacy_audit.read_bytes(), legacy)
+        with self.store.writer_lock():
+            self.audit.write_bytes(pre_append + suffix)
+        self.assertEqual(self.migrate("--confirm-reconciled"), (0, "secrets: audit ready\n", ""))
+        self.assertEqual(self.audit.read_bytes(), pre_append + suffix)
+        self.assertIsNone(self.store.audit_write_block_reason())
+
+    def test_round_i_confirm_accepts_single_append_adjacent_to_original_retired_prefix(self):
+        self.assertEqual(self.migrate()[0], 0)
+        archive = self.root / "archived.audit"
+        self.legacy_audit.rename(archive)
+        self.assertEqual(self.migrate("--retire-legacy", "--archive", str(archive))[0], 0)
+        # The previous prefix is still at the end of active, but was not appended twice.
+        suffix = b'{"event_id":"3ac5b60e-86df-4092-b014-261904a16001"}\n{"actor":"phase-one"}\n'
+        with self.store.writer_lock():
+            self.legacy_audit.write_bytes(self.original + suffix)
+            with self.audit.open("ab") as active:
+                active.write(suffix)
+        self.assertEqual(self.migrate("--confirm-reconciled"), (0, "secrets: audit ready\n", ""))
+        self.assertEqual(self.audit.read_bytes(), self.original + suffix)
+        self.assertIsNone(self.store.audit_write_block_reason())
+
+    def test_round_i_confirm_checks_all_batches_and_matches_event_id_not_payload(self):
+        self.assertEqual(self.migrate()[0], 0)
+        before = self.marker.read_bytes()
+        # The conflicting ID is in the second batch and several MB before the reviewed block.
+        later = b'{"name":"other","actor":"active-only"}\n' * 100_000
+        suffix = b'{"old":1}\n{"old":2}\n' + json.dumps({"event_id": self.event_id, "actor": "different"}).encode() + b"\n"
+        active = self.original + later + suffix
+        with self.store.writer_lock():
+            self.legacy_audit.write_bytes(self.original + suffix)
+            self.audit.write_bytes(active)
+        with patch.object(secrets, "_AUDIT_RECONCILE_BATCH", 2):
+            rc, _, err = self.migrate("--confirm-reconciled")
+        self.assertEqual(rc, 2)
+        self.assertIn("reviewed rows already present earlier in the active audit", err)
+        self.assertNotIn(self.event_id, err)
+        self.assertEqual(self.marker.read_bytes(), before)
+        self.assertEqual(self.audit.read_bytes(), active)
+
+    def test_round_i_confirm_refuses_oversized_row_with_fixed_diagnostic(self):
+        self.assertEqual(self.migrate()[0], 0)
+        before = self.marker.read_bytes()
+        oversized = b"PRIVATE_SENTINEL" * secrets._AUDIT_LINE + b"\n"
+        active = self.original + oversized
+        with self.store.writer_lock():
+            self.legacy_audit.write_bytes(active)
+            self.audit.write_bytes(active)
+        self.assertEqual(self.migrate("--confirm-reconciled"), (
+            2, "", "ConfigError: secrets: cannot verify reconciliation with an oversized or incomplete audit row\n"))
+        self.assertEqual(self.marker.read_bytes(), before)
+        self.assertEqual(self.audit.read_bytes(), active)
+
+    def test_round_g_oserror_is_unsafe_not_append_only_change(self):
+        self.assertEqual(self.migrate()[0], 0)
+        with patch.object(secrets, "_legacy_audit_fingerprint", side_effect=PermissionError("PRIVATE_SENTINEL")):
+            self.assertEqual(self.store.audit_write_block_reason(), "audit_legacy_unsafe")
+            rc, out, err = self.migrate("--confirm-reconciled")
+            self.assertEqual((rc, out, err),
+                             (2, "", "ConfigError: " + secrets.AUDIT_BLOCK_MESSAGES["audit_legacy_unsafe"] + "\n"))
+
+
+    def test_round_f_ordinary_writers_fail_until_explicit_migration_and_history_continues(self):
+        self.assertFalse(self.audit.parent.exists())
+        self.assertEqual(self.store.audit_write_block_reason(), "audit_migration_required")
+        legacy_info = self.legacy_audit.stat()
+        error = "ConfigError: " + secrets.AUDIT_BLOCK_MESSAGES["audit_migration_required"] + "\n"
+        with patch.object(secrets, "_legacy_audit_reader", side_effect=AssertionError("ordinary writer imported audit")), \
+                patch("tg_triage.__main__._input_secret", side_effect=AssertionError("prompted before the gate")):
+            for args in (("set", "gh-token"), ("rollback", "gh-token"), ("migrate", "--apply")):
+                with self.subTest(args=args):
+                    self.assertEqual(self.invoke("secrets", *args), (2, "", error))
+            with self.assertRaisesRegex(secrets.AuditMigrationError, "run sudo .*migrate-audit"), self.store.writer():
+                self.fail("writer opened before explicit audit migration")
+        self.assertFalse(self.audit.exists())
+        self.assertFalse(self.marker.exists())
+        self.assertEqual(self.migrate(), (0, "secrets: audit ready\n", ""))
+        self.assertEqual(self.audit.read_bytes(), self.original)
+        self.assertTrue(self.marker.is_file())
+        self.assertIsNone(self.store.audit_write_block_reason())
+        self.assertEqual(json.loads(self.marker.read_bytes()), {
+            "version": 1, "legacy": list(secrets._audit_fingerprint(legacy_info)),
+            "legacy_sha256": hashlib.sha256(self.original).hexdigest()})
+        self.assertNotEqual(self.audit.stat().st_ino, legacy_info.st_ino)
+        with patch.object(secrets, "_legacy_audit_reader", side_effect=AssertionError("re-imported legacy audit")):
+            self.assertEqual(self.install("gh-token", NEXT), (0, "gh-token: OK\n", ""))
+        self.assertTrue(self.audit.read_bytes().startswith(self.original))
+        entries = self.store.history()
+        self.assertEqual([entry["result"] for entry in entries], ["saved_next_start", "ok_restarted"])
+        self.assertEqual(self.audit_lines()[0]["event_id"], self.event_id)
+        self.assertEqual(self.legacy_audit.read_bytes(), self.original)
+        self.assertEqual(self.legacy_audit.stat().st_mtime_ns, legacy_info.st_mtime_ns)
+
+    def test_round_e_explicit_migration_is_idempotent_and_conflict_never_overwrites(self):
+        self.assertEqual(self.migrate(), (0, "secrets: audit ready\n", ""))
+        inode = self.audit.stat().st_ino
+        self.assertEqual(self.migrate(), (0, "secrets: audit ready\n", ""))
+        self.assertEqual(self.audit.stat().st_ino, inode)
+        self.assertEqual(self.audit.read_bytes(), self.original)
+        different = b"DIFFERENT_AUDIT_SENTINEL\n"
+        self.audit.write_bytes(different)
+        self.marker.write_bytes(b"")  # The empty receipt from Round E must not authorize writes.
+        expected = (2, "", "ConfigError: secrets: audit destination differs from the legacy log or is not empty\n")
+        self.assertEqual(self.migrate(), expected)
+        with self.assertRaisesRegex(secrets.AuditMigrationError, "audit not initialized"), self.store.writer():
+            self.fail("writer opened an unrelated audit")
+        self.assertEqual(self.audit.read_bytes(), different)
+        self.assertEqual(self.legacy_audit.read_bytes(), self.original)
+        self.assertEqual(self.marker.read_bytes(), b"")
+        self.assertEqual(self.store.audit_write_block_reason(), "audit_migration_required")
+        self.audit.write_bytes(self.original)
+        self.assertEqual(self.migrate()[0], 0)
+        self.assertIsNone(self.store.audit_write_block_reason())
+        self.assertEqual(self.audit.stat().st_ino, inode)
+
+    def test_round_e_failed_copy_leaves_no_destination_and_fresh_install_works(self):
+        def fail_after_write(_source, target, _limit):
+            target.write(b"partial")
+            raise OSError("AUDIT_COPY_SENTINEL")
+
+        with patch.object(secrets.shutil, "copyfileobj", side_effect=fail_after_write):
+            self.assertEqual(self.migrate(), (2, "", "ConfigError: secrets: local file operation failed\n"))
+        self.assertFalse(self.marker.exists())
+        self.assertEqual(list(self.audit.parent.iterdir()), [])
+        self.assertEqual(self.legacy_audit.read_bytes(), self.original)
+        self.legacy_audit.unlink()
+        self.assertIn("legacy audit missing or unreadable", self.migrate()[2])
+        self.assertFalse(self.audit.exists())
+        self.audit.write_bytes(b"unknown previous data\n")
+        self.assertIn("destination differs", self.migrate("--no-legacy")[2])
+        self.assertFalse(self.marker.exists())
+        self.audit.write_bytes(b"")
+        self.assertEqual(self.migrate("--no-legacy"), (0, "secrets: audit ready\n", ""))
+        self.assertEqual(self.audit.read_bytes(), b"")
+        self.assertIsNone(json.loads(self.marker.read_bytes())["legacy"])
+
+    def test_round_f_legacy_change_blocks_all_writers_and_confirmation_does_not_append(self):
+        self.assertIn("--no-legacy refused", self.migrate("--no-legacy")[2])
+        self.assertFalse(self.marker.exists())
+        self.assertEqual(self.migrate()[0], 0)
+        marker = self.marker.read_bytes()
+        self.assertEqual(self.install("gh-token", NEXT)[0], 0)
+        active = self.audit.read_bytes()
+        self.assertEqual(self.migrate()[0], 0, "a repeat does not compare the active audit's legitimate tail")
+        late = b'{"late":"old writer"}\n'
+        self.legacy_audit.write_bytes(self.original + late)
+        self.assertEqual(self.store.audit_write_block_reason(), "audit_legacy_changed")
+        with patch.object(secrets, "_legacy_audit_reader", side_effect=AssertionError("ordinary writer opened legacy")):
+            self.assertIn("legacy audit changed", self.install("gh-token", NEXT)[2])
+            with self.assertRaisesRegex(secrets.AuditMigrationError, "legacy audit changed"), self.store.writer():
+                self.fail("writer opened after the legacy log changed")
+        self.assertIn("legacy audit changed", self.migrate()[2])
+        self.assertIn("append the reviewed legacy audit suffix", self.migrate("--confirm-reconciled")[2])
+        self.assertEqual(self.audit.read_bytes(), active)
+        self.assertEqual(self.marker.read_bytes(), marker)
+        self.audit.write_bytes(active + late)  # In the runbook, Owner appends under writer_lock.
+        self.assertEqual(self.migrate("--confirm-reconciled"), (0, "secrets: audit ready\n", ""))
+        self.assertEqual(self.audit.read_bytes(), active + late)
+        self.assertIsNone(self.store.audit_write_block_reason())
+        self.assertEqual(self.legacy_audit.read_bytes(), self.original + late)
+        # A second rollback must work even though old and new appends are now interleaved.
+        another = b'{"late":"second rollback"}\n'
+        self.legacy_audit.write_bytes(self.original + late + another)
+        self.audit.write_bytes(active + late + another)
+        self.assertEqual(self.migrate("--confirm-reconciled")[0], 0)
+        self.assertEqual(self.audit.read_bytes(), active + late + another)
+        self.assertIsNone(self.store.audit_write_block_reason())
+        # Matching sizes and an apparent suffix are not enough if old bytes were rewritten.
+        self.legacy_audit.write_bytes(b"!" + self.original[1:] + late + another)
+        self.assertIn("not an append-only continuation", self.migrate("--confirm-reconciled")[2])
+
+    def test_round_e_publish_cannot_overwrite_a_destination_that_appears_during_copy(self):
+        native_link = os.link
+        competing = b"existing destination must remain\n"
+
+        def publish(source, destination, *, follow_symlinks):
+            self.assertFalse(follow_symlinks)
+            self.assertEqual(Path(source).read_bytes(), self.original)
+            destination.write_bytes(competing)
+            return native_link(source, destination, follow_symlinks=follow_symlinks)
+
+        with patch.object(secrets.os, "link", side_effect=publish):
+            self.assertEqual(self.migrate(), (2, "", "ConfigError: secrets: local file operation failed\n"))
+        self.assertFalse(self.marker.exists())
+        self.assertEqual(list(self.audit.parent.iterdir()), [self.audit])
+        self.assertEqual(self.audit.read_bytes(), competing)
+        self.assertEqual(self.legacy_audit.read_bytes(), self.original)
+
+    def test_round_e_missing_active_log_after_cutover_is_not_reimported(self):
+        self.assertEqual(self.migrate()[0], 0)
+        self.audit.unlink()
+        rc, out, err = self.migrate()
+        self.assertEqual((rc, out), (2, ""))
+        self.assertIn("migrated audit is missing", err)
+        self.assertFalse(self.audit.exists())
+        with patch.object(secrets, "_legacy_audit_reader", side_effect=AssertionError("re-imported legacy audit")):
+            with self.store.writer():
+                self.assertEqual(self.audit.read_bytes(), b"")
+        self.assertEqual(self.legacy_audit.read_bytes(), self.original)
+
+    def test_round_e_migration_rejects_nonroot_before_touching_audit(self):
+        with patch.object(secrets, "PLATFORM", secrets.Platform(unix=False, euid=lambda: 1000)):
+            self.assertEqual(self.migrate(), (2, "", "ConfigError: secrets: run write commands with sudo\n"))
+        self.assertFalse(self.audit.parent.exists())
+        self.assertFalse(self.marker.exists())
+
+
+class AuditLogrotateTests(unittest.TestCase):
+    def test_round_g_logrotate_debug_detects_directory_and_glob_even_when_log_is_missing(self):
+        with tempfile.TemporaryDirectory() as temp:
+            config = Path(temp) / "logrotate.conf"
+            config.touch()
+            with patch.object(secrets, "LOGROTATE_CONFIG", config), patch.object(secrets.subprocess, "run") as run:
+                for rule in ("/var/log/tg-triage/secrets-audit.log", "/var/log/tg-triage/*", "/var/log/*/*.log"):
+                    with self.subTest(rule=rule):
+                        run.return_value = SimpleNamespace(stderr=f"rotating pattern: {rule} daily\n", stdout="")
+                        with self.assertRaisesRegex(secrets.AuditMigrationError, "logrotate covers"):
+                            secrets.check_legacy_logrotate()
+                self.assertEqual(run.call_args.args[0], [
+                    "/usr/sbin/logrotate", "--debug", "--state", "/dev/null", str(config)])
+                self.assertTrue(run.call_args.kwargs["check"])
+                run.return_value = SimpleNamespace(stderr="rotating pattern: /var/log/tg-triage-other/*.log daily\n", stdout="")
+                secrets.check_legacy_logrotate()
+                run.side_effect = subprocess.CalledProcessError(1, [], stderr="PRIVATE_SENTINEL")
+                with self.assertRaisesRegex(secrets.AuditMigrationError, "^secrets: cannot verify logrotate rules"):
+                    secrets.check_legacy_logrotate()
 
 
 class CutoverTests(SecretFixture):
