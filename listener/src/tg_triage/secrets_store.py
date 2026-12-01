@@ -230,7 +230,9 @@ def _check_stat(path, name, platform, *, follow=False):
         raise SecretError(name, "bad_mode") from None
 
 
-def _read_secret(path, name, scope, platform, *, follow=False):
+def _read_secret(path, name, scope, platform, *, follow=False, legacy=False):
+    """Read one secret. `legacy` is only for migrate sources: the old loaders stripped
+    surrounding whitespace, so a pre-cutover file such as " key\\n" must migrate as "key"."""
     _check_stat(path, name, platform, follow=follow)
     try:
         if name == "model-key.json":
@@ -240,10 +242,12 @@ def _read_secret(path, name, scope, platform, *, follow=False):
                 value = read_key(path, scope, environ={}, group_name="tglistener")
             except ProviderError:
                 raise SecretError(name, "bad_format") from None
+            if legacy and isinstance(value, str):
+                value = value.strip()
         elif name in ("router-key", "assistant-github-token"):
             from .config import _assistant_token
 
-            value = _assistant_token(path, name=name, platform=platform)
+            value = _assistant_token(path, name=name, platform=platform, strip_all=legacy)
             if value is None:  # It existed at stat time, so an empty file is invalid.
                 raise SecretError(name, "bad_format")
         elif name == "admin-password":
@@ -252,7 +256,8 @@ def _read_secret(path, name, scope, platform, *, follow=False):
             _validate_hash(value)
             return value.strip().decode("ascii")
         else:
-            value = path.read_text(encoding="utf-8").rstrip("\r\n")
+            value = path.read_text(encoding="utf-8")
+            value = value.strip() if legacy else value.rstrip("\r\n")
         return _validate_text(name, value)
     except FileNotFoundError:
         raise SecretError(name, "missing") from None
@@ -785,6 +790,8 @@ def migration_plan(data, env_file, store, scope, *, required):
     for var, value in _legacy_env(env_file, LEGACY_ENV).items():
         name = LEGACY_ENV[var]
         try:
+            # Whitespace is never part of a valid key. None marks an unparsable line (bad_format).
+            value = value.strip() if isinstance(value, str) else value
             items[name] = MigrationItem(name, format_value(name, value, scope))
         except SecretError as error:
             handle(error)
@@ -801,7 +808,7 @@ def migration_plan(data, env_file, store, scope, *, required):
             path = Path(raw)
             if not path.is_absolute():
                 raise SecretError(name, "bad_format")
-            value = _read_secret(path, name, scope, store.platform, follow=True)
+            value = _read_secret(path, name, scope, store.platform, follow=True, legacy=True)
             prepared = format_value(name, value, scope, existing_hash=name == "admin-password")
             if not path.resolve().is_relative_to(store.paths.dir.resolve()):
                 cleanup.append(str(path))
