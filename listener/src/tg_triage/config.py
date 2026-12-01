@@ -700,8 +700,11 @@ def _parse_config(data, env, *, include_admin):
     )
 
 
-def _assistant_token(path, *, name=None, platform=None):
-    """Optional plain-text secret, with the same Unix access rules as model keys."""
+def _assistant_token(path, *, name=None, platform=None, strip_all=False):
+    """Optional plain-text secret, with the same Unix access rules as model keys.
+
+    `strip_all` keeps the pre-cutover loader behaviour (surrounding whitespace removed); only
+    migrate sets it, files in the secrets directory are still read strictly."""
     if not path:
         return None
     label = name or "assistant-github-token"
@@ -711,7 +714,7 @@ def _assistant_token(path, *, name=None, platform=None):
         with target.open("rb") as stream:
             _validate_admin_secret_stat(os.fstat(stream.fileno()), name=label, platform=platform)
             value = stream.read().decode("utf-8")
-        token = value.rstrip("\r\n") if name else value.strip()
+        token = value.rstrip("\r\n") if name and not strip_all else value.strip()
         if any(ord(ch) < 33 or ord(ch) == 127 for ch in token):
             raise secrets.SecretError(label, "bad_format")
         return token or None

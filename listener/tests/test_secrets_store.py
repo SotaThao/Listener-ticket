@@ -305,6 +305,39 @@ class StorageTests(SecretFixture):
         self.assertEqual(self.store.read("gh-token"), FAKE_SECRET_TOKEN)
         self.assertEqual(self.store.read("assistant-github-token"), FAKE_SECRET_TOKEN)
 
+    def test_migrate_strips_whitespace_around_legacy_keys_but_secrets_dir_stays_strict(self):
+        # gw-01 case 2026-11-27: the old router key file was " <key>\n"; the old loader stripped it.
+        env_path = self.root / "legacy.env"
+        env_path.write_text(f'GH_TOKEN="  {FAKE_SECRET_TOKEN} "\nTG_API_HASH=" {FAKE_HASH}"\n', encoding="utf-8")
+        legacy = {"router-key": FAKE_ROUTER_KEY, "assistant-github-token": FAKE_READ_TOKEN}
+        old = {name: put_test_secret(self.root / "legacy", name, value) for name, value in legacy.items()}
+        for name, path in old.items():
+            with open(path, "r+b") as stream:  # Same file, so owner and mode are unchanged.
+                stream.write(f" \t{legacy[name]}  \n".encode())
+                stream.truncate()
+        source = self.source
+        for (table, key), name in secrets.LEGACY_TOML.items():
+            if name in old:
+                source = source.replace(f"[{table}]\n", f"[{table}]\n{key} = {json.dumps(old[name].as_posix())}\n")
+        self.assertNotEqual(source, self.source)
+        for file in self.directory.iterdir():
+            file.unlink()
+        self.directory.rmdir()
+        self.configure(source, credentials={})
+        rc, plan, err = self.invoke("secrets", "migrate", "--env-file", str(env_path), "--apply")
+        self.assertEqual((rc, err), (0, ""))
+        self.assertRegex(plan, rf"(?m)^  router-key {len(FAKE_ROUTER_KEY)}$")
+        self.assertEqual(self.store.read("router-key"), FAKE_ROUTER_KEY)
+        self.assertEqual(self.store.read("assistant-github-token"), FAKE_READ_TOKEN)
+        self.assertEqual(self.store.read("gh-token"), FAKE_SECRET_TOKEN)
+        self.assertEqual(self.store.read("tg-api-hash"), FAKE_HASH)
+        for value in (FAKE_ROUTER_KEY, FAKE_READ_TOKEN, FAKE_SECRET_TOKEN, FAKE_HASH):
+            self.assertNotIn(value, plan + err)
+        # Strictness after cut-over is unchanged: a padded file in the secrets dir is rejected.
+        self.put("router-key", " " + FAKE_ROUTER_KEY)
+        with self.assertRaisesRegex(secrets.SecretError, "^router-key: bad_format$"):
+            self.store.read("router-key")
+
     def test_migrate_copies_a_github_token_shared_by_env_and_assistant_file(self):
         # gw-01 case 2026-11-27: GH_TOKEN and [assistant] github_token_file hold the same value.
         env_path = self.root / "legacy.env"
