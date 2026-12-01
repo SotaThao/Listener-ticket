@@ -235,7 +235,7 @@ class Pipeline:
             sender = sender._rules_sender_raw
 
         def guarded(chat_id, message_id, text):
-            if chat_id != self.config.telegram.ops_chat_id:
+            if not group_notices.is_ops_target(self.config.telegram, chat_id):
                 from .rules_pending_store import RulesHalt
                 LOG.error('H7: rules text send refused for non-ops chat_id=%s', chat_id)
                 raise RulesHalt('H7: rules text send to non-ops chat refused')

@@ -14,7 +14,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock, Mock, patch
 
-from tg_triage import admin, classification_log, collection_log
+from tg_triage import admin, classification_log, collection_log, secret_ipc
 from tg_triage.__main__ import main
 from tg_triage.config import ConfigError, load_admin_config, load_config
 from tg_triage.store import Store
@@ -42,6 +42,8 @@ ALTER TABLE classification_tool_calls ADD COLUMN args_full_json TEXT;
 """
 PASSWORD = "test password"
 NOW = 1_800_000_000.0
+UI_JOB_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+SECRET_SENTINEL = "G2_JOB_CREDENTIAL_NEVER_REFLECT_41"
 CHAT = -1001234567890
 URL = "https://github.com/owner/repo/issues/42"
 SCRIPT = "<script>alert('hello')</script>"
@@ -270,6 +272,187 @@ class AdminServiceTests(unittest.TestCase):
         self.assertEqual(self.request("/", headers={"Host": host})[0], 200)
         self.assertEqual(self.request("/api/login", method="POST", body={"password": PASSWORD},
                                       headers={"Host": host, "Origin": "http://evil.com:8787"})[0], 403)
+
+    def secret_session(self, client=None):
+        self.server.secret_store = Mock()
+        self.server.secret_store.status.return_value = []
+        self.server.secret_client = client
+        cookie = self.cookie()
+        status, headers, raw = self.request("/api/secrets", cookie=cookie)
+        self.assertEqual(status, 200)
+        self.assert_headers(headers)
+        csrf = json.loads(raw)["csrf_token"]
+        self.assertRegex(csrf, r"^[a-f0-9]{64}$")
+        return cookie, {
+            "Origin": f"http://127.0.0.1:{self.server.server_port}",
+            "X-CSRF-Token": csrf, "Idempotency-Key": UI_JOB_ID,
+        }
+
+    def write_secret(self, cookie, headers, *, path="/api/secrets/gh-token", **overrides):
+        body = {"confirm_password": PASSWORD, "value": SECRET_SENTINEL, "expires_at": None,
+                "verify": True, "restart": False, "bot_ref": None, "model_ref": None}
+        body.update(overrides)
+        status, response_headers, raw = self.request(path, method="POST", cookie=cookie, body=body, headers=headers)
+        for private in (SECRET_SENTINEL, PASSWORD):
+            self.assertNotIn(private, raw.decode())
+            self.assertNotIn(private, str(response_headers))
+        return status, response_headers, json.loads(raw)
+
+    def test_s6_write_checks_origin_csrf_allowlist_and_schema_before_ipc(self):
+        client = Mock(side_effect=secret_ipc.RemoteError("helper_unavailable"))
+        cookie, headers = self.secret_session(client)
+        self.assertEqual(self.write_secret(None, headers)[0], 401)
+        for origins in ({}, {"Origin": "null"}, {"Origin": "https://127.0.0.1:" + str(self.server.server_port)},
+                        {"Origin": "http://untrusted.invalid", "X-Forwarded-Host": "untrusted.invalid"}):
+            attempt = {name: value for name, value in headers.items() if name != "Origin"}
+            attempt.update(origins)
+            self.assertEqual(self.write_secret(cookie, attempt)[::2], (403, {"error": "csrf"}))
+        new_cookie = self.cookie()
+        blocked = self.write_secret(new_cookie, headers)
+        self.assertEqual(blocked[::2], (403, {"error": "csrf"}))
+        self.assertNotEqual(headers["X-CSRF-Token"],
+                            json.loads(self.request("/api/secrets", cookie=new_cookie)[2])["csrf_token"])
+        self.assertEqual(self.write_secret(cookie, headers, path="/api/secrets/admin-password")[0], 404)
+        for overrides in ({"actor": SECRET_SENTINEL}, {"extra": SECRET_SENTINEL}, {"restart": 1},
+                          {"restart": True, "bot_ref": None}, {"confirm_password": "a" * 1025}):
+            self.assertEqual(self.write_secret(cookie, headers, **overrides)[0], 400)
+        self.assertEqual(self.write_secret(cookie, headers, expires_at="2026-02-30")[::2],
+                         (400, {"error": "bad_format"}))
+        self.assertEqual(self.write_secret(cookie, headers, value="x" * 4097)[0], 400)
+        self.assertEqual(self.write_secret(cookie, headers, value="x" * 16384)[0], 413)
+        self.assertEqual([call.args[0] for call in client.call_args_list], ["status", "status"])
+
+    def test_s6_shared_password_counter_reauth_does_not_logout_or_rotate_sid(self):
+        client = Mock(side_effect=secret_ipc.RemoteError("helper_unavailable"))
+        cookie, headers = self.secret_session(client)
+        self.assertEqual(self.login("false-one")[0], 401)
+        self.assertEqual(self.login("false-two")[0], 401)
+        for _ in range(2):
+            status, response_headers, body = self.write_secret(cookie, headers, confirm_password="false-three")
+            self.assertEqual((status, body), (401, {"error": "reauth_failed"}))
+            self.assertIsNone(response_headers["Set-Cookie"])
+        self.assertEqual(self.request("/api/me", cookie=cookie)[0], 200)
+        status, response_headers, body = self.write_secret(cookie, headers, confirm_password="false-five")
+        self.assertEqual((status, body), (429, {"error": "locked", "retry_after": 600}))
+        self.assertEqual(response_headers["Retry-After"], "600")
+        self.assertEqual(self.login()[0], 429)
+        self.assertEqual(self.write_secret(cookie, headers)[0], 429)
+        self.now += 600
+        self.assertEqual(self.write_secret(cookie, headers)[::2], (503, {"error": "helper_unavailable"}))
+        self.assertEqual(self.request("/api/me", cookie=cookie)[0], 200)
+
+    def test_s6_slow_or_malformed_body_rejected_without_admission(self):
+        client = Mock(side_effect=secret_ipc.RemoteError("helper_unavailable"))
+        cookie, headers = self.secret_session(client)
+        for extra, payload, expected in (
+            ([], b'{"value":"G2_JOB_CREDENTIAL_NEVER_REFLECT_41","value":"dup"}', 400),
+            ([("Origin", headers["Origin"])], b"{}", 403),
+            ([("Content-Encoding", "gzip")], b"{}", 415),
+            ([("Content-Length", "2")], b"{}", 400),
+            ([("Transfer-Encoding", "chunked")], b"{}", 415),
+        ):
+            with self.subTest(extra=extra):
+                with contextlib.closing(http.client.HTTPConnection(*self.server.server_address, timeout=2)) as conn:
+                    conn.putrequest("POST", "/api/secrets/gh-token")
+                    for key, value in {**headers, "Cookie": cookie, "Content-Type": "application/json",
+                                       "Content-Length": str(len(payload))}.items():
+                        conn.putheader(key, value)
+                    for key, value in extra:
+                        conn.putheader(key, value)
+                    conn.endheaders(payload)
+                    response = conn.getresponse()
+                    self.assertEqual(response.status, expected)
+                    self.assertNotIn(SECRET_SENTINEL.encode(), response.read())
+        with patch.object(admin, "SECRET_BODY_SECONDS", .1):
+            with contextlib.closing(http.client.HTTPConnection(*self.server.server_address, timeout=2)) as conn:
+                conn.request("POST", "/api/secrets/gh-token", b"{", {
+                    **headers, "Cookie": cookie, "Content-Type": "application/json", "Content-Length": "30",
+                })
+                response = conn.getresponse()
+                self.assertEqual((response.status, json.loads(response.read())),
+                                 (408, {"error": "request_timeout"}))
+        self.assertEqual([call.args[0] for call in client.call_args_list], ["status"])
+
+    def test_s1_ack_and_poll_contract_survives_new_login_without_echo(self):
+        calls = []
+        jobs = {}
+        disconnect = False
+        stamp = "2026-11-27T05:00:00+00:00"
+
+        def client(op, args):
+            nonlocal disconnect
+            if op == "status":
+                return {"bot": {"state": "running", "pid": 100, "instance": "f" * 32},
+                        "write_ready": True, "previous": {}, "model": None, "active_job": None}
+            if op in ("set", "rollback"):
+                calls.append((op, dict(args)))
+                jobs.setdefault(args["id"], {"id": args["id"], "name": args["name"], "actor": args["actor"],
+                                             "action": op, "phase": "stopping", "stored": True,
+                                             "check": "write_unconfirmed", "started_at": stamp, "finished_at": None,
+                                             "result": None, "value": SECRET_SENTINEL, "password": PASSWORD})
+                if disconnect:
+                    raise secret_ipc.RemoteError("submission_unknown")
+            return {"job": jobs[args["id"]]}
+
+        cookie, headers = self.secret_session(client)
+        disconnect = True
+        with contextlib.redirect_stderr(io.StringIO()) as err, contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(self.write_secret(cookie, headers)[::2], (503, {"error": "submission_unknown"}))
+        self.assertNotIn(SECRET_SENTINEL, err.getvalue() + out.getvalue())
+        self.assertNotIn(PASSWORD, err.getvalue() + out.getvalue())
+        status, _, raw = self.request("/api/secrets/jobs/" + UI_JOB_ID, cookie=cookie)
+        self.assertEqual(status, 200)
+        self.assertNotIn(SECRET_SENTINEL.encode(), raw)
+        self.assertNotIn(PASSWORD.encode(), raw)
+        origin_actor = json.loads(raw)["job"]["actor"]
+        self.assertRegex(origin_actor, r"^admin-ui\.[a-f0-9]{12}$")
+        self.assertNotIn("confirm_password", calls[0][1])
+        self.assertEqual(calls[0][1]["value"], SECRET_SENTINEL)
+        self.request("/api/logout", method="POST", cookie=cookie)
+        self.assertEqual(self.request("/api/secrets/jobs/" + UI_JOB_ID, cookie=cookie)[0], 401)
+        disconnect = False
+        new_cookie, new_headers = self.secret_session(client)
+        status, extra, result = self.write_secret(new_cookie, new_headers)
+        self.assertEqual(status, 202)
+        self.assertEqual(extra["Location"], "/api/secrets/jobs/" + UI_JOB_ID)
+        self.assertEqual(result["job"]["actor"], origin_actor)
+        self.assertNotEqual(calls[1][1]["actor"], origin_actor)
+        self.assertEqual(len(jobs), 1)
+        jobs[UI_JOB_ID].update(phase="done", finished_at=stamp, result={
+            "code": "saved_next_start", "unit_pid": None, "effective": "next_start", "raw": SECRET_SENTINEL,
+        })
+        self.assertEqual(self.write_secret(new_cookie, new_headers)[0], 200)
+        self.assertEqual(self.request("/api/secrets/jobs/" + UI_JOB_ID, cookie=new_cookie)[0], 200)
+
+    def test_s8_helper_fallback_and_history_recovery_are_read_only(self):
+        ready = False
+        event = {"ts": "2026-11-26T12:00:00+00:00", "action": "migrate", "name": "admin-password",
+                 "actor": "local", "source": "migrate", "result": "saved_next_start",
+                 "length": 500, "value": SECRET_SENTINEL, "hash": PASSWORD}
+
+        def client(op, _args):
+            if not ready:
+                raise secret_ipc.RemoteError("helper_incompatible")
+            if op == "status":
+                return {"bot": {"state": "stopped", "pid": None, "instance": None},
+                        "model": None, "previous": {}, "active_job": None, "write_ready": True}
+            return {"entries": [event] * 11}
+
+        cookie, headers = self.secret_session(client)
+        _, _, raw = self.request("/api/secrets", cookie=cookie)
+        self.assertEqual(json.loads(raw)["helper"], {"available": False, "write_ready": False})
+        self.assertEqual(self.write_secret(cookie, headers)[::2], (503, {"error": "helper_incompatible"}))
+        self.assertEqual(self.request("/api/secrets/history", cookie=cookie)[0], 503)
+        ready = True
+        status, _, raw = self.request("/api/secrets/history", cookie=cookie)
+        self.assertEqual(status, 200)
+        rows = json.loads(raw)["entries"]
+        self.assertEqual(len(rows), 10)
+        self.assertEqual(set(rows[0]), {"ts", "action", "name", "actor", "source", "result"})
+        self.assertNotIn(SECRET_SENTINEL.encode(), raw)
+        self.assertNotIn(PASSWORD.encode(), raw)
+        self.assertEqual(self.request("/api/secrets/history?limit=20", cookie=cookie)[0], 400)
+        self.assertEqual(self.request("/api/secrets/history", method="PUT", cookie=cookie)[0], 405)
 
     def test_static_whitelist_with_and_without_resources(self):
         package = self.root / "tg_triage"

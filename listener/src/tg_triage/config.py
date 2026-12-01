@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import math
 import os
@@ -419,6 +420,15 @@ def load_secrets_setup(path, environ=None):
     data = _read_toml(path)
     env = os.environ if environ is None else environ
     return _parse_config(data, env, include_admin=True), data
+
+
+def secret_model_status(model):
+    identity = "\0".join((model.provider, model.base_url, model.name, str(model.cloud_consent))).encode("utf-8")
+    parts = urlsplit(model.base_url)
+    if parts.username or parts.password or parts.query or parts.fragment or len(model.base_url) > 1024:
+        raise ConfigError("model.base_url: invalid endpoint")
+    return {"provider": model.provider, "base_url": model.base_url,
+            "ref": hashlib.sha256(identity).hexdigest()}
 
 
 def load_config(path, environ=None, *, validate_only=False, include_admin=False,

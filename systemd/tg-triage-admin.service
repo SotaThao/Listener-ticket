@@ -1,11 +1,12 @@
 [Unit]
 Description=Telegram Triage Admin UI
-After=network-online.target tailscaled.service
-Wants=network-online.target
+After=network-online.target tailscaled.service tg-triage-secretd.service
+Wants=network-online.target tg-triage-secretd.service
 
 [Service]
 User=tglistener
-Group=tglistener
+Group=tg-triage-admin-ipc
+SupplementaryGroups=tglistener
 EnvironmentFile=/etc/agentfleet/tg-triage.env
 ExecStart=/opt/agentfleet/listener/.venv/bin/python -m tg_triage admin --config /etc/tg-triage/listener.toml
 Restart=on-failure
@@ -24,8 +25,10 @@ ProtectHome=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
+Delegate=no
 ReadOnlyPaths=/var/lib/agentfleet/tg
 MemoryMax=256M
+LimitCORE=0
 
 [Install]
 WantedBy=multi-user.target

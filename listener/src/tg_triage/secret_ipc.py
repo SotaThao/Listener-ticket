@@ -1,0 +1,283 @@
+"""The bounded, one-frame local protocol for credential rotation."""
+
+from dataclasses import dataclass
+import ctypes
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import select
+import socket
+import struct
+import sys
+import time
+
+from .secrets_store import parse_expiry
+
+
+DEFAULT_SOCKET = Path("/run/tg-triage-secretd/secretd.sock")
+ADMIN_GROUP = "tg-triage-admin-ipc"
+ADMIN_CGROUP = b"0::/system.slice/tg-triage-admin.service"
+MAX_FRAME = 16 * 1024
+VERSION = 1
+MAX_VALUE = 4096
+WRITE_NAMES = frozenset((
+    "gh-token", "tg-api-id", "tg-api-hash", "tg-proxy-secret",
+    "model-key.json", "router-key", "assistant-github-token",
+))
+WRITE_OPS = frozenset(("set", "rollback"))
+CHECKS = frozenset(("pending", "verified", "format_only", "write_unconfirmed", "skipped", "failed", None))
+PHASES = frozenset((
+    "queued", "validating", "verifying", "saving", "stopping", "starting", "health",
+    "restoring", "rollback_stopping", "rollback_starting", "rollback_health", "done",
+))
+OUTCOMES = frozenset((
+    "ok_restarted", "saved_next_start", "restart_failed_rolled_back", "rollback_failed",
+    "recovery_required", "restart_interrupted", "rollback_restart_failed", "bad_format",
+    "verify_failed", "config_invalid_rolled_back", "write_failed_rolled_back",
+    "bot_state_changed", "interrupted_no_change", "no_previous", "previous_changed",
+    "model_changed",
+))
+_FIELDS = {
+    "status": frozenset(),
+    "history": frozenset(),
+    "job_status": frozenset(("id",)),
+    "set": frozenset(("id", "name", "actor", "value", "expires_at", "verify", "restart",
+                      "bot_ref", "model_ref")),
+    "rollback": frozenset(("id", "name", "actor", "restart", "bot_ref", "prev_ref")),
+}
+_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
+_ACTOR = re.compile(r"admin-ui\.[0-9a-f]{12}")
+_REF = re.compile(r"[0-9a-f]{32,64}")
+PUBLIC_ERRORS = frozenset((
+    "bad_request", "bad_format", "unknown_secret", "busy", "bot_state_changed",
+    "no_previous", "previous_changed", "model_changed", "idempotency_conflict",
+    "rate_limited", "write_not_ready", "history_unavailable", "job_not_found", "job_expired",
+    "helper_incompatible", "helper_unavailable", "submission_unknown",
+))
+
+
+class RemoteError(Exception):
+    def __init__(self, code, retry_after=None):
+        self.code = code if isinstance(code, str) and code in PUBLIC_ERRORS else "helper_incompatible"
+        self.retry_after = retry_after if type(retry_after) is int and 0 < retry_after <= 3600 else None
+        super().__init__(self.code)
+
+
+def valid_id(value):
+    return isinstance(value, str) and _ID.fullmatch(value) is not None
+
+
+def _is_ref(value):
+    return isinstance(value, str) and _REF.fullmatch(value) is not None
+
+
+def _members(pairs):
+    data = {}
+    for key, val in pairs:
+        if key in data:
+            raise ValueError()
+        data[key] = val
+    return data
+
+
+def _nonfinite(_):
+    raise ValueError()
+
+
+def decode_object(raw):
+    try:
+        data = json.loads(raw.decode("utf-8"), object_pairs_hook=_members, parse_constant=_nonfinite)
+        if type(data) is not dict:
+            raise ValueError()
+        return data
+    except (ValueError, RecursionError):
+        raise RemoteError("bad_request") from None
+
+
+def validate_args(op, args):
+    if not isinstance(op, str) or op not in _FIELDS or type(args) is not dict or args.keys() != _FIELDS[op]:
+        raise RemoteError("bad_request")
+    if op in ("status", "history"):
+        return
+    if not valid_id(args["id"]):
+        raise RemoteError("bad_request")
+    if op == "job_status":
+        return
+    name, actor, restart, bot = (args[k] for k in ("name", "actor", "restart", "bot_ref"))
+    if not isinstance(name, str) or name not in WRITE_NAMES:
+        raise RemoteError("unknown_secret")
+    if not isinstance(actor, str) or not _ACTOR.fullmatch(actor) or type(restart) is not bool:
+        raise RemoteError("bad_request")
+    if (restart and not _is_ref(bot)) or (not restart and bot is not None):
+        raise RemoteError("bad_request")
+    if op == "rollback":
+        if not _is_ref(args["prev_ref"]):
+            raise RemoteError("bad_request")
+        return
+    model_ref = args["model_ref"]
+    if (name == "model-key.json" and not _is_ref(model_ref)) or (name != "model-key.json" and model_ref is not None):
+        raise RemoteError("bad_request")
+    value = args["value"]
+    try:
+        if not isinstance(value, str) or not 0 < len(value.encode("utf-8")) <= MAX_VALUE:
+            raise ValueError()
+        if args["expires_at"] is not None:
+            parse_expiry(args["expires_at"])
+    except ValueError:
+        raise RemoteError("bad_format") from None
+    if type(args["verify"]) is not bool:
+        raise RemoteError("bad_request")
+
+
+def decode_request(frame):
+    if frame.keys() != {"v", "op", "args"}:
+        raise RemoteError("bad_request")
+    if type(frame["v"]) is not int or frame["v"] != VERSION:
+        raise RemoteError("helper_incompatible")
+    op, args = frame["op"], frame["args"]
+    validate_args(op, args)
+    return op, args
+
+
+def _timeout(conn, deadline):
+    remain = deadline - time.monotonic()
+    if remain <= 0:
+        raise TimeoutError()
+    conn.settimeout(remain)
+
+
+def _recv(conn, size, deadline):
+    data = bytearray()
+    while len(data) < size:
+        _timeout(conn, deadline)
+        block = conn.recv(size - len(data))
+        if not block:
+            raise RemoteError("bad_request")
+        data.extend(block)
+    return bytes(data)
+
+
+def read_frame(conn, deadline):
+    size = struct.unpack("!I", _recv(conn, 4, deadline))[0]
+    if not 1 <= size <= MAX_FRAME:
+        raise RemoteError("bad_request")
+    raw = _recv(conn, size, deadline)
+    _timeout(conn, deadline)
+    if conn.recv(1):
+        raise RemoteError("bad_request")
+    return decode_object(raw)
+
+
+def send_frame(conn, data, deadline):
+    try:
+        payload = json.dumps(data, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
+    except (ValueError, TypeError, RecursionError):
+        raise RemoteError("bad_request") from None
+    if not 1 <= len(payload) <= MAX_FRAME:
+        raise RemoteError("bad_request")
+    _timeout(conn, deadline)
+    conn.sendall(struct.pack("!I", len(payload)) + payload)
+    conn.shutdown(socket.SHUT_WR)
+
+
+def peer_credentials(conn):
+    if sys.platform != "linux" or not hasattr(socket, "SO_PEERCRED"):
+        raise OSError("peer credentials unavailable")
+    return struct.unpack("=iII", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+
+
+def _peer_pidfd_option():
+    if sys.platform != "linux":
+        raise OSError("peer pidfd unavailable")
+    option = getattr(socket, "SO_PEERPIDFD", None)
+    if option is not None:
+        return option
+    # Linux asm-generic UAPI. Do not guess for architectures with a different SOL_SOCKET ABI.
+    if platform.machine().lower() not in ("x86_64", "amd64", "i386", "i686", "aarch64", "arm64", "riscv64"):
+        raise OSError("peer pidfd unavailable")
+    return 77
+
+
+def read_cgroup(pid):
+    with open(f"/proc/{pid}/cgroup", "rb") as stream:
+        return stream.read(4097)
+
+
+@dataclass
+class Peer:
+    pid: int
+    fd: int
+    cgroup: bytes = ADMIN_CGROUP
+
+    @classmethod
+    def connect(cls, conn, *, uid, gid, cgroup=ADMIN_CGROUP):
+        pid, actual_uid, actual_gid = peer_credentials(conn)
+        if pid <= 0 or (actual_uid, actual_gid) != (uid, gid):
+            raise PermissionError("peer not permitted")
+        # Pin the kernel's socket peer, never open a pidfd using an unpinned numeric PID.
+        fd = conn.getsockopt(socket.SOL_SOCKET, _peer_pidfd_option())
+        try:
+            os.set_inheritable(fd, False)
+            peer = cls(pid, fd, cgroup)
+            peer.check()
+            return peer
+        except BaseException:
+            os.close(fd)
+            raise
+
+    def check(self):
+        poller = select.poll()
+        poller.register(self.fd, select.POLLIN)
+        if poller.poll(0):
+            raise PermissionError("peer exited")
+        identity = read_cgroup(self.pid)
+        if identity != self.cgroup + b"\n" or poller.poll(0):
+            raise PermissionError("peer not permitted")
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        os.close(self.fd)
+
+
+def harden_process():
+    if sys.platform == "linux":
+        # PR_SET_DUMPABLE=0 also handles piped coredumps, unlike RLIMIT_CORE alone.
+        libc = ctypes.CDLL(None, use_errno=True)
+        if libc.prctl(4, 0, 0, 0, 0) != 0:
+            raise OSError("process hardening unavailable")
+
+
+def request(op, args=None, *, path=DEFAULT_SOCKET):
+    args = {} if args is None else args
+    validate_args(op, args)
+    sent = False
+    try:
+        start = time.monotonic()
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+            _timeout(conn, start + 1)
+            conn.connect(os.fspath(path))
+            pid, uid, _ = peer_credentials(conn)
+            if uid != 0 or pid <= 0:
+                raise RemoteError("helper_incompatible")
+            sent = True
+            send_frame(conn, {"v": VERSION, "op": op, "args": args}, start + 1)
+            try:
+                response = read_frame(conn, start + 3)
+            except RemoteError:
+                if op in WRITE_OPS:
+                    raise RemoteError("submission_unknown") from None
+                raise RemoteError("helper_incompatible") from None
+    except (AttributeError, OSError):
+        raise RemoteError("submission_unknown" if sent and op in WRITE_OPS else "helper_unavailable") from None
+    if type(response.get("v")) is not int or response["v"] != VERSION or type(response.get("ok")) is not bool:
+        raise RemoteError("helper_incompatible")
+    if response["ok"] and response.keys() == {"v", "ok", "data"} and type(response["data"]) is dict:
+        return response["data"]
+    error = response.get("error")
+    if response.keys() == {"v", "ok", "error"} and not response["ok"] and type(error) is dict:
+        raise RemoteError(error.get("code"), error.get("retry_after"))
+    raise RemoteError("helper_incompatible")

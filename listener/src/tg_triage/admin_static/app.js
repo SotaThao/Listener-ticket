@@ -87,6 +87,20 @@
   let secretsRequest = null;
   let secretsTimer;
   let secretsSnapshot = null;
+  let secretsData = null;
+  let secretEditor = null;
+  let openingSecretEditor = false;
+  let secretPendingId = null;
+  let secretSubmission = null;
+  let secretLastDoneId = null;
+  let secretAccepted = false;
+  let secretRetryId = null;
+  let secretWatch = null;
+  let secretPollTimer;
+  let secretPollDelay = 1000;
+  let secretHistoryRequest = null;
+  const secretIdKey = "listener-admin.secret-job";
+  const secretIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
   function element(tag, className, value) {
     const node = document.createElement(tag);
@@ -804,9 +818,17 @@
 
   async function request(path, options) {
     const current = session;
-    const response = await fetch(path, options);
+    const secretPost = path.startsWith("/api/secrets/") && options?.method === "POST";
+    const pending = fetch(path, options);
+    options = null;
+    const response = await pending;
     if (current !== session) return null;
     if (response.status === 401 && path !== "/api/login") {
+      if (secretPost) {
+        const rejected = await response.clone().json().catch(() => null);
+        if (current !== session) return null;
+        if (rejected?.error === "reauth_failed") return response;
+      }
       showLogin(active ? "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại." : "");
       return null;
     }
@@ -874,53 +896,612 @@
     setText($("expiry-message"), [expired && expired + " key đã hết hạn",
       expiring && expiring + " key sắp hết hạn"].filter(Boolean).join(" · "));
 
-    const cards = payload.secrets.map(item => {
-      const card = element("li", "card");
-      const heading = element("h3");
-      heading.append(element("span", null, item.description), secretBadge(item));
-      const content = element("div", "c");
-      const metadata = element("dl", "secret-details");
-      for (const [label, value] of [
-        ["Bắt buộc", item.required ? "Có" : "Không"],
-        ["Thay lần cuối", item.updated_at?.slice(0, 10)],
-        ["Người thay", item.updated_by],
-        ["Hết hạn", item.expires_at],
-      ]) metadata.append(element("dt", null, label), element("dd", null, value || "—"));
-      content.append(element("code", null, item.name), metadata, secretCommand(item.command));
-      card.append(heading, content);
-      return card;
-    });
-    $("secrets-list").replaceChildren(...cards);
+    const bot = payload.bot;
+    const botLabel = {
+      running: "Đang chạy", stopped: "Đang dừng",
+      transitioning: "Đang chuyển trạng thái", unknown: "Chưa xác nhận"
+    };
+    const indicator = $("secret-bot-state");
+    indicator.dataset.state = bot.state;
+    setText(indicator, "Bot: " + join(botLabel[bot.state], bot.state === "running" ? "PID " + bot.pid : null));
+    let status = "";
+    if (!payload.helper.available) status = "Dịch vụ ghi key chưa chạy trên server. Có thể dùng lệnh CLI.";
+    else if (!payload.helper.write_ready) status = "Chưa thể ghi key. Kiểm tra trạng thái trên server.";
+    setStatus($("secrets-status"), status);
+    if (secretEditor?.botRef && !secretPendingId && bot.state !== "running" && !$("secret-form").hidden) {
+      hideSecretRestart(bot.state);
+    }
+    renderSecretCards(payload);
     const telegram = payload.telegram_session;
     $("telegram-session").replaceChildren(secretBadge(telegram),
       element("p", "batch-note", "Đăng nhập lại bằng CLI khi cần nhập OTP hoặc 2FA."),
       secretCommand(telegram.command));
   }
 
-  async function refreshSecrets() {
-    if (!active || document.hidden || secretsRequest) return;
+  function secretCli(name, action = "set") {
+    return "sudo tg-triage secrets " + action + " " + name;
+  }
+
+  function renderSecretCards(payload) {
+    // Do not replace the panel (or the focused password field) during a metadata refresh.
+    if (secretEditor) {
+      for (const button of $("secrets-list").querySelectorAll("[data-secret-action]")) {
+        button.disabled = true;
+      }
+      return;
+    }
+    const busy = Boolean(payload.active_job || secretPendingId);
+    const signature = JSON.stringify([payload.secrets, payload.helper, payload.previous, busy]);
+    if (signature === secretsSnapshot) return;
+    secretsSnapshot = signature;
+    const focused = document.activeElement?.dataset;
+    const cards = payload.secrets.map(item => {
+      const card = element("li", "card");
+      card.id = "secret-card-" + item.name;
+      const heading = element("h3");
+      heading.append(element("span", null, item.description), secretBadge(item));
+      const content = element("div", "c");
+      const metadata = element("dl", "secret-details");
+      for (const [label, value] of [
+        ["Bắt buộc", item.required ? "Có" : "Không"],
+        ["Thay lần cuối", secretDate(item.updated_at)],
+        ["Người thay", item.updated_by],
+        ["Hết hạn", item.expires_at],
+      ]) metadata.append(element("dt", null, label), element("dd", null, value || "—"));
+      content.append(element("code", null, item.name), metadata);
+      const previous = payload.previous[item.name];
+      if (item.name !== "admin-password" && payload.helper.write_ready && previous) {
+        const actions = element("div", "secret-actions");
+        for (const [action, text] of [["set", "Thay key"], ["rollback", "Quay về key trước"]]) {
+          const button = element("button", "action-btn", text);
+          button.type = "button";
+          button.dataset.secretAction = action;
+          button.dataset.secretName = item.name;
+          button.disabled = busy || (action === "rollback" && !previous.available);
+          button.addEventListener("click", () => openSecretEditor(item.name, action));
+          actions.append(button);
+        }
+        content.append(actions);
+      } else {
+        const cliOnly = item.name === "admin-password";
+        const recovery = payload.helper.available && !payload.helper.write_ready && !cliOnly;
+        const message = cliOnly ? "Chỉ đổi trên server." : recovery ? "Kiểm tra trước khi ghi tiếp."
+          : "Lưu bằng CLI không khởi động bot.";
+        const command = cliOnly ? item.command : recovery ? "sudo tg-triage secrets status" : secretCli(item.name);
+        content.append(element("p", "batch-note", message), secretCommand(command));
+      }
+      card.append(heading, content);
+      return card;
+    });
+    $("secrets-list").replaceChildren(...cards);
+    if (focused?.secretName) secretActionFocus(focused.secretName, focused.secretAction);
+  }
+
+  function refreshSecrets() {
+    if (!active || document.hidden) return Promise.resolve(null);
+    if (secretsRequest) return secretsRequest;
     clearTimeout(secretsTimer);
-    const job = {};
-    secretsRequest = job;
-    try {
-      const response = await request("/api/secrets");
-      if (!response) return;
-      if (!response.ok) throw new Error();
-      const payload = await response.json();
-      if (secretsRequest !== job) return;
-      const signature = JSON.stringify(payload);
-      if (secretsSnapshot !== signature) {
+    const refresh = (async () => {
+      try {
+        const response = await request("/api/secrets", { signal: AbortSignal.timeout(8000) });
+        if (!response) return null;
+        if (!response.ok) throw new Error();
+        const payload = await response.json();
+        if (secretsRequest !== refresh) return null;
+        secretsData = payload;
         renderSecrets(payload);
-        secretsSnapshot = signature;
+        if (view === "secrets") resumeSecretTracking(payload.active_job);
+        return payload;
+      } catch {
+        if (secretsRequest === refresh) setStatus($("secrets-status"), "Không đọc được trạng thái key. Đang thử lại…");
+        return null;
+      } finally {
+        if (secretsRequest === refresh) {
+          secretsRequest = null;
+          secretsTimer = setTimeout(refreshSecrets, 60000);
+        }
       }
-      setStatus($("secrets-status"), "");
+    })();
+    secretsRequest = refresh;
+    return refresh;
+  }
+
+  function secretDate(stamp) {
+    if (!stamp) return null;
+    const date = new Date(stamp);
+    return Number.isFinite(date.getTime()) ? date.toLocaleString("vi-VN", {
+      day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit"
+    }) : null;
+  }
+
+  function secretActionFocus(name, action) {
+    const card = $("secret-card-" + name);
+    const button = [...(card?.querySelectorAll("[data-secret-action]") || [])]
+      .find(item => item.dataset.secretAction === action && !item.disabled);
+    (button || $("secrets-title")).focus({ preventScroll: true });
+  }
+
+  function secretId() {
+    // randomUUID is restricted to secure contexts. Admin can be served over HTTP on Tailscale.
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    bytes[6] = (bytes[6] & 15) | 64;
+    bytes[8] = (bytes[8] & 63) | 128;
+    const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
+    return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
+  }
+
+  function rememberSecretId(id) {
+    try {
+      if (id) sessionStorage.setItem(secretIdKey, id);
+      else sessionStorage.removeItem(secretIdKey);
     } catch {
-      if (secretsRequest === job) setStatus($("secrets-status"), "Không đọc được trạng thái key. Đang thử lại…");
+      // History remains available when tab storage is disabled.
+    }
+  }
+
+  function rememberedSecretId() {
+    try {
+      const id = sessionStorage.getItem(secretIdKey);
+      return secretIdPattern.test(id || "") ? id : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function clearSecretInputs() {
+    $("secret-value").value = "";
+    $("secret-confirm").value = "";
+    setText($("secret-value-hint"), "Dán key, không có khoảng trắng.");
+  }
+
+  function clearSecretErrors() {
+    setStatus($("secret-key-error"), "");
+    setStatus($("secret-confirm-error"), "");
+    $("secret-value").removeAttribute("aria-invalid");
+    $("secret-confirm").removeAttribute("aria-invalid");
+  }
+
+  function setSecretPanelRole() {
+    const panel = $("secret-panel");
+    if (phone.matches) {
+      panel.setAttribute("role", "dialog");
+      panel.setAttribute("aria-modal", "true");
+    } else {
+      panel.removeAttribute("role");
+      panel.removeAttribute("aria-modal");
+    }
+  }
+
+  function showSecretEditor(name, action, focus = false) {
+    const panel = $("secret-panel");
+    secretEditor = { name, action, botRef: null, modelRef: null, prevRef: null };
+    ($("secret-card-" + name) || $("secret-resume").parentNode).append(panel);
+    panel.hidden = false;
+    setSecretPanelRole();
+    setText($("secret-panel-title"), (action === "set" ? "Thay " : "Quay về bản trước của ") + name);
+    setText($("secret-submit"), action === "set" ? "Lưu key" : "Xác nhận quay về");
+    const set = action === "set";
+    $("secret-set-fields").hidden = !set;
+    $("secret-value").required = set;
+    $("secret-expiry").value = "";
+    $("secret-verify").checked = true;
+    $("secret-form").hidden = false;
+    $("secret-fields").disabled = false;
+    $("secret-close").disabled = false;
+    setText($("secret-close"), "Huỷ");
+    $("secret-progress").hidden = true;
+    $("secret-recovery-command").replaceChildren();
+    setStatus($("secret-result"), "");
+    setStatus($("secret-resume"), "");
+    clearSecretInputs();
+    clearSecretErrors();
+    updateSecretEditorMetadata(secretsData);
+    if (focus) $(action === "set" ? "secret-value" : "secret-panel-title").focus();
+    if (secretsData) renderSecretCards(secretsData);
+  }
+
+  function updateSecretEditorMetadata(payload) {
+    if (!secretEditor || !payload) return;
+    const { name, action } = secretEditor;
+    const model = name === "model-key.json" && action === "set" ? payload.model : null;
+    const previous = action === "rollback" ? payload.previous[name] : null;
+    const running = payload.bot.state === "running" && Boolean(payload.bot.instance);
+    secretEditor.modelRef = model?.ref ?? null;
+    secretEditor.prevRef = previous?.ref ?? null;
+    secretEditor.botRef = running ? payload.bot.instance : null;
+    if (running) {
+      $("secret-restart-option").hidden = false;
+      $("secret-restart").checked = true;
+      setStatus($("secret-bot-warning"), "");
+    } else {
+      hideSecretRestart(payload.bot.state);
+    }
+    setStatus($("secret-model"), model ? "Nhà cung cấp: " + join(model.provider, model.base_url) : "");
+    setStatus($("secret-previous"), action === "rollback"
+      ? "Bản trước được thay lúc " + (secretDate(previous?.updated_at) || "không rõ ngày") + "."
+      : "");
+    $("secret-submit").disabled = !payload.helper.write_ready || (action === "rollback" && !previous?.ref)
+      || (name === "model-key.json" && action === "set" && !model?.ref);
+  }
+
+  function hideSecretRestart(state) {
+    secretEditor.botRef = null;
+    $("secret-restart-option").hidden = true;
+    $("secret-restart").checked = false;
+    setStatus($("secret-bot-warning"), state === "stopped"
+      ? "Bot đang dừng. Web chỉ lưu key. Bật lại bằng CLI sau khi có GO."
+      : "Chưa xác nhận bot đang chạy. Web chỉ lưu key.");
+  }
+
+  async function openSecretEditor(name, action) {
+    if (openingSecretEditor || secretEditor || secretPendingId) return;
+    openingSecretEditor = true;
+    try {
+      const payload = await refreshSecrets();
+      if (view !== "secrets" || !payload?.helper.write_ready || secretPendingId || secretEditor) return;
+      if (!payload.previous[name] || (action === "rollback" && !payload.previous[name].available)) return;
+      showSecretEditor(name, action, true);
     } finally {
-      if (secretsRequest === job) {
-        secretsRequest = null;
-        secretsTimer = setTimeout(refreshSecrets, 60000);
+      openingSecretEditor = false;
+    }
+  }
+
+  function closeSecretEditor({ force = false, restore = true } = {}) {
+    if (!secretEditor || (secretPendingId && !force)) return;
+    const { name, action } = secretEditor;
+    secretEditor = null;
+    clearSecretInputs();
+    clearSecretErrors();
+    const panel = $("secret-panel");
+    panel.hidden = true;
+    $("secrets-list").after(panel);
+    secretsSnapshot = null;
+    if (secretsData && restore) {
+      renderSecretCards(secretsData);
+      secretActionFocus(name, action);
+    }
+  }
+
+  const rotationSteps = [
+    ["queued", "Chờ xử lý"], ["validating", "Kiểm tra thông tin"], ["verifying", "Kiểm tra key"],
+    ["saving", "Lưu key"], ["stopping", "Dừng bot (có thể tới 3 phút)"], ["starting", "Khởi động bot"],
+    ["health", "Kiểm sức khoẻ"], ["restoring", "Khôi phục bản trước"],
+    ["rollback_stopping", "Dừng bot để phục hồi"], ["rollback_starting", "Khởi động với key cũ"],
+    ["rollback_health", "Kiểm sức khoẻ sau khi phục hồi"]
+  ];
+
+  function secretFeedback(state, tone, message, command = null) {
+    const result = $("secret-result");
+    result.dataset.state = state;
+    result.dataset.tone = tone;
+    setStatus(result, message);
+    $("secret-recovery-command").replaceChildren(...(command ? [secretCommand(command)] : []));
+  }
+
+  function secretProgress(job, note = "") {
+    if (job && (!secretEditor || secretEditor.name !== job.name || secretEditor.action !== job.action)) {
+      closeSecretEditor({ force: true, restore: false });
+      showSecretEditor(job.name, job.action);
+    }
+    if (!secretEditor) {
+      setStatus($("secret-resume"), note || "Đang tìm thao tác đã gửi…");
+      return;
+    }
+    $("secret-fields").disabled = true;
+    $("secret-close").disabled = true;
+    const progress = $("secret-progress");
+    const current = rotationSteps.findIndex(([phase]) => phase === job?.phase);
+    const visible = new Set([job?.phase]);
+    if (job?.stored && current > 3) ["saving", "stopping", "starting", "health"].forEach(step => visible.add(step));
+    if (current >= 7) rotationSteps.slice(7, current + 1).forEach(([phase]) => visible.add(phase));
+    const steps = rotationSteps.flatMap(([phase, title], index) => {
+      if (!visible.has(phase)) return [];
+      const prefix = index < current ? "Xong · " : index === current ? "Đang xử lý · " : "";
+      const li = element("li", null, phase === "saving" && job?.stored ? "Xong · Đã lưu key" : prefix + title);
+      if (index === current) li.setAttribute("aria-current", "step");
+      if (index < current) li.dataset.step = "done";
+      return [li];
+    });
+    const signature = steps.map(step => step.textContent).join("|");
+    if (progress.dataset.steps !== signature) {
+      progress.dataset.steps = signature;
+      progress.replaceChildren(...steps);
+    }
+    progress.hidden = !steps.length;
+    secretFeedback("processing", "neutral", note || (rotationSteps[current]?.[1] ?? "Đang gửi thao tác…"));
+  }
+
+  const secretErrors = {
+    reauth_failed: "Sai mật khẩu Admin.",
+    bad_request: "Thông tin gửi lên không hợp lệ. Hãy đọc lại trạng thái và thử lại.",
+    bad_format: "Key hoặc ngày hết hạn sai định dạng.",
+    verify_failed: "Kiểm tra với dịch vụ thất bại. Xem lại key hoặc thử lại.",
+    config_invalid_rolled_back: "Cấu hình không hợp lệ với key này. Đã khôi phục bản trước, chưa dừng bot.",
+    write_failed_rolled_back: "Không lưu được key. Đã giữ hoặc khôi phục bản trước.",
+    request_timeout: "Gửi thông tin quá chậm. Hãy thử lại.",
+    payload_too_large: "Key hoặc nội dung gửi quá dài.",
+    unsupported_media_type: "Kiểu dữ liệu gửi không được hỗ trợ.",
+    bad_method: "Thao tác không được hỗ trợ.",
+    csrf: "Biểu mẫu đã hết hiệu lực. Hãy thử lại sau khi đọc lại trạng thái.",
+    forbidden: "Không được phép gửi từ trang này.",
+    unknown_secret: "Key này không thể thay trên Web.",
+    no_previous: "Chưa có bản trước để quay về.",
+    previous_changed: "Bản trước đã thay đổi. Hãy xác nhận lại.",
+    model_changed: "Nhà cung cấp model đã thay đổi. Hãy xác nhận lại.",
+    idempotency_conflict: "Mã thao tác đã được dùng. Kiểm tra lịch sử trước khi gửi lại.",
+    busy: "Đang có thao tác thay key hoặc deploy khác.",
+    bot_state_changed: "Trạng thái bot đã thay đổi. Hãy xác nhận lại trước khi lưu."
+  };
+
+  function secretResult(code, job = null, retry = null) {
+    const { name, action } = secretEditor;
+    const operation = action === "rollback" ? "Đã quay về bản trước của " : "Đã thay ";
+    const checked = {
+      format_only: " Chỉ kiểm định dạng.",
+      write_unconfirmed: " Chưa xác nhận được quyền ghi."
+    };
+    if (code === "ok_restarted" || code === "saved_next_start") {
+      const text = code === "ok_restarted" ? " Bot chạy lại, PID " + job.result.unit_pid + "."
+        : " Key có hiệu lực ở lần khởi động tới.";
+      return ["success", "success", operation + name + "." + text + (checked[job.check] || "")];
+    }
+    if (code === "restart_failed_rolled_back") {
+      return ["rolled-back", "warning", "Bot không khoẻ với key mới. Đã quay về key cũ và chạy lại."];
+    }
+    if (code === "rollback_failed" || code === "recovery_required") {
+      return ["rollback-failed", "danger", "Không xác nhận được key cũ đã khôi phục. Kiểm tra trên server.",
+        "sudo tg-triage secrets status"];
+    }
+    if (code === "restart_interrupted") {
+      return ["restart-interrupted", "danger",
+        "Đã khôi phục key cũ trên đĩa. Bot đang chạy có thể vẫn dùng key MỚI. Chạy lệnh bên dưới và kiểm tra bot thủ công trên server. Chỉ khởi động nếu bot đang dừng và đã có GO.",
+        "sudo tg-triage secrets status"];
+    }
+    if (code === "rollback_restart_failed") {
+      return ["restart-interrupted", "danger",
+        "Key cũ đã khôi phục, chưa xác nhận bot chạy lại khoẻ. Kiểm tra trạng thái trước. Chỉ chạy lệnh nếu bot đang dừng và đã có GO.",
+        "sudo systemctl start tg-triage"];
+    }
+    if (["busy", "bot_state_changed", "rate_limited", "locked"].includes(code)) {
+      const timeToRetry = Number.isFinite(retry) ? " Thử lại sau " + time(Date.now() / 1000 + retry) + "." : "";
+      const text = code === "rate_limited" ? "Quá 10 lần ghi mỗi giờ."
+        : code === "locked" ? "Xác thực tạm khóa." : secretErrors[code];
+      return ["busy", "warning", text + timeToRetry];
+    }
+    if (["helper_unavailable", "helper_incompatible", "write_not_ready", "history_unavailable",
+      "interrupted_no_change"].includes(code)) {
+      const text = code === "interrupted_no_change" ? "Thao tác bị ngắt trước khi ghi key."
+        : code === "write_not_ready" ? "Dịch vụ ghi key chưa sẵn sàng. Kiểm tra trên server."
+        : "Dịch vụ ghi key chưa chạy trên server.";
+      return ["helper", "warning", text, code === "write_not_ready" ? "sudo tg-triage secrets status" : secretCli(name, action)];
+    }
+    return ["input", "danger", Object.hasOwn(secretErrors, code) ? secretErrors[code] : secretErrors.bad_request];
+  }
+
+  function paintSecretTerminal(code, job = null, retry = null) {
+    const message = secretResult(code, job, retry);
+    const retryable = message[0] === "input" || code === "bot_state_changed";
+    $("secret-progress").hidden = true;
+    $("secret-close").disabled = false;
+    setText($("secret-close"), "Đóng");
+    $("secret-fields").disabled = !retryable;
+    $("secret-form").hidden = !retryable;
+    if (code === "reauth_failed" || code === "bad_format" || code === "verify_failed") {
+      const confirm = code === "reauth_failed";
+      const field = $(confirm ? "secret-confirm" : "secret-value");
+      field.setAttribute("aria-invalid", "true");
+      setStatus($(confirm ? "secret-confirm-error" : "secret-key-error"), message[2]);
+      $("secret-result").hidden = true;
+      if (view === "secrets" && !document.hidden) field.focus();
+    } else {
+      secretFeedback(...message);
+      if (view === "secrets" && !document.hidden && !retryable) $("secret-close").focus();
+    }
+  }
+
+  function stopSecretPolling() {
+    clearTimeout(secretPollTimer);
+    secretWatch?.controller.abort();
+  }
+
+  function finishSecretTracking() {
+    secretPendingId = null;
+    secretAccepted = false;
+    secretRetryId = null;
+    secretPollDelay = 1000;
+    rememberSecretId(null);
+    stopSecretPolling();
+  }
+
+  function updateSecretJob(job) {
+    if (job.phase !== "done") {
+      secretProgress(job);
+      return;
+    }
+    if (!secretEditor || secretEditor.name !== job.name || secretEditor.action !== job.action) {
+      closeSecretEditor({ force: true, restore: false });
+      showSecretEditor(job.name, job.action);
+    }
+    finishSecretTracking();
+    secretLastDoneId = job.id;
+    paintSecretTerminal(job.result.code, job);
+    refreshSecrets().then(payload => {
+      if (payload && job.result.code === "bot_state_changed") updateSecretEditorMetadata(payload);
+    });
+    refreshSecretHistory();
+  }
+
+  function resumeSecretTracking(activeJob) {
+    if (secretRetryId || secretSubmission || view !== "secrets" || document.hidden) return;
+    if (!secretPendingId) {
+      secretPendingId = rememberedSecretId() || (activeJob?.id !== secretLastDoneId ? activeJob?.id : null) || null;
+      if (!secretPendingId) return;
+      secretAccepted = activeJob?.id === secretPendingId;
+      rememberSecretId(secretPendingId);
+      if (secretAccepted) secretProgress(activeJob);
+    }
+    if (!secretWatch) scheduleSecretPoll(0);
+  }
+
+  function scheduleSecretPoll(delay) {
+    clearTimeout(secretPollTimer);
+    if (active && view === "secrets" && !document.hidden && secretPendingId) {
+      secretPollTimer = setTimeout(pollSecretJob, delay);
+    }
+  }
+
+  async function pollSecretJob() {
+    if (secretWatch || !secretPendingId || view !== "secrets" || document.hidden) return;
+    const id = secretPendingId;
+    const controller = new AbortController();
+    const watch = { controller };
+    secretWatch = watch;
+    try {
+      const response = await request("/api/secrets/jobs/" + id, {
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)])
+      });
+      if (!response || controller.signal.aborted || secretPendingId !== id) return;
+      const payload = await response.json();
+      if (controller.signal.aborted || secretPendingId !== id) return;
+      if (response.ok && payload.job.id === id) {
+        secretPollDelay = 1000;
+        secretAccepted = true;
+        updateSecretJob(payload.job);
+      } else if (payload.error === "job_not_found" && !secretAccepted) {
+        secretPendingId = null;
+        secretRetryId = id;
+        const note = "Chưa tìm thấy thao tác. Nhập lại thông tin để gửi với cùng mã thao tác.";
+        if (secretEditor) {
+          $("secret-close").disabled = false;
+          $("secret-fields").disabled = false;
+          $("secret-progress").hidden = true;
+          secretFeedback("helper", "warning", note);
+        } else {
+          setStatus($("secret-resume"), note);
+          if (secretsData) renderSecretCards(secretsData);
+        }
+      } else if (payload.error === "job_expired") {
+        finishSecretTracking();
+        closeSecretEditor({ force: true, restore: false });
+        setStatus($("secret-resume"), "Đã hết thời hạn xem tiến độ. Tra kết quả trong Lịch sử.");
+        if (secretsData) renderSecretCards(secretsData);
+        refreshSecretHistory();
+      } else {
+        throw new Error();
       }
+    } catch {
+      if (!controller.signal.aborted && secretPendingId === id) {
+        secretPollDelay = Math.min(5000, secretPollDelay * 2);
+        secretProgress(null, "Đang nối lại để xác nhận kết quả. Không gửi lại lúc này.");
+      }
+    } finally {
+      if (secretWatch === watch) secretWatch = null;
+      scheduleSecretPoll(controller.signal.aborted ? 0 : secretPollDelay);
+    }
+  }
+
+  async function submitSecret(event) {
+    event.preventDefault();
+    if (!secretEditor || secretPendingId || $("secret-submit").disabled || !$("secret-form").checkValidity()) return;
+    clearSecretErrors();
+    const editor = secretEditor;
+    const { name, action, botRef, modelRef, prevRef } = editor;
+    const restart = Boolean(botRef && $("secret-restart").checked && !$("secret-restart-option").hidden);
+    const id = secretRetryId || secretId();
+    const csrf = secretsData.csrf_token;
+    let body = JSON.stringify({
+      confirm_password: $("secret-confirm").value, restart, bot_ref: restart ? botRef : null,
+      ...(action === "set" ? { value: $("secret-value").value, expires_at: $("secret-expiry").value || null,
+        verify: $("secret-verify").checked, model_ref: modelRef } : { prev_ref: prevRef })
+    });
+    clearSecretInputs();
+    secretSubmission = id;
+    secretPendingId = id;
+    secretRetryId = null;
+    rememberSecretId(id);
+    secretProgress(null);
+    const path = "/api/secrets/" + name + (action === "rollback" ? "/rollback" : "");
+    try {
+      const responsePromise = request(path, {
+        method: "POST", headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf, "Idempotency-Key": id },
+        body, signal: AbortSignal.timeout(12000)
+      });
+      body = null;
+      const response = await responsePromise;
+      if (!response || secretPendingId !== id) return;
+      const payload = await response.json();
+      if (secretPendingId !== id) return;
+      if (response.ok && payload.job.id === id) {
+        secretAccepted = true;
+        if (view === "secrets") updateSecretJob(payload.job);
+        scheduleSecretPoll(1000);
+      } else if (response.ok || payload.error === "submission_unknown" || payload.error === "idempotency_conflict") {
+        throw new Error();
+      } else {
+        finishSecretTracking();
+        if (view !== "secrets" || secretEditor !== editor) return;
+        paintSecretTerminal(payload.error, null, payload.retry_after);
+        if (["bot_state_changed", "previous_changed", "no_previous", "model_changed", "csrf"].includes(payload.error)) {
+          $("secret-submit").disabled = true;
+          refreshSecrets().then(latest => {
+            if (latest && view === "secrets" && secretEditor === editor && !secretPendingId) {
+              updateSecretEditorMetadata(latest);
+            }
+          });
+        }
+      }
+    } catch {
+      if (secretPendingId === id) {
+        if (view === "secrets") secretProgress(null, "Chưa biết server đã nhận thao tác. Đang kiểm tra…");
+        scheduleSecretPoll(0);
+      }
+    } finally {
+      body = null;
+      if (secretSubmission === id) secretSubmission = null;
+    }
+  }
+
+  const secretHistoryLabels = {
+    ok_restarted: "Đã lưu, bot chạy lại", saved_next_start: "Đã lưu, hiệu lực lần tới",
+    restart_failed_rolled_back: "Đã quay về key cũ", rollback_failed: "Rollback hỏng",
+    recovery_required: "Cần kiểm tra trên server", restart_interrupted: "Restart bị ngắt",
+    rollback_restart_failed: "Bot chưa chạy lại khoẻ", interrupted_no_change: "Bị ngắt trước khi ghi",
+    bot_state_changed: "Bot đổi trạng thái", bad_format: "Sai định dạng", verify_failed: "Verify thất bại",
+    config_invalid_rolled_back: "Cấu hình lỗi, đã khôi phục", write_failed_rolled_back: "Ghi lỗi, đã khôi phục"
+  };
+
+  async function refreshSecretHistory() {
+    if (view !== "secrets" || document.hidden || secretHistoryRequest) return;
+    const run = {};
+    secretHistoryRequest = run;
+    try {
+      const response = await request("/api/secrets/history", { signal: AbortSignal.timeout(8000) });
+      if (!response || secretHistoryRequest !== run || view !== "secrets") return;
+      if (!response.ok) throw new Error();
+      const { entries } = await response.json();
+      if (secretHistoryRequest !== run || view !== "secrets") return;
+      const labels = ["Thời điểm", "Thao tác", "Key", "Người thay", "Kết quả"];
+      const rows = entries.map(entry => {
+        const row = element("tr");
+        const action = { set: "Thay key", rollback: "Quay về", migrate: "Chuyển key" };
+        const outcome = Object.hasOwn(secretHistoryLabels, entry.result) ? secretHistoryLabels[entry.result] : "Cần đối soát";
+        const cells = [secretDate(entry.ts), action[entry.action], entry.name, entry.actor, outcome];
+        row.append(...cells.map((value, index) => {
+          const cell = element("td", null, value || "—");
+          cell.dataset.label = labels[index];
+          return cell;
+        }));
+        return row;
+      });
+      $("secret-history-rows").replaceChildren(...rows);
+      $("secret-history-table").hidden = !rows.length;
+      setStatus($("secret-history-status"), rows.length ? "" : "Chưa có lần thay key nào.");
+    } catch {
+      if (secretHistoryRequest === run && view === "secrets") {
+        setStatus($("secret-history-status"), "Chưa đọc được lịch sử. Thử lại khi dịch vụ sẵn sàng.");
+      }
+    } finally {
+      if (secretHistoryRequest === run) secretHistoryRequest = null;
     }
   }
 
@@ -1200,6 +1781,11 @@
     $("run-view-link").setAttribute("aria-current", String(runView));
     $("secrets-view-link").setAttribute("aria-current", String(view === "secrets"));
     document.body.classList.toggle("show-batch-list", batchListOnPhone);
+    if (view !== "secrets") {
+      stopSecretPolling();
+      clearSecretInputs();
+      if (!secretPendingId) closeSecretEditor({ restore: false });
+    }
     if (batchView) {
       stopRunUpdates();
       batchConnected = false;
@@ -1217,6 +1803,7 @@
       stopBatchUpdates();
       stopRunUpdates();
       refreshSecrets();
+      refreshSecretHistory();
     }
     renderLive();
   }
@@ -1233,10 +1820,26 @@
     secretsDashboard.hidden = true;
     secretsRequest = null;
     secretsSnapshot = null;
+    secretsData = null;
+    secretHistoryRequest = null;
+    openingSecretEditor = false;
+    secretPendingId = null;
+    secretSubmission = null;
+    secretLastDoneId = null;
+    secretAccepted = false;
+    secretRetryId = null;
+    secretPollDelay = 1000;
+    stopSecretPolling();
     clearTimeout(secretsTimer);
+    clearSecretInputs();
+    closeSecretEditor({ force: true, restore: false });
     $("expiry-banner").hidden = true;
     $("secrets-list").replaceChildren();
     $("telegram-session").replaceChildren();
+    $("secret-history-rows").replaceChildren();
+    $("secret-history-table").hidden = true;
+    setStatus($("secret-history-status"), "Đang đọc lịch sử…");
+    setStatus($("secret-resume"), "");
     setStatus($("secrets-status"), "Đang đọc trạng thái key…");
     $("live-status").hidden = true;
     $("pause-button").hidden = true;
@@ -1398,8 +2001,42 @@
   });
   $("batch-trace-jump").addEventListener("click", () => setBatchScope(null, true));
   $("batch-scope").addEventListener("change", event => setBatchScope(event.target.value || null));
+  $("secret-form").addEventListener("submit", submitSecret);
+  $("secret-close").addEventListener("click", () => closeSecretEditor());
+  $("secret-value").addEventListener("input", event => {
+    const size = event.currentTarget.value.length;
+    setText($("secret-value-hint"), size ? number(size) + " ký tự" : "Dán key, không có khoảng trắng.");
+  });
+  $("secret-panel").addEventListener("keydown", event => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      closeSecretEditor();
+    } else if (event.key === "Tab" && phone.matches) {
+      const focusables = [...$("secret-panel").querySelectorAll("button, input")]
+        .filter(control => !control.matches(":disabled") && control.getClientRects().length);
+      if (!focusables.length) {
+        event.preventDefault();
+        $("secret-panel-title").focus();
+        return;
+      }
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (event.shiftKey ? document.activeElement === first : document.activeElement === last) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+      }
+    }
+  });
+  phone.addEventListener("change", () => {
+    if (secretEditor) setSecretPanelRole();
+  });
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) refreshSecrets();
+    if (document.hidden) stopSecretPolling();
+    else {
+      refreshSecrets();
+      refreshSecretHistory();
+      resumeSecretTracking(secretsData?.active_job);
+    }
     if (view !== "batches") return;
     if (document.hidden) stopBatchUpdates();
     else refreshBatches();

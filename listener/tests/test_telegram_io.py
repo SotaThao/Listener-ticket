@@ -166,6 +166,88 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
         client.disconnect.assert_awaited_once()
 
 
+    async def test_x2_rotation_notice_uses_same_client_and_stops_before_disconnect(self):
+        class Chat:
+            pass
+
+        events = SimpleNamespace(NewMessage=lambda **kwargs: kwargs)
+        types = SimpleNamespace(Chat=Chat)
+        ops = -1000123456789
+        settings = config()
+        settings = replace(settings, telegram=replace(settings.telegram, ops_chat_id=ops))
+        attempted = asyncio.Event()
+        lifecycle = []
+        entity = Chat()
+
+        async def consume(receipts, send, connected, stop, *, timeout):
+            lifecycle.append(("consumer", receipts.name, connected(), timeout))
+            try:
+                await send("Key gh-token · admin-ui.0123456789ab · Đã lưu")
+            finally:
+                attempted.set()
+            try:
+                await stop.wait()
+            finally:
+                lifecycle.append("consumer stopped")
+
+        async def disconnect():
+            lifecycle.append("disconnected")
+
+        client = SimpleNamespace(
+            add_event_handler=lambda *args: None, connect=AsyncMock(),
+            get_me=AsyncMock(return_value=SimpleNamespace(bot=False)),
+            get_entity=AsyncMock(return_value=entity), is_connected=lambda: True,
+            send_message=AsyncMock(return_value=SimpleNamespace(id=9)),
+            run_until_disconnected=attempted.wait, disconnect=disconnect)
+        with patch.dict("sys.modules", {"telethon": SimpleNamespace(events=events),
+                                       "telethon.tl": SimpleNamespace(types=types)}), \
+                patch.object(telegram_io, "make_client", return_value=client) as make_client, \
+                patch.object(telegram_io.secret_notices, "consume", side_effect=consume):
+            with self.assertRaisesRegex(RuntimeError, "disconnected"):
+                await asyncio.wait_for(telegram_io.run(
+                    settings, SimpleNamespace(store=self.store, process=lambda msg: None)), timeout=2)
+        make_client.assert_called_once_with(settings)
+        client.get_entity.assert_awaited_once_with(ops)
+        client.send_message.assert_awaited_once_with(
+            entity, "Key gh-token · admin-ui.0123456789ab · Đã lưu",
+            reply_to=None, parse_mode=None, link_preview=False)
+        self.assertEqual(lifecycle, [
+            ("consumer", "secret-notice-receipts.sqlite3", True, 15), "consumer stopped", "disconnected",
+        ])
+
+    async def test_x2_rotation_notice_does_not_start_for_source_chat_or_no_ops(self):
+        settings = config()
+        events = SimpleNamespace(NewMessage=lambda **kwargs: kwargs)
+        for ops in (None, settings.telegram.chat_ids[0]):
+            with self.subTest(ops=ops):
+                overridden = replace(settings, telegram=replace(settings.telegram, ops_chat_id=ops))
+                client = SimpleNamespace(
+                    add_event_handler=lambda *args: None, connect=AsyncMock(),
+                    get_me=AsyncMock(return_value=SimpleNamespace(bot=False)),
+                    run_until_disconnected=AsyncMock(), disconnect=AsyncMock())
+                with patch.dict("sys.modules", {"telethon": SimpleNamespace(events=events)}), \
+                        patch.object(telegram_io, "make_client", return_value=client), \
+                        patch.object(telegram_io.secret_notices, "consume") as consume:
+                    with self.assertRaisesRegex(RuntimeError, "disconnected"):
+                        await telegram_io.run(overridden, SimpleNamespace(
+                            store=self.store, process=lambda msg: None))
+                consume.assert_not_called()
+
+    async def test_x2_same_sender_refuses_private_and_broadcast_peers(self):
+        class Chat:
+            pass
+
+        client = SimpleNamespace(get_entity=AsyncMock(side_effect=(
+            SimpleNamespace(first_name="private"), SimpleNamespace(broadcast=True, megagroup=False)
+        )), send_message=AsyncMock())
+        with patch.dict("sys.modules", {"telethon": SimpleNamespace(),
+                                       "telethon.tl": SimpleNamespace(types=SimpleNamespace(Chat=Chat))}):
+            sender = telegram_io.make_group_notice_sender(client)
+            self.assertFalse(await sender(-10, None, "notice"))
+            self.assertFalse(await sender(-11, None, "notice"))
+        client.send_message.assert_not_awaited()
+
+
 class ClientConstructionTests(unittest.TestCase):
     def test_reconnect_options_and_mtproxy_match_verified_signature(self):
         calls = []

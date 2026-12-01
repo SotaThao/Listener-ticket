@@ -1,4 +1,4 @@
-"""Read-only HTTP service for the Listener admin UI."""
+"""Admin HTTP service. Only the local helper can write Listener credentials."""
 
 import base64
 import getpass
@@ -8,6 +8,7 @@ import ipaddress
 import json
 import math
 import os
+import re
 import secrets
 import select
 import socket
@@ -25,9 +26,10 @@ from importlib import resources
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
+from . import secret_ipc
 from .assistant_contract import PHASE_DECIDE
-from .config import ConfigError, _validate_admin_secret_stat
-from .secrets_store import SecretError, SecretsStore, STATUS_LABELS
+from .config import ConfigError, SUPPORTED_PROVIDERS, _validate_admin_secret_stat
+from .secrets_store import CATALOG, SecretError, SecretsStore, STATUS_LABELS
 
 
 POLL_SECONDS = 1
@@ -42,6 +44,17 @@ MAX_INPUTS = 1000
 MAX_STEPS_PER_KIND = 256
 MAX_SQLITE_ID = 2**63 - 1
 MAX_LOGIN_BYTES = 8192
+MAX_CONFIRM_BYTES = 1024
+SECRET_BODY_SECONDS = 5
+SECRET_PREFIX = "/api/secrets/"
+SECRET_ERRORS = {
+    "bad_request": 400, "bad_format": 400, "unknown_secret": 404,
+    "job_not_found": 404, "job_expired": 410, "no_previous": 409,
+    "previous_changed": 409, "model_changed": 409, "idempotency_conflict": 409,
+    "busy": 409, "bot_state_changed": 409, "rate_limited": 429,
+    "helper_unavailable": 503, "helper_incompatible": 503, "write_not_ready": 503,
+    "history_unavailable": 503, "submission_unknown": 503,
+}
 SUMMARY_FIELDS = (
     "run_id created_at phase mode chat_id provider model model_calls latency_ms "
     "final_state decision_rule template ticket_ref error_class fallback_reason attempt_no"
@@ -178,45 +191,61 @@ class _Sessions:
 
     def login(self, password, source):
         with self.login_lock:
-            now = self.clock()
-            cutoff = now - LOCK_SECONDS
-            self.failures = {ip: attempts for ip, attempts in self.failures.items() if attempts[-1] > cutoff}
-            failures = self.failures.get(source, deque())
-            if len(failures) == 5:
-                return None, math.ceil(failures[-1] + LOCK_SECONDS - now)
-            while failures and failures[0] <= cutoff:
-                failures.popleft()
-            while self.recent_failures and self.recent_failures[0] <= cutoff:
-                self.recent_failures.popleft()
-            salt, n, r, p, digest = self.password_hash
-            if password and hmac.compare_digest(_scrypt(password, salt, n, r, p), digest):
-                with self.lock:
-                    now = self.clock()
-                    self.sessions = {sid: expiry for sid, expiry in self.sessions.items() if expiry > now}
-                    sid = secrets.token_hex(32)
-                    self.sessions[sid] = now + self.lifetime
-                self.failures.pop(source, None)
-                return sid, 0
-            now = self.clock()
-            failures.append(now)
-            self.failures[source] = failures
-            self.recent_failures.append(now)
-            if len(failures) == 5:
-                return None, LOCK_SECONDS
-            # Apply the aggregate retry signal only after checking the password.
-            if len(self.recent_failures) == GLOBAL_FAILURE_LIMIT:
-                return None, max(1, math.ceil(self.recent_failures[0] + LOCK_SECONDS - now))
-            return None, 0
+            correct, retry = self._verify_password(password, source)
+            if not correct:
+                return None, retry
+            with self.lock:
+                now = self.clock()
+                self.sessions = {sid: entry for sid, entry in self.sessions.items() if entry[0] > now}
+                sid = secrets.token_hex(32)
+                self.sessions[sid] = (now + self.lifetime, secrets.token_hex(32),
+                                      "admin-ui." + secrets.token_hex(6))
+            return sid, 0
 
-    def valid(self, sid):
+    def reauthenticate(self, password, source):
+        with self.login_lock:
+            return self._verify_password(password, source)
+
+    def _verify_password(self, password, source):
+        """Caller holds login_lock for the shared counter and serialized scrypt."""
+        now = self.clock()
+        cutoff = now - LOCK_SECONDS
+        self.failures = {ip: attempts for ip, attempts in self.failures.items() if attempts[-1] > cutoff}
+        failures = self.failures.get(source, deque())
+        if len(failures) == 5:
+            return False, math.ceil(failures[-1] + LOCK_SECONDS - now)
+        while failures and failures[0] <= cutoff:
+            failures.popleft()
+        while self.recent_failures and self.recent_failures[0] <= cutoff:
+            self.recent_failures.popleft()
+        salt, n, r, p, digest = self.password_hash
+        if password and hmac.compare_digest(_scrypt(password, salt, n, r, p), digest):
+            self.failures.pop(source, None)
+            return True, 0
+        now = self.clock()
+        failures.append(now)
+        self.failures[source] = failures
+        self.recent_failures.append(now)
+        if len(failures) == 5:
+            return False, LOCK_SECONDS
+        # Apply the aggregate retry signal only after checking the password.
+        if len(self.recent_failures) == GLOBAL_FAILURE_LIMIT:
+            return False, max(1, math.ceil(self.recent_failures[0] + LOCK_SECONDS - now))
+        return False, 0
+
+    def context(self, sid):
         with self.lock:
-            expiry = self.sessions.get(sid)
-            if expiry is None:
-                return False
+            entry = self.sessions.get(sid)
+            if entry is None:
+                return None
+            expiry, csrf, actor = entry
             if expiry <= self.clock():
                 del self.sessions[sid]
-                return False
-            return True
+                return None
+            return csrf, actor
+
+    def valid(self, sid):
+        return self.context(sid) is not None
 
     def logout(self, sid):
         with self.lock:
@@ -633,9 +662,120 @@ def _secret_status(store, required, session_path, now):
     }
 
 
+def _enum(value, choices):
+    if not isinstance(value, str) or value not in choices:
+        raise ValueError()
+    return value
+
+
+def _stamp(value):
+    if value is None:
+        return None
+    if not isinstance(value, str) or len(value) > 40:
+        raise ValueError()
+    stamp = datetime.fromisoformat(value)
+    if stamp.tzinfo is None:
+        raise ValueError()
+    return stamp.astimezone(timezone.utc).isoformat()
+
+
+def _ref(value):
+    if value is not None and (not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{32,64}", value)):
+        raise ValueError()
+    return value
+
+
+def _pid(value):
+    if value is not None and (type(value) is not int or not 0 < value < 2**31):
+        raise ValueError()
+    return value
+
+
+def _bool(value):
+    if type(value) is not bool:
+        raise ValueError()
+    return value
+
+
+def _actor(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.@-]{0,127}", value):
+        raise ValueError()
+    return value
+
+
+def _public_job(job, expected_id=None):
+    """Project only fields in the browser contract, even for a malformed helper response."""
+    job_id = job["id"]
+    if not secret_ipc.valid_id(job_id) or (expected_id is not None and job_id != expected_id):
+        raise ValueError()
+    actor = job["actor"]
+    if not isinstance(actor, str) or not re.fullmatch(r"admin-ui\.[0-9a-f]{12}", actor):
+        raise ValueError()
+    phase = _enum(job["phase"], secret_ipc.PHASES)
+    check = job["check"]
+    result = job["result"]
+    if (phase == "done") != (result is not None):
+        raise ValueError()
+    if check is not None:
+        check = _enum(check, secret_ipc.CHECKS)
+    if result is not None:
+        effective = result["effective"]
+        result = {
+            "code": _enum(result["code"], secret_ipc.OUTCOMES),
+            "unit_pid": _pid(result["unit_pid"]),
+            "effective": None if effective is None else _enum(effective, ("now", "next_start")),
+        }
+    return {
+        "id": job_id, "name": _enum(job["name"], secret_ipc.WRITE_NAMES),
+        "action": _enum(job["action"], ("set", "rollback")), "actor": actor,
+        "phase": phase, "stored": _bool(job["stored"]), "check": check,
+        "started_at": _stamp(job["started_at"]), "finished_at": _stamp(job["finished_at"]),
+        "result": result,
+    }
+
+
+def _public_history(entries):
+    if type(entries) is not list:
+        raise ValueError()
+    return [{
+        "ts": _stamp(entry["ts"]), "action": _enum(entry["action"], ("set", "rollback", "migrate")),
+        "name": _enum(entry["name"], CATALOG), "actor": _actor(entry["actor"]),
+        "source": _enum(entry["source"], ("cli", "ui", "migrate")),
+        "result": _enum(entry["result"], secret_ipc.OUTCOMES),
+    } for entry in entries[:10]]
+
+
+def _public_helper_status(data):
+    bot = data["bot"]
+    model = data["model"]
+    active = data["active_job"]
+    if model is not None:
+        base_url = model["base_url"]
+        if not isinstance(base_url, str) or not 1 <= len(base_url) <= 2048:
+            raise ValueError()
+        url = urlsplit(base_url)
+        if url.scheme not in ("http", "https") or not url.hostname or url.username is not None or url.query or url.fragment:
+            raise ValueError()
+        model = {"provider": _enum(model["provider"], SUPPORTED_PROVIDERS),
+                 "base_url": base_url, "ref": _ref(model["ref"])}
+    return {
+        "bot": {"state": _enum(bot["state"], ("running", "stopped", "transitioning", "unknown")),
+                "pid": _pid(bot["pid"]), "instance": _ref(bot["instance"])},
+        "model": model,
+        "previous": {
+            name: {"available": _bool(entry["available"]), "updated_at": _stamp(entry["updated_at"]),
+                   "ref": _ref(entry["ref"])}
+            for name, entry in data["previous"].items() if name in secret_ipc.WRITE_NAMES
+        },
+        "helper": {"available": True, "write_ready": _bool(data["write_ready"])},
+        "active_job": None if active is None else _public_job(active),
+    }
+
+
 class AdminServer(ThreadingHTTPServer):
     def __init__(self, address, db_path, password_hash_file, *, session_hours=12, clock=time.time,
-                 secrets_store=None, required_secrets=frozenset(), telegram_session_path=""):
+                 secrets_store=None, required_secrets=frozenset(), telegram_session_path="",
+                 secret_client=secret_ipc.request):
         host = ipaddress.IPv4Address(address[0])
         if not (host.is_loopback or host in ipaddress.IPv4Network("100.64.0.0/10")):
             raise ConfigError("admin.bind: expected a loopback or Tailscale IPv4 address and port")
@@ -645,6 +785,8 @@ class AdminServer(ThreadingHTTPServer):
         self.secret_store = secrets_store
         self.required_secrets = required_secrets
         self.telegram_session_path = telegram_session_path
+        self.secret_client = secret_client
+        self.secret_posts = threading.BoundedSemaphore(2)
         self.streams = threading.BoundedSemaphore(4)
         super().__init__(address, _Handler)
         port = self.server_address[1]
@@ -682,9 +824,12 @@ class _Handler(BaseHTTPRequestHandler):
     def send_error(self, code, message=None, explain=None):
         if code == 501 and self._path().startswith("/api/") and not self._authorized():
             return
+        if code == 501 and (self._path() == "/api/secrets" or self._path().startswith(SECRET_PREFIX)):
+            self._json(405, {"error": "bad_method"})
+            return
         self._json(code, {"error": "not_found" if code == 404 else "bad_request"})
 
-    def _respond(self, status, body=b"", content_type=None, *, cookie=None, retry_after=None):
+    def _respond(self, status, body=b"", content_type=None, *, cookie=None, retry_after=None, location=None):
         self.send_response(status)
         if content_type:
             self.send_header("Content-Type", content_type)
@@ -694,6 +839,8 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_header("Set-Cookie", cookie)
         if retry_after is not None:
             self.send_header("Retry-After", str(retry_after))
+        if location is not None:
+            self.send_header("Location", location)
         self.end_headers()
         if self.command != "HEAD" and body:
             self.wfile.write(body)
@@ -733,6 +880,8 @@ class _Handler(BaseHTTPRequestHandler):
             else:
                 self.server.sessions.logout(self._sid())
                 self._respond(204, cookie="la_sid=; Max-Age=0; HttpOnly; SameSite=Strict; Path=/")
+        elif path.startswith(SECRET_PREFIX):
+            self._secret_post(path)
         elif not path.startswith("/api/") or self._authorized():
             self._json(404, {"error": "not_found"})
 
@@ -753,6 +902,196 @@ class _Handler(BaseHTTPRequestHandler):
         else:
             self._respond(204, cookie=f"la_sid={sid}; HttpOnly; SameSite=Strict; Path=/")
 
+    def _secret_error(self, code, retry_after=None, status=None):
+        if status is None:
+            if code not in SECRET_ERRORS:
+                code = "helper_incompatible"
+            status = SECRET_ERRORS[code]
+        payload = {"error": code}
+        if type(retry_after) is int and 0 < retry_after <= 3600:
+            payload["retry_after"] = retry_after
+            self._json(status, payload, retry_after=retry_after)
+        else:
+            self._json(status, payload)
+
+    def _call_secret_helper(self, op, args=None):
+        if self.server.secret_client is None:
+            raise secret_ipc.RemoteError("helper_unavailable")
+        return self.server.secret_client(op, {} if args is None else args)
+
+    def _secret_summary(self):
+        if self.server.secret_store is None:
+            self._unavailable()
+            return
+        data = _secret_status(self.server.secret_store, self.server.required_secrets,
+                              self.server.telegram_session_path, self.server.clock())
+        try:
+            data.update(_public_helper_status(self._call_secret_helper("status")))
+        except (secret_ipc.RemoteError, AttributeError, KeyError, OverflowError, TypeError, ValueError):
+            data.update(helper={"available": False, "write_ready": False},
+                        bot={"state": "unknown", "pid": None, "instance": None},
+                        model=None, previous={}, active_job=None)
+        context = self.server.sessions.context(self._sid())
+        if context is None:
+            self._secret_error("unauthorized", status=401)
+            return
+        data["csrf_token"] = context[0]
+        self._json(200, data)
+
+    def _secret_get(self, path):
+        if "?" in self.path:
+            self._secret_error("bad_request")
+            return
+        try:
+            if path == SECRET_PREFIX + "history":
+                data = self._call_secret_helper("history")
+                self._json(200, {"entries": _public_history(data["entries"])})
+            elif path.startswith(SECRET_PREFIX + "jobs/"):
+                job_id = path.removeprefix(SECRET_PREFIX + "jobs/")
+                if not secret_ipc.valid_id(job_id):
+                    self._secret_error("bad_request")
+                    return
+                data = self._call_secret_helper("job_status", {"id": job_id})
+                self._json(200, {"job": _public_job(data["job"], job_id)})
+            else:
+                name, _, suffix = path.removeprefix(SECRET_PREFIX).partition("/")
+                if name in secret_ipc.WRITE_NAMES and suffix in ("", "rollback"):
+                    self._secret_error("bad_method", status=405)
+                else:
+                    self._secret_error("unknown_secret")
+        except secret_ipc.RemoteError as error:
+            self._secret_error(error.code, error.retry_after)
+        except (AttributeError, KeyError, OverflowError, TypeError, ValueError):
+            self._secret_error("helper_incompatible")
+
+    def _secret_post(self, path):
+        # Don't reuse the connection with an unread body on any early rejection.
+        self.close_connection = True
+        sid = self._sid()
+        context = self.server.sessions.context(sid)
+        if context is None:
+            self._secret_error("unauthorized", status=401)
+            return
+        csrf, actor = context
+        origins = self.headers.get_all("Origin", [])
+        tokens = self.headers.get_all("X-CSRF-Token", [])
+        if (origins != ["http://" + self.headers["Host"].lower()] or len(tokens) != 1
+                or not re.fullmatch(r"[0-9a-f]{64}", tokens[0])
+                or not hmac.compare_digest(tokens[0], csrf)):
+            self._secret_error("csrf", status=403)
+            return
+        name, _, suffix = path.removeprefix(SECRET_PREFIX).partition("/")
+        if "?" in self.path:
+            self._secret_error("bad_request")
+            return
+        if path == SECRET_PREFIX + "history" or path.startswith(SECRET_PREFIX + "jobs/"):
+            self._secret_error("bad_method", status=405)
+            return
+        if name not in secret_ipc.WRITE_NAMES or path not in (SECRET_PREFIX + name, SECRET_PREFIX + name + "/rollback"):
+            self._secret_error("unknown_secret")
+            return
+        ids = self.headers.get_all("Idempotency-Key", [])
+        if len(ids) != 1 or not secret_ipc.valid_id(ids[0]):
+            self._secret_error("bad_request")
+            return
+        if not self.server.secret_posts.acquire(blocking=False):
+            self._secret_error("busy", retry_after=1)
+            return
+        try:
+            self._admit_secret(sid, actor, ids[0], name, suffix or "set")
+        finally:
+            self.server.secret_posts.release()
+
+    def _read_secret_body(self):
+        content = self.headers.get_all("Content-Type", [])
+        if (len(content) != 1 or not re.fullmatch(r"application/json(?:;\s*charset=utf-8)?", content[0], re.I)
+                or "Transfer-Encoding" in self.headers or "Content-Encoding" in self.headers):
+            self._secret_error("unsupported_media_type", status=415)
+            return None
+        lengths = self.headers.get_all("Content-Length", [])
+        if len(lengths) != 1 or not re.fullmatch(r"[0-9]{1,20}", lengths[0]) or int(lengths[0]) < 1:
+            self._secret_error("bad_request")
+            return None
+        size = int(lengths[0])
+        if size > secret_ipc.MAX_FRAME:
+            self._secret_error("payload_too_large", status=413)
+            return None
+        received = bytearray()
+        deadline = time.monotonic() + SECRET_BODY_SECONDS
+        original_timeout = self.connection.gettimeout()
+        try:
+            while len(received) < size:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError()
+                self.connection.settimeout(remaining)
+                chunk = self.rfile.read1(size - len(received))
+                if not chunk:
+                    self._secret_error("bad_request")
+                    return None
+                received.extend(chunk)
+        except TimeoutError:
+            self._secret_error("request_timeout", status=408)
+            return None
+        except OSError:
+            self._secret_error("bad_request")
+            return None
+        finally:
+            self.connection.settimeout(original_timeout)
+        return secret_ipc.decode_object(received)
+
+    def _admit_secret(self, sid, actor, job_id, name, op):
+        try:
+            args = self._read_secret_body()
+            if args is None:
+                return
+            if {"actor", "id", "name"} & args.keys() or "confirm_password" not in args:
+                self._secret_error("bad_request")
+                return
+            password = args.pop("confirm_password")
+            if not isinstance(password, str):
+                self._secret_error("bad_request")
+                return
+            password = password.encode("utf-8")
+            if len(password) > MAX_CONFIRM_BYTES:
+                self._secret_error("bad_request")
+                return
+            args.update(id=job_id, name=name, actor=actor)
+            secret_ipc.validate_args(op, args)
+        except secret_ipc.RemoteError as error:
+            self._secret_error(error.code, error.retry_after)
+            return
+        except UnicodeError:
+            self._secret_error("bad_request")
+            return
+        try:
+            correct, retry = self.server.sessions.reauthenticate(password, self.client_address[0])
+        finally:
+            del password
+        if not self.server.sessions.valid(sid):
+            self._secret_error("unauthorized", status=401)
+        elif retry:
+            self._secret_error("locked", retry, status=429)
+        elif not correct:
+            self._secret_error("reauth_failed", status=401)
+        else:
+            try:
+                data = self._call_secret_helper(op, args)
+                job = _public_job(data["job"], job_id)
+                if (job["name"], job["action"]) != (name, op):
+                    raise ValueError()
+            except secret_ipc.RemoteError as error:
+                self._secret_error(error.code, error.retry_after)
+            except (AttributeError, KeyError, OverflowError, TypeError, ValueError):
+                self._secret_error("submission_unknown")
+            else:
+                if job["phase"] == "done":
+                    self._json(200, {"job": job})
+                else:
+                    self._json(202, {"job": job}, location=SECRET_PREFIX + "jobs/" + job_id)
+            finally:
+                args.clear()
+
     def do_GET(self):
         path = self._path()
         if path in STATIC:
@@ -770,11 +1109,10 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(200, {"ok": True, "server_time": self.server.clock(), "poll_ms": 1000})
             return
         if path == "/api/secrets":
-            if self.server.secret_store is None:
-                self._unavailable()
-            else:
-                self._json(200, _secret_status(self.server.secret_store, self.server.required_secrets,
-                                               self.server.telegram_session_path, self.server.clock()))
+            self._secret_summary()
+            return
+        if path.startswith(SECRET_PREFIX):
+            self._secret_get(path)
             return
         if path == "/api/stream":
             self._stream()
@@ -922,6 +1260,10 @@ class _Handler(BaseHTTPRequestHandler):
 def serve(config, db_path):
     if config is None:
         raise ConfigError(str(SecretError("admin-password", "missing")))
+    try:
+        secret_ipc.harden_process()
+    except OSError:
+        raise ConfigError("admin: process hardening unavailable") from None
     with AdminServer(config.address, db_path, config.password_hash_file,
                      session_hours=config.session_hours, secrets_store=SecretsStore(config.secrets),
                      required_secrets=config.required_secrets,

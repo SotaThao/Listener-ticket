@@ -17,14 +17,16 @@ class AdminSecretStatusTests(SecretFixture):
         handler.path = "/api/secrets"
         handler.headers = {"Cookie": "la_sid=fake"}
         handler.server = SimpleNamespace(
-            sessions=SimpleNamespace(valid=lambda sid: logged_in and sid == "fake"),
+            sessions=SimpleNamespace(valid=lambda sid: logged_in and sid == "fake",
+                                     context=lambda sid: ("f" * 64, "admin-ui.0123456789ab")),
             secret_store=self.store, required_secrets={"gh-token", "tg-api-id", "tg-api-hash"},
             telegram_session_path=session_path, clock=lambda: datetime(2026, 11, 26, 12).timestamp(),
+            secret_client=None,
         )
         handler._json = Mock()
         return handler
 
-    def test_ac6_requires_auth_and_has_no_post_write_route(self):
+    def test_ac6_requires_auth_and_keeps_summary_read_only(self):
         handler = self.handler(False)
         with patch.object(self.store, "status", side_effect=AssertionError("unauthorized read")):
             handler.do_GET()
@@ -62,6 +64,8 @@ class AdminSecretStatusTests(SecretFixture):
         self.assertEqual(rows["gh-token"]["command"], "sudo tg-triage secrets set gh-token --restart")
         self.assertEqual(payload["telegram_session"]["state"], "ok")
         self.assertEqual(payload["telegram_session"]["command"], "sudo -u tglistener tg-triage login")
+        self.assertEqual(payload["bot"], {"state": "unknown", "pid": None, "instance": None})
+        self.assertEqual(payload["helper"], {"available": False, "write_ready": False})
         body = json.dumps(payload)
         for value in (FAKE_SECRET_TOKEN, FAKE_ROUTER_KEY, "MANIFEST_FAKE_VALUE", "MANIFEST_FAKE_HASH",
                       "SESSION_FAKE_NOT_READ", '"length"', '"source"'):

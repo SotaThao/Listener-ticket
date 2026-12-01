@@ -61,8 +61,15 @@ the unit's env file without exporting variables into your shell.
 ### Quản lý key
 
 Các key chỉ được đọc từ `[secrets] dir` (mặc định `/etc/tg-triage/secrets`).
-Admin → **Key & cấu hình** xem trạng thái và nhắc hết hạn trong 7 ngày. Đổi key
-qua CLI trên máy chạy. Các lệnh ghi cần `sudo` và hỏi giá trị hai lần, không hiện ký tự.
+Admin → **Key & cấu hình** xem trạng thái, nhắc hết hạn trong 7 ngày và xem 10
+lần đổi key gần nhất. Nếu helper sẵn sàng, chọn **Thay key** hoặc **Quay về key
+trước**, nhập lại mật khẩu Admin rồi xác nhận. Web chỉ hiện tùy chọn restart
+khi bot đang chạy. Nếu đang dừng, Web lưu key cho lần khởi động tới, Owner
+bật bot qua CLI sau GO. Đóng tab không hủy job. Khi mất kết nối hãy xem tiến độ
+hoặc lịch sử trước khi gửi lại, không chạy lại CLI trong lúc job chưa rõ kết quả.
+
+CLI trên máy chạy vẫn là phương án dự phòng. Các lệnh ghi cần `sudo` và hỏi
+giá trị hai lần, không hiện ký tự.
 Nhóm lệnh `secrets` ưu tiên `GH_REPO` và `TG_TRIAGE_MODE` trong môi trường tiến
 trình. Nếu thiếu, lệnh tự đọc đúng hai biến này từ file env của dịch vụ.
 Dùng `--env-file PATH` nếu file nằm ở chỗ khác.
@@ -77,14 +84,15 @@ sudo tg-triage secrets rollback gh-token --restart
 
 - `tg-api-id` và `tg-api-hash` luôn cần. `gh-token` cần ở live, `tg-proxy-secret`
   cần khi có proxy, `model-key.json` cần khi bật model cloud, `router-key` cần
-  ở assistant live, và `admin-password` cần khi bật Admin. Không dùng chung
-  `assistant-github-token` với `gh-token`.
+  ở assistant live, và `admin-password` cần khi bật Admin. Có thể dùng chung
+  `assistant-github-token` với `gh-token`, hoặc tách hai token theo phạm vi quyền cần dùng.
 - Model chỉ nhập giá trị key, CLI tạo scope từ `[model]`. Mật khẩu Admin chỉ
   đổi qua CLI. Phiên Telegram vẫn đăng nhập tương tác bằng `tg-triage login`
   dưới user `tglistener`.
 - `--stdin` nhận một dòng. Chỉ `secrets verify NAME` hoặc `set … --verify` gọi
-  dịch vụ ngoài. GitHub không tạo issue thử. Scope ghi không xác nhận được qua
-  kiểm tra chỉ đọc sẽ được báo riêng.
+  dịch vụ ngoài qua CLI, tương ứng ô verify tùy chọn trên Web. GitHub không tạo
+  issue thử. Verify vẫn cho lưu khi chỉ kiểm định dạng hoặc chưa xác nhận được
+  quyền ghi của token fine-grained, nhưng lỗi xác thực/dịch vụ sẽ không ghi key.
 - `status` cần `sudo` hoặc quyền đọc secrets qua nhóm `tglistener`. Dùng `sudo`
   nếu thiếu biến cấu hình trong shell và file env chỉ root đọc được.
 - `--restart` kiểm config, dừng hẳn unit rồi khởi động lại và kiểm journal của
@@ -93,7 +101,15 @@ sudo tg-triage secrets rollback gh-token --restart
   `/var/log/tg-triage/secrets-audit.log` hoặc `[secrets] audit_log`.
   Vì `--restart` luôn khởi động lại unit kể cả khi bot đang dừng có chủ đích
   (halt H1–H7 hoặc chưa có phiếu GO), khi đó hãy thay key KHÔNG kèm `--restart`.
-- Khi nâng cấp từ release cũ, Owner làm theo [thứ tự cut-over](../deploy/README.md#listener-key-cut-over-giai-đoạn-1).
+- `admin-passwd --out` là lệnh legacy của GĐ1. Lệnh ghi file trực tiếp, không tạo audit
+  và không gửi tin ops. Để đổi mật khẩu Admin, dùng `sudo tg-triage secrets set admin-password`.
+  Lệnh này tạo audit và xếp tin ops.
+- Mỗi lần ghi đã nhận có audit không chứa giá trị. Bot gửi tin vào group ops
+  khi có thể, chỉ gồm tên key, nhãn người thực hiện và kết quả. Nếu bot đang dừng
+  thì để lại tin chờ tối đa 30 ngày. Không tự gửi lại ca không rõ đã gửi hay chưa.
+  Dùng audit để đối soát. Khi helper không sẵn sàng, trang vẫn đọc metadata và
+  có lệnh CLI dự phòng.
+- Khi nâng cấp từ GĐ1, Owner làm theo [thứ tự cut-over GĐ2](../deploy/README.md#listener-key-cut-over-giai-đoạn-2).
 
 ```text
 sudo tg-triage check-config --config /etc/tg-triage/listener.toml --env-file /etc/agentfleet/tg-triage.env

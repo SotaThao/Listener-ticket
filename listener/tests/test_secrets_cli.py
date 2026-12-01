@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 from tg_triage import __main__ as cli, secrets_store as secrets
+from tg_triage.secret_rotation import Health
 from tg_triage.store import Store
 from tests.helpers import FAKE_MODEL_KEY, FAKE_ROUTER_KEY, FAKE_SECRET_TOKEN
 from tests.test_secrets_store import NEXT, SCOPE, SecretFixture
@@ -21,12 +22,14 @@ class FixedDate(date):
         return cls(2026, 11, 26)
 
 
-def unit(pid, restarts=0, active="active"):
-    return f"ActiveState={active}\nMainPID={pid}\nNRestarts={restarts}\n"
+def unit(pid, restarts=0, active="active", job=0):
+    substate = "running" if active == "active" else "dead"
+    return (f"ActiveState={active}\nMainPID={pid}\nNRestarts={restarts}\n"
+            f"SubState={substate}\nInvocationID={pid:032x}\nJob={job}\n")
 
 
 def restart_outputs(old_pid, new_pid, *, restarts=0, journal=""):
-    return [unit(old_pid), "", "", unit(new_pid, restarts), unit(new_pid, restarts), journal]
+    return [unit(old_pid), "", unit(0, active="inactive"), "", unit(new_pid, restarts), unit(new_pid, restarts), journal]
 
 
 class SecretCommands(SecretFixture):
@@ -117,9 +120,9 @@ class SecretCommands(SecretFixture):
                             encoding="utf-8")
         self.put("gh-token", FAKE_SECRET_TOKEN)
         for env, repo in (({}, "staged/repo"), ({"GH_REPO": "shell/repo"}, "shell/repo")):
-            with self.subTest(env=env), patch.object(cli, "_github_verify", return_value="ok") as verify:
+            with self.subTest(env=env), patch.object(cli, "_github_verify", return_value="verified") as verify:
                 self.assertEqual(self.invoke("secrets", "--env-file", str(override), "verify", "gh-token", env=env),
-                                 (0, "gh-token: ok\n", ""))
+                                 (0, "gh-token: đọc được issue, scope và quyền repo phù hợp để ghi\n", ""))
             name, value, settings = verify.call_args.args
             self.assertEqual((name, value, settings.gh_repo, settings.mode),
                              ("gh-token", FAKE_SECRET_TOKEN, repo, "live"))
@@ -207,6 +210,14 @@ class SecretCommands(SecretFixture):
                 unused.assert_not_called()
                 self.assertEqual(conn.request.call_args.args[:2], ("POST", path))
 
+    def test_set_verify_can_save_when_fine_grained_write_is_unconfirmed(self):
+        with patch.object(cli, "_github_verify", return_value="write_unconfirmed"):
+            rc, out, err = self.install("gh-token", NEXT, "--verify")
+        self.assertEqual((rc, err), (0, ""))
+        self.assertIn("chưa xác nhận quyền ghi", out)
+        self.assertNotIn(NEXT, out)
+        self.assertEqual(self.store.read("gh-token"), NEXT)
+
 
 class RestartTests(SecretFixture):
     def test_ac4_unhealthy_restart_restores_previous_value_and_metadata_then_restarts_again(self):
@@ -218,9 +229,9 @@ class RestartTests(SecretFixture):
             commands.append(argv)
             n = len(commands)
             if argv[:2] == ["systemctl", "start"]:
-                self.assertEqual(self.store.read("gh-token"), NEXT if n == 3 else FAKE_SECRET_TOKEN)
-            return {1: unit(1), 4: unit(2), 5: unit(2), 6: "prefix ERROR " + NEXT,
-                    7: unit(2), 10: unit(3), 11: unit(3), 12: "started clean"}.get(n, "")
+                self.assertEqual(self.store.read("gh-token"), NEXT if n == 4 else FAKE_SECRET_TOKEN)
+            return {1: unit(1), 3: unit(0, active="inactive"), 5: unit(2), 6: unit(2), 7: "prefix ERROR " + NEXT,
+                    8: unit(2), 10: unit(0, active="inactive"), 12: unit(3), 13: unit(3), 14: "started clean"}.get(n, "")
 
         with patch.object(cli, "_health_command", side_effect=runner), patch.object(cli.time, "sleep") as wait:
             rc, out, err = self.install("gh-token", NEXT, "--restart")
@@ -231,19 +242,51 @@ class RestartTests(SecretFixture):
         self.assertEqual(self.store.read("gh-token"), FAKE_SECRET_TOKEN)
         self.assertEqual([argv for argv in commands if argv[1] in ("stop", "start")],
                          [["systemctl", "stop", "tg-triage"], ["systemctl", "start", "tg-triage"]] * 2)
-        for journal, pid in ((commands[5], 2), (commands[11], 3)):
+        for journal, pid in ((commands[6], 2), (commands[13], 3)):
             self.assertEqual(journal[:4], ["journalctl", "-u", "tg-triage", "--since"])
             self.assertTrue(journal[4].endswith(" UTC"))
             self.assertEqual(journal[5], f"_PID={pid}")
         self.assertEqual(wait.call_count, 2)
         self.assertEqual(self.audit_lines()[-1]["restart_result"], "unhealthy_rolled_back")
 
+    def test_round_d_journal_failure_restores_disk_key_and_warns_running_bot_may_use_new_key(self):
+        self.assertEqual(self.install("gh-token", FAKE_SECRET_TOKEN)[0], 0)
+        before = self.manifest()
+        sentinel = "RAW_JOURNAL_SENTINEL_FAKE_ONLY"
+        for error in (subprocess.CalledProcessError(1, ["journalctl"], stderr=sentinel),
+                      subprocess.TimeoutExpired(["journalctl"], 60, output=sentinel)):
+            with self.subTest(error=type(error).__name__):
+                outputs = iter(restart_outputs(10, 11)[:-1])
+                transitions = []
+
+                def run(argv):
+                    if argv[0] == "journalctl":
+                        return cli.secret_rotation.health_command(argv)
+                    if argv[1] in ("stop", "start"):
+                        transitions.append((argv[1], self.store.read("gh-token")))
+                    return next(outputs)
+
+                with patch.object(cli, "_health_command", side_effect=run), patch.object(cli.time, "sleep"), \
+                        patch.object(cli.secret_rotation, "_scan_journal", side_effect=error) as journal:
+                    rc, out, err = self.install("gh-token", NEXT, "--restart")
+                self.assertEqual((rc, out), (2, ""))
+                self.assertEqual(journal.call_args.args[1], 60)
+                self.assertEqual(transitions, [("stop", NEXT), ("start", NEXT)])
+                self.assertEqual(self.store.read("gh-token"), FAKE_SECRET_TOKEN)
+                self.assertEqual(self.manifest(), before)
+                self.assertIn("tiến trình có thể vẫn dùng key MỚI", err)
+                self.assertIn("sudo tg-triage secrets status và kiểm tra thủ công", err)
+                self.assertIn("chỉ chạy systemctl start", err.lower())
+                self.assertNotIn(sentinel, err + self.audit.read_text())
+                self.assertNotIn(NEXT, err)
+                self.assertEqual(self.audit_lines()[-1]["outcome"], "restart_interrupted")
+
     def test_second_ctrl_c_reports_restored_key_and_audits_interrupted_rollback_restart(self):
         self.assertEqual(self.install("gh-token", FAKE_SECRET_TOKEN, "--expires", "2026-12-07")[0], 0)
         before = self.manifest()
         seen = []
 
-        def restart(unit_name):
+        def restart(unit_name, **_):
             seen.append((unit_name, self.store.read("gh-token")))
             raise KeyboardInterrupt("RAW_INTERRUPT_FAKE_ONLY")
 
@@ -264,14 +307,14 @@ class RestartTests(SecretFixture):
 
     def test_rollback_reports_specific_restart_outcome_before_audit_write_error(self):
         cases = (
-            (None, "unhealthy_rollback_restart_failed", "đã khôi phục key, tg-triage chưa qua health check", 2),
-            (27, "unhealthy_rolled_back", "đã rollback về key trước và restart tg-triage", 2),
+            (Health("unhealthy"), "unhealthy_rollback_restart_failed", "đã khôi phục key, tg-triage chưa qua health check", 2),
+            (Health("ok", 27), "unhealthy_rolled_back", "đã rollback về key trước và restart tg-triage", 2),
             (KeyboardInterrupt(), "unhealthy_rollback_interrupted", "restart tg-triage bị gián đoạn", 130),
         )
         for result, audit_result, message, expected_rc in cases:
             self.put("gh-token", FAKE_SECRET_TOKEN)
             with self.subTest(audit_result=audit_result), \
-                    patch.object(cli, "_restart_secret_unit", side_effect=[None, result]) as restart, \
+                    patch.object(cli, "_restart_secret_unit", side_effect=[Health("unhealthy"), result]) as restart, \
                     patch.object(secrets.SecretsStore, "audit", side_effect=OSError("RAW_AUDIT_FAKE_ONLY")) as audit:
                 rc, out, err = self.install("gh-token", NEXT, "--restart")
                 self.assertEqual((rc, out), (expected_rc, ""))
@@ -305,13 +348,14 @@ class RestartTests(SecretFixture):
         env_file.write_text("GH_REPO=sandbox/triage\nTG_TRIAGE_MODE=live\nGH_TOKEN='IGNORED_FAKE\n",
                             encoding="utf-8")
         with patch.object(cli, "_checked_config", wraps=cli._checked_config) as check, \
-                patch.object(cli, "_restart_secret_unit", return_value=27) as restart:
+                patch.object(cli, "_restart_secret_unit", return_value=Health("ok", 27)) as restart:
             rc, out, err = self.install("gh-token", NEXT, "--restart", "--env-file", str(env_file))
         self.assertEqual((rc, err), (0, ""))
         self.assertIn("PID 27", out)
         self.assertEqual(check.call_args.kwargs["environ"],
                          {"GH_REPO": "sandbox/triage", "TG_TRIAGE_MODE": "live"})
-        restart.assert_called_once_with("tg-triage")
+        self.assertEqual(restart.call_count, 1)
+        self.assertEqual(restart.call_args.args, ("tg-triage",))
         self.assertEqual(self.store.read("gh-token"), NEXT)
         self.assertEqual(self.audit_lines()[-1]["restart_result"], "ok")
 
@@ -341,7 +385,8 @@ class RestartTests(SecretFixture):
 
             validate_error = RuntimeError("RAW_VALIDATION_FAKE_ONLY") if stage == "validation" else None
             with self.subTest(stage=stage), patch.object(cli, "_checked_config", side_effect=validate_error), \
-                    patch.object(cli, "_restart_secret_unit", return_value=27 if stage == "audit" else None) as restart, \
+                    patch.object(cli, "_restart_secret_unit",
+                                 return_value=Health("ok", 27) if stage == "audit" else Health("unhealthy")) as restart, \
                     patch.object(secrets.SecretsStore, "audit", autospec=True, side_effect=audit), \
                     patch.object(secrets.SecretsStore, "restore",
                                  side_effect=PermissionError("RAW_RESTORE_FAKE_ONLY")):
@@ -365,33 +410,38 @@ class RestartTests(SecretFixture):
         self.assertEqual((rc, err), (0, ""))
         self.assertIn("PID 27", out)
         self.assertEqual(run.call_args_list[1].args[0], ["systemctl", "stop", "tg-triage-admin"])
-        self.assertEqual(run.call_args_list[2].args[0], ["systemctl", "start", "tg-triage-admin"])
+        self.assertEqual(run.call_args_list[3].args[0], ["systemctl", "start", "tg-triage-admin"])
 
     def test_health_reads_after_graceful_stop_and_excludes_old_pid_journal(self):
         calls = []
         wait = Mock()
 
         def clock():
-            self.assertEqual(calls[-1][0], ["systemctl", "stop", "tg-triage"])
+            self.assertEqual(calls[-1][0], ["/usr/bin/systemctl", "stop", "tg-triage", "--job-mode=fail"])
             return datetime(2026, 11, 26, 12, tzinfo=timezone.utc)
 
         def run(argv, **kwargs):
             calls.append((argv, kwargs["timeout"]))
             step = len(calls)
-            if argv[:2] == ["systemctl", "stop"] and kwargs["timeout"] < 150:
+            if argv[:2] == ["/usr/bin/systemctl", "stop"] and kwargs["timeout"] < 150:
                 raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
-            if step == 5:
+            if step == 6:
                 wait.assert_called_once_with(cli._HEALTH_WAIT)
-            if argv[0] == "journalctl":
-                return SimpleNamespace(stdout="healthy" if "_PID=21" in argv else "old shutdown ERROR ignored")
-            return SimpleNamespace(stdout={1: unit(20), 4: unit(21, 3), 5: unit(21, 3)}.get(step, ""))
+            return SimpleNamespace(stdout={1: unit(20), 3: unit(0, active="inactive"),
+                                           5: unit(21, 3), 6: unit(21, 3)}.get(step, ""))
 
-        with patch.object(cli.subprocess, "run", side_effect=run):
-            self.assertEqual(cli._restart_secret_unit("tg-triage", wait=wait, now=clock), 21)
-        self.assertGreaterEqual(calls[1][1], 180)
-        self.assertEqual([call[0][1] for call in calls[:5]], ["show", "stop", "start", "show", "show"])
-        self.assertEqual(calls[5][0], ["journalctl", "-u", "tg-triage", "--since",
-                                       "2026-11-26 12:00:00.000000 UTC", "_PID=21", "--no-pager", "--output=cat"])
+        def journal(argv, timeout):
+            calls.append((argv, timeout))
+            return "" if "_PID=21" in argv else "old shutdown ERROR ignored"
+
+        with patch.object(cli.subprocess, "run", side_effect=run), \
+                patch.object(cli.secret_rotation, "_scan_journal", side_effect=journal):
+            self.assertEqual(cli._restart_secret_unit("tg-triage", wait=wait, now=clock).pid, 21)
+        self.assertEqual([call[1] for call in calls], [60, 180, 60, 60, 60, 60, 60])
+        self.assertEqual([call[0][1] for call in calls[:6]], ["show", "stop", "show", "start", "show", "show"])
+        self.assertEqual(calls[6][0], ["/usr/bin/journalctl", "-u", "tg-triage", "--since",
+                                       "2026-11-26 12:00:00.000000 UTC", "_PID=21",
+                                       f"_SYSTEMD_INVOCATION_ID={21:032x}", "--no-pager", "--output=cat"])
 
     def test_health_requires_stable_new_pid_no_restart_increase_and_clean_journal(self):
         for start, after, journal, expected in (
@@ -402,8 +452,8 @@ class RestartTests(SecretFixture):
                 (unit(2), unit(2), " ERROR detail", None), (unit(2), unit(2), "Traceback detail", None),
                 (unit(2), unit(2), "RulesHalt detail", None)):
             with self.subTest(start=start, after=after, journal=journal):
-                runner = Mock(side_effect=[unit(1), "", "", start, after, journal])
+                runner = Mock(side_effect=[unit(1), "", unit(0, active="inactive"), "", start, after, journal])
                 clock = lambda: datetime(2026, 11, 26, 12, tzinfo=timezone.utc)
-                self.assertEqual(cli._restart_secret_unit("tg-triage", run=runner, wait=Mock(), now=clock), expected)
+                self.assertEqual(cli._restart_secret_unit("tg-triage", run=runner, wait=Mock(), now=clock).pid, expected)
         failure = subprocess.CalledProcessError(1, ["systemctl"], output="private fake")
-        self.assertIsNone(cli._restart_secret_unit("tg-triage", run=Mock(side_effect=failure), wait=Mock()))
+        self.assertIsNone(cli._restart_secret_unit("tg-triage", run=Mock(side_effect=failure), wait=Mock()).pid)

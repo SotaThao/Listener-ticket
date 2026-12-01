@@ -18,7 +18,12 @@ NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
 ProtectHome=yes
+ProtectControlGroups=yes
+Delegate=no
+CapabilityBoundingSet=
+LimitCORE=0
 ReadWritePaths=/var/lib/agentfleet/tg /run/agentfleet
+ReadOnlyPaths=-/var/lib/tg-triage-secret-notices
 
 [Install]
 WantedBy=multi-user.target

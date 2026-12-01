@@ -12,16 +12,13 @@ import sys
 import time
 import warnings
 from collections import ChainMap
-from contextlib import closing
-from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import urlsplit
 
-from . import assistant_pack, secrets_store
+from . import assistant_pack, secret_rotation, secret_verify, secrets_store
 from .attachments import GhCliUploader
 from .classifier import load_prompt
 from .config import (ConfigError, load_admin_config, load_config, load_database_path,
-                     load_secrets_setup, valid_gh_repo)
+                     load_secrets_setup)
 from .decision_rules import RulesError, RulesSnapshot
 from .rules_pending_store import RulesHalt, check_before_recovery
 from .github_issues import GitHubIssues
@@ -34,8 +31,7 @@ from .ticket_templates import TemplateError, load_templates
 
 
 _DEFAULT_CONFIG = "/etc/tg-triage/listener.toml"
-_HEALTH_WAIT = 30
-_UNIT_TRANSITION_TIMEOUT = 180  # tg-triage.service allows 150s for a graceful stop.
+_HEALTH_WAIT = secret_rotation.HEALTH_WAIT
 _SECRET_IO_ERROR = "secrets: local file operation failed"
 
 
@@ -125,197 +121,61 @@ def _input_secret(name, *, stdin):
         raise ConfigError(f"{name}: bad_format (use a private terminal or --stdin)") from None
 
 
-def _health_command(argv):
-    transitioning = argv[:2] in (["systemctl", "stop"], ["systemctl", "start"])
-    return subprocess.run(argv, check=True, capture_output=True, encoding="utf-8",
-                          errors="replace", timeout=_UNIT_TRANSITION_TIMEOUT if transitioning else 60).stdout
+_health_command = secret_rotation.health_command
+_github_verify = secret_verify.github_verify
 
 
-def _unit_status(unit, run):
-    output = run(["systemctl", "show", unit, "--property=MainPID",
-                  "--property=NRestarts", "--property=ActiveState"])
-    props = dict(line.split("=", 1) for line in output.splitlines() if "=" in line)
-    return props["ActiveState"], int(props["MainPID"]), int(props["NRestarts"])
+def _restart_secret_unit(unit, *, run=None, wait=None, now=None, **options):
+    return secret_rotation.restart_unit(
+        unit, run=_health_command if run is None else run,
+        wait=time.sleep if wait is None else wait, now=now, **options,
+    )
 
 
-def _restart_secret_unit(unit, *, run=None, wait=None, now=None):
-    run = _health_command if run is None else run
-    wait = time.sleep if wait is None else wait
-    now = (lambda: datetime.now(timezone.utc)) if now is None else now
-    try:
-        _, previous_pid, _ = _unit_status(unit, run)
-        run(["systemctl", "stop", unit])
-        since = now().astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f UTC")
-        run(["systemctl", "start", unit])
-        _, started_pid, started_restarts = _unit_status(unit, run)
-        wait(_HEALTH_WAIT)
-        state, pid, restarts = _unit_status(unit, run)
-        if (state != "active" or pid <= 0 or pid != started_pid or pid == previous_pid
-                or not 0 <= restarts <= started_restarts):
-            return None
-        journal = run(["journalctl", "-u", unit, "--since", since, f"_PID={pid}",
-                       "--no-pager", "--output=cat"])
-        if not any(marker in journal for marker in (" ERROR ", "Traceback", "RulesHalt")):
-            return pid
-    except (OSError, subprocess.SubprocessError, ValueError, KeyError):
-        pass
-    return None
+def _verify_value(name, value, config, *, allow_unconfirmed=False):
+    verdict = secret_verify.verify_value(name, value, config, github=_github_verify, legacy_cloud=True)
+    if verdict == "write_unconfirmed" and not allow_unconfirmed:
+        raise ConfigError(f"{name}: {secret_verify.WRITE_UNCONFIRMED}")
+    if verdict == "verified":
+        return {"gh-token": "đọc được issue, scope và quyền repo phù hợp để ghi",
+                "assistant-github-token": "đọc được issue", "model-key.json": "model phản hồi",
+                "router-key": "router phản hồi"}.get(name, "đã kiểm tra")
+    return {"format_only": "chỉ kiểm định dạng",
+            "write_unconfirmed": "đọc được issue, chưa xác nhận quyền ghi"}.get(verdict, "đã kiểm tra")
 
 
-def _github_verify(name, value, config):
-    """Read only. OAuth scopes can attest classic token grants, not fine-grained grants."""
-    repos = ((config.gh_repo,) if name == "gh-token"
-             else config.assistant.github_repos or (config.gh_repo,))
-    if not all(valid_gh_repo(repo) for repo in repos):
-        raise ConfigError("GH_REPO: expected owner/repo")
-    headers = {"Authorization": f"Bearer {value}", "User-Agent": "tg-triage",
-               "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
-
-    def get(path, *, metadata=False):
-        with closing(http.client.HTTPSConnection("api.github.com", timeout=10)) as connection:
-            connection.request("GET", path, headers=headers)
-            with connection.getresponse() as response:
-                if response.status != 200:
-                    raise ValueError()
-                scopes = set(response.getheader("X-OAuth-Scopes", "").replace(",", " ").split())
-                if not metadata:
-                    return scopes
-                raw = response.read(256 * 1024 + 1)
-                if len(raw) > 256 * 1024:
-                    raise ValueError()
-                return json.loads(raw)
-
-    scopes = get("/user")
-    for repo in repos:
-        get(f"/repos/{repo}/issues?per_page=1")
-    if name == "gh-token":
-        metadata = get(f"/repos/{repos[0]}", metadata=True)
-        permissions = metadata.get("permissions", {})
-        is_open = metadata.get("has_issues") is True and not (metadata.get("archived") or metadata.get("disabled"))
-        has_scope = "repo" in scopes or ("public_repo" in scopes and metadata.get("private") is False)
-        if not (is_open and has_scope and permissions.get("push") is True):
-            raise ConfigError("gh-token: authenticated and issues readable; Issues write unconfirmed")
-        return "đọc được issue, scope và quyền repo phù hợp để ghi"
-    return "đọc được issue"
-
-
-def _verify_value(name, value, config):
-    """An explicit operator probe. No callers from status, startup or Admin."""
-    try:
-        if name in secrets_store.GITHUB_TOKENS:
-            return _github_verify(name, value, config)
-        probe_message = [{"role": "user", "content": "OK?"}]
-        if name == "model-key.json" and config.model.provider != "ollama":
-            from agentfleet_common.ai_transport import request_json
-
-            model = config.model
-            body = {"model": model.name, "messages": probe_message, "stream": False}
-            headers = {"Content-Type": "application/json"}
-            if model.provider == "anthropic":
-                path = "/v1/messages"
-                headers.update({"x-api-key": value, "anthropic-version": "2023-06-01"})
-                body["max_tokens"] = 8
-            else:
-                path = "/chat/completions"
-                headers["Authorization"] = f"Bearer {value}"
-                body["max_completion_tokens" if model.provider == "openai" else "max_tokens"] = 16
-            request_json(model.base_url.rstrip("/") + path, body, headers, 10, model.provider)
-            return "model phản hồi"
-        if name == "router-key":
-            endpoint = urlsplit(config.assistant.router_base_url)
-            if endpoint.scheme == "https":
-                connect, default_port = http.client.HTTPSConnection, 443
-            elif endpoint.scheme == "http":
-                connect, default_port = http.client.HTTPConnection, 80
-            else:
-                raise ValueError()
-            port = endpoint.port if endpoint.port is not None else default_port
-            path = endpoint.path.rstrip("/") + "/chat/completions"
-            body = json.dumps({"model": config.assistant.models[0], "messages": probe_message,
-                               "stream": False, "max_tokens": 8}).encode("utf-8")
-            with closing(connect(endpoint.hostname, port, timeout=10)) as connection:
-                connection.request("POST", path, body, {
-                    "Authorization": f"Bearer {value}", "Content-Type": "application/json",
-                })
-                with connection.getresponse() as response:
-                    if response.status != 200:
-                        raise ValueError()
-            return "router phản hồi"
-    except ConfigError:
-        raise
-    except (OSError, ValueError, http.client.HTTPException, AttributeError, TypeError):
-        raise ConfigError(f"{name}: verify_failed") from None
-    return "chỉ kiểm định dạng"
-
-
-def _restore_rotation(name, store, snapshot, record):
-    try:
-        store.restore(name, snapshot)
-    except BaseException as error:
-        kind = type(error).__name__
-        try:
-            record("rollback_failed", error_type=kind)
-        except (Exception, KeyboardInterrupt) as audit_error:
-            print(f"{name}: không ghi được audit rollback_failed ({type(audit_error).__name__})",
-                  file=sys.stderr)
-        print(f"{name}: bản trước chưa được khôi phục hoàn chỉnh ({kind}), cần xử lý thủ công",
-              file=sys.stderr)
-        return False
-    return True
-
-
-def _restart_rotation(config_path, environ, name, store, snapshot, record):
-    try:
-        _checked_config(config_path, environ=environ)
-    except BaseException as error:
-        kind = type(error).__name__
-        if not _restore_rotation(name, store, snapshot, record):
-            print(f"{name}: kiểm cấu hình thất bại ({kind}), không restart", file=sys.stderr)
-            return 2
-        print(f"{name}: kiểm cấu hình thất bại ({kind}), đã khôi phục, không restart", file=sys.stderr)
-        record("validation_failed_rolled_back", error_type=kind)
-        return 130 if isinstance(error, KeyboardInterrupt) else 2
-    unit = "tg-triage-admin" if name == "admin-password" else "tg-triage"
-    interrupted = False
-    try:
-        pid = _restart_secret_unit(unit)
-    except KeyboardInterrupt:
-        pid, interrupted = None, True
-    if pid is not None:
-        try:
-            record("ok")
-        except OSError:
-            if not _restore_rotation(name, store, snapshot, record):
-                return 2
-            if _restart_secret_unit(unit) is None:
-                raise ConfigError(f"{name}: audit failed; restored key but unit unhealthy") from None
-            raise ConfigError(f"{name}: audit failed; rolled back") from None
-        print(f"{name}: OK ({unit}, PID {pid})")
+def _report_rotation(name, outcome):
+    code, kind = outcome.code, outcome.error_type
+    unit = secret_rotation.ADMIN_UNIT if name == "admin-password" else secret_rotation.BOT_UNIT
+    if code == "saved_next_start":
+        print(f"{name}: OK")
         return 0
-    if not _restore_rotation(name, store, snapshot, record):
-        return 2
-    error_type = None
-    try:
-        rollback_pid = _restart_secret_unit(unit)
-    except KeyboardInterrupt as error:
-        interrupted = True
-        error_type = type(error).__name__
-        result = "unhealthy_rollback_interrupted"
-        outcome = (f"đã khôi phục key trước, nhưng restart {unit} bị gián đoạn. "
-                   f"Kiểm tra systemctl status {unit} và chạy systemctl start {unit} thủ công nếu unit đang dừng.")
-    else:
-        if rollback_pid is None:
-            result = "unhealthy_rollback_restart_failed"
-            outcome = f"đã khôi phục key, {unit} chưa qua health check"
-        else:
-            result = "unhealthy_rolled_back"
-            outcome = f"health check lỗi, đã rollback về key trước và restart {unit}"
-    print(f"{name}: {outcome}", file=sys.stderr)
-    try:
-        record(result, error_type=error_type)
-    except OSError:
+    if code == "ok_restarted":
+        print(f"{name}: OK ({unit}, PID {outcome.pid})")
+        return 0
+    if code == "config_invalid_rolled_back":
+        print(f"{name}: kiểm cấu hình thất bại ({kind}), đã khôi phục, không restart", file=sys.stderr)
+    elif code == "rollback_failed":
+        print(f"{name}: bản trước chưa được khôi phục hoàn chỉnh ({kind}), cần xử lý thủ công", file=sys.stderr)
+    elif code == "restart_failed_rolled_back":
+        print(f"{name}: health check lỗi, đã rollback về key trước và restart {unit}", file=sys.stderr)
+    elif code == "restart_interrupted":
+        print(f"{name}: đã khôi phục key trước, nhưng restart {unit} bị gián đoạn. "
+              f"Nếu {unit} còn chạy, tiến trình có thể vẫn dùng key MỚI. "
+              f"Chạy sudo tg-triage secrets status và kiểm tra thủ công bằng systemctl status {unit}. "
+              f"Chỉ chạy systemctl start {unit} nếu unit đang dừng và đã có GO.",
+              file=sys.stderr)
+    elif code == "rollback_restart_failed":
+        print(f"{name}: đã khôi phục key, {unit} chưa qua health check", file=sys.stderr)
+    elif code == "no_previous":
+        raise secrets_store.SecretError(name, "missing")
+    elif code == "bad_format":
+        raise secrets_store.SecretError(name, kind or "bad_format")
+    elif code == "write_failed_rolled_back" and not outcome.interrupted:
+        raise ConfigError(_SECRET_IO_ERROR)
+    if outcome.audit_failed:
         print(f"ConfigError: {_SECRET_IO_ERROR}", file=sys.stderr)
-    return 130 if interrupted else 2
+    return 130 if outcome.interrupted else 2
 
 
 def _secrets_command(args):
@@ -361,36 +221,26 @@ def _secrets_command(args):
         if action == "verify":
             print(f"{name}: {_verify_value(name, store.read(name, scope), config)}")
             return 0
+        candidate = None
         if action == "set":
-            try:
-                expiry = secrets_store.parse_expiry(args.expires).isoformat() if args.expires is not None else None
-            except ValueError:
-                raise ConfigError(f"{name}: bad_format (expected --expires YYYY-MM-DD)") from None
+            secret_rotation.expiry_for(name, args.expires)
             value = _input_secret(name, stdin=args.stdin)
-            candidate = secrets_store.format_value(name, value, scope)
-            if args.verify:
-                print(f"{name}: {_verify_value(name, value, config)}")
+
+            def verify(secret_name, secret_value):
+                print(f"{secret_name}: {_verify_value(secret_name, secret_value, config, allow_unconfirmed=True)}")
+                return "verified"
+
+            candidate = secret_rotation.prepare(name, value, scope, args.expires,
+                                                verify=verify if args.verify else None)
+            del value
         with store.writer() as audit:
-            if action == "set":
-                snapshot = store.set(name, candidate, actor=actor, expires_at=expiry)
-                length = candidate.length
-            else:
-                snapshot, length = store.rollback(name, actor=actor)
-
-            def record(result, *, error_type=None):
-                store.audit(audit, action=action, name=name, actor=actor, source="cli",
-                            length=length, restart_result=result, error_type=error_type)
-
-            if args.restart:
-                return _restart_rotation(args.config, environ, name, store, snapshot, record)
-            try:
-                record("not_requested")
-            except OSError:
-                if not _restore_rotation(name, store, snapshot, record):
-                    return 2
-                raise
-        print(f"{name}: OK")
-        return 0
+            outcome = secret_rotation.rotate(
+                store, audit, action=action, name=name, actor=actor, source="cli",
+                restart=args.restart, validate=lambda: _checked_config(args.config, environ=environ),
+                run_restart=_restart_secret_unit,
+                make_candidate=lambda _: candidate,
+            )
+        return _report_rotation(name, outcome)
     except secrets_store.SecretError as error:
         if action == "status" and error.kind == "unreadable":
             label = secrets_store.STATUS_LABELS["unreadable"]
@@ -432,18 +282,30 @@ def main(argv=None) -> int:
             command.add_argument("--message-id", type=int)
             command.add_argument("--limit", type=int, default=100)
             command.add_argument("--include-text", action="store_true")
+    daemon = commands.add_parser("secretd", help="serve local Admin credential requests")
+    daemon.add_argument("--config", default=_DEFAULT_CONFIG)
+    recovery = daemon.add_mutually_exclusive_group()
+    recovery.add_argument("--ack-recovery", metavar="JOB_ID", help="acknowledge a recovery job as Linux root")
+    recovery.add_argument("--list-recovery", action="store_true", help="list latched recovery jobs as Linux root")
+    commands.add_parser("secretd-probe", help=argparse.SUPPRESS)
     passwd = commands.add_parser("admin-passwd")
     passwd.add_argument("--out", required=True)
     _add_secrets_commands(commands)
     args, extra = parser.parse_known_args(argv)
     if extra:
-        parser.error("unexpected secrets arguments" if args.command == "secrets"
+        parser.error("unexpected secrets arguments" if args.command in ("secrets", "secretd", "secretd-probe")
                      else "unrecognized arguments: " + " ".join(extra))
     logging.basicConfig(level=logging.INFO, stream=sys.stdout,
                         format="%(asctime)s %(levelname)s %(message)s")
     try:
         if args.command == "secrets":
             return _secrets_command(args)
+        if args.command == "secretd":
+            from .secretd import run_service
+            return run_service(args.config, _checked_config, acknowledge=args.ack_recovery,
+                               list_recovery=args.list_recovery)
+        if args.command == "secretd-probe":
+            return secret_verify.probe_main(sys.stdin.buffer, sys.stdout)
         if args.command == "admin":
             from .admin import serve
             serve(load_admin_config(args.config), load_database_path(args.config))
