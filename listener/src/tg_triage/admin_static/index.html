@@ -148,14 +148,72 @@
 
   <main id="secrets-dashboard" aria-labelledby="secrets-title" hidden>
     <div class="secrets-content">
-      <h2 id="secrets-title">Key &amp; cấu hình</h2>
-      <p class="batch-note">Đổi key bằng lệnh <code>sudo</code> trên máy chạy. Lệnh tự dùng biến cấu hình từ file env của dịch vụ khi cần. Nếu dùng file khác, thêm <code>--env-file PATH</code>.</p>
+      <div class="secrets-heading">
+        <h2 id="secrets-title" tabindex="-1">Key &amp; cấu hình</h2>
+        <span id="secret-bot-state" class="badge" role="status">Bot: Chưa xác nhận</span>
+      </div>
       <p id="secrets-status" class="batch-note" role="status">Đang đọc trạng thái key…</p>
       <p id="copy-status" class="sr" role="status"></p>
+      <div id="secret-resume" class="secret-result" role="status" hidden></div>
       <ul id="secrets-list" class="secrets-list"></ul>
+      <section id="secret-panel" class="secret-editor" aria-labelledby="secret-panel-title" hidden>
+        <div class="secret-panel-heading">
+          <h3 id="secret-panel-title" tabindex="-1">Thay key</h3>
+          <button id="secret-close" type="button" class="action-btn">Đóng</button>
+        </div>
+        <p id="secret-model" class="batch-note" hidden></p>
+        <p id="secret-previous" class="batch-note" hidden></p>
+        <form id="secret-form" method="post" autocomplete="off">
+          <fieldset id="secret-fields" class="secret-fields">
+            <div id="secret-set-fields" class="secret-fields">
+              <div>
+                <label for="secret-value">Key mới</label>
+                <input id="secret-value" class="field" type="password" autocomplete="off" spellcheck="false"
+                       autocapitalize="none" maxlength="4096" aria-describedby="secret-value-hint secret-key-error">
+                <p id="secret-value-hint" class="batch-note">Dán key, không có khoảng trắng.</p>
+                <p id="secret-key-error" class="secret-field-error" role="alert" hidden></p>
+              </div>
+              <div>
+                <label for="secret-expiry">Hết hạn (tuỳ chọn)</label>
+                <input id="secret-expiry" class="field" type="date">
+              </div>
+              <label class="secret-option"><input id="secret-verify" type="checkbox" checked>
+                Kiểm tra key trước khi lưu</label>
+            </div>
+            <label id="secret-restart-option" class="secret-option" hidden>
+              <input id="secret-restart" type="checkbox">
+              Khởi động lại bot sau khi lưu (khoảng 4 phút nếu thành công)
+            </label>
+            <p id="secret-bot-warning" class="batch-note" hidden></p>
+            <div>
+              <label for="secret-confirm">Nhập lại mật khẩu Admin</label>
+              <input id="secret-confirm" class="field" type="password" autocomplete="off" maxlength="1024"
+                     aria-describedby="secret-confirm-error" required>
+              <p id="secret-confirm-error" class="secret-field-error" role="alert" hidden></p>
+            </div>
+            <div class="secret-actions">
+              <button id="secret-submit" type="submit" class="action-btn secret-primary">Lưu key</button>
+            </div>
+          </fieldset>
+        </form>
+        <ol id="secret-progress" class="secret-progress" aria-label="Tiến độ đổi key" hidden></ol>
+        <div id="secret-result" class="secret-result" role="status" aria-live="polite" hidden></div>
+        <div id="secret-recovery-command"></div>
+      </section>
       <section class="card" aria-labelledby="telegram-session-title">
         <h3 id="telegram-session-title">Phiên Telegram</h3>
         <div id="telegram-session" class="c"><p class="batch-note">Đang kiểm tra file phiên…</p></div>
+      </section>
+      <section class="card secret-history" aria-labelledby="secret-history-title">
+        <h3 id="secret-history-title" tabindex="-1">Lịch sử thay key (10 lần gần nhất)</h3>
+        <p id="secret-history-status" class="batch-note" role="status">Đang đọc lịch sử…</p>
+        <table id="secret-history-table" hidden>
+          <thead><tr>
+            <th scope="col">Thời điểm</th><th scope="col">Thao tác</th><th scope="col">Key</th>
+            <th scope="col">Người thay</th><th scope="col">Kết quả</th>
+          </tr></thead>
+          <tbody id="secret-history-rows"></tbody>
+        </table>
       </section>
     </div>
   </main>

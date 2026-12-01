@@ -1,0 +1,613 @@
+"""Root-only credential job server. No Telegram client or listener database."""
+
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, closing
+from datetime import datetime, timezone
+import json
+import logging
+import math
+import os
+from pathlib import Path
+import signal
+import socket
+import sqlite3
+import stat
+import sys
+import threading
+import time
+
+from .config import ConfigError, load_secrets_setup, secret_model_status
+from .secret_ipc import (ADMIN_GROUP, DEFAULT_SOCKET, Peer, RemoteError, VERSION, WRITE_NAMES,
+                         WRITE_OPS, decode_request, harden_process, read_cgroup, read_frame,
+                         send_frame, valid_id, validate_args)
+from . import secret_rotation as rotation
+from .secret_verify import isolated_verify
+from .secrets_store import DEFAULT_ENV_FILE, SecretError, SecretsStore, WriterBusy, model_scope, service_environment
+
+STATE = Path("/var/lib/tg-triage-secretd")
+_NO_PREVIOUS = {"available": False, "updated_at": None, "ref": None}
+_JOB_TTL = 7 * 86400
+_QUOTA_WINDOW = 3600
+_QUOTA_LIMIT = 10
+_CONNECTIONS = 8
+_RECOVERY_CODES = ("rollback_failed", "recovery_required")
+LOG = logging.getLogger(__name__)
+
+
+def _timestamp(value):
+    return None if value is None else datetime.fromtimestamp(value, timezone.utc).isoformat(timespec="seconds")
+
+
+def _check_job_file(info):
+    if not stat.S_ISREG(info.st_mode) or (
+            sys.platform == "linux" and (info.st_uid != os.geteuid() or info.st_mode & 0o077)):
+        raise OSError("invalid credential job database")
+
+
+class Jobs:
+    def __init__(self, directory, *, clock=time.time):
+        self.path = directory / "jobs.sqlite3"
+        self.clock = clock
+        fd = os.open(self.path, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+                     | getattr(os, "O_NONBLOCK", 0), 0o600)
+        try:
+            _check_job_file(os.fstat(fd))
+        finally:
+            os.close(fd)
+        with self.connect() as db:
+            db.execute("PRAGMA journal_mode=WAL").fetchone()
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS jobs (
+                    id TEXT PRIMARY KEY, name TEXT NOT NULL, action TEXT NOT NULL, actor TEXT NOT NULL,
+                    intent TEXT NOT NULL, started REAL NOT NULL, finished REAL,
+                    phase TEXT NOT NULL DEFAULT 'queued', stored INTEGER NOT NULL DEFAULT 0,
+                    checked TEXT, may_have_changed INTEGER NOT NULL DEFAULT 0,
+                    restored INTEGER NOT NULL DEFAULT 0,
+                    result_code TEXT, result_pid INTEGER, recovery INTEGER NOT NULL DEFAULT 0,
+                    audit_dev TEXT NOT NULL, audit_inode TEXT NOT NULL, audit_offset INTEGER NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS jobs_admission ON jobs(started);
+            """)
+
+    def connect(self):
+        db = sqlite3.connect(self.path, timeout=0.25, isolation_level=None)
+        db.row_factory = sqlite3.Row
+        try:
+            db.execute("PRAGMA synchronous=FULL")
+            return closing(db)
+        except BaseException:
+            db.close()
+            raise
+
+    def row(self, job_id):
+        with self.connect() as db:
+            return db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+
+    def unfinished(self):
+        with self.connect() as db:
+            return db.execute("SELECT * FROM jobs WHERE phase != 'done' ORDER BY started LIMIT 1").fetchone()
+
+    def latched(self):
+        with self.connect() as db:
+            return db.execute("SELECT 1 FROM jobs WHERE recovery=1 LIMIT 1").fetchone() is not None
+
+    @staticmethod
+    def recovery_entries(directory):
+        path = directory / "jobs.sqlite3"
+        try:
+            _check_job_file(path.stat(follow_symlinks=False))
+        except FileNotFoundError:
+            return []
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.25)) as db:
+            db.execute("PRAGMA query_only=ON")
+            rows = db.execute("""
+                SELECT id, finished, name, result_code FROM jobs WHERE recovery=1 ORDER BY started, id
+            """).fetchall()
+        entries = []
+        for job_id, finished, name, code in rows:
+            if not valid_id(job_id) or name not in WRITE_NAMES or code not in _RECOVERY_CODES or finished is None:
+                raise OSError("invalid recovery job metadata")
+            try:
+                stamp = _timestamp(finished)
+            except (TypeError, ValueError, OverflowError):
+                raise OSError("invalid recovery job metadata") from None
+            entries.append((job_id, stamp, name, code))
+        return entries
+
+    def expired(self, row):
+        return row["finished"] is not None and (
+            not row["intent"] or self.clock() - row["finished"] >= _JOB_TTL)
+
+    def admit(self, job_id, name, action, actor, intent, fd, checked):
+        info = os.fstat(fd)
+        wall = self.clock()
+        # The store writer serializes admission with CLI and deploy. SQLite
+        # commits its receipt before we acknowledge the socket request.
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            newest = db.execute("SELECT max(started) FROM jobs").fetchone()[0]
+            now = wall if newest is None else max(wall, newest)
+            row = db.execute("SELECT count(*), min(started) FROM jobs WHERE started>?",
+                             (now - _QUOTA_WINDOW,)).fetchone()
+            if row[0] >= _QUOTA_LIMIT:
+                raise RemoteError("rate_limited", min(_QUOTA_WINDOW, max(1, math.ceil(row[1] + _QUOTA_WINDOW - wall))))
+            db.execute("""
+                UPDATE jobs SET intent='', name='', action='', actor='', checked=NULL, result_pid=NULL
+                WHERE finished<=? AND recovery=0 AND intent!=''
+            """, (wall - _JOB_TTL,))
+            db.execute("""
+                INSERT INTO jobs (id, name, action, actor, intent, started, checked,
+                                  audit_dev, audit_inode, audit_offset)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (job_id, name, action, actor, intent, now, checked, str(info.st_dev), str(info.st_ino), info.st_size))
+            db.commit()
+
+    def progress(self, job_id, phase, *, stored=None, check=None, may_have_changed=False, restored=False, result=None):
+        with self.connect() as db:
+            if result is not None:
+                db.execute("UPDATE jobs SET result_code=?,result_pid=?,checked=?,stored=? WHERE id=?",
+                           (result.code, result.pid, result.check, int(result.stored), job_id))
+                return
+            db.execute("""
+                UPDATE jobs SET phase=?, stored=coalesce(?,stored), checked=coalesce(?,checked),
+                               may_have_changed=CASE WHEN ? THEN 1 ELSE may_have_changed END,
+                               restored=CASE WHEN ? THEN 1 ELSE restored END
+                WHERE id=?
+            """, (phase, stored, check, may_have_changed, restored, job_id))
+
+    def finish(self, job_id, outcome):
+        result = outcome
+        if outcome.audit_failed:
+            result = rotation.Outcome("recovery_required", check=outcome.check)
+        with self.connect() as db:
+            db.execute("""
+                UPDATE jobs SET finished=max(started,?),phase='done',stored=?,checked=?,result_code=?,result_pid=?,recovery=?
+                WHERE id=?
+            """, (self.clock(), int(result.stored), result.check, result.code, result.pid,
+                  int(result.code in _RECOVERY_CODES), job_id))
+
+    def acknowledge(self, job_id):
+        with self.connect() as db:
+            return db.execute("UPDATE jobs SET recovery=0 WHERE id=? AND recovery=1", (job_id,)).rowcount == 1
+
+    @staticmethod
+    def public(row):
+        phase = row["phase"]
+        result = None
+        if phase == "done":
+            result = rotation.Outcome(row["result_code"], pid=row["result_pid"]).result()
+        return {"id": row["id"], "name": row["name"], "action": row["action"], "actor": row["actor"],
+                "phase": phase, "stored": bool(row["stored"]), "check": row["checked"],
+                "started_at": _timestamp(row["started"]), "finished_at": _timestamp(row["finished"]),
+                "result": result}
+
+
+def _no_peer():
+    pass
+
+
+class SecretDaemon:
+    def __init__(self, store, jobs, setup, check_config, *, verify=isolated_verify,
+                 unit_run=None, restart=rotation.restart_unit, reconcile=None):
+        self.store = store
+        self.jobs = jobs
+        self.setup = setup
+        self.check_config = check_config
+        self.verify = verify
+        self.unit_run = unit_run
+        self.restart = restart
+        self.reconcile = reconcile
+        self.stop = threading.Event()
+        self.admission = threading.Lock()
+        self.worker = None
+
+    def _setup(self):
+        config, env = self.setup()
+        if config.secrets != self.store.paths:
+            raise RemoteError("write_not_ready")
+        return config, env
+
+    def _previous(self):
+        answer = {}
+        for name in sorted(WRITE_NAMES):
+            try:
+                answer[name] = self.store.previous_info(name)
+            except (SecretError, OSError):
+                answer[name] = dict(_NO_PREVIOUS)
+        return answer
+
+    def _status(self):
+        try:
+            config, _ = self._setup()
+            model = secret_model_status(config.model)
+            ready = not self.stop.is_set() and not self.jobs.latched()
+        except (ConfigError, SecretError, OSError, RemoteError):
+            model, ready = None, False
+        active = self.jobs.unfinished()
+        return {"bot": rotation.bot_status(self.unit_run, timeout=rotation.IPC_SHOW_TIMEOUT),
+                "model": model, "previous": self._previous(),
+                "write_ready": ready, "active_job": None if active is None else self.jobs.public(active)}
+
+    def _lookup(self, job_id, *, intent=None):
+        row = self.jobs.row(job_id)
+        if row is None:
+            return None
+        if self.jobs.expired(row):
+            raise RemoteError("job_expired")
+        if intent is not None and row["intent"] != intent:
+            raise RemoteError("idempotency_conflict")
+        return {"job": self.jobs.public(row)}
+
+    def _guard(self, action, args, config, *, before_restart=False, admission=False):
+        if not before_restart:
+            if action == "set" and args["name"] == "model-key.json":
+                if args["model_ref"] != secret_model_status(config.model)["ref"]:
+                    raise RemoteError("model_changed")
+            if action == "rollback":
+                previous = self.store.previous_info(args["name"])
+                if not previous["available"]:
+                    raise RemoteError("no_previous")
+                if previous["ref"] != args["prev_ref"]:
+                    raise RemoteError("previous_changed")
+        if args["restart"]:
+            budget = rotation.IPC_SHOW_TIMEOUT if admission else rotation.SHOW_TIMEOUT
+            current = rotation.bot_status(self.unit_run, timeout=budget)
+            if current["state"] != "running" or current["instance"] != args["bot_ref"]:
+                raise RemoteError("bot_state_changed")
+            return current["instance"]
+        return None
+
+    def handle(self, action, args, *, peer_check=_no_peer):
+        validate_args(action, args)
+        if action == "status":
+            return self._status()
+        if action == "history":
+            try:
+                return {"entries": self.store.history()}
+            except OSError:
+                raise RemoteError("history_unavailable") from None
+        if action == "job_status":
+            found = self._lookup(args["id"])
+            if found is None:
+                raise RemoteError("job_not_found")
+            return found
+        return self._admit(action, args, peer_check)
+
+    def _admit(self, action, args, peer_check):
+        # Neither key nor actor is part of an idempotency fingerprint. An old ID
+        # refers to the original operation and original actor, never to a new key.
+        params = {key: val for key, val in args.items() if key not in ("value", "actor", "id")}
+        intent = json.dumps({"action": action, **params}, sort_keys=True, separators=(",", ":"))
+        key = args["id"]
+        found = self._lookup(key, intent=intent)
+        if found is not None:
+            return found
+        if not self.admission.acquire(blocking=False):
+            raise RemoteError("busy", 2)
+        try:
+            with ExitStack() as stack:
+                if self.worker is not None and self.worker.is_alive():
+                    raise RemoteError("busy", 2)
+                try:
+                    fd = stack.enter_context(self.store.writer(blocking=False))
+                except WriterBusy:
+                    raise RemoteError("busy", 2) from None
+                if self.stop.is_set() or self.jobs.latched() or self.jobs.unfinished() is not None:
+                    raise RemoteError("write_not_ready")
+                found = self._lookup(key, intent=intent)
+                if found is not None:
+                    return found
+                config, env = self._setup()
+                self._guard(action, params, config, admission=True)
+                peer_check()
+                if self.stop.is_set():
+                    raise RemoteError("write_not_ready")
+                self.jobs.admit(key, args["name"], action, args["actor"], intent, fd,
+                                ("pending" if args["verify"] else "skipped") if action == "set" else None)
+                ack = self._lookup(key)
+                lock = stack.pop_all()
+                worker = threading.Thread(target=self._run, name="secretd-writer", args=(
+                    lock, fd, key, action, params, args["actor"], args.get("value"), config, env,
+                ))
+                try:
+                    worker.start()
+                except BaseException:
+                    lock.close()
+                    raise
+                self.worker = worker
+                return ack
+        finally:
+            self.admission.release()
+
+    def _run(self, lock, fd, key, action, params, actor, value, config, env):
+        name = params["name"]
+        with lock:
+            def progress(phase, **kwargs):
+                try:
+                    self.jobs.progress(key, phase, **kwargs)
+                except sqlite3.Error:
+                    if kwargs.get("may_have_changed"):
+                        raise OSError("cannot persist the credential write boundary") from None
+                    LOG.warning("Secret job progress unavailable")
+
+            def candidate(update):
+                nonlocal value
+
+                def probe(secret_name, raw):
+                    update("verifying")
+                    return self.verify(secret_name, raw, config)
+
+                try:
+                    return rotation.prepare(name, value, model_scope(config.model),
+                                            params["expires_at"], verify=probe if params["verify"] else None)
+                finally:
+                    value = None
+
+            try:
+                result = rotation.rotate(
+                    self.store, fd, action=action, name=name, actor=actor, source="ui",
+                    restart=params["restart"], validate=lambda: self.check_config(env),
+                    run_restart=self.restart, check_guard=lambda **kw: self._guard(action, params, config, **kw),
+                    make_candidate=candidate, progress=progress, event_id=key,
+                )
+                self.jobs.finish(key, result)
+            except (Exception, KeyboardInterrupt):
+                LOG.warning("Secret job reconciliation needed")
+                try:
+                    self._recover(fd)
+                except (OSError, sqlite3.Error):
+                    LOG.warning("Secret job still awaiting reconciliation")
+
+    def _recover(self, fd):
+        job = self.jobs.unfinished()
+        if job is None:
+            return
+        key = job["id"]
+        position = int(job["audit_dev"]), int(job["audit_inode"]), job["audit_offset"]
+        try:
+            entry = self.store.audit_at(key, position)
+        except OSError:
+            self.jobs.finish(key, rotation.Outcome("recovery_required"))
+            return
+        if entry:
+            os.fsync(fd)
+            code = entry["result"]
+            pid = job["result_pid"] if job["result_code"] == code else None
+            self.jobs.finish(key, rotation.Outcome(code, pid=pid, check=job["checked"],
+                                                  stored=code in ("saved_next_start", "ok_restarted")))
+            return
+        code = ("restart_interrupted" if job["restored"]
+                else "recovery_required" if job["may_have_changed"] else "interrupted_no_change")
+        try:
+            self.store.audit(fd, action=job["action"], name=job["name"], actor=job["actor"],
+                             source="ui", restart_result=code, outcome=code, event_id=key)
+        except (OSError, KeyboardInterrupt):
+            code = "recovery_required"
+        self.jobs.finish(key, rotation.Outcome(code, check=job["checked"]))
+
+    def maintenance(self, *, notices=True):
+        if not self.admission.acquire(blocking=False):
+            return
+        try:
+            if self.worker is not None and self.worker.is_alive():
+                return
+            with self.store.writer(blocking=False) as fd:
+                self._recover(fd)
+                if notices and self.reconcile is not None:
+                    self.reconcile(self.store.paths.audit_log)
+        except WriterBusy:
+            pass
+        except (OSError, SecretError, sqlite3.Error):
+            LOG.warning("Secret maintenance deferred")
+        finally:
+            self.admission.release()
+
+    def connection(self, conn, uid, gid, start):
+        with conn:
+            try:
+                with Peer.connect(conn, uid=uid, gid=gid) as peer:
+                    deadline = start + 3
+
+                    def recheck():
+                        peer.check()
+                        if time.monotonic() >= deadline:
+                            raise TimeoutError()
+
+                    try:
+                        op, args = decode_request(read_frame(conn, start + 1))
+                        recheck()
+                        reply = {"v": VERSION, "ok": True, "data": self.handle(op, args, peer_check=recheck)}
+                    except RemoteError as error:
+                        reply = {"v": VERSION, "ok": False, "error": {"code": error.code}}
+                        if error.retry_after is not None:
+                            reply["error"]["retry_after"] = error.retry_after
+                    except (OSError, ConfigError, SecretError, sqlite3.Error) as error:
+                        if isinstance(error, (PermissionError, TimeoutError)):
+                            return
+                        reply = {"v": VERSION, "ok": False, "error": {"code": "write_not_ready"}}
+                    send_frame(conn, reply, deadline)
+            except (OSError, RemoteError, ValueError):
+                pass
+
+
+def _trusted_file(path):
+    path = Path(path)
+    _trusted_parents(path)
+    info = path.stat(follow_symlinks=False)
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+        raise OSError("unsafe credential service file")
+
+
+def _trusted_directory(path, *, gid=None, mode=None):
+    info = path.stat(follow_symlinks=False)
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022
+            or (gid is not None and info.st_gid != gid) or (mode is not None and stat.S_IMODE(info.st_mode) != mode)):
+        raise OSError("unsafe credential service directory")
+
+
+def _trusted_parents(path):
+    if not path.is_absolute() or ".." in path.parts:
+        raise OSError("unsafe credential service path")
+    for parent in path.parents:
+        _trusted_directory(parent)
+
+
+def _service_setup(config_path, env_file=DEFAULT_ENV_FILE):
+    _trusted_file(config_path)
+    _trusted_file(env_file)
+    env = service_environment(env_file, {})
+    config, _ = load_secrets_setup(config_path, environ=env)
+    return config, env
+
+
+def _notify_ready():
+    target = os.environ.get("NOTIFY_SOCKET")
+    if target:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as conn:
+            conn.sendto(b"READY=1", "\0" + target[1:] if target.startswith("@") else target)
+
+
+def _require_root():
+    if sys.platform != "linux" or os.geteuid() != 0:
+        raise ConfigError("secretd: Linux root is required")
+
+
+def _ack_recovery(store, jobs, job_id):
+    with store.writer_lock(blocking=False):
+        row = jobs.row(job_id)
+        if row is None or row["result_code"] not in _RECOVERY_CODES or row["phase"] != "done":
+            raise ConfigError("secretd: recovery id not found")
+        if not row["recovery"]:
+            # Recovery outcomes are latched by finish(). Only ACK clears them.
+            print("secretd: already acknowledged")
+            return 0
+        with store.audit_writer(recovery=True) as fd:
+            position = int(row["audit_dev"]), int(row["audit_inode"]), row["audit_offset"]
+            try:
+                entry = store.audit_at(job_id, position)
+            except OSError:
+                # The old audit may be gone or outside the bounded scan. A new
+                # marker is required in the active audit before clearing the latch.
+                entry = None
+            if entry is None:
+                store.audit(fd, action=row["action"], name=row["name"], actor=row["actor"],
+                            source="ui", restart_result="recovery_required", event_id=job_id,
+                            outcome="recovery_required")
+        jobs.acknowledge(job_id)
+    return 0
+
+
+def run_service(config_path, checked_config, *, acknowledge=None, list_recovery=False):
+    _require_root()
+
+    from .secret_notices import OUTBOX, reconcile
+
+    def setup():
+        return _service_setup(config_path)
+
+    try:
+        harden_process()
+        if acknowledge is not None and not valid_id(acknowledge):
+            raise ConfigError("secretd: invalid recovery id")
+        _trusted_parents(STATE)
+        try:
+            _trusted_directory(STATE, mode=0o700)
+        except FileNotFoundError:
+            if list_recovery:
+                print("secretd: no recovery jobs")
+                return 0
+            if acknowledge is not None:
+                raise ConfigError("secretd: recovery id not found") from None
+            raise
+        if list_recovery:
+            entries = Jobs.recovery_entries(STATE)
+            if not entries:
+                print("secretd: no recovery jobs")
+            for entry in entries:
+                print(" ".join(entry))
+            return 0
+        config, _ = setup()
+        for path in (config.secrets.dir, config.secrets.audit_log):
+            _trusted_parents(path)
+        _trusted_directory(config.secrets.dir)
+        _trusted_directory(config.secrets.audit_log.parent)
+        jobs = Jobs(STATE)
+        store = SecretsStore(config.secrets)
+        if acknowledge is not None:
+            return _ack_recovery(store, jobs, acknowledge)
+        import grp
+        import pwd
+
+        for path in (OUTBOX, DEFAULT_SOCKET):
+            _trusted_parents(path)
+        uid = pwd.getpwnam("tglistener").pw_uid
+        gid = grp.getgrnam(ADMIN_GROUP).gr_gid
+        if uid == 0 or gid == 0:
+            raise OSError("invalid credential service identity")
+        _trusted_directory(OUTBOX)
+        _trusted_directory(DEFAULT_SOCKET.parent, gid=gid, mode=0o750)
+        # Confirm the running kernel provides the socket-specific pidfd, including
+        # on a Python build with no named option. Never enter a weaker auth mode.
+        first, second = socket.socketpair()
+        with first as probe, second:
+            identity = read_cgroup(os.getpid()).removesuffix(b"\n")
+            with Peer.connect(probe, uid=0, gid=os.getegid(), cgroup=identity):
+                pass
+        server = SecretDaemon(store, jobs, setup, lambda env: checked_config(config_path, environ=env),
+                              reconcile=lambda audit: reconcile(audit, STATE / "notice-cursor.json"))
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            signal.signal(sig, lambda *_: server.stop.set())
+        _serve(server, uid, gid)
+        return 0
+    except (OSError, KeyError, SecretError, sqlite3.Error):
+        raise ConfigError("secretd: unavailable or unsafe service configuration") from None
+
+
+def _serve(server, uid, gid):
+    socket_created = False
+    slots = threading.BoundedSemaphore(_CONNECTIONS)
+
+    def connected(conn, start):
+        try:
+            server.connection(conn, uid, gid, start)
+        except Exception:
+            LOG.warning("Secret request failed")
+        finally:
+            slots.release()
+
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener, ThreadPoolExecutor(_CONNECTIONS) as pool:
+            listener.bind(os.fspath(DEFAULT_SOCKET))
+            socket_created = True
+            os.chown(DEFAULT_SOCKET, 0, gid)
+            os.chmod(DEFAULT_SOCKET, 0o660)
+            listener.listen(_CONNECTIONS)
+            listener.settimeout(0.5)
+            server.maintenance(notices=False)
+            _notify_ready()
+            last_maintenance = time.monotonic() - 5
+            while not server.stop.is_set():
+                if time.monotonic() - last_maintenance >= 5:
+                    if slots.acquire(blocking=False):
+                        def maintain():
+                            try:
+                                server.maintenance()
+                            finally:
+                                slots.release()
+
+                        pool.submit(maintain)
+                    last_maintenance = time.monotonic()
+                try:
+                    conn, _ = listener.accept()
+                except TimeoutError:
+                    continue
+                if slots.acquire(blocking=False):
+                    pool.submit(connected, conn, time.monotonic())
+                else:
+                    conn.close()
+    finally:
+        server.stop.set()
+        if server.worker is not None:
+            server.worker.join()
+        if socket_created:
+            DEFAULT_SOCKET.unlink(missing_ok=True)

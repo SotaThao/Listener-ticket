@@ -16,6 +16,12 @@ TIMEOUT_SECONDS = 15
 _REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*")
 
 
+def is_ops_target(telegram, chat_id):
+    """Only the configured operations group may receive an operations notice."""
+    return (type(chat_id) is int and chat_id < 0 and chat_id == telegram.ops_chat_id
+            and chat_id not in telegram.chat_ids)
+
+
 def clean_question(value):
     if not isinstance(value, str) or not utf8_valid(value):
         return ""

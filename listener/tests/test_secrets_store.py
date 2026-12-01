@@ -222,6 +222,17 @@ class CutoverTests(SecretFixture):
 
 
 class StorageTests(SecretFixture):
+    def test_round_c_audit_rejects_unknown_codes_without_leaking_values(self):
+        with self.store.writer() as fd:
+            common = {"action": "set", "name": "gh-token", "actor": "owner", "source": "cli"}
+            for invalid in ({"restart_result": NEXT}, {"restart_result": "ok", "outcome": NEXT}):
+                with self.subTest(fields=tuple(invalid)):
+                    with self.assertRaises(secrets.AuditError) as raised:
+                        self.store.audit(fd, **common, **invalid)
+                    self.assertFalse(raised.exception.uncertain)
+                    self.assertNotIn(NEXT, str(raised.exception))
+            self.assertEqual(self.audit.read_bytes(), b"")
+
     def test_ac3_set_audits_only_metadata_and_rollback_swaps_one_previous_copy(self):
         self.assertEqual(self.install("gh-token", FAKE_SECRET_TOKEN, "--expires", "2026-12-03")[0], 0)
         self.assertEqual(self.install("gh-token", NEXT + "\nline ignored")[0], 0)
@@ -237,7 +248,9 @@ class StorageTests(SecretFixture):
         self.assertEqual(self.manifest()["gh-token"]["expires_at"], "2026-12-03")
         rows = self.audit_lines()
         self.assertEqual([row["action"] for row in rows], ["set", "set", "rollback"])
-        self.assertEqual(set(rows[0]), {"ts", "action", "name", "actor", "source", "length", "restart_result"})
+        self.assertEqual(set(rows[0]), {"ts", "action", "name", "actor", "source", "length", "restart_result",
+                                        "event_id", "outcome"})
+        self.assertEqual(len({row["event_id"] for row in rows}), 3)
         self.assertEqual({row["actor"] for row in rows}, {"owner-test"})
         combined = (self.directory / "manifest.json").read_bytes() + self.audit.read_bytes()
         self.assertNotIn(NEXT.encode(), combined)

@@ -11,6 +11,7 @@ import platform
 import re
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import sysconfig
@@ -20,8 +21,8 @@ import time
 import tomllib
 import uuid
 import zipfile
-from dataclasses import dataclass
-from contextlib import closing
+from dataclasses import dataclass, field
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
@@ -37,6 +38,12 @@ DEFAULTS = {
     'nailhub': dict(code_dir=Path('/opt/agentfleet/nailhub'), config=Path('/etc/nailhub/nailhub.toml'),
                     state_dir=Path('/var/lib/agentfleet/nailhub'), unit='tg-nailhub', other_unit='tg-triage'),
 }
+LISTENER_ADMIN = 'tg-triage-admin.service'
+LISTENER_HELPER = 'tg-triage-secretd.service'
+LISTENER_WEB_UNITS = (LISTENER_ADMIN, LISTENER_HELPER)
+LISTENER_HELPER_SOURCE = 'tg_triage/secretd.py'
+LISTENER_HELPER_STAGE = 'listener/src/' + LISTENER_HELPER_SOURCE
+SECRET_JOBS = Path('/var/lib/tg-triage-secretd/jobs.sqlite3')
 
 
 class DeploymentError(RuntimeError):
@@ -45,6 +52,120 @@ class DeploymentError(RuntimeError):
 
 class GuardError(DeploymentError):
     pass
+
+
+def listener_secrets_dir(config):
+    try:
+        secrets = tomllib.loads(config.read_text(encoding='utf-8')).get('secrets', {})
+        path = Path(secrets.get('dir', '/etc/tg-triage/secrets'))
+    except (OSError, ValueError, TypeError, AttributeError):
+        raise DeploymentError('Cannot resolve Listener secrets directory') from None
+    if not path.is_absolute():
+        raise DeploymentError('Listener secrets directory must be absolute')
+    return path
+
+
+@contextmanager
+def listener_writer_lock(config, *, test_paths=False):
+    """Use the existing secrets.store writer inode. Open safely even against a GĐ1 wheel."""
+    if sys.platform != 'linux':
+        raise DeploymentError('Listener deploy requires a Linux secrets writer lock')
+    import fcntl
+
+    directory = listener_secrets_dir(config)
+    owner = os.geteuid() if test_paths else 0
+    fd = lock = None
+    try:
+        if directory.resolve(strict=True) != directory:
+            raise DeploymentError('Listener secrets directory is not canonical')
+        if not test_paths:
+            for parent in directory.parents:
+                info = parent.stat(follow_symlinks=False)
+                if (info.st_uid != 0 or info.st_mode & 0o022
+                        or not stat.S_ISDIR(info.st_mode)):
+                    raise DeploymentError('Listener secrets directory has an unsafe parent')
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        metadata = os.fstat(fd)
+        if metadata.st_uid != owner or metadata.st_mode & 0o022:
+            raise DeploymentError('Listener secrets directory is not protected')
+        lock = os.open('.lock', os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW
+                       | os.O_NONBLOCK, 0o600, dir_fd=fd)
+        metadata = os.fstat(lock)
+        if (not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != owner
+                or stat.S_IMODE(metadata.st_mode) != 0o600):
+            raise DeploymentError('Listener secrets writer lock is not protected')
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise DeploymentError('Listener secrets writer busy; retry after the rotation finishes') from None
+        yield directory
+    finally:
+        if lock is not None:
+            os.close(lock)
+        if fd is not None:
+            os.close(fd)
+
+
+def check_secret_recovery(path=None, *, owner=0):
+    """Refuse to replace the helper while a durably admitted job needs recovery."""
+    path = SECRET_JOBS if path is None else path
+    try:
+        info = path.stat(follow_symlinks=False)
+    except FileNotFoundError:
+        return  # GĐ1 has no job database.
+    if (not stat.S_ISREG(info.st_mode)
+            or (os.name == 'posix' and (info.st_uid != owner or stat.S_IMODE(info.st_mode) != 0o600))):
+        raise DeploymentError('Listener secret job ledger is not protected')
+    try:
+        with closing(sqlite3.connect(path.as_uri()+'?mode=ro', uri=True, timeout=1)) as db:
+            db.execute('PRAGMA query_only=ON')
+            unresolved = db.execute(
+                "SELECT id, recovery FROM jobs WHERE phase != 'done' OR recovery = 1 ORDER BY id").fetchall()
+        latched = [job_id for job_id, recovery in unresolved if recovery == 1]
+        for job_id in latched:
+            parsed = uuid.UUID(job_id)
+            if parsed.version != 4 or str(parsed) != job_id:
+                raise ValueError()
+    except (sqlite3.Error, ValueError, TypeError, AttributeError):
+        raise DeploymentError('Cannot read Listener secret job ledger safely') from None
+    if unresolved:
+        message = 'Listener secret job requires reconciliation before deploy/rollback'
+        if latched:
+            message += '; latched recovery IDs: ' + ', '.join(latched)
+        raise DeploymentError(message)
+
+
+def check_listener_web_accounts():
+    """Check the identities required by GĐ2 before any service or code changes."""
+    try:
+        import grp
+        import pwd
+    except ImportError:
+        raise DeploymentError('Listener GĐ2 provisioning requires Linux account lookups') from None
+    try:
+        ipc = grp.getgrnam('tg-triage-admin-ipc')
+    except KeyError:
+        raise DeploymentError('Missing Listener GĐ2 group tg-triage-admin-ipc; provision it before deploy') from None
+    try:
+        probe_group = grp.getgrnam('tg-triage-probe')
+    except KeyError:
+        raise DeploymentError('Missing Listener GĐ2 group tg-triage-probe; provision it before deploy') from None
+    try:
+        probe = pwd.getpwnam('tg-triage-probe')
+    except KeyError:
+        raise DeploymentError('Missing Listener GĐ2 user tg-triage-probe; provision it before deploy') from None
+    try:
+        listener = pwd.getpwnam('tglistener')
+        listener_group = grp.getgrnam('tglistener')
+    except KeyError:
+        raise DeploymentError('Missing Listener service identity tglistener') from None
+    if (ipc.gr_gid in (0, listener.pw_gid, listener_group.gr_gid)
+            or 'tglistener' in ipc.gr_mem or 'tg-triage-probe' in ipc.gr_mem):
+        raise DeploymentError('Unsafe Listener GĐ2 group tg-triage-admin-ipc configuration')
+    if (probe.pw_uid in (0, listener.pw_uid) or probe.pw_gid != probe_group.gr_gid
+            or probe_group.gr_gid in (0, ipc.gr_gid, listener.pw_gid, listener_group.gr_gid)
+            or Path(probe.pw_shell).name != 'nologin'):
+        raise DeploymentError('Unsafe Listener GĐ2 user tg-triage-probe configuration')
 
 
 def normalize(name):
@@ -284,9 +405,9 @@ class Settings:
             raise DeploymentError('Invalid health wait')
 
 
-def command(args, *, cwd=None, env=None):
+def command(args, *, cwd=None, env=None, timeout=None):
     return subprocess.run([str(a) for a in args], cwd=cwd, env=env, check=True,
-                          capture_output=True, text=True)
+                          capture_output=True, text=True, timeout=timeout)
 
 
 def owner_info(path):
@@ -300,15 +421,163 @@ def restore_owner(path, info):
         os.chown(path, info['uid'], info['gid'])
 
 
+@dataclass
+class WebResume:
+    # Record only previously active units whose stop was attempted. A failed
+    # stop has an uncertain outcome and needs a fresh state read before start.
+    units: dict[str, bool] = field(default_factory=dict)
+    code_ready: bool = True
+
+
 class Deployment:
-    def __init__(self, settings, *, runner=command, sleep=time.sleep, clock=time.monotonic):
+    def __init__(self, settings, *, runner=command, sleep=time.sleep, clock=time.monotonic,
+                 writer_lock=None, recovery_check=None, provisioning_check=None):
         self.settings = settings
         self.runner = runner
         self.sleep = sleep
         self.clock = clock
+        self.writer_lock = listener_writer_lock if writer_lock is None else writer_lock
+        self.recovery_check = check_secret_recovery if recovery_check is None else recovery_check
+        self.provisioning_check = (check_listener_web_accounts if provisioning_check is None
+                                   else provisioning_check)
 
     def system(self, verb):
         return self.runner([self.settings.systemctl, verb, self.settings.unit])
+
+    @contextmanager
+    def release_lock(self):
+        if self.settings.service != 'listener':
+            yield
+            return
+        with self.writer_lock(self.settings.config, test_paths=self.settings.test_paths):
+            self.recovery_check()
+            yield
+
+    def web_state(self, unit):
+        def parse(output):
+            return dict(line.split('=', 1) for line in (output or '').splitlines() if '=' in line)
+
+        try:
+            result = self.runner([self.settings.systemctl, 'show', unit, '--property=LoadState',
+                                  '--property=ActiveState'], timeout=15)
+        except subprocess.CalledProcessError as error:
+            if parse(error.stdout).get('LoadState') == 'not-found':
+                return None
+            raise DeploymentError('Cannot read Listener web unit state: ' + unit) from None
+        except (subprocess.TimeoutExpired, OSError):
+            raise DeploymentError('Cannot read Listener web unit state: ' + unit) from None
+        state = parse(result.stdout)
+        if state.get('LoadState') == 'not-found':
+            return None
+        if state.get('LoadState') != 'loaded' or state.get('ActiveState') not in ('active', 'inactive', 'failed'):
+            raise DeploymentError('Cannot confirm Listener web unit state: ' + unit)
+        return state['ActiveState']
+
+    def stop_web_units(self, resume):
+        if self.settings.service != 'listener':
+            return
+        # Read both states before stopping either. A failed read must not
+        # leave a previously active service stopped.
+        before = {unit: self.web_state(unit) for unit in LISTENER_WEB_UNITS}
+        for unit, state in before.items():
+            if state is None:
+                continue
+            if state == 'active':
+                resume.units[unit] = False
+            try:
+                # TimeoutStopSec of the helper is 500s. No wheel replacement until
+                # systemd confirms the deliberate stop, even if our client timed out.
+                self.runner([self.settings.systemctl, 'stop', unit], timeout=510)
+            except (subprocess.TimeoutExpired, subprocess.CalledProcessError, OSError):
+                raise DeploymentError('Cannot confirm Listener web unit stopped: ' + unit) from None
+            if state == 'active':
+                resume.units[unit] = True
+
+    def installed_listener_helper(self):
+        """Look at the verified current venv after install/restore, not at the stage."""
+        installed = False
+        for site in set(map(Path, self.settings.site_paths)):
+            source = site / LISTENER_HELPER_SOURCE
+            try:
+                info = source.stat(follow_symlinks=False)
+            except FileNotFoundError:
+                continue  # bafedbf has no helper entry point.
+            if installed or not stat.S_ISREG(info.st_mode) or source.resolve() != source:
+                raise DeploymentError('Cannot verify installed Listener helper module')
+            if not self.settings.test_paths:
+                for path in (source, *source.parents):
+                    item = path.stat(follow_symlinks=False)
+                    if item.st_uid != 0 or item.st_mode & 0o022:
+                        raise DeploymentError('Cannot verify installed Listener helper module')
+            installed = True
+        return installed
+
+    def backup_has_listener_helper(self, members):
+        paths = {
+            (PurePosixPath('code') / Path(site).resolve().relative_to(self.settings.code_dir.resolve()).as_posix()
+             / LISTENER_HELPER_SOURCE).as_posix()
+            for site in self.settings.site_paths
+        }
+        matches = [member for member in members if member.name in paths]
+        if len(matches) > 1 or any(not member.isfile() for member in matches):
+            raise DeploymentError('Cannot verify Listener helper module in backup')
+        return bool(matches)
+
+    def start_web_units(self, resume):
+        if not resume.units:
+            return []
+        if not resume.code_ready:
+            return ['Listener web units were not resumed because the installed code is unverified']
+        failures = []
+        helper_ready = False
+        for unit in reversed(LISTENER_WEB_UNITS):  # Helper first, then Admin.
+            if unit not in resume.units:
+                continue
+            try:
+                if unit == LISTENER_HELPER and not self.installed_listener_helper():
+                    continue
+                if not resume.units[unit]:
+                    # Failing or timing out during stop does not imply stopped.
+                    state = self.web_state(unit)
+                    if state is None:
+                        raise DeploymentError('Listener web unit is missing')
+                    if state == 'active':
+                        # An outstanding stop could still take effect. Do
+                        # not give Admin permission to pull the helper in.
+                        continue
+                args = [self.settings.systemctl, 'start', unit]
+                if unit == LISTENER_ADMIN and not helper_ready:
+                    # GĐ2 Admin Wants the helper. Starting Admin must not pull
+                    # in a previously inactive helper, or one the wheel lacks.
+                    args.append('--job-mode=ignore-dependencies')
+                self.runner(args, timeout=120)
+                helper_ready = unit == LISTENER_HELPER or helper_ready
+            except (subprocess.TimeoutExpired, subprocess.CalledProcessError, OSError, DeploymentError):
+                failures.append('Cannot resume Listener web unit: ' + unit)
+        return failures
+
+    @contextmanager
+    def release_and_resume(self):
+        resume = WebResume()
+        try:
+            with self.release_lock():
+                yield resume
+        except BaseException:
+            for failure in self.start_web_units(resume):
+                print('WARNING: ' + failure, file=sys.stderr)
+            raise  # Preserve the original deploy/rollback/stop error.
+        else:
+            failures = self.start_web_units(resume)
+            if failures:
+                raise DeploymentError('Code operation completed; ' + '; '.join(failures))
+
+    def start_allowed(self, before, *, deploying=False):
+        if self.settings.service != 'listener':
+            return deploying or before['ActiveState'] == 'active'
+        state = before['ActiveState']
+        if state not in ('active', 'inactive', 'failed'):
+            raise DeploymentError('Listener is changing state; retry once systemd settles')
+        return state == 'active'
 
     def snapshot(self, unit):
         result = self.runner([self.settings.systemctl, 'show', unit, '--property=MainPID',
@@ -382,8 +651,20 @@ class Deployment:
                     raise DeploymentError('Installed bytes differ from staged wheel: ' + name)
         return {'bytes_match': True}
 
-    def rollback(self, backup, before, *, restore_db=False):
+    def rollback(self, backup, before=None, *, restore_db=False):
+        self.settings.validate()
+        with self.release_and_resume() as web:
+            if self.settings.service == 'listener':
+                # Manual rollback must not boot a Listener that was stopped at
+                # entry, even if the caller passed an older snapshot.
+                before = self.snapshot(self.settings.unit)
+            elif before is None:
+                before = {'ActiveState': 'active'}
+            return self._rollback(backup, before, restore_db=restore_db, web=web)
+
+    def _rollback(self, backup, before, *, restore_db=False, web, web_stopped=False):
         settings = self.settings
+        start_allowed = self.start_allowed(before)
         metadata = json.loads((backup / 'backup.json').read_text(encoding='utf-8'))
         if metadata['service'] != settings.service or metadata['code_dir'] != str(settings.code_dir.resolve()) or metadata['config_path'] != str(settings.config.resolve()):
             raise DeploymentError('Backup belongs to a different service or target paths')
@@ -392,27 +673,37 @@ class Deployment:
             raise DeploymentError('Backup SQLite belongs to a different state directory')
         if sha256((backup / 'config.toml').read_bytes()) != metadata['config_sha256']:
             raise DeploymentError('Backup configuration checksum mismatch')
+        if (settings.service == 'listener'
+                and listener_secrets_dir(backup / 'config.toml') != listener_secrets_dir(settings.config)):
+            raise DeploymentError('Backup changes Listener secrets directory; reconcile before rollback')
         if restore_db and metadata['database_present'] and sha256((backup / 'sqlite.backup').read_bytes()) != metadata['database_sha256']:
             raise DeploymentError('Backup SQLite checksum mismatch')
         archive_bytes = (backup / 'code.tar').read_bytes()
         if sha256(archive_bytes) != metadata['code_sha256']:
             raise DeploymentError('Backup archive checksum mismatch')
-        self.system('stop')  # Never replace a running process's state.
-        with tempfile.TemporaryDirectory(prefix='agentfleet-restore-', dir=settings.code_dir.parent) as directory:
-            with tarfile.open(fileobj=io.BytesIO(archive_bytes)) as archive:
-                for member in archive.getmembers():
-                    parts = PurePosixPath(member.name).parts
-                    if not parts or parts[0] != 'code' or '..' in parts or PurePosixPath(member.name).is_absolute():
-                        raise DeploymentError('Unsafe backup archive')
-                    if member.islnk() and (PurePosixPath(member.linkname).is_absolute() or '..' in PurePosixPath(member.linkname).parts):
-                        raise DeploymentError('Unsafe backup hardlink')
+        with tarfile.open(fileobj=io.BytesIO(archive_bytes)) as archive:
+            members = archive.getmembers()
+            for member in members:
+                parts = PurePosixPath(member.name).parts
+                if not parts or parts[0] != 'code' or '..' in parts or PurePosixPath(member.name).is_absolute():
+                    raise DeploymentError('Unsafe backup archive')
+                if member.islnk() and (PurePosixPath(member.linkname).is_absolute() or '..' in PurePosixPath(member.linkname).parts):
+                    raise DeploymentError('Unsafe backup hardlink')
+            if not web_stopped:
+                if settings.service == 'listener' and self.backup_has_listener_helper(members):
+                    self.provisioning_check()
+                self.stop_web_units(web)
+            self.system('stop')  # Never replace a running process's state.
+            with tempfile.TemporaryDirectory(prefix='agentfleet-restore-', dir=settings.code_dir.parent) as directory:
                 # This hash-checked local backup must retain venv symlinks to /usr/bin/python.
-                archive.extractall(directory, filter='fully_trusted')
-            failed = settings.code_dir.with_name(settings.code_dir.name + '.failed-' + uuid.uuid4().hex)
-            settings.code_dir.rename(failed)
-            (Path(directory) / 'code').rename(settings.code_dir)
+                archive.extractall(directory, members=members, filter='fully_trusted')
+                failed = settings.code_dir.with_name(settings.code_dir.name + '.failed-' + uuid.uuid4().hex)
+                web.code_ready = False
+                settings.code_dir.rename(failed)
+                (Path(directory) / 'code').rename(settings.code_dir)
         shutil.copy2(backup / 'config.toml', settings.config)
         restore_owner(settings.config, metadata['config'])
+        web.code_ready = True
         if restore_db:
             database = Path(metadata['database'])
             for suffix in ('', '-wal', '-shm'):
@@ -425,11 +716,15 @@ class Deployment:
                 with closing(sqlite3.connect(database.as_uri() + '?mode=ro', uri=True)) as restored:
                     if restored.execute('PRAGMA integrity_check').fetchall() != [('ok',)]:
                         raise DeploymentError('Restored SQLite integrity_check failed')
-        if before['ActiveState'] == 'active':
+        if start_allowed:
             self.system('start')
             if self.snapshot(settings.unit)['ActiveState'] != 'active':
                 raise DeploymentError('Rollback unit is not active')
-        return {'restored': True, 'database_restored': restore_db, 'failed_code_preserved': str(failed)}
+        result = {'restored': True, 'database_restored': restore_db,
+                  'failed_code_preserved': str(failed)}
+        if settings.service == 'listener':
+            result['listener_started'] = start_allowed
+        return result
 
     def save_result(self, result, backup):
         text = json.dumps(result, indent=2, sort_keys=True) + '\n'
@@ -464,6 +759,8 @@ class Deployment:
         settings=self.settings
         settings.validate()
         manifest=verify_stage(settings.stage,settings.service)
+        if settings.service == 'listener' and LISTENER_HELPER_STAGE in manifest['source_files']:
+            self.provisioning_check()
         source=settings.stage/'source'/settings.service
         declared=tomllib.loads((source/'pyproject.toml').read_text(encoding='utf-8'))['project']['dependencies']
         tests=self.test_package()
@@ -471,7 +768,13 @@ class Deployment:
                                 new_wheel=settings.stage/manifest['wheel'],prefix=settings.prefix,allow_removed=settings.allow_removed)
         for relative in guard['allowed_removed']:
             print('ALLOW-REMOVED: ' + relative)
+        with self.release_and_resume() as web:
+            return self._deploy_locked(manifest, tests, guard, declared, web)
+
+    def _deploy_locked(self, manifest, tests, guard, declared, web):
+        settings = self.settings
         before=self.snapshot(settings.unit)
+        start_allowed=self.start_allowed(before,deploying=True)
         other_before=self.snapshot(settings.other_unit)
         database=settings.database()
         if not database.is_absolute() or not database.resolve().is_relative_to(settings.state_dir.resolve()):
@@ -482,10 +785,12 @@ class Deployment:
         backup=None
         stopped=False
         try:
+            self.stop_web_units(web)
             self.system('stop')
             stopped=True
             backup=self.backup()  # SQLite is consistent with the final stopped state.
             result['backup_path']=str(backup)
+            web.code_ready = False
             previous_umask=os.umask(0o022)
             try:
                 self.runner([settings.python,'-m','pip','install','--no-index','--no-deps','--force-reinstall',
@@ -495,6 +800,16 @@ class Deployment:
             result['installed']=self.verify_installed(manifest)
             result['installed_guard']=guard_environment(settings.site_paths,settings.package,declared,
                                     new_wheel=settings.stage/manifest['wheel'],prefix=settings.prefix)
+            web.code_ready = True
+            if not start_allowed:
+                result['after']=self.snapshot(settings.unit)
+                if result['after']['ActiveState'] not in ('inactive', 'failed'):
+                    raise DeploymentError('Halted Listener was started during deployment')
+                result['health_skipped']='listener was stopped and was not started'
+                self.report_other(result)
+                result['success']=True  # Installed and verified, not runtime healthy.
+                self.save_result(result,backup)
+                return result
             started=datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S.%f UTC')
             deadline=self.clock()+settings.ready_timeout
             result['start_issued']=True  # Even a failed start request may have launched a writer.
@@ -522,7 +837,8 @@ class Deployment:
             result['error']=type(error).__name__+': '+str(error)
             try:
                 if backup is not None:
-                    result['rollback']=self.rollback(backup,before,restore_db=not result['start_issued'])
+                    result['rollback']=self._rollback(backup,before,restore_db=not result['start_issued'],
+                                                       web=web,web_stopped=True)
                 elif stopped and before['ActiveState']=='active':
                     self.system('start')  # Backup failed before any installation; original files are intact.
                     result['rollback']={'restored':True,'original_install_unchanged':True,'database_restored':False}
@@ -593,7 +909,7 @@ def main(argv=None):
         if args.rollback is not None:
             settings.validate()
             other_before = deployer.snapshot(settings.other_unit)
-            restored = deployer.rollback(args.rollback.resolve(), {'ActiveState': 'active'}, restore_db=args.restore_db)
+            restored = deployer.rollback(args.rollback.resolve(), restore_db=args.restore_db)
             other_after = deployer.snapshot(settings.other_unit)
             result = {'service': service, 'rollback': restored, 'other_before': other_before, 'other_after': other_after}
             if other_after != other_before:

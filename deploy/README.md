@@ -16,6 +16,11 @@ code includes repo-root config/systemd/.env.example fixtures used by the package
 from the same archive/commit as the package. Worktree edits are not production inputs.
 Use the offline dependency wheel cache at /var/cache/agentfleet/wheels.
 
+Check the Admin/helper unit source directives in the full checkout. Those two
+unit fixtures are not part of the Listener wheel stage. Linux kernel and DAC
+tests still run from the stage when the host meets their prerequisites. Verify
+the actual installed units separately on gw-01.
+
 ## Listener key cut-over (giai đoạn 1)
 
 Owner thực hiện trên gw-01 theo thứ tự này. Release mới không dùng lại giá trị
@@ -35,6 +40,101 @@ key từ env hay đường dẫn cũ trong TOML.
 5. Giữ lại dòng env và file key cũ để code cũ vẫn chạy nếu deploy rollback.
    Sau ít nhất 7 ngày release mới chạy ổn, Owner dọn theo danh sách `migrate`
    đã in. Không xóa `GH_REPO`, `TG_TRIAGE_MODE` hoặc các file trong secrets dir mới.
+
+## Listener key cut-over (giai đoạn 2)
+
+Chỉ Owner/controller thực hiện trên gw-01 sau review độc lập và phiếu GO. Không mở
+quyền ghi Web khi mới cài unit hoặc khi chưa xác nhận kết nối từ Admin thật.
+
+1. Lưu bản `bafedbf` cùng unit/drop-in, config và env file đang dùng. Chuẩn bị
+   stage GĐ2 từ reviewed commit. Chạy test offline và `check-config --env-file
+   /etc/agentfleet/tg-triage.env` với interpreter của stage. Đối chiếu các override
+   `GH_REPO`, `TG_TRIAGE_MODE`, config path, secrets dir và audit dir giữa unit
+   Listener và helper. Không lấy cấu hình theo môi trường shell sudo. Cây venv,
+   mã, TOML và env file phải do root quản lý, không cho UID Listener ghi.
+2. Owner cấp danh tính hệ thống trên gw-01 trước lần cài GĐ2 đầu tiên. Driver
+   dừng trước khi chạy test hoặc chạm unit nếu thiếu danh tính và không tự tạo
+   tài khoản. Rollback thủ công đến backup có helper GĐ2 cũng kiểm tra danh
+   tính trước khi dừng unit. Backup GĐ1 không yêu cầu các danh tính mới.
+
+   ~~~sh
+   getent group tg-triage-admin-ipc >/dev/null || sudo groupadd --system tg-triage-admin-ipc
+   getent group tg-triage-probe >/dev/null || sudo groupadd --system tg-triage-probe
+   id -u tg-triage-probe >/dev/null 2>&1 || sudo useradd --system --gid tg-triage-probe --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin tg-triage-probe
+   ~~~
+
+   Không thêm `tglistener` hay `tg-triage-probe` làm thành viên group IPC trong
+   NSS. Probe con nhận đối số nghiệp vụ qua stdin từ helper root, chạy không
+   group phụ, không tự đọc `listener.toml` hay file key. Giữ quyền TOML
+   `0640 root:tglistener`, không mở quyền đọc cho probe.
+
+   Trước khi cài unit hoặc drop-in, phối hợp cùng inode `<secrets.dir>/.lock`.
+   Nếu bận, đợi rotation kết thúc. Kiểm tra không có job dở hoặc latch phục
+   hồi, cài tmpfiles và unit bot/helper rồi daemon-reload. Chưa bật helper khi
+   wheel còn là GĐ1. Giữ thư mục state SQLite/session ở `0700 tglistener`. Với
+   đường dẫn tùy chỉnh, khai báo mount ghi hẹp tương ứng cho helper, không mở
+   cả `/etc` hoặc `/var/lib`.
+3. Chạy **driver deploy GĐ2** cho Listener theo lệnh dưới. Driver tự lấy lock
+   không chặn, kiểm ledger, ghi nhận Admin/helper đang `active` rồi dừng chúng
+   trước khi đổi venv. Khóa được giữ qua rollback tự động. Sau khi trả khóa,
+   driver chỉ bật lại các Web unit đã active và tương thích với wheel hiện
+   hành, theo thứ tự helper rồi Admin. Nếu chỉ bật Admin, driver không cho
+   dependency `Wants` tự kéo helper lên. Không dừng trước các Web unit cần
+   driver khôi phục và không bọc driver trong một flock thứ hai. Với driver
+   GĐ1 không có guard thì controller phải giữ lock suốt lệnh và không để
+   Admin/helper hoạt động. Nếu Listener đang halt/inactive, driver GĐ2 cài
+   và xác minh bytes nhưng **không start** bot và đánh dấu `health_skipped`.
+   Không coi trường hợp đó là bot khỏe. Không ký GO dựa trên riêng kết quả cài.
+
+   ~~~sh
+   /opt/agentfleet/listener/.venv/bin/python /srv/agentfleet-split/deploy/agentfleet_deploy.py --service listener --stage <LISTENER_STAGE>
+   ~~~
+
+4. Trong lần bật GĐ2 đầu tiên, Owner start helper sau khi driver xác nhận wheel
+   GĐ2. Đợi unit `Type=notify` active và xác nhận socket
+   `/run/tg-triage-secretd/secretd.sock` là `0660 root:tg-triage-admin-ipc`
+   trong dir `0750`. State ledger nằm ở `/var/lib/tg-triage-secretd` mode
+   `0700`. Cài unit Admin GĐ2, daemon-reload và chạy
+   `systemctl restart tg-triage-admin.service` để áp dụng primary GID mới.
+   Xác nhận từ phiên Admin thật rằng login, DB/WAL read-only,
+   history, trạng thái PID và các đường fallback hoạt động. Từ Linux xác nhận
+   primary GID của Admin và bot khác nhau, helper pin peer bằng
+   `SO_PEERPIDFD`/cgroup v2, tiến trình cùng UID bên ngoài Admin không vào được.
+   Kiểm egress hiện có của Admin, probe chỉ chạy dưới user probe và journal mới
+   đọc được. Không dùng credential thật để cố ý làm lỗi test.
+5. Xác nhận ops group đã cấu hình và không phải group nguồn. Outbox
+   `/var/lib/tg-triage-secret-notices` chỉ đọc với bot. Không hạ quyền của audit
+   hay xóa receipt DB. Theo dõi audit, bot và helper sau cut-over. Nếu
+   `write_not_ready` do job chưa đối soát, driver báo các ID đang bị chặn.
+   Owner có thể liệt kê ID kèm thời điểm UTC, tên key và kết quả, kể cả khi
+   helper đang dừng. Sau khi kiểm trạng thái key và bot trên server, khắc
+   phục xong mới chạy lệnh ACK tương ứng.
+
+   ~~~sh
+   sudo /opt/agentfleet/listener/.venv/bin/python -m tg_triage secretd --list-recovery
+   sudo /opt/agentfleet/listener/.venv/bin/python -m tg_triage secrets status
+   sudo /opt/agentfleet/listener/.venv/bin/python -m tg_triage secretd --ack-recovery <job-id>
+   ~~~
+
+   ACK không thay key hay khởi động bot. ACK lặp với ID đã xác nhận trả về
+   `already acknowledged`. Nếu không dò được vị trí audit cũ, ACK ghi một
+   dòng `recovery_required` vào log hiện hành trước khi bỏ chặn. Với audit
+   là file thường `root` sở hữu nhưng sai mode, ACK giữ bản cũ trong thư mục
+   `.audit-recovery-*` mode `0700` cùng thư mục log và tạo log mới mode `0600`.
+   Nếu không thể ghi audit an toàn, ACK vẫn giữ chặn. Không sửa ledger bằng
+   SQLite để bỏ qua bước xác nhận.
+
+**Lùi về `bafedbf`.** Đợi job chốt rồi dùng driver GĐ2 với
+`--rollback <LISTENER_BACKUP>`, không dừng Admin/helper hoặc giữ lock thủ công
+trước lệnh. Driver dừng cả hai dưới khóa. Với wheel GĐ1 đã phục hồi, driver
+chỉ bật lại Admin đã active trước lệnh, ở chế độ chỉ đọc. Lệnh start Admin
+không kéo helper qua `Wants`. Điều này cũng áp dụng khi deploy tự trả wheel cũ
+do health thất bại. Phục hồi unit/drop-in GĐ1, disable helper và daemon-reload
+trước lần khởi động kế tiếp. Giữ bot đang halt/inactive ở trạng thái dừng.
+Không `migrate` lần nữa, không đưa key về env, không reset `.prev`, manifest, audit,
+ledger, outbox, receipt hay DB live. Không dùng `--restore-db` cho rollback
+code thông thường. Bot GĐ1 chưa consume outbox, bản GĐ2 sau đó có thể tiếp tục
+giao tin còn hạn mà không lặp ca đã reserve.
 
 ## 1. Pause legacy NailHub and record the browser version
 

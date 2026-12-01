@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
-from . import group_notices, reactions, rules
+from . import group_notices, reactions, rules, secret_notices
 from .models import IncomingMessage
 from .config import ConfigError
 
@@ -134,7 +134,7 @@ def make_public_profile_address_resolver(client, *, timeout=2.0, ttl=300.0, max_
 
 
 def _notice_sender_id(store,chat_id,message_id,editing=False):
-    if store is None:
+    if store is None or message_id is None:
         return None
     if editing:
         message_id=store.group_notice_reply_target(chat_id,message_id)
@@ -822,6 +822,7 @@ async def run(config, pipeline):
 
     tasks = []
     worker_task = None
+    notice_task = None
 
     async def initialize():
         await client.connect()
@@ -858,8 +859,18 @@ async def run(config, pipeline):
         attach_downloader = getattr(pipeline, "set_media_downloader", None)
         if attach_downloader is not None:
             attach_downloader(make_media_downloader(client, asyncio.get_running_loop()))
+        notice_send = make_group_notice_sender(client, pipeline.store)
+        ops = config.telegram.ops_chat_id
+        if group_notices.is_ops_target(config.telegram, ops):
+            async def send_rotation_notice(text):
+                return await notice_send(ops, None, text)
+
+            receipts = Path(config.db_path).parent / secret_notices.RECEIPT_NAME
+            notice_task = asyncio.create_task(secret_notices.consume(
+                receipts, send_rotation_notice, client.is_connected, stop,
+                timeout=group_notices.TIMEOUT_SECONDS))
         worker_task = asyncio.create_task(worker(queue, pipeline, stop, react=react,
-                                                       notice_send=make_group_notice_sender(client,pipeline.store),
+                                                       notice_send=notice_send,
                                                        notice_edit=make_group_notice_editor(client,pipeline.store)))
         tasks = [worker_task, asyncio.create_task(heartbeat(queue)),
                  asyncio.create_task(client.run_until_disconnected()), stopper]
@@ -872,6 +883,9 @@ async def run(config, pipeline):
     finally:
         stop.set()
         try:
+            if notice_task is not None:
+                notice_task.cancel()
+                await asyncio.gather(notice_task, return_exceptions=True)
             await graceful_shutdown(client, worker_task)
         finally:
             remove_handler = getattr(client, "remove_event_handler", None)

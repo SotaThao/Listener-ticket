@@ -1,6 +1,8 @@
 """Listener credentials, their metadata, and the root CLI's local rotations."""
 
+import hashlib
 import json
+import logging
 import os
 import re
 import shlex
@@ -12,6 +14,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Callable
+from uuid import uuid4
 
 
 DEFAULT_DIR = Path("/etc/tg-triage/secrets")
@@ -55,6 +58,27 @@ STATUS_LABELS = {
 }
 _ACTOR = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.@-]{0,127}")
 _DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+_AUDIT_LIMIT = 64 * 1024
+_AUDIT_LINE = 1024
+_LEGACY_OUTCOME = {
+    "ok": "ok_restarted", "not_requested": "saved_next_start",
+    "validation_failed_rolled_back": "config_invalid_rolled_back",
+    "unhealthy_rolled_back": "restart_failed_rolled_back",
+    "unhealthy_rollback_interrupted": "restart_interrupted",
+    "unhealthy_rollback_restart_failed": "rollback_restart_failed",
+    "rollback_failed": "rollback_failed",
+}
+LOG = logging.getLogger(__name__)
+
+
+class WriterBusy(OSError):
+    pass
+
+
+class AuditError(OSError):
+    def __init__(self, *, uncertain):
+        super().__init__("secrets audit write failed")
+        self.uncertain = uncertain
 
 
 class SecretError(ValueError):
@@ -356,8 +380,14 @@ class SecretsStore:
         return rows
 
     @contextmanager
-    def writer(self):
+    def writer(self, *, blocking=True):
         """Hold a single writer lock through the restart/rollback decision."""
+        with self.writer_lock(blocking=blocking), self.audit_writer() as audit:
+            yield audit
+
+    @contextmanager
+    def writer_lock(self, *, blocking=True):
+        """Serialize on the same inode as CLI, helper and deploy."""
         try:
             group = self.platform.group_id() if self.platform.unix else 0
         except (OSError, KeyError):
@@ -369,9 +399,35 @@ class SecretsStore:
             if os.name == "posix":
                 import fcntl
 
-                fcntl.flock(lock, fcntl.LOCK_EX)
-            with self._private_fd(self.paths.audit_log, "audit_log") as audit:
-                yield audit
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
+                except BlockingIOError:
+                    raise WriterBusy("secrets writer busy") from None
+            yield
+
+    @contextmanager
+    def audit_writer(self, *, recovery=False):
+        """Caller holds writer_lock. Only the explicit root ACK uses recovery mode."""
+        path = self.paths.audit_log
+        if recovery and self.platform.unix:
+            try:
+                info = path.stat(follow_symlinks=False)
+            except FileNotFoundError:
+                pass
+            else:
+                # Don't trust the contents of an audit with unsafe permissions.
+                # Preserve it in a private directory without opening it or changing its mode.
+                if stat.S_ISREG(info.st_mode) and info.st_uid == 0 and stat.S_IMODE(info.st_mode) != 0o600:
+                    quarantine = Path(tempfile.mkdtemp(prefix=".audit-recovery-", dir=path.parent))
+                    os.replace(path, quarantine / path.name)
+                    self._sync_dir(quarantine)
+                    self._sync_dir(path.parent)
+        with self._private_fd(path, "audit_log") as audit:
+            self._audit_end(audit)
+            yield audit
+            if recovery:
+                os.fsync(audit)
+                self._sync_dir(path.parent)
 
     def _ensure_dir(self, path, gid, mode):
         try:
@@ -387,7 +443,8 @@ class SecretsStore:
 
     @contextmanager
     def _private_fd(self, path, label):
-        flags = os.O_WRONLY | os.O_APPEND | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+        flags = (os.O_RDWR | os.O_APPEND | getattr(os, "O_BINARY", 0)
+                 | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
         try:
             fd = os.open(path, flags | os.O_CREAT | os.O_EXCL, 0o600)
             created = True
@@ -475,8 +532,11 @@ class SecretsStore:
         try:
             self._save_revision(name, previous, True)
             self._save_revision(name, current, False)
-        except (OSError, SecretError):
-            self.restore(name, snapshot)
+        except (OSError, SecretError, KeyboardInterrupt):
+            try:
+                self.restore(name, snapshot)
+            except (OSError, SecretError, KeyboardInterrupt):
+                raise SecretError(name, "rollback_failed") from None
             raise
         return snapshot
 
@@ -486,7 +546,7 @@ class SecretsStore:
                     "source": source, "expires_at": expires_at}
         return self._replace(name, _Revision(value.data, metadata), snapshot.current, snapshot)
 
-    def rollback(self, name, *, actor):
+    def rollback(self, name, *, actor, source="cli"):
         snapshot = Snapshot(self._revision(name, False), self._revision(name, True))
         previous = snapshot.previous
         if previous is None:
@@ -504,22 +564,168 @@ class SecretsStore:
                 raise SecretError(name, "bad_format") from None
         restored = _Revision(previous.data, {
             "updated_at": self._timestamp(), "updated_by": actor, "length": length,
-            "source": "cli", "expires_at": metadata.get("expires_at"),
+            "source": source, "expires_at": metadata.get("expires_at"),
         })
         return self._replace(name, restored, snapshot.current, snapshot), length
 
-    def audit(self, fd, *, action, name, actor, source, length, restart_result, error_type=None):
+    def previous_info(self, name):
+        path = self._directory(True) / self.path(name).name
+        try:
+            info = path.stat(follow_symlinks=False)
+        except FileNotFoundError:
+            return {"available": False, "updated_at": None, "ref": None}
+        if not stat.S_ISREG(info.st_mode) or (self.platform.unix and (info.st_uid or info.st_mode & 0o077)):
+            raise SecretError(name, "bad_mode")
+        identity = f"{info.st_dev}:{info.st_ino}:{info.st_ctime_ns}:{info.st_mtime_ns}".encode("ascii")
+        metadata = self._manifest(True).get(name, {})
+        return {"available": True, "updated_at": metadata.get("updated_at"),
+                "ref": hashlib.sha256(identity).hexdigest()}
+
+    @contextmanager
+    def audit_reader(self):
+        fd = os.open(self.paths.audit_log, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                     | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+        with os.fdopen(fd, "rb") as reader:
+            info = os.fstat(reader.fileno())
+            if not stat.S_ISREG(info.st_mode) or (self.platform.unix and (info.st_uid or info.st_mode & 0o077)):
+                raise OSError("secrets audit unavailable")
+            yield reader, info
+
+    def history(self):
+        try:
+            with self.audit_reader() as (reader, info):
+                offset = max(0, info.st_size - _AUDIT_LIMIT)
+                reader.seek(offset)
+                rows = reader.read(info.st_size - offset).split(b"\n")
+        except FileNotFoundError:
+            return []
+        entries = []
+        corrupt = False
+        for line in reversed(rows[1 if offset else 0:-1]):
+            entry = audit_metadata(line)
+            if entry is None:
+                corrupt = True
+                continue
+            entry.pop("event_id", None)
+            entries.append(entry)
+            if len(entries) == 10:
+                return entries
+        if offset or corrupt:
+            raise OSError("secrets audit history unavailable")
+        return entries
+
+    def audit_at(self, event_id, position):
+        with self.audit_reader() as (reader, info):
+            dev, inode, offset = position
+            if (info.st_dev, info.st_ino) != (dev, inode) or offset > info.st_size:
+                raise OSError("secrets audit position unavailable")
+            reader.seek(offset)
+            stop = min(info.st_size, offset + _AUDIT_LIMIT)
+            while reader.tell() < stop:
+                size = min(_AUDIT_LINE + 1, stop - reader.tell())
+                line = reader.readline(size)
+                if not line.endswith(b"\n"):
+                    raise OSError("secrets audit position incomplete")
+                entry = audit_metadata(line[:-1])
+                if entry and entry.get("event_id") == event_id:
+                    return entry
+            if stop < info.st_size:
+                raise OSError("secrets audit search incomplete")
+        return None
+
+    @staticmethod
+    def _audit_end(fd):
+        offset = os.lseek(fd, 0, os.SEEK_END)
+        if offset:
+            os.lseek(fd, max(0, offset - _AUDIT_LINE), os.SEEK_SET)
+            tail = os.read(fd, min(offset, _AUDIT_LINE))
+            if not tail.endswith(b"\n"):
+                separator = tail.rfind(b"\n")
+                if separator < 0 and offset > len(tail):
+                    raise AuditError(uncertain=True)
+                offset -= len(tail) - separator - 1
+                os.ftruncate(fd, offset)
+                os.fsync(fd)
+        return offset
+
+    def audit(self, fd, *, action, name, actor, source, length=None, restart_result,
+              error_type=None, event_id=None, outcome=None):
+        from .secret_ipc import OUTCOMES
+
+        # GĐ1 names and current result enums are both valid. Do not persist
+        # an unknown diagnostic as if it were a public outcome.
+        if not isinstance(restart_result, str) or (
+                restart_result not in _LEGACY_OUTCOME and restart_result not in OUTCOMES):
+            raise AuditError(uncertain=False)
+        result = _LEGACY_OUTCOME.get(restart_result, restart_result) if outcome is None else outcome
+        if not isinstance(result, str) or result not in OUTCOMES:
+            raise AuditError(uncertain=False)
         entry = {"ts": self._timestamp(), "action": action, "name": name, "actor": actor,
-                 "source": source, "length": length, "restart_result": restart_result}
+                 "source": source, "restart_result": restart_result, "event_id": event_id or str(uuid4()),
+                 "outcome": result}
+        if length is not None:
+            entry["length"] = length  # Preserve legacy CLI audit; never projected to HTTP/Telegram.
         if error_type is not None:
             entry["error_type"] = error_type
         line = (json.dumps(entry, sort_keys=True) + "\n").encode("utf-8")
-        if os.write(fd, line) != len(line):
-            raise OSError()
-        os.fsync(fd)
+        offset = self._audit_end(fd)
+        try:
+            if os.write(fd, line) != len(line):
+                raise OSError()
+            os.fsync(fd)
+        except AuditError:
+            raise
+        except (OSError, KeyboardInterrupt):
+            try:
+                os.lseek(fd, offset, os.SEEK_SET)
+                tail = os.read(fd, len(line) + 1)
+                if tail and tail != line:
+                    if not line.startswith(tail) or b"\n" in tail:
+                        raise AuditError(uncertain=True)
+                    os.ftruncate(fd, offset)
+                os.fsync(fd)
+            except (OSError, KeyboardInterrupt):
+                raise AuditError(uncertain=True) from None
+            if tail != line:
+                raise AuditError(uncertain=False) from None
+        if self.platform.unix:
+            from .secret_notices import publish
+            try:
+                publish(entry)
+            except (OSError, ValueError, KeyboardInterrupt):
+                LOG.warning("Secret notice deferred")
+        return entry
 
     def _timestamp(self):
         return self.now().astimezone(timezone.utc).isoformat(timespec="seconds")
+
+
+def audit_metadata(line):
+    from .secret_ipc import OUTCOMES, valid_id
+
+    if len(line) > _AUDIT_LINE:
+        return None
+    try:
+        value = json.loads(line.decode("utf-8"))
+        name, actor, ts, action, source = (value[k] for k in ("name", "actor", "ts", "action", "source"))
+        if not all(isinstance(item, str) for item in (name, actor, ts, action, source)):
+            return None
+        if (name not in CATALOG or not _ACTOR.fullmatch(actor) or len(ts) > 64
+                or action not in ("set", "rollback", "migrate") or source not in ("ui", "cli", "migrate")):
+            return None
+        stamp = datetime.fromisoformat(ts)
+        if stamp.tzinfo is None:
+            return None
+        result = value.get("outcome") or _LEGACY_OUTCOME.get(value.get("restart_result"))
+        if not isinstance(result, str) or result not in OUTCOMES:
+            return None
+        entry = {"ts": stamp.astimezone(timezone.utc).isoformat(timespec="seconds"),
+                 "action": action, "name": name, "actor": actor, "source": source, "result": result}
+        if valid_id(value.get("event_id")):
+            entry["event_id"] = value["event_id"]
+        return entry
+    except (AttributeError, KeyError, TypeError, ValueError, OverflowError, RecursionError):
+        return None
 
 
 def sudo_actor(environ):

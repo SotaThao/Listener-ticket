@@ -1,0 +1,191 @@
+"""Read-only probes. Only a dropped-privilege child probes for the root helper."""
+
+from contextlib import closing
+import http.client
+import json
+import os
+import subprocess
+import sys
+from types import SimpleNamespace
+from urllib.parse import urlsplit
+
+from .config import ConfigError, valid_gh_repo
+from .secret_ipc import WRITE_NAMES, decode_object, harden_process
+from .secrets_store import GITHUB_TOKENS
+
+_TIMEOUT = 10
+_PIPE_LIMIT = 16 * 1024
+PROBE_ACCOUNT = "tg-triage-probe"
+VERDICTS = frozenset(("verified", "format_only", "write_unconfirmed"))
+WRITE_UNCONFIRMED = "authenticated and issues readable; Issues write unconfirmed"
+
+
+def github_verify(name, value, config):
+    repos = ((config.gh_repo,) if name == "gh-token"
+             else config.assistant.github_repos or (config.gh_repo,))
+    if not all(valid_gh_repo(repo) for repo in repos):
+        raise ConfigError("GH_REPO: expected owner/repo")
+    headers = {"Authorization": f"Bearer {value}", "User-Agent": "tg-triage",
+               "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
+
+    def get(path, *, metadata=False):
+        with closing(http.client.HTTPSConnection("api.github.com", timeout=_TIMEOUT)) as connection:
+            connection.request("GET", path, headers=headers)
+            with connection.getresponse() as response:
+                if response.status != 200:
+                    raise ValueError()
+                scope_header = response.getheader("X-OAuth-Scopes")
+                scopes = set((scope_header or "").replace(",", " ").split())
+                if not metadata:
+                    return scopes, scope_header is not None
+                raw = response.read(256 * 1024 + 1)
+                if len(raw) > 256 * 1024:
+                    raise ValueError()
+                return json.loads(raw)
+
+    scopes, scope_header_present = get("/user")
+    for repo in repos:
+        get(f"/repos/{repo}/issues?per_page=1")
+    if name == "gh-token":
+        metadata = get(f"/repos/{repos[0]}", metadata=True)
+        permissions = metadata.get("permissions", {})
+        is_open = metadata.get("has_issues") is True and not (metadata.get("archived") or metadata.get("disabled"))
+        if not is_open:
+            raise ValueError()
+        has_scope = "repo" in scopes or ("public_repo" in scopes and metadata.get("private") is False)
+        if not (has_scope and permissions.get("push") is True):
+            # No classic scopes can be attested for a fine-grained token. Reading
+            # is proof only of reading. Preserve a hard failure for known bad classic scopes.
+            if scopes or (scope_header_present and not value.startswith("github_pat_")):
+                raise ConfigError(f"gh-token: {WRITE_UNCONFIRMED}")
+            return "write_unconfirmed"
+    return "verified"
+
+
+def verify_value(name, value, config, *, github=github_verify, legacy_cloud=False):
+    try:
+        if name in GITHUB_TOKENS:
+            return github(name, value, config)
+        probe_message = [{"role": "user", "content": "OK?"}]
+        if name == "model-key.json":
+            model = config.model
+            if model.provider == "ollama" or not (model.cloud_consent or legacy_cloud):
+                return "format_only"
+            from agentfleet_common.ai_transport import request_json
+
+            body = {"model": model.name, "messages": probe_message, "stream": False}
+            headers = {"Content-Type": "application/json"}
+            if model.provider == "anthropic":
+                path = "/v1/messages"
+                headers.update({"x-api-key": value, "anthropic-version": "2023-06-01"})
+                body["max_tokens"] = 8
+            else:
+                path = "/chat/completions"
+                headers["Authorization"] = f"Bearer {value}"
+                body["max_completion_tokens" if model.provider == "openai" else "max_tokens"] = 16
+            request_json(model.base_url.rstrip("/") + path, body, headers, _TIMEOUT, model.provider)
+            return "verified"
+        if name == "router-key":
+            endpoint = urlsplit(config.assistant.router_base_url)
+            if (endpoint.scheme not in ("http", "https") or endpoint.hostname not in ("127.0.0.1", "::1", "localhost")
+                    or endpoint.username is not None or endpoint.password is not None
+                    or endpoint.query or endpoint.fragment):
+                raise ValueError()
+            connect = http.client.HTTPSConnection if endpoint.scheme == "https" else http.client.HTTPConnection
+            port = endpoint.port or (443 if endpoint.scheme == "https" else 80)
+            path = endpoint.path.rstrip("/") + "/chat/completions"
+            body = json.dumps({"model": config.assistant.models[0], "messages": probe_message,
+                               "stream": False, "max_tokens": 8}).encode("utf-8")
+            with closing(connect(endpoint.hostname, port, timeout=_TIMEOUT)) as connection:
+                connection.request("POST", path, body, {
+                    "Authorization": f"Bearer {value}", "Content-Type": "application/json",
+                })
+                with connection.getresponse() as response:
+                    if response.status != 200:
+                        raise ValueError()
+            return "verified"
+    except ConfigError:
+        raise
+    except (OSError, ValueError, http.client.HTTPException, AttributeError, TypeError, RecursionError):
+        raise ConfigError(f"{name}: verify_failed") from None
+    return "format_only"
+
+
+def _payload(name, value, config):
+    if name in GITHUB_TOKENS:
+        settings = {"gh_repo": config.gh_repo, "github_repos": config.assistant.github_repos}
+    elif name == "model-key.json":
+        model = config.model
+        settings = {"provider": model.provider, "base_url": model.base_url, "name": model.name,
+                    "cloud_consent": model.cloud_consent}
+    else:
+        settings = {"url": config.assistant.router_base_url, "model": config.assistant.models[0]}
+    return {"name": name, "value": value, "settings": settings}
+
+
+def isolated_verify(name, value, config, *, invoke=None):
+    if name not in GITHUB_TOKENS and name not in ("model-key.json", "router-key"):
+        return "format_only"
+    if name == "model-key.json" and (config.model.provider == "ollama" or not config.model.cloud_consent):
+        return "format_only"
+    try:
+        import pwd
+        import grp
+
+        user = pwd.getpwnam(PROBE_ACCOUNT)
+        group = grp.getgrnam(PROBE_ACCOUNT)
+        if user.pw_uid == 0 or user.pw_gid != group.gr_gid or group.gr_gid == 0:
+            raise ValueError()
+        raw = json.dumps(_payload(name, value, config), ensure_ascii=False).encode("utf-8")
+        if len(raw) > _PIPE_LIMIT:
+            raise ValueError()
+        launch = subprocess.run if invoke is None else invoke
+        result = launch(
+            [sys.executable, "-I", "-m", "tg_triage", "secretd-probe"],
+            input=raw, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            timeout=_TIMEOUT, close_fds=True, cwd="/", env={"LANG": "C.UTF-8"},
+            user=user.pw_uid, group=group.gr_gid, extra_groups=(), umask=0o077,
+        )
+        verdict = result.stdout.decode("ascii")
+        if result.returncode == 0 and verdict in VERDICTS:
+            return verdict
+    except (ImportError, OSError, KeyError, ValueError, subprocess.SubprocessError):
+        pass
+    raise ConfigError(f"{name}: verify_failed") from None
+
+
+def probe_main(input_stream, output_stream):
+    try:
+        import pwd
+        import grp
+
+        uid = pwd.getpwnam(PROBE_ACCOUNT).pw_uid
+        gid = grp.getgrnam(PROBE_ACCOUNT).gr_gid
+        if uid == 0 or gid == 0 or os.geteuid() != uid or os.getegid() != gid or os.getgroups():
+            return 2
+        harden_process()
+        raw = input_stream.read(_PIPE_LIMIT + 1)
+        if len(raw) > _PIPE_LIMIT:
+            return 2
+        body = decode_object(raw)
+        name = body["name"]
+        if name not in WRITE_NAMES or not isinstance(body["value"], str):
+            return 2
+        data = body["settings"]
+        if name in GITHUB_TOKENS:
+            config = SimpleNamespace(gh_repo=data["gh_repo"],
+                                     assistant=SimpleNamespace(github_repos=tuple(data["github_repos"])))
+        elif name == "model-key.json":
+            config = SimpleNamespace(model=SimpleNamespace(**data))
+        elif name == "router-key":
+            config = SimpleNamespace(assistant=SimpleNamespace(router_base_url=data["url"], models=(data["model"],)))
+        else:
+            return 2
+        verdict = verify_value(name, body["value"], config)
+        if verdict not in VERDICTS:
+            return 2
+        output_stream.write(verdict)
+        return 0
+    except Exception:
+        # Deliberately no traceback, response body, fd data or exception text.
+        return 2
