@@ -452,6 +452,25 @@ class AdminServiceTests(unittest.TestCase):
         self.assertNotIn(SECRET_SENTINEL.encode(), raw)
         self.assertNotIn(PASSWORD.encode(), raw)
         self.assertEqual(self.request("/api/secrets/history?limit=20", cookie=cookie)[0], 400)
+
+    def test_round_f_web_exposes_only_fixed_audit_block_reason_and_refuses_post(self):
+        reason = "audit_migration_required"
+
+        def client(op, _args):
+            if op == "status":
+                return {"bot": {"state": "stopped", "pid": None, "instance": None},
+                        "model": None, "previous": {}, "active_job": None, "write_ready": False,
+                        "write_block_reason": reason, "legacy_fingerprint": SECRET_SENTINEL}
+            raise secret_ipc.RemoteError(reason)
+
+        cookie, headers = self.secret_session(client)
+        for reason in ("audit_migration_required", "audit_legacy_changed", "audit_legacy_unsafe",
+                       "audit_legacy_reappeared"):
+            _, _, raw = self.request("/api/secrets", cookie=cookie)
+            self.assertEqual(json.loads(raw)["helper"], {
+                "available": True, "write_ready": False, "write_block_reason": reason})
+            self.assertNotIn(SECRET_SENTINEL.encode(), raw)
+            self.assertEqual(self.write_secret(cookie, headers)[::2], (503, {"error": reason}))
         self.assertEqual(self.request("/api/secrets/history", method="PUT", cookie=cookie)[0], 405)
 
     def test_static_whitelist_with_and_without_resources(self):

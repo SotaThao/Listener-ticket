@@ -29,7 +29,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from . import secret_ipc
 from .assistant_contract import PHASE_DECIDE
 from .config import ConfigError, SUPPORTED_PROVIDERS, _validate_admin_secret_stat
-from .secrets_store import CATALOG, SecretError, SecretsStore, STATUS_LABELS
+from .secrets_store import AUDIT_BLOCK_MESSAGES, CATALOG, SecretError, SecretsStore, STATUS_LABELS
 
 
 POLL_SECONDS = 1
@@ -54,6 +54,7 @@ SECRET_ERRORS = {
     "busy": 409, "bot_state_changed": 409, "rate_limited": 429,
     "helper_unavailable": 503, "helper_incompatible": 503, "write_not_ready": 503,
     "history_unavailable": 503, "submission_unknown": 503,
+    **dict.fromkeys(AUDIT_BLOCK_MESSAGES, 503),
 }
 SUMMARY_FIELDS = (
     "run_id created_at phase mode chat_id provider model model_calls latency_ms "
@@ -749,6 +750,11 @@ def _public_helper_status(data):
     bot = data["bot"]
     model = data["model"]
     active = data["active_job"]
+    helper = {"available": True, "write_ready": _bool(data["write_ready"])}
+    reason = data.get("write_block_reason")
+    if reason is not None:
+        helper["write_block_reason"] = _enum(reason, AUDIT_BLOCK_MESSAGES)
+        helper["write_ready"] = False
     if model is not None:
         base_url = model["base_url"]
         if not isinstance(base_url, str) or not 1 <= len(base_url) <= 2048:
@@ -767,7 +773,7 @@ def _public_helper_status(data):
                    "ref": _ref(entry["ref"])}
             for name, entry in data["previous"].items() if name in secret_ipc.WRITE_NAMES
         },
-        "helper": {"available": True, "write_ready": _bool(data["write_ready"])},
+        "helper": helper,
         "active_job": None if active is None else _public_job(active),
     }
 

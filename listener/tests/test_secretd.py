@@ -1,6 +1,7 @@
 """S1/S2/S4/S6/S7/S8 and X1/X2 contract tests without live services."""
 
 from contextlib import nullcontext
+import hashlib
 import io
 import json
 import os
@@ -84,6 +85,51 @@ class DaemonTests(SecretFixture):
             self.jobs.admit(job_id, name, "set", ACTOR, "{}", fd, "skipped")
             self.jobs.progress(job_id, "saving", may_have_changed=True)
         return job_id
+
+    def test_round_f_jobs_ack_and_maintenance_share_fixed_audit_block_reasons(self):
+        latched = self.admit_job()
+        self.jobs.finish(latched, rotate.Outcome("recovery_required"))
+        legacy = self.root / "archived-audit"
+        marker = self.directory / secrets_store.AUDIT_CUTOVER_MARK
+        reconcile = Mock()
+        self.daemon.reconcile = reconcile
+        audit_before = self.audit.read_bytes()
+
+        def fingerprint(path):
+            if reason == "audit_legacy_unsafe":
+                raise PermissionError("PRIVATE_SENTINEL")
+            return secrets_store._audit_fingerprint(path.lstat())
+
+        with patch.object(secrets_store, "DEFAULT_AUDIT_LOG", self.audit), \
+                patch.object(secrets_store, "LEGACY_AUDIT_LOG", legacy), \
+                patch.object(secrets_store, "_legacy_audit_fingerprint", fingerprint), \
+                patch.object(secrets_store, "_legacy_audit_reader", side_effect=AssertionError("helper read legacy bytes")):
+            for reason in ("audit_migration_required", "audit_legacy_changed", "audit_legacy_unsafe",
+                           "audit_legacy_reappeared"):
+                if reason == "audit_legacy_changed":
+                    legacy.write_bytes(b"frozen\n")
+                    marker.write_text(json.dumps({"version": 1, "legacy": fingerprint(legacy),
+                                                  "legacy_sha256": hashlib.sha256(b"frozen\n").hexdigest()}),
+                                      encoding="ascii")
+                    legacy.write_bytes(b"frozen\nlate\n")
+                if reason == "audit_legacy_reappeared":
+                    marker.write_text(json.dumps({**json.loads(marker.read_bytes()), "retired": True}), encoding="ascii")
+                status = self.daemon.handle("status", {})
+                self.assertFalse(status["write_ready"])
+                self.assertEqual(status["write_block_reason"], reason)
+                with self.assertRaisesRegex(wire.RemoteError, f"^{reason}$"):
+                    self.daemon.handle("set", self.form())
+                expected = "ConfigError: " + secrets_store.AUDIT_BLOCK_MESSAGES[reason] + "\n"
+                self.assertEqual(self.recovery_command("--ack-recovery", latched), (2, "", expected))
+                with self.assertLogs(secretd.LOG, "WARNING") as log:
+                    self.daemon.maintenance()
+                    self.daemon.maintenance()
+                self.assertEqual(len(log.output), 1)
+                self.assertIn(reason, log.output[0])
+                self.assertNotIn("maintenance deferred", log.output[0])
+        self.assertTrue(self.jobs.latched())
+        self.assertEqual(self.audit.read_bytes(), audit_before)
+        reconcile.assert_not_called()
 
     def test_s1_restart_is_detached_and_replay_is_not_a_second_write(self):
         stopping, release = threading.Event(), threading.Event()

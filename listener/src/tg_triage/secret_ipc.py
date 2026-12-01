@@ -13,7 +13,7 @@ import struct
 import sys
 import time
 
-from .secrets_store import parse_expiry
+from .secrets_store import AUDIT_BLOCK_MESSAGES, parse_expiry
 
 
 DEFAULT_SOCKET = Path("/run/tg-triage-secretd/secretd.sock")
@@ -55,6 +55,7 @@ PUBLIC_ERRORS = frozenset((
     "no_previous", "previous_changed", "model_changed", "idempotency_conflict",
     "rate_limited", "write_not_ready", "history_unavailable", "job_not_found", "job_expired",
     "helper_incompatible", "helper_unavailable", "submission_unknown",
+    *AUDIT_BLOCK_MESSAGES,
 ))
 
 

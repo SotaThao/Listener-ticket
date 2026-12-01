@@ -39,7 +39,8 @@ key từ env hay đường dẫn cũ trong TOML.
    `EnvironmentFile=` để unit tiếp tục nhận hai biến cấu hình không bí mật.
 5. Giữ lại dòng env và file key cũ để code cũ vẫn chạy nếu deploy rollback.
    Sau ít nhất 7 ngày release mới chạy ổn, Owner dọn theo danh sách `migrate`
-   đã in. Không xóa `GH_REPO`, `TG_TRIAGE_MODE` hoặc các file trong secrets dir mới.
+   đã in. Mốc 7 ngày chỉ áp dụng cho nguồn key, không áp dụng cho audit cũ.
+   Không xóa `GH_REPO`, `TG_TRIAGE_MODE` hoặc các file trong secrets dir mới.
 
 ## Listener key cut-over (giai đoạn 2)
 
@@ -79,7 +80,9 @@ quyền ghi Web khi mới cài unit hoặc khi chưa xác nhận kết nối t�
    trước khi đổi venv. Khóa được giữ qua rollback tự động. Sau khi trả khóa,
    driver chỉ bật lại các Web unit đã active và tương thích với wheel hiện
    hành, theo thứ tự helper rồi Admin. Nếu chỉ bật Admin, driver không cho
-   dependency `Wants` tự kéo helper lên. Không dừng trước các Web unit cần
+   dependency `Wants` tự kéo helper lên. Riêng lần chuyển audit hoặc nâng lại
+   từ wheel dùng audit cũ, driver giữ hai Web unit dừng theo mục cut-over audit
+   bên dưới. Không dừng trước các Web unit cần
    driver khôi phục và không bọc driver trong một flock thứ hai. Với driver
    GĐ1 không có guard thì controller phải giữ lock suốt lệnh và không để
    Admin/helper hoạt động. Nếu Listener đang halt/inactive, driver GĐ2 cài
@@ -124,7 +127,8 @@ quyền ghi Web khi mới cài unit hoặc khi chưa xác nhận kết nối t�
    Nếu không thể ghi audit an toàn, ACK vẫn giữ chặn. Không sửa ledger bằng
    SQLite để bỏ qua bước xác nhận.
 
-**Lùi về `bafedbf`.** Đợi job chốt rồi dùng driver GĐ2 với
+**Lùi về `bafedbf`.** Sau khi đã chuyển audit, xem mục rollback có chủ đích bên
+dưới nếu backup còn trỏ về log cũ. Đợi job chốt rồi dùng driver GĐ2 với
 `--rollback <LISTENER_BACKUP>`, không dừng Admin/helper hoặc giữ lock thủ công
 trước lệnh. Driver dừng cả hai dưới khóa. Với wheel GĐ1 đã phục hồi, driver
 chỉ bật lại Admin đã active trước lệnh, ở chế độ chỉ đọc. Lệnh start Admin
@@ -135,6 +139,263 @@ Không `migrate` lần nữa, không đưa key về env, không reset `.prev`, m
 ledger, outbox, receipt hay DB live. Không dùng `--restore-db` cho rollback
 code thông thường. Bot GĐ1 chưa consume outbox, bản GĐ2 sau đó có thể tiếp tục
 giao tin còn hạn mà không lặp ca đã reserve.
+
+### Chuyển audit Listener sang `/var/lib`
+
+Helper không nới kiểm tra ancestor để chấp nhận `/var/log` mode `0775` của
+Ubuntu. Default mới là `/var/lib/tg-triage-audit/secrets-audit.log`
+(`0600 root:root`). Giữ `/var/log/tg-triage/secrets-audit.log` nguyên trạng
+để root đối soát. Wheel mới không ghi vào log cũ và không tự nhập. Chỉ lệnh
+Linux root `migrate-audit` được đọc nguồn qua descriptor đã ghim, không theo
+symlink, kiểm file thường do root sở hữu. Writer và helper chỉ stat metadata
+không theo symlink, kể cả trong maintenance. Không dùng symlink nối hai log.
+
+1. Dừng các CLI ghi secrets bản cũ, kể cả lệnh còn chờ nhập key. Đặt
+   `SRC=/srv/agentfleet-split` là checkout đã review và `LISTENER_STAGE` là
+   stage tương ứng. Cài tmpfiles và unit bot/helper. Chưa start helper và
+   chưa thay unit Admin.
+
+   ~~~sh
+   sudo install -m 0644 "$SRC/systemd/agentfleet-tmpfiles.conf" /etc/tmpfiles.d/agentfleet.conf
+   sudo systemd-tmpfiles --create /etc/tmpfiles.d/agentfleet.conf
+   sudo install -m 0644 "$SRC/systemd/tg-triage.service" /etc/systemd/system/tg-triage.service
+   sudo install -m 0644 "$SRC/systemd/tg-triage-secretd.service" /etc/systemd/system/tg-triage-secretd.service
+   sudo systemctl daemon-reload
+   ~~~
+
+2. Chạy driver. Preflight không cần file hay thư mục audit mới. Lần chuyển
+   sang `/var/lib` và lần nâng lại từ wheel cũ, driver dừng Web rồi chỉ bật
+   lại bot nếu trước đó bot chạy. Helper và Admin vẫn dừng. `deployment.json`
+   ghi `web_start_deferred`. Bot không ghi audit.
+
+   ~~~sh
+   sudo /opt/agentfleet/listener/.venv/bin/python "$SRC/deploy/agentfleet_deploy.py" --service listener --stage "$LISTENER_STAGE"
+   ~~~
+
+3. Owner nhập audit từ wheel đã xác minh, khi không có writer cũ, Admin hay
+   helper ghi. Trước khi nhập, xác nhận không có rule logrotate nào phủ
+   `/var/log/tg-triage`, kể cả glob như `/var/log/*/*.log`. Nếu máy dùng
+   `/etc/logrotate.conf`, kiểm cả các include bằng chế độ chỉ đọc này. Sửa rule
+   xung đột trước khi tiếp tục. CLI cũng tự kiểm cấu hình này ở chế độ debug.
+
+   ~~~sh
+   sudo /usr/sbin/logrotate --debug --state /dev/null /etc/logrotate.conf
+   ~~~
+
+   Thiếu nguồn hoặc không đọc được là lỗi, không khởi tạo ngầm.
+   Chỉ cài mới thực sự không có log cũ mới thêm `--no-legacy`. Cờ này từ chối
+   nếu legacy tồn tại. Override đúng giá trị mặc định cũ trong TOML được hiểu
+   là default mới, không cần sửa file này cho cut-over.
+
+   ~~~sh
+   sudo /opt/agentfleet/listener/.venv/bin/python -m tg_triage secrets migrate-audit --config /etc/tg-triage/listener.toml
+   ~~~
+
+   Lệnh giữ `<secrets.dir>/.lock`, dọn file tạm `.audit-copy-*` cũ, giữ nguyên
+   byte và `event_id`, fsync file tạm `O_EXCL` rồi công bố đích bằng link
+   không ghi đè. Sau fsync thư mục, nó ghi fingerprint `[dev, ino, size,
+   mtime_ns]` và SHA-256 của phần legacy đã nhập vào `.audit-var-lib` (root
+   `0600`). Nếu chết sau link nhưng trước marker, chạy lại cùng lệnh. Nó giữ
+   nguyên inode đích nếu byte trùng nguồn, dọn link tạm và mới ghi marker.
+   Nếu đích lệch, hoặc đích không rỗng khi dùng `--no-legacy` trước cut-over,
+   dừng và đối soát, không ghi đè. Marker rỗng từ Vòng E chưa xác nhận được
+   lịch sử. Không xóa marker, đích, cursor, outbox hay receipt để ép nhập lại.
+
+4. Khi command trả `secrets: audit ready` và đã có GO, bật helper trước. Kiểm
+   tra unit active và audit không bị chặn trước khi cài unit Admin mới rồi
+   restart Admin. Nếu bước nhập lỗi, giữ Web dừng cho tới khi xử lý xong.
+
+   ~~~sh
+   sudo systemctl start tg-triage-secretd.service
+   sudo systemctl is-active tg-triage-secretd.service
+   sudo install -m 0644 "$SRC/systemd/tg-triage-admin.service" /etc/systemd/system/tg-triage-admin.service
+   sudo systemctl daemon-reload
+   sudo systemctl restart tg-triage-admin.service
+   ~~~
+
+**Rollback đổi audit có chủ đích.** Bình thường driver từ chối đổi log đang
+dùng. Owner có thể chỉ định backup đã xác minh cùng `--allow-audit-path-change`
+cho rollback Listener thủ công, không dùng cờ với deploy hay auto-rollback.
+Không dừng riêng Admin/helper trước rollback. Chạy driver để nó chốt writer
+lock, dừng unit và restore backup. Driver in `WARNING` khi áp dụng cờ và ghi
+`allow_audit_path_change` cùng `audit_path_changed` vào `rollback.json`. Nó
+không chép, xóa hoặc trộn hai log hay sửa marker. Khi helper dự kiến bật lại,
+driver kiểm `ReadWritePaths` thật từ systemd và quyền ancestor. Nếu bản đích
+không có helper, mount không phủ audit dir hoặc audit path không an toàn,
+driver restore code nhưng giữ helper dừng, ghi `helper_restart_deferred` và
+không cho `Wants` của Admin kéo helper lên. Trên gw-01, helper `6fdca7e` không
+chấp nhận ancestor `/var/log`, kể cả khi mount ghi đúng. Không bật helper thủ
+công trong trường hợp này. `bafedbf` không có helper. Nếu backup chưa pin
+đường dẫn mới thì CLI bản cũ ghi lại vào `/var/log/tg-triage/secrets-audit.log`.
+
+~~~sh
+sudo /opt/agentfleet/listener/.venv/bin/python "$SRC/deploy/agentfleet_deploy.py" \
+  --service listener --stage "$LISTENER_STAGE" --rollback "$LISTENER_BACKUP" --allow-audit-path-change
+sudo systemctl show tg-triage-secretd.service --property=ActiveState
+sudo cat "$LISTENER_BACKUP/rollback.json"
+~~~
+
+**Khi báo `audit_legacy_unsafe`.** Đây là lỗi an toàn/quyền truy cập, không
+phải có thêm dòng. Kiểm các component và metadata trước khi đối soát:
+
+~~~sh
+sudo namei -l /var/log/tg-triage/secrets-audit.log
+sudo stat -c '%F %U:%G %a %n' /var/log /var/log/tg-triage /var/log/tg-triage/secrets-audit.log
+~~~
+
+Khôi phục đúng directory root-owned không cho group/other ghi và log thường
+`0600 root:root`. Xử lý symlink hoặc lỗi truy cập ngoài dự kiến trước khi thử
+lại. Không nới kiểm tra ancestor hoặc sửa quyền cả `/var/log` để lách lỗi.
+
+**Đối soát sau rollback.** Sau khi driver cài lại wheel mới, chạy lại lệnh ở
+bước 3. `audit_legacy_changed` chặn cả CLI, ACK và Web nếu metadata legacy đã
+đổi. `audit_legacy_reappeared` chặn nếu file đã retire xuất hiện lại. Không có
+auto-merge. Giữ Web và mọi writer dừng. Owner giữ khóa
+`<secrets.dir>/.lock` khi đọc và khi chép, ghi bản sao riêng trước khi thao tác.
+Đối chiếu `legacy_sha256` trong marker với SHA-256 của đúng `N` byte đầu log
+cũ, với `N` là `legacy[2]` (0 nếu cài mới). Nếu prefix khớp, chỉ lấy phần sau
+byte `N`. Nếu marker có `retired: true` và file xuất hiện lại ngắn hơn `N`
+hoặc prefix không khớp, đặt `n=0` để đối soát **toàn bộ file mới**. Nếu chưa
+retire mà prefix bị sửa hoặc bị cắt, dừng và đối soát riêng. Không chép dòng
+chưa hoàn chỉnh trong cả hai trường hợp.
+
+Trong shell root, dùng đúng đường dẫn của cài đặt. Ví dụ cho default:
+
+~~~sh
+umask 077
+legacy=/var/log/tg-triage/secrets-audit.log
+active=/var/lib/tg-triage-audit/secrets-audit.log
+marker=/etc/tg-triage/secrets/.audit-var-lib
+exec 9<>/etc/tg-triage/secrets/.lock
+flock -n 9 || exit 1
+n=$(/opt/agentfleet/listener/.venv/bin/python -c 'import json,sys; f=json.load(open(sys.argv[1]))["legacy"]; print(0 if f is None else f[2])' "$marker")
+/opt/agentfleet/listener/.venv/bin/python -c 'import json,sys; m=json.load(open(sys.argv[1])); print("retired:", m.get("retired", False), "legacy_sha256:", m["legacy_sha256"])' "$marker"
+wc -c < "$legacy"
+head -c "$n" -- "$legacy" | sha256sum
+~~~
+
+Đối chiếu kích thước và digest trước khi chạy tiếp. Chỉ với lịch sử mới sau
+retire như trên, chạy `n=0`. Vẫn trong cùng shell đang giữ khóa:
+
+~~~sh
+review=$(mktemp -d /var/backups/agentfleet/audit-review.XXXXXXXX)
+cp -p -- "$active" "$review/active.before"
+tail -c "+$((n + 1))" -- "$legacy" > "$review/legacy.suffix"
+~~~
+
+Xem file riêng tư và duyệt các dòng cần chép. Chỉ khi đã duyệt và toàn bộ
+phần cần chép **chưa nằm ở cuối log đang dùng**, Owner mới chạy
+`cat -- "$review/legacy.suffix" >> "$active"` trong shell đang giữ khóa.
+Ghi lại đường dẫn `$review`, không thay bản `active.before` sau khi nối.
+Nếu đã có đuôi giống hệt (ví dụ chết sau append), không append lại. Nhả khóa
+`flock -u 9` và đóng fd `exec 9>&-`, vẫn không cho writer khác chạy. Sau đó:
+
+~~~sh
+sudo /opt/agentfleet/listener/.venv/bin/python -m tg_triage secrets migrate-audit \
+  --config /etc/tg-triage/listener.toml --confirm-reconciled
+~~~
+
+Cờ xác nhận kiểm đúng phần dữ liệu đã chép ở cuối log đang dùng, gồm cả ranh
+giới dòng, và từ chối các dòng đã có trước đó. Với dòng có `event_id` hợp lệ,
+so ID. Với dòng GĐ1 không có ID hợp lệ, so đúng từng byte của cả dòng.
+Nó không thêm dòng vào audit. Với file xuất hiện lại, xác nhận
+thành công bỏ trạng thái `retired` và lưu fingerprint, kích thước, SHA-256
+của file hiện tại. Retire lại bằng bản lưu mới trước khi tiếp tục bước 4.
+Giữ nguyên `event_id`, cursor, outbox và receipt để không gửi trùng.
+
+**Khôi phục nếu nối trùng.** Lỗi `reviewed rows already present earlier in the active audit`
+không đổi marker hay log. Giữ Web và mọi writer dừng. Chỉ cắt đuôi nếu có đúng
+backup `active.before` từ **trước lần nối đầu tiên** và đã xác minh mọi byte
+sau offset đó chỉ thuộc các lần nối cần hoàn tác. Nếu thiếu backup hoặc có thể
+đã phát sinh dòng audit khác, dừng để đối soát riêng, không đoán offset.
+Trong shell root, thay `DUNG_THU_MUC_DA_LUU` bằng thư mục review ban đầu:
+
+~~~sh
+active=/var/lib/tg-triage-audit/secrets-audit.log
+review=/var/backups/agentfleet/DUNG_THU_MUC_DA_LUU
+backup="$review/active.before"
+lock=/etc/tg-triage/secrets/.lock
+test -f "$lock" && test ! -L "$lock" || exit 1
+exec 9<>"$lock" || exit 1
+flock -n 9 || exit 1
+test -f "$backup" && test ! -L "$backup" || exit 1
+test -f "$active" && test ! -L "$active" || exit 1
+before=$(stat -c %s -- "$backup") || exit 1
+current=$(stat -c %s -- "$active") || exit 1
+test "$current" -gt "$before" || exit 1
+cmp -s -n "$before" -- "$backup" "$active" || exit 1
+metadata=$(stat -c '%d:%i:%u:%g:%a' -- "$active") || exit 1
+truncate -c -s "$before" -- "$active" || exit 1
+test "$(stat -c '%d:%i:%u:%g:%a' -- "$active")" = "$metadata" || exit 1
+test "$(stat -c %s -- "$active")" = "$before" || exit 1
+flock -u 9
+exec 9>&-
+~~~
+
+`truncate` giữ inode, owner và mode của log đang dùng. Giữ nguyên backup và
+đối soát lại theo quy trình trên. Chỉ nối **một lần** đúng phần chưa có, rồi nhả
+khóa trước khi chạy lại `--confirm-reconciled`. Nếu prefix legacy vẫn khớp
+marker retired, phần cần nối chỉ là suffix, không phải toàn bộ file legacy.
+
+**Giới hạn đã biết.**
+
+- File legacy xuất hiện lại từ một backup cũ (chỉ có một phần lịch sử đã retire,
+  rồi bản cũ ghi thêm). Nếu đã đặt `n=0`, nối **một lần** toàn bộ file, mà vẫn
+  bị lỗi `reviewed rows already present earlier in the active audit`, thì các
+  dòng đó trùng thật. Đừng cắt hay nối thêm theo đoán. Giữ nguyên log và marker,
+  giữ Web cùng mọi writer dừng, rồi dừng để đối soát riêng, giống trường hợp
+  prefix bị sửa ở trên.
+- Lệnh xác nhận chỉ phát hiện nối trùng khi phần trùng là toàn bộ phần đã đối
+  soát trước đó, hoặc khi các dòng đó có trong log trước khối vừa nối. Nếu dùng
+  `n` cũ (lấy lại từ review dir cũ hoặc nhớ nhầm) thay vì đọc lại từ marker,
+  một phần lịch sử đã đối soát có thể bị nối lại mà không bị bắt. Vì vậy **luôn
+  tính `n` từ marker hiện tại** trong cùng shell đang giữ khóa, đúng như lệnh ở
+  trên.
+
+**Ngừng dùng log legacy (`--retire-legacy`).** Không tự xóa, di chuyển,
+rotate hay truncate log cũ. Chỉ thay đổi đường dẫn cũ qua quy trình retire
+này. Giữ các writer cũ dừng và kiểm lại logrotate ở bước 3. Chuẩn bị một bản
+sao riêng `0600 root:root`, không symlink, trong thư mục bảo vệ như
+`/var/backups/agentfleet`. Ví dụ nếu log cũ còn nguyên, Owner chọn đích mới
+chưa tồn tại rồi tạo bản sao:
+
+~~~sh
+AUDIT_ARCHIVE="/var/backups/agentfleet/listener-legacy-audit-$(date -u +%Y%m%dT%H%M%SZ).log"
+sudo test ! -e "$AUDIT_ARCHIVE" && sudo install -m 0600 -o root -g root \
+  /var/log/tg-triage/secrets-audit.log "$AUDIT_ARCHIVE"
+~~~
+
+Nếu log cũ đã mất, đã bị chuyển hoặc bị truncate, dùng bản lưu đầy đủ từ
+trước sự cố, không ghi đè bản lưu bằng file đang bị cắt. Nếu bản lưu thường
+đã thuộc root nhưng còn quyền group/other, đặt `sudo chmod 600 -- "$AUDIT_ARCHIVE"`
+trước khi dùng. Bản lưu phải chứa
+đúng mọi byte đã xác nhận theo marker, kể cả suffix đã đối soát sau rollback.
+Chạy:
+
+~~~sh
+sudo /opt/agentfleet/listener/.venv/bin/python -m tg_triage secrets migrate-audit \
+  --config /etc/tg-triage/listener.toml --retire-legacy --archive "$AUDIT_ARCHIVE"
+~~~
+
+Lệnh giữ writer lock, kiểm SHA-256 và kích thước chính xác rồi fsync bản lưu.
+Nếu log cũ còn tồn tại, lệnh chỉ gỡ tên file khi chứng minh toàn bộ byte còn
+lại đã có trong bản lưu. Lệnh không bỏ qua suffix chưa xác nhận và không sửa
+log mới. Nếu chết sau khi gỡ tên cũ nhưng trước khi ghi marker, chạy lại với
+cùng bản lưu. Sau retire, vắng log cũ là hợp lệ. Nếu log cũ xuất hiện lại,
+`audit_legacy_reappeared` chặn ghi. Giữ nguyên file để xác minh. Nếu chỉ là
+bản sao đã xác nhận, có thể retire lại với archive khớp. Nếu rollback đã tạo
+lịch sử mới, làm đúng thứ tự sau:
+
+1. Giữ Web và các writer dừng. Theo mục **Đối soát sau rollback**, giữ `.lock`
+   và kiểm prefix. Chỉ nối suffix nếu prefix khớp. Nếu file là lịch sử mới
+   không khớp prefix của marker retired, nối cả file từ byte 0. Duyệt các
+   dòng hoàn chỉnh và không nối lặp nếu đã có đúng dữ liệu ở cuối log.
+2. Nhả `.lock` và chạy `migrate-audit --confirm-reconciled` như trên. Nếu
+   phần cần chép chưa khớp, marker và audit đang dùng không bị sửa.
+3. Sau khi xác nhận thành công, tạo archive `0600 root:root` mới từ **toàn
+   bộ file legacy hiện tại** theo lệnh `install` ở trên. Giữ bản lưu cũ. Chạy
+   lại `migrate-audit --retire-legacy --archive "$AUDIT_ARCHIVE"` với bản lưu
+   mới rồi mới mở lại ghi.
 
 ## 1. Pause legacy NailHub and record the browser version
 

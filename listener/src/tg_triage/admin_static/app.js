@@ -887,6 +887,14 @@
     return row;
   }
 
+  const auditWriteBlockMessages = {
+    audit_migration_required: "Chưa khởi tạo audit. Owner cần chạy sudo tg-triage secrets migrate-audit trên server.",
+    audit_legacy_changed: "Audit cũ đã thay đổi. Owner cần đối soát phần ghi thêm hoặc xác minh bản lưu để ngừng dùng log cũ theo runbook.",
+    audit_legacy_unsafe: "Đường dẫn audit cũ không an toàn hoặc không đọc được. Owner cần kiểm tra quyền và đường dẫn theo runbook.",
+    audit_legacy_reappeared: "Audit cũ đã ngừng dùng nhưng lại xuất hiện. Giữ nguyên file và báo Owner đối soát theo runbook."
+  };
+  const migrateAuditCommand = "sudo tg-triage secrets migrate-audit";
+
   function renderSecrets(payload) {
     const expired = payload.secrets.filter(item => item.expiry_state === "expired").length;
     const expiring = payload.secrets.filter(item => item.expiry_state === "expiring").length;
@@ -906,7 +914,8 @@
     setText(indicator, "Bot: " + join(botLabel[bot.state], bot.state === "running" ? "PID " + bot.pid : null));
     let status = "";
     if (!payload.helper.available) status = "Dịch vụ ghi key chưa chạy trên server. Có thể dùng lệnh CLI.";
-    else if (!payload.helper.write_ready) status = "Chưa thể ghi key. Kiểm tra trạng thái trên server.";
+    else if (!payload.helper.write_ready) status = auditWriteBlockMessages[payload.helper.write_block_reason]
+      || "Chưa thể ghi key. Kiểm tra trạng thái trên server.";
     setStatus($("secrets-status"), status);
     if (secretEditor?.botRef && !secretPendingId && bot.state !== "running" && !$("secret-form").hidden) {
       hideSecretRestart(bot.state);
@@ -967,7 +976,9 @@
         const recovery = payload.helper.available && !payload.helper.write_ready && !cliOnly;
         const message = cliOnly ? "Chỉ đổi trên server." : recovery ? "Kiểm tra trước khi ghi tiếp."
           : "Lưu bằng CLI không khởi động bot.";
-        const command = cliOnly ? item.command : recovery ? "sudo tg-triage secrets status" : secretCli(item.name);
+        const command = payload.helper.write_block_reason === "audit_migration_required" ? migrateAuditCommand
+          : Object.hasOwn(auditWriteBlockMessages, payload.helper.write_block_reason) ? "sudo tg-triage secrets status"
+          : cliOnly ? item.command : recovery ? "sudo tg-triage secrets status" : secretCli(item.name);
         content.append(element("p", "batch-note", message), secretCommand(command));
       }
       card.append(heading, content);
@@ -1267,6 +1278,10 @@
       const text = code === "rate_limited" ? "Quá 10 lần ghi mỗi giờ."
         : code === "locked" ? "Xác thực tạm khóa." : secretErrors[code];
       return ["busy", "warning", text + timeToRetry];
+    }
+    if (Object.hasOwn(auditWriteBlockMessages, code)) {
+      return ["helper", "warning", auditWriteBlockMessages[code],
+        code === "audit_migration_required" ? migrateAuditCommand : null];
     }
     if (["helper_unavailable", "helper_incompatible", "write_not_ready", "history_unavailable",
       "interrupted_no_change"].includes(code)) {

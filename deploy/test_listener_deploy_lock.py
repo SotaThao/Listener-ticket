@@ -5,14 +5,15 @@ import io
 import json
 import os
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import contextmanager, redirect_stderr
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from . import agentfleet_deploy as driver
@@ -24,6 +25,10 @@ class ControllerFixture(unittest.TestCase):
         self.config = self.root / "listener.toml"
         self.secret_dir = self.root / "secrets"
         self.secret_dir.mkdir(mode=0o750)
+        self.active_audit = self.root / "var/lib/tg-triage-audit/secrets-audit.log"
+        self.legacy_audit = self.root / "var/log/tg-triage/secrets-audit.log"
+        self.enterContext(patch.object(driver, "LISTENER_AUDIT", self.active_audit))
+        self.enterContext(patch.object(driver, "LISTENER_LEGACY_AUDIT", self.legacy_audit))
         self.config.write_text(
             f"[secrets]\ndir = {json.dumps(self.secret_dir.as_posix())}\n", encoding="utf-8")
         self.code = self.root / "code"
@@ -57,6 +62,7 @@ class ControllerFixture(unittest.TestCase):
         self.active = "active"
         self.fail_health = False
         self.unit_load = {unit: "loaded" for unit in driver.LISTENER_WEB_UNITS}
+        self.helper_rw_paths = [self.active_audit.parent, self.legacy_audit.parent]
         self.web_active = {driver.LISTENER_ADMIN: "active", driver.LISTENER_HELPER: "inactive"}
         self.start_failures = set()
         self.settings = driver.Settings(
@@ -67,10 +73,12 @@ class ControllerFixture(unittest.TestCase):
         self.deployer = driver.Deployment(self.settings, runner=self.run_command,
                                           sleep=lambda delay: None, writer_lock=self.lock,
                                           recovery_check=lambda: None, provisioning_check=lambda: None)
-        self.enterContext(patch.object(driver, "verify_stage", return_value={
+        self.audit_ancestors = self.enterContext(patch.object(self.deployer, "helper_audit_ancestors_safe", return_value=True))
+        self.manifest = {
             "wheel": "package.whl", "commit": "reviewed", "wheel_sha256": "fakehash",
             "source_files": {driver.LISTENER_HELPER_STAGE: "reviewed-helper"},
-        }))
+        }
+        self.enterContext(patch.object(driver, "verify_stage", return_value=self.manifest))
         self.enterContext(patch.object(driver, "guard_environment", return_value={"allowed_removed": []}))
         self.enterContext(patch.object(self.deployer, "test_package", return_value={"passed": True}))
         self.enterContext(patch.object(self.deployer, "verify_installed", return_value={"bytes_match": True}))
@@ -91,6 +99,9 @@ class ControllerFixture(unittest.TestCase):
         if args[0] == "fake-systemctl":
             verb, unit = args[1:3]
             if verb == "show":
+                if "--property=ReadWritePaths" in args:
+                    paths = " ".join(path.as_posix() for path in self.helper_rw_paths)
+                    return SimpleNamespace(stdout=f"LoadState={self.unit_load[unit]}\nReadWritePaths={paths}\n")
                 if "--property=LoadState" in args:
                     return SimpleNamespace(
                         stdout=f"LoadState={self.unit_load[unit]}\nActiveState={self.web_active[unit]}\n")
@@ -120,6 +131,9 @@ class ControllerFixture(unittest.TestCase):
             self.assertEqual(self.lease[-1:], ["acquired"])
             self.assertIn("--no-index", args)
             self.mark_installed("GĐ2", helper=True)
+            staged = self.stage / "source" / driver.LISTENER_STORE_STAGE
+            if staged.exists():
+                (self.site / driver.LISTENER_STORE_SOURCE).write_bytes(staged.read_bytes())
             return SimpleNamespace(stdout="")
         if args[0] == "fake-journal":
             return SimpleNamespace(stdout="new PID ERROR failed test readiness" if self.fail_health else "")
@@ -142,6 +156,153 @@ class ControllerFixture(unittest.TestCase):
         paths = [self.database, Path(str(self.database) + "-wal"), Path(str(self.database) + "-shm"),
                  self.receipts, self.key, self.envfile]
         return {path: path.read_bytes() for path in paths}
+
+    def stage_audit_default(self, path):
+        source = self.stage / "source" / driver.LISTENER_STORE_STAGE
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.write_text(f"DEFAULT_AUDIT_LOG = Path({str(path)!r})\n", encoding="utf-8")
+        self.manifest["source_files"][driver.LISTENER_STORE_STAGE] = "reviewed-store"
+
+    def test_round_e_deploy_preflight_allows_missing_destination_with_only_legacy_history(self):
+        self.legacy_audit.parent.mkdir(parents=True)
+        self.legacy_audit.write_bytes(b"old audit stays put\n")
+        self.stage_audit_default(self.active_audit)
+        self.web_active[driver.LISTENER_HELPER] = "active"
+        self.assertFalse(self.active_audit.parent.exists())
+        result = self.deployer.deploy()
+        self.assertTrue(result["success"])
+        self.assertIn("migrate-audit", result["web_start_deferred"])
+        self.assertEqual(self.web_starts(), [])
+        self.assertIn(("fake-systemctl", "start", "fake-listener"), self.calls)
+        self.assertEqual(set(self.web_active.values()), {"inactive"})
+        # Production tmpfiles and the explicit Owner command handle creation, not the driver.
+        self.assertFalse(self.active_audit.parent.exists())
+        self.assertEqual(self.legacy_audit.read_bytes(), b"old audit stays put\n")
+
+    def test_round_e_guard_blocks_pre_cutover_wheel_and_backup_after_migration(self):
+        initial = self.deployer.deploy()
+        (self.secret_dir / driver.LISTENER_AUDIT_MARK).touch(mode=0o600)
+        self.active_audit.parent.mkdir(parents=True)
+        self.active_audit.write_bytes(b"only active audit\n")
+        self.calls.clear()
+        self.stage_audit_default(self.legacy_audit)
+        with self.assertRaisesRegex(driver.DeploymentError, "would change the active Listener audit path"):
+            self.deployer.deploy()
+        with self.assertRaisesRegex(driver.DeploymentError, "would change the active Listener audit path"):
+            self.deployer.rollback(Path(initial["backup_path"]))
+        self.assertFalse(any(call[1] in ("start", "stop", "-m") for call in self.calls))
+        self.assertEqual(self.active_audit.read_bytes(), b"only active audit\n")
+        self.stage_audit_default(self.active_audit)
+        self.assertTrue(self.deployer.deploy()["success"])
+
+    def test_round_e_rollback_with_explicit_same_path_preserves_audit(self):
+        with self.config.open("a", encoding="utf-8") as config:
+            config.write(f"audit_log = {json.dumps(self.active_audit.as_posix())}\n")
+        self.mark_installed("6fdca7e", helper=True)
+        initial = self.deployer.deploy()
+        (self.secret_dir / driver.LISTENER_AUDIT_MARK).touch(mode=0o600)
+        self.active_audit.parent.mkdir(parents=True)
+        self.active_audit.write_bytes(b"preserved audit\n")
+        self.web_active[driver.LISTENER_HELPER] = "active"
+        self.calls.clear()
+        result = self.deployer.rollback(Path(initial["backup_path"]))
+        self.assertTrue(result["restored"])
+        self.assertIsNone(result["helper_restart_deferred"])
+        self.assertIn((driver.LISTENER_HELPER,), self.web_starts())
+        self.assertEqual(self.active_audit.read_bytes(), b"preserved audit\n")
+        self.assertIn(self.active_audit.as_posix(), self.config.read_text(encoding="utf-8"))
+
+    def test_round_f_explicit_rollback_to_gd1_warns_and_records_audit_override(self):
+        initial = self.deployer.deploy()
+        marker = self.secret_dir / driver.LISTENER_AUDIT_MARK
+        record = json.dumps({"version": 1, "legacy": [1, 2, 14, 3], "legacy_sha256": "a" * 64}) + "\n"
+        marker.write_text(record, encoding="ascii")
+        self.active_audit.parent.mkdir(parents=True)
+        self.active_audit.write_bytes(b"active audit stays put\n")
+        self.web_active[driver.LISTENER_HELPER] = "active"
+        self.calls.clear()
+        backup = Path(initial["backup_path"])
+        host = Mock(wraps=os)
+        host.name = "posix"
+        host.geteuid = Mock(return_value=0)
+        host.chown = Mock()
+        host.umask = Mock()
+        with patch.object(driver, "os", host), patch.object(driver, "Settings", return_value=self.settings), \
+                patch.object(driver, "Deployment", return_value=self.deployer), \
+                redirect_stderr(io.StringIO()) as warning, redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(driver.main(["--service", "listener", "--stage", str(self.stage),
+                                          "--rollback", str(backup), "--allow-audit-path-change", "--test-paths"]), 0)
+        report = json.loads((backup / "rollback.json").read_text(encoding="utf-8"))
+        self.assertEqual(json.loads(output.getvalue()), report)
+        self.assertTrue(report["allow_audit_path_change"])
+        result = report["rollback"]
+        self.assertTrue(result["restored"])
+        self.assertTrue(result["allow_audit_path_change"])
+        self.assertTrue(result["audit_path_changed"])
+        self.assertEqual(result["helper_restart_deferred"], "target_has_no_helper")
+        self.assertIn("WARNING: --allow-audit-path-change accepted", warning.getvalue())
+        self.assertEqual(self.installed.read_text(encoding="ascii"), "bafedbf")
+        self.assertNotIn(("fake-systemctl", "start", driver.LISTENER_HELPER), self.calls)
+        self.assertEqual(marker.read_text(encoding="ascii"), record)
+        self.assertEqual(self.active_audit.read_bytes(), b"active audit stays put\n")
+        self.assertFalse(self.legacy_audit.exists(), "driver must not copy or write the legacy log itself")
+
+    def test_round_g_rollback_restores_code_but_does_not_start_an_incompatible_helper(self):
+        self.mark_installed("6fdca7e", helper=True)
+        initial = self.deployer.deploy()
+        (self.secret_dir / driver.LISTENER_AUDIT_MARK).write_text(
+            '{"version":1,"legacy":null,"legacy_sha256":null}\n', encoding="ascii")
+        backup = Path(initial["backup_path"])
+
+        def check_fixture_ancestors(audit):
+            def fake_stat(path, *, follow_symlinks):
+                self.assertFalse(follow_symlinks)
+                mode = 0o775 if path == self.legacy_audit.parent.parent else 0o755
+                return SimpleNamespace(st_uid=0, st_mode=stat.S_IFDIR | mode)
+
+            with patch.object(Path, "stat", fake_stat):
+                return driver.Deployment.helper_audit_ancestors_safe(audit)
+
+        self.audit_ancestors.side_effect = check_fixture_ancestors
+        for mounts, reason in (([self.active_audit.parent], "audit_mount_unavailable"),
+                               ([self.legacy_audit.parent], "audit_path_unsafe")):
+            with self.subTest(reason=reason):
+                self.web_active = dict.fromkeys(driver.LISTENER_WEB_UNITS, "active")
+                self.helper_rw_paths = mounts
+                self.calls.clear()
+                with redirect_stderr(io.StringIO()) as warning:
+                    restored = self.deployer.rollback(backup, allow_audit_path_change=True)
+                self.assertTrue(restored["audit_path_changed"])
+                self.assertEqual(restored["helper_restart_deferred"], reason)
+                self.assertIn(reason, warning.getvalue())
+                self.assertIn(("fake-systemctl", "stop", driver.LISTENER_HELPER), self.calls)
+                self.assertEqual(self.web_active[driver.LISTENER_HELPER], "inactive")
+                self.assertEqual(self.web_starts(), [(driver.LISTENER_ADMIN, "--job-mode=ignore-dependencies")])
+                self.assertEqual(self.installed.read_text(encoding="ascii"), "6fdca7e")
+
+    def test_round_f_reupgrade_from_legacy_defers_web_even_with_fingerprint(self):
+        self.mark_installed("6fdca7e", helper=True)
+        self.stage_audit_default(self.active_audit)
+        (self.secret_dir / driver.LISTENER_AUDIT_MARK).write_text(
+            '{"version":1,"legacy":null,"legacy_sha256":null}\n', encoding="ascii")
+        self.web_active[driver.LISTENER_HELPER] = "active"
+        result = self.deployer.deploy()
+        self.assertIn("migrate-audit", result["web_start_deferred"])
+        self.assertEqual(self.web_starts(), [])
+        # A normal deploy of already-cut-over code still resumes the previous units.
+        self.web_active = dict.fromkeys(driver.LISTENER_WEB_UNITS, "active")
+        self.calls.clear()
+        result = self.deployer.deploy()
+        self.assertNotIn("web_start_deferred", result)
+        self.assertEqual(self.web_starts(), [(driver.LISTENER_HELPER,), (driver.LISTENER_ADMIN,)])
+
+    def test_round_f_cli_override_is_manual_listener_rollback_only(self):
+        for options in (("--service", "listener"), ("--service", "nailhub", "--rollback", str(self.root))):
+            with self.subTest(options=options), redirect_stderr(io.StringIO()) as output:
+                with self.assertRaises(SystemExit) as error:
+                    driver.main([*options, "--stage", str(self.stage), "--allow-audit-path-change"])
+                self.assertEqual(error.exception.code, 2)
+                self.assertIn("requires --service listener and --rollback", output.getvalue())
 
     def test_x3_stage_then_downgrade_preserves_live_db_wal_env_and_receipts(self):
         mode = self.key.stat().st_mode
@@ -414,6 +575,13 @@ class ControllerFixture(unittest.TestCase):
 
 
 class UnitContracts(unittest.TestCase):
+    def test_round_g_runbook_uses_one_installed_tmpfiles_name(self):
+        root = Path(__file__).resolve().parents[1]
+        runbook = (root / "deploy/README.md").read_text(encoding="utf-8")
+        self.assertIn('"$SRC/systemd/agentfleet-tmpfiles.conf" /etc/tmpfiles.d/agentfleet.conf', runbook)
+        self.assertIn("systemd-tmpfiles --create /etc/tmpfiles.d/agentfleet.conf", runbook)
+        self.assertNotIn("/etc/tmpfiles.d/agentfleet-tmpfiles.conf", runbook)
+
     def test_x1_ordered_helper_distinct_primary_group_and_narrow_mounts(self):
         root = Path(__file__).resolve().parents[1] / "systemd"
 

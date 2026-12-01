@@ -310,6 +310,26 @@ Vòng B chạy lại toàn bộ suite Listener theo GĐ1 (`PYTHONPATH=src python
 - `secretd --list-recovery` chỉ chạy bằng Linux root, đọc ledger và hiển thị ID, thời điểm UTC, tên key, outcome của job còn latch. Deploy từ chối kèm các ID đó. Lệnh list và ACK không cần helper hay socket đang chạy.
 - Giữ fail-closed nếu đọc journal không thành công hoặc quá 60 giây. Rotation trả `restart_interrupted`, khôi phục key cũ trên đĩa và không tự restart lần nữa vì chưa xác nhận được health. Bot đang chạy có thể vẫn dùng key mới trong bộ nhớ. UI và CLI yêu cầu `sudo tg-triage secrets status` và kiểm tra bot thủ công trên server trước khi khởi động lại. Không đổi mã outcome HTTP/IPC.
 
+### Vòng E — đổi đường dẫn audit (01/12/2026)
+
+- Ubuntu cấp `/var/log` cho `root:syslog` mode `0775`. Không nới `_trusted_parents` hay `_trusted_directory`. Audit hoạt động chuyển sang `/var/lib/tg-triage-audit/secrets-audit.log` mode `0600 root:root` trong thư mục `0700`. `ReadWritePaths` chuyển theo. `/var/log/tg-triage` chỉ giữ lịch sử cũ.
+- Writer nhập nguyên byte dưới `.lock`, hoặc Owner chủ động chạy `secrets migrate-audit`. Nguồn root-owned đọc qua descriptor không theo symlink. Đích chỉ được công bố từ file tạm đã fsync, không ghi đè. Dấu `.audit-var-lib` ngăn nhập lại. Lệnh nhập từ chối nếu đích đã có nhưng khác nội dung. Deploy/rollback không khôi phục đích audit khác sau cut-over.
+- Helper và Admin history dùng cùng đích mới. Cursor thấy inode mới, đọc lại từ 0 và dựa vào `event_id` cùng outbox/receipt cũ để giữ notice chưa gửi mà không gửi trùng.
+
+### Vòng F — chỉ nhập audit theo lệnh Owner
+
+- Thay nhập tự động Vòng E bằng `secrets migrate-audit` dưới `.lock`. Chỉ cài mới không có nguồn mới cho `--no-legacy`. Marker lưu fingerprint legacy cùng digest để chứng minh prefix. Writer và maintenance chỉ stat leaf không theo symlink, không đọc nội dung. Hai lý do API cố định là `audit_migration_required` và `audit_legacy_changed`.
+- Lần chuyển hoặc nâng lại từ bản cũ, driver giữ helper và Admin dừng sau deploy. Owner nhập audit trước rồi mới bật helper, sau đó cài/restart Admin. Rollback thủ công đổi đường dẫn cần `--allow-audit-path-change` có cảnh báo và kết quả lưu lại. Kiểm mount ghi của helper được bật lại. Sau rollback, Owner tự đối soát phần append và dùng `--confirm-reconciled` để xác nhận, không có auto-merge.
+
+### Vòng G — retire legacy và rollback helper không tương thích
+
+- Retire chạy dưới writer lock sau khi bản lưu root-owned khớp size và digest legacy đã xác nhận. Không gỡ file nếu có byte chưa xác nhận, không cho logrotate phủ thư mục cũ. Marker `retired` cho phép legacy vắng mặt. Legacy xuất hiện lại báo `audit_legacy_reappeared`. Lỗi quyền/namespace báo riêng `audit_legacy_unsafe`.
+- Driver restore code nhưng giữ helper dừng nếu target không có helper, thiếu mount ghi hoặc audit ancestor không an toàn. Kết quả ghi `helper_restart_deferred`. Giữ một tên tmpfiles trên gw-01 là `/etc/tmpfiles.d/agentfleet.conf`.
+
+### Vòng H — lịch sử legacy mới sau retire
+
+- Khi legacy xuất hiện lại và không khớp prefix đã retire, `--confirm-reconciled` chỉ nhận nếu Owner đã nối toàn bộ file mới, đủ dòng, ở cuối audit đang dùng. Nếu prefix khớp thì vẫn chỉ xác nhận suffix. Archive retire không được có quyền group/other.
+
 ## Changelog
 
 | Phiên bản | Ngày giờ | Thay đổi |
@@ -319,3 +339,7 @@ Vòng B chạy lại toàn bộ suite Listener theo GĐ1 (`PYTHONPATH=src python
 | v1.0.0 | 27/11/2026 18:20 | Ghi chênh lệch triển khai vòng B và các điểm cần readback trên Linux. |
 | v1.0.0 | 27/11/2026 19:19 | Ghi thay đổi vòng C sau review về ACK, health, deploy, cursor, provisioning và test. |
 | v1.0.0 | 27/11/2026 20:12 | Ghi thay đổi vòng D về ACK khi không dò được audit, list recovery, xung đột notice và hướng dẫn khi mất xác nhận health. |
+| v1.0.0 | 01/12/2026 10:00 | Vòng E chuyển audit sang `/var/lib`, nhập giữ `event_id` và chặn đổi log khi deploy/rollback. |
+| v1.0.0 | 01/12/2026 11:03 | Vòng F chuyển sang nhập tường minh, chặn drift legacy và hỗ trợ rollback đổi audit được duyệt. |
+| v1.0.0 | 01/12/2026 12:00 | Vòng G thêm retire có kiểm chứng, phân biệt legacy unsafe và giữ helper không tương thích dừng. |
+| v1.0.0 | 01/12/2026 12:44 | Vòng H cho xác nhận lịch sử mới sau retire và siết mode archive. |

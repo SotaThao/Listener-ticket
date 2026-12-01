@@ -349,10 +349,15 @@ def _secrets_paths(data):
         # Unix deployment configs can still be parsed by a Windows preflight.
         if not target.is_absolute() and not (os.name == "nt" and PurePosixPath(value).is_absolute()):
             raise ConfigError(f"secrets.{key}: expected absolute path")
+        if ".." in target.parts or value.startswith("//"):
+            raise ConfigError(f"secrets.{key}: expected canonical path without '..'")
         return target
 
-    return secrets.SecretPaths(absolute("dir", secrets.DEFAULT_DIR),
-                               absolute("audit_log", secrets.DEFAULT_AUDIT_LOG))
+    audit_log = absolute("audit_log", secrets.DEFAULT_AUDIT_LOG)
+    # Old documented overrides must converge on the same log as the new default.
+    if audit_log == secrets.LEGACY_AUDIT_LOG:
+        audit_log = secrets.DEFAULT_AUDIT_LOG
+    return secrets.SecretPaths(absolute("dir", secrets.DEFAULT_DIR), audit_log)
 
 
 def _mode(data, env, *, default=None):

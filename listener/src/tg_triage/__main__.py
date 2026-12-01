@@ -87,7 +87,7 @@ def _add_secrets_commands(commands):
     group.add_argument("--env-file", type=Path, default=secrets_store.DEFAULT_ENV_FILE,
                        help="systemd EnvironmentFile (default: %(default)s)")
     actions = group.add_subparsers(dest="secret_action", required=True)
-    for name in ("status", "set", "rollback", "migrate", "verify"):
+    for name in ("status", "set", "rollback", "migrate", "migrate-audit", "verify"):
         action = actions.add_parser(name)
         action.add_argument("--config", default=argparse.SUPPRESS)
         action.add_argument("--env-file", type=Path, default=argparse.SUPPRESS,
@@ -104,6 +104,12 @@ def _add_secrets_commands(commands):
             action.add_argument("--verify", action="store_true")
         if name == "migrate":
             action.add_argument("--apply", action="store_true")
+        if name == "migrate-audit":
+            options = action.add_mutually_exclusive_group()
+            options.add_argument("--no-legacy", action="store_true", help="initialize a fresh install without a legacy log")
+            options.add_argument("--confirm-reconciled", action="store_true", help="verify a legacy suffix appended by the Owner")
+            options.add_argument("--retire-legacy", action="store_true", help="retire the verified archived legacy log")
+            action.add_argument("--archive", type=Path, help="protected archive file, required with --retire-legacy")
 
 
 def _input_secret(name, *, stdin):
@@ -180,13 +186,24 @@ def _report_rotation(name, outcome):
 
 def _secrets_command(args):
     action = args.secret_action
-    writing = action in ("set", "rollback") or (action == "migrate" and args.apply)
+    writing = action in ("set", "rollback", "migrate-audit") or (action == "migrate" and args.apply)
     if writing and secrets_store.PLATFORM.euid() != 0:
         raise ConfigError("secrets: run write commands with sudo")
+    if action == "migrate-audit" and sys.platform != "linux":
+        raise ConfigError("secrets: audit migration requires Linux root")
+    if action == "migrate-audit" and args.retire_legacy != (args.archive is not None):
+        raise ConfigError("secrets: --retire-legacy and --archive must be used together")
     try:
         environ = secrets_store.service_environment(args.env_file, os.environ)
         config, data = load_secrets_setup(args.config, environ=environ)
         store = secrets_store.SecretsStore(config.secrets)
+        if action == "migrate-audit":
+            secrets_store.check_legacy_logrotate()
+            store.migrate_audit(no_legacy=args.no_legacy, confirm_reconciled=args.confirm_reconciled, archive=args.archive)
+            print("secrets: legacy audit retired" if args.retire_legacy else "secrets: audit ready")
+            return 0
+        if writing:
+            store.require_audit_write_ready()
         scope = secrets_store.model_scope(config.model)
         actor = secrets_store.sudo_actor(os.environ)
         if action == "status":
@@ -247,6 +264,8 @@ def _secrets_command(args):
             print(json.dumps({"state": "unreadable", "status": label}, ensure_ascii=False)
                   if args.json else label)
             return 2
+        raise ConfigError(str(error)) from None
+    except secrets_store.AuditMigrationError as error:
         raise ConfigError(str(error)) from None
     except OSError:
         raise ConfigError(_SECRET_IO_ERROR) from None

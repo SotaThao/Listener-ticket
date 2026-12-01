@@ -282,8 +282,19 @@ flowchart LR
 
 Tổng: GĐ1 khoảng 4,5 ngày dev, GĐ2 khoảng 4 ngày dev, chưa tính thời gian review và nghiệm thu.
 
+## Lệch so với thiết kế — đổi đường dẫn audit (01/12/2026)
+
+Mặc định mới là `/var/lib/tg-triage-audit/secrets-audit.log` (`0600 root:root`, thư mục `0700 root:root`). `/var/log` của Ubuntu có group-write nên không đạt kiểm tra ancestor của helper GĐ2. Bản mới giữ kiểm tra đó và nhập log cũ một lần dưới writer lock, không sửa file nguồn. Sau nhập, deploy/rollback phải giữ cùng đường dẫn audit hoạt động. Xem [runbook deploy](../../deploy/README.md#chuyển-audit-listener-sang-varlib).
+
+Vòng F thay cơ chế nhập tự động bằng CLI Linux root `migrate-audit`. `--no-legacy` chỉ cho cài mới khi không có nguồn. Writer chặn nếu chưa có xác nhận hoặc legacy đổi fingerprint. Rollback thủ công có thể đổi đích với cờ được ghi lại, sau đó phải đối soát phần append trước khi mở lại ghi.
+
+Vòng G chỉ cho ngừng dùng log cũ bằng `migrate-audit --retire-legacy --archive` với bản lưu khớp kích thước và SHA-256 đã xác nhận. Không cho logrotate phủ thư mục audit cũ. Helper không tương thích được driver giữ dừng khi rollback.
+
 ## Changelog
 
 | Phiên bản | Ngày | Thay đổi |
 |---|---|---|
 | v1.0.0 | 26/11/2026 | Bản đầu: hiện trạng 9 loại bí mật, thiết kế GĐ1 và GĐ2. Cùng ngày cập nhật theo 5 quyết định của Owner ở §8 (chưa phát hành bản nào trước đó nên giữ số phiên bản) |
+| v1.0.0 | 01/12/2026 | Vòng E đổi mặc định audit sang `/var/lib` và giữ log cũ chỉ để nhập lịch sử. |
+| v1.0.0 | 01/12/2026 | Vòng F yêu cầu nhập audit tường minh và đối soát sau rollback đổi đường dẫn. |
+| v1.0.0 | 01/12/2026 | Vòng G thêm retire có chứng cứ, kiểm logrotate và ghi trạng thái helper khi rollback. |
