@@ -5,6 +5,7 @@ import json
 import os
 import sqlite3
 import struct
+import sys
 import zlib
 from pathlib import Path
 import tempfile
@@ -23,6 +24,14 @@ SCRIPT = Path(__file__).resolve().parents[2] / 'scripts' / 'eval-assistant-p8.py
 
 @unittest.skipUnless(SCRIPT.is_file(), 'scripts absent in deploy stage')
 class EvalAssistantP8Tests(unittest.TestCase):
+    def setUp(self):
+        # The scripts read ~/.9router/db/data.sqlite by default when it exists (e.g. on gw-01),
+        # which switches them into router-billing mode. Keep these offline tests independent of it.
+        with patch.object(sys, 'path', [str(SCRIPT.parent), *sys.path]):
+            usage = importlib.import_module('router_usage')
+        missing = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'missing.sqlite'
+        self.enterContext(patch.object(usage, 'DEFAULT_DB', missing))
+
     def module(self, filename=SCRIPT.name):
         spec = importlib.util.spec_from_file_location(SCRIPT.with_name(filename).stem.replace('-', '_'),
                                                      SCRIPT.with_name(filename))
