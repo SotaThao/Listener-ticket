@@ -101,6 +101,7 @@ flowchart TD
 | [listener/README.md](../../listener/README.md) | Vận hành, cấu hình, drift check, reformat |
 | [listener/AGENTS.md](../../listener/AGENTS.md) | Điểm vào cho Agent |
 | [Template log ticket](../templates/github-ticket/README.md) | Khuôn `.md` cho issue, comment, câu trả lời group; có test chống lệch với code |
+| [Master Doc tái hiện code](code-repro-noissue_master_261202_v1.0.0.md) | Tính năng con: tái hiện bug/task trên source code Nexora trước khi tạo ticket, danh mục module (đang thiết kế, chưa triển khai) |
 
 ### Code (`listener/src/tg_triage/`)
 
@@ -220,7 +221,7 @@ Các mục dưới đây **chưa được Owner chốt**. Không tự sửa; ghi
 |---|---|---|---|
 | G-01 | Một số câu hỏi trong code viết "Bạn" (`VISION_NOTE` ở [pipeline.py](../../listener/src/tg_triage/pipeline.py), `FEEDBACK_QUESTIONS`, nhiều câu trong `followups.py`) | Tin gửi vào group **đã đúng**: `address_question` trong [group_notices.py](../../listener/src/tg_triage/group_notices.py) đổi "Bạn" thành "Anh/Chị". Chỉ bản sao câu hỏi trong body issue GitHub (mục "Cần làm rõ") còn chữ "Bạn" | Có cần thống nhất cả trong body issue? |
 | G-02 | Ảnh upload nguyên vẹn, không che dữ liệu nhạy cảm | TG-31 chỉ redact text | Có cần rule che/không upload ảnh chứa mật khẩu, SĐT? |
-| G-03 | Không có danh mục module (booking, POS, login…) | Topic chỉ theo vụ việc; nhãn chỉ có loại | Có thêm nhãn `area:*` / TG-33? |
+| G-03 | Không có danh mục module (booking, POS, login…) | Đã khảo sát danh mục module Nexora (70 BE, 76 FE Webapp, 77 FE App) cho tính năng tái hiện bằng source code, xem [Master Doc tái hiện code](code-repro-noissue_master_261202_v1.0.0.md). Ticket chưa có nhãn module | Có dùng danh mục này để gắn nhãn `area:*` / TG-33? |
 | G-04 | Comment code còn ghi "12.11/12.12/12.13" | Hành vi đúng TG, comment trỏ tài liệu cũ | Đổi comment sang TG-ID? |
 | G-05 | Comment `listener.example.toml` nói "unsure untagged group waits as pending_review" | Code legacy chuyển `needs_human` (TG-08) | Sửa comment |
 | G-06 | "Bug đủ rõ" chỉ định nghĩa trong prompt | Code chỉ kiểm `actionable` + `confidence` | Có cần validation cứng? |
@@ -233,6 +234,7 @@ Tài liệu kiểm soát hiện hành: [Báo cáo tổng thể](../04-tasks/list
 
 | Version | Ngày giờ (Asia/Saigon) | Tác giả | Thay đổi |
 |---|---|---|---|
+| v1.0.5 | 2026-12-02 14:40 | Claude / owner AlexChu | Thêm link Master Doc tính năng con "tái hiện bằng source code" (§5) và cập nhật G-03: đã có danh mục module Nexora, nhãn `area:*` vẫn chưa quyết. |
 | v1.0.4 | 2026-11-04 | Claude / owner AlexChu | Trạng thái hiện hành: Owner GO 2026-11-04, bot chạy rules mode (release `7ba210b`); mọi tin chữ vào group ops. Xem Báo cáo tổng thể §1.1 và phiếu `listener/rules/preflight.md`. Ghi chú "giữ NO_GO" ở v1.0.2 là lịch sử. |
 | v1.0.3 | 2026-11-03 09:27 | Codex / owner AlexChu | Đồng bộ liên kết plan ba task chức năng trước đóng gói theo chỉ định Owner |
 | v1.0.2 | 2026-11-03 09:12 | Codex / owner AlexChu | Liên kết báo cáo và bảng output/acceptance cho PM; ghi baseline cũ là lịch sử, giữ NO_GO |
