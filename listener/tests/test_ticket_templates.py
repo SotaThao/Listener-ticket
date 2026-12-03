@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from tg_triage.__main__ import main
-from tg_triage.ticket_templates import TemplateError, validate
+from tg_triage.ticket_templates import CATALOG, NUMBERED, TemplateError, validate
 from tests.helpers import config
 
 SOURCE = Path(__file__).resolve().parents[1] / 'templates' / 'github-ticket'
@@ -133,3 +133,15 @@ class TicketTemplatesTests(unittest.TestCase):
              contextlib.redirect_stderr(errors):
             self.assertEqual(main(['check-config']), 2)
         self.assertIn('TemplateError: bug.md:1:', errors.getvalue())
+
+    def test_evidence_files_are_required_but_not_numbered(self):
+        names = {'evidence.md', 'evidence-update.md'}
+        self.assertTrue(names <= CATALOG.keys())
+        self.assertTrue(NUMBERED.isdisjoint(names))
+        templates = validate(self.directory)
+        block = templates.render('evidence.md', 'body', {'flow': ['Một vị trí code']})
+        self.assertIn('### Luồng liên quan\n1. Một vị trí code', block)
+        self.assertNotIn('### 1.', block)
+        (self.directory / 'evidence-update.md').unlink()
+        with self.assertRaisesRegex(TemplateError, r'evidence-update\.md:1:'):
+            validate(self.directory)
