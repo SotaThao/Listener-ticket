@@ -30,6 +30,16 @@ CATALOG = {
                     "question.problem": {}, "question.user_story": {}},
     "task.md": {"body": _spec("summary:T task_evidence:B questions:L original:B footer:B", "work:T reason:T scope_in:T scope_out:T due:T done:L"), "question.work": {}},
     "needs-human.md": {"body": _spec("summary:T evidence:B questions:L original:B footer:B")},
+    "evidence.md": {
+        "body": _spec("conclusion:T confidence:T platform:T scope:T",
+                      "platform_reason:T commits:L modules:L flow:L cause:B change_points:L "
+                      "impact:B excerpts:B questions:L runtime:T metrics:T"),
+        "technical_failure": {},
+    },
+    "evidence-update.md": {
+        "body": _spec("conclusion:T confidence:T platform:T scope:T delta:L",
+                      "commits:L excerpts:B promoted:T metrics:T"),
+    },
     "_common.md": {"original": _spec("count:T senders:T time:T messages:B"), "footer": _spec("provenance:T"),
                    "provenance.manual": {}, "provenance.rule": {}, "provenance.rules": _spec("rule:T"), "provenance.model": _spec("model:T confidence:T"),
                    "provenance.case": _spec("count:T"), "confidence.none": {}, "original.open_link": {},

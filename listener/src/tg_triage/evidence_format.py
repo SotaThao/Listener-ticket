@@ -1,0 +1,491 @@
+"""Validate code_repro/v1 against read provenance and render GitHub Evidence."""
+
+import math
+import re
+import unicodedata
+from collections.abc import Mapping
+from dataclasses import dataclass
+from urllib.parse import quote
+
+from .code_catalog import _ID
+from .code_redact import RedactError, contains_secret, is_denied, redact_code, redact_text
+from .code_tools import ALLOWED_REFS, GITHUB_REPOS, TARGETS, Pin, _is_sha
+from .issue_format import line_safe, sanitize
+from .ticket_templates import active
+
+
+CONTRACT = "code_repro/v1"
+MAX_EXCERPTS = 3
+MAX_EXCERPT_LINES = 15
+MAX_TEXT = 600
+MAX_FLOW = 8
+MAX_QUESTIONS = 5
+EVIDENCE_MAX_BYTES = 16384
+BODY_MAX_CHARS = 65536
+
+_MAX_MODULES = 3
+_PLATFORM = {"app": "App", "webapp": "Webapp", "both": "Webapp và App", "be": "Backend"}
+_TARGET = {"be": "BE", "fe_webapp": "FE Webapp", "fe_app": "FE App"}
+_SCOPE = {"modules": "Trong các module", "repo": "Đã mở rộng ra repo"}
+_CONCLUSION = {"matched": "Khớp code", "located": "Đã định vị",
+               "need_info": "Chưa đủ thông tin", "not_found": "Không tìm thấy"}
+_CONFIDENCE = {"high": "Cao", "medium": "Trung bình", "low": "Thấp"}
+_MARKER_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}")
+_SOURCE_MARKER = re.compile(r"<!-- tg:-?[0-9]+:[0-9]+ -->")
+_HOST_MARKER = re.compile(r"<!-- tg(?:[:\-])", re.IGNORECASE)
+
+
+class EvidenceContractError(ValueError):
+    """A model result needs repair, or a host argument is invalid."""
+
+
+class EvidenceTooLarge(ValueError):
+    """Evidence or the whole issue cannot fit without cutting a section."""
+
+
+@dataclass(frozen=True)
+class ReproResult:
+    contract: str
+    platform: str
+    platform_reason: str
+    modules: tuple[dict, ...]
+    searched_scope: str
+    conclusion: str
+    confidence: str
+    flow: tuple[dict, ...]
+    cause: str
+    change_points: tuple[dict, ...]
+    impact: str
+    excerpts: tuple[dict, ...]
+    questions: tuple[str, ...]
+    needs_runtime_check: bool
+
+
+_FIELDS = frozenset(ReproResult.__dataclass_fields__)
+
+
+def _shape(value, keys, *, optional=()):
+    if type(value) is not dict or set(keys) - value.keys() or value.keys() - set(keys).union(optional):
+        raise EvidenceContractError("invalid_contract")
+
+
+def _one_of(value, choices):
+    if type(value) is not str or value not in choices:
+        raise EvidenceContractError("invalid_contract")
+    return value
+
+
+def _array(value, limit=None):
+    if type(value) is not list or (limit is not None and len(value) > limit):
+        raise EvidenceContractError("invalid_contract")
+    return value
+
+
+def _text_value(value):
+    if type(value) is not str or len(value) > MAX_TEXT or any(unicodedata.category(c) == "Cs" for c in value):
+        raise EvidenceContractError("invalid_contract")
+    return value
+
+
+def _normalized_text(value):
+    value = value.replace("\r\n", "\n").replace("\r", "\n").replace("\t", " ")
+    return "".join(c for c in value if c == "\n" or unicodedata.category(c) not in {"Cc", "Cf"})
+
+
+def _free_text(value):
+    return redact_text(_normalized_text(_text_value(value)))[:MAX_TEXT]
+
+
+def _safe(value, *, inline=True):
+    # Removing control characters must happen before scanning: otherwise
+    # sanitize could join the pieces of a previously split credential. O9
+    # retains account data while sanitize still neutralizes mentions/markup.
+    return line_safe(sanitize(redact_text(_normalized_text(value)), inline=inline))
+
+
+def _line(value):
+    if type(value) is not int or value < 1:
+        raise EvidenceContractError("invalid_contract")
+    return value
+
+
+def _valid_pin(target, pin):
+    return (isinstance(pin, Pin) and pin.target == target and target in TARGETS
+            and pin.ref == ALLOWED_REFS[target] and _is_sha(pin.sha40) and type(pin.stale) is bool)
+
+
+def _proven(ledger, pins, target, path, first, last):
+    if ledger is None or is_denied(path) or contains_secret(path):
+        return False
+    if pins is None:
+        # With no explicit pin map the case-local ledger is still authoritative.
+        return ledger._proven_range(target, ledger._sha.get(target), path, first, last)
+    pin = pins.get(target)
+    return _valid_pin(target, pin) and ledger._proven_range(target, pin.sha40, path, first, last)
+
+
+def _locations(rows, ledger, pins):
+    confirmed = []
+    for row in _array(rows, MAX_FLOW):
+        _shape(row, {"target", "path", "line", "note"}, optional={"symbol"})
+        target, path, number = _one_of(row["target"], TARGETS), _text_value(row["path"]), _line(row["line"])
+        note, symbol = _free_text(row["note"]), _free_text(row.get("symbol", "")).strip()
+        if _proven(ledger, pins, target, path, number, number):
+            confirmed.append(dict(target=target, path=path, line=number, symbol=symbol, note=note))
+    return tuple(confirmed)
+
+
+def _excerpts(rows, ledger, pins):
+    confirmed = []
+    for row in _array(rows):
+        _shape(row, {"target", "path", "from", "to"})
+        target, path = _one_of(row["target"], TARGETS), _text_value(row["path"])
+        first, last = _line(row["from"]), _line(row["to"])
+        if first > last:
+            raise EvidenceContractError("invalid_contract")
+        if len(confirmed) < MAX_EXCERPTS and _proven(ledger, pins, target, path, first, last):
+            confirmed.append(dict(target=target, path=path, **{
+                "from": first, "to": min(first + MAX_EXCERPT_LINES - 1, last),
+            }))
+    return tuple(confirmed)
+
+
+def _module_rows(rows, selected_modules):
+    if not isinstance(selected_modules, Mapping):
+        raise EvidenceContractError("missing_selected_modules")
+    for target, ids in selected_modules.items():
+        if (target not in TARGETS or not isinstance(ids, (tuple, list, set, frozenset))
+                or any(type(name) is not str or _ID.fullmatch(name) is None for name in ids)):
+            raise EvidenceContractError("invalid_selected_modules")
+    modules, seen = [], set()
+    for row in _array(rows, _MAX_MODULES):
+        _shape(row, {"target", "id", "reason"})
+        target, name = _one_of(row["target"], TARGETS), _text_value(row["id"])
+        if _ID.fullmatch(name) is None or contains_secret(name):
+            raise EvidenceContractError("invalid_contract")
+        reason = _free_text(row["reason"])
+        if (target, name) not in seen and name in selected_modules.get(target, ()):
+            seen.add((target, name))
+            modules.append(dict(target=target, id=name, reason=reason))
+    return tuple(modules)
+
+
+def validate_result(raw, ledger, *, pins=None, kind=None, searched_scope="modules", selected_modules=None):
+    """Validate the model object against host scope, module selection and provenance.
+
+    W2-D must supply selected_modules from approved/linked IDs, or {} if none.
+    Unproven locations are discarded. A positive conclusion that loses all
+    location evidence asks the caller to run its contract repair/fallback.
+    """
+    try:
+        _shape(raw, _FIELDS)
+        _one_of(raw["contract"], (CONTRACT,))
+        platform = _one_of(raw["platform"], _PLATFORM)
+        _one_of(raw["searched_scope"], _SCOPE)
+        scope = _one_of(searched_scope, _SCOPE)
+        conclusion = _one_of(raw["conclusion"], _CONCLUSION)
+        confidence = _one_of(raw["confidence"], _CONFIDENCE)
+        if ((kind is not None and kind not in ("bug", "task"))
+                or (kind == "bug" and conclusion == "located") or (kind == "task" and conclusion == "matched")
+                or type(raw["needs_runtime_check"]) is not bool):
+            raise EvidenceContractError("invalid_contract")
+        flow = _locations(raw["flow"], ledger, pins)
+        changes = _locations(raw["change_points"], ledger, pins)
+        excerpts = _excerpts(raw["excerpts"], ledger, pins)
+        if conclusion in ("matched", "located") and not (flow or changes or excerpts):
+            raise EvidenceContractError("unproven_conclusion")
+        questions = tuple(text for item in _array(raw["questions"], MAX_QUESTIONS)
+                          if (text := _free_text(item).strip()))
+        if conclusion == "need_info" and not questions:
+            raise EvidenceContractError("missing_questions")
+        return ReproResult(
+            CONTRACT, platform, _free_text(raw["platform_reason"]),
+            _module_rows(raw["modules"], selected_modules), scope, conclusion, confidence,
+            flow, _free_text(raw["cause"]), changes, _free_text(raw["impact"]), excerpts,
+            questions, raw["needs_runtime_check"],
+        )
+    except RedactError:
+        raise EvidenceContractError("redact_failed") from None
+
+
+def code_link(target, sha, path, line, end_line=None):
+    """Build a GitHub link only from typed target, pin, exact path and line numbers."""
+    _one_of(target, TARGETS)
+    if not _is_sha(sha) or is_denied(path) or contains_secret(path):
+        raise EvidenceContractError("invalid_location")
+    first = _line(line)
+    end = first if end_line is None else _line(end_line)
+    if end < first:
+        raise EvidenceContractError("invalid_location")
+    encoded = "/".join(quote(part, safe="") for part in path.split("/"))
+    fragment = f"#L{first}" if first == end else f"#L{first}-L{end}"
+    return f"https://github.com/{GITHUB_REPOS[target]}/blob/{sha}/{encoded}{fragment}"
+
+
+def _marker(family, value):
+    if type(value) is not str or _MARKER_ID.fullmatch(value) is None or "--" in value:
+        raise EvidenceContractError("invalid_marker")
+    return f"<!-- {family}:{value} -->"
+
+
+def evidence_marker(run_id):
+    return _marker("tg-evidence:v1", run_id)
+
+
+def update_marker(job_id):
+    return _marker("tg-evidence-update", job_id)
+
+
+def status_target(conclusion, confidence):
+    return "Todo" if conclusion in ("matched", "located") and confidence in ("medium", "high") else "Define"
+
+
+def _symbol_key(symbol):
+    return "".join(symbol.split()).strip("()").casefold()
+
+
+def _places(result):
+    places = {}
+    if result is not None:
+        for row in (*result.flow, *result.change_points):
+            places.setdefault((row["target"], row["path"], _symbol_key(row.get("symbol", ""))), row)
+        located_files = {key[:2] for key in places}
+        for row in result.excerpts:
+            file = (row["target"], row["path"])
+            if file not in located_files:
+                places.setdefault((*file, ""), dict(
+                    target=row["target"], path=row["path"], line=row["from"], symbol="", note="",
+                ))
+    return places
+
+
+def compute_delta(previous, current):
+    """Publish new locations or a changed verdict, not missing old locations alone."""
+    if current is None:
+        return None
+    before, after = _places(previous), _places(current)
+    added = after.keys() - before.keys()
+    if (previous is not None and previous.conclusion == current.conclusion
+            and previous.confidence == current.confidence and not added):
+        return None
+    return dict(
+        previous_conclusion=previous.conclusion if previous is not None else None,
+        previous_confidence=previous.confidence if previous is not None else None,
+        added=tuple(dict(after[key]) for key in sorted(added)),
+        removed=tuple(sorted(before.keys() - after.keys())),
+    )
+
+
+def _link_label(target, path, first, last, pins):
+    suffix = str(first) if first == last else f"{first}–{last}"
+    return f"{_TARGET[target]} [{_safe(path)}:{suffix}]({code_link(target, pins[target].sha40, path, first, last)})"
+
+
+def _location_lines(rows, pins, ledger, *, notes=True):
+    rendered = []
+    for row in rows:
+        target, path, number = row["target"], row["path"], row["line"]
+        if _proven(ledger, pins, target, path, number, number):
+            text = _link_label(target, path, number, number, pins)
+            if row.get("symbol"):
+                text += " · " + _safe(row["symbol"])
+            if notes and row.get("note"):
+                text += " — " + _safe(row["note"])
+            rendered.append(text)
+    return rendered
+
+
+def _snippet_rows(rows, pins, ledger, read_excerpt):
+    snippets = []
+    if read_excerpt is None:
+        return snippets
+    for row in rows[:MAX_EXCERPTS]:
+        target, path, first = row["target"], row["path"], row["from"]
+        last = min(row["to"], first + MAX_EXCERPT_LINES - 1)
+        if not _proven(ledger, pins, target, path, first, last):
+            continue
+        lines = read_excerpt(target, path, first, last)
+        if (not isinstance(lines, (tuple, list)) or len(lines) != last - first + 1
+                or any(type(line) is not str or "\n" in line for line in lines)):
+            raise EvidenceContractError("invalid_excerpt")
+        clean = redact_code("\n".join(line.replace("\r", "") for line in lines))
+        # A literal repo line inside a fence is not a publishing receipt.
+        clean = _HOST_MARKER.sub(lambda match: match[0].replace("<!--", "<!--\u200b"), clean)
+        fence = "`" * (max(2, max((len(run) for run in re.findall(r"`+", clean)), default=0)) + 1)
+        snippets.append(f"{_link_label(target, path, first, last, pins)}\n\n{fence}\n{clean}\n{fence}")
+    return snippets
+
+
+def _commits(pins):
+    result = []
+    for target in TARGETS:
+        pin = pins.get(target)
+        if pin is None:
+            continue
+        if not _valid_pin(target, pin):
+            raise EvidenceContractError("invalid_pin")
+        branch = ALLOWED_REFS[target].rsplit("/", 1)[1]
+        stale = " · code có thể cũ" if pin.stale else ""
+        result.append(f"{_TARGET[target]} `{GITHUB_REPOS[target]}@{pin.sha40}` ({branch}){stale}")
+    return result
+
+
+def _metrics(tool_calls, elapsed_s):
+    parts = []
+    if type(tool_calls) is int and tool_calls >= 0:
+        parts.append(f"{tool_calls} lượt tool")
+    if type(elapsed_s) in (int, float) and math.isfinite(elapsed_s) and elapsed_s >= 0:
+        mins, secs = divmod(int(elapsed_s), 60)
+        parts.append((f"{mins} phút " if mins else "") + f"{secs} giây")
+    return " " + " · ".join(parts) + "." if parts else ""
+
+
+def _common(result, pins, tool_calls, elapsed_s):
+    return dict(conclusion=_CONCLUSION[result.conclusion], confidence=_CONFIDENCE[result.confidence],
+                platform=_PLATFORM[result.platform], scope=_SCOPE[result.searched_scope],
+                commits=_commits(pins), metrics=_metrics(tool_calls, elapsed_s))
+
+
+def _evidence_fits(block, max_chars):
+    return (len(block) <= max_chars and len(block.encode("utf-8")) <= EVIDENCE_MAX_BYTES)
+
+
+def _fit(templates, filename, slots, snippets, marker, max_chars, *,
+         optional=(), optional_lists=(), module_labels=None):
+    while True:
+        if snippets:
+            slots["excerpts"] = "\n\n".join(snippets)
+        else:
+            slots.pop("excerpts", None)
+        block = templates.render(filename, "body", slots) + "\n\n" + marker
+        if _evidence_fits(block, max_chars):
+            return block
+        if snippets:
+            snippets.pop()
+            continue
+        if module_labels is not None and slots.get("modules") != module_labels:
+            slots["modules"] = module_labels
+            continue
+        for name, minimum in optional_lists:
+            if len(slots.get(name, ())) > minimum:
+                slots[name].pop()
+                break
+        else:
+            for name in optional:
+                if slots.get(name):
+                    slots.pop(name)
+                    break
+            else:
+                raise EvidenceTooLarge("evidence_too_large")
+
+
+def render_evidence(result, *, run_id, pins=None, ledger=None, read_excerpt=None,
+                    templates=None, tool_calls=None, elapsed_s=None, max_chars=BODY_MAX_CHARS):
+    """Render host-verified Evidence, or pass None for the technical fallback."""
+    templates = active() if templates is None else templates
+    marker = evidence_marker(run_id)
+    if result is None:
+        block = templates.render("evidence.md", "technical_failure") + "\n\n" + marker
+        if not _evidence_fits(block, max_chars):
+            raise EvidenceTooLarge("evidence_too_large")
+        return block
+
+    pins = {} if pins is None else pins
+    slots = _common(result, pins, tool_calls, elapsed_s)
+    modules = [f'{_TARGET[row["target"]]} {_safe(row["id"])}' for row in result.modules]
+    slots.update(
+        platform_reason=_safe(result.platform_reason),
+        modules=[label + (" — " + _safe(row["reason"]) if row["reason"] else "")
+                 for label, row in zip(modules, result.modules)],
+        flow=_location_lines(result.flow, pins, ledger),
+        change_points=_location_lines(result.change_points, pins, ledger),
+        cause=_safe(result.cause, inline=False),
+        impact=_safe(result.impact, inline=False),
+        questions=[_safe(text) for text in result.questions],
+        runtime="Cần kiểm lại bằng thao tác trên app." if result.needs_runtime_check else "",
+    )
+    if result.conclusion in ("matched", "located") and not (slots["flow"] or slots["change_points"]):
+        # A minimal body still needs at least one proof link even if the
+        # code snippet is later omitted to meet a size limit.
+        rows = (row for row in _places(result).values() if not row.get("symbol"))
+        slots["flow"] = _location_lines(rows, pins, ledger, notes=False)[:1]
+        if not slots["flow"]:
+            raise EvidenceContractError("unproven_conclusion")
+    snippets = _snippet_rows(result.excerpts, pins, ledger, read_excerpt)
+    min_flow = int(bool(slots["flow"]) and (result.conclusion == "matched" or not slots["change_points"]))
+    min_changes = int(bool(slots["change_points"]) and (result.conclusion == "located" or not slots["flow"]))
+    return _fit(templates, "evidence.md", slots, snippets, marker, max_chars,
+                optional_lists=(("flow", min_flow), ("change_points", min_changes),
+                                ("questions", int(result.conclusion == "need_info"))),
+                optional=("platform_reason", "impact", "cause", "metrics"), module_labels=modules)
+
+
+def render_update(previous, current, *, job_id, pins=None, ledger=None, read_excerpt=None,
+                  promoted=False, templates=None, tool_calls=None, elapsed_s=None, max_chars=BODY_MAX_CHARS):
+    """Return no comment for a technical failure or unchanged proven outcome."""
+    delta = compute_delta(previous, current)
+    if delta is None:
+        return None
+    pins = {} if pins is None else pins
+    rows = _location_lines(delta["added"], pins, ledger)
+    verified_new = bool(rows)
+    if previous is None:
+        rows.insert(0, "Lần trước chưa có kết quả xác minh trên code.")
+    if previous is not None and previous.conclusion != current.conclusion:
+        rows.insert(0, f"Kết luận trước: {_CONCLUSION[previous.conclusion]}.")
+    if previous is not None and previous.confidence != current.confidence:
+        rows.insert(0, f"Độ tin cậy trước: {_CONFIDENCE[previous.confidence]}.")
+    if delta["removed"]:
+        rows.append("Tập vị trí đã xác minh thay đổi.")
+    if not rows:
+        return None
+    if current.conclusion in ("matched", "located") and not _location_lines(_places(current).values(), pins, ledger):
+        raise EvidenceContractError("unproven_conclusion")
+    slots = _common(current, pins, tool_calls, elapsed_s)
+    slots.update(delta=rows, promoted="yes" if promoted is True and
+                 status_target(current.conclusion, current.confidence) == "Todo" else "")
+    new_files = {(row["target"], row["path"]) for row in delta["added"]}
+    excerpts = tuple(row for row in current.excerpts if (row["target"], row["path"]) in new_files)
+    snippets = _snippet_rows(excerpts, pins, ledger, read_excerpt) if verified_new else []
+    return _fit(active() if templates is None else templates, "evidence-update.md", slots, snippets,
+                update_marker(job_id), max_chars, optional=("metrics",))
+
+
+def compose_body(base_body, evidence, *, render_smaller_evidence=None, render_base=None):
+    """Append evidence and guard the complete POST body, including all markers.
+
+    Optional renderers take a character budget and rebuild whole sections.
+    With no renderer a persisted Evidence block is preserved exactly.
+    """
+    if type(base_body) is not str or (evidence is not None and type(evidence) is not str):
+        raise EvidenceContractError("invalid_body")
+    evidence = evidence or ""
+    separator = "\n\n" if evidence else ""
+
+    def fits():
+        return _evidence_fits(evidence, BODY_MAX_CHARS - len(base_body) - len(separator))
+
+    if not fits() and evidence and render_smaller_evidence is not None:
+        budget = BODY_MAX_CHARS - len(base_body) - len(separator)
+        if budget > 0:
+            try:
+                candidate = render_smaller_evidence(budget)
+            except EvidenceTooLarge:
+                pass
+            else:
+                marker = evidence.rsplit("\n", 1)[-1]
+                if (type(candidate) is not str or not candidate
+                        or (_HOST_MARKER.match(marker) and candidate.rsplit("\n", 1)[-1] != marker)):
+                    raise EvidenceContractError("invalid_body")
+                if _evidence_fits(candidate, budget):
+                    evidence = candidate
+    if not fits() and render_base is not None and _evidence_fits(evidence, BODY_MAX_CHARS):
+        previous_marker = base_body.partition("\n")[0]
+        candidate = render_base(BODY_MAX_CHARS - len(separator) - len(evidence))
+        if (type(candidate) is not str or (_SOURCE_MARKER.fullmatch(previous_marker)
+                and candidate.partition("\n")[0] != previous_marker)):
+            raise EvidenceContractError("invalid_body")
+        base_body = candidate
+    if not fits():
+        raise EvidenceTooLarge("body_too_large")
+    return base_body + separator + evidence
