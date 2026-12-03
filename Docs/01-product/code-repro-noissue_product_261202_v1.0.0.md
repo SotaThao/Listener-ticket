@@ -149,7 +149,7 @@ Ví dụ minh hoạ: id module lấy từ [danh mục module](../02-engineering/
 ## 🔎 Evidence từ source code (bot)
 
 **Kết luận:** Khớp code · **Độ tin cậy:** Cao
-**Status:** Todo · **Nền tảng:** Webapp · **Module:** FE pos-tickets-checkout → BE pos-front-desk-tickets
+**Nền tảng:** Webapp · **Module:** FE pos-tickets-checkout → BE pos-front-desk-tickets
 Đã đọc: vlink-nexora-fe@a0e7fa8 (master) · vlink-nexora@526448c (master), 02/12/2026 10:15 UTC
 
 ### Luồng liên quan

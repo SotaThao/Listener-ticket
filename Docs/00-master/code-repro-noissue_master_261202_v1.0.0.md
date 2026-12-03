@@ -126,7 +126,7 @@ Không có ngày cố định; mỗi giai đoạn bắt đầu khi giai đoạn 
   - Script sinh lại: [`scripts/nexora-modules/`](../../scripts/nexora-modules/README.md)
 - **Engineering Doc:** [code-repro-noissue_engineering_261202_v1.0.0.md](../02-engineering/code-repro-noissue_engineering_261202_v1.0.0.md) (review vòng 3 APPROVED, Owner đã chốt O1–O8; §10 là checklist bắt buộc khi code)
 - **QA Doc:** chưa tạo (P3)
-- **Tasks Doc:** chưa tạo (sau Engineering Doc)
+- **Tasks Doc:** [code-repro-noissue_tasks_261203_v1.0.0.md](../04-tasks/code-repro-noissue_tasks_261203_v1.0.0.md) (kế hoạch P2 từ `nx-planner`, chờ duyệt)
 - **GitHub Issue / Pull Request:** chưa có
 
 ## 8. Cách triển khai (bên làm)

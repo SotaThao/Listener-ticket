@@ -416,6 +416,12 @@ Chạy P3 dry-run trong DB riêng, dev chấm Evidence, diễn tập Status bằ
 | O8 | Xử lý tin trỏ vào ticket sắp tạo? | **Đưa intent đang đỗ vào recent-ticket resolver như ứng viên upcoming**. | Chỉ group được decide chọn APPEND đợi T4, các tin khác không chờ. Nếu escalation không tạo issue, tin đợi về intake không có đích (§4.6.4–§4.6.5). |
 | N9 | Recurrence của ticket đã đóng có repro GĐ1 không? | **Loại trừ related episode khỏi GĐ1**, tạo như hiện nay. | Không Evidence, không Status. Xem Phạm vi GĐ1. |
 
+**O9 (Owner 03/12/2026):** không che thông tin tài khoản (email, số điện thoại, ID tài khoản/merchant) trong body ticket và mục Evidence, vì đó là evidence xử lý vấn đề của riêng tài khoản; vẫn che secret thật (mật khẩu, token, API key, private key, connection string) ở mọi nơi. Thay cho phần "che email" ở D8/§5. Body ticket hiện có (TG-31) đổi ở W2-B, Business DOCS ở W2-F. Che dữ liệu gửi lên model cloud không đổi. Chi tiết phân việc: Tasks Doc §"Quyết định Owner O9".
+
+**O10 (Owner 03/12/2026):** body ticket ghi **nguyên văn** nội dung chat, không che gì (kể cả secret người báo dán vào), với điều kiện repo ticket là **private**; bot kiểm lúc khởi động, repo public thì giữ che theo TG-31 cũ. Owner chuyển `PersonalProjectJob/telegram-agent` sang private. Làm ở W2-B/W2-F.
+
+**O11 (Owner 03/12/2026):** che secret cho code Nexora giữ ở trạng thái S2 vòng 4; các dạng lộ còn lại là **giới hạn đã biết** (liệt kê ở Tasks Doc §O11), bù bằng deny list và **cổng P3** quét thật ba nhánh Nexora, Owner duyệt danh sách nghi vấn trước khi bật.
+
 ### 10. Checklist bắt buộc khi code (từ review vòng 3)
 
 Review vòng 3 (`nx-reviewer`, 02/12/2026) **APPROVED** thiết kế, không còn BLOCKER/MAJOR. Mười điểm dưới đây là ràng buộc bắt buộc khi code, mỗi điểm phải có test. M1, M3, M4 có đường dẫn tới RulesHalt; M2 có thể làm nghẽn nhóm cùng lô, nên làm trước.
