@@ -25,6 +25,14 @@ class GitHubNotSent(GitHubError):
     """Refresh definitely did not send a PATCH."""
 
 
+class GitHubReadbackHTTPError(GitHubError):
+    """Status-only failure from the worker readback endpoints."""
+
+    def __init__(self, status: int):
+        self.status = status
+        super().__init__("GitHub readback HTTP failure")
+
+
 class _NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -183,3 +191,108 @@ class GitHubIssues:
                 not set(issue.labels)<=labels or 'pull_request' in data):
             raise GitHubError('Created issue readback did not verify')
         return number
+
+    def _readback_get(self, path: str) -> tuple[object, str]:
+        """Bounded GET for worker reads, independent of the thinking turn."""
+        from http.client import HTTPException
+
+        try:
+            request = Request(
+                f"https://api.github.com/repos/{self.repo}/{path}",
+                method="GET",
+                headers={"Authorization": f"Bearer {self._token}",
+                         "Accept": "application/vnd.github+json",
+                         "X-GitHub-Api-Version": "2022-11-28"},
+            )
+            with self.opener(request, timeout=15) as response:
+                status = getattr(response, "status", 200)
+                if type(status) is not int:
+                    raise ValueError
+                if status != 200:
+                    raise GitHubReadbackHTTPError(status)
+                cap = 1024 * 1024
+                raw = response.read(cap + 1)
+                if len(raw) > cap:
+                    raise ValueError
+                headers = getattr(response, "headers", None)
+                link = headers.get("Link", "") if headers is not None else ""
+                if not isinstance(link, str):
+                    raise ValueError
+                return json.loads(raw), link
+        except HTTPError as error:
+            status = error.code
+            error.close()
+            if type(status) is not int:
+                raise GitHubError("GitHub readback result is unknown") from None
+            raise GitHubReadbackHTTPError(status) from None
+        except (URLError, OSError, HTTPException, ValueError, TypeError, RecursionError):
+            raise GitHubError("GitHub readback result is unknown") from None
+
+    def issue_node(self, number: int) -> str:
+        """Return the node ID of an exact issue, never that of a pull request."""
+        if type(number) is not int or number <= 0:
+            raise ValueError("Invalid fixed issue target")
+        data, _ = self._readback_get(f"issues/{number}")
+        if not isinstance(data, dict):
+            raise GitHubError("Invalid issue node readback")
+        url, node_id = data.get("html_url"), data.get("node_id")
+        expected_url = f"https://github.com/{self.repo}/issues/{number}"
+        if (type(data.get("number")) is not int or data["number"] != number
+                or not isinstance(url, str) or url.casefold() != expected_url.casefold()
+                or "pull_request" in data or not isinstance(node_id, str) or not node_id.strip()):
+            raise GitHubError("Invalid issue node readback")
+        return node_id
+
+    @staticmethod
+    def _comment_fields(comment) -> dict:
+        if not isinstance(comment, dict):
+            raise GitHubError("Invalid issue comment readback")
+        comment_id, body = comment.get("id"), comment.get("body")
+        if type(comment_id) is not int or comment_id <= 0 or not isinstance(body, str) or "user" not in comment:
+            raise GitHubError("Invalid issue comment readback")
+        user = comment["user"]
+        author = user.get("login") if isinstance(user, dict) else None
+        if user is not None and (not isinstance(author, str) or not author.strip()):
+            raise GitHubError("Invalid issue comment readback")
+        return {"id": comment_id, "author": author, "body": body}
+
+    def list_comments(self, number: int, *, max_pages: int) -> list[dict]:
+        """Return the complete bounded list, or fail if more pages remain."""
+        if type(number) is not int or number <= 0:
+            raise ValueError("Invalid fixed issue target")
+        if type(max_pages) is not int or max_pages <= 0:
+            raise ValueError("Invalid issue comment page limit")
+
+        expected_url = f"https://api.github.com/repos/{self.repo}/issues/{number}"
+        comments = []
+        # Long comment bodies need smaller batches than lightweight REST lists.
+        per_page = 15
+        for page in range(1, max_pages + 1):
+            # Link signals whether more results exist but cannot choose the URL
+            # that receives the credential. The endpoint uses page numbers.
+            data, link = self._readback_get(f"issues/{number}/comments?per_page={per_page}&page={page}")
+            if not isinstance(data, list):
+                raise GitHubError("Invalid issue comment readback")
+            for comment in data:
+                fields = self._comment_fields(comment)
+                issue_url = comment.get("issue_url")
+                if not isinstance(issue_url, str) or issue_url.casefold() != expected_url.casefold():
+                    raise GitHubError("Invalid issue comment readback")
+                comments.append(fields)
+            if not re.search(r'<[^>]+>\s*;\s*rel="next"(?:\s*[,;]|\s*$)', link, re.IGNORECASE):
+                return comments
+        # A partial list cannot prove that a marker occurs exactly once.
+        raise GitHubError("GitHub issue comment page limit reached")
+
+    def get_comment(self, comment_id: int) -> dict:
+        """Return the verified REST comment, retaining issue_url for the caller."""
+        if type(comment_id) is not int or comment_id <= 0:
+            raise ValueError("Invalid issue comment ID")
+        comment, _ = self._readback_get(f"issues/comments/{comment_id}")
+        fields = self._comment_fields(comment)
+        issue_url = comment.get("issue_url")
+        issue_pattern = rf"https://api\.github\.com/repos/{re.escape(self.repo)}/issues/[1-9][0-9]*"
+        if (fields["id"] != comment_id or not isinstance(issue_url, str)
+                or not re.fullmatch(issue_pattern, issue_url, re.IGNORECASE | re.ASCII)):
+            raise GitHubError("Invalid issue comment readback")
+        return comment

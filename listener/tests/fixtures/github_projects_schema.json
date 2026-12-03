@@ -1,0 +1,103 @@
+{
+  "provenance": {
+    "introspection": ".context/github-schema-introspection.json",
+    "introspectedFieldsAndArguments": {
+      "ProjectV2 (pv2)": [
+        "id",
+        "field(name)",
+        "fields(first, after)"
+      ],
+      "Issue (issue)": [
+        "id",
+        "projectItems(first, after, includeArchived)"
+      ]
+    },
+    "documentedRemainder": [
+      "https://docs.github.com/en/graphql/reference/projects",
+      "https://docs.github.com/en/graphql/reference/issues",
+      "https://docs.github.com/en/graphql/reference/users",
+      "https://docs.github.com/en/graphql/reference/orgs",
+      "https://docs.github.com/en/graphql/reference/other",
+      "https://docs.github.com/en/graphql/overview/public-schema"
+    ]
+  },
+  "metaFields": {"__typename": {"type": "String!"}},
+  "types": {
+    "Query": {
+      "user": {"type": "User", "args": {"login": "String!"}},
+      "organization": {"type": "Organization", "args": {"login": "String!"}},
+      "node": {"type": "Node", "args": {"id": "ID!"}}
+    },
+    "Mutation": {
+      "addProjectV2ItemById": {"type": "AddProjectV2ItemByIdPayload", "args": {"input": "AddProjectV2ItemByIdInput!"}},
+      "updateProjectV2ItemFieldValue": {"type": "UpdateProjectV2ItemFieldValuePayload", "args": {"input": "UpdateProjectV2ItemFieldValueInput!"}}
+    },
+    "User": {
+      "projectV2": {"type": "ProjectV2", "args": {"number": "Int!"}}
+    },
+    "Organization": {
+      "projectV2": {"type": "ProjectV2", "args": {"number": "Int!"}}
+    },
+    "Node": {
+      "id": {"type": "ID!"}
+    },
+    "ProjectV2": {
+      "id": {"type": "ID!"},
+      "field": {"type": "ProjectV2FieldConfiguration", "args": {"name": "String!"}},
+      "fields": {"type": "ProjectV2FieldConfigurationConnection!", "args": {"first": "Int", "after": "String"}}
+    },
+    "Issue": {
+      "id": {"type": "ID!"},
+      "projectItems": {"type": "ProjectV2ItemConnection", "args": {"first": "Int", "after": "String", "includeArchived": "Boolean"}}
+    },
+    "ProjectV2FieldConfigurationConnection": {
+      "nodes": {"type": "[ProjectV2FieldConfiguration]"},
+      "pageInfo": {"type": "PageInfo!"}
+    },
+    "ProjectV2ItemConnection": {
+      "nodes": {"type": "[ProjectV2Item]"},
+      "pageInfo": {"type": "PageInfo!"}
+    },
+    "PageInfo": {
+      "hasNextPage": {"type": "Boolean!"},
+      "endCursor": {"type": "String"}
+    },
+    "ProjectV2FieldConfiguration": {},
+    "ProjectV2FieldCommon": {
+      "id": {"type": "ID!"},
+      "name": {"type": "String!"}
+    },
+    "ProjectV2SingleSelectField": {
+      "id": {"type": "ID!"},
+      "name": {"type": "String!"},
+      "project": {"type": "ProjectV2!"},
+      "options": {"type": "[ProjectV2SingleSelectFieldOption!]!"}
+    },
+    "ProjectV2SingleSelectFieldOption": {
+      "id": {"type": "String!"},
+      "name": {"type": "String!"}
+    },
+    "ProjectV2Item": {
+      "id": {"type": "ID!"},
+      "type": {"type": "ProjectV2ItemType!"},
+      "isArchived": {"type": "Boolean!"},
+      "updatedAt": {"type": "DateTime!"},
+      "content": {"type": "ProjectV2ItemContent"},
+      "project": {"type": "ProjectV2!"},
+      "fieldValueByName": {"type": "ProjectV2ItemFieldValue", "args": {"name": "String!"}}
+    },
+    "ProjectV2ItemContent": {},
+    "ProjectV2ItemFieldValue": {},
+    "ProjectV2ItemFieldSingleSelectValue": {
+      "optionId": {"type": "String"},
+      "updatedAt": {"type": "DateTime!"},
+      "field": {"type": "ProjectV2FieldConfiguration!"}
+    },
+    "AddProjectV2ItemByIdPayload": {
+      "item": {"type": "ProjectV2Item"}
+    },
+    "UpdateProjectV2ItemFieldValuePayload": {
+      "projectV2Item": {"type": "ProjectV2Item"}
+    }
+  }
+}
