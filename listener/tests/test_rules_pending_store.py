@@ -1,3 +1,4 @@
+import json
 import tempfile
 import sqlite3
 import unittest
@@ -8,12 +9,13 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from tg_triage import rules_creation_store as creation
-from tg_triage.rules_pending_store import PARENT_PULL_CLAIM, RulesHalt, RulesPendingStore, check_before_recovery
+from tg_triage.rules_pending_store import (PARENT_PULL_CLAIM, RulesHalt, RulesPendingStore, check_before_recovery,
+                                           local_binding_blockers, _check_deferred_receipts)
 from tg_triage.decision_rules import Decision, Field
 from tg_triage.store import Store
 from tg_triage.telegram_io import enqueue_event
 from tests.helpers import NOW, message
-from tests.test_rules_creation_store import REPO, park_fixture, posting_fixture
+from tests.test_rules_creation_store import REPO, finish_intent_fixture, park_fixture, posting_fixture
 
 
 class RulesPendingStoreTests(unittest.TestCase):
@@ -230,3 +232,133 @@ class RulesPendingStoreTests(unittest.TestCase):
         self.assertEqual('F2',self.store.get(chat,30)['reason'])
         self.assertEqual('REPRO',self.pending.batch(owner[2])[1][0][2])
         self.assertEqual('PLANNED',self.pending.batch('legacy-pull')[1][0][2])
+
+    def fresh_db(self, name):
+        self.store.close()
+        self.path = Path(self.temp.name) / f'{name}.sqlite3'
+        self.open()
+
+    def draft_group(self, topic):
+        """The exact checkpoint prepare_source_followup leaves PLANNED."""
+        batch = 'source-followup-confirmation:' + topic
+        with self.store.transaction() as db:
+            db.execute('INSERT INTO rules_batches VALUES(?,?,?)', (batch, 'fp', self.now.isoformat()))
+            db.execute("INSERT INTO rules_batch_groups VALUES(?,0,?,'PLANNED')", (batch, json.dumps(dict(topic=topic))))
+        return batch
+
+    def topic_row(self, topic):
+        return tuple(self.store.connection.execute(
+            'SELECT status,phase,attempts,attempt_reserved FROM rules_topics WHERE topic_id=?', (topic,)).fetchone())
+
+    def decide(self, topic, state):
+        self.pending.record_decision(topic, Decision(state, 'bug', 'I2', 'R9', {}, (), (), 'fp'))
+
+    def test_finish_source_confirmations_never_reopens_a_topic_owned_by_a_terminal_intent(self):
+        for state, status in (('done', 'CLOSED'), ('escalated', 'ESCALATED')):
+            for branch in ('replacement', 'media_only'):
+                with self.subTest(state=state, branch=branch):
+                    self.fresh_db(f'{state}-{branch}')
+                    owner = park_fixture(self.store, self.pending)
+                    posting_fixture(self.store, self.pending, owner, kind='create' if state == 'done' else 'escalation')
+                    finish_intent_fixture(self.store, self.pending, owner, state)
+                    source, topic, _, _ = owner
+                    self.decide(topic, 'MEDIA_ONLY' if branch == 'media_only' else 'READY')
+                    if branch == 'replacement':
+                        replacement = 'batch:' + topic
+                        self.assertTrue(self.pending.create(replacement, source.chat_id, source.message_id))
+                        self.assertEqual(1, self.pending.reserve_attempt(replacement, 3))
+                    batch = self.draft_group(topic)
+                    before = self.topic_row(topic)
+                    self.assertEqual((status, 'WAITING'), before[:2])
+                    self.pending.finish_source_confirmations()
+                    self.assertEqual(before, self.topic_row(topic))
+                    self.assertEqual('DONE', self.pending.batch(batch)[1][0][2])
+                    self.pending.finish_source_confirmations()
+                    self.assertEqual(before, self.topic_row(topic))
+                    self.store.close()
+                    check_before_recovery(self.path)
+                    self.open()
+                    self.assertEqual([], local_binding_blockers(self.store.connection, limit=None))
+                    self.assertEqual(before, self.topic_row(topic))
+
+    def test_finish_source_confirmations_without_any_intent_keeps_old_behaviour(self):
+        for branch in ('media_only', 'replacement_restores_new', 'replacement_deletes_scratch'):
+            with self.subTest(branch=branch):
+                self.fresh_db(branch)
+                source = message(20)
+                topic = f'{source.chat_id}:20'
+                self.store.enqueue(source)
+                self.assertEqual(1, self.pending.prepare_source_followup(source, 3, 'fp'))
+                batch = 'source-followup-confirmation:' + topic
+                if branch != 'replacement_deletes_scratch':
+                    self.decide(topic, 'MEDIA_ONLY' if branch == 'media_only' else 'READY')
+                if branch != 'media_only':
+                    replacement = 'batch:' + topic
+                    self.assertTrue(self.pending.create(replacement, source.chat_id, 20))
+                    self.assertEqual(1, self.pending.reserve_attempt(replacement, 3))
+                self.assertEqual(('OPEN', 'HOLD', 1, 1), self.topic_row(topic))
+                self.pending.finish_source_confirmations()
+                if branch == 'replacement_deletes_scratch':
+                    self.assertIsNone(self.store.connection.execute(
+                        'SELECT 1 FROM rules_topics WHERE topic_id=?', (topic,)).fetchone())
+                    self.assertIsNone(self.store.connection.execute(
+                        'SELECT 1 FROM rules_sources WHERE topic_id=?', (topic,)).fetchone())
+                else:
+                    self.assertEqual(('OPEN', 'NEW', 0, 0), self.topic_row(topic))
+                self.assertEqual('DONE', self.pending.batch(batch)[1][0][2])
+
+    @staticmethod
+    def no_json1(action, arg1, arg2, dbname, source):
+        # 31 == SQLITE_FUNCTION; the named constant only exists in newer Python.
+        return sqlite3.SQLITE_DENY if action == 31 and str(arg2).lower().startswith('json') else sqlite3.SQLITE_OK
+
+    def done_group_with_plan(self, name, plan):
+        self.fresh_db(name)
+        self.assertTrue(self.pending.save_batch('b', 'fp', [dict(state='APPEND')]))
+        with self.store.transaction() as db:
+            db.execute("UPDATE rules_batch_groups SET plan=?,status='DONE' WHERE batch_id='b'", (plan,))
+
+    def test_upcoming_receipt_check_parses_plan_in_python_without_sqlite_json1_whole_gate(self):
+        """Whole gate on a real file. Only plans the other checks already accept (valid JSON objects)
+        can reach the upcoming-receipt check; broken JSON is covered at function level below."""
+        real_connect = sqlite3.connect
+
+        def connect(*args, **kwargs):
+            connection = real_connect(*args, **kwargs)
+            connection.set_authorizer(self.no_json1)
+            return connection
+
+        cases = (('[1]', None), ('{"targets":[]}', None), ('{"targets":[1]}', None), ('{"targets":[{}]}', None),
+                 ('{"targets":[{"basis":"chat"}]}', None), ('{"targets":[{"basis":NaN}]}', None),
+                 (json.dumps(dict(targets=[dict(basis='upcoming')])), 'missing upcoming handoff receipt'))
+        for index, (plan, expected) in enumerate(cases):
+            with self.subTest(plan=plan):
+                self.done_group_with_plan(f'plan-{index}', plan)
+                self.store.close()
+                with patch('sqlite3.connect', side_effect=connect):
+                    if expected is None:
+                        check_before_recovery(self.path)
+                    else:
+                        with self.assertRaisesRegex(RulesHalt, expected):
+                            check_before_recovery(self.path)
+
+    def test_upcoming_receipt_check_function_level_handles_broken_json_without_sqlite_json1(self):
+        """Broken/empty/non-object plans are rejected earlier by the full gate (MALFORMED_BINDING_RECORD,
+        schema check), so exercise the receipt check directly on a real connection with json* denied."""
+        cases = (('not json{', None), ('', None), ('"targets"', None), ('[1]', None), ('{"targets":[]}', None),
+                 ('{"targets":[1]}', None), ('{"targets":[{}]}', None), ('{"targets":[{"basis":"chat"}]}', None),
+                 ('{"targets":[{"basis":"upcoming"}]', None), ('{"targets":[{"basis":NaN}]}', None),
+                 (json.dumps(dict(targets=[dict(basis='upcoming')])), 'missing upcoming handoff receipt'))
+        for index, (plan, expected) in enumerate(cases):
+            with self.subTest(plan=plan):
+                self.done_group_with_plan(f'fn-{index}', plan)
+                connection = self.store.connection
+                connection.set_authorizer(self.no_json1)
+                try:
+                    if expected is None:
+                        _check_deferred_receipts(connection, {'rules_batch_groups'})
+                    else:
+                        with self.assertRaisesRegex(RulesHalt, expected):
+                            _check_deferred_receipts(connection, {'rules_batch_groups'})
+                finally:
+                    connection.set_authorizer(None)

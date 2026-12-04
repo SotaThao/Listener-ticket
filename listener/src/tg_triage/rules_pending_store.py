@@ -860,6 +860,20 @@ def _upcoming_batch_keys(connection, batch_id, ordinal, status):
     return members if len(members)==len(keys) else None
 
 
+def _reject_json_constant(_):
+    raise ValueError()
+
+
+def _plan_basis(plan):
+    """$.targets[0].basis of a valid JSON plan, else None (broken or missing => None)."""
+    try:
+        value = json.loads(plan, parse_constant=_reject_json_constant)
+        basis = value['targets'][0]['basis']
+    except (ValueError, TypeError, KeyError, IndexError, RecursionError):
+        return None
+    return basis
+
+
 def _check_deferred_receipts(connection,tables):
     """Validate only durable receipt identity. Replay and its policy live elsewhere."""
     bundles = {}
@@ -907,8 +921,10 @@ def _check_deferred_receipts(connection,tables):
     if any(expected != seen for _,_,_,expected,seen in bundles.values()):
         raise RulesHalt('incomplete upcoming handoff receipt; Owner inspection required')
     if 'rules_batch_groups' in tables:
-        for batch,ordinal in connection.execute("""SELECT batch_id,ordinal FROM rules_batch_groups WHERE status='DONE'
-            AND CASE WHEN json_valid(plan) THEN json_extract(plan,'$.targets[0].basis') END='upcoming'"""):
+        # Parse in Python, not SQLite JSON1: a host without JSON1 must not halt every startup.
+        for batch,ordinal,plan in connection.execute("SELECT batch_id,ordinal,plan FROM rules_batch_groups WHERE status='DONE'").fetchall():
+            if _plan_basis(plan) != 'upcoming':
+                continue
             if (batch,ordinal) not in bundles:
                 raise RulesHalt('missing upcoming handoff receipt; Owner inspection required')
 
@@ -1214,6 +1230,12 @@ class RulesPendingStore:
             for row in rows:
                 topic = json.loads(row['plan'])['topic']
                 if creation.active_intent_for_topic(self.store.connection,topic) is not None:
+                    continue
+                # A terminal intent (done/escalated) pinned this topic to CLOSED/ESCALATED +
+                # WAITING; startup validation requires that, so only retire the scratch group.
+                if self.store.connection.execute(
+                        'SELECT 1 FROM rules_creation_intents WHERE topic_id=? LIMIT 1', (topic,)).fetchone():
+                    self.store.connection.execute("UPDATE rules_batch_groups SET status='DONE' WHERE batch_id=? AND ordinal=0", (row['batch_id'],))
                     continue
                 # The extension path owns a different topic. Retire the scratch
                 # only after its replacement has durably reserved an attempt.

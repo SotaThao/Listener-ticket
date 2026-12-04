@@ -209,6 +209,74 @@ def transition_intent(connection: sqlite3.Connection, intent_id: str, old: str, 
     return changed.rowcount == 1
 
 
+# Ledger proof that an issue may already exist: the intent holds an issue receipt, or its case/group/
+# current source carries a REST reservation (`Store.reserve_github_call` stamps `github_called_at`
+# on group, case and message) or an issue number/url. Column names resolve to rules_creation_intents.
+_ISSUE_RESERVED_SQL = """(issue_receipt IS NOT NULL
+    OR EXISTS (SELECT 1 FROM groups g WHERE g.group_key=rules_creation_intents.group_key
+               AND (g.github_called_at IS NOT NULL OR g.issue_number IS NOT NULL OR g.issue_url IS NOT NULL))
+    OR EXISTS (SELECT 1 FROM cases c WHERE c.case_key=rules_creation_intents.case_key
+               AND (c.github_called_at IS NOT NULL OR c.issue_number IS NOT NULL OR c.issue_url IS NOT NULL))
+    OR EXISTS (SELECT 1 FROM messages m
+               WHERE (m.case_key=rules_creation_intents.case_key OR m.group_key=rules_creation_intents.group_key
+                      OR EXISTS (SELECT 1 FROM rules_creation_sources s
+                                 WHERE s.intent_id=rules_creation_intents.intent_id AND s.role='current'
+                                   AND s.chat_id=m.chat_id AND s.message_id=m.message_id))
+                 AND (m.github_called_at IS NOT NULL OR m.issue_number IS NOT NULL OR m.issue_url IS NOT NULL)))"""
+# Match recovery's status whitelist and its proof check for uploaded case assets.
+_UPLOAD_AMBIGUOUS_SQL = """EXISTS (
+    SELECT 1 FROM attachments a
+    WHERE (a.status NOT IN ('uploaded','prewrite_error') OR a.status IS NULL
+        OR (a.status='uploaded' AND a.case_key=rules_creation_intents.case_key AND (
+            length(a.asset_name)=0 OR NOT EXISTS (
+                SELECT 1 FROM rules_creation_sources s
+                WHERE s.intent_id=rules_creation_intents.intent_id AND s.role='current'
+                  AND s.message_id=a.message_id AND (s.chat_id=a.chat_id OR a.chat_id IS NULL)
+            )
+        )))
+      AND (a.case_key IN (rules_creation_intents.case_key,rules_creation_intents.group_key)
+        OR EXISTS (
+            SELECT 1 FROM rules_creation_sources s
+            WHERE s.intent_id=rules_creation_intents.intent_id AND s.role='current'
+              AND s.message_id=a.message_id AND (s.chat_id=a.chat_id
+                  OR (a.chat_id IS NULL AND a.case_key=rules_creation_intents.topic_id))
+        ))
+)"""
+
+
+class EscalationRefused(ValueError):
+    """The ledger does not prove a posting intent can safely escalate."""
+
+
+def switch_posting_to_escalation(connection: sqlite3.Connection, intent_id: str) -> bool:
+    """CAS posting(create) -> posting(escalation) for the ops-only no-ticket path (Eng Doc 4.6.2 E).
+
+    Returns False when the intent is missing or no longer exactly `posting`/`create` (stale CAS).
+    Raises EscalationRefused without changing the intent if either assignment key is missing,
+    an issue may already be reserved, or a related upload is unproven. The caller keeps the gate
+    on refusal. On success only the write kind changes. The caller owns the notice reservation,
+    group move, later `posting` -> `escalated` transition and transaction commit.
+    """
+    require_transaction(connection)
+    changed = connection.execute(f"""UPDATE rules_creation_intents SET write_kind='escalation'
+        WHERE intent_id=? AND state='posting' AND write_kind IS 'create'
+          AND case_key IS NOT NULL AND group_key IS NOT NULL
+          AND NOT {_ISSUE_RESERVED_SQL} AND NOT {_UPLOAD_AMBIGUOUS_SQL}""", (intent_id,))
+    if changed.rowcount == 1:
+        return True
+    row = connection.execute(f"""SELECT case_key,group_key,{_ISSUE_RESERVED_SQL}
+        FROM rules_creation_intents WHERE intent_id=? AND state='posting' AND write_kind IS 'create'""",
+        (intent_id,)).fetchone()
+    if row is None:
+        return False
+    case_key, group_key, issue_reserved = row
+    if case_key is None or group_key is None:
+        raise EscalationRefused('escalation refused: missing case_key or group_key')
+    if issue_reserved:
+        raise EscalationRefused('escalation refused: issue may already be reserved')
+    raise EscalationRefused('escalation refused: upload outcome is unproven')
+
+
 def count_active_intents(connection: sqlite3.Connection) -> int:
     if not table_exists(connection):
         return 0

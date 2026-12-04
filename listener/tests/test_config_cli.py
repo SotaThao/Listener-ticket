@@ -19,7 +19,7 @@ from tg_triage.store import Store
 from tests.helpers import (EXAMPLE, FAKE_HASH, FAKE_ROUTER_KEY, FAKE_SECRET_TOKEN, FAKE_TG_SECRETS,
                            FAKE_TOKEN, classification, config, load_with_test_secrets,
                            message, write_test_config)
-from tests.test_rules_creation_store import park_fixture
+from tests.test_rules_creation_store import finish_intent_fixture, park_fixture, posting_fixture
 
 
 class ConfigTests(unittest.TestCase):
@@ -240,6 +240,27 @@ class CLITests(unittest.TestCase):
             self.assertIn("active code-repro creation intents require rules mode",output.getvalue())
             self.assertIn("Owner",output.getvalue())
             self.assertEqual(before,db.read_bytes())
+
+    def test_m9_non_rules_startup_allows_terminal_only_intents(self):
+        for state in ('done','escalated'):
+            with self.subTest(state=state), tempfile.TemporaryDirectory() as directory:
+                db=Path(directory)/f'{state}.sqlite3'
+                store=Store(db)
+                try:
+                    pending=RulesPendingStore(store)
+                    owner=park_fixture(store,pending)
+                    posting_fixture(store,pending,owner,kind='create' if state=='done' else 'escalation')
+                    finish_intent_fixture(store,pending,owner,state)
+                    self.assertEqual(state,store.connection.execute('SELECT state FROM rules_creation_intents').fetchone()[0])
+                finally:
+                    store.close()
+                output=io.StringIO()
+                with patch("tg_triage.__main__.load_config",return_value=replace(config(),db_path=str(db))), \
+                        patch("tg_triage.telegram_io.run",new_callable=AsyncMock) as transport, \
+                        contextlib.redirect_stderr(output):
+                    self.assertEqual(0,main(["run"]))
+                transport.assert_awaited_once()
+                self.assertNotIn("require rules mode",output.getvalue())
 
     def test_export_command_does_not_recover_an_inflight_message(self):
         with tempfile.TemporaryDirectory() as directory:
