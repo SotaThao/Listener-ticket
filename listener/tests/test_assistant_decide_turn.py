@@ -158,6 +158,40 @@ class AssistantDecideTurnTests(unittest.TestCase):
         self.assertEqual([r['link'] for r in self.rows('classification_model_calls')], ['gemini', 'gpt'])
         self.assert_prefixes(chat.call_args_list)
 
+    def test_enabled_upcoming_prefix_is_stable_with_or_without_candidates_in_both_pack_modes(self):
+        pack = _load_assistant_pack(pack_mode='core')
+        full = assistant.decide_system(pack.text, upcoming=True)
+        core = assistant.decide_system(pack.text, core_pack=pack.core, upcoming=True)
+        self.assertLessEqual(2 * len(core.encode()), len(full.encode()))
+        for offset, (mode, core_pack, prefix) in enumerate((('full', None, full), ('core', pack.core, core))):
+            with self.subTest(mode=mode):
+                mid = 42 + offset * 2
+                job = self.job(mid)
+                ctx = job['guard_ctx']
+                candidate = dict(intent_id='internal-fixture', plan_sha='internal-plan', source_keys=[],
+                                 source_message_id=mid - 1, received_at=NOW.isoformat(), chat_id=ctx.chat_id,
+                                 repo=ctx.gh_repo, title='Printer', source_excerpt='Paper jam')
+                job['guard_ctx'] = replace(ctx, upcoming_targets={'u1': candidate})
+                choice = dict(state='APPEND', rule='R6', target={'basis': 'upcoming', 'candidate_id': 'u1'},
+                              relation='duplicate', reasoning_summary='Same receipt printer jam')
+                chat = Mock(side_effect=[reply(mid, **choice), reply(mid + 1)])
+                settings = replace(self.settings,
+                                   assistant=replace(self.settings.assistant, pack_mode=mode),
+                                   code_repro=replace(self.settings.code_repro, enabled=True))
+                runtime = AssistantExtractor(settings, self.store, pack.text, core_pack=core_pack, chat=chat,
+                                             clock=self.clock, wall_clock=self.clock)
+                [group], first, outcome = runtime.decide(job)
+                self.assertEqual((outcome, group.targets[0]['intent_id']), ('done', 'internal-fixture'))
+                _, second, outcome = runtime.decide(self.job(mid + 1))
+                self.assertEqual(outcome, 'done')
+                self.assertEqual([request.args[1][0]['content'] for request in chat.call_args_list], [prefix] * 2)
+                self.assertIn(json.dumps(json_schema(upcoming=True), ensure_ascii=False), prefix)
+                self.assertNotIn('internal-fixture', chat.call_args_list[0].args[1][1]['content'])
+                enabled_hash = assistant.decide_prefix_hash(pack.text, core_pack=core_pack, upcoming=True)
+                self.assertNotEqual(enabled_hash, assistant.decide_prefix_hash(pack.text, core_pack=core_pack))
+                self.assertEqual([row['rules_version'] for row in self.rows() if row['run_id'] in (first, second)],
+                                 [enabled_hash] * 2)
+
     def core_runtime(self, chat, **settings):
         pack = _load_assistant_pack(pack_mode='core')
         cfg = replace(self.settings, assistant=replace(self.settings.assistant, pack_mode='core', **settings))

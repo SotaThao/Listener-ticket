@@ -181,10 +181,11 @@ class CreationStoreTests(unittest.TestCase):
         with self.store.transaction() as db:
             self.assertTrue(creation.switch_posting_to_escalation(db,intent))
             self.assertFalse(creation.switch_posting_to_escalation(db,intent))
+            notice = self.pending._reserve_notice_sql(topic,-99,'escalation',once=True)
         row = self.intent_row(intent)
         self.assertEqual(('posting','escalation'),(row['state'],row['write_kind']))
-        notice = self.pending.reserve_notice(topic,-99,'escalation')
         self.assertIsNotNone(notice)
+        self.assertIsNone(self.pending.reserve_notice(topic,-99,'other'))
         self.assertTrue(self.pending.finish_notice(topic,notice,517))
         check_connection_before_recovery(self.store.connection)
         with self.store.transaction() as db:

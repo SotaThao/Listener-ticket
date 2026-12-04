@@ -141,7 +141,7 @@ def record_recent_append_outcome(store, plan, *, status, reason, ticket_ref=None
                     return
                 group['execution'] = dict(status=status, reason=reason)
                 group['ticket_ref'] = ticket_ref
-                if len(groups) == 1 and status != 'appended':
+                if len(groups) == 1 and status not in ('appended', 'deferred'):
                     code = 'guard_target' if status == 'blocked' else reason
                     connection.execute("""UPDATE classification_runs
                         SET outcomes_json=?, final_state='HOLD', decision_rule=?, error_class=? WHERE run_id=?""",

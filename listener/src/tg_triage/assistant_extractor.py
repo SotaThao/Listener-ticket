@@ -83,16 +83,25 @@ def _decide_payload(data):
             if key not in ('images', 'image_paths', 'documents', 'read_context')}, ()
 
 
-def visible_recent_candidates(recent_targets):
-    return [{key: value for key, value in row.items() if key != 'authority_message_id'}
+def visible_recent_candidates(recent_targets, upcoming_targets=None):
+    real = [{key: row[key] for key in ('number', 'repo', 'chat_id', 'title', 'source_message_id',
+                                      'source_excerpt', 'received_at', 'evidence') if key in row}
             for row in recent_targets.values()]
+    if not upcoming_targets:
+        return real
+    upcoming = [dict(kind='upcoming', candidate_id=candidate_id,
+                     **{key: row[key] for key in ('title', 'source_message_id', 'source_excerpt', 'received_at')})
+                for candidate_id, row in upcoming_targets.items()]
+    from .recent_tickets import candidate_order
+    return sorted(real + upcoming, key=candidate_order, reverse=True)
 
 
-def _decide_outcomes(result, sources, repo, recent_targets):
+def _decide_outcomes(result, sources, repo, recent_targets, upcoming_targets=None):
     groups = result.decisions or ()
     violations = result.violations or ()
-    recent = [{key: row[key] for key in ('number', 'source_message_id', 'received_at', 'evidence')}
-              for row in recent_targets.values()]
+    recent = [{key: row[key] for key in ('number', 'candidate_id', 'kind', 'source_message_id',
+                                       'received_at', 'evidence') if key in row}
+              for row in visible_recent_candidates(recent_targets, upcoming_targets)]
     projected = []
     for index, group in enumerate(groups):
         projected.append(dict(
@@ -100,7 +109,7 @@ def _decide_outcomes(result, sources, repo, recent_targets):
             rule_text=group.rule_text, template=group.template,
             ticket_ref=(f"https://github.com/{repo}/issues/{group.target['number']}"
                         if group.target and group.targets and group.state in ('APPEND', 'APPEND_CLOSED')
-                        and group.target['basis'] != 'recent'
+                        and group.target['basis'] not in ('recent', 'upcoming')
                         and result.outcome == 'ok' else None),
             confidence=group.confidence, reasoning_summary=redact(group.reasoning_summary),
             violations=[dict(guard=v.guard, detail=redact(v.detail)) for v in violations
@@ -108,6 +117,7 @@ def _decide_outcomes(result, sources, repo, recent_targets):
             related=list(dict.fromkeys(
                 [ref['number'] for ref in group.refs] + list(group.related) +
                 ([group.target['number']] if group.target and group.targets and group.relation
+                 and group.target['basis'] != 'upcoming'
                  and group.state not in ('APPEND', 'APPEND_CLOSED') else []))),
             question_block=group.question['block_id'] if group.question else None))
         if recent:
@@ -609,8 +619,10 @@ class AssistantExtractor:
                 values['image_ids'] = classification_log._json(sorted(job['data']['images'] or {}))
                 topic_sources = {ref: (chat_id, mid) for ref, chat_id, mid in job['source_keys']}
             if deciding:
+                upcoming_enabled = self.config.code_repro.enabled
+                guard_ctx = replace(guard_ctx, upcoming_enabled=upcoming_enabled)
                 values.update(phase=PHASE_DECIDE, rules_version=assistant.decide_prefix_hash(
-                                  self.pack_text, core_pack=self.core_pack),
+                                  self.pack_text, core_pack=self.core_pack, upcoming=upcoming_enabled),
                               code_precheck_json=classification_log._json(job['code_precheck']),
                               log_thread_id=job['log_thread_id'], outcomes_json='[]')
             with self.store._lock:
@@ -724,13 +736,18 @@ class AssistantExtractor:
             if deciding:
                 visible = frozenset(packet.get('images_order', ()))
                 payload = [dict(row, pixels_available=row['message_id'] in visible) for row in payload]
-                guard_ctx = replace(guard_ctx, seen_image_ids=guard_ctx.seen_image_ids & visible)
+                candidates = visible_recent_candidates(
+                    guard_ctx.recent_targets, guard_ctx.upcoming_targets if guard_ctx.upcoming_enabled else None)
+                visible_upcoming = {row['candidate_id']: guard_ctx.upcoming_targets[row['candidate_id']]
+                                    for row in candidates if row.get('kind') == 'upcoming' and payload}
+                guard_ctx = replace(guard_ctx, seen_image_ids=guard_ctx.seen_image_ids & visible,
+                                    upcoming_targets=visible_upcoming)
                 packet['decision_context'] = dict(
                     write_repo=guard_ctx.gh_repo, append_confidence=guard_ctx.append_confidence,
                     question_block_ids=sorted(guard_ctx.question_block_ids),
                     reply_targets=[dict(message_id=mid, number=number, state=state)
                                    for mid, (number, state) in sorted(guard_ctx.reply_targets.items())],
-                    recent_ticket_candidates=visible_recent_candidates(guard_ctx.recent_targets))
+                    recent_ticket_candidates=candidates)
             # Documents and historical context remain explicitly untrusted source data.
             if payload:
                 payload[0] = dict(payload[0], batch_context={k: v for k, v in packet.items()
@@ -778,7 +795,7 @@ class AssistantExtractor:
             if deciding:
                 states = result.decisions if result.outcome == 'ok' else []
                 projected['outcomes_json'] = _decide_outcomes(
-                    result, sources, guard_ctx.gh_repo, guard_ctx.recent_targets)
+                    result, sources, guard_ctx.gh_repo, guard_ctx.recent_targets, guard_ctx.upcoming_targets)
                 template = states[0].template if len(states) == 1 else None
                 if template:
                     template += '.md'

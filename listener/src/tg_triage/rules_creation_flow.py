@@ -152,6 +152,8 @@ def park_ready_creation(pipeline, source, topic, decision, *, caller, members, o
                 topic_state = pending.topic_snapshot(topic)
             if topic_state['status'] != 'OPEN' or not current or anchor not in current or not current <= by_key.keys():
                 raise _AdmissionConflict
+            defer_sf1 = pending.source_followup_context(topic, topic_state,
+                                                       ready_recorded=not record_decision)
             claim = connection.execute('SELECT batch_id FROM rules_inflight_topics WHERE topic_id=?', (topic,)).fetchone()
             if claim is not None and (caller != 'source_followup' or claim[0] != 'single:' + topic):
                 raise _AdmissionConflict
@@ -176,6 +178,7 @@ def park_ready_creation(pipeline, source, topic, decision, *, caller, members, o
             if changed != 1:
                 raise _AdmissionConflict
             plan = dict(preview=pipeline.config.mode == 'dry-run', ops_chat_id=pipeline.config.telegram.ops_chat_id,
+                        defer_sf1=defer_sf1,
                         intent=decision.intent, intent_rule=decision.intent_rule, rule=decision.rule,
                         present={name: asdict(value) for name, value in decision.present.items()},
                         snapshot=pending.topic_snapshot(topic), current_keys=list(map(_key, members)),
@@ -369,6 +372,7 @@ def _complete_preview(pipeline, connection, intent, plan, messages):
         WHERE topic_id=? AND status='OPEN' AND phase='CREATE_CLAIMED'""", (topic,)).rowcount
     if changed != 1:
         raise ValueError('preview topic changed')
+    creation.release_deferred(connection, intent_id, 'preview')
     return result
 
 
@@ -589,23 +593,6 @@ def _creation_notice(pipeline, intent, source, kind, body, ops_chat):
         return _read_creation_notice(store.connection, intent, kind, ops_chat)
 
 
-def _release_creation_deferred(connection, intent_id, disposition):
-    waiting = connection.execute("""SELECT chat_id,message_id,replay_key FROM rules_creation_deferred
-        WHERE intent_id=? AND state='waiting' ORDER BY received_at,chat_id,message_id""",
-        (intent_id,)).fetchall()
-    for chat_id, message_id, replay_key in waiting:
-        updated = connection.execute("""UPDATE messages SET decision='queued'
-            WHERE chat_id=? AND message_id=? AND decision='pending_review'
-              AND case_key IS NULL AND group_key IS NULL AND github_called_at IS NULL
-              AND issue_number IS NULL AND issue_url IS NULL""", (chat_id, message_id)).rowcount
-        if updated != 1:
-            raise RulesHalt('deferred creation source changed; Owner inspection required')
-        replay_key = replay_key or f'batch:{chat_id}:{message_id}:replay:{intent_id}'
-        connection.execute("""UPDATE rules_creation_deferred SET state='released',replay_key=?,disposition=?
-            WHERE chat_id=? AND message_id=? AND intent_id=? AND state='waiting'""",
-            (replay_key, disposition, chat_id, message_id, intent_id))
-
-
 def _finish_live_creation(pipeline, intent, plan, messages, result, notice):
     from .rules_intake import _link_decide_tickets
 
@@ -648,7 +635,10 @@ def _finish_live_creation(pipeline, intent, plan, messages, result, notice):
         if changed != 1:
             raise RulesHalt('creation topic completion refused; Owner inspection required')
         connection.execute('UPDATE rules_creation_sources SET owned=0 WHERE intent_id=?', (intent_id,))
-        _release_creation_deferred(connection, intent_id, 'issue' if issued else 'no_ticket')
+        try:
+            creation.release_deferred(connection, intent_id, 'issue' if issued else 'no_ticket')
+        except ValueError:
+            raise RulesHalt('deferred creation source changed; Owner inspection required') from None
         if issued and pipeline.config.code_repro.enabled:
             now = creation.utc_timestamp(store.clock())
             connection.execute("""UPDATE code_repro_runs SET issue_number=?,published_at=?

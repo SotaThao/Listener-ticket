@@ -391,7 +391,10 @@ class Store(FollowupStoreMixin, TopicStoreMixin, AutonomyStoreMixin):
         with self._lock, self.connection:
             self.connection.execute("""
                 UPDATE messages SET sender_name=?, chat_username=?, chat_title=?
-                WHERE chat_id=? AND message_id=? AND decision='queued'
+                WHERE chat_id=? AND message_id=? AND (decision='queued' OR (
+                    decision='pending_review' AND EXISTS (SELECT 1 FROM rules_creation_deferred d
+                    WHERE d.chat_id=messages.chat_id AND d.message_id=messages.message_id
+                    AND d.state='waiting')))
             """, (message.sender_name, message.chat_username, message.chat_title, message.chat_id, message.message_id))
 
     def start_classifying(self, message) -> bool:
@@ -400,8 +403,29 @@ class Store(FollowupStoreMixin, TopicStoreMixin, AutonomyStoreMixin):
             cursor = self.connection.execute("""
                 UPDATE messages SET decision='classifying', attempts=attempts+1
                 WHERE chat_id=? AND message_id=? AND decision='queued' AND attempts < 2
-            """, (message.chat_id, message.message_id))
+                AND NOT """ + recovery_message_owner_sql('messages'),
+                (message.chat_id, message.message_id))
             return cursor.rowcount == 1
+
+    def start_creation_replay(self, receipts):
+        """Claim the complete released bundle under the intake lock."""
+        with self._lock, self.connection:
+            rows = []
+            for receipt in receipts:
+                row = self.connection.execute("""SELECT m.* FROM messages m
+                    JOIN rules_creation_deferred d USING (chat_id, message_id)
+                    WHERE m.chat_id=? AND m.message_id=? AND d.state='released'
+                      AND d.intent_id=? AND d.replay_key=?
+                      AND (m.decision='classifying' OR (m.decision='queued' AND m.attempts<2))
+                """, (receipt['chat_id'], receipt['message_id'], receipt['intent_id'],
+                      receipt['replay_key'])).fetchone()
+                if row is None:
+                    return False
+                rows.append(row)
+            self.connection.executemany("""UPDATE messages SET decision='classifying', attempts=attempts+1
+                WHERE chat_id=? AND message_id=? AND decision='queued'""",
+                [(row['chat_id'], row['message_id']) for row in rows])
+            return True
 
     def queued_messages(self):
         with self._lock:
@@ -490,6 +514,8 @@ class Store(FollowupStoreMixin, TopicStoreMixin, AutonomyStoreMixin):
             self._finish_message_sql(message, result)
 
     def _finish_message_sql(self, message, result):
+        from .rules_creation_store import consume_deferred, deferred_message
+
         classification = result.classification
         fields = ((classification.type, classification.confidence, classification.title,
                    classification.summary, classification.priority)
@@ -502,6 +528,11 @@ class Store(FollowupStoreMixin, TopicStoreMixin, AutonomyStoreMixin):
         """, (result.tier, *fields, result.decision, result.issue_number, result.issue_url,
               result.error, self.clock().isoformat(), result.latency_ms, result.reason,
               result.model_reason, message.chat_id, message.message_id))
+        receipt = deferred_message(self.connection, message.chat_id, message.message_id)
+        if receipt is not None and receipt['state'] == 'released':
+            if not consume_deferred(self.connection, message.chat_id, message.message_id,
+                                    receipt['replay_key'], disposition='intake_decision'):
+                raise ValueError('creation replay receipt changed')
         row = self.connection.execute(
             "SELECT case_key, group_key FROM messages WHERE chat_id = ? AND message_id = ?",
             (message.chat_id, message.message_id)).fetchone()

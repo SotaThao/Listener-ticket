@@ -327,8 +327,13 @@ async def enqueue_event(event, queue, chat_ids, store, *, stop=None, react=None,
                               has_document=has_document, document_size=document_size,
                               document_mime=document_mime, document_name=document_name,
                               mentions_listener=_mentions_listener(event))
-    accepted = (rules_pending.accept_ops_message(message, pending_expiry_days)
-                if is_ops else store.enqueue(message))
+    parked = False
+    if rules_pending is not None and reply_to_id is not None and reply_to_id < message.message_id:
+        binding = (rules_pending.parked_ops_reply(message.chat_id, reply_to_id) if is_ops else
+                   rules_pending.parked_source_reply(message.chat_id, reply_to_id))
+        parked = binding is not None and rules_pending.defer_creation_message(message, binding, enqueue=True)
+    accepted = parked or (rules_pending.accept_ops_message(message, pending_expiry_days)
+                          if is_ops else store.enqueue(message))
     if not accepted:
         return
     if stop is not None and stop.is_set():
@@ -353,7 +358,7 @@ async def enqueue_event(event, queue, chat_ids, store, *, stop=None, react=None,
     message = replace(message, sender_name=name, chat_username=getattr(chat, "username", None),
                       chat_title=getattr(chat, "title", None))
     store.update_metadata(message)
-    if stop is not None and stop.is_set():
+    if parked or (stop is not None and stop.is_set()):
         return  # Durable queued data will be replayed next time.
     await queue.put(message)
     if queue.qsize() > 20:

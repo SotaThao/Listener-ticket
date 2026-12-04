@@ -16,6 +16,10 @@ class RulesHalt(RuntimeError):
     """An unresolved side effect requires Owner inspection before restart."""
 
 
+class _CreationHandoffChanged(Exception):
+    """An upcoming target or replay bundle changed before its local commit."""
+
+
 PARENT_PULL_CLAIM = 'rules_parent_pull_claimed'
 PARENT_PULL_AMBIGUOUS = 'rules_parent_pull_ambiguous'
 
@@ -216,6 +220,103 @@ def _recent_append_completed(connection, topic, keys, target):
         WHERE m.chat_id=? AND m.message_id=? AND s.topic_id=?
           AND m.decision='followup' AND m.issue_number=? AND m.issue_url=?""",
         (*key, topic, number, url)).fetchone() for key in keys))
+
+
+def _unposted_upcoming_replay(connection, batch_id, ordinal, topic, keys, plan, *, fallback=False,
+                              group_required=True):
+    """Prove a materialized W2-C replay has made no external reservation."""
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from .recent_tickets import upcoming_replay_target
+    from .rules_intake import _source_evidence_id
+    from .store import _to_message
+
+    if (ordinal!=0 or not keys or plan.get('upcoming_replay') is not True or plan.get('pending_topic')
+            or plan.get('state')!='APPEND' or plan.get('authority')!='decide'):
+        return False
+    expected = set(map(tuple,keys))
+    targets = plan.get('targets', ())
+    if len(targets)!=1 or targets[0].get('basis')!='recent' or targets[0].get('state')!='open':
+        return False
+    target = targets[0]
+    for name, phase in ((batch_id, 'HOLD'), (topic, 'NEW')):
+        current = connection.execute("""SELECT status,phase,source_chat_id FROM rules_topics
+            WHERE topic_id=? AND attempt_reserved=0""", (name,)).fetchone()
+        sources = {tuple(source) for source in connection.execute(
+            'SELECT chat_id,message_id FROM rules_sources WHERE topic_id=?',(name,))}
+        if current is None and not group_required and name==topic and not sources:
+            if not connection.execute('SELECT 1 FROM rules_topics WHERE topic_id=?',(topic,)).fetchone():
+                continue
+        statuses = ('OPEN', 'EXPIRED', 'CLOSED') if name==topic else ('OPEN',)
+        if (current is None or current[0] not in statuses or tuple(current)[1:]!=(phase,target['chat_id'])
+                or sources!=expected):
+            return False
+    if connection.execute('SELECT 1 FROM rules_notices WHERE topic_id IN (?,?) LIMIT 1',
+                          (batch_id,topic)).fetchone():
+        return False
+    if connection.execute('SELECT count(*) FROM rules_batch_groups WHERE batch_id=?',(batch_id,)).fetchone()[0]!=1:
+        return False
+
+    saved_factory = connection.row_factory
+    connection.row_factory = sqlite3.Row
+    try:
+        receipts = connection.execute("""SELECT * FROM rules_creation_deferred
+            WHERE replay_key=?""", (batch_id,)).fetchall()
+        if not receipts or {(row['chat_id'],row['message_id']) for row in receipts}!=expected:
+            return False
+        bundles = {(row['intent_id'],row['bundle_key'],row['proof']) for row in receipts}
+        if len(bundles)!=1:
+            return False
+        intent, bundle, proof = next(iter(bundles))
+        if not bundle or intent!=target.get('creation_intent_id') or not isinstance(proof,str):
+            return False
+        members = []
+        origins = set()
+        for receipt in receipts:
+            chat, mid = receipt['chat_id'], receipt['message_id']
+            binding = json.loads(receipt['binding'])
+            if (receipt['state']!='done' or receipt['disposition']!='replay_append'
+                    or binding.get('kind')!='upcoming' or binding.get('repo')!=target.get('repo')):
+                return False
+            origins.add((binding['batch_id'],binding['batch_ordinal']))
+            source = connection.execute('SELECT * FROM messages WHERE chat_id=? AND message_id=?',(chat,mid)).fetchone()
+            if (source is None or source['decision'] not in ('queued','classifying','pending_review')
+                    or not RulesPendingStore._has_unassigned_creation_source(connection, chat, mid, source)
+                    or connection.execute("""SELECT 1 FROM attachments WHERE chat_id IS NULL AND message_id=?
+                        AND case_key IN (?,?) LIMIT 1""",(mid,topic,batch_id)).fetchone()):
+                return False
+            member = _to_message(source)
+            if binding.get('source_digest')!=_source_evidence_id(member):
+                return False
+            members.append(member)
+        if len(origins)!=1 or len(expected)!=len(keys):
+            return False
+        origin, index = next(iter(origins))
+        original = connection.execute("""SELECT o.plan FROM rules_batch_groups o
+            JOIN rules_batches ob ON ob.batch_id=o.batch_id JOIN rules_batches rb ON rb.batch_id=?
+            WHERE o.batch_id=? AND o.ordinal=? AND o.status='DONE' AND ob.fingerprint=rb.fingerprint""",
+            (batch_id,origin,index)).fetchone()
+        if original is None or _upcoming_batch_keys(connection,origin,index,'DONE')!=expected:
+            return False
+        original_plan = json.loads(original['plan'])
+        proof = json.loads(proof)
+        if (original_plan.get('targets')!=[proof]
+                or dict(original_plan, targets=[target], upcoming_replay=True)!=plan
+                or proof.get('intent_id')!=intent or proof.get('chat_id')!=target.get('chat_id')
+                or proof.get('repo')!=target.get('repo') or proof.get('plan_sha')!=target.get('creation_plan_sha')
+                or (proof.get('chat_id'),proof.get('source_message_id')) in expected):
+            return False
+        if fallback:
+            return True
+        # This read-only view shares exactly the connection used by the startup gate.
+        def get_source(chat_id, message_id):
+            return connection.execute('SELECT * FROM messages WHERE chat_id=? AND message_id=?',
+                                      (chat_id, message_id)).fetchone()
+
+        reader = SimpleNamespace(connection=connection, _lock=nullcontext(), get=get_source)
+        return upcoming_replay_target(reader, proof, members, target['repo'])==target
+    finally:
+        connection.row_factory = saved_factory
 
 
 def _exclude_intent_groups(connection):
@@ -617,6 +718,9 @@ def _recoverable_batch_groups(connection, *, parent_claims=None, intent_checkpoi
                     if (state == 'APPEND' and len(targets) == 1 and plan.get('authority') == 'decide'
                             and _recent_append_completed(connection, topic, keys, target)):
                         recover.append((batch_id,ordinal,'DONE')); continue
+                    if (state == 'APPEND' and len(targets) == 1 and plan.get('authority') == 'decide'
+                            and _unposted_upcoming_replay(connection,batch_id,ordinal,topic,keys,plan)):
+                        recover.append((batch_id,ordinal,'PLANNED')); continue
                     raise ValueError()
                 comment=connection.execute("SELECT repo FROM rules_comments WHERE chat_id=? AND message_id=? AND issue_number=? AND status='done' AND result>0",(target['chat_id'],target['reply_message_id'],number)).fetchone()
                 if not comment: raise ValueError()
@@ -963,7 +1067,11 @@ def _check_deferred_receipts(connection,tables):
             elif kind == 'source_reply':
                 valid = chat==source_chat and connection.execute("""SELECT 1 FROM rules_creation_sources
                     WHERE intent_id=? AND chat_id=? AND message_id=? AND role!='context'
-                      AND (?!='waiting' OR owned=1)""",(intent,chat,reply,state)).fetchone()
+                      AND (?!='waiting' OR owned=1)
+                    UNION ALL SELECT 1 FROM rules_creation_deferred
+                    WHERE intent_id=? AND chat_id=? AND message_id=? AND message_id<?
+                      AND (?!='waiting' OR state='waiting') LIMIT 1""",
+                    (intent,chat,reply,state,intent,chat,reply,mid,state)).fetchone()
             elif kind == 'sf1':
                 valid = chat==source_chat and connection.execute("""SELECT 1 FROM rules_creation_sources s
                     JOIN messages original ON original.chat_id=s.chat_id AND original.message_id=s.message_id
@@ -1146,14 +1254,33 @@ class RulesPendingStore:
                 if self.store.connection.execute(query).fetchone(): return True
             return _source_followup_blocker(self.store.connection,tables) is not None
 
-    def reserve_comment(self, chat_id, message_id, repo, issue_number, topic=None):
+    def reserve_comment(self, chat_id, message_id, repo, issue_number, topic=None, *, require_open=False):
         with self.store._lock,self.store.connection:
+            connection = self.store.connection
+            if require_open:
+                if not connection.in_transaction:
+                    connection.execute('BEGIN IMMEDIATE')
+                if connection.execute("""SELECT 1 FROM rules_topics t JOIN rules_sources s ON s.topic_id=t.topic_id
+                    WHERE t.topic_id=? AND t.status='OPEN' AND t.phase!='CREATE_CLAIMED'
+                      AND s.chat_id=? AND s.message_id=?""", (topic,chat_id,message_id)).fetchone() is None:
+                    return False
+            replay = creation.deferred_message(connection, chat_id, message_id)
+            if replay is not None and replay['state']=='waiting':
+                return False
+            if replay is not None and replay['state']=='released':
+                row = connection.execute('SELECT status,phase FROM rules_topics WHERE topic_id=?',
+                                         (topic,)).fetchone()
+                if row is None or row['status']!='OPEN' or row['phase']=='CREATE_CLAIMED':
+                    return False
             inserted=self.store.connection.execute("INSERT OR IGNORE INTO rules_comments VALUES(?,?,?,?,'reserved',NULL)", (chat_id,message_id,repo,issue_number)).rowcount == 1
             if inserted and topic is not None:
                 changed=self.store.connection.execute("INSERT INTO rules_append_completions VALUES(?,?,?,'reserved')",(chat_id,message_id,topic)).rowcount
                 row=self.store.connection.execute('SELECT topic_id,status FROM rules_append_completions WHERE chat_id=? AND message_id=?',(chat_id,message_id)).fetchone()
                 if changed!=1 or row is None or tuple(row)!=(topic,'reserved'):
                     raise RulesHalt('append reservation unresolved; Owner inspection required')
+            if inserted and replay is not None and replay['state']=='released' and not creation.consume_deferred(
+                    connection, chat_id, message_id, replay['replay_key'], disposition='append_reserved'):
+                raise RulesHalt('append replay receipt changed before reservation')
             return inserted
 
     def finish_append(self,chat_id,message_id,topic):
@@ -1184,8 +1311,8 @@ class RulesPendingStore:
 
     def add_source(self, topic_id, chat_id, message_id):
         with self.store._lock, self.store.connection:
-            row = self.store.connection.execute('SELECT status FROM rules_topics WHERE topic_id=?', (topic_id,)).fetchone()
-            if row is None or row['status'] != 'OPEN': return None
+            row = self.store.connection.execute('SELECT status,phase FROM rules_topics WHERE topic_id=?', (topic_id,)).fetchone()
+            if row is None or row['status'] != 'OPEN' or row['phase'] == 'CREATE_CLAIMED': return None
             found = self.store.connection.execute('SELECT ref FROM rules_sources WHERE topic_id=? AND chat_id=? AND message_id=?', (topic_id,chat_id,message_id)).fetchone()
             if found: return found['ref']
             ref = self.store.connection.execute('SELECT COALESCE(MAX(ref),0)+1 FROM rules_sources WHERE topic_id=?', (topic_id,)).fetchone()[0]
@@ -1215,28 +1342,124 @@ class RulesPendingStore:
 
     def topic_for_ops_reply(self, chat_id, message_id):
         with self.store._lock:
-            row = self.store.connection.execute('''SELECT t.topic_id,t.status,t.asked FROM rules_ops_replies r
+            row = self.store.connection.execute('''SELECT t.topic_id,t.status,t.phase,t.asked FROM rules_ops_replies r
                 JOIN rules_topics t ON t.topic_id=r.topic_id WHERE r.chat_id=? AND r.message_id=?''', (chat_id,message_id)).fetchone()
-            return (row['topic_id'],json.loads(row['asked'])) if row and row['status'] == 'OPEN' else None
+            return (row['topic_id'],json.loads(row['asked'])) if row and row['status'] == 'OPEN' and row['phase'] != 'CREATE_CLAIMED' else None
 
     def topic_for_source_reply(self, chat_id, reply_to_id, expiry_days):
         self.expire_due(expiry_days)
         with self.store._lock:
             rows=self.store.connection.execute('''SELECT t.topic_id,t.asked FROM rules_sources s JOIN rules_topics t ON t.topic_id=s.topic_id
-                WHERE s.chat_id=? AND s.message_id=? AND t.source_chat_id=? AND t.status='OPEN' AND t.topic_id NOT LIKE 'batch:%' ''',
+                WHERE s.chat_id=? AND s.message_id=? AND t.source_chat_id=? AND t.status='OPEN'
+                  AND t.phase!='CREATE_CLAIMED' AND t.topic_id NOT LIKE 'batch:%' ''',
                 (chat_id,reply_to_id,chat_id)).fetchall()
             return (rows[0]['topic_id'],json.loads(rows[0]['asked'])) if len(rows)==1 else None
 
-    def topic_for_source_followup(self, chat_id, sender_id, window_minutes, received_at=None):
-        """questions.source_followup SF1: read only; ambiguity never picks a winner."""
+    def parked_source_reply(self, chat_id, reply_to_id):
+        """An exact same-chat Reply to an owned source or its waiting receipt."""
+        if type(reply_to_id) is not int or reply_to_id <= 0:
+            return None
+        with self.store._lock:
+            rows = self.store.connection.execute("""SELECT i.intent_id,i.topic_id,s.digest
+                FROM rules_creation_intents i JOIN rules_topics t ON t.topic_id=i.topic_id
+                JOIN rules_creation_sources s ON s.intent_id=i.intent_id
+                WHERE s.chat_id=? AND s.message_id=? AND s.owned=1 AND i.source_chat_id=s.chat_id
+                  AND s.role IN ('current','pulled') AND i.state IN ('parked','posting','issue_proven')
+                  AND t.status='OPEN' AND t.phase='CREATE_CLAIMED'
+                UNION ALL
+                SELECT i.intent_id,i.topic_id,NULL FROM rules_creation_intents i
+                JOIN rules_topics t ON t.topic_id=i.topic_id
+                JOIN rules_creation_deferred d ON d.intent_id=i.intent_id
+                WHERE d.chat_id=? AND d.message_id=? AND d.state='waiting' AND i.source_chat_id=d.chat_id
+                  AND i.state IN ('parked','posting','issue_proven')
+                  AND t.status='OPEN' AND t.phase='CREATE_CLAIMED'""",
+                (chat_id, reply_to_id, chat_id, reply_to_id)).fetchall()
+            if len(rows) != 1:
+                return None
+            intent, topic, digest = rows[0]
+            return creation.ParkedBinding(intent, topic, 'source_reply',
+                                          {'reply_to_id': reply_to_id, 'target_digest': digest})
+
+    def parked_ops_reply(self, ops_chat_id, notice_id):
+        """Accept only the sent question whose exact topic currently has a creation claim."""
+        if type(notice_id) is not int or notice_id <= 0:
+            return None
+        with self.store._lock:
+            notice = self._sent_question(ops_chat_id, notice_id)
+            if notice is None:
+                return None
+            intent = creation.active_intent_for_topic(self.store.connection, notice['topic_id'])
+            if (intent is None or intent['state'] not in creation.PENDING_STATES
+                    or intent['source_chat_id'] == ops_chat_id or notice['status'] != 'OPEN'
+                    or notice['phase'] != 'CREATE_CLAIMED'):
+                return None
+            return creation.ParkedBinding(intent['intent_id'], notice['topic_id'], 'ops_question',
+                                          {'notice_id': notice_id, 'sequence': notice['sequence']})
+
+    def source_followup_context(self, topic, snapshot, *, ready_recorded=False):
+        """Capture the eligible topic state before READY takes its durable creation claim."""
+        states = [row[0] for row in self.store.connection.execute("""SELECT state FROM rules_decisions
+            WHERE topic_id=? ORDER BY id DESC LIMIT 2""", (topic,))]
+        if ready_recorded and states[:1] == ['READY']:
+            states = states[1:]
+        if not states or states[0] not in ('NEED_INFO', 'MEDIA_ONLY') or not snapshot['sources']:
+            return None
+        return dict(state=states[0], sources=snapshot['sources'])
+
+    def parked_source_followup(self, message, window_minutes):
+        """Reuse the pre-park SF1 evidence and reject competing eligible topics."""
         from datetime import datetime
         from .store import _aware
-        if sender_id is None: return None
+
+        if message.sender_id is None or message.reply_to_id is not None or message.is_forward:
+            return None
+        if type(window_minutes) is not int or window_minutes <= 0:
+            raise ValueError('invalid followup window')
+        with self.store._lock:
+            if self._open_source_followup_topics(message.chat_id, message.sender_id, window_minutes, message.received_at):
+                return None
+            rows = self.store.connection.execute("""SELECT i.intent_id,i.topic_id,i.plan,i.plan_sha
+                FROM rules_creation_intents i JOIN rules_topics t ON t.topic_id=i.topic_id
+                WHERE i.source_chat_id=? AND i.state IN ('parked','posting','issue_proven')
+                  AND t.status='OPEN' AND t.phase='CREATE_CLAIMED'""", (message.chat_id,)).fetchall()
+            matches = []
+            for intent, topic, plan, digest in rows:
+                if hashlib.sha256(plan.encode()).hexdigest() != digest:
+                    continue
+                context = json.loads(plan).get('defer_sf1')
+                if not context or context['state'] not in ('NEED_INFO', 'MEDIA_ONLY'):
+                    continue
+                sources = [self.store.get(chat, mid) for _, chat, mid in context['sources']]
+                if not sources or any(source is None or source['has_document'] for source in sources):
+                    continue
+                if not any(source['chat_id']==message.chat_id and source['sender_id']==message.sender_id
+                           for source in sources):
+                    continue
+                latest = max(_aware(datetime.fromisoformat(source['received_at'])) for source in sources)
+                if not timedelta(0) <= _aware(message.received_at) - latest < timedelta(minutes=window_minutes):
+                    continue
+                if context['state'] == 'MEDIA_ONLY' and any(source['chat_id']!=message.chat_id
+                        or source['sender_id']!=message.sender_id or source['text'].strip()
+                        or not source['has_image'] or source['is_forward'] for source in sources):
+                    continue
+                matches.append(creation.ParkedBinding(intent, topic, 'sf1',
+                    {'sender_id': message.sender_id, 'window_minutes': window_minutes, 'plan_sha': digest}))
+            return matches[0] if len(matches)==1 else None
+
+    def topic_for_source_followup(self, chat_id, sender_id, window_minutes, received_at=None):
+        """questions.source_followup SF1: read only; ambiguity never picks a winner."""
+        matches = self._open_source_followup_topics(chat_id, sender_id, window_minutes, received_at)
+        return matches[0] if len(matches)==1 else None
+
+    def _open_source_followup_topics(self, chat_id, sender_id, window_minutes, received_at):
+        from datetime import datetime
+        from .store import _aware
+        if sender_id is None: return []
         if type(window_minutes) is not int or window_minutes <= 0: raise ValueError('invalid followup window')
         with self.store._lock:
             rows = self.store.connection.execute('''SELECT t.topic_id,t.last_at FROM rules_topics t
                 WHERE t.source_chat_id=? AND t.status='OPEN' AND t.topic_id NOT LIKE 'batch:%'
-                AND t.phase NOT IN ('LEGACY_REVIEW','HOLD')
+                AND t.phase NOT IN ('LEGACY_REVIEW','HOLD','CREATE_CLAIMED')
                 AND NOT EXISTS (SELECT 1 FROM rules_inflight_topics i WHERE i.topic_id=t.topic_id)
                 AND (SELECT d.state FROM rules_decisions d WHERE d.topic_id=t.topic_id ORDER BY d.id DESC LIMIT 1) IN ('NEED_INFO','MEDIA_ONLY')
                 AND NOT EXISTS (SELECT 1 FROM rules_sources s JOIN messages m
@@ -1258,7 +1481,78 @@ class RulesPendingStore:
                     if any(m['chat_id'] != chat_id or m['sender_id'] != sender_id or m['text'].strip()
                            or not m['has_image'] or m['is_forward'] for m in sources): continue
                 matches.append(row['topic_id'])
-            return matches[0] if len(matches) == 1 else None
+            return matches
+
+    def defer_creation_message(self, message, binding, *, enqueue=False, refund_attempt=None):
+        """Durably park one exact ingress, with no effect or topic membership mutation."""
+        with self.store.transaction() as connection:
+            return self._defer_creation_message_sql(connection, message, binding, enqueue, refund_attempt)
+
+    def _defer_creation_message_sql(self, connection, message, binding, enqueue, refund_attempt):
+        if binding.kind == 'source_reply':
+            if message.reply_to_id is None or message.reply_to_id >= message.message_id:
+                return False
+            actual = self.parked_source_reply(message.chat_id, message.reply_to_id)
+        elif binding.kind == 'ops_question':
+            if message.reply_to_id == message.message_id:
+                return False
+            actual = self.parked_ops_reply(message.chat_id, message.reply_to_id)
+        elif binding.kind == 'sf1':
+            actual = self.parked_source_followup(message, binding.proof.get('window_minutes'))
+        else:
+            return False
+        if actual != binding:
+            return False
+
+        key = (message.chat_id, message.message_id)
+        previous = creation.deferred_message(connection, *key)
+        if previous is not None:
+            return (not enqueue and previous['state']=='waiting' and previous['intent_id']==binding.intent_id
+                    and json.loads(previous['binding']).get('kind')==binding.kind)
+        if refund_attempt is not None and (type(refund_attempt) is not int or refund_attempt <= 0 or enqueue):
+            raise ValueError('invalid deferral attempt refund')
+        connection.execute('SAVEPOINT park_creation_source')
+        try:
+            if enqueue and not self.store._enqueue_sql(message):
+                return False
+            row = self.store.get(*key)
+            if (row is None or row['reply_to_id']!=message.reply_to_id or row['sender_id']!=message.sender_id
+                    or row['received_at']!=message.received_at.isoformat()
+                    or row['text']!=message.text or row['decision'] not in ('queued','classifying')
+                    or (refund_attempt is not None and (row['decision']!='classifying' or row['attempts']!=refund_attempt))
+                    or not self._has_unassigned_creation_source(connection, *key, row)):
+                connection.execute('ROLLBACK TO park_creation_source')
+                return False
+            changed = connection.execute("""UPDATE messages SET decision='pending_review',
+                reason='rules_creation_deferred',attempts=attempts-?
+                WHERE chat_id=? AND message_id=? AND decision=? AND attempts=?""",
+                (int(refund_attempt is not None), *key, row['decision'], row['attempts'])).rowcount
+            if changed != 1:
+                connection.execute('ROLLBACK TO park_creation_source')
+                return False
+            receipt = creation.DeferredReceipt(*key, message.received_at, {'kind': binding.kind}, binding.proof)
+            creation.insert_deferred(connection, binding.intent_id, receipt)
+            return True
+        except BaseException:
+            connection.execute('ROLLBACK TO park_creation_source')
+            raise
+        finally:
+            connection.execute('RELEASE park_creation_source')
+
+    @staticmethod
+    def _has_unassigned_creation_source(connection, chat_id, message_id, row):
+        if any(row[name] is not None for name in ('case_key','group_key','github_called_at','issue_number','issue_url')):
+            return False
+        key = (chat_id, message_id)
+        if creation.owned_source(connection, *key) is not None:
+            return False
+        return connection.execute("""SELECT 1 FROM rules_comments WHERE chat_id=? AND message_id=?
+            UNION ALL SELECT 1 FROM rules_append_completions WHERE chat_id=? AND message_id=?
+            UNION ALL SELECT 1 FROM attachments WHERE chat_id=? AND message_id=?
+            UNION ALL SELECT 1 FROM group_notices WHERE chat_id=? AND message_id=?
+            UNION ALL SELECT 1 FROM rules_ops_replies WHERE chat_id=? AND message_id=?
+            UNION ALL SELECT 1 FROM rules_deferred_ops WHERE chat_id=? AND message_id=? LIMIT 1""",
+            key * 6).fetchone() is None
 
     def prepare_source_followup(self, message, max_retries, fingerprint):
         """Own HOLD checkpoint before speculative IO; never touches the candidate."""
@@ -1375,6 +1669,13 @@ class RulesPendingStore:
                 connection.execute("INSERT INTO rules_batch_groups VALUES(?,0,?,'PLANNED')", (batch,json.dumps(plan,ensure_ascii=False,separators=(',',':'))))
                 connection.execute("UPDATE rules_topics SET status='CLOSED',phase='WAITING',attempts=0,attempt_reserved=0 WHERE topic_id=?", (own,))
                 connection.execute("UPDATE rules_batch_groups SET status='DONE' WHERE batch_id=? AND ordinal=0", ('source-followup-confirmation:'+own,))
+                replay = creation.deferred_message(connection, message.chat_id, message.message_id)
+                if replay is not None and replay['state'] != 'done' and (
+                        replay['state'] != 'released' or not creation.consume_deferred(
+                            connection, message.chat_id, message.message_id, replay['replay_key'],
+                            disposition='source_followup')):
+                    connection.rollback()
+                    return False
                 connection.commit()
                 return True
             except BaseException:
@@ -1426,24 +1727,189 @@ class RulesPendingStore:
     def close(self, topic_id, status):
         if status not in ('CLOSED','EXPIRED','ESCALATED'): raise ValueError('invalid terminal state')
         with self.store._lock, self.store.connection:
-            return self.store.connection.execute("UPDATE rules_topics SET status=? WHERE topic_id=? AND status='OPEN'", (status,topic_id)).rowcount == 1
+            return self.store.connection.execute("""UPDATE rules_topics SET status=?
+                WHERE topic_id=? AND status='OPEN' AND phase!='CREATE_CLAIMED'""", (status,topic_id)).rowcount == 1
 
-    def save_batch(self, batch_id, fingerprint, plans, pending_updates=()):
-        with self.store._lock, self.store.connection:
-            if self.store.connection.execute('SELECT 1 FROM rules_batches WHERE batch_id=?', (batch_id,)).fetchone(): return False
-            for ordinal,topic,expected,additions in pending_updates:
-                if self.topic_snapshot(topic) != expected: return False
-            for ordinal,topic,expected,additions in pending_updates:
-                for ref,chat_id,message_id in additions:
-                    self.store.connection.execute('INSERT INTO rules_sources VALUES(?,?,?,?)', (topic,ref,chat_id,message_id))
-                if additions:
-                    self.store.connection.execute('UPDATE rules_topics SET last_at=? WHERE topic_id=?', (self.store.clock().isoformat(),topic))
-                plans[ordinal]['pending_snapshot'] = self.topic_snapshot(topic)
-            inserted = self.store.connection.execute('INSERT OR IGNORE INTO rules_batches VALUES(?,?,?)', (batch_id,fingerprint,self.store.clock().isoformat())).rowcount
-            if not inserted: return False
-            for ordinal,plan in enumerate(plans):
-                self.store.connection.execute("INSERT INTO rules_batch_groups VALUES(?,?,?,'PLANNED')", (batch_id,ordinal,json.dumps(plan,ensure_ascii=False,separators=(',',':'))))
+    def save_batch(self, batch_id, fingerprint, plans, pending_updates=(), *, upcoming_handoffs=()):
+        if not upcoming_handoffs:
+            with self.store._lock, self.store.connection:
+                return self._save_batch_sql(batch_id, fingerprint, plans, pending_updates)
+        try:
+            with self.store.transaction() as connection:
+                stored = [dict(plan) for plan in plans]
+                if not self._save_batch_sql(batch_id, fingerprint, stored, pending_updates):
+                    return False
+                for ordinal, intent, receipts in upcoming_handoffs:
+                    if not self._save_upcoming_handoff(connection, batch_id, ordinal, intent,
+                                                      stored[ordinal], receipts):
+                        raise _CreationHandoffChanged
+            for ordinal, _, _, _ in pending_updates:
+                plans[ordinal]['pending_snapshot'] = stored[ordinal]['pending_snapshot']
             return True
+        except _CreationHandoffChanged:
+            return False
+
+    def _save_batch_sql(self, batch_id, fingerprint, plans, pending_updates):
+        connection = self.store.connection
+        if connection.execute('SELECT 1 FROM rules_batches WHERE batch_id=?', (batch_id,)).fetchone():
+            return False
+        for ordinal,topic,expected,additions in pending_updates:
+            if (creation.active_intent_for_topic(connection, topic) is not None
+                    or self.topic_snapshot(topic) != expected):
+                return False
+        for ordinal,topic,expected,additions in pending_updates:
+            for ref,chat_id,message_id in additions:
+                connection.execute('INSERT INTO rules_sources VALUES(?,?,?,?)', (topic,ref,chat_id,message_id))
+            if additions:
+                connection.execute('UPDATE rules_topics SET last_at=? WHERE topic_id=?', (self.store.clock().isoformat(),topic))
+            plans[ordinal]['pending_snapshot'] = self.topic_snapshot(topic)
+        connection.execute('INSERT INTO rules_batches VALUES(?,?,?)', (batch_id,fingerprint,self.store.clock().isoformat()))
+        for ordinal,plan in enumerate(plans):
+            connection.execute("INSERT INTO rules_batch_groups VALUES(?,?,?,'PLANNED')",
+                (batch_id,ordinal,json.dumps(plan,ensure_ascii=False,separators=(',',':'))))
+            for key in plan.get('source_keys', ()):
+                replay = creation.deferred_message(connection, *key)
+                if replay is not None and replay['state']=='released' and replay['replay_key']==batch_id:
+                    if not creation.consume_deferred(connection, *key, batch_id, disposition='batch_checkpoint'):
+                        raise RulesHalt('creation replay changed before batch checkpoint')
+        return True
+
+    def _save_upcoming_handoff(self, connection, batch_id, ordinal, intent, plan, receipts):
+        from .classification_log import record_recent_append_outcome
+        from .recent_tickets import upcoming_still_proven
+        from .rules_intake import _source_evidence_id
+        from .store import _to_message
+
+        targets = plan.get('targets', ())
+        if len(targets) != 1 or plan.get('pending_topic') or targets[0].get('intent_id') != intent:
+            return False
+        proof = targets[0]
+        members = []
+        for receipt in receipts:
+            key = receipt.chat_id, receipt.message_id
+            row = self.store.get(*key)
+            if (row is None or row['reply_to_id'] is not None or row['decision'] not in ('classifying','pending_review')
+                    or row['received_at'] != receipt.received_at.isoformat()
+                    or receipt.proof != proof or receipt.binding.get('repo') != proof['repo']
+                    or not self._has_unassigned_creation_source(connection, *key, row)
+                    or creation.deferred_message(connection, *key) is not None):
+                return False
+            member = _to_message(row)
+            if receipt.binding.get('source_digest') != _source_evidence_id(member):
+                return False
+            members.append(member)
+        if not upcoming_still_proven(self.store, proof, members, proof['repo']):
+            return False
+        for member in members:
+            connection.execute("""UPDATE messages SET decision='pending_review',reason='rules_creation_deferred',
+                attempts=CASE WHEN attempts>0 AND (decision='classifying' OR reason='rules_extract_pending')
+                    THEN attempts-1 ELSE attempts END WHERE chat_id=? AND message_id=?""",
+                (member.chat_id, member.message_id))
+        if not self._handoff_upcoming_group(connection, batch_id, ordinal, intent, receipts):
+            return False
+        record_recent_append_outcome(self.store, plan, status='deferred', reason='upcoming_ticket')
+        return True
+
+    def save_replay_append(self, batch_id, fingerprint, plan, receipts):
+        """Make one proven replay group durable before acknowledging its original bundle."""
+        from .recent_tickets import upcoming_replay_target
+        from .rules_intake import _source_evidence_id
+        from .store import _to_message
+
+        keys = [tuple(key) for key in plan.get('source_keys', ())]
+        targets = plan.get('targets', ())
+        if (not receipts or not keys or len(set(keys))!=len(keys) or plan.get('state')!='APPEND'
+                or plan.get('authority')!='decide' or plan.get('pending_topic')
+                or plan.get('upcoming_replay') is not True or len(targets)!=1 or targets[0].get('basis')!='recent'):
+            return False
+        with self.store.transaction() as connection:
+            first = receipts[0]
+            complete = connection.execute("""SELECT chat_id,message_id FROM rules_creation_deferred
+                WHERE intent_id=? AND replay_key=? AND bundle_key=?""",
+                (first['intent_id'], batch_id, first['bundle_key'])).fetchall()
+            if (not first['bundle_key'] or set(map(tuple,complete))!=set(keys)
+                    or {(row['chat_id'],row['message_id']) for row in receipts}!=set(keys)
+                    or len(receipts)!=len(keys)
+                    or connection.execute('SELECT 1 FROM rules_topics WHERE topic_id=?',(batch_id,)).fetchone()):
+                return False
+            scope = first['intent_id'], first['repo'], first['bundle_key'], first['proof']
+            members = []
+            origins = set()
+            for key in keys:
+                row = self.store.get(*key)
+                saved = creation.deferred_message(connection, *key)
+                if (row is None or row['decision'] not in ('queued','classifying')
+                        or not self._has_unassigned_creation_source(connection, *key, row)
+                        or saved is None or saved['state']!='released' or saved['disposition']!='issue'
+                        or saved['replay_key']!=batch_id or saved['intent_state']!='done'
+                        or tuple(saved[name] for name in ('intent_id','repo','bundle_key','proof'))!=scope):
+                    return False
+                binding = json.loads(saved['binding'])
+                member = _to_message(row)
+                if (binding.get('kind')!='upcoming' or binding.get('repo')!=scope[1]
+                        or binding.get('source_digest')!=_source_evidence_id(member)):
+                    return False
+                origins.add((binding['batch_id'], binding['batch_ordinal']))
+                members.append(member)
+            if len(origins)!=1:
+                return False
+            origin, index = next(iter(origins))
+            original = connection.execute("""SELECT g.plan FROM rules_batch_groups g JOIN rules_batches b USING(batch_id)
+                WHERE g.batch_id=? AND g.ordinal=? AND g.status='DONE' AND b.fingerprint=?""",
+                (origin,index,fingerprint)).fetchone()
+            proof = json.loads(first['proof'])
+            if (original is None or _upcoming_batch_keys(connection,origin,index,'DONE')!=set(keys)
+                    or json.loads(original['plan']).get('targets')!=[proof]
+                    or dict(json.loads(original['plan']), targets=targets, upcoming_replay=True)!=plan
+                    or upcoming_replay_target(self.store, proof, members, targets[0]['repo'])!=targets[0]):
+                return False
+            now = self.store.clock().isoformat()
+            connection.execute("""INSERT INTO rules_topics(topic_id,source_chat_id,last_at,status,phase)
+                VALUES(?,?,?,'OPEN','HOLD')""", (batch_id, members[0].chat_id, now))
+            connection.executemany('INSERT INTO rules_sources VALUES(?,?,?,?)',
+                                   ((batch_id, ref, *key) for ref,key in enumerate(keys,1)))
+            if not self._save_batch_sql(batch_id, fingerprint, [plan], ()):
+                raise RulesHalt('creation replay batch changed during handoff')
+            for chat_id,message_id in keys:
+                connection.execute("""UPDATE messages SET decision='pending_review',
+                    reason='rules_creation_replay_checkpoint' WHERE chat_id=? AND message_id=?""",
+                    (chat_id,message_id))
+                ack = connection.execute("""UPDATE rules_creation_deferred SET disposition='replay_append'
+                    WHERE chat_id=? AND message_id=? AND state='done' AND replay_key=?
+                      AND disposition='batch_checkpoint'""", (chat_id,message_id,batch_id))
+                if ack.rowcount != 1:
+                    raise RulesHalt('creation replay receipt changed during handoff')
+            return True
+
+    def fallback_replay_append(self, batch_id, ordinal, child_key, *, reserved=False):
+        """Record re-routing only after proving the original APPEND made no reservation."""
+        status = 'RESERVED' if reserved else 'PLANNED'
+        if child_key != f'{batch_id}:upcoming-fallback:{ordinal}':
+            return False
+        with self.store.transaction() as connection:
+            saved = connection.execute("""SELECT plan FROM rules_batch_groups WHERE batch_id=?
+                AND ordinal=? AND status=?""", (batch_id,ordinal,status)).fetchone()
+            if saved is None:
+                return False
+            plan = json.loads(saved['plan'])
+            if plan.get('upcoming_fallback_batch') is not None:
+                return not reserved and plan['upcoming_fallback_batch']==child_key
+            keys = plan.get('source_keys', ())
+            if not keys:
+                return False
+            topic = f'{keys[0][0]}:{min(mid for _,mid in keys)}'
+            if not _unposted_upcoming_replay(connection,batch_id,ordinal,topic,keys,plan,
+                                             fallback=True,group_required=reserved):
+                return False
+            plan['upcoming_fallback_batch'] = child_key
+            saved = connection.execute("""UPDATE rules_batch_groups SET plan=?,status='PLANNED'
+                WHERE batch_id=? AND ordinal=? AND status=?""",
+                (json.dumps(plan,ensure_ascii=False,separators=(',',':')),batch_id,ordinal,status)).rowcount == 1
+            if saved:
+                connection.execute("""UPDATE rules_topics SET status='OPEN',last_at=?
+                    WHERE topic_id=? AND status='EXPIRED' AND phase='NEW'""",
+                    (self.store.clock().isoformat(),topic))
+            return saved
 
     def batch(self, batch_id):
         with self.store._lock:
@@ -1551,7 +2017,8 @@ class RulesPendingStore:
 
     def claim_topic(self, topic_id, snapshot):
         with self.store._lock, self.store.connection:
-            if self.topic_snapshot(topic_id) != snapshot: return False
+            if (creation.active_intent_for_topic(self.store.connection, topic_id) is not None
+                    or self.topic_snapshot(topic_id) != snapshot): return False
             return self.store.connection.execute('INSERT OR IGNORE INTO rules_inflight_topics VALUES(?,?,?)',
                                                  (topic_id,'single:'+topic_id,0)).rowcount == 1
 
@@ -1673,14 +2140,81 @@ class RulesPendingStore:
         from datetime import datetime
         from .store import _aware
         with self.store._lock, self.store.connection:
-            rows = self.store.connection.execute("SELECT topic_id,last_at FROM rules_topics WHERE status='OPEN' AND phase NOT IN ('LEGACY_REVIEW','CREATE_CLAIMED')").fetchall()
-            expired = [r['topic_id'] for r in rows if self.store.clock() - _aware(datetime.fromisoformat(r['last_at'])) >= timedelta(days=expiry_days)]
+            connection = self.store.connection
+            rows = connection.execute("SELECT topic_id,last_at FROM rules_topics WHERE status='OPEN' AND phase NOT IN ('LEGACY_REVIEW','CREATE_CLAIMED')").fetchall()
+            expired = [r['topic_id'] for r in rows
+                       if self.store.clock() - _aware(datetime.fromisoformat(r['last_at'])) >= timedelta(days=expiry_days)
+                       and not self._owns_upcoming_replay_batch(connection, r['topic_id'])
+                       and not self._awaits_upcoming_fallback_child(connection, r['topic_id'])]
             for topic in expired:
-                self.store.connection.execute("UPDATE rules_topics SET status='EXPIRED' WHERE topic_id=? AND status='OPEN'", (topic,))
+                connection.execute("UPDATE rules_topics SET status='EXPIRED' WHERE topic_id=? AND status='OPEN'", (topic,))
             return len(expired)
+
+    @staticmethod
+    def _owns_upcoming_replay_batch(connection, topic):
+        if not topic.startswith('batch:'):
+            return False
+        saved = connection.execute("""SELECT g.plan FROM rules_batch_groups g JOIN rules_topics t ON t.topic_id=g.batch_id
+            WHERE g.batch_id=? AND g.ordinal=0 AND g.status IN ('PLANNED','RESERVED') AND t.phase='HOLD'
+              AND t.attempt_reserved=0 AND NOT EXISTS (SELECT 1 FROM rules_batch_groups
+                                                       WHERE batch_id=g.batch_id AND ordinal<>0)""",
+            (topic,)).fetchone()
+        if saved is None:
+            return False
+        plan = json.loads(saved['plan'])
+        if plan.get('upcoming_replay') is not True:
+            return False
+        keys = {tuple(key) for key in plan['source_keys']}
+        sources = {tuple(row) for row in connection.execute(
+            'SELECT chat_id,message_id FROM rules_sources WHERE topic_id=?', (topic,))}
+        receipts = connection.execute("""SELECT chat_id,message_id,intent_id,bundle_key,state,disposition
+            FROM rules_creation_deferred WHERE replay_key=?""", (topic,)).fetchall()
+        target = plan['targets'][0]
+        return bool(keys and sources==keys=={tuple(row)[:2] for row in receipts}
+                    and len({row['bundle_key'] for row in receipts})==1
+                    and all(row['bundle_key'] and row['intent_id']==target.get('creation_intent_id')
+                            and row['state']=='done' and row['disposition']=='replay_append' for row in receipts))
+
+    @staticmethod
+    def _awaits_upcoming_fallback_child(connection, topic):
+        """Keep exact unplanned fallback state available across a long restart."""
+        if connection.execute("SELECT 1 FROM rules_topics WHERE topic_id=? AND phase IN ('NEW','HOLD')",
+                              (topic,)).fetchone() is None:
+            return False
+        staged = connection.execute("""SELECT DISTINCT g.batch_id,g.plan FROM rules_sources s
+            JOIN rules_sources own ON own.chat_id=s.chat_id AND own.message_id=s.message_id
+            JOIN rules_batch_groups g ON g.batch_id=own.topic_id AND g.ordinal=0 AND g.status='PLANNED'
+            WHERE s.topic_id=? AND own.topic_id<>s.topic_id""", (topic,)).fetchall()
+        for row in staged:
+            batch_id, plan = row['batch_id'], json.loads(row['plan'])
+            child = plan.pop('upcoming_fallback_batch', None)
+            if child!=f'{batch_id}:upcoming-fallback:0' or plan.get('upcoming_replay') is not True:
+                continue
+            keys = plan['source_keys']
+            if not keys:
+                continue
+            group = f'{keys[0][0]}:{min(mid for _,mid in keys)}'
+            if topic not in (group,child) or connection.execute(
+                    'SELECT 1 FROM rules_batches WHERE batch_id=?', (child,)).fetchone():
+                continue
+            header = connection.execute("""SELECT status,phase,source_chat_id,attempt_reserved FROM rules_topics
+                WHERE topic_id=?""", (child,)).fetchone()
+            if header is not None:
+                status, phase, chat, reserved = header
+                sources = {tuple(source) for source in connection.execute(
+                    'SELECT chat_id,message_id FROM rules_sources WHERE topic_id=?', (child,))}
+                if (status!='OPEN' or phase not in ('NEW','HOLD') or chat!=keys[0][0] or reserved
+                        or not sources or not sources.issubset(map(tuple,keys))
+                        or connection.execute('SELECT 1 FROM rules_notices WHERE topic_id=?', (child,)).fetchone()):
+                    continue
+            if _unposted_upcoming_replay(connection,batch_id,0,group,keys,plan,fallback=True,group_required=False):
+                return True
+        return False
 
     def reserve_notice(self, topic_id, ops_chat_id, kind, fields=(), *, max_asks_per_field=1, once=False):
         with self.store._lock, self.store.connection:
+            if creation.active_intent_for_topic(self.store.connection, topic_id) is not None:
+                return None
             return self._reserve_notice_sql(topic_id, ops_chat_id, kind, fields,
                                             max_asks_per_field=max_asks_per_field, once=once)
 
@@ -1728,16 +2262,58 @@ class RulesPendingStore:
         """Atomically persist an actual question reply and its original Telegram identity."""
         if type(message.reply_to_id) is not int or message.reply_to_id <= 0 or type(message.message_id) is not int or message.message_id <= 0: return False
         if type(expiry_days) is not int or expiry_days <= 0: raise ValueError('invalid expiry')
-        with self.store._lock, self.store.connection:
+        with self.store.transaction() as connection:
             if self.store.get(message.chat_id, message.message_id) is not None: return False
+            active = self.parked_ops_reply(message.chat_id, message.reply_to_id)
+            if active is not None:
+                return self._defer_creation_message_sql(connection, message, active, True, None)
             binding = self._bind_reply(message.chat_id, message.reply_to_id, message.message_id, expiry_days)
             return bool(binding and self.store._enqueue_sql(message))
 
+    def rebind_released_ops(self, message, receipt, expiry_days):
+        """Re-enter the original ops question only while that exact topic is open."""
+        if type(expiry_days) is not int or expiry_days <= 0:
+            raise ValueError('invalid expiry')
+        with self.store.transaction() as connection:
+            saved = creation.deferred_message(connection, message.chat_id, message.message_id)
+            if saved is None or saved['state'] != 'released' or saved['replay_key'] != receipt['replay_key']:
+                return None
+            if json.loads(saved['binding']).get('kind') != 'ops_question':
+                return None
+            proof = json.loads(saved['proof'] or '{}')
+            notice = self._sent_question(message.chat_id, message.reply_to_id)
+            current = self.store.get(message.chat_id, message.message_id)
+            if (current is None or current['reply_to_id'] != message.reply_to_id
+                    or notice is None or notice['topic_id'] != saved['topic_id'] or notice['status'] != 'OPEN'
+                    or notice['phase'] == 'CREATE_CLAIMED' or proof.get('notice_id') != message.reply_to_id
+                    or proof.get('sequence') != notice['sequence']
+                    or connection.execute('SELECT 1 FROM rules_inflight_topics WHERE topic_id=?',
+                                          (saved['topic_id'],)).fetchone() is not None):
+                return None
+            binding = self._bind_reply(message.chat_id, message.reply_to_id, message.message_id, expiry_days)
+            if binding is None:
+                return None
+            if not creation.consume_deferred(connection, message.chat_id, message.message_id,
+                    saved['replay_key'], disposition='ops_bound'):
+                raise RulesHalt('ops replay receipt changed before binding')
+            return binding
+
+    def _sent_question(self, ops_chat_id, notice_id):
+        from .rules_intake import _ops_notice_identity
+
+        if not _ops_notice_identity(self.store.connection, ops_chat_id, notice_id):
+            return None
+        return self._question_notice(ops_chat_id, notice_id)
+
+    def _question_notice(self, ops_chat_id, notice_id):
+        return self.store.connection.execute('''SELECT t.topic_id,t.last_at,t.status,t.phase,n.sequence FROM rules_notices n
+            JOIN rules_topics t ON t.topic_id=n.topic_id
+            WHERE n.ops_chat_id=? AND n.notice_id=? AND n.kind='question' AND n.status='sent' ''',
+            (ops_chat_id,notice_id)).fetchone()
+
     def _bind_reply(self, ops_chat_id, reply_to, message_id, expiry_days):
-            row = self.store.connection.execute('''SELECT t.topic_id,t.last_at,t.status FROM rules_notices n
-                JOIN rules_topics t ON t.topic_id=n.topic_id
-                WHERE n.ops_chat_id=? AND n.notice_id=? AND n.kind='question' AND n.status='sent' ''', (ops_chat_id,reply_to)).fetchone()
-            if row is None: return None
+            row = self._question_notice(ops_chat_id, reply_to)
+            if row is None or row['phase']=='CREATE_CLAIMED': return None
             if self.store.connection.execute('SELECT 1 FROM rules_inflight_topics WHERE topic_id=?', (row['topic_id'],)).fetchone():
                 self.store.connection.execute('INSERT OR IGNORE INTO rules_deferred_ops VALUES(?,?,?)', (ops_chat_id,message_id,row['topic_id']))
                 return row['topic_id'],0

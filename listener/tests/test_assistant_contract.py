@@ -5,9 +5,11 @@ import unittest
 from contextlib import closing
 from dataclasses import asdict, replace
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from tg_triage import assistant_contract as contract
+from tg_triage.assistant_extractor import _decide_outcomes, visible_recent_candidates
 from tg_triage.__main__ import _load_assistant_pack, _load_decision_rules
 from tg_triage.assistant_pack import load as load_pack
 from tg_triage.config import AssistantConfig, ConfigError, load_config
@@ -66,6 +68,62 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(groups[0].rule_text, "R9 · snapshot text")
         with self.assertRaises(TypeError):
             groups[0].issue["fields"]["object"]["value"] = "changed"
+
+    def test_upcoming_target_is_opaque_in_packet_and_audit_but_bound_in_plan(self):
+        proof = dict(intent_id="internal-id", plan_sha="internal-digest", source_keys=[[-1, 41, "source-digest"]],
+                     source_message_id=41, received_at=NOW.isoformat(), chat_id=self.ctx.chat_id,
+                     repo=self.ctx.gh_repo, title="Printer", source_excerpt="Paper jam")
+        supplied = {"u1": proof}
+        target = {"basis": "upcoming", "candidate_id": "u1"}
+        append = group(state="APPEND", rule="R6", target=target, relation="duplicate")
+        disabled, errors = self.parse(append, upcoming_targets=supplied)
+        self.assertEqual(disabled, [])
+        self.assertEqual(errors[0].guard, "schema")
+        groups, errors = self.parse(append, upcoming_targets=supplied, upcoming_enabled=True)
+        self.assertEqual(errors, [])
+        [plan_target] = contract.to_plan(groups[0], rules_fingerprint="fixture")["targets"]
+        self.assertEqual(plan_target["intent_id"], proof["intent_id"])
+        self.assertEqual(plan_target["source_keys"], proof["source_keys"])
+        self.assertNotIn("number", plan_target)
+        [visible] = visible_recent_candidates({}, supplied)
+        self.assertEqual(visible, dict(kind="upcoming", candidate_id="u1", source_message_id=41,
+                                       received_at=NOW.isoformat(), title="Printer", source_excerpt="Paper jam"))
+        turn = SimpleNamespace(decisions=groups, violations=errors, outcome="ok")
+        [audit] = json.loads(_decide_outcomes(turn, self.batch, self.ctx.gh_repo, {}, supplied))
+        self.assertEqual(audit["target"], target)
+        self.assertIsNone(audit["ticket_ref"])
+        self.assertNotIn("source_excerpt", audit["recent_ticket_candidates"][0])
+        for bad_target in (dict(target, number=83), {"basis": "upcoming", "number": 83}):
+            damaged, violations = self.parse(dict(append, target=bad_target),
+                                             upcoming_targets=supplied, upcoming_enabled=True)
+            self.assertEqual(damaged, [])
+            self.assertEqual(violations[0].guard, "schema")
+
+    def test_upcoming_target_unproven_or_uncertain_uses_ordinary_group_rules(self):
+        proof = dict(intent_id="internal-id", plan_sha="internal-digest", source_keys=[],
+                     source_message_id=41, received_at=NOW.isoformat(), chat_id=self.ctx.chat_id,
+                     repo=self.ctx.gh_repo)
+        append = group(state="APPEND", rule="R6", target={"basis": "upcoming", "candidate_id": "u1"},
+                       relation="duplicate", template="bug", issue=issue("object", "observed"))
+        for candidate, changes, batch in (
+            ({}, {}, self.batch),
+            ({"u1": dict(proof, repo="elsewhere/repo")}, {}, self.batch),
+            ({"u1": proof}, {"confidence": 0.79}, self.batch),
+            ({"u1": proof}, {"reasoning_summary": ""}, self.batch),
+            ({"u1": proof}, {}, [replace(self.batch[0], reply_to_id=9)]),
+        ):
+            with self.subTest(candidate=candidate, changes=changes, batch=batch):
+                [guarded], errors = self.parse(dict(append, **changes), batch=batch,
+                                               upcoming_targets=candidate, upcoming_enabled=True)
+                self.assertEqual((guarded.state, guarded.rule, guarded.targets), ("READY", "R9", ()))
+                self.assertTrue(errors)
+                self.assertFalse(any(error.blocking for error in errors))
+        [guarded], errors = self.parse(append, batch=[replace(self.batch[0], reply_to_id=9)],
+                                       upcoming_targets={"u1": proof}, upcoming_enabled=True,
+                                       reply_targets={42: (23, "open")})
+        self.assertEqual(dict(guarded.target), {"basis": "reply", "number": 23})
+        self.assertTrue(errors)
+        self.assertFalse(any(error.blocking for error in errors))
 
     def test_schema_reject(self):
         for response in (

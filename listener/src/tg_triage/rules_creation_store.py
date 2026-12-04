@@ -163,6 +163,16 @@ def insert_source(connection: sqlite3.Connection, *, intent_id: str, chat_id: in
 
 
 @dataclass(frozen=True)
+class ParkedBinding:
+    """Host proof of one active creation target, before a message is deferred."""
+
+    intent_id: str
+    topic_id: str
+    kind: str
+    proof: Mapping[str, object]
+
+
+@dataclass(frozen=True)
 class DeferredReceipt:
     chat_id: int
     message_id: int
@@ -182,6 +192,74 @@ def insert_deferred(connection: sqlite3.Connection, intent_id: str, receipt: Def
         VALUES(?,?,?,?,?,?,?,?,'waiting')""",
         (receipt.chat_id, receipt.message_id, intent_id, utc_timestamp(receipt.received_at),
          encode_record(dict(receipt.binding)), encode_receipt(receipt.proof), receipt.bundle_key, receipt.replay_key))
+
+
+_DEFERRED_QUERY = """SELECT d.*,i.topic_id,i.repo,i.state AS intent_state,i.source_chat_id,
+    i.issue_receipt,i.notice_receipt
+    FROM rules_creation_deferred d JOIN rules_creation_intents i ON i.intent_id=d.intent_id"""
+
+
+def deferred_message(connection: sqlite3.Connection, chat_id: int, message_id: int) -> sqlite3.Row | None:
+    """Read one original message's durable receipt, including its creation outcome."""
+    return _row(connection, _DEFERRED_QUERY + ' WHERE d.chat_id=? AND d.message_id=?',
+                (chat_id, message_id))
+
+
+def released_deferred(connection: sqlite3.Connection) -> list[sqlite3.Row]:
+    """Return outstanding replay receipts in original Telegram receipt order."""
+    cursor = connection.cursor()
+    cursor.row_factory = sqlite3.Row
+    return cursor.execute(_DEFERRED_QUERY + """ WHERE d.state='released'
+        AND i.state IN ('done','escalated') ORDER BY d.received_at,d.chat_id,d.message_id""").fetchall()
+
+
+def release_deferred(connection: sqlite3.Connection, intent_id: str, disposition: str) -> int:
+    """Release the original messages along with the caller's terminal intent commit."""
+    require_transaction(connection)
+    expected = {'issue': ('done', 'CLOSED'), 'no_ticket': ('escalated', 'ESCALATED'),
+                'preview': ('done', 'CLOSED')}.get(disposition)
+    target = connection.execute("""SELECT i.state,t.status,t.phase FROM rules_creation_intents i
+        JOIN rules_topics t ON t.topic_id=i.topic_id WHERE i.intent_id=?""", (intent_id,)).fetchone()
+    if expected is None or target is None or tuple(target) != (*expected, 'WAITING'):
+        raise ValueError('creation must be terminal to release deferred sources')
+    waiting = connection.execute("""SELECT chat_id,message_id,replay_key FROM rules_creation_deferred
+        WHERE intent_id=? AND state='waiting' ORDER BY received_at,chat_id,message_id""", (intent_id,)).fetchall()
+    connection.execute('SAVEPOINT release_creation_sources')
+    try:
+        for chat_id, message_id, replay_key in waiting:
+            updated = connection.execute("""UPDATE messages SET decision='queued'
+                WHERE chat_id=? AND message_id=? AND decision='pending_review'
+                  AND case_key IS NULL AND group_key IS NULL AND github_called_at IS NULL
+                  AND issue_number IS NULL AND issue_url IS NULL
+                  AND NOT EXISTS (SELECT 1 FROM rules_creation_sources s
+                      WHERE s.chat_id=messages.chat_id AND s.message_id=messages.message_id AND s.owned=1)""",
+                (chat_id, message_id)).rowcount
+            if updated != 1:
+                raise ValueError('deferred creation source changed')
+            key = replay_key or f'batch:{chat_id}:{message_id}:replay:{intent_id}'
+            changed = connection.execute("""UPDATE rules_creation_deferred
+                SET state='released',replay_key=?,disposition=?
+                WHERE chat_id=? AND message_id=? AND intent_id=? AND state='waiting'""",
+                (key, disposition, chat_id, message_id, intent_id)).rowcount
+            if changed != 1:
+                raise ValueError('deferred creation receipt changed')
+    except BaseException:
+        connection.execute('ROLLBACK TO release_creation_sources')
+        raise
+    finally:
+        connection.execute('RELEASE release_creation_sources')
+    return len(waiting)
+
+
+def consume_deferred(connection: sqlite3.Connection, chat_id: int, message_id: int, replay_key: str, *,
+                     disposition: str) -> bool:
+    """Acknowledge a replay only inside the transaction establishing its new owner."""
+    require_transaction(connection)
+    if not isinstance(replay_key, str) or not replay_key or not isinstance(disposition, str) or not disposition:
+        raise ValueError('invalid replay acknowledgement')
+    return connection.execute("""UPDATE rules_creation_deferred SET state='done',disposition=?
+        WHERE chat_id=? AND message_id=? AND replay_key=? AND state='released'""",
+        (disposition, chat_id, message_id, replay_key)).rowcount == 1
 
 
 def validate_intent_transition(old: str, new: str) -> None:
