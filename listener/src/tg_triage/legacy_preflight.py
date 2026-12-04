@@ -3,14 +3,20 @@ import json
 import sqlite3
 from .rules_pending_store import RulesHalt,check_connection_before_recovery,local_binding_blockers
 from .offline_snapshot import isolated_snapshot
+from .rules_creation_store import (BATCH_PAIR_CHECK, PENDING_STATES, TERMINAL_STATES,
+                                   WRITE_KIND_CHECK, validate_metadata)
+from .code_repro_store import JOB_KIND_CHECK, JOB_STATE_CHECK, RUN_EVIDENCE_CHECK
 
 MAX_ROWS=1000
 MAX_JSON_BYTES=256*1024
 # Known categories only: unknown database names/values are never returned to the operator.
 REGISTRY={}
-def _register(family,names,required,status=None,terminal=(),pending=(),uncertain=(),json_fields=()):
-    for name in names.split():REGISTRY[name]=dict(family=family,required=set(required.split()),status=status,
-        terminal=tuple(terminal),pending=tuple(pending),uncertain=tuple(uncertain),json_fields=tuple(json_fields),enums={},text_fields=())
+DIAGNOSTIC_REGISTRY={}
+def _register(family,names,required,status=None,terminal=(),pending=(),uncertain=(),json_fields=(),
+              *,registry=REGISTRY,nullable_json=None,checks=(),metadata=False):
+    for name in names.split():registry[name]=dict(family=family,required=set(required.split()),status=status,
+        terminal=tuple(terminal),pending=tuple(pending),uncertain=tuple(uncertain),json_fields=tuple(json_fields),
+        enums={},text_fields=(),nullable_json=nullable_json,checks=checks,metadata=metadata)
 
 _register('core','messages','chat_id message_id decision github_called_at issue_number issue_url case_key group_key reason reply_to_id has_image has_document received_at',
     'decision',('chat','noise','issue','followup','needs_human','dry_run_issue','dry_run_needs_human','rate_limited'),
@@ -52,7 +58,7 @@ _register('rules','rules_deferred_ops','chat_id message_id topic_id')
 _register('rules','rules_notices','topic_id sequence ops_chat_id kind status notice_id','status',('sent',),(),('reserved','ambiguous','failed'))
 _register('rules','rules_decisions','id topic_id state fingerprint present_sources','state',('READY','APPEND','APPEND_CLOSED','NEED_INFO','MEDIA_ONLY','CHAT','HOLD','ANALYZE','STATUS','LIFECYCLE_QUESTION','RELATED'),(),(),('present_sources',))
 _register('rules','rules_batches','batch_id fingerprint')
-_register('rules','rules_batch_groups','batch_id ordinal plan status','status',('DONE','BLOCKED'),('PLANNED',),('RESERVED','AMBIGUOUS'),('plan',))
+_register('rules','rules_batch_groups','batch_id ordinal plan status','status',('DONE','BLOCKED'),('PLANNED','REPRO'),('RESERVED','AMBIGUOUS'),('plan',))
 _register('rules','rules_comments rules_append_completions','chat_id message_id status','status',('done',),(),('reserved','ambiguous','error'))
 _register('rules','rules_readonly_notices','chat_id message_id kind plan_id body_hash body')
 _register('rules','rules_lifecycle_questions','chat_id source_id topic_id parent_number repo plan_id batch_id ordinal')
@@ -65,10 +71,45 @@ _register('transition','rules_legacy_transitions','chat_id message_id source_sha
 _register('transition','rules_legacy_releases','chat_id message_id attestation',json_fields=('attestation',))
 _register('accounting','thinking_decisions thinking_decision_events','turn_key version record',json_fields=('record',))
 
+_register('rules','rules_creation_intents',
+    'intent_id topic_id caller batch_id batch_ordinal source_chat_id anchor_message_id repo plan plan_sha fingerprint '
+    'state write_kind created_at next_at eligible_since finished_at case_key group_key issue_receipt body_receipt notice_receipt',
+    'state',TERMINAL_STATES,PENDING_STATES,('ambiguous',),('plan','issue_receipt','body_receipt','notice_receipt'),
+    nullable_json=('issue_receipt','body_receipt','notice_receipt'),metadata=True,
+    checks=(('INVALID_BATCH_PAIR',BATCH_PAIR_CHECK),('INVALID_WRITE_KIND',WRITE_KIND_CHECK)))
+_register('rules','rules_creation_sources','intent_id chat_id message_id ref role digest owned',
+    checks=(('INVALID_SOURCE_OWNERSHIP',"owned IS 0 OR (owned IS 1 AND role!='context')"),))
+_register('rules','rules_creation_deferred',
+    'chat_id message_id intent_id received_at binding proof bundle_key replay_key disposition state',
+    'state',('done',),('waiting','released'),(),('binding','proof'),nullable_json=('proof',),metadata=True)
+_register('code_repro','code_repro_jobs',
+    'job_id kind intent_id batch_id batch_ordinal repo issue_number append_chat_id append_message_id source_refs '
+    'status worker_epoch crash_attempts created_at started_at finished_at',
+    'status',('done',),('queued','running'),(),('source_refs',),nullable_json=(),metadata=True,
+    checks=(('INVALID_BATCH_PAIR',BATCH_PAIR_CHECK),('INVALID_JOB_TARGET',JOB_KIND_CHECK),('INVALID_JOB_STATE',JOB_STATE_CHECK)))
+_register('code_repro','code_repro_runs',
+    'run_id job_id worker_epoch repo issue_number pins catalog_sha prompt_sha result outcome evidence evidence_sha '
+    'baseline_run_id delta status_target started_at finished_at published_at counters',
+    json_fields=('pins','result','delta','counters'),nullable_json=('pins','result','delta','counters'),metadata=True,
+    checks=(('INVALID_EVIDENCE_RECEIPT',RUN_EVIDENCE_CHECK),))
+_register('code_repro','code_repro_tool_calls','job_id worker_epoch seq tool signature outcome elapsed_ms created_at',
+    checks=(('INVALID_TOOL_METADATA',"typeof(seq)='integer' AND seq>=0 AND typeof(elapsed_ms)='integer' AND elapsed_ms>=0"),))
+_register('code_repro','code_repro_board_ops',
+    'job_id kind repo issue_number project_id field_id option_id item_id content_id stage status board_snapshot '
+    'read_snapshot receipt attempts next_at reason_code created_at reserved_at finished_at',
+    'status',('done','failed','skipped'),('queued',),('reserved','ambiguous'),('board_snapshot','read_snapshot','receipt'),
+    registry=DIAGNOSTIC_REGISTRY,nullable_json=('read_snapshot','receipt'),metadata=True)
+_register('code_repro','code_repro_comment_ops',
+    'job_id repo issue_number author marker body_sha comment_id status reserved_at finished_at',
+    'status',('done','failed'),(),('reserved','ambiguous'),registry=DIAGNOSTIC_REGISTRY)
+
 REGISTRY['followup_jobs']['text_fields']=('result',)
 REGISTRY['followup_analysis_retries']['text_fields']=('original_result',)
-REGISTRY['rules_topics']['enums']={'phase':('NEW','HOLD','WAITING','LEGACY_REVIEW')}
+REGISTRY['rules_topics']['enums']={'phase':('NEW','HOLD','WAITING','LEGACY_REVIEW','CREATE_CLAIMED')}
 REGISTRY['rules_lifecycle_answers']['enums']={'choice':('evidence','recurrence')}
+REGISTRY['rules_creation_sources']['enums']={'role':('current','context','pulled','ops')}
+REGISTRY['code_repro_runs']['text_fields']=('evidence',)
+DIAGNOSTIC_REGISTRY['code_repro_board_ops']['enums']={'stage':('locate','add','set'),'kind':('initial','promote')}
 
 ACTIONS={
  'RETAIN_LEGACY':'Retain original copy and legacy route; do not reset, replay or remove ledgers.',
@@ -150,6 +191,11 @@ def _category(connection,name,spec,limit):
             result['codes'].append('UNKNOWN_'+column.upper())
         basic_where='('+basic_where+') OR '+clause
         basic_params=(*basic_params,*allowed)
+    for code,check in spec['checks']:
+        clause=f'({check}) IS NOT TRUE'
+        if connection.execute('SELECT 1 FROM '+table+' WHERE '+clause+' LIMIT 1').fetchone():
+            result['codes'].append(code)
+        basic_where=f'({basic_where}) OR {clause}'
     result['invalid']=connection.execute('SELECT count(*) FROM '+table+' WHERE '+basic_where,basic_params).fetchone()[0]
     if spec['json_fields']:
         fields=','.join(_quoted(field) for field in spec['json_fields'])
@@ -160,7 +206,8 @@ def _category(connection,name,spec,limit):
         if limit is not None:
             query+=' LIMIT ?';params=(*params,limit+1)
         cursor=connection.execute(query,params)
-        nullable={'split_plan','plan','result','original_result'}
+        nullable=spec['nullable_json']
+        if nullable is None:nullable={'split_plan','plan','result','original_result'}
         malformed=0;used=0
         for index,row in enumerate(cursor):
             if limit is not None and index>=limit:result['truncated']=True;break
@@ -172,6 +219,15 @@ def _category(connection,name,spec,limit):
                         if used>8*1024*1024:result['truncated']=True;break
                     parsed=_json(value)
                     if not isinstance(parsed,(dict,list)):raise ValueError()
+                    if spec['metadata']:
+                        validate_metadata(parsed)
+                        if field=='source_refs':
+                            if (not isinstance(parsed,list) or not parsed or any(
+                                not isinstance(key,list) or len(key)!=2 or type(key[0]) is not int or key[0]==0
+                                or type(key[1]) is not int or key[1]<=0 for key in parsed)):
+                                raise ValueError()
+                        elif not isinstance(parsed,dict):
+                            raise ValueError()
                 except (ValueError,TypeError,UnicodeError):
                     malformed+=1
                     if not row[-1]:result['invalid']+=1
@@ -218,7 +274,7 @@ def _conversion(connection,tables,inventory,blockers):
     allowed={'messages','attachments','triage_topic_hydration'}
     if any(name not in allowed and row['total'] for name,row in inventory.items()):
         result.update(stage='HOLD_HISTORY_REQUIRES_RECONCILIATION',codes=['NONEMPTY_HISTORY'],actions=['RETAIN_LEGACY','RECONCILE_EXTERNAL']);return result
-    unknown=tables-set(REGISTRY)-{'sqlite_sequence'}
+    unknown=tables-set(REGISTRY)-set(DIAGNOSTIC_REGISTRY)-{'sqlite_sequence'}
     if any(connection.execute('SELECT 1 FROM '+_quoted(name)+' LIMIT 1').fetchone() for name in unknown):
         result['codes']=['UNSUPPORTED_HISTORY'];return result
     pending=connection.execute("SELECT chat_id,message_id,decision,github_called_at,case_key,group_key,reply_to_id FROM messages WHERE decision IN ('queued','classifying','in_case','pending','pending_review','error') LIMIT 2").fetchall()
@@ -245,10 +301,14 @@ def inspect(path,*,include_attachment_evidence=False,limit=MAX_ROWS):
     with isolated_snapshot(path) as (connection,digest):
         tables={r[0] for r in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if 'messages' not in tables:raise RulesHalt('MESSAGE_SCHEMA_UNKNOWN')
-        inventory={}
-        for name,spec in REGISTRY.items():
-            inventory[name]=(_category(connection,name,spec,limit) if name in tables else dict(family=spec['family'],schema='ABSENT_UNKNOWN',total=None,terminal=None,pending=None,uncertain=None,invalid=None,validation_complete=False,truncated=False,codes=['LEDGER_ABSENT']))
-        unknown={name for name in tables-set(REGISTRY) if not name.startswith('sqlite_')}
+        def summarize(registry):
+            return {name: (_category(connection,name,spec,limit) if name in tables else
+                    dict(family=spec['family'],schema='ABSENT_UNKNOWN',total=None,terminal=None,pending=None,
+                         uncertain=None,invalid=None,validation_complete=False,truncated=False,codes=['LEDGER_ABSENT']))
+                    for name,spec in registry.items()}
+        inventory=summarize(REGISTRY)
+        diagnostics=summarize(DIAGNOSTIC_REGISTRY)
+        unknown={name for name in tables-set(REGISTRY)-set(DIAGNOSTIC_REGISTRY) if not name.startswith('sqlite_')}
         internal={name for name in tables if name.startswith('sqlite_') and name!='sqlite_sequence'}
         internal_nonempty=sum(bool(connection.execute('SELECT 1 FROM '+_quoted(name)+' LIMIT 1').fetchone()) for name in sorted(internal)[:limit])
         unsupported=0
@@ -283,6 +343,7 @@ def inspect(path,*,include_attachment_evidence=False,limit=MAX_ROWS):
             present_ledgers_validated=not incomplete,schema_coverage_complete=not any(row['schema']=='ABSENT_UNKNOWN' for row in inventory.values()),
             absent_ledgers_unknown=True,snapshot_sha256=digest,one_isolated_snapshot=True),
             recovery_gate=gate,recovery_codes=sorted(set(recovery_codes)),counts=counts,inventory=inventory,
+            diagnostic_inventory=diagnostics,
             unsupported_history=dict(nonempty_tables=unsupported,truncated=len(unknown)>limit),
             sqlite_internal_history=dict(nonempty_tables=internal_nonempty,truncated=len(internal)>limit,converter_exempt=False),binding_codes=blockers,
             conversion=_conversion(connection,tables,inventory,blockers),operator_actions=ACTIONS)

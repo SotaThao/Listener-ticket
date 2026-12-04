@@ -6,6 +6,8 @@ import hashlib
 import os
 import sqlite3
 import threading
+from contextlib import contextmanager
+from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -15,6 +17,7 @@ from .followup_store import FollowupStoreMixin
 from .topic_store import TopicStoreMixin
 from .autonomy_store import AutonomyStoreMixin
 from .config import ConfigError
+from .rules_creation_store import ACTIVE_STATES_SQL, recovery_message_owner_sql
 
 USAGE_RETENTION_DAYS = 90
 GITHUB_AMBIGUOUS_ERROR = "GitHub có thể đã tạo issue — kiểm tra repo trước khi tạo lại"
@@ -124,7 +127,7 @@ class Store(FollowupStoreMixin, TopicStoreMixin, AutonomyStoreMixin):
         self.connection.row_factory = sqlite3.Row
         if str(path) != ":memory:":
             Path(path).chmod(0o600)
-        with self.connection:
+        with self._lock, self.connection:
             self.connection.execute("""
                 CREATE TABLE IF NOT EXISTS messages (
                     chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL,
@@ -231,30 +234,44 @@ class Store(FollowupStoreMixin, TopicStoreMixin, AutonomyStoreMixin):
             from . import classification_log, collection_log
             classification_log.init_store(self.connection)
             collection_log.init_store(self.connection, recover_pending=recover_pending)
+            from . import rules_creation_store, code_repro_store
+            if not self.connection.in_transaction:
+                self.connection.execute("BEGIN IMMEDIATE")
+            rules_creation_store.init_store(self.connection)
+            code_repro_store.init_store(self.connection)
             if recover_pending:
                 from .rules_pending_store import recover_parent_pulls
                 recover_parent_pulls(self)
                 self._recover_cases()
+                unowned = " AND NOT " + recovery_message_owner_sql("messages")
                 if self.connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='rules_deferred_ops'").fetchone():
                     self.connection.execute("""UPDATE messages SET decision='pending_review',
                         reason='rules_reply_deferred_during_effect'
                         WHERE decision IN ('queued','classifying') AND github_called_at IS NULL AND EXISTS (
                             SELECT 1 FROM rules_deferred_ops d WHERE d.chat_id=messages.chat_id
-                            AND d.message_id=messages.message_id)""")
+                            AND d.message_id=messages.message_id)""" + unowned)
                 self.connection.execute("""
                     UPDATE messages SET decision = 'error',
                     error = 'Interrupted processing; review before any manual retry',
                     processed_at = ?, latency_ms = COALESCE(latency_ms, 0)
                     WHERE decision = 'pending'
-                """, (self.clock().isoformat(),))
+                """ + unowned, (self.clock().isoformat(),))
                 self.connection.execute("""
                     UPDATE messages SET decision='error', error='Lặp lỗi khi xử lý, cần người xem',
                     type=NULL, confidence=NULL, title=NULL, summary=NULL, priority=NULL,
                     processed_at=? WHERE decision IN ('queued', 'classifying') AND attempts >= 2
-                """, (self.clock().isoformat(),))
+                """ + unowned, (self.clock().isoformat(),))
                 self.connection.execute("""
                     UPDATE messages SET decision='queued' WHERE decision='classifying' AND attempts < 2
-                """)
+                """ + unowned)
+
+    @contextmanager
+    def transaction(self) -> Iterator[sqlite3.Connection]:
+        """One short, locked write transaction for composing store SQL helpers."""
+        with self._lock:
+            self.connection.execute("BEGIN IMMEDIATE")
+            with self.connection:
+                yield self.connection
 
     def reserve_group_notice(self, chat_id, message_id, kind):
         """Commit the only transport attempt before sending; reserved is never retried."""
@@ -389,7 +406,9 @@ class Store(FollowupStoreMixin, TopicStoreMixin, AutonomyStoreMixin):
     def queued_messages(self):
         with self._lock:
             rows = self.connection.execute(
-                "SELECT * FROM messages WHERE decision='queued' ORDER BY received_at, chat_id, message_id"
+                "SELECT * FROM messages WHERE decision='queued' AND NOT "
+                + recovery_message_owner_sql("messages")
+                + " ORDER BY received_at, chat_id, message_id"
             ).fetchall()
         return [_to_message(row) for row in rows]
 
@@ -587,9 +606,13 @@ class Store(FollowupStoreMixin, TopicStoreMixin, AutonomyStoreMixin):
 
     def _recover_cases(self):
         """Never call GitHub twice for a case; re-analyze only when no call was made."""
-        rows = self.connection.execute(
-            "SELECT case_key, github_called_at, attempts FROM cases WHERE status='analyzing'"
-        ).fetchall()
+        owner = recovery_message_owner_sql("m")
+        rows = self.connection.execute(f"""
+            SELECT case_key, github_called_at, attempts FROM cases AS c WHERE status='analyzing'
+              AND NOT EXISTS (SELECT 1 FROM rules_creation_intents i
+                  WHERE i.case_key=c.case_key AND i.state IN {ACTIVE_STATES_SQL})
+              AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.case_key=c.case_key AND {owner})
+        """).fetchall()
         for row in rows:
             if row["github_called_at"] is not None:
                 self._mark_case_error(row["case_key"], GITHUB_AMBIGUOUS_ERROR + " (Interrupted)")

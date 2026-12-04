@@ -15,6 +15,10 @@ from urllib.parse import urlsplit
 
 from . import rules
 from . import secrets_store as secrets
+from .code_repro_store import MAX_CRASH_ATTEMPTS
+from .code_sync_status import DEFAULT_STATUS
+from .code_tools import ALLOWED_REFS, GITHUB_REPOS, TARGETS, GitTarget
+from .evidence_format import EVIDENCE_MAX_BYTES
 
 
 class ConfigError(ValueError):
@@ -159,6 +163,39 @@ class AssistantConfig:
 
 
 @dataclass(frozen=True)
+class CodeReproBoardConfig:
+    enabled: bool = False
+    owner: str = "SotaThao"
+    owner_type: str = "user"
+    number: int = 1
+    field: str = "Status"
+    todo: str = "Todo"
+    define: str = "Define"
+
+
+def _default_repro_repos() -> tuple[GitTarget, ...]:
+    return tuple(GitTarget(name, Path("/data/repos") / GITHUB_REPOS[name].split("/")[1],
+                           GITHUB_REPOS[name], ALLOWED_REFS[name]) for name in TARGETS)
+
+
+@dataclass(frozen=True)
+class CodeReproConfig:
+    enabled: bool = False
+    catalog_path: str = ""
+    catalog_sha256: str = ""
+    sync_status: str = DEFAULT_STATUS
+    sync_stale_after_h: float = 16
+    models: tuple[str, ...] = ("cx/gpt-6.1-sol", "ag/gemini-3.8-flash-medium")
+    model_call_timeout_s: float = 120
+    tool_call_timeout_s: float = 30
+    stall_rounds: int = 6
+    max_crash_attempts: int = MAX_CRASH_ATTEMPTS
+    evidence_max_bytes: int = EVIDENCE_MAX_BYTES
+    repos: tuple[GitTarget, ...] = field(default_factory=_default_repro_repos)
+    board: CodeReproBoardConfig = field(default_factory=CodeReproBoardConfig)
+
+
+@dataclass(frozen=True)
 class AdminConfig:
     bind: str
     password_hash_file: Path | None
@@ -201,6 +238,7 @@ class Config:
     admin: AdminConfig | None = field(default=None, repr=False)
     secrets: secrets.SecretPaths = field(default_factory=secrets.SecretPaths)
     required_secrets: frozenset[str] = frozenset()
+    code_repro: CodeReproConfig = field(default_factory=CodeReproConfig)
 
     def redacted(self) -> dict:
         result = asdict(self)
@@ -224,6 +262,10 @@ class Config:
         if self.assistant.github_token_file or self.assistant.github_repos:
             result['assistant']['github_repos'] = list(self.assistant.github_repos)
             result['assistant']['github_token_configured'] = bool(self.assistant.github_token)
+        result["code_repro"]["repos"] = {
+            repo.name: {"path": repo.path.as_posix(), "github": repo.github, "ref": repo.ref}
+            for repo in self.code_repro.repos
+        }
         for key in ("api_hash", "gh_token"):
             result[key] = {"length": len(getattr(self, key))}
         result["api_id"] = {"length": len(str(self.api_id))}
@@ -272,12 +314,12 @@ def _number(value, name, minimum, maximum=None):
     return float(value)
 
 
-def assistant_models(models):
+def assistant_models(models, *, field_name='assistant.models'):
     """Shared model allowlist validation for startup and offline preflight."""
     if (not isinstance(models, list) or len(models) != 2 or any(
             not isinstance(m, str) or not re.fullmatch(r'(ag|cx)/[A-Za-z0-9_.-]+', m)
             or m.casefold().startswith('ag/claude-') for m in models)):
-        raise ConfigError('assistant.models: expected two allowed ag/cx models')
+        raise ConfigError(f'{field_name}: expected two allowed ag/cx models')
     return tuple(models)
 
 
@@ -457,7 +499,15 @@ def load_config(path, environ=None, *, validate_only=False, include_admin=False,
         api_hash = read("tg-api-hash")
         gh_token = read("gh-token") or ""
         proxy_secret = read("tg-proxy-secret") or ""
-        router_key = read("router-key") if config.assistant.enabled else None
+        router_key = None
+        if config.assistant.enabled or config.code_repro.enabled:
+            try:
+                router_key = read("router-key")
+            except secrets.SecretError:
+                # Repro can finish with a technical fallback. Preserve the live
+                # assistant's required-secret contract and the repro-off path.
+                if not config.code_repro.enabled or "router-key" in config.required_secrets:
+                    raise
         # Owner decision 2026-11-27: the read-only assistant token may equal gh-token.
         assistant_token = read("assistant-github-token")
         if "model-key.json" in config.required_secrets:
@@ -504,6 +554,68 @@ def _validate_model_base_url(provider, base_url):
             validate_endpoint(provider, base_url)
     except (ProviderError, TypeError, ValueError, AttributeError):
         raise ConfigError("model.base_url: invalid endpoint") from None
+
+
+def _parse_code_repro(data: dict) -> CodeReproConfig:
+    def reject_unknown(table, allowed, name):
+        if table.keys() - allowed:
+            raise ConfigError(f"{name}: unknown configuration key")
+
+    def flag(table, name):
+        value = table.get("enabled", False)
+        if type(value) is not bool:
+            raise ConfigError(f"{name}.enabled: expected true or false")
+        return value
+
+    def path(table, key, name, default, *, empty=False):
+        value = _string(table, key, name, default=default, empty=empty)
+        if value and not (PurePosixPath(value).is_absolute() or Path(value).is_absolute()):
+            raise ConfigError(f"{name}: expected absolute path")
+        return value
+
+    table = _optional_table(data, "code_repro")
+    reject_unknown(table, CodeReproConfig.__dataclass_fields__.keys(), "code_repro")
+    repos_table = _optional_table(table, "repos")
+    reject_unknown(repos_table, set(TARGETS), "code_repro.repos")
+    repos = []
+    for target in _default_repro_repos():
+        values = _optional_table(repos_table, target.name)
+        name = f"code_repro.repos.{target.name}"
+        reject_unknown(values, {"path", "github", "ref"}, name)
+        if values.get("github", target.github) != target.github:
+            raise ConfigError(f"{name}.github: repository not allowed for target")
+        if values.get("ref", target.ref) != target.ref:
+            raise ConfigError(f"{name}.ref: ref not allowed for target")
+        repos.append(replace(target, path=Path(path(values, "path", f"{name}.path", target.path.as_posix()))))
+
+    board = _optional_table(table, "board")
+    reject_unknown(board, CodeReproBoardConfig.__dataclass_fields__.keys(), "code_repro.board")
+    labels = {key: _string(board, key, f"code_repro.board.{key}", default=getattr(CodeReproBoardConfig, key))
+              for key in ("owner", "owner_type", "field", "todo", "define")}
+    if labels["owner_type"] not in ("user", "organization"):
+        raise ConfigError("code_repro.board.owner_type: expected user or organization")
+    board_config = CodeReproBoardConfig(enabled=flag(board, "code_repro.board"), **labels,
+        number=_integer(board.get("number", CodeReproBoardConfig.number), "code_repro.board.number"))
+    cap = _integer(table.get("evidence_max_bytes", EVIDENCE_MAX_BYTES), "code_repro.evidence_max_bytes")
+    if cap > EVIDENCE_MAX_BYTES:
+        raise ConfigError("code_repro.evidence_max_bytes: exceeds Evidence limit")
+    crash_limit = _integer(table.get("max_crash_attempts", CodeReproConfig.max_crash_attempts),
+                           "code_repro.max_crash_attempts")
+    if crash_limit != CodeReproConfig.max_crash_attempts:
+        raise ConfigError("code_repro.max_crash_attempts: must be 2")
+    digest = _string(table, "catalog_sha256", "code_repro.catalog_sha256", empty=True, default="")
+    if digest and re.fullmatch(r"[0-9a-fA-F]{64}", digest) is None:
+        raise ConfigError("code_repro.catalog_sha256: expected SHA-256 digest")
+    timings = {key: _number(table.get(key, getattr(CodeReproConfig, key)), f"code_repro.{key}", .001)
+               for key in ("sync_stale_after_h", "model_call_timeout_s", "tool_call_timeout_s")}
+    return CodeReproConfig(
+        enabled=flag(table, "code_repro"),
+        catalog_path=path(table, "catalog_path", "code_repro.catalog_path", "", empty=True),
+        catalog_sha256=digest.lower(),
+        sync_status=path(table, "sync_status", "code_repro.sync_status", DEFAULT_STATUS),
+        models=assistant_models(table.get("models", list(CodeReproConfig.models)), field_name="code_repro.models"),
+        stall_rounds=_integer(table.get("stall_rounds", CodeReproConfig.stall_rounds), "code_repro.stall_rounds"),
+        max_crash_attempts=crash_limit, evidence_max_bytes=cap, repos=tuple(repos), board=board_config, **timings)
 
 
 def _parse_config(data, env, *, include_admin):
@@ -712,6 +824,7 @@ def _parse_config(data, env, *, include_admin):
                                   max_tool_calls=max_calls, **extra),
         admin=_parse_admin_config(data, paths, required) if include_admin else None,
         secrets=paths, required_secrets=required,
+        code_repro=_parse_code_repro(data),
     )
 
 
