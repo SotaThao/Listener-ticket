@@ -27,7 +27,7 @@ Tài liệu này mô tả phần người dùng nhìn thấy khi bot tự tái h
 ## 3. Phân tích
 
 - **Tái hiện ở GĐ1 là lần theo code, không chạy app** (Owner chốt 02/12/2026). Kết luận là "khả năng cao", không phải "đã tái hiện bằng chạy thật". Comment phải ghi rõ giới hạn này để không ai hiểu nhầm.
-- **Code phải là nhánh gốc mới nhất.** Trước mỗi lần tái hiện, bot cập nhật nhánh gốc của các repo và ghi commit SHA đã đọc. Nếu cập nhật lỗi, bot vẫn tái hiện trên commit đang có nhưng ghi cảnh báo "code có thể cũ". Nhánh gốc gồm:
+- **Code lấy từ nhánh gốc, đồng bộ theo lịch.** Theo quyết định Owner O12 (03/12/2026), code được đồng bộ **8 tiếng một lần** bằng lịch chạy nền, không cập nhật trước mỗi lần tái hiện, để giảm số lần gọi GitHub. Bot đọc commit đã có và mục Evidence ghi commit cùng **thời điểm đồng bộ gần nhất**; code có thể cũ hơn `master` tối đa khoảng 8 tiếng. Lần đồng bộ gần nhất lỗi hoặc quá cũ thì Evidence ghi cảnh báo "code có thể cũ". Nhánh gốc gồm:
   - BE `vlink-nexora`: `master`.
   - FE `vlink-nexora-fe` có **hai nhánh gốc**: `master` là **Webapp** (chạy trên trình duyệt), `app-master` là **App** mobile iOS/Android (Capacitor). Hai nhánh dùng chung phần lớn code nhưng lệch nhau hàng trăm commit: App có thêm lớp native (thông báo đẩy, cập nhật app, camera), Webapp có tính năng mới chưa sang App.
 - **Chọn đúng nền tảng FE.** Assistant xác định case xảy ra trên App hay Webapp từ nội dung chat (ví dụ "trên app", "iPhone", "Android", "trên web", "trình duyệt"). Nếu chưa rõ, bot đọc cả hai nhánh và ghi khác biệt nếu có. Mục Evidence luôn ghi nền tảng và nhánh đã đọc.

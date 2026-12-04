@@ -19,7 +19,7 @@
 | 0.2 | Owner chốt Q1–Q4 (§Câu hỏi mở) trước đợt 1 | ✅ 03/12/2026: theo đề xuất |
 | 0.3 | Owner chọn `executor · model · effort` cho từng stream đợt 1 | ✅ 03/12/2026: Codex `gpt-6.2-sol` · `max` cho cả S1, S2, S3. Quota: cả ba pool còn nhiều. Hồ sơ năng lực model quá hạn (Codex 03/11, Gemini 13/11), Owner chọn đi tiếp bằng số cũ |
 | 0.4 | Xác minh Git trên gw-01 ≥ 2.53 (`safe.directory` ở scope dòng lệnh) | ✅ 02/12/2026: `git version 2.53.0` |
-| 0.5 | Xác minh `startechai` đọc được `/opt/agentfleet/listener/.venv` (unit sync chạy code từ venv này) | ⏳ |
+| 0.5 | Xác minh `startechai` đọc được `/opt/agentfleet/listener/.venv` (unit sync chạy code từ venv này) | ✅ 03/12/2026 |
 
 ## Năm phát hiện từ code làm đổi cách chia
 
@@ -45,7 +45,7 @@ Thứ tự merge nội bộ S2: **S2-a** `code_redact.py` + phần nền `code_t
 
 | # | Cụm file | Do NOT touch | Phụ thuộc |
 |---|---|---|---|
-| S1 | MỚI `listener/src/tg_triage/code_sync_client.py`, `code_sync_service.py`, `systemd/tg-triage-code-sync.service`, `listener/tests/test_code_sync.py`, `listener/tests/test_code_sync_linux.py` · SỬA `deploy/agentfleet_deploy.py`, `deploy/README.md`, test deploy | Cụm S2, S3 · `secret_ipc.py`, `secretd.py`, `systemd/tg-triage.service`, `config.py`, `__main__.py`, `pyproject.toml`, Business DOCS, checker | Import `run_git/hardened_env/base_git_args/GitTarget` từ S2-a |
+| S1 | MỚI `listener/src/tg_triage/code_sync_status.py`, `code_sync_service.py`, `systemd/tg-triage-code-sync.service`, `systemd/tg-triage-code-sync.timer`, `listener/tests/test_code_sync.py`, `listener/tests/test_code_sync_linux.py` · SỬA `deploy/agentfleet_deploy.py`, `deploy/README.md`, test deploy | Cụm S2, S3 · `secret_ipc.py`, `secretd.py`, `systemd/tg-triage.service`, `config.py`, `__main__.py`, `pyproject.toml`, Business DOCS, checker | Import `run_git/hardened_env/base_git_args/GitTarget` từ S2-a |
 | S2 | MỚI `code_redact.py`, `code_tools.py`, `code_catalog.py`, `evidence_format.py`, `listener/assistant/nexora-modules.json` (copy nguyên byte từ `Docs/02-engineering/code-repro-noissue_module-catalog_261202_v1.0.0.json`), `listener/templates/github-ticket/evidence.md`, `evidence-update.md`, test mới · SỬA `ticket_templates.py` (chỉ thêm 2 entry `CATALOG`), `listener/pyproject.toml` (2 dòng data-files), `tests/test_ticket_templates.py`, `tests/test_assistant_pack_runtime.py` | Cụm S1, S3 · `issue_format.py` (chỉ import `sanitize/redact/line_safe`), `config.py`, `group-replies.md`, mọi `rules_*`/`pipeline`/`store`, checker, Business DOCS | Không |
 | S3 | MỚI `github_projects.py`, `tests/test_github_projects.py` · SỬA `github_issues.py` (chỉ thêm method), `tests/test_github_issues.py` | Cụm S1, S2 · `secret_verify.py`, `secrets_store.py`, `secret_ipc.py`, method hiện có của `GitHubIssues` | Không |
 
@@ -64,9 +64,9 @@ Câu bắt buộc trong prompt từng stream: *"Shape/chữ ký tại `<X>` do f
 | Danh mục | `code_catalog.py` + `listener/assistant/nexora-modules.json` | `load(path=None, *, expected_sha256="", live)->Catalog(source, sha256, commits)`; `.prefilter(text,*,platform,limit=10)`; `.expand_links(selected)`; `.scope_paths(target, ids)`; `normalize_vi(text)`; `CatalogError` | S2, W2-D, W2-A |
 | Contract/render Evidence | `evidence_format.py` | `CONTRACT="code_repro/v1"`; hằng `MAX_EXCERPTS=3, MAX_EXCERPT_LINES=15, MAX_TEXT=600, MAX_FLOW=8, MAX_QUESTIONS=5, EVIDENCE_MAX_BYTES=16384, BODY_MAX_CHARS=65536`; `validate_result`, `ReproResult`, `render_evidence`, `render_update`, `compose_body`, `compute_delta`, `status_target`, `code_link`, `evidence_marker(run_id)`, `update_marker(job_id)`, `EvidenceTooLarge` | W2-B, W2-E |
 | Template | `ticket_templates.CATALOG` | Thêm `evidence.md`, `evidence-update.md`; không nằm trong `NUMBERED` | S2 |
-| Socket/IPC sync | `code_sync_client.py` | `DEFAULT_SOCKET=/run/tg-triage-code-sync/sync.sock`; frame u32 BE + JSON strict ≤ 4096 B, một frame mỗi chiều; request `{"v":1,"op":"sync"}`; response theo Q1; `SYNC_CODES={ok,busy,auth,timeout,invalid_repo,fetch_failed}`; deadline server 165 s / client 180 s | S1, W2-D |
-| API client sync | `code_sync_client.py` | `SyncCall(path, timeout_s=180, server_user="startechai")`: `.run()->dict[github, RepoSync]`, `.cancel()`; `SyncUnavailable.code ∈ {unavailable, peer, protocol, timeout, cancelled}` | W2-D |
-| Unit sync | `systemd/tg-triage-code-sync.service` | `User=startechai`, `Group=tglistener`, `RuntimeDirectory=tg-triage-code-sync`, `RuntimeDirectoryMode=0750`, `UMask=0027`, `Type=notify`, `ExecStart=… -m tg_triage.code_sync_service`, không có `.socket` | S1, deploy |
+| File trạng thái sync (O12, thay IPC socket) | `code_sync_service.py` (ghi) | `/var/lib/tg-triage-code-sync/status.json`, `startechai:tglistener` 0640, thư mục 0750; ghi nguyên tử (temp cùng thư mục + fsync + replace + fsync thư mục); shape `{"v":1,"started_at","finished_at","repos":{"<github>":{"code","refs"?}}}`, `refs` chỉ có khi `code=ok`; không chứa path/stderr/token; exit 0 khi đã chạy (kể cả lỗi từng repo), exit 2 khi lỗi cấu hình cố định; deadline chung 165 s | S1, W2-D |
+| API đọc trạng thái sync | `code_sync_status.py` | `DEFAULT_STATUS="/var/lib/tg-triage-code-sync/status.json"`, `MAX_STATUS_BYTES=4096`, `SYNC_CODES={ok,auth,timeout,invalid_repo,fetch_failed}`; `read_sync_status(path=DEFAULT_STATUS)->SyncStatus(started_at, finished_at, repos: dict[github, RepoSync(github, code, refs)])`; `SyncStatusError.code ∈ {missing, unreadable, invalid}`. Không còn `code_sync_client.py`/`SyncCall`/`busy` | W2-D |
+| Unit + timer sync | `systemd/tg-triage-code-sync.service` + `.timer` | Service: `Type=oneshot`, `User=startechai`, `Group=tglistener`, `StateDirectory=tg-triage-code-sync`, `StateDirectoryMode=0750`, `UMask=0027`, `ExecStart=… -I -B -m tg_triage.code_sync_service`, `InaccessiblePaths=` theo O13, `ReadWritePaths` chỉ `.git/{objects,refs,logs,packed-refs}`. Timer: `OnCalendar=*-*-* 00/8:00:00`, `Persistent=true`, `RandomizedDelaySec=10min`, `AccuracySec=1min`. Deploy cài nhưng không enable (Q3) | S1, deploy |
 | GitHub Projects | `github_projects.py` | `BoardRef`, `GitHubProjects(token, *, opener=None, timeout=15)`: `.resolve_board`, `.locate_item`, `.add_item`, `.set_status`, `.read_item`; `ProjectsError(code ∈ {forbidden, not_found, invalid, rate_limited, transport, ambiguous}, proven_not_written)` | W2-E |
 | Đọc lại issue/comment | `github_issues.py` (chỉ thêm) | `issue_node(number)->str`, `list_comments(number, *, max_pages)`, `get_comment(comment_id)` | W2-B, W2-E |
 | `[code_repro]` TOML + dataclass | `config.py` (W2-A) | Đúng Engineering Doc §4.2; đợt 1 không đọc config, nhận tham số tường minh | W2 |
@@ -79,7 +79,7 @@ Lệnh chung (từ `listener/`): `PYTHONPATH="src;C:/Users/AD/Documents/GitHub/A
 
 | Stream | Test trên Windows | Test chỉ Linux (gw-01) | Kiểm |
 |---|---|---|---|
-| S1 | `tests.test_code_sync`: frame, giới hạn 4096 B, JSON lạ, shape request/response, argv fetch (refspec tường minh, `--atomic --refmap= --no-tags --no-write-fetch-head …`), env đã scrub, lint unit file | `tests.test_code_sync_linux`: AF_UNIX thật, `SO_PEERCRED` sai UID fail closed hai đầu, socket 0660, không follow symlink khi dọn socket, khoá một instance, deadline, `cancel()`; fetch thật từ bare repo cục bộ ⇒ chỉ remote-tracking ref đổi | Hai module + `deploy.test_listener_deploy_lock` + full suite |
+| S1 | `tests.test_code_sync`: ghi/đọc `status.json` (round-trip, giới hạn 4096 B, khoá trùng, NaN, SHA 40 hex, ref/mã ngoài allowlist), argv fetch (refspec tường minh, `--atomic --refmap= --no-tags --no-write-fetch-head …`, thứ tự `credential.helper`), env đã scrub, `repos.toml`, lint unit + timer (`InaccessiblePaths`, `OnCalendar`), deploy với timer (mask, rollback khôi phục trạng thái) | `tests.test_code_sync_linux`: ghi nguyên tử + quyền file, khoá một instance, dọn `*.lock` cũ chỉ dưới `refs/remotes/origin/`; fetch thật từ bare repo cục bộ ⇒ chỉ remote-tracking ref đổi, HEAD/index/config/`packed-refs` không đổi | Hai module + `deploy.test_listener_deploy_lock` + full suite |
 | S2 | `tests.test_code_redact`, `tests.test_code_tools`, `tests.test_code_catalog`, `tests.test_evidence_format`, `tests.test_ticket_templates`, `tests.test_packaging`, `tests.test_assistant_pack_runtime` | `tests.test_code_tools_git` (repo thật, replace object, fsmonitor/textconv trong config, file deny, binary, blob > 1 MiB, `safe.directory` scope dòng lệnh) | Full suite + checker |
 | S3 | `tests.test_github_projects` (opener giả: user/org, single-select, phân trang, `errors` ở HTTP 200 ⇒ `ambiguous`, lỗi validation ⇒ `proven_not_written`, byte cap, không redirect, timeout), `tests.test_github_issues` | — | Hai module + full suite |
 
@@ -167,6 +167,19 @@ Sau 4 vòng sửa `code_redact` (review GATE 0b vòng 4 vẫn CHANGES_NEEDED), O
   - YAML: mapping/list lồng dưới key secret (chỉ dòng con đầu bị che), `- password: …`.
   - Khác: INI/properties không nháy, field private TS `#apiKey`, `--password=…`, `.Equals("…")`, getter trả literal, Dockerfile `ENV API_TOKEN …`.
 - **Cổng P3 bắt buộc trước khi bật:** quét toàn bộ blob của BE `master`, FE `master`, FE `app-master` bằng `code_redact` + thêm bộ phát hiện rộng (regex theo tên khoá thô, như vòng 1–2) để liệt kê **dòng nghi vấn chưa bị che**; Owner duyệt danh sách. Có secret thật chưa che ⇒ thêm file/đường dẫn vào deny list hoặc sửa luật trước khi bật.
+
+### Quyết định Owner O12–O13 (03/12/2026): sync theo lịch, chạy bằng startechai có chặn socket
+
+- **O12:** timer systemd chạy `git fetch` **8 tiếng/lần**; bot không gọi sync. Bỏ IPC socket (client/server, `SO_PEERCRED`, frame JSON) khỏi S1. Thay hai dòng "Socket/IPC sync" và "API client sync" của bảng tài nguyên bằng **file trạng thái**:
+  - File sở hữu: `code_sync_status.py` (đọc) + `code_sync_service.py` (ghi), đường dẫn `/var/lib/tg-triage-code-sync/status.json` (`startechai:tglistener` 0640, thư mục 0750).
+  - Shape: `{"v":1,"started_at":"<UTC ISO>","finished_at":"<UTC ISO>","repos":{"<github>":{"code":"ok|auth|timeout|fetch_failed|invalid_repo","refs":{"refs/remotes/origin/master":"<40hex>",…}}}}`; ghi nguyên tử (temp + fsync + rename).
+  - API đọc: `read_sync_status(path=DEFAULT_STATUS) -> SyncStatus(started_at, finished_at, repos: dict[github, RepoSync(github, code, refs)])`, lỗi `SyncStatusError(code ∈ {missing, unreadable, invalid})`. W2-D dùng để ghi "đồng bộ lúc …" và cờ `stale` (thiếu file, lỗi, hoặc quá 2 chu kỳ).
+- **O13:** unit chạy bằng `startechai`; bắt buộc `InaccessiblePaths=` cho `/run/docker.sock`, `/var/run/docker.sock`, `/run/containerd`, `/var/snap/lxd`, `/var/lib/lxd`, `/run/libvirt`, `/var/log`, `/run/log/journal` (dạng `-` nếu không tồn tại), `NoNewPrivileges=yes`, `PrivateDevices=yes`; runbook đối chiếu `id startechai`.
+- Đã xác minh gw-01 (03/12/2026): `startechai` thuộc `adm, sudo, lxd, docker, …`; `remote.origin.url` của hai clone không chứa token; `startechai` đọc được venv bot (Phase 0.5 ✅).
+- Review GATE 0b S1 vòng 2 (04/12/2026): **APPROVED**, 4 MINOR. Owner chọn:
+  - Sửa ngay: (1) runbook kiểm `.git/config` bắt thêm `url.*` (token nằm trong tên khoá `insteadOf`), `http.*`, `remote.*.proxy` + lệnh quét giá trị chỉ in verdict; (3) chặn thêm `-/run/cups -/var/run/cups` vì `startechai` thuộc `lpadmin`; (4) bảng tài nguyên chuyển sang file trạng thái.
+  - **Treo, define khi có dữ liệu vận hành:** (2) timer có thể bắn đúng lúc deploy thay venv ⇒ lượt sync đó hỏng, `status.json` cũ thêm 8 tiếng mà cờ `stale` (quá 2 chu kỳ) chưa báo. Hướng sửa đã nêu: `systemctl stop` timer (không disable) trước khi dừng bot, khôi phục `ActiveState` ở cả nhánh thành công/thất bại. Xem lại sau P3 khi có log chạy thật.
+  - Đề xuất không bắt buộc: backup unit file cùng code để rollback trả cả unit cũ (chưa tác động vì đây là bản đầu có sync).
 
 ## Dependencies & Blockers
 
