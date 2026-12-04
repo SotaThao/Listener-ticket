@@ -120,7 +120,7 @@ Mỗi bước: an toàn khi `enabled=false` (chạy luồng cũ); full suite Win
 
 - GATE 0b bắt buộc cho cả S1 (quyền, credential, deploy), S2 (rò secret), S3 (ghi Projects) và toàn bộ đợt 2.
 - Tầng dùng chung, mỗi tầng chỉ một stream đụng: `github_issues.py` chỉ S3 (chỉ thêm; `_issue_request` đọc contextvar `thinking.CURRENT`, gọi từ thread worker ở đợt 2 thì contextvar phải rỗng); `ticket_templates.py` và `pyproject.toml` chỉ S2; `config.py`, `__main__.py`, `secret_*` không stream nào ở đợt 1.
-- Deploy S1: unit sync chạy code từ venv listener dưới `startechai` ⇒ phải restart unit sau khi đổi venv; rollback về bản không có `code_sync_service` phải stop/disable unit.
+- Deploy S1: service sync là oneshot do timer kích, chạy code từ venv listener dưới `startechai` ⇒ không cần restart sau khi đổi venv (lượt kế tiếp tự dùng code mới); deploy chờ lượt đang chạy xong (tối đa 180 s). Rollback về bản không có `code_sync_service` phải stop + disable timer và stop service trước khi đổi code. Còn treo lỗi 2 (timer bắn đúng lúc thay venv) — xem §O12–O13.
 - Đổi template làm đổi `templates.fingerprint` (hiện chỉ log). Rules fingerprint không gồm templates nên batch cache không bị coi là đổi.
 
 ## Câu hỏi mở
@@ -154,6 +154,7 @@ Phân việc:
 "Đây là phần log ticket để team tiến hành thực hiện nên sẽ không có phần che secret khi log ticket. Yêu cầu log đầy đủ thông tin từ chat." Mở rộng O9:
 - Body ticket ghi **nguyên văn** nội dung chat, **không che gì** (kể cả mật khẩu/token nếu người báo dán vào chat). Vẫn giữ `sanitize`/`line_safe` chống chèn Markdown/mention.
 - **Điều kiện:** repo ticket phải **private**. Owner chuyển `PersonalProjectJob/telegram-agent` sang private (việc của Owner, ghi nhận 03/12/2026 repo đang public). Bot kiểm lúc khởi động (`GET /repos/{repo}` → `private`): repo public thì giữ che như TG-31 hiện tại và log cảnh báo.
+- **Cập nhật 04/12/2026 (Owner):** "Repo hiện tại cứ public, sau khi chuyển deploy sẽ tự động chuyển private." ⇒ trong giai đoạn còn public, nhánh che của TG-31 là hành vi đúng; khi deploy thì repo chuyển private và bot tự chuyển sang ghi đầy đủ ở lần khởi động kế tiếp. Không cần thêm cơ chế nào ngoài phép kiểm lúc khởi động.
 - Làm ở **W2-B** (`issue_format`, kiểm private lúc khởi động) và **W2-F** (TG-31 trong Business DOCS + Rulebook).
 - Mục Evidence (dựng từ code Nexora) vẫn theo O11.
 
@@ -180,6 +181,13 @@ Sau 4 vòng sửa `code_redact` (review GATE 0b vòng 4 vẫn CHANGES_NEEDED), O
   - Sửa ngay: (1) runbook kiểm `.git/config` bắt thêm `url.*` (token nằm trong tên khoá `insteadOf`), `http.*`, `remote.*.proxy` + lệnh quét giá trị chỉ in verdict; (3) chặn thêm `-/run/cups -/var/run/cups` vì `startechai` thuộc `lpadmin`; (4) bảng tài nguyên chuyển sang file trạng thái.
   - **Treo, define khi có dữ liệu vận hành:** (2) timer có thể bắn đúng lúc deploy thay venv ⇒ lượt sync đó hỏng, `status.json` cũ thêm 8 tiếng mà cờ `stale` (quá 2 chu kỳ) chưa báo. Hướng sửa đã nêu: `systemctl stop` timer (không disable) trước khi dừng bot, khôi phục `ActiveState` ở cả nhánh thành công/thất bại. Xem lại sau P3 khi có log chạy thật.
   - Đề xuất không bắt buộc: backup unit file cùng code để rollback trả cả unit cũ (chưa tác động vì đây là bản đầu có sync).
+
+### Quyết định Owner 04/12/2026: thứ tự tới go-live
+
+- "GĐ1 tạm thời không sửa gì cả, tập trung triển khai giai đoạn 2 để golive." ⇒ trong đợt 2 không đổi luật/hành vi GĐ1 (Status, `status_target`, contract v1).
+- "Chạy xong đợt 2 sẽ triển khai thay đổi vào đợt 1 các feedback để đồng bộ feature." ⇒ sau W2-F mở một bước **đồng bộ feedback** vào code đợt 1, gồm ít nhất: Status tách UI/UX vs logic khi chỉ dựa vào code (Master Doc GĐ2 §10 "Status v2"), các MINOR treo (lỗi 2 timer S1), O11 nếu Owner mở lại.
+- "MCP làm trước golive để run workflow hoàn chỉnh." ⇒ giữ Q4 của Knowledge MCP: **W2-D chờ Knowledge MCP Phase 1**; go-live chỉ sau khi workflow chạy qua MCP.
+- GĐ2 (tái hiện chạy thật) cắm vào cùng đường ống đợt 2: Master Doc `../00-master/code-repro-runtime-noissue_master_261204_v1.0.0.md`. Cổng P3 gộp GĐ1 + GĐ2 thành một lần trước go-live.
 
 ## Dependencies & Blockers
 

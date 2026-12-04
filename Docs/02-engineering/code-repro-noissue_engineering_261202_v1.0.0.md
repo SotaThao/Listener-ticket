@@ -181,8 +181,8 @@ O4 áp ở P2, không sửa Business DOCS trong lần duyệt thiết kế này.
 enabled = false
 catalog_path = ""                         # rỗng = catalog đóng gói
 catalog_sha256 = ""                       # receipt hash cho override live
-sync_socket = "/run/tg-triage-code-sync/sync.sock"
-sync_timeout_s = 180
+sync_status = "/var/lib/tg-triage-code-sync/status.json"   # O12: bot chỉ đọc file trạng thái
+sync_stale_after_h = 16                   # quá 2 chu kỳ timer 8 tiếng ⇒ cờ stale
 models = ["cx/gpt-6.1-sol", "ag/gemini-3.8-flash-medium"]
 model_call_timeout_s = 120
 tool_call_timeout_s = 30
