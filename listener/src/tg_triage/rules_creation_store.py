@@ -230,14 +230,14 @@ _UPLOAD_AMBIGUOUS_SQL = """EXISTS (
         OR (a.status='uploaded' AND a.case_key=rules_creation_intents.case_key AND (
             length(a.asset_name)=0 OR NOT EXISTS (
                 SELECT 1 FROM rules_creation_sources s
-                WHERE s.intent_id=rules_creation_intents.intent_id AND s.role='current'
+                WHERE s.intent_id=rules_creation_intents.intent_id AND s.role IN ('current','pulled','ops')
                   AND s.message_id=a.message_id AND (s.chat_id=a.chat_id OR a.chat_id IS NULL)
             )
         )))
       AND (a.case_key IN (rules_creation_intents.case_key,rules_creation_intents.group_key)
         OR EXISTS (
             SELECT 1 FROM rules_creation_sources s
-            WHERE s.intent_id=rules_creation_intents.intent_id AND s.role='current'
+            WHERE s.intent_id=rules_creation_intents.intent_id AND s.role IN ('current','pulled','ops')
               AND s.message_id=a.message_id AND (s.chat_id=a.chat_id
                   OR (a.chat_id IS NULL AND a.case_key=rules_creation_intents.topic_id))
         ))

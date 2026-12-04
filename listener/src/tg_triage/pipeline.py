@@ -27,16 +27,18 @@ import re
 import threading
 import time
 from dataclasses import dataclass, replace
-from datetime import timezone
+from datetime import datetime, timedelta, timezone
 
 from . import group_notices, reactions, rules
-from .attachments import AttachmentProcessor, AttachmentResult
+from .attachments import AttachmentProcessor, AttachmentResult, creation_source_evidence_allowed
 from .issue_format import format_issue
 from .ticket_templates import active
 from .models import (CaseAnalysis, Classification, Decision, ISSUE_TYPES, PRIORITIES, TICKET_CATEGORIES,
                      TICKET_TYPES, TopicGroup, VERDICTS, canonical_category)
 
 LOG = logging.getLogger(__name__)
+CREATION_WAIT_BOUNDARIES = 3
+CREATION_WAIT_AGE = timedelta(seconds=60)
 
 
 def _related_body(body, repo, number):
@@ -220,6 +222,21 @@ def _legacy_analysis(value, messages):
 
 class Pipeline:
     @property
+    def creation_source_evidence_allowed(self) -> bool:
+        return creation_source_evidence_allowed(self.config.gh_repo)
+
+    @property
+    def private_creation_chat_allowed(self) -> bool:
+        if not self._private_chat_allowed:
+            return False
+        from .github_issues import GitHubError
+
+        try:
+            return self.github.private_creation_destination_verified() is True
+        except GitHubError:
+            return False
+
+    @property
     def notice_sender(self):
         return self._notice_sender
 
@@ -247,7 +264,7 @@ class Pipeline:
 
     def __init__(self, config, store, classifier, github=None, *, timer=time.monotonic,
                  uploader=None, downloader=None, reactor=None, notice_sender=None, notice_editor=None,
-                 rules_snapshot=None, assistant_pack=None):
+                 rules_snapshot=None, assistant_pack=None, private_chat_allowed=False):
         self.config = config
         self.reactor = reactor
         self.notice_sender = notice_sender
@@ -264,6 +281,9 @@ class Pipeline:
         self.store = store
         self.classifier = classifier
         self.github = github
+        self._private_chat_allowed = (private_chat_allowed is True
+                                      and config.code_repro.enabled and config.mode == 'live'
+                                      and self.creation_source_evidence_allowed)
         self.timer = timer
         self.assistant_runtime = None
         if config.decision_rules_enabled and config.assistant.enabled:
@@ -277,6 +297,7 @@ class Pipeline:
             store.assistant_runtime = self.assistant_runtime
         self._lock = threading.Lock()
         self._prepared_images = None
+        self._creation_busy_skips = {}
         if config.autonomous_enabled:
             self.store.enable_topic_registry()
             self.store.enable_autonomy()
@@ -342,7 +363,8 @@ class Pipeline:
                     from .rules_pending_store import RulesHalt
                     raise RulesHalt('unresolved ambiguous operation; Owner inspection required')
                 from .rules_intake import sweep
-                return sweep(self, exclude_chat_ids=frozenset(exclude_chat_ids))
+                self._observe_creation_wait(exclude_chat_ids)
+                return sweep(self, exclude_chat_ids=exclude_chat_ids)
             from .followups import sweep
             sweep(self,exclude_chat_ids=exclude_chat_ids) if exclude_chat_ids else sweep(self)
             if self.config.autonomous_enabled:
@@ -491,10 +513,12 @@ class Pipeline:
         return tuple(dict.fromkeys(
             value for value in analysis.key_message_ids if type(value) is int and value in present))
 
-    def _images(self, case_key, messages, *, live, document_reads=(), asset_proofs=None):
+    def _images(self, case_key, messages, *, live, document_reads=(), asset_proofs=None, intent_id=None):
         try:
-            options=dict(prepared=self._prepared_images,document_reads=document_reads)
+            options=dict(prepared=self._prepared_images if intent_id is None else None,
+                         document_reads=document_reads)
             if asset_proofs is not None: options['asset_proofs']=asset_proofs
+            if intent_id is not None: options['intent_id']=intent_id
             result=self.attachments.process(case_key,messages,live=live,**options)
             if asset_proofs is not None and not isinstance(result,AttachmentResult):
                 from .rules_pending_store import RulesHalt
@@ -508,10 +532,72 @@ class Pipeline:
                 raise
             from .rules_pending_store import RulesHalt
             if isinstance(error,RulesHalt): raise
+            if intent_id is not None:
+                raise RulesHalt('creation attachment state could not be verified') from None
             if asset_proofs is not None:
                 raise RulesHalt('required attachment processing or proof unavailable; write refused') from None
             LOG.warning("Attachments failed exception=%s", type(error).__name__)
             return AttachmentResult(notes=[f"Ảnh đính kèm không tải được: {type(error).__name__}"])
+
+    def _observe_creation_wait(self, busy_chat_ids):
+        """Count only eligible work skipped at a tick or an intake boundary."""
+        if self.config.mode != 'live' or not self.config.code_repro.enabled or not busy_chat_ids:
+            return None
+        from .rules_creation_store import utc_timestamp
+
+        store = self.store
+        now = store.clock()
+        stamp = utc_timestamp(now)
+        with store.transaction() as db:
+            can_create = (self.github is not None and self.notice_sender is not None
+                          and store.count_recent_issues() < self.config.max_issues_per_hour)
+            if not can_create:
+                db.execute("""UPDATE rules_creation_intents SET eligible_since=NULL
+                    WHERE state IN ('parked','posting') AND write_kind IS NOT 'escalation'
+                    AND eligible_since IS NOT NULL""")
+            ready = db.execute("""SELECT i.intent_id,i.source_chat_id,i.eligible_since
+                FROM rules_creation_intents i JOIN code_repro_jobs j ON j.intent_id=i.intent_id
+                WHERE j.kind='create' AND j.status='done'
+                AND i.state IN ('parked','posting','issue_proven')
+                AND (i.next_at IS NULL OR i.next_at<=?)
+                AND (? OR i.state='issue_proven' OR i.write_kind='escalation')
+                ORDER BY COALESCE(i.eligible_since,?), i.created_at, i.intent_id""",
+                (stamp, can_create, stamp)).fetchall()
+            busy = [row for row in ready if row['source_chat_id'] in busy_chat_ids]
+            db.executemany("""UPDATE rules_creation_intents SET eligible_since=?
+                WHERE intent_id=? AND eligible_since IS NULL""",
+                ((stamp, row['intent_id']) for row in busy))
+        old = self._creation_busy_skips
+        self._creation_busy_skips = {row['intent_id']: old[row['intent_id']]
+                                     for row in ready if row['intent_id'] in old}
+        aged = None
+        for row in busy:
+            intent_id = row['intent_id']
+            skips = self._creation_busy_skips.get(intent_id, 0) + 1
+            self._creation_busy_skips[intent_id] = skips
+            age = now - datetime.fromisoformat(row['eligible_since'] or stamp)
+            if aged is None and (skips >= CREATION_WAIT_BOUNDARIES or age >= CREATION_WAIT_AGE):
+                aged = intent_id
+        return aged
+
+    def resume_aged_creation(self, busy_chat_ids):
+        """Allow at most one specific aged intent after an intake batch."""
+        if (self.rules_pending is None or self.config.mode != 'live'
+                or not self.config.code_repro.enabled or not busy_chat_ids):
+            return None
+        from .rules_intake import sweep
+        from .rules_pending_store import RulesHalt
+
+        with self._lock:
+            if self.rules_pending.unresolved_ambiguity():
+                raise RulesHalt('unresolved ambiguous operation; Owner inspection required')
+            intent_id = self._observe_creation_wait(busy_chat_ids)
+            if intent_id is None:
+                from .rules_creation_flow import resume_creation
+
+                return resume_creation(self, exclude_chat_ids=busy_chat_ids)
+            self._creation_busy_skips.pop(intent_id, None)
+            return next(iter(sweep(self, exclude_chat_ids=busy_chat_ids, aged_intent_id=intent_id)), None)
 
     # ---- planning: split a closed window into groups (12.9) ----------------------------
 
@@ -944,16 +1030,21 @@ class Pipeline:
                 # Images go first so the issue can embed their URLs (12.8).
                 found = self._images(plan.key, plan.evidence_messages or plan.messages, live=True,document_reads=plan.document_reads)
             trusted = (plan.clarify is None or plan.action != "needs_human" or plan.typed)
+            private_chat = self.private_creation_chat_allowed
             issue = format_issue(
                 first, plan.classification if trusted else None, plan.tier,
                 plan.action == "needs_human", self.config.ollama.model,
                 case_messages=plan.evidence_messages or plan.messages, key_message_ids=plan.key_ids, images=found.images,
                 documents=found.documents, notes=found.notes, clarify=plan.clarify, text=plan.text,
                 max_quoted=len(plan.evidence_messages or plan.messages), details=plan.details if plan.details is not None else {},
-                rule_id=plan.rule_id)
+                rule_id=plan.rule_id, private_chat=private_chat,
+                public_repro=self.config.code_repro.enabled and not private_chat)
             if type(plan.related_issue_number) is int and plan.related_issue_number>0:
                 issue=replace(issue,body=_related_body(issue.body,self.config.gh_repo,plan.related_issue_number))
-            if not self.store.reserve_github_call(first, self.config.max_issues_per_hour):
+            from .evidence_format import BODY_MAX_CHARS
+            if private_chat and len(issue.body) > BODY_MAX_CHARS:
+                result = replace(result, decision="pending_review", reason="rules_issue_body_too_large")
+            elif not self.store.reserve_github_call(first, self.config.max_issues_per_hour):
                 result = replace(result, decision="rate_limited")
                 LOG.warning("Rate limit chat_id=%s message_id=%s", first.chat_id, first.message_id)
             else:

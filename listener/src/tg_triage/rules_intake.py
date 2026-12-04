@@ -629,7 +629,17 @@ def _process_single_with_images(pipeline, message, *, held=False):
     refs = {pair:ref for ref,pair in pending.sources(topic).items()}
     present = {name:Field(field.value,tuple(refs[(message.chat_id,mid)] for mid in field.source_ids))
                for name,field in decision.present.items()}
-    pending.record_decision(topic,replace(decision,present=present))
+    journal = replace(decision, present=present)
+    if decision.state == 'READY':
+        from .rules_creation_flow import park_ready_creation
+        parked = park_ready_creation(pipeline, message, topic, journal, caller='single',
+                                     members=[message], document_reads=document_reader.proof(documents),
+                                     attempt=attempt)
+        if parked is not None:
+            if parked.reason == 'rules_pending_changed':
+                pending.finish_attempt(topic, attempt)
+            return parked
+    pending.record_decision(topic,journal)
     if decision.state in ('ANALYZE', 'STATUS'):
         from .pipeline import Plan
         pipeline._acknowledge(Plan(topic,[message],message,'rule','pending_review'))
@@ -1951,24 +1961,36 @@ def _decide_batch(pipeline, sources, batch_id, proofs, documents, images, contex
 
 def _reject_decide_plan(pipeline, sources, batch_id, reason):
     from .models import Decision
+    from .rules_creation_store import owned_source
+    from .store import _to_message
 
     pending = pipeline.rules_pending
-    if not pending.block_planned_batch(batch_id):
-        return Decision('pending_review', 'rule', case_key=batch_id, reason=reason)
     guard = reason if reason.startswith('guard_') else 'guard_' + reason
     result = Decision('pending_review', 'rule', case_key=batch_id, reason=guard)
-    done = {tuple(key) for _, plan, status in pending.batch(batch_id)[1] if status == 'DONE'
-            for key in plan['source_keys']}
-    for source in sources:
-        if (source.chat_id, source.message_id) not in done:
-            pipeline.store.finish(source, result)
+
+    def settle(blocked_plans):
+        connection = pipeline.store.connection
+        _, groups = pending.batch(batch_id)
+        done = {tuple(key) for _, plan, status in groups if status == 'DONE' for key in plan['source_keys']}
+        keys = {tuple(key) for plan in blocked_plans.values() for key in plan['source_keys']} - done
+        for key in keys:
+            row = pipeline.store.get(*key)
+            if (row is not None and row['decision'] in ('queued', 'classifying', 'pending_review')
+                    and row['case_key'] is None and row['github_called_at'] is None
+                    and owned_source(connection, *key) is None
+                    and connection.execute("""SELECT 1 FROM rules_creation_deferred
+                        WHERE chat_id=? AND message_id=? AND state IN ('waiting','released')""", key).fetchone() is None):
+                pipeline.store._finish_message_sql(_to_message(row), result)
+        protected_runs = {plan.get('run_id') for ordinal, plan, _ in groups if ordinal not in blocked_plans}
+        blocked_runs = {plan.get('run_id') for plan in blocked_plans.values()} - protected_runs - {None}
+        connection.executemany("""UPDATE classification_runs SET final_state='HOLD',decision_rule=?,error_class=?
+            WHERE run_id=? AND topic_id=? AND code_precheck_json IS NOT NULL""",
+            ((guard, guard, run, batch_id) for run in blocked_runs))
+
+    if not pending.block_planned_batch(batch_id, settle=settle):
+        return Decision('pending_review', 'rule', case_key=batch_id, reason=reason)
     pending.record_decision(batch_id, _hold_rule(pipeline.rules_snapshot, guard))
     with pipeline.store._lock, pipeline.store.connection:
-        pipeline.store.connection.execute("""UPDATE classification_runs
-            SET final_state='HOLD', decision_rule=?, error_class=?
-            WHERE run_id=(SELECT MAX(run_id) FROM classification_runs
-                          WHERE topic_id=? AND code_precheck_json IS NOT NULL)""",
-            (guard, guard, batch_id))
         pipeline.store.connection.execute('UPDATE rules_topics SET attempt_reserved=0 WHERE topic_id=?', (batch_id,))
     _escalate(pipeline, sources[0], batch_id)
     return result
@@ -1998,34 +2020,46 @@ def _prune_decide_pull(plan, reply_pulls, pulled_ids):
 def _process_batch_inner(pipeline, sources, batch_id, expanded, reply_pulls, early, trace):
     from .assistant_contract import DEFAULT_QUESTION_BLOCK, guard_provenance
     from .models import Decision
+    from .rules_creation_store import owned_source
     from .thinking import decision_turn
     pending=pipeline.rules_pending
+    checkpoint_id = batch_id or _batch_key(sources)
+    cached = pending.batch(checkpoint_id)
+    preflight_sources = sources
+    if cached is not None:
+        planned, protected = set(), set()
+        for _, plan, status in cached[1]:
+            (planned if status == 'PLANNED' else protected).update(map(tuple, plan['source_keys']))
+        with pipeline.store._lock:
+            connection = pipeline.store.connection
+            preflight_sources = [member for member in sources
+                if (key := (member.chat_id, member.message_id)) in planned
+                and key not in protected and owned_source(connection, *key) is None]
     handled=[]; remaining=[]
-    for member in sources:
+    for member in preflight_sources:
         result=(Decision('pending_review','rule',reason='status_reply_requires_ops') if _status_source_reply(pipeline,member) else None)
         if result is not None: pipeline.store.finish(member,result)
         result=result or (_lifecycle_answer(pipeline,member) if batch_id is None else None) or _hold_lifecycle_reply(pipeline,member)
         if result is None: remaining.append(member)
         else: handled.append(result)
     if handled:
-        if batch_id is not None:
-            return Decision('pending_review','rule',case_key=batch_id,reason='lifecycle_reply_awaiting_resolution')
+        if batch_id is not None or cached is not None:
+            return Decision('pending_review','rule',case_key=checkpoint_id,reason='lifecycle_reply_awaiting_resolution')
         if remaining:
             handled.append(_process_batch(pipeline,remaining))
         return handled[0] if len(handled)==1 else pipeline._combine('lifecycle-batch',handled)
     with pipeline.store._lock:
         blocked=any(m.reply_to_id is not None and pipeline.store.connection.execute('''SELECT 1 FROM rules_sources s
             JOIN rules_topics t ON t.topic_id=s.topic_id WHERE s.chat_id=? AND s.message_id=?
-            AND t.status='OPEN' AND t.phase='LEGACY_REVIEW' LIMIT 1''',(m.chat_id,m.reply_to_id)).fetchone() for m in sources)
+            AND t.status='OPEN' AND t.phase='LEGACY_REVIEW' LIMIT 1''',(m.chat_id,m.reply_to_id)).fetchone() for m in preflight_sources)
     if blocked:
         result=Decision('pending_review','rule',reason='legacy_transition_awaiting_release')
-        for m in sources: pipeline.store.finish(m,result)
+        for m in preflight_sources: pipeline.store.finish(m,result)
         return result
     ids={m.message_id for m in expanded}
     pulled_ids=frozenset(ids - {m.message_id for m in sources})
     external=[m for m in sources if m.reply_to_id is not None and m.reply_to_id not in ids]
-    batch_id=batch_id or _batch_key(sources)
-    cached=pending.batch(batch_id)
+    batch_id = checkpoint_id
     if cached is None:
         from .rules_analysis import has_binding
         if has_binding(pipeline.store.connection,[(m.chat_id,m.message_id) for m in sources]):
@@ -2277,6 +2311,11 @@ def _process_batch_inner(pipeline, sources, batch_id, expanded, reply_pulls, ear
             return Decision('pending_review','rule',case_key=batch_id,reason='rules_pending_changed')
         cached=pending.batch(batch_id)
     fingerprint,plans=cached
+    from .rules_creation_store import intent_for_batch
+    with pipeline.store._lock:
+        intent_ordinals = {ordinal for ordinal, _, status in plans
+                           if status in ('REPRO', 'RESERVED', 'BLOCKED', 'DONE')
+                           and intent_for_batch(pipeline.store.connection, batch_id, ordinal) is not None}
     decide_batch = bool(plans) and all(plan.get('authority') == 'decide' for _, plan, _ in plans)
 
     def reject(reason):
@@ -2287,11 +2326,13 @@ def _process_batch_inner(pipeline, sources, batch_id, expanded, reply_pulls, ear
     fingerprint_changed = fingerprint != pipeline.rules_snapshot.fingerprint
     if fingerprint_changed and not decide_batch:
         return reject('rules_fingerprint_changed')
-    if any(status=='BLOCKED' for _,_,status in plans):
+    if any(status=='BLOCKED' and ordinal not in intent_ordinals for ordinal, _, status in plans):
         return reject('rules_batch_blocked')
-    if any(status in ('RESERVED','AMBIGUOUS') for _,_,status in plans):
+    if any(status in ('RESERVED','AMBIGUOUS') and ordinal not in intent_ordinals
+           for ordinal, _, status in plans):
         for ordinal,_,status in plans:
-            if status == 'RESERVED': pending.transition_group(batch_id,ordinal,'RESERVED','AMBIGUOUS')
+            if status == 'RESERVED' and ordinal not in intent_ordinals:
+                pending.transition_group(batch_id,ordinal,'RESERVED','AMBIGUOUS')
         return Decision('pending_review','rule',case_key=batch_id,reason='rules_batch_ambiguous')
     if fingerprint_changed:
         return reject('rules_fingerprint_changed')
@@ -2414,7 +2455,8 @@ def _process_batch_inner(pipeline, sources, batch_id, expanded, reply_pulls, ear
     from .pipeline import Plan
     results=[]
     for ordinal,plan,status in plans:
-        if status == 'DONE' or not plan['source_keys']: continue
+        if status in ('DONE', 'REPRO') or ordinal in intent_ordinals or not plan['source_keys']:
+            continue
         members=[]
         for chat_id,message_id in plan['source_keys']:
             row=pipeline.store.get(chat_id,message_id)
@@ -2426,6 +2468,39 @@ def _process_batch_inner(pipeline, sources, batch_id, expanded, reply_pulls, ear
         first=min(members,key=lambda m:m.message_id); topic=plan.get('pending_topic') or f'{first.chat_id}:{first.message_id}'
         pulled_keys = plan.get('pulled_keys', ())
         fallback = plan.get('pull_fallback_batch')
+        if not fallback and plan['state'] == 'READY':
+            from .rules_creation_flow import ParentPullConflict, park_ready_creation, should_park
+            ready = RuleDecision(plan['state'], plan['intent'], plan['intent_rule'], plan['rule'],
+                {key: Field(value['value'], tuple(value['source_ids'])) for key, value in plan['present'].items()},
+                tuple(plan['questions']), tuple(plan['asked_fields']), fingerprint)
+            if should_park(pipeline, ready):
+                snapshot = plan.get('pending_snapshot') if plan.get('pending_topic') else None
+                originals = members
+                if plan.get('pending_topic'):
+                    rows = [pipeline.store.get(*pair) for _, pair in sorted(pending.sources(topic).items())]
+                    if any(row is None for row in rows):
+                        return Decision('pending_review','rule',case_key=batch_id,reason='rules_source_missing')
+                    originals = list(map(_to_message, rows))
+                    first = originals[0]
+                    members = [member for member in originals if member.chat_id == first.chat_id]
+                historical = [pipeline.store.get(*key) for key in pulled_keys]
+                try:
+                    if any(row is None for row in historical):
+                        raise ParentPullConflict
+                    parked = park_ready_creation(pipeline, first, topic, ready, caller='batch',
+                        members=members, originals=[*originals, *map(_to_message, historical)],
+                        batch=(batch_id, ordinal), snapshot=snapshot, pulled_keys=pulled_keys,
+                        document_reads=plan.get('document_reads', ()), related=plan.get('related'),
+                        refs=plan.get('refs', ()))
+                except ParentPullConflict:
+                    fallback = _defer_pull_group_without_parents(pipeline.store, batch_id, ordinal, plan)
+                    pulled_keys = ()
+                    if fallback is None:
+                        results.append(Decision('pending_review', 'rule', case_key=batch_id, reason='rules_pending_changed'))
+                        continue
+                else:
+                    results.append(parked)
+                    continue
         if pulled_keys:
             rows = [pipeline.store.get(*key) for key in pulled_keys]
             if all(row is not None for row in rows) and _reserve_pulled_group(
@@ -2557,10 +2632,14 @@ def _process_batch_inner(pipeline, sources, batch_id, expanded, reply_pulls, ear
     _, settled_plans = pending.batch(batch_id)
     _link_decide_tickets(pipeline.store, settled_plans)
     blocked=any(status=='BLOCKED' for _,_,status in settled_plans)
-    pending.close(batch_id,'ESCALATED' if blocked else 'CLOSED')
-    if cached is not None:
-        with pipeline.store._lock,pipeline.store.connection:
+    has_planned = any(status == 'PLANNED' for _, _, status in settled_plans)
+    with pipeline.store._lock,pipeline.store.connection:
+        if has_planned:
+            pipeline.store.connection.execute("UPDATE rules_topics SET attempt_reserved=0,phase='HOLD' WHERE topic_id=? AND status='OPEN'", (batch_id,))
+        else:
             pipeline.store.connection.execute("UPDATE rules_topics SET attempt_reserved=0,phase='WAITING',attempts=0 WHERE topic_id=?",(batch_id,))
+    if not has_planned:
+        pending.close(batch_id,'ESCALATED' if blocked else 'CLOSED')
     return pipeline._combine(batch_id,results) if results else Decision('chat','rule',case_key=batch_id,reason='rules_batch_complete')
 
 
@@ -2806,36 +2885,40 @@ def _ready_summary(intent, present):
 
 
 def _settle_parent_pull(store, source, topic, case, group, members, keys, result):
+    with store._lock, store.connection:
+        _settle_parent_pull_sql(store, source, topic, case, group, members, keys, result)
+
+
+def _settle_parent_pull_sql(store, source, topic, case, group, members, keys, result):
     from .rules_pending_store import PARENT_PULL_CLAIM, RulesHalt, retain_ambiguous_parent_pull, release_parent_pull_rows
 
-    with store._lock, store.connection:
-        connection = store.connection
-        row = store.get(source.chat_id, source.message_id)
-        if row is None:
-            raise RulesHalt('parent pull anchor missing; Owner inspection required')
-        if result.issue_number is None:
-            if row['github_called_at'] is None:
-                release_parent_pull_rows(connection, topic, keys)
-            else:
-                retain_ambiguous_parent_pull(connection, keys)
-            return
-        if (row['decision'] != 'issue' or row['issue_number'] != result.issue_number
-                or row['github_called_at'] is None or row['issue_url'] != result.issue_url):
-            raise RulesHalt('parent pull ticket outcome could not be verified')
-        fields = ('decision', 'tier', 'type', 'confidence', 'title', 'summary', 'priority', 'issue_number',
-                  'issue_url', 'error', 'processed_at', 'latency_ms', 'reason', 'model_reason')
-        updates = ','.join(f'{field}=?' for field in fields)
-        for key in keys:
-            changed = connection.execute(f"""UPDATE messages AS m SET case_key=?,group_key=?,{updates}
-                WHERE m.chat_id=? AND m.message_id=? AND m.decision='chat' AND m.reason=?
-                AND {_PARENT_PULL_UNASSIGNED}""",
-                (case, group, *(row[field] for field in fields), *key, PARENT_PULL_CLAIM))
-            if changed.rowcount != 1:
-                raise RulesHalt('parent pull claim changed after issue creation')
-        connection.execute('UPDATE groups SET message_count=? WHERE group_key=?', (len(members), group))
-        connection.execute('UPDATE cases SET message_count=?,last_message_at=? WHERE case_key=?',
-            (len(members), max(m.received_at for m in members).isoformat(), case))
-        store.project_topics(source.chat_id, case)
+    connection = store.connection
+    row = store.get(source.chat_id, source.message_id)
+    if row is None:
+        raise RulesHalt('parent pull anchor missing; Owner inspection required')
+    if result.issue_number is None:
+        if row['github_called_at'] is None:
+            release_parent_pull_rows(connection, topic, keys)
+        else:
+            retain_ambiguous_parent_pull(connection, keys)
+        return
+    if (row['decision'] != 'issue' or row['issue_number'] != result.issue_number
+            or row['github_called_at'] is None or row['issue_url'] != result.issue_url):
+        raise RulesHalt('parent pull ticket outcome could not be verified')
+    fields = ('decision', 'tier', 'type', 'confidence', 'title', 'summary', 'priority', 'issue_number',
+              'issue_url', 'error', 'processed_at', 'latency_ms', 'reason', 'model_reason')
+    updates = ','.join(f'{field}=?' for field in fields)
+    for key in keys:
+        changed = connection.execute(f"""UPDATE messages AS m SET case_key=?,group_key=?,{updates}
+            WHERE m.chat_id=? AND m.message_id=? AND m.decision='chat' AND m.reason=?
+            AND {_PARENT_PULL_UNASSIGNED}""",
+            (case, group, *(row[field] for field in fields), *key, PARENT_PULL_CLAIM))
+        if changed.rowcount != 1:
+            raise RulesHalt('parent pull claim changed after issue creation')
+    connection.execute('UPDATE groups SET message_count=? WHERE group_key=?', (len(members), group))
+    connection.execute('UPDATE cases SET message_count=?,last_message_at=? WHERE case_key=?',
+        (len(members), max(m.received_at for m in members).isoformat(), case))
+    store.project_topics(source.chat_id, case)
 
 
 def _create_single(pipeline, source, topic, decision, evidence_messages=None, members=None, document_reads=(), *, related=None, refs=(), pulled_keys=()):
@@ -3068,6 +3151,13 @@ def _complete_source_followup_inner(pipeline, message, checkpoint, *, claim_queu
     plan, status, fingerprint = checkpoint
     topic = plan['topic']
     row = pipeline.store.get(message.chat_id,message.message_id)
+    from .rules_creation_flow import _existing_result, park_ready_creation, should_park
+    from .rules_creation_store import intent_for_batch
+    batch = f'source-followup:{message.chat_id}:{message.message_id}'
+    with pipeline.store._lock:
+        owner = intent_for_batch(pipeline.store.connection, batch, 0)
+    if owner is not None:
+        return _existing_result(owner)
     if status == 'DONE':
         from .models import Classification
         value = dict(plan['result'])
@@ -3085,6 +3175,14 @@ def _complete_source_followup_inner(pipeline, message, checkpoint, *, claim_queu
     originals = [_to_message(pipeline.store.get(chat,mid)) for _,chat,mid in plan['sources']]
     if any(pipeline.store.get(m.chat_id,m.message_id)['decision'] == 'error' for m in originals):
         raise RulesHalt('followup member is quarantined; Owner inspection required')
+    source = originals[0]
+    root = pipeline.store.get(source.chat_id, source.message_id)
+    root_has_issue = root['decision'] == 'issue' and root['issue_number'] is not None
+    if should_park(pipeline, decision) and not root_has_issue:
+        return park_ready_creation(pipeline, source, topic, decision, caller='source_followup',
+                                   members=[m for m in originals if m.chat_id == source.chat_id],
+                                   originals=originals, batch=(batch, 0), snapshot=pending.topic_snapshot(topic),
+                                   record_decision=False)
     if claim_queued:
         # Pipeline.process holds the same lock as sweep. The worker now owns the
         # whole committed group, even when restart dequeued its first member.
@@ -3215,6 +3313,17 @@ def _process_ops_evaluate(pipeline,message,topic,asked,originals,snapshot,*,is_o
         pipeline.store.finish(message,result)
         return result
     _,decision=outcome[0]
+    if decision.state == 'READY':
+        from .rules_creation_flow import park_ready_creation
+        actuals = [m for _, m in originals]
+        parked = park_ready_creation(pipeline, source, topic, decision, caller='ops',
+                                     members=[m for m in actuals if m.chat_id == source.chat_id],
+                                     originals=actuals, snapshot=snapshot, document_reads=proof,
+                                     attempt=attempt, ops_message=message if is_ops else None)
+        if parked is not None:
+            if parked.reason == 'rules_pending_changed':
+                pending.finish_attempt(topic, attempt)
+            return parked
     if not pending.claim_topic(topic,snapshot):
         pending.finish_attempt(topic,attempt,success=True)
         result=Decision('pending_review','rule',case_key=topic,reason='rules_pending_changed')
@@ -3426,13 +3535,17 @@ def _escalate(pipeline, source, topic):
     return Decision('pending_review','rule',case_key=topic,reason='rules_hold_escalated')
 
 
-def sweep(pipeline, *, exclude_chat_ids=frozenset()):
+def sweep(pipeline, *, exclude_chat_ids=frozenset(), aged_intent_id=None):
     classification_log.maintain(pipeline.store, config=pipeline.config)
+    from .rules_creation_flow import resume_creation
     from .store import _to_message
     from .rules_pending_store import RulesHalt
     pending=pipeline.rules_pending
+    result = resume_creation(pipeline, exclude_chat_ids=exclude_chat_ids, aged_intent_id=aged_intent_id)
+    results = [result] if result is not None else []
+    if aged_intent_id is not None:
+        return results
     pending.finish_source_confirmations()
-    results=[]
     pending.expire_due(pipeline.rules_snapshot.limits['pending_expiry_days'])
     for topic in pending.hold_topics():
         refs=pending.sources(topic)
@@ -3598,14 +3711,21 @@ def _send_ops(pipeline, source, topic, kind, body, fields=(), *, once=False):
     if sequence is None:
         logging.getLogger(__name__).warning('Ops notice not reserved topic=%s kind=%s', topic, kind)
         return False
-    try: notice_id = pipeline.notice_sender(pipeline.config.telegram.ops_chat_id,None,text)
+    return _send_reserved_ops(pipeline, topic, kind, pipeline.config.telegram.ops_chat_id, sequence, text)
+
+
+def _send_reserved_ops(pipeline, topic, kind, ops_chat, sequence, text):
+    """Send exactly one notice whose reservation has already been committed."""
+    import logging
+    try: notice_id = pipeline.notice_sender(ops_chat,None,text)
     except Exception: notice_id = None
     from .rules_pending_store import RulesHalt
     try: recorded = pipeline.rules_pending.finish_notice(topic,sequence,notice_id)
     except Exception:
         logging.getLogger(__name__).warning('Ops notice receipt unresolved topic=%s kind=%s', topic, kind)
         raise RulesHalt('notice outcome is unresolved; Owner inspection required') from None
-    if not recorded or not _ops_notice_identity(pipeline.store.connection,pipeline.config.telegram.ops_chat_id,notice_id):
-        logging.getLogger(__name__).warning('Ops notice outcome unresolved topic=%s kind=%s', topic, kind)
-        raise RulesHalt('notice outcome is unresolved; Owner inspection required')
+    with pipeline.store._lock:
+        if not recorded or not _ops_notice_identity(pipeline.store.connection,ops_chat,notice_id):
+            logging.getLogger(__name__).warning('Ops notice outcome unresolved topic=%s kind=%s', topic, kind)
+            raise RulesHalt('notice outcome is unresolved; Owner inspection required')
     return True

@@ -12,6 +12,21 @@ from tests.helpers import FAKE_TOKEN, FakeHTTP
 
 
 class GitHubTests(unittest.TestCase):
+    def test_private_destination_check_requires_exact_repo_id_and_private_visibility(self):
+        repo = "PersonalProjectJob/telegram-agent"
+        metadata = {"id": 1411467012, "full_name": repo, "private": True, "visibility": "private"}
+        http = FakeHTTP(metadata, dict(metadata, id=17), dict(metadata, visibility="public"),
+                        dict(metadata, full_name="sandbox/triage"))
+        client = GitHubIssues(repo, FAKE_TOKEN, opener=http)
+        self.assertTrue(client.private_creation_destination_verified())
+        for _ in range(3):
+            self.assertFalse(client.private_creation_destination_verified())
+        self.assertEqual([request.full_url for request, _ in http.calls],
+                         [f"https://api.github.com/repos/{repo}"] * 4)
+        other = GitHubIssues("sandbox/triage", FAKE_TOKEN, opener=http)
+        self.assertFalse(other.private_creation_destination_verified())
+        self.assertEqual(len(http.calls), 4)
+
     def issue(self):
         return Issue("[bug] Lỗi thử nghiệm", "Nội dung thử nghiệm", ("bug", "triage", "source:telegram"))
 

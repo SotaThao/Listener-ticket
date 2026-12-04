@@ -21,7 +21,7 @@ from .config import (ConfigError, load_admin_config, load_config, load_database_
                      load_secrets_setup)
 from .decision_rules import RulesError, RulesSnapshot
 from .rules_pending_store import RulesHalt, check_before_recovery
-from .github_issues import GitHubIssues
+from .github_issues import GitHubError, GitHubIssues
 from .pipeline import Pipeline
 from .provider import build_provider
 from .store import Store
@@ -421,7 +421,8 @@ def main(argv=None) -> int:
             # Lock before opening the store: a second process must not recover
             # another process's in-flight records.
             with ProcessLock(Path(config.db_path).parent):
-                check_before_recovery(config.db_path, rules_mode=decision_rules is not None)
+                check_before_recovery(config.db_path, rules_mode=decision_rules is not None,
+                                      allow_preview=config.mode == 'dry-run' and config.code_repro.enabled)
                 store = Store(config.db_path)
                 store.assistant_pack_fingerprint = pack.fingerprint if pack is not None else None
                 pipeline = None
@@ -437,6 +438,15 @@ def main(argv=None) -> int:
                     uploader = (GhCliUploader(config.gh_repo, config.gh_token)
                                 if config.mode == "live" else None)
                     pipeline_options = {'rules_snapshot': decision_rules, 'assistant_pack': pack} if decision_rules is not None else {}
+                    if github is not None and config.code_repro.enabled:
+                        try:
+                            private_chat_allowed = github.private_creation_destination_verified() is True
+                        except GitHubError:
+                            private_chat_allowed = False
+                        if not private_chat_allowed:
+                            logging.getLogger(__name__).warning(
+                                'Private ticket destination not verified; applying TG-31 chat redaction')
+                        pipeline_options['private_chat_allowed'] = private_chat_allowed
                     pipeline = Pipeline(config, store, classifier, github, uploader=uploader, **pipeline_options)
                     asyncio.run(run(config, pipeline))
                 finally:

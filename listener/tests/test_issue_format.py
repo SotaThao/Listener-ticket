@@ -1,17 +1,94 @@
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from datetime import timedelta
 from unittest.mock import patch
 
 from tg_triage.issue_format import (MAX_QUOTED_MESSAGES, TOTAL_QUOTE_BUDGET, format_issue,
                                     sanitize, strip_image_marker, telegram_link)
+from tg_triage.github_issues import GitHubIssues
 from tg_triage.pipeline import Pipeline
 from tg_triage.store import Store
-from tests.helpers import (NOW, Clock, FakeCaseModel, FakeGitHub, classification, config, message,
+from tests.helpers import (FAKE_TOKEN, NOW, Clock, FakeCaseModel, FakeGitHub, FakeHTTP, classification, config, message,
                            ticket)
 
 
 class IssueFormatTests(unittest.TestCase):
+    def test_public_repro_redacts_credentials_before_clipping_and_linking(self):
+        sample = "ghp_" + "AbCd0123" * 5
+        source = message(text=f"POS kẹt giấy, liên hệ test@example.com. "
+                              f"https://example.com/report?token={sample}#case-key",
+                         sender_name=f"QA {sample}")
+        rendered = format_issue(
+            source, classification(title="Lỗi POS " + "x" * 65 + " " + sample,
+                                   summary=f"Token {sample}"), "rule", False,
+            details={"actual": f"POS kẹt giấy {sample}"}, public_repro=True,
+        )
+        self.assertIn("POS kẹt giấy", rendered.body)
+        self.assertIn("(https://example.com/report)", rendered.body)
+        self.assertTrue(rendered.body.startswith("<!-- tg:"))
+        self.assertNotIn(sample[4:], rendered.title + rendered.body)
+        self.assertNotIn("example.com/report?", rendered.body)
+        self.assertNotIn("case-key", rendered.body)
+        self.assertNotIn("test@\u200bexample.com", rendered.body)
+
+    def test_public_repro_omits_a_url_with_account_data_in_its_path(self):
+        rendered = format_issue(
+            message(text="POS kẹt giấy https://example.com/case/test@example.com "
+                         "https://example.com/case/second%40example.com"),
+            classification(), "rule", False, public_repro=True,
+        )
+        self.assertNotIn("example.com/case", rendered.body)
+        self.assertIn("POS kẹt giấy", rendered.body)
+
+    def test_public_repro_redacts_tokens_before_sanitizing_split_control_characters(self):
+        fake = "p_" + "AbCd0123" * 5
+        rendered = format_issue(message(text=f"POS gh\x00{fake} / gh\u200b{fake}"),
+                                classification(), "rule", False, public_repro=True)
+        self.assertNotIn(fake[2:], rendered.body)
+        self.assertIn("ĐÃ CHE", rendered.body)
+
+    def test_public_repro_redacts_attachment_display_names(self):
+        fake = "ghp_" + "AbCd0123" * 5
+        rendered = format_issue(
+            message(), classification(), "rule", False, public_repro=True,
+            documents=[(f"{fake}.txt", "https://example.com/fixture.txt")],
+        )
+        self.assertNotIn(fake[4:], rendered.body)
+        self.assertIn("https://example.com/fixture.txt", rendered.body)
+
+    def test_verified_private_chat_only_disables_redaction_and_clipping_in_quotes(self):
+        fake = "ghp_" + "AbCd0123" * 5
+        source = message(text="a" * 4200 + f" {fake} test@example.com. "
+                              "https://example.com/report?secret=fixture. Cuối tin.",
+                         sender_name=f"QA {fake}")
+        rendered = format_issue(source, classification(title=f"Lỗi {fake}", summary=f"Chi tiết {fake}"),
+                                "rule", False, details={"actual": f"Lỗi {fake}"},
+                                clarify=[f"Chi tiết {fake}"], private_chat=True)
+        self.assertNotIn(fake[4:], rendered.title)
+        self.assertIn(sanitize(fake), rendered.body)
+        self.assertEqual(rendered.body.count(fake[4:]), 1)
+        self.assertNotIn("(https://example.com/report?secret=fixture", rendered.body)
+        self.assertIn("test@\u200bexample.com", rendered.body)
+        self.assertIn("Cuối tin.", rendered.body)
+        self.assertNotIn("(đã cắt)", rendered.body)
+
+    def test_private_body_guard_falls_back_if_repo_becomes_public(self):
+        repo = "PersonalProjectJob/telegram-agent"
+        meta = {"id": 1411467012, "full_name": repo, "private": True, "visibility": "private"}
+        http = FakeHTTP(meta, meta, dict(meta, private=False, visibility="public"), OSError("fixture"))
+        client = GitHubIssues(repo, FAKE_TOKEN, opener=http)
+        base = config(mode="live")
+        settings = replace(base, gh_repo=repo, code_repro=replace(base.code_repro, enabled=True))
+        store = Store(":memory:")
+        self.addCleanup(store.close)
+        pipeline = Pipeline(settings, store, FakeCaseModel(), client,
+                            private_chat_allowed=client.private_creation_destination_verified())
+        self.assertTrue(pipeline.private_creation_chat_allowed)
+        self.assertFalse(pipeline.private_creation_chat_allowed)
+        self.assertFalse(pipeline.private_creation_chat_allowed)
+        self.assertTrue(all(request.method == "GET" for request, _ in http.calls))
+
     def test_all_user_fields_are_sanitized(self):
         text = "@all -->\x00\t\r\u202e\nsecond"
         value = format_issue(message(text=text, sender_name=text),

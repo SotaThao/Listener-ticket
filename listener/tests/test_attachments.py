@@ -29,6 +29,94 @@ def photo(message_id, minutes=0, text="", **extra):
     return message(message_id, text or f"ảnh lỗi đăng nhập app nexora {message_id}", **fields)
 
 
+class CreationAssetIdentityTests(unittest.TestCase):
+    def test_deterministic_release_name_and_receipt_for_fixed_media_slot(self):
+        chat_key = "-.chat:người#1"
+        name = attachments.creation_asset_name(chat_key, 42, "image", "png")
+        self.assertEqual(name, attachments.creation_asset_name(chat_key, 42, "image", "png"))
+        self.assertRegex(name, r"^[A-Za-z0-9][A-Za-z0-9._-]*\.png$")
+        self.assertNotEqual(name, attachments.creation_asset_name("-.chat/người#1", 42, "image", "png"))
+        self.assertNotEqual(name, attachments.creation_asset_name(chat_key, 42, "document", "pdf"))
+        first = attachments.creation_asset_url("sandbox/triage", "intent:1", chat_key, 42, name, kind="image")
+        second = attachments.creation_asset_url("sandbox/triage", "intent/1", chat_key, 42, name, kind="image")
+        self.assertTrue(attachments._SAFE_URL.fullmatch(first))
+        self.assertNotEqual(first, second)
+        self.assertIsNone(attachments.creation_asset_url("sandbox/triage", "intent:1", chat_key,
+                                                        43, name, kind="image"))
+        self.assertIsNone(attachments.creation_asset_url("sandbox/triage", "intent:1", chat_key,
+                                                        42, name, kind="document"))
+
+    def test_creation_reuses_proven_upload_without_redownloading_or_reserving(self):
+        repo = "PersonalProjectJob/telegram-agent"
+        store = Store(":memory:", clock=lambda: NOW)
+        self.addCleanup(store.close)
+        uploader = FakeUploader()
+        fake_upload = uploader.upload
+
+        def upload(tag, path, asset):
+            fake_upload(tag, path, asset)
+            return f"https://github.com/{repo}/releases/download/{tag}/{asset}"
+
+        uploader.upload = upload
+        downloader = FakeDownloader({1: (PNG, "synthetic.png"), 2: (b"synthetic text", "fixture.txt")})
+        processor = attachments.AttachmentProcessor(AttachmentsConfig(), store, repo=repo,
+            downloader=downloader, uploader=uploader, strict_uploads=True)
+        inputs = [photo(1), message(2, has_document=True, document_name="fixture.txt", document_mime="text/plain")]
+        first = processor.process("fixture-case", inputs, live=True, intent_id="intent:1")
+        replay = processor.process("fixture-case", inputs, live=True, intent_id="intent:1")
+        self.assertEqual(first.images, replay.images)
+        self.assertEqual(first.documents, replay.documents)
+        self.assertEqual(len(first.images), 1)
+        self.assertEqual(len(first.documents), 1)
+        self.assertEqual(len(downloader.calls), 2)
+        self.assertEqual(len(uploader.uploads), 2)
+        self.assertEqual(len(uploader.releases), 1)
+
+    def test_creation_does_not_retry_an_uncertain_upload_or_use_other_repo(self):
+        repo = "PersonalProjectJob/telegram-agent"
+        store = Store(":memory:", clock=lambda: NOW)
+        self.addCleanup(store.close)
+        uploader = FakeUploader()
+        source = photo(42)
+        name = attachments.creation_asset_name(source.chat_id, 42, "image", "png")
+        store.reserve_attachment_call("fixture-case", 42, name, 10, chat_id=source.chat_id)
+        kwargs = dict(downloader=FakeDownloader(), uploader=uploader, strict_uploads=True)
+        processor = attachments.AttachmentProcessor(AttachmentsConfig(), store, repo=repo, **kwargs)
+        with self.assertRaises(attachments.AttachmentAmbiguous):
+            processor.process("fixture-case", [source], live=True, intent_id="intent:1")
+        other = attachments.AttachmentProcessor(AttachmentsConfig(), store, repo="sandbox/triage", **kwargs)
+        with self.assertRaises(attachments.RulesHalt):
+            other.process("fixture-case", [source], live=True, intent_id="intent:1")
+        self.assertEqual(uploader.releases, [])
+        self.assertEqual(uploader.uploads, [])
+
+    def test_creation_rejects_wrong_uploader_repo_before_any_gh_operation(self):
+        repo = "PersonalProjectJob/telegram-agent"
+        store = Store(":memory:", clock=lambda: NOW)
+        self.addCleanup(store.close)
+        calls = []
+        uploader = GhCliUploader("sandbox/other", FAKE_TOKEN, executable="fixture-gh",
+                                runner=lambda *args, **kwargs: calls.append(args))
+        processor = attachments.AttachmentProcessor(AttachmentsConfig(), store, repo=repo,
+            downloader=FakeDownloader({1: (PNG, "fixture.png")}), uploader=uploader, strict_uploads=True)
+        with self.assertRaisesRegex(attachments.RulesHalt, "uploader destination changed"):
+            processor.process("fixture-case", [photo(1)], live=True, intent_id="intent:1")
+        self.assertEqual(calls, [])
+        self.assertEqual(store.count_recent_attachments(), 0)
+
+    def test_cli_host_is_pinned_against_ambient_github_enterprise_host(self):
+        host = {}
+
+        def runner(*args, **kwargs):
+            host.update(kwargs["env"])
+            return subprocess.CompletedProcess(args, returncode=0)
+
+        with patch.dict(os.environ, GH_HOST="unrelated.example", clear=False):
+            GhCliUploader("sandbox/triage", FAKE_TOKEN, executable="fixture-gh",
+                          runner=runner).ensure_release("fixture-tag")
+        self.assertEqual(host["GH_HOST"], "github.com")
+
+
 class AttachmentBase(unittest.TestCase):
     def setUp(self):
         self.clock = Clock()

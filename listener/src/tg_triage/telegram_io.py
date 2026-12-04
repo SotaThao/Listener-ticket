@@ -649,6 +649,8 @@ async def _paced_work(queue,pipeline,stop,react,interval,*,clock=time.monotonic,
                     record_status(batch_id, status)
                     RELEASED_SOURCES.reset(token)
                     BUSY_CHATS.reset(busy_token)
+                if status == 'finished' and (stop is None or not stop.is_set()):
+                    await _resume_aged_after_intake(pipeline, react, frozenset(collector.pending) | frozenset(ready_chats))
             finally:
                 if item is not _TICK:
                     _release_messages(queue,item[1])
@@ -702,6 +704,36 @@ async def _work(queue, pipeline, stop, react, interval):
                                        message.message_id)
         finally:
             queue.task_done()
+        if (stop is None or not stop.is_set()) and not queue.empty():
+            # asyncio.Queue has no public snapshot API. Inspect on its event loop,
+            # without consuming or reordering the dequeued worker's next messages.
+            queued = getattr(queue, '_queue', ())
+            busy = frozenset(item.chat_id for item in queued if isinstance(item, IncomingMessage))
+            await _resume_aged_after_intake(pipeline, react, busy)
+
+
+async def _resume_aged_after_intake(pipeline, react, busy_chat_ids):
+    settings = getattr(pipeline, 'config', None)
+    if (not busy_chat_ids or getattr(settings, 'mode', None) != 'live'
+            or not getattr(getattr(settings, 'code_repro', None), 'enabled', False)):
+        return
+    resume = getattr(pipeline, 'resume_aged_creation', None)
+    if resume is None:
+        return
+    try:
+        decision = await _in_thread(resume, busy_chat_ids)
+    except Exception as error:
+        from .rules_pending_store import RulesHalt
+        if isinstance(error, RulesHalt):
+            raise
+        pending = getattr(pipeline, 'rules_pending', None)
+        if pending is not None and pending.unresolved_ambiguity():
+            raise RulesHalt('unresolved ambiguous operation; Owner inspection required') from None
+        LOG.error("Aged creation sweep failed exception=%s", type(error).__name__)
+        return
+    chat_id = _reaction_source_chat(decision)
+    if chat_id is not None and getattr(decision, 'reaction_message_id', None) is not None:
+        await _react_issue_created(pipeline, react, decision, chat_id, decision.reaction_message_id)
 
 
 def _sweep_cases(pipeline,exclude_chat_ids=()):

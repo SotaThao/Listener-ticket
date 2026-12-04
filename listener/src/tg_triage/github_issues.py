@@ -198,7 +198,7 @@ class GitHubIssues:
 
         try:
             request = Request(
-                f"https://api.github.com/repos/{self.repo}/{path}",
+                f"https://api.github.com/repos/{self.repo}" + (f"/{path}" if path else ""),
                 method="GET",
                 headers={"Authorization": f"Bearer {self._token}",
                          "Accept": "application/vnd.github+json",
@@ -227,6 +227,18 @@ class GitHubIssues:
             raise GitHubReadbackHTTPError(status) from None
         except (URLError, OSError, HTTPException, ValueError, TypeError, RecursionError):
             raise GitHubError("GitHub readback result is unknown") from None
+
+    def private_creation_destination_verified(self) -> bool:
+        """Confirm the exact private repo whose Owner approved complete chat quotes."""
+        from .attachments import creation_source_evidence_allowed
+
+        if not creation_source_evidence_allowed(self.repo):
+            return False
+        data, _ = self._readback_get("")
+        return (isinstance(data, dict) and data.get("id") == 1411467012
+                and isinstance(data.get("full_name"), str)
+                and data["full_name"].casefold() == self.repo.casefold()
+                and data.get("private") is True and data.get("visibility") == "private")
 
     def issue_node(self, number: int) -> str:
         """Return the node ID of an exact issue, never that of a pull request."""

@@ -9,6 +9,7 @@ Markdown. Nothing here imports Telethon. Log lines carry counts, message IDs and
 names only: never file names, URLs, message text or tokens.
 """
 
+import hashlib
 import logging
 import os
 import re
@@ -55,6 +56,12 @@ _MIME_TO_EXTENSION = {mime: extension for extension, mimes in reversed(list(DOCU
 _MIME_TO_EXTENSION["text/plain"] = "txt"
 _MIME_TO_EXTENSION.pop("application/octet-stream",None)  # Opaque MIME alone never identifies HTML.
 _SAFE_URL = re.compile(r"https://[A-Za-z0-9._~/%+-]+")
+_APPROVED_CREATION_EVIDENCE_REPO = "personalprojectjob/telegram-agent"
+
+
+def creation_source_evidence_allowed(repo: str) -> bool:
+    """The Owner approved original media and secret-filtered Evidence for this repo."""
+    return isinstance(repo, str) and repo.casefold() == _APPROVED_CREATION_EVIDENCE_REPO
 
 
 class AttachmentError(RuntimeError):
@@ -94,13 +101,53 @@ class AttachmentUploader(Protocol):
         """Upload `path` as `asset_name` and return its public asset URL."""
 
 
+def _release_component(value: str) -> str:
+    return re.sub(r"[^A-Za-z0-9._-]", "_", value)
+
+
 def release_tag(case_key: str) -> str:
     """`attachments-<case_key>`; ':' is not valid in a git tag, so it becomes '_'."""
-    return "attachments-" + re.sub(r"[^A-Za-z0-9._-]", "_", case_key)
+    return "attachments-" + _release_component(case_key)
 
 
 def asset_name(message_id: int, ordinal: int, extension: str) -> str:
     return f"{int(message_id)}-{int(ordinal)}.{extension}"
+
+
+def _creation_component(value) -> str:
+    raw = str(value)
+    readable = _release_component(raw).strip("._-")[:24] or "key"
+    identity = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+    return f"{readable}-{identity}"
+
+
+def creation_release_tag(intent_id: str) -> str:
+    return release_tag(f"repro-{_creation_component(intent_id)}")
+
+
+def creation_asset_name(chat_key, message_id: int, kind: str, extension: str) -> str:
+    """Use source identity and the fixed media slot, independent of download order."""
+    suffixes = {"image": ("jpg", "png", "webp"), "document": DOCUMENT_MIME}
+    if (kind not in suffixes or extension not in suffixes[kind]
+            or type(message_id) is not int or message_id <= 0):
+        raise ValueError("invalid creation attachment identity")
+    return f"source-{_creation_component(chat_key)}-{message_id}-{kind}.{extension}"
+
+
+def creation_asset_url(repo, intent_id, chat_key, message_id, asset_name, *, kind) -> str | None:
+    """Reconstruct a ledger receipt only for the exact source and media slot."""
+    if not isinstance(asset_name, str):
+        return None
+    extension = asset_name.rpartition(".")[2]
+    try:
+        expected = creation_asset_name(chat_key, message_id, kind, extension)
+    except ValueError:
+        return None
+    if (asset_name != expected or not isinstance(repo, str)
+            or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo)):
+        return None
+    url = f"https://github.com/{repo}/releases/download/{creation_release_tag(intent_id)}/{asset_name}"
+    return url if _SAFE_URL.fullmatch(url) else None
 
 
 def document_extension(name, mime) -> str | None:
@@ -161,7 +208,8 @@ class GhCliUploader:
         executable = self._executable or shutil.which("gh")
         if executable is None:
             raise UploadError("gh executable not found")
-        env = {**os.environ, "GH_TOKEN": self._token, "GH_PROMPT_DISABLED": "1", "NO_COLOR": "1"}
+        env = {**os.environ, "GH_HOST": "github.com", "GH_TOKEN": self._token,
+               "GH_PROMPT_DISABLED": "1", "NO_COLOR": "1"}
         try:
             completed = self._runner(
                 [executable, *arguments], env=env, capture_output=True, timeout=self._timeout,
@@ -253,12 +301,61 @@ class AttachmentProcessor:
                         or expected['sha256']!=hashlib.sha256(path.read_bytes()).hexdigest()):
                     raise RulesHalt('attachment bytes do not match saved lifecycle proof; write refused')
 
-    def process(self, case_key, messages, *, live, prepared=None, document_reads=(), asset_proofs=None) -> AttachmentResult:
+    def _restore_creation_assets(self, case_key, intent_id, messages, result):
+        by_key = {(m.chat_id, m.message_id): m for m in messages}
+        with self.store._lock:
+            receipts = self.store.connection.execute("""SELECT chat_id,message_id,asset_name,status
+                FROM attachments WHERE case_key=? ORDER BY id""", (case_key,)).fetchall()
+        seen = {"image": set(), "document": set()}
+        for chat_id, message_id, name, status in receipts:
+            key = (chat_id, message_id)
+            message = by_key.get(key)
+            matches = [(kind, url) for kind in seen
+                       if message is not None and getattr(message, f"has_{kind}")
+                       and (url := creation_asset_url(self.repo, intent_id, *key, name, kind=kind))]
+            if len(matches) != 1 or status not in ("uploaded", "prewrite_error"):
+                raise AttachmentAmbiguous("creation attachment receipt is unproven")
+            kind, url = matches[0]
+            if key in seen[kind]:
+                raise AttachmentAmbiguous("duplicate creation attachment receipt")
+            seen[kind].add(key)
+            if status == "prewrite_error":
+                result.notes.append("Một tệp đính kèm chưa tải lên được ở lần xử lý trước.")
+            elif kind == "image":
+                result.images.append((f"{ALT_TEXT} {len(result.images) + 1}", url))
+            else:
+                result.documents.append((message.document_name, url))
+        return seen
+
+    @staticmethod
+    def _name_creation_assets(accepted, kind):
+        result = []
+        for message, path in accepted:
+            name = creation_asset_name(message.chat_id, message.message_id, kind, path.suffix[1:])
+            destination = path.with_name(name)
+            path.rename(destination)
+            result.append((message, destination))
+        return result
+
+    def process(self, case_key, messages, *, live, prepared=None, document_reads=(), asset_proofs=None,
+                intent_id=None) -> AttachmentResult:
         result = AttachmentResult()
         limits = self.settings
         candidates = [m for m in messages if m.has_image] if limits.max_per_case > 0 else []
         documents = ([m for m in messages if m.has_document]
                      if limits.max_documents_per_case > 0 else [])
+        image_limit, document_limit = limits.max_per_case, limits.max_documents_per_case
+        if intent_id is not None and live:
+            if not creation_source_evidence_allowed(self.repo):
+                raise RulesHalt("creation evidence is not approved for the destination repository")
+            uploader_repo = getattr(self.uploader, "repo", self.repo)
+            if not isinstance(uploader_repo, str) or uploader_repo.casefold() != self.repo.casefold():
+                raise RulesHalt("creation attachment uploader destination changed")
+            seen = self._restore_creation_assets(case_key, intent_id, messages, result)
+            candidates = [m for m in candidates if (m.chat_id, m.message_id) not in seen["image"]]
+            documents = [m for m in documents if (m.chat_id, m.message_id) not in seen["document"]]
+            image_limit = max(0, image_limit - len(result.images))
+            document_limit = max(0, document_limit - len(result.documents))
         if not candidates and not documents:
             if asset_proofs is not None and any(m.has_attachment for m in messages):
                 raise RulesHalt('configured attachment gates no longer permit saved assets; write refused')
@@ -268,7 +365,8 @@ class AttachmentProcessor:
         try:
             os.chmod(directory, 0o700)
             if prepared is None:
-                accepted = self._download(case_key, candidates, directory, result) if candidates else []
+                accepted = self._download(case_key, candidates, directory, result,
+                                          limit=image_limit) if candidates else []
             else:
                 accepted = self._download(case_key, candidates, directory, result, reuse=prepared) if candidates else []
                 seen = {(m.chat_id, m.message_id) for m, _ in prepared.accepted}
@@ -276,7 +374,8 @@ class AttachmentProcessor:
                 if unseen:
                     result.notes.append(ticket_templates.active().render(
                         "_common.md", "note.unseen_images", {"count": str(unseen)}))
-            accepted_documents = (self._download_documents(documents, directory, result, document_reads)
+            accepted_documents = (self._download_documents(documents, directory, result, document_reads,
+                                                           limit=document_limit)
                                   if documents else [])
             if asset_proofs is not None:
                 self._check_asset_proofs(accepted,accepted_documents,asset_proofs,
@@ -286,11 +385,14 @@ class AttachmentProcessor:
                 result.dry_run_count = len(accepted)
                 result.documents_dry_run = len(accepted_documents)
                 return result
+            if intent_id is not None:
+                accepted = self._name_creation_assets(accepted, "image")
+                accepted_documents = self._name_creation_assets(accepted_documents, "document")
             state = {"ensured": False}   # one `release view/create` per case, images and documents
             if accepted:
-                self._upload(case_key, accepted, result, state)
+                self._upload(case_key, accepted, result, state, intent_id=intent_id)
             if accepted_documents:
-                self._upload_documents(case_key, accepted_documents, result, state)
+                self._upload_documents(case_key, accepted_documents, result, state, intent_id=intent_id)
             if asset_proofs is not None and (len(result.images)!=len(accepted) or len(result.documents)!=len(accepted_documents)):
                 raise RulesHalt('required saved assets did not complete upload; write refused')
         finally:
@@ -393,8 +495,8 @@ class AttachmentProcessor:
                 notes.append(f"Ảnh bị bỏ qua ({count} ảnh): {reason}")
         return notes
 
-    def _upload(self, case_key, accepted, result, state=None):
-        tag = release_tag(case_key)
+    def _upload(self, case_key, accepted, result, state=None, *, intent_id=None):
+        tag = release_tag(case_key) if intent_id is None else creation_release_tag(intent_id)
         state = state if state is not None else {"ensured": False}
         try:
             if self.uploader is None:
@@ -413,6 +515,9 @@ class AttachmentProcessor:
                     url = self.uploader.upload(tag, path, path.name)
                     if not isinstance(url, str) or not _SAFE_URL.fullmatch(url):
                         raise UploadError("invalid asset url")
+                    if intent_id is not None and url != creation_asset_url(self.repo, intent_id,
+                            message.chat_id, message.message_id, path.name, kind="image"):
+                        raise UploadError("unexpected creation asset url")
                 except ReleaseReadError:
                     # Only the release lookup, before ensure_release succeeds,
                     # proves that no write was attempted. The same exception
@@ -444,7 +549,7 @@ class AttachmentProcessor:
                     if self.strict_uploads:
                         raise AttachmentAmbiguous('attachment outcome is unresolved; Owner inspection required') from None
                     raise
-                result.images.append((f"{ALT_TEXT} {index + 1}", url))
+                result.images.append((f"{ALT_TEXT} {len(result.images) + 1}", url))
         except AttachmentAmbiguous:
             raise
         except Exception as error:
@@ -453,12 +558,13 @@ class AttachmentProcessor:
                         len(accepted), type(error).__name__)
             result.notes.append(f"Ảnh đính kèm không tải được: {type(error).__name__}")
 
-    def _download_documents(self, candidates, directory, result,document_reads=()):
+    def _download_documents(self, candidates, directory, result,document_reads=(), *, limit=None):
         """Validate each document by name, MIME and size only (12.14); count every refusal by reason.
 
         Nothing here opens, unpacks or executes a file, and nothing logs a file name.
         """
         limits = self.settings
+        limit = limits.max_documents_per_case if limit is None else limit
         skipped = {"type": 0, "limit": 0, "size": 0, "failed": 0}
         accepted, failure = [], None
         for message in candidates:
@@ -466,7 +572,7 @@ class AttachmentProcessor:
             if extension is None:
                 skipped["type"] += 1
                 continue
-            if len(accepted) >= limits.max_documents_per_case:
+            if len(accepted) >= limit:
                 skipped["limit"] += 1
                 continue
             if message.document_size is not None and message.document_size > limits.max_bytes:
@@ -522,10 +628,10 @@ class AttachmentProcessor:
             result.notes.append(f"Tài liệu bị bỏ qua ({skipped['failed']} tài liệu): không tải được")
         return accepted
 
-    def _upload_documents(self, case_key, accepted, result, state):
+    def _upload_documents(self, case_key, accepted, result, state, *, intent_id=None):
         """Same mechanism as images: one `gh release upload` per file, counted in max_per_hour;
         the first failure stops the batch and is never retried."""
-        tag = release_tag(case_key)
+        tag = release_tag(case_key) if intent_id is None else creation_release_tag(intent_id)
         try:
             if self.uploader is None:
                 raise UploaderUnavailable("no uploader configured")
@@ -544,6 +650,9 @@ class AttachmentProcessor:
                     url = self.uploader.upload(tag, path, path.name)
                     if not isinstance(url, str) or not _SAFE_URL.fullmatch(url):
                         raise UploadError("invalid asset url")
+                    if intent_id is not None and url != creation_asset_url(self.repo, intent_id,
+                            message.chat_id, message.message_id, path.name, kind="document"):
+                        raise UploadError("unexpected creation document url")
                 except ReleaseReadError:
                     if state["ensured"]:
                         try:

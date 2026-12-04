@@ -77,7 +77,7 @@ Sau khi tạo ticket bug/task, bot thêm ticket vào Project board đã cấu h�
 | Khớp code / Đã định vị | Thấp | **Define**: cần làm rõ thêm |
 | Chưa đủ thông tin, Không tìm thấy, Chưa tái hiện được | Bất kỳ | **Define** |
 
-- **Define thay cho label `needs-human`** với ticket bug/task: bot không gắn label `needs-human` nữa mà đặt Status = Define. Ticket feedback giữ cách làm hiện nay.
+- **Khi bug/task chưa đủ điều kiện vào Todo**, bot đặt Status = Define. Luồng dùng bộ quy tắc hiện đã tạo bug/task mà không gắn nhãn `needs-human`. Ticket feedback giữ cách làm hiện nay.
 - **Khi có tin bổ sung:** nếu lần tái hiện mới đạt mức Todo và ticket **vẫn đang ở Define**, bot chuyển sang Todo và nêu trong comment Evidence. Bot không bao giờ chuyển ngược về Define và không đụng tới ticket đã được người chuyển sang trạng thái khác (Confirmed, In Progress…).
 - **Không đặt được Status** (lỗi quyền hoặc API): ticket vẫn được tạo và giữ nguyên Evidence; bot ghi nhật ký để Owner đặt tay, không thử lại mù.
 - Project board, tên field và hai giá trị Status là cấu hình, đổi được khi chuyển repo ticket.
@@ -233,3 +233,4 @@ Không có UI web mới. Mục Evidence và comment dùng Markdown của GitHub,
 | 02/12/2026 15:10 | v1.0.0 | Thêm Status trên Project board NEXORA Touch (#51): tái hiện được ("Khớp code"/"Đã định vị", tin cậy từ Trung bình) → Todo, còn lại → Define, thay cho label `needs-human` với bug/task; tin bổ sung chỉ chuyển Define → Todo (§4.1, §4.3, §5, §6, §8). |
 | 02/12/2026 15:30 | v1.0.0 | §4.3: chạy Status trên board thử nghiệm riêng của `PersonalProjectJob` (nối repo `telegram-agent`) trước; chỉ chuyển sang NEXORA Touch (#51) khi Owner GO, bằng đổi cấu hình. |
 | 02/12/2026 15:50 | v1.0.0 | Đã tạo board thử nghiệm `SotaThao` project #1 "Telegram Agent – thử nghiệm" (private), Status chép đủ 14 giá trị và màu của #51. Không link được repo khác chủ sở hữu; thêm item vẫn được. |
+| 04/12/2026 12:19 | v1.0.0 | Làm rõ Q5 ở §4.3. Luồng dùng bộ quy tắc vốn tạo bug/task mà không gắn nhãn `needs-human`. |

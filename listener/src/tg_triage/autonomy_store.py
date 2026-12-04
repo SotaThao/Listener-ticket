@@ -296,33 +296,36 @@ class AutonomyStoreMixin:
     def autonomy_case(self,messages,candidate=None):
         """Assign a validated partition atomically. Only no-ticket pending cases can reopen."""
         with self._lock,self.connection:
-            first=min(messages,key=lambda m:m.message_id)
-            key=candidate['source']['case_key'] if candidate else f'{first.chat_id}:{first.message_id}'
-            group=candidate['source']['group_key'] if candidate else key
-            if candidate:
-                case=self._case(key)
-                if not candidate['pending'] or case is None or case['status']!='pending_review':
-                    raise ValueError('Pending candidate changed')
-                self.connection.execute("UPDATE cases SET status='analyzing',decision=NULL,closed_at=NULL WHERE case_key=?",(key,))
-                self.connection.execute("UPDATE groups SET status='planned',decision=NULL WHERE group_key=?",(group,))
-                self.connection.execute("UPDATE messages SET decision='in_case' WHERE chat_id=? AND case_key=? AND decision='pending_review'",
-                                        (first.chat_id,key))
-            else:
-                self.connection.execute('''INSERT INTO cases(case_key,chat_id,first_message_id,status,
-                    created_at,last_message_at) VALUES(?,?,?,'analyzing',?,?)''',
-                    (key,first.chat_id,first.message_id,first.received_at.isoformat(),first.received_at.isoformat()))
-                self.connection.execute('''INSERT INTO groups(group_key,case_key,chat_id,first_message_id,
-                    message_count,status,created_at) VALUES(?,?,?,?,0,'planned',?)''',
-                    (group,key,first.chat_id,first.message_id,self.clock().isoformat()))
-            for message in messages:
-                changed=self.connection.execute("""UPDATE messages SET case_key=?,group_key=?,decision='in_case'
-                    WHERE chat_id=? AND message_id=? AND case_key IS NULL AND decision='classifying'""",
-                    (key,group,message.chat_id,message.message_id))
-                if changed.rowcount!=1:
-                    raise ValueError('Ingress source already assigned')
-            count=self.connection.execute('SELECT COUNT(*) FROM messages WHERE case_key=? AND decision!=?',(key,'followup')).fetchone()[0]
-            self.connection.execute('UPDATE cases SET message_count=?,last_message_at=? WHERE case_key=?',
-                (count,max(m.received_at for m in messages).isoformat(),key))
-            self.connection.execute('UPDATE groups SET message_count=? WHERE group_key=?',(count,group))
-            self.project_topics(first.chat_id,key)
-            return key,group,self.case_messages(key)
+            return self._autonomy_case_sql(messages, candidate)
+
+    def _autonomy_case_sql(self, messages, candidate=None):
+        first=min(messages,key=lambda m:m.message_id)
+        key=candidate['source']['case_key'] if candidate else f'{first.chat_id}:{first.message_id}'
+        group=candidate['source']['group_key'] if candidate else key
+        if candidate:
+            case=self._case(key)
+            if not candidate['pending'] or case is None or case['status']!='pending_review':
+                raise ValueError('Pending candidate changed')
+            self.connection.execute("UPDATE cases SET status='analyzing',decision=NULL,closed_at=NULL WHERE case_key=?",(key,))
+            self.connection.execute("UPDATE groups SET status='planned',decision=NULL WHERE group_key=?",(group,))
+            self.connection.execute("UPDATE messages SET decision='in_case' WHERE chat_id=? AND case_key=? AND decision='pending_review'",
+                                    (first.chat_id,key))
+        else:
+            self.connection.execute('''INSERT INTO cases(case_key,chat_id,first_message_id,status,
+                created_at,last_message_at) VALUES(?,?,?,'analyzing',?,?)''',
+                (key,first.chat_id,first.message_id,first.received_at.isoformat(),first.received_at.isoformat()))
+            self.connection.execute('''INSERT INTO groups(group_key,case_key,chat_id,first_message_id,
+                message_count,status,created_at) VALUES(?,?,?,?,0,'planned',?)''',
+                (group,key,first.chat_id,first.message_id,self.clock().isoformat()))
+        for message in messages:
+            changed=self.connection.execute("""UPDATE messages SET case_key=?,group_key=?,decision='in_case'
+                WHERE chat_id=? AND message_id=? AND case_key IS NULL AND decision='classifying'""",
+                (key,group,message.chat_id,message.message_id))
+            if changed.rowcount!=1:
+                raise ValueError('Ingress source already assigned')
+        count=self.connection.execute('SELECT COUNT(*) FROM messages WHERE case_key=? AND decision!=?',(key,'followup')).fetchone()[0]
+        self.connection.execute('UPDATE cases SET message_count=?,last_message_at=? WHERE case_key=?',
+            (count,max(m.received_at for m in messages).isoformat(),key))
+        self.connection.execute('UPDATE groups SET message_count=? WHERE group_key=?',(count,group))
+        self.project_topics(first.chat_id,key)
+        return key,group,self.case_messages(key)

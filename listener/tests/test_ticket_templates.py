@@ -98,6 +98,14 @@ class TicketTemplatesTests(unittest.TestCase):
             path.write_text(original.replace('Chưa tạo GitHub issue', value, 1), encoding='utf-8')
             with self.subTest(value=value), self.assertRaises(TemplateError): validate(self.directory)
 
+    def test_creation_escalation_notice(self):
+        from tg_triage.ticket_templates import active
+
+        self.assertEqual(
+            active().render("group-replies.md", "notice.creation_escalated"),
+            "Mình chưa thể tạo ticket cho nội dung này. Nhờ anh/chị phụ trách kiểm tra tin gốc và xử lý giúp mình.",
+        )
+
     def test_recent_ticket_question_renders_only_validated_issue_numbers(self):
         from types import SimpleNamespace
         from tg_triage.rules_intake import _question

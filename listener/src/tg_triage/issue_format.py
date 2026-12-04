@@ -3,8 +3,8 @@
 import re
 import unicodedata
 import html
-from dataclasses import dataclass
-from urllib.parse import quote, urlsplit, urlunsplit
+from dataclasses import dataclass, replace
+from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
 from .models import Classification, IncomingMessage, TICKET_TYPES, canonical_category, immutable_details
 from .ticket_templates import active
@@ -27,6 +27,7 @@ _IMAGE_MARKER = re.compile(
 _EDGE_SEPARATORS = " ,;:.-–—·|/\\"
 _BRACKETS = {"(": ")", "[": "]", "{": "}"}
 _CLOSERS = {close: open_ for open_, close in _BRACKETS.items()}
+_SOURCE_URL = re.compile(r"https?://[^\s<>\"'`]+", re.IGNORECASE)
 
 
 # Quotes and fields redact contact data; code-built source-link lines retain the full URL per
@@ -62,6 +63,37 @@ def redact(value: str) -> str:
     value = _EMAIL.sub(EMAIL_PLACEHOLDER, value)
     value = _PAREN_PHONE.sub(PHONE_PLACEHOLDER, value)
     return _PHONE.sub(_phone, value)
+
+
+def redact_public_ticket_text(value: str) -> str:
+    """Remove credentials and URL parameters from raw text before it can be clipped."""
+    from .code_redact import redact_text
+
+    value = "".join(" " if character == "\t" else character for character in value
+                    if character in "\n\t" or unicodedata.category(character) not in ("Cc", "Cf"))
+
+    def strip_url(match):
+        try:
+            parts = urlsplit(match[0])
+            if parts.username is not None or parts.password is not None:
+                return "[liên kết đã ẩn]"
+            target = urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
+            decoded = unquote(target)
+            display = sanitize(decoded)
+            if redact_text(decoded) != decoded or redact(display) != display:
+                return "[liên kết đã ẩn]"
+            return target
+        except ValueError:
+            return "[liên kết đã ẩn]"
+
+    return redact_text(_SOURCE_URL.sub(strip_url, value))
+
+
+def _public_source(item):
+    return replace(item, text=redact_public_ticket_text(item.text),
+                   sender_name=redact_public_ticket_text(item.sender_name or ""),
+                   document_name=(redact_public_ticket_text(item.document_name)
+                                  if item.document_name is not None else None))
 
 
 @dataclass(frozen=True)
@@ -140,7 +172,7 @@ def source_links(case_messages) -> list[str]:
     """Render validated links from source messages in time order."""
     lines, seen = [], set()
     for item in sorted(case_messages, key=lambda msg: (msg.received_at, msg.message_id)):
-        for match in re.finditer(r"https?://[^\s<>\"'`]+", item.text or "", re.IGNORECASE):
+        for match in _SOURCE_URL.finditer(item.text or ""):
             url = match.group()
             while url:
                 if url[-1] in ".,;:!?":
@@ -189,10 +221,12 @@ def source_links(case_messages) -> list[str]:
     return lines
 
 
-def _quote(text: str, limit: int) -> str:
-    clean = redact(sanitize(text))   # before the cut, so a cut cannot leave half an address
+def _quote(text: str, limit: int | None, *, private_chat=False) -> str:
+    clean = sanitize(text)
+    if not private_chat:
+        clean = redact(clean)   # before the cut, so a cut cannot leave half an address
     quoted = "\n".join("> " + line_safe(line) for line in clean[:limit].split("\n"))
-    if len(clean) > limit:
+    if limit is not None and len(clean) > limit:
         quoted += "\n> (đã cắt)"
     return quoted
 
@@ -342,19 +376,20 @@ def _sender_list(case_messages) -> str:
     return ", ".join(names)
 
 
-def _original_text(item, limit) -> str:
+def _original_text(item, limit, *, private_chat=False) -> str:
     if not item.text.strip():
         if item.has_image:
             return "> " + active().render('_common.md', 'original.image_only')
         if item.has_document:
             return "> " + active().render('_common.md', 'original.document_only')
-    return _quote(item.text, limit)
+    return _quote(item.text, limit, private_chat=private_chat)
 
 
 def format_issue(message: IncomingMessage, classification: Classification | None,
                  tier: str, needs_human: bool, model: str = "qwen3.5:9b", *,
                  case_messages=None, key_message_ids=None, key_message_keys=None, images=(), documents=(), notes=(),
-                 clarify=None, text=None, max_quoted=None, details=None, rule_id=None) -> Issue:
+                 clarify=None, text=None, max_quoted=None, details=None, rule_id=None,
+                 public_repro=False, private_chat=False) -> Issue:
     """Render one issue. `message` is the case's (or topic group's) first message.
 
     `details=None` preserves the legacy body; an empty mapping enables the type template
@@ -373,6 +408,28 @@ def format_issue(message: IncomingMessage, classification: Classification | None
     keeps its type label only when the type is trusted (explicit command, or a confident
     ticket that still lacks information): then `classification` is passed and is valid.
     """
+    if public_repro and private_chat:
+        raise ValueError("conflicting ticket visibility")
+    original_quotes = {}
+    if private_chat:
+        case_messages = list(case_messages or (message,))
+        original_quotes = {(item.chat_id, item.message_id): item for item in case_messages}
+    if public_repro or private_chat:
+        original_message, message = message, _public_source(message)
+        if case_messages is not None:
+            case_messages = [message if item is original_message else _public_source(item)
+                             for item in case_messages]
+        if classification is not None and classification.is_valid():
+            classification = replace(classification, title=redact_public_ticket_text(classification.title),
+                                     summary=redact_public_ticket_text(classification.summary))
+        if details is not None:
+            details = {key: (redact_public_ticket_text(value) if isinstance(value, str)
+                             else tuple(map(redact_public_ticket_text, value)))
+                       for key, value in immutable_details(details)}
+        if clarify is not None:
+            clarify = tuple(redact_public_ticket_text(entry) for entry in clarify if isinstance(entry, str))
+        if text is not None:
+            text = tuple(redact_public_ticket_text(entry) for entry in text)
     if not needs_human and (classification is None or not classification.is_valid()
                             or classification.type not in TICKET_TYPES):
         raise ValueError("An issue requires a valid non-noise classification")
@@ -407,18 +464,22 @@ def format_issue(message: IncomingMessage, classification: Classification | None
     present_keys = {(item.chat_id,item.message_id) for item in case_messages}
     key_keys = {tuple(value) for value in (key_message_keys or ())
                 if isinstance(value,(tuple,list)) and len(value)==2 and tuple(value) in present_keys}
-    shown = case_messages[:MAX_QUOTED_MESSAGES if max_quoted is None else max(1, max_quoted)]
+    cap = None if private_chat else (MAX_QUOTED_MESSAGES if max_quoted is None else max(1, max_quoted))
+    shown = case_messages[:cap]
     hidden = len(case_messages) - len(shown)
     limit = TOTAL_QUOTE_BUDGET // len(shown)
     if max_quoted is not None:
         limit = max(limit, MIN_QUOTE_PER_MESSAGE)
+    if private_chat:
+        limit = None
     blocks = []
     for item in shown:
         link = telegram_link(item)
         link_text = f" · [{active().render('_common.md', 'original.open_link')}]({link})" if link else ""
         mark = " · " + active().render('_common.md', 'original.key_mark') if item.message_id in key_ids or (item.chat_id,item.message_id) in key_keys else ""
+        quote_source = original_quotes.get((item.chat_id, item.message_id), item)
         blocks.append(f"**{_sender(item)} · {_time(item)}**{link_text}{mark}\n"
-                      f"{_original_text(item, limit)}")
+                      f"{_original_text(quote_source, limit, private_chat=private_chat)}")
     if hidden:
         blocks.append(active().render('_common.md', 'original.hidden', {'count': str(hidden)}))
     if tier == "manual":
@@ -444,6 +505,9 @@ def format_issue(message: IncomingMessage, classification: Classification | None
     if images:
         media.append("\n".join(f"![{alt}]({url})" for alt, url in images))
     if documents:
+        if public_repro or private_chat:
+            documents = [(redact_public_ticket_text(name) if isinstance(name, str) else name, url)
+                         for name, url in documents]
         media.append("\n".join(
             f"- 📎 [{document_label(name, active().render('_common.md', 'document.fallback_label', {'index': str(index)}))}]({url})"
             for index, (name, url) in enumerate(documents, 1)))

@@ -412,7 +412,7 @@ class Store(FollowupStoreMixin, TopicStoreMixin, AutonomyStoreMixin):
             ).fetchall()
         return [_to_message(row) for row in rows]
 
-    def reserve_github_call(self, message, limit) -> bool:
+    def reserve_github_call(self, message, limit, *, intent_id=None, body_receipt=None) -> bool:
         """Atomically commit quota consumption immediately before the HTTP call.
 
         For a message that belongs to a topic group (12.9) the reservation is taken for that
@@ -431,6 +431,24 @@ class Store(FollowupStoreMixin, TopicStoreMixin, AutonomyStoreMixin):
                 row = self.connection.execute(
                     "SELECT case_key, group_key FROM messages WHERE chat_id = ? AND message_id = ?",
                     (message.chat_id, message.message_id)).fetchone()
+                if intent_id is not None:
+                    from .rules_creation_store import encode_receipt
+                    from .rules_pending_store import _creation_effect_proof
+                    intent = self.connection.execute('SELECT * FROM rules_creation_intents WHERE intent_id=?',
+                                                     (intent_id,)).fetchone()
+                    if intent is None or intent['state'] != 'posting' or intent['write_kind'] != 'create':
+                        self.connection.rollback()
+                        return False
+                    _creation_effect_proof(self.connection, intent)
+                    owned = row is not None and row["case_key"] is not None and row["group_key"] is not None
+                    if not owned or body_receipt is None or self.connection.execute("""UPDATE rules_creation_intents
+                        SET body_receipt=? WHERE intent_id=? AND state='posting' AND write_kind='create'
+                          AND body_receipt IS NULL AND issue_receipt IS NULL AND notice_receipt IS NULL
+                          AND source_chat_id=? AND anchor_message_id=? AND case_key=? AND group_key=?""",
+                        (encode_receipt(body_receipt), intent_id, message.chat_id, message.message_id,
+                         row["case_key"], row["group_key"])).rowcount != 1:
+                        self.connection.rollback()
+                        return False
                 if row is not None and row["group_key"] is not None:
                     claimed = self.connection.execute("""
                         UPDATE groups SET github_called_at=?, status='analyzing'
@@ -454,9 +472,13 @@ class Store(FollowupStoreMixin, TopicStoreMixin, AutonomyStoreMixin):
                 cursor = self.connection.execute("""
                     UPDATE messages SET decision='pending', github_called_at=?
                     WHERE chat_id=? AND message_id=? AND decision IN ('classifying', 'in_case')
+                      AND github_called_at IS NULL
                 """, (now, message.chat_id, message.message_id))
+                if cursor.rowcount != 1:
+                    self.connection.rollback()
+                    return False
                 self.connection.commit()
-                return cursor.rowcount == 1
+                return True
             except Exception:
                 self.connection.rollback()
                 raise
@@ -464,28 +486,31 @@ class Store(FollowupStoreMixin, TopicStoreMixin, AutonomyStoreMixin):
     def finish(self, message, result):
         """Store a result on a message. A terminal result also settles the rest of its group
         (12.9; messages and group row) or, for a message of a case without groups, the case."""
+        with self._lock, self.connection:
+            self._finish_message_sql(message, result)
+
+    def _finish_message_sql(self, message, result):
         classification = result.classification
         fields = ((classification.type, classification.confidence, classification.title,
                    classification.summary, classification.priority)
                   if classification is not None else (None,) * 5)
-        with self._lock, self.connection:
-            self.connection.execute("""
-                UPDATE messages SET tier = ?, type = ?, confidence = ?, title = ?,
-                summary = ?, priority = ?, decision = ?, issue_number = ?, issue_url = ?,
-                error = ?, processed_at = ?, latency_ms = ?, reason = ?, model_reason = ?
-                WHERE chat_id = ? AND message_id = ?
-            """, (result.tier, *fields, result.decision, result.issue_number, result.issue_url,
-                  result.error, self.clock().isoformat(), result.latency_ms, result.reason,
-                  result.model_reason, message.chat_id, message.message_id))
-            row = self.connection.execute(
-                "SELECT case_key, group_key FROM messages WHERE chat_id = ? AND message_id = ?",
-                (message.chat_id, message.message_id)).fetchone()
-            if row is not None and result.decision in TERMINAL_DECISIONS:
-                if row["group_key"] is not None:
-                    self._finish_group(row["group_key"], message, result, fields)
-                elif row["case_key"] is not None:
-                    self._finish_case(row["case_key"], message, result, fields)
-                self.project_topics(message.chat_id, row["case_key"])
+        self.connection.execute("""
+            UPDATE messages SET tier = ?, type = ?, confidence = ?, title = ?,
+            summary = ?, priority = ?, decision = ?, issue_number = ?, issue_url = ?,
+            error = ?, processed_at = ?, latency_ms = ?, reason = ?, model_reason = ?
+            WHERE chat_id = ? AND message_id = ?
+        """, (result.tier, *fields, result.decision, result.issue_number, result.issue_url,
+              result.error, self.clock().isoformat(), result.latency_ms, result.reason,
+              result.model_reason, message.chat_id, message.message_id))
+        row = self.connection.execute(
+            "SELECT case_key, group_key FROM messages WHERE chat_id = ? AND message_id = ?",
+            (message.chat_id, message.message_id)).fetchone()
+        if row is not None and result.decision in TERMINAL_DECISIONS:
+            if row["group_key"] is not None:
+                self._finish_group(row["group_key"], message, result, fields)
+            elif row["case_key"] is not None:
+                self._finish_case(row["case_key"], message, result, fields)
+            self.project_topics(message.chat_id, row["case_key"])
 
     def _finish_group(self, group_key, message, result, fields):
         """Close one topic group and mirror its outcome onto the group's unfinished messages."""
@@ -828,54 +853,60 @@ class Store(FollowupStoreMixin, TopicStoreMixin, AutonomyStoreMixin):
     def reconcile(self, case_key) -> Reconciliation:
         """Tally one window and store the result (12.9); the status says whether it may be `done`."""
         with self._lock, self.connection:
-            row = self.connection.execute("""
-                SELECT COUNT(*) AS received,
-                       COALESCE(SUM(decision IN ('issue', 'dry_run_issue')), 0) AS issue,
-                       COALESCE(SUM(decision = 'noise'), 0) AS noise,
-                       COALESCE(SUM(decision = 'chat'), 0) AS chat,
-                       COALESCE(SUM(decision = 'pending_review'), 0) AS pending_review,
-                       COALESCE(SUM(decision IN ('needs_human', 'dry_run_needs_human')), 0) AS needs_human,
-                       COALESCE(SUM(decision IN ('error', 'rate_limited')), 0) AS failed
-                FROM messages WHERE case_key = ?
-            """, (case_key,)).fetchone()
-            groups = self.connection.execute("""
-                SELECT COUNT(*) AS total, COALESCE(SUM(issue_number IS NOT NULL), 0) AS created
-                FROM groups WHERE case_key = ?
-            """, (case_key,)).fetchone()
-            value = Reconciliation(case_key, row["received"], row["issue"], row["noise"],
-                                   row["needs_human"], row["failed"], groups["total"],
-                                   groups["created"], "pending", row["chat"], row["pending_review"])
-            value = replace(value, status="done" if value.balanced and not value.failed else "error")
-            self.connection.execute("""
-                INSERT OR REPLACE INTO reconciliation
-                (case_key, received, issue, noise, needs_human, failed, groups, issues_created,
-                 balanced, status, checked_at, chat, pending_review)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (case_key, value.received, value.issue, value.noise, value.needs_human, value.failed,
-                  value.groups, value.issues_created, int(value.balanced), value.status,
-                  self.clock().isoformat(), value.chat, value.pending_review))
-            return value
+            return self._reconcile_sql(case_key)
+
+    def _reconcile_sql(self, case_key):
+        row = self.connection.execute("""
+            SELECT COUNT(*) AS received,
+                   COALESCE(SUM(decision IN ('issue', 'dry_run_issue')), 0) AS issue,
+                   COALESCE(SUM(decision = 'noise'), 0) AS noise,
+                   COALESCE(SUM(decision = 'chat'), 0) AS chat,
+                   COALESCE(SUM(decision = 'pending_review'), 0) AS pending_review,
+                   COALESCE(SUM(decision IN ('needs_human', 'dry_run_needs_human')), 0) AS needs_human,
+                   COALESCE(SUM(decision IN ('error', 'rate_limited')), 0) AS failed
+            FROM messages WHERE case_key = ?
+        """, (case_key,)).fetchone()
+        groups = self.connection.execute("""
+            SELECT COUNT(*) AS total, COALESCE(SUM(issue_number IS NOT NULL), 0) AS created
+            FROM groups WHERE case_key = ?
+        """, (case_key,)).fetchone()
+        value = Reconciliation(case_key, row["received"], row["issue"], row["noise"],
+                               row["needs_human"], row["failed"], groups["total"],
+                               groups["created"], "pending", row["chat"], row["pending_review"])
+        value = replace(value, status="done" if value.balanced and not value.failed else "error")
+        self.connection.execute("""
+            INSERT OR REPLACE INTO reconciliation
+            (case_key, received, issue, noise, needs_human, failed, groups, issues_created,
+             balanced, status, checked_at, chat, pending_review)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (case_key, value.received, value.issue, value.noise, value.needs_human, value.failed,
+              value.groups, value.issues_created, int(value.balanced), value.status,
+              self.clock().isoformat(), value.chat, value.pending_review))
+        return value
 
     def close_case(self, case_key, result, latency_ms) -> Reconciliation:
         """Close a window after all its groups ran: `done`/`noise` only when the tally balances."""
-        value = self.reconcile(case_key)
         with self._lock, self.connection:
-            if value.status != "done":
-                status = "error"
-                error = result.error or RECONCILIATION_ERROR
-            else:
-                # No issue to follow up on: such a window stays closed to late "follow-up" messages.
-                status = result.decision if result.decision in NO_TICKET_DECISIONS else "done"
-                error = None
-            self.connection.execute("""
-                UPDATE cases SET status = ?, decision = ?, issue_number = ?, issue_url = ?,
-                error = ?, closed_at = ? WHERE case_key = ?
-            """, (status, result.decision, result.issue_number, result.issue_url, error,
-                  self.clock().isoformat(), case_key))
-            self.connection.execute("""
-                UPDATE messages SET latency_ms = ?
-                WHERE case_key = ? AND decision NOT IN ('error', 'followup', 'in_case', 'queued')
-            """, (latency_ms, case_key))
+            return self._close_case_sql(case_key, result, latency_ms)
+
+    def _close_case_sql(self, case_key, result, latency_ms):
+        value = self._reconcile_sql(case_key)
+        if value.status != "done":
+            status = "error"
+            error = result.error or RECONCILIATION_ERROR
+        else:
+            # No issue to follow up on: such a window stays closed to late "follow-up" messages.
+            status = result.decision if result.decision in NO_TICKET_DECISIONS else "done"
+            error = None
+        self.connection.execute("""
+            UPDATE cases SET status = ?, decision = ?, issue_number = ?, issue_url = ?,
+            error = ?, closed_at = ? WHERE case_key = ?
+        """, (status, result.decision, result.issue_number, result.issue_url, error,
+              self.clock().isoformat(), case_key))
+        self.connection.execute("""
+            UPDATE messages SET latency_ms = ?
+            WHERE case_key = ? AND decision NOT IN ('error', 'followup', 'in_case', 'queued')
+        """, (latency_ms, case_key))
         return replace(value, status=status)
 
     def due_cases(self, now, window_minutes, max_messages):
