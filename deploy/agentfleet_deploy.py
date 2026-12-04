@@ -46,6 +46,15 @@ LISTENER_HELPER_SOURCE = 'tg_triage/secretd.py'
 LISTENER_HELPER_STAGE = 'listener/src/' + LISTENER_HELPER_SOURCE
 LISTENER_STORE_SOURCE = 'tg_triage/secrets_store.py'
 LISTENER_STORE_STAGE = 'listener/src/' + LISTENER_STORE_SOURCE
+LISTENER_SYNC_SOURCE = 'tg_triage/code_sync_service.py'
+LISTENER_SYNC_STAGE = 'listener/src/' + LISTENER_SYNC_SOURCE
+LISTENER_SYNC_STATUS_SOURCE = 'tg_triage/code_sync_status.py'
+LISTENER_SYNC_STATUS_STAGE = 'listener/src/' + LISTENER_SYNC_STATUS_SOURCE
+LISTENER_SYNC_SERVICE = 'tg-triage-code-sync.service'
+LISTENER_SYNC_TIMER = 'tg-triage-code-sync.timer'
+LISTENER_SYNC_UNITS = (LISTENER_SYNC_SERVICE, LISTENER_SYNC_TIMER)
+LISTENER_SYNC_UNIT_DIR = Path('/etc/systemd/system')
+LISTENER_SYNC_WAIT_S = 180
 LISTENER_AUDIT = Path('/var/lib/tg-triage-audit/secrets-audit.log')
 LISTENER_LEGACY_AUDIT = Path('/var/log/tg-triage/secrets-audit.log')
 LISTENER_AUDIT_MARK = '.audit-var-lib'
@@ -527,6 +536,121 @@ class Deployment:
     def system(self, verb):
         return self.runner([self.settings.systemctl, verb, self.settings.unit])
 
+    def listener_sync_unit_bytes(self, commit, unit):
+        # The wheel stage excludes these root-level units. Read each blob
+        # from the verified stage commit, not from the checkout worktree.
+        if not re.fullmatch(r'[0-9a-f]{40}', commit):
+            raise DeploymentError('Cannot identify the staged Listener sync units')
+        source = 'systemd/' + unit
+        repo = Path(__file__).resolve().parents[1]
+        git = ['git', '--no-pager', '--no-replace-objects', '-C', str(repo),
+               '-c', 'safe.directory=' + str(repo)]
+        try:
+            entry = self.runner([*git, 'ls-tree', '--full-tree', commit, '--', source],
+                                timeout=15).stdout.rstrip('\n')
+            if not re.fullmatch(r'100644 blob [0-9a-f]{40}\t' + re.escape(source), entry):
+                raise ValueError()
+            return self.runner([*git, 'cat-file', 'blob', commit + ':' + source],
+                               timeout=15).stdout.encode('utf-8')
+        except (OSError, subprocess.SubprocessError, ValueError):
+            raise DeploymentError('Cannot read Listener sync unit from the verified stage commit: ' + unit) from None
+
+    def listener_sync_state(self, unit):
+        args = [self.settings.systemctl, 'show', unit,
+                '--property=LoadState', '--property=ActiveState', '--property=UnitFileState']
+        try:
+            result = self.runner(args, timeout=15)
+        except subprocess.CalledProcessError as error:
+            result = error
+        except (OSError, subprocess.TimeoutExpired):
+            raise DeploymentError('Cannot read Listener sync unit state: ' + unit) from None
+        state = dict(line.split('=', 1) for line in (result.stdout or '').splitlines() if '=' in line)
+        if state.get('LoadState') == 'not-found' and not state.get('UnitFileState', '').startswith('masked'):
+            return None
+        if self.sync_masked(state):
+            return state
+        if (isinstance(result, subprocess.CalledProcessError)
+                or not state.get('LoadState') or not state.get('ActiveState') or 'UnitFileState' not in state):
+            raise DeploymentError('Cannot confirm Listener sync unit state: ' + unit)
+        return state
+
+    @staticmethod
+    def sync_masked(state):
+        return state is not None and any(state.get(key, '').startswith('masked')
+                                         for key in ('LoadState', 'UnitFileState'))
+
+    @staticmethod
+    def check_sync_unit_paths():
+        for unit in LISTENER_SYNC_UNITS:
+            path = LISTENER_SYNC_UNIT_DIR / unit
+            if path.is_symlink() or (path.exists() and not path.is_file()):
+                raise DeploymentError('Cannot replace a symlink, mask or non-file for Listener sync: ' + unit)
+
+    def listener_sync_system(self, verb, unit, *options):
+        try:
+            self.runner([self.settings.systemctl, verb, *options, unit], timeout=60)
+        except (OSError, subprocess.SubprocessError):
+            raise DeploymentError('Cannot apply Listener sync unit action: ' + verb + ' ' + unit) from None
+
+    def wait_listener_sync_idle(self, state):
+        deadline = self.clock() + LISTENER_SYNC_WAIT_S
+        while state is not None and state.get('ActiveState') not in ('inactive', 'failed'):
+            remaining = deadline - self.clock()
+            if remaining <= 0:
+                raise DeploymentError('Listener code sync is still running; retry after the oneshot finishes')
+            self.sleep(min(1, remaining))
+            state = self.listener_sync_state(LISTENER_SYNC_SERVICE)
+
+    def disable_listener_sync(self, timer, service):
+        if timer is not None:
+            self.listener_sync_system('stop', LISTENER_SYNC_TIMER)
+            if not self.sync_masked(timer):
+                options = ('--runtime',) if timer['UnitFileState'] == 'enabled-runtime' else ()
+                self.listener_sync_system('disable', LISTENER_SYNC_TIMER, *options)
+        if service is not None:
+            self.listener_sync_system('stop', LISTENER_SYNC_SERVICE)
+
+    def restore_listener_sync_timer(self, before):
+        if before is None or self.sync_masked(before):
+            return
+        enabled_states = ('enabled', 'enabled-runtime')
+        wanted_enablement = before['UnitFileState'] if before['UnitFileState'] in enabled_states else None
+        wanted_active = before['ActiveState'] == 'active'
+        current = self.listener_sync_state(LISTENER_SYNC_TIMER)
+        if current is None or self.sync_masked(current):
+            if wanted_enablement or wanted_active:
+                raise DeploymentError('Cannot restore the previous Listener sync timer state')
+            return
+        current_enablement = current['UnitFileState'] if current['UnitFileState'] in enabled_states else None
+        if current_enablement != wanted_enablement:
+            if current_enablement:
+                options = ('--runtime',) if current_enablement == 'enabled-runtime' else ()
+                self.listener_sync_system('disable', LISTENER_SYNC_TIMER, *options)
+            if wanted_enablement:
+                options = ('--runtime',) if wanted_enablement == 'enabled-runtime' else ()
+                self.listener_sync_system('enable', LISTENER_SYNC_TIMER, *options)
+        if wanted_active != (current['ActiveState'] == 'active'):
+            self.listener_sync_system('start' if wanted_active else 'stop', LISTENER_SYNC_TIMER)
+
+    def install_listener_sync_units(self, units):
+        self.check_sync_unit_paths()
+        try:
+            for unit, content in units.items():
+                path = LISTENER_SYNC_UNIT_DIR / unit
+                temporary = None
+                try:
+                    with tempfile.NamedTemporaryFile(dir=path.parent, prefix='.code-sync-', delete=False) as stream:
+                        temporary = Path(stream.name)
+                        stream.write(content)
+                    temporary.chmod(0o644)
+                    os.replace(temporary, path)
+                finally:
+                    if temporary is not None:
+                        temporary.unlink(missing_ok=True)
+            self.runner([self.settings.systemctl, 'daemon-reload'], timeout=60)
+        except (OSError, subprocess.SubprocessError):
+            raise DeploymentError('Cannot install or reload the Listener sync units') from None
+
     @contextmanager
     def release_lock(self):
         if self.settings.service != 'listener':
@@ -741,7 +865,7 @@ class Deployment:
                                  cwd=self.settings.stage / 'source' / self.settings.service, env=env)
         return {'passed': True, 'tail': (result.stderr or result.stdout).strip().splitlines()[-3:]}
 
-    def backup(self):
+    def backup(self, *, sync_timer_before=None):
         settings = self.settings
         if self.snapshot(settings.unit)['ActiveState'] not in ('inactive', 'failed'):
             raise DeploymentError('Stop the target unit before taking its SQLite backup')
@@ -755,6 +879,8 @@ class Deployment:
         metadata = {'service': settings.service, 'code_dir': str(settings.code_dir.resolve()),
                     'config_path': str(settings.config.resolve()), 'config_sha256': sha256(settings.config.read_bytes()),
                     'config': owner_info(settings.config), 'database': str(database), 'database_present': database.exists()}
+        if settings.service == 'listener':
+            metadata['code_sync_timer_before'] = sync_timer_before
         with tarfile.open(destination / 'code.tar', 'w') as archive:
             archive.add(settings.code_dir, arcname='code', recursive=True)
         shutil.copy2(settings.config, destination / 'config.toml')
@@ -807,7 +933,8 @@ class Deployment:
             return self._rollback(backup, before, restore_db=restore_db, web=web,
                                   allow_audit_path_change=allow_audit_path_change)
 
-    def _rollback(self, backup, before, *, restore_db=False, web, web_stopped=False, allow_audit_path_change=False):
+    def _rollback(self, backup, before, *, restore_db=False, web, web_stopped=False,
+                  allow_audit_path_change=False, restore_sync_timer=False):
         settings = self.settings
         start_allowed = self.start_allowed(before)
         metadata = json.loads((backup / 'backup.json').read_text(encoding='utf-8'))
@@ -834,7 +961,7 @@ class Deployment:
                     raise DeploymentError('Unsafe backup archive')
                 if member.islnk() and (PurePosixPath(member.linkname).is_absolute() or '..' in PurePosixPath(member.linkname).parts):
                     raise DeploymentError('Unsafe backup hardlink')
-            target_audit, audit_changed, helper_deferred = None, False, None
+            target_audit, audit_changed, helper_deferred, has_sync = None, False, None, False
             if settings.service == 'listener':
                 def audit_store():
                     member = self.backup_listener_module(members, LISTENER_STORE_SOURCE)
@@ -856,6 +983,13 @@ class Deployment:
                 if audit_changed:
                     print('WARNING: --allow-audit-path-change accepted for Listener rollback. '
                           'Reconcile legacy audit changes before the next cutover.', file=sys.stderr)
+                has_sync = all(self.backup_listener_module(members, source) is not None
+                               for source in (LISTENER_SYNC_SOURCE, LISTENER_SYNC_STATUS_SOURCE))
+                sync_service = self.listener_sync_state(LISTENER_SYNC_SERVICE)
+                if has_sync:
+                    self.wait_listener_sync_idle(sync_service)
+                else:
+                    self.disable_listener_sync(self.listener_sync_state(LISTENER_SYNC_TIMER), sync_service)
             if not web_stopped:
                 self.stop_web_units(web)
             self.system('stop')  # Never replace a running process's state.
@@ -888,6 +1022,8 @@ class Deployment:
             self.system('start')
             if self.snapshot(settings.unit)['ActiveState'] != 'active':
                 raise DeploymentError('Rollback unit is not active')
+        if has_sync and restore_sync_timer:
+            self.restore_listener_sync_timer(metadata.get('code_sync_timer_before'))
         result = {'restored': True, 'database_restored': restore_db,
                   'failed_code_preserved': str(failed)}
         if settings.service == 'listener':
@@ -931,6 +1067,11 @@ class Deployment:
         settings=self.settings
         settings.validate()
         manifest=verify_stage(settings.stage,settings.service)
+        sync_units = {}
+        if (settings.service == 'listener'
+                and {LISTENER_SYNC_STAGE, LISTENER_SYNC_STATUS_STAGE} <= set(manifest['source_files'])):
+            sync_units = {unit: self.listener_sync_unit_bytes(manifest['commit'], unit)
+                          for unit in LISTENER_SYNC_UNITS}
         if settings.service == 'listener' and LISTENER_HELPER_STAGE in manifest['source_files']:
             self.provisioning_check()
         source=settings.stage/'source'/settings.service
@@ -953,9 +1094,9 @@ class Deployment:
                 if (not defer_web and LISTENER_HELPER_STAGE in manifest['source_files']
                         and self.web_state(LISTENER_HELPER) == 'active'):
                     self.check_helper_audit_mount(target_audit)
-            return self._deploy_locked(manifest, tests, guard, declared, web, target_audit, defer_web)
+            return self._deploy_locked(manifest, tests, guard, declared, web, target_audit, defer_web, sync_units)
 
-    def _deploy_locked(self, manifest, tests, guard, declared, web, target_audit, defer_web):
+    def _deploy_locked(self, manifest, tests, guard, declared, web, target_audit, defer_web, sync_units):
         settings = self.settings
         before=self.snapshot(settings.unit)
         start_allowed=self.start_allowed(before,deploying=True)
@@ -978,11 +1119,29 @@ class Deployment:
             return result
 
         try:
+            timer_before = None
+            if settings.service == 'listener':
+                timer_before = self.listener_sync_state(LISTENER_SYNC_TIMER)
+                sync_service_before = self.listener_sync_state(LISTENER_SYNC_SERVICE)
+                result['code_sync_timer_before'] = timer_before
+                if sync_units:
+                    for unit, state in ((LISTENER_SYNC_TIMER, timer_before),
+                                        (LISTENER_SYNC_SERVICE, sync_service_before)):
+                        if self.sync_masked(state):
+                            raise DeploymentError('Refusing install because Listener code sync is masked: ' + unit)
+                    self.check_sync_unit_paths()
+                    self.wait_listener_sync_idle(sync_service_before)
             self.stop_web_units(web)
             self.system('stop')
             stopped=True
-            backup=self.backup()  # SQLite is consistent with the final stopped state.
+            backup=self.backup(sync_timer_before=timer_before)  # SQLite is consistent after stop.
             result['backup_path']=str(backup)
+            if settings.service == 'listener':
+                sync_service = self.listener_sync_state(LISTENER_SYNC_SERVICE)
+                if sync_units:
+                    self.wait_listener_sync_idle(sync_service)
+                else:
+                    self.disable_listener_sync(self.listener_sync_state(LISTENER_SYNC_TIMER), sync_service)
             web.code_ready = False
             previous_umask=os.umask(0o022)
             try:
@@ -994,6 +1153,9 @@ class Deployment:
             result['installed_guard']=guard_environment(settings.site_paths,settings.package,declared,
                                     new_wheel=settings.stage/manifest['wheel'],prefix=settings.prefix)
             web.code_ready = True
+            if sync_units:
+                self.install_listener_sync_units(sync_units)
+                result['code_sync_units_installed'] = list(sync_units)
             if not start_allowed:
                 result['after']=self.snapshot(settings.unit)
                 if result['after']['ActiveState'] not in ('inactive', 'failed'):
@@ -1030,7 +1192,7 @@ class Deployment:
             try:
                 if backup is not None:
                     result['rollback']=self._rollback(backup,before,restore_db=not result['start_issued'],
-                                                       web=web,web_stopped=True)
+                                                       web=web,web_stopped=True,restore_sync_timer=True)
                 elif stopped and before['ActiveState']=='active':
                     self.system('start')  # Backup failed before any installation; original files are intact.
                     result['rollback']={'restored':True,'original_install_unchanged':True,'database_restored':False}

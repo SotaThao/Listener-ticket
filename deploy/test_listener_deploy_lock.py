@@ -65,6 +65,14 @@ class ControllerFixture(unittest.TestCase):
         self.helper_rw_paths = [self.active_audit.parent, self.legacy_audit.parent]
         self.web_active = {driver.LISTENER_ADMIN: "active", driver.LISTENER_HELPER: "inactive"}
         self.start_failures = set()
+        self.sync_unit_dir = self.root / "units"
+        self.sync_unit_dir.mkdir()
+        self.sync_unit_bytes = {unit: f"[Unit]\nDescription=Reviewed {unit} fixture\n".encode("ascii")
+                                for unit in driver.LISTENER_SYNC_UNITS}
+        self.enterContext(patch.object(driver, "LISTENER_SYNC_UNIT_DIR", self.sync_unit_dir))
+        self.sync_states = {unit: dict(LoadState="not-found", ActiveState="inactive", UnitFileState="disabled")
+                            for unit in driver.LISTENER_SYNC_UNITS}
+        self.missing_blob = None
         self.settings = driver.Settings(
             "listener", self.stage, self.code, self.config, self.state_dir,
             self.root / "backups", "fake-python", (self.site,), self.prefix,
@@ -96,8 +104,47 @@ class ControllerFixture(unittest.TestCase):
 
     def run_command(self, args, **kwargs):
         self.calls.append(tuple(str(arg) for arg in args))
+        if args[0] == "git":
+            self.assertIn(self.manifest["commit"], " ".join(args))
+            source = args[-1].split(":")[-1]
+            unit = source.removeprefix("systemd/")
+            self.assertIn(unit, driver.LISTENER_SYNC_UNITS)
+            if "ls-tree" in args:
+                entry = f"100644 blob {'2' * 40}\t{source}\n"
+                return SimpleNamespace(stdout=entry if unit != self.missing_blob else "")
+            self.assertIn("cat-file", args)
+            self.assertIn(self.manifest["commit"] + ":" + source, args)
+            return SimpleNamespace(stdout=self.sync_unit_bytes[unit].decode("ascii"))
         if args[0] == "fake-systemctl":
+            if args[1:] == ["daemon-reload"]:
+                self.assertEqual(self.lease[-1:], ["acquired"])
+                for unit, content in self.sync_unit_bytes.items():
+                    self.assertEqual((self.sync_unit_dir / unit).read_bytes(), content)
+                    self.sync_states[unit]["LoadState"] = "loaded"
+                return SimpleNamespace(stdout="")
             verb, unit = args[1:3]
+            if verb in ("disable", "enable") and unit == "--runtime":
+                unit = args[3]
+            if unit in driver.LISTENER_SYNC_UNITS:
+                state = self.sync_states[unit]
+                if verb == "show":
+                    return SimpleNamespace(stdout="".join(f"{key}={value}\n" for key, value in state.items()))
+                self.assertEqual(self.lease[-1:], ["acquired"])
+                if verb == "stop":
+                    state["ActiveState"] = "inactive"
+                elif verb == "disable":
+                    self.assertEqual(unit, driver.LISTENER_SYNC_TIMER)
+                    state["UnitFileState"] = "disabled"
+                elif verb in ("enable", "start"):
+                    self.assertEqual(unit, driver.LISTENER_SYNC_TIMER)
+                    self.assertTrue((self.site / driver.LISTENER_SYNC_STATUS_SOURCE).is_file())
+                    if verb == "enable":
+                        state["UnitFileState"] = "enabled-runtime" if "--runtime" in args else "enabled"
+                    else:
+                        state["ActiveState"] = "active"
+                else:
+                    self.fail(f"deploy unexpectedly invoked {verb} for code-sync")
+                return SimpleNamespace(stdout="")
             if verb == "show":
                 if "--property=ReadWritePaths" in args:
                     paths = " ".join(path.as_posix() for path in self.helper_rw_paths)
@@ -131,6 +178,8 @@ class ControllerFixture(unittest.TestCase):
             self.assertEqual(self.lease[-1:], ["acquired"])
             self.assertIn("--no-index", args)
             self.mark_installed("GĐ2", helper=True)
+            self.mark_sync_installed(driver.LISTENER_SYNC_STAGE in self.manifest["source_files"],
+                                     status=driver.LISTENER_SYNC_STATUS_STAGE in self.manifest["source_files"])
             staged = self.stage / "source" / driver.LISTENER_STORE_STAGE
             if staged.exists():
                 (self.site / driver.LISTENER_STORE_SOURCE).write_bytes(staged.read_bytes())
@@ -151,6 +200,181 @@ class ControllerFixture(unittest.TestCase):
     def web_starts(self):
         return [call[2:] for call in self.calls
                 if call[1] == "start" and call[2] in driver.LISTENER_WEB_UNITS]
+
+    def mark_sync_installed(self, installed, *, status=None):
+        for module, exists in (
+            (driver.LISTENER_SYNC_SOURCE, installed),
+            (driver.LISTENER_SYNC_STATUS_SOURCE, installed if status is None else status),
+        ):
+            path = self.site / module
+            if exists:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("# synthetic sync module\n", encoding="ascii")
+            else:
+                path.unlink(missing_ok=True)
+
+    def stage_sync(self):
+        self.manifest["commit"] = "1" * 40
+        for path in (driver.LISTENER_SYNC_STAGE, driver.LISTENER_SYNC_STATUS_STAGE):
+            self.manifest["source_files"][path] = "reviewed-code-sync"
+
+    def sync_actions(self):
+        return [call[1:] for call in self.calls if call[0] == "fake-systemctl"
+                and (call[1] == "daemon-reload" or
+                     (call[1] != "show" and call[-1] in driver.LISTENER_SYNC_UNITS))]
+
+    def set_sync_state(self, *, enabled="enabled", active="active", service="inactive"):
+        self.sync_states[driver.LISTENER_SYNC_TIMER].update(
+            LoadState="loaded", ActiveState=active, UnitFileState=enabled)
+        self.sync_states[driver.LISTENER_SYNC_SERVICE].update(
+            LoadState="loaded", ActiveState=service, UnitFileState="static")
+
+    def test_s1_installs_commit_bound_service_and_timer_without_activating(self):
+        self.stage_sync()
+        result = self.deployer.deploy()
+        self.assertTrue(result["success"])
+        self.assertEqual(result["code_sync_units_installed"], list(driver.LISTENER_SYNC_UNITS))
+        self.assertIsNone(result["code_sync_timer_before"])
+        for unit, content in self.sync_unit_bytes.items():
+            self.assertEqual((self.sync_unit_dir / unit).read_bytes(), content)
+        self.assertEqual(self.sync_actions(), [("daemon-reload",)])
+        self.assertEqual(self.sync_states[driver.LISTENER_SYNC_TIMER]["ActiveState"], "inactive")
+        self.assertEqual(self.sync_states[driver.LISTENER_SYNC_TIMER]["UnitFileState"], "disabled")
+
+    def test_s1_missing_commit_timer_fails_before_systemd_or_wheel_changes(self):
+        self.stage_sync()
+        self.missing_blob = driver.LISTENER_SYNC_TIMER
+        with self.assertRaisesRegex(driver.DeploymentError, "verified stage commit"):
+            self.deployer.deploy()
+        self.assertTrue(self.calls)
+        self.assertTrue(all(call[0] == "git" for call in self.calls))
+        self.assertEqual(list(self.sync_unit_dir.iterdir()), [])
+
+    def test_s1_masked_timer_or_service_blocks_install_before_stopping_any_unit(self):
+        self.stage_sync()
+        for unit, mask in ((driver.LISTENER_SYNC_TIMER, "masked"), (driver.LISTENER_SYNC_SERVICE, "masked-runtime")):
+            with self.subTest(unit=unit, mask=mask):
+                self.set_sync_state()
+                self.sync_states[unit]["LoadState"] = "masked"
+                self.sync_states[unit]["UnitFileState"] = mask
+                self.calls.clear()
+                with self.assertRaisesRegex(driver.DeploymentError, "code sync is masked"):
+                    self.deployer.deploy()
+                self.assertTrue(all(call[0] == "git" or call[1] == "show" for call in self.calls))
+                self.assertEqual(list(self.sync_unit_dir.iterdir()), [])
+                self.assertEqual(self.active, "active")
+
+    def test_s1_deploy_waits_for_oneshot_then_refreshes_without_restart(self):
+        self.stage_sync()
+        self.mark_sync_installed(True)
+        self.set_sync_state(service="activating")
+        for unit in driver.LISTENER_SYNC_UNITS:
+            (self.sync_unit_dir / unit).write_bytes(b"old fixture")
+        timer_before = self.sync_states[driver.LISTENER_SYNC_TIMER].copy()
+        waited = []
+
+        def finish_oneshot(delay):
+            if delay > 0:
+                self.assertFalse(any(call[1] == "stop" for call in self.calls))
+                waited.append(delay)
+                self.sync_states[driver.LISTENER_SYNC_SERVICE]["ActiveState"] = "inactive"
+
+        self.deployer.sleep = finish_oneshot
+        result = self.deployer.deploy()
+        self.assertEqual(waited, [1])
+        self.assertEqual(self.sync_actions(), [("daemon-reload",)])
+        self.assertEqual(self.sync_states[driver.LISTENER_SYNC_TIMER], timer_before)
+        self.assertEqual(result["code_sync_timer_before"], timer_before)
+        backup = json.loads((Path(result["backup_path"]) / "backup.json").read_text(encoding="utf-8"))
+        self.assertEqual(backup["code_sync_timer_before"], timer_before)
+
+    def test_s1_wait_timeout_never_stops_bot_or_replaces_wheel(self):
+        self.stage_sync()
+        self.set_sync_state(service="activating")
+        self.deployer.clock = iter((0, driver.LISTENER_SYNC_WAIT_S)).__next__
+        with self.assertRaisesRegex(driver.DeploymentError, "oneshot finishes"):
+            self.deployer.deploy()
+        self.assertEqual(self.active, "active")
+        self.assertTrue(all(call[0] == "git" or call[1] == "show" for call in self.calls))
+
+    def test_s1_compatible_rollback_does_not_restart_sync_units(self):
+        self.stage_sync()
+        self.mark_sync_installed(True)
+        self.set_sync_state()
+        deployment = self.deployer.deploy()
+        self.calls.clear()
+        self.deployer.rollback(Path(deployment["backup_path"]))
+        self.assertEqual(self.sync_actions(), [])
+        self.assertTrue((self.site / driver.LISTENER_SYNC_SOURCE).is_file())
+
+    def test_s1_rollback_without_timer_compatible_code_disables_before_swap(self):
+        self.stage_sync()
+        # A pre-timer build with the service but no status reader is incompatible.
+        self.mark_sync_installed(True, status=False)
+        deployment = self.deployer.deploy()
+        self.set_sync_state(enabled="enabled-runtime", service="activating")
+        self.calls.clear()
+        run = self.deployer.runner
+
+        def check(args, **kwargs):
+            if args[1] in ("stop", "disable") and args[-1] in driver.LISTENER_SYNC_UNITS:
+                self.assertTrue((self.site / driver.LISTENER_SYNC_STATUS_SOURCE).is_file())
+            return run(args, **kwargs)
+
+        self.deployer.runner = check
+        self.deployer.rollback(Path(deployment["backup_path"]))
+        self.assertEqual(self.sync_actions(), [
+            ("stop", driver.LISTENER_SYNC_TIMER),
+            ("disable", "--runtime", driver.LISTENER_SYNC_TIMER),
+            ("stop", driver.LISTENER_SYNC_SERVICE),
+        ])
+        self.assertEqual(self.sync_states[driver.LISTENER_SYNC_TIMER]["ActiveState"], "inactive")
+        self.assertEqual(self.sync_states[driver.LISTENER_SYNC_TIMER]["UnitFileState"], "disabled")
+        self.assertFalse((self.site / driver.LISTENER_SYNC_STATUS_SOURCE).exists())
+
+    def test_s1_auto_rollback_without_sync_leaves_installed_timer_disabled(self):
+        self.stage_sync()
+        self.fail_health = True
+        with self.assertRaises(driver.DeploymentError) as failure:
+            self.deployer.deploy()
+        result = json.loads(str(failure.exception))
+        self.assertTrue(result["rollback"]["restored"])
+        self.assertEqual(self.sync_actions(), [
+            ("daemon-reload",),
+            ("stop", driver.LISTENER_SYNC_TIMER),
+            ("disable", driver.LISTENER_SYNC_TIMER),
+            ("stop", driver.LISTENER_SYNC_SERVICE),
+        ])
+        self.assertEqual(self.sync_states[driver.LISTENER_SYNC_TIMER]["UnitFileState"], "disabled")
+        self.assertFalse((self.site / driver.LISTENER_SYNC_SOURCE).exists())
+
+    def test_s1_failed_downgrade_restores_previous_timer_enablement_and_activity(self):
+        self.fail_health = True
+        for enabled, active in (("enabled", "active"), ("enabled", "inactive"),
+                                ("enabled-runtime", "active"), ("disabled", "active")):
+            with self.subTest(enabled=enabled, active=active):
+                self.mark_sync_installed(True)
+                self.set_sync_state(enabled=enabled, active=active)
+                before = self.sync_states[driver.LISTENER_SYNC_TIMER].copy()
+                self.calls.clear()
+                with self.assertRaises(driver.DeploymentError) as failure:
+                    self.deployer.deploy()
+                result = json.loads(str(failure.exception))
+                self.assertTrue(result["rollback"]["restored"])
+                self.assertEqual(result["code_sync_timer_before"], before)
+                self.assertEqual(self.sync_states[driver.LISTENER_SYNC_TIMER], before)
+                expected = [
+                    ("stop", driver.LISTENER_SYNC_TIMER),
+                    ("disable", *(("--runtime",) if enabled == "enabled-runtime" else ()), driver.LISTENER_SYNC_TIMER),
+                    ("stop", driver.LISTENER_SYNC_SERVICE),
+                ]
+                if enabled != "disabled":
+                    opts = ("--runtime",) if enabled == "enabled-runtime" else ()
+                    expected.append(("enable", *opts, driver.LISTENER_SYNC_TIMER))
+                if active == "active":
+                    expected.append(("start", driver.LISTENER_SYNC_TIMER))
+                self.assertEqual(self.sync_actions(), expected)
+                self.assertTrue((self.site / driver.LISTENER_SYNC_STATUS_SOURCE).is_file())
 
     def state_bytes(self):
         paths = [self.database, Path(str(self.database) + "-wal"), Path(str(self.database) + "-shm"),
