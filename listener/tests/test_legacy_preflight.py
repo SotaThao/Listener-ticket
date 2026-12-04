@@ -2,16 +2,21 @@
 import hashlib
 import io
 import json
+import shutil
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 from tg_triage.store import Store
 from tg_triage.rules_pending_store import RulesHalt,RulesPendingStore,check_before_recovery,local_binding_blockers
-from tg_triage.legacy_preflight import inspect,attachment_evidence
+from tg_triage import code_repro_store as jobs
+from tg_triage import rules_creation_store as creation
+from tg_triage.legacy_preflight import DIAGNOSTIC_REGISTRY, REGISTRY, inspect,attachment_evidence
 from tg_triage.legacy_reconciliation import transition_pristine,release_pristine
-from tests.helpers import message
+from tests.helpers import NOW, message
+from tests.test_rules_creation_store import DIGEST, ISSUE_URL, REPO, finish_intent_fixture, park_fixture, posting_fixture
 
 
 class LegacyPreflightTests(unittest.TestCase):
@@ -47,6 +52,7 @@ class LegacyPreflightTests(unittest.TestCase):
     def test_complete_known_family_registry_and_absent_is_never_zero(self):
         result=inspect(self.db)
         required='messages cases groups reconciliation attachments group_notices model_usage classification_runs classification_tool_calls classification_run_sources collection_batches collection_batch_messages followup_roots followup_jobs followup_operations followup_analysis_retries followup_episodes followup_episode_sources followup_job_sources autonomous_routes autonomous_confirmations autonomous_outages autonomous_clarifications autonomous_plans triage_topic_hydration triage_topics triage_topic_messages triage_topic_events triage_current_topics triage_current_topic_events rules_topics rules_sources rules_ops_replies rules_inflight_topics rules_deferred_ops rules_notices rules_decisions rules_batches rules_batch_groups rules_comments rules_append_completions rules_readonly_notices rules_lifecycle_questions rules_lifecycle_answers rules_related_episodes rules_legacy_transitions rules_legacy_releases thinking_decisions thinking_decision_events rules_related_receipts rules_analysis_reviews rules_analysis_review_members'.split()
+        required += 'rules_creation_intents rules_creation_sources rules_creation_deferred code_repro_jobs code_repro_runs code_repro_tool_calls'.split()
         self.assertEqual(set(required),set(result['inventory']))
         self.assertEqual('ABSENT_UNKNOWN',result['inventory']['rules_analysis_reviews']['schema'])
         self.assertIsNone(result['inventory']['rules_analysis_reviews']['total'])
@@ -489,3 +495,209 @@ class LegacyPreflightTests(unittest.TestCase):
                     check_before_recovery(self.db);self.assertEqual('CLEAR',inspect(self.db)['recovery_gate'])
                     self.assertEqual(before,self.db.read_bytes())
         self.db=previous
+
+
+class CodeReproGateTests(unittest.TestCase):
+    def setUp(self):
+        self.directory=Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.copy=self.directory/'copy.sqlite3'
+
+    def fixture(self, state='parked', *, batched=True, suffix=''):
+        path=self.directory/f'intent-{state}{suffix}.sqlite3'
+        store=Store(path)
+        pending=RulesPendingStore(store)
+        owner=park_fixture(store,pending,batched=batched)
+        if state!='parked':
+            posting_fixture(store,pending,owner,kind='escalation' if state=='escalated' else 'create')
+        if state not in ('parked','posting'):
+            finish_intent_fixture(store,pending,owner,state)
+        return path,store,owner
+
+    def assert_gate_copy(self, path, *, clear):
+        report=inspect(path)
+        self.assertEqual(0,report['unsupported_history']['nonempty_tables'])
+        self.assertNotIn('UNSUPPORTED_HISTORY',report['binding_codes']+report['recovery_codes'])
+        self.assertEqual(clear,report['recovery_gate']=='CLEAR',report['recovery_codes'])
+        before=path.read_bytes()
+        if clear:
+            check_before_recovery(path)
+        else:
+            with self.assertRaises(RulesHalt):
+                check_before_recovery(path)
+        self.assertEqual(before,path.read_bytes())
+        return report
+
+    def null_matrix(self, path, table, category, *, blocked=(), clear=True, diagnostic=False,
+                    filter_sql='1', category_total=1):
+        with closing(sqlite3.connect(path)) as db:
+            columns={row[1] for row in db.execute(f'PRAGMA table_info({table})') if not row[3]}
+        # issue_number is the gate's existing, explicitly nullable exception.
+        self.assertFalse(columns & {'chat_id','source_chat_id','message_id','source_id','source_message_id',
+                                    'anchor_id','anchor_message_id','answer_id','parent_number','ref','ordinal'})
+        for column in sorted(columns):
+            with self.subTest(table=table,column=column,file=path.name):
+                shutil.copyfile(path,self.copy)
+                with closing(sqlite3.connect(self.copy)) as db,db:
+                    # Also exercise startup against corrupt rows imported without schema checks.
+                    db.execute('PRAGMA ignore_check_constraints=ON')
+                    cursor=db.execute(f'UPDATE {table} SET {column}=NULL WHERE {filter_sql}')
+                    self.assertEqual(1,cursor.rowcount)
+                report=self.assert_gate_copy(self.copy,clear=clear and column not in blocked)
+                inventory=report['diagnostic_inventory' if diagnostic else 'inventory'][table]
+                self.assertEqual(category_total,inventory[category])
+
+    def test_m1_nullable_intent_columns_in_every_state(self):
+        states={
+            'parked':('pending',()),
+            'posting':('pending',('write_kind','case_key','group_key')),
+            'issue_proven':('pending',('write_kind','case_key','group_key','issue_receipt','body_receipt')),
+            'done':('terminal',('write_kind','case_key','group_key','issue_receipt','body_receipt','notice_receipt')),
+            'escalated':('terminal',('write_kind','notice_receipt')),
+            'ambiguous':('uncertain',('write_kind',)),
+        }
+        for state,(category,blocked) in states.items():
+            path,store,_=self.fixture(state)
+            store.close()
+            self.assert_gate_copy(path,clear=state!='ambiguous')
+            self.null_matrix(path,'rules_creation_intents',category,
+                             blocked=(*blocked,'batch_id','batch_ordinal'),clear=state!='ambiguous')
+
+    def test_m1_nullable_deferred_columns_in_every_state(self):
+        for state in ('waiting','released','done'):
+            path,store,(source,_,_,intent)=self.fixture(
+                'parked' if state=='waiting' else 'done',suffix=f'-deferred-{state}')
+            incoming=message(60,reply_to_id=source.message_id)
+            store.enqueue(incoming)
+            with store.transaction() as db:
+                receipt=creation.DeferredReceipt(incoming.chat_id,60,NOW,{'kind':'source_reply'},
+                    proof={'reply_id':source.message_id},bundle_key='bundle',replay_key='replay')
+                creation.insert_deferred(db,intent,receipt)
+                db.execute('UPDATE rules_creation_deferred SET state=?,disposition=?',(state,'replayed' if state=='done' else None))
+                db.execute('UPDATE messages SET decision=? WHERE message_id=60',
+                           ({'waiting':'pending_review','released':'queued','done':'chat'}[state],))
+            store.close()
+            self.assert_gate_copy(path,clear=True)
+            self.null_matrix(path,'rules_creation_deferred','terminal' if state=='done' else 'pending',
+                             blocked=('replay_key',) if state!='waiting' else ())
+
+    def test_m1_nullable_jobs_runs_and_tools(self):
+        for kind in ('create','followup'):
+            for state in ('queued','running','done'):
+                path,store,_=self.fixture(suffix=f'-{kind}-{state}')
+                name='job:20'
+                if kind=='followup':
+                    name='followup'
+                    append=message(62)
+                    store.enqueue(append)
+                    with store.transaction() as db:
+                        db.execute("UPDATE messages SET decision='followup',issue_number=42,issue_url=? WHERE message_id=62",(ISSUE_URL,))
+                        # Finish the unrelated earlier create job before choosing the followup.
+                        jobs.claim_next_job(db,worker_epoch='prior',now=NOW)
+                        jobs.finish_job(db,'job:20','prior',jobs.TerminalRun('prior-run','ok'),now=NOW)
+                        jobs.enqueue_followup(db,job_id=name,repo=REPO,issue_number=42,append_chat_id=append.chat_id,
+                                              append_message_id=append.message_id,source_refs=[(append.chat_id,62)],now=NOW)
+                if state!='queued':
+                    with store.transaction() as db:
+                        self.assertEqual(name,jobs.claim_next_job(db,worker_epoch='epoch',now=NOW)['job_id'])
+                        jobs.record_tool_call(db,name,'epoch',seq=0,tool='read_file',outcome='ok',elapsed_ms=0,
+                                              signature=DIGEST,now=NOW)
+                        if state=='done':
+                            jobs.finish_job(db,name,'epoch',jobs.TerminalRun(
+                                'run','ok',pins={'be':{'sha':'a'*40,'ref':'refs/remotes/origin/master','stale':False}},
+                                catalog_sha=DIGEST,prompt_sha=DIGEST,result={'conclusion':'located'},
+                                evidence='Redacted Evidence',delta={'new':True},status_target='Todo',counters={'calls':1}),now=NOW)
+                store.close()
+                report=self.assert_gate_copy(path,clear=True)
+                self.assertEqual(0,report['inventory']['rules_creation_sources']['invalid'])
+                blocked=['intent_id','batch_id','batch_ordinal'] if kind=='create' else ['issue_number','append_chat_id','append_message_id']
+                if state!='queued':blocked+=['worker_epoch','started_at']
+                if state=='done':blocked+=['finished_at']
+                # In the followup/done fixture both jobs are terminal. Retain the
+                # other run/job as baseline and assert the expected aggregate.
+                if kind=='followup' and state=='done':
+                    self.assertEqual(2,report['inventory']['code_repro_jobs']['terminal'])
+                    self.assertEqual(2,report['inventory']['code_repro_runs']['terminal'])
+                total=2 if kind=='followup' and state=='done' else 1
+                self.null_matrix(path,'code_repro_jobs','terminal' if state=='done' else 'pending',
+                                 blocked=blocked,filter_sql=f"job_id='{name}'",category_total=total)
+                if state!='queued':
+                    self.null_matrix(path,'code_repro_tool_calls','terminal')
+                if state=='done':
+                    self.null_matrix(path,'code_repro_runs','terminal',filter_sql="run_id='run'",category_total=total,
+                                     blocked=('evidence','evidence_sha','issue_number') if kind=='followup' else ('evidence','evidence_sha'))
+
+    def test_m1_diagnostic_ledgers_never_block_even_when_invalid(self):
+        self.assertFalse(set(REGISTRY) & set(DIAGNOSTIC_REGISTRY))
+        for table,categories in (
+            ('code_repro_board_ops',{'queued':'pending','reserved':'uncertain','done':'terminal','failed':'terminal',
+                                    'ambiguous':'uncertain','skipped':'terminal'}),
+            ('code_repro_comment_ops',{'reserved':'uncertain','done':'terminal','failed':'terminal','ambiguous':'uncertain'}),
+        ):
+            for status,category in categories.items():
+                path,store,_=self.fixture(suffix=f'-{table}-{status}')
+                with store.transaction() as db:
+                    if table=='code_repro_board_ops':
+                        db.execute("""INSERT INTO code_repro_board_ops
+                            (job_id,kind,repo,issue_number,stage,status,board_snapshot,created_at)
+                            VALUES('job:20','initial',?,42,'add',?,'{}','now')""",(REPO,status))
+                    else:
+                        db.execute("""INSERT INTO code_repro_comment_ops
+                            (job_id,repo,issue_number,author,marker,body_sha,status,reserved_at)
+                            VALUES('job:20',?,42,'bot','marker',?,?,'now')""",(REPO,DIGEST,status))
+                store.close()
+                self.null_matrix(path,table,category,diagnostic=True)
+        with closing(sqlite3.connect(path)) as db,db:
+            db.execute('PRAGMA ignore_check_constraints=ON')
+            db.execute("UPDATE code_repro_comment_ops SET status='unrecognized'")
+        report=self.assert_gate_copy(path,clear=True)
+        self.assertFalse(report['diagnostic_inventory']['code_repro_comment_ops']['validation_complete'])
+        self.assertTrue(report['inspection']['present_ledgers_validated'])
+
+    def test_gate_rechecks_batch_type_and_binding_without_sqlite_checks_or_fks(self):
+        path,store,_=self.fixture()
+        store.close()
+        for table,assignment,reason in (
+            ('rules_creation_intents','batch_id=NULL','INVALID_BATCH_PAIR'),
+            ('rules_creation_intents','batch_ordinal=0.5','INVALID_BATCH_PAIR'),
+            ('code_repro_jobs','batch_ordinal=NULL','INVALID_BATCH_PAIR'),
+            ('code_repro_jobs',"batch_id=''","INVALID_BATCH_PAIR"),
+            ('code_repro_jobs','batch_ordinal=99','MISMATCH_CREATION_JOB'),
+            ('code_repro_jobs','batch_id=NULL,batch_ordinal=NULL','MISMATCH_CREATION_JOB'),
+        ):
+            with self.subTest(table=table,assignment=assignment):
+                shutil.copyfile(path,self.copy)
+                with closing(sqlite3.connect(self.copy)) as db,db:
+                    db.execute('PRAGMA foreign_keys=OFF')
+                    db.execute('PRAGMA ignore_check_constraints=ON')
+                    db.execute(f'UPDATE {table} SET {assignment}')
+                report=self.assert_gate_copy(self.copy,clear=False)
+                self.assertIn(reason,report['inventory'][table]['codes']+report['binding_codes'])
+
+    def test_claimed_topic_does_not_bind_read_only_context_for_pending_gate(self):
+        path,store,(source,topic,_,intent)=self.fixture()
+        store.enqueue(message(77))
+        RulesPendingStore(store).add_source(topic,source.chat_id,77)
+        with store.transaction() as db:
+            db.execute("UPDATE messages SET decision='pending_review' WHERE message_id=77")
+            creation.insert_source(db,intent_id=intent,chat_id=source.chat_id,message_id=77,ref=2,
+                                   role='context',digest=DIGEST,owned=False)
+        store.close()
+        with self.assertRaisesRegex(RulesHalt,'unsupported legacy pending messages'):
+            check_before_recovery(path)
+
+    def test_legacy_database_has_same_gate_result_without_or_with_empty_new_schema(self):
+        old=self.directory/'old.sqlite3'
+        with patch.object(creation,'init_store'),patch.object(jobs,'init_store'):
+            store=Store(old,recover_pending=False)
+        store.enqueue(message())
+        store.close()
+        for clear in (False,True):
+            if clear:
+                with closing(sqlite3.connect(old)) as db,db:db.execute("UPDATE messages SET decision='chat'")
+            shutil.copyfile(old,self.copy)
+            baseline=self.assert_gate_copy(old,clear=clear)
+            for table in ('rules_creation_intents','code_repro_jobs'):
+                self.assertEqual('ABSENT_UNKNOWN',baseline['inventory'][table]['schema'])
+            Store(self.copy,recover_pending=False).close()
+            migrated=self.assert_gate_copy(self.copy,clear=clear)
+            self.assertEqual(baseline['recovery_codes'],migrated['recovery_codes'])

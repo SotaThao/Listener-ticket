@@ -6,8 +6,10 @@ from datetime import timedelta, timezone
 from pathlib import Path
 
 from tg_triage.models import Decision
+from tg_triage.rules_pending_store import RulesPendingStore
 from tg_triage.store import COLUMNS, Store
 from tests.helpers import NOW, classification, message
+from tests.test_rules_creation_store import park_fixture
 
 
 class StoreTests(unittest.TestCase):
@@ -15,6 +17,22 @@ class StoreTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.path = Path(self.temp.name) / "triage.sqlite3"
+
+    def test_generic_startup_requeue_preserves_intent_owned_messages(self):
+        store=Store(self.path)
+        msg,_,_,_=park_fixture(store,RulesPendingStore(store),batched=False)
+        legacy=message(42)
+        store.enqueue(legacy)
+        with store.transaction() as db:
+            db.execute("UPDATE messages SET decision='classifying' WHERE message_id=?",(legacy.message_id,))
+            db.execute("UPDATE messages SET decision='classifying',attempts=2 WHERE message_id=?",(msg.message_id,))
+        store.close()
+        reopened=Store(self.path)
+        self.addCleanup(reopened.close)
+        self.assertEqual('classifying',reopened.get(msg.chat_id,msg.message_id)['decision'])
+        self.assertEqual(2,reopened.get(msg.chat_id,msg.message_id)['attempts'])
+        self.assertEqual('queued',reopened.get(legacy.chat_id,legacy.message_id)['decision'])
+        self.assertEqual([legacy.message_id],[item.message_id for item in reopened.queued_messages()])
 
     def test_claim_deduplicates_all_decisions_and_preserves_text(self):
         store = Store(self.path)

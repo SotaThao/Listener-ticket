@@ -421,8 +421,7 @@ def main(argv=None) -> int:
             # Lock before opening the store: a second process must not recover
             # another process's in-flight records.
             with ProcessLock(Path(config.db_path).parent):
-                if decision_rules is not None:
-                    check_before_recovery(config.db_path)
+                check_before_recovery(config.db_path, rules_mode=decision_rules is not None)
                 store = Store(config.db_path)
                 store.assistant_pack_fingerprint = pack.fingerprint if pack is not None else None
                 pipeline = None
