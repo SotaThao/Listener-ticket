@@ -7,6 +7,8 @@ interrupts stalled headers and trickling bodies without leaving HTTP workers.
 from collections.abc import Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 import http.client
 import json
 import math
@@ -24,14 +26,15 @@ CAPTURE_TEXT_BYTES = 65536
 CAPTURE_TRUNCATION = '…[truncated]'
 _TRUNCATED = CAPTURE_TRUNCATION.encode('utf-8')
 _KINDS = frozenset({"transient", "auth", "schema", "truncated", "too_large",
-                    "invalid_endpoint", "rate_limited"})
+                    "invalid_endpoint", "rate_limited", "cancelled", "unsupported"})
 
 
 class RouterError(Exception):
     """Only a fixed error class is exposed, never response or credential text."""
 
-    def __init__(self, kind: str):
+    def __init__(self, kind: str, *, retry_after=None):
         self.kind = kind if kind in _KINDS else "schema"
+        self.retry_after = retry_after
         super().__init__(self.kind)
 
 
@@ -110,7 +113,7 @@ def _parse(raw: bytes, latency_ms: int, *, decide=False, hosted=False) -> Router
         raise RouterError("schema") from None
 
 
-def _status_error(status: int, raw: bytes) -> None:
+def _status_error(status: int, raw: bytes, *, retry_after=None) -> None:
     if status == 200:
         return
     if status in (401, 403):
@@ -127,7 +130,40 @@ def _status_error(status: int, raw: bytes) -> None:
         kind = "too_large" if any(marker in lower for marker in (
             b"context_length_exceeded", b"context window", b"maximum context length",
             b"context length", b"context_length", b"request_too_large")) else "schema"
-    raise RouterError(kind)
+    raise RouterError(kind, retry_after=retry_after)
+
+
+def _retry_after(response):
+    headers = getattr(response, "headers", None)
+    value = headers.get("Retry-After") if headers is not None else None
+    if not isinstance(value, str) or not value.isascii() or len(value) > 128:
+        return None
+    try:
+        value = value.strip()
+        if value.isdecimal():
+            return float(int(value))
+        date = parsedate_to_datetime(value)
+        if date.tzinfo is not None:
+            return max(0.0, (date - datetime.now(timezone.utc)).total_seconds())
+    except (ValueError, OverflowError):
+        pass
+    return None
+
+
+def _request_bytes(model, messages, tools, tool_choice, *, hosted=False, max_output=None):
+    # 9router streams SSE for some providers unless told not to.
+    body = {"model": model, "messages": messages, "stream": False}
+    if tools:
+        body.update(tools=list(tools), tool_choice=tool_choice or "auto")
+    if hosted:
+        body.update(thinking={"type": "disabled"}, temperature=0, max_tokens=max_output,
+                    response_format={"type": "json_object"})
+    return json.dumps(body).encode("utf-8")
+
+
+def request_size(model, messages, tools, tool_choice):
+    """Size of the exact loopback router request before transmission."""
+    return len(_request_bytes(model, messages, tools, tool_choice))
 
 
 def validate_base_url(base_url):
@@ -140,7 +176,7 @@ def validate_base_url(base_url):
 
 def chat(base_url: str, key: str, model: str, messages: list[dict], *,
          tools: Sequence[dict] = (), tool_choice: str | None = None, timeout: float, opener=None,
-         clock=time.monotonic) -> RouterReply:
+         clock=time.monotonic, cancel=None) -> RouterReply:
     """POST one request. Injected openers follow urllib's (request, timeout=) API.
 
     An opener can be a callable or an object with ``open``. It must honour the
@@ -149,7 +185,7 @@ def chat(base_url: str, key: str, model: str, messages: list[dict], *,
     validate_base_url(base_url)
     match = _ENDPOINT.fullmatch(base_url)
     return _chat(base_url, key, model, messages, tools=tools, tool_choice=tool_choice,
-                 timeout=timeout, opener=opener, clock=clock, port=int(match[2]))
+                 timeout=timeout, opener=opener, clock=clock, port=int(match[2]), cancel=cancel)
 
 
 def deepseek_chat(base_url, key, model, messages, *, tools, tool_choice, timeout, max_output):
@@ -165,30 +201,29 @@ def deepseek_chat(base_url, key, model, messages, *, tools, tool_choice, timeout
 
 
 def _chat(base_url, key, model, messages, *, tools, tool_choice, timeout, opener, clock,
-          port=None, max_output=None):
+          port=None, max_output=None, cancel=None):
     started = clock()
     if not math.isfinite(timeout) or timeout <= 0:
         raise RouterError("transient")
     deadline = started + timeout
 
     def remaining():
+        if cancel is not None and cancel.is_set():
+            raise RouterError("cancelled")
         seconds = deadline - clock()
         if seconds <= 0:
             raise RouterError("transient")
         return seconds
 
-    connection = response = watchdog = None
+    connection = response = watchdog = monitor = None
     expired = threading.Event()
+    finished = threading.Event() if cancel is not None else None
     try:
-        # 9router streams SSE for some providers (ag/gemini-*) unless told not to.
-        body = {"model": model, "messages": messages, "stream": False}
-        if tools:
-            body.update(tools=list(tools), tool_choice=tool_choice or "auto")
-        if port is None:
-            body.update(thinking={"type": "disabled"}, temperature=0, max_tokens=max_output,
-                        response_format={"type": "json_object"})
+        if cancel is not None:
+            remaining()
         request = Request(base_url + "/chat/completions",
-                          data=json.dumps(body).encode("utf-8"), method="POST",
+                          data=_request_bytes(model, messages, tools, tool_choice,
+                                              hosted=port is None, max_output=max_output), method="POST",
                           headers={"Content-Type": "application/json",
                                    "Authorization": "Bearer " + key})
         if opener is not None:
@@ -213,8 +248,14 @@ def _chat(base_url, key, model, messages, *, tools, tool_choice, timeout, opener
                     raise RouterError("invalid_endpoint" if error.code == "invalid_endpoint"
                                       else "transient") from None
                 path = "/chat/completions"
-            connection.connect()
-            sock = connection.sock
+            if cancel is None:
+                connection.connect()
+                sock = connection.sock
+            else:
+                # The repro caller uses loopback only. Own the socket before connecting so
+                # cancellation can interrupt writes, stalled headers, and response reads.
+                sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                connection.sock = sock
 
             def expire():
                 expired.set()
@@ -223,9 +264,25 @@ def _chat(base_url, key, model, messages, *, tools, tool_choice, timeout, opener
                 except OSError:
                     pass
 
-            watchdog = threading.Timer(remaining(), expire)
-            watchdog.daemon = True
-            watchdog.start()
+            if cancel is None:
+                watchdog = threading.Timer(remaining(), expire)
+                watchdog.daemon = True
+                watchdog.start()
+            else:
+                def watch():
+                    while not finished.is_set():
+                        left = deadline - clock()
+                        if cancel.is_set() or left <= 0:
+                            expire()
+                            with suppress(OSError):
+                                sock.close()
+                            return
+                        finished.wait(min(left, 0.05))
+
+                monitor = threading.Thread(target=watch, daemon=True)
+                monitor.start()
+                sock.settimeout(remaining())
+                sock.connect(("127.0.0.1", port))
             sock.settimeout(remaining())
             connection.request("POST", path, request.data,
                                dict(request.header_items()))
@@ -234,9 +291,11 @@ def _chat(base_url, key, model, messages, *, tools, tool_choice, timeout, opener
         status = getattr(response, "status", None)
         if status is None:
             status = response.getcode()
+        if cancel is not None and status == 404:
+            raise RouterError("unsupported")
         # Classify these without waiting for a possibly stalled error body.
         if status in (401, 403, 408, 413, 429) or 500 <= status <= 599:
-            _status_error(status, b"")
+            _status_error(status, b"", retry_after=_retry_after(response) if status == 429 else None)
         chunks = []
         size = 0
         read = getattr(response, "read1", response.read)
@@ -261,10 +320,13 @@ def _chat(base_url, key, model, messages, *, tools, tool_choice, timeout, opener
     except RouterError:
         raise
     except (OSError, URLError, http.client.HTTPException):
-        raise RouterError("transient") from None
+        raise RouterError("cancelled" if cancel is not None and cancel.is_set() else "transient") from None
     except Exception:
         raise RouterError("schema") from None
     finally:
+        if monitor is not None:
+            finished.set()
+            monitor.join()
         if watchdog is not None:
             watchdog.cancel()
         if response is not None:

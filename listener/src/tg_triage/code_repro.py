@@ -1,0 +1,371 @@
+"""Supervise one read-only repro worker attached to the foreground process."""
+
+from __future__ import annotations
+
+from contextlib import contextmanager
+from dataclasses import asdict
+from datetime import timedelta
+import json
+import logging
+import re
+import threading
+import time
+from uuid import uuid4
+
+from . import code_repro_store as jobs, evidence_format
+from .code_catalog import CatalogError
+from .code_repro_worker_context import CaseInputError, ReproCaseTools, copy_case
+from .code_sync_status import SyncStatusError, read_sync_status
+from .code_tools import GitReader, ToolError, pin_targets
+
+
+LOG = logging.getLogger(__name__)
+_TECHNICAL = frozenset({
+    "catalog_missing", "catalog_mismatch", "catalog_unavailable", "dispatcher_unavailable",
+    "disabled", "evidence_too_large", "invalid_contract", "knowledge_unavailable", "knowledge_invalid",
+    "router_auth", "router_failure", "router_unavailable", "safety_denied", "sha_missing",
+    "source_unavailable", "technical_error", "timeout", "too_large",
+})
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+_GIT_SHA = re.compile(r"[0-9a-f]{40}")
+_TURN_COUNTERS = frozenset({"model_calls", "compactions"})
+
+
+class _Stopped(Exception):
+    pass
+
+
+def _check_stop(cancel):
+    if cancel.is_set():
+        raise _Stopped
+
+
+class ReproCancellation:
+    """A cooperative stop signal with one supervised I/O deadline."""
+
+    def __init__(self):
+        self._event = threading.Event()
+        self._lock = threading.Lock()
+        self._deadline = None
+        self._reason = None
+
+    @property
+    def stopping(self):
+        with self._lock:
+            return self._reason == "stop"
+
+    @property
+    def timed_out(self):
+        with self._lock:
+            return self._reason == "timeout"
+
+    def is_set(self):
+        return self._event.is_set()
+
+    def wait(self, seconds=None):
+        return self._event.wait(seconds)
+
+    def stop(self):
+        with self._lock:
+            self._reason = "stop"
+            self._event.set()
+
+    def reset_job(self):
+        with self._lock:
+            if self._reason != "stop":
+                self._reason = self._deadline = None
+                self._event.clear()
+
+    @contextmanager
+    def watch(self, label, timeout_s):
+        deadline = (time.monotonic() + timeout_s, label)
+        with self._lock:
+            self._deadline = deadline
+        try:
+            yield
+        finally:
+            with self._lock:
+                if self._deadline is deadline:
+                    self._deadline = None
+
+    def interrupt_overdue(self):
+        with self._lock:
+            if self._reason is not None or self._deadline is None or self._deadline[0] > time.monotonic():
+                return None
+            self._reason = "timeout"
+            self._event.set()
+            return self._deadline[1]
+
+
+class ReproWorker:
+    """Only the supervisor can replace an epoch. A hung thread retains ownership."""
+
+    def __init__(self, config, store, *, run_turn, knowledge_loader, git, git_home, on_terminal,
+                 image_loader=None, ticket_loader=None, reader_factory=GitReader,
+                 sync_status_reader=read_sync_status):
+        self.config = config
+        self.store = store
+        self._run_turn = run_turn
+        self._knowledge_loader = knowledge_loader
+        self._git, self._git_home = git, git_home
+        self._on_terminal = on_terminal
+        self._image_loader, self._ticket_loader = image_loader, ticket_loader
+        self._reader_factory, self._read_sync_status = reader_factory, sync_status_reader
+        self._mutex = threading.RLock()
+        self._wake = threading.Event()
+        self._cancel = ReproCancellation()
+        self._thread = None
+        self._epoch = None
+        self._started = False
+
+    def start(self, *, recover_orphans=False):
+        """Recover earlier process epochs only with the caller's exclusive ProcessLock."""
+        with self._mutex:
+            if self._started or self._cancel.stopping:
+                return
+            if recover_orphans:
+                self._recover()
+            self._started = True
+            self.tick()
+
+    def wake(self):
+        """Wake for durable work published by foreground intake."""
+        self._wake.set()
+
+    def tick(self):
+        """Check for a dead epoch and start one replacement if a job is queued."""
+        with self._mutex:
+            if not self._started or self._cancel.stopping:
+                return
+            if self._thread is not None:
+                if self._thread.is_alive():
+                    if self._cancel.interrupt_overdue() is not None:
+                        LOG.error("code repro worker cancelled overdue I/O")
+                    self._wake.set()
+                    return
+                self._recover(self._epoch)
+                self._thread = self._epoch = None
+            if not self.config.code_repro.enabled or not self._has_work():
+                return
+            epoch = uuid4().hex
+            thread = threading.Thread(target=self._loop, args=(epoch,), daemon=True, name="code-repro")
+            self._epoch, self._thread = epoch, thread
+            thread.start()
+
+    def request_stop(self):
+        self._cancel.stop()
+        self._wake.set()
+
+    def close(self, timeout=20):
+        self.request_stop()
+        with self._mutex:
+            thread = self._thread
+        if thread is None:
+            return True
+        thread.join(max(0, timeout))
+        if thread.is_alive():
+            LOG.error("code repro worker still active at shutdown")
+            return False
+        return True
+
+    def _has_work(self):
+        with self.store._lock:
+            return self.store.connection.execute("""SELECT 1 FROM code_repro_jobs j
+                WHERE j.status='queued' AND (j.kind='followup' OR EXISTS (
+                    SELECT 1 FROM rules_creation_intents i WHERE i.intent_id=j.intent_id AND i.state='parked'))
+                LIMIT 1""").fetchone() is not None
+
+    def _recover(self, epoch=None):
+        with self.store.transaction() as connection:
+            terminal = jobs.recover_orphan_jobs(connection, now=self.store.clock(), worker_epoch=epoch)
+        if terminal:
+            self._notify()
+
+    def _notify(self):
+        try:
+            self._on_terminal()
+        except Exception:
+            LOG.warning("code repro sweep notification unavailable")
+
+    def _loop(self, epoch):
+        try:
+            while not self._cancel.stopping and self.config.code_repro.enabled:
+                self._wake.clear()
+                if not self._work_once(epoch):
+                    self._wake.wait()
+        except BaseException:
+            # The supervisor owns crash recovery; never print tracebacks or source data.
+            LOG.error("code repro epoch exited unexpectedly")
+
+    def _claim(self, epoch):
+        with self.store.transaction() as connection:
+            if self._cancel.is_set():
+                return None, None
+            job = jobs.claim_next_job(connection, worker_epoch=epoch, now=self.store.clock())
+            if job is None:
+                return None, None
+            try:
+                case = copy_case(connection, self.config, job, allow_images=self._image_loader is not None)
+            except CaseInputError:
+                case = None
+            return job, case
+
+    def _work_once(self, epoch):
+        self._cancel.reset_job()
+        job, case = self._claim(epoch)
+        if job is None:
+            return False
+        try:
+            _check_stop(self._cancel)
+            run = self._execute(job, case) if case is not None else self._fallback(job, "source_unavailable")
+            _check_stop(self._cancel)
+        except _Stopped:
+            run = self._fallback(job, "timeout") if self._cancel.timed_out else None
+        with self.store.transaction() as connection:
+            if self._cancel.stopping or run is None:
+                if not jobs.stop_job(connection, job["job_id"], epoch):
+                    raise RuntimeError("repro stop lost job ownership")
+                return False
+            if not jobs.finish_job(connection, job["job_id"], epoch, run, now=self.store.clock()):
+                raise RuntimeError("repro finish lost job ownership")
+        self._notify()
+        return True
+
+    def _reported_pins(self):
+        settings = self.config.code_repro
+        try:
+            status = self._read_sync_status(settings.sync_status)
+        except SyncStatusError:
+            return {}
+        age = self.store.clock() - status.finished_at
+        if age < timedelta() or age > timedelta(hours=settings.sync_stale_after_h):
+            return {}
+        return {target.name: status.repos[target.github].refs[target.ref] for target in settings.repos
+                if target.github in status.repos and status.repos[target.github].code == "ok"
+                and target.ref in status.repos[target.github].refs}
+
+    def _readers_and_pins(self):
+        settings = self.config.code_repro
+        readers, pins = {}, {}
+        reported = self._reported_pins()
+        for target in settings.repos:
+            _check_stop(self._cancel)
+            try:
+                reader = self._reader_factory(target, git=self._git, home=self._git_home,
+                                              timeout_s=settings.tool_call_timeout_s, cancel=self._cancel)
+                pin = pin_targets({target.name: reader}, reported)[target.name]
+            except ToolError as error:
+                _check_stop(self._cancel)
+                LOG.info("code repro target unavailable target=%s code=%s", target.name, error.code)
+                continue
+            readers[target.name], pins[target.name] = reader, pin
+        return readers, pins
+
+    def _execute(self, job, case):
+        run_id = uuid4().hex
+        started = time.monotonic()
+        settings = self.config.code_repro
+        from .code_repro_knowledge import KnowledgeError
+
+        try:
+            bundle = self._knowledge_loader(settings, task_id=f"tg-repro-{job['job_id']}",
+                                            repo=job["repo"], cancel=self._cancel.is_set)
+        except (KnowledgeError, OSError, TimeoutError, CatalogError) as error:
+            _check_stop(self._cancel)
+            return self._fallback(job, getattr(error, "code", "knowledge_unavailable"), run_id=run_id)
+        _check_stop(self._cancel)
+        provenance = _knowledge_proof(bundle)
+        if provenance is None:
+            return self._fallback(job, "knowledge_invalid", run_id=run_id)
+        readers, pins = self._readers_and_pins()
+        receipts = {target: asdict(pin) for target, pin in pins.items()}
+        receipts["_knowledge"] = provenance
+        if not pins:
+            return self._fallback(job, "sha_missing", run_id=run_id, pins=receipts,
+                                  catalog_sha=_digest(bundle.catalog.sha256))
+        tools = ReproCaseTools(case, readers, pins, bundle.catalog, cancel=self._cancel,
+                               store=self.store, job=job, image_loader=self._image_loader,
+                               ticket_loader=self._ticket_loader, timeout_s=settings.tool_call_timeout_s)
+        outcome = self._run_turn(case, tools, knowledge=bundle, models=settings.models,
+                                 timeout_s=settings.model_call_timeout_s, stall_rounds=settings.stall_rounds,
+                                 cancel=self._cancel)
+        _check_stop(self._cancel)
+        counters = {key: value for key, value in (outcome.counters or {}).items()
+                    if key in _TURN_COUNTERS and type(value) is int and value >= 0}
+        counters.update(tool_calls=tools.calls, files_read=tools.files_read, lines_read=tools.lines_read)
+        digests = dict(catalog_sha=_digest(bundle.catalog.sha256), prompt_sha=_digest(outcome.prompt_sha),
+                       pins=receipts, counters=counters)
+        if outcome.outcome != "ok" or outcome.result is None:
+            return self._fallback(job, outcome.outcome, run_id=run_id, **digests)
+        try:
+            raw = json.loads(json.dumps(asdict(outcome.result), ensure_ascii=False))
+            result = evidence_format.validate_result(raw, tools.ledger, pins=pins, kind=case.kind,
+                searched_scope=tools.searched_scope, selected_modules=tools.selected_modules)
+            if not _platform_is_pinned(result.platform, pins):
+                return self._fallback(job, "sha_missing", run_id=run_id, **digests)
+            timing = dict(tool_calls=tools.calls, elapsed_s=max(0, time.monotonic() - started))
+            return self._proved_run(job, result, tools, pins, run_id, timing, digests, provenance)
+        except evidence_format.EvidenceTooLarge:
+            return self._fallback(job, "evidence_too_large", run_id=run_id, **digests)
+        except (evidence_format.EvidenceContractError, KeyError, TypeError, ToolError, UnicodeError, ValueError):
+            _check_stop(self._cancel)
+            return self._fallback(job, "invalid_contract", run_id=run_id, **digests)
+
+    def _proved_run(self, job, result, tools, pins, run_id, timing, digests, provenance):
+        proof = dict(pins=pins, ledger=tools.ledger, read_excerpt=tools.read_excerpt, **timing)
+        delta = None
+        baseline_id = None
+        if job["kind"] == "create":
+            block = evidence_format.render_evidence(result, run_id=run_id, knowledge_sha=provenance["sha"],
+                                                    knowledge_mode=provenance["mode"], **proof)
+        else:
+            baseline_id, baseline = self._baseline(job)
+            delta = evidence_format.compute_delta(baseline, result)
+            block = (evidence_format.render_update(baseline, result, job_id=job["job_id"], **proof)
+                     if delta is not None else None)
+        if block is not None and len(block.encode("utf-8")) > self.config.code_repro.evidence_max_bytes:
+            raise evidence_format.EvidenceTooLarge("evidence_too_large")
+        return jobs.TerminalRun(run_id, "ok", result=asdict(result), evidence=block, baseline_run_id=baseline_id,
+                                delta=delta, status_target=evidence_format.status_target(result.conclusion,
+                                                                                       result.confidence), **digests)
+
+    def _baseline(self, job):
+        with self.store._lock:
+            row = self.store.connection.execute("""SELECT run_id,result FROM code_repro_runs
+                WHERE repo=? COLLATE NOCASE AND issue_number=? AND published_at IS NOT NULL
+                  AND outcome='ok' AND result IS NOT NULL ORDER BY published_at DESC,run_id DESC LIMIT 1""",
+                (job["repo"], job["issue_number"])).fetchone()
+        if row is None:
+            return None, None
+        try:
+            raw = json.loads(row["result"])
+            return row["run_id"], evidence_format.ReproResult(**raw)
+        except (TypeError, ValueError):
+            return None, None
+
+    def _fallback(self, job, reason, *, run_id=None, **metadata):
+        run_id = run_id or uuid4().hex
+        outcome = reason if isinstance(reason, str) and reason in _TECHNICAL else "technical_error"
+        block = None
+        if job["kind"] == "create":
+            provenance = metadata.get("pins", {}).get("_knowledge", {})
+            block = evidence_format.render_evidence(None, run_id=run_id, knowledge_sha=provenance.get("sha"),
+                                                    knowledge_mode=provenance.get("mode"))
+        return jobs.TerminalRun(run_id, outcome, evidence=block, status_target="Define", **metadata)
+
+
+def _digest(value):
+    return value if isinstance(value, str) and _SHA256.fullmatch(value) else None
+
+
+def _knowledge_proof(bundle):
+    sha, reference, mode = bundle.sha, bundle.catalog_repo_sha, bundle.mode
+    if (not isinstance(sha, str) or not _GIT_SHA.fullmatch(sha) or not isinstance(reference, str)
+            or not _GIT_SHA.fullmatch(reference) or mode not in ("mcp", "pack")):
+        return None
+    return {"sha": sha, "mode": mode, "catalog_repo_sha": reference}
+
+
+def _platform_is_pinned(platform, pins):
+    required = {"be": {"be"}, "app": {"fe_app"}, "webapp": {"fe_webapp"}, "both": {"fe_app", "fe_webapp"}}
+    return required[platform] <= pins.keys()

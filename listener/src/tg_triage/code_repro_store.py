@@ -242,6 +242,17 @@ def recover_orphan(connection: sqlite3.Connection, job_id: str, worker_epoch: st
     return 'done' if _finish(connection, job_id, worker_epoch, run, now, crash_limit=True) else None
 
 
+def recover_orphan_jobs(connection: sqlite3.Connection, *, now: datetime, worker_epoch=None) -> bool:
+    """Recover a dead epoch, or all prior epochs under the exclusive process lock."""
+    require_transaction(connection)
+    rows = connection.execute("""SELECT job_id, worker_epoch FROM code_repro_jobs
+        WHERE status='running' AND (? IS NULL OR worker_epoch=?)""", (worker_epoch, worker_epoch)).fetchall()
+    terminal = False
+    for job_id, owner in rows:
+        terminal |= recover_orphan(connection, job_id, owner, now=now) == 'done'
+    return terminal
+
+
 def record_tool_call(connection: sqlite3.Connection, job_id: str, worker_epoch: str, *,
                      seq: int, tool: str, outcome: str, elapsed_ms: int, now: datetime,
                      signature: str | None = None) -> bool:

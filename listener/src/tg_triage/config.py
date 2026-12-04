@@ -183,6 +183,11 @@ class CodeReproConfig:
     enabled: bool = False
     catalog_path: str = ""
     catalog_sha256: str = ""
+    knowledge_config: str = ""
+    knowledge_code_dir: str = ""
+    knowledge_sha: str = ""
+    knowledge_pack_path: str = ""
+    knowledge_pack_sha256: str = ""
     sync_status: str = DEFAULT_STATUS
     sync_stale_after_h: float = 16
     models: tuple[str, ...] = ("cx/gpt-6.1-sol", "ag/gemini-3.8-flash-medium")
@@ -603,19 +608,29 @@ def _parse_code_repro(data: dict) -> CodeReproConfig:
                            "code_repro.max_crash_attempts")
     if crash_limit != CodeReproConfig.max_crash_attempts:
         raise ConfigError("code_repro.max_crash_attempts: must be 2")
-    digest = _string(table, "catalog_sha256", "code_repro.catalog_sha256", empty=True, default="")
-    if digest and re.fullmatch(r"[0-9a-fA-F]{64}", digest) is None:
-        raise ConfigError("code_repro.catalog_sha256: expected SHA-256 digest")
+    digests = {}
+    for key, digits in (("catalog_sha256", 64), ("knowledge_sha", 40), ("knowledge_pack_sha256", 64)):
+        value = _string(table, key, f"code_repro.{key}", empty=True, default="")
+        if value and re.fullmatch(rf"[0-9a-fA-F]{{{digits}}}", value) is None:
+            label = "SHA-1" if digits == 40 else "SHA-256"
+            raise ConfigError(f"code_repro.{key}: expected {label} digest")
+        digests[key] = value.lower()
+    knowledge_paths = {key: path(table, key, f"code_repro.{key}", "", empty=True)
+                       for key in ("knowledge_config", "knowledge_code_dir", "knowledge_pack_path")}
+    if bool(knowledge_paths["knowledge_config"]) != bool(knowledge_paths["knowledge_code_dir"]):
+        raise ConfigError("code_repro: knowledge_config and knowledge_code_dir must be set together")
+    if bool(knowledge_paths["knowledge_pack_path"]) != bool(digests["knowledge_pack_sha256"]):
+        raise ConfigError("code_repro: knowledge_pack_path and knowledge_pack_sha256 must be set together")
     timings = {key: _number(table.get(key, getattr(CodeReproConfig, key)), f"code_repro.{key}", .001)
                for key in ("sync_stale_after_h", "model_call_timeout_s", "tool_call_timeout_s")}
     return CodeReproConfig(
         enabled=flag(table, "code_repro"),
         catalog_path=path(table, "catalog_path", "code_repro.catalog_path", "", empty=True),
-        catalog_sha256=digest.lower(),
         sync_status=path(table, "sync_status", "code_repro.sync_status", DEFAULT_STATUS),
         models=assistant_models(table.get("models", list(CodeReproConfig.models)), field_name="code_repro.models"),
         stall_rounds=_integer(table.get("stall_rounds", CodeReproConfig.stall_rounds), "code_repro.stall_rounds"),
-        max_crash_attempts=crash_limit, evidence_max_bytes=cap, repos=tuple(repos), board=board_config, **timings)
+        max_crash_attempts=crash_limit, evidence_max_bytes=cap, repos=tuple(repos), board=board_config,
+        **digests, **knowledge_paths, **timings)
 
 
 def _parse_config(data, env, *, include_admin):

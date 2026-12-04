@@ -271,6 +271,19 @@ reservation and batch checkpoint based on the verified outcome. Recheck the
 read-only startup gate on a reconciled copy before restarting. Do not clear a
 reservation just to pass the gate or replay a POST or notice whose outcome is unknown.
 
+## Knowledge MCP for code evidence
+
+Set `knowledge_config` to the Knowledge MCP TOML and `knowledge_code_dir` to the
+absolute release directory containing the `knowledge_mcp` Python package. On
+Linux use the resolved release directory, for example `/opt/knowledge-mcp/<commit>`.
+The Listener account needs read access to the published index and permission to
+append to the Knowledge access log.
+
+Set `knowledge_sha` to pin a published 40-character SHA across cases. With the
+field empty, each case pins the current snapshot when it routes. The evidence
+records the SHA it used. Leave `[code_repro].enabled` off until the release gate
+and a dry run on the deployment host pass.
+
 ## Provider configuration and telemetry
 
 Business/consent/reasoning boundaries: [TG-30..TG-32](../Docs/01-product/telegram-triage-noissue_business_261015_v1.0.0.md#tg-30--provider-và-privacy-reasoning). Provider fields below are technical examples, not the installed production profile.

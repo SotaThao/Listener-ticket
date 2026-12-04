@@ -6,10 +6,14 @@ import inspect
 import logging
 import os
 import re
+import shutil
 import signal
+import sqlite3
+import tempfile
 import time
 from dataclasses import replace
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 from uuid import uuid4
 
@@ -21,6 +25,7 @@ LOG = logging.getLogger(__name__)
 
 SWEEP_SECONDS = 15  # how often the worker closes cases whose window expired
 DOWNLOAD_TIMEOUT_SECONDS = 60
+SHUTDOWN_SECONDS = 120
 COLLECTION_OBSERVER_BACKLOG = 4096
 
 
@@ -270,7 +275,7 @@ def make_media_downloader(client, loop, *, timeout=DOWNLOAD_TIMEOUT_SECONDS):
     thread waits. Returns the saved path (Telethon picks the name inside `directory`)
     or None when the message has no media.
     """
-    def download(chat_id, message_id, directory):
+    def download(chat_id, message_id, directory, *, cancel=None):
         async def fetch():
             target = await client.get_messages(chat_id, ids=message_id)
             if target is None or not getattr(target, "media", None):
@@ -281,7 +286,24 @@ def make_media_downloader(client, loop, *, timeout=DOWNLOAD_TIMEOUT_SECONDS):
         try:
             from .thinking import CURRENT
             turn=CURRENT.get()
-            path = future.result(min(timeout,turn.remaining()) if turn else timeout)
+            maximum = min(timeout, turn.remaining()) if turn else timeout
+            if cancel is None:
+                path = future.result(maximum)
+            else:
+                deadline = time.monotonic() + maximum
+                while True:
+                    if cancel.is_set():
+                        raise InterruptedError("Repro download cancelled")
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError("Repro download timed out")
+                    try:
+                        path = future.result(min(0.1, remaining))
+                        break
+                    except TimeoutError:
+                        if future.done():
+                            path = future.result()
+                            break
         except BaseException:
             future.cancel()
             raise
@@ -368,11 +390,12 @@ async def enqueue_event(event, queue, chat_ids, store, *, stop=None, react=None,
 _TICK = object()
 
 
-async def _next_message(queue, stop, timeout=None):
+async def _next_message(queue, stop, timeout=None, *, sweep_wake=None):
     """Next message, None on stop, or idle tick; cancellation releases retrieved ownership."""
     getter=asyncio.create_task(queue.get())
     stopper=asyncio.create_task(stop.wait()) if stop is not None else None
-    tasks=(getter,stopper) if stopper is not None else (getter,)
+    waker = asyncio.create_task(sweep_wake.wait()) if sweep_wake is not None else None
+    tasks = tuple(task for task in (getter, stopper, waker) if task is not None)
     released=False
     try:
         try:
@@ -479,7 +502,7 @@ def _reaction_source_chat(decision):
 
 
 async def worker(queue, pipeline, stop=None, *, react=None, notice_send=None, notice_edit=None,
-                 _clock=time.monotonic, _receive=None):
+                 sweep_wake=None, _clock=time.monotonic, _receive=None):
     close_due = getattr(pipeline, "close_due_cases", None)
     interval = SWEEP_SECONDS if close_due is not None else None
     attach = getattr(pipeline, "set_reactor", None)
@@ -494,9 +517,10 @@ async def worker(queue, pipeline, stop=None, *, react=None, notice_send=None, no
         attach_editor(make_notice_sender(notice_edit,asyncio.get_running_loop()))
     try:
         if getattr(getattr(pipeline,'config',None),'autonomous_enabled',False):
-            await _paced_work(queue,pipeline,stop,react,interval,clock=_clock,receive=_receive)
+            await _paced_work(queue, pipeline, stop, react, interval, clock=_clock, receive=_receive,
+                              sweep_wake=sweep_wake)
         else:
-            await _work(queue, pipeline, stop, react, interval)
+            await _work(queue, pipeline, stop, react, interval, sweep_wake=sweep_wake)
     finally:
         if attach_editor is not None and notice_edit is not None:
             attach_editor(None)
@@ -511,7 +535,8 @@ def _release_messages(queue,messages):
         queue.task_done()
 
 
-async def _paced_work(queue,pipeline,stop,react,interval,*,clock=time.monotonic,receive=None):
+async def _paced_work(queue, pipeline, stop, react, interval, *, clock=time.monotonic, receive=None,
+                      sweep_wake=None):
     """Collect independently of the single processing thread; never wait on Telegram's loop."""
     from . import collection_log
     from .pacing import ChatCollector,RELEASED_SOURCES,BUSY_CHATS
@@ -521,12 +546,20 @@ async def _paced_work(queue,pipeline,stop,react,interval,*,clock=time.monotonic,
     ready=asyncio.Queue()
     receive=receive or _next_message
     sweep_pending=False
+    sweep_dirty = False
     ready_chats={}
+    arbiter = getattr(pipeline, 'repro_arbiter', None)
+    foreground_processing = False
     store = getattr(pipeline, 'store', None)
     observe = getattr(pipeline.config, 'mode', None) == 'live' and isinstance(store, Store)
     events = asyncio.Queue() if observe else None
     collecting_ids = {}
     observer_stopping = False
+
+    def refresh_foreground():
+        if arbiter is not None:
+            arbiter.foreground_pending(bool(foreground_processing or collector.pending
+                                            or ready_chats or not queue.empty()))
 
     def record_status(batch_id, status):
         if batch_id is not None:
@@ -550,6 +583,7 @@ async def _paced_work(queue,pipeline,stop,react,interval,*,clock=time.monotonic,
                 ordinal = len(pending.messages) if pending is not None else 0
                 events.put_nowait((batch_id, 'collecting', (chat_id, label, started_at, message.message_id, ordinal)))
         collector.add(message, now)
+        refresh_foreground()
 
     async def record_events():
         # The collector and processor keep their timing even while SQLite is busy.
@@ -582,9 +616,23 @@ async def _paced_work(queue,pipeline,stop,react,interval,*,clock=time.monotonic,
         batch_id, _ = collecting_ids.pop(chat_id, (None, None))
         record_status(batch_id, 'queued')
         ready.put_nowait((batch_id, batch))
+        refresh_foreground()
+
+    def schedule_sweep(*, dirty=False):
+        nonlocal sweep_pending, sweep_dirty
+        if sweep_pending:
+            sweep_dirty = sweep_dirty or dirty
+            return
+        ready.put_nowait(_TICK)
+        sweep_pending = True
+
+    async def wait_for_repro():
+        while stop is None or not stop.is_set():
+            await sweep_wake.wait()
+            sweep_wake.clear()
+            schedule_sweep(dirty=True)
 
     async def collect():
-        nonlocal sweep_pending
         next_sweep=clock()+interval if interval is not None else None
         try:
             while stop is None or not stop.is_set():
@@ -593,9 +641,7 @@ async def _paced_work(queue,pipeline,stop,react,interval,*,clock=time.monotonic,
                     release_batch(batch)
                 if next_sweep is not None and now>=next_sweep:
                     # Recovery owns prior durable plans; unrelated collecting chats cannot starve it.
-                    if not sweep_pending:
-                        ready.put_nowait(_TICK)
-                        sweep_pending=True
+                    schedule_sweep()
                     next_sweep=now+interval
                 deadlines=[d for d in (collector.next_timeout(now),
                     max(0,next_sweep-now) if next_sweep is not None else None) if d is not None]
@@ -616,7 +662,7 @@ async def _paced_work(queue,pipeline,stop,react,interval,*,clock=time.monotonic,
                 _release_messages(queue,batch)
 
     async def process():
-        nonlocal sweep_pending
+        nonlocal sweep_pending, sweep_dirty, foreground_processing
         while stop is None or not stop.is_set():
             item=await ready.get()
             try:
@@ -632,12 +678,17 @@ async def _paced_work(queue,pipeline,stop,react,interval,*,clock=time.monotonic,
                     finally:
                         RELEASED_SOURCES.reset(token)
                         sweep_pending=False
+                        if sweep_dirty and (stop is None or not stop.is_set()):
+                            sweep_dirty = False
+                            schedule_sweep()
                     continue
                 batch_id, batch = item
+                foreground_processing = True
                 chat_id=batch[0].chat_id
                 ready_chats[chat_id]-=1
                 if not ready_chats[chat_id]:
                     del ready_chats[chat_id]
+                refresh_foreground()
                 token=RELEASED_SOURCES.set(frozenset((m.chat_id,m.message_id) for m in batch))
                 busy_token=BUSY_CHATS.set((frozenset(collector.pending)|frozenset(ready_chats))-{chat_id})
                 status = 'interrupted'
@@ -658,11 +709,15 @@ async def _paced_work(queue,pipeline,stop,react,interval,*,clock=time.monotonic,
                     await _resume_aged_after_intake(pipeline, react, frozenset(collector.pending) | frozenset(ready_chats))
             finally:
                 if item is not _TICK:
+                    foreground_processing = False
+                    refresh_foreground()
                     _release_messages(queue,item[1])
                 ready.task_done()
 
     observer = asyncio.create_task(record_events()) if events is not None else None
     tasks=[asyncio.create_task(collect()),asyncio.create_task(process())]
+    if sweep_wake is not None:
+        tasks.append(asyncio.create_task(wait_for_repro()))
     try:
         done,_=await asyncio.wait(tasks,return_when=asyncio.FIRST_COMPLETED)
         for task in done:
@@ -686,15 +741,27 @@ async def _paced_work(queue,pipeline,stop,react,interval,*,clock=time.monotonic,
         while not queue.empty():
             queue.get_nowait()
             queue.task_done()  # Shutdown release only; every row is still durable in SQLite.
+        refresh_foreground()
 
 
-async def _work(queue, pipeline, stop, react, interval):
+async def _work(queue, pipeline, stop, react, interval, *, sweep_wake=None):
+    arbiter = getattr(pipeline, 'repro_arbiter', None)
     while stop is None or not stop.is_set():
-        message = await _next_message(queue, stop, interval)
+        if sweep_wake is None:
+            message = await _next_message(queue, stop, interval)
+        elif sweep_wake.is_set():
+            message = _TICK
+        else:
+            message = await _next_message(queue, stop, interval, sweep_wake=sweep_wake)
         if message is None:
             return
         if message is _TICK:
-            for decision in await _in_thread(_sweep_cases, pipeline):
+            extra = ()
+            if sweep_wake is not None:
+                sweep_wake.clear()
+                queued = getattr(queue, '_queue', ())
+                extra = (frozenset(item.chat_id for item in queued if isinstance(item, IncomingMessage)),)
+            for decision in await _in_thread(_sweep_cases, pipeline, *extra):
                 if decision.reaction_message_id is not None and decision.case_key:
                     chat_id = _reaction_source_chat(decision)
                     if chat_id is not None:
@@ -702,12 +769,16 @@ async def _work(queue, pipeline, stop, react, interval):
                                                    decision.reaction_message_id)
             continue
         try:
+            if arbiter is not None:
+                arbiter.foreground_pending(True)
             decision = await _in_thread(_process_message, pipeline, message)
             # Reaction chạy ở event loop (không gọi Telethon từ thread phụ), sau khi
             # pipeline đã ghi kết quả; dry-run không bao giờ có 👌.
             await _react_issue_created(pipeline, react, decision, message.chat_id,
                                        message.message_id)
         finally:
+            if arbiter is not None:
+                arbiter.foreground_pending(not queue.empty())
             queue.task_done()
         if (stop is None or not stop.is_set()) and not queue.empty():
             # asyncio.Queue has no public snapshot API. Inspect on its event loop,
@@ -771,6 +842,9 @@ def _process_message(pipeline, message):
         if pending is not None and pending.unresolved_ambiguity():
             from .rules_pending_store import RulesHalt
             raise RulesHalt('unresolved ambiguous operation; Owner inspection required')
+        repro = getattr(pipeline, 'repro_worker', None)
+        if repro is not None:
+            repro.wake()
         return result
     except Exception as error:
         from .rules_pending_store import RulesHalt
@@ -817,7 +891,9 @@ def install_signal_handlers(stop, *, loop=None):
     return cleanup
 
 
-async def graceful_shutdown(client, worker_task, *, timeout=120, force_exit=None):
+async def graceful_shutdown(client, worker_task, *, timeout=SHUTDOWN_SECONDS, force_exit=None):
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
     timed_out = False
     try:
         if worker_task is not None:
@@ -827,7 +903,13 @@ async def graceful_shutdown(client, worker_task, *, timeout=120, force_exit=None
         LOG.error("Shutdown deadline exceeded exception=TimeoutError")
     finally:
         try:
-            await client.disconnect()
+            disconnect = asyncio.ensure_future(client.disconnect())
+            done, _ = await asyncio.wait((disconnect,), timeout=max(0, deadline - loop.time()))
+            if disconnect in done:
+                disconnect.result()
+            else:
+                timed_out = True
+                disconnect.cancel()
         finally:
             if timed_out:
                 # Python cannot safely terminate a running thread. A process exit
@@ -835,6 +917,50 @@ async def graceful_shutdown(client, worker_task, *, timeout=120, force_exit=None
                 # an active HTTP call or waiting indefinitely in executor shutdown.
                 (os._exit if force_exit is None else force_exit)(1)
                 raise SystemExit(1)  # Also covers injected test exit functions.
+
+
+def _make_repro_worker(config, pipeline, client, loop, on_terminal, arbiter, git_home):
+    from .assistant_local import MAX_IMAGE_BYTES
+    from .attachments import AttachmentProcessor
+    from .code_repro import ReproWorker
+    from .code_repro_knowledge import load_knowledge
+    from .code_repro_turn import run_turn
+    from .repro_rpc import bind_repro_chat
+
+    timeout = config.code_repro.tool_call_timeout_s
+    image_loader = None
+    if config.model.cloud_consent and config.model.cloud_image_consent:
+        download = make_media_downloader(client, loop, timeout=min(DOWNLOAD_TIMEOUT_SECONDS, timeout))
+        limits = replace(config.attachments, max_bytes=min(config.attachments.max_bytes, MAX_IMAGE_BYTES))
+
+        def image_loader(source, *, cancel):
+            processor = AttachmentProcessor(limits, pipeline.store, downloader=partial(download, cancel=cancel))
+            prepared = processor.prepare_images("code-repro", [source])
+            try:
+                path = prepared.for_messages([source]).get(source.message_id)
+                if path is None or cancel.is_set():
+                    return None
+                with path.open("rb") as stream:
+                    return stream.read(MAX_IMAGE_BYTES + 1)
+            finally:
+                prepared.close()
+
+    chat = bind_repro_chat(config, arbiter, pipeline.store)
+    return ReproWorker(config, pipeline.store, run_turn=partial(run_turn, chat=chat),
+                       knowledge_loader=load_knowledge, git=shutil.which("git") or "", git_home=git_home,
+                       on_terminal=on_terminal, image_loader=image_loader)
+
+
+async def _supervise_repro(repro, stop):
+    while not stop.is_set():
+        try:
+            await _in_thread(repro.tick)
+        except sqlite3.OperationalError:
+            LOG.warning("Code repro supervisor could not check the durable queue")
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=1)
+        except TimeoutError:
+            pass
 
 
 async def run(config, pipeline):
@@ -846,6 +972,7 @@ async def run(config, pipeline):
     queue = asyncio.Queue()
     stop = asyncio.Event()
     cleanup_signals = lambda: None
+    arbiter = None
 
     async def handler(event):
         pending = getattr(pipeline, 'rules_pending', None)
@@ -856,10 +983,16 @@ async def run(config, pipeline):
                             ops_chat_id=config.telegram.ops_chat_id if pending is not None else None,
                             rules_pending=pending,
                             pending_expiry_days=snapshot.limits['pending_expiry_days'] if snapshot is not None else None)
+        if arbiter is not None and not queue.empty():
+            arbiter.foreground_pending(True)
 
     tasks = []
     worker_task = None
     notice_task = None
+    repro = None
+    git_home = None
+    sweep_wake = None
+    assistant_runtime = getattr(pipeline, 'assistant_runtime', None)
 
     async def initialize():
         await client.connect()
@@ -896,6 +1029,22 @@ async def run(config, pipeline):
         attach_downloader = getattr(pipeline, "set_media_downloader", None)
         if attach_downloader is not None:
             attach_downloader(make_media_downloader(client, asyncio.get_running_loop()))
+        if (getattr(getattr(config, 'code_repro', None), 'enabled', False)
+                and getattr(pipeline, 'rules_pending', None) is not None):
+            from .repro_rpc import ReproRpcArbiter
+
+            loop = asyncio.get_running_loop()
+            sweep_wake = asyncio.Event()
+            arbiter = ReproRpcArbiter()
+            arbiter.foreground_pending(not queue.empty())
+            git_home = tempfile.TemporaryDirectory(prefix="tg-triage-repro-git-")
+            repro = _make_repro_worker(config, pipeline, client, loop,
+                                       partial(loop.call_soon_threadsafe, sweep_wake.set), arbiter, git_home.name)
+            pipeline.repro_worker = repro
+            pipeline.repro_arbiter = arbiter
+            if assistant_runtime is not None:
+                assistant_runtime.repro_arbiter = arbiter
+            await _in_thread(repro.start)
         notice_send = make_group_notice_sender(client, pipeline.store)
         ops = config.telegram.ops_chat_id
         if group_notices.is_ops_target(config.telegram, ops):
@@ -908,9 +1057,12 @@ async def run(config, pipeline):
                 timeout=group_notices.TIMEOUT_SECONDS))
         worker_task = asyncio.create_task(worker(queue, pipeline, stop, react=react,
                                                        notice_send=notice_send,
-                                                       notice_edit=make_group_notice_editor(client,pipeline.store)))
+                                                       notice_edit=make_group_notice_editor(client,pipeline.store),
+                                                       sweep_wake=sweep_wake))
         tasks = [worker_task, asyncio.create_task(heartbeat(queue)),
                  asyncio.create_task(client.run_until_disconnected()), stopper]
+        if repro is not None:
+            tasks.append(asyncio.create_task(_supervise_repro(repro, stop)))
         done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         if stopper in done:
             return
@@ -919,12 +1071,30 @@ async def run(config, pipeline):
         raise RuntimeError("Telegram client disconnected or processing worker stopped")
     finally:
         stop.set()
+        if repro is not None:
+            repro.request_stop()
         try:
             if notice_task is not None:
                 notice_task.cancel()
                 await asyncio.gather(notice_task, return_exceptions=True)
-            await graceful_shutdown(client, worker_task)
+            if repro is None:
+                await graceful_shutdown(client, worker_task)
+            else:
+                repro_join = asyncio.create_task(_in_thread(repro.close, SHUTDOWN_SECONDS))
+                draining = [repro_join] if worker_task is None else [worker_task, repro_join]
+                await graceful_shutdown(client, asyncio.gather(*draining, return_exceptions=True))
+                if repro_join.result() is not True:
+                    LOG.error("Code repro shutdown deadline exceeded")
+                    os._exit(1)
+                if worker_task is not None:
+                    worker_task.result()
         finally:
+            if repro is not None:
+                pipeline.repro_worker = pipeline.repro_arbiter = None
+                if assistant_runtime is not None:
+                    assistant_runtime.repro_arbiter = None
+            if git_home is not None:
+                git_home.cleanup()
             remove_handler = getattr(client, "remove_event_handler", None)
             if remove_handler:
                 remove_handler(handler)

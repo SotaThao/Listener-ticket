@@ -351,13 +351,13 @@ def _evidence_fits(block, max_chars):
 
 
 def _fit(templates, filename, slots, snippets, marker, max_chars, *,
-         optional=(), optional_lists=(), module_labels=None):
+         optional=(), optional_lists=(), module_labels=None, provenance=""):
     while True:
         if snippets:
             slots["excerpts"] = "\n\n".join(snippets)
         else:
             slots.pop("excerpts", None)
-        block = templates.render(filename, "body", slots) + "\n\n" + marker
+        block = templates.render(filename, "body", slots) + provenance + "\n\n" + marker
         if _evidence_fits(block, max_chars):
             return block
         if snippets:
@@ -379,13 +379,50 @@ def _fit(templates, filename, slots, snippets, marker, max_chars, *,
                 raise EvidenceTooLarge("evidence_too_large")
 
 
+def knowledge_provenance(knowledge_sha=None, knowledge_mode=None):
+    if knowledge_sha is None and knowledge_mode is None:
+        return ""
+    if (not isinstance(knowledge_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", knowledge_sha)
+            or knowledge_mode not in ("mcp", "pack")):
+        raise EvidenceContractError("invalid_knowledge_receipt")
+    label = "Knowledge MCP" if knowledge_mode == "mcp" else "gói dự phòng Knowledge MCP"
+    return f"\n\nNguồn tri thức {label} tại SHA `{knowledge_sha}`."
+
+
+def evidence_contains_secret(evidence, *, run_id, stored_pins, provenance):
+    """Scan all release text; exclude the exact host-generated receipt projections."""
+    text, _, marker = evidence.rpartition("\n")
+    if marker != evidence_marker(run_id):
+        return True
+    if provenance and text.endswith(provenance + "\n"):
+        text = text[:-len(provenance) - 1]
+    for target in TARGETS:
+        raw = stored_pins.get(target)
+        try:
+            pin = Pin(**raw) if isinstance(raw, dict) else None
+        except TypeError:
+            return True
+        if pin is None:
+            continue
+        if not _valid_pin(target, pin):
+            return True
+        repo = GITHUB_REPOS[target]
+        branch = ALLOWED_REFS[target].rsplit("/", 1)[1]
+        text = text.replace(f"`{repo}@{pin.sha40}` ({branch})", f"`{repo}@commit` ({branch})")
+        text = text.replace(f"](https://github.com/{repo}/blob/{pin.sha40}/",
+                            f"](https://github.com/{repo}/blob/commit/")
+    return contains_secret(text)
+
+
 def render_evidence(result, *, run_id, pins=None, ledger=None, read_excerpt=None,
-                    templates=None, tool_calls=None, elapsed_s=None, max_chars=BODY_MAX_CHARS):
+                    templates=None, tool_calls=None, elapsed_s=None, max_chars=BODY_MAX_CHARS,
+                    knowledge_sha=None, knowledge_mode=None):
     """Render host-verified Evidence, or pass None for the technical fallback."""
     templates = active() if templates is None else templates
     marker = evidence_marker(run_id)
+    provenance = knowledge_provenance(knowledge_sha, knowledge_mode)
     if result is None:
-        block = templates.render("evidence.md", "technical_failure") + "\n\n" + marker
+        block = templates.render("evidence.md", "technical_failure") + provenance + "\n\n" + marker
         if not _evidence_fits(block, max_chars):
             raise EvidenceTooLarge("evidence_too_large")
         return block
@@ -417,7 +454,8 @@ def render_evidence(result, *, run_id, pins=None, ledger=None, read_excerpt=None
     return _fit(templates, "evidence.md", slots, snippets, marker, max_chars,
                 optional_lists=(("flow", min_flow), ("change_points", min_changes),
                                 ("questions", int(result.conclusion == "need_info"))),
-                optional=("platform_reason", "impact", "cause", "metrics"), module_labels=modules)
+                optional=("platform_reason", "impact", "cause", "metrics"), module_labels=modules,
+                provenance=provenance)
 
 
 def render_update(previous, current, *, job_id, pins=None, ledger=None, read_excerpt=None,

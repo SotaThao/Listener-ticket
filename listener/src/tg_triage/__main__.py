@@ -427,6 +427,11 @@ def main(argv=None) -> int:
                 store.assistant_pack_fingerprint = pack.fingerprint if pack is not None else None
                 pipeline = None
                 try:
+                    if decision_rules is not None:
+                        from .code_repro_store import recover_orphan_jobs
+
+                        with store.transaction() as connection:
+                            recover_orphan_jobs(connection, now=store.clock())
                     if config.topic_memory_enabled or config.autonomous_enabled:
                         store.enable_topic_registry()
                     from .telegram_io import run

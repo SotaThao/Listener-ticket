@@ -253,11 +253,26 @@ def load(path=None, *, expected_sha256="", live):
             raise CatalogError("digest_mismatch")
         document = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_keys,
                               parse_constant=_invalid_constant)
-        modules, commits, router_files = _sections(document)
+        return _catalog(document, source=source, digest=digest)
     except CatalogError:
         raise
     except (OSError, TypeError, ValueError, RecursionError):
         raise CatalogError("invalid_catalog") from None
+
+def load_document(document, *, source):
+    """Validate an in-memory catalog and digest its canonical representation."""
+    try:
+        serialized = json.dumps(document, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+        digest = hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+        return _catalog(document, source=source, digest=digest)
+    except CatalogError:
+        raise
+    except (TypeError, ValueError, RecursionError):
+        raise CatalogError("invalid_catalog") from None
+
+
+def _catalog(document, *, source, digest):
+    modules, commits, router_files = _sections(document)
     catalog = Catalog(source, digest, commits)
     catalog._modules = modules
     catalog._router_files = router_files

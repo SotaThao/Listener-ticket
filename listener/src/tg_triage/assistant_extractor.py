@@ -11,6 +11,7 @@ import logging
 import threading
 import time
 from collections import OrderedDict
+from contextlib import nullcontext
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -175,6 +176,7 @@ class AssistantExtractor:
         if core_enabled and self.core_pack is None:
             raise AssistantPackError('core mode requires the verified assistant core bundle')
         self.wall_clock = wall_clock
+        self.repro_arbiter = None
         self.chat = chat or (lambda model, messages, **kw: router_transport.chat(
             self.settings.router_base_url, self.settings.router_key, model, messages, **kw))
         self.breakers = {name: CircuitBreaker(name, clock=clock) for name in LINKS}
@@ -708,8 +710,10 @@ class AssistantExtractor:
                 if not self.settings.router_key:
                     raise ConnectionError('Router credential unavailable')
                 self._acquire()
-                start_call(kw['timeout'])
-                reply = self.chat(model, messages, **kw)
+                arbiter = self.repro_arbiter
+                with arbiter.foreground() if arbiter is not None else nullcontext():
+                    start_call(kw['timeout'])
+                    reply = self.chat(model, messages, **kw)
                 if self._closing:
                     raise ConnectionError('Assistant is stopping')
                 return reply
@@ -725,9 +729,11 @@ class AssistantExtractor:
                 if not key:
                     raise ConnectionError('DeepSeek credential unavailable')
                 self._acquire()
-                start_call(kw['timeout'])
-                reply = router_transport.deepseek_chat(c.base_url, key, model, messages,
-                                                       max_output=c.max_output, **kw)
+                arbiter = self.repro_arbiter
+                with arbiter.foreground(shared_router=False) if arbiter is not None else nullcontext():
+                    start_call(kw['timeout'])
+                    reply = router_transport.deepseek_chat(c.base_url, key, model, messages,
+                                                           max_output=c.max_output, **kw)
                 if self._closing:
                     raise ConnectionError('Assistant is stopping')
                 return reply

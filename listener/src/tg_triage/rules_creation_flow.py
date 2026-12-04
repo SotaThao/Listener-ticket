@@ -241,21 +241,22 @@ def _stored_evidence(intent):
     return evidence
 
 
-def _public_evidence(intent):
+def _public_evidence(intent, *, knowledge):
     """Only allowlisted, fixed labels can leave the worker ledger."""
     from .ticket_templates import active
 
     result = json.loads(intent['run_result']) if intent['run_result'] is not None else {}
     if not isinstance(result, dict) or result.get('contract') != evidence_format.CONTRACT:
-        return evidence_format.render_evidence(None, run_id=intent['run_id'])
+        return evidence_format.render_evidence(None, run_id=intent['run_id'], **knowledge)
     try:
         slots = dict(conclusion=evidence_format._CONCLUSION[result['conclusion']],
                      confidence=evidence_format._CONFIDENCE[result['confidence']],
                      platform=evidence_format._PLATFORM[result['platform']],
                      scope=evidence_format._SCOPE[result['searched_scope']])
     except (KeyError, TypeError):
-        return evidence_format.render_evidence(None, run_id=intent['run_id'])
-    return active().render('evidence.md', 'body', slots) + '\n\n' + evidence_format.evidence_marker(intent['run_id'])
+        return evidence_format.render_evidence(None, run_id=intent['run_id'], **knowledge)
+    return (active().render('evidence.md', 'body', slots) + evidence_format.knowledge_provenance(**knowledge)
+            + '\n\n' + evidence_format.evidence_marker(intent['run_id']))
 
 
 def _issue_plan(intent, plan, messages, *, preview=False, include_evidence=True, media=None,
@@ -284,11 +285,15 @@ def _issue_plan(intent, plan, messages, *, preview=False, include_evidence=True,
         if preview:
             evidence = _stored_evidence(intent)
         else:
-            evidence = _public_evidence(intent)
+            pins = json.loads(intent['run_pins'] or '{}')
+            knowledge = pins.get('_knowledge', {})
+            proof = dict(knowledge_sha=knowledge.get('sha'), knowledge_mode=knowledge.get('mode'))
+            evidence = _public_evidence(intent, knowledge=proof)
             if source_evidence_allowed and intent['evidence'] is not None:
-                from .code_redact import contains_secret
                 saved = _stored_evidence(intent)
-                if not contains_secret(saved):
+                provenance = evidence_format.knowledge_provenance(**proof)
+                if not evidence_format.evidence_contains_secret(saved, run_id=intent['run_id'],
+                                                               stored_pins=pins, provenance=provenance):
                     evidence = saved
 
     def minimal_base(_budget):
@@ -380,7 +385,7 @@ def _next_creation(pipeline, exclude_chat_ids, aged_intent_id):
     store = pipeline.store
     with store._lock:
         candidates = store.connection.execute("""SELECT i.*,j.job_id,r.run_id,r.evidence,r.evidence_sha,
-                r.result AS run_result,r.status_target
+                r.result AS run_result,r.pins AS run_pins,r.status_target
             FROM rules_creation_intents i
             JOIN code_repro_jobs j ON j.kind='create' AND j.intent_id=i.intent_id AND j.status='done'
             JOIN code_repro_runs r ON r.job_id=j.job_id AND r.worker_epoch=j.worker_epoch
