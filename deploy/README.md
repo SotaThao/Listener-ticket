@@ -21,6 +21,11 @@ unit fixtures are not part of the Listener wheel stage. Linux kernel and DAC
 tests still run from the stage when the host meets their prerequisites. Verify
 the actual installed units separately on gw-01.
 
+The code-sync service and timer are outside the wheel stage. For a stage
+containing the code-sync service and status modules, run the deploy driver
+from the trusted Git checkout with the reviewed stage commit available
+locally. The driver reads both units from that commit, not from working files.
+
 ## Listener key cut-over (giai đoạn 1)
 
 Owner thực hiện trên gw-01 theo thứ tự này. Release mới không dùng lại giá trị
@@ -649,6 +654,149 @@ NAILHUB_CONFIG drop-in REMOVED so the restored listener cannot start another Nai
 Keep the live listener DB if start was already issued. An explicit older DB restoration
 requires Owner choice and no live writer. Independent tg-nailhub stays running. A return
 to the combined architecture requires step 4 rollback first, then step 2 rollback.
+
+## Owner setup for Listener code sync
+
+Listener deploy installs or refreshes tg-triage-code-sync.service and
+tg-triage-code-sync.timer, then runs systemctl daemon-reload. It does not
+enable, start or restart either unit. If the timer or service is masked,
+the driver refuses the unit installation before stopping Listener.
+An in-progress oneshot gets up to 180 seconds to finish before a compatible
+venv swap, then the driver fails the swap if it has not finished. The next
+scheduled run uses the new venv. Do not run a manual sync during the swap.
+
+Rollback to a build without the timer-compatible modules stops and disables
+the timer, then stops the service before replacing the venv. The unit files
+can remain installed. Deploy records the previous timer enablement and
+activity in deployment.json and backup.json. Automatic rollback restores
+those settings only if the restored build supports the timer.
+
+1. Create the operator-owned config directory with
+   `sudo install -d -o root -g startechai -m 0750 /etc/tg-triage-code-sync`.
+   Install `repos.toml` there as a regular, non-symlink file owned by
+   `root:startechai` with mode `0640`. Match the canonical paths in the unit
+   and the Listener's code-repro configuration.
+
+   ~~~toml
+   [repos."vlink-group/vlink-nexora"]
+   path = "/data/repos/vlink-nexora"
+   url = "https://github.com/vlink-group/vlink-nexora.git"
+   refspecs = ["+refs/heads/master:refs/remotes/origin/master"]
+
+   [repos."vlink-group/vlink-nexora-fe"]
+   path = "/data/repos/vlink-nexora-fe"
+   url = "https://github.com/vlink-group/vlink-nexora-fe.git"
+   refspecs = [
+     "+refs/heads/master:refs/remotes/origin/master",
+     "+refs/heads/app-master:refs/remotes/origin/app-master",
+   ]
+   ~~~
+
+2. Provision a separate fine-grained PAT from **SotaThao** with only
+   **Contents: read** on those two repos. Use the operator's secret provisioning
+   channel, not argv, shell history, Git, or Listener secret rotation.
+   `/etc/tg-triage-code-sync/git-credentials` must be a regular, non-symlink
+   file owned by `startechai:startechai` with mode `0600`. Git's built-in
+   `store --file` reads one HTTPS credential entry per repo (placeholders only).
+
+   ~~~text
+   https://SotaThao:<URL-encoded-PAT>@github.com/vlink-group/vlink-nexora.git
+   https://SotaThao:<URL-encoded-PAT>@github.com/vlink-group/vlink-nexora-fe.git
+   ~~~
+
+   The supplementary `startechai` group lets the service read the allowlist.
+   Its primary group is `tglistener` for new Git data and status. The read-only
+   config mount and root-owned parent prevent Git from writing credentials back.
+   The service rejects these local Git config keys, case-insensitively.
+
+   - `include.*`, `includeif.*`, `url.*`, `http.*`, `protocol.*`, and `extensions.*`
+   - `core.worktree`, `core.askpass`, `fetch.bundleuri`, and `fetch.bundlecreationtoken`
+   - `credential.*` except the unscoped `credential.helper`, which the fetch command resets
+   - `remote.*` whose subsection name contains a colon, or whose key is `proxy`,
+     `proxyauthmethod`, `vcs`, `uploadpack`, `promisor`, `partialclonefilter`, or `serveroption`
+
+   Use operator-owned, ordinary full clones with no alternate object stores,
+   linked worktrees, shallow metadata, or symbolic refs at the fetch destinations.
+
+3. **Before granting `tglistener` group access**, audit both clones' Git configs
+   from a private terminal. The command can display secret values. Do not
+   capture them in logs or paste the output into evidence. Require no URL
+   userinfo or embedded token in any matching key name or value: URL, push URL,
+   `url.<base>.insteadOf`/`pushInsteadOf` (the token can sit in the key name
+   itself), `http.*` (including proxy and extra header), remote proxy, extra
+   header or credential setting. Remove any secret first, then repeat both
+   checks before chown or chmod. A Git exit code of 1 with no matches is normal.
+   The second check prints only the line numbers and a verdict, never values.
+
+   ~~~sh
+   for clone in /data/repos/vlink-nexora /data/repos/vlink-nexora-fe; do
+     sudo -u startechai /usr/bin/git config --file "$clone/.git/config" --get-regexp '^(url\..*|http\..*|remote\..*\.(url|pushurl|proxy)|.*extraheader|credential\..*)$'
+     if sudo -u startechai grep -qiE '://[^/@[:space:]]+@|ghp_|gho_|ghu_|ghs_|ghr_|github_pat_' "$clone/.git/config"; then
+       echo "$clone: SECRET-LIKE VALUE at lines: $(sudo -u startechai grep -niE '://[^/@[:space:]]+@|ghp_|gho_|ghu_|ghs_|ghr_|github_pat_' "$clone/.git/config" | cut -d: -f1 | tr '\n' ' ')"
+     else
+       echo "$clone: clean"
+     fi
+   done
+   ~~~
+
+4. Prepare both `.git` trees for N5 after the audit. The clone roots must be
+   canonical, owned by `startechai` and not group/world writable, and
+   `tglistener` needs traverse permission on their ancestors. Only the Git
+   directories get the ownership and permission changes below.
+
+   ~~~sh
+   for clone in /data/repos/vlink-nexora /data/repos/vlink-nexora-fe; do
+     sudo install -d -o startechai -g tglistener -m 2750 "$clone/.git/logs"
+     sudo chown -Rh startechai:tglistener "$clone/.git"
+     sudo -u startechai -g tglistener /usr/bin/git -C "$clone" config --local core.sharedRepository 0640
+     sudo chmod -R g+rX,g-w,o-rwx "$clone/.git"
+     sudo find "$clone/.git" -type d -exec chmod g+s {} +
+   done
+   ~~~
+
+   `UMask=0027` and `core.sharedRepository=0640` keep new data group readable
+   without granting group writes. The unit permits writes to `objects`, `refs`,
+   `logs`, and an existing `packed-refs` only inside `.git`. Prepare `logs`
+   before starting because the root of `.git` is read-only. No maintenance,
+   shallow updates, config, HEAD, index or worktree writes are permitted.
+   Do not run other Git writers on these clones during sync. A run removes
+   only its user-owned, ordinary stale `*.lock` files directly under
+   `refs/remotes/origin/` after 165 seconds and logs `stale_ref_lock_removed`.
+
+5. Compare `id startechai` against the unit's privilege path blocklist
+   before P3 and whenever memberships or host services change. In particular
+   check Docker, containerd, LXD/Incus, libvirt, rootless container endpoints,
+   CUPS (`lpadmin` grants printer administration over `/run/cups/cups.sock`)
+   and log access. Update and review `InaccessiblePaths` before enabling
+   when a new service exposes a socket, log or data path. The AF_UNIX family
+   is retained because Git/libcurl's DNS lookup can use a local NSS resolver
+   socket. The sync service does not listen on a socket. systemd's IP
+   filters cannot express the dynamic `github.com` hostname. Git restricts
+   fetch to the two HTTPS URLs with certificate verification and no redirects
+   or proxy overrides.
+
+6. P3 checklist for the Owner, with the timer still disabled.
+
+   - Confirm the config audit for **both** clones happened before N5 permissions
+     were granted. Record the verdict, not the values.
+   - Confirm the account group/blocklist comparison and the read-only Git
+     paths in the installed service. Start a manual oneshot with
+     `sudo systemctl start tg-triage-code-sync.service`. A permanent config
+     problem exits 2. Per-repo failures appear in the status after a run
+     that exits 0.
+   - Verify fresh refs and blobs under `tglistener` in the Listener sandbox.
+     Verify local branches, HEAD, index and worktrees are unchanged. Confirm
+     `tglistener` can read `/var/lib/tg-triage-code-sync/status.json`
+     (`startechai:tglistener`, `0640`, parent `0750`) but not the PAT.
+   - After P3 and Owner GO, enable **only the timer** with
+     `sudo systemctl enable --now tg-triage-code-sync.timer` and inspect
+     `sudo systemctl list-timers tg-triage-code-sync.timer`. The timer is
+     persistent and schedules every 8 hours with up to 10 minutes of jitter.
+
+The Linux local-fetch test denies owner writes to the test clone's `.git` root
+and protects HEAD, index, config and hooks with file modes. Run it as a
+non-root UID to exercise those permissions. It does not emulate systemd's
+mount namespace or syscall filter. Verify that boundary on gw-01 at P3.
 
 ## Subsequent deployment and recovery
 

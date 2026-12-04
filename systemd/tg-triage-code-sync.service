@@ -1,0 +1,49 @@
+[Unit]
+Description=Telegram Triage Code Sync
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=startechai
+Group=tglistener
+SupplementaryGroups=startechai
+WorkingDirectory=/
+StateDirectory=tg-triage-code-sync
+StateDirectoryMode=0750
+UMask=0027
+ExecStart=/opt/agentfleet/listener/.venv/bin/python -I -B -m tg_triage.code_sync_service
+TimeoutStartSec=180
+TimeoutStopSec=15
+KillMode=mixed
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/data/repos/vlink-nexora/.git/objects /data/repos/vlink-nexora/.git/refs \
+               /data/repos/vlink-nexora/.git/logs -/data/repos/vlink-nexora/.git/packed-refs \
+               /data/repos/vlink-nexora-fe/.git/objects /data/repos/vlink-nexora-fe/.git/refs \
+               /data/repos/vlink-nexora-fe/.git/logs -/data/repos/vlink-nexora-fe/.git/packed-refs
+ReadOnlyPaths=/etc/tg-triage-code-sync
+InaccessiblePaths=-/etc/tg-triage -/etc/agentfleet/tg-triage.env -/var/lib/agentfleet/tg \
+                  -/run/docker.sock -/var/run/docker.sock -/run/docker -/var/lib/docker \
+                  -/run/containerd -/var/lib/containerd -/var/snap/lxd -/var/lib/lxd -/run/lxd \
+                  -/run/libvirt -/var/lib/libvirt -/run/podman -/var/lib/containers -/run/user \
+                  -/run/incus -/var/lib/incus -/run/cups -/var/run/cups \
+                  -/var/log -/run/log/journal
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectControlGroups=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+Delegate=no
+CapabilityBoundingSet=
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictNamespaces=yes
+SystemCallFilter=@system-service
+# IPAddressAllow takes addresses/prefixes, not github.com. Git restricts the
+# destination to the two HTTPS URLs, with redirects and proxy overrides off.
+# NSS may use a local Unix socket for DNS. The service has no listener socket.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LimitCORE=0
