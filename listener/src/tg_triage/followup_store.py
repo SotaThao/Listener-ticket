@@ -310,7 +310,7 @@ class FollowupStoreMixin:
             if op['kind']=='refresh':
                 payload=json.loads(op['payload'])
                 state,_,_=self.managed_refresh_evidence(job,payload,payload['new_snapshot']['repo'],
-                                                        check_candidate=True)
+                                                        check_candidate=True, for_write=False)
                 state['managed_snapshot']=payload['new_snapshot']
                 self.connection.execute('UPDATE followup_roots SET context_state=? WHERE root_key=?',
                                         (json.dumps(state,ensure_ascii=False),job['root_key']))
@@ -543,7 +543,7 @@ class FollowupStoreMixin:
         self.project_topics(first.chat_id,case_key)
 
     @_locked
-    def managed_refresh_evidence(self, job, payload, repo, *, check_candidate=False):
+    def managed_refresh_evidence(self, job, payload, repo, *, check_candidate=False, for_write=True):
         """Bind a planned refresh to the currently managed snapshot and its original publication."""
         row=self.connection.execute('SELECT * FROM followup_roots WHERE root_key=?',
                                     (job['root_key'],)).fetchone()
@@ -558,6 +558,8 @@ class FollowupStoreMixin:
                 or json.loads(row['siblings']) or row['split_plan']):
             raise PublishedEvidenceError('Managed issue changed before refresh')
         proof=prove_snapshot(self.connection,row,snapshot)
+        if for_write and proof is not None:
+            proof.require_summary_for_write()
         if check_candidate:
             marker=f"<!-- tg:{row['chat_id']}:{row['source_message_id']} -->"
             body, new=payload['body'], payload['new_snapshot']

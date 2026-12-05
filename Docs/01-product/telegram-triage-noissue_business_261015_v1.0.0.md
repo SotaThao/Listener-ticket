@@ -1,6 +1,6 @@
 # Telegram triage — nguồn quy tắc nghiệp vụ duy nhất
 
-**Version**: v1.17.0 · **Updated**: 2026-12-05 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
+**Version**: v1.18.0 · **Updated**: 2026-12-05 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
 
 **Status**: Nguồn nghiệp vụ của code THINKING trong PR #43 theo yêu cầu user. Bản chuẩn hóa trước đó đối chiếu THINKPAD với baseline `9746ef2`; implementation mới thêm controller, journal SQLite và prompt gọn. Kết quả review/test/installed/deploy do controller báo bằng evidence riêng, không suy từ hash tài liệu. Không replay các tin cũ. Chỉ tạo ticket thật trong kiểm thử khi user đã yêu cầu rõ, như luồng đọc hai file và tạo ticket; không tự tạo việc giả.
 
@@ -397,7 +397,7 @@ Theo quyết định Owner ngày 2026-10-29, code trích xuất link nguồn HTT
 
 Trong các đường tạo ticket dùng bộ kiểm xuất bản W2-B, dữ liệu cho quote công khai, title, tóm tắt và thông tin có cấu trúc được che trước khi rút ngắn. Link nguồn qua cùng phép lọc, chỉ giữ phần an toàn. Ngoại lệ O10 chỉ áp dụng cho **phần trích nguyên văn tin gốc** khi GitHub xác nhận đúng repo đã duyệt `PersonalProjectJob/telegram-agent` (ID `1411467012`) private lúc khởi động và lúc render. Phần trích vẫn được xử lý chống mention, link, reference và Markdown injection. Nếu repo công khai, khác ID hoặc kiểm tra thất bại thì dùng đường quote đã che. Chỉ dùng cơ chế này khi Owner đã xác minh người có quyền xem. Ngoại lệ không áp dụng cho nội dung model, title, tóm tắt, nhật ký hay Evidence từ code. Đường tạo ticket tái diễn N9 tiếp tục dùng renderer, bộ lọc nội dung và quy tắc link nguồn hiện hành, kể cả khi Code Repro bật.
 
-Theo O9 và O11, Evidence được phép có thông tin tài khoản cần thiết ở đúng đích được duyệt và phải qua deny list, che secret và kiểm lại bản render. Trong đường tạo qua TG-34, phạm vi đã duyệt cho tệp gốc và trích đoạn code đã lọc chỉ gồm `PersonalProjectJob/telegram-agent`, độc lập với visibility. Các repo khác chỉ nhận kết luận Evidence tổng hợp và không nhận tệp gốc qua đường này. Việc đính kèm ở luồng cũ, gồm recurrence N9, giữ quy tắc tương ứng. O10 và comment Evidence cập nhật vẫn cần xác minh repo private. Quy tắc gửi dữ liệu lên model giữ theo TG-30.
+Trong TG-34, công cụ áp deny list và che secret khi đọc source. Issue và comment Evidence chỉ nhận các nhãn tổng hợp ở TG-34. Phạm vi đã duyệt cho tệp Telegram gốc qua đường tạo này gồm `PersonalProjectJob/telegram-agent`, độc lập với visibility. Việc đính kèm ở luồng cũ, gồm recurrence N9, giữ quy tắc tương ứng. O10 và comment Evidence cập nhật vẫn cần xác minh repo private. Quy tắc gửi dữ liệu lên model giữ theo TG-30.
 
 Template là nội dung tin cậy được phát hành, không phải kênh chứa nội dung do user hay model cung cấp; các giá trị vẫn phải qua các biện pháp bảo vệ của code.
 
@@ -427,13 +427,13 @@ Khi bật Code Repro trong rules mode, bug/task mới ở trạng thái READY đ
 
 Bot đọc code theo đúng nền tảng và SHA đã ghim. BE dùng `master`, Webapp dùng FE `master`, App dùng FE `app-master`. Code lấy từ bản đồng bộ theo lịch, có cờ cũ khi bản đọc không còn khớp trạng thái đồng bộ. Tri thức và danh mục đến từ Knowledge MCP theo SHA đã xác minh. Nếu MCP lỗi, chỉ dùng gói dự phòng đã duyệt và khớp SHA cùng digest; Evidence ghi nguồn tri thức thực tế. Khi model, Git hoặc Knowledge gặp lỗi kỹ thuật, ticket vẫn được tạo nếu qua các kiểm tra nghiệp vụ, với dòng “Chưa tái hiện được trên code”. GĐ1 chỉ xác minh trên source code.
 
-Trước khi gửi GitHub, bot giới hạn toàn bộ body ở 65.536 ký tự Unicode và Evidence ở 16 KiB UTF-8, tối đa ba đoạn trích, mỗi đoạn 15 dòng. Khi cần, bot bỏ nguyên đoạn trích code và phần tùy chọn, giữ kết luận, vị trí đã chứng minh và marker nếu còn đủ chỗ. Nếu vẫn không vừa khi giữ đầy đủ phần trích tin gốc theo O10, bot không cắt bớt tin hoặc POST body thiếu. Nhánh E chỉ dùng khi đủ điều kiện dưới đây. Chỉ bản body đã giữ lượt ghi mới được POST. Bot lưu SHA của body và của khối Evidence thực đã đăng. Refresh và reformat phải giữ nguyên từng byte khối này; thiếu biên nhận, sai marker/SHA hoặc không đủ chỗ thì không PATCH.
+Bot dùng mẫu ticket hiện hành theo loại. Evidence gửi GitHub gồm kết luận, độ tin cậy, nền tảng, phạm vi, nguồn Knowledge đã xác minh và marker đối soát. Đoạn mã, vị trí và diễn giải tự do từ model chỉ dùng trong phân tích. Bot giới hạn toàn bộ body ở 65.536 ký tự Unicode. Khối Evidence không vừa giới hạn UTF-8 trong cấu hình (tối đa 16 KiB) được bỏ qua để tạo ticket theo mẫu. Khi body đầy đủ theo O10 vượt giới hạn, bot giữ tin nguồn và xét điều kiện nhánh E bên dưới. Chỉ bản body đã giữ lượt ghi mới được POST. Bot lưu SHA của body và khối Evidence thực đã đăng. Refresh và reformat xác minh biên nhận, giữ nguyên từng byte của Evidence đúng định dạng tóm tắt và kiểm tra giới hạn trước PATCH. Khối Evidence chi tiết lịch sử chỉ dùng để đọc, xuất biên nhận và đối soát.
 
 T4 chỉ chốt sau khi số và đích issue được chứng minh, notice nghiệp vụ đã gửi trong group ops và nguồn đã gắn đúng ticket. Khi không thể tạo, nhánh E chỉ được dùng nếu chưa giữ lượt REST POST issue, không có proof đã tạo issue và không có lượt upload chưa rõ kết quả. Bot gửi một thông báo ops: “Mình chưa thể tạo ticket cho nội dung này. Nhờ anh/chị phụ trách kiểm tra tin gốc và xử lý giúp mình.” Gặp thao tác ghi chưa rõ thì giữ biên nhận để đối soát theo TG-24/TG-27, không gửi lại. Tái hiện không phát tin Telegram riêng về Evidence.
 
 Trong chế độ trợ lý quyết định, một intent đang chờ có thể hiện là ứng viên sắp tạo trong đúng chat/repo với nguồn đứng trước lô đang xét. Chỉ nhóm chọn bổ sung vào ứng viên đã được kiểm mới đợi T4; ứng viên không có số issue giả và không cấp quyền ghi trước T4. T4 giải phóng để kiểm lại đích rồi bổ sung theo TG-18. Issue mới vào cửa sổ 10 phút tính từ lúc chốt T4; ticket cũ giữ mốc thời gian theo TG-18. Nếu E kết thúc không có issue, tin trở lại intake để phân loại bình thường. Khi khởi động lại, chỉ xử lý tiếp từ biên nhận đã ghi.
 
-Tái hiện lại chỉ được xếp sau APPEND có comment nghiệp vụ, mapping và notice đã chứng minh, trên issue đã có lượt tạo của Code Repro. Chỉ đăng comment Evidence nếu kết luận, độ tin cậy hoặc tập vị trí đã xác minh thay đổi so với lần đã công bố. Đổi SHA hay số dòng đơn thuần không phải điểm mới. Comment phải qua kiểm đích theo TG-31, giữ marker và SHA để đối soát, tối đa một POST cho mỗi lượt. Comment chưa rõ kết quả chặn riêng lượt sau của issue đó. Intake và các issue khác vẫn tiếp tục.
+Tái hiện lại chỉ được xếp sau APPEND có comment nghiệp vụ, mapping và notice đã chứng minh, trên issue đã có lượt tạo của Code Repro. Bot đăng comment Evidence khi kết luận hoặc độ tin cậy thay đổi, hoặc xác minh thêm vị trí so với lượt có biên nhận công bố. Comment mô tả thay đổi bằng câu cố định. Đổi SHA, số dòng hoặc thiếu vị trí cũ đơn thuần không tạo comment. Comment phải qua kiểm đích theo TG-31, giữ marker và SHA để đối soát, tối đa một POST cho mỗi lượt. Comment chưa rõ kết quả chặn riêng lượt sau của issue đó. Intake và các issue khác vẫn tiếp tục.
 
 Projects là tác vụ phụ khi board được bật và issue đã chốt. Kết luận “Khớp code” hoặc “Đã định vị” với độ tin cậy trung bình trở lên dùng Todo; trường hợp còn lại dùng Define. Khi bổ sung, chỉ cân nhắc Define → Todo nếu có điểm mới và biên nhận còn khớp giá trị Define do bot đặt. Bot đọc lại Status ngay trước ghi và đọc lại sau ghi, giữ giá trị đã có của người xử lý và không thử lại mutation chưa rõ. Phạm vi canary là SotaThao #1 private và cần Owner duyệt riêng. P3/P4 chưa có GO cho Code Repro; cấu hình mặc định tắt. Dry-run Code Repro dùng dữ liệu riêng, không ghi GitHub, gửi notice hay đồng bộ Git. P3 đặt `source_reactions=false` để cả reaction bằng 0. Xem [QA P3](../03-qa/code-repro-noissue_qa_261205_v1.0.0.md).
 
@@ -3033,7 +3033,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
         },
         {
           "path": "listener/src/tg_triage/evidence_format.py",
-          "symbol": "render_evidence"
+          "symbol": "render_creation_summary"
         },
         {
           "path": "listener/src/tg_triage/published_evidence.py",
@@ -3106,6 +3106,14 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
         {
           "path": "scripts/reformat-telegram-issue.py",
           "symbol": "update_existing"
+        },
+        {
+          "path": "listener/src/tg_triage/evidence_format.py",
+          "symbol": "render_update_summary"
+        },
+        {
+          "path": "listener/src/tg_triage/published_evidence.py",
+          "symbol": "PublishedEvidence.require_summary_for_write"
         }
       ],
       "tests": [
@@ -3220,6 +3228,14 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
         {
           "path": "listener/tests/test_code_repro_mcp_e2e.py",
           "symbol": "CodeReproMcpE2ETests.test_secret_bearing_evidence_keeps_authorized_provenance_guard_closed"
+        },
+        {
+          "path": "listener/tests/test_code_repro_comments.py",
+          "symbol": "EvidenceCommentTests.test_reserved_historical_comment_is_read_back_without_rewriting"
+        },
+        {
+          "path": "listener/tests/test_published_evidence.py",
+          "symbol": "PublishedEvidenceTests.test_historical_evidence_verifies_but_cannot_be_refreshed"
         }
       ],
       "prompts": [
@@ -3263,14 +3279,14 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/classifier.py": "9551c55253041bf6bc66310262542bf183381e5b2ad2043c6b77f54f6201d5bc",
     "listener/src/tg_triage/code_catalog.py": "0e39c3b8d17c4c8d2b77cb0b527d32b4bd543e5679c29989ca20d1f4ad884e44",
     "listener/src/tg_triage/code_redact.py": "15b5799f5d12d5aa37b7fe7cebd10829b7390eafe55d0514547badb998461fef",
-    "listener/src/tg_triage/code_repro.py": "561a03ea49a7ab9fdefd2254b8dc5c4d53a2a8980f0d00aac05c73dc0311b351",
+    "listener/src/tg_triage/code_repro.py": "a1af58f8376836719219e89b088afec6cd97bd1a7fa2c699727715bd776795d9",
     "listener/src/tg_triage/code_repro_board.py": "0e9b56760b9124218e0744a3279528e9e2ffbc48a99b6306dfa46cd6b9934fcf",
-    "listener/src/tg_triage/code_repro_comments.py": "395e91c95f85388a113c679a49882e88fe20a66a35b02cad20df7838fb12c9d1",
+    "listener/src/tg_triage/code_repro_comments.py": "5b256765896f114513b3a4ccf014efeed962ed8f6a56e68f5d82015f958e640c",
     "listener/src/tg_triage/code_repro_knowledge.py": "19cdd64ab06b4a6bf8b3b83d8294a45b4bcf0108d7e6e509be83bcc1eee04d42",
     "listener/src/tg_triage/code_repro_store.py": "6590c7d12b105129e820d33a675714480db1894ee5601405642301b02acf55d5",
     "listener/src/tg_triage/code_repro_turn.py": "ba034e58a2db0b7c3f60e7094b7d5438f098c857fb3cd64b0646038725514840",
     "listener/src/tg_triage/code_repro_worker_context.py": "67057a6ce6dc6c034ff0b59d4c858e58cec50aeed812d92e884ff2d981bf897e",
-    "listener/src/tg_triage/code_sync_service.py": "5c551d872c753d997b5c036b6ea97773b93f0e70fefea18580ac49d9104de3cf",
+    "listener/src/tg_triage/code_sync_service.py": "893d7838a0a5a6cf676363d29b4c0b74375c43fc5a614d17ddcd7fc3afa4bf1c",
     "listener/src/tg_triage/code_sync_status.py": "d084ac66fbb7f17a5d0dbb84fb1d496cbfde27325002f7a38476a460d0812f70",
     "listener/src/tg_triage/code_tools.py": "16f5dbd2ff1ee7a288bfad37465c8bf87b620cb567cee6d539ddef58769c77c2",
     "listener/src/tg_triage/collection_log.py": "b83ae339a193e7401e65932c3aa18b290a167d403fa925b8e4410fe467385b3c",
@@ -3278,11 +3294,11 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/decision_rules.py": "8b6447ef1973d5335276743510ff7616dbefe4c9595af917947141d277944e38",
     "listener/src/tg_triage/document_processing.py": "c2ee264bacb8145116156305cfafef22472ec72f0ad9a4bbb309153c76599abe",
     "listener/src/tg_triage/document_reader.py": "e24ccde2c8402ff6e62292f0eb0241a9baa3df3b2a4dffef0f465d253eecd3c8",
-    "listener/src/tg_triage/evidence_format.py": "e872e8dcf40128f45c2e83b4872bf9959a434c97b0ea2a3ddf767e84edeb7d0a",
+    "listener/src/tg_triage/evidence_format.py": "bed5d421da9f0ab42efe0fcaeec3498ca9dc701afaf45e36d43bfd4a1cb4bc2d",
     "listener/src/tg_triage/followup_model.py": "898ae428bc0e5101550665853ed66dbfa0a8324fcc2ba4df18f4ab33d513d934",
-    "listener/src/tg_triage/followup_store.py": "2006ecd711c36d58643c68751733e1e2aa274cdb54ec68743bb6261263e95cab",
+    "listener/src/tg_triage/followup_store.py": "ed204c617d781d730c7d7c6b6eeb797d6484f5e9c4c578fce954bbdf47310084",
     "listener/src/tg_triage/followups.py": "9f1723a98cdfeb10eaad17e3fa2677abb1cd53395143de5e214d9c37fff8624a",
-    "listener/src/tg_triage/github_issues.py": "4cd56e02e369b1813c73e8c1a6d133735637f0ad29150aa466c927a46348bc10",
+    "listener/src/tg_triage/github_issues.py": "d4f2a724a178f5b3b3d4cdadbfe4e5c02abe4b112547cebc03db48951858fd3b",
     "listener/src/tg_triage/github_projects.py": "6564bca8c6e2647461936595181a6352ef6583ef2e07a0f40faba1f2a9717e3b",
     "listener/src/tg_triage/group_notices.py": "b5a47d444c7a7fcd640c5680cd17af4b20888791e81ca6edcf8a730cdd8495bb",
     "listener/src/tg_triage/ingress_diagnostics.py": "f61db228b7b23e4357c47ec38b3fc915cfa0e9ec2a1eec26071abd897bb4f82a",
@@ -3296,14 +3312,14 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/pacing.py": "148d4c11cf025a4714a5bd5f3eaf0910f08eecdabe1398758ae87fb378811d01",
     "listener/src/tg_triage/pipeline.py": "a72333b026d6a9ceea3b168269d20c8157b1e88752eae4f4307cfb0830fa35d4",
     "listener/src/tg_triage/provider.py": "9e019d81ed79efc09d7206771ed56559a10f2d4b4b91c5a99ac4b470ca6f0f57",
-    "listener/src/tg_triage/published_evidence.py": "9e3788ac94fb86b66b20268f75b868494dbd78561f6a6684d5286912e5c2e123",
+    "listener/src/tg_triage/published_evidence.py": "250b3dc6c5ed1ccfc09714bb3b4defd633345d4461944c9e82812662e11c322c",
     "listener/src/tg_triage/reactions.py": "eb5e1f13db0127412239cdc0275bc4ffbc90f287eb87c060124328a0dcc53e71",
     "listener/src/tg_triage/recent_tickets.py": "8d23fd30529664938474dbb40af8212cc9589acd11c176511a18445dc50b0d67",
     "listener/src/tg_triage/repro_rpc.py": "68120cbed407cd0d6726aaaccace7a393658932a4f118f43d298729294243aac",
     "listener/src/tg_triage/router_transport.py": "93b7a985eae8a1f55af2e78e09a13dda057881630e2535f2945ba73db06a0554",
     "listener/src/tg_triage/rules.py": "93778eef5df2abe88ae4424179ec509595cd6dcf14d5d94ddb70d5852454bccd",
     "listener/src/tg_triage/rules_analysis.py": "b66303c8aaf7266f1b8173c02387c8efbbe4596248c775cc08e728c36b16b1b1",
-    "listener/src/tg_triage/rules_creation_flow.py": "ffd9ffa3809684a42bab190f5bb66ce77af1c94dc326053df4d546df13e156eb",
+    "listener/src/tg_triage/rules_creation_flow.py": "aec29f7cb658e2a2f5b79f86b7ac4adc6dc1524c978deff57ca0acd944cf0ed0",
     "listener/src/tg_triage/rules_creation_store.py": "a6357c3514b2d192285164e6409e4b23c04d7d28e20e060701af0aa88bcae7c1",
     "listener/src/tg_triage/rules_extensions.py": "a8c0753ad5b1fe54cc38694d9d5f831e95bf0c7e2281078f7252e278de955c91",
     "listener/src/tg_triage/rules_extraction.py": "f0d374c6e2f95da2e046a2adb2b90d749e4adb480ccceb288b26087657b2d419",
@@ -3345,13 +3361,13 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/tests/test_code_catalog.py": "e30c3b84a7a3b30f642d342549d1bdbee107af20529b97eb457dde3550119213",
     "listener/tests/test_code_redact.py": "9e7a058fea40a6ce756237b20d54da880ddcf96bfeeb13cda85dd2254168d4df",
     "listener/tests/test_code_repro_board.py": "96522d291ef1ca0d385f65fd550cb8c878e784a0b915096b4a07fb9c628e8273",
-    "listener/tests/test_code_repro_comments.py": "36842179b7a2310ad79de592a9f68b017523c3db08c685eb2bee235f31b50a0f",
+    "listener/tests/test_code_repro_comments.py": "44fcf892195ba8d44af66399fac6391aa835729bb6f8d92ea123b60241fcfe6c",
     "listener/tests/test_code_repro_knowledge.py": "baa9ac46be55d0a5138da7ba0e0f06be8ff3759f366193067c0ca65aa3d220c9",
-    "listener/tests/test_code_repro_mcp_e2e.py": "e28c474baa95ddaffd068323d08b545b8965f8866ee0a1b32166139090e6af18",
+    "listener/tests/test_code_repro_mcp_e2e.py": "ef4d615e899c26fc9b29afdb817189a6da7448b249c78322fc328174e9f46d3e",
     "listener/tests/test_code_repro_store.py": "e5fe3f517bba68101bd811c7fba034f88a158cf609605f2d0fd339a8ef7d6935",
     "listener/tests/test_code_repro_turn.py": "d8464c05e57ab76b41a9460f9dd409cfb0aa6f9b35eed0933bd5c5931721a793",
-    "listener/tests/test_code_repro_worker.py": "5c3994f26b4d3825f1f4754129f11d280234b09bca4343cd4530c52811a3b0d7",
-    "listener/tests/test_code_sync.py": "056bcc83acc5de1134ab74a97abfa685a981d90bd4cd9d39114845683b378ec8",
+    "listener/tests/test_code_repro_worker.py": "ae9b9c1e2f16392f2fc5289274150c5d58700e7c8068e59082f3ed87d57e11fa",
+    "listener/tests/test_code_sync.py": "c0c9093d71c2f91ee94fc733cfcac8cbe00c20ab17ade897d31c95c83cefa3b4",
     "listener/tests/test_code_sync_linux.py": "0dd44355160bdea2678ebfcd3a72054dd61e3be1b9b5ce41bd2749472ee064fe",
     "listener/tests/test_code_tools.py": "8fae344e6d9ae47ca6bde905b753b363f9cbf9822b2712c382da044223e9a339",
     "listener/tests/test_code_tools_git.py": "b1fea30140d9d7835440938e3dd80d619f13daf9055651fef48627e92701a77d",
@@ -3363,7 +3379,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/tests/test_github_projects.py": "9ae727e636cc1ebea4a7dc4f9dd6e748b714e403e66cd53fc8da8cbc8c491b31",
     "listener/tests/test_issue_format.py": "dcd51abe1e73717e4700065aa8391b225b17a189b1a907f1e595f0365c0debfd",
     "listener/tests/test_legacy_preflight.py": "5c57f4fb3dfe14e770b8114a5ee6afb4f89c0dba67f55ffa69fa62091df6397e",
-    "listener/tests/test_published_evidence.py": "2b80690c819eac835538b6dc95d21381d681bf36cd0697dd8e63dd89672b108a",
+    "listener/tests/test_published_evidence.py": "6090e25235e3776786dd22bde202e4a2174cf5f2ab378b4db66169dc40ce547e",
     "listener/tests/test_repro_rpc.py": "975b3b1f7c7b976a8fc93abd28d82c22048f2edbdd98be9ce58dbb7ef75bf1be",
     "listener/tests/test_router_usage.py": "718b941fd8dc77acf1ae44cf75b66de50d692e88834c39a32cf7b80c282275eb",
     "listener/tests/test_rules_creation_store.py": "f0ee4c1c0d038286871b5a4634489978e4ce885b5c1e407f806b2cd09e0e6798",
@@ -3375,11 +3391,11 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "scripts/eval-assistant-p8.py": "3632240773cccaa91b4425d8af9c83bc46c44fa7579e47cb757f93aebd34037c",
     "scripts/export-published-evidence.py": "7a652acea37e328d35e859206554be882e89b27d37cb5cac2fa3f8609af5f6f3",
     "scripts/probe-prompt-cache.py": "2b7c578b47e514176bd2ac4c9cf0886c23f9c78e5b6c3cd53e3565d2bb45435c",
-    "scripts/reformat-telegram-issue.py": "f0dbbf1b5e5405127af21e5c7eb1ade05acfd4a2fc8bb8fbe54dccb458c1d70e",
+    "scripts/reformat-telegram-issue.py": "63a280faba9d50850246373c49c60a42317f66d0d17012b2a81ed2964ba71c4a",
     "scripts/replay-assistant-decide.py": "5843016de2f8d48c190fed58281868980375fc7418cfbb92c17212ff54f5e6c3",
     "scripts/router_usage.py": "b723eee0290f3252a06868d904d46c21590809069a08c7fea8a3a2eca46d3b65",
-    "scripts/test_reformat_telegram_issue.py": "455e481db7f96ce5c0332d911ee43907cd1ddb9f5b540201586e6e55af67ed72",
-    "systemd/tg-triage-code-sync.service": "d4e68d3390b6d8f21d7db4d6152b821f4169677961eeb69e5f744184a5e40d91",
+    "scripts/test_reformat_telegram_issue.py": "0137ead3575f216a8eb9e990762e0bcfdf3fa9f84522f5ea39d26ed7c783a86c",
+    "systemd/tg-triage-code-sync.service": "729ec87556c10a798582b845eecef4d65b91e6bc066155f9a4047f8ccf79c688",
     "systemd/tg-triage-code-sync.timer": "77e8111218a22dafd496a043740cef4a309d2e7d202a71df55ae67c1309c69a2"
   },
   "legacy_documents": [],
@@ -3405,9 +3421,9 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "Docs/04-tasks/telegram-triage-noissue_rules-spec_261029_v1.0.0.md"
   ],
   "source_kind": "worktree_projection_for_w2_f_review",
-  "runtime_fingerprint": "d6dabbbfb2fea5904d43d6e49d3a72ef8195c5401949576d19ce5c5bdd8ba66f",
+  "runtime_fingerprint": "2757fa4c51be491f488875bb4fc3c57b714b74203dd2ff83d84b150f5dc1d8e9",
   "runtime_fingerprint_algorithm": "sha256 of UTF-8 lines: path, single space, normalized SHA-256, newline; paths sorted",
-  "review_scope": "PM01 #2178 High R5, PM02 High R2 and PM03 High R3 APPROVED tested-source semantics only; PM03 approved checkpoint preserves all24 files including4 untracked files. Reviewed PM03 cumulative normalized patch SHA256 49958fd5971dc62b8e4d6cf85d305f69bd6a84280b918da93faa91a49bcc20c3. Controller frozen source unittest:1650 run,1648 passed,2 skipped,537.600s,exit0; all130 source hashes unchanged before this trace-only refresh. Owner approved lifecycle.md and analysis-status.md ACTIVE v2 on 2026-11-03; roles/preflight remain DRAFT; no real-model quality, installed, complete migration parity, release or live GO claim. P8 follow-up 2026-11-03: independent High approved extractor v2 and three red/green regressions; raw runtime SHA256 e5c24f790dfc04f873942b3c4b12e27d1861c9c266544b8be7b69967ea40c49d. Optional field-example cells are compacted; fixed extraction teaching balances intents and contrasts informational questions with requested work, without changing decision tables, source evidence or 8000-byte/2-call/40-second limits. Configured DeepSeek synthetic canonical routing 24/24 exact outcomes and supplemental early-route outcomes 3/3; strict supplemental raw-fact diagnostic remains failed and disclosed. P8 specified state criterion reviewed separately from full-source, installed, delivery and GO gates. 2026-11-04: ops-only change is incomplete; extension receipt and reply routing remain pending review and implementation. 2026-11-20 #3018: Owner đã chốt nghiệp vụ F7, PR chờ Owner duyệt theo README §8. 2026-12-05 W2-F: TG-34/TG-31 và fingerprint của source worktree đưa vào review Q9. Digest override/pack, bản cài, P3/P4 và Owner GO có hồ sơ riêng.",
+  "review_scope": "PM01 #2178 High R5, PM02 High R2 and PM03 High R3 APPROVED tested-source semantics only; PM03 approved checkpoint preserves all24 files including4 untracked files. Reviewed PM03 cumulative normalized patch SHA256 49958fd5971dc62b8e4d6cf85d305f69bd6a84280b918da93faa91a49bcc20c3. Controller frozen source unittest:1650 run,1648 passed,2 skipped,537.600s,exit0; all130 source hashes unchanged before this trace-only refresh. Owner approved lifecycle.md and analysis-status.md ACTIVE v2 on 2026-11-03; roles/preflight remain DRAFT; no real-model quality, installed, complete migration parity, release or live GO claim. P8 follow-up 2026-11-03: independent High approved extractor v2 and three red/green regressions; raw runtime SHA256 e5c24f790dfc04f873942b3c4b12e27d1861c9c266544b8be7b69967ea40c49d. Optional field-example cells are compacted; fixed extraction teaching balances intents and contrasts informational questions with requested work, without changing decision tables, source evidence or 8000-byte/2-call/40-second limits. Configured DeepSeek synthetic canonical routing 24/24 exact outcomes and supplemental early-route outcomes 3/3; strict supplemental raw-fact diagnostic remains failed and disclosed. P8 specified state criterion reviewed separately from full-source, installed, delivery and GO gates. 2026-11-04: ops-only change is incomplete; extension receipt and reply routing remain pending review and implementation. 2026-11-20 #3018: Owner đã chốt nghiệp vụ F7, PR chờ Owner duyệt theo README §8. 2026-12-05 W2-F: TG-34/TG-31 và fingerprint của source worktree đưa vào review Q9. Digest override/pack, bản cài, P3/P4 và Owner GO có hồ sơ riêng. 2026-12-05: Owner yêu cầu hoàn thiện bản live với Evidence tóm tắt. Fingerprint này nhận diện bản đang kiểm thử, chờ duyệt bản phát hành và phiếu GO. 2026-12-05: deadline chung sync 240 giây theo Owner. Kết quả P3 và quyền bật live có biên nhận riêng. Git sync chỉ đọc credential; biên nhận TC-06 ghi lỗi lock trước bản sửa. Sync giữ object nhận được trong pack để tương thích sandbox.",
   "changed_rule_hashes": {
     "listener/rules/channels.md": "bc21ed66d7b57f515c16b15590aadc8b9cbddb1c2d5d90c7c48f5b726846f6ff",
     "listener/rules/questions.md": "7b1e1bd94b12184fa1c210d0033c1eb744dcf34114a759c5873b82fd0738e38a",
@@ -3458,6 +3474,7 @@ flowchart TD
 
 | Version | Ngày giờ (Asia/Saigon) | Tác giả | Thay đổi |
 |---|---|---|---|
+| v1.18.0 | 2026-12-05 | Codex / owner AlexChu | TG-31, TG-34 dùng Evidence tóm tắt, giữ mẫu ticket và đối soát biên nhận lịch sử. |
 | v1.17.0 | 2026-12-05 13:52 | Codex / owner AlexChu | W2-F: thêm TG-34 và trace triển khai, làm rõ phạm vi O9/O10 trong TG-31, cập nhật mốc T4 trong TG-18 và liên kết QA P3. |
 | v1.16.63 | 2026-11-26 | Codex / owner AlexChu | #3018, TG-05 và TG-18. Hợp nhất tra ticket gần đây với kéo cha F2. Giữ mốc và danh sách ứng viên theo lô gốc, tính danh sách vào ngân sách gói thử và giữ nguyên tin cha khi bổ sung hoặc hỏi rõ. |
 | v1.16.62 | 2026-11-25 | Codex / owner AlexChu | #3018 vòng 8: chạy lại lô gốc nếu gói kéo không giữ được tín hiệu đùa hoặc tin đích Reply. Tin đích không giới hạn tuổi. Bỏ trường `mood_examples` khỏi payload decide có tin kéo. |

@@ -242,26 +242,8 @@ def _stored_evidence(intent):
     return evidence
 
 
-def _public_evidence(intent, *, knowledge):
-    """Only allowlisted, fixed labels can leave the worker ledger."""
-    from .ticket_templates import active
-
-    result = json.loads(intent['run_result']) if intent['run_result'] is not None else {}
-    if not isinstance(result, dict) or result.get('contract') != evidence_format.CONTRACT:
-        return evidence_format.render_evidence(None, run_id=intent['run_id'], **knowledge)
-    try:
-        slots = dict(conclusion=evidence_format._CONCLUSION[result['conclusion']],
-                     confidence=evidence_format._CONFIDENCE[result['confidence']],
-                     platform=evidence_format._PLATFORM[result['platform']],
-                     scope=evidence_format._SCOPE[result['searched_scope']])
-    except (KeyError, TypeError):
-        return evidence_format.render_evidence(None, run_id=intent['run_id'], **knowledge)
-    return (active().render('evidence.md', 'body', slots) + evidence_format.knowledge_provenance(**knowledge)
-            + '\n\n' + evidence_format.evidence_marker(intent['run_id']))
-
-
 def _issue_plan(intent, plan, messages, *, preview=False, include_evidence=True, media=None,
-                source_evidence_allowed=False, private_chat=False):
+                source_evidence_allowed=False, private_chat=False, evidence_max_bytes=evidence_format.EVIDENCE_MAX_BYTES):
     from .rules_intake import _ready_details, _ready_summary, _related_lines
 
     present = {name: Field(**field) for name, field in plan['present'].items()}
@@ -287,15 +269,12 @@ def _issue_plan(intent, plan, messages, *, preview=False, include_evidence=True,
             evidence = _stored_evidence(intent)
         else:
             pins = json.loads(intent['run_pins'] or '{}')
-            knowledge = pins.get('_knowledge', {})
-            proof = dict(knowledge_sha=knowledge.get('sha'), knowledge_mode=knowledge.get('mode'))
-            evidence = _public_evidence(intent, knowledge=proof)
-            if source_evidence_allowed and intent['evidence'] is not None:
-                saved = _stored_evidence(intent)
-                provenance = evidence_format.knowledge_provenance(**proof)
-                if not evidence_format.evidence_contains_secret(saved, run_id=intent['run_id'],
-                                                               stored_pins=pins, provenance=provenance):
-                    evidence = saved
+            result = json.loads(intent['run_result']) if intent['run_result'] is not None else None
+            evidence = evidence_format.render_creation_summary(result, run_id=intent['run_id'],
+                                                               knowledge=pins.get('_knowledge'))
+
+    if evidence is not None and len(evidence.encode('utf-8')) > evidence_max_bytes:
+        evidence = None
 
     def minimal_base():
         return format_issue(anchor, classification, 'rule', False, case_messages=[anchor],
@@ -346,7 +325,8 @@ def _creation_authorized(pipeline, intent, plan):
 
 def _complete_preview(pipeline, connection, intent, plan, messages):
     store, pending = pipeline.store, pipeline.rules_pending
-    classification, _, issue, _ = _issue_plan(intent, plan, messages, preview=True)
+    classification, _, issue, _ = _issue_plan(intent, plan, messages, preview=True,
+        evidence_max_bytes=pipeline.config.code_repro.evidence_max_bytes)
     body_sha = hashlib.sha256(issue.body.encode()).hexdigest()
     topic, intent_id = intent['topic_id'], intent['intent_id']
     result = Decision('dry_run_issue', 'rule', classification, case_key=topic, reason='rules_repro_preview')
@@ -716,7 +696,8 @@ def _resume_live_creation(pipeline, intent, plan, messages, exact):
             private_chat = source_evidence_allowed and getattr(pipeline, 'private_creation_chat_allowed', False) is True
             classification, details, issue, published = _issue_plan(intent, plan, messages,
                 include_evidence=pipeline.config.code_repro.enabled, media=media,
-                source_evidence_allowed=source_evidence_allowed, private_chat=private_chat)
+                source_evidence_allowed=source_evidence_allowed, private_chat=private_chat,
+                evidence_max_bytes=pipeline.config.code_repro.evidence_max_bytes)
         except (ValueError, UnicodeError):
             escalation = True
         if not escalation:

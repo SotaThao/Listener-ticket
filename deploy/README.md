@@ -660,8 +660,9 @@ Listener deploy installs or refreshes tg-triage-code-sync.service and
 tg-triage-code-sync.timer, then runs systemctl daemon-reload. It does not
 enable, start or restart either unit. If the timer or service is masked,
 the driver refuses the unit installation before stopping Listener.
-An in-progress oneshot gets up to 180 seconds to finish before a compatible
-venv swap, then the driver fails the swap if it has not finished. The next
+The worker has a shared 240-second budget. Systemd allows 255 seconds to
+start and 15 seconds to stop the oneshot. The deploy driver waits up to 275
+seconds for an active oneshot before a compatible venv swap. The next
 scheduled run uses the new venv. Do not run a manual sync during the swap.
 
 Rollback to a build without the timer-compatible modules stops and disables
@@ -695,8 +696,9 @@ those settings only if the restored build supports the timer.
    **Contents: read** on those two repos. Use the operator's secret provisioning
    channel, not argv, shell history, Git, or Listener secret rotation.
    `/etc/tg-triage-code-sync/git-credentials` must be a regular, non-symlink
-   file owned by `startechai:startechai` with mode `0600`. Git's built-in
-   `store --file` reads one HTTPS credential entry per repo (placeholders only).
+   file owned by `startechai:startechai` with mode `0600`. The fetch helper calls
+   Git's `credential-store --file ... get` and ignores `store` and `erase`.
+   Provision one HTTPS entry per repo (placeholders only).
 
    ~~~text
    https://SotaThao:<URL-encoded-PAT>@github.com/vlink-group/vlink-nexora.git
@@ -753,6 +755,8 @@ those settings only if the restored build supports the timer.
    done
    ~~~
 
+   The fetch worker retains each nonempty transfer as a pack, using
+   `fetch.unpackLimit=1`, so small fetches use the existing objects/pack directory.
    `UMask=0027` and `core.sharedRepository=0640` keep new data group readable
    without granting group writes. The unit permits writes to `objects`, `refs`,
    `logs`, and an existing `packed-refs` only inside `.git`. Prepare `logs`
@@ -760,7 +764,7 @@ those settings only if the restored build supports the timer.
    shallow updates, config, HEAD, index or worktree writes are permitted.
    Do not run other Git writers on these clones during sync. A run removes
    only its user-owned, ordinary stale `*.lock` files directly under
-   `refs/remotes/origin/` after 165 seconds and logs `stale_ref_lock_removed`.
+   `refs/remotes/origin/` after 240 seconds and logs `stale_ref_lock_removed`.
 
 5. Compare `id startechai` against the unit's privilege path blocklist
    before P3 and whenever memberships or host services change. In particular

@@ -14,7 +14,6 @@ from .rules_creation_store import utc_timestamp
 LOG = logging.getLogger(__name__)
 _READBACK_DELAY = timedelta(minutes=1)
 _MAX_PAGES = 4
-_PROMOTED = "Trạng thái trên bảng đã chuyển sang Todo."
 
 
 def _digest(body):
@@ -89,15 +88,18 @@ class CommentWorker:
         if evidence_format.evidence_contains_secret(block, job_id=row['job_id'], stored_pins=pins,
                                                     provenance=provenance):
             raise ValueError('unsafe_evidence')
-        if row['board_status'] == 'done' and row['board_receipt']:
-            receipt = json.loads(row['board_receipt'])
-            if receipt.get('outcome') == 'updated' and receipt.get('write_ack') is True:
-                body = block.removesuffix(marker).rstrip('\n') + f'\n\n{_PROMOTED}\n\n{marker}'
-                if self._fits(body):
-                    block = body
-        if not self._fits(block):
+        receipt = json.loads(row['board_receipt']) if row['board_status'] == 'done' and row['board_receipt'] else {}
+        promoted = receipt.get('outcome') == 'updated' and receipt.get('write_ack') is True
+        result, delta = json.loads(row['result'] or 'null'), json.loads(row['delta'])
+        summary = dict(job_id=row['job_id'], knowledge=proof)
+        if promoted:
+            body = evidence_format.render_update_summary(result, delta, promoted=True, **summary)
+            if self._fits(body):
+                return body
+        body = evidence_format.render_update_summary(result, delta, **summary)
+        if not self._fits(body):
             raise ValueError('evidence_too_large')
-        return block
+        return body
 
     def _fits(self, body):
         return (len(body) <= evidence_format.BODY_MAX_CHARS
@@ -111,9 +113,11 @@ class CommentWorker:
                 SELECT r.job_id,r.repo,r.issue_number,?,?,?,?,?,? FROM code_repro_runs r
                 WHERE r.run_id=? AND r.job_id=? AND r.repo=? COLLATE NOCASE AND r.issue_number=?
                   AND r.outcome='ok' AND r.delta IS NOT NULL AND r.published_at IS NULL AND r.evidence_sha=?
+                  AND r.result IS ? AND r.pins IS ? AND r.delta IS ?
                 ON CONFLICT(job_id) DO NOTHING""",
                 (author, marker, body_sha, status, now, now if status == 'failed' else None,
-                 row['run_id'], row['job_id'], row['repo'], row['issue_number'], row['evidence_sha']))
+                 row['run_id'], row['job_id'], row['repo'], row['issue_number'], row['evidence_sha'],
+                 row['result'], row['pins'], row['delta']))
             if inserted.rowcount != 1:
                 return None
             return db.execute('SELECT * FROM code_repro_comment_ops WHERE job_id=?', (row['job_id'],)).fetchone()

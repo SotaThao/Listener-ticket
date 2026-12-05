@@ -15,7 +15,8 @@ from tg_triage.decision_rules import Decision, Field
 from tg_triage.github_issues import GitHubConflict, GitHubIssues
 from tg_triage.issue_format import Issue
 from tg_triage.pipeline import Pipeline
-from tg_triage.published_evidence import PublishedEvidenceError, compose_creation_body, digest, prove_snapshot
+from tg_triage.published_evidence import (PublishedEvidenceError, compose_creation_body, digest,
+                                         prove_snapshot, snapshot_fields)
 from tg_triage.store import Store
 from tests import test_evidence_format, test_rules_bootstrap
 from tests.helpers import NOW, config, message
@@ -41,10 +42,11 @@ class CreationCompactionTests(TestCase):
         return result, fixture.pins, full, fixture.render(result)
 
     def test_full_primary_body_keeps_exact_compact_evidence_receipt(self):
-        result, pins, full, compact = self.evidence()
+        result, pins, full, _ = self.evidence()
+        summary = evidence_format.render_creation_summary(asdict(result), run_id='fixture-1')
         source = message(42)
         marker = f"<!-- tg:{source.chat_id}:42 -->"
-        base = marker + "\n" + "a" * (evidence_format.BODY_MAX_CHARS - len(marker) - len(compact) - 3)
+        base = marker + "\n" + "a" * (evidence_format.BODY_MAX_CHARS - len(marker) - len(summary) - 3)
         original = Issue("Fixture", base, [])
         intent = dict(run_id="fixture-1", evidence=full, evidence_sha=digest(full),
                       run_result=json.dumps(asdict(result)), run_pins=json.dumps({k: asdict(v) for k, v in pins.items()}))
@@ -56,13 +58,26 @@ class CreationCompactionTests(TestCase):
                 intent, plan, [source], source_evidence_allowed=True, private_chat=True)
         formatter.assert_called_once()
         self.assertEqual(len(issue.body), evidence_format.BODY_MAX_CHARS)
-        self.assertEqual(issue.body, base + "\n\n" + compact)
-        self.assertEqual(published["evidence_block"], compact)
-        self.assertEqual(published["evidence_sha"], digest(compact))
+        self.assertEqual(issue.body, base + "\n\n" + summary)
+        self.assertEqual(published["evidence_block"], summary)
+        self.assertEqual(published["evidence_sha"], digest(summary))
         self.assertEqual(rules_creation_flow._body_receipt(issue, source, published), {
             "sha": digest(issue.body), "marker": marker, "labels": [],
-            "evidence_run_id": "fixture-1", "evidence_sha": digest(compact),
+            "evidence_run_id": "fixture-1", "evidence_sha": digest(summary),
         })
+
+    def test_resumed_run_respects_current_evidence_byte_cap(self):
+        result, pins, full, _ = self.evidence()
+        source = message(42)
+        intent = dict(run_id='fixture-1', evidence=full, evidence_sha=digest(full),
+                      run_result=json.dumps(asdict(result)), run_pins=json.dumps({k: asdict(v) for k, v in pins.items()}))
+        plan = dict(intent='bug', present={'object': asdict(Field('POS', (1,))),
+                                         'observed': asdict(Field('kẹt giấy', (1,)))}, related=(), refs={}, rule='R9')
+        base = Issue('Fixture', f'<!-- tg:{source.chat_id}:42 -->\nBug fixture', [])
+        with patch.object(rules_creation_flow, 'format_issue', return_value=base):
+            _, _, issue, receipt = rules_creation_flow._issue_plan(intent, plan, [source], evidence_max_bytes=1)
+        self.assertEqual(issue, base)
+        self.assertEqual(receipt, {})
 
     def test_minimal_base_can_also_use_compact_evidence(self):
         _, _, full, compact = self.evidence()
@@ -172,6 +187,41 @@ class PublishedEvidenceTests(TestCase):
         self.assertEqual(updated, replace(proof, body_sha=digest(self.api.issue['body'])))
         self.assertEqual(updated.evidence_block.encode('utf-8'), proof.evidence_block.encode('utf-8'))
         self.assertEqual(self.api.patches, 1)
+
+    def test_historical_evidence_verifies_but_cannot_be_refreshed(self):
+        root, snapshot = self.managed()
+        original = prove_snapshot(self.store.connection, root, snapshot)
+        rich = original.evidence_block.replace('> Kết luận', '```\nfixture source\n```\n\n> Kết luận')
+        body = self.api.issue['body'].replace(original.evidence_block, rich)
+        proof = replace(original, evidence_block=rich, evidence_sha=digest(rich), body_sha=digest(body))
+        proof.verify_body(body)
+        self.api.issue['body'] = body
+        title, labels = self.api.issue['title'], tuple(self.api.issue['labels'])
+        with self.assertRaises(GitHubConflict):
+            self.github.refresh_issue(47, proof.body_sha, title, proof.source_marker,
+                                      Issue(title + ' updated', body, labels), expected_labels=labels,
+                                      expected_evidence=proof)
+        self.assertEqual(self.api.patches, 0)
+
+        receipt_fields = snapshot_fields(body, proof.evidence_run_id, rich)
+        snapshot.update(receipt_fields, body_sha=proof.body_sha)
+        state = json.loads(root['context_state'])
+        state['managed_snapshot'] = snapshot
+        with self.store.transaction() as connection:
+            connection.execute('UPDATE followup_roots SET context_state=?', (json.dumps(state),))
+            for key in ('body_receipt', 'issue_receipt'):
+                value = json.loads(connection.execute(f'SELECT {key} FROM rules_creation_intents').fetchone()[0])
+                value['evidence_sha'] = proof.evidence_sha
+                if key == 'body_receipt':
+                    value['sha'] = proof.body_sha
+                connection.execute(f'UPDATE rules_creation_intents SET {key}=?', (json.dumps(value),))
+        job = {'root_key': root['root_key']}
+        payload = dict(expected_sha=proof.body_sha, expected_title=title, number=47,
+                       expected_labels=snapshot['owned_labels'])
+        with self.assertRaises(PublishedEvidenceError):
+            self.store.managed_refresh_evidence(job, payload, self.config.gh_repo)
+        _, _, verified = self.store.managed_refresh_evidence(job, payload, self.config.gh_repo, for_write=False)
+        self.assertEqual(verified, proof)
 
     def test_marked_old_body_without_receipt_or_with_manual_edit_cannot_patch(self):
         root, snapshot = self.managed()

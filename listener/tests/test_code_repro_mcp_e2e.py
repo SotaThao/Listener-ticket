@@ -151,7 +151,7 @@ class CodeReproMcpE2ETests(unittest.IsolatedAsyncioTestCase):
                       modules=[dict(target="be", id=MODULE, reason="Receipt printing")],
                       searched_scope="modules", conclusion="matched", confidence="high",
                       flow=[dict(target="be", path=FILE, line=2, symbol="CopyTotal", note="Receipt total")],
-                      cause="The receipt preserves the supplied total.",
+                      cause="The receipt preserves the supplied total: public int CopyTotal(int total) => total;",
                       change_points=[], impact="", excerpts=[{"target": "be", "path": FILE, "from": 2, "to": 2}],
                       questions=[], needs_runtime_check=True)
         return RouterReply(json.dumps(result), (), "stop", 0, 0, None, 0, None, 1)
@@ -274,18 +274,25 @@ class CodeReproMcpE2ETests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(json.loads(run["pins"])["_knowledge"],
                          dict(sha=self.knowledge_sha, mode="mcp", catalog_repo_sha=self.reference_sha))
         self.assertEqual(json.loads(run["result"])["flow"][0]["line"], 2)
-        self.assertIn(self.knowledge_sha, run["evidence"])
+        result = json.loads(run["result"])
+        self.assertIn("CopyTotal", result["cause"])
+        self.assertEqual(result["excerpts"][0]["path"], FILE)
+        proof = json.loads(run["pins"])["_knowledge"]
+        summary = evidence_format.render_creation_summary(result, run_id=run["run_id"], knowledge=proof)
         body = github.create_issue.call_args.args[0].body
-        location = f"https://github.com/{GITHUB_REPOS['be']}/blob/{self.code_sha}/{FILE}#L2"
-        self.assertIn(self.knowledge_sha, body)
+        self.assertTrue(body.endswith("\n\n" + summary))
+        self.assertIn(f"Knowledge MCP tại SHA \x60{self.knowledge_sha}\x60", summary)
+        for source in ("CopyTotal", FILE, "The receipt preserves", "### Trích dẫn", "```", SYNTHETIC_SECRET):
+            self.assertNotIn(source, body)
         if tamper_evidence:
             self.assertIn(SYNTHETIC_SECRET, run["evidence"])
-            self.assertNotIn(SYNTHETIC_SECRET, body)
-            self.assertNotIn(location, body)
         else:
-            self.assertIn(f"Knowledge MCP tại SHA \x60{self.knowledge_sha}\x60", body)
-            self.assertIn(location, body)
-            self.assertIn("CopyTotal", body)
+            self.assertEqual(run["evidence"], summary)
+        self.assertEqual(json.loads(done["body_receipt"])["evidence_sha"],
+                         hashlib.sha256(summary.encode("utf-8")).hexdigest())
+        baseline_id, baseline = repro._baseline(dict(repo=settings.gh_repo, issue_number=83))
+        self.assertEqual(baseline_id, run["run_id"])
+        self.assertIsNone(evidence_format.compute_delta(baseline, evidence_format.ReproResult(**result)))
         self.assertNotIn("fixture@example.invalid", body)
         self.assertIn("Fixture guidance seal", self.model_packets[0][0]["content"])
         event_log = [json.loads(line) for file in (self.state / "access").glob("*.jsonl")

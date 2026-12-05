@@ -5,7 +5,8 @@ import hashlib
 import json
 import re
 
-from .evidence_format import EVIDENCE_MAX_BYTES, EvidenceTooLarge, compose_body, evidence_marker
+from .evidence_format import (EVIDENCE_MAX_BYTES, EvidenceTooLarge, compose_body, evidence_marker,
+                              is_creation_summary)
 
 
 _SCHEMA = "telegram-published-evidence/v1"
@@ -193,6 +194,10 @@ class PublishedEvidence:
                 or (current and digest(body) != self.body_sha)):
             raise PublishedEvidenceError("Managed issue source or body digest does not match")
         checked_suffix(body, self.evidence_block)
+
+    def require_summary_for_write(self):
+        if not is_creation_summary(self.evidence_block, run_id=self.evidence_run_id):
+            raise PublishedEvidenceError("Historical Evidence cannot be copied to GitHub")
 
     def append_to(self, base_body):
         checked_suffix(base_body)

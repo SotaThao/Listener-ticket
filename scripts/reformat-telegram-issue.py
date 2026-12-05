@@ -123,6 +123,8 @@ def update_existing(repo, number, issue, expected_sha, request=gh, *, receipt=No
     labels.extend(issue.labels)
     payload = dict(title=issue.title, body=issue.body, labels=labels)
     if any(before[key] != payload[key] for key in ('title', 'body')) or set(labels) != {x['name'] for x in before['labels']}:
+        if receipt is not None:
+            receipt.require_summary_for_write()
         request([endpoint, '--method', 'PATCH', '--input', '-'], payload)
     after = request([endpoint, '--method', 'GET'])
     if (not _scope(after, repo, number, marker) or after.get('title') != issue.title or after.get('body') != issue.body

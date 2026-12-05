@@ -10,7 +10,7 @@ from unittest.mock import patch
 loader = importlib.util.spec_from_file_location('reformatter', Path(__file__).with_name('reformat-telegram-issue.py'))
 module = importlib.util.module_from_spec(loader)
 loader.loader.exec_module(module)
-from tg_triage.evidence_format import EvidenceTooLarge, evidence_marker
+from tg_triage.evidence_format import EvidenceTooLarge, evidence_marker, render_creation_summary
 from tg_triage.published_evidence import PublishedEvidence, snapshot_fields
 
 
@@ -24,8 +24,10 @@ def fixture():
                              done=['Có thiết kế mới cho bảng ở chế độ Chat only']))
 
 
-def published_fixture():
+def published_fixture(*, summary=False):
     block = '### Tái hiện trên code\n\nVị trí Đề mô\r\n````text\r\nbody line\r\n````\n\n' + evidence_marker('fixture-run')
+    if summary:
+        block = render_creation_summary(None, run_id='fixture-run')
     body = '<!-- tg:-123:442 -->\nOld body\n\n' + block
     snapshot = dict(repo='owner/repo', issue_number=46, body_sha=module.digest(body),
                     **snapshot_fields(body, 'fixture-run', block))
@@ -112,7 +114,7 @@ class ReformatTests(unittest.TestCase):
             self.assertEqual([a[2] for a in calls], ['GET'])
 
     def test_preview_patch_and_recovery_preserve_exact_bytes(self):
-        original, block, receipt = published_fixture()
+        original, block, receipt = published_fixture(summary=True)
         base = module.render(fixture())
         preview = module.preview_existing('owner/repo', 46, base, original, receipt)
         self.assertEqual(preview.body.encode('utf-8'), (base.body + '\n\n' + block).encode('utf-8'))
@@ -133,6 +135,30 @@ class ReformatTests(unittest.TestCase):
                                            receipt=receipt, recovery=True)
         self.assertEqual(calls, ['GET'])
         self.assertEqual(recovered, result)
+
+    def test_historical_evidence_can_be_read_but_never_sent_in_a_patch(self):
+        original, block, receipt = published_fixture()
+        base = module.render(fixture())
+        preview = module.preview_existing('owner/repo', 46, base, original, receipt)
+        self.assertTrue(preview.body.endswith(block))
+        calls = []
+        current = dict(number=46, title=base.title, body=preview.body,
+                       labels=[dict(name=name) for name in base.labels],
+                       html_url='https://github.com/owner/repo/issues/46')
+
+        def request(args, payload=None):
+            calls.append(args[2])
+            self.assertIsNone(payload)
+            return current
+
+        module.update_existing('owner/repo', 46, base, receipt.body_sha, request, receipt=receipt, recovery=True)
+        self.assertEqual(calls, ['GET'])
+        calls.clear()
+        current['labels'] = [dict(name='needs-human')]
+        current_proof = replace(receipt, body_sha=module.digest(preview.body))
+        with self.assertRaises(ValueError):
+            module.update_existing('owner/repo', 46, base, current_proof.body_sha, request, receipt=current_proof)
+        self.assertEqual(calls, ['GET'])
 
     def test_preview_keeps_receipt_anchor_when_a_pulled_source_is_older(self):
         original, _, receipt = published_fixture()

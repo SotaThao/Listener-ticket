@@ -176,6 +176,7 @@ class GitHubIssues:
                 expected_evidence.binding(self.repo,number,marker)
                 expected_evidence.verify_body(current['body'])
                 expected_evidence.verify_body(issue.body,current=False)
+                expected_evidence.require_summary_for_write()
             else:
                 raise PublishedEvidenceError('Invalid refresh Evidence receipt')
         except PublishedEvidenceError:

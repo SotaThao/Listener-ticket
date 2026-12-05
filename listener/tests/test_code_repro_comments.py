@@ -2,6 +2,7 @@
 
 from dataclasses import replace
 from datetime import timedelta
+import hashlib
 import json
 import sqlite3
 import tempfile
@@ -44,12 +45,16 @@ class EvidenceCommentTests(unittest.TestCase):
                                   append_chat_id=msg.chat_id, append_message_id=source,
                                   source_refs=[(msg.chat_id, source)], now=self.now)
 
-    def analyzed(self, job_id, *, contents='Verified receipt logic.'):
+    def analyzed(self, job_id, *, contents='```\nint FixtureReceipt() {}\n```'):
+        result = dict(contract=evidence_format.CONTRACT, platform='be', searched_scope='modules',
+                      conclusion='matched', confidence='high', cause=contents)
+        delta = dict(previous_conclusion='matched', previous_confidence='high', removed=[],
+                     added=[dict(target='be', path='Receipt.cs', line=1, symbol='FixtureReceipt')])
         body = '## Evidence\n\n' + contents + '\n\n' + evidence_format.update_marker(job_id)
         with self.store.transaction() as db:
             self.assertEqual(jobs.claim_next_job(db, worker_epoch='epoch', now=self.now)['job_id'], job_id)
             self.assertTrue(jobs.finish_job(db, job_id, 'epoch', jobs.TerminalRun(
-                'run-' + job_id, 'ok', evidence=body, delta={'changed': True}), now=self.now))
+                'run-' + job_id, 'ok', result=result, evidence=body, delta=delta), now=self.now))
         return body
 
     def outcome(self, job_id):
@@ -75,8 +80,12 @@ class EvidenceCommentTests(unittest.TestCase):
             self.assertEqual(number, 23)
             self.assertTrue(evidence)
             self.assertIn('Todo.', body)
-            self.assertIsNotNone(self.store.connection.execute(
-                "SELECT 1 FROM code_repro_comment_ops WHERE job_id='first' AND status='reserved'").fetchone())
+            self.assertIn('Có thêm vị trí đã xác minh trên code.', body)
+            for source in ('FixtureReceipt', 'Receipt.cs', '```'):
+                self.assertNotIn(source, body)
+            receipt = self.store.connection.execute(
+                "SELECT body_sha FROM code_repro_comment_ops WHERE job_id='first' AND status='reserved'").fetchone()
+            self.assertEqual(receipt[0], hashlib.sha256(body.encode('utf-8')).hexdigest())
             self.github.get_comment.return_value = dict(id=98, body=body, user={'login': 'Fixture-Bot'},
                                                        issue_url=f'https://api.github.com/repos/{REPO}/issues/23')
             return 98
@@ -87,9 +96,22 @@ class EvidenceCommentTests(unittest.TestCase):
         self.github.add_comment.assert_called_once()
         self.assertEqual(self.outcome('first'), (creation.utc_timestamp(NOW), 'done', 98))
 
+    def test_board_confirmation_is_optional_under_the_comment_byte_cap(self):
+        job_id = 'bounded'
+        self.queue(job_id, 23, 1)
+        self.analyzed(job_id)
+        row = dict(self.worker._next_publication())
+        marker = evidence_format.update_marker(job_id)
+        body = self.worker._body(row, marker)
+        row.update(board_status='done', board_receipt=json.dumps(dict(outcome='updated', write_ack=True)))
+        self.assertIn('Todo.', self.worker._body(row, marker))
+        limited = replace(self.settings, code_repro=replace(self.settings.code_repro,
+                                                           evidence_max_bytes=len(body.encode('utf-8'))))
+        self.assertEqual(CommentWorker(self.store, self.github, limited)._body(row, marker), body)
+
     def test_ambiguous_comment_recovers_by_marker_without_repeating_post(self):
         self.queue('first', 23, 1)
-        body = self.analyzed('first')
+        self.analyzed('first')
         self.github.add_comment.side_effect = GitHubError('fixture connection dropped')
         self.assertTrue(self.worker.tick())
         self.assertEqual(self.outcome('first'), (None, 'ambiguous', None))
@@ -97,6 +119,7 @@ class EvidenceCommentTests(unittest.TestCase):
         self.queue('other', 24, 3)
         self.assertEqual(jobs.next_eligible_job(self.store.connection)[0], 'other')
         self.now += timedelta(minutes=1)
+        body = self.github.add_comment.call_args.args[1]
         expected = {'id': 77, 'author': 'fixture-bot', 'body': body}
         self.github.list_comments.return_value = [expected, dict(expected, id=78, author='other')]
         self.assertTrue(self.worker.tick())
@@ -108,6 +131,21 @@ class EvidenceCommentTests(unittest.TestCase):
         self.assertEqual(self.outcome('first'), (creation.utc_timestamp(self.now), 'done', 77))
         self.assertEqual(jobs.next_eligible_job(self.store.connection)[0], 'later')
         self.github.add_comment.assert_called_once()
+
+    def test_reserved_historical_comment_is_read_back_without_rewriting(self):
+        job_id = 'historical'
+        self.queue(job_id, 23, 1)
+        old_body = self.analyzed(job_id)
+        with self.store.transaction() as db:
+            db.execute("""INSERT INTO code_repro_comment_ops
+                (job_id,repo,issue_number,author,marker,body_sha,status,reserved_at)
+                VALUES (?,?,23,'fixture-bot',?,?,'reserved',?)""",
+                (job_id, REPO, evidence_format.update_marker(job_id),
+                 hashlib.sha256(old_body.encode('utf-8')).hexdigest(), creation.utc_timestamp(NOW)))
+        self.github.list_comments.return_value = [dict(id=78, author='fixture-bot', body=old_body)]
+        self.assertTrue(self.worker.tick())
+        self.assertEqual(self.outcome(job_id), (creation.utc_timestamp(NOW), 'done', 78))
+        self.github.add_comment.assert_not_called()
 
     def test_proven_rejection_and_secret_refusal_never_publish(self):
         self.queue('a-rejected', 23, 1)

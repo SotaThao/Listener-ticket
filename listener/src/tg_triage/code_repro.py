@@ -265,7 +265,6 @@ class ReproWorker:
 
     def _execute(self, job, case):
         run_id = uuid4().hex
-        started = time.monotonic()
         settings = self.config.code_repro
         from .code_repro_knowledge import KnowledgeError
 
@@ -305,29 +304,27 @@ class ReproWorker:
                 searched_scope=tools.searched_scope, selected_modules=tools.selected_modules)
             if not _platform_is_pinned(result.platform, pins):
                 return self._fallback(job, "sha_missing", run_id=run_id, **digests)
-            timing = dict(tool_calls=tools.calls, elapsed_s=max(0, time.monotonic() - started))
-            return self._proved_run(job, result, tools, pins, run_id, timing, digests, provenance)
+            return self._proved_run(job, result, run_id, digests, provenance)
         except evidence_format.EvidenceTooLarge:
             return self._fallback(job, "evidence_too_large", run_id=run_id, **digests)
         except (evidence_format.EvidenceContractError, KeyError, TypeError, ToolError, UnicodeError, ValueError):
             _check_stop(self._cancel)
             return self._fallback(job, "invalid_contract", run_id=run_id, **digests)
 
-    def _proved_run(self, job, result, tools, pins, run_id, timing, digests, provenance):
-        proof = dict(pins=pins, ledger=tools.ledger, read_excerpt=tools.read_excerpt,
-                     knowledge_sha=provenance['sha'], knowledge_mode=provenance['mode'], **timing)
+    def _proved_run(self, job, result, run_id, digests, provenance):
+        record = asdict(result)
         delta = None
         baseline_id = None
         if job["kind"] == "create":
-            block = evidence_format.render_evidence(result, run_id=run_id, **proof)
+            block = evidence_format.render_creation_summary(record, run_id=run_id, knowledge=provenance)
         else:
             baseline_id, baseline = self._baseline(job)
             delta = evidence_format.compute_delta(baseline, result)
-            block = (evidence_format.render_update(baseline, result, job_id=job["job_id"], **proof)
+            block = (evidence_format.render_update_summary(record, delta, job_id=job["job_id"], knowledge=provenance)
                      if delta is not None else None)
         if block is not None and len(block.encode("utf-8")) > self.config.code_repro.evidence_max_bytes:
             raise evidence_format.EvidenceTooLarge("evidence_too_large")
-        return jobs.TerminalRun(run_id, "ok", result=asdict(result), evidence=block, baseline_run_id=baseline_id,
+        return jobs.TerminalRun(run_id, "ok", result=record, evidence=block, baseline_run_id=baseline_id,
                                 delta=delta, status_target=evidence_format.status_target(result.conclusion,
                                                                                        result.confidence), **digests)
 
@@ -350,7 +347,8 @@ class ReproWorker:
             if row is None:
                 return None, None
             try:
-                result = evidence_format.ReproResult(**json.loads(row['result']))
+                record = json.loads(row['result'])
+                result = evidence_format.ReproResult(**record)
                 if row['kind'] == 'create':
                     roots = connection.execute("""SELECT f.* FROM followup_roots f JOIN rules_creation_intents i
                         ON i.source_chat_id=f.chat_id AND i.anchor_message_id=f.source_message_id
@@ -365,8 +363,12 @@ class ReproWorker:
                         proof = prove_snapshot(connection, roots[0], snapshot)
                     if proof is not None and proof.evidence_run_id != row['run_id']:
                         raise ValueError('wrong_baseline')
-                    result = evidence_format.published_create_projection(
-                        result, json.loads(row['pins'] or '{}'), proof.evidence_block if proof is not None else None)
+                    pins = json.loads(row['pins'] or '{}')
+                    block = proof.evidence_block if proof is not None else None
+                    summary = evidence_format.render_creation_summary(record, run_id=row['run_id'],
+                                                                      knowledge=pins.get('_knowledge'))
+                    if block != summary:
+                        result = evidence_format.published_create_projection(result, pins, block)
                 return row['run_id'], result
             except (AttributeError, KeyError, TypeError, ValueError):
                 raise evidence_format.EvidenceContractError('invalid_baseline') from None
@@ -376,9 +378,10 @@ class ReproWorker:
         outcome = reason if isinstance(reason, str) and reason in _TECHNICAL else "technical_error"
         block = None
         if job["kind"] == "create":
-            provenance = metadata.get("pins", {}).get("_knowledge", {})
-            block = evidence_format.render_evidence(None, run_id=run_id, knowledge_sha=provenance.get("sha"),
-                                                    knowledge_mode=provenance.get("mode"))
+            provenance = metadata.get("pins", {}).get("_knowledge")
+            block = evidence_format.render_creation_summary(None, run_id=run_id, knowledge=provenance)
+            if len(block.encode("utf-8")) > self.config.code_repro.evidence_max_bytes:
+                block = None
         return jobs.TerminalRun(run_id, outcome, evidence=block, status_target="Define", **metadata)
 
 

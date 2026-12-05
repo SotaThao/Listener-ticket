@@ -30,6 +30,16 @@ _SCOPE = {"modules": "Trong các module", "repo": "Đã mở rộng ra repo"}
 _CONCLUSION = {"matched": "Khớp code", "located": "Đã định vị",
                "need_info": "Chưa đủ thông tin", "not_found": "Không tìm thấy"}
 _CONFIDENCE = {"high": "Cao", "medium": "Trung bình", "low": "Thấp"}
+_SUMMARY_FIELDS = (
+    ("conclusion", "conclusion", _CONCLUSION),
+    ("confidence", "confidence", _CONFIDENCE),
+    ("platform", "platform", _PLATFORM),
+    ("searched_scope", "scope", _SCOPE),
+)
+_KNOWLEDGE_LABELS = {"mcp": "Knowledge MCP", "pack": "gói dự phòng Knowledge MCP"}
+_KNOWLEDGE_FOOTER = re.compile(
+    r"\n\nNguồn tri thức (?:Knowledge MCP|gói dự phòng Knowledge MCP) tại SHA `[0-9a-f]{40}`\.\Z"
+)
 _MARKER_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}")
 _SOURCE_MARKER = re.compile(r"<!-- tg:-?[0-9]+:[0-9]+ -->")
 _HOST_MARKER = re.compile(r"<!-- tg(?:[:\-])", re.IGNORECASE)
@@ -413,10 +423,77 @@ def knowledge_provenance(knowledge_sha=None, knowledge_mode=None):
     if knowledge_sha is None and knowledge_mode is None:
         return ""
     if (not isinstance(knowledge_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", knowledge_sha)
-            or knowledge_mode not in ("mcp", "pack")):
+            or type(knowledge_mode) is not str or knowledge_mode not in _KNOWLEDGE_LABELS):
         raise EvidenceContractError("invalid_knowledge_receipt")
-    label = "Knowledge MCP" if knowledge_mode == "mcp" else "gói dự phòng Knowledge MCP"
+    label = _KNOWLEDGE_LABELS[knowledge_mode]
     return f"\n\nNguồn tri thức {label} tại SHA `{knowledge_sha}`."
+
+
+def _summary_slots(result):
+    if not isinstance(result, Mapping) or result.get("contract") != CONTRACT:
+        return None
+    try:
+        return {slot: labels[result[field]] for field, slot, labels in _SUMMARY_FIELDS}
+    except (KeyError, TypeError):
+        return None
+
+
+def _summary_provenance(knowledge):
+    if knowledge is None:
+        return ""
+    if not isinstance(knowledge, Mapping):
+        raise EvidenceContractError("invalid_knowledge_receipt")
+    return knowledge_provenance(knowledge.get("sha"), knowledge.get("mode"))
+
+
+def render_creation_summary(result, *, run_id, knowledge=None):
+    """Render only the fixed labels approved for GitHub, including when replaying an old run."""
+    slots = _summary_slots(result)
+    block_name = "body" if slots is not None else "technical_failure"
+    body = active().render("evidence.md", block_name, slots)
+    return body + _summary_provenance(knowledge) + "\n\n" + evidence_marker(run_id)
+
+
+def is_creation_summary(block, *, run_id):
+    """Check the whole suffix against the template with only host-selected labels."""
+    body, _, marker = block.rpartition("\n\n")
+    if marker != evidence_marker(run_id):
+        return False
+    body = _KNOWLEDGE_FOOTER.sub("", body)
+    templates = active()
+    if body == templates.render("evidence.md", "technical_failure"):
+        return True
+    placeholders = {slot: "{" + slot + "}" for _, slot, _ in _SUMMARY_FIELDS}
+    pattern = re.escape(templates.render("evidence.md", "body", placeholders))
+    for _, name, labels in _SUMMARY_FIELDS:
+        allowed = "|".join(map(re.escape, labels.values()))
+        pattern = pattern.replace(re.escape(placeholders[name]), f"(?:{allowed})")
+    return re.fullmatch(pattern, body) is not None
+
+
+def render_update_summary(result, delta, *, job_id, knowledge=None, promoted=False):
+    """Describe verified changes without copying example text, paths or source lines."""
+    slots = _summary_slots(result)
+    if slots is None:
+        raise EvidenceContractError("invalid_summary")
+    previous_conclusion, previous_confidence = delta["previous_conclusion"], delta["previous_confidence"]
+    changes = []
+    if previous_conclusion is None and previous_confidence is None:
+        changes.append("Lần trước chưa có kết quả xác minh trên code.")
+    else:
+        if previous_conclusion != result["conclusion"]:
+            changes.append(f"Kết luận trước: {_CONCLUSION[previous_conclusion]}.")
+        if previous_confidence != result["confidence"]:
+            changes.append(f"Độ tin cậy trước: {_CONFIDENCE[previous_confidence]}.")
+    if delta["added"]:
+        changes.append("Có thêm vị trí đã xác minh trên code.")
+    if delta["removed"]:
+        changes.append("Tập vị trí đã xác minh thay đổi.")
+    if not changes:
+        raise EvidenceContractError("empty_summary_update")
+    slots.update(delta=changes, promoted="yes" if promoted else "")
+    body = active().render("evidence-update.md", "body", slots)
+    return body + _summary_provenance(knowledge) + "\n\n" + update_marker(job_id)
 
 
 def evidence_contains_secret(evidence, *, run_id=None, job_id=None, stored_pins, provenance):

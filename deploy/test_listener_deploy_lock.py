@@ -279,6 +279,8 @@ class ControllerFixture(unittest.TestCase):
                 waited.append(delay)
                 self.sync_states[driver.LISTENER_SYNC_SERVICE]["ActiveState"] = "inactive"
 
+        moments = iter((0, 181))
+        self.deployer.clock = lambda: next(moments, 181)
         self.deployer.sleep = finish_oneshot
         result = self.deployer.deploy()
         self.assertEqual(waited, [1])

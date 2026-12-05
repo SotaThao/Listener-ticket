@@ -5,6 +5,8 @@ import io
 import json
 import os
 import shlex
+import shutil
+import subprocess
 import tempfile
 import threading
 import time
@@ -195,6 +197,37 @@ class ConfigAndGitTests(unittest.TestCase):
         self.credentials = self.root / "fake credentials"
         self.git = self.root / "git"
 
+    def test_fetch_helper_reads_scoped_credentials_and_ignores_updates(self):
+        git = shutil.which("git")
+        if git is None:
+            self.skipTest("Git is required for the credential helper check")
+        executable = Path(git).resolve()
+        credentials = self.root / "provisioned 'git' credentials"
+        contents = (
+            f"https://fixture:synthetic-be@github.com/{BE}.git\n"
+            f"https://fixture:synthetic-fe@github.com/{FE}.git\n"
+        ).encode("ascii")
+        credentials.write_bytes(contents)
+        repo = self.repos[0]
+        argv = service._fetch_args(base_git_args(executable, repo.path), repo, credentials)
+        credential_argv = [*argv[:argv.index("fetch")], "credential"]
+        env = service.hardened_env(home=self.root)
+        for github, expected in ((BE, b"synthetic-be"), (FE, b"synthetic-fe")):
+            request = f"protocol=https\nhost=github.com\npath={github}.git\n".encode("ascii")
+            result = subprocess.run(
+                [*credential_argv, "fill"], input=request + b"\n", cwd=self.root,
+                env=env, capture_output=True, check=True, timeout=15,
+            )
+            self.assertIn(b"password=" + expected, result.stdout.splitlines())
+            for operation, candidate in (("approve", b"synthetic-replacement"), ("reject", expected)):
+                result = subprocess.run(
+                    [*credential_argv, operation], input=request + b"username=fixture\npassword=" + candidate + b"\n\n",
+                    cwd=self.root, env=env, capture_output=True, check=True, timeout=15,
+                )
+                self.assertEqual(result.stderr, b"")
+                self.assertEqual(credentials.read_bytes(), contents)
+        self.assertEqual(list(self.root.iterdir()), [credentials])
+
     def test_loads_toml_into_s2_targets(self):
         config = self.root / "repos.toml"
         config.write_bytes(repos_file(self.entries).getvalue())
@@ -238,10 +271,14 @@ class ConfigAndGitTests(unittest.TestCase):
                 command = argv.index("fetch")
                 options = argv[len(base):command]
                 self.assertEqual(options[::2], ["-c"] * (len(options) // 2))
-                helper = "credential.helper=store --file=" + shlex.quote(str(self.credentials))
+                command_path = shlex.quote(str(self.git))
+                store_path = shlex.quote(str(self.credentials))
+                helper = ('credential.helper=!f() { if [ "$1" = get ]; then exec '
+                          f'{command_path} credential-store --file={store_path} get; fi; }}; f')
                 self.assertEqual(options[-4:], ["-c", "credential.helper=", "-c", helper])
                 self.assertEqual(set(options[1:-4:2]), {
-                    "gc.auto=0", "maintenance.auto=false", "protocol.allow=never", "protocol.https.allow=always",
+                    "gc.auto=0", "maintenance.auto=false", "fetch.unpackLimit=1",
+                    "protocol.allow=never", "protocol.https.allow=always",
                     "http.sslVerify=true", "http.followRedirects=false", "credential.useHttpPath=true",
                 })
                 self.assertEqual(argv[command:], [
@@ -296,6 +333,18 @@ class ConfigAndGitTests(unittest.TestCase):
                 self.assertEqual(result, {"code": "invalid_repo"})
                 run.assert_called_once()
 
+    def test_run_once_uses_one_240_second_deadline(self):
+        cancel = threading.Event()
+
+        def sync(deadline, event):
+            self.assertEqual(deadline, 250)
+            self.assertIs(event, cancel)
+            return {BE: {"code": "timeout"}, FE: {"code": "timeout"}}
+
+        with patch.object(service.time, "monotonic", return_value=10), patch.object(service, "_write_status") as write:
+            self.assertEqual(service._run_once(sync, self.root / "status.json", cancel), 0)
+        write.assert_called_once()
+
     def test_exhausted_global_deadline_skips_all_git_calls(self):
         sync = service._GitSync(self.repos, home=self.root, credentials=self.credentials, git=self.git)
         with patch.object(service, "run_git") as run:
@@ -329,6 +378,8 @@ class UnitTests(unittest.TestCase):
             "ExecStart": "/opt/agentfleet/listener/.venv/bin/python -I -B -m tg_triage.code_sync_service",
         }.items():
             self.assertEqual(values[key], value, key)
+        self.assertEqual(int(values["TimeoutStartSec"]), service._DEADLINE_S + 15)
+        self.assertEqual(values["TimeoutStopSec"], "15")
         self.assertNotIn("Install", unit)
         for key in ("NotifyAccess", "RuntimeDirectory", "Restart", "RestartPreventExitStatus"):
             self.assertNotIn(key, values)

@@ -197,7 +197,7 @@ tg-triage check-config --config /qa/listener.toml
 **Steps**
 
 1. Chụp metadata SHA của remote-tracking refs, local branches, HEAD và index trong hai clone được duyệt. Kiểm identity unit sync và deny paths, chặn quyền ghi của UID bot, secret chỉ quyền đọc theo O1.
-2. Operator chạy lượt fetch của unit staging. Ghi `status.json` và SHA mới cho BE `refs/remotes/origin/master`, FE `refs/remotes/origin/master` và FE `refs/remotes/origin/app-master`. Chứng minh commit chưa có trong bản sao trước thử.
+2. Operator chạy lượt fetch của unit staging trong deadline chung 240 giây, với `TimeoutStartSec=255`. Ghi thời lượng, `status.json` và SHA mới cho BE `refs/remotes/origin/master`, FE `refs/remotes/origin/master` và FE `refs/remotes/origin/app-master`. Chứng minh commit chưa có trong bản sao trước thử.
 3. Dưới đúng UID/GID `tglistener` và sandbox của Listener, dùng `git rev-parse --verify <ref>^{commit}`, `git cat-file -s <blob-oid>` và đọc blob hợp lệ mới qua GitReader của bản cài. Chỉ xuất SHA/kích thước/verdict. Kiểm quyền trên object/pack/ref/reflog và traversal, rồi chạy ca status thiếu hoặc stale.
 
 **Expected Result**
@@ -216,7 +216,7 @@ tg-triage check-config --config /qa/listener.toml
 **Steps**
 
 1. Pin SHA mới của cả ba refs. Duyệt tất cả entry cây tại mỗi SHA bằng Git object API chỉ đọc. Phân loại regular text, deny, binary, symlink/gitlink, quá giới hạn, lỗi đọc/decode. Cộng số đếm từng nhóm để kiểm đủ phạm vi và kiểm tool từ chối nhóm bị loại.
-2. Với mọi blob text đủ điều kiện và metadata có thể xuất ra, chạy redactor/deny của bản cài và detector rộng độc lập theo các họ O11. Đối chiếu trước/sau trong bộ nhớ cho biến thể key dài/ngắn, cấu trúc lồng, private key nhiều dòng, URL/header và literal cấu hình. Không gửi blob tới model. Dùng fixture giả để chứng minh detector bắt được ca redactor bỏ sót trước khi đọc Nexora.
+2. Với mọi blob text đủ điều kiện và metadata có thể xuất ra, chạy redactor/deny của bản cài và detector rộng độc lập theo các họ O11. Đối chiếu trước/sau trong bộ nhớ cho biến thể key dài/ngắn, cấu trúc lồng, private key nhiều dòng, URL/header và literal cấu hình. Không gửi blob tới model. Dùng fixture giả để chứng minh detector bắt được ca redactor bỏ sót trước khi đọc Nexora, gồm danh sách YAML cùng mức thụt lề và getter trả literal sau hơn tám dòng. Kiểm tín hiệu trên nội dung sau khi đi qua redactor của wheel.
 3. Lưu metadata gồm commit/tree SHA, digest scanner/deny/catalog, tổng số và số hoàn tất theo nhóm, mã detector, số dòng và path đã qua kiểm hoặc ID mờ, cùng verdict xử lý. Không lưu giá trị, context, match, hash của giá trị secret hay source trích. Nếu nghi vấn thật, Operator xác minh riêng tại nguồn. Thêm deny hoặc sửa luật theo quyết định Owner và quét lại cả ba cây.
 
 **Expected Result**

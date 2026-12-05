@@ -26,7 +26,7 @@ _CONFIG_DIR = Path("/etc/tg-triage-code-sync")
 _REPOS_FILE = _CONFIG_DIR / "repos.toml"
 _CREDENTIALS_FILE = _CONFIG_DIR / "git-credentials"
 _GIT = Path("/usr/bin/git")
-_DEADLINE_S = 165
+_DEADLINE_S = 240
 _FETCH_FLAGS = (
     "--atomic", "--refmap=", "--no-tags", "--no-prune", "--no-prune-tags",
     "--no-write-fetch-head", "--no-recurse-submodules", "--no-auto-maintenance",
@@ -112,8 +112,7 @@ def _system_repos(uid, config_gid):
                 or stat.S_IMODE(info.st_mode) != 0o640):
             raise ValueError("Unsafe sync allowlist")
         repos = load_repos(stream)
-    # Only Git's credential helper reads the credential contents. ProtectSystem
-    # and the root-owned parent prevent the built-in helper's store/erase writes.
+    # Git reads the provisioned credentials from a read-only config mount.
     info = _checked_node(_CREDENTIALS_FILE, uid, stat.S_ISREG)
     if stat.S_IMODE(info.st_mode) != 0o600:
         raise ValueError("Unsafe sync credentials file")
@@ -121,12 +120,20 @@ def _system_repos(uid, config_gid):
 
 
 def _fetch_args(base, repo, credentials, *, protocol="https"):
+    executable = shlex.quote(base[0])
+    store_path = shlex.quote(os.fspath(credentials))
+    # Git invokes the helper again after authentication. Handle only reads
+    # so the credential store never attempts to lock the read-only file.
+    helper = f'!f() {{ if [ "$1" = get ]; then exec {executable} credential-store --file={store_path} get; fi; }}; f'
     return [
         *base, "-c", "gc.auto=0", "-c", "maintenance.auto=false",
+        # Retain small fetches as packs. Creating new loose-object directories
+        # can trigger setgid changes under core.sharedRepository.
+        "-c", "fetch.unpackLimit=1",
         "-c", "protocol.allow=never", "-c", f"protocol.{protocol}.allow=always",
         "-c", "http.sslVerify=true", "-c", "http.followRedirects=false",
         "-c", "credential.useHttpPath=true", "-c", "credential.helper=",
-        "-c", f"credential.helper=store --file={shlex.quote(os.fspath(credentials))}",
+        "-c", f"credential.helper={helper}",
         "fetch", *_FETCH_FLAGS, "--", repo.url, *repo.refspecs,
     ]
 
