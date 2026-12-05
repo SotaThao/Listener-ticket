@@ -3350,7 +3350,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/tests/test_code_repro_mcp_e2e.py": "e28c474baa95ddaffd068323d08b545b8965f8866ee0a1b32166139090e6af18",
     "listener/tests/test_code_repro_store.py": "e5fe3f517bba68101bd811c7fba034f88a158cf609605f2d0fd339a8ef7d6935",
     "listener/tests/test_code_repro_turn.py": "d8464c05e57ab76b41a9460f9dd409cfb0aa6f9b35eed0933bd5c5931721a793",
-    "listener/tests/test_code_repro_worker.py": "66b40e58170cc0bd4c6ca3e9e8124ab7661a8b40557ba5b094ac21db751b4d24",
+    "listener/tests/test_code_repro_worker.py": "5c3994f26b4d3825f1f4754129f11d280234b09bca4343cd4530c52811a3b0d7",
     "listener/tests/test_code_sync.py": "056bcc83acc5de1134ab74a97abfa685a981d90bd4cd9d39114845683b378ec8",
     "listener/tests/test_code_sync_linux.py": "0dd44355160bdea2678ebfcd3a72054dd61e3be1b9b5ce41bd2749472ee064fe",
     "listener/tests/test_code_tools.py": "8fae344e6d9ae47ca6bde905b753b363f9cbf9822b2712c382da044223e9a339",
@@ -3405,7 +3405,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "Docs/04-tasks/telegram-triage-noissue_rules-spec_261029_v1.0.0.md"
   ],
   "source_kind": "worktree_projection_for_w2_f_review",
-  "runtime_fingerprint": "fa147e99bf19d5dddf3803b6784f5a803a1a6865914c1d96147f6c5e132e4e01",
+  "runtime_fingerprint": "332c0a4f9eb9f9080aa15a6095dd862ea3948d5964aa389af9727c50c391ce29",
   "runtime_fingerprint_algorithm": "sha256 of UTF-8 lines: path, single space, normalized SHA-256, newline; paths sorted",
   "review_scope": "PM01 #2178 High R5, PM02 High R2 and PM03 High R3 APPROVED tested-source semantics only; PM03 approved checkpoint preserves all24 files including4 untracked files. Reviewed PM03 cumulative normalized patch SHA256 49958fd5971dc62b8e4d6cf85d305f69bd6a84280b918da93faa91a49bcc20c3. Controller frozen source unittest:1650 run,1648 passed,2 skipped,537.600s,exit0; all130 source hashes unchanged before this trace-only refresh. Owner approved lifecycle.md and analysis-status.md ACTIVE v2 on 2026-11-03; roles/preflight remain DRAFT; no real-model quality, installed, complete migration parity, release or live GO claim. P8 follow-up 2026-11-03: independent High approved extractor v2 and three red/green regressions; raw runtime SHA256 e5c24f790dfc04f873942b3c4b12e27d1861c9c266544b8be7b69967ea40c49d. Optional field-example cells are compacted; fixed extraction teaching balances intents and contrasts informational questions with requested work, without changing decision tables, source evidence or 8000-byte/2-call/40-second limits. Configured DeepSeek synthetic canonical routing 24/24 exact outcomes and supplemental early-route outcomes 3/3; strict supplemental raw-fact diagnostic remains failed and disclosed. P8 specified state criterion reviewed separately from full-source, installed, delivery and GO gates. 2026-11-04: ops-only change is incomplete; extension receipt and reply routing remain pending review and implementation. 2026-11-20 #3018: Owner đã chốt nghiệp vụ F7, PR chờ Owner duyệt theo README §8. 2026-12-05 W2-F: TG-34/TG-31 và fingerprint của source worktree đưa vào review Q9. Digest override/pack, bản cài, P3/P4 và Owner GO có hồ sơ riêng.",
   "changed_rule_hashes": {

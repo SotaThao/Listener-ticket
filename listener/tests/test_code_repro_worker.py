@@ -15,7 +15,7 @@ from tg_triage.code_sync_status import SyncStatusError
 from tg_triage.pipeline import Pipeline
 from tg_triage.store import Store
 from tests.helpers import NOW, config, message
-from tests.test_rules_creation_preview import OPS_CHAT_ID, ReadyProvider
+from tests.test_code_repro_mcp_e2e import OPS_CHAT_ID, ReadyProvider
 from tests import test_rules_bootstrap
 
 

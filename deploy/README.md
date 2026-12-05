@@ -16,15 +16,14 @@ code includes repo-root config/systemd/.env.example fixtures used by the package
 from the same archive/commit as the package. Worktree edits are not production inputs.
 Use the offline dependency wheel cache at /var/cache/agentfleet/wheels.
 
-Check the Admin/helper unit source directives in the full checkout. Those two
-unit fixtures are not part of the Listener wheel stage. Linux kernel and DAC
-tests still run from the stage when the host meets their prerequisites. Verify
-the actual installed units separately on gw-01.
+For Listener, the source archive includes the tracked Admin, secrets helper,
+and code-sync systemd units and the published Evidence export script when
+present in the selected commit. These fixtures support staged tests. Linux
+kernel and DAC tests still require a suitable host.
 
-The code-sync service and timer are outside the wheel stage. For a stage
-containing the code-sync service and status modules, run the deploy driver
-from the trusted Git checkout with the reviewed stage commit available
-locally. The driver reads both units from that commit, not from working files.
+The deploy driver reads code-sync units from the reviewed commit in the
+trusted Git checkout. Keep that commit available locally and verify the
+installed units separately on gw-01.
 
 ## Listener key cut-over (giai đoạn 1)
 

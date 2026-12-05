@@ -18,7 +18,17 @@ TEST_ROOT_FILES = {
     'listener': ('.env.example', 'config/listener.example.toml', 'systemd/tg-triage.service'),
     'nailhub': ('config/nailhub.example.toml', 'systemd/tg-nailhub.service'),
 }
-OPTIONAL_TEST_ROOT_FILES = ('systemd/agentfleet-tmpfiles.conf',)
+COMMON_OPTIONAL_TEST_ROOT_FILES = ('systemd/agentfleet-tmpfiles.conf',)
+OPTIONAL_TEST_ROOT_FILES = {
+    'listener': COMMON_OPTIONAL_TEST_ROOT_FILES + (
+        'systemd/tg-triage-code-sync.service',
+        'systemd/tg-triage-code-sync.timer',
+        'systemd/tg-triage-admin.service',
+        'systemd/tg-triage-secretd.service',
+        'scripts/export-published-evidence.py',
+    ),
+    'nailhub': COMMON_OPTIONAL_TEST_ROOT_FILES,
+}
 
 
 
@@ -129,14 +139,16 @@ def verify_record(wheel_data):
 def archive_sources(archive, service, commit):
     if not re.fullmatch(r'[0-9a-f]{40}', commit):
         raise ValueError('Full commit SHA required')
+    root_files = TEST_ROOT_FILES[service] + OPTIONAL_TEST_ROOT_FILES[service]
+    root_dirs = {path.rsplit('/', 1)[0] for path in root_files if '/' in path}
     result = {}
     with tarfile.open(fileobj=io.BytesIO(archive), mode='r:') as tar:
         if tar.pax_headers.get('comment') != commit:
             raise ValueError('Git archive commit differs from recorded commit')
         for member in tar.getmembers():
             name = PurePosixPath(member.name)
-            allowed_root = member.name in (*TEST_ROOT_FILES[service], *OPTIONAL_TEST_ROOT_FILES)
-            allowed_directory = member.isdir() and member.name.rstrip('/') in ('config', 'systemd')
+            allowed_root = member.name in root_files
+            allowed_directory = member.isdir() and member.name.rstrip('/') in root_dirs
             if (name.is_absolute() or '..' in name.parts or '\\' in member.name or not name.parts
                     or (name.parts[0] != service and not allowed_root and not allowed_directory)):
                 raise ValueError('Unexpected source archive path')
@@ -182,12 +194,13 @@ def build_stage(service, stage, *, repo=None, commit='HEAD'):
                               check=True, capture_output=True, text=True).stdout.strip()
     env = os.environ.copy()
     env['GIT_ATTR_NOSYSTEM'] = '1'
-    candidates = (*TEST_ROOT_FILES[service], *OPTIONAL_TEST_ROOT_FILES)
-    present = subprocess.run(['git', '-C', str(repo), 'ls-tree', '-r', '--name-only', resolved, *candidates],
+    candidates = TEST_ROOT_FILES[service] + OPTIONAL_TEST_ROOT_FILES[service]
+    present = subprocess.run(['git', '-C', str(repo), 'ls-tree', '-r', '--name-only', resolved, '--', *candidates],
                              check=True, capture_output=True, text=True).stdout.splitlines()
     if any(name not in present for name in TEST_ROOT_FILES[service]):
         raise ValueError('Commit is missing required package test fixtures')
-    archive = subprocess.run(['git', '-c', 'core.attributesfile=' + os.devnull, '-c', 'core.autocrlf=false', '-c', 'core.eol=lf', '-C', str(repo), 'archive', '--format=tar', resolved, service, *present],
+    selected = [name for name in candidates if name in present]
+    archive = subprocess.run(['git', '-c', 'core.attributesfile=' + os.devnull, '-c', 'core.autocrlf=false', '-c', 'core.eol=lf', '-C', str(repo), 'archive', '--format=tar', resolved, service, *selected],
                              check=True, capture_output=True, env=env).stdout
     return stage_archive(service, stage, archive, resolved)
 
