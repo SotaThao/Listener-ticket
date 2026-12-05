@@ -1,6 +1,6 @@
 # Telegram triage — nguồn quy tắc nghiệp vụ duy nhất
 
-**Version**: v1.16.63 · **Updated**: 2026-11-26 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
+**Version**: v1.17.0 · **Updated**: 2026-12-05 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
 
 **Status**: Nguồn nghiệp vụ của code THINKING trong PR #43 theo yêu cầu user. Bản chuẩn hóa trước đó đối chiếu THINKPAD với baseline `9746ef2`; implementation mới thêm controller, journal SQLite và prompt gọn. Kết quả review/test/installed/deploy do controller báo bằng evidence riêng, không suy từ hash tài liệu. Không replay các tin cũ. Chỉ tạo ticket thật trong kiểm thử khi user đã yêu cầu rõ, như luồng đọc hai file và tạo ticket; không tự tạo việc giả.
 
@@ -12,6 +12,7 @@ User yêu cầu tài liệu này và sau đó yêu cầu triển khai THINKING. 
 
 - [THINKING: nghiên cứu và implementation](../02-engineering/telegram-triage-noissue_thinking-research_261015_v1.0.0.md)
 - [QA acceptance](../03-qa/telegram-triage-noissue_qa_261015_v1.0.0.md)
+- [QA P3 — tái hiện bằng source code Nexora](../03-qa/code-repro-noissue_qa_261205_v1.0.0.md)
 - [Hướng dẫn listener](../../listener/README.md)
 - [Hướng dẫn agent tiếp nhận](../../listener/AGENTS.md)
 - [Overview và bàn giao](../00-master/telegram-triage-noissue_overview_261027_v1.0.0.md)
@@ -312,6 +313,8 @@ Trong chế độ trợ lý quyết định (`live/decide`), người gửi có 
 
 Khi có `parent_pull` (TG-05), chỉ tin gốc xác định mốc thời gian 10 phút và ID nhỏ nhất để tra ticket. Gói thử giữ cùng danh sách ứng viên như lô gốc và tính cả danh sách vào ngân sách. Nếu không thể giữ danh sách, tín hiệu nhóm đang đùa hoặc tin đích của Reply gốc, bot chạy lại lô gốc không kéo. Khi trợ lý bổ sung vào ticket gần đây hoặc hỏi làm rõ bằng `question.recent_ticket`, chỉ tin gốc được dùng cho bình luận hoặc chủ đề đang chờ. Tin cha giữ nguyên `CHAT/F2`.
 
+Trong TG-34, cửa sổ ticket gần đây của issue do một lượt tái hiện tạo bắt đầu từ lúc chốt T4. Mốc của lô tra cứu, thứ tự nguồn và các điều kiện kiểm đích giữ theo TG-18. Ứng viên sắp tạo chỉ tham gia khi có chứng cứ theo TG-34, trước T4 chưa có số hoặc link issue để người dùng sử dụng.
+
 Với update tài liệu hiện tại, task phải có work và done không rỗng theo contract renderer, kể cả khi parse mới hoặc resume cache. Không đặt tiêu chí vào acceptance/context alias bị bỏ khi render; chỉ cho giá trị rỗng để xóa giả thuyết cũ. Yêu cầu và tài liệu hiện tại ưu tiên hơn bản nháp MODEL_HYPOTHESIS chưa được người dùng xác nhận; thay hoặc xóa rõ trường sai, giữ sự kiện người dùng đã chứng minh. Chi tiết triển khai chưa chốt không tự thành câu hỏi chặn ghi nhận yêu cầu rõ. Lỗi đọc/model/budget trong luồng tài liệu giữ context và thông báo kỹ thuật ngắn, không hỏi số ticket. Tài liệu hiện tại của chính job CONTINUE phải được đọc và đưa vào `analyze_followup`, cùng source IDs và proof riêng; giữ proof trong plan/operation trước upload/PATCH/comment và kiểm lại khi resume. Không chỉ đọc tài liệu ở ingress rồi bỏ khỏi bước cập nhật. Intent được kiểm tra là update/split/clarify/chat. Update thông thường append comment đã sanitize vào issue/ordinal tin cậy. Update kèm case_analysis hợp lệ có thể dựng lại cùng ticket bằng `format_issue` khi chỉ có một target/root không tách và có managed snapshot do lần tạo thành công hoặc recovery đã đối chiếu ghi nhận. Nội dung mới giữ facts đã cung cấp và media/source đã chứng minh, cho phép sửa giả thuyết cũ; model không chọn repo/issue/URL hay cấp quyền nguồn. Role IDs của enrichment chỉ thuộc đúng packet đã cung cấp, gồm reply hiện tại; quyền split vẫn giới hạn originals/bindings đã kiểm. Chat/cảm ơn không ghi GitHub; thiếu intent/target thì hỏi rõ.
 
 Refresh reserve trong operation ledger trước ghi, GET kiểm repo/issue/source marker + SHA body + title + tập nhãn triage sở hữu so với snapshot, PATCH đúng issue rồi đọc lại xác minh. Nội dung/title/nhãn sở hữu đã bị sửa thì dừng, giữ sửa đổi đó; nhãn ngoài triage được giữ nguyên. Đây là preflight best-effort, **không phải remote atomic CAS**: sửa tay đồng thời giữa GET và PATCH vẫn có race. PATCH chưa gửi mà hết budget là known-not-sent; sau khi đã gửi nhưng chưa xác minh thì ambiguous và không tự retry. Legacy root chưa có snapshot không tự nhận body hiện tại làm baseline, chỉ comment evidence/hỏi rõ. Không tạo ticket thay thế khi enrichment thất bại.
@@ -388,9 +391,13 @@ Ingress mới có kết quả không hợp lệ chỉ lưu tối đa8 metadata l
 
 ### TG-31 — Quyền write và sanitization
 
-Repo API/nhãn do config/code cố định. Redact email/phone và sanitize source/model để tránh mention/link/reference/Markdown injection, trừ ngoại lệ link nguồn do code dựng dưới đây. Model/user không thể tự chọn permission, repo hay executable action. Original Telegram source link do code tạo có thể click.
+Repo API và nhãn do cấu hình/code cố định. Model và người gửi không thể chọn quyền, repo hoặc lệnh thực thi. Source và nội dung model phải qua xử lý chống mention, reference và Markdown injection. Đường tạo thông thường che email/số điện thoại trong quote. Link Telegram gốc do code dựng có thể bấm.
 
-Theo quyết định Owner ngày 2026-10-29, code trích xuất link nguồn http/https, kiểm tra host IDNA, tối đa 2000 ký tự, từ chối userinfo, loại trùng tối đa 10 và dựng link có thể click trong evidence; link chứa email/số điện thoại được hiển thị đầy đủ và giữ đầy đủ trong đích, text hiển thị vẫn được sanitize. Link github.com được phép click, kể cả khi có thể tạo cross-reference “mentioned this” trên đối tượng đích: đây là ngoại lệ của guard chống reference injection chỉ dành cho dòng link nguồn do code dựng. Quote gốc vẫn redact email/số điện thoại và vô hiệu hóa link/reference. Link nguồn được tính là evidence của bug, nên nếu chỉ có link thì câu hỏi evidence tự động không được thêm.
+Theo quyết định Owner ngày 2026-10-29, code trích xuất link nguồn HTTP/HTTPS hợp lệ, kiểm tra host IDNA, tối đa 2.000 ký tự, từ chối userinfo và loại trùng tối đa 10 link. Ở đường tạo thông thường, đích của dòng link nguồn do code dựng giữ cả email/số điện thoại và phần hiển thị qua sanitize. Link GitHub ở dòng này có thể tạo cross-reference trên đối tượng đích. Trong quote, link/reference vẫn bị vô hiệu hóa. Link nguồn là evidence của bug, vì vậy chỉ có link hợp lệ cũng đủ để bỏ câu hỏi tự động về evidence.
+
+Trong các đường tạo ticket dùng bộ kiểm xuất bản W2-B, dữ liệu cho quote công khai, title, tóm tắt và thông tin có cấu trúc được che trước khi rút ngắn. Link nguồn qua cùng phép lọc, chỉ giữ phần an toàn. Ngoại lệ O10 chỉ áp dụng cho **phần trích nguyên văn tin gốc** khi GitHub xác nhận đúng repo đã duyệt `PersonalProjectJob/telegram-agent` (ID `1411467012`) private lúc khởi động và lúc render. Phần trích vẫn được xử lý chống mention, link, reference và Markdown injection. Nếu repo công khai, khác ID hoặc kiểm tra thất bại thì dùng đường quote đã che. Chỉ dùng cơ chế này khi Owner đã xác minh người có quyền xem. Ngoại lệ không áp dụng cho nội dung model, title, tóm tắt, nhật ký hay Evidence từ code. Đường tạo ticket tái diễn N9 tiếp tục dùng renderer, bộ lọc nội dung và quy tắc link nguồn hiện hành, kể cả khi Code Repro bật.
+
+Theo O9 và O11, Evidence được phép có thông tin tài khoản cần thiết ở đúng đích được duyệt và phải qua deny list, che secret và kiểm lại bản render. Trong đường tạo qua TG-34, phạm vi đã duyệt cho tệp gốc và trích đoạn code đã lọc chỉ gồm `PersonalProjectJob/telegram-agent`, độc lập với visibility. Các repo khác chỉ nhận kết luận Evidence tổng hợp và không nhận tệp gốc qua đường này. Việc đính kèm ở luồng cũ, gồm recurrence N9, giữ quy tắc tương ứng. O10 và comment Evidence cập nhật vẫn cần xác minh repo private. Quy tắc gửi dữ liệu lên model giữ theo TG-30.
 
 Template là nội dung tin cậy được phát hành, không phải kênh chứa nội dung do user hay model cung cấp; các giá trị vẫn phải qua các biện pháp bảo vệ của code.
 
@@ -413,6 +420,22 @@ Proposal chỉ lưu IDs, tên trường, intent/loại lifecycle và cờ có ta
 Layout và wording ticket, comment và phản hồi group lấy từ bộ Markdown đóng gói tại `listener/templates/github-ticket/`; thay đổi bằng PR và release, không có thư mục override hoặc hot reload. Validator kiểm tra tập tệp, block, slot, cú pháp và nội dung tĩnh trước khi chạy; template hỏng làm `run` và `check-config` thoát mã 2. Fingerprint SHA-256 xác định bộ template và được ghi lúc chạy, xuất qua `check-config` và preview reformat.
 
 Code giữ marker nguồn, title, nhãn, sanitize/redact, liên kết do code dựng, link nguồn, quote, logic chọn template, điều kiện thiếu và giới hạn; template điều khiển thứ tự, heading, nhãn, câu chữ và các phần tùy chọn. Giá trị từ user/model chỉ là dữ liệu đã xử lý, không được diễn giải thành directive của template (TG-31).
+
+### TG-34 — Tái hiện bug/task bằng source code Nexora
+
+Khi bật Code Repro trong rules mode, bug/task mới ở trạng thái READY được giữ quyền xử lý theo đúng chủ đề, nguồn và nhóm trong lô. Lượt tái hiện chạy nền từng case bằng công cụ chỉ đọc. Lúc ghi nhận lượt chờ, bot chưa tạo case ghi GitHub, chưa giữ lượt upload/POST/notice. Khi khởi động lại, tiếp tục đúng checkpoint đã có chủ. Nhóm độc lập trong cùng lô vẫn xử lý được. Feedback, ticket tạo tay và lần tái diễn sau khi ticket cha đóng theo TG-18/N9 không đi qua lượt tái hiện tạo mới. Lần tái diễn giữ nguyên quy tắc ticket liên quan, không thêm Evidence hay Status của Code Repro.
+
+Bot đọc code theo đúng nền tảng và SHA đã ghim. BE dùng `master`, Webapp dùng FE `master`, App dùng FE `app-master`. Code lấy từ bản đồng bộ theo lịch, có cờ cũ khi bản đọc không còn khớp trạng thái đồng bộ. Tri thức và danh mục đến từ Knowledge MCP theo SHA đã xác minh. Nếu MCP lỗi, chỉ dùng gói dự phòng đã duyệt và khớp SHA cùng digest; Evidence ghi nguồn tri thức thực tế. Khi model, Git hoặc Knowledge gặp lỗi kỹ thuật, ticket vẫn được tạo nếu qua các kiểm tra nghiệp vụ, với dòng “Chưa tái hiện được trên code”. GĐ1 chỉ xác minh trên source code.
+
+Trước khi gửi GitHub, bot giới hạn toàn bộ body ở 65.536 ký tự Unicode và Evidence ở 16 KiB UTF-8, tối đa ba đoạn trích, mỗi đoạn 15 dòng. Khi cần, bot bỏ nguyên đoạn trích code và phần tùy chọn, giữ kết luận, vị trí đã chứng minh và marker nếu còn đủ chỗ. Nếu vẫn không vừa khi giữ đầy đủ phần trích tin gốc theo O10, bot không cắt bớt tin hoặc POST body thiếu. Nhánh E chỉ dùng khi đủ điều kiện dưới đây. Chỉ bản body đã giữ lượt ghi mới được POST. Bot lưu SHA của body và của khối Evidence thực đã đăng. Refresh và reformat phải giữ nguyên từng byte khối này; thiếu biên nhận, sai marker/SHA hoặc không đủ chỗ thì không PATCH.
+
+T4 chỉ chốt sau khi số và đích issue được chứng minh, notice nghiệp vụ đã gửi trong group ops và nguồn đã gắn đúng ticket. Khi không thể tạo, nhánh E chỉ được dùng nếu chưa giữ lượt REST POST issue, không có proof đã tạo issue và không có lượt upload chưa rõ kết quả. Bot gửi một thông báo ops: “Mình chưa thể tạo ticket cho nội dung này. Nhờ anh/chị phụ trách kiểm tra tin gốc và xử lý giúp mình.” Gặp thao tác ghi chưa rõ thì giữ biên nhận để đối soát theo TG-24/TG-27, không gửi lại. Tái hiện không phát tin Telegram riêng về Evidence.
+
+Trong chế độ trợ lý quyết định, một intent đang chờ có thể hiện là ứng viên sắp tạo trong đúng chat/repo với nguồn đứng trước lô đang xét. Chỉ nhóm chọn bổ sung vào ứng viên đã được kiểm mới đợi T4; ứng viên không có số issue giả và không cấp quyền ghi trước T4. T4 giải phóng để kiểm lại đích rồi bổ sung theo TG-18. Issue mới vào cửa sổ 10 phút tính từ lúc chốt T4; ticket cũ giữ mốc thời gian theo TG-18. Nếu E kết thúc không có issue, tin trở lại intake để phân loại bình thường. Khi khởi động lại, chỉ xử lý tiếp từ biên nhận đã ghi.
+
+Tái hiện lại chỉ được xếp sau APPEND có comment nghiệp vụ, mapping và notice đã chứng minh, trên issue đã có lượt tạo của Code Repro. Chỉ đăng comment Evidence nếu kết luận, độ tin cậy hoặc tập vị trí đã xác minh thay đổi so với lần đã công bố. Đổi SHA hay số dòng đơn thuần không phải điểm mới. Comment phải qua kiểm đích theo TG-31, giữ marker và SHA để đối soát, tối đa một POST cho mỗi lượt. Comment chưa rõ kết quả chặn riêng lượt sau của issue đó. Intake và các issue khác vẫn tiếp tục.
+
+Projects là tác vụ phụ khi board được bật và issue đã chốt. Kết luận “Khớp code” hoặc “Đã định vị” với độ tin cậy trung bình trở lên dùng Todo; trường hợp còn lại dùng Define. Khi bổ sung, chỉ cân nhắc Define → Todo nếu có điểm mới và biên nhận còn khớp giá trị Define do bot đặt. Bot đọc lại Status ngay trước ghi và đọc lại sau ghi, giữ giá trị đã có của người xử lý và không thử lại mutation chưa rõ. Phạm vi canary là SotaThao #1 private và cần Owner duyệt riêng. P3/P4 chưa có GO cho Code Repro; cấu hình mặc định tắt. Dry-run Code Repro dùng dữ liệu riêng, không ghi GitHub, gửi notice hay đồng bộ Git. P3 đặt `source_reactions=false` để cả reaction bằng 0. Xem [QA P3](../03-qa/code-repro-noissue_qa_261205_v1.0.0.md).
 
 ## Ví dụ đa lượt và giới hạn
 
@@ -459,7 +482,7 @@ Trạng thái closed hoặc một câu "đã xử lý" không tự chứng minh 
 
 ## Quyết định theo markdown: opt-in đã triển khai, source ACTIVE, live GO 2026-11-04
 
-Owner chốt: mọi quyết định của bot dựa trên file markdown trong [`listener/rules/`](../../listener/rules/README.md) với trạng thái liệt kê cụ thể; model chỉ trích dữ kiện, code áp quy tắc. Sáu file quyết định đã `ACTIVE` theo Owner ngày 2026-10-30; `lifecycle.md` và `analysis-status.md` ACTIVE v2 theo duyệt ngày 2026-11-03; `roles.md` và `preflight.md` vẫn `DRAFT`. Các rule TG ở trên mô tả hành vi mặc định khi chưa bật rules. Đặc tả: [rules-spec](../04-tasks/telegram-triage-noissue_rules-spec_261029_v1.0.0.md).
+Owner chốt: mọi quyết định của bot dựa trên file markdown trong [`listener/rules/`](../../listener/rules/README.md) với trạng thái liệt kê cụ thể; model chỉ trích dữ kiện, code áp quy tắc. Sáu file quyết định đã `ACTIVE` theo Owner ngày 2026-10-30; `lifecycle.md` và `analysis-status.md` ACTIVE v2 theo duyệt ngày 2026-11-03; `roles.md` và `preflight.md` vẫn `DRAFT`. Các rule TG mô tả hành vi mặc định và ghi rõ những đường cần bật riêng, gồm TG-34. Đặc tả: [rules-spec](../04-tasks/telegram-triage-noissue_rules-spec_261029_v1.0.0.md).
 
 Từ v1.16.47, chế độ mặc định `authority = "propose"` giữ cách trích dữ kiện và áp quy tắc trên. Khi bật `authority = "decide"` trong chế độ live, code vẫn áp bộ lọc đầu vào và ghi lý do. Trợ lý quyết định phần còn lại. Code kiểm bằng chứng, dữ kiện bắt buộc, đích ghi và mẫu phản hồi trước khi thực thi. Câu trả lời cho tin hỏi của bot tiếp tục theo luồng hiện hành.
 
@@ -602,7 +625,7 @@ Baseline v1.3.1 có SQLite, journal và các ledger nêu trên. Đợt foundatio
 
 Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính tài liệu này, không có policy JSON thứ hai. `python scripts/check-telegram-triage-policy.py` kiểm ID/path/AST symbols/link/hashes; `python scripts/test_telegram_triage_policy.py` kiểm các trường hợp drift sai. SHA256 chuẩn hóa CRLF→LF theo Git. `REVIEW_REQUIRED` nghĩa cần review lại quan hệ policy/implementation, không tự kết luận code vi phạm rule. Không sửa runtime để làm checker xanh, không tự cập nhật hash khi chưa review. Human semantic review và test nghiệp vụ vẫn bắt buộc.
 
-`baseline_commit` là mốc trước implementation mới; không tuyên bố các hash mới thuộc commit cũ. `source_kind` và `runtime_fingerprint` mô tả projection worktree được review trong PR này. Commit rollout và byte installed được ghi riêng trong release evidence.
+`baseline_commit` ghi mốc đối chiếu lịch sử. `source_kind` và `runtime_fingerprint` ghi bộ tệp nguồn của worktree đưa vào review, gồm catalog đóng gói. Digest catalog override và Knowledge pack là bằng chứng cấu hình riêng. Commit rollout và byte bản cài được ghi trong release evidence. Trace khớp không xác nhận semantics hoặc cấp GO.
 
 ```json telegram-triage-trace
 {
@@ -1832,6 +1855,14 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
         {
           "path": "listener/src/tg_triage/lifecycle.py",
           "symbol": "closed_decision"
+        },
+        {
+          "path": "listener/src/tg_triage/recent_tickets.py",
+          "symbol": "upcoming_replay_target"
+        },
+        {
+          "path": "listener/src/tg_triage/rules_intake.py",
+          "symbol": "_replay_creation_deferred"
         }
       ],
       "tests": [
@@ -1886,6 +1917,18 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
         {
           "path": "listener/tests/test_rules_intake_decide.py",
           "symbol": "RealDecideIntakeTests.test_recent_ticket_question_with_pull_keeps_only_originals_in_waiting_topic"
+        },
+        {
+          "path": "listener/tests/test_assistant_contract.py",
+          "symbol": "ContractTests.test_upcoming_target_is_opaque_in_packet_and_audit_but_bound_in_plan"
+        },
+        {
+          "path": "listener/tests/test_rules_pending_store.py",
+          "symbol": "RulesPendingStoreTests.test_m8_atomic_upcoming_receipts_and_done_without_legacy_ticket_number"
+        },
+        {
+          "path": "listener/tests/test_rules_intake_decide.py",
+          "symbol": "RealDecideIntakeTests.test_upcoming_append_waits_for_proven_t4_and_replays_once_across_restart"
         }
       ],
       "prompts": [
@@ -2586,6 +2629,26 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
         {
           "path": "listener/src/tg_triage/issue_format.py",
           "symbol": "source_links"
+        },
+        {
+          "path": "listener/src/tg_triage/issue_format.py",
+          "symbol": "redact_public_ticket_text"
+        },
+        {
+          "path": "listener/src/tg_triage/github_issues.py",
+          "symbol": "GitHubIssues.private_creation_destination_verified"
+        },
+        {
+          "path": "listener/src/tg_triage/pipeline.py",
+          "symbol": "Pipeline.private_creation_chat_allowed"
+        },
+        {
+          "path": "listener/src/tg_triage/attachments.py",
+          "symbol": "creation_source_evidence_allowed"
+        },
+        {
+          "path": "listener/src/tg_triage/evidence_format.py",
+          "symbol": "evidence_contains_secret"
         }
       ],
       "tests": [
@@ -2628,6 +2691,26 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
         {
           "path": "listener/tests/test_cases.py",
           "symbol": "AnalysisTests.test_model_text_goes_through_the_sanitizer"
+        },
+        {
+          "path": "listener/tests/test_issue_format.py",
+          "symbol": "IssueFormatTests.test_public_repro_redacts_credentials_before_clipping_and_linking"
+        },
+        {
+          "path": "listener/tests/test_issue_format.py",
+          "symbol": "IssueFormatTests.test_verified_private_chat_only_disables_redaction_and_clipping_in_quotes"
+        },
+        {
+          "path": "listener/tests/test_issue_format.py",
+          "symbol": "IssueFormatTests.test_private_body_guard_falls_back_if_repo_becomes_public"
+        },
+        {
+          "path": "listener/tests/test_github_issues.py",
+          "symbol": "GitHubTests.test_private_destination_check_requires_exact_repo_id_and_private_visibility"
+        },
+        {
+          "path": "listener/tests/test_code_repro_mcp_e2e.py",
+          "symbol": "CodeReproMcpE2ETests.test_secret_bearing_evidence_keeps_authorized_provenance_guard_closed"
         }
       ]
     },
@@ -2896,113 +2979,415 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
           "symbol": "AssistantPackFormatTests.test_pack_bom_crlf_and_cr_parse_and_load_with_same_fingerprint"
         }
       ]
+    },
+    {
+      "id": "TG-34",
+      "code": [
+        {
+          "path": "listener/src/tg_triage/rules_creation_flow.py",
+          "symbol": "park_ready_creation"
+        },
+        {
+          "path": "listener/src/tg_triage/rules_creation_flow.py",
+          "symbol": "resume_creation"
+        },
+        {
+          "path": "listener/src/tg_triage/rules_creation_flow.py",
+          "symbol": "_record_created_issue"
+        },
+        {
+          "path": "listener/src/tg_triage/rules_creation_flow.py",
+          "symbol": "_finish_live_creation"
+        },
+        {
+          "path": "listener/src/tg_triage/rules_creation_store.py",
+          "symbol": "switch_posting_to_escalation"
+        },
+        {
+          "path": "listener/src/tg_triage/rules_pending_store.py",
+          "symbol": "check_connection_before_recovery"
+        },
+        {
+          "path": "listener/src/tg_triage/rules_pending_store.py",
+          "symbol": "RulesPendingStore.save_batch"
+        },
+        {
+          "path": "listener/src/tg_triage/rules_intake.py",
+          "symbol": "_create_related_episode_inner"
+        },
+        {
+          "path": "listener/src/tg_triage/code_repro.py",
+          "symbol": "ReproWorker._execute"
+        },
+        {
+          "path": "listener/src/tg_triage/code_repro.py",
+          "symbol": "ReproWorker._baseline"
+        },
+        {
+          "path": "listener/src/tg_triage/code_repro_knowledge.py",
+          "symbol": "load_knowledge"
+        },
+        {
+          "path": "listener/src/tg_triage/code_tools.py",
+          "symbol": "pin_targets"
+        },
+        {
+          "path": "listener/src/tg_triage/evidence_format.py",
+          "symbol": "render_evidence"
+        },
+        {
+          "path": "listener/src/tg_triage/published_evidence.py",
+          "symbol": "prove_snapshot"
+        },
+        {
+          "path": "listener/src/tg_triage/code_repro_store.py",
+          "symbol": "enqueue_proven_append"
+        },
+        {
+          "path": "listener/src/tg_triage/code_repro_comments.py",
+          "symbol": "CommentWorker._reconcile"
+        },
+        {
+          "path": "listener/src/tg_triage/code_repro_comments.py",
+          "symbol": "CommentWorker._body"
+        },
+        {
+          "path": "listener/src/tg_triage/code_repro_comments.py",
+          "symbol": "CommentWorker._publish"
+        },
+        {
+          "path": "listener/src/tg_triage/code_repro_board.py",
+          "symbol": "enqueue_promote"
+        },
+        {
+          "path": "listener/src/tg_triage/code_repro_board.py",
+          "symbol": "BoardWorker._reserve"
+        },
+        {
+          "path": "listener/src/tg_triage/code_repro_board.py",
+          "symbol": "BoardWorker._readback"
+        },
+        {
+          "path": "listener/src/tg_triage/recent_tickets.py",
+          "symbol": "candidates"
+        },
+        {
+          "path": "listener/src/tg_triage/recent_tickets.py",
+          "symbol": "upcoming_replay_target"
+        },
+        {
+          "path": "listener/src/tg_triage/rules_intake.py",
+          "symbol": "_replay_creation_deferred"
+        },
+        {
+          "path": "listener/src/tg_triage/issue_format.py",
+          "symbol": "redact_public_ticket_text"
+        },
+        {
+          "path": "listener/src/tg_triage/github_issues.py",
+          "symbol": "GitHubIssues.private_creation_destination_verified"
+        },
+        {
+          "path": "listener/src/tg_triage/pipeline.py",
+          "symbol": "Pipeline.private_creation_chat_allowed"
+        },
+        {
+          "path": "listener/src/tg_triage/attachments.py",
+          "symbol": "creation_source_evidence_allowed"
+        },
+        {
+          "path": "listener/src/tg_triage/evidence_format.py",
+          "symbol": "evidence_contains_secret"
+        },
+        {
+          "path": "scripts/export-published-evidence.py",
+          "symbol": "export_published_evidence"
+        },
+        {
+          "path": "scripts/reformat-telegram-issue.py",
+          "symbol": "update_existing"
+        }
+      ],
+      "tests": [
+        {
+          "path": "listener/tests/test_rules_creation_store.py",
+          "symbol": "CreationStoreTests.test_unique_topic_batch_and_owned_source"
+        },
+        {
+          "path": "listener/tests/test_rules_creation_store.py",
+          "symbol": "CreationStoreTests.test_switch_rejects_issue_proven_intent"
+        },
+        {
+          "path": "listener/tests/test_rules_creation_store.py",
+          "symbol": "CreationStoreTests.test_switch_rejects_rest_reserved_only_on_current_source"
+        },
+        {
+          "path": "listener/tests/test_rules_creation_store.py",
+          "symbol": "CreationStoreTests.test_switch_rejects_unproven_upload_statuses"
+        },
+        {
+          "path": "listener/tests/test_legacy_preflight.py",
+          "symbol": "CodeReproGateTests.test_m1_nullable_intent_columns_in_every_state"
+        },
+        {
+          "path": "listener/tests/test_legacy_preflight.py",
+          "symbol": "CodeReproGateTests.test_m1_diagnostic_ledgers_never_block_even_when_invalid"
+        },
+        {
+          "path": "listener/tests/test_code_repro_mcp_e2e.py",
+          "symbol": "CodeReproMcpE2ETests.test_telegram_repro_and_terminal_wake_create_exactly_one_proven_ticket"
+        },
+        {
+          "path": "listener/tests/test_code_repro_worker.py",
+          "symbol": "WorkerTests.test_supervisor_requeues_one_dead_epoch_then_finishes_second_crash"
+        },
+        {
+          "path": "listener/tests/test_rules_extensions.py",
+          "symbol": "ExtensionRulesTests.test_direct_grounded_recurrence_and_latest_episode"
+        },
+        {
+          "path": "listener/tests/test_rules_extensions.py",
+          "symbol": "ExtensionRulesTests.test_recurrence_bypasses_code_repro_and_board_when_enabled"
+        },
+        {
+          "path": "listener/tests/test_rules_extensions.py",
+          "symbol": "ExtensionRulesTests.test_confirmed_recurrence_creates_verified_related_episode_and_routes_notice_reply"
+        },
+        {
+          "path": "listener/tests/test_code_tools_git.py",
+          "symbol": "GitObjectTests.test_pins_older_sha_replacement_dirty_worktree_and_last_good"
+        },
+        {
+          "path": "listener/tests/test_code_repro_knowledge.py",
+          "symbol": "ReproKnowledgeTests.test_fallback_pack_must_match_both_exact_bytes_and_authority_sha"
+        },
+        {
+          "path": "listener/tests/test_ticket_templates.py",
+          "symbol": "TicketTemplatesTests.test_creation_escalation_notice"
+        },
+        {
+          "path": "listener/tests/test_published_evidence.py",
+          "symbol": "CreationCompactionTests.test_full_primary_body_keeps_exact_compact_evidence_receipt"
+        },
+        {
+          "path": "listener/tests/test_published_evidence.py",
+          "symbol": "PublishedEvidenceTests.test_materialized_refresh_retains_receipt_and_exact_suffix"
+        },
+        {
+          "path": "listener/tests/test_code_repro_comments.py",
+          "symbol": "EvidenceCommentTests.test_append_only_enqueues_against_published_create_and_proven_notice"
+        },
+        {
+          "path": "listener/tests/test_code_repro_comments.py",
+          "symbol": "EvidenceCommentTests.test_ambiguous_comment_recovers_by_marker_without_repeating_post"
+        },
+        {
+          "path": "listener/tests/test_code_repro_board.py",
+          "symbol": "BoardWorkerTests.test_exact_initial_then_promotion"
+        },
+        {
+          "path": "listener/tests/test_code_repro_board.py",
+          "symbol": "BoardWorkerTests.test_lost_promotion_response_converges_without_bot_credit"
+        },
+        {
+          "path": "listener/tests/test_code_repro_board.py",
+          "symbol": "BoardWorkerTests.test_human_status_change_after_reservation_prevents_promotion"
+        },
+        {
+          "path": "listener/tests/test_repro_rpc.py",
+          "symbol": "ReproRpcTests.test_three_distinct_foreground_admissions_grant_one_nonblocking_rpc"
+        },
+        {
+          "path": "listener/tests/test_code_repro_board.py",
+          "symbol": "BoardWorkerTests.test_human_status_after_ack_is_reported_and_never_undone"
+        },
+        {
+          "path": "listener/tests/test_rules_intake_decide.py",
+          "symbol": "RealDecideIntakeTests.test_upcoming_append_waits_for_proven_t4_and_replays_once_across_restart"
+        },
+        {
+          "path": "listener/tests/test_assistant_contract.py",
+          "symbol": "ContractTests.test_upcoming_target_is_opaque_in_packet_and_audit_but_bound_in_plan"
+        },
+        {
+          "path": "listener/tests/test_rules_pending_store.py",
+          "symbol": "RulesPendingStoreTests.test_m8_atomic_upcoming_receipts_and_done_without_legacy_ticket_number"
+        },
+        {
+          "path": "listener/tests/test_github_issues.py",
+          "symbol": "GitHubTests.test_private_destination_check_requires_exact_repo_id_and_private_visibility"
+        },
+        {
+          "path": "listener/tests/test_code_repro_mcp_e2e.py",
+          "symbol": "CodeReproMcpE2ETests.test_secret_bearing_evidence_keeps_authorized_provenance_guard_closed"
+        }
+      ],
+      "prompts": [
+        "listener/prompts/code-repro.md"
+      ]
     }
   ],
   "runtime_inventory": {
     "listener/assistant/assistant-core.json": "498353d3404f840977bc8c6cd806a0c0d0ef13d597b02b258894f1212343ab8c",
+    "listener/assistant/nexora-modules.json": "c1f9b9308e670c18df3b35f979d41a96324412959498747421f30811882cde91",
     "listener/prompts/autonomous.md": "9c1f0738ca44265bce8c601dc04694a064d77f2b4ce8d85dd709d97b4b188b22",
     "listener/prompts/case.md": "2a5f671cd9a9dbfb1316497dc6dfcd07c404a5abd038411bc66b4ccc9e6f190b",
     "listener/prompts/classify.md": "1af9f58ef64737dfe47e480dd47c047d8c682d7c8b0c573d98fb13cfd469d249",
+    "listener/prompts/code-repro.md": "75bf34e6b8971b8319874732e23d55443bc8646bbb73371b6d36a62c7ea6e3f8",
     "listener/prompts/followup.md": "136e9d24a0df2a50f7161db9176cb1fcf2e7d568973112548a799ff6697e40e3",
     "listener/prompts/thinking-topics.md": "f3295f8cdf8d3707d8844ffe61c2eeca0efc1763a0f9879c86b375c1a8b15a58",
     "listener/prompts/topics.md": "99dca8ee4272cca18bb283d489b709542661694639aad6ec720d63c7a2b47dc8",
+    "listener/pyproject.toml": "e368c6a15f6631eba9f397a59c7a54ed838f64aea12b256c6ce42e93713be023",
     "listener/src/tg_triage/__init__.py": "a0d704101dd43989f394a4c0ca7d54624c9e13eec981f932e47b3b0106cff595",
-    "listener/src/tg_triage/__main__.py": "fadbf40d01af5df5dd7ae89730f081ee905c5384eae602dcbda467c6ac965860",
+    "listener/src/tg_triage/__main__.py": "e26714c36e4fba300cd67fe3cef15791e9178e2405bc195f604ad351e52ea751",
     "listener/src/tg_triage/admin.py": "2d317d1c00f15b0f1a2cf522a6dc8083a6d18297c923ca9a55afecf9dab8c025",
     "listener/src/tg_triage/admin_static/app.css": "e14cfe8e59b93be61f94ccbd7d52424d7dab7fa619609e3a4b40f809c7fbaf8e",
     "listener/src/tg_triage/admin_static/app.js": "6916e8bd362e9ea43071d551ec399bcde5921fa0126c1b607669f825f86b73db",
     "listener/src/tg_triage/admin_static/index.html": "fc6b1a99aa797cc9c0147e40f73b1a75c6df5fb67866fc07459c54b1dfd3de17",
     "listener/src/tg_triage/analysis_choices.py": "596f09a18aef815a1ec8e8a8af79535d55a32ddbe9bd6bffea3b0cbde0aadda1",
     "listener/src/tg_triage/analysis_task.py": "f91cf1e28732c6a585eca133000065bb9c21fecb50354046ea02c791ed3def3c",
-    "listener/src/tg_triage/assistant.py": "26916780bc293256906aec58ec5ce4955eb542678ebc5dde3861fac8e15d2db6",
-    "listener/src/tg_triage/assistant_contract.py": "5c50adce4c99b338bd571b529543786dc10906bf8c2c85ea74697a925f463238",
+    "listener/src/tg_triage/assistant.py": "fddb7659b16ef6608ab6fd5c09d79881fe66b163e9f3c67960047822e5029533",
+    "listener/src/tg_triage/assistant_contract.py": "07a3e8bd0db2f951b64591fd22e0be7256f29c863eac57827c2fef67e6705e6e",
     "listener/src/tg_triage/assistant_core.py": "a912c5a63c4f5b3e45afd0e9e3379241d2731b3778470c9e4db99858b4684969",
     "listener/src/tg_triage/assistant_errors.py": "3e0f18bc83d6136cf3ec9700fbfd1ac56854b72577c41317c19929e97d6eefd3",
-    "listener/src/tg_triage/assistant_extractor.py": "a4a4e8795b75242d542e8e47d69d3aa1929aecc189ad04a600aa44f03e77912d",
+    "listener/src/tg_triage/assistant_extractor.py": "4d520bb5d4c37b0d5b2624cadcf77f66cb58434bc3df2e8c1e5057d83b431620",
     "listener/src/tg_triage/assistant_github.py": "9f1e25a83d12229360d6cd5e8f6c7ad50d8647df83367dc21416de7a9972ec35",
     "listener/src/tg_triage/assistant_local.py": "22f26dd82957fac5caa664138ea8d8ad137e0ec5d7f953321b63c0e28cb285ca",
     "listener/src/tg_triage/assistant_loop.py": "598291851c72e956e83045dc847956011fb2fee0ee98ffe7ad029669378cfa35",
     "listener/src/tg_triage/assistant_pack.py": "8e3267b3ced47e676312666d95ac4059c17a3664b29a8f8e5ade66cfbe43ea67",
     "listener/src/tg_triage/assistant_tools.py": "39694cc7aa3d53db9ef1209dc26928fc4084c1bb23338f2336f63425593001b5",
-    "listener/src/tg_triage/attachments.py": "53a94fb982339aa8aba247ba763583bdc0436a73dae618c2942c61b4e7af55b6",
+    "listener/src/tg_triage/attachments.py": "ac6d0b16d45e8f118bcccecfe21b727ba9e8bbba9850e37105da5ea2db4ddbf9",
     "listener/src/tg_triage/autonomous.py": "7688848460e8ae91e3ce26caaf084fe6409584bf285009b8e753cdfea46832c3",
-    "listener/src/tg_triage/autonomy_store.py": "7d2a9dc9d44be659b60928586316ce6f938fdc4292ae15c78e1809818d35c9f5",
-    "listener/src/tg_triage/classification_log.py": "20c0cd39e3a1b7f5a983912adc0a8a17df15ed1bfffa461d1a3a72bf5d557f8f",
+    "listener/src/tg_triage/autonomy_store.py": "acf6d7b783a13808b3a5db9b1743815b3bb8f18827b0da7eb96cc414fc3e937b",
+    "listener/src/tg_triage/classification_log.py": "e0b46b8e5ccd61a3be42d66212569f5b4ada1679a01566cc41a67f9cc25c54a1",
     "listener/src/tg_triage/classifier.py": "9551c55253041bf6bc66310262542bf183381e5b2ad2043c6b77f54f6201d5bc",
+    "listener/src/tg_triage/code_catalog.py": "0e39c3b8d17c4c8d2b77cb0b527d32b4bd543e5679c29989ca20d1f4ad884e44",
+    "listener/src/tg_triage/code_redact.py": "15b5799f5d12d5aa37b7fe7cebd10829b7390eafe55d0514547badb998461fef",
+    "listener/src/tg_triage/code_repro.py": "561a03ea49a7ab9fdefd2254b8dc5c4d53a2a8980f0d00aac05c73dc0311b351",
+    "listener/src/tg_triage/code_repro_board.py": "0e9b56760b9124218e0744a3279528e9e2ffbc48a99b6306dfa46cd6b9934fcf",
+    "listener/src/tg_triage/code_repro_comments.py": "395e91c95f85388a113c679a49882e88fe20a66a35b02cad20df7838fb12c9d1",
+    "listener/src/tg_triage/code_repro_knowledge.py": "19cdd64ab06b4a6bf8b3b83d8294a45b4bcf0108d7e6e509be83bcc1eee04d42",
+    "listener/src/tg_triage/code_repro_store.py": "6590c7d12b105129e820d33a675714480db1894ee5601405642301b02acf55d5",
+    "listener/src/tg_triage/code_repro_turn.py": "ba034e58a2db0b7c3f60e7094b7d5438f098c857fb3cd64b0646038725514840",
+    "listener/src/tg_triage/code_repro_worker_context.py": "67057a6ce6dc6c034ff0b59d4c858e58cec50aeed812d92e884ff2d981bf897e",
+    "listener/src/tg_triage/code_sync_service.py": "5c551d872c753d997b5c036b6ea97773b93f0e70fefea18580ac49d9104de3cf",
+    "listener/src/tg_triage/code_sync_status.py": "d084ac66fbb7f17a5d0dbb84fb1d496cbfde27325002f7a38476a460d0812f70",
+    "listener/src/tg_triage/code_tools.py": "16f5dbd2ff1ee7a288bfad37465c8bf87b620cb567cee6d539ddef58769c77c2",
     "listener/src/tg_triage/collection_log.py": "b83ae339a193e7401e65932c3aa18b290a167d403fa925b8e4410fe467385b3c",
-    "listener/src/tg_triage/config.py": "f9a894856ea4fc39a8148626a0b00296973305cb7246ebb512d2e20c4d46b33c",
+    "listener/src/tg_triage/config.py": "3758cb8a37d220f188570e683480092565003ab885669522d287faee4742d97a",
     "listener/src/tg_triage/decision_rules.py": "8b6447ef1973d5335276743510ff7616dbefe4c9595af917947141d277944e38",
     "listener/src/tg_triage/document_processing.py": "c2ee264bacb8145116156305cfafef22472ec72f0ad9a4bbb309153c76599abe",
     "listener/src/tg_triage/document_reader.py": "e24ccde2c8402ff6e62292f0eb0241a9baa3df3b2a4dffef0f465d253eecd3c8",
+    "listener/src/tg_triage/evidence_format.py": "e872e8dcf40128f45c2e83b4872bf9959a434c97b0ea2a3ddf767e84edeb7d0a",
     "listener/src/tg_triage/followup_model.py": "898ae428bc0e5101550665853ed66dbfa0a8324fcc2ba4df18f4ab33d513d934",
-    "listener/src/tg_triage/followup_store.py": "c8a4c63664a93e397f0d77595ef1c561a7306c3f62c0a3429ba265617f09a89c",
-    "listener/src/tg_triage/followups.py": "3336fa28a2d4e87edfa5599ceae323c1716b49ba6aabe121b3d1972b6b4ff8f3",
-    "listener/src/tg_triage/github_issues.py": "c06a17612996023e2ea014947fdfd1664a4798e5cfee4f3c0fe9038c922b361f",
+    "listener/src/tg_triage/followup_store.py": "2006ecd711c36d58643c68751733e1e2aa274cdb54ec68743bb6261263e95cab",
+    "listener/src/tg_triage/followups.py": "9f1723a98cdfeb10eaad17e3fa2677abb1cd53395143de5e214d9c37fff8624a",
+    "listener/src/tg_triage/github_issues.py": "4cd56e02e369b1813c73e8c1a6d133735637f0ad29150aa466c927a46348bc10",
+    "listener/src/tg_triage/github_projects.py": "6564bca8c6e2647461936595181a6352ef6583ef2e07a0f40faba1f2a9717e3b",
     "listener/src/tg_triage/group_notices.py": "b5a47d444c7a7fcd640c5680cd17af4b20888791e81ca6edcf8a730cdd8495bb",
     "listener/src/tg_triage/ingress_diagnostics.py": "f61db228b7b23e4357c47ec38b3fc915cfa0e9ec2a1eec26071abd897bb4f82a",
     "listener/src/tg_triage/ingress_model.py": "489f3005ecd639f30cef3cb2acb3edc732b08f63921384eab408ed687fb59c96",
-    "listener/src/tg_triage/issue_format.py": "c01c865efe9a037bb006f5c3e0d1673716c53ca176b4694de7ec972ba939b0ad",
-    "listener/src/tg_triage/legacy_preflight.py": "b30bb3591536caf702f261ce3e5cc20c0f5c89457ce30498353e51c4a3c432f4",
+    "listener/src/tg_triage/issue_format.py": "1967afc4c76aca3a7f87177ed46a615920093e2e37d718d7fc8db429fe07d7de",
+    "listener/src/tg_triage/legacy_preflight.py": "53beabb531319d929079240a88c68eebfaf19d7ca8b3cac11e2be1364778265e",
     "listener/src/tg_triage/legacy_reconciliation.py": "c26c46020bd218f4d5bf0df9e2111cf0094e7ab2f5ada1195680896b2d7baa50",
     "listener/src/tg_triage/lifecycle.py": "0c06d3a4360364b28a1be851bc7ff88080293486c3a7d6d8e276286eede84155",
     "listener/src/tg_triage/models.py": "4f5eccde0c4b989e7ae8fac637a3a1ee29c38b523c6b289c32a592b6dd672f79",
     "listener/src/tg_triage/offline_snapshot.py": "07589cfcb814048842bce602aeb5d1bd5e48705bd8ad1bafa0c79fb653b2909e",
     "listener/src/tg_triage/pacing.py": "148d4c11cf025a4714a5bd5f3eaf0910f08eecdabe1398758ae87fb378811d01",
-    "listener/src/tg_triage/pipeline.py": "f9361ace99da7c765424aae24bc65745763e6fa7463e591376d5c7ed4bde3a78",
+    "listener/src/tg_triage/pipeline.py": "a72333b026d6a9ceea3b168269d20c8157b1e88752eae4f4307cfb0830fa35d4",
     "listener/src/tg_triage/provider.py": "9e019d81ed79efc09d7206771ed56559a10f2d4b4b91c5a99ac4b470ca6f0f57",
+    "listener/src/tg_triage/published_evidence.py": "9e3788ac94fb86b66b20268f75b868494dbd78561f6a6684d5286912e5c2e123",
     "listener/src/tg_triage/reactions.py": "eb5e1f13db0127412239cdc0275bc4ffbc90f287eb87c060124328a0dcc53e71",
-    "listener/src/tg_triage/recent_tickets.py": "3709f1299caf6bdec70480dcf7be8fd5212507aa8ad8345f80190bdf5fdc24c2",
-    "listener/src/tg_triage/router_transport.py": "16a50a2d316fcdaca874ea796c475aae15fb80bdd5f444d416f4e605a29eb510",
+    "listener/src/tg_triage/recent_tickets.py": "8d23fd30529664938474dbb40af8212cc9589acd11c176511a18445dc50b0d67",
+    "listener/src/tg_triage/repro_rpc.py": "68120cbed407cd0d6726aaaccace7a393658932a4f118f43d298729294243aac",
+    "listener/src/tg_triage/router_transport.py": "93b7a985eae8a1f55af2e78e09a13dda057881630e2535f2945ba73db06a0554",
     "listener/src/tg_triage/rules.py": "93778eef5df2abe88ae4424179ec509595cd6dcf14d5d94ddb70d5852454bccd",
     "listener/src/tg_triage/rules_analysis.py": "b66303c8aaf7266f1b8173c02387c8efbbe4596248c775cc08e728c36b16b1b1",
+    "listener/src/tg_triage/rules_creation_flow.py": "ffd9ffa3809684a42bab190f5bb66ce77af1c94dc326053df4d546df13e156eb",
+    "listener/src/tg_triage/rules_creation_store.py": "a6357c3514b2d192285164e6409e4b23c04d7d28e20e060701af0aa88bcae7c1",
     "listener/src/tg_triage/rules_extensions.py": "a8c0753ad5b1fe54cc38694d9d5f831e95bf0c7e2281078f7252e278de955c91",
     "listener/src/tg_triage/rules_extraction.py": "f0d374c6e2f95da2e046a2adb2b90d749e4adb480ccceb288b26087657b2d419",
-    "listener/src/tg_triage/rules_intake.py": "d586f31699dfdf6e13b3707f296f9910741cc7f5bf3c0aa8da1ce64f93e866b4",
-    "listener/src/tg_triage/rules_pending_store.py": "ab0a73d11e8e080406f3e72e6575f8b30148f8bd795a845d69b2a57a07e61fd2",
+    "listener/src/tg_triage/rules_intake.py": "fbcf9502315b938e64f9ff71ba8bb6c890c69accb71c4da5412c5d0e7c10dcee",
+    "listener/src/tg_triage/rules_pending_store.py": "b72114b4e6d41af82702e1ebe06195a749088a9d8fed926adea25b73e9bacbff",
     "listener/src/tg_triage/runtime.py": "c1e922a4246c2fffbce4c5634a7695a471c74f86aa860ca074b7fefb7f18f649",
     "listener/src/tg_triage/secret_ipc.py": "aeef2bfa598cb0afc2bbf0c57fec67dcb8360e3675786c460e706a4da0a3d4a1",
     "listener/src/tg_triage/secret_notices.py": "4fbc25d99b6fe92e58592278115861fd971336a6ef88fdf2b5e1ff990111af1f",
     "listener/src/tg_triage/secret_rotation.py": "669339cacdb8076fb710cce2fb1fc2ba6bdeaabc0b3bf5f7341c122f16dbbf65",
-    "listener/src/tg_triage/secret_verify.py": "73227e70300947e80c100d5a5b2e15cc674cfa2c4a75d255a0812f2933c57ddd",
+    "listener/src/tg_triage/secret_verify.py": "53b877c3300ddcb2f83bc415980f50bba663f116d90847136dc7a6f486ea2e45",
     "listener/src/tg_triage/secretd.py": "393d34226c5aee562641959ae4011aa7e152ec91200b6afef5490303b56fc9b6",
     "listener/src/tg_triage/secrets_store.py": "a0eef9788647f239a80b8196418ec5d954e4adf7cfa569d775d3dc91be92efb2",
-    "listener/src/tg_triage/store.py": "bb334a0aa1020e3442a6af5a3cee5465acb2d4610693c4e72a9adeff8913fcf3",
-    "listener/src/tg_triage/telegram_io.py": "865a9406ca7f03ad49c85f77c060aee29719a55673fe8a8ec4a62e0dd27bda27",
+    "listener/src/tg_triage/store.py": "e2853c390c2bf6b25c4371adaeabe509a2e0ae9dd0590f53b8ad074c87065345",
+    "listener/src/tg_triage/telegram_io.py": "57dcf6f520883570b48ac0a34b00e1ab4b98676000e4a404e737f7915114d396",
     "listener/src/tg_triage/thinking.py": "2b6b77fc94412144a68f7410b9ff594818d34dc0d6f3720ae93dede7970aa418",
     "listener/src/tg_triage/thinking_transport.py": "8a24ae19c5068a9b82bbf9d4676d6b3f6b3c07854fab2a24f3cf69686cfacc48",
     "listener/src/tg_triage/ticket_status.py": "6ca9ee02dcfd523df6e778247e4ed1bdac82ccc9233c9aacf0dad7cdcfe2d4bb",
-    "listener/src/tg_triage/ticket_templates.py": "82e9dcc4717f19f22bbd0641a440493a09a78c45f7ba34654005207320e3a1fc",
+    "listener/src/tg_triage/ticket_templates.py": "ae0c5fe70281bbc1a7397a9aeb85b787b4aef3bf87d47538adc4de8bfdbe519a",
     "listener/src/tg_triage/topic_store.py": "495bd90150783df45463d86a66dd32927e69fec001f7406808f8496f2466f672",
     "listener/src/tg_triage/trace.py": "3b4c55d7664a8024359c3a35113841c7af76e7770a1823dfe3843d3ea01d2ba0",
     "listener/src/tg_triage/usage.py": "50acbdb041162d6b7d9150e84efdcfc383649a57742bef736c742a514bf2071f",
     "listener/templates/github-ticket/_common.md": "14be08601a1ef8cb0dce40bab5e54e317376cbbe56c8c9d41c1bc8d57e8e9716",
     "listener/templates/github-ticket/bug.md": "d517980a99b5ecfacf8de9e14d444f728b279d8841f699b767562f2579c2113c",
     "listener/templates/github-ticket/comments.md": "3a358d5d6ee36d1bcc810fadb03208c2f9cffbd9a672ccdb5348761fa43f8a27",
+    "listener/templates/github-ticket/evidence-update.md": "1752b33d356c7b9fcdd0a1594d1b52acccde1d41a91bbdfb26da627d3d85b630",
+    "listener/templates/github-ticket/evidence.md": "603d560ee3fbc75aa48eee73689c74301e477a66aaa1e09e7570a4985e97be18",
     "listener/templates/github-ticket/feedback.md": "97082da5b8503b743d2b3df18502498c05a65d9975621eef2dad812e67565dbc",
-    "listener/templates/github-ticket/group-replies.md": "9f7e31ce7aa01c7e4abbc4ec116ec0cc143f302c46012a78bdb96b5d68d580a4",
+    "listener/templates/github-ticket/group-replies.md": "0b718254dac2cc1db05cf169f562c7474c6c0222aa6c23f67f733f7674f86d5b",
     "listener/templates/github-ticket/needs-human.md": "e128286f7416d26b0217680d1b9ee2d0e528b513998f0409ed6aa02e61897c26",
     "listener/templates/github-ticket/task.md": "c141ad2e985e28a85944e67ecec7b19746ae8b75ffcedfa1cf53217e5e4db056",
+    "listener/tests/fixtures/github_projects_schema.json": "cffb8201874afbe5107f3e7b65f39ff486727ffd44eca9e786162c43cd698497",
     "listener/tests/test_admin_decide.py": "790d8f637340f215cc744b3b9987a7ec17d1343a09ef8deb809fa17a37111438",
-    "listener/tests/test_assistant_contract.py": "3fd60bc651926dde605557e635a96b5264d43da38616dc80cfc105f1a9161054",
-    "listener/tests/test_assistant_decide_turn.py": "dbf5df26e4bfe63793ed0f7a1af2ca78bab4f54154ef7e9477df70bf06b2fab4",
+    "listener/tests/test_assistant_contract.py": "a1dd968df9bbb4ab8b7a19be5665b246f67a97f3d4ca45f3a5ed086e97559ef1",
+    "listener/tests/test_assistant_decide_turn.py": "bb653151501713a431ce96b3405dc2386670303323503abd69f38fa22fb82ea1",
     "listener/tests/test_assistant_pack_format.py": "cbd5169b2b3a0ff201d1f60f8bd9e042e7ad5502fcd3e54d0fd41e903dd2769c",
-    "listener/tests/test_assistant_pack_runtime.py": "baa7e08fca9dc0f59ae3486af7ac1c1b432dd98308ed0a2b501b60b2d3e7c71b",
+    "listener/tests/test_assistant_pack_runtime.py": "57a77548ffbbe185137a8887e058998f6563580824cabd8a24bb170bed2900ad",
     "listener/tests/test_assistant_tools.py": "3fdf1eb0121165fb54813b3079469e1da907eaa14af5525bd4b2e5dafe3db4ea",
     "listener/tests/test_classification_log_decide.py": "d3c6201173842f30eaea0bb3df61e6cef8d6488f802111da2d84e688874cef00",
+    "listener/tests/test_code_catalog.py": "e30c3b84a7a3b30f642d342549d1bdbee107af20529b97eb457dde3550119213",
+    "listener/tests/test_code_redact.py": "9e7a058fea40a6ce756237b20d54da880ddcf96bfeeb13cda85dd2254168d4df",
+    "listener/tests/test_code_repro_board.py": "96522d291ef1ca0d385f65fd550cb8c878e784a0b915096b4a07fb9c628e8273",
+    "listener/tests/test_code_repro_comments.py": "36842179b7a2310ad79de592a9f68b017523c3db08c685eb2bee235f31b50a0f",
+    "listener/tests/test_code_repro_knowledge.py": "baa9ac46be55d0a5138da7ba0e0f06be8ff3759f366193067c0ca65aa3d220c9",
+    "listener/tests/test_code_repro_mcp_e2e.py": "e28c474baa95ddaffd068323d08b545b8965f8866ee0a1b32166139090e6af18",
+    "listener/tests/test_code_repro_store.py": "e5fe3f517bba68101bd811c7fba034f88a158cf609605f2d0fd339a8ef7d6935",
+    "listener/tests/test_code_repro_turn.py": "d8464c05e57ab76b41a9460f9dd409cfb0aa6f9b35eed0933bd5c5931721a793",
+    "listener/tests/test_code_repro_worker.py": "66b40e58170cc0bd4c6ca3e9e8124ab7661a8b40557ba5b094ac21db751b4d24",
+    "listener/tests/test_code_sync.py": "056bcc83acc5de1134ab74a97abfa685a981d90bd4cd9d39114845683b378ec8",
+    "listener/tests/test_code_sync_linux.py": "0dd44355160bdea2678ebfcd3a72054dd61e3be1b9b5ce41bd2749472ee064fe",
+    "listener/tests/test_code_tools.py": "8fae344e6d9ae47ca6bde905b753b363f9cbf9822b2712c382da044223e9a339",
+    "listener/tests/test_code_tools_git.py": "b1fea30140d9d7835440938e3dd80d619f13daf9055651fef48627e92701a77d",
+    "listener/tests/test_config_cli.py": "92e688e0832452c91b50a3c6b56238d8e6b076991070f17ff3e49c557b0778f6",
     "listener/tests/test_eval_assistant_p8.py": "729255268d823624764d7b7b95f64825c8423764a0e216281aae787945773da6",
+    "listener/tests/test_evidence_format.py": "f831b9e84255d11b10d249f6674b309595cfada782a4b85e4cd3950011875180",
+    "listener/tests/test_followup_enrichment.py": "293c34177a8551a4fb16db32a160ecfdc69eb4c8695156bcd4f0f0c5fd79c3a6",
+    "listener/tests/test_github_issues.py": "b68aa3eeb5022af9430bb74b0bb75f9761e7551d4a99b17f87073082e13a9554",
+    "listener/tests/test_github_projects.py": "9ae727e636cc1ebea4a7dc4f9dd6e748b714e403e66cd53fc8da8cbc8c491b31",
+    "listener/tests/test_issue_format.py": "dcd51abe1e73717e4700065aa8391b225b17a189b1a907f1e595f0365c0debfd",
+    "listener/tests/test_legacy_preflight.py": "6faecf8bf94418b1a916548e63eb0fc656feabaa7c086df66ec1b079b01d96e7",
+    "listener/tests/test_published_evidence.py": "2b80690c819eac835538b6dc95d21381d681bf36cd0697dd8e63dd89672b108a",
+    "listener/tests/test_repro_rpc.py": "975b3b1f7c7b976a8fc93abd28d82c22048f2edbdd98be9ce58dbb7ef75bf1be",
     "listener/tests/test_router_usage.py": "718b941fd8dc77acf1ae44cf75b66de50d692e88834c39a32cf7b80c282275eb",
-    "listener/tests/test_rules_intake_decide.py": "3be6d62acef5b5a4d4ca8ba0ac108ab6ac073269a538df823957308c69be0ee5",
+    "listener/tests/test_rules_creation_store.py": "f0ee4c1c0d038286871b5a4634489978e4ce885b5c1e407f806b2cd09e0e6798",
+    "listener/tests/test_rules_extensions.py": "3685dd40c872053d93935009bfccb7f3e74711166b8a04d9ab3960b7279956ad",
+    "listener/tests/test_rules_intake_decide.py": "8edd239a01b3103c17d935ad60639f30f5a35062bf84cf550e90170f96a1d9e2",
+    "listener/tests/test_rules_pending_store.py": "979c4358b2d539cc4679a7443f5a2846313411c155f6cb72407f14a112dfd335",
+    "listener/tests/test_ticket_templates.py": "f8f8e9703d7fad0ee4855fc18da80208ab5b80b36bf29e2957c78bc3d5b6e130",
     "scripts/build-assistant-pack.py": "dd1f78b0e6d9160ac7eea5a22b4ddfe222fc0a2027514c7573f78fa416ddf32b",
     "scripts/eval-assistant-p8.py": "3632240773cccaa91b4425d8af9c83bc46c44fa7579e47cb757f93aebd34037c",
-    "scripts/probe-prompt-cache.py": "a0b70614288c7c731a9068738575eb7c639ac8871f831886e1de00e5a3a4047e",
+    "scripts/export-published-evidence.py": "7a652acea37e328d35e859206554be882e89b27d37cb5cac2fa3f8609af5f6f3",
+    "scripts/probe-prompt-cache.py": "2b7c578b47e514176bd2ac4c9cf0886c23f9c78e5b6c3cd53e3565d2bb45435c",
+    "scripts/reformat-telegram-issue.py": "f0dbbf1b5e5405127af21e5c7eb1ade05acfd4a2fc8bb8fbe54dccb458c1d70e",
     "scripts/replay-assistant-decide.py": "5843016de2f8d48c190fed58281868980375fc7418cfbb92c17212ff54f5e6c3",
-    "scripts/router_usage.py": "b723eee0290f3252a06868d904d46c21590809069a08c7fea8a3a2eca46d3b65"
+    "scripts/router_usage.py": "b723eee0290f3252a06868d904d46c21590809069a08c7fea8a3a2eca46d3b65",
+    "scripts/test_reformat_telegram_issue.py": "455e481db7f96ce5c0332d911ee43907cd1ddb9f5b540201586e6e55af67ed72",
+    "systemd/tg-triage-code-sync.service": "d4e68d3390b6d8f21d7db4d6152b821f4169677961eeb69e5f744184a5e40d91",
+    "systemd/tg-triage-code-sync.timer": "77e8111218a22dafd496a043740cef4a309d2e7d202a71df55ae67c1309c69a2"
   },
   "legacy_documents": [],
   "related_documents": [
     "Docs/02-engineering/recent-ticket-context-3018_engineering_261123_v1.0.0.md",
     "Docs/02-engineering/telegram-triage-noissue_thinking-research_261015_v1.0.0.md",
     "Docs/03-qa/telegram-triage-noissue_qa_261015_v1.0.0.md",
+    "Docs/03-qa/code-repro-noissue_qa_261205_v1.0.0.md",
     "listener/AGENTS.md",
     "Docs/00-master/telegram-triage-noissue_overview_261027_v1.0.0.md",
     "Docs/01-product/telegram-triage-noissue_rulebook_261027_v1.0.0.md",
@@ -3019,10 +3404,10 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "Docs/04-tasks/telegram-triage-noissue_tasks_261029_v1.0.0.md",
     "Docs/04-tasks/telegram-triage-noissue_rules-spec_261029_v1.0.0.md"
   ],
-  "source_kind": "reviewed_worktree_projection_after_baseline",
-  "runtime_fingerprint": "da41b75bc7301df0d165dd1bf262c795565167681b8d90b3c146e291e09bc626",
+  "source_kind": "worktree_projection_for_w2_f_review",
+  "runtime_fingerprint": "fa147e99bf19d5dddf3803b6784f5a803a1a6865914c1d96147f6c5e132e4e01",
   "runtime_fingerprint_algorithm": "sha256 of UTF-8 lines: path, single space, normalized SHA-256, newline; paths sorted",
-  "review_scope": "PM01 #2178 High R5, PM02 High R2 and PM03 High R3 APPROVED tested-source semantics only; PM03 approved checkpoint preserves all24 files including4 untracked files. Reviewed PM03 cumulative normalized patch SHA256 49958fd5971dc62b8e4d6cf85d305f69bd6a84280b918da93faa91a49bcc20c3. Controller frozen source unittest:1650 run,1648 passed,2 skipped,537.600s,exit0; all130 source hashes unchanged before this trace-only refresh. Owner approved lifecycle.md and analysis-status.md ACTIVE v2 on 2026-11-03; roles/preflight remain DRAFT; no real-model quality, installed, complete migration parity, release or live GO claim. P8 follow-up 2026-11-03: independent High approved extractor v2 and three red/green regressions; raw runtime SHA256 e5c24f790dfc04f873942b3c4b12e27d1861c9c266544b8be7b69967ea40c49d. Optional field-example cells are compacted; fixed extraction teaching balances intents and contrasts informational questions with requested work, without changing decision tables, source evidence or 8000-byte/2-call/40-second limits. Configured DeepSeek synthetic canonical routing 24/24 exact outcomes and supplemental early-route outcomes 3/3; strict supplemental raw-fact diagnostic remains failed and disclosed. P8 specified state criterion reviewed separately from full-source, installed, delivery and GO gates. 2026-11-04: ops-only change is incomplete; extension receipt and reply routing remain pending review and implementation. 2026-11-20 #3018: Owner đã chốt nghiệp vụ F7, PR chờ Owner duyệt theo README §8.",
+  "review_scope": "PM01 #2178 High R5, PM02 High R2 and PM03 High R3 APPROVED tested-source semantics only; PM03 approved checkpoint preserves all24 files including4 untracked files. Reviewed PM03 cumulative normalized patch SHA256 49958fd5971dc62b8e4d6cf85d305f69bd6a84280b918da93faa91a49bcc20c3. Controller frozen source unittest:1650 run,1648 passed,2 skipped,537.600s,exit0; all130 source hashes unchanged before this trace-only refresh. Owner approved lifecycle.md and analysis-status.md ACTIVE v2 on 2026-11-03; roles/preflight remain DRAFT; no real-model quality, installed, complete migration parity, release or live GO claim. P8 follow-up 2026-11-03: independent High approved extractor v2 and three red/green regressions; raw runtime SHA256 e5c24f790dfc04f873942b3c4b12e27d1861c9c266544b8be7b69967ea40c49d. Optional field-example cells are compacted; fixed extraction teaching balances intents and contrasts informational questions with requested work, without changing decision tables, source evidence or 8000-byte/2-call/40-second limits. Configured DeepSeek synthetic canonical routing 24/24 exact outcomes and supplemental early-route outcomes 3/3; strict supplemental raw-fact diagnostic remains failed and disclosed. P8 specified state criterion reviewed separately from full-source, installed, delivery and GO gates. 2026-11-04: ops-only change is incomplete; extension receipt and reply routing remain pending review and implementation. 2026-11-20 #3018: Owner đã chốt nghiệp vụ F7, PR chờ Owner duyệt theo README §8. 2026-12-05 W2-F: TG-34/TG-31 và fingerprint của source worktree đưa vào review Q9. Digest override/pack, bản cài, P3/P4 và Owner GO có hồ sơ riêng.",
   "changed_rule_hashes": {
     "listener/rules/channels.md": "bc21ed66d7b57f515c16b15590aadc8b9cbddb1c2d5d90c7c48f5b726846f6ff",
     "listener/rules/questions.md": "7b1e1bd94b12184fa1c210d0033c1eb744dcf34114a759c5873b82fd0738e38a",
@@ -3073,6 +3458,7 @@ flowchart TD
 
 | Version | Ngày giờ (Asia/Saigon) | Tác giả | Thay đổi |
 |---|---|---|---|
+| v1.17.0 | 2026-12-05 13:52 | Codex / owner AlexChu | W2-F: thêm TG-34 và trace triển khai, làm rõ phạm vi O9/O10 trong TG-31, cập nhật mốc T4 trong TG-18 và liên kết QA P3. |
 | v1.16.63 | 2026-11-26 | Codex / owner AlexChu | #3018, TG-05 và TG-18. Hợp nhất tra ticket gần đây với kéo cha F2. Giữ mốc và danh sách ứng viên theo lô gốc, tính danh sách vào ngân sách gói thử và giữ nguyên tin cha khi bổ sung hoặc hỏi rõ. |
 | v1.16.62 | 2026-11-25 | Codex / owner AlexChu | #3018 vòng 8: chạy lại lô gốc nếu gói kéo không giữ được tín hiệu đùa hoặc tin đích Reply. Tin đích không giới hạn tuổi. Bỏ trường `mood_examples` khỏi payload decide có tin kéo. |
 | v1.16.61 | 2026-11-25 | Codex / owner AlexChu | #3018 vòng 7: giữ tín hiệu nhóm đang đùa và ưu tiên tin đích của mọi Reply gốc khi kéo cha. Xử lý nhóm BLOCKED qua guard khi chuyển sang propose. |

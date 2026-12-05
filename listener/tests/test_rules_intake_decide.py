@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from tg_triage import admin, classification_log, recent_tickets, rules_intake
+from tg_triage import admin, classification_log, code_repro_store, recent_tickets, rules_creation_flow, rules_intake
 from tg_triage.__main__ import _load_assistant_pack, _load_decision_rules
 from tg_triage.assistant_contract import GroupDecision, PHASE_DECIDE
 from tg_triage.assistant_extractor import batch_fingerprint
@@ -16,6 +16,7 @@ from tg_triage.decision_rules import RulesSnapshot
 from tg_triage.models import Decision
 from tg_triage.pipeline import Pipeline
 from tg_triage.router_transport import RouterError, ToolCall
+from tg_triage.rules_creation_store import deferred_message
 from tg_triage.rules_pending_store import PARENT_PULL_CLAIM, RulesHalt, RulesPendingStore, check_before_recovery
 from tg_triage.store import Store
 from tg_triage.ticket_templates import active
@@ -1076,7 +1077,7 @@ class DecideIntakeTests(unittest.TestCase):
 
 
 class RealDecideIntakeTests(unittest.TestCase):
-    def pipeline(self, chat, *, downloader=None, uploader=None, pack_mode='full'):
+    def pipeline(self, chat, *, downloader=None, uploader=None, pack_mode='full', repro=False):
         base = config('live')
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -1084,6 +1085,7 @@ class RealDecideIntakeTests(unittest.TestCase):
         settings = replace(base, db_path=db_path, autonomous_enabled=True, decision_rules_enabled=True,
                            assistant=replace(base.assistant, enabled=True, mode='live', authority='decide',
                                              pack_mode=pack_mode, router_key='test', github_repos=(base.gh_repo,)),
+                           code_repro=replace(base.code_repro, enabled=repro),
                            telegram=replace(base.telegram, ops_chat_id=OPS))
         self.clock = Clock()
         store = Store(db_path, clock=self.clock)
@@ -1958,6 +1960,67 @@ class RealDecideIntakeTests(unittest.TestCase):
         [outcome] = json.loads(row['outcomes_json'])
         self.assertEqual((row['final_state'], outcome['execution']['status'], outcome['ticket_ref']),
                          ('HOLD', 'blocked', None))
+
+    def test_upcoming_append_waits_for_proven_t4_and_replays_once_across_restart(self):
+        chat = Mock(side_effect=[
+            reply(1, state='READY', rule='R9', template='bug',
+                  issue=issue('object', 'observed', source_ids=(1,))),
+            reply(2, state='APPEND', rule='R6', target=dict(basis='upcoming', candidate_id='u1'),
+                  relation='duplicate'),
+        ])
+        pipeline = self.pipeline(chat, repro=True)
+
+        def restart(previous):
+            settings = previous.config
+            previous.store.close()
+            check_before_recovery(settings.db_path)
+            store = Store(settings.db_path, clock=self.clock)
+            self.addCleanup(store.close)
+            current = Pipeline(settings, store, previous.classifier, previous.github,
+                               rules_snapshot=previous.rules_snapshot, assistant_pack=_load_assistant_pack(),
+                               notice_sender=self.sent)
+            current.assistant_runtime.chat = chat
+            return current
+
+        first = message(1, 'Hộp thư báo lỗi chuyển hướng', received_at=self.clock())
+        self.assertEqual(pipeline.process(first).reason, 'rules_repro_parked')
+        self.clock.advance(20)
+        waiting = message(2, 'Hộp thư vẫn báo lỗi chuyển hướng', received_at=self.clock())
+        self.assertIsNone(pipeline.process(waiting).issue_number)
+        key = (waiting.chat_id, waiting.message_id)
+        self.assertEqual(deferred_message(pipeline.store.connection, *key)['state'], 'waiting')
+        pipeline.github.add_comment.assert_not_called()
+        with pipeline.store.transaction() as connection:
+            job = code_repro_store.claim_next_job(connection, worker_epoch='fixture', now=self.clock())
+            run = code_repro_store.TerminalRun('fixture-repro', 'router_failure')
+            self.assertTrue(code_repro_store.finish_job(connection, job['job_id'], 'fixture', run, now=self.clock()))
+
+        with patch.object(rules_creation_flow, '_finish_live_creation', side_effect=InterruptedError):
+            with self.assertRaises(InterruptedError):
+                rules_creation_flow.resume_creation(pipeline)
+        self.assertEqual(pipeline.store.connection.execute(
+            'SELECT state FROM rules_creation_intents').fetchone()[0], 'issue_proven')
+        self.assertEqual(rules_intake._replay_creation_deferred(pipeline, ()), [])
+        pipeline.github.add_comment.assert_not_called()
+
+        pipeline = restart(pipeline)
+        self.clock.advance(1)
+        self.assertEqual(rules_creation_flow.resume_creation(pipeline).issue_number, 42)
+        self.assertEqual(deferred_message(pipeline.store.connection, *key)['state'], 'released')
+        for minutes, expected in ((9, [42]), (11, [])):
+            fresh = message(3, received_at=self.clock() + timedelta(minutes=minutes))
+            candidates = recent_tickets.candidates(pipeline.store, [fresh], pipeline.config.gh_repo)
+            self.assertEqual([row['number'] for row in candidates], expected)
+
+        pipeline = restart(pipeline)
+        [result] = rules_intake.sweep(pipeline)
+        self.assertEqual((result.decision, result.issue_number), ('followup', 42))
+        self.assertEqual(deferred_message(pipeline.store.connection, *key)['state'], 'done')
+        pipeline = restart(pipeline)
+        self.assertEqual(rules_intake.sweep(pipeline), [])
+        pipeline.github.add_comment.assert_called_once()
+        self.assertEqual(pipeline.github.add_comment.call_args.args[0], 42)
+        self.assertEqual((len(pipeline.github.calls), self.sent.call_count, chat.call_count), (1, 2, 2))
 
     def test_recovery_uses_published_recent_comment_without_repeating_effects(self):
         class Interrupted(BaseException):

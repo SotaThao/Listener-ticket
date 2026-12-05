@@ -8,6 +8,7 @@ import sys
 
 POLICY = 'Docs/01-product/telegram-triage-noissue_business_261015_v1.0.0.md'
 MARKER = 'telegram-triage-trace'
+RULE_IDS = tuple(f'TG-{n:02}' for n in range(1, 35))
 DECIDE_VERIFICATION = (
     'listener/assistant/assistant-core.json',
     'listener/tests/test_admin_decide.py',
@@ -25,6 +26,42 @@ DECIDE_VERIFICATION = (
     'scripts/probe-prompt-cache.py',
     'scripts/replay-assistant-decide.py',
     'scripts/router_usage.py',
+)
+CODE_REPRO_VERIFICATION = (
+    'listener/assistant/nexora-modules.json',
+    'listener/pyproject.toml',
+    'listener/tests/fixtures/github_projects_schema.json',
+    'listener/tests/test_code_catalog.py',
+    'listener/tests/test_code_redact.py',
+    'listener/tests/test_code_repro_board.py',
+    'listener/tests/test_code_repro_comments.py',
+    'listener/tests/test_code_repro_knowledge.py',
+    'listener/tests/test_code_repro_mcp_e2e.py',
+    'listener/tests/test_code_repro_store.py',
+    'listener/tests/test_code_repro_turn.py',
+    'listener/tests/test_code_repro_worker.py',
+    'listener/tests/test_code_sync.py',
+    'listener/tests/test_code_sync_linux.py',
+    'listener/tests/test_code_tools.py',
+    'listener/tests/test_code_tools_git.py',
+    'listener/tests/test_config_cli.py',
+    'listener/tests/test_evidence_format.py',
+    'listener/tests/test_followup_enrichment.py',
+    'listener/tests/test_github_issues.py',
+    'listener/tests/test_github_projects.py',
+    'listener/tests/test_issue_format.py',
+    'listener/tests/test_legacy_preflight.py',
+    'listener/tests/test_published_evidence.py',
+    'listener/tests/test_repro_rpc.py',
+    'listener/tests/test_rules_creation_store.py',
+    'listener/tests/test_rules_extensions.py',
+    'listener/tests/test_rules_pending_store.py',
+    'listener/tests/test_ticket_templates.py',
+    'scripts/export-published-evidence.py',
+    'scripts/reformat-telegram-issue.py',
+    'scripts/test_reformat_telegram_issue.py',
+    'systemd/tg-triage-code-sync.service',
+    'systemd/tg-triage-code-sync.timer',
 )
 
 class PolicyError(ValueError):
@@ -53,8 +90,12 @@ def symbols(path):
 def normalized_hash(path):
     return hashlib.sha256(path.read_bytes().replace(b'\r\n', b'\n')).hexdigest()
 
+def runtime_fingerprint(inventory):
+    lines = ''.join(f'{path} {inventory[path]}\n' for path in sorted(inventory))
+    return hashlib.sha256(lines.encode('utf-8')).hexdigest()
+
 def inventory_paths(root):
-    paths = set(DECIDE_VERIFICATION)
+    paths = set(DECIDE_VERIFICATION + CODE_REPRO_VERIFICATION)
     for folder, pattern in (
         ('listener/src/tg_triage', '*.py'),
         ('listener/src/tg_triage/admin_static', '**/*'),
@@ -77,14 +118,13 @@ def check(root, policy=POLICY):
         raise PolicyError('invalid trace JSON') from exc
     if trace.get('schema') != 'telegram-triage-policy/v1' or trace.get('owner') != 'AlexChu':
         raise PolicyError('invalid schema or owner')
-    expected = {f'TG-{n:02}' for n in range(1, 34)}
-    headings = re.findall(r'^### (TG-\d{2})\b', text, re.M)
+    headings = tuple(re.findall(r'^### (TG-\d{2})\b', text, re.M))
     rules = trace.get('rules', [])
-    ids = [rule.get('id') for rule in rules]
-    if len(headings) != len(set(headings)) or set(headings) != expected:
-        raise PolicyError('duplicate or missing rule headings')
-    if len(ids) != len(set(ids)) or set(ids) != expected:
-        raise PolicyError('duplicate or missing trace rules')
+    ids = tuple(rule.get('id') for rule in rules)
+    if headings != RULE_IDS:
+        raise PolicyError('expected contiguous rule headings TG-01..TG-34 in order')
+    if ids != RULE_IDS:
+        raise PolicyError('expected contiguous trace rules TG-01..TG-34 in order')
     cache = {}
     for rule in rules:
         for kind in ('code', 'tests'):
@@ -109,6 +149,8 @@ def check(root, policy=POLICY):
     for path, digest in inventory.items():
         if normalized_hash(local_path(root, path)) != digest:
             raise PolicyError('REVIEW_REQUIRED runtime hash mismatch: ' + path)
+    if trace.get('runtime_fingerprint') != runtime_fingerprint(inventory):
+        raise PolicyError('REVIEW_REQUIRED runtime fingerprint mismatch')
     for path in trace.get('legacy_documents', []):
         old = local_path(root, path).read_text(encoding='utf-8')
         if '<!-- telegram-triage-historical -->' not in old or Path(policy).name not in old:

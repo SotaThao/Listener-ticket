@@ -1401,7 +1401,7 @@ class ExtensionRulesTests(unittest.TestCase):
         self.assertFalse(grounded_recurrence({**evidence,'recurrence_source_ids':[10]},[earlier],[later]))
         self.assertFalse(grounded_recurrence(evidence,[earlier],[]))
 
-    def direct_recurrence_fixture(self, path=':memory:'):
+    def direct_recurrence_fixture(self, path=':memory:', *, repro=False):
         from tg_triage.pipeline import Pipeline
         from tg_triage.store import Store
         from tests.helpers import config, message, FakeGitHub
@@ -1431,6 +1431,7 @@ class ExtensionRulesTests(unittest.TestCase):
         with store.connection:
             store.connection.execute("UPDATE messages SET decision='issue',issue_number=101,issue_url='https://github.com/sandbox/triage/issues/101' WHERE message_id=10")
         base=config(); settings=replace(base,mode='live',gh_repo='sandbox/triage',autonomous_enabled=True,decision_rules_enabled=True,
+            code_repro=replace(base.code_repro, enabled=repro, board=replace(base.code_repro.board, enabled=repro)),
             telegram=replace(base.telegram,ops_chat_id=-1009876543210))
         gh=FakeGitHub(); gh.states={}
         gh.lifecycle_snapshot=lambda n:{'number':n,'repo':'sandbox/triage','state':gh.states.get(n,'closed'),'observed_at':'now','updated_at':'v1'}
@@ -1473,6 +1474,24 @@ class ExtensionRulesTests(unittest.TestCase):
         self.assertEqual(2,len(gh.calls))
         self.assertEqual('lifecycle_answer_unresolved',ops_reply(p,message(52,text='B',reply_to_id=51)).reason)
         self.assertEqual(2,len(gh.calls))
+
+    def test_recurrence_bypasses_code_repro_and_board_when_enabled(self):
+        from tests.helpers import message
+
+        store, _, github, _, pipeline = self.direct_recurrence_fixture(repro=True)
+        text = 'POS worked yesterday; failed today'
+        first = pipeline.process(message(42, text=text, reply_to_id=10))
+        self.assertEqual((first.decision, first.issue_number), ('issue', 202))
+        self.assertEqual(pipeline.process(message(60, text=text, reply_to_id=42)).reason, 'lifecycle_question_sent')
+        confirmed = ops_reply(pipeline, message(62, text='B', reply_to_id=61))
+        self.assertEqual((confirmed.decision, confirmed.issue_number), ('issue', 203))
+        self.assertEqual(len(github.calls), 2)
+        self.assertIn('/issues/101', github.calls[0].body)
+        self.assertIn('/issues/202', github.calls[1].body)
+        for issue in github.calls:
+            self.assertNotIn('<!-- tg-evidence:', issue.body)
+        for table in ('rules_creation_intents', 'code_repro_jobs', 'code_repro_board_ops'):
+            self.assertEqual(store.connection.execute(f'SELECT COUNT(*) FROM {table}').fetchone()[0], 0, table)
 
     def test_direct_recurrence_invalid_proof_and_open_append(self):
         from tests.helpers import message
