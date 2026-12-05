@@ -25,6 +25,7 @@ DENY_PATTERNS = (
     "**/GoogleService-Info.plist", "**/appsettings.*.json",
     "**/.git", "**/signing", "**/credential", "**/.credentials",
     "**/android/**/signing*", "**/ios/**/signing*",
+    "backend/src/Infrastructure/Data/SeedData/SeedClient.cs",
 )
 
 

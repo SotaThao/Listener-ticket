@@ -23,6 +23,11 @@ from .test_code_tools import CatalogFixture
 
 
 class GitObjectTests(unittest.TestCase):
+    _SEED_DIR = "backend/src/Infrastructure/Data/SeedData"
+    _SEED_PATH = _SEED_DIR + "/SeedClient.cs"
+    _SEED_NEARBY = _SEED_DIR + "/SeedClientHelper.cs"
+    _SEED_OTHER_ROOT = "other/SeedClient.cs"
+
     @classmethod
     def setUpClass(cls):
         git = shutil.which("git")
@@ -81,6 +86,8 @@ class GitObjectTests(unittest.TestCase):
         cls.write("src/multi.txt", "line 1\n-----BEGIN PRIVATE KEY-----\nfake-needle PRIVATE\n"
                                  "-----END PRIVATE KEY-----\nfake-needle visible\n")
         cls.write("other/else.txt", "fake-needle unrelated\n")
+        for path in (cls._SEED_PATH, cls._SEED_NEARBY, cls._SEED_OTHER_ROOT):
+            cls.write(path, "synthetic-seed-marker\n")
         cls.write("few/a.txt", "first fixture\n")
         cls.write("few/b.txt", "second fixture\n")
         cls.write("many/hits.txt", "fat-page-fixture\n" * 61)
@@ -175,6 +182,27 @@ class GitObjectTests(unittest.TestCase):
         salt = self.call("search_code", query="fake-only", scope="repo")
         self.assertEqual(salt["untrusted_data"]["hits"], [])
         self.assertFalse(self.marker.exists())
+
+    def test_client_seed_is_denied_at_its_exact_path(self):
+        for path in (self._SEED_PATH, self._SEED_PATH.lower()):
+            with self.subTest(path=path):
+                self.assertEqual(self.call("read_file", path=path, scope="repo")["error"], "denied")
+                self.assertEqual(self.call("file_history", path=path, scope="repo")["error"], "denied")
+
+        listing = self.call("list_dir", path=self._SEED_DIR, scope="repo")
+        self.assertTrue(listing["ok"], listing)
+        self.assertEqual(listing["untrusted_data"]["entries"], [dict(path=self._SEED_NEARBY, kind="file")])
+
+        search = self.call("search_code", query="synthetic-seed-marker", scope="repo")
+        self.assertTrue(search["ok"], search)
+        self.assertEqual(
+            {hit["path"] for hit in search["untrusted_data"]["hits"]},
+            {self._SEED_NEARBY, self._SEED_OTHER_ROOT},
+        )
+        for path in (self._SEED_NEARBY, self._SEED_OTHER_ROOT):
+            read = self.call("read_file", path=path, scope="repo")
+            self.assertTrue(read["ok"], read)
+            self.assertEqual(read["untrusted_data"]["lines"], ["synthetic-seed-marker"])
 
     def test_real_search_paging_preserves_order_and_never_repeats_line(self):
         args = dict(query="fat-page-fixture", prefix="many", scope="repo")
