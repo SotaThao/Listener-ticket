@@ -2,6 +2,7 @@
 import copy
 import hashlib
 import importlib.util
+from dataclasses import replace
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -9,6 +10,8 @@ from unittest.mock import patch
 loader = importlib.util.spec_from_file_location('reformatter', Path(__file__).with_name('reformat-telegram-issue.py'))
 module = importlib.util.module_from_spec(loader)
 loader.loader.exec_module(module)
+from tg_triage.evidence_format import EvidenceTooLarge, evidence_marker
+from tg_triage.published_evidence import PublishedEvidence, snapshot_fields
 
 
 def fixture():
@@ -19,6 +22,14 @@ def fixture():
                               has_image=True)], images=[['Ảnh nguồn', 'https://example.invalid/442.jpg']],
                 details=dict(work='Thiết kế lại bảng Salon information & visibility cho chế độ Chat only.',
                              done=['Có thiết kế mới cho bảng ở chế độ Chat only']))
+
+
+def published_fixture():
+    block = '### Tái hiện trên code\n\nVị trí Đề mô\r\n````text\r\nbody line\r\n````\n\n' + evidence_marker('fixture-run')
+    body = '<!-- tg:-123:442 -->\nOld body\n\n' + block
+    snapshot = dict(repo='owner/repo', issue_number=46, body_sha=module.digest(body),
+                    **snapshot_fields(body, 'fixture-run', block))
+    return body, block, PublishedEvidence.from_snapshot(snapshot)
 
 
 class ReformatTests(unittest.TestCase):
@@ -99,6 +110,62 @@ class ReformatTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 module.update_existing('owner/repo', 46, issue, hashlib.sha256(issue.body.encode()).hexdigest(), request)
             self.assertEqual([a[2] for a in calls], ['GET'])
+
+    def test_preview_patch_and_recovery_preserve_exact_bytes(self):
+        original, block, receipt = published_fixture()
+        base = module.render(fixture())
+        preview = module.preview_existing('owner/repo', 46, base, original, receipt)
+        self.assertEqual(preview.body.encode('utf-8'), (base.body + '\n\n' + block).encode('utf-8'))
+        calls = []
+        current = dict(number=46, title='Old', body=original, labels=[dict(name='owner-label')],
+                       html_url='https://github.com/owner/repo/issues/46')
+        def request(args, payload=None):
+            calls.append(args[2])
+            if payload:
+                current.update(payload, labels=[dict(name=label) for label in payload['labels']])
+            return copy.deepcopy(current)
+        result = module.update_existing('owner/repo', 46, base, receipt.body_sha, request, receipt=receipt)
+        self.assertEqual(calls, ['GET', 'PATCH', 'GET'])
+        self.assertEqual(current['body'].encode('utf-8'), preview.body.encode('utf-8'))
+        self.assertEqual(result['body_sha256'], module.digest(preview.body))
+        calls.clear()
+        recovered = module.update_existing('owner/repo', 46, base, receipt.body_sha, request,
+                                           receipt=receipt, recovery=True)
+        self.assertEqual(calls, ['GET'])
+        self.assertEqual(recovered, result)
+
+    def test_preview_keeps_receipt_anchor_when_a_pulled_source_is_older(self):
+        original, _, receipt = published_fixture()
+        spec = fixture()
+        spec['sources'].append(dict(spec['sources'][0], message_id=400,
+                                    received_at='2026-10-15T21:00:00+07:00'))
+        self.assertTrue(module.render(spec).body.startswith('<!-- tg:-123:400 -->\n'))
+        base = module.render(spec, receipt=receipt)
+        preview = module.preview_existing('owner/repo', 46, base, original, receipt)
+        self.assertTrue(preview.body.startswith('<!-- tg:-123:442 -->\n'))
+        receipt.verify_body(preview.body, current=False)
+
+    def test_missing_or_edited_evidence_and_wrong_issue_never_patch(self):
+        original, block, receipt = published_fixture()
+        base = module.render(fixture())
+        for body, proof, url in (
+            (original, None, 'https://github.com/owner/repo/issues/46'),
+            (original.replace('body line', 'manual line'), receipt, 'https://github.com/owner/repo/issues/46'),
+            (original, receipt, 'https://github.com/another/repo/issues/46'),
+            (original, replace(receipt, issue_number=45), 'https://github.com/owner/repo/issues/46'),
+        ):
+            with self.subTest(proof=proof is not None, url=url):
+                calls = []
+                def request(args, payload=None):
+                    calls.append(args[2])
+                    return dict(number=46, title='Old', body=body, html_url=url, labels=[])
+                with self.assertRaises(ValueError):
+                    module.update_existing('owner/repo', 46, base, module.digest(body), request, receipt=proof)
+                self.assertEqual(calls, ['GET'])
+        with self.assertRaises(ValueError):
+            PublishedEvidence.from_record(dict(receipt.to_record(), evidence_block=block+'\n'))
+        with self.assertRaises(EvidenceTooLarge):
+            module.preview_existing('owner/repo', 46, replace(base, body=base.body+'x'*65536), original, receipt)
 
 
 if __name__ == '__main__':

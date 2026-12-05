@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import sqlite3
 from collections.abc import Mapping, Sequence
@@ -130,17 +131,73 @@ def enqueue_followup(connection: sqlite3.Connection, *, job_id: str, repo: str, 
         (job_id, repo.lower(), issue_number, append_chat_id, append_message_id, _source_refs(source_refs), utc_timestamp(now)))
 
 
+def enqueue_proven_append(connection, *, chat_id, message_id, topic, ops_chat_id, source_refs, now):
+    """Queue a new investigation only after the business APPEND and its notice are proven."""
+    require_transaction(connection)
+    candidates = connection.execute("""SELECT c.repo,c.issue_number,i.issue_receipt,m.issue_url
+        FROM rules_comments c
+        JOIN rules_append_completions a USING (chat_id,message_id)
+        JOIN messages m USING (chat_id,message_id)
+        JOIN code_repro_runs r ON r.repo=c.repo COLLATE NOCASE AND r.issue_number=c.issue_number
+        JOIN code_repro_jobs j ON j.job_id=r.job_id AND j.worker_epoch=r.worker_epoch
+        JOIN rules_creation_intents i ON i.intent_id=j.intent_id AND i.repo=c.repo COLLATE NOCASE
+            AND i.source_chat_id=c.chat_id
+        WHERE c.chat_id=? AND c.message_id=? AND a.topic_id=? AND a.status='done'
+          AND c.status='done' AND c.result>0 AND m.decision='followup' AND m.issue_number=c.issue_number
+          AND m.issue_url=('https://github.com/' || c.repo || '/issues/' || c.issue_number) COLLATE NOCASE
+          AND EXISTS (SELECT 1 FROM rules_notices n WHERE n.topic_id=a.topic_id
+              AND n.ops_chat_id=? AND n.kind='other' AND n.status='sent' AND n.notice_id>0
+              AND n.sequence=(SELECT MAX(sequence) FROM rules_notices WHERE topic_id=a.topic_id))
+          AND j.kind='create' AND j.status='done' AND i.state='done' AND i.issue_receipt IS NOT NULL
+          AND r.published_at IS NOT NULL LIMIT 2""", (chat_id, message_id, topic, ops_chat_id)).fetchall()
+    if len(candidates) != 1:
+        return False
+    repo, number, encoded, issue_url = candidates[0]
+    try:
+        receipt = json.loads(encoded)
+        if (type(receipt.get('number')) is not int or receipt['number'] != number
+                or receipt.get('url', '').casefold() != issue_url.casefold()):
+            return False
+    except (ValueError, TypeError, AttributeError, RecursionError):
+        return False
+    keys = tuple(dict.fromkeys(source_refs))
+    if (chat_id, message_id) not in keys or len(keys) > 256:
+        return False
+    job_id = hashlib.sha256(f'append:{chat_id}:{message_id}'.encode('ascii')).hexdigest()
+    if connection.execute("""SELECT 1 FROM code_repro_jobs WHERE job_id=? OR
+        (append_chat_id=? AND append_message_id=?) LIMIT 1""", (job_id, chat_id, message_id)).fetchone():
+        return False
+    enqueue_followup(connection, job_id=job_id, repo=repo, issue_number=number,
+                     append_chat_id=chat_id, append_message_id=message_id, source_refs=keys, now=now)
+    return True
+
+
+def next_eligible_job(connection):
+    """An unproven earlier update holds only its own issue's investigation queue."""
+    return connection.execute("""SELECT j.job_id FROM code_repro_jobs j
+        WHERE j.status='queued'
+          AND NOT EXISTS (SELECT 1 FROM code_repro_jobs WHERE status='running')
+          AND ((j.kind='create' AND EXISTS (SELECT 1 FROM rules_creation_intents i
+                 WHERE i.intent_id=j.intent_id AND i.state='parked'))
+            OR (j.kind='followup' AND NOT EXISTS (
+                SELECT 1 FROM code_repro_jobs earlier
+                LEFT JOIN code_repro_runs r ON r.job_id=earlier.job_id AND r.worker_epoch=earlier.worker_epoch
+                LEFT JOIN code_repro_comment_ops c ON c.job_id=earlier.job_id
+                WHERE earlier.kind='followup' AND earlier.repo=j.repo COLLATE NOCASE
+                  AND earlier.issue_number=j.issue_number
+                  AND (earlier.created_at<j.created_at OR (earlier.created_at=j.created_at AND earlier.job_id<j.job_id))
+                  AND (earlier.status!='done' OR r.run_id IS NULL OR
+                    (r.outcome='ok' AND r.delta IS NOT NULL AND r.evidence IS NOT NULL AND r.published_at IS NULL
+                      AND (c.status IS NULL OR c.status IN ('reserved','ambiguous')))))))
+        ORDER BY j.created_at,j.job_id LIMIT 1""").fetchone()
+
+
 def claim_next_job(connection: sqlite3.Connection, *, worker_epoch: str, now: datetime) -> sqlite3.Row | None:
     """Claim one eligible row. The supervisor supplies a fresh epoch per worker."""
     require_transaction(connection)
     if not isinstance(worker_epoch, str) or not worker_epoch:
         raise ValueError('invalid worker epoch')
-    row = connection.execute("""SELECT j.job_id FROM code_repro_jobs j
-        WHERE j.status='queued'
-          AND NOT EXISTS (SELECT 1 FROM code_repro_jobs WHERE status='running')
-          AND (j.kind='followup' OR EXISTS (SELECT 1 FROM rules_creation_intents i
-            WHERE i.intent_id=j.intent_id AND i.state='parked'))
-        ORDER BY j.created_at,j.job_id LIMIT 1""").fetchone()
+    row = next_eligible_job(connection)
     if row is None:
         return None
     changed = connection.execute("""UPDATE code_repro_jobs SET status='running',worker_epoch=?,started_at=?

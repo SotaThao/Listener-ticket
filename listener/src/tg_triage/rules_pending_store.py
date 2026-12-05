@@ -1283,12 +1283,18 @@ class RulesPendingStore:
                 raise RulesHalt('append replay receipt changed before reservation')
             return inserted
 
-    def finish_append(self,chat_id,message_id,topic):
+    def finish_append(self,chat_id,message_id,topic,*,repro_sources=(),ops_chat_id=None):
         with self.store._lock,self.store.connection:
-            changed=self.store.connection.execute("UPDATE rules_append_completions SET status='done' WHERE chat_id=? AND message_id=? AND topic_id=? AND status='reserved'",(chat_id,message_id,topic)).rowcount
-            row=self.store.connection.execute('SELECT topic_id,status FROM rules_append_completions WHERE chat_id=? AND message_id=?',(chat_id,message_id)).fetchone()
+            connection = self.store.connection
+            changed=connection.execute("UPDATE rules_append_completions SET status='done' WHERE chat_id=? AND message_id=? AND topic_id=? AND status='reserved'",(chat_id,message_id,topic)).rowcount
+            row=connection.execute('SELECT topic_id,status FROM rules_append_completions WHERE chat_id=? AND message_id=?',(chat_id,message_id)).fetchone()
             if changed!=1 or row is None or tuple(row)!=(topic,'done'):
                 raise RulesHalt('append completion unresolved; Owner inspection required')
+            if repro_sources:
+                from .code_repro_store import enqueue_proven_append
+
+                enqueue_proven_append(connection, chat_id=chat_id, message_id=message_id, topic=topic,
+                                      ops_chat_id=ops_chat_id, source_refs=repro_sources, now=self.store.clock())
 
     def finish_comment(self, chat_id, message_id, comment_id):
         status='done' if type(comment_id) is int and comment_id > 0 else 'ambiguous'

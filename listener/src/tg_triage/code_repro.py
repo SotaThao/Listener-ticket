@@ -170,10 +170,7 @@ class ReproWorker:
 
     def _has_work(self):
         with self.store._lock:
-            return self.store.connection.execute("""SELECT 1 FROM code_repro_jobs j
-                WHERE j.status='queued' AND (j.kind='followup' OR EXISTS (
-                    SELECT 1 FROM rules_creation_intents i WHERE i.intent_id=j.intent_id AND i.state='parked'))
-                LIMIT 1""").fetchone() is not None
+            return jobs.next_eligible_job(self.store.connection) is not None
 
     def _recover(self, epoch=None):
         with self.store.transaction() as connection:
@@ -226,8 +223,13 @@ class ReproWorker:
                 if not jobs.stop_job(connection, job["job_id"], epoch):
                     raise RuntimeError("repro stop lost job ownership")
                 return False
-            if not jobs.finish_job(connection, job["job_id"], epoch, run, now=self.store.clock()):
+            now = self.store.clock()
+            if not jobs.finish_job(connection, job["job_id"], epoch, run, now=now):
                 raise RuntimeError("repro finish lost job ownership")
+            if job["kind"] == "followup" and run.outcome == "ok" and run.delta is not None and run.evidence:
+                from .code_repro_board import enqueue_promote
+
+                enqueue_promote(connection, job=job, run=run, now=now, board=self.config.code_repro.board)
         self._notify()
         return True
 
@@ -312,12 +314,12 @@ class ReproWorker:
             return self._fallback(job, "invalid_contract", run_id=run_id, **digests)
 
     def _proved_run(self, job, result, tools, pins, run_id, timing, digests, provenance):
-        proof = dict(pins=pins, ledger=tools.ledger, read_excerpt=tools.read_excerpt, **timing)
+        proof = dict(pins=pins, ledger=tools.ledger, read_excerpt=tools.read_excerpt,
+                     knowledge_sha=provenance['sha'], knowledge_mode=provenance['mode'], **timing)
         delta = None
         baseline_id = None
         if job["kind"] == "create":
-            block = evidence_format.render_evidence(result, run_id=run_id, knowledge_sha=provenance["sha"],
-                                                    knowledge_mode=provenance["mode"], **proof)
+            block = evidence_format.render_evidence(result, run_id=run_id, **proof)
         else:
             baseline_id, baseline = self._baseline(job)
             delta = evidence_format.compute_delta(baseline, result)
@@ -330,18 +332,44 @@ class ReproWorker:
                                                                                        result.confidence), **digests)
 
     def _baseline(self, job):
+        from .published_evidence import prove_snapshot
+
         with self.store._lock:
-            row = self.store.connection.execute("""SELECT run_id,result FROM code_repro_runs
-                WHERE repo=? COLLATE NOCASE AND issue_number=? AND published_at IS NOT NULL
-                  AND outcome='ok' AND result IS NOT NULL ORDER BY published_at DESC,run_id DESC LIMIT 1""",
+            connection = self.store.connection
+            row = connection.execute("""SELECT r.run_id,r.result,r.pins,j.kind,i.intent_id
+                FROM code_repro_runs r
+                JOIN code_repro_jobs j ON j.job_id=r.job_id AND j.worker_epoch=r.worker_epoch
+                LEFT JOIN rules_creation_intents i ON i.intent_id=j.intent_id AND i.state='done'
+                LEFT JOIN code_repro_comment_ops c ON c.job_id=r.job_id AND c.repo=r.repo COLLATE NOCASE
+                  AND c.issue_number=r.issue_number
+                WHERE r.repo=? COLLATE NOCASE AND r.issue_number=? AND r.published_at IS NOT NULL
+                  AND r.outcome='ok' AND r.result IS NOT NULL AND j.status='done'
+                  AND ((j.kind='create' AND i.intent_id IS NOT NULL) OR (c.status='done' AND c.comment_id>0))
+                ORDER BY r.published_at DESC,r.rowid DESC LIMIT 1""",
                 (job["repo"], job["issue_number"])).fetchone()
-        if row is None:
-            return None, None
-        try:
-            raw = json.loads(row["result"])
-            return row["run_id"], evidence_format.ReproResult(**raw)
-        except (TypeError, ValueError):
-            return None, None
+            if row is None:
+                return None, None
+            try:
+                result = evidence_format.ReproResult(**json.loads(row['result']))
+                if row['kind'] == 'create':
+                    roots = connection.execute("""SELECT f.* FROM followup_roots f JOIN rules_creation_intents i
+                        ON i.source_chat_id=f.chat_id AND i.anchor_message_id=f.source_message_id
+                        AND i.case_key=f.case_key AND i.group_key=f.group_key
+                        WHERE i.intent_id=? AND f.issue_number=? LIMIT 2""",
+                        (row['intent_id'], job['issue_number'])).fetchall()
+                    if len(roots) > 1:
+                        raise ValueError('ambiguous_baseline')
+                    proof = None
+                    if roots:
+                        snapshot = json.loads(roots[0]['context_state']).get('managed_snapshot', {})
+                        proof = prove_snapshot(connection, roots[0], snapshot)
+                    if proof is not None and proof.evidence_run_id != row['run_id']:
+                        raise ValueError('wrong_baseline')
+                    result = evidence_format.published_create_projection(
+                        result, json.loads(row['pins'] or '{}'), proof.evidence_block if proof is not None else None)
+                return row['run_id'], result
+            except (AttributeError, KeyError, TypeError, ValueError):
+                raise evidence_format.EvidenceContractError('invalid_baseline') from None
 
     def _fallback(self, job, reason, *, run_id=None, **metadata):
         run_id = run_id or uuid4().hex

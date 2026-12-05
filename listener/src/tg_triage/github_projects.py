@@ -1,8 +1,11 @@
 """GitHub Projects v2 transport. Reservation, write guards and readback belong to the caller."""
 
 import json
+import math
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass
+from email.utils import parsedate_to_datetime
 from http.client import HTTPException
 from types import MappingProxyType
 from typing import Literal
@@ -13,6 +16,7 @@ from .github_issues import _NoRedirect
 
 _RESPONSE_CAP = 1024 * 1024
 _LOCATE_PAGE_CAP = 10
+_BOARD_PAGE_CAP = 10
 
 _BOARD_QUERY = """
 query ResolveBoard($owner: String!, $number: Int!, $after: String) {
@@ -73,6 +77,7 @@ query ReadItem($itemId: ID!, $fieldName: String!) {
       fieldValueByName(name: $fieldName) {
         __typename
         ... on ProjectV2ItemFieldSingleSelectValue {
+          id
           optionId
           updatedAt
           field { ... on ProjectV2FieldCommon { id } }
@@ -179,14 +184,16 @@ class ItemState:
     archived: bool
     option_id: str | None
     updated_at: str
+    field_value_id: str | None = None
 
 
 class ProjectsError(RuntimeError):
     """A safe error code and whether the operation is known not to have written."""
 
-    def __init__(self, code: _ErrorCode, proven_not_written: bool):
+    def __init__(self, code: _ErrorCode, proven_not_written: bool, *, retry_after_s: int | None = None):
         self.code = code
         self.proven_not_written = proven_not_written
+        self.retry_after_s = retry_after_s
         super().__init__(f"GitHub Projects: {code}")
 
 
@@ -243,11 +250,35 @@ def _limited(headers, mutation):
     )
 
 
-def _http_failure(status, mutation):
+def _rate_limit(headers):
+    delays = []
+    now = time.time()
+    if headers is not None:
+        retry_after = headers.get("Retry-After")
+        if isinstance(retry_after, str):
+            try:
+                if retry_after.isascii() and retry_after.isdecimal():
+                    delays.append(int(retry_after))
+                else:
+                    retry_at = parsedate_to_datetime(retry_after)
+                    if retry_at.utcoffset() is not None:
+                        delays.append(math.ceil(retry_at.timestamp() - now))
+            except (ValueError, TypeError, OverflowError, OSError):
+                pass
+        if headers.get("X-RateLimit-Remaining") == "0":
+            try:
+                delays.append(math.ceil(int(headers.get("X-RateLimit-Reset")) - now))
+            except (ValueError, TypeError, OverflowError):
+                pass
+    delay = max(delays, default=0)
+    return ProjectsError("rate_limited", True, retry_after_s=delay if delay > 0 else None)
+
+
+def _http_failure(status, mutation, headers=None):
     # GitHub's GraphQL endpoint can return a headerless 403 for secondary
     # rate limits. GraphQL field permissions are reported in the error payload.
     if status in (403, 429):
-        return ProjectsError("rate_limited", True)
+        return _rate_limit(headers)
     if status == 401:
         return ProjectsError("forbidden", True)
     if status == 404:
@@ -295,7 +326,7 @@ def _graphql_failure(payload, errors, headers, mutation, *, issue_lookup=False):
         # GitHub can omit data and path even after execution. In particular, a
         # zero remaining budget can mean a mutation used the last point.
         if limited:
-            return ProjectsError("rate_limited", True)
+            return _rate_limit(headers)
         if proven:
             return ProjectsError(rejection, True)
         return _protocol_error(mutation)
@@ -308,7 +339,7 @@ def _graphql_failure(payload, errors, headers, mutation, *, issue_lookup=False):
     if rejection == "forbidden":
         return ProjectsError("forbidden", True)
     if limited:
-        return ProjectsError("rate_limited", True)
+        return _rate_limit(headers)
     if rejection is not None:
         return ProjectsError(rejection, True)
     return _protocol_error()
@@ -344,13 +375,13 @@ class GitHubProjects:
                 headers = getattr(response, "headers", None)
                 status = getattr(response, "status", 200)
                 if status != 200:
-                    raise _http_failure(status, mutation)
+                    raise _http_failure(status, mutation, headers)
                 raw = response.read(_RESPONSE_CAP + 1)
                 if len(raw) > _RESPONSE_CAP:
                     raise _protocol_error(mutation)
                 payload = _object(json.loads(raw), mutation)
         except HTTPError as error:
-            failure = _http_failure(error.code, mutation)
+            failure = _http_failure(error.code, mutation, error.headers)
             error.close()
             raise failure from None
         except (URLError, OSError, HTTPException, ValueError, TypeError, RecursionError):
@@ -372,7 +403,7 @@ class GitHubProjects:
         query = _BOARD_QUERY.replace("OWNER", ref.owner_type)
         after, seen = None, set()
         project_id, status_field = None, None
-        while True:
+        for _ in range(_BOARD_PAGE_CAP):
             data, _ = self._request(query, {"owner": ref.owner, "number": ref.number, "after": after})
             project = _target(_target(data, ref.owner_type), "projectV2")
             page_id = _text(project.get("id"))
@@ -388,6 +419,8 @@ class GitHubProjects:
                     status_field = field
             if after is None:
                 break
+        else:
+            raise _protocol_error()
 
         if status_field is None:
             raise ProjectsError("invalid", True)
@@ -508,4 +541,4 @@ class GitHubProjects:
         # Use the field value's timestamp for a set option. An unreadable
         # optionId on a present value is not proof that Status is unset.
         return ItemState(item_id, content_id, archived, _text(value.get("optionId")),
-                         _text(value.get("updatedAt")))
+                         _text(value.get("updatedAt")), _text(value.get("id")))

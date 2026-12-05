@@ -1,15 +1,19 @@
 """Read-only probes. Only a dropped-privilege child probes for the root helper."""
 
 from contextlib import closing
+from dataclasses import dataclass
 import http.client
 import json
 import os
 import subprocess
 import sys
+import time
 from types import SimpleNamespace
+from typing import Literal
 from urllib.parse import urlsplit
 
 from .config import ConfigError, valid_gh_repo
+from .github_projects import BoardRef, GitHubProjects, ProjectsError
 from .secret_ipc import WRITE_NAMES, decode_object, harden_process
 from .secrets_store import GITHUB_TOKENS
 
@@ -18,6 +22,68 @@ _PIPE_LIMIT = 16 * 1024
 PROBE_ACCOUNT = "tg-triage-probe"
 VERDICTS = frozenset(("verified", "format_only", "write_unconfirmed"))
 WRITE_UNCONFIRMED = "authenticated and issues readable; Issues write unconfirmed"
+
+
+
+@dataclass(frozen=True)
+class ProjectsCapability:
+    read: bool
+    write: Literal["write_unconfirmed", "scope_missing"]
+    reason_code: str
+
+
+def _github_scope_header(value):
+    headers = {"Authorization": f"Bearer {value}", "User-Agent": "tg-triage",
+               "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
+    with closing(http.client.HTTPSConnection("api.github.com", timeout=_TIMEOUT)) as connection:
+        connection.request("GET", "/user", headers=headers)
+        with connection.getresponse() as response:
+            if response.status != 200:
+                return None
+            return response.getheader("X-OAuth-Scopes")
+
+
+class ProjectsCapabilityProbe:
+    """Run explicitly outside startup/triage. Rebuild after credential rotation."""
+
+    def __init__(self, token, *, projects_factory=GitHubProjects, scopes_probe=_github_scope_header):
+        self._token = token
+        self._projects_factory = projects_factory
+        self._scopes_probe = scopes_probe
+        self._cached = {}
+
+    def verify(self, board, *, resolution=None) -> ProjectsCapability:
+        ref = BoardRef(board.owner_type, board.owner, board.number, board.field, board.todo, board.define)
+        now = time.monotonic()
+        cached = self._cached.get(ref)
+        if cached is not None and now >= cached[0]:
+            cached = None
+        if cached is not None and resolution is None:
+            return cached[1]
+        if resolution is None:
+            try:
+                resolution = self._projects_factory(self._token, timeout=_TIMEOUT).resolve_board(ref)
+            except ProjectsError as error:
+                resolution = error
+
+        if isinstance(resolution, ProjectsError):
+            write = cached[1].write if cached is not None else "write_unconfirmed"
+            capability = ProjectsCapability(False, write, resolution.code)
+        elif cached is not None and cached[1].read:
+            return cached[1]
+        else:
+            try:
+                header = self._scopes_probe(self._token)
+            except (OSError, ValueError, http.client.HTTPException):
+                header = None
+            scopes = (header or "").replace(",", " ").split()
+            classic_scopes = isinstance(header, str) and (bool(scopes) or not self._token.startswith("github_pat_"))
+            write = "scope_missing" if classic_scopes and "project" not in scopes else "write_unconfirmed"
+            capability = ProjectsCapability(True, write, "read_verified")
+        if ref not in self._cached and len(self._cached) >= 8:
+            self._cached.pop(next(iter(self._cached)))
+        self._cached[ref] = (now + (600 if capability.read else 60), capability)
+        return capability
 
 
 def github_verify(name, value, config):

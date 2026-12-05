@@ -28,6 +28,7 @@ ITEM_TIME = "2026-12-02T09:00:00Z"
 STATUS_TIME = "2026-12-02T09:01:00Z"
 STATUS_TYPE = "ProjectV2SingleSelectField"
 VALUE_TYPE = "ProjectV2ItemFieldSingleSelectValue"
+FIELD_VALUE_ID = "PVTSSFV_fixture"
 RAW_DETAIL = "untrusted server details"
 BOARD = ResolvedBoard(PROJECT_ID, FIELD_ID, {"Todo": TODO_ID, "Define": DEFINE_ID})
 USER_REF = BoardRef("user", "SotaThao", 1, "Status", "Todo", "Define")
@@ -86,7 +87,7 @@ def status_identity(name="Status"):
 
 def read_item_node(*, archived=False, option_id=None, **overrides):
     value = None if option_id is None else {
-        "__typename": VALUE_TYPE, "optionId": option_id, "updatedAt": STATUS_TIME, "field": {"id": FIELD_ID},
+        "__typename": VALUE_TYPE, "id": FIELD_VALUE_ID, "optionId": option_id, "updatedAt": STATUS_TIME, "field": {"id": FIELD_ID},
     }
     return {"data": {"node": {
         "__typename": "ProjectV2Item", "id": ITEM_ID, "type": "ISSUE", "isArchived": archived,
@@ -328,7 +329,7 @@ class GitHubProjectsTests(unittest.TestCase):
             read_item_node(archived=True, option_id=DEFINE_ID),
         )
         self.assertEqual(
-            client.locate_item(BOARD, CONTENT_ID), ItemState(ITEM_ID, CONTENT_ID, True, DEFINE_ID, STATUS_TIME),
+            client.locate_item(BOARD, CONTENT_ID), ItemState(ITEM_ID, CONTENT_ID, True, DEFINE_ID, STATUS_TIME, FIELD_VALUE_ID),
         )
         bodies = [json.loads(request.data) for request, _ in opener.calls]
         self.assertEqual([body["variables"] for body in bodies], [
@@ -395,7 +396,7 @@ class GitHubProjectsTests(unittest.TestCase):
                     *pages, status_identity(), read_item_node(archived=True, option_id=DEFINE_ID),
                 )
                 self.assertEqual(
-                    client.locate_item(BOARD, CONTENT_ID), ItemState(ITEM_ID, CONTENT_ID, True, DEFINE_ID, STATUS_TIME),
+                    client.locate_item(BOARD, CONTENT_ID), ItemState(ITEM_ID, CONTENT_ID, True, DEFINE_ID, STATUS_TIME, FIELD_VALUE_ID),
                 )
                 self.assertEqual(len(opener.calls), len(pages) + 2)
 
@@ -587,6 +588,22 @@ class GitHubProjectsTests(unittest.TestCase):
                 write, _ = self.client(body)
                 self.check_error("invalid", True, read.resolve_board, USER_REF)
                 self.check_error("invalid", True, write.add_item, BOARD, CONTENT_ID)
+
+    def test_rate_limit_uses_retry_after_and_primary_reset_times(self):
+        epoch = 1_700_000_000
+        for headers, delay in (
+            ({"Retry-After": "130"}, 130),
+            ({"Retry-After": "Tue, 14 Nov 2023 22:15:00 GMT"}, 100),
+            ({"Retry-After": "13", "X-RateLimit-Remaining": "0", "X-RateLimit-Reset": str(epoch + 200)}, 200),
+            ({"Retry-After": "invalid", "X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "invalid"}, None),
+        ):
+            with self.subTest(headers=headers), patch.object(github_projects.time, "time", return_value=epoch):
+                body = io.BytesIO(b"")
+                client, _ = self.client(HTTPError("https://api.github.com/graphql", 429, "limited", headers, body))
+                with self.assertRaises(ProjectsError) as raised:
+                    client.add_item(BOARD, CONTENT_ID)
+                self.assertEqual(raised.exception.retry_after_s, delay)
+                self.assertTrue(raised.exception.proven_not_written)
 
     def test_http_statuses_are_classified_without_using_raw_body_or_reason(self):
         for status, headers, code, proven in [

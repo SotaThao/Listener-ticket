@@ -89,6 +89,7 @@
     "ProjectV2ItemContent": {},
     "ProjectV2ItemFieldValue": {},
     "ProjectV2ItemFieldSingleSelectValue": {
+      "id": {"type": "ID!"},
       "optionId": {"type": "String"},
       "updatedAt": {"type": "DateTime!"},
       "field": {"type": "ProjectV2FieldConfiguration!"}

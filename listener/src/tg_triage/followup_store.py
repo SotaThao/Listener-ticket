@@ -1,7 +1,11 @@
 """Additive durable conversation jobs; no mutation of original case/group accounting."""
 import json
 import threading
+from dataclasses import replace
 from datetime import timedelta
+
+from .evidence_format import BODY_MAX_CHARS
+from .published_evidence import PublishedEvidence, PublishedEvidenceError, checked_suffix, digest, prove_snapshot
 
 
 def _locked(method):
@@ -305,8 +309,9 @@ class FollowupStoreMixin:
                 self._register_related_episode(job,op,number)
             if op['kind']=='refresh':
                 payload=json.loads(op['payload'])
-                root=self.connection.execute('SELECT context_state FROM followup_roots WHERE root_key=?',(job['root_key'],)).fetchone()
-                state=json.loads(root[0]); state['managed_snapshot']=payload['new_snapshot']
+                state,_,_=self.managed_refresh_evidence(job,payload,payload['new_snapshot']['repo'],
+                                                        check_candidate=True)
+                state['managed_snapshot']=payload['new_snapshot']
                 self.connection.execute('UPDATE followup_roots SET context_state=? WHERE root_key=?',
                                         (json.dumps(state,ensure_ascii=False),job['root_key']))
             if op['kind']=='create':
@@ -509,7 +514,8 @@ class FollowupStoreMixin:
         with self._lock, self.connection:
             return self._register_managed_issue_sql(first, group_key, case_key, number, repo, issue, analysis, source_ids, images, documents)
 
-    def _register_managed_issue_sql(self, first, group_key, case_key, number, repo, issue, analysis, source_ids, images, documents):
+    def _register_managed_issue_sql(self, first, group_key, case_key, number, repo, issue, analysis, source_ids, images,
+                                    documents, *, published=None):
         import hashlib
         from .models import utf8_valid
         if not utf8_valid(issue.body) or not utf8_valid(issue.title):
@@ -517,6 +523,11 @@ class FollowupStoreMixin:
         root_key=f"{first.chat_id}:{group_key or case_key}"
         snapshot=dict(issue_number=number,repo=repo,title=issue.title,body_sha=hashlib.sha256(issue.body.encode('utf-8')).hexdigest(),
                       source_ids=list(source_ids),analysis=analysis,images=list(images),documents=list(documents),owned_labels=list(issue.labels))
+        if published:
+            snapshot.update(published)
+            proof=PublishedEvidence.from_snapshot(snapshot)
+            proof.binding(repo,number,f'<!-- tg:{first.chat_id}:{first.message_id} -->')
+            proof.verify_body(issue.body)
         self.connection.execute("""INSERT OR IGNORE INTO followup_roots
             (root_key,chat_id,source_message_id,group_key,case_key,issue_number) VALUES (?,?,?,?,?,?)""",
             (root_key,first.chat_id,first.message_id,group_key,case_key,number))
@@ -527,7 +538,45 @@ class FollowupStoreMixin:
             state['created_title']=issue.title
             self.connection.execute('UPDATE followup_roots SET context_state=? WHERE root_key=?',
                                     (json.dumps(state,ensure_ascii=False),root_key))
+        elif published and state['managed_snapshot'] != snapshot:
+            return False
         self.project_topics(first.chat_id,case_key)
+
+    @_locked
+    def managed_refresh_evidence(self, job, payload, repo, *, check_candidate=False):
+        """Bind a planned refresh to the currently managed snapshot and its original publication."""
+        row=self.connection.execute('SELECT * FROM followup_roots WHERE root_key=?',
+                                    (job['root_key'],)).fetchone()
+        if row is None:
+            raise PublishedEvidenceError('Managed issue changed before refresh')
+        state=json.loads(row['context_state'])
+        snapshot=state.get('managed_snapshot')
+        if (not isinstance(snapshot,dict) or snapshot.get('body_sha')!=payload['expected_sha']
+                or snapshot.get('title')!=payload['expected_title'] or snapshot.get('issue_number')!=payload['number']
+                or row['issue_number']!=payload['number'] or str(snapshot.get('repo','')).casefold()!=repo.casefold()
+                or snapshot.get('owned_labels')!=payload.get('expected_labels') or payload.get('expected_labels') is None
+                or json.loads(row['siblings']) or row['split_plan']):
+            raise PublishedEvidenceError('Managed issue changed before refresh')
+        proof=prove_snapshot(self.connection,row,snapshot)
+        if check_candidate:
+            marker=f"<!-- tg:{row['chat_id']}:{row['source_message_id']} -->"
+            body, new=payload['body'], payload['new_snapshot']
+            if (type(body) is not str or len(body)>BODY_MAX_CHARS
+                    or payload.get('marker')!=marker or body.partition('\n')[0]!=marker
+                    or new.get('body_sha')!=digest(body) or new.get('issue_number')!=payload['number']
+                    or str(new.get('repo','')).casefold()!=repo.casefold() or new.get('title')!=payload['title']
+                    or new.get('owned_labels')!=payload['labels']):
+                raise PublishedEvidenceError('Prepared refresh does not match its managed snapshot')
+            updated=PublishedEvidence.from_snapshot(new)
+            if proof is None:
+                if updated is not None:
+                    raise PublishedEvidenceError('Refresh cannot introduce published Evidence')
+                checked_suffix(body)
+            else:
+                if updated != replace(proof,body_sha=new['body_sha']):
+                    raise PublishedEvidenceError('Refresh changed the published Evidence receipt')
+                updated.verify_body(body)
+        return state,snapshot,proof
 
     def materialize_followup_operation(self, job, op, payload):
         with self._lock,self.connection:

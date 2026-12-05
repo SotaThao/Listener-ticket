@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 from uuid import uuid4
 
 from . import code_repro_store, document_reader, evidence_format, group_notices
+from .published_evidence import compose_creation_body
 from . import rules_creation_store as creation
 from .decision_rules import Field
 from .issue_format import format_issue
@@ -296,14 +297,14 @@ def _issue_plan(intent, plan, messages, *, preview=False, include_evidence=True,
                                                                stored_pins=pins, provenance=provenance):
                     evidence = saved
 
-    def minimal_base(_budget):
+    def minimal_base():
         return format_issue(anchor, classification, 'rule', False, case_messages=[anchor],
                             max_quoted=1, details=details, rule_id=plan['rule'],
                             **({'public_repro': True} if not preview else {})).body
 
-    body = evidence_format.compose_body(
-        issue.body, evidence, render_base=None if private_chat else minimal_base)
-    return classification, details, replace(issue, body=body)
+    body, published = compose_creation_body(
+        issue.body, evidence, intent['run_id'], minimal_base=None if private_chat else minimal_base)
+    return classification, details, replace(issue, body=body), published
 
 
 def _load_owned_sources(pipeline, connection, intent, plan):
@@ -345,7 +346,7 @@ def _creation_authorized(pipeline, intent, plan):
 
 def _complete_preview(pipeline, connection, intent, plan, messages):
     store, pending = pipeline.store, pipeline.rules_pending
-    classification, _, issue = _issue_plan(intent, plan, messages, preview=True)
+    classification, _, issue, _ = _issue_plan(intent, plan, messages, preview=True)
     body_sha = hashlib.sha256(issue.body.encode()).hexdigest()
     topic, intent_id = intent['topic_id'], intent['intent_id']
     result = Decision('dry_run_issue', 'rule', classification, case_key=topic, reason='rules_repro_preview')
@@ -484,14 +485,15 @@ def _assign_creation(pipeline, intent, members):
     return dict(intent, state='posting', write_kind='create', case_key=case, group_key=group)
 
 
-def _body_receipt(issue, source):
+def _body_receipt(issue, source, published):
     marker = f'<!-- tg:{source.chat_id}:{source.message_id} -->'
     if issue.body.partition('\n')[0] != marker:
         raise ValueError('creation body source marker changed')
-    return dict(sha=hashlib.sha256(issue.body.encode()).hexdigest(), marker=marker, labels=list(issue.labels))
+    return dict(sha=hashlib.sha256(issue.body.encode()).hexdigest(), marker=marker, labels=list(issue.labels),
+                **{key: published[key] for key in ('evidence_run_id', 'evidence_sha') if key in published})
 
 
-def _record_created_issue(pipeline, intent, plan, messages, members, issue, classification, details, number, media):
+def _record_created_issue(pipeline, intent, plan, messages, members, issue, classification, details, number, media, published):
     from .rules_intake import _settle_parent_pull_sql
 
     store = pipeline.store
@@ -507,6 +509,10 @@ def _record_created_issue(pipeline, intent, plan, messages, members, issue, clas
                       summary=classification.summary, priority=classification.priority, actionable=True,
                       verdict='ticket', key_message_ids=[], missing_info=[], details=details)
     with store.transaction() as connection:
+        reserved = connection.execute('SELECT body_receipt FROM rules_creation_intents WHERE intent_id=?',
+                                      (intent['intent_id'],)).fetchone()
+        if reserved is None or json.loads(reserved[0]) != _body_receipt(issue, source, published):
+            raise RulesHalt('creation body reservation changed; Owner inspection required')
         store._finish_message_sql(source, result)
         changed = connection.execute("""UPDATE cases SET issue_number=?,issue_url=?
             WHERE case_key=? AND status='analyzing' AND github_called_at IS NOT NULL
@@ -518,22 +524,25 @@ def _record_created_issue(pipeline, intent, plan, messages, members, issue, clas
             local = [item for item in messages if item.chat_id == source.chat_id]
             _settle_parent_pull_sql(store, source, intent['topic_id'], case, group,
                                    local, pulled, result)
-        store._register_managed_issue_sql(source, group, case, number, intent['repo'], issue, projection,
-                                          [item.message_id for item in members], images, documents)
-        _move_intent(store, connection, intent, 'issue_proven',
-                     issue_receipt=dict(number=number, url=url, images=result.images, documents=result.documents))
+        if store._register_managed_issue_sql(source, group, case, number, intent['repo'], issue, projection,
+                                            [item.message_id for item in members], images, documents,
+                                            published=published) is False:
+            raise RulesHalt('creation managed receipt refused; Owner inspection required')
+        receipt = dict(number=number, url=url, images=result.images, documents=result.documents)
+        receipt.update({key: published[key] for key in ('evidence_run_id', 'evidence_sha') if key in published})
+        _move_intent(store, connection, intent, 'issue_proven', issue_receipt=receipt)
         proven = connection.execute('SELECT * FROM rules_creation_intents WHERE intent_id=?',
                                      (intent['intent_id'],)).fetchone()
         _creation_effect_proof(connection, proven)
     return result
 
 
-def _post_redacted_issue(pipeline, intent, plan, messages, members, issue, classification, details, media):
+def _post_redacted_issue(pipeline, intent, plan, messages, members, issue, classification, details, media, published):
     """Only the caller with the exact committed body reservation may call the issue transport."""
     store = pipeline.store
     source = messages[0]
     if not store.reserve_github_call(source, pipeline.config.max_issues_per_hour,
-                                     intent_id=intent['intent_id'], body_receipt=_body_receipt(issue, source)):
+                                     intent_id=intent['intent_id'], body_receipt=_body_receipt(issue, source, published)):
         _creation_retry(store, intent, 'issue_quota_or_reservation')
         return None
     try:
@@ -541,7 +550,7 @@ def _post_redacted_issue(pipeline, intent, plan, messages, members, issue, class
         if type(number) is not int or number <= 0:
             raise ValueError('unverified issue number')
         return _record_created_issue(pipeline, intent, plan, messages, members, issue,
-                                     classification, details, number, media)
+                                     classification, details, number, media, published)
     except Exception as error:
         with store.transaction() as connection:
             _move_intent(store, connection, intent, 'ambiguous')
@@ -705,14 +714,14 @@ def _resume_live_creation(pipeline, intent, plan, messages, exact):
                                      document_reads=plan['document_reads'], intent_id=intent['intent_id'])
         try:
             private_chat = source_evidence_allowed and getattr(pipeline, 'private_creation_chat_allowed', False) is True
-            classification, details, issue = _issue_plan(intent, plan, messages,
+            classification, details, issue, published = _issue_plan(intent, plan, messages,
                 include_evidence=pipeline.config.code_repro.enabled, media=media,
                 source_evidence_allowed=source_evidence_allowed, private_chat=private_chat)
         except (ValueError, UnicodeError):
             escalation = True
         if not escalation:
             result = _post_redacted_issue(pipeline, intent, plan, messages, members, issue,
-                                          classification, details, media)
+                                          classification, details, media, published)
             if result is None:
                 return None
             intent = dict(intent, state='issue_proven')

@@ -1,6 +1,6 @@
 import copy
 import unittest
-from dataclasses import fields
+from dataclasses import asdict, fields
 from functools import partial
 
 from tg_triage.code_tools import ALLOWED_REFS, Pin, ReadLedger
@@ -8,7 +8,7 @@ from tg_triage.evidence_format import (
     BODY_MAX_CHARS, CONTRACT, EVIDENCE_MAX_BYTES, MAX_EXCERPTS, MAX_EXCERPT_LINES,
     MAX_FLOW, MAX_QUESTIONS, MAX_TEXT, EvidenceContractError, EvidenceTooLarge, ReproResult,
     code_link, compose_body, compute_delta, evidence_marker, render_evidence, render_update,
-    status_target, update_marker, validate_result,
+    published_create_projection, status_target, update_marker, validate_result,
 )
 
 
@@ -68,6 +68,18 @@ class EvidenceTests(unittest.TestCase):
             self.validate(raw_result() | {"conclusion": "need_info", "questions": []})
         one = self.validate(raw_result(), selected_modules={"be": ["unrelated-fixture"]})
         self.assertEqual(one.modules, ())
+
+    def test_published_baseline_ignores_locations_omitted_from_the_body(self):
+        result = self.validate(raw_result() | {'flow': [location(), location(line=4, symbol='OtherSlot')]})
+        full = self.render(result)
+        omitted = next(line for line in full.splitlines() if 'OtherSlot' in line)
+        guarded = full.replace(omitted + '\n', '').replace(evidence_marker('fixture-1'),
+                    '```\n' + omitted + '\n```\n\n' + evidence_marker('fixture-1'))
+        stored_pins = {name: asdict(pin) for name, pin in self.pins.items()}
+        published = published_create_projection(result, stored_pins, guarded)
+        self.assertEqual(len(published.flow), 1)
+        self.assertEqual(compute_delta(published, result)['added'][0]['symbol'], 'OtherSlot')
+        self.assertEqual(published_create_projection(result, stored_pins, None).flow, ())
 
     def test_only_proven_exact_locations_and_ranges_survive(self):
         payload = raw_result()

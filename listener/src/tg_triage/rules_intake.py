@@ -2977,9 +2977,19 @@ def _append_batch_group(pipeline,topic,members,decision,proofs,document_reads,*,
     if not _send_ops(pipeline,authority,topic,'other',active().render('group-replies.md','followup.updated')+'\n'+expected):
         from .rules_pending_store import RulesHalt
         raise RulesHalt('comment notice unavailable; Owner inspection required')
-    pipeline.rules_pending.finish_append(authority.chat_id,authority.message_id,topic)
+    _finish_append(pipeline, authority, topic, members)
     pipeline.rules_pending.close(topic,'CLOSED')
     return Decision('followup','rule',case_key=target['case_key'],issue_number=number,issue_url=expected,reason=decision.rule)
+
+
+def _finish_append(pipeline, authority, topic, members):
+    if pipeline.config.mode == 'live' and pipeline.config.code_repro.enabled:
+        pipeline.rules_pending.finish_append(
+            authority.chat_id, authority.message_id, topic,
+            repro_sources=tuple((member.chat_id, member.message_id) for member in members),
+            ops_chat_id=pipeline.config.telegram.ops_chat_id)
+    else:
+        pipeline.rules_pending.finish_append(authority.chat_id, authority.message_id, topic)
 
 
 def _map_append_proven(pipeline,members,number,expected,target,*,title=None):
@@ -3632,7 +3642,7 @@ def _process_source_reply_inner(pipeline,message,*,held=False):
     if not _send_ops(pipeline,message,topic,'other',active().render('group-replies.md','followup.updated')+'\n'+expected):
         from .rules_pending_store import RulesHalt
         raise RulesHalt('comment notice unavailable; Owner inspection required')
-    pending.finish_append(message.chat_id,message.message_id,topic)
+    _finish_append(pipeline, message, topic, [message])
     pending.close(topic,'CLOSED'); pending.finish_attempt(topic,attempt,success=True)
     return Decision('followup','rule',case_key=target['case_key'],issue_number=number,issue_url=expected,reason=decision.rule)
 

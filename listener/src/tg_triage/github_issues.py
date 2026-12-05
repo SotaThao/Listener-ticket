@@ -22,7 +22,7 @@ class GitHubConflict(GitHubError):
 
 
 class GitHubNotSent(GitHubError):
-    """Refresh definitely did not send a PATCH."""
+    """The requested write definitely did not take effect."""
 
 
 class GitHubReadbackHTTPError(GitHubError):
@@ -89,7 +89,7 @@ class GitHubIssues:
         except (ValueError, TypeError, KeyError):
             raise GitHubError("GitHub returned an invalid response") from None
 
-    def add_comment(self, issue_number, body):
+    def add_comment(self, issue_number, body, *, evidence=False):
         """Append once; the caller durably reserves this POST and never retries unknown outcomes."""
         if type(issue_number) is not int or issue_number <= 0 or not isinstance(body, str) or not body.strip():
             raise ValueError("Invalid issue comment")
@@ -107,7 +107,10 @@ class GitHubIssues:
                 raise ValueError
             return comment_id
         except HTTPError as error:
+            status = error.code
             error.close()
+            if evidence and status in (400, 401, 403, 404, 410, 422, 429):
+                raise GitHubNotSent('GitHub rejected the evidence comment') from None
             raise GitHubError("GitHub comment HTTP failure") from None
         except (URLError, OSError, ValueError, TypeError):
             raise GitHubError("GitHub comment result is unknown") from None
@@ -146,7 +149,8 @@ class GitHubIssues:
         except (URLError,OSError,ValueError,TypeError,AttributeError):
             raise GitHubError('GitHub refresh result is unknown') from None
 
-    def refresh_issue(self, number, expected_sha, expected_title, marker, issue, *, expected_labels):
+    def refresh_issue(self, number, expected_sha, expected_title, marker, issue, *, expected_labels,
+                      expected_evidence=None):
         """One guarded PATCH and readback; caller reserves the operation before invoking."""
         if not issue.labels or not set(issue.labels)<=LABELS:
             raise ValueError('Invalid managed issue labels')
@@ -160,6 +164,22 @@ class GitHubIssues:
             raise GitHubConflict('Closed issue cannot be refreshed')
         if digest!=expected_sha or current['title']!=expected_title or marker not in current['body']:
             raise GitHubConflict('Issue has manual changes or wrong source')
+        from .evidence_format import BODY_MAX_CHARS
+        from .published_evidence import PublishedEvidence, PublishedEvidenceError, checked_suffix
+        try:
+            if len(issue.body)>BODY_MAX_CHARS:
+                raise PublishedEvidenceError('Issue body exceeds the write limit')
+            if expected_evidence is None:
+                checked_suffix(current['body'])
+                checked_suffix(issue.body)
+            elif isinstance(expected_evidence,PublishedEvidence):
+                expected_evidence.binding(self.repo,number,marker)
+                expected_evidence.verify_body(current['body'])
+                expected_evidence.verify_body(issue.body,current=False)
+            else:
+                raise PublishedEvidenceError('Invalid refresh Evidence receipt')
+        except PublishedEvidenceError:
+            raise GitHubConflict('Published Evidence could not be verified') from None
         labels=[label.get('name') if isinstance(label,dict) else label for label in current.get('labels',[])]
         labels=[label for label in labels if isinstance(label,str)]
         if set(labels)&LABELS != set(expected_labels):
@@ -192,13 +212,14 @@ class GitHubIssues:
             raise GitHubError('Created issue readback did not verify')
         return number
 
-    def _readback_get(self, path: str) -> tuple[object, str]:
+    def _readback_get(self, path: str, *, viewer=False) -> tuple[object, str]:
         """Bounded GET for worker reads, independent of the thinking turn."""
         from http.client import HTTPException
 
         try:
+            resource = "/user" if viewer else f"/repos/{self.repo}" + (f"/{path}" if path else "")
             request = Request(
-                f"https://api.github.com/repos/{self.repo}" + (f"/{path}" if path else ""),
+                "https://api.github.com" + resource,
                 method="GET",
                 headers={"Authorization": f"Bearer {self._token}",
                          "Accept": "application/vnd.github+json",
@@ -227,6 +248,83 @@ class GitHubIssues:
             raise GitHubReadbackHTTPError(status) from None
         except (URLError, OSError, HTTPException, ValueError, TypeError, RecursionError):
             raise GitHubError("GitHub readback result is unknown") from None
+
+    def authenticated_comment_author(self) -> str:
+        data, _ = self._readback_get('', viewer=True)
+        login = data.get('login') if isinstance(data, dict) else None
+        if not isinstance(login, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9-]{0,38}', login):
+            raise GitHubError('GitHub authenticated author could not be verified')
+        return login.casefold()
+
+    def read_repro_ticket(self, number, *, cancel, timeout):
+        """Read the host-selected issue with a cancellable total deadline."""
+        import socket
+        import threading
+        import time
+        from http.client import HTTPException
+
+        from .thinking_transport import DeadlineHTTPS, ProviderError, _addresses
+
+        if type(number) is not int or number <= 0 or cancel.is_set():
+            raise GitHubError('GitHub ticket read unavailable')
+        host = 'api.github.com'
+        deadline = time.monotonic() + timeout
+        finished = threading.Event()
+        connection = response = monitor = None
+        try:
+            address = _addresses(host, deadline)[0]
+            if cancel.is_set():
+                raise ValueError
+            connection = DeadlineHTTPS(host, address, deadline)
+            connection.connect()
+            sock = connection.sock
+
+            def interrupt():
+                while not finished.is_set():
+                    remaining = deadline - time.monotonic()
+                    if cancel.is_set() or remaining <= 0:
+                        try:
+                            sock.shutdown(socket.SHUT_RDWR)
+                        except OSError:
+                            pass
+                        return
+                    finished.wait(min(0.05, remaining))
+
+            monitor = threading.Thread(target=interrupt, daemon=True)
+            monitor.start()
+            if cancel.is_set() or time.monotonic() >= deadline:
+                raise ValueError
+            connection.request('GET', f'/repos/{self.repo}/issues/{number}', headers={
+                'Authorization': f'Bearer {self._token}', 'Accept': 'application/vnd.github+json',
+                'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'tg-triage',
+            })
+            response = connection.getresponse()
+            if response.status != 200:
+                raise ValueError
+            cap = 1024 * 1024
+            raw = response.read(cap + 1)
+            if len(raw) > cap or cancel.is_set() or time.monotonic() >= deadline:
+                raise ValueError
+            data = json.loads(raw)
+            expected = f'https://github.com/{self.repo}/issues/{number}'
+            if (not isinstance(data, dict) or type(data.get('number')) is not int or data['number'] != number
+                    or str(data.get('html_url', '')).casefold() != expected.casefold() or 'pull_request' in data
+                    or data.get('state') not in ('open', 'closed') or not isinstance(data.get('title'), str)
+                    or data.get('body') is not None and not isinstance(data['body'], str)):
+                raise ValueError
+            body = (data.get('body') or '').encode('utf-8')
+            return dict(number=number, repo=self.repo, state=data['state'], title=data['title'][:600],
+                        body=body[:4096].decode('utf-8', errors='ignore'), body_truncated=len(body) > 4096)
+        except (OSError, ProviderError, HTTPException, ValueError, TypeError, RecursionError):
+            raise GitHubError('GitHub ticket read unavailable') from None
+        finally:
+            finished.set()
+            if monitor is not None:
+                monitor.join()
+            if response is not None:
+                response.close()
+            if connection is not None:
+                connection.close()
 
     def private_creation_destination_verified(self) -> bool:
         """Confirm the exact private repo whose Owner approved complete chat quotes."""

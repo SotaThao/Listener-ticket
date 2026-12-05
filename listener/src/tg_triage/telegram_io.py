@@ -920,11 +920,13 @@ async def graceful_shutdown(client, worker_task, *, timeout=SHUTDOWN_SECONDS, fo
 
 
 def _make_repro_worker(config, pipeline, client, loop, on_terminal, arbiter, git_home):
+    from .assistant_errors import ToolUnavailable
     from .assistant_local import MAX_IMAGE_BYTES
     from .attachments import AttachmentProcessor
     from .code_repro import ReproWorker
     from .code_repro_knowledge import load_knowledge
     from .code_repro_turn import run_turn
+    from .github_issues import GitHubError
     from .repro_rpc import bind_repro_chat
 
     timeout = config.code_repro.tool_call_timeout_s
@@ -945,10 +947,21 @@ def _make_repro_worker(config, pipeline, client, loop, on_terminal, arbiter, git
             finally:
                 prepared.close()
 
+    ticket_loader = None
+    github = getattr(pipeline, 'github', None)
+    if config.mode == 'live' and config.gh_token and hasattr(github, 'read_repro_ticket'):
+        def ticket_loader(repo, number, *, cancel):
+            if repo.casefold() != config.gh_repo.casefold():
+                raise ToolUnavailable('Unverified repro ticket')
+            try:
+                return github.read_repro_ticket(number, cancel=cancel, timeout=min(15, timeout))
+            except GitHubError:
+                raise ToolUnavailable('Repro ticket unavailable') from None
+
     chat = bind_repro_chat(config, arbiter, pipeline.store)
     return ReproWorker(config, pipeline.store, run_turn=partial(run_turn, chat=chat),
                        knowledge_loader=load_knowledge, git=shutil.which("git") or "", git_home=git_home,
-                       on_terminal=on_terminal, image_loader=image_loader)
+                       on_terminal=on_terminal, image_loader=image_loader, ticket_loader=ticket_loader)
 
 
 async def _supervise_repro(repro, stop):
@@ -957,6 +970,33 @@ async def _supervise_repro(repro, stop):
             await _in_thread(repro.tick)
         except sqlite3.OperationalError:
             LOG.warning("Code repro supervisor could not check the durable queue")
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=1)
+        except TimeoutError:
+            pass
+
+
+def _make_repro_effects(config, pipeline, stop):
+    github = getattr(pipeline, 'github', None)
+    if (config.mode != 'live' or github is None or not config.gh_token
+            or getattr(pipeline, 'rules_pending', None) is None):
+        return ()
+    from .code_repro_board import BoardWorker
+    from .code_repro_comments import CommentWorker
+    from .github_projects import GitHubProjects
+    from .secret_verify import ProjectsCapabilityProbe
+
+    return (BoardWorker(pipeline.store, github, GitHubProjects(config.gh_token), config,
+                        capability=ProjectsCapabilityProbe(config.gh_token), stopped=stop.is_set),
+            CommentWorker(pipeline.store, github, config, stopped=stop.is_set))
+
+
+async def _supervise_repro_effect(effect, stop):
+    while not stop.is_set():
+        try:
+            await _in_thread(effect.tick)
+        except Exception as error:
+            LOG.warning('Code repro effect worker=%s exception=%s', type(effect).__name__, type(error).__name__)
         try:
             await asyncio.wait_for(stop.wait(), timeout=1)
         except TimeoutError:
@@ -989,6 +1029,7 @@ async def run(config, pipeline):
     tasks = []
     worker_task = None
     notice_task = None
+    effect_tasks = []
     repro = None
     git_home = None
     sweep_wake = None
@@ -1063,6 +1104,9 @@ async def run(config, pipeline):
                  asyncio.create_task(client.run_until_disconnected()), stopper]
         if repro is not None:
             tasks.append(asyncio.create_task(_supervise_repro(repro, stop)))
+        effect_tasks = [asyncio.create_task(_supervise_repro_effect(effect, stop))
+                        for effect in _make_repro_effects(config, pipeline, stop)]
+        tasks.extend(effect_tasks)
         done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         if stopper in done:
             return
@@ -1077,13 +1121,18 @@ async def run(config, pipeline):
             if notice_task is not None:
                 notice_task.cancel()
                 await asyncio.gather(notice_task, return_exceptions=True)
-            if repro is None:
+            if repro is None and not effect_tasks:
                 await graceful_shutdown(client, worker_task)
             else:
-                repro_join = asyncio.create_task(_in_thread(repro.close, SHUTDOWN_SECONDS))
-                draining = [repro_join] if worker_task is None else [worker_task, repro_join]
+                draining = list(effect_tasks)
+                repro_join = None
+                if worker_task is not None:
+                    draining.append(worker_task)
+                if repro is not None:
+                    repro_join = asyncio.create_task(_in_thread(repro.close, SHUTDOWN_SECONDS))
+                    draining.append(repro_join)
                 await graceful_shutdown(client, asyncio.gather(*draining, return_exceptions=True))
-                if repro_join.result() is not True:
+                if repro_join is not None and repro_join.result() is not True:
                     LOG.error("Code repro shutdown deadline exceeded")
                     os._exit(1)
                 if worker_task is not None:

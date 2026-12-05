@@ -4,7 +4,7 @@ import math
 import re
 import unicodedata
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from urllib.parse import quote
 
 from .code_catalog import _ID
@@ -281,18 +281,48 @@ def _link_label(target, path, first, last, pins):
     return f"{_TARGET[target]} [{_safe(path)}:{suffix}]({code_link(target, pins[target].sha40, path, first, last)})"
 
 
+def _location_text(row, pins, *, notes=True):
+    text = _link_label(row['target'], row['path'], row['line'], row['line'], pins)
+    if row.get('symbol'):
+        text += ' · ' + _safe(row['symbol'])
+    if notes and row.get('note'):
+        text += ' — ' + _safe(row['note'])
+    return text
+
+
 def _location_lines(rows, pins, ledger, *, notes=True):
     rendered = []
     for row in rows:
         target, path, number = row["target"], row["path"], row["line"]
         if _proven(ledger, pins, target, path, number, number):
-            text = _link_label(target, path, number, number, pins)
-            if row.get("symbol"):
-                text += " · " + _safe(row["symbol"])
-            if notes and row.get("note"):
-                text += " — " + _safe(row["note"])
-            rendered.append(text)
+            rendered.append(_location_text(row, pins, notes=notes))
     return rendered
+
+
+def published_create_projection(result, stored_pins, block):
+    """Carry only locations visible in the exact verified publication."""
+    if block is None:
+        return replace(result, flow=(), change_points=(), excerpts=())
+    pins = {target: Pin(**raw) for target, raw in stored_pins.items() if target in TARGETS}
+    if any(not _valid_pin(target, pin) for target, pin in pins.items()):
+        raise EvidenceContractError('invalid_pin')
+    lines, fence = set(), None
+    for line in block.splitlines():
+        if fence is not None:
+            if line == fence:
+                fence = None
+        elif re.fullmatch(r'`{3,}', line):
+            fence = line
+        else:
+            lines.add(line)
+    flow = {re.sub(r'^[1-9][0-9]*\. ', '', line) for line in lines if re.match(r'^[1-9][0-9]*\. ', line)}
+    changes = {line[2:] for line in lines if line.startswith('- ')}
+    return replace(result,
+        flow=tuple(row for row in result.flow if row['target'] in pins and _location_text(row, pins) in flow),
+        change_points=tuple(row for row in result.change_points
+                            if row['target'] in pins and _location_text(row, pins) in changes),
+        excerpts=tuple(row for row in result.excerpts if row['target'] in pins and _link_label(
+            row['target'], row['path'], row['from'], min(row['to'], row['from'] + MAX_EXCERPT_LINES - 1), pins) in lines))
 
 
 def _snippet_rows(rows, pins, ledger, read_excerpt):
@@ -389,10 +419,13 @@ def knowledge_provenance(knowledge_sha=None, knowledge_mode=None):
     return f"\n\nNguồn tri thức {label} tại SHA `{knowledge_sha}`."
 
 
-def evidence_contains_secret(evidence, *, run_id, stored_pins, provenance):
+def evidence_contains_secret(evidence, *, run_id=None, job_id=None, stored_pins, provenance):
     """Scan all release text; exclude the exact host-generated receipt projections."""
     text, _, marker = evidence.rpartition("\n")
-    if marker != evidence_marker(run_id):
+    if (run_id is None) == (job_id is None):
+        return True
+    expected = evidence_marker(run_id) if run_id is not None else update_marker(job_id)
+    if marker != expected:
         return True
     if provenance and text.endswith(provenance + "\n"):
         text = text[:-len(provenance) - 1]
@@ -459,13 +492,16 @@ def render_evidence(result, *, run_id, pins=None, ledger=None, read_excerpt=None
 
 
 def render_update(previous, current, *, job_id, pins=None, ledger=None, read_excerpt=None,
-                  promoted=False, templates=None, tool_calls=None, elapsed_s=None, max_chars=BODY_MAX_CHARS):
+                  promoted=False, templates=None, tool_calls=None, elapsed_s=None, max_chars=BODY_MAX_CHARS,
+                  knowledge_sha=None, knowledge_mode=None):
     """Return no comment for a technical failure or unchanged proven outcome."""
     delta = compute_delta(previous, current)
     if delta is None:
         return None
     pins = {} if pins is None else pins
     rows = _location_lines(delta["added"], pins, ledger)
+    if len(rows) != len(delta['added']):
+        raise EvidenceContractError('unproven_delta')
     verified_new = bool(rows)
     if previous is None:
         rows.insert(0, "Lần trước chưa có kết quả xác minh trên code.")
@@ -486,7 +522,8 @@ def render_update(previous, current, *, job_id, pins=None, ledger=None, read_exc
     excerpts = tuple(row for row in current.excerpts if (row["target"], row["path"]) in new_files)
     snippets = _snippet_rows(excerpts, pins, ledger, read_excerpt) if verified_new else []
     return _fit(active() if templates is None else templates, "evidence-update.md", slots, snippets,
-                update_marker(job_id), max_chars, optional=("metrics",))
+                update_marker(job_id), max_chars, optional=("metrics",),
+                provenance=knowledge_provenance(knowledge_sha, knowledge_mode))
 
 
 def compose_body(base_body, evidence, *, render_smaller_evidence=None, render_base=None):
