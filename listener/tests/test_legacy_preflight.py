@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 from tg_triage.store import Store
 from tg_triage.rules_pending_store import RulesHalt,RulesPendingStore,check_before_recovery,local_binding_blockers
+from tg_triage import classification_log
 from tg_triage import code_repro_store as jobs
 from tg_triage import rules_creation_store as creation
 from tg_triage.legacy_preflight import DIAGNOSTIC_REGISTRY, REGISTRY, inspect,attachment_evidence
@@ -52,7 +53,7 @@ class LegacyPreflightTests(unittest.TestCase):
     def test_complete_known_family_registry_and_absent_is_never_zero(self):
         result=inspect(self.db)
         required='messages cases groups reconciliation attachments group_notices model_usage classification_runs classification_tool_calls classification_run_sources collection_batches collection_batch_messages followup_roots followup_jobs followup_operations followup_analysis_retries followup_episodes followup_episode_sources followup_job_sources autonomous_routes autonomous_confirmations autonomous_outages autonomous_clarifications autonomous_plans triage_topic_hydration triage_topics triage_topic_messages triage_topic_events triage_current_topics triage_current_topic_events rules_topics rules_sources rules_ops_replies rules_inflight_topics rules_deferred_ops rules_notices rules_decisions rules_batches rules_batch_groups rules_comments rules_append_completions rules_readonly_notices rules_lifecycle_questions rules_lifecycle_answers rules_related_episodes rules_legacy_transitions rules_legacy_releases thinking_decisions thinking_decision_events rules_related_receipts rules_analysis_reviews rules_analysis_review_members'.split()
-        required += 'rules_creation_intents rules_creation_sources rules_creation_deferred code_repro_jobs code_repro_runs code_repro_tool_calls'.split()
+        required += 'classification_model_calls rules_creation_intents rules_creation_sources rules_creation_deferred code_repro_jobs code_repro_runs code_repro_tool_calls'.split()
         self.assertEqual(set(required),set(result['inventory']))
         self.assertEqual('ABSENT_UNKNOWN',result['inventory']['rules_analysis_reviews']['schema'])
         self.assertIsNone(result['inventory']['rules_analysis_reviews']['total'])
@@ -69,6 +70,66 @@ class LegacyPreflightTests(unittest.TestCase):
             self.assertEqual(('accounting', 'SUPPORTED', 1), (row['family'], row['schema'], row['total']))
         self.assertEqual(0, result['unsupported_history']['nonempty_tables'])
         self.assertNotIn('PRIVATE', json.dumps(result))
+
+    def test_model_call_accounting_is_content_free_and_retains_other_holds(self):
+        self.change("UPDATE messages SET decision='chat'")
+        with closing(Store(self.db)) as store:
+            classification_log.record_model_call(
+                store, 1, 1, link='gpt', started_at=NOW.timestamp(), model='PRIVATE-fixture-model',
+                reasoning_text='PRIVATE-fixture-reasoning', content_text='PRIVATE-fixture-reply',
+                tool_calls_json='[{"fixture":"PRIVATE-fixture-tool"}]')
+            captured=store.connection.execute('SELECT reasoning_text,content_text,tool_calls_json FROM classification_model_calls').fetchone()
+            self.assertEqual(tuple(captured),('PRIVATE-fixture-reasoning','PRIVATE-fixture-reply','[{"fixture":"PRIVATE-fixture-tool"}]'))
+        before=self.db.read_bytes()
+        result=inspect(self.db)
+        row=result['inventory']['classification_model_calls']
+        self.assertEqual(('accounting','SUPPORTED',1,0),(row['family'],row['schema'],row['total'],row['invalid']))
+        self.assertTrue(row['validation_complete'])
+        self.assertEqual(result['recovery_gate'],'CLEAR')
+        self.assertEqual(result['unsupported_history']['nonempty_tables'],0)
+        check_before_recovery(self.db)
+        self.assertEqual(result['conversion']['stage'],'HOLD_HISTORY_REQUIRES_RECONCILIATION')
+        self.assertEqual(result['conversion']['codes'],['NONEMPTY_HISTORY'])
+        with self.assertRaisesRegex(RulesHalt,'history requires evidence-specific reconciliation'):
+            transition_pristine(self.db,self.attestation())
+        self.assertNotIn('PRIVATE',json.dumps(result))
+        self.assertEqual(self.db.read_bytes(),before)
+
+        self.change('CREATE TABLE "PRIVATE-unregistered"(payload TEXT)')
+        self.change('INSERT INTO "PRIVATE-unregistered" VALUES (?)',('PRIVATE-unregistered-row',))
+        result=inspect(self.db)
+        self.assertEqual(result['recovery_gate'],'HOLD')
+        self.assertIn('UNSUPPORTED_HISTORY',result['recovery_codes'])
+        self.assertEqual(result['unsupported_history']['nonempty_tables'],1)
+        self.assertNotIn('PRIVATE',json.dumps(result))
+
+        self.change('DROP TABLE "PRIVATE-unregistered"')
+        self.change("UPDATE messages SET decision='issue',github_called_at='2026-01-01'")
+        result=inspect(self.db)
+        self.assertEqual(result['recovery_gate'],'HOLD')
+        self.assertEqual(result['counts']['uncertain_issue_posts'],1)
+        self.assertEqual(result['unsupported_history']['nonempty_tables'],0)
+        with self.assertRaises(RulesHalt):check_before_recovery(self.db)
+
+    def test_model_call_accounting_requires_known_columns_and_primary_key(self):
+        self.change('INSERT INTO classification_model_calls (run_id,seq,link,started_at) VALUES (1,-1,?,0)',('gpt',))
+        result=inspect(self.db)
+        self.assertEqual(result['recovery_gate'],'UNKNOWN')
+        self.assertEqual(result['inventory']['classification_model_calls']['codes'],['INVALID_MODEL_CALL_KEY'])
+        self.change('ALTER TABLE classification_model_calls RENAME TO fixture_model_calls')
+        self.change('CREATE TABLE classification_model_calls AS SELECT * FROM fixture_model_calls')
+        self.change('DROP TABLE fixture_model_calls')
+        for code in ('INVALID_PRIMARY_KEY','MISSING_COLUMNS'):
+            with self.subTest(code=code):
+                result=inspect(self.db)
+                row=result['inventory']['classification_model_calls']
+                self.assertEqual((row['schema'],row['codes']),('UNKNOWN',[code]))
+                self.assertEqual(result['recovery_gate'],'UNKNOWN')
+                self.assertNotEqual(result['conversion']['stage'],'CANDIDATE_REQUIRES_ATTESTATION')
+                with self.assertRaises(RulesHalt):check_before_recovery(self.db)
+            if code=='INVALID_PRIMARY_KEY':
+                self.change('DROP TABLE classification_model_calls')
+                self.change('CREATE TABLE classification_model_calls(run_id INTEGER, seq INTEGER)')
 
     def test_terminal_notice_accounting_root_and_lineage_are_visible_blockers(self):
         cases=[('group_notices',"INSERT INTO group_notices(chat_id,message_id,kind,status,reserved_at,notice_message_id) VALUES(-1001234567890,42,'issue','sent','now',900)"),

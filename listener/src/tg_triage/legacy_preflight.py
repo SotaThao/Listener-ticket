@@ -13,10 +13,10 @@ MAX_JSON_BYTES=256*1024
 REGISTRY={}
 DIAGNOSTIC_REGISTRY={}
 def _register(family,names,required,status=None,terminal=(),pending=(),uncertain=(),json_fields=(),
-              *,registry=REGISTRY,nullable_json=None,checks=(),metadata=False):
+              *,registry=REGISTRY,nullable_json=None,checks=(),metadata=False,primary_key=()):
     for name in names.split():registry[name]=dict(family=family,required=set(required.split()),status=status,
         terminal=tuple(terminal),pending=tuple(pending),uncertain=tuple(uncertain),json_fields=tuple(json_fields),
-        enums={},text_fields=(),nullable_json=nullable_json,checks=checks,metadata=metadata)
+        enums={},text_fields=(),nullable_json=nullable_json,checks=checks,metadata=metadata,primary_key=primary_key)
 
 _register('core','messages','chat_id message_id decision github_called_at issue_number issue_url case_key group_key reason reply_to_id has_image has_document received_at',
     'decision',('chat','noise','issue','followup','needs_human','dry_run_issue','dry_run_needs_human','rate_limited'),
@@ -29,6 +29,11 @@ _register('core','group_notices','chat_id message_id kind status notice_message_
 _register('accounting','model_usage','id outcome')
 _register('accounting','classification_runs','run_id created_at chat_id rules_fingerprint')
 _register('accounting','classification_tool_calls','run_id seq tool')
+_register('accounting','classification_model_calls',
+    'run_id seq link model started_at latency_ms timeout_s finish_reason prompt_tokens completion_tokens '
+    'reasoning_tokens cached_tokens reasoning_text content_text tool_calls_json error_class schema_error_kind',
+    primary_key=('run_id','seq'),
+    checks=(('INVALID_MODEL_CALL_KEY',"typeof(run_id)='integer' AND run_id>0 AND typeof(seq)='integer' AND seq>=0"),))
 _register('accounting','classification_run_sources','run_id ordinal input_id chat_id message_id')
 _register('accounting','collection_batches','batch_id chat_id chat_label started_at status')
 _register('accounting','collection_batch_messages','batch_id message_id ordinal')
@@ -148,12 +153,17 @@ def _category(connection,name,spec,limit):
     """Stream JSON rows; None disables report row and cumulative byte budgets."""
     result=dict(family=spec['family'],schema='SUPPORTED',total=None,terminal=None,pending=None,uncertain=None,invalid=None,
                 validation_complete=True,truncated=False,codes=[])
-    result['total']=connection.execute('SELECT count(*) FROM '+_quoted(name)).fetchone()[0]
-    if not spec['required']<=_shape(connection,name):
+    table=_quoted(name)
+    total=connection.execute('SELECT count(*) FROM '+table).fetchone()[0];result['total']=total
+    shape=connection.execute('PRAGMA table_info('+table+')').fetchall()
+    columns={row[1] for row in shape}
+    if not spec['required']<=columns:
         result.update(schema='UNKNOWN',validation_complete=False,codes=['MISSING_COLUMNS']);return result
-    table=_quoted(name);total=connection.execute('SELECT count(*) FROM '+table).fetchone()[0];result['total']=total
+    if spec['primary_key']:
+        primary_key=tuple(row[1] for row in sorted(shape,key=lambda row:row[5]) if row[5])
+        if primary_key!=spec['primary_key']:
+            result.update(schema='UNKNOWN',validation_complete=False,codes=['INVALID_PRIMARY_KEY']);return result
     result.update(terminal=total,pending=0,uncertain=0,invalid=0,uncertain_posts=None)
-    columns=_shape(connection,name)
     ids={'chat_id','source_chat_id','message_id','source_id','anchor_id','source_message_id','anchor_message_id','answer_id','parent_number','issue_number','ref','ordinal'} & columns
     id_conditions=[]
     for field in ids:
