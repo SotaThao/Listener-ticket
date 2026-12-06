@@ -7,6 +7,7 @@ import http.client
 import json
 import logging
 import os
+import socket
 import subprocess
 import sys
 import time
@@ -395,7 +396,20 @@ def main(argv=None) -> int:
             result['templates'] = {'fingerprint': templates.fingerprint}
             if decision_rules is not None:
                 result['rules'] = {'fingerprint': decision_rules.fingerprint}
+            problem = None
+            if config.code_repro.transport == "app_server":
+                app = config.code_repro.app_server
+                has_unix = hasattr(socket, "AF_UNIX")
+                result["code_repro"]["app_server"].update(
+                    socket_exists=os.path.exists(app.socket), af_unix=has_unix)
+                if config.code_repro.enabled and not has_unix:
+                    problem = "code_repro.transport: app_server needs AF_UNIX, which this platform lacks"
+                elif config.code_repro.enabled and not result["code_repro"]["app_server"]["socket_exists"]:
+                    problem = f"code_repro.app_server.socket: {app.socket} does not exist"
             print(json.dumps(result, ensure_ascii=False, indent=2))
+            if problem is not None:
+                print(f"ConfigError: {problem}", file=sys.stderr)
+                return 2
             return 0
         if args.command == "run":
             # The shared model transport otherwise prefers a matching ambient override.

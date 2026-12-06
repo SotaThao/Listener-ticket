@@ -18,6 +18,7 @@ from . import secrets_store as secrets
 from .code_repro_store import MAX_CRASH_ATTEMPTS
 from .code_sync_status import DEFAULT_STATUS
 from .code_tools import ALLOWED_REFS, GITHUB_REPOS, TARGETS, GitTarget
+from .codex_app_relay import MODEL_RE
 from .evidence_format import EVIDENCE_MAX_BYTES
 
 
@@ -173,6 +174,27 @@ class CodeReproBoardConfig:
     define: str = "Define"
 
 
+REPRO_TRANSPORTS = ("router", "app_server")
+# A turn of the App Server adapter may use up to this long (codex_app_server._TURN_TIMEOUT_S; a test
+# keeps the two equal). A case must outlast two turns, so case_timeout_s lies in (110, 900].
+APP_SERVER_TURN_BUDGET_S = 55
+MIN_CASE_TIMEOUT_S = 2 * APP_SERVER_TURN_BUDGET_S
+MAX_CASE_TIMEOUT_S = 900
+
+
+@dataclass(frozen=True)
+class CodeReproAppServerConfig:
+    """Codex App Server transport for Code Repro. `socket` and `workspace` belong to the Linux host
+    that runs the bot, so they are POSIX paths. `model` is the App Server's own model code."""
+
+    socket: str = "/run/tg-triage-codex-app/app.sock"
+    workspace: str = "/var/lib/tg-triage-codex-workspace"
+    model: str = ""
+    case_timeout_s: float = 135
+    max_turns: int = 8
+    max_images: int = 2
+
+
 def _default_repro_repos() -> tuple[GitTarget, ...]:
     return tuple(GitTarget(name, Path("/data/repos") / GITHUB_REPOS[name].split("/")[1],
                            GITHUB_REPOS[name], ALLOWED_REFS[name]) for name in TARGETS)
@@ -198,6 +220,8 @@ class CodeReproConfig:
     evidence_max_bytes: int = EVIDENCE_MAX_BYTES
     repos: tuple[GitTarget, ...] = field(default_factory=_default_repro_repos)
     board: CodeReproBoardConfig = field(default_factory=CodeReproBoardConfig)
+    transport: str = "router"
+    app_server: CodeReproAppServerConfig = field(default_factory=CodeReproAppServerConfig)
 
 
 @dataclass(frozen=True)
@@ -561,6 +585,42 @@ def _validate_model_base_url(provider, base_url):
         raise ConfigError("model.base_url: invalid endpoint") from None
 
 
+def _parse_repro_app_server(table, transport) -> CodeReproAppServerConfig:
+    """`[code_repro.app_server]`: values only. Whether the socket exists or AF_UNIX is available
+    is a host check (`check-config`, worker creation), never a parse-time one."""
+    prefix = "code_repro.app_server"
+    if table.keys() - CodeReproAppServerConfig.__dataclass_fields__.keys():
+        raise ConfigError(f"{prefix}: unknown configuration key")
+    defaults = CodeReproAppServerConfig()
+
+    def posix_path(key):
+        value = _string(table, key, f"{prefix}.{key}", default=getattr(defaults, key))
+        if not PurePosixPath(value).is_absolute():
+            raise ConfigError(f"{prefix}.{key}: expected absolute POSIX path")
+        return value
+
+    model = _string(table, "model", f"{prefix}.model", empty=True, default=defaults.model)
+    if transport == "app_server" and not model:
+        raise ConfigError(f"{prefix}.model: required when code_repro.transport is app_server")
+    # The same pattern the relay applies, so no model it would refuse gets past the config check.
+    # An empty model stays valid on the router transport, where this table is unused.
+    if model and not MODEL_RE.fullmatch(model):
+        raise ConfigError(f"{prefix}.model: expected 1..128 characters from A-Z a-z 0-9 . _ : -")
+    timeout = table.get("case_timeout_s", defaults.case_timeout_s)
+    _number(timeout, f"{prefix}.case_timeout_s", MIN_CASE_TIMEOUT_S, MAX_CASE_TIMEOUT_S)
+    if timeout <= MIN_CASE_TIMEOUT_S:
+        raise ConfigError(f"{prefix}.case_timeout_s: expected number above {MIN_CASE_TIMEOUT_S} "
+                          f"and at most {MAX_CASE_TIMEOUT_S}")
+    turns = _integer(table.get("max_turns", defaults.max_turns), f"{prefix}.max_turns", 3)
+    if turns > 16:
+        raise ConfigError(f"{prefix}.max_turns: expected integer 3..16")
+    images = _integer(table.get("max_images", defaults.max_images), f"{prefix}.max_images", 0)
+    if images > 4:
+        raise ConfigError(f"{prefix}.max_images: expected integer 0..4")
+    return CodeReproAppServerConfig(socket=posix_path("socket"), workspace=posix_path("workspace"),
+                                    model=model, case_timeout_s=timeout, max_turns=turns, max_images=images)
+
+
 def _parse_code_repro(data: dict) -> CodeReproConfig:
     def reject_unknown(table, allowed, name):
         if table.keys() - allowed:
@@ -601,6 +661,10 @@ def _parse_code_repro(data: dict) -> CodeReproConfig:
         raise ConfigError("code_repro.board.owner_type: expected user or organization")
     board_config = CodeReproBoardConfig(enabled=flag(board, "code_repro.board"), **labels,
         number=_integer(board.get("number", CodeReproBoardConfig.number), "code_repro.board.number"))
+    transport = _string(table, "transport", "code_repro.transport", default=CodeReproConfig.transport)
+    if transport not in REPRO_TRANSPORTS:
+        raise ConfigError("code_repro.transport: expected router or app_server")
+    app_server = _parse_repro_app_server(_optional_table(table, "app_server"), transport)
     cap = _integer(table.get("evidence_max_bytes", EVIDENCE_MAX_BYTES), "code_repro.evidence_max_bytes")
     if cap > EVIDENCE_MAX_BYTES:
         raise ConfigError("code_repro.evidence_max_bytes: exceeds Evidence limit")
@@ -630,7 +694,7 @@ def _parse_code_repro(data: dict) -> CodeReproConfig:
         models=assistant_models(table.get("models", list(CodeReproConfig.models)), field_name="code_repro.models"),
         stall_rounds=_integer(table.get("stall_rounds", CodeReproConfig.stall_rounds), "code_repro.stall_rounds"),
         max_crash_attempts=crash_limit, evidence_max_bytes=cap, repos=tuple(repos), board=board_config,
-        **digests, **knowledge_paths, **timings)
+        transport=transport, app_server=app_server, **digests, **knowledge_paths, **timings)
 
 
 def _parse_config(data, env, *, include_admin):

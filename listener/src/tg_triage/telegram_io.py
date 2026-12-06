@@ -958,8 +958,13 @@ def _make_repro_worker(config, pipeline, client, loop, on_terminal, arbiter, git
             except GitHubError:
                 raise ToolUnavailable('Repro ticket unavailable') from None
 
-    chat = bind_repro_chat(config, arbiter, pipeline.store)
-    return ReproWorker(config, pipeline.store, run_turn=partial(run_turn, chat=chat),
+    if config.code_repro.transport == "app_server":
+        from .repro_app_server import bind_app_server_turn
+
+        turn = bind_app_server_turn(config, pipeline.store)
+    else:
+        turn = partial(run_turn, chat=bind_repro_chat(config, arbiter, pipeline.store))
+    return ReproWorker(config, pipeline.store, run_turn=turn,
                        knowledge_loader=load_knowledge, git=shutil.which("git") or "", git_home=git_home,
                        on_terminal=on_terminal, image_loader=image_loader, ticket_loader=ticket_loader)
 

@@ -1,0 +1,353 @@
+import re
+import sqlite3
+import threading
+import unittest
+from contextlib import contextmanager
+from dataclasses import replace
+from functools import partial
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, create_autospec, patch
+
+from tg_triage import code_repro_turn, telegram_io
+from tg_triage.code_repro_turn import TurnOutcome
+from tg_triage.codex_app_server import connect_app_server_chat
+from tg_triage.config import CodeReproAppServerConfig, CodeReproConfig
+from tg_triage.repro_app_server import bind_app_server_turn
+from tg_triage.router_transport import RouterError, RouterReply
+from tg_triage.store import Store
+from tests.helpers import config
+
+MODEL = "fixture-app-model"
+ROUTER_MODELS = ("cx/gpt-6.1-sol", "ag/gemini-3.8-flash-medium")
+COUNTER_KEYS = {"model_calls", "tool_calls", "compactions", "files_read", "lines_read"}
+APP = CodeReproAppServerConfig(socket="/run/fixture/app.sock", workspace="/var/lib/fixture-workspace",
+                               model=MODEL, case_timeout_s=120, max_turns=7, max_images=3)
+
+
+def reply(text="done"):
+    return RouterReply(text, (), "stop", 0, 0, None, 0, MODEL, 1)
+
+
+class FakeChat:
+    max_request_bytes = 262144 - 1234
+
+    def __init__(self, result=None, error=None):
+        self.calls, self.result, self.error = [], result or reply(), error
+
+    def measure(self, model, messages, schemas, choice):
+        return 7
+
+    def __call__(self, model, messages, **options):
+        self.calls.append((model, messages, options))
+        if self.error is not None:
+            raise self.error
+        return self.result
+
+
+class FakeConnect:
+    """Stands in for `connect_app_server_chat` and records its whole lifetime."""
+
+    def __init__(self, chat=None, enter_error=None):
+        self.chat = chat if chat is not None else FakeChat()
+        self.enter_error, self.calls, self.events = enter_error, [], []
+
+    def __call__(self, *args, **kwargs):
+        self.calls.append((args, kwargs))
+        return self._open()
+
+    @contextmanager
+    def _open(self):
+        if self.enter_error is not None:
+            self.events.append("failed")
+            raise self.enter_error
+        self.events.append("open")
+        try:
+            yield self.chat
+        finally:
+            self.events.append("closed")
+
+
+class AppServerTurnTests(unittest.TestCase):
+    def setUp(self):
+        self.store = Store(":memory:")
+        self.addCleanup(self.store.close)
+        self.settings = replace(config(), code_repro=CodeReproConfig(
+            enabled=True, transport="app_server", app_server=APP))
+        self.cancel = threading.Event()
+        self.tools = SimpleNamespace(calls=3, files_read=2, lines_read=40)
+        self.case = object()
+        self.knowledge = object()
+
+    def turn(self, connect, run_turn):
+        return bind_app_server_turn(self.settings, self.store, connect=connect, run_turn=run_turn)
+
+    def call(self, turn):
+        return turn(self.case, self.tools, knowledge=self.knowledge, models=ROUTER_MODELS, timeout_s=120,
+                    stall_rounds=6, cancel=self.cancel)
+
+    def usage(self):
+        with self.store._lock:
+            return [tuple(row) for row in self.store.connection.execute(
+                "SELECT provider, model, role, outcome, latency_ms FROM model_usage ORDER BY id")]
+
+    def test_connection_and_run_turn_receive_the_configured_arguments(self):
+        connect, seen, outcome = FakeConnect(), {}, TurnOutcome("ok", None, "sha", {"model_calls": 1})
+
+        def run_turn(case, tools, **kwargs):
+            seen.update(case=case, tools=tools, **kwargs)
+            return outcome
+
+        self.assertIs(outcome, self.call(self.turn(connect, run_turn)))
+        self.assertEqual([(("/run/fixture/app.sock",),
+                           dict(workspace="/var/lib/fixture-workspace", model=MODEL, cancel=self.cancel,
+                                case_timeout_s=120, max_turns=7, max_images=3))], connect.calls)
+        self.assertIs(self.case, seen["case"])
+        self.assertIs(self.tools, seen["tools"])
+        self.assertIs(self.knowledge, seen["knowledge"])
+        self.assertIs(self.cancel, seen["cancel"])
+        # The worker's router models never reach the App Server transport.
+        self.assertEqual((MODEL,), seen["models"])
+        self.assertEqual((120, 6), (seen["timeout_s"], seen["stall_rounds"]))
+        self.assertEqual({"case", "tools", "knowledge", "models", "timeout_s", "stall_rounds", "cancel", "chat"},
+                         set(seen))
+
+    def test_connection_is_open_during_the_case_and_always_closed(self):
+        connect = FakeConnect()
+        states = []
+        self.call(self.turn(connect, lambda *a, **k: states.append(list(connect.events)) or TurnOutcome("ok")))
+        self.assertEqual([["open"]], states)
+        self.assertEqual(["open", "closed"], connect.events)
+
+        connect = FakeConnect()
+
+        def fails(*args, **kwargs):
+            raise RuntimeError("boom")
+
+        with self.assertRaises(RuntimeError):
+            self.call(self.turn(connect, fails))
+        self.assertEqual(["open", "closed"], connect.events)
+
+        connect = FakeConnect()
+        self.call(self.turn(connect, lambda *a, **k: TurnOutcome("technical_error")))
+        self.call(self.turn(connect, lambda *a, **k: TurnOutcome("ok")))
+        self.assertEqual(["open", "closed"] * 2, connect.events)
+        self.assertEqual(2, len(connect.calls))
+
+    def test_wrapper_forwards_transport_budget_and_measure_and_passes_call_arguments(self):
+        chat, captured = FakeChat(), {}
+        connect = FakeConnect(chat)
+
+        def run_turn(case, tools, *, chat, **kwargs):
+            captured["max_request_bytes"] = getattr(chat, "max_request_bytes", "missing")
+            captured["measure"] = getattr(chat, "measure", "missing")
+            captured["reply"] = chat(MODEL, [{"role": "user", "content": "x"}], tools=["t"], tool_choice="auto",
+                                     timeout=12, cancel=self.cancel)
+            return TurnOutcome("ok")
+
+        self.call(self.turn(connect, run_turn))
+        self.assertEqual(FakeChat.max_request_bytes, captured["max_request_bytes"])
+        self.assertEqual(7, captured["measure"](MODEL, [], {}, "auto"))
+        self.assertEqual(chat.measure, captured["measure"])
+        self.assertIs(chat.result, captured["reply"])
+        self.assertEqual([(MODEL, [{"role": "user", "content": "x"}],
+                           dict(tools=["t"], tool_choice="auto", timeout=12, cancel=self.cancel))], chat.calls)
+
+    def test_wrapper_does_not_invent_budget_or_measure_for_a_chat_without_them(self):
+        plain, seen = Mock(spec=["__call__"], return_value=reply()), {}
+
+        def run_turn(case, tools, *, chat, **kwargs):
+            seen["budget"] = getattr(chat, "max_request_bytes", "default")
+            seen["measure"] = getattr(chat, "measure", "default")
+            return TurnOutcome("ok")
+
+        self.call(self.turn(FakeConnect(plain), run_turn))
+        self.assertEqual(("default", "default"), (seen["budget"], seen["measure"]))
+
+    def test_each_model_call_records_one_usage_row(self):
+        inner = FakeChat()
+        failures = [RouterError(kind) for kind in ("rate_limited", "transient", "cancelled", "schema")]
+
+        def run_turn(case, tools, *, chat, **kwargs):
+            def ask():
+                return chat(MODEL, [], tools=[], tool_choice="auto", timeout=1, cancel=self.cancel)
+
+            ask()
+            for error in failures:
+                inner.error = error
+                with self.assertRaises(RouterError):
+                    ask()
+            inner.error = ValueError("unexpected")
+            with self.assertRaises(ValueError):
+                ask()
+            return TurnOutcome("ok")
+
+        clock = SimpleNamespace(monotonic=Mock(side_effect=[5.0, 10.0, 10.25] + [20.0, 20.0] * 5))
+        with patch("tg_triage.repro_app_server.time", clock):
+            self.call(self.turn(FakeConnect(inner), run_turn))
+        rows = self.usage()
+        self.assertEqual([("app_server", MODEL, "repro", outcome) for outcome in
+                          ("ok", "rate_limited", "transient", "cancelled", "schema", "error")],
+                         [row[:4] for row in rows])
+        self.assertEqual(250, rows[0][4])
+        self.assertTrue(all(type(row[4]) is int and row[4] >= 0 for row in rows))
+
+    def test_every_app_server_call_logs_one_info_line_with_outcome_and_time_and_no_content(self):
+        inner = FakeChat()
+
+        def run_turn(case, tools, *, chat, **kwargs):
+            secret = [{"role": "user", "content": "SECRET-SOURCE-CODE"}]
+            chat(MODEL, secret, tools=[], tool_choice="auto", timeout=1, cancel=self.cancel)
+            inner.error = RouterError("rate_limited")
+            with self.assertRaises(RouterError):
+                chat(MODEL, secret, tools=[], tool_choice="auto", timeout=1, cancel=self.cancel)
+            return TurnOutcome("ok")
+
+        with self.assertLogs("tg_triage.repro_app_server", "INFO") as logs:
+            self.call(self.turn(FakeConnect(inner), run_turn))
+            # A failed connection is a turn too: it is logged and recorded the same way.
+            self.call(self.turn(FakeConnect(enter_error=RouterError("auth")), Mock()))
+        messages = [record.getMessage() for record in logs.records]
+        self.assertEqual(3, len(messages))
+        pattern = re.compile(r"app_server role=repro outcome=(\w+) elapsed_ms=\d+")
+        self.assertEqual(["ok", "rate_limited", "auth"],
+                         [pattern.fullmatch(message).group(1) for message in messages])
+        self.assertEqual({"INFO"}, {record.levelname for record in logs.records})
+        self.assertNotIn("SECRET", " ".join(messages))
+        self.assertEqual(3, len(self.usage()))
+
+    def test_a_usage_write_failure_only_logs_a_warning(self):
+        self.store.record_model_usage = Mock(side_effect=sqlite3.OperationalError("locked"))
+        chat = FakeChat()
+        seen = []
+
+        def run_turn(case, tools, *, chat, **kwargs):
+            seen.append(chat(MODEL, [], tools=[], tool_choice="auto", timeout=1, cancel=self.cancel))
+            return TurnOutcome("ok")
+
+        with self.assertLogs("tg_triage.repro_app_server", "WARNING") as logs:
+            outcome = self.call(self.turn(FakeConnect(chat), run_turn))
+        self.assertEqual("ok", outcome.outcome)
+        self.assertIs(chat.result, seen[0])
+        self.assertEqual(1, len(logs.records))
+        self.assertNotIn("locked", logs.output[0])
+
+    def test_connect_failure_returns_router_failure_with_one_usage_row(self):
+        for kind in ("auth", "transient", "invalid_endpoint", "schema", "unsupported", "rate_limited"):
+            with self.subTest(kind=kind):
+                connect, run_turn = FakeConnect(enter_error=RouterError(kind)), Mock()
+                outcome = self.call(self.turn(connect, run_turn))
+                self.assertEqual(("router_failure", None, None), (outcome.outcome, outcome.result, outcome.prompt_sha))
+                self.assertEqual(COUNTER_KEYS, set(outcome.counters))
+                self.assertEqual((0, 3, 0, 2, 40), tuple(outcome.counters[key] for key in (
+                    "model_calls", "tool_calls", "compactions", "files_read", "lines_read")))
+                run_turn.assert_not_called()
+                self.assertEqual(("app_server", MODEL, "repro", kind), self.usage()[-1][:4])
+        self.assertEqual(6, len(self.usage()))
+
+    def test_connect_failure_during_a_stop_is_cancelled(self):
+        outcome = self.call(self.turn(FakeConnect(enter_error=RouterError("cancelled")), Mock()))
+        self.assertEqual("cancelled", outcome.outcome)
+        self.assertEqual(("app_server", MODEL, "repro", "cancelled"), self.usage()[-1][:4])
+        self.cancel.set()
+        outcome = self.call(self.turn(FakeConnect(enter_error=RouterError("transient")), Mock()))
+        self.assertEqual("cancelled", outcome.outcome)
+        self.assertEqual(("app_server", MODEL, "repro", "transient"), self.usage()[-1][:4])
+        self.assertEqual(COUNTER_KEYS, set(outcome.counters))
+
+    def test_connect_failure_with_tools_lacking_counters_uses_zero(self):
+        outcome = bind_app_server_turn(self.settings, self.store, run_turn=Mock(),
+                                       connect=FakeConnect(enter_error=RouterError("auth")))(
+            self.case, object(), knowledge=self.knowledge, models=ROUTER_MODELS, timeout_s=1, stall_rounds=1,
+            cancel=self.cancel)
+        self.assertEqual({key: 0 for key in COUNTER_KEYS}, outcome.counters)
+
+    def test_the_call_matches_the_real_connect_signature(self):
+        connect = create_autospec(connect_app_server_chat, side_effect=lambda *a, **k: FakeConnect()._open())
+        self.assertEqual("ok", self.call(self.turn(connect, lambda *a, **k: TurnOutcome("ok"))).outcome)
+        connect.assert_called_once_with(
+            APP.socket, workspace=APP.workspace, model=MODEL, cancel=self.cancel,
+            case_timeout_s=APP.case_timeout_s, max_turns=APP.max_turns, max_images=APP.max_images)
+        # The autospec enforces the signature of the merged function, so a drifting call is caught here.
+        with self.assertRaises(TypeError):
+            connect(APP.socket, workspace=APP.workspace, model=MODEL, cancel=self.cancel, max_turn=3)
+        with self.assertRaises(TypeError):
+            connect(APP.socket, APP.workspace, model=MODEL)
+
+    def test_real_connect_failures_before_the_handshake_become_router_failures(self):
+        cases = {
+            "no AF_UNIX": (SimpleNamespace(SOCK_STREAM=1, socket=Mock()), "invalid_endpoint"),
+            "socket creation fails": (SimpleNamespace(AF_UNIX=1, SOCK_STREAM=1,
+                                                      socket=Mock(side_effect=OSError(24, "too many open files"))),
+                                      "transient"),
+        }
+        for name, (fake, kind) in cases.items():
+            with self.subTest(name):
+                run_turn = Mock()
+                with patch("tg_triage.codex_app_server.socket", fake),                         patch("tg_triage.codex_app_server._check_socket_path"):
+                    outcome = self.call(self.turn(connect_app_server_chat, run_turn))
+                self.assertEqual(("router_failure", None, None), (outcome.outcome, outcome.result, outcome.prompt_sha))
+                self.assertEqual(COUNTER_KEYS, set(outcome.counters))
+                run_turn.assert_not_called()
+                self.assertEqual(("app_server", MODEL, "repro", kind), self.usage()[-1][:4])
+        self.assertEqual(2, len(self.usage()))
+
+    def test_defaults_resolve_the_real_transport_and_loop(self):
+        with patch("tg_triage.codex_app_server.connect_app_server_chat") as connect, \
+                patch("tg_triage.code_repro_turn.run_turn", return_value=TurnOutcome("ok")) as run_turn:
+            connect.return_value = FakeConnect()._open()
+            outcome = self.call(bind_app_server_turn(self.settings, self.store))
+        self.assertEqual("ok", outcome.outcome)
+        connect.assert_called_once()
+        self.assertEqual((MODEL,), run_turn.call_args.kwargs["models"])
+
+
+class MakeReproWorkerTests(unittest.TestCase):
+    def setUp(self):
+        self.store = Store(":memory:")
+        self.addCleanup(self.store.close)
+
+    def make(self, transport):
+        settings = replace(config(), code_repro=CodeReproConfig(
+            enabled=True, transport=transport, app_server=APP if transport == "app_server" else CodeReproAppServerConfig()))
+        pipeline = SimpleNamespace(store=self.store, github=None)
+        arbiter = object()
+        return settings, pipeline, arbiter
+
+    def worker(self, settings, pipeline, arbiter):
+        worker = telegram_io._make_repro_worker(settings, pipeline, Mock(), Mock(), Mock(), arbiter, Path("."))
+        self.addCleanup(worker.close, 1)
+        return worker
+
+    def test_app_server_transport_binds_the_app_server_turn_and_not_the_router_chat(self):
+        settings, pipeline, arbiter = self.make("app_server")
+        turn = Mock()
+        with patch("tg_triage.repro_app_server.bind_app_server_turn", return_value=turn) as bind, \
+                patch("tg_triage.repro_rpc.bind_repro_chat") as router:
+            worker = self.worker(settings, pipeline, arbiter)
+        bind.assert_called_once_with(settings, self.store)
+        router.assert_not_called()
+        self.assertIs(turn, worker._run_turn)
+
+    def test_router_transport_keeps_the_router_chat_binding(self):
+        settings, pipeline, arbiter = self.make("router")
+        chat = Mock()
+        with patch("tg_triage.repro_app_server.bind_app_server_turn") as bind, \
+                patch("tg_triage.repro_rpc.bind_repro_chat", return_value=chat) as router:
+            worker = self.worker(settings, pipeline, arbiter)
+        bind.assert_not_called()
+        router.assert_called_once_with(settings, arbiter, self.store)
+        self.assertIsInstance(worker._run_turn, partial)
+        self.assertIs(code_repro_turn.run_turn, worker._run_turn.func)
+        self.assertEqual({"chat": chat}, worker._run_turn.keywords)
+
+    def test_default_transport_is_router(self):
+        settings = replace(config(), code_repro=CodeReproConfig(enabled=True))
+        with patch("tg_triage.repro_rpc.bind_repro_chat", return_value=Mock()) as router:
+            worker = self.worker(settings, SimpleNamespace(store=self.store, github=None), object())
+        router.assert_called_once()
+        self.assertIsInstance(worker._run_turn, partial)
+
+
+if __name__ == "__main__":
+    unittest.main()

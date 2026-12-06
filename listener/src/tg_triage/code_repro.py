@@ -14,6 +14,7 @@ from uuid import uuid4
 
 from . import code_repro_store as jobs, evidence_format
 from .code_catalog import CatalogError
+from .code_repro_turn import _reason
 from .code_repro_worker_context import CaseInputError, ReproCaseTools, copy_case
 from .code_sync_status import SyncStatusError, read_sync_status
 from .code_tools import GitReader, ToolError, pin_targets
@@ -307,8 +308,9 @@ class ReproWorker:
             return self._proved_run(job, result, run_id, digests, provenance)
         except evidence_format.EvidenceTooLarge:
             return self._fallback(job, "evidence_too_large", run_id=run_id, **digests)
-        except (evidence_format.EvidenceContractError, KeyError, TypeError, ToolError, UnicodeError, ValueError):
+        except (evidence_format.EvidenceContractError, KeyError, TypeError, ToolError, UnicodeError, ValueError) as error:
             _check_stop(self._cancel)
+            LOG.info("code repro validation rejected: %s", _reason(error))
             return self._fallback(job, "invalid_contract", run_id=run_id, **digests)
 
     def _proved_run(self, job, result, run_id, digests, provenance):

@@ -4,6 +4,7 @@ from collections import deque
 from dataclasses import dataclass, field
 import hashlib
 import json
+import logging
 import math
 import random
 import re
@@ -15,6 +16,9 @@ from .code_redact import RedactError, redact_text
 from .evidence_format import EvidenceContractError, ReproResult, validate_result
 from .router_transport import RouterError, request_size
 
+
+LOG = logging.getLogger(__name__)
+_REASON = re.compile(r"[a-z][a-z_]{0,39}")
 
 # One consented image may be 5 MiB before base64 encoding. The bound applies
 # to each serialized request, including that image and every tool schema.
@@ -65,6 +69,14 @@ class TurnOutcome:
 
 class _Stop(Exception):
     pass
+
+
+def _reason(error):
+    """A fixed contract code, or only the exception class; never model or code text."""
+    text = str(error)
+    if isinstance(error, EvidenceContractError) and _REASON.fullmatch(text):
+        return text
+    return type(error).__name__
 
 
 def _json(value):
@@ -176,14 +188,14 @@ class _Conversation:
             messages.append({"role": "user", "content": note})
         return messages
 
-    def request(self, model, schemas, choice, note, cap):
+    def request(self, model, schemas, choice, note, cap, measure=request_size):
         messages = self._messages(note)
-        while request_size(model, messages, schemas, choice) > cap and self.history:
+        while measure(model, messages, schemas, choice) > cap and self.history:
             self.history.popleft()
             self.compacted = True
             self.counters["compactions"] += 1
             messages = self._messages(note)
-        if request_size(model, messages, schemas, choice) > cap:
+        if measure(model, messages, schemas, choice) > cap:
             return None
         return messages
 
@@ -198,16 +210,28 @@ def _pause(cancel, delay):
     raise _Stop("cancelled")
 
 
+def _limits(chat):
+    """Text budget and measure of a transport that declares both; the router declares neither.
+
+    A budget without its own measure would be compared against the router's measure, which counts
+    different bytes, so one half alone falls back to the router defaults."""
+    cap, measure = getattr(chat, "max_request_bytes", None), getattr(chat, "measure", None)
+    if type(cap) is int and cap > 0 and callable(measure):
+        return cap, measure
+    return MAX_REQUEST_BYTES, request_size
+
+
 def _request(conversation, models, disabled, preferred, schemas, choice, note, timeout, cancel, chat):
     for index in (*range(preferred, len(models)), *range(preferred)):
         model = models[index]
         if model in disabled:
             continue
-        cap, retried, squeezed = MAX_REQUEST_BYTES, False, False
+        cap, measure = _limits(chat)
+        retried, squeezed = False, False
         while True:
             if cancel.is_set():
                 raise _Stop("cancelled")
-            messages = conversation.request(model, schemas, choice, note, cap)
+            messages = conversation.request(model, schemas, choice, note, cap, measure)
             if messages is None:
                 break
             try:
@@ -222,7 +246,7 @@ def _request(conversation, models, disabled, preferred, schemas, choice, note, t
                     disabled.add(model)
                     break
                 if error.kind == "too_large" and not squeezed and conversation.history:
-                    cap = min(cap, request_size(model, messages, schemas, choice) - 1)
+                    cap = min(cap, measure(model, messages, schemas, choice) - 1)
                     squeezed = True
                     continue
                 if error.kind == "rate_limited":
@@ -349,7 +373,8 @@ def run_turn(case, tools, *, knowledge, models, timeout_s, stall_rounds, cancel,
                     raise EvidenceContractError("search_required")
                 outcome = "ok"
                 break
-            except (ValueError, RecursionError):
+            except (ValueError, RecursionError) as error:
+                LOG.info("code repro contract rejected: %s repairing=%s", _reason(error), repairing)
                 if repairing:
                     raise _Stop("invalid_contract") from None
                 repairing = True

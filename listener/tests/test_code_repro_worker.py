@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 import threading
 from types import SimpleNamespace
 from unittest import TestCase
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from tg_triage import code_catalog, evidence_format, rules_intake
 from tg_triage.code_repro import ReproWorker
@@ -112,6 +112,36 @@ class WorkerTests(TestCase):
         self.assertNotIn(PATH, repr([dict(row) for row in logs]))
         self.github.assert_not_called()
         self.sender.assert_not_called()
+
+    def unproven(self, case, tools, **kwargs):
+        # The model claims a match without reading the file, so the second validation rejects it.
+        result = evidence_format.ReproResult(evidence_format.CONTRACT, "be", "Fixture scope", (), "modules",
+            "matched", "high", (dict(target="be", path=PATH, line=1, symbol="PrintReceipt", note="Receipt handler"),),
+            "Printer configuration", (), "", (dict(target="be", path=PATH, **{"from": 1, "to": 2}),), (), False)
+        return SimpleNamespace(outcome="ok", result=result, prompt_sha="d" * 64, counters={})
+
+    def invalid_contract_logs(self, run_turn):
+        worker = self.worker(run_turn)
+        with self.assertLogs("tg_triage.code_repro", "INFO") as logs:
+            worker.start()
+            self.assertTrue(self.terminal.wait(3))
+            self.assertTrue(worker.close())
+        self.assertEqual(self.run_record()["outcome"], "invalid_contract")
+        return [line for line in logs.output if "code repro validation rejected" in line]
+
+    def test_second_validation_rejection_logs_only_a_fixed_reason_code(self):
+        lines = self.invalid_contract_logs(self.unproven)
+        self.assertEqual(len(lines), 1)
+        self.assertRegex(lines[0], r"rejected: [a-z_]+$")
+        self.assertNotIn(PATH, lines[0])
+
+    def test_second_validation_rejection_never_logs_free_text_from_the_error(self):
+        error = evidence_format.EvidenceContractError("Leaked /srv/secret-token text")
+        with patch.object(evidence_format, "validate_result", side_effect=error):
+            lines = self.invalid_contract_logs(self.matched)
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0].endswith("rejected: EvidenceContractError"), lines[0])
+        self.assertNotIn("secret-token", lines[0])
 
     def test_changed_source_fails_before_loading_knowledge(self):
         with self.store.transaction() as conn:

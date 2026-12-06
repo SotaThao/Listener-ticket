@@ -139,6 +139,18 @@ retention_days = 90
 # github_repos = ["owner/repository"]
 # max_tool_calls = 8 # 1..8; cannot raise the hard limit.
 
+# Code Repro model transport. "router" (default) uses the assistant router. "app_server" uses a
+# Codex App Server socket on this Linux host; it needs no router-key. Uncomment both tables to switch.
+# [code_repro]
+# transport = "router" # "router" | "app_server"
+# [code_repro.app_server]
+# socket = "/run/tg-triage-codex-app/app.sock" # absolute POSIX path
+# workspace = "/var/lib/tg-triage-codex-workspace" # absolute POSIX path, empty read-only directory
+# model = "" # 1..128 of A-Za-z0-9._:- ; required when transport = "app_server"
+# case_timeout_s = 135 # above 110 (2 x the 55 s turn budget), at most 900
+# max_turns = 8 # integer 3..16
+# max_images = 2 # integer 0..4
+
 # Optional Listener Admin UI. The bind address must be loopback or Tailscale IPv4.
 # Provision the password with: sudo tg-triage secrets set admin-password
 # [admin]

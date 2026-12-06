@@ -1,0 +1,23 @@
+[Unit]
+Description=Codex App Server relay socket for Telegram Triage Code Repro
+Documentation=file:///opt/agentfleet/listener/deploy/README.md
+After=systemd-tmpfiles-setup.service
+# The parent directory is created by agentfleet-tmpfiles.conf as 0750 root:tgcodex, so nobody but
+# root can replace the socket. DirectoryMode below only applies if systemd has to create it itself.
+
+[Socket]
+ListenStream=/run/tg-triage-codex-app/app.sock
+Accept=yes
+SocketUser=codexapp
+# tgcodex has no members in /etc/group. Only tg-triage.service receives it, through
+# SupplementaryGroups=, so the admin UI and code sync (both tglistener) cannot connect.
+SocketGroup=tgcodex
+SocketMode=0660
+DirectoryMode=0750
+# The bot runs one Code Repro case at a time. Two leaves room for a retry
+# that overlaps a connection the bot has just closed.
+MaxConnections=2
+MaxConnectionsPerSource=2
+
+[Install]
+WantedBy=sockets.target

@@ -21,9 +21,13 @@ and code-sync systemd units and the published Evidence export script when
 present in the selected commit. These fixtures support staged tests. Linux
 kernel and DAC tests still require a suitable host.
 
-The deploy driver reads code-sync units from the reviewed commit in the
-trusted Git checkout. Keep that commit available locally and verify the
-installed units separately on gw-01.
+The deploy driver reads code-sync and Codex App Server units from the reviewed
+commit in the trusted Git checkout. Keep that commit available locally and
+verify the installed units separately on gw-01. The bot's own drop-in for the App
+Server (`systemd/tg-triage.service.d/codex-app.conf`) is never installed by a deploy:
+only `codex-app enable` writes it, from the checkout the driver runs from. The stage does not carry the
+App Server unit fixtures, so `listener/tests/test_codex_app_units.py` skips
+their cases there and runs in the full checkout.
 
 ## Listener key cut-over (giai đoạn 1)
 
@@ -800,6 +804,250 @@ The Linux local-fetch test denies owner writes to the test clone's `.git` root
 and protects HEAD, index, config and hooks with file modes. Run it as a
 non-root UID to exercise those permissions. It does not emulate systemd's
 mount namespace or syscall filter. Verify that boundary on gw-01 at P3.
+
+## Owner setup for Codex App Server (Code Repro)
+
+Owner/operator chạy trên gw-01. Chưa có bước nào dưới đây được chạy thật trên máy này.
+Code Repro có hai transport: `router` (mặc định, như hiện nay) và `app_server`. Bot kết
+nối tới Codex App Server qua socket `/run/tg-triage-codex-app/app.sock`. Mỗi kết nối là một
+tiến trình `tg-triage-codex-app@.service` chạy bằng user riêng `codexapp`: stdin/stdout là
+chính kết nối, và tiến trình đó là **relay** `tg_triage.codex_app_relay` (chạy từ venv
+Listener) chứ không phải App Server. Relay mới tự khởi động `codex app-server` làm tiến trình
+con qua pipe, và **chính relay quyết định** cấu hình thread/turn: chỉ cho bốn method
+(`initialize`, `account/read`, `thread/start`, `turn/start`), ép `sandbox: read-only`,
+`approvalPolicy: never`, `cwd` là workspace rỗng và tắt mọi tool có sẵn. Client nào vào
+được socket cũng không bật lại được shell hay đọc `auth.json`.
+
+Quyền vào socket đi qua group riêng `tgcodex`. Group này **không có thành viên** trong
+`/etc/group`; chỉ `tg-triage.service` nhận nó, qua drop-in `codex-app.conf` (xem dưới). Admin web và
+code-sync (cùng user/group `tglistener`) không có group này nên không kết nối được. Thư mục
+socket thuộc root (`0750 root:tgcodex`) để không ai ngoài root thay được socket; client kiểm
+thư mục này và kiểm peer (uid `0` do systemd listen, hoặc `codexapp`) trước khi tin socket.
+
+Driver deploy Listener chỉ **cài file** `tg-triage-codex-app.socket` và
+`tg-triage-codex-app@.service` (đọc từ reviewed commit) rồi `daemon-reload`, khi wheel
+mới có `tg_triage/repro_app_server.py`. Driver không enable, không start, không cài CLI
+và không tạo user hay group. User `codexapp` và group `tgcodex` chỉ là điều kiện **khi máy
+dùng App Server**: socket unit đang enable/chạy, hoặc config bản cài có
+`code_repro.transport = "app_server"` (config không đọc được thì coi là có). Khi đó driver dừng
+nếu user `codexapp` chưa có hoặc cấu hình không an toàn (UID/GID riêng, shell `nologin`,
+`tglistener` không thuộc group `codexapp`), hoặc nếu group `tgcodex` thiếu, có thành viên trong
+`/etc/group` hay là primary group của một tài khoản. Deploy với `transport = "router"` và socket
+tắt không bị các kiểm tra này chặn; unit vẫn được cài ở trạng thái không bật.
+Socket bị mask thì driver từ chối cài trước khi dừng bot. Trạng thái socket trước deploy
+được ghi vào `deployment.json` và `backup.json` (`codex_app_socket_before`).
+
+> **Unit bot không nhắc tới `tgcodex`.** `systemd/tg-triage.service` giữ nguyên như bản trước
+> (`SupplementaryGroups=agentfleet`, `ReadWritePaths=/var/lib/agentfleet/tg /run/agentfleet`), nên máy
+> chưa có group `tgcodex`, hoặc chưa dùng App Server, cài và khởi động bot như cũ. Nếu unit nhắc tới
+> một group không tồn tại thì systemd không khởi động được bot (lỗi `216/GROUP`), vì vậy group và
+> thư mục socket đi qua một **drop-in** riêng, `systemd/tg-triage.service.d/codex-app.conf`, đúng hai
+> dòng trong `[Service]`:
+>
+> ~~~ini
+> SupplementaryGroups=tgcodex
+> ReadWritePaths=-/run/tg-triage-codex-app
+> ~~~
+>
+> Drop-in **cộng thêm** vào danh sách của unit chính, không thay thế: bot nhận `agentfleet` và
+> `tgcodex`, và `ReadWritePaths` có cả ba đường dẫn (systemd.unit(5) mục drop-in: file `.conf` được
+> gộp và parse sau unit chính; systemd.exec(5): `SupplementaryGroups=` và `ReadWritePaths=` có thể
+> đặt nhiều lần, chỉ một giá trị rỗng mới xoá danh sách trước). Dòng `ReadWritePaths` chỉ là
+> phòng hờ (kết nối tới socket Unix không cần quyền ghi); dấu `-` để bot vẫn khởi động khi thư mục
+> chưa có.
+>
+> - `codex-app enable` cài drop-in vào `/etc/systemd/system/tg-triage.service.d/codex-app.conf`
+>   **sau khi** `check` đã qua (kể cả group `tgcodex` tồn tại, không thành viên), rồi `daemon-reload`,
+>   rồi bật socket. `codex-app disable` tắt socket, gỡ drop-in, `daemon-reload`.
+> - Cả hai **không restart bot**, giống mọi lệnh `codex-app` khác: một tiến trình đang chạy giữ nguyên
+>   group lúc nó khởi động, nên bot chỉ nhận (hoặc mất) `tgcodex` ở lần restart kế tiếp. Restart đó là
+>   bước 9, một việc Owner làm có chủ ý.
+> - Driver deploy thường và `--rollback` không cài, không gỡ drop-in. Nếu drop-in đang có mà group
+>   `tgcodex` không còn, chúng **dừng trước khi dừng bot** (tránh `216/GROUP`): tạo lại group
+>   (`sudo groupadd --system tgcodex`) hoặc chạy `codex-app disable` rồi deploy lại.
+
+| Tài nguyên | Giá trị |
+|---|---|
+| Socket | `/run/tg-triage-codex-app/app.sock`, `codexapp:tgcodex`, `0660`; thư mục `0750 root:tgcodex` |
+| Group client | `tgcodex`, không thành viên; chỉ `tg-triage.service` nhận, qua drop-in `tg-triage.service.d/codex-app.conf` |
+| Relay | `/opt/agentfleet/listener/.venv/bin/python -I -B -m tg_triage.codex_app_relay`, chạy dưới `codexapp`; `codexapp` phải đọc được venv Listener |
+| `CODEX_HOME` | `/var/lib/tg-triage-codex`, `0700 codexapp:codexapp`, nơi duy nhất App Server được ghi |
+| Workspace | `/var/lib/tg-triage-codex-workspace`, `0555 root:root`, luôn rỗng |
+| CLI (ghim) | `@openai/codex` **0.169.1** tại `/opt/codex-app/node_modules/.bin/codex`, root sở hữu |
+
+1. Tạo user và hai group riêng. Không thêm ai vào `codexapp` hay `tgcodex` (không `usermod -aG`,
+   không dùng làm primary group của tài khoản nào): thành viên của `tgcodex` nói chuyện được với
+   App Server.
+
+   ~~~sh
+   getent group codexapp >/dev/null || sudo groupadd --system codexapp
+   getent group tgcodex >/dev/null || sudo groupadd --system tgcodex
+   id -u codexapp >/dev/null 2>&1 || sudo useradd --system --gid codexapp --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin codexapp
+   getent group tgcodex    # dòng cuối (danh sách thành viên) phải rỗng
+   ~~~
+
+2. Cài CLI đã ghim dưới quyền root, vào thư mục root sở hữu để chính App Server không sửa
+   được file chạy của nó. Cần Node có sẵn cho hệ thống (ví dụ `/usr/bin/node`), không dùng
+   Node nằm trong `/home` vì unit có `ProtectHome=yes`. Không dùng phiên bản khác: unit,
+   driver và test đều dựng theo đúng bản này.
+
+   ~~~sh
+   sudo install -d -o root -g root -m 0755 /opt/codex-app
+   sudo npm install --prefix /opt/codex-app --save-exact --no-audit --no-fund --ignore-scripts @openai/codex@0.169.1
+   sudo chown -R root:root /opt/codex-app && sudo chmod -R go-w /opt/codex-app
+   node -p "require('/opt/codex-app/node_modules/@openai/codex/package.json').version"   # phải in 0.169.1
+   sudo -u codexapp /opt/codex-app/node_modules/.bin/codex --version
+   ~~~
+
+3. Cài tmpfiles (sau khi user và group đã có, nếu không các dòng `codexapp`/`tgcodex` bị bỏ qua)
+   và kiểm quyền.
+
+   ~~~sh
+   sudo install -m 0644 "$SRC/systemd/agentfleet-tmpfiles.conf" /etc/tmpfiles.d/agentfleet.conf
+   sudo systemd-tmpfiles --create /etc/tmpfiles.d/agentfleet.conf
+   stat -c '%a %U:%G %n' /run/tg-triage-codex-app /var/lib/tg-triage-codex /var/lib/tg-triage-codex-workspace
+   ls -A /var/lib/tg-triage-codex-workspace    # không in gì
+   ~~~
+
+   Mong đợi `750 root:tgcodex`, `700 codexapp:codexapp`, `555 root:root`.
+   `/run/tg-triage-codex-app` nằm trên tmpfs: tmpfiles tạo lại mỗi lần boot và unit socket
+   chạy sau `systemd-tmpfiles-setup.service`. Thư mục này nằm ngoài `/run/agentfleet` (thư mục
+   nhóm-ghi được `2775 root:agentfleet`) có chủ đích: ở đó một thành viên nhóm thay được socket.
+
+4. Cài lại unit helper `tg-triage-secretd.service`, đã thêm `-/var/lib/tg-triage-codex` vào
+   `ReadWritePaths` (dấu `-` để helper vẫn khởi động trên máy chưa tạo `codexapp`), theo
+   quy tắc GĐ2 ở trên: kiểm không có job dở, `daemon-reload`, chỉ restart helper khi hết
+   job. Việc ghi `auth.json` vào `CODEX_HOME` thuộc bước UI admin bên dưới.
+
+5. Chạy driver deploy Listener như bình thường. Kết quả có `codex_app_units_installed`.
+
+6. Kiểm điều kiện rồi bật socket. Lệnh `enable` luôn chạy lại `check` trước.
+   `check` đọc phiên bản CLI từ `package.json` (không chạy CLI bằng root), kiểm user và group
+   `tgcodex` (không thành viên), quyền ba thư mục (socket: `root:tgcodex 0750`), workspace rỗng,
+   và **venv Listener đọc được bởi `codexapp`** (mọi thư mục từ `/opt` xuống `.venv/bin` có quyền
+   search cho "other", interpreter đọc+chạy được; cả đường import thật của relay — `.venv`, `lib`,
+   `pythonX.Y`, `site-packages`, `tg_triage` — có quyền search cho "other" và
+   `tg_triage/codex_app_relay.py` đọc được; nếu `/opt/agentfleet` đang `0750` thì sửa quyền trước,
+   không thêm `codexapp` vào group nào), **và toàn vẹn**: những thứ `codexapp` (giữ token OpenAI)
+   nạp để chạy relay phải thuộc root (uid 0) và không group/other ghi được: file relay cùng mọi thư
+   mục từ nó lên tới `.venv`, `.venv/bin/python` (và file đích nếu là symlink), `.venv/bin`,
+   `tg_triage/__init__.py`, mọi `*.pth` trong `site-packages` (chúng chạy mã lúc khởi động), và thư
+   mục chứa `.venv` (`/opt/agentfleet/listener`). `__init__.py` và `*.pth` còn phải đọc được. Sai
+   phiên bản, thiếu user/group hay venv không đọc được thì dừng, **không tự cài, không tự sửa quyền**.
+   Sau khi `check` qua, `enable` mới cài drop-in của bot (nội dung đọc từ
+   `systemd/tg-triage.service.d/codex-app.conf` trong checkout chứa driver, và chỉ chấp nhận đúng hai
+   dòng cài đặt ở trên), `daemon-reload`, rồi `enable --now` socket. Nó không restart bot.
+
+   ~~~sh
+   sudo /opt/agentfleet/listener/.venv/bin/python /srv/agentfleet-split/deploy/agentfleet_deploy.py codex-app check
+   sudo /opt/agentfleet/listener/.venv/bin/python /srv/agentfleet-split/deploy/agentfleet_deploy.py codex-app enable
+   ls -l /run/tg-triage-codex-app/app.sock    # srw-rw---- codexapp tgcodex
+   ~~~
+
+7. Nạp tài khoản OAuth Codex. **BLOCKED cho tới khi stream S4 (key `codex-auth` trên UI
+   admin) có trong release.** Đây là đường nạp được duyệt duy nhất: Owner dán `auth.json`
+   vào UI admin, `secretd` verify rồi ghi vào `CODEX_HOME`. Không chép `auth.json` bằng tay
+   vào `/var/lib/tg-triage-codex`, và không chạy smoke hay ca thật khi chưa nạp.
+
+8. Smoke, sau bước 7. Một ca giả cố định, không tool, không GitHub, không đọc DB. In
+   `outcome`, `conclusion`, thời gian, không in nội dung model. Thoát khác 0 khi lỗi. Script
+   cần bản `codex_app_server.py` có chữ ký mới (stream S2). Chạy dưới `tglistener` kèm group
+   `tgcodex` để thử đúng quyền group; việc này chưa chứng minh sandbox của unit bot tới được
+   socket, phần đó chứng minh ở dry-run 5.0.
+
+   ~~~sh
+   sudo -u tglistener -g tgcodex /opt/agentfleet/listener/.venv/bin/python /srv/agentfleet-split/scripts/app-server-smoke.py --model <MODEL> [--image <PNG>]
+   ~~~
+
+   Cần `-g tgcodex` vì chính `tglistener` không có group này, và phải như vậy: admin web và
+   code-sync cũng chạy dưới `tglistener`.
+
+   **Kiểm bắt buộc trước 5a: đếm ca `unsupported`.** Relay tắt hết tool có sẵn của App Server
+   (shell, `view_image`, goals, multi-agent, web search, apps/connectors, `request_user_input`)
+   trên cấu hình thread, nhưng việc đó mới được chứng minh trên server giả (provider giả, không
+   tài khoản). Với **tài khoản và model thật**, chạy smoke (có ảnh) và dry-run 5.0 vài lần rồi
+   đếm lượt kết thúc `unsupported` — nó nghĩa là model đã đòi một tool/item mà adapter từ chối,
+   tức tool có sẵn nào đó vẫn còn:
+
+   ~~~sh
+   sudo -u tglistener /opt/agentfleet/listener/.venv/bin/python /srv/agentfleet-split/scripts/repro-report.py --db /var/lib/agentfleet/tg/triage.sqlite3 --days 1
+   sudo journalctl -u tg-triage --since "-1h" | grep -c 'app server item type unsupported'
+   ~~~
+
+   Số `unsupported` trong khối `model_usage provider=app_server` và số dòng log phải bằng **0**.
+   Khác 0 thì dừng, ghi loại item (log chỉ có tên loại, không có nội dung) và báo Owner; không
+   sang 5a. Kết quả đếm đưa vào phiếu preflight.
+
+   Nếu instance chết ngay (xem `journalctl -u 'tg-triage-codex-app@*'`, ví dụ SIGSYS hay lỗi
+   sandbox) thì báo lại; không nới `SystemCallFilter`/`RestrictNamespaces` tay trên máy thật
+   khi chưa được duyệt.
+
+9. Chuyển transport, chỉ theo phiếu preflight 5.0/5a đã có GO. Sửa `/etc/tg-triage/listener.toml`
+   rồi kiểm cấu hình và restart bot.
+
+   > **Cảnh báo thứ tự.** Chỉ đổi `code_repro.transport = "app_server"` **sau khi** socket đã
+   > bật (bước 6, `ls -l /run/tg-triage-codex-app/app.sock` thấy file socket) và smoke bước 8
+   > đã qua. Làm ngược, bot khởi động với transport mà socket chưa có thì mọi ca Code Repro hỏng
+   > với `router_failure`. `check-config` chặn đúng trường hợp này: khi `code_repro.enabled = true`
+   > mà `transport = "app_server"` và socket không tồn tại (hoặc máy không có `AF_UNIX`), nó vẫn in
+   > cấu hình đã che nhưng **thoát mã 2** kèm dòng `ConfigError` trên stderr. Mã 2 nghĩa là chưa
+   > được restart bot; bật socket trước, chạy lại `check-config` tới khi thoát mã 0 rồi mới
+   > `systemctl restart tg-triage`.
+
+   ~~~toml
+   [code_repro]
+   transport = "app_server"
+
+   [code_repro.app_server]
+   socket = "/run/tg-triage-codex-app/app.sock"
+   workspace = "/var/lib/tg-triage-codex-workspace"
+   model = "<model id của App Server>"
+   ~~~
+
+   ~~~sh
+   sudo /opt/agentfleet/listener/.venv/bin/python -m tg_triage check-config --config /etc/tg-triage/listener.toml --env-file /etc/agentfleet/tg-triage.env
+   sudo systemctl restart tg-triage
+   ~~~
+
+   Unit bot **không đổi**: group `tgcodex` (cần để mở được socket) và `-/run/tg-triage-codex-app` (chỉ
+   là phòng hờ: kết nối tới socket Unix không cần quyền ghi, nên dòng này không phải điều kiện để
+   kết nối dưới `ProtectSystem=strict`) đã vào qua drop-in ở bước 6, và `systemctl restart tg-triage` ở trên là lần
+   restart bot nhận chúng. Kiểm sau restart:
+   `systemctl show tg-triage -p SupplementaryGroups -p ReadWritePaths` phải có `tgcodex` và đường dẫn
+   socket. `tg-triage-admin.service` và `tg-triage-code-sync.service` **không** đổi và không được nhận
+   group `tgcodex`.
+
+10. Rollback, từ nhanh tới sâu:
+
+    - Về router: đặt `transport = "router"` (hoặc `code_repro.enabled = false`) rồi
+      `sudo systemctl restart tg-triage`. Không cần gỡ unit hay đụng App Server.
+    - Đóng socket, kết thúc kết nối đang mở và gỡ drop-in của bot (không cần CLI hay user hợp lệ).
+      Bot đang chạy vẫn giữ group `tgcodex` tới lần restart sau, không gây hại. Lệnh chạy đủ bốn
+      bước (tắt socket, dừng instance, gỡ drop-in, `daemon-reload`) kể cả khi một bước lỗi, ví dụ
+      unit socket không còn; nếu có bước lỗi nó in tên bước đó ra stderr và thoát mã 1, chạy lại sau
+      khi sửa nguyên nhân:
+
+      ~~~sh
+      sudo /opt/agentfleet/listener/.venv/bin/python /srv/agentfleet-split/deploy/agentfleet_deploy.py codex-app disable
+      ~~~
+
+    - Rollback wheel bằng `--rollback <LISTENER_BACKUP>`: nếu build khôi phục không có
+      `tg_triage/repro_app_server.py`, driver stop và disable socket trước khi đổi venv, giống
+      timer code-sync. File unit vẫn nằm trong `/etc/systemd/system`. Deploy tự rollback khi
+      health lỗi cũng đi đường này. Driver không bật lại socket sau rollback.
+    - Giữ nguyên `/var/lib/tg-triage-codex`: đó là token đã được App Server làm mới. Quay về
+      tài khoản trước là việc của UI admin (S4), không xoá thư mục để "reset".
+
+11. Theo dõi hằng ngày khi chạy dài hạn (5b). Báo cáo chỉ đếm, không in chat, code hay
+    Evidence; mở DB `mode=ro`, không tạo `Store`. Ô nào thiếu bảng hoặc cột in `n/a`.
+
+    ~~~sh
+    sudo -u tglistener /opt/agentfleet/listener/.venv/bin/python /srv/agentfleet-split/scripts/repro-report.py --db /var/lib/agentfleet/tg/triage.sqlite3 --days 1
+    ~~~
+
+    Dừng (rollback nhanh ở bước 10, báo Owner) khi có `auth` liên tiếp, `rate_limited` kéo dài
+    làm ca tồn đọng, hoặc các điều kiện dừng khác của plan 5b. Nếu script không mở được DB
+    đang ở chế độ WAL, tạo bản sao bằng `sqlite3 <DB> ".backup <COPY>"` rồi trỏ `--db` vào bản sao.
 
 ## Subsequent deployment and recovery
 
