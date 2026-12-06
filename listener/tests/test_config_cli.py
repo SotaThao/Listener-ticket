@@ -6,12 +6,15 @@ import tempfile
 import unittest
 from dataclasses import FrozenInstanceError, replace
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from tg_triage.__main__ import main
 from tg_triage import secrets_store
 from tg_triage.code_sync_status import DEFAULT_STATUS
 from tg_triage.code_tools import ALLOWED_REFS, GITHUB_REPOS, TARGETS
+from tg_triage import codex_app_relay, codex_app_server
+from tg_triage import config as config_module
 from tg_triage.config import ConfigError, load_config
 from tg_triage.models import Decision
 from tg_triage.rules_pending_store import RulesPendingStore
@@ -160,6 +163,160 @@ define = "Define"
                 self.load_text(source+f'\n[{section}]\n{change}\n')
             self.assertNotIn("private",str(caught.exception))
 
+    def test_code_repro_transport_defaults_to_router_with_contract_app_server_defaults(self):
+        for c in (load_with_test_secrets(EXAMPLE).code_repro,
+                  self.load_text(EXAMPLE.read_text(encoding='utf8') + '\n[code_repro]\nenabled = true\n').code_repro):
+            self.assertEqual("router", c.transport)
+            self.assertEqual(("/run/tg-triage-codex-app/app.sock", "/var/lib/tg-triage-codex-workspace", "", 135, 8, 2),
+                             (c.app_server.socket, c.app_server.workspace, c.app_server.model,
+                              c.app_server.case_timeout_s, c.app_server.max_turns, c.app_server.max_images))
+        self.assertEqual(("cx/gpt-6.1-sol", "ag/gemini-3.8-flash-medium"),
+                         load_with_test_secrets(EXAMPLE).code_repro.models)
+
+    def test_code_repro_app_server_accepts_valid_keys_and_shows_them_without_secrets(self):
+        value = self.load_text(EXAMPLE.read_text(encoding='utf8') + """
+[code_repro]
+enabled = true
+transport = "app_server"
+[code_repro.app_server]
+socket = "/run/fixture/app.sock"
+workspace = "/var/lib/fixture-workspace"
+model = "fixture-model-1"
+case_timeout_s = 110.5
+max_turns = 12
+max_images = 0
+""")
+        c = value.code_repro
+        self.assertEqual(("app_server", "/run/fixture/app.sock", "/var/lib/fixture-workspace", "fixture-model-1",
+                          110.5, 12, 0),
+                         (c.transport, c.app_server.socket, c.app_server.workspace, c.app_server.model,
+                          c.app_server.case_timeout_s, c.app_server.max_turns, c.app_server.max_images))
+        shown = value.redacted()["code_repro"]
+        self.assertEqual("app_server", shown["transport"])
+        self.assertEqual({"socket": "/run/fixture/app.sock", "workspace": "/var/lib/fixture-workspace",
+                          "model": "fixture-model-1", "case_timeout_s": 110.5, "max_turns": 12, "max_images": 0},
+                         shown["app_server"])
+        # The model of the router path keeps its own two-model validator.
+        self.assertEqual(("cx/gpt-6.1-sol", "ag/gemini-3.8-flash-medium"), c.models)
+        edge = self.load_text(EXAMPLE.read_text(encoding='utf8') + """
+[code_repro]
+transport = "app_server"
+[code_repro.app_server]
+model = "fixture-model-1"
+case_timeout_s = 900
+max_turns = 3
+max_images = 4
+""").code_repro.app_server
+        self.assertEqual((900, 3, 4), (edge.case_timeout_s, edge.max_turns, edge.max_images))
+
+    def test_code_repro_app_server_rejects_invalid_values_without_echo(self):
+        source = EXAMPLE.read_text(encoding='utf8')
+        ok_model = 'model = "fixture-model-1"\n'
+        bad = [
+            ('transport = "private"', "", "code_repro.transport"),
+            ('transport = "App_Server"', "", "code_repro.transport"),
+            ('transport = ""', "", "code_repro.transport"),
+            ('transport = 1', "", "code_repro.transport"),
+            ('transport = "app_server"', "", "code_repro.app_server.model"),
+            ('transport = "app_server"', 'model = ""\n', "code_repro.app_server.model"),
+            ('transport = "app_server"', 'model = "   "\n', "code_repro.app_server.model"),
+            ('transport = "router"', 'model = "private model"\n', "code_repro.app_server.model"),
+            ('transport = "app_server"', 'model = "private\\tmodel"\n', "code_repro.app_server"),
+            ('transport = "app_server"', 'model = 5\n', "code_repro.app_server.model"),
+            ('transport = "app_server"', 'model = "openai/gpt-x"\n', "code_repro.app_server.model"),
+            ('transport = "router"', 'model = "openai/gpt-x"\n', "code_repro.app_server.model"),
+            ('transport = "app_server"', 'model = "' + "a" * 129 + '"\n', "code_repro.app_server.model"),
+            ('transport = "app_server"', 'model = "gpt 5"\n', "code_repro.app_server.model"),
+            ('transport = "app_server"', 'model = " gpt-5"\n', "code_repro.app_server.model"),
+            ('transport = "app_server"', 'model = "gpt-5 "\n', "code_repro.app_server.model"),
+            ('transport = "app_server"', 'model = "gpt-5\\u00e9"\n', "code_repro.app_server.model"),
+            ('transport = "app_server"', ok_model + 'socket = "relative/app.sock"\n', "code_repro.app_server.socket"),
+            ('transport = "app_server"', ok_model + 'socket = ""\n', "code_repro.app_server.socket"),
+            ('transport = "app_server"', ok_model + 'socket = "C:\\\\private\\\\app.sock"\n', "code_repro.app_server.socket"),
+            ('transport = "app_server"', ok_model + 'workspace = "private/workspace"\n', "code_repro.app_server.workspace"),
+            ('transport = "app_server"', ok_model + 'workspace = 7\n', "code_repro.app_server.workspace"),
+            ('transport = "app_server"', ok_model + 'case_timeout_s = 10\n', "code_repro.app_server.case_timeout_s"),
+            ('transport = "app_server"', ok_model + 'case_timeout_s = 90\n', "code_repro.app_server.case_timeout_s"),
+            ('transport = "app_server"', ok_model + 'case_timeout_s = 110\n', "code_repro.app_server.case_timeout_s"),
+            ('transport = "app_server"', ok_model + 'case_timeout_s = 109.9\n', "code_repro.app_server.case_timeout_s"),
+            ('transport = "app_server"', ok_model + 'case_timeout_s = 900.5\n', "code_repro.app_server.case_timeout_s"),
+            ('transport = "app_server"', ok_model + 'case_timeout_s = 901\n', "code_repro.app_server.case_timeout_s"),
+            ('transport = "app_server"', ok_model + 'case_timeout_s = inf\n', "code_repro.app_server.case_timeout_s"),
+            ('transport = "app_server"', ok_model + 'case_timeout_s = true\n', "code_repro.app_server.case_timeout_s"),
+            ('transport = "app_server"', ok_model + 'case_timeout_s = "135"\n', "code_repro.app_server.case_timeout_s"),
+            ('transport = "app_server"', ok_model + 'max_turns = 2\n', "code_repro.app_server.max_turns"),
+            ('transport = "app_server"', ok_model + 'max_turns = 17\n', "code_repro.app_server.max_turns"),
+            ('transport = "app_server"', ok_model + 'max_turns = 8.0\n', "code_repro.app_server.max_turns"),
+            ('transport = "app_server"', ok_model + 'max_turns = true\n', "code_repro.app_server.max_turns"),
+            ('transport = "app_server"', ok_model + 'max_images = -1\n', "code_repro.app_server.max_images"),
+            ('transport = "app_server"', ok_model + 'max_images = 5\n', "code_repro.app_server.max_images"),
+            ('transport = "app_server"', ok_model + 'max_images = false\n', "code_repro.app_server.max_images"),
+            ('transport = "app_server"', ok_model + 'private_key = "private"\n', "code_repro.app_server"),
+            ('transport = "app_server"', ok_model + 'transport = "private"\n', "code_repro.app_server"),
+        ]
+        for transport, body, field in bad:
+            with self.subTest(transport=transport, body=body):
+                with self.assertRaises(ConfigError) as caught:
+                    self.load_text(source + f'\n[code_repro]\n{transport}\n[code_repro.app_server]\n{body}')
+                self.assertTrue(str(caught.exception).startswith(field), str(caught.exception))
+                self.assertNotIn("private", str(caught.exception))
+        with self.assertRaises(ConfigError) as caught:
+            self.load_text(source + '\n[code_repro]\napp_server = 5\n')
+        self.assertIn("app_server: expected TOML table", str(caught.exception))
+
+    def app_server_with(self, body, transport="app_server"):
+        text = EXAMPLE.read_text(encoding='utf8') + f'\n[code_repro]\ntransport = "{transport}"\n[code_repro.app_server]\n{body}'
+        return self.load_text(text).code_repro.app_server
+
+    def test_case_timeout_must_outlast_two_turns_and_stay_within_the_ceiling(self):
+        ok_model = 'model = "fixture-model-1"\n'
+        self.assertEqual(110, 2 * codex_app_server._TURN_TIMEOUT_S)
+        self.assertEqual(codex_app_server._TURN_TIMEOUT_S, config_module.APP_SERVER_TURN_BUDGET_S)
+        self.assertEqual((110, 900), (config_module.MIN_CASE_TIMEOUT_S, config_module.MAX_CASE_TIMEOUT_S))
+        for value in ("110", "110.0", "109.999", "100", "10", "0", "-5", "901", "900.5"):
+            with self.subTest(rejected=value), self.assertRaises(ConfigError) as caught:
+                self.app_server_with(ok_model + f"case_timeout_s = {value}\n")
+            self.assertTrue(str(caught.exception).startswith("code_repro.app_server.case_timeout_s"))
+        for value, expected in (("110.5", 110.5), ("111", 111), ("135", 135), ("900", 900)):
+            with self.subTest(accepted=value):
+                self.assertEqual(expected, self.app_server_with(ok_model + f"case_timeout_s = {value}\n").case_timeout_s)
+        self.assertGreater(config_module.CodeReproAppServerConfig().case_timeout_s, config_module.MIN_CASE_TIMEOUT_S)
+
+    def test_config_and_adapter_share_the_relays_model_rule(self):
+        self.assertIs(config_module.MODEL_RE, codex_app_relay.MODEL_RE)
+        self.assertIs(codex_app_server.MODEL_RE, codex_app_relay.MODEL_RE)
+        self.assertEqual(r"[A-Za-z0-9._:-]{1,128}", codex_app_relay.MODEL_PATTERN)
+        refused = ("openai/gpt-x", "a" * 129, "gpt 5", "gpt-5 ", " gpt-5", "gpt-5\u00e9", "a;b", "../x")
+        accepted = ("gpt-5.5", "gpt-5.5-codex", "o3:high", "Model_1.2", "a" * 128, "x")
+        for model in refused:
+            with self.subTest(refused=model):
+                self.assertIsNone(codex_app_relay.MODEL_RE.fullmatch(model))
+                with self.assertRaises(ConfigError) as caught:
+                    self.app_server_with(f'model = "{model}"\n')
+                self.assertTrue(str(caught.exception).startswith("code_repro.app_server.model"))
+                self.assertNotIn(model, str(caught.exception))
+        for model in accepted:
+            with self.subTest(accepted=model):
+                self.assertEqual(model, self.app_server_with(f'model = "{model}"\n').model)
+                # Whatever config accepts, the relay's own check accepts too.
+                self.assertIsNotNone(codex_app_relay.MODEL_RE.fullmatch(model))
+
+    def test_router_transport_keeps_an_empty_app_server_model(self):
+        for body in ("", 'model = ""\n'):
+            with self.subTest(body=body):
+                self.assertEqual("", self.app_server_with(body, transport="router").model)
+
+    def test_app_server_transport_does_not_need_router_key_when_assistant_is_off(self):
+        value = self.load_text(EXAMPLE.read_text(encoding='utf8') + """
+[code_repro]
+enabled = true
+transport = "app_server"
+[code_repro.app_server]
+model = "fixture-model-1"
+""")
+        self.assertNotIn("router-key", value.required_secrets)
+        self.assertIsNone(value.assistant.router_key)
+
     def test_optional_router_key_only_read_for_enabled_repro_and_safe_fallback(self):
         source=EXAMPLE.read_text(encoding='utf8')
         for enabled,key in ((False,FAKE_ROUTER_KEY),(True,FAKE_ROUTER_KEY),(True,None),(True,b'\x00bad')):
@@ -193,6 +350,72 @@ class CLITests(unittest.TestCase):
         self.assertNotIn(FAKE_SECRET_TOKEN, output.getvalue() + errors.getvalue())
         self.assertEqual(json.loads(output.getvalue())["api_hash"], {"length": 32})
         self.assertNotIn("key_file", json.loads(output.getvalue())["model"])
+
+    SOCKET = "/run/fixture/app.sock"
+
+    def run_check_config(self, extra, *, af_unix=True, create_socket=True):
+        output, errors = io.StringIO(), io.StringIO()
+        real_exists = os.path.exists
+
+        def exists(path):
+            return create_socket if path == self.SOCKET else real_exists(path)
+
+        with tempfile.TemporaryDirectory() as directory:
+            text = EXAMPLE.read_text(encoding="utf-8") + extra
+            path = write_test_config(Path(directory) / "config.toml", text,
+                                     credentials={**FAKE_TG_SECRETS, "router-key": FAKE_ROUTER_KEY})
+            fake_socket = SimpleNamespace(AF_UNIX=1) if af_unix else SimpleNamespace()
+            with patch.dict(os.environ, {}, clear=True), patch("tg_triage.__main__.socket", fake_socket), \
+                    patch("os.path.exists", side_effect=exists), \
+                    contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
+                code = main(["check-config", "--config", str(path)])
+        return code, output.getvalue(), errors.getvalue()
+
+    APP_SERVER = """
+[code_repro]
+enabled = {enabled}
+transport = "app_server"
+[code_repro.app_server]
+socket = "/run/fixture/app.sock"
+model = "fixture-model-1"
+"""
+
+    def test_check_config_reports_app_server_transport_and_socket(self):
+        code, out, err = self.run_check_config(self.APP_SERVER.format(enabled="true"))
+        self.assertEqual((0, ""), (code, err))
+        shown = json.loads(out)["code_repro"]
+        self.assertEqual("app_server", shown["transport"])
+        self.assertEqual((self.SOCKET, True, True), (shown["app_server"]["socket"], shown["app_server"]["socket_exists"],
+                                              shown["app_server"]["af_unix"]))
+        self.assertNotIn(FAKE_ROUTER_KEY, out + err)
+        self.assertNotIn(FAKE_HASH, out + err)
+
+    def test_check_config_fails_when_enabled_app_server_has_no_socket(self):
+        code, out, err = self.run_check_config(self.APP_SERVER.format(enabled="true"), create_socket=False)
+        self.assertEqual(2, code)
+        self.assertIn("code_repro.app_server.socket", err)
+        self.assertIn(self.SOCKET, err)
+        self.assertFalse(json.loads(out)["code_repro"]["app_server"]["socket_exists"])
+        self.assertNotIn(FAKE_ROUTER_KEY, out + err)
+
+    def test_check_config_fails_when_enabled_app_server_lacks_af_unix(self):
+        code, out, err = self.run_check_config(self.APP_SERVER.format(enabled="true"), af_unix=False)
+        self.assertEqual(2, code)
+        self.assertIn("AF_UNIX", err)
+        self.assertFalse(json.loads(out)["code_repro"]["app_server"]["af_unix"])
+
+    def test_check_config_does_not_fail_disabled_repro_or_router_transport_for_missing_socket(self):
+        code, out, err = self.run_check_config(self.APP_SERVER.format(enabled="false"),
+                                                  af_unix=False, create_socket=False)
+        self.assertEqual((0, ""), (code, err))
+        self.assertEqual((False, False), (json.loads(out)["code_repro"]["app_server"]["socket_exists"],
+                                          json.loads(out)["code_repro"]["app_server"]["af_unix"]))
+        code, out, err = self.run_check_config(
+            "\n[code_repro]\nenabled = true\n", af_unix=False, create_socket=False)
+        shown = json.loads(out)["code_repro"]
+        self.assertEqual((0, "", "router"), (code, err, shown["transport"]))
+        self.assertNotIn("socket_exists", shown["app_server"])
+        self.assertNotIn("af_unix", shown["app_server"])
 
     def test_check_config_invalid_returns_nonzero_and_safe_field_message(self):
         errors = io.StringIO()

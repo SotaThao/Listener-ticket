@@ -55,6 +55,35 @@ LISTENER_SYNC_TIMER = 'tg-triage-code-sync.timer'
 LISTENER_SYNC_UNITS = (LISTENER_SYNC_SERVICE, LISTENER_SYNC_TIMER)
 LISTENER_SYNC_UNIT_DIR = Path('/etc/systemd/system')
 LISTENER_SYNC_WAIT_S = 275
+# Codex App Server transport for Code Repro. Installed only when the staged
+# wheel carries the wiring module, and installed inert: the operator enables it.
+LISTENER_APP_SOURCE = 'tg_triage/repro_app_server.py'
+LISTENER_APP_STAGE = 'listener/src/' + LISTENER_APP_SOURCE
+LISTENER_APP_SOCKET = 'tg-triage-codex-app.socket'
+LISTENER_APP_SERVICE = 'tg-triage-codex-app@.service'
+LISTENER_APP_UNITS = (LISTENER_APP_SOCKET, LISTENER_APP_SERVICE)
+LISTENER_APP_INSTANCES = 'tg-triage-codex-app@*.service'
+LISTENER_APP_USER = 'codexapp'
+LISTENER_APP_VERSION = '0.169.1'
+LISTENER_APP_ROOT = Path('/opt/codex-app')
+LISTENER_APP_PACKAGE = LISTENER_APP_ROOT / 'node_modules/@openai/codex/package.json'
+LISTENER_APP_CLI = LISTENER_APP_ROOT / 'node_modules/.bin/codex'
+LISTENER_APP_SOCKET_DIR = Path('/run/tg-triage-codex-app')
+# Group of the socket and of its directory. No one is a member in /etc/group: only
+# tg-triage.service receives it (through its drop-in, SupplementaryGroups=), so the admin UI and code sync cannot connect.
+LISTENER_APP_CLIENT_GROUP = 'tgcodex'
+# The bot unit names no tgcodex at all: `codex-app enable` adds the group and the socket directory
+# through this drop-in, after it has checked that the group exists. A unit that names a missing
+# group does not start (status 216/GROUP), so the drop-in is the only place that may name it.
+LISTENER_APP_DROPIN = Path('/etc/systemd/system/tg-triage.service.d/codex-app.conf')
+LISTENER_APP_DROPIN_SOURCE = Path(__file__).resolve().parents[1] / 'systemd/tg-triage.service.d/codex-app.conf'
+LISTENER_APP_DROPIN_LINES = ('[Service]', 'SupplementaryGroups=' + LISTENER_APP_CLIENT_GROUP,
+                             'ReadWritePaths=-' + LISTENER_APP_SOCKET_DIR.as_posix())
+# The relay runs as codexapp from the Listener venv, so codexapp must be able to read it.
+LISTENER_APP_RELAY_PYTHON = Path('/opt/agentfleet/listener/.venv/bin/python')
+LISTENER_APP_RELAY_SOURCE = 'tg_triage/codex_app_relay.py'
+LISTENER_APP_HOME = Path('/var/lib/tg-triage-codex')
+LISTENER_APP_WORKSPACE = Path('/var/lib/tg-triage-codex-workspace')
 LISTENER_AUDIT = Path('/var/lib/tg-triage-audit/secrets-audit.log')
 LISTENER_LEGACY_AUDIT = Path('/var/log/tg-triage/secrets-audit.log')
 LISTENER_AUDIT_MARK = '.audit-var-lib'
@@ -255,6 +284,208 @@ def check_listener_web_accounts():
             or probe_group.gr_gid in (0, ipc.gr_gid, listener.pw_gid, listener_group.gr_gid)
             or Path(probe.pw_shell).name != 'nologin'):
         raise DeploymentError('Unsafe Listener GĐ2 user tg-triage-probe configuration')
+
+
+def check_codex_app_account():
+    """Stop before any change when the App Server identity is missing. Never creates it."""
+    try:
+        import grp
+        import pwd
+    except ImportError:
+        raise DeploymentError('Codex App Server provisioning requires Linux account lookups') from None
+    hint = ('; provision it first: sudo useradd --system --user-group --no-create-home '
+            '--home-dir /nonexistent --shell /usr/sbin/nologin ' + LISTENER_APP_USER)
+    try:
+        app = pwd.getpwnam(LISTENER_APP_USER)
+        app_group = grp.getgrnam(LISTENER_APP_USER)
+    except KeyError:
+        raise DeploymentError('Missing Codex App Server user ' + LISTENER_APP_USER + hint) from None
+    try:
+        listener = pwd.getpwnam('tglistener')
+        listener_group = grp.getgrnam('tglistener')
+    except KeyError:
+        raise DeploymentError('Missing Listener service identity tglistener') from None
+    if (app.pw_uid == 0 or app.pw_uid == listener.pw_uid or app.pw_gid != app_group.gr_gid
+            or app_group.gr_gid in (0, listener.pw_gid, listener_group.gr_gid)
+            or 'tglistener' in app_group.gr_mem or Path(app.pw_shell).name != 'nologin'):
+        raise DeploymentError('Unsafe Codex App Server user ' + LISTENER_APP_USER
+                              + ' configuration (needs its own non-root UID/GID, nologin shell, '
+                              'and tglistener must not be in its group)')
+    try:
+        client_group = grp.getgrnam(LISTENER_APP_CLIENT_GROUP)
+    except KeyError:
+        raise DeploymentError('Missing Codex App Server client group ' + LISTENER_APP_CLIENT_GROUP
+                              + '; provision it first (no members): sudo groupadd --system '
+                              + LISTENER_APP_CLIENT_GROUP) from None
+    # Whoever is in this group can talk to the App Server, so it must have no member at all: not in
+    # /etc/group, and not as the primary group of any account. Only tg-triage.service receives it.
+    if (client_group.gr_gid in (0, listener.pw_gid, listener_group.gr_gid, app_group.gr_gid)
+            or client_group.gr_mem or any(entry.pw_gid == client_group.gr_gid for entry in pwd.getpwall())):
+        raise DeploymentError('Unsafe Codex App Server client group ' + LISTENER_APP_CLIENT_GROUP
+                              + ' configuration (needs its own non-root GID, no members in /etc/group '
+                              'and no account with it as primary group)')
+    return app, app_group, client_group
+
+
+def check_codex_app_relay(python=LISTENER_APP_RELAY_PYTHON, *, stat_fn=os.stat, modules=None, owner=0,
+                          realpath=os.path.realpath, pth_files=None):
+    """The relay runs as codexapp from the Listener venv: it must be able to import it, and nobody
+    but root may be able to change what it imports.
+
+    Reachability: codexapp shares no group with the venv owner, so 'other' needs search on every
+    directory down to the interpreter and on every directory of the real import path (venv, lib,
+    pythonX.Y, site-packages, tg_triage), read and execute on the interpreter, and read on the
+    installed relay module, the package `__init__.py` and every `*.pth` file.
+
+    Integrity: each of these belongs to root and is not writable by group or other, or any account
+    able to write there could run its own code as codexapp (which holds the OpenAI token): the relay
+    file and its directories up to the venv root, the interpreter (and the file a symlink resolves
+    to), the `bin` directory, `tg_triage/__init__.py`, every `*.pth` in site-packages (they run code
+    at start-up), and the directory that holds the venv."""
+    venv = python.parent.parent
+    if modules is None:
+        modules = sorted(venv.glob('lib/python3*/site-packages/' + LISTENER_APP_RELAY_SOURCE))
+    if pth_files is None:
+        pth_files = sorted({pth for module in modules for pth in module.parent.parent.glob('*.pth')})
+    needs = [(parent, 0o001) for parent in python.parents if parent != parent.parent]
+    needs.append((python, 0o005))
+    guarded = [python, Path(realpath(python)), python.parent, venv.parent]
+    for module in modules:
+        inside = [parent for parent in module.parents if parent == venv or venv in parent.parents]
+        init = module.parent / '__init__.py'
+        needs.extend((parent, 0o001) for parent in inside)
+        needs.extend((path, 0o004) for path in (module, init))
+        guarded.extend([module, init, *inside])
+    needs.extend((pth, 0o004) for pth in pth_files)
+    guarded.extend(pth_files)
+    try:
+        refused = [path for path, bits in needs if stat_fn(path).st_mode & bits != bits]
+        unsafe = [path for path in dict.fromkeys(guarded)
+                  if stat_fn(path).st_uid != owner or stat_fn(path).st_mode & 0o022]
+    except OSError:
+        raise DeploymentError('Cannot read the Listener venv at ' + str(venv) + '; the relay needs it') from None
+    if not modules or refused:
+        raise DeploymentError(
+            'codexapp cannot run the relay from ' + str(python) + ': '
+            + ('the wheel with ' + LISTENER_APP_RELAY_SOURCE + ' is not installed in the venv'
+               if not modules else 'no world read/search permission on ' + str(refused[0]))
+            + '; the Listener venv must be readable by other users')
+    if unsafe:
+        raise DeploymentError(
+            'Unsafe Codex App Server relay installation: ' + str(unsafe[0]) + ' must be owned by uid '
+            + str(owner) + ' and not writable by group or other, because codexapp imports the relay from it')
+
+
+def read_codex_app_dropin(source=None):
+    """The reviewed drop-in text, accepted only when its settings are exactly the expected ones
+    (comments aside). The installed copy is this text with LF line ends."""
+    source = LISTENER_APP_DROPIN_SOURCE if source is None else source
+    try:
+        if not source.is_file() or source.stat().st_size > 4096:
+            raise ValueError()
+        text = source.read_text(encoding='utf-8')
+    except (OSError, ValueError, UnicodeError):
+        raise DeploymentError('Cannot read the Codex App Server drop-in ' + str(source)) from None
+    lines = text.splitlines()
+    settings = tuple(line.strip() for line in lines if line.strip() and not line.lstrip().startswith('#'))
+    if settings != LISTENER_APP_DROPIN_LINES:
+        raise DeploymentError('Unexpected Codex App Server drop-in settings in ' + str(source)
+                              + '; expected exactly ' + ', '.join(LISTENER_APP_DROPIN_LINES))
+    return '\n'.join(lines) + '\n'
+
+
+def install_codex_app_dropin(text, target=None):
+    """Atomic write of the drop-in. Refuses a symlink or non-file in the way."""
+    target = LISTENER_APP_DROPIN if target is None else target
+    if (target.parent.is_symlink() or target.is_symlink()
+            or (target.exists() and not target.is_file())):
+        raise DeploymentError('Cannot replace a symlink or non-file for the Codex App Server drop-in')
+    target.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=target.parent, prefix='.codex-app-', delete=False) as stream:
+            temporary = Path(stream.name)
+            stream.write(text.encode('utf-8'))
+        temporary.chmod(0o644)
+        os.replace(temporary, target)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+def remove_codex_app_dropin(target=None):
+    target = LISTENER_APP_DROPIN if target is None else target
+    if target.is_dir() and not target.is_symlink():
+        raise DeploymentError('Cannot remove a directory in place of the Codex App Server drop-in')
+    target.unlink(missing_ok=True)
+
+
+def codex_app_group_exists(name):
+    try:
+        import grp
+    except ImportError:
+        raise DeploymentError('The Codex App Server drop-in check requires Linux group lookups') from None
+    try:
+        grp.getgrnam(name)
+    except KeyError:
+        return False
+    return True
+
+
+def check_codex_app_dropin(path=None, *, group_exists=None):
+    """Stop before the bot is stopped when the installed drop-in names a group that is gone.
+    systemd would refuse to start the bot afterwards (216/GROUP). No drop-in, nothing to check."""
+    path = LISTENER_APP_DROPIN if path is None else path
+    group_exists = codex_app_group_exists if group_exists is None else group_exists
+    if os.path.lexists(path) and not group_exists(LISTENER_APP_CLIENT_GROUP):
+        raise DeploymentError('Codex App Server drop-in ' + str(path) + ' gives tg-triage the group '
+                              + LISTENER_APP_CLIENT_GROUP + ', which does not exist, so the bot would '
+                              'not start; recreate it (sudo groupadd --system ' + LISTENER_APP_CLIENT_GROUP
+                              + ') or run codex-app disable first')
+
+
+def check_codex_app_cli(package=LISTENER_APP_PACKAGE, cli=LISTENER_APP_CLI, *, owner=0):
+    """Read the pinned version from the installed package. Nothing is executed or installed."""
+    try:
+        info = package.stat()
+        launcher = cli.stat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_size > 65536
+                or (os.name == 'posix' and (info.st_uid != owner or info.st_mode & 0o022))):
+            raise ValueError()
+        record = json.loads(package.read_text(encoding='utf-8'))
+        name, version = record['name'], record['version']
+    except (OSError, ValueError, KeyError, TypeError, UnicodeError):
+        raise DeploymentError('Codex CLI ' + LISTENER_APP_VERSION + ' is not installed under '
+                              + str(LISTENER_APP_ROOT) + '; install it as root first (see deploy/README.md)') from None
+    if os.name == 'posix' and (launcher.st_uid != owner or launcher.st_mode & 0o022):
+        raise DeploymentError('Codex CLI launcher must be root-owned and not group/world writable')
+    if name != '@openai/codex' or version != LISTENER_APP_VERSION:
+        raise DeploymentError('Codex CLI version mismatch: found ' + str(version)[:32] + ', required '
+                              + LISTENER_APP_VERSION + '; the deploy never installs or upgrades it')
+
+
+def check_codex_app_directories(app, app_group, client_group, *, lstat=os.lstat, listdir=os.listdir):
+    """Contract 5-bis of the App Server wiring: socket dir (root-owned, group tgcodex), CODEX_HOME and
+    the empty workspace."""
+    expected = ((LISTENER_APP_SOCKET_DIR, 0o750, 0, client_group.gr_gid),
+                (LISTENER_APP_HOME, 0o700, app.pw_uid, app_group.gr_gid),
+                (LISTENER_APP_WORKSPACE, 0o555, 0, 0))
+    for path, mode, uid, gid in expected:
+        try:
+            info = lstat(path)
+        except OSError:
+            raise DeploymentError('Missing ' + str(path) + '; install tmpfiles and run '
+                                  'systemd-tmpfiles --create /etc/tmpfiles.d/agentfleet.conf') from None
+        if (not stat.S_ISDIR(info.st_mode) or stat.S_IMODE(info.st_mode) != mode
+                or info.st_uid != uid or info.st_gid != gid):
+            raise DeploymentError('Unexpected owner/mode on ' + str(path) + '; expected '
+                                  + format(mode, '04o') + ' uid ' + str(uid) + ' gid ' + str(gid))
+    try:
+        entries = listdir(LISTENER_APP_WORKSPACE)
+    except OSError:
+        raise DeploymentError('Cannot list ' + str(LISTENER_APP_WORKSPACE)) from None
+    if entries:
+        raise DeploymentError('Codex App Server workspace must stay empty: ' + str(LISTENER_APP_WORKSPACE))
 
 
 def normalize(name):
@@ -523,7 +754,8 @@ class WebResume:
 
 class Deployment:
     def __init__(self, settings, *, runner=command, sleep=time.sleep, clock=time.monotonic,
-                 writer_lock=None, recovery_check=None, provisioning_check=None):
+                 writer_lock=None, recovery_check=None, provisioning_check=None, app_account_check=None,
+                 app_dropin_check=None):
         self.settings = settings
         self.runner = runner
         self.sleep = sleep
@@ -532,6 +764,8 @@ class Deployment:
         self.recovery_check = check_secret_recovery if recovery_check is None else recovery_check
         self.provisioning_check = (check_listener_web_accounts if provisioning_check is None
                                    else provisioning_check)
+        self.app_account_check = check_codex_app_account if app_account_check is None else app_account_check
+        self.app_dropin_check = check_codex_app_dropin if app_dropin_check is None else app_dropin_check
 
     def system(self, verb):
         return self.runner([self.settings.systemctl, verb, self.settings.unit])
@@ -585,6 +819,46 @@ class Deployment:
             path = LISTENER_SYNC_UNIT_DIR / unit
             if path.is_symlink() or (path.exists() and not path.is_file()):
                 raise DeploymentError('Cannot replace a symlink, mask or non-file for Listener sync: ' + unit)
+
+    @staticmethod
+    def check_app_unit_paths():
+        for unit in LISTENER_APP_UNITS:
+            path = LISTENER_SYNC_UNIT_DIR / unit
+            if path.is_symlink() or (path.exists() and not path.is_file()):
+                raise DeploymentError('Cannot replace a symlink, mask or non-file for Codex App Server: ' + unit)
+
+    def app_module_installed(self):
+        return any((Path(site) / LISTENER_APP_SOURCE).is_file() for site in self.settings.site_paths)
+
+    def codex_app_required(self):
+        """Only a host that uses the App Server needs its user and group: one whose installed config
+        says `transport = "app_server"`, or whose socket unit is enabled or running. A host on the
+        router transport is never blocked by them."""
+        try:
+            table = tomllib.loads(self.settings.config.read_text(encoding='utf-8')).get('code_repro', {})
+            if table.get('transport') == 'app_server':
+                return True
+        except (OSError, ValueError, AttributeError):
+            return True  # An unreadable config cannot prove the host is off the App Server.
+        state = self.listener_sync_state(LISTENER_APP_SOCKET)
+        return state is not None and (state.get('UnitFileState', '').startswith('enabled')
+                                      or state.get('ActiveState') == 'active')
+
+    def disable_codex_app(self):
+        """Stop accepting connections and end live ones. Unit files stay installed."""
+        socket = self.listener_sync_state(LISTENER_APP_SOCKET)
+        if socket is None:
+            return
+        self.listener_sync_system('stop', LISTENER_APP_SOCKET)
+        if not self.sync_masked(socket):
+            options = ('--runtime',) if socket['UnitFileState'] == 'enabled-runtime' else ()
+            self.listener_sync_system('disable', LISTENER_APP_SOCKET, *options)
+        try:
+            self.runner([self.settings.systemctl, 'stop', LISTENER_APP_INSTANCES], timeout=60)
+        except subprocess.CalledProcessError:
+            pass  # No live instance matched; the socket is already stopped.
+        except (OSError, subprocess.SubprocessError):
+            raise DeploymentError('Cannot stop Codex App Server instances') from None
 
     def listener_sync_system(self, verb, unit, *options):
         try:
@@ -865,7 +1139,7 @@ class Deployment:
                                  cwd=self.settings.stage / 'source' / self.settings.service, env=env)
         return {'passed': True, 'tail': (result.stderr or result.stdout).strip().splitlines()[-3:]}
 
-    def backup(self, *, sync_timer_before=None):
+    def backup(self, *, sync_timer_before=None, app_socket_before=False):
         settings = self.settings
         if self.snapshot(settings.unit)['ActiveState'] not in ('inactive', 'failed'):
             raise DeploymentError('Stop the target unit before taking its SQLite backup')
@@ -881,6 +1155,8 @@ class Deployment:
                     'config': owner_info(settings.config), 'database': str(database), 'database_present': database.exists()}
         if settings.service == 'listener':
             metadata['code_sync_timer_before'] = sync_timer_before
+            if app_socket_before is not False:
+                metadata['codex_app_socket_before'] = app_socket_before
         with tarfile.open(destination / 'code.tar', 'w') as archive:
             archive.add(settings.code_dir, arcname='code', recursive=True)
         shutil.copy2(settings.config, destination / 'config.toml')
@@ -923,6 +1199,8 @@ class Deployment:
         self.settings.validate()
         if allow_audit_path_change and self.settings.service != 'listener':
             raise DeploymentError('--allow-audit-path-change is only for manual Listener rollback')
+        if self.settings.service == 'listener':
+            self.app_dropin_check()  # Before any unit is stopped: a bot with a missing group cannot restart.
         with self.release_and_resume() as web:
             if self.settings.service == 'listener':
                 # Manual rollback must not boot a Listener that was stopped at
@@ -990,6 +1268,11 @@ class Deployment:
                     self.wait_listener_sync_idle(sync_service)
                 else:
                     self.disable_listener_sync(self.listener_sync_state(LISTENER_SYNC_TIMER), sync_service)
+                if (self.backup_listener_module(members, LISTENER_APP_SOURCE) is None
+                        and self.app_module_installed()):
+                    # The restored build cannot use the socket. Closing it before the swap
+                    # keeps a live App Server off a build that has no wiring for it.
+                    self.disable_codex_app()
             if not web_stopped:
                 self.stop_web_units(web)
             self.system('stop')  # Never replace a running process's state.
@@ -1066,14 +1349,22 @@ class Deployment:
     def deploy(self):
         settings=self.settings
         settings.validate()
+        if settings.service == 'listener':
+            self.app_dropin_check()  # Before any unit is stopped: a bot with a missing group cannot restart.
         manifest=verify_stage(settings.stage,settings.service)
         sync_units = {}
         if (settings.service == 'listener'
                 and {LISTENER_SYNC_STAGE, LISTENER_SYNC_STATUS_STAGE} <= set(manifest['source_files'])):
             sync_units = {unit: self.listener_sync_unit_bytes(manifest['commit'], unit)
                           for unit in LISTENER_SYNC_UNITS}
+        app_units = {}
+        if settings.service == 'listener' and LISTENER_APP_STAGE in manifest['source_files']:
+            app_units = {unit: self.listener_sync_unit_bytes(manifest['commit'], unit)
+                         for unit in LISTENER_APP_UNITS}
         if settings.service == 'listener' and LISTENER_HELPER_STAGE in manifest['source_files']:
             self.provisioning_check()
+        if app_units and self.codex_app_required():
+            self.app_account_check()
         source=settings.stage/'source'/settings.service
         declared=tomllib.loads((source/'pyproject.toml').read_text(encoding='utf-8'))['project']['dependencies']
         tests=self.test_package()
@@ -1094,9 +1385,12 @@ class Deployment:
                 if (not defer_web and LISTENER_HELPER_STAGE in manifest['source_files']
                         and self.web_state(LISTENER_HELPER) == 'active'):
                     self.check_helper_audit_mount(target_audit)
-            return self._deploy_locked(manifest, tests, guard, declared, web, target_audit, defer_web, sync_units)
+            return self._deploy_locked(manifest, tests, guard, declared, web, target_audit, defer_web, sync_units,
+                                       app_units)
 
-    def _deploy_locked(self, manifest, tests, guard, declared, web, target_audit, defer_web, sync_units):
+    def _deploy_locked(self, manifest, tests, guard, declared, web, target_audit, defer_web, sync_units,
+                       app_units=None):
+        app_units = app_units or {}
         settings = self.settings
         before=self.snapshot(settings.unit)
         start_allowed=self.start_allowed(before,deploying=True)
@@ -1120,6 +1414,13 @@ class Deployment:
 
         try:
             timer_before = None
+            app_socket_before = False
+            if app_units:
+                app_socket_before = self.listener_sync_state(LISTENER_APP_SOCKET)
+                result['codex_app_socket_before'] = app_socket_before
+                if self.sync_masked(app_socket_before):
+                    raise DeploymentError('Refusing install because the Codex App Server socket is masked')
+                self.check_app_unit_paths()
             if settings.service == 'listener':
                 timer_before = self.listener_sync_state(LISTENER_SYNC_TIMER)
                 sync_service_before = self.listener_sync_state(LISTENER_SYNC_SERVICE)
@@ -1134,7 +1435,8 @@ class Deployment:
             self.stop_web_units(web)
             self.system('stop')
             stopped=True
-            backup=self.backup(sync_timer_before=timer_before)  # SQLite is consistent after stop.
+            backup=self.backup(sync_timer_before=timer_before,
+                               app_socket_before=app_socket_before)  # SQLite is consistent after stop.
             result['backup_path']=str(backup)
             if settings.service == 'listener':
                 sync_service = self.listener_sync_state(LISTENER_SYNC_SERVICE)
@@ -1153,9 +1455,12 @@ class Deployment:
             result['installed_guard']=guard_environment(settings.site_paths,settings.package,declared,
                                     new_wheel=settings.stage/manifest['wheel'],prefix=settings.prefix)
             web.code_ready = True
-            if sync_units:
-                self.install_listener_sync_units(sync_units)
-                result['code_sync_units_installed'] = list(sync_units)
+            if sync_units or app_units:
+                self.install_listener_sync_units({**sync_units, **app_units})
+                if sync_units:
+                    result['code_sync_units_installed'] = list(sync_units)
+                if app_units:
+                    result['codex_app_units_installed'] = list(app_units)
             if not start_allowed:
                 result['after']=self.snapshot(settings.unit)
                 if result['after']['ActiveState'] not in ('inactive', 'failed'):
@@ -1203,7 +1508,80 @@ class Deployment:
             raise DeploymentError(json.dumps(result,indent=2,sort_keys=True)) from error
 
 
+def codex_app_main(argv, *, runner=command, account_check=None, cli_check=None, directory_check=None,
+                   relay_check=None, dropin_source=None, dropin_target=None):
+    """Owner-run gate for the Code Repro App Server socket: check, enable, disable.
+
+    `enable` also installs the bot's drop-in (group tgcodex and the socket directory), once every
+    check has passed, and `disable` removes it. Neither restarts the bot: a running process keeps the
+    groups it started with, so the Owner restarts it as a separate, deliberate step."""
+    parser = argparse.ArgumentParser(prog='agentfleet_deploy.py codex-app',
+                                     description='Check or switch the Codex App Server socket (Listener only).')
+    parser.add_argument('action', choices=('check', 'enable', 'disable'))
+    args = parser.parse_args(argv)
+    injected = account_check or cli_check or directory_check or relay_check or dropin_source or dropin_target
+    if not injected and (os.name != 'posix' or os.geteuid() != 0):
+        parser.error('Run as root on the gateway')
+    try:
+        if args.action == 'disable':
+            # Closing the door needs no prerequisite: it must work with a broken CLI or a missing user, and a
+            # failed step must not leave the drop-in behind. Every step runs; the failures are reported at the end.
+            failed = []
+
+            def step(label, action):
+                try:
+                    action()
+                except (DeploymentError, OSError, subprocess.SubprocessError):
+                    failed.append(label)
+
+            step('disable and stop the socket',
+                 lambda: runner(['systemctl', 'disable', '--now', LISTENER_APP_SOCKET], timeout=60))
+
+            def stop_instances():
+                try:
+                    runner(['systemctl', 'stop', LISTENER_APP_INSTANCES], timeout=60)
+                except subprocess.CalledProcessError:
+                    pass  # No live instance matched.
+
+            step('stop the connection instances', stop_instances)
+            step('remove the bot drop-in', lambda: remove_codex_app_dropin(dropin_target))
+            step('daemon-reload', lambda: runner(['systemctl', 'daemon-reload'], timeout=60))
+            if failed:
+                print('Codex App Server disable incomplete; failed steps: ' + ', '.join(failed)
+                      + '. The other steps were still applied; fix the cause and run disable again',
+                      file=sys.stderr)
+                return 1
+            print('Codex App Server socket disabled and stopped, bot drop-in removed; the running bot '
+                  'keeps its groups until its next restart')
+            return 0
+        identity = (account_check or check_codex_app_account)()
+        (cli_check or check_codex_app_cli)()
+        (directory_check or check_codex_app_directories)(*identity)
+        (relay_check or check_codex_app_relay)()
+        dropin = read_codex_app_dropin(dropin_source)
+        if args.action == 'check':
+            print('Codex App Server prerequisites OK: user ' + LISTENER_APP_USER + ', group '
+                  + LISTENER_APP_CLIENT_GROUP + ', CLI ' + LISTENER_APP_VERSION + ', directories, relay venv, '
+                  'bot drop-in source')
+            return 0
+        install_codex_app_dropin(dropin, dropin_target)
+        runner(['systemctl', 'daemon-reload'], timeout=60)
+        runner(['systemctl', 'enable', '--now', LISTENER_APP_SOCKET], timeout=60)
+        print('Codex App Server socket enabled and bot drop-in installed; restart tg-triage so the bot '
+              'receives group ' + LISTENER_APP_CLIENT_GROUP + ' (not done here), and set '
+              'code_repro.transport = "app_server" separately')
+        return 0
+    except (DeploymentError, OSError, subprocess.SubprocessError) as error:
+        print(str(error) if isinstance(error, DeploymentError) else 'Cannot apply ' + args.action
+              + ' to the Codex App Server socket', file=sys.stderr)
+        return 1
+
+
 def main(argv=None):
+    if argv is None:
+        argv = sys.argv[1:]
+    if argv[:1] == ['codex-app']:
+        return codex_app_main(argv[1:])
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--service', required=True, choices=SERVICES)
     parser.add_argument('--stage', required=True, type=Path)

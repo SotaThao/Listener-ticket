@@ -72,6 +72,16 @@ class ControllerFixture(unittest.TestCase):
         self.enterContext(patch.object(driver, "LISTENER_SYNC_UNIT_DIR", self.sync_unit_dir))
         self.sync_states = {unit: dict(LoadState="not-found", ActiveState="inactive", UnitFileState="disabled")
                             for unit in driver.LISTENER_SYNC_UNITS}
+        self.app_unit_bytes = {unit: f"[Unit]\nDescription=Reviewed {unit} fixture\n".encode("ascii")
+                               for unit in driver.LISTENER_APP_UNITS}
+        self.app_socket = dict(LoadState="not-found", ActiveState="inactive", UnitFileState="disabled")
+        self.app_account_error = None
+        self.app_account_calls = 0
+        self.dropin = self.root / "bot.d" / "codex-app.conf"
+        self.enterContext(patch.object(driver, "LISTENER_APP_DROPIN", self.dropin))
+        self.app_group_present = True
+        self.enterContext(patch.object(driver, "codex_app_group_exists",
+                                       side_effect=lambda name: self.app_group_present and name == "tgcodex"))
         self.missing_blob = None
         self.settings = driver.Settings(
             "listener", self.stage, self.code, self.config, self.state_dir,
@@ -80,7 +90,8 @@ class ControllerFixture(unittest.TestCase):
             health_wait=0, test_paths=True)
         self.deployer = driver.Deployment(self.settings, runner=self.run_command,
                                           sleep=lambda delay: None, writer_lock=self.lock,
-                                          recovery_check=lambda: None, provisioning_check=lambda: None)
+                                          recovery_check=lambda: None, provisioning_check=lambda: None,
+                                          app_account_check=self.app_account)
         self.audit_ancestors = self.enterContext(patch.object(self.deployer, "helper_audit_ancestors_safe", return_value=True))
         self.manifest = {
             "wheel": "package.whl", "commit": "reviewed", "wheel_sha256": "fakehash",
@@ -108,23 +119,42 @@ class ControllerFixture(unittest.TestCase):
             self.assertIn(self.manifest["commit"], " ".join(args))
             source = args[-1].split(":")[-1]
             unit = source.removeprefix("systemd/")
-            self.assertIn(unit, driver.LISTENER_SYNC_UNITS)
+            self.assertIn(unit, driver.LISTENER_SYNC_UNITS + driver.LISTENER_APP_UNITS)
             if "ls-tree" in args:
                 entry = f"100644 blob {'2' * 40}\t{source}\n"
                 return SimpleNamespace(stdout=entry if unit != self.missing_blob else "")
             self.assertIn("cat-file", args)
             self.assertIn(self.manifest["commit"] + ":" + source, args)
-            return SimpleNamespace(stdout=self.sync_unit_bytes[unit].decode("ascii"))
+            return SimpleNamespace(stdout={**self.sync_unit_bytes, **self.app_unit_bytes}[unit].decode("ascii"))
         if args[0] == "fake-systemctl":
             if args[1:] == ["daemon-reload"]:
                 self.assertEqual(self.lease[-1:], ["acquired"])
-                for unit, content in self.sync_unit_bytes.items():
-                    self.assertEqual((self.sync_unit_dir / unit).read_bytes(), content)
-                    self.sync_states[unit]["LoadState"] = "loaded"
+                for unit, content in {**self.sync_unit_bytes, **self.app_unit_bytes}.items():
+                    path = self.sync_unit_dir / unit
+                    if not path.exists():
+                        continue
+                    self.assertEqual(path.read_bytes(), content)
+                    if unit == driver.LISTENER_APP_SOCKET:
+                        self.app_socket["LoadState"] = "loaded"
+                    elif unit in self.sync_states:
+                        self.sync_states[unit]["LoadState"] = "loaded"
                 return SimpleNamespace(stdout="")
             verb, unit = args[1:3]
             if verb in ("disable", "enable") and unit == "--runtime":
                 unit = args[3]
+            if unit == driver.LISTENER_APP_INSTANCES:
+                self.assertEqual(verb, "stop")
+                return SimpleNamespace(stdout="")
+            if unit == driver.LISTENER_APP_SOCKET:
+                if verb == "show":
+                    return SimpleNamespace(stdout="".join(f"{key}={value}\n" for key, value in self.app_socket.items()))
+                self.assertIn(verb, ("stop", "disable"), f"deploy unexpectedly invoked {verb} for the App Server socket")
+                self.assertEqual(self.lease[-1:], ["acquired"])
+                if verb == "stop":
+                    self.app_socket["ActiveState"] = "inactive"
+                else:
+                    self.app_socket["UnitFileState"] = "disabled"
+                return SimpleNamespace(stdout="")
             if unit in driver.LISTENER_SYNC_UNITS:
                 state = self.sync_states[unit]
                 if verb == "show":
@@ -180,6 +210,7 @@ class ControllerFixture(unittest.TestCase):
             self.mark_installed("GĐ2", helper=True)
             self.mark_sync_installed(driver.LISTENER_SYNC_STAGE in self.manifest["source_files"],
                                      status=driver.LISTENER_SYNC_STATUS_STAGE in self.manifest["source_files"])
+            self.mark_app_installed(driver.LISTENER_APP_STAGE in self.manifest["source_files"])
             staged = self.stage / "source" / driver.LISTENER_STORE_STAGE
             if staged.exists():
                 (self.site / driver.LISTENER_STORE_SOURCE).write_bytes(staged.read_bytes())
@@ -212,6 +243,28 @@ class ControllerFixture(unittest.TestCase):
                 path.write_text("# synthetic sync module\n", encoding="ascii")
             else:
                 path.unlink(missing_ok=True)
+
+    def app_account(self):
+        self.app_account_calls += 1
+        if self.app_account_error:
+            raise driver.DeploymentError(self.app_account_error)
+
+    def mark_app_installed(self, installed):
+        path = self.site / driver.LISTENER_APP_SOURCE
+        if installed:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("# synthetic App Server wiring\n", encoding="ascii")
+        else:
+            path.unlink(missing_ok=True)
+
+    def stage_app(self):
+        self.manifest["commit"] = "1" * 40
+        self.manifest["source_files"][driver.LISTENER_APP_STAGE] = "reviewed-app-server"
+
+    def app_actions(self):
+        return [call[1:] for call in self.calls if call[0] == "fake-systemctl"
+                and (call[1] == "daemon-reload" or
+                     (call[1] != "show" and call[-1] in (driver.LISTENER_APP_SOCKET, driver.LISTENER_APP_INSTANCES)))]
 
     def stage_sync(self):
         self.manifest["commit"] = "1" * 40
@@ -377,6 +430,269 @@ class ControllerFixture(unittest.TestCase):
                     expected.append(("start", driver.LISTENER_SYNC_TIMER))
                 self.assertEqual(self.sync_actions(), expected)
                 self.assertTrue((self.site / driver.LISTENER_SYNC_STATUS_SOURCE).is_file())
+
+    def use_app_server(self):
+        self.config.write_text(self.config.read_text(encoding="utf-8")
+                               + '\n[code_repro]\ntransport = "app_server"\n', encoding="utf-8")
+
+    def test_app_installs_commit_bound_units_inert(self):
+        self.stage_app()
+        self.use_app_server()
+        result = self.deployer.deploy()
+        self.assertTrue(result["success"])
+        self.assertEqual(result["codex_app_units_installed"], list(driver.LISTENER_APP_UNITS))
+        self.assertNotIn("code_sync_units_installed", result)
+        self.assertIsNone(result["codex_app_socket_before"])
+        self.assertEqual(self.app_account_calls, 1)
+        for unit, content in self.app_unit_bytes.items():
+            self.assertEqual((self.sync_unit_dir / unit).read_bytes(), content)
+        # Files and daemon-reload only: enabling is the Owner's explicit `codex-app enable`.
+        self.assertEqual(self.app_actions(), [("daemon-reload",)])
+        self.assertEqual(self.app_socket["UnitFileState"], "disabled")
+        self.assertEqual(self.app_socket["ActiveState"], "inactive")
+        backup = json.loads((Path(result["backup_path"]) / "backup.json").read_text(encoding="utf-8"))
+        self.assertIsNone(backup["codex_app_socket_before"])
+
+    def test_app_deploy_never_installs_or_removes_the_bot_dropin(self):
+        self.stage_app()
+        self.use_app_server()
+        self.assertTrue(self.deployer.deploy()["success"])
+        self.assertFalse(self.dropin.exists())
+        self.assertFalse(self.dropin.parent.exists())
+        # An existing drop-in is left exactly as the Owner's `codex-app enable` wrote it.
+        self.dropin.parent.mkdir()
+        self.dropin.write_bytes(b"[Service]\nSupplementaryGroups=tgcodex\n")
+        self.assertTrue(self.deployer.deploy()["success"])
+        self.assertEqual(self.dropin.read_bytes(), b"[Service]\nSupplementaryGroups=tgcodex\n")
+
+    def test_deploy_stops_before_the_bot_when_the_dropin_names_a_missing_group(self):
+        self.dropin.parent.mkdir()
+        self.dropin.write_text("[Service]\nSupplementaryGroups=tgcodex\n", encoding="ascii")
+        self.app_group_present = False
+        for staged in (False, True):
+            with self.subTest(app_staged=staged):
+                if staged:
+                    self.stage_app()
+                self.calls.clear()
+                with self.assertRaisesRegex(driver.DeploymentError, "tgcodex.*does not exist.*would not start"):
+                    self.deployer.deploy()
+                # Nothing was asked of systemd, git or the wheel: the bot never stopped.
+                self.assertEqual(self.calls, [])
+                self.assertEqual(self.active, "active")
+                self.assertEqual(self.installed.read_text(encoding="ascii"), "bafedbf")
+        self.app_group_present = True
+        self.assertTrue(self.deployer.deploy()["success"])
+
+    def test_deploy_without_a_dropin_ignores_a_missing_group(self):
+        self.app_group_present = False
+        self.assertTrue(self.deployer.deploy()["success"])
+        driver.codex_app_group_exists.assert_not_called()
+
+    def test_rollback_stops_before_the_bot_when_the_dropin_names_a_missing_group(self):
+        deployment = self.deployer.deploy()
+        self.dropin.parent.mkdir()
+        self.dropin.write_text("[Service]\nSupplementaryGroups=tgcodex\n", encoding="ascii")
+        self.app_group_present = False
+        self.calls.clear()
+        with self.assertRaisesRegex(driver.DeploymentError, "tgcodex.*does not exist"):
+            self.deployer.rollback(Path(deployment["backup_path"]))
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.active, "active")
+
+    def test_app_with_sync_installs_both_sets_with_one_reload(self):
+        self.stage_sync()
+        self.stage_app()
+        self.use_app_server()
+        result = self.deployer.deploy()
+        self.assertEqual(result["code_sync_units_installed"], list(driver.LISTENER_SYNC_UNITS))
+        self.assertEqual(result["codex_app_units_installed"], list(driver.LISTENER_APP_UNITS))
+        self.assertEqual(self.sync_actions(), [("daemon-reload",)])
+        self.assertEqual(self.app_actions(), [("daemon-reload",)])
+
+    def test_app_not_staged_never_touches_units_or_account_check(self):
+        result = self.deployer.deploy()
+        self.assertNotIn("codex_app_units_installed", result)
+        self.assertNotIn("codex_app_socket_before", result)
+        self.assertEqual(self.app_account_calls, 0)
+        self.assertFalse(any(driver.LISTENER_APP_SOCKET in " ".join(call) for call in self.calls))
+        backup = json.loads((Path(result["backup_path"]) / "backup.json").read_text(encoding="utf-8"))
+        self.assertNotIn("codex_app_socket_before", backup)
+
+    def test_app_missing_user_stops_before_any_systemd_or_wheel_change(self):
+        self.stage_app()
+        self.use_app_server()
+        self.app_account_error = "Missing Codex App Server user codexapp; provision it first"
+        with self.assertRaisesRegex(driver.DeploymentError, "codexapp"):
+            self.deployer.deploy()
+        self.assertTrue(all(call[0] == "git" or call[1] == "show" for call in self.calls))
+        self.assertEqual(list(self.sync_unit_dir.iterdir()), [])
+        self.assertEqual(self.active, "active")
+
+    def test_app_on_the_router_transport_with_the_socket_off_is_not_blocked_by_a_missing_account(self):
+        self.stage_app()
+        self.app_account_error = "Missing Codex App Server user codexapp; provision it first"
+        for config in ("", "[code_repro]\ntransport = \"router\"\n", "[code_repro]\nenabled = false\n"):
+            with self.subTest(config=config):
+                self.config.write_text(f"[secrets]\ndir = {json.dumps(self.secret_dir.as_posix())}\n" + config,
+                                       encoding="utf-8")
+                self.calls.clear()
+                result = self.deployer.deploy()
+                self.assertTrue(result["success"])
+                # The units are still installed, inert; only the prerequisite check is skipped.
+                self.assertEqual(result["codex_app_units_installed"], list(driver.LISTENER_APP_UNITS))
+                self.assertEqual(self.app_account_calls, 0)
+
+    def test_app_with_an_enabled_or_running_socket_requires_the_account_even_on_the_router_transport(self):
+        self.stage_app()
+        self.app_account_error = "Missing Codex App Server client group tgcodex"
+        for enabled, active in (("enabled", "inactive"), ("enabled-runtime", "inactive"), ("disabled", "active")):
+            with self.subTest(enabled=enabled, active=active):
+                self.app_socket.update(LoadState="loaded", ActiveState=active, UnitFileState=enabled)
+                with self.assertRaisesRegex(driver.DeploymentError, "tgcodex"):
+                    self.deployer.deploy()
+                self.assertEqual(self.active, "active")
+        self.assertEqual(self.app_account_calls, 3)
+
+    def test_app_with_a_disabled_idle_or_masked_socket_does_not_require_the_account(self):
+        self.stage_app()
+        self.app_account_error = "must not be asked"
+        self.app_socket.update(LoadState="loaded", ActiveState="inactive", UnitFileState="disabled")
+        self.assertTrue(self.deployer.codex_app_required() is False)
+        self.app_socket.update(LoadState="masked", ActiveState="inactive", UnitFileState="masked")
+        self.assertTrue(self.deployer.codex_app_required() is False)
+        self.assertEqual(self.app_account_calls, 0)
+
+    def test_app_config_that_cannot_be_read_counts_as_using_the_app_server(self):
+        self.config.write_text("[code_repro\nbroken", encoding="utf-8")
+        self.assertTrue(self.deployer.codex_app_required())
+        self.config.write_text("code_repro = 3\n", encoding="utf-8")
+        self.assertTrue(self.deployer.codex_app_required())
+        self.config.unlink()
+        self.assertTrue(self.deployer.codex_app_required())
+
+    def test_app_missing_commit_blob_fails_before_systemd_or_wheel_changes(self):
+        self.stage_app()
+        self.use_app_server()
+        self.missing_blob = driver.LISTENER_APP_SERVICE
+        with self.assertRaisesRegex(driver.DeploymentError, "verified stage commit"):
+            self.deployer.deploy()
+        self.assertTrue(self.calls)
+        self.assertTrue(all(call[0] == "git" for call in self.calls))
+        self.assertEqual(list(self.sync_unit_dir.iterdir()), [])
+        self.assertEqual(self.app_account_calls, 0)
+
+    def test_app_masked_socket_blocks_install_before_stopping_any_unit(self):
+        self.stage_app()
+        self.app_socket.update(LoadState="masked", UnitFileState="masked")
+        with self.assertRaisesRegex(driver.DeploymentError, "socket is masked"):
+            self.deployer.deploy()
+        self.assertTrue(all(call[0] == "git" or call[1] == "show" for call in self.calls))
+        self.assertEqual(list(self.sync_unit_dir.iterdir()), [])
+        self.assertEqual(self.active, "active")
+
+    def test_app_symlinked_unit_path_blocks_install_before_stopping_any_unit(self):
+        self.stage_app()
+        target = self.root / "elsewhere"
+        target.write_text("x", encoding="ascii")
+        try:
+            (self.sync_unit_dir / driver.LISTENER_APP_SOCKET).symlink_to(target)
+        except (OSError, NotImplementedError):
+            self.skipTest("symlinks unavailable")
+        with self.assertRaisesRegex(driver.DeploymentError, "symlink, mask or non-file"):
+            self.deployer.deploy()
+        self.assertTrue(all(call[0] == "git" or call[1] == "show" for call in self.calls))
+        self.assertEqual(self.active, "active")
+
+    def test_app_records_enabled_socket_state_and_leaves_it_alone(self):
+        self.stage_app()
+        self.mark_app_installed(True)
+        self.app_socket.update(LoadState="loaded", ActiveState="active", UnitFileState="enabled")
+        before = self.app_socket.copy()
+        result = self.deployer.deploy()
+        self.assertEqual(result["codex_app_socket_before"], before)
+        self.assertEqual(self.app_socket, before)
+        self.assertEqual(self.app_actions(), [("daemon-reload",)])
+
+    def test_app_rollback_to_build_without_wiring_closes_socket_before_swap(self):
+        self.stage_app()
+        deployment = self.deployer.deploy()
+        self.app_socket.update(LoadState="loaded", ActiveState="active", UnitFileState="enabled-runtime")
+        self.calls.clear()
+        run = self.deployer.runner
+
+        def check(args, **kwargs):
+            if args[1] == "stop" and args[-1] in (driver.LISTENER_APP_SOCKET, driver.LISTENER_APP_INSTANCES):
+                self.assertTrue((self.site / driver.LISTENER_APP_SOURCE).is_file(), "must close before the swap")
+            return run(args, **kwargs)
+
+        self.deployer.runner = check
+        self.deployer.rollback(Path(deployment["backup_path"]))
+        self.assertEqual(self.app_actions(), [
+            ("stop", driver.LISTENER_APP_SOCKET),
+            ("disable", "--runtime", driver.LISTENER_APP_SOCKET),
+            ("stop", driver.LISTENER_APP_INSTANCES),
+        ])
+        self.assertEqual(self.app_socket["ActiveState"], "inactive")
+        self.assertEqual(self.app_socket["UnitFileState"], "disabled")
+        self.assertFalse((self.site / driver.LISTENER_APP_SOURCE).exists())
+        # Unit files stay installed, like the code-sync units.
+        for unit in driver.LISTENER_APP_UNITS:
+            self.assertTrue((self.sync_unit_dir / unit).is_file())
+
+    def test_app_rollback_tolerates_no_live_instance(self):
+        self.stage_app()
+        deployment = self.deployer.deploy()
+        self.app_socket.update(LoadState="loaded", ActiveState="active", UnitFileState="enabled")
+        run = self.deployer.runner
+
+        def no_instance(args, **kwargs):
+            if args[-1] == driver.LISTENER_APP_INSTANCES:
+                raise subprocess.CalledProcessError(5, args)
+            return run(args, **kwargs)
+
+        self.deployer.runner = no_instance
+        self.assertTrue(self.deployer.rollback(Path(deployment["backup_path"]))["restored"])
+        self.assertEqual(self.app_socket["UnitFileState"], "disabled")
+
+    def test_app_rollback_to_build_with_wiring_leaves_socket_alone(self):
+        self.stage_app()
+        self.mark_app_installed(True)
+        self.app_socket.update(LoadState="loaded", ActiveState="active", UnitFileState="enabled")
+        deployment = self.deployer.deploy()
+        self.calls.clear()
+        self.deployer.rollback(Path(deployment["backup_path"]))
+        self.assertEqual(self.app_actions(), [])
+        self.assertEqual(self.app_socket["UnitFileState"], "enabled")
+        self.assertTrue((self.site / driver.LISTENER_APP_SOURCE).is_file())
+
+    def test_app_rollback_without_installed_socket_unit_does_nothing(self):
+        self.stage_app()
+        deployment = self.deployer.deploy()
+        self.app_socket.update(LoadState="not-found")
+        self.calls.clear()
+        self.deployer.rollback(Path(deployment["backup_path"]))
+        self.assertEqual(self.app_actions(), [])
+
+    def test_app_failed_health_rolls_back_and_closes_socket(self):
+        self.stage_app()
+        self.fail_health = True
+        with self.assertRaises(driver.DeploymentError) as failure:
+            self.deployer.deploy()
+        result = json.loads(str(failure.exception))
+        self.assertTrue(result["rollback"]["restored"])
+        self.assertEqual(self.app_actions(), [
+            ("daemon-reload",),
+            ("stop", driver.LISTENER_APP_SOCKET),
+            ("disable", driver.LISTENER_APP_SOCKET),
+            ("stop", driver.LISTENER_APP_INSTANCES),
+        ])
+        self.assertEqual(self.app_socket["UnitFileState"], "disabled")
+        self.assertFalse((self.site / driver.LISTENER_APP_SOURCE).exists())
+
+    def test_app_main_routes_codex_app_subcommand_without_deploy_arguments(self):
+        with patch.object(driver, "codex_app_main", return_value=0) as route:
+            self.assertEqual(driver.main(["codex-app", "check"]), 0)
+        route.assert_called_once_with(["check"])
 
     def state_bytes(self):
         paths = [self.database, Path(str(self.database) + "-wal"), Path(str(self.database) + "-shm"),
@@ -836,3 +1152,554 @@ class UnitContracts(unittest.TestCase):
         self.assertIn("-/var/lib/tg-triage-secret-notices", bot["Service"]["ReadOnlyPaths"])
         self.assertIn("d /var/lib/tg-triage-secret-notices 0750 root tglistener -",
                       (root / "agentfleet-tmpfiles.conf").read_text(encoding="utf-8"))
+
+
+class CodexAppPrerequisites(unittest.TestCase):
+    """Account, pinned CLI and directory checks that gate `codex-app enable`. No host access."""
+
+    def accounts(self, *, app_uid=990, app_gid=990, shell="/usr/sbin/nologin", members=(), listener_gid=980,
+                 with_app=True, client_gid=970, client_members=(), with_client=True, client_primary_of=()):
+        users = {"tglistener": SimpleNamespace(pw_uid=981, pw_gid=listener_gid, pw_shell="/usr/sbin/nologin")}
+        groups = {"tglistener": SimpleNamespace(gr_gid=listener_gid, gr_mem=[])}
+        if with_app:
+            users["codexapp"] = SimpleNamespace(pw_uid=app_uid, pw_gid=app_gid, pw_shell=shell)
+            groups["codexapp"] = SimpleNamespace(gr_gid=app_gid, gr_mem=list(members))
+        if with_client:
+            groups["tgcodex"] = SimpleNamespace(gr_gid=client_gid, gr_mem=list(client_members))
+        for name in client_primary_of:
+            users[name] = SimpleNamespace(pw_uid=2000, pw_gid=client_gid, pw_shell="/bin/bash")
+
+        def lookup(table):
+            def get(name):
+                try:
+                    return table[name]
+                except KeyError:
+                    raise KeyError(name) from None
+            return get
+
+        return (SimpleNamespace(getpwnam=lookup(users), getpwall=lambda: list(users.values())),
+                SimpleNamespace(getgrnam=lookup(groups)))
+
+    def check_account(self, **options):
+        pwd_module, grp_module = self.accounts(**options)
+        with patch.dict(sys.modules, {"pwd": pwd_module, "grp": grp_module}):
+            return driver.check_codex_app_account()
+
+    def test_account_passes_with_distinct_nologin_identity(self):
+        app, group, client_group = self.check_account()
+        self.assertEqual((app.pw_uid, group.gr_gid, client_group.gr_gid), (990, 990, 970))
+
+    def test_missing_client_group_stops_with_the_groupadd_hint_and_creates_nothing(self):
+        with self.assertRaisesRegex(driver.DeploymentError,
+                                    r"Missing Codex App Server client group tgcodex.*groupadd --system tgcodex"):
+            self.check_account(with_client=False)
+
+    def test_a_client_group_with_any_member_or_a_shared_gid_is_refused(self):
+        for name, options in {
+            "member in /etc/group": dict(client_members=("alice",)),
+            "tglistener member": dict(client_members=("tglistener",)),
+            "primary group of an account": dict(client_primary_of=("operator",)),
+            "root group": dict(client_gid=0),
+            "listener group": dict(client_gid=980),
+            "codexapp group": dict(client_gid=990),
+        }.items():
+            with self.subTest(name):
+                with self.assertRaisesRegex(driver.DeploymentError, "Unsafe Codex App Server client group"):
+                    self.check_account(**options)
+
+    def test_missing_user_stops_with_provisioning_hint_and_creates_nothing(self):
+        with self.assertRaisesRegex(driver.DeploymentError, r"Missing Codex App Server user codexapp.*useradd --system"):
+            self.check_account(with_app=False)
+
+    def test_unsafe_identities_are_refused(self):
+        for name, options in {
+            "root uid": dict(app_uid=0),
+            "listener uid": dict(app_uid=981),
+            "shared group": dict(app_gid=980),
+            "login shell": dict(shell="/bin/bash"),
+            "listener in group": dict(members=("tglistener",)),
+            "root group": dict(app_gid=0),
+        }.items():
+            with self.subTest(name):
+                with self.assertRaisesRegex(driver.DeploymentError, "Unsafe Codex App Server user"):
+                    self.check_account(**options)
+
+    def package(self, directory, *, name="@openai/codex", version=driver.LISTENER_APP_VERSION):
+        package = Path(directory) / "package.json"
+        package.write_text(json.dumps({"name": name, "version": version}), encoding="utf-8")
+        launcher = Path(directory) / "codex"
+        launcher.write_text("#!/usr/bin/env node\n", encoding="utf-8")
+        return package, launcher
+
+    def test_cli_version_pin_is_read_from_the_package_and_nothing_is_executed(self):
+        owner = os.geteuid() if hasattr(os, "geteuid") else 0
+        with tempfile.TemporaryDirectory() as directory, patch.object(driver.subprocess, "run") as run:
+            package, launcher = self.package(directory)
+            driver.check_codex_app_cli(package, launcher, owner=owner)
+            for version in ("0.169.0", "0.170.1", "0.169.1-beta.1", "latest"):
+                with self.subTest(version=version):
+                    package, launcher = self.package(directory, version=version)
+                    with self.assertRaisesRegex(driver.DeploymentError, "version mismatch.*never installs"):
+                        driver.check_codex_app_cli(package, launcher, owner=owner)
+            package, launcher = self.package(directory, name="codex-impostor")
+            with self.assertRaisesRegex(driver.DeploymentError, "version mismatch"):
+                driver.check_codex_app_cli(package, launcher, owner=owner)
+        run.assert_not_called()
+
+    def test_cli_not_installed_or_unreadable_stops_with_install_hint(self):
+        owner = os.geteuid() if hasattr(os, "geteuid") else 0
+        with tempfile.TemporaryDirectory() as directory:
+            missing = Path(directory) / "absent"
+            with self.assertRaisesRegex(driver.DeploymentError, "not installed.*install it as root"):
+                driver.check_codex_app_cli(missing, missing, owner=owner)
+            package, launcher = self.package(directory)
+            package.write_text("{not json", encoding="utf-8")
+            with self.assertRaisesRegex(driver.DeploymentError, "not installed"):
+                driver.check_codex_app_cli(package, launcher, owner=owner)
+
+    def test_cli_owned_by_someone_else_is_refused_on_posix(self):
+        if os.name != "posix":
+            self.skipTest("ownership is a POSIX property")
+        with tempfile.TemporaryDirectory() as directory:
+            package, launcher = self.package(directory)
+            with self.assertRaisesRegex(driver.DeploymentError, "not installed"):
+                driver.check_codex_app_cli(package, launcher, owner=os.geteuid() + 1)
+
+    def directories(self, *, overrides=None, entries=()):
+        app, group, client_group = self.check_account()
+        table = {
+            driver.LISTENER_APP_SOCKET_DIR: (0o750, 0, 970),
+            driver.LISTENER_APP_HOME: (0o700, 990, 990),
+            driver.LISTENER_APP_WORKSPACE: (0o555, 0, 0),
+        }
+        table.update(overrides or {})
+
+        def lstat(path):
+            if table.get(path) is None:
+                raise FileNotFoundError(path)
+            mode, uid, gid = table[path]
+            return SimpleNamespace(st_mode=stat.S_IFDIR | mode, st_uid=uid, st_gid=gid)
+
+        return driver.check_codex_app_directories(app, group, client_group, lstat=lstat,
+                                                  listdir=lambda path: list(entries))
+
+    def test_directories_match_the_shared_contract(self):
+        self.directories()
+        for path, change in (
+            (driver.LISTENER_APP_SOCKET_DIR, (0o755, 0, 970)),
+            (driver.LISTENER_APP_SOCKET_DIR, (0o770, 0, 970)),
+            # Owned by codexapp (the old layout) or by the listener group: both let the wrong party replace the socket.
+            (driver.LISTENER_APP_SOCKET_DIR, (0o750, 990, 970)),
+            (driver.LISTENER_APP_SOCKET_DIR, (0o750, 0, 980)),
+            (driver.LISTENER_APP_SOCKET_DIR, (0o750, 0, 990)),
+            (driver.LISTENER_APP_HOME, (0o750, 990, 990)),
+            (driver.LISTENER_APP_HOME, (0o700, 0, 0)),
+            (driver.LISTENER_APP_WORKSPACE, (0o755, 0, 0)),
+            (driver.LISTENER_APP_WORKSPACE, (0o555, 990, 990)),
+        ):
+            with self.subTest(path=str(path), change=change):
+                with self.assertRaisesRegex(driver.DeploymentError, "Unexpected owner/mode"):
+                    self.directories(overrides={path: change})
+
+    def test_missing_directory_points_at_tmpfiles_and_workspace_must_stay_empty(self):
+        with self.assertRaisesRegex(driver.DeploymentError, "Missing .*codex-app.*systemd-tmpfiles --create"):
+            self.directories(overrides={driver.LISTENER_APP_SOCKET_DIR: None})
+        with self.assertRaisesRegex(driver.DeploymentError, "workspace must stay empty"):
+            self.directories(entries=["notes.txt"])
+
+    REAL_PYTHON = Path("/usr/bin/python3.12")  # what the venv's bin/python symlink resolves to
+
+    def relay_module(self):
+        python = driver.LISTENER_APP_RELAY_PYTHON
+        return python.parent.parent / "lib/python3.12/site-packages" / driver.LISTENER_APP_RELAY_SOURCE
+
+    def relay_pth(self):
+        return [self.relay_module().parent.parent / "distutils-precedence.pth",
+                self.relay_module().parent.parent / "__editable__.fixture.pth"]
+
+    def relay_tree(self, *, hidden=(), mode_of=None, owner_of=None, with_module=True):
+        python = driver.LISTENER_APP_RELAY_PYTHON
+        module = self.relay_module()
+        modes = {parent: stat.S_IFDIR | 0o755 for parent in python.parents}
+        modes.update({parent: stat.S_IFDIR | 0o755 for parent in module.parents})
+        modes[python] = stat.S_IFREG | 0o755
+        modes[self.REAL_PYTHON] = stat.S_IFREG | 0o755
+        modes[module] = stat.S_IFREG | 0o644
+        modes[module.parent / "__init__.py"] = stat.S_IFREG | 0o644
+        modes.update({pth: stat.S_IFREG | 0o644 for pth in self.relay_pth()})
+        modes.update(mode_of or {})
+        owners = owner_of or {}
+
+        def stat_fn(path):
+            if path in hidden:
+                raise PermissionError(13, "denied")
+            return SimpleNamespace(st_mode=modes[path], st_uid=owners.get(path, 0))
+
+        return python, module, stat_fn
+
+    def check_relay(self, **options):
+        python, module, stat_fn = self.relay_tree(**options)
+        modules = [module] if options.get("with_module", True) else []
+        return driver.check_codex_app_relay(python, stat_fn=stat_fn, modules=modules,
+                                            realpath=lambda path: str(self.REAL_PYTHON),
+                                            pth_files=self.relay_pth())
+
+    def test_the_relay_venv_must_be_readable_by_codexapp(self):
+        self.check_relay()
+        python = driver.LISTENER_APP_RELAY_PYTHON
+        module = self.relay_module()
+        venv = python.parent.parent
+        for name, change in {
+            "a directory without search for others": {python.parent.parent: stat.S_IFDIR | 0o750},
+            "a closed top directory": {list(python.parents)[-2]: stat.S_IFDIR | 0o700},
+            "interpreter not executable by others": {python: stat.S_IFREG | 0o750},
+            "interpreter not readable by others": {python: stat.S_IFREG | 0o711},
+            "module not readable by others": {module: stat.S_IFREG | 0o640},
+            # codexapp must also walk the real import path, not just down to the interpreter.
+            "venv lib not searchable": {venv / "lib": stat.S_IFDIR | 0o750},
+            "pythonX.Y not searchable": {venv / "lib/python3.12": stat.S_IFDIR | 0o750},
+            "site-packages not searchable": {venv / "lib/python3.12/site-packages": stat.S_IFDIR | 0o750},
+            "tg_triage package not searchable": {module.parent: stat.S_IFDIR | 0o750},
+            "package __init__ not readable": {module.parent / "__init__.py": stat.S_IFREG | 0o640},
+            "a .pth file not readable": {self.relay_pth()[1]: stat.S_IFREG | 0o640},
+        }.items():
+            with self.subTest(name):
+                with self.assertRaisesRegex(driver.DeploymentError, "codexapp cannot run the relay"):
+                    self.check_relay(mode_of=change)
+
+    def relay_guarded(self):
+        """Every path whose ownership and mode the integrity check must cover, with its normal mode."""
+        module = self.relay_module()
+        python = driver.LISTENER_APP_RELAY_PYTHON
+        venv = python.parent.parent
+        directory, regular = stat.S_IFDIR | 0o755, stat.S_IFREG | 0o644
+        return {
+            "relay module": (module, regular),
+            "tg_triage directory": (module.parent, directory),
+            "site-packages": (module.parent.parent, directory),
+            "pythonX.Y": (module.parent.parent.parent, directory),
+            "lib": (venv / "lib", directory),
+            ".venv": (venv, directory),
+            "interpreter": (python, stat.S_IFREG | 0o755),
+            "interpreter symlink target": (self.REAL_PYTHON, stat.S_IFREG | 0o755),
+            ".venv/bin": (python.parent, directory),
+            "tg_triage/__init__.py": (module.parent / "__init__.py", regular),
+            "first .pth": (self.relay_pth()[0], regular),
+            "second .pth": (self.relay_pth()[1], regular),
+            "directory holding the venv": (venv.parent, directory),
+        }
+
+    def test_the_relay_and_everything_python_loads_for_it_must_belong_to_root_and_stay_unwritable(self):
+        self.check_relay()
+        guarded = self.relay_guarded()
+        self.assertEqual(len(guarded), 13)
+        for label, (path, mode) in guarded.items():
+            for name, changes in {
+                "group-writable": dict(mode_of={path: mode | 0o020}),
+                "world-writable": dict(mode_of={path: mode | 0o002}),
+                "mode 0777": dict(mode_of={path: mode | 0o777}),
+                "owned by a service account": dict(owner_of={path: 990}),
+            }.items():
+                with self.subTest(path=label, case=name):
+                    with self.assertRaisesRegex(driver.DeploymentError,
+                                                "Unsafe Codex App Server relay installation"):
+                        self.check_relay(**changes)
+        # Root-owned and owner-writable only (the normal pip layout) is accepted.
+        self.check_relay(mode_of={path: mode for path, mode in guarded.values()})
+
+    def test_the_relay_integrity_check_does_not_reach_above_the_venv_parent(self):
+        python = driver.LISTENER_APP_RELAY_PYTHON
+        above = python.parent.parent.parent.parent  # e.g. /opt/agentfleet: only traversed
+        self.assertIn(above, python.parents)
+        self.check_relay(owner_of={above: 1000}, mode_of={above: stat.S_IFDIR | 0o775})
+
+    def test_the_interpreter_symlink_is_resolved_and_its_target_is_what_gets_checked(self):
+        seen = []
+        python, module, stat_fn = self.relay_tree()
+
+        def tracking(path):
+            seen.append(path)
+            return stat_fn(path)
+
+        driver.check_codex_app_relay(python, stat_fn=tracking, modules=[module], pth_files=self.relay_pth(),
+                                     realpath=lambda path: str(self.REAL_PYTHON))
+        self.assertIn(self.REAL_PYTHON, seen)
+
+    def test_the_relay_check_reports_a_missing_module_and_an_unreadable_tree(self):
+        with self.assertRaisesRegex(driver.DeploymentError, "codex_app_relay.py is not installed in the venv"):
+            self.check_relay(with_module=False)
+        with self.assertRaisesRegex(driver.DeploymentError, "Cannot read the Listener venv"):
+            self.check_relay(hidden={driver.LISTENER_APP_RELAY_PYTHON})
+
+    def test_the_relay_check_reads_modes_only_and_never_runs_anything(self):
+        python, module, stat_fn = self.relay_tree()
+        with patch.object(driver.subprocess, "run") as run, patch.object(driver.subprocess, "Popen") as popen:
+            driver.check_codex_app_relay(python, stat_fn=stat_fn, modules=[module], pth_files=self.relay_pth(),
+                                         realpath=lambda path: str(self.REAL_PYTHON))
+        run.assert_not_called()
+        popen.assert_not_called()
+
+    DROPIN_TEXT = ("# fixture comment\n[Service]\nSupplementaryGroups=tgcodex\n"
+                   "ReadWritePaths=-/run/tg-triage-codex-app\n")
+
+    def dropin_paths(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        source = root / "source.conf"
+        source.write_text(self.DROPIN_TEXT, encoding="utf-8")
+        return source, root / "etc" / "tg-triage.service.d" / "codex-app.conf"
+
+    def run_main(self, action, *, cli=None, account=None, directories=None, relay=None, source=None, target=None,
+                 runner=None):
+        calls = []
+        if source is None or target is None:
+            default_source, default_target = self.dropin_paths()
+            source, target = source or default_source, target or default_target
+
+        def record(args, **kwargs):
+            calls.append(tuple(args))
+            return SimpleNamespace(stdout="")
+
+        ok = lambda *args: None
+        with redirect_stderr(io.StringIO()) as error, redirect_stdout(io.StringIO()) as output:
+            code = driver.codex_app_main(
+                [action], runner=runner or record, account_check=account or (lambda: ("app", "group", "listener")),
+                cli_check=cli or ok, directory_check=directories or ok, relay_check=relay or ok,
+                dropin_source=source, dropin_target=target)
+        self.last_output = output.getvalue()
+        return code, calls, error.getvalue()
+
+    def test_enable_needs_every_prerequisite_before_systemctl_enable(self):
+        source, target = self.dropin_paths()
+        code, calls, _ = self.run_main("enable", source=source, target=target)
+        self.assertEqual((code, calls), (0, [("systemctl", "daemon-reload"),
+                                             ("systemctl", "enable", "--now", driver.LISTENER_APP_SOCKET)]))
+        # The drop-in is in place before the reload that makes systemd read it; the bot is not restarted.
+        self.assertEqual(target.read_text(encoding="utf-8"), self.DROPIN_TEXT)
+        if os.name == "posix":  # Windows reports no group/other bits
+            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o644)
+        self.assertEqual([name for name in os.listdir(target.parent) if name != "codex-app.conf"], [])
+        self.assertFalse(any("tg-triage.service" in " ".join(call) or "restart" in call for call in calls))
+        self.assertIn("restart tg-triage", self.last_output)
+        for name, options in {
+            "cli": dict(cli=Mock(side_effect=driver.DeploymentError("Codex CLI version mismatch"))),
+            "account": dict(account=Mock(side_effect=driver.DeploymentError("Missing Codex App Server user"))),
+            "directories": dict(directories=Mock(side_effect=driver.DeploymentError("Missing /run"))),
+            "relay": dict(relay=Mock(side_effect=driver.DeploymentError("Missing venv access"))),
+        }.items():
+            with self.subTest(name):
+                source, target = self.dropin_paths()
+                code, calls, error = self.run_main("enable", source=source, target=target, **options)
+                self.assertEqual((code, calls), (1, []))
+                self.assertIn("Missing" if name != "cli" else "mismatch", error)
+                self.assertFalse(target.parent.exists(), "no drop-in before every check has passed")
+
+    def test_enable_installs_the_dropin_before_the_reload_and_the_reload_before_the_socket(self):
+        source, target = self.dropin_paths()
+        seen = []
+
+        def runner(args, **kwargs):
+            seen.append((tuple(args), target.exists()))
+            return SimpleNamespace(stdout="")
+
+        self.assertEqual(self.run_main("enable", source=source, target=target, runner=runner)[0], 0)
+        self.assertEqual(seen, [(("systemctl", "daemon-reload"), True),
+                                (("systemctl", "enable", "--now", driver.LISTENER_APP_SOCKET), True)])
+
+    def test_enable_installs_the_dropin_only_from_the_expected_settings(self):
+        source, target = self.dropin_paths()
+        for name, text in {
+            "extra group": self.DROPIN_TEXT.replace("tgcodex", "tgcodex agentfleet"),
+            "extra setting": self.DROPIN_TEXT + "User=root\n",
+            "other path": self.DROPIN_TEXT.replace("/run/tg-triage-codex-app", "/run/agentfleet"),
+            "missing path": "[Service]\nSupplementaryGroups=tgcodex\n",
+            "other section": self.DROPIN_TEXT.replace("[Service]", "[Unit]"),
+        }.items():
+            with self.subTest(name):
+                source.write_text(text, encoding="utf-8")
+                code, calls, error = self.run_main("enable", source=source, target=target)
+                self.assertEqual((code, calls), (1, []))
+                self.assertIn("Unexpected Codex App Server drop-in settings", error)
+                self.assertFalse(target.parent.exists())
+        source.unlink()
+        code, calls, error = self.run_main("enable", source=source, target=target)
+        self.assertEqual((code, calls), (1, []))
+        self.assertIn("Cannot read the Codex App Server drop-in", error)
+
+    def test_enable_refuses_a_symlink_in_the_way_and_replaces_an_older_dropin(self):
+        source, target = self.dropin_paths()
+        target.parent.mkdir(parents=True)
+        target.write_text("[Service]\nSupplementaryGroups=old\n", encoding="utf-8")
+        self.assertEqual(self.run_main("enable", source=source, target=target)[0], 0)
+        self.assertEqual(target.read_text(encoding="utf-8"), self.DROPIN_TEXT)
+        elsewhere = target.parent / "elsewhere"
+        elsewhere.write_text("x", encoding="ascii")
+        target.unlink()
+        try:
+            target.symlink_to(elsewhere)
+        except (OSError, NotImplementedError):
+            self.skipTest("symlinks unavailable")
+        code, calls, error = self.run_main("enable", source=source, target=target)
+        self.assertEqual((code, calls), (1, []))
+        self.assertIn("symlink or non-file", error)
+        self.assertEqual(elsewhere.read_text(encoding="ascii"), "x")
+
+    def test_enable_leaves_crlf_checkouts_with_lf_installed_text(self):
+        source, target = self.dropin_paths()
+        source.write_bytes(self.DROPIN_TEXT.replace("\n", "\r\n").encode("utf-8"))
+        self.assertEqual(self.run_main("enable", source=source, target=target)[0], 0)
+        self.assertEqual(target.read_bytes(), self.DROPIN_TEXT.encode("utf-8"))
+
+    def test_the_shipped_dropin_has_exactly_two_settings_and_the_driver_accepts_it(self):
+        source = driver.LISTENER_APP_DROPIN_SOURCE
+        if not source.is_file():
+            self.skipTest("Listener wheel stage omits the drop-in fixture; lint it in the full checkout")
+        text = driver.read_codex_app_dropin(source)
+        parsed = configparser.ConfigParser(interpolation=None)
+        parsed.read_string(text)
+        self.assertEqual(dict(parsed["Service"]), {"supplementarygroups": "tgcodex",
+                                                  "readwritepaths": "-/run/tg-triage-codex-app"})
+        self.assertEqual(list(parsed.sections()), ["Service"])
+
+    def test_check_never_changes_systemd_and_disable_has_no_prerequisites(self):
+        source, target = self.dropin_paths()
+        code, calls, _ = self.run_main("check", source=source, target=target)
+        self.assertEqual((code, calls), (0, []))
+        self.assertFalse(target.parent.exists())
+        broken = Mock(side_effect=driver.DeploymentError("broken"))
+        # `disable` removes the drop-in and reloads, with every prerequisite broken and the source gone.
+        target.parent.mkdir(parents=True)
+        target.write_text(self.DROPIN_TEXT, encoding="utf-8")
+        source.unlink()
+        code, calls, _ = self.run_main("disable", cli=broken, account=broken, directories=broken, relay=broken,
+                                       source=source, target=target)
+        self.assertEqual(code, 0)
+        self.assertEqual(calls, [("systemctl", "disable", "--now", driver.LISTENER_APP_SOCKET),
+                                 ("systemctl", "stop", driver.LISTENER_APP_INSTANCES),
+                                 ("systemctl", "daemon-reload")])
+        self.assertFalse(target.exists())
+        broken.assert_not_called()
+        # Disabling twice, with no drop-in left, still succeeds.
+        self.assertEqual(self.run_main("disable", source=source, target=target)[0], 0)
+
+    def test_disable_reloads_only_after_the_socket_is_closed_and_the_dropin_is_gone(self):
+        source, target = self.dropin_paths()
+        target.parent.mkdir(parents=True)
+        target.write_text(self.DROPIN_TEXT, encoding="utf-8")
+        seen = []
+
+        def runner(args, **kwargs):
+            seen.append((tuple(args), target.exists()))
+            if args[1] == "stop":
+                raise subprocess.CalledProcessError(5, args)  # no live instance matched
+            return SimpleNamespace(stdout="")
+
+        code, _, _ = self.run_main("disable", source=source, target=target, runner=runner)
+        self.assertEqual(code, 0)
+        self.assertEqual(seen, [(("systemctl", "disable", "--now", driver.LISTENER_APP_SOCKET), True),
+                                (("systemctl", "stop", driver.LISTENER_APP_INSTANCES), True),
+                                (("systemctl", "daemon-reload"), False)])
+
+    def test_disable_reports_a_directory_where_the_dropin_should_be_but_still_reloads(self):
+        source, target = self.dropin_paths()
+        target.mkdir(parents=True)
+        code, calls, error = self.run_main("disable", source=source, target=target)
+        self.assertEqual(code, 1)
+        self.assertIn("failed steps: remove the bot drop-in", error)
+        self.assertIn(("systemctl", "daemon-reload"), calls)
+        self.assertEqual(calls[:2], [("systemctl", "disable", "--now", driver.LISTENER_APP_SOCKET),
+                                     ("systemctl", "stop", driver.LISTENER_APP_INSTANCES)])
+
+    def test_disable_does_every_step_even_when_one_fails_and_then_exits_nonzero(self):
+        leaked = subprocess.CalledProcessError(1, ["systemctl"], stderr="token=do-not-print")
+        timeout = subprocess.TimeoutExpired(["systemctl"], 60)
+        failures = {
+            "the socket unit is missing": ("disable", leaked, "disable and stop the socket"),
+            "the socket action times out": ("disable", timeout, "disable and stop the socket"),
+            "the instances cannot be stopped": ("stop", timeout, "stop the connection instances"),
+            "systemctl cannot run": ("disable", OSError(2, "no systemctl"), "disable and stop the socket"),
+            "the reload fails": ("daemon-reload", leaked, "daemon-reload"),
+        }
+        for name, (verb, failure, label) in failures.items():
+            with self.subTest(name):
+                source, target = self.dropin_paths()
+                target.parent.mkdir(parents=True)
+                target.write_text(self.DROPIN_TEXT, encoding="utf-8")
+                seen = []
+
+                def runner(args, **kwargs):
+                    seen.append(tuple(args))
+                    if args[1] == verb:
+                        raise failure
+                    return SimpleNamespace(stdout="")
+
+                code, _, error = self.run_main("disable", source=source, target=target, runner=runner)
+                self.assertEqual(code, 1)
+                self.assertIn("failed steps: " + label, error)
+                self.assertNotIn("do-not-print", error)
+                self.assertFalse(target.exists(), "the drop-in is removed whatever failed before")
+                self.assertEqual([call[1] for call in seen], ["disable", "stop", "daemon-reload"])
+
+    def test_disable_with_everything_failing_names_every_step(self):
+        source, target = self.dropin_paths()
+        target.mkdir(parents=True)
+
+        def runner(args, **kwargs):
+            raise subprocess.TimeoutExpired(args, 60)
+
+        code, _, error = self.run_main("disable", source=source, target=target, runner=runner)
+        self.assertEqual(code, 1)
+        for label in ("disable and stop the socket", "stop the connection instances", "remove the bot drop-in",
+                      "daemon-reload"):
+            self.assertIn(label, error)
+
+    def test_install_writes_the_dropin_through_a_temporary_file_and_an_atomic_replace(self):
+        source, target = self.dropin_paths()
+        target.parent.mkdir(parents=True)
+        target.write_text("[Service]\nSupplementaryGroups=old\n", encoding="utf-8")
+        real_replace = os.replace
+        replaced = []
+
+        def spy(src, dst):
+            src_path = Path(src)
+            replaced.append((src_path.parent, Path(dst), src_path.read_text(encoding="utf-8"),
+                             target.read_text(encoding="utf-8")))
+            return real_replace(src, dst)
+
+        with patch.object(driver.os, "replace", side_effect=spy) as replace:
+            driver.install_codex_app_dropin(self.DROPIN_TEXT, target)
+        replace.assert_called_once()
+        directory, destination, staged, visible_during = replaced[0]
+        self.assertEqual((directory, destination), (target.parent, target))  # same directory: the swap is atomic
+        self.assertEqual(staged, self.DROPIN_TEXT)  # complete before it becomes visible
+        self.assertEqual(visible_during, "[Service]\nSupplementaryGroups=old\n")  # the old one stays until the swap
+        self.assertEqual(target.read_text(encoding="utf-8"), self.DROPIN_TEXT)
+        self.assertEqual(os.listdir(target.parent), ["codex-app.conf"])
+
+    def test_a_failure_while_installing_leaves_the_old_dropin_and_no_temporary_file(self):
+        source, target = self.dropin_paths()
+        target.parent.mkdir(parents=True)
+        target.write_text("[Service]\nSupplementaryGroups=old\n", encoding="utf-8")
+        with patch.object(driver.os, "replace", side_effect=OSError(28, "no space")):
+            with self.assertRaises(OSError):
+                driver.install_codex_app_dropin(self.DROPIN_TEXT, target)
+        self.assertEqual(target.read_text(encoding="utf-8"), "[Service]\nSupplementaryGroups=old\n")
+        self.assertEqual(os.listdir(target.parent), ["codex-app.conf"])
+        # Fresh install: a failure leaves no half-written destination at all.
+        fresh = target.parent / "fresh" / "codex-app.conf"
+        with patch.object(driver.os, "replace", side_effect=OSError(28, "no space")):
+            with self.assertRaises(OSError):
+                driver.install_codex_app_dropin(self.DROPIN_TEXT, fresh)
+        self.assertFalse(fresh.exists())
+        self.assertEqual(os.listdir(fresh.parent), [])
+
+    def test_systemctl_failure_is_reported_without_command_output(self):
+        def runner(args, **kwargs):
+            raise subprocess.CalledProcessError(1, args, stderr="token=do-not-print")
+
+        source, target = self.dropin_paths()
+        with redirect_stderr(io.StringIO()) as error, redirect_stdout(io.StringIO()):
+            code = driver.codex_app_main(["enable"], runner=runner, account_check=lambda: (1, 2, 3),
+                                         cli_check=lambda: None, directory_check=lambda *args: None,
+                                         relay_check=lambda: None, dropin_source=source, dropin_target=target)
+        self.assertEqual(code, 1)
+        self.assertNotIn("do-not-print", error.getvalue())

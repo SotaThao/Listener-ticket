@@ -14,6 +14,9 @@ LISTENER_FIXTURES = (
     'systemd/tg-triage-code-sync.timer',
     'systemd/tg-triage-admin.service',
     'systemd/tg-triage-secretd.service',
+    'systemd/tg-triage-codex-app.socket',
+    'systemd/tg-triage-codex-app@.service',
+    'systemd/tg-triage.service.d/codex-app.conf',
     'scripts/export-published-evidence.py',
 )
 UNRELATED_SCRIPT = 'scripts/unrelated.py'
