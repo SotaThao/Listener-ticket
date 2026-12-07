@@ -14,7 +14,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from tg_triage import admin, secrets_store as secrets
+from tg_triage import admin, codex_auth, secrets_store as secrets
 from tg_triage.__main__ import main
 from tg_triage.config import ConfigError, _secrets_paths, _validate_admin_secret_stat, load_config
 from tests.helpers import (EXAMPLE, FAKE_HASH, FAKE_MODEL_KEY, FAKE_READ_TOKEN, FAKE_ROUTER_KEY,
@@ -35,6 +35,11 @@ class SecretFixture(unittest.TestCase):
         self.source = EXAMPLE.read_text(encoding="utf-8")
         self.enterContext(patch.object(secrets, "PLATFORM", secrets.Platform(unix=False, euid=lambda: 0)))
         self.enterContext(patch.object(secrets, "DEFAULT_ENV_FILE", self.env_file))
+        # SecretsStore.status() without codex= falls back to codex_auth.read_status(), whose default
+        # directory (/var/lib/tg-triage-secretd) is bound at def time. Re-point it at an empty temp dir
+        # so a suite run as root on a configured host (gw-01) never reads real codex state.
+        self.codex_state_dir = self.root / "secretd-state-empty"
+        self.enterContext(patch.object(codex_auth.read_status, "__defaults__", (self.codex_state_dir,)))
         if os.name == "posix":
             # Platform(unix=False) leaves test files in the runner's own group, while the real
             # readers (agentfleet_common read_key, config._assistant_token) still resolve
