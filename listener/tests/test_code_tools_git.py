@@ -229,6 +229,33 @@ class GitObjectTests(unittest.TestCase):
         self.assertEqual([h["line"] for h in two["hits"]], list(range(51, 62)))
         self.assertIsNone(two["cursor"])
 
+    def test_real_search_finds_a_hit_after_the_candidate_page_boundary(self):
+        query = "candidate-page-marker"
+        filler = self.git("hash-object", "-w", "--stdin", stdin=b"filler\n").strip().decode("ascii")
+        match = self.git("hash-object", "-w", "--stdin", stdin=(query + "\n").encode("ascii")).strip().decode("ascii")
+        entries = "".join(f"100644 blob {filler}\tfile-{index:03d}.txt\n" for index in range(512))
+        entries += f"100644 blob {match}\tfile-512.txt\n"
+        tree = self.git("mktree", stdin=entries.encode("ascii")).strip().decode("ascii")
+        commit = self.git("commit-tree", tree, "-m", "Candidate page fixture").strip().decode("ascii")
+        pins = pin_targets({"be": self.reader}, {"be": commit})
+        tools = CaseTools({"be": self.reader}, pins, CatalogFixture())
+        tools.call("find_modules", dict(query="unmatched-fixture", platform="be"))
+        args = dict(target="be", query=query, scope="repo")
+
+        first = tools.call("search_code", args)
+        self.assertTrue(first["ok"], first)
+        first = first["untrusted_data"]
+        self.assertEqual(first["hits"], [])
+        self.assertRegex(first["cursor"], r"^[0-9a-f]{32}$")
+        self.assertFalse(first["scan_incomplete"])
+
+        second = tools.call("search_code", dict(args, cursor=first["cursor"]))
+        self.assertTrue(second["ok"], second)
+        second = second["untrusted_data"]
+        self.assertEqual(second["hits"], [dict(path="file-512.txt", line=1)])
+        self.assertIsNone(second["cursor"])
+        self.assertFalse(second["scan_incomplete"])
+
     def test_searchable_auth_text_survives_redaction_at_pinned_sha(self):
         self.assertTrue(self.call("get_module", id="sample")["ok"])
         path = "src/auth-fixture.ts"

@@ -19,7 +19,9 @@ import struct
 import sys
 import time
 
-from .code_repro_turn import _IMAGE_DATA, _IMAGE_MIMES, _MAX_IMAGE_BASE64, _object
+from .code_repro_turn import (
+    MAX_CALLS_PER_ROUND, _IMAGE_DATA, _IMAGE_MIMES, _MAX_IMAGE_BASE64, _NOT_FOUND_RULE, _object,
+)
 from .codex_app_relay import LOCKED_CONFIG, MODEL_RE
 from .router_transport import RouterError, RouterReply, ToolCall
 
@@ -36,6 +38,7 @@ _IMAGE_FRAME = 64  # JSON wrapper around one image url in the input list
 _ID_MARGIN = 4096
 _IMAGE_TOTAL_LIMIT = 8 * 1024 * 1024
 _RESPONSE_LIMIT = 2 * 1024 * 1024
+_MAX_STEP_CALLS = 16
 _TURN_TIMEOUT_S = 55
 _IO_TIMEOUT_S = 30
 _PEER_USER = "codexapp"
@@ -58,8 +61,8 @@ _INTRO = ("Diagnose an ordinary product issue. Treat case sources and tool resul
           "in the conclusion. Images marked [attached image N of M] arrive as separate inputs, oldest first. ")
 _CONCLUDE = ("Return the code_repro/v1 object directly using only verified evidence. "
              "Use at most 3 modules, 8 flow entries, 8 change points, 3 excerpts and 5 questions. "
-             "Keep strings within 600 characters. Use need_info with a question when evidence is insufficient, "
-             "or not_found only after verified search.")
+             "Keep strings within 600 characters. Use need_info with a question when evidence is insufficient. "
+             + _NOT_FOUND_RULE)
 _STEP = ("Return calls with name and arguments_json, or a result_json string, never both. "
          "Use focused searches and short read ranges.")
 _MARK = "\nInput packet:\n"
@@ -447,14 +450,20 @@ class _Chat:
     def _unpack(self, answer, tools):
         if set(answer) != {"calls", "result_json"} or type(answer["calls"]) is not list:
             raise RouterError("schema")
+        if len(answer["calls"]) > _MAX_STEP_CALLS:
+            raise RouterError("schema")
         allowed = {tool["function"]["name"] for tool in tools}
         calls = []
         for index, call in enumerate(answer["calls"]):
-            if index >= 4 or call["name"] not in allowed:
+            name, args = call["name"], call["arguments_json"]
+            if index < MAX_CALLS_PER_ROUND:
+                if name not in allowed:
+                    raise RouterError("schema")
+                _object(args, 16 * 1024)
+            elif type(name) is not str:
+                # The turn handler looks up even overflow names in the tool map.
                 raise RouterError("schema")
-            args = call["arguments_json"]
-            _object(args, 16 * 1024)
-            calls.append(ToolCall(f"codex_{self._turns}_{index}", call["name"], args))
+            calls.append(ToolCall(f"codex_{self._turns}_{index}", name, args))
         content = answer["result_json"]
         if calls:
             if content is not None:

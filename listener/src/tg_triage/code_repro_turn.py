@@ -14,23 +14,49 @@ import time
 from .assistant_local import MAX_IMAGE_BYTES
 from .classifier import load_prompt
 from .code_redact import RedactError, redact_text
-from .evidence_format import EvidenceContractError, ReproResult, validate_result
+from .evidence_format import (
+    MAX_EXCERPTS, MAX_FLOW, MAX_MODULES, MAX_QUESTIONS, MAX_TEXT, RESULT_FIELDS,
+    EvidenceContractError, ReproResult, validate_result,
+)
 from .router_transport import RouterError, request_size
 
 from .code_repro_trace import NULL_TRACE, ReproTrace
 
 
 LOG = logging.getLogger(__name__)
-_REASON = re.compile(r"[a-z][a-z_]{0,39}")
+_LEGACY_REASONS = frozenset({
+    "empty_summary_update", "invalid_baseline", "invalid_body", "invalid_call_ids",
+    "invalid_excerpt", "invalid_knowledge_receipt", "invalid_location", "invalid_marker",
+    "invalid_pin", "invalid_reply", "invalid_selected_modules", "invalid_summary",
+    "missing_questions", "missing_selected_modules", "redact_failed", "search_required",
+    "truncated", "unexpected_tool_call", "unproven_conclusion", "unproven_delta",
+})
+_ERROR_CLASS_MAX_CHARS = 120  # classification_log._code
 
-# Tool rounds the model may take after step 1, and commands it may send in one round (the App Server
-# adapter also accepts at most four calls per turn).
+# Tool rounds the model may take after step 1, and commands the host may execute in one round.
 MODEL_EXTRA_ROUNDS = 3
 MAX_CALLS_PER_ROUND = 4
 _HINT_DUPLICATE = "Lệnh này đã chạy với cùng tham số đã chuẩn hoá. Dùng kết quả trước đó hoặc đổi tham số."
 _HINT_LIMIT = "Mỗi lượt tối đa 4 lệnh. Lệnh này chưa chạy; gửi lại ở lượt sau nếu còn cần."
 _NO_PROOF = ("Use need_info with at least one focused question when no line shown by the tools proves "
              "the cause or the change location.")
+_NOT_FOUND_RULE = ("Return not_found only after a search covered its whole scope "
+                   "(cursor is null and scan_incomplete is false). "
+                   "Otherwise, return need_info with a focused question instead of not_found.")
+_REPAIR_HINTS = {
+    "missing_field": "Add the missing fields.",
+    "unknown_field": "Remove keys outside the contract.",
+    "text_too_long": "Shorten the text in the affected fields.",
+    "too_many_items": "Reduce the number of items in the affected fields.",
+    "bad_value": "Use the required JSON shape and value types.",
+    "search_incomplete": "Return need_info with a focused question",
+    "search_required": ("A not_found result requires a completed search_code call. If a search cannot be "
+                        "completed now, return need_info with a focused question."),
+    "unproven_conclusion": "Cite only lines shown by the tools or host_evidence, or return need_info.",
+    "missing_questions": "Include at least one question when returning need_info.",
+    "truncated": "Return a shorter JSON object within the limits below.",
+    "unexpected_tool_call": "Tools are unavailable in this turn. Return the JSON object only.",
+}
 
 # One consented image may be 5 MiB before base64 encoding. The bound applies
 # to each serialized request, including that image and every tool schema.
@@ -111,10 +137,39 @@ def _record(method, *args, **kwargs):
 
 def _reason(error):
     """A fixed contract code, or only the exception class; never model or code text."""
-    text = str(error)
-    if isinstance(error, EvidenceContractError) and _REASON.fullmatch(text):
-        return text
+    if isinstance(error, EvidenceContractError):
+        message = str(error)
+        if message == "invalid_contract":
+            prefix = f"invalid_contract:{error.detail}:"
+            reason = prefix + "+".join(error.fields)
+            if len(reason) > _ERROR_CLASS_MAX_CHARS:
+                return f"{prefix}{len(error.fields)}fields"
+            return reason
+        if message in _LEGACY_REASONS:
+            return message
+        return "EvidenceContractError"
     return type(error).__name__
+
+
+def _repair_note(error, kind):
+    detail, fields = "bad_value", ()
+    if isinstance(error, EvidenceContractError):
+        message = str(error)
+        detail = message if message in _LEGACY_REASONS and message in _REPAIR_HINTS else error.detail
+        fields = error.fields
+    hint = _REPAIR_HINTS[detail]
+    if detail == "search_incomplete":
+        conclusion, proof = ("located", "the change location") if kind == "task" else ("matched", "the bug")
+        hint += f", or return {conclusion} if lines already shown by the tools or host_evidence prove {proof}."
+    affected = f" Affected fields: {', '.join(fields)}." if fields else ""
+    return (
+        "Repair the code_repro/v1 contract once. Return JSON only from verified evidence. "
+        f"{detail}: {hint}{affected} "
+        f"Fields: {', '.join(RESULT_FIELDS)}. "
+        f"Limits: strings at most {MAX_TEXT} characters, modules at most {MAX_MODULES}, "
+        f"flow and change_points at most {MAX_FLOW} each, questions at most {MAX_QUESTIONS}, "
+        f"excerpts at most {MAX_EXCERPTS}. {_NO_PROOF}"
+    )
 
 
 def _json(value):
@@ -171,12 +226,16 @@ class _Progress:
         self.symbols = set()
         self.recent = deque(maxlen=24)
         self.searched = False
+        self.searched_complete = False
 
     def observe(self, tools, name, envelope):
         if not envelope.get("ok"):
             return False
         if name == "search_code":
             self.searched = True
+            data = envelope["untrusted_data"]
+            if "cursor" in data and data["cursor"] is None and data.get("scan_incomplete") is False:
+                self.searched_complete = True
         if name != "read_file":
             return False
         data = envelope["untrusted_data"]
@@ -340,39 +399,39 @@ def _execute_calls(reply, tools, schemas, seen, conversation, cancel):
             safe = _safe_arguments(parsed)
         except (ValueError, RecursionError, RedactError):
             parsed = safe = None
-        if parsed is not None and safe is not None and name in schemas:
-            if _ABUSE_REQUEST.search(_json(parsed)):
-                raise _Stop("safety_denied")
-            if index >= MAX_CALLS_PER_ROUND:
-                envelope = dict(tool=name, ok=False, error="limit_reached", hint=_HINT_LIMIT)
-            elif parsed == safe:
-                signature = tools.signature(name, safe)
-                if signature in seen:
-                    envelope = dict(tool=name, ok=False, error="duplicate_call", hint=_HINT_DUPLICATE)
-                else:
-                    seen.add(signature)
-                    conversation.counters["tool_calls"] += 1
-                    envelope = tools.call(name, safe)
-                    executed = True
-                    if cancel.is_set() or envelope.get("error") == "cancelled":
-                        raise _Stop("cancelled")
-                    if envelope.get("error") in _TECHNICAL:
+        available = name in schemas and parsed is not None and safe is not None
+        if available and _ABUSE_REQUEST.search(_json(parsed)):
+            raise _Stop("safety_denied")
+        if index >= MAX_CALLS_PER_ROUND:
+            envelope = dict(tool=name, ok=False, error="limit_reached", hint=_HINT_LIMIT)
+        elif available and parsed == safe:
+            signature = tools.signature(name, safe)
+            if signature in seen:
+                envelope = dict(tool=name, ok=False, error="duplicate_call", hint=_HINT_DUPLICATE)
+            else:
+                seen.add(signature)
+                conversation.counters["tool_calls"] += 1
+                envelope = tools.call(name, safe)
+                executed = True
+                if cancel.is_set() or envelope.get("error") == "cancelled":
+                    raise _Stop("cancelled")
+                if envelope.get("error") in _TECHNICAL:
+                    raise _Stop("tool_failure")
+                if (name in ("get_messages", "get_ticket") and envelope.get("ok")
+                        and _ABUSE_REQUEST.search(_json(envelope["untrusted_data"]))):
+                    raise _Stop("safety_denied")
+                if name == "get_image" and envelope.get("ok"):
+                    data = envelope["untrusted_data"]
+                    identifier, mime, encoded = data["image_id"], data["mime"], data["bytes_base64"]
+                    if (mime not in _IMAGE_MIMES or not _IMAGE_ID.fullmatch(identifier)
+                            or len(encoded) > _MAX_IMAGE_BASE64 or len(encoded) % 4
+                            or not _IMAGE_DATA.fullmatch(encoded)):
                         raise _Stop("tool_failure")
-                    if (name in ("get_messages", "get_ticket") and envelope.get("ok")
-                            and _ABUSE_REQUEST.search(_json(envelope["untrusted_data"]))):
-                        raise _Stop("safety_denied")
-                    if name == "get_image" and envelope.get("ok"):
-                        data = envelope["untrusted_data"]
-                        identifier, mime, encoded = data["image_id"], data["mime"], data["bytes_base64"]
-                        if (mime not in _IMAGE_MIMES or not _IMAGE_ID.fullmatch(identifier)
-                                or len(encoded) > _MAX_IMAGE_BASE64 or len(encoded) % 4
-                                or not _IMAGE_DATA.fullmatch(encoded)):
-                            raise _Stop("tool_failure")
-                        images.extend([{"type": "text", "text": "Untrusted image for source " + identifier},
-                                       {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{encoded}"}}])
-                        envelope = dict(tool=name, ok=True, untrusted_data=dict(image_id=identifier))
-                    # A directory read or a file listing runs the other tool; progress follows the tool that ran.
-                    advanced = conversation.progress.observe(tools, envelope.get("tool", name), envelope) or advanced
+                    images.extend([{"type": "text", "text": "Untrusted image for source " + identifier},
+                                   {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{encoded}"}}])
+                    envelope = dict(tool=name, ok=True, untrusted_data=dict(image_id=identifier))
+                # A directory read or a file listing runs the other tool; progress follows the tool that ran.
+                advanced = conversation.progress.observe(tools, envelope.get("tool", name), envelope) or advanced
         if not executed:
             _trace_line(tools, name, safe or {}, envelope, started_at, started)
         calls.append(dict(id=call.id, type="function", function=dict(name=name, arguments=_json(safe or {}))))
@@ -387,7 +446,7 @@ def _execute_calls(reply, tools, schemas, seen, conversation, cancel):
 def _conclude_note(tools):
     files, lines = getattr(tools, "files_read", 0), getattr(tools, "lines_read", 0)
     return (f"Conclude now from the verified evidence: {files} files and {lines} lines were read by the tools "
-            "and can be cited. Cite only lines the tools showed. " + _NO_PROOF)
+            "and can be cited. Cite only lines the tools showed. " + _NO_PROOF + " " + _NOT_FOUND_RULE)
 
 
 def run_turn(case, tools, *, knowledge, models, timeout_s, stall_rounds, cancel, chat):
@@ -425,12 +484,12 @@ def run_turn(case, tools, *, knowledge, models, timeout_s, stall_rounds, cancel,
         disabled = set()
         stagnant, preferred, tool_rounds = 0, 0, 0
         trace = getattr(tools, "trace", NULL_TRACE)
-        repairing = False
+        repair_note = None
         while True:
+            repairing = repair_note is not None
             forced = stagnant >= stall_rounds or tool_rounds >= MODEL_EXTRA_ROUNDS
             choice = "none" if forced or repairing else "auto"
-            note = ("Repair the code_repro/v1 contract once. Return JSON only from verified evidence. " + _NO_PROOF
-                    if repairing else _conclude_note(tools) if forced else None)
+            note = repair_note if repairing else _conclude_note(tools) if forced else None
             attempt = accepted_reply = None
             error_class = None
             try:
@@ -451,9 +510,11 @@ def run_turn(case, tools, *, knowledge, models, timeout_s, stall_rounds, cancel,
                     raise _Stop("safety_denied")
                 result = validate_result(raw, tools.ledger, pins=tools.pins, kind=case.kind,
                                          searched_scope=tools.searched_scope, selected_modules=tools.selected_modules)
-                if result.conclusion == "not_found" and not progress.searched:
-                    result = None
-                    raise EvidenceContractError("search_required")
+                if result.conclusion == "not_found":
+                    if not progress.searched:
+                        raise EvidenceContractError("search_required", fields=("conclusion",))
+                    if not progress.searched_complete:
+                        raise EvidenceContractError(detail="search_incomplete", fields=("conclusion",))
                 outcome = "ok"
                 accepted_reply = replace(reply, content=_json(asdict(result)))
                 break
@@ -465,7 +526,7 @@ def run_turn(case, tools, *, knowledge, models, timeout_s, stall_rounds, cancel,
                 LOG.info("code repro contract rejected: %s repairing=%s", error_class, repairing)
                 if repairing:
                     raise _Stop("invalid_contract") from None
-                repairing = True
+                repair_note = _repair_note(error, case.kind)
             finally:
                 if attempt is not None:
                     _record(trace.model_call, reply=accepted_reply, error_class=error_class, **attempt)

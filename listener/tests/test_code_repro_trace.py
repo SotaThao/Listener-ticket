@@ -274,26 +274,84 @@ class StepTests(TraceBase):
         self.assertEqual([self.result(row)['summary'] for row in rows],
                          [dict(hits=0, scan_incomplete=False, has_more=False, positions=[]), {}])
 
-    def test_query_and_unexpected_fields_are_removed_in_every_table(self):
+    def test_search_query_is_scrubbed_and_bounded_and_unexpected_fields_are_removed(self):
         opened = self.open()
-        long_query = 'gift card center ' * 40
-        args = dict(query=long_query, note='leak@example.com 0901234567 password=hunter2hunter2',
-                    target='be', nested=dict(email='second@example.com', name='api_token', value='fixture-short-value', items=['x'] * 80), limit=None)
-        opened.tool_call('model', 'search_code', args, dict(tool='search_code', ok=True,
-                         untrusted_data=dict(target='be', hits=[])), 1.0, 1)
+        query = 'Gift card balance test@example.com 0901234567'
+        suffix = ' ' + 'gift card center ' * 40
+        long_query = query + suffix
+        raw_calls = []
+        for index, (name, value) in enumerate(
+                [('search_code', query), ('search_code', long_query), ('find_modules', query)], 1):
+            args = dict(query=value, target='be', note='leak@example.com password=hunter2hunter2',
+                        nested=dict(email='second@example.com', name='api_token', value='fixture-short-value'))
+            opened.tool_call('model', name, args, dict(tool=name, ok=False, error='bad_args'), 1.0, 1)
+            raw_calls.append(ToolCall(f'call_{index}', name, json.dumps(args)))
         opened.model_call('gpt-x', started_at=2.0, reply=reply(
             content='lien he leak@example.com password=hunter2hunter2',
-            reasoning_text='goi 0901234567 token=hunter2hunter2',
-            tool_calls=(ToolCall('call_1', 'search_code', json.dumps(args)),)))
+            reasoning_text='goi 0901234567 token=hunter2hunter2', tool_calls=tuple(raw_calls)))
         text = self.everything()
-        for value in ('leak@example.com', 'second@example.com', '0901234567', 'hunter2hunter2', 'fixture-short-value', long_query):
+        for value in ('test@example.com', 'leak@example.com', 'second@example.com', '0901234567',
+                      'hunter2hunter2', 'fixture-short-value'):
             self.assertNotIn(value, text)
-        stored = json.loads(self.tool_rows()[0]['args_full_json'])
-        self.assertEqual(stored, dict(target='be', query_chars=len(long_query)))
+        stored = [json.loads(row['args_full_json']) for row in self.tool_rows()]
+        short, long, module_lookup = stored
+        scrubbed = 'Gift card balance [email đã ẩn] [số đã ẩn]'
+        self.assertEqual(short, dict(target='be', query=scrubbed, query_chars=len(query)))
+        self.assertEqual(long, dict(target='be', query=(scrubbed + suffix)[:79] + '…',
+                                    query_chars=len(long_query)))
+        self.assertEqual(len(long['query']), 80)
+        self.assertEqual(module_lookup, dict(query_chars=len(query)))
         model, = self.rows('classification_model_calls')
-        self.assertEqual(json.loads(json.loads(model['tool_calls_json'])[0]['arguments']), stored)
+        self.assertEqual([json.loads(call['arguments']) for call in json.loads(model['tool_calls_json'])], stored)
         self.assertIsNone(model['content_text'])
         self.assertIsNone(model['reasoning_text'])
+
+    def test_search_query_masks_numeric_identifiers_without_changing_paths_or_ids(self):
+        opened = self.open()
+        queries = (
+            ("4111 1111 1111 1111", "[số đã ẩn]"),
+            ("4111-1111-1111-1111", "[số đã ẩn]"),
+            ("4111111111111111", "[số đã ẩn]"),
+            ("079201001234", "[số đã ẩn]"),
+            ("079201001234@example.com", "[email đã ẩn]"),
+            ("GiftCardBalance 50", "GiftCardBalance 50"),
+            ("GC079201001234X", "GC079201001234X"),
+        )
+        path = "fixtures/GC079201001234X.cs"
+        calls = []
+        for index, (query, _) in enumerate(queries):
+            args = dict(query=query, prefix=path)
+            opened.tool_call("seed", "search_code", args, dict(ok=True), 1.0, 1)
+            calls.append(ToolCall(f"call_{index}", "search_code", json.dumps(args)))
+        opened.model_call("gpt-x", started_at=2.0, reply=reply(tool_calls=tuple(calls)))
+
+        expected = [dict(query=masked, query_chars=len(raw), prefix=path) for raw, masked in queries]
+        self.assertEqual([json.loads(row["args_full_json"]) for row in self.tool_rows()], expected)
+        model, = self.rows("classification_model_calls")
+        self.assertEqual([json.loads(call["arguments"]) for call in json.loads(model["tool_calls_json"])], expected)
+        self.assertEqual(trace._capture_args("get_module", {"id": "079201001234"}), {"id": "079201001234"})
+        numeric_path = "fixtures/079201001234"
+        self.assertEqual(trace._capture_args("search_code", {"prefix": numeric_path}), {"prefix": numeric_path})
+
+    def test_null_query_is_preserved_in_model_and_tool_steps(self):
+        opened = self.open()
+        args = {'query': None}
+        names = ('search_code', 'find_modules')
+        calls = tuple(ToolCall(f'call_{index}', name, json.dumps(args))
+                      for index, name in enumerate(names, 1))
+        opened.model_call('gpt-x', started_at=1.0, reply=reply(tool_calls=calls))
+        for name in names:
+            opened.tool_call('model', name, args, dict(tool=name, ok=False, error='bad_args', detail='null_value'),
+                             2.0, 1)
+
+        model, = self.rows('classification_model_calls')
+        captured_calls = json.loads(model['tool_calls_json'])
+        for name, call, row in zip(names, captured_calls, self.tool_rows(), strict=True):
+            with self.subTest(tool=name):
+                self.assertEqual(call['name'], name)
+                self.assertEqual(json.loads(call['arguments']), args)
+                self.assertEqual(json.loads(row['args_full_json']), args)
+                self.assertEqual(self.result(row)['detail'], 'null_value')
 
     def test_model_call_arguments_respect_the_total_capture_limit(self):
         opened = self.open()

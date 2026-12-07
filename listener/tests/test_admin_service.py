@@ -851,8 +851,11 @@ class AdminCodeReproTraceTests(unittest.TestCase):
                          dict(tool="find_modules", ok=True, untrusted_data={"fe_webapp": [dict(id="gift", score=12)]}),
                          100.5, 7, ["drop_null"])
         call = ToolCall("call_1", "read_file", '{"path":"/src/a.ts","from":null}')
+        query = "Gift card balance test@example.com 0901234567"
+        search = ToolCall("call_2", "search_code", json.dumps({"target": "be", "query": query}))
         opened.model_call("gpt-x", started_at=101.0, latency_ms=900, timeout_s=55, provider="app_server",
-                          reply=RouterReply("noi dung", (call,), "tool_calls", 11, 4, 2, 1, "gpt-x", 900, "suy luan"))
+                          reply=RouterReply("noi dung", (call, search), "tool_calls", 11, 4, 2, 1, "gpt-x", 900,
+                                            "suy luan"))
         opened.tool_call("model", "read_file", {"path": "/src/a.ts", "from": None},
                          dict(tool="read_file", ok=False, error="bad_args", detail="path_leading_slash",
                               hint='Use "src/a.ts".'), 102.0, 3)
@@ -890,8 +893,12 @@ class AdminCodeReproTraceTests(unittest.TestCase):
                          dict(seq=1, link="app_server", model="gpt-x", prompt_tokens=11, completion_tokens=4,
                               reasoning_tokens=2, reasoning_text=None, content_text=None,
                               finish_reason="tool_calls", timeout_s=55.0))
-        self.assertEqual(model["tool_calls"], [dict(id="call_1", name="read_file",
-                                                    arguments='{"from":null}')])
+        read_call, search_call = model["tool_calls"]
+        self.assertEqual(read_call, dict(id="call_1", name="read_file", arguments='{"from":null}'))
+        self.assertEqual((search_call["id"], search_call["name"]), ("call_2", "search_code"))
+        self.assertEqual(json.loads(search_call["arguments"]),
+                         dict(target="be", query="Gift card balance [email đã ẩn] [số đã ẩn]",
+                              query_chars=len(query)))
         self.assertEqual((tool["kind"], tool["seq"], tool["tool"], tool["args"], tool["error"], tool["latency_ms"]),
                          ("tool", 1, "read_file", {"from": None},
                           "bad_args:path_leading_slash", 3))

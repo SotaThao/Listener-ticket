@@ -4,6 +4,7 @@ import math
 import re
 import unicodedata
 from collections.abc import Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from urllib.parse import quote
 
@@ -19,11 +20,11 @@ MAX_EXCERPTS = 3
 MAX_EXCERPT_LINES = 15
 MAX_TEXT = 600
 MAX_FLOW = 8
+MAX_MODULES = 3
 MAX_QUESTIONS = 5
 EVIDENCE_MAX_BYTES = 16384
 BODY_MAX_CHARS = 65536
 
-_MAX_MODULES = 3
 _PLATFORM = {"app": "App", "webapp": "Webapp", "both": "Webapp và App", "be": "Backend"}
 _TARGET = {"be": "BE", "fe_webapp": "FE Webapp", "fe_app": "FE App"}
 _SCOPE = {"modules": "Trong các module", "repo": "Đã mở rộng ra repo"}
@@ -43,11 +44,18 @@ _KNOWLEDGE_FOOTER = re.compile(
 _MARKER_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}")
 _SOURCE_MARKER = re.compile(r"<!-- tg:-?[0-9]+:[0-9]+ -->")
 _HOST_MARKER = re.compile(r"<!-- tg(?:[:\-])", re.IGNORECASE)
+_CONTRACT_DETAILS = frozenset({
+    "missing_field", "unknown_field", "text_too_long", "too_many_items", "bad_value", "search_incomplete",
+})
 
 
 class EvidenceContractError(ValueError):
     """A model result needs repair, or a host argument is invalid."""
 
+    def __init__(self, message="invalid_contract", *, detail="bad_value", fields=()):
+        super().__init__(message)
+        self.detail = detail if type(detail) is str and detail in _CONTRACT_DETAILS else "bad_value"
+        self.fields = tuple(name for name in fields if name in _FIELD_NAMES)
 
 class EvidenceTooLarge(ValueError):
     """Evidence or the whole issue cannot fit without cutting a section."""
@@ -71,12 +79,31 @@ class ReproResult:
     needs_runtime_check: bool
 
 
-_FIELDS = frozenset(ReproResult.__dataclass_fields__)
+RESULT_FIELDS = tuple(ReproResult.__dataclass_fields__)
+_FIELD_NAMES = frozenset(RESULT_FIELDS)
+_OPTIONAL_TEXT = frozenset({"cause", "impact"})
+_REQUIRED_FIELDS = _FIELD_NAMES - _OPTIONAL_TEXT
 
 
 def _shape(value, keys, *, optional=()):
-    if type(value) is not dict or set(keys) - value.keys() or value.keys() - set(keys).union(optional):
-        raise EvidenceContractError("invalid_contract")
+    if type(value) is not dict:
+        raise EvidenceContractError()
+    missing = keys - value.keys()
+    if missing:
+        raise EvidenceContractError(detail="missing_field", fields=sorted(missing))
+    if value.keys() - keys.union(optional):
+        raise EvidenceContractError(detail="unknown_field")
+
+
+@contextmanager
+def _section(name):
+    try:
+        yield
+    except EvidenceContractError as error:
+        error.fields = (name,)
+        raise
+    except RedactError:
+        raise EvidenceContractError("redact_failed", fields=(name,)) from None
 
 
 def _one_of(value, choices):
@@ -86,14 +113,20 @@ def _one_of(value, choices):
 
 
 def _array(value, limit=None):
-    if type(value) is not list or (limit is not None and len(value) > limit):
-        raise EvidenceContractError("invalid_contract")
+    if type(value) is not list:
+        raise EvidenceContractError()
+    if limit is not None and len(value) > limit:
+        raise EvidenceContractError(detail="too_many_items")
     return value
 
 
 def _text_value(value):
-    if type(value) is not str or len(value) > MAX_TEXT or any(unicodedata.category(c) == "Cs" for c in value):
-        raise EvidenceContractError("invalid_contract")
+    if type(value) is not str:
+        raise EvidenceContractError()
+    if len(value) > MAX_TEXT:
+        raise EvidenceContractError(detail="text_too_long")
+    if any(unicodedata.category(c) == "Cs" for c in value):
+        raise EvidenceContractError()
     return value
 
 
@@ -168,7 +201,7 @@ def _module_rows(rows, selected_modules):
                 or any(type(name) is not str or _ID.fullmatch(name) is None for name in ids)):
             raise EvidenceContractError("invalid_selected_modules")
     modules, seen = [], set()
-    for row in _array(rows, _MAX_MODULES):
+    for row in _array(rows, MAX_MODULES):
         _shape(row, {"target", "id", "reason"})
         target, name = _one_of(row["target"], TARGETS), _text_value(row["id"])
         if _ID.fullmatch(name) is None or contains_secret(name):
@@ -187,35 +220,49 @@ def validate_result(raw, ledger, *, pins=None, kind=None, searched_scope="module
     Unproven locations are discarded. A positive conclusion that loses all
     location evidence asks the caller to run its contract repair/fallback.
     """
-    try:
-        _shape(raw, _FIELDS)
+    _shape(raw, _REQUIRED_FIELDS, optional=_OPTIONAL_TEXT)
+    with _section("contract"):
         _one_of(raw["contract"], (CONTRACT,))
+    with _section("platform"):
         platform = _one_of(raw["platform"], _PLATFORM)
+    with _section("searched_scope"):
         _one_of(raw["searched_scope"], _SCOPE)
         scope = _one_of(searched_scope, _SCOPE)
+    with _section("conclusion"):
         conclusion = _one_of(raw["conclusion"], _CONCLUSION)
-        confidence = _one_of(raw["confidence"], _CONFIDENCE)
         if ((kind is not None and kind not in ("bug", "task"))
-                or (kind == "bug" and conclusion == "located") or (kind == "task" and conclusion == "matched")
-                or type(raw["needs_runtime_check"]) is not bool):
-            raise EvidenceContractError("invalid_contract")
+                or (kind == "bug" and conclusion == "located") or (kind == "task" and conclusion == "matched")):
+            raise EvidenceContractError()
+    with _section("confidence"):
+        confidence = _one_of(raw["confidence"], _CONFIDENCE)
+    with _section("needs_runtime_check"):
+        if type(raw["needs_runtime_check"]) is not bool:
+            raise EvidenceContractError()
+    with _section("flow"):
         flow = _locations(raw["flow"], ledger, pins)
+    with _section("change_points"):
         changes = _locations(raw["change_points"], ledger, pins)
+    with _section("excerpts"):
         excerpts = _excerpts(raw["excerpts"], ledger, pins)
-        if conclusion in ("matched", "located") and not (flow or changes or excerpts):
-            raise EvidenceContractError("unproven_conclusion")
+    if conclusion in ("matched", "located") and not (flow or changes or excerpts):
+        raise EvidenceContractError("unproven_conclusion", fields=("conclusion",))
+    with _section("questions"):
         questions = tuple(text for item in _array(raw["questions"], MAX_QUESTIONS)
                           if (text := _free_text(item).strip()))
         if conclusion == "need_info" and not questions:
             raise EvidenceContractError("missing_questions")
-        return ReproResult(
-            CONTRACT, platform, _free_text(raw["platform_reason"]),
-            _module_rows(raw["modules"], selected_modules), scope, conclusion, confidence,
-            flow, _free_text(raw["cause"]), changes, _free_text(raw["impact"]), excerpts,
-            questions, raw["needs_runtime_check"],
-        )
-    except RedactError:
-        raise EvidenceContractError("redact_failed") from None
+    with _section("platform_reason"):
+        platform_reason = _free_text(raw["platform_reason"])
+    with _section("modules"):
+        modules = _module_rows(raw["modules"], selected_modules)
+    with _section("cause"):
+        cause = _free_text(raw.get("cause", ""))
+    with _section("impact"):
+        impact = _free_text(raw.get("impact", ""))
+    return ReproResult(
+        CONTRACT, platform, platform_reason, modules, scope, conclusion, confidence,
+        flow, cause, changes, impact, excerpts, questions, raw["needs_runtime_check"],
+    )
 
 
 def code_link(target, sha, path, line, end_line=None):

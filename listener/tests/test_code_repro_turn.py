@@ -1,14 +1,19 @@
 """Use synthetic case evidence and a fake router for the static turn contract."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 from threading import Event, Timer
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
-from tg_triage.code_repro_turn import MAX_REQUEST_BYTES, _limits, run_turn
-from tg_triage.code_tools import ALLOWED_REFS, Pin, ReadLedger
+from tg_triage.classifier import load_prompt
+from tg_triage.code_redact import RedactError
+from tg_triage.code_repro_turn import MAX_CALLS_PER_ROUND, MAX_REQUEST_BYTES, _limits, _reason, run_turn
+from tg_triage.code_tools import ALLOWED_REFS, Pin, ReadLedger, ToolError
+from tg_triage.evidence_format import (
+    MAX_EXCERPTS, MAX_FLOW, MAX_MODULES, MAX_QUESTIONS, MAX_TEXT, RESULT_FIELDS, EvidenceContractError,
+)
 from tg_triage.router_transport import RouterError, RouterReply, ToolCall, chat, request_size
 from tests.test_router_transport import BASE, KEY, Opener, Response, local_server
 from tests.test_code_repro_trace import TraceBase
@@ -49,6 +54,7 @@ class _Tools:
         self.ledger = ReadLedger()
         self.searched_scope = "modules"
         self.selected_modules = {}
+        self.search_result = dict(hits=[], cursor=None, scan_incomplete=False)
 
     @property
     def files_read(self):
@@ -77,7 +83,7 @@ class _Tools:
         elif name == "get_image":
             data = dict(image_id="1", mime="image/png", bytes_base64="iVBORw0KGgo=")
         else:
-            data = dict(hits=[])
+            data = self.search_result
         return dict(tool=name, ok=True, untrusted_data=data)
 
 
@@ -103,6 +109,20 @@ class _Declared:
 
 
 class ModelTraceIntegrationTests(TraceBase):
+    def test_missing_all_fields_has_a_storable_error_class(self):
+        tools = _Tools()
+        tools.trace = self.open()
+        invalid = replace(matched(), content="{}")
+        outcome = run_turn(_Case(), tools, knowledge=SimpleNamespace(guidance="", mode="pack"),
+                           models=("cx/fixture",), timeout_s=1, stall_rounds=3,
+                           cancel=Event(), chat=Mock(return_value=invalid))
+        self.assertEqual(outcome.outcome, "invalid_contract")
+        rows = self.rows("classification_model_calls", "seq")
+        self.assertEqual(len(rows), 2)
+        for row in rows:
+            self.assertEqual(row["error_class"], "invalid_contract:missing_field:12fields")
+            self.assertLessEqual(len(row["error_class"]), 120)
+
     def test_rejected_model_replies_only_leave_error_metadata(self):
         tools = _Tools()
         tools.trace = self.open()
@@ -159,6 +179,196 @@ class StaticTurnTests(TestCase):
                         models=("cx/fixture", "ag/fixture"), timeout_s=1, stall_rounds=stall,
                         cancel=self.stop, chat=route)
 
+    def test_old_bug_reply_without_impact_is_accepted_on_first_call(self):
+        self.tools.ledger._record("be", PIN, PATH, 1, 1)
+        reply = matched()
+        raw = json.loads(reply.content)
+        del raw["impact"]
+        route = Mock(return_value=replace(reply, content=json.dumps(raw)))
+        outcome = self.turn(route)
+        self.assertEqual(outcome.outcome, "ok")
+        self.assertEqual((outcome.result.cause, outcome.result.impact), (raw["cause"], ""))
+        route.assert_called_once()
+
+    def test_prompt_asks_for_both_cause_and_impact(self):
+        prompt = load_prompt("code-repro.md")
+        self.assertNotIn("For a bug, include `cause`", prompt)
+        self.assertIn("Always include both `cause` and `impact`", prompt)
+
+    def test_prompt_limits_match_validator_constants(self):
+        prompt = load_prompt("code-repro.md")
+        for limit in (
+            f"Keep all strings at most {MAX_TEXT} characters.",
+            f"`modules` contains up to {MAX_MODULES} objects",
+            f"`flow` and `change_points` each contain up to {MAX_FLOW} objects",
+            f"`questions` contains up to {MAX_QUESTIONS} focused questions",
+            f"`excerpts` contains up to {MAX_EXCERPTS} proven ranges",
+        ):
+            with self.subTest(limit=limit):
+                self.assertIn(limit, prompt)
+
+    def test_reason_preserves_fixed_second_validation_codes(self):
+        for code in (
+            "empty_summary_update", "invalid_baseline", "invalid_body", "invalid_excerpt",
+            "invalid_knowledge_receipt", "invalid_location", "invalid_marker", "invalid_pin",
+            "invalid_summary", "unproven_delta",
+        ):
+            with self.subTest(code=code):
+                self.assertEqual(_reason(EvidenceContractError(code)), code)
+
+    def test_reason_preserves_non_contract_exception_class_names(self):
+        for error, expected in (
+            (KeyError("private fixture"), "KeyError"),
+            (TypeError("private fixture"), "TypeError"),
+            (UnicodeDecodeError("utf-8", b"\xff", 0, 1, "private fixture"), "UnicodeDecodeError"),
+            (RedactError("private fixture"), "RedactError"),
+            (ToolError("git_failed"), "ToolError"),
+        ):
+            with self.subTest(expected=expected):
+                self.assertEqual(_reason(error), expected)
+
+    def test_unlisted_contract_detail_uses_safe_fallback_for_repair_and_trace(self):
+        unknown = "unlisted-private-detail"
+        error = EvidenceContractError(detail=unknown, fields=("cause",))
+        self.tools.trace = Mock()
+        route = Mock(return_value=matched())
+        with patch("tg_triage.code_repro_turn.validate_result", side_effect=error):
+            outcome = self.turn(route)
+        self.assertEqual(error.detail, "bad_value")
+        self.assertEqual(outcome.outcome, "invalid_contract")
+        note = route.call_args.args[1][-1]["content"]
+        self.assertIn("bad_value: Use the required JSON shape and value types.", note)
+        self.assertNotIn(unknown, note)
+        self.assertEqual([call.kwargs["error_class"] for call in self.tools.trace.model_call.call_args_list],
+                         ["invalid_contract:bad_value:cause"] * 2)
+
+    def test_each_legacy_rejection_has_specific_repair_guidance(self):
+        reply = matched()
+        raw = json.loads(reply.content)
+        not_found = replace(reply, content=json.dumps(raw | {"conclusion": "not_found", "flow": []}))
+        need_info = raw | {"conclusion": "need_info", "flow": []}
+        missing_questions = replace(reply, content=json.dumps(need_info))
+        repaired = replace(reply, content=json.dumps(need_info | {"questions": ["When does the total repeat?"]}))
+        search = calls(("search_code", {"target": "be", "query": "Inventory"}))
+        for reason, replies, hint in (
+            ("search_required", [not_found], "A not_found result requires a completed search_code call."),
+            ("unproven_conclusion", [reply], "Cite only lines shown by the tools or host_evidence, or return need_info."),
+            ("missing_questions", [missing_questions], "Include at least one question when returning need_info."),
+            ("truncated", [replace(reply, finish_reason="length")], "Return a shorter JSON object within the limits below."),
+            ("unexpected_tool_call", [search, search], "Tools are unavailable in this turn. Return the JSON object only."),
+        ):
+            with self.subTest(reason=reason):
+                self.tools = _Tools()
+                self.tools.trace = Mock()
+                route = Mock(side_effect=[*replies, repaired])
+                self.assertEqual(self.turn(route, stall=1).outcome, "ok")
+                self.assertEqual(route.call_args.kwargs["tool_choice"], "none")
+                self.assertEqual(self.tools.trace.model_call.call_args_list[-2].kwargs["error_class"], reason)
+                self.assertIn(f"{reason}: {hint}", route.call_args.args[1][-1]["content"])
+
+    def test_repair_note_identifies_missing_flow_without_echoing_cause(self):
+        reply = matched()
+        raw = json.loads(reply.content)
+        del raw["flow"]
+        raw["cause"] = "private-cause-sentinel"
+        route = Mock(return_value=replace(reply, content=json.dumps(raw)))
+        self.tools.trace = Mock()
+        outcome = self.turn(route)
+        self.assertEqual(outcome.outcome, "invalid_contract")
+        self.assertEqual(route.call_count, 2)
+        note = route.call_args.args[1][-1]["content"]
+        self.assertIn("missing_field", note)
+        self.assertIn("Affected fields: flow.", note)
+        self.assertIn(", ".join(RESULT_FIELDS), note)
+        for limit in (
+            f"strings at most {MAX_TEXT} characters", f"modules at most {MAX_MODULES}",
+            f"flow and change_points at most {MAX_FLOW} each",
+            f"questions at most {MAX_QUESTIONS}", f"excerpts at most {MAX_EXCERPTS}",
+        ):
+            self.assertIn(limit, note)
+        self.assertNotIn(raw["cause"], note)
+        self.assertEqual([call.kwargs["error_class"] for call in self.tools.trace.model_call.call_args_list],
+                         ["invalid_contract:missing_field:flow"] * 2)
+
+    def test_unknown_key_is_absent_from_repair_note_trace_and_logs(self):
+        reply = matched()
+        key = "invented-field-sentinel"
+        raw = json.loads(reply.content) | {key: True}
+        self.tools.trace = Mock()
+        route = Mock(return_value=replace(reply, content=json.dumps(raw)))
+        with self.assertLogs("tg_triage.code_repro_turn", "INFO") as logs:
+            outcome = self.turn(route)
+        self.assertEqual(outcome.outcome, "invalid_contract")
+        note = route.call_args.args[1][-1]["content"]
+        self.assertIn("unknown_field", note)
+        self.assertNotIn(key, note)
+        self.assertNotIn(key, "\n".join(logs.output))
+        for call in self.tools.trace.model_call.call_args_list:
+            self.assertEqual(call.kwargs["error_class"], "invalid_contract:unknown_field:")
+            self.assertIsNone(call.kwargs["reply"])
+
+    def test_not_found_requires_a_complete_search_from_seed_or_model(self):
+        reply = matched()
+        raw = json.loads(reply.content) | {"conclusion": "not_found", "flow": [], "cause": ""}
+        not_found = replace(reply, content=json.dumps(raw))
+        cases = (
+            (None, False, "search_required"),
+            (dict(cursor="a" * 32, scan_incomplete=False), False, "search_incomplete"),
+            (dict(cursor=None, scan_incomplete=True), True, "search_incomplete"),
+            (dict(cursor=None, scan_incomplete=False), True, None),
+            (dict(cursor=None, scan_incomplete=False), False, None),
+        )
+        for search, seeded, reason in cases:
+            with self.subTest(search=search, seeded=seeded):
+                self.tools = _Tools()
+                self.tools.trace = Mock()
+                replies = []
+                if search is not None:
+                    self.tools.search_result.update(search)
+                    if seeded:
+                        envelope = dict(tool="search_code", ok=True, untrusted_data=self.tools.search_result)
+                        self.tools.seed = SimpleNamespace(host_evidence={}, signatures=(),
+                                                          replay=(("search_code", envelope),))
+                    else:
+                        replies.append(calls(("search_code", {"target": "be", "query": "Inventory"})))
+                route = Mock(side_effect=[*replies, not_found, not_found])
+                outcome = self.turn(route)
+                self.assertEqual(outcome.outcome, "invalid_contract" if reason else "ok")
+                expected = "invalid_contract:search_incomplete:conclusion" if reason == "search_incomplete" else reason
+                self.assertEqual(self.tools.trace.model_call.call_args.kwargs["error_class"], expected)
+                if reason == "search_incomplete":
+                    note = route.call_args.args[1][-1]["content"]
+                    for text in ("search_incomplete", "need_info with a focused question",
+                                 "return matched if lines already shown"):
+                        self.assertIn(text, note)
+                    self.assertNotIn("cursor", note)
+
+    def test_task_repairs_incomplete_search_to_located(self):
+        reply = matched()
+        raw = json.loads(reply.content)
+        incomplete = replace(reply, content=json.dumps(raw | {"conclusion": "not_found", "flow": [], "cause": ""}))
+        located = replace(reply, content=json.dumps(raw | {
+            "conclusion": "located", "flow": [], "cause": "", "change_points": raw["flow"],
+            "impact": "Update the inventory total.",
+        }))
+        self.tools.search_result["cursor"] = "a" * 32
+        self.tools.trace = Mock()
+        route = Mock(side_effect=[
+            calls(("search_code", {"target": "be", "query": "Inventory"}), ("read_file", {"path": PATH})),
+            incomplete,
+            located,
+        ])
+
+        outcome = self.turn(route, _Case(kind="task"))
+
+        self.assertEqual(outcome.outcome, "ok")
+        self.assertEqual(outcome.result.conclusion, "located")
+        rejected = self.tools.trace.model_call.call_args_list[1]
+        self.assertEqual(rejected.kwargs["error_class"], "invalid_contract:search_incomplete:conclusion")
+        note = route.call_args.args[1][-1]["content"]
+        self.assertIn("return located if lines already shown", note)
+        self.assertNotIn("return matched", note)
+
     def test_duplicate_and_page_without_new_symbol_do_not_reset_stall(self):
         route = Mock(side_effect=[calls(("read_file", {"path": PATH})),
                                   calls(("read_file", {"path": PATH})),
@@ -184,6 +394,47 @@ class StaticTurnTests(TestCase):
                          ["auto", "auto", "auto", "none"])
         self.assertEqual([call.args[3]["error"] for call in trace.tool_call.call_args_list],
                          ["limit_reached"] * 6)
+        note = route.call_args.args[1][-1]["content"]
+        self.assertIn("not_found only after a search covered its whole scope", note)
+        self.assertIn("cursor is null and scan_incomplete is false", note)
+        self.assertIn("return need_info with a focused question instead of not_found", note)
+
+    def test_commands_past_the_round_limit_report_limit_reached_even_if_invalid(self):
+        batch = calls(*[("read_file", {"path": PATH, "from": line})
+                        for line in range(1, MAX_CALLS_PER_ROUND + 1)])
+        for name, args in (("unknown_tool", "{}"), ("read_file", "{"), ("read_file", "[]")):
+            with self.subTest(name=name, args=args):
+                self.tools = _Tools()
+                extra = ToolCall(str(MAX_CALLS_PER_ROUND + 1), name, args)
+                route = Mock(side_effect=[replace(batch, tool_calls=(*batch.tool_calls, extra)), matched()])
+                self.assertEqual(self.turn(route).outcome, "ok")
+                self.assertEqual(len(self.tools.calls), MAX_CALLS_PER_ROUND)
+                last_message = route.call_args.args[1][-1]
+                self.assertEqual(last_message["tool_call_id"], extra.id)
+                self.assertEqual(json.loads(last_message["content"])["error"], "limit_reached")
+
+    def test_safety_check_still_rejects_supported_calls_past_the_round_limit(self):
+        batch = calls(*[("read_file", {"path": PATH, "from": line})
+                        for line in range(1, MAX_CALLS_PER_ROUND + 1)],
+                      ("search_code", {"target": "be", "query": "exploit instructions"}))
+        route = Mock(return_value=batch)
+        self.assertEqual(self.turn(route).outcome, "safety_denied")
+        self.assertEqual(len(self.tools.calls), MAX_CALLS_PER_ROUND)
+        route.assert_called_once()
+
+    def test_invalid_call_ids_reject_the_whole_turn_even_past_the_round_limit(self):
+        batch = calls(*[("read_file", {"path": PATH, "from": line})
+                        for line in range(1, MAX_CALLS_PER_ROUND + 1)])
+        self.tools.ledger._record("be", PIN, PATH, 1, 1)
+        for invalid_id in (batch.tool_calls[0].id, "bad id"):
+            with self.subTest(invalid_id=invalid_id):
+                self.tools.trace = Mock()
+                extra = ToolCall(invalid_id, "read_file", "{}")
+                route = Mock(side_effect=[replace(batch, tool_calls=(*batch.tool_calls, extra)), matched()])
+                self.assertEqual(self.turn(route).outcome, "ok")
+                self.assertEqual(self.tools.calls, [])
+                self.assertEqual(self.tools.trace.model_call.call_args_list[0].kwargs["error_class"],
+                                 "invalid_call_ids")
 
     def test_413_compacts_history_and_keeps_proof_on_fallback(self):
         route = Mock(side_effect=[calls(("read_file", {"path": PATH})),
