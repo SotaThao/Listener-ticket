@@ -1,6 +1,6 @@
 # Telegram triage — nguồn quy tắc nghiệp vụ duy nhất
 
-**Version**: v1.18.3 · **Updated**: 2026-12-07 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
+**Version**: v1.18.4 · **Updated**: 2026-12-07 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
 
 **Status**: Nguồn nghiệp vụ của code THINKING trong PR #43 theo yêu cầu user. Bản chuẩn hóa trước đó đối chiếu THINKPAD với baseline `9746ef2`; implementation mới thêm controller, journal SQLite và prompt gọn. Kết quả review/test/installed/deploy do controller báo bằng evidence riêng, không suy từ hash tài liệu. Không replay các tin cũ. Chỉ tạo ticket thật trong kiểm thử khi user đã yêu cầu rõ, như luồng đọc hai file và tạo ticket; không tự tạo việc giả.
 
@@ -3539,6 +3539,7 @@ flowchart TD
 
 | Version | Ngày giờ (Asia/Saigon) | Tác giả | Thay đổi |
 |---|---|---|---|
+| v1.18.4 | 2026-12-07 | Codex / owner AlexChu | Sửa lỗi bước kiểm tra tài khoản OAuth Codex trên gw-01 khiến yêu cầu lưu chuyển sang chờ đối soát. Dấu vân tay runtime giữ nguyên vì unit `tg-triage-secretd.service` và các test đã sửa nằm ngoài danh mục kiểm tra. |
 | v1.18.3 | 2026-12-07 | Codex / owner AlexChu | #221: che dãy số trong câu tìm, làm rõ mã lỗi khóa ngoài hợp đồng và cập nhật dấu vân tay runtime. |
 | v1.18.2 | 2026-12-07 | Codex / owner AlexChu | #221: cập nhật TG-32 và TG-34 về nhật ký câu tìm và lý do từ chối, hợp đồng phản hồi, giới hạn lệnh App Server, phân trang và điều kiện dừng bước 1. Cập nhật dấu vân tay runtime. |
 | v1.18.1 | 2026-12-07 | Codex / owner AlexChu | TG-31, TG-32 và TG-34 cập nhật xử lý escape, bước đọc code của Listener và dấu vết trong Nhật ký lượt. |

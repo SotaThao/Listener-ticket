@@ -674,7 +674,7 @@ class UnitContractTests(unittest.TestCase):
         self.assertEqual(set(admin["Service"]["IPAddressAllow"].split()), {"127.0.0.0/8", "100.64.0.0/10"})
         self.assertIn("tg-triage-secretd.service", admin["Unit"]["Wants"])
         self.assertNotIn("Requires", admin["Unit"])
-        self.assertEqual(daemon["Service"]["User"], "root")
+        self.assertNotIn("User", daemon["Service"])
         self.assertEqual(daemon["Service"]["KillMode"], "mixed")
         self.assertEqual(daemon["Service"]["InaccessiblePaths"], "/var/lib/agentfleet/tg")
         self.assertEqual(daemon["Service"].getint("LimitNOFILE"), 256)
