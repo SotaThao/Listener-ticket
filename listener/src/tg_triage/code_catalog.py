@@ -20,6 +20,11 @@ _ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,119}")
 _METHOD = re.compile(r"^(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|ANY|WS)[ \t]+", re.IGNORECASE)
 _ROUTE = re.compile(r"""https?://[^\s<>"'`]+|(?<![\w/:])/[^\s<>"'`]*""", re.IGNORECASE)
 _BRACE = re.compile(r"\{([^{}]+)\}")
+_VI_DIACRITIC = re.compile(r"đ|[aeiouy][\u0300\u0301\u0302\u0303\u0306\u0309\u031b\u0323]")
+_ACCENTED_WORD_THRESHOLD = 0.5
+_RATIO_TOKEN = re.compile(r"\w+(?:[./-]\w+)*")
+# Folded Vietnamese onset, vowel group, and optional coda.
+_VI_SYLLABLE = re.compile(r"(?:ch|gh|gi|kh|ngh?|nh|ph|qu|th|tr|[bcdghklmnprstvx])?[aeiouy]{1,3}(?:ch|ng|nh|[cmnpt])?")
 _FE_FOR_PLATFORM = {
     "be": (), "webapp": ("fe_webapp",), "app": ("fe_app",), "both": ("fe_webapp", "fe_app"),
 }
@@ -36,8 +41,20 @@ def normalize_vi(text):
     return " ".join("".join(c for c in decomposed if unicodedata.category(c) != "Mn").split())
 
 
-def _words(text):
-    return " ".join(re.findall(r"[^\W_]+", normalize_vi(text)))
+def _words(text, *, fold=True):
+    normalized = normalize_vi(text) if fold else unicodedata.normalize("NFC", text.casefold())
+    return " ".join(re.findall(r"[^\W_]+", normalized))
+
+
+def _uses_accented_keywords(text):
+    tokens = _RATIO_TOKEN.findall(_ROUTE.sub(" ", unicodedata.normalize("NFC", text)))
+    words = [
+        word for word in tokens
+        if word.isalpha() and (not word.isascii() or word.islower() or word.isupper() or word.istitle())
+        and _VI_SYLLABLE.fullmatch(normalize_vi(word))
+    ]
+    accented = sum(bool(_VI_DIACRITIC.search(unicodedata.normalize("NFD", word.casefold()))) for word in words)
+    return bool(words) and accented / len(words) >= _ACCENTED_WORD_THRESHOLD
 
 
 def _route_path(text):
@@ -284,30 +301,45 @@ def _catalog(document, *, source, digest):
 
 def _search_terms(module):
     paths = {_route_path(route) for key in ("routes", "api_routes", "api_endpoints") for route in module.get(key, ())}
+    phrases, single_words = set(), {}
+    for keyword in module["keywords"]:
+        folded = _words(keyword)
+        if " " in folded:
+            phrases.add(folded)
+        elif folded:
+            single_words[_words(keyword, fold=False)] = folded
+    accented_spellings = {folded for exact, folded in single_words.items() if exact != folded}
     return (
         tuple(_route_pattern(path) for path in sorted(paths - {None})),
         frozenset(_words(module[key]) for key in ("id", "name_vi", "name_en") if key in module),
         frozenset(_words(word) for word in module.get("entities", ())),
-        frozenset(_words(word) for word in module["keywords"]),
+        frozenset(phrases),
+        frozenset(single_words.values()),
+        frozenset(single_words.keys() - accented_spellings),
     )
 
 
-def _rank(index, words, routes):
-    patterns, names, entities, keywords = index
+def _rank(index, words, exact_words, routes):
+    patterns, names, entities, phrases, folded_singles, exact_singles = index
     route_score = max((100 + min(50, count) if count else 8
                        for pattern, count in patterns for route in routes if pattern.fullmatch(route)), default=0)
 
     def matches(choices):
         return {term for term in choices if term and f" {term} " in words}
 
-    by_name, by_entity, by_keyword = map(matches, (names, entities, keywords))
+    by_name, by_entity, by_keyword = map(matches, (names, entities, phrases))
+    if exact_words is None:
+        by_keyword.update(matches(folded_singles))
+    else:
+        by_keyword.update(_words(word) for word in exact_singles & exact_words)
+    keyword_lengths = [len(phrase.split()) for phrase in by_keyword]
     score = (route_score + bool(by_entity) * 45 + bool(by_name) * 30
-             + min(30, sum(3 + len(word.split()) * 3 for word in by_keyword)))
+             + min(30, sum(3 + length * 3 for length in keyword_lengths)))
     if not score:
-        return 0, ""
+        return 0, "", 0
     reason = ("Khớp tuyến màn hình hoặc API" if route_score else "Khớp thực thể" if by_entity
               else "Khớp tên module" if by_name else "Khớp từ khóa")
-    return score, reason
+    return score, reason, max(keyword_lengths, default=0)
 
 
 class Catalog:
@@ -325,18 +357,22 @@ class Catalog:
             raise CatalogError("bad_query")
         text = redact_text(text)
         words = " " + _words(text) + " "
+        exact_words = None
+        if _uses_accented_keywords(text):
+            exact_words = set(_words(text, fold=False).split())
         routes = {_route_path(value) for match in _ROUTE.finditer(text)
                   if (value := match[0].rstrip(".,;)]")) != "/"} - {None}
         result = {}
         for target in ("be", *_FE_FOR_PLATFORM[platform]):
             ranked = []
             for key, index in self._index[target].items():
-                score, reason = _rank(index, words, routes)
+                score, reason, keyword_words = _rank(index, words, exact_words, routes)
                 if score:
-                    ranked.append((-score, key, reason))
+                    ranked.append((-score, -keyword_words, key, reason))
             result[target] = [
-                dict(id=key, name_vi=self._modules[target][key]["name_vi"], reason=reason, score=-negative)
-                for negative, key, reason in sorted(ranked)[:min(limit, 10)]
+                dict(id=key, name_vi=self._modules[target][key]["name_vi"], reason=reason,
+                     score=-score, matched_keyword_words=-keyword_words)
+                for score, keyword_words, key, reason in sorted(ranked)[:min(limit, 10)]
             ]
         return result
 

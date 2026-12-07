@@ -1,6 +1,6 @@
 # Engineering Document: Bot tái hiện ticket bằng source code Nexora
 
-**noissue · v1.0.3 · Cập nhật 07/12/2026 · Owner AlexChu · Route C đã tích hợp local. Quyết định O1–O8 và phạm vi N9 ở §9.**
+**noissue · v1.0.4 · Cập nhật 07/12/2026 · Owner AlexChu · Route C đã tích hợp local. Quyết định O1–O8 và phạm vi N9 ở §9.**
 
 - Master Doc: [code-repro-noissue_master_261202_v1.0.0.md](../00-master/code-repro-noissue_master_261202_v1.0.0.md)
 - Product Doc: [code-repro-noissue_product_261202_v1.0.0.md](../01-product/code-repro-noissue_product_261202_v1.0.0.md)
@@ -112,7 +112,7 @@ Sweep gọi `resume_creation_intent(intent_id)`, với unique lookup theo `(batc
 
 #### D7. Chọn nền tảng, module và mở scope
 
-Listener thực hiện bước 1 trong worker trước khi mở lượt model. Prefilter trả điểm của tối đa 10 ứng viên mỗi nền tảng. Listener chọn module chính đạt ít nhất 9 điểm trong các target đã ghim. Khi cùng điểm, thứ tự target là BE, Webapp, App, rồi đến id. Có thể chọn một module phía repo còn lại nếu chưa liên kết trực tiếp. Bước 1 dùng tối đa ba chuỗi literal, hai target, ba file, 12 tool call và hạn mềm 20 giây. Quanh hit đầu đọc từ dòng −20 đến +40. Khi không có hit và bước 1 chưa bị đánh dấu `partial`, thử tối đa hai path để đọc thành công một file, từ dòng 1 đến 80. Nếu cắt bớt dòng để gói `host_evidence` vừa trần 32 KiB, dừng các lần đọc tiếp theo ở bước 1. Nếu `search_code` trả `timeout` hoặc `git_failed`, bỏ qua các lần tìm tiếp theo ở riêng target đó trong bước 1, tiếp tục tìm ở target khác và đọc các hit đã có nếu còn ngân sách. Hết lệnh, hết giờ hoặc bị huỷ thì dừng bước 1.
+Listener thực hiện bước 1 trong worker trước khi mở lượt model. Listener gọi `find_modules(platform="both")`. Prefilter trả điểm của tối đa 10 ứng viên mỗi target. Khi ít nhất 50% số từ theo mẫu âm tiết tiếng Việt trong tin có dấu, từ khóa một tiếng phải khớp dấu và bỏ qua biến thể không dấu của cùng từ khóa trong module. Tỷ lệ chỉ tính các từ gồm chữ cái và bỏ qua số, URL, mã định danh và tên trong code như camelCase hay snake_case. Dưới ngưỡng này, bước 1 dùng so khớp bỏ dấu. Listener chọn module chính đạt ít nhất 9 điểm trong các target đã ghim. Khi cùng điểm, Listener ưu tiên target của nền tảng khi tin chỉ nêu một nền tảng, rồi cụm từ khóa khớp dài hơn, sau đó theo thứ tự BE, Webapp, App và id. Có thể chọn một module phía repo còn lại nếu chưa liên kết trực tiếp. Bước 1 dùng tối đa ba chuỗi literal, hai target, ba file, 12 tool call và hạn mềm 20 giây. Quanh hit đầu đọc từ dòng −20 đến +40. Khi không có hit và bước 1 chưa bị đánh dấu `partial`, thử tối đa hai path để đọc thành công một file, từ dòng 1 đến 80. Nếu cắt bớt dòng để gói `host_evidence` vừa trần 32 KiB, dừng các lần đọc tiếp theo ở bước 1. Nếu `search_code` trả `timeout` hoặc `git_failed`, bỏ qua các lần tìm tiếp theo ở riêng target đó trong bước 1, tiếp tục tìm ở target khác và đọc các hit đã có nếu còn ngân sách. Hết lệnh, hết giờ hoặc bị huỷ thì dừng bước 1.
 
 Listener lấy trang đầu và thêm một mục vào `host_evidence.searches` cho mỗi lần tìm đã gọi, gồm `target`, `query` (chỉ số trong `host_evidence.queries`), `hits` (số hit), `more`, `cursor` và `scan_incomplete`. Với lần tìm lỗi, mục ghi 0 hit, `more=false`, `cursor=null` và `scan_incomplete=true`. Ở bước 2, model có thể lấy trang tiếp theo bằng `search_code` với cùng target, câu truy vấn và phạm vi `modules`, kèm cursor đã cấp. Cursor gắn với tập module đã chọn lúc tìm. Model phải dùng cursor trước khi gọi lại `get_module` trên cùng target, hoặc bắt đầu lần tìm mới không kèm cursor. Chữ ký có trạng thái trang nên lời gọi sang trang tiếp theo qua được kiểm tra trùng lệnh. Cursor được sinh ngẫu nhiên riêng cho từng ca, vì vậy các lượt có phân trang có thể khác nhau về byte của `host_evidence`. Với cùng đầu vào, SHA và ngân sách bước 1, lệnh và khoảng dòng trong ledger vẫn lặp lại được. Bước 2 dùng tiếp ledger và dấu vết chữ ký của bước 1, có thể chọn thêm id hợp lệ và dùng liên kết chéo danh mục để mở rộng phạm vi module.
 
@@ -452,6 +452,7 @@ Trong Nhật ký lượt, Code Repro có mục riêng. Khối **Thinking & công
 
 | Thời gian | Phiên bản | Thay đổi |
 |---|---|---|
+| 07/12/2026 | v1.0.4 | Codex, harness AlexChu. #221: cập nhật thứ tự chọn module ở bước 1 và nâng ngưỡng so khớp có dấu lên 50%. Nền tảng chỉ dùng khi điểm bằng nhau. |
 | 07/12/2026 | v1.0.3 | Codex, harness AlexChu. #221: làm rõ phạm vi cursor, hướng dẫn sửa theo loại ca, mã lỗi hợp đồng và che dãy số trong query. |
 | 07/12/2026 | v1.0.2 | Codex, harness AlexChu. #221: cập nhật hợp đồng phản hồi, lý do từ chối, giới hạn lệnh App Server, thông tin phân trang và điều kiện dừng bước 1, capture query trong Admin. |
 | 07/12/2026 | v1.0.1 | Codex, harness AlexChu. Tích hợp bước đọc code của Listener, giới hạn lượt gọi model, capture nhật ký và xử lý escape tiêu đề. |

@@ -16,7 +16,7 @@ import re
 import time
 from urllib.parse import urlsplit
 
-from .code_catalog import CatalogError
+from .code_catalog import CatalogError, normalize_vi
 from .code_redact import contains_secret, redact_text
 from .code_tools import TARGETS, GITHUB_REPOS, path_kind
 
@@ -47,6 +47,11 @@ _TOKEN = re.compile(r"(?<![\w-])[A-Za-z][A-Za-z0-9_-]{3,63}(?![\w-])")
 _IDENTIFIER = re.compile(r"[a-z0-9][A-Z]|[A-Za-z][_-][A-Za-z0-9]|[A-Za-z][0-9]|[0-9][A-Za-z]")
 _MARKDOWN_ESCAPE = re.compile(r"\\([\\`*_{}\[\]()#+\-.!|<>~])")
 _METHOD = re.compile(r"^(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|ANY|WS)\s+", re.IGNORECASE)
+_WEBAPP_TERMS = r"(?:(?:ung dung|trang|tren) web(?:[ -]?app)?|web[ -]?app|trinh duyet(?: mobile)?)"
+_WEBAPP_MENTION = re.compile(
+    rf"\b(?:{_WEBAPP_TERMS}(?: (?:tren|bang) (?:trinh duyet )?mobile)?|mobile (?:mo|vao) {_WEBAPP_TERMS})\b"
+)
+_APP_MENTION = re.compile(r"\b(?:ung dung|mobile)\b|(?<![./])\bapp\b(?!/|\.\w| store\b)")
 _SEGMENT_STOP = frozenset(("merchant", "public", "assets", "static", "index", "localhost", "https"))
 _TOKEN_STOP = frozenset((
     "http", "https", "localhost", "undefined", "null", "true", "false", "error", "exception",
@@ -133,20 +138,34 @@ def search_strings(text, module=None):
     return chosen
 
 
-def pick_modules(rows, catalog, pins):
-    """Main module by highest score (ties: TARGETS order, then id) and one from the other repo."""
+def _message_platform(text):
+    text = _URL.sub(" ", normalize_vi(text))
+    # A web phrase can include the device used to open it.
+    remaining, web_mentions = _WEBAPP_MENTION.subn(" ", text)
+    if _APP_MENTION.search(remaining):
+        return "both" if web_mentions else "app"
+    return "webapp" if web_mentions else "both"
+
+
+def pick_modules(rows, catalog, pins, *, platform="both"):
+    """Pick the highest-scoring module, then one from the other repo."""
+    preferred_target = {"webapp": "fe_webapp", "app": "fe_app"}.get(platform)
     ranked = sorted(
-        ((row["score"], target, row["id"]) for target in TARGETS if target in pins for row in rows.get(target, ())
+        ((target, row) for target in TARGETS if target in pins for row in rows.get(target, ())
          if type(row.get("score")) is int and row["score"] >= SEED_MIN_SCORE and type(row.get("id")) is str),
-        key=lambda item: (-item[0], TARGETS.index(item[1]), item[2]),
+        key=lambda item: (-item[1]["score"], item[0] != preferred_target,
+                          -item[1].get("matched_keyword_words", 0), TARGETS.index(item[0]), item[1]["id"]),
     )
     if not ranked:
         return []
-    main = ranked[0]
-    linked = catalog.expand_links({main[1]: [main[2]]})
-    other = [item for item in ranked[1:] if GITHUB_REPOS[item[1]] != GITHUB_REPOS[main[1]]
-             and item[2] not in linked.get(item[1], ())]
-    return [("main", *main), *([("secondary", *other[0])] if other else [])][:SEED_MAX_MODULES]
+    main_target, main = ranked[0]
+    linked = catalog.expand_links({main_target: [main["id"]]})
+    picked = [("main", main["score"], main_target, main["id"])]
+    for target, row in ranked[1:]:
+        if GITHUB_REPOS[target] != GITHUB_REPOS[main_target] and row["id"] not in linked.get(target, ()):
+            picked.append(("secondary", row["score"], target, row["id"]))
+            break
+    return picked[:SEED_MAX_MODULES]
 
 
 def _size(value):
@@ -202,11 +221,14 @@ class _Seed:
         query = _clip(text)
         if not query:
             return [], {}
+        platform = _message_platform(text)
         envelope = self.call("find_modules", dict(query=query, platform="both"))
         if not envelope or not envelope.get("ok"):
             return [], {}
         picked, details = [], {}
-        for role, score, target, module_id in pick_modules(envelope["untrusted_data"], self.tools.catalog, self.tools.pins):
+        for role, score, target, module_id in pick_modules(
+            envelope["untrusted_data"], self.tools.catalog, self.tools.pins, platform=platform
+        ):
             got = self.call("get_module", dict(target=target, id=module_id))
             if got and got.get("ok"):
                 picked.append(dict(target=target, id=module_id, score=score, role=role))

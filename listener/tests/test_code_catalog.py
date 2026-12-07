@@ -3,6 +3,7 @@ import json
 import os
 import tempfile
 import unittest
+import unicodedata
 from pathlib import Path
 from unittest.mock import patch
 
@@ -77,6 +78,44 @@ class PackagedCatalogTests(unittest.TestCase):
         paths = self.catalog.scope_paths("be", ids["be"])
         self.assertIn("backend/src/Application/Features/Pos/Orders", paths)
         self.assertEqual(paths, tuple(sorted(set(paths))))
+
+    def test_market_keyword_requires_the_accented_word(self):
+        modules = {"be": "community-groups-marketplace", "fe_webapp": "community-marketplace",
+                   "fe_app": "community-marketplace"}
+        for query, scores in (
+            ("cho khách", []),
+            ("Điểm tích lũy và quà không cộng cho khách", []),
+            ("Bán thẻ cho khách xong không thấy số dư", []),
+            ("chợ cho khách", [6]),
+            ("cho khach", [6]),
+        ):
+            with self.subTest(query=query):
+                rows = self.catalog.prefilter(query, platform="both")
+                for target, module in modules.items():
+                    self.assertEqual([row["score"] for row in rows[target] if row["id"] == module], scores)
+
+    def test_accent_ratio_counts_only_vietnamese_letter_words(self):
+        noise = (" 50 0$ POS123 8cff70ab choKhach ChoKhach cho_khach cho-khach "
+                 "https://cho.vn/cho/khach cho.vn/cho server click checkout")
+        exact_boundary = unicodedata.normalize("NFD", "chợ cho bán thue")
+        self.assertTrue(code_catalog._uses_accented_keywords(exact_boundary))
+        self.assertTrue(code_catalog._uses_accented_keywords(exact_boundary + noise))
+        self.assertFalse(code_catalog._uses_accented_keywords(exact_boundary + " nhom" + noise))
+        self.assertFalse(code_catalog._uses_accented_keywords(noise))
+
+    def test_single_words_keep_diacritics_and_multiword_phrases_fold(self):
+        document = example()
+        document["be"]["modules"][0]["keywords"] = ["bán", "thẻ quà tặng"]
+        catalog = code_catalog._catalog(document, source="fixture", digest="")
+        for query in ("bán", "BÁN", unicodedata.normalize("NFD", "bán"), "ban"):
+            with self.subTest(query=query):
+                row, = catalog.prefilter(query, platform="be")["be"]
+                self.assertEqual((row["score"], row["matched_keyword_words"]), (6, 1))
+        for query in ("bạn", "ban ơn", "bánh"):
+            with self.subTest(query=query):
+                self.assertEqual(catalog.prefilter(query, platform="be")["be"], [])
+        row, = catalog.prefilter("the qua tang", platform="be")["be"]
+        self.assertEqual((row["score"], row["matched_keyword_words"]), (12, 3))
 
     def test_packaged_controller_is_in_scope_and_tool_metadata(self):
         module = "pos-front-desk-tickets"
