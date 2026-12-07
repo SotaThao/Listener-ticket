@@ -243,6 +243,82 @@ class RetrievalTests(TestCase):
         selected = retrieval.pick_modules(rows, self.catalog, {"fe_webapp", "be"})
         self.assertEqual([row[-1] for row in selected], ["pos-tickets-checkout", "community-pages"])
 
+    def test_packaged_catalog_seeds_the_gift_card_report_from_webapp(self):
+        query = ("Trên Webapp, mục POS > Thẻ quà tặng: bán thẻ 50$ cho khách xong, số dư thẻ vẫn hiện 0$, "
+                 "phải tải lại trang mới thấy 50$. Mong đợi: số dư cập nhật ngay sau khi bán.")
+        tools = self.tools(Reader(), targets=("be", "fe_webapp", "fe_app"))
+        result = retrieval.run_seed(query, tools)
+        self.assertEqual(result.calls[0], ("find_modules", {"query": query, "platform": "both"}))
+        self.assertEqual(result.host_evidence["modules"][0],
+                         dict(role="main", target="fe_webapp", id="pos-gift-card", score=12))
+
+    def test_seed_uses_explicit_platform_to_break_score_ties(self):
+        for prefix, target in (("Webapp", "fe_webapp"), ("App", "fe_app"), ("", "fe_webapp")):
+            with self.subTest(prefix=prefix):
+                query = f"{prefix} POS thẻ quà tặng".strip()
+                tools = self.tools(Reader(), targets=("be", "fe_webapp", "fe_app"))
+                seed = retrieval._Seed(tools, None, lambda: 0)
+                picked, _ = seed.modules(query)
+                self.assertEqual(seed.result.calls[0], ("find_modules", {"query": query, "platform": "both"}))
+                self.assertEqual(picked[0], dict(role="main", target=target, id="pos-gift-card", score=12))
+
+    def test_packaged_catalog_keeps_higher_scoring_modules_across_targets(self):
+        cases = (
+            ("Ứng dụng web: vòng quay may mắn không quay được", "fe_webapp", "pos-spin-wheel", 24),
+            ("Mở trên mobile: vòng quay may mắn không quay được", "fe_webapp", "pos-spin-wheel", 24),
+            ("khach dat hen xong nhung tien coc khong tru", "be", "pos-booking", 12),
+            ("khong phan quyen duoc cho nhan vien", "be", "pos-roles-access", 15),
+            ("diem tich luy va qua khong cong cho khach", "be", "loyalty-rewards", 12),
+        )
+        for query, target, module, score in cases:
+            with self.subTest(query=query):
+                tools = self.tools(Reader(), targets=("be", "fe_webapp", "fe_app"))
+                seed = retrieval._Seed(tools, None, lambda: 0)
+                picked, _ = seed.modules(query)
+                self.assertEqual(seed.result.calls[0], ("find_modules", {"query": query, "platform": "both"}))
+                self.assertEqual(picked[0], dict(role="main", target=target, id=module, score=score))
+
+    def test_packaged_catalog_keeps_folded_keywords_in_mixed_messages(self):
+        cases = (
+            ("khach dat hen xong nhung tien coc khong tru, man hinh Đặt lịch", "pos-booking", 21),
+            ("khong phan quyen duoc cho nhan vien, vao menu Cài đặt", "pos-roles-access", 15),
+            ("diem tich luy va qua khong cong cho khach o tab Khách hàng", "loyalty-rewards", 12),
+            ("dat hen xong coc khong tru Đặt lịch", "pos-booking", 21),
+        )
+        for query, module, score in cases:
+            with self.subTest(query=query):
+                tools = self.tools(Reader(), targets=("be", "fe_webapp", "fe_app"))
+                seed = retrieval._Seed(tools, None, lambda: 0)
+                picked, _ = seed.modules(query)
+                self.assertEqual(picked[0], dict(role="main", target="be", id=module, score=score))
+
+    def test_detects_platform_phrases_and_ignores_app_hosts_paths_and_store(self):
+        cases = (
+            ("Ứng dụng web", "webapp"), ("Web App", "webapp"), ("Web-App", "webapp"),
+            ("WEBAPP", "webapp"), ("Trình duyệt", "webapp"), ("Trang web", "webapp"),
+            ("Trên Web", "webapp"), ("Trên Web App", "webapp"), ("Mở trang web trên mobile", "webapp"),
+            ("Mobile mở web-app", "webapp"), ("Mở webapp bằng trình duyệt mobile", "webapp"),
+            ("tren web", "webapp"), ("ung dung web", "webapp"),
+            ("APP", "app"), ("Ứng Dụng", "app"), ("Mobile", "app"),
+            ("ung dung", "app"), ("tren app", "app"), ("Mở app.", "app"),
+            ("app.example.com", "both"), ("HTTPS://app.example.com", "both"),
+            ("https://example.com/?platform=app", "both"), ("/app/", "both"), ("/app", "both"), ("x.app", "both"),
+            ("App Store", "both"), ("Happy POS", "both"),
+            ("Webapp và app đều lỗi", "both"), ("trên webapp và mobile", "both"), ("trên web, trên app", "both"),
+        )
+        for query, platform in cases:
+            with self.subTest(query=query):
+                self.assertEqual(retrieval._message_platform(query), platform)
+
+    def test_longer_keyword_breaks_score_tie_after_platform(self):
+        rows = {"be": [dict(id="community-pages", score=12, matched_keyword_words=1)],
+                "fe_webapp": [dict(id="pos-gift-card", score=12, matched_keyword_words=3)],
+                "fe_app": [dict(id="pos-gift-card", score=12, matched_keyword_words=2)]}
+        for platform, target in (("both", "fe_webapp"), ("app", "fe_app")):
+            with self.subTest(platform=platform):
+                selected = retrieval.pick_modules(rows, self.catalog, rows.keys(), platform=platform)
+                self.assertEqual(selected[0], ("main", 12, target, "pos-gift-card"))
+
     def test_cancellation_and_budget_stop_before_more_calls(self):
         stop = Event()
         stop.set()
