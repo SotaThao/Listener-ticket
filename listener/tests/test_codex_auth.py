@@ -776,6 +776,11 @@ class StoreContractTests(SecretFixture):
         self.assertFalse((self.directory / "codex-auth").exists())
         self.assertNotIn(MASKED, json.dumps(self.rows(codex={"configured": False})))
 
+    def test_fixture_never_falls_back_to_host_codex_state(self):
+        self.assertNotEqual(codex_auth.read_status.__defaults__[0], codex_auth.DEFAULT_STATE)
+        self.assertEqual(codex_auth.read_status.__defaults__[0], self.codex_state_dir)
+        self.assertEqual(self.rows()["codex-auth"]["state"], "missing")
+
     def test_no_file_operation_can_reach_codex_auth(self):
         with self.assertRaises(secrets_store.SecretError):
             secrets_store.format_value("codex-auth", make_auth(), "scope")
