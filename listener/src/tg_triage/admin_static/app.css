@@ -157,7 +157,8 @@ details > summary { cursor: pointer; color: var(--link); font-size: var(--t-xs);
 .secret-state[data-state="bad_owner"], .secret-state[data-state="bad_format"] { color: var(--fg-danger); }
 .secret-actions { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
 .secret-actions .action-btn, .secret-panel-heading .action-btn { min-height: 44px; }
-.secret-primary { background: var(--link); color: var(--on-light); font-weight: 600; }
+/* .action-btn is declared later; the compound selector keeps the primary fill from being overridden. */
+.action-btn.secret-primary { background: var(--link); color: var(--on-light); font-weight: 600; }
 .secret-primary:hover:not(:disabled) { box-shadow: inset 0 0 0 1px var(--on-light); }
 .secret-editor { display: grid; gap: var(--sp-3); margin-block: var(--sp-3);
   padding: var(--sp-4); background: var(--bg); border: 1px solid var(--border); border-radius: var(--r); }
@@ -167,6 +168,8 @@ details > summary { cursor: pointer; color: var(--link); font-size: var(--t-xs);
 .secret-option { display: flex; align-items: center; gap: var(--sp-2); min-height: 44px; cursor: pointer; }
 .secret-option input { flex: none; margin: 0; accent-color: var(--link); }
 .secret-field-error { color: var(--fg-danger); }
+/* The card already shows the account line beside the inline panel; only the full-screen phone panel repeats it. */
+@media (min-width: 768px) { #secret-account { display: none; } }
 .secret-progress { display: grid; gap: var(--sp-1); list-style: none; margin: 0; padding: 0; }
 .secret-progress li { padding: var(--sp-1) var(--sp-2); border-inline-start: 3px solid var(--border);
   color: var(--fg-muted); }

@@ -8,9 +8,10 @@ import threading
 import time
 from uuid import uuid4
 
+from .codex_auth import validate_auth_json
 from .config import ConfigError
 from .secret_ipc import RemoteError
-from .secrets_store import AuditError, SecretError, format_value, parse_expiry
+from .secrets_store import CODEX_NAME, AuditError, SecretError, format_value, parse_expiry
 
 BOT_UNIT = "tg-triage"
 ADMIN_UNIT = "tg-triage-admin"
@@ -252,6 +253,58 @@ def _restart(unit, restart, phase, *, expected=None, recovery=None):
         return Health("unhealthy"), True
     except Exception:
         return Health("blocked"), False
+
+
+def _codex_outcome(result):
+    code = result.code
+    if code == "ok":
+        return Outcome("saved_next_start", stored=True, check="verified")
+    if code == "verify_failed":
+        return Outcome(code, check=result.check or "failed")
+    if code == "previous_invalid":
+        return Outcome(code, check=result.check)
+    if code == "recovery_required":
+        return Outcome(code, error_type="CodexWriteUncertain")
+    if code in ("bad_format", "no_previous"):
+        return Outcome(code, error_type="bad_format" if code == "bad_format" else None)
+    return Outcome("write_failed_rolled_back", error_type="CodexWriteError")
+
+
+def rotate_codex(store, audit, codex, *, action, actor, value=None, progress=_noop, event_id=None):
+    """`codex-auth` for the socket worker. The token is verified and installed by a child that runs
+    as codexapp (codex_auth.py), never as a file of `store`, so there is no snapshot to restore:
+    the child changes nothing unless the new account passed. It never restarts the bot (the next
+    App Server connection uses the account), and the audit/notice line is the same as any key's.
+    Caller holds the store writer until this call (including audit) returns."""
+    event_id = event_id or str(uuid4())
+    outcome = None
+    try:
+        progress("validating")
+        if action == "set":
+            try:
+                validate_auth_json(value)
+            except SecretError as error:
+                outcome = Outcome("bad_format", error_type=error.kind)
+        if outcome is None:
+            # The child may swap the files before it answers: persist that boundary first.
+            progress("verifying", may_have_changed=True, check="pending")
+            outcome = _codex_outcome(codex.install(action, value))
+            if outcome.stored:
+                progress("saving", stored=True)
+    except OSError as error:
+        outcome = Outcome("write_failed_rolled_back", error_type=_error_name(error))
+    try:
+        progress("finalizing", result=outcome)
+        store.audit(audit, action=action, name=CODEX_NAME, actor=actor, source="ui",
+                    restart_result=_LEGACY_RESULTS.get(outcome.code, outcome.code),
+                    error_type=outcome.error_type, event_id=event_id, outcome=outcome.code)
+    except (OSError, KeyboardInterrupt) as error:
+        # An account that already changed cannot be put back from here, so a lost audit line is
+        # never reported as success: the job is latched as `recovery_required` (Jobs.finish).
+        if isinstance(error, AuditError) and error.uncertain:
+            return Outcome("recovery_required", audit_failed=True, check=outcome.check)
+        return replace(outcome, audit_failed=True)
+    return outcome
 
 
 def rotate(store, audit, *, action, name, actor, source, restart=False, validate=_noop,

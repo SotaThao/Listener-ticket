@@ -29,7 +29,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from . import secret_ipc
 from .assistant_contract import PHASE_DECIDE
 from .config import ConfigError, SUPPORTED_PROVIDERS, _validate_admin_secret_stat
-from .secrets_store import AUDIT_BLOCK_MESSAGES, CATALOG, SecretError, SecretsStore, STATUS_LABELS
+from .secrets_store import AUDIT_BLOCK_MESSAGES, CATALOG, CODEX_NAME, SecretError, SecretsStore, STATUS_LABELS
 
 
 POLL_SECONDS = 1
@@ -47,6 +47,7 @@ MAX_LOGIN_BYTES = 8192
 MAX_CONFIRM_BYTES = 1024
 SECRET_BODY_SECONDS = 5
 SECRET_PREFIX = "/api/secrets/"
+CODEX_AUTH = CODEX_NAME
 SECRET_ERRORS = {
     "bad_request": 400, "bad_format": 400, "unknown_secret": 404,
     "job_not_found": 404, "job_expired": 410, "no_previous": 409,
@@ -644,8 +645,11 @@ def _json_bytes(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
-def _secret_status(store, required, session_path, now):
-    rows = store.status(required, metadata_only=True, today=datetime.fromtimestamp(now).date())
+def _secret_status(store, required, session_path, now, codex=None):
+    # The admin process cannot read the root-only codex-auth metadata: its row comes from the
+    # helper's `codex` block (None keeps the store's own best-effort read).
+    rows = store.status(required, metadata_only=True, today=datetime.fromtimestamp(now).date(),
+                        codex=codex)
     session_state = "missing"
     if session_path:
         try:
@@ -746,6 +750,26 @@ def _public_history(entries):
     } for entry in entries[:10]]
 
 
+def _public_codex(value):
+    """Project the helper's codex-auth account block; a malformed block is hidden, never forwarded."""
+    try:
+        if value is None:
+            return None
+        account, plan, verified = value["account"], value["plan"], value["verified_at"]
+        if account is not None and not (isinstance(account, str)
+                                        and re.fullmatch(r"[^\s@]\*\*\*@[^\s@]{1,255}", account)):
+            raise ValueError()
+        if plan is not None and not (isinstance(plan, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,32}", plan)):
+            raise ValueError()
+        if verified is not None and not (isinstance(verified, str)
+                                         and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", verified)):
+            raise ValueError()
+        return {"configured": _bool(value["configured"]), "account": account, "plan": plan,
+                "verified_at": verified, "previous_available": _bool(value["previous_available"])}
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
 def _public_helper_status(data):
     bot = data["bot"]
     model = data["model"]
@@ -774,6 +798,7 @@ def _public_helper_status(data):
             for name, entry in data["previous"].items() if name in secret_ipc.WRITE_NAMES
         },
         "helper": helper,
+        "codex": _public_codex(data.get("codex")),
         "active_job": None if active is None else _public_job(active),
     }
 
@@ -929,14 +954,15 @@ class _Handler(BaseHTTPRequestHandler):
         if self.server.secret_store is None:
             self._unavailable()
             return
-        data = _secret_status(self.server.secret_store, self.server.required_secrets,
-                              self.server.telegram_session_path, self.server.clock())
         try:
-            data.update(_public_helper_status(self._call_secret_helper("status")))
+            helper = _public_helper_status(self._call_secret_helper("status"))
         except (secret_ipc.RemoteError, AttributeError, KeyError, OverflowError, TypeError, ValueError):
-            data.update(helper={"available": False, "write_ready": False},
-                        bot={"state": "unknown", "pid": None, "instance": None},
-                        model=None, previous={}, active_job=None)
+            helper = dict(helper={"available": False, "write_ready": False},
+                          bot={"state": "unknown", "pid": None, "instance": None},
+                          model=None, previous={}, codex=None, active_job=None)
+        data = _secret_status(self.server.secret_store, self.server.required_secrets,
+                              self.server.telegram_session_path, self.server.clock(), helper["codex"])
+        data.update(helper)
         context = self.server.sessions.context(self._sid())
         if context is None:
             self._secret_error("unauthorized", status=401)
@@ -1008,7 +1034,7 @@ class _Handler(BaseHTTPRequestHandler):
         finally:
             self.server.secret_posts.release()
 
-    def _read_secret_body(self):
+    def _read_secret_body(self, limit):
         content = self.headers.get_all("Content-Type", [])
         if (len(content) != 1 or not re.fullmatch(r"application/json(?:;\s*charset=utf-8)?", content[0], re.I)
                 or "Transfer-Encoding" in self.headers or "Content-Encoding" in self.headers):
@@ -1019,7 +1045,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._secret_error("bad_request")
             return None
         size = int(lengths[0])
-        if size > secret_ipc.MAX_FRAME:
+        if size > limit:
             self._secret_error("payload_too_large", status=413)
             return None
         received = bytearray()
@@ -1048,7 +1074,8 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _admit_secret(self, sid, actor, job_id, name, op):
         try:
-            args = self._read_secret_body()
+            args = self._read_secret_body(
+                secret_ipc.value_limit(name) if name == CODEX_AUTH else secret_ipc.MAX_FRAME)
             if args is None:
                 return
             if {"actor", "id", "name"} & args.keys() or "confirm_password" not in args:
@@ -1062,6 +1089,9 @@ class _Handler(BaseHTTPRequestHandler):
             if len(password) > MAX_CONFIRM_BYTES:
                 self._secret_error("bad_request")
                 return
+            if name == CODEX_AUTH:
+                # An account swap never restarts the bot; the next App Server connection picks it up.
+                args.update(restart=False, bot_ref=None)
             args.update(id=job_id, name=name, actor=actor)
             secret_ipc.validate_args(op, args)
         except secret_ipc.RemoteError as error:

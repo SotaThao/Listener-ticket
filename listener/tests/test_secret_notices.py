@@ -54,6 +54,10 @@ class OutboxTests(Fixture, unittest.TestCase):
     def test_x2_safe_notice_copy_covers_every_terminal_outcome(self):
         self.assertEqual(set(notices.OUTCOME_LABELS), secret_ipc.OUTCOMES)
 
+    def test_saved_codex_account_applies_at_the_next_app_server_connection(self):
+        self.assertIn("áp dụng ở kết nối App Server kế tiếp", notices._text(event(name="codex-auth")))
+        self.assertIn("hiệu lực ở lần khởi động tới", notices._text(event()))
+
     def test_x2_reconcile_legacy_and_durable_event_after_publication_fault(self):
         queued = event(name="admin-password")
         self.audit_rows({"name": "gh-token", "length": 9}, {

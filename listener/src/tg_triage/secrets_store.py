@@ -45,7 +45,12 @@ CATALOG = {
     "router-key": "Key router của trợ lý",
     "assistant-github-token": "Token GitHub chỉ đọc của trợ lý",
     "admin-password": "Mật khẩu Admin",
+    "codex-auth": "Tài khoản Codex (App Server)",
 }
+# The OAuth account of the Code Repro App Server. Unlike every other name its token is not a file
+# of this store: it lives only in CODEX_HOME (codexapp, 0600), written by a dropped-privilege child
+# of secretd (codex_auth.py). The store keeps no copy and holds no metadata for it.
+CODEX_NAME = "codex-auth"
 GITHUB_TOKENS = ("gh-token", "assistant-github-token")
 LEGACY_ENV = {
     "GH_TOKEN": "gh-token",
@@ -272,7 +277,7 @@ class SecretPaths:
     audit_log: Path = DEFAULT_AUDIT_LOG
 
 
-def required_names(mode, *, proxy, hosted, router_live, admin):
+def required_names(mode, *, proxy, hosted, router_live, admin, app_server=False):
     required = {"tg-api-id", "tg-api-hash"}
     if mode == "live":
         required.add("gh-token")
@@ -284,6 +289,8 @@ def required_names(mode, *, proxy, hosted, router_live, admin):
         required.add("router-key")
     if admin:
         required.add("admin-password")
+    if app_server:
+        required.add(CODEX_NAME)
     return frozenset(required)
 
 
@@ -331,6 +338,8 @@ class SecretValue:
 
 def format_value(name, value, scope, *, existing_hash=False):
     """Build the bytes to store, without ever representing a plaintext password."""
+    if name == CODEX_NAME:
+        raise SecretError(name, "bad_format")  # Only the Admin UI sets it, through codex_auth.
     try:
         if name == "admin-password":
             if existing_hash:
@@ -454,6 +463,8 @@ class SecretsStore:
     def path(self, name):
         if name not in CATALOG:
             raise ValueError("unknown secret")
+        if name == CODEX_NAME:
+            raise SecretError(name, "missing")  # Never a file of this store.
         return self.paths.dir / name
 
     def read(self, name, scope=None, *, required=True):
@@ -494,11 +505,16 @@ class SecretsStore:
         except (FileNotFoundError, NotADirectoryError):
             pass  # Status still reports missing/bad files individually.
 
-    def status(self, required, scope=None, *, metadata_only=False, today=None):
+    def status(self, required, scope=None, *, metadata_only=False, today=None, codex=None):
+        """`codex` is secretd's account metadata (the `codex` block of its status). Without it the
+        row reads the root-only state file when this process may, and is `missing` otherwise."""
         today = date.today() if today is None else today
         manifest = self._manifest()
         rows = []
         for name, description in CATALOG.items():
+            if name == CODEX_NAME:
+                rows.append(self._codex_row(name, description, name in required, codex))
+                continue
             entry = manifest.get(name, {})
             expires = entry.get("expires_at")
             expiry_status = None
@@ -521,6 +537,22 @@ class SecretsStore:
                 "command": f"sudo tg-triage secrets set {name} --restart",
             })
         return rows
+
+    @staticmethod
+    def _codex_row(name, description, required, codex):
+        if codex is None:
+            from .codex_auth import read_status
+
+            codex = read_status()
+        configured = bool(codex and codex.get("configured") is True)
+        state = "ok" if configured else "missing"
+        return {
+            "name": name, "description": description, "required": required,
+            "state": state, "status": STATUS_LABELS[state],
+            "updated_at": codex.get("verified_at") if configured else None, "updated_by": None,
+            "expires_at": None, "expiry_state": None,
+            "command": None,  # Not settable from the CLI: the token comes from `codex login` elsewhere.
+        }
 
     @contextmanager
     def writer(self, *, blocking=True):

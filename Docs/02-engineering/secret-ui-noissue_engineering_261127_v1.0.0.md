@@ -330,6 +330,38 @@ Vòng B chạy lại toàn bộ suite Listener theo GĐ1 (`PYTHONPATH=src python
 
 - Khi legacy xuất hiện lại và không khớp prefix đã retire, `--confirm-reconciled` chỉ nhận nếu Owner đã nối toàn bộ file mới, đủ dòng, ở cuối audit đang dùng. Nếu prefix khớp thì vẫn chỉ xác nhận suffix. Archive retire không được có quyền group/other.
 
+### Vòng I — `codex-auth`: tài khoản OAuth Codex của App Server (07/12/2026)
+
+Key thứ chín trong `CATALOG`, tên `codex-auth`, mô tả "Tài khoản Codex (App Server)". Khác mọi key còn lại: **token không là file trong `/etc/tg-triage/secrets`**, store không giữ bản sao và không có manifest cho nó. `required` chỉ khi `code_repro.transport = "app_server"` (tham số `app_server` của `required_names`; `config.py::_required_secrets` phải truyền `app_server=(transport == "app_server")`). CLI `secrets set/rollback/verify codex-auth` từ chối tên ngay khi đọc tham số. Owner quản lý tài khoản qua Admin UI.
+
+**Nơi giữ token.** Duy nhất `CODEX_HOME/auth.json` (`/var/lib/tg-triage-codex`, `0600 codexapp`). Bản trước: `CODEX_HOME/auth.json.prev`, là snapshot bản **đang chạy** lúc đổi (App Server tự làm mới token nên bản đang chạy khác bản đã dán). Metadata (email che, gói, thời điểm verify, `ref` của bản trước) do `secretd` giữ ở `/var/lib/tg-triage-secretd/codex-auth.json` (`0600`, root), không có token.
+
+**Tiến trình con.** `secretd` chạy `python -I -B -m tg_triage.codex_auth` với môi trường tối thiểu (`LANG`), gửi `{"op","auth"}` qua stdin. Con hạ quyền **trước** khi đọc stdin hay đụng `CODEX_HOME`: `setgid(codexapp)` → `setgroups([])` → `setuid(codexapp)` → kiểm không lấy lại được root (`setuid(0)` phải lỗi) → `umask 077`. `secretd` không có `CAP_KILL` nên không kết thúc được con đã đổi uid: con đặt `alarm(85 s)` trước khi tra định danh hệ thống. Đầu ra là một dòng cố định (email che, gói, mã), không token, không output CLI, không đường dẫn.
+
+**Kiểm định dạng** (`validate_auth_json`, sai ⇒ `bad_format`, không echo). JSON object ≤ 64 KiB, không trùng khóa, `auth_mode` vắng hoặc `chatgpt`, `tokens` là object có `id_token` (JWT 3 đoạn), `access_token`, `refresh_token` là chuỗi không rỗng, `account_id`/`last_refresh` vắng, null hoặc chuỗi. Nguồn: `AuthDotJson` (`codex-rs/login/src/auth/storage.rs`, dòng 53) và `TokenData` (`codex-rs/login/src/token_data.rs`, dòng 11) tại tag `rust-v0.169.1`.
+
+**Verify và cài.**
+
+| Bước | Hành động | Lỗi ⇒ mã cố định |
+|---|---|---|
+| 1 | Dọn `.verify-*`, `.prev-*` cũ. Tạo `CODEX_HOME/.verify-<id>` `0700`, ghi bản dán `auth.json` `0600` | `write_failed_rolled_back` |
+| 2 | Chạy `/opt/codex-app/node_modules/.bin/codex app-server` (stdio, `CODEX_HOME`=thư mục tạm, cwd = thư mục tạm), `initialize` (+ `experimentalApi`), `initialized`, `account/read {"refreshToken": true}`, tổng 60 s | `verify_failed` + `check` |
+| 3 | Đạt khi `account.type == "chatgpt"`; lấy `email` (che `a***@domain`) và `planType` (`[A-Za-z0-9_-]{1,32}`, khác ⇒ null) | `account` null/khác chatgpt ⇒ `auth`; lỗi JSON-RPC `-32600` ⇒ `auth`, `-32603` ⇒ `auth` cho lỗi 401, thiếu workspace hoặc thiếu account ID theo mã nguồn CLI ghim. Các lỗi `-32603` còn lại ⇒ `network`, mã khác ⇒ `unsupported`; hết 60 s ⇒ `timeout`; không chạy được CLI (không có file, exit 126/127) ⇒ `cli_missing`; CLI thoát/trả rác ⇒ `unsupported` |
+| 4 | Đọc lại `auth.json` trong thư mục tạm (bản **sau verify**, có thể token đã xoay, CLI xoá file khi từ chối hẳn) và kiểm lại định dạng | file mất/sai ⇒ `auth` |
+| 5 | `auth.json` đang chạy được chép sang `.prev-<id>` rồi đổi tên đè `auth.json.prev`; sau đó `.verify-<id>/auth.json` đổi tên đè `auth.json`; dọn thư mục tạm. Chỉ sao lưu bản đang chạy nếu hợp lệ. Giữ bản trước đã có nếu bản đang chạy vắng hoặc sai định dạng | `write_failed_rolled_back` trước lần đổi file đầu tiên, `recovery_required` nếu file có thể đã đổi |
+
+Lỗi verify giữ nguyên tài khoản hiện tại. Tiến trình con dọn thư mục tạm khi thoát bình thường và dọn phần còn sót ở lần chạy kế tiếp. `account/read` ở 0.169.1 chỉ ghi log khi làm mới token thất bại rồi vẫn đọc tài khoản từ cache (`account_processor.rs`, `refresh_token_if_requested`; `workspace_routing.rs`, `get_account`). Bằng chứng "token còn sống" là việc dò workspace routing tới OpenAI trong cùng lời gọi (lỗi ⇒ `-32603`), không phải bản thân việc làm mới.
+
+**Rollback.** Đọc `auth.json.prev`: không có ⇒ `no_previous`; sai định dạng hoặc verify lỗi (bất kể `check`) ⇒ `previous_invalid`, giữ bản hiện tại, `check` ghi lý do. Đạt ⇒ cài đúng như bước 4–5 với bản sau verify của bản trước; bản đang chạy thành `auth.json.prev` (hoán đổi).
+
+**IPC.** `status` thêm `codex: {configured, account, plan, verified_at, previous_available}` (luôn có; `verified_at` dạng `YYYY-MM-DDTHH:MM:SSZ`) và `previous["codex-auth"] = {available, updated_at, ref}` (`ref` là mã ngẫu nhiên 64 hex đổi mỗi lần bản trước đổi, không liên quan token; `previous_available` luôn bằng `available`). `set`/`rollback` với `name = "codex-auth"`: `restart` phải `false` (`true` ⇒ `bad_request`), `expires_at` phải `null`, ô verify luôn bật. Thành công trả `saved_next_start` (đổi xong, áp dụng ở kết nối App Server kế tiếp), bot không restart. Mã khác: `bad_format`, `verify_failed` (+ `check` ∈ `auth|network|timeout|unsupported|cli_missing`), `write_failed_rolled_back`, `no_previous`, `previous_invalid`. Giới hạn riêng cho tên này: value 64 KiB (`value_limit`) và khung `6 × 64 KiB + 4 KiB` (`frame_limit`); các key khác giữ 4 KiB / 16 KiB (đoạn "payload mỗi chiều từ 1 đến 16.384 byte" ở §3.1 chỉ còn đúng cho chúng). Audit và notice ops dùng nguyên cơ chế cũ với `name = "codex-auth"`, không token, không email.
+
+**systemd.** `tg-triage-secretd.service`: `TasksMax` 24 → 160, vì cây tiến trình `codex app-server` (Node + Rust tokio) cùng cgroup với `secretd`; `tg-triage-codex-app@.service` cho cây này 128. Không thêm capability.
+
+**Đối soát.** Nếu mất xác nhận sau khi tiến trình con bắt đầu, lỗi sau lần đổi tên đầu tiên, hoặc không ghi được metadata/audit sau khi cài, job chốt `recovery_required` và khóa thao tác đổi key. Owner dùng `secretd --list-recovery` theo mục GĐ2 của [hướng dẫn deploy](../../deploy/README.md). Đối chiếu job với trạng thái file trên máy chủ và kiểm thử tài khoản qua App Server trong cửa sổ bảo trì, tránh xuất nội dung token. Chỉ ACK job sau khi xác định trạng thái thực. ACK gỡ khóa. Nếu lần cài đã thay tài khoản thành công, `auth.json.prev` giữ snapshot của tài khoản vừa chạy và Owner có thể verify lại bản đó qua UI sau khi ACK.
+
+**Giới hạn đã biết.** Khi mất metadata, UI có thể báo chưa cấu hình dù `auth.json` còn. Đổi lại qua UI sẽ tái lập metadata. Trước lần đổi hoặc rollback, cho các ca Code Repro đang chạy kết thúc và tạm ngừng nhận ca mới để tránh App Server đang sống ghi token làm mới lên tài khoản vừa cài.
+
 ## Changelog
 
 | Phiên bản | Ngày giờ | Thay đổi |
@@ -343,3 +375,4 @@ Vòng B chạy lại toàn bộ suite Listener theo GĐ1 (`PYTHONPATH=src python
 | v1.0.0 | 01/12/2026 11:03 | Vòng F chuyển sang nhập tường minh, chặn drift legacy và hỗ trợ rollback đổi audit được duyệt. |
 | v1.0.0 | 01/12/2026 12:00 | Vòng G thêm retire có kiểm chứng, phân biệt legacy unsafe và giữ helper không tương thích dừng. |
 | v1.0.0 | 01/12/2026 12:44 | Vòng H cho xác nhận lịch sử mới sau retire và siết mode archive. |
+| v1.0.0 | 07/12/2026 | Vòng I thêm key `codex-auth`: tài khoản OAuth Codex của App Server, verify bằng `codex app-server`, IPC `status.codex`, `TasksMax` 160. |

@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .secret_ipc import OUTCOMES, valid_id
-from .secrets_store import CATALOG, _ACTOR
+from .secrets_store import CATALOG, CODEX_NAME, _ACTOR
 
 OUTBOX = Path("/var/lib/tg-triage-secret-notices")
 RECEIPT_NAME = "secret-notice-receipts.sqlite3"
@@ -45,6 +45,7 @@ OUTCOME_LABELS = {
     "bot_state_changed": "Trạng thái bot đổi, không giữ bản mới",
     "no_previous": "Không có bản trước",
     "previous_changed": "Bản trước đã đổi",
+    "previous_invalid": "Bản trước không dùng được, giữ bản hiện tại",
     "model_changed": "Cấu hình model đã đổi",
 }
 
@@ -308,7 +309,11 @@ def _finish(receipts, event_id, state, message_id=None):
 
 def _text(event):
     actor = event["actor"].replace("@", "＠")
-    return f"Key {event['name']} · {actor} · {OUTCOME_LABELS[event['outcome']]}"
+    name, outcome = event["name"], event["outcome"]
+    label = OUTCOME_LABELS[outcome]
+    if name == CODEX_NAME and outcome == "saved_next_start":
+        label = "Đã lưu, áp dụng ở kết nối App Server kế tiếp"
+    return f"Key {name} · {actor} · {label}"
 
 
 async def deliver_batch(root, receipts, send, connected, stop, *, timeout):

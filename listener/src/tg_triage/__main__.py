@@ -77,6 +77,8 @@ def _checked_config(path, *, environ=None, warn_legacy=None):
 
 
 def _secret_name(value):
+    if value == secrets_store.CODEX_NAME:
+        raise argparse.ArgumentTypeError("manage codex-auth in the admin UI")
     if value not in secrets_store.CATALOG:
         raise argparse.ArgumentTypeError("unknown secret name; see secrets status")
     return value

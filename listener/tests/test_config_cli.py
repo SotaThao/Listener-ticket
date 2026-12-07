@@ -317,6 +317,20 @@ model = "fixture-model-1"
         self.assertNotIn("router-key", value.required_secrets)
         self.assertIsNone(value.assistant.router_key)
 
+    def test_codex_auth_is_required_only_for_the_app_server_transport(self):
+        source = EXAMPLE.read_text(encoding="utf8")
+        app_server = self.load_text(source + """
+[code_repro]
+enabled = true
+transport = "app_server"
+[code_repro.app_server]
+model = "fixture-model-1"
+""")
+        router = self.load_text(source + '\n[code_repro]\nenabled = true\ntransport = "router"\n')
+        self.assertIn("codex-auth", app_server.required_secrets)
+        self.assertNotIn("codex-auth", router.required_secrets)
+        self.assertNotIn("codex-auth", self.load_text(source).required_secrets)
+
     def test_optional_router_key_only_read_for_enabled_repro_and_safe_fallback(self):
         source=EXAMPLE.read_text(encoding='utf8')
         for enabled,key in ((False,FAKE_ROUTER_KEY),(True,FAKE_ROUTER_KEY),(True,None),(True,b'\x00bad')):

@@ -944,10 +944,29 @@ Socket bị mask thì driver từ chối cài trước khi dừng bot. Trạng t
    ls -l /run/tg-triage-codex-app/app.sock    # srw-rw---- codexapp tgcodex
    ~~~
 
-7. Nạp tài khoản OAuth Codex. **BLOCKED cho tới khi stream S4 (key `codex-auth` trên UI
-   admin) có trong release.** Đây là đường nạp được duyệt duy nhất: Owner dán `auth.json`
-   vào UI admin, `secretd` verify rồi ghi vào `CODEX_HOME`. Không chép `auth.json` bằng tay
-   vào `/var/lib/tg-triage-codex`, và không chạy smoke hay ca thật khi chưa nạp.
+7. Nạp tài khoản OAuth Codex từ release có S4. Bước 4 phải dùng unit của đúng commit
+   S4. Driver ở bước 5 chỉ cài unit App Server, nên khi nâng cấp từ bản đã chạy Luồng A,
+   Owner cần cài lại unit helper khi Admin không có job ghi đang chạy hoặc chờ đối soát.
+
+   ~~~sh
+   sudo install -m 0644 "$SRC/systemd/tg-triage-secretd.service" /etc/systemd/system/tg-triage-secretd.service
+   sudo systemctl daemon-reload
+   sudo systemctl restart tg-triage-secretd.service
+   systemctl is-active tg-triage-secretd.service
+   systemctl show tg-triage-secretd.service -p TasksMax
+   ~~~
+
+   Xác nhận helper `active` và `TasksMax=160`. Trước khi dùng OAuth thật, thử một
+   `auth.json` đúng định dạng với token giả trên UI. Kết quả cần là lỗi kiểm tra tài khoản
+   hoặc kết nối. Nếu helper báo lỗi ghi, thiếu CLI hoặc CLI không tương thích, dừng để
+   kiểm tra sandbox và unit.
+
+   Owner dùng một phiên `codex login` riêng cho bot, dán `auth.json` trong thẻ
+   **Tài khoản Codex (App Server)** của Admin rồi chờ xác nhận đã lưu. Helper verify trước
+   khi ghi vào `CODEX_HOME`. Chạy smoke và đổi transport sau khi UI báo đã cấu hình.
+   Nếu App Server đã chạy, tạm ngừng nhận ca Code Repro và đợi mọi instance App Server
+   kết thúc trước khi đổi hay quay về tài khoản. Một instance đang chạy vẫn có thể ghi
+   token làm mới của tài khoản cũ vào cùng file.
 
 8. Smoke, sau bước 7. Một ca giả cố định, không tool, không GitHub, không đọc DB. In
    `outcome`, `conclusion`, thời gian, không in nội dung model. Thoát khác 0 khi lỗi. Script
