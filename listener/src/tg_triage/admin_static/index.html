@@ -162,6 +162,7 @@
           <button id="secret-close" type="button" class="action-btn">Đóng</button>
         </div>
         <p id="secret-model" class="batch-note" hidden></p>
+        <p id="secret-account" class="batch-note" hidden></p>
         <p id="secret-previous" class="batch-note" hidden></p>
         <form id="secret-form" method="post" autocomplete="off">
           <fieldset id="secret-fields" class="secret-fields">
@@ -173,11 +174,11 @@
                 <p id="secret-value-hint" class="batch-note">Dán key, không có khoảng trắng.</p>
                 <p id="secret-key-error" class="secret-field-error" role="alert" hidden></p>
               </div>
-              <div>
+              <div id="secret-expiry-field">
                 <label for="secret-expiry">Hết hạn (tuỳ chọn)</label>
                 <input id="secret-expiry" class="field" type="date">
               </div>
-              <label class="secret-option"><input id="secret-verify" type="checkbox" checked>
+              <label id="secret-verify-option" class="secret-option"><input id="secret-verify" type="checkbox" checked>
                 Kiểm tra key trước khi lưu</label>
             </div>
             <label id="secret-restart-option" class="secret-option" hidden>
@@ -193,6 +194,7 @@
             </div>
             <div class="secret-actions">
               <button id="secret-submit" type="submit" class="action-btn secret-primary">Lưu key</button>
+              <button id="secret-rollback" type="button" class="action-btn" hidden>Quay về bản trước</button>
             </div>
           </fieldset>
         </form>

@@ -128,37 +128,69 @@ class AdminStaticTests(unittest.TestCase):
         self.assertEqual(ids["secret-result"][1]["aria-live"], "polite")
         self.assertEqual(ids["secret-history-table"][0], "table")
 
-    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
-                         "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
-    def test_x3_secret_panel_real_dom_events_and_breakpoints(self):
+    def headless_title(self, viewport, mock, flow):
+        """Run the shipped HTML/CSS/JS in Chromium with a fake fetch and return the title the flow sets."""
         executable = Path(os.environ["TG_TRIAGE_TEST_HEADLESS"])
         self.assertTrue(executable.is_file(), "TG_TRIAGE_TEST_HEADLESS must point to an installed executable")
         markup = self.read("index.html").replace(
             '<link rel="stylesheet" href="/static/app.css">', "<style>" + self.read("app.css") + "</style>"
         ).replace('<script defer src="/static/app.js"></script>', "")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fixture = root / "fixture.html"
+            fixture.write_text(markup.replace("</body>", "".join(
+                "<script>" + script + "</script>" for script in (mock, self.read("app.js"), flow)
+            ) + "</body>"), encoding="utf-8")
+            result = subprocess.run([
+                str(executable), "--headless", "--disable-background-networking",
+                "--disable-component-update", "--disable-sync", "--no-first-run",
+                "--no-default-browser-check", "--no-proxy-server",
+                "--host-resolver-rules=MAP * ~NOTFOUND", "--disable-gpu",
+                # The offline fixture has a fake fetch. Keep Chromium's normal
+                # process model because single-process mode crashes on Windows.
+                "--disable-software-rasterizer", "--no-sandbox",
+                "--user-data-dir=" + str(root / "profile"),
+                f"--window-size={viewport},900", "--virtual-time-budget=22000", "--dump-dom",
+                fixture.as_uri() + "?viewport=" + str(viewport) + "#secrets",
+            ], capture_output=True, encoding="utf-8", errors="replace", timeout=30)
+        title = re.search(r"<title>([^<]*)</title>", result.stdout)
+        self.assertEqual(result.returncode, 0, result.stderr[-1500:])
+        self.assertIsNotNone(title, "Chromium did not produce a document")
+        return title[1]
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
+                         "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
+    def test_x3_secret_panel_real_dom_events_and_breakpoints(self):
         for viewport in (390, 900, 1200):
-            with self.subTest(viewport=viewport), tempfile.TemporaryDirectory() as directory:
-                root = Path(directory)
-                fixture = root / "fixture.html"
-                fixture.write_text(markup.replace("</body>", "".join(
-                    "<script>" + script + "</script>" for script in (MOCK_HTTP, self.read("app.js"), UI_FLOW)
-                ) + "</body>"), encoding="utf-8")
-                result = subprocess.run([
-                    str(executable), "--headless", "--disable-background-networking",
-                    "--disable-component-update", "--disable-sync", "--no-first-run",
-                    "--no-default-browser-check", "--no-proxy-server",
-                    "--host-resolver-rules=MAP * ~NOTFOUND", "--disable-gpu",
-                    # The offline fixture has a fake fetch. Keep Chromium's normal
-                    # process model because single-process mode crashes on Windows.
-                    "--disable-software-rasterizer", "--no-sandbox",
-                    "--user-data-dir=" + str(root / "profile"),
-                    f"--window-size={viewport},900", "--virtual-time-budget=22000", "--dump-dom",
-                    fixture.as_uri() + "?viewport=" + str(viewport) + "#secrets",
-                ], capture_output=True, encoding="utf-8", errors="replace", timeout=30)
-                title = re.search(r"<title>([^<]*)</title>", result.stdout)
-                self.assertEqual(result.returncode, 0, result.stderr[-1500:])
-                self.assertIsNotNone(title, "Chromium did not produce a document")
-                self.assertEqual(title[1], "SECRET_UI_PASS")
+            with self.subTest(viewport=viewport):
+                self.assertEqual(self.headless_title(viewport, MOCK_HTTP, UI_FLOW), "SECRET_UI_PASS")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
+                         "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
+    def test_s4_codex_auth_panel_real_dom_events_and_breakpoints(self):
+        for viewport in (390, 1200):
+            with self.subTest(viewport=viewport):
+                self.assertEqual(self.headless_title(viewport, CODEX_HTTP, CODEX_FLOW), "CODEX_UI_PASS")
+
+    def test_s4_codex_auth_panel_markup(self):
+        markup = Markup(self.read("index.html"))
+        ids = {attrs["id"]: (tag, attrs) for tag, attrs in markup.elements if "id" in attrs}
+        for ident, tag in {"secret-account": "p", "secret-expiry-field": "div", "secret-verify-option": "label",
+                           "secret-rollback": "button"}.items():
+            with self.subTest(ident=ident):
+                self.assertEqual(ids[ident][0], tag)
+        # Rollback is a plain button: it must never submit the paste form or carry a credential.
+        self.assertEqual(ids["secret-rollback"][1].get("type"), "button")
+        self.assertIn("hidden", ids["secret-rollback"][1])
+        self.assertIn("hidden", ids["secret-account"][1])
+        self.assertIn("Quay về bản trước", markup.text)
+        # The paste field for auth.json is the existing masked input, not a textarea.
+        self.assertEqual((ids["secret-value"][1].get("type"), ids["secret-value"][1].get("autocomplete")),
+                         ("password", "off"))
+        self.assertFalse(any(tag == "textarea" for tag, _ in markup.elements))
+        css = self.read("app.css")
+        self.assertIn(".action-btn.secret-primary {", css)
+        self.assertNotRegex(css, r"(?m)^\.secret-primary \{")
 
 
 # Real shipped JS/CSS run in Chromium with local HTTP and clipboard fixtures.
@@ -405,6 +437,320 @@ function state(state) {
     "manual copy did not restore focus and select the exact command");
   document.title = "SECRET_UI_PASS";
 })().catch(error => { document.title = "SECRET_UI_FAIL " + error.message; });
+"""
+
+
+# S4: the codex-auth account card and its shared panel, real shipped JS/CSS with a fake fetch.
+CODEX_HTTP = r"""
+const sentinelAuth = "BROWSER_SENTINEL_AUTH_JSON_29";
+const sentinelPassword = "BROWSER_SENTINEL_CONFIRM_33";
+const stamp = "2026-12-07T12:00:00Z";
+const experiment = { configured: false, previous: false, posts: [], recorded: false, step: "done", helper: true, refless: false };
+
+function codexBlock() {
+  return experiment.configured
+    ? { configured: true, account: "a***@example.com", plan: "plus", verified_at: stamp,
+        previous_available: experiment.previous }
+    : { configured: false, account: null, plan: null, verified_at: null, previous_available: false };
+}
+
+function publicJob(post, phase, code, check) {
+  return { id: post.id, name: post.name, phase, actor: "admin-ui.123456789abc", action: post.action,
+    stored: true, check: check || "verified", started_at: stamp, finished_at: phase === "done" ? stamp : null,
+    result: code ? { code, unit_pid: null, effective: "next_start" } : null };
+}
+
+window.fetch = async (path, options = {}) => {
+  const reply = (status, data) => new Response(JSON.stringify(data), { status });
+  if (path === "/api/me") return reply(200, {});
+  if (path === "/api/secrets") {
+    return reply(200, {
+      secrets: [{ name: "gh-token", description: "GitHub", status: "OK", state: "ok", expiry_state: "ok",
+        updated_at: stamp, required: true, command: "unused" },
+        { name: "codex-auth", description: "Tài khoản Codex (App Server)", expiry_state: "ok",
+          status: experiment.configured ? "OK" : "Thiếu", state: experiment.configured ? "ok" : "missing",
+          updated_at: experiment.configured ? stamp : null, required: true, command: null }],
+      telegram_session: { status: "OK", state: "ok", command: "sudo -u tglistener tg-triage login" },
+      csrf_token: "a".repeat(64), helper: { available: experiment.helper, write_ready: experiment.helper },
+      bot: { state: "running", pid: 90, instance: "c".repeat(32) },
+      previous: { "gh-token": { available: true, ref: "d".repeat(32), updated_at: stamp },
+        "codex-auth": { available: experiment.previous, ref: experiment.previous && !experiment.refless ? "b".repeat(32) : null,
+          updated_at: stamp } },
+      codex: experiment.helper ? codexBlock() : null, model: null, active_job: null
+    });
+  }
+  if (path === "/api/secrets/history") {
+    return reply(200, { entries: experiment.recorded ? [{
+      ts: stamp, action: "set", name: "codex-auth", actor: "admin-ui.123456789abc", source: "ui",
+      result: "saved_next_start" }] : [] });
+  }
+  const route = /^\/api\/secrets\/([a-z.-]+?)(\/rollback)?$/.exec(path);
+  if (route) {
+    const parsed = JSON.parse(options.body);
+    const post = { id: options.headers["Idempotency-Key"], name: route[1], path, action: route[2] ? "rollback" : "set",
+      body: parsed, csrf: options.headers["X-CSRF-Token"] };
+    experiment.posts.push(post);
+    if (experiment.step === "bad_format") return reply(400, { error: "bad_format" });
+    if (experiment.step.startsWith("verify_")) {
+      return reply(200, { job: publicJob(post, "done", "verify_failed", experiment.step.slice("verify_".length)) });
+    }
+    if (experiment.step === "previous_invalid") return reply(200, { job: publicJob(post, "done", "previous_invalid") });
+    if (experiment.step === "previous_network") return reply(200, { job: publicJob(post, "done", "previous_invalid", "network") });
+    if (experiment.step === "recovery_required") return reply(200, { job: publicJob(post, "done", "recovery_required") });
+    if (experiment.step === "write_failed") return reply(200, { job: publicJob(post, "done", "write_failed_rolled_back") });
+    if (experiment.step === "interrupted") return reply(200, { job: publicJob(post, "done", "interrupted_no_change") });
+    if (experiment.step === "helper_down") return reply(503, { error: "helper_unavailable" });
+    if (experiment.step === "no_previous") {
+      experiment.previous = false;
+      return reply(409, { error: "no_previous" });
+    }
+    experiment.configured = true;
+    experiment.previous = post.action === "set" || experiment.previous;
+    experiment.recorded = true;
+    return reply(200, { job: publicJob(post, "done", "saved_next_start") });
+  }
+  throw new Error("unexpected endpoint " + path);
+};
+"""
+
+CODEX_FLOW = r"""
+const byId = id => document.getElementById(id);
+function must(ok, why) { if (!ok) throw new Error(why); }
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+async function until(expect, why) {
+  for (let index = 0; index < 150; index++) {
+    if (expect()) return;
+    await wait(30);
+  }
+  throw new Error(why);
+}
+const codexButton = () => document.querySelector('[data-secret-name="codex-auth"]');
+const shown = id => !byId(id).hidden;
+const visible = text => document.body.innerText.includes(text);
+const resultText = () => byId("secret-result").innerText;
+async function openCodex() {
+  await until(() => codexButton() && !codexButton().disabled, "codex button unavailable");
+  codexButton().click();
+  await until(() => !byId("secret-panel").hidden, "codex panel not visible");
+}
+async function closePanel() {
+  byId("secret-close").click();
+  await until(() => byId("secret-panel").hidden, "panel did not close");
+}
+function fill(value, password = sentinelPassword) {
+  byId("secret-value").value = value;
+  byId("secret-confirm").value = password;
+}
+function cleared() {
+  must(!byId("secret-value").value && !byId("secret-confirm").value, "credentials left in the inputs");
+  must(!visible(sentinelAuth) && !visible(sentinelPassword), "credential visible on the page");
+}
+
+(async () => {
+  const viewport = Number(new URLSearchParams(location.search).get("viewport"));
+  await until(() => codexButton(), "codex card missing");
+  const card = byId("secret-card-codex-auth");
+  must(card.innerText.includes("Tài khoản Codex (App Server)") && card.innerText.includes("codex-auth"), "card heading");
+  must(card.innerText.includes("Chưa cấu hình tài khoản Codex. Bot chưa dùng được App Server."), "empty account line");
+  must(codexButton().textContent === "Cấu hình tài khoản", "configure label");
+  must(getComputedStyle(codexButton()).backgroundColor !== getComputedStyle(document.querySelector('[data-secret-name="gh-token"]')).backgroundColor,
+    "primary button fill overridden by .action-btn");
+
+  await openCodex();
+  const panel = byId("secret-panel");
+  must((getComputedStyle(panel).position === "fixed") === (viewport < 768), "wrong breakpoint");
+  must(byId("secret-panel-title").textContent === "Đổi tài khoản Codex (App Server)", "panel title");
+  must(document.querySelector('label[for="secret-value"]').textContent === "Nội dung auth.json", "value label");
+  const field = byId("secret-value");
+  must(field.type === "password" && field.getAttribute("autocomplete") === "off" && field.maxLength === 60000,
+    "auth.json field is not a masked input below the 64 KiB body limit");
+  must(document.activeElement === field && field.getBoundingClientRect().height >= 44, "focus or target size");
+  must(byId("secret-value-hint").querySelector("code")?.textContent === "codex login", "codex login hint");
+  must(byId("secret-expiry-field").hidden && byId("secret-verify-option").hidden, "key-only fields shown");
+  must(byId("secret-restart-option").hidden && !byId("secret-restart").checked, "restart offered for the account");
+  must(byId("secret-bot-warning").innerText.includes("Không restart bot — kết nối App Server kế tiếp dùng tài khoản mới."),
+    "no-restart note");
+  must(byId("secret-submit").textContent === "Lưu tài khoản" && byId("secret-submit").disabled === false, "submit");
+  must(shown("secret-rollback") && byId("secret-rollback").disabled, "rollback must be disabled without a previous account");
+  if (viewport < 768) must(byId("secret-account").innerText.startsWith("Chưa cấu hình tài khoản Codex"), "phone account line");
+  else must(getComputedStyle(byId("secret-account")).display === "none", "desktop duplicates the account line");
+
+  // Rollback has nothing to go back to: clicking the disabled button sends nothing.
+  byId("secret-confirm").value = sentinelPassword;
+  byId("secret-rollback").click();
+  await wait(100);
+  must(experiment.posts.length === 0, "rollback sent while disabled");
+
+  // Failure paths keep the panel open with the credential field emptied.
+  experiment.step = "bad_format";
+  fill(sentinelAuth);
+  byId("secret-form").requestSubmit();
+  cleared();
+  await until(() => !byId("secret-key-error").hidden, "bad_format inline error");
+  must(byId("secret-key-error").innerText.includes("không đúng định dạng"), "bad_format copy");
+  must(byId("secret-value").getAttribute("aria-invalid") === "true" && !byId("secret-form").hidden, "retry not possible");
+  // Every fixed verify check has its own copy, shown inline, and keeps the form for a retry.
+  const verifyCopy = { auth: "OpenAI không chấp nhận tài khoản này.", network: "Không kiểm tra được tài khoản với OpenAI",
+    timeout: "Kiểm tra tài khoản quá thời gian.", unsupported: "Tài khoản này chưa dùng được với App Server",
+    cli_missing: "Máy chủ chưa có công cụ Codex" };
+  for (const [check, copy] of Object.entries(verifyCopy)) {
+    experiment.step = "verify_" + check;
+    fill(sentinelAuth);
+    byId("secret-form").requestSubmit();
+    cleared();
+    await until(() => byId("secret-key-error").innerText.includes(copy), "verify_failed copy for " + check);
+    must(byId("secret-key-error").innerText.includes("Đã giữ tài khoản cũ.") && !byId("secret-form").hidden &&
+      !byId("secret-recovery-command").children.length, "verify_failed state for " + check);
+    must(!byId("secret-key-error").innerText.includes("sudo"), "verify_failed offers a CLI command for " + check);
+  }
+  experiment.step = "write_failed";
+  fill(sentinelAuth);
+  byId("secret-form").requestSubmit();
+  cleared();
+  await until(() => !byId("secret-result").hidden && resultText().includes("Không lưu được tài khoản. Đã giữ tài khoản đang dùng."),
+    "write_failed_rolled_back copy");
+  must(byId("secret-result").dataset.state === "input" && !byId("secret-form").hidden, "write_failed retry not possible");
+
+  // No `tg-triage secrets set|rollback codex-auth` exists: helper trouble never offers a command to copy.
+  const noCli = () => !byId("secret-recovery-command").children.length && !document.body.innerText.includes("sudo tg-triage");
+  experiment.step = "helper_down";
+  fill(sentinelAuth);
+  byId("secret-form").requestSubmit();
+  cleared();
+  await until(() => byId("secret-result").dataset.state === "helper" && !byId("secret-result").hidden, "helper_unavailable state");
+  must(resultText() === "Helper chưa sẵn sàng — thử lại sau, không có lệnh CLI cho tài khoản Codex." && noCli(),
+    "helper_unavailable copy or command: " + resultText());
+  await closePanel();
+  await openCodex();
+  experiment.step = "interrupted";
+  fill(sentinelAuth);
+  byId("secret-form").requestSubmit();
+  cleared();
+  await until(() => byId("secret-result").dataset.state === "helper" && !byId("secret-result").hidden, "interrupted state");
+  must(resultText().startsWith("Thao tác bị ngắt, chưa đổi gì.") && noCli(), "interrupted_no_change copy or command: " + resultText());
+  await closePanel();
+  await openCodex();
+
+  // The client measures the serialized body in UTF-8 bytes: 40000 characters of "é" fit the field but not the body.
+  experiment.step = "done";
+  const sentBefore = experiment.posts.length;
+  fill("é".repeat(40000));
+  byId("secret-form").requestSubmit();
+  await until(() => !byId("secret-key-error").hidden, "oversize error");
+  must(byId("secret-key-error").innerText.startsWith("Nội dung quá lớn") && experiment.posts.length === sentBefore &&
+    byId("secret-value").getAttribute("aria-invalid") === "true" && !byId("secret-form").hidden, "oversize body was sent");
+  byId("secret-value").value = "";
+
+  // Success: exact copy, no restart, nothing sensitive in the request beyond the pasted value.
+  experiment.step = "done";
+  fill(sentinelAuth);
+  byId("secret-form").requestSubmit();
+  cleared();
+  await until(() => !byId("secret-result").hidden && byId("secret-result").dataset.state === "success", "success state");
+  must(resultText() === "Đã đổi tài khoản Codex (App Server). Lưu xong, áp dụng ở kết nối kế tiếp.", "success copy: " + resultText());
+  const post = experiment.posts.at(-1);
+  must(post.path === "/api/secrets/codex-auth" && post.action === "set" && post.csrf === "a".repeat(64), "wrong route or csrf");
+  must(post.body.value === sentinelAuth && post.body.confirm_password === sentinelPassword, "request body lost the input");
+  must(post.body.restart === false && post.body.bot_ref === null && post.body.expires_at === null &&
+    post.body.model_ref === null && post.body.verify === true, "request shape");
+  must(byId("secret-form").hidden && !byId("secret-close").disabled && byId("secret-close").textContent === "Đóng", "terminal state");
+  await until(() => byId("secret-card-codex-auth").innerText.includes("Đang dùng: a***@example.com · Gói: Plus · Verify lúc"),
+    "account line not refreshed");
+  must(/Verify lúc \d\d\/\d\d\/2026 \d\d:\d\d · Có bản trước/.test(byId("secret-card-codex-auth").innerText),
+    "account line parts");
+  await until(() => !byId("secret-history-table").hidden, "history not refreshed");
+  must(byId("secret-history-rows").innerText.includes("Đã lưu, áp dụng ở kết nối kế tiếp"), "history label");
+  must(byId("secret-history-rows").innerText.includes("codex-auth"), "history key");
+  await closePanel();
+  must(document.activeElement === codexButton() && codexButton().textContent === "Đổi tài khoản", "focus or label after close");
+
+  // The helper block says there is a previous account but its entry has no ref: rollback stays disabled.
+  experiment.refless = true;
+  await openCodex();
+  must(byId("secret-rollback").disabled, "rollback enabled without a previous ref");
+  await closePanel();
+  experiment.refless = false;
+
+  // A previous account now exists: rollback is enabled and calls the rollback route with the previous ref only.
+  await openCodex();
+  must(!byId("secret-rollback").disabled, "rollback still disabled with a previous account");
+  must(byId("secret-card-codex-auth").innerText.includes("Có bản trước"), "previous marker");
+  byId("secret-value").value = sentinelAuth;
+  byId("secret-confirm").value = "";
+  const before = experiment.posts.length;
+  byId("secret-rollback").click();
+  await wait(100);
+  must(experiment.posts.length === before, "rollback sent without the admin password");
+  byId("secret-confirm").value = sentinelPassword;
+  // `no_previous` after a stale panel: the account line and the panel must agree there is nothing to go back to.
+  experiment.step = "no_previous";
+  byId("secret-rollback").click();
+  cleared();
+  await until(() => resultText().includes("Chưa có bản trước để quay về."), "no_previous copy");
+  await until(() => byId("secret-rollback").disabled, "rollback still enabled after no_previous");
+  must(!byId("secret-previous").innerText.includes("Bản trước được thay lúc") && byId("secret-previous").hidden,
+    "panel still claims a previous account: " + byId("secret-previous").innerText);
+  must(byId("secret-card-codex-auth").innerText.includes("Chưa có bản trước"), "account line after no_previous");
+  await closePanel();
+  experiment.previous = true;
+  await openCodex();
+  byId("secret-confirm").value = sentinelPassword;
+  experiment.step = "previous_invalid";
+  byId("secret-rollback").click();
+  cleared();
+  await until(() => !byId("secret-result").hidden && byId("secret-result").dataset.state === "input", "previous_invalid state");
+  must(resultText().includes("Bản trước không còn dùng được") && !byId("secret-form").hidden, "previous_invalid copy");
+  experiment.step = "previous_network";
+  byId("secret-confirm").value = sentinelPassword;
+  byId("secret-rollback").click();
+  cleared();
+  await until(() => resultText().includes("Chưa kiểm tra được bản trước"), "previous_invalid network copy");
+  must(!resultText().includes("codex login"), "temporary rollback failure asks for a new login");
+  experiment.step = "done";
+  byId("secret-confirm").value = sentinelPassword;
+  byId("secret-rollback").click();
+  cleared();
+  await until(() => byId("secret-result").dataset.state === "success" && !byId("secret-result").hidden, "rollback success");
+  const rollback = experiment.posts.at(-1);
+  must(rollback.path === "/api/secrets/codex-auth/rollback" && rollback.action === "rollback", "rollback route");
+  must(rollback.body.prev_ref === "b".repeat(32) && rollback.body.restart === false && rollback.body.bot_ref === null &&
+    !("value" in rollback.body), "rollback body");
+  must(resultText() === "Đã quay về tài khoản Codex trước đó. Lưu xong, áp dụng ở kết nối kế tiếp.", "rollback copy: " + resultText());
+  await closePanel();
+
+  await openCodex();
+  experiment.step = "recovery_required";
+  fill(sentinelAuth);
+  byId("secret-form").requestSubmit();
+  cleared();
+  await until(() => resultText().includes("Tài khoản Codex có thể đã đổi"), "Codex recovery copy");
+  must(byId("secret-form").hidden && !byId("secret-recovery-command").children.length,
+    "Codex recovery offers a retry or a generic command");
+  await closePanel();
+
+  // The shared panel returns to its key layout for other secrets.
+  document.querySelector('[data-secret-name="gh-token"][data-secret-action="set"]').click();
+  await until(() => !byId("secret-panel").hidden, "gh-token panel");
+  must(byId("secret-panel-title").textContent === "Thay gh-token" && byId("secret-submit").textContent === "Lưu key", "key title");
+  must(document.querySelector('label[for="secret-value"]').textContent === "Key mới" && byId("secret-value").maxLength === 4096,
+    "key field not restored");
+  must(!byId("secret-expiry-field").hidden && !byId("secret-verify-option").hidden && byId("secret-rollback").hidden &&
+    byId("secret-account").hidden, "key-only layout not restored");
+  must(byId("secret-value-hint").textContent === "Dán key, không có khoảng trắng.", "key hint not restored");
+  // The codex-auth row has `command: null` (no CLI fallback) and its state comes from the helper's
+  // `codex` block. With the helper down the card stays honest and offers no command to copy.
+  byId("secret-close").click();
+  await until(() => byId("secret-panel").hidden, "gh-token panel did not close");
+  experiment.helper = false;
+  document.querySelector('[data-secret-name="gh-token"][data-secret-action="set"]').click();
+  await until(() => byId("secret-card-codex-auth").innerText.includes("Chưa đọc được trạng thái tài khoản Codex."),
+    "helper-down codex line");
+  const downCard = byId("secret-card-codex-auth");
+  must(downCard.innerText.includes("Đổi tài khoản cần dịch vụ ghi key chạy trên server.") &&
+    !downCard.querySelector(".secret-command") && !downCard.querySelector("[data-secret-action]"),
+    "helper-down codex card offers an action or a command");
+  document.title = "CODEX_UI_PASS";
+})().catch(error => { document.title = "CODEX_UI_FAIL " + error.message; });
 """
 
 

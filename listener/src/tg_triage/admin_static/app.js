@@ -931,16 +931,61 @@
     return "sudo tg-triage secrets " + action + " " + name;
   }
 
+  const codexName = "codex-auth";
+  // The admin API refuses a request body over 64 KiB for codex-auth. The field stops lower, and the
+  // serialized body is measured in UTF-8 bytes before sending, because JSON escaping and non-ASCII
+  // text make the body larger than the pasted characters.
+  const codexBodyLimit = 64 * 1024;
+  const codexValueLimit = 60000;
+
+  function codexStamp(stamp) {
+    const date = new Date(stamp);
+    if (!Number.isFinite(date.getTime())) return null;
+    const pad = value => String(value).padStart(2, "0");
+    return pad(date.getDate()) + "/" + pad(date.getMonth() + 1) + "/" + date.getFullYear() + " "
+      + pad(date.getHours()) + ":" + pad(date.getMinutes());
+  }
+
+  function codexAccountLine(codex) {
+    if (!codex) return "Chưa đọc được trạng thái tài khoản Codex.";
+    if (!codex.configured) return "Chưa cấu hình tài khoản Codex. Bot chưa dùng được App Server.";
+    const verified = codex.verified_at && codexStamp(codex.verified_at);
+    return "Đang dùng: " + join(codex.account,
+      codex.plan && "Gói: " + codex.plan.charAt(0).toUpperCase() + codex.plan.slice(1),
+      verified && "Verify lúc " + verified,
+      codex.previous_available ? "Có bản trước" : "Chưa có bản trước");
+  }
+
+  function paintCodexAccount(payload) {
+    const line = $("secrets-list").querySelector(".codex-account");
+    if (line) setText(line, codexAccountLine(payload.codex));
+    if (secretEditor?.name !== codexName) return;
+    setStatus($("secret-account"), codexAccountLine(payload.codex));
+    // Both the helper's account block and the previous entry (with its ref) must agree there is one.
+    $("secret-rollback").disabled = !payload.helper.write_ready || !payload.codex?.previous_available
+      || !payload.previous?.[codexName]?.ref;
+  }
+
+  function paintSecretHint() {
+    const hint = $("secret-value-hint");
+    if (secretEditor?.name === codexName) {
+      hint.replaceChildren("Dán nội dung auth.json lấy bằng ", element("code", null, "codex login"), " trên máy của bạn.");
+    } else {
+      setText(hint, "Dán key, không có khoảng trắng.");
+    }
+  }
+
   function renderSecretCards(payload) {
     // Do not replace the panel (or the focused password field) during a metadata refresh.
     if (secretEditor) {
       for (const button of $("secrets-list").querySelectorAll("[data-secret-action]")) {
         button.disabled = true;
       }
+      paintCodexAccount(payload);
       return;
     }
     const busy = Boolean(payload.active_job || secretPendingId);
-    const signature = JSON.stringify([payload.secrets, payload.helper, payload.previous, busy]);
+    const signature = JSON.stringify([payload.secrets, payload.helper, payload.previous, payload.codex, busy]);
     if (signature === secretsSnapshot) return;
     secretsSnapshot = signature;
     const focused = document.activeElement?.dataset;
@@ -958,8 +1003,22 @@
         ["Hết hạn", item.expires_at],
       ]) metadata.append(element("dt", null, label), element("dd", null, value || "—"));
       content.append(element("code", null, item.name), metadata);
+      const codexItem = item.name === codexName;
+      if (codexItem) content.append(element("p", "batch-note codex-account", codexAccountLine(payload.codex)));
       const previous = payload.previous[item.name];
-      if (item.name !== "admin-password" && payload.helper.write_ready && previous) {
+      if (codexItem && payload.helper.write_ready) {
+        // One panel covers both the swap and the rollback of the account.
+        const actions = element("div", "secret-actions");
+        const button = element("button", "action-btn secret-primary",
+          payload.codex?.configured ? "Đổi tài khoản" : "Cấu hình tài khoản");
+        button.type = "button";
+        button.dataset.secretAction = "set";
+        button.dataset.secretName = item.name;
+        button.disabled = busy;
+        button.addEventListener("click", () => openSecretEditor(item.name, "set"));
+        actions.append(button);
+        content.append(actions);
+      } else if (item.name !== "admin-password" && payload.helper.write_ready && previous) {
         const actions = element("div", "secret-actions");
         for (const [action, text] of [["set", "Thay key"], ["rollback", "Quay về key trước"]]) {
           const button = element("button", "action-btn", text);
@@ -974,12 +1033,13 @@
       } else {
         const cliOnly = item.name === "admin-password";
         const recovery = payload.helper.available && !payload.helper.write_ready && !cliOnly;
+        const noCli = codexItem; // The account swap has no CLI fallback.
         const message = cliOnly ? "Chỉ đổi trên server." : recovery ? "Kiểm tra trước khi ghi tiếp."
-          : "Lưu bằng CLI không khởi động bot.";
+          : noCli ? "Đổi tài khoản cần dịch vụ ghi key chạy trên server." : "Lưu bằng CLI không khởi động bot.";
         const command = payload.helper.write_block_reason === "audit_migration_required" ? migrateAuditCommand
           : Object.hasOwn(auditWriteBlockMessages, payload.helper.write_block_reason) ? "sudo tg-triage secrets status"
-          : cliOnly ? item.command : recovery ? "sudo tg-triage secrets status" : secretCli(item.name);
-        content.append(element("p", "batch-note", message), secretCommand(command));
+          : cliOnly ? item.command : recovery ? "sudo tg-triage secrets status" : noCli ? null : secretCli(item.name);
+        content.append(element("p", "batch-note", message), ...(command ? [secretCommand(command)] : []));
       }
       card.append(heading, content);
       return card;
@@ -1062,7 +1122,7 @@
   function clearSecretInputs() {
     $("secret-value").value = "";
     $("secret-confirm").value = "";
-    setText($("secret-value-hint"), "Dán key, không có khoảng trắng.");
+    paintSecretHint();
   }
 
   function clearSecretErrors() {
@@ -1089,9 +1149,17 @@
     ($("secret-card-" + name) || $("secret-resume").parentNode).append(panel);
     panel.hidden = false;
     setSecretPanelRole();
-    setText($("secret-panel-title"), (action === "set" ? "Thay " : "Quay về bản trước của ") + name);
-    setText($("secret-submit"), action === "set" ? "Lưu key" : "Xác nhận quay về");
-    const set = action === "set";
+    const codex = name === codexName;
+    setText($("secret-panel-title"), codex ? "Đổi tài khoản Codex (App Server)"
+      : (action === "set" ? "Thay " : "Quay về bản trước của ") + name);
+    setText($("secret-submit"), codex ? "Lưu tài khoản" : action === "set" ? "Lưu key" : "Xác nhận quay về");
+    setText(document.querySelector('label[for="secret-value"]'), codex ? "Nội dung auth.json" : "Key mới");
+    // codex-auth always shows the paste field; rollback is its own button, never a different layout.
+    const set = action === "set" || codex;
+    $("secret-expiry-field").hidden = codex;
+    $("secret-verify-option").hidden = codex;
+    $("secret-rollback").hidden = !codex;
+    $("secret-value").maxLength = codex ? codexValueLimit : 4096;
     $("secret-set-fields").hidden = !set;
     $("secret-value").required = set;
     $("secret-expiry").value = "";
@@ -1107,16 +1175,17 @@
     clearSecretInputs();
     clearSecretErrors();
     updateSecretEditorMetadata(secretsData);
-    if (focus) $(action === "set" ? "secret-value" : "secret-panel-title").focus();
+    if (focus) $(set ? "secret-value" : "secret-panel-title").focus();
     if (secretsData) renderSecretCards(secretsData);
   }
 
   function updateSecretEditorMetadata(payload) {
     if (!secretEditor || !payload) return;
     const { name, action } = secretEditor;
+    const codex = name === codexName;
     const model = name === "model-key.json" && action === "set" ? payload.model : null;
-    const previous = action === "rollback" ? payload.previous[name] : null;
-    const running = payload.bot.state === "running" && Boolean(payload.bot.instance);
+    const previous = codex ? payload.previous?.[name] : action === "rollback" ? payload.previous[name] : null;
+    const running = !codex && payload.bot.state === "running" && Boolean(payload.bot.instance);
     secretEditor.modelRef = model?.ref ?? null;
     secretEditor.prevRef = previous?.ref ?? null;
     secretEditor.botRef = running ? payload.bot.instance : null;
@@ -1124,15 +1193,24 @@
       $("secret-restart-option").hidden = false;
       $("secret-restart").checked = true;
       setStatus($("secret-bot-warning"), "");
+    } else if (codex) {
+      $("secret-restart-option").hidden = true;
+      $("secret-restart").checked = false;
+      setStatus($("secret-bot-warning"), "Không restart bot — kết nối App Server kế tiếp dùng tài khoản mới.");
     } else {
       hideSecretRestart(payload.bot.state);
     }
     setStatus($("secret-model"), model ? "Nhà cung cấp: " + join(model.provider, model.base_url) : "");
-    setStatus($("secret-previous"), action === "rollback"
+    // The account panel keeps editor.action at "rollback" after a rollback attempt: only claim a
+    // previous account while the helper still reports one (not after `no_previous`).
+    const previousKnown = !codex || Boolean(previous?.ref && payload.codex?.previous_available);
+    setStatus($("secret-previous"), action === "rollback" && previousKnown
       ? "Bản trước được thay lúc " + (secretDate(previous?.updated_at) || "không rõ ngày") + "."
       : "");
-    $("secret-submit").disabled = !payload.helper.write_ready || (action === "rollback" && !previous?.ref)
+    $("secret-submit").disabled = !payload.helper.write_ready || (action === "rollback" && !codex && !previous?.ref)
       || (name === "model-key.json" && action === "set" && !model?.ref);
+    setStatus($("secret-account"), "");
+    if (codex) paintCodexAccount(payload);
   }
 
   function hideSecretRestart(state) {
@@ -1150,7 +1228,7 @@
     try {
       const payload = await refreshSecrets();
       if (view !== "secrets" || !payload?.helper.write_ready || secretPendingId || secretEditor) return;
-      if (!payload.previous[name] || (action === "rollback" && !payload.previous[name].available)) return;
+      if (name !== codexName && (!payload.previous[name] || (action === "rollback" && !payload.previous[name].available))) return;
       showSecretEditor(name, action, true);
     } finally {
       openingSecretEditor = false;
@@ -1169,7 +1247,7 @@
     secretsSnapshot = null;
     if (secretsData && restore) {
       renderSecretCards(secretsData);
-      secretActionFocus(name, action);
+      secretActionFocus(name, name === codexName ? "set" : action);
     }
   }
 
@@ -1244,8 +1322,49 @@
     bot_state_changed: "Trạng thái bot đã thay đổi. Hãy xác nhận lại trước khi lưu."
   };
 
+  const codexVerifyErrors = {
+    auth: "OpenAI không chấp nhận tài khoản này. Đã giữ tài khoản cũ. Chạy codex login lại rồi dán auth.json mới.",
+    network: "Không kiểm tra được tài khoản với OpenAI. Đã giữ tài khoản cũ. Thử lại sau. Nếu vẫn lỗi, chạy codex login rồi dán auth.json mới.",
+    timeout: "Kiểm tra tài khoản quá thời gian. Đã giữ tài khoản cũ. Thử lại sau.",
+    unsupported: "Tài khoản này chưa dùng được với App Server (cần đăng nhập ChatGPT bằng codex login). Đã giữ tài khoản cũ.",
+    cli_missing: "Máy chủ chưa có công cụ Codex để kiểm tra. Báo người quản trị server. Đã giữ tài khoản cũ."
+  };
+  const codexErrors = {
+    bad_format: "Nội dung auth.json không đúng định dạng. Hãy dán lại bản lấy bằng codex login.",
+    write_failed_rolled_back: "Không lưu được tài khoản. Đã giữ tài khoản đang dùng.",
+    // There is no `tg-triage secrets set|rollback codex-auth`, so none of these offers a command.
+    helper_unavailable: "Helper chưa sẵn sàng — thử lại sau, không có lệnh CLI cho tài khoản Codex.",
+    helper_incompatible: "Helper chưa sẵn sàng — thử lại sau, không có lệnh CLI cho tài khoản Codex.",
+    history_unavailable: "Helper chưa sẵn sàng — thử lại sau, không có lệnh CLI cho tài khoản Codex.",
+    interrupted_no_change: "Thao tác bị ngắt, chưa đổi gì. Thử lại sau, không có lệnh CLI cho tài khoản Codex.",
+    previous_invalid: "Bản trước không còn dùng được. Đã giữ tài khoản hiện tại. Chạy codex login rồi dán auth.json mới."
+  };
+
+  function codexResult(code, job, action) {
+    if (code === "saved_next_start") {
+      return ["success", "success", (action === "rollback" ? "Đã quay về tài khoản Codex trước đó."
+        : "Đã đổi tài khoản Codex (App Server).") + " Lưu xong, áp dụng ở kết nối kế tiếp."];
+    }
+    if (code === "verify_failed" && Object.hasOwn(codexVerifyErrors, job?.check)) {
+      return ["input", "danger", codexVerifyErrors[job.check]];
+    }
+    if (code === "previous_invalid" && ["network", "timeout", "cli_missing"].includes(job?.check)) {
+      const next = job.check === "cli_missing" ? " Báo người quản trị máy chủ." : " Thử lại sau.";
+      return ["input", "danger", "Chưa kiểm tra được bản trước. Đã giữ tài khoản hiện tại." + next];
+    }
+    if (code === "recovery_required") {
+      return ["rollback-failed", "danger", "Tài khoản Codex có thể đã đổi. Người vận hành cần đối soát trên máy chủ trước khi đổi tiếp."];
+    }
+    if (["helper_unavailable", "helper_incompatible", "history_unavailable", "interrupted_no_change"].includes(code)) {
+      return ["helper", "warning", codexErrors[code]];
+    }
+    return Object.hasOwn(codexErrors, code) ? ["input", "danger", codexErrors[code]] : null;
+  }
+
   function secretResult(code, job = null, retry = null) {
     const { name, action } = secretEditor;
+    const codexMessage = name === codexName ? codexResult(code, job, action) : null;
+    if (codexMessage) return codexMessage;
     const operation = action === "rollback" ? "Đã quay về bản trước của " : "Đã thay ";
     const checked = {
       format_only: " Chỉ kiểm định dạng.",
@@ -1415,12 +1534,17 @@
     }
   }
 
-  async function submitSecret(event) {
+  async function submitSecret(event, forcedAction = null) {
     event.preventDefault();
-    if (!secretEditor || secretPendingId || $("secret-submit").disabled || !$("secret-form").checkValidity()) return;
+    const rollback = forcedAction === "rollback";
+    if (!secretEditor || secretPendingId || $(rollback ? "secret-rollback" : "secret-submit").disabled) return;
+    // The rollback button skips the paste field, so only the password has to be valid.
+    if (!(rollback ? $("secret-confirm").reportValidity() : $("secret-form").checkValidity())) return;
     clearSecretErrors();
     const editor = secretEditor;
-    const { name, action, botRef, modelRef, prevRef } = editor;
+    const action = forcedAction || (editor.name === codexName ? "set" : editor.action);
+    editor.action = action; // Job tracking matches the editor by (name, action).
+    const { name, botRef, modelRef, prevRef } = editor;
     const restart = Boolean(botRef && $("secret-restart").checked && !$("secret-restart-option").hidden);
     const id = secretRetryId || secretId();
     const csrf = secretsData.csrf_token;
@@ -1429,6 +1553,14 @@
       ...(action === "set" ? { value: $("secret-value").value, expires_at: $("secret-expiry").value || null,
         verify: $("secret-verify").checked, model_ref: modelRef } : { prev_ref: prevRef })
     });
+    if (name === codexName && new TextEncoder().encode(body).length > codexBodyLimit) {
+      // Keep what was typed so it can be fixed; nothing is sent.
+      body = null;
+      $("secret-value").setAttribute("aria-invalid", "true");
+      setStatus($("secret-key-error"), "Nội dung quá lớn. auth.json lấy bằng codex login chỉ vài KB, hãy dán lại đúng nội dung đó.");
+      $("secret-value").focus();
+      return;
+    }
     clearSecretInputs();
     secretSubmission = id;
     secretPendingId = id;
@@ -1482,7 +1614,8 @@
     recovery_required: "Cần kiểm tra trên server", restart_interrupted: "Restart bị ngắt",
     rollback_restart_failed: "Bot chưa chạy lại khoẻ", interrupted_no_change: "Bị ngắt trước khi ghi",
     bot_state_changed: "Bot đổi trạng thái", bad_format: "Sai định dạng", verify_failed: "Verify thất bại",
-    config_invalid_rolled_back: "Cấu hình lỗi, đã khôi phục", write_failed_rolled_back: "Ghi lỗi, đã khôi phục"
+    config_invalid_rolled_back: "Cấu hình lỗi, đã khôi phục", write_failed_rolled_back: "Ghi lỗi, đã khôi phục",
+    previous_invalid: "Bản trước không dùng được, giữ hiện tại"
   };
 
   async function refreshSecretHistory() {
@@ -1499,7 +1632,8 @@
       const rows = entries.map(entry => {
         const row = element("tr");
         const action = { set: "Thay key", rollback: "Quay về", migrate: "Chuyển key" };
-        const outcome = Object.hasOwn(secretHistoryLabels, entry.result) ? secretHistoryLabels[entry.result] : "Cần đối soát";
+        const outcome = entry.name === codexName && entry.result === "saved_next_start" ? "Đã lưu, áp dụng ở kết nối kế tiếp"
+          : Object.hasOwn(secretHistoryLabels, entry.result) ? secretHistoryLabels[entry.result] : "Cần đối soát";
         const cells = [secretDate(entry.ts), action[entry.action], entry.name, entry.actor, outcome];
         row.append(...cells.map((value, index) => {
           const cell = element("td", null, value || "—");
@@ -2018,9 +2152,11 @@
   $("batch-scope").addEventListener("change", event => setBatchScope(event.target.value || null));
   $("secret-form").addEventListener("submit", submitSecret);
   $("secret-close").addEventListener("click", () => closeSecretEditor());
+  $("secret-rollback").addEventListener("click", event => submitSecret(event, "rollback"));
   $("secret-value").addEventListener("input", event => {
     const size = event.currentTarget.value.length;
-    setText($("secret-value-hint"), size ? number(size) + " ký tự" : "Dán key, không có khoảng trắng.");
+    if (size) setText($("secret-value-hint"), number(size) + " ký tự");
+    else paintSecretHint();
   });
   $("secret-panel").addEventListener("keydown", event => {
     if (event.key === "Escape") {

@@ -538,7 +538,9 @@ class CutoverTests(SecretFixture):
         self.assertEqual((rc, err), (0, ""))
         self.assertFalse(self.directory.exists())
         self.assertFalse(self.audit.exists())
-        for name in secrets.CATALOG:
+        # codex-auth is not a file of the store: nothing legacy to migrate for it.
+        files = set(secrets.CATALOG) - {secrets.CODEX_NAME}
+        for name in files:
             self.assertRegex(plan, rf"(?m)^  {name} [0-9]+$")
         for file in old.values():
             self.assertIn(str(file), plan)
@@ -548,8 +550,8 @@ class CutoverTests(SecretFixture):
                       "PROXY_FAKE_TEST_ONLY", "scrypt$"):
             self.assertNotIn(value, plan + err)
         self.assertEqual(self.invoke(*args, "--apply")[0], 0)
-        self.assertEqual(set(self.manifest()), set(secrets.CATALOG))
-        self.assertEqual({row["name"] for row in self.audit_lines()}, set(secrets.CATALOG))
+        self.assertEqual(set(self.manifest()), files)
+        self.assertEqual({row["name"] for row in self.audit_lines()}, files)
         self.assertEqual({row["source"] for row in self.audit_lines()}, {"migrate"})
         self.assertEqual((self.directory / "admin-password").read_bytes(), before[old["admin-password"]])
         self.assertEqual({file: file.read_bytes() for file in before}, before)

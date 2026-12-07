@@ -167,9 +167,29 @@ Luồng quay về key trước: bấm "Quay về key trước" → hộp xác nh
 | 3 | Có hiện Lịch sử thay key trên UI? | Có, 10 lần gần nhất. Helper root đọc nhật ký và chỉ trả các trường không nhạy cảm |
 | 4 | Ô "Kiểm tra key với dịch vụ trước khi lưu" có tick sẵn? | Có |
 
+## 9. Tài khoản Codex (App Server)
+
+Thêm ngày 07/12/2026 cho task S4 (đổi tài khoản OAuth Codex trên UI). Ảnh Mong muốn đã duyệt: `D:\Listener\evidence\T-261206-s4-codex-auth\prompts\01-mockup\` (3 trạng thái × 2 chiều rộng).
+
+| Mục | Hành vi |
+|---|---|
+| Vị trí | Một card riêng trong danh sách key: "Tài khoản Codex (App Server)", key `codex-auth`, cùng kiểu các card khác. Badge "Thiếu" khi chưa cấu hình, "OK" khi đã có |
+| Dòng tài khoản | Chưa cấu hình: "Chưa cấu hình tài khoản Codex. Bot chưa dùng được App Server." Đã cấu hình: "Đang dùng: a***@example.com · Gói: Plus · Verify lúc 07/12/2026 08:00 · Có bản trước" (hoặc "Chưa có bản trước"). Email luôn che; không bao giờ hiện token. Không đọc được trạng thái: "Chưa đọc được trạng thái tài khoản Codex." |
+| Nút | "Cấu hình tài khoản" (chưa có) / "Đổi tài khoản" (đã có). Dịch vụ ghi key không sẵn sàng thì không có nút và không có lệnh CLI thay thế |
+| Panel | Dùng lại panel đổi key: ô che ký tự "Nội dung auth.json" (gợi ý "Dán nội dung auth.json lấy bằng `codex login` trên máy của bạn."), ghi chú "Không restart bot — kết nối App Server kế tiếp dùng tài khoản mới.", "Nhập lại mật khẩu Admin", nút "Lưu tài khoản" và "Quay về bản trước". Không có ô hết hạn, ô "Kiểm tra key", ô restart. Ô nhập xoá ngay sau khi gửi |
+| Quay về bản trước | Nằm trong cùng panel, gọi đúng luồng rollback; khoá khi chưa có bản trước; cần mật khẩu Admin |
+| Thành công | Nền xanh: "Đã đổi tài khoản Codex (App Server). Lưu xong, áp dụng ở kết nối kế tiếp." Quay về bản trước: "Đã quay về tài khoản Codex trước đó. Lưu xong, áp dụng ở kết nối kế tiếp." |
+| Lỗi có thể thử lại | Panel giữ mở. `bad_format` yêu cầu dán lại đúng định dạng. Khi OpenAI từ chối tài khoản, UI yêu cầu chạy lại `codex login`. Khi chưa kiểm tra được với OpenAI hoặc hết thời gian, UI hướng dẫn thử lại. Khi thiếu CLI, UI hướng dẫn báo người quản trị máy chủ. Lỗi lưu đã xác nhận chưa đổi file thì báo tài khoản hiện tại được giữ. |
+| Kiểm tra bản trước thất bại | Giữ tài khoản hiện tại. Lỗi kiểm tra tạm thời hướng dẫn thử lại, thiếu CLI hướng dẫn báo người quản trị máy chủ, bản trước không dùng được hướng dẫn đăng nhập lại. |
+| Cần đối soát | Nếu tài khoản có thể đã đổi và helper chưa xác nhận được kết quả, UI yêu cầu người vận hành đối soát trên máy chủ. Thao tác đổi tiếp bị khóa cho tới khi Owner xác nhận đã đối soát. |
+| Lịch sử | Dòng `codex-auth` kết quả "Đã lưu, áp dụng ở kết nối kế tiếp" |
+| Giữ nguyên | Mật khẩu xác nhận, CSRF, Origin, rate limit, 8 trạng thái job, notice group ops |
+| Sửa kèm | Lỗi CSS có sẵn: `.action-btn` ghi đè nền `.secret-primary`, nên nút chính ("Lưu key", "Cấu hình tài khoản") mất màu nhấn. Owner đã duyệt sửa |
+
 ## Changelog
 
 | Phiên bản | Ngày giờ | Thay đổi |
 |---|---|---|
 | v1.0.0 | 27/11/2026 15:00 | Bản đầu: persona, tình huống, luồng, wireframe, trạng thái, kiểm design system, câu hỏi mở |
 | v1.0.0 | 27/11/2026 15:10 | Ghi 4 quyết định của Owner vào §8 (chưa phát hành bản nào trước đó nên giữ số phiên bản) |
+| v1.0.0 | 07/12/2026 00:23 | Thêm §9 Tài khoản Codex (App Server): card, panel, copy, trạng thái (task S4) |

@@ -13,7 +13,7 @@ import struct
 import sys
 import time
 
-from .secrets_store import AUDIT_BLOCK_MESSAGES, parse_expiry
+from .secrets_store import AUDIT_BLOCK_MESSAGES, CODEX_NAME, parse_expiry
 
 
 DEFAULT_SOCKET = Path("/run/tg-triage-secretd/secretd.sock")
@@ -22,12 +22,21 @@ ADMIN_CGROUP = b"0::/system.slice/tg-triage-admin.service"
 MAX_FRAME = 16 * 1024
 VERSION = 1
 MAX_VALUE = 4096
+# Only `codex-auth` (an auth.json) has larger limits: 64 KiB of value, and a frame with room for
+# the worst case of JSON escaping (6 bytes per character) plus the other fields. Use
+# value_limit(name) / frame_limit(name); MAX_VALUE and MAX_FRAME stay the limits of every other key.
+MAX_CODEX_VALUE = 64 * 1024
+MAX_CODEX_FRAME = 6 * MAX_CODEX_VALUE + 4096
 WRITE_NAMES = frozenset((
     "gh-token", "tg-api-id", "tg-api-hash", "tg-proxy-secret",
-    "model-key.json", "router-key", "assistant-github-token",
+    "model-key.json", "router-key", "assistant-github-token", CODEX_NAME,
 ))
 WRITE_OPS = frozenset(("set", "rollback"))
-CHECKS = frozenset(("pending", "verified", "format_only", "write_unconfirmed", "skipped", "failed", None))
+# The last five are the fixed reasons a codex-auth verification can fail (`verify_failed`, or
+# `previous_invalid` on rollback).
+CODEX_CHECKS = ("auth", "network", "timeout", "unsupported", "cli_missing")
+CHECKS = frozenset(("pending", "verified", "format_only", "write_unconfirmed", "skipped", "failed",
+                    *CODEX_CHECKS, None))
 PHASES = frozenset((
     "queued", "validating", "verifying", "saving", "stopping", "starting", "health",
     "restoring", "rollback_stopping", "rollback_starting", "rollback_health", "done",
@@ -37,7 +46,7 @@ OUTCOMES = frozenset((
     "recovery_required", "restart_interrupted", "rollback_restart_failed", "bad_format",
     "verify_failed", "config_invalid_rolled_back", "write_failed_rolled_back",
     "bot_state_changed", "interrupted_no_change", "no_previous", "previous_changed",
-    "model_changed",
+    "model_changed", "previous_invalid",
 ))
 _FIELDS = {
     "status": frozenset(),
@@ -64,6 +73,14 @@ class RemoteError(Exception):
         self.code = code if isinstance(code, str) and code in PUBLIC_ERRORS else "helper_incompatible"
         self.retry_after = retry_after if type(retry_after) is int and 0 < retry_after <= 3600 else None
         super().__init__(self.code)
+
+
+def value_limit(name):
+    return MAX_CODEX_VALUE if name == CODEX_NAME else MAX_VALUE
+
+
+def frame_limit(name):
+    return MAX_CODEX_FRAME if name == CODEX_NAME else MAX_FRAME
 
 
 def valid_id(value):
@@ -113,6 +130,8 @@ def validate_args(op, args):
         raise RemoteError("bad_request")
     if (restart and not _is_ref(bot)) or (not restart and bot is not None):
         raise RemoteError("bad_request")
+    if name == CODEX_NAME and restart:
+        raise RemoteError("bad_request")  # The next App Server connection picks the account up.
     if op == "rollback":
         if not _is_ref(args["prev_ref"]):
             raise RemoteError("bad_request")
@@ -121,12 +140,14 @@ def validate_args(op, args):
     if (name == "model-key.json" and not _is_ref(model_ref)) or (name != "model-key.json" and model_ref is not None):
         raise RemoteError("bad_request")
     value = args["value"]
+    if name == CODEX_NAME and args["expires_at"] is not None:
+        raise RemoteError("bad_request")
     try:
-        if not isinstance(value, str) or not 0 < len(value.encode("utf-8")) <= MAX_VALUE:
+        if not isinstance(value, str) or not 0 < len(value.encode("utf-8")) <= value_limit(name):
             raise ValueError()
         if args["expires_at"] is not None:
             parse_expiry(args["expires_at"])
-    except ValueError:
+    except ValueError:  # UnicodeEncodeError is one
         raise RemoteError("bad_format") from None
     if type(args["verify"]) is not bool:
         raise RemoteError("bad_request")
@@ -139,6 +160,11 @@ def decode_request(frame):
         raise RemoteError("helper_incompatible")
     op, args = frame["op"], frame["args"]
     validate_args(op, args)
+    if type(args.get("name")) is not str or args["name"] != CODEX_NAME:
+        # The socket reads up to MAX_CODEX_FRAME so codex-auth fits; nothing else may use that room.
+        size = len(json.dumps(frame, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
+        if size > MAX_FRAME:
+            raise RemoteError("bad_request")
     return op, args
 
 
@@ -160,9 +186,9 @@ def _recv(conn, size, deadline):
     return bytes(data)
 
 
-def read_frame(conn, deadline):
+def read_frame(conn, deadline, limit=MAX_FRAME):
     size = struct.unpack("!I", _recv(conn, 4, deadline))[0]
-    if not 1 <= size <= MAX_FRAME:
+    if not 1 <= size <= limit:
         raise RemoteError("bad_request")
     raw = _recv(conn, size, deadline)
     _timeout(conn, deadline)
@@ -171,12 +197,12 @@ def read_frame(conn, deadline):
     return decode_object(raw)
 
 
-def send_frame(conn, data, deadline):
+def send_frame(conn, data, deadline, limit=MAX_FRAME):
     try:
         payload = json.dumps(data, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
     except (ValueError, TypeError, RecursionError):
         raise RemoteError("bad_request") from None
-    if not 1 <= len(payload) <= MAX_FRAME:
+    if not 1 <= len(payload) <= limit:
         raise RemoteError("bad_request")
     _timeout(conn, deadline)
     conn.sendall(struct.pack("!I", len(payload)) + payload)
@@ -265,7 +291,8 @@ def request(op, args=None, *, path=DEFAULT_SOCKET):
             if uid != 0 or pid <= 0:
                 raise RemoteError("helper_incompatible")
             sent = True
-            send_frame(conn, {"v": VERSION, "op": op, "args": args}, start + 1)
+            send_frame(conn, {"v": VERSION, "op": op, "args": args}, start + 1,
+                       frame_limit(args.get("name")))
             try:
                 response = read_frame(conn, start + 3)
             except RemoteError:

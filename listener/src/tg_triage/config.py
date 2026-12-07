@@ -443,11 +443,13 @@ def _required_secrets(data, mode, *, include_admin):
     proxy = _optional_table(telegram, "proxy")
     model = _optional_table(data, "model")
     assistant = _optional_table(data, "assistant")
+    code_repro = _optional_table(data, "code_repro")
     return secrets.required_names(
         mode, proxy=bool(proxy.get("host")),
         hosted=model.get("provider", "ollama") != "ollama" and model.get("cloud_consent") is True,
         router_live=assistant.get("enabled") is True and assistant.get("mode") == "live",
         admin=include_admin and "admin" in data,
+        app_server=code_repro.get("transport", CodeReproConfig.transport) == "app_server",
     )
 
 

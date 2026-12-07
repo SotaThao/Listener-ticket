@@ -16,17 +16,20 @@ import sys
 import threading
 import time
 
+from .codex_auth import DEFAULT_STATE, CodexAuth, CodexState
 from .config import ConfigError, load_secrets_setup, secret_model_status
-from .secret_ipc import (ADMIN_GROUP, DEFAULT_SOCKET, Peer, RemoteError, VERSION, WRITE_NAMES,
+from .secret_ipc import (ADMIN_GROUP, DEFAULT_SOCKET, MAX_CODEX_FRAME, Peer, RemoteError, VERSION, WRITE_NAMES,
                          WRITE_OPS, decode_request, harden_process, read_cgroup, read_frame,
                          send_frame, valid_id, validate_args)
 from . import secret_rotation as rotation
 from .secret_verify import isolated_verify
-from .secrets_store import (AuditMigrationError, DEFAULT_ENV_FILE, SecretError, SecretsStore, WriterBusy,
-                            model_scope, service_environment)
+from .secrets_store import (AuditMigrationError, CODEX_NAME, DEFAULT_ENV_FILE, SecretError, SecretsStore,
+                            WriterBusy, model_scope, service_environment)
 
-STATE = Path("/var/lib/tg-triage-secretd")
+STATE = DEFAULT_STATE  # /var/lib/tg-triage-secretd
 _NO_PREVIOUS = {"available": False, "updated_at": None, "ref": None}
+_NO_CODEX = {"configured": False, "account": None, "plan": None, "verified_at": None,
+             "previous_available": False}
 _JOB_TTL = 7 * 86400
 _QUOTA_WINDOW = 3600
 _QUOTA_LIMIT = 10
@@ -189,8 +192,9 @@ def _no_peer():
 
 class SecretDaemon:
     def __init__(self, store, jobs, setup, check_config, *, verify=isolated_verify,
-                 unit_run=None, restart=rotation.restart_unit, reconcile=None):
+                 unit_run=None, restart=rotation.restart_unit, reconcile=None, codex=None):
         self.store = store
+        self.codex = codex
         self.jobs = jobs
         self.setup = setup
         self.check_config = check_config
@@ -209,12 +213,21 @@ class SecretDaemon:
             raise RemoteError("write_not_ready")
         return config, env
 
+    def _previous_info(self, name):
+        if name == CODEX_NAME:
+            # The previous account is a file in CODEX_HOME that root cannot see; secretd's own
+            # metadata says whether there is one and gives its opaque ref.
+            if self.codex is None:
+                raise RemoteError("write_not_ready")
+            return self.codex.previous_info()
+        return self.store.previous_info(name)
+
     def _previous(self):
         answer = {}
         for name in sorted(WRITE_NAMES):
             try:
-                answer[name] = self.store.previous_info(name)
-            except (SecretError, OSError):
+                answer[name] = self._previous_info(name)
+            except (SecretError, OSError, RemoteError):
                 answer[name] = dict(_NO_PREVIOUS)
         return answer
 
@@ -229,6 +242,7 @@ class SecretDaemon:
         active = self.jobs.unfinished()
         return {"bot": rotation.bot_status(self.unit_run, timeout=rotation.IPC_SHOW_TIMEOUT),
                 "model": model, "previous": self._previous(),
+                "codex": self.codex.status() if self.codex is not None else dict(_NO_CODEX),
                 "write_ready": ready, "write_block_reason": reason,
                 "active_job": None if active is None else self.jobs.public(active)}
 
@@ -243,12 +257,14 @@ class SecretDaemon:
         return {"job": self.jobs.public(row)}
 
     def _guard(self, action, args, config, *, before_restart=False, admission=False):
+        if args["name"] == CODEX_NAME and self.codex is None:
+            raise RemoteError("write_not_ready")
         if not before_restart:
             if action == "set" and args["name"] == "model-key.json":
                 if args["model_ref"] != secret_model_status(config.model)["ref"]:
                     raise RemoteError("model_changed")
             if action == "rollback":
-                previous = self.store.previous_info(args["name"])
+                previous = self._previous_info(args["name"])
                 if not previous["available"]:
                     raise RemoteError("no_previous")
                 if previous["ref"] != args["prev_ref"]:
@@ -308,8 +324,10 @@ class SecretDaemon:
                 peer_check()
                 if self.stop.is_set():
                     raise RemoteError("write_not_ready")
+                # codex-auth is always verified: the child cannot install an unverified account.
                 self.jobs.admit(key, args["name"], action, args["actor"], intent, fd,
-                                ("pending" if args["verify"] else "skipped") if action == "set" else None)
+                                ("pending" if args["verify"] or args["name"] == CODEX_NAME else "skipped")
+                                if action == "set" else None)
                 ack = self._lookup(key)
                 lock = stack.pop_all()
                 worker = threading.Thread(target=self._run, name="secretd-writer", args=(
@@ -350,12 +368,18 @@ class SecretDaemon:
                     value = None
 
             try:
-                result = rotation.rotate(
-                    self.store, fd, action=action, name=name, actor=actor, source="ui",
-                    restart=params["restart"], validate=lambda: self.check_config(env),
-                    run_restart=self.restart, check_guard=lambda **kw: self._guard(action, params, config, **kw),
-                    make_candidate=candidate, progress=progress, event_id=key,
-                )
+                if name == CODEX_NAME:
+                    pasted, value = value, None
+                    result = rotation.rotate_codex(self.store, fd, self.codex, action=action, actor=actor,
+                                                   value=pasted, progress=progress, event_id=key)
+                    del pasted
+                else:
+                    result = rotation.rotate(
+                        self.store, fd, action=action, name=name, actor=actor, source="ui",
+                        restart=params["restart"], validate=lambda: self.check_config(env),
+                        run_restart=self.restart, check_guard=lambda **kw: self._guard(action, params, config, **kw),
+                        make_candidate=candidate, progress=progress, event_id=key,
+                    )
                 self.jobs.finish(key, result)
             except (Exception, KeyboardInterrupt):
                 LOG.warning("Secret job reconciliation needed")
@@ -426,7 +450,7 @@ class SecretDaemon:
                             raise TimeoutError()
 
                     try:
-                        op, args = decode_request(read_frame(conn, start + 1))
+                        op, args = decode_request(read_frame(conn, start + 1, MAX_CODEX_FRAME))
                         recheck()
                         reply = {"v": VERSION, "ok": True, "data": self.handle(op, args, peer_check=recheck)}
                     except RemoteError as error:
@@ -569,7 +593,8 @@ def run_service(config_path, checked_config, *, acknowledge=None, list_recovery=
             with Peer.connect(probe, uid=0, gid=os.getegid(), cgroup=identity):
                 pass
         server = SecretDaemon(store, jobs, setup, lambda env: checked_config(config_path, environ=env),
-                              reconcile=lambda audit: reconcile(audit, STATE / "notice-cursor.json"))
+                              reconcile=lambda audit: reconcile(audit, STATE / "notice-cursor.json"),
+                              codex=CodexAuth(CodexState(STATE)))
         for sig in (signal.SIGTERM, signal.SIGINT):
             signal.signal(sig, lambda *_: server.stop.set())
         _serve(server, uid, gid)
