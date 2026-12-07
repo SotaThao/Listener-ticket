@@ -174,6 +174,14 @@ class MachineResources(unittest.TestCase):
         # The expected strings of this file are the same values, so none of them can drift alone.
         self.assertEqual((defaults.socket, defaults.workspace), (SOCKET_PATH, WORKSPACE))
 
+    def test_helper_keeps_capabilities_to_drop_to_codexapp(self):
+        helper = parse("tg-triage-secretd.service")["Service"]
+        self.assertNotIn("User", helper)
+        self.assertEqual(helper["NoNewPrivileges"], "yes")
+        capabilities = words(helper["CapabilityBoundingSet"])
+        self.assertIn("CAP_SETUID", capabilities)
+        self.assertIn("CAP_SETGID", capabilities)
+
     def test_helper_may_write_codex_home_and_nothing_else_was_widened(self):
         helper = parse("tg-triage-secretd.service")["Service"]
         paths = words(helper["ReadWritePaths"])

@@ -914,12 +914,24 @@ Socket bị mask thì driver từ chối cài trước khi dừng bot. Trạng t
    chạy sau `systemd-tmpfiles-setup.service`. Thư mục này nằm ngoài `/run/agentfleet` (thư mục
    nhóm-ghi được `2775 root:agentfleet`) có chủ đích: ở đó một thành viên nhóm thay được socket.
 
-4. Cài lại unit helper `tg-triage-secretd.service`, đã thêm `-/var/lib/tg-triage-codex` vào
-   `ReadWritePaths` (dấu `-` để helper vẫn khởi động trên máy chưa tạo `codexapp`), theo
-   quy tắc GĐ2 ở trên: kiểm không có job dở, `daemon-reload`, chỉ restart helper khi hết
-   job. Việc ghi `auth.json` vào `CODEX_HOME` thuộc bước UI admin bên dưới.
+4. Kiểm unit helper `tg-triage-secretd.service` trong release trước khi cài ở bước 7.
+   Unit có `-/var/lib/tg-triage-codex` trong `ReadWritePaths` (dấu `-` để helper vẫn
+   khởi động trên máy chưa tạo `codexapp`).
+   Helper chạy bằng UID root mặc định của systemd với `Group=tg-triage-admin-ipc`.
+   Bỏ chỉ thị `User=` khỏi unit và các drop-in của helper. Trên gw-01, khi khai báo
+   `User=root` cùng `NoNewPrivileges=yes`, helper mất `CAP_SETUID` và tiến trình
+   verify `codex-auth` không hạ được quyền xuống `codexapp`. Lệnh
+   `subprocess.run(user=…, group=…)` của `secret_verify.isolated_verify` cũng cần
+   capability này để khởi chạy `secretd-probe` dưới tài khoản `tg-triage-probe`.
+   Lỗi `OSError` khi khởi chạy thành `verify_failed` trước bước ghi, nên các lần
+   lưu GitHub token, `model-key.json` và `router-key` có dùng probe có thể báo
+   `verify_failed` dù giá trị hợp lệ, mà job không bị khóa chờ đối soát.
+   Owner nên xem lại các kết quả `verify_failed` trước đây trong audit log secrets
+   (mặc định `/var/lib/tg-triage-audit/secrets-audit.log`).
 
-5. Chạy driver deploy Listener như bình thường. Kết quả có `codex_app_units_installed`.
+5. Khi cài App Server lần đầu, chạy driver deploy Listener để cài unit App Server.
+   Kết quả có `codex_app_units_installed`. Nếu máy đã chạy App Server và chỉ cần
+   sửa unit helper, sang bước 7 để đối soát trước khi quyết định có chạy driver.
 
 6. Kiểm điều kiện rồi bật socket. Lệnh `enable` luôn chạy lại `check` trước.
    `check` đọc phiên bản CLI từ `package.json` (không chạy CLI bằng root), kiểm user và group
@@ -944,26 +956,63 @@ Socket bị mask thì driver từ chối cài trước khi dừng bot. Trạng t
    ls -l /run/tg-triage-codex-app/app.sock    # srw-rw---- codexapp tgcodex
    ~~~
 
-7. Nạp tài khoản OAuth Codex từ release có S4. Bước 4 phải dùng unit của đúng commit
-   S4. Driver ở bước 5 chỉ cài unit App Server, nên khi nâng cấp từ bản đã chạy Luồng A,
-   Owner cần cài lại unit helper khi Admin không có job ghi đang chạy hoặc chờ đối soát.
+7. Cập nhật helper và nạp tài khoản OAuth Codex theo thứ tự sau.
 
-   ~~~sh
-   sudo install -m 0644 "$SRC/systemd/tg-triage-secretd.service" /etc/systemd/system/tg-triage-secretd.service
-   sudo systemctl daemon-reload
-   sudo systemctl restart tg-triage-secretd.service
-   systemctl is-active tg-triage-secretd.service
-   systemctl show tg-triage-secretd.service -p TasksMax
-   ~~~
+   1. Chạy `secretd --list-recovery`. Trên gw-01, xác nhận job `codex-auth` là
+      job duy nhất còn chờ đối soát và không có job ghi đang chạy. Owner chỉ ACK
+      job đó sau khi đối soát xác nhận `/var/lib/tg-triage-codex` không có
+      `auth.json` mới. Khi cài lần đầu, nếu danh sách trống thì bỏ qua ACK.
+      Driver dùng `check_secret_recovery` (`deploy/agentfleet_deploy.py:227–253`)
+      để từ chối deploy khi còn job bị khóa chờ đối soát.
 
-   Xác nhận helper `active` và `TasksMax=160`. Trước khi dùng OAuth thật, thử một
-   `auth.json` đúng định dạng với token giả trên UI. Kết quả cần là lỗi kiểm tra tài khoản
-   hoặc kết nối. Nếu helper báo lỗi ghi, thiếu CLI hoặc CLI không tương thích, dừng để
-   kiểm tra sandbox và unit.
+      ~~~sh
+      sudo /opt/agentfleet/listener/.venv/bin/python -m tg_triage secretd --list-recovery
+      sudo /opt/agentfleet/listener/.venv/bin/python -m tg_triage secretd --ack-recovery <job-id>
+      ~~~
 
-   Owner dùng một phiên `codex login` riêng cho bot, dán `auth.json` trong thẻ
-   **Tài khoản Codex (App Server)** của Admin rồi chờ xác nhận đã lưu. Helper verify trước
-   khi ghi vào `CODEX_HOME`. Chạy smoke và đổi transport sau khi UI báo đã cấu hình.
+      **Từ lúc ACK đến khi helper restart xong, không ai được gửi yêu cầu `codex-auth`.**
+
+   2. Có thể bỏ qua driver deploy vì bản sửa unit này không đổi Python runtime.
+
+   3. Cài unit từ release đã bỏ chỉ thị `User=`, nạp lại cấu hình systemd và restart helper.
+
+      ~~~sh
+      sudo install -m 0644 "$SRC/systemd/tg-triage-secretd.service" /etc/systemd/system/tg-triage-secretd.service
+      sudo systemctl daemon-reload
+      sudo systemctl restart tg-triage-secretd.service
+      ~~~
+
+      Nếu helper dừng với mã thoát 2, cài lại unit từ release trước,
+      chạy `sudo systemctl daemon-reload` rồi restart helper.
+
+   4. Xác nhận helper `active` và `TasksMax=160`, rồi kiểm UID, capability và thư mục runtime.
+
+      ~~~sh
+      systemctl is-active tg-triage-secretd.service
+      systemctl show tg-triage-secretd.service -p TasksMax
+      systemctl show -p User --value tg-triage-secretd
+      systemctl cat tg-triage-secretd
+      grep -E 'Cap(Prm|Eff)' /proc/$(systemctl show -p MainPID --value tg-triage-secretd)/status
+      stat -c '%a %U:%G' /run/tg-triage-secretd
+      ~~~
+
+      - `systemctl show -p User --value` in một dòng trống.
+      - `systemctl cat` không có drop-in đặt `User=`. Nếu thấy chỉ thị này,
+        lấy đường dẫn drop-in từ dòng chú thích ngay trên nội dung file,
+        rồi bỏ chỉ thị `User=` khỏi file đó. Nếu file chỉ đặt `User=`, gỡ cả
+        file. Chạy lại `daemon-reload`, restart và lặp lại các kiểm tra ở bước này.
+      - `grep` in `CapPrm: 00000000000000c1` và `CapEff: 00000000000000c1`.
+      - `stat` in `750 root:tg-triage-admin-ipc`.
+
+   5. Trên UI Admin, thử một `auth.json` đúng định dạng với token giả. Kết quả
+      phải là `verify_failed`. Chạy lại `secretd --list-recovery` và xác nhận không
+      có job chờ đối soát mới. Dừng nếu kết quả khác.
+
+   6. Owner dùng một phiên `codex login` riêng cho bot, dán `auth.json` thật trong
+      thẻ **Tài khoản Codex (App Server)** của Admin rồi chờ xác nhận đã lưu.
+      Helper verify trước khi ghi vào `CODEX_HOME`.
+
+   Chạy smoke và đổi transport sau khi UI báo đã cấu hình.
    Nếu App Server đã chạy, tạm ngừng nhận ca Code Repro và đợi mọi instance App Server
    kết thúc trước khi đổi hay quay về tài khoản. Một instance đang chạy vẫn có thể ghi
    token làm mới của tài khoản cũ vào cùng file.
@@ -1113,3 +1162,9 @@ rollback command. It validates backup integrity and restores DB with all writers
 If restoration reports failure, preserve backups/failed code and perform manual recovery.
 The controller independently verifies real login/browser/systemd and monitors both services
 for 24h after cutover; offline tests do not establish those production facts.
+
+## Changelog
+
+| Ngày | Thay đổi |
+|---|---|
+| 2026-12-07 | Hướng dẫn đối soát, cập nhật và kiểm tra unit `tg-triage-secretd.service` dùng UID root mặc định để verify `codex-auth` và `secretd-probe` với `NoNewPrivileges=yes`. |
