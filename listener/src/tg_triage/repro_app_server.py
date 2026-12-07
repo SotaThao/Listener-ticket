@@ -21,6 +21,8 @@ class _UsageChat:
     `getattr` to size requests. They are forwarded as they are, and stay absent when the
     wrapped chat has none, so `run_turn` then keeps its own defaults."""
 
+    trace_provider = "codex_app_server"
+
     def __init__(self, chat, store):
         self._chat = chat
         self._store = store

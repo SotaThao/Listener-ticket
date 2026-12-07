@@ -24,6 +24,9 @@ MAX_PENDING_RUNS = 500
 THREAD_LOOKBACK_DAYS = 30
 THREAD_LOOKUP_LIMIT = 500
 DROP_WARNING_SECONDS = 60
+# Code Repro runs are written by code_repro_trace as their own admin thread, never joined to intake.
+PHASE_CODE_REPRO = 'code_repro'
+FINAL_STATE_CODE_REPRO = 'CODE_REPRO'
 _JSON_STRING = re.compile(r'"(?:[^"\\]|\\.)*"')
 _CAPTURE_QUOTED = re.compile(r'"(?:[^"\\]|\\.)*(?P<end>"|\\?\Z)', re.DOTALL)
 
@@ -237,7 +240,9 @@ def topic_fingerprint(topic_id, ref_sources):
 
 
 def find_thread(store, chat_id, *, reply_to_ids=(), topic_id=None, ticket_ref=None):
-    """Match at most 500 recent runs in this chat and resolve the thread root."""
+    """Match at most 500 recent runs in this chat and resolve the thread root.
+
+    Code Repro runs are excluded: they form their own thread per job."""
     try:
         replies = set(_ids(reply_to_ids))
         if not replies and topic_id is None and ticket_ref is None:
@@ -250,10 +255,12 @@ def find_thread(store, chat_id, *, reply_to_ids=(), topic_id=None, ticket_ref=No
             rows = store.connection.execute('''SELECT run_id, log_thread_id, message_ids,
                 (topic_id=:topic OR ticket_ref=:ticket OR ticket_ref GLOB :pattern) AS linked
                 FROM (SELECT run_id, log_thread_id, message_ids, topic_id, ticket_ref, created_at
-                      FROM classification_runs WHERE chat_id=:chat ORDER BY run_id DESC LIMIT :limit)
+                      FROM classification_runs WHERE chat_id=:chat AND phase<>:repro
+                      ORDER BY run_id DESC LIMIT :limit)
                 WHERE created_at>=:cutoff
                 ORDER BY run_id DESC''', dict(topic=topic_id, ticket=ticket_ref,
-                    pattern=ticket_pattern, chat=chat_id, cutoff=cutoff, limit=THREAD_LOOKUP_LIMIT)).fetchall()
+                    pattern=ticket_pattern, chat=chat_id, cutoff=cutoff, limit=THREAD_LOOKUP_LIMIT,
+                    repro=PHASE_CODE_REPRO)).fetchall()
         for run_id, root, encoded, linked in rows:
             if linked or (replies and replies.intersection(json.loads(encoded))):
                 return run_id if root is None else root

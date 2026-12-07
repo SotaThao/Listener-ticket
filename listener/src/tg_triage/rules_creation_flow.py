@@ -12,7 +12,7 @@ from . import code_repro_store, document_reader, evidence_format, group_notices
 from .published_evidence import compose_creation_body
 from . import rules_creation_store as creation
 from .decision_rules import Field
-from .issue_format import format_issue
+from .issue_format import format_issue, plain_present
 from .models import Classification, Decision
 from .rules_pending_store import RulesHalt, _creation_effect_proof, release_parent_pull_rows
 from .store import _to_message
@@ -246,7 +246,8 @@ def _issue_plan(intent, plan, messages, *, preview=False, include_evidence=True,
                 source_evidence_allowed=False, private_chat=False, evidence_max_bytes=evidence_format.EVIDENCE_MAX_BYTES):
     from .rules_intake import _ready_details, _ready_summary, _related_lines
 
-    present = {name: Field(**field) for name, field in plan['present'].items()}
+    # The stored facts were sanitized once by the assistant guard; format_issue sanitizes again.
+    present = plain_present({name: Field(**field) for name, field in plan['present'].items()})
     if not preview:
         from .issue_format import redact_public_ticket_text
         present = {name: replace(field, value=redact_public_ticket_text(field.value))

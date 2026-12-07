@@ -4,8 +4,8 @@ from pathlib import Path
 from datetime import timedelta
 from unittest.mock import patch
 
-from tg_triage.issue_format import (MAX_QUOTED_MESSAGES, TOTAL_QUOTE_BUDGET, format_issue,
-                                    sanitize, strip_image_marker, telegram_link)
+from tg_triage.issue_format import (MAX_QUOTED_MESSAGES, TOTAL_QUOTE_BUDGET, format_issue, plain_inline,
+                                    plain_present, sanitize, strip_image_marker, telegram_link)
 from tg_triage.github_issues import GitHubIssues
 from tg_triage.pipeline import Pipeline
 from tg_triage.store import Store
@@ -385,3 +385,68 @@ class ImageMarkerTests(unittest.TestCase):
         for name in ("case.md", "topics.md"):
             lines = (folder / name).read_text(encoding="utf-8").splitlines()
             self.assertEqual(lines.count(self.HINT), 1, name)
+
+
+class PlainInlineTests(unittest.TestCase):
+    SAMPLES = (
+        "POS > Thẻ quà tặng", "a & b <c> \"d\"", "@team xem #123 gh-45 GitHub.com/x/y https://x.y www.z.vn",
+        "a_b *c* [d](e) !f |g| `h` \\ i", "Đăng nhập — lỗi", "&lt; đã là thực thể &amp; &gt;", "",
+    )
+
+    def test_round_trip_of_inline_sanitize(self):
+        for raw in self.SAMPLES:
+            with self.subTest(raw=raw):
+                once = sanitize(raw, inline=True)
+                plain = plain_inline(once)
+                self.assertEqual(sanitize(plain, inline=True), once)
+                if "GitHub.com" not in raw:  # sanitize lower-cases that host; the case cannot come back
+                    self.assertEqual(plain, " ".join(raw.split()))
+
+    def test_decodes_the_entity_written_by_the_assistant_guard(self):
+        self.assertEqual(plain_inline("POS &gt; Thẻ quà tặng"), "POS > Thẻ quà tặng")
+        self.assertEqual(sanitize(plain_inline("POS &gt; Thẻ quà tặng"), inline=True), "POS &gt; Thẻ quà tặng")
+
+    def test_decodes_entities_next_to_guard_redaction_placeholders(self):
+        self.assertEqual(plain_inline("POS &gt; [email đã ẩn] và [số đã ẩn]"),
+                         "POS > [email đã ẩn] và [số đã ẩn]")
+
+    def test_text_that_was_not_sanitized_once_is_returned_unchanged(self):
+        for value in ("AT&T", "[email đã ẩn] hỏi", "a\\b", "x &copy; y"):
+            with self.subTest(value=value):
+                self.assertEqual(plain_inline(value), value)
+        self.assertIsNone(plain_inline(None))
+
+    def test_plain_present_decodes_only_values(self):
+        from tg_triage.decision_rules import Field
+        result = plain_present({"object": Field("POS &gt; Thẻ", (1, 2))})
+        self.assertEqual(result, {"object": Field("POS > Thẻ", (1, 2))})
+
+
+class TitleEscapingTests(unittest.TestCase):
+    def title(self, text, **extra):
+        return format_issue(message(), classification(title=text), "model", False, **extra).title
+
+    def test_title_has_no_html_entities_but_the_body_still_escapes_once(self):
+        value = format_issue(message(), classification(title="POS > Thẻ quà tặng & <b>",
+                                                       summary="POS > Thẻ quà tặng"), "model", False)
+        self.assertEqual(value.title, "[bug] POS > Thẻ quà tặng & <b>")
+        self.assertIn("POS &gt; Thẻ quà tặng", value.body)
+        self.assertNotIn("&amp;gt;", value.title + value.body)
+
+    def test_title_still_blocks_mentions_references_links_and_markdown(self):
+        title = self.title("@admin #123 gh-9 github.com/a https://x www.z _y_ [x](u)")
+        self.assertNotIn("@admin", title)
+        self.assertNotIn("#123", title)
+        self.assertNotIn("gh-9", title)
+        self.assertNotIn("github.com/", title)
+        self.assertNotIn("://", title)
+        self.assertNotIn("www.", title)
+        self.assertIn("\\_y\\_", title)
+        self.assertIn("\\[x\\]\\(u\\)", title)
+
+    def test_title_from_the_first_message_and_needs_human_text_also_skip_entities(self):
+        source = message(text="POS > Thẻ & quà")
+        value = format_issue(source, classification(title="[kèm ảnh]"), "model", False)
+        self.assertEqual(value.title, "[bug] POS > Thẻ & quà")
+        held = format_issue(source, None, "model", True, text=("POS > Thẻ", "tóm tắt"))
+        self.assertEqual(held.title, "[cần phân loại] POS > Thẻ")

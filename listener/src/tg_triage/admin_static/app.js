@@ -20,7 +20,8 @@
   });
   const badgeClasses = new Map([
     ["READY", "READY"], ["APPEND", "APPEND"], ["NEED_INFO", "NEED"],
-    ["HOLD", "HOLD"], ["CHAT", "CHAT"], ["ESCALATED", "ESC"], ["SUPERSEDED", "CHAT"]
+    ["HOLD", "HOLD"], ["CHAT", "CHAT"], ["ESCALATED", "ESC"], ["SUPERSEDED", "CHAT"],
+    ["CODE_REPRO", "CHAT"]
   ]);
   const actions = new Map([
     ["READY", "Tạo ticket mới, trả lời đúng tin gốc"],
@@ -31,6 +32,7 @@
     ["HOLD", "Tạm giữ lượt xử lý"],
     ["ESCALATED", "Báo cho nhóm vận hành"],
     ["SUPERSEDED", "Đã thay thế"],
+    ["CODE_REPRO", "Tái hiện trên code (chỉ đọc)"],
     ["MULTI", "Xử lý theo quyết định của từng nhóm tin"]
   ]);
   const batchStates = new Map([
@@ -558,8 +560,13 @@
     const timeline = element("ol", "steps");
     for (const step of steps) {
       const isModel = step.kind === "model";
+      // The host's own pre-read of the code (seq 0) is not a model call: no tokens, no time limit.
+      const isListener = isModel && step.link === "listener";
       const item = element("li", isModel ? "step think" : "step tool");
-      const metadata = isModel
+      const metadata = isListener
+        ? join(duration(step.latency_ms),
+          step.finish_reason, step.error_class, step.schema_error_kind)
+        : isModel
         ? join(step.model || "Chưa ghi tên model", duration(step.latency_ms),
           step.reasoning_tokens == null ? "" : "suy luận " + number(step.reasoning_tokens) + " token",
           step.prompt_tokens == null ? "" : number(step.prompt_tokens) + " → " + number(step.completion_tokens) + " token",
@@ -567,8 +574,8 @@
           step.finish_reason, step.error_class, step.schema_error_kind)
         : join(duration(step.latency_ms), step.result_bytes == null ? "" : number(step.result_bytes) + " B", step.error);
       item.append(
-        element("span", "kind", isModel ? "Thinking" : "Công cụ"),
-        element("span", "lbl", isModel ? "Lần gọi " + step.seq : step.tool || "—"),
+        element("span", "kind", isListener ? "Listener" : isModel ? "Thinking" : "Công cụ"),
+        element("span", "lbl", isListener ? "Bước 1" : isModel ? "Lần gọi " + step.seq : step.tool || "—"),
         element("span", "sub", " " + metadata)
       );
       if (isModel) {
@@ -592,7 +599,7 @@
   }
 
   function renderProposal(panel, steps, run) {
-    const modelSteps = steps.filter(step => step.kind === "model");
+    const modelSteps = steps.filter(step => step.kind === "model" && step.link !== "listener");
     const lastModel = modelSteps.at(-1);
     const context = join(
       lastModel ? "Lần gọi cuối " + lastModel.seq : run.model_calls ? number(run.model_calls) + " lần gọi" : "",
@@ -605,7 +612,7 @@
       panel.append(codeBlock(run.proposal, "Đề xuất", { json: true }));
       return;
     }
-    const finalOutput = run.phase === "assistant_decide" && modelSteps.findLast(step =>
+    const finalOutput = (run.phase === "assistant_decide" || run.phase === "code_repro") && modelSteps.findLast(step =>
       step.finish_reason !== "tool_calls" && step.content_text?.trim());
     if (finalOutput) {
       panel.append(element("div", "sub", "Đầu ra thô của lần gọi " + finalOutput.seq),
@@ -660,6 +667,10 @@
       definitions.append(element("dt", "", label), description);
     }
     panel.replaceChildren(definitions);
+    if (run.phase === "code_repro") {
+      const heading = panel.closest("article")?.querySelector("h3");
+      if (heading?.lastChild?.nodeType === Node.TEXT_NODE) heading.lastChild.textContent = "Kết luận Code Repro";
+    }
     if (outcomes.length) {
       const groups = outcomes.map(({ rule, rule_text, ...group }, index) => rule ? {
         ...group, rule: run.outcome_rule_displays?.[index] || legacyRuleLabel(rule, rule_text)

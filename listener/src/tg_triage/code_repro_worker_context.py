@@ -6,6 +6,7 @@ import base64
 from dataclasses import dataclass
 import hashlib
 import json
+import logging
 from time import monotonic
 from typing import Mapping
 
@@ -14,13 +15,15 @@ from agentfleet_common.ai_transport import redact as redact_provider
 from . import code_repro_store
 from .assistant_errors import ToolDenied, ToolUnavailable
 from .assistant_local import MAX_IMAGE_BYTES
-from .code_tools import CaseTools, ToolError
+from .code_repro_trace import NULL_TRACE
+from .code_tools import CaseTools, ToolError, error_envelope
 from .issue_format import redact_public_ticket_text
 from .models import IncomingMessage
 from .provider import _image_mime
 from .store import _to_message
 
 
+LOG = logging.getLogger(__name__)
 _MAX_SOURCES_BYTES = 1024 * 1024
 _MAX_SOURCE_COUNT = 256
 _MAX_TEXT_TOOL_BYTES = 64 * 1024
@@ -215,6 +218,11 @@ class ReproCaseTools:
         self._refs = case.source_map()
         self._code = CaseTools(readers, pins, catalog, cancel=cancel)
         self.calls = 0
+        # Step 1's result, read by run_turn; None when step 1 did not run.
+        self.seed = None
+        # "seed" while step 1 runs its commands, "model" for the model's. Only the trace reads it.
+        self.phase = "model"
+        self.trace = NULL_TRACE
 
     @property
     def ledger(self):
@@ -235,6 +243,12 @@ class ReproCaseTools:
     @property
     def lines_read(self):
         return self._code.lines_read
+
+    def normalized(self, name, args):
+        """The arguments as they will run and the repairs made; the call as sent when they cannot run."""
+        if isinstance(name, str) and name in _CODE_TOOL_NAMES:
+            return self._code.normalized(name, args)
+        return args, []
 
     def read_excerpt(self, target, path, first, last):
         return self._code._read_excerpt(target, path, first, last)
@@ -305,8 +319,20 @@ class ReproCaseTools:
             raise ToolError("too_large")
         return data
 
-    def call(self, name, args):
+    def _trace(self, tool, args, response, started_at, latency_ms):
+        """Best-effort record for the admin trace, written after the call's transaction has closed."""
+        try:
+            shown = self.normalized(tool, args)[0] if tool in _CODE_TOOL_NAMES else args
+            if response["tool"] != tool:
+                shown = {key: shown[key] for key in ("target", "path", "scope") if key in shown}
+            self.trace.tool_call(self.phase, response["tool"], shown, response, started_at, latency_ms,
+                                 list(response.get("normalized", ())))
+        except Exception:
+            LOG.warning("code repro trace unavailable")
+
+    def call(self, name, args, *, record_read=True):
         started = monotonic()
+        started_at = self._store.clock().timestamp()
         tool = name if isinstance(name, str) and name in _INPUT_TOOL_NAMES | _CODE_TOOL_NAMES else "unknown"
         signature = self.signature(tool, args)
         try:
@@ -315,9 +341,9 @@ class ReproCaseTools:
             if tool in _INPUT_TOOL_NAMES:
                 response = {"tool": tool, "ok": True, "untrusted_data": self._input(tool, args)}
             else:
-                response = self._code.call(tool, args)
+                response = self._code.call(tool, args, record_read=record_read)
         except ToolError as error:
-            response = {"tool": tool, "ok": False, "error": error.code}
+            response = error_envelope(tool, error)
         except ToolDenied:
             response = {"tool": tool, "ok": False, "error": "denied"}
         except (ToolUnavailable, OSError, TimeoutError, UnicodeError):
@@ -327,11 +353,13 @@ class ReproCaseTools:
         outcome = "ok" if response["ok"] else response.get("error")
         if outcome not in _TOOL_OUTCOMES | {"ok"}:
             outcome = "unavailable"
+        elapsed_ms = max(0, int((monotonic() - started) * 1000))
         with self._store.transaction() as connection:
             saved = code_repro_store.record_tool_call(
-                connection, self._job, self._epoch, seq=self.calls, tool=tool, outcome=outcome,
-                signature=signature, elapsed_ms=max(0, int((monotonic() - started) * 1000)), now=self._store.clock())
+                connection, self._job, self._epoch, seq=self.calls, tool=response["tool"], outcome=outcome,
+                signature=signature, elapsed_ms=elapsed_ms, now=self._store.clock())
         if not saved:
             raise RuntimeError("repro tool lost job ownership")
         self.calls += 1
+        self._trace(tool, args, response, started_at, elapsed_ms)
         return response

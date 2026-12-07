@@ -1320,7 +1320,7 @@ def _create_related_episode_inner(pipeline,q,source,answer,proof,plan,*,direct=F
     """Create the first explicitly confirmed recurrence with readback and no replay."""
     from dataclasses import replace
     from .models import Classification, Decision
-    from .issue_format import format_issue
+    from .issue_format import format_issue, plain_present
     from .followups import _recurrence_body
     from .rules_pending_store import RulesHalt
     from .ticket_templates import active
@@ -1359,7 +1359,8 @@ def _create_related_episode_inner(pipeline,q,source,answer,proof,plan,*,direct=F
             return defer()
         values=[ready.present[name].value for name in ('object','observed','work','problem','proposal') if name in ready.present]
         if not values: return defer()
-        summary=_ready_summary(ready.intent,ready.present)
+        present=plain_present(ready.present)
+        summary=_ready_summary(ready.intent,present)
         classification=Classification(ready.intent,1.0,summary[:80],summary,'medium')
     except (ValueError,KeyError,TypeError):
         return defer()
@@ -1428,7 +1429,7 @@ def _create_related_episode_inner(pipeline,q,source,answer,proof,plan,*,direct=F
             raise RulesHalt('related predecessor changed after attachment processing')
         issue=format_issue(anchor,classification,'rule',False,pipeline.config.ollama.model,
             case_messages=recurrence if direct else [*recurrence,answer],key_message_keys=tuple((m.chat_id,m.message_id) for m in recurrence),
-            max_quoted=len(recurrence)+(0 if direct else 1),details=_ready_details(ready.present),rule_id=ready.rule,
+            max_quoted=len(recurrence)+(0 if direct else 1),details=_ready_details(present),rule_id=ready.rule,
             images=found.images if found else (),documents=found.documents if found else (),notes=found.notes if found else ())
         issue=replace(issue,body=_recurrence_body(issue.body,f'https://github.com/{repo}/issues/{parent}'))
         _prewrite_lifecycle_guard(pipeline,q['topic_id'],plan,all_members,(q['batch_id'],q['ordinal']),
@@ -3081,7 +3082,9 @@ def _create_single(pipeline, source, topic, decision, evidence_messages=None, me
     from . import group_notices
     values = [decision.present[name].value for name in ('object','observed','work','problem','proposal') if name in decision.present]
     if not values or decision.intent not in ('bug','task','feedback'): raise ValueError('invalid ready facts')
-    summary = _ready_summary(decision.intent,decision.present)
+    from .issue_format import plain_present
+    present = plain_present(decision.present)  # stored facts are already sanitized; format_issue sanitizes again
+    summary = _ready_summary(decision.intent,present)
     classification = Classification(decision.intent,1.0,summary[:80],summary,'medium')
     members = list(members or [source])
     pulled = set(map(tuple, pulled_keys))
@@ -3092,7 +3095,7 @@ def _create_single(pipeline, source, topic, decision, evidence_messages=None, me
     plan = Plan(group,members,source,'rule','issue',classification,typed=True,reason=decision.rule,
                 key_ids=tuple(m.message_id for m in members) if evidence_messages is None else (),
                 evidence_messages=tuple(evidence_messages) if evidence_messages is not None else None,
-                document_reads=tuple(document_reads),details=_ready_details(decision.present),rule_id=decision.rule)
+                document_reads=tuple(document_reads),details=_ready_details(present),rule_id=decision.rule)
     lines = _related_lines(related, refs)
     if lines:
         # Add trusted references to the normal issue renderer's evidence notes

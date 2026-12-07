@@ -10,16 +10,18 @@ import tempfile
 import threading
 import time
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock, Mock, patch
 
-from tg_triage import admin, classification_log, collection_log, secret_ipc
+from tg_triage import admin, classification_log, code_repro_trace, collection_log, secret_ipc
 from tg_triage.__main__ import main
 from tg_triage.config import ConfigError, load_admin_config, load_config
+from tg_triage.router_transport import RouterReply, ToolCall
 from tg_triage.store import Store
 from tg_triage.ticket_templates import load_templates
-from tests.helpers import write_test_config
+from tests.helpers import message, write_test_config
 from tests.helpers import EXAMPLE, FAKE_HASH
 
 
@@ -735,6 +737,193 @@ class AdminServiceTests(unittest.TestCase):
         for _ in range(4):
             self.assertTrue(self.server.streams.acquire(timeout=1))
             self.addCleanup(self.server.streams.release)
+
+
+class AdminCodeReproTraceTests(unittest.TestCase):
+    """Code Repro runs written by code_repro_trace, read back through the Admin API."""
+
+    request, login, cookie, event = (AdminServiceTests.request, AdminServiceTests.login,
+                                     AdminServiceTests.cookie, AdminServiceTests.event)
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.now = NOW
+        self.db_path = self.root / "repro.sqlite3"
+        self.store = Store(self.db_path, clock=lambda: datetime.fromtimestamp(self.now, timezone.utc))
+        self.addCleanup(self.store.close)
+        for ref in (1, 2):
+            self.store.enqueue(message(ref * 10, f"tin {ref} {SCRIPT}"))
+        self.hash_path = self.root / "passwd"
+        _hash_file(self.hash_path)
+        self.server = admin.AdminServer(("127.0.0.1", 0), self.db_path, self.hash_path,
+                                        clock=lambda: self.now, session_hours=1)
+        thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.05})
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+
+    def set_job(self, job_id="job-1", *, status="running", epoch="epoch-1"):
+        """Create or move a followup job. A done job is finished, a running one is not."""
+        finished = "2026-12-07T09:05:00Z" if status == "done" else None
+        with self.store.connection:
+            changed = self.store.connection.execute(
+                "UPDATE code_repro_jobs SET status=?, worker_epoch=?, finished_at=? WHERE job_id=?",
+                (status, epoch, finished, job_id)).rowcount
+            if not changed:
+                self.store.connection.execute(
+                    """INSERT INTO code_repro_jobs (job_id, kind, repo, issue_number, append_chat_id,
+                       append_message_id, source_refs, status, worker_epoch, created_at, started_at, finished_at)
+                       VALUES (?, 'followup', 'o/r', 221, ?, 10, '[]', ?, ?, '2026-12-07T09:00:00Z',
+                               '2026-12-07T09:00:01Z', ?)""",
+                    (job_id, message().chat_id, status, epoch, finished))
+
+    def start(self, job_id="job-1", epoch="epoch-1"):
+        sources = type("Case", (), dict(sources=tuple((ref, message(ref * 10)) for ref in (1, 2))))()
+        opened = code_repro_trace.ReproTrace.open(
+            self.store, job=dict(job_id=job_id, worker_epoch=epoch, kind="followup", intent_id=None), case=sources)
+        self.assertTrue(opened.enabled)
+        return opened
+
+    def listed(self):
+        status, _, body = self.request("/api/runs", cookie=self.cookie())
+        self.assertEqual(status, 200)
+        return json.loads(body)["runs"]
+
+    def test_job_attempts_list_as_one_own_thread_that_is_never_joined_to_intake(self):
+        with self.store.connection:
+            intake = classification_log._insert_run(self.store.connection, dict(
+                created_at=self.now, turn_key="assistant:x", topic_id="topic", phase="assistant_decide",
+                batch_fingerprint="b", chat_id=message().chat_id, message_ids="[10]", id_space="message",
+                rules_fingerprint="r", final_state="READY", log_thread_id=None))
+        self.set_job(epoch="epoch-1")
+        first = self.start(epoch="epoch-1")
+        first.close("router_failure")
+        self.set_job(epoch="epoch-2")
+        second = self.start(epoch="epoch-2")
+        runs = self.listed()
+        self.assertEqual([(run["run_id"], run["phase"]) for run in runs],
+                         [(first.run_id, "code_repro"), (intake, "assistant_decide")])
+        thread = runs[0]
+        self.assertEqual((thread["latest_run_id"], thread["round_count"], thread["final_state"],
+                          thread["message_count"], thread["decided_by"]),
+                         (second.run_id, 2, "CODE_REPRO", 2, "Code"))
+        status, _, body = self.request(f"/api/runs/{first.run_id}", cookie=self.cookie())
+        rounds = json.loads(body)["rounds"]
+        self.assertEqual([(item["run"]["run_id"], item["run"]["attempt_no"]) for item in rounds],
+                         [(first.run_id, 1), (second.run_id, 2)])
+
+    def test_in_progress_follows_the_job_epoch_and_stops_when_the_run_records_its_outcome(self):
+        self.set_job(epoch="epoch-1")
+        opened = self.start(epoch="epoch-1")
+        self.assertTrue(self.listed()[0]["in_progress"])
+        opened.tool_call("seed", "find_modules", {}, dict(ok=True), 1.0, 1)
+        self.assertTrue(self.listed()[0]["in_progress"])
+        self.set_job(epoch="epoch-2")  # a newer epoch owns the job: this run is orphaned
+        self.assertFalse(self.listed()[0]["in_progress"])
+        self.set_job(epoch="epoch-1")
+        self.assertTrue(self.listed()[0]["in_progress"])
+        opened.close("ok")  # outcome recorded while the job transaction is still pending
+        self.assertFalse(self.listed()[0]["in_progress"])
+
+    def test_in_progress_is_false_once_the_job_is_done_even_if_the_run_never_closed(self):
+        self.set_job(epoch="epoch-1")
+        self.start(epoch="epoch-1")
+        self.assertTrue(self.listed()[0]["in_progress"])
+        self.set_job(status="done", epoch="epoch-1")
+        self.assertFalse(self.listed()[0]["in_progress"])
+
+    def test_in_progress_is_false_without_a_job_row_or_without_the_jobs_table(self):
+        opened = self.start(job_id="ghost", epoch="epoch-9")
+        self.assertFalse(self.listed()[0]["in_progress"])
+        with self.store.connection:
+            self.store.connection.execute("DROP TABLE code_repro_jobs")
+        self.assertFalse(self.listed()[0]["in_progress"])
+        status, _, _ = self.request(f"/api/runs/{opened.run_id}", cookie=self.cookie())
+        self.assertEqual(status, 200)
+
+    def test_detail_steps_have_the_model_and_tool_step_shape(self):
+        self.set_job()
+        opened = self.start()
+        opened.seed_step([("find_modules", {"query": "gift", "platform": "both"})], started_at=100.0,
+                         latency_ms=30, status="ok")
+        opened.tool_call("seed", "find_modules", {"platform": "both", "query": "gift"},
+                         dict(tool="find_modules", ok=True, untrusted_data={"fe_webapp": [dict(id="gift", score=12)]}),
+                         100.5, 7, ["drop_null"])
+        call = ToolCall("call_1", "read_file", '{"path":"/src/a.ts","from":null}')
+        opened.model_call("gpt-x", started_at=101.0, latency_ms=900, timeout_s=55, provider="app_server",
+                          reply=RouterReply("noi dung", (call,), "tool_calls", 11, 4, 2, 1, "gpt-x", 900, "suy luan"))
+        opened.tool_call("model", "read_file", {"path": "/src/a.ts", "from": None},
+                         dict(tool="read_file", ok=False, error="bad_args", detail="path_leading_slash",
+                              hint='Use "src/a.ts".'), 102.0, 3)
+        opened.close("ok", dict(conclusion="located", confidence="medium", platform="fe_webapp", modules=(1,),
+                                excerpts=(), questions=()), dict(model_calls=1, tool_calls=2))
+        status, _, body = self.request(f"/api/runs/{opened.run_id}", cookie=self.cookie())
+        self.assertEqual(status, 200)
+        data = json.loads(body)
+        self.assertEqual(set(data), {"run", "inputs", "steps", "rounds", "truncated"})
+        run = data["run"]
+        self.assertEqual((run["phase"], run["final_state"], run["model_calls"], run["provider"], run["model"],
+                          run["tokens_in"], run["tokens_out"], run["message_refs"], run["in_progress"]),
+                         ("code_repro", "CODE_REPRO", 1, "app_server", "gpt-x", 11, 4, [1, 2], False))
+        self.assertEqual(run["outcomes"], [dict(outcome="ok", conclusion="located", confidence="medium",
+                                                platform="fe_webapp", modules=1, excerpts=0, questions=0,
+                                                counters=dict(model_calls=1, tool_calls=2))])
+        self.assertEqual([row["message_id"] for row in data["inputs"]], [10, 20])
+        seed, seed_tool, model, tool = data["steps"]
+        self.assertEqual({key: seed[key] for key in (*admin.MODEL_FIELDS, "kind", "tool_calls")},
+                         dict(seq=0, started_at=100.0, link="listener", model="Bước 1 · Listener", latency_ms=30,
+                              timeout_s=None, finish_reason="tool_calls", prompt_tokens=0, completion_tokens=0,
+                              reasoning_tokens=None, reasoning_text=None, content_text="ok", error_class=None,
+                              schema_error_kind=None, kind="model",
+                              tool_calls=[dict(id="seed-1", name="find_modules",
+                                               arguments='{"platform":"both","query":"gift"}')]))
+        self.assertGreater(seed_tool["result_bytes"], 0)
+        self.assertEqual(seed_tool, dict(
+            kind="tool", seq=0, started_at=100.5, tool="find_modules", args={"platform": "both", "query": "gift"},
+            result=dict(phase="seed", error=None, detail=None, hint=None, normalized=["drop_null"],
+                        summary=dict(modules=dict(fe_webapp=[dict(id="gift", score=12)]))),
+            result_bytes=seed_tool["result_bytes"], latency_ms=7, error=None))
+        self.assertEqual({key: model[key] for key in ("seq", "link", "model", "prompt_tokens", "completion_tokens",
+                                                      "reasoning_tokens", "reasoning_text", "content_text",
+                                                      "finish_reason", "timeout_s")},
+                         dict(seq=1, link="app_server", model="gpt-x", prompt_tokens=11, completion_tokens=4,
+                              reasoning_tokens=2, reasoning_text="suy luan", content_text="noi dung",
+                              finish_reason="tool_calls", timeout_s=55.0))
+        self.assertEqual(model["tool_calls"], [dict(id="call_1", name="read_file",
+                                                    arguments='{"from":null,"path":"/src/a.ts"}')])
+        self.assertEqual((tool["kind"], tool["seq"], tool["tool"], tool["args"], tool["error"], tool["latency_ms"]),
+                         ("tool", 1, "read_file", {"from": None, "path": "/src/a.ts"},
+                          "bad_args:path_leading_slash", 3))
+        self.assertEqual(tool["result"], dict(phase="model", error="bad_args", detail="path_leading_slash",
+                                              hint='Use "src/a.ts".', normalized=[], summary={}))
+        self.assertEqual(run["tool_calls"], 2)
+
+    def next_event(self, response, name, run_id):
+        """The next event about this run; events of other runs would fail the name check."""
+        event, _, data = self.event(response)
+        self.assertEqual((event, data["latest_run_id"]), (name, run_id))
+        return data
+
+    def test_stream_reports_run_updated_when_latency_or_model_calls_change(self):
+        self.set_job()
+        _, response = self.request("/api/stream", cookie=self.cookie(), stream=True)
+        self.assertEqual(self.event(response)[0], "hello")
+        opened = self.start()
+        created = self.next_event(response, "run.created", opened.run_id)
+        self.assertEqual((created["phase"], created["final_state"], created["in_progress"], created["model_calls"]),
+                         ("code_repro", "CODE_REPRO", True, 0))
+        opened.tool_call("seed", "find_modules", {}, dict(ok=True), 1.0, 1)
+        after_tool = self.next_event(response, "run.updated", opened.run_id)
+        self.assertGreater(after_tool["latency_ms"], created["latency_ms"])
+        self.assertEqual((after_tool["model_calls"], after_tool["tool_calls"]), (0, 1))
+        opened.model_call("gpt-x", started_at=2.0, reply=RouterReply(None, (), "stop", 1, 1, None, 0, "gpt-x", 5))
+        after_model = self.next_event(response, "run.updated", opened.run_id)
+        self.assertEqual(after_model["model_calls"], 1)
+        self.assertGreater(after_model["latency_ms"], after_tool["latency_ms"])
+        opened.close("router_failure")
+        closed = self.next_event(response, "run.updated", opened.run_id)
+        self.assertEqual((closed["error_class"], closed["in_progress"]), ("router_failure", False))
 
 
 class AdminCommandTests(unittest.TestCase):

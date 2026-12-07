@@ -103,16 +103,19 @@ class Issue:
     labels: tuple[str, ...]
 
 
-def sanitize(value: str, *, inline=False) -> str:
+def sanitize(value: str, *, inline=False, escape_html=True) -> str:
     # Keep line boundaries only inside the original-message blockquote. Inline
     # fields collapse whitespace before Cc removal so tabs cannot join words.
+    # `escape_html=False` is only for the issue title: GitHub shows a title as plain text, so an
+    # entity there would be printed literally. Mentions, references and Markdown stay neutralized.
     if inline:
         value = " ".join(value.split())
     value = "".join(
         ch for ch in value
         if ((ch == "\n" and not inline) or unicodedata.category(ch) != "Cc")
         and not ("‪" <= ch <= "‮" or "⁦" <= ch <= "⁩"))
-    value = html.escape(value, quote=False)
+    if escape_html:
+        value = html.escape(value, quote=False)
     value = value.replace("@", "@​")
     value = re.sub(r"#(?=\d)", "#​", value)
     value = re.sub(r"(?i)(gh-)(?=\d)", r"\1" + "​", value)
@@ -123,6 +126,36 @@ def sanitize(value: str, *, inline=False) -> str:
     # and clickable links. The code-generated Telegram link bypasses sanitizing.
     value = re.sub(r"([\\`*_\[\]()!|])", r"\\\1", value)
     return value
+
+
+_UNESCAPE_MARKDOWN = re.compile(r"\\([\\`*_\[\]()!|])")
+_UNESCAPE_ENTITY = re.compile(r"&(lt|gt|amp);")
+
+
+def plain_inline(value):
+    """Undo `sanitize(value, inline=True)` for a value that was already sanitized once.
+
+    The assistant guard stores facts after `sanitize`; `format_issue` sanitizes them again, so
+    `>` ended up as `&amp;gt;`. The inverse is returned only when sanitizing it reproduces the
+    input, allowing for redaction placeholders inserted after sanitizing. Other formats come back
+    unchanged. The renderer still sanitizes the returned value before publishing.
+    """
+    if not isinstance(value, str):
+        return value
+    plain = _UNESCAPE_MARKDOWN.sub(r"\1", value)
+    plain = re.sub(r"(?i)(www)\u200b(?=\.)", r"\1", plain)
+    plain = plain.replace(":\u200b//", "://").replace("github\u200b.com/", "github.com/")
+    plain = re.sub(r"(?i)(gh-)\u200b(?=\d)", r"\1", plain)
+    plain = re.sub(r"#\u200b(?=\d)", "#", plain)
+    plain = plain.replace("@\u200b", "@")
+    plain = _UNESCAPE_ENTITY.sub(lambda match: {"lt": "<", "gt": ">", "amp": "&"}[match[1]], plain)
+    expected = _PLACEHOLDER.sub(lambda match: sanitize(match[0], inline=True), value)
+    return plain if sanitize(plain, inline=True) in (value, expected) else value
+
+
+def plain_present(present):
+    """`plain_inline` over the `value` of each fact of a stored decision (name -> Field)."""
+    return {name: replace(field, value=plain_inline(field.value)) for name, field in present.items()}
 
 
 def telegram_link(message: IncomingMessage) -> str | None:
@@ -265,10 +298,11 @@ def strip_image_marker(value) -> str:
     return _trim_edges(" ".join(cleaned.split()))
 
 
-def _first_message_line(messages) -> str:
+def _first_message_line(messages, clean=None) -> str:
     """First non-empty original-message text (marker removed), for a title the model left empty."""
+    clean = clean or _clean_line
     for item in messages:
-        text = _clean_line(strip_image_marker(item.text))
+        text = clean(strip_image_marker(item.text))
         if text:
             return text
     return ""
@@ -310,6 +344,11 @@ def document_label(name, fallback="tài liệu") -> str:
 
 def _clean_line(value) -> str:
     return redact(sanitize(value, inline=True)) if isinstance(value, str) else ""
+
+
+def _clean_title(value) -> str:
+    # Q5 (Owner 2026-12-07): no HTML entities in a title; mention/reference/Markdown guards stay.
+    return redact(sanitize(value, inline=True, escape_html=False)) if isinstance(value, str) else ""
 
 
 TIME_FORMAT = "%d/%m %H:%M"
@@ -440,17 +479,17 @@ def format_issue(message: IncomingMessage, classification: Classification | None
     if needs_human:
         typed = (clarify is not None and classification is not None and classification.is_valid()
                  and classification.type in TICKET_TYPES)
-        given_title = _clean_line(strip_image_marker(text[0])) if text else ""
+        given_title = _clean_title(strip_image_marker(text[0])) if text else ""
         given_summary = _clean_line(strip_image_marker(text[1])) if text else ""
         prefix = f"[{classification.type}] " if typed else "[cần phân loại] "
-        title = prefix + (given_title or _first_message_line(fallback_messages) or NO_TITLE_LINE)
+        title = prefix + (given_title or _first_message_line(fallback_messages, _clean_title) or NO_TITLE_LINE)
         summary = given_summary or active().render('_common.md', 'fallback.summary_needs_human')
         labels = ((classification.type, "triage", "needs-human", "source:telegram") if typed
                   else ("needs-human", "source:telegram"))
     else:
         title = f"[{classification.type}] " + (
-            _clean_line(strip_image_marker(classification.title))
-            or _first_message_line(fallback_messages) or NO_TITLE_LINE)
+            _clean_title(strip_image_marker(classification.title))
+            or _first_message_line(fallback_messages, _clean_title) or NO_TITLE_LINE)
         summary = _clean_line(strip_image_marker(classification.summary)) or active().render('_common.md', 'fallback.summary')
         labels = (classification.type, "triage", "source:telegram")
     title = title.replace("\n", " ")[:80]

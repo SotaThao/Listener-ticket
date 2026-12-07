@@ -9,7 +9,7 @@ from agentfleet_common.ai_transport import redact as redact_provider
 
 from . import rules_creation_store as creation
 from .decision_rules import Field
-from .issue_format import redact, redact_public_ticket_text, sanitize
+from .issue_format import plain_inline, redact, redact_public_ticket_text, sanitize
 from .store import _aware, _to_message
 
 WINDOW = timedelta(minutes=10)
@@ -183,7 +183,7 @@ def _upcoming_candidates(store, bounds):
         if binding is None:
             continue
         plan, source, keys = binding
-        facts = {name: replace(field, value=redact_public_ticket_text(redact_provider(field.value)))
+        facts = {name: replace(field, value=redact_public_ticket_text(redact_provider(plain_inline(field.value))))
                  for name, field in ((name, Field(**value)) for name, value in plan['present'].items())}
         title = _text(_ready_summary(plan['intent'], facts), MAX_TITLE_CHARS)
         result.append(dict(kind='upcoming', intent_id=intent['intent_id'], plan_sha=intent['plan_sha'],

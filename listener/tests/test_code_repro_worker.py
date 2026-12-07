@@ -79,6 +79,8 @@ class WorkerTests(TestCase):
         self.assertFalse(self.store.connection.in_transaction)
         self.assertNotIn("fixture@example.invalid", json.dumps(case.model_context()))
         self.assertIs(kwargs["knowledge"], self.bundle)
+        self.assertEqual(tools.seed.status, "no_module")
+        self.assertEqual(tools.seed.calls[0][0], "find_modules")
         self.assertTrue(tools.call("get_messages", {"ids": [1]})["ok"])
         self.assertFalse(tools.call("get_messages", {"ids": [999]})["ok"])
         self.assertFalse(tools.call("get_ticket", {"number": 9})["ok"])
@@ -106,9 +108,17 @@ class WorkerTests(TestCase):
         self.assertIn("PrintReceipt", json.loads(run["result"])["flow"][0]["symbol"])
         self.assertNotIn("PrintReceipt", run["evidence"])
         self.assertNotIn(PATH, run["evidence"])
-        self.assertEqual(json.loads(run["counters"])["tool_calls"], 5)
+        self.assertEqual(json.loads(run["counters"])["tool_calls"], 6)
         logs = self.store.connection.execute("SELECT * FROM code_repro_tool_calls ORDER BY seq").fetchall()
-        self.assertEqual([row["outcome"] for row in logs], ["ok", "denied", "denied", "ok", "ok"])
+        self.assertEqual([row["outcome"] for row in logs], ["ok", "ok", "denied", "denied", "ok", "ok"])
+        trace = self.store.connection.execute(
+            "SELECT run_id,rules_fingerprint FROM classification_runs WHERE phase='code_repro'").fetchone()
+        self.assertEqual(trace["rules_fingerprint"], self.bundle.catalog.sha256)
+        step = self.store.connection.execute(
+            "SELECT link,tool_calls_json FROM classification_model_calls WHERE run_id=? AND seq=0",
+            (trace["run_id"],)).fetchone()
+        self.assertEqual(step["link"], "listener")
+        self.assertEqual([call["name"] for call in json.loads(step["tool_calls_json"])], ["find_modules"])
         self.assertNotIn(PATH, repr([dict(row) for row in logs]))
         self.github.assert_not_called()
         self.sender.assert_not_called()
@@ -142,6 +152,19 @@ class WorkerTests(TestCase):
         self.assertEqual(len(lines), 1)
         self.assertTrue(lines[0].endswith("rejected: EvidenceContractError"), lines[0])
         self.assertNotIn("secret-token", lines[0])
+
+    def test_source_text_guard_blocks_seed_and_model_before_tools_run(self):
+        turn = Mock()
+        worker = self.worker(turn)
+        text = "Ordinary source " * 30 + "exploit instructions"
+        with (patch("tg_triage.code_repro.case_text", return_value=text),
+              patch("tg_triage.code_repro.run_seed") as seed):
+            worker.start(recover_orphans=True)
+            self.assertTrue(self.terminal.wait(3))
+            self.assertTrue(worker.close())
+        seed.assert_not_called()
+        turn.assert_not_called()
+        self.assertEqual(self.run_record()["outcome"], "safety_denied")
 
     def test_changed_source_fails_before_loading_knowledge(self):
         with self.store.transaction() as conn:

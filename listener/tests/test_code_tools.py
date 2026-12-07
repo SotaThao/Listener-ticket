@@ -154,19 +154,36 @@ class CaseToolsTests(unittest.TestCase):
         self.assertNotIn("fixture", one)
         self.assertTrue(self.select()["ok"])
         self.assertNotEqual(one, self.tools.signature("search_code", args))
-        for tool, args, expected in (
-            ("ghp_FAKEtool", {}, "bad_args"),
-            ("search_code", dict(target="be", query="x" * 201), "bad_args"),
-            ("search_code", dict(target="be", query="DB_PASSWORD=fake"), "denied"),
-            ("read_file", {"target": "be", "path": "src/Fake.txt", "from": True}, "bad_args"),
-            ("read_file", dict(target="be", path="../outside.txt"), "bad_args"),
-            ("read_file", dict(target="be", path="src/.ENV"), "denied"),
-            ("read_file", dict(target="be", path="other/file.txt"), "out_of_scope"),
+        for tool, args, expected, detail in (
+            ("ghp_FAKEtool", {}, "bad_args", "unknown_tool"),
+            ("search_code", dict(target="be", query="x" * 201), "bad_args", "invalid_query"),
+            ("search_code", dict(target="be", query="DB_PASSWORD=fake"), "denied", "secret_query"),
+            ("read_file", {"target": "be", "path": "src/Fake.txt", "from": True}, "bad_args", "invalid_from"),
+            ("read_file", dict(target="be", path="../outside.txt"), "bad_args", "invalid_path"),
+            ("read_file", dict(target="be", path="src/.ENV"), "denied", "denied_path"),
+            ("read_file", dict(target="be", path="other/file.txt"), "out_of_scope", "outside_modules"),
         ):
             with self.subTest(tool=tool, expected=expected):
                 response = self.tools.call(tool, args)
                 self.assertEqual(response, dict(
-                    tool=tool if tool != "ghp_FAKEtool" else "unknown", ok=False, error=expected))
+                    tool=tool if tool != "ghp_FAKEtool" else "unknown", ok=False, error=expected,
+                    detail=detail, hint=response["hint"]))
+                self.assertTrue(response["hint"])
+
+    def test_normalized_arguments_share_signature_but_distinct_errors_do_not(self):
+        self.assertTrue(self.select()["ok"])
+        legacy = {"platform": "backend", "file_path": "/src/Fake.txt/", "start_line": "0", "to": None}
+        canonical = {"target": "be", "path": "src/Fake.txt", "from": 1}
+        self.assertEqual(self.tools.signature("read_file", legacy), self.tools.signature("read_file", canonical))
+        page = self.tools.call("read_file", legacy)
+        self.assertTrue(page["ok"], page)
+        self.assertGreaterEqual(len(page["normalized"]), 4)
+        self.assertTrue(self.search(cursor=None)["ok"])
+        invalid_a = dict(canonical, path="../first.txt")
+        invalid_b = dict(canonical, path="../second.txt")
+        self.assertNotEqual(self.tools.signature("read_file", invalid_a), self.tools.signature("read_file", invalid_b))
+        for args in (invalid_a, invalid_b):
+            self.assertEqual(self.tools.call("read_file", args)["detail"], "invalid_path")
 
     def test_selection_cap_and_find_modules_does_not_select(self):
         self.assertEqual(self.tools._repo_scope_reason("be"), "no_selection")

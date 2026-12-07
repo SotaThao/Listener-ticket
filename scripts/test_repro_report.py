@@ -16,8 +16,9 @@ report = importlib.util.module_from_spec(loader)
 loader.loader.exec_module(report)
 
 NOW = datetime(2026, 12, 6, 12, 0, tzinfo=timezone.utc)
-# Column names and types follow Store.init (model_usage) and code_repro_store.init_store /
-# rules_creation_store.init_store; CHECK and FOREIGN KEY clauses are left out on purpose.
+# Column names and types follow Store.init (model_usage), code_repro_store.init_store /
+# rules_creation_store.init_store and classification_log.init_store (only the columns the report reads
+# for the capture tables); CHECK and FOREIGN KEY clauses are left out on purpose.
 SCHEMA = {
     'model_usage': """CREATE TABLE model_usage (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -38,6 +39,11 @@ SCHEMA = {
         append_message_id INTEGER, source_refs TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'queued',
         worker_epoch TEXT, crash_attempts INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL,
         started_at TEXT, finished_at TEXT)""",
+    'classification_runs': """CREATE TABLE classification_runs (
+        run_id INTEGER PRIMARY KEY AUTOINCREMENT, created_at REAL NOT NULL, phase TEXT NOT NULL)""",
+    'classification_tool_calls': """CREATE TABLE classification_tool_calls (
+        run_id INTEGER NOT NULL, seq INTEGER NOT NULL, tool TEXT NOT NULL, error TEXT, result_json TEXT,
+        PRIMARY KEY(run_id, seq))""",
     'rules_creation_intents': """CREATE TABLE rules_creation_intents (
         intent_id TEXT NOT NULL PRIMARY KEY, topic_id TEXT NOT NULL, caller TEXT NOT NULL,
         repo TEXT NOT NULL, state TEXT NOT NULL, write_kind TEXT, created_at TEXT NOT NULL,
@@ -227,6 +233,76 @@ class ReportTests(unittest.TestCase):
                       'not_found=0 (0.0%) other=0 (0.0%)', out)
         self.assertNotIn(SECRET_TEXT, out)
 
+    def capture_database(self):
+        self.build('classification_runs', 'classification_tool_calls')
+        self.insert('INSERT INTO classification_runs (run_id, created_at, phase) VALUES (?,?,?)', [
+            (1, epoch(5, 10), 'code_repro'), (2, epoch(6, 9), 'code_repro'),
+            (3, epoch(6, 9), 'assistant_decide'), (4, epoch(1, 9), 'code_repro')])
+
+        def result(phase):
+            return json.dumps({'phase': phase, 'error': None, 'summary': {'note': SECRET_TEXT}})
+
+        self.insert('INSERT INTO classification_tool_calls (run_id, seq, tool, error, result_json) VALUES (?,?,?,?,?)', [
+            (1, 0, 'find_modules', None, result('seed')),
+            (1, 1, 'read_file', 'bad_args:missing_path', result('model')),
+            (1, 2, 'read_file', 'bad_args:missing_path', result('model')),
+            (1, 3, 'read_file', None, result('model')),
+            (2, 0, 'list_dir', 'duplicate_call', result('model')),
+            (2, 1, 'list_dir', 'Weird ' + SECRET_TEXT, 'not json ' + SECRET_TEXT),
+            (2, 2, 'Bad Tool ' + SECRET_TEXT, None, result(SECRET_TEXT)),
+            (3, 0, 'get_ticket', None, result('model')),
+            (4, 0, 'read_file', 'bad_args', result('model'))])
+
+    def test_tool_calls_are_counted_by_day_phase_tool_and_error_from_the_capture(self):
+        self.capture_database()
+        code, out, err = self.run_report('--days', '3')
+        self.assertEqual((code, err), (0, ''))
+        self.assertIn('Tool calls in the Code Repro capture, by step kind (phase), tool and error (counts only)', out)
+        self.assertIn('  2026-12-05  model read_file: bad_args:missing_path=2 ok=1\n', out)
+        self.assertIn('  2026-12-05  seed find_modules: ok=1\n', out)
+        self.assertIn('  2026-12-06  model list_dir: duplicate_call=1\n', out)
+        self.assertIn('  2026-12-06  other list_dir: other=1\n', out)
+        self.assertIn('  2026-12-06  other other: ok=1\n', out)
+        # Another phase and a run before the window never count.
+        self.assertNotIn('get_ticket', out)
+        self.assertNotIn('2026-12-01', out)
+        self.assertNotIn(SECRET_TEXT, out + err)
+
+    def test_tool_call_statistics_are_na_without_the_capture_tables_and_none_without_rows(self):
+        self.build('model_usage')
+        _, out, _ = self.run_report()
+        self.assertRegex(out, r'Tool calls in the Code Repro capture[^\n]*\n  n/a\n')
+        self.path.unlink()
+        self.build('classification_runs', 'classification_tool_calls')
+        _, out, _ = self.run_report()
+        self.assertRegex(out, r'Tool calls in the Code Repro capture[^\n]*\n  none\n')
+
+    def test_tool_call_statistics_read_what_the_real_trace_writes(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'listener' / 'src'))
+        try:
+            from tg_triage import code_repro_trace
+            from tg_triage.models import IncomingMessage
+            from tg_triage.store import Store
+        except ImportError as error:
+            self.skipTest(f'Listener package not importable here: {error.name}')
+        finally:
+            sys.path.pop(0)
+        store = Store(self.path, clock=lambda: datetime(2026, 12, 6, 10, tzinfo=timezone.utc))
+        sources = type('Case', (), dict(sources=((1, IncomingMessage(-100, 7, NOW, 'Sender', 'text')),)))()
+        opened = code_repro_trace.ReproTrace.open(
+            store, job=dict(job_id='job-1', worker_epoch='epoch-1', kind='followup', intent_id=None), case=sources)
+        self.assertTrue(opened.enabled)
+        opened.tool_call('seed', 'find_modules', {'query': 'q'}, dict(ok=True, untrusted_data={'be': []}), 1.0, 1)
+        opened.tool_call('model', 'read_file', {'path': '/a'},
+                         dict(ok=False, error='bad_args', detail='path_leading_slash'), 2.0, 1)
+        opened.tool_call('model', 'read_file', {'path': 'a'}, dict(ok=True), 3.0, 1)
+        opened.close('ok')
+        store.close()
+        code, out, err = self.run_report()
+        self.assertEqual((code, err), (0, ''))
+        self.assertIn('  2026-12-06  model read_file: bad_args:path_leading_slash=1 ok=1\n', out)
+        self.assertIn('  2026-12-06  seed find_modules: ok=1\n', out)
+
     def test_default_window_is_one_day(self):
         self.full_database()
         code, out, _ = self.run_report()
@@ -248,7 +324,8 @@ class ReportTests(unittest.TestCase):
         code, out, err = self.run_report()
         self.assertEqual((code, err), (0, ''))
         self.assertIn('2026-12-06  ok=1 | rate_limited=0 auth=0', out)
-        for title in ('Code repro runs by outcome', 'Run duration', 'Issues created', 'published Evidence'):
+        for title in ('Code repro runs by outcome', 'Run duration', 'Tool calls in the Code Repro capture',
+                      'Issues created', 'published Evidence'):
             self.assertRegex(out, title + r'[^\n]*\n  n/a\n')
 
     def test_empty_database_prints_none_not_na_for_existing_tables(self):

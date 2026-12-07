@@ -20,6 +20,7 @@ p8 = import_module('eval-assistant-p8')
 
 from router_usage import RouterUsageError, UsageWindow, add_db_argument, print_usage
 from tg_triage import router_transport
+from tg_triage.classification_log import PHASE_CODE_REPRO
 from tg_triage.store import Store, _to_message
 
 
@@ -167,8 +168,10 @@ def run_replay(*, db, config, limit=200, out, runtime_factory=None, pack_mode='f
             with closing(sqlite3.connect(uri, uri=True)) as original:
                 original.row_factory = sqlite3.Row
                 original.execute('PRAGMA query_only=ON')
-                batches = original.execute('SELECT * FROM classification_runs ORDER BY run_id DESC LIMIT ?',
-                                           (limit,)).fetchall()
+                # Code Repro runs carry no classifier input to replay.
+                batches = original.execute('SELECT * FROM classification_runs WHERE phase<>? '
+                                           'ORDER BY run_id DESC LIMIT ?',
+                                           (PHASE_CODE_REPRO, limit)).fetchall()
                 with output.open('a' if append_output else 'w', encoding='utf-8') as artifact:
                     for batch in batches:
                         window.start()

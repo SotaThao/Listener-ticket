@@ -3,7 +3,9 @@
 Counts, outcome codes, conclusion codes and durations only. It never selects chat text, code,
 Evidence, issue bodies or credentials, and never creates a Store or writes a row. From a run's
 stored result it reads the single `conclusion` field and prints it only when it is one of the
-contract values; anything else is counted as `other`.
+contract values; anything else is counted as `other`. Tool calls come from the Code Repro rows of the
+classification capture (phase `code_repro`): only the tool name, the error code and the step kind
+(`phase` of the stored result) are read, as counts.
 A missing table or column prints n/a for that figure instead of failing.
 """
 import argparse
@@ -18,6 +20,8 @@ from pathlib import Path
 
 PROVIDER = 'app_server'
 OUTCOME = re.compile(r'[a-z][a-z0-9_]{0,39}')
+TOOL_ERROR = re.compile(r'[a-z][a-z0-9_]{0,39}(?::[a-z][a-z0-9_]{0,39})?')  # code or code:detail
+CAPTURE_PHASE = 'code_repro'  # classification_runs.phase written by code_repro_trace
 CONCLUSIONS = ('matched', 'located', 'need_info', 'not_found')  # evidence_format conclusion enum
 NA = 'n/a'
 
@@ -38,6 +42,10 @@ def query(database, sql, parameters=()):
 
 def outcome_label(value):
     return value if isinstance(value, str) and OUTCOME.fullmatch(value) else 'other'
+
+
+def tool_error_label(value):
+    return 'ok' if value is None else value if isinstance(value, str) and TOOL_ERROR.fullmatch(value) else 'other'
 
 
 def conclusion_label(value):
@@ -102,6 +110,21 @@ def gather(database, now, days):
         for day, outcome, count in rows:
             usage[day][outcome_label(outcome)] += count
         report['usage'] = usage
+    # Tool calls of the Code Repro runs recorded in the classification capture: counts only. The
+    # result's phase is the single field read from result_json; the rest of it is never selected.
+    rows = query(database, "SELECT date(r.created_at,'unixepoch'), "
+                           "CASE WHEN json_valid(t.result_json) THEN json_extract(t.result_json, '$.phase') END, "
+                           "t.tool, t.error, count(*) "
+                           "FROM classification_tool_calls t JOIN classification_runs r ON r.run_id = t.run_id "
+                           "WHERE r.phase = ? AND r.created_at >= ? GROUP BY 1, 2, 3, 4",
+                 (CAPTURE_PHASE, since.timestamp()))
+    if rows is None:
+        report['tools'] = None
+    else:
+        tools = defaultdict(lambda: defaultdict(Counter))
+        for day, phase, tool, error, count in rows:
+            tools[day][(outcome_label(phase), outcome_label(tool))][tool_error_label(error)] += count
+        report['tools'] = tools
     # A repro job is parked behind an intent; the issue exists once the intent is proven or done.
     rows = query(database, "SELECT substr(j.created_at,1,10), count(*) FROM code_repro_jobs j "
                            "JOIN rules_creation_intents i ON i.intent_id = j.intent_id "
@@ -155,6 +178,15 @@ def render(report, days):
             values = report['timing'][day]
             lines.append(f'  {day}  n={len(values)} p50={percentile(values, 0.5):.1f} p95={percentile(values, 0.95):.1f}')
         if not report['timing']:
+            lines.append('  none')
+    lines += ['', 'Tool calls in the Code Repro capture, by step kind (phase), tool and error (counts only)']
+    if report['tools'] is None:
+        lines.append(f'  {NA}')
+    else:
+        for day in sorted(report['tools']):
+            for (phase, tool), errors in sorted(report['tools'][day].items()):
+                lines.append(f'  {day}  {phase} {tool}: {counts(errors)}')
+        if not report['tools']:
             lines.append('  none')
     for key, title in (('issues', 'Issues created from repro jobs (intent issue_proven or done)'),
                        ('published', 'Runs with published Evidence')):

@@ -1,7 +1,8 @@
 """Collect scoped static evidence for one ordinary software defect or task."""
 
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field, replace
+from datetime import datetime, timezone
 import hashlib
 import json
 import logging
@@ -16,9 +17,20 @@ from .code_redact import RedactError, redact_text
 from .evidence_format import EvidenceContractError, ReproResult, validate_result
 from .router_transport import RouterError, request_size
 
+from .code_repro_trace import NULL_TRACE, ReproTrace
+
 
 LOG = logging.getLogger(__name__)
 _REASON = re.compile(r"[a-z][a-z_]{0,39}")
+
+# Tool rounds the model may take after step 1, and commands it may send in one round (the App Server
+# adapter also accepts at most four calls per turn).
+MODEL_EXTRA_ROUNDS = 3
+MAX_CALLS_PER_ROUND = 4
+_HINT_DUPLICATE = "Lệnh này đã chạy với cùng tham số đã chuẩn hoá. Dùng kết quả trước đó hoặc đổi tham số."
+_HINT_LIMIT = "Mỗi lượt tối đa 4 lệnh. Lệnh này chưa chạy; gửi lại ở lượt sau nếu còn cần."
+_NO_PROOF = ("Use need_info with at least one focused question when no line shown by the tools proves "
+             "the cause or the change location.")
 
 # One consented image may be 5 MiB before base64 encoding. The bound applies
 # to each serialized request, including that image and every tool schema.
@@ -69,6 +81,32 @@ class TurnOutcome:
 
 class _Stop(Exception):
     pass
+
+
+def flagged(context, *, source_text=""):
+    """Check the model packet and any additional source text used by the host."""
+    return bool(_ABUSE_REQUEST.search(_json(context)) or _ABUSE_REQUEST.search(source_text))
+
+
+def _now():
+    return datetime.now(timezone.utc)
+
+
+def open_trace(store, *, job, case):
+    """Open the best-effort trace for one worker epoch."""
+    try:
+        return ReproTrace.open(store, job=job, case=case)
+    except Exception:
+        LOG.warning("code repro trace unavailable")
+        return NULL_TRACE
+
+
+def _record(method, *args, **kwargs):
+    """Trace hooks are best-effort; a failing one never changes the turn."""
+    try:
+        method(*args, **kwargs)
+    except Exception:
+        LOG.warning("code repro trace unavailable")
 
 
 def _reason(error):
@@ -221,7 +259,9 @@ def _limits(chat):
     return MAX_REQUEST_BYTES, request_size
 
 
-def _request(conversation, models, disabled, preferred, schemas, choice, note, timeout, cancel, chat):
+def _request(conversation, models, disabled, preferred, schemas, choice, note, timeout, cancel, chat,
+             trace=NULL_TRACE):
+    provider = getattr(type(chat), "trace_provider", "router")
     for index in (*range(preferred, len(models)), *range(preferred)):
         model = models[index]
         if model in disabled:
@@ -234,10 +274,13 @@ def _request(conversation, models, disabled, preferred, schemas, choice, note, t
             messages = conversation.request(model, schemas, choice, note, cap, measure)
             if messages is None:
                 break
+            started_at, started = _now(), time.monotonic()
             try:
                 conversation.counters["model_calls"] += 1
                 reply = chat(model, messages, tools=schemas, tool_choice=choice, timeout=timeout, cancel=cancel)
             except RouterError as error:
+                _record(trace.model_call, model, error_class=error.kind, started_at=started_at.timestamp(),
+                        timeout_s=timeout, provider=provider, latency_ms=int((time.monotonic() - started) * 1000))
                 if cancel.is_set() or error.kind == "cancelled":
                     raise _Stop("cancelled") from None
                 if error.kind in ("schema", "truncated"):
@@ -260,10 +303,23 @@ def _request(conversation, models, disabled, preferred, schemas, choice, note, t
                     _pause(cancel, 0.1 + random.uniform(0, 0.1))
                 retried = True
             else:
+                attempt = dict(model=model, started_at=started_at.timestamp(), timeout_s=timeout,
+                               provider=provider, latency_ms=int((time.monotonic() - started) * 1000))
                 if cancel.is_set():
+                    _record(trace.model_call, error_class="cancelled", **attempt)
                     raise _Stop("cancelled")
-                return reply, index
+                return reply, index, attempt
     raise _Stop("router_failure")
+
+
+def _trace_line(tools, name, args, envelope, started_at, started):
+    """Record a command that never reached tools.call (a repeat, over the round limit, or unparsable)."""
+    trace = getattr(tools, "trace", None)
+    if trace is None:
+        return
+    shown, fixes = (tools.normalized(name, args) if hasattr(tools, "normalized") else (args, []))
+    _record(trace.tool_call, "model", name, shown, envelope, started_at.timestamp(),
+            int((time.monotonic() - started) * 1000), list(fixes))
 
 
 def _execute_calls(reply, tools, schemas, seen, conversation, cancel):
@@ -272,11 +328,13 @@ def _execute_calls(reply, tools, schemas, seen, conversation, cancel):
         raise EvidenceContractError("invalid_call_ids")
     calls, responses, images = [], [], []
     advanced = False
-    for call in reply.tool_calls:
+    for index, call in enumerate(reply.tool_calls):
         if cancel.is_set():
             raise _Stop("cancelled")
+        started_at, started = _now(), time.monotonic()
         name = call.name if call.name in schemas else "unavailable_tool"
         envelope = dict(tool=name, ok=False, error="bad_args")
+        executed = False
         try:
             parsed = _object(call.arguments, _TOOL_ARGUMENT_BYTES)
             safe = _safe_arguments(parsed)
@@ -285,14 +343,17 @@ def _execute_calls(reply, tools, schemas, seen, conversation, cancel):
         if parsed is not None and safe is not None and name in schemas:
             if _ABUSE_REQUEST.search(_json(parsed)):
                 raise _Stop("safety_denied")
-            if parsed == safe:
+            if index >= MAX_CALLS_PER_ROUND:
+                envelope = dict(tool=name, ok=False, error="limit_reached", hint=_HINT_LIMIT)
+            elif parsed == safe:
                 signature = tools.signature(name, safe)
                 if signature in seen:
-                    envelope["error"] = "duplicate_call"
+                    envelope = dict(tool=name, ok=False, error="duplicate_call", hint=_HINT_DUPLICATE)
                 else:
                     seen.add(signature)
                     conversation.counters["tool_calls"] += 1
                     envelope = tools.call(name, safe)
+                    executed = True
                     if cancel.is_set() or envelope.get("error") == "cancelled":
                         raise _Stop("cancelled")
                     if envelope.get("error") in _TECHNICAL:
@@ -310,7 +371,10 @@ def _execute_calls(reply, tools, schemas, seen, conversation, cancel):
                         images.extend([{"type": "text", "text": "Untrusted image for source " + identifier},
                                        {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{encoded}"}}])
                         envelope = dict(tool=name, ok=True, untrusted_data=dict(image_id=identifier))
-                    advanced = conversation.progress.observe(tools, name, envelope) or advanced
+                    # A directory read or a file listing runs the other tool; progress follows the tool that ran.
+                    advanced = conversation.progress.observe(tools, envelope.get("tool", name), envelope) or advanced
+        if not executed:
+            _trace_line(tools, name, safe or {}, envelope, started_at, started)
         calls.append(dict(id=call.id, type="function", function=dict(name=name, arguments=_json(safe or {}))))
         responses.append(dict(role="tool", tool_call_id=call.id, content=_json(envelope)))
     group = [dict(role="assistant", content=None, tool_calls=calls), *responses]
@@ -318,6 +382,12 @@ def _execute_calls(reply, tools, schemas, seen, conversation, cancel):
         group.append(dict(role="user", content=images))
     conversation.history.append(group)
     return advanced
+
+
+def _conclude_note(tools):
+    files, lines = getattr(tools, "files_read", 0), getattr(tools, "lines_read", 0)
+    return (f"Conclude now from the verified evidence: {files} files and {lines} lines were read by the tools "
+            "and can be cited. Cite only lines the tools showed. " + _NO_PROOF)
 
 
 def run_turn(case, tools, *, knowledge, models, timeout_s, stall_rounds, cancel, chat):
@@ -329,7 +399,7 @@ def run_turn(case, tools, *, knowledge, models, timeout_s, stall_rounds, cancel,
         if cancel.is_set():
             raise _Stop("cancelled")
         context = case.model_context()
-        if _ABUSE_REQUEST.search(_json(context)):
+        if flagged(context):
             raise _Stop("safety_denied")
         system = load_prompt("code-repro.md") + "\n\n" + _SAFETY
         prompt_sha = hashlib.sha256(system.encode("utf-8")).hexdigest()
@@ -337,29 +407,42 @@ def run_turn(case, tools, *, knowledge, models, timeout_s, stall_rounds, cancel,
             system += "\n\nApproved knowledge guidance:\n" + redact_text(knowledge.guidance)
         pins = {target: pin.sha40 for target, pin in tools.pins.items() if _SHA.fullmatch(pin.sha40)}
         progress = _Progress()
-        conversation = _Conversation(system, dict(kind=case.kind, untrusted_data=context,
-                                                   code_pins=pins, knowledge_mode=knowledge.mode), tools, progress, counters)
+        # Step 1 ran before this turn. What it read is in the ledger already, so it is shown to the
+        # model as the starting evidence, counted in the progress book and in the repeat guard.
+        seed = getattr(tools, "seed", None)
+        case_context = dict(kind=case.kind, untrusted_data=context, code_pins=pins, knowledge_mode=knowledge.mode)
+        seen = set()
+        if seed is not None:
+            case_context["host_evidence"] = seed.host_evidence
+            seen.update(seed.signatures)
+            for seeded_name, seeded in seed.replay:
+                progress.observe(tools, seeded.get("tool", seeded_name), seeded)
+        conversation = _Conversation(system, case_context, tools, progress, counters)
         schemas = _schemas(tools)
         if not schemas or not models or stall_rounds < 1:
             raise _Stop("invalid_settings")
         specs = tuple(schemas.values())
-        seen, disabled = set(), set()
-        stagnant, preferred = 0, 0
+        disabled = set()
+        stagnant, preferred, tool_rounds = 0, 0, 0
+        trace = getattr(tools, "trace", NULL_TRACE)
         repairing = False
         while True:
-            forced = stagnant >= stall_rounds
+            forced = stagnant >= stall_rounds or tool_rounds >= MODEL_EXTRA_ROUNDS
             choice = "none" if forced or repairing else "auto"
-            note = ("Repair the code_repro/v1 contract once. Return JSON only from verified evidence."
-                    if repairing else "Conclude from the verified evidence already available."
-                    if forced else None)
+            note = ("Repair the code_repro/v1 contract once. Return JSON only from verified evidence. " + _NO_PROOF
+                    if repairing else _conclude_note(tools) if forced else None)
+            attempt = accepted_reply = None
+            error_class = None
             try:
-                reply, preferred = _request(conversation, models, disabled, preferred, specs, choice, note,
-                                            timeout_s, cancel, chat)
+                reply, preferred, attempt = _request(conversation, models, disabled, preferred, specs, choice, note,
+                                                      timeout_s, cancel, chat, trace)
                 if reply.tool_calls:
                     if choice == "none":
                         raise EvidenceContractError("unexpected_tool_call")
                     advanced = _execute_calls(reply, tools, schemas, seen, conversation, cancel)
+                    tool_rounds += 1
                     stagnant = 0 if advanced else stagnant + 1
+                    accepted_reply = reply
                     continue
                 if reply.finish_reason == "length":
                     raise EvidenceContractError("truncated")
@@ -372,12 +455,20 @@ def run_turn(case, tools, *, knowledge, models, timeout_s, stall_rounds, cancel,
                     result = None
                     raise EvidenceContractError("search_required")
                 outcome = "ok"
+                accepted_reply = replace(reply, content=_json(asdict(result)))
                 break
+            except _Stop as error:
+                error_class = str(error)
+                raise
             except (ValueError, RecursionError) as error:
-                LOG.info("code repro contract rejected: %s repairing=%s", _reason(error), repairing)
+                error_class = _reason(error)
+                LOG.info("code repro contract rejected: %s repairing=%s", error_class, repairing)
                 if repairing:
                     raise _Stop("invalid_contract") from None
                 repairing = True
+            finally:
+                if attempt is not None:
+                    _record(trace.model_call, reply=accepted_reply, error_class=error_class, **attempt)
     except _Stop as error:
         outcome = str(error)
     except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError, RecursionError):

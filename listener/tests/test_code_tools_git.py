@@ -19,6 +19,9 @@ from tg_triage.code_tools import (
     base_git_args, hardened_env, pin_targets, run_git,
 )
 
+from tg_triage.code_repro_retrieval import run_seed
+
+from .test_code_repro_retrieval import FixtureTools
 from .test_code_tools import CatalogFixture
 
 
@@ -128,6 +131,19 @@ class GitObjectTests(unittest.TestCase):
 
     def call(self, tool, **args):
         return self.tools.call(tool, dict(target="be", **args))
+
+    def test_host_retrieval_proves_a_pinned_git_line(self):
+        class SeedCatalog(CatalogFixture):
+            def prefilter(self, text, *, platform, limit=10):
+                rows = super().prefilter(text, platform=platform, limit=limit)
+                return {"be": [dict(row, score=20) for row in rows["be"]]}
+
+        tools = FixtureTools(self.reader, self.pins, SeedCatalog())
+        result = run_seed('The fixture contains "fake-needle not-the-bracket-file".', tools)
+        self.assertEqual(result.status, "ok")
+        page, = result.host_evidence["reads"]
+        self.assertEqual((page["path"], page["from"], page["to"]), ("src/kept1.txt", 1, 1))
+        self.assertTrue(tools.ledger.proven("be", "src/kept1.txt", 1))
 
     def test_pins_older_sha_replacement_dirty_worktree_and_last_good(self):
         result = self.call("read_file", scope="repo", path="src/a.txt")

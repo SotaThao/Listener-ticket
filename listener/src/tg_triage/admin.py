@@ -28,6 +28,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import secret_ipc
 from .assistant_contract import PHASE_DECIDE
+from .code_repro_trace import PHASE_CODE_REPRO, parse_turn_key
 from .config import ConfigError, SUPPORTED_PROVIDERS, _validate_admin_secret_stat
 from .secrets_store import AUDIT_BLOCK_MESSAGES, CATALOG, CODEX_NAME, SecretError, SecretsStore, STATUS_LABELS
 
@@ -339,6 +340,18 @@ def _https_url(value):
         return False
 
 
+def _repro_running(db, run):
+    """A Code Repro run is live until it records its outcome, while its own job epoch is running."""
+    if run["phase"] != PHASE_CODE_REPRO or (run["outcomes_json"] or "[]") != "[]":
+        return False
+    owner = parse_turn_key(run["turn_key"])
+    if owner is None or not _columns(db, "code_repro_jobs"):
+        return False
+    return db.execute(
+        "SELECT 1 FROM code_repro_jobs WHERE job_id=? AND worker_epoch=? AND status='running'", owner
+    ).fetchone() is not None
+
+
 def _summary(db, run, now, *, ids=None, messages=None):
     if ids is None:
         ids = _list_json(run["message_ids"])
@@ -354,7 +367,7 @@ def _summary(db, run, now, *, ids=None, messages=None):
         ticket_url=next((row["issue_url"] for row in messages if _https_url(row["issue_url"])), None),
         in_progress=(run["phase"].startswith("assistant_") and run["provider"] is None
                      and run["model_calls"] == 0 and run["error_class"] == "infra"
-                     and now - 600 <= run["created_at"] <= now),
+                     and now - 600 <= run["created_at"] <= now) or _repro_running(db, run),
     )
     return result
 

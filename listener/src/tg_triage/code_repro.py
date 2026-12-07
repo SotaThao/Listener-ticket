@@ -14,7 +14,8 @@ from uuid import uuid4
 
 from . import code_repro_store as jobs, evidence_format
 from .code_catalog import CatalogError
-from .code_repro_turn import _reason
+from .code_repro_retrieval import case_text, run_seed
+from .code_repro_turn import _reason, _record, flagged, open_trace
 from .code_repro_worker_context import CaseInputError, ReproCaseTools, copy_case
 from .code_sync_status import SyncStatusError, read_sync_status
 from .code_tools import GitReader, ToolError, pin_targets
@@ -265,6 +266,19 @@ class ReproWorker:
         return readers, pins
 
     def _execute(self, job, case):
+        """Run one case inside its trace. The trace closes on every way out, a fallback included."""
+        trace = open_trace(self.store, job=job, case=case)
+        run = None
+        try:
+            run = self._execute_traced(job, case, trace)
+            return run
+        finally:
+            outcome = run.outcome if run is not None else "cancelled" if self._cancel.is_set() else "technical_error"
+            _record(trace.close, outcome, run.result if run is not None else None,
+                    dict(run.counters or {}) if run is not None else {},
+                    catalog_sha=run.catalog_sha if run is not None else None)
+
+    def _execute_traced(self, job, case, trace):
         run_id = uuid4().hex
         settings = self.config.code_repro
         from .code_repro_knowledge import KnowledgeError
@@ -288,6 +302,17 @@ class ReproWorker:
         tools = ReproCaseTools(case, readers, pins, bundle.catalog, cancel=self._cancel,
                                store=self.store, job=job, image_loader=self._image_loader,
                                ticket_loader=self._ticket_loader, timeout_s=settings.tool_call_timeout_s)
+        tools.trace = trace
+        text = case_text(case)
+        if flagged(case.model_context(), source_text=text):
+            return self._fallback(job, "safety_denied", run_id=run_id, pins=receipts,
+                                  catalog_sha=_digest(bundle.catalog.sha256))
+        # Both transports use the host evidence. Start before the App Server case timer.
+        seed_started = self.store.clock().timestamp()
+        tools.seed = run_seed(text, tools, cancel=self._cancel)
+        _record(trace.seed_step, tools.seed.calls, status=tools.seed.status, started_at=seed_started,
+                latency_ms=tools.seed.latency_ms)
+        _check_stop(self._cancel)
         outcome = self._run_turn(case, tools, knowledge=bundle, models=settings.models,
                                  timeout_s=settings.model_call_timeout_s, stall_rounds=settings.stall_rounds,
                                  cancel=self._cancel)

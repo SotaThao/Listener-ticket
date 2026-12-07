@@ -13,7 +13,7 @@ from unittest.mock import Mock, patch
 from tg_triage import code_repro_store as jobs, evidence_format, followups, rules_creation_flow
 from tg_triage.decision_rules import Decision, Field
 from tg_triage.github_issues import GitHubConflict, GitHubIssues
-from tg_triage.issue_format import Issue
+from tg_triage.issue_format import Issue, sanitize
 from tg_triage.pipeline import Pipeline
 from tg_triage.published_evidence import (PublishedEvidenceError, compose_creation_body, digest,
                                          prove_snapshot, snapshot_fields)
@@ -78,6 +78,53 @@ class CreationCompactionTests(TestCase):
             _, _, issue, receipt = rules_creation_flow._issue_plan(intent, plan, [source], evidence_max_bytes=1)
         self.assertEqual(issue, base)
         self.assertEqual(receipt, {})
+
+    def test_stored_facts_are_not_escaped_twice_in_the_ticket(self):
+        # The assistant guard stores `sanitize(...)`; the plan keeps that text and format_issue sanitizes again.
+        source = message(42)
+        stored = {"object": Field(sanitize("POS > Thẻ quà tặng", inline=True), (1,)),
+                  "observed": Field(sanitize("kẹt giấy & treo", inline=True), (1,))}
+        self.assertEqual(stored["object"].value, "POS &gt; Thẻ quà tặng")
+        plan = dict(intent="bug", present={name: asdict(field) for name, field in stored.items()},
+                    related=(), refs={}, rule="R9")
+        before = json.dumps(plan, sort_keys=True)
+        classification, details, issue, _ = rules_creation_flow._issue_plan(
+            dict(run_id="fixture-1"), plan, [source], preview=True, include_evidence=False)
+        self.assertEqual(before, json.dumps(plan, sort_keys=True))  # the stored plan (and its SHA) is untouched
+        self.assertEqual(issue.title, "[bug] POS > Thẻ quà tặng: kẹt giấy & treo")
+        self.assertEqual(classification.summary, "POS > Thẻ quà tặng: kẹt giấy & treo")
+        self.assertEqual(details["actual"], "kẹt giấy & treo")
+        self.assertIn("POS &gt; Thẻ quà tặng: kẹt giấy &amp; treo", issue.body)
+        self.assertNotIn("&amp;gt;", issue.body)
+        self.assertNotIn("&amp;amp;", issue.body)
+
+    def test_title_from_stored_facts_still_blocks_mention_and_reference(self):
+        stored = {"object": Field(sanitize("@admin #123", inline=True), (1,)),
+                  "observed": Field(sanitize("lỗi", inline=True), (1,))}
+        plan = dict(intent="bug", present={name: asdict(field) for name, field in stored.items()},
+                    related=(), refs={}, rule="R9")
+        _, _, issue, _ = rules_creation_flow._issue_plan(
+            dict(run_id="fixture-1"), plan, [message(42)], preview=True, include_evidence=False)
+        self.assertEqual(issue.title, "[bug] @\u200badmin #\u200b123: lỗi")
+
+    def test_create_single_hands_the_issue_renderer_plain_facts(self):
+        from tg_triage import rules_intake
+        from tg_triage.models import Decision as Outcome
+        source = message(42)
+        decision = Decision("READY", "bug", "I2", "R9", present={
+            "object": Field(sanitize("POS > Thẻ quà tặng", inline=True), (1,)),
+            "observed": Field(sanitize("kẹt giấy", inline=True), (1,))},
+            questions=(), asked_fields=(), fingerprint="fixture")
+        plans = []
+        pipeline = Mock()
+        pipeline.store.autonomy_case.return_value = ("case", "group", [source])
+        pipeline._run.side_effect = lambda plan, case: plans.append(plan) or Outcome("pending_review", "rule")
+        with patch.object(rules_intake, "_send_ops"):
+            rules_intake._create_single(pipeline, source, "topic", decision)
+        [plan] = plans
+        self.assertEqual(plan.classification.summary, "POS > Thẻ quà tặng: kẹt giấy")
+        self.assertEqual(plan.details["actual"], "kẹt giấy")
+        self.assertEqual(decision.present["object"].value, "POS &gt; Thẻ quà tặng")  # stored decision untouched
 
     def test_minimal_base_can_also_use_compact_evidence(self):
         _, _, full, compact = self.evidence()
