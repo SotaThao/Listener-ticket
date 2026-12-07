@@ -877,10 +877,10 @@ class AdminCodeReproTraceTests(unittest.TestCase):
                               reasoning_tokens=None, reasoning_text=None, content_text="ok", error_class=None,
                               schema_error_kind=None, kind="model",
                               tool_calls=[dict(id="seed-1", name="find_modules",
-                                               arguments='{"platform":"both","query":"gift"}')]))
+                                               arguments='{"platform":"both","query_chars":4}')]))
         self.assertGreater(seed_tool["result_bytes"], 0)
         self.assertEqual(seed_tool, dict(
-            kind="tool", seq=0, started_at=100.5, tool="find_modules", args={"platform": "both", "query": "gift"},
+            kind="tool", seq=0, started_at=100.5, tool="find_modules", args={"platform": "both", "query_chars": 4},
             result=dict(phase="seed", error=None, detail=None, hint=None, normalized=["drop_null"],
                         summary=dict(modules=dict(fe_webapp=[dict(id="gift", score=12)]))),
             result_bytes=seed_tool["result_bytes"], latency_ms=7, error=None))
@@ -888,12 +888,12 @@ class AdminCodeReproTraceTests(unittest.TestCase):
                                                       "reasoning_tokens", "reasoning_text", "content_text",
                                                       "finish_reason", "timeout_s")},
                          dict(seq=1, link="app_server", model="gpt-x", prompt_tokens=11, completion_tokens=4,
-                              reasoning_tokens=2, reasoning_text="suy luan", content_text="noi dung",
+                              reasoning_tokens=2, reasoning_text=None, content_text=None,
                               finish_reason="tool_calls", timeout_s=55.0))
         self.assertEqual(model["tool_calls"], [dict(id="call_1", name="read_file",
-                                                    arguments='{"from":null,"path":"/src/a.ts"}')])
+                                                    arguments='{"from":null}')])
         self.assertEqual((tool["kind"], tool["seq"], tool["tool"], tool["args"], tool["error"], tool["latency_ms"]),
-                         ("tool", 1, "read_file", {"from": None, "path": "/src/a.ts"},
+                         ("tool", 1, "read_file", {"from": None},
                           "bad_args:path_leading_slash", 3))
         self.assertEqual(tool["result"], dict(phase="model", error="bad_args", detail="path_leading_slash",
                                               hint='Use "src/a.ts".', normalized=[], summary={}))
