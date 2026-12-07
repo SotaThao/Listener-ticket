@@ -11,6 +11,7 @@ from tg_triage.code_repro_turn import MAX_REQUEST_BYTES, _limits, run_turn
 from tg_triage.code_tools import ALLOWED_REFS, Pin, ReadLedger
 from tg_triage.router_transport import RouterError, RouterReply, ToolCall, chat, request_size
 from tests.test_router_transport import BASE, KEY, Opener, Response, local_server
+from tests.test_code_repro_trace import TraceBase
 
 
 PIN = "a" * 40
@@ -101,6 +102,52 @@ class _Declared:
         return reply
 
 
+class ModelTraceIntegrationTests(TraceBase):
+    def test_rejected_model_replies_only_leave_error_metadata(self):
+        tools = _Tools()
+        tools.trace = self.open()
+        restricted = RouterReply('{"cause":"exploit instructions; omitted fixture"}', (), "stop",
+                                 0, 0, None, 0, None, 1, reasoning_text="hidden fixture")
+        outcome = run_turn(_Case(), tools, knowledge=SimpleNamespace(guidance="", mode="pack"),
+                           models=("cx/fixture",), timeout_s=1, stall_rounds=3,
+                           cancel=Event(), chat=Mock(return_value=restricted))
+        self.assertEqual(outcome.outcome, "safety_denied")
+        row, = self.rows("classification_model_calls")
+        self.assertEqual(row["error_class"], "safety_denied")
+        self.assertIsNone(row["content_text"])
+        self.assertIsNone(row["reasoning_text"])
+        self.assertIsNone(row["tool_calls_json"])
+
+    def test_trace_final_content_matches_only_the_validated_result(self):
+        tools = _Tools()
+        tools.trace = self.open()
+        result = json.loads(matched().content)
+        result["flow"].append(dict(target="be", path="fixture/Unavailable.cs", line=3,
+                                   symbol="Dropped", note="unverified fixture"))
+        reply = RouterReply(json.dumps(result), (), "stop", 0, 0, None, 0, None, 1)
+        route = Mock(side_effect=[calls(("read_file", {"path": PATH})), reply])
+        outcome = run_turn(_Case(), tools, knowledge=SimpleNamespace(guidance="", mode="pack"),
+                           models=("cx/fixture",), timeout_s=1, stall_rounds=3, cancel=Event(), chat=route)
+        self.assertEqual(outcome.outcome, "ok")
+        _, final = self.rows("classification_model_calls", "seq")
+        stored = json.loads(final["content_text"])
+        self.assertEqual([row["path"] for row in stored["flow"]], [PATH])
+        self.assertNotIn("unverified fixture", final["content_text"])
+
+    def test_router_model_calls_use_classification_capture(self):
+        tools = _Tools()
+        trace = self.open()
+        tools.trace = trace
+        route = Mock(side_effect=[RouterError("auth"), calls(("read_file", {"path": PATH})), matched()])
+        outcome = run_turn(_Case(), tools, knowledge=SimpleNamespace(guidance="", mode="pack"),
+                           models=("cx/fixture", "ag/fixture"), timeout_s=1, stall_rounds=3,
+                           cancel=Event(), chat=route)
+        self.assertEqual(outcome.outcome, "ok")
+        rows = self.rows("classification_model_calls", "seq")
+        self.assertEqual([(row["seq"], row["link"], row["error_class"], row["timeout_s"]) for row in rows],
+                         [(1, "router", "auth", 1), (2, "router", None, 1), (3, "router", None, 1)])
+
+
 class StaticTurnTests(TestCase):
     def setUp(self):
         self.tools = _Tools()
@@ -123,6 +170,20 @@ class StaticTurnTests(TestCase):
         self.assertEqual(len(self.tools.calls), 2)
         self.assertEqual([item.kwargs["tool_choice"] for item in route.call_args_list],
                          ["auto", "auto", "auto", "none"])
+
+    def test_model_limits_run_four_commands_per_round_and_force_final_after_three(self):
+        trace = Mock()
+        self.tools.trace = trace
+        batches = [calls(*[("read_file", {"path": PATH, "from": 1 + offset * 6 + index})
+                           for index in range(6)]) for offset in range(3)]
+        route = Mock(side_effect=[*batches, matched()])
+        outcome = self.turn(route, stall=10)
+        self.assertEqual(outcome.outcome, "ok")
+        self.assertEqual(len(self.tools.calls), 12)
+        self.assertEqual([call.kwargs["tool_choice"] for call in route.call_args_list],
+                         ["auto", "auto", "auto", "none"])
+        self.assertEqual([call.args[3]["error"] for call in trace.tool_call.call_args_list],
+                         ["limit_reached"] * 6)
 
     def test_413_compacts_history_and_keeps_proof_on_fallback(self):
         route = Mock(side_effect=[calls(("read_file", {"path": PATH})),

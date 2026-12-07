@@ -272,11 +272,13 @@ class AnalysisTests(CaseBase):
 
     def test_model_text_goes_through_the_sanitizer(self):
         pipeline = self.pipeline(model=FakeCaseModel(ticket(
-            [1], title="@all <img src=x>", summary="[x](https://evil.invalid) -->")))
+            [1], title="@all <img src=x>", summary="[x](https://evil.invalid) <img src=x> -->")))
         pipeline.process(msg(1, 0))
         self.close_all(pipeline)
         issue = self.github.calls[0]
-        self.assertNotIn("<img", issue.title + issue.body)
+        self.assertIn("<img src=x>", issue.title)
+        self.assertNotIn("<img", issue.body)
+        self.assertIn("&lt;img src=x&gt;", issue.body)
         self.assertNotIn("://evil", issue.body)
         self.assertEqual(issue.body.count("-->"), 1)
         self.assertIn("@​all", issue.title)

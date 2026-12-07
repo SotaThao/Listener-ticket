@@ -923,3 +923,40 @@ class ClassificationLogTests(fallback.ProviderBase):
             self.assertEqual(REGISTRY[name]['enums'], {})
         self.assertEqual(report['inventory']['classification_runs']['total'], 1001)
         self.assertEqual(before, path.read_bytes())
+
+    def insert_run(self, phase, *, topic='topic-1', ids=(42,), turn_key=None, **extra):
+        values = dict(created_at=self.clock().timestamp(), turn_key=turn_key or f'{phase}:key', topic_id=topic,
+                      phase=phase, batch_fingerprint='fp', chat_id=message().chat_id,
+                      message_ids=log._json(list(ids)), id_space='topic_ref', rules_fingerprint='rules',
+                      log_thread_id=None)
+        values.update(extra)
+        with self.store.connection:
+            return log._insert_run(self.store.connection, values)
+
+    def test_code_repro_phase_constants(self):
+        self.assertEqual((log.PHASE_CODE_REPRO, log.FINAL_STATE_CODE_REPRO), ('code_repro', 'CODE_REPRO'))
+
+    def test_find_thread_never_returns_a_code_repro_run(self):
+        chat = message().chat_id
+        intake = self.insert_run('assistant_decide')
+        repro = self.insert_run(log.PHASE_CODE_REPRO, turn_key='code_repro:job:epoch', ticket_ref='7')
+        later = self.insert_run(log.PHASE_CODE_REPRO, turn_key='code_repro:job:epoch2', log_thread_id=repro)
+        self.assertGreater(later, intake)
+        self.assertEqual(log.find_thread(self.store, chat, reply_to_ids=[42], topic_id='topic-1'), intake)
+        self.assertEqual(log.find_thread(self.store, chat, topic_id='topic-1'), intake)
+        self.assertIsNone(log.find_thread(self.store, chat, ticket_ref='7'))
+        self.assertIsNone(log.find_thread(self.store, -5, topic_id='topic-1'))
+
+    def test_code_repro_runs_do_not_use_up_the_find_thread_lookup_window(self):
+        intake = self.insert_run('assistant_decide')
+        for index in range(4):
+            self.insert_run(log.PHASE_CODE_REPRO, turn_key=f'code_repro:job:{index}')
+        with patch.object(log, 'THREAD_LOOKUP_LIMIT', 2):
+            self.assertEqual(log.find_thread(self.store, message().chat_id, topic_id='topic-1'), intake)
+
+    def test_find_thread_still_matches_a_thread_made_only_of_earlier_intake_rounds(self):
+        root = self.insert_run('assistant_decide')
+        child = self.insert_run('assistant_decide', log_thread_id=root)
+        self.insert_run(log.PHASE_CODE_REPRO, turn_key='code_repro:job:epoch')
+        self.assertEqual(log.find_thread(self.store, message().chat_id, reply_to_ids=[42]), root)
+        self.assertNotEqual(child, root)

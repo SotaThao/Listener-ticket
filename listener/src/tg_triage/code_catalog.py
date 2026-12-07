@@ -335,8 +335,8 @@ class Catalog:
                 if score:
                     ranked.append((-score, key, reason))
             result[target] = [
-                dict(id=key, name_vi=self._modules[target][key]["name_vi"], reason=reason)
-                for _, key, reason in sorted(ranked)[:min(limit, 10)]
+                dict(id=key, name_vi=self._modules[target][key]["name_vi"], reason=reason, score=-negative)
+                for negative, key, reason in sorted(ranked)[:min(limit, 10)]
             ]
         return result
 

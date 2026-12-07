@@ -28,6 +28,9 @@ DECIDE_VERIFICATION = (
     'scripts/router_usage.py',
 )
 CODE_REPRO_VERIFICATION = (
+    'listener/tests/test_admin_service.py',
+    'listener/tests/test_admin_static.py',
+    'listener/tests/test_classification_log.py',
     'listener/assistant/nexora-modules.json',
     'listener/pyproject.toml',
     'listener/tests/fixtures/github_projects_schema.json',
@@ -37,7 +40,9 @@ CODE_REPRO_VERIFICATION = (
     'listener/tests/test_code_repro_comments.py',
     'listener/tests/test_code_repro_knowledge.py',
     'listener/tests/test_code_repro_mcp_e2e.py',
+    'listener/tests/test_code_repro_retrieval.py',
     'listener/tests/test_code_repro_store.py',
+    'listener/tests/test_code_repro_trace.py',
     'listener/tests/test_code_repro_turn.py',
     'listener/tests/test_code_repro_worker.py',
     'listener/tests/test_code_sync.py',
@@ -52,6 +57,7 @@ CODE_REPRO_VERIFICATION = (
     'listener/tests/test_issue_format.py',
     'listener/tests/test_legacy_preflight.py',
     'listener/tests/test_published_evidence.py',
+    'listener/tests/test_repro_app_server.py',
     'listener/tests/test_repro_rpc.py',
     'listener/tests/test_rules_creation_store.py',
     'listener/tests/test_rules_extensions.py',
@@ -59,7 +65,9 @@ CODE_REPRO_VERIFICATION = (
     'listener/tests/test_ticket_templates.py',
     'scripts/export-published-evidence.py',
     'scripts/reformat-telegram-issue.py',
+    'scripts/repro-report.py',
     'scripts/test_reformat_telegram_issue.py',
+    'scripts/test_repro_report.py',
     'systemd/tg-triage-code-sync.service',
     'systemd/tg-triage-code-sync.timer',
 )

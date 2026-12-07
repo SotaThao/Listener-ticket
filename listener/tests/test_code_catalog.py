@@ -56,6 +56,9 @@ class PackagedCatalogTests(unittest.TestCase):
         accented = self.catalog.prefilter("quầy lễ tân thêm dịch vụ", platform="both")
         self.assertEqual(accented, self.catalog.prefilter("quay le tan them dich vu", platform="both"))
         self.assertIn("pos-front-desk-tickets", [row["id"] for row in accented["be"]])
+        scores = [row["score"] for row in accented["be"]]
+        self.assertTrue(all(type(score) is int and score > 0 for score in scores))
+        self.assertEqual(scores, sorted(scores, reverse=True))
         web = self.catalog.prefilter("https://fixture.invalid/login?next=/ignored", platform="webapp")
         self.assertNotIn("fe_app", web)
         self.assertEqual(web["fe_webapp"][0]["id"], "auth-login")

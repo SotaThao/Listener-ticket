@@ -38,6 +38,52 @@ _ERROR_CODES = frozenset((
     "bad_args", "denied", "out_of_scope", "not_found", "not_text", "too_large",
     "timeout", "truncated", "cancelled", "git_failed", "sha_missing", "redact_failed",
 ))
+# One fixed hint per detail. A hint never carries model, repository or Telegram text, so it is safe
+# to return to the model and to store. `detail` refines `error`; it never replaces it.
+_HINTS = {
+    "unknown_tool": "Tên công cụ không có. Dùng find_modules, get_module, search_code, read_file, list_dir hoặc file_history.",
+    "args_not_object": "Tham số phải là một đối tượng JSON {}.",
+    "unknown_key": "Có tham số không thuộc công cụ này. Chỉ gửi đúng các tham số trong schema.",
+    "target_ambiguous": "target phải là một repo: be, fe_webapp hoặc fe_app. 'both' và 'fe' gồm hai repo, hãy gọi riêng từng repo.",
+    "missing_target": "Thiếu target. Dùng be, fe_webapp hoặc fe_app.",
+    "missing_path": "Thiếu path. Dùng đường dẫn tương đối trong repo, lấy từ get_module hoặc list_dir.",
+    "missing_query": "Thiếu query. Dùng một chuỗi literal từ 1 đến 200 ký tự.",
+    "missing_id": "Thiếu id. Dùng id module trả về từ find_modules.",
+    "invalid_target": "target phải là be, fe_webapp hoặc fe_app.",
+    "invalid_platform": "platform phải là app, webapp, both hoặc be.",
+    "invalid_path": "path phải tương đối, dùng '/', không bắt đầu bằng '/', không có '.' hay '..', không có tên repo.",
+    "invalid_query": "query phải là chuỗi literal từ 1 đến 200 ký tự, không điều khiển.",
+    "blank_query": "query không được để trống. Dùng một chuỗi cụ thể như tên hàm, route hoặc thông báo lỗi.",
+    "invalid_id": "id phải là id module trả về từ find_modules.",
+    "invalid_scope": "scope chỉ là modules hoặc repo. Bỏ qua tham số này nếu không cần.",
+    "invalid_cursor": "cursor phải là chuỗi do công cụ trả về ở lần gọi trước. Bỏ qua nếu không phân trang.",
+    "cursor_unknown": "cursor này không do công cụ cấp trong ca này. Chỉ dùng cursor vừa nhận, hoặc bỏ qua.",
+    "cursor_mismatch": "cursor chỉ dùng được với đúng lời gọi đã sinh ra nó. Giữ nguyên các tham số khác khi lật trang.",
+    "invalid_from": "from là số nguyên từ 1. Bỏ qua tham số này để đọc từ đầu file.",
+    "invalid_to": "to là số nguyên từ 1, không nhỏ hơn from. Bỏ qua tham số này để đọc một trang.",
+    "range_order": "to không được nhỏ hơn from.",
+    "selection_cap": "Đã chọn đủ 3 module cho ca này. Dùng module đã chọn hoặc search_code.",
+    "secret_query": "query chứa giá trị giống khoá bí mật nên bị từ chối. Tìm bằng tên hàm hoặc route.",
+    "denied_path": "Đường dẫn này nằm trong danh sách chặn. Chọn file khác trong module.",
+    "target_unavailable": "Repo này không có bản đã ghim cho ca. Dùng target khác.",
+    "repo_scope_closed": "Chưa được mở scope=repo. Hãy get_module rồi search_code trong module, hoặc bỏ scope.",
+    "outside_modules": "Đường dẫn ngoài module đã chọn. Dùng get_module để biết path hợp lệ, hoặc list_dir một thư mục trong module.",
+    "module_unknown": "Không có module này ở target đã chọn. Dùng id từ find_modules đúng target.",
+    "path_unknown": "Không có đường dẫn này ở SHA đã ghim. Dùng list_dir ở thư mục cha để xem tên đúng.",
+    "not_readable": "Đường dẫn này không phải file văn bản đọc được. Chọn file khác.",
+    "result_too_large": "Kết quả quá lớn. Dùng from/to hẹp hơn hoặc query cụ thể hơn.",
+    "repo_layout": "Bản clone của repo bị lỗi bố cục phía máy chủ. Đây không phải lỗi tham số.",
+}
+ERROR_DETAILS = frozenset(_HINTS)
+_DEFAULT_DETAIL = {
+    ("get_module", "not_found"): "module_unknown",
+    ("read_file", "not_found"): "path_unknown", ("list_dir", "not_found"): "path_unknown",
+    ("file_history", "not_found"): "path_unknown",
+    ("read_file", "not_text"): "not_readable", ("file_history", "not_text"): "not_readable",
+    ("read_file", "out_of_scope"): "outside_modules", ("list_dir", "out_of_scope"): "outside_modules",
+    ("file_history", "out_of_scope"): "outside_modules", ("search_code", "out_of_scope"): "outside_modules",
+}
+_REPO_NAMES = frozenset(github.rsplit("/", 1)[1] for github in GITHUB_REPOS.values())
 _STDOUT_CAP = 8 * 1024 * 1024
 _STDERR_CAP = 16 * 1024
 _CHUNK = 32 * 1024
@@ -45,8 +91,12 @@ _POLL_S = 0.025
 
 
 class ToolError(Exception):
-    def __init__(self, code):
+    """A fixed error code, optionally refined by one fixed detail and the repairs already made."""
+
+    def __init__(self, code, detail=None, fixes=()):
         self.code = code if code in _ERROR_CODES else "git_failed"
+        self.detail = detail if detail in ERROR_DETAILS else None
+        self.fixes = tuple(fixes)
         super().__init__(self.code)
 
 
@@ -303,9 +353,9 @@ def _require_path(path, *, root=False):
     if root and path == "":
         return
     if not _valid_path(path):
-        raise ToolError("bad_args")
+        raise ToolError("bad_args", "invalid_path")
     if not _safe_path(path):
-        raise ToolError("denied")
+        raise ToolError("denied", "denied_path")
 
 
 def _nul_records(data):
@@ -348,7 +398,8 @@ def _checked_node(path, *, directory, owner=None):
         raise ToolError("denied")
     expected = stat.S_ISDIR if directory else stat.S_ISREG
     if not expected(node.st_mode):
-        raise ToolError("bad_args")
+        # The operator's clone has the wrong shape; the model's arguments are not at fault.
+        raise ToolError("git_failed", "repo_layout")
     if os.name == "posix" and (node.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
                               or (owner is not None and node.st_uid != owner)):
         raise ToolError("denied")
@@ -730,12 +781,37 @@ class ReadLedger:
         return sum(end - start + 1 for ranges in self._ranges.values() for start, end in ranges)
 
 
-_TARGET_ARG = dict(type="string", enum=list(TARGETS))
-_SCOPE_ARG = dict(type="string", enum=["modules", "repo"])
-_PATH_ARG = dict(type="string", maxLength=4096)
-_CURSOR_ARG = dict(type="string", minLength=32, maxLength=32)
-_QUERY_ARG = dict(type="string", minLength=1, maxLength=200)
-_LINE_ARG = dict(type="integer", minimum=1, maximum=_BLOB_MAX + 1)
+_OPTIONAL = " Tham số tuỳ chọn: bỏ qua nếu không cần, không gửi null hay chuỗi rỗng."
+_TARGET_ARG = dict(
+    type="string", enum=list(TARGETS),
+    description="Repo cần đọc: be (backend), fe_webapp (frontend web), fe_app (app di động). "
+                "Không dùng webapp, app, both hay fe; gọi riêng từng repo.")
+_SCOPE_ARG = dict(
+    type="string", enum=["modules", "repo"],
+    description="modules (mặc định) chỉ trong module đã chọn; repo chỉ dùng khi host cho phép." + _OPTIONAL)
+_PATH_ARG = dict(
+    type="string", maxLength=4096,
+    description="Đường dẫn tương đối trong repo, dùng '/', không bắt đầu hoặc kết thúc bằng '/', "
+                "không có tên repo hay '..'. Lấy từ get_module hoặc list_dir.")
+_PREFIX_ARG = dict(
+    type="string", maxLength=4096,
+    description="Chỉ tìm dưới thư mục này (đường dẫn tương đối, không '/' ở đầu hoặc cuối). "
+                "Bỏ qua để tìm trong cả phạm vi." + _OPTIONAL)
+_CURSOR_ARG = dict(
+    type="string", minLength=32, maxLength=32,
+    description="Cursor do chính công cụ này trả về ở lần gọi trước, để lật trang." + _OPTIONAL)
+_QUERY_ARG = dict(
+    type="string", minLength=1, maxLength=200,
+    description="Chuỗi literal cần tìm, 1 đến 200 ký tự. Không phải regex.")
+_LINE_ARG = dict(
+    type="integer", minimum=1, maximum=_BLOB_MAX + 1,
+    description="Số dòng nguyên, tính từ 1." + _OPTIONAL)
+_PLATFORM_ARG = dict(
+    type="string", enum=["app", "webapp", "both", "be"],
+    description="Nền tảng cần tìm module: app, webapp, both hoặc be. Không phải target của công cụ đọc code.")
+_ID_ARG = dict(
+    type="string", minLength=1, maxLength=120,
+    description="Id module do find_modules trả về, đúng target.")
 
 
 def _schema(name, description, required, **properties):
@@ -747,18 +823,20 @@ def _schema(name, description, required, **properties):
 _SCHEMAS = {
     schema["name"]: schema for schema in (
         _schema("find_modules", "Tìm danh mục module theo báo cáo, URL hoặc API.",
-                ("query", "platform"), query=_QUERY_ARG,
-                platform=dict(type="string", enum=["app", "webapp", "both", "be"])),
-        _schema("get_module", "Chọn một module và đọc metadata. Tối đa ba lựa chọn cho một ca.",
-                ("target", "id"), target=_TARGET_ARG, id=dict(type="string", minLength=1, maxLength=120)),
+                ("query", "platform"), query=_QUERY_ARG, platform=_PLATFORM_ARG),
+        _schema("get_module", "Chọn một module và đọc metadata. Tối đa ba lựa chọn cho một ca. "
+                "kind_hint cho biết mỗi path là file, dir hay glob.",
+                ("target", "id"), target=_TARGET_ARG, id=_ID_ARG),
         _schema("search_code", "Tìm chuỗi literal trong phạm vi đã chọn, tối đa 50 vị trí một trang.",
                 ("target", "query"), target=_TARGET_ARG, query=_QUERY_ARG,
-                prefix=_PATH_ARG, scope=_SCOPE_ARG, cursor=_CURSOR_ARG),
-        _schema("read_file", "Đọc tối đa 300 dòng code đã che. Khoảng dòng tính từ 1, gồm cả hai đầu.",
+                prefix=_PREFIX_ARG, scope=_SCOPE_ARG, cursor=_CURSOR_ARG),
+        _schema("read_file", "Đọc tối đa 300 dòng code đã che từ một file. Khoảng dòng tính từ 1, gồm cả hai đầu.",
                 ("target", "path"), target=_TARGET_ARG, path=_PATH_ARG,
                 scope=_SCOPE_ARG, cursor=_CURSOR_ARG, **{"from": _LINE_ARG, "to": _LINE_ARG}),
-        _schema("list_dir", "Liệt kê thư mục đã lọc. Dùng đường dẫn rỗng cho gốc repo.",
-                ("target", "path"), target=_TARGET_ARG, path=_PATH_ARG, scope=_SCOPE_ARG, cursor=_CURSOR_ARG),
+        _schema("list_dir", "Liệt kê một thư mục đã lọc. Dùng đường dẫn rỗng cho gốc repo.",
+                ("target", "path"), target=_TARGET_ARG,
+                path={**_PATH_ARG, "description": _PATH_ARG["description"] + " Rỗng là gốc repo."},
+                scope=_SCOPE_ARG, cursor=_CURSOR_ARG),
         _schema("file_history", "Đọc tối đa 10 commit của file tại SHA đã pin.",
                 ("target", "path"), target=_TARGET_ARG, path=_PATH_ARG, scope=_SCOPE_ARG),
     )
@@ -773,6 +851,198 @@ def _valid_arg(value, schema):
     return type(value) is int and schema["minimum"] <= value <= schema["maximum"]
 
 
+_KEY_ALIASES = {
+    "start_line": "from", "start": "from", "from_line": "from", "end_line": "to", "end": "to",
+    "file": "path", "file_path": "path", "pattern": "query", "text": "query", "keyword": "query",
+}
+_TOOL_KEY_ALIASES = {
+    "search_code": {"path": "prefix", "dir": "prefix"},
+    "get_module": {"module": "id", "module_id": "id"},
+}
+_TARGET_NAMES = {
+    "webapp": "fe_webapp", "web": "fe_webapp", "fe-webapp": "fe_webapp", "fe_web": "fe_webapp",
+    "app": "fe_app", "mobile": "fe_app", "fe-app": "fe_app",
+    "backend": "be", "api": "be", "server": "be",
+}
+_PLATFORM_NAMES = {
+    "web": "webapp", "fe_webapp": "webapp", "fe-webapp": "webapp",
+    "mobile": "app", "fe_app": "app", "fe-app": "app",
+    "backend": "be", "api": "be", "server": "be", "fe": "both", "all": "both",
+}
+_PLATFORM_FOR_TARGET = {"be": "be", "fe_webapp": "webapp", "fe_app": "app"}
+_INVALID = {
+    "target": "invalid_target", "platform": "invalid_platform", "path": "invalid_path",
+    "prefix": "invalid_path", "query": "invalid_query", "id": "invalid_id", "scope": "invalid_scope",
+    "cursor": "invalid_cursor", "from": "invalid_from", "to": "invalid_to",
+}
+_INT_TEXT = re.compile(r"\s*([0-9]{1,10})\s*")
+_KEY_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,39}")
+_FILE_NAME = re.compile(r"[^./]\.[A-Za-z0-9]{1,8}")
+
+
+def path_kind(path):
+    """Read a catalog path as file, dir or glob from its syntax alone; only a hint for the model."""
+    if any(char in path for char in "*?[{"):
+        return "glob"
+    return "file" if _FILE_NAME.search(path.rsplit("/", 1)[-1]) else "dir"
+
+
+def _absent(value):
+    return value is None or (type(value) is str and not value.strip())
+
+
+def _clean_path(value, fix, *, root_ok):
+    """Strip the slips seen in model paths: `.`, `/` at either end, a leading repo name."""
+    path = value.strip()
+    if path in (".", "./", "/"):
+        fix("dot_root")
+        return ""
+    stripped = path
+    while stripped.startswith("./"):
+        stripped = stripped[2:]
+    stripped = stripped.strip("/")
+    if stripped != path:
+        fix("strip_slash")
+    segments = stripped.split("/") if stripped else []
+    if len(segments) > 1 and segments[0] == "vlink-group" and segments[1] in _REPO_NAMES:
+        segments = segments[2:]
+        fix("strip_repo_prefix")
+    elif segments and segments[0] in _REPO_NAMES:
+        segments = segments[1:]
+        fix("strip_repo_prefix")
+    path = "/".join(segments)
+    if not path and not root_ok:
+        raise ToolError("bad_args", "invalid_path")
+    return path
+
+
+def _normalize(name, args):
+    """Repair harmless slips in model arguments, or raise a guided bad_args.
+
+    Returns the arguments to run and the fix codes that say what changed. Nothing here widens
+    scope: a repaired value still goes through the same validation, path and scope checks."""
+    spec = _SCHEMAS.get(name) if isinstance(name, str) else None
+    if spec is None:
+        raise ToolError("bad_args", "unknown_tool")
+    if type(args) is not dict:
+        raise ToolError("bad_args", "args_not_object")
+    properties, required = spec["parameters"]["properties"], spec["parameters"]["required"]
+    fixes = []
+
+    def fix(code):
+        if code not in fixes:
+            fixes.append(code)
+
+    def fail(code, detail):
+        raise ToolError(code, detail, fixes)
+
+    aliases = {**_KEY_ALIASES, **_TOOL_KEY_ALIASES.get(name, {})}
+    work, extras = {}, {}
+    # Real argument names first, so an alias never overrides one the model also sent.
+    for key, value in sorted(args.items(), key=lambda item: (item[0] not in properties, str(item[0]))):
+        if type(key) is not str:
+            fail("bad_args", "unknown_key")
+        if key in properties:
+            work[key] = value
+        elif aliases.get(key) in properties:
+            if _absent(work.get(aliases[key])):
+                work[aliases[key]] = value
+                fix("alias_key")
+            else:
+                fix("drop_unknown_key")
+        else:
+            extras[key] = value
+    # platform (find_modules) and target (the code tools) are easy to swap.
+    if "target" in properties and "platform" in extras:
+        value = extras.pop("platform")
+        if _absent(work.get("target")) and not _absent(value):
+            work["target"] = value
+            fix("platform_to_target")
+        else:
+            fix("drop_unknown_key")
+    elif "platform" in properties and "target" in extras:
+        value = extras.pop("target")
+        mapped = _PLATFORM_FOR_TARGET.get(value.strip().lower()) if type(value) is str else None
+        if _absent(work.get("platform")) and mapped:
+            work["platform"] = mapped
+            fix("target_to_platform")
+        else:
+            fix("drop_unknown_key")
+    for key in sorted(extras):
+        # Only a harmless scalar under a plain name is dropped; anything else is a real mistake.
+        value = extras[key]
+        if _KEY_NAME.fullmatch(key) is None or not (value is None or type(value) in (str, int, float, bool)):
+            fail("bad_args", "unknown_key")
+        fix("drop_unknown_key")
+
+    out = {}
+    for key, schema in properties.items():
+        if key not in work:
+            continue
+        value, invalid = work[key], _INVALID[key]
+        if value is None:
+            fix("drop_null")
+            continue
+        if type(value) is str and not value.strip() and key != "query" and not (key == "path" and name == "list_dir"):
+            fix("drop_empty")
+            continue
+        if schema["type"] == "integer":
+            if type(value) is float and value.is_integer():
+                value = int(value)
+                fix("int_string")
+            elif type(value) is str:
+                match = _INT_TEXT.fullmatch(value)
+                if match is None:
+                    fail("bad_args", invalid)
+                value = int(match[1])
+                fix("int_string")
+            if type(value) is int and key == "from" and value == 0:
+                value = 1
+                fix("from_zero")
+        elif type(value) is not str:
+            fail("bad_args", invalid)
+        elif key == "query":
+            if not value.strip():
+                fail("bad_args", "blank_query")
+        elif key in ("path", "prefix"):
+            value = _clean_path(value, fix, root_ok=(name == "list_dir" or key == "prefix"))
+        else:
+            stripped = value.strip()
+            if key == "target":
+                lowered = stripped.lower()
+                if lowered in ("both", "fe"):
+                    fail("bad_args", "target_ambiguous")
+                stripped = _TARGET_NAMES.get(lowered, lowered)
+                if stripped != value:
+                    fix("target_alias")
+            elif key == "platform":
+                lowered = stripped.lower()
+                stripped = _PLATFORM_NAMES.get(lowered, lowered)
+                if stripped != value:
+                    fix("platform_alias")
+            elif stripped != value:
+                fix("strip_space")
+            value = stripped
+        if not _valid_arg(value, schema):
+            fail("bad_args", invalid)
+        out[key] = value
+    for key in required:
+        if key in out:
+            continue
+        if name == "list_dir" and key == "path":
+            out[key] = ""
+            fix("default_root")
+        elif name == "find_modules" and key == "platform":
+            out[key] = "both"
+            fix("default_platform")
+        else:
+            fail("bad_args", "missing_" + key)
+    if "from" in out and "to" in out and out["to"] < out["from"]:
+        out["from"], out["to"] = out["to"], out["from"]
+        fix("range_swap")
+    return out, tuple(fixes)
+
+
 def _json_size(value):
     # Also budget JSON escapes, including serializers using ensure_ascii=True.
     return len(json.dumps(value, ensure_ascii=True, allow_nan=False))
@@ -781,6 +1051,20 @@ def _json_size(value):
 def _key(value):
     raw = json.dumps(value, sort_keys=True, ensure_ascii=True, separators=(",", ":")).encode("ascii")
     return hashlib.sha256(raw).hexdigest()
+
+
+def error_envelope(tool, error, fixes=()):
+    """The failure envelope: the fixed code, one fixed detail and hint, and the repairs already made."""
+    envelope = dict(tool=tool, ok=False, error=error.code)
+    detail = error.detail or _DEFAULT_DETAIL.get((tool, error.code))
+    if detail is None and error.code == "too_large":
+        detail = "result_too_large"
+    if detail is not None:
+        envelope.update(detail=detail, hint=_HINTS[detail])
+    fixes = tuple(fixes) or error.fixes
+    if fixes:
+        envelope["normalized"] = list(fixes)
+    return envelope
 
 
 def _envelope(name, data):
@@ -856,36 +1140,38 @@ class CaseTools:
         return "no_selection"
 
     def _prepare(self, name, args):
-        spec = _SCHEMAS.get(name) if isinstance(name, str) else None
-        if spec is None or type(args) is not dict:
-            raise ToolError("bad_args")
-        schema = spec["parameters"]
-        properties = schema["properties"]
-        if (args.keys() - properties.keys() or set(schema["required"]) - args.keys()
-                or not all(_valid_arg(value, properties[key]) for key, value in args.items())):
-            raise ToolError("bad_args")
+        """Normalize first, so `signature()` and `call()` both see the repaired arguments."""
+        args, fixes = _normalize(name, args)
+        try:
+            return (*self._prepare_normalized(name, args), fixes)
+        except ToolError as error:
+            error.fixes = fixes
+            raise
+
+    def _identity(self, name, pin_sha, paths, args):
+        return _key((name, pin_sha, paths, args))
+
+    def _prepare_normalized(self, name, args):
+        properties = _SCHEMAS[name]["parameters"]["properties"]
         args = dict(args)
-        if "query" in args:
-            if not args["query"].strip():
-                raise ToolError("bad_args")
-            if contains_secret(args["query"]):
-                raise ToolError("denied")
+        if "query" in args and contains_secret(args["query"]):
+            raise ToolError("denied", "secret_query")
         cursor_id = args.pop("cursor", None)
         cursor = self._cursors.get(cursor_id) if cursor_id is not None else None
         if cursor_id is not None and cursor is None:
-            raise ToolError("bad_args")
+            raise ToolError("bad_args", "cursor_unknown")
         target = args.get("target")
         pin = self._pins.get(target)
         pin_sha = pin.sha40 if pin else None
         paths = None
         if "scope" in properties:
             if target not in self._readers or not pin or not _is_sha(pin_sha) or pin.target != target:
-                raise ToolError("sha_missing")
+                raise ToolError("sha_missing", "target_unavailable")
             args.setdefault("scope", "modules")
             paths = self._paths.get(target, ())
             if (args["scope"] == "repo"
                     and self._repo_scope_reason(target) not in {"empty_module_search", "no_module_paths"}):
-                raise ToolError("out_of_scope")
+                raise ToolError("out_of_scope", "repo_scope_closed")
             if name == "search_code":
                 args.setdefault("prefix", "")
                 _require_path(args["prefix"], root=True)
@@ -900,19 +1186,35 @@ class CaseTools:
             args.setdefault("from", 1)
             args.setdefault("to", None)
             if args["to"] is not None and args["to"] < args["from"]:
-                raise ToolError("bad_args")
+                raise ToolError("bad_args", "range_order")
         pins = ({key: p.sha40 for key, p in self._pins.items()} if name == "find_modules" else pin_sha)
-        identity = _key((name, pins, paths, args))
+        identity = self._identity(name, pins, paths, args)
         if cursor and cursor.identity != identity:
-            raise ToolError("bad_args")
+            raise ToolError("bad_args", "cursor_mismatch")
         return args, pin, identity, cursor.state if cursor else None
 
     def signature(self, name, args):
         try:
-            _, _, identity, state = self._prepare(name, args)
+            _, _, identity, state, _ = self._prepare(name, args)
         except (ToolError, RedactError) as error:
-            return _key((name if isinstance(name, str) and name in _SCHEMAS else "unknown", str(error)))
+            # A rejected call is told apart by what was wrong and what was sent. Keying on the error
+            # alone made every later bad call to one tool look like a repeat of the first.
+            tool = name if isinstance(name, str) and name in _SCHEMAS else "unknown"
+            code = error.code if isinstance(error, ToolError) else "redact_failed"
+            detail = error.detail if isinstance(error, ToolError) else None
+            try:
+                return _key((tool, code, detail, args))
+            except (TypeError, ValueError, RecursionError):
+                return _key((tool, code, detail))
         return identity if state is None else _key((identity, state))
+
+    def normalized(self, name, args):
+        """The arguments as they will run and the repairs made; the original when they cannot run."""
+        try:
+            repaired, fixes = _normalize(name, args)
+        except ToolError as error:
+            return args, list(error.fixes)
+        return repaired, list(fixes)
 
     def _cursor(self, identity, state):
         token = secrets.token_hex(16)
@@ -922,13 +1224,15 @@ class CaseTools:
     def _get_module(self, target, module_id):
         module = self._catalog._get_module(target, module_id)
         if module is None:
-            raise ToolError("not_found")
-        data = dict(target=target, module=module)
+            raise ToolError("not_found", "module_unknown")
+        hints = {path: path_kind(path)
+                 for field in ("be_paths", "controllers", "fe_paths", "native_paths") for path in module.get(field, ())}
+        data = dict(target=target, module=module, kind_hint=hints)
         _check_budget("get_module", data)
         selected = {name: set(ids) for name, ids in self._selected.items()}
         selected.setdefault(target, set()).add(module_id)
         if sum(map(len, selected.values())) > 3:
-            raise ToolError("bad_args")
+            raise ToolError("bad_args", "selection_cap")
         expanded = self._catalog.expand_links(selected)
         paths = {name: tuple(self._catalog.scope_paths(name, expanded.get(name, ()))) for name in TARGETS}
         matchers = {name: PathMatcher(patterns, ignore_case=False) for name, patterns in paths.items()}
@@ -955,7 +1259,7 @@ class CaseTools:
             self._empty_search.add(pin.target)
         return data
 
-    def _read_file(self, reader, pin, args, data, identity, state):
+    def _read_file(self, reader, pin, args, data, identity, state, *, record_read=True):
         path = args["path"]
         lines = reader.read_file(pin.sha40, path, cancel=self._cancel)
         first, last = (state[2] if state else args["from"]), min(args["to"] or len(lines), len(lines))
@@ -968,7 +1272,8 @@ class CaseTools:
         data["lines"] = page
         data["cursor"] = self._cursor(identity, (args["from"], args["to"], final + 1)) if final < last else None
         _check_budget("read_file", data)
-        self.ledger._record(pin.target, pin.sha40, path, first, final)
+        if record_read:
+            self.ledger._record(pin.target, pin.sha40, path, first, final)
         return data
 
     def _list_dir(self, reader, pin, args, data, matcher, identity, state):
@@ -991,10 +1296,27 @@ class CaseTools:
             raise ToolError("not_found")
         return lines[first - 1:last]
 
-    def call(self, name, args):
+    def _list_instead(self, reader, pin, args, matcher):
+        """The model read a directory: list it (the same scope, checks and cursors as list_dir)."""
+        listing = dict(target=args["target"], path=args["path"], scope=args["scope"])
+        identity = self._identity("list_dir", pin.sha40, self._paths.get(args["target"], ()), listing)
+        data = dict(target=args["target"], sha=pin.sha40)
+        return self._list_dir(reader, pin, listing, data, matcher, identity, None)
+
+    def _read_instead(self, reader, pin, args, matcher):
+        """The model listed a file: read its first page (the same ledger and scope as read_file)."""
+        if matcher is not None and not matcher.matches(args["path"]):
+            raise ToolError("out_of_scope")
+        reading = dict(target=args["target"], path=args["path"], scope=args["scope"], **{"from": 1, "to": None})
+        identity = self._identity("read_file", pin.sha40, self._paths.get(args["target"], ()), reading)
+        data = dict(target=args["target"], sha=pin.sha40)
+        return self._read_file(reader, pin, reading, data, identity, None)
+
+    def call(self, name, args, *, record_read=True):
         tool = name if isinstance(name, str) and name in _SCHEMAS else "unknown"
+        fixes = ()
         try:
-            args, pin, identity, state = self._prepare(name, args)
+            args, pin, identity, state, fixes = self._prepare(name, args)
             if self._cancel is not None and self._cancel.is_set():
                 raise ToolError("cancelled")
             if name == "find_modules":
@@ -1019,15 +1341,40 @@ class CaseTools:
                 if name == "search_code":
                     data = self._search_code(reader, pin, args, data, matcher, identity, state)
                 elif name == "read_file":
-                    data = self._read_file(reader, pin, args, data, identity, state)
+                    try:
+                        data = self._read_file(reader, pin, args, data, identity, state, record_read=record_read)
+                    except ToolError as error:
+                        if error.code != "not_text" or state is not None:
+                            raise
+                        try:
+                            data = self._list_instead(reader, pin, args, matcher)
+                        except ToolError as second:
+                            if second.code not in ("not_found", "out_of_scope", "not_text"):
+                                raise
+                            raise error from None
+                        tool, fixes = "list_dir", (*fixes, "dir_to_list")
                 elif name == "list_dir":
-                    data = self._list_dir(reader, pin, args, data, matcher, identity, state)
+                    try:
+                        data = self._list_dir(reader, pin, args, data, matcher, identity, state)
+                    except ToolError as error:
+                        if error.code != "not_found" or state is not None or not args["path"]:
+                            raise
+                        try:
+                            data = self._read_instead(reader, pin, args, matcher)
+                        except ToolError as second:
+                            if second.code not in ("not_found", "out_of_scope", "not_text"):
+                                raise
+                            raise error from None
+                        tool, fixes = "read_file", (*fixes, "file_to_read")
                 else:
                     data.update(path=args["path"], commits=reader.file_history(
                         pin.sha40, args["path"], cancel=self._cancel))
             _check_budget(tool, data)
-            return _envelope(tool, data)
+            envelope = _envelope(tool, data)
+            if fixes:
+                envelope["normalized"] = list(fixes)
+            return envelope
         except ToolError as error:
-            return dict(tool=tool, ok=False, error=error.code)
+            return error_envelope(tool, error, fixes)
         except RedactError:
             return dict(tool=tool, ok=False, error="redact_failed")

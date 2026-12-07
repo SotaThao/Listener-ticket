@@ -82,6 +82,24 @@ class AdminStaticTests(unittest.TestCase):
         self.assertIn('["SUPERSEDED", "CHAT"]', script)
         self.assertIn('["SUPERSEDED", "Đã thay thế"]', script)
 
+    def test_code_repro_run_labels_and_listener_step(self):
+        script = self.read("app.js")
+        self.assertIn('["CODE_REPRO", "CHAT"]', script)
+        self.assertIn('["CODE_REPRO", "Tái hiện trên code (chỉ đọc)"]', script)
+        self.assertIn('step.link === "listener"', script)
+        self.assertIn('run.phase === "code_repro"', script)
+        self.assertIn("Kết luận Code Repro", script)
+        self.assertIn('"Listener"', script)
+
+    def test_code_repro_strings_match_the_trace_writer(self):
+        # app.js keeps these as literals (no import across the JS/Python border); this ties them to the owner.
+        from tg_triage import classification_log
+        phase = getattr(classification_log, "PHASE_CODE_REPRO", None)
+        if phase is None:
+            self.skipTest("classification_log.PHASE_CODE_REPRO is not merged into this tree yet")
+        self.assertEqual(phase, "code_repro")
+        self.assertIn('run.phase === "' + phase + '"', self.read("app.js"))
+
     def test_required_controls_and_labels(self):
         markup = Markup(self.read("index.html"))
         ids = {attrs["id"]: (tag, attrs) for tag, attrs in markup.elements if "id" in attrs}
@@ -128,7 +146,7 @@ class AdminStaticTests(unittest.TestCase):
         self.assertEqual(ids["secret-result"][1]["aria-live"], "polite")
         self.assertEqual(ids["secret-history-table"][0], "table")
 
-    def headless_title(self, viewport, mock, flow):
+    def headless_title(self, viewport, mock, flow, fragment="secrets"):
         """Run the shipped HTML/CSS/JS in Chromium with a fake fetch and return the title the flow sets."""
         executable = Path(os.environ["TG_TRIAGE_TEST_HEADLESS"])
         self.assertTrue(executable.is_file(), "TG_TRIAGE_TEST_HEADLESS must point to an installed executable")
@@ -151,7 +169,7 @@ class AdminStaticTests(unittest.TestCase):
                 "--disable-software-rasterizer", "--no-sandbox",
                 "--user-data-dir=" + str(root / "profile"),
                 f"--window-size={viewport},900", "--virtual-time-budget=22000", "--dump-dom",
-                fixture.as_uri() + "?viewport=" + str(viewport) + "#secrets",
+                fixture.as_uri() + "?viewport=" + str(viewport) + "#" + fragment,
             ], capture_output=True, encoding="utf-8", errors="replace", timeout=30)
         title = re.search(r"<title>([^<]*)</title>", result.stdout)
         self.assertEqual(result.returncode, 0, result.stderr[-1500:])
@@ -171,6 +189,14 @@ class AdminStaticTests(unittest.TestCase):
         for viewport in (390, 1200):
             with self.subTest(viewport=viewport):
                 self.assertEqual(self.headless_title(viewport, CODEX_HTTP, CODEX_FLOW), "CODEX_UI_PASS")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
+                         "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
+    def test_code_repro_steps_real_dom_at_phone_and_desktop(self):
+        for viewport in (390, 1200):
+            with self.subTest(viewport=viewport):
+                self.assertEqual(self.headless_title(viewport, CODE_REPRO_HTTP, CODE_REPRO_FLOW, "run-7"),
+                                 "CODE_REPRO_UI_PASS")
 
     def test_s4_codex_auth_panel_markup(self):
         markup = Markup(self.read("index.html"))
@@ -752,6 +778,117 @@ function cleared() {
   document.title = "CODEX_UI_PASS";
 })().catch(error => { document.title = "CODEX_UI_FAIL " + error.message; });
 """
+
+
+# Code Repro round in "Thinking & công cụ": step 0 is the host's own read (link=listener), then model and tool steps.
+CODE_REPRO_HTTP = r"""
+const base = 1796644800;
+const stamp = base + 40;
+const summary = (id, phase, state) => ({
+  run_id: id, latest_run_id: id, created_at: base, updated_at: stamp, phase, mode: "live", chat_id: -100123,
+  chat_label: "Nexora Support", provider: "codex", model: "gpt-6.1-sol", model_calls: 2, latency_ms: 21500,
+  final_state: state, decision_rule: null, template: null, ticket_ref: "", error_class: null, fallback_reason: null,
+  attempt_no: 1, message_count: 1, image_count: 0, tool_calls: 3, ticket_url: null, in_progress: false,
+  round_count: 1, decided_by: phase === "code_repro" ? "Code" : "Trợ lý"
+});
+const detailFor = (id, phase, state, steps) => ({
+  run: { ...summary(id, phase, state), tokens_in: 30894, tokens_out: 410, reasoning_tokens: null, cache_hit_tokens: null,
+    finish_reason: "stop", retry_at: null, circuit_state: null, batch_fingerprint: null, topic_id: null,
+    id_space: "topic_ref", message_refs: [3], proposal: null, outcomes: null },
+  inputs: [], steps
+});
+const modelStep = (seq, at, extra) => ({ kind: "model", seq, started_at: at, link: "router", model: "gpt-6.1-sol",
+  latency_ms: 6600, timeout_s: 55, finish_reason: "tool_calls", prompt_tokens: 30894, completion_tokens: 210,
+  reasoning_tokens: null, reasoning_text: null, content_text: null, error_class: null, schema_error_kind: null,
+  tool_calls: [], ...extra });
+const toolStep = (seq, at, tool, args, error, result) => ({ kind: "tool", seq, started_at: at, tool, args,
+  result, result_bytes: 212, latency_ms: 40, error });
+const repro = detailFor(7, "code_repro", "CODE_REPRO", [
+  modelStep(0, base + 1, { link: "listener", model: "Bước 1 · Listener", latency_ms: 800, timeout_s: null,
+    finish_reason: null, prompt_tokens: null, completion_tokens: null,
+    tool_calls: [{ id: "seed-1", name: "find_modules", arguments: { query_chars: 13, platform: "both" } }] }),
+  toolStep(1, base + 2, "find_modules", { query_chars: 13, platform: "both" }, null,
+    { phase: "listener", modules: ["fe_webapp/pos-gift-card"] }),
+  modelStep(1, base + 3, { tool_calls: [{ id: "call_1", name: "list_dir",
+    arguments: { target: "fe_webapp", path: "src/pages", cursor: null } }] }),
+  toolStep(2, base + 10, "list_dir", { target: "fe_webapp", path: "src/pages", cursor: null }, "bad_args:null_value",
+    { phase: "model", error: "bad_args", detail: "null_value", hint: "Bỏ tham số cursor nếu không dùng." }),
+  modelStep(2, base + 11, { finish_reason: "stop", prompt_tokens: 31100, completion_tokens: 200,
+    content_text: "{\"outcome\":\"need_info\"}" })
+]);
+const other = detailFor(8, "assistant_decide", "READY", [modelStep(1, base + 3, {})]);
+
+class FakeSource {
+  static CLOSED = 2;
+  constructor() { this.readyState = 1; }
+  addEventListener() {}
+  close() { this.readyState = 2; }
+}
+window.EventSource = FakeSource;
+window.fetch = async path => {
+  const reply = (status, data) => new Response(JSON.stringify(data), { status });
+  if (path === "/api/me") return reply(200, {});
+  if (path.startsWith("/api/runs?")) return reply(200, { runs: [summary(8, "assistant_decide", "READY"),
+    summary(7, "code_repro", "CODE_REPRO")], next_before: null });
+  if (path === "/api/runs/7") return reply(200, repro);
+  if (path === "/api/runs/8") return reply(200, other);
+  return reply(503, { error: "unavailable" });
+};
+"""
+
+CODE_REPRO_FLOW = r"""
+function must(ok, why) { if (!ok) throw new Error(why); }
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+async function until(expect, why) {
+  for (let index = 0; index < 150; index++) {
+    if (expect()) return;
+    await wait(30);
+  }
+  throw new Error(why);
+}
+const steps = () => [...document.querySelectorAll("#run-steps .step")];
+const text = node => node.textContent.replace(/\s+/g, " ").trim();
+
+(async () => {
+  const viewport = Number(new URLSearchParams(location.search).get("viewport"));
+  await until(() => steps().length === 5, "steps not rendered: " + steps().length);
+  const [seed, seedTool, ask, bad, last] = steps();
+  must(seed.classList.contains("think") && text(seed.querySelector(".kind")) === "Listener", "step 0 not labelled Listener");
+  must(text(seed).split("Bước 1").length === 2 && text(seed).includes("0,8 s"), "listener metadata");
+  must(!/token|giới hạn|suy luận/.test(text(seed.querySelector(".sub"))), "listener step shows token or time limit");
+  must([...seed.querySelectorAll("summary")].some(node => text(node) === "Yêu cầu gọi công cụ"), "listener calls hidden");
+  must(seedTool.classList.contains("tool") && text(seedTool.querySelector(".lbl")) === "find_modules", "listener tool step");
+  must(text(ask.querySelector(".kind")) === "Thinking" && text(ask.querySelector(".lbl")) === "Lần gọi 1", "model step label");
+  must(text(ask.querySelector(".sub")).includes("30.894 → 210 token") && text(ask.querySelector(".sub")).includes("giới hạn 55 s"),
+    "model step lost token or limit");
+  const request = [...ask.querySelectorAll("details")].find(node => text(node.firstChild) === "Yêu cầu gọi công cụ");
+  must(request && request.textContent.includes("list_dir") && request.textContent.includes('"cursor": null'), "tool request");
+  must(text(bad.querySelector(".lbl")) === "list_dir" && text(bad.querySelector(".sub")).includes("bad_args:null_value"),
+    "tool error code:detail missing");
+  must(bad.querySelector("pre").textContent.includes('"path": "src/pages"'), "tool args missing");
+  must(text(last.querySelector(".lbl")) === "Lần gọi 2", "last model label");
+
+  must(text(document.querySelector("#run-badge .badge")) === "CODE_REPRO"
+    && document.querySelector("#run-badge .badge").classList.contains("CHAT"), "badge");
+  must(text(document.querySelector("#run-decision")).includes("Tái hiện trên code (chỉ đọc)"), "action label");
+  const heading = document.querySelector("#run-decision").closest("article").querySelector("h3");
+  must(text(heading) === "4Kết luận Code Repro", "decision heading: " + text(heading));
+  const proposal = text(document.querySelector("#run-proposal"));
+  must(proposal.includes("Lần gọi cuối 2") && !proposal.includes("Lần gọi cuối 0"), "proposal context: " + proposal);
+  must(proposal.includes("Đầu ra thô của lần gọi 2"), "final output not offered: " + proposal);
+  must(document.documentElement.scrollWidth <= viewport, "horizontal overflow at " + viewport);
+
+  location.hash = "#run-8";
+  await until(() => text(document.querySelector("#run-title")).includes("8") && steps().length === 1, "legacy run not shown");
+  const legacy = document.querySelector("#run-decision").closest("article").querySelector("h3");
+  must(text(legacy) === "4Code quyết định", "other phases lost their heading: " + text(legacy));
+  must(text(steps()[0].querySelector(".kind")) === "Thinking", "non-listener step relabelled");
+  location.hash = "#run-7";
+  await until(() => steps().length === 5, "back to code repro run");
+  document.title = "CODE_REPRO_UI_PASS";
+})().catch(error => { document.title = "CODE_REPRO_UI_FAIL " + error.message; });
+"""
+
 
 
 if __name__ == "__main__":
