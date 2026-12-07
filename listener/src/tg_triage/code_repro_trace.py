@@ -22,7 +22,7 @@ import threading
 
 from . import classification_log as log
 from .code_redact import REDACTED, RedactError, _valid_path, redact_text
-from .issue_format import redact as redact_contact
+from .issue_format import EMAIL_PLACEHOLDER, PHONE_PLACEHOLDER, _EMAIL, redact as redact_contact
 from .router_transport import CAPTURE_TEXT_BYTES
 
 LOG = logging.getLogger(__name__)
@@ -32,12 +32,14 @@ SEED_LINK = 'listener'
 SEED_MODEL = 'Bước 1 · Listener'
 TURN_KEY_PREFIX = PHASE_CODE_REPRO + ':'
 ARG_TEXT_MAX = 200
+SEARCH_QUERY_MAX = 80
 ID_TEXT_MAX = 80
 PATH_TEXT_MAX = 300
 HINT_TEXT_MAX = 400
 OUTPUT_TEXT_MAX = 20000
 SUMMARY_HITS_MAX = 20
 _SCAN_MAX = 4000
+_QUERY_NUMBER = re.compile(r"(?<!\w)\+?\d(?:[ -]?\d){8,}(?!\w)")
 _TOKEN = re.compile(r'[A-Za-z0-9_.:+-]{1,64}')
 _TOOL_FIELDS = {
     "find_modules": ("query", "platform"),
@@ -78,12 +80,16 @@ def _count(value):
     return value if type(value) is int and value >= 0 else None
 
 
-def _scrub(value, limit, *, scan=_SCAN_MAX):
+def _scrub(value, limit, *, scan=_SCAN_MAX, mask_query_numbers=False):
     """Redact secrets, e-mail addresses and phone numbers, then shorten to `limit` characters."""
     text = value if isinstance(value, str) else str(value)
     clipped = len(text) > scan
     try:
-        text = redact_contact(redact_text(text[:scan]))
+        text = redact_text(text[:scan])
+        if mask_query_numbers:
+            # Scrub email before changing numeric usernames, and match long runs before the phone redactor.
+            text = _QUERY_NUMBER.sub(PHONE_PLACEHOLDER, _EMAIL.sub(EMAIL_PLACEHOLDER, text))
+        text = redact_contact(text)
     except (RedactError, ValueError, RecursionError):
         return REDACTED
     return text[:limit - 1] + '…' if len(text) > limit or clipped else text
@@ -109,8 +115,10 @@ def _capture_args(name, raw):
         if value is None:
             cleaned[key] = None
         elif key == "query" and isinstance(value, str):
-            # Lookup text may contain the original report. Keep only its length.
             cleaned["query_chars"] = len(value)
+            # Module lookup can use the original report as its query.
+            if name == "search_code":
+                cleaned[key] = _scrub(value, SEARCH_QUERY_MAX, mask_query_numbers=True)
         elif key in _ENUM_FIELDS and isinstance(value, str) and value in _ENUM_FIELDS[key]:
             cleaned[key] = value
         elif key in _NUMBER_FIELDS and type(value) is int and 0 <= value <= 2**63 - 1:

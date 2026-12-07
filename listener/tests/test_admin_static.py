@@ -806,11 +806,14 @@ const toolStep = (seq, at, tool, args, error, result) => ({ kind: "tool", seq, s
 const repro = detailFor(7, "code_repro", "CODE_REPRO", [
   modelStep(0, base + 1, { link: "listener", model: "Bước 1 · Listener", latency_ms: 800, timeout_s: null,
     finish_reason: null, prompt_tokens: null, completion_tokens: null,
-    tool_calls: [{ id: "seed-1", name: "find_modules", arguments: { query_chars: 13, platform: "both" } }] }),
+    tool_calls: [{ id: "seed-1", name: "find_modules", arguments: '{"platform":"both","query_chars":13}' }] }),
   toolStep(1, base + 2, "find_modules", { query_chars: 13, platform: "both" }, null,
     { phase: "listener", modules: ["fe_webapp/pos-gift-card"] }),
-  modelStep(1, base + 3, { tool_calls: [{ id: "call_1", name: "list_dir",
-    arguments: { target: "fe_webapp", path: "src/pages", cursor: null } }] }),
+  modelStep(1, base + 3, { tool_calls: [
+    { id: "call_1", name: "list_dir", arguments: '{"cursor":null,"path":"src/pages","target":"fe_webapp"}' },
+    { id: "call_2", name: "search_code",
+      arguments: '{"query":"Gift card balance [email đã ẩn] [số đã ẩn]","query_chars":45,"target":"be"}' }
+  ] }),
   toolStep(2, base + 10, "list_dir", { target: "fe_webapp", path: "src/pages", cursor: null }, "bad_args:null_value",
     { phase: "model", error: "bad_args", detail: "null_value", hint: "Bỏ tham số cursor nếu không dùng." }),
   modelStep(2, base + 11, { finish_reason: "stop", prompt_tokens: 31100, completion_tokens: 200,
@@ -856,13 +859,23 @@ const text = node => node.textContent.replace(/\s+/g, " ").trim();
   must(seed.classList.contains("think") && text(seed.querySelector(".kind")) === "Listener", "step 0 not labelled Listener");
   must(text(seed).split("Bước 1").length === 2 && text(seed).includes("0,8 s"), "listener metadata");
   must(!/token|giới hạn|suy luận/.test(text(seed.querySelector(".sub"))), "listener step shows token or time limit");
-  must([...seed.querySelectorAll("summary")].some(node => text(node) === "Yêu cầu gọi công cụ"), "listener calls hidden");
+  const seedRequest = [...seed.querySelectorAll("details")].find(node => text(node.firstChild) === "Yêu cầu gọi công cụ");
+  must(seedRequest, "listener calls hidden");
+  const seedArgs = JSON.parse(JSON.parse(seedRequest.querySelector("pre").textContent)[0].arguments);
+  must(seedArgs.query_chars === 13 && !("query" in seedArgs), "module lookup should only show query length");
   must(seedTool.classList.contains("tool") && text(seedTool.querySelector(".lbl")) === "find_modules", "listener tool step");
   must(text(ask.querySelector(".kind")) === "Thinking" && text(ask.querySelector(".lbl")) === "Lần gọi 1", "model step label");
   must(text(ask.querySelector(".sub")).includes("30.894 → 210 token") && text(ask.querySelector(".sub")).includes("giới hạn 55 s"),
     "model step lost token or limit");
   const request = [...ask.querySelectorAll("details")].find(node => text(node.firstChild) === "Yêu cầu gọi công cụ");
-  must(request && request.textContent.includes("list_dir") && request.textContent.includes('"cursor": null'), "tool request");
+  must(request, "tool request missing");
+  request.querySelector("summary").click();
+  const requestText = request.querySelector("pre").textContent;
+  const [listCall, searchCall] = JSON.parse(requestText);
+  must(listCall.name === "list_dir" && JSON.parse(listCall.arguments).cursor === null, "list_dir request");
+  must(request.open && searchCall.name === "search_code" &&
+    requestText.includes("Gift card balance [email đã ẩn] [số đã ẩn]") &&
+    JSON.parse(searchCall.arguments).query_chars === 45, "scrubbed search query missing");
   must(text(bad.querySelector(".lbl")) === "list_dir" && text(bad.querySelector(".sub")).includes("bad_args:null_value"),
     "tool error code:detail missing");
   must(bad.querySelector("pre").textContent.includes('"path": "src/pages"'), "tool args missing");

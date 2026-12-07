@@ -81,6 +81,36 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(compute_delta(published, result)['added'][0]['symbol'], 'OtherSlot')
         self.assertEqual(published_create_projection(result, stored_pins, None).flow, ())
 
+    def test_cause_and_impact_are_optional_but_must_be_strings_when_present(self):
+        for omitted in (("cause",), ("impact",), ("cause", "impact")):
+            with self.subTest(omitted=omitted):
+                raw = raw_result()
+                for name in omitted:
+                    del raw[name]
+                result = self.validate(raw)
+                for name in ("cause", "impact"):
+                    self.assertEqual(getattr(result, name), raw.get(name, ""))
+        for name in ("cause", "impact"):
+            with self.subTest(name=name), self.assertRaises(EvidenceContractError) as caught:
+                self.validate(raw_result() | {name: None})
+            self.assertEqual((caught.exception.detail, caught.exception.fields), ("bad_value", (name,)))
+
+    def test_contract_errors_identify_only_known_top_level_fields(self):
+        raw = raw_result()
+        missing = {key: value for key, value in raw.items() if key != "flow"}
+        module = dict(target="be", id="fixture", reason="Fixture")
+        for value, detail, names in (
+            (missing, "missing_field", ("flow",)),
+            (raw | {"invented_fixture_key": True}, "unknown_field", ()),
+            (raw | {"flow": [location() | {"invented_fixture_key": True}]}, "unknown_field", ("flow",)),
+            (raw | {"cause": "x" * 601}, "text_too_long", ("cause",)),
+            (raw | {"modules": [module] * 4}, "too_many_items", ("modules",)),
+        ):
+            with self.subTest(detail=detail, names=names), self.assertRaises(EvidenceContractError) as caught:
+                self.validate(value)
+            self.assertEqual((str(caught.exception), caught.exception.detail, caught.exception.fields),
+                             ("invalid_contract", detail, names))
+
     def test_only_proven_exact_locations_and_ranges_survive(self):
         payload = raw_result()
         payload["flow"] += [location(path="src/made-up.ts"), location(line=46),

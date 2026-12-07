@@ -158,27 +158,44 @@ class _Seed:
         self.tools, self.cancel, self.clock = tools, cancel, clock
         self.started = clock()
         self.result = SeedResult()
+        self.stopped = False
         self.partial = False
+        self.read_limit_reached = False
+        self.queries = []
+        self.searches = []
         self.repeatable_reads = set()
 
     def spent(self):
         """True once a cap, the soft deadline or a stop request ends step 1."""
-        if len(self.result.calls) >= SEED_MAX_CALLS or self.clock() - self.started >= SEED_BUDGET_S:
+        if (len(self.result.calls) >= SEED_MAX_CALLS or self.clock() - self.started >= SEED_BUDGET_S
+                or (self.cancel is not None and self.cancel.is_set())):
+            self.stopped = True
             self.partial = True
-        if self.cancel is not None and self.cancel.is_set():
-            self.partial = True
-        return self.partial
+        return self.stopped
 
     def call(self, tool, args):
         if self.spent():
             return None
         self.result.calls.append((tool, dict(args)))
+        if tool == "search_code":
+            # A failed call has no cursor and has not covered its scope.
+            search = dict(target=args["target"], query=self.queries.index(args["query"]),
+                          hits=0, more=False, cursor=None, scan_incomplete=True)
+            self.searches.append(search)
         envelope = self.tools.call(tool, args, record_read=False) if tool == "read_file" else self.tools.call(tool, args)
         if tool == "search_code":
             self.result.replay.append((envelope.get("tool", tool), envelope))
-        if not envelope.get("ok") and envelope.get("error") in {
-                "git_failed", "sha_missing", "redact_failed", "timeout", "truncated", "cancelled"}:
-            self.partial = True
+            if envelope.get("ok"):
+                data = envelope["untrusted_data"]
+                cursor = data.get("cursor")
+                search.update(hits=len(data.get("hits", ())), more=cursor is not None, cursor=cursor,
+                              scan_incomplete=data.get("scan_incomplete") is True)
+        if not envelope.get("ok"):
+            error = envelope.get("error")
+            if error == "cancelled":
+                self.stopped = True
+            if error in {"git_failed", "sha_missing", "redact_failed", "timeout", "truncated", "cancelled"}:
+                self.partial = True
         return envelope
 
     def modules(self, text):
@@ -210,14 +227,19 @@ class _Seed:
                 targets.append(target)
         return targets[:SEED_MAX_SEARCH_TARGETS]
 
-    def hits(self, queries, targets):
+    def hits(self, targets):
         found = {}
-        for index, query in enumerate(queries):
+        failed_targets = set()
+        for index, query in enumerate(self.queries):
             for target in targets:
+                if target in failed_targets:
+                    continue
                 envelope = self.call("search_code", dict(target=target, query=query))
                 if envelope is None:
                     return found
                 if not envelope.get("ok"):
+                    if envelope.get("error") in {"timeout", "git_failed"}:
+                        failed_targets.add(target)
                     continue
                 for hit in envelope["untrusted_data"].get("hits", ()):
                     entry = found.setdefault((target, hit["path"]), dict(queries=set(), first=index, line=hit["line"]))
@@ -225,6 +247,9 @@ class _Seed:
         return found
 
     def read(self, evidence, target, path, first, last):
+        if self.read_limit_reached or _size(evidence) >= SEED_MAX_EVIDENCE_BYTES:
+            self.partial = True
+            return False
         envelope = self.call("read_file", {"target": target, "path": path, "from": first, "to": last})
         if not envelope or not envelope.get("ok") or envelope["tool"] != "read_file":
             return False
@@ -237,6 +262,8 @@ class _Seed:
             read["lines"].pop()
             read["to"] = read["from"] + len(read["lines"]) - 1
             read["truncated"] = True
+        if read.get("truncated"):
+            self.read_limit_reached = True
             self.partial = True
             self.repeatable_reads.add(len(self.result.calls) - 1)
         if not read["lines"]:
@@ -253,17 +280,17 @@ class _Seed:
     def run(self, text):
         text = redact_text(text)
         picked, details = self.modules(text)
-        evidence = dict(status="no_module", modules=picked, queries=[], hits=[], reads=[])
+        evidence = dict(status="no_module", modules=picked, queries=self.queries, searches=self.searches,
+                        hits=[], reads=[])
         metadata_clipped = False
         if picked:
             main = picked[0]
-            queries = search_strings(text, details.get((main["target"], main["id"])))
+            self.queries.extend(search_strings(text, details.get((main["target"], main["id"]))))
             targets = self.search_targets(picked)
-            found = self.hits(queries, targets) if queries else {}
+            found = self.hits(targets)
             ranked = sorted(found.items(), key=lambda item: (-len(item[1]["queries"]), item[1]["first"],
                                                              TARGETS.index(item[0][0]), item[0][1]))
-            evidence.update(queries=queries, hits=[dict(target=t, path=p, line=e["line"]) for (t, p), e in
-                                                   ranked[:SEED_MAX_HITS]])
+            evidence["hits"] = [dict(target=t, path=p, line=e["line"]) for (t, p), e in ranked[:SEED_MAX_HITS]]
             while evidence["hits"] and _size(evidence) > SEED_MAX_EVIDENCE_BYTES:
                 evidence["hits"].pop()
                 metadata_clipped = True
@@ -297,7 +324,7 @@ def run_seed(text, tools, *, cancel=None, clock=time.monotonic):
                 tools.ledger._record(data["target"], data["sha"], data["path"], data["from"], data["to"])
         seed.result.signatures = signatures
     except _SEARCH_ERRORS:
-        evidence = dict(status="partial", modules=[], queries=[], hits=[], reads=[])
+        evidence = dict(status="partial", modules=[], queries=seed.queries, searches=seed.searches, hits=[], reads=[])
         seed.result.replay.clear()
     finally:
         tools.phase = previous

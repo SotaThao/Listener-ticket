@@ -24,7 +24,7 @@ from unittest.mock import Mock, patch
 
 from types import SimpleNamespace
 
-from tg_triage.code_repro_turn import _MAX_IMAGE_BASE64, run_turn
+from tg_triage.code_repro_turn import MAX_CALLS_PER_ROUND, _MAX_IMAGE_BASE64, run_turn
 from tg_triage.codex_app_relay import LOCKED_CONFIG
 from tg_triage.codex_app_server import (
     _ECHO_SLACK, _ESCAPE_SLACK, _FINAL_SCHEMA, _FRAME_LIMIT, _IO_TIMEOUT_S, _LEAD_RESERVE, _MARK,
@@ -32,7 +32,7 @@ from tg_triage.codex_app_server import (
     _Rpc, _check_peer, _check_socket_path, _open_chat, _rpc_error_kind, _turn_error_kind, _validated,
     connect_app_server_chat,
 )
-from tg_triage.router_transport import RouterError, ToolCall
+from tg_triage.router_transport import RouterError, RouterReply, ToolCall
 from tests.test_code_repro_turn import PATH, _Case, _Tools, matched
 
 
@@ -356,6 +356,27 @@ class TurnTests(AppServerCase):
         chat, _ = self.open([step(("run_shell", {}))])
         self.assertEqual(self.kind(lambda: self.ask(chat)), "schema")
 
+    def test_step_preserves_the_fifth_call_with_an_unlisted_name_and_invalid_arguments(self):
+        payload = json.loads(step(*([("read_file", {})] * MAX_CALLS_PER_ROUND))["text"])
+        payload["calls"].append({"name": "unlisted_tool", "arguments_json": "not JSON"})
+        chat, _ = self.open([{"text": json.dumps(payload)}])
+        reply = self.ask(chat)
+        self.assertIsInstance(reply, RouterReply)
+        self.assertEqual(len(reply.tool_calls), MAX_CALLS_PER_ROUND + 1)
+        self.assertEqual(reply.tool_calls[-1],
+                         ToolCall(f"codex_1_{MAX_CALLS_PER_ROUND}", "unlisted_tool", "not JSON"))
+
+    def test_step_rejects_a_non_string_overflow_call_name(self):
+        calls = [("read_file", {})] * MAX_CALLS_PER_ROUND
+        chat, _ = self.open([step(*calls, (["read_file"], {}))])
+        self.assertEqual(self.kind(lambda: self.ask(chat)), "schema")
+
+    def test_step_accepts_sixteen_calls_and_rejects_seventeen(self):
+        call = ("read_file", {})
+        chat, _ = self.open([step(*([call] * 16)), step(*([call] * 17))])
+        self.assertEqual(len(self.ask(chat).tool_calls), 16)
+        self.assertEqual(self.kind(lambda: self.ask(chat)), "schema")
+
     def test_a_turn_with_less_time_left_than_one_turn_budget_is_the_concluding_turn(self):
         chat, server = self.open([conclusion(), conclusion(), step(("read_file", {"path": "a"}))])
         self.assertGreater(_TURN_TIMEOUT_S, 0)
@@ -397,7 +418,12 @@ class TurnTests(AppServerCase):
     def test_tool_choice_none_concludes_at_once(self):
         chat, server = self.open([conclusion()])
         self.ask(chat, choice="none")
-        self.assertEqual(server.sent("turn/start")[0]["outputSchema"], _FINAL_SCHEMA)
+        turn, = server.sent("turn/start")
+        self.assertEqual(turn["outputSchema"], _FINAL_SCHEMA)
+        instructions = turn["input"][0]["text"].split(_MARK, 1)[0]
+        self.assertIn("not_found only after a search covered its whole scope", instructions)
+        self.assertIn("cursor is null and scan_incomplete is false", instructions)
+        self.assertIn("return need_info with a focused question instead of not_found", instructions)
 
     def test_turn_limit_and_model_are_enforced(self):
         chat, server = self.open([conclusion(), conclusion(), conclusion()], max_turns=3)
@@ -1103,6 +1129,24 @@ class ImageTests(AppServerCase):
 
 class RunTurnTests(AppServerCase):
     """`run_turn` over the real adapter: budget, measure and image hand-off agree end to end."""
+
+    def test_extra_call_gets_limit_reached_and_does_not_use_the_repair(self):
+        reads = [("read_file", {"path": PATH, "from": line}) for line in range(1, MAX_CALLS_PER_ROUND + 2)]
+        final_step = {"text": json.dumps({"calls": [], "result_json": matched().content})}
+        chat, server = self.open([step(*reads), final_step])
+        tools = _Tools()
+        outcome = run_turn(_Case(), tools, knowledge=SimpleNamespace(guidance="", mode="pack"), models=(MODEL,),
+                           timeout_s=10, stall_rounds=6, cancel=self.cancel, chat=chat)
+        self.assertEqual(outcome.outcome, "ok")
+        self.assertEqual(tools.calls, reads[:MAX_CALLS_PER_ROUND])
+        self.assertEqual([turn["outputSchema"] for turn in server.sent("turn/start")], [_STEP_SCHEMA, _STEP_SCHEMA])
+        followup = json.loads(server.packet(1))
+        self.assertEqual(followup["tool_choice"], "auto")
+        responses = [message for message in followup["messages"] if message["role"] == "tool"]
+        self.assertEqual(len(responses), MAX_CALLS_PER_ROUND + 1)
+        self.assertTrue(all(json.loads(response["content"])["ok"] for response in responses[:-1]))
+        self.assertEqual(responses[-1]["tool_call_id"], f"codex_1_{MAX_CALLS_PER_ROUND}")
+        self.assertEqual(json.loads(responses[-1]["content"])["error"], "limit_reached")
 
     def test_a_case_with_an_image_runs_to_a_validated_result(self):
         conclusion_text = matched().content

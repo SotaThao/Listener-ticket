@@ -1,13 +1,15 @@
 """Bounded host retrieval through the case tools, using synthetic evidence."""
 
+from datetime import datetime, timezone
 import json
 from threading import Event
 from types import SimpleNamespace
 from unittest import TestCase
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 from tg_triage import code_catalog, code_repro_retrieval as retrieval
 from tg_triage.code_repro_turn import run_turn
+from tg_triage.code_repro_worker_context import ReproCaseTools
 from tg_triage.code_tools import ALLOWED_REFS, CaseTools, Pin, ToolError
 from tg_triage.router_transport import RouterReply, ToolCall
 
@@ -87,6 +89,121 @@ class RetrievalTests(TestCase):
         self.assertTrue(clipped_tools.call("read_file", args)["ok"])
         self.assertTrue(clipped_tools.ledger.proven("fe_webapp", PATH, read["to"] + 1))
 
+    def test_evidence_cap_stops_reads_of_remaining_hits(self):
+        reader = Reader(wide=True)
+        second = PATH.replace("Center", "CheckBalance")
+        hits = [dict(path=path, line=30) for path in (PATH, second)]
+        with (patch.object(reader, "search_code", return_value=(hits, None, False)),
+              patch.object(reader, "read_file", return_value=reader.lines) as read_file,
+              patch.object(retrieval, "SEED_MAX_EVIDENCE_BYTES", 2500)):
+            result = retrieval.run_seed(QUERY, self.tools(reader, targets=("fe_webapp",)))
+        self.assertEqual(result.status, "partial")
+        self.assertEqual([hit["path"] for hit in result.host_evidence["hits"]], [PATH, second])
+        read, = result.host_evidence["reads"]
+        self.assertEqual(read["path"], PATH)
+        self.assertTrue(read["truncated"])
+        self.assertLessEqual(retrieval._size(result.host_evidence), 2500)
+        read_file.assert_called_once_with(PIN, PATH, cancel=None)
+        self.assertEqual([args["path"] for name, args in result.calls if name == "read_file"], [PATH])
+
+    def test_model_can_follow_the_seed_cursor_after_an_empty_first_page(self):
+        directory = PATH.rsplit("/", 1)[0]
+        candidates = [f"{directory}/Fixture{index:03d}.tsx" for index in range(512)] + [PATH]
+
+        class PagedReader(Reader):
+            def search_code(self, sha, query, prefix, *, matcher, after, budget, cancel=None):
+                paths = [path for path in candidates if matcher.matches(path)]
+                if after is None:
+                    return [], (paths[511], None), True
+                return [dict(path=path, line=30) for path in paths if path > after[0]
+                        and path == PATH and query == "gift-card-center"], None, False
+
+        cancel = Event()
+        case = SimpleNamespace(kind="bug", images_available=False, issue_number=None, source_map=lambda: {},
+                               model_context=lambda: {"facts": {"observed": QUERY}})
+        store = MagicMock()
+        store.clock.return_value = datetime.now(timezone.utc)
+        pins = {"fe_webapp": Pin("fe_webapp", PIN, ALLOWED_REFS["fe_webapp"], False)}
+        tools = ReproCaseTools(case, {"fe_webapp": PagedReader()}, pins, self.catalog, cancel=cancel, store=store,
+                               job={"job_id": 1, "worker_epoch": 1}, image_loader=None, ticket_loader=None, timeout_s=1)
+        result = dict(contract="code_repro/v1", platform="webapp", platform_reason="Gift card route",
+                      modules=[], searched_scope="modules", conclusion="matched", confidence="medium",
+                      flow=[dict(target="fe_webapp", path=PATH, line=30, symbol="GiftCard", note="Fixture handler")],
+                      cause="Gift card fixture", change_points=[], impact="", excerpts=[],
+                      questions=[], needs_runtime_check=True)
+
+        def model(_model, messages, **kwargs):
+            if messages[-1]["role"] == "tool":
+                return RouterReply(json.dumps(result), (), "stop", 0, 0, None, 0, None, 1)
+            evidence = json.loads(messages[1]["content"])["host_evidence"]
+            search = evidence["searches"][0]
+            self.assertRegex(search["cursor"], r"^[0-9a-f]{32}$")
+            self.assertEqual(search, dict(target="fe_webapp", query=0, hits=0, more=True,
+                                          cursor=search["cursor"], scan_incomplete=True))
+            query = evidence["queries"][search["query"]]
+            self.assertEqual(query, "gift-card-center")
+            args = dict(target=search["target"], query=query, cursor=search["cursor"])
+            self.assertNotIn(tools.signature("search_code", args), tools.seed.signatures)
+            return RouterReply(None, (ToolCall("continue", "search_code", json.dumps(args)),),
+                               "tool_calls", 0, 0, None, 0, None, 1)
+
+        chat = Mock(side_effect=model)
+        with (patch.object(self.catalog, "scope_paths", return_value=(directory,)),
+              patch("tg_triage.code_repro_worker_context.code_repro_store.record_tool_call", return_value=True)):
+            tools.seed = retrieval.run_seed(f'{QUERY} "gift-card-center"', tools)
+            searches = [args for name, args in tools.seed.calls if name == "search_code"]
+            self.assertEqual(len(searches), len(tools.seed.host_evidence["searches"]))
+            self.assertTrue(all("cursor" not in args for args in searches))
+            self.assertEqual(tools.seed.host_evidence["hits"], [])
+            outcome = run_turn(case, tools, knowledge=SimpleNamespace(guidance="", mode="pack"),
+                               models=("cx/fixture",), timeout_s=1, stall_rounds=3, cancel=cancel, chat=chat)
+        self.assertEqual(outcome.outcome, "ok")
+        self.assertEqual(outcome.counters["tool_calls"], 1)
+        response = json.loads(chat.call_args.args[1][-1]["content"])
+        self.assertTrue(response["ok"], response)
+        self.assertEqual(response["untrusted_data"]["hits"], [dict(path=PATH, line=30)])
+        self.assertIsNone(response["untrusted_data"]["cursor"])
+
+    def test_failed_search_keeps_reads_from_other_targets(self):
+        rows = {"be": [dict(id="community-pages", score=30)], "fe_webapp": [dict(id="pos-gift-card", score=20)]}
+
+        for error in ("timeout", "git_failed"):
+            with self.subTest(error=error), patch.object(self.catalog, "prefilter", return_value=rows):
+                tools = self.tools(Reader(), targets=("be", "fe_webapp"))
+                tools._readers["be"] = Mock()
+                tools._readers["be"].search_code.side_effect = ToolError(error)
+                result = retrieval.run_seed(QUERY, tools)
+                self.assertEqual(result.status, "partial")
+                searches = result.host_evidence["searches"]
+                commands = [args for name, args in result.calls if name == "search_code"]
+                queries = result.host_evidence["queries"]
+                self.assertEqual([(search["target"], queries[search["query"]]) for search in searches],
+                                 [(args["target"], args["query"]) for args in commands])
+                self.assertEqual([args["query"] for args in commands if args["target"] == "be"], queries[:1])
+                self.assertEqual([args["query"] for args in commands if args["target"] == "fe_webapp"], queries)
+                self.assertEqual(searches[0], dict(target="be", query=0, hits=0, more=False,
+                                                   cursor=None, scan_incomplete=True))
+                self.assertIn(dict(target="fe_webapp", query=queries.index("gift-card-center"), hits=1,
+                                   more=False, cursor=None, scan_incomplete=False), searches)
+                read, = result.host_evidence["reads"]
+                self.assertEqual((read["target"], read["path"], read["from"], read["to"]),
+                                 ("fe_webapp", PATH, 10, 70))
+                self.assertTrue(tools.ledger.proven("fe_webapp", PATH, 30))
+
+    def test_failed_target_skips_remaining_searches_and_keeps_fallback_closed(self):
+        for error in ("timeout", "git_failed"):
+            reader = Reader()
+            with self.subTest(error=error), patch.object(reader, "search_code", side_effect=ToolError(error)) as search:
+                result = retrieval.run_seed(QUERY, self.tools(reader, targets=("fe_webapp",)))
+                self.assertGreater(len(result.host_evidence["queries"]), 1)
+                self.assertEqual(result.status, "partial")
+                self.assertEqual([name for name, _ in result.calls], ["find_modules", "get_module", "search_code"])
+                self.assertEqual(result.host_evidence["searches"], [
+                    dict(target="fe_webapp", query=0, hits=0, more=False, cursor=None, scan_incomplete=True),
+                ])
+                self.assertEqual(result.host_evidence["reads"], [])
+                search.assert_called_once()
+
     def test_late_read_failure_does_not_prove_discarded_evidence(self):
         second = PATH.replace("Center", "CheckBalance")
 
@@ -131,6 +248,11 @@ class RetrievalTests(TestCase):
         stop.set()
         cancelled = retrieval.run_seed(QUERY, self.tools(Reader()), cancel=stop)
         self.assertEqual((cancelled.status, cancelled.calls), ("partial", []))
+        reader = Reader()
+        with patch.object(reader, "search_code", side_effect=ToolError("cancelled")):
+            cancelled = retrieval.run_seed(QUERY, self.tools(reader))
+        self.assertEqual(cancelled.status, "partial")
+        self.assertEqual([name for name, _ in cancelled.calls], ["find_modules", "get_module", "search_code"])
         with patch.object(retrieval, "SEED_MAX_CALLS", 1):
             budgeted = retrieval.run_seed(QUERY, self.tools(Reader()))
         self.assertEqual((budgeted.status, len(budgeted.calls)), ("partial", 1))
