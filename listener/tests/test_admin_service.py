@@ -853,7 +853,7 @@ class AdminCodeReproTraceTests(unittest.TestCase):
         call = ToolCall("call_1", "read_file", '{"path":"/src/a.ts","from":null}')
         query = "Gift card balance test@example.com 0901234567"
         search = ToolCall("call_2", "search_code", json.dumps({"target": "be", "query": query}))
-        opened.model_call("gpt-x", started_at=101.0, latency_ms=900, timeout_s=55, provider="app_server",
+        opened.model_call("gpt-x", started_at=101.0, latency_ms=900, timeout_s=55, provider="app_server", effort="high",
                           reply=RouterReply("noi dung", (call, search), "tool_calls", 11, 4, 2, 1, "gpt-x", 900,
                                             "suy luan"))
         opened.tool_call("model", "read_file", {"path": "/src/a.ts", "from": None},
@@ -866,6 +866,8 @@ class AdminCodeReproTraceTests(unittest.TestCase):
         data = json.loads(body)
         self.assertEqual(set(data), {"run", "inputs", "steps", "rounds", "truncated"})
         run = data["run"]
+        self.assertEqual((run["effort"], data["rounds"][0]["run"]["effort"]), ("high", "high"))
+        self.assertNotIn("effort", self.listed()[0])
         self.assertEqual((run["phase"], run["final_state"], run["model_calls"], run["provider"], run["model"],
                           run["tokens_in"], run["tokens_out"], run["message_refs"], run["in_progress"]),
                          ("code_repro", "CODE_REPRO", 1, "app_server", "gpt-x", 11, 4, [1, 2], False))
@@ -976,6 +978,7 @@ class AdminCommandTests(unittest.TestCase):
         expected["assistant"]["pack_fingerprint"] = None
         expected["templates"] = {"fingerprint": load_templates().fingerprint}
         expected["code_repro"]["app_server"].update(effective_model="", model_source="config",
+                                                    effective_effort=None, effort_source="model_default",
                                                     model_override_state="none")
         status, out, err = self.run_cli("check-config", "--config", str(self.config))
         self.assertEqual((status, err), (0, ""))

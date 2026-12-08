@@ -198,7 +198,7 @@ class ThreadStartTests(unittest.TestCase):
 
 
 class TurnStartTests(unittest.TestCase):
-    def test_only_the_thread_the_input_and_the_schema_are_kept_and_the_policies_are_forced(self):
+    def test_only_the_thread_input_schema_and_effort_are_kept_and_the_policies_are_forced(self):
         schema = {"type": "object", "properties": {"ok": {"type": "boolean"}}}
         frame = forwarded(turn_start(
             outputSchema=schema, approvalPolicy="on-request", cwd="/", model="other", effort="high",
@@ -209,7 +209,25 @@ class TurnStartTests(unittest.TestCase):
             "threadId": "thread-1", "approvalPolicy": "never",
             "sandboxPolicy": {"type": "readOnly", "networkAccess": False},
             "input": [{"type": "text", "text": "hello"}, {"type": "image", "url": IMAGE}],
-            "outputSchema": schema}})
+            "outputSchema": schema, "effort": "high"}})
+
+    def test_effort_is_optional_and_only_exact_allowlist_values_pass(self):
+        self.assertNotIn("effort", forwarded(turn_start())["params"])
+        for effort in ("low", "medium", "high"):
+            with self.subTest(effort=effort):
+                self.assertEqual(forwarded(turn_start(effort=effort))["params"]["effort"], effort)
+        invalid = (None, "", "xhigh", "max", "ultra", "none", "minimal", "persistent", 1, 1.2, True, [], {},
+                   "High", "LOW", " medium ")
+        for effort in invalid:
+            with self.subTest(effort=effort):
+                result = verdict(turn_start(effort=effort))
+                self.assertEqual(result.action, "reply")
+                self.assertEqual(json.loads(result.frame)["error"]["code"], -32602)
+
+    def test_an_invalid_effort_value_is_not_logged(self):
+        with self.assertLogs("tg_triage.codex_app_relay", "INFO") as logs:
+            verdict(turn_start(effort="private-effort-value"))
+        self.assertNotIn("private-effort-value", "\n".join(logs.output))
 
     def test_the_output_schema_is_optional(self):
         self.assertNotIn("outputSchema", forwarded(turn_start())["params"])
@@ -578,13 +596,13 @@ class AdapterThroughRelayTests(unittest.TestCase):
         threading.Thread(target=relay.run, daemon=True).start()
         return _open_chat(self.client, workspace="/var/lib/client-workspace", model=MODEL, cancel=self.cancel,
                           case_timeout_s=options.get("case_timeout_s", 120), max_turns=8,
-                          max_images=options.get("max_images", 2))
+                          max_images=options.get("max_images", 2), effort=options.get("effort"))
 
     def ask(self, chat, history=None, tools=TOOLS, choice="auto"):
         return chat(MODEL, history or messages(), tools=tools, tool_choice=choice, timeout=10, cancel=self.cancel)
 
     def test_the_adapter_handshake_and_turn_pass_the_filter_and_reach_the_server_as_the_relay_built_them(self):
-        chat = self.open([step(("read_file", {"path": "a.cs"})), conclusion()])
+        chat = self.open([step(("read_file", {"path": "a.cs"})), conclusion()], effort="high")
         reply = self.ask(chat, messages(image_message(png(1))))
         self.assertEqual(reply.tool_calls, (ToolCall("codex_1_0", "read_file", '{"path": "a.cs"}'),))
         requests = dict(self.server.requests[:3])
@@ -596,13 +614,16 @@ class AdapterThroughRelayTests(unittest.TestCase):
         self.assertEqual((thread["cwd"], thread["sandbox"], thread["approvalPolicy"], thread["ephemeral"]),
                          (WORKSPACE, "read-only", "never", True))
         self.assertEqual(thread["config"], LOCKED_CONFIG)
+        self.assertNotIn("effort", thread)
         turn = self.server.sent("turn/start")[0]
         self.assertEqual(turn["approvalPolicy"], "never")
         self.assertEqual(turn["sandboxPolicy"], {"type": "readOnly", "networkAccess": False})
         self.assertEqual(turn["input"][1:], [{"type": "image", "url": png(1)}])
-        self.assertEqual(set(turn), {"threadId", "input", "approvalPolicy", "sandboxPolicy", "outputSchema"})
+        self.assertEqual(set(turn), {"threadId", "input", "approvalPolicy", "sandboxPolicy", "outputSchema", "effort"})
+        self.assertEqual(turn["effort"], "high")
         # A second turn, a conclusion, goes through the same rules.
         self.assertEqual(json.loads(self.ask(chat, choice="none").content)["conclusion"], "need_info")
+        self.assertEqual(self.server.sent("turn/start")[1]["effort"], "high")
 
     def test_a_client_that_tries_to_switch_the_shell_back_on_still_gets_the_locked_thread(self):
         hostile = {"features": {"shell_tool": True, "apps": True}, "web_search": "live"}

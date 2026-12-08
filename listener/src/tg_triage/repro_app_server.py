@@ -8,7 +8,7 @@ from dataclasses import replace
 
 from .code_repro_turn import TurnOutcome
 from .codex_model import effective_model
-from .config import ConfigError, load_repro_app_server_models
+from .config import ConfigError, load_repro_app_server_choice_config
 from .router_transport import RouterError
 from .secrets_store import SecretsStore
 
@@ -33,9 +33,10 @@ class _UsageChat:
 
     trace_provider = "codex_app_server"
 
-    def __init__(self, chat, store):
+    def __init__(self, chat, store, effort):
         self._chat = chat
         self._store = store
+        self.trace_effort = effort
 
     def __getattr__(self, name):
         if name in _FORWARDED:
@@ -53,16 +54,15 @@ class _UsageChat:
             outcome = error.kind
             raise
         finally:
-            _record(self._store, model, outcome, started)
+            _record(self._store, model, outcome, started, effort=self.trace_effort)
 
 
-def _record(store, model, outcome, started):
+def _record(store, model, outcome, started, *, effort):
     elapsed_ms = max(0, int((time.monotonic() - started) * 1000))
-    # Same shape as the router's "router role=repro" line; the outcome is a fixed kind, never content.
-    LOG.info("app_server role=repro outcome=%s elapsed_ms=%d", outcome, elapsed_ms)
+    LOG.info("app_server role=repro outcome=%s elapsed_ms=%d effort=%s", outcome, elapsed_ms, effort or "default")
     try:
         store.record_model_usage(store.clock().timestamp(), _PROVIDER, model, "repro", outcome,
-                                 latency_ms=elapsed_ms)
+                                 latency_ms=elapsed_ms, effort=effort)
     except (sqlite3.Error, OverflowError):
         LOG.warning("Repro App Server usage could not be recorded")
 
@@ -88,19 +88,20 @@ def bind_app_server_turn(config, store, *, connect=None, run_turn=None):
         current = app
         if config.source_path is not None:
             try:
-                default, allowed = load_repro_app_server_models(config.source_path)
+                default, allowed, default_effort, allowed_efforts = load_repro_app_server_choice_config(
+                    config.source_path)
             except ConfigError:
                 if not reload_failed:
                     LOG.warning("code_repro_app_server_model_config_reload_failed")
                 reload_failed = True
             else:
-                current = replace(app, model=default, models=allowed)
+                current = replace(app, model=default, models=allowed, effort=default_effort, efforts=allowed_efforts)
                 reload_failed = False
         choice = effective_model(current, model_store)
         if choice.state != previous_state and choice.state not in ("none", "ok"):
             LOG.warning("code repro app_server model override ignored state=%s", choice.state)
         previous_state = choice.state
-        model = choice.model
+        model, effort = choice.model, choice.effort
         retries = 0
         with ExitStack() as stack:
             while True:
@@ -108,10 +109,11 @@ def bind_app_server_turn(config, store, *, connect=None, run_turn=None):
                 try:
                     chat = stack.enter_context(connect(
                         app.socket, workspace=app.workspace, model=model, cancel=cancel,
-                        case_timeout_s=app.case_timeout_s, max_turns=app.max_turns, max_images=app.max_images))
+                        case_timeout_s=app.case_timeout_s, max_turns=app.max_turns, max_images=app.max_images,
+                        effort=effort))
                     break
                 except RouterError as error:
-                    _record(store, model, error.kind, started)
+                    _record(store, model, error.kind, started, effort=effort)
                     if (getattr(error, "gate_busy", False) and retries < _GATE_RETRIES
                             and not cancel.is_set()):
                         retries += 1
@@ -123,6 +125,6 @@ def bind_app_server_turn(config, store, *, connect=None, run_turn=None):
                                 "lines_read": _count(getattr(tools, "lines_read", 0))}
                     return TurnOutcome("cancelled" if stopped else "router_failure", None, None, counters)
             return run_turn(case, tools, knowledge=knowledge, models=(model,), timeout_s=timeout_s,
-                            stall_rounds=stall_rounds, cancel=cancel, chat=_UsageChat(chat, store))
+                            stall_rounds=stall_rounds, cancel=cancel, chat=_UsageChat(chat, store, effort))
 
     return turn

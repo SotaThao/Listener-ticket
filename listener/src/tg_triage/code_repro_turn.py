@@ -321,6 +321,7 @@ def _limits(chat):
 def _request(conversation, models, disabled, preferred, schemas, choice, note, timeout, cancel, chat,
              trace=NULL_TRACE):
     provider = getattr(type(chat), "trace_provider", "router")
+    effort = getattr(chat, "trace_effort", None)
     for index in (*range(preferred, len(models)), *range(preferred)):
         model = models[index]
         if model in disabled:
@@ -339,7 +340,8 @@ def _request(conversation, models, disabled, preferred, schemas, choice, note, t
                 reply = chat(model, messages, tools=schemas, tool_choice=choice, timeout=timeout, cancel=cancel)
             except RouterError as error:
                 _record(trace.model_call, model, error_class=error.kind, started_at=started_at.timestamp(),
-                        timeout_s=timeout, provider=provider, latency_ms=int((time.monotonic() - started) * 1000))
+                        timeout_s=timeout, provider=provider, effort=effort,
+                        latency_ms=int((time.monotonic() - started) * 1000))
                 if cancel.is_set() or error.kind == "cancelled":
                     raise _Stop("cancelled") from None
                 if error.kind in ("schema", "truncated"):
@@ -363,7 +365,7 @@ def _request(conversation, models, disabled, preferred, schemas, choice, note, t
                 retried = True
             else:
                 attempt = dict(model=model, started_at=started_at.timestamp(), timeout_s=timeout,
-                               provider=provider, latency_ms=int((time.monotonic() - started) * 1000))
+                               provider=provider, effort=effort, latency_ms=int((time.monotonic() - started) * 1000))
                 if cancel.is_set():
                     _record(trace.model_call, error_class="cancelled", **attempt)
                     raise _Stop("cancelled")

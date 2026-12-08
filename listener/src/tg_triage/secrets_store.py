@@ -21,7 +21,8 @@ from pathlib import Path, PurePosixPath
 from typing import Callable
 from uuid import uuid4
 
-from .codex_model import CODEX_MODEL_NAME
+from .codex_app_relay import EFFORT_VALUES, MODEL_PATTERN, MODEL_RE
+from .codex_model import CODEX_MODEL_NAME, format_choice, parse_choice
 
 
 DEFAULT_DIR = Path("/etc/tg-triage/secrets")
@@ -84,6 +85,10 @@ _DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _AUDIT_LIMIT = 64 * 1024
 _AUDIT_LINE = 1024
 _AUDIT_RECONCILE_BATCH = 4096
+# The upper bound in MODEL_PATTERN's trailing {min,max} quantifier.
+_MODEL_MAX_LENGTH = int(MODEL_PATTERN.removesuffix("}").rsplit(",", 1)[1])
+# One space, the longest effort, one LF, and one byte to detect overflow.
+_CHOICE_READ_LIMIT = _MODEL_MAX_LENGTH + max(map(len, EFFORT_VALUES)) + len(" \n") + 1
 _LEGACY_OUTCOME = {
     "ok": "ok_restarted", "not_requested": "saved_next_start",
     "validation_failed_rolled_back": "config_invalid_rolled_back",
@@ -309,11 +314,12 @@ def parse_expiry(value):
 
 def _validate_text(name, value):
     if name == CODEX_MODEL_NAME:
-        from .config import MODEL_RE
-
-        if not isinstance(value, str) or not MODEL_RE.fullmatch(value):
+        if not isinstance(value, str) or value.endswith("\n"):
             raise SecretError(name, "bad_format")
-        return value
+        try:
+            return format_choice(*parse_choice(value))
+        except ValueError:
+            raise SecretError(name, "bad_format") from None
     if not isinstance(value, str) or not value or any(
             char.isspace() or unicodedata.category(char) == "Cc" for char in value):
         raise SecretError(name, "bad_format")
@@ -361,7 +367,7 @@ def format_value(name, value, scope, *, existing_hash=False):
 
             encoded = _encode_password_hash(value)
             return SecretValue(encoded, len(encoded.rstrip(b"\n")))
-        _validate_text(name, value)
+        value = _validate_text(name, value)
         encoded = (json.dumps({"scope": scope, "key": value})
                    if name == "model-key.json" else value)
         return SecretValue((encoded + "\n").encode("utf-8"), len(value))
@@ -395,7 +401,7 @@ def _read_secret(path, name, scope, platform, *, follow=False, legacy=False):
     """Read one secret. `legacy` is only for migrate sources: the old loaders stripped
     surrounding whitespace, so a pre-cutover file such as " key\\n" must migrate as "key"."""
     if name == CODEX_MODEL_NAME:
-        return _read_codex_model(path, platform)
+        return format_choice(*_read_codex_choice(path, platform))
     _check_stat(path, name, platform, follow=follow)
     try:
         if name == "model-key.json":
@@ -430,7 +436,7 @@ def _read_secret(path, name, scope, platform, *, follow=False, legacy=False):
         raise SecretError(name, "bad_format") from None
 
 
-def _read_codex_model(path, platform, *, previous=False):
+def _read_codex_choice(path, platform, *, previous=False):
     name = CODEX_MODEL_NAME
     flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
     flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
@@ -447,15 +453,16 @@ def _read_codex_model(path, platform, *, previous=False):
                     raise SecretError(name, "bad_mode")
                 if info.st_uid != 0 or (not previous and info.st_gid != platform.group_id()):
                     raise SecretError(name, "bad_owner")
-            content = stream.read(130)  # MODEL_RE allows up to 128 ASCII characters, plus LF.
-        if not content.endswith(b"\n"):
-            raise SecretError(name, "bad_format")
-        return _validate_text(name, content[:-1].decode("ascii"))
+            content = stream.read(_CHOICE_READ_LIMIT)
     except FileNotFoundError:
         raise SecretError(name, "missing") from None
     except (OSError, KeyError):
         raise SecretError(name, "unreadable") from None
-    except UnicodeError:
+    if len(content) == _CHOICE_READ_LIMIT or not content.endswith(b"\n"):
+        raise SecretError(name, "bad_format")
+    try:
+        return parse_choice(content.decode("ascii"))
+    except ValueError:
         raise SecretError(name, "bad_format") from None
 
 
@@ -1156,9 +1163,13 @@ class SecretsStore:
         })
         return self._replace(name, restored, snapshot.current, snapshot), length
 
-    def previous_model(self):
+    def previous_choice(self) -> tuple[str, str | None]:
         path = self._directory(True) / CODEX_MODEL_NAME
-        return _read_codex_model(path, self.platform, previous=True)
+        return _read_codex_choice(path, self.platform, previous=True)
+
+    def previous_model(self):
+        model, _ = self.previous_choice()
+        return model
 
     def model_updated_at(self):
         return self._manifest().get(CODEX_MODEL_NAME, {}).get("updated_at")
@@ -1244,7 +1255,7 @@ class SecretsStore:
         return offset
 
     def audit(self, fd, *, action, name, actor, source, length=None, restart_result,
-              error_type=None, event_id=None, outcome=None, model=None):
+              error_type=None, event_id=None, outcome=None, model=None, effort=None):
         from .secret_ipc import OUTCOMES
 
         # GĐ1 names and current result enums are both valid. Do not persist
@@ -1262,7 +1273,7 @@ class SecretsStore:
             entry["length"] = length  # Preserve legacy CLI audit; never projected to HTTP/Telegram.
         if error_type is not None:
             entry["error_type"] = error_type
-        entry.update(_audit_model_field(name, model))
+        entry.update(_audit_model_field(name, model, effort))
         line = (json.dumps(entry, sort_keys=True) + "\n").encode("utf-8")
         offset = self._audit_end(fd)
         try:
@@ -1317,7 +1328,7 @@ def audit_metadata(line):
             return None
         entry = {"ts": stamp.astimezone(timezone.utc).isoformat(timespec="seconds"),
                  "action": action, "name": name, "actor": actor, "source": source, "result": result}
-        entry.update(_audit_model_field(name, value.get("model")))
+        entry.update(_audit_model_field(name, value.get("model"), value.get("effort")))
         if valid_id(value.get("event_id")):
             entry["event_id"] = value["event_id"]
         return entry
@@ -1325,13 +1336,13 @@ def audit_metadata(line):
         return None
 
 
-def _audit_model_field(name, model):
-    if name == CODEX_MODEL_NAME:
-        from .config import MODEL_RE
-
-        if isinstance(model, str) and MODEL_RE.fullmatch(model):
-            return {"model": model}
-    return {}
+def _audit_model_field(name, model, effort=None):
+    if name != CODEX_MODEL_NAME or not isinstance(model, str) or not MODEL_RE.fullmatch(model):
+        return {}
+    fields = {"model": model}
+    if effort in EFFORT_VALUES:
+        fields["effort"] = effort
+    return fields
 
 
 def sudo_actor(environ):

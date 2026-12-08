@@ -18,7 +18,7 @@ from . import secrets_store as secrets
 from .code_repro_store import MAX_CRASH_ATTEMPTS
 from .code_sync_status import DEFAULT_STATUS
 from .code_tools import ALLOWED_REFS, GITHUB_REPOS, TARGETS, GitTarget
-from .codex_app_relay import MODEL_RE
+from .codex_app_relay import EFFORT_VALUES, MODEL_RE
 from .evidence_format import EVIDENCE_MAX_BYTES
 
 
@@ -194,10 +194,14 @@ class CodeReproAppServerConfig:
     max_turns: int = 8
     max_images: int = 2
     models: tuple[str, ...] = ()
+    effort: str | None = None
+    efforts: tuple[str, ...] = ()
 
     def __post_init__(self):
         if not self.models:
             object.__setattr__(self, "models", (self.model,))
+        if self.effort is not None and not self.efforts:
+            object.__setattr__(self, "efforts", (self.effort,))
 
 
 def _default_repro_repos() -> tuple[GitTarget, ...]:
@@ -616,13 +620,38 @@ def _parse_repro_app_server_models(table, transport):
         if model and model not in values:
             raise ConfigError(f"{prefix}.models: must include the default model")
         models = tuple(values)
-    return model, models
+    effort = None
+    efforts = ()
+    effort_values = ", ".join(EFFORT_VALUES)
+    if "effort" in table:
+        effort = table["effort"]
+        if effort not in EFFORT_VALUES:
+            raise ConfigError(f"{prefix}.effort: expected one of {effort_values}")
+        efforts = (effort,)
+    if "efforts" in table:
+        values = table["efforts"]
+        if not isinstance(values, list) or not 1 <= len(values) <= len(EFFORT_VALUES):
+            raise ConfigError(f"{prefix}.efforts: expected an array of 1..{len(EFFORT_VALUES)} efforts")
+        if any(value not in EFFORT_VALUES for value in values):
+            raise ConfigError(f"{prefix}.efforts: expected values from {effort_values}")
+        if len(set(values)) != len(values):
+            raise ConfigError(f"{prefix}.efforts: duplicate effort")
+        if effort is not None and effort not in values:
+            raise ConfigError(f"{prefix}.efforts: must include the default effort")
+        efforts = tuple(values)
+    return model, models, effort, efforts
+
+
+def load_repro_app_server_choice_config(path) -> tuple[str, tuple[str, ...], str | None, tuple[str, ...]]:
+    """Reload the live choice settings for a bot already using App Server."""
+    repro = _optional_table(_read_toml(path), "code_repro")
+    return _parse_repro_app_server_models(_optional_table(repro, "app_server"), "app_server")
 
 
 def load_repro_app_server_models(path):
-    """Reload the two live model settings for a bot already using App Server."""
-    repro = _optional_table(_read_toml(path), "code_repro")
-    return _parse_repro_app_server_models(_optional_table(repro, "app_server"), "app_server")
+    """Reload the live model settings for callers that only need the models."""
+    model, models, _, _ = load_repro_app_server_choice_config(path)
+    return model, models
 
 
 def _parse_repro_app_server(table, transport) -> CodeReproAppServerConfig:
@@ -639,7 +668,7 @@ def _parse_repro_app_server(table, transport) -> CodeReproAppServerConfig:
             raise ConfigError(f"{prefix}.{key}: expected absolute POSIX path")
         return value
 
-    model, models = _parse_repro_app_server_models(table, transport)
+    model, models, effort, efforts = _parse_repro_app_server_models(table, transport)
     timeout = table.get("case_timeout_s", defaults.case_timeout_s)
     _number(timeout, f"{prefix}.case_timeout_s", MIN_CASE_TIMEOUT_S, MAX_CASE_TIMEOUT_S)
     if timeout <= MIN_CASE_TIMEOUT_S:
@@ -653,7 +682,7 @@ def _parse_repro_app_server(table, transport) -> CodeReproAppServerConfig:
         raise ConfigError(f"{prefix}.max_images: expected integer 0..4")
     return CodeReproAppServerConfig(socket=posix_path("socket"), workspace=posix_path("workspace"),
                                     model=model, case_timeout_s=timeout, max_turns=turns,
-                                    max_images=images, models=models)
+                                    max_images=images, models=models, effort=effort, efforts=efforts)
 
 
 def _parse_code_repro(data: dict) -> CodeReproConfig:

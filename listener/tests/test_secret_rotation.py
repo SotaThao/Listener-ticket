@@ -41,10 +41,11 @@ class RotationTests(SecretFixture):
         with self.store.writer() as audit:
             result = rotation.rotate(self.store, audit, action="set", name=name,
                                      actor="admin-ui.abcdef012345", source="ui",
-                                     make_candidate=candidate, model="gpt-6.2-astra")
+                                     make_candidate=candidate, model="gpt-6.2-astra", effort="high")
         self.assertEqual((result.code, result.check, result.stored), ("verify_failed", "model_refused", False))
         self.assertFalse(self.store.path(name).exists())
-        self.assertEqual(self.audit_lines()[-1]["model"], "gpt-6.2-astra")
+        entry = self.audit_lines()[-1]
+        self.assertEqual((entry["model"], entry["effort"]), ("gpt-6.2-astra", "high"))
         self.assert_restored()
 
     def test_codex_activity_query_uses_only_the_fixed_bounded_systemctl_command(self):

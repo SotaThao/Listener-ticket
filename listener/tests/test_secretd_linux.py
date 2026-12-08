@@ -63,9 +63,11 @@ def connection():
     raise AssertionError("smoke regained root")
 
 def open_chat(*args, **kwargs):
+    assert kwargs["effort"] == "high"
+    assert kwargs["max_images"] == 0
     raise RouterError("auth")
 
-sys.exit(smoke.child_main(io.BytesIO(b'{"model":"fixture"}'), connection=connection, open_chat=open_chat))
+sys.exit(smoke.child_main(io.BytesIO(b'{"model":"fixture","effort":"high"}'), connection=connection, open_chat=open_chat))
 """
         result = subprocess.run(
             [sys.executable, "-B", "-c", script, str(account.pw_uid), str(account.pw_gid)],
@@ -188,6 +190,63 @@ class KernelPeerTests(unittest.TestCase):
             os.chmod(paths.audit_log, 0o640)
             with self.assertRaises(OSError):
                 store.history()
+
+    @unittest.skipUnless(ROOT, "root is required to assert native Codex choice ownership and modes")
+    def test_codex_choice_and_previous_enforce_native_ownership_and_modes(self):
+        import grp
+
+        try:
+            listener_gid = grp.getgrnam("tglistener").gr_gid
+        except KeyError:
+            self.skipTest("tglistener is not provisioned")
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            paths = secrets_store.SecretPaths(root / "secrets", root / "log" / "audit")
+            platform = secrets_store.Platform(group_id=lambda: listener_gid)
+            store = secrets_store.SecretsStore(paths, platform=platform)
+            name = secrets_store.CODEX_MODEL_NAME
+            with store.writer():
+                store.set(name, secrets_store.format_value(name, "previous high", None), actor="owner")
+                store.set(name, secrets_store.format_value(name, "current medium", None), actor="owner")
+            current, previous = paths.dir / name, paths.dir / ".prev" / name
+            for path, mode, gid in ((current, 0o640, listener_gid), (previous, 0o600, 0)):
+                info = path.stat()
+                self.assertEqual((info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)), (0, gid, mode))
+            self.assertEqual(store.read(name), "current medium")
+            self.assertEqual(store.previous_choice(), ("previous", "high"))
+            previous.chmod(0o640)
+            with self.assertRaisesRegex(secrets_store.SecretError, "bad_mode"):
+                store.previous_choice()
+            current.chmod(0o644)
+            with self.assertRaisesRegex(secrets_store.SecretError, "bad_mode"):
+                store.read(name)
+            current.chmod(0o640)
+            os.chown(current, 65534, listener_gid)
+            with self.assertRaisesRegex(secrets_store.SecretError, "bad_owner"):
+                store.read(name)
+
+    @unittest.skipUnless(ROOT, "root is required for the native root-owned jobs database fixture")
+    def test_codex_jobs_migrate_existing_native_db_and_preserve_old_model(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            jobs = secretd.Jobs(root)
+            name = secrets_store.CODEX_MODEL_NAME
+            old_id, new_id = str(uuid4()), str(uuid4())
+            with (root / "audit").open("w+b") as audit:
+                fd = audit.fileno()
+                jobs.admit(old_id, name, "set", "admin-ui.0123456789ab", "{}", fd, "verified",
+                           model="gpt-6.2-astra")
+                original = dict(jobs.row(old_id))
+                with jobs.connect() as db:
+                    db.execute("ALTER TABLE jobs DROP COLUMN effort")
+                migrated = secretd.Jobs(root)
+                self.assertEqual(dict(migrated.row(old_id)), original)
+                migrated.admit(new_id, name, "rollback", "admin-ui.0123456789ab", "{}", fd, None,
+                               model="gpt-6.2-astra", effort="high")
+            row = secretd.Jobs(root).row(new_id)
+            self.assertEqual((row["model"], row["effort"]), ("gpt-6.2-astra", "high"))
+            info = jobs.path.stat()
+            self.assertEqual((info.st_uid, stat.S_IMODE(info.st_mode)), (0, 0o600))
 
     @unittest.skipUnless(ROOT, "root is required to quarantine a native root-owned audit with bad mode")
     def test_round_d_ack_quarantines_bad_mode_without_relaxing_normal_writer(self):

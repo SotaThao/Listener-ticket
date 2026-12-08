@@ -196,6 +196,7 @@ max_images = 0
         self.assertEqual("app_server", shown["transport"])
         self.assertEqual({"socket": "/run/fixture/app.sock", "workspace": "/var/lib/fixture-workspace",
                           "model": "fixture-model-1", "models": ("fixture-model-1",),
+                          "effort": None, "efforts": (),
                           "case_timeout_s": 110.5, "max_turns": 12, "max_images": 0},
                          shown["app_server"])
         # The model of the router path keeps its own two-model validator.
@@ -289,6 +290,46 @@ max_images = 4
                 self.app_server_with(f'model = "default"\nmodels = {value}\n')
             self.assertTrue(str(caught.exception).startswith("code_repro.app_server.models:"))
             self.assertNotIn("private", str(caught.exception))
+
+    def test_app_server_effort_defaults_and_allowed_order(self):
+        for body, expected in (
+            ("", (None, ())),
+            ('effort = "medium"\n', ("medium", ("medium",))),
+            ('efforts = ["high", "low", "medium"]\n', (None, ("high", "low", "medium"))),
+            ('effort = "high"\nefforts = ["low", "high"]\n', ("high", ("low", "high"))),
+        ):
+            with self.subTest(body=body):
+                app = self.app_server_with('model = "fixture-model-1"\n' + body)
+                self.assertEqual(expected, (app.effort, app.efforts))
+
+    def test_app_server_effort_rejects_invalid_config_without_echo(self):
+        for body, field in (
+            ('effort = "private-effort"\n', "effort"),
+            ('effort = ""\n', "effort"),
+            ('effort = "HIGH"\n', "effort"),
+            ('effort = 5\n', "effort"),
+            ('efforts = []\n', "efforts"),
+            ('efforts = "low"\n', "efforts"),
+            ('efforts = ["low", "low"]\n', "efforts"),
+            ('efforts = ["low", 5]\n', "efforts"),
+            ('efforts = ["private-effort"]\n', "efforts"),
+            ('efforts = ["low", "medium", "high", "low"]\n', "efforts"),
+            ('effort = "medium"\nefforts = ["high"]\n', "efforts"),
+        ):
+            with self.subTest(body=body):
+                with self.assertRaises(ConfigError) as caught:
+                    self.app_server_with('model = "fixture-model-1"\n' + body)
+                self.assertTrue(str(caught.exception).startswith(f"code_repro.app_server.{field}:"))
+                self.assertNotIn("private-effort", str(caught.exception))
+
+    def test_reload_returns_choice_config_and_keeps_model_wrapper(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "listener.toml"
+            path.write_text('[code_repro.app_server]\nmodel = "fixture-model-1"\neffort = "high"\n',
+                            encoding="utf-8")
+            models = ("fixture-model-1", ("fixture-model-1",))
+            self.assertEqual((*models, "high", ("high",)), config_module.load_repro_app_server_choice_config(path))
+            self.assertEqual(models, config_module.load_repro_app_server_models(path))
 
     def test_case_timeout_must_outlast_two_turns_and_stay_within_the_ceiling(self):
         ok_model = 'model = "fixture-model-1"\n'
@@ -436,6 +477,7 @@ model = "fixture-model-1"
         app = shown["app_server"]
         self.assertEqual((["fixture-model-1"], "fixture-model-1", "config", "none"),
                          (app["models"], app["effective_model"], app["model_source"], app["model_override_state"]))
+        self.assertEqual((None, "model_default"), (app["effective_effort"], app["effort_source"]))
         self.assertNotIn(FAKE_ROUTER_KEY, out + err)
         self.assertNotIn(FAKE_HASH, out + err)
 
@@ -455,6 +497,25 @@ model = "fixture-model-1"
                                  (app["models"], app["effective_model"], app["model_source"],
                                   app["model_override_state"]))
                 self.assertNotIn("private/id", out + err)
+
+    def test_check_config_reports_effort_and_warns_when_it_is_removed(self):
+        extra = self.APP_SERVER.format(enabled="true") + (
+            'models = ["fixture-model-1", "fixture-model-2"]\n'
+            'effort = "low"\nefforts = ["low", "medium"]\n'
+        )
+        for stored, expected in (
+            ("fixture-model-2\n", ("fixture-model-2", "low", "config", "ok")),
+            ("fixture-model-2 medium\n", ("fixture-model-2", "medium", "admin", "ok")),
+            ("fixture-model-2 high\n", ("fixture-model-1", "low", "config", "effort_not_allowed")),
+        ):
+            with self.subTest(stored=stored):
+                code, out, err = self.run_check_config(extra, stored_model=stored)
+                warning = ("WARNING: code_repro.app_server model override effort_not_allowed; using default\n"
+                           if expected[-1] == "effort_not_allowed" else "")
+                self.assertEqual((0, warning), (code, err))
+                app = json.loads(out)["code_repro"]["app_server"]
+                self.assertEqual(expected, (app["effective_model"], app["effective_effort"],
+                                            app["effort_source"], app["model_override_state"]))
 
     def test_check_config_fails_when_enabled_app_server_has_no_socket(self):
         code, out, err = self.run_check_config(self.APP_SERVER.format(enabled="true"), create_socket=False)

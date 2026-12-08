@@ -1,6 +1,6 @@
 # Telegram triage — nguồn quy tắc nghiệp vụ duy nhất
 
-**Version**: v1.18.6 · **Updated**: 2026-12-07 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
+**Version**: v1.18.7 · **Updated**: 2026-12-08 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
 
 **Status**: Nguồn nghiệp vụ của code THINKING trong PR #43 theo yêu cầu user. Bản chuẩn hóa trước đó đối chiếu THINKPAD với baseline `9746ef2`; implementation mới thêm controller, journal SQLite và prompt gọn. Kết quả review/test/installed/deploy do controller báo bằng evidence riêng, không suy từ hash tài liệu. Không replay các tin cũ. Chỉ tạo ticket thật trong kiểm thử khi user đã yêu cầu rõ, như luồng đọc hai file và tạo ticket; không tự tạo việc giả.
 
@@ -398,7 +398,7 @@ Ingress mới có kết quả không hợp lệ chỉ lưu tối đa8 metadata l
 - Hướng dẫn tri thức (knowledge guidance) đã duyệt, từ Knowledge MCP hoặc gói dự phòng.
 - Ảnh Telegram của ca, chỉ khi có `model.cloud_consent` cùng đồng ý ảnh `model.cloud_image_consent`.
 
-Đổi model Code Repro trong Admin chỉ đổi ID model trong yêu cầu. Đích nhận dữ liệu vẫn là OpenAI qua cùng Codex App Server và tài khoản OAuth Codex của Owner. Phạm vi gửi dữ liệu, mức che và điều kiện gửi ảnh vẫn áp dụng như trên.
+Đổi model hoặc mức suy luận trong Admin chỉ thay tham số của yêu cầu Code Repro gửi tới OpenAI qua Codex App Server bằng tài khoản OAuth Codex của Owner. Phạm vi dữ liệu, cách che và điều kiện gửi ảnh tuân theo danh sách trên. Mức `high` có thể dùng nhiều quota ChatGPT hơn và kéo dài lượt xử lý. Audit, nhật ký và trace chỉ ghi mức suy luận công khai hoặc số token khi có số liệu, không lưu nội dung suy luận riêng của App Server.
 
 Mức che trước khi gửi khác nhau theo nguồn. Tin Telegram, `facts` và tiêu đề/nội dung ticket qua bộ che của Code Repro: email thành `[email]`, số điện thoại thành `[phone]` (ngày giờ và ID tin dạng `[123]` được giữ), rồi gỡ thông tin xác thực và tham số URL. Đoạn code, subject commit và hướng dẫn tri thức qua bộ che bí mật của Code Repro, chỉ che thông tin xác thực; theo O9, bộ này giữ nguyên email, số điện thoại và ID tài khoản, nên chúng vẫn nằm trong dữ liệu gửi đi nếu có trong code hoặc commit.
 
@@ -458,9 +458,11 @@ Model của lượt tái hiện chọn bằng `code_repro.transport`: mặc đ�
 
 Các phiên App Server dùng cùng tài khoản Codex được điều phối bằng khóa phiên. Khi gần đến lúc làm mới token, một phiên giữ khóa độc quyền để các phiên khác chờ. Nếu khóa bận khi bắt đầu một ca Code Repro, bot thử kết nối lại tối đa hai lần, mỗi lần cách nhau 20 giây. Khi đổi hoặc quay về tài khoản, Admin cần khóa độc quyền. Nếu phiên khác giữ khóa, Admin báo thử lại sau và giữ tài khoản hiện tại.
 
-Với App Server, Owner duyệt tối đa 8 model trong `code_repro.app_server.models`, gồm model mặc định ở `model`. Nếu chưa khai báo danh sách thì chỉ dùng model mặc định. Admin chọn từ danh sách, nhập lại mật khẩu và chạy thử bằng ca giả trước khi lưu. Chạy thử lỗi thì giữ lựa chọn hiện tại. Khi Admin xác nhận quay về, hệ thống chỉ nhận model trước còn hợp lệ trong danh sách và bỏ qua bước chạy thử. Khi bắt đầu mỗi ca, bot đọc lại `model` và `models` từ file cấu hình đã dùng lúc khởi động. Nếu file không đọc được hoặc hai mục không hợp lệ, bot dùng hai giá trị lúc khởi động. Mỗi ca chỉ dùng một model. Nếu lựa chọn đã lưu bị thiếu, sai định dạng, không đọc được hoặc đã ra khỏi danh sách, bot dùng model mặc định. Khi lựa chọn ra khỏi danh sách, Admin có thể chạy thử và lưu lại chính model mặc định để xử lý cảnh báo, kể cả danh sách chỉ còn một model. Cả sửa `model`/`models` hợp lệ lẫn lưu lựa chọn qua Admin đều có hiệu lực từ ca Code Repro kế tiếp, không cần khởi động lại bot.
+Với App Server, Owner duyệt tối đa 8 model trong `code_repro.app_server.models`, gồm model mặc định ở `model`. Nếu chưa khai báo danh sách thì chỉ dùng model mặc định. Owner có thể mở các mức `low`, `medium`, `high` trong `efforts`. “Theo cấu hình” dùng giá trị `effort` trong cấu hình nếu có, hoặc để OpenAI dùng mức mặc định của model. Admin nhập lại mật khẩu và chạy thử lựa chọn bằng ca giả trước khi lưu cả cặp model và mức suy luận. Chạy thử lỗi thì giữ lựa chọn hiện tại. Khi Admin xác nhận quay về, hệ thống kiểm tra và khôi phục cả cặp trước còn hợp lệ bằng một job, bỏ qua bước chạy thử.
 
-Dòng audit `codex-model` và thông báo vận hành đi kèm ghi ID model hợp lệ của thao tác khi có, cùng kết quả xử lý. Đây là key duy nhất ghi giá trị vì ID model là dữ liệu công khai. Với các key khác, audit và thông báo chỉ ghi metadata của thao tác.
+Mỗi ca dùng một cặp. Bot đọc lại `model`, `models`, `effort` và `efforts` từ file cấu hình đã dùng lúc khởi động. Nếu tải lỗi, bot dùng cấu hình lúc khởi động. Nếu lựa chọn đã lưu bị thiếu, sai định dạng, không đọc được hoặc một trong hai giá trị ra khỏi danh sách, bot dùng cả cặp mặc định. Khi có cảnh báo, Admin có thể chạy thử và lưu lại cặp mặc định kể cả khi cấu hình chỉ có một model và dùng mức mặc định. Sửa cấu hình hợp lệ hoặc lưu qua Admin có hiệu lực từ ca kế tiếp, không cần restart.
+
+Dòng audit `codex-model` và thông báo vận hành đi kèm ghi ID model hợp lệ, mức suy luận đã chọn nếu có và kết quả xử lý. Với các key khác, audit và thông báo chỉ ghi metadata của thao tác.
 
 Admin chỉ nhận thao tác cần chạy thử model khi truy vấn trạng thái xác nhận không có phiên App Server của Code Repro đang hoạt động. Khi có phiên hoạt động hoặc truy vấn lỗi, Admin từ chối trước khi nhận job. Lưu lại model mặc định cũng qua bước chạy thử. Quay về model trước bỏ qua bước này. Owner chấp nhận khả năng một ca mới bắt đầu sau lần kiểm tra, kể cả khi lần chạy thử đang chờ App Server kết thúc. Một bản sao `auth.json` vẫn dùng cùng refresh token, nên làm mới qua bản sao vẫn xoay token phía máy chủ.
 
@@ -2551,6 +2553,18 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
         {
           "path": "listener/src/tg_triage/rules_intake.py",
           "symbol": "_request_too_large"
+        },
+        {
+          "path": "listener/src/tg_triage/codex_app_relay.py",
+          "symbol": "_turn_start"
+        },
+        {
+          "path": "listener/src/tg_triage/repro_app_server.py",
+          "symbol": "bind_app_server_turn"
+        },
+        {
+          "path": "listener/src/tg_triage/code_repro_trace.py",
+          "symbol": "ReproTrace.model_call"
         }
       ],
       "tests": [
@@ -2653,6 +2667,18 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
         {
           "path": "listener/tests/test_request_budget.py",
           "symbol": "OverflowIntakeTests.test_single_thirty_thousand_char_message_is_reported_once_to_ops"
+        },
+        {
+          "path": "listener/tests/test_codex_app_relay.py",
+          "symbol": "TurnStartTests.test_effort_is_optional_and_only_exact_allowlist_values_pass"
+        },
+        {
+          "path": "listener/tests/test_repro_app_server.py",
+          "symbol": "AppServerTurnTests.test_each_case_reads_the_current_choice_and_records_the_resolved_pair"
+        },
+        {
+          "path": "listener/tests/test_code_repro_turn.py",
+          "symbol": "ModelTraceIntegrationTests.test_app_server_trace_receives_effort_on_success_and_failure"
         }
       ]
     },
@@ -3316,11 +3342,11 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/prompts/topics.md": "99dca8ee4272cca18bb283d489b709542661694639aad6ec720d63c7a2b47dc8",
     "listener/pyproject.toml": "e368c6a15f6631eba9f397a59c7a54ed838f64aea12b256c6ce42e93713be023",
     "listener/src/tg_triage/__init__.py": "a0d704101dd43989f394a4c0ca7d54624c9e13eec981f932e47b3b0106cff595",
-    "listener/src/tg_triage/__main__.py": "cc6b3b13b468fac7f074ea1aaf1da5fa6072f1a15d3bb42a88a4aa274b7afd4c",
-    "listener/src/tg_triage/admin.py": "0b40dd2e009f9fd28335e6bf8463fb2b95e2d7280bbbdf9cdc13ee8ef933a41c",
-    "listener/src/tg_triage/admin_static/app.css": "d2be0f1b27e5e247235a5e1377221022a9ed0d8ae7d672858562d6da9ddc9690",
-    "listener/src/tg_triage/admin_static/app.js": "da5b9e34e6906acfefd1f1550eb83b19df18ed4fdcf9ec4edb293e573d1f36dd",
-    "listener/src/tg_triage/admin_static/index.html": "de3a33d26ace31b323d5bc18509ffea00638f4a39e57baef051d8134855ea139",
+    "listener/src/tg_triage/__main__.py": "5a4e309625ef1fdef9541714e12c03f6fdc36f240533dcc0e79017d9ed3d7dbd",
+    "listener/src/tg_triage/admin.py": "a55d9604a9c1712b83afcd54630b8c6fc580bc38a53d772911cce4d8003c04c6",
+    "listener/src/tg_triage/admin_static/app.css": "1210ee367cc33ac0b45ce39aeb07d093548f0ffcd9d811cbb7f0b6d358e3bd70",
+    "listener/src/tg_triage/admin_static/app.js": "2545a7e0f5d4f8046e0cc8d05da47e289c482d6f29b31e937a22630563b956cb",
+    "listener/src/tg_triage/admin_static/index.html": "bb535461c70738b8b9b77bd88a8b51554a8ae9880f693876676dc052b6d49a11",
     "listener/src/tg_triage/analysis_choices.py": "596f09a18aef815a1ec8e8a8af79535d55a32ddbe9bd6bffea3b0cbde0aadda1",
     "listener/src/tg_triage/analysis_task.py": "f91cf1e28732c6a585eca133000065bb9c21fecb50354046ea02c791ed3def3c",
     "listener/src/tg_triage/assistant.py": "fddb7659b16ef6608ab6fd5c09d79881fe66b163e9f3c67960047822e5029533",
@@ -3346,19 +3372,19 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/code_repro_knowledge.py": "19cdd64ab06b4a6bf8b3b83d8294a45b4bcf0108d7e6e509be83bcc1eee04d42",
     "listener/src/tg_triage/code_repro_retrieval.py": "8efafb4f707f57e5bfe70833c2b118f2f8ccd5c844a71fb91d21711fbb86ce69",
     "listener/src/tg_triage/code_repro_store.py": "6590c7d12b105129e820d33a675714480db1894ee5601405642301b02acf55d5",
-    "listener/src/tg_triage/code_repro_trace.py": "15d6e2a3bf6af6c3e649e198a00911d357957eab45c06ed1c13683e625e85ec0",
-    "listener/src/tg_triage/code_repro_turn.py": "80ef575eca0a5d3c733f1a8ee1e12d2826387c7a78871cb5da1d0123efe3f7a8",
+    "listener/src/tg_triage/code_repro_trace.py": "e29b539ee15c084a506e04e511cc11d0871840194c1c38f6fb0609e50543ff44",
+    "listener/src/tg_triage/code_repro_turn.py": "6235641536d74562201fb44c72fe39740fb5004814c91289ab14df9f53a5dade",
     "listener/src/tg_triage/code_repro_worker_context.py": "a8dfcac3b4c0cea356700cf7eb76a7cf97fccde20e347605690642b791407c4f",
     "listener/src/tg_triage/code_sync_service.py": "893d7838a0a5a6cf676363d29b4c0b74375c43fc5a614d17ddcd7fc3afa4bf1c",
     "listener/src/tg_triage/code_sync_status.py": "d084ac66fbb7f17a5d0dbb84fb1d496cbfde27325002f7a38476a460d0812f70",
     "listener/src/tg_triage/code_tools.py": "755044895e12dd7c30ae13086a2f55a26c916985e5f782e85d85fccb4bd64c1a",
-    "listener/src/tg_triage/codex_app_relay.py": "2066acb498587423c27b4d2c65e136479755c1903104752876874918c9fcabbe",
-    "listener/src/tg_triage/codex_app_server.py": "be188ed99f0fe47ee6277bfeff4ae6e7149b491181f080898640f124b1cb0747",
+    "listener/src/tg_triage/codex_app_relay.py": "f2ec70f18a71c02748a94e3365960a51c80f3ceb4750ca49a392c6e969d5db57",
+    "listener/src/tg_triage/codex_app_server.py": "9bbc57a9e932a72c676b61964f85d2b69b8b4b3080f2cd5a19e8f94fc55d3aec",
     "listener/src/tg_triage/codex_auth.py": "6be1fb5c3d3fb20b2af466eb3557be146398d2f9c01a99b1b953adbd22eccce4",
-    "listener/src/tg_triage/codex_model.py": "0d1ceabe30b5c7ee2753f3897e66e6b9d67ecc3c58542c349ea8c47a35d615e2",
-    "listener/src/tg_triage/codex_model_smoke.py": "f30fb01660e3e24b0f13a1188387f37480bb4f6af9c46dc71932de2f8181000a",
+    "listener/src/tg_triage/codex_model.py": "44ef31b56b280cf712ca033a2511235738ddd9d7bc68d2cf759591d3a99a69ed",
+    "listener/src/tg_triage/codex_model_smoke.py": "230541ea127380bf3aac6550bf3f9ab1797e8c7bee1ea6c149343b9d88073f51",
     "listener/src/tg_triage/collection_log.py": "b83ae339a193e7401e65932c3aa18b290a167d403fa925b8e4410fe467385b3c",
-    "listener/src/tg_triage/config.py": "0c2cb8915b0a227a0b3581903c30388d53b24de57630ddb39180371edc795d42",
+    "listener/src/tg_triage/config.py": "e4a8ba783c7e28f9ee08471c9186f4e5690993489546363e2c14da28935b597d",
     "listener/src/tg_triage/decision_rules.py": "8b6447ef1973d5335276743510ff7616dbefe4c9595af917947141d277944e38",
     "listener/src/tg_triage/document_processing.py": "c2ee264bacb8145116156305cfafef22472ec72f0ad9a4bbb309153c76599abe",
     "listener/src/tg_triage/document_reader.py": "e24ccde2c8402ff6e62292f0eb0241a9baa3df3b2a4dffef0f465d253eecd3c8",
@@ -3383,7 +3409,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/published_evidence.py": "250b3dc6c5ed1ccfc09714bb3b4defd633345d4461944c9e82812662e11c322c",
     "listener/src/tg_triage/reactions.py": "eb5e1f13db0127412239cdc0275bc4ffbc90f287eb87c060124328a0dcc53e71",
     "listener/src/tg_triage/recent_tickets.py": "0653258e5039ebc8789bbb9f12a4b3ef2c1f0ea8dda69b8ac71d65b9f58a208e",
-    "listener/src/tg_triage/repro_app_server.py": "0eaeefa73fe3c1c26f6827fcdf8c76e462685e3a56c5e74fe2bea27fdbd8946a",
+    "listener/src/tg_triage/repro_app_server.py": "c1d58c4375b487d2e07eed236f6548e35b85b0178e81e50ffd2b2253b88a676d",
     "listener/src/tg_triage/repro_rpc.py": "68120cbed407cd0d6726aaaccace7a393658932a4f118f43d298729294243aac",
     "listener/src/tg_triage/router_transport.py": "93b7a985eae8a1f55af2e78e09a13dda057881630e2535f2945ba73db06a0554",
     "listener/src/tg_triage/rules.py": "93778eef5df2abe88ae4424179ec509595cd6dcf14d5d94ddb70d5852454bccd",
@@ -3395,13 +3421,13 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/rules_intake.py": "0f3fab50b8fcbe94baecbcbb7599ae19931480fdc7c6279220b315b65a3de093",
     "listener/src/tg_triage/rules_pending_store.py": "b72114b4e6d41af82702e1ebe06195a749088a9d8fed926adea25b73e9bacbff",
     "listener/src/tg_triage/runtime.py": "c1e922a4246c2fffbce4c5634a7695a471c74f86aa860ca074b7fefb7f18f649",
-    "listener/src/tg_triage/secret_ipc.py": "c3e030824097643d2489900f2dab171dff7a47a5032adb67ca6169b97ef39250",
-    "listener/src/tg_triage/secret_notices.py": "446808f5a596b47c4513fcbb52ba460fee03fc6f23cc841e299b382510b3e59f",
-    "listener/src/tg_triage/secret_rotation.py": "c3fc434c15de12cdf9a5c5f77238c9ea83b8e125c8d8638bbb6921c5edcd4a24",
+    "listener/src/tg_triage/secret_ipc.py": "1d6813996440165cfea2f633d8562b8268f154c4bae874a7ce601ba42dcf313a",
+    "listener/src/tg_triage/secret_notices.py": "9c6ed9afe24f668f84a15e4b4d8b831b25714fcda46e024ca8d226213d0d6309",
+    "listener/src/tg_triage/secret_rotation.py": "405d5ac60edb9a64a19daa0b6437537fbbe7958fc57b0c599799777227697413",
     "listener/src/tg_triage/secret_verify.py": "53b877c3300ddcb2f83bc415980f50bba663f116d90847136dc7a6f486ea2e45",
-    "listener/src/tg_triage/secretd.py": "03a14076c3c9b7c1f881a214ade320341a86c315b4faff1938fab34fcb30f1a5",
-    "listener/src/tg_triage/secrets_store.py": "2c9dc431c9afb1582a753fd4437c5e864d81a9bf9bdc374c55ad4f5691737b83",
-    "listener/src/tg_triage/store.py": "e2853c390c2bf6b25c4371adaeabe509a2e0ae9dd0590f53b8ad074c87065345",
+    "listener/src/tg_triage/secretd.py": "6c3f859392361c4efe95874699b2dcc3320356bca4e60135253d40d9a5ee49a2",
+    "listener/src/tg_triage/secrets_store.py": "66d5aa369c1786abccfb05a8ddec91dbe3fa6eb23d8dba8da03cde2e7a636580",
+    "listener/src/tg_triage/store.py": "a02c9d67e1014394be2343ef13dedc4e047b179684fe5bf2a83ac4a4a602afa4",
     "listener/src/tg_triage/telegram_io.py": "9f862220b73613f9d8f4fe851386088f50079c0d21595b5fa6644b1c8c7da958",
     "listener/src/tg_triage/thinking.py": "2b6b77fc94412144a68f7410b9ff594818d34dc0d6f3720ae93dede7970aa418",
     "listener/src/tg_triage/thinking_transport.py": "8a24ae19c5068a9b82bbf9d4676d6b3f6b3c07854fab2a24f3cf69686cfacc48",
@@ -3421,8 +3447,8 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/templates/github-ticket/task.md": "c141ad2e985e28a85944e67ecec7b19746ae8b75ffcedfa1cf53217e5e4db056",
     "listener/tests/fixtures/github_projects_schema.json": "cffb8201874afbe5107f3e7b65f39ff486727ffd44eca9e786162c43cd698497",
     "listener/tests/test_admin_decide.py": "790d8f637340f215cc744b3b9987a7ec17d1343a09ef8deb809fa17a37111438",
-    "listener/tests/test_admin_service.py": "288b89a22a577fb45fcb2ddacbade905b7151a2b6346c05d9ecdd37c2efd4a2d",
-    "listener/tests/test_admin_static.py": "5777aace4d2772e660acce0af7e4eecb357d9efb7b03d68638db05c0d3950015",
+    "listener/tests/test_admin_service.py": "c873b5db669e827e97583826bcbdbf8c56e4c4a48e2722601cb9f677a5e2f7b1",
+    "listener/tests/test_admin_static.py": "47aa3ae95c74f4b06236560af9ebceaf394f502076df03c4e3fd78377f0f3be2",
     "listener/tests/test_assistant_contract.py": "a1dd968df9bbb4ab8b7a19be5665b246f67a97f3d4ca45f3a5ed086e97559ef1",
     "listener/tests/test_assistant_decide_turn.py": "bb653151501713a431ce96b3405dc2386670303323503abd69f38fa22fb82ea1",
     "listener/tests/test_assistant_pack_format.py": "cbd5169b2b3a0ff201d1f60f8bd9e042e7ad5502fcd3e54d0fd41e903dd2769c",
@@ -3438,14 +3464,14 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/tests/test_code_repro_mcp_e2e.py": "ef4d615e899c26fc9b29afdb817189a6da7448b249c78322fc328174e9f46d3e",
     "listener/tests/test_code_repro_retrieval.py": "93a74ccfb54efc8c4358fc895c8f2ba14d9419ea94d3c4beafad28338d51c059",
     "listener/tests/test_code_repro_store.py": "e5fe3f517bba68101bd811c7fba034f88a158cf609605f2d0fd339a8ef7d6935",
-    "listener/tests/test_code_repro_trace.py": "46b9982dc7e258d5c26b095754d735b8cc896db186ba82ba746a3ac8d2f950c2",
-    "listener/tests/test_code_repro_turn.py": "49380195830cbc70714cf443c73b6c6103a39b69d696b82fe43470f611234ec9",
+    "listener/tests/test_code_repro_trace.py": "bc80c632c7424116b23e3d071600849f60ed37167936bb3c374bb8999b73b9ed",
+    "listener/tests/test_code_repro_turn.py": "e4e33bea24b20a0402405b16b0f736984f97b395f67d1d980dde8ab1880e4c06",
     "listener/tests/test_code_repro_worker.py": "34c1589851cd37221613625dcc902adbaa3dce7d84439dc812ec616edf363eee",
     "listener/tests/test_code_sync.py": "c0c9093d71c2f91ee94fc733cfcac8cbe00c20ab17ade897d31c95c83cefa3b4",
     "listener/tests/test_code_sync_linux.py": "0dd44355160bdea2678ebfcd3a72054dd61e3be1b9b5ce41bd2749472ee064fe",
     "listener/tests/test_code_tools.py": "f7b6d7457b7af163d16cf7b23578afd35bdce7c6172d069b85764a5508922f5f",
     "listener/tests/test_code_tools_git.py": "12d0678e3a0b27833a7dcf1249f7f2d98557926204156c890ee62ec116d59250",
-    "listener/tests/test_config_cli.py": "312afaf8cfc6cd6b08e8ad8fe28d458c0eb853a2aef5251d27c21b0b9c55f0fb",
+    "listener/tests/test_config_cli.py": "288626f6ee100810bf1ad8feea8d5f67b8218785a7e76c0d5251bb81d8c6a542",
     "listener/tests/test_eval_assistant_p8.py": "729255268d823624764d7b7b95f64825c8423764a0e216281aae787945773da6",
     "listener/tests/test_evidence_format.py": "720496e15c1486bf61cd5a772bd40bf2f20c6e45b4b2f028ef1268d71c485f33",
     "listener/tests/test_followup_enrichment.py": "293c34177a8551a4fb16db32a160ecfdc69eb4c8695156bcd4f0f0c5fd79c3a6",
@@ -3454,7 +3480,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/tests/test_issue_format.py": "95626cc13505e9ff72959bc91d2e2248739d16849786c59b757bb89adb0c7ba2",
     "listener/tests/test_legacy_preflight.py": "5c57f4fb3dfe14e770b8114a5ee6afb4f89c0dba67f55ffa69fa62091df6397e",
     "listener/tests/test_published_evidence.py": "dc199e6cd2a9be3dc72bb536da06d0382e351bd927e5547403d4b821c2da2032",
-    "listener/tests/test_repro_app_server.py": "8ed66dbe08cc6c9cde14dc3c0f4bcdc94386819d10ac2bb04d014cbc23ea08ff",
+    "listener/tests/test_repro_app_server.py": "b1c9655e5ec7b6e15937359e30955e51c3edd669980c6177dd781a494bb57e0e",
     "listener/tests/test_repro_rpc.py": "975b3b1f7c7b976a8fc93abd28d82c22048f2edbdd98be9ce58dbb7ef75bf1be",
     "listener/tests/test_router_usage.py": "718b941fd8dc77acf1ae44cf75b66de50d692e88834c39a32cf7b80c282275eb",
     "listener/tests/test_rules_creation_store.py": "f0ee4c1c0d038286871b5a4634489978e4ce885b5c1e407f806b2cd09e0e6798",
@@ -3498,7 +3524,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "Docs/04-tasks/telegram-triage-noissue_rules-spec_261029_v1.0.0.md"
   ],
   "source_kind": "worktree_projection_for_w2_f_review",
-  "runtime_fingerprint": "09d51d0cd26e898921655fa7a58c16c543c9717a0a05a0d7aad59788aa240acb",
+  "runtime_fingerprint": "961d8b97fba47e6f1a29d8958ef44a0acc75d2c06ff0326dae7fc88901221454",
   "runtime_fingerprint_algorithm": "sha256 of UTF-8 lines: path, single space, normalized SHA-256, newline; paths sorted",
   "review_scope": "PM01 #2178 High R5, PM02 High R2 and PM03 High R3 APPROVED tested-source semantics only; PM03 approved checkpoint preserves all24 files including4 untracked files. Reviewed PM03 cumulative normalized patch SHA256 49958fd5971dc62b8e4d6cf85d305f69bd6a84280b918da93faa91a49bcc20c3. Controller frozen source unittest:1650 run,1648 passed,2 skipped,537.600s,exit0; all130 source hashes unchanged before this trace-only refresh. Owner approved lifecycle.md and analysis-status.md ACTIVE v2 on 2026-11-03; roles/preflight remain DRAFT; no real-model quality, installed, complete migration parity, release or live GO claim. P8 follow-up 2026-11-03: independent High approved extractor v2 and three red/green regressions; raw runtime SHA256 e5c24f790dfc04f873942b3c4b12e27d1861c9c266544b8be7b69967ea40c49d. Optional field-example cells are compacted; fixed extraction teaching balances intents and contrasts informational questions with requested work, without changing decision tables, source evidence or 8000-byte/2-call/40-second limits. Configured DeepSeek synthetic canonical routing 24/24 exact outcomes and supplemental early-route outcomes 3/3; strict supplemental raw-fact diagnostic remains failed and disclosed. P8 specified state criterion reviewed separately from full-source, installed, delivery and GO gates. 2026-11-04: ops-only change is incomplete; extension receipt and reply routing remain pending review and implementation. 2026-11-20 #3018: Owner đã chốt nghiệp vụ F7, PR chờ Owner duyệt theo README §8. 2026-12-05 W2-F: TG-34/TG-31 và fingerprint của source worktree đưa vào review Q9. Digest override/pack, bản cài, P3/P4 và Owner GO có hồ sơ riêng. 2026-12-05: Owner yêu cầu hoàn thiện bản live với Evidence tóm tắt. Fingerprint này nhận diện bản đang kiểm thử, chờ duyệt bản phát hành và phiếu GO. 2026-12-05: deadline chung sync 240 giây theo Owner. Kết quả P3 và quyền bật live có biên nhận riêng. Git sync chỉ đọc credential; biên nhận TC-06 ghi lỗi lock trước bản sửa. Sync giữ object nhận được trong pack để tương thích sandbox. O11: bổ sung đúng đường dẫn Git của file seed chứa khóa xác thực đã xác minh.",
   "changed_rule_hashes": {
@@ -3551,6 +3577,7 @@ flowchart TD
 
 | Version | Ngày giờ (Asia/Saigon) | Tác giả | Thay đổi |
 |---|---|---|---|
+| v1.18.7 | 2026-12-08 | Codex / owner AlexChu | TG-30 và TG-34 ghi lựa chọn mức suy luận cho Code Repro, chạy thử và quay về theo cặp, giới hạn dữ liệu và thông tin công khai trong nhật ký. Cập nhật danh mục và dấu vân tay runtime. |
 | v1.18.6 | 2026-12-07 23:50 | Codex / owner AlexChu | TG-30 và TG-34 ghi đích dữ liệu, danh sách model đã duyệt, luồng đổi/quay về từ Admin, fallback về cấu hình và ID công khai trong audit/notice. Cập nhật danh mục và dấu vân tay runtime. TG-34 đọc lại danh sách và mặc định theo ca, bổ sung cách lưu lại model mặc định khi lựa chọn đã ra khỏi danh sách. Cập nhật dấu vân tay runtime. TG-34 ghi điều kiện từ chối chạy thử khi App Server đang hoạt động hoặc truy vấn lỗi, cùng khoảng chồng lấn Owner chấp nhận. Cập nhật dấu vân tay runtime. Nút lưu lại mặc định hiện cho cả lựa chọn model `bad_format` và `unreadable`, kể cả khi danh sách chỉ còn một model; truy vấn App Server đang bận tính cả phiên đang khởi động, đang dừng hoặc đang nạp lại. Cập nhật dấu vân tay runtime. |
 | v1.18.5 | 2026-12-07 | Codex / owner AlexChu | #221, TG-34. Bước 1 tìm trên cả ba target và dùng nền tảng nêu trong tin để phân xử khi bằng điểm. Nâng ngưỡng so khớp dấu cho từ khóa một tiếng lên 50% số từ tiếng Việt trong tin. Cập nhật dấu vân tay runtime. |
 | v1.18.4 | 2026-12-07 | Codex / owner AlexChu | Sửa lỗi bước kiểm tra tài khoản OAuth Codex trên gw-01 khiến yêu cầu lưu chuyển sang chờ đối soát. Dấu vân tay runtime giữ nguyên vì unit `tg-triage-secretd.service` và các test đã sửa nằm ngoài danh mục kiểm tra. |

@@ -1,6 +1,6 @@
 # Thay key Listener trên Admin UI — thiết kế GĐ2
 
-**noissue · v1.0.3 · 27/11/2026 · Owner AlexChu · Trạng thái: DRAFT, chờ Owner duyệt**
+**noissue · v1.0.4 · 27/11/2026 · Owner AlexChu · Trạng thái: DRAFT, chờ Owner duyệt**
 
 Vòng A chỉ thiết kế. Giữ hành vi người dùng đã chốt trong Product Doc. Tài liệu này thay phần phác thảo kỹ thuật GĐ2 ở §4 của thiết kế GĐ1, không thay các quyết định Owner. Chỉ bắt đầu vòng B sau khi Owner duyệt.
 
@@ -403,6 +403,18 @@ Admin kiểm mọi ID bằng `MODEL_RE` trước khi chiếu dữ liệu. Với 
 | `rate_limited` | OpenAI đang giới hạn yêu cầu. Đã giữ model cũ. |
 | `invalid_reply` | Kết quả chạy thử không hợp lệ. Đã giữ model cũ. |
 
+### Vòng K — Chọn mức suy luận Code Repro (08/12/2026)
+
+Vòng K mở rộng `codex-model` ở Vòng J thành một cặp. Tệp hiện tại và `.prev` dùng một dòng ASCII `<model>[ <effort>]` kết thúc bằng LF. Cặp không ghim mức suy luận dùng định dạng cũ `<model>` với LF. Parser `parse_choice` dùng chung cho file, Admin và IPC. File hiện tại là `0640 root:tglistener`, bản trước là `0600 root`. Reader kiểm owner, mode và loại tệp.
+
+Bot tải lại `model`, `models`, `effort` và `efforts` mỗi ca. Cấu hình lỗi dùng bản lúc khởi động. Lựa chọn đã lưu vắng, sai định dạng hoặc ra khỏi danh sách sẽ dùng cả cặp mặc định. Chọn “Theo cấu hình” dùng `effort` trong TOML nếu có, hoặc bỏ trường `effort` khi gọi model. Relay chỉ chấp nhận `low`, `medium`, `high` trong `turn/start`. Stage triển khai đầu tiên dùng mức mặc định phía model.
+
+Mỗi lần lưu chạy một smoke, kiểm tra mật khẩu và giữ một bản trước của cả cặp. Child nhận JSON `{"model": "...", "effort": null}` hoặc một mức đã cho phép, dùng relay giới hạn trong phiên thử bằng văn bản. Khi lựa chọn kế thừa mức từ TOML, smoke thử đúng mức hiệu lực lúc nhận job. Nếu mức mặc định thay đổi trước bước ghi, helper trả `model_changed`. Helper kiểm lại allowlist trước khi ghi và kiểm cặp bản trước trước khi rollback. Rollback dùng `prev_ref` và khôi phục cả cặp mà không chạy smoke.
+
+`status.codex_model` bổ sung `default_effort`, `efforts`, `selected_effort`, `effective_effort`, `previous_effort` và trạng thái `effort_not_allowed`. Admin chỉ cho sửa khi helper gửi hợp đồng mới hợp lệ, transport là App Server và helper sẵn sàng ghi. Khu vực **Code Repro** nằm riêng trong **Key & cấu hình**, có bộ chọn native cho model và mức suy luận. Kết quả theo ID job, cặp lựa chọn và tham chiếu rollback. Mật khẩu chỉ dùng để xác nhận lần ghi.
+
+DB thêm cột nullable `jobs.effort` và `model_usage.effort`. Lịch sử job cũ giữ giá trị NULL. Audit và notice của `codex-model` ghi ID model và mức đã chọn nếu có, kể cả kết quả đối soát sau gián đoạn. Tầng Code Repro ghi mức hiệu lực trong usage và `classification_runs.effort` cho lượt gọi App Server, gồm lần thử lại kết nối trong usage. Giá trị mặc định phía model và lượt router giữ NULL. Chi tiết trace có thể hiển thị enum, còn nội dung suy luận riêng của App Server không lưu.
+
 ## Changelog
 
 | Phiên bản | Ngày giờ | Thay đổi |
@@ -421,3 +433,4 @@ Admin kiểm mọi ID bằng `MODEL_RE` trước khi chiếu dữ liệu. Với 
 | v1.0.1 | 07/12/2026 22:43 | Vòng J ghi định dạng file `codex-model`, IPC, tiến trình chạy thử, trạng thái Admin và thông báo lỗi. |
 | v1.0.2 | 07/12/2026 23:08 | Ghi cách tải lại model theo ca, cột job phục vụ đối soát, lưu lại model mặc định, cảnh báo dữ liệu lỗi và giới hạn sandbox, khóa, quota. |
 | v1.0.3 | 07/12/2026 23:50 | Thêm kiểm tra phiên App Server trước khi nhận job chạy thử, mã Admin, cách tính quota và giới hạn của truy vấn trạng thái. |
+| v1.0.4 | 08/12/2026 | Vòng K thêm bộ chọn mức suy luận và mô tả định dạng cặp, tương thích phiên bản, chạy thử, quay về và đối soát. |

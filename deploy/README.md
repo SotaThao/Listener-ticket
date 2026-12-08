@@ -1117,7 +1117,7 @@ Socket bị mask thì driver từ chối cài trước khi dừng bot. Trạng t
     làm ca tồn đọng, hoặc các điều kiện dừng khác của plan 5b. Nếu script không mở được DB
     đang ở chế độ WAL, tạo bản sao bằng `sqlite3 <DB> ".backup <COPY>"` rồi trỏ `--db` vào bản sao.
 
-### Chọn model Code Repro trong Admin
+### Chọn model và mức suy luận Code Repro trong Admin
 
 1. Trong bảng `[code_repro.app_server]` của `/etc/tg-triage/listener.toml`, giữ `model` là ID mặc định và thêm `models` với 1–8 ID khác nhau đã được duyệt, có cả ID mặc định. Ví dụ khi Owner duyệt hai ID dưới đây và `gpt-6.2-sol` là mặc định:
 
@@ -1127,19 +1127,25 @@ Socket bị mask thì driver từ chối cài trước khi dừng bot. Trạng t
    models = ["gpt-6.2-sol", "gpt-6.2-astra"]
    ~~~
 
-2. Chạy kiểm tra sau khi chỉnh danh sách. Bot đang chạy đọc lại riêng `model` và `models` khi bắt đầu ca kế tiếp, không cần restart. Nếu file không đọc được hoặc hai mục không hợp lệ, bot dùng giá trị lúc khởi động và ghi `code_repro_app_server_model_config_reload_failed`.
+   Triển khai lần đầu với Admin và `secretd` cùng bản phát hành và giữ `effort`, `efforts` trống trong cấu hình. Khi Owner mở bộ chọn mức suy luận, thêm `efforts = ["low", "medium", "high"]` hoặc một tập con đã duyệt. Giữ `effort` chưa đặt để dùng mặc định của model cho lựa chọn **Theo cấu hình**.
+
+2. Chạy kiểm tra sau khi chỉnh danh sách. Bot đọc lại `model`, `models`, `effort` và `efforts` ở đầu mỗi ca. Nếu tải lỗi, bot dùng các giá trị lúc khởi động và ghi `code_repro_app_server_model_config_reload_failed`.
 
    ~~~sh
    sudo /opt/agentfleet/listener/.venv/bin/python -m tg_triage check-config --config /etc/tg-triage/listener.toml --env-file /etc/agentfleet/tg-triage.env
    ~~~
 
-   Đọc `code_repro.app_server.effective_model`, `model_source` (`config` hoặc `admin`) và `model_override_state` (`none`, `ok`, `not_allowed`, `bad_format` hoặc `unreadable`). Nếu lựa chọn đã lưu không dùng được, stderr báo `WARNING: code_repro.app_server model override <state>; using default`. Khi bỏ ID đã lưu khỏi danh sách, ca kế tiếp dùng mặc định. Có thể chọn và lưu lại mặc định để xử lý cảnh báo trong Admin, với cả ba trạng thái lỗi (`not_allowed`, `bad_format`, `unreadable`), kể cả khi danh sách chỉ còn một model.
+   Đọc `code_repro.app_server.effective_model`, `model_source` (`config` hoặc `admin`), `effective_effort`, `effort_source` (`admin`, `config` hoặc `model_default`) và `model_override_state`. Khi bỏ model hoặc mức suy luận đã lưu khỏi danh sách, trạng thái tương ứng là `not_allowed` hoặc `effort_not_allowed` và ca kế tiếp dùng cả cặp mặc định. Lưu lại cặp mặc định trong Admin để xử lý cảnh báo này, `bad_format` hoặc `unreadable`.
 
-3. Trong **Key & cấu hình**, mở **Tài khoản Codex (App Server)** → **Chọn model**, chọn ID, nhập lại mật khẩu và bấm **Chạy thử và lưu**. Ca giả dùng quota ChatGPT của tài khoản Codex. Helper giữ khóa ghi secrets tối đa khoảng 90 giây: 60 giây chạy thử, cộng tối đa 15 giây chờ relay dừng hẳn để lần làm mới token đang dở kịp ghi xong, cộng phần dự phòng. Thời gian tải lại cấu hình để kiểm danh sách được tính thêm. Thao tác ghi khác có thể nhận `busy`. Mỗi job chạy thử đã nhận tính vào quota chung 10 lượt ghi mỗi giờ, kể cả khi chạy thử thất bại. Probe chạy trong sandbox của `tg-triage-secretd.service` với `LimitNOFILE=256`. Khi lưu xong, ca tiếp theo dùng lựa chọn mới mà không cần restart. Để quay về model trước còn trong danh sách, nhập lại mật khẩu, bấm **Quay về model trước** và xác nhận. Quay về bỏ qua bước chạy thử.
+3. Trong **Key & cấu hình** → **Code Repro (App Server)**, chọn model và mức suy luận, nhập lại mật khẩu và bấm **Chạy thử và lưu**. Ca giả dùng quota ChatGPT của tài khoản Codex. Mức `high` có thể dùng thêm quota và tăng độ trễ. Ngân sách chạy thử là 60 giây và helper giữ khóa ghi qua lúc kiểm cấu hình và hoàn tất job. Thao tác ghi khác có thể nhận `busy`. Mỗi job chạy thử đã nhận tính vào quota chung 10 lượt ghi mỗi giờ, kể cả khi chạy thử thất bại. Probe chạy trong sandbox của `tg-triage-secretd.service` với `LimitNOFILE=256`. Cặp đã lưu áp dụng từ ca kế tiếp. Để khôi phục cả cặp trước còn hợp lệ, nhập lại mật khẩu, bấm **Quay về lựa chọn trước** và xác nhận. Quay về bỏ qua bước chạy thử.
 
-   Nếu có phiên Code Repro App Server hoạt động hoặc helper không đọc được trạng thái systemd, Admin báo “Bot đang xử lý ca Code Repro — thử lại sau ít phút. Chưa đổi model.” Lần từ chối này không tiêu quota. Lưu lại model mặc định cũng cần chạy thử, còn quay về model trước có thể tiếp tục vì không chạy thử. Owner chấp nhận ca mới có thể bắt đầu sau lần kiểm tra, kể cả khi lần chạy thử đang chờ App Server kết thúc. Một bản sao `auth.json` vẫn dùng cùng refresh token. Nếu probe làm mới bằng bản sao, token phía OpenAI vẫn xoay.
+   Nếu có phiên Code Repro App Server hoạt động hoặc helper không đọc được trạng thái systemd, Admin trả `code_repro_busy` trước khi tạo job. Lưu lại cặp mặc định cũng chạy thử. Owner chấp nhận ca mới có thể bắt đầu sau lần kiểm tra, kể cả khi lần chạy thử đang chờ App Server kết thúc. Một bản sao `auth.json` vẫn dùng cùng refresh token. Nếu probe làm mới bằng bản sao, token phía OpenAI vẫn xoay.
 
-4. **Khẩn cấp.** Trên máy dùng đường dẫn secrets mặc định, chờ job ghi đang chạy kết thúc rồi chạy `sudo rm /etc/tg-triage/secrets/codex-model`. Ca Code Repro kế tiếp dùng model mặc định. Lệnh xoá trực tiếp bỏ qua helper nên không có dòng audit hay thông báo ops cho lần xoá này. Chạy lại `check-config` để xác nhận `model_source=config` và `model_override_state=none`.
+4. **Rollback wheel.** Wheel cũ đọc tệp chỉ có ID model, định dạng vẫn được dùng khi chọn **Theo cấu hình**. Nếu tệp hiện tại có cả model và effort, wheel cũ coi đó là sai định dạng và dùng model mặc định. Nếu còn dùng được Admin mới, chạy thử và lưu model với **Theo cấu hình** trước khi rollback để giữ ID đã chọn. Kiểm tra `check-config` sau khi rollback.
+
+   Tạm dừng thay đổi lựa chọn trên Admin và để bot hiện tại gửi xong các thông báo có mức suy luận trước khi rollback về wheel cũ. Đối chiếu thông báo trong nhóm ops hoặc receipt `sent` của từng `event_id` có liên quan. Outbox giữ tệp theo thời hạn lưu nên kiểm receipt thay vì đợi thư mục trống. Wheel cũ bỏ qua sự kiện có trường `effort`. Nếu cần rollback ngay, ghi lại các ID còn chờ để Owner đối soát khi quay lại bản hỗ trợ. Giữ nguyên outbox và receipt để tránh gửi trùng.
+
+5. **Khẩn cấp.** Trên máy dùng đường dẫn secrets mặc định, đợi mọi job ghi kết thúc và tạm dừng thao tác ghi từ Admin. Owner lưu bản sao bảo mật rồi có thể chạy `sudo rm /etc/tg-triage/secrets/codex-model`. Ca kế tiếp dùng các mặc định trong TOML. Xóa trực tiếp bỏ qua audit và thông báo ops của helper. Chạy lại `check-config` để xác nhận `model_source=config`, `model_override_state=none` và `effort_source` theo cấu hình dự kiến.
 
 ### Cổng phiên App Server
 

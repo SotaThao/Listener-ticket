@@ -28,7 +28,8 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import secret_ipc
 from .assistant_contract import PHASE_DECIDE
-from .codex_model import CODEX_MODEL_NAME
+from .codex_app_relay import EFFORT_VALUES
+from .codex_model import CODEX_MODEL_NAME, format_choice, parse_choice
 from .code_repro_trace import PHASE_CODE_REPRO, parse_turn_key
 from .config import MODEL_RE, ConfigError, SUPPORTED_PROVIDERS, _validate_admin_secret_stat
 from .secrets_store import AUDIT_BLOCK_MESSAGES, CATALOG, CODEX_NAME, SecretError, SecretsStore, STATUS_LABELS
@@ -495,6 +496,8 @@ def _round_detail(db, row, now, *, messages=None):
         messages = _messages(db, row, ids, include_text=True)
     run = _summary(db, row, now, ids=ids, messages=messages)
     run.update({key: row[key] for key in DETAIL_FIELDS})
+    if run["phase"] == "code_repro" and "effort" in row.keys() and row["effort"] in EFFORT_VALUES:
+        run["effort"] = row["effort"]
     if row["id_space"] == "topic_ref":
         run["message_refs"] = ids
     if "code_precheck_json" in row.keys():
@@ -756,12 +759,22 @@ def _public_job(job, expected_id=None):
 def _public_history(entries):
     if type(entries) is not list:
         raise ValueError()
-    return [{
-        "ts": _stamp(entry["ts"]), "action": _enum(entry["action"], ("set", "rollback", "migrate")),
-        "name": _enum(entry["name"], CATALOG), "actor": _actor(entry["actor"]),
-        "source": _enum(entry["source"], ("cli", "ui", "migrate")),
-        "result": _enum(entry["result"], secret_ipc.OUTCOMES),
-    } for entry in entries[:10]]
+    history = []
+    for entry in entries[:10]:
+        name = _enum(entry["name"], CATALOG)
+        public = {
+            "ts": _stamp(entry["ts"]), "action": _enum(entry["action"], ("set", "rollback", "migrate")),
+            "name": name, "actor": _actor(entry["actor"]),
+            "source": _enum(entry["source"], ("cli", "ui", "migrate")),
+            "result": _enum(entry["result"], secret_ipc.OUTCOMES),
+        }
+        model = entry.get("model")
+        if name == CODEX_MODEL_NAME and isinstance(model, str) and MODEL_RE.fullmatch(model):
+            public["model"] = model
+            if entry.get("effort") in EFFORT_VALUES:
+                public["effort"] = entry["effort"]
+        history.append(public)
+    return history
 
 
 def _public_codex(value):
@@ -782,6 +795,33 @@ def _public_codex(value):
                 "verified_at": verified, "previous_available": _bool(value["previous_available"])}
     except (KeyError, TypeError, ValueError):
         return None
+
+
+CODEX_EFFORT_FIELDS = ("default_effort", "efforts", "selected_effort", "effective_effort", "previous_effort")
+
+
+def _public_codex_effort(value, status):
+    efforts = value["efforts"]
+    if type(efforts) is not list or len(efforts) > len(EFFORT_VALUES):
+        raise ValueError()
+    efforts = [_enum(effort, EFFORT_VALUES) for effort in efforts]
+    if len(efforts) != len(set(efforts)):
+        raise ValueError()
+    fields = {"efforts": efforts}
+    for name in CODEX_EFFORT_FIELDS:
+        if name != "efforts":
+            effort = value[name]
+            fields[name] = None if effort is None else _enum(effort, EFFORT_VALUES)
+    default, selected, effective, previous = (fields[name] for name in (
+        "default_effort", "selected_effort", "effective_effort", "previous_effort"))
+    active = status["selected_state"] == "ok"
+    if (default is not None and default not in efforts
+            or (selected is not None and status["selected"] is None)
+            or (previous is not None and status["previous"] is None)
+            or (active and selected is not None and selected not in efforts)
+            or effective != (selected if active and selected is not None else default)):
+        raise ValueError()
+    return fields
 
 
 def _public_codex_model(value):
@@ -808,13 +848,20 @@ def _public_codex_model(value):
         if effective != default and effective not in allowed:
             raise ValueError()
         selected, previous = value["selected"], value["previous"]
-        return {
+        has_effort = any(key in value for key in CODEX_EFFORT_FIELDS)
+        states = ("none", "ok", "not_allowed", "bad_format", "unreadable")
+        if has_effort:
+            states += ("effort_not_allowed",)
+        status = {
             "transport": transport, "default": default, "allowed": allowed, "effective": effective,
             "selected": None if selected is None else model_id(selected),
-            "selected_state": _enum(value["selected_state"], ("none", "ok", "not_allowed", "bad_format", "unreadable")),
+            "selected_state": _enum(value["selected_state"], states),
             "updated_at": _stamp(value["updated_at"]),
             "previous": None if previous is None else model_id(previous),
         }
+        if has_effort:
+            status.update(_public_codex_effort(value, status))
+        return status
     except (KeyError, OverflowError, TypeError, ValueError):
         return None
 
@@ -1148,6 +1195,8 @@ class _Handler(BaseHTTPRequestHandler):
                     args.update(verify=True, expires_at=None, model_ref=None)
             args.update(id=job_id, name=name, actor=actor)
             secret_ipc.validate_args(op, args)
+            if name == CODEX_MODEL_NAME and op == "set":
+                args["value"] = format_choice(*parse_choice(args["value"]))
         except secret_ipc.RemoteError as error:
             self._secret_error(error.code, error.retry_after)
             return
@@ -1166,6 +1215,13 @@ class _Handler(BaseHTTPRequestHandler):
             self._secret_error("reauth_failed", status=401)
         else:
             try:
+                if name == CODEX_MODEL_NAME:
+                    status = self._call_secret_helper("status")
+                    model = _public_codex_model(status.get("codex_model")) if isinstance(status, dict) else None
+                    if model is None or "efforts" not in model:
+                        raise secret_ipc.RemoteError("helper_incompatible")
+                    if model["transport"] != "app_server":
+                        raise secret_ipc.RemoteError("model_changed")
                 data = self._call_secret_helper(op, args)
                 job = _public_job(data["job"], job_id)
                 if (job["name"], job["action"]) != (name, op):

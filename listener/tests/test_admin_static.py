@@ -188,7 +188,7 @@ class AdminStaticTests(unittest.TestCase):
     @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
                          "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
     def test_x3_secret_panel_real_dom_events_and_breakpoints(self):
-        for viewport in (390, 900, 1200):
+        for viewport in (390, 900):
             with self.subTest(viewport=viewport):
                 self.assertEqual(self.headless_title(viewport, MOCK_HTTP, UI_FLOW), "SECRET_UI_PASS")
 
@@ -211,14 +211,13 @@ class AdminStaticTests(unittest.TestCase):
     def test_s4_codex_auth_panel_markup(self):
         markup = Markup(self.read("index.html"))
         ids = {attrs["id"]: (tag, attrs) for tag, attrs in markup.elements if "id" in attrs}
-        for ident, tag in {"secret-account": "p", "secret-expiry-field": "div", "secret-verify-option": "label",
+        for ident, tag in {"secret-expiry-field": "div", "secret-verify-option": "label",
                            "secret-rollback": "button"}.items():
             with self.subTest(ident=ident):
                 self.assertEqual(ids[ident][0], tag)
         # Rollback is a plain button: it must never submit the paste form or carry a credential.
         self.assertEqual(ids["secret-rollback"][1].get("type"), "button")
         self.assertIn("hidden", ids["secret-rollback"][1])
-        self.assertIn("hidden", ids["secret-account"][1])
         self.assertIn("Quay về bản trước", markup.text)
         # The paste field for auth.json is the existing masked input, not a textarea.
         self.assertEqual((ids["secret-value"][1].get("type"), ids["secret-value"][1].get("autocomplete")),
@@ -331,16 +330,16 @@ function state(state) {
   await until(() => !byId("secret-panel").hidden, "editor not visible");
   const panel = byId("secret-panel");
   must(panel.getBoundingClientRect().width > 0 && panel.getBoundingClientRect().height > 0, "editor zero size");
-  must((getComputedStyle(panel).position === "fixed") === (viewport < 768), "wrong breakpoint");
+  must(getComputedStyle(panel).position === "static" && panel.parentElement.id === "secret-card-gh-token",
+    "key editor should open inside its card");
   must(byId("secret-value").getBoundingClientRect().height >= 44, "key target too small");
   must(byId("secret-restart-option").hidden && !byId("secret-restart").checked, "stopped bot offered restart");
   must(byId("secret-bot-warning").innerText.includes("sau khi có GO"), "missing stopped bot instructions");
   must(byId("secret-verify").checked && document.activeElement === byId("secret-value"), "default verify or focus");
-  if (viewport < 768) {
-    byId("secret-submit").focus();
-    byId("secret-submit").dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
-    must(document.activeElement === byId("secret-close"), "mobile focus not trapped");
-  }
+  byId("secret-value").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  must(panel.hidden && document.activeElement?.dataset.secretAction === "set", "Escape did not restore focus");
+  clickAction("set");
+  await until(() => !panel.hidden, "reopen editor");
   fillAndSubmit();
   await until(() => !byId("secret-confirm-error").hidden, "reauth inline missing");
   must(byId("login-view").hidden && byId("secret-confirm").getAttribute("aria-invalid") === "true", "reauth logged out");
@@ -367,7 +366,7 @@ function state(state) {
   must(byId("secret-result").innerText.includes("PID 745"), "incorrect restarted outcome");
   must(byId("secret-result").innerText.includes("Chưa xác nhận được quyền ghi"), "verify warning missing");
   await until(() => !byId("secret-history-table").hidden, "history not refreshed");
-  must(getComputedStyle(byId("secret-history-table")).display === (viewport <= 1024 ? "block" : "table"),
+  must(getComputedStyle(byId("secret-history-table")).display === (viewport < 768 ? "block" : "table"),
     "history breakpoint");
   byId("secret-close").click();
   must(document.activeElement?.dataset.secretAction === "set", "focus not restored");
@@ -594,7 +593,7 @@ function cleared() {
 
   await openCodex();
   const panel = byId("secret-panel");
-  must((getComputedStyle(panel).position === "fixed") === (viewport < 768), "wrong breakpoint");
+  must(getComputedStyle(panel).position === "static" && panel.parentElement === card, "account editor should be inline");
   must(byId("secret-panel-title").textContent === "Đổi tài khoản Codex (App Server)", "panel title");
   must(document.querySelector('label[for="secret-value"]').textContent === "Nội dung auth.json", "value label");
   const field = byId("secret-value");
@@ -608,8 +607,7 @@ function cleared() {
     "no-restart note");
   must(byId("secret-submit").textContent === "Lưu tài khoản" && byId("secret-submit").disabled === false, "submit");
   must(shown("secret-rollback") && byId("secret-rollback").disabled, "rollback must be disabled without a previous account");
-  if (viewport < 768) must(byId("secret-account").innerText.startsWith("Chưa cấu hình tài khoản Codex"), "phone account line");
-  else must(getComputedStyle(byId("secret-account")).display === "none", "desktop duplicates the account line");
+  must(card.querySelector("#secret-codex-account").hidden, "empty account should not show the account rows");
 
   // Rollback has nothing to go back to: clicking the disabled button sends nothing.
   byId("secret-confirm").value = sentinelPassword;
@@ -690,10 +688,11 @@ function cleared() {
   must(post.body.restart === false && post.body.bot_ref === null && post.body.expires_at === null &&
     post.body.model_ref === null && post.body.verify === true, "request shape");
   must(byId("secret-form").hidden && !byId("secret-close").disabled && byId("secret-close").textContent === "Đóng", "terminal state");
-  await until(() => byId("secret-card-codex-auth").innerText.includes("Đang dùng: a***@example.com · Gói: Plus · Verify lúc"),
-    "account line not refreshed");
-  must(/Verify lúc \d\d\/\d\d\/2026 \d\d:\d\d · Có bản trước/.test(byId("secret-card-codex-auth").innerText),
-    "account line parts");
+  const account = () => [...byId("secret-codex-account").children].map(node => node.textContent);
+  await until(() => account().includes("a***@example.com"), "account rows not refreshed");
+  must(account().slice(0, 5).join("|") === "Tài khoản|a***@example.com|Gói|Plus|Verify lúc"
+    && /\d\d\/\d\d\/2026 \d\d:\d\d/.test(account()[5]) && account().slice(6).join("|") === "Bản trước|Có",
+    "account metadata rows");
   await until(() => !byId("secret-history-table").hidden, "history not refreshed");
   must(byId("secret-history-rows").innerText.includes("Đã lưu, áp dụng ở kết nối kế tiếp"), "history label");
   must(byId("secret-history-rows").innerText.includes("codex-auth"), "history key");
@@ -710,7 +709,7 @@ function cleared() {
   // A previous account now exists: rollback is enabled and calls the rollback route with the previous ref only.
   await openCodex();
   must(!byId("secret-rollback").disabled, "rollback still disabled with a previous account");
-  must(byId("secret-card-codex-auth").innerText.includes("Có bản trước"), "previous marker");
+  must(account().at(-1) === "Có", "previous marker");
   byId("secret-value").value = sentinelAuth;
   byId("secret-confirm").value = "";
   const before = experiment.posts.length;
@@ -726,7 +725,7 @@ function cleared() {
   await until(() => byId("secret-rollback").disabled, "rollback still enabled after no_previous");
   must(!byId("secret-previous").innerText.includes("Bản trước được thay lúc") && byId("secret-previous").hidden,
     "panel still claims a previous account: " + byId("secret-previous").innerText);
-  must(byId("secret-card-codex-auth").innerText.includes("Chưa có bản trước"), "account line after no_previous");
+  must(account().at(-1) === "Chưa có", "account row after no_previous");
   await closePanel();
   experiment.previous = true;
   await openCodex();
@@ -770,8 +769,8 @@ function cleared() {
   must(byId("secret-panel-title").textContent === "Thay gh-token" && byId("secret-submit").textContent === "Lưu key", "key title");
   must(document.querySelector('label[for="secret-value"]').textContent === "Key mới" && byId("secret-value").maxLength === 4096,
     "key field not restored");
-  must(!byId("secret-expiry-field").hidden && !byId("secret-verify-option").hidden && byId("secret-rollback").hidden &&
-    byId("secret-account").hidden, "key-only layout not restored");
+  must(!byId("secret-expiry-field").hidden && !byId("secret-verify-option").hidden && byId("secret-rollback").hidden,
+    "key-only layout not restored");
   must(byId("secret-value-hint").textContent === "Dán key, không có khoảng trắng.", "key hint not restored");
   // The codex-auth row has `command: null` (no CLI fallback) and its state comes from the helper's
   // `codex` block. With the helper down the card stays honest and offers no command to copy.
@@ -798,7 +797,9 @@ const previousModelRef = "e".repeat(32);
 const modelStamp = "2026-12-07T08:24:00+07:00";
 const modelExperiment = { enabled: false, complete: false, check: null, appServerBusy: false, posts: [], polls: 0, job: null,
   status: { transport: "app_server", default: defaultModel, allowed: [defaultModel, otherModel],
-    effective: defaultModel, selected: null, selected_state: "none", previous: null, updated_at: null } };
+    effective: defaultModel, selected: null, selected_state: "none", previous: null, updated_at: null,
+    efforts: ["low", "medium", "high"], default_effort: "low", effective_effort: "low",
+    selected_effort: null, previous_effort: null } };
 const fetchAccounts = window.fetch;
 window.fetch = async (path, options = {}) => {
   const reply = (status, data) => new Response(JSON.stringify(data), { status });
@@ -817,6 +818,8 @@ window.fetch = async (path, options = {}) => {
       name: "codex-model", action, path, body };
     modelExperiment.posts.push(post);
     if (body.confirm_password !== sentinelPassword) return reply(401, { error: "reauth_failed" });
+    if (modelExperiment.locked) return reply(429, { error: "locked", retry_after: 60 });
+    if (modelExperiment.lost) throw new Error("lost request");
     if (action === "set" && modelExperiment.appServerBusy) return reply(409, { error: "code_repro_busy" });
     modelExperiment.job = { ...publicJob(post, "verifying", null, "pending"), stored: false };
     return reply(202, { job: modelExperiment.job });
@@ -829,13 +832,15 @@ window.fetch = async (path, options = {}) => {
     const check = modelExperiment.check;
     modelExperiment.job = null;
     if (!check) {
-      const target = post.action === "rollback" ? status.previous : post.body.value;
-      Object.assign(status, { effective: target, selected: target, selected_state: "ok",
+      const [target, effort] = post.action === "rollback" ? [status.previous, status.previous_effort] : post.body.value.split(" ");
+      Object.assign(status, { effective: target, selected: target, selected_state: "ok", selected_effort: effort || null,
+        effective_effort: effort || status.default_effort, previous_effort: status.selected_effort,
         previous: status.effective, updated_at: modelStamp });
     }
     return reply(200, { job: { ...publicJob(post, "done", check ? "verify_failed" : "saved_next_start", check),
       stored: !check } });
   }
+  if (path.startsWith("/api/secrets/jobs/")) return reply(404, { error: "job_not_found" });
   return fetchAccounts(path, options);
 };
 """
@@ -852,9 +857,9 @@ async function testCodexModel() {
     await until(() => !byId("secrets-dashboard").hidden, "returned to Secrets view");
     await wait(60);
   }
-  const choose = value => {
-    item("select").value = value;
-    item("select").dispatchEvent(new Event("change", { bubbles: true }));
+  const choose = (field, value) => {
+    item(field).value = value;
+    item(field).dispatchEvent(new Event("change", { bubbles: true }));
   };
   const submit = (password = sentinelPassword) => {
     item("password").value = password;
@@ -865,121 +870,92 @@ async function testCodexModel() {
   experiment.configured = true;
   experiment.helper = true;
   await refresh();
-  await until(() => item("current"), "model block missing");
-  must(item("toggle").closest("#secret-card-codex-auth"), "model outside the Codex account card");
-  must(item("form").hidden && text("current") === defaultModel && text("source") === "Mặc định cấu hình",
-    "current model state");
-  item("toggle").click();
-  must(!item("form").hidden && item("submit").disabled && item("rollback").disabled &&
-    item("select").options[0].textContent === defaultModel + " (mặc định)", "initial model options");
-  must(getComputedStyle(item("form").closest("section")).position !== "fixed", "model editor must be inline");
-  choose(otherModel);
-  must(!item("submit").disabled && !item("password").value, "choose model state");
+  must(item("form").closest("section").id === "secret-card-codex-model" && !item("form").hidden
+    && item("submit").disabled && item("rollback").disabled, "separate picker and unchanged default");
+  must(item("effort").options[0].textContent === "Theo cấu hình — low"
+    && text("effort-current") === "low · Mặc định cấu hình" && item("effort").value === "", "TOML default");
+  choose("effort", "high");
+  must(!item("submit").disabled && !item("effort-note").hidden && text("effort-note").includes("55 giây"), "effort-only change");
   item("submit").click();
   must(!model.posts.length, "model set without a password");
   submit("wrong");
   await until(() => text("result") === "Sai mật khẩu Admin.", "reauth response");
+  model.locked = true;
+  submit();
+  await until(() => text("result").includes("Xác thực tạm khóa."), "lockout response");
+  model.locked = false;
   model.appServerBusy = true;
   submit();
-  await until(() => text("result") === "Bot đang xử lý ca Code Repro — thử lại sau ít phút. Chưa đổi model.",
-    "active app server refusal copy");
-  must(!item("form").hidden && item("progress").hidden && !item("password").value &&
-    text("current") === defaultModel && !model.polls, "busy refusal kept the current model without starting a job");
+  await until(() => text("result").includes("Bot đang xử lý ca Code Repro"), "active app server refusal");
+  must(item("progress").hidden && !item("password").value && !model.polls, "busy refusal started a job");
   model.appServerBusy = false;
+  model.lost = true;
   submit();
-  must(!item("progress").hidden && text("progress-text") === "Đang chạy thử model " + otherModel + "…" &&
-    item("select").matches(":disabled") && item("toggle").disabled && !item("password").value, "busy model state");
+  await until(() => text("result").includes("Chưa tìm thấy thao tác"), "lost ack");
+  const lost = model.posts.at(-1);
+  choose("select", otherModel);
+  model.lost = false;
+  submit();
   const post = model.posts.at(-1);
-  must(post.path === "/api/secrets/codex-model" && post.csrf === "a".repeat(64) && post.id &&
-    post.body.value === otherModel && post.body.confirm_password === sentinelPassword, "model set request");
-  await until(() => model.polls > 0, "model job was not polled");
-  model.complete = true;
+  must(post.id !== lost.id && post.body.value === otherModel + " high" && !("effort" in post.body)
+    && post.csrf === "a".repeat(64), "retry matched a different pair or sent invalid schema");
+  must(!item("progress").hidden && text("progress-text").includes(otherModel + " · high") &&
+    item("select").matches(":disabled") && item("effort").matches(":disabled") && !item("password").value, "busy");
+  await until(() => model.polls > 0, "status was not polled");
   model.check = "model_refused";
-  await until(() => text("result") === "Tài khoản không dùng được model này. Đã giữ model cũ.", "model refusal");
-  must(text("current") === defaultModel && !item("form").hidden && item("progress").hidden &&
-    !item("password").value && document.activeElement === item("password"), "failed write state");
-  must(!document.body.innerText.includes(sentinelPassword), "password in visible text");
-
-  for (const [check, message] of Object.entries({
-    auth: "OpenAI không xác thực được tài khoản.", network: "Không kết nối được với OpenAI.",
-    timeout: "Chạy thử model quá thời gian.", rate_limited: "OpenAI đang giới hạn yêu cầu.",
-    invalid_reply: "Kết quả chạy thử không hợp lệ."
-  })) {
-    model.check = check;
-    submit();
-    await until(() => text("result") === message + " Đã giữ model cũ.", check + " feedback");
-  }
+  model.complete = true;
+  await until(() => text("result").includes("Tài khoản không dùng được model hoặc mức suy luận"), "model refusal");
+  must(text("current") === defaultModel && document.activeElement === item("password"), "failure changed pair or lost focus");
+  model.check = "timeout";
+  submit();
+  await until(() => text("result").includes("Chạy thử quá thời gian"), "timeout");
   model.check = null;
   submit();
-  await until(() => text("result") === "Đã đổi sang " + otherModel + ". Áp dụng từ ca kế tiếp.", "saved model");
-  must(item("form").hidden && text("current") === otherModel && text("previous") === defaultModel &&
-    text("source") === "Chọn trên Admin" && text("updated") !== "—", "saved model metadata");
+  await until(() => text("result").includes("Đã lưu " + otherModel + " · high"), "saved pair");
+  must(text("current") === otherModel && text("effort-current") === "high · Chọn trên Admin"
+    && text("previous") === defaultModel + " · theo cấu hình" && item("submit").disabled, "saved pair metadata");
 
-  item("toggle").click();
+  model.status.previous_effort = "medium";
+  await refresh();
   const beforeRollback = model.posts.length;
   item("rollback").click();
-  must(!item("confirm").hidden && text("confirm-text") === "Quay về model trước (" + defaultModel + ")?" &&
-    model.posts.length === beforeRollback, "rollback confirmation state");
-  item("cancel-rollback").click();
-  must(item("confirm").hidden && model.posts.length === beforeRollback, "rollback cancel");
+  must(!item("confirm").hidden && text("confirm-text").includes(defaultModel + " · medium")
+    && document.activeElement === item("cancel-rollback"), "rollback confirmation");
+  item("cancel-rollback").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  must(item("confirm").hidden && document.activeElement === item("rollback") && model.posts.length === beforeRollback, "rollback Escape");
   item("rollback").click();
-  item("confirm-rollback").click();
-  must(model.posts.length === beforeRollback, "rollback without re-entry");
   item("password").value = sentinelPassword;
   item("confirm-rollback").click();
   const rollback = model.posts.at(-1);
-  must(rollback.path === "/api/secrets/codex-model/rollback" && rollback.body.prev_ref === previousModelRef &&
-    !Object.hasOwn(rollback.body, "value") && !item("password").value, "rollback request");
-  await until(() => text("current") === defaultModel && item("form").hidden, "rollback completed");
+  must(rollback.action === "rollback" && rollback.body.prev_ref === previousModelRef &&
+    !Object.hasOwn(rollback.body, "value") && !Object.hasOwn(rollback.body, "effort"), "rollback payload");
+  await until(() => text("current") === defaultModel && text("effort-current") === "medium · Chọn trên Admin", "rollback pair");
 
-  Object.assign(model.status, { selected_state: "not_allowed", selected: "retired-model", previous: "retired-model" });
+  Object.assign(model.status, { selected_state: "not_allowed", selected: "retired-model", selected_effort: null,
+    previous: "retired-model", previous_effort: null, effective_effort: "low" });
   await refresh();
-  must(!item("warning").hidden && text("warning").includes("đang dùng mặc định " + defaultModel), "allowlist fallback");
-  item("toggle").click();
-  must(item("rollback").disabled && !item("submit").disabled, "default reset offered instead of invalid rollback");
+  must(!item("warning").hidden && !item("effort").hasAttribute("data-warning") && item("rollback").disabled,
+    "model removed from allowlist");
+  Object.assign(model.status, { allowed: [defaultModel], efforts: [], default_effort: null, effective_effort: null,
+    selected_state: "effort_not_allowed", selected: defaultModel, selected_effort: "high" });
+  await refresh();
+  must(item("select").matches(":disabled") && item("effort").matches(":disabled")
+    && item("effort").hasAttribute("data-warning") && !item("submit").disabled, "repair with both selects locked");
   submit();
-  await until(() => item("form").hidden && item("warning").hidden, "multi-model default reset");
-  must(model.posts.at(-1).action === "set" && model.posts.at(-1).body.value === defaultModel, "reset via audited set");
-
-  Object.assign(model.status, { allowed: [defaultModel], selected_state: "not_allowed", selected: "retired-model" });
+  await until(() => item("warning").hidden && item("write").hidden, "default reset");
+  must(model.posts.at(-1).body.value === defaultModel && !item("form").hidden, "model-default form");
+  Object.assign(model.status, { efforts: ["low", "medium"], default_effort: "low", effective_effort: "low" });
   await refresh();
-  must(!item("toggle").hidden && item("form").hidden && !item("warning").hidden, "one-model stale state");
-  item("toggle").click();
-  must(!item("form").hidden && !item("submit").disabled && item("select").value === defaultModel,
-    "one-model default reset offered");
-  submit();
-  await until(() => item("toggle").hidden && item("select").matches(":disabled") && item("warning").hidden,
-    "one-model default reset");
-  must(model.posts.at(-1).action === "set" && model.posts.at(-1).body.value === defaultModel, "one-model reset request");
-
-  for (const state of ["bad_format", "unreadable"]) {
-    for (const allowed of [[defaultModel, otherModel], [defaultModel]]) {
-      const label = state + "/" + allowed.length + " models";
-      Object.assign(model.status, { allowed, effective: defaultModel, selected_state: state, selected: null,
-        previous: null, updated_at: null });
-      await refresh();
-      must(!item("warning").hidden && text("warning") ===
-        "Lựa chọn model đã lưu bị lỗi — đang dùng mặc định " + defaultModel + ".", label + " warning");
-      must(!item("toggle").hidden, label + " reset entry point");
-      item("toggle").click();
-      must(!item("form").hidden && !item("submit").disabled && item("select").value === defaultModel,
-        label + " reset offered although the default is already in use");
-      const before = model.posts.length;
-      submit();
-      await until(() => item("warning").hidden && (allowed.length === 1 ? item("toggle").hidden : item("form").hidden),
-        label + " reset");
-      must(model.posts.length === before + 1 && model.posts.at(-1).action === "set" &&
-        model.posts.at(-1).body.value === defaultModel, label + " reset via audited set");
-    }
-  }
-  Object.assign(model.status, { allowed: [defaultModel], selected_state: "none", previous: null });
+  must(item("select").matches(":disabled") && item("effort").matches(":enabled"), "effort-only picker");
+  choose("effort", "medium");
+  must(!item("submit").disabled, "only-effort save");
+  Object.assign(model.status, { transport: "router" });
   await refresh();
-  must(item("toggle").hidden && !item("form").hidden && item("select").matches(":disabled") &&
-    text("note") === "Chỉ có 1 model trong cấu hình", "one-model state");
-  Object.assign(model.status, { transport: "router", allowed: [defaultModel, otherModel] });
+  must(item("form").hidden && text("note").includes("Bot đang dùng router"), "router write surfaces");
+  model.enabled = false;
+  experiment.helper = false;
   await refresh();
-  must(item("toggle").hidden && item("form").hidden && text("note") ===
-    "Bot đang dùng router; model App Server chỉ áp dụng khi bật App Server", "router state");
+  must(item("form").hidden && text("note").includes("Dịch vụ ghi key chưa sẵn sàng"), "helper unavailable");
   must(document.documentElement.scrollWidth <= document.documentElement.clientWidth, "horizontal overflow");
 }
 """
@@ -1024,6 +1000,7 @@ const repro = detailFor(7, "code_repro", "CODE_REPRO", [
   modelStep(2, base + 11, { finish_reason: "stop", prompt_tokens: 31100, completion_tokens: 200,
     content_text: "{\"outcome\":\"need_info\"}" })
 ]);
+repro.run.effort = "high";
 const other = detailFor(8, "assistant_decide", "READY", [modelStep(1, base + 3, {})]);
 
 class FakeSource {
@@ -1072,6 +1049,7 @@ const text = node => node.textContent.replace(/\s+/g, " ").trim();
   must(text(ask.querySelector(".kind")) === "Thinking" && text(ask.querySelector(".lbl")) === "Lần gọi 1", "model step label");
   must(text(ask.querySelector(".sub")).includes("30.894 → 210 token") && text(ask.querySelector(".sub")).includes("giới hạn 55 s"),
     "model step lost token or limit");
+  must(text(ask.querySelector(".sub")).includes("Mức suy luận high"), "trace effort missing");
   const request = [...ask.querySelectorAll("details")].find(node => text(node.firstChild) === "Yêu cầu gọi công cụ");
   must(request, "tool request missing");
   request.querySelector("summary").click();

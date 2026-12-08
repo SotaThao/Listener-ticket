@@ -237,7 +237,7 @@ class _NullTrace:
         return None
 
     def model_call(self, model, *, started_at=None, latency_ms=0, timeout_s=None, reply=None,
-                   error_class=None, provider=None):
+                   error_class=None, provider=None, effort=None):
         return None
 
     def tool_call(self, phase, name, args, envelope, started_at=None, latency_ms=0, fixes=()):
@@ -262,6 +262,7 @@ class ReproTrace:
         self._tokens = dict(tokens_in=0, tokens_out=0, cache_hit_tokens=0)
         self._reasoning = None
         self._provider = self._model = self._finish = None
+        self._effort = None
         self._closed = False
         self._latency = 0
 
@@ -329,7 +330,7 @@ class ReproTrace:
             _failed(error)
 
     def model_call(self, model, *, started_at=None, latency_ms=0, timeout_s=None, reply=None,
-                   error_class=None, provider=None):
+                   error_class=None, provider=None, effort=None):
         """One model request (seq >= 1). `reply` is the RouterReply, or None when the call failed."""
         try:
             with self._lock:
@@ -367,6 +368,7 @@ class ReproTrace:
             with self._lock:
                 self._provider = _token(provider) or self._provider
                 self._model = details.get('model') or self._model
+                self._effort = _token(effort)
             log.record_model_call(self._store, self.run_id, seq, link=link,
                                   started_at=self._when(started_at), **details)
             self._touch()
@@ -425,7 +427,7 @@ class ReproTrace:
                      if _token(key) and type(value) is int and value >= 0} if isinstance(counters, dict) else {}
             if clean:
                 group['counters'] = dict(sorted(clean.items())[:16])
-            values = dict(model=self._model, provider=self._provider, finish_reason=self._finish,
+            values = dict(model=self._model, provider=self._provider, effort=self._effort, finish_reason=self._finish,
                           reasoning_tokens=self._reasoning, error_class=None if outcome == 'ok' else outcome,
                           outcomes_json=_dump([group]),
                           model_calls=max(self._model_calls, clean.get('model_calls', 0)),

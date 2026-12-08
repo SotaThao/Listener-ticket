@@ -385,9 +385,11 @@ class StepTests(TraceBase):
 class CloseTests(TraceBase):
     def test_close_records_totals_and_enums_only(self):
         opened = self.open()
-        opened.model_call('gpt-x', started_at=1.0, reply=reply(finish_reason='tool_calls'), provider='app_server')
+        opened.model_call('gpt-x', started_at=1.0, reply=reply(finish_reason='tool_calls'),
+                          provider='app_server', effort='high')
         opened.model_call('gpt-x', started_at=2.0, reply=reply(prompt_tokens=7, completion_tokens=1,
-                          reasoning_tokens=None, cached_tokens=0, finish_reason='stop'), provider='app_server')
+                          reasoning_tokens=None, cached_tokens=0, finish_reason='stop'),
+                          provider='app_server', effort='high')
         self.clock.advance(2)
         result = dict(conclusion='matched', confidence='high', platform='fe_webapp', cause=SENTINEL,
                       modules=({'id': 'a'}, {'id': 'b'}), excerpts=[{'note': SENTINEL}], questions=(),
@@ -396,10 +398,10 @@ class CloseTests(TraceBase):
                                         **{'free text': 4}))
         row = self.run_row()
         self.assertEqual(
-            {key: row[key] for key in ('provider', 'model', 'tokens_in', 'tokens_out', 'cache_hit_tokens',
+            {key: row[key] for key in ('provider', 'model', 'effort', 'tokens_in', 'tokens_out', 'cache_hit_tokens',
                                        'reasoning_tokens', 'finish_reason', 'error_class', 'model_calls',
                                        'final_state')},
-            dict(provider='app_server', model='gpt-x', tokens_in=17, tokens_out=6, cache_hit_tokens=2,
+            dict(provider='app_server', model='gpt-x', effort='high', tokens_in=17, tokens_out=6, cache_hit_tokens=2,
                  reasoning_tokens=3, finish_reason='stop', error_class=None, model_calls=2,
                  final_state='CODE_REPRO'))
         self.assertEqual(row['latency_ms'], 120_000)
@@ -452,7 +454,7 @@ class NullTraceTests(TraceBase):
         self.assertFalse(null.enabled)
         self.assertTrue(self.open().enabled)
         before = self.everything()
-        self.assertEqual([null.seed_step([('x', {})], started_at=1.0), null.model_call('m', reply=reply()),
+        self.assertEqual([null.seed_step([('x', {})], started_at=1.0), null.model_call('m', reply=reply(), effort='low'),
                           null.tool_call('model', 'read_file', {}, {}, 1.0, 1, []), null.close('ok', {}, {})],
                          [None] * 4)
         self.assertEqual(self.everything(), before)

@@ -209,7 +209,7 @@ class Store(FollowupStoreMixin, TopicStoreMixin, AutonomyStoreMixin):
                     PRIMARY KEY (chat_id, message_id)
                 )
             """)
-            # Model-call accounting: counts, cost and timing only, never message text, images or keys.
+            # Model-call accounting stores metrics and request metadata, never message text, images or keys.
             self.connection.execute("""
                 CREATE TABLE IF NOT EXISTS model_usage (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -220,6 +220,9 @@ class Store(FollowupStoreMixin, TopicStoreMixin, AutonomyStoreMixin):
                     cost REAL NOT NULL DEFAULT 0
                 )
             """)
+            usage_columns = {row[1] for row in self.connection.execute("PRAGMA table_info(model_usage)")}
+            if "effort" not in usage_columns:
+                self.connection.execute("ALTER TABLE model_usage ADD COLUMN effort TEXT")
             self.connection.execute("CREATE INDEX IF NOT EXISTS idx_model_usage_ts ON model_usage(ts)")
             if "github_called_at" not in existing:
                 # Old ambiguous errors may already have created issues. Reserve
@@ -313,17 +316,17 @@ class Store(FollowupStoreMixin, TopicStoreMixin, AutonomyStoreMixin):
             return reply_to_id
 
     def record_model_usage(self, ts, provider, model, role, outcome, prompt_tokens=0,
-                           completion_tokens=0, cache_hit_tokens=0, latency_ms=0, cost=0.0):
+                           completion_tokens=0, cache_hit_tokens=0, latency_ms=0, cost=0.0, *, effort=None):
         """One row per model call (errors and fallbacks included). Old rows are pruned after 90 days."""
         def count(value):
             return value if type(value) is int and value >= 0 else 0
         with self._lock, self.connection:
             self.connection.execute(
                 "INSERT INTO model_usage (ts, provider, model, role, outcome, prompt_tokens,"
-                " completion_tokens, cache_hit_tokens, latency_ms, cost) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                " completion_tokens, cache_hit_tokens, latency_ms, cost, effort) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                 (float(ts), str(provider)[:200], str(model)[:200], str(role)[:20], str(outcome)[:60],
                  count(prompt_tokens), count(completion_tokens), count(cache_hit_tokens),
-                 count(latency_ms), float(cost)))
+                 count(latency_ms), float(cost), effort))
             if float(ts) - self._usage_pruned_at >= 3600:
                 self._usage_pruned_at = float(ts)
                 self.connection.execute("DELETE FROM model_usage WHERE ts < ?",

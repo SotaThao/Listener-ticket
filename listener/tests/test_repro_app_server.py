@@ -28,7 +28,7 @@ ROUTER_MODELS = ("cx/gpt-6.1-sol", "ag/gemini-3.8-flash-medium")
 COUNTER_KEYS = {"model_calls", "tool_calls", "compactions", "files_read", "lines_read"}
 APP = CodeReproAppServerConfig(socket="/run/fixture/app.sock", workspace="/var/lib/fixture-workspace",
                                model=MODEL, case_timeout_s=120, max_turns=7, max_images=3,
-                               models=(MODEL, OTHER_MODEL))
+                               models=(MODEL, OTHER_MODEL), efforts=("low", "medium", "high"))
 
 
 def reply(text="done"):
@@ -130,7 +130,7 @@ class AppServerTurnTests(unittest.TestCase):
     def usage(self):
         with self.store._lock:
             return [tuple(row) for row in self.store.connection.execute(
-                "SELECT provider, model, role, outcome, latency_ms FROM model_usage ORDER BY id")]
+                "SELECT provider, model, role, outcome, latency_ms, effort FROM model_usage ORDER BY id")]
 
     def test_connection_and_run_turn_receive_the_configured_arguments(self):
         connect, seen, outcome = FakeConnect(), {}, TurnOutcome("ok", None, "sha", {"model_calls": 1})
@@ -142,7 +142,7 @@ class AppServerTurnTests(unittest.TestCase):
         self.assertIs(outcome, self.call(self.turn(connect, run_turn)))
         self.assertEqual([(("/run/fixture/app.sock",),
                            dict(workspace="/var/lib/fixture-workspace", model=MODEL, cancel=self.cancel,
-                                case_timeout_s=120, max_turns=7, max_images=3))], connect.calls)
+                                case_timeout_s=120, max_turns=7, max_images=3, effort=None))], connect.calls)
         self.assertIs(self.case, seen["case"])
         self.assertIs(self.tools, seen["tools"])
         self.assertIs(self.knowledge, seen["knowledge"])
@@ -153,24 +153,25 @@ class AppServerTurnTests(unittest.TestCase):
         self.assertEqual({"case", "tools", "knowledge", "models", "timeout_s", "stall_rounds", "cancel", "chat"},
                          set(seen))
 
-    def test_each_case_reads_the_current_choice_and_records_the_resolved_model(self):
+    def test_each_case_reads_the_current_choice_and_records_the_resolved_pair(self):
         connect, seen = FakeConnect(), []
 
         def run_turn(case, tools, *, models, chat, **kwargs):
-            seen.append(models)
+            seen.append((models, chat.trace_effort))
             chat(models[0], [])
             return TurnOutcome("ok")
 
-        values = [MODEL + "\n", OTHER_MODEL + "\n"]
+        values = [MODEL + "\n", OTHER_MODEL + " high\n"]
         with patch("tg_triage.repro_app_server.SecretsStore.read", side_effect=values) as read:
             turn = self.turn(connect, run_turn)
             read.assert_not_called()
             self.call(turn)
             self.call(turn)
         self.assertEqual([call(CODEX_MODEL_NAME, required=False)] * 2, read.call_args_list)
-        self.assertEqual([MODEL, OTHER_MODEL], [kwargs["model"] for _, kwargs in connect.calls])
-        self.assertEqual([(MODEL,), (OTHER_MODEL,)], seen)
-        self.assertEqual([MODEL, OTHER_MODEL], [row[1] for row in self.usage()])
+        pairs = [(MODEL, None), (OTHER_MODEL, "high")]
+        self.assertEqual(pairs, [(kwargs["model"], kwargs["effort"]) for _, kwargs in connect.calls])
+        self.assertEqual([((model,), effort) for model, effort in pairs], seen)
+        self.assertEqual(pairs, [(row[1], row[5]) for row in self.usage()])
 
     def test_the_fixture_never_reads_the_host_secrets_directory(self):
         self.assertNotEqual(self.settings.secrets.dir, DEFAULT_DIR)
@@ -183,11 +184,14 @@ class AppServerTurnTests(unittest.TestCase):
         return connect, run_turn, self.call(self.turn(connect, run_turn))
 
     def test_a_busy_gate_is_retried_twice_with_a_cancel_aware_wait_and_then_succeeds(self):
-        connect, run_turn, outcome = self.retrying(gate_busy(), gate_busy(), None)
+        with patch("tg_triage.repro_app_server.SecretsStore.read", return_value=MODEL + " high\n"):
+            connect, run_turn, outcome = self.retrying(gate_busy(), gate_busy(), None)
         self.assertEqual("ok", outcome.outcome)
         self.assertEqual((3, 1), (connect.calls, run_turn.call_count))
         self.assertEqual([20, 20], self.cancel.waits)
         self.assertEqual([("app_server", MODEL, "repro", "transient")] * 2, [row[:4] for row in self.usage()])
+        self.assertEqual(["high", "high"], [row[5] for row in self.usage()])
+        self.assertEqual("high", run_turn.call_args.kwargs["chat"].trace_effort)
 
     def test_a_gate_that_stays_busy_ends_as_a_router_failure_after_three_attempts(self):
         connect, run_turn, outcome = self.retrying(gate_busy(), gate_busy(), gate_busy())
@@ -234,10 +238,11 @@ class AppServerTurnTests(unittest.TestCase):
                  + module._GATE_RETRIES * module._GATE_RETRY_WAIT_S)
         self.assertEqual((2, 20, 139), (module._GATE_RETRIES, module._GATE_RETRY_WAIT_S, worst))
 
-    def test_connect_failure_records_the_resolved_model(self):
-        with patch("tg_triage.repro_app_server.SecretsStore.read", return_value=OTHER_MODEL + "\n"):
+    def test_connect_failure_records_the_resolved_pair(self):
+        with patch("tg_triage.repro_app_server.SecretsStore.read", return_value=OTHER_MODEL + " medium\n"):
             self.call(self.turn(FakeConnect(enter_error=RouterError("auth")), Mock()))
         self.assertEqual(("app_server", OTHER_MODEL, "repro", "auth"), self.usage()[0][:4])
+        self.assertEqual("medium", self.usage()[0][5])
 
     def model_config_file(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -249,14 +254,14 @@ transport = "app_server"
 model = "{MODEL}"
 socket = "{APP.socket}"
 """, encoding="utf-8")
-        self.settings = load_config(path, validate_only=True)
+        self.settings = replace(load_config(path, validate_only=True), secrets=self.settings.secrets)
         return path
 
-    def test_toml_model_edits_take_effect_between_cases_on_the_same_turn(self):
+    def test_toml_choice_edits_take_effect_between_cases_and_an_invalid_pair_falls_back(self):
         path = self.model_config_file()
         connect = FakeConnect()
         third_model = "replacement-default"
-        with patch("tg_triage.repro_app_server.SecretsStore.read", return_value=OTHER_MODEL):
+        with patch("tg_triage.repro_app_server.SecretsStore.read", return_value=OTHER_MODEL + " high"):
             turn = self.turn(connect, Mock(return_value=TurnOutcome("ok")))
             with self.assertLogs("tg_triage.repro_app_server"):
                 self.call(turn)
@@ -266,14 +271,24 @@ transport = "router"
 [code_repro.app_server]
 model = "{MODEL}"
 models = ["{MODEL}", "{OTHER_MODEL}"]
+effort = "medium"
+efforts = ["medium", "high"]
 socket = "ignored socket setting"
 max_images = "ignored image setting"
 """, encoding="utf-8")
             self.call(turn)
-            path.write_text(f'[code_repro.app_server]\nmodel = "{third_model}"\n', encoding="utf-8")
-            with self.assertLogs("tg_triage.repro_app_server"):
+            path.write_text(f"""
+[code_repro.app_server]
+model = "{third_model}"
+models = ["{third_model}", "{OTHER_MODEL}"]
+effort = "low"
+efforts = ["low", "medium"]
+""", encoding="utf-8")
+            with self.assertLogs("tg_triage.repro_app_server") as logs:
                 self.call(turn)
-        self.assertEqual([MODEL, OTHER_MODEL, third_model], [kwargs["model"] for _, kwargs in connect.calls])
+        self.assertEqual([(MODEL, None), (OTHER_MODEL, "high"), (third_model, "low")],
+                         [(kwargs["model"], kwargs["effort"]) for _, kwargs in connect.calls])
+        self.assertIn("state=effort_not_allowed", logs.output[0])
         self.assertTrue(all(args == (APP.socket,) for args, _ in connect.calls))
         self.assertTrue(all(kwargs["max_images"] == self.settings.code_repro.app_server.max_images
                             for _, kwargs in connect.calls))
@@ -340,11 +355,15 @@ max_images = "ignored image setting"
 
     def test_wrapper_forwards_transport_budget_and_measure_and_passes_call_arguments(self):
         chat, captured = FakeChat(), {}
+        chat.trace_effort = "unforwarded"
         connect = FakeConnect(chat)
 
         def run_turn(case, tools, *, chat, **kwargs):
             captured["max_request_bytes"] = getattr(chat, "max_request_bytes", "missing")
             captured["measure"] = getattr(chat, "measure", "missing")
+            captured["effort"] = chat.trace_effort
+            with self.assertRaises(AttributeError):
+                chat.__getattr__("trace_effort")
             captured["reply"] = chat(MODEL, [{"role": "user", "content": "x"}], tools=["t"], tool_choice="auto",
                                      timeout=12, cancel=self.cancel)
             return TurnOutcome("ok")
@@ -353,6 +372,7 @@ max_images = "ignored image setting"
         self.assertEqual(FakeChat.max_request_bytes, captured["max_request_bytes"])
         self.assertEqual(7, captured["measure"](MODEL, [], {}, "auto"))
         self.assertEqual(chat.measure, captured["measure"])
+        self.assertIsNone(captured["effort"])
         self.assertIs(chat.result, captured["reply"])
         self.assertEqual([(MODEL, [{"role": "user", "content": "x"}],
                            dict(tools=["t"], tool_choice="auto", timeout=12, cancel=self.cancel))], chat.calls)
@@ -408,14 +428,15 @@ max_images = "ignored image setting"
             return TurnOutcome("ok")
 
         with self.assertLogs("tg_triage.repro_app_server", "INFO") as logs:
-            self.call(self.turn(FakeConnect(inner), run_turn))
+            with patch("tg_triage.repro_app_server.SecretsStore.read", return_value=MODEL + " high\n"):
+                self.call(self.turn(FakeConnect(inner), run_turn))
             # A failed connection is a turn too: it is logged and recorded the same way.
             self.call(self.turn(FakeConnect(enter_error=RouterError("auth")), Mock()))
         messages = [record.getMessage() for record in logs.records]
         self.assertEqual(3, len(messages))
-        pattern = re.compile(r"app_server role=repro outcome=(\w+) elapsed_ms=\d+")
-        self.assertEqual(["ok", "rate_limited", "auth"],
-                         [pattern.fullmatch(message).group(1) for message in messages])
+        pattern = re.compile(r"app_server role=repro outcome=(\w+) elapsed_ms=\d+ effort=(\w+)")
+        self.assertEqual([("ok", "high"), ("rate_limited", "high"), ("auth", "default")],
+                         [pattern.fullmatch(message).groups() for message in messages])
         self.assertEqual({"INFO"}, {record.levelname for record in logs.records})
         self.assertNotIn("SECRET", " ".join(messages))
         self.assertEqual(3, len(self.usage()))
@@ -471,7 +492,7 @@ max_images = "ignored image setting"
         self.assertEqual("ok", self.call(self.turn(connect, lambda *a, **k: TurnOutcome("ok"))).outcome)
         connect.assert_called_once_with(
             APP.socket, workspace=APP.workspace, model=MODEL, cancel=self.cancel,
-            case_timeout_s=APP.case_timeout_s, max_turns=APP.max_turns, max_images=APP.max_images)
+            case_timeout_s=APP.case_timeout_s, max_turns=APP.max_turns, max_images=APP.max_images, effort=None)
         # The autospec enforces the signature of the merged function, so a drifting call is caught here.
         with self.assertRaises(TypeError):
             connect(APP.socket, workspace=APP.workspace, model=MODEL, cancel=self.cancel, max_turn=3)

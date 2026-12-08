@@ -405,6 +405,7 @@ def main(argv=None) -> int:
             choice = effective_model(app, secrets_store.SecretsStore(config.secrets))
             app_result = result["code_repro"]["app_server"]
             app_result.update(effective_model=choice.model, model_source=choice.source,
+                              effective_effort=choice.effort, effort_source=choice.effort_source,
                               model_override_state=choice.state)
             if choice.state not in ("none", "ok"):
                 print(f"WARNING: code_repro.app_server model override {choice.state}; using default",

@@ -16,6 +16,7 @@ from unittest.mock import patch
 
 from tg_triage import admin, codex_auth, secrets_store as secrets
 from tg_triage.__main__ import main
+from tg_triage.codex_model import format_choice, parse_choice
 from tg_triage.config import ConfigError, _secrets_paths, _validate_admin_secret_stat, load_config
 from tests.helpers import (EXAMPLE, FAKE_HASH, FAKE_MODEL_KEY, FAKE_READ_TOKEN, FAKE_ROUTER_KEY,
                            FAKE_SECRET_TOKEN, FAKE_TG_SECRETS, put_test_secret, write_test_config)
@@ -93,20 +94,55 @@ class CodexModelStoreTests(SecretFixture):
             self.store.set(name, secrets.format_value(name, "gpt-6.2-astra", None), actor="test", source="ui")
             self.store.set(name, secrets.format_value(name, "gpt-6.2-sol", None), actor="test", source="ui")
         self.assertEqual(self.store.path(name).read_bytes(), b"gpt-6.2-sol\n")
-        self.assertEqual(self.store.read(name), "gpt-6.2-sol")
+        self.assertEqual(parse_choice(self.store.read(name)), ("gpt-6.2-sol", None))
+        self.assertEqual(self.store.previous_choice(), ("gpt-6.2-astra", None))
         self.assertEqual(self.store.previous_model(), "gpt-6.2-astra")
         self.assertNotIn(name, {row["name"] for row in self.store.status(required, metadata_only=True)})
 
+    def test_current_and_previous_choice_can_store_the_longest_valid_pair(self):
+        name = secrets.CODEX_MODEL_NAME
+        pair = ("x" * 128, "medium")
+        with self.store.writer():
+            self.store.set(name, secrets.format_value(name, format_choice(*pair), None), actor="test", source="ui")
+            self.assertEqual(self.store.path(name).read_bytes(), b"x" * 128 + b" medium\n")
+            self.assertEqual(parse_choice(self.store.read(name)), pair)
+            legacy = secrets.format_value(name, format_choice("fixture-model", None), None)
+            self.store.set(name, legacy, actor="test", source="ui")
+            self.assertEqual(self.store.path(name).read_bytes(), b"fixture-model\n")
+        self.assertEqual(self.store.previous_choice(), pair)
+        self.assertEqual(self.store.previous_model(), pair[0])
+
     def test_model_format_rejects_unframed_or_malformed_ids(self):
         name = secrets.CODEX_MODEL_NAME
-        for value in ("", "a b", "a/b", "a\n", "é", "x" * 129):
+        for value in ("", "a b", "a/b", "a\n", "é", "x" * 129, "a high\n",
+                      "a low ", " a low", "a  low", "a\tlow", "a LOW",
+                      "a xhigh", "a max", "a ultra", "a none", "a "):
             with self.subTest(value=value), self.assertRaisesRegex(secrets.SecretError, "bad_format"):
                 secrets.format_value(name, value, None)
         self.assertEqual(secrets.format_value(name, "x" * 128, None).data, b"x" * 128 + b"\n")
-        for content in (b"model", b"model\r\n", b"model\n\n", b"wrong/path\n", b"\xff\n"):
+        for content in (
+            b"x" * 128 + b" medium\n\n", b"x" * 129 + b" medium\n",
+            b"model", b"model high", b"model\r\n", b"model\n\n", b"wrong/path\n", b"\xff\n",
+            b"model xhigh\n", b"model max\n", b"model ultra\n", b"model none\n", b"model High\n",
+            b"model  low\n", b"model\tlow\n", b" model low\n", b"model low \n", b"model \n",
+        ):
             self.store.path(name).write_bytes(content)
             with self.subTest(content=content), self.assertRaisesRegex(secrets.SecretError, "bad_format"):
                 self.store.read(name)
+
+    def test_audit_records_and_exposes_only_allowed_choice_values(self):
+        with self.store.writer() as fd:
+            for effort in (None, "xhigh", "high"):
+                self.store.audit(fd, action="set", name=secrets.CODEX_MODEL_NAME, actor="test",
+                                 source="ui", restart_result="not_requested", model="fixture-model",
+                                 effort=effort)
+        raw = self.audit_lines()
+        history = list(reversed(self.store.history()))
+        for rows in (raw, history):
+            self.assertEqual(["fixture-model"] * 3, [row["model"] for row in rows])
+            self.assertEqual([None, None, "high"], [row.get("effort") for row in rows])
+        rejected = {**raw[-1], "effort": "private-effort"}
+        self.assertNotIn("effort", secrets.audit_metadata(json.dumps(rejected).encode("utf-8")))
 
 
 class AuditMigrationTests(SecretFixture):
