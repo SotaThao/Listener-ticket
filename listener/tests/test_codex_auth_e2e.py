@@ -21,7 +21,6 @@ from uuid import uuid4
 from tg_triage import admin, secret_ipc as wire, secretd
 from tests import test_codex_auth as base
 from tests.test_admin_service import PASSWORD, NOW, _hash_file
-from tests.test_secrets_cli import unit
 from tests.test_secrets_store import SecretFixture
 
 OTHER_EMAIL = "bob.sentinel@example.org"
@@ -91,7 +90,8 @@ class CodexAuthEndToEndTests(SecretFixture):
         self.state = self.root / "jobs"
         self.state.mkdir(mode=0o700)
         self.jobs = secretd.Jobs(self.state, clock=lambda: 1_797_324_800)
-        self.runner, self.validate, self.restart = Mock(return_value=unit(40)), Mock(), Mock()
+        self.runner, self.validate, self.restart = Mock(return_value=""), Mock(), Mock()
+        self.gate = base.free_gate
         self.metadata = base.codex_auth.CodexState(self.state)
         self.codex = base.codex_auth.CodexAuth(self.metadata, runner=self.child_runner, clock=lambda: base.NOW)
         self.daemon = self.new_daemon(self.codex)

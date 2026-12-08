@@ -25,12 +25,12 @@ from unittest.mock import Mock, patch
 from types import SimpleNamespace
 
 from tg_triage.code_repro_turn import MAX_CALLS_PER_ROUND, _MAX_IMAGE_BASE64, run_turn
-from tg_triage.codex_app_relay import LOCKED_CONFIG
+from tg_triage.codex_app_relay import GATE_BUSY_CODE, GATE_ERROR_CODE, GATE_WAIT_S, LOCKED_CONFIG
 from tg_triage.codex_app_server import (
-    _ECHO_SLACK, _ESCAPE_SLACK, _FINAL_SCHEMA, _FRAME_LIMIT, _IO_TIMEOUT_S, _LEAD_RESERVE, _MARK,
-    _OMITTED_IMAGE, _PACKET_LIMIT, _QUEUE_LIMIT, _RESPONSE_LIMIT, _STEP_SCHEMA, _THREAD_CONFIG, _TURN_TIMEOUT_S,
-    _Rpc, _check_peer, _check_socket_path, _open_chat, _rpc_error_kind, _turn_error_kind, _validated,
-    connect_app_server_chat,
+    HANDSHAKE_BUDGET_S, _ECHO_SLACK, _ESCAPE_SLACK, _FINAL_SCHEMA, _FRAME_LIMIT, _INITIALIZE_S, _IO_TIMEOUT_S,
+    _LEAD_RESERVE, _MARK, _OMITTED_IMAGE, _PACKET_LIMIT, _QUEUE_LIMIT, _RESPONSE_LIMIT, _STEP_SCHEMA,
+    _THREAD_CONFIG, _TURN_TIMEOUT_S, _Rpc, _check_peer, _check_socket_path, _open_chat, _rpc_error,
+    _rpc_error_kind, _turn_error_kind, _validated, connect_app_server_chat,
 )
 from tg_triage.router_transport import RouterError, RouterReply, ToolCall
 from tests.test_code_repro_turn import PATH, _Case, _Tools, matched
@@ -520,6 +520,62 @@ class TurnTests(AppServerCase):
                             ("unauthorized", "transient"), (None, "transient")):
             with self.subTest(error=error):
                 self.assertEqual(_rpc_error_kind(error), kind)
+
+    def test_the_gate_busy_error_is_transient_with_the_gate_busy_flag_and_nothing_else_is_flagged(self):
+        error = _rpc_error({"code": GATE_BUSY_CODE, "message": "Session gate busy"})
+        self.assertEqual((error.kind, error.gate_busy), ("transient", True))
+        self.assertEqual(GATE_BUSY_CODE, -32050)
+        for other in ({"code": -32001, "message": "x"}, {"code": -32603}, {"code": "-32050"}, {"code": True},
+                      {"code": 32050}, {"message": "Session gate busy"}, "gate busy", None):
+            with self.subTest(error=other):
+                self.assertFalse(getattr(_rpc_error(other), "gate_busy", False))
+
+    def test_a_broken_gate_error_is_transient_without_the_gate_busy_flag(self):
+        error = _rpc_error({"code": GATE_ERROR_CODE, "message": "Session gate error"})
+        self.assertEqual(error.kind, "transient")
+        self.assertFalse(getattr(error, "gate_busy", False))
+        self.assertEqual(GATE_ERROR_CODE, -32051)
+
+    def test_a_gate_busy_reply_to_initialize_surfaces_as_a_flagged_transient_error(self):
+        client, relay_side = socket.socketpair()
+        self.addCleanup(client.close)
+        self.addCleanup(relay_side.close)
+
+        def refuse():
+            first = json.loads(relay_side.makefile("rb").readline())
+            relay_side.sendall(json.dumps({"id": first["id"], "error": {
+                "code": GATE_BUSY_CODE, "message": "Session gate busy"}}).encode() + b"\n")
+
+        Timer(0, refuse).start()
+        with self.assertRaises(RouterError) as caught:
+            _open_chat(client, workspace=WORKSPACE, model=MODEL, cancel=self.cancel, case_timeout_s=120,
+                       max_turns=8, max_images=2)
+        self.assertEqual(caught.exception.kind, "transient")
+        self.assertIs(caught.exception.gate_busy, True)
+
+    def test_the_initialize_budget_covers_the_gate_wait_and_the_handshake(self):
+        self.assertEqual((_INITIALIZE_S, HANDSHAKE_BUDGET_S, GATE_WAIT_S), (25, 15, 8))
+        self.assertLessEqual(GATE_WAIT_S + HANDSHAKE_BUDGET_S, _INITIALIZE_S)
+
+    def test_the_handshake_deadline_is_the_named_initialize_budget(self):
+        seen = []
+        client, other = socket.socketpair()
+        self.addCleanup(client.close)
+        self.addCleanup(other.close)
+        with patch.object(_Rpc, "initialize", lambda rpc, deadline: seen.append(deadline - time.monotonic())):
+            _open_chat(client, workspace=WORKSPACE, model=MODEL, cancel=self.cancel, case_timeout_s=120,
+                       max_turns=8, max_images=2)
+        self.assertAlmostEqual(seen[0], _INITIALIZE_S, delta=1)
+
+    def test_the_handshake_deadline_never_outlasts_the_case(self):
+        seen = []
+        client, other = socket.socketpair()
+        self.addCleanup(client.close)
+        self.addCleanup(other.close)
+        with patch.object(_Rpc, "initialize", lambda rpc, deadline: seen.append(deadline - time.monotonic())):
+            _open_chat(client, workspace=WORKSPACE, model=MODEL, cancel=self.cancel, case_timeout_s=10,
+                       max_turns=8, max_images=2)
+        self.assertLessEqual(seen[0], 10)
 
     def test_no_reply_within_the_call_timeout_is_transient(self):
         chat, _ = self.open([{"hang": True}])

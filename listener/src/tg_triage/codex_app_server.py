@@ -2,6 +2,15 @@
 
 Text and images travel separately: the text packet keeps a hard byte ceiling
 while at most a few consented images ride as their own ``turn/start`` inputs.
+
+Session gate (R1): the relay may refuse a connection with the JSON-RPC error ``GATE_BUSY_CODE``
+while another session holds the token-refresh gate. That becomes ``RouterError("transient")`` with
+the attribute ``gate_busy = True`` (set after construction, so ``router_transport`` is untouched);
+callers read it with ``getattr(error, "gate_busy", False)``. This is infrastructure waiting, not a
+model failure: Stream B must NOT count ``gate_busy`` in ``CircuitBreaker.record_failure``.
+The relay's other refusal, ``GATE_ERROR_CODE`` (the lock file itself is broken), is also
+``RouterError("transient")`` but WITHOUT ``gate_busy``: Stream B must count it in the breaker, and
+the Code Repro gate retry does not retry it.
 """
 
 from collections import deque
@@ -22,7 +31,7 @@ import time
 from .code_repro_turn import (
     MAX_CALLS_PER_ROUND, _IMAGE_DATA, _IMAGE_MIMES, _MAX_IMAGE_BASE64, _NOT_FOUND_RULE, _object,
 )
-from .codex_app_relay import LOCKED_CONFIG, MODEL_RE
+from .codex_app_relay import GATE_BUSY_CODE, LOCKED_CONFIG, MODEL_RE
 from .router_transport import RouterError, RouterReply, ToolCall
 
 
@@ -41,6 +50,10 @@ _RESPONSE_LIMIT = 2 * 1024 * 1024
 _MAX_STEP_CALLS = 16
 _TURN_TIMEOUT_S = 55
 _IO_TIMEOUT_S = 30
+# Budget of the initialize handshake. HANDSHAKE_BUDGET_S covers relay start, the Node launcher, the
+# native binary and a possible token refresh; it comes on top of the relay's gate wait.
+HANDSHAKE_BUDGET_S = 15
+_INITIALIZE_S = 25
 _PEER_USER = "codexapp"
 _ITEMS = frozenset({"userMessage", "agentMessage", "reasoning"})
 _LABEL = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,39}")
@@ -191,6 +204,14 @@ def _rpc_error_kind(error):
     return "transient"  # -32001 overloaded, -32603 internal, anything else
 
 
+def _rpc_error(error):
+    """The RouterError for a JSON-RPC error; the gate-busy refusal is transient and flagged."""
+    failure = RouterError(_rpc_error_kind(error))
+    if type(error) is dict and type(error.get("code")) is int and error["code"] == GATE_BUSY_CODE:
+        failure.gate_busy = True
+    return failure
+
+
 def _image_url(part):
     """Return a data URL only when it passes the same checks as the tool that produced it."""
     holder = part.get("image_url")
@@ -307,7 +328,7 @@ class _Rpc:
             event, size = self._receive(deadline)
             if event.get("id") == ident:
                 if "error" in event:
-                    raise RouterError(_rpc_error_kind(event["error"]))
+                    raise _rpc_error(event["error"])
                 if type(event.get("result")) is not dict:
                     raise RouterError("schema")
                 return event["result"]
@@ -498,7 +519,7 @@ def _open_chat(endpoint, *, workspace, model, cancel, case_timeout_s, max_turns,
         endpoint.settimeout(_IO_TIMEOUT_S)
         client = _Rpc(endpoint, cancel)
         deadline = time.monotonic() + case_timeout_s
-        client.initialize(min(deadline, time.monotonic() + 12))
+        client.initialize(min(deadline, time.monotonic() + _INITIALIZE_S))
     except OSError:
         raise RouterError("transient") from None
     except (ValueError, KeyError, TypeError, RecursionError, UnicodeError):

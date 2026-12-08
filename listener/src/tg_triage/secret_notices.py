@@ -48,6 +48,7 @@ OUTCOME_LABELS = {
     "previous_changed": "Bản trước đã đổi",
     "previous_invalid": "Bản trước không dùng được, giữ bản hiện tại",
     "model_changed": "Cấu hình model đã đổi",
+    "code_repro_busy": "Phiên Codex đang chạy, chưa đổi gì",
 }
 
 

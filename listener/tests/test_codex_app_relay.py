@@ -6,6 +6,8 @@ too) and against the real adapter with an in-process fake server. The point prov
 whatever a client sends, the child only ever receives the locked configuration.
 """
 
+import base64
+from datetime import datetime, timedelta, timezone
 import io
 import json
 import logging
@@ -24,7 +26,8 @@ from unittest.mock import patch
 
 from tg_triage import codex_app_relay
 from tg_triage.codex_app_relay import (
-    CLIENT_LINE_LIMIT, LOCKED_CONFIG, SERVER_LINE_LIMIT, Relay, _TooLong, _read_line, filter_client_line,
+    CLIENT_LINE_LIMIT, GATE_BUSY_CODE, GATE_ERROR_CODE, LOCKED_CONFIG, SERVER_LINE_LIMIT, Gate, GateError, Relay, _TooLong,
+    _read_line, filter_client_line,
 )
 from tg_triage.codex_app_server import (
     _ECHO_SLACK, _FRAME_LIMIT, _IMAGE_FRAME, _IMAGE_TOTAL_LIMIT, _RESPONSE_LIMIT, _open_chat,
@@ -620,15 +623,24 @@ class AdapterThroughRelayTests(unittest.TestCase):
         self.assertIn("error", self.server.client_replies[0])
 
 
+HOME = "/var/lib/relay-home"
+
+
+def shared_gate(home, *, wait_s):
+    return Gate(-1, "shared", "none")
+
+
 class MainTests(unittest.TestCase):
-    def run_main(self, argv, *, spawned=None, error=None):
-        def fake_spawn(codex, workspace):
+    def run_main(self, argv, *, spawned=None, error=None, enter=shared_gate, **streams):
+        def fake_spawn(codex, workspace, pass_fds=()):
+            self.pass_fds = pass_fds
             if error:
                 raise error
             return spawned
 
-        with patch.object(codex_app_relay, "_spawn", fake_spawn), patch.object(logging, "basicConfig"):
-            return codex_app_relay.main(argv)
+        with patch.object(codex_app_relay, "_spawn", fake_spawn), patch.object(logging, "basicConfig"), \
+                patch.dict(os.environ, {"CODEX_HOME": HOME}):
+            return codex_app_relay.main(argv, enter=enter, **streams)
 
     def test_paths_must_be_absolute_posix_paths(self):
         for argv in (["--codex", "codex", "--workspace", "/w"], ["--codex", "/c", "--workspace", "w"],
@@ -677,6 +689,439 @@ class MainTests(unittest.TestCase):
         client.shutdown(socket.SHUT_WR)
         thread.join(15)
         self.assertEqual(outcome, [0])
+        self.assertEqual(self.pass_fds, (-1,))  # the child inherits the gate
+
+    def test_a_busy_gate_never_spawns_and_answers_the_first_request_with_the_gate_code_then_exits_zero(self):
+        stdout = io.BytesIO()
+        stdin = io.BytesIO(line({"id": 1, "method": "initialize", "params": {}}) + b"\n"
+                           + line({"id": 2, "method": "thread/start"}) + b"\n")
+        spawned = []
+
+        def busy(home, *, wait_s):
+            self.assertEqual((home, wait_s), (HOME, codex_app_relay.GATE_WAIT_S))
+            return None
+
+        with patch.object(codex_app_relay, "_spawn", lambda *a, **k: spawned.append(a)), \
+                patch.object(logging, "basicConfig"), patch.dict(os.environ, {"CODEX_HOME": HOME}), \
+                self.assertLogs("tg_triage.codex_app_relay", "INFO") as logs:
+            status = codex_app_relay.main(["--codex", "/c", "--workspace", WORKSPACE], enter=busy,
+                                          stdin=stdin, stdout=stdout)
+        self.assertEqual(status, 0)
+        self.assertEqual(spawned, [])
+        self.assertEqual(stdout.getvalue().splitlines(), [
+            b'{"id":1,"error":{"code":-32050,"message":"Session gate busy"}}'])
+        self.assertIn("relay closed reason=gate_busy", "\n".join(logs.output))
+
+    def test_a_busy_gate_with_no_valid_request_writes_nothing(self):
+        for first in (b"", b"not json\n", b'{"method":"initialized"}\n', b'{"id":true,"method":"initialize"}\n',
+                      b'{"id":1}\n', b'[1]\n'):
+            with self.subTest(first=first):
+                stdout = io.BytesIO()
+                self.assertEqual(self.run_main(["--codex", "/c", "--workspace", WORKSPACE],
+                                               enter=lambda home, *, wait_s: None,
+                                               stdin=io.BytesIO(first), stdout=stdout), 0)
+                self.assertEqual(stdout.getvalue(), b"")
+
+    def test_a_string_request_id_is_echoed_in_the_busy_reply(self):
+        stdout = io.BytesIO()
+        self.run_main(["--codex", "/c", "--workspace", WORKSPACE], enter=lambda home, *, wait_s: None,
+                      stdin=io.BytesIO(line({"id": "abc", "method": "initialize"}) + b"\n"), stdout=stdout)
+        self.assertEqual(json.loads(stdout.getvalue())["id"], "abc")
+        self.assertEqual(json.loads(stdout.getvalue())["error"]["code"], GATE_BUSY_CODE)
+
+    def test_a_gate_error_answers_the_same_frame_logs_a_fixed_code_and_exits_one(self):
+        def broken(home, *, wait_s):
+            raise GateError("lock_invalid")
+
+        stdout = io.BytesIO()
+        with self.assertLogs("tg_triage.codex_app_relay", "ERROR") as logs:
+            status = self.run_main(["--codex", "/c", "--workspace", WORKSPACE], enter=broken,
+                                   stdin=io.BytesIO(line({"id": 5, "method": "initialize"}) + b"\n"),
+                                   stdout=stdout)
+        self.assertEqual(status, 1)
+        self.assertEqual(json.loads(stdout.getvalue())["error"]["code"], GATE_ERROR_CODE)
+        self.assertEqual((GATE_BUSY_CODE, GATE_ERROR_CODE), (-32050, -32051))
+        self.assertEqual(logs.output, ["ERROR:tg_triage.codex_app_relay:relay closed reason=gate_error code=lock_invalid"])
+
+    def test_codex_home_must_be_an_absolute_posix_path_and_the_gate_is_not_entered_without_it(self):
+        entered = []
+        for value in (None, "", "relative/home", r"C:\codex"):
+            with self.subTest(value=value):
+                with patch.dict(os.environ, {}), patch.object(logging, "basicConfig"):
+                    os.environ.pop("CODEX_HOME", None)
+                    if value is not None:
+                        os.environ["CODEX_HOME"] = value
+                    with self.assertLogs("tg_triage.codex_app_relay", "ERROR") as logs:
+                        status = codex_app_relay.main(["--codex", "/c", "--workspace", WORKSPACE],
+                                                      enter=lambda *a, **k: entered.append(a),
+                                                      stdin=io.BytesIO(), stdout=io.BytesIO())
+                self.assertEqual(status, 1)
+                self.assertEqual(logs.output,
+                                 ["ERROR:tg_triage.codex_app_relay:relay closed reason=codex_home_invalid"])
+        self.assertEqual(entered, [])
+
+    def test_an_exclusive_session_waits_longer_for_the_child_than_a_shared_one(self):
+        seen = {}
+
+        class FakeRelay:
+            def __init__(self, *args, **options):
+                seen["options"] = options
+
+            def run(self):
+                return 0
+
+        for mode, expected in (("exclusive", codex_app_relay.EXCLUSIVE_GRACE_S), ("shared", None)):
+            with self.subTest(mode=mode), patch.object(codex_app_relay, "Relay", FakeRelay):
+                self.assertEqual(self.run_main(["--codex", "/c", "--workspace", WORKSPACE],
+                                               enter=lambda home, *, wait_s, m=mode: Gate(-1, m, "expiry"),
+                                               stdin=io.BytesIO(), stdout=io.BytesIO()), 0)
+                self.assertEqual(seen["options"]["grace"], expected)
+
+    def test_the_grace_period_is_applied_when_the_client_hangs_up(self):
+        for grace, expected in ((None, codex_app_relay.GRACE_S), (codex_app_relay.EXCLUSIVE_GRACE_S, 10)):
+            with self.subTest(grace=grace):
+                waits = []
+                child = SimpleNamespace(stdin=SimpleNamespace(close=lambda: None),
+                                        stdout=io.BytesIO(), wait=lambda timeout: waits.append(timeout),
+                                        kill=lambda: waits.append("kill"))
+                Relay(io.BytesIO(), io.BytesIO(), child, WORKSPACE, grace=grace)._stop_child(graceful=True)
+                self.assertEqual(waits, [expected])
+
+
+class RelayReadyTests(unittest.TestCase):
+    def test_ready_ms_is_logged_once_at_the_first_server_line_as_an_integer(self):
+        client, relay_side = socket.socketpair()
+        self.addCleanup(client.close)
+        self.addCleanup(relay_side.close)
+        child = spawn(FAKE_CHILD, os.devnull)
+        self.addCleanup(lambda: child.poll() is None and child.kill())
+        self.addCleanup(lambda: [stream.close() for stream in (child.stdin, child.stdout)])
+        relay = Relay(relay_side.makefile("rb"), relay_side.makefile("wb"), child, WORKSPACE,
+                      spawned_at=time.monotonic() - 2)
+        reader = client.makefile("rb")
+        self.addCleanup(reader.close)
+        with self.assertLogs("tg_triage.codex_app_relay", "INFO") as logs:
+            thread = threading.Thread(target=relay.run, daemon=True)
+            thread.start()
+            for number in (1, 2):
+                client.sendall(line({"id": number, "method": "initialize", "params": {}}) + b"\n")
+                reader.readline(), reader.readline()
+            client.shutdown(socket.SHUT_WR)
+            thread.join(15)
+        ready = [entry for entry in logs.output if "relay ready_ms=" in entry]
+        self.assertEqual(len(ready), 1)
+        self.assertRegex(ready[0], r"relay ready_ms=\d+$")
+        self.assertGreaterEqual(int(ready[0].rsplit("=", 1)[1]), 2000)
+
+
+def make_jwt(payload, *, raw=None):
+    body = raw if raw is not None else json.dumps(payload).encode()
+    return "e30." + base64.urlsafe_b64encode(body).rstrip(b"=").decode() + ".c2ln"
+
+
+def make_auth(access, last_refresh=None, *, tokens=True):
+    data = {"auth_mode": "chatgpt", "last_refresh": last_refresh}
+    if tokens:
+        data["tokens"] = {"id_token": "a.b.c", "access_token": access, "refresh_token": "r"}
+    return json.dumps(data).encode()
+
+
+def stamp(epoch, suffix="Z", digits=0):
+    text = datetime.fromtimestamp(epoch, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+    return text + ("." + "123456789"[:digits] if digits else "") + suffix
+
+
+NOW = 1_800_000_000
+SCHEDULE_EDGE = codex_app_relay.CLI_SCHEDULE_S - codex_app_relay.HORIZON_S
+
+
+class ConstantTests(unittest.TestCase):
+    def test_the_horizon_is_the_session_the_cli_window_and_the_margin(self):
+        self.assertEqual(codex_app_relay.HORIZON_S, 960 + 300 + 240)
+        self.assertEqual(codex_app_relay.HORIZON_S, 1500)
+        self.assertEqual(codex_app_relay.SESSION_MAX_S, 960)
+
+    def test_the_lock_is_never_the_cli_auth_lock_and_the_limit_is_shared_with_codex_auth(self):
+        from tg_triage import codex_auth
+        self.assertEqual(codex_app_relay.LOCK_NAME, "listener-session.lock")
+        self.assertNotEqual(codex_app_relay.LOCK_NAME, "auth.lock")
+        self.assertIs(codex_auth.AUTH_FILE_LIMIT, codex_app_relay.AUTH_FILE_LIMIT)
+        self.assertEqual(codex_app_relay.AUTH_FILE_LIMIT, 256 * 1024)
+        self.assertFalse(hasattr(codex_auth, "_FILE_LIMIT"))
+
+    def test_the_relay_imports_nothing_from_the_package_and_only_the_standard_library(self):
+        source = Path(codex_app_relay.__file__).read_text(encoding="utf-8")
+        self.assertNotIn("tg_triage", "\n".join(row for row in source.splitlines() if row.startswith(
+            ("import ", "from "))))
+        for row in source.splitlines():
+            if row.startswith("from .") or row.startswith("import ."):
+                self.fail(row)
+
+
+class RefreshDueTests(unittest.TestCase):
+    def due(self, access, last_refresh=None, *, tokens=True):
+        return codex_app_relay.refresh_due(make_auth(access, last_refresh, tokens=tokens), NOW)
+
+    def test_exp_decides_at_the_horizon_and_one_second_either_side(self):
+        horizon = codex_app_relay.HORIZON_S
+        self.assertEqual(self.due(make_jwt({"exp": NOW + horizon})), (True, "expiry"))
+        self.assertEqual(self.due(make_jwt({"exp": NOW + horizon - 1})), (True, "expiry"))
+        self.assertEqual(self.due(make_jwt({"exp": NOW + horizon + 1})), (False, "none"))
+        self.assertEqual(self.due(make_jwt({"exp": NOW - 99999})), (True, "expiry"))
+
+    def test_a_parsed_exp_is_the_only_rule_so_an_old_last_refresh_does_not_matter(self):
+        old = stamp(NOW - 30 * 86400)
+        self.assertEqual(self.due(make_jwt({"exp": NOW + 5 * 86400}), old), (False, "none"))
+        self.assertEqual(self.due(make_jwt({"exp": NOW + 5 * 86400}), stamp(NOW)), (False, "none"))
+        self.assertEqual(self.due(make_jwt({"exp": NOW + 10}), stamp(NOW)), (True, "expiry"))
+
+    def test_a_fourth_part_is_ignored_like_the_cli_does(self):
+        self.assertEqual(self.due(make_jwt({"exp": NOW + 10 ** 6}) + ".extra"), (False, "none"))
+
+    def broken_tokens(self):
+        good = base64.urlsafe_b64encode(b'{"exp":1}').rstrip(b"=").decode()
+        spaced = b'{"exp":1' + b" " * 20 + b"}"
+        while len(base64.urlsafe_b64encode(spaced).rstrip(b"=")) % 4 != 2:
+            spaced += b" "
+        canonical = base64.urlsafe_b64encode(spaced).rstrip(b"=").decode()
+        alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+        loose = next(canonical[:-1] + c for c in alphabet if c != canonical[-1] and base64.urlsafe_b64decode(
+            canonical[:-1] + c + "==") == spaced)
+        far = NOW + 10 ** 7
+        return {
+            "absent": make_jwt({}),
+            "null": make_jwt({"exp": None}),
+            "float": make_jwt(None, raw=b'{"exp":%d.5}' % far),
+            "exponent": make_jwt(None, raw=b'{"exp":1e9}'),
+            "bool": make_jwt({"exp": True}),
+            "string": make_jwt({"exp": str(far)}),
+            "above_range": make_jwt({"exp": codex_app_relay._EXP_MAX + 1}),
+            "below_range": make_jwt({"exp": codex_app_relay._EXP_MIN - 1}),
+            "huge": make_jwt(None, raw=b'{"exp":1' + b"0" * 40 + b"}"),
+            "padded": "e30." + good + "==.c2ln",
+            "non_canonical": "e30." + loose + ".c2ln",
+            "bad_alphabet": "e30.a+b/.c2ln",
+            "length_one_over_four": "e30.AAAAA.c2ln",
+            "duplicate": make_jwt(None, raw=b'{"exp":1,"exp":%d}' % far),
+            "nan": make_jwt(None, raw=b'{"exp":NaN}'),
+            "array": make_jwt(None, raw=b"[1]"),
+            "scalar": make_jwt(None, raw=b"7"),
+            "not_utf8": make_jwt(None, raw=b'{"exp":1,"x":"\xff"}'),
+            "two_parts": "e30." + good,
+            "empty_header": "." + good + ".c2ln",
+            "empty_payload": "e30..c2ln",
+            "empty_signature": "e30." + good + ".",
+            "not_a_string": 5,
+        }
+
+    def test_a_token_without_a_usable_exp_follows_the_eight_day_rule_at_its_boundary(self):
+        for name, token in self.broken_tokens().items():
+            with self.subTest(token=name):
+                self.assertEqual(self.due(token, stamp(NOW - SCHEDULE_EDGE)), (True, "scheduled"))
+                self.assertEqual(self.due(token, stamp(NOW - SCHEDULE_EDGE + 1)), (False, "none"))
+                self.assertEqual(self.due(token, stamp(NOW - SCHEDULE_EDGE - 1)), (True, "scheduled"))
+                self.assertEqual(self.due(token, None), (True, "unknown"))
+
+    def test_last_refresh_accepts_the_nanoseconds_and_z_the_cli_writes_and_offsets(self):
+        token = make_jwt({})
+        self.assertEqual(self.due(token, stamp(NOW - 100, "Z", 9)), (False, "none"))
+        self.assertEqual(self.due(token, stamp(NOW - SCHEDULE_EDGE - 5, "Z", 9)), (True, "scheduled"))
+        self.assertEqual(self.due(token, stamp(NOW - SCHEDULE_EDGE - 5, "+00:00", 3)), (True, "scheduled"))
+        self.assertEqual(self.due(token, stamp(NOW - 100, "z")), (False, "none"))
+        shifted = datetime.fromtimestamp(NOW - 100, timezone(timedelta(hours=7))).isoformat()
+        self.assertEqual(self.due(token, shifted), (False, "none"))
+        # The same wall-clock text means a different instant with another offset.
+        self.assertEqual(self.due(token, stamp(NOW - SCHEDULE_EDGE + 3 * 3600, "Z")), (False, "none"))
+        self.assertEqual(self.due(token, stamp(NOW - SCHEDULE_EDGE + 3 * 3600, "+07:00")), (True, "scheduled"))
+
+    def test_last_refresh_that_is_not_rfc_3339_reads_as_unknown(self):
+        token = make_jwt({})
+        for value in ("yesterday", "2026-12-08", "2026-12-08T10:00:00", "20261208T100000Z", 5, True, [], "",
+                      "2026-13-01T00:00:00Z", "２０２６-12-08T10:00:00Z",
+                      "9999-12-31T23:59:59-01:00", "0001-01-01T00:00:00+01:00"):
+            with self.subTest(value=value):
+                self.assertEqual(self.due(token, value), (True, "unknown"))
+
+    def test_garbage_and_oversized_input_is_unknown(self):
+        limit = codex_app_relay.AUTH_FILE_LIMIT
+        for raw in (None, b"", b"not json", b"[]", b"7", b"null", b'{"tokens": 5}', b'{"tokens": null}',
+                    b'{"tokens": {}}', b'{"a":1,"a":2,"tokens":{}}', b"\xff\xfe", " ".encode() * (limit + 1),
+                    "str", 5):
+            with self.subTest(raw=raw if not isinstance(raw, bytes) or len(raw) < 50 else "big"):
+                self.assertEqual(codex_app_relay.refresh_due(raw, NOW), (True, "unknown"))
+
+    def test_no_tokens_object_is_unknown_even_with_a_fresh_last_refresh(self):
+        self.assertEqual(self.due("x", stamp(NOW), tokens=False), (True, "unknown"))
+
+    def test_a_file_at_the_size_limit_is_still_read(self):
+        body = make_auth(make_jwt({"exp": NOW + 10 ** 7}))
+        padded = body[:-1] + b" " * (codex_app_relay.AUTH_FILE_LIMIT - len(body)) + b"}"
+        self.assertEqual(len(padded), codex_app_relay.AUTH_FILE_LIMIT)
+        self.assertEqual(codex_app_relay.refresh_due(padded, NOW), (False, "none"))
+
+
+class ReadAuthTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.home = directory.name
+
+    def test_a_small_regular_file_is_read_and_anything_else_is_none(self):
+        self.assertIsNone(codex_app_relay.read_auth(self.home))  # missing
+        Path(self.home, "auth.json").write_bytes(b'{"a":1}')
+        self.assertEqual(codex_app_relay.read_auth(self.home), b'{"a":1}')
+        Path(self.home, "auth.json").write_bytes(b"x" * (codex_app_relay.AUTH_FILE_LIMIT + 1))
+        self.assertIsNone(codex_app_relay.read_auth(self.home))
+        Path(self.home, "auth.json").write_bytes(b"x" * codex_app_relay.AUTH_FILE_LIMIT)
+        self.assertEqual(len(codex_app_relay.read_auth(self.home)), codex_app_relay.AUTH_FILE_LIMIT)
+
+    def test_a_directory_in_the_place_of_the_file_is_none(self):
+        os.mkdir(os.path.join(self.home, "auth.json"))
+        self.assertIsNone(codex_app_relay.read_auth(self.home))
+
+
+class EnterTests(unittest.TestCase):
+    def enter(self, raw, *, fd=7):
+        calls = []
+
+        def lock(home, *, exclusive, wait_s):
+            calls.append((home, exclusive, wait_s))
+            return fd
+
+        with self.assertLogs("tg_triage.codex_app_relay", "INFO") as logs:
+            gate = codex_app_relay.enter("/h", wait_s=8, now=lambda: NOW, read=lambda home: raw, lock=lock)
+        return gate, calls, logs.output
+
+    def test_a_fresh_token_takes_the_shared_lock_and_an_expiring_one_the_exclusive_lock(self):
+        gate, calls, logs = self.enter(make_auth(make_jwt({"exp": NOW + 10 ** 6})))
+        self.assertEqual((gate, calls), (Gate(7, "shared", "none"), [("/h", False, 8)]))
+        self.assertEqual(logs, ["INFO:tg_triage.codex_app_relay:codex gate mode=shared reason=none"])
+        gate, calls, logs = self.enter(make_auth(make_jwt({"exp": NOW + 60})))
+        self.assertEqual((gate, calls), (Gate(7, "exclusive", "expiry"), [("/h", True, 8)]))
+        gate, calls, _ = self.enter(None)
+        self.assertEqual((gate.mode, gate.reason), ("exclusive", "unknown"))
+
+    def test_a_busy_lock_returns_none_and_logs_the_mode_only(self):
+        gate, calls, logs = self.enter(make_auth(make_jwt({"exp": NOW + 10 ** 6})), fd=None)
+        self.assertIsNone(gate)
+        self.assertEqual(logs, ["INFO:tg_triage.codex_app_relay:codex gate busy mode=shared"])
+
+    def test_nothing_read_from_auth_json_reaches_the_log(self):
+        secret = "SECRET-TOKEN-VALUE"
+        raw = make_auth(make_jwt({"exp": NOW + 60, "sub": secret}), "2026-01-01T00:00:00Z")
+        _, _, logs = self.enter(raw)
+        self.assertNotIn(secret, "\n".join(logs))
+        self.assertNotIn(str(NOW + 60), "\n".join(logs))
+        self.assertNotIn("2026-01-01", "\n".join(logs))
+
+
+class FakeFcntl:
+    LOCK_SH, LOCK_EX, LOCK_NB = 1, 2, 4
+
+    def __init__(self, busy_for=0, error=None):
+        self.busy_for, self.error, self.calls = busy_for, error, []
+
+    def flock(self, fd, operation):
+        self.calls.append(operation)
+        if self.error:
+            raise self.error
+        if len(self.calls) <= self.busy_for:
+            raise BlockingIOError()
+
+
+class AcquireTests(unittest.TestCase):
+    """The polling and the error mapping, with a fake `fcntl` and fstat; real flock is in the Linux module."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.home = directory.name
+        self.mode, self.uid = 0o100600, 1000
+        for patcher in (patch.object(codex_app_relay.os, "geteuid", lambda: 1000, create=True),
+                        patch.object(codex_app_relay.os, "fstat", lambda fd: SimpleNamespace(
+                            st_mode=self.mode, st_uid=self.uid))):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def acquire(self, fake, *, exclusive=False, wait_s=1.0):
+        now = [0.0]
+        sleeps = []
+
+        def sleep(seconds):
+            sleeps.append(seconds)
+            now[0] += seconds
+
+        with patch.dict(sys.modules, {"fcntl": fake}):
+            result = codex_app_relay.acquire(self.home, exclusive=exclusive, wait_s=wait_s,
+                                             clock=lambda: now[0], sleep=sleep)
+        return result, sleeps
+
+    def test_without_fcntl_the_platform_is_unsupported(self):
+        with patch.dict(sys.modules, {"fcntl": None}), self.assertRaises(GateError) as caught:
+            codex_app_relay.acquire(self.home, exclusive=False, wait_s=0)
+        self.assertEqual(caught.exception.code, "unsupported_platform")
+
+    def test_the_lock_is_polled_every_tenth_of_a_second_until_it_is_free(self):
+        fake = FakeFcntl(busy_for=3)
+        fd, sleeps = self.acquire(fake, exclusive=True)
+        self.addCleanup(os.close, fd)
+        self.assertEqual(sleeps, [0.1, 0.1, 0.1])
+        self.assertEqual(fake.calls, [FakeFcntl.LOCK_EX | FakeFcntl.LOCK_NB] * 4)
+
+    def test_a_shared_request_uses_the_shared_operation(self):
+        fake = FakeFcntl()
+        fd, _ = self.acquire(fake)
+        self.addCleanup(os.close, fd)
+        self.assertEqual(fake.calls, [FakeFcntl.LOCK_SH | FakeFcntl.LOCK_NB])
+
+    def test_a_lock_that_stays_busy_returns_none_after_the_wait_and_closes_the_fd(self):
+        closed = []
+        real_close = os.close
+        with patch.object(codex_app_relay.os, "close", lambda fd: (closed.append(fd), real_close(fd))):
+            fd, sleeps = self.acquire(FakeFcntl(busy_for=10 ** 6), wait_s=0.35)
+        self.assertIsNone(fd)
+        self.assertEqual(len(closed), 1)
+        self.assertEqual(round(sum(sleeps), 1), 0.4)
+
+    def test_a_zero_wait_still_tries_once(self):
+        fake = FakeFcntl(busy_for=10)
+        self.assertIsNone(self.acquire(fake, wait_s=0)[0])
+        self.assertEqual(len(fake.calls), 1)
+
+    def test_other_flock_errors_are_lock_unavailable(self):
+        with self.assertRaises(GateError) as caught:
+            self.acquire(FakeFcntl(error=OSError(37, "no locks")))
+        self.assertEqual(caught.exception.code, "lock_unavailable")
+
+    def test_a_lock_file_the_process_may_not_trust_is_lock_invalid(self):
+        for mode, uid in ((0o100640, 1000), (0o100604, 1000), (0o100600, 0), (0o040700, 1000)):
+            with self.subTest(mode=oct(mode), uid=uid):
+                self.mode, self.uid = mode, uid
+                with self.assertRaises(GateError) as caught:
+                    self.acquire(FakeFcntl())
+                self.assertEqual(caught.exception.code, "lock_invalid")
+
+    def test_an_open_failure_is_lock_unavailable(self):
+        with patch.object(codex_app_relay.os, "open", side_effect=OSError(40, "loop")), \
+                patch.dict(sys.modules, {"fcntl": FakeFcntl()}), self.assertRaises(GateError) as caught:
+            codex_app_relay.acquire(self.home, exclusive=False, wait_s=0)
+        self.assertEqual(caught.exception.code, "lock_unavailable")
+
+    def test_the_lock_file_name_and_flags_never_follow_a_symlink_or_leak_into_a_child(self):
+        seen = {}
+        real_open = os.open
+
+        def spy(path, flags, mode=0o777, **kw):
+            seen.update(path=path, flags=flags, mode=mode)
+            return real_open(path, flags, mode)
+
+        with patch.object(codex_app_relay.os, "open", spy):
+            fd, _ = self.acquire(FakeFcntl())
+        self.addCleanup(os.close, fd)
+        self.assertEqual(os.path.basename(seen["path"]), "listener-session.lock")
+        self.assertEqual(seen["mode"], 0o600)
+        for name in ("O_NOFOLLOW", "O_CLOEXEC"):
+            self.assertTrue(seen["flags"] & getattr(os, name, 0) == getattr(os, name, 0))
 
 
 if __name__ == "__main__":

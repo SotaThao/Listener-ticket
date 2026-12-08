@@ -16,6 +16,12 @@ from .secrets_store import SecretsStore
 LOG = logging.getLogger(__name__)
 _PROVIDER = "app_server"
 _FORWARDED = frozenset({"max_request_bytes", "measure"})
+# The relay refuses a connection while another session holds the token-refresh gate (`gate_busy`).
+# Retry only that, at most twice, waiting on the cancel event. Worst case before the case timer
+# starts: 3 x (8 s gate wait + 25 s handshake) + 2 x 20 s = about 139 s. The app_server path has no
+# case watchdog, so the retries are safe.
+_GATE_RETRIES = 2
+_GATE_RETRY_WAIT_S = 20
 
 
 class _UsageChat:
@@ -95,19 +101,27 @@ def bind_app_server_turn(config, store, *, connect=None, run_turn=None):
             LOG.warning("code repro app_server model override ignored state=%s", choice.state)
         previous_state = choice.state
         model = choice.model
-        started = time.monotonic()
+        retries = 0
         with ExitStack() as stack:
-            try:
-                chat = stack.enter_context(connect(
-                    app.socket, workspace=app.workspace, model=model, cancel=cancel,
-                    case_timeout_s=app.case_timeout_s, max_turns=app.max_turns, max_images=app.max_images))
-            except RouterError as error:
-                _record(store, model, error.kind, started)
-                stopped = error.kind == "cancelled" or cancel.is_set()
-                counters = {"model_calls": 0, "tool_calls": _count(getattr(tools, "calls", 0)), "compactions": 0,
-                            "files_read": _count(getattr(tools, "files_read", 0)),
-                            "lines_read": _count(getattr(tools, "lines_read", 0))}
-                return TurnOutcome("cancelled" if stopped else "router_failure", None, None, counters)
+            while True:
+                started = time.monotonic()
+                try:
+                    chat = stack.enter_context(connect(
+                        app.socket, workspace=app.workspace, model=model, cancel=cancel,
+                        case_timeout_s=app.case_timeout_s, max_turns=app.max_turns, max_images=app.max_images))
+                    break
+                except RouterError as error:
+                    _record(store, model, error.kind, started)
+                    if (getattr(error, "gate_busy", False) and retries < _GATE_RETRIES
+                            and not cancel.is_set()):
+                        retries += 1
+                        if not cancel.wait(_GATE_RETRY_WAIT_S):
+                            continue
+                    stopped = error.kind == "cancelled" or cancel.is_set()
+                    counters = {"model_calls": 0, "tool_calls": _count(getattr(tools, "calls", 0)),
+                                "compactions": 0, "files_read": _count(getattr(tools, "files_read", 0)),
+                                "lines_read": _count(getattr(tools, "lines_read", 0))}
+                    return TurnOutcome("cancelled" if stopped else "router_failure", None, None, counters)
             return run_turn(case, tools, knowledge=knowledge, models=(model,), timeout_s=timeout_s,
                             stall_rounds=stall_rounds, cancel=cancel, chat=_UsageChat(chat, store))
 

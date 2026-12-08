@@ -12,11 +12,13 @@ from unittest.mock import Mock, call, create_autospec, patch
 
 from tg_triage import code_repro_turn, telegram_io
 from tg_triage.code_repro_turn import TurnOutcome
-from tg_triage.codex_app_server import connect_app_server_chat
+from tg_triage.codex_app_relay import GATE_ERROR_CODE, GATE_WAIT_S
+from tg_triage.codex_app_server import _INITIALIZE_S, _rpc_error, connect_app_server_chat
 from tg_triage.codex_model import CODEX_MODEL_NAME
 from tg_triage.config import CodeReproAppServerConfig, CodeReproConfig, load_config
 from tg_triage.repro_app_server import bind_app_server_turn
 from tg_triage.router_transport import RouterError, RouterReply
+from tg_triage.secrets_store import DEFAULT_DIR, SecretPaths
 from tg_triage.store import Store
 from tests.helpers import EXAMPLE, config
 
@@ -72,12 +74,47 @@ class FakeConnect:
             self.events.append("closed")
 
 
+def gate_busy():
+    error = RouterError("transient")
+    error.gate_busy = True
+    return error
+
+
+class ScriptedConnect:
+    """One entry per attempt: an error to raise on entering, or None for a connection that opens."""
+
+    def __init__(self, *attempts):
+        self.attempts, self.calls = list(attempts), 0
+
+    def __call__(self, *args, **kwargs):
+        self.calls += 1
+        error = self.attempts.pop(0)
+        return FakeConnect(enter_error=error)._open()
+
+
+class WaitingCancel(threading.Event):
+    """A cancel event whose waits return at once and are recorded, so no test sleeps for 20 s."""
+
+    def __init__(self, interrupt_on=None):
+        super().__init__()
+        self.waits, self.interrupt_on = [], interrupt_on
+
+    def wait(self, timeout=None):
+        self.waits.append(timeout)
+        if self.interrupt_on == len(self.waits):
+            self.set()
+        return self.is_set()
+
+
 class AppServerTurnTests(unittest.TestCase):
     def setUp(self):
         self.store = Store(":memory:")
         self.addCleanup(self.store.close)
-        self.settings = replace(config(), code_repro=CodeReproConfig(
-            enabled=True, transport="app_server", app_server=APP))
+        # An empty private directory: the stored model choice is read from here, never from the host's
+        # real secrets directory (unreadable for a non-root user, which logs one more warning).
+        secrets_dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.settings = replace(config(), secrets=SecretPaths(secrets_dir, secrets_dir / "audit.log"),
+                                code_repro=CodeReproConfig(enabled=True, transport="app_server", app_server=APP))
         self.cancel = threading.Event()
         self.tools = SimpleNamespace(calls=3, files_read=2, lines_read=40)
         self.case = object()
@@ -134,6 +171,68 @@ class AppServerTurnTests(unittest.TestCase):
         self.assertEqual([MODEL, OTHER_MODEL], [kwargs["model"] for _, kwargs in connect.calls])
         self.assertEqual([(MODEL,), (OTHER_MODEL,)], seen)
         self.assertEqual([MODEL, OTHER_MODEL], [row[1] for row in self.usage()])
+
+    def test_the_fixture_never_reads_the_host_secrets_directory(self):
+        self.assertNotEqual(self.settings.secrets.dir, DEFAULT_DIR)
+        self.assertTrue(self.settings.secrets.dir.is_dir())
+        self.assertEqual(list(self.settings.secrets.dir.iterdir()), [])
+
+    def retrying(self, *attempts, cancel=None):
+        self.cancel = WaitingCancel() if cancel is None else cancel
+        connect, run_turn = ScriptedConnect(*attempts), Mock(return_value=TurnOutcome("ok"))
+        return connect, run_turn, self.call(self.turn(connect, run_turn))
+
+    def test_a_busy_gate_is_retried_twice_with_a_cancel_aware_wait_and_then_succeeds(self):
+        connect, run_turn, outcome = self.retrying(gate_busy(), gate_busy(), None)
+        self.assertEqual("ok", outcome.outcome)
+        self.assertEqual((3, 1), (connect.calls, run_turn.call_count))
+        self.assertEqual([20, 20], self.cancel.waits)
+        self.assertEqual([("app_server", MODEL, "repro", "transient")] * 2, [row[:4] for row in self.usage()])
+
+    def test_a_gate_that_stays_busy_ends_as_a_router_failure_after_three_attempts(self):
+        connect, run_turn, outcome = self.retrying(gate_busy(), gate_busy(), gate_busy())
+        self.assertEqual(("router_failure", None, None), (outcome.outcome, outcome.result, outcome.prompt_sha))
+        self.assertEqual(COUNTER_KEYS, set(outcome.counters))
+        self.assertEqual((3, 0), (connect.calls, run_turn.call_count))
+        self.assertEqual([20, 20], self.cancel.waits)
+        self.assertEqual(3, len(self.usage()))
+
+    def test_every_other_failure_kind_is_not_retried(self):
+        for kind in ("auth", "transient", "rate_limited", "unsupported", "schema", "too_large", "invalid_endpoint"):
+            with self.subTest(kind=kind):
+                connect, run_turn, outcome = self.retrying(RouterError(kind))
+                self.assertEqual((1, "router_failure", []), (connect.calls, outcome.outcome, self.cancel.waits))
+                run_turn.assert_not_called()
+
+    def test_a_cancel_during_the_wait_returns_cancelled_without_another_attempt(self):
+        connect, run_turn, outcome = self.retrying(gate_busy(), None, cancel=WaitingCancel(interrupt_on=1))
+        self.assertEqual("cancelled", outcome.outcome)
+        self.assertEqual((1, [20]), (connect.calls, self.cancel.waits))
+        run_turn.assert_not_called()
+
+    def test_a_broken_gate_error_is_not_retried(self):
+        connect, run_turn, outcome = self.retrying(_rpc_error({"code": GATE_ERROR_CODE, "message": "x"}), None)
+        self.assertEqual((1, "router_failure", []), (connect.calls, outcome.outcome, self.cancel.waits))
+        run_turn.assert_not_called()
+        self.assertEqual([("app_server", MODEL, "repro", "transient")], [row[:4] for row in self.usage()])
+
+    def test_a_case_cancelled_before_the_retry_does_not_wait_at_all(self):
+        cancel = WaitingCancel()
+        cancel.set()
+        connect, run_turn, outcome = self.retrying(gate_busy(), None, cancel=cancel)
+        self.assertEqual(("cancelled", 1, []), (outcome.outcome, connect.calls, cancel.waits))
+
+    def test_each_attempt_resets_the_clock_and_records_its_own_latency(self):
+        ticks = iter([100.0, 100.5, 200.0, 200.25, 300.0])
+        with patch("tg_triage.repro_app_server.time", SimpleNamespace(monotonic=lambda: next(ticks))):
+            self.retrying(gate_busy(), gate_busy(), None)
+        self.assertEqual([500, 250], [row[4] for row in self.usage()])
+
+    def test_the_worst_case_before_the_case_timer_is_about_139_seconds(self):
+        from tg_triage import repro_app_server as module
+        worst = ((1 + module._GATE_RETRIES) * (GATE_WAIT_S + _INITIALIZE_S)
+                 + module._GATE_RETRIES * module._GATE_RETRY_WAIT_S)
+        self.assertEqual((2, 20, 139), (module._GATE_RETRIES, module._GATE_RETRY_WAIT_S, worst))
 
     def test_connect_failure_records_the_resolved_model(self):
         with patch("tg_triage.repro_app_server.SecretsStore.read", return_value=OTHER_MODEL + "\n"):

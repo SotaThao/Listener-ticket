@@ -47,7 +47,7 @@ OUTCOMES = frozenset((
     "recovery_required", "restart_interrupted", "rollback_restart_failed", "bad_format",
     "verify_failed", "config_invalid_rolled_back", "write_failed_rolled_back",
     "bot_state_changed", "interrupted_no_change", "no_previous", "previous_changed",
-    "model_changed", "previous_invalid",
+    "model_changed", "previous_invalid", "code_repro_busy",
 ))
 _FIELDS = {
     "status": frozenset(),

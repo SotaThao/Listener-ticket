@@ -77,6 +77,15 @@ class AdminStaticTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertNotRegex(self.read(name), re.compile(r"https?://", re.IGNORECASE))
 
+    def test_codex_auth_busy_text_is_in_both_the_error_table_and_the_history_labels(self):
+        script = self.read("app.js")
+        text = "Bot đang có phiên Codex App Server chạy — thử lại sau ít phút. Chưa thay đổi gì."
+        for name in ("codexErrors", "secretHistoryLabels"):
+            with self.subTest(table=name):
+                table = re.search(r"const " + name + r" = \{(.*?)\n  \};", script, re.S)
+                self.assertIsNotNone(table)
+                self.assertIn('code_repro_busy: "' + text + '"', table.group(1))
+
     def test_superseded_run_uses_neutral_badge_and_action_label(self):
         script = self.read("app.js")
         self.assertIn('["SUPERSEDED", "CHAT"]', script)
