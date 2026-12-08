@@ -22,6 +22,8 @@ BODY_LIMIT = 64 * 1024
 MODEL = {"transport": "app_server", "default": "gpt-6.2-sol", "allowed": ["gpt-6.2-sol", "gpt-6.2-astra"],
          "selected": "gpt-6.2-astra", "selected_state": "ok", "effective": "gpt-6.2-astra",
          "updated_at": STAMP, "previous": "older-model"}
+PAIR = {**MODEL, "efforts": ["low", "medium", "high"], "default_effort": "low", "selected_effort": "high",
+        "effective_effort": "high", "previous_effort": "medium"}
 
 
 class CodexAuthAdminTests(unittest.TestCase):
@@ -158,10 +160,11 @@ class CodexAuthAdminTests(unittest.TestCase):
                          {**self.codex_model, "default": None, "effective": None, "allowed": []})
 
     def test_model_set_and_rollback_require_reauth_and_force_helper_arguments(self):
+        self.codex_model = PAIR
         base = "/api/secrets/codex-model"
         headers = self.headers()
         for path, args in (
-            (base, {"value": MODEL["effective"], "verify": False, "expires_at": "2027-01-01",
+            (base, {"value": PAIR["effective"] + " medium\n", "verify": False, "expires_at": "2027-01-01",
                     "model_ref": PREV_REF}),
             (base + "/rollback", {"prev_ref": PREV_REF}),
         ):
@@ -183,20 +186,72 @@ class CodexAuthAdminTests(unittest.TestCase):
             self.assertEqual((args["name"], args["restart"], args["bot_ref"]), ("codex-model", False, None))
             self.assertNotIn("confirm_password", args)
         self.assertEqual((selected["value"], selected["verify"], selected["expires_at"], selected["model_ref"]),
-                         (MODEL["effective"], True, None, None))
+                         (PAIR["effective"] + " medium", True, None, None))
+        self.assertNotIn("effort", selected)
+        self.assertNotIn("effort", previous)
         self.assertEqual(previous["prev_ref"], PREV_REF)
-        with patch.object(self.server, "secret_client", side_effect=secret_ipc.RemoteError("previous_invalid")):
+        with patch.object(self.server, "secret_client", side_effect=self.reject_model_write("previous_invalid")):
             status, _, raw = self.request(base + "/rollback", method="POST", cookie=self.cookie, headers=headers,
                                           body={"confirm_password": PASSWORD, "prev_ref": PREV_REF})
         self.assertEqual((status, json.loads(raw)["error"]), (409, "previous_invalid"))
 
     def test_model_set_reports_an_active_app_server_conflict(self):
+        self.codex_model = PAIR
         headers = self.headers()
-        with patch.object(self.server, "secret_client", side_effect=secret_ipc.RemoteError("code_repro_busy")):
+        with patch.object(self.server, "secret_client", side_effect=self.reject_model_write("code_repro_busy")):
             status, _, raw = self.request("/api/secrets/codex-model", method="POST", cookie=self.cookie,
                                           headers=headers, body={"confirm_password": PASSWORD,
                                                                  "value": MODEL["effective"]})
         self.assertEqual((status, json.loads(raw)), (409, {"error": "code_repro_busy"}))
+
+    def reject_model_write(self, code):
+        def helper(op, args):
+            if op == "status":
+                return self.client(op, args)
+            raise secret_ipc.RemoteError(code)
+        return helper
+
+    def test_pair_status_projects_only_valid_effort_and_writes_require_compatible_app_server(self):
+        self.codex_model = {**PAIR, "hidden": TOKEN_SENTINEL}
+        self.assertEqual(self.summary()["codex_model"], PAIR)
+        self.codex_model = {**PAIR, "efforts": ["low", "medium"], "selected_state": "effort_not_allowed",
+                            "effective": PAIR["default"], "effective_effort": "low"}
+        self.assertEqual(self.summary()["codex_model"], self.codex_model)
+        route = "/api/secrets/codex-model"
+        body = {"confirm_password": PASSWORD, "value": PAIR["effective"] + " high"}
+        headers = self.headers()
+        for broken in ({"efforts": ["low", "low"]}, {"efforts": "low"}, {"default_effort": []},
+                       {"effective_effort": "medium"}, {"previous_effort": "xhigh"}):
+            with self.subTest(broken=broken):
+                self.codex_model = {**PAIR, **broken}
+                self.assertIsNone(self.summary()["codex_model"])
+        for model, expected in [(MODEL, (503, "helper_incompatible")), (None, (503, "helper_incompatible")),
+                                ({**PAIR, "transport": "router"}, (409, "model_changed"))]:
+            with self.subTest(model=model):
+                self.codex_model = model
+                response, _, raw = self.request(route, method="POST", cookie=self.cookie, body=body, headers=headers)
+                self.assertEqual((response, json.loads(raw)["error"]), expected)
+        self.assertEqual(self.writes(), [])
+        self.codex_model = PAIR
+        for tail in (" xhigh", " HIGH", "  high", " high\n\n"):
+            response, _, raw = self.request(route, method="POST", cookie=self.cookie, headers=headers,
+                                            body={**body, "value": PAIR["effective"] + tail})
+            self.assertEqual((response, json.loads(raw)["error"]), (400, "bad_format"))
+        self.assertEqual(self.writes(), [])
+
+    def test_history_exposes_only_valid_public_pair_metadata(self):
+        entry = {"ts": STAMP, "action": "set", "name": "codex-model", "actor": "admin-ui.0123456789ab",
+                 "source": "ui", "result": "saved_next_start", "model": PAIR["effective"]}
+        rows = [{**entry, "effort": "high"}, entry, {**entry, "effort": TOKEN_SENTINEL},
+                {**entry, "name": "codex-auth", "effort": "high"}]
+        with patch.object(self.server, "secret_client", return_value={"entries": rows}):
+            status, _, raw = self.request("/api/secrets/history", cookie=self.cookie)
+        self.assertEqual(status, 200)
+        data = json.loads(raw)["entries"]
+        self.assertEqual((data[0]["model"], data[0]["effort"]), (PAIR["effective"], "high"))
+        self.assertTrue(all("effort" not in row for row in data[1:]))
+        self.assertNotIn("model", data[-1])
+        self.assertNotIn(TOKEN_SENTINEL, raw.decode())
 
     def test_status_codex_is_null_when_the_helper_has_no_block_or_is_down(self):
         self.codex = Ellipsis

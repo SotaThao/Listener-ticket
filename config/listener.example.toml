@@ -148,6 +148,8 @@ retention_days = 90
 # workspace = "/var/lib/tg-triage-codex-workspace" # absolute POSIX path, empty read-only directory
 # model = "" # 1..128 of A-Za-z0-9._:- ; required when transport = "app_server"
 # models = ["gpt-6.2-sol", "gpt-6.2-astra"] # Optional Admin choices. With no list, only the default model is available.
+# effort = "medium" # Leave unset to use the model's own reasoning effort default.
+# efforts = ["low", "medium", "high"] # List the allowed Admin effort choices, including the configured effort if set.
 # case_timeout_s = 135 # above 110 (2 x the 55 s turn budget), at most 900
 # max_turns = 8 # integer 3..16
 # max_images = 2 # integer 0..4

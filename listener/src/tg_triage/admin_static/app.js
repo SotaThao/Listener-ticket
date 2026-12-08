@@ -102,6 +102,7 @@
   let secretPollDelay = 1000;
   let secretHistoryRequest = null;
   const secretIdKey = "listener-admin.secret-job";
+  const codexTargetKey = "listener-admin.codex-choice-job";
   const secretIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
   function element(tag, className, value) {
@@ -556,7 +557,7 @@
     return byTime || (a.kind === b.kind ? a.seq - b.seq : a.kind === "model" ? -1 : 1);
   }
 
-  function renderSteps(panel, steps) {
+  function renderSteps(panel, steps, effort) {
     const timeline = element("ol", "steps");
     for (const step of steps) {
       const isModel = step.kind === "model";
@@ -567,7 +568,7 @@
         ? join(duration(step.latency_ms),
           step.finish_reason, step.error_class, step.schema_error_kind)
         : isModel
-        ? join(step.model || "Chưa ghi tên model", duration(step.latency_ms),
+        ? join(step.model || "Chưa ghi tên model", effort && "Mức suy luận " + effort, duration(step.latency_ms),
           step.reasoning_tokens == null ? "" : "suy luận " + number(step.reasoning_tokens) + " token",
           step.prompt_tokens == null ? "" : number(step.prompt_tokens) + " → " + number(step.completion_tokens) + " token",
           step.timeout_s == null ? "" : "giới hạn " + number(step.timeout_s) + " s",
@@ -687,7 +688,7 @@
     renderPrecheck(panel("precheck"), run);
     renderInputs(panel("inputs"), inputs, run, { batch, scope, chatId });
     const orderedSteps = [...steps].sort(stepOrder);
-    renderSteps(panel("steps"), orderedSteps);
+    renderSteps(panel("steps"), orderedSteps, run.effort);
     renderProposal(panel("proposal"), orderedSteps, run);
     renderDecision(panel("decision"), run);
     for (const disclosure of round.querySelectorAll("details")) {
@@ -873,7 +874,7 @@
         buffer.value = command;
         buffer.readOnly = true;
         buffer.tabIndex = -1;
-        document.body.append(buffer);
+        row.append(buffer);
         try {
           buffer.select();
           copied = document.execCommand("copy");
@@ -923,6 +924,10 @@
     const indicator = $("secret-bot-state");
     indicator.dataset.state = bot.state;
     setText(indicator, "Bot: " + join(botLabel[bot.state], bot.state === "running" ? "PID " + bot.pid : null));
+    const now = new Date();
+    const updated = $("secrets-updated");
+    updated.dateTime = now.toISOString();
+    setStatus(updated, "Cập nhật lúc " + now.toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" }));
     let status = "";
     if (!payload.helper.available) status = "Dịch vụ ghi key chưa chạy trên server. Có thể dùng lệnh CLI.";
     else if (!payload.helper.write_ready) status = auditWriteBlockMessages[payload.helper.write_block_reason]
@@ -931,11 +936,8 @@
     if (secretEditor?.botRef && !secretPendingId && bot.state !== "running" && !$("secret-form").hidden) {
       hideSecretRestart(bot.state);
     }
+    renderSecretsOverview(payload);
     renderSecretCards(payload);
-    const telegram = payload.telegram_session;
-    $("telegram-session").replaceChildren(secretBadge(telegram),
-      element("p", "batch-note", "Đăng nhập lại bằng CLI khi cần nhập OTP hoặc 2FA."),
-      secretCommand(telegram.command));
   }
 
   function secretCli(name, action = "set") {
@@ -944,6 +946,7 @@
 
   const codexName = "codex-auth";
   const codexModelName = "codex-model";
+  const primarySecretNames = ["gh-token", codexName, "admin-password", "telegram-session"];
   let codexModelPicker = null;
   let codexModelChange = null;
   // The admin API refuses a request body over 64 KiB for codex-auth. The field stops lower, and the
@@ -960,21 +963,31 @@
       + pad(date.getHours()) + ":" + pad(date.getMinutes());
   }
 
-  function codexAccountLine(codex) {
-    if (!codex) return "Chưa đọc được trạng thái tài khoản Codex.";
-    if (!codex.configured) return "Chưa cấu hình tài khoản Codex. Bot chưa dùng được App Server.";
-    const verified = codex.verified_at && codexStamp(codex.verified_at);
-    return "Đang dùng: " + join(codex.account,
-      codex.plan && "Gói: " + codex.plan.charAt(0).toUpperCase() + codex.plan.slice(1),
-      verified && "Verify lúc " + verified,
-      codex.previous_available ? "Có bản trước" : "Chưa có bản trước");
+  function detailRows(list, rows) {
+    list.replaceChildren(...rows.flatMap(([label, value]) => [
+      element("dt", null, label), element("dd", null, value || "—")
+    ]));
+  }
+
+  function codexPlan(codex) {
+    return codex?.plan && codex.plan.charAt(0).toUpperCase() + codex.plan.slice(1);
   }
 
   function paintCodexAccount(payload) {
-    const line = $("secrets-list").querySelector(".codex-account");
-    if (line) setText(line, codexAccountLine(payload.codex));
+    const account = $("secret-codex-account");
+    const info = payload.codex;
+    if (account) {
+      const hasAccount = Boolean(info?.configured);
+      account.hidden = !hasAccount;
+      if (hasAccount) detailRows(account, [
+        ["Tài khoản", info.account], ["Gói", codexPlan(info)],
+        ["Verify lúc", info.verified_at && codexStamp(info.verified_at)],
+        ["Bản trước", info.previous_available ? "Có" : "Chưa có"]
+      ]);
+      setStatus($("secret-codex-unavailable"), !info ? "Chưa đọc được trạng thái tài khoản Codex."
+        : hasAccount ? "" : "Chưa cấu hình tài khoản Codex. Bot chưa dùng được App Server.");
+    }
     if (secretEditor?.name !== codexName) return;
-    setStatus($("secret-account"), codexAccountLine(payload.codex));
     // Both the helper's account block and the previous entry (with its ref) must agree there is one.
     $("secret-rollback").disabled = !payload.helper.write_ready || !payload.codex?.previous_available
       || !payload.previous?.[codexName]?.ref;
@@ -989,49 +1002,147 @@
     }
   }
 
+  const modelDefaultEffort = "mặc định của model";
+  const effortSourceLabel = {
+    admin: "Chọn trên Admin",
+    config: "Mặc định cấu hình",
+    model_default: "Mặc định của model"
+  };
+
+  function codexPairLabel(id, effort) {
+    return id ? join(id, effort || modelDefaultEffort) : "";
+  }
+
+  function codexChoice(model, effort) {
+    return effort ? model + " " + effort : model;
+  }
+
+  function codexTargetLabel(target, defaultEffort) {
+    const [model, effort] = (target || "").split(" ");
+    return codexPairLabel(model, effort || (defaultEffort ? "theo cấu hình" : null));
+  }
+
+  function codexEffortSource(model) {
+    if (!Array.isArray(model.efforts)) return null;
+    if (model.selected_state === "ok" && model.selected_effort
+        && model.selected_effort === model.effective_effort) return "admin";
+    return model.default_effort ? "config" : "model_default";
+  }
+
+  function renderSecretsOverview(payload) {
+    const overview = $("secrets-overview");
+    const items = Object.fromEntries(payload.secrets.map(item => [item.name, item]));
+    const model = payload.codex_model;
+    const outside = ["not_allowed", "effort_not_allowed", "bad_format", "unreadable"].includes(model?.selected_state);
+    const modelState = !model ? { status: "Chưa đọc được", state: "unknown" }
+      : model.transport === "router" || !Array.isArray(model.efforts) ? { status: "Chỉ đọc", state: "readonly" }
+      : outside ? { status: "Cần chọn lại", state: "expiring" } : { status: "OK", state: "ok" };
+    const rows = [
+      ["gh-token", "GitHub", items["gh-token"], "gh-token"],
+      [codexName, "Tài khoản Codex", items[codexName], join(payload.codex?.account, codexPlan(payload.codex))],
+      [codexModelName, "Code Repro", modelState, model && (codexEffortSource(model)
+        ? codexPairLabel(model.effective, model.effective_effort) : model.effective)],
+      ["admin-password", "Mật khẩu Admin", items["admin-password"], "Chỉ đổi trên server"],
+      ["telegram-session", "Phiên Telegram", payload.telegram_session, "Đăng nhập bằng CLI"]
+    ];
+    for (const [id, label, item, value] of rows) {
+      let tile = overview.querySelector('[href="#secret-card-' + id + '"]');
+      if (!tile) {
+        tile = element("a", "secret-tile");
+        tile.href = "#secret-card-" + id;
+        tile.append(element("strong", null, label), element("span", "batch-note"), element("span", "badge secret-state"));
+        overview.append(tile);
+      }
+      tile.hidden = !item;
+      const [, description, badge] = tile.children;
+      setText(description, value || "—");
+      badge.dataset.state = item?.state ?? "missing";
+      setText(badge, item?.state === "missing" ? "Chưa cấu hình"
+        : item?.expiry_state === "expired" ? "Cần thay" : item?.status ?? "Chưa xác nhận");
+    }
+  }
+
   function createCodexModelPicker() {
     const block = $("codex-model-template").content.firstElementChild.cloneNode(true);
     const part = name => block.querySelector("#codex-model-" + name);
     const select = part("select");
-    const toggle = part("toggle");
+    const effort = part("effort");
     const form = part("form");
     const password = part("password");
     const rollback = part("rollback");
     const confirmation = part("confirm");
+    const cancel = part("cancel-rollback");
+    const confirm = part("confirm-rollback");
+    const passwordField = part("password-field");
     const result = part("result");
     const progress = part("progress");
     const submit = part("submit");
-    let model, previousRef, optionsSignature;
-    let open = false;
+    let model, previousRef, optionsSignature, efforts;
     let editable = false;
     let busy = false;
     let needsReset = false;
+    let note = "";
+
+    function paintSelection() {
+      const usingDefault = select.value === model.default && effort.value === "";
+      const resetting = needsReset && usingDefault;
+      const storedEffort = codexEffortSource(model) === "admin" ? model.selected_effort : "";
+      const unchanged = select.value === model.effective && effort.value === storedEffort;
+      submit.disabled = !select.value || (unchanged && !resetting);
+      setText(submit, resetting ? "Chạy thử và lưu mặc định" : "Chạy thử và lưu");
+      part("effort-note").hidden = (effort.value || model.default_effort) !== "high";
+    }
 
     function paintControls() {
       const working = !progress.hidden;
-      form.hidden = !(open || (model.transport === "app_server" && model.allowed.length === 1 && !editable));
-      toggle.hidden = !editable;
-      toggle.disabled = working || busy;
+      const oneModel = model.allowed.length <= 1;
+      const locked = model.transport === "app_server" && Array.isArray(model.efforts) && oneModel && !efforts.length;
+      form.hidden = !editable && !locked;
       part("write").hidden = !editable;
-      part("fields").disabled = working || busy || !editable;
-      rollback.disabled = !previousRef || !model.allowed.includes(model.previous);
-      submit.disabled = !select.value || (select.value === model.effective && !needsReset);
-      toggle.setAttribute("aria-expanded", String(open));
-      setText(toggle, open ? "Đóng" : "Chọn model");
+      part("applies").hidden = !editable;
+      const disabled = working || busy || !editable;
+      part("fields").disabled = disabled;
+      select.disabled = oneModel;
+      effort.disabled = !efforts.length;
+      rollback.disabled = !previousRef || !model.allowed.includes(model.previous)
+        || Boolean(model.previous_effort && !efforts.includes(model.previous_effort));
+      setStatus(part("note"), note || (busy && !working ? "Đang có thao tác khác trong Key & cấu hình." : ""));
+      const context = working ? " codex-model-progress-text" : "";
+      select.setAttribute("aria-describedby", "codex-model-note" + context);
+      effort.setAttribute("aria-describedby", "codex-model-note codex-model-effort-note" + context
+        + (model.selected_state === "effort_not_allowed" ? " codex-model-warning" : ""));
+      paintSelection();
+    }
+
+    function resetInputs() {
+      select.value = model.effective;
+      if (!select.value && model.allowed.length) select.selectedIndex = 0;
+      effort.value = codexEffortSource(model) === "admin" ? model.selected_effort : "";
     }
 
     function update(payload, locked) {
-      const next = payload.codex_model;
+      const next = payload.codex_model ?? { allowed: [] };
       const previous = payload.previous[codexModelName];
       const ref = previous?.available ? previous.ref : null;
-      if (next.previous !== model?.previous || ref !== previousRef) confirmation.hidden = true;
-      const signature = JSON.stringify([next.allowed, next.default]);
-      const choice = model?.effective === next.effective ? select.value : "";
+      const keepDraft = editable && model?.effective === next.effective
+        && model?.effective_effort === next.effective_effort && model?.selected_effort === next.selected_effort
+        && model?.selected_state === next.selected_state;
+      const previousChanged = next.previous !== model?.previous || next.previous_effort !== model?.previous_effort
+        || ref !== previousRef;
+      const draftModel = select.value;
+      const draftEffort = effort.value;
+      efforts = next.efforts ?? [];
+      const signature = JSON.stringify([next.allowed, next.default, efforts, next.default_effort]);
       if (signature !== optionsSignature) {
         optionsSignature = signature;
         select.replaceChildren(...next.allowed.map(id => {
           const option = element("option", null, id + (id === next.default ? " (mặc định)" : ""));
           option.value = id;
+          return option;
+        }));
+        effort.replaceChildren(...["", ...efforts].map(value => {
+          const option = element("option", null, value || "Theo cấu hình — " + (next.default_effort || modelDefaultEffort));
+          option.value = value;
           return option;
         }));
       }
@@ -1040,50 +1151,79 @@
       busy = locked;
       const router = model.transport === "router";
       const oneModel = model.allowed.length === 1;
-      const outside = model.selected_state === "not_allowed";
+      const outsideModel = model.selected_state === "not_allowed";
+      const outsideEffort = model.selected_state === "effort_not_allowed";
+      effort.toggleAttribute("data-warning", outsideEffort);
       const invalid = model.selected_state === "bad_format" || model.selected_state === "unreadable";
-      needsReset = (outside || invalid) && model.allowed.includes(model.default);
-      editable = !router && (model.allowed.length > 1 || needsReset) && payload.helper.write_ready;
-      if (!editable) close();
+      needsReset = (outsideModel || outsideEffort || invalid) && model.allowed.includes(model.default);
+      const hasChoices = model.allowed.length > 1 || efforts.length > 0;
+      const effortSource = codexEffortSource(model);
+      editable = model.transport === "app_server" && effortSource !== null
+        && (hasChoices || needsReset) && payload.helper.write_ready;
+      const restoreFocus = !confirmation.hidden && confirmation.contains(document.activeElement);
+      if (!editable || locked || previousChanged) closeConfirmation();
+      if (!editable || !keepDraft) password.value = "";
       setText(part("current"), model.effective || "—");
-      setText(part("source"), model.selected_state === "ok" ? "Chọn trên Admin" : "Mặc định cấu hình");
+      setText(part("source"), !model.effective ? "—"
+        : model.selected_state === "ok" ? "Chọn trên Admin" : "Mặc định cấu hình");
+      setText(part("effort-current"), !effortSource ? "—"
+        : model.effective_effort ? join(model.effective_effort, effortSourceLabel[effortSource]) : modelDefaultEffort);
       setText(part("updated"), (model.updated_at && codexStamp(model.updated_at)) || "—");
-      setText(part("previous"), model.previous || "—");
-      const warning = outside ? "Model đã chọn không còn trong danh sách duyệt"
-        : invalid ? "Lựa chọn model đã lưu bị lỗi" : "";
+      const previousEffort = model.previous_effort || (model.default_effort && "theo cấu hình");
+      setText(part("previous"), (effortSource ? codexPairLabel(model.previous, previousEffort) : model.previous) || "—");
+      const warning = outsideModel ? "Model đã chọn không còn trong danh sách duyệt"
+        : outsideEffort ? "Mức suy luận đã chọn không còn trong danh sách duyệt"
+        : invalid ? "Lựa chọn đã lưu không đọc được hoặc sai định dạng" : "";
       setStatus(part("warning"), warning && model.default
-        ? warning + " — đang dùng mặc định " + model.default + "." : warning);
-      setStatus(part("note"), router
-        ? "Bot đang dùng router; model App Server chỉ áp dụng khi bật App Server"
-        : oneModel ? "Chỉ có 1 model trong cấu hình"
-        : !editable ? "Chưa thể đổi model. Kiểm tra dịch vụ ghi key trên server." : "");
-      select.value = open && model.allowed.includes(choice) ? choice : model.effective;
-      if (!select.value && model.allowed.length) select.selectedIndex = 0;
+        ? warning + " — đang dùng mặc định " + codexPairLabel(model.default, model.default_effort) + "." : warning);
+      note = router ? "Bot đang dùng router; lựa chọn này áp dụng khi bật App Server."
+        : !payload.helper.available ? "Chưa đọc được lựa chọn. Dịch vụ ghi key chưa sẵn sàng."
+        : !effortSource ? "Chưa đọc được cấu hình mức suy luận. Kiểm tra phiên bản dịch vụ ghi key."
+        : !payload.helper.write_ready ? "Chưa thể đổi lựa chọn. Kiểm tra dịch vụ ghi key trên server."
+        : oneModel && !efforts.length ? "Chỉ có 1 model và không có mức suy luận để chọn trong cấu hình."
+        : oneModel ? "Chỉ có 1 model trong cấu hình."
+        : !efforts.length ? "Chưa có mức suy luận để chọn trong cấu hình." : "";
+      resetInputs();
+      if (editable && keepDraft && model.allowed.includes(draftModel) && (!draftEffort || efforts.includes(draftEffort))) {
+        select.value = draftModel;
+        effort.value = draftEffort;
+      }
       paintControls();
+      if (restoreFocus && confirmation.hidden) (rollback.matches(":enabled") ? rollback : block).focus();
+    }
+
+    function closeConfirmation(restoreFocus = false) {
+      if (confirmation.hidden) return;
+      confirmation.hidden = true;
+      rollback.setAttribute("aria-expanded", "false");
+      password.value = "";
+      part("password-slot").append(passwordField);
+      if (restoreFocus) rollback.focus({ preventScroll: true });
     }
 
     function close() {
-      open = false;
-      confirmation.hidden = true;
+      closeConfirmation();
       password.value = "";
-      select.value = model.effective;
+      resetInputs();
       paintControls();
     }
 
     function save(action) {
-      if (!editable || !open || busy || secretEditor || secretPendingId || secretSubmission
-          || !progress.hidden || !password.reportValidity()) return;
+      if (!editable || busy || secretEditor || secretPendingId || secretSubmission
+          || openingSecretEditor || !progress.hidden || !password.reportValidity()) return;
       const restore = action === "rollback";
-      const target = restore ? model.previous : select.value;
+      const target = restore ? codexChoice(model.previous, model.previous_effort) : codexChoice(select.value, effort.value);
+      const defaultEffort = model.default_effort;
       const body = JSON.stringify({ confirm_password: password.value,
         ...(restore ? { prev_ref: previousRef } : { value: target }) });
       password.value = "";
-      confirmation.hidden = true;
+      closeConfirmation();
       setStatus(result, "");
-      const sameChange = codexModelChange?.action === action && codexModelChange.target === target
-        && (!restore || codexModelChange.previousRef === previousRef);
-      const id = (sameChange && secretRetryId) || secretId();
-      codexModelChange = { action, target, previousRef };
+      const retry = codexModelChange;
+      const sameChange = retry?.id === secretRetryId && retry.action === action && retry.target === target
+        && (restore ? retry.previousRef === previousRef : retry.defaultEffort === defaultEffort);
+      const id = sameChange ? retry.id : secretId();
+      codexModelChange = { id, action, target, previousRef, defaultEffort };
       void sendSecretChange(codexModelName, action, id, body);
     }
 
@@ -1095,87 +1235,121 @@
       paintControls();
     }
 
-    function showResult(tone, message) {
+    function showResult(tone, message, action) {
       progress.hidden = true;
       form.removeAttribute("aria-busy");
       const activeJob = secretsData?.active_job;
-      busy = Boolean(secretEditor || secretPendingId || (activeJob && activeJob.name !== codexModelName));
+      busy = Boolean(secretEditor || secretPendingId || (activeJob && activeJob.id !== secretLastDoneId));
       if (tone === "success") close();
       paintControls();
       result.dataset.tone = tone;
       setStatus(result, message);
       if (view === "secrets" && !secretEditor && !document.hidden) {
-        (open ? password : toggle.hidden ? $("secrets-title") : toggle).focus({ preventScroll: true });
+        const focus = action === "rollback" && rollback.matches(":enabled") ? rollback
+          : tone === "success" || !editable || password.matches(":disabled") ? block : password;
+        focus.focus({ preventScroll: true });
       }
     }
 
-    toggle.addEventListener("click", () => {
-      if (open) close();
-      else {
-        open = true;
-        paintControls();
-        select.focus({ preventScroll: true });
-      }
-      setStatus(result, "");
-    });
-    select.addEventListener("change", paintControls);
+    select.addEventListener("change", paintSelection);
+    effort.addEventListener("change", paintSelection);
     form.addEventListener("submit", event => {
       event.preventDefault();
       if (confirmation.hidden && !submit.disabled) save("set");
     });
     rollback.addEventListener("click", () => {
-      setText(part("confirm-text"), "Quay về model trước (" + model.previous + ")?");
+      setStatus(result, "");
+      const target = codexChoice(model.previous, model.previous_effort);
+      setText(part("confirm-text"), "Quay về " + codexTargetLabel(target, model.default_effort)
+        + "? Không chạy thử lại.");
+      password.value = "";
+      part("confirm-text").after(passwordField);
       confirmation.hidden = false;
-      part("cancel-rollback").focus({ preventScroll: true });
+      rollback.setAttribute("aria-expanded", "true");
+      cancel.focus({ preventScroll: true });
     });
-    part("cancel-rollback").addEventListener("click", () => {
-      confirmation.hidden = true;
-      rollback.focus({ preventScroll: true });
+    cancel.addEventListener("click", () => closeConfirmation(true));
+    confirmation.addEventListener("keydown", event => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        closeConfirmation(true);
+      } else if (event.key === "Tab"
+          && (event.shiftKey ? document.activeElement === password : document.activeElement === cancel)) {
+        event.preventDefault();
+        (event.shiftKey ? cancel : password).focus();
+      }
     });
-    part("confirm-rollback").addEventListener("click", () => {
+    confirmation.addEventListener("focusout", event => {
+      if (event.relatedTarget && !confirmation.hidden && !confirmation.contains(event.relatedTarget)) {
+        cancel.focus({ preventScroll: true });
+      }
+    });
+    confirm.addEventListener("click", () => {
       if (!confirmation.hidden && !rollback.disabled) save("rollback");
     });
     return { block, update, close, showProgress, showResult };
   }
 
   function renderSecretCards(payload) {
+    const busy = Boolean((payload.active_job && payload.active_job.id !== secretLastDoneId) || secretPendingId);
+    const pickerHost = $("secrets-code-repro");
+    codexModelPicker ??= createCodexModelPicker();
+    if (!pickerHost.contains(codexModelPicker.block)) pickerHost.append(codexModelPicker.block);
+    codexModelPicker.update(payload, busy || Boolean(secretEditor));
     // Do not replace the panel (or the focused password field) during a metadata refresh.
     if (secretEditor) {
-      for (const button of $("secrets-list").querySelectorAll("[data-secret-action]")) {
+      for (const button of secretsDashboard.querySelectorAll("[data-secret-action]")) {
         button.disabled = true;
       }
       paintCodexAccount(payload);
-      if (payload.codex_model) codexModelPicker?.update(payload, true);
       return;
     }
-    const busy = Boolean(payload.active_job || secretPendingId);
-    const signature = JSON.stringify([payload.secrets, payload.helper, payload.previous, payload.codex, payload.codex_model, busy]);
+    const signature = JSON.stringify([payload.secrets, payload.helper, payload.previous, payload.codex,
+      payload.telegram_session, busy]);
     if (signature === secretsSnapshot) return;
     secretsSnapshot = signature;
     const focusedElement = document.activeElement;
     const focused = focusedElement?.dataset;
-    if (!payload.codex_model) codexModelPicker = null;
-    const cards = payload.secrets.map(item => {
-      const card = element("li", "card");
+    const telegramName = "telegram-session";
+    const cards = new Map([...payload.secrets, {
+      ...payload.telegram_session, name: telegramName, description: "Phiên Telegram"
+    }].map(item => {
+      const card = element("li", "card secret-resource");
       card.id = "secret-card-" + item.name;
-      const heading = element("h3");
-      heading.append(element("span", null, item.description), secretBadge(item));
+      card.tabIndex = -1;
+      const heading = element("h4");
+      heading.append(element("span", null, item.name === "gh-token" ? "GitHub" : item.description), secretBadge(item));
       const content = element("div", "c");
       const metadata = element("dl", "secret-details");
-      for (const [label, value] of [
+      const footer = element("div", "secret-resource-footer");
+      card.append(heading, content, footer);
+      if (item.name === telegramName) {
+        detailRows(metadata, [["Đăng nhập lại", "Bằng CLI khi cần nhập OTP hoặc 2FA."]]);
+        content.append(metadata);
+        if (item.command) footer.append(secretCommand(item.command));
+        return [item.name, card];
+      }
+      detailRows(metadata, [
         ["Bắt buộc", item.required ? "Có" : "Không"],
         ["Thay lần cuối", secretDate(item.updated_at)],
         ["Người thay", item.updated_by],
         ["Hết hạn", item.expires_at],
-      ]) metadata.append(element("dt", null, label), element("dd", null, value || "—"));
+      ]);
       content.append(element("code", null, item.name), metadata);
       const codexItem = item.name === codexName;
-      if (codexItem) content.append(element("p", "batch-note codex-account", codexAccountLine(payload.codex)));
+      if (codexItem) {
+        const account = element("dl", "secret-details");
+        account.id = "secret-codex-account";
+        const unavailable = element("p", "batch-note");
+        unavailable.id = "secret-codex-unavailable";
+        content.append(account, unavailable);
+      }
+      const needsKey = item.state === "missing" || item.expiry_state === "expired" || (codexItem && !payload.codex?.configured);
       const previous = payload.previous[item.name];
       if (codexItem && payload.helper.write_ready) {
         // One panel covers both the swap and the rollback of the account.
         const actions = element("div", "secret-actions");
-        const button = element("button", "action-btn secret-primary",
+        const button = element("button", needsKey ? "action-btn secret-primary" : "action-btn",
           payload.codex?.configured ? "Đổi tài khoản" : "Cấu hình tài khoản");
         button.type = "button";
         button.dataset.secretAction = "set";
@@ -1183,11 +1357,11 @@
         button.disabled = busy;
         button.addEventListener("click", () => openSecretEditor(item.name, "set"));
         actions.append(button);
-        content.append(actions);
+        footer.append(actions);
       } else if (item.name !== "admin-password" && payload.helper.write_ready && previous) {
         const actions = element("div", "secret-actions");
         for (const [action, text] of [["set", "Thay key"], ["rollback", "Quay về key trước"]]) {
-          const button = element("button", "action-btn", text);
+          const button = element("button", action === "set" && needsKey ? "action-btn secret-primary" : "action-btn", text);
           button.type = "button";
           button.dataset.secretAction = action;
           button.dataset.secretName = item.name;
@@ -1195,7 +1369,7 @@
           button.addEventListener("click", () => openSecretEditor(item.name, action));
           actions.append(button);
         }
-        content.append(actions);
+        footer.append(actions);
       } else {
         const cliOnly = item.name === "admin-password";
         const recovery = payload.helper.available && !payload.helper.write_ready && !cliOnly;
@@ -1205,21 +1379,16 @@
         const command = payload.helper.write_block_reason === "audit_migration_required" ? migrateAuditCommand
           : Object.hasOwn(auditWriteBlockMessages, payload.helper.write_block_reason) ? "sudo tg-triage secrets status"
           : cliOnly ? item.command : recovery ? "sudo tg-triage secrets status" : noCli ? null : secretCli(item.name);
-        content.append(element("p", "batch-note", message), ...(command ? [secretCommand(command)] : []));
+        footer.append(element("p", "batch-note", message), ...(command ? [secretCommand(command)] : []));
       }
-      if (codexItem && payload.codex_model) {
-        codexModelPicker ??= createCodexModelPicker();
-        codexModelPicker.update(payload, busy);
-        content.append(codexModelPicker.block);
-      }
-      card.append(heading, content);
-      return card;
-    });
-    $("secrets-list").replaceChildren(...cards);
+      return [item.name, card];
+    }));
+    $("secrets-list").replaceChildren(...primarySecretNames.map(name => cards.get(name)).filter(Boolean));
+    const other = [...cards].filter(([name]) => !primarySecretNames.includes(name)).map(([, card]) => card);
+    $("secrets-other-list").replaceChildren(...other);
+    $("secrets-other").hidden = !other.length;
+    paintCodexAccount(payload);
     if (focused?.secretName) secretActionFocus(focused.secretName, focused.secretAction);
-    else if (focusedElement?.isConnected && codexModelPicker?.block.contains(focusedElement)) {
-      focusedElement.focus({ preventScroll: true });
-    }
   }
 
   function refreshSecrets() {
@@ -1279,6 +1448,13 @@
     try {
       if (id) sessionStorage.setItem(secretIdKey, id);
       else sessionStorage.removeItem(secretIdKey);
+      const choice = codexModelChange;
+      if (id && choice?.id === id && choice.target) {
+        const { action, target, defaultEffort } = choice;
+        sessionStorage.setItem(codexTargetKey, JSON.stringify({ id, action, target, defaultEffort }));
+      } else {
+        sessionStorage.removeItem(codexTargetKey);
+      }
     } catch {
       // History remains available when tab storage is disabled.
     }
@@ -1291,6 +1467,18 @@
     } catch {
       return null;
     }
+  }
+
+  function rememberedCodexChoice(id) {
+    try {
+      const choice = JSON.parse(sessionStorage.getItem(codexTargetKey));
+      if (choice?.id === id && ["set", "rollback"].includes(choice.action)
+          && typeof choice.target === "string" && /^[a-zA-Z0-9._:-]{1,128}( (low|medium|high))?$/.test(choice.target)
+          && [null, "low", "medium", "high"].includes(choice.defaultEffort)) return choice;
+    } catch {
+      // Job status is still available without the local display metadata.
+    }
+    return null;
   }
 
   function clearSecretInputs() {
@@ -1306,17 +1494,6 @@
     $("secret-confirm").removeAttribute("aria-invalid");
   }
 
-  function setSecretPanelRole() {
-    const panel = $("secret-panel");
-    if (phone.matches) {
-      panel.setAttribute("role", "dialog");
-      panel.setAttribute("aria-modal", "true");
-    } else {
-      panel.removeAttribute("role");
-      panel.removeAttribute("aria-modal");
-    }
-  }
-
   function showSecretEditor(name, action, focus = false) {
     const panel = $("secret-panel");
     codexModelPicker?.close();
@@ -1326,8 +1503,8 @@
     }
     secretEditor = { name, action, botRef: null, modelRef: null, prevRef: null };
     ($("secret-card-" + name) || $("secret-resume").parentNode).append(panel);
+    if ($("secrets-other").contains(panel)) $("secrets-other").open = true;
     panel.hidden = false;
-    setSecretPanelRole();
     const codex = name === codexName;
     setText($("secret-panel-title"), codex ? "Đổi tài khoản Codex (App Server)"
       : (action === "set" ? "Thay " : "Quay về bản trước của ") + name);
@@ -1388,7 +1565,6 @@
       : "");
     $("secret-submit").disabled = !payload.helper.write_ready || (action === "rollback" && !codex && !previous?.ref)
       || (name === "model-key.json" && action === "set" && !model?.ref);
-    setStatus($("secret-account"), "");
     if (codex) paintCodexAccount(payload);
   }
 
@@ -1422,7 +1598,7 @@
     clearSecretErrors();
     const panel = $("secret-panel");
     panel.hidden = true;
-    $("secrets-list").after(panel);
+    $("secrets-list").closest(".secrets-section").after(panel);
     secretsSnapshot = null;
     if (secretsData && restore) {
       renderSecretCards(secretsData);
@@ -1448,10 +1624,10 @@
 
   function secretProgress(job, note = "") {
     if (job?.name === codexModelName || (!job && codexModelChange)) {
-      codexModelChange ??= { action: job.action };
-      const { action, target } = codexModelChange;
-      const operation = action === "rollback" ? "Đang quay về model" : "Đang chạy thử model";
-      const message = note || operation + (target ? " " + target : "") + "…";
+      codexModelChange ??= { id: job.id, action: job.action };
+      const { action, target, defaultEffort } = codexModelChange;
+      const operation = action === "rollback" ? "Đang quay về" : "Đang chạy thử";
+      const message = note || operation + (target ? " " + codexTargetLabel(target, defaultEffort) : " lựa chọn Code Repro") + "…";
       if (codexModelPicker) codexModelPicker.showProgress(message);
       else setStatus($("secret-resume"), message);
       return;
@@ -1518,22 +1694,26 @@
     cli_missing: "Máy chủ chưa có công cụ Codex để kiểm tra. Báo người quản trị server. Đã giữ tài khoản cũ."
   };
   const codexModelCheckErrors = {
-    model_refused: "Tài khoản không dùng được model này. Đã giữ model cũ.",
-    auth: "OpenAI không xác thực được tài khoản. Đã giữ model cũ.",
-    network: "Không kết nối được với OpenAI. Đã giữ model cũ.",
-    timeout: "Chạy thử model quá thời gian. Đã giữ model cũ.",
-    rate_limited: "OpenAI đang giới hạn yêu cầu. Đã giữ model cũ.",
-    invalid_reply: "Kết quả chạy thử không hợp lệ. Đã giữ model cũ."
+    model_refused: "Tài khoản không dùng được model hoặc mức suy luận này. Đã giữ lựa chọn cũ.",
+    auth: "OpenAI không xác thực được tài khoản. Đã giữ lựa chọn cũ.",
+    network: "Không kết nối được với OpenAI. Đã giữ lựa chọn cũ.",
+    timeout: "Chạy thử quá thời gian (mức suy luận cao có thể chậm). Đã giữ lựa chọn cũ.",
+    rate_limited: "OpenAI đang giới hạn yêu cầu. Đã giữ lựa chọn cũ.",
+    invalid_reply: "Kết quả chạy thử không hợp lệ. Đã giữ lựa chọn cũ."
   };
   const codexModelErrors = {
-    code_repro_busy: "Bot đang xử lý ca Code Repro — thử lại sau ít phút. Chưa đổi model.",
-    previous_invalid: "Model trước không còn dùng được. Đã giữ model cũ.",
-    model_changed: "Danh sách model đã thay đổi. Hãy chọn lại.",
-    recovery_required: "Chưa xác nhận được kết quả đổi model. Kiểm tra trạng thái trên server.",
-    rollback_failed: "Chưa xác nhận được kết quả đổi model. Kiểm tra trạng thái trên server.",
+    code_repro_busy: "Bot đang xử lý ca Code Repro — thử lại sau ít phút. Chưa đổi lựa chọn.",
+    previous_invalid: "Lựa chọn trước không còn dùng được. Đã giữ lựa chọn cũ.",
+    model_changed: "Cấu hình model hoặc mức suy luận đã thay đổi. Hãy chọn lại.",
+    previous_changed: "Lựa chọn trước đã thay đổi. Hãy xác nhận lại.",
+    recovery_required: "Chưa xác nhận được kết quả đổi lựa chọn. Kiểm tra trạng thái trên server.",
+    rollback_failed: "Chưa xác nhận được kết quả quay về. Kiểm tra trạng thái trên server.",
+    bad_format: "Model hoặc mức suy luận sai định dạng. Hãy chọn lại.",
     locked: "Xác thực tạm khóa.",
     rate_limited: "Quá 10 lần ghi mỗi giờ.",
-    write_not_ready: "Chưa thể đổi model. Kiểm tra dịch vụ ghi key trên server."
+    helper_unavailable: "Dịch vụ ghi key chưa sẵn sàng. Thử lại sau.",
+    helper_incompatible: "Chưa đọc được cấu hình mức suy luận. Kiểm tra phiên bản dịch vụ ghi key.",
+    write_not_ready: "Chưa thể đổi lựa chọn. Kiểm tra dịch vụ ghi key trên server."
   };
   const codexErrors = {
     bad_format: "Nội dung auth.json không đúng định dạng. Hãy dán lại bản lấy bằng codex login.",
@@ -1654,36 +1834,52 @@
     stopSecretPolling();
   }
 
-  function showCodexModelResult(tone, message) {
-    if (codexModelPicker) codexModelPicker.showResult(tone, message);
+  function showCodexModelResult(tone, message, action) {
+    if (codexModelPicker) codexModelPicker.showResult(tone, message, action);
     else setStatus($("secret-resume"), message);
   }
 
-  async function finishCodexModelChange(code, job = null) {
-    const change = codexModelChange ?? { action: job?.action };
+  async function finishCodexModelChange(code, job = null, retry = null) {
+    const change = codexModelChange ?? { id: job?.id, action: job?.action };
     codexModelChange = change;
     const success = code === "saved_next_start";
     const shouldRefresh = success || ["model_changed", "previous_invalid", "no_previous",
-      "previous_changed", "csrf", "write_not_ready", "recovery_required", "rollback_failed"].includes(code);
-    const latest = shouldRefresh ? await refreshSecrets() : null;
+      "previous_changed", "csrf", "write_not_ready", "helper_unavailable", "helper_incompatible",
+      "recovery_required", "rollback_failed", "idempotency_conflict"].includes(code);
+    if (shouldRefresh) {
+      // A status request started before the terminal result can still contain the old pair.
+      if (secretsRequest) await secretsRequest;
+      if (change !== codexModelChange) return;
+      await refreshSecrets();
+    }
     if (change !== codexModelChange) return;
     codexModelChange = null;
     if (success) {
-      const id = change.target ?? latest?.codex_model?.effective;
-      const message = (id ? "Đã đổi sang " + id + "." : "Đã lưu model.") + " Áp dụng từ ca kế tiếp.";
-      showCodexModelResult("success", message);
+      // E3 does not return a target in job status. A different tab's selection may already be active.
+      const target = codexTargetLabel(change.target, change.defaultEffort);
+      const operation = change.action === "rollback" ? "Đã quay về" : "Đã lưu";
+      const message = operation + (target ? " " + target : " lựa chọn") + ". Áp dụng từ ca kế tiếp.";
+      showCodexModelResult("success", message, change.action);
     } else {
       const check = job?.check;
       const message = code === "verify_failed" && Object.hasOwn(codexModelCheckErrors, check)
         ? codexModelCheckErrors[check]
         : Object.hasOwn(codexModelErrors, code) ? codexModelErrors[code]
         : code !== "verify_failed" && Object.hasOwn(secretErrors, code) ? secretErrors[code]
-        : "Chưa đổi được model. Đã giữ model cũ.";
-      showCodexModelResult("danger", message);
+        : "Chưa đổi được lựa chọn. Đã giữ lựa chọn cũ.";
+      const retryText = code === "locked" && Number.isFinite(retry)
+        ? " Thử lại sau " + time(Date.now() / 1000 + retry) + "." : "";
+      showCodexModelResult("danger", message + retryText, change.action);
     }
   }
 
   function updateSecretJob(job) {
+    if (codexModelChange?.id === job.id && (job.name !== codexModelName || job.action !== codexModelChange.action)) {
+      finishSecretTracking();
+      secretLastDoneId = job.id;
+      void finishCodexModelChange("idempotency_conflict");
+      return;
+    }
     if (job.phase !== "done") {
       secretProgress(job);
       return;
@@ -1714,8 +1910,9 @@
       secretPendingId = rememberedSecretId() || (activeJob?.id !== secretLastDoneId ? activeJob?.id : null) || null;
       if (!secretPendingId) return;
       secretAccepted = activeJob?.id === secretPendingId;
+      codexModelChange = rememberedCodexChoice(secretPendingId);
       rememberSecretId(secretPendingId);
-      if (secretAccepted) secretProgress(activeJob);
+      if (secretAccepted) updateSecretJob(activeJob);
     }
     if (!secretWatch) scheduleSecretPoll(0);
   }
@@ -1839,12 +2036,13 @@
         secretAccepted = true;
         if (view === "secrets") updateSecretJob(payload.job);
         scheduleSecretPoll(1000);
-      } else if (response.ok || payload.error === "submission_unknown" || payload.error === "idempotency_conflict") {
+      } else if (response.ok || payload.error === "submission_unknown"
+          || (payload.error === "idempotency_conflict" && name !== codexModelName)) {
         throw new Error();
       } else {
         finishSecretTracking();
         if (name === codexModelName) {
-          void finishCodexModelChange(payload.error);
+          void finishCodexModelChange(payload.error, null, payload.retry_after);
           return;
         }
         if (view !== "secrets" || secretEditor !== editor) return;
@@ -1896,7 +2094,8 @@
         const action = { set: "Thay key", rollback: "Quay về", migrate: "Chuyển key" };
         const outcome = entry.name === codexName && entry.result === "saved_next_start" ? "Đã lưu, áp dụng ở kết nối kế tiếp"
           : Object.hasOwn(secretHistoryLabels, entry.result) ? secretHistoryLabels[entry.result] : "Cần đối soát";
-        const cells = [secretDate(entry.ts), action[entry.action], entry.name, entry.actor, outcome];
+        const name = entry.name === codexModelName ? join(entry.name, entry.model, entry.effort) : entry.name;
+        const cells = [secretDate(entry.ts), action[entry.action], name, entry.actor, outcome];
         row.append(...cells.map((value, index) => {
           const cell = element("td", null, value || "—");
           cell.dataset.label = labels[index];
@@ -2170,12 +2369,15 @@
 
   function syncView() {
     const id = hashId();
-    const nextView = location.hash === "#secrets" ? "secrets"
+    const secretAnchor = /^#(secret-card-[\w.-]+)$/.exec(location.hash);
+    const nextView = location.hash === "#secrets" || secretAnchor ? "secrets"
       : id !== null || location.hash === "#runs" ? "runs" : "batches";
     if (nextView === view) {
       if (view === "runs") {
         updatePhoneView();
         selectRun(id ?? latestId());
+      } else if (secretAnchor) {
+        scrollSecretAnchor(secretAnchor[1]);
       }
       return;
     }
@@ -2214,10 +2416,19 @@
     } else {
       stopBatchUpdates();
       stopRunUpdates();
-      refreshSecrets();
+      refreshSecrets().then(() => {
+        if (secretAnchor && location.hash === secretAnchor[0]) scrollSecretAnchor(secretAnchor[1]);
+      });
       refreshSecretHistory();
     }
     renderLive();
+  }
+
+  function scrollSecretAnchor(id) {
+    const card = $(id);
+    if (!card || !secretsDashboard.contains(card)) return;
+    card.focus({ preventScroll: true });
+    card.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
   }
 
   function showLogin(message) {
@@ -2249,7 +2460,13 @@
     closeSecretEditor({ force: true, restore: false });
     $("expiry-banner").hidden = true;
     $("secrets-list").replaceChildren();
-    $("telegram-session").replaceChildren();
+    $("secrets-other-list").replaceChildren();
+    $("secrets-other").open = false;
+    $("secrets-other").hidden = true;
+    $("secrets-overview").replaceChildren();
+    $("secrets-code-repro").replaceChildren();
+    $("secrets-updated").removeAttribute("datetime");
+    setStatus($("secrets-updated"), "");
     $("secret-history-rows").replaceChildren();
     $("secret-history-table").hidden = true;
     setStatus($("secret-history-status"), "Đang đọc lịch sử…");
@@ -2427,24 +2644,14 @@
     if (event.key === "Escape") {
       event.preventDefault();
       closeSecretEditor();
-    } else if (event.key === "Tab" && phone.matches) {
-      const focusables = [...$("secret-panel").querySelectorAll("button, input")]
-        .filter(control => !control.matches(":disabled") && control.getClientRects().length);
-      if (!focusables.length) {
-        event.preventDefault();
-        $("secret-panel-title").focus();
-        return;
-      }
-      const first = focusables[0];
-      const last = focusables[focusables.length - 1];
-      if (event.shiftKey ? document.activeElement === first : document.activeElement === last) {
-        event.preventDefault();
-        (event.shiftKey ? last : first).focus();
-      }
     }
   });
-  phone.addEventListener("change", () => {
-    if (secretEditor) setSecretPanelRole();
+  $("secrets-overview").addEventListener("click", event => {
+    const link = event.target.closest(".secret-tile");
+    if (!link || event.button !== 0 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+    event.preventDefault();
+    if (location.hash !== link.hash) history.pushState(null, "", link.hash);
+    scrollSecretAnchor(link.hash.slice(1));
   });
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) stopSecretPolling();

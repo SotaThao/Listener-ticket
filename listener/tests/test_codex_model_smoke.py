@@ -16,7 +16,7 @@ from tg_triage import codex_model_smoke as smoke
 from tg_triage.router_transport import RouterError
 
 MODEL = "gpt-6.2-astra"
-REQUEST = json.dumps({"model": MODEL}).encode()
+REQUEST = json.dumps({"model": MODEL, "effort": "high"}).encode()
 PRIVATE = "do-not-return-SENTINEL"
 CONCLUSION = {
     "contract": "code_repro/v1", "platform": "app", "platform_reason": "A mobile Settings screen",
@@ -51,6 +51,8 @@ class ModelSmokeTests(unittest.TestCase):
         self.drop.assert_called_once_with(1501, 1501)
         self.assertEqual([call.args for call in self.alarm.call_args_list], [(50 + smoke.CHILD_GRACE,), (0,)])
         self.open_relay.assert_called_once_with()
+        self.assertEqual(self.open_chat.call_args.kwargs["effort"], "high")
+        self.assertEqual(self.open_chat.call_args.kwargs["max_images"], 0)
         self.chat.assert_called_once()
         model, messages = self.chat.call_args.args
         options = self.chat.call_args.kwargs
@@ -126,10 +128,18 @@ class ModelSmokeTests(unittest.TestCase):
         self.assertEqual(self.child(), b'{"ok":false,"check":"timeout"}\n')
 
     def test_invalid_requests_do_not_start_a_relay(self):
-        for raw in (b'{"model":"bad/path"}', b'{"model":"id","model":"second"}', b" " * 1025):
-            self.assertEqual(self.child(raw), b'{"ok":false,"check":"invalid_reply"}\n')
+        for raw in (b'{"model":"id"}', b'{"model":"bad/path","effort":null}',
+                    b'{"model":"id","model":"second","effort":null}', b'{"model":"id","effort":"ultra"}',
+                    b'{"model":"id","effort":[]}', b'{"model":"id","effort":false}',
+                    b'{"model":"id","effort":null,"extra":1}', b" " * 1025):
+            with self.subTest(raw=raw):
+                self.assertEqual(self.child(raw), b'{"ok":false,"check":"invalid_reply"}\n')
         self.drop.assert_not_called()
         self.open_relay.assert_not_called()
+
+    def test_null_effort_passes_through(self):
+        self.assertEqual(self.child(b'{"model":"id","effort":null}'), b'{"ok":true}\n')
+        self.assertIsNone(self.open_chat.call_args.kwargs["effort"])
 
     def test_relay_runs_the_same_argv_as_the_service_unit_with_a_minimal_env(self):
         unit_file = Path(__file__).resolve().parents[2] / "systemd" / "tg-triage-codex-app@.service"
@@ -186,16 +196,18 @@ class ModelSmokeTests(unittest.TestCase):
 
     def test_parent_accepts_only_the_fixed_answer_shapes(self):
         runner = Mock(return_value=b'{"ok":true}')
-        self.assertIsNone(smoke.verify_model(MODEL, runner))
-        self.assertEqual(json.loads(runner.call_args.args[0]), {"model": MODEL})
+        self.assertIsNone(smoke.verify_model(MODEL, None, runner))
+        self.assertEqual(json.loads(runner.call_args.args[0]), {"model": MODEL, "effort": None})
+        self.assertIsNone(smoke.verify_model(MODEL, "medium", runner))
+        self.assertEqual(json.loads(runner.call_args.args[0]), {"model": MODEL, "effort": "medium"})
         for check in ("auth", "network", "timeout", "model_refused", "rate_limited", "invalid_reply"):
             runner.return_value = json.dumps({"ok": False, "check": check}).encode()
-            self.assertEqual(smoke.verify_model(MODEL, runner), check)
+            self.assertEqual(smoke.verify_model(MODEL, "medium", runner), check)
         for raw in (b"", b'{"ok":1}', b'{"ok":true,"check":null}', b'{"ok":true,"ok":true}',
                     b'{"ok":false,"check":[]}', json.dumps({"ok": False, "check": PRIVATE}).encode()):
             runner.return_value = raw
-            self.assertEqual(smoke.verify_model(MODEL, runner), "invalid_reply")
+            self.assertEqual(smoke.verify_model(MODEL, None, runner), "invalid_reply")
         runner.side_effect = TimeoutError(PRIVATE)
-        self.assertEqual(smoke.verify_model(MODEL, runner), "timeout")
+        self.assertEqual(smoke.verify_model(MODEL, None, runner), "timeout")
         runner.side_effect = OSError(PRIVATE)
-        self.assertEqual(smoke.verify_model(MODEL, runner), "network")
+        self.assertEqual(smoke.verify_model(MODEL, None, runner), "network")

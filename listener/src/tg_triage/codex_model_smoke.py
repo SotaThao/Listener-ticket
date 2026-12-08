@@ -1,4 +1,4 @@
-"""Verify one model through the real App Server relay under the codexapp account."""
+"""Verify a model choice through the real App Server relay under the codexapp account."""
 
 from contextlib import contextmanager
 import json
@@ -11,7 +11,7 @@ import sys
 import threading
 import time
 
-from .codex_app_relay import EXCLUSIVE_GRACE_S, GRACE_S
+from .codex_app_relay import EFFORT_VALUES, EXCLUSIVE_GRACE_S, GRACE_S
 from .codex_app_server import _INITIALIZE_S, _TURN_TIMEOUT_S, _open_chat
 from .codex_auth import CODEX_CLI, CODEX_HOME, VERIFY_TIMEOUT, _PATH, _account_identity, drop_privileges
 from .config import MODEL_RE
@@ -73,7 +73,7 @@ def _relay():
                 process.wait(timeout=2)
 
 
-def _smoke(model, *, timeout, connection, open_chat, clock):
+def _smoke(model, effort, *, timeout, connection, open_chat, clock):
     cancel = threading.Event()
     deadline = clock() + timeout
     stage_deadline = deadline
@@ -82,7 +82,7 @@ def _smoke(model, *, timeout, connection, open_chat, clock):
             # The client reports its handshake and turn deadlines as the same transient kind
             # as I/O failures. Use elapsed time to distinguish the two.
             stage_deadline = min(deadline, clock() + _INITIALIZE_S)  # _open_chat initialization budget
-            chat = open_chat(endpoint, workspace=WORKSPACE, model=model, cancel=cancel,
+            chat = open_chat(endpoint, workspace=WORKSPACE, model=model, effort=effort, cancel=cancel,
                              case_timeout_s=deadline - clock(), max_turns=3, max_images=0)
             started = clock()
             if started >= deadline:
@@ -122,7 +122,9 @@ def child_main(stdin=None, stdout=None, *, timeout=VERIFY_TIMEOUT, connection=_r
         try:
             request = decode_object(raw) if len(raw) <= _MESSAGE_LIMIT else {}
             model = request.get("model")
-            if request.keys() != {"model"} or not isinstance(model, str) or not MODEL_RE.fullmatch(model):
+            effort = request.get("effort")
+            if (request.keys() != {"model", "effort"} or not isinstance(model, str) or not MODEL_RE.fullmatch(model)
+                    or (effort is not None and (not isinstance(effort, str) or effort not in EFFORT_VALUES))):
                 raise RemoteError("bad_format")
         except RemoteError:
             check = "invalid_reply"
@@ -135,7 +137,7 @@ def child_main(stdin=None, stdout=None, *, timeout=VERIFY_TIMEOUT, connection=_r
             except (KeyError, OSError):
                 check = "network"
             else:
-                check = _smoke(model, timeout=timeout, connection=connection, open_chat=open_chat, clock=clock)
+                check = _smoke(model, effort, timeout=timeout, connection=connection, open_chat=open_chat, clock=clock)
         answer = {"ok": True} if check is None else {"ok": False, "check": check}
         stdout.write(json.dumps(answer, separators=(",", ":")).encode("ascii") + b"\n")
         stdout.flush()
@@ -167,10 +169,10 @@ def run_child(payload, *, wait=_CHILD_WAIT):
     return output[:_MESSAGE_LIMIT + 1]
 
 
-def verify_model(model, runner):
-    """Return a fixed smoke failure check, or None when the child verified the model."""
+def verify_model(model, effort, runner):
+    """Return a fixed smoke failure check, or None when the child verified the choice."""
     try:
-        raw = runner(json.dumps({"model": model}).encode("ascii"))
+        raw = runner(json.dumps({"model": model, "effort": effort}).encode("ascii"))
     except TimeoutError:
         return "timeout"
     except OSError:

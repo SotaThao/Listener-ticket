@@ -79,6 +79,7 @@ _METHODS = frozenset({"initialize", "account/read", "thread/start", "turn/start"
 # pass the config check.
 MODEL_PATTERN = r"[A-Za-z0-9._:-]{1,128}"
 MODEL_RE = re.compile(MODEL_PATTERN)
+EFFORT_VALUES = ("low", "medium", "high")
 _LABEL = re.compile(r"[A-Za-z0-9_./-]{1,64}")
 _IMAGE_MIMES = frozenset({"image/png", "image/jpeg", "image/gif", "image/webp"})
 _MAX_INPUT_ITEMS = 8
@@ -151,6 +152,11 @@ def _turn_start(params):
         raise _Invalid()
     rebuilt = {"threadId": thread, "input": [_input_item(item) for item in items],
                "approvalPolicy": "never", "sandboxPolicy": dict(_SANDBOX_POLICY)}
+    if "effort" in params:
+        effort = params["effort"]
+        if type(effort) is not str or effort not in EFFORT_VALUES:
+            raise _Invalid()
+        rebuilt["effort"] = effort
     if "outputSchema" in params:
         if type(params["outputSchema"]) is not dict:
             raise _Invalid()

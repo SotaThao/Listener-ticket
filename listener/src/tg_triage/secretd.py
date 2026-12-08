@@ -17,7 +17,8 @@ import threading
 import time
 
 from .codex_auth import DEFAULT_STATE, CodexAuth, CodexState
-from .codex_model import CODEX_MODEL_NAME, effective_model
+from .codex_app_relay import EFFORT_VALUES
+from .codex_model import CODEX_MODEL_NAME, effective_model, format_choice, parse_choice
 from .codex_model_smoke import run_child as run_model_child, verify_model
 from .config import MODEL_RE, ConfigError, load_secrets_setup, secret_model_status
 from .secret_ipc import (ADMIN_GROUP, DEFAULT_SOCKET, MAX_CODEX_FRAME, Peer, RemoteError, VERSION, WRITE_NAMES,
@@ -71,13 +72,15 @@ class Jobs:
                     restored INTEGER NOT NULL DEFAULT 0,
                     result_code TEXT, result_pid INTEGER, recovery INTEGER NOT NULL DEFAULT 0,
                     audit_dev TEXT NOT NULL, audit_inode TEXT NOT NULL, audit_offset INTEGER NOT NULL,
-                    model TEXT
+                    model TEXT, effort TEXT
                 );
                 CREATE INDEX IF NOT EXISTS jobs_admission ON jobs(started);
             """)
             db.execute("BEGIN IMMEDIATE")
-            if "model" not in {column["name"] for column in db.execute("PRAGMA table_info(jobs)")}:
-                db.execute("ALTER TABLE jobs ADD COLUMN model TEXT")
+            columns = {column["name"] for column in db.execute("PRAGMA table_info(jobs)")}
+            for field in ("model", "effort"):
+                if field not in columns:
+                    db.execute(f"ALTER TABLE jobs ADD COLUMN {field} TEXT")
             db.commit()
 
     def connect(self):
@@ -129,12 +132,14 @@ class Jobs:
         return row["finished"] is not None and (
             not row["intent"] or self.clock() - row["finished"] >= _JOB_TTL)
 
-    def admit(self, job_id, name, action, actor, intent, fd, checked, *, model=None):
+    def admit(self, job_id, name, action, actor, intent, fd, checked, *, model=None, effort=None):
         if name == CODEX_MODEL_NAME:
             if not isinstance(model, str) or not MODEL_RE.fullmatch(model):
                 raise ValueError("invalid public job model")
+            if effort is not None and (not isinstance(effort, str) or effort not in EFFORT_VALUES):
+                raise ValueError("invalid public job effort")
         else:
-            model = None
+            model, effort = None, None
         info = os.fstat(fd)
         wall = self.clock()
         # The store writer serializes admission with CLI and deploy. SQLite
@@ -148,15 +153,16 @@ class Jobs:
             if row[0] >= _QUOTA_LIMIT:
                 raise RemoteError("rate_limited", min(_QUOTA_WINDOW, max(1, math.ceil(row[1] + _QUOTA_WINDOW - wall))))
             db.execute("""
-                UPDATE jobs SET intent='', name='', action='', actor='', checked=NULL, result_pid=NULL, model=NULL
+                UPDATE jobs SET intent='', name='', action='', actor='', checked=NULL, result_pid=NULL,
+                                model=NULL, effort=NULL
                 WHERE finished<=? AND recovery=0 AND intent!=''
             """, (wall - _JOB_TTL,))
             db.execute("""
                 INSERT INTO jobs (id, name, action, actor, intent, started, checked,
-                                  audit_dev, audit_inode, audit_offset, model)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                  audit_dev, audit_inode, audit_offset, model, effort)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (job_id, name, action, actor, intent, now, checked,
-                  str(info.st_dev), str(info.st_ino), info.st_size, model))
+                  str(info.st_dev), str(info.st_ino), info.st_size, model, effort))
             db.commit()
 
     def progress(self, job_id, phase, *, stored=None, check=None, may_have_changed=False, restored=False, result=None):
@@ -267,14 +273,16 @@ class SecretDaemon:
         app = repro.app_server
         current = effective_model(app, self.store)
         try:
-            previous = self.store.previous_model()
+            previous, previous_effort = self.store.previous_choice()
         except SecretError:
-            previous = None
+            previous, previous_effort = None, None
         return {"transport": repro.transport, "default": app.model,
-                "allowed": list(getattr(app, "models", (app.model,))), "selected": current.selected,
+                "default_effort": app.effort, "efforts": list(app.efforts),
+                "allowed": list(app.models), "selected": current.selected, "selected_effort": current.selected_effort,
                 "selected_state": current.state, "effective": current.model,
+                "effective_effort": current.effort,
                 "updated_at": self.store.model_updated_at() if current.state != "none" else None,
-                "previous": previous}
+                "previous": previous, "previous_effort": previous_effort}
 
     def _lookup(self, job_id, *, intent=None):
         row = self.jobs.row(job_id)
@@ -286,7 +294,7 @@ class SecretDaemon:
             raise RemoteError("idempotency_conflict")
         return {"job": self.jobs.public(row)}
 
-    def _guard(self, action, args, config, *, value=None, before_restart=False, admission=False):
+    def _guard(self, action, args, config, *, choice=None, before_restart=False, admission=False):
         name = args["name"]
         if name == CODEX_NAME and self.codex is None:
             raise RemoteError("write_not_ready")
@@ -311,12 +319,14 @@ class SecretDaemon:
                     raise RemoteError("model_changed")
                 if action == "rollback":
                     try:
-                        value = self.store.previous_model()
+                        choice = self.store.previous_choice()
                     except SecretError:
                         raise RemoteError("previous_invalid") from None
-                if value not in getattr(repro.app_server, "models", (repro.app_server.model,)):
+                model, effort = choice
+                if (model not in repro.app_server.models
+                        or (effort is not None and effort not in repro.app_server.efforts)):
                     raise RemoteError("previous_invalid" if action == "rollback" else "model_changed")
-                return value
+                return choice
         if args["restart"]:
             budget = rotation.IPC_SHOW_TIMEOUT if admission else rotation.SHOW_TIMEOUT
             current = rotation.bot_status(self.unit_run, timeout=budget)
@@ -374,19 +384,24 @@ class SecretDaemon:
                 if found is not None:
                     return found
                 config, env = self._setup()
-                guarded = self._guard(action, params, config, value=args.get("value"), admission=True)
-                model = guarded if args["name"] == CODEX_MODEL_NAME else None
+                value = args.get("value")
+                is_model = args["name"] == CODEX_MODEL_NAME
+                choice = parse_choice(value) if is_model and action == "set" else None
+                guarded = self._guard(action, params, config, choice=choice, admission=True)
+                model, effort = guarded if is_model else (None, None)
+                if choice is not None:
+                    value = format_choice(*choice)
                 peer_check()
                 if self.stop.is_set():
                     raise RemoteError("write_not_ready")
                 # codex-auth is always verified: the child cannot install an unverified account.
                 self.jobs.admit(key, args["name"], action, args["actor"], intent, fd,
                                 ("pending" if args["verify"] or args["name"] == CODEX_NAME else "skipped")
-                                if action == "set" else None, model=model)
+                                if action == "set" else None, model=model, effort=effort)
                 ack = self._lookup(key)
                 lock = stack.pop_all()
                 worker = threading.Thread(target=self._run, name="secretd-writer", args=(
-                    lock, fd, key, action, params, args["actor"], args.get("value"), config, env,
+                    lock, fd, key, action, params, args["actor"], value, config, env, model, effort,
                 ))
                 try:
                     worker.start()
@@ -398,9 +413,10 @@ class SecretDaemon:
         finally:
             self.admission.release()
 
-    def _run(self, lock, fd, key, action, params, actor, value, config, env):
+    def _run(self, lock, fd, key, action, params, actor, value, config, env, model, effort):
         name = params["name"]
-        model = value if name == CODEX_MODEL_NAME else None
+        inherits_effort = name == CODEX_MODEL_NAME and action == "set" and effort is None
+        smoke_effort = config.code_repro.app_server.effort if inherits_effort else effort
         with lock:
             def progress(phase, **kwargs):
                 try:
@@ -416,7 +432,7 @@ class SecretDaemon:
                 def probe(secret_name, raw):
                     update("verifying")
                     if secret_name == CODEX_MODEL_NAME:
-                        check = verify_model(raw, self.model_runner)
+                        check = verify_model(model, smoke_effort, self.model_runner)
                         if check is not None:
                             raise rotation.VerifyFailed(check)
                         return "verified"
@@ -436,7 +452,9 @@ class SecretDaemon:
                         current, _ = self._setup()
                     except (ConfigError, OSError, RemoteError, SecretError):
                         raise RemoteError("model_changed") from None
-                return self._guard(action, params, current, value=model, **options)
+                    if inherits_effort and current.code_repro.app_server.effort != smoke_effort:
+                        raise RemoteError("model_changed")
+                return self._guard(action, params, current, choice=(model, effort), **options)
 
             try:
                 if name == CODEX_NAME:
@@ -449,7 +467,7 @@ class SecretDaemon:
                         self.store, fd, action=action, name=name, actor=actor, source="ui",
                         restart=params["restart"], validate=lambda: self.check_config(env),
                         run_restart=self.restart, check_guard=guard,
-                        make_candidate=candidate, progress=progress, event_id=key, model=model,
+                        make_candidate=candidate, progress=progress, event_id=key, model=model, effort=effort,
                     )
                 self.jobs.finish(key, result)
             except (Exception, KeyboardInterrupt):
@@ -481,7 +499,8 @@ class SecretDaemon:
                 else "recovery_required" if job["may_have_changed"] else "interrupted_no_change")
         try:
             self.store.audit(fd, action=job["action"], name=job["name"], actor=job["actor"],
-                             source="ui", restart_result=code, outcome=code, event_id=key, model=job["model"])
+                             source="ui", restart_result=code, outcome=code, event_id=key,
+                             model=job["model"], effort=job["effort"])
         except (OSError, KeyboardInterrupt):
             code = "recovery_required"
         self.jobs.finish(key, rotation.Outcome(code, check=job["checked"]))
@@ -600,7 +619,7 @@ def _ack_recovery(store, jobs, job_id):
             if entry is None:
                 store.audit(fd, action=row["action"], name=row["name"], actor=row["actor"],
                             source="ui", restart_result="recovery_required", event_id=job_id,
-                            outcome="recovery_required", model=row["model"])
+                            outcome="recovery_required", model=row["model"], effort=row["effort"])
         jobs.acknowledge(job_id)
     return 0
 

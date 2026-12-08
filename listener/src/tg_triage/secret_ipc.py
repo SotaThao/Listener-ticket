@@ -13,7 +13,7 @@ import struct
 import sys
 import time
 
-from .codex_model import CODEX_MODEL_NAME
+from .codex_model import CODEX_MODEL_NAME, parse_choice
 from .secrets_store import AUDIT_BLOCK_MESSAGES, CODEX_NAME, parse_expiry
 
 
@@ -153,12 +153,12 @@ def validate_args(op, args):
     if type(args["verify"]) is not bool:
         raise RemoteError("bad_request")
     if name == CODEX_MODEL_NAME:
-        from .config import MODEL_RE
-
         if not args["verify"]:
             raise RemoteError("bad_request")
-        if not MODEL_RE.fullmatch(value):
-            raise RemoteError("bad_format")
+        try:
+            parse_choice(value)
+        except ValueError:
+            raise RemoteError("bad_format") from None
 
 
 def decode_request(frame):

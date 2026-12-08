@@ -25,12 +25,12 @@ from unittest.mock import Mock, patch
 from types import SimpleNamespace
 
 from tg_triage.code_repro_turn import MAX_CALLS_PER_ROUND, _MAX_IMAGE_BASE64, run_turn
-from tg_triage.codex_app_relay import GATE_BUSY_CODE, GATE_ERROR_CODE, GATE_WAIT_S, LOCKED_CONFIG
+from tg_triage.codex_app_relay import EFFORT_VALUES, GATE_BUSY_CODE, GATE_ERROR_CODE, GATE_WAIT_S, LOCKED_CONFIG
 from tg_triage.codex_app_server import (
-    HANDSHAKE_BUDGET_S, _ECHO_SLACK, _ESCAPE_SLACK, _FINAL_SCHEMA, _FRAME_LIMIT, _INITIALIZE_S, _IO_TIMEOUT_S,
+    HANDSHAKE_BUDGET_S, _ECHO_SLACK, _ESCAPE_SLACK, _FINAL_SCHEMA, _FRAME_LIMIT, _ID_MARGIN, _INITIALIZE_S, _IO_TIMEOUT_S,
     _LEAD_RESERVE, _MARK, _OMITTED_IMAGE, _PACKET_LIMIT, _QUEUE_LIMIT, _RESPONSE_LIMIT, _STEP_SCHEMA,
     _THREAD_CONFIG, _TURN_TIMEOUT_S, _Rpc, _check_peer, _check_socket_path, _open_chat, _rpc_error,
-    _rpc_error_kind, _turn_error_kind, _validated, connect_app_server_chat,
+    _frame_reserve, _json, _rpc_error_kind, _turn_error_kind, _validated, connect_app_server_chat,
 )
 from tg_triage.router_transport import RouterError, RouterReply, ToolCall
 from tests.test_code_repro_turn import PATH, _Case, _Tools, matched
@@ -191,13 +191,13 @@ class AppServerCase(TestCase):
             server.connection.close()
             server.join(2)
 
-    def open(self, script=(), *, account=ACCOUNT, case_timeout_s=120, max_turns=8, max_images=2):
+    def open(self, script=(), *, account=ACCOUNT, case_timeout_s=120, max_turns=8, max_images=2, effort=None):
         client, connection = socket.socketpair()
         server = FakeAppServer(connection, script, account=account)
         self.pairs.append((server, client))
         server.start()
         chat = _open_chat(client, workspace=WORKSPACE, model=MODEL, cancel=self.cancel,
-                          case_timeout_s=case_timeout_s, max_turns=max_turns, max_images=max_images)
+                          case_timeout_s=case_timeout_s, max_turns=max_turns, max_images=max_images, effort=effort)
         return chat, server
 
     def ask(self, chat, history=None, *, choice="auto", timeout=10, cancel=None):
@@ -235,6 +235,7 @@ class HandshakeTests(AppServerCase):
             "relative workspace": dict(socket_path=SOCKET, **{**good, "workspace": "workspace"}),
             "blank model": dict(socket_path=SOCKET, **{**good, "model": "  "}),
             "non-string model": dict(socket_path=SOCKET, **{**good, "model": None}),
+            "unknown effort": dict(socket_path=SOCKET, effort="xhigh", **good),
             "cancel without is_set": dict(socket_path=SOCKET, **{**good, "cancel": object()}),
             "timeout at lower bound": dict(socket_path=SOCKET, case_timeout_s=10, **good),
             "timeout under two turns": dict(socket_path=SOCKET, case_timeout_s=109.9, **good),
@@ -285,6 +286,16 @@ class HandshakeTests(AppServerCase):
                 check(model=model)
             self.assertEqual("invalid_endpoint", caught.exception.kind)
 
+    def test_effort_accepts_none_or_an_allowlisted_string(self):
+        args = (SOCKET, WORKSPACE, MODEL, self.cancel, 135, 8, 2)
+        for effort in (None, "low", "medium", "high"):
+            with self.subTest(effort=effort):
+                self.assertEqual((SOCKET, WORKSPACE), _validated(*args, effort=effort))
+        for effort in ("", "xhigh", "HIGH", 3, ["low"]):
+            with self.subTest(effort=effort), self.assertRaises(RouterError) as caught:
+                _validated(*args, effort=effort)
+            self.assertEqual("invalid_endpoint", caught.exception.kind)
+
     def test_cancel_before_connect(self):
         self.cancel.set()
         with self.assertRaises(RouterError) as caught:
@@ -314,11 +325,13 @@ class HandshakeTests(AppServerCase):
             with patch("tg_triage.codex_app_server._check_socket_path"), \
                     patch("tg_triage.codex_app_server._check_peer"), \
                     connect_app_server_chat(path, workspace=WORKSPACE, model=MODEL, cancel=self.cancel,
-                                            case_timeout_s=120, max_turns=5, max_images=1) as chat:
+                                            case_timeout_s=120, max_turns=5, max_images=1, effort="medium") as chat:
+                self.assertEqual(chat.effort, "medium")
                 reply = self.ask(chat)
             thread.join(2)
         self.assertEqual(reply.tool_calls, (ToolCall("codex_1_0", "read_file", '{"path": "a.cs"}'),))
         self.assertEqual(accepted[0].sent("thread/start")[0]["cwd"], WORKSPACE)
+        self.assertEqual(accepted[0].sent("turn/start")[0]["effort"], "medium")
 
 
 class TurnTests(AppServerCase):
@@ -341,6 +354,9 @@ class TurnTests(AppServerCase):
         self.assertIs(_THREAD_CONFIG, LOCKED_CONFIG)
         turn = server.sent("turn/start")[0]
         self.assertEqual(turn["outputSchema"], _STEP_SCHEMA)
+        self.assertIsNone(chat.effort)
+        self.assertNotIn("effort", turn)
+        self.assertNotIn("effort", thread)
         self.assertEqual(turn["sandboxPolicy"], {"type": "readOnly", "networkAccess": False})
         # Only whitelisted read-only host tools are offered; run_shell was registered but is not one.
         offered = json.loads(server.packet())["tools"]
@@ -671,10 +687,20 @@ class FrameBudgetTests(AppServerCase):
     def test_escape_slack_leaves_room_between_the_packet_and_the_frame_ceilings(self):
         self.assertTrue(0 < _ESCAPE_SLACK < _FRAME_LIMIT - _PACKET_LIMIT)
 
+    def test_frame_reserve_counts_the_exact_overhead_of_the_longest_allowed_effort(self):
+        with patch("tg_triage.codex_app_server._json", wraps=_json) as encode:
+            reserve = _frame_reserve()
+        frame, = (args[0] for args, _ in encode.call_args_list
+                  if isinstance(args[0], dict) and args[0].get("method") == "turn/start")
+        self.assertEqual(frame["params"]["effort"], max(EFFORT_VALUES, key=len))
+        wording = max(len(_json(args[0]).encode("utf-8")) for args, _ in encode.call_args_list
+                      if isinstance(args[0], str))
+        self.assertEqual(reserve, len(_json(frame).encode("utf-8")) + 1 + wording + _ID_MARGIN)
+
     def test_packets_measured_within_the_budget_are_sent_inside_the_frame_ceiling(self):
         for fragment in self.FRAGMENTS:
             with self.subTest(fragment=fragment):
-                chat, server = self.open([step(("read_file", {"path": "a"}))])
+                chat, server = self.open([step(("read_file", {"path": "a"}))], effort=max(EFFORT_VALUES, key=len))
                 count = self.largest_within_budget(chat, fragment)
                 history = self.history(fragment, count)
                 self.assertGreater(count, 1000)

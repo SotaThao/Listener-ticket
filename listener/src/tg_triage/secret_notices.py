@@ -75,7 +75,7 @@ def _event(data):
     except (ValueError, OverflowError):
         return None
     return {"v": 1, "event_id": event_id, "ts": stamp, "name": name, "actor": actor,
-            "outcome": outcome, **_audit_model_field(name, data.get("model"))}
+            "outcome": outcome, **_audit_model_field(name, data.get("model"), data.get("effort"))}
 
 
 def _tglistener_gid():
@@ -151,7 +151,7 @@ def _read_event(path, gid):
     with _read(path, mode=0o640, gid=gid) as stream:
         raw = stream.read(MAX_NOTICE_BYTES + 1)
     data = _decode(raw) if len(raw) <= MAX_NOTICE_BYTES else None
-    if (not isinstance(data, dict) or data.keys() - {"model"} != _FIELDS
+    if (not isinstance(data, dict) or data.keys() - {"model", "effort"} != _FIELDS
             or type(data["v"]) is not int or data["v"] != 1):
         return None
     event = _event(data)
@@ -319,9 +319,9 @@ def _text(event):
     subject = f"Key {name}"
     if name == CODEX_MODEL_NAME:
         subject = CATALOG[name]
-        fields = _audit_model_field(name, event.get("model"))
+        fields = _audit_model_field(name, event.get("model"), event.get("effort"))
         if fields:
-            subject += f" ({fields['model']})"
+            subject += f" ({' · '.join(fields.values())})"
     return f"{subject} · {actor} · {label}"
 
 

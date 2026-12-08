@@ -336,7 +336,7 @@ def rotate_codex(store, audit, codex, *, action, actor, value=None, progress=_no
 
 def rotate(store, audit, *, action, name, actor, source, restart=False, validate=_noop,
            run_restart=restart_unit, check_guard=_noop, make_candidate=None, progress=_noop, event_id=None,
-           model=None):
+           model=None, effort=None):
     """Caller holds the store writer until this call (including audit) returns."""
     event_id = event_id or str(uuid4())
     unit = ADMIN_UNIT if name == "admin-password" else BOT_UNIT
@@ -363,7 +363,7 @@ def rotate(store, audit, *, action, name, actor, source, restart=False, validate
             length=length if source != "ui" else None,
             restart_result=_LEGACY_RESULTS.get(result.code, result.code),
             error_type=result.error_type, event_id=event_id, outcome=result.code,
-            **({"model": model} if name == CODEX_MODEL_NAME else {}),
+            **({"model": model, "effort": effort} if name == CODEX_MODEL_NAME else {}),
         )
 
     try:
@@ -380,8 +380,8 @@ def rotate(store, audit, *, action, name, actor, source, restart=False, validate
                 outcome = Outcome("verify_failed", check="failed")
         if outcome is None:
             guarded = check_guard()
-            if name == CODEX_MODEL_NAME and action == "rollback":
-                model = guarded
+            if name == CODEX_MODEL_NAME and action == "rollback" and guarded is not None:
+                model, effort = guarded
             progress("saving", may_have_changed=True, check=check)
             if action == "set":
                 snapshot = store.set(name, candidate.value, actor=actor, source=source, expires_at=candidate.expires_at)

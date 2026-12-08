@@ -31,7 +31,7 @@ import time
 from .code_repro_turn import (
     MAX_CALLS_PER_ROUND, _IMAGE_DATA, _IMAGE_MIMES, _MAX_IMAGE_BASE64, _NOT_FOUND_RULE, _object,
 )
-from .codex_app_relay import GATE_BUSY_CODE, LOCKED_CONFIG, MODEL_RE
+from .codex_app_relay import EFFORT_VALUES, GATE_BUSY_CODE, LOCKED_CONFIG, MODEL_RE
 from .router_transport import RouterError, RouterReply, ToolCall
 
 
@@ -137,6 +137,7 @@ def _frame_reserve():
     shell = {"id": 10 ** 9, "method": "turn/start", "params": {
         "threadId": "", "input": [{"type": "text", "text": ""}], "approvalPolicy": "never",
         "sandboxPolicy": {"type": "readOnly", "networkAccess": False},
+        "effort": max(EFFORT_VALUES, key=len),
         "outputSchema": max(_FINAL_SCHEMA, _STEP_SCHEMA, key=lambda schema: len(_json(schema)))}}
     wording = max(len(_json(_INTRO + shape + _MARK).encode("utf-8")) for shape in (_CONCLUDE, _STEP))
     return len(_json(shell).encode("utf-8")) + 1 + wording + _ID_MARGIN
@@ -347,7 +348,7 @@ class _Rpc:
         if not self.invoke("account/read", {"refreshToken": False}, deadline).get("account"):
             raise RouterError("auth")
 
-    def answer(self, request, schema, *, images=(), workspace, model, deadline):
+    def answer(self, request, schema, *, images=(), workspace, model, deadline, effort=None):
         # What a failed earlier call left queued belongs to a turn nobody waits for any more; it
         # must not count against this call's line and byte ceilings.
         self._notifications.clear()
@@ -359,13 +360,16 @@ class _Rpc:
         size = sum(len(url) for url in images)
         self._allowance = size + _ECHO_SLACK
         try:
-            turn = self.invoke("turn/start", {
+            params = {
                 "threadId": thread,
                 "input": [{"type": "text", "text": request},
                           *({"type": "image", "url": url} for url in images)],
                 "approvalPolicy": "never", "sandboxPolicy": {"type": "readOnly", "networkAccess": False},
                 "outputSchema": schema,
-            }, deadline, extra=size + _IMAGE_FRAME * len(images))["turn"]["id"]
+            }
+            if effort is not None:
+                params["effort"] = effort
+            turn = self.invoke("turn/start", params, deadline, extra=size + _IMAGE_FRAME * len(images))["turn"]["id"]
             return self._await_turn(thread, turn, deadline)
         finally:
             self._allowance = 0
@@ -403,10 +407,11 @@ class _Chat:
 
     max_request_bytes = _PACKET_LIMIT - _LEAD_RESERVE
 
-    def __init__(self, client, workspace, model, deadline, *, max_turns, max_images):
+    def __init__(self, client, workspace, model, deadline, *, max_turns, max_images, effort=None):
         self._client = client
         self._workspace = workspace
         self._model = model
+        self.effort = effort
         self._deadline = deadline
         self._max_turns = max_turns
         self._finalize_at = max(1, max_turns - 2)
@@ -454,7 +459,7 @@ class _Chat:
         try:
             answer = self._client.answer(
                 request, _FINAL_SCHEMA if concluding else _STEP_SCHEMA,
-                images=images, workspace=self._workspace, model=self._model, deadline=deadline,
+                images=images, workspace=self._workspace, model=self._model, deadline=deadline, effort=self.effort,
             )
             if concluding:
                 if set(answer) != set(_FINAL_SCHEMA["required"]):
@@ -494,7 +499,7 @@ class _Chat:
         return tuple(calls), content
 
 
-def _validated(socket_path, workspace, model, cancel, case_timeout_s, max_turns, max_images):
+def _validated(socket_path, workspace, model, cancel, case_timeout_s, max_turns, max_images, effort=None):
     try:
         path, directory = os.fspath(socket_path), os.fspath(workspace)
     except TypeError:
@@ -502,6 +507,7 @@ def _validated(socket_path, workspace, model, cancel, case_timeout_s, max_turns,
     if (type(path) is not str or type(directory) is not str or "\0" in path or "\0" in directory
             or not PurePosixPath(path).is_absolute() or not PurePosixPath(directory).is_absolute()
             or type(model) is not str or not MODEL_RE.fullmatch(model)
+            or (effort is not None and (type(effort) is not str or effort not in EFFORT_VALUES))
             or not callable(getattr(cancel, "is_set", None))
             or type(case_timeout_s) not in (int, float) or not math.isfinite(case_timeout_s)
             # The case must outlast two full turns: below that, the first turn could consume the
@@ -513,7 +519,7 @@ def _validated(socket_path, workspace, model, cancel, case_timeout_s, max_turns,
     return path, directory
 
 
-def _open_chat(endpoint, *, workspace, model, cancel, case_timeout_s, max_turns, max_images):
+def _open_chat(endpoint, *, workspace, model, cancel, case_timeout_s, max_turns, max_images, effort=None):
     """Run the handshake on an already connected endpoint and return the case chat."""
     try:
         endpoint.settimeout(_IO_TIMEOUT_S)
@@ -524,7 +530,7 @@ def _open_chat(endpoint, *, workspace, model, cancel, case_timeout_s, max_turns,
         raise RouterError("transient") from None
     except (ValueError, KeyError, TypeError, RecursionError, UnicodeError):
         raise RouterError("schema") from None
-    return _Chat(client, workspace, model, deadline, max_turns=max_turns, max_images=max_images)
+    return _Chat(client, workspace, model, deadline, max_turns=max_turns, max_images=max_images, effort=effort)
 
 
 def _check_socket_path(path):
@@ -568,9 +574,9 @@ def _check_peer(endpoint):
 
 @contextmanager
 def connect_app_server_chat(socket_path, *, workspace, model, cancel,
-                            case_timeout_s=135, max_turns=8, max_images=2):
+                            case_timeout_s=135, max_turns=8, max_images=2, effort=None):
     """Bind one Code Repro case to an operator-configured App Server relay socket."""
-    path, directory = _validated(socket_path, workspace, model, cancel, case_timeout_s, max_turns, max_images)
+    path, directory = _validated(socket_path, workspace, model, cancel, case_timeout_s, max_turns, max_images, effort)
     if cancel.is_set():
         raise RouterError("cancelled")
     if not hasattr(socket, "AF_UNIX"):
@@ -588,5 +594,5 @@ def connect_app_server_chat(socket_path, *, workspace, model, cancel,
             raise RouterError("transient") from None
         _check_peer(endpoint)
         chat = _open_chat(endpoint, workspace=directory, model=model, cancel=cancel,
-                          case_timeout_s=case_timeout_s, max_turns=max_turns, max_images=max_images)
+                          case_timeout_s=case_timeout_s, max_turns=max_turns, max_images=max_images, effort=effort)
         yield chat

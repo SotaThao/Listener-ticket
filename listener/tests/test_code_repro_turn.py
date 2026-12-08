@@ -166,6 +166,28 @@ class ModelTraceIntegrationTests(TraceBase):
         rows = self.rows("classification_model_calls", "seq")
         self.assertEqual([(row["seq"], row["link"], row["error_class"], row["timeout_s"]) for row in rows],
                          [(1, "router", "auth", 1), (2, "router", None, 1), (3, "router", None, 1)])
+        trace.close(outcome.outcome)
+        self.assertIsNone(self.run_row()["effort"])
+
+    def test_app_server_trace_receives_effort_on_success_and_failure(self):
+        class AppServerChat(_Declared):
+            trace_provider = "codex_app_server"
+            trace_effort = "medium"
+
+        for replies, expected in (
+            ([calls(("read_file", {"path": PATH})), matched()], "ok"),
+            ([RouterError("auth")], "router_failure"),
+        ):
+            with self.subTest(outcome=expected):
+                tools = _Tools()
+                tools.trace = self.open()
+                outcome = run_turn(_Case(), tools, knowledge=SimpleNamespace(guidance="", mode="pack"),
+                                   models=("fixture",), timeout_s=1, stall_rounds=3,
+                                   cancel=Event(), chat=AppServerChat(replies, MAX_REQUEST_BYTES))
+                self.assertEqual(expected, outcome.outcome)
+                tools.trace.close(outcome.outcome)
+                row = next(row for row in self.rows("classification_runs") if row["run_id"] == tools.trace.run_id)
+                self.assertEqual(("codex_app_server", "medium"), (row["provider"], row["effort"]))
 
 
 class StaticTurnTests(TestCase):
