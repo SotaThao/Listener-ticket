@@ -17,7 +17,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .secret_ipc import OUTCOMES, valid_id
-from .secrets_store import CATALOG, CODEX_NAME, _ACTOR
+from .codex_model import CODEX_MODEL_NAME
+from .secrets_store import CATALOG, CODEX_NAME, _ACTOR, _audit_model_field
 
 OUTBOX = Path("/var/lib/tg-triage-secret-notices")
 RECEIPT_NAME = "secret-notice-receipts.sqlite3"
@@ -73,7 +74,7 @@ def _event(data):
     except (ValueError, OverflowError):
         return None
     return {"v": 1, "event_id": event_id, "ts": stamp, "name": name, "actor": actor,
-            "outcome": outcome}
+            "outcome": outcome, **_audit_model_field(name, data.get("model"))}
 
 
 def _tglistener_gid():
@@ -149,11 +150,12 @@ def _read_event(path, gid):
     with _read(path, mode=0o640, gid=gid) as stream:
         raw = stream.read(MAX_NOTICE_BYTES + 1)
     data = _decode(raw) if len(raw) <= MAX_NOTICE_BYTES else None
-    if (not isinstance(data, dict) or data.keys() != _FIELDS
+    if (not isinstance(data, dict) or data.keys() - {"model"} != _FIELDS
             or type(data["v"]) is not int or data["v"] != 1):
         return None
     event = _event(data)
-    return event if event is not None and event["event_id"] + ".json" == path.name else None
+    return event if (event is not None and event.keys() == data.keys()
+                     and event["event_id"] + ".json" == path.name) else None
 
 
 def publish(event, root=OUTBOX):
@@ -311,9 +313,15 @@ def _text(event):
     actor = event["actor"].replace("@", "＠")
     name, outcome = event["name"], event["outcome"]
     label = OUTCOME_LABELS[outcome]
-    if name == CODEX_NAME and outcome == "saved_next_start":
+    if name in (CODEX_NAME, CODEX_MODEL_NAME) and outcome == "saved_next_start":
         label = "Đã lưu, áp dụng ở kết nối App Server kế tiếp"
-    return f"Key {name} · {actor} · {label}"
+    subject = f"Key {name}"
+    if name == CODEX_MODEL_NAME:
+        subject = CATALOG[name]
+        fields = _audit_model_field(name, event.get("model"))
+        if fields:
+            subject += f" ({fields['model']})"
+    return f"{subject} · {actor} · {label}"
 
 
 async def deliver_batch(root, receipts, send, connected, stop, *, timeout):

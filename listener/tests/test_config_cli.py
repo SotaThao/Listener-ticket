@@ -14,6 +14,7 @@ from tg_triage import secrets_store
 from tg_triage.code_sync_status import DEFAULT_STATUS
 from tg_triage.code_tools import ALLOWED_REFS, GITHUB_REPOS, TARGETS
 from tg_triage import codex_app_relay, codex_app_server
+from tg_triage.codex_model import CODEX_MODEL_NAME
 from tg_triage import config as config_module
 from tg_triage.config import ConfigError, load_config
 from tg_triage.models import Decision
@@ -194,7 +195,8 @@ max_images = 0
         shown = value.redacted()["code_repro"]
         self.assertEqual("app_server", shown["transport"])
         self.assertEqual({"socket": "/run/fixture/app.sock", "workspace": "/var/lib/fixture-workspace",
-                          "model": "fixture-model-1", "case_timeout_s": 110.5, "max_turns": 12, "max_images": 0},
+                          "model": "fixture-model-1", "models": ("fixture-model-1",),
+                          "case_timeout_s": 110.5, "max_turns": 12, "max_images": 0},
                          shown["app_server"])
         # The model of the router path keeps its own two-model validator.
         self.assertEqual(("cx/gpt-6.1-sol", "ag/gemini-3.8-flash-medium"), c.models)
@@ -268,6 +270,26 @@ max_images = 4
         text = EXAMPLE.read_text(encoding='utf8') + f'\n[code_repro]\ntransport = "{transport}"\n[code_repro.app_server]\n{body}'
         return self.load_text(text).code_repro.app_server
 
+    def test_app_server_models_default_to_the_configured_model(self):
+        app = self.app_server_with('model = "fixture-model-1"\n')
+        self.assertEqual(("fixture-model-1",), app.models)
+
+    def test_app_server_models_accept_eight_distinct_ids_in_order(self):
+        models = tuple(f"fixture-model-{index}" for index in range(8))
+        app = self.app_server_with(f'model = "fixture-model-1"\nmodels = {json.dumps(models)}\n')
+        self.assertEqual(models, app.models)
+
+    def test_app_server_models_reject_invalid_lists_without_echo(self):
+        for value in (
+            '"private-id"', "[]", '["default", "default"]', '["default", "private/id"]',
+            '["default", 5]', '["private-id"]',
+            json.dumps(["default", *(f"private-{index}" for index in range(8))]),
+        ):
+            with self.subTest(value=value), self.assertRaises(ConfigError) as caught:
+                self.app_server_with(f'model = "default"\nmodels = {value}\n')
+            self.assertTrue(str(caught.exception).startswith("code_repro.app_server.models:"))
+            self.assertNotIn("private", str(caught.exception))
+
     def test_case_timeout_must_outlast_two_turns_and_stay_within_the_ceiling(self):
         ok_model = 'model = "fixture-model-1"\n'
         self.assertEqual(110, 2 * codex_app_server._TURN_TIMEOUT_S)
@@ -304,7 +326,10 @@ max_images = 4
     def test_router_transport_keeps_an_empty_app_server_model(self):
         for body in ("", 'model = ""\n'):
             with self.subTest(body=body):
-                self.assertEqual("", self.app_server_with(body, transport="router").model)
+                app = self.app_server_with(body, transport="router")
+                self.assertEqual(("", ("",)), (app.model, app.models))
+        app = self.app_server_with('models = ["fixture-model-1"]\n', transport="router")
+        self.assertEqual(("", ("fixture-model-1",)), (app.model, app.models))
 
     def test_app_server_transport_does_not_need_router_key_when_assistant_is_off(self):
         value = self.load_text(EXAMPLE.read_text(encoding='utf8') + """
@@ -367,12 +392,18 @@ class CLITests(unittest.TestCase):
 
     SOCKET = "/run/fixture/app.sock"
 
-    def run_check_config(self, extra, *, af_unix=True, create_socket=True):
+    def run_check_config(self, extra, *, af_unix=True, create_socket=True, stored_model=None):
         output, errors = io.StringIO(), io.StringIO()
         real_exists = os.path.exists
+        real_read = secrets_store.SecretsStore.read
 
         def exists(path):
             return create_socket if path == self.SOCKET else real_exists(path)
+
+        def read(store, name, *args, **kwargs):
+            if name == CODEX_MODEL_NAME and stored_model is not None:
+                return stored_model
+            return real_read(store, name, *args, **kwargs)
 
         with tempfile.TemporaryDirectory() as directory:
             text = EXAMPLE.read_text(encoding="utf-8") + extra
@@ -381,6 +412,7 @@ class CLITests(unittest.TestCase):
             fake_socket = SimpleNamespace(AF_UNIX=1) if af_unix else SimpleNamespace()
             with patch.dict(os.environ, {}, clear=True), patch("tg_triage.__main__.socket", fake_socket), \
                     patch("os.path.exists", side_effect=exists), \
+                    patch.object(secrets_store.SecretsStore, "read", read), \
                     contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
                 code = main(["check-config", "--config", str(path)])
         return code, output.getvalue(), errors.getvalue()
@@ -401,8 +433,28 @@ model = "fixture-model-1"
         self.assertEqual("app_server", shown["transport"])
         self.assertEqual((self.SOCKET, True, True), (shown["app_server"]["socket"], shown["app_server"]["socket_exists"],
                                               shown["app_server"]["af_unix"]))
+        app = shown["app_server"]
+        self.assertEqual((["fixture-model-1"], "fixture-model-1", "config", "none"),
+                         (app["models"], app["effective_model"], app["model_source"], app["model_override_state"]))
         self.assertNotIn(FAKE_ROUTER_KEY, out + err)
         self.assertNotIn(FAKE_HASH, out + err)
+
+    def test_check_config_reports_a_valid_choice_and_warns_on_an_invalid_choice(self):
+        models = ["fixture-model-1", "fixture-model-2"]
+        extra = self.APP_SERVER.format(enabled="true") + f"models = {json.dumps(models)}\n"
+        for stored, effective, source, state, warning in (
+            ("fixture-model-2\n", "fixture-model-2", "admin", "ok", ""),
+            ("private/id\n", "fixture-model-1", "config", "bad_format",
+             "WARNING: code_repro.app_server model override bad_format; using default\n"),
+        ):
+            with self.subTest(state=state):
+                code, out, err = self.run_check_config(extra, stored_model=stored)
+                self.assertEqual((0, warning), (code, err))
+                app = json.loads(out)["code_repro"]["app_server"]
+                self.assertEqual((models, effective, source, state),
+                                 (app["models"], app["effective_model"], app["model_source"],
+                                  app["model_override_state"]))
+                self.assertNotIn("private/id", out + err)
 
     def test_check_config_fails_when_enabled_app_server_has_no_socket(self):
         code, out, err = self.run_check_config(self.APP_SERVER.format(enabled="true"), create_socket=False)

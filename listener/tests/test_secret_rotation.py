@@ -35,6 +35,37 @@ class RotationTests(SecretFixture):
         self.assertEqual(self.manifest(), self.before)
         self.assertEqual((self.directory / ".prev" / "gh-token").read_bytes(), self.old_previous)
 
+    def test_typed_verify_failure_reaches_the_outcome_without_a_write(self):
+        name = secrets_store.CODEX_MODEL_NAME
+        candidate = Mock(side_effect=rotation.VerifyFailed("model_refused"))
+        with self.store.writer() as audit:
+            result = rotation.rotate(self.store, audit, action="set", name=name,
+                                     actor="admin-ui.abcdef012345", source="ui",
+                                     make_candidate=candidate, model="gpt-6.2-astra")
+        self.assertEqual((result.code, result.check, result.stored), ("verify_failed", "model_refused", False))
+        self.assertFalse(self.store.path(name).exists())
+        self.assertEqual(self.audit_lines()[-1]["model"], "gpt-6.2-astra")
+        self.assert_restored()
+
+    def test_codex_activity_query_uses_only_the_fixed_bounded_systemctl_command(self):
+        command = ["/usr/bin/systemctl", "list-units", "tg-triage-codex-app@*.service",
+                   "--state=active,activating,deactivating,reloading", "--no-legend", "--plain", "--no-pager"]
+        with patch.object(rotation.subprocess, "run", return_value=subprocess.CompletedProcess(
+                command, 0, stdout="", stderr="")) as call:
+            self.assertFalse(rotation.codex_app_smoke_blocked())
+            call.assert_called_once_with(command, check=True, capture_output=True, encoding="utf-8",
+                                         errors="replace", timeout=rotation.IPC_SHOW_TIMEOUT,
+                                         env={"LANG": "C.UTF-8"})
+            call.reset_mock()
+            with self.assertRaisesRegex(ValueError, "unexpected systemd operation"):
+                rotation.health_command(["systemctl", "list-units", "*", *command[3:]])
+            call.assert_not_called()
+
+    def test_codex_activity_query_blocks_on_manager_stderr_even_with_empty_stdout(self):
+        with patch.object(rotation.subprocess, "run", return_value=subprocess.CompletedProcess(
+                [], 0, stdout="", stderr="unreadable data")):
+            self.assertTrue(rotation.codex_app_smoke_blocked())
+
     def apply_with_journal(self, *, has_error):
         reports = [(41, has_error), (42, False)] if has_error else [(41, False)]
         manager_outputs = iter(sum((restart_outputs(pid - 1, pid)[:-1] for pid, _ in reports), []))

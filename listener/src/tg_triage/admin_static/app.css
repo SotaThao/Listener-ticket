@@ -163,6 +163,11 @@ details > summary { cursor: pointer; color: var(--link); font-size: var(--t-xs);
 .secret-editor { display: grid; gap: var(--sp-3); margin-block: var(--sp-3);
   padding: var(--sp-4); background: var(--bg); border: 1px solid var(--border); border-radius: var(--r); }
 .secret-editor h3, .secret-editor p { margin: 0; }
+.codex-model-block { margin-block-end: 0; }
+.codex-model-block h4, .codex-model-block .secret-details { margin: 0; }
+.codex-model-block h4 { font-size: var(--t-md); }
+.codex-model-block select { color-scheme: dark; cursor: pointer; }
+.codex-model-block select:disabled { opacity: .7; cursor: default; }
 .secret-fields { display: grid; gap: var(--sp-3); margin: 0; padding: 0; border: 0; min-width: 0; }
 .secret-fields .field { display: block; width: 100%; min-height: 44px; margin-top: var(--sp-1); }
 .secret-option { display: flex; align-items: center; gap: var(--sp-2); min-height: 44px; cursor: pointer; }
@@ -196,7 +201,7 @@ details > summary { cursor: pointer; color: var(--link); font-size: var(--t-xs);
 @media (max-width: 767px) {
   .secret-actions { flex-direction: column; }
   .secret-actions .action-btn { width: 100%; }
-  .secret-editor { position: fixed; inset: 0; z-index: 5; display: flex; flex-direction: column;
+  .secret-editor:not(.codex-model-block) { position: fixed; inset: 0; z-index: 5; display: flex; flex-direction: column;
     margin: 0; border: 0; border-radius: 0; overflow: auto; overscroll-behavior: contain;
     padding: max(var(--sp-4), env(safe-area-inset-top)) max(var(--sp-4), env(safe-area-inset-right))
       max(var(--sp-4), env(safe-area-inset-bottom)) max(var(--sp-4), env(safe-area-inset-left)); }

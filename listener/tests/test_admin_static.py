@@ -131,7 +131,7 @@ class AdminStaticTests(unittest.TestCase):
     def test_secret_form_markup_has_no_plaintext_named_input_or_inline_script(self):
         markup = Markup(self.read("index.html"))
         ids = {attrs["id"]: (tag, attrs) for tag, attrs in markup.elements if "id" in attrs}
-        for ident in ("secret-value", "secret-confirm"):
+        for ident in ("secret-value", "secret-confirm", "codex-model-password"):
             with self.subTest(field=ident):
                 tag, attrs = ids[ident]
                 self.assertEqual(tag, "input")
@@ -188,7 +188,8 @@ class AdminStaticTests(unittest.TestCase):
     def test_s4_codex_auth_panel_real_dom_events_and_breakpoints(self):
         for viewport in (390, 1200):
             with self.subTest(viewport=viewport):
-                self.assertEqual(self.headless_title(viewport, CODEX_HTTP, CODEX_FLOW), "CODEX_UI_PASS")
+                self.assertEqual(self.headless_title(viewport, CODEX_HTTP + CODEX_MODEL_HTTP,
+                                                     CODEX_FLOW + CODEX_MODEL_FLOW), "CODEX_UI_PASS")
 
     @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
                          "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
@@ -775,8 +776,203 @@ function cleared() {
   must(downCard.innerText.includes("Đổi tài khoản cần dịch vụ ghi key chạy trên server.") &&
     !downCard.querySelector(".secret-command") && !downCard.querySelector("[data-secret-action]"),
     "helper-down codex card offers an action or a command");
+  await testCodexModel();
   document.title = "CODEX_UI_PASS";
 })().catch(error => { document.title = "CODEX_UI_FAIL " + error.message; });
+"""
+
+
+CODEX_MODEL_HTTP = r"""
+const defaultModel = "gpt-6.2-sol";
+const otherModel = "gpt-6.2-astra";
+const previousModelRef = "e".repeat(32);
+const modelStamp = "2026-12-07T08:24:00+07:00";
+const modelExperiment = { enabled: false, complete: false, check: null, appServerBusy: false, posts: [], polls: 0, job: null,
+  status: { transport: "app_server", default: defaultModel, allowed: [defaultModel, otherModel],
+    effective: defaultModel, selected: null, selected_state: "none", previous: null, updated_at: null } };
+const fetchAccounts = window.fetch;
+window.fetch = async (path, options = {}) => {
+  const reply = (status, data) => new Response(JSON.stringify(data), { status });
+  if (modelExperiment.enabled && path === "/api/secrets") {
+    const payload = await (await fetchAccounts(path, options)).json();
+    payload.codex_model = modelExperiment.status;
+    payload.previous["codex-model"] = { available: Boolean(modelExperiment.status.previous),
+      ref: modelExperiment.status.previous ? previousModelRef : null, updated_at: modelExperiment.status.updated_at };
+    payload.active_job = modelExperiment.job;
+    return reply(200, payload);
+  }
+  if (path === "/api/secrets/codex-model" || path === "/api/secrets/codex-model/rollback") {
+    const action = path.endsWith("/rollback") ? "rollback" : "set";
+    const body = JSON.parse(options.body);
+    const post = { id: options.headers["Idempotency-Key"], csrf: options.headers["X-CSRF-Token"],
+      name: "codex-model", action, path, body };
+    modelExperiment.posts.push(post);
+    if (body.confirm_password !== sentinelPassword) return reply(401, { error: "reauth_failed" });
+    if (action === "set" && modelExperiment.appServerBusy) return reply(409, { error: "code_repro_busy" });
+    modelExperiment.job = { ...publicJob(post, "verifying", null, "pending"), stored: false };
+    return reply(202, { job: modelExperiment.job });
+  }
+  if (modelExperiment.job && path === "/api/secrets/jobs/" + modelExperiment.job.id) {
+    modelExperiment.polls++;
+    if (!modelExperiment.complete) return reply(200, { job: modelExperiment.job });
+    const post = modelExperiment.posts.at(-1);
+    const status = modelExperiment.status;
+    const check = modelExperiment.check;
+    modelExperiment.job = null;
+    if (!check) {
+      const target = post.action === "rollback" ? status.previous : post.body.value;
+      Object.assign(status, { effective: target, selected: target, selected_state: "ok",
+        previous: status.effective, updated_at: modelStamp });
+    }
+    return reply(200, { job: { ...publicJob(post, "done", check ? "verify_failed" : "saved_next_start", check),
+      stored: !check } });
+  }
+  return fetchAccounts(path, options);
+};
+"""
+
+
+CODEX_MODEL_FLOW = r"""
+async function testCodexModel() {
+  const item = name => byId("codex-model-" + name);
+  const text = name => item(name).textContent;
+  async function refresh() {
+    byId("batch-view-link").click();
+    await until(() => byId("secrets-dashboard").hidden, "left Secrets view");
+    byId("secrets-view-link").click();
+    await until(() => !byId("secrets-dashboard").hidden, "returned to Secrets view");
+    await wait(60);
+  }
+  const choose = value => {
+    item("select").value = value;
+    item("select").dispatchEvent(new Event("change", { bubbles: true }));
+  };
+  const submit = (password = sentinelPassword) => {
+    item("password").value = password;
+    item("submit").click();
+  };
+  const model = modelExperiment;
+  model.enabled = true;
+  experiment.configured = true;
+  experiment.helper = true;
+  await refresh();
+  await until(() => item("current"), "model block missing");
+  must(item("toggle").closest("#secret-card-codex-auth"), "model outside the Codex account card");
+  must(item("form").hidden && text("current") === defaultModel && text("source") === "Mặc định cấu hình",
+    "current model state");
+  item("toggle").click();
+  must(!item("form").hidden && item("submit").disabled && item("rollback").disabled &&
+    item("select").options[0].textContent === defaultModel + " (mặc định)", "initial model options");
+  must(getComputedStyle(item("form").closest("section")).position !== "fixed", "model editor must be inline");
+  choose(otherModel);
+  must(!item("submit").disabled && !item("password").value, "choose model state");
+  item("submit").click();
+  must(!model.posts.length, "model set without a password");
+  submit("wrong");
+  await until(() => text("result") === "Sai mật khẩu Admin.", "reauth response");
+  model.appServerBusy = true;
+  submit();
+  await until(() => text("result") === "Bot đang xử lý ca Code Repro — thử lại sau ít phút. Chưa đổi model.",
+    "active app server refusal copy");
+  must(!item("form").hidden && item("progress").hidden && !item("password").value &&
+    text("current") === defaultModel && !model.polls, "busy refusal kept the current model without starting a job");
+  model.appServerBusy = false;
+  submit();
+  must(!item("progress").hidden && text("progress-text") === "Đang chạy thử model " + otherModel + "…" &&
+    item("select").matches(":disabled") && item("toggle").disabled && !item("password").value, "busy model state");
+  const post = model.posts.at(-1);
+  must(post.path === "/api/secrets/codex-model" && post.csrf === "a".repeat(64) && post.id &&
+    post.body.value === otherModel && post.body.confirm_password === sentinelPassword, "model set request");
+  await until(() => model.polls > 0, "model job was not polled");
+  model.complete = true;
+  model.check = "model_refused";
+  await until(() => text("result") === "Tài khoản không dùng được model này. Đã giữ model cũ.", "model refusal");
+  must(text("current") === defaultModel && !item("form").hidden && item("progress").hidden &&
+    !item("password").value && document.activeElement === item("password"), "failed write state");
+  must(!document.body.innerText.includes(sentinelPassword), "password in visible text");
+
+  for (const [check, message] of Object.entries({
+    auth: "OpenAI không xác thực được tài khoản.", network: "Không kết nối được với OpenAI.",
+    timeout: "Chạy thử model quá thời gian.", rate_limited: "OpenAI đang giới hạn yêu cầu.",
+    invalid_reply: "Kết quả chạy thử không hợp lệ."
+  })) {
+    model.check = check;
+    submit();
+    await until(() => text("result") === message + " Đã giữ model cũ.", check + " feedback");
+  }
+  model.check = null;
+  submit();
+  await until(() => text("result") === "Đã đổi sang " + otherModel + ". Áp dụng từ ca kế tiếp.", "saved model");
+  must(item("form").hidden && text("current") === otherModel && text("previous") === defaultModel &&
+    text("source") === "Chọn trên Admin" && text("updated") !== "—", "saved model metadata");
+
+  item("toggle").click();
+  const beforeRollback = model.posts.length;
+  item("rollback").click();
+  must(!item("confirm").hidden && text("confirm-text") === "Quay về model trước (" + defaultModel + ")?" &&
+    model.posts.length === beforeRollback, "rollback confirmation state");
+  item("cancel-rollback").click();
+  must(item("confirm").hidden && model.posts.length === beforeRollback, "rollback cancel");
+  item("rollback").click();
+  item("confirm-rollback").click();
+  must(model.posts.length === beforeRollback, "rollback without re-entry");
+  item("password").value = sentinelPassword;
+  item("confirm-rollback").click();
+  const rollback = model.posts.at(-1);
+  must(rollback.path === "/api/secrets/codex-model/rollback" && rollback.body.prev_ref === previousModelRef &&
+    !Object.hasOwn(rollback.body, "value") && !item("password").value, "rollback request");
+  await until(() => text("current") === defaultModel && item("form").hidden, "rollback completed");
+
+  Object.assign(model.status, { selected_state: "not_allowed", selected: "retired-model", previous: "retired-model" });
+  await refresh();
+  must(!item("warning").hidden && text("warning").includes("đang dùng mặc định " + defaultModel), "allowlist fallback");
+  item("toggle").click();
+  must(item("rollback").disabled && !item("submit").disabled, "default reset offered instead of invalid rollback");
+  submit();
+  await until(() => item("form").hidden && item("warning").hidden, "multi-model default reset");
+  must(model.posts.at(-1).action === "set" && model.posts.at(-1).body.value === defaultModel, "reset via audited set");
+
+  Object.assign(model.status, { allowed: [defaultModel], selected_state: "not_allowed", selected: "retired-model" });
+  await refresh();
+  must(!item("toggle").hidden && item("form").hidden && !item("warning").hidden, "one-model stale state");
+  item("toggle").click();
+  must(!item("form").hidden && !item("submit").disabled && item("select").value === defaultModel,
+    "one-model default reset offered");
+  submit();
+  await until(() => item("toggle").hidden && item("select").matches(":disabled") && item("warning").hidden,
+    "one-model default reset");
+  must(model.posts.at(-1).action === "set" && model.posts.at(-1).body.value === defaultModel, "one-model reset request");
+
+  for (const state of ["bad_format", "unreadable"]) {
+    for (const allowed of [[defaultModel, otherModel], [defaultModel]]) {
+      const label = state + "/" + allowed.length + " models";
+      Object.assign(model.status, { allowed, effective: defaultModel, selected_state: state, selected: null,
+        previous: null, updated_at: null });
+      await refresh();
+      must(!item("warning").hidden && text("warning") ===
+        "Lựa chọn model đã lưu bị lỗi — đang dùng mặc định " + defaultModel + ".", label + " warning");
+      must(!item("toggle").hidden, label + " reset entry point");
+      item("toggle").click();
+      must(!item("form").hidden && !item("submit").disabled && item("select").value === defaultModel,
+        label + " reset offered although the default is already in use");
+      const before = model.posts.length;
+      submit();
+      await until(() => item("warning").hidden && (allowed.length === 1 ? item("toggle").hidden : item("form").hidden),
+        label + " reset");
+      must(model.posts.length === before + 1 && model.posts.at(-1).action === "set" &&
+        model.posts.at(-1).body.value === defaultModel, label + " reset via audited set");
+    }
+  }
+  Object.assign(model.status, { allowed: [defaultModel], selected_state: "none", previous: null });
+  await refresh();
+  must(item("toggle").hidden && !item("form").hidden && item("select").matches(":disabled") &&
+    text("note") === "Chỉ có 1 model trong cấu hình", "one-model state");
+  Object.assign(model.status, { transport: "router", allowed: [defaultModel, otherModel] });
+  await refresh();
+  must(item("toggle").hidden && item("form").hidden && text("note") ===
+    "Bot đang dùng router; model App Server chỉ áp dụng khi bật App Server", "router state");
+  must(document.documentElement.scrollWidth <= document.documentElement.clientWidth, "horizontal overflow");
+}
 """
 
 

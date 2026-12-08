@@ -19,6 +19,9 @@ CODEX = {"configured": True, "account": "a***@example.com", "plan": "plus",
          "verified_at": "2026-12-07T01:12:00Z", "previous_available": True}
 PREV_REF = "b" * 32
 BODY_LIMIT = 64 * 1024
+MODEL = {"transport": "app_server", "default": "gpt-6.2-sol", "allowed": ["gpt-6.2-sol", "gpt-6.2-astra"],
+         "selected": "gpt-6.2-astra", "selected_state": "ok", "effective": "gpt-6.2-astra",
+         "updated_at": STAMP, "previous": "older-model"}
 
 
 class CodexAuthAdminTests(unittest.TestCase):
@@ -28,6 +31,7 @@ class CodexAuthAdminTests(unittest.TestCase):
         _hash_file(self.hash_path)
         self.calls = []
         self.codex = dict(CODEX)
+        self.codex_model = Ellipsis
         self.server = admin.AdminServer(("127.0.0.1", 0), self.root / "unused.sqlite3", self.hash_path,
                                         clock=lambda: NOW, session_hours=1, secret_client=self.client)
         self.server.secret_store = type("Store", (), {"status": lambda *_a, **_k: []})()
@@ -45,6 +49,8 @@ class CodexAuthAdminTests(unittest.TestCase):
                       "write_ready": True, "previous": {}, "model": None, "active_job": None}
             if self.codex is not Ellipsis:
                 status["codex"] = self.codex
+            if self.codex_model is not Ellipsis:
+                status["codex_model"] = self.codex_model
             return status
         if op == "history":
             return {"entries": [{"ts": STAMP, "action": "set", "name": admin.CODEX_AUTH,
@@ -126,6 +132,71 @@ class CodexAuthAdminTests(unittest.TestCase):
     def test_status_accepts_masked_account_with_a_non_alphanumeric_first_character(self):
         self.codex = {**CODEX, "account": "****@example.com"}
         self.assertEqual(self.summary()["codex"], self.codex)
+
+    def test_status_projects_only_valid_public_model_metadata(self):
+        self.assertIsNone(self.summary()["codex_model"])
+        self.codex_model = {**MODEL, "token": TOKEN_SENTINEL}
+        payload = self.summary()
+        self.assertEqual(payload["codex_model"], MODEL)
+        self.assertNotIn(TOKEN_SENTINEL, json.dumps(payload))
+        self.codex_model = {**MODEL, "allowed": ["gpt-6.2-astra"], "effective": MODEL["default"],
+                            "selected": "retired-model", "selected_state": "not_allowed"}
+        self.assertEqual(self.summary()["codex_model"], self.codex_model)
+        for override in ({"allowed": ["bad/path"]}, {"allowed": [f"model-{i}" for i in range(9)]},
+                         {"allowed": "gpt-6.2-sol"}, {"default": "<svg>"}, {"effective": "outside"},
+                         {"selected": "not a model"}, {"previous": "x" * 129}, {"updated_at": "yesterday"},
+                         {"transport": "unknown"}, {"selected_state": "unknown"}):
+            with self.subTest(override=override):
+                self.codex_model = {**MODEL, **override}
+                payload = self.summary()
+                self.assertIsNone(payload["codex_model"])
+                self.assertTrue(payload["helper"]["available"])
+        self.codex_model = {**MODEL, "transport": "router", "default": "", "allowed": [""],
+                            "effective": "", "selected": None, "selected_state": "none",
+                            "updated_at": None, "previous": None}
+        self.assertEqual(self.summary()["codex_model"],
+                         {**self.codex_model, "default": None, "effective": None, "allowed": []})
+
+    def test_model_set_and_rollback_require_reauth_and_force_helper_arguments(self):
+        base = "/api/secrets/codex-model"
+        headers = self.headers()
+        for path, args in (
+            (base, {"value": MODEL["effective"], "verify": False, "expires_at": "2027-01-01",
+                    "model_ref": PREV_REF}),
+            (base + "/rollback", {"prev_ref": PREV_REF}),
+        ):
+            with self.subTest(path=path):
+                body = {**args, "restart": True, "bot_ref": "c" * 32}
+                for password, expected in (("wrong", (401, "reauth_failed")), (None, (400, "bad_request"))):
+                    attempt = {**body, "confirm_password": password} if password else body
+                    status, _, raw = self.request(path, method="POST", cookie=self.cookie, body=attempt, headers=headers)
+                    self.assertEqual((status, json.loads(raw)["error"]), expected)
+                status, _, raw = self.request(path, method="POST", cookie=self.cookie,
+                                              body={**body, "confirm_password": PASSWORD}, headers=headers)
+                self.assertEqual((status, json.loads(raw)["job"]["name"]), (200, "codex-model"))
+                self.assertNotIn(PASSWORD, raw.decode())
+                if path == base:
+                    self.assertEqual(len(self.writes()), 1)
+        ((set_op, selected), (rollback_op, previous)) = self.writes()
+        self.assertEqual((set_op, rollback_op), ("set", "rollback"))
+        for args in (selected, previous):
+            self.assertEqual((args["name"], args["restart"], args["bot_ref"]), ("codex-model", False, None))
+            self.assertNotIn("confirm_password", args)
+        self.assertEqual((selected["value"], selected["verify"], selected["expires_at"], selected["model_ref"]),
+                         (MODEL["effective"], True, None, None))
+        self.assertEqual(previous["prev_ref"], PREV_REF)
+        with patch.object(self.server, "secret_client", side_effect=secret_ipc.RemoteError("previous_invalid")):
+            status, _, raw = self.request(base + "/rollback", method="POST", cookie=self.cookie, headers=headers,
+                                          body={"confirm_password": PASSWORD, "prev_ref": PREV_REF})
+        self.assertEqual((status, json.loads(raw)["error"]), (409, "previous_invalid"))
+
+    def test_model_set_reports_an_active_app_server_conflict(self):
+        headers = self.headers()
+        with patch.object(self.server, "secret_client", side_effect=secret_ipc.RemoteError("code_repro_busy")):
+            status, _, raw = self.request("/api/secrets/codex-model", method="POST", cookie=self.cookie,
+                                          headers=headers, body={"confirm_password": PASSWORD,
+                                                                 "value": MODEL["effective"]})
+        self.assertEqual((status, json.loads(raw)), (409, {"error": "code_repro_busy"}))
 
     def test_status_codex_is_null_when_the_helper_has_no_block_or_is_down(self):
         self.codex = Ellipsis

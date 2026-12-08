@@ -943,6 +943,9 @@
   }
 
   const codexName = "codex-auth";
+  const codexModelName = "codex-model";
+  let codexModelPicker = null;
+  let codexModelChange = null;
   // The admin API refuses a request body over 64 KiB for codex-auth. The field stops lower, and the
   // serialized body is measured in UTF-8 bytes before sending, because JSON escaping and non-ASCII
   // text make the body larger than the pasted characters.
@@ -986,6 +989,155 @@
     }
   }
 
+  function createCodexModelPicker() {
+    const block = $("codex-model-template").content.firstElementChild.cloneNode(true);
+    const part = name => block.querySelector("#codex-model-" + name);
+    const select = part("select");
+    const toggle = part("toggle");
+    const form = part("form");
+    const password = part("password");
+    const rollback = part("rollback");
+    const confirmation = part("confirm");
+    const result = part("result");
+    const progress = part("progress");
+    const submit = part("submit");
+    let model, previousRef, optionsSignature;
+    let open = false;
+    let editable = false;
+    let busy = false;
+    let needsReset = false;
+
+    function paintControls() {
+      const working = !progress.hidden;
+      form.hidden = !(open || (model.transport === "app_server" && model.allowed.length === 1 && !editable));
+      toggle.hidden = !editable;
+      toggle.disabled = working || busy;
+      part("write").hidden = !editable;
+      part("fields").disabled = working || busy || !editable;
+      rollback.disabled = !previousRef || !model.allowed.includes(model.previous);
+      submit.disabled = !select.value || (select.value === model.effective && !needsReset);
+      toggle.setAttribute("aria-expanded", String(open));
+      setText(toggle, open ? "Đóng" : "Chọn model");
+    }
+
+    function update(payload, locked) {
+      const next = payload.codex_model;
+      const previous = payload.previous[codexModelName];
+      const ref = previous?.available ? previous.ref : null;
+      if (next.previous !== model?.previous || ref !== previousRef) confirmation.hidden = true;
+      const signature = JSON.stringify([next.allowed, next.default]);
+      const choice = model?.effective === next.effective ? select.value : "";
+      if (signature !== optionsSignature) {
+        optionsSignature = signature;
+        select.replaceChildren(...next.allowed.map(id => {
+          const option = element("option", null, id + (id === next.default ? " (mặc định)" : ""));
+          option.value = id;
+          return option;
+        }));
+      }
+      model = next;
+      previousRef = ref;
+      busy = locked;
+      const router = model.transport === "router";
+      const oneModel = model.allowed.length === 1;
+      const outside = model.selected_state === "not_allowed";
+      const invalid = model.selected_state === "bad_format" || model.selected_state === "unreadable";
+      needsReset = (outside || invalid) && model.allowed.includes(model.default);
+      editable = !router && (model.allowed.length > 1 || needsReset) && payload.helper.write_ready;
+      if (!editable) close();
+      setText(part("current"), model.effective || "—");
+      setText(part("source"), model.selected_state === "ok" ? "Chọn trên Admin" : "Mặc định cấu hình");
+      setText(part("updated"), (model.updated_at && codexStamp(model.updated_at)) || "—");
+      setText(part("previous"), model.previous || "—");
+      const warning = outside ? "Model đã chọn không còn trong danh sách duyệt"
+        : invalid ? "Lựa chọn model đã lưu bị lỗi" : "";
+      setStatus(part("warning"), warning && model.default
+        ? warning + " — đang dùng mặc định " + model.default + "." : warning);
+      setStatus(part("note"), router
+        ? "Bot đang dùng router; model App Server chỉ áp dụng khi bật App Server"
+        : oneModel ? "Chỉ có 1 model trong cấu hình"
+        : !editable ? "Chưa thể đổi model. Kiểm tra dịch vụ ghi key trên server." : "");
+      select.value = open && model.allowed.includes(choice) ? choice : model.effective;
+      if (!select.value && model.allowed.length) select.selectedIndex = 0;
+      paintControls();
+    }
+
+    function close() {
+      open = false;
+      confirmation.hidden = true;
+      password.value = "";
+      select.value = model.effective;
+      paintControls();
+    }
+
+    function save(action) {
+      if (!editable || !open || busy || secretEditor || secretPendingId || secretSubmission
+          || !progress.hidden || !password.reportValidity()) return;
+      const restore = action === "rollback";
+      const target = restore ? model.previous : select.value;
+      const body = JSON.stringify({ confirm_password: password.value,
+        ...(restore ? { prev_ref: previousRef } : { value: target }) });
+      password.value = "";
+      confirmation.hidden = true;
+      setStatus(result, "");
+      const sameChange = codexModelChange?.action === action && codexModelChange.target === target
+        && (!restore || codexModelChange.previousRef === previousRef);
+      const id = (sameChange && secretRetryId) || secretId();
+      codexModelChange = { action, target, previousRef };
+      void sendSecretChange(codexModelName, action, id, body);
+    }
+
+    function showProgress(message) {
+      form.setAttribute("aria-busy", "true");
+      progress.hidden = false;
+      setStatus(result, "");
+      setText(part("progress-text"), message);
+      paintControls();
+    }
+
+    function showResult(tone, message) {
+      progress.hidden = true;
+      form.removeAttribute("aria-busy");
+      const activeJob = secretsData?.active_job;
+      busy = Boolean(secretEditor || secretPendingId || (activeJob && activeJob.name !== codexModelName));
+      if (tone === "success") close();
+      paintControls();
+      result.dataset.tone = tone;
+      setStatus(result, message);
+      if (view === "secrets" && !secretEditor && !document.hidden) {
+        (open ? password : toggle.hidden ? $("secrets-title") : toggle).focus({ preventScroll: true });
+      }
+    }
+
+    toggle.addEventListener("click", () => {
+      if (open) close();
+      else {
+        open = true;
+        paintControls();
+        select.focus({ preventScroll: true });
+      }
+      setStatus(result, "");
+    });
+    select.addEventListener("change", paintControls);
+    form.addEventListener("submit", event => {
+      event.preventDefault();
+      if (confirmation.hidden && !submit.disabled) save("set");
+    });
+    rollback.addEventListener("click", () => {
+      setText(part("confirm-text"), "Quay về model trước (" + model.previous + ")?");
+      confirmation.hidden = false;
+      part("cancel-rollback").focus({ preventScroll: true });
+    });
+    part("cancel-rollback").addEventListener("click", () => {
+      confirmation.hidden = true;
+      rollback.focus({ preventScroll: true });
+    });
+    part("confirm-rollback").addEventListener("click", () => {
+      if (!confirmation.hidden && !rollback.disabled) save("rollback");
+    });
+    return { block, update, close, showProgress, showResult };
+  }
+
   function renderSecretCards(payload) {
     // Do not replace the panel (or the focused password field) during a metadata refresh.
     if (secretEditor) {
@@ -993,13 +1145,16 @@
         button.disabled = true;
       }
       paintCodexAccount(payload);
+      if (payload.codex_model) codexModelPicker?.update(payload, true);
       return;
     }
     const busy = Boolean(payload.active_job || secretPendingId);
-    const signature = JSON.stringify([payload.secrets, payload.helper, payload.previous, payload.codex, busy]);
+    const signature = JSON.stringify([payload.secrets, payload.helper, payload.previous, payload.codex, payload.codex_model, busy]);
     if (signature === secretsSnapshot) return;
     secretsSnapshot = signature;
-    const focused = document.activeElement?.dataset;
+    const focusedElement = document.activeElement;
+    const focused = focusedElement?.dataset;
+    if (!payload.codex_model) codexModelPicker = null;
     const cards = payload.secrets.map(item => {
       const card = element("li", "card");
       card.id = "secret-card-" + item.name;
@@ -1052,11 +1207,19 @@
           : cliOnly ? item.command : recovery ? "sudo tg-triage secrets status" : noCli ? null : secretCli(item.name);
         content.append(element("p", "batch-note", message), ...(command ? [secretCommand(command)] : []));
       }
+      if (codexItem && payload.codex_model) {
+        codexModelPicker ??= createCodexModelPicker();
+        codexModelPicker.update(payload, busy);
+        content.append(codexModelPicker.block);
+      }
       card.append(heading, content);
       return card;
     });
     $("secrets-list").replaceChildren(...cards);
     if (focused?.secretName) secretActionFocus(focused.secretName, focused.secretAction);
+    else if (focusedElement?.isConnected && codexModelPicker?.block.contains(focusedElement)) {
+      focusedElement.focus({ preventScroll: true });
+    }
   }
 
   function refreshSecrets() {
@@ -1156,6 +1319,11 @@
 
   function showSecretEditor(name, action, focus = false) {
     const panel = $("secret-panel");
+    codexModelPicker?.close();
+    if (codexModelChange && !secretPendingId) {
+      codexModelChange = null;
+      secretRetryId = null;
+    }
     secretEditor = { name, action, botRef: null, modelRef: null, prevRef: null };
     ($("secret-card-" + name) || $("secret-resume").parentNode).append(panel);
     panel.hidden = false;
@@ -1234,7 +1402,7 @@
   }
 
   async function openSecretEditor(name, action) {
-    if (openingSecretEditor || secretEditor || secretPendingId) return;
+    if (openingSecretEditor || secretEditor || secretPendingId || (codexModelChange && !secretRetryId)) return;
     openingSecretEditor = true;
     try {
       const payload = await refreshSecrets();
@@ -1279,6 +1447,15 @@
   }
 
   function secretProgress(job, note = "") {
+    if (job?.name === codexModelName || (!job && codexModelChange)) {
+      codexModelChange ??= { action: job.action };
+      const { action, target } = codexModelChange;
+      const operation = action === "rollback" ? "Đang quay về model" : "Đang chạy thử model";
+      const message = note || operation + (target ? " " + target : "") + "…";
+      if (codexModelPicker) codexModelPicker.showProgress(message);
+      else setStatus($("secret-resume"), message);
+      return;
+    }
     if (job && (!secretEditor || secretEditor.name !== job.name || secretEditor.action !== job.action)) {
       closeSecretEditor({ force: true, restore: false });
       showSecretEditor(job.name, job.action);
@@ -1339,6 +1516,24 @@
     timeout: "Kiểm tra tài khoản quá thời gian. Đã giữ tài khoản cũ. Thử lại sau.",
     unsupported: "Tài khoản này chưa dùng được với App Server (cần đăng nhập ChatGPT bằng codex login). Đã giữ tài khoản cũ.",
     cli_missing: "Máy chủ chưa có công cụ Codex để kiểm tra. Báo người quản trị server. Đã giữ tài khoản cũ."
+  };
+  const codexModelCheckErrors = {
+    model_refused: "Tài khoản không dùng được model này. Đã giữ model cũ.",
+    auth: "OpenAI không xác thực được tài khoản. Đã giữ model cũ.",
+    network: "Không kết nối được với OpenAI. Đã giữ model cũ.",
+    timeout: "Chạy thử model quá thời gian. Đã giữ model cũ.",
+    rate_limited: "OpenAI đang giới hạn yêu cầu. Đã giữ model cũ.",
+    invalid_reply: "Kết quả chạy thử không hợp lệ. Đã giữ model cũ."
+  };
+  const codexModelErrors = {
+    code_repro_busy: "Bot đang xử lý ca Code Repro — thử lại sau ít phút. Chưa đổi model.",
+    previous_invalid: "Model trước không còn dùng được. Đã giữ model cũ.",
+    model_changed: "Danh sách model đã thay đổi. Hãy chọn lại.",
+    recovery_required: "Chưa xác nhận được kết quả đổi model. Kiểm tra trạng thái trên server.",
+    rollback_failed: "Chưa xác nhận được kết quả đổi model. Kiểm tra trạng thái trên server.",
+    locked: "Xác thực tạm khóa.",
+    rate_limited: "Quá 10 lần ghi mỗi giờ.",
+    write_not_ready: "Chưa thể đổi model. Kiểm tra dịch vụ ghi key trên server."
   };
   const codexErrors = {
     bad_format: "Nội dung auth.json không đúng định dạng. Hãy dán lại bản lấy bằng codex login.",
@@ -1458,9 +1653,45 @@
     stopSecretPolling();
   }
 
+  function showCodexModelResult(tone, message) {
+    if (codexModelPicker) codexModelPicker.showResult(tone, message);
+    else setStatus($("secret-resume"), message);
+  }
+
+  async function finishCodexModelChange(code, job = null) {
+    const change = codexModelChange ?? { action: job?.action };
+    codexModelChange = change;
+    const success = code === "saved_next_start";
+    const shouldRefresh = success || ["model_changed", "previous_invalid", "no_previous",
+      "previous_changed", "csrf", "write_not_ready", "recovery_required", "rollback_failed"].includes(code);
+    const latest = shouldRefresh ? await refreshSecrets() : null;
+    if (change !== codexModelChange) return;
+    codexModelChange = null;
+    if (success) {
+      const id = change.target ?? latest?.codex_model?.effective;
+      const message = (id ? "Đã đổi sang " + id + "." : "Đã lưu model.") + " Áp dụng từ ca kế tiếp.";
+      showCodexModelResult("success", message);
+    } else {
+      const check = job?.check;
+      const message = code === "verify_failed" && Object.hasOwn(codexModelCheckErrors, check)
+        ? codexModelCheckErrors[check]
+        : Object.hasOwn(codexModelErrors, code) ? codexModelErrors[code]
+        : code !== "verify_failed" && Object.hasOwn(secretErrors, code) ? secretErrors[code]
+        : "Chưa đổi được model. Đã giữ model cũ.";
+      showCodexModelResult("danger", message);
+    }
+  }
+
   function updateSecretJob(job) {
     if (job.phase !== "done") {
       secretProgress(job);
+      return;
+    }
+    if (job.name === codexModelName) {
+      finishSecretTracking();
+      secretLastDoneId = job.id;
+      void finishCodexModelChange(job.result.code, job);
+      refreshSecretHistory();
       return;
     }
     if (!secretEditor || secretEditor.name !== job.name || secretEditor.action !== job.action) {
@@ -1516,7 +1747,9 @@
         secretPendingId = null;
         secretRetryId = id;
         const note = "Chưa tìm thấy thao tác. Nhập lại thông tin để gửi với cùng mã thao tác.";
-        if (secretEditor) {
+        if (codexModelChange) {
+          showCodexModelResult("warning", note);
+        } else if (secretEditor) {
           $("secret-close").disabled = false;
           $("secret-fields").disabled = false;
           $("secret-progress").hidden = true;
@@ -1528,7 +1761,13 @@
       } else if (payload.error === "job_expired") {
         finishSecretTracking();
         closeSecretEditor({ force: true, restore: false });
-        setStatus($("secret-resume"), "Đã hết thời hạn xem tiến độ. Tra kết quả trong Lịch sử.");
+        const note = "Đã hết thời hạn xem tiến độ. Tra kết quả trong Lịch sử.";
+        if (codexModelChange) {
+          codexModelChange = null;
+          showCodexModelResult("warning", note);
+        } else {
+          setStatus($("secret-resume"), note);
+        }
         if (secretsData) renderSecretCards(secretsData);
         refreshSecretHistory();
       } else {
@@ -1558,7 +1797,6 @@
     const { name, botRef, modelRef, prevRef } = editor;
     const restart = Boolean(botRef && $("secret-restart").checked && !$("secret-restart-option").hidden);
     const id = secretRetryId || secretId();
-    const csrf = secretsData.csrf_token;
     let body = JSON.stringify({
       confirm_password: $("secret-confirm").value, restart, bot_ref: restart ? botRef : null,
       ...(action === "set" ? { value: $("secret-value").value, expires_at: $("secret-expiry").value || null,
@@ -1573,6 +1811,13 @@
       return;
     }
     clearSecretInputs();
+    void sendSecretChange(name, action, id, body);
+    body = null;
+  }
+
+  async function sendSecretChange(name, action, id, body) {
+    const editor = secretEditor;
+    const csrf = secretsData.csrf_token;
     secretSubmission = id;
     secretPendingId = id;
     secretRetryId = null;
@@ -1597,6 +1842,10 @@
         throw new Error();
       } else {
         finishSecretTracking();
+        if (name === codexModelName) {
+          void finishCodexModelChange(payload.error);
+          return;
+        }
         if (view !== "secrets" || secretEditor !== editor) return;
         paintSecretTerminal(payload.error, null, payload.retry_after);
         if (["bot_state_changed", "previous_changed", "no_previous", "model_changed", "csrf"].includes(payload.error)) {
@@ -1944,6 +2193,7 @@
     if (view !== "secrets") {
       stopSecretPolling();
       clearSecretInputs();
+      if (!secretPendingId) codexModelPicker?.close();
       if (!secretPendingId) closeSecretEditor({ restore: false });
     }
     if (batchView) {
@@ -1981,6 +2231,8 @@
     secretsRequest = null;
     secretsSnapshot = null;
     secretsData = null;
+    codexModelPicker = null;
+    codexModelChange = null;
     secretHistoryRequest = null;
     openingSecretEditor = false;
     secretPendingId = null;

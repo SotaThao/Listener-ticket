@@ -9,6 +9,7 @@ import time
 from uuid import uuid4
 
 from .codex_auth import validate_auth_json
+from .codex_model import CODEX_MODEL_NAME
 from .config import ConfigError
 from .secret_ipc import RemoteError
 from .secrets_store import CODEX_NAME, AuditError, SecretError, format_value, parse_expiry
@@ -20,6 +21,10 @@ STOP_TIMEOUT = 180
 START_TIMEOUT = 60
 SHOW_TIMEOUT = 60
 IPC_SHOW_TIMEOUT = 1.5
+_ACTIVE_CODEX_APP_UNITS = (
+    "systemctl", "list-units", "tg-triage-codex-app@*.service",
+    "--state=active,activating,deactivating,reloading", "--no-legend", "--plain", "--no-pager",
+)
 _JOURNAL_TIMEOUT = 60
 _JOURNAL_CHUNK = 64 * 1024
 _UNIT_PROPERTIES = ("MainPID", "NRestarts", "ActiveState", "SubState", "InvocationID", "Job")
@@ -100,14 +105,16 @@ def _scan_journal(command, timeout):
 
 def health_command(argv, *, timeout=None):
     tool, verb = argv[:2]
+    list_codex_units = tuple(argv) == _ACTIVE_CODEX_APP_UNITS
     if tool == "systemctl":
-        if argv[2] not in (BOT_UNIT, ADMIN_UNIT) or verb not in ("show", "stop", "start"):
+        if not list_codex_units and (argv[2] not in (BOT_UNIT, ADMIN_UNIT) or verb not in ("show", "stop", "start")):
             raise ValueError("unexpected systemd operation")
         command = ["/usr/bin/systemctl", *argv[1:]]
         if verb in ("stop", "start"):
             command.append("--job-mode=fail")
         if timeout is None:
-            timeout = {"stop": STOP_TIMEOUT, "start": START_TIMEOUT, "show": SHOW_TIMEOUT}[verb]
+            timeout = {"stop": STOP_TIMEOUT, "start": START_TIMEOUT, "show": SHOW_TIMEOUT,
+                       "list-units": IPC_SHOW_TIMEOUT}[verb]
     elif tool == "journalctl" and verb == "-u" and argv[2] in (BOT_UNIT, ADMIN_UNIT):
         command = ["/usr/bin/journalctl", *argv[1:]]
         timeout = _JOURNAL_TIMEOUT if timeout is None else timeout
@@ -122,7 +129,19 @@ def health_command(argv, *, timeout=None):
         raise TimeoutError("unit query or transition timed out") from None
     except subprocess.SubprocessError:
         raise OSError("unit query or transition failed") from None
+    if list_codex_units and result.stderr.strip():
+        raise OSError("unit query did not return a clean list")
     return result.stdout
+
+
+def codex_app_smoke_blocked(run=None):
+    """Allow a smoke only after a successful, empty active-instance query."""
+    run = health_command if run is None else run
+    try:
+        output = run(list(_ACTIVE_CODEX_APP_UNITS))
+    except _PROCESS_ERRORS:
+        return True
+    return not isinstance(output, str) or bool(output.strip())
 
 
 def unit_status(unit, run=health_command):
@@ -218,6 +237,12 @@ def expiry_for(name, expires_at):
         raise ConfigError(f"{name}: bad_format (expected --expires YYYY-MM-DD)") from None
 
 
+class VerifyFailed(ConfigError):
+    def __init__(self, check):
+        super().__init__(check)
+        self.check = check
+
+
 def prepare(name, value, scope, expires_at, *, verify=None):
     expiry = expiry_for(name, expires_at)
     candidate = format_value(name, value, scope)
@@ -308,7 +333,8 @@ def rotate_codex(store, audit, codex, *, action, actor, value=None, progress=_no
 
 
 def rotate(store, audit, *, action, name, actor, source, restart=False, validate=_noop,
-           run_restart=restart_unit, check_guard=_noop, make_candidate=None, progress=_noop, event_id=None):
+           run_restart=restart_unit, check_guard=_noop, make_candidate=None, progress=_noop, event_id=None,
+           model=None):
     """Caller holds the store writer until this call (including audit) returns."""
     event_id = event_id or str(uuid4())
     unit = ADMIN_UNIT if name == "admin-password" else BOT_UNIT
@@ -335,6 +361,7 @@ def rotate(store, audit, *, action, name, actor, source, restart=False, validate
             length=length if source != "ui" else None,
             restart_result=_LEGACY_RESULTS.get(result.code, result.code),
             error_type=result.error_type, event_id=event_id, outcome=result.code,
+            **({"model": model} if name == CODEX_MODEL_NAME else {}),
         )
 
     try:
@@ -345,10 +372,14 @@ def rotate(store, audit, *, action, name, actor, source, restart=False, validate
                 length, check = candidate.value.length, candidate.check
             except SecretError as error:
                 outcome = Outcome("bad_format", error_type=error.kind)
+            except VerifyFailed as error:
+                outcome = Outcome("verify_failed", check=error.check)
             except ConfigError:
                 outcome = Outcome("verify_failed", check="failed")
         if outcome is None:
-            check_guard()
+            guarded = check_guard()
+            if name == CODEX_MODEL_NAME and action == "rollback":
+                model = guarded
             progress("saving", may_have_changed=True, check=check)
             if action == "set":
                 snapshot = store.set(name, candidate.value, actor=actor, source=source, expires_at=candidate.expires_at)

@@ -1117,6 +1117,30 @@ Socket bị mask thì driver từ chối cài trước khi dừng bot. Trạng t
     làm ca tồn đọng, hoặc các điều kiện dừng khác của plan 5b. Nếu script không mở được DB
     đang ở chế độ WAL, tạo bản sao bằng `sqlite3 <DB> ".backup <COPY>"` rồi trỏ `--db` vào bản sao.
 
+### Chọn model Code Repro trong Admin
+
+1. Trong bảng `[code_repro.app_server]` của `/etc/tg-triage/listener.toml`, giữ `model` là ID mặc định và thêm `models` với 1–8 ID khác nhau đã được duyệt, có cả ID mặc định. Ví dụ khi Owner duyệt hai ID dưới đây và `gpt-6.2-sol` là mặc định:
+
+   ~~~toml
+   [code_repro.app_server]
+   model = "gpt-6.2-sol"
+   models = ["gpt-6.2-sol", "gpt-6.2-astra"]
+   ~~~
+
+2. Chạy kiểm tra sau khi chỉnh danh sách. Bot đang chạy đọc lại riêng `model` và `models` khi bắt đầu ca kế tiếp, không cần restart. Nếu file không đọc được hoặc hai mục không hợp lệ, bot dùng giá trị lúc khởi động và ghi `code_repro_app_server_model_config_reload_failed`.
+
+   ~~~sh
+   sudo /opt/agentfleet/listener/.venv/bin/python -m tg_triage check-config --config /etc/tg-triage/listener.toml --env-file /etc/agentfleet/tg-triage.env
+   ~~~
+
+   Đọc `code_repro.app_server.effective_model`, `model_source` (`config` hoặc `admin`) và `model_override_state` (`none`, `ok`, `not_allowed`, `bad_format` hoặc `unreadable`). Nếu lựa chọn đã lưu không dùng được, stderr báo `WARNING: code_repro.app_server model override <state>; using default`. Khi bỏ ID đã lưu khỏi danh sách, ca kế tiếp dùng mặc định. Có thể chọn và lưu lại mặc định để xử lý cảnh báo trong Admin, với cả ba trạng thái lỗi (`not_allowed`, `bad_format`, `unreadable`), kể cả khi danh sách chỉ còn một model.
+
+3. Trong **Key & cấu hình**, mở **Tài khoản Codex (App Server)** → **Chọn model**, chọn ID, nhập lại mật khẩu và bấm **Chạy thử và lưu**. Ca giả dùng quota ChatGPT của tài khoản Codex. Helper giữ khóa ghi secrets tối đa khoảng 75 giây, cộng thời gian tải lại cấu hình để kiểm danh sách. Thao tác ghi khác có thể nhận `busy`. Mỗi job chạy thử đã nhận tính vào quota chung 10 lượt ghi mỗi giờ, kể cả khi chạy thử thất bại. Probe chạy trong sandbox của `tg-triage-secretd.service` với `LimitNOFILE=256`. Khi lưu xong, ca tiếp theo dùng lựa chọn mới mà không cần restart. Để quay về model trước còn trong danh sách, nhập lại mật khẩu, bấm **Quay về model trước** và xác nhận. Quay về bỏ qua bước chạy thử.
+
+   Nếu có phiên Code Repro App Server hoạt động hoặc helper không đọc được trạng thái systemd, Admin báo “Bot đang xử lý ca Code Repro — thử lại sau ít phút. Chưa đổi model.” Lần từ chối này không tiêu quota. Lưu lại model mặc định cũng cần chạy thử, còn quay về model trước có thể tiếp tục vì không chạy thử. Owner chấp nhận ca mới có thể bắt đầu sau lần kiểm tra, kể cả trong khoảng 70 giây chạy thử. Một bản sao `auth.json` vẫn dùng cùng refresh token. Nếu probe làm mới bằng bản sao, token phía OpenAI vẫn xoay.
+
+4. **Khẩn cấp.** Trên máy dùng đường dẫn secrets mặc định, chờ job ghi đang chạy kết thúc rồi chạy `sudo rm /etc/tg-triage/secrets/codex-model`. Ca Code Repro kế tiếp dùng model mặc định. Lệnh xoá trực tiếp bỏ qua helper nên không có dòng audit hay thông báo ops cho lần xoá này. Chạy lại `check-config` để xác nhận `model_source=config` và `model_override_state=none`.
+
 ## Subsequent deployment and recovery
 
 ~~~sh
@@ -1167,4 +1191,7 @@ for 24h after cutover; offline tests do not establish those production facts.
 
 | Ngày | Thay đổi |
 |---|---|
+| 2026-12-07 23:50 | Thêm hướng dẫn khi Admin từ chối chạy thử do có phiên Code Repro hoặc truy vấn systemd lỗi, và ghi rõ khoảng chồng lấn còn lại. |
+| 2026-12-07 23:08 | Cập nhật hiệu lực theo ca khi sửa danh sách, cách lưu lại mặc định, thời gian giữ khóa và quota dùng chung. |
+| 2026-12-07 22:44 | Thêm hướng dẫn danh sách model App Server, đọc kết quả `check-config`, đổi/quay về trên Admin và xóa lựa chọn trong tình huống khẩn cấp. |
 | 2026-12-07 | Hướng dẫn đối soát, cập nhật và kiểm tra unit `tg-triage-secretd.service` dùng UID root mặc định để verify `codex-auth` và `secretd-probe` với `NoNewPrivileges=yes`. |

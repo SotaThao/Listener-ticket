@@ -4,9 +4,13 @@ import logging
 import sqlite3
 import time
 from contextlib import ExitStack
+from dataclasses import replace
 
 from .code_repro_turn import TurnOutcome
+from .codex_model import effective_model
+from .config import ConfigError, load_repro_app_server_models
 from .router_transport import RouterError
+from .secrets_store import SecretsStore
 
 
 LOG = logging.getLogger(__name__)
@@ -68,23 +72,43 @@ def bind_app_server_turn(config, store, *, connect=None, run_turn=None):
     if run_turn is None:
         from .code_repro_turn import run_turn
     app = config.code_repro.app_server
+    model_store = SecretsStore(config.secrets)
+    previous_state = "none"
+    reload_failed = False
 
     def turn(case, tools, *, knowledge, models, timeout_s, stall_rounds, cancel):
         # The worker passes the router models; this transport only serves its own model.
+        nonlocal previous_state, reload_failed
+        current = app
+        if config.source_path is not None:
+            try:
+                default, allowed = load_repro_app_server_models(config.source_path)
+            except ConfigError:
+                if not reload_failed:
+                    LOG.warning("code_repro_app_server_model_config_reload_failed")
+                reload_failed = True
+            else:
+                current = replace(app, model=default, models=allowed)
+                reload_failed = False
+        choice = effective_model(current, model_store)
+        if choice.state != previous_state and choice.state not in ("none", "ok"):
+            LOG.warning("code repro app_server model override ignored state=%s", choice.state)
+        previous_state = choice.state
+        model = choice.model
         started = time.monotonic()
         with ExitStack() as stack:
             try:
                 chat = stack.enter_context(connect(
-                    app.socket, workspace=app.workspace, model=app.model, cancel=cancel,
+                    app.socket, workspace=app.workspace, model=model, cancel=cancel,
                     case_timeout_s=app.case_timeout_s, max_turns=app.max_turns, max_images=app.max_images))
             except RouterError as error:
-                _record(store, app.model, error.kind, started)
+                _record(store, model, error.kind, started)
                 stopped = error.kind == "cancelled" or cancel.is_set()
                 counters = {"model_calls": 0, "tool_calls": _count(getattr(tools, "calls", 0)), "compactions": 0,
                             "files_read": _count(getattr(tools, "files_read", 0)),
                             "lines_read": _count(getattr(tools, "lines_read", 0))}
                 return TurnOutcome("cancelled" if stopped else "router_failure", None, None, counters)
-            return run_turn(case, tools, knowledge=knowledge, models=(app.model,), timeout_s=timeout_s,
+            return run_turn(case, tools, knowledge=knowledge, models=(model,), timeout_s=timeout_s,
                             stall_rounds=stall_rounds, cancel=cancel, chat=_UsageChat(chat, store))
 
     return turn

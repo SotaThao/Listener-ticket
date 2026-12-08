@@ -82,6 +82,33 @@ class SecretFixture(unittest.TestCase):
                          'cloud_consent = true\nbase_url = "https://api.deepseek.com/"'))
 
 
+class CodexModelStoreTests(SecretFixture):
+    def test_model_is_optional_and_kept_out_of_credential_status(self):
+        name = secrets.CODEX_MODEL_NAME
+        required = secrets.required_names("live", proxy=True, hosted=True, router_live=True,
+                                          admin=True, app_server=True)
+        self.assertNotIn(name, required)
+        self.assertEqual(secrets.CATALOG[name], "Model Code Repro (App Server)")
+        with self.store.writer():
+            self.store.set(name, secrets.format_value(name, "gpt-6.2-astra", None), actor="test", source="ui")
+            self.store.set(name, secrets.format_value(name, "gpt-6.2-sol", None), actor="test", source="ui")
+        self.assertEqual(self.store.path(name).read_bytes(), b"gpt-6.2-sol\n")
+        self.assertEqual(self.store.read(name), "gpt-6.2-sol")
+        self.assertEqual(self.store.previous_model(), "gpt-6.2-astra")
+        self.assertNotIn(name, {row["name"] for row in self.store.status(required, metadata_only=True)})
+
+    def test_model_format_rejects_unframed_or_malformed_ids(self):
+        name = secrets.CODEX_MODEL_NAME
+        for value in ("", "a b", "a/b", "a\n", "é", "x" * 129):
+            with self.subTest(value=value), self.assertRaisesRegex(secrets.SecretError, "bad_format"):
+                secrets.format_value(name, value, None)
+        self.assertEqual(secrets.format_value(name, "x" * 128, None).data, b"x" * 128 + b"\n")
+        for content in (b"model", b"model\r\n", b"model\n\n", b"wrong/path\n", b"\xff\n"):
+            self.store.path(name).write_bytes(content)
+            with self.subTest(content=content), self.assertRaisesRegex(secrets.SecretError, "bad_format"):
+                self.store.read(name)
+
+
 class AuditMigrationTests(SecretFixture):
     def setUp(self):
         super().setUp()
@@ -543,8 +570,8 @@ class CutoverTests(SecretFixture):
         self.assertEqual((rc, err), (0, ""))
         self.assertFalse(self.directory.exists())
         self.assertFalse(self.audit.exists())
-        # codex-auth is not a file of the store: nothing legacy to migrate for it.
-        files = set(secrets.CATALOG) - {secrets.CODEX_NAME}
+        # The App Server account and model have no legacy credential sources.
+        files = set(secrets.CATALOG) - {secrets.CODEX_NAME, secrets.CODEX_MODEL_NAME}
         for name in files:
             self.assertRegex(plan, rf"(?m)^  {name} [0-9]+$")
         for file in old.values():

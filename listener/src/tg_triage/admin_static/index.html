@@ -220,6 +220,54 @@
     </div>
   </main>
 
+  <template id="codex-model-template">
+    <section class="secret-editor codex-model-block" aria-labelledby="codex-model-title">
+      <div class="secret-panel-heading">
+        <h4 id="codex-model-title">Model Code Repro (App Server)</h4>
+        <button id="codex-model-toggle" type="button" class="action-btn"
+                aria-expanded="false" aria-controls="codex-model-form" hidden>Chọn model</button>
+      </div>
+      <dl class="secret-details">
+        <dt>Model hiện tại</dt><dd><code id="codex-model-current"></code></dd>
+        <dt>Nguồn</dt><dd id="codex-model-source"></dd>
+        <dt>Đổi lần cuối</dt><dd id="codex-model-updated"></dd>
+        <dt>Model trước</dt><dd id="codex-model-previous"></dd>
+      </dl>
+      <p id="codex-model-warning" class="secret-result" data-tone="warning" hidden></p>
+      <p id="codex-model-note" class="batch-note" hidden></p>
+      <form id="codex-model-form" method="post" autocomplete="off" hidden>
+        <fieldset id="codex-model-fields" class="secret-fields">
+          <div>
+            <label for="codex-model-select">Model Code Repro</label>
+            <select id="codex-model-select" class="field" aria-describedby="codex-model-note"></select>
+          </div>
+          <div id="codex-model-write" class="secret-fields">
+            <div>
+              <label for="codex-model-password">Nhập lại mật khẩu Admin</label>
+              <input id="codex-model-password" class="field" type="password" autocomplete="off" maxlength="1024" required>
+            </div>
+            <div class="secret-actions">
+              <button id="codex-model-submit" type="submit" class="action-btn secret-primary">Chạy thử và lưu</button>
+              <button id="codex-model-rollback" type="button" class="action-btn">Quay về model trước</button>
+            </div>
+            <p class="batch-note">Áp dụng từ ca Code Repro kế tiếp — không cần khởi động lại bot</p>
+            <div id="codex-model-confirm" class="secret-result secret-fields" data-tone="warning" hidden>
+              <p id="codex-model-confirm-text"></p>
+              <div class="secret-actions">
+                <button id="codex-model-confirm-rollback" type="button" class="action-btn secret-primary">Xác nhận quay về</button>
+                <button id="codex-model-cancel-rollback" type="button" class="action-btn">Hủy</button>
+              </div>
+            </div>
+          </div>
+        </fieldset>
+      </form>
+      <ol id="codex-model-progress" class="secret-progress" aria-label="Tiến độ đổi model" hidden>
+        <li id="codex-model-progress-text" aria-current="step" role="status"></li>
+      </ol>
+      <p id="codex-model-result" class="secret-result" role="status" hidden></p>
+    </section>
+  </template>
+
   <dialog id="filter-dialog" class="filter-dialog" aria-labelledby="filter-label">
     <form id="filter-form">
       <label id="filter-label" for="filter-value"></label>

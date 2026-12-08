@@ -18,6 +18,7 @@ from pathlib import Path
 from . import assistant_pack, secret_rotation, secret_verify, secrets_store
 from .attachments import GhCliUploader
 from .classifier import load_prompt
+from .codex_model import CODEX_MODEL_NAME
 from .config import (ConfigError, load_admin_config, load_config, load_database_path,
                      load_secrets_setup)
 from .decision_rules import RulesError, RulesSnapshot
@@ -77,8 +78,8 @@ def _checked_config(path, *, environ=None, warn_legacy=None):
 
 
 def _secret_name(value):
-    if value == secrets_store.CODEX_NAME:
-        raise argparse.ArgumentTypeError("manage codex-auth in the admin UI")
+    if value in (secrets_store.CODEX_NAME, CODEX_MODEL_NAME):
+        raise argparse.ArgumentTypeError(f"manage {value} in the admin UI")
     if value not in secrets_store.CATALOG:
         raise argparse.ArgumentTypeError("unknown secret name; see secrets status")
     return value
@@ -383,6 +384,8 @@ def main(argv=None) -> int:
                 store.close()
             return 0
         if args.command == "check-config":
+            from .codex_model import effective_model
+
             def warn_legacy(name):
                 command = "secrets set model-key.json" if name in secrets_store.MODEL_ENV_OVERRIDES else "secrets migrate"
                 print(f"WARNING: {name}: legacy declaration ignored; use {command}", file=sys.stderr)
@@ -398,15 +401,21 @@ def main(argv=None) -> int:
             result['templates'] = {'fingerprint': templates.fingerprint}
             if decision_rules is not None:
                 result['rules'] = {'fingerprint': decision_rules.fingerprint}
+            app = config.code_repro.app_server
+            choice = effective_model(app, secrets_store.SecretsStore(config.secrets))
+            app_result = result["code_repro"]["app_server"]
+            app_result.update(effective_model=choice.model, model_source=choice.source,
+                              model_override_state=choice.state)
+            if choice.state not in ("none", "ok"):
+                print(f"WARNING: code_repro.app_server model override {choice.state}; using default",
+                      file=sys.stderr)
             problem = None
             if config.code_repro.transport == "app_server":
-                app = config.code_repro.app_server
                 has_unix = hasattr(socket, "AF_UNIX")
-                result["code_repro"]["app_server"].update(
-                    socket_exists=os.path.exists(app.socket), af_unix=has_unix)
+                app_result.update(socket_exists=os.path.exists(app.socket), af_unix=has_unix)
                 if config.code_repro.enabled and not has_unix:
                     problem = "code_repro.transport: app_server needs AF_UNIX, which this platform lacks"
-                elif config.code_repro.enabled and not result["code_repro"]["app_server"]["socket_exists"]:
+                elif config.code_repro.enabled and not app_result["socket_exists"]:
                     problem = f"code_repro.app_server.socket: {app.socket} does not exist"
             print(json.dumps(result, ensure_ascii=False, indent=2))
             if problem is not None:

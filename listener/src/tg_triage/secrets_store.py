@@ -21,6 +21,8 @@ from pathlib import Path, PurePosixPath
 from typing import Callable
 from uuid import uuid4
 
+from .codex_model import CODEX_MODEL_NAME
+
 
 DEFAULT_DIR = Path("/etc/tg-triage/secrets")
 DEFAULT_AUDIT_LOG = Path("/var/lib/tg-triage-audit/secrets-audit.log")
@@ -46,6 +48,7 @@ CATALOG = {
     "assistant-github-token": "Token GitHub chỉ đọc của trợ lý",
     "admin-password": "Mật khẩu Admin",
     "codex-auth": "Tài khoản Codex (App Server)",
+    CODEX_MODEL_NAME: "Model Code Repro (App Server)",
 }
 # The OAuth account of the Code Repro App Server. Unlike every other name its token is not a file
 # of this store: it lives only in CODEX_HOME (codexapp, 0600), written by a dropped-privilege child
@@ -305,6 +308,12 @@ def parse_expiry(value):
 
 
 def _validate_text(name, value):
+    if name == CODEX_MODEL_NAME:
+        from .config import MODEL_RE
+
+        if not isinstance(value, str) or not MODEL_RE.fullmatch(value):
+            raise SecretError(name, "bad_format")
+        return value
     if not isinstance(value, str) or not value or any(
             char.isspace() or unicodedata.category(char) == "Cc" for char in value):
         raise SecretError(name, "bad_format")
@@ -385,6 +394,8 @@ def _check_stat(path, name, platform, *, follow=False):
 def _read_secret(path, name, scope, platform, *, follow=False, legacy=False):
     """Read one secret. `legacy` is only for migrate sources: the old loaders stripped
     surrounding whitespace, so a pre-cutover file such as " key\\n" must migrate as "key"."""
+    if name == CODEX_MODEL_NAME:
+        return _read_codex_model(path, platform)
     _check_stat(path, name, platform, follow=follow)
     try:
         if name == "model-key.json":
@@ -415,6 +426,35 @@ def _read_secret(path, name, scope, platform, *, follow=False, legacy=False):
         raise SecretError(name, "missing") from None
     except OSError:
         raise SecretError(name, "bad_mode") from None
+    except UnicodeError:
+        raise SecretError(name, "bad_format") from None
+
+
+def _read_codex_model(path, platform, *, previous=False):
+    name = CODEX_MODEL_NAME
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+    flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        # Check both the directory entry and the open file. Windows has no O_NOFOLLOW.
+        if not stat.S_ISREG(path.lstat().st_mode):
+            raise SecretError(name, "bad_mode")
+        with os.fdopen(os.open(path, flags), "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                raise SecretError(name, "bad_mode")
+            if platform.unix:
+                if stat.S_IMODE(info.st_mode) != (0o600 if previous else 0o640):
+                    raise SecretError(name, "bad_mode")
+                if info.st_uid != 0 or (not previous and info.st_gid != platform.group_id()):
+                    raise SecretError(name, "bad_owner")
+            content = stream.read(130)  # MODEL_RE allows up to 128 ASCII characters, plus LF.
+        if not content.endswith(b"\n"):
+            raise SecretError(name, "bad_format")
+        return _validate_text(name, content[:-1].decode("ascii"))
+    except FileNotFoundError:
+        raise SecretError(name, "missing") from None
+    except (OSError, KeyError):
+        raise SecretError(name, "unreadable") from None
     except UnicodeError:
         raise SecretError(name, "bad_format") from None
 
@@ -512,6 +552,8 @@ class SecretsStore:
         manifest = self._manifest()
         rows = []
         for name, description in CATALOG.items():
+            if name == CODEX_MODEL_NAME:
+                continue  # Model selection has its own secretd status block.
             if name == CODEX_NAME:
                 rows.append(self._codex_row(name, description, name in required, codex))
                 continue
@@ -1114,6 +1156,13 @@ class SecretsStore:
         })
         return self._replace(name, restored, snapshot.current, snapshot), length
 
+    def previous_model(self):
+        path = self._directory(True) / CODEX_MODEL_NAME
+        return _read_codex_model(path, self.platform, previous=True)
+
+    def model_updated_at(self):
+        return self._manifest().get(CODEX_MODEL_NAME, {}).get("updated_at")
+
     def previous_info(self, name):
         path = self._directory(True) / self.path(name).name
         try:
@@ -1195,7 +1244,7 @@ class SecretsStore:
         return offset
 
     def audit(self, fd, *, action, name, actor, source, length=None, restart_result,
-              error_type=None, event_id=None, outcome=None):
+              error_type=None, event_id=None, outcome=None, model=None):
         from .secret_ipc import OUTCOMES
 
         # GĐ1 names and current result enums are both valid. Do not persist
@@ -1213,6 +1262,7 @@ class SecretsStore:
             entry["length"] = length  # Preserve legacy CLI audit; never projected to HTTP/Telegram.
         if error_type is not None:
             entry["error_type"] = error_type
+        entry.update(_audit_model_field(name, model))
         line = (json.dumps(entry, sort_keys=True) + "\n").encode("utf-8")
         offset = self._audit_end(fd)
         try:
@@ -1267,11 +1317,21 @@ def audit_metadata(line):
             return None
         entry = {"ts": stamp.astimezone(timezone.utc).isoformat(timespec="seconds"),
                  "action": action, "name": name, "actor": actor, "source": source, "result": result}
+        entry.update(_audit_model_field(name, value.get("model")))
         if valid_id(value.get("event_id")):
             entry["event_id"] = value["event_id"]
         return entry
     except (AttributeError, KeyError, TypeError, ValueError, OverflowError, RecursionError):
         return None
+
+
+def _audit_model_field(name, model):
+    if name == CODEX_MODEL_NAME:
+        from .config import MODEL_RE
+
+        if isinstance(model, str) and MODEL_RE.fullmatch(model):
+            return {"model": model}
+    return {}
 
 
 def sudo_actor(environ):

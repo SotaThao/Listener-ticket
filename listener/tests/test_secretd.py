@@ -1,11 +1,13 @@
 """S1/S2/S4/S6/S7/S8 and X1/X2 contract tests without live services."""
 
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
+from dataclasses import replace
 import hashlib
 import io
 import json
 import os
 import socket
+import sqlite3
 import struct
 import subprocess
 import sys
@@ -16,7 +18,8 @@ from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from tg_triage import __main__ as cli
-from tg_triage import secret_ipc as wire, secret_rotation as rotate, secret_verify as probe, secretd, secrets_store
+from tg_triage import secret_ipc as wire, secret_notices, secret_rotation as rotate, secret_verify as probe
+from tg_triage import secretd, secrets_store
 from tg_triage.config import ConfigError, load_secrets_setup
 from tests.test_secrets_cli import unit
 from tests.test_secrets_store import SecretFixture
@@ -85,6 +88,28 @@ class DaemonTests(SecretFixture):
             self.jobs.admit(job_id, name, "set", ACTOR, "{}", fd, "skipped")
             self.jobs.progress(job_id, "saving", may_have_changed=True)
         return job_id
+
+    def test_existing_job_db_adds_nullable_model_without_changing_rows(self):
+        # Recreate the pre-picker schema in a separate DB using the current base definition.
+        job_id = self.admit_job()
+        with self.jobs.connect() as db:
+            schema = db.execute("SELECT sql FROM sqlite_master WHERE name='jobs'").fetchone()[0]
+            old_columns = [column["name"] for column in db.execute("PRAGMA table_info(jobs)")
+                           if column["name"] != "model"]
+        legacy = self.root / "legacy-jobs"
+        legacy.mkdir(mode=0o700)
+        path = legacy / "jobs.sqlite3"
+        path.touch(mode=0o600)
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute(schema.rsplit(",", 1)[0] + ")")
+            columns = ", ".join(old_columns)
+            placeholders = ", ".join("?" for _ in old_columns)
+            original = self.jobs.row(job_id)
+            db.execute(f"INSERT INTO jobs ({columns}) VALUES ({placeholders})",
+                       tuple(original[name] for name in old_columns))
+        for _ in range(2):
+            migrated = secretd.Jobs(legacy).row(job_id)
+            self.assertEqual(dict(migrated), {**dict(original), "model": None})
 
     def test_round_f_jobs_ack_and_maintenance_share_fixed_audit_block_reasons(self):
         latched = self.admit_job()
@@ -533,7 +558,254 @@ class DaemonTests(SecretFixture):
         self.assertEqual(output.getvalue(), "verified")
 
 
+class CodexModelDaemonTests(SecretFixture):
+    DEFAULT = "gpt-6.2-sol"
+    OTHER = "gpt-6.2-astra"
+    NAME = secrets_store.CODEX_MODEL_NAME
+
+    def setUp(self):
+        super().setUp()
+        config, _ = load_secrets_setup(self.config, environ={})
+        self.allowed = (self.DEFAULT, self.OTHER)
+        self.transport = "app_server"
+        self.smoke = Mock(return_value=b'{"ok":true}')
+        self.restart = Mock()
+        self.probe = Mock()
+        self.unit_list = Mock(return_value="")
+        state = self.root / "jobs"
+        state.mkdir(mode=0o700)
+
+        def setup():
+            app = SimpleNamespace(model=self.DEFAULT, models=self.allowed)
+            return replace(config, code_repro=replace(config.code_repro, transport=self.transport,
+                                                       app_server=app)), {}
+
+        def unit_run(argv):
+            return self.unit_list(argv) if argv[1] == "list-units" else unit(40)
+
+        self.daemon = secretd.SecretDaemon(self.store, secretd.Jobs(state), setup, Mock(),
+                                           unit_run=unit_run, restart=self.restart,
+                                           verify=self.probe, model_runner=self.smoke)
+        self.addCleanup(self.join)
+
+    def join(self):
+        if self.daemon.worker is not None:
+            self.daemon.worker.join(5)
+            self.assertFalse(self.daemon.worker.is_alive())
+
+    def set_form(self, **updates):
+        return {"id": str(uuid4()), "name": self.NAME, "actor": ACTOR,
+                "value": self.OTHER, "expires_at": None, "verify": True, "restart": False,
+                "bot_ref": None, "model_ref": None, **updates}
+
+    def test_job_admission_refuses_a_malformed_model_id(self):
+        jobs = self.daemon.jobs
+        for bad in (None, "", 7, "bad/path", "../x", "gpt 6", "x" * 500, "gpt-6.2-sol\n"):
+            with self.subTest(model=bad), self.store.writer() as fd:
+                with self.assertRaisesRegex(ValueError, "invalid public job model"):
+                    jobs.admit(str(uuid4()), self.NAME, "set", ACTOR, "{}", fd, "skipped", model=bad)
+        with self.store.writer() as fd:
+            jobs.admit(str(uuid4()), self.NAME, "set", ACTOR, "{}", fd, "skipped", model=self.OTHER)
+
+    def rollback_form(self):
+        previous = self.daemon.handle("status", {})["previous"][self.NAME]
+        return {"id": str(uuid4()), "name": self.NAME, "actor": ACTOR, "restart": False,
+                "bot_ref": None, "prev_ref": previous["ref"]}
+
+    def done(self, action, form):
+        self.assertEqual(self.daemon.handle(action, form)["job"]["phase"], "queued")
+        self.join()
+        return self.daemon.handle("job_status", {"id": form["id"]})["job"]
+
+    def test_verifies_before_saving_and_preserves_previous_for_smoke_free_rollback(self):
+        def smoke(payload):
+            expected = None if self.smoke.call_count == 1 else self.OTHER
+            self.assertEqual(self.store.read(self.NAME, required=False), expected)
+            self.assertEqual(json.loads(payload), {"model": self.OTHER if expected is None else self.DEFAULT})
+            return b'{"ok":true}'
+
+        self.smoke.side_effect = smoke
+        result = self.done("set", self.set_form())
+        self.assertEqual((result["stored"], result["check"], result["result"]["code"]),
+                         (True, "verified", "saved_next_start"))
+        self.assertEqual(self.store.path(self.NAME).read_bytes(), b"gpt-6.2-astra\n")
+        self.done("set", self.set_form(value=self.DEFAULT))
+        result = self.done("rollback", self.rollback_form())
+        self.assertEqual((result["stored"], result["check"], result["result"]["code"]),
+                         (True, None, "saved_next_start"))
+        self.assertEqual(self.store.read(self.NAME), self.OTHER)
+        self.assertEqual(self.smoke.call_count, 2)
+        self.probe.assert_not_called()
+        self.restart.assert_not_called()
+        self.assertEqual([row["model"] for row in self.audit_lines()],
+                         [self.OTHER, self.DEFAULT, self.OTHER])
+        self.assertEqual(self.store.history()[0]["model"], self.OTHER)
+
+    def test_failed_verification_keeps_both_revisions_and_returns_the_check(self):
+        self.done("set", self.set_form(value=self.OTHER))
+        self.done("set", self.set_form(value=self.DEFAULT))
+        original = self.store.path(self.NAME).read_bytes()
+        manifest = self.manifest()
+        for check in ("model_refused", "rate_limited", "invalid_reply"):
+            self.smoke.return_value = json.dumps({"ok": False, "check": check}).encode()
+            result = self.done("set", self.set_form())
+            self.assertEqual((result["stored"], result["check"], result["result"]["code"]),
+                             (False, check, "verify_failed"))
+        self.assertEqual(self.store.path(self.NAME).read_bytes(), original)
+        self.assertEqual(self.store.previous_model(), self.OTHER)
+        self.assertEqual(self.manifest(), manifest)
+
+    def test_disallowed_and_malformed_previous_models_are_refused(self):
+        with self.assertRaisesRegex(wire.RemoteError, "^model_changed$"):
+            self.daemon.handle("set", self.set_form(value="unlisted"))
+        self.smoke.assert_not_called()
+        self.assertFalse(self.store.path(self.NAME).exists())
+        self.done("set", self.set_form())
+        self.done("set", self.set_form(value=self.DEFAULT))
+        self.allowed = (self.DEFAULT,)
+        with self.assertRaisesRegex(wire.RemoteError, "^previous_invalid$"):
+            self.daemon.handle("rollback", self.rollback_form())
+        (self.directory / ".prev" / self.NAME).write_bytes(b"bad/path\n")
+        with self.assertRaisesRegex(wire.RemoteError, "^previous_invalid$"):
+            self.daemon.handle("rollback", self.rollback_form())
+        self.assertEqual(self.store.read(self.NAME), self.DEFAULT)
+        self.assertEqual(self.smoke.call_count, 2)
+        self.transport = "router"
+        with self.assertRaisesRegex(wire.RemoteError, "^model_changed$"):
+            self.daemon.handle("set", self.set_form(value=self.DEFAULT))
+
+    def test_model_removed_during_the_smoke_is_refused_before_saving(self):
+        def smoke(_payload):
+            self.allowed = (self.DEFAULT,)
+            return b'{"ok":true}'
+
+        self.smoke.side_effect = smoke
+        result = self.done("set", self.set_form())
+        self.assertEqual((result["stored"], result["result"]["code"]), (False, "model_changed"))
+        self.assertFalse(self.store.path(self.NAME).exists())
+
+    def test_recovery_audit_and_notice_use_the_model_recorded_at_admission(self):
+        self.done("set", self.set_form(value=self.DEFAULT))
+        self.done("set", self.set_form())
+
+        def interrupt(lock, *_):
+            lock.close()
+
+        actions = (
+            ("set", self.set_form(value=self.OTHER), self.OTHER, "interrupted_no_change"),
+            ("rollback", self.rollback_form(), self.DEFAULT, "recovery_required"),
+        )
+        for action, form, model, outcome in actions:
+            with self.subTest(action=action), patch.object(self.daemon, "_run", side_effect=interrupt):
+                self.daemon.handle(action, form)
+                self.join()
+                job_id = form["id"]
+                jobs = self.daemon.jobs
+                self.assertEqual(jobs.row(job_id)["model"], model)
+                if action == "set":
+                    with self.store.writer() as fd:
+                        self.daemon._recover(fd)
+                else:
+                    with patch.object(self.store, "audit_at", side_effect=OSError()):
+                        with self.store.writer() as fd:
+                            self.daemon._recover(fd)
+                        self.assertEqual(secretd._ack_recovery(self.store, jobs, job_id), 0)
+                entry = self.audit_lines()[-1]
+                self.assertEqual((entry["event_id"], entry["model"], entry["outcome"]), (job_id, model, outcome))
+                self.assertIn(f"({model})", secret_notices._text(secret_notices._event(entry)))
+
+    def test_failed_smokes_count_against_the_shared_admission_quota(self):
+        self.smoke.return_value = b'{"ok":false,"check":"model_refused"}'
+        for _ in range(10):
+            self.assertEqual(self.done("set", self.set_form())["result"]["code"], "verify_failed")
+        with self.assertRaisesRegex(wire.RemoteError, "^rate_limited$"):
+            self.daemon.handle("set", self.set_form())
+        self.assertEqual(self.smoke.call_count, 10)
+
+    def test_active_app_server_refuses_model_smoke_and_default_reset_without_admission(self):
+        self.done("set", self.set_form(value=self.DEFAULT))
+        self.smoke.reset_mock()
+        before = self.store.path(self.NAME).read_bytes(), self.manifest(), self.audit.read_bytes()
+        self.unit_list.return_value = (
+            "tg-triage-codex-app@1-2.service loaded active running Codex App Server\n"
+        )
+        for value in (self.OTHER, self.DEFAULT):
+            form = self.set_form(value=value)
+            with patch.object(self.store, "writer", wraps=self.store.writer) as writer:
+                with self.assertRaisesRegex(wire.RemoteError, "^code_repro_busy$"):
+                    self.daemon.handle("set", form)
+                writer.assert_not_called()
+            self.assertIsNone(self.daemon.jobs.row(form["id"]))
+        self.smoke.assert_not_called()
+        self.assertEqual((self.store.path(self.NAME).read_bytes(), self.manifest(), self.audit.read_bytes()), before)
+
+    def test_unit_query_failure_or_unreadable_output_refuses_model_smoke(self):
+        self.unit_list.side_effect = [OSError("private error"), TimeoutError(), None]
+        for _ in range(3):
+            form = self.set_form()
+            with self.assertRaisesRegex(wire.RemoteError, "^code_repro_busy$"):
+                self.daemon.handle("set", form)
+            self.assertIsNone(self.daemon.jobs.row(form["id"]))
+        self.smoke.assert_not_called()
+        self.assertFalse(self.store.path(self.NAME).exists())
+
+    def test_empty_active_unit_list_allows_smoke_and_active_units_do_not_block_rollback(self):
+        self.done("set", self.set_form(value=self.DEFAULT))
+        self.assertEqual(self.smoke.call_count, 1)
+        self.unit_list.assert_called_once()
+        self.done("set", self.set_form())
+        self.unit_list.reset_mock()
+        self.unit_list.return_value = "tg-triage-codex-app@1-2.service loaded active running\n"
+        self.assertEqual(self.done("rollback", self.rollback_form())["result"]["code"], "saved_next_start")
+        self.assertEqual(self.store.read(self.NAME), self.DEFAULT)
+        self.unit_list.assert_not_called()
+        self.assertEqual(self.smoke.call_count, 2)
+
+    def test_status_has_the_shared_shape_in_all_override_states(self):
+        def expect(state, *, selected=None, effective=self.DEFAULT, updated_at=None, previous=None):
+            self.assertEqual(self.daemon.handle("status", {})["codex_model"], {
+                "transport": self.transport, "default": self.DEFAULT, "allowed": list(self.allowed),
+                "selected": selected, "selected_state": state, "effective": effective,
+                "updated_at": updated_at, "previous": previous,
+            })
+
+        expect("none")
+        self.done("set", self.set_form(value=self.DEFAULT))
+        self.done("set", self.set_form())
+        stamp = self.manifest()[self.NAME]["updated_at"]
+        expect("ok", selected=self.OTHER, effective=self.OTHER, updated_at=stamp, previous=self.DEFAULT)
+        self.allowed = (self.DEFAULT,)
+        expect("not_allowed", selected=self.OTHER, updated_at=stamp, previous=self.DEFAULT)
+        path = self.store.path(self.NAME)
+        path.write_bytes(b"bad/path\n")
+        expect("bad_format", updated_at=stamp, previous=self.DEFAULT)
+        path.unlink()
+        path.mkdir()
+        self.transport = "router"
+        expect("unreadable", updated_at=stamp, previous=self.DEFAULT)
+
+
 class FramingTests(SecretFixture):
+    def test_model_write_args_require_verification_and_forbid_other_options(self):
+        name = secrets_store.CODEX_MODEL_NAME
+        form = {"id": str(uuid4()), "name": name, "actor": ACTOR, "value": "gpt-6.2-astra",
+                "expires_at": None, "verify": True, "restart": False, "bot_ref": None, "model_ref": None}
+        wire.validate_args("set", form)
+        for invalid in ({"verify": False}, {"verify": 1}, {"restart": True, "bot_ref": "a" * 32},
+                        {"expires_at": "2027-01-01"}, {"model_ref": "a" * 32}):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(wire.RemoteError, "^bad_request$"):
+                wire.validate_args("set", {**form, **invalid})
+        for malformed in ("id\n", "bad/path", "x" * 129):
+            with self.subTest(malformed=malformed), self.assertRaisesRegex(wire.RemoteError, "^bad_format$"):
+                wire.validate_args("set", {**form, "value": malformed})
+        rollback = {"id": str(uuid4()), "name": name, "actor": ACTOR, "restart": False,
+                    "bot_ref": None, "prev_ref": "a" * 32}
+        wire.validate_args("rollback", rollback)
+        with self.assertRaisesRegex(wire.RemoteError, "^bad_request$"):
+            wire.validate_args("rollback", {**rollback, "restart": True, "bot_ref": "a" * 32})
+        self.assertIn("previous_invalid", wire.PUBLIC_ERRORS)
+        self.assertTrue({"rate_limited", "model_refused", "invalid_reply"} <= wire.CHECKS)
+
     def test_s6_duplicate_nonfinite_and_unsupported_operations_fail_without_echo(self):
         for raw in (b'{"v":1,"v":2}', b'{"value":NaN}', b'\xff', b"[]"):
             with self.subTest(raw=raw), self.assertRaisesRegex(wire.RemoteError, "^bad_request$"):

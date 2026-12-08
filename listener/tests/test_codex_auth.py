@@ -772,7 +772,7 @@ class StoreContractTests(SecretFixture):
         for blank in (self.rows(codex={"configured": False, "account": None, "plan": None, "verified_at": None,
                                        "previous_available": False}), self.rows()):
             self.assertEqual((blank["codex-auth"]["state"], blank["codex-auth"]["required"]), ("missing", True))
-        self.assertEqual(len(self.rows()), len(secrets_store.CATALOG))
+        self.assertEqual(set(self.rows()), set(secrets_store.CATALOG) - {secrets_store.CODEX_MODEL_NAME})
         self.assertFalse((self.directory / "codex-auth").exists())
         self.assertNotIn(MASKED, json.dumps(self.rows(codex={"configured": False})))
 
