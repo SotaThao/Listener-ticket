@@ -34,6 +34,46 @@ def _outside_fixture_is_trusted(root):
     return patch.object(Path, "stat", metadata)
 
 
+@unittest.skipUnless(ROOT, "Linux root and the provisioned codexapp account are required")
+class CodexModelSmokePrivilegeTests(unittest.TestCase):
+    def test_smoke_child_drops_to_codexapp_and_cannot_regain_root(self):
+        import pwd
+
+        try:
+            account = pwd.getpwnam("codexapp")
+        except KeyError:
+            self.skipTest("codexapp is not provisioned")
+        script = """
+import io
+import os
+import sys
+from contextlib import nullcontext
+from tg_triage import codex_model_smoke as smoke
+from tg_triage.router_transport import RouterError
+
+uid, gid = map(int, sys.argv[1:])
+
+def connection():
+    assert (os.getuid(), os.geteuid(), os.getgid(), os.getegid()) == (uid, uid, gid, gid)
+    assert os.getgroups() == []
+    try:
+        os.setuid(0)
+    except PermissionError:
+        return nullcontext(object())
+    raise AssertionError("smoke regained root")
+
+def open_chat(*args, **kwargs):
+    raise RouterError("auth")
+
+sys.exit(smoke.child_main(io.BytesIO(b'{"model":"fixture"}'), connection=connection, open_chat=open_chat))
+"""
+        result = subprocess.run(
+            [sys.executable, "-B", "-c", script, str(account.pw_uid), str(account.pw_gid)],
+            capture_output=True, timeout=10)
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (0, b'{"ok":false,"check":"auth"}\n', b""))
+
+
 @unittest.skipUnless(LINUX, "Linux kernel AF_UNIX peer pidfd, cgroup v2 and POSIX DAC are required")
 class KernelPeerTests(unittest.TestCase):
     def test_x1_actual_socket_pins_its_peer_pid_and_reads_exact_cgroup(self):

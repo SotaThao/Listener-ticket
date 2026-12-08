@@ -975,6 +975,8 @@ class AdminCommandTests(unittest.TestCase):
         expected = load_config(self.config).redacted()
         expected["assistant"]["pack_fingerprint"] = None
         expected["templates"] = {"fingerprint": load_templates().fingerprint}
+        expected["code_repro"]["app_server"].update(effective_model="", model_source="config",
+                                                    model_override_state="none")
         status, out, err = self.run_cli("check-config", "--config", str(self.config))
         self.assertEqual((status, err), (0, ""))
         self.assertEqual(out, json.dumps(expected, ensure_ascii=False, indent=2) + "\n")

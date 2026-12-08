@@ -58,6 +58,21 @@ class OutboxTests(Fixture, unittest.TestCase):
         self.assertIn("áp dụng ở kết nối App Server kế tiếp", notices._text(event(name="codex-auth")))
         self.assertIn("hiệu lực ở lần khởi động tới", notices._text(event()))
 
+    def test_model_id_survives_audit_reconciliation_for_that_key_only(self):
+        picked = {**event(name="codex-model"), "model": "gpt-6.2-astra"}
+        invalid = {**event(name="codex-model"), "model": "bad/path"}
+        other = {**event(), "model": SENTINEL}
+        self.audit_rows(picked, invalid, other)
+        notices.reconcile(self.audit, self.cursor, self.outbox)
+        for original, expected in ((picked, "gpt-6.2-astra"), (invalid, None), (other, None)):
+            path = self.outbox / (original["event_id"] + ".json")
+            published = notices._read_event(path, notices._tglistener_gid() if os.name == "posix" else None)
+            self.assertEqual(published.get("model"), expected)
+            self.assertNotIn(SENTINEL, notices._text(published))
+            self.assertNotIn("bad/path", notices._text(published))
+            if expected:
+                self.assertIn(expected, notices._text(published))
+
     def test_x2_reconcile_legacy_and_durable_event_after_publication_fault(self):
         queued = event(name="admin-password")
         self.audit_rows({"name": "gh-token", "length": 9}, {

@@ -185,7 +185,7 @@ MAX_CASE_TIMEOUT_S = 900
 @dataclass(frozen=True)
 class CodeReproAppServerConfig:
     """Codex App Server transport for Code Repro. `socket` and `workspace` belong to the Linux host
-    that runs the bot, so they are POSIX paths. `model` is the App Server's own model code."""
+    that runs the bot, so they are POSIX paths. `model` is the default in the approved `models`."""
 
     socket: str = "/run/tg-triage-codex-app/app.sock"
     workspace: str = "/var/lib/tg-triage-codex-workspace"
@@ -193,6 +193,11 @@ class CodeReproAppServerConfig:
     case_timeout_s: float = 135
     max_turns: int = 8
     max_images: int = 2
+    models: tuple[str, ...] = ()
+
+    def __post_init__(self):
+        if not self.models:
+            object.__setattr__(self, "models", (self.model,))
 
 
 def _default_repro_repos() -> tuple[GitTarget, ...]:
@@ -268,11 +273,13 @@ class Config:
     secrets: secrets.SecretPaths = field(default_factory=secrets.SecretPaths)
     required_secrets: frozenset[str] = frozenset()
     code_repro: CodeReproConfig = field(default_factory=CodeReproConfig)
+    source_path: Path | None = field(default=None, repr=False, compare=False)
 
     def redacted(self) -> dict:
         result = asdict(self)
         result.pop("admin")
         result.pop("required_secrets")
+        result.pop("source_path")
         result["secrets"] = {"dir": str(self.secrets.dir), "audit_log": str(self.secrets.audit_log)}
         if self.admin is not None:
             result["admin"] = {"bind": self.admin.bind, "configured": self.admin.configured}
@@ -512,13 +519,14 @@ def secret_model_status(model):
 def load_config(path, environ=None, *, validate_only=False, include_admin=False,
                 warn_legacy=None) -> Config:
     env = os.environ if environ is None else environ
-    data = _read_toml(path)
+    source_path = Path(path).absolute()
+    data = _read_toml(source_path)
     if warn_legacy is not None:
         for declaration in secrets.legacy_declarations(data, env):
             warn_legacy(declaration)
     if validate_only:
         # Validate the persisted TOML without probing accounts, credentials or env overrides.
-        return _parse_config(data, {}, include_admin=include_admin)
+        return replace(_parse_config(data, {}, include_admin=include_admin), source_path=source_path)
     config = _parse_config(data, env, include_admin=include_admin)
     store = secrets.SecretsStore(config.secrets)
 
@@ -549,7 +557,7 @@ def load_config(path, environ=None, *, validate_only=False, include_admin=False,
         raise ConfigError(str(error)) from None
     if (config.mode == "live" or config.gh_repo) and not valid_gh_repo(config.gh_repo):
         raise ConfigError("GH_REPO: expected owner/repo")
-    return replace(config, api_id=api_id, api_hash=api_hash, gh_token=gh_token,
+    return replace(config, api_id=api_id, api_hash=api_hash, gh_token=gh_token, source_path=source_path,
                    telegram=replace(config.telegram, proxy=replace(config.telegram.proxy, secret=proxy_secret)),
                    assistant=replace(config.assistant, router_key=router_key, github_token=assistant_token,
                                      router_key_file=str(store.path("router-key")) if router_key else "",
@@ -587,6 +595,36 @@ def _validate_model_base_url(provider, base_url):
         raise ConfigError("model.base_url: invalid endpoint") from None
 
 
+def _parse_repro_app_server_models(table, transport):
+    prefix = "code_repro.app_server"
+    model = _string(table, "model", f"{prefix}.model", empty=True, default=CodeReproAppServerConfig.model)
+    if transport == "app_server" and not model:
+        raise ConfigError(f"{prefix}.model: required when code_repro.transport is app_server")
+    # The same pattern the relay applies, so no model it would refuse gets past the config check.
+    # An empty model stays valid on the router transport, where this table is unused.
+    if model and not MODEL_RE.fullmatch(model):
+        raise ConfigError(f"{prefix}.model: expected 1..128 characters from A-Z a-z 0-9 . _ : -")
+    models = (model,)
+    if "models" in table:
+        values = table["models"]
+        if not isinstance(values, list) or not 1 <= len(values) <= 8:
+            raise ConfigError(f"{prefix}.models: expected an array of 1..8 model IDs")
+        if any(not isinstance(value, str) or not MODEL_RE.fullmatch(value) for value in values):
+            raise ConfigError(f"{prefix}.models: expected model IDs using 1..128 characters from A-Z a-z 0-9 . _ : -")
+        if len(set(values)) != len(values):
+            raise ConfigError(f"{prefix}.models: duplicate model ID")
+        if model and model not in values:
+            raise ConfigError(f"{prefix}.models: must include the default model")
+        models = tuple(values)
+    return model, models
+
+
+def load_repro_app_server_models(path):
+    """Reload the two live model settings for a bot already using App Server."""
+    repro = _optional_table(_read_toml(path), "code_repro")
+    return _parse_repro_app_server_models(_optional_table(repro, "app_server"), "app_server")
+
+
 def _parse_repro_app_server(table, transport) -> CodeReproAppServerConfig:
     """`[code_repro.app_server]`: values only. Whether the socket exists or AF_UNIX is available
     is a host check (`check-config`, worker creation), never a parse-time one."""
@@ -601,13 +639,7 @@ def _parse_repro_app_server(table, transport) -> CodeReproAppServerConfig:
             raise ConfigError(f"{prefix}.{key}: expected absolute POSIX path")
         return value
 
-    model = _string(table, "model", f"{prefix}.model", empty=True, default=defaults.model)
-    if transport == "app_server" and not model:
-        raise ConfigError(f"{prefix}.model: required when code_repro.transport is app_server")
-    # The same pattern the relay applies, so no model it would refuse gets past the config check.
-    # An empty model stays valid on the router transport, where this table is unused.
-    if model and not MODEL_RE.fullmatch(model):
-        raise ConfigError(f"{prefix}.model: expected 1..128 characters from A-Z a-z 0-9 . _ : -")
+    model, models = _parse_repro_app_server_models(table, transport)
     timeout = table.get("case_timeout_s", defaults.case_timeout_s)
     _number(timeout, f"{prefix}.case_timeout_s", MIN_CASE_TIMEOUT_S, MAX_CASE_TIMEOUT_S)
     if timeout <= MIN_CASE_TIMEOUT_S:
@@ -620,7 +652,8 @@ def _parse_repro_app_server(table, transport) -> CodeReproAppServerConfig:
     if images > 4:
         raise ConfigError(f"{prefix}.max_images: expected integer 0..4")
     return CodeReproAppServerConfig(socket=posix_path("socket"), workspace=posix_path("workspace"),
-                                    model=model, case_timeout_s=timeout, max_turns=turns, max_images=images)
+                                    model=model, case_timeout_s=timeout, max_turns=turns,
+                                    max_images=images, models=models)
 
 
 def _parse_code_repro(data: dict) -> CodeReproConfig:

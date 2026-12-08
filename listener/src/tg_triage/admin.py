@@ -28,8 +28,9 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import secret_ipc
 from .assistant_contract import PHASE_DECIDE
+from .codex_model import CODEX_MODEL_NAME
 from .code_repro_trace import PHASE_CODE_REPRO, parse_turn_key
-from .config import ConfigError, SUPPORTED_PROVIDERS, _validate_admin_secret_stat
+from .config import MODEL_RE, ConfigError, SUPPORTED_PROVIDERS, _validate_admin_secret_stat
 from .secrets_store import AUDIT_BLOCK_MESSAGES, CATALOG, CODEX_NAME, SecretError, SecretsStore, STATUS_LABELS
 
 
@@ -52,8 +53,8 @@ CODEX_AUTH = CODEX_NAME
 SECRET_ERRORS = {
     "bad_request": 400, "bad_format": 400, "unknown_secret": 404,
     "job_not_found": 404, "job_expired": 410, "no_previous": 409,
-    "previous_changed": 409, "model_changed": 409, "idempotency_conflict": 409,
-    "busy": 409, "bot_state_changed": 409, "rate_limited": 429,
+    "previous_changed": 409, "previous_invalid": 409, "model_changed": 409, "idempotency_conflict": 409,
+    "busy": 409, "code_repro_busy": 409, "bot_state_changed": 409, "rate_limited": 429,
     "helper_unavailable": 503, "helper_incompatible": 503, "write_not_ready": 503,
     "history_unavailable": 503, "submission_unknown": 503,
     **dict.fromkeys(AUDIT_BLOCK_MESSAGES, 503),
@@ -783,6 +784,41 @@ def _public_codex(value):
         return None
 
 
+def _public_codex_model(value):
+    def model_id(model):
+        if not isinstance(model, str) or not MODEL_RE.fullmatch(model):
+            raise ValueError()
+        return model
+
+    try:
+        transport = _enum(value["transport"], ("app_server", "router"))
+        allowed = value["allowed"]
+        default, effective = value["default"], value["effective"]
+        if type(allowed) is not list or len(allowed) > 8:
+            raise ValueError()
+        if transport == "router" and default == "":
+            # The App Server default may be unset when only the router is configured.
+            default = None
+            effective = None if effective == "" else model_id(effective)
+            if allowed == [""]:
+                allowed = []
+        else:
+            default, effective = model_id(default), model_id(effective)
+        allowed = [model_id(model) for model in allowed]
+        if effective != default and effective not in allowed:
+            raise ValueError()
+        selected, previous = value["selected"], value["previous"]
+        return {
+            "transport": transport, "default": default, "allowed": allowed, "effective": effective,
+            "selected": None if selected is None else model_id(selected),
+            "selected_state": _enum(value["selected_state"], ("none", "ok", "not_allowed", "bad_format", "unreadable")),
+            "updated_at": _stamp(value["updated_at"]),
+            "previous": None if previous is None else model_id(previous),
+        }
+    except (KeyError, OverflowError, TypeError, ValueError):
+        return None
+
+
 def _public_helper_status(data):
     bot = data["bot"]
     model = data["model"]
@@ -812,6 +848,7 @@ def _public_helper_status(data):
         },
         "helper": helper,
         "codex": _public_codex(data.get("codex")),
+        "codex_model": _public_codex_model(data.get("codex_model")),
         "active_job": None if active is None else _public_job(active),
     }
 
@@ -972,7 +1009,7 @@ class _Handler(BaseHTTPRequestHandler):
         except (secret_ipc.RemoteError, AttributeError, KeyError, OverflowError, TypeError, ValueError):
             helper = dict(helper={"available": False, "write_ready": False},
                           bot={"state": "unknown", "pid": None, "instance": None},
-                          model=None, previous={}, codex=None, active_job=None)
+                          model=None, previous={}, codex=None, codex_model=None, active_job=None)
         data = _secret_status(self.server.secret_store, self.server.required_secrets,
                               self.server.telegram_session_path, self.server.clock(), helper["codex"])
         data.update(helper)
@@ -1105,6 +1142,10 @@ class _Handler(BaseHTTPRequestHandler):
             if name == CODEX_AUTH:
                 # An account swap never restarts the bot; the next App Server connection picks it up.
                 args.update(restart=False, bot_ref=None)
+            if name == CODEX_MODEL_NAME:
+                args.update(restart=False, bot_ref=None)
+                if op == "set":
+                    args.update(verify=True, expires_at=None, model_ref=None)
             args.update(id=job_id, name=name, actor=actor)
             secret_ipc.validate_args(op, args)
         except secret_ipc.RemoteError as error:

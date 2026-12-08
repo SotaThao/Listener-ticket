@@ -1,5 +1,6 @@
 import re
 import sqlite3
+import tempfile
 import threading
 import unittest
 from contextlib import contextmanager
@@ -7,22 +8,25 @@ from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, create_autospec, patch
+from unittest.mock import Mock, call, create_autospec, patch
 
 from tg_triage import code_repro_turn, telegram_io
 from tg_triage.code_repro_turn import TurnOutcome
 from tg_triage.codex_app_server import connect_app_server_chat
-from tg_triage.config import CodeReproAppServerConfig, CodeReproConfig
+from tg_triage.codex_model import CODEX_MODEL_NAME
+from tg_triage.config import CodeReproAppServerConfig, CodeReproConfig, load_config
 from tg_triage.repro_app_server import bind_app_server_turn
 from tg_triage.router_transport import RouterError, RouterReply
 from tg_triage.store import Store
-from tests.helpers import config
+from tests.helpers import EXAMPLE, config
 
 MODEL = "fixture-app-model"
+OTHER_MODEL = "fixture-app-model-2"
 ROUTER_MODELS = ("cx/gpt-6.1-sol", "ag/gemini-3.8-flash-medium")
 COUNTER_KEYS = {"model_calls", "tool_calls", "compactions", "files_read", "lines_read"}
 APP = CodeReproAppServerConfig(socket="/run/fixture/app.sock", workspace="/var/lib/fixture-workspace",
-                               model=MODEL, case_timeout_s=120, max_turns=7, max_images=3)
+                               model=MODEL, case_timeout_s=120, max_turns=7, max_images=3,
+                               models=(MODEL, OTHER_MODEL))
 
 
 def reply(text="done"):
@@ -111,6 +115,107 @@ class AppServerTurnTests(unittest.TestCase):
         self.assertEqual((120, 6), (seen["timeout_s"], seen["stall_rounds"]))
         self.assertEqual({"case", "tools", "knowledge", "models", "timeout_s", "stall_rounds", "cancel", "chat"},
                          set(seen))
+
+    def test_each_case_reads_the_current_choice_and_records_the_resolved_model(self):
+        connect, seen = FakeConnect(), []
+
+        def run_turn(case, tools, *, models, chat, **kwargs):
+            seen.append(models)
+            chat(models[0], [])
+            return TurnOutcome("ok")
+
+        values = [MODEL + "\n", OTHER_MODEL + "\n"]
+        with patch("tg_triage.repro_app_server.SecretsStore.read", side_effect=values) as read:
+            turn = self.turn(connect, run_turn)
+            read.assert_not_called()
+            self.call(turn)
+            self.call(turn)
+        self.assertEqual([call(CODEX_MODEL_NAME, required=False)] * 2, read.call_args_list)
+        self.assertEqual([MODEL, OTHER_MODEL], [kwargs["model"] for _, kwargs in connect.calls])
+        self.assertEqual([(MODEL,), (OTHER_MODEL,)], seen)
+        self.assertEqual([MODEL, OTHER_MODEL], [row[1] for row in self.usage()])
+
+    def test_connect_failure_records_the_resolved_model(self):
+        with patch("tg_triage.repro_app_server.SecretsStore.read", return_value=OTHER_MODEL + "\n"):
+            self.call(self.turn(FakeConnect(enter_error=RouterError("auth")), Mock()))
+        self.assertEqual(("app_server", OTHER_MODEL, "repro", "auth"), self.usage()[0][:4])
+
+    def model_config_file(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        path = root / "listener.toml"
+        path.write_text(EXAMPLE.read_text(encoding="utf-8") + f"""
+[code_repro]
+transport = "app_server"
+[code_repro.app_server]
+model = "{MODEL}"
+socket = "{APP.socket}"
+""", encoding="utf-8")
+        self.settings = load_config(path, validate_only=True)
+        return path
+
+    def test_toml_model_edits_take_effect_between_cases_on_the_same_turn(self):
+        path = self.model_config_file()
+        connect = FakeConnect()
+        third_model = "replacement-default"
+        with patch("tg_triage.repro_app_server.SecretsStore.read", return_value=OTHER_MODEL):
+            turn = self.turn(connect, Mock(return_value=TurnOutcome("ok")))
+            with self.assertLogs("tg_triage.repro_app_server"):
+                self.call(turn)
+            path.write_text(f"""
+[code_repro]
+transport = "router"
+[code_repro.app_server]
+model = "{MODEL}"
+models = ["{MODEL}", "{OTHER_MODEL}"]
+socket = "ignored socket setting"
+max_images = "ignored image setting"
+""", encoding="utf-8")
+            self.call(turn)
+            path.write_text(f'[code_repro.app_server]\nmodel = "{third_model}"\n', encoding="utf-8")
+            with self.assertLogs("tg_triage.repro_app_server"):
+                self.call(turn)
+        self.assertEqual([MODEL, OTHER_MODEL, third_model], [kwargs["model"] for _, kwargs in connect.calls])
+        self.assertTrue(all(args == (APP.socket,) for args, _ in connect.calls))
+        self.assertTrue(all(kwargs["max_images"] == self.settings.code_repro.app_server.max_images
+                            for _, kwargs in connect.calls))
+
+    def test_broken_model_config_reverts_to_startup_and_warns_once_until_valid(self):
+        path = self.model_config_file()
+        connect = FakeConnect()
+        with patch("tg_triage.repro_app_server.SecretsStore.read", return_value=None), \
+                self.assertLogs("tg_triage.repro_app_server") as logs:
+            turn = self.turn(connect, Mock(return_value=TurnOutcome("ok")))
+            for content in (
+                f'[code_repro.app_server]\nmodel = "{OTHER_MODEL}"\n',
+                '[broken',
+                None,  # Unreadable path after a malformed TOML is the same reload failure state.
+                f'[code_repro.app_server]\nmodel = "{OTHER_MODEL}"\n',
+                f'[code_repro.app_server]\nmodel = "{OTHER_MODEL}"\nmodels = ["{MODEL}"]\n',
+            ):
+                if content is None:
+                    path.unlink()
+                else:
+                    path.write_text(content, encoding="utf-8")
+                self.call(turn)
+        self.assertEqual([OTHER_MODEL, MODEL, MODEL, OTHER_MODEL, MODEL],
+                         [kwargs["model"] for _, kwargs in connect.calls])
+        self.assertEqual(["code_repro_app_server_model_config_reload_failed"] * 2,
+                         [record.getMessage() for record in logs.records])
+
+    def test_bad_choices_warn_once_per_state_change_and_use_the_default(self):
+        connect = FakeConnect()
+        values = ["private/id\n", "different invalid id\n", "unlisted\n", None, "private/id\n"]
+        with patch("tg_triage.repro_app_server.SecretsStore.read", side_effect=values), \
+                self.assertLogs("tg_triage.repro_app_server", level="WARNING") as logs:
+            turn = self.turn(connect, Mock(return_value=TurnOutcome("ok")))
+            for _ in values:
+                self.call(turn)
+        self.assertEqual([MODEL] * len(values), [kwargs["model"] for _, kwargs in connect.calls])
+        self.assertEqual(
+            [f"code repro app_server model override ignored state={state}"
+             for state in ("bad_format", "not_allowed", "bad_format")],
+            [record.getMessage() for record in logs.records],
+        )
 
     def test_connection_is_open_during_the_case_and_always_closed(self):
         connect = FakeConnect()

@@ -13,6 +13,7 @@ import struct
 import sys
 import time
 
+from .codex_model import CODEX_MODEL_NAME
 from .secrets_store import AUDIT_BLOCK_MESSAGES, CODEX_NAME, parse_expiry
 
 
@@ -29,14 +30,14 @@ MAX_CODEX_VALUE = 64 * 1024
 MAX_CODEX_FRAME = 6 * MAX_CODEX_VALUE + 4096
 WRITE_NAMES = frozenset((
     "gh-token", "tg-api-id", "tg-api-hash", "tg-proxy-secret",
-    "model-key.json", "router-key", "assistant-github-token", CODEX_NAME,
+    "model-key.json", "router-key", "assistant-github-token", CODEX_NAME, CODEX_MODEL_NAME,
 ))
 WRITE_OPS = frozenset(("set", "rollback"))
 # The last five are the fixed reasons a codex-auth verification can fail (`verify_failed`, or
 # `previous_invalid` on rollback).
 CODEX_CHECKS = ("auth", "network", "timeout", "unsupported", "cli_missing")
 CHECKS = frozenset(("pending", "verified", "format_only", "write_unconfirmed", "skipped", "failed",
-                    *CODEX_CHECKS, None))
+                    *CODEX_CHECKS, "model_refused", "rate_limited", "invalid_reply", None))
 PHASES = frozenset((
     "queued", "validating", "verifying", "saving", "stopping", "starting", "health",
     "restoring", "rollback_stopping", "rollback_starting", "rollback_health", "done",
@@ -60,8 +61,8 @@ _ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-
 _ACTOR = re.compile(r"admin-ui\.[0-9a-f]{12}")
 _REF = re.compile(r"[0-9a-f]{32,64}")
 PUBLIC_ERRORS = frozenset((
-    "bad_request", "bad_format", "unknown_secret", "busy", "bot_state_changed",
-    "no_previous", "previous_changed", "model_changed", "idempotency_conflict",
+    "bad_request", "bad_format", "unknown_secret", "busy", "code_repro_busy", "bot_state_changed",
+    "no_previous", "previous_changed", "previous_invalid", "model_changed", "idempotency_conflict",
     "rate_limited", "write_not_ready", "history_unavailable", "job_not_found", "job_expired",
     "helper_incompatible", "helper_unavailable", "submission_unknown",
     *AUDIT_BLOCK_MESSAGES,
@@ -130,8 +131,8 @@ def validate_args(op, args):
         raise RemoteError("bad_request")
     if (restart and not _is_ref(bot)) or (not restart and bot is not None):
         raise RemoteError("bad_request")
-    if name == CODEX_NAME and restart:
-        raise RemoteError("bad_request")  # The next App Server connection picks the account up.
+    if name in (CODEX_NAME, CODEX_MODEL_NAME) and restart:
+        raise RemoteError("bad_request")  # The next App Server connection picks up either change.
     if op == "rollback":
         if not _is_ref(args["prev_ref"]):
             raise RemoteError("bad_request")
@@ -140,7 +141,7 @@ def validate_args(op, args):
     if (name == "model-key.json" and not _is_ref(model_ref)) or (name != "model-key.json" and model_ref is not None):
         raise RemoteError("bad_request")
     value = args["value"]
-    if name == CODEX_NAME and args["expires_at"] is not None:
+    if name in (CODEX_NAME, CODEX_MODEL_NAME) and args["expires_at"] is not None:
         raise RemoteError("bad_request")
     try:
         if not isinstance(value, str) or not 0 < len(value.encode("utf-8")) <= value_limit(name):
@@ -151,6 +152,13 @@ def validate_args(op, args):
         raise RemoteError("bad_format") from None
     if type(args["verify"]) is not bool:
         raise RemoteError("bad_request")
+    if name == CODEX_MODEL_NAME:
+        from .config import MODEL_RE
+
+        if not args["verify"]:
+            raise RemoteError("bad_request")
+        if not MODEL_RE.fullmatch(value):
+            raise RemoteError("bad_format")
 
 
 def decode_request(frame):
