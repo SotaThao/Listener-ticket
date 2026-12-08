@@ -288,6 +288,8 @@ def _codex_outcome(result):
         return Outcome(code, check=result.check or "failed")
     if code == "previous_invalid":
         return Outcome(code, check=result.check)
+    if code == "code_repro_busy":
+        return Outcome(code)  # a live App Server session held the gate: nothing was changed
     if code == "recovery_required":
         return Outcome(code, error_type="CodexWriteUncertain")
     if code in ("bad_format", "no_previous"):

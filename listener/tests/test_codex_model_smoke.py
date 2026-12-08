@@ -99,6 +99,32 @@ class ModelSmokeTests(unittest.TestCase):
         self.open_chat.side_effect = TimeoutError(PRIVATE)
         self.assertEqual(self.child(), b'{"ok":false,"check":"timeout"}\n')
 
+    def test_a_gate_busy_reply_ends_with_the_network_check_and_is_not_a_timeout(self):
+        busy = RouterError("transient")
+        busy.gate_busy = True
+        self.open_chat.side_effect = busy
+        self.assertEqual(self.child(), b'{"ok":false,"check":"network"}\n')
+        self.chat.assert_not_called()
+
+    def test_the_handshake_stage_uses_the_shared_initialize_budget(self):
+        from tg_triage.codex_app_server import _INITIALIZE_S
+        self.assertIs(smoke._INITIALIZE_S, _INITIALIZE_S)
+
+        def slow(*_args, **_kwargs):
+            self.clock.return_value = 20 + _INITIALIZE_S - 1
+            raise RouterError("transient")
+
+        self.open_chat.side_effect = slow
+        self.assertEqual(self.child(), b'{"ok":false,"check":"network"}\n')
+        self.clock.return_value = 20
+
+        def late(*_args, **_kwargs):
+            self.clock.return_value = 20 + _INITIALIZE_S
+            raise RouterError("transient")
+
+        self.open_chat.side_effect = late
+        self.assertEqual(self.child(), b'{"ok":false,"check":"timeout"}\n')
+
     def test_invalid_requests_do_not_start_a_relay(self):
         for raw in (b'{"model":"bad/path"}', b'{"model":"id","model":"second"}', b" " * 1025):
             self.assertEqual(self.child(raw), b'{"ok":false,"check":"invalid_reply"}\n')
@@ -132,7 +158,31 @@ class ModelSmokeTests(unittest.TestCase):
                                           "LANG": "C.UTF-8"})
         self.assertEqual(options["cwd"], "/var/lib/tg-triage-codex-workspace")
         self.assertIs(options["stderr"], smoke.subprocess.DEVNULL)
-        process.wait.assert_called_once_with(timeout=4)
+        process.wait.assert_called_once_with(timeout=smoke.RELAY_STOP_WAIT)
+
+    def test_the_relay_gets_its_whole_exclusive_grace_before_it_is_killed_and_the_budgets_sit_above(self):
+        from tg_triage.codex_app_relay import EXCLUSIVE_GRACE_S, GRACE_S
+        self.assertGreaterEqual(smoke.RELAY_STOP_WAIT, EXCLUSIVE_GRACE_S + GRACE_S + 1)
+        self.assertGreater(smoke.CHILD_GRACE, smoke.RELAY_STOP_WAIT)
+        self.assertGreater(smoke._CHILD_WAIT, smoke.VERIFY_TIMEOUT + smoke.CHILD_GRACE)
+        self.assertGreater(smoke._CHILD_WAIT, smoke.VERIFY_TIMEOUT + smoke.RELAY_STOP_WAIT)
+        events = []
+        pair = socket.socketpair()
+        self.addCleanup(lambda: [end.close() for end in pair])
+        process = Mock(pid=4321)
+
+        def wait(timeout):
+            events.append(("wait", timeout))
+            if len([e for e in events if e[0] == "wait"]) == 1:
+                raise smoke.subprocess.TimeoutExpired("relay", timeout)
+
+        process.wait.side_effect = wait
+        with patch.object(smoke.socket, "socketpair", return_value=pair),                 patch.object(smoke.subprocess, "Popen", return_value=process),                 patch.object(smoke.os, "killpg", lambda pid, sig: events.append(("kill", pid)), create=True),                 patch.object(signal, "SIGKILL", 9, create=True):
+            with smoke._relay():
+                pass
+        self.assertEqual(events[0], ("wait", smoke.RELAY_STOP_WAIT))
+        self.assertGreaterEqual(events[0][1], EXCLUSIVE_GRACE_S + GRACE_S)
+        self.assertEqual(events[1], ("kill", 4321))
 
     def test_parent_accepts_only_the_fixed_answer_shapes(self):
         runner = Mock(return_value=b'{"ok":true}')

@@ -1538,6 +1538,7 @@
   const codexErrors = {
     bad_format: "Nội dung auth.json không đúng định dạng. Hãy dán lại bản lấy bằng codex login.",
     write_failed_rolled_back: "Không lưu được tài khoản. Đã giữ tài khoản đang dùng.",
+    code_repro_busy: "Bot đang có phiên Codex App Server chạy — thử lại sau ít phút. Chưa thay đổi gì.",
     // There is no `tg-triage secrets set|rollback codex-auth`, so none of these offers a command.
     helper_unavailable: "Helper chưa sẵn sàng — thử lại sau, không có lệnh CLI cho tài khoản Codex.",
     helper_incompatible: "Helper chưa sẵn sàng — thử lại sau, không có lệnh CLI cho tài khoản Codex.",
@@ -1875,7 +1876,8 @@
     rollback_restart_failed: "Bot chưa chạy lại khoẻ", interrupted_no_change: "Bị ngắt trước khi ghi",
     bot_state_changed: "Bot đổi trạng thái", bad_format: "Sai định dạng", verify_failed: "Verify thất bại",
     config_invalid_rolled_back: "Cấu hình lỗi, đã khôi phục", write_failed_rolled_back: "Ghi lỗi, đã khôi phục",
-    previous_invalid: "Bản trước không dùng được, giữ hiện tại"
+    previous_invalid: "Bản trước không dùng được, giữ hiện tại",
+    code_repro_busy: "Bot đang có phiên Codex App Server chạy — thử lại sau ít phút. Chưa thay đổi gì."
   };
 
   async function refreshSecretHistory() {

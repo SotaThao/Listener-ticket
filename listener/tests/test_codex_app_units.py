@@ -120,6 +120,11 @@ class ServiceTemplate(unittest.TestCase):
         self.assertGreater(limit, MAX_CASE_TIMEOUT_S)
         self.assertLessEqual(limit, MAX_CASE_TIMEOUT_S + 300)
 
+    def test_the_session_gate_horizon_matches_the_unit_limits(self):
+        from tg_triage.codex_app_relay import MARGIN_S, SESSION_MAX_S
+        self.assertEqual(int(self.service["RuntimeMaxSec"]), SESSION_MAX_S)
+        self.assertLessEqual(int(self.service["TimeoutStopSec"].removesuffix("s")), MARGIN_S)
+
     def test_outbound_network_stays_open_for_openai(self):
         service = self.service
         for key in ("IPAddressDeny", "IPAddressAllow", "PrivateNetwork"):

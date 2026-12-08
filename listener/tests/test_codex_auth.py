@@ -23,8 +23,8 @@ from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from tg_triage import codex_auth, secret_ipc as wire, secret_rotation as rotate, secretd, secrets_store
+from tg_triage.codex_app_relay import GateError
 from tg_triage.config import load_secrets_setup
-from tests.test_secrets_cli import unit
 from tests.test_secrets_store import SecretFixture
 
 ACCESS = "ACCESS_TOKEN_SENTINEL_5b1e"
@@ -108,6 +108,11 @@ def make_auth(mode="ok", plan="plus", email=EMAIL, **changes):
     return json.dumps(data, indent=2)
 
 
+def free_gate(home, *, exclusive, wait_s):
+    """The live session gate when nothing else holds it: any real descriptor will do."""
+    return os.open(os.devnull, os.O_RDONLY)
+
+
 class Calls:
     """Stands in for `os` in drop_privileges. Like the kernel, it refuses setgid/setgroups once
     root is gone, and refuses to become root again."""
@@ -181,12 +186,14 @@ class ChildFixture(unittest.TestCase):
     def request(self, op, auth=None):
         return json.dumps({"op": op, "auth": auth}).encode("utf-8")
 
-    def child(self, op, auth=None, *, calls=None, command=None, timeout=30, raw=None):
+    def child(self, op, auth=None, *, calls=None, command=None, timeout=30, raw=None, gate=free_gate, clock=None):
         calls = Calls() if calls is None else calls
         out = io.BytesIO()
         stdin = LoggedStdin(self.request(op, auth) if raw is None else raw, calls)
+        options = {} if clock is None else {"clock": clock}
         code = codex_auth.child_main(stdin, out, home=self.home, command=command or self.command,
-                                     identity=(1234, 4321), calls=calls, timeout=timeout, guard=False)
+                                     identity=(1234, 4321), calls=calls, timeout=timeout, guard=False,
+                                     gate=gate, **options)
         self.last_calls, self.last_output = calls, out.getvalue()
         return code, (json.loads(out.getvalue()) if out.getvalue() else None)
 
@@ -204,7 +211,7 @@ class ChildFixture(unittest.TestCase):
             out = io.BytesIO()
             code = codex_auth.child_main(io.BytesIO(payload), out, home=self.home, command=self.command,
                                          identity=(1234, 4321), calls=Calls(), timeout=30, guard=False,
-                                         **options)
+                                         gate=free_gate, **options)
             if code != 0:
                 raise OSError("child failed")
             return out.getvalue()
@@ -490,6 +497,118 @@ class SetTests(ChildFixture):
             self.assertNotIn(forbidden, text)
 
 
+class GateChildTests(ChildFixture):
+    """The child holds the live session gate exclusively; failing to get it changes nothing."""
+
+    def seed(self):
+        self.put("auth.json", make_auth("ok", "team", "cur@example.com"))
+        self.put("auth.json.prev", make_auth("ok", "plus", "old@example.com"))
+        return (self.read("auth.json"), self.read("auth.json.prev"))
+
+    def test_a_busy_gate_answers_code_repro_busy_without_starting_the_cli_or_touching_a_file(self):
+        for op in ("set", "rollback"):
+            with self.subTest(op=op):
+                before = self.seed()
+                code, answer = self.child(op, make_auth() if op == "set" else None, gate=lambda *a, **k: None,
+                                          command=[str(self.root / "never")])
+                self.assertEqual((code, answer), (0, {"ok": False, "code": "code_repro_busy", "check": None}))
+                self.assertEqual((self.read("auth.json"), self.read("auth.json.prev")), before)
+                self.assertEqual(self.names(), ["auth.json", "auth.json.prev"])
+
+    def test_a_gate_failure_is_write_failed_and_never_the_exit_code_that_means_recovery_required(self):
+        for failure in (GateError("lock_unavailable"), GateError("lock_invalid"), GateError("unsupported_platform"),
+                        OSError("flock"), PermissionError("open")):
+            for op in ("set", "rollback"):
+                with self.subTest(failure=repr(failure), op=op):
+                    before = self.seed()
+
+                    def broken(home, *, exclusive, wait_s, failure=failure):
+                        raise failure
+
+                    code, answer = self.child(op, make_auth() if op == "set" else None, gate=broken,
+                                              command=[str(self.root / "never")])
+                    self.assertEqual((code, answer), (0, {"ok": False, "code": "write_failed", "check": None}))
+                    self.assertEqual((self.read("auth.json"), self.read("auth.json.prev")), before)
+                    self.assertEqual(self.names(), ["auth.json", "auth.json.prev"])
+
+    def test_the_gate_is_taken_exclusively_on_the_live_home_with_the_documented_wait(self):
+        calls = []
+
+        def gate(home, *, exclusive, wait_s):
+            calls.append((home, exclusive, wait_s))
+            return free_gate(home, exclusive=exclusive, wait_s=wait_s)
+
+        self.child("set", make_auth(), gate=gate)
+        self.assertEqual(calls, [(os.fspath(self.home), True, codex_auth.AUTH_GATE_WAIT_S)])
+        self.assertEqual(codex_auth.AUTH_GATE_WAIT_S, 10)
+
+    def test_the_gate_is_held_through_verify_and_install_and_released_afterwards(self):
+        fd = os.open(os.devnull, os.O_RDONLY)
+        self.addCleanup(lambda: self.closed(fd) or os.close(fd))
+        seen = []
+
+        def open_now():
+            try:
+                os.fstat(fd)
+                return True
+            except OSError:
+                return False
+
+        real_verify, real_sync = codex_auth.verify_auth, codex_auth.SecretsStore._sync_dir
+
+        def verify(*args, **kwargs):
+            seen.append(("verify", open_now()))
+            return real_verify(*args, **kwargs)
+
+        def sync(home):
+            seen.append(("install", open_now()))
+            return real_sync(home)
+
+        with patch.object(codex_auth, "verify_auth", verify), \
+                patch.object(codex_auth.SecretsStore, "_sync_dir", staticmethod(sync)):
+            code, answer = self.child("set", make_auth(), gate=lambda home, *, exclusive, wait_s: fd)
+        self.assertEqual((code, answer["ok"]), (0, True))
+        self.assertEqual(seen, [("verify", True), ("install", True)])
+        self.assertFalse(open_now())
+
+    @staticmethod
+    def closed(fd):
+        try:
+            os.fstat(fd)
+        except OSError:
+            return True
+        return False
+
+    def test_the_gate_is_released_when_the_work_fails(self):
+        fd = os.open(os.devnull, os.O_RDONLY)
+        self.addCleanup(lambda: self.closed(fd) or os.close(fd))
+        self.child("set", make_auth("autherr"), gate=lambda home, *, exclusive, wait_s: fd)
+        self.assertTrue(self.closed(fd))
+
+    def test_the_wait_for_the_gate_comes_out_of_the_verification_budget(self):
+        now = [100.0]
+        budgets = []
+
+        def gate(home, *, exclusive, wait_s):
+            now[0] += 7.5  # the child waited 7.5 s for the live sessions to end
+            return free_gate(home, exclusive=exclusive, wait_s=wait_s)
+
+        def verify(directory, command, *, timeout, clock):
+            budgets.append(timeout)
+            return None, None
+
+        with patch.object(codex_auth, "verify_auth", verify):
+            code, answer = self.child("set", make_auth(), gate=gate, timeout=30, clock=lambda: now[0])
+        self.assertEqual((code, answer["ok"]), (0, True))
+        self.assertEqual(budgets, [22.5])
+
+    def test_no_wait_leaves_the_whole_budget(self):
+        budgets = []
+        with patch.object(codex_auth, "verify_auth", lambda d, c, *, timeout, clock: budgets.append(timeout) or (None, None)):
+            self.child("set", make_auth(), timeout=30, clock=lambda: 5.0)
+        self.assertEqual(budgets, [30.0])
+
+
 class RollbackTests(ChildFixture):
     def test_without_a_previous_account(self):
         self.put("auth.json", "RUNNING")
@@ -534,6 +653,13 @@ class RollbackTests(ChildFixture):
 
 
 class ParseAnswerTests(unittest.TestCase):
+    def test_code_repro_busy_is_a_fixed_failure_without_a_check(self):
+        self.assertIn("code_repro_busy", codex_auth._FAILURES)
+        raw = b'{"ok":false,"code":"code_repro_busy","check":null}'
+        self.assertEqual(codex_auth.parse_answer(raw), codex_auth.CodexResult("code_repro_busy"))
+        self.assertEqual(codex_auth.parse_answer(b'{"ok":false,"code":"code_repro_busy","check":"x"}').code,
+                         "recovery_required")
+
     def test_only_the_exact_shapes_are_read(self):
         ok = {"ok": True, "account": MASKED, "plan": "plus", "previous": True}
         self.assertEqual(codex_auth.parse_answer(json.dumps(ok).encode()),
@@ -716,6 +842,8 @@ class RotateCodexTests(unittest.TestCase):
             (codex_auth.CodexResult("previous_invalid", "auth"), "rollback", ("previous_invalid", "auth")),
             (codex_auth.CodexResult("write_failed"), "set", ("write_failed_rolled_back", None)),
             (codex_auth.CodexResult("recovery_required"), "set", ("recovery_required", None)),
+            (codex_auth.CodexResult("code_repro_busy"), "set", ("code_repro_busy", None)),
+            (codex_auth.CodexResult("code_repro_busy"), "rollback", ("code_repro_busy", None)),
         )
         for result, action, expected in cases:
             with self.subTest(code=result.code):
@@ -814,7 +942,8 @@ class IpcContractTests(unittest.TestCase):
     def test_name_codes_and_checks_are_part_of_the_wire_contract(self):
         self.assertIn("codex-auth", wire.WRITE_NAMES)
         self.assertIn("previous_invalid", wire.OUTCOMES)
-        for code in ("saved_next_start", "bad_format", "verify_failed", "write_failed_rolled_back", "no_previous"):
+        for code in ("saved_next_start", "bad_format", "verify_failed", "write_failed_rolled_back", "no_previous",
+                     "code_repro_busy"):
             self.assertIn(code, wire.OUTCOMES)
         self.assertEqual(wire.CODEX_CHECKS, ("auth", "network", "timeout", "unsupported", "cli_missing"))
         for check in wire.CODEX_CHECKS:
@@ -887,7 +1016,9 @@ class DaemonCodexTests(SecretFixture):
         self.state = self.root / "jobs"
         self.state.mkdir(mode=0o700)
         self.jobs = secretd.Jobs(self.state, clock=lambda: 1_797_324_800)
-        self.runner, self.validate, self.restart = Mock(return_value=unit(40)), Mock(), Mock()
+        # The unit query of the pre-admission: an empty list means no App Server session is active.
+        self.runner, self.validate, self.restart = Mock(return_value=""), Mock(), Mock()
+        self.gate = free_gate
         self.metadata = codex_auth.CodexState(self.state)
         self.codex = codex_auth.CodexAuth(self.metadata, runner=self.child_runner, clock=lambda: NOW)
         self.daemon = self.new_daemon(self.codex)
@@ -896,7 +1027,8 @@ class DaemonCodexTests(SecretFixture):
     def child_runner(self, payload):
         out = io.BytesIO()
         code = codex_auth.child_main(io.BytesIO(payload), out, home=self.home, command=self.command,
-                                     identity=(1234, 4321), calls=Calls(), timeout=30, guard=False)
+                                     identity=(1234, 4321), calls=Calls(), timeout=30, guard=False,
+                                     gate=self.gate)
         if code != 0:
             raise OSError()
         return out.getvalue()
@@ -959,7 +1091,7 @@ class DaemonCodexTests(SecretFixture):
                          ("codex-auth", "set", "verified", True, "done"))
         self.restart.assert_not_called()
         self.validate.assert_not_called()
-        self.runner.assert_not_called()
+        self.runner.assert_called_once_with(list(rotate._ACTIVE_CODEX_APP_UNITS))  # only the pre-admission query
         status = self.daemon.handle("status", {})
         self.assertEqual(status["codex"], {"configured": True, "account": MASKED, "plan": "plus",
                                            "verified_at": STAMP, "previous_available": False})
@@ -998,6 +1130,59 @@ class DaemonCodexTests(SecretFixture):
                 self.assertEqual(((self.home / "auth.json").read_bytes(), self.metadata.path.read_bytes()), before)
                 self.assert_no_secrets(job)
         self.assertEqual(self.audit_text().count('"outcome": "verify_failed"'), 4)
+
+    def test_a_gate_that_is_busy_or_broken_finishes_clean_for_set_and_rollback(self):
+        self.run_job(self.form(value=make_auth("ok", "team", "bob.sentinel@example.org")))
+        self.run_job(self.form())
+        cases = (("code_repro_busy", "code_repro_busy", lambda home, *, exclusive, wait_s: None),
+                 ("write_failed_rolled_back", "write_failed_rolled_back", self.broken_gate))
+        for action in ("set", "rollback"):
+            for result, outcome, gate in cases:
+                with self.subTest(action=action, result=result):
+                    self.gate = gate
+                    before = ((self.home / "auth.json").read_bytes(), (self.home / "auth.json.prev").read_bytes(),
+                              self.metadata.path.read_bytes())
+                    audit_lines = len(self.audit_text().splitlines())
+                    form = self.form() if action == "set" else self.rollback_form()
+                    job = self.run_job(form, action)
+                    self.assertEqual(job["result"], {"code": result, "unit_pid": None, "effective": None})
+                    self.assertFalse(job["stored"])
+                    self.assertEqual(self.daemon.jobs.row(form["id"])["recovery"], 0)
+                    self.assertFalse(self.daemon.jobs.latched())
+                    audit = [json.loads(line) for line in self.audit_text().splitlines()]
+                    self.assertEqual(len(audit), audit_lines + 1)
+                    self.assertEqual(audit[-1]["outcome"], outcome)
+                    self.assertEqual(((self.home / "auth.json").read_bytes(), (self.home / "auth.json.prev").read_bytes(),
+                                      self.metadata.path.read_bytes()), before)
+                    self.assert_no_secrets(job)
+
+    @staticmethod
+    def broken_gate(home, *, exclusive, wait_s):
+        raise GateError("lock_invalid")
+
+    def test_an_active_app_server_session_refuses_codex_auth_before_any_job_exists(self):
+        self.run_job(self.form(value=make_auth("ok", "team", "bob.sentinel@example.org")))
+        self.run_job(self.form())
+        for action, form in (("set", None), ("rollback", None)):
+            with self.subTest(action=action):
+                self.runner.return_value = "tg-triage-codex-app@1-2.service loaded active running Codex App Server\n"
+                form = self.form() if action == "set" else self.rollback_form()
+                before = ((self.home / "auth.json").read_bytes(), self.audit_text())
+                with patch.object(self.store, "writer", wraps=self.store.writer) as writer:
+                    with self.assertRaisesRegex(wire.RemoteError, "^code_repro_busy$"):
+                        self.daemon.handle(action, form)
+                    writer.assert_not_called()
+                self.assertIsNone(self.daemon.jobs.row(form["id"]))
+                self.assertEqual(((self.home / "auth.json").read_bytes(), self.audit_text()), before)
+
+    def test_an_unreadable_unit_query_also_refuses_codex_auth(self):
+        for failure in (OSError("private"), TimeoutError()):
+            with self.subTest(failure=type(failure).__name__):
+                self.runner.side_effect = failure
+                form = self.form()
+                with self.assertRaisesRegex(wire.RemoteError, "^code_repro_busy$"):
+                    self.daemon.handle("set", form)
+                self.assertIsNone(self.daemon.jobs.row(form["id"]))
 
     def test_child_that_cannot_be_started_is_write_failed(self):
         def broken(payload):

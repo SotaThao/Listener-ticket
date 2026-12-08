@@ -357,7 +357,9 @@ class SecretDaemon:
                 if self.worker is not None and self.worker.is_alive():
                     raise RemoteError("busy", 2)
                 # A smoke-only refusal never opens the store writer or spends an admission.
-                if (action == "set" and args["name"] == CODEX_MODEL_NAME
+                # codex-auth (set or rollback) also refuses: its child needs the live session gate
+                # exclusively, so the common case is answered before any job exists.
+                if (((action == "set" and args["name"] == CODEX_MODEL_NAME) or args["name"] == CODEX_NAME)
                         and rotation.codex_app_smoke_blocked(self.unit_run)):
                     raise RemoteError("code_repro_busy")
                 try:

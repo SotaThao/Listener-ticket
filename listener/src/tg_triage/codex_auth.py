@@ -31,6 +31,7 @@ import tempfile
 import threading
 import time
 
+from .codex_app_relay import AUTH_FILE_LIMIT, GateError, acquire
 from .secret_ipc import CODEX_CHECKS, MAX_CODEX_VALUE, harden_process
 from .secrets_store import CODEX_NAME, SecretError, SecretsStore
 
@@ -50,7 +51,9 @@ _CHILD_WAIT = VERIFY_TIMEOUT + CHILD_GRACE + 10
 _REQUEST_LIMIT = 6 * MAX_CODEX_VALUE
 _ANSWER_LIMIT = 4096
 _LINE_LIMIT = 1024 * 1024
-_FILE_LIMIT = 256 * 1024
+# How long the child waits for the live session gate (codex_app_relay) before it answers
+# `code_repro_busy`. The wait comes out of the verification budget.
+AUTH_GATE_WAIT_S = 10
 # What systemd gives a service by default; the pinned launcher is `#!/usr/bin/env node`.
 _PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 _PLAN = re.compile(r"[A-Za-z0-9_-]{1,32}")
@@ -58,7 +61,8 @@ _MASKED = re.compile(r"[^\s@]\*\*\*@[A-Za-z0-9.-]{1,253}")
 _STAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 _REF = re.compile(r"[0-9a-f]{64}")
 _JWT = re.compile(r"[A-Za-z0-9_-]{1,32768}\.[A-Za-z0-9_-]{1,32768}\.[A-Za-z0-9_-]{0,32768}")
-_FAILURES = frozenset(("bad_format", "verify_failed", "no_previous", "previous_invalid", "write_failed", "recovery_required"))
+_FAILURES = frozenset(("bad_format", "verify_failed", "no_previous", "previous_invalid", "write_failed", "recovery_required",
+                       "code_repro_busy"))
 _NO_STATUS = {"configured": False, "account": None, "plan": None, "verified_at": None,
               "previous_available": False}
 
@@ -297,6 +301,7 @@ def verify_auth(directory, command, *, timeout=VERIFY_TIMEOUT, clock=time.monoto
     env = {"CODEX_HOME": str(directory), "HOME": str(directory), "PATH": _PATH, "LANG": "C.UTF-8"}
     deadline = clock() + timeout
     try:
+        # close_fds: the caller holds the live session gate (an fd) and this CLI must not inherit it.
         process = subprocess.Popen(
             command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             cwd=directory, env=env, close_fds=True, start_new_session=os.name == "posix")
@@ -375,12 +380,12 @@ def _operate(op, text, home, command, timeout, clock):
         # Install what the CLI left behind: a refresh may have rotated the tokens, and it deletes
         # the file when the login is rejected for good.
         try:
-            refreshed = _read_regular(temporary / "auth.json", _FILE_LIMIT)
+            refreshed = _read_regular(temporary / "auth.json", AUTH_FILE_LIMIT)
             validate_auth_json(refreshed.decode("utf-8"))
         except (OSError, SecretError, UnicodeError):
             return {"ok": False, "code": failure, "check": "auth"}
         try:
-            running = _read_regular(current, _FILE_LIMIT)
+            running = _read_regular(current, AUTH_FILE_LIMIT)
         except FileNotFoundError:
             running = None
         changed = False
@@ -418,7 +423,7 @@ def _operate(op, text, home, command, timeout, clock):
 
 
 def child_main(stdin=None, stdout=None, *, home=CODEX_HOME, command=None, identity=None, calls=os,
-               timeout=VERIFY_TIMEOUT, clock=time.monotonic, guard=True):
+               timeout=VERIFY_TIMEOUT, clock=time.monotonic, guard=True, gate=acquire):
     """Entry of `python -m tg_triage.codex_auth`. Returns 0 only after it wrote an answer."""
     stdin = sys.stdin.buffer if stdin is None else stdin
     stdout = sys.stdout.buffer if stdout is None else stdout
@@ -439,12 +444,30 @@ def child_main(stdin=None, stdout=None, *, home=CODEX_HOME, command=None, identi
         op, auth = request["op"], request["auth"]
         if op not in ("set", "rollback") or (op == "set") != isinstance(auth, str):
             return 2
+        # No live App Server session may run while the account changes: the exclusive gate is held
+        # through verify and install. A lock failure never reaches `return 2` (that would read as
+        # `recovery_required`): nothing was touched yet, so it is a plain `write_failed`.
+        waited_from = clock()
         try:
-            answer = _operate(op, auth, Path(home), command, timeout, clock)
-        except UncertainWrite:
-            answer = {"ok": False, "code": "recovery_required", "check": None}
-        except OSError:
+            fd = gate(os.fspath(home), exclusive=True, wait_s=AUTH_GATE_WAIT_S)
+        except (GateError, OSError):
+            fd = False
+        if fd is False:
             answer = {"ok": False, "code": "write_failed", "check": None}
+        elif fd is None:
+            answer = {"ok": False, "code": "code_repro_busy", "check": None}
+        else:
+            try:
+                answer = _operate(op, auth, Path(home), command, timeout - (clock() - waited_from), clock)
+            except UncertainWrite:
+                answer = {"ok": False, "code": "recovery_required", "check": None}
+            except OSError:
+                answer = {"ok": False, "code": "write_failed", "check": None}
+            finally:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
         del request, auth, raw
         stdout.write(json.dumps(answer, separators=(",", ":")).encode("ascii"))
         stdout.flush()

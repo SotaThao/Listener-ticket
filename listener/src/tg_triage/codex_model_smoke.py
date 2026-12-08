@@ -11,7 +11,8 @@ import sys
 import threading
 import time
 
-from .codex_app_server import _TURN_TIMEOUT_S, _open_chat
+from .codex_app_relay import EXCLUSIVE_GRACE_S, GRACE_S
+from .codex_app_server import _INITIALIZE_S, _TURN_TIMEOUT_S, _open_chat
 from .codex_auth import CODEX_CLI, CODEX_HOME, VERIFY_TIMEOUT, _PATH, _account_identity, drop_privileges
 from .config import MODEL_RE
 from .evidence_format import EvidenceContractError, validate_result
@@ -19,10 +20,17 @@ from .router_transport import RouterError
 from .secret_ipc import RemoteError, decode_object, harden_process
 
 WORKSPACE = "/var/lib/tg-triage-codex-workspace"
-CHILD_GRACE = 10
+# On exit the relay may need its whole exclusive grace (an in-flight token refresh must reach
+# persist_tokens) plus the shared grace before it is gone; killing it earlier could lose a rotated
+# token. The child alarm and the parent wait both sit above this.
+RELAY_STOP_WAIT = EXCLUSIVE_GRACE_S + GRACE_S + 2
+CHILD_GRACE = RELAY_STOP_WAIT + 10
 _CHILD_WAIT = VERIFY_TIMEOUT + CHILD_GRACE + 5
 _MESSAGE_LIMIT = 1024
 _CHECKS = frozenset(("auth", "network", "timeout", "model_refused", "rate_limited", "invalid_reply"))
+# A gate-busy reply from the relay (another session holds the token-refresh gate) arrives as a quick
+# `transient` error, so it ends with check `network`. Secretd refuses while a session is active, so
+# this is a rare race.
 _ERROR_CHECKS = {"auth": "auth", "transient": "network", "unsupported": "model_refused",
                  "rate_limited": "rate_limited"}
 _SYSTEM = ("You are a transport probe for a code triage tool. Use only the fictitious case in the user message. "
@@ -56,7 +64,7 @@ def _relay():
     finally:
         if process is not None:
             try:
-                process.wait(timeout=4)
+                process.wait(timeout=RELAY_STOP_WAIT)
             except subprocess.TimeoutExpired:
                 try:
                     os.killpg(process.pid, signal.SIGKILL)
@@ -73,7 +81,7 @@ def _smoke(model, *, timeout, connection, open_chat, clock):
         with connection() as endpoint:
             # The client reports its handshake and turn deadlines as the same transient kind
             # as I/O failures. Use elapsed time to distinguish the two.
-            stage_deadline = min(deadline, clock() + 12)  # _open_chat initialization budget
+            stage_deadline = min(deadline, clock() + _INITIALIZE_S)  # _open_chat initialization budget
             chat = open_chat(endpoint, workspace=WORKSPACE, model=model, cancel=cancel,
                              case_timeout_s=deadline - clock(), max_turns=3, max_images=0)
             started = clock()
@@ -109,7 +117,7 @@ def child_main(stdin=None, stdout=None, *, timeout=VERIFY_TIMEOUT, connection=_r
     alarm = hasattr(signal, "SIGALRM")
     try:
         if alarm:
-            signal.alarm(math.ceil(timeout) + CHILD_GRACE)
+            signal.alarm(math.ceil(timeout + CHILD_GRACE))
         raw = stdin.read(_MESSAGE_LIMIT + 1)
         try:
             request = decode_object(raw) if len(raw) <= _MESSAGE_LIMIT else {}

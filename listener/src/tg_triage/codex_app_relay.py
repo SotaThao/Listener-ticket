@@ -9,18 +9,31 @@ the shell tool back on or ask the server for anything but a model answer.
 
 Only the standard library is used, so the process starts from the Listener venv without any
 third-party import. Nothing here logs a message body: only method names and refusal reasons.
+
+Session gate (R1). The Codex CLI refreshes the ChatGPT token on its own, and two CLI processes on
+one ``CODEX_HOME`` that both reload ``auth.json`` before either commits spend the same refresh
+token (the loser gets ``refresh_token_reused``). Before it starts a child, the relay takes a
+``flock`` on ``CODEX_HOME/listener-session.lock``: shared for an ordinary session, exclusive while
+the CLI would refresh (see ``refresh_due``). The fd is handed to the child and kept for the whole
+session. A 401 from the API forces a refresh at any time and is not covered (residual risk).
+Nothing from ``auth.json`` is ever logged: only fixed reason codes and one duration.
 """
 
 import argparse
+import base64
+import binascii
 import copy
+from datetime import datetime, timezone
 import json
 import logging
 import os
 from pathlib import PurePosixPath
 import re
+import stat
 import subprocess
 import sys
 import threading
+import time
 from typing import NamedTuple
 
 
@@ -31,6 +44,25 @@ CLIENT_LINE_LIMIT = 10 * 1024 * 1024
 # Largest server line: a 2 MiB ordinary reply plus the echo of every image the client sent.
 SERVER_LINE_LIMIT = 12 * 1024 * 1024
 GRACE_S = 3.0
+
+# --- session gate ----------------------------------------------------------------------------------
+SESSION_MAX_S = 960  # must equal RuntimeMaxSec of tg-triage-codex-app@.service
+CLI_EXPIRY_WINDOW_S = 300  # the CLI refreshes when the access token expires within 5 minutes
+CLI_SCHEDULE_S = 8 * 86400  # ... or when last_refresh is older than 8 days
+MARGIN_S = 240
+HORIZON_S = SESSION_MAX_S + CLI_EXPIRY_WINDOW_S + MARGIN_S  # = 1500
+# Never `auth.lock`: the CLI locks that file itself and holding it would deadlock its commit.
+LOCK_NAME = "listener-session.lock"
+AUTH_FILE_LIMIT = 256 * 1024
+GATE_WAIT_S = 8
+GATE_BUSY_CODE = -32050  # the lock stayed busy: wait and retry
+GATE_ERROR_CODE = -32051  # the lock itself is broken: not a wait, not retried
+EXCLUSIVE_GRACE_S = 10
+_POLL_S = 0.1
+_B64_URL = re.compile(r"[A-Za-z0-9_-]+")
+_EXP_MIN, _EXP_MAX = -8334632851200, 8210298412799  # chrono's DateTime<Utc> range, in seconds
+_RFC3339 = re.compile(r"(\d{4}-\d{2}-\d{2})[Tt](\d{2}:\d{2}:\d{2})(?:\.(\d+))?([Zz]|[+-]\d{2}:\d{2})",
+                      re.ASCII)
 
 # Verified on 0.169.1: with this thread-level override the model request carries no tools at all
 # (shell, view_image, goals, multi_agent, web search, apps/connectors, request_user_input).
@@ -210,13 +242,189 @@ class _Sink:
             self._stream.flush()
 
 
+# --- session gate code -----------------------------------------------------------------------------
+
+class GateError(Exception):
+    """Only a fixed code: `unsupported_platform`, `lock_unavailable` or `lock_invalid`."""
+
+    def __init__(self, code):
+        super().__init__(code)
+        self.code = code
+
+
+class Gate(NamedTuple):
+    fd: int
+    mode: str  # "shared" or "exclusive"
+    reason: str
+
+
+def _no_duplicates(pairs):
+    data = {}
+    for key, value in pairs:
+        if key in data:
+            raise ValueError("duplicate key")
+        data[key] = value
+    return data
+
+
+def _json_object(raw):
+    """Strict JSON the way serde reads it: valid UTF-8, no duplicate key, no NaN or Infinity."""
+    try:
+        return json.loads(raw.decode("utf-8"), object_pairs_hook=_no_duplicates, parse_constant=_reject_constant)
+    except (ValueError, RecursionError):  # UnicodeDecodeError is a ValueError
+        return None
+
+
+def _jwt_exp(token):
+    """`exp` of a JWT as the CLI reads it (`decode_jwt_payload` + `StandardJwtClaims`), or None."""
+    if type(token) is not str:
+        return None
+    parts = token.split(".")
+    if len(parts) < 3 or not all(parts[:3]):
+        return None
+    payload = parts[1]
+    if not _B64_URL.fullmatch(payload) or len(payload) % 4 == 1:
+        return None
+    try:
+        raw = base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4))
+    except (ValueError, binascii.Error):
+        return None
+    # URL_SAFE_NO_PAD refuses non-zero trailing bits: only the canonical text decodes.
+    if base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii") != payload:
+        return None
+    claims = _json_object(raw)
+    if type(claims) is not dict:
+        return None
+    exp = claims.get("exp")
+    if type(exp) is not int or not _EXP_MIN <= exp <= _EXP_MAX:
+        return None
+    return exp
+
+
+def _last_refresh(value):
+    """Epoch seconds of an RFC 3339 string (the CLI writes nanoseconds and `Z`), or None."""
+    if type(value) is not str:
+        return None
+    found = _RFC3339.fullmatch(value)
+    if found is None:
+        return None
+    day, clock, fraction, zone = found.groups()
+    zone = "+00:00" if zone in ("Z", "z") else zone
+    try:
+        stamp = datetime.fromisoformat(f"{day}T{clock}.{(fraction or '')[:6].ljust(6, '0')}{zone}")
+        return stamp.astimezone(timezone.utc).timestamp()
+    except (ValueError, OverflowError):  # e.g. 9999-12-31T23:59:59-01:00 leaves datetime's range
+        return None
+
+
+def refresh_due(auth_bytes, now):
+    """Would the CLI refresh the token during a session that starts at `now`? -> (due, reason).
+
+    Mirrors the CLI's order (`manager.rs`): when the access token's `exp` parses, only `exp`
+    decides; otherwise `last_refresh` does. Both are read earlier by `HORIZON_S`, so a session that
+    starts before the window ends before the CLI would refresh. `reason` is a fixed word."""
+    if type(auth_bytes) is not bytes or len(auth_bytes) > AUTH_FILE_LIMIT:
+        return True, "unknown"
+    data = _json_object(auth_bytes)
+    tokens = data.get("tokens") if type(data) is dict else None
+    if type(tokens) is not dict:
+        return True, "unknown"
+    exp = _jwt_exp(tokens.get("access_token"))
+    if exp is not None:
+        due = exp - now <= HORIZON_S
+        return due, "expiry" if due else "none"
+    refreshed = _last_refresh(data.get("last_refresh"))
+    if refreshed is not None:
+        due = now - refreshed >= CLI_SCHEDULE_S - HORIZON_S
+        return due, "scheduled" if due else "none"
+    return True, "unknown"
+
+
+def read_auth(home):
+    """The bytes of `home/auth.json`, or None for anything but a small regular file."""
+    flags = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+             | getattr(os, "O_BINARY", 0))
+    try:
+        fd = os.open(os.path.join(home, "auth.json"), flags)
+    except OSError:
+        return None
+    try:
+        with os.fdopen(fd, "rb") as stream:
+            fd = None
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_size > AUTH_FILE_LIMIT:
+                return None
+            data = stream.read(AUTH_FILE_LIMIT + 1)
+    except OSError:
+        return None
+    finally:
+        if fd is not None:
+            os.close(fd)
+    return data if len(data) <= AUTH_FILE_LIMIT else None
+
+
+def acquire(home, *, exclusive, wait_s, clock=time.monotonic, sleep=time.sleep):
+    """Take the session lock; return the fd, or None when `wait_s` ran out. Raises GateError."""
+    try:
+        import fcntl
+    except ImportError:
+        raise GateError("unsupported_platform") from None
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(os.path.join(home, LOCK_NAME), flags, 0o600)
+    except OSError:  # includes ELOOP for a symlink
+        raise GateError("lock_unavailable") from None
+    try:
+        try:
+            info = os.fstat(fd)
+        except OSError:
+            raise GateError("lock_unavailable") from None
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+            raise GateError("lock_invalid")
+        operation = (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB
+        deadline = clock() + wait_s
+        while True:
+            try:
+                fcntl.flock(fd, operation)
+                return fd
+            except BlockingIOError:
+                pass
+            except OSError:
+                raise GateError("lock_unavailable") from None
+            if clock() >= deadline:
+                break
+            sleep(_POLL_S)
+    except BaseException:
+        os.close(fd)
+        raise
+    os.close(fd)
+    return None
+
+
+def enter(home, *, wait_s, now=time.time, read=read_auth, lock=acquire):
+    """Decide the mode from `auth.json`, take the lock, return a Gate; None when it stayed busy."""
+    data = read(home)
+    due, reason = refresh_due(data, now())
+    del data
+    mode = "exclusive" if due else "shared"
+    fd = lock(home, exclusive=due, wait_s=wait_s)
+    if fd is None:
+        LOG.info("codex gate busy mode=%s", mode)
+        return None
+    LOG.info("codex gate mode=%s reason=%s", mode, reason)
+    return Gate(fd, mode, reason)
+
+
 class Relay:
-    def __init__(self, client_in, client_out, child, workspace):
+    def __init__(self, client_in, client_out, child, workspace, *, grace=None, spawned_at=None):
         self._client_in = client_in
         self._client = _Sink(client_out)
         self._child = child
         self._server = _Sink(child.stdin)
         self._workspace = workspace
+        self._grace = grace
+        self._spawned_at = time.monotonic() if spawned_at is None else spawned_at
+        self._ready_logged = False
         self._done = threading.Event()
         self._lock = threading.Lock()
         self.reason = None
@@ -251,6 +459,9 @@ class Relay:
                 line = _read_line(self._child.stdout, SERVER_LINE_LIMIT)
                 if line is None:
                     return self._finish("server_closed")
+                if not self._ready_logged:
+                    self._ready_logged = True
+                    LOG.info("relay ready_ms=%d", max(0, int((time.monotonic() - self._spawned_at) * 1000)))
                 self._client.send(line)
         except _TooLong:
             self._finish("server_line_too_long")
@@ -261,7 +472,7 @@ class Relay:
         if graceful:
             try:
                 self._child.stdin.close()
-                self._child.wait(timeout=GRACE_S)
+                self._child.wait(timeout=GRACE_S if self._grace is None else self._grace)
                 return
             except (OSError, ValueError, subprocess.TimeoutExpired):
                 pass
@@ -294,11 +505,24 @@ def _command(codex):
     return [codex, "app-server"]
 
 
-def _spawn(codex, workspace):
-    return subprocess.Popen(_command(codex), stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd=workspace)
+def _spawn(codex, workspace, pass_fds=()):
+    return subprocess.Popen(_command(codex), stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd=workspace,
+                            pass_fds=pass_fds)
 
 
-def main(argv=None):
+def _refuse(stdin, stdout, code=GATE_BUSY_CODE, text="Session gate busy"):
+    """Answer the first client request with a fixed gate error, so the client sees a fixed code."""
+    try:
+        first = _read_line(stdin, CLIENT_LINE_LIMIT)
+        message = json.loads(first, parse_constant=_reject_constant) if first is not None else None
+        if type(message) is dict and "method" in message and "id" in message and _valid_id(message["id"]):
+            stdout.write(_error(message["id"], code, text) + b"\n")
+            stdout.flush()
+    except (_TooLong, OSError, ValueError, RecursionError):
+        pass
+
+
+def main(argv=None, *, enter=enter, stdin=None, stdout=None):
     parser = argparse.ArgumentParser(description=__doc__.strip().splitlines()[0])
     parser.add_argument("--codex", required=True, help="absolute path of the pinned codex launcher")
     parser.add_argument("--workspace", required=True, help="absolute path of the empty read-only workspace")
@@ -307,12 +531,35 @@ def main(argv=None):
                         format="%(levelname)s %(name)s %(message)s")
     if not PurePosixPath(args.codex).is_absolute() or not PurePosixPath(args.workspace).is_absolute():
         parser.error("--codex and --workspace must be absolute POSIX paths")
+    stdin = sys.stdin.buffer if stdin is None else stdin
+    stdout = sys.stdout.buffer if stdout is None else stdout
+    home = os.environ.get("CODEX_HOME", "")
+    if not home or "\0" in home or not PurePosixPath(home).is_absolute():
+        LOG.error("relay closed reason=codex_home_invalid")
+        return 1
     try:
-        child = _spawn(args.codex, args.workspace)
+        gate = enter(home, wait_s=GATE_WAIT_S)
+    except GateError as error:
+        # A broken lock is not a wait: the client must not read it as "busy".
+        _refuse(stdin, stdout, GATE_ERROR_CODE, "Session gate error")
+        LOG.error("relay closed reason=gate_error code=%s", error.code)
+        return 1
+    if gate is None:
+        _refuse(stdin, stdout)
+        # Routine and expected under load: exit 0 so it does not pile up in `systemctl --failed`.
+        LOG.info("relay closed reason=gate_busy")
+        return 0
+    spawned_at = time.monotonic()
+    try:
+        # The child inherits the lock; this process never closes the fd before it exits.
+        child = _spawn(args.codex, args.workspace, pass_fds=(gate.fd,))
     except OSError:
         LOG.error("relay could not start the App Server")
         return 1
-    return Relay(sys.stdin.buffer, sys.stdout.buffer, child, args.workspace).run()
+    # An exclusive session may be refreshing the token: a client that hangs up must not cut the
+    # commit of the new tokens short.
+    grace = EXCLUSIVE_GRACE_S if gate.mode == "exclusive" else None  # None: GRACE_S
+    return Relay(stdin, stdout, child, args.workspace, grace=grace, spawned_at=spawned_at).run()
 
 
 if __name__ == "__main__":
