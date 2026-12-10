@@ -25,10 +25,16 @@ p8 = import_module('eval-assistant-p8')
 from tg_triage import assistant_app_server, codex_app_server
 from tg_triage.models import IncomingMessage
 from tg_triage.router_transport import RouterError
+from tg_triage.rules_intake import early_decision_trace
 from tg_triage.store import Store
 
 
 WINDOW_S = 1200
+TURN_CODES = frozenset({
+    'auth', 'cancelled', 'cloud_consent', 'gate_busy', 'invalid_endpoint', 'invalid_format',
+    'model_refused', 'other', 'rate_limited', 'schema', 'too_large', 'transient',
+    'turn_budget_exhausted', 'unsupported',
+})
 BOT = 'tg-triage.service'
 ADMIN = 'tg-triage-admin.service'
 HELPER = 'tg-triage-secretd.service'
@@ -50,9 +56,9 @@ CORPUS = (
     ('image', 'Máy quét kho báo lỗi khi đọc nhãn mẫu. Mã lỗi hiển thị trong ảnh.', 'READY', 'R9', 'E101'),
     ('image', 'Máy in nhãn báo lỗi sau khi bấm In. Mã lỗi hiển thị trong ảnh.', 'READY', 'R9', 'E202'),
     ('image', 'Màn hình thanh toán báo lỗi khi bấm Xác nhận. Mã lỗi hiển thị trong ảnh.', 'READY', 'R9', 'E303'),
-    ('link', 'https://example.invalid/fixture/alpha', 'CHAT', 'R7', None),
-    ('link', 'https://example.invalid/fixture/bravo', 'CHAT', 'R7', None),
-    ('link', 'https://example.invalid/fixture/charlie', 'CHAT', 'R7', None),
+    ('link', 'https://example.invalid/fixture/alpha', 'CHAT', 'F3', None),
+    ('link', 'https://example.invalid/fixture/bravo', 'CHAT', 'F3', None),
+    ('link', 'https://example.invalid/fixture/charlie', 'CHAT', 'F3', None),
 )
 EXPECTED_COUNTS = {'text': 3, 'missing': 3, 'duplicate': 3, 'image': 3, 'link': 3}
 
@@ -82,13 +88,18 @@ def _png(code):
             + chunk(b'IDAT', zlib.compress(raw)) + chunk(b'IEND', b''))
 
 
-def _make_job(config, snapshot, rules, directory, row, index):
-    category, message, _, _, evidence = row
-    reply_targets, images = {}, {}
-    source = IncomingMessage(chat_id=-1000009000000-index, message_id=1,
+def _source(row, index):
+    category, message, _, _, _ = row
+    return IncomingMessage(chat_id=-1000009000000-index, message_id=1,
         received_at=datetime(2026, 1, 1, tzinfo=timezone.utc), sender_id=1,
         sender_name='Synthetic acceptance', text=message,
         has_image=category == 'image', reply_to_id=99 if category == 'duplicate' else None)
+
+
+def _make_job(config, snapshot, rules, directory, row, index):
+    category, _, _, _, evidence = row
+    reply_targets, images = {}, {}
+    source = _source(row, index)
     if category == 'duplicate':
         reply_targets[1] = (evidence, 'open')
     if category == 'image':
@@ -98,27 +109,49 @@ def _make_job(config, snapshot, rules, directory, row, index):
     return p8.decide_job(config, snapshot, rules, [source], images=images, reply_targets=reply_targets)
 
 
-def _matches(row, groups, metrics):
-    if (metrics['outcome'] != 'done' or metrics['error_class'] is not None
-            or len(groups) != 1 or metrics['guard_violations'] or metrics['sent_calls'] < 1
-            or len(metrics['calls']) != metrics['sent_calls']
-            or any(call['provider'] != 'app_server' or call['error_class'] is not None
-                   for call in metrics['calls'])):
-        return False
+def _local_failure(snapshot, row, index):
+    decision, trace = early_decision_trace(snapshot, [_source(row, index)])
+    if (decision is None or (decision.state, decision.rule) != row[2:4]
+            or not trace['handled_by_code'] or trace['handoff'] is not None):
+        return 'local_decision_mismatch'
+    return None
+
+
+def _model_failure(row, groups, metrics):
+    """Return only fixed reason codes. Never serialize prompt, target, or model text."""
+    if metrics['guard_violations']:
+        return 'guard_rejected'
+    if metrics['outcome'] != 'done' or metrics['error_class'] is not None:
+        return 'turn_failed'
+    if metrics['sent_calls'] < 1 or len(metrics['calls']) != metrics['sent_calls']:
+        return 'send_accounting_mismatch'
+    if any(call['provider'] != 'app_server' or call['error_class'] is not None for call in metrics['calls']):
+        return 'model_call_failed'
+    if len(groups) != 1 or tuple(groups[0].message_ids) != (1,):
+        return 'source_coverage_mismatch'
     group = groups[0]
     category, _, state, rule, evidence = row
-    if (tuple(group.message_ids), group.state, group.rule) != ((1,), state, rule):
-        return False
+    if group.state != state:
+        return 'state_mismatch'
+    if group.rule != rule:
+        return 'rule_mismatch'
     if state == 'APPEND':
-        return (group.target == {'basis': 'reply', 'number': evidence}
-                and group.issue is None and group.question is None)
-    if state == 'READY':
+        if group.target != {'basis': 'reply', 'number': evidence}:
+            return 'reply_target_mismatch'
+        if group.issue is not None or group.question is not None:
+            return 'unexpected_append_payload'
+    elif state == 'READY':
         observed = (group.issue or {}).get('fields', {}).get('observed', {})
-        return (group.target is None and group.template == 'bug' and bool(observed)
-                and (category != 'image' or (evidence in observed['value'] and 1 in observed['source_ids'])))
-    if state == 'NEED_INFO':
-        return group.target is None and group.question is not None
-    return all(value is None for value in (group.target, group.issue, group.template, group.question))
+        if group.target is not None or group.template != 'bug' or not observed:
+            return 'ready_payload_mismatch'
+        if category == 'image' and (evidence not in observed['value'] or 1 not in observed['source_ids']):
+            return 'image_evidence_mismatch'
+    elif state == 'NEED_INFO':
+        if group.target is not None or group.question is None:
+            return 'question_mismatch'
+    elif any(value is not None for value in (group.target, group.issue, group.template, group.question)):
+        return 'unexpected_payload'
+    return None
 
 
 def _verify_inputs(args):
@@ -220,25 +253,44 @@ def _run_in_store(config, directory, bind, *, window_end, clock=time.monotonic):
 
         runtime = p8.decide_runtime(config, store, pack, None, bind=bind)
         results = {name: dict(total=3, run=0, passed=0) for name in EXPECTED_COUNTS}
-        sends = 0
+        sends, failures = 0, []
         try:
             for index, row in enumerate(CORPUS, 1):
                 if clock() >= window_end:
                     break
                 result = results[row[0]]
-                job = _make_job(config, snapshot, rules, directory, row, index)
-                for message in job['sources']:
-                    store.enqueue(message)
-                job['deadline'] = min(clock() + job.pop('deadline_s'), window_end)
-                groups, metrics = p8.decide_result(runtime, store, job)
+                metrics = None
+                if row[0] == 'link':
+                    # No model job is constructed or dispatched on the local F3 path.
+                    failure = _local_failure(snapshot, row, index)
+                else:
+                    job = _make_job(config, snapshot, rules, directory, row, index)
+                    for message in job['sources']:
+                        store.enqueue(message)
+                    job['deadline'] = min(clock() + job.pop('deadline_s'), window_end)
+                    groups, metrics = p8.decide_result(runtime, store, job)
+                    sends += metrics['sent_calls']
+                    failure = _model_failure(row, groups, metrics)
                 result['run'] += 1
-                sends += metrics['sent_calls']
-                result['passed'] += _matches(row, groups, metrics)
+                if failure:
+                    entry = {'case': index, 'category': row[0], 'reason': failure}
+                    if metrics is not None:
+                        entry['sent_calls'] = metrics['sent_calls']
+                        guards = [guard for guard in p8.GUARDS if guard in metrics['guard_violations']]
+                        if guards:
+                            entry['guard_codes'] = guards
+                        turn_code = metrics['error_class']
+                        if turn_code in TURN_CODES:
+                            entry['turn_code'] = turn_code
+                    failures.append(entry)
+                else:
+                    result['passed'] += 1
         finally:
             runtime.close()
     passed = sum(item['passed'] for item in results.values())
     return {'outcome': 'pass' if passed == 15 and clock() < window_end else 'fail',
-            'passed': passed, 'total': 15, 'consent_negatives': 2, 'sent_calls': sends, 'categories': results}
+            'passed': passed, 'total': 15, 'consent_negatives': 2, 'sent_calls': sends, 'categories': results,
+            'failures': failures}
 
 
 def main(argv=None, *, verify=_verify_inputs, preflight=_preflight, connector=codex_app_server._connect_rpc):

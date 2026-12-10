@@ -1,5 +1,5 @@
 """PR-2 release gate tested with the production adapter and a fake relay over socketpair."""
-from contextlib import contextmanager, redirect_stdout
+from contextlib import contextmanager, nullcontext, redirect_stdout
 from dataclasses import replace
 import hashlib
 from importlib.util import module_from_spec, spec_from_file_location
@@ -49,8 +49,7 @@ class SyntheticGateTests(unittest.TestCase):
                 + [decision(state='NEED_INFO', rule='R12', template='bug')] * 3
                 + [decision(state='APPEND', rule='R6', target={'basis': 'reply', 'number': n})
                    for n in (801, 802, 803)]
-                + [ready(code) for code in ('E101', 'E202', 'E303')]
-                + [decision()] * 3)
+                + [ready(code) for code in ('E101', 'E202', 'E303')])
 
     def _argv(self, account=None, *, confirmed=True):
         argv = ['--stage', 'unused', '--builder', 'unused.py', '--config', 'unused.toml',
@@ -74,7 +73,11 @@ class SyntheticGateTests(unittest.TestCase):
             self.servers.append(relay)
             relay.start()
             try:
-                yield _handshake(client, cancel, timeout, not_after)
+                endpoint = _handshake(client, cancel, timeout, not_after)
+                watchdog = (patch('tg_triage.assistant_app_server._TURN_TIMEOUT_S', .25)
+                            if answer is None else nullcontext())
+                with watchdog:
+                    yield endpoint
             finally:
                 relay.release.set()
                 client.close()
@@ -93,16 +96,23 @@ class SyntheticGateTests(unittest.TestCase):
         code, report = self._main()
         self.assertEqual(code, 0, report)
         self.assertEqual((report['passed'], report['total'], report['consent_negatives'], report['sent_calls']),
-                         (15, 15, 2, 15))
+                         (15, 15, 2, 12))
         self.assertTrue(all(item == {'total': 3, 'run': 3, 'passed': 3}
                             for item in report['categories'].values()))
-        self.assertEqual(len(self.servers), 15)  # consent negatives never create a relay connection
+        self.assertEqual(report['failures'], [])
+        self.assertEqual(len(self.servers), 12)  # F3 and both consent negatives never connect
         for relay in self.servers:
             thread, = relay.sent('thread/start')
             self.assertEqual((thread['cwd'], thread['model']), ('/srv/reviewed', 'approved-model'))
             turn, = relay.sent('turn/start')
             self.assertEqual(turn['sandboxPolicy'], {'type': 'readOnly', 'networkAccess': False})
             self.assertIn('RULE INDEX', turn['input'][0]['text'])
+        for number, relay in zip((801, 802, 803), self.servers[6:9]):
+            turn, = relay.sent('turn/start')
+            evidence = f'"reply_targets": [{{"message_id": 1, "number": {number}, "state": "open"}}]'
+            # The model receives a JSON-encoded input packet containing the user message.
+            # Compare its decoded user content with the trusted reply evidence.
+            self.assertIn(json.dumps(evidence)[1:-1], turn['input'][0]['text'])
         for relay in self.servers[9:12]:
             self.assertEqual([part['type'] for part in relay.sent('turn/start')[0]['input']], ['text', 'image'])
         self.assertEqual(len({r.sent('turn/start')[0]['input'][1]['url'] for r in self.servers[9:12]}), 3)
@@ -111,18 +121,43 @@ class SyntheticGateTests(unittest.TestCase):
         replies = self._replies()
         replies[0] = decision()  # valid but wrong classification
         replies[9] = self._replies()[0]  # valid READY without the pixel-only code
-        replies[14] = None
-        with patch('tg_triage.assistant_app_server._TURN_TIMEOUT_S', .25):
-            code, report = self._main(replies)
+        replies[11] = None
+        code, report = self._main(replies)
         self.assertEqual(code, 3)
-        self.assertEqual((report['passed'], report['sent_calls']), (12, 15))
-        self.assertEqual(len(self.servers), 15)
+        self.assertEqual((report['passed'], report['sent_calls']), (12, 12))
+        self.assertEqual(len(self.servers), 12)
         self.assertTrue(all(value['run'] == 3 for value in report['categories'].values()))
+
+    def test_f3_regression_fails_closed_without_sending_link_to_app_server(self):
+        with patch.object(self.gate, 'early_decision_trace', return_value=(None, {'handled_by_code': False})):
+            code, report = self._main()
+        self.assertEqual(code, 3)
+        self.assertEqual(report['categories']['link'], {'total': 3, 'run': 3, 'passed': 0})
+        self.assertEqual(report['failures'],
+                         [{'case': index, 'category': 'link', 'reason': 'local_decision_mismatch'}
+                          for index in (13, 14, 15)])
+        self.assertEqual(len(self.servers), 12)
+
+    def test_duplicate_diagnostics_keep_frozen_cases_and_omit_model_text(self):
+        self.config = replace(self.config, assistant=replace(self.config.assistant, pack_mode='full'))
+        replies = self._replies()
+        replies[6] = decision()
+        replies[7] = decision(state='APPEND', rule='R6', target={'basis': 'reply', 'number': 802},
+                              issue=replies[0]['groups'][0]['issue'])
+        replies[7]['groups'][0]['reasoning_summary'] = 'SYNTHETIC_RESPONSE_SENTINEL'
+        code, report = self._main(replies)
+        self.assertEqual(code, 3, report)
+        self.assertEqual(report['categories']['duplicate'], {'total': 3, 'run': 3, 'passed': 1})
+        self.assertEqual(report['failures'],
+                         [{'case': 7, 'category': 'duplicate', 'reason': 'state_mismatch', 'sent_calls': 1},
+                          {'case': 8, 'category': 'duplicate', 'reason': 'unexpected_append_payload',
+                           'sent_calls': 1}])
+        self.assertNotIn('SYNTHETIC_RESPONSE_SENTINEL', json.dumps(report))
 
     def test_wrong_chatgpt_identity_cannot_send_a_turn(self):
         code, report = self._main(account='f' * 64)
         self.assertEqual(code, 3)
-        self.assertEqual((report['passed'], report['sent_calls']), (0, 0))
+        self.assertEqual((report['passed'], report['sent_calls']), (3, 0))
         self.assertGreaterEqual(len(self.servers), 1)
         self.assertTrue(all(not relay.sent('turn/start') for relay in self.servers))
 
