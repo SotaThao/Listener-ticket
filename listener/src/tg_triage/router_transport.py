@@ -30,11 +30,12 @@ _KINDS = frozenset({"transient", "auth", "schema", "truncated", "too_large",
 
 
 class RouterError(Exception):
-    """Only a fixed error class is exposed, never response or credential text."""
+    """Fixed error codes only. host_deadline marks local budget failure before transport I/O."""
 
-    def __init__(self, kind: str, *, retry_after=None):
+    def __init__(self, kind: str, *, retry_after=None, host_deadline=False):
         self.kind = kind if kind in _KINDS else "schema"
         self.retry_after = retry_after
+        self.host_deadline = host_deadline
         super().__init__(self.kind)
 
 
@@ -188,7 +189,8 @@ def chat(base_url: str, key: str, model: str, messages: list[dict], *,
                  timeout=timeout, opener=opener, clock=clock, port=int(match[2]), cancel=cancel)
 
 
-def deepseek_chat(base_url, key, model, messages, *, tools, tool_choice, timeout, max_output):
+def deepseek_chat(base_url, key, model, messages, *, tools, tool_choice, timeout, max_output,
+                  on_request_sent=None):
     from agentfleet_common.ai_transport import ENDPOINTS
 
     if base_url.rstrip('/') != ENDPOINTS['deepseek']:
@@ -197,35 +199,35 @@ def deepseek_chat(base_url, key, model, messages, *, tools, tool_choice, timeout
         raise RouterError("auth")
     return _chat(base_url.rstrip('/'), key, model, messages, tools=tools,
                  tool_choice=tool_choice, timeout=timeout, opener=None, clock=time.monotonic,
-                 max_output=max_output)
+                 max_output=max_output, on_request_sent=on_request_sent)
 
 
 def _chat(base_url, key, model, messages, *, tools, tool_choice, timeout, opener, clock,
-          port=None, max_output=None, cancel=None):
+          port=None, max_output=None, cancel=None, on_request_sent=None):
     started = clock()
     if not math.isfinite(timeout) or timeout <= 0:
-        raise RouterError("transient")
+        raise RouterError("transient", host_deadline=True)
     deadline = started + timeout
 
-    def remaining():
+    def remaining(*, local=False):
         if cancel is not None and cancel.is_set():
             raise RouterError("cancelled")
         seconds = deadline - clock()
         if seconds <= 0:
-            raise RouterError("transient")
+            raise RouterError("transient", host_deadline=local)
         return seconds
 
     connection = response = watchdog = monitor = None
+    writing = False
     expired = threading.Event()
     finished = threading.Event() if cancel is not None else None
     try:
-        if cancel is not None:
-            remaining()
         request = Request(base_url + "/chat/completions",
                           data=_request_bytes(model, messages, tools, tool_choice,
                                               hosted=port is None, max_output=max_output), method="POST",
                           headers={"Content-Type": "application/json",
                                    "Authorization": "Bearer " + key})
+        remaining(local=True)  # local preparation before any network operation
         if opener is not None:
             try:
                 response = getattr(opener, "open", opener)(request, timeout=remaining())
@@ -284,14 +286,18 @@ def _chat(base_url, key, model, messages, *, tools, tool_choice, timeout, opener
                 sock.settimeout(remaining())
                 sock.connect(("127.0.0.1", port))
             sock.settimeout(remaining())
+            writing = True
             connection.request("POST", path, request.data,
                                dict(request.header_items()))
+            writing = False
+            if on_request_sent is not None:
+                on_request_sent()
             response = connection.getresponse()
-        remaining()
         status = getattr(response, "status", None)
         if status is None:
             status = response.getcode()
-        if cancel is not None and status == 404:
+        if status == 404:
+            # Whatever the caller: a missing route or provider is not a schema problem.
             raise RouterError("unsupported")
         # Classify these without waiting for a possibly stalled error body.
         if status in (401, 403, 408, 413, 429) or 500 <= status <= 599:
@@ -315,12 +321,16 @@ def _chat(base_url, key, model, messages, *, tools, tool_choice, timeout, opener
         _status_error(status, raw)
         result = _parse(raw, max(0, int((clock() - started) * 1000)),
                         decide=tool_choice is not None, hosted=port is None)
-        remaining()
         return result
     except RouterError:
         raise
     except (OSError, URLError, http.client.HTTPException):
-        raise RouterError("cancelled" if cancel is not None and cancel.is_set() else "transient") from None
+        if cancel is not None and cancel.is_set():
+            raise RouterError("cancelled") from None
+        failure = RouterError("transient")
+        if writing:
+            failure.send_status = "unknown"  # a partial write is not proof of a complete request
+        raise failure from None
     except Exception:
         raise RouterError("schema") from None
     finally:

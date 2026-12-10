@@ -12,7 +12,7 @@ from tg_triage import assistant, router_transport
 from tg_triage.__main__ import _load_assistant_pack, _load_decision_rules
 from tg_triage.assistant_contract import CONTRACT, PHASE_DECIDE, GuardContext, json_schema
 from tg_triage.assistant_extractor import AssistantExtractor, batch_fingerprint
-from tg_triage.config import AssistantConfig
+from tg_triage.config import AssistantAppServerConfig, AssistantConfig
 from tg_triage.decision_rules import RulesSnapshot
 from tg_triage.router_transport import RouterError, RouterReply, ToolCall
 from tg_triage.rules_extraction import partition_and_extract
@@ -44,8 +44,9 @@ class AssistantDecideTurnTests(unittest.TestCase):
         self.pack = 'Full rule pack\n' + 'example text\n' * 3000
         base = config()
         self.settings = replace(base, db_path=self.path, assistant=AssistantConfig(
-            enabled=True, mode='live', authority='decide', router_key='test',
-            github_repos=(base.gh_repo, 'other/repo')))
+            enabled=True, mode='live', authority='decide', app_server=AssistantAppServerConfig(model='app-model'),
+            github_repos=(base.gh_repo, 'other/repo')),
+            model=replace(base.model, cloud_consent=True, cloud_image_consent=True))
 
     def runtime(self, chat, *, hosted=False, **assistant):
         cfg = replace(self.settings, assistant=replace(self.settings.assistant, **assistant))
@@ -134,17 +135,16 @@ class AssistantDecideTurnTests(unittest.TestCase):
         self.assertNotIn('POS không in được receipt, cả app và web', core)
         self.assertNotIn('Phiếu bật tính năng (chép vào PR release)', core)
         tool = ToolCall('lookup', 'get_rule', '{"rule_id":"facts:object"}')
-        chat = Mock(side_effect=[RouterError('transient'), reply(calls=[tool]),
-                                 reply(rule='X1'), reply(), reply(43)])
+        chat = Mock(side_effect=[reply(calls=[tool]), reply(rule='X1'), reply(), reply(43)])
         settings = replace(self.settings, assistant=replace(self.settings.assistant, pack_mode='core'))
         runtime = AssistantExtractor(settings, self.store, pack.text, core_pack=pack.core,
                                      chat=chat, clock=self.clock, wall_clock=self.clock)
         self.assertEqual(runtime.decide(self.job())[2], 'done')
         self.assertEqual(runtime.decide(self.job(43))[2], 'done')
-        self.assertEqual([call.args[1][0]['content'] for call in chat.call_args_list], [core] * 5)
+        self.assertEqual([call.args[1][0]['content'] for call in chat.call_args_list], [core] * 4)
         self.assertTrue(all(call.kwargs['tools'] == chat.call_args_list[0].kwargs['tools']
                             for call in chat.call_args_list))
-        self.assertIn('guard_unknown_rule', chat.call_args_list[3].args[1][-1]['content'])
+        self.assertIn('guard_unknown_rule', chat.call_args_list[2].args[1][-1]['content'])
         self.assertEqual([row['rules_version'] for row in self.rows()],
                          [assistant.decide_prefix_hash(pack.text, core_pack=pack.core)] * 2)
         lookup, = self.rows('classification_tool_calls')
@@ -152,11 +152,23 @@ class AssistantDecideTurnTests(unittest.TestCase):
         self.assertEqual(captured['untrusted_data']['rule_id'], 'facts:object')
         self.assertIn('Đối tượng cụ thể', captured['untrusted_data']['text'])
 
-    def test_gemini_falls_back_to_gpt(self):
-        chat = Mock(side_effect=[RouterError('transient'), reply()])
+    def test_app_server_falls_back_to_deepseek_for_text(self):
+        chat = Mock(side_effect=RouterError('transient'))
+        with patch('tg_triage.assistant_extractor.read_key', return_value='test'), \
+             patch('tg_triage.router_transport.deepseek_chat', return_value=reply()) as hosted:
+            result = self.runtime(chat, hosted=True).decide(self.job())
+        self.assertEqual(result[2], 'done')
+        self.assertEqual([r['link'] for r in self.rows('classification_model_calls')], ['app_server', 'deepseek'])
+        self.assertEqual((chat.call_count, hosted.call_count), (1, 1))
+        row, = self.rows()
+        self.assertEqual((row['provider'], row['fallback'], row['fallback_reason']), ('deepseek', 1, 'transient'))
+
+    def test_a_single_app_server_answer_is_recorded_as_app_server(self):
+        chat = Mock(side_effect=[reply()])
         self.assertEqual(self.runtime(chat).decide(self.job())[2], 'done')
-        self.assertEqual([r['link'] for r in self.rows('classification_model_calls')], ['gemini', 'gpt'])
-        self.assert_prefixes(chat.call_args_list)
+        row, = self.rows()
+        self.assertEqual((row['provider'], row['model'], row['fallback']), ('app_server', 'app-model', 0))
+        self.assertEqual(chat.call_args.args[0], 'app-model')
 
     def test_enabled_upcoming_prefix_is_stable_with_or_without_candidates_in_both_pack_modes(self):
         pack = _load_assistant_pack(pack_mode='core')
@@ -240,7 +252,7 @@ class AssistantDecideTurnTests(unittest.TestCase):
         self.assertEqual(json.loads(chat.call_args.args[1][-2]['content'])['error'], 'duplicate_tool')
         self.assertEqual(len(self.rows('classification_tool_calls')), 1)
 
-    def test_both_router_links_fail_then_deepseek_uses_full_prefix_and_tools(self):
+    def test_app_server_fails_then_deepseek_uses_full_prefix_and_tools(self):
         chat = Mock(side_effect=RouterError('transient'))
         tool = ToolCall('ticket', 'get_ticket', '{"repo":"sandbox/triage","number":17}')
         decision = reply(state='APPEND', rule='R6', target=dict(number=17, basis='search'),
@@ -257,8 +269,8 @@ class AssistantDecideTurnTests(unittest.TestCase):
         self.assertGreater(len(hosted.call_args.args[3][0]['content'].encode()), 24000)
         self.assertIn('"number": 17', hosted.call_args.args[3][-1]['content'])
         calls = self.rows('classification_model_calls')
-        self.assertEqual([r['link'] for r in calls], ['gemini', 'gpt', 'deepseek', 'deepseek'])
-        self.assertEqual([r['cached_tokens'] for r in calls], [0, 0, 3, 17])
+        self.assertEqual([r['link'] for r in calls], ['app_server', 'deepseek', 'deepseek'])
+        self.assertEqual([r['cached_tokens'] for r in calls], [0, 3, 17])
         self.assertEqual(len(self.rows('classification_tool_calls')), 1)
         self.assertEqual(len(self.rows()), 1)
 
@@ -270,7 +282,7 @@ class AssistantDecideTurnTests(unittest.TestCase):
             self.assertEqual(runtime.decide(job), (None, 1, 'infra'))
             self.assertEqual(runtime.decide(job), (None, None, 'infra'))
         hosted.assert_not_called()
-        self.assertEqual(chat.call_count, 2)
+        self.assertEqual(chat.call_count, 1)
         self.assertEqual(runtime.attempts.status(job['fingerprint']), 'WAIT_INFRA')
         row, = self.rows()
         self.assertEqual(row['final_state'], 'HOLD')
@@ -308,17 +320,17 @@ class AssistantDecideTurnTests(unittest.TestCase):
                 self.assertEqual(group['related'], [])
                 self.assertTrue(any('dropped 1' in v['detail'] for v in group['violations']))
 
-    def test_guard_repairs_once_then_next_link_and_holds(self):
+    def test_guard_repairs_once_then_holds(self):
         unproven = reply(state='APPEND', rule='R6', target=dict(number=17, basis='search'),
                          relation='duplicate')
-        chat = Mock(side_effect=[unproven, unproven, RouterError('transient')])
+        chat = Mock(side_effect=[unproven, unproven])
         runtime = self.runtime(chat)
         job = self.job()
         # Only results from the ToolBox of this run can prove a search target.
         job['guard_ctx'] = replace(job['guard_ctx'], tool_targets={17: 'open'})
         self.assertEqual(runtime.decide(job), (None, 1, 'guard'))
         self.assertEqual(runtime.attempts.status(job['fingerprint']), 'DONE')
-        self.assertEqual([c.kwargs['tool_choice'] for c in chat.call_args_list], ['auto', 'none', 'auto'])
+        self.assertEqual([c.kwargs['tool_choice'] for c in chat.call_args_list], ['auto', 'none'])
         self.assertIn('guard_target', chat.call_args_list[1].args[1][-1]['content'])
         self.assert_prefixes(chat.call_args_list)
         row, = self.rows()
@@ -330,7 +342,7 @@ class AssistantDecideTurnTests(unittest.TestCase):
     def test_terminal_provenance_completes_half_open_probe_without_fallback(self):
         chat = Mock(return_value=reply(state='ANALYZE'))
         runtime = self.runtime(chat)
-        breaker = runtime.breakers['gemini']
+        breaker = runtime.breakers['app_server']
         for _ in range(3):
             breaker.record_failure('transient')
         self.clock.advance(900)
@@ -384,7 +396,7 @@ class AssistantDecideTurnTests(unittest.TestCase):
             self.assertEqual(runtime.decide(job), (None, number, 'model_error'))
         self.assertEqual(runtime.attempts.status(job['fingerprint']), 'ESCALATED')
         self.assertEqual(self.rows()[-1]['final_state'], 'ESCALATED')
-        self.assertEqual(chat.call_count, 12)
+        self.assertEqual(chat.call_count, 6)
 
     def test_transport_serializes_disabled_choice_and_deepseek_cache_usage(self):
         envelope = dict(choices=[dict(message=dict(content='{}'), finish_reason='stop')],

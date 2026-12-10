@@ -966,6 +966,69 @@ class ControllerFixture(unittest.TestCase):
         self.assertFalse(self.calls)
         self.assertEqual(self.installed.read_text(encoding="ascii"), "bafedbf")
 
+    def test_assistant_cutover_keeps_clients_stopped_until_config_is_compatible(self):
+        self.stage_app()
+        self.use_app_server()
+        self.mark_installed("prior-release", helper=True)
+        self.mark_app_installed(True)
+        old = self.config.read_bytes()
+        candidate = old + b'\n[assistant.app_server]\nmodel = "fixture-model"\n'
+        self.active = "inactive"
+        self.web_active = dict.fromkeys(driver.LISTENER_WEB_UNITS, "inactive")
+        self.app_socket.update(LoadState="loaded", UnitFileState="enabled", ActiveState="inactive")
+        driver_settings = self.deployer.deploy()
+        backup = Path(driver_settings["backup_path"])
+        self.assertEqual((backup / "config.toml").read_bytes(), old)
+        self.assertEqual(self.config.read_bytes(), old)
+        self.assertIn("health_skipped", driver_settings)
+        self.assertEqual(self.web_starts(), [])
+        self.assertEqual(self.app_actions(), [("daemon-reload",)])
+        self.assertNotIn(("fake-systemctl", "start", "fake-listener"), self.calls)
+
+        # In both rollback windows the operator stops the clients first and uses the pre-cutover
+        # backup. Simulate one rollback before applying the new config and one after applying it.
+        for config_on_disk in (old, candidate):
+            with self.subTest(applied=config_on_disk == candidate):
+                self.mark_installed("candidate-release", helper=True)
+                self.config.write_bytes(config_on_disk)
+                self.calls.clear()
+                restored = self.deployer.rollback(backup)
+                self.assertTrue(restored["restored"])
+                self.assertFalse(restored["listener_started"])
+                self.assertEqual(self.config.read_bytes(), old)
+                self.assertEqual(self.installed.read_text(encoding="utf-8"), "prior-release")
+                self.assertEqual(self.web_starts(), [])
+                self.assertEqual(self.app_socket["ActiveState"], "inactive")
+
+        runbook = Path(__file__).with_name("README.md").read_text(encoding="utf-8")
+        cutover = runbook.split("5. **Cutover", 1)[1].split("6. **Hậu kiểm", 1)[0]
+        steps = [cutover.index(fragment) for fragment in (
+            "> units.before", "sudo systemctl stop tg-triage.service tg-triage-admin.service",
+            "sudo systemctl stop tg-triage-secretd.service tg-triage-codex-app.socket",
+            "--service listener --stage", "sudo cmp <LISTENER_BACKUP>/config.toml",
+            "sudo cp -p /var/tmp", "check-config --config", "sudo systemctl start tg-triage-codex-app.socket",
+        )]
+        self.assertEqual(steps, sorted(steps))
+
+    def test_app_server_maintenance_snapshot_and_preflight_precede_synthetic_gate(self):
+        document = Path(__file__).with_name("README.md").read_text(encoding="utf-8")
+        section = document.split("**3a.", 1)[1].split("5. **Cutover", 1)[0]
+        landmarks = (
+            "exec 9>>/run/lock/tg-triage-appserver-maintenance.lock",
+            "flock -n 9",
+            "> acceptance-units.before",
+            "systemctl stop tg-triage.service tg-triage-admin.service",
+            "systemctl stop tg-triage-secretd.service",
+            "test -z \"$sessions\"",
+            "app-server-smoke.py --decide",
+            "pr2-assistant-acceptance.py --stage",
+            "Khôi phục đúng các service",
+            "exec 9>&-",
+        )
+        offsets = [section.index(landmark) for landmark in landmarks]
+        self.assertEqual(offsets, sorted(offsets))
+        self.assertIn("15/15", section)
+
     def test_x3_incomplete_or_latched_job_blocks_deploy_before_stop(self):
         ledger = self.root / "jobs.sqlite3"
         db = sqlite3.connect(ledger)

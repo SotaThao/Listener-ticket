@@ -3,6 +3,22 @@
 Shadow admission is synchronous and bounded; model work starts on the next sweep,
 in a separate worker after foreground commits. Queue, attempts and breakers are
 in memory (lost on restart). The worker has no GitHub/Telegram writing interface.
+
+Links (Owner 08/12/2026: classification no longer calls 9router): ``app_server`` (the Codex App Server,
+through ``assistant_app_server.bind_decide_chat``) then ``deepseek`` (text only, needs
+``model.cloud_consent``). Every variant uses ``app_server`` as its primary link when it has consent: the
+decide turn with the decide/v1 conclusion, the propose, shadow and topic_ref turns with the grouped-facts
+conclusion (``facts_schema``), which needs ``[assistant.app_server] model`` to be set explicitly. Without a
+model those three variants use only the consented DeepSeek fallback. Nothing reaches a router (an injected
+test/eval transport, see ``__init__``, is the only other way a link exists). Infrastructure failures never
+spend an attempt (``AttemptTracker`` WAIT_INFRA, 24 h); a content refusal of the model spends exactly one,
+is never repaired, never recorded in a breaker and never sent to another provider.
+
+Q2, priority on the shared quota (``app_server_quota``): while a classification turn runs on the App Server,
+and while a message waits because of the shared quota (a usage-limit cooldown or the busy session gate), Code
+Repro does not start a case. The claim is per message and ends when the message is done, answered by
+DeepSeek, expired (24 h), loses consent, or the service closes. A wait caused only by classification's own
+link (auth or model unsupported, its own breaker, its cap, no consent) holds no claim.
 """
 import copy
 import hashlib
@@ -11,13 +27,14 @@ import logging
 import threading
 import time
 from collections import OrderedDict
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from dataclasses import replace
 from types import SimpleNamespace
 
 from agentfleet_common.ai_transport import redact, read_key, ProviderError
 
-from . import assistant, classification_log, router_transport
+from . import assistant, assistant_app_server, classification_log, router_transport
+from .app_server_quota import QUOTA
 from .assistant_contract import PHASE_DECIDE, GroupDecision
 from .assistant_errors import ToolDenied, ToolUnavailable
 from .assistant_github import GitHubReader
@@ -25,12 +42,31 @@ from .assistant_local import LocalReader
 from .assistant_pack import AssistantPackError
 from .assistant_loop import AssistantQueue, AttemptTracker, CircuitBreaker, DailyCap, LINKS, RateLimiter
 from .assistant_tools import ToolBox
+from .attachments import VISION_MAX_IMAGES
+from .config import AssistantAppServerConfig
 
 LOG = logging.getLogger(__name__)
 SHUTDOWN_JOIN_S = 5.0  # systemd/tg-triage.service TimeoutStopSec=150
 LIVE_DRAIN_S = 20
 LIVE_GRANT_LEASE_S = 2 * LIVE_DRAIN_S
 TOPIC_PROPOSAL_CACHE_SIZE = 256
+
+
+# The provider that ran a call, by link. The retired router pair (only an injected test transport has it) is
+# `router`, as on the rows written before the move; DeepSeek is priced by its own table, the App Server is not.
+CALL_PROVIDERS = {'app_server': 'app_server', 'deepseek': 'deepseek', 'gemini': 'router', 'gpt': 'router'}
+
+
+def _usage_outcome(error):
+    """The fixed outcome code of a failed call for `model_usage` (never text from the error)."""
+    if getattr(error, 'refused', False):
+        return 'model_refused'
+    if getattr(error, 'unclassified', False):
+        return 'other'
+    if getattr(error, 'gate_busy', False):
+        return 'gate_busy'
+    kind = getattr(error, 'kind', None)
+    return kind if isinstance(kind, str) and kind.isidentifier() else 'error'
 
 
 def _attempt_outcome(result):
@@ -145,6 +181,7 @@ class _BreakerView:
 
     def record_success(self):
         self.breaker.record_success()
+        self.runtime._why_open.pop(self.breaker.name, None)
 
     def cancel_probe(self):
         self.breaker.cancel_probe()
@@ -155,19 +192,21 @@ class _BreakerView:
             self.breaker.cancel_probe()
             return
         self.breaker.record_failure(kind)
-        if kind == 'auth':
-            LOG.warning('Assistant auth breaker open link=%s cooldown_s=3600', self.breaker.name)
+        if self.breaker.state == 'open':
+            self.runtime._why_open[self.breaker.name] = kind  # Q2: a quota wait versus the link's own fault
+        if kind in ('auth', 'unsupported'):
+            LOG.warning('Assistant %s breaker open link=%s cooldown_s=3600', kind, self.breaker.name)
             # Shadow's audit-only boundary also applies to auth notices.
             if self.runtime.settings.mode == 'live' and self.runtime.ops_notice:
                 try:
-                    self.runtime.ops_notice('Assistant auth breaker open: ' + self.breaker.name)
+                    self.runtime.ops_notice('Assistant %s breaker open: %s' % (kind, self.breaker.name))
                 except Exception as error:
                     LOG.warning('Assistant ops notice failed exception=%s', type(error).__name__)
 
 
 class AssistantExtractor:
     """One instance per pipeline/process; one serialized turn, one ToolBox per run."""
-    def __init__(self, config, store, pack_text, *, chat=None, clock=time.monotonic,
+    def __init__(self, config, store, pack_text, *, bind=None, chat=None, quota=QUOTA, clock=time.monotonic,
                  wall_clock=time.time, ops_notice=None, core_pack=None):
         self.config, self.settings, self.store = config, config.assistant, store
         self.pack_text, self.clock, self.ops_notice = pack_text, clock, ops_notice
@@ -177,12 +216,26 @@ class AssistantExtractor:
             raise AssistantPackError('core mode requires the verified assistant core bundle')
         self.wall_clock = wall_clock
         self.repro_arbiter = None
-        self.chat = chat or (lambda model, messages, **kw: router_transport.chat(
-            self.settings.router_base_url, self.settings.router_key, model, messages, **kw))
+        # `bind` opens one decide turn's App Server chat (tests inject a fake). `quota` is the process-wide
+        # ChatGPT quota shared with Code Repro.
+        # `chat` (an attribute tests and the offline eval harness may also set later) is an injected transport
+        # with the router chat signature. Nothing in production passes it and nothing here builds a router
+        # chat. When set it stands in for the App Server chat of the decide turn, and the variants that have
+        # no App Server contract (propose, shadow, topic_ref) run on it through two legacy-named links, as
+        # the loop always did. Without it those variants have DeepSeek only.
+        self._bind = bind
+        self.chat = chat
+        self.quota = quota
+        self._cancel = threading.Event()
         self.breakers = {name: CircuitBreaker(name, clock=clock) for name in LINKS}
         self.attempts = AttemptTracker(clock=clock)
         self.limiter = RateLimiter(self.settings.max_calls_per_minute, clock=clock)
-        self.cap = DailyCap(self.settings.daily_cap, clock=wall_clock)
+        self.pace_app_server = None  # offline replay/eval can wait for a rate slot at turn/start
+        # `cap` counts App Server calls (`[assistant.app_server] daily_cap`); DeepSeek calls count against
+        # the older `[assistant] daily_cap`.
+        self.app = getattr(self.settings, 'app_server', None) or AssistantAppServerConfig()
+        self.cap = DailyCap(self.app.daily_cap, clock=wall_clock)
+        self.deepseek_cap = DailyCap(self.settings.daily_cap, clock=wall_clock)
         self.queue = AssistantQueue(clock=clock, max_size=self.settings.queue_max)
         self._jobs = {}
         self._queue_lock = threading.Lock()
@@ -199,8 +252,127 @@ class AssistantExtractor:
         self._live_grant_at = 0
         self._live_admitted = set()
         self._topic_proposals = OrderedDict()
-        if self.settings.enabled and not self.settings.router_key:
-            LOG.warning('Assistant unavailable: router key is not configured')
+        self._app_waiting = {}  # fingerprint -> carries images; messages that wait on the shared quota or gate
+        self._app_running = set()  # fingerprints whose classification turn is running on the App Server
+        self._why_open = {}  # link -> the failure kind that opened its breaker
+        self._cap_until = {}  # link -> monotonic second its daily cap lifts
+        self._pending_lock = threading.Lock()
+        self._legacy_links()  # an injected transport brings its two links' breakers from the start
+
+    # --- which links a message may use now -------------------------------------------------------
+
+    def _decides(self, chat_id):
+        settings = self.settings
+        chats = getattr(settings, 'decide_chat_ids', ())
+        return getattr(settings, 'authority', None) == 'decide' and (not chats or chat_id in chats)
+
+    def _app_consent(self, images):
+        """The App Server link sends chat text (and pixels) to OpenAI: same consent gate as DeepSeek."""
+        model = self.config.model
+        return bool(model.cloud_consent and (not images or model.cloud_image_consent))
+
+    def _deepseek_allowed(self):
+        model = self.config.model
+        return model.provider == 'deepseek' and bool(model.cloud_consent)
+
+    def _legacy_links(self):
+        """The two injected-transport links of the variants without an App Server contract (offline seam only)."""
+        if self.chat is None:
+            return ()
+        for name in ('gemini', 'gpt'):
+            self.breakers.setdefault(name, CircuitBreaker(name, clock=self.clock))
+        return ('gemini', 'gpt')
+
+    def _open_chat(self, *args, **options):
+        """One decide turn's App Server chat: injected (tests), the offline transport seam, or the real adapter."""
+        if self._bind is not None:
+            return self._bind(*args, **options)
+        if self.chat is not None:
+            return nullcontext(self.chat)
+        return assistant_app_server.bind_decide_chat(*args, **options)
+
+    def _app_usable(self, images, *, deciding):
+        """The App Server is this turn's primary link: consent, and for the grouped-facts variants an explicit model."""
+        return self._app_consent(images) and (deciding or bool(self.app.model))
+
+    def _eligible(self, sources):
+        """Links this batch may use, by consent and by variant; an empty result means it cannot be served."""
+        images = any(m.has_image for m in sources)
+        decides = self._decides(sources[0].chat_id if sources else None)
+        app = self._app_usable(images, deciding=decides)
+        names = []
+        if app:
+            names.append('app_server')
+        if not decides and not app:
+            names.extend(self._legacy_links())
+        if not images and self._deepseek_allowed():
+            names.append('deepseek')
+        return tuple(names)
+
+    def _down(self, name):
+        """The link cannot be tried now: breaker open, its daily cap spent, or (App Server) the shared quota cooling."""
+        if self.breakers[name].state == 'open' or self.clock() < self._cap_until.get(name, 0):
+            return True
+        return name == 'app_server' and self.quota.blocked(self.clock())
+
+    # --- classification priority on the shared quota (Q2) ----------------------------------------
+
+    def _sync_quota(self):
+        self.quota.set_decide_waiting(bool(self._app_waiting or self._app_running))
+
+    def _note_app_wait(self, fp, images, waiting):
+        """Add or drop the shared-quota wait claim of ONE message; other messages' claims are untouched."""
+        with self._pending_lock:
+            if waiting:
+                self._app_waiting[fp] = images
+            else:
+                self._app_waiting.pop(fp, None)
+            self._sync_quota()
+
+    def _begin_run(self, fp):
+        with self._pending_lock:
+            self._app_running.add(fp)
+            self._sync_quota()
+
+    def _end_run(self, fp):
+        with self._pending_lock:
+            self._app_running.discard(fp)
+            self._sync_quota()
+
+    def _settle_run(self, fp, images, waiting):
+        """End this message's "running" claim and set its "waiting" claim in ONE critical section, so Code Repro
+        never sees a moment with neither (a first `gate_busy` or rate limit turns running into waiting)."""
+        with self._pending_lock:
+            self._app_running.discard(fp)
+            if waiting:
+                self._app_waiting[fp] = images
+            else:
+                self._app_waiting.pop(fp, None)
+            self._sync_quota()
+
+    def _own_fault_breaker(self):
+        """The App Server breaker is open for the link's own reason, not for the shared quota."""
+        return (self.breakers['app_server'].state == 'open' and not self.quota.blocked(self.clock())
+                and self._why_open.get('app_server') != 'rate_limited')
+
+    def prune_pending(self):
+        """Drop waiting messages that are done, expired (24 h) or no longer eligible, and release the quota
+        priority when none is left. Code Repro calls this before each start check, so an expiry nobody else
+        observes cannot hold the priority."""
+        with self._pending_lock:
+            items = list(self._app_waiting.items())
+        if not items:
+            return
+        with self._queue_lock:
+            own = self._own_fault_breaker()
+            stale = [fp for fp, images in items
+                     if own or self.attempts.status(fp) not in ('WAIT_INFRA', 'IN_FLIGHT')
+                     or not self._app_consent(images)]
+        if stale:
+            with self._pending_lock:
+                for fp in stale:
+                    self._app_waiting.pop(fp, None)
+                self._sync_quota()
 
     def waiting(self, sources, *, admit=True, fingerprint=None):
         fp = fingerprint or batch_fingerprint(sources)
@@ -235,8 +407,11 @@ class AssistantExtractor:
                 if status == 'ESCALATED': return status, False
                 if not self.queue.push(fp): return status, False
                 self._live_waiting.add(fp)
-            active = ('gemini', 'gpt', 'deepseek') if self.config.model.provider == 'deepseek' and self.config.model.cloud_consent else ('gemini', 'gpt')
-            if all(self.breakers[n].state == 'open' for n in active):
+            names = self._eligible(sources)
+            if all(self._down(name) for name in names):
+                if status == 'WAIT_INFRA' and 'app_server' in names and self.quota.blocked(self.clock()):
+                    # Held back by the shared quota's cooldown: this message keeps its priority over Code Repro.
+                    self._note_app_wait(fp, any(m.has_image for m in sources), True)
                 return status, False
             if self._outage:
                 self.queue.mark_recovered()
@@ -434,6 +609,11 @@ class AssistantExtractor:
     def close(self):
         """Leave time for audit flush/store close within systemd's stop budget."""
         self._closing = True
+        self._cancel.set()
+        with self._pending_lock:
+            self._app_waiting.clear()
+            self._app_running.clear()
+            self._sync_quota()
         worker = self._worker
         if worker is not None:
             worker.join(timeout=SHUTDOWN_JOIN_S)
@@ -444,8 +624,12 @@ class AssistantExtractor:
         with self._queue_lock:
             if self._closing or self.clock() < self._blocked_until:
                 return
-            active = ('gemini', 'gpt', 'deepseek') if self.config.model.provider == 'deepseek' and self.config.model.cloud_consent else ('gemini', 'gpt')
-            if all(self.breakers[n].state == 'open' for n in active):
+            # The shadow/propose queue has no App Server contract: DeepSeek (and, only with an injected
+            # transport, the legacy pair), see the module note.
+            app = self._app_consent(False) and bool(self.app.model)
+            active = (*(('app_server',) if app else self._legacy_links()),
+                      *(('deepseek',) if self._deepseek_allowed() else ()))
+            if all(self._down(name) for name in active):
                 self._outage = True
                 return
             if self._outage:
@@ -474,19 +658,58 @@ class AssistantExtractor:
                 else:
                     self._jobs.pop(fp, None)
 
-    def _acquire(self):
-        if not self.limiter.try_acquire():
+    def _record_usage(self, provider, model, role, outcome, started, *, reply=None, usage=None):
+        """One `model_usage` row for a call that really went to a provider. Never raises, never prints a payload.
+
+        Only counts, timing, cost and a fixed outcome code are stored. DeepSeek is priced with its own table;
+        the App Server runs on the bot's OAuth plan and has none, so its cost is 0. No effort is recorded."""
+        if self._closing:
+            return
+        try:
+            if reply is not None:
+                tokens = (reply.prompt_tokens, reply.completion_tokens, reply.cached_tokens)
+            elif usage:
+                tokens = (usage.get('prompt_tokens', 0), usage.get('completion_tokens', 0),
+                          usage.get('cache_hit_tokens', 0))
+            else:
+                tokens = (0, 0, 0)
+            ts = self.store.clock().timestamp()
+            pricing = getattr(self.config.model, 'pricing', None)
+            cost = 0.0
+            if provider == 'deepseek' and pricing is not None:
+                from .usage import price
+                cost = price(pricing, dict(prompt_tokens=tokens[0], completion_tokens=tokens[1],
+                                           cache_hit_tokens=tokens[2]), ts)
+            self.store.record_model_usage(ts, provider, model, role, outcome, *tokens,
+                                          max(0, int((self.clock() - started) * 1000)), round(cost, 6))
+        except Exception as error:
+            LOG.warning('Assistant usage record failed exception=%s', type(error).__name__)
+
+    def _acquire(self, link='legacy'):
+        if not (link == 'app_server' and self.pace_app_server is not None) and not self.limiter.try_acquire():
             self._budget_reason = 'rate_limited'
             self._blocked_until = max(self._blocked_until, self.clock() + 20)
             self._budget_blocked = True
             raise router_transport.RouterError('rate_limited')
-        if not self.cap.try_acquire():
+        cap = self.cap if link == 'app_server' else self.deepseek_cap
+        # Provider caps are charged at the transport's send boundary. The legacy injected
+        # path treats invocation as the send.
+        if not (cap.try_acquire() if link == 'legacy' else cap.has_room()):
             self._budget_reason = 'daily_cap'
             wall = self.wall_clock()
             midnight = ((wall + 7*3600) // 86400 + 1) * 86400 - 7*3600
-            self._blocked_until = self.clock() + midnight - wall
+            if link == 'legacy':
+                # The injected-transport variants keep the old rule: one cap, and it blocks the turn.
+                self._blocked_until = self.clock() + midnight - wall
+            else:
+                # The cap belongs to this link only: it neither blocks the other link nor touches the shared quota.
+                self._cap_until[link] = self.clock() + midnight - wall
             self._budget_blocked = True
             raise router_transport.RouterError('rate_limited')
+
+    def _charge_app_cap(self):
+        """Count one App Server call against its daily cap: the turn was really sent."""
+        self.cap.try_acquire()
 
     def _refund(self):
         """Infrastructure/admission waits must not use the foreground retry counter."""
@@ -535,20 +758,42 @@ class AssistantExtractor:
             timeout = min(self.settings.deepseek_timeout_s, deadline - self.clock())
             if timeout <= 0:
                 raise assistant.TurnBudgetExhausted()
-            self._acquire()
-            start_call(timeout)
-            started = self.clock()
+            call_deadline = self.clock() + timeout
+            self._acquire('deepseek')
+            started = None
+
+            def sent():
+                nonlocal started
+                if started is None:
+                    started = self.clock()
+                    self.deepseek_cap.try_acquire()
+                    start_call(timeout)
+
+            before = dict(usage)
+            outcome = 'error'
             try:
-                value = complete('deepseek', c.base_url, c.name, messages, body['format'],
-                    key=key, timeout=timeout, max_output=c.max_output, usage_sink=usage.update)
-            except ProviderError as error:
-                kind = {'auth_failed': 'auth', 'invalid_json': 'schema',
-                        'rate_limited': 'rate_limited', 'input_too_large': 'too_large',
-                        'response_too_large': 'too_large'}.get(error.code, 'transient')
-                if error.code == 'invalid_json':
-                    usage['schema_error_kind'] = 'invalid_json'
-                raise router_transport.RouterError(kind) from None
-            if self.clock() >= deadline or self.clock() - started >= timeout:
+                try:
+                    value = complete('deepseek', c.base_url, c.name, messages, body['format'],
+                        key=key, timeout=timeout, max_output=c.max_output, usage_sink=usage.update,
+                        on_request_sent=sent)
+                    sent()  # a completed reply also proves a send through an injected transport
+                    outcome = 'ok'
+                except ProviderError as error:
+                    if getattr(error, 'send_status', None) == 'unknown':
+                        LOG.warning('Assistant DeepSeek request send status=unknown')
+                    kind = {'auth_failed': 'auth', 'invalid_json': 'schema',
+                            'rate_limited': 'rate_limited', 'input_too_large': 'too_large',
+                            'response_too_large': 'too_large'}.get(error.code, 'transient')
+                    outcome = kind
+                    if error.code == 'invalid_json':
+                        usage['schema_error_kind'] = 'invalid_json'
+                    raise router_transport.RouterError(kind) from None
+            finally:
+                if started is not None:
+                    self._record_usage('deepseek', c.name, 'propose', outcome, started,
+                                       usage={key: usage.get(key, 0) - before.get(key, 0)
+                                              for key in ('prompt_tokens', 'completion_tokens', 'cache_hit_tokens')})
+            if self.clock() >= deadline or self.clock() >= call_deadline:
                 raise assistant.TurnBudgetExhausted()
             return value
         return call
@@ -586,6 +831,7 @@ class AssistantExtractor:
             return None
         local = None
         begun = False
+        run_claimed = False  # this turn holds Q2's "running" claim until `_settle_run` (or the `finally`)
         try:
             if deciding:
                 status, admitted = self.waiting(job['sources'], fingerprint=fp)
@@ -664,10 +910,11 @@ class AssistantExtractor:
             def start_call(timeout):
                 nonlocal call_timing
                 usage['calls'] += 1
+                job['_sent_calls'] = usage['calls']
                 call_timing = (self.wall_clock(), self.clock(), timeout)
 
             def record_call(link, model, reply, *, error_class=None, schema_error_kind=None,
-                            content_text=None, finish_reason=None):
+                            content_text=None, finish_reason=None, counts=None):
                 nonlocal call_timing
                 timing, call_timing = call_timing, None
                 if timing is None or self._closing:
@@ -675,6 +922,7 @@ class AssistantExtractor:
                 started_at, started_monotonic, timeout = timing
                 try:
                     details = dict(link=link, model=model, started_at=started_at, timeout_s=timeout,
+                                   provider=CALL_PROVIDERS.get(link),
                                    latency_ms=max(0, int((self.clock() - started_monotonic) * 1000)),
                                    error_class=error_class, schema_error_kind=schema_error_kind,
                                    finish_reason=finish_reason)
@@ -693,6 +941,12 @@ class AssistantExtractor:
                                        cached_tokens=getattr(reply, 'cached_tokens', 0),
                                        reasoning_text=classification_log.bounded_capture(getattr(reply, 'reasoning_text', None)),
                                        tool_calls_json=json.dumps(calls, ensure_ascii=False))
+                    elif type(counts) is dict and counts:
+                        # A turn that failed after the server had reported counts: keep them, never invent any.
+                        details.update(prompt_tokens=counts.get('prompt_tokens', 0),
+                                       completion_tokens=counts.get('completion_tokens', 0),
+                                       reasoning_tokens=counts.get('reasoning_tokens'),
+                                       cached_tokens=counts.get('cached_tokens', 0))
                     elif link == 'deepseek' and not deciding:
                         details.update(model=self.config.model.name,
                                        prompt_tokens=usage.get('prompt_tokens', 0),
@@ -704,11 +958,14 @@ class AssistantExtractor:
                 except Exception as error:
                     LOG.warning('Assistant capture failed exception=%s', type(error).__name__)
 
-            def chat(model, messages, **kw):
+            def no_chat(model, messages, **kw):
+                # Links without a transport (the retired router pair) cannot be reached from here.
+                raise router_transport.RouterError('unsupported')
+
+            def injected_chat(model, messages, **kw):
+                """The offline transport seam for the variants without an App Server contract."""
                 if self._closing:
                     raise ConnectionError('Assistant is stopping')
-                if not self.settings.router_key:
-                    raise ConnectionError('Router credential unavailable')
                 self._acquire()
                 arbiter = self.repro_arbiter
                 with arbiter.foreground() if arbiter is not None else nullcontext():
@@ -718,22 +975,132 @@ class AssistantExtractor:
                     raise ConnectionError('Assistant is stopping')
                 return reply
 
+            role = 'decide' if deciding else 'propose'
+
+            def app_server_chat(stack, facts_schema=None):
+                """One decide turn's App Server chat: local admission, then the bound connection.
+
+                Oversize or unusable images are refused before the limiter, the cap and any connection, so a
+                refusal that is not a call is not counted as one."""
+                app, host = self.app, self.config.code_repro.app_server
+                bound = broken = None
+                extra = {} if facts_schema is None else {'facts_schema': facts_schema}
+                try:
+                    bound = stack.enter_context(self._open_chat(
+                        host.socket, workspace=host.workspace, model=app.model,
+                        link_timeout_s=app.link_timeout_s, max_images=app.max_images,
+                        upcoming=bool(deciding and guard_ctx.upcoming_enabled), quota=self.quota,
+                        cancel=self._cancel, quota_clock=self.clock, **extra))
+                except router_transport.RouterError as error:
+                    broken = error
+
+                def chat(model, messages, **kw):
+                    if self._closing:
+                        raise ConnectionError('Assistant is stopping')
+                    if broken is not None:
+                        raise broken
+                    call_deadline = min(deadline, self.clock() + kw['timeout'])
+                    self._acquire('app_server')  # cap read only; the paced runner waits immediately before send
+                    turn = {'sent': False, 'started': self.clock()}
+
+                    def before_send(bound_deadline):
+                        expires = min(call_deadline, bound_deadline)
+                        if self.pace_app_server is not None:
+                            self.pace_app_server(expires)
+                        if self.clock() >= expires:
+                            raise router_transport.RouterError('transient', host_deadline=True)
+
+                    def turn_sent():
+                        """The `turn/start` frame went out: only now is this a model call (cap, timing, usage, row)."""
+                        if turn['sent']:
+                            return
+                        turn.update(sent=True, started=self.clock())
+                        self._charge_app_cap()
+                        start_call(max(0, call_deadline - self.clock()))
+
+                    # The real adapter calls the hook at that moment. A bound chat without one (an offline
+                    # seam) has no earlier stage to tell apart, so the call itself is the send.
+                    hooked = hasattr(type(bound), 'on_turn_sent')
+                    if hooked:
+                        bound.on_turn_sent = turn_sent
+                    outcome, reply, counts = 'error', None, None
+                    try:
+                        if hooked:
+                            # Map the runtime's remaining budget to the socket adapter's monotonic clock.
+                            remaining = call_deadline - self.clock()
+                            bound.not_after = time.monotonic() + remaining
+                            bound.before_turn_send = lambda end: before_send(self.clock() + end - time.monotonic())
+                            reply = bound(model, messages, **dict(kw, timeout=remaining))
+                        else:
+                            before_send(call_deadline)
+                            kw['timeout'] = call_deadline - self.clock()
+                            turn_sent()
+                            reply = bound(model, messages, **kw)
+                        outcome = 'ok'
+                    except router_transport.RouterError as error:
+                        outcome = _usage_outcome(error)
+                        counts = getattr(error, 'usage', None)
+                        if error.kind == 'rate_limited' or getattr(error, 'gate_busy', False):
+                            waits.add('quota')  # the shared quota or the session gate, not the link's own fault
+                        raise
+                    finally:
+                        if hooked:
+                            bound.on_turn_sent = None
+                            bound.before_turn_send = None
+                            bound.not_after = None
+                        # Only a turn that was sent counts: a local refusal (no consent, quota, cap, oversize
+                        # input) and a failed connection or `thread/start` are not model calls and leave no row.
+                        if turn['sent']:
+                            self._record_usage(
+                                'app_server', model, role, outcome, turn['started'], reply=reply,
+                                usage=None if not counts else dict(
+                                    prompt_tokens=counts.get('prompt_tokens', 0),
+                                    completion_tokens=counts.get('completion_tokens', 0),
+                                    cache_hit_tokens=counts.get('cached_tokens', 0)))
+                    if self._closing:
+                        raise ConnectionError('Assistant is stopping')
+                    return reply
+                return chat
+
             def packed_deepseek(model, messages, **kw):
                 if self._closing:
                     raise ConnectionError('Assistant is stopping')
                 c = self.config.model
+                call_deadline = min(deadline, self.clock() + kw['timeout'])
                 try:
                     key = read_key(c.key_file, c.provider + '|' + c.base_url, group_name='tglistener')
                 except ProviderError:
                     raise ConnectionError('DeepSeek credential unavailable') from None
                 if not key:
                     raise ConnectionError('DeepSeek credential unavailable')
-                self._acquire()
+                self._acquire('deepseek')
                 arbiter = self.repro_arbiter
                 with arbiter.foreground(shared_router=False) if arbiter is not None else nullcontext():
-                    start_call(kw['timeout'])
-                    reply = router_transport.deepseek_chat(c.base_url, key, model, messages,
-                                                           max_output=c.max_output, **kw)
+                    timeout = call_deadline - self.clock()
+                    if timeout <= 0:
+                        raise router_transport.RouterError('transient', host_deadline=True)
+                    started, outcome, reply = None, 'error', None
+
+                    def sent():
+                        nonlocal started
+                        if started is None:
+                            started = self.clock()
+                            self.deepseek_cap.try_acquire()
+                            start_call(timeout)
+
+                    try:
+                        reply = router_transport.deepseek_chat(c.base_url, key, model, messages,
+                            max_output=c.max_output, on_request_sent=sent, **dict(kw, timeout=timeout))
+                        sent()  # a completed reply also proves a send through an injected transport
+                        outcome = 'ok'
+                    except router_transport.RouterError as error:
+                        if getattr(error, 'send_status', None) == 'unknown':
+                            LOG.warning('Assistant DeepSeek request send status=unknown')
+                        outcome = _usage_outcome(error)
+                        raise
+                    finally:
+                        if started is not None:
+                            self._record_usage('deepseek', model, role, outcome, started, reply=reply)
                 if self._closing:
                     raise ConnectionError('Assistant is stopping')
                 return reply
@@ -766,6 +1133,14 @@ class AssistantExtractor:
             images = {str(mid): encoded if deciding and encoded.startswith('data:')
                       else 'data:' + (_image_mime(encoded) or 'image/png') + ';base64,' + encoded
                       for mid, encoded in image_pairs}
+            # Images are judged by where the case came from, not by what was downloaded: the sources that carry
+            # an image (in this turn's own id space: message ids, or topic refs) are the images the model must
+            # see. A failed download shrinks `images` but must not shrink the consent that applies.
+            required = {str(m.message_id) for m in sources if m.has_image}
+            incomplete = required != set(images)
+            over_cap = len(required) > min(self.app.max_images, VISION_MAX_IMAGES,
+                                           getattr(self.config.attachments, 'max_per_case', VISION_MAX_IMAGES))
+            unavailable = incomplete and not over_cap
             deadline = min(started + self.settings.turn_deadline_s, job.get('deadline', float('inf')))
             decide_kwargs = {}
             if deciding:
@@ -774,23 +1149,69 @@ class AssistantExtractor:
                 if self.config.model.provider == 'deepseek' and self.config.model.cloud_consent:
                     decide_kwargs.update(deepseek_link=assistant.Link('deepseek', self.config.model.name,
                         self.settings.deepseek_timeout_s), decide_deepseek=packed_deepseek)
-            links = [assistant.Link(n, m, t) for n, m, t in zip(('gemini', 'gpt'), self.settings.models,
-                         (self.settings.gemini_timeout_s, self.settings.gpt_timeout_s))]
-            if topic_refs:
-                links.reverse()
-            result = assistant.run_turn(sources_payload=payload, images=images, pack_text=self.pack_text,
-                links=links,
-                chat=chat, toolbox=toolbox, breakers={n: _BreakerView(self, b) for n, b in self.breakers.items()},
-                redact=redact_data, deepseek=None if deciding or topic_refs else self._deepseek(job, deadline, usage, start_call),
-                images_carry_data=any(m.has_image for m in sources),
-                deadline_s=max(0, deadline - self.clock()), clock=self.clock, record_call=record_call,
-                topic_refs=topic_refs, **decide_kwargs)
+            # Only the decide turn has an App Server contract (decide/v1). Propose, shadow and topic_ref
+            # turns get no router link: DeepSeek (text) or nothing, never 9router.
+            links = []
+            waits = set()  # 'quota' when this turn waited on the shared quota or the session gate
+            app_blocked = None
+            app_eligible = self._app_usable(bool(required), deciding=deciding)
+            if app_eligible:
+                if unavailable:
+                    app_blocked = 'images'  # some of the case's images are missing: never send a part of them
+                elif self.clock() < self._cap_until.get('app_server', 0):
+                    app_blocked = 'cap'  # this link's own daily cap is spent
+                elif self.quota.blocked(self.clock()):
+                    app_blocked = 'quota'  # the shared quota is cooling down: do not even try the link
+                    waits.add('quota')
+                else:
+                    links = [assistant.Link('app_server', self.app.model,
+                                            self.app.link_timeout_s)]
+            elif deciding:
+                app_blocked = 'consent'
+            images_fit = not over_cap and (not images or assistant_app_server.pixels_fit(
+                images, max_images=self.app.max_images))
+            facts_schema = None if deciding else assistant._schema(assistant._snapshot())
+            if not deciding and not app_eligible and self._legacy_links():
+                links = [assistant.Link(n, m, t) for n, m, t in zip(('gemini', 'gpt'), self.settings.models,
+                             (self.settings.gemini_timeout_s, self.settings.gpt_timeout_s))]
+                if topic_refs:
+                    links.reverse()
+            app_link = bool(links) and links[0].name == 'app_server'
+            claim = app_link and self.settings.mode == 'live'
+            with ExitStack() as stack:
+                if claim:
+                    self._begin_run(fp)  # Q2: Code Repro does not start a case while this turn runs
+                    run_claimed = True
+                def refuse_images(*args, **kwargs):
+                    raise router_transport.RouterError('too_large')
+
+                if app_link:
+                    chat = app_server_chat(stack, facts_schema) if images_fit else refuse_images
+                else:
+                    chat = injected_chat if links else no_chat
+                result = assistant.run_turn(sources_payload=payload, images=images, pack_text=self.pack_text,
+                    links=links,
+                    chat=chat, toolbox=toolbox, breakers={n: _BreakerView(self, b) for n, b in self.breakers.items()},
+                    redact=redact_data, deepseek=None if deciding or topic_refs else self._deepseek(job, deadline, usage, start_call),
+                    images_carry_data=any(m.has_image for m in sources),
+                    deadline_s=max(0, deadline - self.clock()), clock=self.clock, record_call=record_call,
+                    topic_refs=topic_refs, **decide_kwargs)
             result.model_calls = usage['calls']
             if self._closing:
                 return None  # A late worker must not write after store.close().
-            if self._budget_blocked:
+            if self._budget_blocked and result.outcome != 'ok':
                 result.outcome, result.error_class = 'infra', self._budget_reason
                 result.infra = True
+            elif (result.error_class is None and result.outcome != 'ok'
+                  and (app_blocked == 'consent' and deciding or unavailable)):
+                result.error_class = 'cloud_consent' if app_blocked == 'consent' else 'image_unavailable'
+            if app_eligible and self.settings.mode == 'live':
+                # Q2: hold the priority only while the wait is the shared quota's or the session gate's: never for a
+                # local limit (rate limiter, daily cap), a missing consent, the link's own fault, or after another
+                # provider answered. Only this message's claim changes.
+                self._settle_run(fp, bool(required), 'quota' in waits and not self._budget_blocked
+                                 and app_blocked != 'cap' and _attempt_outcome(result) == 'infra')
+                run_claimed = False
             if track_attempt:
                 self.attempts.finish(fp, 'ok' if result.outcome == 'guard' else _attempt_outcome(result))
                 self._queue_live(fp, _attempt_outcome(result))
@@ -807,7 +1228,8 @@ class AssistantExtractor:
                     template += '.md'
             else:
                 states, template, projected = self._evaluate_proposal(job, result, decision_kwargs)
-            values = dict(provider='deepseek' if result.link == 'deepseek' else '9router',
+            values = dict(provider={'deepseek': 'deepseek', 'app_server': 'app_server',
+                                    'gemini': '9router', 'gpt': '9router'}.get(result.link),
                 model=result.model or (self.config.model.name if result.link == 'deepseek' else None),
                 model_calls=result.model_calls, tokens_in=result.prompt_tokens + usage.get('prompt_tokens', 0),
                 tokens_out=result.completion_tokens + usage.get('completion_tokens', 0),
@@ -834,6 +1256,8 @@ class AssistantExtractor:
                 self.attempts.finish(fp, 'infra')
                 if self.settings.mode == 'live':
                     self._refund()
+            if run_claimed:
+                self._end_run(fp)  # an exception or an early return left the claim open
             if local is not None:
                 local.close()
             self._turn_lock.release()

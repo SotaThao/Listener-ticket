@@ -29,6 +29,15 @@ OPTIONAL_TEST_ROOT_FILES = {
         'systemd/tg-triage-codex-app@.service',
         'systemd/tg-triage.service.d/codex-app.conf',
         'scripts/export-published-evidence.py',
+        # The assistant tests load these from the stage root. Each is optional so that older commits, which
+        # do not have it, still build: the listener tests skip when router_usage.py is absent, and every other
+        # script below is only needed by a test that is itself added with the script.
+        'scripts/app-server-smoke.py',
+        'scripts/replay-assistant-decide.py',
+        'scripts/eval-assistant-p8.py',
+        'scripts/pr2-assistant-acceptance.py',  # uses eval-assistant-p8's synthetic job/pack helpers
+        'scripts/router_usage.py',  # imported by eval-assistant-p8.py
+        'scripts/probe-prompt-cache.py',  # loaded by test_eval_assistant_p8 and test_router_usage
     ),
     'nailhub': COMMON_OPTIONAL_TEST_ROOT_FILES,
 }

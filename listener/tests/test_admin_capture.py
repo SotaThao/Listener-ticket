@@ -150,6 +150,8 @@ class AdminCaptureTests(unittest.TestCase):
                                                           router_transport.RouterError('auth')]), model=settings)
 
                 def complete(*args, **kw):
+                    # These outcomes arrive after the HTTP request was written.
+                    kw['on_request_sent']()
                     if fallback_error in ('auth_failed', 'invalid_json'):
                         raise ProviderError(fallback_error)
                     kw['usage_sink'](dict(prompt_tokens=17, completion_tokens=5, cache_hit_tokens=3))
@@ -161,6 +163,7 @@ class AdminCaptureTests(unittest.TestCase):
                     result = runtime.run(job)
                 self.assertEqual(result.model_calls, 3)
                 transport.assert_called_once()
+                self.assertEqual(runtime.deepseek_cap._calls, 3)  # two legacy router calls and one hosted send
                 rows = [r for r in self.rows('model_calls') if r['run_id'] == job['run_id']]
                 self.assertEqual([(r['seq'], r['link']) for r in rows], [(1, 'gemini'), (2, 'gpt'), (3, 'deepseek')])
                 self.assertEqual([r['error_class'] for r in rows[:2]], ['transient', 'auth'])

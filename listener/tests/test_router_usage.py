@@ -357,56 +357,10 @@ class RouterUsageTests(unittest.TestCase):
         self.assertNotIn('Router-billed', self.report.getvalue())
         self.assertNotIn('(response)', self.report.getvalue())
 
-    def test_replay_cli_reports_billing_and_keeps_disabled_output(self):
-        source = self.directory / 'listener-copy.sqlite'
-        store = Store(str(source))
-        try:
-            message = helpers.message()
-            store.enqueue(message)
-            with store.connection:
-                store.connection.execute("""
-                    INSERT INTO classification_runs
-                        (created_at, turn_key, phase, batch_fingerprint, chat_id, message_ids,
-                         id_space, rules_fingerprint, final_state)
-                    VALUES (0, 'fixture', 'extract', 'batch', ?, '[1]', 'message', 'rules', 'CHAT')
-                """, (message.chat_id,))
-        finally:
-            store.close()
-
-        def factory(config, store, pack, *, chat=None):
-            class FakeRuntime:
-                def decide(runtime, job):
-                    model = config.assistant.models[0]
-                    if chat is None:
-                        reply = self.probe_chat(ROUTER_URL, 'fixture-key', model, [])
-                    else:
-                        reply = chat(model, [])
-                    with store.connection:
-                        run_id = store.connection.execute("""
-                            INSERT INTO classification_runs
-                                (created_at, turn_key, phase, batch_fingerprint, chat_id, message_ids,
-                                 id_space, rules_fingerprint, model_calls)
-                            VALUES (0, 'fixture', ?, 'batch', ?, '[1]', 'message', 'rules', 1)
-                        """, (PHASE_DECIDE, job['chat_id'])).lastrowid
-                        store.connection.execute("""
-                            INSERT INTO classification_model_calls
-                                (run_id, seq, link, model, started_at, prompt_tokens, completion_tokens, cached_tokens)
-                            VALUES (?, 1, 'gemini', ?, 0, ?, ?, ?)
-                        """, (run_id, model, reply.prompt_tokens, reply.completion_tokens, reply.cached_tokens))
-                    return [], run_id, 'done'
-            return FakeRuntime()
-
-        args = ['--db', str(source), '--config', 'unused.toml', '--out', str(self.output)]
-        replay = self.replay.run_replay
-        with (patch.object(self.p8, 'offline_config', return_value=helpers.config()),
-              patch.object(self.replay, 'run_replay', side_effect=lambda **kw: replay(**kw, runtime_factory=factory)),
-              patch.object(self.replay.router_transport, 'chat', side_effect=self.probe_chat)):
-            self.assertEqual(self.replay.main([*args, '--router-usage-db', str(self.db)]), 0)
-            self.assert_report(100, 60, .00125)
-            self.assert_artifact('router_db')
-            self.clear_report()
-            self.assertEqual(self.replay.main(args), 0)
-        self.assert_artifact('response')
-        self.assertIn('Tokens in / out                170 / 7', self.report.getvalue())
-        self.assertNotIn('Router-billed', self.report.getvalue())
-        self.assertNotIn('(response)', self.report.getvalue())
+    def test_replay_no_longer_has_a_router_billing_window(self):
+        # Classification left the router, so the replay tool has neither the option nor a router transport.
+        args = ['--db', str(self.directory / 'copy.sqlite'), '--config', 'unused.toml', '--out', str(self.output)]
+        with self.assertRaises(SystemExit) as caught, contextlib.redirect_stderr(io.StringIO()):
+            self.replay.main([*args, '--router-usage-db', str(self.db)])
+        self.assertEqual(caught.exception.code, 2)
+        self.assertFalse(hasattr(self.replay, 'router_transport'))

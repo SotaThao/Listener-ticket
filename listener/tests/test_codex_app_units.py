@@ -71,6 +71,19 @@ class SocketUnit(unittest.TestCase):
         # Accept=yes cannot name a Service=; systemd pairs it with the @ template.
         self.assertNotIn("Service", socket)
 
+    def test_two_clients_share_the_account_so_both_limits_are_four_and_name_the_session_gate(self):
+        # One Code Repro case and one classification turn at a time, with room for a retry. The comment must
+        # tie the number to the A2 session gate: the limit may not be raised without it.
+        socket = self.unit["Socket"]
+        self.assertEqual((socket["MaxConnections"], socket["MaxConnectionsPerSource"]), ("4", "4"))
+        text = (ROOT / "systemd" / "tg-triage-codex-app.socket").read_text(encoding="utf-8")
+        self.assertIn("A2 session gate", text)
+        self.assertIn("codex_app_relay.py", text)
+        self.assertIn("session gate section of", text)
+        # Nothing else of the unit changed: same account, path, owner, mode and one instance per connection.
+        self.assertEqual((socket["Accept"], socket["SocketUser"], socket["SocketGroup"], socket["SocketMode"]),
+                         ("yes", "codexapp", CLIENT_GROUP, "0660"))
+
     def test_socket_is_wanted_by_sockets_target_and_waits_for_tmpfiles(self):
         self.assertEqual(self.unit["Install"]["WantedBy"], "sockets.target")
         self.assertIn("systemd-tmpfiles-setup.service", self.unit["Unit"]["After"])

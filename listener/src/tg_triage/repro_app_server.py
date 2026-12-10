@@ -6,6 +6,7 @@ import time
 from contextlib import ExitStack
 from dataclasses import replace
 
+from .app_server_quota import QUOTA
 from .code_repro_turn import TurnOutcome
 from .codex_model import effective_model
 from .config import ConfigError, load_repro_app_server_choice_config
@@ -33,10 +34,12 @@ class _UsageChat:
 
     trace_provider = "codex_app_server"
 
-    def __init__(self, chat, store, effort):
+    def __init__(self, chat, store, effort, quota=QUOTA, clock=time.monotonic):
         self._chat = chat
         self._store = store
         self.trace_effort = effort
+        self._quota = quota
+        self._clock = clock
 
     def __getattr__(self, name):
         if name in _FORWARDED:
@@ -52,6 +55,9 @@ class _UsageChat:
             return reply
         except RouterError as error:
             outcome = error.kind
+            if error.kind == "rate_limited":
+                # The server said the shared ChatGPT quota is used up: classification must not start on it either.
+                self._quota.note_limited(self._clock())
             raise
         finally:
             _record(self._store, model, outcome, started, effort=self.trace_effort)
@@ -71,8 +77,11 @@ def _count(value):
     return value if type(value) is int and value >= 0 else 0
 
 
-def bind_app_server_turn(config, store, *, connect=None, run_turn=None):
-    """Return a worker-compatible `run_turn` that opens one App Server connection per case."""
+def bind_app_server_turn(config, store, *, connect=None, run_turn=None, quota=QUOTA, clock=time.monotonic):
+    """Return a worker-compatible `run_turn` that opens one App Server connection per case.
+
+    A `rate_limited` answer from the server (a call, or the handshake) is recorded in `quota`, the
+    process-wide state shared with classification. Admission (`ReproWorker`) reads the same object."""
     if connect is None:
         from .codex_app_server import connect_app_server_chat as connect
     if run_turn is None:
@@ -114,6 +123,8 @@ def bind_app_server_turn(config, store, *, connect=None, run_turn=None):
                     break
                 except RouterError as error:
                     _record(store, model, error.kind, started, effort=effort)
+                    if error.kind == "rate_limited":
+                        quota.note_limited(clock())
                     if (getattr(error, "gate_busy", False) and retries < _GATE_RETRIES
                             and not cancel.is_set()):
                         retries += 1
@@ -125,6 +136,7 @@ def bind_app_server_turn(config, store, *, connect=None, run_turn=None):
                                 "lines_read": _count(getattr(tools, "lines_read", 0))}
                     return TurnOutcome("cancelled" if stopped else "router_failure", None, None, counters)
             return run_turn(case, tools, knowledge=knowledge, models=(model,), timeout_s=timeout_s,
-                            stall_rounds=stall_rounds, cancel=cancel, chat=_UsageChat(chat, store, effort))
+                            stall_rounds=stall_rounds, cancel=cancel,
+                            chat=_UsageChat(chat, store, effort, quota, clock))
 
     return turn

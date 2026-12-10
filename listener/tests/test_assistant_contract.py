@@ -344,6 +344,8 @@ class ContractTests(unittest.TestCase):
 
 class ConfigTests(unittest.TestCase):
     def load(self, extra):
+        if 'authority = "decide"' in extra and 'app_server' not in extra:
+            extra += '\n[assistant.app_server]\nmodel = "gpt-test"\n'  # a decide deployment names its model
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "config.toml"
             write_test_config(path, EXAMPLE.read_text(encoding="utf-8") + "\n" + extra,

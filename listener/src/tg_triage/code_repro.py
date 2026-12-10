@@ -31,10 +31,17 @@ _TECHNICAL = frozenset({
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _GIT_SHA = re.compile(r"[0-9a-f]{40}")
 _TURN_COUNTERS = frozenset({"model_calls", "compactions"})
+# While classification has priority on the shared quota the worker re-checks this often. The supervisor's
+# one-second tick wakes it too; this bound only keeps the loop live when nobody ticks.
+DEFER_POLL_S = 1.0
 
 
 class _Stopped(Exception):
     pass
+
+
+class _Deferred(Exception):
+    """The admission gate said no inside the claim transaction: roll it back, the job stays queued."""
 
 
 def _check_stop(cancel):
@@ -104,8 +111,18 @@ class ReproWorker:
 
     def __init__(self, config, store, *, run_turn, knowledge_loader, git, git_home, on_terminal,
                  image_loader=None, ticket_loader=None, reader_factory=GitReader,
-                 sync_status_reader=read_sync_status):
+                 sync_status_reader=read_sync_status, start_gate=None, admit_gate=None):
         self.config = config
+        # `start_gate() -> bool` answers whether a new case may start on the shared App Server quota
+        # (classification has priority, and a rate-limit cooldown blocks both). It applies to the
+        # `app_server` transport only and is asked before a job is claimed.
+        self._start_gate = start_gate
+        # `admit_gate() -> bool` is asked INSIDE the claim transaction, right after the job row is taken: a pure,
+        # lock-free-of-I/O check (``AppServerQuota.admit_repro``). The pre-check above only avoids a useless claim;
+        # this one closes the gap between "checked" and "claimed", so a classification claim that landed in
+        # between defers the job (rollback) instead of losing the priority. Without it `start_gate` is asked again.
+        self._admit_gate = admit_gate
+        self._deferred = False
         self.store = store
         self._run_turn = run_turn
         self._knowledge_loader = knowledge_loader
@@ -191,7 +208,8 @@ class ReproWorker:
             while not self._cancel.stopping and self.config.code_repro.enabled:
                 self._wake.clear()
                 if not self._work_once(epoch):
-                    self._wake.wait()
+                    # Deferred work stays queued, so poll for the gate instead of sleeping until a wake.
+                    self._wake.wait(DEFER_POLL_S if self._deferred else None)
         except BaseException:
             # The supervisor owns crash recovery; never print tracebacks or source data.
             LOG.error("code repro epoch exited unexpectedly")
@@ -203,15 +221,48 @@ class ReproWorker:
             job = jobs.claim_next_job(connection, worker_epoch=epoch, now=self.store.clock())
             if job is None:
                 return None, None
+            if not self._admitted():
+                raise _Deferred  # rolls the claim back: queued, no epoch, no attempt, no time budget
             try:
                 case = copy_case(connection, self.config, job, allow_images=self._image_loader is not None)
             except CaseInputError:
                 case = None
             return job, case
 
+    def _may_start(self):
+        """Admission on the shared quota. Asked outside any transaction and before the claim, so a deferred
+        job stays queued, is neither claimed nor failed, and none of its time budget starts."""
+        gate = self._start_gate
+        if gate is None or self.config.code_repro.transport != "app_server":
+            return True
+        try:
+            return bool(gate())
+        except Exception:
+            LOG.warning("code repro quota gate unavailable")
+            return True
+
+    def _admitted(self):
+        """The in-transaction admission (see `admit_gate`). A failing gate fails open, like the pre-check."""
+        gate = self._admit_gate or self._start_gate
+        if gate is None or self.config.code_repro.transport != "app_server":
+            return True
+        try:
+            return bool(gate())
+        except Exception:
+            LOG.warning("code repro quota gate unavailable")
+            return True
+
     def _work_once(self, epoch):
         self._cancel.reset_job()
-        job, case = self._claim(epoch)
+        self._deferred = False
+        if not self._may_start():
+            self._deferred = True
+            return False
+        try:
+            job, case = self._claim(epoch)
+        except _Deferred:
+            self._deferred = True
+            return False
         if job is None:
             return False
         try:

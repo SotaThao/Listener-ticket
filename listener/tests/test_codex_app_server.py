@@ -92,6 +92,7 @@ class FakeAppServer(threading.Thread):
         self.replied = Event()
         self.release = Event()
         self.notices_before_reply = 0  # small unrelated lines sent before the reply to thread/start
+        self.thread_error = None  # a JSON-RPC error object answered to thread/start instead of a thread
 
     def send(self, packet):
         self.connection.sendall(json.dumps(packet).encode() + b"\n")
@@ -124,6 +125,8 @@ class FakeAppServer(threading.Thread):
         elif method == "account/read":
             self.send({"id": ident, "result": {"account": self.account, "userId": None,
                                                "requiresOpenaiAuth": True, "workspaceRouting": None}})
+        elif method == "thread/start" and self.thread_error is not None:
+            self.send({"id": ident, "error": self.thread_error})
         elif method == "thread/start":
             for _ in range(self.notices_before_reply):
                 self.notify("pad/notice", {"threadId": "other-thread", "pad": "x" * 10})
@@ -160,6 +163,10 @@ class FakeAppServer(threading.Thread):
         for item in behaviour.get("items", ()):
             for method in ("item/started", "item/completed"):
                 self.notify(method, {"threadId": thread, "turnId": turn, "item": item})
+        if "usage" in behaviour:  # the protocol's own token notice, sent before the turn completes
+            self.notify("thread/tokenUsage/updated", {"threadId": behaviour.get("usage_thread", thread),
+                                                      "turnId": behaviour.get("usage_turn", turn),
+                                                      "tokenUsage": behaviour["usage"]})
         agent = None
         if "text" in behaviour:
             agent = {"type": "agentMessage", "id": "agent-1", "text": behaviour["text"], "phase": None,
@@ -879,6 +886,34 @@ class SendDeadlineTests(AppServerCase):
         self.assertEqual(self.kind(lambda: rpc._send(self.BIG, time.monotonic() - 1)), "transient")
         self.assertEqual((endpoint.chunks, endpoint.timeouts), ([], []))
         self.assertIs(rpc._broken, True)
+
+    def test_only_caller_expiry_before_the_first_write_is_local_budget(self):
+        for caller_deadline, partial, expected in ((10, False, True), (11, False, False), (10, True, False)):
+            with self.subTest(caller_deadline=caller_deadline, partial=partial):
+                now = [9 if partial else 10]
+
+                def on_send(count):
+                    now[0] = 10
+
+                rpc, endpoint = self.rpc(StubEndpoint(on_send=on_send))
+                sent = Mock()
+                with patch("tg_triage.codex_app_server.time.monotonic", side_effect=lambda: now[0]), \
+                     self.assertRaises(RouterError) as error:
+                    rpc.invoke("turn/start", self.BIG["params"], 10, sent=sent, caller_deadline=caller_deadline)
+                self.assertEqual((error.exception.kind, error.exception.host_deadline), ("transient", expected))
+                self.assertEqual(len(endpoint.chunks), int(partial))
+                sent.assert_not_called()
+
+    def test_decide_caller_expiry_before_thread_start_is_local_budget(self):
+        rpc, endpoint = self.rpc()
+        sent = Mock()
+        with patch("tg_triage.codex_app_server.time.monotonic", return_value=10), \
+             self.assertRaises(RouterError) as error:
+            rpc.answer("synthetic", {}, workspace=WORKSPACE, model="fixture", deadline=10,
+                       turn_timeout=55, on_turn_sent=sent)
+        self.assertEqual((error.exception.kind, error.exception.host_deadline), ("transient", True))
+        self.assertEqual(endpoint.chunks, [])
+        sent.assert_not_called()
 
     def test_a_frame_over_the_ceiling_is_refused_without_poisoning_the_connection(self):
         rpc, endpoint = self.rpc()

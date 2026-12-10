@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import ipaddress
+import logging
 import math
 import os
 import re
@@ -136,6 +137,28 @@ class AttachmentsConfig:
     max_documents_per_case: int = 5
 
 
+# `link_timeout_s` of the classification link must outlast the App Server handshake
+# (codex_app_server._INITIALIZE_S; a test keeps the two equal) and fit the turn deadline.
+APP_SERVER_MIN_LINK_S = 25
+APP_SERVER_MAX_LINK_S = 180
+
+
+@dataclass(frozen=True)
+class AssistantAppServerConfig:
+    """`[assistant.app_server]`: the classification (decide) link over the Codex App Server.
+
+    It shares the relay socket, the workspace and the OAuth account with `[code_repro.app_server]`;
+    only the model, the link budget, the image cap and the call cap are its own. `daily_cap` counts
+    this link's calls (0 = off). `model` is required when `authority = "decide"`; for the propose, shadow and
+    topic_ref turns an explicit `model` makes the App Server their primary link (an empty one leaves them
+    on the consented DeepSeek fallback only)."""
+
+    model: str = ''
+    link_timeout_s: float = 120
+    max_images: int = 4
+    daily_cap: int = 0
+
+
 @dataclass(frozen=True)
 class AssistantConfig:
     retention_days: int = 90
@@ -161,6 +184,7 @@ class AssistantConfig:
     append_confidence: float = 0.8
     pack_mode: str = 'full'
     max_rule_lookups: int = 6
+    app_server: AssistantAppServerConfig = field(default_factory=AssistantAppServerConfig)
 
 
 @dataclass(frozen=True)
@@ -458,7 +482,12 @@ def _required_secrets(data, mode, *, include_admin):
     return secrets.required_names(
         mode, proxy=bool(proxy.get("host")),
         hosted=model.get("provider", "ollama") != "ollama" and model.get("cloud_consent") is True,
-        router_live=assistant.get("enabled") is True and assistant.get("mode") == "live",
+        # Classification no longer calls the router; only the Code Repro router transport (the Phase 5a
+        # rollback path) still reads the router key. It stays required for a live assistant only while that
+        # transport is in use, and is optional for Code Repro alone (a technical fallback finishes the case).
+        router_live=(assistant.get("enabled") is True and assistant.get("mode") == "live"
+                     and code_repro.get("enabled") is True
+                     and code_repro.get("transport", CodeReproConfig.transport) == "router"),
         admin=include_admin and "admin" in data,
         app_server=code_repro.get("transport", CodeReproConfig.transport) == "app_server",
     )
@@ -543,13 +572,12 @@ def load_config(path, environ=None, *, validate_only=False, include_admin=False,
         gh_token = read("gh-token") or ""
         proxy_secret = read("tg-proxy-secret") or ""
         router_key = None
-        if config.assistant.enabled or config.code_repro.enabled:
+        if config.code_repro.enabled and config.code_repro.transport == "router":
             try:
                 router_key = read("router-key")
             except secrets.SecretError:
-                # Repro can finish with a technical fallback. Preserve the live
-                # assistant's required-secret contract and the repro-off path.
-                if not config.code_repro.enabled or "router-key" in config.required_secrets:
+                # Repro can finish with a technical fallback unless the key is required.
+                if "router-key" in config.required_secrets:
                     raise
         # Owner decision 2026-11-27: the read-only assistant token may equal gh-token.
         assistant_token = read("assistant-github-token")
@@ -683,6 +711,42 @@ def _parse_repro_app_server(table, transport) -> CodeReproAppServerConfig:
     return CodeReproAppServerConfig(socket=posix_path("socket"), workspace=posix_path("workspace"),
                                     model=model, case_timeout_s=timeout, max_turns=turns,
                                     max_images=images, models=models, effort=effort, efforts=efforts)
+
+
+def _parse_assistant_app_server(table, *, required) -> AssistantAppServerConfig:
+    """`[assistant.app_server]`: values only; the socket and workspace come from `[code_repro.app_server]`."""
+    prefix = "assistant.app_server"
+    defaults = AssistantAppServerConfig()
+    if table.keys() - AssistantAppServerConfig.__dataclass_fields__.keys():
+        raise ConfigError(f"{prefix}: unknown configuration key")
+    model = _string(table, "model", f"{prefix}.model", empty=True, default=defaults.model)
+    if required and not model:
+        raise ConfigError(f"{prefix}.model: required when assistant.authority is decide")
+    # The same pattern the relay applies, so no model it would refuse gets past the config check.
+    if model and not MODEL_RE.fullmatch(model):
+        raise ConfigError(f"{prefix}.model: expected 1..128 characters from A-Z a-z 0-9 . _ : -")
+    timeout = table.get("link_timeout_s", defaults.link_timeout_s)
+    _number(timeout, f"{prefix}.link_timeout_s", APP_SERVER_MIN_LINK_S, APP_SERVER_MAX_LINK_S)
+    if timeout <= APP_SERVER_MIN_LINK_S:
+        raise ConfigError(f"{prefix}.link_timeout_s: expected number above {APP_SERVER_MIN_LINK_S} "
+                          f"and at most {APP_SERVER_MAX_LINK_S}")
+    images = _integer(table.get("max_images", defaults.max_images), f"{prefix}.max_images", 0)
+    if images > 4:
+        raise ConfigError(f"{prefix}.max_images: expected integer 0..4")
+    cap = _integer(table.get("daily_cap", defaults.daily_cap), f"{prefix}.daily_cap", 0)
+    return AssistantAppServerConfig(model=model, link_timeout_s=float(timeout), max_images=images, daily_cap=cap)
+
+
+_DEPRECATED_ROUTER_KEYS = ("router_base_url", "models")
+_LOG = logging.getLogger(__name__)
+
+
+def _warn_deprecated_router_keys(assistant_table, transport):
+    """Classification no longer reads these keys. They stay valid under `code_repro.transport = "router"`,
+    where Code Repro still uses them, so the warning is only for a deployment that has left the router."""
+    if transport == "app_server" and any(key in assistant_table for key in _DEPRECATED_ROUTER_KEYS):
+        _LOG.warning("assistant.router_base_url and assistant.models are deprecated: "
+                     "classification uses the Codex App Server and Code Repro no longer reads them")
 
 
 def _parse_code_repro(data: dict) -> CodeReproConfig:
@@ -925,8 +989,12 @@ def _parse_config(data, env, *, include_admin):
     except RouterError:
         raise ConfigError('assistant.router_base_url: invalid loopback endpoint') from None
     models = assistant_models(assistant_table.get('models', list(AssistantConfig.models)))
+    _warn_deprecated_router_keys(
+        assistant_table, _optional_table(data, "code_repro").get("transport", CodeReproConfig.transport))
+    app_server = _parse_assistant_app_server(_optional_table(assistant_table, "app_server"),
+                                             required=authority == 'decide')
     extra = dict(enabled=enabled, mode=assistant_mode, router_base_url=router_url,
-                 models=tuple(models),
+                 models=tuple(models), app_server=app_server,
                  authority=authority, decide_chat_ids=tuple(decide_chats),
                  append_confidence=append_confidence, pack_mode=pack_mode,
                  max_rule_lookups=max_rule_lookups if pack_mode == 'core' else AssistantConfig.max_rule_lookups)

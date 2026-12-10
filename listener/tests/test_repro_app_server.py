@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, call, create_autospec, patch
 
 from tg_triage import code_repro_turn, telegram_io
+from tg_triage.app_server_quota import COOLDOWN_S, AppServerQuota
 from tg_triage.code_repro_turn import TurnOutcome
 from tg_triage.codex_app_relay import GATE_ERROR_CODE, GATE_WAIT_S
 from tg_triage.codex_app_server import _INITIALIZE_S, _rpc_error, connect_app_server_chat
@@ -119,9 +120,13 @@ class AppServerTurnTests(unittest.TestCase):
         self.tools = SimpleNamespace(calls=3, files_read=2, lines_read=40)
         self.case = object()
         self.knowledge = object()
+        # The process-wide quota is never touched by a test: each one gets its own and a fake clock.
+        self.quota = AppServerQuota()
+        self.now = 100.0
 
     def turn(self, connect, run_turn):
-        return bind_app_server_turn(self.settings, self.store, connect=connect, run_turn=run_turn)
+        return bind_app_server_turn(self.settings, self.store, connect=connect, run_turn=run_turn,
+                                    quota=self.quota, clock=lambda: self.now)
 
     def call(self, turn):
         return turn(self.case, self.tools, knowledge=self.knowledge, models=ROUTER_MODELS, timeout_s=120,
@@ -415,6 +420,45 @@ efforts = ["low", "medium"]
                          [row[:4] for row in rows])
         self.assertEqual(250, rows[0][4])
         self.assertTrue(all(type(row[4]) is int and row[4] >= 0 for row in rows))
+
+    def test_a_rate_limit_from_the_server_blocks_the_shared_quota_for_both_adapters(self):
+        inner = FakeChat(error=RouterError("rate_limited"))
+
+        def run_turn(case, tools, *, chat, **kwargs):
+            with self.assertRaises(RouterError):
+                chat(MODEL, [], tools=[], tool_choice="auto", timeout=1, cancel=self.cancel)
+            return TurnOutcome("ok")
+
+        self.assertFalse(self.quota.blocked(self.now))
+        self.call(self.turn(FakeConnect(inner), run_turn))
+        self.assertTrue(self.quota.blocked(self.now))
+        self.assertEqual(self.quota.remaining(self.now), COOLDOWN_S)
+        self.assertFalse(self.quota.repro_may_start(self.now))
+        self.assertTrue(self.quota.repro_may_start(self.now + COOLDOWN_S))
+
+    def test_a_rate_limit_while_connecting_also_blocks_the_shared_quota(self):
+        connect = FakeConnect(enter_error=RouterError("rate_limited"))
+        self.call(self.turn(connect, Mock()))
+        self.assertTrue(self.quota.blocked(self.now))
+
+    def test_other_failures_never_touch_the_shared_quota(self):
+        for kind in ("transient", "auth", "unsupported", "schema", "too_large", "cancelled"):
+            with self.subTest(kind=kind):
+                def run_turn(case, tools, *, chat, **kwargs):
+                    with self.assertRaises(RouterError):
+                        chat(MODEL, [], tools=[], tool_choice="auto", timeout=1, cancel=self.cancel)
+                    return TurnOutcome("ok")
+
+                self.call(self.turn(FakeConnect(FakeChat(error=RouterError(kind))), run_turn))
+                self.call(self.turn(FakeConnect(enter_error=RouterError(kind)), Mock()))
+                self.assertFalse(self.quota.blocked(self.now))
+        self.call(self.turn(FakeConnect(enter_error=gate_busy()), Mock()))
+        self.assertFalse(self.quota.blocked(self.now))  # a busy gate is not a usage limit
+
+    def test_a_later_rate_limit_never_shortens_the_block(self):
+        self.quota.note_limited(self.now + 500)
+        self.call(self.turn(FakeConnect(enter_error=RouterError("rate_limited")), Mock()))
+        self.assertEqual(self.quota.remaining(self.now), 500 + COOLDOWN_S)
 
     def test_every_app_server_call_logs_one_info_line_with_outcome_and_time_and_no_content(self):
         inner = FakeChat()

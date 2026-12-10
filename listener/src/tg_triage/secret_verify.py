@@ -128,6 +128,15 @@ def github_verify(name, value, config):
     return "verified"
 
 
+def _router_in_use(config):
+    """Only the Code Repro router transport still calls the router (classification moved to App Server).
+
+    The unprivileged probe child has a reduced config without `code_repro`; it is only started for a
+    router key that `isolated_verify` already decided to verify."""
+    repro = getattr(config, "code_repro", None)
+    return repro is None or repro.transport == "router"
+
+
 def verify_value(name, value, config, *, github=github_verify, legacy_cloud=False):
     try:
         if name in GITHUB_TOKENS:
@@ -152,6 +161,8 @@ def verify_value(name, value, config, *, github=github_verify, legacy_cloud=Fals
             request_json(model.base_url.rstrip("/") + path, body, headers, _TIMEOUT, model.provider)
             return "verified"
         if name == "router-key":
+            if not _router_in_use(config):
+                return "format_only"
             endpoint = urlsplit(config.assistant.router_base_url)
             if (endpoint.scheme not in ("http", "https") or endpoint.hostname not in ("127.0.0.1", "::1", "localhost")
                     or endpoint.username is not None or endpoint.password is not None
@@ -193,6 +204,8 @@ def isolated_verify(name, value, config, *, invoke=None):
     if name not in GITHUB_TOKENS and name not in ("model-key.json", "router-key"):
         return "format_only"
     if name == "model-key.json" and (config.model.provider == "ollama" or not config.model.cloud_consent):
+        return "format_only"
+    if name == "router-key" and not _router_in_use(config):
         return "format_only"
     try:
         import pwd

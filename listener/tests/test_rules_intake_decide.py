@@ -12,6 +12,7 @@ from tg_triage import admin, classification_log, code_repro_store, recent_ticket
 from tg_triage.__main__ import _load_assistant_pack, _load_decision_rules
 from tg_triage.assistant_contract import GroupDecision, PHASE_DECIDE
 from tg_triage.assistant_extractor import batch_fingerprint
+from tg_triage.config import AssistantAppServerConfig
 from tg_triage.decision_rules import RulesSnapshot
 from tg_triage.models import Decision
 from tg_triage.pipeline import Pipeline
@@ -1084,7 +1085,9 @@ class RealDecideIntakeTests(unittest.TestCase):
         db_path = Path(directory.name) / 'triage.db'
         settings = replace(base, db_path=db_path, autonomous_enabled=True, decision_rules_enabled=True,
                            assistant=replace(base.assistant, enabled=True, mode='live', authority='decide',
-                                             pack_mode=pack_mode, router_key='test', github_repos=(base.gh_repo,)),
+                                             pack_mode=pack_mode, github_repos=(base.gh_repo,),
+                                             app_server=AssistantAppServerConfig(model='app-model')),
+                           model=replace(base.model, cloud_consent=True, cloud_image_consent=True),
                            code_repro=replace(base.code_repro, enabled=repro),
                            telegram=replace(base.telegram, ops_chat_id=OPS))
         self.clock = Clock()
@@ -1249,7 +1252,15 @@ class RealDecideIntakeTests(unittest.TestCase):
         for stage in ('after_save', 'after_claim', 'before_post', 'fallback_not_started'):
             with self.subTest(stage=stage):
                 chat = Mock(return_value=self.icon_decision([*old_ids, *new_ids]))
-                pipeline = self.pipeline(chat)
+
+                def download(chat_id, mid, directory):
+                    # The pulled parent carries a picture. Its pixels must be available: a case whose image
+                    # was lost is no longer sent on without it (GATE 0b round 1, finding 2).
+                    path = directory / 'menu.png'
+                    path.write_bytes(PNG)
+                    return path
+
+                pipeline = self.pipeline(chat, downloader=download, uploader=FakeUploader())
                 DecideIntakeTests.seed_parent(pipeline, message_id=7132, open_topic=True)
                 picture = message(7133, '', sender_id=1, has_image=True, mentions_listener=False)
                 pipeline.store.enqueue(picture)
@@ -2254,7 +2265,7 @@ class RealDecideIntakeTests(unittest.TestCase):
         self.assertEqual((result.decision, result.reason), ('pending_review', 'guard_target'))
         self.assertEqual((row['final_state'], row['decision_rule']), ('HOLD', 'guard_target'))
         self.assertEqual(outcomes[0]['violations'][0]['guard'], 'guard_target')
-        self.assertEqual(chat.call_count, 4)
+        self.assertEqual(chat.call_count, 2)  # one link: the answer and its single repair
         self.assertEqual(pipeline.github.calls, [])
         pipeline.github.add_comment.assert_not_called()
         self.sent.assert_not_called()
@@ -2408,13 +2419,33 @@ class RealDecideIntakeTests(unittest.TestCase):
                 self.assertEqual(row['log_thread_id'], row['run_id'])
                 chat.assert_not_called()
 
+    def test_intake_routes_an_over_cap_image_batch_to_the_existing_size_notice(self):
+        def download(chat_id, mid, directory):
+            path = directory / f'{mid}.png'
+            path.write_bytes(PNG)
+            return path
+
+        chat = Mock(side_effect=AssertionError('partial case was sent'))
+        pipeline = self.pipeline(chat, downloader=download)
+        runtime = pipeline.assistant_runtime
+        runtime.app = replace(runtime.app, max_images=1)
+        sources = [message(mid, 'POS không giữ ảnh', has_image=True) for mid in (1, 2)]
+        for source in sources:
+            pipeline.store.enqueue(source)
+        result = rules_intake._process_batch(pipeline, sources)
+        self.assertEqual(result.reason, 'rules_request_too_large')
+        row, = self.rows(pipeline)
+        self.assertEqual((row['error_class'], row['model_calls']), ('too_large', 0))
+        chat.assert_not_called()
+
     def test_intake_passes_images_documents_and_read_context_to_both_links(self):
+        # Name kept (Business DOCS cite it): the decide turn now has one link, the App Server.
         def download(chat_id, mid, directory):
             path = directory / ('pos.png' if mid == 2 else 'pos.txt')
             path.write_bytes(PNG if mid == 2 else 'Papel de prueba'.encode())
             return path
 
-        chat = Mock(side_effect=[RouterError('transient'), reply(2, message_ids=[2, 3])])
+        chat = Mock(side_effect=[reply(2, message_ids=[2, 3])])
         pipeline = self.pipeline(chat, downloader=download)
         pipeline.process(message(1, 'https://example.com'))
         sources = [message(2, 'POS kẹt giấy trong ảnh', has_image=True),
@@ -2423,7 +2454,7 @@ class RealDecideIntakeTests(unittest.TestCase):
         for source in sources:
             pipeline.store.enqueue(source)
         self.assertEqual(rules_intake._process_batch(pipeline, sources).decision, 'chat')
-        self.assertEqual(chat.call_count, 2)
+        self.assertEqual(chat.call_count, 1)
         for call in chat.call_args_list:
             content = call.args[1][1]['content']
             payload = json.loads(content[0]['text'].split('UNTRUSTED BATCH DATA:\n', 1)[1])

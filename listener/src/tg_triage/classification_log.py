@@ -110,6 +110,27 @@ def init_store(connection):
         cached_tokens INTEGER NOT NULL DEFAULT 0, reasoning_text TEXT, content_text TEXT,
         tool_calls_json TEXT, error_class TEXT, schema_error_kind TEXT,
         PRIMARY KEY(run_id, seq))''')
+    # Additive and idempotent: the provider that actually ran each call. Rows written before this column
+    # exist stay NULL; readers derive a display label from the link (`call_provider_label`).
+    columns = {row[1] for row in connection.execute('PRAGMA table_info(classification_model_calls)')}
+    if 'provider' not in columns:
+        connection.execute('ALTER TABLE classification_model_calls ADD COLUMN provider TEXT')
+
+
+# Link names that identify their provider on rows written before `provider` existed.
+_LEGACY_LINK_PROVIDERS = {'deepseek': 'deepseek', 'codex_app_server': 'app_server', 'app_server': 'app_server'}
+
+
+def call_provider_label(provider, link):
+    """What to show for a model call: its stored provider, else a label derived from the link.
+
+    Old rows have no provider. The retired router links (`gemini`, `gpt`, `router`, ...) show `router`; a
+    link that already names its provider keeps that name; the host's own pre-read (`listener`) has none."""
+    if provider:
+        return provider
+    if link == 'listener':
+        return None
+    return _LEGACY_LINK_PROVIDERS.get(link, 'router')
 
 
 def _failed(error):
@@ -595,13 +616,13 @@ def record_tool_call(store, run_id, seq, tool, args_json=None, result_bytes=0, l
 def record_model_call(store, run_id, seq, *, link, started_at, model=None, latency_ms=0,
                       timeout_s=None, finish_reason=None, prompt_tokens=0, completion_tokens=0,
                       reasoning_tokens=None, cached_tokens=0, reasoning_text=None, content_text=None,
-                      tool_calls_json=None, error_class=None, schema_error_kind=None):
+                      tool_calls_json=None, error_class=None, schema_error_kind=None, provider=None):
     """Store one model attempt with caller-redacted text, on a best-effort basis."""
     try:
         values = (run_id, seq, link, model, started_at, latency_ms, timeout_s, finish_reason, prompt_tokens,
                   completion_tokens, reasoning_tokens, cached_tokens, bounded_text(reasoning_text),
                   bounded_text(content_text), bounded_text(tool_calls_json), _code(error_class),
-                  _code(schema_error_kind))
+                  _code(schema_error_kind), _code(provider))
         with store._lock:
             if store.connection.in_transaction:
                 LOG.warning('Classification accounting skipped: active transaction')
@@ -610,7 +631,8 @@ def record_model_call(store, run_id, seq, *, link, started_at, model=None, laten
                 store.connection.execute('''INSERT INTO classification_model_calls
                     (run_id,seq,link,model,started_at,latency_ms,timeout_s,finish_reason,prompt_tokens,
                      completion_tokens,reasoning_tokens,cached_tokens,reasoning_text,content_text,
-                     tool_calls_json,error_class,schema_error_kind) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+                     tool_calls_json,error_class,schema_error_kind,provider)
+                     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
                     values)
     except Exception as failure:
         _failed(failure)

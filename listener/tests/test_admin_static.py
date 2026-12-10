@@ -208,6 +208,19 @@ class AdminStaticTests(unittest.TestCase):
                 self.assertEqual(self.headless_title(viewport, CODE_REPRO_HTTP, CODE_REPRO_FLOW, "run-7"),
                                  "CODE_REPRO_UI_PASS")
 
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
+                         "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
+    def test_provider_is_shown_before_the_model_in_the_existing_block(self):
+        for viewport in (390, 1200):
+            with self.subTest(viewport=viewport):
+                self.assertEqual(self.headless_title(viewport, PROVIDER_HTTP, PROVIDER_FLOW, "run-9"),
+                                 "PROVIDER_UI_PASS")
+
+    def test_provider_is_part_of_the_existing_metadata_line_and_adds_no_markup(self):
+        script = self.read("app.js")
+        self.assertIn('join(step.provider, step.model || "Chưa ghi tên model"', script)
+        self.assertNotIn("innerHTML", script[script.index("function renderSteps"):script.index("function renderProposal")])
+
     def test_s4_codex_auth_panel_markup(self):
         markup = Markup(self.read("index.html"))
         ids = {attrs["id"]: (tag, attrs) for tag, attrs in markup.elements if "id" in attrs}
@@ -1085,6 +1098,74 @@ const text = node => node.textContent.replace(/\s+/g, " ").trim();
 })().catch(error => { document.title = "CODE_REPRO_UI_FAIL " + error.message; });
 """
 
+
+
+# One run that went through two links: App Server, then DeepSeek; a row with no provider; a hostile provider text.
+PROVIDER_HTTP = r"""
+const base = 1796644800;
+const summary = { run_id: 9, latest_run_id: 9, created_at: base, updated_at: base + 40, phase: "assistant_decide",
+  mode: "live", chat_id: -100123, chat_label: "Nexora Support", provider: "deepseek", model: "deepseek-chat",
+  model_calls: 4, latency_ms: 9000, final_state: "READY", decision_rule: null, template: null, ticket_ref: "",
+  error_class: null, fallback_reason: "transient", attempt_no: 1, message_count: 1, image_count: 0, tool_calls: 0,
+  ticket_url: null, in_progress: false, round_count: 1, decided_by: "Trợ lý" };
+const step = (seq, provider, model, extra) => ({ kind: "model", seq, started_at: base + seq, link: "x", provider, model,
+  latency_ms: 1200, timeout_s: 60, finish_reason: "stop", prompt_tokens: 10, completion_tokens: 2,
+  reasoning_tokens: null, reasoning_text: null, content_text: null, error_class: null, schema_error_kind: null,
+  tool_calls: null, ...extra });
+const detail = { run: { ...summary, tokens_in: 40, tokens_out: 8, reasoning_tokens: null, cache_hit_tokens: null,
+    finish_reason: "stop", retry_at: null, circuit_state: null, batch_fingerprint: null, topic_id: null,
+    id_space: "message", message_refs: [1], proposal: null, outcomes: null },
+  inputs: [], steps: [
+    step(1, "app_server", "gpt-x", { error_class: "transient" }),
+    step(2, "deepseek", "deepseek-chat", {}),
+    step(3, null, "old-model", {}),
+    step(4, "<img src=x onerror=window.__pwn=1>", "m4", {}),
+    step(5, undefined, undefined, {}) ] };
+class FakeSource {
+  static CLOSED = 2;
+  constructor() { this.readyState = 1; }
+  addEventListener() {}
+  close() { this.readyState = 2; }
+}
+window.EventSource = FakeSource;
+window.fetch = async path => {
+  const reply = (status, data) => new Response(JSON.stringify(data), { status });
+  if (path === "/api/me") return reply(200, {});
+  if (path.startsWith("/api/runs?")) return reply(200, { runs: [summary], next_before: null });
+  if (path === "/api/runs/9") return reply(200, detail);
+  return reply(503, { error: "unavailable" });
+};
+"""
+
+PROVIDER_FLOW = r"""
+function must(ok, why) { if (!ok) throw new Error(why); }
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+async function until(expect, why) {
+  for (let index = 0; index < 150; index++) {
+    if (expect()) return;
+    await wait(30);
+  }
+  throw new Error(why);
+}
+const steps = () => [...document.querySelectorAll("#run-steps .step")];
+const sub = node => node.querySelector(".sub").textContent.replace(/\s+/g, " ").trim();
+
+(async () => {
+  const viewport = Number(new URLSearchParams(location.search).get("viewport"));
+  await until(() => steps().length === 5, "steps not rendered: " + steps().length);
+  const [first, second, third, fourth, fifth] = steps();
+  must(sub(first).startsWith("app_server · gpt-x · "), "provider not before the model: " + sub(first));
+  must(sub(first).includes("transient"), "existing fields lost: " + sub(first));
+  must(sub(second).startsWith("deepseek · deepseek-chat · "), "second link: " + sub(second));
+  must(sub(third).startsWith("old-model · "), "a row without provider must show the model alone: " + sub(third));
+  must(!/null|undefined/.test(sub(third) + sub(fifth)), "missing fields leaked: " + sub(third) + " | " + sub(fifth));
+  must(sub(fifth).startsWith("Chưa ghi tên model"), "no provider, no model: " + sub(fifth));
+  must(sub(fourth).startsWith("<img src=x onerror=window.__pwn=1> · m4"), "provider text must stay text: " + sub(fourth));
+  must(!document.querySelector("#run-steps img") && window.__pwn === undefined, "provider text was interpreted as markup");
+  must(document.documentElement.scrollWidth <= viewport, "horizontal overflow at " + viewport);
+  document.title = "PROVIDER_UI_PASS";
+})().catch(error => { document.title = "PROVIDER_UI_FAIL " + error.message; });
+"""
 
 
 if __name__ == "__main__":

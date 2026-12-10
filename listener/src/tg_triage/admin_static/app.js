@@ -568,7 +568,7 @@
         ? join(duration(step.latency_ms),
           step.finish_reason, step.error_class, step.schema_error_kind)
         : isModel
-        ? join(step.model || "Chưa ghi tên model", effort && "Mức suy luận " + effort, duration(step.latency_ms),
+        ? join(step.provider, step.model || "Chưa ghi tên model", effort && "Mức suy luận " + effort, duration(step.latency_ms),
           step.reasoning_tokens == null ? "" : "suy luận " + number(step.reasoning_tokens) + " token",
           step.prompt_tokens == null ? "" : number(step.prompt_tokens) + " → " + number(step.completion_tokens) + " token",
           step.timeout_s == null ? "" : "giới hạn " + number(step.timeout_s) + " s",

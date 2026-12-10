@@ -209,15 +209,12 @@ class AssistantReviewFixTests(unittest.TestCase):
         self.assertIn('TimeoutStopSec=150', unit.read_text(encoding='utf8'))
         self.assertEqual(SHUTDOWN_JOIN_S, 5)
 
-    def test_shadow_missing_key_warns_once_without_exposing_path_or_key(self):
+    def test_the_assistant_no_longer_needs_or_mentions_a_router_key(self):
         settings = replace(self.settings, assistant=replace(self.settings.assistant, router_key=None,
             router_key_file=str(self.root / 'private-path')))
-        with self.assertLogs('tg_triage.assistant_extractor', level='WARNING') as logs:
+        with self.assertNoLogs('tg_triage.assistant_extractor', level='WARNING'):
             runtime = AssistantExtractor(settings, self.store, 'Loaded pack')
             runtime.close()
-        self.assertEqual(len(logs.output), 1)
-        self.assertIn('router key is not configured', logs.output[0])
-        self.assertNotIn('private-path', logs.output[0])
 
     def test_live_missing_key_config_fails_closed_shadow_stays_nonfatal(self):
         if not EXAMPLE.is_file(): self.skipTest('config example absent in distribution')
@@ -226,11 +223,13 @@ class AssistantReviewFixTests(unittest.TestCase):
         text = EXAMPLE.read_text(encoding='utf8')
         for mode in ('shadow', 'live'):
             write_test_config(path, text + '\nenabled = true\nmode = "' + mode + '"\nrouter_key_file = ' + missing)
-            if mode == 'shadow':
-                self.assertIsNone(load_config(path, {}).assistant.router_key)
-            else:
-                with self.assertRaisesRegex(ConfigError, '^router-key: missing'):
-                    load_config(path, {})
+            # Classification left the router: the assistant alone no longer needs the key, in either mode.
+            self.assertIsNone(load_config(path, {}).assistant.router_key)
+        # The key stays required for a live assistant only while Code Repro uses the router transport.
+        write_test_config(path, text + '\nenabled = true\nmode = "live"\nrouter_key_file = ' + missing
+                          + '\n[code_repro]\nenabled = true\ntransport = "router"\n')
+        with self.assertRaisesRegex(ConfigError, '^router-key: missing'):
+            load_config(path, {})
 
 
 if __name__ == '__main__': unittest.main()

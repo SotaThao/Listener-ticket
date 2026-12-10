@@ -25,6 +25,7 @@ DECIDE_VERIFICATION = (
     'scripts/build-assistant-pack.py',
     'scripts/probe-prompt-cache.py',
     'scripts/replay-assistant-decide.py',
+    'scripts/pr2-assistant-acceptance.py',
     'scripts/router_usage.py',
 )
 CODE_REPRO_VERIFICATION = (

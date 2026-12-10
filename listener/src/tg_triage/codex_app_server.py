@@ -15,6 +15,7 @@ the Code Repro gate retry does not retry it.
 
 from collections import deque
 from contextlib import contextmanager
+import hashlib
 import json
 import logging
 import math
@@ -157,6 +158,11 @@ _RATE_LIMITED = frozenset({"usageLimitExceeded", "rateLimitExceeded", "sessionBu
 _REFUSED = frozenset({"modelNotFound", "badRequest", "cyberPolicy", "inferenceHookDenied",
                       "misalignmentPolicyViolation", "tooManyDenials", "sandboxError",
                       "threadRollbackFailed", "activeTurnNotSteerable"})
+# Of `_REFUSED`, only these are the model or its policy refusing THIS request's content. The rest
+# (modelNotFound, badRequest, sandbox and thread errors, too many approval denials) say the link or the
+# protocol is wrong for every request. A content refusal keeps the kind "unsupported" so callers that only
+# read `kind` (Code Repro, the model smoke) behave as before, and also carries `refused = True`.
+_CONTENT_REFUSED = frozenset({"cyberPolicy", "misalignmentPolicyViolation", "inferenceHookDenied"})
 _HTTP_VARIANTS = frozenset({"httpConnectionFailed", "responseStreamConnectionFailed",
                             "responseStreamDisconnected", "responseTooManyFailedAttempts"})
 _REQUEST_REFUSED_CODES = frozenset({-32600, -32601, -32602})  # invalid request / method / params
@@ -192,6 +198,38 @@ def _turn_error_kind(error):
             return _status_kind(detail.get("httpStatusCode") if type(detail) is dict else None)
         return _name_kind(name)
     return "transient"
+
+
+def _turn_variant(error):
+    """The `codexErrorInfo` variant name of a failed turn (a string, or the key of a one-key object), else None."""
+    info = error.get("codexErrorInfo") if type(error) is dict else None
+    if type(info) is dict and len(info) == 1:
+        info = next(iter(info))  # the variant name is the key
+    return info if type(info) is str else None
+
+
+def _turn_refused(error):
+    """True when `turn/completed.turn.error.codexErrorInfo` names a content refusal (string or one-key object)."""
+    return _turn_variant(error) in _CONTENT_REFUSED
+
+
+def _turn_unclassified(error):
+    """True when the server itself says `other`. In 0.169.1 the v2 protocol lowers `BioPolicy` and
+    `InvalidPrompt` (which can come from a content-policy violation) to `other`, so an explicit `other` may
+    hide a refusal of this very content. Only the structured variant counts, never the message text."""
+    return _turn_variant(error) == "other"
+
+
+def _turn_failure(error):
+    """The RouterError for a failed turn. Two flags are set after construction and are for callers that care
+    (the kind stays what it was, so Code Repro and the smoke read it as before): `refused` for a content
+    refusal, `unclassified` for an explicit `other` (kind `transient`, cause unknown)."""
+    failure = RouterError(_turn_error_kind(error))
+    if _turn_refused(error):
+        failure.refused = True
+    elif _turn_unclassified(error):
+        failure.unclassified = True
+    return failure
 
 
 def _rpc_error_kind(error):
@@ -258,6 +296,26 @@ def _split_images(messages, max_images):
     return text_messages, [found[position][2] for position in sorted(chosen)]
 
 
+_TOKEN_FIELDS = (("inputTokens", "prompt_tokens"), ("outputTokens", "completion_tokens"),
+                 ("cachedInputTokens", "cached_tokens"), ("reasoningOutputTokens", "reasoning_tokens"))
+_TOKEN_MAX = 10 ** 9
+
+
+def _token_usage(value, usage):
+    """Copy the counts of one protocol usage notice into `usage`. Each turn runs in its own ephemeral thread, so
+    the thread total is this turn's. Only integer counts are read; anything else (including any reasoning text the
+    notice might carry) is ignored, and an absent count stays absent rather than being guessed."""
+    block = value.get("total") if type(value) is dict else None
+    if type(block) is not dict:
+        block = value.get("last") if type(value) is dict else None
+    if type(block) is not dict:
+        return
+    for source, target in _TOKEN_FIELDS:
+        count = block.get(source)
+        if type(count) is int and 0 <= count <= _TOKEN_MAX:
+            usage[target] = count
+
+
 class _Rpc:
     def __init__(self, endpoint, cancel):
         self._endpoint = endpoint
@@ -268,8 +326,9 @@ class _Rpc:
         self._queued = 0
         self._allowance = 0
         self._broken = False
+        self.account_fingerprint = None
 
-    def _send(self, packet, deadline, extra=0):
+    def _send(self, packet, deadline, extra=0, *, caller_deadline=None):
         frame = _json(packet).encode("utf-8") + b"\n"
         if len(frame) > _FRAME_LIMIT + extra:
             raise RouterError("too_large")
@@ -283,7 +342,9 @@ class _Rpc:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 self._broken = True
-                raise RouterError("transient")
+                # Only a caller cap before the first write is a local admission failure.
+                local = start == 0 and caller_deadline is not None and caller_deadline <= deadline
+                raise RouterError("transient", host_deadline=local)
             try:
                 self._endpoint.settimeout(min(remaining, _IO_TIMEOUT_S))
                 self._endpoint.sendall(view[start:start + _SEND_CHUNK])
@@ -296,9 +357,6 @@ class _Rpc:
         while True:
             if self._cancel.is_set():
                 raise RouterError("cancelled")
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise RouterError("transient")
             if (newline := self._buffer.find(b"\n")) >= 0:
                 line = bytes(self._buffer[:newline])
                 del self._buffer[:newline + 1]
@@ -310,6 +368,9 @@ class _Rpc:
                                deadline)
                     raise RouterError("unsupported")
                 return event, len(line)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise RouterError("transient")  # an outstanding RPC or model response timed out
             if not select.select([self._endpoint], [], [], min(remaining, 0.25))[0]:
                 continue
             fragment = self._endpoint.recv(65536)
@@ -321,10 +382,14 @@ class _Rpc:
             if (len(self._buffer) if first < 0 else first) > _RESPONSE_LIMIT + self._allowance:
                 raise RouterError("too_large")
 
-    def invoke(self, method, params, deadline, *, extra=0):
+    def invoke(self, method, params, deadline, *, extra=0, sent=None, caller_deadline=None):
+        """`sent` runs once the whole request frame has been written (never when the write failed)."""
         self._sequence += 1
         ident = self._sequence
-        self._send({"id": ident, "method": method, "params": params}, deadline, extra)
+        self._send({"id": ident, "method": method, "params": params}, deadline, extra,
+                   caller_deadline=caller_deadline)
+        if sent is not None:
+            sent()
         while True:
             event, size = self._receive(deadline)
             if event.get("id") == ident:
@@ -345,18 +410,31 @@ class _Rpc:
         self.invoke("initialize", {"clientInfo": {"name": "listener_code_repro", "version": "1.0.0"},
                                   "capabilities": {"experimentalApi": True}}, deadline)
         self._send({"method": "initialized"}, deadline)
-        if not self.invoke("account/read", {"refreshToken": False}, deadline).get("account"):
+        account = self.invoke("account/read", {"refreshToken": False}, deadline).get("account")
+        if not account:
             raise RouterError("auth")
+        if (type(account) is dict and account.get("type") == "chatgpt"
+                and type(account.get("email")) is str and account["email"].strip()
+                and (account.get("workspaceName") is None or type(account["workspaceName"]) is str)):
+            identity = [account["email"].strip().casefold(), account.get("workspaceName")]
+            self.account_fingerprint = hashlib.sha256(
+                json.dumps(identity, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
 
-    def answer(self, request, schema, *, images=(), workspace, model, deadline, effort=None):
+    def answer(self, request, schema, *, images=(), workspace, model, deadline, effort=None, on_turn_sent=None,
+               before_turn_send=None, turn_timeout=None, usage=None):
+        """`on_turn_sent` is called right after the `turn/start` frame was written: until then nothing reached the
+        model (a failure of the connection, of `thread/start` or of the write is not a model call). `usage`, a dict
+        given by the caller, is filled with the token counts the server reported for this turn, when it reported
+        any (`thread/tokenUsage/updated`); nothing is invented and no reasoning content is read."""
         # What a failed earlier call left queued belongs to a turn nobody waits for any more; it
         # must not count against this call's line and byte ceilings.
         self._notifications.clear()
         self._queued = 0
+        caller_deadline = deadline if turn_timeout is not None else None
         thread = self.invoke("thread/start", {
             "model": model, "cwd": workspace, "sandbox": "read-only",
             "approvalPolicy": "never", "ephemeral": True, "config": _THREAD_CONFIG,
-        }, deadline)["thread"]["id"]
+        }, deadline, caller_deadline=caller_deadline)["thread"]["id"]
         size = sum(len(url) for url in images)
         self._allowance = size + _ECHO_SLACK
         try:
@@ -369,12 +447,17 @@ class _Rpc:
             }
             if effort is not None:
                 params["effort"] = effort
-            turn = self.invoke("turn/start", params, deadline, extra=size + _IMAGE_FRAME * len(images))["turn"]["id"]
-            return self._await_turn(thread, turn, deadline)
+            if before_turn_send is not None:
+                before_turn_send(deadline)
+            if turn_timeout is not None:
+                deadline = min(deadline, time.monotonic() + turn_timeout)
+            turn = self.invoke("turn/start", params, deadline, extra=size + _IMAGE_FRAME * len(images),
+                               sent=on_turn_sent, caller_deadline=caller_deadline)["turn"]["id"]
+            return self._await_turn(thread, turn, deadline, usage)
         finally:
             self._allowance = 0
 
-    def _await_turn(self, thread, turn, deadline):
+    def _await_turn(self, thread, turn, deadline, usage=None):
         final = None
         while True:
             if self._notifications:
@@ -386,6 +469,8 @@ class _Rpc:
             method = event.get("method")
             if params.get("threadId") != thread:
                 continue
+            if usage is not None and method == "thread/tokenUsage/updated" and params.get("turnId") in (None, turn):
+                _token_usage(params.get("tokenUsage"), usage)
             if method in ("item/started", "item/completed") and params.get("turnId") == turn:
                 item = params["item"]
                 if item["type"] not in _ITEMS:
@@ -398,7 +483,7 @@ class _Rpc:
                     final = item.get("text")
             if method == "turn/completed" and (completed := params["turn"]).get("id") == turn:
                 if completed.get("status") != "completed":
-                    raise RouterError(_turn_error_kind(completed.get("error")))
+                    raise _turn_failure(completed.get("error"))
                 return _object(final, 48 * 1024)
 
 
@@ -519,17 +604,28 @@ def _validated(socket_path, workspace, model, cancel, case_timeout_s, max_turns,
     return path, directory
 
 
-def _open_chat(endpoint, *, workspace, model, cancel, case_timeout_s, max_turns, max_images, effort=None):
-    """Run the handshake on an already connected endpoint and return the case chat."""
+def _handshake(endpoint, cancel, case_timeout_s, not_after=None):
+    """Initialize a connected endpoint; return the client and the case deadline.
+
+    The case timer starts here, after the connection, and the handshake runs inside it. `not_after`
+    is an optional absolute monotonic cap on that deadline (the decide link has one shared deadline)."""
     try:
         endpoint.settimeout(_IO_TIMEOUT_S)
         client = _Rpc(endpoint, cancel)
         deadline = time.monotonic() + case_timeout_s
+        if not_after is not None:
+            deadline = min(deadline, not_after)
         client.initialize(min(deadline, time.monotonic() + _INITIALIZE_S))
     except OSError:
         raise RouterError("transient") from None
     except (ValueError, KeyError, TypeError, RecursionError, UnicodeError):
         raise RouterError("schema") from None
+    return client, deadline
+
+
+def _open_chat(endpoint, *, workspace, model, cancel, case_timeout_s, max_turns, max_images, effort=None):
+    """Run the handshake on an already connected endpoint and return the case chat."""
+    client, deadline = _handshake(endpoint, cancel, case_timeout_s)
     return _Chat(client, workspace, model, deadline, max_turns=max_turns, max_images=max_images, effort=effort)
 
 
@@ -573,26 +669,44 @@ def _check_peer(endpoint):
 
 
 @contextmanager
-def connect_app_server_chat(socket_path, *, workspace, model, cancel,
-                            case_timeout_s=135, max_turns=8, max_images=2, effort=None):
-    """Bind one Code Repro case to an operator-configured App Server relay socket."""
-    path, directory = _validated(socket_path, workspace, model, cancel, case_timeout_s, max_turns, max_images, effort)
+def _connect_rpc(socket_path, cancel, case_timeout_s, *, not_after=None):
+    """Connect to the relay socket, check it, run the handshake; yield `(client, deadline)`.
+
+    The one place that checks the socket path and the peer, connects, handshakes and closes the
+    connection, shared by the Code Repro chat and the classification (decide) adapter. The caller
+    has already validated its own arguments. `case_timeout_s` is the budget counted from the moment
+    the connection is up; `not_after` optionally caps the returned deadline (see `_handshake`)."""
     if cancel.is_set():
         raise RouterError("cancelled")
     if not hasattr(socket, "AF_UNIX"):
         raise RouterError("invalid_endpoint")
-    _check_socket_path(path)
+    _check_socket_path(socket_path)
     try:
         endpoint = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     except OSError:
         raise RouterError("transient") from None
     with endpoint:
+        # Legacy Code Repro (no `not_after`) keeps the fixed 5 s. A capped caller never dials past its
+        # deadline: the remaining time is read immediately before the dial and bounds the connect.
+        connect_s = 5
+        if not_after is not None:
+            remaining = not_after - time.monotonic()
+            if remaining <= 0:
+                raise RouterError("transient", host_deadline=True)
+            connect_s = min(5, remaining)
         try:
-            endpoint.settimeout(5)
-            endpoint.connect(path)
+            endpoint.settimeout(connect_s)
+            endpoint.connect(socket_path)
         except OSError:
             raise RouterError("transient") from None
         _check_peer(endpoint)
-        chat = _open_chat(endpoint, workspace=directory, model=model, cancel=cancel,
-                          case_timeout_s=case_timeout_s, max_turns=max_turns, max_images=max_images, effort=effort)
-        yield chat
+        yield _handshake(endpoint, cancel, case_timeout_s, not_after)
+
+
+@contextmanager
+def connect_app_server_chat(socket_path, *, workspace, model, cancel,
+                            case_timeout_s=135, max_turns=8, max_images=2, effort=None):
+    """Bind one Code Repro case to an operator-configured App Server relay socket."""
+    path, directory = _validated(socket_path, workspace, model, cancel, case_timeout_s, max_turns, max_images, effort)
+    with _connect_rpc(path, cancel, case_timeout_s) as (client, deadline):
+        yield _Chat(client, directory, model, deadline, max_turns=max_turns, max_images=max_images, effort=effort)
