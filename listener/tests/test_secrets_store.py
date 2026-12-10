@@ -525,7 +525,8 @@ class CutoverTests(SecretFixture):
         source = (self.cloud_source().replace("[model]\n", f"[model]\nkey_file = {json.dumps(old_path.as_posix())}\n")
                   .replace("[assistant]\n", "[assistant]\nenabled = true\nmode = \"live\"\n"
                            "router_key_file = false\ngithub_token_file = 12\n")
-                  .replace('host = ""', 'host = "proxy.invalid"') + "\n[admin]\npassword_hash_file = false\n")
+                  .replace('host = ""', 'host = "proxy.invalid"') + "\n[admin]\npassword_hash_file = false\n"
+                  + "\n[code_repro]\nenabled = true\n")
         self.configure(source, credentials={
             **FAKE_TG_SECRETS, "gh-token": FAKE_SECRET_TOKEN, "tg-proxy-secret": "PROXY_FAKE_TEST_ONLY",
             "router-key": FAKE_ROUTER_KEY, "assistant-github-token": FAKE_READ_TOKEN,

@@ -597,13 +597,13 @@ class StaticTurnTests(TestCase):
                 signal.cancel()
                 signal.join()
 
-    def test_retry_after_is_typed_and_legacy_404_is_unchanged(self):
+    def test_retry_after_is_typed_and_a_404_is_unsupported_with_or_without_cancel(self):
         response = Response({}, 429)
         response.headers = {"Retry-After": "3"}
         with self.assertRaises(RouterError) as caught:
             chat(BASE, KEY, "fixture", [], timeout=2, cancel=self.stop, opener=Opener(response))
         self.assertEqual((caught.exception.kind, caught.exception.retry_after), ("rate_limited", 3))
-        for cancel, outcome in ((None, "schema"), (self.stop, "unsupported")):
+        for cancel, outcome in ((None, "unsupported"), (self.stop, "unsupported")):
             with self.assertRaises(RouterError) as caught:
                 chat(BASE, KEY, "fixture", [], timeout=2, cancel=cancel, opener=Opener(Response({}, 404)))
             self.assertEqual(caught.exception.kind, outcome)

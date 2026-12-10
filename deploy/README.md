@@ -1157,9 +1157,224 @@ Codex CLI tự làm mới token ChatGPT. Hai tiến trình CLI trên cùng `CODE
   Kiểm tra `/var/lib/tg-triage-codex/listener-session.lock`. File đúng là file thường do `codexapp:codexapp` sở hữu với mode `0600`. Nếu cần thay file, thực hiện trong cửa sổ bảo trì. Chặn kết nối mới qua socket và tạm dừng các thao tác Codex trên Admin. Chờ tất cả phiên App Server và tác vụ helper liên quan kết thúc, kể cả chạy thử model, đổi và quay về tài khoản. Các tiến trình do Admin khởi chạy riêng không xuất hiện trong danh sách unit App Server. Chỉ thay file khi mọi bên đã nhả khóa. Phiên sau sẽ tạo lại file khóa.
 - Đổi tài khoản Codex (`set`/`rollback` của `codex-auth`) lấy khoá độc quyền trong helper, giữ suốt lúc kiểm tra và cài. Nếu có phiên App Server đang chạy, Admin báo “Bot đang có phiên Codex App Server chạy — thử lại sau ít phút. Chưa thay đổi gì.” (`code_repro_busy`) và không đổi gì.
 - `SESSION_MAX_S = 960` phải bằng `RuntimeMaxSec` của `tg-triage-codex-app@.service`.
+- `tg-triage-codex-app.socket` đặt `MaxConnections=4` và `MaxConnectionsPerSource=4` vì Code Repro và phân loại tin dùng chung tài khoản; chỉ nâng giới hạn này cùng với cổng phiên.
 - Nhật ký chỉ có mã cố định: `codex gate mode=<shared|exclusive> reason=<expiry|scheduled|none|unknown>`, `codex gate busy mode=…`, `relay ready_ms=<số nguyên>`. Không có nội dung `auth.json`.
 - Rủi ro còn lại: một phản hồi 401 từ API buộc CLI làm mới bất kỳ lúc nào, cổng không chặn được trường hợp này.
 - Nghiệm thu sau deploy: nhật ký có `codex gate mode=shared` cho ca thường; p95 của `relay ready_ms` dưới 15 000; `listener-session.lock` có trong `CODEX_HOME`, chủ `codexapp`, mode `0600`.
+
+### Chuyển phân loại tin (Assistant) sang App Server
+
+Owner/operator chạy trên gw-01. Khâu phân loại (`assistant_*`) dùng App Server, với DeepSeek dự phòng cho tin chữ có `model.cloud_consent`. Các biến thể propose, shadow và topic_ref dùng App Server khi đã đặt model. Đường quay lại của Code Repro là `transport = "router"`. Để quay lại luồng phân loại cũ, khôi phục release trước theo bước 7.
+
+**Điều kiện trước.** Làm xong mục "Owner setup for Codex App Server" tới bước 8 (socket bật, tài khoản OAuth đã nạp qua Admin, `codex-app check` qua). Dữ liệu chat, kết quả tool và ảnh (khi có `cloud_image_consent`) đi tới OpenAI dưới tài khoản OAuth của bot, đã che thông tin như hiện nay (TG-30). Việc này cần Owner đồng ý rõ.
+
+1. **Chuẩn bị theo lần chuyển: lưu cấu hình cũ, soạn cấu hình mới.** Mỗi lần chuyển có một mã riêng `<ROLLOUT_ID>`, ví dụ `assistant-app-server-20261209T031500Z` (lấy bằng `date -u +assistant-app-server-%Y%m%dT%H%M%SZ`). Mọi thư mục dưới đây mang mã đó, nên bản của lần trước không bị ghi đè hay lẫn vào. Trước khi đổi bất kỳ thứ gì, lưu `/etc/tg-triage/listener.toml` hiện hành vào thư mục riêng của root (mode `0700`), **ngoài** `/var/backups/agentfleet` (driver quản lý thư mục đó) và ngoài wheel. `cp -p` giữ nguyên chủ sở hữu và mode, nên khôi phục không đổi ai đọc được file. Hai mã SHA-256 phải trùng nhau và hai dòng `stat` phải giống nhau; ghi lại mã SHA-256.
+
+   ~~~sh
+   sudo install -d -m 0700 -o root -g root /var/backups/agentfleet-config /var/backups/agentfleet-config/<ROLLOUT_ID>
+   sudo cp -p /etc/tg-triage/listener.toml /var/backups/agentfleet-config/<ROLLOUT_ID>/listener.toml.before
+   sudo sha256sum /etc/tg-triage/listener.toml /var/backups/agentfleet-config/<ROLLOUT_ID>/listener.toml.before
+   sudo stat -c '%U:%G %a %n' /etc/tg-triage/listener.toml /var/backups/agentfleet-config/<ROLLOUT_ID>/listener.toml.before
+   ~~~
+
+   Bản cấu hình soạn thảo `<STAGED_CONFIG>` = `/var/tmp/agentfleet-config/<ROLLOUT_ID>/listener.toml.new`. Quyền tối thiểu cho đúng tài khoản: thư mục `0750 root:tglistener` (chỉ root và `tglistener` đi qua được; thư mục `0700` của root sẽ chặn `tglistener` dù file giữ nguyên mode), còn file mang chủ sở hữu và mode của file đang chạy (`cp -p`), nên chỉ tài khoản đang đọc được cấu hình thật mới đọc được bản này. Cấu hình không chứa secret (secret nằm ở thư mục secrets). Bản này chỉ sửa ở đây; `/etc/tg-triage/listener.toml` giữ nguyên tới bước 5.
+
+   ~~~sh
+   sudo install -d -m 0750 -o root -g tglistener /var/tmp/agentfleet-config /var/tmp/agentfleet-config/<ROLLOUT_ID>
+   sudo cp -p /etc/tg-triage/listener.toml /var/tmp/agentfleet-config/<ROLLOUT_ID>/listener.toml.new
+   sudo -u tglistener test -r /var/tmp/agentfleet-config/<ROLLOUT_ID>/listener.toml.new && echo READABLE
+   ~~~
+
+   Thêm bảng sau vào `<STAGED_CONFIG>`. `model` bắt buộc khi `authority = "decide"`. Socket và workspace lấy từ `[code_repro.app_server]`. Đặt ID model phân loại đã được Owner duyệt.
+
+   ~~~toml
+   [assistant.app_server]
+   model = "<model id đã duyệt>"
+   link_timeout_s = 120   # trên 25 (ngân sách bắt tay), tối đa 180 (turn_deadline_s)
+   max_images = 4         # 0..4; ca có ảnh không vừa hết thì không gửi, và không cắt bớt ảnh
+   daily_cap = 0          # 0 = tắt; đếm số lượt gọi của riêng App Server mỗi ngày giờ địa phương
+   ~~~
+
+   Cần `model.cloud_consent = true` cho tin chữ; tin có ảnh cần thêm `model.cloud_image_consent = true`. DeepSeek dự phòng cần `provider = "deepseek"` cùng consent như trước. Khi `code_repro.transport = "app_server"`, các khoá `router_base_url` và `models` của `[assistant]` chỉ còn tác dụng với Code Repro router nên loader in cảnh báo deprecated cố định; `router-key` chỉ bắt buộc khi Assistant live và Code Repro bật với transport `router`. Kiểm cấu hình bằng mã ứng viên ở bước 3. Nhóm hiện có: `decide_chat_ids` rỗng nghĩa là mọi nhóm đang nghe dùng decide; ghi lại danh sách chat đang bật trước khi chuyển để hậu kiểm đối chiếu đúng nhóm đó. Không đổi `authority`, `pack_mode` hay `decide_chat_ids` trong cùng lần chuyển.
+
+2. **Kiểm socket hiện tại.** Xác nhận socket đang hoạt động để chạy smoke. Bản mới đặt `MaxConnections=4` và `MaxConnectionsPerSource=4` cùng cổng phiên A2. Áp dụng hai giá trị này ở bước 5 sau khi driver đã cài unit mới và chạy `daemon-reload`.
+
+   ~~~sh
+   systemctl is-active tg-triage-codex-app.socket
+   ls -l /run/tg-triage-codex-app/app.sock
+   ~~~
+
+3. **Stage release, runtime thử, smoke tổng hợp.** Dựng stage bằng `deploy/build_wheel.py` (`build_stage`) như mục "Subsequent deployment". `<LISTENER_STAGE>` gồm `source/` (cây ứng viên: `source/listener`, `source/scripts`, ...), wheel `tg_triage-*.whl`, `source.tar` và `build.json`; **không có `.venv`** và script nằm ở `<LISTENER_STAGE>/source/scripts`, không phải `<LISTENER_STAGE>/scripts`. Không tạo venv riêng và không cài wheel ứng viên ở bước này (driver cài nó ở bước 5b). Runtime thử là chính interpreter production, với phụ thuộc đã khóa trong venv đó, chạy mã ứng viên qua `PYTHONPATH`, đúng cách driver chạy test staged (`test_package`); `PYTHONDONTWRITEBYTECODE=1` để không ghi vào stage. `tglistener` cũng phải đi qua và đọc được `<LISTENER_STAGE>/source` (kiểm bằng `test -r` ở trên; không đọc được thì cấp quyền đọc cho nhóm `tglistener` trên cây stage).
+
+   ~~~sh
+   /opt/agentfleet/listener/.venv/bin/python -c 'import sys; sys.path.insert(0,"/srv/agentfleet-split"); from deploy.build_wheel import verify_stage; print(verify_stage("<LISTENER_STAGE>","listener"))'
+   (cd <LISTENER_STAGE>/source/listener && PYTHONDONTWRITEBYTECODE=1 AGENTFLEET_LOCK_DIR=$(mktemp -d) PYTHONPATH=src /opt/agentfleet/listener/.venv/bin/python -m unittest discover -s tests -t .)
+   sudo env PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=<LISTENER_STAGE>/source/listener/src /opt/agentfleet/listener/.venv/bin/python -m tg_triage check-config --config <STAGED_CONFIG> --env-file /etc/agentfleet/tg-triage.env
+   sudo -u tglistener test -r <LISTENER_STAGE>/source/scripts/app-server-smoke.py && echo READABLE
+   ~~~
+
+   Dừng nếu xác minh stage, test hoặc cấu hình báo lỗi. Lưu SHA-256 của `build.json`, `source.tar`, wheel và `<STAGED_CONFIG>` cùng commit của stage dưới quyền controller. Dùng builder từ cùng bản đã review. Chạy lại bộ test stage bằng Linux root và ghi các kiểm tra UID/mode, A2, sandbox và socket trước khi duyệt chuyển. Cấu hình smoke/acceptance lấy model từ `[assistant.app_server]`, socket/workspace từ `[code_repro.app_server]` và pack từ `[assistant].pack_mode`.
+
+   **3a. Cửa sổ riêng cho mọi lệnh gọi App Server ngoài bot.** Q2/cooldown chỉ dùng chung trong cùng tiến trình. Cho cả smoke, cổng 15 ca và bất kỳ lần replay live được duyệt ở đợt khác, dùng một cửa sổ bảo trì độc quyền với tài khoản OAuth. Giữ khóa vận hành suốt cửa sổ, phối hợp dừng mọi client dùng cùng tài khoản (kể cả host khác) và hoãn thao tác Admin/OAuth, CLI và auto-restart. Xác nhận không có đợt cooldown đang hoạt động. Dừng nếu không chứng minh được cô lập. Không chấp nhận người chạy khác trong cửa sổ chỉ vì họ không giữ khóa.
+
+   Trong cùng một shell Bash bảo trì chạy dưới quyền root đã được Owner duyệt, lấy khóa qua FD 9 rồi lưu trạng thái trước cửa sổ vào thư mục riêng ở bước 1 với noclobber. Giữ shell và FD mở qua cả 3b và 4 đến khi xác minh khôi phục. Nếu lệnh lỗi, dừng luồng kiểm tại chỗ và thực hiện bước khép cửa sổ bên dưới. Cửa sổ này kết thúc trước bước 5 nên biên nhận riêng với `units.before` của cutover. Dừng tiến trình bot (intake và Code Repro), Admin và helper. Giữ socket cũ đã active, chỉ dùng socket/workspace đã kiểm từ ứng viên. Chạy lại khối kiểm dưới đây ngay trước mỗi smoke, gate hoặc live replay. Lỗi hoặc session còn sống phải dừng mọi probe.
+
+   ~~~sh
+   set -uC
+   umask 077
+   exec 9>>/run/lock/tg-triage-appserver-maintenance.lock
+   flock -n 9 && (
+     set -eu
+     cd /var/backups/agentfleet-config/<ROLLOUT_ID>
+     for unit in tg-triage.service tg-triage-admin.service tg-triage-secretd.service tg-triage-codex-app.socket; do
+       state=$(systemctl show "$unit" -p ActiveState --value)
+       case "$state" in active|inactive) ;; *) exit 1 ;; esac
+       printf "%s %s\n" "$unit" "$state"
+     done > acceptance-units.before
+     grep -Fx 'tg-triage-codex-app.socket active' acceptance-units.before
+     systemctl stop tg-triage.service tg-triage-admin.service
+     systemctl stop tg-triage-secretd.service
+   )
+   ~~~
+
+   ~~~sh
+   (
+     set -eu
+     for unit in tg-triage.service tg-triage-admin.service tg-triage-secretd.service; do
+       test "$(systemctl show "$unit" -p ActiveState --value)" = inactive
+     done
+     test "$(systemctl show tg-triage-codex-app.socket -p ActiveState --value)" = active
+     sessions=$(systemctl list-units --no-legend --plain 'tg-triage-codex-app@*')
+     test -z "$sessions"
+     test -S <SOCKET_TỪ_STAGED_CONFIG>
+   )
+   ~~~
+
+   **3b. Smoke transport.** Trong cửa sổ 3a và sau khi Owner duyệt cuộc gọi synthetic, chạy một probe phân loại riêng. Probe chỉ gửi một tin giả. Mã thoát 0 đòi parser và guard production chấp nhận chính xác một group CHAT/R7. Đây là kiểm kết nối, độc lập với chứng nhận 15 ca ở bước 4 và canary/drill sau chuyển ở bước 6–7.
+
+   ~~~sh
+   sudo -u tglistener -g tgcodex env PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=<LISTENER_STAGE>/source/listener/src /opt/agentfleet/listener/.venv/bin/python <LISTENER_STAGE>/source/scripts/app-server-smoke.py --decide --config <STAGED_CONFIG> --timeout 120
+   ~~~
+
+4. **Cổng thay thế riêng cho lần chuyển PR-2 này.** Bản audit lịch sử không giữ đủ đầu vào, history và kết quả tool để chứng minh cùng bằng chứng. `--cohort-only` có thể báo thống kê tổng hợp từ bản sao đã được Owner duyệt, không đọc secret, ghi output file hay gọi provider. Cổng lịch sử hiện luôn báo thiếu mẫu trước khi gửi. Không replay dữ liệu khách hàng cho đợt chuyển này. Chế độ reconstructed chỉ chẩn đoán và không đủ điều kiện làm cổng. Thu thập bằng chứng replay tương lai là thay đổi riêng.
+
+   Controller chạy `pr2-assistant-acceptance.py` với App Server thật, synthetic đã duyệt và cùng cửa sổ cô lập ở 3a. Dùng commit/manifest/archive/wheel và SHA-256 TOML đã duyệt trước. `<ACCOUNT_SHA>` là SHA-256 của UTF-8 JSON compact `[email.strip().casefold(), workspaceName]` với `ensure_ascii=False` và separators `(",", ":")`, dùng null nếu workspace không có tên. Tính từ danh tính ChatGPT đã duyệt ở nơi riêng của controller. Không in email, workspaceName, token hay nội dung trả lời trong bằng chứng. Script kiểm fingerprint qua account/read không refresh trước mỗi bind; danh tính hoặc stage khác sẽ fail. Không thay lựa chọn OAuth/model/effort trong cửa sổ.
+
+   ~~~sh
+   sudo -u tglistener -g tgcodex env PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=<LISTENER_STAGE>/source/listener/src /opt/agentfleet/listener/.venv/bin/python <LISTENER_STAGE>/source/scripts/pr2-assistant-acceptance.py --stage <LISTENER_STAGE> --builder <REVIEWED_DEPLOY_REPO>/deploy/build_wheel.py --config <STAGED_CONFIG> --commit <APPROVED_COMMIT> --manifest-sha256 <MANIFEST_SHA> --wheel-sha256 <WHEEL_SHA> --source-sha256 <SOURCE_SHA> --config-sha256 <CONFIG_SHA> --account-sha256 <ACCOUNT_SHA> --confirm-synthetic-remote
+   ~~~
+
+   Fixture ghim sẵn ba ca độc lập mỗi loại. Chữ rõ → READY/R9 với mẫu bug. Thiếu thông tin → NEED_INFO/R12. Trùng → APPEND/R6 với đúng đích reply synthetic. Ảnh → READY/R9 với mã chỉ hiện trong từng PNG và trích nguồn ảnh. Chỉ link → CHAT/R7. Hai ca âm dùng đúng đường admission và bắt lỗi nếu chạm transport khi thiếu consent chữ hoặc ảnh. Bài kiểm dùng DB tạm, dữ liệu và repo giả, không thực thi write, không đọc DB live, không gọi Telegram, GitHub hay DeepSeek. Dùng lại parser, guard, pack, model và transport production. Stage và cấu hình bị lệch, timeout, sai quyết định, sai target, guard, thiếu capture hoặc thiếu ca đều làm cổng thất bại. Chỉ in số theo loại và tổng hợp. Mỗi ca được chạy một lần trong tối đa 20 phút cho cả bộ. Kết quả 15/15, đủ hai ca âm và exit 0 là điều kiện bắt buộc. Nếu fail, lưu kết quả và dừng. Không lựa ca dễ, đổi kỳ vọng, chạy lại ca lẻ, hoặc dùng bộ test giả thay bằng chứng thật. Muốn chạy lại cả corpus cần Owner duyệt cửa sổ mới sau khi chẩn đoán.
+
+   **Khép cửa sổ trên mọi kết quả.** Chờ relay acceptance đóng hoàn toàn, xác nhận không còn phiên và TOML đang chạy vẫn khớp bản trước chuyển. Khôi phục đúng các service đã ghi `active` trong `acceptance-units.before`, giữ socket và mọi unit từng dừng như trước. Kiểm sức khoẻ bot nếu khởi động lại. Nếu từng chạy cả hai, start helper trước Admin. Nếu chỉ Admin từng chạy, dùng `systemctl start --job-mode=ignore-dependencies tg-triage-admin.service`. Xác minh trạng thái đã phục hồi rồi mới đóng FD bằng `exec 9>&-`. Nếu không xác minh được hoặc có dấu hiệu quota, giữ cửa sổ dưới quyền Owner và báo lại trước mọi probe hoặc bước chuyển.
+
+   **Điều kiện chuyển.** Kiểm stage Linux root, smoke 3b, cổng 4, tiền kiểm P1–P13 và kế hoạch rollback đều phải có bằng chứng riêng trước GO. Xác minh release rollback và TOML trước chuyển vẫn dùng được, gồm `9router` / `router-key` và quota nếu release cũ còn cần chúng. Không chuyển khi thiếu đường rollback. Cổng synthetic chỉ chứng minh chức năng trên corpus này trong cấu hình đã duyệt. Nghiệm thu ở bước 6, drill socket và rollback là một cửa sổ có kiểm soát khác sau chuyển, giữ quyền Owner phê duyệt và dừng. Không dùng cổng này để thay nghiệm thu sản xuất hoặc chấp thuận replay dữ liệu thật.
+
+5. **Cutover sau khi các bước 1–4 đạt và Owner duyệt GO.** Driver lưu cấu hình đang áp lúc backup. Nó tự bật lại Admin/helper nếu chúng còn chạy lúc gọi, khi wheel mới có thể chưa đọc được TOML cũ. Dừng bot, Admin, helper và socket trước lệnh deploy. Giữ cả bốn dừng cho tới khi đã áp và kiểm cấu hình mới. Bot chứa cả nhận tin và Code Repro.
+
+   a. Ghi trạng thái **trước khi dừng** vào thư mục backup riêng từ bước 1. Kiểm nội dung biên nhận có đúng bốn unit và các trạng thái đã ổn định. Giữ lại byte của socket unit và template nếu có tại nơi driver ghi. Dừng nếu backup TOML khác cấu hình đang áp, hoặc có phiên App Server chưa thoát.
+
+      ~~~sh
+      set -eu
+      BACKUP_DIR=/var/backups/agentfleet-config/<ROLLOUT_ID>
+      sudo cmp /etc/tg-triage/listener.toml "$BACKUP_DIR/listener.toml.before"
+      sudo sh -eu -c '
+        cd "$1"
+        umask 077
+        set -C
+        for unit in tg-triage.service tg-triage-admin.service tg-triage-secretd.service tg-triage-codex-app.socket; do
+          state=$(systemctl show "$unit" -p ActiveState --value)
+          case "$state" in active|inactive|failed) ;; *) exit 1 ;; esac
+          printf "%s %s\n" "$unit" "$state"
+        done > units.before
+        for unit in tg-triage-codex-app.socket tg-triage-codex-app@.service; do
+          if [ -f "/etc/systemd/system/$unit" ]; then cp -p "/etc/systemd/system/$unit" "$unit.before"; fi
+        done
+        systemctl show tg-triage-codex-app.socket -p UnitFileState --value > socket-enablement.before
+      ' sh "$BACKUP_DIR"
+      sudo cat "$BACKUP_DIR/units.before"
+      sudo systemctl stop tg-triage.service tg-triage-admin.service
+      sudo systemctl stop tg-triage-secretd.service tg-triage-codex-app.socket
+      for unit in tg-triage.service tg-triage-admin.service tg-triage-secretd.service tg-triage-codex-app.socket; do
+        test "$(systemctl show "$unit" -p ActiveState --value)" = inactive
+      done
+      sessions=$(systemctl list-units --no-legend --plain 'tg-triage-codex-app@*')
+      test -z "$sessions"
+      ~~~
+
+   b. Deploy khi tất cả vẫn dừng. Kết quả phải có `"success": true` và `health_skipped`. Ghi `backup_path` thành `<LISTENER_BACKUP>`; so sánh byte với bản độc lập trước khi áp cấu hình mới. Nếu driver lỗi, dùng bước 7 để xác minh hoặc khôi phục release cũ.
+
+      ~~~sh
+      sudo /opt/agentfleet/listener/.venv/bin/python /srv/agentfleet-split/deploy/agentfleet_deploy.py --service listener --stage <LISTENER_STAGE>
+      sudo cmp <LISTENER_BACKUP>/config.toml /var/backups/agentfleet-config/<ROLLOUT_ID>/listener.toml.before
+      ~~~
+
+   c. Áp cấu hình mới (giữ chủ sở hữu và mode) rồi kiểm bằng venv vừa cài. Giữ các unit dừng nếu kiểm tra lỗi và làm bước 7.
+
+      ~~~sh
+      sudo cp -p /var/tmp/agentfleet-config/<ROLLOUT_ID>/listener.toml.new /etc/tg-triage/listener.toml
+      sudo /opt/agentfleet/listener/.venv/bin/python -m tg_triage check-config --config /etc/tg-triage/listener.toml --env-file /etc/agentfleet/tg-triage.env
+      ~~~
+
+   d. Kiểm bot, Admin và helper còn dừng, không còn phiên, rồi đưa socket mới lên. Driver đã chạy `daemon-reload` khi cài unit. Kiểm đường socket từ cấu hình đã stage và xác nhận cả hai giới hạn kết nối là 4. Nếu lỗi, làm bước 7 trước khi bật bất kỳ client nào.
+
+      ~~~sh
+      set -eu
+      for unit in tg-triage.service tg-triage-admin.service tg-triage-secretd.service tg-triage-codex-app.socket; do
+        test "$(systemctl show "$unit" -p ActiveState --value)" = inactive
+      done
+      sessions=$(systemctl list-units --no-legend --plain 'tg-triage-codex-app@*')
+      test -z "$sessions"
+      sudo systemctl start tg-triage-codex-app.socket
+      systemctl show tg-triage-codex-app.socket -p MaxConnections -p MaxConnectionsPerSource -p Listen
+      systemctl is-active tg-triage-codex-app.socket
+      test -S <SOCKET_TỪ_STAGED_CONFIG>
+      ~~~
+
+   e. Khôi phục các service ghi `active` trong `units.before`. Khởi động bot trước nếu trước đó chạy; đợi ít nhất 30 giây rồi kiểm `ActiveState=active`, `MainPID>0`, `NRestarts=0` và journal từ lúc start không có ` ERROR ` hay `Traceback`. Sau khi đạt, khởi động helper trước Admin nếu cả hai từng chạy. Nếu chỉ Admin từng chạy, dùng `systemctl start --job-mode=ignore-dependencies tg-triage-admin.service` để giữ helper dừng. Service vốn dừng vẫn dừng. Nếu không đạt, làm bước 7.
+
+6. **Hậu kiểm.** Chỉ đọc, chỉ đếm, mở DB `mode=ro` (hoặc bản sao); không in chat:
+
+   ~~~sh
+   sudo -u tglistener sqlite3 "file:/var/lib/agentfleet/tg/triage.sqlite3?mode=ro" \
+     "SELECT provider, role, outcome, count(*), sum(cost) FROM model_usage WHERE role IN ('decide','propose') AND ts > CAST(strftime('%s','now','-1 day') AS INTEGER) GROUP BY 1,2,3"
+   sudo -u tglistener sqlite3 "file:/var/lib/agentfleet/tg/triage.sqlite3?mode=ro" \
+     "SELECT m.provider, m.error_class, count(*) FROM classification_model_calls m JOIN classification_runs r USING(run_id) WHERE r.created_at > CAST(strftime('%s','now','-1 day') AS INTEGER) GROUP BY 1,2"
+   sudo journalctl -u tg-triage --since "-1h" | grep -c 'Assistant .* breaker open'
+   ~~~
+
+   Hàng `app_server` có `cost` 0 là đúng (gói OAuth không có bảng giá); hàng `deepseek` tính theo bảng giá DeepSeek. Admin hiện provider trước tên model ở từng lần gọi; hàng cũ chưa có provider hiện `router`, `deepseek` hoặc `app_server` suy từ link. Trong cửa sổ canary sau chuyển đã được Owner duyệt, nghiệm thu năm loại tin (chữ rõ ràng, thiếu thông tin, trùng ticket, có ảnh, tin chỉ có link) bằng tin do Owner cung cấp; không gửi tin test hay replay ticket thật khi Owner chưa đồng ý. Thử lỗi (cũng cần Owner đồng ý): tắt socket thì tin chữ phải chuyển sang DeepSeek, tin có ảnh phải chờ mà không mất lượt (WAIT_INFRA, tối đa 24 giờ).
+
+   Đọc `error_class` của lượt phân loại: `rate_limited` và `gate_busy` giữ ưu tiên của phân loại trên Code Repro (Code Repro không nhận ca mới tới khi tin chạy xong, hết hạn hoặc DeepSeek trả lời); `auth`, `unsupported`, `other`, breaker riêng, cap và thiếu consent **không** giữ ưu tiên và không tốn lượt, tin chờ tối đa 24 giờ rồi mới escalate. `model_refused` là từ chối theo nội dung (`cyberPolicy`, `misalignmentPolicyViolation`, `inferenceHookDenied`): đúng một lượt thất bại, không repair, không chuyển nhà cung cấp, không mở breaker. `other` có thể che từ chối nội dung (0.169.1 hạ `BioPolicy` và `InvalidPrompt` thành `other`): lượt dừng ngay, không gửi tin đó cho nhà cung cấp khác, không tốn lượt và không ghi breaker. **Dừng và báo Owner** khi có `auth` liên tiếp, `unsupported` lặp lại (sai model hoặc giao thức), `model_refused` hoặc `other` dồn vào một nhóm, `rate_limited` kéo dài, hoặc `gate_busy` thường xuyên.
+
+7. **Rollback ở cả hai cửa sổ.** Dùng cùng bản lưu từ 5a, kể cả khi rollback sau khi socket, bot hoặc Admin đã chạy ở 5d–5e. Trước khi driver đổi wheel, có thể bỏ lệnh rollback driver khi đã xác minh release và cấu hình cũ vẫn đang áp. Sau khi driver có thể đã đổi wheel (kể cả thất bại giữa chừng), cần rollback với `backup_path` đã xác minh từ driver. Không có backup và không chứng minh được release cũ còn nguyên thì giữ các unit dừng và báo Owner.
+
+   a. Dừng bot, Admin, helper và socket theo đúng khối dừng ở 5a, xác minh tất cả đã dừng và không còn phiên. Dùng `units.before` cũ, tuyệt đối không chụp lại trạng thái sau cutover.
+
+   b. Khi wheel đã đổi, xác minh `<LISTENER_BACKUP>/config.toml` bằng `cmp` với bản độc lập, rồi khôi phục release bằng driver. Driver thấy bot và web đã dừng nên không bật chúng. Giữ DB hiện hành.
+
+      ~~~sh
+      sudo /opt/agentfleet/listener/.venv/bin/python /srv/agentfleet-split/deploy/agentfleet_deploy.py --service listener --stage <LISTENER_STAGE> --rollback <LISTENER_BACKUP>
+      ~~~
+
+   c. So sánh TOML với bản độc lập; khôi phục bản độc lập bằng `cp -p` nếu khác. Kiểm lại byte, chủ sở hữu và mode. Chạy `check-config` bằng release vừa khôi phục. Giữ các unit dừng và báo Owner nếu một kiểm tra lỗi.
+
+      ~~~sh
+      set -eu
+      BACKUP_DIR=/var/backups/agentfleet-config/<ROLLOUT_ID>
+      if ! sudo cmp -s /etc/tg-triage/listener.toml "$BACKUP_DIR/listener.toml.before"; then
+        sudo cp -p "$BACKUP_DIR/listener.toml.before" /etc/tg-triage/listener.toml
+      fi
+      sudo cmp /etc/tg-triage/listener.toml "$BACKUP_DIR/listener.toml.before"
+      sudo stat -c '%U:%G %a %n' /etc/tg-triage/listener.toml "$BACKUP_DIR/listener.toml.before"
+      sudo /opt/agentfleet/listener/.venv/bin/python -m tg_triage check-config --config /etc/tg-triage/listener.toml --env-file /etc/agentfleet/tg-triage.env
+      ~~~
+
+   d. Khôi phục socket unit và template cũ từ `*.before` ở 5a (nếu tên nào trước đây không có trong `/etc/systemd/system` thì bỏ đúng file driver vừa cài ở đó). Chạy `systemctl daemon-reload`. Đối chiếu enablement với `socket-enablement.before` và trả về đúng trạng thái nếu driver đã đổi. Chỉ start socket nếu `units.before` ghi `active`, rồi kiểm socket của cấu hình cũ trước khi bật client. Nếu trước đây socket dừng thì giữ dừng.
+
+   e. Bật và kiểm sức khoẻ các service theo 5e, dùng trạng thái gốc trong `units.before`. Chỉ coi rollback hoàn tất khi TOML, release, socket và các service khớp bản ghi trước cutover.
+
+   Cột `classification_model_calls.provider` chỉ được thêm mới nên release cũ vẫn đọc DB bình thường. Bản cũ gọi lại 9router cho phân loại, nên cần `router-key` và quota 9router còn dùng được trước khi rollback.
 
 ## Subsequent deployment and recovery
 
@@ -1211,6 +1426,11 @@ for 24h after cutover; offline tests do not establish those production facts.
 
 | Ngày | Thay đổi |
 |---|---|
+| 2026-12-09 (GATE 0b vòng 3) | Replay dựng cohort theo lô và giữ `input_not_provable` ngoài mọi cổng. `--diagnostic-reconstructed` là chế độ chẩn đoán riêng. |
+| 2026-12-10 (GATE 0b closeout) | Audit lịch sử thiếu bằng chứng để so đầu vào. Cổng replay báo thiếu mẫu trước khi gửi. Lượt PR-2 dùng cổng synthetic 15 ca đã đóng băng và cửa sổ App Server độc quyền, giữ canary/drill sau chuyển riêng. |
+| 2026-12-09 (GATE 0b vòng 2) | Mục "Chuyển phân loại tin": lệnh preflight dùng đúng layout stage (`<LISTENER_STAGE>/source/scripts`, `source/listener`, không có `.venv`) với interpreter production và `PYTHONPATH` của mã ứng viên; mã riêng cho từng lần chuyển (`<ROLLOUT_ID>`) cho backup cấu hình, cấu hình stage (thư mục `0750 root:tglistener`) và bản sao DB (thư mục `0700 tglistener`); replay mô tả cohort có bằng chứng, hạn chót riêng cho từng lô, lô đã gửi và lô chấm được, `--strict-history`, dòng tóm tắt mỗi pass và `--compare` quyết mã thoát sau cả hai pass; lúc đổi socket dừng Admin (driver bật lại nó) và kiểm lại không còn phiên ngay trước restart; rollback khi bot đã dừng kiểm cấu hình cũ, kiểm socket, khởi động bot bằng systemd và đọc sức khoẻ. |
+| 2026-12-08 (GATE 0b vòng 1) | Mục "Chuyển phân loại tin": lưu cấu hình cũ ra thư mục riêng của root trước khi đổi (`cp -p`, SHA-256, độc lập với wheel và backup của driver); smoke `--decide` đọc socket, workspace và model từ `<STAGED_CONFIG>`, thoát 0 chỉ khi parser và guard production nhận đúng một group `CHAT`; replay đếm theo lô duy nhất, có bước `--cohort-only`, `--min-samples` và `--min-agreement` do Owner chốt, file kết quả luôn mới; trình tự chuyển dừng bot trước để driver không khởi động bot, áp cấu hình mới sau backup của driver rồi mới restart socket và khởi động bot; rollback đối chiếu cấu hình với bản độc lập. |
+| 2026-12-08 (C) | Thêm mục "Chuyển phân loại tin (Assistant) sang App Server": kiểm `[assistant.app_server]`, `MaxConnections=4`, smoke `--decide`, replay trên bản sao với `--confirm-remote` và ngưỡng do Owner chốt, hậu kiểm provider/usage, điều kiện dừng và rollback bằng release trước. |
 | 2026-12-08 | Thêm mục "Cổng phiên App Server": khoá phiên chống hai tiến trình CLI cùng làm mới token, lỗi `-32050`, thử lại của Code Repro và `code_repro_busy` của `codex-auth`. |
 | 2026-12-07 23:50 | Thêm hướng dẫn khi Admin từ chối chạy thử do có phiên Code Repro hoặc truy vấn systemd lỗi, và ghi rõ khoảng chồng lấn còn lại. |
 | 2026-12-07 23:08 | Cập nhật hiệu lực theo ca khi sửa danh sách, cách lưu lại mặc định, thời gian giữ khóa và quota dùng chung. |

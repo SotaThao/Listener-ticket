@@ -19,7 +19,6 @@ from collections import Counter
 from functools import lru_cache, partial
 import json
 import math
-import os
 import re
 import struct
 from pathlib import Path
@@ -38,10 +37,11 @@ from router_usage import RouterUsageError, UsageWindow, add_db_argument, billing
 from tg_triage import router_transport
 from tg_triage.__main__ import _load_assistant_pack, _load_decision_rules
 from tg_triage.assistant_contract import GUARDS, DecideRuntime, GuardContext
+from tg_triage.classification_log import call_provider_label
 from tg_triage.assistant_errors import ToolDenied
 from tg_triage.assistant_extractor import AssistantExtractor, batch_fingerprint
 from tg_triage.assistant_local import LocalReader
-from tg_triage.config import (AssistantConfig, Config, ModelConfig, OllamaConfig,
+from tg_triage.config import (AssistantAppServerConfig, AssistantConfig, Config, ModelConfig, OllamaConfig,
                              ProxyConfig, TelegramConfig, _assistant_token, assistant_models,
                              load_config)
 from tg_triage.decision_rules import CodeFacts
@@ -196,8 +196,7 @@ def load_pack(authority, pack_mode='full'):
 
 
 def offline_config(path):
-    env = dict(os.environ, TG_TRIAGE_MODE='dry-run', TG_API_ID='1', TG_API_HASH='0' * 32, GH_TOKEN='')
-    config = load_config(path, environ=env)
+    config = load_config(path, validate_only=True)
     repos = config.assistant.github_repos
     return replace(config, gh_repo=repos[0]) if not config.gh_repo and len(repos) == 1 else config
 
@@ -217,11 +216,13 @@ def rule_lookup(db_path, pack_text, snapshot):
     return frozenset(ids | {'F1', 'F2', 'F3', 'F4', 'F5', 'F6'}), lookup
 
 
-def decide_job(config, snapshot, rules, sources, *, images=None, reply_targets=None):
+def decide_job(config, snapshot, rules, sources, *, images=None, reply_targets=None, read_context=()):
     sources = tuple(sources)
     images = images or {}
+    read_context = tuple(read_context)
     bodies = []
-    partition_and_extract(_BodyProvider(), snapshot, sources, images=images, body_out=bodies)
+    partition_and_extract(_BodyProvider(), snapshot, sources, images=images, body_out=bodies,
+                          read_context=read_context)
     if not bodies:
         raise FixtureError('Batch cannot be serialized within the extraction packet budget')
     body = bodies[0]
@@ -243,27 +244,33 @@ def decide_job(config, snapshot, rules, sources, *, images=None, reply_targets=N
                        seen_image_ids=frozenset(images),
                        append_confidence=config.assistant.append_confidence)
     return dict(sources=sources, snapshot=snapshot,
-                data=dict(body=body, images=images, documents=[], read_context=()),
+                data=dict(body=body, images=images, documents=[], read_context=read_context),
                 fingerprint=batch_fingerprint(sources), id_space='message', topic_id=None,
                 chat_id=chat_id, guard_ctx=ctx, code_precheck=None, log_thread_id=None,
-                deadline=time.monotonic() + config.assistant.turn_deadline_s)
+                deadline=time.monotonic() + config.assistant.turn_deadline_s,
+                # The turn budget, so that each batch gets a deadline of its own when it STARTS (see `decide_result`).
+                deadline_s=config.assistant.turn_deadline_s)
 
 
 class _PacedLimiter:
-    def __init__(self, limiter):
+    def __init__(self, limiter, *, clock=time.monotonic, sleep=time.sleep):
         self.limiter = limiter
+        self.clock = clock
+        self.sleep = sleep
 
-    def try_acquire(self):
-        while not self.limiter.try_acquire():
-            time.sleep(.1)
-        return True
+    def acquire_until(self, deadline):
+        while (remaining := deadline - self.clock()) > 0:
+            if self.limiter.try_acquire():
+                return
+            self.sleep(min(.1, remaining))
+        raise router_transport.RouterError('transient', host_deadline=True)
 
 
-def real_decide_runtime(config, store, pack_text, *, chat=None, core_pack=None) -> DecideRuntime:
+def real_decide_runtime(config, store, pack_text, *, chat=None, bind=None, core_pack=None) -> DecideRuntime:
     if not callable(getattr(AssistantExtractor, 'decide', None)):
         raise DecideRuntimeUnavailable('AssistantExtractor.decide is unavailable until T2 is integrated')
-    runtime = AssistantExtractor(config, store, pack_text, chat=chat, core_pack=core_pack)
-    runtime.limiter = _PacedLimiter(runtime.limiter)
+    runtime = AssistantExtractor(config, store, pack_text, bind=bind, chat=chat, core_pack=core_pack)
+    runtime.pace_app_server = _PacedLimiter(runtime.limiter, clock=runtime.clock).acquire_until
     return runtime
 
 
@@ -274,6 +281,11 @@ def decide_runtime(config, store, pack, factory, **kwargs):
 
 
 def decide_result(runtime: DecideRuntime, store, job):
+    job = dict(job, _sent_calls=0)
+    if 'deadline_s' in job:
+        # A job is built long before it runs (a whole cohort is serialized first): its deadline starts now, on the
+        # runtime's own clock, so a batch is never expired by the time the batches before it used.
+        job = dict(job, deadline=getattr(runtime, 'clock', time.monotonic)() + job['deadline_s'])
     started = time.monotonic()
     groups, run_id, outcome = runtime.decide(job)
     latency = round((time.monotonic() - started) * 1000)
@@ -284,9 +296,10 @@ def decide_result(runtime: DecideRuntime, store, job):
             'SELECT * FROM classification_runs WHERE run_id=?', (run_id,)).fetchone()
         if row is not None:
             audit = dict(row)
-        calls = [dict(call) for call in store.connection.execute(
-            'SELECT link, model, error_class, prompt_tokens, completion_tokens, cached_tokens, latency_ms '
-            'FROM classification_model_calls WHERE run_id=? ORDER BY seq', (run_id,))]
+        calls = [dict(call, provider=call_provider_label(call['provider'], call['link']))
+                 for call in store.connection.execute(
+                     'SELECT link, provider, model, error_class, prompt_tokens, completion_tokens, cached_tokens, '
+                     'latency_ms FROM classification_model_calls WHERE run_id=? ORDER BY seq', (run_id,))]
         for (encoded,) in store.connection.execute(
                 "SELECT result_json FROM classification_tool_calls WHERE run_id=? AND tool='get_rule' ORDER BY seq",
                 (run_id,)):
@@ -307,7 +320,9 @@ def decide_result(runtime: DecideRuntime, store, job):
     if not guards and outcome == 'guard':
         guard = audit.get('error_class') or audit.get('decision_rule')
         guards.append(guard if guard in GUARDS else 'unknown_guard')
-    return groups or [], dict(outcome=outcome, calls=calls, guard_violations=guards,
+    return groups or [], dict(outcome=outcome, error_class=audit.get('error_class'), calls=calls,
+        sent_calls=job['_sent_calls'],
+        guard_violations=guards,
         model_calls=audit.get('model_calls', len(calls)), model=audit.get('model'),
         tokens_in=sum(call['prompt_tokens'] or 0 for call in calls) if calls else audit.get('tokens_in', 0),
         tokens_out=sum(call['completion_tokens'] or 0 for call in calls) if calls else audit.get('tokens_out', 0),
@@ -467,6 +482,22 @@ def evaluate_decide_case(runtime, config, store, snapshot, rules, row, index):
         pack_fingerprint=store.assistant_pack_fingerprint, **metrics)
 
 
+# The eval sends only the synthetic fixture rows of the decision table (no chat, no real image) to the router the
+# operator named, so consent is declared here, once and in the open, instead of inherited from a production config.
+# Without it AssistantExtractor drops every link before the injected transport is called and the run would report
+# mass failures without having judged a model. Production code never builds a router chat: this tool owns it.
+FIXTURE_MODEL = ModelConfig(fallback='none', cloud_consent=True, cloud_image_consent=True)
+
+
+def _require_usable_link(runtime, authority):
+    """Fail before the first case when the fixture config leaves the runtime with no link to call."""
+    if authority != 'decide':
+        return
+    usable = getattr(runtime, '_app_usable', None)  # an injected fake runtime owns its own links
+    if usable is not None and not usable(False, deciding=True):
+        raise ValueError('eval fixture consent is missing: the decide runtime has no usable link')
+
+
 def run_eval(*, router_url, key_file, output, models=None, chat=None, authority='propose',
              runtime_factory=None, pack_mode='full', append_output=False, router_usage_db=None):
     validate_base_url(router_url)
@@ -480,8 +511,10 @@ def run_eval(*, router_url, key_file, output, models=None, chat=None, authority=
     selected = assistant_models(list(models or AssistantConfig.models))
     window = UsageWindow.from_db(router_usage_db, output=output)
     usage = window.usage
+    # The extractor no longer builds a router chat: this offline tool owns its transport.
+    chat = chat or partial(router_transport.chat, router_url, key)
     if usage is not None:
-        chat = window.wrap(chat or partial(router_transport.chat, router_url, key))
+        chat = window.wrap(chat)
     rows = []
     with tempfile.TemporaryDirectory(prefix='assistant-p8-') as directory:
         db = str(Path(directory) / 'examples.db')
@@ -490,13 +523,19 @@ def run_eval(*, router_url, key_file, output, models=None, chat=None, authority=
             store.assistant_pack_fingerprint = pack.fingerprint
             config = Config('dry-run', TelegramConfig('unused', (), 0, ProxyConfig()),
                 OllamaConfig('http://127.0.0.1:11434', 'unused', 1, .7), 1, db, 1, '0'*32,
-                model=ModelConfig(fallback='none'),
+                model=FIXTURE_MODEL,
                 gh_repo='example/p8' if authority == 'decide' else '',
                 assistant=AssistantConfig(enabled=True, mode='live' if authority == 'decide' else 'shadow',
                     authority=authority, pack_mode=pack_mode, router_base_url=router_url,
-                    router_key_file=str(key_path), router_key=key, models=selected))
+                    router_key_file=str(key_path), router_key=key, models=selected,
+                    # The decide turn has ONE link, named by `app_server.model`. In this offline tool that link runs
+                    # over the router transport the operator gave, so it is the PRIMARY model of `--models` (the
+                    # first of the ordered pair); the empty default would send no model name at all.
+                    app_server=AssistantAppServerConfig(model=selected[0]) if authority == 'decide'
+                    else AssistantAppServerConfig()))
             if authority == 'decide':
                 runtime = decide_runtime(config, store, pack, runtime_factory, chat=chat)
+                _require_usable_link(runtime, authority)
                 rules = rule_lookup(db, pack.text, snapshot)
             else:
                 runtime = _EvalExtractor(config, store, pack.text, chat=chat)

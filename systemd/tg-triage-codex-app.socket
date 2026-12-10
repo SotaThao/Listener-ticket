@@ -14,10 +14,13 @@ SocketUser=codexapp
 SocketGroup=tgcodex
 SocketMode=0660
 DirectoryMode=0750
-# The bot runs one Code Repro case at a time. Two leaves room for a retry
-# that overlaps a connection the bot has just closed.
-MaxConnections=2
-MaxConnectionsPerSource=2
+# Two clients share this account now: one Code Repro case and one classification turn at a time, plus room
+# for a retry that overlaps a connection the bot has just closed. More sessions at once make a token refresh
+# race more likely, so every session goes through the A2 session gate in codex_app_relay.py: it is shared
+# while the access token is far from expiry and exclusive near a refresh (see the session gate section of
+# deploy/README.md). Raise these only together with that gate.
+MaxConnections=4
+MaxConnectionsPerSource=4
 
 [Install]
 WantedBy=sockets.target

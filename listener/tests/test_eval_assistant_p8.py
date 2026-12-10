@@ -1,4 +1,5 @@
 import contextlib
+from dataclasses import replace
 import importlib.util
 import io
 import json
@@ -231,6 +232,65 @@ class EvalAssistantP8Tests(unittest.TestCase):
                                          '--key-file', '/abs/key', '--output', 'unused']), 2)
         self.assertNotIn('secret-key', buffer.getvalue())
 
+    def _decide_eval(self, module, **options):
+        """One synthetic decide case through the REAL decide runtime, over an injected fake router transport."""
+        from tg_triage.assistant_contract import CONTRACT
+        snapshot = _load_decision_rules()
+        row = module.cases(snapshot)[0]
+        sent = []
+
+        def chat(model, messages, **kwargs):
+            sent.append((model, kwargs.get('tools')))
+            group = dict(message_ids=[1], state='CHAT', rule='R7', template=None, issue=None, target=None,
+                         relation=None, question=None, refs=[], confidence=.9, reasoning_summary='fixture')
+            return RouterReply(json.dumps(dict(contract=CONTRACT, groups=[group])), (), 'stop', 7, 3, None, 0,
+                               model, 1)
+        with tempfile.TemporaryDirectory() as directory:
+            key = Path(directory) / 'key'
+            key.write_text('fixture-key', encoding='utf-8')
+            key.chmod(0o600)
+            output = Path(directory) / 'p8.jsonl'
+            with patch.object(module, 'cases', return_value=(row,)), contextlib.redirect_stdout(io.StringIO()):
+                rows = module.run_eval(router_url='http://127.0.0.1:20128/v1', key_file=key, output=output,
+                                       chat=chat, authority='decide', **options)
+        return rows, sent
+
+    def test_decide_eval_round_trips_through_the_real_runtime_with_a_fake_transport(self):
+        module = self.module()
+        rows, sent = self._decide_eval(module)
+        self.assertEqual(len(rows), 1)
+        self.assertTrue(sent, 'the injected transport was never called: the fixture was dropped before the model')
+        self.assertEqual(rows[0]['actual_state'], 'CHAT')  # the transport's answer came back as a decision
+        self.assertGreaterEqual(rows[0]['model_calls'], 1)
+        self.assertNotEqual(rows[0].get('error_class'), 'cloud_consent')
+
+    def test_decide_eval_sends_the_cli_primary_model_never_an_empty_one(self):
+        module = self.module()
+        for models in (None, ['cx/model-a', 'ag/model-b']):
+            with self.subTest(models=models):
+                rows, sent = self._decide_eval(module, **({} if models is None else {'models': models}))
+                expected = (module.AssistantConfig.models if models is None else models)[0]
+                self.assertTrue(sent)
+                self.assertEqual({model for model, _ in sent}, {expected})  # the exact name, on every call
+                self.assertTrue(all(model for model, _ in sent))
+
+    def test_decide_eval_rejects_a_bad_model_list_early_with_a_clear_error(self):
+        module = self.module()
+        for models in (['', 'cx/model-b'], ['model-a', 'cx/model-b'], ['cx/model-a']):
+            with self.subTest(models=models), self.assertRaises(Exception) as caught:
+                self._decide_eval(module, models=models)
+            self.assertIn('models', str(caught.exception).lower())
+
+    def test_decide_eval_fixture_consent_is_declared_and_its_absence_fails_before_any_case(self):
+        module = self.module()
+        self.assertTrue(module.FIXTURE_MODEL.cloud_consent and module.FIXTURE_MODEL.cloud_image_consent)
+        without = module.replace(module.FIXTURE_MODEL, cloud_consent=False) if hasattr(module, 'replace') else None
+        self.assertIsNotNone(without)
+        sent = []
+        with patch.object(module, 'FIXTURE_MODEL', without):
+            with self.assertRaisesRegex(ValueError, 'fixture consent'):
+                self._decide_eval(module)
+
     def test_decide_compares_directly_and_uses_audit_metrics(self):
         module = self.module()
         snapshot = _load_decision_rules()
@@ -338,9 +398,9 @@ class EvalAssistantP8Tests(unittest.TestCase):
             class FakeRuntime:
                 def decide(self, job):
                     requested.append(tuple(message.message_id for message in job['sources']))
-                    decision = GroupDecision(requested[-1], 'APPEND', 'R6', None, None,
-                                             {'number': 42, 'repo': 'sandbox/triage'}, None,
-                                             None, (), .9, '', job['chat_id'])
+                    job['_sent_calls'] += 1
+                    decision = GroupDecision(requested[-1], 'CHAT', 'R7', None, None,
+                                             None, None, None, (), .9, '', job['chat_id'])
                     return [decision], None, 'done'
 
             return FakeRuntime()
@@ -350,44 +410,46 @@ class EvalAssistantP8Tests(unittest.TestCase):
             output = Path(directory) / 'result.jsonl'
             store = Store(str(source))
             try:
-                older, latest = helpers.message(10), helpers.message(11, text='xin chào', reply_to_id=10)
-                discarded = helpers.message(12, text='speculative parent pull')
-                for message, state in ((older, 'APPEND'), (latest, 'APPEND'), (discarded, 'SUPERSEDED')):
+                # Reconstruct the CHAT fixture for diagnostics; no recorded row has complete input evidence.
+                older = helpers.message(10)
+                latest = helpers.message(11, text='xin chào', chat_id=older.chat_id - 11)
+                discarded = helpers.message(12, text='speculative parent pull', chat_id=older.chat_id - 12)
+                for message, state in ((older, 'APPEND'), (latest, 'CHAT'), (discarded, 'SUPERSEDED')):
                     store.enqueue(message)
                     with store.connection:
                         store.connection.execute(
                             """INSERT INTO classification_runs
                                (created_at, turn_key, phase, batch_fingerprint, chat_id, message_ids,
-                                id_space, rules_fingerprint, final_state, ticket_ref)
-                               VALUES (0, 'test', 'extract', 'batch', ?, ?, 'message', 'rules', ?, ?)""",
-                            (message.chat_id, json.dumps([message.message_id]), state,
-                             'https://github.com/sandbox/triage/issues/42' if state == 'APPEND' else None))
+                                id_space, rules_fingerprint, final_state, image_ids, outcomes_json)
+                               VALUES (0, 'test', 'assistant_decide', ?, ?, ?, 'message', ?, ?, '[]', '[]')""",
+                            ('batch-%d' % message.message_id, message.chat_id, json.dumps([message.message_id]),
+                             _load_decision_rules().fingerprint, state))
             finally:
                 store.close()
             original = source.read_bytes(), source.stat().st_mtime_ns
             report = io.StringIO()
             run_replay = replay.run_replay
-            with (patch.object(replay.p8, 'offline_config', return_value=helpers.config()),
+            config = helpers.config()
+            with (patch.object(replay.p8, 'offline_config',
+                               return_value=replace(config, assistant=replace(config.assistant, pack_mode='core'))),
                   contextlib.redirect_stdout(report)):
                 with patch.object(replay, 'run_replay',
                                   side_effect=lambda **options: run_replay(**options, runtime_factory=factory)):
                     self.assertEqual(replay.main(['--db', str(source), '--config', 'unused.toml', '--limit', '2',
-                                                  '--out', str(output), '--pack-mode', 'core']), 0)
-                skipped, row = map(json.loads, output.read_text(encoding='utf-8').splitlines())
+                                                  '--out', str(output), '--diagnostic-reconstructed']), 0)
+                row, closing = map(json.loads, output.read_text(encoding='utf-8').splitlines())
+                self.assertEqual((closing['pass_summary'], closing['status']), (True, 'complete'))
                 with self.assertRaises(replay.ReplayInputError):
                     replay.run_replay(db=source, config='unused.toml', out=source, runtime_factory=factory)
             self.assertEqual((source.read_bytes(), source.stat().st_mtime_ns), original)
             self.assertEqual({item.name for item in source.parent.iterdir()}, {source.name, output.name})
-            self.assertEqual(list(map(json.loads, output.read_text(encoding='utf-8').splitlines())), [skipped, row])
-        self.assertEqual(requested, [(11,)])
-        self.assertEqual(('SUPERSEDED', 'superseded', False),
-                         (skipped['expected_state'], skipped['skipped'], skipped['comparable']))
-        self.assertTrue(row['passed'])
-        self.assertTrue(row['ticket_ref_agrees'])
-        self.assertTrue(row['creation_agrees'])
-        self.assertIn('APPEND\t1', report.getvalue())
-        self.assertIn('Superseded batches 1/2', report.getvalue())
-        self.assertNotIn('SUPERSEDED\t', report.getvalue())
+            self.assertEqual(list(map(json.loads, output.read_text(encoding='utf-8').splitlines())), [row, closing])
+        self.assertEqual(requested, [(11,)])  # the superseded batch and the APPEND baseline are not replayed
+        self.assertTrue(row['diagnostic_passed'])
+        self.assertFalse(row['comparable'])
+        self.assertIn('append_needs_ticket_evidence\t1', report.getvalue())
+        self.assertIn('superseded\t1', report.getvalue())
+        self.assertIn('selected\t1', report.getvalue())
 
     def test_probe_repeats_each_link_and_never_prints_key_even_on_error(self):
         probe = self.module('probe-prompt-cache.py')

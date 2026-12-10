@@ -1,12 +1,14 @@
 """Exact source fixture allowlists for the commit-bound package stage."""
 
 import subprocess
+import sys
 import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 
-from . import build_wheel
+from . import agentfleet_deploy, build_wheel
 
 
 LISTENER_FIXTURES = (
@@ -17,6 +19,13 @@ LISTENER_FIXTURES = (
     'systemd/tg-triage-codex-app.socket',
     'systemd/tg-triage-codex-app@.service',
     'systemd/tg-triage.service.d/codex-app.conf',
+    # Loaded from the stage root by the assistant tests (smoke, replay, eval, and what they import).
+    'scripts/app-server-smoke.py',
+    'scripts/replay-assistant-decide.py',
+    'scripts/eval-assistant-p8.py',
+    'scripts/pr2-assistant-acceptance.py',
+    'scripts/router_usage.py',
+    'scripts/probe-prompt-cache.py',
     'scripts/export-published-evidence.py',
 )
 UNRELATED_SCRIPT = 'scripts/unrelated.py'
@@ -91,3 +100,39 @@ class StageRootFixtureTests(unittest.TestCase):
         archive = self.git('archive', '--format=tar', commit, 'nailhub', LISTENER_FIXTURES[-1])
         with self.assertRaisesRegex(ValueError, 'Unexpected source archive path'):
             build_wheel.archive_sources(archive, 'nailhub', commit)
+
+    def test_the_assistant_scripts_are_optional_listener_only_fixtures(self):
+        listener = set(build_wheel.OPTIONAL_TEST_ROOT_FILES['listener'])
+        self.assertTrue(set(LISTENER_FIXTURES) <= listener)
+        self.assertTrue(listener.isdisjoint(build_wheel.TEST_ROOT_FILES['listener']))  # never required
+        self.assertTrue(set(build_wheel.OPTIONAL_TEST_ROOT_FILES['nailhub']).isdisjoint(LISTENER_FIXTURES))
+        # A commit that has only some of them (an older release) still stages and verifies.
+        self.file('scripts/app-server-smoke.py', 'only one script\n')
+        commit = self.commit()
+        stage = self.root / 'partial-stage'
+        manifest = build_wheel.build_stage('listener', stage, repo=self.repo, commit=commit)
+        self.assertEqual(build_wheel.verify_stage(stage, 'listener'), manifest)
+        self.assertIn('scripts/app-server-smoke.py', manifest['source_files'])
+        self.assertNotIn('scripts/replay-assistant-decide.py', manifest['source_files'])
+
+    def test_driver_discovers_tests_that_read_exact_stage_root_fixtures(self):
+        for name in LISTENER_FIXTURES:
+            self.file(name, 'staged fixture\n')
+        self.file(UNRELATED_SCRIPT, 'not needed by the Listener stage\n')
+        self.file('listener/tests/__init__.py', '')
+        paths = repr(LISTENER_FIXTURES)
+        self.file('listener/tests/test_root_files.py',
+                  f'import unittest\nfrom pathlib import Path\n'
+                  f'class TestStage(unittest.TestCase):\n'
+                  f'    def test_fixtures(self):\n'
+                  f'        root = Path(__file__).resolve().parents[2]\n'
+                  f'        for name in {paths}:\n'
+                  f'            self.assertEqual((root / name).read_text(), "staged fixture\\n")\n'
+                  f'        self.assertFalse((root / {UNRELATED_SCRIPT!r}).exists())\n')
+        stage = self.root / 'stage'
+        manifest = build_wheel.build_stage('listener', stage, repo=self.repo, commit=self.commit())
+        self.assertEqual(build_wheel.verify_stage(stage, 'listener'), manifest)
+        settings = SimpleNamespace(stage=stage, service='listener', python=sys.executable)
+        result = agentfleet_deploy.Deployment(settings).test_package()
+        self.assertTrue(result['passed'])
+        self.assertTrue(any('Ran 1 test' in line for line in result['tail']))

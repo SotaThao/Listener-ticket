@@ -966,7 +966,38 @@ def _make_repro_worker(config, pipeline, client, loop, on_terminal, arbiter, git
         turn = partial(run_turn, chat=bind_repro_chat(config, arbiter, pipeline.store))
     return ReproWorker(config, pipeline.store, run_turn=turn,
                        knowledge_loader=load_knowledge, git=shutil.which("git") or "", git_home=git_home,
-                       on_terminal=on_terminal, image_loader=image_loader, ticket_loader=ticket_loader)
+                       on_terminal=on_terminal, image_loader=image_loader, ticket_loader=ticket_loader,
+                       start_gate=_repro_start_gate(getattr(pipeline, "assistant_runtime", None)),
+                       admit_gate=_repro_admit_gate(getattr(pipeline, "assistant_runtime", None)))
+
+
+def _repro_start_gate(assistant_runtime, quota=None, clock=time.monotonic):
+    """Whether Code Repro may start a case on the shared ChatGPT quota (the `app_server` transport only).
+
+    Classification has priority: no new case while a message waits on the App Server or while a usage
+    limit cools down. The waiting set is pruned first, so a message that finished or expired (24 h) while
+    nobody looked cannot hold the priority."""
+    from .app_server_quota import QUOTA
+
+    shared = quota or getattr(assistant_runtime, "quota", None) or QUOTA
+
+    def may_start():
+        if assistant_runtime is not None:
+            assistant_runtime.prune_pending()
+        return shared.repro_may_start(clock())
+
+    return may_start
+
+
+def _repro_admit_gate(assistant_runtime, quota=None, clock=time.monotonic):
+    """The pure in-transaction admission of Code Repro: one atomic read of the shared quota, nothing else.
+
+    No pruning and no other lock here (it runs while the claim transaction is open); the pre-check
+    (`_repro_start_gate`) already pruned just before."""
+    from .app_server_quota import QUOTA
+
+    shared = quota or getattr(assistant_runtime, "quota", None) or QUOTA
+    return lambda: shared.admit_repro(clock())
 
 
 async def _supervise_repro(repro, stop):

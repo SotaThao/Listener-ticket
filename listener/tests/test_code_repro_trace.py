@@ -185,6 +185,15 @@ class StepTests(TraceBase):
                           second['prompt_tokens']), (2, 'transient', None, None, 0))
         self.assertEqual(self.run_row()['model_calls'], 2)
 
+    def test_every_model_call_row_names_the_provider_that_ran_it(self):
+        opened = self.open()
+        opened.seed_step()
+        opened.model_call('gpt-x', started_at=2.0, reply=reply())  # the router transport
+        opened.model_call('gpt-x', started_at=3.0, reply=reply(), provider='codex_app_server')
+        rows = self.rows('classification_model_calls', 'seq')
+        self.assertEqual([(row['link'], row['provider']) for row in rows],
+                         [('listener', None), ('router', 'router'), ('codex_app_server', 'app_server')])
+
     def test_a_model_call_without_a_provider_uses_the_router_link(self):
         self.open().model_call('gpt-x', started_at=1.0, reply=reply())
         self.assertEqual(self.rows('classification_model_calls')[0]['link'], 'router')

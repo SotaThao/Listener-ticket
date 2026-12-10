@@ -369,8 +369,10 @@ class ReproTrace:
                 self._provider = _token(provider) or self._provider
                 self._model = details.get('model') or self._model
                 self._effort = _token(effort)
-            log.record_model_call(self._store, self.run_id, seq, link=link,
-                                  started_at=self._when(started_at), **details)
+            # The provider that ran the call (the trace names the App Server link `codex_app_server`).
+            log.record_model_call(self._store, self.run_id, seq, link=link, provider=(
+                'app_server' if link == 'codex_app_server' else link if link != 'listener' else None),
+                started_at=self._when(started_at), **details)
             self._touch()
         except Exception as error:
             _failed(error)

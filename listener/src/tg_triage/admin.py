@@ -26,7 +26,7 @@ from importlib import resources
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import secret_ipc
+from . import classification_log, secret_ipc
 from .assistant_contract import PHASE_DECIDE
 from .codex_app_relay import EFFORT_VALUES
 from .codex_model import CODEX_MODEL_NAME, format_choice, parse_choice
@@ -461,7 +461,10 @@ def _steps(models, tools):
     steps = []
     for row in models:
         raw_calls = row["tool_calls_json"]
+        # `provider` is absent from a database that was never migrated, and NULL on older rows: derive a label.
+        stored = row["provider"] if "provider" in row.keys() else None
         steps.append(dict({key: row[key] for key in MODEL_FIELDS},
+                          provider=classification_log.call_provider_label(stored, row["link"]),
                           kind="model", tool_calls=_parse_json(raw_calls, invalid=raw_calls)))
     for row in tools:
         tool = dict(row)

@@ -68,10 +68,18 @@ class DeadlineHTTPS(PinnedHTTPS):
 
 
 def complete(provider, base_url, model, messages, schema, *, key='', timeout=20,
-             max_output=2048, think=False, usage_sink=None):
+             max_output=2048, think=False, usage_sink=None, on_request_sent=None):
     deadline = time.monotonic()+timeout
     connection = response = watchdog = None
+    writing = False
     expired = threading.Event()
+
+    def transport_error(code):
+        error = ProviderError(code)
+        if writing:
+            error.send_status = 'unknown'
+        return error
+
     try:
         u = urlsplit(base_url)
         if (provider not in PROVIDERS or not u.hostname or u.username or u.password or u.query or u.fragment
@@ -141,7 +149,11 @@ def complete(provider, base_url, model, messages, schema, *, key='', timeout=20,
         watchdog.daemon=True
         watchdog.start()
         sock.settimeout(_remaining(deadline))
+        writing = True
         connection.request('POST',path,json.dumps(body).encode(),headers)
+        writing = False
+        if on_request_sent is not None:
+            on_request_sent()
         response=connection.getresponse()
         if response.status!=200:
             raise ProviderError({401:'auth_failed',403:'auth_failed',404:'model_not_found',429:'rate_limited'}.get(response.status,'provider_failed'))
@@ -171,11 +183,11 @@ def complete(provider, base_url, model, messages, schema, *, key='', timeout=20,
     except ProviderError:
         raise
     except (TimeoutError,socket.timeout):
-        raise ProviderError('timeout') from None
+        raise transport_error('timeout') from None
     except (ValueError,KeyError,TypeError):
         raise ProviderError('invalid_json') from None
     except Exception:
-        raise ProviderError('timeout' if expired.is_set() else 'provider_failed') from None
+        raise transport_error('timeout' if expired.is_set() else 'provider_failed') from None
     finally:
         if watchdog:
             watchdog.cancel()

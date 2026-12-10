@@ -124,23 +124,38 @@ retention_days = 90
 # Assistant is disabled when these keys are absent. Shadow records only; live replaces extraction.
 # enabled = false
 # mode = "shadow" # shadow | live
+# Classification (authority = "decide") runs on the Codex App Server, then DeepSeek (text only). It does not
+# call the router. Text needs model.cloud_consent; images also need model.cloud_image_consent.
+# The two keys below are read only by Code Repro with transport = "router" (the Phase 5a rollback path); with
+# transport = "app_server" the loader warns that they are deprecated.
 # router_base_url = "http://127.0.0.1:20128/v1" # loopback HTTP only
-# Set router-key in the secrets directory. Required in assistant live mode; optional in shadow.
+# Set router-key in the secrets directory. Required only when code_repro.enabled and transport = "router".
 # models = ["ag/gemini-3.8-flash-medium", "cx/gpt-6.1-sol"]
-# gemini_timeout_s = 75
-# gpt_timeout_s = 65
+# gemini_timeout_s = 75 # retired with the router pair; still accepted
+# gpt_timeout_s = 65 # retired with the router pair; still accepted
 # deepseek_timeout_s = 40
 # turn_deadline_s = 180
 # max_calls_per_minute = 20
 # queue_max = 200
-# daily_cap = 0 # off; counts model calls, not batches
+# daily_cap = 0 # off; counts DeepSeek calls, not batches (App Server calls: [assistant.app_server] daily_cap)
 # Set assistant-github-token in the secrets directory (optional). A separate read-only token is
 # recommended, but reusing the gh-token value is allowed (Owner decision 2026-11-27).
 # github_repos = ["owner/repository"]
 # max_tool_calls = 8 # 1..8; cannot raise the hard limit.
 
+# Classification over the Codex App Server. It shares the relay socket, the workspace and the OAuth account
+# with [code_repro.app_server] (set socket and workspace there). `model` is required when authority = "decide".
+# [assistant.app_server]
+# model = "" # 1..128 of A-Za-z0-9._:- ; no reasoning effort is sent. Required for authority = "decide". For the propose,
+# # shadow and topic_ref turns an explicit model opens the App Server as their primary link (with consent); with
+# # none, they use only the consented DeepSeek fallback. Rollout must set it.
+# link_timeout_s = 120 # above 25 (the handshake budget), at most 180 (turn_deadline_s)
+# max_images = 4 # integer 0..4; a case whose images do not all fit is not sent to this link
+# daily_cap = 0 # off; counts this link's calls per local day
+
 # Code Repro model transport. "router" (default) uses the assistant router. "app_server" uses a
 # Codex App Server socket on this Linux host; it needs no router-key. Uncomment both tables to switch.
+# Classification does not follow this key: it always uses [assistant.app_server].
 # [code_repro]
 # transport = "router" # "router" | "app_server"
 # [code_repro.app_server]

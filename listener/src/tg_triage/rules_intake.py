@@ -2007,6 +2007,8 @@ def _decide_batch(pipeline, sources, batch_id, proofs, documents, images, contex
         id_space='message', topic_id=batch_id, chat_id=chat_id, guard_ctx=guard,
         code_precheck=trace, log_thread_id=thread, deadline=deadline,
     ))
+    if outcome == 'model_error' and _decide_request_too_large(pipeline.store, run_id):
+        return None, run_id, 'too_large'
     if outcome != 'done' or not decisions:
         return None, run_id, outcome
     return [to_plan(replace(group, run_id=run_id), rules_fingerprint=snapshot.fingerprint)
