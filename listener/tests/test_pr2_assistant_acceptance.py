@@ -138,21 +138,41 @@ class SyntheticGateTests(unittest.TestCase):
                           for index in (13, 14, 15)])
         self.assertEqual(len(self.servers), 12)
 
-    def test_duplicate_diagnostics_keep_frozen_cases_and_omit_model_text(self):
+    def test_duplicate_can_append_with_grounded_fields_and_unused_question(self):
         self.config = replace(self.config, assistant=replace(self.config.assistant, pack_mode='full'))
         replies = self._replies()
-        replies[6] = decision()
-        replies[7] = decision(state='APPEND', rule='R6', target={'basis': 'reply', 'number': 802},
-                              issue=replies[0]['groups'][0]['issue'])
+        replies[6]['groups'][0]['issue'] = replies[0]['groups'][0]['issue']
+        replies[7]['groups'][0]['question'] = {'block_id': 'question.fallback', 'fields': []}
         replies[7]['groups'][0]['reasoning_summary'] = 'SYNTHETIC_RESPONSE_SENTINEL'
         code, report = self._main(replies)
-        self.assertEqual(code, 3, report)
-        self.assertEqual(report['categories']['duplicate'], {'total': 3, 'run': 3, 'passed': 1})
-        self.assertEqual(report['failures'],
-                         [{'case': 7, 'category': 'duplicate', 'reason': 'state_mismatch', 'sent_calls': 1},
-                          {'case': 8, 'category': 'duplicate', 'reason': 'unexpected_append_payload',
-                           'sent_calls': 1}])
+        self.assertEqual(code, 0, report)
+        self.assertEqual(report['categories']['duplicate'], {'total': 3, 'run': 3, 'passed': 3})
+        self.assertEqual(report['failures'], [])
         self.assertNotIn('SYNTHETIC_RESPONSE_SENTINEL', json.dumps(report))
+
+    def test_duplicate_diagnostics_keep_frozen_cases_and_omit_model_text(self):
+        replies = self._replies()
+        replies[6] = decision(reasoning_summary='SYNTHETIC_RESPONSE_SENTINEL')
+        code, report = self._main(replies)
+        self.assertEqual(code, 3, report)
+        self.assertEqual(report['categories']['duplicate'], {'total': 3, 'run': 3, 'passed': 2})
+        self.assertEqual(report['failures'],
+                         [{'case': 7, 'category': 'duplicate', 'reason': 'state_mismatch', 'sent_calls': 1}])
+        self.assertNotIn('SYNTHETIC_RESPONSE_SENTINEL', json.dumps(report))
+
+    def test_duplicate_requires_verified_open_reply_proof(self):
+        from types import SimpleNamespace
+        row = self.gate.CORPUS[6]
+        group = SimpleNamespace(message_ids=[1], state='APPEND', rule='R6',
+                                chat_id=self.gate._source(row, 7).chat_id,
+                                target={'basis': 'reply', 'number': 801}, targets=())
+        metrics = {'outcome': 'done', 'error_class': None, 'guard_violations': [],
+                   'sent_calls': 1, 'calls': [{'provider': 'app_server', 'error_class': None}]}
+        self.assertEqual(self.gate._model_failure(row, [group], metrics), 'reply_proof_mismatch')
+        group.target = {'basis': 'reply', 'number': 802}
+        self.assertEqual(self.gate._model_failure(row, [group], metrics), 'reply_target_mismatch')
+        metrics['guard_violations'] = ['guard_grounding']
+        self.assertEqual(self.gate._model_failure(row, [group], metrics), 'guard_rejected')
 
     def test_wrong_chatgpt_identity_cannot_send_a_turn(self):
         code, report = self._main(account='f' * 64)

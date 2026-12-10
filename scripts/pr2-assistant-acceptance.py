@@ -138,8 +138,12 @@ def _model_failure(row, groups, metrics):
     if state == 'APPEND':
         if group.target != {'basis': 'reply', 'number': evidence}:
             return 'reply_target_mismatch'
-        if group.issue is not None or group.question is not None:
-            return 'unexpected_append_payload'
+        # Intake uses guarded issue fields to summarize APPEND. Its APPEND branch
+        # posts only to the verified reply and does not use the question renderer.
+        proof = {'number': evidence, 'state': 'open', 'chat_id': group.chat_id,
+                 'reply_message_id': 1, 'reply_to_id': 99}
+        if tuple(group.targets) != (proof,):
+            return 'reply_proof_mismatch'
     elif state == 'READY':
         observed = (group.issue or {}).get('fields', {}).get('observed', {})
         if group.target is not None or group.template != 'bug' or not observed:
