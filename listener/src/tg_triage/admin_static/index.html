@@ -252,10 +252,18 @@
             <fieldset id="codex-model-fields" class="secret-fields">
               <div class="codex-model-selects">
                 <div>
-                  <label for="codex-model-select">Model</label>
-                  <div class="codex-select">
-                    <select id="codex-model-select" class="field" aria-describedby="codex-model-note"></select>
+                  <label id="codex-model-label" for="codex-model-select">Model</label>
+                  <div class="codex-model-combobox">
+                    <input id="codex-model-select" class="field" type="text" role="combobox"
+                           autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="128"
+                           aria-expanded="false" aria-autocomplete="list" aria-controls="codex-model-options"
+                           aria-describedby="codex-model-note codex-model-error" required>
+                    <button id="codex-model-toggle" class="codex-model-toggle" type="button" tabindex="-1"
+                            aria-label="Danh sách model" aria-controls="codex-model-options"></button>
+                    <ul id="codex-model-options" class="codex-model-options" role="listbox"
+                        aria-labelledby="codex-model-label" hidden></ul>
                   </div>
+                  <p id="codex-model-error" class="secret-result" data-tone="danger" aria-live="polite" hidden></p>
                 </div>
                 <div>
                   <label for="codex-model-effort">Mức suy luận</label>
@@ -265,14 +273,6 @@
                   </div>
                   <p id="codex-model-effort-note" class="batch-note" hidden>Mức cao chạy lâu hơn và tốn hạn mức ChatGPT nhiều hơn. Mỗi lượt vẫn dừng ở 55 giây.</p>
                 </div>
-              </div>
-              <div id="codex-model-custom-field" class="secret-fields" hidden>
-                <label for="codex-model-custom">Tên model tùy chỉnh</label>
-                <input id="codex-model-custom" class="field" type="text" maxlength="128"
-                       autocomplete="off" autocapitalize="none" spellcheck="false"
-                       aria-describedby="codex-model-custom-hint codex-model-custom-error">
-                <p id="codex-model-custom-hint" class="batch-note">Dùng Kiểm tra khả dụng để thử mà không lưu.</p>
-                <p id="codex-model-custom-error" class="secret-result" data-tone="danger" aria-live="polite" hidden></p>
               </div>
               <div id="codex-model-write" class="secret-fields">
                 <div id="codex-model-password-slot">

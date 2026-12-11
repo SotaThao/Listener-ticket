@@ -814,6 +814,12 @@ const modelExperiment = { enabled: false, complete: false, check: null, appServe
     efforts: ["low", "medium", "high"], default_effort: "low", effective_effort: "low",
     selected_effort: null, previous_effort: null } };
 const fetchAccounts = window.fetch;
+const originalModelTimeout = window.setTimeout.bind(window);
+let refreshModelStatus;
+window.setTimeout = (callback, delay, ...args) => {
+  if (delay === 60000 && callback.name === "refreshSecrets") refreshModelStatus = callback;
+  return originalModelTimeout(callback, delay, ...args);
+};
 window.fetch = async (path, options = {}) => {
   const reply = (status, data) => new Response(JSON.stringify(data), { status });
   if (modelExperiment.enabled && path === "/api/secrets") {
@@ -879,6 +885,14 @@ async function testCodexModel() {
     item(field).value = value;
     item(field).dispatchEvent(new Event("change", { bubbles: true }));
   };
+  const selectModel = label => {
+    if (item("options").hidden) item("toggle").click();
+    const option = Array.from(item("options").children).find(entry => entry.textContent === label);
+    must(option && item("select").getAttribute("aria-expanded") === "true", "missing model option " + label);
+    option.click();
+    must(item("options").hidden, "model option keeps menu open");
+  };
+  const keyModel = key => item("select").dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
   const submit = (password = sentinelPassword) => {
     item("password").value = password;
     item("submit").click();
@@ -911,7 +925,7 @@ async function testCodexModel() {
   submit();
   await until(() => text("result").includes("Chưa tìm thấy thao tác"), "lost ack");
   const lost = model.posts.at(-1);
-  choose("select", otherModel);
+  selectModel(otherModel);
   model.lost = false;
   submit();
   const post = model.posts.at(-1);
@@ -970,18 +984,39 @@ async function testCodexModel() {
   must(item("check").hidden, "legacy helper exposes model check");
   Object.assign(model.status, { custom_supported: true, previous_custom: false });
   await refresh();
-  choose("select", "custom/");
-  must(!item("custom-field").hidden && document.activeElement === item("custom"), "custom ID input");
+  const input = item("select");
+  must(input.getAttribute("role") === "combobox" && !input.readOnly
+    && item("form").querySelectorAll('input[type="text"]').length === 1, "one editable model field");
+  input.focus();
+  keyModel("ArrowDown");
+  must(input.getAttribute("aria-activedescendant") === item("options").firstElementChild.id, "keyboard highlight");
+  keyModel("Escape");
+  must(item("options").hidden && !input.hasAttribute("aria-activedescendant"), "Escape closes model options");
   const fillCustom = value => {
-    item("custom").value = value;
-    item("custom").dispatchEvent(new Event("input", { bubbles: true }));
+    input.value = value;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
   };
   fillCustom("invalid/id");
-  must(item("check").disabled && item("submit").disabled && item("custom").hasAttribute("aria-invalid"),
+  must(item("check").disabled && item("submit").disabled && input.hasAttribute("aria-invalid"),
     "invalid custom ID should not be sent");
   fillCustom("model.preview ");
   must(item("check").disabled && item("submit").disabled, "custom ID with surrounding spaces");
   fillCustom("model.preview");
+  must(item("options").children.length === 1 && text("options") === "Thêm “model.preview”",
+    "custom ID can be added directly in the menu");
+  must(document.documentElement.scrollWidth <= document.documentElement.clientWidth, "open model menu overflow");
+  const beforeAdd = model.posts.length;
+  input.setSelectionRange(3, 6, "backward");
+  keyModel("ArrowDown");
+  const activeChoice = input.getAttribute("aria-activedescendant");
+  await refreshModelStatus();
+  must(input.selectionStart === 3 && input.selectionEnd === 6 && input.selectionDirection === "backward",
+    "status refresh moved the model text selection");
+  must(activeChoice && input.getAttribute("aria-activedescendant") === activeChoice,
+    "status refresh dropped the keyboard highlight");
+  keyModel("Enter");
+  must(item("options").hidden && input.value === "model.preview" && model.posts.length === beforeAdd,
+    "adding a model only changes the draft");
   choose("effort", "medium");
   const beforeCheck = model.posts.length;
   item("check").click();
@@ -1000,24 +1035,30 @@ async function testCodexModel() {
   testModel();
   await until(() => text("result").includes("model.preview · medium") && text("result").includes("Chưa lưu"),
     "custom success");
-  must(text("current") === defaultModel && item("custom").value === "model.preview" && !item("submit").disabled,
+  must(text("current") === defaultModel && input.value === "model.preview" && !item("submit").disabled,
     "check changed effective settings or lost the draft");
   must(document.documentElement.scrollWidth <= document.documentElement.clientWidth, "custom picker overflow");
   submit();
   await until(() => text("result").includes("Đã lưu model.preview · medium"), "save custom");
   must(model.posts.at(-1).action === "set" && text("current") === "model.preview"
-    && item("select").value === "custom/" && item("custom").value === "model.preview", "hydrate custom selection");
+    && input.value === "model.preview", "hydrate custom selection");
   model.status.allowed.push("model.preview");
   await refresh();
-  must(item("select").value === "custom/" && item("submit").disabled, "custom ID becomes a preset");
-  choose("select", "model.preview");
-  must(!item("submit").disabled && item("custom-field").hidden, "same ID preset selection can be saved");
+  must(input.value === "model.preview" && item("submit").disabled, "custom mode survives preset list refresh");
+  item("toggle").click();
+  must(text("options").includes("model.preview (tùy chỉnh)"), "saved custom entry in the dropdown");
+  selectModel("model.preview");
+  must(!item("submit").disabled, "same ID preset selection can be saved");
   submit();
   await until(() => model.status.selected_custom === false && item("submit").disabled, "save same ID as preset");
   must(model.posts.at(-1).body.value === "model.preview medium" && !item("rollback").disabled, "persist preset mode");
-  choose("select", "custom/");
   fillCustom("model.preview");
+  selectModel("Dùng ID tùy chỉnh “model.preview”");
   must(!item("submit").disabled, "same ID can switch back to custom mode");
+  fillCustom("x".repeat(128));
+  must(document.documentElement.scrollWidth <= document.documentElement.clientWidth, "long custom option overflow");
+  item("password").focus();
+  must(item("options").hidden, "leaving the model field closes the menu");
 
   Object.assign(model.status, { transport: "router" });
   await refresh();
