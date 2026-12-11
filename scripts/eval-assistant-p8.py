@@ -459,6 +459,7 @@ def _evaluate_case(runtime, snapshot, row, index, directory):
 
 def evaluate_decide_case(runtime, config, store, snapshot, rules, row, index):
     expected, expected_template = expected_case(row)
+    facts = code_facts(row)
     with tempfile.TemporaryDirectory(prefix='p8-media-') as directory:
         sources, images, fixture = build_sources(row, index, directory)
         reply_targets = {}
@@ -468,6 +469,20 @@ def evaluate_decide_case(runtime, config, store, snapshot, rules, row, index):
             reply_targets[sources[0].message_id] = (1, target.removeprefix('ticket_'))
         for message in sources:
             store.enqueue(message)
+        # Canonical table rows such as X14 describe extraction failure without a provider turn.
+        if facts.extraction_ok == 'false':
+            decision = snapshot.evaluate({}, facts)
+            actual_template = template(decision.state, decision.intent)
+            return dict(case=row.cells['#'], expected_state=expected, expected_template=expected_template,
+                actual_state=decision.state, actual_template=actual_template, media_fixture=fixture,
+                passed=decision.state == expected and actual_template == expected_template,
+                ticket_agrees=(decision.state in TICKET_STATES) == (expected in TICKET_STATES),
+                creation_agrees=(decision.state == 'READY') == (expected == 'READY'),
+                template_agrees=actual_template == expected_template,
+                decision_rule=decision.rule, pack_fingerprint=store.assistant_pack_fingerprint,
+                outcome='canonical_extraction_fault', error_class=None, calls=(), sent_calls=0,
+                guard_violations=(), model_calls=0, model=None, tokens_in=0, tokens_out=0,
+                cached_tokens=0, get_rule_calls=0, get_rule_ids=(), latency_ms=0)
         job = decide_job(config, snapshot, rules, sources, images=images, reply_targets=reply_targets)
         groups, metrics = decide_result(runtime, store, job)
     actual = groups[0].state if len(groups) == 1 else 'MULTI' if groups else 'NO_DECISION'
