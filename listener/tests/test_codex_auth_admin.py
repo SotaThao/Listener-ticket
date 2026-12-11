@@ -57,10 +57,12 @@ class CodexAuthAdminTests(unittest.TestCase):
         if op == "history":
             return {"entries": [{"ts": STAMP, "action": "set", "name": admin.CODEX_AUTH,
                                  "actor": "admin-ui.0123456789ab", "source": "ui", "result": "saved_next_start"}]}
+        checking = op == "check"
         return {"job": {"id": args["id"], "name": args["name"], "actor": args["actor"], "action": op,
-                        "phase": "done", "stored": True, "check": "verified", "started_at": STAMP,
-                        "finished_at": STAMP, "result": {"code": "saved_next_start", "unit_pid": None,
-                                                         "effective": "next_start"}}}
+                        "phase": "done", "stored": not checking, "check": "verified", "started_at": STAMP,
+                        "finished_at": STAMP, "result": {"code": "model_verified" if checking else "saved_next_start",
+                                                         "unit_pid": None,
+                                                         "effective": None if checking else "next_start"}}}
 
     def request(self, path, *, method="GET", cookie=None, body=None, headers=None):
         headers = dict(headers or {})
@@ -194,6 +196,34 @@ class CodexAuthAdminTests(unittest.TestCase):
             status, _, raw = self.request(base + "/rollback", method="POST", cookie=self.cookie, headers=headers,
                                           body={"confirm_password": PASSWORD, "prev_ref": PREV_REF})
         self.assertEqual((status, json.loads(raw)["error"]), (409, "previous_invalid"))
+
+    def test_custom_model_check_requires_reauth_and_only_uses_model_check_job(self):
+        self.codex_model = {**PAIR, "custom_supported": True, "selected_custom": False, "previous_custom": True}
+        route = "/api/secrets/codex-model/check"
+        headers = self.headers()
+        self.calls.clear()
+        for password, value, expected in (
+            ("wrong", "custom/model.preview high", (401, "reauth_failed")),
+            (PASSWORD, "custom/../invalid", (400, "bad_format")),
+            (PASSWORD, "custom/model.preview high\n", (400, "bad_format")),
+        ):
+            status, _, raw = self.request(route, method="POST", cookie=self.cookie, headers=headers,
+                                          body={"confirm_password": password, "value": value})
+            self.assertEqual((status, json.loads(raw)["error"]), expected)
+        self.assertFalse(any(op == "check" for op, _ in self.calls))
+        status, _, raw = self.request(route, method="POST", cookie=self.cookie, headers=headers,
+                                      body={"confirm_password": PASSWORD, "value": "custom/model.preview high"})
+        job = json.loads(raw)["job"]
+        self.assertEqual((status, job["action"], job["stored"], job["result"]["code"]),
+                         (200, "check", False, "model_verified"))
+        op, args = self.calls[-1]
+        self.assertEqual((op, args["name"], args["value"], args["verify"], args["restart"]),
+                         ("check", "codex-model", "custom/model.preview high", True, False))
+        self.assertNotIn("confirm_password", args)
+        self.assertEqual(self.writes(), [])
+
+        self.codex_model.update(effective="model.preview", selected="model.preview", selected_custom=True)
+        self.assertEqual(self.summary()["codex_model"], self.codex_model)
 
     def test_model_set_reports_an_active_app_server_conflict(self):
         self.codex_model = PAIR

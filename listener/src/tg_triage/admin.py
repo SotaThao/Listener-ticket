@@ -29,7 +29,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from . import classification_log, secret_ipc
 from .assistant_contract import PHASE_DECIDE
 from .codex_app_relay import EFFORT_VALUES
-from .codex_model import CODEX_MODEL_NAME, format_choice, parse_choice
+from .codex_model import CODEX_MODEL_NAME, format_choice, parse_selection
 from .code_repro_trace import PHASE_CODE_REPRO, parse_turn_key
 from .config import MODEL_RE, ConfigError, SUPPORTED_PROVIDERS, _validate_admin_secret_stat
 from .secrets_store import AUDIT_BLOCK_MESSAGES, CATALOG, CODEX_NAME, SecretError, SecretsStore, STATUS_LABELS
@@ -736,6 +736,11 @@ def _public_job(job, expected_id=None):
     actor = job["actor"]
     if not isinstance(actor, str) or not re.fullmatch(r"admin-ui\.[0-9a-f]{12}", actor):
         raise ValueError()
+    name = _enum(job["name"], secret_ipc.WRITE_NAMES)
+    action = _enum(job["action"], secret_ipc.JOB_OPS)
+    stored = _bool(job["stored"])
+    if action == "check" and (name != CODEX_MODEL_NAME or stored):
+        raise ValueError()
     phase = _enum(job["phase"], secret_ipc.PHASES)
     check = job["check"]
     result = job["result"]
@@ -745,15 +750,15 @@ def _public_job(job, expected_id=None):
         check = _enum(check, secret_ipc.CHECKS)
     if result is not None:
         effective = result["effective"]
+        outcomes = secret_ipc.MODEL_CHECK_OUTCOMES if action == "check" else secret_ipc.OUTCOMES
         result = {
-            "code": _enum(result["code"], secret_ipc.OUTCOMES),
+            "code": _enum(result["code"], outcomes),
             "unit_pid": _pid(result["unit_pid"]),
             "effective": None if effective is None else _enum(effective, ("now", "next_start")),
         }
     return {
-        "id": job_id, "name": _enum(job["name"], secret_ipc.WRITE_NAMES),
-        "action": _enum(job["action"], ("set", "rollback")), "actor": actor,
-        "phase": phase, "stored": _bool(job["stored"]), "check": check,
+        "id": job_id, "name": name, "action": action, "actor": actor,
+        "phase": phase, "stored": stored, "check": check,
         "started_at": _stamp(job["started_at"]), "finished_at": _stamp(job["finished_at"]),
         "result": result,
     }
@@ -848,9 +853,14 @@ def _public_codex_model(value):
         else:
             default, effective = model_id(default), model_id(effective)
         allowed = [model_id(model) for model in allowed]
-        if effective != default and effective not in allowed:
-            raise ValueError()
         selected, previous = value["selected"], value["previous"]
+        custom_supported = _bool(value.get("custom_supported", False))
+        selected_custom = custom_supported and _bool(value["selected_custom"])
+        if selected_custom and selected is None:
+            raise ValueError()
+        if effective != default and effective not in allowed and not (
+                selected_custom and value["selected_state"] == "ok" and effective == selected):
+            raise ValueError()
         has_effort = any(key in value for key in CODEX_EFFORT_FIELDS)
         states = ("none", "ok", "not_allowed", "bad_format", "unreadable")
         if has_effort:
@@ -864,6 +874,9 @@ def _public_codex_model(value):
         }
         if has_effort:
             status.update(_public_codex_effort(value, status))
+        if custom_supported:
+            status.update(custom_supported=True, selected_custom=selected_custom,
+                          previous_custom=_bool(value["previous_custom"]))
         return status
     except (KeyError, OverflowError, TypeError, ValueError):
         return None
@@ -1087,7 +1100,8 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json(200, {"job": _public_job(data["job"], job_id)})
             else:
                 name, _, suffix = path.removeprefix(SECRET_PREFIX).partition("/")
-                if name in secret_ipc.WRITE_NAMES and suffix in ("", "rollback"):
+                if ((name in secret_ipc.WRITE_NAMES and suffix in ("", "rollback"))
+                        or (name == CODEX_MODEL_NAME and suffix == "check")):
                     self._secret_error("bad_method", status=405)
                 else:
                     self._secret_error("unknown_secret")
@@ -1119,7 +1133,10 @@ class _Handler(BaseHTTPRequestHandler):
         if path == SECRET_PREFIX + "history" or path.startswith(SECRET_PREFIX + "jobs/"):
             self._secret_error("bad_method", status=405)
             return
-        if name not in secret_ipc.WRITE_NAMES or path not in (SECRET_PREFIX + name, SECRET_PREFIX + name + "/rollback"):
+        paths = (SECRET_PREFIX + name, SECRET_PREFIX + name + "/rollback")
+        if name == CODEX_MODEL_NAME:
+            paths += (SECRET_PREFIX + name + "/check",)
+        if name not in secret_ipc.WRITE_NAMES or path not in paths:
             self._secret_error("unknown_secret")
             return
         ids = self.headers.get_all("Idempotency-Key", [])
@@ -1173,6 +1190,7 @@ class _Handler(BaseHTTPRequestHandler):
         return secret_ipc.decode_object(received)
 
     def _admit_secret(self, sid, actor, job_id, name, op):
+        custom_choice = False
         try:
             args = self._read_secret_body(
                 secret_ipc.value_limit(name) if name == CODEX_AUTH else secret_ipc.MAX_FRAME)
@@ -1194,12 +1212,14 @@ class _Handler(BaseHTTPRequestHandler):
                 args.update(restart=False, bot_ref=None)
             if name == CODEX_MODEL_NAME:
                 args.update(restart=False, bot_ref=None)
-                if op == "set":
+                if op in ("set", "check"):
                     args.update(verify=True, expires_at=None, model_ref=None)
             args.update(id=job_id, name=name, actor=actor)
             secret_ipc.validate_args(op, args)
-            if name == CODEX_MODEL_NAME and op == "set":
-                args["value"] = format_choice(*parse_choice(args["value"]))
+            if name == CODEX_MODEL_NAME and op in ("set", "check"):
+                selection = parse_selection(args["value"])
+                custom_choice = selection[2]
+                args["value"] = format_choice(*selection)
         except secret_ipc.RemoteError as error:
             self._secret_error(error.code, error.retry_after)
             return
@@ -1225,6 +1245,8 @@ class _Handler(BaseHTTPRequestHandler):
                         raise secret_ipc.RemoteError("helper_incompatible")
                     if model["transport"] != "app_server":
                         raise secret_ipc.RemoteError("model_changed")
+                    if (op == "check" or custom_choice) and not model.get("custom_supported"):
+                        raise secret_ipc.RemoteError("helper_incompatible")
                 data = self._call_secret_helper(op, args)
                 job = _public_job(data["job"], job_id)
                 if (job["name"], job["action"]) != (name, op):

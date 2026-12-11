@@ -1,4 +1,4 @@
-"""Resolve the Admin model choice against the configured App Server allowlist."""
+"""Resolve a preset or a verified custom Code Repro model choice."""
 
 from dataclasses import dataclass
 from typing import Literal
@@ -7,6 +7,7 @@ from .codex_app_relay import EFFORT_VALUES, MODEL_RE
 
 
 CODEX_MODEL_NAME = "codex-model"
+CUSTOM_MODEL_PREFIX = "custom/"
 
 
 def parse_choice(text: str) -> tuple[str, str | None]:
@@ -19,9 +20,17 @@ def parse_choice(text: str) -> tuple[str, str | None]:
     return model, effort if separator else None
 
 
-def format_choice(model: str, effort: str | None) -> str:
+def parse_selection(text: str) -> tuple[str, str | None, bool]:
+    """Keep custom selections distinct from presets later removed from configuration."""
+    custom = isinstance(text, str) and text.startswith(CUSTOM_MODEL_PREFIX)
+    model, effort = parse_choice(text.removeprefix(CUSTOM_MODEL_PREFIX) if custom else text)
+    return model, effort, custom
+
+
+def format_choice(model: str, effort: str | None, custom: bool = False) -> str:
     """Format a choice without the store's LF delimiter."""
-    return model if effort is None else f"{model} {effort}"
+    value = model if effort is None else f"{model} {effort}"
+    return CUSTOM_MODEL_PREFIX + value if custom else value
 
 
 @dataclass(frozen=True)
@@ -33,6 +42,7 @@ class EffectiveModel:
     effort: str | None
     effort_source: Literal["admin", "config", "model_default"]
     selected_effort: str | None
+    selected_custom: bool = False
 
 
 def effective_model(app_config, store) -> EffectiveModel:
@@ -43,9 +53,9 @@ def effective_model(app_config, store) -> EffectiveModel:
     default_effort = app_config.effort
     effort_source = "model_default" if default_effort is None else "config"
 
-    def fallback(state, selected=None, selected_effort=None):
+    def fallback(state, selected=None, selected_effort=None, custom=False):
         return EffectiveModel(app_config.model, "config", state, selected,
-                              default_effort, effort_source, selected_effort)
+                              default_effort, effort_source, selected_effort, custom)
 
     try:
         value = store.read(CODEX_MODEL_NAME, required=False)
@@ -68,13 +78,13 @@ def effective_model(app_config, store) -> EffectiveModel:
     if value is None:
         return fallback("none")
     try:
-        selected, selected_effort = parse_choice(value)
+        selected, selected_effort, custom = parse_selection(value)
     except ValueError:
         return fallback("bad_format")
     if selected_effort is not None and selected_effort not in app_config.efforts:
-        return fallback("effort_not_allowed", selected, selected_effort)
-    if selected not in app_config.models:
+        return fallback("effort_not_allowed", selected, selected_effort, custom)
+    if not custom and selected not in app_config.models:
         return fallback("not_allowed", selected, selected_effort)
     if selected_effort is None:
-        return EffectiveModel(selected, "admin", "ok", selected, default_effort, effort_source, None)
-    return EffectiveModel(selected, "admin", "ok", selected, selected_effort, "admin", selected_effort)
+        return EffectiveModel(selected, "admin", "ok", selected, default_effort, effort_source, None, custom)
+    return EffectiveModel(selected, "admin", "ok", selected, selected_effort, "admin", selected_effort, custom)

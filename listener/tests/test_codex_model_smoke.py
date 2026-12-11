@@ -8,12 +8,14 @@ import shlex
 import signal
 import socket
 import sys
+import time
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from tg_triage import codex_model_smoke as smoke
 from tg_triage.router_transport import RouterError
+from tests.test_codex_app_server import FakeAppServer
 
 MODEL = "gpt-6.2-astra"
 REQUEST = json.dumps({"model": MODEL, "effort": "high"}).encode()
@@ -53,6 +55,7 @@ class ModelSmokeTests(unittest.TestCase):
         self.open_relay.assert_called_once_with()
         self.assertEqual(self.open_chat.call_args.kwargs["effort"], "high")
         self.assertEqual(self.open_chat.call_args.kwargs["max_images"], 0)
+        self.assertTrue(self.open_chat.call_args.kwargs["require_model_match"])
         self.chat.assert_called_once()
         model, messages = self.chat.call_args.args
         options = self.chat.call_args.kwargs
@@ -61,6 +64,35 @@ class ModelSmokeTests(unittest.TestCase):
         self.assertTrue(all(isinstance(item["content"], str) for item in messages))
         self.assertEqual(json.loads(messages[1]["content"])["kind"], "smoke")
         self.assertEqual((options["tools"], options["tool_choice"], options["timeout"]), ([], "none", 50))
+
+    def test_real_smoke_adapter_refuses_missing_different_or_rerouted_model(self):
+        from tg_triage.codex_app_server import _open_chat
+
+        for thread_model, rerouted, expected, sent in (
+            (None, None, "model_refused", 0),
+            ("other-model", None, "model_refused", 0),
+            (MODEL, "other-model", "model_refused", 1),
+            (MODEL, None, None, 1),
+        ):
+            with self.subTest(thread_model=thread_model, rerouted=rerouted):
+                behaviour = {"text": json.dumps(CONCLUSION)}
+                if rerouted is not None:
+                    behaviour["rerouted"] = rerouted
+                client, peer = socket.socketpair()
+                server = FakeAppServer(peer, [behaviour])
+                server.thread_model = thread_model
+                server.start()
+                try:
+                    outcome = smoke._smoke(MODEL, "high", timeout=5,
+                                           connection=lambda: nullcontext(client),
+                                           open_chat=_open_chat, clock=time.monotonic)
+                    self.assertEqual(outcome, expected)
+                    self.assertEqual(len(server.sent("turn/start")), sent)
+                finally:
+                    client.close()
+                    peer.close()
+                    server.join(2)
+                    self.assertFalse(server.is_alive())
 
     def test_conclusion_must_validate_without_tools_or_external_evidence(self):
         for candidate in (None, {}, {**CONCLUSION, "questions": []}, {**CONCLUSION, "conclusion": "matched"},

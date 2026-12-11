@@ -18,7 +18,7 @@ import time
 
 from .codex_auth import DEFAULT_STATE, CodexAuth, CodexState
 from .codex_app_relay import EFFORT_VALUES
-from .codex_model import CODEX_MODEL_NAME, effective_model, format_choice, parse_choice
+from .codex_model import CODEX_MODEL_NAME, effective_model, format_choice, parse_selection
 from .codex_model_smoke import run_child as run_model_child, verify_model
 from .config import MODEL_RE, ConfigError, load_secrets_setup, secret_model_status
 from .secret_ipc import (ADMIN_GROUP, DEFAULT_SOCKET, MAX_CODEX_FRAME, Peer, RemoteError, VERSION, WRITE_NAMES,
@@ -273,16 +273,18 @@ class SecretDaemon:
         app = repro.app_server
         current = effective_model(app, self.store)
         try:
-            previous, previous_effort = self.store.previous_choice()
+            previous, previous_effort, previous_custom = self.store.previous_selection()
         except SecretError:
-            previous, previous_effort = None, None
+            previous, previous_effort, previous_custom = None, None, False
         return {"transport": repro.transport, "default": app.model,
                 "default_effort": app.effort, "efforts": list(app.efforts),
                 "allowed": list(app.models), "selected": current.selected, "selected_effort": current.selected_effort,
                 "selected_state": current.state, "effective": current.model,
                 "effective_effort": current.effort,
                 "updated_at": self.store.model_updated_at() if current.state != "none" else None,
-                "previous": previous, "previous_effort": previous_effort}
+                "previous": previous, "previous_effort": previous_effort,
+                "custom_supported": True, "selected_custom": current.selected_custom,
+                "previous_custom": previous_custom}
 
     def _lookup(self, job_id, *, intent=None):
         row = self.jobs.row(job_id)
@@ -294,7 +296,7 @@ class SecretDaemon:
             raise RemoteError("idempotency_conflict")
         return {"job": self.jobs.public(row)}
 
-    def _guard(self, action, args, config, *, choice=None, before_restart=False, admission=False):
+    def _guard(self, action, args, config, *, choice=None, custom=False, before_restart=False, admission=False):
         name = args["name"]
         if name == CODEX_NAME and self.codex is None:
             raise RemoteError("write_not_ready")
@@ -319,11 +321,12 @@ class SecretDaemon:
                     raise RemoteError("model_changed")
                 if action == "rollback":
                     try:
-                        choice = self.store.previous_choice()
+                        model, effort, custom = self.store.previous_selection()
+                        choice = (model, effort)
                     except SecretError:
                         raise RemoteError("previous_invalid") from None
                 model, effort = choice
-                if (model not in repro.app_server.models
+                if ((not custom and model not in repro.app_server.models)
                         or (effort is not None and effort not in repro.app_server.efforts)):
                     raise RemoteError("previous_invalid" if action == "rollback" else "model_changed")
                 return choice
@@ -355,7 +358,10 @@ class SecretDaemon:
         # Neither key nor actor is part of an idempotency fingerprint. An old ID
         # refers to the original operation and original actor, never to a new key.
         params = {key: val for key, val in args.items() if key not in ("value", "actor", "id")}
-        intent = json.dumps({"action": action, **params}, sort_keys=True, separators=(",", ":"))
+        identity = {"action": action, **params}
+        if action == "check":
+            identity["value"] = format_choice(*parse_selection(args["value"]))
+        intent = json.dumps(identity, sort_keys=True, separators=(",", ":"))
         key = args["id"]
         found = self._lookup(key, intent=intent)
         if found is not None:
@@ -369,7 +375,7 @@ class SecretDaemon:
                 # A smoke-only refusal never opens the store writer or spends an admission.
                 # codex-auth (set or rollback) also refuses: its child needs the live session gate
                 # exclusively, so the common case is answered before any job exists.
-                if (((action == "set" and args["name"] == CODEX_MODEL_NAME) or args["name"] == CODEX_NAME)
+                if (((action in ("set", "check") and args["name"] == CODEX_MODEL_NAME) or args["name"] == CODEX_NAME)
                         and rotation.codex_app_smoke_blocked(self.unit_run)):
                     raise RemoteError("code_repro_busy")
                 try:
@@ -386,18 +392,19 @@ class SecretDaemon:
                 config, env = self._setup()
                 value = args.get("value")
                 is_model = args["name"] == CODEX_MODEL_NAME
-                choice = parse_choice(value) if is_model and action == "set" else None
-                guarded = self._guard(action, params, config, choice=choice, admission=True)
+                selection = parse_selection(value) if is_model and action in ("set", "check") else None
+                guarded = self._guard(action, params, config, choice=selection[:2] if selection else None,
+                                      custom=bool(selection and selection[2]), admission=True)
                 model, effort = guarded if is_model else (None, None)
-                if choice is not None:
-                    value = format_choice(*choice)
+                if selection is not None:
+                    value = format_choice(*selection)
                 peer_check()
                 if self.stop.is_set():
                     raise RemoteError("write_not_ready")
                 # codex-auth is always verified: the child cannot install an unverified account.
                 self.jobs.admit(key, args["name"], action, args["actor"], intent, fd,
                                 ("pending" if args["verify"] or args["name"] == CODEX_NAME else "skipped")
-                                if action == "set" else None, model=model, effort=effort)
+                                if action in ("set", "check") else None, model=model, effort=effort)
                 ack = self._lookup(key)
                 lock = stack.pop_all()
                 worker = threading.Thread(target=self._run, name="secretd-writer", args=(
@@ -415,7 +422,9 @@ class SecretDaemon:
 
     def _run(self, lock, fd, key, action, params, actor, value, config, env, model, effort):
         name = params["name"]
-        inherits_effort = name == CODEX_MODEL_NAME and action == "set" and effort is None
+        selected_model = name == CODEX_MODEL_NAME and action in ("set", "check")
+        custom = selected_model and parse_selection(value)[2]
+        inherits_effort = selected_model and effort is None
         smoke_effort = config.code_repro.app_server.effort if inherits_effort else effort
         with lock:
             def progress(phase, **kwargs):
@@ -454,10 +463,22 @@ class SecretDaemon:
                         raise RemoteError("model_changed") from None
                     if inherits_effort and current.code_repro.app_server.effort != smoke_effort:
                         raise RemoteError("model_changed")
-                return self._guard(action, params, current, choice=(model, effort), **options)
+                return self._guard(action, params, current, choice=(model, effort), custom=custom, **options)
 
             try:
-                if name == CODEX_NAME:
+                if action == "check":
+                    progress("verifying")
+                    check = verify_model(model, smoke_effort, self.model_runner)
+                    if check is None:
+                        try:
+                            guard()
+                        except RemoteError as error:
+                            result = rotation.Outcome(error.code)
+                        else:
+                            result = rotation.Outcome("model_verified", check="verified")
+                    else:
+                        result = rotation.Outcome("verify_failed", check=check)
+                elif name == CODEX_NAME:
                     pasted, value = value, None
                     result = rotation.rotate_codex(self.store, fd, self.codex, action=action, actor=actor,
                                                    value=pasted, progress=progress, event_id=key)
@@ -482,6 +503,9 @@ class SecretDaemon:
         if job is None:
             return
         key = job["id"]
+        if job["action"] == "check":
+            self.jobs.finish(key, rotation.Outcome("interrupted_no_change"))
+            return
         position = int(job["audit_dev"]), int(job["audit_inode"]), job["audit_offset"]
         try:
             entry = self.store.audit_at(key, position)

@@ -93,6 +93,7 @@ class FakeAppServer(threading.Thread):
         self.release = Event()
         self.notices_before_reply = 0  # small unrelated lines sent before the reply to thread/start
         self.thread_error = None  # a JSON-RPC error object answered to thread/start instead of a thread
+        self.thread_model = MODEL
 
     def send(self, packet):
         self.connection.sendall(json.dumps(packet).encode() + b"\n")
@@ -131,8 +132,10 @@ class FakeAppServer(threading.Thread):
             for _ in range(self.notices_before_reply):
                 self.notify("pad/notice", {"threadId": "other-thread", "pad": "x" * 10})
             count = sum(1 for name, _ in self.requests if name == "thread/start")
-            self.send({"id": ident, "result": {"thread": {"id": f"thread-{count}", "ephemeral": True,
-                                                          "turns": []}}})
+            result = {"thread": {"id": f"thread-{count}", "ephemeral": True, "turns": []}}
+            if self.thread_model is not None:
+                result["model"] = self.thread_model
+            self.send({"id": ident, "result": result})
         elif method == "turn/start":
             self.play(ident, params)
 
@@ -167,6 +170,10 @@ class FakeAppServer(threading.Thread):
             self.notify("thread/tokenUsage/updated", {"threadId": behaviour.get("usage_thread", thread),
                                                       "turnId": behaviour.get("usage_turn", turn),
                                                       "tokenUsage": behaviour["usage"]})
+        if "rerouted" in behaviour:
+            self.notify("model/rerouted", {"threadId": thread, "turnId": turn,
+                                           "fromModel": self.thread_model, "toModel": behaviour["rerouted"],
+                                           "reason": "highRiskCyberActivity"})
         agent = None
         if "text" in behaviour:
             agent = {"type": "agentMessage", "id": "agent-1", "text": behaviour["text"], "phase": None,

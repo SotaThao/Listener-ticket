@@ -663,6 +663,53 @@ class CodexModelDaemonTests(SecretFixture):
         entry = self.store.history()[0]
         self.assertEqual((entry["model"], entry["effort"]), (self.OTHER, "high"))
 
+    def test_custom_availability_check_never_saves_or_creates_a_rotation_event(self):
+        self.default_effort = "medium"
+        form = self.set_form(value="custom/model.preview")
+        for action in ("check", "set"):
+            with self.assertRaisesRegex(wire.RemoteError, "^bad_format$"):
+                self.daemon.handle(action, {**form, "value": "custom/model.preview\n"})
+        self.smoke.assert_not_called()
+        result = self.done("check", form)
+        self.assertEqual((result["action"], result["stored"], result["check"], result["result"]),
+                         ("check", False, "verified",
+                          {"code": "model_verified", "unit_pid": None, "effective": None}))
+        self.assertEqual(json.loads(self.smoke.call_args.args[0]), {"model": "model.preview", "effort": "medium"})
+        with self.assertRaisesRegex(wire.RemoteError, "^idempotency_conflict$"):
+            self.daemon.handle("check", {**form, "value": "custom/another-model"})
+        self.smoke.return_value = b'{"ok":false,"check":"model_refused"}'
+        failed = self.done("check", self.set_form(value="custom/model.preview high"))
+        self.assertEqual((failed["stored"], failed["check"], failed["result"]["code"]),
+                         (False, "model_refused", "verify_failed"))
+        self.assertEqual(json.loads(self.smoke.call_args.args[0]), {"model": "model.preview", "effort": "high"})
+        self.assertFalse(self.store.path(self.NAME).exists())
+        self.assertEqual(self.store.history(), [])
+        self.assertEqual(self.daemon.handle("status", {})["codex_model"]["effective"], self.DEFAULT)
+
+    def test_custom_choice_is_verified_on_save_and_restored_after_preset(self):
+        choice = "custom/model.preview high"
+        self.smoke.return_value = b'{"ok":false,"check":"model_refused"}'
+        self.assertEqual(self.done("set", self.set_form(value=choice))["result"]["code"], "verify_failed")
+        self.assertFalse(self.store.path(self.NAME).exists())
+        self.smoke.return_value = b'{"ok":true}'
+        self.assertTrue(self.done("set", self.set_form(value=choice))["stored"])
+        self.assertEqual(json.loads(self.smoke.call_args.args[0]), {"model": "model.preview", "effort": "high"})
+        active = self.daemon.handle("status", {})["codex_model"]
+        self.assertEqual((active["effective"], active["effective_effort"]), ("model.preview", "high"))
+        self.assertNotIn("model.preview", active["allowed"])
+        self.assertTrue(active["selected_custom"])
+        self.allowed = (*self.allowed, "model.preview")
+        self.assertTrue(self.daemon.handle("status", {})["codex_model"]["selected_custom"])
+        self.allowed = (self.DEFAULT, self.OTHER)
+        self.assertEqual(self.store.read(self.NAME), choice)
+        self.assertTrue(self.done("set", self.set_form())["stored"])
+        previous = self.daemon.handle("status", {})["codex_model"]
+        self.assertTrue(previous["previous_custom"])
+        self.assertEqual((previous["previous"], previous["previous_effort"]), ("model.preview", "high"))
+        self.assertTrue(self.done("rollback", self.rollback_form())["stored"])
+        self.assertEqual(self.store.read(self.NAME), choice)
+        self.assertEqual(self.smoke.call_count, 3)
+
     def test_disallowed_effort_is_refused_for_set_and_rollback(self):
         choice = f"{self.OTHER} high"
         self.done("set", self.set_form(value=choice))
@@ -876,7 +923,8 @@ class CodexModelDaemonTests(SecretFixture):
                 "updated_at": updated_at, "previous": previous,
                 "default_effort": self.default_effort, "efforts": list(self.efforts),
                 "selected_effort": selected_effort, "effective_effort": effective_effort,
-                "previous_effort": previous_effort,
+                "previous_effort": previous_effort, "custom_supported": True,
+                "selected_custom": False, "previous_custom": False,
             })
 
         expect("none")

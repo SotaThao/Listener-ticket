@@ -824,8 +824,8 @@ window.fetch = async (path, options = {}) => {
     payload.active_job = modelExperiment.job;
     return reply(200, payload);
   }
-  if (path === "/api/secrets/codex-model" || path === "/api/secrets/codex-model/rollback") {
-    const action = path.endsWith("/rollback") ? "rollback" : "set";
+  if (["/api/secrets/codex-model", "/api/secrets/codex-model/rollback", "/api/secrets/codex-model/check"].includes(path)) {
+    const action = path.split("/")[4] || "set";
     const body = JSON.parse(options.body);
     const post = { id: options.headers["Idempotency-Key"], csrf: options.headers["X-CSRF-Token"],
       name: "codex-model", action, path, body };
@@ -844,14 +844,19 @@ window.fetch = async (path, options = {}) => {
     const status = modelExperiment.status;
     const check = modelExperiment.check;
     modelExperiment.job = null;
-    if (!check) {
-      const [target, effort] = post.action === "rollback" ? [status.previous, status.previous_effort] : post.body.value.split(" ");
+    const checking = post.action === "check";
+    if (!check && !checking) {
+      const [target, effort] = post.action === "rollback" ? [status.previous, status.previous_effort]
+        : post.body.value.replace(/^custom\//, "").split(" ");
       Object.assign(status, { effective: target, selected: target, selected_state: "ok", selected_effort: effort || null,
         effective_effort: effort || status.default_effort, previous_effort: status.selected_effort,
-        previous: status.effective, updated_at: modelStamp });
+        previous: status.effective, previous_custom: status.selected_custom === true,
+        selected_custom: post.action === "rollback" ? status.previous_custom === true
+          : post.body.value.startsWith("custom/"), updated_at: modelStamp });
     }
-    return reply(200, { job: { ...publicJob(post, "done", check ? "verify_failed" : "saved_next_start", check),
-      stored: !check } });
+    const code = check ? "verify_failed" : checking ? "model_verified" : "saved_next_start";
+    return reply(200, { job: { ...publicJob(post, "done", code, check || "verified"),
+      stored: !check && !checking } });
   }
   if (path.startsWith("/api/secrets/jobs/")) return reply(404, { error: "job_not_found" });
   return fetchAccounts(path, options);
@@ -962,6 +967,58 @@ async function testCodexModel() {
   must(item("select").matches(":disabled") && item("effort").matches(":enabled"), "effort-only picker");
   choose("effort", "medium");
   must(!item("submit").disabled, "only-effort save");
+  must(item("check").hidden, "legacy helper exposes model check");
+  Object.assign(model.status, { custom_supported: true, previous_custom: false });
+  await refresh();
+  choose("select", "custom/");
+  must(!item("custom-field").hidden && document.activeElement === item("custom"), "custom ID input");
+  const fillCustom = value => {
+    item("custom").value = value;
+    item("custom").dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  fillCustom("invalid/id");
+  must(item("check").disabled && item("submit").disabled && item("custom").hasAttribute("aria-invalid"),
+    "invalid custom ID should not be sent");
+  fillCustom("model.preview ");
+  must(item("check").disabled && item("submit").disabled, "custom ID with surrounding spaces");
+  fillCustom("model.preview");
+  choose("effort", "medium");
+  const beforeCheck = model.posts.length;
+  item("check").click();
+  must(model.posts.length === beforeCheck, "model check without a password");
+  const testModel = () => {
+    item("password").value = sentinelPassword;
+    item("check").click();
+  };
+  model.check = "model_refused";
+  testModel();
+  await until(() => text("result").includes("Tài khoản không dùng được model hoặc mức suy luận"), "custom refusal");
+  const customCheck = model.posts.at(-1);
+  must(customCheck.action === "check" && customCheck.body.value === "custom/model.preview medium",
+    "availability request must include the explicit model and effort");
+  model.check = null;
+  testModel();
+  await until(() => text("result").includes("model.preview · medium") && text("result").includes("Chưa lưu"),
+    "custom success");
+  must(text("current") === defaultModel && item("custom").value === "model.preview" && !item("submit").disabled,
+    "check changed effective settings or lost the draft");
+  must(document.documentElement.scrollWidth <= document.documentElement.clientWidth, "custom picker overflow");
+  submit();
+  await until(() => text("result").includes("Đã lưu model.preview · medium"), "save custom");
+  must(model.posts.at(-1).action === "set" && text("current") === "model.preview"
+    && item("select").value === "custom/" && item("custom").value === "model.preview", "hydrate custom selection");
+  model.status.allowed.push("model.preview");
+  await refresh();
+  must(item("select").value === "custom/" && item("submit").disabled, "custom ID becomes a preset");
+  choose("select", "model.preview");
+  must(!item("submit").disabled && item("custom-field").hidden, "same ID preset selection can be saved");
+  submit();
+  await until(() => model.status.selected_custom === false && item("submit").disabled, "save same ID as preset");
+  must(model.posts.at(-1).body.value === "model.preview medium" && !item("rollback").disabled, "persist preset mode");
+  choose("select", "custom/");
+  fillCustom("model.preview");
+  must(!item("submit").disabled, "same ID can switch back to custom mode");
+
   Object.assign(model.status, { transport: "router" });
   await refresh();
   must(item("form").hidden && text("note").includes("Bot đang dùng router"), "router write surfaces");

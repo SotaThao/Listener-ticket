@@ -217,7 +217,8 @@ details > summary { cursor: pointer; color: var(--link); font-size: var(--t-xs);
 #secrets-dashboard .codex-model-selects > div { max-inline-size: 20rem; min-width: 0; }
 #secrets-dashboard #codex-model-effort-note { margin-block-start: var(--sp-2); }
 #secrets-dashboard #codex-model-password-slot:empty { display: none; }
-#secrets-dashboard #codex-model-password-field { max-inline-size: 20rem; }
+#secrets-dashboard #codex-model-password-field, #secrets-dashboard #codex-model-custom-field { max-inline-size: 20rem; }
+#secrets-dashboard #codex-model-custom[aria-invalid="true"] { border-color: var(--fg-danger); }
 #secrets-dashboard #codex-model-confirm-text { margin: 0; }
 #secrets-dashboard .codex-model-feedback:has(> :not([hidden])) + #codex-model-applies { margin-block-start: var(--sp-3); }
 #secrets-dashboard .secret-fields { display: grid; gap: var(--sp-3); margin: 0; padding: 0; border: 0; min-width: 0; }
@@ -264,7 +265,8 @@ details > summary { cursor: pointer; color: var(--link); font-size: var(--t-xs);
   #secrets-dashboard .secret-actions .action-btn { width: 100%; }
   #secrets-dashboard .secret-resource > h4 { padding-inline: var(--sp-3); }
   #secrets-dashboard .secret-resource-footer { padding-inline: var(--sp-3); }
-  #secrets-dashboard .codex-model-selects > div, #secrets-dashboard #codex-model-password-field { max-inline-size: none; }
+  #secrets-dashboard .codex-model-selects > div, #secrets-dashboard #codex-model-password-field,
+  #secrets-dashboard #codex-model-custom-field { max-inline-size: none; }
 }
 @media (forced-colors: active) {
   #secrets-dashboard .codex-model-block select.field { appearance: auto; }

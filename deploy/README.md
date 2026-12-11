@@ -1379,7 +1379,9 @@ Socket bị mask thì driver từ chối cài trước khi dừng bot. Trạng t
 
    Nếu có phiên Code Repro App Server hoạt động hoặc helper không đọc được trạng thái systemd, Admin trả `code_repro_busy` trước khi tạo job. Lưu lại cặp mặc định cũng chạy thử. Owner chấp nhận ca mới có thể bắt đầu sau lần kiểm tra, kể cả khi lần chạy thử đang chờ App Server kết thúc. Một bản sao `auth.json` vẫn dùng cùng refresh token. Nếu probe làm mới bằng bản sao, token phía OpenAI vẫn xoay.
 
-4. **Rollback wheel.** Wheel cũ đọc tệp chỉ có ID model, định dạng vẫn được dùng khi chọn **Theo cấu hình**. Nếu tệp hiện tại có cả model và effort, wheel cũ coi đó là sai định dạng và dùng model mặc định. Nếu còn dùng được Admin mới, chạy thử và lưu model với **Theo cấu hình** trước khi rollback để giữ ID đã chọn. Kiểm tra `check-config` sau khi rollback.
+4. **Rollback wheel.** Trước khi trở về bản chưa hỗ trợ model tùy chỉnh, chọn một model có trong danh sách của bản đích và lưu bằng mục có sẵn trong bộ chọn. Thao tác này bỏ dấu model tùy chỉnh, kể cả khi ID không đổi. Nếu ID chỉ có ở mục nhập tùy chỉnh, bản cũ sẽ dùng cặp mặc định cấu hình. Xác nhận cặp dự kiến trước khi rollback, sau đó chạy `check-config` và đối chiếu model/mức suy luận hiệu lực trong Admin.
+
+   Với bản cũ hơn chưa hỗ trợ chọn mức suy luận, wheel cũ đọc tệp chỉ có ID model, định dạng vẫn được dùng khi chọn **Theo cấu hình**. Nếu tệp hiện tại có cả model và effort, wheel cũ coi đó là sai định dạng và dùng model mặc định. Nếu còn dùng được Admin mới, chạy thử và lưu model với **Theo cấu hình** trước khi rollback để giữ ID đã chọn. Kiểm tra `check-config` sau khi rollback.
 
    Tạm dừng thay đổi lựa chọn trên Admin và để bot hiện tại gửi xong các thông báo có mức suy luận trước khi rollback về wheel cũ. Đối chiếu thông báo trong nhóm ops hoặc receipt `sent` của từng `event_id` có liên quan. Outbox giữ tệp theo thời hạn lưu nên kiểm receipt thay vì đợi thư mục trống. Wheel cũ bỏ qua sự kiện có trường `effort`. Nếu cần rollback ngay, ghi lại các ID còn chờ để Owner đối soát khi quay lại bản hỗ trợ. Giữ nguyên outbox và receipt để tránh gửi trùng.
 

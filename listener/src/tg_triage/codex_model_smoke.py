@@ -83,7 +83,7 @@ def _smoke(model, effort, *, timeout, connection, open_chat, clock):
             # as I/O failures. Use elapsed time to distinguish the two.
             stage_deadline = min(deadline, clock() + _INITIALIZE_S)  # _open_chat initialization budget
             chat = open_chat(endpoint, workspace=WORKSPACE, model=model, effort=effort, cancel=cancel,
-                             case_timeout_s=deadline - clock(), max_turns=3, max_images=0)
+                             case_timeout_s=deadline - clock(), max_turns=3, max_images=0, require_model_match=True)
             started = clock()
             if started >= deadline:
                 return "timeout"
