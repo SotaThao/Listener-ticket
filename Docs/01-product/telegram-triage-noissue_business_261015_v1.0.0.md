@@ -1,6 +1,6 @@
 # Telegram triage — nguồn quy tắc nghiệp vụ duy nhất
 
-**Version**: v1.18.11 · **Updated**: 2026-12-10 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
+**Version**: v1.18.12 · **Updated**: 2026-12-11 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
 
 **Status**: Nguồn nghiệp vụ của code THINKING trong PR #43 theo yêu cầu user. Bản chuẩn hóa trước đó đối chiếu THINKPAD với baseline `9746ef2`; implementation mới thêm controller, journal SQLite và prompt gọn. Kết quả review/test/installed/deploy do controller báo bằng evidence riêng, không suy từ hash tài liệu. Không replay các tin cũ. Chỉ tạo ticket thật trong kiểm thử khi user đã yêu cầu rõ, như luồng đọc hai file và tạo ticket; không tự tạo việc giả.
 
@@ -3457,6 +3457,11 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     }
   ],
   "runtime_inventory": {
+    "deploy/codegraph-sync/check_projection.py": "63c206e29bb050f052d401aff6470a25ba9e18f648283ee720b2942fdc61d87a",
+    "deploy/codegraph-sync/tg-triage-code-sync.service.d/90-codegraph.conf": "c262e3c0c8e6604ceefec6cedd0fba4cd661e53e904f48d024c6913902530e70",
+    "deploy/codegraph-sync/tg-triage-codegraph-index.service.d/90-codegraph.conf": "10a6e2df8139cd2ee6bf5c3001f75f19f18b60e5bed4c73b72cf4c29dc6e9b2c",
+    "deploy/stage_codegraph.py": "e97b42eacaebd0b999f47b47516d717d8c1d4918aad3c875d7dcaaa51fb315d3",
+    "deploy/test_stage_codegraph.py": "e59713a8de91072f1c0085b2e33c0c174f7ce3278fb3e2ec96146178952de12e",
     "listener/assistant/assistant-core.json": "498353d3404f840977bc8c6cd806a0c0d0ef13d597b02b258894f1212343ab8c",
     "listener/assistant/nexora-modules.json": "c1f9b9308e670c18df3b35f979d41a96324412959498747421f30811882cde91",
     "listener/prompts/autonomous.md": "9c1f0738ca44265bce8c601dc04694a064d77f2b4ce8d85dd709d97b4b188b22",
@@ -3506,6 +3511,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/code_sync_service.py": "893d7838a0a5a6cf676363d29b4c0b74375c43fc5a614d17ddcd7fc3afa4bf1c",
     "listener/src/tg_triage/code_sync_status.py": "d084ac66fbb7f17a5d0dbb84fb1d496cbfde27325002f7a38476a460d0812f70",
     "listener/src/tg_triage/code_tools.py": "755044895e12dd7c30ae13086a2f55a26c916985e5f782e85d85fccb4bd64c1a",
+    "listener/src/tg_triage/codegraph_indexer.py": "f6be8521ce9a26ee99d9150e1245975a3bee05cfe5ce0a106fc0da862bbdfd68",
     "listener/src/tg_triage/codex_app_relay.py": "f2ec70f18a71c02748a94e3365960a51c80f3ceb4750ca49a392c6e969d5db57",
     "listener/src/tg_triage/codex_app_server.py": "87f03e673ad003997267a64b7c3cc91b7764981830a61516c63c652099e6f1ea",
     "listener/src/tg_triage/codex_auth.py": "6be1fb5c3d3fb20b2af466eb3557be146398d2f9c01a99b1b953adbd22eccce4",
@@ -3599,6 +3605,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/tests/test_code_sync_linux.py": "0dd44355160bdea2678ebfcd3a72054dd61e3be1b9b5ce41bd2749472ee064fe",
     "listener/tests/test_code_tools.py": "f7b6d7457b7af163d16cf7b23578afd35bdce7c6172d069b85764a5508922f5f",
     "listener/tests/test_code_tools_git.py": "12d0678e3a0b27833a7dcf1249f7f2d98557926204156c890ee62ec116d59250",
+    "listener/tests/test_codegraph_indexer.py": "5a78d46f1e1081f570ad4be0bbe215736509b18f2041a57ec1bded2f84d1adb6",
     "listener/tests/test_config_cli.py": "288626f6ee100810bf1ad8feea8d5f67b8218785a7e76c0d5251bb81d8c6a542",
     "listener/tests/test_eval_assistant_p8.py": "edfcf19a9858da1d1c47f41349e9df9674b262a5f2d971d999633321a69df245",
     "listener/tests/test_evidence_format.py": "720496e15c1486bf61cd5a772bd40bf2f20c6e45b4b2f028ef1268d71c485f33",
@@ -3619,6 +3626,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "scripts/build-assistant-pack.py": "dd1f78b0e6d9160ac7eea5a22b4ddfe222fc0a2027514c7573f78fa416ddf32b",
     "scripts/eval-assistant-p8.py": "fd0f6f691fa0bd4ff1df28518cfcd893ae1d7f75c77e38684ef5524e348c929a",
     "scripts/export-published-evidence.py": "7a652acea37e328d35e859206554be882e89b27d37cb5cac2fa3f8609af5f6f3",
+    "scripts/nexora-modules/compare_codegraph.py": "b1f8583c184fdc9dae3d9c83e167500daeb8807995ca6304beede89d858a47cc",
     "scripts/pr2-assistant-acceptance.py": "090deb38cbe9409fe514cf70c7567514b29280639130c7b5cfa04f1745e9cb46",
     "scripts/probe-prompt-cache.py": "2b7c578b47e514176bd2ac4c9cf0886c23f9c78e5b6c3cd53e3565d2bb45435c",
     "scripts/reformat-telegram-issue.py": "63a280faba9d50850246373c49c60a42317f66d0d17012b2a81ed2964ba71c4a",
@@ -3628,7 +3636,8 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "scripts/test_reformat_telegram_issue.py": "0137ead3575f216a8eb9e990762e0bcfdf3fa9f84522f5ea39d26ed7c783a86c",
     "scripts/test_repro_report.py": "a4d0b19a669d6664db851ee7d451095a3e94de6aa4d066697599e13d21006f03",
     "systemd/tg-triage-code-sync.service": "729ec87556c10a798582b845eecef4d65b91e6bc066155f9a4047f8ccf79c688",
-    "systemd/tg-triage-code-sync.timer": "77e8111218a22dafd496a043740cef4a309d2e7d202a71df55ae67c1309c69a2"
+    "systemd/tg-triage-code-sync.timer": "77e8111218a22dafd496a043740cef4a309d2e7d202a71df55ae67c1309c69a2",
+    "systemd/tg-triage-codegraph-index.service": "24c53872605964d0497b0f6d3c4dc9c79d5a3f57f728c2b6886222cc50d9cbf2"
   },
   "legacy_documents": [],
   "related_documents": [
@@ -3653,7 +3662,6 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "Docs/04-tasks/telegram-triage-noissue_rules-spec_261029_v1.0.0.md"
   ],
   "source_kind": "worktree_projection_for_w2_f_review",
-  "runtime_fingerprint": "40066d9bf6d9dbe4b6f8f52e0bf018811493e87a6671efdad7c49e478bdcb639",
   "runtime_fingerprint_algorithm": "sha256 of UTF-8 lines: path, single space, normalized SHA-256, newline; paths sorted",
   "review_scope": "PM01 #2178 High R5, PM02 High R2 and PM03 High R3 APPROVED tested-source semantics only; PM03 approved checkpoint preserves all24 files including4 untracked files. Reviewed PM03 cumulative normalized patch SHA256 49958fd5971dc62b8e4d6cf85d305f69bd6a84280b918da93faa91a49bcc20c3. Controller frozen source unittest:1650 run,1648 passed,2 skipped,537.600s,exit0; all130 source hashes unchanged before this trace-only refresh. Owner approved lifecycle.md and analysis-status.md ACTIVE v2 on 2026-11-03; roles/preflight remain DRAFT; no real-model quality, installed, complete migration parity, release or live GO claim. P8 follow-up 2026-11-03: independent High approved extractor v2 and three red/green regressions; raw runtime SHA256 e5c24f790dfc04f873942b3c4b12e27d1861c9c266544b8be7b69967ea40c49d. Optional field-example cells are compacted; fixed extraction teaching balances intents and contrasts informational questions with requested work, without changing decision tables, source evidence or 8000-byte/2-call/40-second limits. Configured DeepSeek synthetic canonical routing 24/24 exact outcomes and supplemental early-route outcomes 3/3; strict supplemental raw-fact diagnostic remains failed and disclosed. P8 specified state criterion reviewed separately from full-source, installed, delivery and GO gates. 2026-11-04: ops-only change is incomplete; extension receipt and reply routing remain pending review and implementation. 2026-11-20 #3018: Owner đã chốt nghiệp vụ F7, PR chờ Owner duyệt theo README §8. 2026-12-05 W2-F: TG-34/TG-31 và fingerprint của source worktree đưa vào review Q9. Digest override/pack, bản cài, P3/P4 và Owner GO có hồ sơ riêng. 2026-12-05: Owner yêu cầu hoàn thiện bản live với Evidence tóm tắt. Fingerprint này nhận diện bản đang kiểm thử, chờ duyệt bản phát hành và phiếu GO. 2026-12-05: deadline chung sync 240 giây theo Owner. Kết quả P3 và quyền bật live có biên nhận riêng. Git sync chỉ đọc credential; biên nhận TC-06 ghi lỗi lock trước bản sửa. Sync giữ object nhận được trong pack để tương thích sandbox. O11: bổ sung đúng đường dẫn Git của file seed chứa khóa xác thực đã xác minh.",
   "changed_rule_hashes": {
@@ -3663,7 +3671,8 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/rules/analysis-status.md": "7ed57f1a5cbba92ada10934a857b20874209b3a7cf453cfe824acb47cad75485",
     "listener/rules/readiness.md": "ed17d39ed8b7d21f3fd0a652dbd74d82a3d38757503f1501be75b60b6ef06e8c",
     "listener/rules/examples.md": "29a7645b677ad3ca80e55f9df9ea1013cf6ecf94da1be5a00edff2706d1ecaee"
-  }
+  },
+  "runtime_fingerprint": "4dcad9be599b7c8d6212e568af3cc81b6df05140cf77ce159073d844c85a79ab"
 }
 ```
 
@@ -3706,6 +3715,7 @@ flowchart TD
 
 | Version | Ngày giờ (Asia/Saigon) | Tác giả | Thay đổi |
 |---|---|---|---|
+| v1.18.12 | 2026-12-11 09:50 | Cursor / owner AlexChu | Hòa nhập CodeGraph GĐ 1 sau PR #47: cập nhật danh mục runtime, trigger quan sát và dấu vân tay. |
 | v1.18.11 | 2026-12-10 18:42 | Codex / owner AlexChu | TG-30 phân biệt hết giờ khi chờ nhà cung cấp và hết ngân sách cục bộ. Runbook thêm cổng synthetic riêng cho PR-2. Làm mới dấu vân tay runtime. |
 | v1.18.10 | 2026-12-09 02:03 | Codex / owner AlexChu | TG-30 cập nhật xử lý lỗi hạ tầng trong lượt sửa phản hồi và điều kiện bằng chứng của cổng replay. Làm mới trace và dấu vân tay runtime. |
 | v1.18.9 | 2026-12-08 23:07 | Codex / owner AlexChu | TG-30 cập nhật điều kiện nhận ảnh của cả ca, thời điểm tính lượt App Server, mã cổng phiên và tiêu chí chọn mẫu replay sau GATE 0b. Làm mới danh mục và dấu vân tay runtime. |

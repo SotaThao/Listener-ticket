@@ -29,6 +29,11 @@ DECIDE_VERIFICATION = (
     'scripts/router_usage.py',
 )
 CODE_REPRO_VERIFICATION = (
+    'deploy/codegraph-sync/check_projection.py',
+    'deploy/codegraph-sync/tg-triage-code-sync.service.d/90-codegraph.conf',
+    'deploy/codegraph-sync/tg-triage-codegraph-index.service.d/90-codegraph.conf',
+    'deploy/stage_codegraph.py',
+    'deploy/test_stage_codegraph.py',
     'listener/tests/test_admin_service.py',
     'listener/tests/test_admin_static.py',
     'listener/tests/test_classification_log.py',
@@ -50,6 +55,7 @@ CODE_REPRO_VERIFICATION = (
     'listener/tests/test_code_sync_linux.py',
     'listener/tests/test_code_tools.py',
     'listener/tests/test_code_tools_git.py',
+    'listener/tests/test_codegraph_indexer.py',
     'listener/tests/test_config_cli.py',
     'listener/tests/test_evidence_format.py',
     'listener/tests/test_followup_enrichment.py',
@@ -65,12 +71,14 @@ CODE_REPRO_VERIFICATION = (
     'listener/tests/test_rules_pending_store.py',
     'listener/tests/test_ticket_templates.py',
     'scripts/export-published-evidence.py',
+    'scripts/nexora-modules/compare_codegraph.py',
     'scripts/reformat-telegram-issue.py',
     'scripts/repro-report.py',
     'scripts/test_reformat_telegram_issue.py',
     'scripts/test_repro_report.py',
     'systemd/tg-triage-code-sync.service',
     'systemd/tg-triage-code-sync.timer',
+    'systemd/tg-triage-codegraph-index.service',
 )
 
 class PolicyError(ValueError):

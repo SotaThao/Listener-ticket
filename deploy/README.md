@@ -805,6 +805,244 @@ and protects HEAD, index, config and hooks with file modes. Run it as a
 non-root UID to exercise those permissions. It does not emulate systemd's
 mount namespace or syscall filter. Verify that boundary on gw-01 at P3.
 
+## CodeGraph observation after code-sync
+
+The base index service takes a manual pin manifest at
+`/etc/tg-triage-codegraph/pins.json`. It can be started independently for
+staging. The deploy helper leaves the optional files in
+[`deploy/codegraph-sync/`](codegraph-sync/) inactive. Enable the handoff only
+after Linux staging and Owner rollout approval.
+
+1. On staging, provision a dedicated system user and primary group
+   `codegraphindex` with no login, home or supplementary service groups.
+   Use named ACLs for this UID. Grant read to the existing Git objects and
+   read/traverse to directories inside the two `.git/objects` trees. Grant
+   traverse only on the host parents needed to reach them. Apply default ACLs
+   inside object-store directories so new objects and packs remain readable.
+   Verify ACL masks and test again after a normal sync creates a pack.
+   The mount namespace exposes just the two read-only object stores below
+   `/data/repos`. Follow [Install the verified Linux bundle](#install-the-verified-linux-bundle)
+   before the first test start. Provision the projection directory
+   `/var/lib/tg-triage-codegraph` as `codegraphindex:tglistener` mode `2710`.
+   The setgid directory gives new projection files their group. The indexer
+   writes mode `0640` with its own UID and inherits `tglistener` without
+   joining that group.
+2. Store operator-approved anchors at `/etc/tg-triage-codegraph/anchors.json`.
+   The directory and file should be `root:codegraphindex` with modes `0750`
+   and `0640`. The schema is
+   `{"schema":1,"targets":{"be":[],"fe_webapp":[],"fe_app":[]}}`.
+   Each list accepts up to 12 approved `{path, object, kind}` objects.
+   The empty lists are a schema example. Select actual anchors before using
+   the projection for analysis. Repo, ref, SHA and timestamps come from
+   code-sync status.
+3. Copy the index service's `90-codegraph.conf` from the opt-in directory
+   into its matching `.service.d/` under `/etc/systemd/system/`, then
+   reload systemd. Verify the effective unit with `systemd-analyze verify`
+   and start the index service manually under the staging identity to test
+   status mode first. The system manager copies only
+   `/var/lib/tg-triage-code-sync/status.json` into the service's read-only
+   credential directory. The index process's sandbox still masks the sync
+   state and config directories. The Git credential is outside this
+   handoff.
+4. Test both successes and failures. With two OK repos and all three refs,
+   verify the three published SHAs and expiry at sync `finished_at` plus 24h.
+   A missing, invalid, stale or future snapshot, failed repo or unavailable
+   object must preserve the previous file bytes. Check that `codegraphindex`
+   can read its status copy but gets denied on direct reads of the sync
+   state/config, Git credential, mirror HEAD/config/worktrees and unrelated
+   repos, audit and operations metadata. Verify a mirror write is denied,
+   `tglistener` can read the projection, and `codexapp` cannot. Record projection
+   group/mode, socket and io_uring denial, and `systemd-analyze security`
+   output. Verify CodeGraph 1.6.7 index and anchor queries with the
+   `@system-service` allowlist, explicit syscall denies and `EPERM`.
+   Use fixture failures in staging.
+5. After the status-mode check passes, copy the sync service's opt-in
+   `90-codegraph.conf` into its matching `.service.d/` under
+   `/etc/systemd/system/` and reload systemd. Verify both effective units
+   again. On the next successful service completion confirm the scheduled
+   `OnSuccess` start in systemd. Code-sync exit 0 can report repo failures,
+   so the indexer checks each repo before building.
+
+### Prepare trusted helper copies
+
+Run the approved commands below as root. Set `review_manifest` to the absolute
+path of the GATE 0b JSON manifest delivered outside the source checkout. Set
+`review_manifest_sha256` separately from the manifest SHA-256 recorded in the
+review approval. Keep the manifest and its approved digest outside the checkout
+being verified. Set `checkout` to the absolute path of the Linux checkout with
+LF line endings. Each helper must match its file entry in the approved manifest.
+The installer needs the system Python 3.11 or later.
+
+~~~sh
+(
+set -eu
+PATH=/usr/bin:/bin
+export PATH
+helpers=/usr/local/lib/tg-triage-codegraph-helpers
+: "${checkout:?Set the absolute checkout path}"
+: "${review_manifest:?Set the absolute path to the approved manifest}"
+: "${review_manifest_sha256:?Set the manifest SHA-256 from the approval record}"
+
+check_root_directory() {
+    if [ ! -d "$1" ] || [ -L "$1" ] || [ "$(stat -c '%u:%g' -- "$1")" != 0:0 ]; then
+        printf 'Expected a real root:root directory: %s\n' "$1" >&2
+        exit 1
+    fi
+    mode=$(stat -c '%a' -- "$1")
+    if [ "$((0$mode & 022))" -ne 0 ]; then
+        printf 'Directory allows group or other writes: %s\n' "$1" >&2
+        exit 1
+    fi
+}
+
+[ "$(id -u)" = 0 ]
+for path in / /usr /usr/bin /usr/local /usr/local/lib; do
+    check_root_directory "$path"
+done
+if [ ! -e "$helpers" ] && [ ! -L "$helpers" ]; then
+    install -d -o root -g root -m 0755 -- "$helpers"
+fi
+check_root_directory "$helpers"
+
+/usr/bin/python3 -I -B - "$checkout" "$review_manifest" "$review_manifest_sha256" "$helpers" <<'PY'
+import hashlib
+import json
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+if sys.version_info < (3, 11):
+    raise SystemExit("Python 3.11 or later is required")
+
+checkout_arg, manifest_arg, manifest_sha256, helpers_arg = sys.argv[1:]
+checkout, manifest, helpers = map(Path, (checkout_arg, manifest_arg, helpers_arg))
+if not checkout.is_absolute() or not manifest.is_absolute():
+    raise SystemExit("Use absolute checkout and manifest paths")
+if manifest.resolve().is_relative_to(checkout.resolve()):
+    raise SystemExit("The approved manifest must be outside the source checkout")
+manifest_bytes = manifest.read_bytes()
+if hashlib.sha256(manifest_bytes).hexdigest() != manifest_sha256:
+    raise SystemExit("The manifest SHA-256 does not match the review approval")
+
+entries = json.loads(manifest_bytes)["files"]
+paths = ("deploy/stage_codegraph.py", "deploy/codegraph-sync/check_projection.py")
+with tempfile.TemporaryDirectory(dir=helpers) as directory:
+    verified_copies = []
+    for relative in paths:
+        digests = [entry["sha256"] for entry in entries if entry["path"] == relative]
+        source = checkout / relative
+        content = source.read_bytes()
+        if digests != [hashlib.sha256(content).hexdigest()]:
+            raise SystemExit(f"Missing, duplicate or mismatched helper entry: {relative}")
+        copy = Path(directory, source.name)
+        copy.write_bytes(content)
+        os.chown(copy, 0, 0)
+        copy.chmod(0o644)
+        verified_copies.append(copy)
+    for copy in verified_copies:
+        copy.replace(helpers / copy.name)
+PY
+)
+~~~
+
+### Install the verified Linux bundle
+
+As root after approval, use the artifact and `SHA256SUMS` from the attested
+release. Set `archive` and `sums` to their absolute paths in the same shell
+before running the two blocks below. Prepare an empty stage directory under a
+trusted root-owned disk path such as `/var/lib`. The parent chain must be
+root-owned and closed to group and other writes. The helper captures and hashes
+the same bounded bytes it extracts.
+
+~~~sh
+set -eu
+: "${archive:?Set the release archive path}" "${sums:?Set the release SHA256SUMS path}"
+stage=$(mktemp -d /var/lib/codegraph-stage.XXXXXXXX)
+/usr/bin/python3 -I -B /usr/local/lib/tg-triage-codegraph-helpers/stage_codegraph.py \
+    "$archive" "$sums" --stage-root "$stage"
+~~~
+
+Verify that `/opt` and `/opt/codegraph` are real root:root directories with no
+group or other write access. Create `/opt/codegraph` with mode `0755` if absent.
+After stage verification exits 0, copy the staged tree to a private temporary
+directory on the destination filesystem. With the version path absent (including
+symlinks), rename without clobbering any existing version. Check the installed
+tree against the same archive for owner, group, mode, membership and bytes
+before allowing the unit to run. Keep any existing version if the path is
+occupied and verify it independently.
+
+~~~sh
+set -eu
+: "${stage:?Run stage verification first}"
+: "${archive:?Set the release archive path}" "${sums:?Set the release SHA256SUMS path}"
+[ -f "$archive" ] && [ -f "$sums" ] || exit 1
+version_dir=/opt/codegraph/1.6.7
+if [ -e "$version_dir" ] || [ -L "$version_dir" ]; then
+    echo "Version path already exists" >&2
+    exit 1
+fi
+transfer=$(mktemp -d /opt/codegraph/.install.XXXXXXXX)
+cp -a -- "$stage/opt/codegraph/1.6.7" "$transfer/1.6.7"
+mv -T --no-clobber -- "$transfer/1.6.7" "$version_dir"
+rmdir -- "$transfer"
+/usr/bin/python3 -I -B /usr/local/lib/tg-triage-codegraph-helpers/stage_codegraph.py \
+    "$archive" "$sums" --check-installed
+~~~
+
+### Measure staging resource limits
+
+The lock lives in the private runtime directory at mode `0700`. Snapshots,
+SQLite and subprocess output live on disk in
+`/var/cache/tg-triage-codegraph-work` at mode `0700`. Verify this is a disk-backed
+mount with sufficient free space. A run builds one target at a time, with a
+192 MiB snapshot cap and a 1 GiB per-file limit. Record aggregate disk peak
+separately. The indexer removes its own per-run scratch on exit and checks at
+most 32 entries in each service-owned directory for abandoned files on the
+next start under the lock. Investigate `cleanup_limit` or unsafe-owner/mode
+failures before retrying.
+
+Start on staging with `MemoryHigh=3G`, `MemoryMax=4G`, `MemorySwapMax=512M`,
+`Nice=10`, `CPUWeight=25`, and `IOWeight=25`. The earlier run used 2 GiB RAM and
+827.1 MiB swap under a 2 GiB memory cap. This profile moves scratch to disk,
+gives the working set more RAM and caps swap more tightly. On the 15 GiB host,
+measure wall clock, cgroup memory and swap peaks, CPU, disk use and Listener
+impact with approved anchors. Treat these numbers as staging limits until the
+Owner confirms a production budget. Install the trigger only after that check.
+
+### Detect a coalesced trigger and roll back
+
+The oneshot and lock serialize writers. systemd captures one status copy per
+invocation, and the indexer revalidates that copy and anchors before publication.
+Readers still supply all current host pins. A sync completion during an active
+index job can be coalesced. After the index service is idle and while the
+index status-mode drop-in is installed, run the read-only check as an operator
+identity that can read both files, for example the authorized root operator.
+Use the verified copy from [Prepare trusted helper copies](#prepare-trusted-helper-copies).
+
+~~~sh
+/opt/agentfleet/listener/.venv/bin/python -I -B \
+    /usr/local/lib/tg-triage-codegraph-helpers/check_projection.py
+~~~
+
+It compares all three pins and sync `finished_at` against projection
+`issued_at`, including when commits stay the same. Exit 0 means current.
+On exit 1, check the last index result and journal. If the last run finished
+successfully against an older snapshot or its start was coalesced, start
+`tg-triage-codegraph-index.service` once after idle, wait for it to finish,
+and recheck. Exit 2 means sync input is unsuitable. Diagnose it before any
+retry. Do not loop or retry a failed build automatically.
+Use `systemctl show -p ActiveState -p SubState -p Job -p Result tg-triage-codegraph-index.service`
+and confirm there is no active or queued index job before the one retry.
+
+To disable or roll back, remove only the sync service's opt-in
+`90-codegraph.conf`, then run `systemctl daemon-reload`. Wait until the index
+unit is idle with no pending job, or stop it and confirm the cgroup drained.
+Remove the index service's opt-in `90-codegraph.conf` and reload again.
+This restores manual pins. Complete both steps before rolling Listener back
+to a wheel without the indexer module. Leave the last projection available
+until expiry or a host pin mismatch.
+
 ## Owner setup for Codex App Server (Code Repro)
 
 Owner/operator chạy trên gw-01. Chưa có bước nào dưới đây được chạy thật trên máy này.

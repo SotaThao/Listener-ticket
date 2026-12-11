@@ -1,0 +1,57 @@
+[Unit]
+Description=Build the offline CodeGraph observation for pinned Nexora objects
+
+[Service]
+Type=oneshot
+User=codegraphindex
+Group=codegraphindex
+WorkingDirectory=/
+RuntimeDirectory=tg-triage-codegraph-private
+RuntimeDirectoryMode=0700
+CacheDirectory=tg-triage-codegraph-work
+CacheDirectoryMode=0700
+UMask=0077
+Environment=CODEGRAPH_NO_DAEMON=1 CODEGRAPH_TELEMETRY=0 DO_NOT_TRACK=1
+ExecStart=/opt/agentfleet/listener/.venv/bin/python -I -B -m tg_triage.codegraph_indexer --pins /etc/tg-triage-codegraph/pins.json
+TimeoutStartSec=310
+TimeoutStopSec=5
+KillMode=control-group
+PrivateNetwork=yes
+IPAddressDeny=any
+RestrictAddressFamilies=AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~socket socketcall io_uring_setup
+SystemCallErrorNumber=EPERM
+ProtectSystem=strict
+ProtectHome=yes
+TemporaryFileSystem=/data/repos:ro
+BindReadOnlyPaths=/data/repos/vlink-nexora/.git/objects /data/repos/vlink-nexora-fe/.git/objects
+ReadOnlyPaths=/etc/tg-triage-codegraph /opt/codegraph
+ReadWritePaths=/var/lib/tg-triage-codegraph
+InaccessiblePaths=-/etc/tg-triage -/etc/tg-triage-code-sync -/etc/agentfleet -/var/lib/agentfleet \
+                  -/var/lib/tg-triage-code-sync -/var/lib/tg-triage-secretd -/var/lib/tg-triage-codex \
+                  -/run/agentfleet -/run/docker.sock -/run/containerd -/run/user -/run/systemd/private \
+                  -/var/lib/tg-triage-secret-notices -/var/lib/tg-triage-audit -/var/log/tg-triage \
+                  -/run/tg-triage-codex-app -/run/tg-triage-secretd -/var/lib/tg-triage-codex-workspace
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectControlGroups=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectProc=invisible
+CapabilityBoundingSet=
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+LimitCORE=0
+LimitFSIZE=1G
+Nice=10
+CPUWeight=25
+IOWeight=25
+MemoryHigh=3G
+MemoryMax=4G
+MemorySwapMax=512M
+TasksMax=64
