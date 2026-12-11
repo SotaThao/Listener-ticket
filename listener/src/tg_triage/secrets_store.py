@@ -22,7 +22,7 @@ from typing import Callable
 from uuid import uuid4
 
 from .codex_app_relay import EFFORT_VALUES, MODEL_PATTERN, MODEL_RE
-from .codex_model import CODEX_MODEL_NAME, format_choice, parse_choice
+from .codex_model import CODEX_MODEL_NAME, CUSTOM_MODEL_PREFIX, format_choice, parse_selection
 
 
 DEFAULT_DIR = Path("/etc/tg-triage/secrets")
@@ -88,7 +88,7 @@ _AUDIT_RECONCILE_BATCH = 4096
 # The upper bound in MODEL_PATTERN's trailing {min,max} quantifier.
 _MODEL_MAX_LENGTH = int(MODEL_PATTERN.removesuffix("}").rsplit(",", 1)[1])
 # One space, the longest effort, one LF, and one byte to detect overflow.
-_CHOICE_READ_LIMIT = _MODEL_MAX_LENGTH + max(map(len, EFFORT_VALUES)) + len(" \n") + 1
+_CHOICE_READ_LIMIT = len(CUSTOM_MODEL_PREFIX) + _MODEL_MAX_LENGTH + max(map(len, EFFORT_VALUES)) + len(" \n") + 1
 _LEGACY_OUTCOME = {
     "ok": "ok_restarted", "not_requested": "saved_next_start",
     "validation_failed_rolled_back": "config_invalid_rolled_back",
@@ -317,7 +317,7 @@ def _validate_text(name, value):
         if not isinstance(value, str) or value.endswith("\n"):
             raise SecretError(name, "bad_format")
         try:
-            return format_choice(*parse_choice(value))
+            return format_choice(*parse_selection(value))
         except ValueError:
             raise SecretError(name, "bad_format") from None
     if not isinstance(value, str) or not value or any(
@@ -461,7 +461,7 @@ def _read_codex_choice(path, platform, *, previous=False):
     if len(content) == _CHOICE_READ_LIMIT or not content.endswith(b"\n"):
         raise SecretError(name, "bad_format")
     try:
-        return parse_choice(content.decode("ascii"))
+        return parse_selection(content.decode("ascii"))
     except ValueError:
         raise SecretError(name, "bad_format") from None
 
@@ -1163,9 +1163,13 @@ class SecretsStore:
         })
         return self._replace(name, restored, snapshot.current, snapshot), length
 
-    def previous_choice(self) -> tuple[str, str | None]:
+    def previous_selection(self) -> tuple[str, str | None, bool]:
         path = self._directory(True) / CODEX_MODEL_NAME
         return _read_codex_choice(path, self.platform, previous=True)
+
+    def previous_choice(self) -> tuple[str, str | None]:
+        model, effort, _ = self.previous_selection()
+        return model, effort
 
     def previous_model(self):
         model, _ = self.previous_choice()

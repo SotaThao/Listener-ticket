@@ -421,7 +421,7 @@ class _Rpc:
                 json.dumps(identity, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
 
     def answer(self, request, schema, *, images=(), workspace, model, deadline, effort=None, on_turn_sent=None,
-               before_turn_send=None, turn_timeout=None, usage=None):
+               before_turn_send=None, turn_timeout=None, usage=None, require_model_match=False):
         """`on_turn_sent` is called right after the `turn/start` frame was written: until then nothing reached the
         model (a failure of the connection, of `thread/start` or of the write is not a model call). `usage`, a dict
         given by the caller, is filled with the token counts the server reported for this turn, when it reported
@@ -431,10 +431,13 @@ class _Rpc:
         self._notifications.clear()
         self._queued = 0
         caller_deadline = deadline if turn_timeout is not None else None
-        thread = self.invoke("thread/start", {
+        started_thread = self.invoke("thread/start", {
             "model": model, "cwd": workspace, "sandbox": "read-only",
             "approvalPolicy": "never", "ephemeral": True, "config": _THREAD_CONFIG,
-        }, deadline, caller_deadline=caller_deadline)["thread"]["id"]
+        }, deadline, caller_deadline=caller_deadline)
+        if require_model_match and started_thread.get("model") != model:
+            raise RouterError("unsupported")
+        thread = started_thread["thread"]["id"]
         size = sum(len(url) for url in images)
         self._allowance = size + _ECHO_SLACK
         try:
@@ -453,11 +456,11 @@ class _Rpc:
                 deadline = min(deadline, time.monotonic() + turn_timeout)
             turn = self.invoke("turn/start", params, deadline, extra=size + _IMAGE_FRAME * len(images),
                                sent=on_turn_sent, caller_deadline=caller_deadline)["turn"]["id"]
-            return self._await_turn(thread, turn, deadline, usage)
+            return self._await_turn(thread, turn, deadline, usage, expected_model=model if require_model_match else None)
         finally:
             self._allowance = 0
 
-    def _await_turn(self, thread, turn, deadline, usage=None):
+    def _await_turn(self, thread, turn, deadline, usage=None, *, expected_model=None):
         final = None
         while True:
             if self._notifications:
@@ -469,6 +472,9 @@ class _Rpc:
             method = event.get("method")
             if params.get("threadId") != thread:
                 continue
+            if (expected_model is not None and method == "model/rerouted"
+                    and params.get("turnId") == turn and params.get("toModel") != expected_model):
+                raise RouterError("unsupported")
             if usage is not None and method == "thread/tokenUsage/updated" and params.get("turnId") in (None, turn):
                 _token_usage(params.get("tokenUsage"), usage)
             if method in ("item/started", "item/completed") and params.get("turnId") == turn:
@@ -492,11 +498,13 @@ class _Chat:
 
     max_request_bytes = _PACKET_LIMIT - _LEAD_RESERVE
 
-    def __init__(self, client, workspace, model, deadline, *, max_turns, max_images, effort=None):
+    def __init__(self, client, workspace, model, deadline, *, max_turns, max_images, effort=None,
+                 require_model_match=False):
         self._client = client
         self._workspace = workspace
         self._model = model
         self.effort = effort
+        self._require_model_match = require_model_match
         self._deadline = deadline
         self._max_turns = max_turns
         self._finalize_at = max(1, max_turns - 2)
@@ -545,6 +553,7 @@ class _Chat:
             answer = self._client.answer(
                 request, _FINAL_SCHEMA if concluding else _STEP_SCHEMA,
                 images=images, workspace=self._workspace, model=self._model, deadline=deadline, effort=self.effort,
+                require_model_match=self._require_model_match,
             )
             if concluding:
                 if set(answer) != set(_FINAL_SCHEMA["required"]):
@@ -623,10 +632,12 @@ def _handshake(endpoint, cancel, case_timeout_s, not_after=None):
     return client, deadline
 
 
-def _open_chat(endpoint, *, workspace, model, cancel, case_timeout_s, max_turns, max_images, effort=None):
+def _open_chat(endpoint, *, workspace, model, cancel, case_timeout_s, max_turns, max_images, effort=None,
+               require_model_match=False):
     """Run the handshake on an already connected endpoint and return the case chat."""
     client, deadline = _handshake(endpoint, cancel, case_timeout_s)
-    return _Chat(client, workspace, model, deadline, max_turns=max_turns, max_images=max_images, effort=effort)
+    return _Chat(client, workspace, model, deadline, max_turns=max_turns, max_images=max_images, effort=effort,
+                 require_model_match=require_model_match)
 
 
 def _check_socket_path(path):

@@ -266,6 +266,14 @@
                   <p id="codex-model-effort-note" class="batch-note" hidden>Mức cao chạy lâu hơn và tốn hạn mức ChatGPT nhiều hơn. Mỗi lượt vẫn dừng ở 55 giây.</p>
                 </div>
               </div>
+              <div id="codex-model-custom-field" class="secret-fields" hidden>
+                <label for="codex-model-custom">Tên model tùy chỉnh</label>
+                <input id="codex-model-custom" class="field" type="text" maxlength="128"
+                       autocomplete="off" autocapitalize="none" spellcheck="false"
+                       aria-describedby="codex-model-custom-hint codex-model-custom-error">
+                <p id="codex-model-custom-hint" class="batch-note">Dùng Kiểm tra khả dụng để thử mà không lưu.</p>
+                <p id="codex-model-custom-error" class="secret-result" data-tone="danger" aria-live="polite" hidden></p>
+              </div>
               <div id="codex-model-write" class="secret-fields">
                 <div id="codex-model-password-slot">
                   <div id="codex-model-password-field">
@@ -274,6 +282,7 @@
                   </div>
                 </div>
                 <div class="secret-actions">
+                  <button id="codex-model-check" type="button" class="action-btn" hidden>Kiểm tra khả dụng</button>
                   <button id="codex-model-submit" type="submit" class="action-btn secret-primary">Chạy thử và lưu</button>
                   <button id="codex-model-rollback" type="button" class="action-btn"
                         aria-expanded="false" aria-controls="codex-model-confirm">Quay về lựa chọn trước</button>

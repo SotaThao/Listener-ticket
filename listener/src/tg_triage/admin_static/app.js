@@ -1017,8 +1017,13 @@
     return effort ? model + " " + effort : model;
   }
 
+  const customModelOption = "custom/";
+  const codexModelIdPattern = /^[A-Za-z0-9._:-]{1,128}$/;
+
   function codexTargetLabel(target, defaultEffort) {
-    const [model, effort] = (target || "").split(" ");
+    const choice = target || "";
+    const plain = choice.startsWith(customModelOption) ? choice.slice(customModelOption.length) : choice;
+    const [model, effort] = plain.split(" ");
     return codexPairLabel(model, effort || (defaultEffort ? "theo cấu hình" : null));
   }
 
@@ -1066,6 +1071,8 @@
     const block = $("codex-model-template").content.firstElementChild.cloneNode(true);
     const part = name => block.querySelector("#codex-model-" + name);
     const select = part("select");
+    const custom = part("custom");
+    const check = part("check");
     const effort = part("effort");
     const form = part("form");
     const password = part("password");
@@ -1083,12 +1090,28 @@
     let needsReset = false;
     let note = "";
 
+    function modelId() {
+      return select.value === customModelOption ? custom.value : select.value;
+    }
+
     function paintSelection() {
-      const usingDefault = select.value === model.default && effort.value === "";
+      const isCustom = select.value === customModelOption;
+      const selected = modelId();
+      const valid = codexModelIdPattern.test(selected);
+      part("custom-field").hidden = !isCustom;
+      custom.required = isCustom;
+      const invalid = isCustom && selected && !valid;
+      custom.setCustomValidity(invalid ? "ID model không hợp lệ." : "");
+      if (invalid) custom.setAttribute("aria-invalid", "true");
+      else custom.removeAttribute("aria-invalid");
+      setStatus(part("custom-error"), invalid ? "ID model không hợp lệ." : "");
+      check.disabled = !valid;
+      const usingDefault = !isCustom && selected === model.default && effort.value === "";
       const resetting = needsReset && usingDefault;
       const storedEffort = codexEffortSource(model) === "admin" ? model.selected_effort : "";
-      const unchanged = select.value === model.effective && effort.value === storedEffort;
-      submit.disabled = !select.value || (unchanged && !resetting);
+      const storedCustom = model.selected_state === "ok" && model.selected_custom === true;
+      const unchanged = selected === model.effective && effort.value === storedEffort && isCustom === storedCustom;
+      submit.disabled = !valid || (unchanged && !resetting);
       setText(submit, resetting ? "Chạy thử và lưu mặc định" : "Chạy thử và lưu");
       part("effort-note").hidden = (effort.value || model.default_effort) !== "high";
     }
@@ -1102,9 +1125,10 @@
       part("applies").hidden = !editable;
       const disabled = working || busy || !editable;
       part("fields").disabled = disabled;
-      select.disabled = oneModel;
+      check.hidden = !model.custom_supported;
+      select.disabled = oneModel && !model.custom_supported;
       effort.disabled = !efforts.length;
-      rollback.disabled = !previousRef || !model.allowed.includes(model.previous)
+      rollback.disabled = !previousRef || (!model.previous_custom && !model.allowed.includes(model.previous))
         || Boolean(model.previous_effort && !efforts.includes(model.previous_effort));
       setStatus(part("note"), note || (busy && !working ? "Đang có thao tác khác trong Key & cấu hình." : ""));
       const context = working ? " codex-model-progress-text" : "";
@@ -1116,6 +1140,11 @@
 
     function resetInputs() {
       select.value = model.effective;
+      custom.value = "";
+      if (model.custom_supported && model.selected_custom && model.selected_state === "ok") {
+        select.value = customModelOption;
+        custom.value = model.effective;
+      }
       if (!select.value && model.allowed.length) select.selectedIndex = 0;
       effort.value = codexEffortSource(model) === "admin" ? model.selected_effort : "";
     }
@@ -1126,13 +1155,14 @@
       const ref = previous?.available ? previous.ref : null;
       const keepDraft = editable && model?.effective === next.effective
         && model?.effective_effort === next.effective_effort && model?.selected_effort === next.selected_effort
-        && model?.selected_state === next.selected_state;
+        && model?.selected_state === next.selected_state && model?.selected_custom === next.selected_custom;
       const previousChanged = next.previous !== model?.previous || next.previous_effort !== model?.previous_effort
-        || ref !== previousRef;
+        || next.previous_custom !== model?.previous_custom || ref !== previousRef;
       const draftModel = select.value;
+      const draftCustom = custom.value;
       const draftEffort = effort.value;
       efforts = next.efforts ?? [];
-      const signature = JSON.stringify([next.allowed, next.default, efforts, next.default_effort]);
+      const signature = JSON.stringify([next.allowed, next.default, efforts, next.default_effort, next.custom_supported]);
       if (signature !== optionsSignature) {
         optionsSignature = signature;
         select.replaceChildren(...next.allowed.map(id => {
@@ -1140,6 +1170,11 @@
           option.value = id;
           return option;
         }));
+        if (next.custom_supported) {
+          const option = element("option", null, "Nhập model khác…");
+          option.value = customModelOption;
+          select.append(option);
+        }
         effort.replaceChildren(...["", ...efforts].map(value => {
           const option = element("option", null, value || "Theo cấu hình — " + (next.default_effort || modelDefaultEffort));
           option.value = value;
@@ -1156,7 +1191,7 @@
       effort.toggleAttribute("data-warning", outsideEffort);
       const invalid = model.selected_state === "bad_format" || model.selected_state === "unreadable";
       needsReset = (outsideModel || outsideEffort || invalid) && model.allowed.includes(model.default);
-      const hasChoices = model.allowed.length > 1 || efforts.length > 0;
+      const hasChoices = model.custom_supported || model.allowed.length > 1 || efforts.length > 0;
       const effortSource = codexEffortSource(model);
       editable = model.transport === "app_server" && effortSource !== null
         && (hasChoices || needsReset) && payload.helper.write_ready;
@@ -1180,15 +1215,19 @@
         : !payload.helper.available ? "Chưa đọc được lựa chọn. Dịch vụ ghi key chưa sẵn sàng."
         : !effortSource ? "Chưa đọc được cấu hình mức suy luận. Kiểm tra phiên bản dịch vụ ghi key."
         : !payload.helper.write_ready ? "Chưa thể đổi lựa chọn. Kiểm tra dịch vụ ghi key trên server."
-        : oneModel && !efforts.length ? "Chỉ có 1 model và không có mức suy luận để chọn trong cấu hình."
-        : oneModel ? "Chỉ có 1 model trong cấu hình."
+        : !model.custom_supported && oneModel && !efforts.length ? "Chỉ có 1 model và không có mức suy luận để chọn trong cấu hình."
+        : !model.custom_supported && oneModel ? "Chỉ có 1 model trong cấu hình."
         : !efforts.length ? "Chưa có mức suy luận để chọn trong cấu hình." : "";
       resetInputs();
-      if (editable && keepDraft && model.allowed.includes(draftModel) && (!draftEffort || efforts.includes(draftEffort))) {
+      const draftAvailable = model.allowed.includes(draftModel)
+        || (model.custom_supported && draftModel === customModelOption);
+      if (editable && keepDraft && draftAvailable && (!draftEffort || efforts.includes(draftEffort))) {
         select.value = draftModel;
+        custom.value = draftCustom;
         effort.value = draftEffort;
       }
       paintControls();
+      if (!keepDraft && result.dataset.action === "check") setStatus(result, "");
       if (restoreFocus && confirmation.hidden) (rollback.matches(":enabled") ? rollback : block).focus();
     }
 
@@ -1212,7 +1251,9 @@
       if (!editable || busy || secretEditor || secretPendingId || secretSubmission
           || openingSecretEditor || !progress.hidden || !password.reportValidity()) return;
       const restore = action === "rollback";
-      const target = restore ? codexChoice(model.previous, model.previous_effort) : codexChoice(select.value, effort.value);
+      if (!restore && !codexModelIdPattern.test(modelId())) return;
+      const target = restore ? codexChoice(model.previous, model.previous_effort)
+        : (select.value === customModelOption ? customModelOption : "") + codexChoice(modelId(), effort.value);
       const defaultEffort = model.default_effort;
       const body = JSON.stringify({ confirm_password: password.value,
         ...(restore ? { prev_ref: previousRef } : { value: target }) });
@@ -1240,19 +1281,32 @@
       form.removeAttribute("aria-busy");
       const activeJob = secretsData?.active_job;
       busy = Boolean(secretEditor || secretPendingId || (activeJob && activeJob.id !== secretLastDoneId));
-      if (tone === "success") close();
+      if (tone === "success" && action !== "check") close();
       paintControls();
       result.dataset.tone = tone;
+      result.dataset.action = action;
       setStatus(result, message);
       if (view === "secrets" && !secretEditor && !document.hidden) {
         const focus = action === "rollback" && rollback.matches(":enabled") ? rollback
+          : action === "check" && check.matches(":enabled") ? check
           : tone === "success" || !editable || password.matches(":disabled") ? block : password;
         focus.focus({ preventScroll: true });
       }
     }
 
-    select.addEventListener("change", paintSelection);
-    effort.addEventListener("change", paintSelection);
+    function changeSelection() {
+      paintSelection();
+      setStatus(result, "");
+    }
+    select.addEventListener("change", () => {
+      changeSelection();
+      if (select.value === customModelOption) custom.focus();
+    });
+    custom.addEventListener("input", changeSelection);
+    effort.addEventListener("change", changeSelection);
+    check.addEventListener("click", () => {
+      if (confirmation.hidden && !check.disabled) save("check");
+    });
     form.addEventListener("submit", event => {
       event.preventDefault();
       if (confirmation.hidden && !submit.disabled) save("set");
@@ -1843,6 +1897,7 @@
     const change = codexModelChange ?? { id: job?.id, action: job?.action };
     codexModelChange = change;
     const success = code === "saved_next_start";
+    const verified = code === "model_verified" && job?.action === "check";
     const shouldRefresh = success || ["model_changed", "previous_invalid", "no_previous",
       "previous_changed", "csrf", "write_not_ready", "helper_unavailable", "helper_incompatible",
       "recovery_required", "rollback_failed", "idempotency_conflict"].includes(code);
@@ -1854,7 +1909,10 @@
     }
     if (change !== codexModelChange) return;
     codexModelChange = null;
-    if (success) {
+    if (verified) {
+      const target = codexTargetLabel(change.target, change.defaultEffort);
+      showCodexModelResult("success", (target || "Model") + " dùng được với tài khoản Codex hiện tại. Chưa lưu lựa chọn.", "check");
+    } else if (success) {
       // E3 does not return a target in job status. A different tab's selection may already be active.
       const target = codexTargetLabel(change.target, change.defaultEffort);
       const operation = change.action === "rollback" ? "Đã quay về" : "Đã lưu";
@@ -2021,7 +2079,7 @@
     secretRetryId = null;
     rememberSecretId(id);
     secretProgress(null);
-    const path = "/api/secrets/" + name + (action === "rollback" ? "/rollback" : "");
+    const path = "/api/secrets/" + name + (action === "set" ? "" : "/" + action);
     try {
       const responsePromise = request(path, {
         method: "POST", headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf, "Idempotency-Key": id },

@@ -13,7 +13,7 @@ import struct
 import sys
 import time
 
-from .codex_model import CODEX_MODEL_NAME, parse_choice
+from .codex_model import CODEX_MODEL_NAME, parse_selection
 from .secrets_store import AUDIT_BLOCK_MESSAGES, CODEX_NAME, parse_expiry
 
 
@@ -33,6 +33,7 @@ WRITE_NAMES = frozenset((
     "model-key.json", "router-key", "assistant-github-token", CODEX_NAME, CODEX_MODEL_NAME,
 ))
 WRITE_OPS = frozenset(("set", "rollback"))
+JOB_OPS = WRITE_OPS | {"check"}
 # The last five are the fixed reasons a codex-auth verification can fail (`verify_failed`, or
 # `previous_invalid` on rollback).
 CODEX_CHECKS = ("auth", "network", "timeout", "unsupported", "cli_missing")
@@ -49,6 +50,7 @@ OUTCOMES = frozenset((
     "bot_state_changed", "interrupted_no_change", "no_previous", "previous_changed",
     "model_changed", "previous_invalid", "code_repro_busy",
 ))
+MODEL_CHECK_OUTCOMES = frozenset(("model_verified", "verify_failed", "model_changed", "interrupted_no_change"))
 _FIELDS = {
     "status": frozenset(),
     "history": frozenset(),
@@ -56,6 +58,8 @@ _FIELDS = {
     "set": frozenset(("id", "name", "actor", "value", "expires_at", "verify", "restart",
                       "bot_ref", "model_ref")),
     "rollback": frozenset(("id", "name", "actor", "restart", "bot_ref", "prev_ref")),
+    "check": frozenset(("id", "name", "actor", "value", "expires_at", "verify", "restart",
+                        "bot_ref", "model_ref")),
 }
 _ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
 _ACTOR = re.compile(r"admin-ui\.[0-9a-f]{12}")
@@ -127,6 +131,8 @@ def validate_args(op, args):
     name, actor, restart, bot = (args[k] for k in ("name", "actor", "restart", "bot_ref"))
     if not isinstance(name, str) or name not in WRITE_NAMES:
         raise RemoteError("unknown_secret")
+    if op == "check" and name != CODEX_MODEL_NAME:
+        raise RemoteError("bad_request")
     if not isinstance(actor, str) or not _ACTOR.fullmatch(actor) or type(restart) is not bool:
         raise RemoteError("bad_request")
     if (restart and not _is_ref(bot)) or (not restart and bot is not None):
@@ -156,7 +162,10 @@ def validate_args(op, args):
         if not args["verify"]:
             raise RemoteError("bad_request")
         try:
-            parse_choice(value)
+            _, _, custom = parse_selection(value)
+            # Preserve the legacy preset set payload that accepted one final LF.
+            if (custom or op == "check") and value.endswith("\n"):
+                raise ValueError()
         except ValueError:
             raise RemoteError("bad_format") from None
 
@@ -304,11 +313,11 @@ def request(op, args=None, *, path=DEFAULT_SOCKET):
             try:
                 response = read_frame(conn, start + 3)
             except RemoteError:
-                if op in WRITE_OPS:
+                if op in JOB_OPS:
                     raise RemoteError("submission_unknown") from None
                 raise RemoteError("helper_incompatible") from None
     except (AttributeError, OSError):
-        raise RemoteError("submission_unknown" if sent and op in WRITE_OPS else "helper_unavailable") from None
+        raise RemoteError("submission_unknown" if sent and op in JOB_OPS else "helper_unavailable") from None
     if type(response.get("v")) is not int or response["v"] != VERSION or type(response.get("ok")) is not bool:
         raise RemoteError("helper_incompatible")
     if response["ok"] and response.keys() == {"v", "ok", "data"} and type(response["data"]) is dict:
