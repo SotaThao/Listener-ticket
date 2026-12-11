@@ -3607,7 +3607,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/tests/test_code_tools_git.py": "12d0678e3a0b27833a7dcf1249f7f2d98557926204156c890ee62ec116d59250",
     "listener/tests/test_codegraph_indexer.py": "5a78d46f1e1081f570ad4be0bbe215736509b18f2041a57ec1bded2f84d1adb6",
     "listener/tests/test_config_cli.py": "288626f6ee100810bf1ad8feea8d5f67b8218785a7e76c0d5251bb81d8c6a542",
-    "listener/tests/test_eval_assistant_p8.py": "edfcf19a9858da1d1c47f41349e9df9674b262a5f2d971d999633321a69df245",
+    "listener/tests/test_eval_assistant_p8.py": "199d438e92b409befbef362e3a5670c2d34f48dc224bb6318353d5028f1b9197",
     "listener/tests/test_evidence_format.py": "720496e15c1486bf61cd5a772bd40bf2f20c6e45b4b2f028ef1268d71c485f33",
     "listener/tests/test_followup_enrichment.py": "293c34177a8551a4fb16db32a160ecfdc69eb4c8695156bcd4f0f0c5fd79c3a6",
     "listener/tests/test_github_issues.py": "b68aa3eeb5022af9430bb74b0bb75f9761e7551d4a99b17f87073082e13a9554",
@@ -3624,7 +3624,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/tests/test_rules_pending_store.py": "979c4358b2d539cc4679a7443f5a2846313411c155f6cb72407f14a112dfd335",
     "listener/tests/test_ticket_templates.py": "f8f8e9703d7fad0ee4855fc18da80208ab5b80b36bf29e2957c78bc3d5b6e130",
     "scripts/build-assistant-pack.py": "dd1f78b0e6d9160ac7eea5a22b4ddfe222fc0a2027514c7573f78fa416ddf32b",
-    "scripts/eval-assistant-p8.py": "fd0f6f691fa0bd4ff1df28518cfcd893ae1d7f75c77e38684ef5524e348c929a",
+    "scripts/eval-assistant-p8.py": "159e2dc1d3050c2421317e2c4257548a68b57f81c0138953f4ae74d55f79b68b",
     "scripts/export-published-evidence.py": "7a652acea37e328d35e859206554be882e89b27d37cb5cac2fa3f8609af5f6f3",
     "scripts/nexora-modules/compare_codegraph.py": "b1f8583c184fdc9dae3d9c83e167500daeb8807995ca6304beede89d858a47cc",
     "scripts/pr2-assistant-acceptance.py": "090deb38cbe9409fe514cf70c7567514b29280639130c7b5cfa04f1745e9cb46",
@@ -3672,7 +3672,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/rules/readiness.md": "ed17d39ed8b7d21f3fd0a652dbd74d82a3d38757503f1501be75b60b6ef06e8c",
     "listener/rules/examples.md": "29a7645b677ad3ca80e55f9df9ea1013cf6ecf94da1be5a00edff2706d1ecaee"
   },
-  "runtime_fingerprint": "4dcad9be599b7c8d6212e568af3cc81b6df05140cf77ce159073d844c85a79ab"
+  "runtime_fingerprint": "d91e3eb493e07630c8ebcc02cdeefdb095a2425641156ec08f8ceb84108e9592"
 }
 ```
 
