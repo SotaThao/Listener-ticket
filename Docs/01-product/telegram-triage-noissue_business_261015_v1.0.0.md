@@ -468,7 +468,7 @@ Model của lượt tái hiện chọn bằng `code_repro.transport`: mặc đ�
 
 Các phiên App Server dùng cùng tài khoản Codex được điều phối bằng khóa phiên. Khi gần đến lúc làm mới token, một phiên giữ khóa độc quyền để các phiên khác chờ. Nếu khóa bận khi bắt đầu một ca Code Repro, bot thử kết nối lại tối đa hai lần, mỗi lần cách nhau 20 giây. Khi đổi hoặc quay về tài khoản, Admin cần khóa độc quyền. Nếu phiên khác giữ khóa, Admin báo thử lại sau và giữ tài khoản hiện tại.
 
-Với App Server, Owner duyệt tối đa 8 model trong `code_repro.app_server.models`, gồm model mặc định ở `model`. Nếu chưa khai báo danh sách thì danh sách chọn sẵn chỉ có model mặc định. Owner có thể mở các mức `low`, `medium`, `high` trong `efforts`. “Theo cấu hình” dùng giá trị `effort` trong cấu hình nếu có, hoặc để OpenAI dùng mức mặc định của model. Admin có thể chọn model có sẵn hoặc nhập ID model tùy chỉnh. Nút Kiểm tra khả dụng yêu cầu nhập lại mật khẩu Admin và chạy một ca giả qua App Server với cặp đang chọn, không đổi cấu hình. App Server phải xác nhận đúng ID model của ca giả và không chuyển ca sang model khác. Khi lưu, hệ thống yêu cầu mật khẩu và chạy thử lại trước khi ghi cả cặp model và mức suy luận. Chạy thử lỗi thì giữ lựa chọn hiện tại. Khi Admin xác nhận quay về, hệ thống kiểm tra và khôi phục cả cặp trước còn hợp lệ bằng một job, bỏ qua bước chạy thử.
+Với App Server, Owner duyệt tối đa 8 model trong `code_repro.app_server.models`, gồm model mặc định ở `model`. Nếu chưa khai báo danh sách thì danh sách chọn sẵn chỉ có model mặc định. Owner có thể mở các mức `low`, `medium`, `high` trong `efforts`. “Theo cấu hình” dùng giá trị `effort` trong cấu hình nếu có, hoặc để OpenAI dùng mức mặc định của model. Trong ô Model, Admin có thể chọn mục có sẵn hoặc gõ ID tùy chỉnh và chọn Thêm ngay trong danh sách. Nút Kiểm tra khả dụng yêu cầu nhập lại mật khẩu Admin và chạy một ca giả qua App Server với cặp đang chọn, không đổi cấu hình. App Server phải xác nhận đúng ID model của ca giả và không chuyển ca sang model khác. Khi lưu, hệ thống yêu cầu mật khẩu và chạy thử lại trước khi ghi cả cặp model và mức suy luận. Chạy thử lỗi thì giữ lựa chọn hiện tại. Khi Admin xác nhận quay về, hệ thống kiểm tra và khôi phục cả cặp trước còn hợp lệ bằng một job, bỏ qua bước chạy thử.
 
 Mỗi ca dùng một cặp. Bot đọc lại `model`, `models`, `effort` và `efforts` từ file cấu hình đã dùng lúc khởi động. Nếu tải lỗi, bot dùng cấu hình lúc khởi động. Bot dùng cả cặp mặc định nếu lựa chọn đã lưu bị thiếu, sai định dạng, không đọc được, nếu model chọn sẵn đã bị bỏ khỏi danh sách hoặc nếu mức suy luận đã lưu ra khỏi danh sách. Model tùy chỉnh đã lưu sau lần chạy thử đạt vẫn có hiệu lực khi ID không có trong danh sách chọn sẵn. Khi có cảnh báo, Admin có thể chạy thử và lưu lại cặp mặc định kể cả khi cấu hình chỉ có một model và dùng mức mặc định. Sửa cấu hình hợp lệ hoặc lưu qua Admin có hiệu lực từ ca kế tiếp, không cần restart.
 
@@ -3475,9 +3475,9 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/__init__.py": "a0d704101dd43989f394a4c0ca7d54624c9e13eec981f932e47b3b0106cff595",
     "listener/src/tg_triage/__main__.py": "5a4e309625ef1fdef9541714e12c03f6fdc36f240533dcc0e79017d9ed3d7dbd",
     "listener/src/tg_triage/admin.py": "329e4d180aeccc62f021781ca0988e170939240fa28e687c85716b0a631188f2",
-    "listener/src/tg_triage/admin_static/app.css": "0e8b9a69d84f507dbfa7303bb09c15c1f8ebca76d798d4d5e661070069c604d2",
-    "listener/src/tg_triage/admin_static/app.js": "87218642c53c1820e6415e8a1db01555a4d4d2c79394f6311edb0b2ac722c7a9",
-    "listener/src/tg_triage/admin_static/index.html": "3f22a2c0abd34cc94573f9c422bf1e3a58b8135612c180d67a1b456e72c9dad4",
+    "listener/src/tg_triage/admin_static/app.css": "3ad081ead27d5803b832a42b64124f7b4257bda816cd9825954bd7f677353852",
+    "listener/src/tg_triage/admin_static/app.js": "50b1e8685e3e379761dfaef1e06ce242e1160f3fe38f77b9abfe8f75f286bb68",
+    "listener/src/tg_triage/admin_static/index.html": "63758f480f08d486f9b220c04566a18fe0b4d8c12a77e289752e26a4b3ac3397",
     "listener/src/tg_triage/analysis_choices.py": "596f09a18aef815a1ec8e8a8af79535d55a32ddbe9bd6bffea3b0cbde0aadda1",
     "listener/src/tg_triage/analysis_task.py": "f91cf1e28732c6a585eca133000065bb9c21fecb50354046ea02c791ed3def3c",
     "listener/src/tg_triage/app_server_quota.py": "2554f71e892df1d68bf7696fcdc78b7ce1072f5291ac810bc46fa6fbeebd7e51",
@@ -3582,7 +3582,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/tests/fixtures/github_projects_schema.json": "cffb8201874afbe5107f3e7b65f39ff486727ffd44eca9e786162c43cd698497",
     "listener/tests/test_admin_decide.py": "790d8f637340f215cc744b3b9987a7ec17d1343a09ef8deb809fa17a37111438",
     "listener/tests/test_admin_service.py": "c873b5db669e827e97583826bcbdbf8c56e4c4a48e2722601cb9f677a5e2f7b1",
-    "listener/tests/test_admin_static.py": "67465a5508e567785aa834142d25e96ecf15474e432286d566d4d78f1df60e9e",
+    "listener/tests/test_admin_static.py": "9006ecbcd37ba8602117201e7fc4b5850cf3662a7e6b9033e3005b3ccc2fe225",
     "listener/tests/test_assistant_contract.py": "4752715467f546e1dcebfeb26ab6755fc191174dc2198d60a7745b3d50864d9f",
     "listener/tests/test_assistant_decide_turn.py": "523fcf462d67a81fbc25444a538b82182e8c908760a48981fec8db26162611e5",
     "listener/tests/test_assistant_pack_format.py": "cbd5169b2b3a0ff201d1f60f8bd9e042e7ad5502fcd3e54d0fd41e903dd2769c",
@@ -3672,7 +3672,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/rules/readiness.md": "ed17d39ed8b7d21f3fd0a652dbd74d82a3d38757503f1501be75b60b6ef06e8c",
     "listener/rules/examples.md": "29a7645b677ad3ca80e55f9df9ea1013cf6ecf94da1be5a00edff2706d1ecaee"
   },
-  "runtime_fingerprint": "e551165e54e59f925824fbe253cb9c1b9654ead797b0d694b7ac9ee92705a84d"
+  "runtime_fingerprint": "544c1d62c7b7bdaef81289907217341dc3120ca0104f379492337531ec549812"
 }
 ```
 

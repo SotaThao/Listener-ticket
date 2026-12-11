@@ -1017,12 +1017,12 @@
     return effort ? model + " " + effort : model;
   }
 
-  const customModelOption = "custom/";
+  const customModelPrefix = "custom/";
   const codexModelIdPattern = /^[A-Za-z0-9._:-]{1,128}$/;
 
   function codexTargetLabel(target, defaultEffort) {
     const choice = target || "";
-    const plain = choice.startsWith(customModelOption) ? choice.slice(customModelOption.length) : choice;
+    const plain = choice.startsWith(customModelPrefix) ? choice.slice(customModelPrefix.length) : choice;
     const [model, effort] = plain.split(" ");
     return codexPairLabel(model, effort || (defaultEffort ? "theo cấu hình" : null));
   }
@@ -1070,8 +1070,9 @@
   function createCodexModelPicker() {
     const block = $("codex-model-template").content.firstElementChild.cloneNode(true);
     const part = name => block.querySelector("#codex-model-" + name);
-    const select = part("select");
-    const custom = part("custom");
+    const modelInput = part("select");
+    const toggle = part("toggle");
+    const menu = part("options");
     const check = part("check");
     const effort = part("effort");
     const form = part("form");
@@ -1089,28 +1090,86 @@
     let busy = false;
     let needsReset = false;
     let note = "";
+    let customChoice = false;
+    let menuChoices = [];
+    let activeOption = -1;
+    let optionsFiltered = false;
 
-    function modelId() {
-      return select.value === customModelOption ? custom.value : select.value;
+    function validSelection() {
+      return codexModelIdPattern.test(modelInput.value)
+        && (customChoice ? model.custom_supported : model.allowed.includes(modelInput.value));
+    }
+
+    function closeOptions() {
+      menu.hidden = true;
+      modelInput.setAttribute("aria-expanded", "false");
+      modelInput.removeAttribute("aria-activedescendant");
+      activeOption = -1;
+    }
+
+    function openOptions(filter = false, activeChoice = null) {
+      optionsFiltered = filter;
+      const value = modelInput.value;
+      const query = filter ? value.toLowerCase() : "";
+      menuChoices = model.allowed.filter(id => id.toLowerCase().includes(query)).map(id => ({
+        id, custom: false, label: id + (id === model.default ? " (mặc định)" : "")
+      }));
+      const storedCustom = model.selected_custom && model.selected_state === "ok" ? model.effective : null;
+      if (storedCustom && storedCustom.toLowerCase().includes(query)) {
+        menuChoices.push({ id: storedCustom, custom: true, label: storedCustom + " (tùy chỉnh)" });
+      }
+      if (customChoice && value !== storedCustom && codexModelIdPattern.test(value)) {
+        const label = model.allowed.includes(value) ? "Dùng ID tùy chỉnh “" + value + "”" : "Thêm “" + value + "”";
+        menuChoices.push({ id: value, custom: true, label });
+      }
+      menu.replaceChildren(...menuChoices.map((choice, index) => {
+        const option = element("li", null, choice.label);
+        option.id = menu.id + "-" + index;
+        option.dataset.index = index;
+        option.setAttribute("role", "option");
+        option.setAttribute("aria-selected", "false");
+        return option;
+      }));
+      closeOptions();
+      if (!menuChoices.length) return;
+      menu.hidden = false;
+      modelInput.setAttribute("aria-expanded", "true");
+      if (activeChoice) {
+        const index = menuChoices.findIndex(choice => choice.id === activeChoice.id && choice.custom === activeChoice.custom);
+        if (index >= 0) highlightOption(index);
+      }
+    }
+
+    function highlightOption(index) {
+      menu.children[activeOption]?.setAttribute("aria-selected", "false");
+      const option = menu.children[index];
+      option.setAttribute("aria-selected", "true");
+      modelInput.setAttribute("aria-activedescendant", option.id);
+      activeOption = index;
+      option.scrollIntoView({ block: "nearest" });
+    }
+
+    function chooseOption(choice) {
+      modelInput.value = choice.id;
+      customChoice = choice.custom;
+      closeOptions();
+      changeSelection();
+      modelInput.focus({ preventScroll: true });
     }
 
     function paintSelection() {
-      const isCustom = select.value === customModelOption;
-      const selected = modelId();
-      const valid = codexModelIdPattern.test(selected);
-      part("custom-field").hidden = !isCustom;
-      custom.required = isCustom;
-      const invalid = isCustom && selected && !valid;
-      custom.setCustomValidity(invalid ? "ID model không hợp lệ." : "");
-      if (invalid) custom.setAttribute("aria-invalid", "true");
-      else custom.removeAttribute("aria-invalid");
-      setStatus(part("custom-error"), invalid ? "ID model không hợp lệ." : "");
+      const selected = modelInput.value;
+      const valid = validSelection();
+      const invalid = customChoice && selected !== "" && !valid;
+      if (invalid) modelInput.setAttribute("aria-invalid", "true");
+      else modelInput.removeAttribute("aria-invalid");
+      setStatus(part("error"), invalid ? "ID model không hợp lệ." : "");
       check.disabled = !valid;
-      const usingDefault = !isCustom && selected === model.default && effort.value === "";
+      const usingDefault = !customChoice && selected === model.default && effort.value === "";
       const resetting = needsReset && usingDefault;
       const storedEffort = codexEffortSource(model) === "admin" ? model.selected_effort : "";
       const storedCustom = model.selected_state === "ok" && model.selected_custom === true;
-      const unchanged = selected === model.effective && effort.value === storedEffort && isCustom === storedCustom;
+      const unchanged = selected === model.effective && effort.value === storedEffort && customChoice === storedCustom;
       submit.disabled = !valid || (unchanged && !resetting);
       setText(submit, resetting ? "Chạy thử và lưu mặc định" : "Chạy thử và lưu");
       part("effort-note").hidden = (effort.value || model.default_effort) !== "high";
@@ -1126,26 +1185,26 @@
       const disabled = working || busy || !editable;
       part("fields").disabled = disabled;
       check.hidden = !model.custom_supported;
-      select.disabled = oneModel && !model.custom_supported;
+      modelInput.disabled = oneModel && !model.custom_supported;
+      modelInput.readOnly = !model.custom_supported;
+      modelInput.placeholder = model.custom_supported ? "Chọn hoặc nhập ID model" : "";
+      toggle.disabled = modelInput.disabled;
+      if (disabled || modelInput.disabled) closeOptions();
       effort.disabled = !efforts.length;
       rollback.disabled = !previousRef || (!model.previous_custom && !model.allowed.includes(model.previous))
         || Boolean(model.previous_effort && !efforts.includes(model.previous_effort));
       setStatus(part("note"), note || (busy && !working ? "Đang có thao tác khác trong Key & cấu hình." : ""));
       const context = working ? " codex-model-progress-text" : "";
-      select.setAttribute("aria-describedby", "codex-model-note" + context);
+      modelInput.setAttribute("aria-describedby", "codex-model-note codex-model-error" + context);
       effort.setAttribute("aria-describedby", "codex-model-note codex-model-effort-note" + context
         + (model.selected_state === "effort_not_allowed" ? " codex-model-warning" : ""));
       paintSelection();
     }
 
     function resetInputs() {
-      select.value = model.effective;
-      custom.value = "";
-      if (model.custom_supported && model.selected_custom && model.selected_state === "ok") {
-        select.value = customModelOption;
-        custom.value = model.effective;
-      }
-      if (!select.value && model.allowed.length) select.selectedIndex = 0;
+      closeOptions();
+      customChoice = Boolean(model.custom_supported && model.selected_custom && model.selected_state === "ok");
+      modelInput.value = customChoice || model.allowed.includes(model.effective) ? model.effective : model.allowed[0] ?? "";
       effort.value = codexEffortSource(model) === "admin" ? model.selected_effort : "";
     }
 
@@ -1158,23 +1217,15 @@
         && model?.selected_state === next.selected_state && model?.selected_custom === next.selected_custom;
       const previousChanged = next.previous !== model?.previous || next.previous_effort !== model?.previous_effort
         || next.previous_custom !== model?.previous_custom || ref !== previousRef;
-      const draftModel = select.value;
-      const draftCustom = custom.value;
+      const draftModel = modelInput.value;
+      const draftCustom = customChoice;
+      const modelOptionsChanged = next.default !== model?.default
+        || JSON.stringify(next.allowed) !== JSON.stringify(model?.allowed);
       const draftEffort = effort.value;
       efforts = next.efforts ?? [];
-      const signature = JSON.stringify([next.allowed, next.default, efforts, next.default_effort, next.custom_supported]);
+      const signature = JSON.stringify([efforts, next.default_effort]);
       if (signature !== optionsSignature) {
         optionsSignature = signature;
-        select.replaceChildren(...next.allowed.map(id => {
-          const option = element("option", null, id + (id === next.default ? " (mặc định)" : ""));
-          option.value = id;
-          return option;
-        }));
-        if (next.custom_supported) {
-          const option = element("option", null, "Nhập model khác…");
-          option.value = customModelOption;
-          select.append(option);
-        }
         effort.replaceChildren(...["", ...efforts].map(value => {
           const option = element("option", null, value || "Theo cấu hình — " + (next.default_effort || modelDefaultEffort));
           option.value = value;
@@ -1218,13 +1269,13 @@
         : !model.custom_supported && oneModel && !efforts.length ? "Chỉ có 1 model và không có mức suy luận để chọn trong cấu hình."
         : !model.custom_supported && oneModel ? "Chỉ có 1 model trong cấu hình."
         : !efforts.length ? "Chưa có mức suy luận để chọn trong cấu hình." : "";
-      resetInputs();
-      const draftAvailable = model.allowed.includes(draftModel)
-        || (model.custom_supported && draftModel === customModelOption);
+      const draftAvailable = draftCustom ? model.custom_supported : model.allowed.includes(draftModel);
       if (editable && keepDraft && draftAvailable && (!draftEffort || efforts.includes(draftEffort))) {
-        select.value = draftModel;
-        custom.value = draftCustom;
-        effort.value = draftEffort;
+        // Leave the live text input intact so refreshing status cannot move its caret or selection.
+        if (effort.value !== draftEffort) effort.value = draftEffort;
+        if (modelOptionsChanged && !menu.hidden && !locked) openOptions(optionsFiltered, menuChoices[activeOption]);
+      } else {
+        resetInputs();
       }
       paintControls();
       if (!keepDraft && result.dataset.action === "check") setStatus(result, "");
@@ -1251,9 +1302,9 @@
       if (!editable || busy || secretEditor || secretPendingId || secretSubmission
           || openingSecretEditor || !progress.hidden || !password.reportValidity()) return;
       const restore = action === "rollback";
-      if (!restore && !codexModelIdPattern.test(modelId())) return;
+      if (!restore && !validSelection()) return;
       const target = restore ? codexChoice(model.previous, model.previous_effort)
-        : (select.value === customModelOption ? customModelOption : "") + codexChoice(modelId(), effort.value);
+        : (customChoice ? customModelPrefix : "") + codexChoice(modelInput.value, effort.value);
       const defaultEffort = model.default_effort;
       const body = JSON.stringify({ confirm_password: password.value,
         ...(restore ? { prev_ref: previousRef } : { value: target }) });
@@ -1298,11 +1349,48 @@
       paintSelection();
       setStatus(result, "");
     }
-    select.addEventListener("change", () => {
+    modelInput.addEventListener("input", () => {
+      if (modelInput.readOnly) return;
+      customChoice = true;
       changeSelection();
-      if (select.value === customModelOption) custom.focus();
+      openOptions(true);
     });
-    custom.addEventListener("input", changeSelection);
+    modelInput.addEventListener("click", () => {
+      if (menu.hidden) openOptions();
+    });
+    modelInput.addEventListener("blur", closeOptions);
+    toggle.addEventListener("pointerdown", event => event.preventDefault());
+    toggle.addEventListener("click", () => {
+      modelInput.focus({ preventScroll: true });
+      if (menu.hidden) openOptions();
+      else closeOptions();
+    });
+    menu.addEventListener("pointerdown", event => {
+      if (event.target.closest("[role=option]")) event.preventDefault();
+    });
+    menu.addEventListener("click", event => {
+      const option = event.target.closest("[role=option]");
+      if (option && !menu.hidden) chooseOption(menuChoices[Number(option.dataset.index)]);
+    });
+    modelInput.addEventListener("keydown", event => {
+      if (event.isComposing) return;
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        if (menu.hidden) openOptions();
+        if (menu.hidden) return;
+        const count = menuChoices.length;
+        const index = event.key === "ArrowDown" ? (activeOption + 1) % count
+          : (activeOption < 1 ? count - 1 : activeOption - 1);
+        highlightOption(index);
+      } else if (event.key === "Enter") {
+        event.preventDefault();
+        if (activeOption >= 0) chooseOption(menuChoices[activeOption]);
+        else closeOptions();
+      } else if (event.key === "Escape" && !menu.hidden) {
+        event.preventDefault();
+        closeOptions();
+      }
+    });
     effort.addEventListener("change", changeSelection);
     check.addEventListener("click", () => {
       if (confirmation.hidden && !check.disabled) save("check");
