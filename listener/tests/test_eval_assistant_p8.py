@@ -281,6 +281,30 @@ class EvalAssistantP8Tests(unittest.TestCase):
                 self._decide_eval(module, models=models)
             self.assertIn('models', str(caught.exception).lower())
 
+    def test_decide_skips_provider_for_canonical_extraction_fault_row(self):
+        module = self.module()
+        snapshot = _load_decision_rules()
+        row = next(r for r in module.cases(snapshot) if r.cells['#'] == 'X14')
+        sent = []
+
+        def chat(model, messages, **kwargs):
+            sent.append(model)
+            raise AssertionError('provider must not run for canonical extraction fault fixtures')
+
+        with tempfile.TemporaryDirectory() as directory:
+            key = Path(directory) / 'key'
+            key.write_text('fixture-key', encoding='utf-8')
+            key.chmod(0o600)
+            output = Path(directory) / 'p8.jsonl'
+            with patch.object(module, 'cases', return_value=(row,)), contextlib.redirect_stdout(io.StringIO()):
+                rows = module.run_eval(router_url='http://127.0.0.1:20128/v1', key_file=key, output=output,
+                                       chat=chat, authority='decide')
+        self.assertEqual(sent, [])
+        self.assertEqual(rows[0]['actual_state'], 'HOLD')
+        self.assertIsNone(rows[0]['actual_template'])
+        self.assertEqual(rows[0]['model_calls'], 0)
+        self.assertTrue(rows[0]['passed'])
+
     def test_decide_eval_fixture_consent_is_declared_and_its_absence_fails_before_any_case(self):
         module = self.module()
         self.assertTrue(module.FIXTURE_MODEL.cloud_consent and module.FIXTURE_MODEL.cloud_image_consent)
