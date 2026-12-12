@@ -1302,16 +1302,17 @@
     }
 
     function save(action) {
+      const checking = action === "check";
       if (!editable || busy || secretEditor || secretPendingId || secretSubmission
-          || openingSecretEditor || !progress.hidden || !password.reportValidity()) return;
+          || openingSecretEditor || !progress.hidden || (!checking && !password.reportValidity())) return;
       const restore = action === "rollback";
       if (!restore && !validSelection()) return;
       const target = restore ? codexChoice(model.previous, model.previous_effort)
         : (customChoice ? customModelPrefix : "") + codexChoice(modelInput.value, effort.value);
       const defaultEffort = model.default_effort;
-      const body = JSON.stringify({ confirm_password: password.value,
+      const body = JSON.stringify({ ...(checking ? {} : { confirm_password: password.value }),
         ...(restore ? { prev_ref: previousRef } : { value: target }) });
-      password.value = "";
+      if (!checking) password.value = "";
       closeConfirmation();
       setStatus(result, "");
       const retry = codexModelChange;
@@ -1582,7 +1583,7 @@
       ? "Model chính qua Codex App Server và mức suy luận có hiệu lực từ lượt Assistant kế tiếp sau khi lưu thành công. Các lựa chọn khác được lưu dự kiến."
       : "Cấu hình dự kiến cho giai đoạn định tuyến tiếp theo. Bot hiện dùng cấu hình vận hành.";
     part("note").hidden = false;
-    part("note").textContent = "Kiểm tra bằng dữ liệu giả. Kết quả App Server xác nhận relay riêng và hồ sơ OAuth. Socket của Listener chưa được kiểm tra.";
+    part("note").textContent = "Kiểm tra khả dụng dùng dữ liệu giả. Nhập lại mật khẩu để lưu hoặc quay về. Kết quả App Server xác nhận relay riêng và hồ sơ OAuth. Socket của Listener chưa được kiểm tra.";
     part("confirm-text").textContent = "Quay về cặp model trước của " + title + "?";
     part("confirm-rollback").textContent = "Xác nhận quay về";
 
@@ -1750,16 +1751,17 @@
 
     async function save(action) {
       const restore = action === "rollback";
-      if ((restore ? part("confirm-rollback").disabled : (action === "check" ? check.disabled : submit.disabled))
+      const checking = action === "check";
+      if ((restore ? part("confirm-rollback").disabled : (checking ? check.disabled : submit.disabled))
           || secretPendingId || secretSubmission
           || (codexModelChange && !secretRetryId) || secretEditor || openingSecretEditor
-          || !password.reportValidity()) return;
+          || (!checking && !password.reportValidity())) return;
       const currentRef = status.ref;
       const ref = restore ? confirmationRef : currentRef;
       const target = restore ? ref : JSON.stringify({ primary: primary.current(), fallback: fallback.current() });
-      const body = JSON.stringify({ confirm_password: password.value,
+      const body = JSON.stringify({ ...(checking ? {} : { confirm_password: password.value }),
         ...(restore ? { prev_ref: ref } : { value: target, model_ref: ref }) });
-      password.value = "";
+      if (!checking) password.value = "";
       closeConfirmation();
       const attempt = secretId();
       secretSubmission = attempt;

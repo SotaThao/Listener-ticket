@@ -175,7 +175,7 @@ class WorkflowAdminTests(SecretFixture):
         summary = self.summary()
         job_id = job_id or str(uuid4())
         status = summary["workflow_models"][workflow]
-        body = {"confirm_password": PASSWORD}
+        body = {} if action == "check" else {"confirm_password": PASSWORD}
         if action == "rollback":
             body["prev_ref"] = summary["previous"][workflow]["ref"]
         else:

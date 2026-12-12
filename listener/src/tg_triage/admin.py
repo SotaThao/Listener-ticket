@@ -1229,22 +1229,26 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _admit_secret(self, sid, actor, job_id, name, op):
         custom_choice = False
+        model_check = op == "check" and name in secret_ipc.MODEL_NAMES
         try:
             args = self._read_secret_body(
                 secret_ipc.value_limit(name) if name == CODEX_AUTH else secret_ipc.MAX_FRAME)
             if args is None:
                 return
-            if {"actor", "id", "name"} & args.keys() or "confirm_password" not in args:
+            if {"actor", "id", "name"} & args.keys():
                 self._secret_error("bad_request")
                 return
-            password = args.pop("confirm_password")
-            if not isinstance(password, str):
-                self._secret_error("bad_request")
-                return
-            password = password.encode("utf-8")
-            if len(password) > MAX_CONFIRM_BYTES:
-                self._secret_error("bad_request")
-                return
+            password = args.pop("confirm_password", None)
+            if not model_check:
+                if not isinstance(password, str):
+                    self._secret_error("bad_request")
+                    return
+                password = password.encode("utf-8")
+                if len(password) > MAX_CONFIRM_BYTES:
+                    self._secret_error("bad_request")
+                    return
+            else:
+                password = None  # Older Admin assets may still include this field.
             if name == CODEX_AUTH:
                 # An account swap never restarts the bot; the next App Server connection picks it up.
                 args.update(restart=False, bot_ref=None)
@@ -1271,10 +1275,12 @@ class _Handler(BaseHTTPRequestHandler):
         except UnicodeError:
             self._secret_error("bad_request")
             return
-        try:
-            correct, retry = self.server.sessions.reauthenticate(password, self.client_address[0])
-        finally:
-            del password
+        correct, retry = True, None
+        if not model_check:
+            try:
+                correct, retry = self.server.sessions.reauthenticate(password, self.client_address[0])
+            finally:
+                del password
         if not self.server.sessions.valid(sid):
             self._secret_error("unauthorized", status=401)
         elif retry:
