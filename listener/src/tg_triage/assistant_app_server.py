@@ -294,7 +294,7 @@ class DecideChat:
     on_turn_sent = None
 
     def __init__(self, stack, socket_path, workspace, model, deadline, *, max_images, output, quota,
-                 quota_clock, cancel, connect):
+                 quota_clock, cancel, connect, require_model_match=False):
         self._stack = stack
         self._path = socket_path
         self._workspace = workspace
@@ -306,6 +306,7 @@ class DecideChat:
         self._quota_clock = quota_clock
         self._cancel = cancel
         self._connect = connect
+        self._require_model_match = require_model_match
         self._client = None
         self.reached = False
         # Set by the host before a call: runs once the turn really went to the App Server (see `__call__`).
@@ -389,7 +390,8 @@ class DecideChat:
                                          workspace=self._workspace, model=self._model, deadline=call_deadline,
                                          turn_timeout=_TURN_TIMEOUT_S,
                                          on_turn_sent=self._turn_sent, before_turn_send=admit_turn,
-                                         usage=usage)
+                                         usage=usage, **({"require_model_match": True}
+                                                         if self._require_model_match else {}))
             if concluding:
                 content, calls = _json(self._out.strip(answer)), ()
             else:
@@ -449,7 +451,7 @@ def _validated(socket_path, workspace, model, link_timeout_s, max_images, upcomi
 @contextmanager
 def bind_decide_chat(socket_path, *, workspace, model, link_timeout_s, max_images=MAX_IMAGES,
                      upcoming=False, quota=QUOTA, cancel=None, quota_clock=time.monotonic, connect=None,
-                     facts_schema=None):
+                     facts_schema=None, require_model_match=False):
     """Bind one decide turn to the relay socket; yield the chat and close the connection on exit.
 
     ``connect`` defaults to ``codex_app_server._connect_rpc`` (tests inject a fake). Without ``facts_schema``
@@ -461,4 +463,4 @@ def bind_decide_chat(socket_path, *, workspace, model, link_timeout_s, max_image
     with ExitStack() as stack:
         yield DecideChat(stack, socket_path, workspace, model, deadline, max_images=max_images,
                          output=output, quota=quota, quota_clock=quota_clock, cancel=cancel,
-                         connect=connect or _server._connect_rpc)
+                         connect=connect or _server._connect_rpc, require_model_match=require_model_match)

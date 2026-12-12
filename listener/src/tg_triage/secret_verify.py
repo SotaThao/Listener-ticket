@@ -4,7 +4,9 @@ from contextlib import closing
 from dataclasses import dataclass
 import http.client
 import json
+import math
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -12,6 +14,7 @@ from types import SimpleNamespace
 from typing import Literal
 from urllib.parse import urlsplit
 
+from . import workflow_models
 from .config import ConfigError, valid_gh_repo
 from .github_projects import BoardRef, GitHubProjects, ProjectsError
 from .secret_ipc import WRITE_NAMES, decode_object, harden_process
@@ -208,29 +211,79 @@ def isolated_verify(name, value, config, *, invoke=None):
     if name == "router-key" and not _router_in_use(config):
         return "format_only"
     try:
-        import pwd
-        import grp
-
-        user = pwd.getpwnam(PROBE_ACCOUNT)
-        group = grp.getgrnam(PROBE_ACCOUNT)
-        if user.pw_uid == 0 or user.pw_gid != group.gr_gid or group.gr_gid == 0:
-            raise ValueError()
-        raw = json.dumps(_payload(name, value, config), ensure_ascii=False).encode("utf-8")
-        if len(raw) > _PIPE_LIMIT:
-            raise ValueError()
-        launch = subprocess.run if invoke is None else invoke
-        result = launch(
-            [sys.executable, "-I", "-m", "tg_triage", "secretd-probe"],
-            input=raw, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            timeout=_TIMEOUT, close_fds=True, cwd="/", env={"LANG": "C.UTF-8"},
-            user=user.pw_uid, group=group.gr_gid, extra_groups=(), umask=0o077,
-        )
-        verdict = result.stdout.decode("ascii")
-        if result.returncode == 0 and verdict in VERDICTS:
+        verdict = _invoke(_payload(name, value, config), _TIMEOUT, invoke)
+        if verdict in VERDICTS:
             return verdict
     except (ImportError, OSError, KeyError, ValueError, subprocess.SubprocessError):
         pass
     raise ConfigError(f"{name}: verify_failed") from None
+
+
+def _invoke(payload, timeout, invoke):
+    import grp
+    import pwd
+
+    user = pwd.getpwnam(PROBE_ACCOUNT)
+    group = grp.getgrnam(PROBE_ACCOUNT)
+    if user.pw_uid == 0 or user.pw_gid != group.gr_gid or group.gr_gid == 0:
+        raise ValueError()
+    raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    if len(raw) > _PIPE_LIMIT:
+        raise ValueError()
+    launch = subprocess.run if invoke is None else invoke
+    result = launch(
+        [sys.executable, "-I", "-m", "tg_triage", "secretd-probe"],
+        input=raw, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        timeout=timeout, close_fds=True, cwd="/", env={"LANG": "C.UTF-8"},
+        user=user.pw_uid, group=group.gr_gid, extra_groups=(), umask=0o077,
+    )
+    if hasattr(signal, "SIGALRM") and result.returncode == -signal.SIGALRM:
+        raise TimeoutError()
+    if result.returncode != 0 or len(result.stdout) > 64:
+        return None
+    return result.stdout.decode("ascii")
+
+
+def isolated_workflow_verify(connection, value, settings, *, invoke=None):
+    """Give the probe account just one credential and its synthetic probe settings."""
+    try:
+        verdict = _invoke({"connection": connection, "value": value, "settings": settings},
+                          settings["timeout"] + 5, invoke)
+    except (TimeoutError, subprocess.TimeoutExpired):
+        return "timeout"
+    except (ImportError, OSError, KeyError, ValueError, subprocess.SubprocessError):
+        return "connection_unavailable"
+    if verdict == "verified":
+        return None
+    return verdict if verdict in workflow_models.PROBE_FAILURES else "connection_unavailable"
+
+
+def _workflow_probe(body):
+    connection, key, settings = (body[field] for field in ("connection", "value", "settings"))
+    if body.keys() != {"connection", "value", "settings"} or connection not in ("router", "deepseek"):
+        raise ValueError()
+    fields = {"url", "model", "contracts", "timeout"}
+    if connection == "deepseek":
+        fields.add("max_output")
+    if settings.keys() != fields or not isinstance(key, str) or not isinstance(settings["url"], str):
+        raise ValueError()
+    contracts, timeout = settings["contracts"], settings["timeout"]
+    workflow_models.model_id(connection, settings["model"])
+    if (type(timeout) not in (int, float) or not 0 < timeout <= 135 or type(contracts) is not list
+            or tuple(contracts) not in workflow_models.PROBE_CONTRACTS
+            or (connection == "deepseek" and ("repro" in contracts or type(settings["max_output"]) is not int))):
+        raise ValueError()
+    # The probe account has its own deadline even when the parent cannot signal it.
+    signal.alarm(math.ceil(timeout) + 1)
+    try:
+        from .workflow_model_smoke import provider_check
+
+        verdict = provider_check(connection, key, settings)
+        if verdict is None or verdict in workflow_models.PROBE_FAILURES:
+            return verdict or "verified"
+        raise ValueError()
+    finally:
+        signal.alarm(0)
 
 
 def probe_main(input_stream, output_stream):
@@ -247,6 +300,9 @@ def probe_main(input_stream, output_stream):
         if len(raw) > _PIPE_LIMIT:
             return 2
         body = decode_object(raw)
+        if "connection" in body:
+            output_stream.write(_workflow_probe(body))
+            return 0
         name = body["name"]
         if name not in WRITE_NAMES or not isinstance(body["value"], str):
             return 2

@@ -251,6 +251,14 @@ def _rpc_error(error):
     return failure
 
 
+def _model_identity_error(reported):
+    failure = RouterError("unsupported")
+    failure.model_identity = (
+        "model_mismatch" if isinstance(reported, str) and reported.strip() else "identity_unverified"
+    )
+    return failure
+
+
 def _image_url(part):
     """Return a data URL only when it passes the same checks as the tool that produced it."""
     holder = part.get("image_url")
@@ -436,7 +444,7 @@ class _Rpc:
             "approvalPolicy": "never", "ephemeral": True, "config": _THREAD_CONFIG,
         }, deadline, caller_deadline=caller_deadline)
         if require_model_match and started_thread.get("model") != model:
-            raise RouterError("unsupported")
+            raise _model_identity_error(started_thread.get("model"))
         thread = started_thread["thread"]["id"]
         size = sum(len(url) for url in images)
         self._allowance = size + _ECHO_SLACK
@@ -474,7 +482,7 @@ class _Rpc:
                 continue
             if (expected_model is not None and method == "model/rerouted"
                     and params.get("turnId") == turn and params.get("toModel") != expected_model):
-                raise RouterError("unsupported")
+                raise _model_identity_error(params.get("toModel"))
             if usage is not None and method == "thread/tokenUsage/updated" and params.get("turnId") in (None, turn):
                 _token_usage(params.get("tokenUsage"), usage)
             if method in ("item/started", "item/completed") and params.get("turnId") == turn:

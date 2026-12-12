@@ -1,6 +1,7 @@
 """One rotation transaction for CLI and the socket worker."""
 
 from dataclasses import dataclass, field, replace
+from contextlib import nullcontext
 from datetime import datetime, timezone
 import re
 import subprocess
@@ -10,6 +11,7 @@ from uuid import uuid4
 
 from .codex_auth import validate_auth_json
 from .codex_model import CODEX_MODEL_NAME
+from .workflow_models import WORKFLOWS
 from .config import ConfigError
 from .secret_ipc import RemoteError
 from .secrets_store import CODEX_NAME, AuditError, SecretError, format_value, parse_expiry
@@ -336,7 +338,7 @@ def rotate_codex(store, audit, codex, *, action, actor, value=None, progress=_no
 
 def rotate(store, audit, *, action, name, actor, source, restart=False, validate=_noop,
            run_restart=restart_unit, check_guard=_noop, make_candidate=None, progress=_noop, event_id=None,
-           model=None, effort=None):
+           model=None, effort=None, initial_previous=None, write_gate=nullcontext):
     """Caller holds the store writer until this call (including audit) returns."""
     event_id = event_id or str(uuid4())
     unit = ADMIN_UNIT if name == "admin-password" else BOT_UNIT
@@ -379,16 +381,19 @@ def rotate(store, audit, *, action, name, actor, source, restart=False, validate
             except ConfigError:
                 outcome = Outcome("verify_failed", check="failed")
         if outcome is None:
-            guarded = check_guard()
-            if name == CODEX_MODEL_NAME and action == "rollback" and guarded is not None:
-                model, effort = guarded
-            progress("saving", may_have_changed=True, check=check)
-            if action == "set":
-                snapshot = store.set(name, candidate.value, actor=actor, source=source, expires_at=candidate.expires_at)
-                del candidate
-            else:
-                snapshot, length = store.rollback(name, actor=actor, source=source)
-            progress("saving", stored=True)
+            with write_gate():
+                guarded = check_guard()
+                if name == CODEX_MODEL_NAME and action == "rollback" and guarded is not None:
+                    model, effort = guarded
+                progress("saving", may_have_changed=True, check=check)
+                if action == "set":
+                    options = {} if initial_previous is None else {"initial_previous": initial_previous}
+                    snapshot = store.set(name, candidate.value, actor=actor, source=source,
+                                         expires_at=candidate.expires_at, **options)
+                    del candidate
+                else:
+                    snapshot, length = store.rollback(name, actor=actor, source=source)
+                progress("saving", stored=True)
     except RemoteError as error:
         outcome = Outcome(error.code)
     except SecretError as error:
@@ -438,7 +443,7 @@ def rotate(store, audit, *, action, name, actor, source, restart=False, validate
                             else:
                                 outcome = Outcome("rollback_restart_failed", interrupted=interrupted)
     if outcome is None:
-        outcome = Outcome("saved_next_start", stored=True)
+        outcome = Outcome("model_staged" if name in WORKFLOWS else "saved_next_start", stored=True)
     outcome = replace(outcome, check=outcome.check or check)
     try:
         commit(outcome)

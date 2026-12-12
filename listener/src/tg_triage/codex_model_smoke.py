@@ -1,23 +1,27 @@
 """Verify a model choice through the real App Server relay under the codexapp account."""
 
 from contextlib import contextmanager
+import hashlib
 import json
 import math
 import os
+import re
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import threading
 import time
 
-from .codex_app_relay import EFFORT_VALUES, EXCLUSIVE_GRACE_S, GRACE_S
+from .codex_app_relay import EFFORT_VALUES, EXCLUSIVE_GRACE_S, GRACE_S, GateError, acquire
 from .codex_app_server import _INITIALIZE_S, _TURN_TIMEOUT_S, _open_chat
 from .codex_auth import CODEX_CLI, CODEX_HOME, VERIFY_TIMEOUT, _PATH, _account_identity, drop_privileges
 from .config import MODEL_RE
 from .evidence_format import EvidenceContractError, validate_result
 from .router_transport import RouterError
 from .secret_ipc import RemoteError, decode_object, harden_process
+from .workflow_models import PROBE_CONTRACTS, PROBE_FAILURES
 
 WORKSPACE = "/var/lib/tg-triage-codex-workspace"
 # On exit the relay may need its whole exclusive grace (an in-flight token refresh must reach
@@ -28,6 +32,9 @@ CHILD_GRACE = RELAY_STOP_WAIT + 10
 _CHILD_WAIT = VERIFY_TIMEOUT + CHILD_GRACE + 5
 _MESSAGE_LIMIT = 1024
 _CHECKS = frozenset(("auth", "network", "timeout", "model_refused", "rate_limited", "invalid_reply"))
+_REVISION_WAIT = 5
+_PROFILE_GATE_WAIT = 2
+_REVISION = re.compile(r"[0-9a-f]{64}")
 # A gate-busy reply from the relay (another session holds the token-refresh gate) arrives as a quick
 # `transient` error, so it ends with check `network`. Secretd refuses while a session is active, so
 # this is a rare race.
@@ -110,8 +117,39 @@ def _smoke(model, effort, *, timeout, connection, open_chat, clock):
     return None
 
 
+def _profile_revision():
+    """An opaque metadata revision. The probe never opens the OAuth credential."""
+    try:
+        info = (CODEX_HOME / "auth.json").lstat()
+    except OSError:
+        return None
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077
+            or info.st_size == 0):
+        return None
+    fields = (info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_gid,
+              info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+    return hashlib.sha256(json.dumps(fields).encode("ascii")).hexdigest()
+
+
+def _locked_revision(channel):
+    """Transfer the locked file description to the daemon without exposing auth.json."""
+    try:
+        fd = acquire(CODEX_HOME, exclusive=True, wait_s=_PROFILE_GATE_WAIT)
+    except GateError:
+        return None
+    if fd is None:
+        return None
+    try:
+        revision = _profile_revision()
+        if revision is not None:
+            socket.send_fds(channel, [b"L"], [fd])
+        return revision
+    finally:
+        os.close(fd)
+
+
 def child_main(stdin=None, stdout=None, *, timeout=VERIFY_TIMEOUT, connection=_relay,
-               open_chat=_open_chat, clock=time.monotonic):
+               open_chat=_open_chat, clock=time.monotonic, profile_channel=None):
     stdin = sys.stdin.buffer if stdin is None else stdin
     stdout = sys.stdout.buffer if stdout is None else stdout
     alarm = hasattr(signal, "SIGALRM")
@@ -123,12 +161,33 @@ def child_main(stdin=None, stdout=None, *, timeout=VERIFY_TIMEOUT, connection=_r
             request = decode_object(raw) if len(raw) <= _MESSAGE_LIMIT else {}
             model = request.get("model")
             effort = request.get("effort")
-            if (request.keys() != {"model", "effort"} or not isinstance(model, str) or not MODEL_RE.fullmatch(model)
-                    or (effort is not None and (not isinstance(effort, str) or effort not in EFFORT_VALUES))):
+            contracts = None
+            revision_only = request == {"profile": True}
+            if revision_only != (profile_channel is not None):
                 raise RemoteError("bad_format")
+            if revision_only:
+                if alarm:
+                    signal.alarm(_REVISION_WAIT)
+            else:
+                if (not isinstance(model, str) or not MODEL_RE.fullmatch(model)
+                        or (effort is not None and (not isinstance(effort, str) or effort not in EFFORT_VALUES))):
+                    raise RemoteError("bad_format")
+                if request.keys() != {"model", "effort"}:
+                    contracts = request.get("contracts")
+                    if (request.keys() != {"model", "effort", "contracts", "timeout", "max_turns"}
+                            or type(contracts) is not list or tuple(contracts) not in PROBE_CONTRACTS
+                            or (contracts != ["repro"] and effort is not None)
+                            or type(request["timeout"]) not in (int, float) or not 25 < request["timeout"] <= 135
+                            or type(request["max_turns"]) is not int or not 3 <= request["max_turns"] <= 16
+                            or (contracts == ["repro"] and (request["timeout"] <= 110 or request["max_turns"] < 4))):
+                        raise RemoteError("bad_format")
+                    timeout = request["timeout"]
         except RemoteError:
-            check = "invalid_reply"
+            answer = {"ok": False, "check": "invalid_reply"}
         else:
+            if alarm and contracts is not None:
+                signal.alarm(math.ceil(timeout + CHILD_GRACE))
+            revision = None
             try:
                 harden_process()
                 drop_privileges(*_account_identity())
@@ -137,8 +196,34 @@ def child_main(stdin=None, stdout=None, *, timeout=VERIFY_TIMEOUT, connection=_r
             except (KeyError, OSError):
                 check = "network"
             else:
-                check = _smoke(model, effort, timeout=timeout, connection=connection, open_chat=open_chat, clock=clock)
-        answer = {"ok": True} if check is None else {"ok": False, "check": check}
+                if revision_only:
+                    revision = _locked_revision(profile_channel)
+                    check = "connection_unavailable" if revision is None else None
+                elif contracts is None:
+                    check = _smoke(model, effort, timeout=timeout, connection=connection, open_chat=open_chat, clock=clock)
+                else:
+                    from .workflow_model_smoke import app_server_check
+
+                    revision = _profile_revision()
+                    if revision is None:
+                        check = "auth"
+                    else:
+                        deadline = clock() + timeout
+                        for contract in contracts:
+                            remaining = deadline - clock()
+                            if remaining <= 0:
+                                check = "timeout"
+                                break
+                            check = app_server_check(contract, model, effort, remaining, request["max_turns"],
+                                                     connection=connection, workspace=WORKSPACE)
+                            if check is not None:
+                                break
+                            if _profile_revision() != revision:
+                                check = "connection_unavailable"
+                                break
+            answer = {"ok": True} if check is None else {"ok": False, "check": check}
+            if check is None and revision is not None:
+                answer["revision"] = revision
         stdout.write(json.dumps(answer, separators=(",", ":")).encode("ascii") + b"\n")
         stdout.flush()
         return 0
@@ -149,11 +234,17 @@ def child_main(stdin=None, stdout=None, *, timeout=VERIFY_TIMEOUT, connection=_r
             signal.alarm(0)
 
 
-def run_child(payload, *, wait=_CHILD_WAIT):
+def run_child(payload, *, wait=_CHILD_WAIT, profile_channel=None):
+    command = [sys.executable, "-I", "-B", "-m", "tg_triage.codex_model_smoke"]
+    fds = ()
+    if profile_channel is not None:
+        fd = profile_channel.fileno()
+        command.extend(("--profile-lock-fd", str(fd)))
+        fds = (fd,)
     process = subprocess.Popen(
-        [sys.executable, "-I", "-B", "-m", "tg_triage.codex_model_smoke"],
+        command,
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-        close_fds=True, cwd="/", env={"LANG": "C.UTF-8"}, start_new_session=True)
+        close_fds=True, pass_fds=fds, cwd="/", env={"LANG": "C.UTF-8"}, start_new_session=True)
     try:
         output, _ = process.communicate(payload, timeout=wait)
     except subprocess.TimeoutExpired:
@@ -171,24 +262,74 @@ def run_child(payload, *, wait=_CHILD_WAIT):
 
 def verify_model(model, effort, runner):
     """Return a fixed smoke failure check, or None when the child verified the choice."""
+    return _verify({"model": model, "effort": effort}, runner, _CHECKS)
+
+
+def verify_workflow(contracts, model, effort, timeout, max_turns):
+    payload = {"model": model, "effort": effort, "contracts": contracts, "timeout": timeout, "max_turns": max_turns}
+    return _verify(payload, lambda raw: run_child(raw, wait=timeout + CHILD_GRACE + 5),
+                   PROBE_FAILURES, with_revision=True)
+
+
+@contextmanager
+def locked_profile_revision():
+    """Keep the relay gate locked after the codexapp child exits and until the caller finishes."""
+    receiver, sender = socket.socketpair()
+    with receiver, sender:
+        _, revision = _verify(
+            {"profile": True}, lambda raw: run_child(raw, wait=_REVISION_WAIT + 2, profile_channel=sender),
+            PROBE_FAILURES, with_revision=True)
+        sender.close()
+        receiver.setblocking(False)
+        fds = []
+        try:
+            if revision is not None:
+                message, fds, flags, _ = socket.recv_fds(
+                    receiver, 1, 1, flags=getattr(socket, "MSG_CMSG_CLOEXEC", 0))
+                if message != b"L" or len(fds) != 1 or flags & socket.MSG_CTRUNC:
+                    revision = None
+                else:
+                    os.set_inheritable(fds[0], False)
+        except OSError:
+            revision = None
+        try:
+            yield revision
+        finally:
+            for fd in fds:
+                os.close(fd)
+
+
+def _child_verdict(payload, runner):
     try:
-        raw = runner(json.dumps({"model": model, "effort": effort}).encode("ascii"))
+        raw = runner(json.dumps(payload).encode("ascii"))
     except TimeoutError:
-        return "timeout"
+        return {"ok": False, "check": "timeout"}
     except OSError:
-        return "network"
+        return {"ok": False, "check": "network"}
     try:
-        data = decode_object(raw) if isinstance(raw, bytes) and len(raw) <= _MESSAGE_LIMIT else {}
+        return decode_object(raw) if isinstance(raw, bytes) and len(raw) <= _MESSAGE_LIMIT else {}
     except RemoteError:
-        return "invalid_reply"
-    if data.keys() == {"ok"} and data["ok"] is True:
-        return None
+        return {}
+
+
+def _verify(payload, runner, checks, *, with_revision=False):
+    data = _child_verdict(payload, runner)
+    revision = data.get("revision")
+    if data.get("ok") is True:
+        if (with_revision and data.keys() == {"ok", "revision"} and isinstance(revision, str)
+                and _REVISION.fullmatch(revision)):
+            return None, revision
+        if not with_revision and data.keys() == {"ok"}:
+            return None
     check = data.get("check")
-    if (data.keys() == {"ok", "check"} and data["ok"] is False
-            and isinstance(check, str) and check in _CHECKS):
-        return check
-    return "invalid_reply"
+    if not (data.keys() == {"ok", "check"} and data["ok"] is False
+            and isinstance(check, str) and check in checks):
+        check = "invalid_reply"
+    return (check, None) if with_revision else check
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--profile-lock-fd":
+        with socket.socket(fileno=int(sys.argv[2])) as channel:
+            sys.exit(child_main(profile_channel=channel))
     sys.exit(child_main())

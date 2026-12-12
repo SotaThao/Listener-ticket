@@ -68,7 +68,7 @@ class DeadlineHTTPS(PinnedHTTPS):
 
 
 def complete(provider, base_url, model, messages, schema, *, key='', timeout=20,
-             max_output=2048, think=False, usage_sink=None, on_request_sent=None):
+             max_output=2048, think=False, usage_sink=None, on_request_sent=None, model_sink=None):
     deadline = time.monotonic()+timeout
     connection = response = watchdog = None
     writing = False
@@ -169,6 +169,8 @@ def complete(provider, base_url, model, messages, schema, *, key='', timeout=20,
         if size>LIMIT:
             raise ProviderError('response_too_large')
         envelope=json.loads(b''.join(chunks))
+        if model_sink is not None:
+            model_sink(envelope.get('model'))
         if usage_sink:
             usage_sink(usage_of(provider,envelope))
         if provider=='anthropic':

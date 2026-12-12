@@ -14,6 +14,7 @@ import sys
 import time
 
 from .codex_model import CODEX_MODEL_NAME, parse_selection
+from . import workflow_models
 from .secrets_store import AUDIT_BLOCK_MESSAGES, CODEX_NAME, parse_expiry
 
 
@@ -31,14 +32,16 @@ MAX_CODEX_FRAME = 6 * MAX_CODEX_VALUE + 4096
 WRITE_NAMES = frozenset((
     "gh-token", "tg-api-id", "tg-api-hash", "tg-proxy-secret",
     "model-key.json", "router-key", "assistant-github-token", CODEX_NAME, CODEX_MODEL_NAME,
+    *workflow_models.WORKFLOWS,
 ))
+MODEL_NAMES = frozenset((CODEX_MODEL_NAME, *workflow_models.WORKFLOWS))
 WRITE_OPS = frozenset(("set", "rollback"))
 JOB_OPS = WRITE_OPS | {"check"}
 # The last five are the fixed reasons a codex-auth verification can fail (`verify_failed`, or
 # `previous_invalid` on rollback).
 CODEX_CHECKS = ("auth", "network", "timeout", "unsupported", "cli_missing")
 CHECKS = frozenset(("pending", "verified", "format_only", "write_unconfirmed", "skipped", "failed",
-                    *CODEX_CHECKS, "model_refused", "rate_limited", "invalid_reply", None))
+                    *CODEX_CHECKS, *workflow_models.PROBE_FAILURES, None))
 PHASES = frozenset((
     "queued", "validating", "verifying", "saving", "stopping", "starting", "health",
     "restoring", "rollback_stopping", "rollback_starting", "rollback_health", "done",
@@ -48,7 +51,7 @@ OUTCOMES = frozenset((
     "recovery_required", "restart_interrupted", "rollback_restart_failed", "bad_format",
     "verify_failed", "config_invalid_rolled_back", "write_failed_rolled_back",
     "bot_state_changed", "interrupted_no_change", "no_previous", "previous_changed",
-    "model_changed", "previous_invalid", "code_repro_busy",
+    "model_changed", "previous_invalid", "code_repro_busy", "model_staged",
 ))
 MODEL_CHECK_OUTCOMES = frozenset(("model_verified", "verify_failed", "model_changed", "interrupted_no_change"))
 _FIELDS = {
@@ -131,23 +134,24 @@ def validate_args(op, args):
     name, actor, restart, bot = (args[k] for k in ("name", "actor", "restart", "bot_ref"))
     if not isinstance(name, str) or name not in WRITE_NAMES:
         raise RemoteError("unknown_secret")
-    if op == "check" and name != CODEX_MODEL_NAME:
+    if op == "check" and name not in MODEL_NAMES:
         raise RemoteError("bad_request")
     if not isinstance(actor, str) or not _ACTOR.fullmatch(actor) or type(restart) is not bool:
         raise RemoteError("bad_request")
     if (restart and not _is_ref(bot)) or (not restart and bot is not None):
         raise RemoteError("bad_request")
-    if name in (CODEX_NAME, CODEX_MODEL_NAME) and restart:
-        raise RemoteError("bad_request")  # The next App Server connection picks up either change.
+    if (name == CODEX_NAME or name in MODEL_NAMES) and restart:
+        raise RemoteError("bad_request")
     if op == "rollback":
         if not _is_ref(args["prev_ref"]):
             raise RemoteError("bad_request")
         return
     model_ref = args["model_ref"]
-    if (name == "model-key.json" and not _is_ref(model_ref)) or (name != "model-key.json" and model_ref is not None):
+    needs_ref = name == "model-key.json" or name in workflow_models.WORKFLOWS
+    if (needs_ref and not _is_ref(model_ref)) or (not needs_ref and model_ref is not None):
         raise RemoteError("bad_request")
     value = args["value"]
-    if name in (CODEX_NAME, CODEX_MODEL_NAME) and args["expires_at"] is not None:
+    if (name == CODEX_NAME or name in MODEL_NAMES) and args["expires_at"] is not None:
         raise RemoteError("bad_request")
     try:
         if not isinstance(value, str) or not 0 < len(value.encode("utf-8")) <= value_limit(name):
@@ -158,6 +162,13 @@ def validate_args(op, args):
         raise RemoteError("bad_format") from None
     if type(args["verify"]) is not bool:
         raise RemoteError("bad_request")
+    if name in workflow_models.WORKFLOWS:
+        if not args["verify"]:
+            raise RemoteError("bad_request")
+        try:
+            workflow_models.pair(value)
+        except (ValueError, RecursionError):
+            raise RemoteError("bad_format") from None
     if name == CODEX_MODEL_NAME:
         if not args["verify"]:
             raise RemoteError("bad_request")

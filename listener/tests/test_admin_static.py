@@ -202,6 +202,14 @@ class AdminStaticTests(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
                          "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
+    def test_workflow_model_pair_check_and_save_in_browser(self):
+        for viewport in (390, 1200):
+            with self.subTest(viewport=viewport):
+                self.assertEqual(self.headless_title(viewport, CODEX_HTTP + WORKFLOW_HTTP, WORKFLOW_FLOW),
+                                 "WORKFLOW_UI_PASS")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
+                         "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
     def test_code_repro_steps_real_dom_at_phone_and_desktop(self):
         for viewport in (390, 1200):
             with self.subTest(viewport=viewport):
@@ -867,6 +875,151 @@ window.fetch = async (path, options = {}) => {
   if (path.startsWith("/api/secrets/jobs/")) return reply(404, { error: "job_not_found" });
   return fetchAccounts(path, options);
 };
+"""
+
+
+WORKFLOW_HTTP = r"""
+const wfAssistant = "assistant-models", wfRepro = "code-repro-models";
+const wfInitial = { connection: "app_server", model: "gpt-fixture", effort: null };
+const wfConnections = { app_server: { models: ["gpt-fixture"], efforts: [] },
+  deepseek: { models: ["deepseek-fixture"], efforts: [] }, router: { models: ["cx/catalog"], efforts: [] } };
+const wfStates = Object.fromEntries([wfAssistant, wfRepro].map(name => [name, {
+  pair: { primary: wfInitial, fallback: null }, ref: "3".repeat(64), connections: wfConnections, staged: false
+}]));
+const wfPosts = [];
+let wfJob;
+let wfFailure = null;
+let wfReproAvailable = false;
+let wfHoldCheck = true;
+let wfPreviousRef = null;
+const wfOriginalFetch = window.fetch;
+window.fetch = async (path, options = {}) => {
+  const reply = (status, data) => new Response(JSON.stringify(data), { status });
+  if (path === "/api/secrets") {
+    const payload = await (await wfOriginalFetch(path, options)).json();
+    const states = wfReproAvailable ? wfStates : { [wfAssistant]: wfStates[wfAssistant] };
+    return reply(200, { ...payload, workflow_models: states,
+      previous: { ...payload.previous, [wfAssistant]: { available: Boolean(wfPreviousRef), ref: wfPreviousRef } } });
+  }
+  const route = /^\/api\/secrets\/(assistant-models|code-repro-models)(?:\/(check|rollback))?$/.exec(path);
+  if (route) {
+    const [, name, action = "set"] = route;
+    const post = { name, action, id: options.headers["Idempotency-Key"], body: JSON.parse(options.body) };
+    wfPosts.push(post);
+    wfJob = { ...publicJob(post, "verifying", null, "pending"), stored: false };
+    return reply(202, { job: wfJob });
+  }
+  if (wfJob && path === "/api/secrets/jobs/" + wfJob.id) {
+    const post = wfPosts.at(-1);
+    const checking = post.action === "check";
+    if (checking && wfHoldCheck) return reply(200, { job: wfJob });
+    const success = !wfFailure && !checking;
+    if (success && post.action === "rollback") {
+      if (post.body.prev_ref !== wfPreviousRef) throw new Error("stale rollback ref");
+      Object.assign(wfStates[post.name], { pair: { primary: wfInitial, fallback: null }, ref: "5".repeat(64) });
+    } else if (success) {
+      Object.assign(wfStates[post.name], { pair: JSON.parse(post.body.value), ref: "4".repeat(64), staged: true });
+      wfPreviousRef = "6".repeat(64);
+    }
+    const result = wfFailure ? "verify_failed" : checking ? "model_verified" : "model_staged";
+    wfJob = null;
+    const failed_probe = wfFailure ? { slot: "fallback", connection: "deepseek" } : null;
+    return reply(200, { job: { ...publicJob(post, "done", result, wfFailure), stored: success, failed_probe } });
+  }
+  return wfOriginalFetch(path, options);
+};
+"""
+
+
+WORKFLOW_FLOW = r"""
+const wf = (name, part) => document.getElementById(name + "-" + part);
+const assertFlow = (ok, message) => { if (!ok) throw new Error(message); };
+async function untilWorkflow(predicate, message) {
+  for (let i = 0; i < 150; i++) {
+    if (predicate()) return;
+    await new Promise(resolve => setTimeout(resolve, 30));
+  }
+  throw new Error(message);
+}
+function setField(name, part, value, event = "change") {
+  const field = wf(name, part);
+  field.value = value;
+  field.dispatchEvent(new Event(event, { bubbles: true }));
+}
+function submitWorkflow(name, action) {
+  wf(name, "password").value = sentinelPassword;
+  wf(name, action).click();
+}
+async function workflowsUI() {
+  await untilWorkflow(() => wf(wfAssistant, "primary") && wf(wfRepro, "primary"), "workflow forms");
+  assertFlow(!wf(wfAssistant, "fallback").value && !wf(wfRepro, "fallback").value, "optional fallback");
+  const reproCard = wf(wfRepro, "title").closest("section");
+  assertFlow(reproCard.textContent.includes("Chưa đọc được cấu hình") && wf(wfRepro, "submit").disabled,
+    "unavailable workflow must remain visible");
+  wfReproAvailable = true;
+  const alias = "cx/Exact.Custom";
+  setField(wfAssistant, "primary", "manual");
+  setField(wfAssistant, "primary-connection", "router");
+  setField(wfAssistant, "primary-id", alias, "input");
+  setField(wfAssistant, "fallback", "deepseek deepseek-fixture");
+  assertFlow(wf(wfAssistant, "primary-effort").parentElement.hidden, "unsupported effort was shown");
+  submitWorkflow(wfAssistant, "check");
+  await untilWorkflow(() => wfPosts.length === 1, "pending check");
+  const stored = sessionStorage.getItem("listener-admin.codex-choice-job");
+  const retry = JSON.parse(stored);
+  assertFlow(retry.id === wfPosts[0].id && retry.name === wfAssistant && retry.action === "check"
+    && (crypto.subtle ? /^[a-f0-9]{64}$/.test(retry.digest) : retry.digest === null), "check retry metadata");
+  assertFlow(!stored.includes(alias) && !stored.includes("deepseek-fixture") && !stored.includes(sentinelPassword)
+    && !Object.hasOwn(retry, "target"), "check draft or password was persisted");
+  wfHoldCheck = false;
+  await untilWorkflow(() => wf(wfAssistant, "result").textContent.includes("Chưa lưu"), "check result");
+  assertFlow(wfStates[wfAssistant].pair.primary.model === wfInitial.model, "check persisted");
+  const body = wfPosts[0].body;
+  const pair = JSON.parse(body.value);
+  assertFlow(pair.primary.model === alias && pair.fallback.connection === "deepseek"
+    && wfPosts[0].action === "check" && Object.keys(body).length === 3, "check payload");
+  wfFailure = "auth";
+  submitWorkflow(wfAssistant, "submit");
+  await untilWorkflow(() => wf(wfAssistant, "result").textContent.includes("Model dự phòng · DeepSeek")
+    && wf(wfAssistant, "result").textContent.includes("từ chối xác thực"), "slot-specific save failure");
+  assertFlow(wfStates[wfAssistant].pair.primary.model === wfInitial.model, "failed save persisted");
+  wfFailure = null;
+  setField(wfAssistant, "fallback", "");
+  submitWorkflow(wfAssistant, "submit");
+  await untilWorkflow(() => wf(wfAssistant, "result").textContent.includes("lưu cấu hình dự kiến"), "saved status");
+  const summary = wf(wfAssistant, "title").closest("section").querySelector(".codex-model-summary h4");
+  assertFlow(summary.textContent === "Cấu hình dự kiến"
+    && wf(wfAssistant, "note").textContent.includes("Socket của Listener chưa được kiểm tra"), "staged status and relay scope");
+  assertFlow(wfStates[wfAssistant].pair.primary.model === alias && wfStates[wfAssistant].pair.fallback === null
+    && wf(wfRepro, "primary").value === "app_server " + wfInitial.model, "isolated save");
+
+  // The draft is valid, so Enter would submit Save if the password still acted like a Save field.
+  setField(wfAssistant, "primary", "router cx/catalog");
+  wf(wfAssistant, "rollback").click();
+  const password = wf(wfAssistant, "password");
+  password.value = sentinelPassword;
+  const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+  password.dispatchEvent(enter);
+  wf(wfAssistant, "form").requestSubmit();
+  wf(wfAssistant, "check").click();
+  assertFlow(enter.defaultPrevented && wf(wfAssistant, "submit").disabled && wf(wfAssistant, "check").disabled
+    && wfPosts.length === 3 && !wf(wfAssistant, "confirm").hidden, "rollback Enter or Check submitted a draft");
+
+  wfPreviousRef = "7".repeat(64);
+  document.dispatchEvent(new Event("visibilitychange"));
+  await untilWorkflow(() => wf(wfAssistant, "confirm").hidden, "refresh did not dismiss stale rollback");
+  assertFlow(password.value === "" && document.activeElement === wf(wfAssistant, "rollback")
+    && wf(wfAssistant, "primary").value === "router cx/catalog" && wfPosts.length === 3,
+    "stale rollback reused credentials, lost the draft, or posted");
+  wf(wfAssistant, "rollback").click();
+  submitWorkflow(wfAssistant, "confirm-rollback");
+  await untilWorkflow(() => wf(wfAssistant, "result").textContent.includes("Đã quay về"), "rollback result");
+  assertFlow(wfPosts[3].action === "rollback" && wfPosts[3].body.prev_ref === wfPreviousRef
+    && !Object.hasOwn(wfPosts[3].body, "value"), "rollback posted an unconfirmed revision");
+  assertFlow(document.documentElement.scrollWidth <= document.documentElement.clientWidth, "horizontal overflow");
+  document.title = "WORKFLOW_UI_PASS";
+}
+workflowsUI().catch(error => { document.title = "FAIL: " + error.message; });
 """
 
 
