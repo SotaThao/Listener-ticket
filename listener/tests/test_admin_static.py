@@ -844,7 +844,7 @@ window.fetch = async (path, options = {}) => {
     const post = { id: options.headers["Idempotency-Key"], csrf: options.headers["X-CSRF-Token"],
       name: "codex-model", action, path, body };
     modelExperiment.posts.push(post);
-    if (body.confirm_password !== sentinelPassword) return reply(401, { error: "reauth_failed" });
+    if (action !== "check" && body.confirm_password !== sentinelPassword) return reply(401, { error: "reauth_failed" });
     if (modelExperiment.locked) return reply(429, { error: "locked", retry_after: 60 });
     if (modelExperiment.lost) throw new Error("lost request");
     if (action === "set" && modelExperiment.appServerBusy) return reply(409, { error: "code_repro_busy" });
@@ -947,7 +947,7 @@ function setField(name, part, value, event = "change") {
   field.dispatchEvent(new Event(event, { bubbles: true }));
 }
 function submitWorkflow(name, action) {
-  wf(name, "password").value = sentinelPassword;
+  wf(name, "password").value = action === "check" ? "" : sentinelPassword;
   wf(name, action).click();
 }
 async function workflowsUI() {
@@ -977,7 +977,8 @@ async function workflowsUI() {
   const body = wfPosts[0].body;
   const pair = JSON.parse(body.value);
   assertFlow(pair.primary.model === alias && pair.fallback.connection === "deepseek"
-    && wfPosts[0].action === "check" && Object.keys(body).length === 3, "check payload");
+    && wfPosts[0].action === "check" && Object.keys(body).length === 2
+    && !Object.hasOwn(body, "confirm_password"), "check payload");
   wfFailure = "auth";
   submitWorkflow(wfAssistant, "submit");
   await untilWorkflow(() => wf(wfAssistant, "result").textContent.includes("Model dự phòng · DeepSeek")
@@ -1171,19 +1172,17 @@ async function testCodexModel() {
   must(item("options").hidden && input.value === "model.preview" && model.posts.length === beforeAdd,
     "adding a model only changes the draft");
   choose("effort", "medium");
-  const beforeCheck = model.posts.length;
-  item("check").click();
-  must(model.posts.length === beforeCheck, "model check without a password");
   const testModel = () => {
-    item("password").value = sentinelPassword;
+    item("password").value = "";
     item("check").click();
   };
   model.check = "model_refused";
   testModel();
   await until(() => text("result").includes("Tài khoản không dùng được model hoặc mức suy luận"), "custom refusal");
   const customCheck = model.posts.at(-1);
-  must(customCheck.action === "check" && customCheck.body.value === "custom/model.preview medium",
-    "availability request must include the explicit model and effort");
+  must(customCheck.action === "check" && customCheck.body.value === "custom/model.preview medium"
+    && !Object.hasOwn(customCheck.body, "confirm_password"),
+    "availability request includes model and effort without a password");
   model.check = null;
   testModel();
   await until(() => text("result").includes("model.preview · medium") && text("result").includes("Chưa lưu"),

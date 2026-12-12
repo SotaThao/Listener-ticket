@@ -1,6 +1,6 @@
 # Telegram triage — nguồn quy tắc nghiệp vụ duy nhất
 
-**Version**: v1.18.14 · **Updated**: 2026-12-12 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
+**Version**: v1.18.15 · **Updated**: 2026-12-12 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
 
 **Status**: Nguồn nghiệp vụ của code THINKING trong PR #43 theo yêu cầu user. Bản chuẩn hóa trước đó đối chiếu THINKPAD với baseline `9746ef2`; implementation mới thêm controller, journal SQLite và prompt gọn. Kết quả review/test/installed/deploy do controller báo bằng evidence riêng, không suy từ hash tài liệu. Không replay các tin cũ. Chỉ tạo ticket thật trong kiểm thử khi user đã yêu cầu rõ, như luồng đọc hai file và tạo ticket; không tự tạo việc giả.
 
@@ -387,7 +387,7 @@ Nhật ký Admin hiển thị provider trước tên model theo từng lần g�
 
 **Chuẩn bị model trong Admin.** Admin lưu riêng model chính và model dự phòng tùy chọn cho Assistant và Code Repro. Nút Kiểm tra dùng dữ liệu chữ giả và chỉ trả kết quả. Chạy thử và lưu yêu cầu xác thực lại rồi chạy thử từng lựa chọn có giá trị qua kết nối đã thiết lập. Model phải xác nhận đúng ID đã chọn và trả kết quả theo hợp đồng của luồng. Assistant thử hợp đồng quyết định và dữ kiện nhóm theo chế độ có thể chạy. Kết nối Router giữ nguyên alias và áp dụng giới hạn ID hiện hành. Probe Router và DeepSeek chạy trong tiến trình quyền thấp với đúng thông tin xác thực của kết nối. Kết quả thử App Server xác nhận đường relay riêng và tài khoản OAuth dùng để thử. Sức khỏe socket của Listener được kiểm riêng.
 
-Khi bài thử thất bại hoặc phiên bản cấu hình thay đổi trước lúc ghi, Admin giữ cấu hình trước. Khi ghi lựa chọn App Server, khóa tài khoản giữ phiên bản OAuth đã thử cho đến hết bước thay file. Thao tác quay về xác nhận đúng phiên bản trước đã hiển thị và kiểm khả năng cấu hình hiện tại tiếp nhận lựa chọn đó. Khi Owner chạy thử và lưu thành công model chính Assistant qua Codex App Server, cặp model và mức suy luận đã kiểm tra được công bố sau khi ghi audit. Cặp này có hiệu lực từ lượt Assistant mới kế tiếp. Mỗi lượt dùng một cặp cho toàn bộ lượt, kể cả gọi công cụ hoặc thử sửa phản hồi. Chọn Mặc định để App Server tự dùng mức của model, hoặc chọn low, medium, high. Kiểm tra khả dụng dùng cùng mức đã chọn và không đổi lựa chọn hiệu lực. Các cặp lưu trước mốc này vẫn dự kiến cho đến khi Owner chạy thử và lưu lại. Nếu helper bị gián đoạn sau khi ghi audit, Helper hoàn tất công bố từ biên nhận trước khi báo thành công. Quay về khôi phục cặp App Server có hiệu lực trước đó, sau khi thử lại bằng tài khoản OAuth hiện tại nếu cặp trước từng có hiệu lực. Nếu trước đó chưa kích hoạt cặp nào qua Admin, quay về dùng model trong TOML. Lưu lựa chọn dự kiến Router hay DeepSeek giữ nguyên cặp App Server đang dùng. DeepSeek dự phòng thật vẫn lấy theo cấu hình vận hành. Mọi lượt gửi vẫn áp dụng consent, giới hạn lượt và cơ chế tạm dừng khi nhà cung cấp gặp lỗi.
+Khi bài thử thất bại hoặc phiên bản cấu hình thay đổi trước lúc ghi, Admin giữ cấu hình trước. Khi ghi lựa chọn App Server, khóa tài khoản giữ phiên bản OAuth đã thử cho đến hết bước thay file. Thao tác quay về xác nhận đúng phiên bản trước đã hiển thị và kiểm khả năng cấu hình hiện tại tiếp nhận lựa chọn đó. Khi Owner chạy thử và lưu thành công model chính Assistant qua Codex App Server, cặp model và mức suy luận đã kiểm tra được công bố sau khi ghi audit. Cặp này có hiệu lực từ lượt Assistant mới kế tiếp. Mỗi lượt dùng một cặp cho toàn bộ lượt, kể cả gọi công cụ hoặc thử sửa phản hồi. Chọn Mặc định để App Server tự dùng mức của model, hoặc chọn low, medium, high. Kiểm tra khả dụng dùng cùng mức đã chọn và không đổi lựa chọn hiệu lực. Phiên Admin đã đăng nhập có thể chạy bài thử này. Chạy thử và lưu, hoặc quay về, vẫn cần nhập lại mật khẩu. Các cặp lưu trước mốc này vẫn dự kiến cho đến khi Owner chạy thử và lưu lại. Nếu helper bị gián đoạn sau khi ghi audit, Helper hoàn tất công bố từ biên nhận trước khi báo thành công. Quay về khôi phục cặp App Server có hiệu lực trước đó, sau khi thử lại bằng tài khoản OAuth hiện tại nếu cặp trước từng có hiệu lực. Nếu trước đó chưa kích hoạt cặp nào qua Admin, quay về dùng model trong TOML. Lưu lựa chọn dự kiến Router hay DeepSeek giữ nguyên cặp App Server đang dùng. DeepSeek dự phòng thật vẫn lấy theo cấu hình vận hành. Mọi lượt gửi vẫn áp dụng consent, giới hạn lượt và cơ chế tạm dừng khi nhà cung cấp gặp lỗi.
 
 Replay nhận một bản sao SQLite độc lập. Bước `--cohort-only` báo số lô hợp lệ và lý do loại mẫu theo từng trạng thái ghi sẵn. Cổng so khớp chỉ dùng ca chữ có đầu vào chứng minh được từ bản sao. Mỗi lô có ngân sách thời gian riêng và chỉ được tính khi đã gửi, có kết quả chấm được. Nếu thiếu lô đủ điều kiện thì cổng báo thiếu mẫu. Chế độ `--diagnostic-reconstructed` tách kết quả dựa trên lịch sử dựng lại khỏi cổng so khớp. File kết quả được tạo mới và chỉ chứa ID, chênh lệch quyết định và số tổng hợp. Replay thật gửi chữ đã qua bộ lọc tới OpenAI và cần Owner cho phép cùng cờ `--confirm-remote`. Owner chốt số lô, số mẫu tối thiểu và ngưỡng khớp trước khi sử dụng kết quả làm điều kiện chuyển bản.
 
@@ -474,7 +474,7 @@ Model của lượt tái hiện chọn bằng `code_repro.transport`: mặc đ�
 
 Các phiên App Server dùng cùng tài khoản Codex được điều phối bằng khóa phiên. Khi gần đến lúc làm mới token, một phiên giữ khóa độc quyền để các phiên khác chờ. Nếu khóa bận khi bắt đầu một ca Code Repro, bot thử kết nối lại tối đa hai lần, mỗi lần cách nhau 20 giây. Khi đổi hoặc quay về tài khoản, Admin cần khóa độc quyền. Nếu phiên khác giữ khóa, Admin báo thử lại sau và giữ tài khoản hiện tại.
 
-Với App Server, Owner duyệt tối đa 8 model trong `code_repro.app_server.models`, gồm model mặc định ở `model`. Nếu chưa khai báo danh sách thì danh sách chọn sẵn chỉ có model mặc định. Owner có thể mở các mức `low`, `medium`, `high` trong `efforts`. “Theo cấu hình” dùng giá trị `effort` trong cấu hình nếu có, hoặc để OpenAI dùng mức mặc định của model. Trong ô Model, Admin có thể chọn mục có sẵn hoặc gõ ID tùy chỉnh và chọn Thêm ngay trong danh sách. Nút Kiểm tra khả dụng yêu cầu nhập lại mật khẩu Admin và chạy một ca giả qua App Server với cặp đang chọn, không đổi cấu hình. App Server phải xác nhận đúng ID model của ca giả và không chuyển ca sang model khác. Khi lưu, hệ thống yêu cầu mật khẩu và chạy thử lại trước khi ghi cả cặp model và mức suy luận. Chạy thử lỗi thì giữ lựa chọn hiện tại. Khi Admin xác nhận quay về, hệ thống kiểm tra và khôi phục cả cặp trước còn hợp lệ bằng một job, bỏ qua bước chạy thử.
+Với App Server, Owner duyệt tối đa 8 model trong `code_repro.app_server.models`, gồm model mặc định ở `model`. Nếu chưa khai báo danh sách thì danh sách chọn sẵn chỉ có model mặc định. Owner có thể mở các mức `low`, `medium`, `high` trong `efforts`. “Theo cấu hình” dùng giá trị `effort` trong cấu hình nếu có, hoặc để OpenAI dùng mức mặc định của model. Trong ô Model, Admin có thể chọn mục có sẵn hoặc gõ ID tùy chỉnh và chọn Thêm ngay trong danh sách. Nút Kiểm tra khả dụng dùng phiên Admin đã đăng nhập để chạy một ca giả qua App Server với cặp đang chọn và giữ nguyên cấu hình. App Server phải xác nhận đúng ID model của ca giả và không chuyển ca sang model khác. Khi lưu, hệ thống yêu cầu mật khẩu và chạy thử lại trước khi ghi cả cặp model và mức suy luận. Chạy thử lỗi thì giữ lựa chọn hiện tại. Khi Admin xác nhận quay về, hệ thống kiểm tra và khôi phục cả cặp trước còn hợp lệ bằng một job, bỏ qua bước chạy thử.
 
 Mỗi ca dùng một cặp. Bot đọc lại `model`, `models`, `effort` và `efforts` từ file cấu hình đã dùng lúc khởi động. Nếu tải lỗi, bot dùng cấu hình lúc khởi động. Bot dùng cả cặp mặc định nếu lựa chọn đã lưu bị thiếu, sai định dạng, không đọc được, nếu model chọn sẵn đã bị bỏ khỏi danh sách hoặc nếu mức suy luận đã lưu ra khỏi danh sách. Model tùy chỉnh đã lưu sau lần chạy thử đạt vẫn có hiệu lực khi ID không có trong danh sách chọn sẵn. Khi có cảnh báo, Admin có thể chạy thử và lưu lại cặp mặc định kể cả khi cấu hình chỉ có một model và dùng mức mặc định. Sửa cấu hình hợp lệ hoặc lưu qua Admin có hiệu lực từ ca kế tiếp, không cần restart.
 
@@ -3504,9 +3504,9 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/pyproject.toml": "e368c6a15f6631eba9f397a59c7a54ed838f64aea12b256c6ce42e93713be023",
     "listener/src/tg_triage/__init__.py": "a0d704101dd43989f394a4c0ca7d54624c9e13eec981f932e47b3b0106cff595",
     "listener/src/tg_triage/__main__.py": "5a4e309625ef1fdef9541714e12c03f6fdc36f240533dcc0e79017d9ed3d7dbd",
-    "listener/src/tg_triage/admin.py": "f808b5b7afe52c764132bcfb2219cdab1392abd4cda341b9583c361d70dce486",
+    "listener/src/tg_triage/admin.py": "16b220b809efa47031eca3c44569106aa1c482e339ad7690008b1d5a7bd50c37",
     "listener/src/tg_triage/admin_static/app.css": "23e1d651bfec16868f15ef3cd8235142b0208df4a9d7ba355ebd15a6778b8d55",
-    "listener/src/tg_triage/admin_static/app.js": "aecdc2a5c20954e6371a9c04bf8327a7922fa519ca36abf1edcdf2abfa772be9",
+    "listener/src/tg_triage/admin_static/app.js": "685de1a69cb9647bd673435223ff6bce795492bb4e386c060ea5347002d150ce",
     "listener/src/tg_triage/admin_static/index.html": "5d579aabb2898f3dc1028b9acff94c62c738855988226d8d8f7a83f89d3eda6f",
     "listener/src/tg_triage/analysis_choices.py": "596f09a18aef815a1ec8e8a8af79535d55a32ddbe9bd6bffea3b0cbde0aadda1",
     "listener/src/tg_triage/analysis_task.py": "f91cf1e28732c6a585eca133000065bb9c21fecb50354046ea02c791ed3def3c",
@@ -3614,7 +3614,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/tests/fixtures/github_projects_schema.json": "cffb8201874afbe5107f3e7b65f39ff486727ffd44eca9e786162c43cd698497",
     "listener/tests/test_admin_decide.py": "790d8f637340f215cc744b3b9987a7ec17d1343a09ef8deb809fa17a37111438",
     "listener/tests/test_admin_service.py": "c873b5db669e827e97583826bcbdbf8c56e4c4a48e2722601cb9f677a5e2f7b1",
-    "listener/tests/test_admin_static.py": "6f5e194c8809de95bee7f8546f56ed28cd81ebbecf0fc71e86be2e14d3449559",
+    "listener/tests/test_admin_static.py": "07bf14b5ddde69c7efc2b104a38c18b24b66299637b3b062bfd39315d7d83474",
     "listener/tests/test_assistant_contract.py": "4752715467f546e1dcebfeb26ab6755fc191174dc2198d60a7745b3d50864d9f",
     "listener/tests/test_assistant_decide_turn.py": "523fcf462d67a81fbc25444a538b82182e8c908760a48981fec8db26162611e5",
     "listener/tests/test_assistant_pack_format.py": "cbd5169b2b3a0ff201d1f60f8bd9e042e7ad5502fcd3e54d0fd41e903dd2769c",
@@ -3704,7 +3704,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/rules/readiness.md": "ed17d39ed8b7d21f3fd0a652dbd74d82a3d38757503f1501be75b60b6ef06e8c",
     "listener/rules/examples.md": "29a7645b677ad3ca80e55f9df9ea1013cf6ecf94da1be5a00edff2706d1ecaee"
   },
-  "runtime_fingerprint": "46a44874d9031abe5da9c98684fa5d3d75c5a1c70561688b2221a659eacb8291"
+  "runtime_fingerprint": "7096bffbd531eb78c51f1b654bf4024f2612b420f9935147901d20624d726301"
 }
 ```
 
@@ -3747,6 +3747,7 @@ flowchart TD
 
 | Version | Ngày giờ (Asia/Saigon) | Tác giả | Thay đổi |
 |---|---|---|---|
+| v1.18.15 | 2026-12-12 | Codex / owner AlexChu | TG-30 và TG-34 dùng phiên Admin hiện tại cho Kiểm tra khả dụng. Lưu và quay về vẫn xác nhận lại mật khẩu. |
 | v1.18.14 | 2026-12-12 | Codex / owner AlexChu | TG-30 cho phép model chính Assistant qua Codex App Server và mức suy luận có hiệu lực từ lượt mới sau khi Owner chạy thử và lưu thành công. |
 | v1.18.13 | 2026-12-12 | Codex | TG-30 và TG-34 ghi cặp model dự kiến cho từng luồng, điều kiện chạy thử và lưu, quyền của tiến trình thử, khóa OAuth và thao tác quay về. Cập nhật truy vết và dấu vân tay của bản sửa Admin đã qua review chức năng. |
 | v1.18.12 | 2026-12-11 09:50 | Cursor / owner AlexChu | Hòa nhập CodeGraph GĐ 1 sau PR #47: cập nhật danh mục runtime, trigger quan sát và dấu vân tay. |

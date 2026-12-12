@@ -197,22 +197,30 @@ class CodexAuthAdminTests(unittest.TestCase):
                                           body={"confirm_password": PASSWORD, "prev_ref": PREV_REF})
         self.assertEqual((status, json.loads(raw)["error"]), (409, "previous_invalid"))
 
-    def test_custom_model_check_requires_reauth_and_only_uses_model_check_job(self):
+    def test_custom_model_check_requires_session_and_csrf_without_reauth(self):
         self.codex_model = {**PAIR, "custom_supported": True, "selected_custom": False, "previous_custom": True}
         route = "/api/secrets/codex-model/check"
         headers = self.headers()
         self.calls.clear()
-        for password, value, expected in (
-            ("wrong", "custom/model.preview high", (401, "reauth_failed")),
-            (PASSWORD, "custom/../invalid", (400, "bad_format")),
-            (PASSWORD, "custom/model.preview high\n", (400, "bad_format")),
+        body = {"value": "custom/model.preview high"}
+        for cookie, request_headers, request_body, expected in (
+            (None, headers, body, (401, "unauthorized")),
+            (self.cookie, {**headers, "Origin": "http://invalid.example"}, body, (403, "csrf")),
+            (self.cookie, {**headers, "X-CSRF-Token": "0" * 64}, body, (403, "csrf")),
+            (self.cookie, headers, {"value": "custom/../invalid"}, (400, "bad_format")),
+            (self.cookie, headers, {"value": "custom/model.preview high\n"}, (400, "bad_format")),
         ):
-            status, _, raw = self.request(route, method="POST", cookie=self.cookie, headers=headers,
-                                          body={"confirm_password": password, "value": value})
+            status, _, raw = self.request(route, method="POST", cookie=cookie, headers=request_headers,
+                                          body=request_body)
             self.assertEqual((status, json.loads(raw)["error"]), expected)
         self.assertFalse(any(op == "check" for op, _ in self.calls))
-        status, _, raw = self.request(route, method="POST", cookie=self.cookie, headers=headers,
-                                      body={"confirm_password": PASSWORD, "value": "custom/model.preview high"})
+        with patch.object(self.server.sessions, "reauthenticate", side_effect=AssertionError("check reauth")):
+            status, _, raw = self.request(route, method="POST", cookie=self.cookie, headers=headers, body=body)
+        for write_route, write_body in (("/api/secrets/codex-model", body),
+                                        ("/api/secrets/codex-model/rollback", {"prev_ref": PREV_REF})):
+            rejected, _, _ = self.request(write_route, method="POST", cookie=self.cookie,
+                                          headers=headers, body=write_body)
+            self.assertEqual(rejected, 400)
         job = json.loads(raw)["job"]
         self.assertEqual((status, job["action"], job["stored"], job["result"]["code"]),
                          (200, "check", False, "model_verified"))
