@@ -229,6 +229,8 @@ def _turn_failure(error):
         failure.refused = True
     elif _turn_unclassified(error):
         failure.unclassified = True
+    elif _turn_variant(error) == "modelNotFound":
+        failure.model_unavailable = True
     return failure
 
 
@@ -246,8 +248,12 @@ def _rpc_error_kind(error):
 def _rpc_error(error):
     """The RouterError for a JSON-RPC error; the gate-busy refusal is transient and flagged."""
     failure = RouterError(_rpc_error_kind(error))
-    if type(error) is dict and type(error.get("code")) is int and error["code"] == GATE_BUSY_CODE:
-        failure.gate_busy = True
+    if type(error) is dict:
+        if type(error.get("code")) is int and error["code"] == GATE_BUSY_CODE:
+            failure.gate_busy = True
+        elif _turn_variant(error.get("data")) == "modelNotFound":
+            failure = RouterError("unsupported")
+            failure.model_unavailable = True
     return failure
 
 
@@ -507,10 +513,12 @@ class _Chat:
     max_request_bytes = _PACKET_LIMIT - _LEAD_RESERVE
 
     def __init__(self, client, workspace, model, deadline, *, max_turns, max_images, effort=None,
-                 require_model_match=False):
+                 require_model_match=False, backup=None, backup_effort=None):
         self._client = client
         self._workspace = workspace
         self._model = model
+        self._backup = backup
+        self._backup_effort = backup_effort
         self.effort = effort
         self._require_model_match = require_model_match
         self._deadline = deadline
@@ -546,7 +554,8 @@ class _Chat:
     def __call__(self, model, messages, *, tools, tool_choice, timeout, cancel):
         if cancel.is_set():
             raise RouterError("cancelled")
-        if model != self._model or self._turns >= self._max_turns:
+        if (model != self._model and (self._backup is None or model != self._backup)
+                or self._turns >= self._max_turns):
             raise RouterError("unsupported")
         started = time.monotonic()
         deadline = min(self._deadline, started + min(timeout, _TURN_TIMEOUT_S))
@@ -560,7 +569,8 @@ class _Chat:
         try:
             answer = self._client.answer(
                 request, _FINAL_SCHEMA if concluding else _STEP_SCHEMA,
-                images=images, workspace=self._workspace, model=self._model, deadline=deadline, effort=self.effort,
+                images=images, workspace=self._workspace, model=model, deadline=deadline,
+                effort=self._backup_effort if model == self._backup else self.effort,
                 require_model_match=self._require_model_match,
             )
             if concluding:
@@ -573,7 +583,7 @@ class _Chat:
         except (ValueError, KeyError, TypeError, RecursionError, UnicodeError):
             raise RouterError("schema") from None
         return RouterReply(content, calls, "tool_calls" if calls else "stop",
-                           0, 0, None, 0, self._model, int((time.monotonic() - started) * 1000))
+                           0, 0, None, 0, model, int((time.monotonic() - started) * 1000))
 
     def _unpack(self, answer, tools):
         if set(answer) != {"calls", "result_json"} or type(answer["calls"]) is not list:
@@ -724,8 +734,14 @@ def _connect_rpc(socket_path, cancel, case_timeout_s, *, not_after=None):
 
 @contextmanager
 def connect_app_server_chat(socket_path, *, workspace, model, cancel,
-                            case_timeout_s=135, max_turns=8, max_images=2, effort=None):
+                            case_timeout_s=135, max_turns=8, max_images=2, effort=None,
+                            backup=None, backup_effort=None):
     """Bind one Code Repro case to an operator-configured App Server relay socket."""
     path, directory = _validated(socket_path, workspace, model, cancel, case_timeout_s, max_turns, max_images, effort)
+    if (backup is not None and (type(backup) is not str or not MODEL_RE.fullmatch(backup) or backup == model)
+            or backup_effort is not None
+            and (backup is None or type(backup_effort) is not str or backup_effort not in EFFORT_VALUES)):
+        raise RouterError("invalid_endpoint")
     with _connect_rpc(path, cancel, case_timeout_s) as (client, deadline):
-        yield _Chat(client, directory, model, deadline, max_turns=max_turns, max_images=max_images, effort=effort)
+        yield _Chat(client, directory, model, deadline, max_turns=max_turns, max_images=max_images, effort=effort,
+                    backup=backup, backup_effort=backup_effort, require_model_match=backup is not None)

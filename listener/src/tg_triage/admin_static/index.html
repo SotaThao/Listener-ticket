@@ -238,7 +238,9 @@
         <div class="codex-model-summary">
           <h4>Đang dùng</h4>
           <dl class="secret-details">
-            <dt>Model hiện tại</dt><dd><code id="codex-model-current"></code></dd>
+            <dt>Model chính</dt><dd><code id="codex-model-current"></code></dd>
+            <dt id="codex-model-fallback-term" hidden>Model dự phòng</dt>
+            <dd id="codex-model-fallback-current" hidden></dd>
             <dt>Mức suy luận</dt><dd id="codex-model-effort-current"></dd>
             <dt>Nguồn</dt><dd id="codex-model-source"></dd>
             <dt>Đổi lần cuối</dt><dd id="codex-model-updated"></dd>
@@ -253,7 +255,7 @@
             <fieldset id="codex-model-fields" class="secret-fields">
               <div class="codex-model-selects">
                 <div>
-                  <label id="codex-model-label" for="codex-model-select">Model</label>
+                  <label id="codex-model-label" for="codex-model-select">Model chính</label>
                   <div class="codex-model-combobox">
                     <input id="codex-model-select" class="field" type="text" role="combobox"
                            autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="128"
@@ -273,6 +275,24 @@
                             aria-describedby="codex-model-note codex-model-effort-note"></select>
                   </div>
                   <p id="codex-model-effort-note" class="batch-note" hidden>Mức cao chạy lâu hơn và tốn hạn mức ChatGPT nhiều hơn. Mỗi lượt vẫn dừng ở 55 giây.</p>
+                </div>
+              </div>
+              <div class="codex-model-selects" id="codex-model-fallback-row" hidden>
+                <div>
+                  <label for="codex-model-fallback">Model dự phòng</label>
+                  <input id="codex-model-fallback" class="field" type="text" list="codex-model-fallback-options"
+                         placeholder="Để trống" autocomplete="off" autocapitalize="none" spellcheck="false"
+                         maxlength="128" aria-describedby="codex-model-fallback-note codex-model-fallback-error">
+                  <datalist id="codex-model-fallback-options"></datalist>
+                  <p id="codex-model-fallback-note" class="batch-note">Dùng khi Model chính không khả dụng.</p>
+                  <p id="codex-model-fallback-error" class="secret-result" data-tone="danger" aria-live="polite" hidden></p>
+                </div>
+                <div>
+                  <label for="codex-model-fallback-effort">Mức suy luận</label>
+                  <div class="codex-select">
+                    <select id="codex-model-fallback-effort" class="field"
+                            aria-describedby="codex-model-fallback-note"></select>
+                  </div>
                 </div>
               </div>
               <div id="codex-model-write" class="secret-fields">

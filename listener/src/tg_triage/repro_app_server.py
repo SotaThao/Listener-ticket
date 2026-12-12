@@ -33,11 +33,14 @@ class _UsageChat:
     wrapped chat has none, so `run_turn` then keeps its own defaults."""
 
     trace_provider = "codex_app_server"
+    fallback_on_model_unavailable = True
 
-    def __init__(self, chat, store, effort, quota=QUOTA, clock=time.monotonic):
+    def __init__(self, chat, store, effort, quota=QUOTA, clock=time.monotonic, *, backup=None, backup_effort=None):
         self._chat = chat
         self._store = store
         self.trace_effort = effort
+        self._backup = backup
+        self._backup_effort = backup_effort
         self._quota = quota
         self._clock = clock
 
@@ -45,6 +48,9 @@ class _UsageChat:
         if name in _FORWARDED:
             return getattr(self._chat, name)
         raise AttributeError(name)
+
+    def effort_for_model(self, model):
+        return self._backup_effort if model == self._backup else self.trace_effort
 
     def __call__(self, model, messages, **options):
         started = time.monotonic()
@@ -60,7 +66,7 @@ class _UsageChat:
                 self._quota.note_limited(self._clock())
             raise
         finally:
-            _record(self._store, model, outcome, started, effort=self.trace_effort)
+            _record(self._store, model, outcome, started, effort=self.effort_for_model(model))
 
 
 def _record(store, model, outcome, started, *, effort):
@@ -111,6 +117,8 @@ def bind_app_server_turn(config, store, *, connect=None, run_turn=None, quota=QU
             LOG.warning("code repro app_server model override ignored state=%s", choice.state)
         previous_state = choice.state
         model, effort = choice.model, choice.effort
+        routes = (model,) if choice.backup is None else (model, choice.backup)
+        backup_options = {} if choice.backup is None else {"backup": choice.backup, "backup_effort": choice.backup_effort}
         retries = 0
         with ExitStack() as stack:
             while True:
@@ -119,7 +127,7 @@ def bind_app_server_turn(config, store, *, connect=None, run_turn=None, quota=QU
                     chat = stack.enter_context(connect(
                         app.socket, workspace=app.workspace, model=model, cancel=cancel,
                         case_timeout_s=app.case_timeout_s, max_turns=app.max_turns, max_images=app.max_images,
-                        effort=effort))
+                        effort=effort, **backup_options))
                     break
                 except RouterError as error:
                     _record(store, model, error.kind, started, effort=effort)
@@ -135,8 +143,8 @@ def bind_app_server_turn(config, store, *, connect=None, run_turn=None, quota=QU
                                 "compactions": 0, "files_read": _count(getattr(tools, "files_read", 0)),
                                 "lines_read": _count(getattr(tools, "lines_read", 0))}
                     return TurnOutcome("cancelled" if stopped else "router_failure", None, None, counters)
-            return run_turn(case, tools, knowledge=knowledge, models=(model,), timeout_s=timeout_s,
+            return run_turn(case, tools, knowledge=knowledge, models=routes, timeout_s=timeout_s,
                             stall_rounds=stall_rounds, cancel=cancel,
-                            chat=_UsageChat(chat, store, effort, quota, clock))
+                            chat=_UsageChat(chat, store, effort, quota, clock, **backup_options))
 
     return turn

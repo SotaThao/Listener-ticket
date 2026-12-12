@@ -13,7 +13,7 @@ import struct
 import sys
 import time
 
-from .codex_model import CODEX_MODEL_NAME, parse_selection
+from .codex_model import CLEAR_BACKUP, CODEX_MODEL_NAME, parse_route
 from . import workflow_models
 from .secrets_store import AUDIT_BLOCK_MESSAGES, CODEX_NAME, parse_expiry
 
@@ -173,9 +173,11 @@ def validate_args(op, args):
         if not args["verify"]:
             raise RemoteError("bad_request")
         try:
-            _, _, custom = parse_selection(value)
+            _, _, custom, backup, _ = parse_route(value, allow_clear=True)
             # Preserve the legacy preset set payload that accepted one final LF.
-            if (custom or op == "check") and value.endswith("\n"):
+            if value.endswith("\n") and (
+                custom or backup or value.removesuffix("\n").endswith(CLEAR_BACKUP) or op == "check"
+            ):
                 raise ValueError()
         except ValueError:
             raise RemoteError("bad_format") from None

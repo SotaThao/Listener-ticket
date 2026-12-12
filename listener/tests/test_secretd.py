@@ -686,6 +686,55 @@ class CodexModelDaemonTests(SecretFixture):
         self.assertEqual(self.store.history(), [])
         self.assertEqual(self.daemon.handle("status", {})["codex_model"]["effective"], self.DEFAULT)
 
+    def test_backup_is_checked_before_write_and_restored_with_primary(self):
+        backup = "model.backup"
+        choice = f"{self.OTHER} high | {backup} low"
+        good, refused = b'{"ok":true}', b'{"ok":false,"check":"model_refused"}'
+        self.smoke.side_effect = [good, refused]
+        failed = self.done("set", self.set_form(value=choice))
+        self.assertEqual((failed["stored"], failed["check"], failed["failed_slot"]),
+                         (False, "model_refused", "fallback"))
+        self.assertFalse(self.store.path(self.NAME).exists())
+        self.assertEqual(
+            [json.loads(args.args[0]) for args in self.smoke.call_args_list],
+            [{"model": self.OTHER, "effort": "high"}, {"model": backup, "effort": "low"}],
+        )
+        self.smoke.side_effect = None
+        self.smoke.return_value = good
+        form = self.set_form(value=choice)
+        verified = self.done("check", form)
+        self.assertEqual((verified["stored"], verified["result"]["code"]), (False, "model_verified"))
+        self.assertFalse(self.store.path(self.NAME).exists())
+        with self.assertRaisesRegex(wire.RemoteError, "^idempotency_conflict$"):
+            self.daemon.handle("check", {**form, "value": f"{self.OTHER} high | other"})
+        self.assertTrue(self.done("set", self.set_form(value=choice))["stored"])
+        self.assertEqual(self.daemon.handle("status", {})["codex_model"]["fallback_model"], backup)
+        self.efforts = ("high",)
+        inactive = self.daemon.handle("status", {})["codex_model"]
+        self.assertEqual((inactive["selected_state"], inactive["fallback_model"]), ("effort_not_allowed", None))
+        implicit = self.set_form(value=f"{self.OTHER} high")
+        for action in ("set", "check"):
+            with self.assertRaisesRegex(wire.RemoteError, "^model_changed$"):
+                self.daemon.handle(action, implicit)
+        self.assertEqual(self.store.read(self.NAME), choice)
+        self.assertEqual(self.done("check", self.set_form(value=f"{self.OTHER} high | ~"))["result"]["code"],
+                         "model_verified")
+        self.assertTrue(self.done("set", self.set_form(value=f"{self.OTHER} high | ~"))["stored"])
+        self.assertEqual(self.store.read(self.NAME), f"{self.OTHER} high")
+        previous = self.daemon.handle("status", {})["codex_model"]
+        self.assertEqual((previous["fallback_model"], previous["previous_fallback_model"]), (None, backup))
+        self.assertEqual(previous["previous_fallback_effort"], "low")
+        with self.assertRaisesRegex(wire.RemoteError, "^previous_invalid$"):
+            self.daemon.handle("rollback", self.rollback_form())
+        self.efforts = ("low", "medium", "high")
+        before = self.smoke.call_count
+        self.assertTrue(self.done("rollback", self.rollback_form())["stored"])
+        self.assertEqual(self.smoke.call_count, before)
+        self.assertEqual(self.store.read(self.NAME), choice)
+        active = self.daemon.handle("status", {})["codex_model"]
+        self.assertEqual((active["fallback_model"], active["fallback_effort"]), (backup, "low"))
+        self.restart.assert_not_called()
+
     def test_custom_choice_is_verified_on_save_and_restored_after_preset(self):
         choice = "custom/model.preview high"
         self.smoke.return_value = b'{"ok":false,"check":"model_refused"}'
@@ -924,7 +973,8 @@ class CodexModelDaemonTests(SecretFixture):
                 "default_effort": self.default_effort, "efforts": list(self.efforts),
                 "selected_effort": selected_effort, "effective_effort": effective_effort,
                 "previous_effort": previous_effort, "custom_supported": True,
-                "selected_custom": False, "previous_custom": False,
+                "selected_custom": False, "previous_custom": False, "fallback_model": None, "previous_fallback_model": None,
+                "fallback_effort": None, "previous_fallback_effort": None,
             })
 
         expect("none")

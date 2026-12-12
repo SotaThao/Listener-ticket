@@ -22,7 +22,7 @@ from typing import Callable
 from uuid import uuid4
 
 from .codex_app_relay import EFFORT_VALUES, MODEL_PATTERN, MODEL_RE
-from .codex_model import CODEX_MODEL_NAME, CUSTOM_MODEL_PREFIX, format_choice, parse_selection
+from .codex_model import CODEX_MODEL_NAME, CUSTOM_MODEL_PREFIX, format_route, parse_route
 from . import workflow_models
 
 
@@ -95,7 +95,7 @@ _AUDIT_RECONCILE_BATCH = 4096
 # The upper bound in MODEL_PATTERN's trailing {min,max} quantifier.
 _MODEL_MAX_LENGTH = int(MODEL_PATTERN.removesuffix("}").rsplit(",", 1)[1])
 # One space, the longest effort, one LF, and one byte to detect overflow.
-_CHOICE_READ_LIMIT = len(CUSTOM_MODEL_PREFIX) + _MODEL_MAX_LENGTH + max(map(len, EFFORT_VALUES)) + len(" \n") + 1
+_CHOICE_READ_LIMIT = len(CUSTOM_MODEL_PREFIX) + 2 * (_MODEL_MAX_LENGTH + 1 + max(map(len, EFFORT_VALUES))) + len(" | \n") + 1
 _LEGACY_OUTCOME = {
     "ok": "ok_restarted", "not_requested": "saved_next_start",
     "validation_failed_rolled_back": "config_invalid_rolled_back",
@@ -329,7 +329,7 @@ def _validate_text(name, value):
         if not isinstance(value, str) or value.endswith("\n"):
             raise SecretError(name, "bad_format")
         try:
-            return format_choice(*parse_selection(value))
+            return format_route(*parse_route(value))
         except ValueError:
             raise SecretError(name, "bad_format") from None
     if not isinstance(value, str) or not value or any(
@@ -413,7 +413,7 @@ def _read_secret(path, name, scope, platform, *, follow=False, legacy=False):
     """Read one secret. `legacy` is only for migrate sources: the old loaders stripped
     surrounding whitespace, so a pre-cutover file such as " key\\n" must migrate as "key"."""
     if name == CODEX_MODEL_NAME:
-        return format_choice(*_read_codex_choice(path, platform))
+        return format_route(*_read_codex_choice(path, platform))
     if name in workflow_models.WORKFLOWS:
         return workflow_models.encode(_read_workflow_pair(path, name, platform))
     _check_stat(path, name, platform, follow=follow)
@@ -480,7 +480,7 @@ def _read_codex_choice(path, platform, *, previous=False):
     name = CODEX_MODEL_NAME
     content = _read_choice_bytes(path, name, platform, _CHOICE_READ_LIMIT, previous=previous)
     try:
-        return parse_selection(content.decode("ascii"))
+        return parse_route(content.decode("ascii"))
     except ValueError:
         raise SecretError(name, "bad_format") from None
 
@@ -1328,9 +1328,13 @@ class SecretsStore:
         })
         return self._replace(name, restored, snapshot.current, snapshot), length
 
-    def previous_selection(self) -> tuple[str, str | None, bool]:
+    def previous_route(self) -> tuple[str, str | None, bool, str | None, str | None]:
         path = self._directory(True) / CODEX_MODEL_NAME
         return _read_codex_choice(path, self.platform, previous=True)
+
+    def previous_selection(self) -> tuple[str, str | None, bool]:
+        model, effort, custom, _, _ = self.previous_route()
+        return model, effort, custom
 
     def previous_choice(self) -> tuple[str, str | None]:
         model, effort, _ = self.previous_selection()

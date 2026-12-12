@@ -19,7 +19,7 @@ import time
 
 from .codex_auth import DEFAULT_STATE, CodexAuth, CodexState
 from .codex_app_relay import EFFORT_VALUES
-from .codex_model import CODEX_MODEL_NAME, effective_model, format_choice, parse_selection
+from .codex_model import CLEAR_BACKUP, CODEX_MODEL_NAME, MODEL_CHECK_FAILURES, effective_model, format_route, parse_route
 from .codex_model_smoke import locked_profile_revision, run_child as run_model_child, verify_model
 from .config import MODEL_RE, ConfigError, load_secrets_setup, secret_model_status
 from .secret_ipc import (ADMIN_GROUP, DEFAULT_SOCKET, MAX_CODEX_FRAME, Peer, RemoteError, VERSION, WRITE_NAMES,
@@ -211,6 +211,10 @@ class Jobs:
             slot, connection, verdict = check.split(":", 2)
             if slot in workflows.SLOTS and connection in workflows.CONNECTIONS and verdict in workflows.PROBE_FAILURES:
                 job.update(check=verdict, failed_probe={"slot": slot, "connection": connection})
+        if row["name"] == CODEX_MODEL_NAME and check and check.startswith("fallback:"):
+            verdict = check.removeprefix("fallback:")
+            if verdict in MODEL_CHECK_FAILURES:
+                job.update(check=verdict, failed_slot="fallback")
         return job
 
 
@@ -288,9 +292,10 @@ class SecretDaemon:
         app = repro.app_server
         current = effective_model(app, self.store)
         try:
-            previous, previous_effort, previous_custom = self.store.previous_selection()
+            previous, previous_effort, previous_custom, previous_fallback, prev_fallback_effort = self.store.previous_route()
         except SecretError:
             previous, previous_effort, previous_custom = None, None, False
+            previous_fallback, prev_fallback_effort = None, None
         return {"transport": repro.transport, "default": app.model,
                 "default_effort": app.effort, "efforts": list(app.efforts),
                 "allowed": list(app.models), "selected": current.selected, "selected_effort": current.selected_effort,
@@ -299,7 +304,9 @@ class SecretDaemon:
                 "updated_at": self.store.model_updated_at() if current.state != "none" else None,
                 "previous": previous, "previous_effort": previous_effort,
                 "custom_supported": True, "selected_custom": current.selected_custom,
-                "previous_custom": previous_custom}
+                "previous_custom": previous_custom, "fallback_model": current.backup,
+                "fallback_effort": current.backup_effort, "previous_fallback_model": previous_fallback,
+                "previous_fallback_effort": prev_fallback_effort}
 
     def _lookup(self, job_id, *, intent=None):
         row = self.jobs.row(job_id)
@@ -311,7 +318,8 @@ class SecretDaemon:
             raise RemoteError("idempotency_conflict")
         return {"job": self.jobs.public(row)}
 
-    def _guard(self, action, args, config, *, choice=None, custom=False, before_restart=False, admission=False):
+    def _guard(self, action, args, config, *, choice=None, custom=False, backup_effort=None,
+               before_restart=False, admission=False):
         name = args["name"]
         if name == CODEX_NAME and self.codex is None:
             raise RemoteError("write_not_ready")
@@ -350,13 +358,14 @@ class SecretDaemon:
                     raise RemoteError("model_changed")
                 if action == "rollback":
                     try:
-                        model, effort, custom = self.store.previous_selection()
+                        model, effort, custom, _, backup_effort = self.store.previous_route()
                         choice = (model, effort)
                     except SecretError:
                         raise RemoteError("previous_invalid") from None
                 model, effort = choice
                 if ((not custom and model not in repro.app_server.models)
-                        or (effort is not None and effort not in repro.app_server.efforts)):
+                        or any(level is not None and level not in repro.app_server.efforts
+                               for level in (effort, backup_effort))):
                     raise RemoteError("previous_invalid" if action == "rollback" else "model_changed")
                 return choice
         if args["restart"]:
@@ -395,7 +404,9 @@ class SecretDaemon:
             digest = hashlib.sha256(workflows.encode(pair).encode("ascii")).hexdigest()
             identity["pair_digest"] = digest
         elif action == "check":
-            identity["value"] = format_choice(*parse_selection(args["value"]))
+            value = args["value"]
+            suffix = CLEAR_BACKUP if value.endswith(CLEAR_BACKUP) else ""
+            identity["value"] = format_route(*parse_route(value, allow_clear=True)) + suffix
         intent = json.dumps(identity, sort_keys=True, separators=(",", ":"))
         key = args["id"]
         found = self._lookup(key, intent=intent)
@@ -430,12 +441,22 @@ class SecretDaemon:
                 config, env = self._setup()
                 value = args.get("value")
                 is_model = args["name"] == CODEX_MODEL_NAME
-                selection = parse_selection(value) if is_model and action in ("set", "check") else None
+                selection = parse_route(value, allow_clear=True) if is_model and action in ("set", "check") else None
+                if selection is not None and selection[3] is None and not value.endswith(CLEAR_BACKUP):
+                    # A tab loaded before the picker upgrade never displayed a backup.
+                    # It cannot silently remove one saved by another tab.
+                    try:
+                        active = self.store.read(CODEX_MODEL_NAME, required=False)
+                    except SecretError:
+                        active = None  # Allow repair of an unreadable or invalid selection.
+                    if active is not None and parse_route(active)[3] is not None:
+                        raise RemoteError("model_changed")
                 guarded = self._guard(action, params, config, choice=selection[:2] if selection else None,
-                                      custom=bool(selection and selection[2]), admission=True)
+                                      custom=bool(selection and selection[2]),
+                                      backup_effort=selection[4] if selection else None, admission=True)
                 model, effort = guarded if is_model else (None, None)
                 if selection is not None:
-                    value = format_choice(*selection)
+                    value = format_route(*selection)
                 peer_check()
                 if self.stop.is_set():
                     raise RemoteError("write_not_ready")
@@ -461,7 +482,7 @@ class SecretDaemon:
     def _run(self, lock, fd, key, action, params, actor, value, config, env, model, effort):
         name = params["name"]
         selected_model = name == CODEX_MODEL_NAME and action in ("set", "check")
-        custom = selected_model and parse_selection(value)[2]
+        _, _, custom, backup, backup_effort = parse_route(value) if selected_model else (None, None, False, None, None)
         inherits_effort = selected_model and effort is None
         smoke_effort = config.code_repro.app_server.effort if inherits_effort else effort
         with lock:
@@ -473,13 +494,21 @@ class SecretDaemon:
                         raise OSError("cannot persist the credential write boundary") from None
                     LOG.warning("Secret job progress unavailable")
 
+            def verify_models():
+                check = verify_model(model, smoke_effort, self.model_runner)
+                if check is None and backup is not None:
+                    check = verify_model(backup, backup_effort, self.model_runner)
+                    if check is not None:
+                        return f"fallback:{check}"
+                return check
+
             def candidate(update):
                 nonlocal value
 
                 def probe(secret_name, raw):
                     update("verifying")
                     if secret_name == CODEX_MODEL_NAME:
-                        check = verify_model(model, smoke_effort, self.model_runner)
+                        check = verify_models()
                         if check is not None:
                             raise rotation.VerifyFailed(check)
                         return "verified"
@@ -501,14 +530,15 @@ class SecretDaemon:
                         raise RemoteError("model_changed") from None
                     if inherits_effort and current.code_repro.app_server.effort != smoke_effort:
                         raise RemoteError("model_changed")
-                return self._guard(action, params, current, choice=(model, effort), custom=custom, **options)
+                return self._guard(action, params, current, choice=(model, effort), custom=custom,
+                                   backup_effort=backup_effort, **options)
 
             try:
                 if name in workflows.WORKFLOWS:
                     result = self._run_workflow(fd, key, action, params, actor, value, config, progress)
                 elif action == "check":
                     progress("verifying")
-                    check = verify_model(model, smoke_effort, self.model_runner)
+                    check = verify_models()
                     if check is None:
                         try:
                             guard()

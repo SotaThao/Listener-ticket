@@ -1,4 +1,5 @@
 import re
+import socket
 import sqlite3
 import tempfile
 import threading
@@ -14,7 +15,7 @@ from tg_triage import code_repro_turn, telegram_io
 from tg_triage.app_server_quota import COOLDOWN_S, AppServerQuota
 from tg_triage.code_repro_turn import TurnOutcome
 from tg_triage.codex_app_relay import GATE_ERROR_CODE, GATE_WAIT_S
-from tg_triage.codex_app_server import _INITIALIZE_S, _rpc_error, connect_app_server_chat
+from tg_triage.codex_app_server import _INITIALIZE_S, _handshake, _rpc_error, connect_app_server_chat
 from tg_triage.codex_model import CODEX_MODEL_NAME
 from tg_triage.config import CodeReproAppServerConfig, CodeReproConfig, load_config
 from tg_triage.repro_app_server import bind_app_server_turn
@@ -22,6 +23,7 @@ from tg_triage.router_transport import RouterError, RouterReply
 from tg_triage.secrets_store import DEFAULT_DIR, SecretPaths
 from tg_triage.store import Store
 from tests.helpers import EXAMPLE, config
+from tests.test_codex_app_server import FakeAppServer as Server, conclusion
 
 MODEL = "fixture-app-model"
 OTHER_MODEL = "fixture-app-model-2"
@@ -157,6 +159,61 @@ class AppServerTurnTests(unittest.TestCase):
         self.assertEqual((120, 6), (seen["timeout_s"], seen["stall_rounds"]))
         self.assertEqual({"case", "tools", "knowledge", "models", "timeout_s", "stall_rounds", "cancel", "chat"},
                          set(seen))
+
+    def test_only_explicit_model_unavailability_tries_backup_on_the_same_relay(self):
+        selection = self.settings.secrets.dir / CODEX_MODEL_NAME
+        selection.write_bytes(f"{MODEL} high | {OTHER_MODEL} low\n".encode("ascii"))
+        selection.chmod(0o600)
+
+        class MirrorModel(Server):
+            def handle(self, message):
+                if message.get("method") == "thread/start":
+                    self.thread_model = message["params"]["model"]
+                super().handle(message)
+
+        variants = ("modelNotFound", "cyberPolicy", "unauthorized", "badRequest")
+        for variant in variants:
+            with self.subTest(variant=variant):
+                retry = variant == "modelNotFound"
+                failure = {"status": "failed", "error": {"codexErrorInfo": variant}}
+                client, peer = socket.socketpair()
+                with client, peer:
+                    stub = MirrorModel(peer, [failure, conclusion()] if retry else [failure])
+                    stub.start()
+
+                    @contextmanager
+                    def connect_rpc(path, cancel, timeout):
+                        yield _handshake(client, cancel, timeout)
+
+                    def run_turn(case, tools, *, models, chat, **kwargs):
+                        conversation = SimpleNamespace(counters={"model_calls": 0}, request=lambda *a: [])
+                        disabled = set()
+                        try:
+                            result, chosen, _ = code_repro_turn._request(
+                                conversation, models, disabled, 0, (), "none", None, 5, self.cancel, chat,
+                            )
+                        except code_repro_turn._Stop as error:
+                            self.assertFalse(retry)
+                            self.assertEqual(str(error), "router_failure")
+                        else:
+                            self.assertTrue(retry)
+                            self.assertEqual((result.model, models[chosen]), (OTHER_MODEL, OTHER_MODEL))
+                            self.assertEqual(disabled, {MODEL})
+
+                    try:
+                        with patch("tg_triage.codex_app_server._connect_rpc", connect_rpc):
+                            self.call(self.turn(connect_app_server_chat, run_turn))
+                    finally:
+                        client.close()
+                        stub.release.set()
+                        stub.join(2)
+
+                self.assertEqual(len(stub.sent("initialize")), 1)
+                expected_models = [MODEL, OTHER_MODEL] if retry else [MODEL]
+                self.assertEqual([req["model"] for req in stub.sent("thread/start")], expected_models)
+                self.assertEqual([req["effort"] for req in stub.sent("turn/start")], ["high", "low"] if retry else ["high"])
+        self.assertEqual([(row[1], row[-1]) for row in self.usage()],
+                         [(MODEL, "high"), (OTHER_MODEL, "low"), (MODEL, "high"), (MODEL, "high"), (MODEL, "high")])
 
     def test_each_case_reads_the_current_choice_and_records_the_resolved_pair(self):
         connect, seen = FakeConnect(), []
