@@ -3600,7 +3600,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/topic_store.py": "495bd90150783df45463d86a66dd32927e69fec001f7406808f8496f2466f672",
     "listener/src/tg_triage/trace.py": "3b4c55d7664a8024359c3a35113841c7af76e7770a1823dfe3843d3ea01d2ba0",
     "listener/src/tg_triage/usage.py": "50acbdb041162d6b7d9150e84efdcfc383649a57742bef736c742a514bf2071f",
-    "listener/src/tg_triage/workflow_model_smoke.py": "1917059043dfbc51c4c895d4ca9ec0b94dc71ffd8b1fff6535434755be9ab004",
+    "listener/src/tg_triage/workflow_model_smoke.py": "563d259f79d0a8290f9ded560e7b26dcfdf7276377777594977d6b9570e835d3",
     "listener/src/tg_triage/workflow_models.py": "69969e33674fd0589b557441119a6d78cf724ab39db27b7cc821e8dc63a6366a",
     "listener/templates/github-ticket/_common.md": "14be08601a1ef8cb0dce40bab5e54e317376cbbe56c8c9d41c1bc8d57e8e9716",
     "listener/templates/github-ticket/bug.md": "d517980a99b5ecfacf8de9e14d444f728b279d8841f699b767562f2579c2113c",
@@ -3704,7 +3704,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/rules/readiness.md": "ed17d39ed8b7d21f3fd0a652dbd74d82a3d38757503f1501be75b60b6ef06e8c",
     "listener/rules/examples.md": "29a7645b677ad3ca80e55f9df9ea1013cf6ecf94da1be5a00edff2706d1ecaee"
   },
-  "runtime_fingerprint": "7096bffbd531eb78c51f1b654bf4024f2612b420f9935147901d20624d726301"
+  "runtime_fingerprint": "fba6f1bc9b45dc43132185384972e71c70ff82601a3387b77f0cd9afea64cbee"
 }
 ```
 
