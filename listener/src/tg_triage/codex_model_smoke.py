@@ -176,7 +176,6 @@ def child_main(stdin=None, stdout=None, *, timeout=VERIFY_TIMEOUT, connection=_r
                     contracts = request.get("contracts")
                     if (request.keys() != {"model", "effort", "contracts", "timeout", "max_turns"}
                             or type(contracts) is not list or tuple(contracts) not in PROBE_CONTRACTS
-                            or (contracts != ["repro"] and effort is not None)
                             or type(request["timeout"]) not in (int, float) or not 25 < request["timeout"] <= 135
                             or type(request["max_turns"]) is not int or not 3 <= request["max_turns"] <= 16
                             or (contracts == ["repro"] and (request["timeout"] <= 110 or request["max_turns"] < 4))):

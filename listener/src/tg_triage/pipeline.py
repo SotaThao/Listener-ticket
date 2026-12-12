@@ -288,12 +288,15 @@ class Pipeline:
         self.assistant_runtime = None
         if config.decision_rules_enabled and config.assistant.enabled:
             from .assistant_extractor import AssistantExtractor
+            from .secrets_store import SecretsStore
             def ops_notice(text):
                 if self.notice_sender is not None and config.telegram.ops_chat_id is not None:
                     self.notice_sender(config.telegram.ops_chat_id, None, text)
+            secret_paths = getattr(config, 'secrets', None)
             self.assistant_runtime = AssistantExtractor(config, store,
                 assistant_pack.text if assistant_pack is not None else '', ops_notice=ops_notice,
-                core_pack=getattr(assistant_pack, 'core', None))
+                core_pack=getattr(assistant_pack, 'core', None),
+                secrets_store=SecretsStore(secret_paths) if secret_paths is not None else None)
             store.assistant_runtime = self.assistant_runtime
         self._lock = threading.Lock()
         self._prepared_images = None

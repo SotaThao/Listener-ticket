@@ -12,6 +12,7 @@ import time
 from . import assistant, assistant_app_server, assistant_contract, codex_app_server, router_transport
 from . import workflow_models as models
 from .app_server_quota import AppServerQuota
+from .codex_app_relay import EFFORT_VALUES
 from .codex_model import effective_model
 from .config import CodeReproAppServerConfig, ConfigError, assistant_models
 from .evidence_format import EvidenceContractError, validate_result
@@ -66,7 +67,8 @@ def options(workflow, config, current):
         ids = dict.fromkeys((*sources[connection], *saved))
         output[connection] = {
             "models": [mid for mid in ids if _choice(connection, mid)],
-            "efforts": list(app.efforts) if workflow == models.REPRO and connection == "app_server" else [],
+            "efforts": list(app.efforts if workflow == models.REPRO else EFFORT_VALUES)
+            if connection == "app_server" else [],
         }
     return output
 
@@ -80,9 +82,19 @@ def status(workflow, config, store):
         if error.kind != "missing":
             raise
         current, staged = original, False
-    ref = hashlib.sha256(models.encode([current, original, file_revision(store.path(workflow))])
-                         .encode("ascii")).hexdigest()
-    return {"pair": current, "staged": staged, "ref": ref, "connections": options(workflow, config, current)}
+    state = [current, original, file_revision(store.path(workflow))]
+    result = {"pair": current, "staged": staged, "connections": options(workflow, config, current)}
+    if workflow == models.ASSISTANT:
+        try:
+            effective = store.active_assistant_choice() if config.model.cloud_consent else None
+        except SecretError:
+            effective = None
+        result["app_server_live"] = effective is not None and current["primary"] == effective
+        result["effective_app_server"] = effective or (
+            original["primary"] if original["primary"] and original["primary"]["connection"] == "app_server" else None)
+        state.append(effective)
+    result["ref"] = hashlib.sha256(models.encode(state).encode("ascii")).hexdigest()
+    return result
 
 
 def contracts(workflow, config, connection):
@@ -119,7 +131,8 @@ def unavailable(workflow, choice, config):
     connection, model, effort = (choice[key] for key in ("connection", "model", "effort"))
     is_repro = workflow == models.REPRO
     app = config.code_repro.app_server
-    if effort is not None and (not is_repro or connection != "app_server" or effort not in app.efforts):
+    efforts = app.efforts if is_repro else EFFORT_VALUES
+    if effort is not None and (connection != "app_server" or effort not in efforts):
         return "effort_unsupported"
     if connection == "app_server":
         canonical = CodeReproAppServerConfig()
@@ -315,7 +328,7 @@ def app_server_check(contract, model, effort, timeout, max_turns, *, connection,
                 "/fixture", workspace=workspace, model=model, link_timeout_s=timeout, max_images=0,
                 quota=AppServerQuota(), cancel=cancel, connect=connect,
                 facts_schema=schema if snapshot is not None else None, upcoming=contract == "decide_upcoming",
-                require_model_match=True) as chat:
+                require_model_match=True, effort=effort) as chat:
             reply = chat(model, messages, tools=[], tool_choice="none", timeout=timeout)
         return _assistant_reply(reply, model, contract, snapshot)
     return _run(check, timeout)

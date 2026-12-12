@@ -411,6 +411,7 @@ class SecretDaemon:
                 # codex-auth (set or rollback) also refuses: its child needs the live session gate
                 # exclusively, so the common case is answered before any job exists.
                 app_smoke = (name == CODEX_MODEL_NAME and action in ("set", "check")
+                             or name == workflows.ASSISTANT and action == "rollback"
                              or pair is not None and any(choice and choice["connection"] == "app_server"
                                                          for choice in pair.values()))
                 if (app_smoke or name == CODEX_NAME) and rotation.codex_app_smoke_blocked(self.unit_run):
@@ -534,13 +535,23 @@ class SecretDaemon:
                 LOG.warning("Secret job reconciliation needed")
                 try:
                     self._recover(fd)
-                except (OSError, sqlite3.Error):
+                except (OSError, SecretError, sqlite3.Error):
                     LOG.warning("Secret job still awaiting reconciliation")
 
     def _run_workflow(self, fd, key, action, params, actor, value, config, progress):
         name = params["name"]
+        assistant_write = name == workflows.ASSISTANT and action != "check"
         pair = workflows.pair(value) if action in ("set", "check") else {}
         selections = [(slot, choice) for slot, choice in pair.items() if choice is not None]
+        if assistant_write:
+            if action == "rollback":
+                pair = self.store.workflow_pair(name, previous=True)
+                effective = self.store.previous_assistant_choice()
+                selections = [("primary", effective)] if effective is not None else []
+            elif pair["primary"]["connection"] == "app_server":
+                effective = pair["primary"]
+            else:
+                effective = self.store.active_assistant_choice()
 
         def profiles(settings):
             return [workflow_smoke.profile(name, choice, settings, self.store) for _, choice in selections]
@@ -568,6 +579,8 @@ class SecretDaemon:
             except (ConfigError, OSError, SecretError):
                 raise RemoteError("model_changed") from None
 
+        activation = ExitStack()
+
         @contextmanager
         def write_gate():
             if not app_revisions:
@@ -575,7 +588,9 @@ class SecretDaemon:
                 return
             # Probes take the same gate in the relay. Acquire only after they exit,
             # and keep the lease through both replacements, including their error recovery.
-            with locked_profile_revision() as revision:
+            with ExitStack() as stack:
+                gate = activation if name == workflows.ASSISTANT else stack
+                revision = gate.enter_context(locked_profile_revision())
                 if app_revisions != {revision}:
                     raise RemoteError("model_changed")
                 yield
@@ -585,7 +600,7 @@ class SecretDaemon:
             if check is not None:
                 return rotation.Outcome("verify_failed", check=check)
             try:
-                with write_gate():
+                with activation, write_gate():
                     guard()
             except RemoteError as error:
                 return rotation.Outcome(error.code)
@@ -599,9 +614,22 @@ class SecretDaemon:
                 return "verified"
             return rotation.prepare(name, value, None, None, verify=verify)
 
-        return rotation.rotate(self.store, fd, action=action, name=name, actor=actor, source="ui",
-                               check_guard=guard, make_candidate=candidate, progress=progress,
-                               event_id=key, initial_previous=previous, write_gate=write_gate)
+        rollback_failure = probe() if assistant_write and action == "rollback" and selections else None
+
+        def prepare_write():
+            if rollback_failure is not None:
+                raise rotation.VerifyFailed(rollback_failure)
+            guard()
+            if assistant_write:
+                self.store.prepare_assistant_choice(key, pair, effective)
+
+        with activation:
+            result = rotation.rotate(self.store, fd, action=action, name=name, actor=actor, source="ui",
+                                     check_guard=prepare_write, make_candidate=candidate, progress=progress,
+                                     event_id=key, initial_previous=previous, write_gate=write_gate)
+            if assistant_write and result.code not in ("recovery_required", "rollback_failed"):
+                self.store.finish_assistant_choice(key, committed=result.stored)
+            return result
 
     def _recover(self, fd):
         job = self.jobs.unfinished()
@@ -620,6 +648,8 @@ class SecretDaemon:
         if entry:
             os.fsync(fd)
             code = entry["result"]
+            if job["name"] == workflows.ASSISTANT and code not in ("recovery_required", "rollback_failed"):
+                self.store.finish_assistant_choice(key, committed=code == "model_staged")
             pid = job["result_pid"] if job["result_code"] == code else None
             self.jobs.finish(key, rotation.Outcome(code, pid=pid, check=job["checked"],
                                                   stored=code in ("saved_next_start", "ok_restarted", "model_staged")))
@@ -632,6 +662,8 @@ class SecretDaemon:
                              model=job["model"], effort=job["effort"])
         except (OSError, KeyboardInterrupt):
             code = "recovery_required"
+        if job["name"] == workflows.ASSISTANT and code != "recovery_required":
+            self.store.finish_assistant_choice(key, committed=False)
         self.jobs.finish(key, rotation.Outcome(code, check=job["checked"]))
 
     def maintenance(self, *, notices=True):
@@ -749,6 +781,8 @@ def _ack_recovery(store, jobs, job_id):
                 store.audit(fd, action=row["action"], name=row["name"], actor=row["actor"],
                             source="ui", restart_result="recovery_required", event_id=job_id,
                             outcome="recovery_required", model=row["model"], effort=row["effort"])
+        if row["name"] == workflows.ASSISTANT:
+            store.reconcile_assistant_choice(job_id)
         jobs.acknowledge(job_id)
     return 0
 
