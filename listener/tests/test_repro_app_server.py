@@ -161,9 +161,8 @@ class AppServerTurnTests(unittest.TestCase):
                          set(seen))
 
     def test_only_explicit_model_unavailability_tries_backup_on_the_same_relay(self):
-        selection = self.settings.secrets.dir / CODEX_MODEL_NAME
-        selection.write_bytes(f"{MODEL} high | {OTHER_MODEL} low\n".encode("ascii"))
-        selection.chmod(0o600)
+        self.enterContext(patch("tg_triage.repro_app_server.SecretsStore.read",
+                                return_value=f"{MODEL} high | {OTHER_MODEL} low"))
 
         class MirrorModel(Server):
             def handle(self, message):
