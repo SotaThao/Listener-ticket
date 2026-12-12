@@ -23,6 +23,7 @@ from uuid import uuid4
 
 from .codex_app_relay import EFFORT_VALUES, MODEL_PATTERN, MODEL_RE
 from .codex_model import CODEX_MODEL_NAME, CUSTOM_MODEL_PREFIX, format_choice, parse_selection
+from . import workflow_models
 
 
 DEFAULT_DIR = Path("/etc/tg-triage/secrets")
@@ -50,6 +51,11 @@ CATALOG = {
     "admin-password": "Mật khẩu Admin",
     "codex-auth": "Tài khoản Codex (App Server)",
     CODEX_MODEL_NAME: "Model Code Repro (App Server)",
+}
+RESOURCE_LABELS = {
+    **CATALOG,
+    workflow_models.ASSISTANT: "Model Assistant",
+    workflow_models.REPRO: "Model Code Repro",
 }
 # The OAuth account of the Code Repro App Server. Unlike every other name its token is not a file
 # of this store: it lives only in CODEX_HOME (codexapp, 0600), written by a dropped-privilege child
@@ -313,6 +319,11 @@ def parse_expiry(value):
 
 
 def _validate_text(name, value):
+    if name in workflow_models.WORKFLOWS:
+        try:
+            return workflow_models.encode(workflow_models.pair(value))
+        except (ValueError, TypeError, RecursionError):
+            raise SecretError(name, "bad_format") from None
     if name == CODEX_MODEL_NAME:
         if not isinstance(value, str) or value.endswith("\n"):
             raise SecretError(name, "bad_format")
@@ -402,6 +413,8 @@ def _read_secret(path, name, scope, platform, *, follow=False, legacy=False):
     surrounding whitespace, so a pre-cutover file such as " key\\n" must migrate as "key"."""
     if name == CODEX_MODEL_NAME:
         return format_choice(*_read_codex_choice(path, platform))
+    if name in workflow_models.WORKFLOWS:
+        return workflow_models.encode(_read_workflow_pair(path, name, platform))
     _check_stat(path, name, platform, follow=follow)
     try:
         if name == "model-key.json":
@@ -436,8 +449,7 @@ def _read_secret(path, name, scope, platform, *, follow=False, legacy=False):
         raise SecretError(name, "bad_format") from None
 
 
-def _read_codex_choice(path, platform, *, previous=False):
-    name = CODEX_MODEL_NAME
+def _read_choice_bytes(path, name, platform, limit, *, previous):
     flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
     flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
@@ -453,16 +465,30 @@ def _read_codex_choice(path, platform, *, previous=False):
                     raise SecretError(name, "bad_mode")
                 if info.st_uid != 0 or (not previous and info.st_gid != platform.group_id()):
                     raise SecretError(name, "bad_owner")
-            content = stream.read(_CHOICE_READ_LIMIT)
+            content = stream.read(limit)
     except FileNotFoundError:
         raise SecretError(name, "missing") from None
     except (OSError, KeyError):
         raise SecretError(name, "unreadable") from None
-    if len(content) == _CHOICE_READ_LIMIT or not content.endswith(b"\n"):
+    if len(content) == limit or not content.endswith(b"\n"):
         raise SecretError(name, "bad_format")
+    return content
+
+
+def _read_codex_choice(path, platform, *, previous=False):
+    name = CODEX_MODEL_NAME
+    content = _read_choice_bytes(path, name, platform, _CHOICE_READ_LIMIT, previous=previous)
     try:
         return parse_selection(content.decode("ascii"))
     except ValueError:
+        raise SecretError(name, "bad_format") from None
+
+
+def _read_workflow_pair(path, name, platform, *, previous=False):
+    raw = _read_choice_bytes(path, name, platform, 1025, previous=previous)
+    try:
+        return workflow_models.pair(raw, empty_primary=True)
+    except (ValueError, RecursionError):
         raise SecretError(name, "bad_format") from None
 
 
@@ -508,7 +534,7 @@ class SecretsStore:
         self.now = now if now is not None else lambda: datetime.now(timezone.utc)
 
     def path(self, name):
-        if name not in CATALOG:
+        if name not in RESOURCE_LABELS:
             raise ValueError("unknown secret")
         if name == CODEX_NAME:
             raise SecretError(name, "missing")  # Never a file of this store.
@@ -540,7 +566,7 @@ class SecretsStore:
             if strict:
                 raise SecretError("manifest.json", "bad_format") from None
             return {}
-        return {name: metadata for name in CATALOG
+        return {name: metadata for name in RESOURCE_LABELS
                 if (metadata := _manifest_metadata(value.get(name))) is not None}
 
     def check_status_directory(self):
@@ -1135,11 +1161,18 @@ class SecretsStore:
             raise
         return snapshot
 
-    def set(self, name, value, *, actor, source="cli", expires_at=None):
+    def set(self, name, value, *, actor, source="cli", expires_at=None, initial_previous=None):
         snapshot = Snapshot(self._revision(name, False), self._revision(name, True))
         metadata = {"updated_at": self._timestamp(), "updated_by": actor, "length": value.length,
                     "source": source, "expires_at": expires_at}
-        return self._replace(name, _Revision(value.data, metadata), snapshot.current, snapshot)
+        previous = snapshot.current
+        if previous is None and initial_previous is not None:
+            previous = _Revision(initial_previous, None)
+        return self._replace(name, _Revision(value.data, metadata), previous, snapshot)
+
+    def workflow_pair(self, name, *, previous=False):
+        path = self._directory(previous) / self.path(name).name
+        return _read_workflow_pair(path, name, self.platform, previous=previous)
 
     def rollback(self, name, *, actor, source="cli"):
         snapshot = Snapshot(self._revision(name, False), self._revision(name, True))
@@ -1321,7 +1354,7 @@ def audit_metadata(line):
         name, actor, ts, action, source = (value[k] for k in ("name", "actor", "ts", "action", "source"))
         if not all(isinstance(item, str) for item in (name, actor, ts, action, source)):
             return None
-        if (name not in CATALOG or not _ACTOR.fullmatch(actor) or len(ts) > 64
+        if (name not in RESOURCE_LABELS or not _ACTOR.fullmatch(actor) or len(ts) > 64
                 or action not in ("set", "rollback", "migrate") or source not in ("ui", "cli", "migrate")):
             return None
         stamp = datetime.fromisoformat(ts)

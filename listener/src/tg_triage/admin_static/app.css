@@ -144,6 +144,8 @@ details > summary { cursor: pointer; color: var(--link); font-size: var(--t-xs);
 #secrets-dashboard .secrets-section > h3 { margin: 0 0 var(--sp-2); font-size: var(--t-md); }
 #secrets-dashboard .secrets-content .batch-note { max-inline-size: 75ch; }
 #secrets-dashboard .secrets-content .card { margin: 0; }
+#secrets-workflow-models { display: grid; gap: var(--sp-3); }
+#secrets-workflow-models:empty { display: none; }
 #secrets-dashboard .secrets-content [id^="secret-card-"] { scroll-margin-block-start: var(--sp-4); }
 #secrets-dashboard .secrets-overview { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-2); }
 #secrets-dashboard .secret-tile { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start;

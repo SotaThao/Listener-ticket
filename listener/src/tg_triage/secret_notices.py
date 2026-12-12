@@ -18,7 +18,8 @@ from pathlib import Path
 
 from .secret_ipc import OUTCOMES, valid_id
 from .codex_model import CODEX_MODEL_NAME
-from .secrets_store import CATALOG, CODEX_NAME, _ACTOR, _audit_model_field
+from .workflow_models import WORKFLOWS
+from .secrets_store import CODEX_NAME, RESOURCE_LABELS, _ACTOR, _audit_model_field
 
 OUTBOX = Path("/var/lib/tg-triage-secret-notices")
 RECEIPT_NAME = "secret-notice-receipts.sqlite3"
@@ -31,6 +32,7 @@ LOG = logging.getLogger(__name__)
 _ROOT = 0
 _FIELDS = frozenset(("v", "event_id", "ts", "name", "actor", "outcome"))
 OUTCOME_LABELS = {
+    "model_staged": "Đã lưu cấu hình dự kiến",
     "ok_restarted": "Đã lưu và khởi động lại",
     "saved_next_start": "Đã lưu, hiệu lực ở lần khởi động tới",
     "restart_failed_rolled_back": "Đã khôi phục và khởi động lại",
@@ -62,7 +64,7 @@ def _event(data):
         return None
     event_id, name, actor, outcome, stamp = (data.get(k) for k in (
         "event_id", "name", "actor", "outcome", "ts"))
-    if (not valid_id(event_id) or not isinstance(name, str) or name not in CATALOG
+    if (not valid_id(event_id) or not isinstance(name, str) or name not in RESOURCE_LABELS
             or not isinstance(actor, str) or not _ACTOR.fullmatch(actor)
             or not isinstance(outcome, str) or outcome not in OUTCOMES
             or not isinstance(stamp, str) or len(stamp) > 40):
@@ -316,9 +318,8 @@ def _text(event):
     label = OUTCOME_LABELS[outcome]
     if name in (CODEX_NAME, CODEX_MODEL_NAME) and outcome == "saved_next_start":
         label = "Đã lưu, áp dụng ở kết nối App Server kế tiếp"
-    subject = f"Key {name}"
+    subject = RESOURCE_LABELS[name] if name in (CODEX_MODEL_NAME, *WORKFLOWS) else f"Key {name}"
     if name == CODEX_MODEL_NAME:
-        subject = CATALOG[name]
         fields = _audit_model_field(name, event.get("model"), event.get("effort"))
         if fields:
             subject += f" ({' · '.join(fields.values())})"

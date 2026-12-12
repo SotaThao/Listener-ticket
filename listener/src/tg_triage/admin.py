@@ -26,13 +26,13 @@ from importlib import resources
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import classification_log, secret_ipc
+from . import classification_log, secret_ipc, workflow_models as workflows
 from .assistant_contract import PHASE_DECIDE
 from .codex_app_relay import EFFORT_VALUES
 from .codex_model import CODEX_MODEL_NAME, format_choice, parse_selection
 from .code_repro_trace import PHASE_CODE_REPRO, parse_turn_key
 from .config import MODEL_RE, ConfigError, SUPPORTED_PROVIDERS, _validate_admin_secret_stat
-from .secrets_store import AUDIT_BLOCK_MESSAGES, CATALOG, CODEX_NAME, SecretError, SecretsStore, STATUS_LABELS
+from .secrets_store import AUDIT_BLOCK_MESSAGES, CODEX_NAME, RESOURCE_LABELS, SecretError, SecretsStore, STATUS_LABELS
 
 
 POLL_SECONDS = 1
@@ -739,7 +739,7 @@ def _public_job(job, expected_id=None):
     name = _enum(job["name"], secret_ipc.WRITE_NAMES)
     action = _enum(job["action"], secret_ipc.JOB_OPS)
     stored = _bool(job["stored"])
-    if action == "check" and (name != CODEX_MODEL_NAME or stored):
+    if action == "check" and (name not in secret_ipc.MODEL_NAMES or stored):
         raise ValueError()
     phase = _enum(job["phase"], secret_ipc.PHASES)
     check = job["check"]
@@ -756,12 +756,17 @@ def _public_job(job, expected_id=None):
             "unit_pid": _pid(result["unit_pid"]),
             "effective": None if effective is None else _enum(effective, ("now", "next_start")),
         }
-    return {
+    public = {
         "id": job_id, "name": name, "action": action, "actor": actor,
         "phase": phase, "stored": stored, "check": check,
         "started_at": _stamp(job["started_at"]), "finished_at": _stamp(job["finished_at"]),
         "result": result,
     }
+    failed = job.get("failed_probe")
+    if failed is not None and name in workflows.WORKFLOWS and check in workflows.PROBE_FAILURES:
+        public["failed_probe"] = {"slot": _enum(failed["slot"], workflows.SLOTS),
+                                  "connection": _enum(failed["connection"], workflows.CONNECTIONS)}
+    return public
 
 
 def _public_history(entries):
@@ -769,7 +774,7 @@ def _public_history(entries):
         raise ValueError()
     history = []
     for entry in entries[:10]:
-        name = _enum(entry["name"], CATALOG)
+        name = _enum(entry["name"], RESOURCE_LABELS)
         public = {
             "ts": _stamp(entry["ts"]), "action": _enum(entry["action"], ("set", "rollback", "migrate")),
             "name": name, "actor": _actor(entry["actor"]),
@@ -912,8 +917,37 @@ def _public_helper_status(data):
         "helper": helper,
         "codex": _public_codex(data.get("codex")),
         "codex_model": _public_codex_model(data.get("codex_model")),
+        "workflow_models": _public_workflow_models(data.get("workflow_models")),
         "active_job": None if active is None else _public_job(active),
     }
+
+
+def _public_workflow_models(value):
+    if type(value) is not dict:
+        return {}
+    public = {}
+    for name in workflows.WORKFLOWS:
+        try:
+            row = value[name]
+            pair = row["pair"]
+            connections = {}
+            for connection in workflows.CONNECTIONS:
+                entry = row["connections"][connection]
+                ids, efforts = entry["models"], entry["efforts"]
+                if type(ids) is not list or len(ids) > 16 or type(efforts) is not list or len(efforts) > 3:
+                    raise ValueError()
+                connections[connection] = {
+                    "models": [workflows.model_id(connection, model) for model in ids],
+                    "efforts": [_enum(effort, EFFORT_VALUES) for effort in efforts],
+                }
+            ref = _ref(row["ref"])
+            if ref is None:
+                raise ValueError()
+            public[name] = {"pair": {slot: workflows.selection(pair[slot]) for slot in workflows.SLOTS},
+                            "connections": connections, "ref": ref, "staged": _bool(row["staged"])}
+        except (KeyError, TypeError, ValueError):
+            continue
+    return public
 
 
 class AdminServer(ThreadingHTTPServer):
@@ -1072,7 +1106,7 @@ class _Handler(BaseHTTPRequestHandler):
         except (secret_ipc.RemoteError, AttributeError, KeyError, OverflowError, TypeError, ValueError):
             helper = dict(helper={"available": False, "write_ready": False},
                           bot={"state": "unknown", "pid": None, "instance": None},
-                          model=None, previous={}, codex=None, codex_model=None, active_job=None)
+                          model=None, previous={}, codex=None, codex_model=None, workflow_models={}, active_job=None)
         data = _secret_status(self.server.secret_store, self.server.required_secrets,
                               self.server.telegram_session_path, self.server.clock(), helper["codex"])
         data.update(helper)
@@ -1134,7 +1168,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._secret_error("bad_method", status=405)
             return
         paths = (SECRET_PREFIX + name, SECRET_PREFIX + name + "/rollback")
-        if name == CODEX_MODEL_NAME:
+        if name in secret_ipc.MODEL_NAMES:
             paths += (SECRET_PREFIX + name + "/check",)
         if name not in secret_ipc.WRITE_NAMES or path not in paths:
             self._secret_error("unknown_secret")
@@ -1214,6 +1248,13 @@ class _Handler(BaseHTTPRequestHandler):
                 args.update(restart=False, bot_ref=None)
                 if op in ("set", "check"):
                     args.update(verify=True, expires_at=None, model_ref=None)
+            if name in workflows.WORKFLOWS:
+                fields = {"prev_ref"} if op == "rollback" else {"value", "model_ref"}
+                if args.keys() != fields:
+                    raise secret_ipc.RemoteError("bad_request")
+                args.update(restart=False, bot_ref=None)
+                if op != "rollback":
+                    args.update(verify=True, expires_at=None)
             args.update(id=job_id, name=name, actor=actor)
             secret_ipc.validate_args(op, args)
             if name == CODEX_MODEL_NAME and op in ("set", "check"):

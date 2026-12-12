@@ -1,8 +1,9 @@
 """Root-only credential job server. No Telegram client or listener database."""
 
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, closing
+from contextlib import ExitStack, closing, contextmanager
 from datetime import datetime, timezone
+import hashlib
 import json
 import logging
 import math
@@ -19,12 +20,14 @@ import time
 from .codex_auth import DEFAULT_STATE, CodexAuth, CodexState
 from .codex_app_relay import EFFORT_VALUES
 from .codex_model import CODEX_MODEL_NAME, effective_model, format_choice, parse_selection
-from .codex_model_smoke import run_child as run_model_child, verify_model
+from .codex_model_smoke import locked_profile_revision, run_child as run_model_child, verify_model
 from .config import MODEL_RE, ConfigError, load_secrets_setup, secret_model_status
 from .secret_ipc import (ADMIN_GROUP, DEFAULT_SOCKET, MAX_CODEX_FRAME, Peer, RemoteError, VERSION, WRITE_NAMES,
                          WRITE_OPS, decode_request, harden_process, read_cgroup, read_frame,
                          send_frame, valid_id, validate_args)
 from . import secret_rotation as rotation
+from . import workflow_model_smoke as workflow_smoke
+from . import workflow_models as workflows
 from .secret_verify import isolated_verify
 from .secrets_store import (AuditMigrationError, CODEX_NAME, DEFAULT_ENV_FILE, SecretError, SecretsStore,
                             WriterBusy, model_scope, service_environment)
@@ -199,10 +202,16 @@ class Jobs:
         result = None
         if phase == "done":
             result = rotation.Outcome(row["result_code"], pid=row["result_pid"]).result()
-        return {"id": row["id"], "name": row["name"], "action": row["action"], "actor": row["actor"],
-                "phase": phase, "stored": bool(row["stored"]), "check": row["checked"],
-                "started_at": _timestamp(row["started"]), "finished_at": _timestamp(row["finished"]),
-                "result": result}
+        check = row["checked"]
+        job = {"id": row["id"], "name": row["name"], "action": row["action"], "actor": row["actor"],
+               "phase": phase, "stored": bool(row["stored"]), "check": check,
+               "started_at": _timestamp(row["started"]), "finished_at": _timestamp(row["finished"]),
+               "result": result}
+        if row["name"] in workflows.WORKFLOWS and check and ":" in check:
+            slot, connection, verdict = check.split(":", 2)
+            if slot in workflows.SLOTS and connection in workflows.CONNECTIONS and verdict in workflows.PROBE_FAILURES:
+                job.update(check=verdict, failed_probe={"slot": slot, "connection": connection})
+        return job
 
 
 def _no_peer():
@@ -254,10 +263,16 @@ class SecretDaemon:
 
     def _status(self):
         reason = self.store.audit_write_block_reason()
+        workflow_models = {}
         try:
             config, _ = self._setup()
             model = secret_model_status(config.model)
             codex_model = self._codex_model_status(config.code_repro)
+            for workflow in workflows.WORKFLOWS:
+                try:
+                    workflow_models[workflow] = workflow_smoke.status(workflow, config, self.store)
+                except (SecretError, OSError):
+                    workflow_models[workflow] = None
             ready = not self.stop.is_set() and not self.jobs.latched() and reason is None
         except (ConfigError, SecretError, OSError, RemoteError):
             model, codex_model, ready = None, None, False
@@ -265,7 +280,7 @@ class SecretDaemon:
         return {"bot": rotation.bot_status(self.unit_run, timeout=rotation.IPC_SHOW_TIMEOUT),
                 "model": model, "previous": self._previous(),
                 "codex": self.codex.status() if self.codex is not None else dict(_NO_CODEX),
-                "codex_model": codex_model,
+                "codex_model": codex_model, "workflow_models": workflow_models,
                 "write_ready": ready, "write_block_reason": reason,
                 "active_job": None if active is None else self.jobs.public(active)}
 
@@ -304,17 +319,31 @@ class SecretDaemon:
             if action == "set" and name == "model-key.json":
                 if args["model_ref"] != secret_model_status(config.model)["ref"]:
                     raise RemoteError("model_changed")
+            if name in workflows.WORKFLOWS and action in ("set", "check"):
+                if args["model_ref"] != workflow_smoke.status(name, config, self.store)["ref"]:
+                    raise RemoteError("model_changed")
             if action == "rollback":
                 try:
                     previous = self._previous_info(name)
                 except (SecretError, OSError):
-                    if name == CODEX_MODEL_NAME:
+                    if name == CODEX_MODEL_NAME or name in workflows.WORKFLOWS:
                         raise RemoteError("previous_invalid") from None
                     raise
                 if not previous["available"]:
                     raise RemoteError("no_previous")
                 if previous["ref"] != args["prev_ref"]:
                     raise RemoteError("previous_changed")
+                if name in workflows.WORKFLOWS:
+                    try:
+                        pair = self.store.workflow_pair(name, previous=True)
+                    except SecretError:
+                        raise RemoteError("previous_invalid") from None
+                    # First save can preserve an empty operational baseline. A previous
+                    # configured choice still has to be supported by today's settings.
+                    if pair["primary"] is None and pair != workflow_smoke.baseline(name, config, self.store):
+                        raise RemoteError("previous_invalid")
+                    if any(item and workflow_smoke.unavailable(name, item, config) for item in pair.values()):
+                        raise RemoteError("previous_invalid")
             if name == CODEX_MODEL_NAME:
                 repro = config.code_repro
                 if repro.transport != "app_server":
@@ -359,7 +388,13 @@ class SecretDaemon:
         # refers to the original operation and original actor, never to a new key.
         params = {key: val for key, val in args.items() if key not in ("value", "actor", "id")}
         identity = {"action": action, **params}
-        if action == "check":
+        name = args["name"]
+        pair = None
+        if name in workflows.WORKFLOWS and action in ("set", "check"):
+            pair = workflows.pair(args["value"])
+            digest = hashlib.sha256(workflows.encode(pair).encode("ascii")).hexdigest()
+            identity["pair_digest"] = digest
+        elif action == "check":
             identity["value"] = format_choice(*parse_selection(args["value"]))
         intent = json.dumps(identity, sort_keys=True, separators=(",", ":"))
         key = args["id"]
@@ -375,8 +410,10 @@ class SecretDaemon:
                 # A smoke-only refusal never opens the store writer or spends an admission.
                 # codex-auth (set or rollback) also refuses: its child needs the live session gate
                 # exclusively, so the common case is answered before any job exists.
-                if (((action in ("set", "check") and args["name"] == CODEX_MODEL_NAME) or args["name"] == CODEX_NAME)
-                        and rotation.codex_app_smoke_blocked(self.unit_run)):
+                app_smoke = (name == CODEX_MODEL_NAME and action in ("set", "check")
+                             or pair is not None and any(choice and choice["connection"] == "app_server"
+                                                         for choice in pair.values()))
+                if (app_smoke or name == CODEX_NAME) and rotation.codex_app_smoke_blocked(self.unit_run):
                     raise RemoteError("code_repro_busy")
                 try:
                     fd = stack.enter_context(self.store.writer(blocking=False))
@@ -466,7 +503,9 @@ class SecretDaemon:
                 return self._guard(action, params, current, choice=(model, effort), custom=custom, **options)
 
             try:
-                if action == "check":
+                if name in workflows.WORKFLOWS:
+                    result = self._run_workflow(fd, key, action, params, actor, value, config, progress)
+                elif action == "check":
                     progress("verifying")
                     check = verify_model(model, smoke_effort, self.model_runner)
                     if check is None:
@@ -498,6 +537,72 @@ class SecretDaemon:
                 except (OSError, sqlite3.Error):
                     LOG.warning("Secret job still awaiting reconciliation")
 
+    def _run_workflow(self, fd, key, action, params, actor, value, config, progress):
+        name = params["name"]
+        pair = workflows.pair(value) if action in ("set", "check") else {}
+        selections = [(slot, choice) for slot, choice in pair.items() if choice is not None]
+
+        def profiles(settings):
+            return [workflow_smoke.profile(name, choice, settings, self.store) for _, choice in selections]
+
+        original_profiles = profiles(config)
+        app_revisions = set()
+        previous = workflows.encode(workflow_smoke.baseline(name, config, self.store)).encode("ascii") + b"\n"
+
+        def probe():
+            progress("verifying")
+            for slot, choice in selections:
+                check, revision = workflow_smoke.probe(name, choice, config, self.store)
+                if check is not None:
+                    return f"{slot}:{choice['connection']}:{check}"
+                if revision is not None:
+                    app_revisions.add(revision)
+            return None
+
+        def guard():
+            try:
+                current, _ = self._setup()
+                if original_profiles != profiles(current):
+                    raise RemoteError("model_changed")
+                self._guard(action, params, current)
+            except (ConfigError, OSError, SecretError):
+                raise RemoteError("model_changed") from None
+
+        @contextmanager
+        def write_gate():
+            if not app_revisions:
+                yield
+                return
+            # Probes take the same gate in the relay. Acquire only after they exit,
+            # and keep the lease through both replacements, including their error recovery.
+            with locked_profile_revision() as revision:
+                if app_revisions != {revision}:
+                    raise RemoteError("model_changed")
+                yield
+
+        if action == "check":
+            check = probe()
+            if check is not None:
+                return rotation.Outcome("verify_failed", check=check)
+            try:
+                with write_gate():
+                    guard()
+            except RemoteError as error:
+                return rotation.Outcome(error.code)
+            return rotation.Outcome("model_verified", check="verified")
+
+        def candidate(_update):
+            def verify(_name, _raw):
+                check = probe()
+                if check is not None:
+                    raise rotation.VerifyFailed(check)
+                return "verified"
+            return rotation.prepare(name, value, None, None, verify=verify)
+
+        return rotation.rotate(self.store, fd, action=action, name=name, actor=actor, source="ui",
+                               check_guard=guard, make_candidate=candidate, progress=progress,
+                               event_id=key, initial_previous=previous, write_gate=write_gate)
+
     def _recover(self, fd):
         job = self.jobs.unfinished()
         if job is None:
@@ -517,7 +622,7 @@ class SecretDaemon:
             code = entry["result"]
             pid = job["result_pid"] if job["result_code"] == code else None
             self.jobs.finish(key, rotation.Outcome(code, pid=pid, check=job["checked"],
-                                                  stored=code in ("saved_next_start", "ok_restarted")))
+                                                  stored=code in ("saved_next_start", "ok_restarted", "model_staged")))
             return
         code = ("restart_interrupted" if job["restored"]
                 else "recovery_required" if job["may_have_changed"] else "interrupted_no_change")
