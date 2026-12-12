@@ -90,8 +90,8 @@ def _allows_null(schema):
     return any(option.get("type") == "null" for option in schema.get("anyOf", ()))
 
 
-# Keywords the strict output schema leaves out; `assistant_contract.parse` still enforces every one.
-_VALIDATION_ONLY = frozenset({"minLength", "maxLength", "minimum", "maximum", "minItems", "maxItems"})
+# Validation-only constraints stay with the host parsers; App Server rejects uniqueItems.
+_VALIDATION_ONLY = frozenset({"minLength", "maxLength", "minimum", "maximum", "minItems", "maxItems", "uniqueItems"})
 
 
 def _strict(schema):
