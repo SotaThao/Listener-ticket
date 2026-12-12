@@ -1078,6 +1078,106 @@
     }
   }
 
+  function bindCodexCombobox(input, toggle, menu, choicesFor, onEdit, onChoose) {
+    let choices = [];
+    let active = -1;
+    let filtered = false;
+
+    function expanded(value) {
+      menu.hidden = !value;
+      input.setAttribute("aria-expanded", String(value));
+      toggle.setAttribute("aria-expanded", String(value));
+    }
+
+    function close() {
+      expanded(false);
+      input.removeAttribute("aria-activedescendant");
+      menu.children[active]?.setAttribute("aria-selected", "false");
+      active = -1;
+    }
+
+    function highlight(index) {
+      menu.children[active]?.setAttribute("aria-selected", "false");
+      const option = menu.children[index];
+      option.setAttribute("aria-selected", "true");
+      input.setAttribute("aria-activedescendant", option.id);
+      active = index;
+      option.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+
+    function open(filter = false, previous = null) {
+      if (input.matches(":disabled")) return;
+      filtered = filter;
+      choices = choicesFor(filter ? input.value.toLowerCase() : "");
+      close();
+      menu.replaceChildren(...choices.map((choice, index) => {
+        const option = element("li", null, choice.label);
+        option.id = menu.id + "-" + index;
+        option.dataset.index = index;
+        option.setAttribute("role", "option");
+        option.setAttribute("aria-selected", "false");
+        return option;
+      }));
+      if (!choices.length) return;
+      expanded(true);
+      if (previous) {
+        const index = choices.findIndex(choice => choice.id === previous.id && choice.custom === previous.custom);
+        if (index >= 0) highlight(index);
+      }
+    }
+
+    function choose(index) {
+      const option = choices[index];
+      if (!option || input.matches(":disabled")) return;
+      input.value = option.id;
+      close();
+      onChoose(option);
+      input.focus({ preventScroll: true });
+    }
+
+    input.addEventListener("input", () => {
+      if (input.readOnly || input.matches(":disabled")) return;
+      onEdit();
+      open(true);
+    });
+    input.addEventListener("click", () => { if (menu.hidden) open(); });
+    input.addEventListener("blur", close);
+    toggle.addEventListener("pointerdown", event => event.preventDefault());
+    toggle.addEventListener("click", () => {
+      input.focus({ preventScroll: true });
+      if (menu.hidden) open();
+      else close();
+    });
+    menu.addEventListener("pointerdown", event => {
+      if (event.target.closest("[role=option]")) event.preventDefault();
+    });
+    menu.addEventListener("click", event => {
+      const option = event.target.closest("[role=option]");
+      if (option && !menu.hidden) choose(Number(option.dataset.index));
+    });
+    input.addEventListener("keydown", event => {
+      if (event.isComposing || input.matches(":disabled")) return;
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        if (menu.hidden) open();
+        if (!menu.hidden) {
+          const index = event.key === "ArrowDown" ? (active + 1) % choices.length
+            : (active < 1 ? choices.length - 1 : active - 1);
+          highlight(index);
+        }
+      } else if (event.key === "Enter") {
+        event.preventDefault();
+        if (active >= 0 && !menu.hidden) choose(active);
+        else close();
+      } else if (event.key === "Escape" && !menu.hidden) {
+        event.preventDefault();
+        close();
+      }
+    });
+
+    return { close, refresh: () => { if (!menu.hidden) open(filtered, choices[active]); } };
+  }
+
   function createCodexModelPicker() {
     const block = $("codex-model-template").content.firstElementChild.cloneNode(true);
     const part = name => block.querySelector("#codex-model-" + name);
@@ -1085,7 +1185,8 @@
     const fallbackInput = part("fallback");
     const fallbackEffort = part("fallback-effort");
     const toggle = part("toggle");
-    const menu = part("options");
+    const fallbackToggle = part("fallback-toggle");
+    const fallbackMenu = part("fallback-options");
     const check = part("check");
     const effort = part("effort");
     const form = part("form");
@@ -1104,9 +1205,14 @@
     let needsReset = false;
     let note = "";
     let customChoice = false;
-    let menuChoices = [];
-    let activeOption = -1;
-    let optionsFiltered = false;
+    const primaryPicker = bindCodexCombobox(modelInput, toggle, part("options"), primaryOptions,
+      () => { customChoice = true; changeSelection(); },
+      choice => { customChoice = choice.custom; changeSelection(); });
+    // A page loaded during rollout can still have the previous HTML.
+    const fallbackPicker = fallbackToggle
+      ? bindCodexCombobox(fallbackInput, fallbackToggle, fallbackMenu, fallbackOptions, changeSelection, changeSelection)
+      : null;
+    if (!fallbackPicker) fallbackInput.addEventListener("input", changeSelection);
 
     function validSelection() {
       return codexModelIdPattern.test(modelInput.value)
@@ -1119,61 +1225,38 @@
       return fallbackInput.value === modelInput.value ? "Chọn model dự phòng khác model chính." : "";
     }
 
-    function closeOptions() {
-      menu.hidden = true;
-      modelInput.setAttribute("aria-expanded", "false");
-      modelInput.removeAttribute("aria-activedescendant");
-      activeOption = -1;
-    }
-
-    function openOptions(filter = false, activeChoice = null) {
-      optionsFiltered = filter;
-      const value = modelInput.value;
-      const query = filter ? value.toLowerCase() : "";
-      menuChoices = model.allowed.filter(id => id.toLowerCase().includes(query)).map(id => ({
+    function modelOptions(query, excluded = null) {
+      return model.allowed.filter(id => id !== excluded && id.toLowerCase().includes(query)).map(id => ({
         id, custom: false, label: id + (id === model.default ? " (mặc định)" : "")
       }));
+    }
+
+    function primaryOptions(query) {
+      const choices = modelOptions(query);
+      const value = modelInput.value;
       const storedCustom = model.selected_custom && model.selected_state === "ok" ? model.effective : null;
       if (storedCustom && storedCustom.toLowerCase().includes(query)) {
-        menuChoices.push({ id: storedCustom, custom: true, label: storedCustom + " (tùy chỉnh)" });
+        choices.push({ id: storedCustom, custom: true, label: storedCustom + " (tùy chỉnh)" });
       }
       if (customChoice && value !== storedCustom && codexModelIdPattern.test(value)) {
         const label = model.allowed.includes(value) ? "Dùng ID tùy chỉnh “" + value + "”" : "Thêm “" + value + "”";
-        menuChoices.push({ id: value, custom: true, label });
+        choices.push({ id: value, custom: true, label });
       }
-      menu.replaceChildren(...menuChoices.map((choice, index) => {
-        const option = element("li", null, choice.label);
-        option.id = menu.id + "-" + index;
-        option.dataset.index = index;
-        option.setAttribute("role", "option");
-        option.setAttribute("aria-selected", "false");
-        return option;
-      }));
-      closeOptions();
-      if (!menuChoices.length) return;
-      menu.hidden = false;
-      modelInput.setAttribute("aria-expanded", "true");
-      if (activeChoice) {
-        const index = menuChoices.findIndex(choice => choice.id === activeChoice.id && choice.custom === activeChoice.custom);
-        if (index >= 0) highlightOption(index);
-      }
+      return choices;
     }
 
-    function highlightOption(index) {
-      menu.children[activeOption]?.setAttribute("aria-selected", "false");
-      const option = menu.children[index];
-      option.setAttribute("aria-selected", "true");
-      modelInput.setAttribute("aria-activedescendant", option.id);
-      activeOption = index;
-      option.scrollIntoView({ block: "nearest" });
-    }
-
-    function chooseOption(choice) {
-      modelInput.value = choice.id;
-      customChoice = choice.custom;
-      closeOptions();
-      changeSelection();
-      modelInput.focus({ preventScroll: true });
+    function fallbackOptions(query) {
+      const primary = modelInput.value;
+      const choices = [{ id: "", custom: false, label: "Để trống" }, ...modelOptions(query, primary)];
+      const stored = model.fallback_model;
+      if (stored && stored !== primary && !model.allowed.includes(stored) && stored.toLowerCase().includes(query)) {
+        choices.push({ id: stored, custom: true, label: stored + " (tùy chỉnh)" });
+      }
+      const draft = fallbackInput.value;
+      if (draft !== primary && codexModelIdPattern.test(draft) && !choices.some(choice => choice.id === draft)) {
+        choices.push({ id: draft, custom: true, label: "Thêm “" + draft + "”" });
+      }
+      return choices;
     }
 
     function paintSelection() {
@@ -1215,10 +1298,12 @@
       modelInput.readOnly = !model.custom_supported;
       modelInput.placeholder = model.custom_supported ? "Chọn hoặc nhập ID model" : "";
       toggle.disabled = modelInput.disabled;
-      if (disabled || modelInput.disabled) closeOptions();
+      if (disabled || modelInput.disabled) primaryPicker.close();
       effort.disabled = !efforts.length;
       fallbackInput.disabled = !Object.hasOwn(model, "fallback_model");
+      if (fallbackToggle) fallbackToggle.disabled = fallbackInput.disabled;
       part("fallback-row").hidden = fallbackInput.disabled;
+      if (disabled || fallbackInput.disabled) fallbackPicker?.close();
       rollback.disabled = !previousRef || (!model.previous_custom && !model.allowed.includes(model.previous))
         || [model.previous_effort, model.previous_fallback_effort].some(level => level && !efforts.includes(level));
       setStatus(part("note"), note || (busy && !working ? "Đang có thao tác khác trong Key & cấu hình." : ""));
@@ -1230,7 +1315,8 @@
     }
 
     function resetInputs() {
-      closeOptions();
+      primaryPicker.close();
+      fallbackPicker?.close();
       customChoice = Boolean(model.custom_supported && model.selected_custom && model.selected_state === "ok");
       modelInput.value = customChoice || model.allowed.includes(model.effective) ? model.effective : model.allowed[0] ?? "";
       effort.value = codexEffortSource(model) === "admin" ? model.selected_effort : "";
@@ -1253,8 +1339,6 @@
       const draftCustom = customChoice;
       const modelOptionsChanged = next.default !== model?.default
         || JSON.stringify(next.allowed) !== JSON.stringify(model?.allowed);
-      const fallbackSupportChanged = Object.hasOwn(next, "fallback_model")
-        !== Object.hasOwn(model ?? {}, "fallback_model");
       const draftEffort = effort.value;
       const draftFallbackEffort = fallbackEffort.value;
       efforts = next.efforts ?? [];
@@ -1292,14 +1376,14 @@
       setText(part("current"), model.effective || "—");
       const showFallback = !router && Object.hasOwn(model, "fallback_model");
       part("fallback-term").hidden = part("fallback-current").hidden = !showFallback;
-      setText(part("fallback-current"), codexPairLabel(model.fallback_model, model.fallback_effort) || "Để trống");
-      if ((modelOptionsChanged || fallbackSupportChanged) && showFallback) {
-        part("fallback-options").replaceChildren(...model.allowed.map(value => {
+      if (!fallbackPicker && showFallback) {
+        fallbackMenu.replaceChildren(...model.allowed.map(value => {
           const option = element("option");
           option.value = value;
           return option;
         }));
       }
+      setText(part("fallback-current"), codexPairLabel(model.fallback_model, model.fallback_effort) || "Để trống");
       setText(part("source"), !model.effective ? "—"
         : model.selected_state === "ok" ? "Chọn trên Admin" : "Mặc định cấu hình");
       setText(part("effort-current"), !effortSource ? "—"
@@ -1327,7 +1411,10 @@
         // Leave the live text input intact so refreshing status cannot move its caret or selection.
         if (effort.value !== draftEffort) effort.value = draftEffort;
         fallbackEffort.value = efforts.includes(draftFallbackEffort) ? draftFallbackEffort : "";
-        if (modelOptionsChanged && !menu.hidden && !locked) openOptions(optionsFiltered, menuChoices[activeOption]);
+        if (modelOptionsChanged && !locked) {
+          primaryPicker.refresh();
+          fallbackPicker?.refresh();
+        }
       } else {
         resetInputs();
       }
@@ -1407,50 +1494,7 @@
       paintSelection();
       setStatus(result, "");
     }
-    modelInput.addEventListener("input", () => {
-      if (modelInput.readOnly) return;
-      customChoice = true;
-      changeSelection();
-      openOptions(true);
-    });
-    modelInput.addEventListener("click", () => {
-      if (menu.hidden) openOptions();
-    });
-    modelInput.addEventListener("blur", closeOptions);
-    toggle.addEventListener("pointerdown", event => event.preventDefault());
-    toggle.addEventListener("click", () => {
-      modelInput.focus({ preventScroll: true });
-      if (menu.hidden) openOptions();
-      else closeOptions();
-    });
-    menu.addEventListener("pointerdown", event => {
-      if (event.target.closest("[role=option]")) event.preventDefault();
-    });
-    menu.addEventListener("click", event => {
-      const option = event.target.closest("[role=option]");
-      if (option && !menu.hidden) chooseOption(menuChoices[Number(option.dataset.index)]);
-    });
-    modelInput.addEventListener("keydown", event => {
-      if (event.isComposing) return;
-      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-        event.preventDefault();
-        if (menu.hidden) openOptions();
-        if (menu.hidden) return;
-        const count = menuChoices.length;
-        const index = event.key === "ArrowDown" ? (activeOption + 1) % count
-          : (activeOption < 1 ? count - 1 : activeOption - 1);
-        highlightOption(index);
-      } else if (event.key === "Enter") {
-        event.preventDefault();
-        if (activeOption >= 0) chooseOption(menuChoices[activeOption]);
-        else closeOptions();
-      } else if (event.key === "Escape" && !menu.hidden) {
-        event.preventDefault();
-        closeOptions();
-      }
-    });
     effort.addEventListener("change", changeSelection);
-    fallbackInput.addEventListener("input", changeSelection);
     fallbackEffort.addEventListener("change", changeSelection);
     check.addEventListener("click", () => {
       if (confirmation.hidden && !check.disabled) save("check");

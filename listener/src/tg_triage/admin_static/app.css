@@ -231,7 +231,7 @@ details > summary { cursor: pointer; color: var(--link); font-size: var(--t-xs);
 }
 #secrets-dashboard .codex-model-block #codex-model-effort[data-warning] { border-color: var(--s-need); }
 #secrets-dashboard .codex-model-block select.field:disabled { padding-inline-end: var(--sp-2); }
-#secrets-dashboard .codex-model-block select.field:disabled, #secrets-dashboard #codex-model-select:disabled {
+#secrets-dashboard .codex-model-block select.field:disabled, #secrets-dashboard .codex-model-combobox > input:disabled {
   opacity: 1; background-color: var(--muted);
   color: var(--fg-muted); cursor: not-allowed;
 }

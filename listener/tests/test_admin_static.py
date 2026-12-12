@@ -1271,15 +1271,47 @@ async function testCodexModel() {
     item("fallback").value = value;
     item("fallback").dispatchEvent(new Event("input", { bubbles: true }));
   };
+  const fallbackInput = item("fallback");
+  const fallbackMenu = item("fallback-options");
+  const fallbackToggle = item("fallback-toggle");
+  const keyFallback = key => fallbackInput.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+  const optionFallback = label => Array.from(fallbackMenu.children).find(option => option.textContent === label);
   must(!item("fallback-row").hidden && text("fallback-current") === "Để trống"
-    && Array.from(item("fallback-options").children).some(option => option.value === otherModel),
-    "fallback has a blank default and selectable IDs");
+    && fallbackInput.getAttribute("role") === "combobox" && !fallbackInput.list
+    && fallbackMenu.getAttribute("role") === "listbox", "fallback uses the shared combobox");
+  fallbackToggle.click();
+  must(!fallbackMenu.hidden && fallbackInput.getAttribute("aria-expanded") === "true"
+    && fallbackToggle.getAttribute("aria-expanded") === "true" && optionFallback("Để trống")
+    && optionFallback(otherModel) && !optionFallback("model.preview"),
+    "opening the blank fallback shows choices except the active primary model");
+  const bounds = fallbackMenu.getBoundingClientRect();
+  must(bounds.width > 0 && bounds.top >= fallbackInput.getBoundingClientRect().bottom
+    && bounds.right <= document.documentElement.clientWidth, "fallback menu is visible below the input");
+  keyFallback("ArrowDown");
+  must(fallbackInput.getAttribute("aria-activedescendant") === optionFallback("Để trống").id, "fallback arrow focus");
+  keyFallback("Escape");
+  must(fallbackMenu.hidden && !fallbackInput.hasAttribute("aria-activedescendant"), "fallback Escape");
+
+  fillFallback("backup.custom");
+  must(optionFallback("Thêm “backup.custom”") && !fallbackMenu.hidden, "custom fallback option");
+  keyFallback("ArrowUp");
+  fallbackInput.setSelectionRange(2, 5, "backward");
+  const activeFallback = fallbackInput.getAttribute("aria-activedescendant");
+  await refreshModelStatus();
+  must(activeFallback && fallbackInput.getAttribute("aria-activedescendant") === activeFallback
+    && fallbackInput.selectionStart === 2 && fallbackInput.selectionEnd === 5
+    && fallbackInput.selectionDirection === "backward", "fallback focus and caret survive status refresh");
+  keyFallback("Enter");
+  must(fallbackMenu.hidden && fallbackInput.value === "backup.custom", "keyboard adds a custom backup");
   fillFallback("model.preview");
   must(item("check").disabled && item("submit").disabled && item("fallback").hasAttribute("aria-invalid"),
     "a duplicate fallback may not be checked or saved");
   fillFallback("invalid/id");
   must(item("check").disabled && item("submit").disabled, "invalid custom fallback");
-  fillFallback(otherModel);
+  if (!fallbackMenu.hidden) keyFallback("Escape");
+  fallbackToggle.click();
+  optionFallback(otherModel).click();
+  must(fallbackMenu.hidden && fallbackInput.value === otherModel, "pointer chooses a configured backup");
   choose("fallback-effort", "high");
   const main = item("select").getBoundingClientRect(), mainEffort = item("effort").getBoundingClientRect();
   const backup = item("fallback").getBoundingClientRect(),
@@ -1296,7 +1328,9 @@ async function testCodexModel() {
   submit();
   await until(() => text("fallback-current") === otherModel + " · high"
     && item("fallback-effort").value === "high" && item("submit").disabled, "fallback save");
-  fillFallback("");
+  fallbackToggle.click();
+  optionFallback("Để trống").click();
+  must(item("fallback-effort").disabled && fallbackInput.value === "", "blank option clears the backup draft");
   submit();
   await until(() => text("fallback-current") === "Để trống" && item("submit").disabled, "clear fallback");
   must(model.posts.at(-1).body.value === "model.preview medium | ~", "clear fallback explicitly");
