@@ -1017,8 +1017,11 @@
     return id ? join(id, effort || modelDefaultEffort) : "";
   }
 
-  function codexChoice(model, effort) {
-    return effort ? model + " " + effort : model;
+  function codexChoice(model, effort, backup, backupEffort) {
+    const primary = effort ? model + " " + effort : model;
+    if (!backup) return primary;
+    const fallback = backupEffort ? backup + " " + backupEffort : backup;
+    return primary + " | " + fallback;
   }
 
   const customModelPrefix = "custom/";
@@ -1027,8 +1030,12 @@
   function codexTargetLabel(target, defaultEffort) {
     const choice = target || "";
     const plain = choice.startsWith(customModelPrefix) ? choice.slice(customModelPrefix.length) : choice;
-    const [model, effort] = plain.split(" ");
-    return codexPairLabel(model, effort || (defaultEffort ? "theo cấu hình" : null));
+    const [selection, backup] = plain.split(" | ");
+    const [model, effort] = selection.split(" ");
+    const label = codexPairLabel(model, effort || (defaultEffort ? "theo cấu hình" : null));
+    if (!backup || backup === "~") return label;
+    const [backupModel, backupEffort] = backup.split(" ");
+    return label + " · dự phòng " + codexPairLabel(backupModel, backupEffort);
   }
 
   function codexEffortSource(model) {
@@ -1075,6 +1082,8 @@
     const block = $("codex-model-template").content.firstElementChild.cloneNode(true);
     const part = name => block.querySelector("#codex-model-" + name);
     const modelInput = part("select");
+    const fallbackInput = part("fallback");
+    const fallbackEffort = part("fallback-effort");
     const toggle = part("toggle");
     const menu = part("options");
     const check = part("check");
@@ -1102,6 +1111,12 @@
     function validSelection() {
       return codexModelIdPattern.test(modelInput.value)
         && (customChoice ? model.custom_supported : model.allowed.includes(modelInput.value));
+    }
+
+    function fallbackError() {
+      if (fallbackInput.disabled || !fallbackInput.value) return "";
+      if (!codexModelIdPattern.test(fallbackInput.value)) return "ID model dự phòng không hợp lệ.";
+      return fallbackInput.value === modelInput.value ? "Chọn model dự phòng khác model chính." : "";
     }
 
     function closeOptions() {
@@ -1168,13 +1183,20 @@
       if (invalid) modelInput.setAttribute("aria-invalid", "true");
       else modelInput.removeAttribute("aria-invalid");
       setStatus(part("error"), invalid ? "ID model không hợp lệ." : "");
-      check.disabled = !valid;
+      const backupError = fallbackError();
+      fallbackEffort.disabled = fallbackInput.disabled || !fallbackInput.value || !efforts.length;
+      if (backupError) fallbackInput.setAttribute("aria-invalid", "true");
+      else fallbackInput.removeAttribute("aria-invalid");
+      setStatus(part("fallback-error"), backupError);
+      check.disabled = !valid || Boolean(backupError);
       const usingDefault = !customChoice && selected === model.default && effort.value === "";
       const resetting = needsReset && usingDefault;
       const storedEffort = codexEffortSource(model) === "admin" ? model.selected_effort : "";
       const storedCustom = model.selected_state === "ok" && model.selected_custom === true;
-      const unchanged = selected === model.effective && effort.value === storedEffort && customChoice === storedCustom;
-      submit.disabled = !valid || (unchanged && !resetting);
+      const unchanged = selected === model.effective && effort.value === storedEffort && customChoice === storedCustom
+        && fallbackInput.value === (model.fallback_model ?? "")
+        && (!fallbackInput.value || fallbackEffort.value === (model.fallback_effort ?? ""));
+      submit.disabled = !valid || Boolean(backupError) || (unchanged && !resetting);
       setText(submit, resetting ? "Chạy thử và lưu mặc định" : "Chạy thử và lưu");
       part("effort-note").hidden = (effort.value || model.default_effort) !== "high";
     }
@@ -1195,8 +1217,10 @@
       toggle.disabled = modelInput.disabled;
       if (disabled || modelInput.disabled) closeOptions();
       effort.disabled = !efforts.length;
+      fallbackInput.disabled = !Object.hasOwn(model, "fallback_model");
+      part("fallback-row").hidden = fallbackInput.disabled;
       rollback.disabled = !previousRef || (!model.previous_custom && !model.allowed.includes(model.previous))
-        || Boolean(model.previous_effort && !efforts.includes(model.previous_effort));
+        || [model.previous_effort, model.previous_fallback_effort].some(level => level && !efforts.includes(level));
       setStatus(part("note"), note || (busy && !working ? "Đang có thao tác khác trong Key & cấu hình." : ""));
       const context = working ? " codex-model-progress-text" : "";
       modelInput.setAttribute("aria-describedby", "codex-model-note codex-model-error" + context);
@@ -1210,6 +1234,8 @@
       customChoice = Boolean(model.custom_supported && model.selected_custom && model.selected_state === "ok");
       modelInput.value = customChoice || model.allowed.includes(model.effective) ? model.effective : model.allowed[0] ?? "";
       effort.value = codexEffortSource(model) === "admin" ? model.selected_effort : "";
+      fallbackInput.value = model.fallback_model ?? "";
+      fallbackEffort.value = model.fallback_effort ?? "";
     }
 
     function update(payload, locked) {
@@ -1218,20 +1244,30 @@
       const ref = previous?.available ? previous.ref : null;
       const keepDraft = editable && model?.effective === next.effective
         && model?.effective_effort === next.effective_effort && model?.selected_effort === next.selected_effort
-        && model?.selected_state === next.selected_state && model?.selected_custom === next.selected_custom;
+        && model?.selected_state === next.selected_state && model?.selected_custom === next.selected_custom
+        && model?.fallback_model === next.fallback_model && model?.fallback_effort === next.fallback_effort;
       const previousChanged = next.previous !== model?.previous || next.previous_effort !== model?.previous_effort
-        || next.previous_custom !== model?.previous_custom || ref !== previousRef;
+        || next.previous_custom !== model?.previous_custom || next.previous_fallback_model !== model?.previous_fallback_model
+        || next.previous_fallback_effort !== model?.previous_fallback_effort || ref !== previousRef;
       const draftModel = modelInput.value;
       const draftCustom = customChoice;
       const modelOptionsChanged = next.default !== model?.default
         || JSON.stringify(next.allowed) !== JSON.stringify(model?.allowed);
+      const fallbackSupportChanged = Object.hasOwn(next, "fallback_model")
+        !== Object.hasOwn(model ?? {}, "fallback_model");
       const draftEffort = effort.value;
+      const draftFallbackEffort = fallbackEffort.value;
       efforts = next.efforts ?? [];
       const signature = JSON.stringify([efforts, next.default_effort]);
       if (signature !== optionsSignature) {
         optionsSignature = signature;
         effort.replaceChildren(...["", ...efforts].map(value => {
           const option = element("option", null, value || "Theo cấu hình — " + (next.default_effort || modelDefaultEffort));
+          option.value = value;
+          return option;
+        }));
+        fallbackEffort.replaceChildren(...["", ...efforts].map(value => {
+          const option = element("option", null, value || "Mặc định");
           option.value = value;
           return option;
         }));
@@ -1254,13 +1290,26 @@
       if (!editable || locked || previousChanged) closeConfirmation();
       if (!editable || !keepDraft) password.value = "";
       setText(part("current"), model.effective || "—");
+      const showFallback = !router && Object.hasOwn(model, "fallback_model");
+      part("fallback-term").hidden = part("fallback-current").hidden = !showFallback;
+      setText(part("fallback-current"), codexPairLabel(model.fallback_model, model.fallback_effort) || "Để trống");
+      if ((modelOptionsChanged || fallbackSupportChanged) && showFallback) {
+        part("fallback-options").replaceChildren(...model.allowed.map(value => {
+          const option = element("option");
+          option.value = value;
+          return option;
+        }));
+      }
       setText(part("source"), !model.effective ? "—"
         : model.selected_state === "ok" ? "Chọn trên Admin" : "Mặc định cấu hình");
       setText(part("effort-current"), !effortSource ? "—"
         : model.effective_effort ? join(model.effective_effort, effortSourceLabel[effortSource]) : modelDefaultEffort);
       setText(part("updated"), (model.updated_at && codexStamp(model.updated_at)) || "—");
       const previousEffort = model.previous_effort || (model.default_effort && "theo cấu hình");
-      setText(part("previous"), (effortSource ? codexPairLabel(model.previous, previousEffort) : model.previous) || "—");
+      const previousLabel = effortSource ? codexPairLabel(model.previous, previousEffort) : model.previous;
+      setText(part("previous"), join(previousLabel,
+        model.previous_fallback_model ? "dự phòng " + codexPairLabel(model.previous_fallback_model,
+          model.previous_fallback_effort) : "") || "—");
       const warning = outsideModel ? "Model đã chọn không còn trong danh sách duyệt"
         : outsideEffort ? "Mức suy luận đã chọn không còn trong danh sách duyệt"
         : invalid ? "Lựa chọn đã lưu không đọc được hoặc sai định dạng" : "";
@@ -1277,6 +1326,7 @@
       if (editable && keepDraft && draftAvailable && (!draftEffort || efforts.includes(draftEffort))) {
         // Leave the live text input intact so refreshing status cannot move its caret or selection.
         if (effort.value !== draftEffort) effort.value = draftEffort;
+        fallbackEffort.value = efforts.includes(draftFallbackEffort) ? draftFallbackEffort : "";
         if (modelOptionsChanged && !menu.hidden && !locked) openOptions(optionsFiltered, menuChoices[activeOption]);
       } else {
         resetInputs();
@@ -1307,9 +1357,12 @@
       if (!editable || busy || secretEditor || secretPendingId || secretSubmission
           || openingSecretEditor || !progress.hidden || (!checking && !password.reportValidity())) return;
       const restore = action === "rollback";
-      if (!restore && !validSelection()) return;
-      const target = restore ? codexChoice(model.previous, model.previous_effort)
-        : (customChoice ? customModelPrefix : "") + codexChoice(modelInput.value, effort.value);
+      if (!restore && (!validSelection() || fallbackError())) return;
+      const backup = fallbackInput.value || (Object.hasOwn(model, "fallback_model") ? "~" : "");
+      const target = restore
+        ? codexChoice(model.previous, model.previous_effort, model.previous_fallback_model, model.previous_fallback_effort)
+        : (customChoice ? customModelPrefix : "") + codexChoice(modelInput.value, effort.value, backup,
+          fallbackInput.value ? fallbackEffort.value : "");
       const defaultEffort = model.default_effort;
       const body = JSON.stringify({ ...(checking ? {} : { confirm_password: password.value }),
         ...(restore ? { prev_ref: previousRef } : { value: target }) });
@@ -1397,6 +1450,8 @@
       }
     });
     effort.addEventListener("change", changeSelection);
+    fallbackInput.addEventListener("input", changeSelection);
+    fallbackEffort.addEventListener("change", changeSelection);
     check.addEventListener("click", () => {
       if (confirmation.hidden && !check.disabled) save("check");
     });
@@ -1406,7 +1461,8 @@
     });
     rollback.addEventListener("click", () => {
       setStatus(result, "");
-      const target = codexChoice(model.previous, model.previous_effort);
+      const target = codexChoice(model.previous, model.previous_effort, model.previous_fallback_model,
+        model.previous_fallback_effort);
       setText(part("confirm-text"), "Quay về " + codexTargetLabel(target, model.default_effort)
         + "? Không chạy thử lại.");
       password.value = "";
@@ -1576,6 +1632,8 @@
     let status, previousRef, catalog, busy, ready;
     let confirmationRef = null;
     selectors.replaceChildren();
+    selectors.className = "secret-fields";
+    part("fallback-row").remove();
     check.hidden = false;
     form.hidden = false;
     part("title").textContent = title;
@@ -1592,10 +1650,17 @@
 
     function labelField(id, label, field, style = "") {
       field.id = id;
-      const wrapper = element("div", style);
+      const wrapper = element("div");
       const caption = element("label", null, label);
       caption.htmlFor = id;
-      wrapper.append(caption, field);
+      wrapper.append(caption);
+      if (style) {
+        const surface = element("div", style);
+        surface.append(field);
+        wrapper.append(surface);
+      } else {
+        wrapper.append(field);
+      }
       return wrapper;
     }
 
@@ -1622,8 +1687,13 @@
       model.setAttribute("aria-describedby", invalid.id);
       model.placeholder = "Nhập đúng ID hoặc alias";
       connection.replaceChildren(...Object.entries(connectionNames).map(([value, text]) => option(value, text)));
-      host.append(labelField(prefix, label, chooser, "codex-select"), connectionField, modelField, effortField, invalid);
+      const row = element("div", "codex-model-selects");
+      row.append(labelField(prefix, label, chooser, "codex-select"), effortField);
+      const manualFields = element("div", "codex-model-selects");
+      manualFields.append(connectionField, modelField);
+      host.append(row, manualFields, invalid);
       selectors.append(host);
+      effort.setAttribute("aria-label", "Mức suy luận – " + label.toLowerCase());
 
       function current() {
         if (!chooser.value) return null;
@@ -1633,15 +1703,16 @@
 
       function syncEfforts(selected, value) {
         const values = catalog?.[selected]?.efforts ?? [];
-        effort.replaceChildren(option("", assistant ? "Mặc định của model" : "Theo cấu hình"), ...values.map(level => option(level, level)));
+        const label = !selected || values.length ? "Mặc định" : "Theo kết nối";
+        effort.replaceChildren(option("", label), ...values.map(level => option(level, level)));
         if (value && !values.includes(value)) effort.append(option(value, value + " (ngoài cấu hình)"));
         effort.value = value ?? "";
-        effortField.hidden = !values.length && !value;
+        effort.disabled = !values.length;
       }
 
       function paint(value = current()?.effort) {
         const manual = chooser.value === "manual";
-        connectionField.hidden = modelField.hidden = !manual;
+        manualFields.hidden = !manual;
         syncEfforts(current()?.connection, value);
       }
 
@@ -1936,8 +2007,9 @@
         return { id, name, action, ref,
           digest: typeof digest === "string" && /^[a-f0-9]{64}$/.test(digest) ? digest : null };
       }
-      if (choice?.id === id && ["set", "rollback"].includes(choice.action)
-          && typeof choice.target === "string" && /^[a-zA-Z0-9._:-]{1,128}( (low|medium|high))?$/.test(choice.target)
+      if (choice?.id === id && ["set", "rollback", "check"].includes(choice.action)
+          && typeof choice.target === "string"
+          && /^(custom\/)?[a-zA-Z0-9._:-]{1,128}( (low|medium|high))?( \| (~|[a-zA-Z0-9._:-]{1,128}( (low|medium|high))?))?$/.test(choice.target)
           && [null, "low", "medium", "high"].includes(choice.defaultEffort)) return choice;
     } catch {
       // Job status is still available without the local display metadata.
@@ -2412,7 +2484,8 @@
         : "Chưa đổi được lựa chọn. Đã giữ lựa chọn cũ.";
       const retryText = code === "locked" && Number.isFinite(retry)
         ? " Thử lại sau " + time(Date.now() / 1000 + retry) + "." : "";
-      showCodexModelResult("danger", message + retryText, change.action);
+      const slot = job?.failed_slot === "fallback" ? "Model dự phòng. " : "";
+      showCodexModelResult("danger", slot + message + retryText, change.action);
     }
   }
 

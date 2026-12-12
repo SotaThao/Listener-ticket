@@ -29,7 +29,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from . import classification_log, secret_ipc, workflow_models as workflows
 from .assistant_contract import PHASE_DECIDE
 from .codex_app_relay import EFFORT_VALUES
-from .codex_model import CODEX_MODEL_NAME, format_choice, parse_selection
+from .codex_model import CLEAR_BACKUP, CODEX_MODEL_NAME, MODEL_CHECK_FAILURES, format_route, parse_route
 from .code_repro_trace import PHASE_CODE_REPRO, parse_turn_key
 from .config import MODEL_RE, ConfigError, SUPPORTED_PROVIDERS, _validate_admin_secret_stat
 from .secrets_store import AUDIT_BLOCK_MESSAGES, CODEX_NAME, RESOURCE_LABELS, SecretError, SecretsStore, STATUS_LABELS
@@ -766,6 +766,8 @@ def _public_job(job, expected_id=None):
     if failed is not None and name in workflows.WORKFLOWS and check in workflows.PROBE_FAILURES:
         public["failed_probe"] = {"slot": _enum(failed["slot"], workflows.SLOTS),
                                   "connection": _enum(failed["connection"], workflows.CONNECTIONS)}
+    if name == CODEX_MODEL_NAME and job.get("failed_slot") is not None and check in MODEL_CHECK_FAILURES:
+        public["failed_slot"] = _enum(job["failed_slot"], workflows.SLOTS)
     return public
 
 
@@ -882,6 +884,21 @@ def _public_codex_model(value):
         if custom_supported:
             status.update(custom_supported=True, selected_custom=selected_custom,
                           previous_custom=_bool(value["previous_custom"]))
+        if "fallback_model" in value:
+            fallback, previous_fallback = (value[key] for key in ("fallback_model", "previous_fallback_model"))
+            for candidate, primary in ((fallback, effective), (previous_fallback, previous)):
+                if candidate is not None and (model_id(candidate) == primary or primary is None):
+                    raise ValueError()
+            if fallback is not None and status["selected_state"] != "ok":
+                raise ValueError()
+            status.update(fallback_model=fallback, previous_fallback_model=previous_fallback)
+            for field, candidate in (("fallback_effort", fallback), ("previous_fallback_effort", previous_fallback)):
+                effort = value.get(field)
+                if effort is not None and (candidate is None or not has_effort):
+                    raise ValueError()
+                status[field] = None if effort is None else _enum(effort, EFFORT_VALUES)
+            if status["fallback_effort"] is not None and status["fallback_effort"] not in status["efforts"]:
+                raise ValueError()
         return status
     except (KeyError, OverflowError, TypeError, ValueError):
         return None
@@ -1229,6 +1246,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _admit_secret(self, sid, actor, job_id, name, op):
         custom_choice = False
+        changes_backup = False
         model_check = op == "check" and name in secret_ipc.MODEL_NAMES
         try:
             args = self._read_secret_body(
@@ -1266,9 +1284,11 @@ class _Handler(BaseHTTPRequestHandler):
             args.update(id=job_id, name=name, actor=actor)
             secret_ipc.validate_args(op, args)
             if name == CODEX_MODEL_NAME and op in ("set", "check"):
-                selection = parse_selection(args["value"])
-                custom_choice = selection[2]
-                args["value"] = format_choice(*selection)
+                selection = parse_route(args["value"], allow_clear=True)
+                _, _, custom_choice, backup, _ = selection
+                clear_backup = args["value"].endswith(CLEAR_BACKUP)
+                changes_backup = backup is not None or clear_backup
+                args["value"] = format_route(*selection) + (CLEAR_BACKUP if clear_backup else "")
         except secret_ipc.RemoteError as error:
             self._secret_error(error.code, error.retry_after)
             return
@@ -1296,7 +1316,8 @@ class _Handler(BaseHTTPRequestHandler):
                         raise secret_ipc.RemoteError("helper_incompatible")
                     if model["transport"] != "app_server":
                         raise secret_ipc.RemoteError("model_changed")
-                    if (op == "check" or custom_choice) and not model.get("custom_supported"):
+                    if ((op == "check" or custom_choice) and not model.get("custom_supported")
+                            or changes_backup and "fallback_model" not in model):
                         raise secret_ipc.RemoteError("helper_incompatible")
                 data = self._call_secret_helper(op, args)
                 job = _public_job(data["job"], job_id)

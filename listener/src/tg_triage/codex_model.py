@@ -8,6 +8,8 @@ from .codex_app_relay import EFFORT_VALUES, MODEL_RE
 
 CODEX_MODEL_NAME = "codex-model"
 CUSTOM_MODEL_PREFIX = "custom/"
+CLEAR_BACKUP = " | ~"  # IPC-only marker. In storage, no separator means no backup.
+MODEL_CHECK_FAILURES = frozenset(("auth", "network", "timeout", "model_refused", "rate_limited", "invalid_reply"))
 
 
 def parse_choice(text: str) -> tuple[str, str | None]:
@@ -33,6 +35,29 @@ def format_choice(model: str, effort: str | None, custom: bool = False) -> str:
     return CUSTOM_MODEL_PREFIX + value if custom else value
 
 
+def parse_route(text: str, *, allow_clear: bool = False) -> tuple[str, str | None, bool, str | None, str | None]:
+    """Read the primary selection and an optional backup with its own effort."""
+    if not isinstance(text, str):
+        raise ValueError("bad_format")
+    primary, separator, backup = text.removesuffix("\n").partition(" | ")
+    if "\n" in primary:
+        raise ValueError("bad_format")
+    model, effort, custom = parse_selection(primary)
+    if not separator or (allow_clear and backup == "~"):
+        return model, effort, custom, None, None
+    if "\n" in backup:
+        raise ValueError("bad_format")
+    backup_model, backup_effort = parse_choice(backup)
+    if backup_model == model:
+        raise ValueError("bad_format")
+    return model, effort, custom, backup_model, backup_effort
+
+
+def format_route(model: str, effort: str | None, custom: bool, backup: str | None, backup_effort: str | None) -> str:
+    primary = format_choice(model, effort, custom)
+    return primary if backup is None else f"{primary} | {format_choice(backup, backup_effort)}"
+
+
 @dataclass(frozen=True)
 class EffectiveModel:
     model: str
@@ -43,6 +68,8 @@ class EffectiveModel:
     effort_source: Literal["admin", "config", "model_default"]
     selected_effort: str | None
     selected_custom: bool = False
+    backup: str | None = None
+    backup_effort: str | None = None
 
 
 def effective_model(app_config, store) -> EffectiveModel:
@@ -78,13 +105,15 @@ def effective_model(app_config, store) -> EffectiveModel:
     if value is None:
         return fallback("none")
     try:
-        selected, selected_effort, custom = parse_selection(value)
+        selected, selected_effort, custom, backup, backup_effort = parse_route(value)
     except ValueError:
         return fallback("bad_format")
-    if selected_effort is not None and selected_effort not in app_config.efforts:
+    if any(level is not None and level not in app_config.efforts for level in (selected_effort, backup_effort)):
         return fallback("effort_not_allowed", selected, selected_effort, custom)
     if not custom and selected not in app_config.models:
         return fallback("not_allowed", selected, selected_effort)
     if selected_effort is None:
-        return EffectiveModel(selected, "admin", "ok", selected, default_effort, effort_source, None, custom)
-    return EffectiveModel(selected, "admin", "ok", selected, selected_effort, "admin", selected_effort, custom)
+        return EffectiveModel(selected, "admin", "ok", selected, default_effort, effort_source,
+                              None, custom, backup, backup_effort)
+    return EffectiveModel(selected, "admin", "ok", selected, selected_effort, "admin",
+                          selected_effort, custom, backup, backup_effort)

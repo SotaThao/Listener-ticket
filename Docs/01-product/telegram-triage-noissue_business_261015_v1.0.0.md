@@ -385,9 +385,9 @@ Lỗi hạ tầng giữ ca ở `WAIT_INFRA` tối đa 24 giờ mà không trừ 
 
 Nhật ký Admin hiển thị provider trước tên model theo từng lần gọi. Hàng cũ suy provider từ link đã ghi khi xác định được. `model_usage` ghi lần gọi model với vai trò `decide` hoặc `propose` và mã kết quả cố định. App Server tính hạn mức theo ngày sau khi gửi `turn/start`, ghi số token khi nhận được số liệu và ghi chi phí bằng 0 trong bộ đếm cước vì dùng gói OAuth. `gate_busy` có mã riêng khi cổng phiên đang bận.
 
-**Chuẩn bị model trong Admin.** Admin lưu riêng model chính và model dự phòng tùy chọn cho Assistant và Code Repro. Nút Kiểm tra dùng dữ liệu chữ giả và chỉ trả kết quả. Chạy thử và lưu yêu cầu xác thực lại rồi chạy thử từng lựa chọn có giá trị qua kết nối đã thiết lập. Model phải xác nhận đúng ID đã chọn và trả kết quả theo hợp đồng của luồng. Assistant thử hợp đồng quyết định và dữ kiện nhóm theo chế độ có thể chạy. Kết nối Router giữ nguyên alias và áp dụng giới hạn ID hiện hành. Probe Router và DeepSeek chạy trong tiến trình quyền thấp với đúng thông tin xác thực của kết nối. Kết quả thử App Server xác nhận đường relay riêng và tài khoản OAuth dùng để thử. Sức khỏe socket của Listener được kiểm riêng.
+**Chuẩn bị model trong Admin.** Admin lưu model chính và model dự phòng tùy chọn cho từng luồng. Code Repro đặt cả hai trong thẻ App Server đang dùng. Nút Kiểm tra dùng dữ liệu chữ giả và chỉ trả kết quả. Chạy thử và lưu yêu cầu xác thực lại rồi chạy thử từng lựa chọn có giá trị qua kết nối đã thiết lập. Model phải xác nhận đúng ID đã chọn và trả kết quả theo hợp đồng của luồng. Assistant thử hợp đồng quyết định và dữ kiện nhóm theo chế độ có thể chạy. Kết nối Router giữ nguyên alias và áp dụng giới hạn ID hiện hành. Probe Router và DeepSeek chạy trong tiến trình quyền thấp với đúng thông tin xác thực của kết nối. Kết quả thử App Server xác nhận đường relay riêng và tài khoản OAuth dùng để thử. Sức khỏe socket của Listener được kiểm riêng.
 
-Khi bài thử thất bại hoặc phiên bản cấu hình thay đổi trước lúc ghi, Admin giữ cấu hình trước. Khi ghi lựa chọn App Server, khóa tài khoản giữ phiên bản OAuth đã thử cho đến hết bước thay file. Thao tác quay về xác nhận đúng phiên bản trước đã hiển thị và kiểm khả năng cấu hình hiện tại tiếp nhận lựa chọn đó. Khi Owner chạy thử và lưu thành công model chính Assistant qua Codex App Server, cặp model và mức suy luận đã kiểm tra được công bố sau khi ghi audit. Cặp này có hiệu lực từ lượt Assistant mới kế tiếp. Mỗi lượt dùng một cặp cho toàn bộ lượt, kể cả gọi công cụ hoặc thử sửa phản hồi. Chọn Mặc định để App Server tự dùng mức của model, hoặc chọn low, medium, high. Kiểm tra khả dụng dùng cùng mức đã chọn và không đổi lựa chọn hiệu lực. Phiên Admin đã đăng nhập có thể chạy bài thử này. Chạy thử và lưu, hoặc quay về, vẫn cần nhập lại mật khẩu. Các cặp lưu trước mốc này vẫn dự kiến cho đến khi Owner chạy thử và lưu lại. Nếu helper bị gián đoạn sau khi ghi audit, Helper hoàn tất công bố từ biên nhận trước khi báo thành công. Quay về khôi phục cặp App Server có hiệu lực trước đó, sau khi thử lại bằng tài khoản OAuth hiện tại nếu cặp trước từng có hiệu lực. Nếu trước đó chưa kích hoạt cặp nào qua Admin, quay về dùng model trong TOML. Lưu lựa chọn dự kiến Router hay DeepSeek giữ nguyên cặp App Server đang dùng. DeepSeek dự phòng thật vẫn lấy theo cấu hình vận hành. Mọi lượt gửi vẫn áp dụng consent, giới hạn lượt và cơ chế tạm dừng khi nhà cung cấp gặp lỗi.
+Khi bài thử thất bại hoặc phiên bản cấu hình thay đổi trước lúc ghi, Admin giữ cấu hình trước. Khi ghi lựa chọn App Server, khóa tài khoản giữ phiên bản OAuth đã thử cho đến hết bước thay file. Thao tác quay về xác nhận đúng phiên bản trước đã hiển thị và kiểm khả năng cấu hình hiện tại tiếp nhận lựa chọn đó. Khi Owner chạy thử và lưu thành công model chính Assistant qua Codex App Server, cặp model và mức suy luận đã kiểm tra được công bố sau khi ghi audit. Cặp này có hiệu lực từ lượt Assistant mới kế tiếp. Mỗi lượt dùng một cặp cho toàn bộ lượt, kể cả gọi công cụ hoặc thử sửa phản hồi. Chọn Mặc định để App Server tự dùng mức của model, hoặc chọn low, medium, high. Kiểm tra khả dụng dùng cùng mức đã chọn và không đổi lựa chọn hiệu lực. Phiên Admin đã đăng nhập có thể chạy bài thử này. Chạy thử và lưu, hoặc quay về, vẫn cần nhập lại mật khẩu. Các cặp lưu trước mốc này vẫn dự kiến cho đến khi Owner chạy thử và lưu lại. Nếu helper bị gián đoạn sau khi ghi audit, Helper hoàn tất công bố từ biên nhận trước khi báo thành công. Quay về khôi phục cặp App Server có hiệu lực trước đó, sau khi thử lại bằng tài khoản OAuth hiện tại nếu cặp trước từng có hiệu lực. Nếu trước đó chưa kích hoạt cặp nào qua Admin, quay về dùng model trong TOML. Lưu lựa chọn dự kiến Router hay DeepSeek giữ nguyên cặp App Server đang dùng. Với model dự phòng Assistant qua App Server, mức suy luận được dùng để thử và lưu cấu hình dự kiến. DeepSeek dự phòng thật vẫn lấy theo cấu hình vận hành và dùng mức suy luận của kết nối. Mọi lượt gửi vẫn áp dụng consent, giới hạn lượt và cơ chế tạm dừng khi nhà cung cấp gặp lỗi.
 
 Replay nhận một bản sao SQLite độc lập. Bước `--cohort-only` báo số lô hợp lệ và lý do loại mẫu theo từng trạng thái ghi sẵn. Cổng so khớp chỉ dùng ca chữ có đầu vào chứng minh được từ bản sao. Mỗi lô có ngân sách thời gian riêng và chỉ được tính khi đã gửi, có kết quả chấm được. Nếu thiếu lô đủ điều kiện thì cổng báo thiếu mẫu. Chế độ `--diagnostic-reconstructed` tách kết quả dựa trên lịch sử dựng lại khỏi cổng so khớp. File kết quả được tạo mới và chỉ chứa ID, chênh lệch quyết định và số tổng hợp. Replay thật gửi chữ đã qua bộ lọc tới OpenAI và cần Owner cho phép cùng cờ `--confirm-remote`. Owner chốt số lô, số mẫu tối thiểu và ngưỡng khớp trước khi sử dụng kết quả làm điều kiện chuyển bản.
 
@@ -458,7 +458,7 @@ Code giữ marker nguồn, title, nhãn, sanitize/redact, liên kết do code d�
 
 ### TG-34 — Tái hiện bug/task bằng source code Nexora
 
-Trong phần cấu hình dự kiến của Admin, bài thử Code Repro dùng dữ liệu chữ giả, chạy một vòng công cụ giả và kiểm kết quả cuối. Hệ thống kiểm ID model ở cả lượt yêu cầu công cụ và lượt trả kết quả. App Server và Router là hai kết nối có bài thử Code Repro. Khi chọn DeepSeek trực tiếp, Admin báo adapter chưa hỗ trợ thử Code Repro. Code Repro tiếp tục dùng lựa chọn hiệu lực ở bộ chọn App Server hiện tại hoặc Router theo cấu hình của bot cho tới đợt chuyển định tuyến.
+API cấu hình Code Repro dự kiến trước đây dùng dữ liệu chữ giả để thử, chạy một vòng công cụ giả và kiểm kết quả cuối. Hệ thống kiểm ID model ở cả lượt yêu cầu công cụ và lượt trả kết quả. App Server và Router là hai kết nối có bài thử Code Repro. Khi chọn DeepSeek trực tiếp, Admin báo adapter chưa hỗ trợ thử Code Repro. Admin hiển thị lựa chọn Code Repro có hiệu lực ở thẻ App Server. Dữ liệu dự kiến cũ vẫn được giữ cùng lịch sử.
 
 Khi bật Code Repro trong rules mode, bug/task mới ở trạng thái READY được giữ quyền xử lý theo đúng chủ đề, nguồn và nhóm trong lô. Lượt tái hiện chạy nền từng case bằng công cụ chỉ đọc. Lúc ghi nhận lượt chờ, bot chưa tạo case ghi GitHub, chưa giữ lượt upload/POST/notice. Khi khởi động lại, tiếp tục đúng checkpoint đã có chủ. Nhóm độc lập trong cùng lô vẫn xử lý được. Feedback, ticket tạo tay và lần tái diễn sau khi ticket cha đóng theo TG-18/N9 không đi qua lượt tái hiện tạo mới. Lần tái diễn giữ nguyên quy tắc ticket liên quan, không thêm Evidence hay Status của Code Repro.
 
@@ -474,9 +474,11 @@ Model của lượt tái hiện chọn bằng `code_repro.transport`: mặc đ�
 
 Các phiên App Server dùng cùng tài khoản Codex được điều phối bằng khóa phiên. Khi gần đến lúc làm mới token, một phiên giữ khóa độc quyền để các phiên khác chờ. Nếu khóa bận khi bắt đầu một ca Code Repro, bot thử kết nối lại tối đa hai lần, mỗi lần cách nhau 20 giây. Khi đổi hoặc quay về tài khoản, Admin cần khóa độc quyền. Nếu phiên khác giữ khóa, Admin báo thử lại sau và giữ tài khoản hiện tại.
 
-Với App Server, Owner duyệt tối đa 8 model trong `code_repro.app_server.models`, gồm model mặc định ở `model`. Nếu chưa khai báo danh sách thì danh sách chọn sẵn chỉ có model mặc định. Owner có thể mở các mức `low`, `medium`, `high` trong `efforts`. “Theo cấu hình” dùng giá trị `effort` trong cấu hình nếu có, hoặc để OpenAI dùng mức mặc định của model. Trong ô Model, Admin có thể chọn mục có sẵn hoặc gõ ID tùy chỉnh và chọn Thêm ngay trong danh sách. Nút Kiểm tra khả dụng dùng phiên Admin đã đăng nhập để chạy một ca giả qua App Server với cặp đang chọn và giữ nguyên cấu hình. App Server phải xác nhận đúng ID model của ca giả và không chuyển ca sang model khác. Khi lưu, hệ thống yêu cầu mật khẩu và chạy thử lại trước khi ghi cả cặp model và mức suy luận. Chạy thử lỗi thì giữ lựa chọn hiện tại. Khi Admin xác nhận quay về, hệ thống kiểm tra và khôi phục cả cặp trước còn hợp lệ bằng một job, bỏ qua bước chạy thử.
+Với App Server, Owner duyệt tối đa 8 model trong `code_repro.app_server.models`, gồm model mặc định ở `model`. Nếu chưa khai báo danh sách thì danh sách chọn sẵn chỉ có model mặc định. Owner có thể mở các mức `low`, `medium`, `high` trong `efforts`. “Theo cấu hình” dùng giá trị `effort` trong cấu hình nếu có, hoặc để OpenAI dùng mức mặc định của model. Trong ô Model chính, Admin có thể chọn mục có sẵn hoặc nhập ID tùy chỉnh. Ô Model dự phòng cho phép chọn hoặc nhập một ID khác model chính, hoặc để trống. Mỗi model có mức suy luận riêng. Mặc định của model dự phòng do App Server quyết định. Hai model dùng cùng tài khoản Codex. Nút Kiểm tra khả dụng chỉ chạy các ca giả bằng phiên Admin đã đăng nhập và giữ nguyên cấu hình. App Server phải xác nhận đúng từng ID đã chọn. Chạy thử và lưu yêu cầu nhập lại mật khẩu và cả hai model phải qua kiểm tra trước khi ghi. Quay về yêu cầu nhập lại mật khẩu và khôi phục cả cấu hình trước theo một job, bỏ qua bước chạy thử. Phiên Admin đã mở trước khi có ô dự phòng phải tải lại trang nếu thao tác không chỉ rõ cách xử lý model dự phòng đang lưu.
 
-Mỗi ca dùng một cặp. Bot đọc lại `model`, `models`, `effort` và `efforts` từ file cấu hình đã dùng lúc khởi động. Nếu tải lỗi, bot dùng cấu hình lúc khởi động. Bot dùng cả cặp mặc định nếu lựa chọn đã lưu bị thiếu, sai định dạng, không đọc được, nếu model chọn sẵn đã bị bỏ khỏi danh sách hoặc nếu mức suy luận đã lưu ra khỏi danh sách. Model tùy chỉnh đã lưu sau lần chạy thử đạt vẫn có hiệu lực khi ID không có trong danh sách chọn sẵn. Khi có cảnh báo, Admin có thể chạy thử và lưu lại cặp mặc định kể cả khi cấu hình chỉ có một model và dùng mức mặc định. Sửa cấu hình hợp lệ hoặc lưu qua Admin có hiệu lực từ ca kế tiếp, không cần restart.
+Mỗi ca đọc cấu hình một lần và dùng model chính trước. Model dự phòng chỉ nhận lượt gọi khi App Server trả mã có cấu trúc `modelNotFound` cho model chính. Hai model chia sẻ giới hạn thời gian, lượt gọi, ngữ cảnh và bằng chứng trong một ca. Lỗi quota chung, kết nối, xác thực, từ chối nội dung, sai hợp đồng và hủy ca không kích hoạt dự phòng. Dữ liệu ca tiếp tục đi qua cùng Codex App Server. Trace và `model_usage` ghi ID thực sự được dùng trong từng lượt gọi.
+
+Bot đọc lại `model`, `models`, `effort` và `efforts` từ cấu hình lúc bắt đầu ca. Nếu tải lỗi, bot dùng cấu hình lúc khởi động. Khi lựa chọn đã lưu không hợp lệ, bot dùng cả model và mức suy luận mặc định, không có model dự phòng. Cấu hình cũ chỉ có model chính vẫn được đọc và mặc định để trống model dự phòng. Model được chạy thử và lưu dưới dạng ID tùy chỉnh giữ hiệu lực khi không có trong danh sách chọn sẵn. Lưu thành công có hiệu lực từ ca Code Repro kế tiếp. Trước khi hạ wheel về bản chưa hỗ trợ dự phòng, lưu lại một model đang dùng được với ô dự phòng để trống, hoặc quay về một lựa chọn trước còn hợp lệ đã để trống dự phòng. Bản cũ đọc lựa chọn theo định dạng một model.
 
 Dòng audit `codex-model` và thông báo vận hành đi kèm ghi ID model hợp lệ, mức suy luận đã chọn nếu có và kết quả xử lý. Lần kiểm khả dụng riêng trả kết quả trong Admin và không tạo sự kiện thay cấu hình. Với các key khác, audit và thông báo chỉ ghi metadata của thao tác.
 
@@ -3504,10 +3506,10 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/pyproject.toml": "e368c6a15f6631eba9f397a59c7a54ed838f64aea12b256c6ce42e93713be023",
     "listener/src/tg_triage/__init__.py": "a0d704101dd43989f394a4c0ca7d54624c9e13eec981f932e47b3b0106cff595",
     "listener/src/tg_triage/__main__.py": "5a4e309625ef1fdef9541714e12c03f6fdc36f240533dcc0e79017d9ed3d7dbd",
-    "listener/src/tg_triage/admin.py": "16b220b809efa47031eca3c44569106aa1c482e339ad7690008b1d5a7bd50c37",
-    "listener/src/tg_triage/admin_static/app.css": "23e1d651bfec16868f15ef3cd8235142b0208df4a9d7ba355ebd15a6778b8d55",
-    "listener/src/tg_triage/admin_static/app.js": "5a271f53bb362fc7878f3366efbf382352932f13773976ef184e231a7b2f7de3",
-    "listener/src/tg_triage/admin_static/index.html": "5d579aabb2898f3dc1028b9acff94c62c738855988226d8d8f7a83f89d3eda6f",
+    "listener/src/tg_triage/admin.py": "7a3c247b0a4f910cfaef20d21e36dff97c182ed6a3345cf5ed62718dedc4e6e4",
+    "listener/src/tg_triage/admin_static/app.css": "1f0adabdb962260a48070278a4340ac7c9f721e3722545f4f58f082103bd98e9",
+    "listener/src/tg_triage/admin_static/app.js": "0746f93c5799491bb3fa0012277feca2f3a332da220ddbefacff23b4d11772bb",
+    "listener/src/tg_triage/admin_static/index.html": "48bd5f15b693f046e6ff48c3b3884f051b1fbfce9b1864557c39850b4b06126e",
     "listener/src/tg_triage/analysis_choices.py": "596f09a18aef815a1ec8e8a8af79535d55a32ddbe9bd6bffea3b0cbde0aadda1",
     "listener/src/tg_triage/analysis_task.py": "f91cf1e28732c6a585eca133000065bb9c21fecb50354046ea02c791ed3def3c",
     "listener/src/tg_triage/app_server_quota.py": "2554f71e892df1d68bf7696fcdc78b7ce1072f5291ac810bc46fa6fbeebd7e51",
@@ -3536,17 +3538,17 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/code_repro_retrieval.py": "8efafb4f707f57e5bfe70833c2b118f2f8ccd5c844a71fb91d21711fbb86ce69",
     "listener/src/tg_triage/code_repro_store.py": "6590c7d12b105129e820d33a675714480db1894ee5601405642301b02acf55d5",
     "listener/src/tg_triage/code_repro_trace.py": "7109296e06d0ab67c365a54f2ccef472f5fd9eaab631715c0597290cd56f883f",
-    "listener/src/tg_triage/code_repro_turn.py": "6235641536d74562201fb44c72fe39740fb5004814c91289ab14df9f53a5dade",
+    "listener/src/tg_triage/code_repro_turn.py": "fc9b6260aa4428336a2c2d73df901c4fae75871ad078a5ef904da77f5e3b472c",
     "listener/src/tg_triage/code_repro_worker_context.py": "a8dfcac3b4c0cea356700cf7eb76a7cf97fccde20e347605690642b791407c4f",
     "listener/src/tg_triage/code_sync_service.py": "893d7838a0a5a6cf676363d29b4c0b74375c43fc5a614d17ddcd7fc3afa4bf1c",
     "listener/src/tg_triage/code_sync_status.py": "d084ac66fbb7f17a5d0dbb84fb1d496cbfde27325002f7a38476a460d0812f70",
     "listener/src/tg_triage/code_tools.py": "755044895e12dd7c30ae13086a2f55a26c916985e5f782e85d85fccb4bd64c1a",
     "listener/src/tg_triage/codegraph_indexer.py": "f6be8521ce9a26ee99d9150e1245975a3bee05cfe5ce0a106fc0da862bbdfd68",
     "listener/src/tg_triage/codex_app_relay.py": "f2ec70f18a71c02748a94e3365960a51c80f3ceb4750ca49a392c6e969d5db57",
-    "listener/src/tg_triage/codex_app_server.py": "4438fb57fafe9757b16e8941a6568420e695c4b9cb1ce9ce3016340fbe1a07a8",
+    "listener/src/tg_triage/codex_app_server.py": "342e49ffd917c14188f37144c1382c066c567f0a5a481fda18b57c92e4948f1d",
     "listener/src/tg_triage/codex_auth.py": "6be1fb5c3d3fb20b2af466eb3557be146398d2f9c01a99b1b953adbd22eccce4",
-    "listener/src/tg_triage/codex_model.py": "e5c39f026a04d5efe3ba2d5cde6b1f987d867555d8add555abfb77ddc9bb0347",
-    "listener/src/tg_triage/codex_model_smoke.py": "e3e6c97cd363eb0b2f0dc68e4f81a3b179c4b9d9eaee22c5947dbafc3a0e0485",
+    "listener/src/tg_triage/codex_model.py": "c0a97533ef761d163d909ffa3da4b71c9fdc85e3fd122e48d49103118685d45b",
+    "listener/src/tg_triage/codex_model_smoke.py": "fd75ad9b88fd29e9cbae2abcc308cc5fefb69e8306f1d8bbbb0fd2d853e39319",
     "listener/src/tg_triage/collection_log.py": "b83ae339a193e7401e65932c3aa18b290a167d403fa925b8e4410fe467385b3c",
     "listener/src/tg_triage/config.py": "6e867d88bffd34ea856a166548406bfd4860b316a41dd5c9ae122ba96bd1712a",
     "listener/src/tg_triage/decision_rules.py": "8b6447ef1973d5335276743510ff7616dbefe4c9595af917947141d277944e38",
@@ -3573,7 +3575,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/published_evidence.py": "250b3dc6c5ed1ccfc09714bb3b4defd633345d4461944c9e82812662e11c322c",
     "listener/src/tg_triage/reactions.py": "eb5e1f13db0127412239cdc0275bc4ffbc90f287eb87c060124328a0dcc53e71",
     "listener/src/tg_triage/recent_tickets.py": "0653258e5039ebc8789bbb9f12a4b3ef2c1f0ea8dda69b8ac71d65b9f58a208e",
-    "listener/src/tg_triage/repro_app_server.py": "e3d90d7ecdbf820a790832d7089295c008373a95dc16c9a4e6ffcb4775c415f8",
+    "listener/src/tg_triage/repro_app_server.py": "0b0d2acd109f760402fe247cbc54514cdfae1697caa0112fff430157ed112446",
     "listener/src/tg_triage/repro_rpc.py": "68120cbed407cd0d6726aaaccace7a393658932a4f118f43d298729294243aac",
     "listener/src/tg_triage/router_transport.py": "a7c7dbe73241b092b30c95840b2556be7dfa150a5fabf57f1eda22588f631093",
     "listener/src/tg_triage/rules.py": "93778eef5df2abe88ae4424179ec509595cd6dcf14d5d94ddb70d5852454bccd",
@@ -3585,12 +3587,12 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/rules_intake.py": "f106fad9cfee4591c67a115a234fc497cb344f46d09a7560a228b8ab90eabeed",
     "listener/src/tg_triage/rules_pending_store.py": "b72114b4e6d41af82702e1ebe06195a749088a9d8fed926adea25b73e9bacbff",
     "listener/src/tg_triage/runtime.py": "c1e922a4246c2fffbce4c5634a7695a471c74f86aa860ca074b7fefb7f18f649",
-    "listener/src/tg_triage/secret_ipc.py": "95f96876008bc761d250a4054e202e9616277c190524786aaa324e22de15ab18",
+    "listener/src/tg_triage/secret_ipc.py": "d31aad477005d4c29cc8fa5901ab2b0a4feaf6cdd7251f6b3a59464bacd2a6b1",
     "listener/src/tg_triage/secret_notices.py": "51be4c455e364ac9e43d43e8e798345d82d86926d5ada06c56513a6cf4e34ef2",
     "listener/src/tg_triage/secret_rotation.py": "3b40b47be2b293fa4e46452fd5c33a8f16a897fead47ae0ac91d2fe96880ae12",
     "listener/src/tg_triage/secret_verify.py": "a930be942d2253674133f764f947d231dcdd0a4188e150eafda92e0d9e917b5c",
-    "listener/src/tg_triage/secretd.py": "5ca41947a9de990896be1b8725c434d438b4d991999dc7820608b7ebc0d2788a",
-    "listener/src/tg_triage/secrets_store.py": "d637b6479954d90fdf1f41cea5c5734417d2a9e33eeb5afcbcd8a408dbe34910",
+    "listener/src/tg_triage/secretd.py": "7d039f34d6c007b61b69dd7bf34eadd8886d052fe86c159e008bcd23cf82354c",
+    "listener/src/tg_triage/secrets_store.py": "f6d9dd2f98e1ad692509b89af451a60fe966af36eb85f0850879ead0d5fe85bc",
     "listener/src/tg_triage/store.py": "a02c9d67e1014394be2343ef13dedc4e047b179684fe5bf2a83ac4a4a602afa4",
     "listener/src/tg_triage/telegram_io.py": "a82f1fa379b79fb5d8cdab03bc1ee504436be92712233e61b6dc9b0edfc902a6",
     "listener/src/tg_triage/thinking.py": "2b6b77fc94412144a68f7410b9ff594818d34dc0d6f3720ae93dede7970aa418",
@@ -3614,7 +3616,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/tests/fixtures/github_projects_schema.json": "cffb8201874afbe5107f3e7b65f39ff486727ffd44eca9e786162c43cd698497",
     "listener/tests/test_admin_decide.py": "790d8f637340f215cc744b3b9987a7ec17d1343a09ef8deb809fa17a37111438",
     "listener/tests/test_admin_service.py": "c873b5db669e827e97583826bcbdbf8c56e4c4a48e2722601cb9f677a5e2f7b1",
-    "listener/tests/test_admin_static.py": "708138abac2a1d527f2e5793a2dc89153a6b78e4095fc51bda86d25eea16783a",
+    "listener/tests/test_admin_static.py": "1afa8f8f29b6f5d9e38f79300b23e5eeb551db26ca5e9c5f666626a97da1314e",
     "listener/tests/test_assistant_contract.py": "4752715467f546e1dcebfeb26ab6755fc191174dc2198d60a7745b3d50864d9f",
     "listener/tests/test_assistant_decide_turn.py": "523fcf462d67a81fbc25444a538b82182e8c908760a48981fec8db26162611e5",
     "listener/tests/test_assistant_pack_format.py": "cbd5169b2b3a0ff201d1f60f8bd9e042e7ad5502fcd3e54d0fd41e903dd2769c",
@@ -3647,7 +3649,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/tests/test_issue_format.py": "95626cc13505e9ff72959bc91d2e2248739d16849786c59b757bb89adb0c7ba2",
     "listener/tests/test_legacy_preflight.py": "5c57f4fb3dfe14e770b8114a5ee6afb4f89c0dba67f55ffa69fa62091df6397e",
     "listener/tests/test_published_evidence.py": "dc199e6cd2a9be3dc72bb536da06d0382e351bd927e5547403d4b821c2da2032",
-    "listener/tests/test_repro_app_server.py": "70c21f2282dc1e91c75067967d3d787a1cb1d9298ad15bbfebd1627efe9ddb51",
+    "listener/tests/test_repro_app_server.py": "2762e5e173544351b0e8a7206992b7ad0f751443c08b192da07fc15f50db772f",
     "listener/tests/test_repro_rpc.py": "975b3b1f7c7b976a8fc93abd28d82c22048f2edbdd98be9ce58dbb7ef75bf1be",
     "listener/tests/test_router_usage.py": "3981b5d832beb2936b264f6775cc4602c4f937545e055c59d4f86f7d15f34378",
     "listener/tests/test_rules_creation_store.py": "f0ee4c1c0d038286871b5a4634489978e4ce885b5c1e407f806b2cd09e0e6798",
@@ -3704,7 +3706,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/rules/readiness.md": "ed17d39ed8b7d21f3fd0a652dbd74d82a3d38757503f1501be75b60b6ef06e8c",
     "listener/rules/examples.md": "29a7645b677ad3ca80e55f9df9ea1013cf6ecf94da1be5a00edff2706d1ecaee"
   },
-  "runtime_fingerprint": "8fbb00768a0a1c2b9064126d3c8c4d2893f74f156d0154728da328f3724cea9b"
+  "runtime_fingerprint": "111cab372f751acd529925cc9ac63e129b7d3928e8ba261c62de6c991326fd55"
 }
 ```
 

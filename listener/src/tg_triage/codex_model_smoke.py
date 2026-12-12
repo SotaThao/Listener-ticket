@@ -21,6 +21,7 @@ from .config import MODEL_RE
 from .evidence_format import EvidenceContractError, validate_result
 from .router_transport import RouterError
 from .secret_ipc import RemoteError, decode_object, harden_process
+from .codex_model import MODEL_CHECK_FAILURES
 from .workflow_models import PROBE_CONTRACTS, PROBE_FAILURES
 
 WORKSPACE = "/var/lib/tg-triage-codex-workspace"
@@ -31,7 +32,6 @@ RELAY_STOP_WAIT = EXCLUSIVE_GRACE_S + GRACE_S + 2
 CHILD_GRACE = RELAY_STOP_WAIT + 10
 _CHILD_WAIT = VERIFY_TIMEOUT + CHILD_GRACE + 5
 _MESSAGE_LIMIT = 1024
-_CHECKS = frozenset(("auth", "network", "timeout", "model_refused", "rate_limited", "invalid_reply"))
 _REVISION_WAIT = 5
 _PROFILE_GATE_WAIT = 2
 _REVISION = re.compile(r"[0-9a-f]{64}")
@@ -261,7 +261,7 @@ def run_child(payload, *, wait=_CHILD_WAIT, profile_channel=None):
 
 def verify_model(model, effort, runner):
     """Return a fixed smoke failure check, or None when the child verified the choice."""
-    return _verify({"model": model, "effort": effort}, runner, _CHECKS)
+    return _verify({"model": model, "effort": effort}, runner, MODEL_CHECK_FAILURES)
 
 
 def verify_workflow(contracts, model, effort, timeout, max_turns):

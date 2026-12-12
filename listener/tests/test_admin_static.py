@@ -862,8 +862,18 @@ window.fetch = async (path, options = {}) => {
     modelExperiment.job = null;
     const checking = post.action === "check";
     if (!check && !checking) {
-      const [target, effort] = post.action === "rollback" ? [status.previous, status.previous_effort]
-        : post.body.value.replace(/^custom\//, "").split(" ");
+      const [selection, fallback] = post.action === "rollback"
+        ? [[status.previous, status.previous_effort].filter(Boolean).join(" "),
+          [status.previous_fallback_model, status.previous_fallback_effort].filter(Boolean).join(" ")]
+        : post.body.value.replace(/^custom\//, "").split(" | ");
+      const [target, effort] = selection.split(" ");
+      if (Object.hasOwn(status, "fallback_model")) {
+        const [backup, backupEffort] = (fallback || "").split(" ");
+        status.previous_fallback_model = status.fallback_model;
+        status.previous_fallback_effort = status.fallback_effort;
+        status.fallback_model = !backup || backup === "~" ? null : backup;
+        status.fallback_effort = backupEffort || null;
+      }
       Object.assign(status, { effective: target, selected: target, selected_state: "ok", selected_effort: effort || null,
         effective_effort: effort || status.default_effort, previous_effort: status.selected_effort,
         previous: status.effective, previous_custom: status.selected_custom === true,
@@ -886,7 +896,7 @@ experiment.configured = true;
 experiment.helper = true;
 const wfAssistant = "assistant-models", wfRepro = "code-repro-models";
 const wfInitial = { connection: "app_server", model: "gpt-fixture", effort: null };
-const wfConnections = { app_server: { models: ["gpt-fixture"], efforts: [] },
+const wfConnections = { app_server: { models: ["gpt-fixture"], efforts: ["low", "medium", "high"] },
   deepseek: { models: ["deepseek-fixture"], efforts: [] }, router: { models: ["cx/catalog"], efforts: [] } };
 const wfStates = Object.fromEntries([wfAssistant, wfRepro].map(name => [name, {
   pair: { primary: wfInitial, fallback: null }, ref: "3".repeat(64), connections: wfConnections, staged: false
@@ -972,7 +982,16 @@ function submitWorkflow(name, action) {
 async function workflowsUI() {
   await untilWorkflow(() => wf(wfAssistant, "primary") && wf("codex-model", "current")?.textContent === defaultModel,
     "Assistant and active Code Repro forms");
-  assertFlow(!wf(wfAssistant, "fallback").value, "optional fallback");
+  const aligned = (model, effort) => {
+    const a = model.getBoundingClientRect(), b = effort.getBoundingClientRect();
+    return a.width > 0 && b.width > 0 && Math.abs(a.top - b.top) < 2 && a.right <= b.left;
+  };
+  assertFlow(!wf(wfAssistant, "fallback").value && wf(wfAssistant, "fallback-effort").disabled,
+    "optional fallback defaults to empty");
+  assertFlow(aligned(wf(wfAssistant, "primary"), wf(wfAssistant, "primary-effort"))
+    && aligned(wf(wfAssistant, "fallback"), wf(wfAssistant, "fallback-effort")),
+    "model and effort sit on the same row for both Assistant slots");
+  assertFlow(document.querySelectorAll("#assistant-models-fallback").length === 1, "one Assistant fallback input");
   assertFlow(!wf(wfRepro, "title") && !wf("codex-model", "form").hidden
     && document.querySelectorAll("#secrets-code-repro section").length === 1,
     "Code Repro must show only the active picker, even with a staged selection");
@@ -985,24 +1004,30 @@ async function workflowsUI() {
   setField(wfAssistant, "primary", "manual");
   setField(wfAssistant, "primary-connection", "router");
   setField(wfAssistant, "primary-id", alias, "input");
-  setField(wfAssistant, "fallback", "deepseek deepseek-fixture");
-  assertFlow(wf(wfAssistant, "primary-effort").parentElement.hidden, "unsupported effort was shown");
+  setField(wfAssistant, "fallback", "app_server gpt-fixture");
+  setField(wfAssistant, "fallback-effort", "high");
+  assertFlow(wf(wfAssistant, "primary-effort").disabled && !wf(wfAssistant, "fallback-effort").disabled,
+    "effort must be available only for the selected supported connection");
   submitWorkflow(wfAssistant, "check");
   await untilWorkflow(() => wfPosts.length === 1, "pending check");
   const stored = sessionStorage.getItem("listener-admin.codex-choice-job");
   const retry = JSON.parse(stored);
   assertFlow(retry.id === wfPosts[0].id && retry.name === wfAssistant && retry.action === "check"
     && (crypto.subtle ? /^[a-f0-9]{64}$/.test(retry.digest) : retry.digest === null), "check retry metadata");
-  assertFlow(!stored.includes(alias) && !stored.includes("deepseek-fixture") && !stored.includes(sentinelPassword)
+  assertFlow(!stored.includes(alias) && !stored.includes("gpt-fixture") && !stored.includes(sentinelPassword)
     && !Object.hasOwn(retry, "target"), "check draft or password was persisted");
   wfHoldCheck = false;
   await untilWorkflow(() => wf(wfAssistant, "result").textContent.includes("Chưa lưu"), "check result");
   assertFlow(wfStates[wfAssistant].pair.primary.model === wfInitial.model, "check persisted");
   const body = wfPosts[0].body;
   const pair = JSON.parse(body.value);
-  assertFlow(pair.primary.model === alias && pair.fallback.connection === "deepseek"
+  assertFlow(pair.primary.model === alias && pair.primary.effort === null
+    && pair.fallback.connection === "app_server" && pair.fallback.effort === "high"
     && wfPosts[0].action === "check" && Object.keys(body).length === 2
     && !Object.hasOwn(body, "confirm_password"), "check payload");
+  setField(wfAssistant, "fallback", "deepseek deepseek-fixture");
+  assertFlow(wf(wfAssistant, "fallback-effort").disabled
+    && wf(wfAssistant, "fallback-effort").selectedOptions[0].textContent === "Theo kết nối", "DeepSeek effort is connection-controlled");
   wfFailure = "auth";
   submitWorkflow(wfAssistant, "submit");
   await untilWorkflow(() => wf(wfAssistant, "result").textContent.includes("Model dự phòng · DeepSeek")
@@ -1165,7 +1190,7 @@ async function testCodexModel() {
   await refresh();
   const input = item("select");
   must(input.getAttribute("role") === "combobox" && !input.readOnly
-    && item("form").querySelectorAll('input[type="text"]').length === 1, "one editable model field");
+    && item("form").querySelectorAll('input[type="text"]:enabled').length === 1, "one editable primary field");
   input.focus();
   keyModel("ArrowDown");
   must(input.getAttribute("aria-activedescendant") === item("options").firstElementChild.id, "keyboard highlight");
@@ -1236,6 +1261,61 @@ async function testCodexModel() {
   must(document.documentElement.scrollWidth <= document.documentElement.clientWidth, "long custom option overflow");
   item("password").focus();
   must(item("options").hidden, "leaving the model field closes the menu");
+
+  must(item("fallback-row").hidden, "the old helper does not support a fallback");
+  model.status.allowed.push(otherModel);
+  Object.assign(model.status, { fallback_model: null, previous_fallback_model: null,
+    efforts: ["low", "medium", "high"] });
+  await refresh();
+  const fillFallback = value => {
+    item("fallback").value = value;
+    item("fallback").dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  must(!item("fallback-row").hidden && text("fallback-current") === "Để trống"
+    && Array.from(item("fallback-options").children).some(option => option.value === otherModel),
+    "fallback has a blank default and selectable IDs");
+  fillFallback("model.preview");
+  must(item("check").disabled && item("submit").disabled && item("fallback").hasAttribute("aria-invalid"),
+    "a duplicate fallback may not be checked or saved");
+  fillFallback("invalid/id");
+  must(item("check").disabled && item("submit").disabled, "invalid custom fallback");
+  fillFallback(otherModel);
+  choose("fallback-effort", "high");
+  const main = item("select").getBoundingClientRect(), mainEffort = item("effort").getBoundingClientRect();
+  const backup = item("fallback").getBoundingClientRect(),
+    backupEffort = item("fallback-effort").getBoundingClientRect();
+  must(Math.abs(main.top - mainEffort.top) < 2 && main.right <= mainEffort.left
+    && Math.abs(backup.top - backupEffort.top) < 2 && backup.right <= backupEffort.left,
+    "primary and fallback effort fields sit on their own model rows");
+  testModel();
+  await until(() => text("result").includes("dự phòng " + otherModel) && text("result").includes("Chưa lưu"),
+    "fallback check result");
+  must(model.posts.at(-1).body.value === "model.preview medium | " + otherModel + " high"
+    && !Object.hasOwn(model.posts.at(-1).body, "confirm_password")
+    && model.status.fallback_model === null, "check the pair without saving it");
+  submit();
+  await until(() => text("fallback-current") === otherModel + " · high"
+    && item("fallback-effort").value === "high" && item("submit").disabled, "fallback save");
+  fillFallback("");
+  submit();
+  await until(() => text("fallback-current") === "Để trống" && item("submit").disabled, "clear fallback");
+  must(model.posts.at(-1).body.value === "model.preview medium | ~", "clear fallback explicitly");
+  item("rollback").click();
+  must(text("confirm-text").includes("dự phòng " + otherModel), "rollback describes the restored fallback");
+  item("password").value = sentinelPassword;
+  item("confirm-rollback").click();
+  await until(() => text("fallback-current") === otherModel + " · high"
+    && item("fallback-effort").value === "high", "fallback rollback");
+  must(document.documentElement.scrollWidth <= document.documentElement.clientWidth, "fallback picker overflow");
+
+  Object.assign(model.status, { fallback_model: null, fallback_effort: null, selected_state: "effort_not_allowed",
+    effective: defaultModel, effective_effort: "low" });
+  await refresh();
+  must(!item("submit").disabled && item("submit").textContent.includes("mặc định"),
+    "an unusable saved fallback allows resetting to default");
+  testModel();
+  await until(() => text("result").includes("Chưa lưu"), "default check with unusable stored fallback");
+  must(model.posts.at(-1).body.value === defaultModel + " | ~", "clear an unusable original fallback explicitly");
 
   Object.assign(model.status, { transport: "router" });
   await refresh();
