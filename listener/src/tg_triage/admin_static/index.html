@@ -262,7 +262,7 @@
                            aria-expanded="false" aria-autocomplete="list" aria-controls="codex-model-options"
                            aria-describedby="codex-model-note codex-model-error" required>
                     <button id="codex-model-toggle" class="codex-model-toggle" type="button" tabindex="-1"
-                            aria-label="Danh sách model" aria-controls="codex-model-options"></button>
+                            aria-label="Danh sách model chính" aria-controls="codex-model-options" aria-expanded="false"></button>
                     <ul id="codex-model-options" class="codex-model-options" role="listbox"
                         aria-labelledby="codex-model-label" hidden></ul>
                   </div>
@@ -279,11 +279,19 @@
               </div>
               <div class="codex-model-selects" id="codex-model-fallback-row" hidden>
                 <div>
-                  <label for="codex-model-fallback">Model dự phòng</label>
-                  <input id="codex-model-fallback" class="field" type="text" list="codex-model-fallback-options"
-                         placeholder="Để trống" autocomplete="off" autocapitalize="none" spellcheck="false"
-                         maxlength="128" aria-describedby="codex-model-fallback-note codex-model-fallback-error">
-                  <datalist id="codex-model-fallback-options"></datalist>
+                  <label id="codex-model-fallback-label" for="codex-model-fallback">Model dự phòng</label>
+                  <div class="codex-model-combobox">
+                    <input id="codex-model-fallback" class="field" type="text" role="combobox"
+                           placeholder="Để trống" autocomplete="off" autocapitalize="none" spellcheck="false"
+                           maxlength="128" aria-expanded="false" aria-autocomplete="list"
+                           aria-controls="codex-model-fallback-options"
+                           aria-describedby="codex-model-fallback-note codex-model-fallback-error">
+                    <button id="codex-model-fallback-toggle" class="codex-model-toggle" type="button" tabindex="-1"
+                            aria-label="Danh sách model dự phòng" aria-controls="codex-model-fallback-options"
+                            aria-expanded="false"></button>
+                    <ul id="codex-model-fallback-options" class="codex-model-options" role="listbox"
+                        aria-labelledby="codex-model-fallback-label" hidden></ul>
+                  </div>
                   <p id="codex-model-fallback-note" class="batch-note">Dùng khi Model chính không khả dụng.</p>
                   <p id="codex-model-fallback-error" class="secret-result" data-tone="danger" aria-live="polite" hidden></p>
                 </div>
