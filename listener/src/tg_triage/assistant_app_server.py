@@ -21,7 +21,7 @@ Contract with the next stream (B):
   ``RouterError("transient")`` with ``gate_busy = True``, propagated unchanged: B must not count it in
   the breaker. A usage limit reported by the server is ``rate_limited`` and is noted in the shared quota
   (``app_server_quota``); a call refused locally because that quota is blocked is also ``rate_limited``
-  but carries ``quota_blocked = True`` (B must not note it again). No effort is sent (PR-2).
+  but carries ``quota_blocked = True`` (B must not note it again). An explicit effort applies to each RPC turn.
 - Second output, ``facts`` (``facts_schema`` given to ``bind_decide_chat``): the grouped-facts contract of the
   propose, shadow and topic_ref turns. Same transport, tool steps, image rules, error kinds and quota; only
   the concluding turn differs: it uses the strict form of the caller's grouped-facts schema (the one
@@ -44,7 +44,7 @@ from . import assistant_contract
 from . import codex_app_server as _server
 from .app_server_quota import QUOTA
 from .code_repro_turn import _object
-from .codex_app_relay import MODEL_RE
+from .codex_app_relay import EFFORT_VALUES, MODEL_RE
 from .codex_app_server import (
     _FRAME_LIMIT, _ID_MARGIN, _IMAGE_TOTAL_LIMIT, _INITIALIZE_S, _MAX_STEP_CALLS, _PACKET_LIMIT, _STEP_SCHEMA,
     _TURN_TIMEOUT_S, _image_url, _json,
@@ -294,11 +294,12 @@ class DecideChat:
     on_turn_sent = None
 
     def __init__(self, stack, socket_path, workspace, model, deadline, *, max_images, output, quota,
-                 quota_clock, cancel, connect, require_model_match=False):
+                 quota_clock, cancel, connect, require_model_match=False, effort=None):
         self._stack = stack
         self._path = socket_path
         self._workspace = workspace
         self._model = model
+        self._effort = effort
         self._deadline = deadline
         self._max_images = max_images
         self._out = output
@@ -388,6 +389,7 @@ class DecideChat:
             self._turns += 1
             answer = self._client.answer(request, self._schema if concluding else _STEP_SCHEMA, images=urls,
                                          workspace=self._workspace, model=self._model, deadline=call_deadline,
+                                         effort=self._effort,
                                          turn_timeout=_TURN_TIMEOUT_S,
                                          on_turn_sent=self._turn_sent, before_turn_send=admit_turn,
                                          usage=usage, **({"require_model_match": True}
@@ -451,16 +453,18 @@ def _validated(socket_path, workspace, model, link_timeout_s, max_images, upcomi
 @contextmanager
 def bind_decide_chat(socket_path, *, workspace, model, link_timeout_s, max_images=MAX_IMAGES,
                      upcoming=False, quota=QUOTA, cancel=None, quota_clock=time.monotonic, connect=None,
-                     facts_schema=None, require_model_match=False):
+                     facts_schema=None, require_model_match=False, effort=None):
     """Bind one decide turn to the relay socket; yield the chat and close the connection on exit.
 
     ``connect`` defaults to ``codex_app_server._connect_rpc`` (tests inject a fake). Without ``facts_schema``
     the concluding turn is decide/v1; with it, the grouped-facts contract (see the module note)."""
     cancel = threading.Event() if cancel is None else cancel
     _validated(socket_path, workspace, model, link_timeout_s, max_images, upcoming, cancel, facts_schema)
+    if effort is not None and effort not in EFFORT_VALUES:
+        raise RouterError("unsupported")
     output = _decide_output(upcoming) if facts_schema is None else _facts_output(facts_schema)
     deadline = time.monotonic() + link_timeout_s
     with ExitStack() as stack:
         yield DecideChat(stack, socket_path, workspace, model, deadline, max_images=max_images,
                          output=output, quota=quota, quota_clock=quota_clock, cancel=cancel,
-                         connect=connect or _server._connect_rpc, require_model_match=require_model_match)
+                         connect=connect or _server._connect_rpc, require_model_match=require_model_match, effort=effort)

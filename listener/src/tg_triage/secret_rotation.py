@@ -394,6 +394,8 @@ def rotate(store, audit, *, action, name, actor, source, restart=False, validate
                 else:
                     snapshot, length = store.rollback(name, actor=actor, source=source)
                 progress("saving", stored=True)
+    except VerifyFailed as error:
+        outcome = Outcome("verify_failed", check=error.check)
     except RemoteError as error:
         outcome = Outcome(error.code)
     except SecretError as error:

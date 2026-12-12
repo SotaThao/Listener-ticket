@@ -943,8 +943,12 @@ def _public_workflow_models(value):
             ref = _ref(row["ref"])
             if ref is None:
                 raise ValueError()
-            public[name] = {"pair": {slot: workflows.selection(pair[slot]) for slot in workflows.SLOTS},
-                            "connections": connections, "ref": ref, "staged": _bool(row["staged"])}
+            projected = {"pair": {slot: workflows.selection(pair[slot]) for slot in workflows.SLOTS},
+                         "connections": connections, "ref": ref, "staged": _bool(row["staged"])}
+            if name == workflows.ASSISTANT:
+                projected["app_server_live"] = _bool(row.get("app_server_live", False))
+                projected["effective_app_server"] = workflows.selection(row.get("effective_app_server"))
+            public[name] = projected
         except (KeyError, TypeError, ValueError):
             continue
     return public

@@ -8,7 +8,7 @@ Links (Owner 08/12/2026: classification no longer calls 9router): ``app_server``
 through ``assistant_app_server.bind_decide_chat``) then ``deepseek`` (text only, needs
 ``model.cloud_consent``). Every variant uses ``app_server`` as its primary link when it has consent: the
 decide turn with the decide/v1 conclusion, the propose, shadow and topic_ref turns with the grouped-facts
-conclusion (``facts_schema``), which needs ``[assistant.app_server] model`` to be set explicitly. Without a
+conclusion (``facts_schema``), which needs a configured model or an activated Admin choice. Without a
 model those three variants use only the consented DeepSeek fallback. Nothing reaches a router (an injected
 test/eval transport, see ``__init__``, is the only other way a link exists). Infrastructure failures never
 spend an attempt (``AttemptTracker`` WAIT_INFRA, 24 h); a content refusal of the model spends exactly one,
@@ -207,8 +207,9 @@ class _BreakerView:
 class AssistantExtractor:
     """One instance per pipeline/process; one serialized turn, one ToolBox per run."""
     def __init__(self, config, store, pack_text, *, bind=None, chat=None, quota=QUOTA, clock=time.monotonic,
-                 wall_clock=time.time, ops_notice=None, core_pack=None):
+                 wall_clock=time.time, ops_notice=None, core_pack=None, secrets_store=None):
         self.config, self.settings, self.store = config, config.assistant, store
+        self.secrets_store = secrets_store
         self.pack_text, self.clock, self.ops_notice = pack_text, clock, ops_notice
         core_enabled = getattr(self.settings, 'pack_mode', 'full') == 'core'
         self.core_pack = core_pack if core_enabled else None
@@ -291,9 +292,24 @@ class AssistantExtractor:
             return nullcontext(self.chat)
         return assistant_app_server.bind_decide_chat(*args, **options)
 
-    def _app_usable(self, images, *, deciding):
-        """The App Server is this turn's primary link: consent, and for the grouped-facts variants an explicit model."""
-        return self._app_consent(images) and (deciding or bool(self.app.model))
+    def _app_selection(self):
+        """Read the verified pair once for each turn. Legacy staged pairs never change routing."""
+        if self.secrets_store is not None:
+            from .secrets_store import SecretError
+            try:
+                choice = self.secrets_store.active_assistant_choice()
+            except (SecretError, OSError):
+                pass
+            else:
+                if choice is not None:
+                    return choice["model"], choice["effort"]
+        return self.app.model, None
+
+    def _app_usable(self, images, *, deciding, model=None):
+        """The App Server needs consent and an explicit model for grouped-facts turns."""
+        if model is None:
+            model, _ = self._app_selection()
+        return self._app_consent(images) and (deciding or bool(model))
 
     def _eligible(self, sources):
         """Links this batch may use, by consent and by variant; an empty result means it cannot be served."""
@@ -624,9 +640,8 @@ class AssistantExtractor:
         with self._queue_lock:
             if self._closing or self.clock() < self._blocked_until:
                 return
-            # The shadow/propose queue has no App Server contract: DeepSeek (and, only with an injected
-            # transport, the legacy pair), see the module note.
-            app = self._app_consent(False) and bool(self.app.model)
+            # Check the grouped-facts App Server link and its existing fallbacks before queueing a turn.
+            app = self._app_usable(False, deciding=False)
             active = (*(('app_server',) if app else self._legacy_links()),
                       *(('deepseek',) if self._deepseek_allowed() else ()))
             if all(self._down(name) for name in active):
@@ -905,6 +920,7 @@ class AssistantExtractor:
                 max_rule_lookups=self.settings.max_rule_lookups if deciding and self.core_pack is not None else None,
                 clock=self.clock, wall_clock=self.wall_clock)
             usage = {'calls': 0}
+            app_model, app_effort = self._app_selection()
             call_timing = None
 
             def start_call(timeout):
@@ -985,9 +1001,11 @@ class AssistantExtractor:
                 app, host = self.app, self.config.code_repro.app_server
                 bound = broken = None
                 extra = {} if facts_schema is None else {'facts_schema': facts_schema}
+                if app_effort is not None:
+                    extra['effort'] = app_effort
                 try:
                     bound = stack.enter_context(self._open_chat(
-                        host.socket, workspace=host.workspace, model=app.model,
+                        host.socket, workspace=host.workspace, model=app_model,
                         link_timeout_s=app.link_timeout_s, max_images=app.max_images,
                         upcoming=bool(deciding and guard_ctx.upcoming_enabled), quota=self.quota,
                         cancel=self._cancel, quota_clock=self.clock, **extra))
@@ -1149,12 +1167,11 @@ class AssistantExtractor:
                 if self.config.model.provider == 'deepseek' and self.config.model.cloud_consent:
                     decide_kwargs.update(deepseek_link=assistant.Link('deepseek', self.config.model.name,
                         self.settings.deepseek_timeout_s), decide_deepseek=packed_deepseek)
-            # Only the decide turn has an App Server contract (decide/v1). Propose, shadow and topic_ref
-            # turns get no router link: DeepSeek (text) or nothing, never 9router.
+            # App Server supports decide/v1 and grouped facts. Production fallbacks stay text-only DeepSeek.
             links = []
             waits = set()  # 'quota' when this turn waited on the shared quota or the session gate
             app_blocked = None
-            app_eligible = self._app_usable(bool(required), deciding=deciding)
+            app_eligible = self._app_usable(bool(required), deciding=deciding, model=app_model)
             if app_eligible:
                 if unavailable:
                     app_blocked = 'images'  # some of the case's images are missing: never send a part of them
@@ -1164,7 +1181,7 @@ class AssistantExtractor:
                     app_blocked = 'quota'  # the shared quota is cooling down: do not even try the link
                     waits.add('quota')
                 else:
-                    links = [assistant.Link('app_server', self.app.model,
+                    links = [assistant.Link('app_server', app_model,
                                             self.app.link_timeout_s)]
             elif deciding:
                 app_blocked = 'consent'
@@ -1231,6 +1248,7 @@ class AssistantExtractor:
             values = dict(provider={'deepseek': 'deepseek', 'app_server': 'app_server',
                                     'gemini': '9router', 'gpt': '9router'}.get(result.link),
                 model=result.model or (self.config.model.name if result.link == 'deepseek' else None),
+                effort=app_effort if result.link == 'app_server' else None,
                 model_calls=result.model_calls, tokens_in=result.prompt_tokens + usage.get('prompt_tokens', 0),
                 tokens_out=result.completion_tokens + usage.get('completion_tokens', 0),
                 cache_hit_tokens=result.cached_tokens + usage.get('cache_hit_tokens', 0),

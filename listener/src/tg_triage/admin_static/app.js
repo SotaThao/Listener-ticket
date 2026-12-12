@@ -1575,9 +1575,12 @@
     check.hidden = false;
     form.hidden = false;
     part("title").textContent = title;
+    const assistant = name === "assistant-models";
     summaryHeading.textContent = "Cấu hình dự kiến";
     part("applies").hidden = false;
-    part("applies").textContent = "Cấu hình dự kiến cho giai đoạn định tuyến tiếp theo. Bot hiện dùng cấu hình vận hành.";
+    part("applies").textContent = assistant
+      ? "Model chính qua Codex App Server và mức suy luận có hiệu lực từ lượt Assistant kế tiếp sau khi lưu thành công. Các lựa chọn khác được lưu dự kiến."
+      : "Cấu hình dự kiến cho giai đoạn định tuyến tiếp theo. Bot hiện dùng cấu hình vận hành.";
     part("note").hidden = false;
     part("note").textContent = "Kiểm tra bằng dữ liệu giả. Kết quả App Server xác nhận relay riêng và hồ sơ OAuth. Socket của Listener chưa được kiểm tra.";
     part("confirm-text").textContent = "Quay về cặp model trước của " + title + "?";
@@ -1626,7 +1629,7 @@
 
       function syncEfforts(selected, value) {
         const values = catalog?.[selected]?.efforts ?? [];
-        effort.replaceChildren(option("", "Theo cấu hình"), ...values.map(level => option(level, level)));
+        effort.replaceChildren(option("", assistant ? "Mặc định của model" : "Theo cấu hình"), ...values.map(level => option(level, level)));
         if (value && !values.includes(value)) effort.append(option(value, value + " (ngoài cấu hình)"));
         effort.value = value ?? "";
         effortField.hidden = !values.length && !value;
@@ -1712,10 +1715,14 @@
       const restoreFocus = closeRollback && confirmation.contains(document.activeElement);
       if (closeRollback) closeConfirmation();
       if (newRef || catalogChanged) {
+        summaryHeading.textContent = next?.app_server_live ? "Cấu hình đang áp dụng" : "Cấu hình dự kiến";
         primary.update(draft?.primary ?? next?.pair.primary);
         fallback.update(draft ? draft.fallback : next?.pair.fallback);
         detailRows(summary, [
-          ["Trạng thái", !next ? "Chưa đọc được cấu hình" : next.staged ? "Đã lưu cấu hình dự kiến" : "Từ cấu hình hiện hành"],
+          ["Trạng thái", !next ? "Chưa đọc được cấu hình" : next.app_server_live ? "Đang áp dụng từ Admin"
+            : next.staged ? "Đã lưu cấu hình dự kiến" : "Từ cấu hình hiện hành"],
+          ...(assistant && next?.effective_app_server
+            ? [["App Server đang dùng", description(next.effective_app_server)]] : []),
           ["Model chính", next ? description(next.pair.primary) : "Chưa rõ"],
           ["Model dự phòng", next ? description(next.pair.fallback) : "Chưa rõ"]
         ]);
@@ -2352,8 +2359,14 @@
         : codexModelErrors[code] || secretErrors[code] || "Chưa cập nhật được cấu hình dự kiến.";
     const retryText = code === "locked" && Number.isFinite(retry)
       ? " Thử lại sau " + time(Date.now() / 1000 + retry) + "." : "";
-    const message = saved ? (change.action === "rollback" ? "Đã quay về cấu hình dự kiến trước."
-      : "Đã chạy thử và lưu cấu hình dự kiến.") : verified ? "Đã chạy thử thành công. Chưa lưu lựa chọn."
+    const assistant = change.name === "assistant-models";
+    const selected = assistant && secretsData?.workflow_models?.[change.name];
+    const live = selected?.app_server_live;
+    const deferred = selected?.pair.primary?.connection === "app_server" && !live;
+    const message = saved ? (change.action === "rollback" ? (assistant ? "Đã quay về lựa chọn trước."
+      : "Đã quay về cấu hình dự kiến trước.") : live ? "Đã lưu. Model chính và mức suy luận áp dụng từ lượt Assistant kế tiếp."
+      : deferred ? "Đã lưu lựa chọn. Xem App Server đang dùng để xác nhận hiệu lực."
+        : "Đã chạy thử và lưu cấu hình dự kiến.") : verified ? "Đã chạy thử thành công. Chưa lưu lựa chọn."
       : failure + retryText;
     showTrackedModelResult(saved || verified ? "success" : "danger", message, change.action);
     codexModelChange = null;
@@ -2632,6 +2645,7 @@
         const row = element("tr");
         const action = { set: "Thay key", rollback: "Quay về", migrate: "Chuyển key" };
         const outcome = entry.name === codexName && entry.result === "saved_next_start" ? "Đã lưu, áp dụng ở kết nối kế tiếp"
+          : entry.name === "assistant-models" && entry.result === "model_staged" ? "Đã lưu lựa chọn model"
           : Object.hasOwn(secretHistoryLabels, entry.result) ? secretHistoryLabels[entry.result] : "Cần đối soát";
         const workflow = workflowNames[entry.name];
         const name = workflow ? "Model " + workflow

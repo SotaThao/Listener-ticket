@@ -27,6 +27,7 @@ from . import workflow_models
 
 
 DEFAULT_DIR = Path("/etc/tg-triage/secrets")
+_ASSISTANT_LIVE_FILE = ".assistant-model-live.json"
 DEFAULT_AUDIT_LOG = Path("/var/lib/tg-triage-audit/secrets-audit.log")
 LEGACY_AUDIT_LOG = Path("/var/log/tg-triage/secrets-audit.log")
 LOGROTATE_CONFIG = Path("/etc/logrotate.conf")
@@ -1173,6 +1174,137 @@ class SecretsStore:
     def workflow_pair(self, name, *, previous=False):
         path = self._directory(previous) / self.path(name).name
         return _read_workflow_pair(path, name, self.platform, previous=previous)
+
+    def _assistant_pair_ref(self, pair=None, *, previous=False):
+        if pair is None:
+            try:
+                pair = self.workflow_pair(workflow_models.ASSISTANT, previous=previous)
+            except SecretError as error:
+                if error.kind != "missing":
+                    raise
+        return hashlib.sha256(workflow_models.encode(pair).encode("ascii")).hexdigest()
+
+    def _assistant_pair_revision(self, *, previous=False):
+        path = self._directory(previous) / workflow_models.ASSISTANT
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return None
+        fields = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+        return hashlib.sha256(workflow_models.encode(fields).encode("ascii")).hexdigest()
+
+    def _assistant_live_state(self):
+        name = workflow_models.ASSISTANT
+        try:
+            raw = _read_choice_bytes(self.paths.dir / _ASSISTANT_LIVE_FILE, name, self.platform, 2049, previous=False)
+        except SecretError as error:
+            if error.kind == "missing":
+                return dict(current=None, previous=None, ref=None, previous_ref=None,
+                            revision=None, previous_revision=None, pending=None)
+            raise
+        try:
+            state = json.loads(raw, object_pairs_hook=workflow_models._unique_object)
+            fields = {"current", "previous", "ref", "previous_ref", "revision", "previous_revision", "pending"}
+            if type(state) is not dict or state.keys() != fields:
+                raise ValueError()
+            records = (state,) if state["pending"] is None else (state, state["pending"])
+            for record in records:
+                if record is not state and (type(record) is not dict
+                        or record.keys() != {"job", "ref", "previous_ref", "current", "previous"}):
+                    raise ValueError()
+                if record is not state and not re.fullmatch(r"[a-f0-9-]{36}", record["job"]):
+                    raise ValueError()
+                for field in ("ref", "previous_ref"):
+                    if record[field] is not None and not re.fullmatch(r"[a-f0-9]{64}", record[field]):
+                        raise ValueError()
+                if record is state:
+                    for field in ("revision", "previous_revision"):
+                        if state[field] is not None and not re.fullmatch(r"[a-f0-9]{64}", state[field]):
+                            raise ValueError()
+                for slot in ("current", "previous"):
+                    choice = workflow_models.selection(record[slot])
+                    if choice is not None and choice["connection"] != "app_server":
+                        raise ValueError()
+            return state
+        except (ValueError, TypeError, RecursionError):
+            raise SecretError(name, "bad_format") from None
+
+    def _write_assistant_live_state(self, state):
+        raw = (workflow_models.encode(state) + "\n").encode("ascii")
+        self._atomic(self.paths.dir / _ASSISTANT_LIVE_FILE, raw, private=False)
+
+    def active_assistant_choice(self):
+        """Expose the last audited choice, including while its replacement is pending."""
+        # During a save the files may be read across an atomic rename.
+        for _ in range(2):
+            state = self._assistant_live_state()
+            if state["current"] is None:
+                return None
+            ref = self._assistant_pair_ref()
+            pending = state["pending"]
+            revision = self._assistant_pair_revision()
+            if ((ref, revision) == (state["ref"], state["revision"])
+                    or (pending is not None and ref in (state["ref"], pending["ref"]))):
+                return state["current"]
+        return None  # An older release or an operator replaced the staged pair.
+
+    def previous_assistant_choice(self):
+        state = self._assistant_live_state()
+        if (state["previous"] is not None and state["ref"] == self._assistant_pair_ref()
+                and state["revision"] == self._assistant_pair_revision()
+                and state["previous_ref"] == self._assistant_pair_ref(previous=True)
+                and state["previous_revision"] == self._assistant_pair_revision(previous=True)):
+            return state["previous"]
+        return None
+
+    def prepare_assistant_choice(self, job, pair, choice):
+        """Journal the routing transition before the existing pair writer may change its file."""
+        state = self._assistant_live_state()
+        current = self.active_assistant_choice()
+        ref = self._assistant_pair_ref()
+        state.update(current=current, ref=ref, revision=self._assistant_pair_revision(),
+                     pending={"job": job, "ref": self._assistant_pair_ref(pair),
+                              "previous_ref": ref, "current": choice, "previous": current})
+        self._write_assistant_live_state(state)
+
+    def finish_assistant_choice(self, job, *, committed):
+        """Run after durable audit and again on recovery. A replay never toggles the choice."""
+        state = self._assistant_live_state()
+        pending = state["pending"]
+        if pending is None or pending["job"] != job:
+            return
+        if committed:
+            if self._assistant_pair_ref() != pending["ref"]:
+                raise OSError("assistant selection changed before activation")
+            state = {key: pending[key] for key in ("current", "previous", "ref", "previous_ref")}
+            state.update(revision=self._assistant_pair_revision(),
+                         previous_revision=self._assistant_pair_revision(previous=True))
+        elif self._assistant_pair_ref() == state["ref"]:
+            # A failed write can restore the same bytes through a new inode.
+            state["revision"] = self._assistant_pair_revision()
+            if self._assistant_pair_ref(previous=True) == state["previous_ref"]:
+                state["previous_revision"] = self._assistant_pair_revision(previous=True)
+        state["pending"] = None
+        self._write_assistant_live_state(state)
+
+    def reconcile_assistant_choice(self, job):
+        """Close an uncertain transition before acknowledging its recovery latch."""
+        state = self._assistant_live_state()
+        pending = state["pending"]
+        if pending is None or pending["job"] != job:
+            return
+        current = self.active_assistant_choice()
+        ref = self._assistant_pair_ref()
+        if ref == pending["ref"] and self._assistant_pair_ref(previous=True) == pending["previous_ref"]:
+            previous = pending["previous"]
+        elif ref == state["ref"] and self._assistant_pair_ref(previous=True) == state["previous_ref"]:
+            previous = state["previous"]
+        else:
+            previous = None
+        state.update(current=current, previous=previous, ref=ref, pending=None,
+                     revision=self._assistant_pair_revision(), previous_ref=self._assistant_pair_ref(previous=True),
+                     previous_revision=self._assistant_pair_revision(previous=True))
+        self._write_assistant_live_state(state)
 
     def rollback(self, name, *, actor, source="cli"):
         snapshot = Snapshot(self._revision(name, False), self._revision(name, True))

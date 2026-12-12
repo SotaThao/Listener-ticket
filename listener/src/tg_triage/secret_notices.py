@@ -18,7 +18,7 @@ from pathlib import Path
 
 from .secret_ipc import OUTCOMES, valid_id
 from .codex_model import CODEX_MODEL_NAME
-from .workflow_models import WORKFLOWS
+from .workflow_models import ASSISTANT, WORKFLOWS
 from .secrets_store import CODEX_NAME, RESOURCE_LABELS, _ACTOR, _audit_model_field
 
 OUTBOX = Path("/var/lib/tg-triage-secret-notices")
@@ -316,6 +316,8 @@ def _text(event):
     actor = event["actor"].replace("@", "＠")
     name, outcome = event["name"], event["outcome"]
     label = OUTCOME_LABELS[outcome]
+    if name == ASSISTANT and outcome == "model_staged":
+        label = "Đã lưu lựa chọn model"
     if name in (CODEX_NAME, CODEX_MODEL_NAME) and outcome == "saved_next_start":
         label = "Đã lưu, áp dụng ở kết nối App Server kế tiếp"
     subject = RESOURCE_LABELS[name] if name in (CODEX_MODEL_NAME, *WORKFLOWS) else f"Key {name}"
