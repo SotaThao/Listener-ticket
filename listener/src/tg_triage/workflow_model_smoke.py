@@ -165,11 +165,13 @@ def _assistant_fixture(contract):
     source = {"message_id": 1, "text": _FIXTURE}
     if contract in ("decide", "decide_upcoming"):
         schema = assistant_contract.json_schema(upcoming=contract == "decide_upcoming")
-        instruction = "Classify the greeting as CHAT using rule R7. Return one group for source 1."
+        instruction = ("Classify the greeting as CHAT using rule R7. Return one group with message_ids [1]. "
+                       "Use an empty refs array and null for template, issue, target, relation and question.")
     else:
         snapshot = assistant._snapshot()
         schema = assistant._schema(snapshot)
-        instruction = "Group source 1 and return an empty facts object. This greeting supplies no facts."
+        instruction = ("Return one group with message_ids [1]. This greeting has no ticket facts. "
+                       "Return empty facts or only intent chat with source_ids [1].")
         if contract == "topic_facts":
             source["batch_context"] = {"id_space": "topic_ref"}
             instruction += " Source IDs are refs in this topic. Use them for grouping and citations."
@@ -184,9 +186,13 @@ def _assistant_check(content, contract, snapshot):
     if not isinstance(content, str):
         return "contract_mismatch"
     if snapshot is not None:
-        facts = decode_object(content.encode("utf-8"))
-        expected = {"groups": [{"message_ids": [1], "facts": {}}]}
-        if facts == expected and assistant._proposal(content, snapshot, [1]) is not None:
+        response = decode_object(content.encode("utf-8"))
+        # A greeting may produce a grounded chat intent. No other facts are
+        # valid for this fixture, even if the production parser would drop them.
+        chat = {"intent": {"value": "chat", "source_ids": [1]}}
+        expected = ({"groups": [{"message_ids": [1], "facts": {}}]},
+                    {"groups": [{"message_ids": [1], "facts": chat}]})
+        if response in expected and assistant._proposal(content, snapshot, [1]) is not None:
             return None
     else:
         chat_id = -1000000000001
