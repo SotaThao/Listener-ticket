@@ -946,7 +946,8 @@
 
   const codexName = "codex-auth";
   const codexModelName = "codex-model";
-  const workflowNames = { "assistant-models": "Assistant", "code-repro-models": "Code Repro" };
+  const stagedCodeReproName = "code-repro-models";
+  const workflowNames = { "assistant-models": "Assistant", [stagedCodeReproName]: "Code Repro" };
   const connectionNames = { app_server: "Codex App Server", deepseek: "DeepSeek", router: "Router" };
   const workflowPickers = new Map();
   const primarySecretNames = ["gh-token", codexName, "admin-password", "telegram-session"];
@@ -1440,6 +1441,8 @@
     const busy = Boolean((payload.active_job && payload.active_job.id !== secretLastDoneId) || secretPendingId);
     const workflowsHost = $("secrets-workflow-models");
     for (const [name, title] of Object.entries(workflowNames)) {
+      // Code Repro uses the live picker below. Keep the staged name for pending jobs and history.
+      if (name === stagedCodeReproName) continue;
       if (!workflowPickers.has(name)) {
         const picker = createWorkflowPicker(name, title);
         workflowPickers.set(name, picker);
@@ -2362,7 +2365,7 @@
     const retryText = code === "locked" && Number.isFinite(retry)
       ? " Thử lại sau " + time(Date.now() / 1000 + retry) + "." : "";
     const assistant = change.name === "assistant-models";
-    const selected = assistant && secretsData?.workflow_models?.[change.name];
+    const selected = assistant ? secretsData?.workflow_models?.[change.name] : null;
     const live = selected?.app_server_live;
     const deferred = selected?.pair.primary?.connection === "app_server" && !live;
     const message = saved ? (change.action === "rollback" ? (assistant ? "Đã quay về lựa chọn trước."
@@ -2491,6 +2494,13 @@
         secretAccepted = true;
         updateSecretJob(payload.job);
       } else if (payload.error === "job_not_found" && !secretAccepted) {
+        if (codexModelChange?.name === stagedCodeReproName) {
+          finishSecretTracking();
+          codexModelChange = null;
+          setStatus($("secret-resume"), "Chưa tìm thấy thao tác cấu hình dự kiến. Xem các thao tác đã lưu trong Lịch sử.");
+          if (secretsData) renderSecretCards(secretsData);
+          return;
+        }
         secretPendingId = null;
         secretRetryId = id;
         const note = "Chưa tìm thấy thao tác. Nhập lại thông tin để gửi với cùng mã thao tác.";

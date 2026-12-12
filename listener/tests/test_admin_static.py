@@ -204,9 +204,11 @@ class AdminStaticTests(unittest.TestCase):
                          "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
     def test_workflow_model_pair_check_and_save_in_browser(self):
         for viewport in (390, 1200):
-            with self.subTest(viewport=viewport):
-                self.assertEqual(self.headless_title(viewport, CODEX_HTTP + WORKFLOW_HTTP, WORKFLOW_FLOW),
-                                 "WORKFLOW_UI_PASS")
+            for legacy_job_found in (True, False):
+                with self.subTest(viewport=viewport, legacy_job_found=legacy_job_found):
+                    fixture = "const wfLegacyFound = " + str(legacy_job_found).lower() + ";"
+                    mock = CODEX_HTTP + CODEX_MODEL_HTTP + fixture + WORKFLOW_HTTP
+                    self.assertEqual(self.headless_title(viewport, mock, WORKFLOW_FLOW), "WORKFLOW_UI_PASS")
 
     @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
                          "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
@@ -879,6 +881,9 @@ window.fetch = async (path, options = {}) => {
 
 
 WORKFLOW_HTTP = r"""
+modelExperiment.enabled = true;
+experiment.configured = true;
+experiment.helper = true;
 const wfAssistant = "assistant-models", wfRepro = "code-repro-models";
 const wfInitial = { connection: "app_server", model: "gpt-fixture", effort: null };
 const wfConnections = { app_server: { models: ["gpt-fixture"], efforts: [] },
@@ -886,10 +891,19 @@ const wfConnections = { app_server: { models: ["gpt-fixture"], efforts: [] },
 const wfStates = Object.fromEntries([wfAssistant, wfRepro].map(name => [name, {
   pair: { primary: wfInitial, fallback: null }, ref: "3".repeat(64), connections: wfConnections, staged: false
 }]));
+wfStates[wfRepro] = {
+  ...wfStates[wfRepro], staged: true,
+  pair: { primary: { ...wfInitial, model: "staged-repro-fixture" }, fallback: null }
+};
+const wfLegacy = { id: "00000000-0000-4000-8000-000000000001", name: wfRepro, action: "set" };
+sessionStorage.setItem("listener-admin.secret-job", wfLegacy.id);
+sessionStorage.setItem("listener-admin.codex-choice-job",
+  JSON.stringify({ ...wfLegacy, ref: wfStates[wfRepro].ref, digest: null }));
+let wfLegacyPolls = 0;
+const wfLegacyPending = { ...publicJob(wfLegacy, "verifying", null, "pending"), stored: false };
 const wfPosts = [];
 let wfJob;
 let wfFailure = null;
-let wfReproAvailable = false;
 let wfHoldCheck = true;
 let wfPreviousRef = null;
 const wfOriginalFetch = window.fetch;
@@ -897,9 +911,14 @@ window.fetch = async (path, options = {}) => {
   const reply = (status, data) => new Response(JSON.stringify(data), { status });
   if (path === "/api/secrets") {
     const payload = await (await wfOriginalFetch(path, options)).json();
-    const states = wfReproAvailable ? wfStates : { [wfAssistant]: wfStates[wfAssistant] };
-    return reply(200, { ...payload, workflow_models: states,
+    return reply(200, { ...payload, workflow_models: wfStates,
+      active_job: wfLegacyFound && wfLegacyPolls < 2 ? wfLegacyPending : null,
       previous: { ...payload.previous, [wfAssistant]: { available: Boolean(wfPreviousRef), ref: wfPreviousRef } } });
+  }
+  if (path === "/api/secrets/jobs/" + wfLegacy.id) {
+    if (!wfLegacyFound) return reply(404, { error: "job_not_found" });
+    if (++wfLegacyPolls < 2) return reply(200, { job: wfLegacyPending });
+    return reply(200, { job: { ...publicJob(wfLegacy, "done", "model_staged", "verified"), stored: true } });
   }
   const route = /^\/api\/secrets\/(assistant-models|code-repro-models)(?:\/(check|rollback))?$/.exec(path);
   if (route) {
@@ -951,12 +970,17 @@ function submitWorkflow(name, action) {
   wf(name, action).click();
 }
 async function workflowsUI() {
-  await untilWorkflow(() => wf(wfAssistant, "primary") && wf(wfRepro, "primary"), "workflow forms");
-  assertFlow(!wf(wfAssistant, "fallback").value && !wf(wfRepro, "fallback").value, "optional fallback");
-  const reproCard = wf(wfRepro, "title").closest("section");
-  assertFlow(reproCard.textContent.includes("Chưa đọc được cấu hình") && wf(wfRepro, "submit").disabled,
-    "unavailable workflow must remain visible");
-  wfReproAvailable = true;
+  await untilWorkflow(() => wf(wfAssistant, "primary") && wf("codex-model", "current")?.textContent === defaultModel,
+    "Assistant and active Code Repro forms");
+  assertFlow(!wf(wfAssistant, "fallback").value, "optional fallback");
+  assertFlow(!wf(wfRepro, "title") && !wf("codex-model", "form").hidden
+    && document.querySelectorAll("#secrets-code-repro section").length === 1,
+    "Code Repro must show only the active picker, even with a staged selection");
+  const legacyResult = wfLegacyFound ? "Đã chạy thử và lưu cấu hình dự kiến" : "Xem các thao tác đã lưu trong Lịch sử";
+  await untilWorkflow(() => document.getElementById("secret-resume").textContent.includes(legacyResult),
+    "legacy Code Repro job result");
+  assertFlow(!sessionStorage.getItem("listener-admin.secret-job") && !wf("codex-model", "fields").disabled
+    && wfPosts.length === 0, "legacy job blocked the live picker or was resent");
   const alias = "cx/Exact.Custom";
   setField(wfAssistant, "primary", "manual");
   setField(wfAssistant, "primary-connection", "router");
@@ -992,7 +1016,8 @@ async function workflowsUI() {
   assertFlow(summary.textContent === "Cấu hình dự kiến"
     && wf(wfAssistant, "note").textContent.includes("Socket của Listener chưa được kiểm tra"), "staged status and relay scope");
   assertFlow(wfStates[wfAssistant].pair.primary.model === alias && wfStates[wfAssistant].pair.fallback === null
-    && wf(wfRepro, "primary").value === "app_server " + wfInitial.model, "isolated save");
+    && !wf(wfRepro, "title") && wf("codex-model", "current").textContent === defaultModel
+    && wf("codex-model", "effort").value === "", "isolated save");
 
   // The draft is valid, so Enter would submit Save if the password still acted like a Save field.
   setField(wfAssistant, "primary", "router cx/catalog");
