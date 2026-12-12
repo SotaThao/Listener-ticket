@@ -170,8 +170,17 @@ def _assistant_fixture(contract):
     else:
         snapshot = assistant._snapshot()
         schema = assistant._schema(snapshot)
+        facts = schema["properties"]["groups"]["items"]["properties"]["facts"]["properties"]
+        # Extraction shares the text-field schema across fields. Copy the
+        # intent branch so the synthetic constraint applies only to that field.
+        intent = facts["intent"]
+        fields = intent["properties"]
+        facts["intent"] = {**intent, "properties": {
+            **fields, "value": {**fields["value"], "enum": ["chat"]},
+        }}
         instruction = ("Return one group with message_ids [1]. This greeting has no ticket facts. "
-                       "Return empty facts or only intent chat with source_ids [1].")
+                       "Omit all facts, or set them to null if required. The only allowed non-null fact "
+                       'is intent with the exact value "chat" and source_ids [1].')
         if contract == "topic_facts":
             source["batch_context"] = {"id_space": "topic_ref"}
             instruction += " Source IDs are refs in this topic. Use them for grouping and citations."

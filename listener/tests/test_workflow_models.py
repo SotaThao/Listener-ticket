@@ -485,6 +485,36 @@ class WorkflowAdapterTests(SecretFixture):
         self.assertEqual(smoke.app_server_check("decide", "different-model", None, 60, 8,
                                                connection=connection, workspace=WORKSPACE), "model_mismatch")
 
+    def test_app_server_facts_probe_constrains_intent_on_wire_and_keeps_validation(self):
+        cases = (({}, None),
+                 ({"intent": {"value": "chat", "source_ids": [1]}}, None),
+                 ({"intent": {"value": "greeting", "source_ids": [1]}}, "contract_mismatch"),
+                 ({"intent": {"value": "chat", "source_ids": [2]}}, "contract_mismatch"))
+        for contract in ("facts", "topic_facts"):
+            for facts, expected in cases:
+                with self.subTest(contract=contract, facts=facts):
+                    response = {"groups": [{"message_ids": [1], "facts": facts}]}
+                    client, peer = socket.socketpair()
+                    with client, peer:
+                        server = FakeAppServer(peer, [{"text": json.dumps(response)}])
+                        server.start()
+                        try:
+                            result = smoke.app_server_check(contract, MODEL, "low", 60, 8,
+                                                            connection=lambda: closing(client), workspace=WORKSPACE)
+                        finally:
+                            client.close()
+                            server.release.set()
+                            server.join(2)
+                    self.assertEqual(result, expected)
+                    turn, = server.sent("turn/start")
+                    group = turn["outputSchema"]["properties"]["groups"]["items"]["properties"]
+                    intent, null = group["facts"]["properties"]["intent"]["anyOf"]
+                    self.assertEqual(intent["properties"]["value"], {"type": "string", "enum": ["chat"]})
+                    self.assertEqual(null, {"type": "null"})
+                    work, _ = group["facts"]["properties"]["work"]["anyOf"]
+                    self.assertEqual(work["properties"]["value"], {"type": "string"})
+                    self.assertEqual(turn["effort"], "low")
+
     def test_noncanonical_app_server_profile_is_unavailable_before_child(self):
         config, _ = load_secrets_setup(self.config)
         app = replace(config.code_repro.app_server, socket="/run/other.sock")
