@@ -1,0 +1,11 @@
+[Unit]
+Description=Schedule Telegram Triage Code Sync
+
+[Timer]
+OnCalendar=*-*-* 00/8:00:00
+Persistent=true
+RandomizedDelaySec=10min
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

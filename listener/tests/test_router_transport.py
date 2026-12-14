@@ -168,7 +168,7 @@ class RouterTransportTests(unittest.TestCase):
     def test_http_error_mapping_and_safe_messages(self):
         for status, kind in [(401, "auth"), (403, "auth"), (408, "transient"),
                              (500, "transient"), (503, "transient"), (599, "transient"),
-                             (429, "rate_limited"), (413, "too_large"), (404, "schema")]:
+                             (429, "rate_limited"), (413, "too_large"), (404, "unsupported")]:
             with self.subTest(status=status):
                 response = Response(KEY.encode(), status)
                 self.assert_kind(kind, lambda: self.call(Opener(response)))

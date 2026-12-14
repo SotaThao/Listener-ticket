@@ -1,6 +1,7 @@
 """One rotation transaction for CLI and the socket worker."""
 
 from dataclasses import dataclass, field, replace
+from contextlib import nullcontext
 from datetime import datetime, timezone
 import re
 import subprocess
@@ -8,9 +9,12 @@ import threading
 import time
 from uuid import uuid4
 
+from .codex_auth import validate_auth_json
+from .codex_model import CODEX_MODEL_NAME
+from .workflow_models import WORKFLOWS
 from .config import ConfigError
 from .secret_ipc import RemoteError
-from .secrets_store import AuditError, SecretError, format_value, parse_expiry
+from .secrets_store import CODEX_NAME, AuditError, SecretError, format_value, parse_expiry
 
 BOT_UNIT = "tg-triage"
 ADMIN_UNIT = "tg-triage-admin"
@@ -19,6 +23,10 @@ STOP_TIMEOUT = 180
 START_TIMEOUT = 60
 SHOW_TIMEOUT = 60
 IPC_SHOW_TIMEOUT = 1.5
+_ACTIVE_CODEX_APP_UNITS = (
+    "systemctl", "list-units", "tg-triage-codex-app@*.service",
+    "--state=active,activating,deactivating,reloading", "--no-legend", "--plain", "--no-pager",
+)
 _JOURNAL_TIMEOUT = 60
 _JOURNAL_CHUNK = 64 * 1024
 _UNIT_PROPERTIES = ("MainPID", "NRestarts", "ActiveState", "SubState", "InvocationID", "Job")
@@ -99,14 +107,16 @@ def _scan_journal(command, timeout):
 
 def health_command(argv, *, timeout=None):
     tool, verb = argv[:2]
+    list_codex_units = tuple(argv) == _ACTIVE_CODEX_APP_UNITS
     if tool == "systemctl":
-        if argv[2] not in (BOT_UNIT, ADMIN_UNIT) or verb not in ("show", "stop", "start"):
+        if not list_codex_units and (argv[2] not in (BOT_UNIT, ADMIN_UNIT) or verb not in ("show", "stop", "start")):
             raise ValueError("unexpected systemd operation")
         command = ["/usr/bin/systemctl", *argv[1:]]
         if verb in ("stop", "start"):
             command.append("--job-mode=fail")
         if timeout is None:
-            timeout = {"stop": STOP_TIMEOUT, "start": START_TIMEOUT, "show": SHOW_TIMEOUT}[verb]
+            timeout = {"stop": STOP_TIMEOUT, "start": START_TIMEOUT, "show": SHOW_TIMEOUT,
+                       "list-units": IPC_SHOW_TIMEOUT}[verb]
     elif tool == "journalctl" and verb == "-u" and argv[2] in (BOT_UNIT, ADMIN_UNIT):
         command = ["/usr/bin/journalctl", *argv[1:]]
         timeout = _JOURNAL_TIMEOUT if timeout is None else timeout
@@ -121,7 +131,19 @@ def health_command(argv, *, timeout=None):
         raise TimeoutError("unit query or transition timed out") from None
     except subprocess.SubprocessError:
         raise OSError("unit query or transition failed") from None
+    if list_codex_units and result.stderr.strip():
+        raise OSError("unit query did not return a clean list")
     return result.stdout
+
+
+def codex_app_smoke_blocked(run=None):
+    """Allow a smoke only after a successful, empty active-instance query."""
+    run = health_command if run is None else run
+    try:
+        output = run(list(_ACTIVE_CODEX_APP_UNITS))
+    except _PROCESS_ERRORS:
+        return True
+    return not isinstance(output, str) or bool(output.strip())
 
 
 def unit_status(unit, run=health_command):
@@ -217,6 +239,12 @@ def expiry_for(name, expires_at):
         raise ConfigError(f"{name}: bad_format (expected --expires YYYY-MM-DD)") from None
 
 
+class VerifyFailed(ConfigError):
+    def __init__(self, check):
+        super().__init__(check)
+        self.check = check
+
+
 def prepare(name, value, scope, expires_at, *, verify=None):
     expiry = expiry_for(name, expires_at)
     candidate = format_value(name, value, scope)
@@ -254,8 +282,63 @@ def _restart(unit, restart, phase, *, expected=None, recovery=None):
         return Health("blocked"), False
 
 
+def _codex_outcome(result):
+    code = result.code
+    if code == "ok":
+        return Outcome("saved_next_start", stored=True, check="verified")
+    if code == "verify_failed":
+        return Outcome(code, check=result.check or "failed")
+    if code == "previous_invalid":
+        return Outcome(code, check=result.check)
+    if code == "code_repro_busy":
+        return Outcome(code)  # a live App Server session held the gate: nothing was changed
+    if code == "recovery_required":
+        return Outcome(code, error_type="CodexWriteUncertain")
+    if code in ("bad_format", "no_previous"):
+        return Outcome(code, error_type="bad_format" if code == "bad_format" else None)
+    return Outcome("write_failed_rolled_back", error_type="CodexWriteError")
+
+
+def rotate_codex(store, audit, codex, *, action, actor, value=None, progress=_noop, event_id=None):
+    """`codex-auth` for the socket worker. The token is verified and installed by a child that runs
+    as codexapp (codex_auth.py), never as a file of `store`, so there is no snapshot to restore:
+    the child changes nothing unless the new account passed. It never restarts the bot (the next
+    App Server connection uses the account), and the audit/notice line is the same as any key's.
+    Caller holds the store writer until this call (including audit) returns."""
+    event_id = event_id or str(uuid4())
+    outcome = None
+    try:
+        progress("validating")
+        if action == "set":
+            try:
+                validate_auth_json(value)
+            except SecretError as error:
+                outcome = Outcome("bad_format", error_type=error.kind)
+        if outcome is None:
+            # The child may swap the files before it answers: persist that boundary first.
+            progress("verifying", may_have_changed=True, check="pending")
+            outcome = _codex_outcome(codex.install(action, value))
+            if outcome.stored:
+                progress("saving", stored=True)
+    except OSError as error:
+        outcome = Outcome("write_failed_rolled_back", error_type=_error_name(error))
+    try:
+        progress("finalizing", result=outcome)
+        store.audit(audit, action=action, name=CODEX_NAME, actor=actor, source="ui",
+                    restart_result=_LEGACY_RESULTS.get(outcome.code, outcome.code),
+                    error_type=outcome.error_type, event_id=event_id, outcome=outcome.code)
+    except (OSError, KeyboardInterrupt) as error:
+        # An account that already changed cannot be put back from here, so a lost audit line is
+        # never reported as success: the job is latched as `recovery_required` (Jobs.finish).
+        if isinstance(error, AuditError) and error.uncertain:
+            return Outcome("recovery_required", audit_failed=True, check=outcome.check)
+        return replace(outcome, audit_failed=True)
+    return outcome
+
+
 def rotate(store, audit, *, action, name, actor, source, restart=False, validate=_noop,
-           run_restart=restart_unit, check_guard=_noop, make_candidate=None, progress=_noop, event_id=None):
+           run_restart=restart_unit, check_guard=_noop, make_candidate=None, progress=_noop, event_id=None,
+           model=None, effort=None, initial_previous=None, write_gate=nullcontext):
     """Caller holds the store writer until this call (including audit) returns."""
     event_id = event_id or str(uuid4())
     unit = ADMIN_UNIT if name == "admin-password" else BOT_UNIT
@@ -282,6 +365,7 @@ def rotate(store, audit, *, action, name, actor, source, restart=False, validate
             length=length if source != "ui" else None,
             restart_result=_LEGACY_RESULTS.get(result.code, result.code),
             error_type=result.error_type, event_id=event_id, outcome=result.code,
+            **({"model": model, "effort": effort} if name == CODEX_MODEL_NAME else {}),
         )
 
     try:
@@ -292,17 +376,26 @@ def rotate(store, audit, *, action, name, actor, source, restart=False, validate
                 length, check = candidate.value.length, candidate.check
             except SecretError as error:
                 outcome = Outcome("bad_format", error_type=error.kind)
+            except VerifyFailed as error:
+                outcome = Outcome("verify_failed", check=error.check)
             except ConfigError:
                 outcome = Outcome("verify_failed", check="failed")
         if outcome is None:
-            check_guard()
-            progress("saving", may_have_changed=True, check=check)
-            if action == "set":
-                snapshot = store.set(name, candidate.value, actor=actor, source=source, expires_at=candidate.expires_at)
-                del candidate
-            else:
-                snapshot, length = store.rollback(name, actor=actor, source=source)
-            progress("saving", stored=True)
+            with write_gate():
+                guarded = check_guard()
+                if name == CODEX_MODEL_NAME and action == "rollback" and guarded is not None:
+                    model, effort = guarded
+                progress("saving", may_have_changed=True, check=check)
+                if action == "set":
+                    options = {} if initial_previous is None else {"initial_previous": initial_previous}
+                    snapshot = store.set(name, candidate.value, actor=actor, source=source,
+                                         expires_at=candidate.expires_at, **options)
+                    del candidate
+                else:
+                    snapshot, length = store.rollback(name, actor=actor, source=source)
+                progress("saving", stored=True)
+    except VerifyFailed as error:
+        outcome = Outcome("verify_failed", check=error.check)
     except RemoteError as error:
         outcome = Outcome(error.code)
     except SecretError as error:
@@ -352,7 +445,7 @@ def rotate(store, audit, *, action, name, actor, source, restart=False, validate
                             else:
                                 outcome = Outcome("rollback_restart_failed", interrupted=interrupted)
     if outcome is None:
-        outcome = Outcome("saved_next_start", stored=True)
+        outcome = Outcome("model_staged" if name in WORKFLOWS else "saved_next_start", stored=True)
     outcome = replace(outcome, check=outcome.check or check)
     try:
         commit(outcome)

@@ -24,6 +24,9 @@ MAX_PENDING_RUNS = 500
 THREAD_LOOKBACK_DAYS = 30
 THREAD_LOOKUP_LIMIT = 500
 DROP_WARNING_SECONDS = 60
+# Code Repro runs are written by code_repro_trace as their own admin thread, never joined to intake.
+PHASE_CODE_REPRO = 'code_repro'
+FINAL_STATE_CODE_REPRO = 'CODE_REPRO'
 _JSON_STRING = re.compile(r'"(?:[^"\\]|\\.)*"')
 _CAPTURE_QUOTED = re.compile(r'"(?:[^"\\]|\\.)*(?P<end>"|\\?\Z)', re.DOTALL)
 
@@ -107,6 +110,27 @@ def init_store(connection):
         cached_tokens INTEGER NOT NULL DEFAULT 0, reasoning_text TEXT, content_text TEXT,
         tool_calls_json TEXT, error_class TEXT, schema_error_kind TEXT,
         PRIMARY KEY(run_id, seq))''')
+    # Additive and idempotent: the provider that actually ran each call. Rows written before this column
+    # exist stay NULL; readers derive a display label from the link (`call_provider_label`).
+    columns = {row[1] for row in connection.execute('PRAGMA table_info(classification_model_calls)')}
+    if 'provider' not in columns:
+        connection.execute('ALTER TABLE classification_model_calls ADD COLUMN provider TEXT')
+
+
+# Link names that identify their provider on rows written before `provider` existed.
+_LEGACY_LINK_PROVIDERS = {'deepseek': 'deepseek', 'codex_app_server': 'app_server', 'app_server': 'app_server'}
+
+
+def call_provider_label(provider, link):
+    """What to show for a model call: its stored provider, else a label derived from the link.
+
+    Old rows have no provider. The retired router links (`gemini`, `gpt`, `router`, ...) show `router`; a
+    link that already names its provider keeps that name; the host's own pre-read (`listener`) has none."""
+    if provider:
+        return provider
+    if link == 'listener':
+        return None
+    return _LEGACY_LINK_PROVIDERS.get(link, 'router')
 
 
 def _failed(error):
@@ -141,7 +165,7 @@ def record_recent_append_outcome(store, plan, *, status, reason, ticket_ref=None
                     return
                 group['execution'] = dict(status=status, reason=reason)
                 group['ticket_ref'] = ticket_ref
-                if len(groups) == 1 and status != 'appended':
+                if len(groups) == 1 and status not in ('appended', 'deferred'):
                     code = 'guard_target' if status == 'blocked' else reason
                     connection.execute("""UPDATE classification_runs
                         SET outcomes_json=?, final_state='HOLD', decision_rule=?, error_class=? WHERE run_id=?""",
@@ -237,7 +261,9 @@ def topic_fingerprint(topic_id, ref_sources):
 
 
 def find_thread(store, chat_id, *, reply_to_ids=(), topic_id=None, ticket_ref=None):
-    """Match at most 500 recent runs in this chat and resolve the thread root."""
+    """Match at most 500 recent runs in this chat and resolve the thread root.
+
+    Code Repro runs are excluded: they form their own thread per job."""
     try:
         replies = set(_ids(reply_to_ids))
         if not replies and topic_id is None and ticket_ref is None:
@@ -250,10 +276,12 @@ def find_thread(store, chat_id, *, reply_to_ids=(), topic_id=None, ticket_ref=No
             rows = store.connection.execute('''SELECT run_id, log_thread_id, message_ids,
                 (topic_id=:topic OR ticket_ref=:ticket OR ticket_ref GLOB :pattern) AS linked
                 FROM (SELECT run_id, log_thread_id, message_ids, topic_id, ticket_ref, created_at
-                      FROM classification_runs WHERE chat_id=:chat ORDER BY run_id DESC LIMIT :limit)
+                      FROM classification_runs WHERE chat_id=:chat AND phase<>:repro
+                      ORDER BY run_id DESC LIMIT :limit)
                 WHERE created_at>=:cutoff
                 ORDER BY run_id DESC''', dict(topic=topic_id, ticket=ticket_ref,
-                    pattern=ticket_pattern, chat=chat_id, cutoff=cutoff, limit=THREAD_LOOKUP_LIMIT)).fetchall()
+                    pattern=ticket_pattern, chat=chat_id, cutoff=cutoff, limit=THREAD_LOOKUP_LIMIT,
+                    repro=PHASE_CODE_REPRO)).fetchall()
         for run_id, root, encoded, linked in rows:
             if linked or (replies and replies.intersection(json.loads(encoded))):
                 return run_id if root is None else root
@@ -588,13 +616,13 @@ def record_tool_call(store, run_id, seq, tool, args_json=None, result_bytes=0, l
 def record_model_call(store, run_id, seq, *, link, started_at, model=None, latency_ms=0,
                       timeout_s=None, finish_reason=None, prompt_tokens=0, completion_tokens=0,
                       reasoning_tokens=None, cached_tokens=0, reasoning_text=None, content_text=None,
-                      tool_calls_json=None, error_class=None, schema_error_kind=None):
+                      tool_calls_json=None, error_class=None, schema_error_kind=None, provider=None):
     """Store one model attempt with caller-redacted text, on a best-effort basis."""
     try:
         values = (run_id, seq, link, model, started_at, latency_ms, timeout_s, finish_reason, prompt_tokens,
                   completion_tokens, reasoning_tokens, cached_tokens, bounded_text(reasoning_text),
                   bounded_text(content_text), bounded_text(tool_calls_json), _code(error_class),
-                  _code(schema_error_kind))
+                  _code(schema_error_kind), _code(provider))
         with store._lock:
             if store.connection.in_transaction:
                 LOG.warning('Classification accounting skipped: active transaction')
@@ -603,7 +631,8 @@ def record_model_call(store, run_id, seq, *, link, started_at, model=None, laten
                 store.connection.execute('''INSERT INTO classification_model_calls
                     (run_id,seq,link,model,started_at,latency_ms,timeout_s,finish_reason,prompt_tokens,
                      completion_tokens,reasoning_tokens,cached_tokens,reasoning_text,content_text,
-                     tool_calls_json,error_class,schema_error_kind) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+                     tool_calls_json,error_class,schema_error_kind,provider)
+                     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
                     values)
     except Exception as failure:
         _failed(failure)

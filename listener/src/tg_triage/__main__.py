@@ -7,6 +7,7 @@ import http.client
 import json
 import logging
 import os
+import socket
 import subprocess
 import sys
 import time
@@ -17,11 +18,12 @@ from pathlib import Path
 from . import assistant_pack, secret_rotation, secret_verify, secrets_store
 from .attachments import GhCliUploader
 from .classifier import load_prompt
+from .codex_model import CODEX_MODEL_NAME
 from .config import (ConfigError, load_admin_config, load_config, load_database_path,
                      load_secrets_setup)
 from .decision_rules import RulesError, RulesSnapshot
 from .rules_pending_store import RulesHalt, check_before_recovery
-from .github_issues import GitHubIssues
+from .github_issues import GitHubError, GitHubIssues
 from .pipeline import Pipeline
 from .provider import build_provider
 from .store import Store
@@ -76,6 +78,8 @@ def _checked_config(path, *, environ=None, warn_legacy=None):
 
 
 def _secret_name(value):
+    if value in (secrets_store.CODEX_NAME, CODEX_MODEL_NAME):
+        raise argparse.ArgumentTypeError(f"manage {value} in the admin UI")
     if value not in secrets_store.CATALOG:
         raise argparse.ArgumentTypeError("unknown secret name; see secrets status")
     return value
@@ -380,6 +384,8 @@ def main(argv=None) -> int:
                 store.close()
             return 0
         if args.command == "check-config":
+            from .codex_model import effective_model
+
             def warn_legacy(name):
                 command = "secrets set model-key.json" if name in secrets_store.MODEL_ENV_OVERRIDES else "secrets migrate"
                 print(f"WARNING: {name}: legacy declaration ignored; use {command}", file=sys.stderr)
@@ -395,7 +401,27 @@ def main(argv=None) -> int:
             result['templates'] = {'fingerprint': templates.fingerprint}
             if decision_rules is not None:
                 result['rules'] = {'fingerprint': decision_rules.fingerprint}
+            app = config.code_repro.app_server
+            choice = effective_model(app, secrets_store.SecretsStore(config.secrets))
+            app_result = result["code_repro"]["app_server"]
+            app_result.update(effective_model=choice.model, model_source=choice.source,
+                              effective_effort=choice.effort, effort_source=choice.effort_source,
+                              model_override_state=choice.state)
+            if choice.state not in ("none", "ok"):
+                print(f"WARNING: code_repro.app_server model override {choice.state}; using default",
+                      file=sys.stderr)
+            problem = None
+            if config.code_repro.transport == "app_server":
+                has_unix = hasattr(socket, "AF_UNIX")
+                app_result.update(socket_exists=os.path.exists(app.socket), af_unix=has_unix)
+                if config.code_repro.enabled and not has_unix:
+                    problem = "code_repro.transport: app_server needs AF_UNIX, which this platform lacks"
+                elif config.code_repro.enabled and not app_result["socket_exists"]:
+                    problem = f"code_repro.app_server.socket: {app.socket} does not exist"
             print(json.dumps(result, ensure_ascii=False, indent=2))
+            if problem is not None:
+                print(f"ConfigError: {problem}", file=sys.stderr)
+                return 2
             return 0
         if args.command == "run":
             # The shared model transport otherwise prefers a matching ambient override.
@@ -421,12 +447,17 @@ def main(argv=None) -> int:
             # Lock before opening the store: a second process must not recover
             # another process's in-flight records.
             with ProcessLock(Path(config.db_path).parent):
-                if decision_rules is not None:
-                    check_before_recovery(config.db_path)
+                check_before_recovery(config.db_path, rules_mode=decision_rules is not None,
+                                      allow_preview=config.mode == 'dry-run' and config.code_repro.enabled)
                 store = Store(config.db_path)
                 store.assistant_pack_fingerprint = pack.fingerprint if pack is not None else None
                 pipeline = None
                 try:
+                    if decision_rules is not None:
+                        from .code_repro_store import recover_orphan_jobs
+
+                        with store.transaction() as connection:
+                            recover_orphan_jobs(connection, now=store.clock())
                     if config.topic_memory_enabled or config.autonomous_enabled:
                         store.enable_topic_registry()
                     from .telegram_io import run
@@ -438,6 +469,15 @@ def main(argv=None) -> int:
                     uploader = (GhCliUploader(config.gh_repo, config.gh_token)
                                 if config.mode == "live" else None)
                     pipeline_options = {'rules_snapshot': decision_rules, 'assistant_pack': pack} if decision_rules is not None else {}
+                    if github is not None and config.code_repro.enabled:
+                        try:
+                            private_chat_allowed = github.private_creation_destination_verified() is True
+                        except GitHubError:
+                            private_chat_allowed = False
+                        if not private_chat_allowed:
+                            logging.getLogger(__name__).warning(
+                                'Private ticket destination not verified; applying TG-31 chat redaction')
+                        pipeline_options['private_chat_allowed'] = private_chat_allowed
                     pipeline = Pipeline(config, store, classifier, github, uploader=uploader, **pipeline_options)
                     asyncio.run(run(config, pipeline))
                 finally:

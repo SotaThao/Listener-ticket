@@ -54,6 +54,31 @@ class OutboxTests(Fixture, unittest.TestCase):
     def test_x2_safe_notice_copy_covers_every_terminal_outcome(self):
         self.assertEqual(set(notices.OUTCOME_LABELS), secret_ipc.OUTCOMES)
 
+    def test_saved_codex_account_applies_at_the_next_app_server_connection(self):
+        self.assertIn("áp dụng ở kết nối App Server kế tiếp", notices._text(event(name="codex-auth")))
+        self.assertIn("hiệu lực ở lần khởi động tới", notices._text(event()))
+
+    def test_model_choice_survives_audit_reconciliation_for_that_key_only(self):
+        model = "gpt-6.2-astra"
+        picked = {**event(name="codex-model"), "model": model, "effort": "high"}
+        legacy = {**event(name="codex-model"), "model": model}
+        invalid_effort = {**event(name="codex-model"), "model": model, "effort": SENTINEL}
+        invalid_model = {**event(name="codex-model"), "model": "bad/path", "effort": "high"}
+        other = {**event(), "model": SENTINEL, "effort": "high"}
+        self.audit_rows(picked, legacy, invalid_effort, invalid_model, other)
+        notices.reconcile(self.audit, self.cursor, self.outbox)
+        cases = ((picked, model, "high", f"({model} · high)"), (legacy, model, None, f"({model})"),
+                 (invalid_effort, model, None, f"({model})"), (invalid_model, None, None, None),
+                 (other, None, None, None))
+        for original, expected_model, expected_effort, label in cases:
+            path = self.outbox / (original["event_id"] + ".json")
+            published = notices._read_event(path, notices._tglistener_gid() if os.name == "posix" else None)
+            self.assertEqual((published.get("model"), published.get("effort")), (expected_model, expected_effort))
+            self.assertNotIn(SENTINEL, notices._text(published))
+            self.assertNotIn("bad/path", notices._text(published))
+            if label:
+                self.assertIn(label, notices._text(published))
+
     def test_x2_reconcile_legacy_and_durable_event_after_publication_fault(self):
         queued = event(name="admin-password")
         self.audit_rows({"name": "gh-token", "length": 9}, {

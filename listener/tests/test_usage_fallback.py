@@ -6,6 +6,7 @@ in-memory or temporary. No test here may reach the real network."""
 import base64
 import json
 import os
+import sqlite3
 import tempfile
 import unittest
 from dataclasses import replace
@@ -243,7 +244,7 @@ class FallbackTests(ProviderBase):
         self.assertNotIn("example.com", dump)
         columns = [r[1] for r in self.store.connection.execute("PRAGMA table_info(model_usage)")]
         self.assertEqual(columns, ["id", "ts", "provider", "model", "role", "outcome", "prompt_tokens",
-                                   "completion_tokens", "cache_hit_tokens", "latency_ms", "cost"])
+                                   "completion_tokens", "cache_hit_tokens", "latency_ms", "cost", "effort"])
 
 
 class UsageSinkTests(unittest.TestCase):
@@ -296,6 +297,35 @@ class PricingTests(unittest.TestCase):
 
 
 class RetentionAndConfigTests(unittest.TestCase):
+    def test_legacy_usage_table_gains_nullable_effort_and_preserves_usage_tuples(self):
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "usage.db"
+        connection = sqlite3.connect(path)
+        try:
+            with connection:
+                connection.execute("""
+                    CREATE TABLE model_usage (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        ts REAL NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL,
+                        role TEXT NOT NULL, outcome TEXT NOT NULL,
+                        prompt_tokens INTEGER NOT NULL DEFAULT 0, completion_tokens INTEGER NOT NULL DEFAULT 0,
+                        cache_hit_tokens INTEGER NOT NULL DEFAULT 0, latency_ms INTEGER NOT NULL DEFAULT 0,
+                        cost REAL NOT NULL DEFAULT 0
+                    )
+                """)
+                connection.execute("INSERT INTO model_usage (ts, provider, model, role, outcome)"
+                                   " VALUES (1, 'router', 'm', 'repro', 'ok')")
+        finally:
+            connection.close()
+        store = Store(path)
+        self.addCleanup(store.close)
+        store.record_model_usage(2, "app_server", "m", "repro", "ok", effort="medium")
+        self.assertEqual([None, "medium"], [row[0] for row in store.connection.execute(
+            "SELECT effort FROM model_usage ORDER BY id")])
+        self.assertEqual(store.model_usage_since(0), [
+            (1.0, "router", "m", "repro", "ok", 0, 0, 0, 0.0),
+            (2.0, "app_server", "m", "repro", "ok", 0, 0, 0, 0.0),
+        ])
+
     def test_rows_older_than_90_days_are_pruned_and_the_table_is_additive(self):
         store = Store(":memory:")
         self.addCleanup(store.close)

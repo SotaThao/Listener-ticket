@@ -9,11 +9,14 @@ from dataclasses import dataclass
 from types import MappingProxyType
 
 
-LINKS = ("gemini", "gpt", "deepseek")
+# Classification links, in order. Old rows and logs may still name "gemini" or "gpt" (the retired
+# 9router pair); readers keep accepting those names, nothing new is written under them.
+LINKS = ("app_server", "deepseek")
 ACTIONS: Mapping[str, str] = MappingProxyType({
     "transient": "next_link",
-    "rate_limited": "next_link",
+    "rate_limited": "next_link+open_breaker_rate_limited",
     "auth": "next_link+open_breaker_auth",
+    "unsupported": "next_link+open_breaker_unsupported",
     "schema": "repair_once_then_next",
     "truncated": "repair_once_then_next",
     "too_large": "next_link",
@@ -23,7 +26,13 @@ ACTIONS: Mapping[str, str] = MappingProxyType({
 
 
 class CircuitBreaker:
-    """One link's failure window and exclusive half-open probe."""
+    """One link's failure window and exclusive half-open probe.
+
+    ``auth`` and ``unsupported`` open it for ``auth_open_s``; ``rate_limited`` opens it for ``open_s`` at
+    once (the provider already said no, so waiting for three more answers only burns quota); other
+    transient failures need ``threshold`` of them inside ``window_s``. Callers do not record failures
+    that are not evidence about the link: a busy token-refresh gate (``gate_busy``), a refusal by the
+    shared quota (``quota_blocked``), an oversize request or a local cancel."""
 
     def __init__(self, name, *, clock, threshold=3, window_s=300,
                  open_s=900, auth_open_s=3600):
@@ -77,11 +86,16 @@ class CircuitBreaker:
 
     def record_failure(self, kind):
         state = self.state
-        if kind == "auth":
+        if kind in ("auth", "unsupported"):
             self._open(self._auth_open_s)
+        elif kind == "rate_limited":
+            # The server's usage limit is one shared cooldown (`open_s`, the same 900 s the shared quota waits),
+            # also when the half-open probe meets it again: doubling here would keep this link shut for a further
+            # 900 s after the quota is free again.
+            self._open(self._open_s)
         elif state == "half_open":
             self._open(min(self._cooldown * 2, 14400))
-        elif state == "closed" and kind in ("transient", "rate_limited"):
+        elif state == "closed" and kind == "transient":
             now = self._clock()
             while self._failures and self._failures[0] <= now - self._window_s:
                 self._failures.popleft()
@@ -279,3 +293,8 @@ class DailyCap:
         return True
 
     allow = try_acquire
+
+    def has_room(self) -> bool:
+        """Would `try_acquire` succeed now? Reads only: the call is counted later, when it is really made."""
+        day = (self._clock() + self._offset_s) // 86400
+        return not self._limit or day != self._day or self._calls < self._limit

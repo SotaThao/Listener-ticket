@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import ipaddress
+import logging
 import math
 import os
 import re
@@ -15,6 +16,11 @@ from urllib.parse import urlsplit
 
 from . import rules
 from . import secrets_store as secrets
+from .code_repro_store import MAX_CRASH_ATTEMPTS
+from .code_sync_status import DEFAULT_STATUS
+from .code_tools import ALLOWED_REFS, GITHUB_REPOS, TARGETS, GitTarget
+from .codex_app_relay import EFFORT_VALUES, MODEL_RE
+from .evidence_format import EVIDENCE_MAX_BYTES
 
 
 class ConfigError(ValueError):
@@ -131,6 +137,28 @@ class AttachmentsConfig:
     max_documents_per_case: int = 5
 
 
+# `link_timeout_s` of the classification link must outlast the App Server handshake
+# (codex_app_server._INITIALIZE_S; a test keeps the two equal) and fit the turn deadline.
+APP_SERVER_MIN_LINK_S = 25
+APP_SERVER_MAX_LINK_S = 180
+
+
+@dataclass(frozen=True)
+class AssistantAppServerConfig:
+    """`[assistant.app_server]`: the classification (decide) link over the Codex App Server.
+
+    It shares the relay socket, the workspace and the OAuth account with `[code_repro.app_server]`;
+    only the model, the link budget, the image cap and the call cap are its own. `daily_cap` counts
+    this link's calls (0 = off). `model` is required when `authority = "decide"`; for the propose, shadow and
+    topic_ref turns an explicit `model` makes the App Server their primary link (an empty one leaves them
+    on the consented DeepSeek fallback only)."""
+
+    model: str = ''
+    link_timeout_s: float = 120
+    max_images: int = 4
+    daily_cap: int = 0
+
+
 @dataclass(frozen=True)
 class AssistantConfig:
     retention_days: int = 90
@@ -156,6 +184,77 @@ class AssistantConfig:
     append_confidence: float = 0.8
     pack_mode: str = 'full'
     max_rule_lookups: int = 6
+    app_server: AssistantAppServerConfig = field(default_factory=AssistantAppServerConfig)
+
+
+@dataclass(frozen=True)
+class CodeReproBoardConfig:
+    enabled: bool = False
+    owner: str = "SotaThao"
+    owner_type: str = "user"
+    number: int = 1
+    field: str = "Status"
+    todo: str = "Todo"
+    define: str = "Define"
+
+
+REPRO_TRANSPORTS = ("router", "app_server")
+# A turn of the App Server adapter may use up to this long (codex_app_server._TURN_TIMEOUT_S; a test
+# keeps the two equal). A case must outlast two turns, so case_timeout_s lies in (110, 900].
+APP_SERVER_TURN_BUDGET_S = 55
+MIN_CASE_TIMEOUT_S = 2 * APP_SERVER_TURN_BUDGET_S
+MAX_CASE_TIMEOUT_S = 900
+
+
+@dataclass(frozen=True)
+class CodeReproAppServerConfig:
+    """Codex App Server transport for Code Repro. `socket` and `workspace` belong to the Linux host
+    that runs the bot, so they are POSIX paths. `model` is the default in the approved `models`."""
+
+    socket: str = "/run/tg-triage-codex-app/app.sock"
+    workspace: str = "/var/lib/tg-triage-codex-workspace"
+    model: str = ""
+    case_timeout_s: float = 135
+    max_turns: int = 8
+    max_images: int = 2
+    models: tuple[str, ...] = ()
+    effort: str | None = None
+    efforts: tuple[str, ...] = ()
+
+    def __post_init__(self):
+        if not self.models:
+            object.__setattr__(self, "models", (self.model,))
+        if self.effort is not None and not self.efforts:
+            object.__setattr__(self, "efforts", (self.effort,))
+
+
+def _default_repro_repos() -> tuple[GitTarget, ...]:
+    return tuple(GitTarget(name, Path("/data/repos") / GITHUB_REPOS[name].split("/")[1],
+                           GITHUB_REPOS[name], ALLOWED_REFS[name]) for name in TARGETS)
+
+
+@dataclass(frozen=True)
+class CodeReproConfig:
+    enabled: bool = False
+    catalog_path: str = ""
+    catalog_sha256: str = ""
+    knowledge_config: str = ""
+    knowledge_code_dir: str = ""
+    knowledge_sha: str = ""
+    knowledge_pack_path: str = ""
+    knowledge_pack_sha256: str = ""
+    sync_status: str = DEFAULT_STATUS
+    sync_stale_after_h: float = 16
+    models: tuple[str, ...] = ("cx/gpt-6.1-sol", "ag/gemini-3.8-flash-medium")
+    model_call_timeout_s: float = 120
+    tool_call_timeout_s: float = 30
+    stall_rounds: int = 6
+    max_crash_attempts: int = MAX_CRASH_ATTEMPTS
+    evidence_max_bytes: int = EVIDENCE_MAX_BYTES
+    repos: tuple[GitTarget, ...] = field(default_factory=_default_repro_repos)
+    board: CodeReproBoardConfig = field(default_factory=CodeReproBoardConfig)
+    transport: str = "router"
+    app_server: CodeReproAppServerConfig = field(default_factory=CodeReproAppServerConfig)
 
 
 @dataclass(frozen=True)
@@ -201,11 +300,14 @@ class Config:
     admin: AdminConfig | None = field(default=None, repr=False)
     secrets: secrets.SecretPaths = field(default_factory=secrets.SecretPaths)
     required_secrets: frozenset[str] = frozenset()
+    code_repro: CodeReproConfig = field(default_factory=CodeReproConfig)
+    source_path: Path | None = field(default=None, repr=False, compare=False)
 
     def redacted(self) -> dict:
         result = asdict(self)
         result.pop("admin")
         result.pop("required_secrets")
+        result.pop("source_path")
         result["secrets"] = {"dir": str(self.secrets.dir), "audit_log": str(self.secrets.audit_log)}
         if self.admin is not None:
             result["admin"] = {"bind": self.admin.bind, "configured": self.admin.configured}
@@ -224,6 +326,10 @@ class Config:
         if self.assistant.github_token_file or self.assistant.github_repos:
             result['assistant']['github_repos'] = list(self.assistant.github_repos)
             result['assistant']['github_token_configured'] = bool(self.assistant.github_token)
+        result["code_repro"]["repos"] = {
+            repo.name: {"path": repo.path.as_posix(), "github": repo.github, "ref": repo.ref}
+            for repo in self.code_repro.repos
+        }
         for key in ("api_hash", "gh_token"):
             result[key] = {"length": len(getattr(self, key))}
         result["api_id"] = {"length": len(str(self.api_id))}
@@ -272,12 +378,12 @@ def _number(value, name, minimum, maximum=None):
     return float(value)
 
 
-def assistant_models(models):
+def assistant_models(models, *, field_name='assistant.models'):
     """Shared model allowlist validation for startup and offline preflight."""
     if (not isinstance(models, list) or len(models) != 2 or any(
             not isinstance(m, str) or not re.fullmatch(r'(ag|cx)/[A-Za-z0-9_.-]+', m)
             or m.casefold().startswith('ag/claude-') for m in models)):
-        raise ConfigError('assistant.models: expected two allowed ag/cx models')
+        raise ConfigError(f'{field_name}: expected two allowed ag/cx models')
     return tuple(models)
 
 
@@ -372,11 +478,18 @@ def _required_secrets(data, mode, *, include_admin):
     proxy = _optional_table(telegram, "proxy")
     model = _optional_table(data, "model")
     assistant = _optional_table(data, "assistant")
+    code_repro = _optional_table(data, "code_repro")
     return secrets.required_names(
         mode, proxy=bool(proxy.get("host")),
         hosted=model.get("provider", "ollama") != "ollama" and model.get("cloud_consent") is True,
-        router_live=assistant.get("enabled") is True and assistant.get("mode") == "live",
+        # Classification no longer calls the router; only the Code Repro router transport (the Phase 5a
+        # rollback path) still reads the router key. It stays required for a live assistant only while that
+        # transport is in use, and is optional for Code Repro alone (a technical fallback finishes the case).
+        router_live=(assistant.get("enabled") is True and assistant.get("mode") == "live"
+                     and code_repro.get("enabled") is True
+                     and code_repro.get("transport", CodeReproConfig.transport) == "router"),
         admin=include_admin and "admin" in data,
+        app_server=code_repro.get("transport", CodeReproConfig.transport) == "app_server",
     )
 
 
@@ -439,13 +552,14 @@ def secret_model_status(model):
 def load_config(path, environ=None, *, validate_only=False, include_admin=False,
                 warn_legacy=None) -> Config:
     env = os.environ if environ is None else environ
-    data = _read_toml(path)
+    source_path = Path(path).absolute()
+    data = _read_toml(source_path)
     if warn_legacy is not None:
         for declaration in secrets.legacy_declarations(data, env):
             warn_legacy(declaration)
     if validate_only:
         # Validate the persisted TOML without probing accounts, credentials or env overrides.
-        return _parse_config(data, {}, include_admin=include_admin)
+        return replace(_parse_config(data, {}, include_admin=include_admin), source_path=source_path)
     config = _parse_config(data, env, include_admin=include_admin)
     store = secrets.SecretsStore(config.secrets)
 
@@ -457,7 +571,14 @@ def load_config(path, environ=None, *, validate_only=False, include_admin=False,
         api_hash = read("tg-api-hash")
         gh_token = read("gh-token") or ""
         proxy_secret = read("tg-proxy-secret") or ""
-        router_key = read("router-key") if config.assistant.enabled else None
+        router_key = None
+        if config.code_repro.enabled and config.code_repro.transport == "router":
+            try:
+                router_key = read("router-key")
+            except secrets.SecretError:
+                # Repro can finish with a technical fallback unless the key is required.
+                if "router-key" in config.required_secrets:
+                    raise
         # Owner decision 2026-11-27: the read-only assistant token may equal gh-token.
         assistant_token = read("assistant-github-token")
         if "model-key.json" in config.required_secrets:
@@ -468,7 +589,7 @@ def load_config(path, environ=None, *, validate_only=False, include_admin=False,
         raise ConfigError(str(error)) from None
     if (config.mode == "live" or config.gh_repo) and not valid_gh_repo(config.gh_repo):
         raise ConfigError("GH_REPO: expected owner/repo")
-    return replace(config, api_id=api_id, api_hash=api_hash, gh_token=gh_token,
+    return replace(config, api_id=api_id, api_hash=api_hash, gh_token=gh_token, source_path=source_path,
                    telegram=replace(config.telegram, proxy=replace(config.telegram.proxy, secret=proxy_secret)),
                    assistant=replace(config.assistant, router_key=router_key, github_token=assistant_token,
                                      router_key_file=str(store.path("router-key")) if router_key else "",
@@ -504,6 +625,204 @@ def _validate_model_base_url(provider, base_url):
             validate_endpoint(provider, base_url)
     except (ProviderError, TypeError, ValueError, AttributeError):
         raise ConfigError("model.base_url: invalid endpoint") from None
+
+
+def _parse_repro_app_server_models(table, transport):
+    prefix = "code_repro.app_server"
+    model = _string(table, "model", f"{prefix}.model", empty=True, default=CodeReproAppServerConfig.model)
+    if transport == "app_server" and not model:
+        raise ConfigError(f"{prefix}.model: required when code_repro.transport is app_server")
+    # The same pattern the relay applies, so no model it would refuse gets past the config check.
+    # An empty model stays valid on the router transport, where this table is unused.
+    if model and not MODEL_RE.fullmatch(model):
+        raise ConfigError(f"{prefix}.model: expected 1..128 characters from A-Z a-z 0-9 . _ : -")
+    models = (model,)
+    if "models" in table:
+        values = table["models"]
+        if not isinstance(values, list) or not 1 <= len(values) <= 8:
+            raise ConfigError(f"{prefix}.models: expected an array of 1..8 model IDs")
+        if any(not isinstance(value, str) or not MODEL_RE.fullmatch(value) for value in values):
+            raise ConfigError(f"{prefix}.models: expected model IDs using 1..128 characters from A-Z a-z 0-9 . _ : -")
+        if len(set(values)) != len(values):
+            raise ConfigError(f"{prefix}.models: duplicate model ID")
+        if model and model not in values:
+            raise ConfigError(f"{prefix}.models: must include the default model")
+        models = tuple(values)
+    effort = None
+    efforts = ()
+    effort_values = ", ".join(EFFORT_VALUES)
+    if "effort" in table:
+        effort = table["effort"]
+        if effort not in EFFORT_VALUES:
+            raise ConfigError(f"{prefix}.effort: expected one of {effort_values}")
+        efforts = (effort,)
+    if "efforts" in table:
+        values = table["efforts"]
+        if not isinstance(values, list) or not 1 <= len(values) <= len(EFFORT_VALUES):
+            raise ConfigError(f"{prefix}.efforts: expected an array of 1..{len(EFFORT_VALUES)} efforts")
+        if any(value not in EFFORT_VALUES for value in values):
+            raise ConfigError(f"{prefix}.efforts: expected values from {effort_values}")
+        if len(set(values)) != len(values):
+            raise ConfigError(f"{prefix}.efforts: duplicate effort")
+        if effort is not None and effort not in values:
+            raise ConfigError(f"{prefix}.efforts: must include the default effort")
+        efforts = tuple(values)
+    return model, models, effort, efforts
+
+
+def load_repro_app_server_choice_config(path) -> tuple[str, tuple[str, ...], str | None, tuple[str, ...]]:
+    """Reload the live choice settings for a bot already using App Server."""
+    repro = _optional_table(_read_toml(path), "code_repro")
+    return _parse_repro_app_server_models(_optional_table(repro, "app_server"), "app_server")
+
+
+def load_repro_app_server_models(path):
+    """Reload the live model settings for callers that only need the models."""
+    model, models, _, _ = load_repro_app_server_choice_config(path)
+    return model, models
+
+
+def _parse_repro_app_server(table, transport) -> CodeReproAppServerConfig:
+    """`[code_repro.app_server]`: values only. Whether the socket exists or AF_UNIX is available
+    is a host check (`check-config`, worker creation), never a parse-time one."""
+    prefix = "code_repro.app_server"
+    if table.keys() - CodeReproAppServerConfig.__dataclass_fields__.keys():
+        raise ConfigError(f"{prefix}: unknown configuration key")
+    defaults = CodeReproAppServerConfig()
+
+    def posix_path(key):
+        value = _string(table, key, f"{prefix}.{key}", default=getattr(defaults, key))
+        if not PurePosixPath(value).is_absolute():
+            raise ConfigError(f"{prefix}.{key}: expected absolute POSIX path")
+        return value
+
+    model, models, effort, efforts = _parse_repro_app_server_models(table, transport)
+    timeout = table.get("case_timeout_s", defaults.case_timeout_s)
+    _number(timeout, f"{prefix}.case_timeout_s", MIN_CASE_TIMEOUT_S, MAX_CASE_TIMEOUT_S)
+    if timeout <= MIN_CASE_TIMEOUT_S:
+        raise ConfigError(f"{prefix}.case_timeout_s: expected number above {MIN_CASE_TIMEOUT_S} "
+                          f"and at most {MAX_CASE_TIMEOUT_S}")
+    turns = _integer(table.get("max_turns", defaults.max_turns), f"{prefix}.max_turns", 3)
+    if turns > 16:
+        raise ConfigError(f"{prefix}.max_turns: expected integer 3..16")
+    images = _integer(table.get("max_images", defaults.max_images), f"{prefix}.max_images", 0)
+    if images > 4:
+        raise ConfigError(f"{prefix}.max_images: expected integer 0..4")
+    return CodeReproAppServerConfig(socket=posix_path("socket"), workspace=posix_path("workspace"),
+                                    model=model, case_timeout_s=timeout, max_turns=turns,
+                                    max_images=images, models=models, effort=effort, efforts=efforts)
+
+
+def _parse_assistant_app_server(table, *, required) -> AssistantAppServerConfig:
+    """`[assistant.app_server]`: values only; the socket and workspace come from `[code_repro.app_server]`."""
+    prefix = "assistant.app_server"
+    defaults = AssistantAppServerConfig()
+    if table.keys() - AssistantAppServerConfig.__dataclass_fields__.keys():
+        raise ConfigError(f"{prefix}: unknown configuration key")
+    model = _string(table, "model", f"{prefix}.model", empty=True, default=defaults.model)
+    if required and not model:
+        raise ConfigError(f"{prefix}.model: required when assistant.authority is decide")
+    # The same pattern the relay applies, so no model it would refuse gets past the config check.
+    if model and not MODEL_RE.fullmatch(model):
+        raise ConfigError(f"{prefix}.model: expected 1..128 characters from A-Z a-z 0-9 . _ : -")
+    timeout = table.get("link_timeout_s", defaults.link_timeout_s)
+    _number(timeout, f"{prefix}.link_timeout_s", APP_SERVER_MIN_LINK_S, APP_SERVER_MAX_LINK_S)
+    if timeout <= APP_SERVER_MIN_LINK_S:
+        raise ConfigError(f"{prefix}.link_timeout_s: expected number above {APP_SERVER_MIN_LINK_S} "
+                          f"and at most {APP_SERVER_MAX_LINK_S}")
+    images = _integer(table.get("max_images", defaults.max_images), f"{prefix}.max_images", 0)
+    if images > 4:
+        raise ConfigError(f"{prefix}.max_images: expected integer 0..4")
+    cap = _integer(table.get("daily_cap", defaults.daily_cap), f"{prefix}.daily_cap", 0)
+    return AssistantAppServerConfig(model=model, link_timeout_s=float(timeout), max_images=images, daily_cap=cap)
+
+
+_DEPRECATED_ROUTER_KEYS = ("router_base_url", "models")
+_LOG = logging.getLogger(__name__)
+
+
+def _warn_deprecated_router_keys(assistant_table, transport):
+    """Classification no longer reads these keys. They stay valid under `code_repro.transport = "router"`,
+    where Code Repro still uses them, so the warning is only for a deployment that has left the router."""
+    if transport == "app_server" and any(key in assistant_table for key in _DEPRECATED_ROUTER_KEYS):
+        _LOG.warning("assistant.router_base_url and assistant.models are deprecated: "
+                     "classification uses the Codex App Server and Code Repro no longer reads them")
+
+
+def _parse_code_repro(data: dict) -> CodeReproConfig:
+    def reject_unknown(table, allowed, name):
+        if table.keys() - allowed:
+            raise ConfigError(f"{name}: unknown configuration key")
+
+    def flag(table, name):
+        value = table.get("enabled", False)
+        if type(value) is not bool:
+            raise ConfigError(f"{name}.enabled: expected true or false")
+        return value
+
+    def path(table, key, name, default, *, empty=False):
+        value = _string(table, key, name, default=default, empty=empty)
+        if value and not (PurePosixPath(value).is_absolute() or Path(value).is_absolute()):
+            raise ConfigError(f"{name}: expected absolute path")
+        return value
+
+    table = _optional_table(data, "code_repro")
+    reject_unknown(table, CodeReproConfig.__dataclass_fields__.keys(), "code_repro")
+    repos_table = _optional_table(table, "repos")
+    reject_unknown(repos_table, set(TARGETS), "code_repro.repos")
+    repos = []
+    for target in _default_repro_repos():
+        values = _optional_table(repos_table, target.name)
+        name = f"code_repro.repos.{target.name}"
+        reject_unknown(values, {"path", "github", "ref"}, name)
+        if values.get("github", target.github) != target.github:
+            raise ConfigError(f"{name}.github: repository not allowed for target")
+        if values.get("ref", target.ref) != target.ref:
+            raise ConfigError(f"{name}.ref: ref not allowed for target")
+        repos.append(replace(target, path=Path(path(values, "path", f"{name}.path", target.path.as_posix()))))
+
+    board = _optional_table(table, "board")
+    reject_unknown(board, CodeReproBoardConfig.__dataclass_fields__.keys(), "code_repro.board")
+    labels = {key: _string(board, key, f"code_repro.board.{key}", default=getattr(CodeReproBoardConfig, key))
+              for key in ("owner", "owner_type", "field", "todo", "define")}
+    if labels["owner_type"] not in ("user", "organization"):
+        raise ConfigError("code_repro.board.owner_type: expected user or organization")
+    board_config = CodeReproBoardConfig(enabled=flag(board, "code_repro.board"), **labels,
+        number=_integer(board.get("number", CodeReproBoardConfig.number), "code_repro.board.number"))
+    transport = _string(table, "transport", "code_repro.transport", default=CodeReproConfig.transport)
+    if transport not in REPRO_TRANSPORTS:
+        raise ConfigError("code_repro.transport: expected router or app_server")
+    app_server = _parse_repro_app_server(_optional_table(table, "app_server"), transport)
+    cap = _integer(table.get("evidence_max_bytes", EVIDENCE_MAX_BYTES), "code_repro.evidence_max_bytes")
+    if cap > EVIDENCE_MAX_BYTES:
+        raise ConfigError("code_repro.evidence_max_bytes: exceeds Evidence limit")
+    crash_limit = _integer(table.get("max_crash_attempts", CodeReproConfig.max_crash_attempts),
+                           "code_repro.max_crash_attempts")
+    if crash_limit != CodeReproConfig.max_crash_attempts:
+        raise ConfigError("code_repro.max_crash_attempts: must be 2")
+    digests = {}
+    for key, digits in (("catalog_sha256", 64), ("knowledge_sha", 40), ("knowledge_pack_sha256", 64)):
+        value = _string(table, key, f"code_repro.{key}", empty=True, default="")
+        if value and re.fullmatch(rf"[0-9a-fA-F]{{{digits}}}", value) is None:
+            label = "SHA-1" if digits == 40 else "SHA-256"
+            raise ConfigError(f"code_repro.{key}: expected {label} digest")
+        digests[key] = value.lower()
+    knowledge_paths = {key: path(table, key, f"code_repro.{key}", "", empty=True)
+                       for key in ("knowledge_config", "knowledge_code_dir", "knowledge_pack_path")}
+    if bool(knowledge_paths["knowledge_config"]) != bool(knowledge_paths["knowledge_code_dir"]):
+        raise ConfigError("code_repro: knowledge_config and knowledge_code_dir must be set together")
+    if bool(knowledge_paths["knowledge_pack_path"]) != bool(digests["knowledge_pack_sha256"]):
+        raise ConfigError("code_repro: knowledge_pack_path and knowledge_pack_sha256 must be set together")
+    timings = {key: _number(table.get(key, getattr(CodeReproConfig, key)), f"code_repro.{key}", .001)
+               for key in ("sync_stale_after_h", "model_call_timeout_s", "tool_call_timeout_s")}
+    return CodeReproConfig(
+        enabled=flag(table, "code_repro"),
+        catalog_path=path(table, "catalog_path", "code_repro.catalog_path", "", empty=True),
+        sync_status=path(table, "sync_status", "code_repro.sync_status", DEFAULT_STATUS),
+        models=assistant_models(table.get("models", list(CodeReproConfig.models)), field_name="code_repro.models"),
+        stall_rounds=_integer(table.get("stall_rounds", CodeReproConfig.stall_rounds), "code_repro.stall_rounds"),
+        max_crash_attempts=crash_limit, evidence_max_bytes=cap, repos=tuple(repos), board=board_config,
+        transport=transport, app_server=app_server, **digests, **knowledge_paths, **timings)
 
 
 def _parse_config(data, env, *, include_admin):
@@ -670,8 +989,12 @@ def _parse_config(data, env, *, include_admin):
     except RouterError:
         raise ConfigError('assistant.router_base_url: invalid loopback endpoint') from None
     models = assistant_models(assistant_table.get('models', list(AssistantConfig.models)))
+    _warn_deprecated_router_keys(
+        assistant_table, _optional_table(data, "code_repro").get("transport", CodeReproConfig.transport))
+    app_server = _parse_assistant_app_server(_optional_table(assistant_table, "app_server"),
+                                             required=authority == 'decide')
     extra = dict(enabled=enabled, mode=assistant_mode, router_base_url=router_url,
-                 models=tuple(models),
+                 models=tuple(models), app_server=app_server,
                  authority=authority, decide_chat_ids=tuple(decide_chats),
                  append_confidence=append_confidence, pack_mode=pack_mode,
                  max_rule_lookups=max_rule_lookups if pack_mode == 'core' else AssistantConfig.max_rule_lookups)
@@ -712,6 +1035,7 @@ def _parse_config(data, env, *, include_admin):
                                   max_tool_calls=max_calls, **extra),
         admin=_parse_admin_config(data, paths, required) if include_admin else None,
         secrets=paths, required_secrets=required,
+        code_repro=_parse_code_repro(data),
     )
 
 

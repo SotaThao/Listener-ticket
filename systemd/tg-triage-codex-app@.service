@@ -1,0 +1,59 @@
+[Unit]
+Description=Codex App Server for Telegram Triage Code Repro (connection %i)
+Documentation=file:///opt/agentfleet/listener/deploy/README.md
+
+[Service]
+# One instance per accepted connection. The connection is the relay's stdin/stdout. The relay
+# (tg_triage.codex_app_relay, from the Listener venv) starts `codex app-server` as its child over
+# pipes and decides every thread/turn setting itself: a client that reaches the socket can only
+# ask for a read-only model answer, never for a shell, another method or another configuration.
+User=codexapp
+Group=codexapp
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+# CLI pinned to @openai/codex 0.169.1, installed root-owned under /opt/codex-app
+# (see deploy/README.md). The unit never installs or updates it. codexapp must be able to read
+# the Listener venv (`agentfleet_deploy.py codex-app check` verifies it).
+ExecStart=/opt/agentfleet/listener/.venv/bin/python -I -B -m tg_triage.codex_app_relay --codex /opt/codex-app/node_modules/.bin/codex --workspace /var/lib/tg-triage-codex-workspace
+Environment=CODEX_HOME=/var/lib/tg-triage-codex
+WorkingDirectory=/var/lib/tg-triage-codex-workspace
+UMask=0077
+TimeoutStopSec=10
+# A case lasts at most 900 s (code_repro.app_server.case_timeout_s). If the bot dies
+# without closing the connection, the instance is removed instead of lingering.
+RuntimeMaxSec=960
+KillMode=control-group
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectControlGroups=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectProc=invisible
+ProcSubset=pid
+# Token refresh is the only write this process may make.
+ReadWritePaths=/var/lib/tg-triage-codex
+# Defence in depth next to file modes: no Listener secrets, state, audit
+# trail or checked-out source for the App Server to find on its own.
+InaccessiblePaths=-/etc/tg-triage -/etc/tg-triage-code-sync -/etc/agentfleet \
+                  -/var/lib/agentfleet -/var/lib/tg-triage-audit -/var/lib/tg-triage-secretd \
+                  -/var/lib/tg-triage-secret-notices -/var/lib/tg-triage-code-sync \
+                  -/run/tg-triage-secretd -/run/agentfleet -/data/repos
+CapabilityBoundingSet=
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+# The App Server calls OpenAI over HTTPS, so outbound network stays open.
+# AF_UNIX covers NSS/DNS helpers.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+Delegate=no
+LimitCORE=0
+MemoryMax=1G
+TasksMax=128

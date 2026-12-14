@@ -1,8 +1,9 @@
 """Root-only credential job server. No Telegram client or listener database."""
 
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, closing
+from contextlib import ExitStack, closing, contextmanager
 from datetime import datetime, timezone
+import hashlib
 import json
 import logging
 import math
@@ -16,17 +17,25 @@ import sys
 import threading
 import time
 
-from .config import ConfigError, load_secrets_setup, secret_model_status
-from .secret_ipc import (ADMIN_GROUP, DEFAULT_SOCKET, Peer, RemoteError, VERSION, WRITE_NAMES,
+from .codex_auth import DEFAULT_STATE, CodexAuth, CodexState
+from .codex_app_relay import EFFORT_VALUES
+from .codex_model import CLEAR_BACKUP, CODEX_MODEL_NAME, MODEL_CHECK_FAILURES, effective_model, format_route, parse_route
+from .codex_model_smoke import locked_profile_revision, run_child as run_model_child, verify_model
+from .config import MODEL_RE, ConfigError, load_secrets_setup, secret_model_status
+from .secret_ipc import (ADMIN_GROUP, DEFAULT_SOCKET, MAX_CODEX_FRAME, Peer, RemoteError, VERSION, WRITE_NAMES,
                          WRITE_OPS, decode_request, harden_process, read_cgroup, read_frame,
                          send_frame, valid_id, validate_args)
 from . import secret_rotation as rotation
+from . import workflow_model_smoke as workflow_smoke
+from . import workflow_models as workflows
 from .secret_verify import isolated_verify
-from .secrets_store import (AuditMigrationError, DEFAULT_ENV_FILE, SecretError, SecretsStore, WriterBusy,
-                            model_scope, service_environment)
+from .secrets_store import (AuditMigrationError, CODEX_NAME, DEFAULT_ENV_FILE, SecretError, SecretsStore,
+                            WriterBusy, model_scope, service_environment)
 
-STATE = Path("/var/lib/tg-triage-secretd")
+STATE = DEFAULT_STATE  # /var/lib/tg-triage-secretd
 _NO_PREVIOUS = {"available": False, "updated_at": None, "ref": None}
+_NO_CODEX = {"configured": False, "account": None, "plan": None, "verified_at": None,
+             "previous_available": False}
 _JOB_TTL = 7 * 86400
 _QUOTA_WINDOW = 3600
 _QUOTA_LIMIT = 10
@@ -65,10 +74,17 @@ class Jobs:
                     checked TEXT, may_have_changed INTEGER NOT NULL DEFAULT 0,
                     restored INTEGER NOT NULL DEFAULT 0,
                     result_code TEXT, result_pid INTEGER, recovery INTEGER NOT NULL DEFAULT 0,
-                    audit_dev TEXT NOT NULL, audit_inode TEXT NOT NULL, audit_offset INTEGER NOT NULL
+                    audit_dev TEXT NOT NULL, audit_inode TEXT NOT NULL, audit_offset INTEGER NOT NULL,
+                    model TEXT, effort TEXT
                 );
                 CREATE INDEX IF NOT EXISTS jobs_admission ON jobs(started);
             """)
+            db.execute("BEGIN IMMEDIATE")
+            columns = {column["name"] for column in db.execute("PRAGMA table_info(jobs)")}
+            for field in ("model", "effort"):
+                if field not in columns:
+                    db.execute(f"ALTER TABLE jobs ADD COLUMN {field} TEXT")
+            db.commit()
 
     def connect(self):
         db = sqlite3.connect(self.path, timeout=0.25, isolation_level=None)
@@ -119,7 +135,14 @@ class Jobs:
         return row["finished"] is not None and (
             not row["intent"] or self.clock() - row["finished"] >= _JOB_TTL)
 
-    def admit(self, job_id, name, action, actor, intent, fd, checked):
+    def admit(self, job_id, name, action, actor, intent, fd, checked, *, model=None, effort=None):
+        if name == CODEX_MODEL_NAME:
+            if not isinstance(model, str) or not MODEL_RE.fullmatch(model):
+                raise ValueError("invalid public job model")
+            if effort is not None and (not isinstance(effort, str) or effort not in EFFORT_VALUES):
+                raise ValueError("invalid public job effort")
+        else:
+            model, effort = None, None
         info = os.fstat(fd)
         wall = self.clock()
         # The store writer serializes admission with CLI and deploy. SQLite
@@ -133,14 +156,16 @@ class Jobs:
             if row[0] >= _QUOTA_LIMIT:
                 raise RemoteError("rate_limited", min(_QUOTA_WINDOW, max(1, math.ceil(row[1] + _QUOTA_WINDOW - wall))))
             db.execute("""
-                UPDATE jobs SET intent='', name='', action='', actor='', checked=NULL, result_pid=NULL
+                UPDATE jobs SET intent='', name='', action='', actor='', checked=NULL, result_pid=NULL,
+                                model=NULL, effort=NULL
                 WHERE finished<=? AND recovery=0 AND intent!=''
             """, (wall - _JOB_TTL,))
             db.execute("""
                 INSERT INTO jobs (id, name, action, actor, intent, started, checked,
-                                  audit_dev, audit_inode, audit_offset)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (job_id, name, action, actor, intent, now, checked, str(info.st_dev), str(info.st_ino), info.st_size))
+                                  audit_dev, audit_inode, audit_offset, model, effort)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (job_id, name, action, actor, intent, now, checked,
+                  str(info.st_dev), str(info.st_ino), info.st_size, model, effort))
             db.commit()
 
     def progress(self, job_id, phase, *, stored=None, check=None, may_have_changed=False, restored=False, result=None):
@@ -177,10 +202,20 @@ class Jobs:
         result = None
         if phase == "done":
             result = rotation.Outcome(row["result_code"], pid=row["result_pid"]).result()
-        return {"id": row["id"], "name": row["name"], "action": row["action"], "actor": row["actor"],
-                "phase": phase, "stored": bool(row["stored"]), "check": row["checked"],
-                "started_at": _timestamp(row["started"]), "finished_at": _timestamp(row["finished"]),
-                "result": result}
+        check = row["checked"]
+        job = {"id": row["id"], "name": row["name"], "action": row["action"], "actor": row["actor"],
+               "phase": phase, "stored": bool(row["stored"]), "check": check,
+               "started_at": _timestamp(row["started"]), "finished_at": _timestamp(row["finished"]),
+               "result": result}
+        if row["name"] in workflows.WORKFLOWS and check and ":" in check:
+            slot, connection, verdict = check.split(":", 2)
+            if slot in workflows.SLOTS and connection in workflows.CONNECTIONS and verdict in workflows.PROBE_FAILURES:
+                job.update(check=verdict, failed_probe={"slot": slot, "connection": connection})
+        if row["name"] == CODEX_MODEL_NAME and check and check.startswith("fallback:"):
+            verdict = check.removeprefix("fallback:")
+            if verdict in MODEL_CHECK_FAILURES:
+                job.update(check=verdict, failed_slot="fallback")
+        return job
 
 
 def _no_peer():
@@ -189,8 +224,11 @@ def _no_peer():
 
 class SecretDaemon:
     def __init__(self, store, jobs, setup, check_config, *, verify=isolated_verify,
-                 unit_run=None, restart=rotation.restart_unit, reconcile=None):
+                 unit_run=None, restart=rotation.restart_unit, reconcile=None, codex=None,
+                 model_runner=run_model_child):
         self.store = store
+        self.codex = codex
+        self.model_runner = model_runner
         self.jobs = jobs
         self.setup = setup
         self.check_config = check_config
@@ -209,28 +247,66 @@ class SecretDaemon:
             raise RemoteError("write_not_ready")
         return config, env
 
+    def _previous_info(self, name):
+        if name == CODEX_NAME:
+            # The previous account is a file in CODEX_HOME that root cannot see; secretd's own
+            # metadata says whether there is one and gives its opaque ref.
+            if self.codex is None:
+                raise RemoteError("write_not_ready")
+            return self.codex.previous_info()
+        return self.store.previous_info(name)
+
     def _previous(self):
         answer = {}
         for name in sorted(WRITE_NAMES):
             try:
-                answer[name] = self.store.previous_info(name)
-            except (SecretError, OSError):
+                answer[name] = self._previous_info(name)
+            except (SecretError, OSError, RemoteError):
                 answer[name] = dict(_NO_PREVIOUS)
         return answer
 
     def _status(self):
         reason = self.store.audit_write_block_reason()
+        workflow_models = {}
         try:
             config, _ = self._setup()
             model = secret_model_status(config.model)
+            codex_model = self._codex_model_status(config.code_repro)
+            for workflow in workflows.WORKFLOWS:
+                try:
+                    workflow_models[workflow] = workflow_smoke.status(workflow, config, self.store)
+                except (SecretError, OSError):
+                    workflow_models[workflow] = None
             ready = not self.stop.is_set() and not self.jobs.latched() and reason is None
         except (ConfigError, SecretError, OSError, RemoteError):
-            model, ready = None, False
+            model, codex_model, ready = None, None, False
         active = self.jobs.unfinished()
         return {"bot": rotation.bot_status(self.unit_run, timeout=rotation.IPC_SHOW_TIMEOUT),
                 "model": model, "previous": self._previous(),
+                "codex": self.codex.status() if self.codex is not None else dict(_NO_CODEX),
+                "codex_model": codex_model, "workflow_models": workflow_models,
                 "write_ready": ready, "write_block_reason": reason,
                 "active_job": None if active is None else self.jobs.public(active)}
+
+    def _codex_model_status(self, repro):
+        app = repro.app_server
+        current = effective_model(app, self.store)
+        try:
+            previous, previous_effort, previous_custom, previous_fallback, prev_fallback_effort = self.store.previous_route()
+        except SecretError:
+            previous, previous_effort, previous_custom = None, None, False
+            previous_fallback, prev_fallback_effort = None, None
+        return {"transport": repro.transport, "default": app.model,
+                "default_effort": app.effort, "efforts": list(app.efforts),
+                "allowed": list(app.models), "selected": current.selected, "selected_effort": current.selected_effort,
+                "selected_state": current.state, "effective": current.model,
+                "effective_effort": current.effort,
+                "updated_at": self.store.model_updated_at() if current.state != "none" else None,
+                "previous": previous, "previous_effort": previous_effort,
+                "custom_supported": True, "selected_custom": current.selected_custom,
+                "previous_custom": previous_custom, "fallback_model": current.backup,
+                "fallback_effort": current.backup_effort, "previous_fallback_model": previous_fallback,
+                "previous_fallback_effort": prev_fallback_effort}
 
     def _lookup(self, job_id, *, intent=None):
         row = self.jobs.row(job_id)
@@ -242,17 +318,56 @@ class SecretDaemon:
             raise RemoteError("idempotency_conflict")
         return {"job": self.jobs.public(row)}
 
-    def _guard(self, action, args, config, *, before_restart=False, admission=False):
+    def _guard(self, action, args, config, *, choice=None, custom=False, backup_effort=None,
+               before_restart=False, admission=False):
+        name = args["name"]
+        if name == CODEX_NAME and self.codex is None:
+            raise RemoteError("write_not_ready")
         if not before_restart:
-            if action == "set" and args["name"] == "model-key.json":
+            if action == "set" and name == "model-key.json":
                 if args["model_ref"] != secret_model_status(config.model)["ref"]:
                     raise RemoteError("model_changed")
+            if name in workflows.WORKFLOWS and action in ("set", "check"):
+                if args["model_ref"] != workflow_smoke.status(name, config, self.store)["ref"]:
+                    raise RemoteError("model_changed")
             if action == "rollback":
-                previous = self.store.previous_info(args["name"])
+                try:
+                    previous = self._previous_info(name)
+                except (SecretError, OSError):
+                    if name == CODEX_MODEL_NAME or name in workflows.WORKFLOWS:
+                        raise RemoteError("previous_invalid") from None
+                    raise
                 if not previous["available"]:
                     raise RemoteError("no_previous")
                 if previous["ref"] != args["prev_ref"]:
                     raise RemoteError("previous_changed")
+                if name in workflows.WORKFLOWS:
+                    try:
+                        pair = self.store.workflow_pair(name, previous=True)
+                    except SecretError:
+                        raise RemoteError("previous_invalid") from None
+                    # First save can preserve an empty operational baseline. A previous
+                    # configured choice still has to be supported by today's settings.
+                    if pair["primary"] is None and pair != workflow_smoke.baseline(name, config, self.store):
+                        raise RemoteError("previous_invalid")
+                    if any(item and workflow_smoke.unavailable(name, item, config) for item in pair.values()):
+                        raise RemoteError("previous_invalid")
+            if name == CODEX_MODEL_NAME:
+                repro = config.code_repro
+                if repro.transport != "app_server":
+                    raise RemoteError("model_changed")
+                if action == "rollback":
+                    try:
+                        model, effort, custom, _, backup_effort = self.store.previous_route()
+                        choice = (model, effort)
+                    except SecretError:
+                        raise RemoteError("previous_invalid") from None
+                model, effort = choice
+                if ((not custom and model not in repro.app_server.models)
+                        or any(level is not None and level not in repro.app_server.efforts
+                               for level in (effort, backup_effort))):
+                    raise RemoteError("previous_invalid" if action == "rollback" else "model_changed")
+                return choice
         if args["restart"]:
             budget = rotation.IPC_SHOW_TIMEOUT if admission else rotation.SHOW_TIMEOUT
             current = rotation.bot_status(self.unit_run, timeout=budget)
@@ -281,7 +396,18 @@ class SecretDaemon:
         # Neither key nor actor is part of an idempotency fingerprint. An old ID
         # refers to the original operation and original actor, never to a new key.
         params = {key: val for key, val in args.items() if key not in ("value", "actor", "id")}
-        intent = json.dumps({"action": action, **params}, sort_keys=True, separators=(",", ":"))
+        identity = {"action": action, **params}
+        name = args["name"]
+        pair = None
+        if name in workflows.WORKFLOWS and action in ("set", "check"):
+            pair = workflows.pair(args["value"])
+            digest = hashlib.sha256(workflows.encode(pair).encode("ascii")).hexdigest()
+            identity["pair_digest"] = digest
+        elif action == "check":
+            value = args["value"]
+            suffix = CLEAR_BACKUP if value.endswith(CLEAR_BACKUP) else ""
+            identity["value"] = format_route(*parse_route(value, allow_clear=True)) + suffix
+        intent = json.dumps(identity, sort_keys=True, separators=(",", ":"))
         key = args["id"]
         found = self._lookup(key, intent=intent)
         if found is not None:
@@ -292,6 +418,15 @@ class SecretDaemon:
             with ExitStack() as stack:
                 if self.worker is not None and self.worker.is_alive():
                     raise RemoteError("busy", 2)
+                # A smoke-only refusal never opens the store writer or spends an admission.
+                # codex-auth (set or rollback) also refuses: its child needs the live session gate
+                # exclusively, so the common case is answered before any job exists.
+                app_smoke = (name == CODEX_MODEL_NAME and action in ("set", "check")
+                             or name == workflows.ASSISTANT and action == "rollback"
+                             or pair is not None and any(choice and choice["connection"] == "app_server"
+                                                         for choice in pair.values()))
+                if (app_smoke or name == CODEX_NAME) and rotation.codex_app_smoke_blocked(self.unit_run):
+                    raise RemoteError("code_repro_busy")
                 try:
                     fd = stack.enter_context(self.store.writer(blocking=False))
                 except WriterBusy:
@@ -304,16 +439,35 @@ class SecretDaemon:
                 if found is not None:
                     return found
                 config, env = self._setup()
-                self._guard(action, params, config, admission=True)
+                value = args.get("value")
+                is_model = args["name"] == CODEX_MODEL_NAME
+                selection = parse_route(value, allow_clear=True) if is_model and action in ("set", "check") else None
+                if selection is not None and selection[3] is None and not value.endswith(CLEAR_BACKUP):
+                    # A tab loaded before the picker upgrade never displayed a backup.
+                    # It cannot silently remove one saved by another tab.
+                    try:
+                        active = self.store.read(CODEX_MODEL_NAME, required=False)
+                    except SecretError:
+                        active = None  # Allow repair of an unreadable or invalid selection.
+                    if active is not None and parse_route(active)[3] is not None:
+                        raise RemoteError("model_changed")
+                guarded = self._guard(action, params, config, choice=selection[:2] if selection else None,
+                                      custom=bool(selection and selection[2]),
+                                      backup_effort=selection[4] if selection else None, admission=True)
+                model, effort = guarded if is_model else (None, None)
+                if selection is not None:
+                    value = format_route(*selection)
                 peer_check()
                 if self.stop.is_set():
                     raise RemoteError("write_not_ready")
+                # codex-auth is always verified: the child cannot install an unverified account.
                 self.jobs.admit(key, args["name"], action, args["actor"], intent, fd,
-                                ("pending" if args["verify"] else "skipped") if action == "set" else None)
+                                ("pending" if args["verify"] or args["name"] == CODEX_NAME else "skipped")
+                                if action in ("set", "check") else None, model=model, effort=effort)
                 ack = self._lookup(key)
                 lock = stack.pop_all()
                 worker = threading.Thread(target=self._run, name="secretd-writer", args=(
-                    lock, fd, key, action, params, args["actor"], args.get("value"), config, env,
+                    lock, fd, key, action, params, args["actor"], value, config, env, model, effort,
                 ))
                 try:
                     worker.start()
@@ -325,8 +479,12 @@ class SecretDaemon:
         finally:
             self.admission.release()
 
-    def _run(self, lock, fd, key, action, params, actor, value, config, env):
+    def _run(self, lock, fd, key, action, params, actor, value, config, env, model, effort):
         name = params["name"]
+        selected_model = name == CODEX_MODEL_NAME and action in ("set", "check")
+        _, _, custom, backup, backup_effort = parse_route(value) if selected_model else (None, None, False, None, None)
+        inherits_effort = selected_model and effort is None
+        smoke_effort = config.code_repro.app_server.effort if inherits_effort else effort
         with lock:
             def progress(phase, **kwargs):
                 try:
@@ -336,11 +494,24 @@ class SecretDaemon:
                         raise OSError("cannot persist the credential write boundary") from None
                     LOG.warning("Secret job progress unavailable")
 
+            def verify_models():
+                check = verify_model(model, smoke_effort, self.model_runner)
+                if check is None and backup is not None:
+                    check = verify_model(backup, backup_effort, self.model_runner)
+                    if check is not None:
+                        return f"fallback:{check}"
+                return check
+
             def candidate(update):
                 nonlocal value
 
                 def probe(secret_name, raw):
                     update("verifying")
+                    if secret_name == CODEX_MODEL_NAME:
+                        check = verify_models()
+                        if check is not None:
+                            raise rotation.VerifyFailed(check)
+                        return "verified"
                     return self.verify(secret_name, raw, config)
 
                 try:
@@ -349,26 +520,155 @@ class SecretDaemon:
                 finally:
                     value = None
 
+            def guard(**options):
+                current = config
+                if name == CODEX_MODEL_NAME:
+                    # An operator can edit the config during the remote smoke.
+                    try:
+                        current, _ = self._setup()
+                    except (ConfigError, OSError, RemoteError, SecretError):
+                        raise RemoteError("model_changed") from None
+                    if inherits_effort and current.code_repro.app_server.effort != smoke_effort:
+                        raise RemoteError("model_changed")
+                return self._guard(action, params, current, choice=(model, effort), custom=custom,
+                                   backup_effort=backup_effort, **options)
+
             try:
-                result = rotation.rotate(
-                    self.store, fd, action=action, name=name, actor=actor, source="ui",
-                    restart=params["restart"], validate=lambda: self.check_config(env),
-                    run_restart=self.restart, check_guard=lambda **kw: self._guard(action, params, config, **kw),
-                    make_candidate=candidate, progress=progress, event_id=key,
-                )
+                if name in workflows.WORKFLOWS:
+                    result = self._run_workflow(fd, key, action, params, actor, value, config, progress)
+                elif action == "check":
+                    progress("verifying")
+                    check = verify_models()
+                    if check is None:
+                        try:
+                            guard()
+                        except RemoteError as error:
+                            result = rotation.Outcome(error.code)
+                        else:
+                            result = rotation.Outcome("model_verified", check="verified")
+                    else:
+                        result = rotation.Outcome("verify_failed", check=check)
+                elif name == CODEX_NAME:
+                    pasted, value = value, None
+                    result = rotation.rotate_codex(self.store, fd, self.codex, action=action, actor=actor,
+                                                   value=pasted, progress=progress, event_id=key)
+                    del pasted
+                else:
+                    result = rotation.rotate(
+                        self.store, fd, action=action, name=name, actor=actor, source="ui",
+                        restart=params["restart"], validate=lambda: self.check_config(env),
+                        run_restart=self.restart, check_guard=guard,
+                        make_candidate=candidate, progress=progress, event_id=key, model=model, effort=effort,
+                    )
                 self.jobs.finish(key, result)
             except (Exception, KeyboardInterrupt):
                 LOG.warning("Secret job reconciliation needed")
                 try:
                     self._recover(fd)
-                except (OSError, sqlite3.Error):
+                except (OSError, SecretError, sqlite3.Error):
                     LOG.warning("Secret job still awaiting reconciliation")
+
+    def _run_workflow(self, fd, key, action, params, actor, value, config, progress):
+        name = params["name"]
+        assistant_write = name == workflows.ASSISTANT and action != "check"
+        pair = workflows.pair(value) if action in ("set", "check") else {}
+        selections = [(slot, choice) for slot, choice in pair.items() if choice is not None]
+        if assistant_write:
+            if action == "rollback":
+                pair = self.store.workflow_pair(name, previous=True)
+                effective = self.store.previous_assistant_choice()
+                selections = [("primary", effective)] if effective is not None else []
+            elif pair["primary"]["connection"] == "app_server":
+                effective = pair["primary"]
+            else:
+                effective = self.store.active_assistant_choice()
+
+        def profiles(settings):
+            return [workflow_smoke.profile(name, choice, settings, self.store) for _, choice in selections]
+
+        original_profiles = profiles(config)
+        app_revisions = set()
+        previous = workflows.encode(workflow_smoke.baseline(name, config, self.store)).encode("ascii") + b"\n"
+
+        def probe():
+            progress("verifying")
+            for slot, choice in selections:
+                check, revision = workflow_smoke.probe(name, choice, config, self.store)
+                if check is not None:
+                    return f"{slot}:{choice['connection']}:{check}"
+                if revision is not None:
+                    app_revisions.add(revision)
+            return None
+
+        def guard():
+            try:
+                current, _ = self._setup()
+                if original_profiles != profiles(current):
+                    raise RemoteError("model_changed")
+                self._guard(action, params, current)
+            except (ConfigError, OSError, SecretError):
+                raise RemoteError("model_changed") from None
+
+        activation = ExitStack()
+
+        @contextmanager
+        def write_gate():
+            if not app_revisions:
+                yield
+                return
+            # Probes take the same gate in the relay. Acquire only after they exit,
+            # and keep the lease through both replacements, including their error recovery.
+            with ExitStack() as stack:
+                gate = activation if name == workflows.ASSISTANT else stack
+                revision = gate.enter_context(locked_profile_revision())
+                if app_revisions != {revision}:
+                    raise RemoteError("model_changed")
+                yield
+
+        if action == "check":
+            check = probe()
+            if check is not None:
+                return rotation.Outcome("verify_failed", check=check)
+            try:
+                with activation, write_gate():
+                    guard()
+            except RemoteError as error:
+                return rotation.Outcome(error.code)
+            return rotation.Outcome("model_verified", check="verified")
+
+        def candidate(_update):
+            def verify(_name, _raw):
+                check = probe()
+                if check is not None:
+                    raise rotation.VerifyFailed(check)
+                return "verified"
+            return rotation.prepare(name, value, None, None, verify=verify)
+
+        rollback_failure = probe() if assistant_write and action == "rollback" and selections else None
+
+        def prepare_write():
+            if rollback_failure is not None:
+                raise rotation.VerifyFailed(rollback_failure)
+            guard()
+            if assistant_write:
+                self.store.prepare_assistant_choice(key, pair, effective)
+
+        with activation:
+            result = rotation.rotate(self.store, fd, action=action, name=name, actor=actor, source="ui",
+                                     check_guard=prepare_write, make_candidate=candidate, progress=progress,
+                                     event_id=key, initial_previous=previous, write_gate=write_gate)
+            if assistant_write and result.code not in ("recovery_required", "rollback_failed"):
+                self.store.finish_assistant_choice(key, committed=result.stored)
+            return result
 
     def _recover(self, fd):
         job = self.jobs.unfinished()
         if job is None:
             return
         key = job["id"]
+        if job["action"] == "check":
+            self.jobs.finish(key, rotation.Outcome("interrupted_no_change"))
+            return
         position = int(job["audit_dev"]), int(job["audit_inode"]), job["audit_offset"]
         try:
             entry = self.store.audit_at(key, position)
@@ -378,17 +678,22 @@ class SecretDaemon:
         if entry:
             os.fsync(fd)
             code = entry["result"]
+            if job["name"] == workflows.ASSISTANT and code not in ("recovery_required", "rollback_failed"):
+                self.store.finish_assistant_choice(key, committed=code == "model_staged")
             pid = job["result_pid"] if job["result_code"] == code else None
             self.jobs.finish(key, rotation.Outcome(code, pid=pid, check=job["checked"],
-                                                  stored=code in ("saved_next_start", "ok_restarted")))
+                                                  stored=code in ("saved_next_start", "ok_restarted", "model_staged")))
             return
         code = ("restart_interrupted" if job["restored"]
                 else "recovery_required" if job["may_have_changed"] else "interrupted_no_change")
         try:
             self.store.audit(fd, action=job["action"], name=job["name"], actor=job["actor"],
-                             source="ui", restart_result=code, outcome=code, event_id=key)
+                             source="ui", restart_result=code, outcome=code, event_id=key,
+                             model=job["model"], effort=job["effort"])
         except (OSError, KeyboardInterrupt):
             code = "recovery_required"
+        if job["name"] == workflows.ASSISTANT and code != "recovery_required":
+            self.store.finish_assistant_choice(key, committed=False)
         self.jobs.finish(key, rotation.Outcome(code, check=job["checked"]))
 
     def maintenance(self, *, notices=True):
@@ -426,7 +731,7 @@ class SecretDaemon:
                             raise TimeoutError()
 
                     try:
-                        op, args = decode_request(read_frame(conn, start + 1))
+                        op, args = decode_request(read_frame(conn, start + 1, MAX_CODEX_FRAME))
                         recheck()
                         reply = {"v": VERSION, "ok": True, "data": self.handle(op, args, peer_check=recheck)}
                     except RemoteError as error:
@@ -505,7 +810,9 @@ def _ack_recovery(store, jobs, job_id):
             if entry is None:
                 store.audit(fd, action=row["action"], name=row["name"], actor=row["actor"],
                             source="ui", restart_result="recovery_required", event_id=job_id,
-                            outcome="recovery_required")
+                            outcome="recovery_required", model=row["model"], effort=row["effort"])
+        if row["name"] == workflows.ASSISTANT:
+            store.reconcile_assistant_choice(job_id)
         jobs.acknowledge(job_id)
     return 0
 
@@ -569,7 +876,8 @@ def run_service(config_path, checked_config, *, acknowledge=None, list_recovery=
             with Peer.connect(probe, uid=0, gid=os.getegid(), cgroup=identity):
                 pass
         server = SecretDaemon(store, jobs, setup, lambda env: checked_config(config_path, environ=env),
-                              reconcile=lambda audit: reconcile(audit, STATE / "notice-cursor.json"))
+                              reconcile=lambda audit: reconcile(audit, STATE / "notice-cursor.json"),
+                              codex=CodexAuth(CodexState(STATE)))
         for sig in (signal.SIGTERM, signal.SIGINT):
             signal.signal(sig, lambda *_: server.stop.set())
         _serve(server, uid, gid)

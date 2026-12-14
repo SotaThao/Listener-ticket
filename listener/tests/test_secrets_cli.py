@@ -33,6 +33,17 @@ def restart_outputs(old_pid, new_pid, *, restarts=0, journal=""):
 
 
 class SecretCommands(SecretFixture):
+    def test_cli_refuses_codex_model_set_and_rollback(self):
+        for action in ("set", "rollback"):
+            with self.subTest(action=action), patch.object(cli, "load_secrets_setup") as setup, \
+                    patch.object(cli.getpass, "getpass") as prompt:
+                with self.assertRaises(SystemExit) as error:
+                    self.invoke("secrets", action, "codex-model")
+                self.assertEqual(error.exception.code, 2)
+                setup.assert_not_called()
+                prompt.assert_not_called()
+        self.assertFalse(self.store.path("codex-model").exists())
+
     def test_nonroot_write_refuses_before_loading_config_or_prompting(self):
         for euid in (1234, None):
             platform = secrets.Platform(unix=False, euid=lambda: euid)

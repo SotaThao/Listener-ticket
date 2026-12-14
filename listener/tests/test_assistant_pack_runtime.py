@@ -186,7 +186,7 @@ class AssistantPackRuntimeTests(unittest.TestCase):
             resources = {name.rsplit('/', 1)[-1]: name for name in wheel.namelist()
                          if '/share/tg-triage/assistant/' in name}
             self.assertEqual(set(resources), {assistant_pack.PRINCIPLES_FILE, assistant_pack.PACK_FILE,
-                                              assistant_pack.CORE_FILE})
+                                              assistant_pack.CORE_FILE, 'nexora-modules.json'})
             self.assertIn('tg_triage/assistant_pack.py', wheel.namelist())
             for name, entry in resources.items():
                 self.assertEqual(wheel.read(entry), (ROOT / 'assistant' / name).read_bytes())

@@ -42,6 +42,11 @@ _APPEND = {"APPEND": "open", "APPEND_CLOSED": "closed"}
 _SEARCH_RELATED = "search target may only be related"
 _RECENT_UNCERTAIN = "recent target needs clarification before append"
 _RECENT_CLOSED = "recent target is closed"
+_UPCOMING_UNCERTAIN = "upcoming target needs a proven candidate and a clear duplicate in a group without replies"
+UPCOMING_PROOF_KEYS = ("intent_id", "plan_sha", "source_keys", "source_message_id",
+                       "received_at", "chat_id", "repo")
+RECENT_PROOF_KEYS = ("number", "repo", "chat_id", "source_message_id",
+                     "authority_message_id", "received_at", "evidence")
 _PHASE_ONE_BLOCKED = frozenset({"ANALYZE", "RELATED", "LIFECYCLE_QUESTION", "APPEND_CLOSED"})
 DEFAULT_QUESTION_BLOCK = "question.fallback"
 RECENT_QUESTION_BLOCK = "question.recent_ticket"
@@ -56,7 +61,7 @@ def _nullable(schema):
     return {"anyOf": [schema, {"type": "null"}]}
 
 
-def json_schema() -> dict:
+def json_schema(*, upcoming=False) -> dict:
     """Return a fresh JSON Schema for the decide/v1 response object."""
     string = {"type": "string"}
     nonempty = {"type": "string", "minLength": 1}
@@ -64,15 +69,18 @@ def json_schema() -> dict:
     ids = {"type": "array", "items": number, "minItems": 1}
     ticket_field = _object({"value": string, "source_ids": ids})
     fields = _object(dict.fromkeys(_TEXT_FIELDS, ticket_field), required=())
+    target = _object({"number": number, "basis": {"type": "string", "enum": ["reply", "recent", "search"]}})
+    target = _nullable(target)
+    if upcoming:
+        target["anyOf"].insert(1, _object({"candidate_id": dict(nonempty, maxLength=8),
+                                         "basis": {"type": "string", "enum": ["upcoming"]}}))
     group = _object({
         "message_ids": ids,
         "state": {"type": "string", "enum": sorted(STATES)},
         "rule": nonempty,
         "template": _nullable({"type": "string", "enum": ["bug", "task", "feedback"]}),
         "issue": _nullable(_object({"title": string, "fields": fields})),
-        "target": _nullable(_object({"number": number, "basis": {
-            "type": "string", "enum": ["reply", "recent", "search"],
-        }})),
+        "target": target,
         "relation": _nullable({"type": "string", "enum": ["duplicate", "related"]}),
         "question": _nullable(_object({
             "block_id": nonempty,
@@ -136,6 +144,7 @@ class GuardContext:
     the blocks available to the question renderer. reply_proofs and
     document_reads may carry full executor records, keyed by source ID.
     recent_targets maps ticket numbers to locally proven create/append records.
+    upcoming_targets maps visible turn-local IDs to creation intent proofs.
     """
 
     message_ids: frozenset[int]
@@ -155,6 +164,8 @@ class GuardContext:
     reply_proofs: Mapping[int, Mapping] = field(default_factory=dict)
     document_reads: Mapping[int, Mapping] = field(default_factory=dict)
     recent_targets: Mapping[int, Mapping] = field(default_factory=dict)
+    upcoming_targets: Mapping[str, Mapping] = field(default_factory=dict)
+    upcoming_enabled: bool = False
 
 
 class DecideRuntime(Protocol):
@@ -172,9 +183,8 @@ _JSON_TYPES = {
 def _schema_error(value, schema, path):
     """Validate the JSON Schema keywords emitted by json_schema."""
     if "anyOf" in schema:
-        if value is None:
-            return None
-        return _schema_error(value, schema["anyOf"][0], path)
+        errors = [_schema_error(value, option, path) for option in schema["anyOf"]]
+        return None if None in errors else max(errors, key=lambda error: len(error[0]))
     kind = schema["type"]
     if type(value) not in _JSON_TYPES[kind]:
         return path, f"expected {kind}"
@@ -257,6 +267,8 @@ def guard_repo(group, ctx, index):
     if group.target is None:
         return None
     basis = group.target["basis"]
+    if basis == "upcoming":
+        return None  # The target guard checks this separate, unnumbered proof's repo.
     if basis == "reply":
         if any(not _reply_repo_matches(mid, ctx) for mid, _ in _reply_matches(group, ctx)):
             return Violation("guard_repo", index, "reply target is outside the write repository")
@@ -307,7 +319,7 @@ def _reply_matches(group, ctx):
             and (state := proof[1]) in ("open", "closed")]
 
 
-def guard_target(group, ctx, index):
+def guard_target(group, ctx, index, batch):
     expected = _APPEND.get(group.state)
     target = group.target
     if target is None:
@@ -315,6 +327,18 @@ def guard_target(group, ctx, index):
             return Violation("guard_target", index, "APPEND needs a proven target")
         return None
     basis = target["basis"]
+    if basis == "upcoming":
+        if group.state != "APPEND":
+            return Violation("guard_target", index, "upcoming target is only valid for APPEND")
+        proof = ctx.upcoming_targets.get(target["candidate_id"])
+        if (not proof or proof.get("chat_id") != ctx.chat_id
+                or str(proof.get("repo", "")).casefold() != ctx.gh_repo.casefold()
+                or any(key not in proof for key in UPCOMING_PROOF_KEYS)
+                or any(batch[mid].reply_to_id is not None for mid in group.message_ids)
+                or group.relation != "duplicate" or group.confidence < ctx.append_confidence
+                or not group.reasoning_summary.strip()):
+            return Violation("guard_target", index, _UPCOMING_UNCERTAIN, blocking=False)
+        return None
     if basis == "recent":
         proof = ctx.recent_targets.get(target["number"])
         if group.state != "APPEND" or not proof or proof["chat_id"] != ctx.chat_id:
@@ -347,16 +371,21 @@ def _prioritize_reply(group, ctx):
     if any(state == "closed" for _, state in replies):
         return None
     number = min(number for number, _ in replies)
-    other = group.target["number"]
+    other = group.target.get("number")
     related = (other,) if other != number and group.target["basis"] == "search" else ()
     # The ordinary target guard rejects conflicting reply proofs.
     return replace(group, rule="R6", target=_freeze({"number": number, "basis": "reply"}),
                    relation=None, related=related, question=None)
 
 
-def _downgrade_search(group, ctx):
-    related = (group.target["number"],)
-    group = replace(group, target=None, relation=None, related=related)
+def _downgrade_append(group, ctx):
+    if group.target["basis"] == "upcoming":
+        question = group.question
+        if question and question["block_id"] == RECENT_QUESTION_BLOCK:
+            question = None
+        group = replace(group, target=None, relation=None, question=question)
+    else:
+        group = replace(group, target=None, relation=None, related=(group.target["number"],))
     ready_rule = {"bug": "R9", "task": "R10", "feedback": "R11"}.get(group.template)
     if guard_missing_field(replace(group, state="READY"), ctx, None) is None:
         return replace(group, state="READY", rule=ready_rule, question=None)
@@ -442,13 +471,17 @@ def _targets(group, ctx, batch):
     target = group.target
     if target is None:
         return ()
+    if target["basis"] == "upcoming":
+        proof = ctx.upcoming_targets[target["candidate_id"]]
+        proof = {key: proof[key] for key in UPCOMING_PROOF_KEYS}
+        return (_freeze(dict(proof, basis="upcoming", candidate_id=target["candidate_id"])),)
     number = target["number"]
     if target["basis"] == "search":
         return (_freeze({"number": number, "state": ctx.tool_targets[number], "basis": "search"}),)
     if target["basis"] == "recent":
         proof = ctx.recent_targets[number]
-        proof = {key: proof[key] for key in ("number", "repo", "chat_id", "source_message_id",
-                                            "authority_message_id", "received_at", "evidence")}
+        proof = {key: proof[key] for key in (*RECENT_PROOF_KEYS, "creation_intent_id", "creation_plan_sha")
+                 if key in proof}
         return (_freeze(dict(proof, basis="recent", state="open")),)
     return tuple(_freeze(ctx.reply_proofs.get(mid, {
         "number": number, "state": state, "chat_id": group.chat_id,
@@ -476,7 +509,7 @@ def parse(text_or_obj, *, batch: Sequence[IncomingMessage], ctx: GuardContext
                if isinstance(text_or_obj, str) else text_or_obj)
     except (ValueError, RecursionError):
         return [], [Violation("schema", None, "invalid JSON decision")]
-    if error := _schema_error(obj, json_schema(), ()):
+    if error := _schema_error(obj, json_schema(upcoming=ctx.upcoming_enabled), ()):
         path, detail = error
         index = path[1] if len(path) >= 2 and path[0] == "groups" else None
         # State is both a wire enum and an executor guard, so give it the
@@ -505,10 +538,10 @@ def parse(text_or_obj, *, batch: Sequence[IncomingMessage], ctx: GuardContext
             groups[index] = group
             continue
         repo_error = guard_repo(group, ctx, index)
-        target_error = guard_target(group, ctx, index)
+        target_error = guard_target(group, ctx, index, messages)
         channel_error = guard_channel(group, ctx, index)
         if (not repo_error and not rule_error and group.state == "APPEND" and group.target
-                and group.target["basis"] in ("recent", "search")
+                and group.target["basis"] in ("recent", "search", "upcoming")
                 and (not target_error or not target_error.blocking or target_error.detail == _RECENT_CLOSED)
                 and any(mid in ctx.reply_targets for mid in group.message_ids)):
             errors.append(Violation("guard_target", index, "prioritized proven Telegram reply", blocking=False))
@@ -519,20 +552,20 @@ def parse(text_or_obj, *, batch: Sequence[IncomingMessage], ctx: GuardContext
                 continue
             group = preferred
             repo_error = guard_repo(group, ctx, index)
-            target_error = guard_target(group, ctx, index)
+            target_error = guard_target(group, ctx, index, messages)
             group, rule_error = guard_unknown_rule(group, ctx, index)
         if (not repo_error and not target_error and group.state == "APPEND" and group.target
                 and group.target["basis"] == "search" and group.target["number"] in ctx.recent_targets):
             group = replace(group, target=_freeze(dict(group.target, basis="recent")))
             repo_error = guard_repo(group, ctx, index)
-            target_error = guard_target(group, ctx, index)
+            target_error = guard_target(group, ctx, index, messages)
         if not repo_error and not rule_error and target_error and not target_error.blocking:
             errors.append(target_error)
             downgraded = (_clarify_recent(group) if target_error.detail == _RECENT_UNCERTAIN
-                          else _downgrade_search(group, ctx))
+                          else _downgrade_append(group, ctx))
             group = downgraded
             repo_error = guard_repo(group, ctx, index)
-            target_error = guard_target(group, ctx, index)
+            target_error = guard_target(group, ctx, index, messages)
             group, rule_error = guard_unknown_rule(group, ctx, index)
             channel_error = channel_error or guard_channel(group, ctx, index)
         errors.extend(error for error in (
@@ -569,7 +602,7 @@ def to_plan(group: GroupDecision, *, rules_fingerprint: str) -> dict:
     # questions, asked_fields              | Selected block (0 or 1) and requested fields
     # task, analysis_review, analysis_origin | No analysis task/proof in decide/v1
     # lifecycle, lifecycle_*               | Trusted lifecycle data supplied by intake
-    # targets                              | Validated reply, search or recent proof for APPEND*
+    # targets                              | Validated reply, search, recent or upcoming proof for APPEND*
     # pending_topic, pending_reply_ids     | Phase 1 uses the existing follow-up path
     # document_reads                       | Trusted read records for this group
     # authority, rule_text                 | "decide" and snapshot rule text
@@ -586,7 +619,7 @@ def to_plan(group: GroupDecision, *, rules_fingerprint: str) -> dict:
                group.target["number"] if group.target and group.targets
                and group.state not in _APPEND and group.relation else None)
     targets = [proof for proof in group.targets
-               if proof.get("basis") not in ("search", "recent") or group.state in _APPEND]
+               if proof.get("basis") not in ("search", "recent", "upcoming") or group.state in _APPEND]
     plan = dict(
         source_keys=[[group.chat_id, mid] for mid in group.message_ids],
         state=group.state, intent=group.template, intent_rule="assistant", rule=group.rule,

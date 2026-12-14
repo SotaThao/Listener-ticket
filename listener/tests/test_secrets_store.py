@@ -14,8 +14,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from tg_triage import admin, secrets_store as secrets
+from tg_triage import admin, codex_auth, secrets_store as secrets
 from tg_triage.__main__ import main
+from tg_triage.codex_model import format_choice, parse_choice
 from tg_triage.config import ConfigError, _secrets_paths, _validate_admin_secret_stat, load_config
 from tests.helpers import (EXAMPLE, FAKE_HASH, FAKE_MODEL_KEY, FAKE_READ_TOKEN, FAKE_ROUTER_KEY,
                            FAKE_SECRET_TOKEN, FAKE_TG_SECRETS, put_test_secret, write_test_config)
@@ -35,6 +36,11 @@ class SecretFixture(unittest.TestCase):
         self.source = EXAMPLE.read_text(encoding="utf-8")
         self.enterContext(patch.object(secrets, "PLATFORM", secrets.Platform(unix=False, euid=lambda: 0)))
         self.enterContext(patch.object(secrets, "DEFAULT_ENV_FILE", self.env_file))
+        # SecretsStore.status() without codex= falls back to codex_auth.read_status(), whose default
+        # directory (/var/lib/tg-triage-secretd) is bound at def time. Re-point it at an empty temp dir
+        # so a suite run as root on a configured host (gw-01) never reads real codex state.
+        self.codex_state_dir = self.root / "secretd-state-empty"
+        self.enterContext(patch.object(codex_auth.read_status, "__defaults__", (self.codex_state_dir,)))
         if os.name == "posix":
             # Platform(unix=False) leaves test files in the runner's own group, while the real
             # readers (agentfleet_common read_key, config._assistant_token) still resolve
@@ -75,6 +81,68 @@ class SecretFixture(unittest.TestCase):
                 .replace("think = true", "think = false")
                 .replace("cloud_consent = false",
                          'cloud_consent = true\nbase_url = "https://api.deepseek.com/"'))
+
+
+class CodexModelStoreTests(SecretFixture):
+    def test_model_is_optional_and_kept_out_of_credential_status(self):
+        name = secrets.CODEX_MODEL_NAME
+        required = secrets.required_names("live", proxy=True, hosted=True, router_live=True,
+                                          admin=True, app_server=True)
+        self.assertNotIn(name, required)
+        self.assertEqual(secrets.CATALOG[name], "Model Code Repro (App Server)")
+        with self.store.writer():
+            self.store.set(name, secrets.format_value(name, "gpt-6.2-astra", None), actor="test", source="ui")
+            self.store.set(name, secrets.format_value(name, "gpt-6.2-sol", None), actor="test", source="ui")
+        self.assertEqual(self.store.path(name).read_bytes(), b"gpt-6.2-sol\n")
+        self.assertEqual(parse_choice(self.store.read(name)), ("gpt-6.2-sol", None))
+        self.assertEqual(self.store.previous_choice(), ("gpt-6.2-astra", None))
+        self.assertEqual(self.store.previous_model(), "gpt-6.2-astra")
+        self.assertNotIn(name, {row["name"] for row in self.store.status(required, metadata_only=True)})
+
+    def test_current_and_previous_choice_can_store_the_longest_valid_pair(self):
+        name = secrets.CODEX_MODEL_NAME
+        pair = ("x" * 128, "medium")
+        with self.store.writer():
+            self.store.set(name, secrets.format_value(name, format_choice(*pair), None), actor="test", source="ui")
+            self.assertEqual(self.store.path(name).read_bytes(), b"x" * 128 + b" medium\n")
+            self.assertEqual(parse_choice(self.store.read(name)), pair)
+            legacy = secrets.format_value(name, format_choice("fixture-model", None), None)
+            self.store.set(name, legacy, actor="test", source="ui")
+            self.assertEqual(self.store.path(name).read_bytes(), b"fixture-model\n")
+        self.assertEqual(self.store.previous_choice(), pair)
+        self.assertEqual(self.store.previous_model(), pair[0])
+
+    def test_model_format_rejects_unframed_or_malformed_ids(self):
+        name = secrets.CODEX_MODEL_NAME
+        for value in ("", "a b", "a/b", "a\n", "é", "x" * 129, "a high\n",
+                      "a low ", " a low", "a  low", "a\tlow", "a LOW",
+                      "a xhigh", "a max", "a ultra", "a none", "a "):
+            with self.subTest(value=value), self.assertRaisesRegex(secrets.SecretError, "bad_format"):
+                secrets.format_value(name, value, None)
+        self.assertEqual(secrets.format_value(name, "x" * 128, None).data, b"x" * 128 + b"\n")
+        for content in (
+            b"x" * 128 + b" medium\n\n", b"x" * 129 + b" medium\n",
+            b"model", b"model high", b"model\r\n", b"model\n\n", b"wrong/path\n", b"\xff\n",
+            b"model xhigh\n", b"model max\n", b"model ultra\n", b"model none\n", b"model High\n",
+            b"model  low\n", b"model\tlow\n", b" model low\n", b"model low \n", b"model \n",
+        ):
+            self.store.path(name).write_bytes(content)
+            with self.subTest(content=content), self.assertRaisesRegex(secrets.SecretError, "bad_format"):
+                self.store.read(name)
+
+    def test_audit_records_and_exposes_only_allowed_choice_values(self):
+        with self.store.writer() as fd:
+            for effort in (None, "xhigh", "high"):
+                self.store.audit(fd, action="set", name=secrets.CODEX_MODEL_NAME, actor="test",
+                                 source="ui", restart_result="not_requested", model="fixture-model",
+                                 effort=effort)
+        raw = self.audit_lines()
+        history = list(reversed(self.store.history()))
+        for rows in (raw, history):
+            self.assertEqual(["fixture-model"] * 3, [row["model"] for row in rows])
+            self.assertEqual([None, None, "high"], [row.get("effort") for row in rows])
+        rejected = {**raw[-1], "effort": "private-effort"}
+        self.assertNotIn("effort", secrets.audit_metadata(json.dumps(rejected).encode("utf-8")))
 
 
 class AuditMigrationTests(SecretFixture):
@@ -457,7 +525,8 @@ class CutoverTests(SecretFixture):
         source = (self.cloud_source().replace("[model]\n", f"[model]\nkey_file = {json.dumps(old_path.as_posix())}\n")
                   .replace("[assistant]\n", "[assistant]\nenabled = true\nmode = \"live\"\n"
                            "router_key_file = false\ngithub_token_file = 12\n")
-                  .replace('host = ""', 'host = "proxy.invalid"') + "\n[admin]\npassword_hash_file = false\n")
+                  .replace('host = ""', 'host = "proxy.invalid"') + "\n[admin]\npassword_hash_file = false\n"
+                  + "\n[code_repro]\nenabled = true\n")
         self.configure(source, credentials={
             **FAKE_TG_SECRETS, "gh-token": FAKE_SECRET_TOKEN, "tg-proxy-secret": "PROXY_FAKE_TEST_ONLY",
             "router-key": FAKE_ROUTER_KEY, "assistant-github-token": FAKE_READ_TOKEN,
@@ -538,7 +607,9 @@ class CutoverTests(SecretFixture):
         self.assertEqual((rc, err), (0, ""))
         self.assertFalse(self.directory.exists())
         self.assertFalse(self.audit.exists())
-        for name in secrets.CATALOG:
+        # The App Server account and model have no legacy credential sources.
+        files = set(secrets.CATALOG) - {secrets.CODEX_NAME, secrets.CODEX_MODEL_NAME}
+        for name in files:
             self.assertRegex(plan, rf"(?m)^  {name} [0-9]+$")
         for file in old.values():
             self.assertIn(str(file), plan)
@@ -548,8 +619,8 @@ class CutoverTests(SecretFixture):
                       "PROXY_FAKE_TEST_ONLY", "scrypt$"):
             self.assertNotIn(value, plan + err)
         self.assertEqual(self.invoke(*args, "--apply")[0], 0)
-        self.assertEqual(set(self.manifest()), set(secrets.CATALOG))
-        self.assertEqual({row["name"] for row in self.audit_lines()}, set(secrets.CATALOG))
+        self.assertEqual(set(self.manifest()), files)
+        self.assertEqual({row["name"] for row in self.audit_lines()}, files)
         self.assertEqual({row["source"] for row in self.audit_lines()}, {"migrate"})
         self.assertEqual((self.directory / "admin-password").read_bytes(), before[old["admin-password"]])
         self.assertEqual({file: file.read_bytes() for file in before}, before)

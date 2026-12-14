@@ -271,6 +271,74 @@ reservation and batch checkpoint based on the verified outcome. Recheck the
 read-only startup gate on a reconciled copy before restarting. Do not clear a
 reservation just to pass the gate or replay a POST or notice whose outcome is unknown.
 
+## Knowledge MCP for code evidence
+
+Set `knowledge_config` to the Knowledge MCP TOML and `knowledge_code_dir` to the
+absolute release directory containing the `knowledge_mcp` Python package. On
+Linux use the resolved release directory, for example `/opt/knowledge-mcp/<commit>`.
+The Listener account needs read access to the published index and permission to
+append to the Knowledge access log.
+
+Set `knowledge_sha` to pin a published 40-character SHA across cases. With the
+field empty, each case pins the current snapshot when it routes. The evidence
+records the SHA it used. Leave `[code_repro].enabled` off until the release gate
+and a dry run on the deployment host pass.
+
+## Code Repro model transport
+
+`[code_repro] transport` chooses how a Code Repro case reaches a model. `"router"` (default)
+uses the assistant router. `"app_server"` opens one connection per case to a relay socket on
+the same Linux host (user `codexapp`, group `tgcodex`, CLI pinned to 0.169.1). The Listener
+still runs every tool and checks every piece of evidence; the App Server only carries the
+conversation. The tools it offers the model are the read-only ones the Listener runs itself
+(`find_modules`, `get_module`, `search_code`, `read_file`, `list_dir`, `file_history`,
+`get_messages`, `get_ticket`, and `get_image` only while `max_images` is above 0); the
+Listener-side `file_history` and `get_ticket` are plain reads, like the others.
+
+The relay in front of the App Server (`tg_triage.codex_app_relay`) fixes the thread
+configuration whatever the client sends: read-only sandbox, no approvals, and the 0.169.1
+configuration keys that turn off the shell, `view_image`, goals, multi-agent, web search,
+apps/connectors and `request_user_input`. Only `initialize`, `account/read`, `thread/start`
+and `turn/start` pass through it. This was checked on 0.169.1 against a mock provider (the
+model request then lists no tools); it was not checked with a real account or model, and
+anything the CLI adds outside those keys is not covered. A model that still asks for such a
+tool ends the turn as `unsupported`, which the deploy runbook counts before the first real
+case. Images (at most `max_images`, newest first) travel as separate inputs, and are only
+loaded at all when `model.cloud_consent` and `model.cloud_image_consent` are both true; code
+read by the tools and those images go to OpenAI through the OAuth account the Owner
+configured. There is no fallback to the router when the App Server fails: the case follows the
+normal internal failure path.
+
+```toml
+[code_repro]
+transport = "app_server"
+
+[code_repro.app_server]
+socket = "/run/tg-triage-codex-app/app.sock"
+workspace = "/var/lib/tg-triage-codex-workspace"
+model = "<App Server model id>"
+case_timeout_s = 135
+max_turns = 8
+max_images = 2
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `socket` | `/run/tg-triage-codex-app/app.sock` | Absolute POSIX path of the relay socket; its directory must belong to root and not be group/other writable |
+| `workspace` | `/var/lib/tg-triage-codex-workspace` | Absolute POSIX path of the empty read-only directory the App Server starts in |
+| `model` | empty | The App Server's own model id; 1..128 characters from `A-Za-z0-9._:-` (the same rule the relay applies, so a `/` or a space is refused at config time); required when `transport = "app_server"` |
+| `case_timeout_s` | `135` | Wall-clock budget of one case: above 110 (twice the 55 s turn budget, so the first turn cannot use up the case), at most 900 |
+| `max_turns` | `8` | Model turns per case, integer 3..16; the answer is forced two turns before the limit, and at any turn when less than 55 s of the case remains |
+| `max_images` | `2` | Newest images sent per request, integer 0..4; older ones are replaced by a "not attached" marker, and `0` also withholds `get_image` |
+
+Unknown keys are rejected. Parsing checks values only: `check-config` additionally exits with
+code 2 when `transport = "app_server"` and `[code_repro].enabled = true` while the socket is
+missing or the platform has no `AF_UNIX`, so enable the socket before switching.
+
+Rollback: set `transport = "router"` (or `code_repro.enabled = false`) and restart the bot.
+Machine setup, socket and unit installation and the longer rollback steps are in
+[deploy/README.md](../deploy/README.md#owner-setup-for-codex-app-server-code-repro).
+
 ## Provider configuration and telemetry
 
 Business/consent/reasoning boundaries: [TG-30..TG-32](../Docs/01-product/telegram-triage-noissue_business_261015_v1.0.0.md#tg-30--provider-và-privacy-reasoning). Provider fields below are technical examples, not the installed production profile.
@@ -576,6 +644,8 @@ python -m tg_triage legacy-release --db <offline-copy> --manifest <release.json>
 ```
 
 Legacy commands have no `--repo` argument. `legacy-preflight` exit0 means inspection completed; **recovery CLEAR is not conversion eligibility or GO**. Read `inspection`, `recovery_gate`, `conversion`, `binding_codes` and the fixed `operator_actions` separately. Absent ledgers have `ABSENT_UNKNOWN` and null totals, not zero. Missing columns, invalid states/IDs, malformed JSON, or truncated validation cannot authorize conversion. Known table names are fixed category identifiers; unknown nonempty tables are counted without printing their names. Reports exclude message bodies, original reasons, paths, asset names and receipt payloads.
+
+Khi chạy `legacy-preflight` trên DB **chưa từng chạy binary mới**, `validation_complete` và `schema_coverage_complete` trong khóa JSON `inspection` có thể là `false` dù `recovery_gate` là `CLEAR`. Đó là trường hợp ledger vắng mặt (ở đây là các bảng mới), được ghi là `ABSENT_UNKNOWN`. Trong nhóm bảng mới, hai cờ chỉ tính sáu ledger thuộc `REGISTRY`, gồm `rules_creation_intents`, `rules_creation_sources`, `rules_creation_deferred`, `code_repro_jobs`, `code_repro_runs` và `code_repro_tool_calls`. Hai bảng `code_repro_board_ops` và `code_repro_comment_ops` thuộc `DIAGNOSTIC_REGISTRY` và chỉ dùng để chẩn đoán. Không tạo bảng thủ công và không coi riêng hai cờ `false` do ledger vắng mặt là lý do chặn. Vẫn đối chiếu `recovery_gate`, `conversion` và `operator_actions` như trên.
 
 Inspection is bounded: at most1,000 validated JSON rows per ledger,256KiB per JSON field, depth32/10,000 nodes per JSON value and8MiB aggregate validation per ledger; private snapshot input is limited to512MiB, copy/hash passes and SQLite work have bounded deadlines. Exceeding a bound means UNKNOWN/HOLD. Keep the full original; do not delete or crop history to make a report green.
 
