@@ -404,7 +404,7 @@ def replace_links(media, links):
 
 def create(pipeline, media, issue, topic, *, route="issue", key=None, before=None, check=None):
     if not staged(media):
-        e.need("{{file:" not in issue.body)
+        # Nothing staged: any "{{file:" here is user text, not an unreplaced placeholder.
         number, url = pipeline.github.create_issue(issue)
         return number, url, issue
     marker = issue.body.partition("\n")[0]
@@ -420,7 +420,6 @@ def create(pipeline, media, issue, topic, *, route="issue", key=None, before=Non
 
 def comment(pipeline, media, number, body, topic, source, *, check=None, before=None):
     if not staged(media):
-        e.need("{{file:" not in body)
         return pipeline.github.add_comment(number, body)
     lead = (source.chat_id, source.message_id)
     key = e.sha(e.compact(["append", *lead, number]))
