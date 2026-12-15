@@ -1,0 +1,40 @@
+[Unit]
+Description=Telegram Triage Bug canary (GD2 live, temporary: start by hand, never enabled)
+# BindsTo= (not Requires=) so that an actor or proxy that stops OR crashes also stops the canary. Nothing here is
+# WantedBy anything: only `deploy/bug_canary/provision.py start` or an operator starts it.
+BindsTo=tg-bug-gd2play.service tg-bug-gd2store.service tg-bug-github-proxy.socket
+After=network-online.target tg-bug-gd2play.service tg-bug-gd2store.service tg-bug-github-proxy.socket
+
+[Service]
+User=tglistener
+Group=tglistener
+# agentfleet: the shared /run/agentfleet/ollama.lock (agentfleet_common.model_lock). tgcodex: the Codex App
+# Server relay socket. Both exactly as tg-triage.service + tg-triage.service.d/codex-app.conf grant them.
+SupplementaryGroups=agentfleet tgcodex
+EnvironmentFile=/etc/tg-triage/bug.env
+Environment=XDG_RUNTIME_DIR=/run/user/994
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/994/bus
+ExecStart=/opt/agentfleet/tg-bug/.venv/bin/python -m tg_triage run --config /etc/tg-triage/bug-listener.toml --bug-grant /etc/tg-triage/bug-grant.json
+# A canary never restarts itself: a crash or an exit leaves the grant unused until an operator looks.
+Restart=no
+UMask=0077
+TimeoutStopSec=150
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+# ProtectHome=yes would hide /run/user, which systemd-run --user needs (editor_supervisor.UserUnits).
+ProtectHome=tmpfs
+BindPaths=/run/user/994
+ProtectControlGroups=yes
+Delegate=no
+CapabilityBoundingSet=
+LimitCORE=0
+# /var/lib/tg-bug: database, session, lock (editor_live.validate pins both to this directory).
+# /run/agentfleet: the shared Ollama lock. /run/user/994: the user bus socket of the editor units.
+ReadWritePaths=/var/lib/tg-bug /run/agentfleet /run/user/994 -/run/tg-triage-codex-app
+# The main service's database, Telegram session, secrets and helper state stay out of reach of this process,
+# although it runs as the same uid (tglistener, 994). Secret notices too: the canary must never consume or
+# re-post the main service's rotation notices (telegram_io run loop starts secret_notices.consume).
+InaccessiblePaths=-/var/lib/agentfleet -/etc/agentfleet -/etc/tg-triage/secrets -/etc/tg-triage/listener.toml \
+                  -/etc/tg-triage-code-sync -/var/lib/tg-triage-secretd -/var/lib/tg-triage-audit \
+                  -/run/tg-triage-secretd -/var/lib/tg-triage-codex -/var/lib/tg-triage-secret-notices

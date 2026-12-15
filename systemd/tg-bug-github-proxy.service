@@ -1,0 +1,36 @@
+[Unit]
+Description=Telegram Triage Bug canary github egress proxy
+Requires=tg-bug-github-proxy.socket
+After=tg-bug-github-proxy.socket network-online.target
+
+[Service]
+# Socket activation: the socket arrives as fd 3. Allowlist and SO_PEERCRED check live in proxy.py.
+ExecStart=/usr/bin/python3 -I -B /opt/agentfleet/tg-bug/proxy.py --policy github
+DynamicUser=yes
+Restart=no
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectControlGroups=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectProc=invisible
+ProcSubset=pid
+CapabilityBoundingSet=
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LimitCORE=0
+MemoryMax=256M
+TasksMax=256
+# Outbound HTTPS only to the public internet. If the host resolver sits in a private range, add
+# IPAddressAllow=<resolver> in a drop-in (IPAddressAllow wins over IPAddressDeny).
+IPAddressDeny=10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 100.64.0.0/10 fc00::/7 fe80::/10
