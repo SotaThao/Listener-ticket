@@ -53,6 +53,11 @@ const BRANCH = opt('branch')
 const COMMIT = opt('commit')
 const PLATFORM = opt('platform', BRANCH === 'app-master' ? 'app' : 'webapp')
 if (!BRANCH || !COMMIT) { console.error('--branch and --commit are required'); process.exit(2) }
+const review = argv.includes('--review-webapp')
+if (review) {
+  const { applyReview } = await import('./review-bindings.mjs')
+  applyReview(spec, { ROOT, BRANCH, PLATFORM, COMMIT })
+}
 const api = JSON.parse(fs.readFileSync(API, 'utf8'))
 const warnings = []
 const exists = (p) => fs.existsSync(path.join(ROOT, p))
@@ -142,6 +147,7 @@ for (const m of platformSpec) {
     id: m.id, name_vi: m.name_vi, name_en: m.name_en, summary_vi: m.summary_vi,
     platforms: m.platforms || ['webapp', 'app'], actors: m.actors,
     routes: m.routes, keywords: kw.slice(0, 30), fe_paths: fe,
+    ...(review && m.embedded ? { embedded: m.embedded } : {}),
   }
   // Native project folders that live outside the copied source (not verifiable here).
   if (m.native_paths) mod.native_paths = m.native_paths
@@ -183,6 +189,7 @@ function collapse(files) {
 }
 const unassigned = collapse(unc)
 const out = {
+  ...(review ? { review_webapp: true } : {}),
   repo: 'vlink-group/vlink-nexora-fe',
   branch: BRANCH,
   commit: COMMIT,
@@ -199,7 +206,7 @@ const out = {
   modules,
   unassigned,
 }
-fs.writeFileSync(OUT, JSON.stringify(out, null, 2) + '\n', 'utf8')
+fs.writeFileSync(OUT, JSON.stringify(out, null, 2) + '\n', review ? { flag: 'wx', encoding: 'utf8' } : 'utf8')
 console.log(`branch ${BRANCH} @${COMMIT} platform ${PLATFORM}`)
 console.log('modules:', modules.length, '| excluded (no path on this branch):', excluded.join(', ') || '-')
 console.log('missing:', missing.length ? '\n  ' + missing.join('\n  ') : 0)

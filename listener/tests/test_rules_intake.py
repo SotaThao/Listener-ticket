@@ -328,7 +328,7 @@ class RulesIntakeFactsTests(RulesBootstrapTests):
                 return parse('{"groups":[{"message_ids":[1,2],"facts":{"intent":{"value":"bug","source_ids":[1]},"object":{"value":"POS","source_ids":[2]},"observed":{"value":"kẹt giấy","source_ids":[2]}}}]}')
         class Uploader:
             def __init__(self): self.files=[]
-            def ensure_release(self,tag): pass
+            def begin_batch(self,tag): pass
             def upload(self,tag,path,asset_name): self.files.append(asset_name); return 'https://example.com/'+asset_name
         def downloader(chat_id,message_id,directory):
             path=directory/'image.jpg'; path.write_bytes(JPG); return path
@@ -637,23 +637,26 @@ class RulesIntakeFactsTests(RulesBootstrapTests):
 
     def test_release_read_timeout_does_not_become_ambiguous_write(self):
         import subprocess
-        from tg_triage.attachments import GhCliUploader
+        from tg_triage.attachments import ReleaseReadError
         snapshot=self.snapshot()
         class Provider:
             settings=SimpleNamespace(model='test');think=False;supports_vision=False
             def _ask(self,body,parse,attempts):
                 return parse('{"groups":[{"message_ids":[42],"facts":{"intent":{"value":"bug","source_ids":[42]},"object":{"value":"POS","source_ids":[42]},"observed":{"value":"kẹt giấy","source_ids":[42]}}}]}')
         calls=[]
-        def runner(argv,**kwargs):calls.append(argv);raise subprocess.TimeoutExpired('gh',1)
+        class TimedOut:
+            def begin_batch(self, tag):
+                calls.append(tag)
+                raise ReleaseReadError("prewrite timed out")
         def download(chat_id,message_id,directory):
             out=directory/'image.jpg';out.write_bytes(JPG);return out
         store=Store(':memory:');self.addCleanup(store.close)
         settings=replace(config(),mode='live',gh_repo='sandbox/triage',autonomous_enabled=True,decision_rules_enabled=True,telegram=replace(config().telegram,ops_chat_id=-1009876543210))
-        github=FakeGitHub();uploader=GhCliUploader('sandbox/triage','token',runner=runner,executable='gh')
+        github=FakeGitHub();uploader=TimedOut()
         pipeline=Pipeline(settings,store,Provider(),github,rules_snapshot=snapshot,uploader=uploader,downloader=download)
         result=pipeline.process(message(42,text='POS kẹt giấy',has_image=True))
         self.assertEqual((result.decision,result.issue_number),('issue',42));self.assertEqual(len(github.calls),1)
-        self.assertEqual([call[1:3] for call in calls],[['release','view']])
+        self.assertEqual(len(calls),1)
         self.assertEqual(store.connection.execute('SELECT status FROM attachments').fetchone()[0],'prewrite_error')
         self.assertFalse(pipeline.rules_pending.unresolved_ambiguity())
 
@@ -668,7 +671,7 @@ class RulesIntakeFactsTests(RulesBootstrapTests):
                 return parse(json.dumps({'groups':[{'message_ids':[mid],'facts':{'intent':{'value':'bug','source_ids':[mid]},'object':{'value':'POS','source_ids':[mid]},'observed':{'value':'kẹt giấy','source_ids':[mid]}}}]}))
         class Uploader:
             def __init__(self): self.side_effects=[]
-            def ensure_release(self,tag): pass
+            def begin_batch(self,tag): pass
             def upload(self,tag,path,name): self.side_effects.append(name); raise TimeoutError('response lost')
         for kind in ('image','document'):
             with self.subTest(kind=kind):
@@ -707,7 +710,7 @@ class RulesIntakeFactsTests(RulesBootstrapTests):
             def _ask(self,body,parse,attempts):
                 return parse('{"groups":[{"message_ids":[42],"facts":{"intent":{"value":"bug","source_ids":[42]},"object":{"value":"POS","source_ids":[42]},"observed":{"value":"kẹt giấy","source_ids":[42]}}}]}')
         class Uploader:
-            def ensure_release(self,*args): raise AssertionError('unsupported file is not uploaded')
+            def begin_batch(self,*args): raise AssertionError('unsupported file is not uploaded')
             def upload(self,*args): raise AssertionError('unsupported file is not uploaded')
         store=Store(':memory:');self.addCleanup(store.close)
         settings=replace(config(),mode='live',gh_repo='sandbox/triage',autonomous_enabled=True,decision_rules_enabled=True,telegram=replace(config().telegram,ops_chat_id=-1009876543210))
@@ -1453,7 +1456,7 @@ class RulesIntakeFactsTests(RulesBootstrapTests):
                 return parse('{"groups":[{"message_ids":[1,2],"facts":{"intent":{"value":"task","source_ids":[1]},"object":{"value":"màn báo cáo","source_ids":[2]},"work":{"value":"thêm CSV","source_ids":[2]}}}]}')
         class Uploader:
             def __init__(self): self.files=[]
-            def ensure_release(self,tag): pass
+            def begin_batch(self,tag): pass
             def upload(self,tag,path,asset_name): self.files.append(asset_name); return 'https://example.com/'+asset_name
         def download(chat_id,message_id,directory):
             path=directory/'work.txt'; path.write_text('màn báo cáo thêm CSV',encoding='utf8'); return path

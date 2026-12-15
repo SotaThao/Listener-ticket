@@ -1,70 +1,84 @@
 ---
 type: doc
-title: "Master Document: Code-repro GĐ2 — tự tái hiện trên app chạy thật và chụp evidence"
-status: current
+title: "Master GĐ2 · Từ báo lỗi đến ticket"
+status: draft
 area: platform
 created: 2026-12-04
 owner: AlexChu
-plan_status: accepted
+updated: 2026-12-15
+version: "1.0.16"
+plan_status: active
+approved_baseline: "1.0.6"
 approved_on: 2026-12-04
 approved_by: "Owner AlexChu"
 ---
 
-# Master Document: Code-repro GĐ2 — tự tái hiện trên app chạy thật và chụp evidence
+# Master GĐ2 · Từ báo lỗi đến ticket
 
 ## Metadata
 - **Feature ID**: noissue
-- **Branch Name**: chưa tạo (code GĐ2 bắt đầu sau khi GĐ1 qua P3)
+- **Branch Name**: giữ nền Listener `4c4c33a` trong bản cách ly. Chưa tạo nhánh phát hành.
 - **File Naming Convention**: `code-repro-runtime-noissue_<type>_<yymmdd>_v<major>.<month>.<day>.md`
 - **Created Date**: 2026-12-04 10:12
-- **Last Updated**: 2026-12-04 10:39
-- **Current Version**: v1.0.4
+- **Last Updated**: 2026-12-15 13:02 ICT
+- **Current Version**: v1.0.16
 - **Author**: Claude (harness AlexChu)
-- **Status**: Approved
-- **Approved By**: Owner AlexChu (2026-12-04)
+- **Status** — Kế hoạch Bug đang thực hiện trên bản cách ly. Chưa nghiệm thu, chưa GO.
+- **Approved By**: Owner AlexChu (04/12/2026, xác nhận lại 13/12/2026 cho v1.0.6)
 - **Kế thừa**: Master Doc GĐ1 `code-repro-noissue_master_261202_v1.0.0.md` (dòng "GĐ2 — Tái hiện bằng chạy app thật với tài khoản test: định hướng, chưa thiết kế")
+
+[Product](../01-product/code-repro-runtime-noissue_product_261204_v1.0.0.md) · [Engineering](../02-engineering/code-repro-runtime-noissue_engineering_261213_v1.0.0.md) · [QA](../03-qa/code-repro-runtime-noissue_qa_261213_v1.0.0.md) · [Tasks](../04-tasks/code-repro-runtime-noissue_tasks_261213_v1.0.0.md) · [Plan chi tiết](../02-engineering/code-repro-runtime/plan.md)
+
+> **Ưu tiên Bug Webapp từ Telegram đến GitHub.** Feature và Feedback ở trạng thái **Coming soon** sau khi nghiệm thu Bug. Mọi `task`, `feedback` và đề xuất `/feature` tiếp tục theo GĐ1, không tạo thêm kịch bản hoặc lượt ghi của GĐ2. Giữ khả năng đọc hồ sơ cũ. [Việc kế tiếp](../02-engineering/code-repro-runtime/plan.md#bug-e2e) · [Nghiệm thu](../02-engineering/code-repro-runtime/plan.md#accept-bug).
+
+> **Mốc lịch sử ngày 13/12/2026** — Hướng B giữ SQLite và quyền điều phối ở Listener. Mọi job chạy trên `gw-01`. T3.P đã thử POS ngoại tuyến. Owner đã duyệt hồ sơ và P01–P08. Tiếp tục xác minh C2–C6 trước T3.C. Chưa bật chạy thật, đăng GitHub hay pilot.
+>
+> **Nghiệm thu chung** — Owner xác nhận [Tasks GĐ1, dòng 186–191](https://github.com/SotaThao/Listener-ticket/blob/4c4c33a184e2275898510c642122cf169087b3c3/Docs/04-tasks/code-repro-noissue_tasks_261203_v1.0.0.md#L186-L191). P3 cho cả hai giai đoạn đặt trước go-live. Các điều kiện pilot thuộc giai đoạn phát hành. Lượt tích hợp cách ly theo Tasks §1 không yêu cầu quyền pilot.
+
+**Trước T5 · 15/12** — [Bản 18](../../.agent-tasks/evidence/gd2-service-supervisor-gw-01-20261215/handoff/18-Listener-Pre-T5.patch) đã kiểm đường tạo ticket tái diễn, phản hồi có ảnh, giới hạn tệp, dừng tiến trình và [nhật ký chỉ đọc](../../.agent-tasks/evidence/gd2-service-supervisor-gw-01-20261215/handoff/QA-Pre-T5/README.md) trên gw-01. Còn các điều kiện vận hành tại [Tasks mục 3.3](../04-tasks/code-repro-runtime-noissue_tasks_261213_v1.0.0.md). Chưa cấp GO. Không thay đổi cách tiếp nhận bug, công việc, đề xuất tính năng và góp ý từ GĐ1.
+
+**T4.B · bản 19** — [Diễn tập phục hồi](../../.agent-tasks/evidence/gd2-service-supervisor-gw-01-20261215/handoff/QA-Supervisor/README.md) đã xác minh không tải lại ảnh hoặc gửi lại bài chưa rõ kết quả khi Listener, trình giám sát và trình duyệt cùng dừng. [Tasks mục 3.3](../04-tasks/code-repro-runtime-noissue_tasks_261213_v1.0.0.md) tách phần đã kiểm khỏi các quyền vận hành còn thiếu. Giữ kết quả tại thời điểm đo và quyết định NO-GO.
 
 ## 1. Feature Overview
 
 ### Problem Statement
 
-GĐ1 chỉ lần theo source code: Evidence nói "code có thể gây lỗi ở file X dòng Y" nhưng chưa ai thấy lỗi xảy ra thật. Feedback của khách và nhân viên đến từ **Production**; lỗi thao tác, lỗi vị trí UI/UX, lỗi hiển thị thường chỉ thấy khi mở đúng màn hình, đúng tài khoản, đúng môi trường. Dev nhận ticket vẫn phải tự mở app để xem lại, mất thời gian và dễ không tái hiện được vì sai môi trường.
+Đã thử từng thành phần riêng. Cần chứng minh cùng một tin báo lỗi được phân loại, kiểm tra source, tái hiện và ghi đúng một ticket hoặc bổ sung đúng issue, với kết quả tra được trong Admin.
 
 ### Business Context
 
 Owner (04/12/2026): *"Feedback trên môi trường Production, nếu chạy trên test/staging thì không tái hiện đúng yêu cầu."* Ticket có ảnh chụp từng bước, chỗ lỗi được khoanh đỏ, kèm request/response và lỗi console giúp team xử lý ngay, và phân biệt rõ "đã thấy lỗi thật" với "chỉ nghi ngờ từ code".
 
 ### Goals & Objectives
-- **G1** — Với case bug/task READY, agent tự tái hiện trên **đúng môi trường của feedback** (mặc định Production) bằng tài khoản của môi trường đó.
-- **G2** — Evidence trên ticket gồm cả phần code (GĐ1) và phần chạy thật: các bước, ảnh từng bước, ảnh khoanh đỏ, network/console, môi trường và phiên bản đang deploy.
+- **G1** — Nhận đúng chủ đề và phiên bản từ GĐ1. Lập một hoặc nhiều kịch bản theo mục tiêu có căn cứ ngay khi nhận việc.
+- **G2** — Đưa đúng nội dung và căn cứ cho dev, QA và PM theo loại gốc. Cập nhật phần bị tác động khi có bổ sung.
 - **G3** — Trên Production chỉ **xem và thao tác giao diện**; không bao giờ thực hiện thanh toán, chuyển tiền, tạo đơn, tạo lịch hẹn hay thao tác ghi tương tự — chặn bằng code, không dựa vào lời dặn. Các luồng đó tái hiện trên **Staging** (mặc định) hoặc **Test** theo yêu cầu.
-- **G4** — Kết luận trung thực: "Tái hiện được" / "Không tái hiện được" / "Không chạy được" (môi trường, tài khoản, tính năng native, thao tác bị cấm) — không biến "chưa chạy được" thành "không có lỗi".
+- **G4** — Phân biệt đã quan sát, chưa thấy và chưa đủ bằng chứng. Mỗi tin có kết quả hoặc lý do chờ truy được bằng mã lượt.
 
 ## 2. Scope
 
-### Luồng end-to-end
+### Phạm vi Webapp khi go-live
 
-```
-Telegram case (bug/task READY) ─► bot giữ case (GĐ1 W2-B) ─► job tái hiện trên gw-01
-   0. Knowledge MCP: route(vai "repro")                      rule, cách viết Evidence, danh mục module
-   1. Đọc code (GĐ1): module → luồng FE→API→BE → nghi vấn     file/dòng, route màn hình, API
-   2. Dựng kịch bản flow JSON từ code vừa đọc                 màn hình, thao tác, API mong đợi (expectRequest)
-   3. Chạy thật: Playwright + kit evidence
-        lỗi thao tác / UI/UX  → Production (chỉ xem, chặn thao tác ghi)
-        luồng ghi (thanh toán, chuyển tiền, đơn, lịch hẹn…) → Staging (mặc định) hoặc Test theo yêu cầu
-        tài khoản đúng môi trường × vai lấy từ .env
-        chụp từng bước, khoanh đỏ chỗ lỗi, gom network/console
-   4. Kết luận gộp code + chạy thật ─► ticket (Evidence v2 + ảnh) ─► Status ─► comment khi có tin mới
-```
+- **Tiếp nhận và thực hiện** — Mọi module Webapp có thể nhận Bug. GĐ1 quyết định loại, chủ đề, trạng thái và đích. Chỉ nhận Bug READY hoặc APPEND hợp lệ của Bug. Kiểm theo yêu cầu thực tế, không chờ thử hết 95 mã.
+- **Công bố** — Cùng đợt chuyển mọi đường Listener có tệp đủ điều kiện sang Playwright, kể cả Telegram, APPEND và các nhánh không chạy lại Nexora. Đính trong editor trước một lần gửi, đọc lại và đối soát. Không tạo hoặc upload GitHub Release, không dự phòng qua Release API. T4.B đã thử riêng. Còn kiểm đầu cuối và khả năng tương thích của tuyến dùng chung cho GĐ1.
+- **Trách nhiệm** — GĐ1 xác định loại và đích. Assistant lập, bổ sung kịch bản. Harness kiểm điều kiện thực hiện. Listener tổng hợp theo từng chủ đề, giữ một quyền ghi duy nhất.
 
-### In-Scope
+### Luồng ưu tiên
+
+Telegram → GĐ1 phân loại và xác nhận nguồn → Assistant kiểm mã và tạo kịch bản → Playwright quan sát theo quyền → Listener lưu kết quả → issue mới hoặc comment bổ sung → QA đọc lại → Admin tra cứu.
+
+Thử trọn luồng trên môi trường cách ly trước. Khi được phép, kiểm cùng đường trên đích thử thật. Bản thử không cấp quyền chạy dịch vụ. Không mở thêm nhánh tính năng trước khi đạt điều kiện Bug tại Plan §10.
+
+### Nhánh kiểm giao diện và công bố khi đủ điều kiện
+
+Các yêu cầu về phiên, môi trường, ảnh và trạng thái tái hiện chỉ áp dụng cho bước có chạy thực tế. Các luồng ghi trong môi trường thử và App là phạm vi mở rộng, cần quyền riêng.
 - **Chọn môi trường** (R4, R8): lỗi thao tác / vị trí UI/UX / hiển thị ⇒ **Production**. Luồng có thao tác ghi bị cấm trên Prod (thanh toán, chuyển tiền, tạo đơn, lịch hẹn…) ⇒ **Staging** (mặc định) hoặc **Test** nếu case/yêu cầu chỉ rõ. Một case có thể chạy hai chặng: xem trên Prod, phần ghi trên Staging/Test; Evidence ghi rõ chặng nào chạy ở đâu. Chỉ các môi trường có cấu hình và tài khoản trong `.env`.
 - **Tài khoản theo môi trường × vai**: một file `.env` root-owned trên gw-01 (Owner tạo, tài khoản Prod do Owner cấp riêng), ví dụ `PROD_MERCHANT_*`, `STAGING_CUSTOMER_*`, `TEST_ADMIN_*`. Runner chỉ nạp đúng bộ của môi trường đang chạy. Mật khẩu không vào prompt, ticket, comment hay log.
 - **Runner**: Playwright dùng **nguyên kit `evidence`** (flow JSON Mode 1, tự khoanh đỏ, `expectRequest`, gom network/console khi FAIL); dựng và chứng minh READY bằng skill `e2e-setup` (ảnh chụp thật trên gw-01). Chạy dưới user sandbox riêng, mạng chỉ ra domain của các môi trường đã cấu hình.
 - **Webapp**: chạy trực tiếp bằng trình duyệt. **App (Capacitor)**: chạy bản web của app ở khung mobile (vd 390×844, user agent mobile); phần native ghi "cần kiểm trên thiết bị".
-- **Tool mới cho agent**: `run_flow(flow, env, account_role, viewport)`, `get_screenshot(id)`; trần thời gian 5 phút/case, ≤ 2 lần thử lại (Q3), trần số bước chốt ở Engineering Doc; allowlist domain theo môi trường.
-- **Contract `code_repro/v2`** và **Evidence v2** trên ticket, ảnh đính qua ledger `attachments` hiện có.
-- **Status v2** (đã chốt — §10, chỉ áp cho GĐ2): Todo khi tái hiện được bằng chạy thật, hoặc code kết luận Khớp/Đã định vị với tin cậy ≥ Trung bình; còn lại Define.
+- **Công cụ** — Dùng lại CodeGraph, Git, skill QA, Playwright và kho bằng chứng hiện có. Giữ ngân sách P01–P03. Chỉ bổ sung phần thiếu trực tiếp chặn Bug.
+- **Bàn giao** — Mọi kế hoạch có quyết định GĐ1 làm gốc. Chỉ gắn `code_repro/v2` với nhánh có biên nhận tương ứng. Nội dung phân tích dùng đúng mẫu hiện có.
+- **Status** — Chỉ áp quy tắc tái hiện cho bug. Task và feedback giữ cách xác định trạng thái của GĐ1.
 - **Ghi phiên bản**: commit bot đọc + dòng "chưa xác định bản đang chạy". So sánh với bản deploy để phase sau (Q2 — Nexora chưa có endpoint phiên bản).
 
 ### Chính sách thao tác (Owner chốt 04/12/2026)
@@ -75,6 +89,10 @@ Telegram case (bug/task READY) ─► bot giữ case (GĐ1 W2-B) ─► job tái
 | **Staging** (mặc định cho phần ghi) / **Test** (khi yêu cầu chỉ rõ) | Như Prod **cộng** các luồng ghi để tái hiện: thanh toán, chuyển tiền, tạo đơn, tạo lịch hẹn… bằng tài khoản và dữ liệu của môi trường đó | Thao tác ra ngoài hệ thống thật (cổng thanh toán thật, SMS/email tới người thật) — Staging: đã có sandbox, thao tác như người dùng (Q7). Test: chưa xác nhận sandbox ⇒ luồng tiền trên Test bị chặn |
 
 Cưỡng chế bằng code trong runner (Engineering Doc chốt chi tiết): trên Prod chặn mọi request API **không có trong danh sách API được phép** (Q5; đăng nhập có tên trong danh sách) và denylist phần tử/nhãn hành động (thanh toán, chuyển, xác nhận, đặt lịch, tạo đơn…); allowlist domain theo từng môi trường; inject state bằng `page.evaluate` không tính là tái hiện. Trên Prod gặp bước bị chặn ⇒ dừng chặng Prod, chuyển phần còn lại sang Staging (hoặc Test theo yêu cầu); môi trường đó không cấu hình được ⇒ "Không chạy được — thao tác bị cấm trên Prod", Evidence ghi các bước để người tái hiện.
+
+### Admin UI · đối chiếu một yêu cầu từ đầu đến cuối
+
+Trong [T4.UI](../02-engineering/code-repro-runtime/plan.md#admin-history), tra theo tin hoặc batch để đối chiếu GĐ1, kịch bản Bug, kết luận và biên nhận ghi. Giữ dữ liệu cũ và chế độ chỉ đọc. Hoãn mở rộng giao diện.
 
 ### Out-of-Scope
 - Thao tác ghi trên **Production** (bảng trên); thao tác chạm hệ thống thật bên ngoài từ Staging/Test.
@@ -93,42 +111,65 @@ Cưỡng chế bằng code trong runner (Engineering Doc chốt chi tiết): tr�
 - **Agent tái hiện (subagent vai repro)**: dùng Knowledge MCP + tool code + `run_flow`.
 
 ## 4. Success Metrics (KPIs)
-- **K1** — ≥ 60% case UI/thao tác có kết luận "Tái hiện được" hoặc "Không tái hiện được" (không rơi vào "Không chạy được") sau 2 tuần chạy thử.
+- **Điều kiện nghiệm thu** — Với Bug, đối chiếu Plan §10 và QA §6. Các loại khác chỉ kiểm GĐ1 tiếp tục hoạt động. Trước phát hành kiểm riêng các điều kiện an toàn và GO tại Plan §8.5.
+- **K1** — Giữ mục tiêu ≥ 60% riêng cho bug UI đủ điều kiện có kết luận đã thấy hoặc chưa thấy sau hai tuần. Đo riêng số Bug đã lập kế hoạch, đã tổng hợp và còn thiếu căn cứ.
 - **K2** — **0** request ghi bị lọt trên Production (đo từ log chặn của runner; diễn tập có chủ đích ở cổng P3 GĐ2).
 - **K3** — 100% ticket có phần chạy thật ghi môi trường, commit bot đọc + dòng chưa xác định bản đang chạy (Q2), vai tài khoản; 0 mật khẩu/token trong ticket/log.
-- **K4** — 0 ảnh trùng byte hoặc ảnh không thuộc lượt chạy (kiểm bằng `nx-evidence-auditor` trên mẫu).
+- **K4** — Không đính trùng trong một lần công bố và không lấy ảnh sai lượt. So SHA-256, lượt, bước và biên nhận. Hai lần chụp độc lập có byte giống nhau cần đối chiếu nguồn gốc trước khi kết luận.
 - **K5** — Thời gian chạy thật mỗi case ≤ 5 phút, tối đa 2 lần thử lại (Q3).
 
 ## 5. High-Level Timeline
-- **GĐ2-0 — Đầu vào Owner**: URL các môi trường, tài khoản Prod riêng (Q1, R2). Phiên bản deploy để phase sau (Q2); trần thời gian đã chốt (Q3).
-- **GĐ2-1 — Tài liệu**: Product (Evidence v2, Status v2, mẫu ticket), Engineering (runner, sandbox, cưỡng chế, contract v2), QA (ca cấm thao tác, ca ngoài allowlist API), Tasks.
-- **GĐ2-2 — Runner gw-01**: Owner cài node + Chromium, tạo user sandbox, `.env`; chạy `e2e-setup` đến READY có ảnh thật.
-- **GĐ2-3 — Tool**: `run_flow`/`get_screenshot` + chặn thao tác ghi, tái dùng kit `evidence`.
-- **GĐ2-4 — Vòng agent**: code → kịch bản → chạy → kết luận gộp (sau GĐ1 W2-D có Knowledge MCP).
-- **GĐ2-5 — Ticket**: Evidence v2, đính ảnh, Status v2.
-- **GĐ2-6 — Cổng**: diễn tập chặn thao tác ghi trên Prod, chạy thử trên board SotaThao #1, Owner duyệt mẫu Evidence ⇒ bật.
 
-Phụ thuộc: GĐ1 qua P3; Knowledge MCP Phase 1 (cho W2-D).
+**Mốc hiện tại** — [Bản 20 và biên nhận](../../.agent-tasks/evidence/gd2-bug-e2e-gw-01-20261215/handoff/README.md) nối GĐ1 với tái hiện, một issue và một comment mô phỏng trên cùng DB ở gw-01. Chưa thử xuyên suốt trên đích thật. Giữ Feature và Feedback sau nghiệm thu Bug.
+
+| Mốc | Giá trị bàn giao | Trạng thái ngày 15/12 |
+|---|---|---|
+| T1 | Nền [`4c4c33a`](https://github.com/SotaThao/Listener-ticket/blob/4c4c33a184e2275898510c642122cf169087b3c3/Docs) và hồ sơ vận hành | Đã đối chiếu SHA. Còn kiểm gói, quyền và P3 |
+| T2 | Đính tệp vào issue và comment | Đã thử PNG riêng trên #232. Còn phạm vi tệp khác và T4 |
+| T3.P | Kiểm mẫu POS | Dùng làm hồi quy |
+| T3.C | Hàng đợi, bằng chứng và phục hồi | Đã kiểm từng phần cách ly. Còn tích hợp nhiều ticket cùng kho |
+| T3.M | Nhận bàn giao, tạo và cập nhật kế hoạch theo chủ đề | Đã diễn tập M1–M3 trên gw-01, chưa vận hành |
+| T4.A | Biên nhận và chống gửi trùng | Đã kiểm cách ly trên gw-01 |
+| T4.B | Chuyển đường ghi và đối soát | [35 ca editor cách ly](../../.agent-tasks/evidence/gd2-service-supervisor-gw-01-20261215/handoff/evidence/matrix8.log), chưa ghép dịch vụ |
+| T4.UI | Lịch sử Admin | [Bốn kích thước](../../.agent-tasks/evidence/gd2-service-supervisor-gw-01-20261215/handoff/QA-Admin/FEATURE.md), còn kiểm quyền thực trong TC-33 |
+| T5 | Gói, vận hành, khôi phục, P3 chung | Chờ kiểm vận hành T3.C, T3.M, T4.B, T4.UI, GATE 0b, reviewer độc lập và GO của Owner. Cần xác minh sau bật |
+
+Đo K1–K5 trong 14 ngày sau khi bật trong phạm vi được duyệt. Báo cáo theo Bug, nhóm theo module khi có dữ liệu.
 
 ## 6. Stakeholders & Responsibilities
 - **Owner (quyết định, cấp tài khoản Prod, cài đặt sudo trên gw-01)**: Owner AlexChu.
-- **Orchestrator / tài liệu**: Claude (harness AlexChu).
+- **Điều phối và quản lý hồ sơ** — AlexChu. Giao việc theo vai. Người kiểm độc lập với người thực hiện.
 - **Executor**: chọn theo `ROLES.json`, hỏi Owner executor · model · effort trước mỗi lần gọi.
 - **Reviewer GATE 0b**: `nx-reviewer` — bắt buộc (Production, credential, chặn thao tác tiền).
 - **Kiểm bằng chứng**: `nx-evidence-auditor`.
 - **Committer**: người.
 
 ## 7. Related Documents
+
+Bản cùng đợt gồm Plan 1.0.22, Product 1.0.11, Engineering 1.0.11, QA và Tasks 1.0.14, danh mục 1.0.3. Liên kết minh chứng dưới `.agent-tasks` dùng gói lưu trên gw-01 và workspace.
+- [Danh mục tra cứu Webapp](../04-tasks/code-repro-runtime-noissue_webapp-coverage_261214_v1.0.0.md) · [Plan §8.5](../02-engineering/code-repro-runtime/plan.md#webapp-go-live) · [Tasks T3.M và T5.M](../04-tasks/code-repro-runtime-noissue_tasks_261213_v1.0.0.md)
 - **Master Doc GĐ1**: `code-repro-noissue_master_261202_v1.0.0.md`
 - **Engineering Doc GĐ1**: `../02-engineering/code-repro-noissue_engineering_261202_v1.0.0.md`
 - **Tasks Doc GĐ1**: `../04-tasks/code-repro-noissue_tasks_261203_v1.0.0.md` (O10 + cập nhật 04/12 về repo public)
 - **Knowledge MCP**: `skill-repo-vlink/docs/knowledge-mcp/00-master/knowledge-mcp-noissue_master_261204_v1.0.0.md`
 - **Skill/rule tái dùng**: `evidence`, `e2e-setup`, `harness/rules/evidence-discipline.mdc`
-- **Product Doc GĐ2**: [code-repro-runtime-noissue_product_261204_v1.0.0.md](../01-product/code-repro-runtime-noissue_product_261204_v1.0.0.md)
+[Product](../01-product/code-repro-runtime-noissue_product_261204_v1.0.0.md) · [Engineering](../02-engineering/code-repro-runtime-noissue_engineering_261213_v1.0.0.md) · [QA](../03-qa/code-repro-runtime-noissue_qa_261213_v1.0.0.md) · [Tasks](../04-tasks/code-repro-runtime-noissue_tasks_261213_v1.0.0.md) · [Plan chi tiết](../02-engineering/code-repro-runtime/plan.md)
 
 ## 8. Changelog
 | Version | Date | Time (HH:mm) | Author | Description | Reviewed By | Status |
 |---------|------|--------------|--------|-------------|-------------|--------|
+| v1.0.16 | 2026-12-15 | 13:02 | Codex · AlexChu | Bản 20 đã nối một Bug văn bản tới editor mô phỏng. Đích thật chưa mở. | Chờ duyệt | Chưa GO |
+| v1.0.15 | 2026-12-15 | 12:25 | Codex · AlexChu | Tiếp tục với Bug end-to-end. Đồng bộ Product 1.0.11, Engineering 1.0.10, QA và Tasks 1.0.13, Plan 1.0.21 và danh mục 1.0.3. | Owner chốt phạm vi | Chưa GO |
+| v1.0.14 | 2026-12-15 | 11:33 | Codex · AlexChu | Bản 19. Kiểm supervisor Playwright và phục hồi đồng thời trên gw-01. Chưa GO. | Chờ duyệt |
+| v1.0.13 | 2026-12-15 | 10:56 | Codex · AlexChu | Điều kiện trước T5. Kiểm luồng bổ sung, trạng thái tệp, giới hạn và bằng chứng trên gw-01. | Chờ duyệt |
+| v1.0.12 | 2026-12-15 | 10:22 | Codex · AlexChu | Bản thử T4.B và T4.UI, bằng chứng và phần điều kiện trước T5. | Chờ duyệt |
+| v1.0.11 | 2026-12-15 | 08:52 | Codex · AlexChu | Bổ sung phạm vi Admin theo dõi GĐ1 và GĐ2. | Chờ duyệt | Đề xuất |
+| v1.0.10 | 2026-12-15 | 00:10 | Codex · AlexChu | Mở phạm vi lập kịch bản theo quyết định GĐ1. | Chờ duyệt | Đề xuất |
+| v1.0.9 | 2026-12-14 | 23:56 | Codex · AlexChu | Chuyển nghiệm thu sang hành vi xử lý ticket. | Chờ duyệt | Đề xuất |
+| v1.0.8 | 2026-12-14 | 10:27 | Codex · AlexChu | Tạm dừng T3.C2 theo yêu cầu. Bổ sung T3.M và T5.M, chặn go-live nếu thiếu module Webapp. Đồng bộ hồ sơ và bảng nghiệm thu. | Yêu cầu Owner | Tạm dừng triển khai |
+| v1.0.7 | 2026-12-13 | 14:28 | Codex · AlexChu | Ghi nhận Owner duyệt hồ sơ và thông số thử. Giữ P3 trước go-live. | Owner duyệt v1.0.6 | Đang chuẩn bị |
+| v1.0.6 | 2026-12-13 | 02:53 | Codex · AlexChu | Đồng bộ B, gw-01, editor, Status v2, T3.P và các mốc duyệt. | — | Chờ rà soát |
+| v1.0.5 | 2026-12-13 | 01:12 | Codex · AlexChu | Đồng bộ mốc nghiệm thu chung theo Tasks GĐ1 và xác nhận của Owner ngày 13/12. Giữ các điều kiện khác. | Owner AlexChu | Mốc P3 đã chốt |
 | v1.0.0 | 2026-12-04 | 10:12 | Claude (AlexChu) | Bản nháp đầu theo quyết định Owner 04/12/2026 | — | Draft |
 | v1.0.1 | 2026-12-04 | 10:20 | Claude (AlexChu) | R8 (phần ghi chạy Staging mặc định / Test); chốt Q1, Q3, Q4, Q5, Q7 (Staging), Q8; Q2, Q6 còn mở | — | Draft |
 | v1.0.2 | 2026-12-04 | 10:26 | Claude (AlexChu) | Chốt Q2 (so phiên bản để phase sau) và Q6 (Status v2, tách UI/UX vs logic khi chỉ dựa vào code); chuyển Review chờ duyệt | — | Review |
@@ -137,6 +178,11 @@ Phụ thuộc: GĐ1 qua P3; Knowledge MCP Phase 1 (cho W2-D).
 
 ## 9. Approval & Sign-off
 - [x] **Owner**: Owner AlexChu - Date: 2026-12-04
+- [x] **Owner ngày 13/12/2026** — “tôi duyệt và tiếp tục thực hiện theo workflow”. Áp dụng cho Master 1.0.6, Product 1.0.2, Engineering, QA và Tasks 1.0.0, Plan 1.0.11.
+- [x] **Giới hạn kiểm thử đã duyệt** — Một suất Nexora, một suất GitHub độc lập, tối đa 15 phút chờ runtime, 5 phút chạy gồm tối đa 2 lần thử lại. Ảnh hợp lệ lưu 7 ngày sau đối soát cuối. Giữ riêng các ca chưa rõ.
+- [x] **Ưu tiên ngày 15/12/2026** — Owner yêu cầu hoàn thiện Bug end-to-end trước. Sau khi nghiệm thu Bug mới xem xét triển khai Feature và Feedback.
+- [ ] **Go-live Webapp** — Kiểm quy trình, cấu hình thực nạp, P3 chung, GATE 0b và GO riêng cho đúng gói. Dừng nhận GĐ2 nếu sai quyền hoặc không thể đối soát.
+- [ ] **Quyền thật** — Phê duyệt tài liệu không thay GATE 0b, cấp quyền thử GitHub, mở Production hay GO pilot.
 - [ ] **Reviewer GATE 0b**: `nx-reviewer` - Date: —
 
 ## 10. Notes & Assumptions
@@ -154,9 +200,9 @@ Phụ thuộc: GĐ1 qua P3; Knowledge MCP Phase 1 (cho W2-D).
 | R7 | Đăng nhập Prod | "Hiện tại chưa có OTP hay 2FA hoặc captcha" |
 | R8 | Phần không làm trên Prod | "Các phần khác sẽ được tái hiện ở Staging hoặc Test tùy yêu cầu (default là Staging)" |
 
-**Ghi chú rủi ro cho R5 (để Owner nắm khi duyệt):** trong thời gian repo ticket còn public, ảnh và network log từ Production là **công khai** — có thể bị index/cache và không thu hồi được kể cả khi repo đóng sau đó. Nếu tài khoản Prod của bot nhìn thấy dữ liệu khách (tên, SĐT, số dư, giao dịch), dữ liệu đó công khai theo. Đề xuất giảm thiểu, không đổi quyết định R5: (a) tài khoản Prod của bot là tài khoản riêng, quyền thấp nhất, ít dữ liệu khách nhất có thể; (b) cờ cấu hình `allow_public_media` mặc định `false`, Owner tự bật khi chấp nhận; (c) GĐ2 dự kiến bật sau GĐ1 P3 — nếu lúc đó repo đã private thì rủi ro này tự hết.
+**Giới hạn R5** — Quyết định ngày 04/12 ghi nhận mức chấp nhận rủi ro. Trước mỗi lần chọn tệp cần kiểm repo, quyền xem và quyền đăng. Tệp có thể đã rời máy khi vừa chọn. Chuyển repo sang private sau đó không thu hồi được bản đã lưu. Đề xuất tắt `allow_public_media` mặc định, giảm quyền tài khoản, che dữ liệu trước khi lưu, chặn ảnh chưa đạt. Tệp bắt buộc bị chặn phải giữ ca để xử lý.
 
-### Câu hỏi còn mở
+### Trả lời của Owner ngày 04/12 và giới hạn áp dụng
 
 | # | Câu hỏi | Trạng thái (04/12/2026) |
 |---|---|---|
@@ -176,21 +222,21 @@ Phụ thuộc: GĐ1 qua P3; Knowledge MCP Phase 1 (cho W2-D).
 | **Tái hiện được** | bất kỳ | **Todo** |
 | Không tái hiện được | Khớp/Đã định vị, tin cậy ≥ Trung bình | **Define** |
 | Không tái hiện được | Yếu / không thấy | **Define** |
-| **Không chạy được** (môi trường, đăng nhập, native, thao tác bị cấm) | chỉ dựa vào code | Lỗi **UI/UX** ⇒ **Define**; lỗi **logic** ⇒ **Todo** nếu Khớp/Đã định vị với tin cậy ≥ Trung bình, còn lại **Define** |
+| **Không chạy được** (môi trường, đăng nhập, native, thao tác bị cấm) | chỉ dựa vào code | Lỗi **UI/UX** hoặc chưa phân loại → **Define**. Lỗi **logic** → **Todo** nếu Khớp/Đã định vị với tin cậy ≥ Trung bình, còn lại **Define** |
 
 Phạm vi: **chỉ GĐ2**. Owner 04/12/2026: "GĐ1 tạm thời không sửa gì cả, tập trung triển khai giai đoạn 2 để golive." ⇒ luật Status GĐ1 (Khớp/Đã định vị, tin cậy ≥ Trung bình ⇒ Todo) giữ nguyên; `status_target` của GĐ1 không đổi.
 
 Owner: "Như 4 đề xuất của bạn không cần thay đổi. Nếu chỉ dựa vào code thì Define cho các tính năng UI/UX, nếu về logic có thể Todo." Phân loại UI/UX hay logic phải do host kiểm được (vd trường `issue_kind: ui|logic` trong contract, đối chiếu với file/dòng đã chứng minh: component/style FE ⇒ ui; handler/service/API BE hoặc logic FE ⇒ logic) — Engineering Doc chốt.
 
 ### Rủi ro
-- **Lọt thao tác ghi trên Prod**: allowlist API từng endpoint (Q5) + denylist nhãn thao tác + diễn tập bắt buộc ở GĐ2-6; reviewer GATE 0b.
+- **Lọt thao tác ghi trên Prod**: allowlist API từng endpoint (Q5) + denylist nhãn thao tác + diễn tập bắt buộc ở T5; reviewer GATE 0b.
 - **Lệch phiên bản**: chưa đọc được bản deploy (Q2) ⇒ Evidence ghi commit bot đọc + "chưa xác định bản đang chạy"; người đọc ticket không coi kết luận code là chắc chắn cho bản đang chạy.
 - **UI chập chờn** ⇒ "Không tái hiện được" giả: chạy lại có giới hạn, tách "chưa chạy được" khỏi "không có lỗi".
 - **Ảnh dữ liệu thật trên repo public** (R5): xem ghi chú ở trên.
 - **Đăng nhập tự động bị coi là bất thường**: Q4.
-- **gw-01 thiếu node/Chromium**: điều kiện GĐ2-2, Owner cài.
+- **Gói chạy trên gw-01** — Đã smoke trong môi trường thử. Cần kiểm bản cài, user riêng, quyền mạng, lưu trữ và phục hồi trước pilot.
 
 ### Giả định
 - Tài khoản Prod của bot là tài khoản riêng do Owner cấp, không phải tài khoản của nhân viên hay khách.
 - `.env` chỉ root và user sandbox runner đọc được; bot/agent nhận kết quả, không nhận mật khẩu.
-- Ảnh và log chạy thật lưu trên gw-01 theo job, upload qua ledger `attachments` hiện có.
+- Ảnh và log đã lọc lưu theo lượt trên gw-01. Chỉ các tệp được phép mới đi qua Playwright sau khi đối chiếu nguồn và quyền.

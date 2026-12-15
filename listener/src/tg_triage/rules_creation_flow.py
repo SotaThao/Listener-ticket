@@ -124,7 +124,7 @@ def _detach_unposted_followup_case(store, topic, current):
 
 def park_ready_creation(pipeline, source, topic, decision, *, caller, members, originals=None,
                         batch=None, snapshot=None, pulled_keys=(), document_reads=(), attempt=None,
-                        ops_message=None, related=None, refs=(), record_decision=True):
+                        ops_message=None, related=None, refs=(), record_decision=True, intake=None):
     """Commit the creation intent, exact source claims and its job without a write reservation."""
     from .rules_intake import _claim_pulled_source, _source_evidence_id
 
@@ -216,7 +216,7 @@ def park_ready_creation(pipeline, source, topic, decision, *, caller, members, o
                     decision_refs = {name: Field(field.value, tuple(linked[(source.chat_id, mid)]
                                                                    for mid in field.source_ids))
                                      for name, field in decision.present.items()}
-                pending._record_decision_sql(topic, replace(decision, present=decision_refs))
+                pending._record_decision_sql(topic, replace(decision, present=decision_refs), intake=intake)
             if batch and not pending.transition_group(batch_id, ordinal, 'PLANNED', 'REPRO', intent_id=new_intent):
                 raise _AdmissionConflict
             if claim is not None:
@@ -366,10 +366,11 @@ def _complete_preview(pipeline, connection, intent, plan, messages):
 def _next_creation(pipeline, exclude_chat_ids, aged_intent_id):
     store = pipeline.store
     with store._lock:
-        candidates = store.connection.execute("""SELECT i.*,j.job_id,r.run_id,r.evidence,r.evidence_sha,
+        candidates = store.connection.execute(f"""SELECT i.*,j.job_id,r.run_id,r.evidence,r.evidence_sha,
                 r.result AS run_result,r.pins AS run_pins,r.status_target
             FROM rules_creation_intents i
             JOIN code_repro_jobs j ON j.kind='create' AND j.intent_id=i.intent_id AND j.status='done'
+              AND {code_repro_store.V1_READY}
             JOIN code_repro_runs r ON r.job_id=j.job_id AND r.worker_epoch=j.worker_epoch
             WHERE i.state IN ('parked','posting','issue_proven') AND j.repo=i.repo AND j.batch_id IS i.batch_id
               AND j.batch_ordinal IS i.batch_ordinal AND r.repo=i.repo
@@ -518,16 +519,31 @@ def _record_created_issue(pipeline, intent, plan, messages, members, issue, clas
     return result
 
 
-def _post_redacted_issue(pipeline, intent, plan, messages, members, issue, classification, details, media, published):
+def _post_redacted_issue(pipeline, intent, plan, messages, members, issue, classification, details, media, published, runtime=None):
     """Only the caller with the exact committed body reservation may call the issue transport."""
     store = pipeline.store
     source = messages[0]
-    if not store.reserve_github_call(source, pipeline.config.max_issues_per_hour,
-                                     intent_id=intent['intent_id'], body_receipt=_body_receipt(issue, source, published)):
+    from .editor_publish import create, staged
+
+    def reserve(final, files):
+        return store.reserve_github_call(source, pipeline.config.max_issues_per_hour,
+            intent_id=intent['intent_id'], body_receipt=_body_receipt(final, source, published))
+
+    if not runtime and not staged(media) and not reserve(issue, ()):
         _creation_retry(store, intent, 'issue_quota_or_reservation')
         return None
     try:
-        number, _ = pipeline.github.create_issue(issue)
+        route = "feedback" if plan["intent"] == "feedback" else "issue"
+        if runtime is not None:
+            sent = runtime.publish(pipeline, issue.title, issue.body, topic=intent["topic_id"],
+                                   key=intent["intent_id"], marker=issue.body.partition("\n")[0],
+                                   labels=tuple(issue.labels),
+                                   check=lambda: _creation_authorized(pipeline, intent, plan),
+                                   before=lambda body, files: reserve(replace(issue, body=body), files))
+            number, issue = sent.issue, replace(issue, body=sent.body)
+        else:
+            number, _, issue = create(pipeline, media, issue, intent["topic_id"], route=route,
+                                      before=reserve, key=intent["intent_id"])
         if type(number) is not int or number <= 0:
             raise ValueError('unverified issue number')
         return _record_created_issue(pipeline, intent, plan, messages, members, issue,
@@ -701,9 +717,15 @@ def _resume_live_creation(pipeline, intent, plan, messages, exact):
                 evidence_max_bytes=pipeline.config.code_repro.evidence_max_bytes)
         except (ValueError, UnicodeError):
             escalation = True
+        runtime = None
+        canary = getattr(pipeline, "bug_live", None)
+        if not escalation and canary is not None:
+            if plan["intent"] == "bug" and len(messages) == 1 and not source.has_attachment:
+                _, runtime = canary.prepare(pipeline, intent["topic_id"], source)
+            escalation = runtime is None
         if not escalation:
             result = _post_redacted_issue(pipeline, intent, plan, messages, members, issue,
-                                          classification, details, media, published)
+                                          classification, details, media, published, runtime)
             if result is None:
                 return None
             intent = dict(intent, state='issue_proven')

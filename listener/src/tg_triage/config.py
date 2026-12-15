@@ -129,7 +129,7 @@ class AttachmentsConfig:
 
     max_per_case = 0 disables images; max_documents_per_case = 0 disables documents. The two
     per-case counts are separate. max_bytes applies to each file; max_per_hour counts every
-    `gh release upload` (images and documents together)."""
+    attachment write (images and documents together)."""
 
     max_bytes: int = 10 * 1024 * 1024
     max_per_case: int = 5

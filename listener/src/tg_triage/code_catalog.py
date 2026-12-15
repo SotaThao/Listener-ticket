@@ -11,6 +11,7 @@ import unicodedata
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
+from .runtime_scope import customer_screen, select_scope, valid_embedding
 from .code_redact import PathMatcher, _valid_path, contains_secret, is_denied, redact_text
 from .code_tools import ALLOWED_REFS, GITHUB_REPOS, TARGETS
 
@@ -74,6 +75,20 @@ def _route_path(text):
     return path.casefold()
 
 
+def _selector(raw):
+    """Retain just the Webapp tab/section for ranking. Never return query values to the model."""
+    selected = ""
+    for field in raw.partition("#")[0].partition("?")[2].split("&"):
+        key, _, value = field.partition("=")
+        key = key.casefold()
+        if key not in ("tab", "section"):
+            continue
+        if selected or not re.fullmatch(r"[A-Za-z0-9_-]+", value):
+            return "!"
+        selected = key + "=" + value.casefold()
+    return selected
+
+
 def _route_pattern(path):
     if path == "/":
         return re.compile(r"/"), 0
@@ -82,6 +97,9 @@ def _route_pattern(path):
     for segment in path.split("/")[1:]:
         if segment == "*":
             segments.append(r"/.+")
+        elif segment == "@:handle":
+            segments.append(r"/@[^/@]+")
+            static_chars += 1
         elif segment.startswith(":") or _BRACE.fullmatch(segment):
             segments.append(r"/[^/]+")
         else:
@@ -140,6 +158,10 @@ def _id(value):
 def _module(row, target):
     if type(row) is not dict:
         raise CatalogError("invalid_schema")
+    if "webapp_search_only" in row and (target != "be" or row["webapp_search_only"] is not True):
+        raise CatalogError("invalid_schema")
+    if "embedded" in row and target != "fe_webapp":
+        raise CatalogError("invalid_embedding")
     plain = {"id": _id(row.get("id")), "name_vi": _text(row.get("name_vi"))}
     plain["keywords"] = [_text(item) for item in _list_of_text(row.get("keywords"))]
     plain["related"] = [_id(item) for item in _list_of_text(row.get("related", []))]
@@ -288,19 +310,92 @@ def load_document(document, *, source):
         raise CatalogError("invalid_catalog") from None
 
 
+def _embedded_bindings(rows, web, pin):
+    """Index source-specific surfaces. Keep these outside model hints and route scores."""
+    bindings, seen, sources = {}, set(), {}
+    scopes = {row["id"]: row for row in rows}
+    for row in rows:
+        if "embedded" not in row:
+            continue
+        child, entries = row["id"], row["embedded"]
+        if len(pin) != 40 or type(entries) is not list or not entries:
+            raise CatalogError("invalid_embedding")
+        for entry in entries:
+            fields = {"actor", "host", "route", "source"}
+            if (type(entry) is not dict or entry.keys() not in (fields, fields | {"host_source"})
+                    or any(type(v) is not str for v in entry.values())):
+                raise CatalogError("invalid_embedding")
+            actor, host = entry["actor"], entry["host"]
+            pattern, path = entry["route"], entry["source"]
+            caller = entry.get("host_source")
+            group = bindings.setdefault((actor, host, pattern), {})
+            # A binding is one level deep and has an independently identifiable
+            # component. Do not let competing children borrow the same proof.
+            if (host not in web or "embedded" in scopes[host] or not valid_embedding(actor, pattern)
+                    or sources.get(path, child) != child
+                    or actor not in _list_of_text(row.get("actors"))
+                    or actor not in _list_of_text(scopes[host].get("actors"))
+                    or pattern not in web[host]["routes"] or pattern in web[child]["routes"]
+                    or (child, actor, pattern) in seen
+                    or not re.fullmatch(r"src/[A-Za-z0-9_./-]+\.[jt]sx?", path)
+                    or not _valid_path(path) or is_denied(path) or contains_secret(path)
+                    or not PathMatcher(web[child]["fe_paths"], ignore_case=False).matches(path)
+                    or PathMatcher(web[host]["fe_paths"], ignore_case=False).matches(path)):
+                raise CatalogError("invalid_embedding")
+            seen.add((child, actor, pattern))
+            sources[path] = child
+            if caller is not None and (
+                    not re.fullmatch(r"src/[A-Za-z0-9_./-]+\.[jt]sx?", caller)
+                    or not _valid_path(caller) or is_denied(caller) or contains_secret(caller)
+                    or caller not in web[host]["fe_paths"]
+                    or PathMatcher(web[child]["fe_paths"], ignore_case=False).matches(caller)):
+                raise CatalogError("invalid_embedding")
+            # Children sharing the same destination must name the same caller explicitly.
+            # The caller cannot provide independent proof for either child.
+            for peer, (peer_path, peer_caller) in group.items():
+                if (caller is None or caller != peer_caller
+                        or PathMatcher(web[peer]["fe_paths"], ignore_case=False).matches(path)
+                        or PathMatcher(web[child]["fe_paths"], ignore_case=False).matches(peer_path)):
+                    raise CatalogError("invalid_embedding")
+            group[child] = path, caller
+    return bindings
+
+
 def _catalog(document, *, source, digest):
     modules, commits, router_files = _sections(document)
     catalog = Catalog(source, digest, commits)
     catalog._modules = modules
     catalog._router_files = router_files
+    # Keep search metadata out of the model and tool payloads. App-only searches
+    # must not acquire extra backend candidates from the Webapp review.
+    for row in document["be"]["modules"]:
+        if row.get("webapp_search_only"):
+            links = modules["be"][row["id"]]["fe_modules"]
+            if (len(commits["be"]) != 40 or len(commits["fe_webapp"]) != 40
+                    or links["app"] or not links["webapp"]):
+                raise CatalogError("invalid_schema")
+            catalog._webapp_only_be.add(row["id"])
+    # Actor lists stay private. Do not add fields to the GĐ1 model/tool contract.
+    catalog._webapp_scope = [
+        {"id": row["id"], "actors": copy.deepcopy(row.get("actors")),
+         "routes": modules["fe_webapp"][row["id"]]["routes"]}
+        for row in document["fe"]["webapp"]["modules"]
+    ]
+    catalog._embedded = _embedded_bindings(
+        document["fe"]["webapp"]["modules"], modules["fe_webapp"], commits["fe_webapp"])
     catalog._index = {
-        target: {key: _search_terms(module) for key, module in rows.items()} for target, rows in modules.items()
+        target: {key: _search_terms(module, webapp=target == "fe_webapp") for key, module in rows.items()}
+        for target, rows in modules.items()
     }
     return catalog
 
 
-def _search_terms(module):
-    paths = {_route_path(route) for key in ("routes", "api_routes", "api_endpoints") for route in module.get(key, ())}
+def _search_terms(module, *, webapp=False):
+    paths = {
+        (path, _selector(raw) if key == "routes" else "api")
+        for key in ("routes", "api_routes", "api_endpoints")
+        for raw in module.get(key, ()) if (path := _route_path(raw)) is not None
+    }
     phrases, single_words = set(), {}
     for keyword in module["keywords"]:
         folded = _words(keyword)
@@ -309,8 +404,19 @@ def _search_terms(module):
         elif folded:
             single_words[_words(keyword, fold=False)] = folded
     accented_spellings = {folded for exact, folded in single_words.items() if exact != folded}
+    # A shared screen without the exact selector must not evict other GĐ1 hints.
+    patterns = []
+    for path, hint in sorted(paths):
+        needs_tab = webapp and (
+            (path == "/staff/salons/:businessid/front-desk" and hint.startswith("tab="))
+            or (hint == "tab=spin" and path in (
+                "/dashboard/community", "/staff/community", "/rewards/community"))
+        )
+        # Do not award a generic business match for a customer-only screen.
+        generic = webapp and hint != "api" and not customer_screen(path[1:].split("/", 2))
+        patterns.append((*_route_pattern(path), hint, needs_tab, generic))
     return (
-        tuple(_route_pattern(path) for path in sorted(paths - {None})),
+        tuple(patterns),
         frozenset(_words(module[key]) for key in ("id", "name_vi", "name_en") if key in module),
         frozenset(_words(word) for word in module.get("entities", ())),
         frozenset(phrases),
@@ -321,8 +427,16 @@ def _search_terms(module):
 
 def _rank(index, words, exact_words, routes):
     patterns, names, entities, phrases, folded_singles, exact_singles = index
-    route_score = max((100 + min(50, count) if count else 8
-                       for pattern, count in patterns for route in routes if pattern.fullmatch(route)), default=0)
+    route_score = max((
+        200 + min(50, count) if hint != "api" and supplied
+        else 100 + min(50, count) if count else 8
+        for pattern, count, hint, needs_tab, generic in patterns
+        for route, supplied, exact_selector, reserved in routes
+        if not (reserved and generic) and pattern.fullmatch(route) and (
+            (supplied == hint and exact_selector) if needs_tab else
+            (hint == "api" or not supplied or (supplied != "!" and supplied == hint))
+        )
+    ), default=0)
 
     def matches(choices):
         return {term for term in choices if term and f" {term} " in words}
@@ -350,6 +464,15 @@ class Catalog:
         self._modules = {target: {} for target in TARGETS}
         self._index = {target: {} for target in TARGETS}
         self._router_files = {}
+        self._webapp_only_be = set()
+        self._webapp_scope = []
+        self._embedded = {}
+
+    def resolve_webapp(self, *, candidate_ids, actor, route, action_ids=(), cited_paths=()):
+        """Resolve one QA scope only from separately checked source and action IDs."""
+        return select_scope(self._webapp_scope, candidate_ids=candidate_ids, actor=actor,
+                            route=route, action_ids=action_ids, embedded=self._embedded,
+                            cited_paths=cited_paths)
 
     def prefilter(self, text, *, platform, limit=10):
         if (type(text) is not str or type(platform) is not str or platform not in _FE_FOR_PLATFORM
@@ -360,12 +483,22 @@ class Catalog:
         exact_words = None
         if _uses_accented_keywords(text):
             exact_words = set(_words(text, fold=False).split())
-        routes = {_route_path(value) for match in _ROUTE.finditer(text)
-                  if (value := match[0].rstrip(".,;)]")) != "/"} - {None}
+        routes = set()
+        for match in _ROUTE.finditer(text):
+            raw = match[0].rstrip(".,;)]")
+            if raw == "/" or (path := _route_path(raw)) is None:
+                continue
+            hint = _selector(raw)
+            # Preserve normalized matching elsewhere. For shared tabs require
+            # exactly the single selector understood by the runtime resolver.
+            exact = bool(hint) and raw.partition("?")[2] == hint
+            routes.add((path, hint, exact, customer_screen(path[1:].split("/", 2))))
         result = {}
         for target in ("be", *_FE_FOR_PLATFORM[platform]):
             ranked = []
             for key, index in self._index[target].items():
+                if platform == "app" and target == "be" and key in self._webapp_only_be:
+                    continue
                 score, reason, keyword_words = _rank(index, words, exact_words, routes)
                 if score:
                     ranked.append((-score, -keyword_words, key, reason))

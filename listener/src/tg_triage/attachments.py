@@ -3,9 +3,8 @@
 Documents (12.14) follow the same path as images but are accepted by extension and size only:
 the file is never opened, unpacked or executed, and its content never decides anything.
 
-Images are downloaded through an injected `downloader`, validated, uploaded to a
-per-case GitHub release through an injected `uploader`, and embedded by code as
-Markdown. Nothing here imports Telethon. Log lines carry counts, message IDs and exception class
+Images and documents are staged as validated bytes for a single editor action.
+Log lines carry counts, message IDs and exception class
 names only: never file names, URLs, message text or tokens.
 """
 
@@ -14,7 +13,6 @@ import logging
 import os
 import re
 import shutil
-import subprocess
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -94,7 +92,7 @@ class UploaderUnavailable(AttachmentError):
 class AttachmentUploader(Protocol):
     """Anything with these two methods can upload case images (a fake in tests)."""
 
-    def ensure_release(self, tag: str) -> None:
+    def begin_batch(self, tag: str) -> None:
         """Create the release for `tag` when it does not exist yet."""
 
     def upload(self, tag: str, path: Path, asset_name: str) -> str:
@@ -190,58 +188,9 @@ def sniff_extension(path) -> str | None:
     return None
 
 
-class GhCliUploader:
-    """Upload through the `gh` CLI. argv is a list (no shell); the token goes via env only."""
-
-    def __init__(self, repo, token, *, runner=subprocess.run, executable=None, timeout=120):
-        if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
-            raise ValueError("GH_REPO: expected owner/repo")
-        if not token.strip() or any(ord(ch) < 32 or ord(ch) == 127 for ch in token):
-            raise ValueError("GH_TOKEN: expected non-empty token without control characters")
-        self.repo = repo
-        self._token = token
-        self._runner = runner
-        self._executable = executable
-        self._timeout = timeout
-
-    def _run(self, *arguments):
-        executable = self._executable or shutil.which("gh")
-        if executable is None:
-            raise UploadError("gh executable not found")
-        env = {**os.environ, "GH_HOST": "github.com", "GH_TOKEN": self._token,
-               "GH_PROMPT_DISABLED": "1", "NO_COLOR": "1"}
-        try:
-            completed = self._runner(
-                [executable, *arguments], env=env, capture_output=True, timeout=self._timeout,
-                check=False, shell=False, stdin=subprocess.DEVNULL)
-        except (OSError, subprocess.SubprocessError):
-            # Do not chain: the original exception text could echo argv or output.
-            raise UploadError("gh could not be run") from None
-        return completed.returncode
-
-    def ensure_release(self, tag):
-        try:
-            viewed = self._run("release", "view", tag, "--repo", self.repo)
-        except UploadError:
-            raise ReleaseReadError('release lookup failed before write') from None
-        if viewed == 0:
-            return
-        code = self._run("release", "create", tag, "--repo", self.repo,
-                         "--title", tag, "--notes", "Ảnh đính kèm tự động từ tg-triage",
-                         "--latest=false")
-        if code != 0:
-            raise UploadError("gh release create failed")
-
-    def upload(self, tag, path, asset):
-        if Path(path).name != asset:
-            raise UploadError("asset name must equal the file name")
-        if self._run("release", "upload", tag, str(path), "--repo", self.repo, "--clobber") != 0:
-            raise UploadError("gh release upload failed")
-        return f"https://github.com/{self.repo}/releases/download/{tag}/{asset}"
-
-
 @dataclass
 class AttachmentResult:
+    staged: list = field(default_factory=list, repr=False, kw_only=True)
     images: list = field(default_factory=list)   # [(alt text, url)] for the issue body
     notes: list = field(default_factory=list)    # fixed, code-written Vietnamese notes
     dry_run_count: int = 0                       # images that passed validation in dry-run
@@ -253,11 +202,12 @@ class AttachmentResult:
 
 
 class AttachmentProcessor:
-    def __init__(self, settings, store, *, repo="", downloader=None, uploader=None, strict_uploads=False):
+    def __init__(self, settings, store, *, repo="", downloader=None, uploader=None, strict_uploads=False, editor=None):
         self.settings = settings
         self.store = store
         self.repo = repo
         self.downloader = downloader
+        self.editor = editor
         self.uploader = uploader
         self.strict_uploads = strict_uploads
 
@@ -385,10 +335,19 @@ class AttachmentProcessor:
                 result.dry_run_count = len(accepted)
                 result.documents_dry_run = len(accepted_documents)
                 return result
+            if self.editor is not None and (accepted or accepted_documents):
+                if not self.editor or getattr(self.editor, "repo", None) != self.repo:
+                    raise RulesHalt("Attachment editor unavailable for this destination")
+                from .editor_publish import stage
+                try:
+                    stage(result, accepted, accepted_documents)
+                except Exception:
+                    raise RulesHalt("Cannot verify staged media") from None
+                return result
             if intent_id is not None:
                 accepted = self._name_creation_assets(accepted, "image")
                 accepted_documents = self._name_creation_assets(accepted_documents, "document")
-            state = {"ensured": False}   # one `release view/create` per case, images and documents
+            state = {"ensured": False}   # injected test double, never wired by the service
             if accepted:
                 self._upload(case_key, accepted, result, state, intent_id=intent_id)
             if accepted_documents:
@@ -510,7 +469,7 @@ class AttachmentProcessor:
                     break
                 try:
                     if not state["ensured"]:
-                        self.uploader.ensure_release(tag)
+                        self.uploader.begin_batch(tag)
                         state["ensured"] = True
                     url = self.uploader.upload(tag, path, path.name)
                     if not isinstance(url, str) or not _SAFE_URL.fullmatch(url):
@@ -519,7 +478,7 @@ class AttachmentProcessor:
                             message.chat_id, message.message_id, path.name, kind="image"):
                         raise UploadError("unexpected creation asset url")
                 except ReleaseReadError:
-                    # Only the release lookup, before ensure_release succeeds,
+                    # Only the release lookup, before begin_batch succeeds,
                     # proves that no write was attempted. The same exception
                     # from an uploader after that point is not such proof.
                     if state["ensured"]:
@@ -629,7 +588,7 @@ class AttachmentProcessor:
         return accepted
 
     def _upload_documents(self, case_key, accepted, result, state, *, intent_id=None):
-        """Same mechanism as images: one `gh release upload` per file, counted in max_per_hour;
+        """Same mechanism as images: one `attachment write` per file, counted in max_per_hour;
         the first failure stops the batch and is never retried."""
         tag = release_tag(case_key) if intent_id is None else creation_release_tag(intent_id)
         try:
@@ -645,7 +604,7 @@ class AttachmentProcessor:
                     break
                 try:
                     if not state["ensured"]:
-                        self.uploader.ensure_release(tag)
+                        self.uploader.begin_batch(tag)
                         state["ensured"] = True
                     url = self.uploader.upload(tag, path, path.name)
                     if not isinstance(url, str) or not _SAFE_URL.fullmatch(url):

@@ -5,6 +5,8 @@ import hashlib
 import json
 import re
 
+from . import evidence_v2
+
 from .evidence_format import (EVIDENCE_MAX_BYTES, EvidenceTooLarge, compose_body, evidence_marker,
                               is_creation_summary)
 
@@ -55,7 +57,8 @@ def validate_block(block, run_id):
         raise PublishedEvidenceError("Missing published Evidence block")
     try:
         marker = evidence_marker(run_id)
-        if (len(block.encode("utf-8")) > EVIDENCE_MAX_BYTES or not block.endswith("\n" + marker)
+        if (len(block.encode("utf-8")) > EVIDENCE_MAX_BYTES or not (
+                block.endswith("\n" + marker) or evidence_v2.verify(block, run_id))
                 or len(_MARKER.findall(block)) != 1):
             raise PublishedEvidenceError("Invalid published Evidence block")
     except (TypeError, ValueError):
@@ -76,6 +79,8 @@ def checked_suffix(body, block=None):
 def _compact_create_block(block, run_id, budget):
     """Remove whole rendered sections, keeping the pin and first proven links."""
     validate_block(block, run_id)
+    if evidence_v2.verify(block, run_id):
+        raise EvidenceTooLarge("evidence_too_large")
     lines = block.split("\n")
     starts = {}
     fence = None
@@ -196,7 +201,8 @@ class PublishedEvidence:
         checked_suffix(body, self.evidence_block)
 
     def require_summary_for_write(self):
-        if not is_creation_summary(self.evidence_block, run_id=self.evidence_run_id):
+        if not (is_creation_summary(self.evidence_block, run_id=self.evidence_run_id)
+                or evidence_v2.verify(self.evidence_block, self.evidence_run_id)):
             raise PublishedEvidenceError("Historical Evidence cannot be copied to GitHub")
 
     def append_to(self, base_body):

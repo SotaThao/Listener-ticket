@@ -431,7 +431,7 @@ class RulesBootstrapTests(unittest.TestCase):
         from tg_triage.store import Store
         from tests.helpers import config, message
         class Uploader:
-            def ensure_release(self, tag): pass
+            def begin_batch(self, tag): pass
             def upload(self, tag, path, name): raise ReleaseReadError('late failure')
         store=Store(':memory:'); self.addCleanup(store.close)
         processor=AttachmentProcessor(config().attachments,store,repo='sandbox/triage',uploader=Uploader(),strict_uploads=True)
@@ -445,7 +445,7 @@ class RulesBootstrapTests(unittest.TestCase):
         from tg_triage.store import Store
         from tests.helpers import config, message
         class Uploader:
-            def ensure_release(self, tag): pass
+            def begin_batch(self, tag): pass
             def upload(self, tag, path, name): raise ReleaseReadError('late error')
         for document in (False,True):
             with self.subTest(document=document):
@@ -465,7 +465,7 @@ class RulesBootstrapTests(unittest.TestCase):
         from tg_triage.store import Store
         from tests.helpers import config, message
         class Uploader:
-            def ensure_release(self, tag): raise ReleaseReadError('lookup failed before write')
+            def begin_batch(self, tag): raise ReleaseReadError('lookup failed before write')
             def upload(self, tag, path, name): raise AssertionError('upload must not run')
         for document in (False,True):
             with self.subTest(document=document):

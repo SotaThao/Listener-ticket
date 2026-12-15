@@ -97,6 +97,11 @@ _register('code_repro','code_repro_runs',
     'baseline_run_id delta status_target started_at finished_at published_at counters',
     json_fields=('pins','result','delta','counters'),nullable_json=('pins','result','delta','counters'),metadata=True,
     checks=(('INVALID_EVIDENCE_RECEIPT',RUN_EVIDENCE_CHECK),))
+_register('code_repro','code_repro_runtime',
+    'runtime_id job_id run_id worker_epoch mode input_sha source_sha capture_id token stage tries busy '
+    'queued_at started_at last_at deadline lease_until manifest ingest_id verify_id hold',
+    'stage',('verified','failed','expired'),('queued','capturing','staged','stored'),(),('manifest',),
+    nullable_json=('manifest',),metadata=True)
 _register('code_repro','code_repro_tool_calls','job_id worker_epoch seq tool signature outcome elapsed_ms created_at',
     checks=(('INVALID_TOOL_METADATA',"typeof(seq)='integer' AND seq>=0 AND typeof(elapsed_ms)='integer' AND elapsed_ms>=0"),))
 _register('code_repro','code_repro_board_ops',

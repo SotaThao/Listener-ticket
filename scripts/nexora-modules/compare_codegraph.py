@@ -19,13 +19,22 @@ def compare(path, catalog):
         repo, branch, _ = TARGETS[target]
         if part["repo"] not in (repo, f"vlink-group/{repo}") or part["branch"] != branch:
             return {"status": "catalog_target_mismatch"}
-        field = "be_paths" if target == "be" else "fe_paths"
-        modules = [PathMatcher(module[field], ignore_case=False) for module in part["modules"]]
+        # Controllers are separate from feature paths in the BE catalog.
+        # Never count global routers as evidence that two paths share a module.
+        modules = []
+        for module in part["modules"]:
+            paths = module["be_paths" if target == "be" else "fe_paths"]
+            controllers = module.get("controllers", []) if target == "be" else []
+            if (not isinstance(paths, list) or not isinstance(controllers, list)
+                    or any(not isinstance(p, str) or not p for p in paths + controllers)):
+                raise ValueError("invalid module paths")
+            modules.append(PathMatcher(paths + controllers, ignore_case=False))
         count = {"same_module": 0, "different_modules": 0, "unmapped_paths": 0,
                  "unverified_anchors": 0}
         for entry in observation["targets"][target]["anchors"]:
             if entry["status"] == "unverified":
                 count["unverified_anchors"] += 1
+                continue
             for edge in entry["edges"]:
                 left = {i for i, matcher in enumerate(modules) if matcher.matches(entry["anchor"]["path"])}
                 right = {i for i, matcher in enumerate(modules) if matcher.matches(edge["path"])}

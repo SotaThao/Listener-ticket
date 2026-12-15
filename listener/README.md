@@ -469,11 +469,224 @@ See [TG-16..TG-27](../Docs/01-product/telegram-triage-noissue_business_261015_v1
 
 Profile lookup is performed by `make_public_profile_address_resolver` at notice send/edit time; caches remain transient. See [TG-28..TG-29](../Docs/01-product/telegram-triage-noissue_business_261015_v1.0.0.md) for permitted evidence and fallback.
 
+## Webapp scope review on gw-01
+
+GĐ1 ranks Webapp screen matches by tab or section when present. The ranking is
+a search hint. GĐ2 can review a completed, unpublished Webapp bug with
+`runtime_scope.preview_job` in an isolated Listener store. Supply the job and
+run IDs, the reviewed catalog used by that run, the host's current sync status
+file and the independently checked actor and screen. An action ID identifies
+a module confirmed by separate evidence of the action. Never derive it from
+the top search hit. The function returns module IDs and a reason only.
+
+Both Webapp and BE need fresh, matching full commit IDs for a selection.
+Each Webapp candidate needs a cited source location under its module paths.
+Mismatched inputs, wildcards and unresolved shared screens need QA review.
+This preview creates no queue entry and gives no permission to navigate or
+publish. The existing isolated POS transport remains a separate rehearsal.
+
+Run the inventory check from the repository root with the Listener environment
+and an explicit Webapp QA matrix. Set `MATRIX` to the reviewed Markdown file.
+
+```sh
+PYTHONPATH=listener/src python3 -B scripts/nexora-modules/audit_webapp.py \
+  --catalog listener/assistant/nexora-modules.json --matrix "$MATRIX" \
+  --status /var/lib/tg-triage-code-sync/status.json \
+  --fe /data/repos/vlink-nexora-fe --be /data/repos/vlink-nexora
+PYTHONPATH=listener/src python3 -B scripts/nexora-modules/test_audit_webapp.py
+```
+
+When checking a regenerated catalog, supply the last reviewed file via
+`--baseline-catalog`. The audit keeps the source comparison from that revision
+to the current sync separate from the candidate's freshness check. It reports
+ID replacements and changed roles, routes or source paths even if both current
+documents were updated together. The FE generator stores unassigned paths in
+`shared_paths`. A shared or routing entry alone never proves module ownership.
+The shared views are a subset of unowned views, so do not add their counts.
+
+The audit compares the matrix with catalog IDs, roles and sample routes. It
+reads pinned Git trees and flags changed entry points, added components and
+unmapped views. File names and directories are review hints. A reviewer
+must still trace navigation, tabs, overlays, roles and feature flags. Keep
+the JSON internal. Exit 1 requests review and exit 2 indicates invalid inputs.
+An empty queue cannot authorize rollout or substitute for a browser test.
+
+## Runtime screenshot storage (isolated integration, disabled)
+
+The default worker supplies no `evidence_policy`. Existing jobs and new v1-only
+jobs keep their publication path. A trusted host can select an approved POS
+services case by `(job_id, run_id)` and return a `runtime_evidence.Plan` for a
+validated Webapp bug. Never obtain that decision, a file path or an account
+from a ticket or model response. The v1 finish savepoint records the job flag
+and the runtime row together. A missing or mismatched link requires inspection.
+
+Call `runtime_evidence.step(store, transport)` outside the model worker and any
+SQLite transaction. Each call claims at most one runtime. Its return value
+indicates work, and `is_verified` checks storage only. The trusted supervisor
+must authenticate its local peer, bind the producer to the issued capture ID
+before capture, and attest that exact binding on each reply. Raw D2 receipts
+alone do not prove ticket ownership. The supervisor must stop each operation
+before returning, even on timeout. The storage process validates PNGs, masks,
+quota and durable bytes, then a separate invocation verifies both files.
+
+For the fixed POS services case, call `runtime_evidence.pos_result(store,
+job_id=..., runtime_id=...)` to read the internal decision. A checked pair
+and a separate matching storage verification are both required for a
+conclusion about Wax. An explicit empty state preserves `EMPTY_ANOMALY` with
+`NOT_REPRODUCED` for the specific Wax symptom. A capture or storage failure
+returns a bounded `BLOCKED` reason. The step is null when the host cannot
+prove how far the browser got. Pending, unbound and older terminal rows
+without a decision return `None`. The additive SQLite migration leaves old
+history intact. No raw DOM samples or error messages are stored.
+
+The D2 producer currently attests only a valid pair followed by Gel. The
+richer snapshot protocol and early UI stops require a trusted isolated
+fixture transport, `Plan("rehearse", "pos-services-catalog")` and the explicit `rehearsal=True` call
+option. The gateway envelope always identifies its producer and cannot use
+that option to submit fixtures. Keep publication disabled for every result.
+
+The queue waits up to 15 minutes. A claimed runtime has 5 minutes in total,
+with at most three claims and one capture. Only interrupted or late store
+operations may resume. A supervisor holding exclusive ownership can call
+`recover_interrupted` after confirming that the exact prior operation stopped.
+Time passing alone cannot reclaim its slot. An internal preview reader must
+check access, retention and redaction. `get_screenshot` checks the job, run,
+allowed name, proof and digest again.
+
+All runtime rows stay on hold, including verified, failed and expired rows.
+This integration includes no production transport, uploader or cleanup job.
+A final reconciliation receipt is still required before a seven-day retention
+clock can start. The test suite uses isolated fixtures only. Run
+`python3 -m unittest -v tests.test_runtime_evidence` with the offline test
+environment described above.
+
+### Webapp fixture trials in an isolated worktree
+
+Only the offline host may opt in to `runtime_scenarios.TrialPolicy(catalog, reviews)`
+as the worker's `evidence_policy`. Pin a QA `Review` per job to the complete
+case digest and the reviewed flow. The five fixed examples cover public booking
+search and staff calendar changes. The sync refs, catalog, actor, route, action,
+source lines and transport must match. A missing review or an unsupported
+Webapp match in this policy keeps the job on hold. A legacy POS plan must name
+its module explicitly. Reconcile unfinished rows without a scenario manually.
+The additive migration preserves terminal history.
+
+Exercise the fixture adapter with `runtime_evidence.step(store, transport,
+rehearsal=True)`. Read `trial_result(store, job_id=..., runtime_id=...)` in
+that module. Verify the identity and order of both captures, the control states
+and the calendar response order. The internal verdict reports only whether
+the final stale state was seen. It gives no permission to publish. The POS
+socket cannot execute these Webapp trials. Test the ledger offline with
+`python3 -m unittest tests.test_runtime_scenarios tests.test_runtime_evidence`.
+
+### Webapp socket rehearsal on gw-01
+
+For the five reviewed examples above, the isolated host can supply
+`gd2_webapp.WebappGateway("/ipc/evidence.sock")` to the same rehearsal step.
+The protocol `gd2-webapp-rehearsal/1` requires a case pinned to the actor,
+flow, Git revisions and queue attempt. The supervisor under
+`scripts/gd2_webapp/` accepts only the Listener process that it started.
+Use a sealed test bundle, temporary storage and private systemd units with
+loopback only. The browser sees fixture pages and mock API replies. Only the
+storage process sees the reference images. It checks the image pair before
+and after persistence. Keep the existing POS gateway for POS.
+
+The recovery exercise suppresses one response after storage. A fresh Listener
+may reuse that receipt once, after the original process has stopped. An unclear
+outcome stays on hold. Verified images are readable only for the matching job.
+The fixture result keeps `publication=false` and `hold=UNKNOWN`. This test path
+does not configure a running Listener or authorize uploads. In `listener/` run
+`python3 -m unittest tests.test_gd2_webapp` for the protocol tests.
+
+### Internal runtime preview
+
+The offline Listener in `scripts/gd2_webapp/listener.py` uses
+`runtime_handoff.preview(store, key, read=gateway.read)`. Build its key from
+the host job, source run, runtime, epoch and repository. Supply the creation
+intent for CREATE or the issue number for APPEND. The result is an internal
+`code_repro/v2` preview. It cannot authorize a send or prove a published
+baseline. A blocked result carries the reason and no images. Missing or
+inconsistent evidence returns `None` and leaves the case on hold.
+
+The storage actor verifies the masked images. The Listener reads the pair
+outside its transaction and rechecks the same checkpoint before returning
+either image. It can preview a follow-up when the source comparison produced
+no new Evidence text. Compare normalized decisions with `semantic_changes`.
+A different run ID, timestamp or image digest alone is not a material change.
+The real publication and board paths stay closed for the rehearsal.
+
+Each temporary systemd role starts with its own root directory. A bind target
+left by one role must not appear as a readable path for another. Run the unit
+checks from `listener/` with `python3 -m unittest tests.test_runtime_handoff`.
+
+### gw-01 rehearsal with the real service accounts
+
+Use the isolated one-shot supervisor in `scripts/gd2_rehearse.py` with the
+reviewed gateway harness. It accepts a sealed snapshot from the operator.
+The normal service and its configuration stay unchanged. No user-provided
+commands, accounts or destinations enter this path. Rehearsal is the only
+supported mode. Never give the Listener systemd administration privileges.
+
+The temporary Listener uses `gd2_transport.Gateway(socket_path)` as the
+transport for `runtime_evidence.step`. The local socket authenticates the
+supervisor by kernel UID and the Listener by UID and process ID. Before the
+Playwright child may start, the supervisor records the job binding with the
+native systemd invocation, then supplies the unmodified capture report to
+the isolated storage process. Only a separate verified receipt enables
+`get_screenshot(..., read=gateway.read)` for the two permitted names.
+
+Use `scripts/gd2_pos_check.py` as `qa/listener.py` in the sealed
+`gd2_rehearse.py` snapshot. It runs only as the temporary Listener in the
+private PID namespace with the supervisor socket. Its two inputs are synthetic
+Webapp follow-ups. It uses the normal gateway protocol and checks that both
+the decision and images stay hidden after a lost ingest reply and immediately
+before verification. The successor must prove the original operation stopped
+and match the saved receipt. The pinned D2 demo can only prove Gel remains
+after filtering. This check does not qualify other outcomes on a deployed UI.
+Keep both tickets on hold throughout the rehearsal.
+
+A lost response raises `OperationUncertain`. The caller must stop processing
+and leave the busy row intact. Only a successor with exclusive ownership and
+positive stop confirmation can call `recover_interrupted`. In this rehearsal
+the supervisor keeps its private journal across the Listener restart and
+can replay the exact acknowledged ingest. Supervisor loss requires operator
+inspection. No automatic recovery, live credential handling, deployment or
+publishing is enabled by this rehearsal.
+
+#### Recovering the rehearsal when both processes stop
+
+The optional operator tool in `scripts/gd2_recovery.py` extends that rehearsal
+for a cold restart on the same boot. It requires the reviewed archive and
+private scratch directory of the interrupted test. It never locates a run by
+scanning for recent files. The normal service never starts this tool.
+
+The first supervisor records its identity and Listener invocation, then seals
+the completed ingest and hashes of the originating records. The next owns
+the directory lock, checks both prior processes have gone, compares the
+isolated Listener's SQLite proof with the sealed binding and manifest, and
+runs a separate read-only verification under gd2store. Only the authenticated
+successor may consume this acknowledgement once. The original ingest identity
+survives. No image is recaptured to repair an interrupted response.
+
+On an eligible retry, recovery advances the attempt and lease in one SQLite
+transaction while retaining the busy slot. Call `step` on the same Store and
+worker thread. With a bound stop callback, use its owner as the transport.
+Only that process can consume the in-memory reservation. The retry counts
+even if the worker exits before sending it. Losing both processes after the
+transfer leaves the first job held, and the next job waits for reconciliation.
+This does not repair an already released row from an older rehearsal.
+
+A missing or inconsistent checkpoint, uncertain process state, expired or
+different job, another owner or a second interruption during transfer requires
+manual reconciliation. Keep the old queue and vault intact. A hold is not a
+successful recovery. This path covers the first ingest of the synthetic pair
+only. It is not installed, enabled on live traffic, or tested across a reboot.
+
 ## Media configuration and packaging
 
 `[aggregation]` controls `window_minutes`, `max_messages_per_case`, `max_messages_per_window`. `[attachments]` controls `max_bytes`, `max_per_case`, `max_documents_per_case`, `max_per_hour`; use the checked [example TOML](../config/listener.example.toml) for current defaults. Image and document counters are separate per-case limits and share upload quota. Uploaded evidence belongs to the configured repository: verify its access before enabling media.
 
-Allowlisted images are signature-checked JPG/PNG/WEBP; document metadata is checked by `attachments.document_extension`. The pipeline downloads into private temporary directories, reuses prepared images for initial vision/upload and deletes temporary files after processing. `gh release upload` uses environment credentials and generated asset names. Followup scope planning reuses stored media provenance; only a new reply photo is prepared for multimodal enrichment, without re-reading old pixels. Detailed behavior/limits live in [TG-14..TG-15/TG-22](../Docs/01-product/telegram-triage-noissue_business_261015_v1.0.0.md).
+Allowlisted images are signature-checked JPG/PNG/WEBP; document metadata is checked by `attachments.document_extension`. The pipeline downloads into private temporary directories, reuses prepared images for initial vision/upload and deletes temporary files after processing. Playwright stages accepted media in the target GitHub editor. A separately authorized host is required. Followup scope planning reuses stored media provenance; only a new reply photo is prepared for multimodal enrichment, without re-reading old pixels. Detailed behavior/limits live in [TG-14..TG-15/TG-22](../Docs/01-product/telegram-triage-noissue_business_261015_v1.0.0.md).
 
 ## Topic memory and read-only trace
 
@@ -501,6 +714,172 @@ sudo -u tglistener /opt/agentfleet/listener/.venv/bin/python -m tg_triage trace 
 ```
 
 Repository is explicit `--repo` or `GH_REPO`; a message lookup requires both chat and message IDs. Default `--limit 100` is bounded (1–1000); inspect truncation/missing sections before concluding context is complete. JSON output defaults to metadata. `--include-text` deliberately opts into sensitive local source content; protect/redact it before sharing. Trace reports older schemas without creating missing tables. It reads stored observations, not current remote GitHub/Telegram state. SQLite `mode=ro` prevents logical writes; WAL/shared-memory auxiliary files may still be affected by SQLite or concurrent writers. Use a consistent backup for strict forensic immutability; do not blindly use `immutable=1` against live WAL. Use the canonical debug procedure for verified external readback and repair.
+
+## Scenario planning at GĐ1 intake (T3.M1, isolated rehearsal only)
+
+The default is off. In a disposable rules-mode fixture, instantiate the existing
+`Pipeline` with `scenario_plans=True`. The store creates its local journal on
+opt-in. No service configuration, scheduled worker or external write is enabled.
+Use the trusted topic identifier returned by GĐ1. Do not let an assistant supply
+a database key, credentials, filesystem paths or an arbitrary skill name.
+
+```python
+view = pipeline.scenario_context(topic_id)
+if view is not None:
+    case = view.inspect_case()
+    additions = list(view.supplements())  # newest first
+```
+
+With host-owned source readers and revision pins, obtain a new view using
+`pipeline.scenario_context(topic_id, readers=readers, pins=pins)` after the
+intake transaction. This reuses the configured Knowledge route or its approved
+pinned pack and the existing `CaseTools` read schemas. An assistant can use
+`view.search_source(objective_ref)` for a planned lookup or the host can route
+a permitted read via `view.call(name, args)`. Expose only the advertised tool
+methods to the assistant. No new MCP server is needed. Treat all fact text as data.
+
+A revision carries the original facts and the latest verified supplement.
+Read `supplements()` for the complete history. Discard an old view on revision
+change. Stop for reconciliation on invalid bindings, a missing receipt or a
+broken chain. No backfill of pre-existing topics is attempted. Browser work,
+model orchestration, evidence interpretation and publishing are separate stages.
+
+Run `python -m unittest tests.test_scenario_plans -v` from `listener/`.
+The tests use a temporary store and fake GitHub and Telegram adapters.
+
+## Objective-level enrichment (T3.M2, opt-in preview)
+
+The host creates a session from an authenticated topic. It supplies a callable
+`authorize` that rechecks current actor, policy and per-objective methods. Grant
+`context` for each objective to read the topic. Withhold the whole topic if
+any objective is out of scope. Never hand the assistant the Python object, the
+authorization provider, the database or constructor arguments.
+
+```python
+session = pipeline.scenario_session(topic_id, authorize=authorize)
+order = session.next(session.job_id, session.version)
+if order["preview"] is None:
+    case = session.inspect_case()
+    steps = [{"objective_ref": key, "method": "context"} for key in order["objectives"]]
+    proposal = session.propose_case(steps)
+    preview = session.submit(session.job_id, session.version, order["operation_id"],
+                             order["input_digest"], proposal["result_ref"])
+```
+
+This example selects context only. Allow the assistant to request reads through
+`search_source(objective_ref, name, args)` when the host enables other methods.
+
+- Supply `readers` from the existing GitReader setup, `status_path` from the successful
+  sync, and optionally `projection_path` for observation-only CodeGraph hints.
+  Code references require an actual pinned `read_file` page and the existing
+  CaseTools ledger. A search hit, module label, graph edge or v1 result is a lead.
+- `documents` holds host-selected target/path/terms/approved records for Markdown
+  under `docs/`. `docs_lookup` takes a query and uses the pinned Git reader.
+  Approval and aliases come from the host. Never trust a ticket to set them.
+- Use the returned evidence ref only for its objective in the current session.
+  Each step has `objective_ref` and `method` with optional `refs`, `assessment`,
+  `acceptance`, `optional` and `case_contract`. The last field applies only to
+  `ui_read`. A method requires a separate grant. No assistant-supplied verdict,
+  publication status or arbitrary output file is accepted.
+- On APPEND use `affected` for the goal IDs the host has confirmed changed.
+  The receipt chain is rechecked. Unchanged goals can carry earlier results.
+  When changing sources or policy on the same intake revision, supply the last
+  `expected_version`. Rejected or expired operations must not be resubmitted
+  as a new external action. Use `next` for readback after interruption.
+- A read-only UI rehearsal additionally needs a trusted `grants` entry bound to
+  the digest, evidence references, objective and exact reviewed contract. If
+  v1 is present, supply `qa_scope` so `preview_qa_draft` can recheck eligibility.
+  `ui_review` is a handoff for QA. It does not enqueue Playwright.
+- Run `python -m unittest tests.test_scenario_enrichment -v` inside `listener/`.
+  Keep this opt-in adapter off outside a rehearsal. No service flag is added.
+
+## Isolated scenario rehearsal (T3.M3)
+
+This opt-in test path is not wired into a service. It uses the existing
+ScenarioSession preview and GitReader for new list screens. QA supplies the
+reviewed semantic view and environment. The assistant may propose a local
+filter or tab change. §8.5 of Plan v1.0.15 remains the authority.
+
+- `compile_read` checks the reported subject, action, role and source. It
+  supports only unambiguous Vietnamese reports about a stale list. Submit
+  the exact approved contract through M2. `sealed_read` reads the accepted
+  revision back from the Listener before transfer into a sealed lab.
+- One immutable snapshot per QA batch. `Queue` uses a separate SQLite file
+  and one slot. The trusted lab supervisor validates identities and hashes
+  before supplying proofs. A confirmed stop allows a new epoch only at a
+  checkpoint. An uncertain call holds the slot. The final measurement,
+  verdict and receipt commit together. `result` rechecks them on readback.
+- `scripts/gd2_webapp/drill_actor.py` is for the private systemd roots only.
+  `drill.cjs` serves a synthetic accessible view in Playwright and denies
+  network requests. Never use this adapter for production or to infer a
+  Nexora business rule. It has no publishing feature.
+- From `listener/`, use `python -m unittest tests.test_scenario_drill`.
+  Rehearsal evidence and the fixed QA driver are packaged separately.
+
+## Attachment editor and admin journey (T4.B, T4.UI)
+
+Run `python -m unittest tests.test_editor_cutover tests.test_admin_journey` in
+`listener/`. Run browser fixtures only in the isolated gateway namespace.
+The editor uses two Playwright contexts and JSON lines. A trusted supervisor
+must supply the pinned pages, permissions, process confinement and credentials.
+The normal CLI keeps this capability off. A programmatic installation must
+supply an approved `editor_factory(store, config)`, an exact repo and actor,
+and a grant callback. It must keep workload, credential and network boundaries
+separate from the application being reproduced. No repo or command is read
+from the incoming message. A required file without this capability halts.
+Legacy Release URLs are read-only historical receipts.
+
+In an isolated trial, `evidence_v2.trial` checks the T3.C checkpoint and
+the exact masked image pair. It cannot grant a production send, mark the source
+job published or request a board transition. Normal V1_READY checks still apply.
+A missing response holds the target. A supervisor must first verify termination
+of that epoch. Use `EditorHost.reconcile` for a known candidate, passing the
+original pinned draft for a refresh. Never repeat an uncertain upload or click.
+A changed title, label set, or unproven historical URL stops a refresh.
+Locked-down refresh requires an additional concurrency check before rollout.
+Gate deployment on acceptance of the real, confined supervisor and recovery.
+
+Admin journey data is bounded and read in the original authenticated SQLite
+snapshot for run and batch details. It contains no original asset, storage path,
+credential, editor URL or raw request. Incomplete data stays incomplete.
+
+### Before T5 on gw-01
+
+Run `python -m unittest tests.test_pre_t5 tests.test_code_repro_board tests.test_editor_cutover` inside
+`listener/`. Check the complete mandatory set against the hourly limit before opening the editor.
+The optional text fallback needs a separate explicit grant. In editor mode hold managed refresh
+for review, including the fallback path, until conditional edits can be enforced by the destination.
+For a verified follow-up, commit the readback and the source media on the correct root together.
+The board worker checks the published target and the absence of pending runtime work at dequeue
+and before writing. A rehearsal cannot grant publication or board authority.
+
+### Playwright editor lifecycle on Linux
+
+The optional editor factory must return a `SupervisedEditor` for the same Store and
+private repository. Startup only retires a lease when it can prove the old unit
+is gone. A trusted installation supplies the approved destination, policy and a
+fixed bubblewrap argument builder for (kind, issue, reader). Keep the SQLite DB
+and its `.editor.lock` sibling private to one UID on local storage. Use cgroup v2,
+a reachable systemd user manager, bubblewrap, isolated Playwright contexts and
+a deployment-owned installation of the editor from `share/tg-triage/editor`.
+The example fixture is offline only. No default service, account or live grant is installed.
+
+Under the file lock, store the intended unit name first. Store the invocation and
+control group before authorizing the editor over the private pipe. Do not treat
+a timeout, a dead PID or a failed manager call as proof of exit. Missing or replaced
+owner state, including a reboot, requires operator investigation. Preserve the
+database and lock file. Never clear the slot manually to retry.
+
+Use `recover()` on restart. Its result describes a retired slot only. If the slot
+was already released, a pending post may still exist. Match the durable intent
+and a trusted numeric destination, then use `observe_post` for read-only recovery.
+For planned work the original caller must revalidate the same input, permissions,
+deadline and saved file bytes. An uncertain upload remains on hold. Never replay
+an uncertain submit. Reader failures cannot authorize a write.
+
+Run `python -m unittest tests.test_editor_supervisor tests.test_editor_cutover tests.test_pre_t5`
+from `listener/` for the local checks. The independent gateway drill uses disposable
+units and synthetic content and requires a separate user manager outside the unit tests.
 
 ## Documentation drift check
 

@@ -15,6 +15,7 @@ from uuid import uuid4
 from . import code_repro_store as jobs, evidence_format
 from .code_catalog import CatalogError
 from .code_repro_retrieval import case_text, run_seed
+from . import runtime_scenarios as scenarios
 from .code_repro_turn import _reason, _record, flagged, open_trace
 from .code_repro_worker_context import CaseInputError, ReproCaseTools, copy_case
 from .code_sync_status import SyncStatusError, read_sync_status
@@ -111,7 +112,8 @@ class ReproWorker:
 
     def __init__(self, config, store, *, run_turn, knowledge_loader, git, git_home, on_terminal,
                  image_loader=None, ticket_loader=None, reader_factory=GitReader,
-                 sync_status_reader=read_sync_status, start_gate=None, admit_gate=None):
+                 sync_status_reader=read_sync_status, start_gate=None, admit_gate=None,
+                 evidence_policy=None):
         self.config = config
         # `start_gate() -> bool` answers whether a new case may start on the shared App Server quota
         # (classification has priority, and a rate-limit cooldown blocks both). It applies to the
@@ -122,6 +124,9 @@ class ReproWorker:
         # this one closes the gap between "checked" and "claimed", so a classification claim that landed in
         # between defers the job (rollback) instead of losing the priority. Without it `start_gate` is asked again.
         self._admit_gate = admit_gate
+        # Optional, host-owned selection by identifiers. No model-provided
+        # plan, credential or path crosses this boundary.
+        self._evidence_policy = evidence_policy
         self._deferred = False
         self.store = store
         self._run_turn = run_turn
@@ -271,13 +276,35 @@ class ReproWorker:
             _check_stop(self._cancel)
         except _Stopped:
             run = self._fallback(job, "timeout") if self._cancel.timed_out else None
+        plan = None
+        policy = self._evidence_policy
+        if (policy is not None and case is not None and case.kind == "bug"
+                and run is not None and run.outcome == "ok" and run.result
+                and run.result.get("platform") == "webapp" and not self._cancel.stopping):
+            if type(policy) is scenarios.TrialPolicy:
+                plan = policy.choose(job["job_id"], epoch, case, run,
+                    status_path=self.config.code_repro.sync_status, transport=self.config.code_repro.transport)
+            else:
+                plan = policy(job["job_id"], run.run_id)
+                if plan is not None and any(m.get("target") == "fe_webapp"
+                        and m.get("id") != "pos-services-catalog" for m in run.result.get("modules", ())):
+                    plan = scenarios.held(job["job_id"], epoch, run, "SCOPE_MISMATCH")
         with self.store.transaction() as connection:
             if self._cancel.stopping or run is None:
                 if not jobs.stop_job(connection, job["job_id"], epoch):
                     raise RuntimeError("repro stop lost job ownership")
                 return False
             now = self.store.clock()
-            if not jobs.finish_job(connection, job["job_id"], epoch, run, now=now):
+            if type(plan) is scenarios.Trial:
+                try:
+                    current = connection.execute(
+                        "SELECT * FROM code_repro_jobs WHERE job_id=?", (job["job_id"],)
+                    ).fetchone()
+                    fresh = copy_case(connection, self.config, current) if current is not None else None
+                except CaseInputError:
+                    fresh = None
+                plan = scenarios.recheck(plan, job["job_id"], epoch, run, fresh)
+            if not jobs.finish_job(connection, job["job_id"], epoch, run, now=now, evidence_plan=plan):
                 raise RuntimeError("repro finish lost job ownership")
             if job["kind"] == "followup" and run.outcome == "ok" and run.delta is not None and run.evidence:
                 from .code_repro_board import enqueue_promote

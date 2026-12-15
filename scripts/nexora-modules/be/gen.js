@@ -8,6 +8,9 @@ if (!COMMIT) { console.error('missing --commit <sha>'); process.exit(2); }
 const R = ARGS[0];
 const OUT = ARGS[1];
 const mods = require('./modules.js');
+const reviewIds = ARGS.includes('--review-webapp')
+  ? require('./review-bindings.js').applyReview(mods, { R, BRANCH, COMMIT })
+  : null;
 const warn = [];
 function walk(d, out = []) { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) { if (!/^(bin|obj|obj-debugtmp|node_modules)$/.test(e.name)) walk(p, out); } else out.push(p); } return out; }
 const rel = p => path.relative(R, p).split(path.sep).join('/');
@@ -137,6 +140,7 @@ for (const m of mods) {
     info.absolute.forEach(a => routes.push('/' + a));
     if (info.implicit && !absOnly) routeNotes.push(`${cp}: no own [Route]; inherits api/v1/[controller] from ApiControllerBase => ${base}`);
   }
+  if (reviewIds && m.verifiedRoutes) routes.push(...m.verifiedRoutes);
   out.push({
     id: m.id, name_vi: m.vi, name_en: m.en, domain: m.domain, summary_vi: m.sum, actors: m.actors,
     keywords: m.kw, be_paths: be, controllers, api_routes: [...new Set(routes)],
@@ -191,9 +195,10 @@ const doc = {
     'frontend/ in this repo is a separate Vite + React + shadcn SPA (package name vite_react_shadcn_ts): the VLINKPAY Admin portal (src/pages/admin) plus the legacy public website (Homepage, Blog, Contact). The main merchant/staff/customer app is a different repo (vlink-nexora-fe).',
     'No POS booking deposit logic exists in the backend at this commit: "Deposit" only appears in Community extra shifts (deposit proof), community group deposit policy and TaxIQ deposit schedules.',
   ],
+  ...(reviewIds ? { review_webapp: true, review_ids: reviewIds } : {}),
   stats, modules: out, unassigned,
 };
-fs.writeFileSync(OUT, JSON.stringify(doc, null, 2), 'utf8');
+fs.writeFileSync(OUT, JSON.stringify(doc, null, 2), reviewIds ? {flag: 'wx', encoding: 'utf8'} : 'utf8');
 console.log(JSON.stringify(stats, null, 1));
 console.log('PARTIAL folders:', partial.map(p => `${p.folder} (${p.uncovered.length} uncovered)`).join('\n'));
 console.log('UNASSIGNED:', unassigned.join('\n'));

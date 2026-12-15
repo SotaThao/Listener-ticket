@@ -680,10 +680,224 @@
     }
   }
 
+  function renderJourney(run) {
+    const card = element("article", "journey-card");
+    const data = run.journey || {};
+    const labels = new Map(Object.entries({
+      bug: "Báo lỗi", task: "Công việc", feedback: "Góp ý", status: "Hỏi tiến độ",
+      other: "Khác", analyze: "Phân tích", observed: "Xác minh hiện tượng lỗi",
+      work: "Làm rõ phạm vi công việc", problem: "Trở ngại của người dùng",
+      proposal: "Đề xuất thay đổi", capability: "Tính năng mới", append: "Thông tin bổ sung",
+      context: "Ngữ cảnh", docs_lookup: "Tài liệu", source_lookup: "Mã nguồn", ui_read: "Giao diện",
+      context_only: "Chỉ phân tích", unverified: "Chưa xác minh", awaiting_ui: "Chờ kiểm giao diện",
+      documented: "Đã tìm thấy tài liệu", located: "Đã xác định vị trí mã",
+      hold: "Tạm dừng", ui_review: "Chờ kiểm giao diện", analysis: "Phân tích",
+      not_applicable: "Không áp dụng", rehearsal_preview: "Kịch bản thử, chưa có quan sát",
+      blocked: "Bị chặn", skipped: "Bỏ qua", queued: "Trong hàng đợi", running: "Đang chạy",
+      planned: "Đã lên kế hoạch", reserved: "Đã giữ chỗ", done: "Hoàn tất",
+      ambiguous: "Chờ đối soát", failed: "Thất bại", verified: "Đã xác minh", pending: "Đang chờ",
+      OBSERVED: "Đã quan sát thấy", NOT_OBSERVED: "Chưa quan sát thấy", UNKNOWN: "Chưa đủ căn cứ",
+      BLOCKED: "Bị chặn", expired: "Đã hết hạn", capturing: "Đang chụp", staged: "Đang chờ lưu",
+      stored: "Đã lưu", rehearse: "Chạy thử", live: "Vận hành", owner: "Chủ cửa hàng",
+      staff: "Nhân viên", business: "Doanh nghiệp", admin: "Quản trị viên", customer: "Khách hàng",
+      manager: "Quản lý", issue: "Tạo ticket", evidence: "Bằng chứng", n9: "N9", refresh: "Cập nhật",
+      runtime: "Chạy thử", telegram: "Telegram", quota: "Hết hạn mức", policy: "Theo chính sách",
+      permission_denied: "Thiếu quyền", source_required: "Cần mã nguồn", ui_grant_missing: "Chưa cấp quyền kiểm tra",
+      qa_scope_unverified: "Chưa rõ phạm vi QA", observation_required: "Cần quan sát thực tế",
+      limited_search: "Chưa thấy trong phạm vi đã tra", source_unavailable: "Không đọc được nguồn",
+      not_searched: "Chưa tra cứu", no_citation: "Chưa có trích dẫn", unapproved_document: "Tài liệu chưa duyệt"
+    }));
+    const label = code => labels.get(code) || "Chưa ghi nhận";
+    const phrase = (...items) => items.filter(Boolean).join(" · ");
+    const groups = [];
+    const allVersions = [];
+    for (const topic of data.topics || []) {
+      const byGoal = new Map();
+      for (const version of topic.versions) {
+        allVersions.push(version);
+        version.objectives.forEach((objective, i) => {
+          const key = objective.goal === "append" ? version.revision + "-" + i : String(i);
+          if (!byGoal.has(key)) {
+            const group = { topic, title: label(objective.goal), rows: [] };
+            byGoal.set(key, group);
+            groups.push(group);
+          }
+          byGoal.get(key).rows.push({ version, objective });
+        });
+      }
+    }
+    const heading = element("div", "journey-heading");
+    heading.append(element("h4", "", "Hành trình xử lý"),
+      element("small", "", (data.topics?.length || 0) + " chủ đề · " + groups.length + " mục tiêu"));
+    const values = element("div", "journey-values");
+    const timeline = element("ol", "journey-timeline");
+    const pre = data.precheck == null ? "Chưa có dữ liệu" : data.precheck ? "Code xử lý" : "Chuyển trợ lý";
+    const proposed = (data.proposal || []).map(label).join(", ")
+      || (data.precheck && run.model_calls === 0 ? "Không gọi trợ lý" : "Chưa có dữ liệu");
+    const decision = phrase(data.decision, data.topics?.length === 1 && label(data.topics[0].intent));
+    for (const [title, value] of [["Code lọc trước", pre], ["Trợ lý đề xuất", proposed],
+                                 ["Code quyết định", decision || "Chưa ghi nhận"]]) {
+      const tile = element("div");
+      tile.append(element("small", "", title), element("b", "", value));
+      values.append(tile);
+    }
+    const waits = new Map([
+      ["trial_not_allowed", "Dừng kiểm tra vì thiếu quyền hoặc vai đã thay đổi."],
+      ["trial_unverified", "Chưa xác minh được lượt thử. Cần kiểm tra lại nguồn và bằng chứng."],
+      ["trial_scope", "Cần xác nhận thông tin bổ sung thuộc cùng kịch bản."],
+      ["trial_target_unverified", "Chưa xác minh được phiên bản ticket. Chưa gửi bình luận."],
+      ["trial_unchanged", "Kết quả không đổi. Không gửi thêm bình luận."],
+      ["trial_inconclusive", "Thiếu đối chứng. Chưa thể kết luận về lỗi."],
+      ["trial_reconcile", "Chờ đối soát bình luận. Chưa nhận đủ biên nhận và sẽ không tự gửi lại."]
+    ]);
+    let wait = waits.get(data.trial_wait);
+    const current = allVersions.filter(v => v.state === data.decision);
+    const receipt = current.length === 1 && current[0].history.length === 1 && current[0].history[0];
+    if (!wait && receipt?.rehearsal) {
+      if (receipt.phase === "ambiguous") wait = receipt.files.some(f => f.state === "ambiguous")
+        ? "Chờ đối soát tệp. Chưa có URL hợp lệ và sẽ không tự tải lại."
+        : "Chờ đối soát lần gửi. Chưa có biên nhận và sẽ không tự gửi lại.";
+      else if (receipt.media === "unverified") wait = "Đã tìm thấy bài đăng. QA chưa xác minh được tệp.";
+      else if (receipt.phase === "planned") wait = "Chưa đủ điều kiện gửi. Cần kiểm tra phiên và đích.";
+    }
+    const ready = allVersions.filter(v => v.route).length;
+    for (const line of [
+      phrase(time(run.created_at), "GĐ1", pre),
+      phrase("Trợ lý", proposed),
+      phrase("Code", decision, allVersions.length && allVersions.length + " phiên bản"),
+      phrase("GĐ2", wait || (ready ? ready + " phiên bản có kết quả" : "Chưa có kết quả đã xác minh"))
+    ]) timeline.append(element("li", "", line));
+    if (wait) timeline.lastElementChild.setAttribute("role", "status");
+    card.append(heading, values, timeline);
+
+    function disclosure(kind, key, title) {
+      const node = element("details", "journey-" + kind);
+      node.dataset.key = "journey-" + key;
+      node.append(element("summary", "", title));
+      return node;
+    }
+    function block(node, title, text, tone = "") {
+      node.append(element("b", "", title), element("p", tone, text));
+    }
+    function history(node, events) {
+      if (!events.length) block(node, "Ticket và bằng chứng", "Chưa có biên nhận đã xác minh.");
+      for (const e of events) {
+        const status = e.rehearsal ? "Mô phỏng" : e.verified ? "Đã xác minh" : "Chưa xác minh";
+        const media = e.media === "none" ? "" : "Tệp " + label(e.media).toLowerCase();
+        block(node, "Ticket và bằng chứng", phrase(label(e.kind), label(e.phase), status,
+          e.issue && "ticket #" + e.issue, e.comment && "comment #" + e.comment, media,
+          e.board && "Board · " + label(e.board)), e.phase === "ambiguous" ? "journey-wait" : "");
+        for (const file of e.files) {
+          const state = file.state === "verified" ? "Đã nhận URL" : label(file.state);
+          node.append(element("p", file.state === "verified" && e.media === "verified" ? "journey-ok" : "journey-wait",
+            phrase(label(file.origin), state, file.reason && label(file.reason),
+              e.media === "unverified" && "QA chưa xác minh được tệp")));
+        }
+      }
+    }
+    const filters = element("div", "journey-filters");
+    const count = element("small", "journey-count");
+    count.setAttribute("role", "status");
+    if (groups.length) card.append(filters, count);
+    else if (!wait) card.append(element("p", "", "Chưa xác minh được mục tiêu từ nguồn của lượt này."));
+    const entries = [];
+    groups.forEach(({ topic, title, rows }, i) => {
+      const subject = "Chủ đề " + topic.index;
+      const group = disclosure("objective", i, String(i + 1).padStart(2, "0") + " · " + title);
+      const badge = element("small");
+      group.firstChild.append(badge);
+      for (const { version: v, objective: o } of rows) {
+        const issues = v.history.filter(e => e.verified && !e.rehearsal && e.issue).map(e => "#" + e.issue);
+        const state = label(o.status || v.route);
+        const detail = disclosure("version", i + "-" + v.revision,
+          phrase("v" + v.revision, v.state, subject, label(topic.intent), state));
+        block(detail, "Nguồn", phrase(label(o.method), o.sources && o.sources + " trích dẫn",
+          o.carried && "Kế thừa từ phiên bản trước", o.missing && "Còn thiếu thông tin",
+          ...(o.gaps || []).map(label)));
+        if (o.versions?.length) block(detail, "Phiên bản mã nguồn", o.versions.join(" · "));
+        block(detail, "Kiểm giao diện", phrase(label(o.runtime), o.rehearsal && "Môi trường thử",
+          o.role && label(o.role), o.steps && o.steps + " bước"));
+        const repro = v.repro;
+        block(detail, "Code Repro", repro ? phrase(label(repro.status),
+          repro.status === "done" && (repro.ok ? "Có kết quả" : "Chưa xác nhận thành công"),
+          repro.board && "Board · " + label(repro.board)) : "Chưa có dữ liệu");
+        if (repro) {
+          if (repro.wait != null) detail.append(element("p", "", "Đã chờ " + repro.wait + " giây"));
+          for (const tool of repro.tools) detail.append(element("p", "", tool.name + " × " + tool.count));
+          const runtime = repro.runtime;
+          if (runtime) block(detail, "Lượt tái hiện", phrase(label(runtime.environment), label(runtime.stage),
+            runtime.role && label(runtime.role), runtime.verdict && label(runtime.verdict), ...repro.versions));
+        }
+        history(detail, v.history);
+        group.append(detail);
+        const statuses = [v.state, state, ...v.history.map(e => label(e.phase))];
+        if (repro) statuses.push(label(repro.status));
+        if (repro?.board) statuses.push(label(repro.board));
+        if (issues.length) statuses.push("Đã xác minh");
+        entries.push({ detail, group, badge, state, issues, fields: [
+          statuses, [subject], [label(topic.intent)], issues.length ? issues : ["Chưa xác minh"]
+        ] });
+      }
+      card.append(group);
+    });
+    const previous = [...document.querySelectorAll(".journey-card")].find(
+      node => node.journeyRun === run.run_id && !node.closest("[hidden]"));
+    card.journeyRun = run.run_id;
+    const old = [...(previous?.querySelectorAll("select") || [])];
+    const focus = old.indexOf(document.activeElement);
+    const controls = ["Trạng thái", "Chủ đề", "Loại", "Ticket"].map((title, index) => {
+      const field = element("label", "", title);
+      const select = element("select");
+      const options = new Set(entries.flatMap(entry => entry.fields[index]));
+      select.setAttribute("aria-label", title);
+      for (const value of ["", ...options]) {
+        const option = element("option", "", value || "Tất cả");
+        option.value = value;
+        select.append(option);
+      }
+      if (options.has(old[index]?.value)) select.value = old[index].value;
+      select.addEventListener("change", applyFilters);
+      field.append(select);
+      filters.append(field);
+      return select;
+    });
+    function applyFilters() {
+      const visible = new Map();
+      for (const entry of entries) {
+        entry.detail.hidden = controls.some((control, i) =>
+          control.value && !entry.fields[i].includes(control.value));
+        if (!entry.detail.hidden) {
+          const existing = visible.get(entry.group);
+          visible.set(entry.group, { ...entry, issues: [...(existing?.issues || []), ...entry.issues] });
+        }
+      }
+      for (const { group } of entries) group.hidden = !visible.has(group);
+      for (const { badge, issues, state } of visible.values()) {
+        badge.className = issues.length ? "journey-ok" : "";
+        badge.textContent = issues.length ? "Đã xác minh ticket " + [...new Set(issues)].join(", ") : state;
+      }
+      count.textContent = visible.size ? visible.size + "/" + groups.length + " mục tiêu" : "Không có mục tiêu phù hợp.";
+    }
+    applyFilters();
+    queueMicrotask(() => {
+      if (!card.isConnected) return;
+      if (focus >= 0 && groups.length) controls[focus].focus({ preventScroll: true });
+      if (!previous && entries.length) {
+        entries[0].group.open = true;
+        entries[0].detail.open = true;
+      }
+    });
+    card.append(element("aside", "", phrase("Chỉ đọc",
+      data.partial && "Một phần dữ liệu chưa được xác minh",
+      "Trường hợp chờ đối soát không tự gửi lại.")));
+    return card;
+  }
+
   function renderRound({ run, inputs, steps, round_index }, index, { batch = false, scope = null, chatId = null } = {}) {
     const round = roundTemplate.cloneNode(true);
     const panel = key => round.querySelector("#run-" + key);
     const roundNumber = round_index ?? (index + 1);
+    round.querySelector(".round-title").after(renderJourney(run));
     round.querySelector(".round-title").textContent = join("Vòng " + roundNumber, time(run.created_at));
     renderPrecheck(panel("precheck"), run);
     renderInputs(panel("inputs"), inputs, run, { batch, scope, chatId });
