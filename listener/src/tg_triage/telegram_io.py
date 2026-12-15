@@ -1051,6 +1051,9 @@ async def run(config, pipeline):
     arbiter = None
 
     async def handler(event):
+        canary = getattr(pipeline, "bug_live", None)
+        if canary is not None and not canary.accepts(event.chat_id, getattr(event, "sender_id", None), event.date):
+            return
         pending = getattr(pipeline, 'rules_pending', None)
         snapshot = getattr(pipeline, 'rules_snapshot', None)
         await enqueue_event(event, queue, config.telegram.chat_ids, pipeline.store, stop=stop,

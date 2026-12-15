@@ -6,6 +6,7 @@ import json
 import logging
 
 from . import evidence_format
+from .code_repro_store import V1_READY
 from .attachments import creation_source_evidence_allowed
 from .github_issues import GitHubError, GitHubNotSent
 from .rules_creation_store import utc_timestamp
@@ -64,11 +65,12 @@ class CommentWorker:
 
     def _next_publication(self):
         with self.store._lock:
-            return self.store.connection.execute("""SELECT r.*,b.status AS board_status,b.receipt AS board_receipt
+            return self.store.connection.execute(f"""SELECT r.*,b.status AS board_status,b.receipt AS board_receipt
                 FROM code_repro_runs r JOIN code_repro_jobs j ON j.job_id=r.job_id AND j.worker_epoch=r.worker_epoch
                 LEFT JOIN code_repro_board_ops b ON b.job_id=j.job_id AND b.kind='promote'
                   AND b.repo=j.repo COLLATE NOCASE AND b.issue_number=j.issue_number
-                WHERE j.kind='followup' AND j.status='done' AND r.repo=j.repo COLLATE NOCASE
+                WHERE j.kind='followup' AND j.status='done' AND {V1_READY}
+                  AND r.repo=j.repo COLLATE NOCASE
                   AND r.issue_number=j.issue_number AND j.repo=? COLLATE NOCASE AND r.outcome='ok'
                   AND r.delta IS NOT NULL AND r.evidence IS NOT NULL AND r.published_at IS NULL
                   AND NOT EXISTS (SELECT 1 FROM code_repro_comment_ops c WHERE c.job_id=j.job_id)

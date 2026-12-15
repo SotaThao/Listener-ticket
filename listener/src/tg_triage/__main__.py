@@ -16,7 +16,6 @@ from collections import ChainMap
 from pathlib import Path
 
 from . import assistant_pack, secret_rotation, secret_verify, secrets_store
-from .attachments import GhCliUploader
 from .classifier import load_prompt
 from .codex_model import CODEX_MODEL_NAME
 from .config import (ConfigError, load_admin_config, load_config, load_database_path,
@@ -275,13 +274,15 @@ def _secrets_command(args):
         raise ConfigError(_SECRET_IO_ERROR) from None
 
 
-def main(argv=None) -> int:
+def main(argv=None, *, editor_factory=None) -> int:
     os.umask(0o077)
     parser = argparse.ArgumentParser(prog="tg-triage")
     commands = parser.add_subparsers(dest="command", required=True)
     for name in ("run", "login", "export-csv", "usage-daily", "check-config", "trace", "legacy-preflight", "legacy-transition", "legacy-release", "admin"):
         command = commands.add_parser(name)
         command.add_argument("--config", default=_DEFAULT_CONFIG)
+        if name in ("run", "check-config"):
+            command.add_argument("--bug-grant", type=Path, help="operator-provisioned Bug canary only")
         if name == "check-config":
             command.add_argument("--env-file", type=Path,
                                  help="read GH_REPO and TG_TRIAGE_MODE here if unset")
@@ -394,6 +395,9 @@ def main(argv=None) -> int:
                 os.environ, secrets_store.service_environment(args.env_file, os.environ))
             config, templates, decision_rules, pack = _checked_config(
                 args.config, environ=environ, warn_legacy=warn_legacy)
+            if args.bug_grant:
+                from .editor_live import load
+                load(args.bug_grant, config)
             result = config.redacted()
             result['assistant']['pack_fingerprint'] = pack.fingerprint if pack is not None else None
             if pack is not None and pack.core is not None:
@@ -430,6 +434,12 @@ def main(argv=None) -> int:
                 if name in os.environ:
                     del os.environ[name]
         config = load_config(args.config)
+        grant = None
+        if getattr(args, "bug_grant", None):
+            from .editor_live import load
+            if editor_factory is not None:
+                raise ValueError("An injected editor cannot be used in a canary")
+            grant = load(args.bug_grant, config)
         if args.command == "login":
             validate_data_directories(config)
             from .telegram_io import login
@@ -465,9 +475,24 @@ def main(argv=None) -> int:
                     classifier = _build_classifier(config, store)
                     github = (GitHubIssues(config.gh_repo, config.gh_token)
                               if config.mode == "live" else None)
-                    # Issues use REST; image uploads use the gh CLI (Assistant definition 12.8).
-                    uploader = (GhCliUploader(config.gh_repo, config.gh_token)
-                                if config.mode == "live" else None)
+                    # No attachment write without a separately granted editor host.
+                    editor = canary = None
+                    if grant is not None:
+                        from .bug_live import LiveBug
+                        from .editor_live import ReadOnlyGitHub
+                        github = ReadOnlyGitHub(github)
+                        canary = LiveBug(store, config, grant)
+                        editor = canary.editor
+                        editor.recover()
+                    elif config.mode == "live":
+                        editor = editor_factory(store, config) if editor_factory else False
+                        if editor_factory:
+                            from .editor_supervisor import SupervisedEditor
+                            if (not isinstance(editor, SupervisedEditor) or editor.store is not store
+                                    or editor.rehearsal or editor.repo != config.gh_repo):
+                                raise ValueError("A verified live editor supervisor is required")
+                            # Local lifecycle recovery never retries an external operation.
+                            editor.recover()
                     pipeline_options = {'rules_snapshot': decision_rules, 'assistant_pack': pack} if decision_rules is not None else {}
                     if github is not None and config.code_repro.enabled:
                         try:
@@ -478,7 +503,9 @@ def main(argv=None) -> int:
                             logging.getLogger(__name__).warning(
                                 'Private ticket destination not verified; applying TG-31 chat redaction')
                         pipeline_options['private_chat_allowed'] = private_chat_allowed
-                    pipeline = Pipeline(config, store, classifier, github, uploader=uploader, **pipeline_options)
+                    if canary is not None:
+                        pipeline_options.update(scenario_plans=True, bug_live=canary)
+                    pipeline = Pipeline(config, store, classifier, github, editor=editor, **pipeline_options)
                     asyncio.run(run(config, pipeline))
                 finally:
                     if pipeline is not None and pipeline.assistant_runtime is not None:

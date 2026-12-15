@@ -112,6 +112,7 @@ class Store(FollowupStoreMixin, TopicStoreMixin, AutonomyStoreMixin):
         self._read_only = read_only
         self.clock = clock
         self._lock = threading.RLock()
+        self._runtime_reservation = None
         self._usage_pruned_at = 0.0
         if read_only:
             try:
@@ -269,6 +270,16 @@ class Store(FollowupStoreMixin, TopicStoreMixin, AutonomyStoreMixin):
                 """ + unowned)
 
     @contextmanager
+    def read_snapshot(self) -> Iterator[sqlite3.Connection]:
+        """Read related rows consistently without requesting the SQLite writer slot."""
+        with self._lock:
+            self.connection.execute("BEGIN")
+            try:
+                yield self.connection
+            finally:
+                self.connection.rollback()
+
+    @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
         """One short, locked write transaction for composing store SQL helpers."""
         with self._lock:
@@ -341,6 +352,7 @@ class Store(FollowupStoreMixin, TopicStoreMixin, AutonomyStoreMixin):
 
     def close(self):
         with self._lock:
+            self._runtime_reservation = None
             self.connection.close()
 
     def get(self, chat_id, message_id):
@@ -956,7 +968,7 @@ class Store(FollowupStoreMixin, TopicStoreMixin, AutonomyStoreMixin):
     # ---- attachment quota (Assistant definition 12.8) ----------------------------------
 
     def reserve_attachment_call(self, case_key, message_id, asset_name, limit, *, chat_id=None):
-        """Commit one `gh release upload` before it runs; return its row id or None."""
+        """Commit one attachment write before it runs; return its row id or None."""
         with self._lock:
             try:
                 self.connection.execute("BEGIN IMMEDIATE")

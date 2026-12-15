@@ -299,14 +299,22 @@ class FollowupStoreMixin:
                 self.connection.rollback()
                 raise
 
-    def finish_followup_operation(self, job, op, number=None):
+    def finish_followup_operation(self, job, op, number=None, *, editor_sources=None):
         with self._lock, self.connection:
             changed=self.connection.execute("""UPDATE followup_operations SET status='done',result=?
                 WHERE job_id=? AND ordinal=? AND status='reserved'""", (number,job['id'],op['ordinal']))
-            if changed.rowcount != 1:
+            if editor_sources is not None:
+                from .editor_publish import check_followup
+                if changed.rowcount != 1:
+                    raise ValueError("Editor reservation lost during readback")
+                check_followup(self.connection, job, op, editor_sources, "done")
+            elif changed.rowcount != 1:
                 return
             if op['kind']=='related_create' and op.get('readback_verified') is True:
                 self._register_related_episode(job,op,number)
+            if editor_sources is not None:
+                from .editor_publish import commit_followup_media
+                commit_followup_media(self, job, op, number, editor_sources)
             if op['kind']=='refresh':
                 payload=json.loads(op['payload'])
                 state,_,_=self.managed_refresh_evidence(job,payload,payload['new_snapshot']['repo'],
@@ -392,7 +400,8 @@ class FollowupStoreMixin:
               AND issue_receipt IS NOT NULL""", (repo, case, group)).fetchone()
         if creation_intent is not None and not creation_source_evidence_allowed(repo):
             return [], []
-        images,documents=[],[]
+        from .editor_publish import previous_media
+        images,documents=previous_media(self.connection, root, messages, repo)
         for item in messages:
             rows=self.connection.execute("""SELECT asset_name FROM attachments
                 WHERE case_key=? AND message_id=? AND status='uploaded' AND (? IS NULL OR chat_id=?)""",

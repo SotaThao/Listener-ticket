@@ -6,6 +6,7 @@ import json
 import logging
 from threading import Lock
 
+from .code_repro_store import V1_READY
 from .github_issues import GitHubError
 from .github_projects import BoardRef, ItemState, ProjectsError, ResolvedBoard
 from .rules_creation_store import encode_record, require_transaction, utc_timestamp
@@ -47,12 +48,12 @@ def enqueue_promote(connection, *, job, run, now, board):
     except (KeyError, TypeError, ValueError):
         return False
     # The persisted followup job establishes this exact destination.
-    inserted = connection.execute("""INSERT INTO code_repro_board_ops
+    inserted = connection.execute(f"""INSERT INTO code_repro_board_ops
         (job_id,kind,repo,issue_number,stage,status,board_snapshot,created_at)
         SELECT job_id,'promote',repo,issue_number,'locate','queued',?,?
-        FROM code_repro_jobs WHERE job_id=? AND kind='followup' AND status='done'
+        FROM code_repro_jobs j WHERE job_id=? AND kind='followup' AND status='done' AND {V1_READY}
           AND repo=? COLLATE NOCASE AND issue_number=?
-          AND EXISTS (SELECT 1 FROM code_repro_runs WHERE job_id=code_repro_jobs.job_id
+          AND EXISTS (SELECT 1 FROM code_repro_runs WHERE job_id=j.job_id
               AND run_id=? AND outcome='ok' AND delta IS NOT NULL AND status_target='Todo')
         ON CONFLICT(job_id) DO NOTHING""", (
             snapshot, utc_timestamp(now), job['job_id'], job['repo'], job['issue_number'], run.run_id,
@@ -78,6 +79,22 @@ def _board_from_row(row, ref):
     return rb, saved
 
 
+# A queued operation is not authority to write. A runtime reservation can
+# appear after enqueue. A preview/editor receipt cannot replace publication.
+# Uncertain actions must still be readable even when no new writes are allowed.
+_PUBLISHED = f"""EXISTS (
+    SELECT 1 FROM code_repro_jobs j JOIN code_repro_runs r
+      ON r.job_id=j.job_id AND r.worker_epoch=j.worker_epoch AND r.repo=j.repo
+    WHERE j.job_id=op.job_id AND j.status='done' AND {V1_READY}
+      AND j.repo=op.repo COLLATE NOCASE AND r.issue_number=op.issue_number
+      AND ((op.kind='initial' AND j.kind='create' AND r.published_at IS NOT NULL
+            AND json_extract(op.board_snapshot,'$.status_target')=
+                CASE WHEN r.status_target='Todo' THEN 'Todo' ELSE 'Define' END)
+        OR (op.kind='promote' AND j.kind='followup' AND j.issue_number=op.issue_number
+            AND r.delta IS NOT NULL AND r.outcome='ok' AND r.status_target='Todo'
+            AND (r.evidence IS NULL OR r.published_at IS NOT NULL))))"""
+
+
 class BoardWorker:
     """Process one eligible board stage without holding a SQLite transaction over I/O."""
 
@@ -95,7 +112,7 @@ class BoardWorker:
     def _next(self):
         with self.store._lock:
             return self.store.connection.execute(f"""SELECT op.* FROM code_repro_board_ops op
-                WHERE ((op.status='queued' AND ? AND (op.next_at IS NULL OR op.next_at<=?))
+                WHERE ((op.status='queued' AND ? AND {_PUBLISHED} AND (op.next_at IS NULL OR op.next_at<=?))
                     OR (op.status IN ('reserved','ambiguous') AND op.next_at<=?))
                   AND (op.kind='initial' OR NOT EXISTS (
                       SELECT 1 FROM code_repro_board_ops
@@ -107,16 +124,21 @@ class BoardWorker:
     def _now(self, delay=0):
         return utc_timestamp(self.store.clock() + timedelta(seconds=delay))
 
-    def _change(self, row, **changes):
+    def _change(self, row, *, check_publication=False, **changes):
         # Stage, due time and receipt form the compare-and-set identity. All
         # assigned columns originate from this worker.
         columns = ','.join(f'{key}=?' for key in changes)
         with self.store.transaction() as connection:
-            changed = connection.execute(f"""UPDATE code_repro_board_ops SET {columns}
-                WHERE job_id=? AND status=? AND stage=? AND attempts=? AND next_at IS ?
-                AND reserved_at IS ? AND receipt IS ? AND read_snapshot IS ?""", (
-                    *changes.values(), row['job_id'], row['status'], row['stage'], row['attempts'],
-                    row['next_at'], row['reserved_at'], row['receipt'], row['read_snapshot'],
+            guard = (f" AND {_PUBLISHED} AND project_id IS ? AND field_id IS ? AND content_id IS ?"
+                     " AND option_id IS ? AND item_id IS ?") if check_publication else ""
+            ids = (row["project_id"], row["field_id"], row["content_id"], row["option_id"], row["item_id"])
+            changed = connection.execute(f"""UPDATE code_repro_board_ops AS op SET {columns}
+                WHERE job_id=? AND repo=? AND issue_number=? AND kind=?
+                AND status=? AND stage=? AND attempts=? AND next_at IS ?
+                AND reserved_at IS ? AND receipt IS ? AND read_snapshot IS ? AND board_snapshot=?{guard}""", (
+                    *changes.values(), row['job_id'], row['repo'], row['issue_number'], row['kind'],
+                    row['status'], row['stage'], row['attempts'],
+                    row['next_at'], row['reserved_at'], row['receipt'], row['read_snapshot'], row['board_snapshot'], *(ids if check_publication else ()),
                 ))
             if changed.rowcount == 1:
                 return dict(row, **changes)
@@ -303,7 +325,7 @@ class BoardWorker:
             return
         # A previous owner must not send if a recovery worker claimed the
         # reservation while the preflight reads were in flight.
-        reserved = self._change(reserved, next_at=self._now(_RESERVATION_S))
+        reserved = self._change(reserved, check_publication=True, next_at=self._now(_RESERVATION_S))
         if reserved is None or self._stopped() or not self._active():
             return
         try:

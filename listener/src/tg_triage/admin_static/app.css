@@ -445,3 +445,45 @@ header .filters { order: 2; flex: 1 1 0; min-width: 0; margin-inline: 0; }
   .batch-message-state { grid-column: 2; }
   #batch-trace { scroll-margin-top: 120px; }
 }
+
+.journey-card, .journey-card details {
+  background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+}
+.journey-card { padding: 18px; margin-bottom: 12px; overflow-wrap: anywhere; }
+.journey-card small, .journey-card p, .journey-card aside { color: var(--fg-muted); font-size: var(--t-sm); }
+.journey-heading, .journey-values, .journey-filters {
+  display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px;
+}
+.journey-card h4 { margin: 0; font-size: 1.0625rem; }
+.journey-values { margin-block: 12px; background: var(--bg); padding: 12px; border-radius: var(--r); }
+.journey-values div, .journey-filters label { flex: 1 1 140px; min-width: 0; }
+.journey-card b, .journey-count { display: block; }
+.journey-timeline { list-style: none; padding-left: 16px; margin: 16px 0 20px 6px; border-left: 1px solid var(--border-strong); }
+.journey-timeline li { position: relative; margin: 12px 0; }
+.journey-timeline li::before {
+  content: ""; position: absolute; left: -21px; top: 6px; width: 9px; height: 9px;
+  border-radius: 50%; background: var(--link);
+}
+.journey-filters select {
+  display: block; width: 100%; margin-block: 4px 8px; min-height: 44px; font: inherit; color-scheme: dark;
+  border: 1px solid var(--border-strong); border-radius: var(--r); padding: 6px;
+  background: var(--bg); color: var(--fg); cursor: pointer;
+}
+.journey-card details { margin-top: 10px; }
+.journey-card summary {
+  display: list-item; margin: 0; min-height: 44px; padding: 13px;
+  font-weight: 600; font-size: var(--t-sm); border-radius: var(--r);
+}
+.journey-card summary:hover, .journey-card select:hover { background: var(--muted); }
+.journey-card summary small { margin-left: 8px; font-weight: 400; }
+.journey-card .journey-version { margin: 0 10px 10px; background: var(--bg); padding: 0 12px; }
+.journey-version summary { padding-inline: 0; }
+.journey-card p { margin: 4px 0 12px; }
+.journey-card .journey-ok { color: var(--accent); }
+.journey-card .journey-wait { color: #fcd078; }
+.journey-card aside { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border); }
+@media (max-width: 560px) {
+  .journey-card { padding: 12px; }
+  .journey-values div { flex-basis: 100%; }
+  .journey-card summary small { display: block; margin-left: 18px; }
+}

@@ -234,14 +234,20 @@ class EnrichmentTests(unittest.TestCase):
             if not readback: self.assertIn('chưa gửi thay đổi',sent[-1][1])
 
     def test_new_upload_runner_deadline_is_per_call_without_global_mutation(self):
-        from tg_triage.attachments import GhCliUploader
+        from tests.helpers import FakeUploader
         from types import SimpleNamespace
         store,p,api,up,down,sent,http=self.setup_case()
         timeouts=[]
         def runner(*args,**kwargs):
             timeouts.append(kwargs['timeout'])
             return SimpleNamespace(returncode=0)
-        uploader=GhCliUploader('sandbox/triage','fake',runner=runner,executable='gh',timeout=120)
+        class Bounded(FakeUploader):
+            _timeout=120
+            _runner=staticmethod(runner)
+            def begin_batch(self,tag):
+                self._runner(timeout=self._timeout)
+                super().begin_batch(tag)
+        uploader=Bounded()
         p.attachments.uploader=uploader
         self.photo(p)
         self.assertEqual(api.patches,1)

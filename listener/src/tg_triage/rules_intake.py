@@ -671,16 +671,22 @@ def _process_single_with_images(pipeline, message, *, held=False):
     present = {name:Field(field.value,tuple(refs[(message.chat_id,mid)] for mid in field.source_ids))
                for name,field in decision.present.items()}
     journal = replace(decision, present=present)
+    intake = None
     if decision.state == 'READY':
+        if pending.plans_for(journal):
+            from .scenario_plans import intake_binding
+            with pending.store._lock:
+                intake = intake_binding(pending.store.connection, topic, journal,
+                                        pending.sources(topic).__getitem__)
         from .rules_creation_flow import park_ready_creation
-        parked = park_ready_creation(pipeline, message, topic, journal, caller='single',
+        parked = park_ready_creation(pipeline, message, topic, journal, caller='single', intake=intake,
                                      members=[message], document_reads=document_reader.proof(documents),
                                      attempt=attempt)
         if parked is not None:
             if parked.reason == 'rules_pending_changed':
                 pending.finish_attempt(topic, attempt)
             return parked
-    pending.record_decision(topic,journal)
+    pending.record_decision(topic,journal,intake=intake)
     if decision.state in ('ANALYZE', 'STATUS'):
         from .pipeline import Plan
         pipeline._acknowledge(Plan(topic,[message],message,'rule','pending_review'))
@@ -1432,9 +1438,13 @@ def _create_related_episode_inner(pipeline,q,source,answer,proof,plan,*,direct=F
             max_quoted=len(recurrence)+(0 if direct else 1),details=_ready_details(present),rule_id=ready.rule,
             images=found.images if found else (),documents=found.documents if found else (),notes=found.notes if found else ())
         issue=replace(issue,body=_recurrence_body(issue.body,f'https://github.com/{repo}/issues/{parent}'))
-        _prewrite_lifecycle_guard(pipeline,q['topic_id'],plan,all_members,(q['batch_id'],q['ordinal']),
+        from .editor_publish import create
+        def guard():
+            _prewrite_lifecycle_guard(pipeline,q['topic_id'],plan,all_members,(q['batch_id'],q['ordinal']),
             owned_reservation=(parent,anchor.message_id,notice_source.message_id),require_roles=True,question_answer=not direct)
-        number,_=pipeline.github.create_issue(issue)
+            return True
+        guard()
+        number,_,issue=create(pipeline,found,issue,q['topic_id'],route="n9",check=guard)
         if type(number) is not int or number<=0 or pipeline.github.verify_created_issue(number,issue)!=number:
             raise ValueError('related issue readback not verified')
         url=f'https://github.com/{repo}/issues/{number}'
@@ -2595,11 +2605,18 @@ def _process_batch_inner(pipeline, sources, batch_id, expanded, reply_pulls, ear
             continue
         pulled_keys = plan.get('pulled_keys', ())
         fallback = plan.get('pull_fallback_batch')
+        intake = None
         if not fallback and plan['state'] == 'READY':
             from .rules_creation_flow import ParentPullConflict, park_ready_creation, should_park
             ready = RuleDecision(plan['state'], plan['intent'], plan['intent_rule'], plan['rule'],
                 {key: Field(value['value'], tuple(value['source_ids'])) for key, value in plan['present'].items()},
                 tuple(plan['questions']), tuple(plan['asked_fields']), fingerprint)
+            if pending.plans_for(ready):
+                from .scenario_plans import intake_binding
+                with pending.store._lock:
+                    source_key = (pending.sources(topic).__getitem__ if plan.get("pending_topic")
+                                  else lambda mid: (first.chat_id, mid))
+                    intake = intake_binding(pending.store.connection, topic, ready, source_key)
             if should_park(pipeline, ready):
                 snapshot = plan.get('pending_snapshot') if plan.get('pending_topic') else None
                 originals = members
@@ -2614,7 +2631,7 @@ def _process_batch_inner(pipeline, sources, batch_id, expanded, reply_pulls, ear
                 try:
                     if any(row is None for row in historical):
                         raise ParentPullConflict
-                    parked = park_ready_creation(pipeline, first, topic, ready, caller='batch',
+                    parked = park_ready_creation(pipeline, first, topic, ready, caller='batch', intake=intake,
                         members=members, originals=[*originals, *map(_to_message, historical)],
                         batch=(batch_id, ordinal), snapshot=snapshot, pulled_keys=pulled_keys,
                         document_reads=plan.get('document_reads', ()), related=plan.get('related'),
@@ -2663,12 +2680,12 @@ def _process_batch_inner(pipeline, sources, batch_id, expanded, reply_pulls, ear
         if not claimed:
             return Decision('pending_review','rule',case_key=batch_id,reason='rules_pending_changed')
         if plan.get('pending_topic'):
-            pending.record_decision(topic,decision)
+            pending.record_decision(topic,decision,intake=intake)
         else:
             refs={pair:ref for ref,pair in pending.sources(topic).items()}
             from dataclasses import replace
             journal={k:Field(v.value,tuple(refs[(first.chat_id,mid)] for mid in v.source_ids)) for k,v in decision.present.items()}
-            pending.record_decision(topic,replace(decision,present=journal))
+            pending.record_decision(topic,replace(decision,present=journal),intake=intake)
         if decision.state=='RELATED':
             result=_direct_related_episode(pipeline,first,topic,plan,batch_id,ordinal)
             if result.decision=='pending_review' and result.reason!='lifecycle_question_sent':
@@ -2914,6 +2931,28 @@ def _append_batch_group(pipeline,topic,members,decision,proofs,document_reads,*,
         result=Decision('chat','rule',case_key=topic,reason='dry_run_append')
         for member in members: pipeline.store.finish(member,result)
         return result
+    canary = getattr(pipeline, "bug_live", None)
+    runtime = None
+    if canary is not None:
+        def current_issue():
+            snap = pipeline.github.lifecycle_snapshot(number)
+            if (snap.get("repo") != pipeline.config.gh_repo or snap.get("number") != number
+                    or snap.get("state") != "open" or not snap.get("observed_at") or not snap.get("updated_at")):
+                raise ValueError("Bug scope changed")
+            return snap["updated_at"]
+
+        if (inferred or expected_state != "open" or len(members) != 1 or not authority.reply_to_id
+                or getattr(decision, "intent", None) not in (None, "bug")):
+            return Decision("pending_review","rule",case_key=topic,reason="bug_scope")
+        try:
+            updated = current_issue()
+            reason, runtime = canary.prepare(pipeline, topic, authority, number=number)
+            if current_issue() != updated:
+                raise ValueError("Bug target changed")
+        except Exception:
+            return Decision("pending_review","rule",case_key=topic,reason="bug_target_changed")
+        if runtime is None:
+            return Decision("pending_review","rule",case_key=topic,reason=reason)
     pipeline._acknowledge(Plan(topic,members,authority,'rule','issue'))
     reservation = {'require_open': True} if decide_plan and decide_plan.get('upcoming_replay') else {}
     if not pipeline.rules_pending.reserve_comment(authority.chat_id, authority.message_id,
@@ -2934,24 +2973,32 @@ def _append_batch_group(pipeline,topic,members,decision,proofs,document_reads,*,
         body += ''.join('\n\n'+note for note in found.notes)
     if decide_plan is not None:
         body += ''.join('\n\n' + line for line in _related_lines(decide_plan.get('related'), decide_plan.get('refs', ())))
-    for target_proof in proofs:
-        if inferred:
-            try:
-                unchanged = _append_target_current(pipeline, target_proof, members)
-            except Exception:
-                unchanged = False
-        else:
-            target_source=next(m for m in members if (m.chat_id,m.message_id)==(target_proof['chat_id'],target_proof['reply_message_id']))
-            unchanged = _resolve_lifecycle_target(pipeline,target_source,target_proof) == target_proof
-        if not unchanged:
-            from .rules_pending_store import RulesHalt
-            if recent:
-                classification_log.record_recent_append_outcome(
-                    pipeline.store, decide_plan, status='blocked', reason='recent_target_changed_before_comment')
-            raise RulesHalt('comment target changed after attachment processing; Owner inspection required')
-    if evidence_plan is not None:
-        _prewrite_lifecycle_guard(pipeline,topic,evidence_plan,members,plan_origin,question_answer=True)
-    try: comment_id=pipeline.github.add_comment(number,body)
+    from .editor_publish import comment
+    def guard():
+        if canary is not None and current_issue() != updated:
+            raise ValueError("Bug target changed")
+        for target_proof in proofs:
+            if inferred:
+                try:
+                    unchanged = _append_target_current(pipeline, target_proof, members)
+                except Exception:
+                    unchanged = False
+            else:
+                target_source=next(m for m in members if (m.chat_id,m.message_id)==(target_proof['chat_id'],target_proof['reply_message_id']))
+                unchanged = _resolve_lifecycle_target(pipeline,target_source,target_proof) == target_proof
+            if not unchanged:
+                from .rules_pending_store import RulesHalt
+                if recent:
+                    classification_log.record_recent_append_outcome(
+                        pipeline.store, decide_plan, status='blocked', reason='recent_target_changed_before_comment')
+                raise RulesHalt('comment target changed after attachment processing; Owner inspection required')
+        if evidence_plan is not None:
+            _prewrite_lifecycle_guard(pipeline,topic,evidence_plan,members,plan_origin,question_answer=True)
+        return True
+    guard()
+    try:
+        comment_id = (runtime.append(pipeline, body, topic, authority, guard) if runtime is not None else
+                      comment(pipeline,found,number,body,topic,authority,check=guard))
     except Exception: comment_id=None
     _finish_comment_proven(pipeline,authority.chat_id,authority.message_id,number,comment_id)
     if type(comment_id) is not int or comment_id<=0:
@@ -2986,11 +3033,16 @@ def _append_batch_group(pipeline,topic,members,decision,proofs,document_reads,*,
 
 
 def _finish_append(pipeline, authority, topic, members):
-    if pipeline.config.mode == 'live' and pipeline.config.code_repro.enabled:
+    if (pipeline.config.mode == 'live' and pipeline.config.code_repro.enabled
+            and getattr(pipeline, "bug_live", None) is None):
         pipeline.rules_pending.finish_append(
             authority.chat_id, authority.message_id, topic,
             repro_sources=tuple((member.chat_id, member.message_id) for member in members),
             ops_chat_id=pipeline.config.telegram.ops_chat_id)
+    elif pipeline.rules_pending.scenario_plans:
+        pipeline.rules_pending.finish_append(authority.chat_id, authority.message_id, topic,
+                                             ops_chat_id=pipeline.config.telegram.ops_chat_id,
+                                             scenario_sources=tuple((m.chat_id, m.message_id) for m in members))
     else:
         pipeline.rules_pending.finish_append(authority.chat_id, authority.message_id, topic)
 
@@ -3077,6 +3129,12 @@ def _settle_parent_pull_sql(store, source, topic, case, group, members, keys, re
     store.project_topics(source.chat_id, case)
 
 
+def _bug_rehearsal(pipeline):
+    """Only an explicitly installed, typed capability activates the rehearsal."""
+    from .bug_trial import BugTrial
+    return type(getattr(pipeline, "bug_trial", None)) is BugTrial
+
+
 def _create_single(pipeline, source, topic, decision, evidence_messages=None, members=None, document_reads=(), *, related=None, refs=(), pulled_keys=()):
     from dataclasses import replace
     from .models import Classification
@@ -3111,6 +3169,21 @@ def _create_single(pipeline, source, topic, decision, evidence_messages=None, me
             return replace(found, notes=[*found.notes, *lines])
 
         pipeline._images = collect_with_refs
+    # The editor releases the Pipeline lock. Keep per-ticket callbacks and binding private.
+    from copy import copy
+    pipeline = copy(pipeline)
+    pipeline._editor_topic = topic
+    if _bug_rehearsal(pipeline) and decision.intent == "bug":
+        from .models import Decision
+        reason, trial = ("trial_scope", None)
+        if len(members) == 1 and not pulled and not evidence_messages:
+            reason, trial = pipeline.bug_trial.prepare(pipeline, topic, source)
+        if reason:
+            result = Decision("pending_review", "rule", case_key=case, reason=reason)
+            pipeline.store.finish(source, result)
+            pipeline.store.close_case(case, result, 0)
+            return result
+        pipeline._trial_evidence = trial
     sender = pipeline.notice_sender
     pipeline.notice_sender = None
     pipeline._rules_warning_sender = sender
@@ -3620,6 +3693,23 @@ def _process_source_reply_inner(pipeline,message,*,held=False):
         pipeline.store.finish(message,result)
         return result
     from .pipeline import Plan
+    trial = None
+    if _bug_rehearsal(pipeline) and target["type"] == "bug":
+        reason, trial = ("trial_target_unverified", None)
+        if latest.get("updated_at") and decision.intent in (None, "bug"):
+            reason, trial = pipeline.bug_trial.prepare(pipeline, topic, message, number=number)
+        if trial:
+            try:
+                fresh = pipeline.github.lifecycle_snapshot(number)
+                if any(fresh.get(k) != latest[k] for k in ("number", "repo", "state", "updated_at")):
+                    reason = "trial_target_unverified"
+            except Exception:
+                reason = "trial_target_unverified"
+        if reason:
+            pending.finish_attempt(topic, attempt, success=True)
+            result = Decision("pending_review", "rule", case_key=topic, reason=reason)
+            pipeline.store.finish(message, result)
+            return result
     pipeline._acknowledge(Plan(topic,[message],message,'rule','issue'))
     if not pending.reserve_comment(message.chat_id,message.message_id,pipeline.config.gh_repo,number,topic):
         return Decision('pending_review','rule',case_key=topic,reason='comment_reserved')
@@ -3633,7 +3723,22 @@ def _process_source_reply_inner(pipeline,message,*,held=False):
         body += ''.join('\n\n!['+alt+']('+url+')' for alt,url in found.images)
         body += ''.join('\n\n['+name+']('+url+')' for name,url in found.documents)
         body += ''.join('\n\n'+note for note in found.notes)
-    try: comment_id=pipeline.github.add_comment(number,body)
+    from .editor_publish import comment
+    def guard():
+        observed = pipeline.github.lifecycle_snapshot(number)
+        return (observed.get("number") == number and observed.get("state") == "open"
+                and observed.get("repo", "").casefold() == pipeline.config.gh_repo.casefold()
+                and observed.get("updated_at") == latest.get("updated_at"))
+    try:
+        if trial is None:
+            comment_id=comment(pipeline,found,number,body,topic,message,check=guard)
+        else:
+            from . import editor_receipts as receipts
+            lead = (message.chat_id, message.message_id)
+            key = receipts.sha(receipts.compact(["append", *lead, number]))
+            marker = "<!-- tg-append:" + key + " -->"
+            comment_id = trial.publish(pipeline, "", body + "\n\n" + marker, topic=topic, lead=lead,
+                                       key=key, marker=marker, issue=number, route="append", check=guard).comment
     except Exception: comment_id=None
     _finish_comment_proven(pipeline,message.chat_id,message.message_id,number,comment_id)
     if type(comment_id) is not int or comment_id <= 0:

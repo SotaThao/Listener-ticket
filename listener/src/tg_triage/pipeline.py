@@ -262,20 +262,60 @@ class Pipeline:
         guarded._rules_sender_raw = sender
         self._notice_sender = guarded
 
+    def scenario_session(self, topic_id, **host):
+        """Open a versioned, preview-only assistant session from trusted host capabilities."""
+        if self.rules_pending is None or not self.rules_pending.scenario_plans:
+            return None
+        from .scenario_enrichment import ScenarioSession
+        return ScenarioSession(self, topic_id, **host)
+
+    def scenario_context(self, topic_id, *, readers=None, pins=None, cancel=None):
+        """Return the optional plan after the GĐ1 transaction has completed."""
+        if self.rules_pending is None or not self.rules_pending.scenario_plans:
+            return None
+        from .scenario_plans import ScenarioContext, latest_plan
+        with self.store._lock:
+            if latest_plan(self.store.connection, topic_id) is None:
+                return None
+            view = ScenarioContext(self.store, topic_id)
+        if readers is None and pins is None:
+            return view
+        if readers is None or pins is None:
+            raise ValueError("Both source readers and pins are required")
+        view.load_tools(settings=self.config.code_repro, repo=self.config.gh_repo,
+                        readers=readers, pins=pins, cancel=cancel)
+        return view
+
     def __init__(self, config, store, classifier, github=None, *, timer=time.monotonic,
                  uploader=None, downloader=None, reactor=None, notice_sender=None, notice_editor=None,
-                 rules_snapshot=None, assistant_pack=None, private_chat_allowed=False):
+                 rules_snapshot=None, assistant_pack=None, private_chat_allowed=False, scenario_plans=False, editor=None,
+                 bug_trial=None, bug_live=None):
         self.config = config
         self.reactor = reactor
         self.notice_sender = notice_sender
         self.notice_editor = notice_editor
         self.rules_snapshot = rules_snapshot
         self.rules_pending = None
+        self.bug_live = bug_live
+        if bug_live is not None:
+            from .bug_live import LiveBug
+            from .editor_live import LiveEditor, ReadOnlyGitHub
+            if not (type(bug_live) is LiveBug and bug_trial is None and scenario_plans is True
+                    and config is bug_live.config and type(editor) is LiveEditor and editor is bug_live.editor
+                    and store is bug_live.store and type(github) is ReadOnlyGitHub and bug_live.current()):
+                raise ValueError("Bug canary needs a scoped live host")
+        self.bug_trial = bug_trial
+        if bug_trial is not None:
+            from .bug_trial import BugTrial, EditorHost
+            if not (type(bug_trial) is BugTrial and isinstance(editor, EditorHost) and editor.rehearsal is True
+                    and config.decision_rules_enabled and scenario_plans is True and not config.code_repro.enabled):
+                raise ValueError("Bug trial requires a rehearsal editor and isolated rules")
         if config.decision_rules_enabled:
             if rules_snapshot is None:
                 raise ValueError('rules snapshot required')
             from .rules_pending_store import RulesHalt, RulesPendingStore
-            self.rules_pending = RulesPendingStore(store)
+            self.rules_pending = RulesPendingStore(store, scenario_plans=scenario_plans)
+            self.rules_pending.bug_only = bug_trial is not None or bug_live is not None
             if self.rules_pending.unresolved_ambiguity():
                 raise RulesHalt('unresolved ambiguous operation; Owner inspection required')
         self.store = store
@@ -298,7 +338,9 @@ class Pipeline:
                 core_pack=getattr(assistant_pack, 'core', None),
                 secrets_store=SecretsStore(secret_paths) if secret_paths is not None else None)
             store.assistant_runtime = self.assistant_runtime
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
+        self._turn_images = threading.local()
+        self.editor = editor
         self._prepared_images = None
         self._creation_busy_skips = {}
         if config.autonomous_enabled:
@@ -306,7 +348,23 @@ class Pipeline:
             self.store.enable_autonomy()
         self.attachments = AttachmentProcessor(
             config.attachments, store, repo=config.gh_repo,
-            downloader=downloader, uploader=uploader, strict_uploads=config.decision_rules_enabled)
+            downloader=downloader, uploader=uploader, editor=editor, strict_uploads=config.decision_rules_enabled)
+
+    @property
+    def _prepared_images(self):
+        return getattr(self._turn_images, "images", None)
+
+    @_prepared_images.setter
+    def _prepared_images(self, value):
+        self._turn_images.images = value
+
+    @property
+    def _followup_prepared_images(self):
+        return getattr(self._turn_images, "followup", None)
+
+    @_followup_prepared_images.setter
+    def _followup_prepared_images(self, value):
+        self._turn_images.followup = value
 
     def set_notice_editor(self, editor):
         """Bounded edit of an explicitly recovered analysis notice; never a new send."""
@@ -546,6 +604,7 @@ class Pipeline:
         """Count only eligible work skipped at a tick or an intake boundary."""
         if self.config.mode != 'live' or not self.config.code_repro.enabled or not busy_chat_ids:
             return None
+        from .code_repro_store import V1_READY
         from .rules_creation_store import utc_timestamp
 
         store = self.store
@@ -558,9 +617,9 @@ class Pipeline:
                 db.execute("""UPDATE rules_creation_intents SET eligible_since=NULL
                     WHERE state IN ('parked','posting') AND write_kind IS NOT 'escalation'
                     AND eligible_since IS NOT NULL""")
-            ready = db.execute("""SELECT i.intent_id,i.source_chat_id,i.eligible_since
+            ready = db.execute(f"""SELECT i.intent_id,i.source_chat_id,i.eligible_since
                 FROM rules_creation_intents i JOIN code_repro_jobs j ON j.intent_id=i.intent_id
-                WHERE j.kind='create' AND j.status='done'
+                WHERE j.kind='create' AND j.status='done' AND {V1_READY}
                 AND i.state IN ('parked','posting','issue_proven')
                 AND (i.next_at IS NULL OR i.next_at<=?)
                 AND (? OR i.state='issue_proven' OR i.write_kind='escalation')
@@ -1051,7 +1110,16 @@ class Pipeline:
                 result = replace(result, decision="rate_limited")
                 LOG.warning("Rate limit chat_id=%s message_id=%s", first.chat_id, first.message_id)
             else:
-                number, url = self.github.create_issue(issue)
+                from .editor_publish import create
+                route = "feedback" if "feedback" in issue.labels else "issue"
+                trial = getattr(self, "_trial_evidence", None)
+                if trial is None:
+                    number, url, issue = create(self, found, issue, getattr(self, "_editor_topic", plan.key), route=route)
+                else:
+                    marker = issue.body.partition("\n")[0]
+                    receipt = trial.publish(self, issue.title, issue.body, topic=self._editor_topic,
+                                            marker=marker, key=marker, labels=tuple(issue.labels))
+                    number, url, issue = receipt.issue, receipt.url, replace(issue, body=receipt.body)
                 if type(number) is not int or number<=0:
                     raise ValueError('Unverified created issue result')
                 url=f'https://github.com/{self.config.gh_repo}/issues/{number}'

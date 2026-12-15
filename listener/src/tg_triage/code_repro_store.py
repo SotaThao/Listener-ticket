@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 
+from . import runtime_evidence
 from .evidence_format import EVIDENCE_MAX_BYTES
 from .rules_creation_store import (
     BATCH_PAIR_CHECK, encode_receipt, encode_record, record_check, require_transaction, utc_timestamp,
@@ -18,6 +19,12 @@ from .rules_creation_store import (
 
 
 MAX_CRASH_ATTEMPTS = 2
+
+# A stored pair is not publication authority. Require the durable decision and
+# absence of a runtime record, including when one side of the link is missing.
+V1_READY = """j.runtime_required=0 AND NOT EXISTS (
+    SELECT 1 FROM code_repro_runtime x WHERE x.job_id=j.job_id)"""
+
 # The documented issue_number is the existing, explicitly nullable exception
 # in legacy_preflight. A create job does not have an issue yet.
 JOB_KIND_CHECK = """((kind='create' AND typeof(intent_id)='text' AND length(intent_id)>0
@@ -77,6 +84,7 @@ def init_store(connection: sqlite3.Connection) -> None:
         CHECK {RUN_EVIDENCE_CHECK})""")
     connection.execute("""CREATE INDEX IF NOT EXISTS code_repro_published_baseline
         ON code_repro_runs(repo,issue_number,published_at)""")
+    runtime_evidence.init_store(connection)
     connection.execute("""CREATE TABLE IF NOT EXISTS code_repro_tool_calls (
         job_id TEXT NOT NULL REFERENCES code_repro_jobs(job_id), worker_epoch TEXT NOT NULL,
         seq INTEGER NOT NULL CHECK(typeof(seq)='integer' AND seq>=0),
@@ -186,7 +194,9 @@ def next_eligible_job(connection):
                 WHERE earlier.kind='followup' AND earlier.repo=j.repo COLLATE NOCASE
                   AND earlier.issue_number=j.issue_number
                   AND (earlier.created_at<j.created_at OR (earlier.created_at=j.created_at AND earlier.job_id<j.job_id))
-                  AND (earlier.status!='done' OR r.run_id IS NULL OR
+                  AND (earlier.runtime_required!=0 OR EXISTS (
+                     SELECT 1 FROM code_repro_runtime x WHERE x.job_id=earlier.job_id)
+                    OR earlier.status!='done' OR r.run_id IS NULL OR
                     (r.outcome='ok' AND r.delta IS NOT NULL AND r.evidence IS NOT NULL AND r.published_at IS NULL
                       AND (c.status IS NULL OR c.status IN ('reserved','ambiguous')))))))
         ORDER BY j.created_at,j.job_id LIMIT 1""").fetchone()
@@ -229,7 +239,8 @@ _SHA256 = re.compile(r'[0-9a-f]{64}')
 
 
 def _finish(connection: sqlite3.Connection, job_id: str, worker_epoch: str, run: TerminalRun,
-            now: datetime, *, crash_limit: bool = False) -> bool:
+            now: datetime, *, crash_limit: bool = False,
+            evidence_plan: runtime_evidence.EvidencePlan | None = None) -> bool:
     require_transaction(connection)
     owner = connection.execute("""SELECT repo,issue_number,started_at,crash_attempts FROM code_repro_jobs
         WHERE job_id=? AND worker_epoch=? AND status='running'""", (job_id, worker_epoch)).fetchone()
@@ -246,7 +257,7 @@ def _finish(connection: sqlite3.Connection, job_id: str, worker_epoch: str, run:
     finished = utc_timestamp(now)
     if crash_limit and crashes != MAX_CRASH_ATTEMPTS - 1:
         return False
-    # Savepoint keeps the two writes atomic even if the caller catches a failed
+    # Savepoint keeps the v1 result and runtime decision atomic even if the caller catches a failed
     # run insert and goes on to commit other work in its outer transaction.
     connection.execute('SAVEPOINT code_repro_finish')
     try:
@@ -264,6 +275,8 @@ def _finish(connection: sqlite3.Connection, job_id: str, worker_epoch: str, run:
              hashlib.sha256(evidence).hexdigest() if evidence is not None else None,
              run.baseline_run_id, encode_receipt(run.delta), run.status_target, started, finished,
              encode_receipt(run.counters)))
+        if evidence_plan is not None:
+            runtime_evidence.enqueue(connection, job_id, worker_epoch, run, evidence_plan, now=now)
     except BaseException:
         connection.execute('ROLLBACK TO code_repro_finish')
         raise
@@ -273,8 +286,9 @@ def _finish(connection: sqlite3.Connection, job_id: str, worker_epoch: str, run:
 
 
 def finish_job(connection: sqlite3.Connection, job_id: str, worker_epoch: str,
-               run: TerminalRun, *, now: datetime) -> bool:
-    return _finish(connection, job_id, worker_epoch, run, now)
+               run: TerminalRun, *, now: datetime,
+               evidence_plan: runtime_evidence.EvidencePlan | None = None) -> bool:
+    return _finish(connection, job_id, worker_epoch, run, now, evidence_plan=evidence_plan)
 
 
 def stop_job(connection: sqlite3.Connection, job_id: str, worker_epoch: str) -> bool:

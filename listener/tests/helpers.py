@@ -186,7 +186,7 @@ class FakeUploader:
         self.release_error = release_error
         self.releases, self.uploads = [], []
 
-    def ensure_release(self, tag):
+    def begin_batch(self, tag):
         self.releases.append(tag)
         if self.release_error:
             raise self.release_error

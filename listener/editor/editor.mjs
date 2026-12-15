@@ -1,0 +1,388 @@
+// Inject only two fresh, host-guarded pages. The supervisor owns credentials,
+// sandbox egress, isolated clipboard, deadlines and authorization before I/O.
+// No standalone launcher. No API writes. One editor and one press per process.
+import {createHash, randomUUID} from 'node:crypto'
+import {createInterface} from 'node:readline'
+
+const origin = 'https://github.com'
+export const mimes = {
+  jpg:'image/jpeg', png:'image/png', webp:'image/webp',
+  pdf:'application/pdf', txt:'text/plain', csv:'text/csv', md:'text/markdown',
+  json:'application/json', html:'text/html', zip:'application/zip',
+  docx:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xlsx:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  pptx:'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+}
+const link = /https:\/\/github\.com\/user-attachments\/(?:assets\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|files\/[1-9]\d*\/[a-zA-Z0-9][a-zA-Z0-9_-]*\.[a-z0-9]+)/g
+const limit = 10 * 1024 * 1024
+const sha = data => createHash('sha256').update(data).digest('hex')
+const positive = i => Number.isSafeInteger(i) && i > 0
+const check = x => { if (!x) throw Error() }
+async function one(el, visible = true) {
+  check(await el.count() === 1 && (!visible || await el.isVisible()))
+  return el
+}
+async function visit(page, url) {
+  const r = await page.goto(url,{waitUntil:'domcontentloaded',timeout:30000})
+  check(r?.status() === 200 && !r.request().redirectedFrom() && page.url() === url)
+}
+function fresh(s) { check(positive(s.deadline) && Date.now() < 1000*s.deadline) }
+function validate(s) {
+  fresh(s)
+  check(typeof s.repo === 'string' && /^[\w-]+\/[\w.-]+$/.test(s.repo))
+  check(!['.','..'].includes(s.repo.split('/')[1]) && positive(s.repo_id))
+  check(typeof s.actor === 'string' && /^[a-zA-Z0-9-]+(?:\[bot\])?$/.test(s.actor))
+  check(['private','public'].includes(s.visibility))
+  check(['issue','append','feedback','n9','evidence','refresh'].includes(s.kind))
+  check(s.kind !== 'evidence' || s.visibility === 'private')
+  check(Array.isArray(s.labels) && s.labels.every(x => typeof x === 'string' && x.trim() && !/[,\r\n]/.test(x)))
+  check(s.kind === 'issue' ? s.issue === null && s.labels.length : positive(s.issue) && !!s.labels.length === (s.kind === 'refresh'))
+}
+const home = s => origin+'/'+s.repo
+const root = s => home(s)+'/issues/'
+const form = s => root(s)+(s.issue ?? 'new?labels='+encodeURIComponent(s.labels.join(',')))
+async function identity(page,s,url) {
+  const meta = async name => (await one(page.locator('meta[name="'+name+'"]'),false)).getAttribute('content')
+  const dim = 'octolytics-dimension-repository_'
+  const verify = async () => {
+    check(page.url() === url && await meta('user-login') === s.actor)
+    check(await meta(dim+'id') === String(s.repo_id) && await meta(dim+'nwo') === s.repo)
+    if (await page.locator('meta[name="'+dim+'public"]').count())
+      check(await meta(dim+'public') === String(s.visibility === 'public'))
+  }
+  await verify()
+  const header = page.locator('#repo-title-component:visible, #repository-container-header:visible').first()
+  const anchor = 'a[href="/'+s.repo+'"]:visible'
+  const name = s.repo.split('/')[1]
+  if (await header.count()) {
+    check((await (await one(header.locator(anchor))).innerText()).trim() === name)
+    await one(header.getByText(s.visibility === 'private' ? 'Private' : 'Public',{exact:true}))
+  } else {
+    check(url.startsWith(root(s)) && !await page.locator('[data-testid=repo-visibility-label]:visible').count())
+    const nav = await one(page.locator('header [data-testid=top-nav-center] '+anchor))
+    check((await nav.innerText()).trim() === name)
+    const tab = await page.context().newPage()
+    try {
+      await visit(tab,home(s))
+      await identity(tab,s,home(s))
+    } finally { await tab.close() }
+    await verify()
+  }
+  check(page.url() === url)
+  return {repo:s.repo,repo_id:s.repo_id,actor:s.actor,visibility:s.visibility}
+}
+async function labels(page,s) {
+  if (s.issue !== null && s.kind !== 'refresh') return [] // No label operation for a comment.
+  const chips = page.locator('main :is(a[href^="/'+s.repo+'/labels/"],.IssueLabel,[data-testid=issue-label]):visible')
+  const names = []
+  for (const chip of await chips.all()) {
+    if (await chip.locator('xpath=ancestor::*[@role="menu" or @role="listbox" or @role="dialog" or @data-testid="markdown-body"]').count()) continue
+    names.push((await chip.innerText()).trim())
+  }
+  check(names.length === s.labels.length && new Set(names).size === names.length)
+  check(s.labels.every(x => names.includes(x)) && new Set(s.labels).size === names.length)
+  return s.labels
+}
+async function target(page,number) {
+  const heading = await one(page.locator('main h1:visible'))
+  const text = (await heading.innerText()).trim()
+  check(text.endsWith('#'+number))
+  const states = page.locator('main :is([data-testid=header-state],[data-testid=issue-state],.State):visible')
+  check(await states.count())
+  for (const state of await states.all()) {
+    const name = (await state.innerText()).trim()
+    check(name === 'Open' || (name === 'Backlog' && await state.locator('svg.octicon-issue-opened').count()))
+    check(!await state.locator('svg.octicon-issue-closed').count())
+  }
+  check(!await page.getByRole('button',{name:/^Reopen issue$/i}).count())
+  return text.slice(0,-String(number).length-1).trim()
+}
+async function original(page,s) {
+  await identity(page,s,form(s))
+  check(await target(page,s.issue) === s.expectedTitle)
+  await labels(page,s)
+  const card = await one(page.locator('main [data-testid=issue-body]'))
+  const author = await one(card.locator('a[data-testid=issue-body-header-author]'))
+  check((await author.innerText()).trim() === s.actor)
+  check(new URL(await author.getAttribute('href'),origin).href === origin+'/'+s.actor)
+  const prior = await source(page,card)
+  check(sha(Buffer.from(prior)) === s.expected)
+  for (const old of s.historical) {
+    check(old.match(link)?.[0] === old && prior.split(old).length === 2)
+  }
+  return prior
+}
+async function inspect(page,s,draft) {
+  const info = await identity(page,s,form(s))
+  const main = await one(page.locator('main'))
+  const creating = s.issue === null
+  if (!creating) await target(page,s.issue)
+  const title = creating ? await one(main.locator(
+    'input:is([placeholder="Title" i],[placeholder="Add a title" i],[aria-label="Title" i]):visible,textarea[placeholder="Add a title" i]:visible'
+  )) : null
+  const body = await one(main.locator(s.kind === 'refresh' ?
+    '[data-testid=issue-body] textarea:visible' : 'textarea:visible:not([placeholder="Add a title" i])'))
+  check(await body.isEditable() && (!title || await title.isEditable()))
+  const name = creating ? /^(Create|Create issue|Submit new issue|Create [(] control enter [)])$/i : s.kind === 'refresh' ? /^Update comment$/i : /^Comment$/i
+  const scope = await one(body.locator('xpath=ancestor::*[self::form or self::main][1]'))
+  const submit = await one(scope.getByRole('button',{name}))
+  const state = {...info,issue:s.issue,opened:true,labels:await labels(page,s),
+    title:title ? await title.inputValue() : s.kind === 'refresh' ? s.expectedTitle : '', body:await body.inputValue()}
+  check(page.url() === form(s) && state.title === draft.title && state.body === draft.body)
+  return {state,scope,title,body,submit}
+}
+async function proof(page,url) {
+  // Browser GET only. The supervisor must enforce the approved redirect allowlist.
+  const [r] = await Promise.all([
+    page.waitForResponse(res => {
+      if (res.status() !== 200 || res.request().resourceType() !== 'fetch') return false
+      let req = res.request()
+      while (req.redirectedFrom()) req = req.redirectedFrom()
+      return req.url() === url && req.method() === 'GET'
+    },{timeout:15000}),
+    page.evaluate(async u => {
+      const response = await fetch(u,{cache:'no-store',mode:'no-cors',credentials:'same-origin'})
+      await response.arrayBuffer()
+    },url),
+  ])
+  const dest = new URL(r.url())
+  check(r.url() === url || ['https://private-user-images.githubusercontent.com',
+    'https://github.com','https://objects.githubusercontent.com',
+    'https://github-production-user-asset-6210df.s3.amazonaws.com'].includes(dest.origin))
+  check(!dest.username && !dest.password && !dest.hash)
+  const bytes = await r.body()
+  check(bytes.length && bytes.length <= limit)
+  return [url,sha(bytes),bytes.length]
+}
+async function upload(page,s,draft,q) {
+  check(typeof q.ext === 'string' && Object.hasOwn(mimes,q.ext) && typeof q.data === 'string' && q.data.length <= 13981016)
+  const buffer = Buffer.from(q.data,'base64')
+  check(buffer.length && buffer.length <= limit && buffer.toString('base64') === q.data)
+  const file = {buffer,mimeType:mimes[q.ext],name:'sample.'+q.ext}
+  const {scope,body} = await inspect(page,s,draft)
+  const input = scope.locator('input[type=file]')
+  if (await input.count()) {
+    await one(input,false)
+    check(await input.isEnabled() && !await input.inputValue())
+    fresh(s)
+    await input.setInputFiles(file,{timeout:Math.max(1,s.deadline*1000-Date.now())})
+  } else {
+    const button = await one(scope.getByRole('button',{name:/^Paste, drop, or click to add files$/i}))
+    const [picker] = await Promise.all([page.waitForEvent('filechooser'),button.click()])
+    check(picker.page() === page && await picker.element().evaluate(el => el.type === 'file' && !el.files.length && !el.disabled))
+    await inspect(page,s,draft)
+    fresh(s)
+    await picker.setFiles(file,{timeout:Math.max(1,s.deadline*1000-Date.now())})
+  }
+  await page.waitForFunction(() => Array.from(document.querySelectorAll('main textarea')).some(
+    el => el.getClientRects().length && el.value.includes('/user-attachments/')) ,null,{timeout:60000})
+  const value = await body.inputValue()
+  const md = value.trim().match(/^(!?)\[[^\]\r\n]*\]\(([^()\s]+)\)$/)
+  const html = value.trim().match(/^<img\s+[^<>]*?\bsrc=["']([^"']+)["'][^<>]*\/?>$/i)
+  const url = md?.[2] || html?.[1]
+  check(url && url.match(link)?.[0] === url && value.split('https://').length === 2)
+  const image = mimes[q.ext].startsWith('image/')
+  check(image === !!(html || md?.[1]))
+  check(image ? url.includes('/assets/') : url.includes('/files/') && url.endsWith('.'+q.ext))
+  const [,digest,size] = await proof(page,url)
+  check(digest === sha(buffer) && size === buffer.length)
+  await inspect(page,s,{title:draft.title,body:value})
+  await body.fill('')
+  await inspect(page,s,draft)
+  return {request:q.request,url,digest,size}
+}
+
+const cards = 'main :is([data-testid=issue-body],[data-testid^=comment-viewer-outer-box-])'
+async function source(page,card) {
+  const raw = card.locator(':scope > textarea.js-comment-field[readonly]')
+  if (await raw.count()) return (await one(raw,false)).inputValue()
+  // Only use Copy Markdown inside a disposable, isolated QA clipboard.
+  const menu = await one(card.locator('button[aria-haspopup]:visible').filter({
+    has:page.locator('svg.octicon-kebab-horizontal'),
+  }))
+  const nonce = randomUUID()
+  await page.evaluate(v => navigator.clipboard.writeText(v),nonce)
+  await menu.click()
+  const copy = page.locator('[role=menu]:visible').getByText('Copy Markdown',{exact:true})
+  await copy.waitFor()
+  check(await menu.getAttribute('aria-expanded') === 'true')
+  await copy.click()
+  const handle = await page.waitForFunction(async n => {
+    const text = await navigator.clipboard.readText()
+    return text !== n && text
+  },nonce,{timeout:4000})
+  try { return await handle.jsonValue() } finally { await handle.dispose() }
+}
+async function readback(page,s,issue,marker,request) {
+  const url = root(s)+issue
+  await visit(page,url)
+  await page.bringToFront()
+  await page.locator(cards).first().waitFor()
+  const info = await identity(page,s,url)
+  const heading = await target(page,issue)
+  await labels(page,s)
+  const main = page.locator('main')
+  check(!await main.getByRole('button',{name:/load more|show .*comments|earlier comments/i}).count())
+  check(!await main.locator('[aria-busy=true]:visible').count())
+  const posts = await page.locator(cards).all()
+  let matches = 0, hit, body
+  for (const card of posts) {
+    await one(card)
+    const text = await source(page,card)
+    if (text.includes(marker)) {
+      matches += text.split(marker).length-1
+      hit = card
+      body = text
+    }
+  }
+  check(matches === 1)
+  const created = s.issue === null || s.kind === 'refresh'
+  check((await hit.getAttribute('data-testid') === 'issue-body') === created)
+  check(await page.locator('main [data-testid=issue-body]').count() === 1)
+  const author = await one(hit.locator(created ? '[data-testid=issue-body-header-author]' : 'a[data-testid=avatar-link]'))
+  check((await author.innerText()).trim() === s.actor)
+  check(new URL(await author.getAttribute('href'),origin).href === origin+'/'+s.actor)
+  let comment = null
+  if (!created) {
+    const anchor = await one(hit.locator('a[href*="#issuecomment-"]:not([data-testid=markdown-body] a)'))
+    const href = new URL(await anchor.getAttribute('href'),url)
+    comment = Number(href.hash.slice('#issuecomment-'.length))
+    check(positive(comment) && href.href === url+'#issuecomment-'+comment && issue === s.issue)
+  }
+  const rendered = await one(hit.locator('[data-testid=markdown-body]:not(:has([data-testid=markdown-body]))'))
+  const media = []
+  for (const asset of body.match(link) ?? []) {
+    const before = body.slice(0,body.indexOf(asset))
+    if (/(?:!\[[^\]\n]*\]\(|<img\s+[^>]*\bsrc=["'])$/i.test(before)) {
+      const id = asset.split('/').at(-1)
+      const img = await one(rendered.locator('img[src*="'+id+'"],img[data-canonical-src="'+asset+'"]'))
+      await img.scrollIntoViewIfNeeded()
+      check(await img.evaluate(async (el,expected) => {
+        await el.decode()
+        return el.currentSrc === expected && el.complete && el.naturalWidth > 0 && el.naturalHeight > 0
+      },asset))
+    } else {
+      await one(rendered.locator('a[href="'+asset+'"]'))
+    }
+    media.push(await proof(page,asset))
+  }
+  await identity(page,s,url)
+  check(await target(page,issue) === heading && await page.locator(cards).count() === posts.length)
+  return {...info,request,issue,comment,matches,title:created ? heading : '',body,media}
+}
+
+export async function serve(writerPage,qaPage,{offline=false,guard=(_q,run)=>run()}={}) {
+  const w = writerPage, qa = qaPage
+  check(w.context() !== qa.context())
+  for (const page of [w,qa]) page.setDefaultTimeout(10000)
+  let s, marker, post, landed, filled = false, failed = false
+  const draft = {title:'',body:''}, requests = new Set(), assets = new Set()
+  function reserve(id) {
+    check(typeof id === 'string' && /^[a-zA-Z0-9_.:-]{1,256}$/.test(id) && !requests.has(id))
+    requests.add(id)
+  }
+  async function dispatch(q) {
+    if (q.op === "open" || q.op === "observe") check(!q.rehearsal || offline)
+    if (q.op === "open" && q.kind === "refresh") check(offline && q.rehearsal === true)
+    if (q.op === 'observe') {
+      check(!s && !failed && positive(q.number) && (q.issue === null || q.number === q.issue))
+      validate({...q,deadline:Math.ceil(Date.now()/1000)+60})
+      failed = true
+      return readback(qa,q,q.number,q.marker,q.request)
+    }
+    if (q.op === 'readback') {
+      check(landed && post === q.request)
+      return readback(qa,s,landed,marker,post)
+    }
+    check(!failed && !post)
+    if (q.op === 'open') {
+      check(!s)
+      validate(q)
+      s = q
+      await visit(qa,home(s))
+      await identity(qa,s,home(s))
+      await visit(w,form(s))
+      if (s.kind === 'refresh') {
+        const prior = await original(w,s)
+        const card = w.locator('main [data-testid=issue-body]')
+        await (await one(card.getByRole('button',{name:'Edit',exact:true}))).click()
+        const body = await one(card.locator('textarea:visible'))
+        check(await body.inputValue() === prior)
+        await body.fill('')
+        draft.title = s.expectedTitle
+        for (const old of s.historical) assets.add(old)
+      }
+      await w.locator('main textarea:visible').first().waitFor()
+      await inspect(w,s,draft)
+      for (const [url,digest,size] of s.restored) {
+        check(typeof url === 'string' && url.match(link)?.[0] === url && !assets.has(url))
+        const [,actual,bytes] = await proof(qa,url)
+        check(actual === digest && bytes === size)
+        assets.add(url)
+      }
+    } else {
+      check(s)
+      if (q.op === 'attach') {
+        check(!filled)
+        reserve(q.request)
+        const result = await upload(w,s,draft,q)
+        check(!assets.has(result.url))
+        assets.add(result.url)
+        return result
+      }
+      if (q.op === 'fill') {
+        check(!filled && typeof q.title === 'string' && typeof q.body === 'string')
+        check(s.issue === null ? q.title.trim() : q.title === (s.kind === 'refresh' ? s.expectedTitle : ''))
+        const comments = q.body.match(/<!-- *[A-Za-z0-9_][A-Za-z0-9_.:/= -]{0,255}-->/g) || []
+        marker = s.marker ?? (comments.length === 1 ? comments[0] : null)
+        check(comments.includes(marker) && q.body.split(marker).length === 2)
+        const urls = q.body.match(link) || []
+        check(urls.length === assets.size && new Set(urls).size === assets.size && urls.every(x => assets.has(x)))
+        check(q.body.toLowerCase().split('/user-attachments/').length === urls.length+1)
+        const {title,body} = await inspect(w,s,draft)
+        if (title) await title.fill(q.title)
+        await body.fill(q.body)
+        Object.assign(draft,{title:q.title,body:q.body})
+        filled = true
+      } else if (q.op === 'press') {
+        check(filled)
+        reserve(q.request)
+        post = q.request
+        const count = await w.locator(cards).count()
+        if (s.kind === 'refresh') {
+          await visit(qa,form(s))
+          await original(qa,s)
+        }
+        const {submit} = await inspect(w,s,draft)
+        check(await submit.isEnabled())
+        fresh(s)
+        await submit.click({timeout:Math.max(1,s.deadline*1000-Date.now())})
+        if (s.kind === 'refresh')
+          await w.locator('main [data-testid=issue-body] form').waitFor({state:'hidden',timeout:45000})
+        else await w.locator(cards).nth(count).waitFor({timeout:45000})
+        const u = new URL(w.url())
+        const number = Number(u.pathname.split('/').at(-1))
+        check(positive(number) && (s.issue === null || number === s.issue))
+        check(u.origin+u.pathname === root(s)+number && !u.search && !u.username && !u.password)
+        landed = number
+        return {}
+      } else check(q.op === 'inspect')
+    }
+    return (await inspect(w,s,draft)).state
+  }
+  const input = createInterface({input:process.stdin,crlfDelay:Infinity})
+  for await (const line of input) {
+    let result, done = false
+    try {
+      const q = JSON.parse(line)
+      done = q.op === 'close'
+      result = {ok:true,...(done ? {} : await guard(q,()=>dispatch(q)))}
+    } catch {
+      failed = true
+      result = {ok:false}
+    }
+    process.stdout.write(JSON.stringify(result)+'\n')
+    if (done) break
+  }
+  process.stdin.pause()
+}

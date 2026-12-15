@@ -505,6 +505,9 @@ def _round_detail(db, row, now, *, messages=None):
         run["message_refs"] = ids
     if "code_precheck_json" in row.keys():
         run["code_precheck"] = _parse_json(row["code_precheck_json"])
+    if _columns(db, "classification_run_sources"):
+        from .admin_journey import journey
+        run["journey"] = journey(db, row)
     return run, messages, row["proposal_json"], row["outcomes_json"], _step_rows(db, row["run_id"])
 
 

@@ -837,6 +837,9 @@ def check_before_recovery(db_path, *, rules_mode=True, allow_preview=False):
     connection=None
     try:
         connection=sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True)
+        if not rules_mode:
+            from .editor_publish import audit_connection
+            audit_connection(connection)
         if rules_mode:
             check_connection_before_recovery(connection, allow_preview=allow_preview)
         elif creation.count_active_intents(connection):
@@ -856,6 +859,9 @@ def check_before_recovery(db_path, *, rules_mode=True, allow_preview=False):
 def check_connection_before_recovery(connection,*,binding_limit=None,allow_preview=False):
     """Pure local gate; reports may retain their historical binding validation budget."""
     tables={row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "editor_jobs" in tables or "editor_routes" in tables:
+        from .editor_publish import audit_connection
+        audit_connection(connection)
     if local_binding_blockers(connection,tables,limit=binding_limit):raise RulesHalt('invalid local ownership or receipt binding; Owner inspection required')
     from .legacy_preflight import REGISTRY,_category
     for table,spec in REGISTRY.items():
@@ -1108,7 +1114,9 @@ def _check_deferred_receipts(connection,tables):
 
 
 class RulesPendingStore:
-    def __init__(self, store):
+    def __init__(self, store, *, scenario_plans=False):
+        self.bug_only = False
+        self.scenario_plans = scenario_plans
         self.store = store
         with store._lock, store.connection:
             store.connection.execute("""CREATE INDEX IF NOT EXISTS idx_messages_recent_ticket_source
@@ -1157,6 +1165,9 @@ class RulesPendingStore:
                 ON rules_append_completions(topic_id,chat_id)""")
             from .rules_analysis import init_store as init_analysis_store
             init_analysis_store(store.connection)
+            if scenario_plans:
+                from .scenario_plans import ensure_schema
+                ensure_schema(store.connection)
             store.connection.execute('''CREATE TABLE IF NOT EXISTS rules_readonly_notices (
                 chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL, kind TEXT NOT NULL,
                 plan_id TEXT NOT NULL, body_hash TEXT NOT NULL, body TEXT NOT NULL,
@@ -1283,13 +1294,20 @@ class RulesPendingStore:
                 raise RulesHalt('append replay receipt changed before reservation')
             return inserted
 
-    def finish_append(self,chat_id,message_id,topic,*,repro_sources=(),ops_chat_id=None):
+    def plans_for(self, decision):
+        return self.scenario_plans and (not self.bug_only or decision.intent == "bug")
+
+    def finish_append(self,chat_id,message_id,topic,*,repro_sources=(),ops_chat_id=None,scenario_sources=None):
         with self.store._lock,self.store.connection:
             connection = self.store.connection
             changed=connection.execute("UPDATE rules_append_completions SET status='done' WHERE chat_id=? AND message_id=? AND topic_id=? AND status='reserved'",(chat_id,message_id,topic)).rowcount
             row=connection.execute('SELECT topic_id,status FROM rules_append_completions WHERE chat_id=? AND message_id=?',(chat_id,message_id)).fetchone()
             if changed!=1 or row is None or tuple(row)!=(topic,'done'):
                 raise RulesHalt('append completion unresolved; Owner inspection required')
+            if self.scenario_plans:
+                from .scenario_plans import record_append
+                record_append(connection, chat_id, message_id, topic, ops_chat_id,
+                              member_refs=scenario_sources if scenario_sources is not None else repro_sources or None)
             if repro_sources:
                 from .code_repro_store import enqueue_proven_append
 
@@ -1665,8 +1683,11 @@ class RulesPendingStore:
                 connection.execute('UPDATE rules_topics SET last_at=? WHERE topic_id=?', (now,topic))
                 lookup = {i:(m.chat_id,m.message_id) for i,m in originals}
                 provenance = {k:[dict(chat_id=lookup[i][0],message_id=lookup[i][1]) for i in v.source_ids] for k,v in decision.present.items()}
-                connection.execute('''INSERT INTO rules_decisions(topic_id,recorded_at,state,intent_rule,decision_rule,fingerprint,present_sources)
+                cur = connection.execute('''INSERT INTO rules_decisions(topic_id,recorded_at,state,intent_rule,decision_rule,fingerprint,present_sources)
                     VALUES(?,?,?,?,?,?,?)''', (topic,now,decision.state,decision.intent_rule,decision.rule,decision.fingerprint,json.dumps(provenance,separators=(',',':'))))
+                if self.plans_for(decision):
+                    from .scenario_plans import record_ready
+                    record_ready(connection, cur.lastrowid, decision, provenance)
                 plan = dict(topic=topic,state=decision.state,intent=decision.intent,intent_rule=decision.intent_rule,rule=decision.rule,
                             present={k:dict(value=v.value,source_ids=list(v.source_ids)) for k,v in decision.present.items()},
                             questions=list(decision.questions),asked_fields=list(decision.asked_fields),
@@ -1714,11 +1735,11 @@ class RulesPendingStore:
                            (status, json.dumps(plan,ensure_ascii=False,separators=(',',':')), batch, ordinal))
         connection.execute("DELETE FROM rules_inflight_topics WHERE topic_id=? AND batch_id=?", (topic,'single:'+topic))
 
-    def record_decision(self, topic_id, decision, confidence=None):
+    def record_decision(self, topic_id, decision, confidence=None, *, intake=None):
         with self.store._lock, self.store.connection:
-            self._record_decision_sql(topic_id, decision, confidence)
+            self._record_decision_sql(topic_id, decision, confidence, intake=intake)
 
-    def _record_decision_sql(self, topic_id, decision, confidence=None):
+    def _record_decision_sql(self, topic_id, decision, confidence=None, *, intake=None):
         import math
         if confidence is not None and (type(confidence) not in (int,float) or not math.isfinite(confidence) or not 0 <= confidence <= 1): raise ValueError('invalid confidence')
         refs = self.sources(topic_id)
@@ -1726,9 +1747,13 @@ class RulesPendingStore:
         for name, field in decision.present.items():
             if not field.source_ids or any(ref not in refs for ref in field.source_ids): raise ValueError('unknown source ref')
             provenance[name] = [{'chat_id': refs[ref][0], 'message_id': refs[ref][1]} for ref in field.source_ids]
-        self.store.connection.execute('''INSERT INTO rules_decisions(topic_id,recorded_at,state,intent_rule,decision_rule,fingerprint,present_sources,confidence)
+        cur = self.store.connection.execute('''INSERT INTO rules_decisions(topic_id,recorded_at,state,intent_rule,decision_rule,fingerprint,present_sources,confidence)
             VALUES(?,?,?,?,?,?,?,?)''', (topic_id,self.store.clock().isoformat(),decision.state,decision.intent_rule,decision.rule,
                                         decision.fingerprint,json.dumps(provenance,separators=(',',':')),confidence))
+
+        if self.plans_for(decision):
+            from .scenario_plans import record_ready
+            record_ready(self.store.connection, cur.lastrowid, decision, provenance, intake)
 
     def close(self, topic_id, status):
         if status not in ('CLOSED','EXPIRED','ESCALATED'): raise ValueError('invalid terminal state')
@@ -2347,6 +2372,12 @@ def local_binding_blockers(connection,tables=None,limit=1000):
             if connection.execute(sql).fetchone():blockers.append(code)
         except sqlite3.Error:blockers.append('BINDING_SCHEMA_UNKNOWN')
     _check_creation_relations(connection,tables,check)
+    if 'code_repro_runtime' in tables or 'code_repro_jobs' in tables:
+        from . import runtime_evidence
+        try:
+            blockers.extend(runtime_evidence.blockers(connection, limit))
+        except sqlite3.Error:
+            blockers.append('BINDING_SCHEMA_UNKNOWN')
     if 'rules_sources' in tables:
         cross=("AND NOT EXISTS (SELECT 1 FROM rules_ops_replies o WHERE o.topic_id=s.topic_id AND o.ref=s.ref AND o.chat_id=s.chat_id AND o.message_id=s.message_id)" if 'rules_ops_replies' in tables else '')
         check('ORPHAN_RULES_SOURCE',"""SELECT 1 FROM rules_sources s LEFT JOIN rules_topics t ON t.topic_id=s.topic_id
