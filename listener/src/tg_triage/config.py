@@ -258,6 +258,19 @@ class CodeReproConfig:
 
 
 @dataclass(frozen=True)
+class Gd2Config:
+    """`[gd2]`: the separate Webapp reproduction worker. Off unless the table says enabled = true."""
+    enabled: bool = False
+    db_path: str = ""
+    listener_db_path: str = ""
+    policy_path: str = "/etc/tg-triage/bug-capture.json"
+    actions_path: str = ""
+    poll_seconds: int = 60
+    max_attempts: int = 3
+    max_captures_per_hour: int = 6
+
+
+@dataclass(frozen=True)
 class AdminConfig:
     bind: str
     password_hash_file: Path | None
@@ -301,6 +314,8 @@ class Config:
     secrets: secrets.SecretPaths = field(default_factory=secrets.SecretPaths)
     required_secrets: frozenset[str] = frozenset()
     code_repro: CodeReproConfig = field(default_factory=CodeReproConfig)
+    gd2: Gd2Config = field(default_factory=Gd2Config)
+    gd2_raw: dict = field(default_factory=dict, repr=False, compare=False, hash=False)  # unvalidated [gd2]; only gd2-worker parses it
     source_path: Path | None = field(default=None, repr=False, compare=False)
 
     def redacted(self) -> dict:
@@ -308,6 +323,7 @@ class Config:
         result.pop("admin")
         result.pop("required_secrets")
         result.pop("source_path")
+        result.pop("gd2_raw")
         result["secrets"] = {"dir": str(self.secrets.dir), "audit_log": str(self.secrets.audit_log)}
         if self.admin is not None:
             result["admin"] = {"bind": self.admin.bind, "configured": self.admin.configured}
@@ -1036,7 +1052,26 @@ def _parse_config(data, env, *, include_admin):
         admin=_parse_admin_config(data, paths, required) if include_admin else None,
         secrets=paths, required_secrets=required,
         code_repro=_parse_code_repro(data),
+        gd2_raw=dict(data.get("gd2")) if isinstance(data.get("gd2"), dict) else {},
     )
+
+
+def parse_gd2(table):
+    """Validate a raw `[gd2]` table. Called only by the gd2-worker entry point, never by the Listener."""
+    if table.keys() - Gd2Config.__dataclass_fields__.keys():
+        raise ConfigError("gd2: unknown configuration key")
+    enabled = table.get("enabled", False)
+    if type(enabled) is not bool:
+        raise ConfigError("gd2.enabled: expected true or false")
+    if not enabled:
+        return Gd2Config()
+    values = {}
+    for key in ("db_path", "listener_db_path", "actions_path"):
+        values[key] = _string(table, key, "gd2." + key)
+    values["policy_path"] = _string(table, "policy_path", "gd2.policy_path", default=Gd2Config.policy_path)
+    for key in ("poll_seconds", "max_attempts", "max_captures_per_hour"):
+        values[key] = _integer(table.get(key, getattr(Gd2Config, key)), "gd2." + key)
+    return Gd2Config(enabled=True, **values)
 
 
 def _assistant_token(path, *, name=None, platform=None, strip_all=False):

@@ -313,6 +313,9 @@ def main(argv=None, *, editor_factory=None) -> int:
     recovery.add_argument("--ack-recovery", metavar="JOB_ID", help="acknowledge a recovery job as Linux root")
     recovery.add_argument("--list-recovery", action="store_true", help="list latched recovery jobs as Linux root")
     commands.add_parser("secretd-probe", help=argparse.SUPPRESS)
+    gd2 = commands.add_parser("gd2-worker", help="separate Webapp reproduction worker (reads, never writes, the Listener DB)")
+    gd2.add_argument("--config", default=_DEFAULT_CONFIG)
+    gd2.add_argument("--once", action="store_true", help="run one sweep and exit")
     passwd = commands.add_parser("admin-passwd")
     passwd.add_argument("--out", required=True)
     _add_secrets_commands(commands)
@@ -329,6 +332,9 @@ def main(argv=None, *, editor_factory=None) -> int:
             from .secretd import run_service
             return run_service(args.config, _checked_config, acknowledge=args.ack_recovery,
                                list_recovery=args.list_recovery)
+        if args.command == "gd2-worker":
+            from .gd2_worker import main as gd2_main
+            return gd2_main(load_config(args.config), once=args.once)
         if args.command == "secretd-probe":
             return secret_verify.probe_main(sys.stdin.buffer, sys.stdout)
         if args.command == "admin":

@@ -174,3 +174,15 @@ retention_days = 90
 # [admin]
 # bind = "127.0.0.1:8787"
 # session_hours = 12 # 1..72
+
+# Separate GD2 Webapp reproduction worker: python -m tg_triage gd2-worker --config <toml> [--once]
+# It reads the Listener database read-only, keeps its own state, and stops at a stored redacted pair.
+# [gd2]
+# enabled = false
+# db_path = "/var/lib/tg-gd2/gd2.sqlite3" # worker's own database
+# listener_db_path = "/var/lib/tg-triage/listener.sqlite3" # opened mode=ro
+# policy_path = "/etc/tg-triage/bug-capture.json" # root-owned; may set "max_jobs" for the number of captures
+# actions_path = "/etc/tg-triage/gd2-actions.json" # JSON list: action, target_ref, subject_ref, control_ref, path
+# poll_seconds = 60
+# max_attempts = 3 # per stage, then the issue is marked failed
+# max_captures_per_hour = 6
