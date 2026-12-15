@@ -242,7 +242,7 @@ def pos_print_smoke(cfg,image_path,sources_fixture):
         raise ValueError('Unexpected POS fixture media binding')
     cfg=replace(cfg,aggregation=AggregationConfig(5,5,40))
     class Upload:
-        def ensure_release(self,tag):pass
+        def begin_batch(self,tag):pass
         def upload(self,tag,path,asset):return f'https://github.com/{cfg.gh_repo}/releases/download/synthetic/{asset}'
     def download(chat,mid,directory):
         if mid!=454:return None
@@ -359,7 +359,7 @@ def run(config_path,case='all',image_path=None,sources_fixture=None):
                 or not sources[0].get('has_image') or any(s.get('has_image') for s in sources[1:])):
             raise ValueError('Unexpected fixture source shape')
         class Upload:
-            def ensure_release(self,tag):pass
+            def begin_batch(self,tag):pass
             def upload(self,tag,path,asset):return f'https://github.com/{cfg.gh_repo}/releases/download/synthetic/{asset}'
         def download(chat,mid,directory):
             if mid!=442:return None

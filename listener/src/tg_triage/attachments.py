@@ -13,6 +13,7 @@ import logging
 import os
 import re
 import shutil
+import subprocess
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -188,6 +189,56 @@ def sniff_extension(path) -> str | None:
     return None
 
 
+class GhCliUploader:
+    """Upload through the `gh` CLI. argv is a list (no shell); the token goes via env only."""
+
+    def __init__(self, repo, token, *, runner=subprocess.run, executable=None, timeout=120):
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
+            raise ValueError("GH_REPO: expected owner/repo")
+        if not token.strip() or any(ord(ch) < 32 or ord(ch) == 127 for ch in token):
+            raise ValueError("GH_TOKEN: expected non-empty token without control characters")
+        self.repo = repo
+        self._token = token
+        self._runner = runner
+        self._executable = executable
+        self._timeout = timeout
+
+    def _run(self, *arguments):
+        executable = self._executable or shutil.which("gh")
+        if executable is None:
+            raise UploadError("gh executable not found")
+        env = {**os.environ, "GH_HOST": "github.com", "GH_TOKEN": self._token,
+               "GH_PROMPT_DISABLED": "1", "NO_COLOR": "1"}
+        try:
+            completed = self._runner(
+                [executable, *arguments], env=env, capture_output=True, timeout=self._timeout,
+                check=False, shell=False, stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError):
+            # Do not chain: the original exception text could echo argv or output.
+            raise UploadError("gh could not be run") from None
+        return completed.returncode
+
+    def begin_batch(self, tag):
+        try:
+            viewed = self._run("release", "view", tag, "--repo", self.repo)
+        except UploadError:
+            raise ReleaseReadError('release lookup failed before write') from None
+        if viewed == 0:
+            return
+        code = self._run("release", "create", tag, "--repo", self.repo,
+                         "--title", tag, "--notes", "Ảnh đính kèm tự động từ tg-triage",
+                         "--latest=false")
+        if code != 0:
+            raise UploadError("gh release create failed")
+
+    def upload(self, tag, path, asset):
+        if Path(path).name != asset:
+            raise UploadError("asset name must equal the file name")
+        if self._run("release", "upload", tag, str(path), "--repo", self.repo, "--clobber") != 0:
+            raise UploadError("gh release upload failed")
+        return f"https://github.com/{self.repo}/releases/download/{tag}/{asset}"
+
+
 @dataclass
 class AttachmentResult:
     staged: list = field(default_factory=list, repr=False, kw_only=True)
@@ -347,7 +398,7 @@ class AttachmentProcessor:
             if intent_id is not None:
                 accepted = self._name_creation_assets(accepted, "image")
                 accepted_documents = self._name_creation_assets(accepted_documents, "document")
-            state = {"ensured": False}   # injected test double, never wired by the service
+            state = {"ensured": False}   # one `release view/create` per case, images and documents
             if accepted:
                 self._upload(case_key, accepted, result, state, intent_id=intent_id)
             if accepted_documents:

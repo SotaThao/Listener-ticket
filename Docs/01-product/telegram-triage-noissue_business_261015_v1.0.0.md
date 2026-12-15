@@ -4163,9 +4163,9 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/prompts/followup.md": "136e9d24a0df2a50f7161db9176cb1fcf2e7d568973112548a799ff6697e40e3",
     "listener/prompts/thinking-topics.md": "f3295f8cdf8d3707d8844ffe61c2eeca0efc1763a0f9879c86b375c1a8b15a58",
     "listener/prompts/topics.md": "99dca8ee4272cca18bb283d489b709542661694639aad6ec720d63c7a2b47dc8",
-    "listener/pyproject.toml": "606d54a676a8e501d837b393e224c3a16ee5e8ecbc7584126b6b89cfa1beb05b",
+    "listener/pyproject.toml": "e2d024b72b2cec13e5b10d31bf14863b4f7587e3765633a1bd15c126220f2aa6",
     "listener/src/tg_triage/__init__.py": "a0d704101dd43989f394a4c0ca7d54624c9e13eec981f932e47b3b0106cff595",
-    "listener/src/tg_triage/__main__.py": "5522873e4f41899eaadab08541a57b83c34d9910f21cb8826cf1abc2b2e38cba",
+    "listener/src/tg_triage/__main__.py": "ec07a2db460011364fc4e58e68ea996246fa5f2ba113a3d6c8640828d7185c56",
     "listener/src/tg_triage/admin.py": "5444b9bae3bfbdb9215bf2ec014536b91cd73fd074c87f2f335939c17df5b8b5",
     "listener/src/tg_triage/admin_journey.py": "d6b60bb241a86abe8b315caa0e8a99bb0df04f1b62556a06c50977f71344784c",
     "listener/src/tg_triage/admin_static/app.css": "6e2a8e34407162149c2bf88a6593dc0527d128a7fdbabf806189f1ba711bb4c2",
@@ -4185,7 +4185,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/assistant_loop.py": "784389902c0e54343168b2e0669653b23f7331ceb608ffa8c2188e6ee8b92b82",
     "listener/src/tg_triage/assistant_pack.py": "8e3267b3ced47e676312666d95ac4059c17a3664b29a8f8e5ade66cfbe43ea67",
     "listener/src/tg_triage/assistant_tools.py": "39694cc7aa3d53db9ef1209dc26928fc4084c1bb23338f2336f63425593001b5",
-    "listener/src/tg_triage/attachments.py": "97047bb993e051e2b036768266a25de6d2c6da9ba3ab1428f1ec02b401617196",
+    "listener/src/tg_triage/attachments.py": "292ce9f138b8471cf7beaaa6e1f631067a36edc68480d4b9d086c7cee6223b96",
     "listener/src/tg_triage/autonomous.py": "7688848460e8ae91e3ce26caaf084fe6409584bf285009b8e753cdfea46832c3",
     "listener/src/tg_triage/autonomy_store.py": "acf6d7b783a13808b3a5db9b1743815b3bb8f18827b0da7eb96cc414fc3e937b",
     "listener/src/tg_triage/bug_trial.py": "83f446524d1a2faa897f5768df8ff767f8ab2e506f0a405d5e6debb4e6dbef71",
@@ -4216,7 +4216,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/decision_rules.py": "8b6447ef1973d5335276743510ff7616dbefe4c9595af917947141d277944e38",
     "listener/src/tg_triage/document_processing.py": "c2ee264bacb8145116156305cfafef22472ec72f0ad9a4bbb309153c76599abe",
     "listener/src/tg_triage/document_reader.py": "e24ccde2c8402ff6e62292f0eb0241a9baa3df3b2a4dffef0f465d253eecd3c8",
-    "listener/src/tg_triage/editor_publish.py": "82f54c6449c7d0dbf11731e74cf54c33ef9376bb462d0983f13c69a73c659b54",
+    "listener/src/tg_triage/editor_publish.py": "65379b1d526867ec30e9408f66d1520b7a90ebcd8559fc17f9c39dab8281b9ac",
     "listener/src/tg_triage/editor_receipts.py": "32bea4b916f26e06bd844112f8b954f948d397dbf99bb2e973df12798d45d55e",
     "listener/src/tg_triage/editor_supervisor.py": "a00b971241de4191fcdac1577d5e991215f6c5042e576f254256f3c96ba0dbb7",
     "listener/src/tg_triage/editor_unit.py": "d4f39282c0424869be6fe8e0f1250e05ff35cc0d2ebfc200137e28cff82c4826",
@@ -4239,7 +4239,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/models.py": "4f5eccde0c4b989e7ae8fac637a3a1ee29c38b523c6b289c32a592b6dd672f79",
     "listener/src/tg_triage/offline_snapshot.py": "07589cfcb814048842bce602aeb5d1bd5e48705bd8ad1bafa0c79fb653b2909e",
     "listener/src/tg_triage/pacing.py": "148d4c11cf025a4714a5bd5f3eaf0910f08eecdabe1398758ae87fb378811d01",
-    "listener/src/tg_triage/pipeline.py": "cde62e8a4e90f0b9bef8767fdbca35f600448d481b9f778f3550f0ffae763676",
+    "listener/src/tg_triage/pipeline.py": "8a3ae44042f1818af6299131bd7f1b15565d505f29c79ddfa940bad6d07b6c5f",
     "listener/src/tg_triage/provider.py": "9e019d81ed79efc09d7206771ed56559a10f2d4b4b91c5a99ac4b470ca6f0f57",
     "listener/src/tg_triage/published_evidence.py": "a2ddddddf708b18cc6540598e9f8ec868d643505382a52c91b4e09669a170e9c",
     "listener/src/tg_triage/reactions.py": "eb5e1f13db0127412239cdc0275bc4ffbc90f287eb87c060124328a0dcc53e71",
@@ -4249,11 +4249,11 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/router_transport.py": "a7c7dbe73241b092b30c95840b2556be7dfa150a5fabf57f1eda22588f631093",
     "listener/src/tg_triage/rules.py": "93778eef5df2abe88ae4424179ec509595cd6dcf14d5d94ddb70d5852454bccd",
     "listener/src/tg_triage/rules_analysis.py": "b66303c8aaf7266f1b8173c02387c8efbbe4596248c775cc08e728c36b16b1b1",
-    "listener/src/tg_triage/rules_creation_flow.py": "d078ea5a4665a5f56c5d41ada55526709961ff12ca683eec16f050fd3572fe37",
+    "listener/src/tg_triage/rules_creation_flow.py": "9fa9634097865bed407612d0aefe8d75972a39ca63813e61b8df0166a2b90934",
     "listener/src/tg_triage/rules_creation_store.py": "a6357c3514b2d192285164e6409e4b23c04d7d28e20e060701af0aa88bcae7c1",
     "listener/src/tg_triage/rules_extensions.py": "a8c0753ad5b1fe54cc38694d9d5f831e95bf0c7e2281078f7252e278de955c91",
     "listener/src/tg_triage/rules_extraction.py": "f0d374c6e2f95da2e046a2adb2b90d749e4adb480ccceb288b26087657b2d419",
-    "listener/src/tg_triage/rules_intake.py": "b36d136ca209d31f87b5c2aa4c1e2f291e2767df627ff73bb98adda60a4ce15b",
+    "listener/src/tg_triage/rules_intake.py": "678001851b2cc6b5040f65d8a8f1396368b6194cfb8d0ca3f9382df987430b27",
     "listener/src/tg_triage/rules_pending_store.py": "4e6363a56426520348b90ba5b82cee58b1b1491ce1ca082be3de0a0e5a539b25",
     "listener/src/tg_triage/runtime.py": "c1e922a4246c2fffbce4c5634a7695a471c74f86aa860ca074b7fefb7f18f649",
     "listener/src/tg_triage/runtime_evidence.py": "faf697aeba88c48f5c5e665959ee35b0d9d9fd8b314067b3337aadf9f4258d9f",
@@ -4261,7 +4261,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/runtime_pos.py": "3ae25f0699695623469d5609defd4b0579ce84fb4c06b42e8c7417d7cab6c06c",
     "listener/src/tg_triage/runtime_scenarios.py": "56fd8008670ee207d69c2b6825955037553886d62a40f0022cbe91e86cde89d5",
     "listener/src/tg_triage/runtime_scope.py": "7b7bd679ba92a57e34e5f0de01b8023f353e2c893f2574826799f5bf72b7f183",
-    "listener/src/tg_triage/scenario_drill.py": "48c0332c08ab852d2f9ecbdf477c852d596059b94edb882600a0dac7c85a3be7",
+    "listener/src/tg_triage/scenario_drill.py": "b3de9021823b0d1e1f2312eb0ccc00c5d1b5289b0acab1f0999ff59a62ef3f58",
     "listener/src/tg_triage/scenario_enrichment.py": "455c196730adfcb4e04f9361187223c1a1e8eb9e5fffb150e5e034c857637570",
     "listener/src/tg_triage/scenario_plans.py": "ca79f4c2f4c6d36caf1c298dab6fd52d0774b3a458b8b7771a89c8f62a51790d",
     "listener/src/tg_triage/secret_ipc.py": "d31aad477005d4c29cc8fa5901ab2b0a4feaf6cdd7251f6b3a59464bacd2a6b1",
@@ -4271,7 +4271,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/secretd.py": "7d039f34d6c007b61b69dd7bf34eadd8886d052fe86c159e008bcd23cf82354c",
     "listener/src/tg_triage/secrets_store.py": "f6d9dd2f98e1ad692509b89af451a60fe966af36eb85f0850879ead0d5fe85bc",
     "listener/src/tg_triage/store.py": "ce9a228232a30262c6af3351ee2cad35dfa0112e973d11173162ee7280de1547",
-    "listener/src/tg_triage/telegram_io.py": "a82f1fa379b79fb5d8cdab03bc1ee504436be92712233e61b6dc9b0edfc902a6",
+    "listener/src/tg_triage/telegram_io.py": "7c7f9582e9743ea8943ca3ee466c915ed43a4d44ae73b57dc55016bfe38ea885",
     "listener/src/tg_triage/thinking.py": "2b6b77fc94412144a68f7410b9ff594818d34dc0d6f3720ae93dede7970aa418",
     "listener/src/tg_triage/thinking_transport.py": "265710b6c25984f992b020ff25db4c5208f9829fb21f126ed27f650607f1ef98",
     "listener/src/tg_triage/ticket_status.py": "6ca9ee02dcfd523df6e778247e4ed1bdac82ccc9233c9aacf0dad7cdcfe2d4bb",
@@ -4348,7 +4348,12 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "scripts/test_repro_report.py": "a4d0b19a669d6664db851ee7d451095a3e94de6aa4d066697599e13d21006f03",
     "systemd/tg-triage-code-sync.service": "729ec87556c10a798582b845eecef4d65b91e6bc066155f9a4047f8ccf79c688",
     "systemd/tg-triage-code-sync.timer": "77e8111218a22dafd496a043740cef4a309d2e7d202a71df55ae67c1309c69a2",
-    "systemd/tg-triage-codegraph-index.service": "24c53872605964d0497b0f6d3c4dc9c79d5a3f57f728c2b6886222cc50d9cbf2"
+    "systemd/tg-triage-codegraph-index.service": "24c53872605964d0497b0f6d3c4dc9c79d5a3f57f728c2b6886222cc50d9cbf2",
+    "listener/src/tg_triage/bug_actor.py": "35c7b18532abc1c193dbdd7f69bfb20da9e6692a7d22f8729f2c9c96b6c95ab9",
+    "listener/src/tg_triage/bug_live.py": "0fede37b88f1e005c6c5fa7348e0fefd32c1d92393914e7dbfd789b14d6ad9dd",
+    "listener/src/tg_triage/bug_planner.py": "17f143801d858ed1151fb0a61638c5027422bb9947190a0ef1d3dffd2e1bd0aa",
+    "listener/src/tg_triage/bug_vault.py": "dcdc32858eb279eb2ed7ffb1f7253299ff6ead4643bb82eda60e70ceaf9f364f",
+    "listener/src/tg_triage/editor_live.py": "7f8e11ca5af6f40a2a5cd6a7149b2163418a695c238741aac2d81d38fea5026e"
   },
   "legacy_documents": [],
   "related_documents": [
@@ -4374,7 +4379,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
   ],
   "source_kind": "worktree_projection_for_w2_f_review",
   "runtime_fingerprint_algorithm": "sha256 of UTF-8 lines: path, single space, normalized SHA-256, newline; paths sorted",
-  "review_scope": "PM01 #2178 High R5, PM02 High R2 and PM03 High R3 APPROVED tested-source semantics only; PM03 approved checkpoint preserves all24 files including4 untracked files. Reviewed PM03 cumulative normalized patch SHA256 49958fd5971dc62b8e4d6cf85d305f69bd6a84280b918da93faa91a49bcc20c3. Controller frozen source unittest:1650 run,1648 passed,2 skipped,537.600s,exit0; all130 source hashes unchanged before this trace-only refresh. Owner approved lifecycle.md and analysis-status.md ACTIVE v2 on 2026-11-03; roles/preflight remain DRAFT; no real-model quality, installed, complete migration parity, release or live GO claim. P8 follow-up 2026-11-03: independent High approved extractor v2 and three red/green regressions; raw runtime SHA256 e5c24f790dfc04f873942b3c4b12e27d1861c9c266544b8be7b69967ea40c49d. Optional field-example cells are compacted; fixed extraction teaching balances intents and contrasts informational questions with requested work, without changing decision tables, source evidence or 8000-byte/2-call/40-second limits. Configured DeepSeek synthetic canonical routing 24/24 exact outcomes and supplemental early-route outcomes 3/3; strict supplemental raw-fact diagnostic remains failed and disclosed. P8 specified state criterion reviewed separately from full-source, installed, delivery and GO gates. 2026-11-04: ops-only change is incomplete; extension receipt and reply routing remain pending review and implementation. 2026-11-20 #3018: Owner đã chốt nghiệp vụ F7, PR chờ Owner duyệt theo README §8. 2026-12-05 W2-F: TG-34/TG-31 và fingerprint của source worktree đưa vào review Q9. Digest override/pack, bản cài, P3/P4 và Owner GO có hồ sơ riêng. 2026-12-05: Owner yêu cầu hoàn thiện bản live với Evidence tóm tắt. Fingerprint này nhận diện bản đang kiểm thử, chờ duyệt bản phát hành và phiếu GO. 2026-12-05: deadline chung sync 240 giây theo Owner. Kết quả P3 và quyền bật live có biên nhận riêng. Git sync chỉ đọc credential; biên nhận TC-06 ghi lỗi lock trước bản sửa. Sync giữ object nhận được trong pack để tương thích sandbox. O11: bổ sung đúng đường dẫn Git của file seed chứa khóa xác thực đã xác minh.",
+  "review_scope": "PM01 #2178 High R5, PM02 High R2 and PM03 High R3 APPROVED tested-source semantics only; PM03 approved checkpoint preserves all24 files including4 untracked files. Reviewed PM03 cumulative normalized patch SHA256 49958fd5971dc62b8e4d6cf85d305f69bd6a84280b918da93faa91a49bcc20c3. Controller frozen source unittest:1650 run,1648 passed,2 skipped,537.600s,exit0; all130 source hashes unchanged before this trace-only refresh. Owner approved lifecycle.md and analysis-status.md ACTIVE v2 on 2026-11-03; roles/preflight remain DRAFT; no real-model quality, installed, complete migration parity, release or live GO claim. P8 follow-up 2026-11-03: independent High approved extractor v2 and three red/green regressions; raw runtime SHA256 e5c24f790dfc04f873942b3c4b12e27d1861c9c266544b8be7b69967ea40c49d. Optional field-example cells are compacted; fixed extraction teaching balances intents and contrasts informational questions with requested work, without changing decision tables, source evidence or 8000-byte/2-call/40-second limits. Configured DeepSeek synthetic canonical routing 24/24 exact outcomes and supplemental early-route outcomes 3/3; strict supplemental raw-fact diagnostic remains failed and disclosed. P8 specified state criterion reviewed separately from full-source, installed, delivery and GO gates. 2026-11-04: ops-only change is incomplete; extension receipt and reply routing remain pending review and implementation. 2026-11-20 #3018: Owner đã chốt nghiệp vụ F7, PR chờ Owner duyệt theo README §8. 2026-12-05 W2-F: TG-34/TG-31 và fingerprint của source worktree đưa vào review Q9. Digest override/pack, bản cài, P3/P4 và Owner GO có hồ sơ riêng. 2026-12-05: Owner yêu cầu hoàn thiện bản live với Evidence tóm tắt. Fingerprint này nhận diện bản đang kiểm thử, chờ duyệt bản phát hành và phiếu GO. 2026-12-05: deadline chung sync 240 giây theo Owner. Kết quả P3 và quyền bật live có biên nhận riêng. Git sync chỉ đọc credential; biên nhận TC-06 ghi lỗi lock trước bản sửa. Sync giữ object nhận được trong pack để tương thích sandbox. O11: bổ sung đúng đường dẫn Git của file seed chứa khóa xác thực đã xác minh. 2026-12-15 PR #63 feature/noissue_bug-live-adapters: GD2 Bug live canary (bug_actor, bug_live, bug_planner, bug_vault, editor_live) plus normal-mode GhCliUploader restore; independent GATE 0b review APPROVED for main-service normal mode; canary readiness reviewed only for B/D.",
   "changed_rule_hashes": {
     "listener/rules/channels.md": "bc21ed66d7b57f515c16b15590aadc8b9cbddb1c2d5d90c7c48f5b726846f6ff",
     "listener/rules/questions.md": "7b1e1bd94b12184fa1c210d0033c1eb744dcf34114a759c5873b82fd0738e38a",
@@ -4383,7 +4388,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/rules/readiness.md": "ed17d39ed8b7d21f3fd0a652dbd74d82a3d38757503f1501be75b60b6ef06e8c",
     "listener/rules/examples.md": "29a7645b677ad3ca80e55f9df9ea1013cf6ecf94da1be5a00edff2706d1ecaee"
   },
-  "runtime_fingerprint": "86dc88d7307bd4b116ef53c8fa7914b319307c7ed3c9c12bc03813f067e75cf7"
+  "runtime_fingerprint": "a8ca09fd8b8fe00d88776a85bbc0ea348b2c63b7c8e06e8d9195ec536deba7c5"
 }
 ```
 

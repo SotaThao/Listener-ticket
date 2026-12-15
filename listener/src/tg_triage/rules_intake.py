@@ -3710,6 +3710,13 @@ def _process_source_reply_inner(pipeline,message,*,held=False):
             result = Decision("pending_review", "rule", case_key=topic, reason=reason)
             pipeline.store.finish(message, result)
             return result
+    if getattr(pipeline, "bug_live", None) is not None:
+        # Canary: this route supplies no measured evidence, so the read-only host can never post.
+        # That is a certain non-write: no reservation, no `comment_ambiguous`, no escalation.
+        pending.finish_attempt(topic, attempt, success=True)
+        result = Decision("pending_review", "rule", case_key=topic, reason="bug_scope")
+        pipeline.store.finish(message, result)
+        return result
     pipeline._acknowledge(Plan(topic,[message],message,'rule','issue'))
     if not pending.reserve_comment(message.chat_id,message.message_id,pipeline.config.gh_repo,number,topic):
         return Decision('pending_review','rule',case_key=topic,reason='comment_reserved')
