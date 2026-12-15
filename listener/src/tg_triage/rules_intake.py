@@ -1001,6 +1001,15 @@ def _lifecycle_answer_inner(pipeline,message):
             store.finish(message,waiting); return waiting
         return _create_related_episode(pipeline,q,source,message,proof,plan)
     result=_append_batch_group(pipeline,q['topic_id'],[source,*context,message],SimpleNamespace(state='APPEND_CLOSED',present={},rule='lifecycle_confirmed_evidence'),plan['targets'],plan.get('document_reads',()),asset_proofs=plan.get('lifecycle_assets'),evidence_plan=plan,plan_origin=(q['batch_id'],q['ordinal']))
+    if (getattr(pipeline,'bug_live',None) is not None and result.decision=='pending_review'
+            and result.reason in ('bug_scope','bug_target_changed','bug_unchanged')):
+        # Canary refusals happen before any external write: this answer is certainly
+        # consumed with no effect, so close it instead of halting the canary process.
+        with store._lock,store.connection:
+            changed=store.connection.execute("UPDATE rules_lifecycle_answers SET status='done' WHERE chat_id=? AND source_id=? AND answer_id=? AND status='reserved'",(q['chat_id'],q['source_id'],message.message_id)).rowcount
+        if changed!=1: raise RulesHalt('lifecycle answer outcome unresolved; Owner inspection required')
+        store.finish(message,result)
+        return result
     if result.decision!='followup':
         raise RulesHalt('lifecycle answer outcome unresolved; Owner inspection required')
     with store._lock,store.connection:

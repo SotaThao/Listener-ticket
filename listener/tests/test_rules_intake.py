@@ -805,6 +805,86 @@ class RulesIntakeFactsTests(RulesBootstrapTests):
         self.assertIsNone(pipeline.rules_pending.comment_status(-1001234567890,43))
         self.assertNotEqual(store.get(-1001234567890,43)['decision'],'error')
 
+    def _lifecycle_confirmation_pipeline(self):
+        from tests.test_rules_bootstrap import FILES, ROOT as LISTENER_ROOT
+        from tg_triage.decision_rules import RulesSnapshot
+        directory=self.root/'lifecycle-rules'; directory.mkdir(exist_ok=True)
+        for name in (*FILES,'lifecycle','analysis-status'):
+            text=(LISTENER_ROOT/'rules'/(name+'.md')).read_text(encoding='utf8')
+            (directory/(name+'.md')).write_text(text.replace('status DRAFT','status ACTIVE'),encoding='utf8')
+        snapshot=RulesSnapshot(directory,LISTENER_ROOT/'templates'/'github-ticket',extensions=True)
+        class Provider:
+            settings=SimpleNamespace(model='test'); think=False
+            def _ask(self,body,parser,attempts):
+                return parser(json.dumps({'groups':[{'message_ids':[42],'facts':{
+                    'intent':{'value':'bug','source_ids':[42]},'observed':{'value':'lỗi','source_ids':[42]},
+                    'lifecycle':{'kind':'unclear','knownworking_source_ids':[],'recurrence_source_ids':[]}}}]}))
+        store=Store(':memory:'); self.addCleanup(store.close)
+        old=message(10,text='lỗi cũ'); store.enqueue(old)
+        with store.connection:
+            store.connection.execute("UPDATE messages SET decision='issue',issue_number=101,issue_url='https://github.com/sandbox/triage/issues/101' WHERE chat_id=? AND message_id=10",(old.chat_id,))
+        base=config()
+        settings=replace(base,mode='live',gh_repo='sandbox/triage',autonomous_enabled=True,decision_rules_enabled=True,
+                         telegram=replace(base.telegram,ops_chat_id=-1009876543210))
+        github=FakeGitHub(); comments=[]
+        github.lifecycle_snapshot=lambda number:{'number':number,'repo':'sandbox/triage','state':'closed','observed_at':'now','updated_at':'version-1'}
+        github.add_comment=lambda number,body:comments.append((number,body)) or 201
+        sent=[]
+        pipeline=Pipeline(settings,store,Provider(),github,rules_snapshot=snapshot,
+                          notice_sender=lambda *args:sent.append(args) or (99 if len(sent)==1 else 200+len(sent)))
+        self.assertEqual('lifecycle_question_sent',pipeline.process(message(42,text='lỗi',reply_to_id=10)).reason)
+        return pipeline,store,comments
+
+    def _answer_lifecycle(self,pipeline,message_id=100):
+        answer=replace(message(message_id,text='A',reply_to_id=99),chat_id=pipeline.config.telegram.ops_chat_id)
+        pipeline.rules_pending.accept_ops_message(answer,pipeline.rules_snapshot.limits['pending_expiry_days'])
+        return answer,pipeline.process(answer)
+
+    def test_canary_lifecycle_confirmation_bug_scope_is_a_finished_non_write(self):
+        pipeline,store,comments=self._lifecycle_confirmation_pipeline()
+        # The constructor's canary checks need the gw-01 host; only the routing flag matters here.
+        pipeline.bug_live=object()
+        answer,result=self._answer_lifecycle(pipeline)
+        self.assertEqual((result.decision,result.reason),('pending_review','bug_scope'))
+        self.assertEqual(comments,[])
+        self.assertEqual('done',store.connection.execute('SELECT status FROM rules_lifecycle_answers').fetchone()[0])
+        row=store.get(answer.chat_id,answer.message_id)
+        self.assertEqual((row['decision'],row['reason']),('pending_review','bug_scope'))
+        self.assertIsNone(pipeline.rules_pending.comment_status(answer.chat_id,answer.message_id))
+        # A repeated delivery of the same answer is ignored, never a second attempt or a halt.
+        self.assertIsNone(pipeline.process(answer)); self.assertEqual(comments,[])
+
+    def test_canary_lifecycle_confirmation_other_non_write_reasons_do_not_halt(self):
+        for reason in ('bug_target_changed','bug_unchanged'):
+            with self.subTest(reason=reason):
+                pipeline,store,comments=self._lifecycle_confirmation_pipeline()
+                pipeline.bug_live=object()
+                from tg_triage.models import Decision
+                with patch('tg_triage.rules_intake._append_batch_group',
+                           return_value=Decision('pending_review','rule',case_key='t',reason=reason)):
+                    answer,result=self._answer_lifecycle(pipeline)
+                self.assertEqual((result.decision,result.reason),('pending_review',reason))
+                self.assertEqual('done',store.connection.execute('SELECT status FROM rules_lifecycle_answers').fetchone()[0])
+                self.assertEqual(store.get(answer.chat_id,answer.message_id)['reason'],reason)
+                self.assertEqual(comments,[])
+
+    def test_canary_lifecycle_confirmation_unrelated_outcome_still_halts(self):
+        from tg_triage.models import Decision
+        pipeline,store,comments=self._lifecycle_confirmation_pipeline()
+        pipeline.bug_live=object()
+        with patch('tg_triage.rules_intake._append_batch_group',
+                   return_value=Decision('pending_review','rule',case_key='t',reason='lifecycle_lookup_failed')):
+            with self.assertRaises(RulesHalt): self._answer_lifecycle(pipeline)
+
+    def test_normal_mode_lifecycle_confirmation_pending_review_still_halts(self):
+        from tg_triage.models import Decision
+        pipeline,store,comments=self._lifecycle_confirmation_pipeline()
+        self.assertIsNone(getattr(pipeline,'bug_live',None))
+        with patch('tg_triage.rules_intake._append_batch_group',
+                   return_value=Decision('pending_review','rule',case_key='t',reason='bug_scope')):
+            with self.assertRaises(RulesHalt): self._answer_lifecycle(pipeline)
+        self.assertEqual('reserved',store.connection.execute('SELECT status FROM rules_lifecycle_answers').fetchone()[0])
+
     def test_worker_halts_on_ambiguous_comment_and_preserves_other_queue(self):
         snapshot=self.snapshot()
         class Provider:
