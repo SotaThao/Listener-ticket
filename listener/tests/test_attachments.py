@@ -5,11 +5,12 @@ import re
 import subprocess
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
 from tg_triage import attachments
-from tg_triage.attachments import UploadError, release_tag, sniff_extension
+from tg_triage.attachments import GhCliUploader, UploadError, release_tag, sniff_extension
 from tg_triage.config import AttachmentsConfig, ConfigError
 from tg_triage.models import CaseAnalysis
 from tg_triage.pipeline import Pipeline
@@ -106,11 +107,16 @@ class CreationAssetIdentityTests(unittest.TestCase):
         self.assertEqual(store.count_recent_attachments(), 0)
 
     def test_cli_host_is_pinned_against_ambient_github_enterprise_host(self):
-        with patch.dict(os.environ, GH_HOST="unrelated.example"):
-            self.assertTrue(attachments.creation_asset_url(
-                "PersonalProjectJob/telegram-agent", "intent", -1, 1,
-                attachments.creation_asset_name(-1, 1, "image", "png"), kind="image"
-            ).startswith("https://github.com/"))
+        host = {}
+
+        def runner(*args, **kwargs):
+            host.update(kwargs["env"])
+            return subprocess.CompletedProcess(args, returncode=0)
+
+        with patch.dict(os.environ, GH_HOST="unrelated.example", clear=False):
+            GhCliUploader("sandbox/triage", FAKE_TOKEN, executable="fixture-gh",
+                          runner=runner).begin_batch("fixture-tag")
+        self.assertEqual(host["GH_HOST"], "github.com")
 
 
 class AttachmentBase(unittest.TestCase):
@@ -403,41 +409,123 @@ class FakeRunner:
 
 
 class GhCliUploaderTests(unittest.TestCase):
-    """Retain inventory IDs as regression guards against bringing back the old transport."""
+    def uploader(self, runner):
+        return GhCliUploader("sandbox/triage", FAKE_TOKEN, runner=runner, executable="gh")
 
     def test_existing_release_is_reused_and_upload_uses_argv_list_without_shell(self):
-        self.assertFalse(hasattr(attachments, "GhCliUploader"))
-        self.assertFalse(hasattr(attachments, "subprocess"))
+        runner = FakeRunner(0, 0)
+        uploader = self.uploader(runner)
+        uploader.begin_batch(TAG)
+        url = uploader.upload(TAG, Path("1-1.jpg"), "1-1.jpg")
+        self.assertEqual(url, f"{ASSET_BASE}/{TAG}/1-1.jpg")
+        self.assertEqual([argv for argv, _ in runner.calls], [
+            ["gh", "release", "view", TAG, "--repo", "sandbox/triage"],
+            ["gh", "release", "upload", TAG, "1-1.jpg", "--repo", "sandbox/triage", "--clobber"]])
+        for argv, kwargs in runner.calls:
+            self.assertIsInstance(argv, list)
+            self.assertIs(kwargs["shell"], False)
+            self.assertNotIn(FAKE_TOKEN, " ".join(argv))
+            self.assertEqual(kwargs["env"]["GH_TOKEN"], FAKE_TOKEN)
 
     def test_missing_release_is_created_not_as_latest(self):
-        self.assertFalse(hasattr(attachments.AttachmentUploader, "ensure_release"))
-        self.assertFalse(hasattr(attachments, "create_release"))
+        runner = FakeRunner(1, 0)
+        self.uploader(runner).begin_batch(TAG)
+        argv = runner.calls[1][0]
+        self.assertEqual(argv[:5], ["gh", "release", "create", TAG, "--repo"])
+        self.assertIn("--latest=false", argv)
+        self.assertNotIn(FAKE_TOKEN, " ".join(argv))
 
     def test_failures_raise_an_error_without_remote_output_or_token(self):
-        from tg_triage.editor_publish import checked
-        with self.assertRaises(ValueError) as caught:
-            checked({"ok": False, "error": FAKE_TOKEN})
-        self.assertNotIn(FAKE_TOKEN, str(caught.exception))
+        for runner, call in ((FakeRunner(1), lambda u: u.upload(TAG, Path("1-1.jpg"), "1-1.jpg")),
+                             (FakeRunner(1, 1), lambda u: u.begin_batch(TAG)),
+                             (FakeRunner(error=OSError(FAKE_TOKEN)), lambda u: u.begin_batch(TAG)),
+                             (FakeRunner(error=subprocess.TimeoutExpired(["gh", FAKE_TOKEN], 1)),
+                              lambda u: u.begin_batch(TAG))):
+            with self.assertRaises(UploadError) as caught:
+                call(self.uploader(runner))
+            self.assertNotIn(FAKE_TOKEN, str(caught.exception))
+            self.assertIsNone(caught.exception.__cause__)
 
     def test_asset_name_must_equal_the_file_name(self):
-        self.assertIsNone(attachments.creation_asset_url("org/repo", "intent", -1, 1,
-                                                        "secret-name.png", kind="image"))
+        with self.assertRaises(UploadError):
+            self.uploader(FakeRunner(0)).upload(TAG, Path("secret-name.jpg"), "1-1.jpg")
 
     def test_missing_gh_binary_is_reported_by_class_only(self):
-        store = Store(":memory:")
+        uploader = GhCliUploader("sandbox/triage", FAKE_TOKEN, runner=FakeRunner(0))
+        with patch("tg_triage.attachments.shutil.which", return_value=None):
+            with self.assertRaises(UploadError):
+                uploader.begin_batch(TAG)
+
+    def test_invalid_repo_or_token_is_rejected_without_echo(self):
+        for repo, token in (("owner", FAKE_TOKEN), ("o/r", ""), ("o/r", "bad\ntoken")):
+            with self.assertRaises(ValueError) as caught:
+                GhCliUploader(repo, token)
+            self.assertNotIn("bad", str(caught.exception))
+
+
+class NormalLiveNoEditorTests(AttachmentBase):
+    """Normal live mode (no grant, no editor host) keeps the GĐ1 uploader path: an image
+    must neither halt the service nor lose the message."""
+
+    def test_image_without_editor_uses_uploader_and_never_halts(self):
+        pipeline = self.build()
+        self.assertIsNone(pipeline.editor)
+        result = pipeline.process(photo(1))
+        self.assertEqual(result.decision, "issue")
+        self.assertIn(f"![Ảnh 1]({ASSET_BASE}/{TAG}/1-1.jpg)", self.issue_body())
+        self.assertEqual(self.uploader.releases, [TAG])
+        self.assertEqual(len(self.github.calls), 1)
+
+    def test_document_without_editor_uses_uploader_and_never_halts(self):
+        pipeline = self.build(files={1: (b"synthetic text", "notes.txt")})
+        result = pipeline.process(message(1, "tài liệu lỗi đăng nhập app nexora", sender_id=1,
+                                          has_document=True, document_name="notes.txt",
+                                          document_mime="text/plain", document_size=14,
+                                          received_at=NOW))
+        self.assertEqual(result.decision, "issue")
+        self.assertEqual(len(self.github.calls), 1)
+
+    def test_editor_present_still_takes_the_staging_path_and_skips_the_uploader(self):
+        class Host:
+            repo = "sandbox/triage"
+
+        store = Store(":memory:", clock=lambda: NOW)
         self.addCleanup(store.close)
-        processor = attachments.AttachmentProcessor(AttachmentsConfig(), store, editor=False,
+        uploader = FakeUploader(error=AssertionError("uploader must not run with an editor"))
+        processor = attachments.AttachmentProcessor(
+            AttachmentsConfig(), store, repo="sandbox/triage", editor=Host(), uploader=uploader,
+            downloader=FakeDownloader({1: (PNG, "fixture.png")}))
+        result = processor.process("fixture-case", [photo(1)], live=True)
+        self.assertEqual(len(result.staged), 1)
+        self.assertEqual(result.images, [("Ảnh 1", "{{file:0}}")])
+        self.assertEqual((uploader.releases, uploader.uploads), ([], []))
+
+    def test_unavailable_editor_for_another_destination_still_halts(self):
+        store = Store(":memory:", clock=lambda: NOW)
+        self.addCleanup(store.close)
+        processor = attachments.AttachmentProcessor(
+            AttachmentsConfig(), store, repo="sandbox/triage", editor=False,
             downloader=FakeDownloader({1: (PNG, "fixture.png")}))
         with self.assertRaises(attachments.RulesHalt):
             processor.process("fixture", [photo(1)], live=True)
-        self.assertEqual(store.count_recent_attachments(), 0)
 
-    def test_invalid_repo_or_token_is_rejected_without_echo(self):
-        from tg_triage.editor_publish import checked
-        for value in (None, [], {"ok": 1}, {"ok": FAKE_TOKEN}):
-            with self.assertRaises(ValueError) as caught:
-                checked(value)
-            self.assertNotIn(FAKE_TOKEN, str(caught.exception))
+    def test_main_wires_the_cli_uploader_without_a_grant_or_editor_factory(self):
+        from unittest.mock import AsyncMock
+        from tg_triage.__main__ import main
+        seen = []
+
+        async def transport(settings, pipeline):
+            seen.append(pipeline)
+
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        settings = replace(config("live"), db_path=str(Path(directory.name) / "triage.sqlite3"))
+        with patch("tg_triage.__main__.load_config", return_value=settings),                 patch("tg_triage.__main__._build_classifier", return_value=object()),                 patch("tg_triage.__main__.validate_data_directories"),                 patch("tg_triage.__main__.GitHubIssues") as github,                 patch("tg_triage.telegram_io.run", new=AsyncMock(side_effect=transport)):
+            github.return_value.private_creation_destination_verified.return_value = True
+            self.assertEqual(main(["run"]), 0)
+        self.assertEqual(len(seen), 1)
+        self.assertIsNone(seen[0].editor)
+        self.assertIsInstance(seen[0].attachments.uploader, GhCliUploader)
 
 
 class ConfigTests(unittest.TestCase):

@@ -16,6 +16,7 @@ from collections import ChainMap
 from pathlib import Path
 
 from . import assistant_pack, secret_rotation, secret_verify, secrets_store
+from .attachments import GhCliUploader
 from .classifier import load_prompt
 from .codex_model import CODEX_MODEL_NAME
 from .config import (ConfigError, load_admin_config, load_config, load_database_path,
@@ -475,8 +476,10 @@ def main(argv=None, *, editor_factory=None) -> int:
                     classifier = _build_classifier(config, store)
                     github = (GitHubIssues(config.gh_repo, config.gh_token)
                               if config.mode == "live" else None)
-                    # No attachment write without a separately granted editor host.
-                    editor = canary = None
+                    # Normal live mode (no grant, no editor host): GĐ1 behaviour, images upload
+                    # through the gh CLI (Assistant definition 12.8). A grant or an injected
+                    # editor host replaces that path; the canary never uses the CLI uploader.
+                    editor = canary = uploader = None
                     if grant is not None:
                         from .bug_live import LiveBug
                         from .editor_live import ReadOnlyGitHub
@@ -485,8 +488,10 @@ def main(argv=None, *, editor_factory=None) -> int:
                         editor = canary.editor
                         editor.recover()
                     elif config.mode == "live":
-                        editor = editor_factory(store, config) if editor_factory else False
-                        if editor_factory:
+                        if editor_factory is None:
+                            uploader = GhCliUploader(config.gh_repo, config.gh_token)
+                        else:
+                            editor = editor_factory(store, config)
                             from .editor_supervisor import SupervisedEditor
                             if (not isinstance(editor, SupervisedEditor) or editor.store is not store
                                     or editor.rehearsal or editor.repo != config.gh_repo):
@@ -505,7 +510,7 @@ def main(argv=None, *, editor_factory=None) -> int:
                         pipeline_options['private_chat_allowed'] = private_chat_allowed
                     if canary is not None:
                         pipeline_options.update(scenario_plans=True, bug_live=canary)
-                    pipeline = Pipeline(config, store, classifier, github, editor=editor, **pipeline_options)
+                    pipeline = Pipeline(config, store, classifier, github, uploader=uploader, editor=editor, **pipeline_options)
                     asyncio.run(run(config, pipeline))
                 finally:
                     if pipeline is not None and pipeline.assistant_runtime is not None:

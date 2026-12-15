@@ -66,7 +66,7 @@ def run_case(cfg,name,messages,images=None,reply_photo=None,lifecycle=False,seed
     images=images or {}
     downloaded_image_ids=[]
     class Upload:
-        def ensure_release(self,tag): pass
+        def begin_batch(self,tag): pass
         def upload(self,tag,path,asset):
             return f'https://github.com/{cfg.gh_repo}/releases/download/synthetic/{asset}'
     def download(chat,mid,directory):

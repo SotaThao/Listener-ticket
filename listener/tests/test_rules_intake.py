@@ -779,6 +779,32 @@ class RulesIntakeFactsTests(RulesBootstrapTests):
         self.assertEqual((github.comments,provider.calls),(1,2))
         self.assertEqual(pipeline.rules_pending.comment_status(-1001234567890,43),'ambiguous')
 
+    def test_canary_reply_without_measured_evidence_is_a_certain_non_write(self):
+        snapshot=self.snapshot()
+        class Provider:
+            settings=SimpleNamespace(model='test'); think=False
+            def _ask(self,body,parse,attempts):
+                mid=json.loads(body['messages'][1]['content'])['source_ids'][0]
+                return parse(json.dumps({'groups':[{'message_ids':[mid],'facts':{'intent':{'value':'bug','source_ids':[mid]},'object':{'value':'POS','source_ids':[mid]},'observed':{'value':'kẹt giấy','source_ids':[mid]}}}]}))
+        class GitHub:
+            def __init__(self): self.comments=0
+            def create_issue(self,issue): return 42,None
+            def lifecycle_snapshot(self,n): return {'number':n,'repo':'sandbox/triage','state':'open','observed_at':'2026-01-01'}
+            def add_comment(self,n,body): self.comments+=1; raise AssertionError('canary must never comment here')
+        store=Store(':memory:'); self.addCleanup(store.close)
+        settings=replace(config(),mode='live',gh_repo='sandbox/triage',autonomous_enabled=True,decision_rules_enabled=True,
+                         telegram=replace(config().telegram,ops_chat_id=-1009876543210))
+        github=GitHub(); sent=[]
+        pipeline=Pipeline(settings,store,Provider(),github,rules_snapshot=snapshot,notice_sender=lambda *a: sent.append(a) or 100+len(sent))
+        pipeline.process(message(42,text='POS kẹt giấy'))
+        # The constructor's canary checks need the gw-01 host; only the routing flag matters here.
+        pipeline.bug_live=object()
+        result=pipeline.process(message(43,text='vẫn bị',reply_to_id=42))
+        self.assertEqual((result.decision,result.reason),('pending_review','bug_scope'))
+        self.assertEqual(github.comments,0)
+        self.assertIsNone(pipeline.rules_pending.comment_status(-1001234567890,43))
+        self.assertNotEqual(store.get(-1001234567890,43)['decision'],'error')
+
     def test_worker_halts_on_ambiguous_comment_and_preserves_other_queue(self):
         snapshot=self.snapshot()
         class Provider:

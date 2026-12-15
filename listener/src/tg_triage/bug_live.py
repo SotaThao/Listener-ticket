@@ -145,7 +145,10 @@ class LiveBug:
                     return "bug_unchanged", None
             else:
                 e.need(plan["source_refs"] == [_ref("source", source.chat_id, source.message_id)])
-            e.need(not db.execute("SELECT 1 FROM bug_canary WHERE approval=? AND kind=?", (g["id"], kind)).fetchone())
+            # Only a row that was authorised for a write (checkpoint set) consumes the turn. A bare
+            # measurement lease (checkpoint NULL) never authorises anything: approved() needs `assets`.
+            e.need(not db.execute("""SELECT 1 FROM bug_canary WHERE approval=? AND kind=?
+                AND checkpoint IS NOT NULL""", (g["id"], kind)).fetchone())
 
         def permitted():
             if not (self.current() and (not turn or not turn.is_set())):
@@ -171,22 +174,39 @@ class LiveBug:
 
         e.need(fresh())
         with store.transaction() as db:
+            # A lease left by a crash or an abandoned measurement can never authorise a write.
+            db.execute("DELETE FROM bug_canary WHERE approval=? AND kind=? AND checkpoint IS NULL",
+                       (g["id"], kind))
             db.execute("INSERT INTO bug_canary VALUES(?,?,?,?,?,?,?,NULL,NULL,NULL)",
                        (g["id"], kind, job, run, root, number, signature))
-        capture = exchange("gd2play", dict(op="capture", ticket=ticket))
-        e.need(fresh() and capture["status"] == "CAPTURED")
-        verdict = measure_list(dict(role="owner", action=action["action"]), capture["sample"])
-        e.need(verdict in ("OBSERVED", "NOT_OBSERVED"))
-        if append and old[1] == verdict:
-            return "bug_unchanged", None
-        files = capture["files"]
-        pairs = read_pair(ticket, files, capture["sample"])
-        checkpoint = fingerprint([ticket, capture["sample"], files])
-        assets = fingerprint([e.fingerprint(a) for a, _ in pairs])
-        with store.transaction() as db:
-            changed = db.execute("""UPDATE bug_canary SET checkpoint=?,verdict=?,assets=?
-                WHERE job=? AND run=? AND checkpoint IS NULL""", (checkpoint, verdict, assets, job, run))
-            e.need(changed.rowcount == 1)
+        authorised = False
+        try:
+            capture = exchange("gd2play", dict(op="capture", ticket=ticket))
+            e.need(fresh() and capture["status"] == "CAPTURED")
+            verdict = measure_list(dict(role="owner", action=action["action"]), capture["sample"])
+            e.need(verdict in ("OBSERVED", "NOT_OBSERVED"))
+            if append and old[1] == verdict:
+                return "bug_unchanged", None
+            files = capture["files"]
+            pairs = read_pair(ticket, files, capture["sample"])
+            checkpoint = fingerprint([ticket, capture["sample"], files])
+            assets = fingerprint([e.fingerprint(a) for a, _ in pairs])
+            with store.transaction() as db:
+                # The write is authorised only here, once a changed measurement exists.
+                changed = db.execute("""UPDATE bug_canary SET checkpoint=?,verdict=?,assets=?
+                    WHERE job=? AND run=? AND checkpoint IS NULL""", (checkpoint, verdict, assets, job, run))
+                e.need(changed.rowcount == 1)
+            authorised = True
+        finally:
+            if not authorised:
+                # Unchanged or failed measurement: release the lease so the grant can still be used.
+                # If this itself fails, the next attempt removes the unauthorised lease.
+                try:
+                    with store.transaction() as db:
+                        db.execute("DELETE FROM bug_canary WHERE job=? AND run=? AND checkpoint IS NULL",
+                                   (job, run))
+                except Exception:
+                    logging.getLogger(__name__).warning("Bug measurement lease not released")
 
         def current():
             return fresh() and read_pair(ticket, files, capture["sample"]) == pairs
