@@ -71,7 +71,9 @@ def sandbox(g, kind, number, reader):
 
 def sandbox_argv(root, state, kind, number, reader, repo, repo_id, actor, pins):
     """Only assemble the isolated launcher. Each host validates its own authorization."""
-    argv = ["/opt/agentfleet/gd2/bin/bwrap", "--cap-drop", "ALL", "--unshare-net", "--unshare-pid", "--unshare-ipc",
+    argv = ["/opt/agentfleet/gd2/bin/bwrap", "--cap-drop", "ALL",
+            "--unshare-user", "--disable-userns", "--uid", str(UID),
+            "--unshare-net", "--unshare-pid", "--unshare-ipc",
             "--die-with-parent", "--new-session", "--clearenv", "--ro-bind", "/usr", "/usr",
             "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib",
             "--symlink", "usr/lib64", "/lib64", "--proc", "/proc", "--dev", "/dev",

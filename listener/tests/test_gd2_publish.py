@@ -37,9 +37,11 @@ class Contracts(unittest.TestCase):
         from tg_triage.editor_supervisor import SupervisedEditor
         argv = pub.sandbox(parse_gd2(TABLE), 47)
         self.assertEqual(argv[:3], ("/opt/agentfleet/gd2/bin/bwrap", "--cap-drop", "ALL"))
+        self.assertEqual(argv[3:7], ("--unshare-user", "--disable-userns", "--uid", "994"))
         with patch.object(bug_actor.subprocess, "run", return_value=Mock(stdout=b"{}")) as launch:
             bug_actor.browser({"deadline": 100}, {})
             self.assertEqual(tuple(launch.call_args.args[0][:3]), argv[:3])
+            self.assertEqual(launch.call_args.args[0][3:7], ["--unshare-user", "--disable-userns", "--uid", "966"])
         wrong = ("/usr/bin/bwrap", *argv[1:])
         with patch.object(editor_unit, "sys") as python, patch.dict(editor_unit.os.environ, INVOCATION_ID=""):
             python.flags.isolated = python.flags.dont_write_bytecode = True

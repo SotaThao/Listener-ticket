@@ -39,7 +39,8 @@ STATE = "/run/tg-gd2"
 POLICY = "/etc/tg-gd2/capture.json"
 ACTIONS = "/etc/tg-gd2/actions.json"
 UNIT_DIR = "/etc/systemd/system"
-DROP_IN = UNIT_DIR + "/tg-triage.service.d/gd2-isolation.conf"
+MASKS = {unit: f"{UNIT_DIR}/{unit}.d/gd2-isolation.conf"
+         for unit in ("tg-triage.service", "tg-triage-admin.service")}
 SESSION = LISTENER + "/gateway.session"
 TMPFILES = "/etc/tmpfiles.d/tg-gd2.conf"
 VAULT = "/data/agentfleet/gd2-evidence"
@@ -71,7 +72,7 @@ def forbidden(path):
     p = PurePosixPath(path)
     if not p.is_absolute() or ".." in p.parts or "\\" in str(path):
         return True
-    return (str(p) not in (PROFILE, TMPFILES, VAULT, "/etc/tg-gd2", POLICY, ACTIONS, GROUP_RECORD, DROP_IN)
+    return (str(p) not in (PROFILE, TMPFILES, VAULT, "/etc/tg-gd2", POLICY, ACTIONS, GROUP_RECORD, *MASKS.values())
             and not (str(p.parent) == UNIT_DIR and p.name in UNITS)
             and not any(p.is_relative_to(base) for base in (GD2, STATE, DB_DIR, VAULT + "/worker",
                                                              "/var/lib/gd2play/claims")))
@@ -266,32 +267,44 @@ def check_model_lock():
             "check agentfleet tmpfiles and shared model lock permissions")
 
 
+def mask_content(unit):
+    return (SOURCE / "systemd" / (unit + ".d") / "gd2-isolation.conf").read_text(encoding="utf8").encode()
+
+
 def listener_mask(layout, *, remove=False):
-    path = trusted(layout, DROP_IN)
-    content = (SOURCE / "systemd/tg-triage.service.d/gd2-isolation.conf").read_text().encode()
-    if path.exists():
-        require(path.read_bytes() == content, "different Listener isolation drop-in already exists")
+    # Validate both files before changing either. Recognize the previous managed Listener mask on upgrade.
+    masks = []
+    for unit, logical in MASKS.items():
+        path, content = trusted(layout, logical), mask_content(unit)
+        if path.exists():
+            old = path.read_bytes()
+            require(old == content or (unit == "tg-triage.service" and
+                    old == content.replace(b"InaccessiblePaths=-", b"InaccessiblePaths=")),
+                    f"different isolation drop-in already exists for {unit}")
+        masks.append((logical, path, content))
     if remove:
         trusted(layout, STATE)
         require(all(not os.path.lexists(layout.real(STATE + "/" + n)) for n in AUTH),
-                "keep Listener isolation until all GD2 state files are gone")
-        path.unlink(missing_ok=True)
+                "keep Listener and Admin isolation until all GD2 state files are gone")
+        for _, path, _ in masks:
+            path.unlink(missing_ok=True)
         ctl("daemon-reload")
     else:
-        path.parent.mkdir(mode=0o755, exist_ok=True)
-        write_file(layout, DROP_IN, content)
-        print("  Restart tg-triage.service before installing credentials to apply its new mount namespace.")
+        for logical, path, content in masks:
+            path.parent.mkdir(mode=0o755, exist_ok=True)
+            write_file(layout, logical, content)
+        print("  Restart tg-triage.service and tg-triage-admin.service before installing credentials.")
 
 
 def check_listener_mask(layout):
-    require(trusted(layout, DROP_IN).read_bytes() ==
-            (SOURCE / "systemd/tg-triage.service.d/gd2-isolation.conf").read_text().encode(),
-            "missing GD2 isolation drop-in")
-    pid = int(run("systemctl", "show", "-p", "MainPID", "--value", "tg-triage.service", capture_output=True).stdout)
-    require(pid > 1, "start the main Listener before installing credentials")
-    hidden = Path(f"/proc/{pid}/root{STATE}").stat()
-    require(stat.S_IMODE(hidden.st_mode) == 0 and not os.path.samestat(hidden, layout.real(STATE).stat()),
-            "restart tg-triage.service to hide /run/tg-gd2 before installing credentials")
+    host = trusted(layout, STATE).stat()
+    for unit, logical in MASKS.items():
+        require(trusted(layout, logical).read_bytes() == mask_content(unit), f"wrong GD2 isolation drop-in for {unit}")
+        pid = int(run("systemctl", "show", "-p", "MainPID", "--value", unit, capture_output=True).stdout)
+        require(pid > 1, f"start {unit} before installing credentials")
+        hidden = (layout.root / f"proc/{pid}/root{STATE}").stat()
+        require(stat.S_IMODE(hidden.st_mode) == 0 and not os.path.samestat(hidden, host),
+                f"restart {unit} to hide {STATE} before installing credentials")
 
 
 def check_vault(layout, *, create=False):
@@ -466,9 +479,45 @@ def check_bus():
     as_user("tglistener", "env", "XDG_RUNTIME_DIR=/run/user/994", "systemctl", "--user", "show", "-p", "Version")
 
 
+def sandbox_prefix(name):
+    return [BWRAP, "--cap-drop", "ALL", "--unshare-user", "--disable-userns", "--uid", str(UIDS[name]),
+            "--unshare-net", "--unshare-pid", "--unshare-ipc"]
+
+
+# Executed by Ubuntu's /usr/bin/python3 inside the disposable namespace. An unavailable syscall,
+# a broken probe or a mismapped uid must never be counted as a successful denial.
+USERNS_PROBE = """
+import errno
+import os
+import sys
+
+uid = int(sys.argv[1])
+if os.getuid() != uid or os.geteuid() != uid:
+    sys.exit("unexpected sandbox uid")
+with open("/proc/self/status") as stream:
+    caps = dict(line.split(":", 1) for line in stream if ":" in line)
+if any(int(caps[key], 16) for key in ("CapInh", "CapPrm", "CapEff", "CapAmb")):
+    sys.exit("unexpected sandbox capabilities")
+try:
+    os.unshare(os.CLONE_NEWUSER)
+except OSError as exc:
+    if exc.errno not in (errno.ENOSPC, errno.EPERM, errno.EACCES, errno.EUSERS):
+        raise
+else:
+    sys.exit("nested user namespace creation succeeded")
+"""
+
+
+def probe_userns(name):
+    as_user(name, *sandbox_prefix(name), "--new-session", "--die-with-parent", "--clearenv",
+            "--ro-bind", "/usr", "/usr", "--symlink", "usr/lib", "/lib",
+            "--symlink", "usr/lib64", "/lib64", "--proc", "/proc",
+            "/usr/bin/python3", "-IB", "-c", USERNS_PROBE, str(UIDS[name]))
+
+
 def smoke(name):
     # Same unprivileged bwrap mounts as the actors, without any production state or egress socket.
-    cmd = [BWRAP, "--cap-drop", "ALL", "--unshare-user", "--unshare-net", "--unshare-pid", "--unshare-ipc",
+    cmd = [*sandbox_prefix(name),
            "--new-session", "--die-with-parent", "--clearenv", "--ro-bind", "/usr", "/usr",
            "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64",
            "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/dev/shm",
@@ -696,7 +745,7 @@ def checks(layout):
     yield "Telegram session matches worker mask", lambda: check_session(layout)
     yield "shared model lock permissions", check_model_lock
     yield "vault parent permissions", lambda: check_vault(layout)
-    yield "main Listener cannot access browser state", lambda: check_listener_mask(layout)
+    yield "Listener and Admin cannot access browser state", lambda: check_listener_mask(layout)
     yield "AppArmor state", aa_status
     yield "system Node", lambda: run(NODE, "--version")
     yield "main venv readable by play", lambda: as_user("gd2play", PYTHON, "-IB", "-c", "import tg_triage.bug_actor")
@@ -709,12 +758,7 @@ def checks(layout):
     yield "sealed runtime and private bwrap", lambda: verify_runtime(layout)
     yield "private bwrap and user manager group", lambda: check_bwrap(layout)
     for user in BWRAP_USERS:
-        yield f"bwrap userns uid {UIDS[user]} (if denied inspect AppArmor)", lambda user=user: as_user(
-            user, BWRAP, "--cap-drop", "ALL", "--unshare-user", "--unshare-net", "--unshare-pid", "--ro-bind", "/usr", "/usr",
-            "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64", "--proc", "/proc",
-            "/usr/bin/python3", "-IB", "-c",
-            "import sys; sys.exit(any(int(v,16) for k,v in (l.split(':',1) for l in open('/proc/self/status')) "
-            "if k in ('CapInh','CapPrm','CapEff','CapAmb')))")
+        yield f"bwrap uid {UIDS[user]} preserved and nested userns denied", lambda user=user: probe_userns(user)
     for user in BWRAP_USERS:
         yield f"offline Chromium launch uid {UIDS[user]}", lambda user=user: smoke(user)
 
@@ -750,7 +794,7 @@ def steps(args, layout):
         yield "stop worker, actors, proxies and transient editors", stop
         if command == "rollback":
             yield "disable GD2 units", lambda: ctl("disable", *UNITS)
-            yield "remove Listener isolation drop-in", lambda: listener_mask(layout, remove=True)
+            yield "remove Listener and Admin isolation drop-ins", lambda: listener_mask(layout, remove=True)
             yield "revoke private bwrap and remove its managed group", lambda: configure_bwrap(layout, remove=True)
             if args.remove_linger:
                 yield "disable tglistener linger", lambda: run("loginctl", "disable-linger", "tglistener")

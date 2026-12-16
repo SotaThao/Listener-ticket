@@ -3,6 +3,7 @@ import argparse
 import configparser
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import fields
+import errno
 import io
 import json
 import os
@@ -139,12 +140,55 @@ class ProvisionTests(unittest.TestCase):
             bc.install(self.layout)
             vault.assert_called_once_with(self.layout, create=True)
             group.assert_called_once_with(self.layout)
-            self.assertIn("InaccessiblePaths=/run/tg-gd2", self.layout.real(bc.DROP_IN).read_text())
+            self.assertEqual(set(bc.MASKS), {"tg-triage.service", "tg-triage-admin.service"})
+            for unit, logical in bc.MASKS.items():
+                self.assertEqual(logical, f"/etc/systemd/system/{unit}.d/gd2-isolation.conf")
+                self.assertIn("InaccessiblePaths=-/run/tg-gd2", self.layout.real(logical).read_text().splitlines())
             self.assertEqual(run.call_args_list, [
                 mock.call("systemd-tmpfiles", "--create", bc.TMPFILES), mock.call("systemctl", "daemon-reload"),
                 mock.call("loginctl", "enable-linger", "tglistener")])
             for name in bc.UNITS:
                 self.assertTrue(self.layout.real(bc.UNIT_DIR + "/" + name).is_file())
+
+    def test_both_running_services_must_have_hidden_mounts(self):
+        (self.root / bc.UNIT_DIR.lstrip("/")).mkdir(parents=True)
+        pids = {"tg-triage.service": 42, "tg-triage-admin.service": 51}
+        hidden = {self.root / f"proc/{pid}/root/run/tg-gd2" for pid in pids.values()}
+
+        def metadata(path):
+            masked = path in hidden
+            return argparse.Namespace(st_mode=0o40000 if masked else 0o40755, st_dev=1, st_ino=2 if masked else 1)
+
+        with (mock.patch.object(bc, "ancestor_problems", return_value=[]),
+              mock.patch.object(bc, "run", side_effect=lambda *cmd, **kw: mock.Mock(stdout=str(pids[cmd[-1]])))):
+            bc.listener_mask(self.layout)
+            with mock.patch.object(Path, "stat", autospec=True, side_effect=metadata):
+                bc.check_listener_mask(self.layout)
+                for unit, pid in pids.items():
+                    path = self.root / f"proc/{pid}/root/run/tg-gd2"
+                    hidden.remove(path)
+                    with self.subTest(unit=unit), self.assertRaisesRegex(bc.Refuse, unit):
+                        bc.check_listener_mask(self.layout)
+                    hidden.add(path)
+                pids["tg-triage-admin.service"] = 0
+                with self.assertRaisesRegex(bc.Refuse, "tg-triage-admin"):
+                    bc.check_listener_mask(self.layout)
+
+    def test_upgrades_known_listener_drop_in_and_refuses_foreign_admin_mask(self):
+        main, admin = (self.layout.real(bc.MASKS[unit]) for unit in ("tg-triage.service", "tg-triage-admin.service"))
+        main.parent.mkdir(parents=True)
+        content = bc.mask_content("tg-triage.service")
+        previous = content.replace(b"InaccessiblePaths=-", b"InaccessiblePaths=")
+        main.write_bytes(previous)
+        with mock.patch.object(bc, "ancestor_problems", return_value=[]):
+            bc.listener_mask(self.layout)
+            self.assertEqual(main.read_bytes(), content)
+            admin.write_bytes(b"custom")
+            for remove in (True, False):
+                with self.assertRaisesRegex(bc.Refuse, "tg-triage-admin"):
+                    bc.listener_mask(self.layout, remove=remove)
+                self.assertEqual(admin.read_bytes(), b"custom")
+                self.assertEqual(main.read_bytes(), content)
 
     def test_stage_requires_idle_system_and_user_units(self):
         with (mock.patch.object(bc, "run") as run, mock.patch.object(bc, "as_user") as user,
@@ -240,7 +284,7 @@ class ProvisionTests(unittest.TestCase):
               mock.patch.object(bc, "ancestor_problems", return_value=[]), mock.patch.object(bc, "run"),
               mock.patch.object(bc, "configure_bwrap"), mock.patch.object(bc, "stop") as stop,
               redirect_stderr(io.StringIO())):
-            self.layout.real(bc.DROP_IN).parent.mkdir(parents=True)
+            (self.root / bc.UNIT_DIR.lstrip("/")).mkdir(parents=True)
             bc.listener_mask(self.layout)
             def broken_stop():
                 self.assertEqual([p.name for p in folder.iterdir()], ["qa.json"])
@@ -248,7 +292,7 @@ class ProvisionTests(unittest.TestCase):
             stop.side_effect = broken_stop
             self.assertEqual(bc.main(["rollback"]), 1)
             stop.assert_called_once()
-            self.assertTrue(self.layout.real(bc.DROP_IN).exists())
+            self.assertTrue(all(self.layout.real(p).exists() for p in bc.MASKS.values()))
 
     def test_two_logins_one_actor(self):
         qa = self.write("qa", state("one"))
@@ -336,9 +380,37 @@ class ProvisionTests(unittest.TestCase):
                 self.assertEqual(call.args[1], bc.BWRAP)
                 self.assertIn("--cap-drop", call.args)
                 self.assertIn("--unshare-user", call.args)
+                self.assertIn("--disable-userns", call.args)
+                self.assertEqual(call.args[call.args.index("--uid") + 1], str(bc.UIDS[call.args[0]]))
+                if "/usr/bin/python3" in call.args:
+                    self.assertEqual(call.args[-2], bc.USERNS_PROBE)
+                    self.assertEqual(call.args[-1], str(bc.UIDS[call.args[0]]))
                 self.assertIn("--unshare-net", call.args)
                 self.assertNotIn(bc.STATE, " ".join(call.args))
             write.assert_not_called()
+
+    def test_probe_requires_failed_nested_unshare_and_preserved_uid(self):
+        status = "CapInh: 0\nCapPrm: 0\nCapEff: 0\nCapAmb: 0\n"
+        with (mock.patch.object(sys, "argv", ["-c", "966"]),
+              mock.patch.object(os, "getuid", create=True, return_value=966) as uid,
+              mock.patch.object(os, "geteuid", create=True, return_value=966),
+              mock.patch.object(os, "CLONE_NEWUSER", create=True, new=0x10000000),
+              mock.patch.object(os, "unshare", create=True) as unshare,
+              mock.patch.object(errno, "EUSERS", create=True, new=87),
+              mock.patch("builtins.open", mock.mock_open(read_data=status))):
+            for code in (errno.ENOSPC, errno.EPERM):
+                unshare.side_effect = OSError(code, "denied")
+                exec(bc.USERNS_PROBE, {})
+                unshare.assert_called_with(os.CLONE_NEWUSER)
+            unshare.side_effect = OSError(errno.EINVAL, "bad argument")
+            with self.assertRaises(OSError):
+                exec(bc.USERNS_PROBE, {})
+            unshare.side_effect = None
+            with self.assertRaisesRegex(SystemExit, "nested user namespace creation succeeded"):
+                exec(bc.USERNS_PROBE, {})
+            uid.return_value = 0
+            with self.assertRaisesRegex(SystemExit, "unexpected sandbox uid"):
+                exec(bc.USERNS_PROBE, {})
 
     def test_dry_run_and_start_order(self):
         with (mock.patch.object(bc, "run") as run, mock.patch.object(bc, "need_root") as root,
@@ -382,7 +454,7 @@ class ProvisionTests(unittest.TestCase):
                 self.assertEqual(run.call_args_list[:2], [mock.call("systemctl", op, *bc.UNITS) for op in ("stop", "disable")])
                 self.assertEqual(any("disable-linger" in c.args for c in run.call_args_list), opts)
                 self.assertEqual(profile.called, opts)
-                self.assertFalse(self.layout.real(bc.DROP_IN).exists())
+                self.assertFalse(any(self.layout.real(p).exists() for p in bc.MASKS.values()))
                 group.assert_called_with(self.layout, remove=True)
                 run.reset_mock()
         self.assertEqual(main.read_text(), "unchanged")
