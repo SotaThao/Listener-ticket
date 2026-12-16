@@ -1,8 +1,8 @@
-"""Egress CONNECT proxy for the bug canary (stdlib only, Python >= 3.12).
+"""Egress CONNECT proxy for the GD2 worker (stdlib only, Python >= 3.12).
 
 Started by systemd socket activation (listening AF_UNIX socket on fd 3):
 
-    /usr/bin/python3 -I -B /opt/agentfleet/tg-bug/proxy.py --policy github|nexora
+    /usr/bin/python3 -I -B /opt/agentfleet/gd2/proxy.py --policy github|nexora
 
 Only ``CONNECT host:443`` is served.  Every decision is a pure function so it can
 be tested without sockets; the socket code below only wires them together.
@@ -53,7 +53,7 @@ class Policy:
 
 POLICIES = {
     'github': Policy('github', GITHUB_HOSTS, 994),   # tglistener
-    'nexora': Policy('nexora', NEXORA_HOSTS, 966),   # tg-bug-gd2play
+    'nexora': Policy('nexora', NEXORA_HOSTS, 966),   # tg-gd2-play
 }
 
 REASONS = {200: 'Connection Established', 400: 'Bad Request', 403: 'Forbidden', 405: 'Method Not Allowed',
@@ -62,7 +62,7 @@ REASONS = {200: 'Connection Established', 400: 'Bad Request', 403: 'Forbidden', 
 _AUTHORITY = re.compile(r'([A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?):([0-9]{1,5})')
 _HEADER_LINE = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+:[^\x00-\x08\x0a-\x1f\x7f]*")
 
-log = logging.getLogger('tg-bug-proxy')
+log = logging.getLogger('tg-gd2-proxy')
 
 
 class Refusal(Exception):

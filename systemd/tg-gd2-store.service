@@ -1,14 +1,14 @@
 [Unit]
-Description=Telegram Triage Bug canary actor gd2store (evidence vault, uid 967)
+Description=Telegram Triage GD2 actor gd2store (evidence vault, uid 967)
 After=systemd-tmpfiles-setup.service
 
 [Service]
 User=gd2store
 Group=gd2store
-# `python -m tg_triage.bug_actor gd2store`: binds /run/tg-bug/gd2store/actor.sock; bug_vault needs Pillow.
+# `python -m tg_triage.bug_actor gd2store`: binds /run/tg-gd2/gd2store/actor.sock; bug_vault needs Pillow.
 # bug_actor removes its socket in a finally block that SIGTERM skips; clear a stale one first.
-ExecStartPre=/usr/bin/rm -f /run/tg-bug/gd2store/actor.sock
-ExecStart=/opt/agentfleet/tg-bug/.venv/bin/python -I -B -m tg_triage.bug_actor gd2store
+ExecStartPre=/usr/bin/rm -f /run/tg-gd2/gd2store/actor.sock
+ExecStart=/opt/agentfleet/listener/.venv/bin/python -I -B -m tg_triage.bug_actor gd2store
 Restart=no
 UMask=0077
 NoNewPrivileges=yes
@@ -24,7 +24,7 @@ RestrictSUIDSGID=yes
 RestrictNamespaces=yes
 LockPersonality=yes
 LimitCORE=0
-# claims/, receipts/ and pairs/ live under bug_actor.DATA; the socket directory is /run/tg-bug/gd2store.
-ReadWritePaths=/data/agentfleet/gd2-evidence/bug-canary /run/tg-bug/gd2store
+# claims/, receipts/ and pairs/ live under bug_actor.DATA; the socket directory is /run/tg-gd2/gd2store.
+ReadWritePaths=/data/agentfleet/gd2-evidence/worker /run/tg-gd2/gd2store
 # Unix sockets only: no IP traffic at all.
 IPAddressDeny=any

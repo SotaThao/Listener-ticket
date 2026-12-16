@@ -37,7 +37,7 @@ class Contracts(unittest.TestCase):
         argv = pub.sandbox(cfg, 47)
         self.assertEqual(argv[-9:], ("/node", "/kit/live.mjs", "writer", "upload", "47", REPO, "42", cfg.actor, "{}"))
         for arg in ("--unshare-net", "--clearenv", "--die-with-parent", "/auth/writer.json", "/auth/qa.json",
-                    "/run/tg-bug/github.sock", "/opt/agentfleet/gd2/kit"):
+                    "/run/tg-gd2/github.sock", "/opt/agentfleet/gd2/kit"):
             self.assertIn(arg, argv)
         for key in ("repo", "actor", "repo_id"):
             with self.assertRaises(ConfigError):

@@ -1,9 +1,9 @@
 [Unit]
-Description=Telegram Triage Bug canary github egress proxy socket
+Description=Telegram Triage GD2 github egress proxy socket
 After=systemd-tmpfiles-setup.service
 
 [Socket]
-ListenStream=/run/tg-bug/github.sock
+ListenStream=/run/tg-gd2/github.sock
 Accept=no
 RemoveOnStop=yes
 # Only the listener uid (994; the editor sandbox binds this file as /proxy.sock) may connect.
