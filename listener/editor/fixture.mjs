@@ -8,7 +8,7 @@ import {serve} from './editor.mjs'
 
 assert(Object.keys(networkInterfaces()).every(name => name === 'lo'))
 const kind = process.argv[2], fault = process.argv[3]
-assert(['issue','append','feedback','n9','evidence','refresh'].includes(kind))
+assert(['issue','append','feedback','n9','evidence','refresh','upload'].includes(kind))
 const creating = kind === 'issue', issue = creating ? 43 : Number(process.argv[4] || 42)
 assert(Number.isSafeInteger(issue) && issue > 0)
 const actor = 'fixture-writer', repo = 'PersonalProjectJob/telegram-agent'
@@ -195,7 +195,14 @@ async function page(qa) {
 }
 try {
   const writer = await page(false), reader = await page(true)
-  await serve(writer,reader,{offline:true})
+  await serve(writer,reader,{offline:true,guard(q,run) {
+    if (q.op === 'open' || q.op === 'observe') assert.equal(q.kind,kind)
+    return run()
+  }})
+  if (kind === 'upload') {
+    assert(!posted)
+    assert.equal(await writer.locator('[data-testid^=comment-viewer-outer-box-]').count(),0)
+  }
   if (persistent && posted && reader.url() === target) await capture(reader,'qa')
 } finally {
   await browser.close()

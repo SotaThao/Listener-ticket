@@ -67,7 +67,10 @@ async function intercept(route,writable) {
       a.step='busy'
       must(!reader && r.frame()===writer.mainFrame() && writer.url()===formURL && r.headers().origin===git)
       must(!Object.keys(r.headers()).some(k=>/method-override|^authorization$/i.test(k)))
-      if(step==='submit') submit(r,u,{plan,draft,pins})
+      if(step==='submit') {
+        must(kind!=='upload')
+        submit(r,u,{plan,draft,pins})
+      }
       else await upload(r,u,a,step,id,mimes)
       must(active===a && !failed && Date.now()<plan.deadline*1000)
       res=await route.fetch(opts)
@@ -84,6 +87,7 @@ async function intercept(route,writable) {
 async function guard(q,run) {
   try {
     must(!failed && (!reader || q.op==='observe'))
+    if(kind==='upload') must(['open','inspect','attach','finish'].includes(q.op))
     if(['open','observe'].includes(q.op)) {
       must(!plan && q.op===(reader?'observe':'open') && q.rehearsal===false && q.visibility==='private')
       must(q.kind===kind && q.issue===issue && q.repo===repo && q.repo_id===Number(id) && q.actor===actor)
@@ -111,11 +115,12 @@ async function page(write) {
 }
 try {
   must(hostname()==='gw-01' && process.getuid()>0 && Object.keys(networkInterfaces()).every(x=>x==='lo'))
-  must(process.argv.length===9 && ['writer','reader'].includes(role) && ['issue','append'].includes(kind))
+  must(process.argv.length===9 && ['writer','reader'].includes(role) && ['issue','append','upload'].includes(kind))
+  must(kind!=='upload' || !reader)
   must(/^[\w-]+\/[\w.-]+$/.test(repo) && !['.','..'].includes(repo.split('/')[1]) && /^[a-zA-Z0-9-]{1,39}$/.test(actor))
   must(/^[1-9]\d*$/.test(id) && Number.isSafeInteger(Number(id)) && (issue===null?num==='0':/^[1-9]\d*$/.test(num) && Number.isSafeInteger(issue)))
   pins=JSON.parse(pinsJSON)
-  must(reader?!existsSync('/auth/writer.json'):hex(pins[kind]))
+  must(reader?!existsSync('/auth/writer.json'):kind==='upload'?JSON.stringify(pins)==='{}':hex(pins[kind]))
   ro('/kit')
   must(lstatSync('/proxy.sock').isSocket())
   relay=createServer(c=>{const p=connect('/proxy.sock');c.on('error',()=>p.destroy());p.on('error',()=>c.destroy());c.pipe(p).pipe(c)})

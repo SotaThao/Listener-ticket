@@ -150,7 +150,7 @@ class GitHubIssues:
             raise GitHubError('GitHub refresh result is unknown') from None
 
     def refresh_issue(self, number, expected_sha, expected_title, marker, issue, *, expected_labels,
-                      expected_evidence=None):
+                      expected_evidence=None, body_only=False):
         """One guarded PATCH and readback; caller reserves the operation before invoking."""
         if not issue.labels or not set(issue.labels)<=LABELS:
             raise ValueError('Invalid managed issue labels')
@@ -187,11 +187,19 @@ class GitHubIssues:
             raise GitHubConflict('Issue owned labels changed')
         preserved=[label for label in labels if label not in LABELS]
         desired=list(dict.fromkeys(preserved+list(issue.labels)))
-        self._issue_request(number,'PATCH',dict(title=issue.title,body=issue.body,labels=desired))
+        if body_only:
+            if (current.get('state') != 'open' or 'pull_request' in current or issue.title != expected_title
+                    or set(issue.labels) != set(expected_labels)):
+                raise GitHubConflict('Invalid body-only refresh')
+            payload = dict(body=issue.body)
+        else:
+            payload = dict(title=issue.title,body=issue.body,labels=desired)
+        self._issue_request(number,'PATCH',payload)
         verified,_=self._issue_request(number)
         actual={label.get('name') if isinstance(label,dict) else label for label in verified.get('labels',[])}
         if (verified['body']!=issue.body or verified['title']!=issue.title or marker not in verified['body']
-                or not set(desired)<=actual):
+                or not set(desired)<=actual or body_only and (
+                    actual != set(desired) or verified.get('state') != 'open' or 'pull_request' in verified)):
             raise GitHubError('GitHub refresh readback did not verify')
         return number
 
