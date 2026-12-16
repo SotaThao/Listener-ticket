@@ -81,10 +81,12 @@ def claim(folder, ticket, policy):
     limit = 1
     if ticket["kind"] == "gd2":
         limit = policy.get("max_jobs", 1)
-        need(type(limit) is int and 1 <= limit <= 100000)
-    stem = ticket["approval"] + "-" + ticket["kind"]
-    used = sum(1 for item in folder.iterdir() if item.name == stem or item.name.startswith(stem + "-"))
-    need(used < limit)
+        need(limit == "unlimited" or (type(limit) is int and 1 <= limit <= 100000))
+    if limit != "unlimited":
+        stem = ticket["approval"] + "-" + ticket["kind"]
+        used = sum(1 for item in folder.iterdir() if item.name == stem or item.name.startswith(stem + "-"))
+        need(used < limit)
+    # Unlimited campaigns still reserve each job once, including across restarts.
     with _claim_path(folder, ticket).open("xb") as out:
         out.write(digest(ticket).encode())
         out.flush()

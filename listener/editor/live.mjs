@@ -28,7 +28,16 @@ function state(role) {
   return {cookies,origins:[]}
 }
 
+// Share the proxy tunnel budget across both browsers during hydration.
+const pending=[]
+let inflight=0
 async function intercept(route,writable) {
+  if (inflight>=5) await new Promise(resolve=>pending.push(resolve))
+  inflight++
+  try { return await dispatchRoute(route,writable) }
+  finally { inflight--;pending.shift()?.() }
+}
+async function dispatchRoute(route,writable) {
   const r=route.request()
   let res, mutating=false
   try {
@@ -39,7 +48,7 @@ async function intercept(route,writable) {
       const detail=u.href.startsWith(base) && /^[1-9]\d*$/.test(u.href.slice(base.length)) && (!issue || u.href===base+issue)
       must(u.href===home || u.href===formURL || detail || (!r.isNavigationRequest() && (asset || statics.has(u.origin) ||
         (u.origin===git && ['/_ghui/issues','/_graphql'].includes(u.pathname)))))
-      res=await route.fetch(opts)
+      res=await route.fetch({...opts,headers:{...r.headers(),connection:'close'}})
       if(res.status()>=300 && res.status()<400) {
         must(asset && r.method()==='GET')
         let next=u
@@ -87,6 +96,13 @@ async function intercept(route,writable) {
 async function guard(q,run) {
   try {
     must(!failed && (!reader || q.op==='observe'))
+    if(kind==='gd2'){
+      must(['open','attach','finish','fill','press'].includes(q.op))
+      if(q.op==='attach') must(plan?.mode==='attach' && q.ext==='png')
+      if(q.op==='press') must(plan?.mode==='save' && draft?.body)
+      if(q.op==='open') must(q.repo==='PersonalProjectJob/telegram-agent' && q.repo_id===1411467012 &&
+        q.actor==='SotaThao' && /^[1-9][0-9]*$/.test(String(q.issue)))
+    }
     if(kind==='upload') must(['open','inspect','attach','finish'].includes(q.op))
     if(['open','observe'].includes(q.op)) {
       must(!plan && q.op===(reader?'observe':'open') && q.rehearsal===false && q.visibility==='private')
@@ -115,12 +131,12 @@ async function page(write) {
 }
 try {
   must(hostname()==='gw-01' && process.getuid()>0 && Object.keys(networkInterfaces()).every(x=>x==='lo'))
-  must(process.argv.length===9 && ['writer','reader'].includes(role) && ['issue','append','upload'].includes(kind))
-  must(kind!=='upload' || !reader)
+  must(process.argv.length===9 && ['writer','reader'].includes(role) && ['issue','append','upload','gd2'].includes(kind))
+  must(!['gd2','upload'].includes(kind) || !reader)
   must(/^[\w-]+\/[\w.-]+$/.test(repo) && !['.','..'].includes(repo.split('/')[1]) && /^[a-zA-Z0-9-]{1,39}$/.test(actor))
   must(/^[1-9]\d*$/.test(id) && Number.isSafeInteger(Number(id)) && (issue===null?num==='0':/^[1-9]\d*$/.test(num) && Number.isSafeInteger(issue)))
   pins=JSON.parse(pinsJSON)
-  must(reader?!existsSync('/auth/writer.json'):kind==='upload'?JSON.stringify(pins)==='{}':hex(pins[kind]))
+  must(reader?!existsSync('/auth/writer.json'):['gd2','upload'].includes(kind)?JSON.stringify(pins)==='{}':hex(pins[kind]))
   ro('/kit')
   must(lstatSync('/proxy.sock').isSocket())
   relay=createServer(c=>{const p=connect('/proxy.sock');c.on('error',()=>p.destroy());p.on('error',()=>c.destroy());c.pipe(p).pipe(c)})

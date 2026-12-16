@@ -50,6 +50,15 @@ class ApprovalTests(unittest.TestCase):
                 p.approval(layout, policy, options, install=True)
             self.assertEqual(grant.load_json(layout.real(p.POLICY)), POLICY)
 
+    def test_unlimited_is_explicit_and_does_not_extend_the_window(self):
+        p = dict(POLICY, max_jobs="unlimited")
+        grant.validate(p, OPTIONS, now=NOW)
+        with self.assertRaises(grant.GrantError):
+            grant.validate(p, OPTIONS, now=p["end"])
+        for bad in ("Unlimited", "unlimited ", "0", None, 1.0):
+            with self.assertRaises(grant.GrantError):
+                grant.validate(dict(p, max_jobs=bad), OPTIONS, now=NOW)
+
     def test_invalid_approvals(self):
         for change in (dict(approval="nothex"), dict(start=NOW + 1), dict(end=NOW), dict(max_jobs=0),
                        dict(max_jobs=True), dict(max_jobs=100001), dict(chat=1), dict(sender=3), dict(views=[]),
