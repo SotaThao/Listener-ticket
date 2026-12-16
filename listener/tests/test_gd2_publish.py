@@ -9,14 +9,19 @@ import sqlite3
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-from tg_triage import gd2_publish as pub, gd2_worker as w
+import tg_triage
+from tg_triage import bug_actor, followups, gd2_publish as pub, gd2_worker as w
 from tg_triage.config import ConfigError, parse_gd2
-from tg_triage.github_issues import GitHubConflict, GitHubIssues
-from tests.helpers import config
+from tg_triage.gd2_section import split_section
+from tg_triage.evidence_format import BODY_MAX_CHARS
+from tg_triage.github_issues import GitHubConflict, GitHubError, GitHubIssues
+from tg_triage.issue_format import Issue
+from tg_triage.pipeline import Pipeline
+from tests.helpers import config, message
 from tests import test_published_evidence
-from tests.test_followup_enrichment import IssueAPI
+from tests.test_followup_enrichment import IssueAPI, projection
 from tests.test_gd2_worker import ACTION, APPROVAL, PNGS, bug_plan, good_exchange
 
 REPO = "sandbox/triage"
@@ -59,6 +64,49 @@ class Contracts(unittest.TestCase):
             with self.assertRaises(ValueError):
                 pub.compose(wrong, ACTION, "OBSERVED", URLS)
 
+    def test_split_undoes_only_the_inserted_separator(self):
+        for ending in ("", "  \r\n\n", "\n\n\n"):
+            for evidence in (None, "Evidence\n<!-- tg-evidence:test -->"):
+                draft = "text" + ending + ("\n\n" + evidence if evidence else "")
+                self.assertEqual(split_section(draft), (draft, None, None))
+                body = pub.compose(draft, ACTION, "OBSERVED", URLS, evidence)
+                stripped, section, position = split_section(body)
+                self.assertEqual(stripped, draft)
+                self.assertEqual(body[position:position + len(section)], section)
+                self.assertTrue(section.startswith(pub.START) and section.endswith(pub.END))
+
+    def test_listener_without_evidence_checks_markers_final_size_and_full_readback(self):
+        api = IssueAPI()
+        marker = "<!-- tg:-1:42 -->"
+        original = marker + "\noriginal  \r\n"
+        published = pub.compose(original, ACTION, "OBSERVED", URLS)
+        api.issue = dict(number=47, html_url=f"https://github.com/{REPO}/issues/47",
+                         title="old", body=published, labels=["bug"])
+        draft = Issue("new", marker + "\nnew", ("bug",))
+        github = GitHubIssues(REPO, "offline", opener=api)
+
+        def refresh(issue=draft):
+            return github.refresh_issue(47, pub.digest(original), "old", marker, issue, expected_labels=["bug"])
+
+        for bad in (published + pub.START, published + pub.END, published.replace(pub.END, "")):
+            api.issue["body"] = bad
+            with self.assertRaises(GitHubConflict):
+                refresh()
+        api.issue["body"] = published
+        with self.assertRaises(GitHubConflict):
+            refresh(replace(draft, body=marker.ljust(BODY_MAX_CHARS)))
+        self.assertEqual(api.patches, 0)
+
+        def lost_section(request, timeout):
+            if request.method == "GET" and api.patches:
+                api.issue["body"] = draft.body
+            return api(request, timeout)
+
+        github.opener = lost_section
+        with self.assertRaisesRegex(GitHubError, "readback"):
+            refresh()
+        self.assertEqual(json.loads(api.requests[-2][2])["body"], pub.compose(draft.body, ACTION, "OBSERVED", URLS))
+
     def test_upload_protocol_checks_order_and_clears_session(self):
         cfg = parse_gd2(TABLE)
         with patch.object(pub, "session") as session:
@@ -83,7 +131,7 @@ class Contracts(unittest.TestCase):
             path = Path(folder) / "old.db"
             db = sqlite3.connect(path, isolation_level=None)
             db.execute(w._SCHEMA.replace("'uploaded','published',", "").replace(
-                " uploads TEXT, edit_sha TEXT, published_sha TEXT,", ""))
+                " uploads TEXT, edit_sha TEXT, published_sha TEXT, section_sha TEXT,", ""))
             db.execute(w._CAPTURES)
             db.execute("""INSERT INTO gd2_jobs(repo,issue_number,topic_id,state,result,created_at,updated_at)
                         VALUES(?,47,'topic','captured','pair',1,2)""", (REPO,))
@@ -99,6 +147,20 @@ class Contracts(unittest.TestCase):
                 self.assertEqual(store.open_rows(True)[0]["state"], "uploaded")
             finally:
                 store.close()
+
+    def test_upgrade_keeps_legacy_body_receipt_without_inventing_a_section_digest(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        path = directory / "published.db"
+        db = sqlite3.connect(path, isolation_level=None)
+        db.execute(w._SCHEMA.replace(" section_sha TEXT,", ""))
+        db.execute("""INSERT INTO gd2_jobs(repo,issue_number,topic_id,state,published_sha,created_at,updated_at)
+                      VALUES(?,47,'topic','published','old',1,2)""", (REPO,))
+        db.close()
+        store = w.Gd2Store(path)
+        self.addCleanup(store.close)
+        store.reset(REPO, 47, 3)
+        row = store.get(REPO, 47)
+        self.assertEqual((row["published_sha"], row["section_sha"]), ("old", None))
 
 
 class Publishing(unittest.TestCase):
@@ -130,9 +192,10 @@ class Publishing(unittest.TestCase):
         self.enterContext(patch.object(w.Gd2Worker, "_plan", return_value=ACTION))
         self.log = []
 
-    def worker(self, publish=True):
+    def worker(self, publish=True, **kwargs):
         cfg = replace(self.fixture.config, gd2=replace(self.cfg, publish=publish))
-        worker = w.Gd2Worker(cfg, classifier=None, exchange=good_exchange(self.log))
+        kwargs.setdefault("exchange", good_exchange(self.log))
+        worker = w.Gd2Worker(cfg, classifier=None, **kwargs)
         worker.store = w.Gd2Store(self.cfg.db_path)
         self.addCleanup(worker.store.close)
         return worker
@@ -183,9 +246,133 @@ class Publishing(unittest.TestCase):
         self.assertEqual(self.worker().sweep(), {"published": 1})
         self.assertEqual(self.log.count(("gd2play", "capture")), 1)
 
+    def test_delayed_upload_and_retry_use_fresh_reads_of_the_original_claim(self):
+        now = int(time.time())
+        policy = json.loads(Path(self.cfg.policy_path).read_text())
+        directory = Path(self.cfg.db_path).parent
+        for name in ("claims", "receipts"):
+            (directory / name).mkdir()
+        vault = Mock(regular=Path.read_bytes, POLICIES=[None])
+        vault.export.return_value = PNGS
+        self.enterContext(patch.object(tg_triage, "bug_vault", vault, create=True))
+        self.enterContext(patch.object(bug_actor, "DATA", directory))
+        self.enterContext(patch.object(bug_actor, "sync"))
+        self.enterContext(patch.object(bug_actor.time, "time", lambda: now))
+        reads = []
+
+        def exchange(service, packet):
+            if service == "gd2play":
+                pair = good_exchange(self.log)("gd2store", packet)
+                bug_actor.handle("gd2store", 966, dict(op="put", ticket=packet["ticket"], capture=pair), policy)
+                return dict(status="CAPTURED", files=pair["files"])
+            reads.append(packet)
+            # Real actor deadline, policy, claim and receipt checks. Only the POSIX vault is fake.
+            return bug_actor.handle(service, 994, packet, policy)
+
+        worker = self.worker(False, clock=lambda: now, exchange=exchange)
+        self.assertEqual(worker.sweep(), {"captured": 1})
+        capture = reads[0]["ticket"]
+        now += 300
+        with self.assertRaises(ValueError):
+            bug_actor.handle("gd2store", 994, reads[0], policy)
+        self.upload.side_effect = [TimeoutError(), FILES]
+        worker = self.worker(clock=lambda: now, exchange=exchange)
+        self.assertEqual(worker.sweep(), {"captured": 1})
+        self.assertEqual(reads[1]["ticket"], dict(capture, deadline=now + bug_actor.UPLOAD_READ_SECONDS))
+        overlong = dict(reads[1], ticket=dict(reads[1]["ticket"], deadline=now + 240))
+        with self.assertRaises(ValueError):
+            bug_actor.handle("gd2store", 994, overlong, policy)
+        now = policy["end"] - 5
+        self.assertEqual(worker.sweep(), {"published": 1})
+        self.assertEqual(reads[2]["ticket"], dict(capture, deadline=policy["end"]))
+        self.assertEqual(len(reads), 3)
+        self.assertEqual(worker.store.captures_since(0), 1)
+        self.assertEqual(len(list((directory / "claims").iterdir())), 1)
+        self.assertEqual(worker.store.stored_ticket(worker.store.get(REPO, 47)), capture)
+        for changed in (dict(reads[2], capture_sha="0" * 64),
+                        dict(reads[2], ticket=dict(reads[2]["ticket"], job="1" * 64)),
+                        dict(reads[2], ticket=dict(reads[2]["ticket"], kind="issue"))):
+            with self.assertRaises(ValueError):
+                bug_actor.handle("gd2store", 994, changed, policy)
+        claim, = (directory / "claims").iterdir()
+        claim.write_bytes(b"0" * 64)
+        with self.assertRaises(ValueError):
+            bug_actor.handle("gd2store", 994, reads[2], policy)
+        self.assertEqual(vault.export.call_count, 3)
+
+    def test_two_listener_refreshes_then_recapture_and_external_edit(self):
+        # Isolate the writable Listener fixture from the rest of this class.
+        fixture = test_published_evidence.PublishedEvidenceTests()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        self.cfg = replace(self.cfg, listener_db_path=str(fixture.root / "fixture.sqlite"))
+        # Exercise the default followup path with a sent same-chat confirmation.
+        sender = Mock(side_effect=[500, 501, 502, 503])
+        pipeline = Pipeline(config("live"), fixture.store, Mock(), self.github, notice_sender=sender)
+        followups.send_reserved(fixture.store, sender, fixture.source.chat_id, 42, "issue", "Ticket #47")
+        worker = self.worker()
+        self.assertEqual(worker.sweep(), {"published": 1})
+        original, section, _ = split_section(self.api.issue["body"])
+        self.assertEqual(pub.digest(original), fixture.managed()[1]["body_sha"])
+        self.assertEqual(worker.store.get(REPO, 47)["section_sha"], pub.digest(section))
+
+        def refresh(mid):
+            root, snapshot = fixture.managed()
+            reply = message(mid, text=f"Lỗi vẫn còn trên web app {mid}", sender_id=12, reply_to_id=42)
+            fixture.store.enqueue(reply)
+            fixture.store.enqueue_followup(reply, root)
+            job, = fixture.store.pending_followups()
+            payload = dict(number=47, analysis=projection(key_message_ids=[42, mid]), reply_id=mid,
+                           expected_sha=snapshot["body_sha"], expected_title=snapshot["title"],
+                           expected_labels=snapshot["owned_labels"], materialized=False)
+            fixture.store.save_followup_plan(job, {"action": "update"}, [("refresh", payload)])
+            followups.sweep(pipeline)
+            op, = fixture.store.followup_operations(job)
+            self.assertEqual(sender.call_args.args[1], mid)
+            return op, sender.call_args.args[2]
+
+        for mid in (43, 44):
+            op, result = refresh(mid)
+            self.assertEqual(op["status"], "done", result)
+            self.assertNotIn("có chỉnh sửa ngoài", result)
+            draft = json.loads(op["payload"])["body"]
+            snapshot = fixture.managed()[1]
+            self.assertEqual(snapshot["body_sha"], pub.digest(draft))
+            self.assertNotEqual(draft, original)
+            self.assertEqual(split_section(self.api.issue["body"])[:2], (draft, section))
+            self.assertTrue(self.api.issue["body"].endswith(section + "\n\n" + snapshot["evidence_block"]))
+            self.assertEqual([r[0] for r in self.api.requests[-3:]], ["GET", "PATCH", "GET"])
+
+        before = self.api.issue["body"]
+        worker.store.reset(REPO, 47, time.time())
+        worker.cfg = replace(worker.cfg, max_captures_per_hour=2)
+        replacement = URLS[0].replace("aaaa", "bbbb")
+        self.upload.return_value[0][0] = replacement
+        self.assertEqual(worker.sweep(), {"published": 1})
+        self.assertEqual(self.api.issue["body"], before.replace(URLS[0], replacement))
+        self.api.issue["body"] = self.api.issue["body"].replace("\n", "\nhuman edit\n", 1)
+        op, result = refresh(45)
+        self.assertEqual(op["status"], "conflict")
+        self.assertIn("có chỉnh sửa ngoài", result)
+        self.assertEqual(self.api.patches, 4)
+
+    def test_recapture_refuses_modified_or_missing_section(self):
+        worker = self.worker()
+        self.assertEqual(worker.sweep(), {"published": 1})
+        body = self.api.issue["body"]
+        worker.store.reset(REPO, 47, time.time())
+        worker.cfg = replace(worker.cfg, max_captures_per_hour=2)
+        self.api.issue["body"] = body.replace(URLS[0], "manual")
+        self.assertEqual(worker.sweep(), {"uploaded": 1})
+        self.assertEqual(worker.store.get(REPO, 47)["reason"], "GitHubConflict")
+        self.api.issue["body"] = split_section(body)[0]
+        self.assertEqual(worker.sweep(), {"failed": 1})
+        self.assertEqual(self.api.patches, 1)
+
     def test_operator_recapture_replaces_only_the_previously_verified_section(self):
         worker = self.worker()
         self.assertEqual(worker.sweep(), {"published": 1})
+        self.api.issue["body"] = self.api.issue["body"].replace(pub.START, "human note  \r\n" + pub.START)
         previous = self.api.issue["body"]
         worker.store.reset(REPO, 47, time.time())
         worker.cfg = replace(worker.cfg, max_captures_per_hour=2)

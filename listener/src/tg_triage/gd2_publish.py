@@ -12,15 +12,13 @@ import time
 from . import bug_actor, editor_receipts as e
 from .editor_live import NAMES, UID, _pinned, sandbox_argv
 from .editor_supervisor import UserUnits
+from .gd2_section import END, START, insert_section, split_section
 from .github_issues import GitHubConflict, GitHubError, GitHubIssues, GitHubNotSent
 from .issue_format import Issue
 from .models import LABELS
 from .published_evidence import checked_suffix, digest, prove_snapshot
 from .scenario_drill import measure_list
 from .scenario_enrichment import _opaque
-
-START = "<!-- tg-gd2:start -->"
-END = "<!-- tg-gd2:end -->"
 
 
 def sandbox(cfg, number):
@@ -102,26 +100,33 @@ def _links(assets, files):
     return links
 
 
-def compose(body, plan, verdict, links, evidence=None):
-    """Preserve all surrounding bytes, including the exact terminal Evidence suffix."""
-    checked_suffix(body, evidence)
-    suffix = "\n\n" + evidence if evidence is not None else ""
-    base = body.removesuffix(suffix)
+def _section(plan, verdict, links):
     target, subject, control = (plan[k] for k in ("target_ref", "subject_ref", "control_ref"))
     e.need(all(_opaque(ref) for ref in (target, subject, control)))
     action = {"select_tab": "Chọn thẻ", "filter_local": "Áp dụng bộ lọc"}[plan["action"]]
     conclusion = {"OBSERVED": "vẫn hiển thị", "NOT_OBSERVED": "không còn hiển thị"}[verdict]
     before, after = links
-    section = (f"{START}\n## GĐ2 · Kiểm tra trên Webapp\n\n"
-               f"1. Kiểm tra mục `{subject}` và mục đối chứng `{control}` trong danh sách.\n"
-               f"2. {action} `{target}`.\n"
-               f"3. Đối chiếu hai mục sau thao tác.\n\n"
-               f"![Trước]({before})\n\n![Sau]({after})\n\n"
-               f"**Kết luận** — Mục `{subject}` {conclusion} ({verdict}).\n{END}")
-    if START not in body and END not in body:
-        return base + "\n\n" + section + suffix
-    e.need(body.count(START) == body.count(END) == 1 and 0 <= base.find(START) < base.find(END))
-    return base[:base.index(START)] + section + base[base.index(END) + len(END):] + suffix
+    return (f"{START}\n## GĐ2 · Kiểm tra trên Webapp\n\n"
+            f"1. Kiểm tra mục `{subject}` và mục đối chứng `{control}` trong danh sách.\n"
+            f"2. {action} `{target}`.\n"
+            f"3. Đối chiếu hai mục sau thao tác.\n\n"
+            f"![Trước]({before})\n\n![Sau]({after})\n\n"
+            f"**Kết luận** — Mục `{subject}` {conclusion} ({verdict}).\n{END}")
+
+
+def _compose(body, section, evidence):
+    """Replace in place, including when a human changed whitespace outside the markers."""
+    _, previous, start = split_section(body)
+    if previous is None:
+        return insert_section(body, section, evidence), None
+    checked_suffix(body, evidence)
+    stop = start + len(previous)
+    checked_suffix(body[stop:], evidence)
+    return body[:start] + section + body[stop:], previous
+
+
+def compose(body, plan, verdict, links, evidence=None):
+    return _compose(body, _section(plan, verdict, links), evidence)[0]
 
 
 def _managed(conn, row):
@@ -143,18 +148,18 @@ def _managed(conn, row):
 
 
 class Publisher:
-    def __init__(self, config):
+    def __init__(self, config, *, clock=time.time):
         self.cfg = config.gd2
+        self.clock = clock
         self.github = GitHubIssues(self.cfg.repo, config.gh_token)
 
     def upload(self, conn, row, ticket, exchange, policy):
         _managed(conn, row)
         plan, result = json.loads(row["plan"]), json.loads(row["result"])
-        e.need(row["uploads"] is None and ticket["kind"] == "gd2" and ticket["run"] == result["run"]
-               and ticket["job"] == result["job"] and ticket["policy"] == bug_actor.digest(policy)
+        e.need(row["uploads"] is None and ticket["run"] == result["run"] and ticket["job"] == result["job"]
                and ticket["action"] == {k: plan[k] for k in ("action", "target_ref", "subject_ref", "control_ref")})
         # gd2store owns the private vault. Never read a filesystem path supplied by a job.
-        stored = exchange("gd2store", dict(op="read", ticket=ticket))
+        stored = exchange("gd2store", bug_actor.upload_read(policy, ticket, self.clock()))
         e.need(measure_list(dict(role="owner", action=plan["action"]), stored["sample"]) == row["verdict"])
         assets = _assets(row)
         frames = [base64.b64decode(stored["frames"][name], validate=True) for name in NAMES]
@@ -162,7 +167,7 @@ class Publisher:
             meta = stored["files"][name]
             e.need(meta["sha256"] == asset.digest and meta["size"] == asset.size)
             e.verify_bytes(asset, data)
-        files = upload_pair(self.cfg, row["issue_number"], frames, min(int(time.time()) + 300, policy["end"]))
+        files = upload_pair(self.cfg, row["issue_number"], frames, min(int(self.clock()) + 300, policy["end"]))
         _links(assets, files)
         return dict(repo_id=self.cfg.repo_id, actor=self.cfg.actor, files=files)
 
@@ -180,22 +185,30 @@ class Publisher:
         if (current.get("state") != "open" or "pull_request" in current or current["title"] != snapshot["title"]
                 or labels & LABELS != set(owned) or body.partition("\n")[0] != marker or body.count(marker) != 1):
             raise GitHubConflict("GĐ1 issue identity changed")
-        updated = compose(body, json.loads(row["plan"]), row["verdict"], links, proof.evidence_block if proof else None)
+        section = _section(json.loads(row["plan"]), row["verdict"], links)
+        updated, previous = _compose(body, section, proof.evidence_block if proof else None)
+        section_sha = digest(section)
         if row["edit_sha"] is not None:
             # A lost PATCH response is read-only reconciliation, never a second blind mutation.
             if expected != row["edit_sha"] or updated != body:
                 raise GitHubError("GĐ2 refresh not confirmed")
-            return expected
-        if expected == row["published_sha"]:
-            # Explicit operator recapture. The Listener DB is read-only, so only our own
-            # verified prior PATCH can advance the body SHA. Keep the proven suffix intact.
+            return expected, section_sha
+        if row["published_sha"] is not None:
+            # Older rows have only a full-body receipt. Never adopt an unverified section.
+            if previous is None:
+                raise GitHubConflict("GĐ2 published section missing")
+            if row["section_sha"] is None:
+                if expected != row["published_sha"]:
+                    raise GitHubConflict("GĐ2 legacy publication changed")
+            elif digest(previous) != row["section_sha"]:
+                raise GitHubConflict("GĐ2 published section changed")
             if proof is not None:
-                proof = replace(proof, body_sha=row["published_sha"])
+                proof = replace(proof, body_sha=expected)
                 proof.verify_body(body)
-        elif expected != snapshot["body_sha"] or row["published_sha"] is not None:
+        elif expected != snapshot["body_sha"] or previous is not None:
             raise GitHubConflict("GĐ1 managed body changed")
         if updated == body:
-            return expected
+            return expected, section_sha
         desired = digest(updated)
         store.reserve_edit(row, desired)
         try:
@@ -206,4 +219,4 @@ class Publisher:
             raise
         if type(verified) is not int or verified != number:
             raise GitHubError("GĐ2 refresh not verified")
-        return desired
+        return desired, section_sha

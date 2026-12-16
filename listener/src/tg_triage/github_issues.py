@@ -1,7 +1,6 @@
 """Create an issue once, with fixed labels and safe error messages."""
 
 import json
-import hashlib
 import logging
 import re
 from http import HTTPStatus
@@ -159,26 +158,38 @@ class GitHubIssues:
             current,etag=self._issue_request(number)
         except (GitHubError,BudgetExhausted):
             raise GitHubNotSent('Refresh preflight failed before PATCH') from None
-        digest=hashlib.sha256(current['body'].encode('utf-8')).hexdigest()
         if current.get('state')=='closed':
             raise GitHubConflict('Closed issue cannot be refreshed')
-        if digest!=expected_sha or current['title']!=expected_title or marker not in current['body']:
+        if current['title']!=expected_title or marker not in current['body']:
             raise GitHubConflict('Issue has manual changes or wrong source')
         from .evidence_format import BODY_MAX_CHARS
-        from .published_evidence import PublishedEvidence, PublishedEvidenceError, checked_suffix
+        from .gd2_section import insert_section, split_section
+        from .published_evidence import PublishedEvidence, PublishedEvidenceError, checked_suffix, digest
+        baseline, outgoing = current['body'], issue.body
         try:
-            if len(issue.body)>BODY_MAX_CHARS:
-                raise PublishedEvidenceError('Issue body exceeds the write limit')
+            # Only the Listener owns a section-free snapshot. Body-only writes
+            # by GĐ2 must still match the entire body from their initial GET.
+            section = None
+            if not body_only:
+                baseline, section, _ = split_section(baseline)
+            if digest(baseline) != expected_sha or marker not in baseline:
+                raise GitHubConflict('Issue has manual changes or wrong source')
             if expected_evidence is None:
                 checked_suffix(current['body'])
-                checked_suffix(issue.body)
+                checked_suffix(outgoing)
             elif isinstance(expected_evidence,PublishedEvidence):
                 expected_evidence.binding(self.repo,number,marker)
-                expected_evidence.verify_body(current['body'])
-                expected_evidence.verify_body(issue.body,current=False)
+                expected_evidence.verify_body(baseline)
+                checked_suffix(current['body'], expected_evidence.evidence_block)
+                expected_evidence.verify_body(outgoing,current=False)
                 expected_evidence.require_summary_for_write()
             else:
                 raise PublishedEvidenceError('Invalid refresh Evidence receipt')
+            if section is not None:
+                evidence = expected_evidence.evidence_block if expected_evidence else None
+                outgoing = insert_section(outgoing, section, evidence)
+            if len(outgoing)>BODY_MAX_CHARS:
+                raise PublishedEvidenceError('Issue body exceeds the write limit')
         except PublishedEvidenceError:
             raise GitHubConflict('Published Evidence could not be verified') from None
         labels=[label.get('name') if isinstance(label,dict) else label for label in current.get('labels',[])]
@@ -191,13 +202,13 @@ class GitHubIssues:
             if (current.get('state') != 'open' or 'pull_request' in current or issue.title != expected_title
                     or set(issue.labels) != set(expected_labels)):
                 raise GitHubConflict('Invalid body-only refresh')
-            payload = dict(body=issue.body)
+            payload = dict(body=outgoing)
         else:
-            payload = dict(title=issue.title,body=issue.body,labels=desired)
+            payload = dict(title=issue.title,body=outgoing,labels=desired)
         self._issue_request(number,'PATCH',payload)
         verified,_=self._issue_request(number)
         actual={label.get('name') if isinstance(label,dict) else label for label in verified.get('labels',[])}
-        if (verified['body']!=issue.body or verified['title']!=issue.title or marker not in verified['body']
+        if (verified['body']!=outgoing or verified['title']!=issue.title or marker not in verified['body']
                 or not set(desired)<=actual or body_only and (
                     actual != set(desired) or verified.get('state') != 'open' or 'pull_request' in verified)):
             raise GitHubError('GitHub refresh readback did not verify')

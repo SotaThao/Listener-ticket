@@ -1,6 +1,6 @@
 # Telegram triage — nguồn quy tắc nghiệp vụ duy nhất
 
-**Version**: v1.18.35 · **Updated**: 2026-12-15 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
+**Version**: v1.18.36 · **Updated**: 2026-12-16 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
 
 **Status**: Nguồn nghiệp vụ của code THINKING trong PR #43 theo yêu cầu user. Bản chuẩn hóa trước đó đối chiếu THINKPAD với baseline `9746ef2`; implementation mới thêm controller, journal SQLite và prompt gọn. Kết quả review/test/installed/deploy do controller báo bằng evidence riêng, không suy từ hash tài liệu. Không replay các tin cũ. Chỉ tạo ticket thật trong kiểm thử khi user đã yêu cầu rõ, như luồng đọc hai file và tạo ticket; không tự tạo việc giả.
 
@@ -610,7 +610,11 @@ Bản thử GĐ2 cho QA đối chiếu mã module với vai, màn hình, thao t�
 
 **GĐ2 · Cập nhật ticket Bug của GĐ1.** Mặc định worker riêng chỉ lưu cặp ảnh đã che. Khi bật `publish = true` trong `[gd2]` ở chế độ live, trình duyệt chỉ tải hai ảnh lên kho riêng tư và xác minh từng tệp. Worker lưu cả hai liên kết, mã băm và kích thước trước khi cập nhật nội dung ticket còn mở qua API. Phần GĐ2 ghi các bước kiểm tra, ảnh trước và sau cùng kết quả quan sát. Worker giữ nguyên tiêu đề, nhãn, phần Evidence cuối bài và nội dung ngoài phần GĐ2. Worker không đăng bình luận.
 
-Worker đối chiếu bản ghi GĐ1 theo TG-18 và đọc lại sau khi sửa. Nếu đã lưu liên kết thì lần thử sau dùng lại chúng. Khi chưa rõ kết quả ghi, worker chỉ đọc lại để đối soát. Worker giữ mã băm đã xác minh trong cơ sở dữ liệu riêng để kiểm tra khi người vận hành yêu cầu chụp lại. Cơ sở dữ liệu Listener chỉ được đọc, nên lần làm mới từ GĐ1 vẫn dừng nếu mã băm đã thay đổi. Tùy chọn này không cấp quyền triển khai hay bật dịch vụ.
+Khi làm mới ticket theo TG-18, GĐ1 chỉ so và lưu mã băm nội dung do mình quản lý. GĐ1 giữ nguyên phần GĐ2 trước khối Evidence cuối bài hoặc ở cuối ticket nếu không có Evidence. Nếu nội dung ngoài phần GĐ2 bị sửa, hoặc dấu phân cách bị thiếu một đầu, đảo thứ tự hay lặp lại, GĐ1 dừng cập nhật.
+
+Lần đăng đầu, worker đối chiếu bản ghi GĐ1. Khi người vận hành yêu cầu chụp lại, worker chỉ thay phần GĐ2 nếu mã băm phần này khớp với lần đăng đã xác minh trong cơ sở dữ liệu riêng. Cả hai bên đều đọc lại toàn bộ nội dung sau khi sửa. Khi chưa rõ kết quả ghi, worker chỉ đọc lại để đối soát. Worker chỉ đọc cơ sở dữ liệu Listener.
+
+Mỗi lần tải ảnh lên, worker dùng quyền đọc mới có hiệu lực tối đa 30 giây trong thời gian đã duyệt, chỉ cho đúng cặp ảnh đã xác minh của lần chụp đó. Đọc lại không tốn thêm lượt chụp. Nếu đã lưu liên kết thì lần thử sau dùng lại chúng. Tùy chọn này không cấp quyền triển khai hay bật dịch vụ.
 
 Trước lần gọi model đầu tiên, Listener chọn module có điểm phù hợp, tìm chuỗi trong phạm vi module và đọc các đoạn quanh kết quả tại SHA đã ghim. Bước 1 tìm ứng viên trong cả BE, Webapp và App. Khi ít nhất 50% số từ tiếng Việt trong tin có dấu, từ khóa một tiếng phải khớp dấu và biến thể không dấu của cùng từ khóa trong module bị bỏ qua. Dưới ngưỡng này, bước 1 so khớp theo dạng bỏ dấu. Khi bằng điểm, Listener ưu tiên nền tảng khi tin chỉ nêu một nền tảng, rồi cụm từ khóa khớp dài hơn, sau đó theo thứ tự BE, Webapp, App và mã module. Nếu tìm rỗng và bước 1 chưa bị đánh dấu dở dang, Listener thử đọc tối đa 80 dòng đầu một file chính của module. Khi một đối tượng tìm kiếm gặp `timeout` hoặc `git_failed`, Listener bỏ qua các lần tìm tiếp theo ở đối tượng đó trong bước 1, vẫn tìm ở các đối tượng khác và đọc các kết quả đã có trong giới hạn của bước này. Khi phải cắt bớt dòng để gói bằng chứng vừa giới hạn, Listener dừng các lần đọc tiếp theo ở bước 1. Chỉ những dòng hiện trong bằng chứng gửi model mới được tính là đã đọc và có thể dẫn chứng, áp dụng cho cả router và Codex App Server.
 
@@ -4231,7 +4235,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/followups.py": "87478cc2c8d5e226dc560c065f278284755dc89efe2bc3468ed1eab3dff92fe2",
     "listener/src/tg_triage/gd2_transport.py": "11c128aac97ff372fc0292c62004dd76939c19c0f0a39a58ea7bb87ad28b66fe",
     "listener/src/tg_triage/gd2_webapp.py": "4ee6a219dd4a6811d803a2d2c7f8e957a627c9ee9deee25c6d48d24208499686",
-    "listener/src/tg_triage/github_issues.py": "14f9e64f8bb7ade9f76814ab81448e03c6f423bb937816ec429b94e7ca33351b",
+    "listener/src/tg_triage/github_issues.py": "93f5436c0338fc5475f8b9b7318a3cd3c8702d93de30d50ba8cb4fc8442dc3c4",
     "listener/src/tg_triage/github_projects.py": "6564bca8c6e2647461936595181a6352ef6583ef2e07a0f40faba1f2a9717e3b",
     "listener/src/tg_triage/group_notices.py": "b5a47d444c7a7fcd640c5680cd17af4b20888791e81ca6edcf8a730cdd8495bb",
     "listener/src/tg_triage/ingress_diagnostics.py": "f61db228b7b23e4357c47ec38b3fc915cfa0e9ec2a1eec26071abd897bb4f82a",
@@ -4353,13 +4357,14 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "systemd/tg-triage-code-sync.service": "729ec87556c10a798582b845eecef4d65b91e6bc066155f9a4047f8ccf79c688",
     "systemd/tg-triage-code-sync.timer": "77e8111218a22dafd496a043740cef4a309d2e7d202a71df55ae67c1309c69a2",
     "systemd/tg-triage-codegraph-index.service": "24c53872605964d0497b0f6d3c4dc9c79d5a3f57f728c2b6886222cc50d9cbf2",
-    "listener/src/tg_triage/bug_actor.py": "3c09976f582173f3063ef0f4b00e33519f65e401d6dfca0d6e9db96c5f6537ad",
+    "listener/src/tg_triage/bug_actor.py": "c2d109b3c45026da1a539a65ecf505aa3eea98b26b68f054b527039c08c3069c",
     "listener/src/tg_triage/bug_live.py": "0fede37b88f1e005c6c5fa7348e0fefd32c1d92393914e7dbfd789b14d6ad9dd",
     "listener/src/tg_triage/bug_planner.py": "17f143801d858ed1151fb0a61638c5027422bb9947190a0ef1d3dffd2e1bd0aa",
     "listener/src/tg_triage/bug_vault.py": "dcdc32858eb279eb2ed7ffb1f7253299ff6ead4643bb82eda60e70ceaf9f364f",
     "listener/src/tg_triage/editor_live.py": "419be9edea6b455b223ed8e8739b639a7ec11ace046975a2941f3c54d3257355",
-    "listener/src/tg_triage/gd2_worker.py": "133f64f321a7e23dcedb643ac771d1dd81acf806a59ea1fadfe538b035a6f617",
-    "listener/src/tg_triage/gd2_publish.py": "70ad6d39a7da0fef608e2e21983bf5491a42071cf38efe516119f3e82de64265"
+    "listener/src/tg_triage/gd2_worker.py": "9a6353a91bb95ad7f8f1c76e8b77b456d79152f1d8469dff7bf7d7f68f62edc2",
+    "listener/src/tg_triage/gd2_publish.py": "ac9972326ed85ab00c5640c40044abab1d13ce950cae6d0c78970ed1ec527baf",
+    "listener/src/tg_triage/gd2_section.py": "e68035c7c2cdb1fcefb7552db5198f66caa2213300e44243989ebd91c5bd6d79"
   },
   "legacy_documents": [],
   "related_documents": [
@@ -4385,7 +4390,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
   ],
   "source_kind": "worktree_projection_for_w2_f_review",
   "runtime_fingerprint_algorithm": "sha256 of UTF-8 lines: path, single space, normalized SHA-256, newline; paths sorted",
-  "review_scope": "PM01 #2178 High R5, PM02 High R2 and PM03 High R3 APPROVED tested-source semantics only; PM03 approved checkpoint preserves all24 files including4 untracked files. Reviewed PM03 cumulative normalized patch SHA256 49958fd5971dc62b8e4d6cf85d305f69bd6a84280b918da93faa91a49bcc20c3. Controller frozen source unittest:1650 run,1648 passed,2 skipped,537.600s,exit0; all130 source hashes unchanged before this trace-only refresh. Owner approved lifecycle.md and analysis-status.md ACTIVE v2 on 2026-11-03; roles/preflight remain DRAFT; no real-model quality, installed, complete migration parity, release or live GO claim. P8 follow-up 2026-11-03: independent High approved extractor v2 and three red/green regressions; raw runtime SHA256 e5c24f790dfc04f873942b3c4b12e27d1861c9c266544b8be7b69967ea40c49d. Optional field-example cells are compacted; fixed extraction teaching balances intents and contrasts informational questions with requested work, without changing decision tables, source evidence or 8000-byte/2-call/40-second limits. Configured DeepSeek synthetic canonical routing 24/24 exact outcomes and supplemental early-route outcomes 3/3; strict supplemental raw-fact diagnostic remains failed and disclosed. P8 specified state criterion reviewed separately from full-source, installed, delivery and GO gates. 2026-11-04: ops-only change is incomplete; extension receipt and reply routing remain pending review and implementation. 2026-11-20 #3018: Owner đã chốt nghiệp vụ F7, PR chờ Owner duyệt theo README §8. 2026-12-05 W2-F: TG-34/TG-31 và fingerprint của source worktree đưa vào review Q9. Digest override/pack, bản cài, P3/P4 và Owner GO có hồ sơ riêng. 2026-12-05: Owner yêu cầu hoàn thiện bản live với Evidence tóm tắt. Fingerprint này nhận diện bản đang kiểm thử, chờ duyệt bản phát hành và phiếu GO. 2026-12-05: deadline chung sync 240 giây theo Owner. Kết quả P3 và quyền bật live có biên nhận riêng. Git sync chỉ đọc credential; biên nhận TC-06 ghi lỗi lock trước bản sửa. Sync giữ object nhận được trong pack để tương thích sandbox. O11: bổ sung đúng đường dẫn Git của file seed chứa khóa xác thực đã xác minh. 2026-12-15 PR #63 feature/noissue_bug-live-adapters: GD2 Bug live canary (bug_actor, bug_live, bug_planner, bug_vault, editor_live) plus normal-mode GhCliUploader restore; independent GATE 0b review APPROVED for main-service normal mode; canary readiness reviewed only for B/D. 2026-12-15 feature/noissue_bug-canary-infra: bug E (canary lifecycle confirmation no longer halts), canary units/proxy/grant/provision tools; GATE 0b APPROVED for merge + provisioning, start gated on B1/S1-S3 fixes. 2026-12-15 feature/noissue_gd2-worker: GD2 worker item 1 (separate process, read-only Listener DB, capture only, disabled by default); bug_actor claims per (approval, kind) + gd2 kind; GATE 0b APPROVED. GĐ2 item 2: upload-only editor kind + issue edit",
+  "review_scope": "PM01 #2178 High R5, PM02 High R2 and PM03 High R3 APPROVED tested-source semantics only; PM03 approved checkpoint preserves all24 files including4 untracked files. Reviewed PM03 cumulative normalized patch SHA256 49958fd5971dc62b8e4d6cf85d305f69bd6a84280b918da93faa91a49bcc20c3. Controller frozen source unittest:1650 run,1648 passed,2 skipped,537.600s,exit0; all130 source hashes unchanged before this trace-only refresh. Owner approved lifecycle.md and analysis-status.md ACTIVE v2 on 2026-11-03; roles/preflight remain DRAFT; no real-model quality, installed, complete migration parity, release or live GO claim. P8 follow-up 2026-11-03: independent High approved extractor v2 and three red/green regressions; raw runtime SHA256 e5c24f790dfc04f873942b3c4b12e27d1861c9c266544b8be7b69967ea40c49d. Optional field-example cells are compacted; fixed extraction teaching balances intents and contrasts informational questions with requested work, without changing decision tables, source evidence or 8000-byte/2-call/40-second limits. Configured DeepSeek synthetic canonical routing 24/24 exact outcomes and supplemental early-route outcomes 3/3; strict supplemental raw-fact diagnostic remains failed and disclosed. P8 specified state criterion reviewed separately from full-source, installed, delivery and GO gates. 2026-11-04: ops-only change is incomplete; extension receipt and reply routing remain pending review and implementation. 2026-11-20 #3018: Owner đã chốt nghiệp vụ F7, PR chờ Owner duyệt theo README §8. 2026-12-05 W2-F: TG-34/TG-31 và fingerprint của source worktree đưa vào review Q9. Digest override/pack, bản cài, P3/P4 và Owner GO có hồ sơ riêng. 2026-12-05: Owner yêu cầu hoàn thiện bản live với Evidence tóm tắt. Fingerprint này nhận diện bản đang kiểm thử, chờ duyệt bản phát hành và phiếu GO. 2026-12-05: deadline chung sync 240 giây theo Owner. Kết quả P3 và quyền bật live có biên nhận riêng. Git sync chỉ đọc credential; biên nhận TC-06 ghi lỗi lock trước bản sửa. Sync giữ object nhận được trong pack để tương thích sandbox. O11: bổ sung đúng đường dẫn Git của file seed chứa khóa xác thực đã xác minh. 2026-12-15 PR #63 feature/noissue_bug-live-adapters: GD2 Bug live canary (bug_actor, bug_live, bug_planner, bug_vault, editor_live) plus normal-mode GhCliUploader restore; independent GATE 0b review APPROVED for main-service normal mode; canary readiness reviewed only for B/D. 2026-12-15 feature/noissue_bug-canary-infra: bug E (canary lifecycle confirmation no longer halts), canary units/proxy/grant/provision tools; GATE 0b APPROVED for merge + provisioning, start gated on B1/S1-S3 fixes. 2026-12-15 feature/noissue_gd2-worker: GD2 worker item 1 (separate process, read-only Listener DB, capture only, disabled by default); bug_actor claims per (approval, kind) + gd2 kind; GATE 0b APPROVED. GĐ2 item 2: upload-only editor kind + issue edit GĐ2: GĐ1 refresh preserves GĐ2 section; fresh upload ticket",
   "changed_rule_hashes": {
     "listener/rules/channels.md": "bc21ed66d7b57f515c16b15590aadc8b9cbddb1c2d5d90c7c48f5b726846f6ff",
     "listener/rules/questions.md": "7b1e1bd94b12184fa1c210d0033c1eb744dcf34114a759c5873b82fd0738e38a",
@@ -4394,7 +4399,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/rules/readiness.md": "ed17d39ed8b7d21f3fd0a652dbd74d82a3d38757503f1501be75b60b6ef06e8c",
     "listener/rules/examples.md": "29a7645b677ad3ca80e55f9df9ea1013cf6ecf94da1be5a00edff2706d1ecaee"
   },
-  "runtime_fingerprint": "916049efb8bc6919cab0019da84f2dd9ead22f8036c9c037f3fb06c5369693ee"
+  "runtime_fingerprint": "093c0db9d4ed6200facfadfcdf5a5c8a27dd9624d1b130cc5192695971851280"
 }
 ```
 
@@ -4437,6 +4442,7 @@ flowchart TD
 
 | Version | Ngày giờ (Asia/Saigon) | Tác giả | Thay đổi |
 |---|---|---|---|
+| v1.18.36 | 2026-12-16 | Codex / owner AlexChu | TG-18, TG-34. GĐ1 giữ nguyên phần GĐ2 khi làm mới ticket. GĐ2 xác minh riêng phần đã đăng và dùng quyền đọc mới khi thử tải lại ảnh. |
 | v1.18.35 | 2026-12-15 | Codex / owner AlexChu | TG-34. Nối một Bug và một lần bổ sung trong môi trường mô phỏng. Hiển thị lý do chờ trong Admin. |
 | v1.18.34 | 2026-12-15 | Codex / owner AlexChu | TG-24 và TG-25. Ghi nhận cách xử lý khi mất liên lạc với trình soạn thảo trong bản thử. |
 | v1.18.33 | 2026-12-15 | Codex / owner AlexChu | TG-24, 25, 34. Đối chiếu ảnh bổ sung, hạn mức và điều kiện chuyển bảng trong bản thử trước T5. |

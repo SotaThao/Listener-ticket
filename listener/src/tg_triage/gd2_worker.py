@@ -36,7 +36,7 @@ _SCHEMA = """CREATE TABLE IF NOT EXISTS gd2_jobs(
     attempts INTEGER NOT NULL DEFAULT 0, claims INTEGER NOT NULL DEFAULT 0, reason TEXT,
     plan TEXT, result TEXT, verdict TEXT CHECK(verdict IS NULL OR verdict IN ('OBSERVED','NOT_OBSERVED')),
     before_sha TEXT, after_sha TEXT,
-    created_at REAL NOT NULL, updated_at REAL NOT NULL, uploads TEXT, edit_sha TEXT, published_sha TEXT,
+    created_at REAL NOT NULL, updated_at REAL NOT NULL, uploads TEXT, edit_sha TEXT, published_sha TEXT, section_sha TEXT,
     PRIMARY KEY(repo, issue_number))"""
 # Append-only: every capture START is a row, so retries count toward the hourly cap and the ticket/run
 # are durable before the browser runs (a retry can read back a pair that was stored after a timeout).
@@ -107,6 +107,8 @@ class Gd2Store:
                     SELECT repo,issue_number,topic_id,state,attempts,claims,reason,plan,result,verdict,
                            before_sha,after_sha,created_at,updated_at FROM gd2_jobs_v1""")
                 self.db.execute("DROP TABLE gd2_jobs_v1")
+        if "section_sha" not in {r[1] for r in self.db.execute("PRAGMA table_info(gd2_jobs)")}:
+            self.db.execute("ALTER TABLE gd2_jobs ADD COLUMN section_sha TEXT")
         self.db.execute(_CAPTURES)
 
     def close(self):
@@ -126,7 +128,7 @@ class Gd2Store:
                                states).fetchall()
 
     def reset(self, repo, number, now):
-        """Operator recapture keeps the last verified body digest for guarded replacement."""
+        """Operator recapture keeps both verified publication digests for guarded replacement."""
         self.db.execute("""UPDATE gd2_jobs SET state='queued',attempts=0,reason=NULL,plan=NULL,result=NULL,verdict=NULL,
             before_sha=NULL,after_sha=NULL,uploads=NULL,edit_sha=NULL,updated_at=?
             WHERE repo=? AND issue_number=?""", (now, repo, number))
@@ -323,7 +325,7 @@ class Gd2Worker:
             if not self.cfg.enabled or self.cfg.repo != config.gh_repo or config.mode != "live":
                 raise ConfigError("gd2.publish requires a live worker and gd2.repo matching GH_REPO")
             from .gd2_publish import Publisher
-            self.publisher = Publisher(config)
+            self.publisher = Publisher(config, clock=self.clock)
 
     def _policy(self):
         policy = json.loads(Path(self.cfg.policy_path).read_bytes())
@@ -396,8 +398,9 @@ class Gd2Worker:
                         uploads = self.publisher.upload(conn, row, ticket, self.exchange, policy)
                         self.store.advance(repo, number, stage, "uploaded", self.clock(), uploads=json.dumps(uploads))
                     else:
-                        verified = self.publisher.edit(conn, row, self.store)
-                        self.store.advance(repo, number, stage, "published", self.clock(), published_sha=verified)
+                        verified, section_sha = self.publisher.edit(conn, row, self.store)
+                        self.store.advance(repo, number, stage, "published", self.clock(),
+                                           published_sha=verified, section_sha=section_sha)
                 except Exception as exc:
                     self.store.fail_attempt(repo, number, limit, type(exc).__name__, self.clock())
                     raise

@@ -19,6 +19,7 @@ DATA = Path("/data/agentfleet/gd2-evidence/bug-canary")
 VAULT = DATA / "pairs"
 UIDS = {"gd2play": 966, "gd2store": 967}
 LIMIT = 1 << 20
+UPLOAD_READ_SECONDS = 30
 
 
 def need(ok):
@@ -60,6 +61,18 @@ def checked(policy, ticket):
     return view
 
 
+def upload_read(policy, capture, now):
+    """Renew only the read deadline, pinning the original single-use capture claim."""
+    need(capture["kind"] == "gd2" and capture["approval"] == policy["approval"]
+         and capture["policy"] == digest(policy) and policy["start"] <= now < policy["end"])
+    ticket = dict(capture, deadline=min(int(now) + UPLOAD_READ_SECONDS, policy["end"]))
+    return dict(op="read", ticket=ticket, capture_sha=digest(capture))
+
+
+def _claim_path(folder, ticket):
+    return folder / (ticket["approval"] + "-" + ticket["kind"] + "-" + ticket["job"])
+
+
 def claim(folder, ticket, policy):
     # Immutable single-use receipt per (approval, kind, job), including when interrupted before a
     # response. Budgets are per (approval, kind): the Listener's "issue" and "append" kinds stay at one
@@ -72,7 +85,7 @@ def claim(folder, ticket, policy):
     stem = ticket["approval"] + "-" + ticket["kind"]
     used = sum(1 for item in folder.iterdir() if item.name == stem or item.name.startswith(stem + "-"))
     need(used < limit)
-    with (folder / (stem + "-" + ticket["job"])).open("xb") as out:
+    with _claim_path(folder, ticket).open("xb") as out:
         out.write(digest(ticket).encode())
         out.flush()
         os.fsync(out.fileno())
@@ -143,9 +156,17 @@ def handle(name, uid, packet, policy):
             os.fsync(out.fileno())
         sync(DATA / "receipts")
         return dict(files=meta)
-    need(uid == 994 and op == "read" and set(packet) == {"ticket", "op"})
+    need(uid == 994 and op == "read" and set(packet) in ({"ticket", "op"}, {"ticket", "op", "capture_sha"}))
     record = json.loads(vault.regular(DATA / "receipts" / run), object_pairs_hook=_pairs)
-    need(record["ticket"] == ticket)
+    if "capture_sha" in packet:
+        # checked() validated the live policy and fresh deadline. Bind every other
+        # field to the stored receipt and its original claim, without claiming again.
+        need(ticket["kind"] == "gd2" and ticket["deadline"] <= time.time() + UPLOAD_READ_SECONDS
+             and ticket == dict(record["ticket"], deadline=ticket["deadline"])
+             and packet["capture_sha"] == digest(record["ticket"])
+             and vault.regular(_claim_path(DATA / "claims", ticket)) == packet["capture_sha"].encode())
+    else:
+        need(record["ticket"] == ticket)
     raw = vault.export(VAULT, run, record["files"])
     vault.validate(raw, record["files"])
     return dict(files=record["files"], sample=record["sample"],
