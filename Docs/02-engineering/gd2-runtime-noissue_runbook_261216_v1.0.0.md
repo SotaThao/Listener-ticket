@@ -2,9 +2,9 @@
 
 ## Owner inputs
 
-Use the reviewed checkout and complete Listener wheel stage from the **same commit**. Stop an existing GĐ2 stack before upgrades. Redeploy **gd2store together with the worker** because the upload read packet carries `capture_sha`. The main venv must include Pillow for gd2store. The main Listener needs working Code Repro clones, Knowledge, the Codex App Server socket (four slots, keep one for GĐ2), and live GitHub credentials for the approved private repo.
+Use the reviewed checkout and complete Listener wheel stage from the **same commit**. Stop an existing GĐ2 stack before upgrades. Redeploy **gd2store together with the worker** because the upload read packet carries `capture_sha`. Install the declared Pillow wheel from the trusted offline cache in the main venv before running the deploy driver. Retain a copy of the previous venv for rollback. The main Listener needs working Code Repro clones, Knowledge, the Codex App Server socket (four slots, keep one for GĐ2), and live GitHub credentials for the approved private repo.
 
-On the Owner workstation, copy [export_state.mjs](../../deploy/gd2/export_state.mjs) into a private directory with Playwright and Chromium installed. Run each command separately and sign in manually. Use the **same company GitHub account** twice in fresh contexts, then the approved Nexora owner account.
+For gw-01 acceptance use a separate, interactive session on the gateway. In the approved environment, copy [export_state.mjs](../../deploy/gd2/export_state.mjs) into a private directory with Playwright and Chromium installed. Run each command separately and sign in manually. Use the **same company GitHub account** twice in fresh contexts, then the approved Nexora owner account.
 
 ```sh
 node export_state.mjs --target github --out qa.json
@@ -18,6 +18,10 @@ Transfer the three exports securely into root-only `/run/gd2-input` (0700, files
 - `actions.json` is a list of 1–32 matching actions. Each has `action` (`select_tab` or `filter_local`), distinct `target_ref`, `subject_ref`, `control_ref` and a repo-relative Webapp source `path`. Keep the same approved policy through capture and upload. Changing its digest invalidates existing tickets.
 
 **Issue a fresh approval for cutover.** Play claims moved from `/var/lib/gd2play/bug` to `/var/lib/gd2play/claims`. Under `/data/agentfleet/gd2-evidence`, store claims and receipts moved from `bug-canary` to `worker`. The new directories cannot account for old approvals. Install rejects an ID already used in either new claim directory or the new receipts. Keep old receipts intact. Use `start` to resume an existing approved run.
+
+## Bug intake and planning
+
+Use a fresh approval before new messages arrive. Set `max_jobs` to the approved total including retries. Discovery checks the current Telegram group policy, creation and publication times and a successful Code Repro run. The Listener records only Bug plans when both switches are enabled in live mode. Restart it after changing the intake switch. The worker uses the configured model provider and the Knowledge catalog. It reads a reviewed subset of the BE `test-generator` skill at the pinned commit. A skill digest change requires review. Git proof comes from the selected Webapp file. Codegraph observations are optional hints. Verify the skill commit, hash, line numbers, knowledge SHA and source citation in the worker plan before authorizing publication. A stale binding requires operator reconciliation.
 
 ## Deploy and capture
 
@@ -67,6 +71,8 @@ Copy and uncomment only [the example's gd2 table](../../config/listener.example.
 ```sh
 gd2 install-state --qa "$IN/qa.json" --writer "$IN/writer.json" --nexora "$IN/nexora.json"
 # Edit [gd2] now to enabled = true and publish = false.
+# Restart the Listener to record fresh Bug plans, including subsequent clarifications.
+systemctl restart tg-triage.service
 gd2 start --actors-only
 gd2 start
 gd2 status
@@ -93,3 +99,5 @@ Run `gd2 rollback` and set both flags false. Rollback attempts all three tmpfs d
 2026-12-16 12:35 ICT · Review fixes for private bwrap, model lock, isolation and credential removal.
 
 2026-12-16 12:15 ICT · v1.0.0 · Initial GĐ2 worker rollout and rollback.
+
+2026-12-16 ICT · v1.0.1 · Clarify intake activation, dependencies, claim budget and planning provenance.

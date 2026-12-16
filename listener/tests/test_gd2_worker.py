@@ -55,6 +55,8 @@ def make_listener_db(path, rows):
     for job, issue, outcome, status, runtime in rows:
         db.execute("UPDATE code_repro_runs SET issue_number=?,repo=? WHERE job_id=?", (issue, REPO, job))
         db.execute("UPDATE code_repro_jobs SET runtime_required=? WHERE job_id=?", (runtime, job))
+    db.execute("UPDATE code_repro_runs SET published_at=finished_at WHERE issue_number IS NOT NULL")
+    db.execute("UPDATE rules_creation_intents SET state='done',write_kind='create'")
     db.execute("COMMIT")
     db.close()
 
@@ -125,7 +127,7 @@ class WorkerCase(unittest.TestCase):
                                          ("j3", 13, "failed", "done", 0), ("j4", 14, "ok", "queued", 0),
                                          ("j5", 15, "ok", "done", 1), ("j6", 16, "ok", "done", 0)])
         self.now = time.time()
-        policy = dict(approval=APPROVAL, start=int(self.now) - 100, end=int(self.now) + 100000,
+        policy = dict(approval=APPROVAL, start=int(NOW.timestamp()) - 100, end=int(self.now) + 100000, max_jobs=20,
                       views=[dict(action=ACTION, path="src/dashboard/x.tsx")])
         (self.dir / "policy.json").write_text(json.dumps(policy))
         (self.dir / "actions.json").write_text(json.dumps([dict(ACTION, path="src/dashboard/x.tsx"),
@@ -133,7 +135,8 @@ class WorkerCase(unittest.TestCase):
         self.gd2 = Gd2Config(enabled=True, db_path=str(self.dir / "gd2.sqlite3"), listener_db_path=self.listener,
                              policy_path=str(self.dir / "policy.json"), actions_path=str(self.dir / "actions.json"),
                              poll_seconds=1, max_attempts=2, max_captures_per_hour=10)
-        self.config = replace(config(), gh_repo=REPO, gd2=self.gd2)
+        self.config = replace(config(), gh_repo=REPO, gd2=self.gd2,
+                              telegram=replace(config().telegram, chat_ids=(-1,)))
         plans = {"topic:j1": bug_plan("topic:j1"), "topic:j2": bug_plan("topic:j2"),
                  "topic:j3": bug_plan("topic:j3"), "topic:j4": bug_plan("topic:j4"),
                  "topic:j5": bug_plan("topic:j5"), "topic:j6": bug_plan("topic:j6", "task")}

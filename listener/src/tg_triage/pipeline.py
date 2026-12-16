@@ -314,8 +314,12 @@ class Pipeline:
             if rules_snapshot is None:
                 raise ValueError('rules snapshot required')
             from .rules_pending_store import RulesHalt, RulesPendingStore
-            self.rules_pending = RulesPendingStore(store, scenario_plans=scenario_plans)
-            self.rules_pending.bug_only = bug_trial is not None or bug_live is not None
+            # Persist Bug facts on the normal Listener, using the existing intake journal.
+            # A recording flag does not authorize a capture, upload or ticket edit.
+            record_bugs = (config.mode == "live" and config.code_repro.enabled
+                           and getattr(config, "gd2_raw", {}).get("enabled") is True)
+            self.rules_pending = RulesPendingStore(store, scenario_plans=scenario_plans or record_bugs)
+            self.rules_pending.bug_only = record_bugs or bug_trial is not None or bug_live is not None
             if self.rules_pending.unresolved_ambiguity():
                 raise RulesHalt('unresolved ambiguous operation; Owner inspection required')
         self.store = store

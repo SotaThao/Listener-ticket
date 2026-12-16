@@ -147,7 +147,7 @@ class Contracts(unittest.TestCase):
                     return dict(files=FILES)
                 self.fail(op)
             process.call.side_effect = call
-            self.assertEqual(pub.upload_pair(cfg, 47, list(PNGS.values()), 123), FILES)
+            self.assertEqual(pub.upload_pair(cfg, 47, list(PNGS.values()), int(time.time()) + 300, check=lambda: True), FILES)
             self.assertEqual([c.args[0] for c in process.call.call_args_list], ["open", "attach", "attach", "finish"])
             session.return_value.__exit__.assert_called_once()
 
@@ -200,7 +200,7 @@ class Publishing(unittest.TestCase):
     def setUp(self):
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         now = int(time.time())
-        policy = dict(approval=APPROVAL, start=now - 60, end=now + 3600, views=[dict(action=ACTION)])
+        policy = dict(approval=APPROVAL, start=1, end=now + 3600, max_jobs=2, views=[dict(action=ACTION)])
         (directory / "policy").write_text(json.dumps(policy))
         (directory / "actions").write_text(json.dumps([dict(ACTION, path="src/tab.tsx")]))
         self.cfg = parse_gd2(dict(TABLE, policy_path=str(directory / "policy"), actions_path=str(directory / "actions"),
@@ -211,10 +211,13 @@ class Publishing(unittest.TestCase):
         self.api.issue["state"] = "open"
         self.api.issue["labels"].append("team-label")
         self.github = GitHubIssues(REPO, "offline", opener=self.api)
+        self.enterContext(patch.object(self.github, "authenticated_comment_author", return_value=TABLE["actor"]))
+        self.enterContext(patch.object(self.github, "private_creation_destination_verified", return_value=True))
         self.constructor = self.enterContext(patch.object(pub, "GitHubIssues", return_value=self.github))
         self.upload = self.enterContext(patch.object(pub, "upload_pair", return_value=copy.deepcopy(FILES)))
         self.enterContext(patch.object(w, "latest_plan", side_effect=lambda conn, topic: bug_plan(topic)))
-        self.enterContext(patch.object(w.Gd2Worker, "_plan", return_value=ACTION))
+        self.enterContext(patch.object(w.Gd2Worker, "_plan", return_value=dict(
+            ACTION, source_path="src/tab.tsx", binding_digest=bug_plan(self.fixture.topic)["binding_digest"])))
         self.log = []
 
     def worker(self, publish=True, **kwargs):
@@ -230,7 +233,8 @@ class Publishing(unittest.TestCase):
         original = copy.deepcopy(self.api.issue)
         block = self.fixture.managed()[1]["evidence_block"]
         seen = []
-        def upload(cfg, number, frames, deadline):
+        def upload(cfg, number, frames, deadline, *, check):
+            self.assertTrue(check())
             seen.append(worker.store.get(REPO, number)["state"])
             self.assertEqual(frames, list(PNGS.values()))
             return FILES

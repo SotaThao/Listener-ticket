@@ -129,7 +129,7 @@ def handle(name, uid, packet, policy):
     view = checked(policy, ticket)
     op = packet["op"]
     if name == "gd2play":
-        need(uid == 994 and op == "capture" and set(packet) == {"ticket", "op"})
+        need(uid == 994 and ticket["kind"] == "gd2" and op == "capture" and set(packet) == {"ticket", "op"})
         claim(Path("/var/lib/gd2play/claims"), ticket, policy)
         capture = browser(ticket, view)
         checked(policy, ticket)
