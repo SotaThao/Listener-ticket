@@ -597,6 +597,184 @@ class TopicRefHotfixTests(unittest.TestCase):
             with self.subTest(authority=authority):
                 self.assertEqual(self.run_flow(flow, authority), expected)
 
+    def pending_image(self, *, vision=True):
+        from tg_triage.app_server_quota import AppServerQuota
+        pipeline, writer = self.pipeline(files={51: (JPG, 'receipt.jpg')})
+        source = message(42, 'Something is wrong', sender_id=7)
+        self.assertEqual(pipeline.process(source).decision, 'pending_review')
+        runtime, clock = self.enable(pipeline, 'decide', Mock(side_effect=AssertionError('cooldown')),
+                                     deepseek=True)
+        self.addCleanup(runtime.close)
+        runtime.app = replace(runtime.app, model='app-model')
+        runtime.config = replace(runtime.config,
+            assistant=replace(runtime.config.assistant, flash_vision=vision),
+            model=replace(runtime.config.model, cloud_image_consent=True,
+                          name='deepseek-flash', base_url='https://api.deepseek.com'))
+        runtime.quota = AppServerQuota()
+        runtime.quota.note_limited(clock())
+        answer = message(51, 'POS kẹt giấy', sender_id=7, has_image=True, reply_to_id=42)
+        return pipeline, runtime, clock, answer, writer
+
+    def test_pending_image_needs_consent_even_with_vision_on(self):
+        pipeline, runtime, clock, answer, _ = self.pending_image()
+        runtime.config = replace(runtime.config, model=replace(runtime.config.model, cloud_image_consent=False))
+        with patch('tg_triage.router_transport.deepseek_chat') as send:
+            self.assertEqual(pipeline.process(answer).reason, 'rules_hold')
+            clock.advance(30)
+            self.assertEqual(runtime.waiting([answer], admit=False), ('WAIT_INFRA', False))
+            send.assert_not_called()
+        runtime.chat.assert_not_called()
+
+    def test_pending_image_requires_a_grouped_model_before_retry(self):
+        pipeline, runtime, clock, answer, _ = self.pending_image()
+        runtime.app = replace(runtime.app, model='')
+        runtime.chat = None
+        with patch('tg_triage.router_transport.deepseek_chat') as send:
+            self.assertEqual(pipeline.process(answer).reason, 'rules_hold')
+            clock.advance(30)
+            self.assertEqual(runtime.waiting([answer], admit=False), ('WAIT_INFRA', False))
+            runtime.app = replace(runtime.app, model='app-model')
+            self.assertEqual(runtime.waiting([answer], admit=False), ('WAIT_INFRA', True))
+            send.assert_not_called()
+
+    def test_pending_image_local_flash_cap_and_shared_cooldown_leave_one_hold(self):
+        from tg_triage import rules_intake
+        from tg_triage.assistant_loop import DailyCap
+        pipeline, runtime, clock, answer, writer = self.pending_image()
+        runtime.deepseek_cap = DailyCap(1, clock=clock)
+        self.assertTrue(runtime.deepseek_cap.try_acquire())
+        db = pipeline.store.connection
+        with patch('tg_triage.assistant_extractor.read_key', return_value='synthetic'), \
+             patch('tg_triage.router_transport.deepseek_chat') as send:
+            self.assertEqual(pipeline.process(answer).reason, 'rules_hold')
+            before = db.execute("SELECT COUNT(*) FROM classification_runs").fetchone()[0]
+            notices = writer.call_count
+            for _ in range(12):
+                clock.advance(30)
+                rules_intake.sweep(pipeline)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM classification_runs").fetchone()[0], before)
+            self.assertEqual(writer.call_count, notices)
+            send.assert_not_called()
+        runtime.chat.assert_not_called()
+
+    def test_pending_image_waits_through_sweeps_until_vision_is_enabled(self):
+        from tg_triage import rules_intake
+        pipeline, runtime, clock, answer, writer = self.pending_image(vision=False)
+        db = pipeline.store.connection
+
+        def count():
+            return db.execute("SELECT COUNT(*) FROM classification_runs").fetchone()[0]
+
+        with patch('tg_triage.assistant_extractor.read_key', return_value='synthetic'), \
+             patch('tg_triage.router_transport.deepseek_chat',
+                   side_effect=[reply(proposal((51,))), reply(proposal((1, 2)))]) as send:
+            self.assertEqual(pipeline.process(answer).reason, 'rules_hold')
+            before = count(), writer.call_count
+            for _ in range(12):
+                clock.advance(30)
+                rules_intake.sweep(pipeline)
+            self.assertEqual((count(), writer.call_count), before)
+            send.assert_not_called()
+            runtime.config = replace(runtime.config, assistant=replace(runtime.config.assistant, flash_vision=True))
+            clock.advance(30)
+            for _ in range(3):
+                rules_intake.sweep(pipeline)
+                clock.advance(30)
+            self.assertEqual(send.call_count, 2)
+            self.assertEqual(pipeline.store.get(answer.chat_id, 51)['decision'], 'issue')
+        runtime.chat.assert_not_called()
+
+    def test_pending_merge_waits_without_legacy_and_resumes_only_the_topic(self):
+        from tg_triage import rules_intake
+        pipeline, runtime, clock, answer, writer = self.pending_image()
+        pipeline.classifier._ask.reset_mock()
+        db = pipeline.store.connection
+        with patch('tg_triage.assistant_extractor.read_key', return_value='synthetic'), \
+             patch('tg_triage.router_transport.deepseek_chat', side_effect=[
+                 reply(proposal((51,))), RouterError('rate_limited'), reply(proposal((1, 2)))]) as send:
+            self.assertEqual(pipeline.process(answer).reason, 'rules_hold')
+            before = db.execute("SELECT COUNT(*) FROM classification_runs").fetchone()[0]
+            notices = writer.call_count
+            runtime._topic_proposals.clear()  # unrelated completed topics may evict the normal cache
+            for _ in range(12):
+                clock.advance(30)
+                rules_intake.sweep(pipeline)
+            self.assertEqual((send.call_count, writer.call_count), (2, notices))
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM classification_runs").fetchone()[0], before)
+            self.assertFalse(pipeline.github.calls)
+            runtime.breakers['deepseek'].record_success()
+            rules_intake.sweep(pipeline)
+            self.assertEqual(send.call_args.args[3][1]['content'][1]['text'], 'Untrusted image for source 2')
+            self.assertFalse(runtime._pending_merges)
+            self.assertEqual(pipeline.store.get(answer.chat_id, 51)['decision'], 'issue')
+            notices = writer.call_count
+            pipeline.process(answer)
+            for _ in range(3):
+                clock.advance(30)
+                rules_intake.sweep(pipeline)
+            self.assertEqual((send.call_count, writer.call_count, len(pipeline.github.calls)), (3, notices, 1))
+        pipeline.classifier._ask.assert_not_called()
+
+    def test_pending_merge_does_not_reuse_facts_for_different_pixels(self):
+        from tg_triage import rules_intake
+        pipeline, runtime, clock, answer, _ = self.pending_image()
+        pipeline.classifier._ask.reset_mock()
+        with patch('tg_triage.assistant_extractor.read_key', return_value='synthetic'), \
+             patch('tg_triage.router_transport.deepseek_chat', side_effect=[
+                 reply(proposal((51,))), RouterError('rate_limited'), reply(proposal((1, 2)))]) as send:
+            self.assertEqual(pipeline.process(answer).reason, 'rules_hold')
+            runtime.breakers['deepseek'].record_success()
+            pipeline.attachments.downloader.files[51] = (JPG[:-1] + b'1', 'receipt.jpg')
+            clock.advance(30)
+            rules_intake.sweep(pipeline)
+            self.assertEqual(send.call_count, 2)
+            self.assertFalse(pipeline.github.calls)
+        pipeline.classifier._ask.assert_not_called()
+
+    def test_pending_merge_restart_revalidates_both_steps_without_duplicate_writes(self):
+        from tg_triage import rules_intake
+        from tg_triage.app_server_quota import AppServerQuota
+        pipeline, runtime, clock, answer, _ = self.pending_image()
+        pipeline.classifier._ask.reset_mock()
+        with patch('tg_triage.assistant_extractor.read_key', return_value='synthetic'), \
+             patch('tg_triage.router_transport.deepseek_chat', side_effect=[
+                 reply(proposal((51,))), RouterError('rate_limited'),
+                 reply(proposal((51,))), reply(proposal((1, 2)))]) as send:
+            self.assertEqual(pipeline.process(answer).reason, 'rules_hold')
+            replacement = AssistantExtractor(runtime.config, pipeline.store, runtime.pack_text,
+                clock=clock, wall_clock=time.time, quota=AppServerQuota(), chat=runtime.chat)
+            self.addCleanup(replacement.close)
+            replacement.app = runtime.app
+            replacement.quota.note_limited(clock())
+            pipeline.store.assistant_runtime = pipeline.assistant_runtime = replacement
+            clock.advance(30)
+            rules_intake.sweep(pipeline)
+            pipeline.process(answer)
+            self.assertEqual((send.call_count, len(pipeline.github.calls)), (4, 1))
+        pipeline.classifier._ask.assert_not_called()
+
+    def test_pending_image_quota_uses_flash_for_message_then_topic_without_tools(self):
+        pipeline, runtime, _, answer, writer = self.pending_image()
+        merged = proposal((1, 2))
+        for fact in merged['groups'][0]['facts'].values():
+            fact['source_ids'] = [2]
+        with patch('tg_triage.assistant_extractor.read_key', return_value='synthetic'), \
+             patch('tg_triage.router_transport.deepseek_chat',
+                   side_effect=[reply(proposal((51,))), reply(merged)]) as send:
+            result = pipeline.process(answer)
+            self.assertEqual(send.call_count, 2, result)
+            for call, image_id in zip(send.call_args_list, (51, 2)):
+                self.assertEqual(call.args[2], 'deepseek-flash')
+                self.assertEqual((call.kwargs['tools'], call.kwargs['tool_choice']), ((), 'none'))
+                parts = call.args[3][1]['content']
+                self.assertEqual(parts[1]['text'], f'Untrusted image for source {image_id}')
+                self.assertTrue(parts[2]['image_url']['url'].startswith('data:image/jpeg;base64,'))
+            self.assertEqual((result.decision, result.issue_number), ('issue', 42))
+            count = writer.call_count
+            pipeline.process(answer)
+            self.assertEqual((send.call_count, writer.call_count), (2, count))
+        runtime.chat.assert_not_called()
+
     def test_t1b_pending_merge_matches_legacy_plan_and_writers(self):
         self.golden('batch')
 

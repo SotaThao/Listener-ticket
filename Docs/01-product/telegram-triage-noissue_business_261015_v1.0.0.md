@@ -517,9 +517,17 @@ Provider local/hosted theo cấu hình. Cloud text cần consent và redact; clo
 
 **Phân loại bằng Assistant qua Codex App Server (PR-2).** Khi đã cấu hình `[assistant.app_server].model`, Assistant gọi OpenAI qua App Server bằng tài khoản OAuth Codex của bot. Phạm vi gửi gồm nội dung tin, ngữ cảnh quyết định và kết quả công cụ được phép đọc của ca. Phần chữ được che theo bộ lọc hiện có và chỉ gửi khi có `model.cloud_consent`. Ảnh cần thêm `model.cloud_image_consent` và toàn bộ ảnh phải vừa giới hạn của adapter. Khi App Server hết hạn mức, ở luồng quyết định Admin có thể chọn riêng **DeepSeek Flash** cho tin chữ và **DeepSeek Flash Vision** cho tin có ảnh, hoặc chọn **Chờ App Server**. Cả hai dùng kết nối `deepseek-flash`. Flash Vision chỉ nhận đủ ảnh của ca, tối đa 4 ảnh, khi có cả hai quyền gửi dữ liệu. Lỗi từ chối nội dung, lỗi khác và phản hồi dở dang không kích hoạt Flash Vision. Các model DeepSeek khác giữ cách dự phòng cho chữ như trước. Các luồng `propose`, `shadow` và `topic_ref` dùng hợp đồng dữ kiện nhóm. Assistant không gọi 9router.
 
+Khi một tin báo lỗi độc lập đã nêu dấu hiệu về đối tượng và hiện tượng nhưng Assistant trả `NEED_INFO` theo R12 cho hai trường này, Listener dùng tối đa một lượt kiểm lại trong ngân sách sửa của cùng model. Assistant phải trích nguyên văn hai trường từ cùng tin gốc. Chỉ chuyển sang `READY` khi kiểm tra nguồn, hợp đồng quyết định và luật R9 đều đạt. Nếu chứng cứ không đủ, giữ câu hỏi ban đầu. Từ chối của nhà cung cấp vẫn dừng lượt theo chính sách hiện hành.
+
+Khi người gửi trả lời câu hỏi đang chờ bằng ảnh, lựa chọn Flash Vision của Admin cũng áp dụng cho hai bước trích xuất dữ kiện và ghép theo chủ đề trong luồng quyết định đang chạy. Chỉ chuyển khi App Server hết hạn mức trước khi trả lời, đủ quyền và đủ ảnh trong giới hạn 4 ảnh. Trong thời gian chờ hạ tầng, nếu tất cả nhà cung cấp phù hợp đều chưa sẵn sàng, vòng quét bỏ qua lượt trích xuất mới và vẫn kiểm hạn chờ.
+
 Điều kiện gửi ảnh dựa trên tin nguồn của ca. App Server nhận đủ ảnh bắt buộc hoặc giữ ca lại. Thiếu ảnh do lỗi tải đi theo `image_unavailable`, còn ảnh vượt giới hạn đi theo `too_large`. Ca có ảnh giữ yêu cầu consent ảnh kể cả khi ảnh chưa tải được.
 
 Lỗi hạ tầng giữ ca ở `WAIT_INFRA` tối đa 24 giờ mà không trừ lượt phân loại. Quy tắc này cũng áp dụng khi lượt gọi đầu hoặc lượt sửa đã gửi nhưng nhà cung cấp không trả kết quả trước hạn đọc, kể cả khi hạn chót của host cắt lượt đọc. Hết ngân sách trong bước chuẩn bị hoặc chờ lượt gửi cục bộ là lỗi ngân sách của lượt. Từ chối nội dung ghi một lượt thất bại và dừng lần xử lý đó. Với mã App Server `other`, Assistant dừng lần xử lý và ghi lỗi hạ tầng chưa xác định. Cả hai trường hợp đều không chuyển nội dung sang nhà cung cấp khác trong lần xử lý đó. Code Repro nhường cho Assistant đang phân loại hoặc đang chờ do tranh phiên hay quota chung. Lỗi chỉ ở phía phân loại không giữ Code Repro suốt thời gian chờ.
+
+Nếu bước trích xuất tin trả lời đã thành công nhưng bước ghép chủ đề đang chờ, Listener chỉ thử lại bước ghép khi có đường xử lý. Trong cùng tiến trình, hệ thống giữ tạm dữ kiện đã phân tích và dấu kiểm của dữ liệu đầu vào. Chỉ dùng lại khi dữ liệu khớp, kể cả nội dung ảnh. Khi khởi động lại, Listener kiểm lại cả hai bước theo trạng thái xử lý đã lưu.
+
+Nhật ký Admin gom các bản ghi trích xuất cùng lô chưa có luồng riêng theo nhóm chat, chủ đề, mã lô và danh sách tin gốc. Số vòng đếm bản ghi xử lý, một lần thử có thể ghi hai vòng. Danh sách hiển thị trạng thái mới nhất, chi tiết hiển thị tối đa 50 vòng gần nhất. Mã và dữ liệu gốc của từng vòng được giữ nguyên.
 
 Nhật ký Admin hiển thị provider trước tên model theo từng lần gọi. Hàng cũ suy provider từ link đã ghi khi xác định được. `model_usage` ghi lần gọi model với vai trò `decide` hoặc `propose` và mã kết quả cố định. App Server tính hạn mức theo ngày sau khi gửi `turn/start`, ghi số token khi nhận được số liệu và ghi chi phí bằng 0 trong bộ đếm cước vì dùng gói OAuth. `gate_busy` có mã riêng khi cổng phiên đang bận.
 
@@ -4178,7 +4186,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/pyproject.toml": "b805e1b3f619789c074ad6161a86ca0b5d1bf24928f58a9efc1d3f96019a61aa",
     "listener/src/tg_triage/__init__.py": "a0d704101dd43989f394a4c0ca7d54624c9e13eec981f932e47b3b0106cff595",
     "listener/src/tg_triage/__main__.py": "20aac9605a38015df75215e1af1810dfdb31777b26abf5e1b4d4d1c78cd2ff6a",
-    "listener/src/tg_triage/admin.py": "eea5297995f9350dba5e86f72f87bba2c36f03cd3389d4a823cf7182568fb61c",
+    "listener/src/tg_triage/admin.py": "c3c01b97955895c35c8acd795ff784a0c3b236e4829834066265caf52cd7c34d",
     "listener/src/tg_triage/admin_journey.py": "d6b60bb241a86abe8b315caa0e8a99bb0df04f1b62556a06c50977f71344784c",
     "listener/src/tg_triage/admin_static/app.css": "6e2a8e34407162149c2bf88a6593dc0527d128a7fdbabf806189f1ba711bb4c2",
     "listener/src/tg_triage/admin_static/app.js": "59bfbface8cf7bd1fc79bc7406b7550952f9054c31a760f486d727e74e120646",
@@ -4186,12 +4194,12 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/analysis_choices.py": "596f09a18aef815a1ec8e8a8af79535d55a32ddbe9bd6bffea3b0cbde0aadda1",
     "listener/src/tg_triage/analysis_task.py": "f91cf1e28732c6a585eca133000065bb9c21fecb50354046ea02c791ed3def3c",
     "listener/src/tg_triage/app_server_quota.py": "2554f71e892df1d68bf7696fcdc78b7ce1072f5291ac810bc46fa6fbeebd7e51",
-    "listener/src/tg_triage/assistant.py": "a1c0e9f5d6a64f329f83c9664d9b4c0e02f942de6e51945077192eb74b22c165",
+    "listener/src/tg_triage/assistant.py": "642aed5425f1a91ee0b24a35361865b0f7822d117d07d92b78503b01feacc322",
     "listener/src/tg_triage/assistant_app_server.py": "532431f1daff234d41fd46276170c730d70f2f83e2bb37dac9f8f27930af6f6e",
-    "listener/src/tg_triage/assistant_contract.py": "07a3e8bd0db2f951b64591fd22e0be7256f29c863eac57827c2fef67e6705e6e",
+    "listener/src/tg_triage/assistant_contract.py": "d10bc961882b2cd6674292fc5088d4ca1a9f0bc6f83a01ec0fa55c8577958555",
     "listener/src/tg_triage/assistant_core.py": "a912c5a63c4f5b3e45afd0e9e3379241d2731b3778470c9e4db99858b4684969",
     "listener/src/tg_triage/assistant_errors.py": "3e0f18bc83d6136cf3ec9700fbfd1ac56854b72577c41317c19929e97d6eefd3",
-    "listener/src/tg_triage/assistant_extractor.py": "1afa80aa5b74f1558f97bdcf94e052dc9a7f4bfe3a31587f0d80304e5ae2701c",
+    "listener/src/tg_triage/assistant_extractor.py": "1d07d6277cb6f21e380184f28fb3a5d9ec7b8765e7187a4b456b9b33c014fe5f",
     "listener/src/tg_triage/assistant_github.py": "9f1e25a83d12229360d6cd5e8f6c7ad50d8647df83367dc21416de7a9972ec35",
     "listener/src/tg_triage/assistant_local.py": "22f26dd82957fac5caa664138ea8d8ad137e0ec5d7f953321b63c0e28cb285ca",
     "listener/src/tg_triage/assistant_loop.py": "784389902c0e54343168b2e0669653b23f7331ceb608ffa8c2188e6ee8b92b82",
@@ -4273,7 +4281,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/rules_creation_store.py": "a6357c3514b2d192285164e6409e4b23c04d7d28e20e060701af0aa88bcae7c1",
     "listener/src/tg_triage/rules_extensions.py": "a8c0753ad5b1fe54cc38694d9d5f831e95bf0c7e2281078f7252e278de955c91",
     "listener/src/tg_triage/rules_extraction.py": "f0d374c6e2f95da2e046a2adb2b90d749e4adb480ccceb288b26087657b2d419",
-    "listener/src/tg_triage/rules_intake.py": "3652405f3713f524bcb0b0f83435aca877f577b0afef47a06dee82c7301b5fdc",
+    "listener/src/tg_triage/rules_intake.py": "d701292c1935b77a48fa09e25957937bd5577cba5d0fcbbb030621f379e14fa2",
     "listener/src/tg_triage/rules_pending_store.py": "4e6363a56426520348b90ba5b82cee58b1b1491ce1ca082be3de0a0e5a539b25",
     "listener/src/tg_triage/runtime.py": "c1e922a4246c2fffbce4c5634a7695a471c74f86aa860ca074b7fefb7f18f649",
     "listener/src/tg_triage/runtime_evidence.py": "faf697aeba88c48f5c5e665959ee35b0d9d9fd8b314067b3337aadf9f4258d9f",
@@ -4311,11 +4319,11 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/templates/github-ticket/needs-human.md": "e128286f7416d26b0217680d1b9ee2d0e528b513998f0409ed6aa02e61897c26",
     "listener/templates/github-ticket/task.md": "c141ad2e985e28a85944e67ecec7b19746ae8b75ffcedfa1cf53217e5e4db056",
     "listener/tests/fixtures/github_projects_schema.json": "cffb8201874afbe5107f3e7b65f39ff486727ffd44eca9e786162c43cd698497",
-    "listener/tests/test_admin_decide.py": "790d8f637340f215cc744b3b9987a7ec17d1343a09ef8deb809fa17a37111438",
+    "listener/tests/test_admin_decide.py": "f5b8d32e046242551251260545e76d8b87d2049521d3c5a76ef9a5d8802584c5",
     "listener/tests/test_admin_service.py": "c873b5db669e827e97583826bcbdbf8c56e4c4a48e2722601cb9f677a5e2f7b1",
     "listener/tests/test_admin_static.py": "5f82e81da4b32fd72d064c287005d0c149e03e604df412fd28941759fc6c914c",
     "listener/tests/test_assistant_contract.py": "4752715467f546e1dcebfeb26ab6755fc191174dc2198d60a7745b3d50864d9f",
-    "listener/tests/test_assistant_decide_turn.py": "523fcf462d67a81fbc25444a538b82182e8c908760a48981fec8db26162611e5",
+    "listener/tests/test_assistant_decide_turn.py": "9618f75f73e940b02782a0fc8375e0c55cdbd058fab06cf31110289f29e23767",
     "listener/tests/test_assistant_pack_format.py": "cbd5169b2b3a0ff201d1f60f8bd9e042e7ad5502fcd3e54d0fd41e903dd2769c",
     "listener/tests/test_assistant_pack_runtime.py": "57a77548ffbbe185137a8887e058998f6563580824cabd8a24bb170bed2900ad",
     "listener/tests/test_assistant_tools.py": "3fdf1eb0121165fb54813b3079469e1da907eaa14af5525bd4b2e5dafe3db4ea",
@@ -4351,7 +4359,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/tests/test_router_usage.py": "3981b5d832beb2936b264f6775cc4602c4f937545e055c59d4f86f7d15f34378",
     "listener/tests/test_rules_creation_store.py": "f0ee4c1c0d038286871b5a4634489978e4ce885b5c1e407f806b2cd09e0e6798",
     "listener/tests/test_rules_extensions.py": "3685dd40c872053d93935009bfccb7f3e74711166b8a04d9ab3960b7279956ad",
-    "listener/tests/test_rules_intake_decide.py": "fdb3fa9eaf886363dca62994fbd5b23f45e628888303c6898c1ad64b0f4eb769",
+    "listener/tests/test_rules_intake_decide.py": "4b73d136e594fc7ef87f2d9683ca1e3968ed0a696b0aafe67815e37d40898317",
     "listener/tests/test_rules_pending_store.py": "979c4358b2d539cc4679a7443f5a2846313411c155f6cb72407f14a112dfd335",
     "listener/tests/test_ticket_templates.py": "f8f8e9703d7fad0ee4855fc18da80208ab5b80b36bf29e2957c78bc3d5b6e130",
     "scripts/build-assistant-pack.py": "dd1f78b0e6d9160ac7eea5a22b4ddfe222fc0a2027514c7573f78fa416ddf32b",
@@ -4403,7 +4411,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/rules/readiness.md": "ed17d39ed8b7d21f3fd0a652dbd74d82a3d38757503f1501be75b60b6ef06e8c",
     "listener/rules/examples.md": "29a7645b677ad3ca80e55f9df9ea1013cf6ecf94da1be5a00edff2706d1ecaee"
   },
-  "runtime_fingerprint": "25f9becbb769e76fb189946cf58954a5a7e28830c60047a2c2c0c890caa97cd7"
+  "runtime_fingerprint": "20464577e9e9bf943509c6e5520b68ead84271aa7de6e1eadc87a3b5b7b0c79d"
 }
 ```
 
