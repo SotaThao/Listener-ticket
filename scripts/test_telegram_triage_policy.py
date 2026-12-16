@@ -1,4 +1,5 @@
 """Negative tests for documentation drift checks, independent of live services."""
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -18,7 +19,7 @@ class TraceTests(unittest.TestCase):
         source = Path(__file__).resolve().parents[1]
         for folder in ('listener/src/tg_triage', 'listener/prompts', 'listener/tests', 'listener/templates'):
             shutil.copytree(source/folder, self.root/folder, ignore=shutil.ignore_patterns('__pycache__'))
-        for path in checker.DECIDE_VERIFICATION:
+        for path in checker.DECIDE_VERIFICATION + checker.CODE_REPRO_VERIFICATION:
             target = self.root/path
             if not target.exists():
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -27,13 +28,14 @@ class TraceTests(unittest.TestCase):
         self.policy.parent.mkdir(parents=True)
         self.trace = {'schema': 'telegram-triage-policy/v1', 'owner': 'AlexChu', 'rules': [],
                       'runtime_inventory': {}, 'legacy_documents': [], 'related_documents': []}
-        for n in range(1,34):
+        for n in range(1,35):
             self.trace['rules'].append({'id': f'TG-{n:02}',
                 'code': [{'path':'listener/src/tg_triage/rules.py', 'symbol':'evaluate'}],
                 'tests': [{'path':'listener/tests/test_rules.py', 'symbol':'RulesTests.test_all_commands_are_confident_and_keep_payload'}]})
         for path in checker.inventory_paths(self.root):
             self.trace['runtime_inventory'][path] = checker.normalized_hash(self.root/path)
-        self.headings = [f'### TG-{n:02} Rule' for n in range(1,34)]
+        self.trace['runtime_fingerprint'] = checker.runtime_fingerprint(self.trace['runtime_inventory'])
+        self.headings = [f'### TG-{n:02} Rule' for n in range(1,35)]
         self.extra = ''
     def write(self):
         self.policy.write_text('\n'.join(self.headings)+'\n```json telegram-triage-trace\n'+json.dumps(self.trace)+'\n```\n'+self.extra,encoding='utf-8')
@@ -45,9 +47,21 @@ class TraceTests(unittest.TestCase):
         p=self.root/'listener/src/tg_triage/rules.py'
         p.write_bytes(p.read_bytes().replace(b'\r\n',b'\n').replace(b'\n',b'\r\n'))
         self.write()
-        self.assertEqual(checker.check(self.root)['rules'],33)
+        self.assertEqual(checker.check(self.root)['rules'],34)
+    def test_runtime_fingerprint_uses_sorted_paths_normalized_hashes_and_final_newline(self):
+        lines = 'listener/a.py ' + '0' * 64 + '\nlistener/z.py ' + 'f' * 64 + '\n'
+        self.assertEqual(checker.runtime_fingerprint({'listener/z.py': 'f' * 64, 'listener/a.py': '0' * 64}),
+                         hashlib.sha256(lines.encode('utf-8')).hexdigest())
+    def test_runtime_fingerprint_drift(self):
+        self.trace['runtime_fingerprint'] = '0' * 64
+        self.assert_rejected('REVIEW_REQUIRED runtime fingerprint')
     def test_duplicate_heading(self):
         self.headings.append(self.headings[0]); self.assert_rejected('headings')
+    def test_missing_tg34_heading(self):
+        self.headings.pop(); self.assert_rejected('headings TG-01..TG-34')
+    def test_out_of_order_trace_rules(self):
+        self.trace['rules'][-1], self.trace['rules'][-2] = self.trace['rules'][-2], self.trace['rules'][-1]
+        self.assert_rejected('trace rules TG-01..TG-34')
     def test_missing_rule(self):
         self.trace['rules'].pop(); self.assert_rejected('trace rules')
     def test_duplicate_rule(self):
@@ -77,6 +91,16 @@ class TraceTests(unittest.TestCase):
         p=self.root/'listener/templates/github-ticket/bug.md'
         p.write_text(p.read_text(encoding='utf-8')+'\n',encoding='utf-8')
         self.assert_rejected('REVIEW_REQUIRED runtime hash')
+    def test_code_repro_packaged_and_verification_inputs_are_required(self):
+        for path in ('listener/assistant/nexora-modules.json', 'listener/pyproject.toml',
+                     'listener/prompts/code-repro.md', 'listener/tests/test_published_evidence.py',
+                     'scripts/reformat-telegram-issue.py'):
+            with self.subTest(path=path):
+                p = self.root/path
+                original = p.read_bytes()
+                p.write_bytes(original + b'\n# drift\n')
+                self.assert_rejected('REVIEW_REQUIRED runtime hash')
+                p.write_bytes(original)
     def test_broken_link(self):
         self.extra='[broken](missing.md)'; self.assert_rejected('missing or escaping')
     def test_legacy_requires_status_and_source(self):

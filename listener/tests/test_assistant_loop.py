@@ -95,6 +95,23 @@ class CircuitBreakerTests(unittest.TestCase):
         self.breaker.record_failure("rate_limited")
         self.assertEqual(self.breaker.state, "open")
 
+    def test_rate_limited_opens_at_once_for_the_base_cooldown(self):
+        self.breaker.record_failure("rate_limited")
+        self.assertEqual(self.breaker.state, "open")
+        self.assertFalse(self.breaker.allow())
+        self.clock.advance(899)
+        self.assertFalse(self.breaker.allow())
+        self.clock.advance(1)
+        self.assertTrue(self.breaker.allow())
+
+    def test_unsupported_opens_for_the_long_cooldown_like_auth(self):
+        self.breaker.record_failure("unsupported")
+        self.assertEqual(self.breaker.state, "open")
+        self.clock.advance(3599)
+        self.assertFalse(self.breaker.allow())
+        self.clock.advance(1)
+        self.assertTrue(self.breaker.allow())
+
     def test_schema_and_budget_errors_do_not_trip_closed_breaker(self):
         for kind in ("schema", "truncated", "too_large", "duplicate_tool", "limit_reached"):
             for _ in range(4):
@@ -109,17 +126,16 @@ class CircuitBreakerTests(unittest.TestCase):
     def test_links_have_independent_breakers_and_custom_limits(self):
         breakers = {name: CircuitBreaker(name, clock=self.clock, threshold=1,
                                         open_s=10, auth_open_s=30) for name in LINKS}
-        breakers["gemini"].record_failure("transient")
-        self.assertFalse(breakers["gemini"].allow())
-        self.assertTrue(breakers["gpt"].allow())
+        breakers["app_server"].record_failure("transient")
+        self.assertFalse(breakers["app_server"].allow())
         self.assertTrue(breakers["deepseek"].allow())
         self.clock.advance(10)
-        self.assertTrue(breakers["gemini"].allow())
-        breakers["gpt"].record_failure("auth")
+        self.assertTrue(breakers["app_server"].allow())
+        breakers["deepseek"].record_failure("auth")
         self.clock.advance(29)
-        self.assertFalse(breakers["gpt"].allow())
+        self.assertFalse(breakers["deepseek"].allow())
         self.clock.advance(1)
-        self.assertTrue(breakers["gpt"].allow())
+        self.assertTrue(breakers["deepseek"].allow())
 
 
 class AttemptTrackerTests(unittest.TestCase):
@@ -348,10 +364,10 @@ class DailyCapTests(unittest.TestCase):
 
 class PolicyTests(unittest.TestCase):
     def test_link_order_and_error_actions(self):
-        self.assertEqual(LINKS, ("gemini", "gpt", "deepseek"))
+        self.assertEqual(LINKS, ("app_server", "deepseek"))
         self.assertEqual(dict(ACTIONS), {
-            "transient": "next_link", "rate_limited": "next_link",
-            "auth": "next_link+open_breaker_auth",
+            "transient": "next_link", "rate_limited": "next_link+open_breaker_rate_limited",
+            "auth": "next_link+open_breaker_auth", "unsupported": "next_link+open_breaker_unsupported",
             "schema": "repair_once_then_next", "truncated": "repair_once_then_next",
             "too_large": "next_link", "duplicate_tool": "force_proposal",
             "limit_reached": "force_proposal",

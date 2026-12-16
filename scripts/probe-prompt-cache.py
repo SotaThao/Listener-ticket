@@ -60,11 +60,12 @@ def run_probe(*, router_url, key_file, config=None, chat=None, clock=time.monoto
     if not key:
         raise ValueError('Router key unavailable')
     settings = p8.offline_config(config) if config else None
+    upcoming = bool(settings and settings.code_repro.enabled)
     pack = _load_assistant_pack(pack_mode=pack_mode)
     payload = {'sources': [{'message_id': 1, 'sender': 'probe', 'text': 'Chào mọi người',
                             'reply_to_id': None, 'has_image': False, 'pixels_available': False}]}
     messages = [
-        {'role': 'system', 'content': assistant.decide_system(pack.text, core_pack=pack.core)},
+        {'role': 'system', 'content': assistant.decide_system(pack.text, core_pack=pack.core, upcoming=upcoming)},
         {'role': 'user', 'content': '\nUNTRUSTED BATCH DATA:\n' + json.dumps(payload, ensure_ascii=False)},
     ]
     tools = assistant._tools(core=pack.core is not None)
@@ -72,7 +73,7 @@ def run_probe(*, router_url, key_file, config=None, chat=None, clock=time.monoto
     usage = window.usage
     failed = False
     rows = []
-    print(f'{pack_mode} prefix: {assistant.decide_prefix_hash(pack.text, core_pack=pack.core)}')
+    print(f'{pack_mode} prefix: {assistant.decide_prefix_hash(pack.text, core_pack=pack.core, upcoming=upcoming)}')
     response = ' (response)' if usage is not None else ''
     print(f'Link     Call  prompt_tokens  output_tokens  cached_tokens  latency_ms{response}')
     for link, model, send, timeout in _links(router_url, key, settings, chat or router_transport.chat):

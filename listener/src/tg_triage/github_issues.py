@@ -1,7 +1,6 @@
 """Create an issue once, with fixed labels and safe error messages."""
 
 import json
-import hashlib
 import logging
 import re
 from http import HTTPStatus
@@ -22,7 +21,15 @@ class GitHubConflict(GitHubError):
 
 
 class GitHubNotSent(GitHubError):
-    """Refresh definitely did not send a PATCH."""
+    """The requested write definitely did not take effect."""
+
+
+class GitHubReadbackHTTPError(GitHubError):
+    """Status-only failure from the worker readback endpoints."""
+
+    def __init__(self, status: int):
+        self.status = status
+        super().__init__("GitHub readback HTTP failure")
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -81,7 +88,7 @@ class GitHubIssues:
         except (ValueError, TypeError, KeyError):
             raise GitHubError("GitHub returned an invalid response") from None
 
-    def add_comment(self, issue_number, body):
+    def add_comment(self, issue_number, body, *, evidence=False):
         """Append once; the caller durably reserves this POST and never retries unknown outcomes."""
         if type(issue_number) is not int or issue_number <= 0 or not isinstance(body, str) or not body.strip():
             raise ValueError("Invalid issue comment")
@@ -99,7 +106,10 @@ class GitHubIssues:
                 raise ValueError
             return comment_id
         except HTTPError as error:
+            status = error.code
             error.close()
+            if evidence and status in (400, 401, 403, 404, 410, 422, 429):
+                raise GitHubNotSent('GitHub rejected the evidence comment') from None
             raise GitHubError("GitHub comment HTTP failure") from None
         except (URLError, OSError, ValueError, TypeError):
             raise GitHubError("GitHub comment result is unknown") from None
@@ -138,7 +148,8 @@ class GitHubIssues:
         except (URLError,OSError,ValueError,TypeError,AttributeError):
             raise GitHubError('GitHub refresh result is unknown') from None
 
-    def refresh_issue(self, number, expected_sha, expected_title, marker, issue, *, expected_labels):
+    def refresh_issue(self, number, expected_sha, expected_title, marker, issue, *, expected_labels,
+                      expected_evidence=None, body_only=False):
         """One guarded PATCH and readback; caller reserves the operation before invoking."""
         if not issue.labels or not set(issue.labels)<=LABELS:
             raise ValueError('Invalid managed issue labels')
@@ -147,22 +158,59 @@ class GitHubIssues:
             current,etag=self._issue_request(number)
         except (GitHubError,BudgetExhausted):
             raise GitHubNotSent('Refresh preflight failed before PATCH') from None
-        digest=hashlib.sha256(current['body'].encode('utf-8')).hexdigest()
         if current.get('state')=='closed':
             raise GitHubConflict('Closed issue cannot be refreshed')
-        if digest!=expected_sha or current['title']!=expected_title or marker not in current['body']:
+        if current['title']!=expected_title or marker not in current['body']:
             raise GitHubConflict('Issue has manual changes or wrong source')
+        from .evidence_format import BODY_MAX_CHARS
+        from .gd2_section import insert_section, split_section
+        from .published_evidence import PublishedEvidence, PublishedEvidenceError, checked_suffix, digest
+        baseline, outgoing = current['body'], issue.body
+        try:
+            # Only the Listener owns a section-free snapshot. Body-only writes
+            # by GĐ2 must still match the entire body from their initial GET.
+            section = None
+            if not body_only:
+                baseline, section, _ = split_section(baseline)
+            if digest(baseline) != expected_sha or marker not in baseline:
+                raise GitHubConflict('Issue has manual changes or wrong source')
+            if expected_evidence is None:
+                checked_suffix(current['body'])
+                checked_suffix(outgoing)
+            elif isinstance(expected_evidence,PublishedEvidence):
+                expected_evidence.binding(self.repo,number,marker)
+                expected_evidence.verify_body(baseline)
+                checked_suffix(current['body'], expected_evidence.evidence_block)
+                expected_evidence.verify_body(outgoing,current=False)
+                expected_evidence.require_summary_for_write()
+            else:
+                raise PublishedEvidenceError('Invalid refresh Evidence receipt')
+            if section is not None:
+                evidence = expected_evidence.evidence_block if expected_evidence else None
+                outgoing = insert_section(outgoing, section, evidence)
+            if len(outgoing)>BODY_MAX_CHARS:
+                raise PublishedEvidenceError('Issue body exceeds the write limit')
+        except PublishedEvidenceError:
+            raise GitHubConflict('Published Evidence could not be verified') from None
         labels=[label.get('name') if isinstance(label,dict) else label for label in current.get('labels',[])]
         labels=[label for label in labels if isinstance(label,str)]
         if set(labels)&LABELS != set(expected_labels):
             raise GitHubConflict('Issue owned labels changed')
         preserved=[label for label in labels if label not in LABELS]
         desired=list(dict.fromkeys(preserved+list(issue.labels)))
-        self._issue_request(number,'PATCH',dict(title=issue.title,body=issue.body,labels=desired))
+        if body_only:
+            if (current.get('state') != 'open' or 'pull_request' in current or issue.title != expected_title
+                    or set(issue.labels) != set(expected_labels)):
+                raise GitHubConflict('Invalid body-only refresh')
+            payload = dict(body=outgoing)
+        else:
+            payload = dict(title=issue.title,body=outgoing,labels=desired)
+        self._issue_request(number,'PATCH',payload)
         verified,_=self._issue_request(number)
         actual={label.get('name') if isinstance(label,dict) else label for label in verified.get('labels',[])}
-        if (verified['body']!=issue.body or verified['title']!=issue.title or marker not in verified['body']
-                or not set(desired)<=actual):
+        if (verified['body']!=outgoing or verified['title']!=issue.title or marker not in verified['body']
+                or not set(desired)<=actual or body_only and (
+                    actual != set(desired) or verified.get('state') != 'open' or 'pull_request' in verified)):
             raise GitHubError('GitHub refresh readback did not verify')
         return number
 
@@ -183,3 +231,198 @@ class GitHubIssues:
                 not set(issue.labels)<=labels or 'pull_request' in data):
             raise GitHubError('Created issue readback did not verify')
         return number
+
+    def _readback_get(self, path: str, *, viewer=False) -> tuple[object, str]:
+        """Bounded GET for worker reads, independent of the thinking turn."""
+        from http.client import HTTPException
+
+        try:
+            resource = "/user" if viewer else f"/repos/{self.repo}" + (f"/{path}" if path else "")
+            request = Request(
+                "https://api.github.com" + resource,
+                method="GET",
+                headers={"Authorization": f"Bearer {self._token}",
+                         "Accept": "application/vnd.github+json",
+                         "X-GitHub-Api-Version": "2022-11-28"},
+            )
+            with self.opener(request, timeout=15) as response:
+                status = getattr(response, "status", 200)
+                if type(status) is not int:
+                    raise ValueError
+                if status != 200:
+                    raise GitHubReadbackHTTPError(status)
+                cap = 1024 * 1024
+                raw = response.read(cap + 1)
+                if len(raw) > cap:
+                    raise ValueError
+                headers = getattr(response, "headers", None)
+                link = headers.get("Link", "") if headers is not None else ""
+                if not isinstance(link, str):
+                    raise ValueError
+                return json.loads(raw), link
+        except HTTPError as error:
+            status = error.code
+            error.close()
+            if type(status) is not int:
+                raise GitHubError("GitHub readback result is unknown") from None
+            raise GitHubReadbackHTTPError(status) from None
+        except (URLError, OSError, HTTPException, ValueError, TypeError, RecursionError):
+            raise GitHubError("GitHub readback result is unknown") from None
+
+    def authenticated_comment_author(self) -> str:
+        data, _ = self._readback_get('', viewer=True)
+        login = data.get('login') if isinstance(data, dict) else None
+        if not isinstance(login, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9-]{0,38}', login):
+            raise GitHubError('GitHub authenticated author could not be verified')
+        return login.casefold()
+
+    def read_repro_ticket(self, number, *, cancel, timeout):
+        """Read the host-selected issue with a cancellable total deadline."""
+        import socket
+        import threading
+        import time
+        from http.client import HTTPException
+
+        from .thinking_transport import DeadlineHTTPS, ProviderError, _addresses
+
+        if type(number) is not int or number <= 0 or cancel.is_set():
+            raise GitHubError('GitHub ticket read unavailable')
+        host = 'api.github.com'
+        deadline = time.monotonic() + timeout
+        finished = threading.Event()
+        connection = response = monitor = None
+        try:
+            address = _addresses(host, deadline)[0]
+            if cancel.is_set():
+                raise ValueError
+            connection = DeadlineHTTPS(host, address, deadline)
+            connection.connect()
+            sock = connection.sock
+
+            def interrupt():
+                while not finished.is_set():
+                    remaining = deadline - time.monotonic()
+                    if cancel.is_set() or remaining <= 0:
+                        try:
+                            sock.shutdown(socket.SHUT_RDWR)
+                        except OSError:
+                            pass
+                        return
+                    finished.wait(min(0.05, remaining))
+
+            monitor = threading.Thread(target=interrupt, daemon=True)
+            monitor.start()
+            if cancel.is_set() or time.monotonic() >= deadline:
+                raise ValueError
+            connection.request('GET', f'/repos/{self.repo}/issues/{number}', headers={
+                'Authorization': f'Bearer {self._token}', 'Accept': 'application/vnd.github+json',
+                'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'tg-triage',
+            })
+            response = connection.getresponse()
+            if response.status != 200:
+                raise ValueError
+            cap = 1024 * 1024
+            raw = response.read(cap + 1)
+            if len(raw) > cap or cancel.is_set() or time.monotonic() >= deadline:
+                raise ValueError
+            data = json.loads(raw)
+            expected = f'https://github.com/{self.repo}/issues/{number}'
+            if (not isinstance(data, dict) or type(data.get('number')) is not int or data['number'] != number
+                    or str(data.get('html_url', '')).casefold() != expected.casefold() or 'pull_request' in data
+                    or data.get('state') not in ('open', 'closed') or not isinstance(data.get('title'), str)
+                    or data.get('body') is not None and not isinstance(data['body'], str)):
+                raise ValueError
+            body = (data.get('body') or '').encode('utf-8')
+            return dict(number=number, repo=self.repo, state=data['state'], title=data['title'][:600],
+                        body=body[:4096].decode('utf-8', errors='ignore'), body_truncated=len(body) > 4096)
+        except (OSError, ProviderError, HTTPException, ValueError, TypeError, RecursionError):
+            raise GitHubError('GitHub ticket read unavailable') from None
+        finally:
+            finished.set()
+            if monitor is not None:
+                monitor.join()
+            if response is not None:
+                response.close()
+            if connection is not None:
+                connection.close()
+
+    def private_creation_destination_verified(self) -> bool:
+        """Confirm the exact private repo whose Owner approved complete chat quotes."""
+        from .attachments import creation_source_evidence_allowed
+
+        if not creation_source_evidence_allowed(self.repo):
+            return False
+        data, _ = self._readback_get("")
+        return (isinstance(data, dict) and data.get("id") == 1411467012
+                and isinstance(data.get("full_name"), str)
+                and data["full_name"].casefold() == self.repo.casefold()
+                and data.get("private") is True and data.get("visibility") == "private")
+
+    def issue_node(self, number: int) -> str:
+        """Return the node ID of an exact issue, never that of a pull request."""
+        if type(number) is not int or number <= 0:
+            raise ValueError("Invalid fixed issue target")
+        data, _ = self._readback_get(f"issues/{number}")
+        if not isinstance(data, dict):
+            raise GitHubError("Invalid issue node readback")
+        url, node_id = data.get("html_url"), data.get("node_id")
+        expected_url = f"https://github.com/{self.repo}/issues/{number}"
+        if (type(data.get("number")) is not int or data["number"] != number
+                or not isinstance(url, str) or url.casefold() != expected_url.casefold()
+                or "pull_request" in data or not isinstance(node_id, str) or not node_id.strip()):
+            raise GitHubError("Invalid issue node readback")
+        return node_id
+
+    @staticmethod
+    def _comment_fields(comment) -> dict:
+        if not isinstance(comment, dict):
+            raise GitHubError("Invalid issue comment readback")
+        comment_id, body = comment.get("id"), comment.get("body")
+        if type(comment_id) is not int or comment_id <= 0 or not isinstance(body, str) or "user" not in comment:
+            raise GitHubError("Invalid issue comment readback")
+        user = comment["user"]
+        author = user.get("login") if isinstance(user, dict) else None
+        if user is not None and (not isinstance(author, str) or not author.strip()):
+            raise GitHubError("Invalid issue comment readback")
+        return {"id": comment_id, "author": author, "body": body}
+
+    def list_comments(self, number: int, *, max_pages: int) -> list[dict]:
+        """Return the complete bounded list, or fail if more pages remain."""
+        if type(number) is not int or number <= 0:
+            raise ValueError("Invalid fixed issue target")
+        if type(max_pages) is not int or max_pages <= 0:
+            raise ValueError("Invalid issue comment page limit")
+
+        expected_url = f"https://api.github.com/repos/{self.repo}/issues/{number}"
+        comments = []
+        # Long comment bodies need smaller batches than lightweight REST lists.
+        per_page = 15
+        for page in range(1, max_pages + 1):
+            # Link signals whether more results exist but cannot choose the URL
+            # that receives the credential. The endpoint uses page numbers.
+            data, link = self._readback_get(f"issues/{number}/comments?per_page={per_page}&page={page}")
+            if not isinstance(data, list):
+                raise GitHubError("Invalid issue comment readback")
+            for comment in data:
+                fields = self._comment_fields(comment)
+                issue_url = comment.get("issue_url")
+                if not isinstance(issue_url, str) or issue_url.casefold() != expected_url.casefold():
+                    raise GitHubError("Invalid issue comment readback")
+                comments.append(fields)
+            if not re.search(r'<[^>]+>\s*;\s*rel="next"(?:\s*[,;]|\s*$)', link, re.IGNORECASE):
+                return comments
+        # A partial list cannot prove that a marker occurs exactly once.
+        raise GitHubError("GitHub issue comment page limit reached")
+
+    def get_comment(self, comment_id: int) -> dict:
+        """Return the verified REST comment, retaining issue_url for the caller."""
+        if type(comment_id) is not int or comment_id <= 0:
+            raise ValueError("Invalid issue comment ID")
+        comment, _ = self._readback_get(f"issues/comments/{comment_id}")
+        fields = self._comment_fields(comment)
+        issue_url = comment.get("issue_url")
+        issue_pattern = rf"https://api\.github\.com/repos/{re.escape(self.repo)}/issues/[1-9][0-9]*"
+        if (fields["id"] != comment_id or not isinstance(issue_url, str)
+                or not re.fullmatch(issue_pattern, issue_url, re.IGNORECASE | re.ASCII)):
+            raise GitHubError("Invalid issue comment readback")
+        return comment

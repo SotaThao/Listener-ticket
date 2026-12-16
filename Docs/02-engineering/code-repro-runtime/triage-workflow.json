@@ -1,0 +1,997 @@
+{
+  "schema": "triage-workflow/2",
+  "status": "design_only",
+  "runtime_enabled": false,
+  "start": "intake",
+  "terminal": [
+    "gd1",
+    "hold",
+    "done"
+  ],
+  "owner": "AlexChu",
+  "binding": [
+    "job_id",
+    "v1_run_id",
+    "runtime_id",
+    "worker_epoch",
+    "attempt",
+    "target_ref",
+    "source_pins",
+    "policy_hash",
+    "plan_hash",
+    "tenant_ref",
+    "actor_ref",
+    "role",
+    "environment",
+    "session_ref",
+    "operation_id",
+    "evidence_hashes",
+    "step_id",
+    "contract_version",
+    "input_digest",
+    "decision_ref",
+    "topic_ref",
+    "revision",
+    "intent",
+    "scenario_id",
+    "objective_ref",
+    "binding_digest"
+  ],
+  "limits": {
+    "max_source_rounds": 3,
+    "commands_per_round": 4,
+    "max_queue_minutes": 15,
+    "run_seconds": 300,
+    "max_retries": 2,
+    "nexora_slots": 1,
+    "github_slots": 1
+  },
+  "actions": [
+    {
+      "state": "intake",
+      "actor": "Listener",
+      "tool": "receive_gd1",
+      "purpose": "Xác minh quyết định GĐ1, với APPEND kiểm loại gốc, biên nhận và đích. Chỉ Bug hợp lệ phát ready hoặc append. Task và feedback theo passthrough, dữ kiện không hợp lệ theo invalid.",
+      "on": {
+        "ready": "plan",
+        "append": "plan",
+        "passthrough": "gd1",
+        "disabled": "gd1",
+        "duplicate": "done",
+        "invalid": "hold"
+      }
+    },
+    {
+      "state": "plan",
+      "actor": "Agent",
+      "tool": "compose_scenarios",
+      "purpose": "Tạo hoặc bổ sung kịch bản ngay từ các mục tiêu có nguồn trong chủ đề. Nêu đầu ra và dữ liệu còn thiếu.",
+      "on": {
+        "needs_lookup": "source",
+        "context_sufficient": "draft",
+        "ambiguous": "clarify",
+        "no_delta": "done",
+        "conflict": "blocked"
+      }
+    },
+    {
+      "state": "source",
+      "actor": "Agent",
+      "tool": "inspect_case",
+      "purpose": "Đọc kết quả GĐ1 khi có. Tra tài liệu và source theo từng mục tiêu.",
+      "on": {
+        "grounded": "draft",
+        "missing_docs": "draft",
+        "unmapped": "discover",
+        "limited": "draft",
+        "ambiguous": "clarify",
+        "stale": "blocked"
+      }
+    },
+    {
+      "state": "discover",
+      "actor": "Agent",
+      "tool": "search_source",
+      "purpose": "Tìm trong nguồn được cấp. Phân biệt chưa tìm thấy với chưa có tính năng.",
+      "on": {
+        "verified": "draft",
+        "not_found": "draft",
+        "insufficient": "clarify",
+        "out_of_scope": "blocked"
+      }
+    },
+    {
+      "state": "draft",
+      "actor": "Agent",
+      "tool": "propose_case",
+      "purpose": "Bổ sung kịch bản theo tài liệu và nguồn nếu cần. Nêu phần đã biết, tiêu chí đề xuất, thiếu sót và thao tác đọc tùy trường hợp.",
+      "on": {
+        "proposed": "validate",
+        "missing_input": "clarify",
+        "unsupported": "blocked"
+      }
+    },
+    {
+      "state": "validate",
+      "actor": "Harness",
+      "tool": "check_plan",
+      "purpose": "Kiểm phạm vi, mọi mục tiêu và tham chiếu. Chỉ chuyển bước UI khi có phép đo và quyền riêng.",
+      "on": {
+        "analysis": "aggregate",
+        "sealed": "queued",
+        "optional_unavailable": "aggregate",
+        "ambiguous": "clarify",
+        "denied": "blocked",
+        "stale": "blocked",
+        "unsupported": "blocked"
+      }
+    },
+    {
+      "state": "queued",
+      "actor": "Listener",
+      "tool": "claim_run",
+      "purpose": "Giữ đúng một suất Nexora. Kiểm lại khóa và cấp quyền ngắn hạn cho một lượt.",
+      "on": {
+        "claimed": "play",
+        "expired": "blocked",
+        "invalid": "blocked",
+        "revoked": "blocked"
+      }
+    },
+    {
+      "state": "play",
+      "actor": "gd2play",
+      "tool": "run_flow",
+      "purpose": "Thực hiện từng thao tác đã khóa. Kiểm vai, đối tượng, quyền mạng và chụp đúng điểm đã che.",
+      "on": {
+        "captured": "store",
+        "transient_retry_allowed": "queued",
+        "unsafe": "blocked",
+        "incomplete": "blocked",
+        "uncertain": "reconcile",
+        "unverifiable": "blocked"
+      }
+    },
+    {
+      "state": "store",
+      "actor": "gd2store",
+      "tool": "verify_pair",
+      "purpose": "Lưu và đọc lại cặp ảnh theo định danh lượt, kiểm vùng che và SHA.",
+      "on": {
+        "verified": "judge",
+        "uncertain": "reconcile",
+        "rejected": "blocked"
+      }
+    },
+    {
+      "state": "judge",
+      "actor": "Harness",
+      "tool": "evaluate",
+      "purpose": "Chấm phép đo của từng kịch bản đã chạy. Chỉ bug dùng kết luận tái hiện. Các loại khác chỉ ghi hiện trạng.",
+      "on": {
+        "observed": "aggregate",
+        "not_observed": "aggregate",
+        "baseline_verified": "aggregate",
+        "inconclusive": "blocked"
+      }
+    },
+    {
+      "state": "aggregate",
+      "actor": "Harness",
+      "tool": "verify_outcomes",
+      "purpose": "Kiểm đủ mục tiêu cùng chủ đề, gắn nguồn và phần còn thiếu. Khóa một bản theo loại gốc, kiểm quyền xuất bản riêng.",
+      "on": {
+        "consistent": "preview",
+        "invalid": "hold",
+        "superseded": "hold"
+      }
+    },
+    {
+      "state": "preview",
+      "actor": "Listener",
+      "tool": "prepare_preview",
+      "purpose": "Kiểm lại job, lượt, đích, mốc đã công bố và thay đổi có ý nghĩa. Chỉ xuất bản xem trước nội bộ.",
+      "on": {
+        "changed": "write_gate",
+        "unchanged": "done",
+        "unverified": "hold"
+      }
+    },
+    {
+      "state": "clarify",
+      "actor": "Listener",
+      "tool": "request_context",
+      "purpose": "Ghi điều còn thiếu kèm nguồn, giữ bước bị ảnh hưởng và để GĐ1 xử lý yêu cầu làm rõ. Không gửi từ bước này.",
+      "on": {
+        "waiting": "hold"
+      }
+    },
+    {
+      "state": "blocked",
+      "actor": "Listener",
+      "tool": "record_reason",
+      "purpose": "Lưu lý do, trạng thái chưa xác minh và bước xử lý tiếp. Không cho phép gửi từ nhánh lỗi.",
+      "on": {
+        "recorded": "hold"
+      }
+    },
+    {
+      "state": "write_gate",
+      "actor": "Listener",
+      "tool": "authorize_target",
+      "purpose": "Kiểm độc lập chế độ, quyền ghi, đích, phiên bản, hash, tệp, lịch sử và trạng thái công bố. Chỉ mở khi có quyền riêng.",
+      "on": {
+        "authorized": "publish",
+        "preview_only": "done",
+        "denied": "hold",
+        "uncertain": "reconcile",
+        "disabled": "done"
+      }
+    },
+    {
+      "state": "publish",
+      "actor": "GitHub writer",
+      "tool": "attach_send_once",
+      "purpose": "Giữ chỗ, đính từng tệp trực tiếp trong editor, kiểm liên kết, gửi một lần. Không dùng Release.",
+      "on": {
+        "submitted": "readback",
+        "uncertain": "reconcile",
+        "failed": "hold"
+      }
+    },
+    {
+      "state": "readback",
+      "actor": "GitHub QA",
+      "tool": "verify_remote",
+      "purpose": "Đọc lại độc lập đúng bài, tác giả, marker lượt, nội dung, ảnh và SHA.",
+      "on": {
+        "verified": "receipt",
+        "missing": "reconcile",
+        "mismatch": "hold"
+      }
+    },
+    {
+      "state": "receipt",
+      "actor": "Listener",
+      "tool": "record_publication",
+      "purpose": "Chốt biên nhận xuất bản đã xác minh trên SQLite. Chỉ xếp cập nhật board riêng khi được phép.",
+      "on": {
+        "recorded": "done",
+        "uncertain": "reconcile"
+      }
+    },
+    {
+      "state": "reconcile",
+      "actor": "Listener",
+      "tool": "match_receipt",
+      "purpose": "Đọc lại theo loại thao tác và định danh đã giữ. Chỉ nối tiếp sau khi chứng minh kết quả đúng lượt.",
+      "on": {
+        "capture_verified": "store",
+        "store_verified": "judge",
+        "post_verified": "receipt",
+        "receipt_verified": "done",
+        "unknown": "hold"
+      }
+    }
+  ],
+  "revision": "1.0.15",
+  "authority": {
+    "transitions": "Listener",
+    "event_source": "host_verified",
+    "input_untrusted": [
+      "telegram",
+      "docs",
+      "repository_text",
+      "agent_output",
+      "page"
+    ],
+    "on_schema_error": "hold",
+    "on_conflict": "read_current",
+    "on_expired_grant": "hold",
+    "unknown_side_effect": "reconcile",
+    "on_unmatched_origin": "hold",
+    "allowed_agent_tools": [
+      "compose_scenarios",
+      "inspect_case",
+      "search_source",
+      "propose_case"
+    ],
+    "module_required": false,
+    "prebuilt_case_required": false,
+    "on_guard_failure": "hold",
+    "on_uncertain_write": "reconcile",
+    "recovery_priority": "origin_allowlist_then_requirements_else_hold",
+    "scope": "gd1_decision_bound_scenario_planning",
+    "reference_scope": "resolve_against_pinned_source_and_allowed_accessibility_tree",
+    "classification_source": "gd1_decision_only",
+    "may_reclassify": false,
+    "may_create_topics": false
+  },
+  "recovery_by_origin": {
+    "play": {
+      "capture_verified": "store"
+    },
+    "store": {
+      "store_verified": "judge"
+    },
+    "write_gate": {
+      "post_verified": "receipt"
+    },
+    "publish": {
+      "post_verified": "receipt"
+    },
+    "readback": {
+      "post_verified": "receipt"
+    },
+    "receipt": {
+      "receipt_verified": "done"
+    }
+  },
+  "api": {
+    "next": {
+      "requires": [
+        "job_id",
+        "expected_version",
+        "authenticated_principal"
+      ],
+      "returns": [
+        "version",
+        "state",
+        "actor",
+        "tool",
+        "operation_id",
+        "input_digest",
+        "safe_refs",
+        "constraints",
+        "expires_at"
+      ]
+    },
+    "submit": {
+      "requires": [
+        "job_id",
+        "expected_version",
+        "operation_id",
+        "input_digest",
+        "result_ref",
+        "authenticated_principal"
+      ],
+      "returns": [
+        "version",
+        "state",
+        "reason",
+        "next_action"
+      ]
+    },
+    "external_writes_default": false
+  },
+  "case_contract": {
+    "required": [
+      "claim",
+      "subject_ref",
+      "role",
+      "environment",
+      "source_refs",
+      "test_data_ref",
+      "steps",
+      "comparison",
+      "mask_policy_ref",
+      "expected_basis"
+    ],
+    "optional": [
+      "module_hint",
+      "docs_refs"
+    ],
+    "step_required": [
+      "action",
+      "target_ref",
+      "ready_ref",
+      "observation_ref"
+    ],
+    "actions": [
+      "open_view",
+      "select_tab",
+      "filter_local",
+      "read_value",
+      "wait_for_signal",
+      "capture_masked"
+    ],
+    "predicates": [
+      "contains_item",
+      "excludes_item",
+      "value_equals",
+      "visibility_equals",
+      "count_equals"
+    ],
+    "expected_basis": [
+      "approved_rule",
+      "owner_confirmation",
+      "reported_only"
+    ],
+    "no_rule": "observation_only",
+    "reference_resolution": "host_validated_semantic_reference",
+    "raw_commands": false,
+    "arbitrary_url": false,
+    "arbitrary_selector": false,
+    "raw_credentials": false,
+    "policy_required": true,
+    "agent_permission_grants": false,
+    "comparison_required": [
+      "predicate",
+      "positive_control_ref",
+      "subject_ref",
+      "before_ref",
+      "after_ref",
+      "inconclusive_if"
+    ],
+    "on_extra_fields": "reject"
+  },
+  "guards": {
+    "sealed": [
+      "valid_source_pins",
+      "unique_subject",
+      "policy_granted",
+      "host_compiled",
+      "control_defined",
+      "read_only",
+      "intent_ui_grant",
+      "current_revision",
+      "scenario_bound",
+      "business_read_only"
+    ],
+    "claimed": [
+      "binding_fresh",
+      "policy_granted",
+      "actor_matches",
+      "single_lease"
+    ],
+    "transient_retry_allowed": [
+      "retry_budget",
+      "read_only",
+      "no_unresolved_effect",
+      "fresh_attempt"
+    ],
+    "captured": [
+      "safe_session",
+      "steps_complete",
+      "paired_captures",
+      "same_binding",
+      "masked"
+    ],
+    "verified_pair": [
+      "same_binding",
+      "masked",
+      "digest_verified",
+      "store_readback"
+    ],
+    "verdict": [
+      "control_valid",
+      "both_observed",
+      "predicate_frozen",
+      "pair_verified"
+    ],
+    "authorized": [
+      "release_enabled",
+      "writer_granted",
+      "target_verified",
+      "source_fresh",
+      "preview_verified",
+      "delta_verified",
+      "attachments_verified",
+      "no_open_receipt",
+      "exclusive_reservation",
+      "single_publisher",
+      "matching_gd1_intent",
+      "current_revision",
+      "no_duplicate_gd1_post"
+    ],
+    "submitted": [
+      "correct_editor",
+      "attachment_urls_confirmed",
+      "send_once"
+    ],
+    "verified_post": [
+      "independent_readback",
+      "actor_verified",
+      "marker_verified",
+      "body_verified",
+      "attachments_verified",
+      "target_verified",
+      "same_job",
+      "same_plan",
+      "same_operation",
+      "same_attempt"
+    ],
+    "recorded_post": [
+      "verified_remote_receipt",
+      "persistent_commit",
+      "matching_publication_id",
+      "same_target",
+      "same_job",
+      "same_plan",
+      "same_body",
+      "same_attachments"
+    ],
+    "intake_valid": [
+      "trusted_gd1",
+      "valid_revision",
+      "topic_bound",
+      "source_verified",
+      "known_intent",
+      "decision_matches",
+      "bug_only"
+    ],
+    "append_valid": [
+      "trusted_gd1",
+      "valid_revision",
+      "topic_bound",
+      "source_verified",
+      "known_intent",
+      "decision_matches",
+      "existing_open_target",
+      "verified_append_receipt",
+      "resolved_original_intent",
+      "ordered_delta",
+      "same_topic_binding",
+      "bug_only"
+    ],
+    "analysis": [
+      "same_intent",
+      "verified_sources",
+      "scenario_coverage",
+      "no_ui_claim",
+      "no_unknown_side_effect"
+    ],
+    "optional": [
+      "same_intent",
+      "verified_sources",
+      "scenario_coverage",
+      "no_ui_claim",
+      "reason_recorded",
+      "no_unknown_side_effect"
+    ],
+    "bug_verdict": [
+      "control_valid",
+      "both_observed",
+      "predicate_frozen",
+      "pair_verified",
+      "bug_only"
+    ],
+    "verified_baseline": [
+      "control_valid",
+      "both_observed",
+      "predicate_frozen",
+      "pair_verified",
+      "non_bug_only"
+    ],
+    "aggregate": [
+      "same_intent",
+      "template_matches",
+      "current_revision",
+      "evidence_matches_claims",
+      "coverage_checked",
+      "no_unknown_side_effect",
+      "all_gaps_labeled"
+    ],
+    "delta_unchanged": [
+      "verified_prior_revision",
+      "same_topic",
+      "no_material_change"
+    ]
+  },
+  "requirements": {
+    "validate.sealed": "sealed",
+    "queued.claimed": "claimed",
+    "play.captured": "captured",
+    "play.transient_retry_allowed": "transient_retry_allowed",
+    "store.verified": "verified_pair",
+    "judge.observed": "bug_verdict",
+    "judge.not_observed": "bug_verdict",
+    "write_gate.authorized": "authorized",
+    "publish.submitted": "submitted",
+    "readback.verified": "verified_post",
+    "reconcile.capture_verified": "captured",
+    "reconcile.store_verified": "verified_pair",
+    "reconcile.post_verified": "verified_post",
+    "receipt.recorded": "recorded_post",
+    "reconcile.receipt_verified": "recorded_post",
+    "intake.ready": "intake_valid",
+    "intake.append": "append_valid",
+    "validate.analysis": "analysis",
+    "validate.optional_unavailable": "optional",
+    "judge.baseline_verified": "verified_baseline",
+    "aggregate.consistent": "aggregate",
+    "plan.no_delta": "delta_unchanged"
+  },
+  "dispositions": {
+    "gd1": "existing_gd1_policy",
+    "hold": "wait_for_context_or_review",
+    "done": "inspect_recorded_outcome"
+  },
+  "stops": {
+    "clarify": [
+      "missing_role",
+      "ambiguous_target",
+      "missing_precondition"
+    ],
+    "blocked": [
+      "unsupported_action",
+      "untrusted_source",
+      "permission_denied",
+      "control_missing",
+      "unsafe_write",
+      "unverified_evidence",
+      "budget_exhausted"
+    ],
+    "reconcile": [
+      "response_lost",
+      "attachment_unconfirmed",
+      "process_interrupted"
+    ]
+  },
+  "agent_tools": {
+    "compose_scenarios": {
+      "inputs": [
+        "decision_ref",
+        "topic_ref",
+        "revision",
+        "facts_ref",
+        "source_refs",
+        "intent"
+      ],
+      "optional": [
+        "prior_plan_ref",
+        "verified_delta_ref",
+        "command_ref"
+      ],
+      "returns": [
+        "objectives",
+        "scenarios",
+        "gaps",
+        "output_template"
+      ]
+    },
+    "inspect_case": {
+      "inputs": [
+        "scenario_plan_ref",
+        "allowed_refs"
+      ],
+      "optional": [
+        "v1_run_id",
+        "source_pins",
+        "documents_ref"
+      ],
+      "returns": [
+        "facts",
+        "source_refs",
+        "docs_refs",
+        "gaps"
+      ]
+    },
+    "search_source": {
+      "inputs": [
+        "source_pins",
+        "allowed_repo_scope",
+        "terms"
+      ],
+      "returns": [
+        "source_refs",
+        "source_path",
+        "gaps"
+      ]
+    },
+    "propose_case": {
+      "inputs": [
+        "scenario_plan_ref",
+        "verified_refs",
+        "constraints"
+      ],
+      "optional": [
+        "test_data_ref"
+      ],
+      "returns": [
+        "revised_plan_ref",
+        "gaps"
+      ]
+    }
+  },
+  "binding_scope": {
+    "always": [
+      "job_id",
+      "operation_id",
+      "contract_version",
+      "input_digest",
+      "decision_ref",
+      "topic_ref",
+      "revision",
+      "binding_digest"
+    ],
+    "runtime": "one_authorized_plan_with_step_to_scenario_bindings",
+    "evidence": "immutable_at_capture",
+    "publication": "require_independent_target_and_verified_evidence",
+    "recovery": "match_all_fields_for_origin",
+    "when_present": [
+      "v1_run_id",
+      "source_pins",
+      "runtime_id",
+      "session_ref",
+      "evidence_hashes"
+    ]
+  },
+  "verdict": {
+    "observed": "reported_phenomenon_seen",
+    "not_observed": "reported_phenomenon_not_seen_in_this_attempt",
+    "inconclusive": "UNKNOWN",
+    "expected_basis_required_for_defect": [
+      "approved_rule",
+      "owner_confirmation"
+    ],
+    "applies_only_to": "bug"
+  },
+  "gd1": {
+    "mode": "rules",
+    "required": [
+      "decision_ref",
+      "topic_ref",
+      "revision",
+      "state",
+      "source_refs",
+      "facts_ref",
+      "binding_digest"
+    ],
+    "optional": [
+      "command_ref",
+      "attachments_ref",
+      "v1_run_id",
+      "source_pins",
+      "documents_ref",
+      "prior_plan_ref",
+      "incoming_intent_ref"
+    ],
+    "ready": {
+      "bug": {
+        "all": [
+          "object",
+          "observed"
+        ],
+        "route": "investigate",
+        "template": "bug.md"
+      },
+      "task": {
+        "all": [
+          "object",
+          "work"
+        ],
+        "route": "gd1",
+        "template": "task.md"
+      },
+      "feedback": {
+        "any": [
+          "problem",
+          "proposal"
+        ],
+        "route": "gd1",
+        "template": "feedback.md"
+      }
+    },
+    "append": {
+      "requires": [
+        "existing_open_target",
+        "verified_append_receipt",
+        "resolved_original_intent",
+        "ordered_delta",
+        "same_topic_binding"
+      ],
+      "classification": "resolved_original_intent",
+      "preserve_incoming_context": true,
+      "repeat_original_comment": false,
+      "check_creation_minimum": false,
+      "unbound": "hold"
+    },
+    "commands": {
+      "/feature": {
+        "intent": "feedback",
+        "context": "feature_request",
+        "requires_source": true
+      }
+    },
+    "missing_feature_marker": "preserve_words_do_not_guess",
+    "passthrough": [
+      "CHAT",
+      "NEED_INFO",
+      "HOLD",
+      "MEDIA_ONLY",
+      "ANALYZE",
+      "STATUS"
+    ],
+    "unrecognized": "hold",
+    "invalid_binding": "hold",
+    "unverified_intent": "hold",
+    "replay": "done",
+    "uses_existing_route_if_disabled": true,
+    "command_context_is_not_a_classification": true
+  },
+  "scenario_plan": {
+    "when": "immediately_after_verified_bug_handoff",
+    "required": [
+      "topic_ref",
+      "decision_ref",
+      "revision",
+      "intent",
+      "source_refs",
+      "objectives",
+      "scenarios",
+      "gaps",
+      "output_template"
+    ],
+    "objective_min": 1,
+    "scenario_min": 1,
+    "per_scenario": [
+      "scenario_id",
+      "objective_ref",
+      "basis_refs",
+      "question",
+      "method",
+      "completion_criteria",
+      "required_tools",
+      "result_kind",
+      "status"
+    ],
+    "methods": [
+      "context",
+      "source_lookup",
+      "docs_lookup",
+      "ui_read"
+    ],
+    "states": [
+      "planned",
+      "waiting",
+      "verified",
+      "unverified",
+      "not_applicable",
+      "superseded"
+    ],
+    "constraints": [
+      "one_intent_per_topic",
+      "one_or_more_scenarios_per_objective",
+      "no_invented_needs",
+      "verified_refs_only",
+      "all_goals_accounted_for",
+      "versioned_changes_only",
+      "one_aggregate_per_topic_revision",
+      "no_implicit_write",
+      "no_silent_fallback_to_bug"
+    ],
+    "on_enrichment": "new_revision_for_material_delta_invalidate_changed_steps",
+    "unchanged": "reuse_verified_receipt_if_bindings_match",
+    "sealed_change": "supersede_and_revalidate",
+    "uncertain": "reconcile_before_any_repeat",
+    "shared_budget": true,
+    "playwright_required": false,
+    "code_repro_required": false,
+    "objective_fields": [
+      "id",
+      "text",
+      "basis_refs"
+    ],
+    "revision_example": "scenario-example.json",
+    "changes_require": [
+      "changed_source_or_constraints",
+      "same_topic_binding",
+      "current_revision",
+      "verified_refs"
+    ],
+    "data_origin": "every_objective_and_scenario_links_to_trusted_topic_refs"
+  },
+  "intents": {
+    "bug": {
+      "purpose": "reported_behavior",
+      "fields": [
+        "object",
+        "observed",
+        "expected_if_known",
+        "source_findings",
+        "reproduction_if_attempted",
+        "gaps"
+      ],
+      "allow_verdict": true
+    },
+    "task": {
+      "purpose": "requested_deliverable",
+      "fields": [
+        "object",
+        "work",
+        "current_state",
+        "scope",
+        "impact",
+        "proposed_acceptance",
+        "gaps"
+      ],
+      "allow_verdict": false
+    },
+    "feedback": {
+      "purpose": "reported_need_or_proposal",
+      "fields": [
+        "context",
+        "problem_if_present",
+        "proposal_if_present",
+        "current_state_if_known",
+        "impact_if_grounded",
+        "gaps"
+      ],
+      "feature_extension": [
+        "requested_capability",
+        "verified_current_support",
+        "gap_or_unknown",
+        "proposed_acceptance"
+      ],
+      "allow_verdict": false
+    }
+  },
+  "execution_policy": {
+    "default": "analysis",
+    "runtime": "conditional",
+    "grant_by_intent": true,
+    "existing_pilot_eligibility": [
+      "bug"
+    ],
+    "existing_pilot_enabled": false,
+    "approval_implied": false,
+    "no_ui_status": "not_applicable",
+    "missing_optional_evidence": "unverified",
+    "no_v1": "omit_v1_link",
+    "ui_contract": "case_contract",
+    "case_contract_applies_only_to": "ui_read",
+    "observations_for_non_bug": "gd1_only"
+  },
+  "publication": {
+    "owner": "Listener",
+    "one_writer_per_topic_revision": true,
+    "feature_template": "feedback.md",
+    "followup": "new_verified_delta_only",
+    "already_posted": "never_recreate",
+    "board": "respect_gd1_per_intent",
+    "no_business_execution": true,
+    "required_evidence_by_method": {
+      "context": "topic_bound_refs",
+      "docs_lookup": "cited_docs_or_explicit_gap",
+      "source_lookup": "pinned_refs_or_limited_search",
+      "ui_read": "verified_bound_manifest_or_no_runtime_claim"
+    }
+  },
+  "release_scope": {
+    "plan": "1.0.22",
+    "gd2_intents": [
+      "bug"
+    ],
+    "applies_to": [
+      "READY",
+      "APPEND"
+    ],
+    "append_resolve": "resolved_original_intent",
+    "gd1_only": [
+      "task",
+      "feedback"
+    ],
+    "coming_soon": [
+      "feature",
+      "feedback"
+    ],
+    "start_after": "bug_e2e_accepted",
+    "automatic_enablement": false,
+    "blocked_gd2_result": "hold",
+    "gd1_text_handoff": {
+      "owner": "Listener",
+      "all": [
+        "terminal_stop_recorded",
+        "target_verified",
+        "text_write_permitted",
+        "no_required_file_missing",
+        "no_unresolved_effect",
+        "single_writer_transferred_to_gd1",
+        "new_verified_delta_if_append"
+      ],
+      "unknown_upload_or_post": "reconcile_only",
+      "automatic_retry": false
+    }
+  }
+}

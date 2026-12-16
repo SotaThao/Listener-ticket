@@ -24,6 +24,7 @@ def _sidecars(path):
 
 
 def _reject_triggers(connection):
+    from .runtime_evidence import TRIGGERS
     safe={}
     for stem,table,message in (('autonomous_routes','autonomous_routes','immutable autonomous route'),
             ('triage_topic_events','triage_topic_events','immutable topic event'),
@@ -32,6 +33,9 @@ def _reject_triggers(connection):
             name=stem+'_no_'+action
             safe[name]=f"create trigger {name} before {action} on {table} begin select raise(abort,'{message}'); end"
     for name,sql in connection.execute("SELECT name,sql FROM sqlite_master WHERE type='trigger'"):
+        # Runtime triggers are allowed only with the exact DDL used by the ledger.
+        if name in TRIGGERS and sql == TRIGGERS[name]:
+            continue
         if not isinstance(sql,str) or ' '.join(sql.split()).casefold()!=safe.get(name):
             raise RulesHalt('offline copy has unsupported triggers; manual schema reconciliation required')
 

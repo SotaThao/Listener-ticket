@@ -150,12 +150,28 @@
     <div class="secrets-content">
       <div class="secrets-heading">
         <h2 id="secrets-title" tabindex="-1">Key &amp; cấu hình</h2>
-        <span id="secret-bot-state" class="badge" role="status">Bot: Chưa xác nhận</span>
+        <div class="secrets-header-status">
+          <span id="secret-bot-state" class="badge" role="status">Bot: Chưa xác nhận</span>
+          <time id="secrets-updated" class="batch-note" hidden></time>
+        </div>
       </div>
       <p id="secrets-status" class="batch-note" role="status">Đang đọc trạng thái key…</p>
       <p id="copy-status" class="sr" role="status"></p>
       <div id="secret-resume" class="secret-result" role="status" hidden></div>
-      <ul id="secrets-list" class="secrets-list"></ul>
+      <nav class="secrets-section" aria-labelledby="secrets-overview-title">
+        <h3 id="secrets-overview-title">Tổng quan</h3>
+        <div id="secrets-overview" class="secrets-overview"></div>
+      </nav>
+      <div id="secrets-workflow-models"></div>
+      <div id="secrets-code-repro"></div>
+      <section class="secrets-section" aria-labelledby="secrets-keys-title">
+        <h3 id="secrets-keys-title">Key &amp; tài khoản</h3>
+        <ul id="secrets-list" class="secrets-list"></ul>
+        <details id="secrets-other" hidden>
+          <summary>Key khác</summary>
+          <ul id="secrets-other-list" class="secrets-list"></ul>
+        </details>
+      </section>
       <section id="secret-panel" class="secret-editor" aria-labelledby="secret-panel-title" hidden>
         <div class="secret-panel-heading">
           <h3 id="secret-panel-title" tabindex="-1">Thay key</h3>
@@ -173,11 +189,11 @@
                 <p id="secret-value-hint" class="batch-note">Dán key, không có khoảng trắng.</p>
                 <p id="secret-key-error" class="secret-field-error" role="alert" hidden></p>
               </div>
-              <div>
+              <div id="secret-expiry-field">
                 <label for="secret-expiry">Hết hạn (tuỳ chọn)</label>
                 <input id="secret-expiry" class="field" type="date">
               </div>
-              <label class="secret-option"><input id="secret-verify" type="checkbox" checked>
+              <label id="secret-verify-option" class="secret-option"><input id="secret-verify" type="checkbox" checked>
                 Kiểm tra key trước khi lưu</label>
             </div>
             <label id="secret-restart-option" class="secret-option" hidden>
@@ -193,6 +209,7 @@
             </div>
             <div class="secret-actions">
               <button id="secret-submit" type="submit" class="action-btn secret-primary">Lưu key</button>
+              <button id="secret-rollback" type="button" class="action-btn" hidden>Quay về bản trước</button>
             </div>
           </fieldset>
         </form>
@@ -200,12 +217,8 @@
         <div id="secret-result" class="secret-result" role="status" aria-live="polite" hidden></div>
         <div id="secret-recovery-command"></div>
       </section>
-      <section class="card" aria-labelledby="telegram-session-title">
-        <h3 id="telegram-session-title">Phiên Telegram</h3>
-        <div id="telegram-session" class="c"><p class="batch-note">Đang kiểm tra file phiên…</p></div>
-      </section>
       <section class="card secret-history" aria-labelledby="secret-history-title">
-        <h3 id="secret-history-title" tabindex="-1">Lịch sử thay key (10 lần gần nhất)</h3>
+        <h3 id="secret-history-title" tabindex="-1">Lịch sử thay đổi</h3>
         <p id="secret-history-status" class="batch-note" role="status">Đang đọc lịch sử…</p>
         <table id="secret-history-table" hidden>
           <thead><tr>
@@ -217,6 +230,116 @@
       </section>
     </div>
   </main>
+
+  <template id="codex-model-template">
+    <section id="secret-card-codex-model" class="card codex-model-block" aria-labelledby="codex-model-title" tabindex="-1">
+      <h3 id="codex-model-title">Code Repro (App Server)</h3>
+      <div class="c codex-model-layout">
+        <div class="codex-model-summary">
+          <h4>Đang dùng</h4>
+          <dl class="secret-details">
+            <dt>Model chính</dt><dd><code id="codex-model-current"></code></dd>
+            <dt id="codex-model-fallback-term" hidden>Model dự phòng</dt>
+            <dd id="codex-model-fallback-current" hidden></dd>
+            <dt>Mức suy luận</dt><dd id="codex-model-effort-current"></dd>
+            <dt>Nguồn</dt><dd id="codex-model-source"></dd>
+            <dt>Đổi lần cuối</dt><dd id="codex-model-updated"></dd>
+            <dt>Lựa chọn trước</dt><dd id="codex-model-previous"></dd>
+          </dl>
+          <p id="codex-model-warning" class="secret-result" data-tone="warning" hidden></p>
+        </div>
+        <div class="codex-model-controls">
+          <h4>Đổi lựa chọn</h4>
+          <p id="codex-model-note" class="batch-note" hidden></p>
+          <form id="codex-model-form" method="post" autocomplete="off" hidden>
+            <fieldset id="codex-model-fields" class="secret-fields">
+              <div class="codex-model-selects">
+                <div>
+                  <label id="codex-model-label" for="codex-model-select">Model chính</label>
+                  <div class="codex-model-combobox">
+                    <input id="codex-model-select" class="field" type="text" role="combobox"
+                           autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="128"
+                           aria-expanded="false" aria-autocomplete="list" aria-controls="codex-model-options"
+                           aria-describedby="codex-model-note codex-model-error" required>
+                    <button id="codex-model-toggle" class="codex-model-toggle" type="button" tabindex="-1"
+                            aria-label="Danh sách model chính" aria-controls="codex-model-options" aria-expanded="false"></button>
+                    <ul id="codex-model-options" class="codex-model-options" role="listbox"
+                        aria-labelledby="codex-model-label" hidden></ul>
+                  </div>
+                  <p id="codex-model-error" class="secret-result" data-tone="danger" aria-live="polite" hidden></p>
+                </div>
+                <div>
+                  <label for="codex-model-effort">Mức suy luận</label>
+                  <div class="codex-select">
+                    <select id="codex-model-effort" class="field"
+                            aria-describedby="codex-model-note codex-model-effort-note"></select>
+                  </div>
+                  <p id="codex-model-effort-note" class="batch-note" hidden>Mức cao chạy lâu hơn và tốn hạn mức ChatGPT nhiều hơn. Mỗi lượt vẫn dừng ở 55 giây.</p>
+                </div>
+              </div>
+              <div class="codex-model-selects" id="codex-model-fallback-row" hidden>
+                <div>
+                  <label id="codex-model-fallback-label" for="codex-model-fallback">Model dự phòng</label>
+                  <div class="codex-model-combobox">
+                    <input id="codex-model-fallback" class="field" type="text" role="combobox"
+                           placeholder="Để trống" autocomplete="off" autocapitalize="none" spellcheck="false"
+                           maxlength="128" aria-expanded="false" aria-autocomplete="list"
+                           aria-controls="codex-model-fallback-options"
+                           aria-describedby="codex-model-fallback-note codex-model-fallback-error">
+                    <button id="codex-model-fallback-toggle" class="codex-model-toggle" type="button" tabindex="-1"
+                            aria-label="Danh sách model dự phòng" aria-controls="codex-model-fallback-options"
+                            aria-expanded="false"></button>
+                    <ul id="codex-model-fallback-options" class="codex-model-options" role="listbox"
+                        aria-labelledby="codex-model-fallback-label" hidden></ul>
+                  </div>
+                  <p id="codex-model-fallback-note" class="batch-note">Dùng khi Model chính không khả dụng.</p>
+                  <p id="codex-model-fallback-error" class="secret-result" data-tone="danger" aria-live="polite" hidden></p>
+                </div>
+                <div>
+                  <label for="codex-model-fallback-effort">Mức suy luận</label>
+                  <div class="codex-select">
+                    <select id="codex-model-fallback-effort" class="field"
+                            aria-describedby="codex-model-fallback-note"></select>
+                  </div>
+                </div>
+              </div>
+              <div id="codex-model-write" class="secret-fields">
+                <div id="codex-model-password-slot">
+                  <div id="codex-model-password-field">
+                    <label for="codex-model-password">Nhập lại mật khẩu Admin</label>
+                    <input id="codex-model-password" class="field" type="password" autocomplete="off" maxlength="1024" required>
+                  </div>
+                </div>
+                <div class="secret-actions">
+                  <button id="codex-model-check" type="button" class="action-btn" hidden>Kiểm tra khả dụng</button>
+                  <button id="codex-model-submit" type="submit" class="action-btn secret-primary">Chạy thử và lưu</button>
+                  <button id="codex-model-rollback" type="button" class="action-btn"
+                        aria-expanded="false" aria-controls="codex-model-confirm">Quay về lựa chọn trước</button>
+                </div>
+                <div id="codex-model-confirm" class="secret-result secret-fields" data-tone="warning"
+                        role="dialog" aria-labelledby="codex-model-confirm-text" hidden>
+                  <p id="codex-model-confirm-text"></p>
+                  <div class="secret-actions">
+                    <button id="codex-model-confirm-rollback" type="button" class="action-btn secret-primary">Xác nhận quay về</button>
+                    <button id="codex-model-cancel-rollback" type="button" class="action-btn">Hủy</button>
+                  </div>
+                </div>
+              </div>
+            </fieldset>
+          </form>
+          <div>
+            <div class="codex-model-feedback" role="status" aria-live="polite" aria-atomic="true">
+              <ol id="codex-model-progress" class="secret-progress" aria-label="Tiến độ đổi lựa chọn" hidden>
+                <li id="codex-model-progress-text" aria-current="step"></li>
+              </ol>
+              <p id="codex-model-result" class="secret-result" hidden></p>
+            </div>
+            <p id="codex-model-applies" class="batch-note" hidden>Áp dụng từ ca Code Repro kế tiếp — không cần khởi động lại bot</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </template>
 
   <dialog id="filter-dialog" class="filter-dialog" aria-labelledby="filter-label">
     <form id="filter-form">

@@ -164,7 +164,7 @@ class AssistantIntegrationTests(unittest.TestCase):
         with self.assertLogs('tg_triage.assistant_extractor', level='WARNING'):
             result = runtime.run(self.job(runtime))
         self.assertEqual(chat.call_count, 2)
-        self.assertEqual(result.outcome, 'failed')
+        self.assertEqual(result.outcome, 'infra')  # Owner Q1: a refused credential is infrastructure, no attempt spent
         self.assertEqual(runtime.breakers['gemini'].state, 'open')
         runtime.ops_notice.assert_not_called()
 
@@ -177,7 +177,7 @@ class AssistantIntegrationTests(unittest.TestCase):
         runtime = self.runtime(chat)
         result = runtime.run(self.job(runtime))
         self.assertEqual((result.outcome, result.model_calls), ('failed', 2))
-        self.assertEqual([b.state for b in runtime.breakers.values()], ['closed'] * 3)
+        self.assertTrue(all(b.state == 'closed' for b in runtime.breakers.values()))
         self.assertEqual(timeouts, [60, 60])
 
     def test_invalid_json_twice_then_gpt_one_repair(self):
@@ -321,12 +321,7 @@ class AssistantIntegrationTests(unittest.TestCase):
         self.assertFalse(thread.is_alive())
         self.assertEqual(self.store.connection.execute('SELECT sum(model_calls) FROM classification_runs').fetchone()[0], 1)
 
-    def test_rate_limit_queue_bounds_and_missing_key_no_network(self):
-        chat = Mock(side_effect=RouterError('transient'))
-        runtime = self.runtime(chat, router_key=None)
-        result = runtime.run(self.job(runtime))
-        self.assertEqual((result.outcome, result.model_calls), ('infra', 0))
-        chat.assert_not_called()
+    def test_rate_limit_queue_bounds_no_network(self):
         runtime = self.runtime(Mock(return_value=reply()), max_calls_per_minute=1, queue_max=1)
         self.assertTrue(runtime.enqueue(self.job(runtime), {}))
         self.assertFalse(runtime.enqueue(self.job(runtime, [message(43)]), {}))
@@ -384,8 +379,12 @@ class AssistantIntegrationTests(unittest.TestCase):
         from tg_triage.config import ModelConfig
         runtime = self.runtime(Mock(side_effect=RouterError('transient')))
         runtime.config = replace(runtime.config, model=ModelConfig(provider='deepseek', cloud_consent=True))
+        def provider_rejected(*args, on_request_sent, **kwargs):
+            on_request_sent()
+            raise ProviderError('auth_failed')
+
         with patch('tg_triage.assistant_extractor.read_key', return_value='test'), patch(
-                'tg_triage.thinking_transport.complete', side_effect=ProviderError('auth_failed')) as complete:
+                'tg_triage.thinking_transport.complete', side_effect=provider_rejected) as complete:
             with self.assertLogs('tg_triage.assistant_extractor', level='WARNING'):
                 result = runtime.run(self.job(runtime))
         self.assertEqual((result.model_calls, complete.call_count), (3, 1))

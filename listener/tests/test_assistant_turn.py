@@ -286,11 +286,14 @@ class AssistantTurnTests(unittest.TestCase):
                          (result.outcome, result.link, result.fallback, self.deepseek_calls, result.model_calls))
 
     def test_deepseek_invalid_output_and_failure_are_not_retried(self):
-        for response in (lambda: {}, lambda: (_ for _ in ()).throw(TimeoutError())):
-            with self.subTest(response=response):
+        def stalled():
+            raise TimeoutError()
+
+        for response, outcome in ((lambda: {}, 'failed'), (stalled, 'infra')):
+            with self.subTest(outcome=outcome):
                 chat = Chat(RouterFailure('schema'), RouterFailure('schema'), RouterFailure('schema'))
                 result = self.run_chat(chat, deepseek=response)
-                self.assertEqual('failed', result.outcome)
+                self.assertEqual(outcome, result.outcome)
                 self.assertEqual(4, result.model_calls)
 
     def test_unknown_fields_and_foreign_evidence_use_existing_validator(self):

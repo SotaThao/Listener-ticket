@@ -4,6 +4,7 @@ import logging
 import re
 import hashlib
 import copy
+from .evidence_format import compose_body
 from .followup_model import validate_followup, MAX_SPLIT
 from .issue_format import Issue, format_issue, redact, sanitize, telegram_link
 from .models import Classification
@@ -284,6 +285,11 @@ def _bounded_attachment_processor(pipeline):
 def _materialize_update(pipeline,job,root,originals,reply,op,payload):
     """Semantic plan is already durable; recover proven assets or perform one ledgered upload."""
     store=pipeline.store
+    if op['kind']=='refresh':
+        store.managed_refresh_evidence(job,payload,pipeline.config.gh_repo)
+    from .attachments import AttachmentResult
+    from .editor_publish import combine, staged
+    media = AttachmentResult()
     images,documents=[],[]
     note=None
     for incoming in store.followup_job_messages(job):
@@ -299,15 +305,20 @@ def _materialize_update(pipeline,job,root,originals,reply,op,payload):
             found=_bounded_attachment_processor(pipeline).process(root['group_key'] or root['case_key'],[incoming],live=True,
                                                prepared=getattr(pipeline,'_followup_prepared_images',None),
                                                document_reads=payload.get('host_document_reads',()))
-            current_images,current_documents=found.images,found.documents
+            if staged(found):
+                current_images,current_documents = combine(media,found)
+            else:
+                current_images,current_documents=found.images,found.documents
         if not current_images and not current_documents:
             note='Em chưa xác nhận được ảnh/tài liệu đã tải lên; nhờ Anh/Chị giữ lại bản gốc và hỗ trợ kiểm tra.'
         images.extend(current_images);documents.extend(current_documents)
-        store.record_followup_evidence(job['root_key'],incoming.message_id,current_images,current_documents,bool(current_images or current_documents))
+        if not any(url.startswith("{{file:") for _,url in current_images+current_documents):
+            store.record_followup_evidence(job['root_key'],incoming.message_id,current_images,current_documents,bool(current_images or current_documents))
     payload['materialized']=True
     payload['media_note']=note
     if op['kind']=='comment':
-        payload['body']+=''.join('\nẢnh bổ sung: '+url for _,url in images)
+        payload['body']+=''.join(('\n![Ảnh bổ sung]('+url+')' if url.startswith('{{file:')
+                                   else '\nẢnh bổ sung: '+url) for _,url in images)
         payload['body']+=''.join('\nTài liệu bổ sung: '+url for _,url in documents)
         if note: payload['body']+='\n'+note
     elif op['kind']=='related_create':
@@ -326,15 +337,14 @@ def _materialize_update(pipeline,job,root,originals,reply,op,payload):
             source_ids=payload['source_ids'],analysis=analysis,images=all_images,documents=all_documents,owned_labels=list(issue.labels))
         payload.update(title=issue.title,body=body,labels=list(issue.labels),new_snapshot=snapshot)
     else:
-        state=json.loads(store.connection.execute('SELECT context_state FROM followup_roots WHERE root_key=?',
-                                                (root['root_key'],)).fetchone()[0])
-        snapshot=state.get('managed_snapshot')
-        if (snapshot is None or snapshot.get('body_sha')!=payload['expected_sha']
-                or snapshot.get('title')!=payload['expected_title'] or snapshot.get('issue_number')!=payload['number']
-                or payload.get('expected_labels') is None or json.loads(root['siblings']) or root.get('split_plan')):
-            raise ValueError('Managed snapshot changed before refresh')
+        # The uploads above can extend the existing media ledger.
+        state,snapshot,proof = store.managed_refresh_evidence(job,payload,pipeline.config.gh_repo)
         sources=_enrichment_sources(pipeline,root,originals)
         if reply.message_id not in {m.message_id for m in sources}: sources.append(reply)
+        first=next((item for item in sources if (item.chat_id,item.message_id)==
+                    (root['chat_id'],root['source_message_id'])),None)
+        if first is None:
+            raise ValueError('Managed issue source changed before refresh')
         analysis=payload['analysis']
         old_details=(snapshot.get('analysis') or {}).get('details',{})
         analysis['details']={**old_details,**analysis.get('details',{})}
@@ -351,14 +361,21 @@ def _materialize_update(pipeline,job,root,originals,reply,op,payload):
         for entry in documents:
             if entry not in all_documents and list(entry) not in all_documents: all_documents.append(entry)
         c=Classification(analysis['type'],analysis['confidence'],analysis['title'],analysis['summary'],analysis['priority'])
-        issue=format_issue(sources[0],c,'model',False,pipeline.config.ollama.model,case_messages=sources,
+        issue=format_issue(first,c,'model',False,pipeline.config.ollama.model,case_messages=sources,
                            max_quoted=len(sources),key_message_ids=analysis['key_message_ids'],details=analysis['details'],
                            images=all_images,documents=all_documents,notes=[note] if note else [],clarify=analysis['missing_info'])
+        body=proof.append_to(issue.body) if proof is not None else compose_body(issue.body,None)
         new_snapshot=dict(issue_number=payload['number'],repo=pipeline.config.gh_repo,title=issue.title,
-                          body_sha=hashlib.sha256(issue.body.encode()).hexdigest(),analysis=analysis,
+                          body_sha=hashlib.sha256(body.encode()).hexdigest(),analysis=analysis,
                           source_ids=[m.message_id for m in sources],images=all_images,documents=all_documents,owned_labels=list(issue.labels))
-        payload.update(title=issue.title,body=issue.body,labels=list(issue.labels),new_snapshot=new_snapshot,
-                       marker=f'<!-- tg:{sources[0].chat_id}:{sources[0].message_id} -->')
+        if proof is not None:
+            new_snapshot.update({key:snapshot[key] for key in
+                                 ('evidence_run_id','evidence_sha','evidence_block','source_marker')})
+        payload.update(title=issue.title,body=body,labels=list(issue.labels),new_snapshot=new_snapshot,
+                       marker=f'<!-- tg:{first.chat_id}:{first.message_id} -->')
+    if staged(media):
+        # Bytes and template tags are process-local. Only the finalized body may be reserved.
+        return payload, media
     store.materialize_followup_operation(job,op,payload)
     return payload
 
@@ -745,6 +762,10 @@ def _run_inner(pipeline,job):
             _result(pipeline,job,root,reply,'blocked','Em chưa xác nhận được kết quả thao tác GitHub. Nhờ Owner kiểm tra trước khi thử lại nhé.',completed)
             return
         payload=json.loads(op['payload'])
+        if op['kind']=='refresh' and getattr(pipeline, 'editor', None) is not None:
+            # Neither the editor nor the legacy PATCH path supplies a server-side compare-and-swap.
+            _result(pipeline,job,root,reply,'blocked','Em giữ nguyên ticket để đối chiếu chỉnh sửa trước khi cập nhật.')
+            return
         if op['kind']=='related_create':
             latest=store.latest_related_episode(root['root_key'])
             if latest is not None and (not payload.get('knownworking_source_ids') or min(payload['knownworking_source_ids'])<=latest['anchor_message_id']):
@@ -762,13 +783,42 @@ def _run_inner(pipeline,job):
             except Exception:
                 _result(pipeline,job,root,reply,'blocked','Em cần đối chiếu lại trạng thái ticket cũ trước khi tạo ticket cho lần tái diễn. Anh/Chị xác nhận giúp Em nhé.')
                 return
+        media = None
         if payload.get('materialized') is False:
             try:
                 payload=_materialize_update(pipeline,job,root,originals,reply,op,payload)
-                op['payload']=json.dumps(payload,ensure_ascii=False)
+                if isinstance(payload, tuple):
+                    payload, media = payload
+                else:
+                    op["payload"]=json.dumps(payload,ensure_ascii=False)
             except Exception as error:
                 LOG.warning('Followup enrichment preparation failed exception=%s',type(error).__name__)
                 _result(pipeline,job,root,reply,'blocked','Em chưa hoàn tất việc bổ sung ảnh/thông tin. Anh/Chị hỗ trợ kiểm tra trước khi thử lại nhé.')
+                return
+        if media is not None:
+            from .editor_publish import bind_followup, followup_send
+            try:
+                editor_sources = bind_followup(pipeline.config.gh_repo, root, media)
+                number = followup_send(pipeline, job, root, reply, op, payload, media, editor_sources)
+                if op['kind']=='related_create':
+                    completed.append(number)
+                    op['readback_verified']=True
+                store.finish_followup_operation(job, op, number, editor_sources=editor_sources)
+            except Exception:
+                with store.transaction() as db:
+                    db.execute("""UPDATE followup_operations SET status='ambiguous'
+                        WHERE job_id=? AND ordinal=? AND status='reserved'""", (job['id'],op['ordinal']))
+                _result(pipeline,job,root,reply,'blocked','Em cần đối soát tệp và ticket trước khi xử lý tiếp.')
+                return
+            continue
+        refresh_proof=None
+        if op['kind']=='refresh':
+            try:
+                _,_,refresh_proof=store.managed_refresh_evidence(job,payload,pipeline.config.gh_repo,
+                                                                  check_candidate=True)
+            except (TypeError,KeyError,ValueError):
+                _result(pipeline,job,root,reply,'blocked',
+                        'Em giữ nguyên nội dung ticket vì chưa xác minh được bản Evidence đã công bố. Nhờ Anh/Chị kiểm tra giúp Em nhé.')
                 return
         if not store.reserve_followup_operation(job,op['ordinal'],pipeline.config.max_issues_per_hour):
             _result(pipeline,job,root,reply,'blocked','Em đã chạm giới hạn tạo ticket nên chưa hoàn tất việc tách. Các ticket đã xác nhận được giữ lại bên dưới; nhờ Owner hỗ trợ phần còn lại nhé.',completed)
@@ -777,9 +827,10 @@ def _run_inner(pipeline,job):
         number=None
         try:
             if op['kind']=='refresh':
+                evidence={"expected_evidence":refresh_proof} if refresh_proof is not None else {}
                 number=pipeline.github.refresh_issue(payload['number'],payload['expected_sha'],payload['expected_title'],
                                                      payload['marker'],Issue(payload['title'],payload['body'],tuple(payload['labels'])),
-                                                     expected_labels=payload['expected_labels'])
+                                                     expected_labels=payload['expected_labels'],**evidence)
                 if type(number) is not int or number!=payload['number']:
                     raise ValueError('Unverified managed refresh result')
                 store.finish_followup_operation(job,op,number)

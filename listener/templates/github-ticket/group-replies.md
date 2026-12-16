@@ -66,6 +66,9 @@ Anh/Chị đang gặp vấn đề hoặc nhu cầu cụ thể nào?
 {{#block notice.hold_escalated}}
 Chủ đề này chưa được phân tích thành công sau {{retry_count}} lần thử lại. Nhờ Owner kiểm tra; chưa tạo ticket.
 {{/block}}
+{{#block notice.creation_escalated}}
+Mình chưa thể tạo ticket cho nội dung này. Nhờ anh/chị phụ trách kiểm tra tin gốc và xử lý giúp mình.
+{{/block}}
 {{#block notice.request_too_large}}
 Nhóm tin này quá dài để bot tự phân tích (vượt giới hạn {{limit_bytes}} byte mỗi lần gọi model). Nhờ Owner xem thủ công; chưa tạo ticket.
 {{/block}}

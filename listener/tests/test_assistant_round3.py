@@ -151,10 +151,13 @@ class AssistantRound3Tests(unittest.TestCase):
                 self.assertEqual(runtime.chat.call_count, 2)
                 self.assertEqual(runtime.attempts.status(batch_fingerprint([source])), 'WAIT_INFRA')
                 self.assertEqual(pipeline.store.connection.execute('SELECT attempts FROM rules_topics').fetchone()[0], 0)
-                self.assertTrue(all(b.state == 'closed' for b in runtime.breakers.values()))
+                # A refused connection needs three failures to open a breaker; a usage limit (429) opens it at once.
+                limited = isinstance(failure, RouterError)
+                self.assertTrue(all(b.state == ('open' if limited and n in ('gemini', 'gpt') else 'closed')
+                                    for n, b in runtime.breakers.items()))
                 for _ in range(2):
                     self.clock.advance(20); pipeline.close_due_cases()
-                self.assertEqual(runtime.chat.call_count, 6)
+                self.assertEqual(runtime.chat.call_count, 2 if limited else 6)
                 self.assertEqual(runtime.attempts.status(batch_fingerprint([source])), 'WAIT_INFRA')
                 self.assertEqual(pipeline.store.connection.execute('SELECT attempts FROM rules_topics').fetchone()[0], 0)
                 self.assertEqual(runtime.breakers['gemini'].state, 'open')

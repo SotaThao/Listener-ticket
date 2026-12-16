@@ -27,7 +27,7 @@ Tài liệu này mô tả phần người dùng nhìn thấy khi bot tự tái h
 ## 3. Phân tích
 
 - **Tái hiện ở GĐ1 là lần theo code, không chạy app** (Owner chốt 02/12/2026). Kết luận là "khả năng cao", không phải "đã tái hiện bằng chạy thật". Comment phải ghi rõ giới hạn này để không ai hiểu nhầm.
-- **Code phải là nhánh gốc mới nhất.** Trước mỗi lần tái hiện, bot cập nhật nhánh gốc của các repo và ghi commit SHA đã đọc. Nếu cập nhật lỗi, bot vẫn tái hiện trên commit đang có nhưng ghi cảnh báo "code có thể cũ". Nhánh gốc gồm:
+- **Code lấy từ nhánh gốc, đồng bộ theo lịch.** Theo quyết định Owner O12 (03/12/2026), code được đồng bộ **8 tiếng một lần** bằng lịch chạy nền, không cập nhật trước mỗi lần tái hiện, để giảm số lần gọi GitHub. Bot đọc commit đã có và mục Evidence ghi commit cùng **thời điểm đồng bộ gần nhất**; code có thể cũ hơn `master` tối đa khoảng 8 tiếng. Lần đồng bộ gần nhất lỗi hoặc quá cũ thì Evidence ghi cảnh báo "code có thể cũ". Nhánh gốc gồm:
   - BE `vlink-nexora`: `master`.
   - FE `vlink-nexora-fe` có **hai nhánh gốc**: `master` là **Webapp** (chạy trên trình duyệt), `app-master` là **App** mobile iOS/Android (Capacitor). Hai nhánh dùng chung phần lớn code nhưng lệch nhau hàng trăm commit: App có thêm lớp native (thông báo đẩy, cập nhật app, camera), Webapp có tính năng mới chưa sang App.
 - **Chọn đúng nền tảng FE.** Assistant xác định case xảy ra trên App hay Webapp từ nội dung chat (ví dụ "trên app", "iPhone", "Android", "trên web", "trình duyệt"). Nếu chưa rõ, bot đọc cả hai nhánh và ghi khác biệt nếu có. Mục Evidence luôn ghi nền tảng và nhánh đã đọc.
@@ -77,7 +77,7 @@ Sau khi tạo ticket bug/task, bot thêm ticket vào Project board đã cấu h�
 | Khớp code / Đã định vị | Thấp | **Define**: cần làm rõ thêm |
 | Chưa đủ thông tin, Không tìm thấy, Chưa tái hiện được | Bất kỳ | **Define** |
 
-- **Define thay cho label `needs-human`** với ticket bug/task: bot không gắn label `needs-human` nữa mà đặt Status = Define. Ticket feedback giữ cách làm hiện nay.
+- **Khi bug/task chưa đủ điều kiện vào Todo**, bot đặt Status = Define. Luồng dùng bộ quy tắc hiện đã tạo bug/task mà không gắn nhãn `needs-human`. Ticket feedback giữ cách làm hiện nay.
 - **Khi có tin bổ sung:** nếu lần tái hiện mới đạt mức Todo và ticket **vẫn đang ở Define**, bot chuyển sang Todo và nêu trong comment Evidence. Bot không bao giờ chuyển ngược về Define và không đụng tới ticket đã được người chuyển sang trạng thái khác (Confirmed, In Progress…).
 - **Không đặt được Status** (lỗi quyền hoặc API): ticket vẫn được tạo và giữ nguyên Evidence; bot ghi nhật ký để Owner đặt tay, không thử lại mù.
 - Project board, tên field và hai giá trị Status là cấu hình, đổi được khi chuyển repo ticket.
@@ -149,7 +149,7 @@ Ví dụ minh hoạ: id module lấy từ [danh mục module](../02-engineering/
 ## 🔎 Evidence từ source code (bot)
 
 **Kết luận:** Khớp code · **Độ tin cậy:** Cao
-**Status:** Todo · **Nền tảng:** Webapp · **Module:** FE pos-tickets-checkout → BE pos-front-desk-tickets
+**Nền tảng:** Webapp · **Module:** FE pos-tickets-checkout → BE pos-front-desk-tickets
 Đã đọc: vlink-nexora-fe@a0e7fa8 (master) · vlink-nexora@526448c (master), 02/12/2026 10:15 UTC
 
 ### Luồng liên quan
@@ -233,3 +233,4 @@ Không có UI web mới. Mục Evidence và comment dùng Markdown của GitHub,
 | 02/12/2026 15:10 | v1.0.0 | Thêm Status trên Project board NEXORA Touch (#51): tái hiện được ("Khớp code"/"Đã định vị", tin cậy từ Trung bình) → Todo, còn lại → Define, thay cho label `needs-human` với bug/task; tin bổ sung chỉ chuyển Define → Todo (§4.1, §4.3, §5, §6, §8). |
 | 02/12/2026 15:30 | v1.0.0 | §4.3: chạy Status trên board thử nghiệm riêng của `PersonalProjectJob` (nối repo `telegram-agent`) trước; chỉ chuyển sang NEXORA Touch (#51) khi Owner GO, bằng đổi cấu hình. |
 | 02/12/2026 15:50 | v1.0.0 | Đã tạo board thử nghiệm `SotaThao` project #1 "Telegram Agent – thử nghiệm" (private), Status chép đủ 14 giá trị và màu của #51. Không link được repo khác chủ sở hữu; thêm item vẫn được. |
+| 04/12/2026 12:19 | v1.0.0 | Làm rõ Q5 ở §4.3. Luồng dùng bộ quy tắc vốn tạo bug/task mà không gắn nhãn `needs-human`. |

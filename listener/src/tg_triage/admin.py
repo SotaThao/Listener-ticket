@@ -26,10 +26,13 @@ from importlib import resources
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import secret_ipc
+from . import classification_log, secret_ipc, workflow_models as workflows
 from .assistant_contract import PHASE_DECIDE
-from .config import ConfigError, SUPPORTED_PROVIDERS, _validate_admin_secret_stat
-from .secrets_store import AUDIT_BLOCK_MESSAGES, CATALOG, SecretError, SecretsStore, STATUS_LABELS
+from .codex_app_relay import EFFORT_VALUES
+from .codex_model import CLEAR_BACKUP, CODEX_MODEL_NAME, MODEL_CHECK_FAILURES, format_route, parse_route
+from .code_repro_trace import PHASE_CODE_REPRO, parse_turn_key
+from .config import MODEL_RE, ConfigError, SUPPORTED_PROVIDERS, _validate_admin_secret_stat
+from .secrets_store import AUDIT_BLOCK_MESSAGES, CODEX_NAME, RESOURCE_LABELS, SecretError, SecretsStore, STATUS_LABELS
 
 
 POLL_SECONDS = 1
@@ -47,11 +50,12 @@ MAX_LOGIN_BYTES = 8192
 MAX_CONFIRM_BYTES = 1024
 SECRET_BODY_SECONDS = 5
 SECRET_PREFIX = "/api/secrets/"
+CODEX_AUTH = CODEX_NAME
 SECRET_ERRORS = {
     "bad_request": 400, "bad_format": 400, "unknown_secret": 404,
     "job_not_found": 404, "job_expired": 410, "no_previous": 409,
-    "previous_changed": 409, "model_changed": 409, "idempotency_conflict": 409,
-    "busy": 409, "bot_state_changed": 409, "rate_limited": 429,
+    "previous_changed": 409, "previous_invalid": 409, "model_changed": 409, "idempotency_conflict": 409,
+    "busy": 409, "code_repro_busy": 409, "bot_state_changed": 409, "rate_limited": 429,
     "helper_unavailable": 503, "helper_incompatible": 503, "write_not_ready": 503,
     "history_unavailable": 503, "submission_unknown": 503,
     **dict.fromkeys(AUDIT_BLOCK_MESSAGES, 503),
@@ -338,6 +342,18 @@ def _https_url(value):
         return False
 
 
+def _repro_running(db, run):
+    """A Code Repro run is live until it records its outcome, while its own job epoch is running."""
+    if run["phase"] != PHASE_CODE_REPRO or (run["outcomes_json"] or "[]") != "[]":
+        return False
+    owner = parse_turn_key(run["turn_key"])
+    if owner is None or not _columns(db, "code_repro_jobs"):
+        return False
+    return db.execute(
+        "SELECT 1 FROM code_repro_jobs WHERE job_id=? AND worker_epoch=? AND status='running'", owner
+    ).fetchone() is not None
+
+
 def _summary(db, run, now, *, ids=None, messages=None):
     if ids is None:
         ids = _list_json(run["message_ids"])
@@ -353,7 +369,7 @@ def _summary(db, run, now, *, ids=None, messages=None):
         ticket_url=next((row["issue_url"] for row in messages if _https_url(row["issue_url"])), None),
         in_progress=(run["phase"].startswith("assistant_") and run["provider"] is None
                      and run["model_calls"] == 0 and run["error_class"] == "infra"
-                     and now - 600 <= run["created_at"] <= now),
+                     and now - 600 <= run["created_at"] <= now) or _repro_running(db, run),
     )
     return result
 
@@ -445,7 +461,10 @@ def _steps(models, tools):
     steps = []
     for row in models:
         raw_calls = row["tool_calls_json"]
+        # `provider` is absent from a database that was never migrated, and NULL on older rows: derive a label.
+        stored = row["provider"] if "provider" in row.keys() else None
         steps.append(dict({key: row[key] for key in MODEL_FIELDS},
+                          provider=classification_log.call_provider_label(stored, row["link"]),
                           kind="model", tool_calls=_parse_json(raw_calls, invalid=raw_calls)))
     for row in tools:
         tool = dict(row)
@@ -480,10 +499,15 @@ def _round_detail(db, row, now, *, messages=None):
         messages = _messages(db, row, ids, include_text=True)
     run = _summary(db, row, now, ids=ids, messages=messages)
     run.update({key: row[key] for key in DETAIL_FIELDS})
+    if run["phase"] == "code_repro" and "effort" in row.keys() and row["effort"] in EFFORT_VALUES:
+        run["effort"] = row["effort"]
     if row["id_space"] == "topic_ref":
         run["message_refs"] = ids
     if "code_precheck_json" in row.keys():
         run["code_precheck"] = _parse_json(row["code_precheck_json"])
+    if _columns(db, "classification_run_sources"):
+        from .admin_journey import journey
+        run["journey"] = journey(db, row)
     return run, messages, row["proposal_json"], row["outcomes_json"], _step_rows(db, row["run_id"])
 
 
@@ -644,8 +668,11 @@ def _json_bytes(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
-def _secret_status(store, required, session_path, now):
-    rows = store.status(required, metadata_only=True, today=datetime.fromtimestamp(now).date())
+def _secret_status(store, required, session_path, now, codex=None):
+    # The admin process cannot read the root-only codex-auth metadata: its row comes from the
+    # helper's `codex` block (None keeps the store's own best-effort read).
+    rows = store.status(required, metadata_only=True, today=datetime.fromtimestamp(now).date(),
+                        codex=codex)
     session_state = "missing"
     if session_path:
         try:
@@ -712,6 +739,11 @@ def _public_job(job, expected_id=None):
     actor = job["actor"]
     if not isinstance(actor, str) or not re.fullmatch(r"admin-ui\.[0-9a-f]{12}", actor):
         raise ValueError()
+    name = _enum(job["name"], secret_ipc.WRITE_NAMES)
+    action = _enum(job["action"], secret_ipc.JOB_OPS)
+    stored = _bool(job["stored"])
+    if action == "check" and (name not in secret_ipc.MODEL_NAMES or stored):
+        raise ValueError()
     phase = _enum(job["phase"], secret_ipc.PHASES)
     check = job["check"]
     result = job["result"]
@@ -721,29 +753,158 @@ def _public_job(job, expected_id=None):
         check = _enum(check, secret_ipc.CHECKS)
     if result is not None:
         effective = result["effective"]
+        outcomes = secret_ipc.MODEL_CHECK_OUTCOMES if action == "check" else secret_ipc.OUTCOMES
         result = {
-            "code": _enum(result["code"], secret_ipc.OUTCOMES),
+            "code": _enum(result["code"], outcomes),
             "unit_pid": _pid(result["unit_pid"]),
             "effective": None if effective is None else _enum(effective, ("now", "next_start")),
         }
-    return {
-        "id": job_id, "name": _enum(job["name"], secret_ipc.WRITE_NAMES),
-        "action": _enum(job["action"], ("set", "rollback")), "actor": actor,
-        "phase": phase, "stored": _bool(job["stored"]), "check": check,
+    public = {
+        "id": job_id, "name": name, "action": action, "actor": actor,
+        "phase": phase, "stored": stored, "check": check,
         "started_at": _stamp(job["started_at"]), "finished_at": _stamp(job["finished_at"]),
         "result": result,
     }
+    failed = job.get("failed_probe")
+    if failed is not None and name in workflows.WORKFLOWS and check in workflows.PROBE_FAILURES:
+        public["failed_probe"] = {"slot": _enum(failed["slot"], workflows.SLOTS),
+                                  "connection": _enum(failed["connection"], workflows.CONNECTIONS)}
+    if name == CODEX_MODEL_NAME and job.get("failed_slot") is not None and check in MODEL_CHECK_FAILURES:
+        public["failed_slot"] = _enum(job["failed_slot"], workflows.SLOTS)
+    return public
 
 
 def _public_history(entries):
     if type(entries) is not list:
         raise ValueError()
-    return [{
-        "ts": _stamp(entry["ts"]), "action": _enum(entry["action"], ("set", "rollback", "migrate")),
-        "name": _enum(entry["name"], CATALOG), "actor": _actor(entry["actor"]),
-        "source": _enum(entry["source"], ("cli", "ui", "migrate")),
-        "result": _enum(entry["result"], secret_ipc.OUTCOMES),
-    } for entry in entries[:10]]
+    history = []
+    for entry in entries[:10]:
+        name = _enum(entry["name"], RESOURCE_LABELS)
+        public = {
+            "ts": _stamp(entry["ts"]), "action": _enum(entry["action"], ("set", "rollback", "migrate")),
+            "name": name, "actor": _actor(entry["actor"]),
+            "source": _enum(entry["source"], ("cli", "ui", "migrate")),
+            "result": _enum(entry["result"], secret_ipc.OUTCOMES),
+        }
+        model = entry.get("model")
+        if name == CODEX_MODEL_NAME and isinstance(model, str) and MODEL_RE.fullmatch(model):
+            public["model"] = model
+            if entry.get("effort") in EFFORT_VALUES:
+                public["effort"] = entry["effort"]
+        history.append(public)
+    return history
+
+
+def _public_codex(value):
+    """Project the helper's codex-auth account block; a malformed block is hidden, never forwarded."""
+    try:
+        if value is None:
+            return None
+        account, plan, verified = value["account"], value["plan"], value["verified_at"]
+        if account is not None and not (isinstance(account, str)
+                                        and re.fullmatch(r"[^\s@]\*\*\*@[^\s@]{1,255}", account)):
+            raise ValueError()
+        if plan is not None and not (isinstance(plan, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,32}", plan)):
+            raise ValueError()
+        if verified is not None and not (isinstance(verified, str)
+                                         and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", verified)):
+            raise ValueError()
+        return {"configured": _bool(value["configured"]), "account": account, "plan": plan,
+                "verified_at": verified, "previous_available": _bool(value["previous_available"])}
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+CODEX_EFFORT_FIELDS = ("default_effort", "efforts", "selected_effort", "effective_effort", "previous_effort")
+
+
+def _public_codex_effort(value, status):
+    efforts = value["efforts"]
+    if type(efforts) is not list or len(efforts) > len(EFFORT_VALUES):
+        raise ValueError()
+    efforts = [_enum(effort, EFFORT_VALUES) for effort in efforts]
+    if len(efforts) != len(set(efforts)):
+        raise ValueError()
+    fields = {"efforts": efforts}
+    for name in CODEX_EFFORT_FIELDS:
+        if name != "efforts":
+            effort = value[name]
+            fields[name] = None if effort is None else _enum(effort, EFFORT_VALUES)
+    default, selected, effective, previous = (fields[name] for name in (
+        "default_effort", "selected_effort", "effective_effort", "previous_effort"))
+    active = status["selected_state"] == "ok"
+    if (default is not None and default not in efforts
+            or (selected is not None and status["selected"] is None)
+            or (previous is not None and status["previous"] is None)
+            or (active and selected is not None and selected not in efforts)
+            or effective != (selected if active and selected is not None else default)):
+        raise ValueError()
+    return fields
+
+
+def _public_codex_model(value):
+    def model_id(model):
+        if not isinstance(model, str) or not MODEL_RE.fullmatch(model):
+            raise ValueError()
+        return model
+
+    try:
+        transport = _enum(value["transport"], ("app_server", "router"))
+        allowed = value["allowed"]
+        default, effective = value["default"], value["effective"]
+        if type(allowed) is not list or len(allowed) > 8:
+            raise ValueError()
+        if transport == "router" and default == "":
+            # The App Server default may be unset when only the router is configured.
+            default = None
+            effective = None if effective == "" else model_id(effective)
+            if allowed == [""]:
+                allowed = []
+        else:
+            default, effective = model_id(default), model_id(effective)
+        allowed = [model_id(model) for model in allowed]
+        selected, previous = value["selected"], value["previous"]
+        custom_supported = _bool(value.get("custom_supported", False))
+        selected_custom = custom_supported and _bool(value["selected_custom"])
+        if selected_custom and selected is None:
+            raise ValueError()
+        if effective != default and effective not in allowed and not (
+                selected_custom and value["selected_state"] == "ok" and effective == selected):
+            raise ValueError()
+        has_effort = any(key in value for key in CODEX_EFFORT_FIELDS)
+        states = ("none", "ok", "not_allowed", "bad_format", "unreadable")
+        if has_effort:
+            states += ("effort_not_allowed",)
+        status = {
+            "transport": transport, "default": default, "allowed": allowed, "effective": effective,
+            "selected": None if selected is None else model_id(selected),
+            "selected_state": _enum(value["selected_state"], states),
+            "updated_at": _stamp(value["updated_at"]),
+            "previous": None if previous is None else model_id(previous),
+        }
+        if has_effort:
+            status.update(_public_codex_effort(value, status))
+        if custom_supported:
+            status.update(custom_supported=True, selected_custom=selected_custom,
+                          previous_custom=_bool(value["previous_custom"]))
+        if "fallback_model" in value:
+            fallback, previous_fallback = (value[key] for key in ("fallback_model", "previous_fallback_model"))
+            for candidate, primary in ((fallback, effective), (previous_fallback, previous)):
+                if candidate is not None and (model_id(candidate) == primary or primary is None):
+                    raise ValueError()
+            if fallback is not None and status["selected_state"] != "ok":
+                raise ValueError()
+            status.update(fallback_model=fallback, previous_fallback_model=previous_fallback)
+            for field, candidate in (("fallback_effort", fallback), ("previous_fallback_effort", previous_fallback)):
+                effort = value.get(field)
+                if effort is not None and (candidate is None or not has_effort):
+                    raise ValueError()
+                status[field] = None if effort is None else _enum(effort, EFFORT_VALUES)
+            if status["fallback_effort"] is not None and status["fallback_effort"] not in status["efforts"]:
+                raise ValueError()
+        return status
+    except (KeyError, OverflowError, TypeError, ValueError):
+        return None
 
 
 def _public_helper_status(data):
@@ -774,8 +935,45 @@ def _public_helper_status(data):
             for name, entry in data["previous"].items() if name in secret_ipc.WRITE_NAMES
         },
         "helper": helper,
+        "codex": _public_codex(data.get("codex")),
+        "codex_model": _public_codex_model(data.get("codex_model")),
+        "workflow_models": _public_workflow_models(data.get("workflow_models")),
         "active_job": None if active is None else _public_job(active),
     }
+
+
+def _public_workflow_models(value):
+    if type(value) is not dict:
+        return {}
+    public = {}
+    for name in workflows.WORKFLOWS:
+        try:
+            row = value[name]
+            pair = row["pair"]
+            connections = {}
+            for connection in workflows.CONNECTIONS:
+                entry = row["connections"][connection]
+                ids, efforts = entry["models"], entry["efforts"]
+                if type(ids) is not list or len(ids) > 16 or type(efforts) is not list or len(efforts) > 3:
+                    raise ValueError()
+                connections[connection] = {
+                    "models": [workflows.model_id(connection, model) for model in ids],
+                    "efforts": [_enum(effort, EFFORT_VALUES) for effort in efforts],
+                }
+            ref = _ref(row["ref"])
+            if ref is None:
+                raise ValueError()
+            projected = {"pair": {slot: workflows.selection(pair[slot]) for slot in workflows.SLOTS},
+                         "connections": connections, "ref": ref, "staged": _bool(row["staged"])}
+            if name == workflows.LIMITS:
+                projected["allowed"] = {slot: _bool(row["allowed"][slot]) for slot in workflows.SLOTS}
+            if name == workflows.ASSISTANT:
+                projected["app_server_live"] = _bool(row.get("app_server_live", False))
+                projected["effective_app_server"] = workflows.selection(row.get("effective_app_server"))
+            public[name] = projected
+        except (KeyError, TypeError, ValueError):
+            continue
+    return public
 
 
 class AdminServer(ThreadingHTTPServer):
@@ -929,14 +1127,15 @@ class _Handler(BaseHTTPRequestHandler):
         if self.server.secret_store is None:
             self._unavailable()
             return
-        data = _secret_status(self.server.secret_store, self.server.required_secrets,
-                              self.server.telegram_session_path, self.server.clock())
         try:
-            data.update(_public_helper_status(self._call_secret_helper("status")))
+            helper = _public_helper_status(self._call_secret_helper("status"))
         except (secret_ipc.RemoteError, AttributeError, KeyError, OverflowError, TypeError, ValueError):
-            data.update(helper={"available": False, "write_ready": False},
-                        bot={"state": "unknown", "pid": None, "instance": None},
-                        model=None, previous={}, active_job=None)
+            helper = dict(helper={"available": False, "write_ready": False},
+                          bot={"state": "unknown", "pid": None, "instance": None},
+                          model=None, previous={}, codex=None, codex_model=None, workflow_models={}, active_job=None)
+        data = _secret_status(self.server.secret_store, self.server.required_secrets,
+                              self.server.telegram_session_path, self.server.clock(), helper["codex"])
+        data.update(helper)
         context = self.server.sessions.context(self._sid())
         if context is None:
             self._secret_error("unauthorized", status=401)
@@ -961,7 +1160,8 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json(200, {"job": _public_job(data["job"], job_id)})
             else:
                 name, _, suffix = path.removeprefix(SECRET_PREFIX).partition("/")
-                if name in secret_ipc.WRITE_NAMES and suffix in ("", "rollback"):
+                if ((name in secret_ipc.WRITE_NAMES and suffix in ("", "rollback"))
+                        or (name == CODEX_MODEL_NAME and suffix == "check")):
                     self._secret_error("bad_method", status=405)
                 else:
                     self._secret_error("unknown_secret")
@@ -993,7 +1193,10 @@ class _Handler(BaseHTTPRequestHandler):
         if path == SECRET_PREFIX + "history" or path.startswith(SECRET_PREFIX + "jobs/"):
             self._secret_error("bad_method", status=405)
             return
-        if name not in secret_ipc.WRITE_NAMES or path not in (SECRET_PREFIX + name, SECRET_PREFIX + name + "/rollback"):
+        paths = (SECRET_PREFIX + name, SECRET_PREFIX + name + "/rollback")
+        if name in secret_ipc.MODEL_NAMES:
+            paths += (SECRET_PREFIX + name + "/check",)
+        if name not in secret_ipc.WRITE_NAMES or path not in paths:
             self._secret_error("unknown_secret")
             return
         ids = self.headers.get_all("Idempotency-Key", [])
@@ -1008,7 +1211,7 @@ class _Handler(BaseHTTPRequestHandler):
         finally:
             self.server.secret_posts.release()
 
-    def _read_secret_body(self):
+    def _read_secret_body(self, limit):
         content = self.headers.get_all("Content-Type", [])
         if (len(content) != 1 or not re.fullmatch(r"application/json(?:;\s*charset=utf-8)?", content[0], re.I)
                 or "Transfer-Encoding" in self.headers or "Content-Encoding" in self.headers):
@@ -1019,7 +1222,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._secret_error("bad_request")
             return None
         size = int(lengths[0])
-        if size > secret_ipc.MAX_FRAME:
+        if size > limit:
             self._secret_error("payload_too_large", status=413)
             return None
         received = bytearray()
@@ -1047,33 +1250,62 @@ class _Handler(BaseHTTPRequestHandler):
         return secret_ipc.decode_object(received)
 
     def _admit_secret(self, sid, actor, job_id, name, op):
+        custom_choice = False
+        changes_backup = False
+        model_check = op == "check" and name in secret_ipc.MODEL_NAMES
         try:
-            args = self._read_secret_body()
+            args = self._read_secret_body(
+                secret_ipc.value_limit(name) if name == CODEX_AUTH else secret_ipc.MAX_FRAME)
             if args is None:
                 return
-            if {"actor", "id", "name"} & args.keys() or "confirm_password" not in args:
+            if {"actor", "id", "name"} & args.keys():
                 self._secret_error("bad_request")
                 return
-            password = args.pop("confirm_password")
-            if not isinstance(password, str):
-                self._secret_error("bad_request")
-                return
-            password = password.encode("utf-8")
-            if len(password) > MAX_CONFIRM_BYTES:
-                self._secret_error("bad_request")
-                return
+            password = args.pop("confirm_password", None)
+            if not model_check:
+                if not isinstance(password, str):
+                    self._secret_error("bad_request")
+                    return
+                password = password.encode("utf-8")
+                if len(password) > MAX_CONFIRM_BYTES:
+                    self._secret_error("bad_request")
+                    return
+            else:
+                password = None  # Older Admin assets may still include this field.
+            if name == CODEX_AUTH:
+                # An account swap never restarts the bot; the next App Server connection picks it up.
+                args.update(restart=False, bot_ref=None)
+            if name == CODEX_MODEL_NAME:
+                args.update(restart=False, bot_ref=None)
+                if op in ("set", "check"):
+                    args.update(verify=True, expires_at=None, model_ref=None)
+            if name in workflows.WORKFLOWS:
+                fields = {"prev_ref"} if op == "rollback" else {"value", "model_ref"}
+                if args.keys() != fields:
+                    raise secret_ipc.RemoteError("bad_request")
+                args.update(restart=False, bot_ref=None)
+                if op != "rollback":
+                    args.update(verify=True, expires_at=None)
             args.update(id=job_id, name=name, actor=actor)
             secret_ipc.validate_args(op, args)
+            if name == CODEX_MODEL_NAME and op in ("set", "check"):
+                selection = parse_route(args["value"], allow_clear=True)
+                _, _, custom_choice, backup, _ = selection
+                clear_backup = args["value"].endswith(CLEAR_BACKUP)
+                changes_backup = backup is not None or clear_backup
+                args["value"] = format_route(*selection) + (CLEAR_BACKUP if clear_backup else "")
         except secret_ipc.RemoteError as error:
             self._secret_error(error.code, error.retry_after)
             return
         except UnicodeError:
             self._secret_error("bad_request")
             return
-        try:
-            correct, retry = self.server.sessions.reauthenticate(password, self.client_address[0])
-        finally:
-            del password
+        correct, retry = True, None
+        if not model_check:
+            try:
+                correct, retry = self.server.sessions.reauthenticate(password, self.client_address[0])
+            finally:
+                del password
         if not self.server.sessions.valid(sid):
             self._secret_error("unauthorized", status=401)
         elif retry:
@@ -1082,6 +1314,16 @@ class _Handler(BaseHTTPRequestHandler):
             self._secret_error("reauth_failed", status=401)
         else:
             try:
+                if name == CODEX_MODEL_NAME:
+                    status = self._call_secret_helper("status")
+                    model = _public_codex_model(status.get("codex_model")) if isinstance(status, dict) else None
+                    if model is None or "efforts" not in model:
+                        raise secret_ipc.RemoteError("helper_incompatible")
+                    if model["transport"] != "app_server":
+                        raise secret_ipc.RemoteError("model_changed")
+                    if ((op == "check" or custom_choice) and not model.get("custom_supported")
+                            or changes_backup and "fallback_model" not in model):
+                        raise secret_ipc.RemoteError("helper_incompatible")
                 data = self._call_secret_helper(op, args)
                 job = _public_job(data["job"], job_id)
                 if (job["name"], job["action"]) != (name, op):

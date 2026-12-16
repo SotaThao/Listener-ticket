@@ -17,7 +17,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .secret_ipc import OUTCOMES, valid_id
-from .secrets_store import CATALOG, _ACTOR
+from .codex_model import CODEX_MODEL_NAME
+from .workflow_models import ASSISTANT, WORKFLOWS
+from .secrets_store import CODEX_NAME, RESOURCE_LABELS, _ACTOR, _audit_model_field
 
 OUTBOX = Path("/var/lib/tg-triage-secret-notices")
 RECEIPT_NAME = "secret-notice-receipts.sqlite3"
@@ -30,6 +32,7 @@ LOG = logging.getLogger(__name__)
 _ROOT = 0
 _FIELDS = frozenset(("v", "event_id", "ts", "name", "actor", "outcome"))
 OUTCOME_LABELS = {
+    "model_staged": "Đã lưu cấu hình dự kiến",
     "ok_restarted": "Đã lưu và khởi động lại",
     "saved_next_start": "Đã lưu, hiệu lực ở lần khởi động tới",
     "restart_failed_rolled_back": "Đã khôi phục và khởi động lại",
@@ -45,7 +48,9 @@ OUTCOME_LABELS = {
     "bot_state_changed": "Trạng thái bot đổi, không giữ bản mới",
     "no_previous": "Không có bản trước",
     "previous_changed": "Bản trước đã đổi",
+    "previous_invalid": "Bản trước không dùng được, giữ bản hiện tại",
     "model_changed": "Cấu hình model đã đổi",
+    "code_repro_busy": "Phiên Codex đang chạy, chưa đổi gì",
 }
 
 
@@ -59,7 +64,7 @@ def _event(data):
         return None
     event_id, name, actor, outcome, stamp = (data.get(k) for k in (
         "event_id", "name", "actor", "outcome", "ts"))
-    if (not valid_id(event_id) or not isinstance(name, str) or name not in CATALOG
+    if (not valid_id(event_id) or not isinstance(name, str) or name not in RESOURCE_LABELS
             or not isinstance(actor, str) or not _ACTOR.fullmatch(actor)
             or not isinstance(outcome, str) or outcome not in OUTCOMES
             or not isinstance(stamp, str) or len(stamp) > 40):
@@ -72,7 +77,7 @@ def _event(data):
     except (ValueError, OverflowError):
         return None
     return {"v": 1, "event_id": event_id, "ts": stamp, "name": name, "actor": actor,
-            "outcome": outcome}
+            "outcome": outcome, **_audit_model_field(name, data.get("model"), data.get("effort"))}
 
 
 def _tglistener_gid():
@@ -148,11 +153,12 @@ def _read_event(path, gid):
     with _read(path, mode=0o640, gid=gid) as stream:
         raw = stream.read(MAX_NOTICE_BYTES + 1)
     data = _decode(raw) if len(raw) <= MAX_NOTICE_BYTES else None
-    if (not isinstance(data, dict) or data.keys() != _FIELDS
+    if (not isinstance(data, dict) or data.keys() - {"model", "effort"} != _FIELDS
             or type(data["v"]) is not int or data["v"] != 1):
         return None
     event = _event(data)
-    return event if event is not None and event["event_id"] + ".json" == path.name else None
+    return event if (event is not None and event.keys() == data.keys()
+                     and event["event_id"] + ".json" == path.name) else None
 
 
 def publish(event, root=OUTBOX):
@@ -308,7 +314,18 @@ def _finish(receipts, event_id, state, message_id=None):
 
 def _text(event):
     actor = event["actor"].replace("@", "＠")
-    return f"Key {event['name']} · {actor} · {OUTCOME_LABELS[event['outcome']]}"
+    name, outcome = event["name"], event["outcome"]
+    label = OUTCOME_LABELS[outcome]
+    if name == ASSISTANT and outcome == "model_staged":
+        label = "Đã lưu lựa chọn model"
+    if name in (CODEX_NAME, CODEX_MODEL_NAME) and outcome == "saved_next_start":
+        label = "Đã lưu, áp dụng ở kết nối App Server kế tiếp"
+    subject = RESOURCE_LABELS[name] if name in (CODEX_MODEL_NAME, *WORKFLOWS) else f"Key {name}"
+    if name == CODEX_MODEL_NAME:
+        fields = _audit_model_field(name, event.get("model"), event.get("effort"))
+        if fields:
+            subject += f" ({' · '.join(fields.values())})"
+    return f"{subject} · {actor} · {label}"
 
 
 async def deliver_batch(root, receipts, send, connected, stop, *, timeout):

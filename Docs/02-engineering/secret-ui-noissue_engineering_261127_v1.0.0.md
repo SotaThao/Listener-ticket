@@ -1,6 +1,6 @@
 # Thay key Listener trên Admin UI — thiết kế GĐ2
 
-**noissue · v1.0.0 · 27/11/2026 · Owner AlexChu · Trạng thái: DRAFT, chờ Owner duyệt**
+**noissue · v1.0.4 · 27/11/2026 · Owner AlexChu · Trạng thái: DRAFT, chờ Owner duyệt**
 
 Vòng A chỉ thiết kế. Giữ hành vi người dùng đã chốt trong Product Doc. Tài liệu này thay phần phác thảo kỹ thuật GĐ2 ở §4 của thiết kế GĐ1, không thay các quyết định Owner. Chỉ bắt đầu vòng B sau khi Owner duyệt.
 
@@ -167,7 +167,7 @@ Giữ HTML/JS tĩnh tiếng Việt, không thêm framework/dependency. Panel mob
 
 ## 5. Audit và lịch sử
 
-`/var/log/tg-triage/secrets-audit.log` giữ root `0600`, thư mục root `0700`, không đưa vào state chung hay quyền Admin. Mỗi dòng GĐ2 giữ `ts,action,name,actor,source,restart_result` tương thích, thêm `event_id` ổn định và `outcome` chuẩn hóa. Không cần ghi length mới để phục vụ Web. `length` từ manifest/audit cũ không đưa ra HTTP. Không có giá trị, băm, dòng journal hoặc lỗi upstream trong audit/job.
+`/var/log/tg-triage/secrets-audit.log` giữ root `0600`, thư mục root `0700`, không đưa vào state chung hay quyền Admin. Mỗi dòng GĐ2 giữ `ts,action,name,actor,source,restart_result` tương thích, thêm `event_id` ổn định và `outcome` chuẩn hóa. Không cần ghi length mới để phục vụ Web. `length` từ manifest/audit cũ không đưa ra HTTP. Audit/job bỏ giá trị key, băm, dòng journal và lỗi upstream. Riêng audit `codex-model` được ghi ID model công khai trong trường `model` nếu ID hợp lệ.
 
 `history` đọc ở helper bằng FD kiểm regular file/mode/owner, không follow symlink. Chụp EOF, đọc lùi phân đoạn tối đa 64 KiB, mỗi dòng tối đa 1 KiB, bỏ dòng cuối chưa đủ newline. Trả 10 dòng hợp lệ mới nhất theo thứ tự append. Nếu không đủ vì log hỏng/vượt giới hạn đọc thì báo không đọc đủ, không trả raw. Nếu sau này xoay log phải phối hợp cùng khóa và đọc thế hệ mới nhất trước, không xoay rồi xóa khi còn event chưa chiếu outbox. Map `restart_result` cũ (vd `not_requested`, `unhealthy_rolled_back`) vào enum hiển thị. Cho xem tên đã biết của các mục CLI/migrate cũ, kể cả tên `admin-password` vì là metadata; không có phép ghi hay đọc giá trị tên này. Audit/job nhận lỗi do xử lý key sau admission, không tạo notice cho CSRF/mật khẩu sai, không có khóa, vượt quota hoặc replay. Các lỗi trước admission không phải một lần đổi key.
 
@@ -177,7 +177,7 @@ Giữ HTML/JS tĩnh tiếng Việt, không thêm framework/dependency. Panel mob
 
 | Chặng | Thiết kế |
 |---|---|
-| Ghi bền | Khi có audit terminal, bộ chốt của UI/CLI chiếu đúng một file JSON theo `event_id` vào `/var/lib/tg-triage-secret-notices/`. Atomic temp → fsync → rename và fsync dir, file `0640 root:tglistener`, dir `0750 root:tglistener`. Payload chỉ `{v,event_id,ts,name,actor,outcome}`. Dòng GĐ1 không có ID không được gửi lại. Nếu projection lỗi sau commit thì không rollback key khỏe. Helper quét lại audit từ inode/offset đã chiếu, theo lô khi writer lock rảnh để không chiếu dòng đang append. Chỉ tiến cursor bền vững sau file đã bền. Có sẵn file cùng ID thì không tạo event mới. CLI GĐ2 vẫn ghi audit/spool khi daemon tắt, helper bù phần chưa chiếu lúc chạy lại. |
+| Ghi bền | Khi có audit terminal, bộ chốt của UI/CLI chiếu đúng một file JSON theo `event_id` vào `/var/lib/tg-triage-secret-notices/`. Atomic temp → fsync → rename và fsync dir, file `0640 root:tglistener`, dir `0750 root:tglistener`. Payload có `{v,event_id,ts,name,actor,outcome}`. Riêng `codex-model` thêm `model` nếu có ID hợp lệ. Dòng GĐ1 không có ID không được gửi lại. Nếu projection lỗi sau commit thì không rollback key khỏe. Helper quét lại audit từ inode/offset đã chiếu, theo lô khi writer lock rảnh để không chiếu dòng đang append. Chỉ tiến cursor bền vững sau file đã bền. Có sẵn file cùng ID thì không tạo event mới. CLI GĐ2 vẫn ghi audit/spool khi daemon tắt, helper bù phần chưa chiếu lúc chạy lại. |
 | Nơi nhận | Consumer trong `telegram_io.run` bắt đầu sau khi Telethon sẵn sàng, còn giữ `ProcessLock`. Chỉ đọc file thường root-owned, không follow symlink, tối đa 1 KiB, kiểm schema và `event_id` khớp tên trước khi reserve. Dùng **cùng async group sender** và guard đích ops của pipeline qua hàm dùng chung, không gọi wrapper blocking từ event loop. Gửi standalone, không chèn vào pipeline phân loại, không cần rules/assistant bật để chọn đích. Đích chỉ từ `config.telegram.ops_chat_id` hợp lệ và không phải group nguồn đã cấu hình. Thiếu đích/mất kết nối thì giữ pending, không fallback sang nguồn, DM hoặc kênh. Notice tự gửi không trở thành tin đầu vào vì `enqueue_event` bỏ `event.out`. |
 | Chống trùng | Trước **một** lần gọi send, reserve bền bằng unique `event_id` trong `/var/lib/agentfleet/tg/secret-notice-receipts.sqlite3` (bot `0600`, riêng DB theo dõi). Chỉ tiến trình giữ lock mới consume, mỗi lần gửi có timeout 15s như hiện có. Đã gửi thì ghi `sent`, lưu message ID nội bộ nếu có. Failed/timeout/crash sau reserve là terminal `failed/ambiguous`, không tự resend, kể cả lần gửi trước có thể đã tới Telegram. Không đòi Telegram và SQLite commit cùng lúc. |
 | Bot dừng/restart | Spool nằm ở `/var/lib` nên không mất khi unit/reboot, bot không reserve lúc chưa kết nối, lấy event còn pending lúc khởi động xong hoặc reconnect và quét mỗi 5 giây, gửi từng tin theo lô nhỏ. Dừng nhận trước disconnect, biên nhận vẫn còn nếu bị kill. Không khởi động bot chỉ để giao notice, giữ pending tối thiểu cửa sổ đề xuất 30 ngày. Root dọn event hết hạn bằng chính sách retention, không đọc DB/file ack do bot ghi với quyền root. Giữ biên nhận qua deploy/rollback để không gửi trùng. |
@@ -191,7 +191,7 @@ Giữ HTML/JS tĩnh tiếng Việt, không thêm framework/dependency. Panel mob
 
 | Nơi | Thay đổi dự kiến và failure mode cần kiểm |
 |---|---|
-| `tg-triage-secretd.service` mới | `ExecStart` dùng Python từ venv root-owned, `-I -m tg_triage secretd --config /etc/tg-triage/listener.toml`, `WorkingDirectory=/`. `User=root`, `Group=tg-triage-admin-ipc`, `UMask=0077`. Kiểm đường dẫn mã, venv, dependency, TOML và env thực, không writable bởi bot/Admin, không theo import từ cwd/PYTHONPATH. Chỉ exec verb/unit tĩnh qua binary hệ thống tin cậy, không shell, không passthrough args. |
+| `tg-triage-secretd.service` mới | `ExecStart` dùng Python từ venv root-owned, `-I -m tg_triage secretd --config /etc/tg-triage/listener.toml`, `WorkingDirectory=/`. Dùng UID root mặc định của system service và bỏ chỉ thị `User=`. Giữ `Group=tg-triage-admin-ipc`, `UMask=0077`. Kiểm đường dẫn mã, venv, dependency, TOML và env thực, không writable bởi bot/Admin, không theo import từ cwd/PYTHONPATH. Chỉ exec verb/unit tĩnh qua binary hệ thống tin cậy, không shell, không passthrough args. |
 | Socket và state helper | `RuntimeDirectory=tg-triage-secretd`, mode `0750 root:tg-triage-admin-ipc`, `/run/tg-triage-secretd/secretd.sock` mode `0660 root:tg-triage-admin-ipc`; chỉ root tạo/unlink socket hợp lệ. `StateDirectory=tg-triage-secretd`, mode `0700`, dùng cho job/cursor. Không dùng `/run/agentfleet` ghi chung với bot. RuntimeDirectory mất khi stop là đúng, job/audit/outbox không để ở đó. |
 | Quyền và mount | `ProtectSystem=strict`, `ProtectHome=yes`, `PrivateTmp=yes`, `PrivateDevices=yes`, `NoNewPrivileges=yes`, `ProtectControlGroups=yes`, `ProtectKernelTunables=yes`, `ProtectKernelModules=yes`, `Delegate=no`. Allow ghi đúng secrets dir, audit dir, outbox và Runtime/StateDirectory. Không map RW venv/config/DB, che state bot mặc định với `InaccessiblePaths=/var/lib/agentfleet/tg`. Root cần `CAP_CHOWN` để giữ modes/owner và `CAP_SETUID/CAP_SETGID` để hạ probe, không cấp `CAP_SYS_ADMIN`/`CAP_SYS_PTRACE`. Giữ host UID/proc đọc được cgroup và kết nối systemd qua AF_UNIX. Nếu paths override khác mặc định, preflight phải xác định mount/owner hẹp tương ứng, không nới cả `/etc` hay `/var/lib`. |
 | Egress và tài nguyên | `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6` cho IPC/systemd và probe. Không copy `IPAddressDeny=any` của Admin sang helper khi chưa có đường DNS/HTTPS cho probe. Cgroup unit cho phép IP đối với cả helper, UID drop không phải hàng rào egress cho process root. Trong code root không gọi mạng IP trực tiếp, chỉ child dùng transport theo allowlist §3.5. Kiểm chính sách egress trên gw-01, không dùng allowlist IP tĩnh dễ hỏng theo DNS. `LimitCORE=0` và non-dumpable cho process xử lý key, kiểm chính sách coredump. Giới hạn handler/FD/task và đo memory trên Linux trước khi chốt cap, tránh tự OOM giữa ghi. |
@@ -330,6 +330,91 @@ Vòng B chạy lại toàn bộ suite Listener theo GĐ1 (`PYTHONPATH=src python
 
 - Khi legacy xuất hiện lại và không khớp prefix đã retire, `--confirm-reconciled` chỉ nhận nếu Owner đã nối toàn bộ file mới, đủ dòng, ở cuối audit đang dùng. Nếu prefix khớp thì vẫn chỉ xác nhận suffix. Archive retire không được có quyền group/other.
 
+### Vòng I — `codex-auth`: tài khoản OAuth Codex của App Server (07/12/2026)
+
+Key thứ chín trong `CATALOG`, tên `codex-auth`, mô tả "Tài khoản Codex (App Server)". Khác mọi key còn lại: **token không là file trong `/etc/tg-triage/secrets`**, store không giữ bản sao và không có manifest cho nó. `required` chỉ khi `code_repro.transport = "app_server"` (tham số `app_server` của `required_names`; `config.py::_required_secrets` phải truyền `app_server=(transport == "app_server")`). CLI `secrets set/rollback/verify codex-auth` từ chối tên ngay khi đọc tham số. Owner quản lý tài khoản qua Admin UI.
+
+**Nơi giữ token.** Duy nhất `CODEX_HOME/auth.json` (`/var/lib/tg-triage-codex`, `0600 codexapp`). Bản trước: `CODEX_HOME/auth.json.prev`, là snapshot bản **đang chạy** lúc đổi (App Server tự làm mới token nên bản đang chạy khác bản đã dán). Metadata (email che, gói, thời điểm verify, `ref` của bản trước) do `secretd` giữ ở `/var/lib/tg-triage-secretd/codex-auth.json` (`0600`, root), không có token.
+
+**Tiến trình con.** `secretd` chạy `python -I -B -m tg_triage.codex_auth` với môi trường tối thiểu (`LANG`), gửi `{"op","auth"}` qua stdin. Con hạ quyền **trước** khi đọc stdin hay đụng `CODEX_HOME`: `setgid(codexapp)` → `setgroups([])` → `setuid(codexapp)` → kiểm không lấy lại được root (`setuid(0)` phải lỗi) → `umask 077`. `secretd` không có `CAP_KILL` nên không kết thúc được con đã đổi uid: con đặt `alarm(85 s)` trước khi tra định danh hệ thống. Đầu ra là một dòng cố định (email che, gói, mã), không token, không output CLI, không đường dẫn.
+
+**Kiểm định dạng** (`validate_auth_json`, sai ⇒ `bad_format`, không echo). JSON object ≤ 64 KiB, không trùng khóa, `auth_mode` vắng hoặc `chatgpt`, `tokens` là object có `id_token` (JWT 3 đoạn), `access_token`, `refresh_token` là chuỗi không rỗng, `account_id`/`last_refresh` vắng, null hoặc chuỗi. Nguồn: `AuthDotJson` (`codex-rs/login/src/auth/storage.rs`, dòng 53) và `TokenData` (`codex-rs/login/src/token_data.rs`, dòng 11) tại tag `rust-v0.169.1`.
+
+**Verify và cài.**
+
+| Bước | Hành động | Lỗi ⇒ mã cố định |
+|---|---|---|
+| 1 | Dọn `.verify-*`, `.prev-*` cũ. Tạo `CODEX_HOME/.verify-<id>` `0700`, ghi bản dán `auth.json` `0600` | `write_failed_rolled_back` |
+| 2 | Chạy `/opt/codex-app/node_modules/.bin/codex app-server` (stdio, `CODEX_HOME`=thư mục tạm, cwd = thư mục tạm), `initialize` (+ `experimentalApi`), `initialized`, `account/read {"refreshToken": true}`, tổng 60 s | `verify_failed` + `check` |
+| 3 | Đạt khi `account.type == "chatgpt"`; lấy `email` (che `a***@domain`) và `planType` (`[A-Za-z0-9_-]{1,32}`, khác ⇒ null) | `account` null/khác chatgpt ⇒ `auth`; lỗi JSON-RPC `-32600` ⇒ `auth`, `-32603` ⇒ `auth` cho lỗi 401, thiếu workspace hoặc thiếu account ID theo mã nguồn CLI ghim. Các lỗi `-32603` còn lại ⇒ `network`, mã khác ⇒ `unsupported`; hết 60 s ⇒ `timeout`; không chạy được CLI (không có file, exit 126/127) ⇒ `cli_missing`; CLI thoát/trả rác ⇒ `unsupported` |
+| 4 | Đọc lại `auth.json` trong thư mục tạm (bản **sau verify**, có thể token đã xoay, CLI xoá file khi từ chối hẳn) và kiểm lại định dạng | file mất/sai ⇒ `auth` |
+| 5 | `auth.json` đang chạy được chép sang `.prev-<id>` rồi đổi tên đè `auth.json.prev`; sau đó `.verify-<id>/auth.json` đổi tên đè `auth.json`; dọn thư mục tạm. Chỉ sao lưu bản đang chạy nếu hợp lệ. Giữ bản trước đã có nếu bản đang chạy vắng hoặc sai định dạng | `write_failed_rolled_back` trước lần đổi file đầu tiên, `recovery_required` nếu file có thể đã đổi |
+
+Lỗi verify giữ nguyên tài khoản hiện tại. Tiến trình con dọn thư mục tạm khi thoát bình thường và dọn phần còn sót ở lần chạy kế tiếp. `account/read` ở 0.169.1 chỉ ghi log khi làm mới token thất bại rồi vẫn đọc tài khoản từ cache (`account_processor.rs`, `refresh_token_if_requested`; `workspace_routing.rs`, `get_account`). Bằng chứng "token còn sống" là việc dò workspace routing tới OpenAI trong cùng lời gọi (lỗi ⇒ `-32603`), không phải bản thân việc làm mới.
+
+**Rollback.** Đọc `auth.json.prev`: không có ⇒ `no_previous`; sai định dạng hoặc verify lỗi (bất kể `check`) ⇒ `previous_invalid`, giữ bản hiện tại, `check` ghi lý do. Đạt ⇒ cài đúng như bước 4–5 với bản sau verify của bản trước; bản đang chạy thành `auth.json.prev` (hoán đổi).
+
+**IPC.** `status` thêm `codex: {configured, account, plan, verified_at, previous_available}` (luôn có; `verified_at` dạng `YYYY-MM-DDTHH:MM:SSZ`) và `previous["codex-auth"] = {available, updated_at, ref}` (`ref` là mã ngẫu nhiên 64 hex đổi mỗi lần bản trước đổi, không liên quan token; `previous_available` luôn bằng `available`). `set`/`rollback` với `name = "codex-auth"`: `restart` phải `false` (`true` ⇒ `bad_request`), `expires_at` phải `null`, ô verify luôn bật. Thành công trả `saved_next_start` (đổi xong, áp dụng ở kết nối App Server kế tiếp), bot không restart. Mã khác: `bad_format`, `verify_failed` (+ `check` ∈ `auth|network|timeout|unsupported|cli_missing`), `write_failed_rolled_back`, `no_previous`, `previous_invalid`. Giới hạn riêng cho tên này: value 64 KiB (`value_limit`) và khung `6 × 64 KiB + 4 KiB` (`frame_limit`); các key khác giữ 4 KiB / 16 KiB (đoạn "payload mỗi chiều từ 1 đến 16.384 byte" ở §3.1 chỉ còn đúng cho chúng). Audit và notice ops dùng nguyên cơ chế cũ với `name = "codex-auth"`, không token, không email.
+
+**systemd.** `tg-triage-secretd.service`: `TasksMax` 24 → 160, vì cây tiến trình `codex app-server` (Node + Rust tokio) cùng cgroup với `secretd`; `tg-triage-codex-app@.service` cho cây này 128. Không thêm capability.
+
+Trên gw-01, khi khai báo `User=root` cùng `NoNewPrivileges=yes`, helper khởi động thiếu `CAP_SETUID` trong tập permitted và effective. Tiến trình verify `codex-auth` vì vậy không hạ được quyền xuống `codexapp`. Mất capability này cũng chặn `secret_verify.isolated_verify` chạy `secretd-probe` dưới UID/GID `tg-triage-probe` bằng `subprocess.run(user=…, group=…)`. Khi lệnh khởi chạy báo `OSError`, hàm trả lỗi `verify_failed` qua `ConfigError` trước bước ghi. Vì vậy, GitHub token, `model-key.json` và `router-key` được kiểm tra qua probe có thể đã báo `verify_failed` dù giá trị hợp lệ, mà job không bị khóa chờ đối soát. Owner nên xem lại các kết quả `verify_failed` trước đây trong audit log secrets. Unit dùng UID root mặc định và giữ `NoNewPrivileges=yes` cùng `CapabilityBoundingSet` hiện có.
+
+**Đối soát.** Nếu mất xác nhận sau khi tiến trình con bắt đầu, lỗi sau lần đổi tên đầu tiên, hoặc không ghi được metadata/audit sau khi cài, job chốt `recovery_required` và khóa thao tác đổi key. Owner dùng `secretd --list-recovery` theo mục GĐ2 của [hướng dẫn deploy](../../deploy/README.md). Đối chiếu job với trạng thái file trên máy chủ và kiểm thử tài khoản qua App Server trong cửa sổ bảo trì, tránh xuất nội dung token. Chỉ ACK job sau khi xác định trạng thái thực. ACK gỡ khóa. Nếu lần cài đã thay tài khoản thành công, `auth.json.prev` giữ snapshot của tài khoản vừa chạy và Owner có thể verify lại bản đó qua UI sau khi ACK.
+
+**Giới hạn đã biết.** Khi mất metadata, UI có thể báo chưa cấu hình dù `auth.json` còn. Đổi lại qua UI sẽ tái lập metadata. Trước lần đổi hoặc rollback, cho các ca Code Repro đang chạy kết thúc và tạm ngừng nhận ca mới để tránh App Server đang sống ghi token làm mới lên tài khoản vừa cài.
+
+### Vòng J — `codex-model`: model Code Repro của App Server (07/12/2026)
+
+**Lưu trữ.** File hiện tại mặc định là `/etc/tg-triage/secrets/codex-model` (`0640 root:tglistener`), bản trước là `/etc/tg-triage/secrets/.prev/codex-model` (`0600`, owner root). Mỗi file thường chứa đúng một ID ASCII khớp `MODEL_RE` (`[A-Za-z0-9._:-]{1,128}`) và một ký tự LF cuối. Reader kiểm mode và owner trên Unix, từ chối symlink. Trước khi mở kết nối mỗi ca, bot đọc lại hai mục `model` và `models` từ cùng file TOML lúc khởi động và dùng parser chung. Nếu tải lỗi, bot dùng hai giá trị lúc khởi động và ghi `code_repro_app_server_model_config_reload_failed` một lần khi chuyển vào trạng thái lỗi. Lựa chọn đã lưu bị thiếu, lỗi hoặc ngoài danh sách khiến ca dùng model mặc định vừa phân giải.
+
+**IPC.** Admin nhận `POST /api/secrets/codex-model` với `value` là ID đã chọn, hoặc `POST /api/secrets/codex-model/rollback` với `prev_ref` từ `previous["codex-model"].ref`. Cả hai dùng CSRF, idempotency key, mật khẩu Admin nhập lại và polling job hiện có. Sau khi xử lý mật khẩu, Admin gọi `set` hoặc `rollback` với `name="codex-model"`, `restart=false`, `bot_ref=null`. Riêng `set` luôn có `verify=true`, `expires_at=null`, `model_ref=null`. Helper kiểm tra App Server đang được chọn trong cấu hình và ID còn trong danh sách. Rollback kiểm lại bản trước bằng `prev_ref` và danh sách hiện hành rồi ghi dưới cùng writer lock, bỏ qua bước chạy thử. Bản trước không còn hợp lệ trả `previous_invalid`. Thành công trả `saved_next_start`; bot dùng lựa chọn từ ca tiếp theo.
+
+**Chạy thử model.** `secretd` khởi chạy `python -I -B -m tg_triage.codex_model_smoke`, đưa `{"model":"<id>"}` qua stdin. Tiến trình con hạ UID/GID xuống `codexapp`, bỏ nhóm bổ sung, rồi mở relay App Server bằng một `socketpair` riêng. Relay dùng cùng tài khoản OAuth và chỉ nhận ca giả, với công cụ và ảnh bị tắt. Tiến trình con kiểm hợp đồng kết luận Code Repro. Kết quả trên stdout chỉ gồm `{"ok":true}` hoặc `{"ok":false,"check":"<mã cố định>"}`. Nội dung model và lỗi upstream dừng ở tiến trình con. Tiến trình chạy thử và relay kế thừa sandbox của `tg-triage-secretd.service` với `LimitNOFILE=256` và `TasksMax=160`. Các giới hạn `MemoryMax`, `TasksMax=128` và `SystemCallFilter` của unit App Server không áp dụng.
+
+Ngân sách probe là 60 giây. Tiến trình con tự ngắt sau khoảng 70 giây và tiến trình cha chờ tối đa 75 giây. Writer lock bao trùm khoảng chờ tối đa 75 giây, cộng thời gian tải lại cấu hình để kiểm danh sách trước khi ghi. Helper tính quota dùng chung 10 lượt ghi mỗi giờ ngay khi nhận job, kể cả chạy thử thất bại.
+
+Trước khi mở writer và nhận job `codex-model set`, helper dùng lệnh cố định `systemctl list-units 'tg-triage-codex-app@*.service' --state=active,activating,deactivating,reloading --no-legend --plain --no-pager` với timeout 1,5 giây. Chỉ danh sách rỗng từ truy vấn thành công mới cho chạy thử. Có phiên hoạt động, timeout hoặc lỗi đọc trạng thái đều trả `code_repro_busy` qua HTTP 409. Admin hiện “Bot đang xử lý ca Code Repro — thử lại sau ít phút. Chưa đổi model.” Lần từ chối chưa tạo job nên không tiêu quota hay thêm dòng audit. Lưu lại mặc định dùng cùng đường `set`. Rollback bỏ qua truy vấn riêng này vì không chạy thử.
+
+Truy vấn systemd chỉ là ảnh chụp trạng thái trước khi nhận job. Owner chấp nhận ca mới có thể mở App Server sau lần kiểm tra hoặc trong khoảng 70 giây chạy thử. Sao chép `auth.json` không cô lập refresh token. Nếu probe làm mới bằng bản sao, OpenAI vẫn xoay token phía máy chủ.
+
+**Trạng thái.** IPC `status.codex_model` có thể là `null` hoặc chứa các trường sau.
+
+| Trường | Nội dung |
+|---|---|
+| `transport` | `app_server` hoặc `router`. |
+| `default`, `allowed` | ID mặc định trong cấu hình và danh sách đã duyệt, tối đa 8 ID. |
+| `selected`, `selected_state` | ID đã lưu nếu đọc được và hợp lệ về định dạng, hoặc `null`. Trạng thái là `none`, `ok`, `not_allowed`, `bad_format` hoặc `unreadable`. |
+| `effective` | ID hợp lệ dùng cho ca tiếp theo. Phải thuộc `allowed` hoặc bằng `default`. |
+| `updated_at`, `previous` | Giờ cập nhật ở manifest và ID của bản trước. Từng trường có thể là `null`. |
+
+Admin kiểm mọi ID bằng `MODEL_RE` trước khi chiếu dữ liệu. Với router chưa đặt model, Admin chiếu mặc định và model hiệu lực trống thành `null` và bỏ phần tử trống khỏi danh sách. Nếu block sai hợp đồng, trang nhận `codex_model: null`. Tham chiếu rollback nằm riêng ở `previous["codex-model"]`.
+
+**Audit và đối soát.** Khi nhận `set` hoặc `rollback` cho `codex-model`, helper lưu ID công khai đã kiểm tra vào cột nullable `jobs.model` trong `jobs.sqlite3`. Helper tự thêm cột khi mở DB cũ. Các job cũ và các key khác có giá trị `NULL`. Nếu recovery hoặc ACK cần ghi dòng audit mới, ID đã lưu được chiếu vào trường `model` của audit và notice ops. Việc đọc trạng thái job trên Admin vẫn giữ hợp đồng cũ.
+
+**UI.** Khối **Model Code Repro (App Server)** nằm trong thẻ tài khoản Codex. Chín trạng thái đã duyệt gồm tóm tắt hiện tại, chọn model và nhập lại mật khẩu, đang chạy thử, đã lưu, thất bại, xác nhận quay về, lựa chọn đã ra khỏi danh sách, chỉ có một model và router. Bộ chọn đánh dấu `(mặc định)`. Ở trạng thái `not_allowed`, người dùng có thể lưu chính model mặc định qua `set` kể cả khi chỉ còn một model. Cách này chạy thử và ghi audit cho đúng ID, độc lập với bản trước. ID đó trở thành lựa chọn của Admin và vẫn dùng được nếu Owner đổi mặc định nhưng giữ ID trong danh sách. Một model hợp lệ duy nhất chỉ hiển thị bộ chọn bị khóa. Với `bad_format` hoặc `unreadable`, khối báo “Lựa chọn model đã lưu bị lỗi — đang dùng mặc định <id>.” Router chỉ hiển thị tóm tắt. Sau khi lưu, khối thu gọn và báo hiệu lực từ ca kế tiếp.
+
+| `check` khi `verify_failed` | Thông báo |
+|---|---|
+| `model_refused` | Tài khoản không dùng được model này. Đã giữ model cũ. |
+| `auth` | OpenAI không xác thực được tài khoản. Đã giữ model cũ. |
+| `network` | Không kết nối được với OpenAI. Đã giữ model cũ. |
+| `timeout` | Chạy thử model quá thời gian. Đã giữ model cũ. |
+| `rate_limited` | OpenAI đang giới hạn yêu cầu. Đã giữ model cũ. |
+| `invalid_reply` | Kết quả chạy thử không hợp lệ. Đã giữ model cũ. |
+
+### Vòng K — Chọn mức suy luận Code Repro (08/12/2026)
+
+Vòng K mở rộng `codex-model` ở Vòng J thành một cặp. Tệp hiện tại và `.prev` dùng một dòng ASCII `<model>[ <effort>]` kết thúc bằng LF. Cặp không ghim mức suy luận dùng định dạng cũ `<model>` với LF. Parser `parse_choice` dùng chung cho file, Admin và IPC. File hiện tại là `0640 root:tglistener`, bản trước là `0600 root`. Reader kiểm owner, mode và loại tệp.
+
+Bot tải lại `model`, `models`, `effort` và `efforts` mỗi ca. Cấu hình lỗi dùng bản lúc khởi động. Lựa chọn đã lưu vắng, sai định dạng hoặc ra khỏi danh sách sẽ dùng cả cặp mặc định. Chọn “Theo cấu hình” dùng `effort` trong TOML nếu có, hoặc bỏ trường `effort` khi gọi model. Relay chỉ chấp nhận `low`, `medium`, `high` trong `turn/start`. Stage triển khai đầu tiên dùng mức mặc định phía model.
+
+Mỗi lần lưu chạy một smoke, kiểm tra mật khẩu và giữ một bản trước của cả cặp. Child nhận JSON `{"model": "...", "effort": null}` hoặc một mức đã cho phép, dùng relay giới hạn trong phiên thử bằng văn bản. Khi lựa chọn kế thừa mức từ TOML, smoke thử đúng mức hiệu lực lúc nhận job. Nếu mức mặc định thay đổi trước bước ghi, helper trả `model_changed`. Helper kiểm lại allowlist trước khi ghi và kiểm cặp bản trước trước khi rollback. Rollback dùng `prev_ref` và khôi phục cả cặp mà không chạy smoke.
+
+`status.codex_model` bổ sung `default_effort`, `efforts`, `selected_effort`, `effective_effort`, `previous_effort` và trạng thái `effort_not_allowed`. Admin chỉ cho sửa khi helper gửi hợp đồng mới hợp lệ, transport là App Server và helper sẵn sàng ghi. Khu vực **Code Repro** nằm riêng trong **Key & cấu hình**, có bộ chọn native cho model và mức suy luận. Kết quả theo ID job, cặp lựa chọn và tham chiếu rollback. Mật khẩu chỉ dùng để xác nhận lần ghi.
+
+DB thêm cột nullable `jobs.effort` và `model_usage.effort`. Lịch sử job cũ giữ giá trị NULL. Audit và notice của `codex-model` ghi ID model và mức đã chọn nếu có, kể cả kết quả đối soát sau gián đoạn. Tầng Code Repro ghi mức hiệu lực trong usage và `classification_runs.effort` cho lượt gọi App Server, gồm lần thử lại kết nối trong usage. Giá trị mặc định phía model và lượt router giữ NULL. Chi tiết trace có thể hiển thị enum, còn nội dung suy luận riêng của App Server không lưu.
+
 ## Changelog
 
 | Phiên bản | Ngày giờ | Thay đổi |
@@ -343,3 +428,9 @@ Vòng B chạy lại toàn bộ suite Listener theo GĐ1 (`PYTHONPATH=src python
 | v1.0.0 | 01/12/2026 11:03 | Vòng F chuyển sang nhập tường minh, chặn drift legacy và hỗ trợ rollback đổi audit được duyệt. |
 | v1.0.0 | 01/12/2026 12:00 | Vòng G thêm retire có kiểm chứng, phân biệt legacy unsafe và giữ helper không tương thích dừng. |
 | v1.0.0 | 01/12/2026 12:44 | Vòng H cho xác nhận lịch sử mới sau retire và siết mode archive. |
+| v1.0.0 | 07/12/2026 | Vòng I thêm key `codex-auth`: tài khoản OAuth Codex của App Server, verify bằng `codex app-server`, IPC `status.codex`, `TasksMax` 160. |
+| v1.0.0 | 07/12/2026 | Dùng UID root mặc định cho helper để `codex-auth` và `secretd-probe` hạ quyền khi verify với `NoNewPrivileges=yes`. |
+| v1.0.1 | 07/12/2026 22:43 | Vòng J ghi định dạng file `codex-model`, IPC, tiến trình chạy thử, trạng thái Admin và thông báo lỗi. |
+| v1.0.2 | 07/12/2026 23:08 | Ghi cách tải lại model theo ca, cột job phục vụ đối soát, lưu lại model mặc định, cảnh báo dữ liệu lỗi và giới hạn sandbox, khóa, quota. |
+| v1.0.3 | 07/12/2026 23:50 | Thêm kiểm tra phiên App Server trước khi nhận job chạy thử, mã Admin, cách tính quota và giới hạn của truy vấn trạng thái. |
+| v1.0.4 | 08/12/2026 | Vòng K thêm bộ chọn mức suy luận và mô tả định dạng cặp, tương thích phiên bản, chạy thử, quay về và đối soát. |

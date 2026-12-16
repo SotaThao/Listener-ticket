@@ -328,7 +328,7 @@ class RulesIntakeFactsTests(RulesBootstrapTests):
                 return parse('{"groups":[{"message_ids":[1,2],"facts":{"intent":{"value":"bug","source_ids":[1]},"object":{"value":"POS","source_ids":[2]},"observed":{"value":"kẹt giấy","source_ids":[2]}}}]}')
         class Uploader:
             def __init__(self): self.files=[]
-            def ensure_release(self,tag): pass
+            def begin_batch(self,tag): pass
             def upload(self,tag,path,asset_name): self.files.append(asset_name); return 'https://example.com/'+asset_name
         def downloader(chat_id,message_id,directory):
             path=directory/'image.jpg'; path.write_bytes(JPG); return path
@@ -637,23 +637,26 @@ class RulesIntakeFactsTests(RulesBootstrapTests):
 
     def test_release_read_timeout_does_not_become_ambiguous_write(self):
         import subprocess
-        from tg_triage.attachments import GhCliUploader
+        from tg_triage.attachments import ReleaseReadError
         snapshot=self.snapshot()
         class Provider:
             settings=SimpleNamespace(model='test');think=False;supports_vision=False
             def _ask(self,body,parse,attempts):
                 return parse('{"groups":[{"message_ids":[42],"facts":{"intent":{"value":"bug","source_ids":[42]},"object":{"value":"POS","source_ids":[42]},"observed":{"value":"kẹt giấy","source_ids":[42]}}}]}')
         calls=[]
-        def runner(argv,**kwargs):calls.append(argv);raise subprocess.TimeoutExpired('gh',1)
+        class TimedOut:
+            def begin_batch(self, tag):
+                calls.append(tag)
+                raise ReleaseReadError("prewrite timed out")
         def download(chat_id,message_id,directory):
             out=directory/'image.jpg';out.write_bytes(JPG);return out
         store=Store(':memory:');self.addCleanup(store.close)
         settings=replace(config(),mode='live',gh_repo='sandbox/triage',autonomous_enabled=True,decision_rules_enabled=True,telegram=replace(config().telegram,ops_chat_id=-1009876543210))
-        github=FakeGitHub();uploader=GhCliUploader('sandbox/triage','token',runner=runner,executable='gh')
+        github=FakeGitHub();uploader=TimedOut()
         pipeline=Pipeline(settings,store,Provider(),github,rules_snapshot=snapshot,uploader=uploader,downloader=download)
         result=pipeline.process(message(42,text='POS kẹt giấy',has_image=True))
         self.assertEqual((result.decision,result.issue_number),('issue',42));self.assertEqual(len(github.calls),1)
-        self.assertEqual([call[1:3] for call in calls],[['release','view']])
+        self.assertEqual(len(calls),1)
         self.assertEqual(store.connection.execute('SELECT status FROM attachments').fetchone()[0],'prewrite_error')
         self.assertFalse(pipeline.rules_pending.unresolved_ambiguity())
 
@@ -668,7 +671,7 @@ class RulesIntakeFactsTests(RulesBootstrapTests):
                 return parse(json.dumps({'groups':[{'message_ids':[mid],'facts':{'intent':{'value':'bug','source_ids':[mid]},'object':{'value':'POS','source_ids':[mid]},'observed':{'value':'kẹt giấy','source_ids':[mid]}}}]}))
         class Uploader:
             def __init__(self): self.side_effects=[]
-            def ensure_release(self,tag): pass
+            def begin_batch(self,tag): pass
             def upload(self,tag,path,name): self.side_effects.append(name); raise TimeoutError('response lost')
         for kind in ('image','document'):
             with self.subTest(kind=kind):
@@ -707,7 +710,7 @@ class RulesIntakeFactsTests(RulesBootstrapTests):
             def _ask(self,body,parse,attempts):
                 return parse('{"groups":[{"message_ids":[42],"facts":{"intent":{"value":"bug","source_ids":[42]},"object":{"value":"POS","source_ids":[42]},"observed":{"value":"kẹt giấy","source_ids":[42]}}}]}')
         class Uploader:
-            def ensure_release(self,*args): raise AssertionError('unsupported file is not uploaded')
+            def begin_batch(self,*args): raise AssertionError('unsupported file is not uploaded')
             def upload(self,*args): raise AssertionError('unsupported file is not uploaded')
         store=Store(':memory:');self.addCleanup(store.close)
         settings=replace(config(),mode='live',gh_repo='sandbox/triage',autonomous_enabled=True,decision_rules_enabled=True,telegram=replace(config().telegram,ops_chat_id=-1009876543210))
@@ -775,6 +778,112 @@ class RulesIntakeFactsTests(RulesBootstrapTests):
         with self.assertRaises(RulesHalt): pipeline.close_due_cases()
         self.assertEqual((github.comments,provider.calls),(1,2))
         self.assertEqual(pipeline.rules_pending.comment_status(-1001234567890,43),'ambiguous')
+
+    def test_canary_reply_without_measured_evidence_is_a_certain_non_write(self):
+        snapshot=self.snapshot()
+        class Provider:
+            settings=SimpleNamespace(model='test'); think=False
+            def _ask(self,body,parse,attempts):
+                mid=json.loads(body['messages'][1]['content'])['source_ids'][0]
+                return parse(json.dumps({'groups':[{'message_ids':[mid],'facts':{'intent':{'value':'bug','source_ids':[mid]},'object':{'value':'POS','source_ids':[mid]},'observed':{'value':'kẹt giấy','source_ids':[mid]}}}]}))
+        class GitHub:
+            def __init__(self): self.comments=0
+            def create_issue(self,issue): return 42,None
+            def lifecycle_snapshot(self,n): return {'number':n,'repo':'sandbox/triage','state':'open','observed_at':'2026-01-01'}
+            def add_comment(self,n,body): self.comments+=1; raise AssertionError('canary must never comment here')
+        store=Store(':memory:'); self.addCleanup(store.close)
+        settings=replace(config(),mode='live',gh_repo='sandbox/triage',autonomous_enabled=True,decision_rules_enabled=True,
+                         telegram=replace(config().telegram,ops_chat_id=-1009876543210))
+        github=GitHub(); sent=[]
+        pipeline=Pipeline(settings,store,Provider(),github,rules_snapshot=snapshot,notice_sender=lambda *a: sent.append(a) or 100+len(sent))
+        pipeline.process(message(42,text='POS kẹt giấy'))
+        # The constructor's canary checks need the gw-01 host; only the routing flag matters here.
+        pipeline.bug_live=object()
+        result=pipeline.process(message(43,text='vẫn bị',reply_to_id=42))
+        self.assertEqual((result.decision,result.reason),('pending_review','bug_scope'))
+        self.assertEqual(github.comments,0)
+        self.assertIsNone(pipeline.rules_pending.comment_status(-1001234567890,43))
+        self.assertNotEqual(store.get(-1001234567890,43)['decision'],'error')
+
+    def _lifecycle_confirmation_pipeline(self):
+        from tests.test_rules_bootstrap import FILES, ROOT as LISTENER_ROOT
+        from tg_triage.decision_rules import RulesSnapshot
+        directory=self.root/'lifecycle-rules'; directory.mkdir(exist_ok=True)
+        for name in (*FILES,'lifecycle','analysis-status'):
+            text=(LISTENER_ROOT/'rules'/(name+'.md')).read_text(encoding='utf8')
+            (directory/(name+'.md')).write_text(text.replace('status DRAFT','status ACTIVE'),encoding='utf8')
+        snapshot=RulesSnapshot(directory,LISTENER_ROOT/'templates'/'github-ticket',extensions=True)
+        class Provider:
+            settings=SimpleNamespace(model='test'); think=False
+            def _ask(self,body,parser,attempts):
+                return parser(json.dumps({'groups':[{'message_ids':[42],'facts':{
+                    'intent':{'value':'bug','source_ids':[42]},'observed':{'value':'lỗi','source_ids':[42]},
+                    'lifecycle':{'kind':'unclear','knownworking_source_ids':[],'recurrence_source_ids':[]}}}]}))
+        store=Store(':memory:'); self.addCleanup(store.close)
+        old=message(10,text='lỗi cũ'); store.enqueue(old)
+        with store.connection:
+            store.connection.execute("UPDATE messages SET decision='issue',issue_number=101,issue_url='https://github.com/sandbox/triage/issues/101' WHERE chat_id=? AND message_id=10",(old.chat_id,))
+        base=config()
+        settings=replace(base,mode='live',gh_repo='sandbox/triage',autonomous_enabled=True,decision_rules_enabled=True,
+                         telegram=replace(base.telegram,ops_chat_id=-1009876543210))
+        github=FakeGitHub(); comments=[]
+        github.lifecycle_snapshot=lambda number:{'number':number,'repo':'sandbox/triage','state':'closed','observed_at':'now','updated_at':'version-1'}
+        github.add_comment=lambda number,body:comments.append((number,body)) or 201
+        sent=[]
+        pipeline=Pipeline(settings,store,Provider(),github,rules_snapshot=snapshot,
+                          notice_sender=lambda *args:sent.append(args) or (99 if len(sent)==1 else 200+len(sent)))
+        self.assertEqual('lifecycle_question_sent',pipeline.process(message(42,text='lỗi',reply_to_id=10)).reason)
+        return pipeline,store,comments
+
+    def _answer_lifecycle(self,pipeline,message_id=100):
+        answer=replace(message(message_id,text='A',reply_to_id=99),chat_id=pipeline.config.telegram.ops_chat_id)
+        pipeline.rules_pending.accept_ops_message(answer,pipeline.rules_snapshot.limits['pending_expiry_days'])
+        return answer,pipeline.process(answer)
+
+    def test_canary_lifecycle_confirmation_bug_scope_is_a_finished_non_write(self):
+        pipeline,store,comments=self._lifecycle_confirmation_pipeline()
+        # The constructor's canary checks need the gw-01 host; only the routing flag matters here.
+        pipeline.bug_live=object()
+        answer,result=self._answer_lifecycle(pipeline)
+        self.assertEqual((result.decision,result.reason),('pending_review','bug_scope'))
+        self.assertEqual(comments,[])
+        self.assertEqual('done',store.connection.execute('SELECT status FROM rules_lifecycle_answers').fetchone()[0])
+        row=store.get(answer.chat_id,answer.message_id)
+        self.assertEqual((row['decision'],row['reason']),('pending_review','bug_scope'))
+        self.assertIsNone(pipeline.rules_pending.comment_status(answer.chat_id,answer.message_id))
+        # A repeated delivery of the same answer is ignored, never a second attempt or a halt.
+        self.assertIsNone(pipeline.process(answer)); self.assertEqual(comments,[])
+
+    def test_canary_lifecycle_confirmation_other_non_write_reasons_do_not_halt(self):
+        for reason in ('bug_target_changed','bug_unchanged'):
+            with self.subTest(reason=reason):
+                pipeline,store,comments=self._lifecycle_confirmation_pipeline()
+                pipeline.bug_live=object()
+                from tg_triage.models import Decision
+                with patch('tg_triage.rules_intake._append_batch_group',
+                           return_value=Decision('pending_review','rule',case_key='t',reason=reason)):
+                    answer,result=self._answer_lifecycle(pipeline)
+                self.assertEqual((result.decision,result.reason),('pending_review',reason))
+                self.assertEqual('done',store.connection.execute('SELECT status FROM rules_lifecycle_answers').fetchone()[0])
+                self.assertEqual(store.get(answer.chat_id,answer.message_id)['reason'],reason)
+                self.assertEqual(comments,[])
+
+    def test_canary_lifecycle_confirmation_unrelated_outcome_still_halts(self):
+        from tg_triage.models import Decision
+        pipeline,store,comments=self._lifecycle_confirmation_pipeline()
+        pipeline.bug_live=object()
+        with patch('tg_triage.rules_intake._append_batch_group',
+                   return_value=Decision('pending_review','rule',case_key='t',reason='lifecycle_lookup_failed')):
+            with self.assertRaises(RulesHalt): self._answer_lifecycle(pipeline)
+
+    def test_normal_mode_lifecycle_confirmation_pending_review_still_halts(self):
+        from tg_triage.models import Decision
+        pipeline,store,comments=self._lifecycle_confirmation_pipeline()
+        self.assertIsNone(getattr(pipeline,'bug_live',None))
+        with patch('tg_triage.rules_intake._append_batch_group',
+                   return_value=Decision('pending_review','rule',case_key='t',reason='bug_scope')):
+            with self.assertRaises(RulesHalt): self._answer_lifecycle(pipeline)
+        self.assertEqual('reserved',store.connection.execute('SELECT status FROM rules_lifecycle_answers').fetchone()[0])
 
     def test_worker_halts_on_ambiguous_comment_and_preserves_other_queue(self):
         snapshot=self.snapshot()
@@ -1453,7 +1562,7 @@ class RulesIntakeFactsTests(RulesBootstrapTests):
                 return parse('{"groups":[{"message_ids":[1,2],"facts":{"intent":{"value":"task","source_ids":[1]},"object":{"value":"màn báo cáo","source_ids":[2]},"work":{"value":"thêm CSV","source_ids":[2]}}}]}')
         class Uploader:
             def __init__(self): self.files=[]
-            def ensure_release(self,tag): pass
+            def begin_batch(self,tag): pass
             def upload(self,tag,path,asset_name): self.files.append(asset_name); return 'https://example.com/'+asset_name
         def download(chat_id,message_id,directory):
             path=directory/'work.txt'; path.write_text('màn báo cáo thêm CSV',encoding='utf8'); return path

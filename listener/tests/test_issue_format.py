@@ -1,17 +1,94 @@
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from datetime import timedelta
 from unittest.mock import patch
 
-from tg_triage.issue_format import (MAX_QUOTED_MESSAGES, TOTAL_QUOTE_BUDGET, format_issue,
-                                    sanitize, strip_image_marker, telegram_link)
+from tg_triage.issue_format import (MAX_QUOTED_MESSAGES, TOTAL_QUOTE_BUDGET, format_issue, plain_inline,
+                                    plain_present, sanitize, strip_image_marker, telegram_link)
+from tg_triage.github_issues import GitHubIssues
 from tg_triage.pipeline import Pipeline
 from tg_triage.store import Store
-from tests.helpers import (NOW, Clock, FakeCaseModel, FakeGitHub, classification, config, message,
+from tests.helpers import (FAKE_TOKEN, NOW, Clock, FakeCaseModel, FakeGitHub, FakeHTTP, classification, config, message,
                            ticket)
 
 
 class IssueFormatTests(unittest.TestCase):
+    def test_public_repro_redacts_credentials_before_clipping_and_linking(self):
+        sample = "ghp_" + "AbCd0123" * 5
+        source = message(text=f"POS kẹt giấy, liên hệ test@example.com. "
+                              f"https://example.com/report?token={sample}#case-key",
+                         sender_name=f"QA {sample}")
+        rendered = format_issue(
+            source, classification(title="Lỗi POS " + "x" * 65 + " " + sample,
+                                   summary=f"Token {sample}"), "rule", False,
+            details={"actual": f"POS kẹt giấy {sample}"}, public_repro=True,
+        )
+        self.assertIn("POS kẹt giấy", rendered.body)
+        self.assertIn("(https://example.com/report)", rendered.body)
+        self.assertTrue(rendered.body.startswith("<!-- tg:"))
+        self.assertNotIn(sample[4:], rendered.title + rendered.body)
+        self.assertNotIn("example.com/report?", rendered.body)
+        self.assertNotIn("case-key", rendered.body)
+        self.assertNotIn("test@\u200bexample.com", rendered.body)
+
+    def test_public_repro_omits_a_url_with_account_data_in_its_path(self):
+        rendered = format_issue(
+            message(text="POS kẹt giấy https://example.com/case/test@example.com "
+                         "https://example.com/case/second%40example.com"),
+            classification(), "rule", False, public_repro=True,
+        )
+        self.assertNotIn("example.com/case", rendered.body)
+        self.assertIn("POS kẹt giấy", rendered.body)
+
+    def test_public_repro_redacts_tokens_before_sanitizing_split_control_characters(self):
+        fake = "p_" + "AbCd0123" * 5
+        rendered = format_issue(message(text=f"POS gh\x00{fake} / gh\u200b{fake}"),
+                                classification(), "rule", False, public_repro=True)
+        self.assertNotIn(fake[2:], rendered.body)
+        self.assertIn("ĐÃ CHE", rendered.body)
+
+    def test_public_repro_redacts_attachment_display_names(self):
+        fake = "ghp_" + "AbCd0123" * 5
+        rendered = format_issue(
+            message(), classification(), "rule", False, public_repro=True,
+            documents=[(f"{fake}.txt", "https://example.com/fixture.txt")],
+        )
+        self.assertNotIn(fake[4:], rendered.body)
+        self.assertIn("https://example.com/fixture.txt", rendered.body)
+
+    def test_verified_private_chat_only_disables_redaction_and_clipping_in_quotes(self):
+        fake = "ghp_" + "AbCd0123" * 5
+        source = message(text="a" * 4200 + f" {fake} test@example.com. "
+                              "https://example.com/report?secret=fixture. Cuối tin.",
+                         sender_name=f"QA {fake}")
+        rendered = format_issue(source, classification(title=f"Lỗi {fake}", summary=f"Chi tiết {fake}"),
+                                "rule", False, details={"actual": f"Lỗi {fake}"},
+                                clarify=[f"Chi tiết {fake}"], private_chat=True)
+        self.assertNotIn(fake[4:], rendered.title)
+        self.assertIn(sanitize(fake), rendered.body)
+        self.assertEqual(rendered.body.count(fake[4:]), 1)
+        self.assertNotIn("(https://example.com/report?secret=fixture", rendered.body)
+        self.assertIn("test@\u200bexample.com", rendered.body)
+        self.assertIn("Cuối tin.", rendered.body)
+        self.assertNotIn("(đã cắt)", rendered.body)
+
+    def test_private_body_guard_falls_back_if_repo_becomes_public(self):
+        repo = "PersonalProjectJob/telegram-agent"
+        meta = {"id": 1411467012, "full_name": repo, "private": True, "visibility": "private"}
+        http = FakeHTTP(meta, meta, dict(meta, private=False, visibility="public"), OSError("fixture"))
+        client = GitHubIssues(repo, FAKE_TOKEN, opener=http)
+        base = config(mode="live")
+        settings = replace(base, gh_repo=repo, code_repro=replace(base.code_repro, enabled=True))
+        store = Store(":memory:")
+        self.addCleanup(store.close)
+        pipeline = Pipeline(settings, store, FakeCaseModel(), client,
+                            private_chat_allowed=client.private_creation_destination_verified())
+        self.assertTrue(pipeline.private_creation_chat_allowed)
+        self.assertFalse(pipeline.private_creation_chat_allowed)
+        self.assertFalse(pipeline.private_creation_chat_allowed)
+        self.assertTrue(all(request.method == "GET" for request, _ in http.calls))
+
     def test_all_user_fields_are_sanitized(self):
         text = "@all -->\x00\t\r\u202e\nsecond"
         value = format_issue(message(text=text, sender_name=text),
@@ -308,3 +385,68 @@ class ImageMarkerTests(unittest.TestCase):
         for name in ("case.md", "topics.md"):
             lines = (folder / name).read_text(encoding="utf-8").splitlines()
             self.assertEqual(lines.count(self.HINT), 1, name)
+
+
+class PlainInlineTests(unittest.TestCase):
+    SAMPLES = (
+        "POS > Thẻ quà tặng", "a & b <c> \"d\"", "@team xem #123 gh-45 GitHub.com/x/y https://x.y www.z.vn",
+        "a_b *c* [d](e) !f |g| `h` \\ i", "Đăng nhập — lỗi", "&lt; đã là thực thể &amp; &gt;", "",
+    )
+
+    def test_round_trip_of_inline_sanitize(self):
+        for raw in self.SAMPLES:
+            with self.subTest(raw=raw):
+                once = sanitize(raw, inline=True)
+                plain = plain_inline(once)
+                self.assertEqual(sanitize(plain, inline=True), once)
+                if "GitHub.com" not in raw:  # sanitize lower-cases that host; the case cannot come back
+                    self.assertEqual(plain, " ".join(raw.split()))
+
+    def test_decodes_the_entity_written_by_the_assistant_guard(self):
+        self.assertEqual(plain_inline("POS &gt; Thẻ quà tặng"), "POS > Thẻ quà tặng")
+        self.assertEqual(sanitize(plain_inline("POS &gt; Thẻ quà tặng"), inline=True), "POS &gt; Thẻ quà tặng")
+
+    def test_decodes_entities_next_to_guard_redaction_placeholders(self):
+        self.assertEqual(plain_inline("POS &gt; [email đã ẩn] và [số đã ẩn]"),
+                         "POS > [email đã ẩn] và [số đã ẩn]")
+
+    def test_text_that_was_not_sanitized_once_is_returned_unchanged(self):
+        for value in ("AT&T", "[email đã ẩn] hỏi", "a\\b", "x &copy; y"):
+            with self.subTest(value=value):
+                self.assertEqual(plain_inline(value), value)
+        self.assertIsNone(plain_inline(None))
+
+    def test_plain_present_decodes_only_values(self):
+        from tg_triage.decision_rules import Field
+        result = plain_present({"object": Field("POS &gt; Thẻ", (1, 2))})
+        self.assertEqual(result, {"object": Field("POS > Thẻ", (1, 2))})
+
+
+class TitleEscapingTests(unittest.TestCase):
+    def title(self, text, **extra):
+        return format_issue(message(), classification(title=text), "model", False, **extra).title
+
+    def test_title_has_no_html_entities_but_the_body_still_escapes_once(self):
+        value = format_issue(message(), classification(title="POS > Thẻ quà tặng & <b>",
+                                                       summary="POS > Thẻ quà tặng"), "model", False)
+        self.assertEqual(value.title, "[bug] POS > Thẻ quà tặng & <b>")
+        self.assertIn("POS &gt; Thẻ quà tặng", value.body)
+        self.assertNotIn("&amp;gt;", value.title + value.body)
+
+    def test_title_still_blocks_mentions_references_links_and_markdown(self):
+        title = self.title("@admin #123 gh-9 github.com/a https://x www.z _y_ [x](u)")
+        self.assertNotIn("@admin", title)
+        self.assertNotIn("#123", title)
+        self.assertNotIn("gh-9", title)
+        self.assertNotIn("github.com/", title)
+        self.assertNotIn("://", title)
+        self.assertNotIn("www.", title)
+        self.assertIn("\\_y\\_", title)
+        self.assertIn("\\[x\\]\\(u\\)", title)
+
+    def test_title_from_the_first_message_and_needs_human_text_also_skip_entities(self):
+        source = message(text="POS > Thẻ & quà")
+        value = format_issue(source, classification(title="[kèm ảnh]"), "model", False)
+        self.assertEqual(value.title, "[bug] POS > Thẻ & quà")
+        held = format_issue(source, None, "model", True, text=("POS > Thẻ", "tóm tắt"))
+        self.assertEqual(held.title, "[cần phân loại] POS > Thẻ")

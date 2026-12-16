@@ -21,8 +21,13 @@ from pathlib import Path, PurePosixPath
 from typing import Callable
 from uuid import uuid4
 
+from .codex_app_relay import EFFORT_VALUES, MODEL_PATTERN, MODEL_RE
+from .codex_model import CODEX_MODEL_NAME, CUSTOM_MODEL_PREFIX, format_route, parse_route
+from . import workflow_models
+
 
 DEFAULT_DIR = Path("/etc/tg-triage/secrets")
+_ASSISTANT_LIVE_FILE = ".assistant-model-live.json"
 DEFAULT_AUDIT_LOG = Path("/var/lib/tg-triage-audit/secrets-audit.log")
 LEGACY_AUDIT_LOG = Path("/var/log/tg-triage/secrets-audit.log")
 LOGROTATE_CONFIG = Path("/etc/logrotate.conf")
@@ -45,7 +50,19 @@ CATALOG = {
     "router-key": "Key router của trợ lý",
     "assistant-github-token": "Token GitHub chỉ đọc của trợ lý",
     "admin-password": "Mật khẩu Admin",
+    "codex-auth": "Tài khoản Codex (App Server)",
+    CODEX_MODEL_NAME: "Model Code Repro (App Server)",
 }
+RESOURCE_LABELS = {
+    **CATALOG,
+    workflow_models.ASSISTANT: "Model Assistant",
+    workflow_models.LIMITS: "Dự phòng khi App Server hết hạn mức",
+    workflow_models.REPRO: "Model Code Repro",
+}
+# The OAuth account of the Code Repro App Server. Unlike every other name its token is not a file
+# of this store: it lives only in CODEX_HOME (codexapp, 0600), written by a dropped-privilege child
+# of secretd (codex_auth.py). The store keeps no copy and holds no metadata for it.
+CODEX_NAME = "codex-auth"
 GITHUB_TOKENS = ("gh-token", "assistant-github-token")
 LEGACY_ENV = {
     "GH_TOKEN": "gh-token",
@@ -76,6 +93,10 @@ _DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _AUDIT_LIMIT = 64 * 1024
 _AUDIT_LINE = 1024
 _AUDIT_RECONCILE_BATCH = 4096
+# The upper bound in MODEL_PATTERN's trailing {min,max} quantifier.
+_MODEL_MAX_LENGTH = int(MODEL_PATTERN.removesuffix("}").rsplit(",", 1)[1])
+# One space, the longest effort, one LF, and one byte to detect overflow.
+_CHOICE_READ_LIMIT = len(CUSTOM_MODEL_PREFIX) + 2 * (_MODEL_MAX_LENGTH + 1 + max(map(len, EFFORT_VALUES))) + len(" | \n") + 1
 _LEGACY_OUTCOME = {
     "ok": "ok_restarted", "not_requested": "saved_next_start",
     "validation_failed_rolled_back": "config_invalid_rolled_back",
@@ -272,7 +293,7 @@ class SecretPaths:
     audit_log: Path = DEFAULT_AUDIT_LOG
 
 
-def required_names(mode, *, proxy, hosted, router_live, admin):
+def required_names(mode, *, proxy, hosted, router_live, admin, app_server=False):
     required = {"tg-api-id", "tg-api-hash"}
     if mode == "live":
         required.add("gh-token")
@@ -284,6 +305,8 @@ def required_names(mode, *, proxy, hosted, router_live, admin):
         required.add("router-key")
     if admin:
         required.add("admin-password")
+    if app_server:
+        required.add(CODEX_NAME)
     return frozenset(required)
 
 
@@ -298,6 +321,18 @@ def parse_expiry(value):
 
 
 def _validate_text(name, value):
+    if name in workflow_models.WORKFLOWS:
+        try:
+            return workflow_models.encode(workflow_models.pair(value, name=name))
+        except (ValueError, TypeError, RecursionError):
+            raise SecretError(name, "bad_format") from None
+    if name == CODEX_MODEL_NAME:
+        if not isinstance(value, str) or value.endswith("\n"):
+            raise SecretError(name, "bad_format")
+        try:
+            return format_route(*parse_route(value))
+        except ValueError:
+            raise SecretError(name, "bad_format") from None
     if not isinstance(value, str) or not value or any(
             char.isspace() or unicodedata.category(char) == "Cc" for char in value):
         raise SecretError(name, "bad_format")
@@ -331,6 +366,8 @@ class SecretValue:
 
 def format_value(name, value, scope, *, existing_hash=False):
     """Build the bytes to store, without ever representing a plaintext password."""
+    if name == CODEX_NAME:
+        raise SecretError(name, "bad_format")  # Only the Admin UI sets it, through codex_auth.
     try:
         if name == "admin-password":
             if existing_hash:
@@ -343,7 +380,7 @@ def format_value(name, value, scope, *, existing_hash=False):
 
             encoded = _encode_password_hash(value)
             return SecretValue(encoded, len(encoded.rstrip(b"\n")))
-        _validate_text(name, value)
+        value = _validate_text(name, value)
         encoded = (json.dumps({"scope": scope, "key": value})
                    if name == "model-key.json" else value)
         return SecretValue((encoded + "\n").encode("utf-8"), len(value))
@@ -376,6 +413,10 @@ def _check_stat(path, name, platform, *, follow=False):
 def _read_secret(path, name, scope, platform, *, follow=False, legacy=False):
     """Read one secret. `legacy` is only for migrate sources: the old loaders stripped
     surrounding whitespace, so a pre-cutover file such as " key\\n" must migrate as "key"."""
+    if name == CODEX_MODEL_NAME:
+        return format_route(*_read_codex_choice(path, platform))
+    if name in workflow_models.WORKFLOWS:
+        return workflow_models.encode(_read_workflow_pair(path, name, platform))
     _check_stat(path, name, platform, follow=follow)
     try:
         if name == "model-key.json":
@@ -407,6 +448,49 @@ def _read_secret(path, name, scope, platform, *, follow=False, legacy=False):
     except OSError:
         raise SecretError(name, "bad_mode") from None
     except UnicodeError:
+        raise SecretError(name, "bad_format") from None
+
+
+def _read_choice_bytes(path, name, platform, limit, *, previous):
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+    flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        # Check both the directory entry and the open file. Windows has no O_NOFOLLOW.
+        if not stat.S_ISREG(path.lstat().st_mode):
+            raise SecretError(name, "bad_mode")
+        with os.fdopen(os.open(path, flags), "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                raise SecretError(name, "bad_mode")
+            if platform.unix:
+                if stat.S_IMODE(info.st_mode) != (0o600 if previous else 0o640):
+                    raise SecretError(name, "bad_mode")
+                if info.st_uid != 0 or (not previous and info.st_gid != platform.group_id()):
+                    raise SecretError(name, "bad_owner")
+            content = stream.read(limit)
+    except FileNotFoundError:
+        raise SecretError(name, "missing") from None
+    except (OSError, KeyError):
+        raise SecretError(name, "unreadable") from None
+    if len(content) == limit or not content.endswith(b"\n"):
+        raise SecretError(name, "bad_format")
+    return content
+
+
+def _read_codex_choice(path, platform, *, previous=False):
+    name = CODEX_MODEL_NAME
+    content = _read_choice_bytes(path, name, platform, _CHOICE_READ_LIMIT, previous=previous)
+    try:
+        return parse_route(content.decode("ascii"))
+    except ValueError:
+        raise SecretError(name, "bad_format") from None
+
+
+def _read_workflow_pair(path, name, platform, *, previous=False):
+    raw = _read_choice_bytes(path, name, platform, 1025, previous=previous)
+    try:
+        return workflow_models.pair(raw, empty_primary=True, name=name)
+    except (ValueError, RecursionError):
         raise SecretError(name, "bad_format") from None
 
 
@@ -452,8 +536,10 @@ class SecretsStore:
         self.now = now if now is not None else lambda: datetime.now(timezone.utc)
 
     def path(self, name):
-        if name not in CATALOG:
+        if name not in RESOURCE_LABELS:
             raise ValueError("unknown secret")
+        if name == CODEX_NAME:
+            raise SecretError(name, "missing")  # Never a file of this store.
         return self.paths.dir / name
 
     def read(self, name, scope=None, *, required=True):
@@ -482,7 +568,7 @@ class SecretsStore:
             if strict:
                 raise SecretError("manifest.json", "bad_format") from None
             return {}
-        return {name: metadata for name in CATALOG
+        return {name: metadata for name in RESOURCE_LABELS
                 if (metadata := _manifest_metadata(value.get(name))) is not None}
 
     def check_status_directory(self):
@@ -494,11 +580,18 @@ class SecretsStore:
         except (FileNotFoundError, NotADirectoryError):
             pass  # Status still reports missing/bad files individually.
 
-    def status(self, required, scope=None, *, metadata_only=False, today=None):
+    def status(self, required, scope=None, *, metadata_only=False, today=None, codex=None):
+        """`codex` is secretd's account metadata (the `codex` block of its status). Without it the
+        row reads the root-only state file when this process may, and is `missing` otherwise."""
         today = date.today() if today is None else today
         manifest = self._manifest()
         rows = []
         for name, description in CATALOG.items():
+            if name == CODEX_MODEL_NAME:
+                continue  # Model selection has its own secretd status block.
+            if name == CODEX_NAME:
+                rows.append(self._codex_row(name, description, name in required, codex))
+                continue
             entry = manifest.get(name, {})
             expires = entry.get("expires_at")
             expiry_status = None
@@ -521,6 +614,22 @@ class SecretsStore:
                 "command": f"sudo tg-triage secrets set {name} --restart",
             })
         return rows
+
+    @staticmethod
+    def _codex_row(name, description, required, codex):
+        if codex is None:
+            from .codex_auth import read_status
+
+            codex = read_status()
+        configured = bool(codex and codex.get("configured") is True)
+        state = "ok" if configured else "missing"
+        return {
+            "name": name, "description": description, "required": required,
+            "state": state, "status": STATUS_LABELS[state],
+            "updated_at": codex.get("verified_at") if configured else None, "updated_by": None,
+            "expires_at": None, "expiry_state": None,
+            "command": None,  # Not settable from the CLI: the token comes from `codex login` elsewhere.
+        }
 
     @contextmanager
     def writer(self, *, blocking=True):
@@ -1054,11 +1163,166 @@ class SecretsStore:
             raise
         return snapshot
 
-    def set(self, name, value, *, actor, source="cli", expires_at=None):
+    def set(self, name, value, *, actor, source="cli", expires_at=None, initial_previous=None):
         snapshot = Snapshot(self._revision(name, False), self._revision(name, True))
         metadata = {"updated_at": self._timestamp(), "updated_by": actor, "length": value.length,
                     "source": source, "expires_at": expires_at}
-        return self._replace(name, _Revision(value.data, metadata), snapshot.current, snapshot)
+        previous = snapshot.current
+        if previous is None and initial_previous is not None:
+            previous = _Revision(initial_previous, None)
+        return self._replace(name, _Revision(value.data, metadata), previous, snapshot)
+
+    def workflow_pair(self, name, *, previous=False):
+        path = self._directory(previous) / self.path(name).name
+        return _read_workflow_pair(path, name, self.platform, previous=previous)
+
+    _journal_name = workflow_models.ASSISTANT
+    _journal_file = _ASSISTANT_LIVE_FILE
+
+    def assistant_journal(self, name):
+        """Reuse the audited activation protocol with an independent revision chain."""
+        if name == workflow_models.ASSISTANT:
+            return self
+        if name != workflow_models.LIMITS:
+            raise ValueError("unknown routing journal")
+        journal = SecretsStore(self.paths, platform=self.platform, now=self.now)
+        journal._journal_name = name
+        journal._journal_file = ".assistant-limits-live.json"
+        return journal
+
+    def _assistant_pair_ref(self, pair=None, *, previous=False):
+        if pair is None:
+            try:
+                pair = self.workflow_pair(self._journal_name, previous=previous)
+            except SecretError as error:
+                if error.kind != "missing":
+                    raise
+        return hashlib.sha256(workflow_models.encode(pair).encode("ascii")).hexdigest()
+
+    def _assistant_pair_revision(self, *, previous=False):
+        path = self._directory(previous) / self._journal_name
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return None
+        fields = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+        return hashlib.sha256(workflow_models.encode(fields).encode("ascii")).hexdigest()
+
+    def _assistant_live_state(self):
+        name = self._journal_name
+        try:
+            raw = _read_choice_bytes(self.paths.dir / self._journal_file, name, self.platform, 2049, previous=False)
+        except SecretError as error:
+            if error.kind == "missing":
+                return dict(current=None, previous=None, ref=None, previous_ref=None,
+                            revision=None, previous_revision=None, pending=None)
+            raise
+        try:
+            state = json.loads(raw, object_pairs_hook=workflow_models._unique_object)
+            fields = {"current", "previous", "ref", "previous_ref", "revision", "previous_revision", "pending"}
+            if type(state) is not dict or state.keys() != fields:
+                raise ValueError()
+            records = (state,) if state["pending"] is None else (state, state["pending"])
+            for record in records:
+                if record is not state and (type(record) is not dict
+                        or record.keys() != {"job", "ref", "previous_ref", "current", "previous"}):
+                    raise ValueError()
+                if record is not state and not re.fullmatch(r"[a-f0-9-]{36}", record["job"]):
+                    raise ValueError()
+                for field in ("ref", "previous_ref"):
+                    if record[field] is not None and not re.fullmatch(r"[a-f0-9]{64}", record[field]):
+                        raise ValueError()
+                if record is state:
+                    for field in ("revision", "previous_revision"):
+                        if state[field] is not None and not re.fullmatch(r"[a-f0-9]{64}", state[field]):
+                            raise ValueError()
+                for slot in ("current", "previous"):
+                    if name == workflow_models.LIMITS and record[slot] is not None:
+                        workflow_models.pair(workflow_models.encode(record[slot]), name=name)
+                        continue
+                    choice = workflow_models.selection(record[slot])
+                    if choice is not None and choice["connection"] != "app_server":
+                        raise ValueError()
+            return state
+        except (ValueError, TypeError, RecursionError):
+            raise SecretError(name, "bad_format") from None
+
+    def _write_assistant_live_state(self, state):
+        raw = (workflow_models.encode(state) + "\n").encode("ascii")
+        self._atomic(self.paths.dir / self._journal_file, raw, private=False)
+
+    def active_assistant_choice(self):
+        """Expose the last audited choice, including while its replacement is pending."""
+        # During a save the files may be read across an atomic rename.
+        for _ in range(2):
+            state = self._assistant_live_state()
+            if state["current"] is None:
+                return None
+            ref = self._assistant_pair_ref()
+            pending = state["pending"]
+            revision = self._assistant_pair_revision()
+            if ((ref, revision) == (state["ref"], state["revision"])
+                    or (pending is not None and ref in (state["ref"], pending["ref"]))):
+                return state["current"]
+        return None  # An older release or an operator replaced the staged pair.
+
+    def previous_assistant_choice(self):
+        state = self._assistant_live_state()
+        if (state["previous"] is not None and state["ref"] == self._assistant_pair_ref()
+                and state["revision"] == self._assistant_pair_revision()
+                and state["previous_ref"] == self._assistant_pair_ref(previous=True)
+                and state["previous_revision"] == self._assistant_pair_revision(previous=True)):
+            return state["previous"]
+        return None
+
+    def prepare_assistant_choice(self, job, pair, choice):
+        """Journal the routing transition before the existing pair writer may change its file."""
+        state = self._assistant_live_state()
+        current = self.active_assistant_choice()
+        ref = self._assistant_pair_ref()
+        state.update(current=current, ref=ref, revision=self._assistant_pair_revision(),
+                     pending={"job": job, "ref": self._assistant_pair_ref(pair),
+                              "previous_ref": ref, "current": choice, "previous": current})
+        self._write_assistant_live_state(state)
+
+    def finish_assistant_choice(self, job, *, committed):
+        """Run after durable audit and again on recovery. A replay never toggles the choice."""
+        state = self._assistant_live_state()
+        pending = state["pending"]
+        if pending is None or pending["job"] != job:
+            return
+        if committed:
+            if self._assistant_pair_ref() != pending["ref"]:
+                raise OSError("assistant selection changed before activation")
+            state = {key: pending[key] for key in ("current", "previous", "ref", "previous_ref")}
+            state.update(revision=self._assistant_pair_revision(),
+                         previous_revision=self._assistant_pair_revision(previous=True))
+        elif self._assistant_pair_ref() == state["ref"]:
+            # A failed write can restore the same bytes through a new inode.
+            state["revision"] = self._assistant_pair_revision()
+            if self._assistant_pair_ref(previous=True) == state["previous_ref"]:
+                state["previous_revision"] = self._assistant_pair_revision(previous=True)
+        state["pending"] = None
+        self._write_assistant_live_state(state)
+
+    def reconcile_assistant_choice(self, job):
+        """Close an uncertain transition before acknowledging its recovery latch."""
+        state = self._assistant_live_state()
+        pending = state["pending"]
+        if pending is None or pending["job"] != job:
+            return
+        current = self.active_assistant_choice()
+        ref = self._assistant_pair_ref()
+        if ref == pending["ref"] and self._assistant_pair_ref(previous=True) == pending["previous_ref"]:
+            previous = pending["previous"]
+        elif ref == state["ref"] and self._assistant_pair_ref(previous=True) == state["previous_ref"]:
+            previous = state["previous"]
+        else:
+            previous = None
+        state.update(current=current, previous=previous, ref=ref, pending=None,
+                     revision=self._assistant_pair_revision(), previous_ref=self._assistant_pair_ref(previous=True),
+                     previous_revision=self._assistant_pair_revision(previous=True))
+        self._write_assistant_live_state(state)
 
     def rollback(self, name, *, actor, source="cli"):
         snapshot = Snapshot(self._revision(name, False), self._revision(name, True))
@@ -1081,6 +1345,25 @@ class SecretsStore:
             "source": source, "expires_at": metadata.get("expires_at"),
         })
         return self._replace(name, restored, snapshot.current, snapshot), length
+
+    def previous_route(self) -> tuple[str, str | None, bool, str | None, str | None]:
+        path = self._directory(True) / CODEX_MODEL_NAME
+        return _read_codex_choice(path, self.platform, previous=True)
+
+    def previous_selection(self) -> tuple[str, str | None, bool]:
+        model, effort, custom, _, _ = self.previous_route()
+        return model, effort, custom
+
+    def previous_choice(self) -> tuple[str, str | None]:
+        model, effort, _ = self.previous_selection()
+        return model, effort
+
+    def previous_model(self):
+        model, _ = self.previous_choice()
+        return model
+
+    def model_updated_at(self):
+        return self._manifest().get(CODEX_MODEL_NAME, {}).get("updated_at")
 
     def previous_info(self, name):
         path = self._directory(True) / self.path(name).name
@@ -1163,7 +1446,7 @@ class SecretsStore:
         return offset
 
     def audit(self, fd, *, action, name, actor, source, length=None, restart_result,
-              error_type=None, event_id=None, outcome=None):
+              error_type=None, event_id=None, outcome=None, model=None, effort=None):
         from .secret_ipc import OUTCOMES
 
         # GĐ1 names and current result enums are both valid. Do not persist
@@ -1181,6 +1464,7 @@ class SecretsStore:
             entry["length"] = length  # Preserve legacy CLI audit; never projected to HTTP/Telegram.
         if error_type is not None:
             entry["error_type"] = error_type
+        entry.update(_audit_model_field(name, model, effort))
         line = (json.dumps(entry, sort_keys=True) + "\n").encode("utf-8")
         offset = self._audit_end(fd)
         try:
@@ -1224,7 +1508,7 @@ def audit_metadata(line):
         name, actor, ts, action, source = (value[k] for k in ("name", "actor", "ts", "action", "source"))
         if not all(isinstance(item, str) for item in (name, actor, ts, action, source)):
             return None
-        if (name not in CATALOG or not _ACTOR.fullmatch(actor) or len(ts) > 64
+        if (name not in RESOURCE_LABELS or not _ACTOR.fullmatch(actor) or len(ts) > 64
                 or action not in ("set", "rollback", "migrate") or source not in ("ui", "cli", "migrate")):
             return None
         stamp = datetime.fromisoformat(ts)
@@ -1235,11 +1519,21 @@ def audit_metadata(line):
             return None
         entry = {"ts": stamp.astimezone(timezone.utc).isoformat(timespec="seconds"),
                  "action": action, "name": name, "actor": actor, "source": source, "result": result}
+        entry.update(_audit_model_field(name, value.get("model"), value.get("effort")))
         if valid_id(value.get("event_id")):
             entry["event_id"] = value["event_id"]
         return entry
     except (AttributeError, KeyError, TypeError, ValueError, OverflowError, RecursionError):
         return None
+
+
+def _audit_model_field(name, model, effort=None):
+    if name != CODEX_MODEL_NAME or not isinstance(model, str) or not MODEL_RE.fullmatch(model):
+        return {}
+    fields = {"model": model}
+    if effort in EFFORT_VALUES:
+        fields["effort"] = effort
+    return fields
 
 
 def sudo_actor(environ):

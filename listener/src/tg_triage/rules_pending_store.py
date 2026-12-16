@@ -6,11 +6,18 @@ must treat an unfinished reservation as consumed, not as permission to resend.
 import json
 import hashlib
 import sqlite3
+from collections.abc import Sequence
 from datetime import timedelta
+
+from . import rules_creation_store as creation
 
 
 class RulesHalt(RuntimeError):
     """An unresolved side effect requires Owner inspection before restart."""
+
+
+class _CreationHandoffChanged(Exception):
+    """An upcoming target or replay bundle changed before its local commit."""
 
 
 PARENT_PULL_CLAIM = 'rules_parent_pull_claimed'
@@ -110,6 +117,8 @@ def restore_unposted_parent_pull(store, batch_id, ordinal):
     """Recover a provably pre-POST claim and leave the original group replayable."""
     with store._lock, store.connection:
         connection = store.connection
+        if creation.table_exists(connection) and creation.intent_for_batch(connection,batch_id,ordinal) is not None:
+            return False
         row = connection.execute("""SELECT plan FROM rules_batch_groups
             WHERE batch_id=? AND ordinal=? AND status='RESERVED'""", (batch_id, ordinal)).fetchone()
         if row is None:
@@ -142,8 +151,9 @@ def recover_parent_pulls(store):
         return
     if not connection.execute("SELECT 1 FROM messages WHERE reason=? LIMIT 1", (PARENT_PULL_CLAIM,)).fetchone():
         return
-    rows = connection.execute("""SELECT batch_id,ordinal FROM rules_batch_groups
-        WHERE status='RESERVED' AND plan LIKE '%"pull_claimed":true%'""").fetchall()
+    rows = connection.execute("""SELECT g.batch_id,g.ordinal FROM rules_batch_groups g
+        WHERE g.status='RESERVED' AND g.plan LIKE '%"pull_claimed":true%'""" +
+        _exclude_intent_groups(connection)).fetchall()
     for batch_id, ordinal in rows:
         restore_unposted_parent_pull(store, batch_id, ordinal)
 
@@ -212,12 +222,328 @@ def _recent_append_completed(connection, topic, keys, target):
         (*key, topic, number, url)).fetchone() for key in keys))
 
 
-def _recoverable_batch_groups(connection, *, parent_claims=None):
+def _unposted_upcoming_replay(connection, batch_id, ordinal, topic, keys, plan, *, fallback=False,
+                              group_required=True):
+    """Prove a materialized W2-C replay has made no external reservation."""
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from .recent_tickets import upcoming_replay_target
+    from .rules_intake import _source_evidence_id
+    from .store import _to_message
+
+    if (ordinal!=0 or not keys or plan.get('upcoming_replay') is not True or plan.get('pending_topic')
+            or plan.get('state')!='APPEND' or plan.get('authority')!='decide'):
+        return False
+    expected = set(map(tuple,keys))
+    targets = plan.get('targets', ())
+    if len(targets)!=1 or targets[0].get('basis')!='recent' or targets[0].get('state')!='open':
+        return False
+    target = targets[0]
+    for name, phase in ((batch_id, 'HOLD'), (topic, 'NEW')):
+        current = connection.execute("""SELECT status,phase,source_chat_id FROM rules_topics
+            WHERE topic_id=? AND attempt_reserved=0""", (name,)).fetchone()
+        sources = {tuple(source) for source in connection.execute(
+            'SELECT chat_id,message_id FROM rules_sources WHERE topic_id=?',(name,))}
+        if current is None and not group_required and name==topic and not sources:
+            if not connection.execute('SELECT 1 FROM rules_topics WHERE topic_id=?',(topic,)).fetchone():
+                continue
+        statuses = ('OPEN', 'EXPIRED', 'CLOSED') if name==topic else ('OPEN',)
+        if (current is None or current[0] not in statuses or tuple(current)[1:]!=(phase,target['chat_id'])
+                or sources!=expected):
+            return False
+    if connection.execute('SELECT 1 FROM rules_notices WHERE topic_id IN (?,?) LIMIT 1',
+                          (batch_id,topic)).fetchone():
+        return False
+    if connection.execute('SELECT count(*) FROM rules_batch_groups WHERE batch_id=?',(batch_id,)).fetchone()[0]!=1:
+        return False
+
+    saved_factory = connection.row_factory
+    connection.row_factory = sqlite3.Row
+    try:
+        receipts = connection.execute("""SELECT * FROM rules_creation_deferred
+            WHERE replay_key=?""", (batch_id,)).fetchall()
+        if not receipts or {(row['chat_id'],row['message_id']) for row in receipts}!=expected:
+            return False
+        bundles = {(row['intent_id'],row['bundle_key'],row['proof']) for row in receipts}
+        if len(bundles)!=1:
+            return False
+        intent, bundle, proof = next(iter(bundles))
+        if not bundle or intent!=target.get('creation_intent_id') or not isinstance(proof,str):
+            return False
+        members = []
+        origins = set()
+        for receipt in receipts:
+            chat, mid = receipt['chat_id'], receipt['message_id']
+            binding = json.loads(receipt['binding'])
+            if (receipt['state']!='done' or receipt['disposition']!='replay_append'
+                    or binding.get('kind')!='upcoming' or binding.get('repo')!=target.get('repo')):
+                return False
+            origins.add((binding['batch_id'],binding['batch_ordinal']))
+            source = connection.execute('SELECT * FROM messages WHERE chat_id=? AND message_id=?',(chat,mid)).fetchone()
+            if (source is None or source['decision'] not in ('queued','classifying','pending_review')
+                    or not RulesPendingStore._has_unassigned_creation_source(connection, chat, mid, source)
+                    or connection.execute("""SELECT 1 FROM attachments WHERE chat_id IS NULL AND message_id=?
+                        AND case_key IN (?,?) LIMIT 1""",(mid,topic,batch_id)).fetchone()):
+                return False
+            member = _to_message(source)
+            if binding.get('source_digest')!=_source_evidence_id(member):
+                return False
+            members.append(member)
+        if len(origins)!=1 or len(expected)!=len(keys):
+            return False
+        origin, index = next(iter(origins))
+        original = connection.execute("""SELECT o.plan FROM rules_batch_groups o
+            JOIN rules_batches ob ON ob.batch_id=o.batch_id JOIN rules_batches rb ON rb.batch_id=?
+            WHERE o.batch_id=? AND o.ordinal=? AND o.status='DONE' AND ob.fingerprint=rb.fingerprint""",
+            (batch_id,origin,index)).fetchone()
+        if original is None or _upcoming_batch_keys(connection,origin,index,'DONE')!=expected:
+            return False
+        original_plan = json.loads(original['plan'])
+        proof = json.loads(proof)
+        if (original_plan.get('targets')!=[proof]
+                or dict(original_plan, targets=[target], upcoming_replay=True)!=plan
+                or proof.get('intent_id')!=intent or proof.get('chat_id')!=target.get('chat_id')
+                or proof.get('repo')!=target.get('repo') or proof.get('plan_sha')!=target.get('creation_plan_sha')
+                or (proof.get('chat_id'),proof.get('source_message_id')) in expected):
+            return False
+        if fallback:
+            return True
+        # This read-only view shares exactly the connection used by the startup gate.
+        def get_source(chat_id, message_id):
+            return connection.execute('SELECT * FROM messages WHERE chat_id=? AND message_id=?',
+                                      (chat_id, message_id)).fetchone()
+
+        reader = SimpleNamespace(connection=connection, _lock=nullcontext(), get=get_source)
+        return upcoming_replay_target(reader, proof, members, target['repo'])==target
+    finally:
+        connection.row_factory = saved_factory
+
+
+def _exclude_intent_groups(connection):
+    return (""" AND NOT EXISTS (SELECT 1 FROM rules_creation_intents i
+        WHERE i.batch_id=g.batch_id AND i.batch_ordinal=g.ordinal)"""
+        if creation.table_exists(connection) else '')
+
+
+def _creation_checkpoints(connection, *, include_terminal=False, allow_preview=True):
+    """Prove safe local checkpoints, without inferring any external outcome."""
+    if not creation.table_exists(connection):
+        return set(), set()
+    where = '' if include_terminal else f'WHERE state IN {creation.ACTIVE_STATES_SQL}'
+    cursor = connection.cursor()
+    cursor.row_factory = sqlite3.Row
+    rows = cursor.execute(f"""SELECT intent_id,topic_id,batch_id,batch_ordinal,source_chat_id,anchor_message_id,repo,
+        state,write_kind,case_key,group_key,issue_receipt,body_receipt,notice_receipt,
+        CASE WHEN {creation.WRITE_KIND_CHECK} THEN 1 ELSE 0 END AS valid_kind,
+        plan_sha,CASE WHEN length(CAST(plan AS BLOB))<={creation.MAX_RECORD_BYTES} THEN plan END AS plan
+        FROM rules_creation_intents {where}""")
+    checkpoints, pulled = set(), set()
+    for row in rows:
+        try:
+            if row['state'] == 'ambiguous':
+                raise RulesHalt('ambiguous creation intent; Owner inspection required')
+            if (not row['valid_kind'] or not isinstance(row['plan'], str)
+                    or hashlib.sha256(row['plan'].encode()).hexdigest() != row['plan_sha']):
+                raise ValueError()
+            plan = json.loads(row['plan'])
+            preview = plan.get('preview') is True
+            if preview and not allow_preview:
+                raise RulesHalt('code-repro preview database requires rules dry-run mode')
+            if preview and row['state'] not in ('parked', 'done'):
+                raise ValueError()
+            if row['state'] in creation.PENDING_STATES:
+                phase = connection.execute('SELECT status,phase FROM rules_topics WHERE topic_id=?',
+                                           (row['topic_id'],)).fetchone()
+                if phase is None or tuple(phase) != ('OPEN','CREATE_CLAIMED'):
+                    raise ValueError()
+                if row['batch_id'] is not None:
+                    status = connection.execute('SELECT status FROM rules_batch_groups WHERE batch_id=? AND ordinal=?',
+                                                (row['batch_id'],row['batch_ordinal'])).fetchone()
+                    if status is None or status[0] != ('REPRO' if row['state']=='parked' else 'RESERVED'):
+                        raise ValueError()
+            if preview and row['state'] == 'done':
+                _creation_preview_proof(connection, row)
+                claimed = set()
+            else:
+                claimed = _creation_effect_proof(connection, row)
+            if row['state'] in ('parked','posting'):
+                keys = plan.get('pulled_keys',[])
+                if {tuple(key) for key in keys} != claimed:
+                    raise ValueError()
+            pulled.update(claimed)
+            if row['batch_id'] is not None:
+                checkpoints.add((row['batch_id'], row['batch_ordinal']))
+        except (ValueError, KeyError, TypeError, AttributeError, sqlite3.Error):
+            raise RulesHalt('unproven creation intent checkpoint; Owner inspection required') from None
+    return checkpoints, pulled
+
+
+def _creation_preview_proof(connection, intent):
+    """Prove local completion without accepting it as an issue receipt."""
+    receipt = json.loads(intent['body_receipt'])
+    if (not isinstance(receipt, dict) or set(receipt) != {'preview', 'run_id', 'sha'}
+            or receipt['preview'] is not True or not isinstance(receipt['sha'], str)
+            or len(receipt['sha']) != 64 or any(ch not in '0123456789abcdef' for ch in receipt['sha'])
+            or any(intent[field] is not None for field in ('issue_receipt', 'notice_receipt', 'case_key', 'group_key'))):
+        raise ValueError('invalid local preview receipt')
+    if connection.execute("""SELECT 1 FROM code_repro_jobs j JOIN code_repro_runs r
+        ON r.job_id=j.job_id AND r.worker_epoch=j.worker_epoch
+        WHERE j.intent_id=? AND j.kind='create' AND j.status='done' AND r.run_id=?
+          AND r.issue_number IS NULL AND r.published_at IS NULL""",
+        (intent['intent_id'], receipt['run_id'])).fetchone() is None:
+        raise ValueError('preview job receipt missing')
+    source = connection.execute("""SELECT decision,reason,github_called_at,issue_number,issue_url,case_key,group_key
+        FROM messages WHERE chat_id=? AND message_id=?""",
+        (intent['source_chat_id'], intent['anchor_message_id'])).fetchone()
+    if (source is None or tuple(source) != ('dry_run_issue', 'rules_repro_preview', None, None, None, None, None)
+            or connection.execute("""SELECT 1 FROM rules_notices
+                WHERE topic_id=? AND kind IN ('other','escalation','error') LIMIT 1""",
+                (intent['topic_id'],)).fetchone() is not None):
+        raise ValueError('preview source has unresolved effect')
+
+
+def _creation_effect_proof(connection, intent):
+    state, kind = intent['state'], intent['write_kind']
+    case, group = intent['case_key'], intent['group_key']
+    topic = intent['topic_id']
+    root = (intent['source_chat_id'], intent['anchor_message_id'])
+    issue_proven = state in ('issue_proven','done')
+    terminal = state in creation.TERMINAL_STATES
+    live_plan = json.loads(intent['plan']).get('preview') is False
+    issue = (None, None)
+    if issue_proven:
+        receipt = json.loads(intent['issue_receipt'])
+        body = json.loads(intent['body_receipt'])
+        number, url = receipt['number'], receipt['url']
+        if (type(number) is not int or number <= 0 or not isinstance(url, str)
+                or url.lower() != f"https://github.com/{intent['repo'].lower()}/issues/{number}"
+                or not isinstance(body, dict) or not isinstance(body.get('sha'), str) or len(body['sha']) != 64):
+            raise ValueError()
+        if live_plan:
+            from .github_issues import LABELS
+            if (body.get('marker') != f'<!-- tg:{root[0]}:{root[1]} -->'
+                    or any(ch not in '0123456789abcdef' for ch in body['sha'])
+                    or not isinstance(body.get('labels'), list) or not body['labels']
+                    or any(label not in LABELS for label in body['labels'])):
+                raise ValueError()
+            if state == 'issue_proven':
+                managed = connection.execute("""SELECT context_state FROM followup_roots
+                    WHERE chat_id=? AND source_message_id=? AND group_key=? AND case_key=? AND issue_number=?""",
+                    (*root, group, case, number)).fetchall()
+                if (len(managed) != 1
+                        or json.loads(managed[0][0]).get('managed_snapshot', {}).get('body_sha') != body['sha']):
+                    raise ValueError()
+        issue = (number, url)
+        source = connection.execute("""SELECT decision,github_called_at,issue_number,issue_url,case_key,group_key
+            FROM messages WHERE chat_id=? AND message_id=?""", root).fetchone()
+        if source is None or source[0] != 'issue' or source[1] is None or tuple(source[2:]) != (*issue,case,group):
+            raise ValueError()
+    elif intent['issue_receipt'] is not None or (live_plan and intent['body_receipt'] is not None):
+        raise ValueError()
+    if (case is None) != (group is None) or (state == 'parked' and case is not None):
+        raise ValueError()
+    if kind == 'create' and case is None:
+        raise ValueError()
+    if case is not None:
+        for table, key, value, allowed in (
+            ('cases','case_key',case,('analyzing',)), ('groups','group_key',group,('planned',)),
+        ):
+            row = connection.execute(f"""SELECT chat_id,status,github_called_at,issue_number,issue_url
+                FROM {table} WHERE {key}=?""", (value,)).fetchone()
+            if row is None or row[0] != root[0] or tuple(row[3:]) != issue:
+                raise ValueError()
+            if issue_proven:
+                if row[2] is None:
+                    raise ValueError()
+            elif row[2] is not None or (state != 'escalated' and row[1] not in allowed):
+                raise ValueError()
+        actual = connection.execute('SELECT case_key FROM groups WHERE group_key=?', (group,)).fetchone()
+        if actual[0] != case:
+            raise ValueError()
+        if connection.execute("""SELECT 1 FROM attachments a WHERE a.case_key=? AND (
+            a.status NOT IN ('uploaded','prewrite_error') OR a.status IS NULL OR
+            (a.status='uploaded' AND (length(a.asset_name)=0 OR NOT EXISTS (
+                SELECT 1 FROM rules_creation_sources s WHERE s.intent_id=? AND s.message_id=a.message_id
+                  AND s.role IN ('current','pulled','ops') AND (a.chat_id=s.chat_id OR a.chat_id IS NULL)))))
+            LIMIT 1""", (case,intent['intent_id'])).fetchone():
+            raise ValueError()
+        if live_plan:
+            from .attachments import creation_asset_url, creation_source_evidence_allowed
+            assets = connection.execute("""SELECT a.chat_id,a.message_id,a.asset_name,m.has_image,m.has_document
+                FROM attachments a LEFT JOIN rules_creation_sources s
+                  ON s.intent_id=? AND s.chat_id=a.chat_id AND s.message_id=a.message_id
+                 AND s.role IN ('current','pulled','ops')
+                LEFT JOIN messages m ON m.chat_id=s.chat_id AND m.message_id=s.message_id
+                WHERE a.case_key IN (?,?) AND a.status='uploaded'""", (intent['intent_id'], case, group))
+            for chat_id, message_id, name, image, document in assets:
+                media = [('image', image), ('document', document)]
+                if (not creation_source_evidence_allowed(intent['repo']) or not any(
+                        present and creation_asset_url(intent['repo'], intent['intent_id'], chat_id,
+                                                       message_id, name, kind=media_kind)
+                        for media_kind, present in media)):
+                    raise ValueError()
+    notice_kind = 'escalation' if kind == 'escalation' else 'other'
+    writes = connection.execute("""SELECT kind,status,ops_chat_id,notice_id FROM rules_notices
+        WHERE topic_id=? AND kind IN ('other','escalation','error')""", (topic,)).fetchall()
+    if (not issue_proven and kind != 'escalation' and writes
+            or len(writes) > 1 or any(row[0] != notice_kind or row[1] != 'sent'
+                or type(row[3]) is not int or row[3] <= 0 for row in writes)):
+        raise ValueError()
+    if terminal or kind == 'escalation':
+        if not writes:
+            raise ValueError()
+    if terminal or intent['notice_receipt'] is not None:
+        note = json.loads(intent['notice_receipt'])
+        if not writes or (note['ops_chat_id'],note['notice_id']) != tuple(writes[0][2:]):
+            raise ValueError()
+    if terminal:
+        return set()
+
+    owned = connection.execute("""SELECT s.chat_id,s.message_id,s.role,m.decision,m.reason,m.case_key,
+        m.group_key,m.github_called_at,m.issue_number,m.issue_url
+        FROM rules_creation_sources s LEFT JOIN messages m ON m.chat_id=s.chat_id AND m.message_id=s.message_id
+        WHERE s.intent_id=? AND s.owned=1""", (intent['intent_id'],))
+    assigned, pulled = set(), set()
+    for chat,mid,role,decision,reason,ck,gk,called,number,url in owned:
+        if not issue_proven and (called is not None or number is not None or url is not None):
+            raise ValueError()
+        if role == 'pulled' and not issue_proven:
+            if (decision,reason,ck,gk) != ('chat',PARENT_PULL_CLAIM,None,None):
+                raise ValueError()
+            pulled.add((chat,mid))
+        elif role in ('current','pulled'):
+            if case is None:
+                if (ck,gk) != (None,None) or decision not in ('pending_review','classifying'):
+                    raise ValueError()
+            else:
+                expected = ('issue',) if issue_proven else ('in_case','pending_review')
+                if (ck,gk) != (case,group) or decision not in expected:
+                    raise ValueError()
+                if issue_proven and (number,url) != issue:
+                    raise ValueError()
+                assigned.add((chat,mid))
+        elif role != 'ops' or (ck,gk,called,number,url) != (None,None,None,None,None):
+            raise ValueError()
+    if case is not None:
+        members = connection.execute('SELECT chat_id,message_id FROM messages WHERE case_key=? OR group_key=?',(case,group))
+        if not assigned or {tuple(row) for row in members} != assigned:
+            raise ValueError()
+    return pulled
+
+
+def _recoverable_batch_groups(connection, *, parent_claims=None, intent_checkpoints=None):
     """Classify only checkpoints whose completed work can be proved from ledgers."""
-    rows=connection.execute("SELECT batch_id,ordinal,plan,status FROM rules_batch_groups WHERE status IN ('RESERVED','AMBIGUOUS')").fetchall()
+    if intent_checkpoints is None:
+        intent_checkpoints, pulled = _creation_checkpoints(connection)
+        if parent_claims is not None:
+            parent_claims.update(pulled)
+    rows=connection.execute("""SELECT batch_id,ordinal,plan,status FROM rules_batch_groups
+        WHERE status IN ('RESERVED','AMBIGUOUS')""")
     recover=[]
     for batch_id,ordinal,raw,status in rows:
         if status == 'AMBIGUOUS': raise RulesHalt('unresolved ambiguous operation; Owner inspection required')
+        if (batch_id,ordinal) in intent_checkpoints:
+            continue  # Only the intent owner can resume/finalize this checkpoint.
         try:
             plan=json.loads(raw); state=plan['state']; keys=plan['source_keys']
             if not keys or not all(isinstance(k,list) and len(k)==2 and all(type(x) is int for x in k) for k in keys): raise ValueError()
@@ -392,6 +718,9 @@ def _recoverable_batch_groups(connection, *, parent_claims=None):
                     if (state == 'APPEND' and len(targets) == 1 and plan.get('authority') == 'decide'
                             and _recent_append_completed(connection, topic, keys, target)):
                         recover.append((batch_id,ordinal,'DONE')); continue
+                    if (state == 'APPEND' and len(targets) == 1 and plan.get('authority') == 'decide'
+                            and _unposted_upcoming_replay(connection,batch_id,ordinal,topic,keys,plan)):
+                        recover.append((batch_id,ordinal,'PLANNED')); continue
                     raise ValueError()
                 comment=connection.execute("SELECT repo FROM rules_comments WHERE chat_id=? AND message_id=? AND issue_number=? AND status='done' AND result>0",(target['chat_id'],target['reply_message_id'],number)).fetchone()
                 if not comment: raise ValueError()
@@ -460,6 +789,12 @@ def _source_followup_blocker(connection, tables, *, before_recovery=False):
             if not connection.execute('SELECT 1 FROM rules_topics WHERE topic_id=?',(topic,)).fetchone(): return blocked('topic missing')
             current=[list(r) for r in connection.execute('SELECT ref,chat_id,message_id FROM rules_sources WHERE topic_id=? ORDER BY ref',(topic,))]
             if current!=sources: return blocked('sources changed')
+            if 'rules_creation_intents' in tables:
+                owner = creation.active_intent_for_topic(connection,topic)
+                if owner is not None and all(
+                    (bound := creation.owned_source(connection,chat,mid)) is not None and bound['intent_id']==owner['intent_id']
+                    for _,chat,mid in sources):
+                    continue
             members=[]
             for _,chat,mid in sources:
                 row=connection.execute('''SELECT chat_id,message_id,decision,attempts,github_called_at,case_key,issue_number,issue_url
@@ -492,7 +827,7 @@ def _source_followup_blocker(connection, tables, *, before_recovery=False):
     return None
 
 
-def check_before_recovery(db_path):
+def check_before_recovery(db_path, *, rules_mode=True, allow_preview=False):
     """Inspect existing side-effect ledgers read-only before Store can recover anything."""
     import sqlite3
     from pathlib import Path
@@ -502,16 +837,31 @@ def check_before_recovery(db_path):
     connection=None
     try:
         connection=sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True)
-        check_connection_before_recovery(connection)
+        if not rules_mode:
+            from .editor_publish import audit_connection
+            audit_connection(connection)
+        if rules_mode:
+            check_connection_before_recovery(connection, allow_preview=allow_preview)
+        elif creation.count_active_intents(connection):
+            raise RulesHalt('active code-repro creation intents require rules mode; '
+                            'Owner: keep rules mode on until the intents are drained or reconciled')
+        elif creation.table_exists(connection) and any(
+            json.loads(plan).get('preview') is True for (plan,) in connection.execute(
+                """SELECT plan FROM rules_creation_intents WHERE plan LIKE '%"preview":true%'""")
+        ):
+            raise RulesHalt('code-repro preview database requires rules dry-run mode')
     except sqlite3.Error:
         raise RulesHalt('cannot inspect operation ledger safely; Owner inspection required') from None
     finally:
         if connection is not None: connection.close()
 
 
-def check_connection_before_recovery(connection,*,binding_limit=None):
+def check_connection_before_recovery(connection,*,binding_limit=None,allow_preview=False):
     """Pure local gate; reports may retain their historical binding validation budget."""
     tables={row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "editor_jobs" in tables or "editor_routes" in tables:
+        from .editor_publish import audit_connection
+        audit_connection(connection)
     if local_binding_blockers(connection,tables,limit=binding_limit):raise RulesHalt('invalid local ownership or receipt binding; Owner inspection required')
     from .legacy_preflight import REGISTRY,_category
     for table,spec in REGISTRY.items():
@@ -519,6 +869,10 @@ def check_connection_before_recovery(connection,*,binding_limit=None):
         assessment=_category(connection,table,spec,None)
         if assessment['schema']!='SUPPORTED' or not assessment['validation_complete']:
             raise RulesHalt('unknown schema, identifier, state or record; Owner inspection required')
+    intent_checkpoints, parent_claims = _creation_checkpoints(connection, include_terminal=True,
+                                                              allow_preview=allow_preview)
+    if 'rules_creation_deferred' in tables:
+        _check_deferred_receipts(connection,tables)
     if 'messages' in tables and connection.execute('SELECT 1 FROM messages WHERE reason=? LIMIT 1',
                                                     (PARENT_PULL_AMBIGUOUS,)).fetchone():
         raise RulesHalt('unresolved ambiguous operation (parent pull); Owner inspection required. '
@@ -572,8 +926,10 @@ def check_connection_before_recovery(connection,*,binding_limit=None):
             except (TypeError,ValueError):
                 raise RulesHalt('cannot inspect legacy plan safely; Owner inspection required') from None
     if 'messages' in tables:
-        bound = ("AND NOT EXISTS (SELECT 1 FROM rules_sources s JOIN rules_topics t ON t.topic_id=s.topic_id WHERE s.chat_id=m.chat_id AND s.message_id=m.message_id AND t.status='OPEN' AND t.phase IN ('NEW','HOLD','WAITING','LEGACY_REVIEW'))"
-                 if 'rules_sources' in tables else '')
+        bound = "AND NOT (" + _bound_to_open_topic(tables, case_member=False) + ")"
+        if 'rules_creation_deferred' in tables:
+            bound += """ AND NOT EXISTS (SELECT 1 FROM rules_creation_deferred d
+                WHERE d.chat_id=m.chat_id AND d.message_id=m.message_id AND d.state IN ('waiting','released'))"""
         if 'rules_deferred_ops' in tables:
             bound += " AND NOT EXISTS (SELECT 1 FROM rules_deferred_ops d JOIN rules_topics t ON t.topic_id=d.topic_id WHERE d.chat_id=m.chat_id AND d.message_id=m.message_id AND t.status='OPEN')"
         if 'rules_sources' in tables:
@@ -612,8 +968,10 @@ def check_connection_before_recovery(connection,*,binding_limit=None):
         if connection.execute('SELECT 1 FROM messages m WHERE ' + uncertain + ' LIMIT 1').fetchone():
             raise RulesHalt('unresolved legacy POST outcome; Owner inspection required')
     if 'cases' in tables:
-        bound = ("AND (NOT EXISTS (SELECT 1 FROM messages m WHERE m.case_key=c.case_key) OR EXISTS (SELECT 1 FROM messages m WHERE m.case_key=c.case_key AND NOT EXISTS (SELECT 1 FROM rules_sources s JOIN rules_topics t ON t.topic_id=s.topic_id WHERE s.chat_id=m.chat_id AND s.message_id=m.message_id AND t.status='OPEN' AND t.phase IN ('NEW','HOLD','WAITING','LEGACY_REVIEW'))))"
-                 if {'messages','rules_sources'} <= tables else '')
+        owner = _bound_to_open_topic(tables, case_member=True)
+        bound = (f"""AND (NOT EXISTS (SELECT 1 FROM messages m WHERE m.case_key=c.case_key)
+            OR EXISTS (SELECT 1 FROM messages m WHERE m.case_key=c.case_key AND NOT ({owner})))"""
+            if {'messages','rules_sources'} <= tables else '')
         if connection.execute("SELECT 1 FROM cases c WHERE c.status IN ('open','analyzing') " + bound + " LIMIT 1").fetchone():
             raise RulesHalt('unsupported legacy pending case; Owner inspection required')
     for table in ('cases','groups'):
@@ -633,11 +991,11 @@ def check_connection_before_recovery(connection,*,binding_limit=None):
               if 'chat_id' in columns else "a.case_key=s.topic_id AND a.message_id=s.message_id")
         if connection.execute("SELECT 1 FROM attachments a JOIN rules_sources s ON " + join + " WHERE a.status IN ('uploading','ambiguous') LIMIT 1").fetchone():
             raise RulesHalt('unresolved ambiguous operation; Owner inspection required')
-    parent_claims = set()
     if 'rules_batch_groups' in tables:
-        rows=connection.execute("SELECT length(CAST(plan AS BLOB)) FROM rules_batch_groups WHERE status IN ('RESERVED','AMBIGUOUS') LIMIT 1001").fetchall()
+        rows=connection.execute("""SELECT length(CAST(g.plan AS BLOB)) FROM rules_batch_groups g
+            WHERE g.status IN ('RESERVED','AMBIGUOUS')""" + _exclude_intent_groups(connection) + " LIMIT 1001").fetchall()
         if len(rows)>1000 or sum(row[0] or 0 for row in rows)>8*1024*1024 or any(row[0] is None or row[0]>262144 for row in rows):raise RulesHalt('checkpoint validation incomplete; Owner inspection required')
-        _recoverable_batch_groups(connection, parent_claims=parent_claims)
+        _recoverable_batch_groups(connection, parent_claims=parent_claims, intent_checkpoints=intent_checkpoints)
     if 'messages' in tables:
         marked = connection.execute('SELECT chat_id,message_id FROM messages WHERE reason=?', (PARENT_PULL_CLAIM,))
         if {tuple(row) for row in marked} != parent_claims:
@@ -648,8 +1006,117 @@ def check_connection_before_recovery(connection,*,binding_limit=None):
         raise RulesHalt('unresolved ambiguous operation; Owner inspection required')
 
 
+def _bound_to_open_topic(tables, *, case_member):
+    if 'rules_sources' not in tables:
+        return '0'
+    legacy = """EXISTS (SELECT 1 FROM rules_sources s JOIN rules_topics t ON t.topic_id=s.topic_id
+        WHERE s.chat_id=m.chat_id AND s.message_id=m.message_id AND t.status='OPEN'
+        AND t.phase IN ('NEW','HOLD','WAITING','LEGACY_REVIEW'))"""
+    if not {'rules_creation_intents','rules_creation_sources'} <= tables:
+        return legacy
+    case = " AND i.case_key=c.case_key AND i.group_key=m.group_key AND s.role IN ('current','pulled')" if case_member else ''
+    return legacy + f""" OR EXISTS (SELECT 1 FROM rules_creation_sources s
+        JOIN rules_creation_intents i ON i.intent_id=s.intent_id JOIN rules_topics t ON t.topic_id=i.topic_id
+        WHERE s.chat_id=m.chat_id AND s.message_id=m.message_id AND s.owned=1
+            AND i.state IN {creation.ACTIVE_STATES_SQL} AND t.status='OPEN' AND t.phase='CREATE_CLAIMED'{case})"""
+
+
+def _upcoming_batch_keys(connection, batch_id, ordinal, status):
+    row = connection.execute("""SELECT CASE WHEN length(CAST(plan AS BLOB))<=? THEN plan END
+        FROM rules_batch_groups WHERE batch_id=? AND ordinal=? AND status=?""",
+        (creation.MAX_RECORD_BYTES,batch_id,ordinal,status)).fetchone()
+    if row is None:
+        return None
+    plan = json.loads(row[0])
+    keys = plan.get('source_keys')
+    targets = plan.get('targets')
+    if (plan.get('state') != 'APPEND' or plan.get('authority') != 'decide'
+            or not isinstance(targets,list) or len(targets)!=1
+            or not isinstance(targets[0],dict) or targets[0].get('basis')!='upcoming'
+            or not isinstance(keys,list) or not keys or any(not isinstance(key,list) or len(key)!=2
+                or any(type(value) is not int for value in key) for key in keys)):
+        return None
+    members = set(map(tuple,keys))
+    return members if len(members)==len(keys) else None
+
+
+def _reject_json_constant(_):
+    raise ValueError()
+
+
+def _plan_basis(plan):
+    """$.targets[0].basis of a valid JSON plan, else None (broken or missing => None)."""
+    try:
+        value = json.loads(plan, parse_constant=_reject_json_constant)
+        basis = value['targets'][0]['basis']
+    except (ValueError, TypeError, KeyError, IndexError, RecursionError):
+        return None
+    return basis
+
+
+def _check_deferred_receipts(connection,tables):
+    """Validate only durable receipt identity. Replay and its policy live elsewhere."""
+    bundles = {}
+    rows=connection.execute("""
+        SELECT d.chat_id,d.message_id,i.intent_id,i.topic_id,i.source_chat_id,i.repo,
+            m.reply_to_id,d.state,d.bundle_key,d.replay_key,d.binding
+        FROM rules_creation_deferred d JOIN rules_creation_intents i ON i.intent_id=d.intent_id
+        JOIN messages m ON m.chat_id=d.chat_id AND m.message_id=d.message_id"""
+        ) if {'rules_creation_intents','messages'} <= tables else ()
+    for chat,mid,intent,topic,source_chat,repo,reply,state,bundle,replay,raw in rows:
+        try:
+            binding = json.loads(raw)
+            kind = binding['kind']
+            if kind == 'ops_question':
+                valid = connection.execute("""SELECT 1 FROM rules_notices WHERE topic_id=? AND ops_chat_id=?
+                    AND notice_id=? AND kind='question' AND status='sent'""",(topic,chat,reply)).fetchone()
+            elif kind == 'source_reply':
+                valid = chat==source_chat and connection.execute("""SELECT 1 FROM rules_creation_sources
+                    WHERE intent_id=? AND chat_id=? AND message_id=? AND role!='context'
+                      AND (?!='waiting' OR owned=1)
+                    UNION ALL SELECT 1 FROM rules_creation_deferred
+                    WHERE intent_id=? AND chat_id=? AND message_id=? AND message_id<?
+                      AND (?!='waiting' OR state='waiting') LIMIT 1""",
+                    (intent,chat,reply,state,intent,chat,reply,mid,state)).fetchone()
+            elif kind == 'sf1':
+                valid = chat==source_chat and connection.execute("""SELECT 1 FROM rules_creation_sources s
+                    JOIN messages original ON original.chat_id=s.chat_id AND original.message_id=s.message_id
+                    JOIN messages incoming ON incoming.chat_id=? AND incoming.message_id=?
+                    WHERE s.intent_id=? AND s.chat_id=incoming.chat_id AND original.sender_id=incoming.sender_id""",
+                    (chat,mid,intent)).fetchone()
+            elif kind == 'upcoming':
+                batch, ordinal = binding['batch_id'],binding['batch_ordinal']
+                if (chat!=source_chat or binding['repo'].lower()!=repo.lower() or not isinstance(batch,str) or not batch
+                        or type(ordinal) is not int or ordinal<0
+                        or not isinstance(bundle,str) or not bundle or not isinstance(replay,str) or not replay):
+                    raise ValueError()
+                key = (batch,ordinal)
+                if key not in bundles:
+                    bundles[key] = (intent,bundle,replay,_upcoming_batch_keys(connection,*key,'DONE'),set())
+                target,saved_bundle,saved_replay,members,seen = bundles[key]
+                valid = (target,saved_bundle,saved_replay)==(intent,bundle,replay) and members and (chat,mid) in members
+                seen.add((chat,mid))
+            else:
+                valid = False
+            if not valid:
+                raise ValueError()
+        except (ValueError, TypeError, KeyError, AttributeError):
+            raise RulesHalt('invalid creation deferred receipt; Owner inspection required') from None
+    if any(expected != seen for _,_,_,expected,seen in bundles.values()):
+        raise RulesHalt('incomplete upcoming handoff receipt; Owner inspection required')
+    if 'rules_batch_groups' in tables:
+        # Parse in Python, not SQLite JSON1: a host without JSON1 must not halt every startup.
+        for batch,ordinal,plan in connection.execute("SELECT batch_id,ordinal,plan FROM rules_batch_groups WHERE status='DONE'").fetchall():
+            if _plan_basis(plan) != 'upcoming':
+                continue
+            if (batch,ordinal) not in bundles:
+                raise RulesHalt('missing upcoming handoff receipt; Owner inspection required')
+
+
 class RulesPendingStore:
-    def __init__(self, store):
+    def __init__(self, store, *, scenario_plans=False):
+        self.bug_only = False
+        self.scenario_plans = scenario_plans
         self.store = store
         with store._lock, store.connection:
             store.connection.execute("""CREATE INDEX IF NOT EXISTS idx_messages_recent_ticket_source
@@ -698,6 +1165,9 @@ class RulesPendingStore:
                 ON rules_append_completions(topic_id,chat_id)""")
             from .rules_analysis import init_store as init_analysis_store
             init_analysis_store(store.connection)
+            if scenario_plans:
+                from .scenario_plans import ensure_schema
+                ensure_schema(store.connection)
             store.connection.execute('''CREATE TABLE IF NOT EXISTS rules_readonly_notices (
                 chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL, kind TEXT NOT NULL,
                 plan_id TEXT NOT NULL, body_hash TEXT NOT NULL, body TEXT NOT NULL,
@@ -724,9 +1194,11 @@ class RulesPendingStore:
                 plan_hash TEXT NOT NULL,recurrence_keys TEXT NOT NULL,source_keys TEXT NOT NULL,PRIMARY KEY(chat_id,repo,parent_number))""")
             store.connection.execute('CREATE UNIQUE INDEX IF NOT EXISTS rules_related_parent_once ON rules_related_episodes(repo COLLATE NOCASE,parent_number)')
             # An interrupted model call consumed its attempt; no operation may be replayed.
-            store.connection.execute('UPDATE rules_topics SET attempt_reserved=0 WHERE attempt_reserved=1')
+            store.connection.execute("UPDATE rules_topics SET attempt_reserved=0 WHERE attempt_reserved=1 AND phase!='CREATE_CLAIMED'")
             store.connection.execute("UPDATE rules_comments SET status='ambiguous' WHERE status='reserved'")
-            store.connection.execute("UPDATE rules_notices SET status='ambiguous' WHERE status='reserved'")
+            store.connection.execute("""UPDATE rules_notices SET status='ambiguous' WHERE status='reserved'
+                AND NOT EXISTS (SELECT 1 FROM rules_topics t WHERE t.topic_id=rules_notices.topic_id
+                    AND t.phase='CREATE_CLAIMED')""")
             try:
                 recoverable=_recoverable_batch_groups(store.connection)
             except RulesHalt:
@@ -762,21 +1234,29 @@ class RulesPendingStore:
                         SELECT i.topic_id FROM rules_inflight_topics i
                         JOIN rules_sources s ON s.topic_id=i.topic_id AND s.ref=1
                         JOIN messages m ON m.chat_id=s.chat_id AND m.message_id=s.message_id
-                        WHERE m.decision='issue' AND m.github_called_at IS NOT NULL
-                          AND m.issue_number > 0 AND m.issue_url IS NOT NULL)""")
+                         WHERE m.decision='issue' AND m.github_called_at IS NOT NULL
+                           AND m.issue_number > 0 AND m.issue_url IS NOT NULL)
+                     AND phase!='CREATE_CLAIMED'""")
                 store.connection.execute('DELETE FROM rules_inflight_topics')
 
     def unresolved_ambiguity(self):
         with self.store._lock:
             tables={row[0] for row in self.store.connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             if _unmarked_open_comment(self.store.connection,tables): return True
+            try:
+                checkpoints, _ = _creation_checkpoints(self.store.connection)
+            except (RulesHalt, sqlite3.Error):
+                return True
+            if any(status=='AMBIGUOUS' or (batch,ordinal) not in checkpoints
+                   for batch,ordinal,status in self.store.connection.execute("""SELECT batch_id,ordinal,status
+                       FROM rules_batch_groups WHERE status IN ('REPRO','RESERVED','AMBIGUOUS')""")):
+                return True
             for query in ("SELECT 1 FROM rules_comments WHERE status IN ('reserved','ambiguous') LIMIT 1",
                           "SELECT 1 FROM rules_append_completions WHERE status!='done' OR status IS NULL LIMIT 1",
                           "SELECT 1 FROM rules_notices WHERE status IN ('reserved','ambiguous') LIMIT 1",
                           "SELECT 1 FROM rules_lifecycle_answers WHERE status IN ('reserved','ambiguous') LIMIT 1",
                           "SELECT 1 FROM rules_related_episodes WHERE status != 'done' OR status IS NULL LIMIT 1",
                           "SELECT 1 FROM group_notices WHERE status IN ('reserved','failed') LIMIT 1",
-                          "SELECT 1 FROM rules_batch_groups WHERE status IN ('RESERVED','AMBIGUOUS') LIMIT 1",
                           """SELECT 1 FROM attachments a JOIN rules_sources s
                              ON (a.chat_id=s.chat_id AND a.message_id=s.message_id) OR (a.chat_id IS NULL AND a.case_key=s.topic_id AND a.message_id=s.message_id)
                              WHERE a.status IN ('uploading','ambiguous') LIMIT 1""",
@@ -785,22 +1265,54 @@ class RulesPendingStore:
                 if self.store.connection.execute(query).fetchone(): return True
             return _source_followup_blocker(self.store.connection,tables) is not None
 
-    def reserve_comment(self, chat_id, message_id, repo, issue_number, topic=None):
+    def reserve_comment(self, chat_id, message_id, repo, issue_number, topic=None, *, require_open=False):
         with self.store._lock,self.store.connection:
+            connection = self.store.connection
+            if require_open:
+                if not connection.in_transaction:
+                    connection.execute('BEGIN IMMEDIATE')
+                if connection.execute("""SELECT 1 FROM rules_topics t JOIN rules_sources s ON s.topic_id=t.topic_id
+                    WHERE t.topic_id=? AND t.status='OPEN' AND t.phase!='CREATE_CLAIMED'
+                      AND s.chat_id=? AND s.message_id=?""", (topic,chat_id,message_id)).fetchone() is None:
+                    return False
+            replay = creation.deferred_message(connection, chat_id, message_id)
+            if replay is not None and replay['state']=='waiting':
+                return False
+            if replay is not None and replay['state']=='released':
+                row = connection.execute('SELECT status,phase FROM rules_topics WHERE topic_id=?',
+                                         (topic,)).fetchone()
+                if row is None or row['status']!='OPEN' or row['phase']=='CREATE_CLAIMED':
+                    return False
             inserted=self.store.connection.execute("INSERT OR IGNORE INTO rules_comments VALUES(?,?,?,?,'reserved',NULL)", (chat_id,message_id,repo,issue_number)).rowcount == 1
             if inserted and topic is not None:
                 changed=self.store.connection.execute("INSERT INTO rules_append_completions VALUES(?,?,?,'reserved')",(chat_id,message_id,topic)).rowcount
                 row=self.store.connection.execute('SELECT topic_id,status FROM rules_append_completions WHERE chat_id=? AND message_id=?',(chat_id,message_id)).fetchone()
                 if changed!=1 or row is None or tuple(row)!=(topic,'reserved'):
                     raise RulesHalt('append reservation unresolved; Owner inspection required')
+            if inserted and replay is not None and replay['state']=='released' and not creation.consume_deferred(
+                    connection, chat_id, message_id, replay['replay_key'], disposition='append_reserved'):
+                raise RulesHalt('append replay receipt changed before reservation')
             return inserted
 
-    def finish_append(self,chat_id,message_id,topic):
+    def plans_for(self, decision):
+        return self.scenario_plans and (not self.bug_only or decision.intent == "bug")
+
+    def finish_append(self,chat_id,message_id,topic,*,repro_sources=(),ops_chat_id=None,scenario_sources=None):
         with self.store._lock,self.store.connection:
-            changed=self.store.connection.execute("UPDATE rules_append_completions SET status='done' WHERE chat_id=? AND message_id=? AND topic_id=? AND status='reserved'",(chat_id,message_id,topic)).rowcount
-            row=self.store.connection.execute('SELECT topic_id,status FROM rules_append_completions WHERE chat_id=? AND message_id=?',(chat_id,message_id)).fetchone()
+            connection = self.store.connection
+            changed=connection.execute("UPDATE rules_append_completions SET status='done' WHERE chat_id=? AND message_id=? AND topic_id=? AND status='reserved'",(chat_id,message_id,topic)).rowcount
+            row=connection.execute('SELECT topic_id,status FROM rules_append_completions WHERE chat_id=? AND message_id=?',(chat_id,message_id)).fetchone()
             if changed!=1 or row is None or tuple(row)!=(topic,'done'):
                 raise RulesHalt('append completion unresolved; Owner inspection required')
+            if self.scenario_plans:
+                from .scenario_plans import record_append
+                record_append(connection, chat_id, message_id, topic, ops_chat_id,
+                              member_refs=scenario_sources if scenario_sources is not None else repro_sources or None)
+            if repro_sources:
+                from .code_repro_store import enqueue_proven_append
+
+                enqueue_proven_append(connection, chat_id=chat_id, message_id=message_id, topic=topic,
+                                      ops_chat_id=ops_chat_id, source_refs=repro_sources, now=self.store.clock())
 
     def finish_comment(self, chat_id, message_id, comment_id):
         status='done' if type(comment_id) is int and comment_id > 0 else 'ambiguous'
@@ -823,8 +1335,8 @@ class RulesPendingStore:
 
     def add_source(self, topic_id, chat_id, message_id):
         with self.store._lock, self.store.connection:
-            row = self.store.connection.execute('SELECT status FROM rules_topics WHERE topic_id=?', (topic_id,)).fetchone()
-            if row is None or row['status'] != 'OPEN': return None
+            row = self.store.connection.execute('SELECT status,phase FROM rules_topics WHERE topic_id=?', (topic_id,)).fetchone()
+            if row is None or row['status'] != 'OPEN' or row['phase'] == 'CREATE_CLAIMED': return None
             found = self.store.connection.execute('SELECT ref FROM rules_sources WHERE topic_id=? AND chat_id=? AND message_id=?', (topic_id,chat_id,message_id)).fetchone()
             if found: return found['ref']
             ref = self.store.connection.execute('SELECT COALESCE(MAX(ref),0)+1 FROM rules_sources WHERE topic_id=?', (topic_id,)).fetchone()[0]
@@ -854,28 +1366,124 @@ class RulesPendingStore:
 
     def topic_for_ops_reply(self, chat_id, message_id):
         with self.store._lock:
-            row = self.store.connection.execute('''SELECT t.topic_id,t.status,t.asked FROM rules_ops_replies r
+            row = self.store.connection.execute('''SELECT t.topic_id,t.status,t.phase,t.asked FROM rules_ops_replies r
                 JOIN rules_topics t ON t.topic_id=r.topic_id WHERE r.chat_id=? AND r.message_id=?''', (chat_id,message_id)).fetchone()
-            return (row['topic_id'],json.loads(row['asked'])) if row and row['status'] == 'OPEN' else None
+            return (row['topic_id'],json.loads(row['asked'])) if row and row['status'] == 'OPEN' and row['phase'] != 'CREATE_CLAIMED' else None
 
     def topic_for_source_reply(self, chat_id, reply_to_id, expiry_days):
         self.expire_due(expiry_days)
         with self.store._lock:
             rows=self.store.connection.execute('''SELECT t.topic_id,t.asked FROM rules_sources s JOIN rules_topics t ON t.topic_id=s.topic_id
-                WHERE s.chat_id=? AND s.message_id=? AND t.source_chat_id=? AND t.status='OPEN' AND t.topic_id NOT LIKE 'batch:%' ''',
+                WHERE s.chat_id=? AND s.message_id=? AND t.source_chat_id=? AND t.status='OPEN'
+                  AND t.phase!='CREATE_CLAIMED' AND t.topic_id NOT LIKE 'batch:%' ''',
                 (chat_id,reply_to_id,chat_id)).fetchall()
             return (rows[0]['topic_id'],json.loads(rows[0]['asked'])) if len(rows)==1 else None
 
-    def topic_for_source_followup(self, chat_id, sender_id, window_minutes, received_at=None):
-        """questions.source_followup SF1: read only; ambiguity never picks a winner."""
+    def parked_source_reply(self, chat_id, reply_to_id):
+        """An exact same-chat Reply to an owned source or its waiting receipt."""
+        if type(reply_to_id) is not int or reply_to_id <= 0:
+            return None
+        with self.store._lock:
+            rows = self.store.connection.execute("""SELECT i.intent_id,i.topic_id,s.digest
+                FROM rules_creation_intents i JOIN rules_topics t ON t.topic_id=i.topic_id
+                JOIN rules_creation_sources s ON s.intent_id=i.intent_id
+                WHERE s.chat_id=? AND s.message_id=? AND s.owned=1 AND i.source_chat_id=s.chat_id
+                  AND s.role IN ('current','pulled') AND i.state IN ('parked','posting','issue_proven')
+                  AND t.status='OPEN' AND t.phase='CREATE_CLAIMED'
+                UNION ALL
+                SELECT i.intent_id,i.topic_id,NULL FROM rules_creation_intents i
+                JOIN rules_topics t ON t.topic_id=i.topic_id
+                JOIN rules_creation_deferred d ON d.intent_id=i.intent_id
+                WHERE d.chat_id=? AND d.message_id=? AND d.state='waiting' AND i.source_chat_id=d.chat_id
+                  AND i.state IN ('parked','posting','issue_proven')
+                  AND t.status='OPEN' AND t.phase='CREATE_CLAIMED'""",
+                (chat_id, reply_to_id, chat_id, reply_to_id)).fetchall()
+            if len(rows) != 1:
+                return None
+            intent, topic, digest = rows[0]
+            return creation.ParkedBinding(intent, topic, 'source_reply',
+                                          {'reply_to_id': reply_to_id, 'target_digest': digest})
+
+    def parked_ops_reply(self, ops_chat_id, notice_id):
+        """Accept only the sent question whose exact topic currently has a creation claim."""
+        if type(notice_id) is not int or notice_id <= 0:
+            return None
+        with self.store._lock:
+            notice = self._sent_question(ops_chat_id, notice_id)
+            if notice is None:
+                return None
+            intent = creation.active_intent_for_topic(self.store.connection, notice['topic_id'])
+            if (intent is None or intent['state'] not in creation.PENDING_STATES
+                    or intent['source_chat_id'] == ops_chat_id or notice['status'] != 'OPEN'
+                    or notice['phase'] != 'CREATE_CLAIMED'):
+                return None
+            return creation.ParkedBinding(intent['intent_id'], notice['topic_id'], 'ops_question',
+                                          {'notice_id': notice_id, 'sequence': notice['sequence']})
+
+    def source_followup_context(self, topic, snapshot, *, ready_recorded=False):
+        """Capture the eligible topic state before READY takes its durable creation claim."""
+        states = [row[0] for row in self.store.connection.execute("""SELECT state FROM rules_decisions
+            WHERE topic_id=? ORDER BY id DESC LIMIT 2""", (topic,))]
+        if ready_recorded and states[:1] == ['READY']:
+            states = states[1:]
+        if not states or states[0] not in ('NEED_INFO', 'MEDIA_ONLY') or not snapshot['sources']:
+            return None
+        return dict(state=states[0], sources=snapshot['sources'])
+
+    def parked_source_followup(self, message, window_minutes):
+        """Reuse the pre-park SF1 evidence and reject competing eligible topics."""
         from datetime import datetime
         from .store import _aware
-        if sender_id is None: return None
+
+        if message.sender_id is None or message.reply_to_id is not None or message.is_forward:
+            return None
+        if type(window_minutes) is not int or window_minutes <= 0:
+            raise ValueError('invalid followup window')
+        with self.store._lock:
+            if self._open_source_followup_topics(message.chat_id, message.sender_id, window_minutes, message.received_at):
+                return None
+            rows = self.store.connection.execute("""SELECT i.intent_id,i.topic_id,i.plan,i.plan_sha
+                FROM rules_creation_intents i JOIN rules_topics t ON t.topic_id=i.topic_id
+                WHERE i.source_chat_id=? AND i.state IN ('parked','posting','issue_proven')
+                  AND t.status='OPEN' AND t.phase='CREATE_CLAIMED'""", (message.chat_id,)).fetchall()
+            matches = []
+            for intent, topic, plan, digest in rows:
+                if hashlib.sha256(plan.encode()).hexdigest() != digest:
+                    continue
+                context = json.loads(plan).get('defer_sf1')
+                if not context or context['state'] not in ('NEED_INFO', 'MEDIA_ONLY'):
+                    continue
+                sources = [self.store.get(chat, mid) for _, chat, mid in context['sources']]
+                if not sources or any(source is None or source['has_document'] for source in sources):
+                    continue
+                if not any(source['chat_id']==message.chat_id and source['sender_id']==message.sender_id
+                           for source in sources):
+                    continue
+                latest = max(_aware(datetime.fromisoformat(source['received_at'])) for source in sources)
+                if not timedelta(0) <= _aware(message.received_at) - latest < timedelta(minutes=window_minutes):
+                    continue
+                if context['state'] == 'MEDIA_ONLY' and any(source['chat_id']!=message.chat_id
+                        or source['sender_id']!=message.sender_id or source['text'].strip()
+                        or not source['has_image'] or source['is_forward'] for source in sources):
+                    continue
+                matches.append(creation.ParkedBinding(intent, topic, 'sf1',
+                    {'sender_id': message.sender_id, 'window_minutes': window_minutes, 'plan_sha': digest}))
+            return matches[0] if len(matches)==1 else None
+
+    def topic_for_source_followup(self, chat_id, sender_id, window_minutes, received_at=None):
+        """questions.source_followup SF1: read only; ambiguity never picks a winner."""
+        matches = self._open_source_followup_topics(chat_id, sender_id, window_minutes, received_at)
+        return matches[0] if len(matches)==1 else None
+
+    def _open_source_followup_topics(self, chat_id, sender_id, window_minutes, received_at):
+        from datetime import datetime
+        from .store import _aware
+        if sender_id is None: return []
         if type(window_minutes) is not int or window_minutes <= 0: raise ValueError('invalid followup window')
         with self.store._lock:
             rows = self.store.connection.execute('''SELECT t.topic_id,t.last_at FROM rules_topics t
                 WHERE t.source_chat_id=? AND t.status='OPEN' AND t.topic_id NOT LIKE 'batch:%'
-                AND t.phase NOT IN ('LEGACY_REVIEW','HOLD')
+                AND t.phase NOT IN ('LEGACY_REVIEW','HOLD','CREATE_CLAIMED')
                 AND NOT EXISTS (SELECT 1 FROM rules_inflight_topics i WHERE i.topic_id=t.topic_id)
                 AND (SELECT d.state FROM rules_decisions d WHERE d.topic_id=t.topic_id ORDER BY d.id DESC LIMIT 1) IN ('NEED_INFO','MEDIA_ONLY')
                 AND NOT EXISTS (SELECT 1 FROM rules_sources s JOIN messages m
@@ -897,7 +1505,78 @@ class RulesPendingStore:
                     if any(m['chat_id'] != chat_id or m['sender_id'] != sender_id or m['text'].strip()
                            or not m['has_image'] or m['is_forward'] for m in sources): continue
                 matches.append(row['topic_id'])
-            return matches[0] if len(matches) == 1 else None
+            return matches
+
+    def defer_creation_message(self, message, binding, *, enqueue=False, refund_attempt=None):
+        """Durably park one exact ingress, with no effect or topic membership mutation."""
+        with self.store.transaction() as connection:
+            return self._defer_creation_message_sql(connection, message, binding, enqueue, refund_attempt)
+
+    def _defer_creation_message_sql(self, connection, message, binding, enqueue, refund_attempt):
+        if binding.kind == 'source_reply':
+            if message.reply_to_id is None or message.reply_to_id >= message.message_id:
+                return False
+            actual = self.parked_source_reply(message.chat_id, message.reply_to_id)
+        elif binding.kind == 'ops_question':
+            if message.reply_to_id == message.message_id:
+                return False
+            actual = self.parked_ops_reply(message.chat_id, message.reply_to_id)
+        elif binding.kind == 'sf1':
+            actual = self.parked_source_followup(message, binding.proof.get('window_minutes'))
+        else:
+            return False
+        if actual != binding:
+            return False
+
+        key = (message.chat_id, message.message_id)
+        previous = creation.deferred_message(connection, *key)
+        if previous is not None:
+            return (not enqueue and previous['state']=='waiting' and previous['intent_id']==binding.intent_id
+                    and json.loads(previous['binding']).get('kind')==binding.kind)
+        if refund_attempt is not None and (type(refund_attempt) is not int or refund_attempt <= 0 or enqueue):
+            raise ValueError('invalid deferral attempt refund')
+        connection.execute('SAVEPOINT park_creation_source')
+        try:
+            if enqueue and not self.store._enqueue_sql(message):
+                return False
+            row = self.store.get(*key)
+            if (row is None or row['reply_to_id']!=message.reply_to_id or row['sender_id']!=message.sender_id
+                    or row['received_at']!=message.received_at.isoformat()
+                    or row['text']!=message.text or row['decision'] not in ('queued','classifying')
+                    or (refund_attempt is not None and (row['decision']!='classifying' or row['attempts']!=refund_attempt))
+                    or not self._has_unassigned_creation_source(connection, *key, row)):
+                connection.execute('ROLLBACK TO park_creation_source')
+                return False
+            changed = connection.execute("""UPDATE messages SET decision='pending_review',
+                reason='rules_creation_deferred',attempts=attempts-?
+                WHERE chat_id=? AND message_id=? AND decision=? AND attempts=?""",
+                (int(refund_attempt is not None), *key, row['decision'], row['attempts'])).rowcount
+            if changed != 1:
+                connection.execute('ROLLBACK TO park_creation_source')
+                return False
+            receipt = creation.DeferredReceipt(*key, message.received_at, {'kind': binding.kind}, binding.proof)
+            creation.insert_deferred(connection, binding.intent_id, receipt)
+            return True
+        except BaseException:
+            connection.execute('ROLLBACK TO park_creation_source')
+            raise
+        finally:
+            connection.execute('RELEASE park_creation_source')
+
+    @staticmethod
+    def _has_unassigned_creation_source(connection, chat_id, message_id, row):
+        if any(row[name] is not None for name in ('case_key','group_key','github_called_at','issue_number','issue_url')):
+            return False
+        key = (chat_id, message_id)
+        if creation.owned_source(connection, *key) is not None:
+            return False
+        return connection.execute("""SELECT 1 FROM rules_comments WHERE chat_id=? AND message_id=?
+            UNION ALL SELECT 1 FROM rules_append_completions WHERE chat_id=? AND message_id=?
+            UNION ALL SELECT 1 FROM attachments WHERE chat_id=? AND message_id=?
+            UNION ALL SELECT 1 FROM group_notices WHERE chat_id=? AND message_id=?
+            UNION ALL SELECT 1 FROM rules_ops_replies WHERE chat_id=? AND message_id=?
+            UNION ALL SELECT 1 FROM rules_deferred_ops WHERE chat_id=? AND message_id=? LIMIT 1""",
+            key * 6).fetchone() is None
 
     def prepare_source_followup(self, message, max_retries, fingerprint):
         """Own HOLD checkpoint before speculative IO; never touches the candidate."""
@@ -920,6 +1599,9 @@ class RulesPendingStore:
         """Keep a replayable HOLD until the old path durably records its outcome."""
         with self.store._lock, self.store.connection:
             topic = f'{message.chat_id}:{message.message_id}'
+            if creation.active_intent_for_topic(self.store.connection,topic) is not None or creation.owned_source(
+                    self.store.connection,message.chat_id,message.message_id) is not None:
+                return
             batch = 'source-followup-confirmation:' + topic
             row = self.store.connection.execute("SELECT plan FROM rules_batch_groups WHERE batch_id=? AND ordinal=0 AND status='PLANNED'", (batch,)).fetchone()
             if row is None: return
@@ -935,6 +1617,14 @@ class RulesPendingStore:
             rows = self.store.connection.execute("SELECT batch_id,plan FROM rules_batch_groups WHERE batch_id LIKE 'source-followup-confirmation:%' AND ordinal=0 AND status='PLANNED'").fetchall()
             for row in rows:
                 topic = json.loads(row['plan'])['topic']
+                if creation.active_intent_for_topic(self.store.connection,topic) is not None:
+                    continue
+                # A terminal intent (done/escalated) pinned this topic to CLOSED/ESCALATED +
+                # WAITING; startup validation requires that, so only retire the scratch group.
+                if self.store.connection.execute(
+                        'SELECT 1 FROM rules_creation_intents WHERE topic_id=? LIMIT 1', (topic,)).fetchone():
+                    self.store.connection.execute("UPDATE rules_batch_groups SET status='DONE' WHERE batch_id=? AND ordinal=0", (row['batch_id'],))
+                    continue
                 # The extension path owns a different topic. Retire the scratch
                 # only after its replacement has durably reserved an attempt.
                 state = self.store.connection.execute('SELECT state FROM rules_decisions WHERE topic_id=? ORDER BY id DESC LIMIT 1', (topic,)).fetchone()
@@ -993,8 +1683,11 @@ class RulesPendingStore:
                 connection.execute('UPDATE rules_topics SET last_at=? WHERE topic_id=?', (now,topic))
                 lookup = {i:(m.chat_id,m.message_id) for i,m in originals}
                 provenance = {k:[dict(chat_id=lookup[i][0],message_id=lookup[i][1]) for i in v.source_ids] for k,v in decision.present.items()}
-                connection.execute('''INSERT INTO rules_decisions(topic_id,recorded_at,state,intent_rule,decision_rule,fingerprint,present_sources)
+                cur = connection.execute('''INSERT INTO rules_decisions(topic_id,recorded_at,state,intent_rule,decision_rule,fingerprint,present_sources)
                     VALUES(?,?,?,?,?,?,?)''', (topic,now,decision.state,decision.intent_rule,decision.rule,decision.fingerprint,json.dumps(provenance,separators=(',',':'))))
+                if self.plans_for(decision):
+                    from .scenario_plans import record_ready
+                    record_ready(connection, cur.lastrowid, decision, provenance)
                 plan = dict(topic=topic,state=decision.state,intent=decision.intent,intent_rule=decision.intent_rule,rule=decision.rule,
                             present={k:dict(value=v.value,source_ids=list(v.source_ids)) for k,v in decision.present.items()},
                             questions=list(decision.questions),asked_fields=list(decision.asked_fields),
@@ -1003,6 +1696,13 @@ class RulesPendingStore:
                 connection.execute("INSERT INTO rules_batch_groups VALUES(?,0,?,'PLANNED')", (batch,json.dumps(plan,ensure_ascii=False,separators=(',',':'))))
                 connection.execute("UPDATE rules_topics SET status='CLOSED',phase='WAITING',attempts=0,attempt_reserved=0 WHERE topic_id=?", (own,))
                 connection.execute("UPDATE rules_batch_groups SET status='DONE' WHERE batch_id=? AND ordinal=0", ('source-followup-confirmation:'+own,))
+                replay = creation.deferred_message(connection, message.chat_id, message.message_id)
+                if replay is not None and replay['state'] != 'done' and (
+                        replay['state'] != 'released' or not creation.consume_deferred(
+                            connection, message.chat_id, message.message_id, replay['replay_key'],
+                            disposition='source_followup')):
+                    connection.rollback()
+                    return False
                 connection.commit()
                 return True
             except BaseException:
@@ -1015,49 +1715,232 @@ class RulesPendingStore:
                 "SELECT plan FROM rules_batch_groups WHERE batch_id LIKE 'source-followup:%' AND ordinal=0 AND status='PLANNED'")]
 
     def finish_source_followup(self, message, topic, result):
-        from dataclasses import asdict
         with self.store._lock, self.store.connection:
             batch = f'source-followup:{message.chat_id}:{message.message_id}'
-            plan = json.loads(self.store.connection.execute('SELECT plan FROM rules_batch_groups WHERE batch_id=? AND ordinal=0',(batch,)).fetchone()[0])
-            plan['result'] = {name:getattr(result,name) for name in ('decision','tier','case_key','issue_number','issue_url','reason')}
-            if result.classification is not None: plan['result']['classification'] = asdict(result.classification)
-            self.store.connection.execute("UPDATE rules_batch_groups SET status='DONE',plan=? WHERE batch_id=? AND ordinal=0", (json.dumps(plan,ensure_ascii=False,separators=(',',':')),batch))
-            self.store.connection.execute("DELETE FROM rules_inflight_topics WHERE topic_id=? AND batch_id=?", (topic,'single:'+topic))
+            self._finish_source_followup_sql(batch, 0, topic, result)
 
-    def record_decision(self, topic_id, decision, confidence=None):
+    def _finish_source_followup_sql(self, batch, ordinal, topic, result, *, expected=None, status='DONE'):
+        from dataclasses import asdict
+
+        connection = self.store.connection
+        row = connection.execute('SELECT plan,status FROM rules_batch_groups WHERE batch_id=? AND ordinal=?',
+                                 (batch, ordinal)).fetchone()
+        if row is None or (expected is not None and row['status'] != expected):
+            raise ValueError('source followup checkpoint changed')
+        plan = json.loads(row['plan'])
+        plan['result'] = {name:getattr(result,name) for name in ('decision','tier','case_key','issue_number','issue_url','reason')}
+        if result.classification is not None:
+            plan['result']['classification'] = asdict(result.classification)
+        connection.execute("UPDATE rules_batch_groups SET status=?,plan=? WHERE batch_id=? AND ordinal=?",
+                           (status, json.dumps(plan,ensure_ascii=False,separators=(',',':')), batch, ordinal))
+        connection.execute("DELETE FROM rules_inflight_topics WHERE topic_id=? AND batch_id=?", (topic,'single:'+topic))
+
+    def record_decision(self, topic_id, decision, confidence=None, *, intake=None):
+        with self.store._lock, self.store.connection:
+            self._record_decision_sql(topic_id, decision, confidence, intake=intake)
+
+    def _record_decision_sql(self, topic_id, decision, confidence=None, *, intake=None):
         import math
         if confidence is not None and (type(confidence) not in (int,float) or not math.isfinite(confidence) or not 0 <= confidence <= 1): raise ValueError('invalid confidence')
-        with self.store._lock, self.store.connection:
-            refs = self.sources(topic_id)
-            provenance = {}
-            for name, field in decision.present.items():
-                if not field.source_ids or any(ref not in refs for ref in field.source_ids): raise ValueError('unknown source ref')
-                provenance[name] = [{'chat_id': refs[ref][0], 'message_id': refs[ref][1]} for ref in field.source_ids]
-            self.store.connection.execute('''INSERT INTO rules_decisions(topic_id,recorded_at,state,intent_rule,decision_rule,fingerprint,present_sources,confidence)
-                VALUES(?,?,?,?,?,?,?,?)''', (topic_id,self.store.clock().isoformat(),decision.state,decision.intent_rule,decision.rule,
-                                            decision.fingerprint,json.dumps(provenance,separators=(',',':')),confidence))
+        refs = self.sources(topic_id)
+        provenance = {}
+        for name, field in decision.present.items():
+            if not field.source_ids or any(ref not in refs for ref in field.source_ids): raise ValueError('unknown source ref')
+            provenance[name] = [{'chat_id': refs[ref][0], 'message_id': refs[ref][1]} for ref in field.source_ids]
+        cur = self.store.connection.execute('''INSERT INTO rules_decisions(topic_id,recorded_at,state,intent_rule,decision_rule,fingerprint,present_sources,confidence)
+            VALUES(?,?,?,?,?,?,?,?)''', (topic_id,self.store.clock().isoformat(),decision.state,decision.intent_rule,decision.rule,
+                                        decision.fingerprint,json.dumps(provenance,separators=(',',':')),confidence))
+
+        if self.plans_for(decision):
+            from .scenario_plans import record_ready
+            record_ready(self.store.connection, cur.lastrowid, decision, provenance, intake)
 
     def close(self, topic_id, status):
         if status not in ('CLOSED','EXPIRED','ESCALATED'): raise ValueError('invalid terminal state')
         with self.store._lock, self.store.connection:
-            return self.store.connection.execute("UPDATE rules_topics SET status=? WHERE topic_id=? AND status='OPEN'", (status,topic_id)).rowcount == 1
+            return self.store.connection.execute("""UPDATE rules_topics SET status=?
+                WHERE topic_id=? AND status='OPEN' AND phase!='CREATE_CLAIMED'""", (status,topic_id)).rowcount == 1
 
-    def save_batch(self, batch_id, fingerprint, plans, pending_updates=()):
-        with self.store._lock, self.store.connection:
-            if self.store.connection.execute('SELECT 1 FROM rules_batches WHERE batch_id=?', (batch_id,)).fetchone(): return False
-            for ordinal,topic,expected,additions in pending_updates:
-                if self.topic_snapshot(topic) != expected: return False
-            for ordinal,topic,expected,additions in pending_updates:
-                for ref,chat_id,message_id in additions:
-                    self.store.connection.execute('INSERT INTO rules_sources VALUES(?,?,?,?)', (topic,ref,chat_id,message_id))
-                if additions:
-                    self.store.connection.execute('UPDATE rules_topics SET last_at=? WHERE topic_id=?', (self.store.clock().isoformat(),topic))
-                plans[ordinal]['pending_snapshot'] = self.topic_snapshot(topic)
-            inserted = self.store.connection.execute('INSERT OR IGNORE INTO rules_batches VALUES(?,?,?)', (batch_id,fingerprint,self.store.clock().isoformat())).rowcount
-            if not inserted: return False
-            for ordinal,plan in enumerate(plans):
-                self.store.connection.execute("INSERT INTO rules_batch_groups VALUES(?,?,?,'PLANNED')", (batch_id,ordinal,json.dumps(plan,ensure_ascii=False,separators=(',',':'))))
+    def save_batch(self, batch_id, fingerprint, plans, pending_updates=(), *, upcoming_handoffs=()):
+        if not upcoming_handoffs:
+            with self.store._lock, self.store.connection:
+                return self._save_batch_sql(batch_id, fingerprint, plans, pending_updates)
+        try:
+            with self.store.transaction() as connection:
+                stored = [dict(plan) for plan in plans]
+                if not self._save_batch_sql(batch_id, fingerprint, stored, pending_updates):
+                    return False
+                for ordinal, intent, receipts in upcoming_handoffs:
+                    if not self._save_upcoming_handoff(connection, batch_id, ordinal, intent,
+                                                      stored[ordinal], receipts):
+                        raise _CreationHandoffChanged
+            for ordinal, _, _, _ in pending_updates:
+                plans[ordinal]['pending_snapshot'] = stored[ordinal]['pending_snapshot']
             return True
+        except _CreationHandoffChanged:
+            return False
+
+    def _save_batch_sql(self, batch_id, fingerprint, plans, pending_updates):
+        connection = self.store.connection
+        if connection.execute('SELECT 1 FROM rules_batches WHERE batch_id=?', (batch_id,)).fetchone():
+            return False
+        for ordinal,topic,expected,additions in pending_updates:
+            if (creation.active_intent_for_topic(connection, topic) is not None
+                    or self.topic_snapshot(topic) != expected):
+                return False
+        for ordinal,topic,expected,additions in pending_updates:
+            for ref,chat_id,message_id in additions:
+                connection.execute('INSERT INTO rules_sources VALUES(?,?,?,?)', (topic,ref,chat_id,message_id))
+            if additions:
+                connection.execute('UPDATE rules_topics SET last_at=? WHERE topic_id=?', (self.store.clock().isoformat(),topic))
+            plans[ordinal]['pending_snapshot'] = self.topic_snapshot(topic)
+        connection.execute('INSERT INTO rules_batches VALUES(?,?,?)', (batch_id,fingerprint,self.store.clock().isoformat()))
+        for ordinal,plan in enumerate(plans):
+            connection.execute("INSERT INTO rules_batch_groups VALUES(?,?,?,'PLANNED')",
+                (batch_id,ordinal,json.dumps(plan,ensure_ascii=False,separators=(',',':'))))
+            for key in plan.get('source_keys', ()):
+                replay = creation.deferred_message(connection, *key)
+                if replay is not None and replay['state']=='released' and replay['replay_key']==batch_id:
+                    if not creation.consume_deferred(connection, *key, batch_id, disposition='batch_checkpoint'):
+                        raise RulesHalt('creation replay changed before batch checkpoint')
+        return True
+
+    def _save_upcoming_handoff(self, connection, batch_id, ordinal, intent, plan, receipts):
+        from .classification_log import record_recent_append_outcome
+        from .recent_tickets import upcoming_still_proven
+        from .rules_intake import _source_evidence_id
+        from .store import _to_message
+
+        targets = plan.get('targets', ())
+        if len(targets) != 1 or plan.get('pending_topic') or targets[0].get('intent_id') != intent:
+            return False
+        proof = targets[0]
+        members = []
+        for receipt in receipts:
+            key = receipt.chat_id, receipt.message_id
+            row = self.store.get(*key)
+            if (row is None or row['reply_to_id'] is not None or row['decision'] not in ('classifying','pending_review')
+                    or row['received_at'] != receipt.received_at.isoformat()
+                    or receipt.proof != proof or receipt.binding.get('repo') != proof['repo']
+                    or not self._has_unassigned_creation_source(connection, *key, row)
+                    or creation.deferred_message(connection, *key) is not None):
+                return False
+            member = _to_message(row)
+            if receipt.binding.get('source_digest') != _source_evidence_id(member):
+                return False
+            members.append(member)
+        if not upcoming_still_proven(self.store, proof, members, proof['repo']):
+            return False
+        for member in members:
+            connection.execute("""UPDATE messages SET decision='pending_review',reason='rules_creation_deferred',
+                attempts=CASE WHEN attempts>0 AND (decision='classifying' OR reason='rules_extract_pending')
+                    THEN attempts-1 ELSE attempts END WHERE chat_id=? AND message_id=?""",
+                (member.chat_id, member.message_id))
+        if not self._handoff_upcoming_group(connection, batch_id, ordinal, intent, receipts):
+            return False
+        record_recent_append_outcome(self.store, plan, status='deferred', reason='upcoming_ticket')
+        return True
+
+    def save_replay_append(self, batch_id, fingerprint, plan, receipts):
+        """Make one proven replay group durable before acknowledging its original bundle."""
+        from .recent_tickets import upcoming_replay_target
+        from .rules_intake import _source_evidence_id
+        from .store import _to_message
+
+        keys = [tuple(key) for key in plan.get('source_keys', ())]
+        targets = plan.get('targets', ())
+        if (not receipts or not keys or len(set(keys))!=len(keys) or plan.get('state')!='APPEND'
+                or plan.get('authority')!='decide' or plan.get('pending_topic')
+                or plan.get('upcoming_replay') is not True or len(targets)!=1 or targets[0].get('basis')!='recent'):
+            return False
+        with self.store.transaction() as connection:
+            first = receipts[0]
+            complete = connection.execute("""SELECT chat_id,message_id FROM rules_creation_deferred
+                WHERE intent_id=? AND replay_key=? AND bundle_key=?""",
+                (first['intent_id'], batch_id, first['bundle_key'])).fetchall()
+            if (not first['bundle_key'] or set(map(tuple,complete))!=set(keys)
+                    or {(row['chat_id'],row['message_id']) for row in receipts}!=set(keys)
+                    or len(receipts)!=len(keys)
+                    or connection.execute('SELECT 1 FROM rules_topics WHERE topic_id=?',(batch_id,)).fetchone()):
+                return False
+            scope = first['intent_id'], first['repo'], first['bundle_key'], first['proof']
+            members = []
+            origins = set()
+            for key in keys:
+                row = self.store.get(*key)
+                saved = creation.deferred_message(connection, *key)
+                if (row is None or row['decision'] not in ('queued','classifying')
+                        or not self._has_unassigned_creation_source(connection, *key, row)
+                        or saved is None or saved['state']!='released' or saved['disposition']!='issue'
+                        or saved['replay_key']!=batch_id or saved['intent_state']!='done'
+                        or tuple(saved[name] for name in ('intent_id','repo','bundle_key','proof'))!=scope):
+                    return False
+                binding = json.loads(saved['binding'])
+                member = _to_message(row)
+                if (binding.get('kind')!='upcoming' or binding.get('repo')!=scope[1]
+                        or binding.get('source_digest')!=_source_evidence_id(member)):
+                    return False
+                origins.add((binding['batch_id'], binding['batch_ordinal']))
+                members.append(member)
+            if len(origins)!=1:
+                return False
+            origin, index = next(iter(origins))
+            original = connection.execute("""SELECT g.plan FROM rules_batch_groups g JOIN rules_batches b USING(batch_id)
+                WHERE g.batch_id=? AND g.ordinal=? AND g.status='DONE' AND b.fingerprint=?""",
+                (origin,index,fingerprint)).fetchone()
+            proof = json.loads(first['proof'])
+            if (original is None or _upcoming_batch_keys(connection,origin,index,'DONE')!=set(keys)
+                    or json.loads(original['plan']).get('targets')!=[proof]
+                    or dict(json.loads(original['plan']), targets=targets, upcoming_replay=True)!=plan
+                    or upcoming_replay_target(self.store, proof, members, targets[0]['repo'])!=targets[0]):
+                return False
+            now = self.store.clock().isoformat()
+            connection.execute("""INSERT INTO rules_topics(topic_id,source_chat_id,last_at,status,phase)
+                VALUES(?,?,?,'OPEN','HOLD')""", (batch_id, members[0].chat_id, now))
+            connection.executemany('INSERT INTO rules_sources VALUES(?,?,?,?)',
+                                   ((batch_id, ref, *key) for ref,key in enumerate(keys,1)))
+            if not self._save_batch_sql(batch_id, fingerprint, [plan], ()):
+                raise RulesHalt('creation replay batch changed during handoff')
+            for chat_id,message_id in keys:
+                connection.execute("""UPDATE messages SET decision='pending_review',
+                    reason='rules_creation_replay_checkpoint' WHERE chat_id=? AND message_id=?""",
+                    (chat_id,message_id))
+                ack = connection.execute("""UPDATE rules_creation_deferred SET disposition='replay_append'
+                    WHERE chat_id=? AND message_id=? AND state='done' AND replay_key=?
+                      AND disposition='batch_checkpoint'""", (chat_id,message_id,batch_id))
+                if ack.rowcount != 1:
+                    raise RulesHalt('creation replay receipt changed during handoff')
+            return True
+
+    def fallback_replay_append(self, batch_id, ordinal, child_key, *, reserved=False):
+        """Record re-routing only after proving the original APPEND made no reservation."""
+        status = 'RESERVED' if reserved else 'PLANNED'
+        if child_key != f'{batch_id}:upcoming-fallback:{ordinal}':
+            return False
+        with self.store.transaction() as connection:
+            saved = connection.execute("""SELECT plan FROM rules_batch_groups WHERE batch_id=?
+                AND ordinal=? AND status=?""", (batch_id,ordinal,status)).fetchone()
+            if saved is None:
+                return False
+            plan = json.loads(saved['plan'])
+            if plan.get('upcoming_fallback_batch') is not None:
+                return not reserved and plan['upcoming_fallback_batch']==child_key
+            keys = plan.get('source_keys', ())
+            if not keys:
+                return False
+            topic = f'{keys[0][0]}:{min(mid for _,mid in keys)}'
+            if not _unposted_upcoming_replay(connection,batch_id,ordinal,topic,keys,plan,
+                                             fallback=True,group_required=reserved):
+                return False
+            plan['upcoming_fallback_batch'] = child_key
+            saved = connection.execute("""UPDATE rules_batch_groups SET plan=?,status='PLANNED'
+                WHERE batch_id=? AND ordinal=? AND status=?""",
+                (json.dumps(plan,ensure_ascii=False,separators=(',',':')),batch_id,ordinal,status)).rowcount == 1
+            if saved:
+                connection.execute("""UPDATE rules_topics SET status='OPEN',last_at=?
+                    WHERE topic_id=? AND status='EXPIRED' AND phase='NEW'""",
+                    (self.store.clock().isoformat(),topic))
+            return saved
 
     def batch(self, batch_id):
         with self.store._lock:
@@ -1072,27 +1955,33 @@ class RulesPendingStore:
 
         store = self.store
         with store._lock:
+            connection = store.connection
             cached = self.batch(batch_id)
             if cached is None:
                 return None
+            checkpoints,_ = _creation_checkpoints(connection)
+            protected = set()
             for ordinal, plan, status in cached[1]:
+                if (batch_id,ordinal) in checkpoints or (status in ('DONE','BLOCKED') and
+                        creation.intent_for_batch(connection,batch_id,ordinal) is not None):
+                    protected.add(ordinal)
+                    continue
                 if status == 'RESERVED' and plan.get('pull_claimed'):
                     if not restore_unposted_parent_pull(store, batch_id, ordinal):
                         raise RulesHalt('parent pull has an unresolved reservation; Owner inspection required')
                 elif status not in ('PLANNED', 'DONE', 'BLOCKED'):
                     raise RulesHalt('parent pull has an unsettled batch group; Owner inspection required')
             old_fingerprint, groups = self.batch(batch_id)
-            if any(status == 'BLOCKED' for _, _, status in groups):
+            if any(status == 'BLOCKED' and ordinal not in protected for ordinal, _, status in groups):
                 # Keep the guard checkpoint and let intake reject it as in decide.
                 return old_fingerprint, groups
-            planned = [(ordinal, plan) for ordinal, plan, status in groups if status == 'PLANNED']
+            planned = [(ordinal, plan) for ordinal, plan, status in groups if status == 'PLANNED' and ordinal not in protected]
             if not planned:
                 return self.batch(batch_id)
             all_keys = [tuple(key) for _, plan, _ in groups for key in plan['source_keys']]
             if (len(all_keys) != len(set(all_keys)) or set(all_keys) != original_keys
                     or set(self.sources(batch_id).values()) != original_keys):
                 raise RulesHalt('parent pull batch membership changed; Owner inspection required')
-            connection = store.connection
             with connection:
                 children = {}
                 discarded = {}
@@ -1105,14 +1994,18 @@ class RulesPendingStore:
                         state = connection.execute('SELECT status,phase,attempt_reserved FROM rules_topics WHERE topic_id=?',
                                                    (child,)).fetchone()
                         if state is not None:
-                            if connection.execute("""SELECT 1 FROM rules_batch_groups
-                                    WHERE batch_id=? AND status IN ('RESERVED', 'AMBIGUOUS') LIMIT 1""", (child,)).fetchone():
+                            active_child = connection.execute("""SELECT ordinal,status FROM rules_batch_groups
+                                WHERE batch_id=? AND status IN ('REPRO','RESERVED','AMBIGUOUS')""", (child,)).fetchall()
+                            if any(status=='AMBIGUOUS' or (child,child_ordinal) not in checkpoints
+                                   for child_ordinal,status in active_child):
                                 raise RulesHalt('parent pull retry has an unsettled effect; Owner inspection required')
                             child_keys = set(self.sources(child).values())
-                            delegated = state['status'] != 'OPEN' or tuple(state[1:]) == ('HOLD', 0)
+                            delegated = bool(active_child) or state['status'] != 'OPEN' or tuple(state[1:]) == ('HOLD', 0)
                             if not child_keys <= keys or (delegated and child_keys != keys):
                                 raise RulesHalt('parent pull retry membership changed; Owner inspection required')
                             children[ordinal] = delegated
+                            if active_child:
+                                continue  # No restore/discard of an ordinal durably handed to the child.
                     if ordinal not in children or not children[ordinal]:
                         for key in keys:
                             row = connection.execute("""SELECT decision,case_key,group_key,github_called_at,issue_number,issue_url
@@ -1130,7 +2023,7 @@ class RulesPendingStore:
                 # A batch with no completed effects or separately owned retry can use
                 # its original grouping path, including regrouping across old ordinals.
                 finished = any(status == 'DONE' and plan['source_keys'] for _, plan, status in groups)
-                if not finished and not children:
+                if not finished and not children and not protected:
                     supersede_parent_pull(connection, discarded)
                     connection.execute('DELETE FROM rules_batch_groups WHERE batch_id=?', (batch_id,))
                     connection.execute('DELETE FROM rules_batches WHERE batch_id=?', (batch_id,))
@@ -1155,7 +2048,8 @@ class RulesPendingStore:
 
     def claim_topic(self, topic_id, snapshot):
         with self.store._lock, self.store.connection:
-            if self.topic_snapshot(topic_id) != snapshot: return False
+            if (creation.active_intent_for_topic(self.store.connection, topic_id) is not None
+                    or self.topic_snapshot(topic_id) != snapshot): return False
             return self.store.connection.execute('INSERT OR IGNORE INTO rules_inflight_topics VALUES(?,?,?)',
                                                  (topic_id,'single:'+topic_id,0)).rowcount == 1
 
@@ -1164,11 +2058,19 @@ class RulesPendingStore:
             return self.store.connection.execute('DELETE FROM rules_inflight_topics WHERE topic_id=? AND batch_id=?',
                                                  (topic_id,'single:'+topic_id)).rowcount == 1
 
-    def transition_group(self, batch_id, ordinal, old, new, *, topic=None, snapshot=None):
-        if (old,new) not in {('PLANNED','RESERVED'),('RESERVED','DONE'),('RESERVED','AMBIGUOUS'),('RESERVED','BLOCKED')}:
+    def transition_group(self, batch_id, ordinal, old, new, *, topic=None, snapshot=None,
+                         intent_id: str | None = None,
+                         handoff_receipts: Sequence[creation.DeferredReceipt] = ()) -> bool:
+        """Legacy edges commit as before. Intent edges join the caller's transaction."""
+        if intent_id is not None:
+            with self.store._lock:
+                return self._transition_intent_group(batch_id,ordinal,old,new,intent_id,handoff_receipts)
+        if handoff_receipts or (old,new) not in {('PLANNED','RESERVED'),('RESERVED','DONE'),('RESERVED','AMBIGUOUS'),('RESERVED','BLOCKED')}:
             raise ValueError('invalid batch transition')
         with self.store._lock,self.store.connection:
             if topic is not None and self.topic_snapshot(topic) != snapshot: return False
+            if creation.table_exists(self.store.connection) and creation.intent_for_batch(self.store.connection,batch_id,ordinal):
+                return False
             changed = self.store.connection.execute('UPDATE rules_batch_groups SET status=? WHERE batch_id=? AND ordinal=? AND status=?',(new,batch_id,ordinal,old)).rowcount == 1
             if changed and topic is not None:
                 self.store.connection.execute('INSERT INTO rules_inflight_topics VALUES(?,?,?)', (topic,batch_id,ordinal))
@@ -1176,20 +2078,82 @@ class RulesPendingStore:
                 self.store.connection.execute('DELETE FROM rules_inflight_topics WHERE batch_id=? AND ordinal=?', (batch_id,ordinal))
             return changed
 
-    def block_planned_batch(self, batch_id):
+    def _transition_intent_group(self,batch_id,ordinal,old,new,intent_id,receipts):
+        connection = self.store.connection
+        creation.require_transaction(connection)
+        if (old,new)==('PLANNED','DONE'):
+            return self._handoff_upcoming_group(connection,batch_id,ordinal,intent_id,receipts)
+        state = {('PLANNED','REPRO'):'parked', ('REPRO','RESERVED'):'posting',
+                 ('RESERVED','DONE'):'done', ('RESERVED','BLOCKED'):'escalated',
+                 ('RESERVED','AMBIGUOUS'):'ambiguous'}.get((old,new))
+        if state is None or receipts:
+            raise ValueError('invalid intent-owned batch transition')
+        return connection.execute("""UPDATE rules_batch_groups SET status=?
+            WHERE batch_id=? AND ordinal=? AND status=? AND EXISTS (
+                SELECT 1 FROM rules_creation_intents i WHERE i.intent_id=? AND i.state=?
+                  AND i.batch_id=rules_batch_groups.batch_id AND i.batch_ordinal=rules_batch_groups.ordinal)""",
+            (new,batch_id,ordinal,old,intent_id,state)).rowcount == 1
+
+    @staticmethod
+    def _handoff_upcoming_group(connection,batch_id,ordinal,intent_id,receipts):
+        owner=connection.execute("""SELECT i.source_chat_id,i.repo FROM rules_creation_intents i
+            JOIN rules_topics t ON t.topic_id=i.topic_id
+            WHERE i.intent_id=? AND i.state IN ('parked','issue_proven')
+              AND t.status='OPEN' AND t.phase='CREATE_CLAIMED'""",(intent_id,)).fetchone()
+        if owner is None or creation.intent_for_batch(connection,batch_id,ordinal) is not None:
+            return False
+        members=_upcoming_batch_keys(connection,batch_id,ordinal,'PLANNED')
+        if not members or not receipts or {(r.chat_id,r.message_id) for r in receipts} != members or len(receipts)!=len(members):
+            return False
+        bundle = (receipts[0].bundle_key,receipts[0].replay_key)
+        if not all(isinstance(key,str) and key for key in bundle):
+            return False
+        for receipt in receipts:
+            binding=receipt.binding
+            if (receipt.chat_id!=owner[0] or (receipt.bundle_key,receipt.replay_key)!=bundle
+                or binding.get('kind')!='upcoming' or binding.get('batch_id')!=batch_id
+                or type(binding.get('batch_ordinal')) is not int or binding['batch_ordinal']!=ordinal
+                or str(binding.get('repo','')).lower()!=owner[1].lower()
+                or creation.owned_source(connection,receipt.chat_id,receipt.message_id) is not None
+                or not connection.execute("""SELECT 1 FROM messages WHERE chat_id=? AND message_id=?
+                    AND decision='pending_review' AND case_key IS NULL AND group_key IS NULL AND github_called_at IS NULL
+                    AND issue_number IS NULL AND issue_url IS NULL""",(receipt.chat_id,receipt.message_id)).fetchone()):
+                return False
+        connection.execute('SAVEPOINT creation_handoff')
+        try:
+            for receipt in receipts:
+                creation.insert_deferred(connection,intent_id,receipt)
+            if connection.execute("""UPDATE rules_batch_groups SET status='DONE'
+                WHERE batch_id=? AND ordinal=? AND status='PLANNED'""",(batch_id,ordinal)).rowcount!=1:
+                connection.execute('ROLLBACK TO creation_handoff')
+                return False
+        except BaseException:
+            connection.execute('ROLLBACK TO creation_handoff')
+            raise
+        finally:
+            connection.execute('RELEASE creation_handoff')
+        return True
+
+    def block_planned_batch(self, batch_id, *, settle=None):
         """Settle unstarted groups without touching a reserved or ambiguous effect."""
         with self.store._lock, self.store.connection:
-            return self.store.connection.execute("""UPDATE rules_batch_groups
+            connection=self.store.connection
+            blocked = connection.execute("""UPDATE rules_batch_groups AS g
                 SET status='BLOCKED' WHERE batch_id=? AND status='PLANNED'
                   AND NOT EXISTS (SELECT 1 FROM rules_batch_groups
-                                  WHERE batch_id=? AND status IN ('RESERVED','AMBIGUOUS'))""",
-                (batch_id,batch_id)).rowcount
+                                  WHERE batch_id=? AND status IN ('REPRO','RESERVED','AMBIGUOUS'))""" +
+                _exclude_intent_groups(connection) + " RETURNING ordinal,plan",
+                (batch_id,batch_id)).fetchall()
+            if settle is not None and blocked:
+                settle({row['ordinal']: json.loads(row['plan']) for row in blocked})
+            return len(blocked)
 
     def reserve_attempt(self, topic_id, max_retries):
         if type(max_retries) is not int or max_retries < 0: raise ValueError('invalid retry limit')
         with self.store._lock, self.store.connection:
-            row = self.store.connection.execute('SELECT attempts,status,attempt_reserved FROM rules_topics WHERE topic_id=?', (topic_id,)).fetchone()
-            if row is None or row['status'] != 'OPEN' or row['attempt_reserved'] or row['attempts'] >= max_retries + 1: return None
+            row = self.store.connection.execute('SELECT attempts,status,attempt_reserved,phase FROM rules_topics WHERE topic_id=?', (topic_id,)).fetchone()
+            if (row is None or row['status'] != 'OPEN' or row['phase']=='CREATE_CLAIMED'
+                    or row['attempt_reserved'] or row['attempts'] >= max_retries + 1): return None
             attempt = row['attempts'] + 1
             self.store.connection.execute("UPDATE rules_topics SET attempts=?,attempt_reserved=1,phase='HOLD' WHERE topic_id=?", (attempt,topic_id))
             return attempt
@@ -1197,7 +2161,7 @@ class RulesPendingStore:
     def finish_attempt(self, topic_id, attempt, *, success=False):
         if type(success) is not bool: raise ValueError('invalid attempt result')
         with self.store._lock, self.store.connection:
-            return self.store.connection.execute("UPDATE rules_topics SET attempt_reserved=0,attempts=CASE WHEN ? THEN 0 ELSE attempts END,phase=CASE WHEN ? THEN 'WAITING' ELSE 'HOLD' END WHERE topic_id=? AND attempts=? AND attempt_reserved=1", (success,success,topic_id,attempt)).rowcount == 1
+            return self.store.connection.execute("UPDATE rules_topics SET attempt_reserved=0,attempts=CASE WHEN ? THEN 0 ELSE attempts END,phase=CASE WHEN ? THEN 'WAITING' ELSE 'HOLD' END WHERE topic_id=? AND attempts=? AND attempt_reserved=1 AND phase!='CREATE_CLAIMED'", (success,success,topic_id,attempt)).rowcount == 1
 
     def hold_topics(self):
         with self.store._lock:
@@ -1207,31 +2171,102 @@ class RulesPendingStore:
         from datetime import datetime
         from .store import _aware
         with self.store._lock, self.store.connection:
-            rows = self.store.connection.execute("SELECT topic_id,last_at FROM rules_topics WHERE status='OPEN' AND phase!='LEGACY_REVIEW'").fetchall()
-            expired = [r['topic_id'] for r in rows if self.store.clock() - _aware(datetime.fromisoformat(r['last_at'])) >= timedelta(days=expiry_days)]
+            connection = self.store.connection
+            rows = connection.execute("SELECT topic_id,last_at FROM rules_topics WHERE status='OPEN' AND phase NOT IN ('LEGACY_REVIEW','CREATE_CLAIMED')").fetchall()
+            expired = [r['topic_id'] for r in rows
+                       if self.store.clock() - _aware(datetime.fromisoformat(r['last_at'])) >= timedelta(days=expiry_days)
+                       and not self._owns_upcoming_replay_batch(connection, r['topic_id'])
+                       and not self._awaits_upcoming_fallback_child(connection, r['topic_id'])]
             for topic in expired:
-                self.store.connection.execute("UPDATE rules_topics SET status='EXPIRED' WHERE topic_id=? AND status='OPEN'", (topic,))
+                connection.execute("UPDATE rules_topics SET status='EXPIRED' WHERE topic_id=? AND status='OPEN'", (topic,))
             return len(expired)
 
+    @staticmethod
+    def _owns_upcoming_replay_batch(connection, topic):
+        if not topic.startswith('batch:'):
+            return False
+        saved = connection.execute("""SELECT g.plan FROM rules_batch_groups g JOIN rules_topics t ON t.topic_id=g.batch_id
+            WHERE g.batch_id=? AND g.ordinal=0 AND g.status IN ('PLANNED','RESERVED') AND t.phase='HOLD'
+              AND t.attempt_reserved=0 AND NOT EXISTS (SELECT 1 FROM rules_batch_groups
+                                                       WHERE batch_id=g.batch_id AND ordinal<>0)""",
+            (topic,)).fetchone()
+        if saved is None:
+            return False
+        plan = json.loads(saved['plan'])
+        if plan.get('upcoming_replay') is not True:
+            return False
+        keys = {tuple(key) for key in plan['source_keys']}
+        sources = {tuple(row) for row in connection.execute(
+            'SELECT chat_id,message_id FROM rules_sources WHERE topic_id=?', (topic,))}
+        receipts = connection.execute("""SELECT chat_id,message_id,intent_id,bundle_key,state,disposition
+            FROM rules_creation_deferred WHERE replay_key=?""", (topic,)).fetchall()
+        target = plan['targets'][0]
+        return bool(keys and sources==keys=={tuple(row)[:2] for row in receipts}
+                    and len({row['bundle_key'] for row in receipts})==1
+                    and all(row['bundle_key'] and row['intent_id']==target.get('creation_intent_id')
+                            and row['state']=='done' and row['disposition']=='replay_append' for row in receipts))
+
+    @staticmethod
+    def _awaits_upcoming_fallback_child(connection, topic):
+        """Keep exact unplanned fallback state available across a long restart."""
+        if connection.execute("SELECT 1 FROM rules_topics WHERE topic_id=? AND phase IN ('NEW','HOLD')",
+                              (topic,)).fetchone() is None:
+            return False
+        staged = connection.execute("""SELECT DISTINCT g.batch_id,g.plan FROM rules_sources s
+            JOIN rules_sources own ON own.chat_id=s.chat_id AND own.message_id=s.message_id
+            JOIN rules_batch_groups g ON g.batch_id=own.topic_id AND g.ordinal=0 AND g.status='PLANNED'
+            WHERE s.topic_id=? AND own.topic_id<>s.topic_id""", (topic,)).fetchall()
+        for row in staged:
+            batch_id, plan = row['batch_id'], json.loads(row['plan'])
+            child = plan.pop('upcoming_fallback_batch', None)
+            if child!=f'{batch_id}:upcoming-fallback:0' or plan.get('upcoming_replay') is not True:
+                continue
+            keys = plan['source_keys']
+            if not keys:
+                continue
+            group = f'{keys[0][0]}:{min(mid for _,mid in keys)}'
+            if topic not in (group,child) or connection.execute(
+                    'SELECT 1 FROM rules_batches WHERE batch_id=?', (child,)).fetchone():
+                continue
+            header = connection.execute("""SELECT status,phase,source_chat_id,attempt_reserved FROM rules_topics
+                WHERE topic_id=?""", (child,)).fetchone()
+            if header is not None:
+                status, phase, chat, reserved = header
+                sources = {tuple(source) for source in connection.execute(
+                    'SELECT chat_id,message_id FROM rules_sources WHERE topic_id=?', (child,))}
+                if (status!='OPEN' or phase not in ('NEW','HOLD') or chat!=keys[0][0] or reserved
+                        or not sources or not sources.issubset(map(tuple,keys))
+                        or connection.execute('SELECT 1 FROM rules_notices WHERE topic_id=?', (child,)).fetchone()):
+                    continue
+            if _unposted_upcoming_replay(connection,batch_id,0,group,keys,plan,fallback=True,group_required=False):
+                return True
+        return False
+
     def reserve_notice(self, topic_id, ops_chat_id, kind, fields=(), *, max_asks_per_field=1, once=False):
+        with self.store._lock, self.store.connection:
+            if creation.active_intent_for_topic(self.store.connection, topic_id) is not None:
+                return None
+            return self._reserve_notice_sql(topic_id, ops_chat_id, kind, fields,
+                                            max_asks_per_field=max_asks_per_field, once=once)
+
+    def _reserve_notice_sql(self, topic_id, ops_chat_id, kind, fields=(), *, max_asks_per_field=1, once=False):
         if kind not in ('question','escalation','other','error'): raise ValueError('invalid notice kind')
         if type(max_asks_per_field) is not int or max_asks_per_field <= 0: raise ValueError('invalid ask limit')
         fields = tuple(fields)
         if any(not isinstance(f,str) or not f for f in fields) or len(fields) != len(set(fields)): raise ValueError('invalid question fields')
-        with self.store._lock, self.store.connection:
-            row = self.store.connection.execute('SELECT * FROM rules_topics WHERE topic_id=?', (topic_id,)).fetchone()
-            if row is None or row['status'] != 'OPEN': return None
-            if once and self.store.connection.execute('SELECT 1 FROM rules_notices WHERE topic_id=? AND kind=?',(topic_id,kind)).fetchone(): return None
-            asked = json.loads(row['asked'])
-            if kind == 'question' and ((not fields and row['fallback_asked']) or any(asked.get(f,0) >= max_asks_per_field for f in fields)): return None
-            if kind == 'escalation' and self.store.connection.execute("SELECT 1 FROM rules_notices WHERE topic_id=? AND kind='escalation'", (topic_id,)).fetchone(): return None
-            if kind == 'error' and self.store.connection.execute("SELECT 1 FROM rules_notices WHERE topic_id=? AND kind='error'", (topic_id,)).fetchone(): return None
-            sequence = self.store.connection.execute('SELECT COALESCE(MAX(sequence),0)+1 FROM rules_notices WHERE topic_id=?', (topic_id,)).fetchone()[0]
-            self.store.connection.execute("INSERT INTO rules_notices VALUES(?,?,?,?,'reserved',NULL)", (topic_id,sequence,ops_chat_id,kind))
-            if kind == 'question':
-                for field in fields: asked[field] = asked.get(field, 0) + 1
-                self.store.connection.execute('UPDATE rules_topics SET asked=?,fallback_asked=? WHERE topic_id=?', (json.dumps(asked), int(not fields or row['fallback_asked']), topic_id))
-            return sequence
+        row = self.store.connection.execute('SELECT * FROM rules_topics WHERE topic_id=?', (topic_id,)).fetchone()
+        if row is None or row['status'] != 'OPEN': return None
+        if once and self.store.connection.execute('SELECT 1 FROM rules_notices WHERE topic_id=? AND kind=?',(topic_id,kind)).fetchone(): return None
+        asked = json.loads(row['asked'])
+        if kind == 'question' and ((not fields and row['fallback_asked']) or any(asked.get(f,0) >= max_asks_per_field for f in fields)): return None
+        if kind == 'escalation' and self.store.connection.execute("SELECT 1 FROM rules_notices WHERE topic_id=? AND kind='escalation'", (topic_id,)).fetchone(): return None
+        if kind == 'error' and self.store.connection.execute("SELECT 1 FROM rules_notices WHERE topic_id=? AND kind='error'", (topic_id,)).fetchone(): return None
+        sequence = self.store.connection.execute('SELECT COALESCE(MAX(sequence),0)+1 FROM rules_notices WHERE topic_id=?', (topic_id,)).fetchone()[0]
+        self.store.connection.execute("INSERT INTO rules_notices VALUES(?,?,?,?,'reserved',NULL)", (topic_id,sequence,ops_chat_id,kind))
+        if kind == 'question':
+            for field in fields: asked[field] = asked.get(field, 0) + 1
+            self.store.connection.execute('UPDATE rules_topics SET asked=?,fallback_asked=? WHERE topic_id=?', (json.dumps(asked), int(not fields or row['fallback_asked']), topic_id))
+        return sequence
 
     def finish_notice(self, topic_id, sequence, notice_id):
         status = 'sent' if type(notice_id) is int and notice_id > 0 else 'ambiguous'
@@ -1258,16 +2293,58 @@ class RulesPendingStore:
         """Atomically persist an actual question reply and its original Telegram identity."""
         if type(message.reply_to_id) is not int or message.reply_to_id <= 0 or type(message.message_id) is not int or message.message_id <= 0: return False
         if type(expiry_days) is not int or expiry_days <= 0: raise ValueError('invalid expiry')
-        with self.store._lock, self.store.connection:
+        with self.store.transaction() as connection:
             if self.store.get(message.chat_id, message.message_id) is not None: return False
+            active = self.parked_ops_reply(message.chat_id, message.reply_to_id)
+            if active is not None:
+                return self._defer_creation_message_sql(connection, message, active, True, None)
             binding = self._bind_reply(message.chat_id, message.reply_to_id, message.message_id, expiry_days)
             return bool(binding and self.store._enqueue_sql(message))
 
+    def rebind_released_ops(self, message, receipt, expiry_days):
+        """Re-enter the original ops question only while that exact topic is open."""
+        if type(expiry_days) is not int or expiry_days <= 0:
+            raise ValueError('invalid expiry')
+        with self.store.transaction() as connection:
+            saved = creation.deferred_message(connection, message.chat_id, message.message_id)
+            if saved is None or saved['state'] != 'released' or saved['replay_key'] != receipt['replay_key']:
+                return None
+            if json.loads(saved['binding']).get('kind') != 'ops_question':
+                return None
+            proof = json.loads(saved['proof'] or '{}')
+            notice = self._sent_question(message.chat_id, message.reply_to_id)
+            current = self.store.get(message.chat_id, message.message_id)
+            if (current is None or current['reply_to_id'] != message.reply_to_id
+                    or notice is None or notice['topic_id'] != saved['topic_id'] or notice['status'] != 'OPEN'
+                    or notice['phase'] == 'CREATE_CLAIMED' or proof.get('notice_id') != message.reply_to_id
+                    or proof.get('sequence') != notice['sequence']
+                    or connection.execute('SELECT 1 FROM rules_inflight_topics WHERE topic_id=?',
+                                          (saved['topic_id'],)).fetchone() is not None):
+                return None
+            binding = self._bind_reply(message.chat_id, message.reply_to_id, message.message_id, expiry_days)
+            if binding is None:
+                return None
+            if not creation.consume_deferred(connection, message.chat_id, message.message_id,
+                    saved['replay_key'], disposition='ops_bound'):
+                raise RulesHalt('ops replay receipt changed before binding')
+            return binding
+
+    def _sent_question(self, ops_chat_id, notice_id):
+        from .rules_intake import _ops_notice_identity
+
+        if not _ops_notice_identity(self.store.connection, ops_chat_id, notice_id):
+            return None
+        return self._question_notice(ops_chat_id, notice_id)
+
+    def _question_notice(self, ops_chat_id, notice_id):
+        return self.store.connection.execute('''SELECT t.topic_id,t.last_at,t.status,t.phase,n.sequence FROM rules_notices n
+            JOIN rules_topics t ON t.topic_id=n.topic_id
+            WHERE n.ops_chat_id=? AND n.notice_id=? AND n.kind='question' AND n.status='sent' ''',
+            (ops_chat_id,notice_id)).fetchone()
+
     def _bind_reply(self, ops_chat_id, reply_to, message_id, expiry_days):
-            row = self.store.connection.execute('''SELECT t.topic_id,t.last_at,t.status FROM rules_notices n
-                JOIN rules_topics t ON t.topic_id=n.topic_id
-                WHERE n.ops_chat_id=? AND n.notice_id=? AND n.kind='question' AND n.status='sent' ''', (ops_chat_id,reply_to)).fetchone()
-            if row is None: return None
+            row = self._question_notice(ops_chat_id, reply_to)
+            if row is None or row['phase']=='CREATE_CLAIMED': return None
             if self.store.connection.execute('SELECT 1 FROM rules_inflight_topics WHERE topic_id=?', (row['topic_id'],)).fetchone():
                 self.store.connection.execute('INSERT OR IGNORE INTO rules_deferred_ops VALUES(?,?,?)', (ops_chat_id,message_id,row['topic_id']))
                 return row['topic_id'],0
@@ -1294,6 +2371,13 @@ def local_binding_blockers(connection,tables=None,limit=1000):
         try:
             if connection.execute(sql).fetchone():blockers.append(code)
         except sqlite3.Error:blockers.append('BINDING_SCHEMA_UNKNOWN')
+    _check_creation_relations(connection,tables,check)
+    if 'code_repro_runtime' in tables or 'code_repro_jobs' in tables:
+        from . import runtime_evidence
+        try:
+            blockers.extend(runtime_evidence.blockers(connection, limit))
+        except sqlite3.Error:
+            blockers.append('BINDING_SCHEMA_UNKNOWN')
     if 'rules_sources' in tables:
         cross=("AND NOT EXISTS (SELECT 1 FROM rules_ops_replies o WHERE o.topic_id=s.topic_id AND o.ref=s.ref AND o.chat_id=s.chat_id AND o.message_id=s.message_id)" if 'rules_ops_replies' in tables else '')
         check('ORPHAN_RULES_SOURCE',"""SELECT 1 FROM rules_sources s LEFT JOIN rules_topics t ON t.topic_id=s.topic_id
@@ -1516,3 +2600,89 @@ def _lifecycle_relation_blockers(connection,tables,*,full_scan=False):
                 except (ValueError,TypeError,KeyError,sqlite3.Error):blockers.append('LIFECYCLE_ANSWER_MISMATCH')
         except sqlite3.Error:blockers.append('BINDING_SCHEMA_UNKNOWN')
     return blockers
+
+
+def _check_creation_relations(connection, tables, check):
+    """Check identity independently of SQLite foreign_keys and index settings."""
+    if 'rules_topics' in tables:
+        owner = (f"""NOT EXISTS (SELECT 1 FROM rules_creation_intents i WHERE i.topic_id=t.topic_id
+            AND i.state IN {creation.ACTIVE_STATES_SQL})""" if 'rules_creation_intents' in tables else '1')
+        check('UNOWNED_CREATION_TOPIC', f"""SELECT 1 FROM rules_topics t
+            WHERE t.phase='CREATE_CLAIMED' AND {owner} LIMIT 1""")
+    if 'rules_batch_groups' in tables:
+        owner = ("""NOT EXISTS (SELECT 1 FROM rules_creation_intents i WHERE i.batch_id=g.batch_id
+            AND i.batch_ordinal=g.ordinal AND i.state='parked')""" if 'rules_creation_intents' in tables else '1')
+        check('UNOWNED_REPRO_GROUP', f"""SELECT 1 FROM rules_batch_groups g
+            WHERE g.status='REPRO' AND {owner} LIMIT 1""")
+
+    if 'rules_creation_intents' in tables and connection.execute('SELECT 1 FROM rules_creation_intents LIMIT 1').fetchone():
+        check('INVALID_CREATION_TOPIC', f"""SELECT 1 FROM rules_creation_intents i WHERE NOT EXISTS (
+            SELECT 1 FROM rules_topics t JOIN rules_sources s ON s.topic_id=t.topic_id AND s.ref=1
+            WHERE t.topic_id=i.topic_id AND t.source_chat_id=i.source_chat_id
+              AND s.chat_id=i.source_chat_id AND s.message_id=i.anchor_message_id AND (
+                (i.state IN {creation.ACTIVE_STATES_SQL} AND t.status='OPEN' AND t.phase='CREATE_CLAIMED') OR
+                (i.state='done' AND t.status='CLOSED' AND t.phase='WAITING') OR
+                (i.state='escalated' AND t.status='ESCALATED' AND t.phase='WAITING'))) LIMIT 1""")
+        if 'rules_batch_groups' in tables:
+            check('INVALID_CREATION_GROUP', """SELECT 1 FROM rules_creation_intents i
+                WHERE i.batch_id IS NOT NULL AND NOT EXISTS (
+                SELECT 1 FROM rules_batch_groups g WHERE g.batch_id=i.batch_id AND g.ordinal=i.batch_ordinal AND (
+                    (i.state='parked' AND g.status='REPRO') OR
+                    (i.state IN ('posting','issue_proven') AND g.status='RESERVED') OR
+                    (i.state='ambiguous' AND g.status IN ('RESERVED','AMBIGUOUS')) OR
+                    (i.state='done' AND g.status='DONE') OR (i.state='escalated' AND g.status='BLOCKED'))) LIMIT 1""")
+        else:
+            check('INVALID_CREATION_GROUP', 'SELECT 1 FROM rules_creation_intents WHERE batch_id IS NOT NULL LIMIT 1')
+        check('MISSING_CREATION_JOB', """SELECT 1 FROM rules_creation_intents i WHERE NOT EXISTS (
+            SELECT 1 FROM code_repro_jobs j WHERE j.kind='create' AND j.intent_id=i.intent_id
+            AND (i.state='parked' OR j.status='done')) LIMIT 1""")
+        check('MISSING_CREATION_ANCHOR', f"""SELECT 1 FROM rules_creation_intents i
+            WHERE i.state IN {creation.ACTIVE_STATES_SQL} AND NOT EXISTS (
+                SELECT 1 FROM rules_creation_sources s WHERE s.intent_id=i.intent_id AND s.ref=1 AND s.role='current'
+                AND s.chat_id=i.source_chat_id AND s.message_id=i.anchor_message_id AND s.owned=1) LIMIT 1""")
+    if 'rules_creation_sources' in tables and connection.execute('SELECT 1 FROM rules_creation_sources LIMIT 1').fetchone():
+        check('INVALID_CREATION_SOURCE', f"""SELECT 1 FROM rules_creation_sources s
+            LEFT JOIN rules_creation_intents i ON i.intent_id=s.intent_id
+            LEFT JOIN messages m ON m.chat_id=s.chat_id AND m.message_id=s.message_id
+            WHERE i.intent_id IS NULL OR m.message_id IS NULL OR (s.owned=1 AND (
+                i.state NOT IN {creation.ACTIVE_STATES_SQL}
+                OR NOT EXISTS (SELECT 1 FROM rules_sources r WHERE r.topic_id=i.topic_id AND r.ref=s.ref
+                    AND r.chat_id=s.chat_id AND r.message_id=s.message_id)
+                OR (s.role!='ops' AND s.chat_id!=i.source_chat_id)
+                OR (s.role='ops' AND NOT EXISTS (
+                    SELECT 1 FROM rules_ops_replies o JOIN rules_notices n ON n.topic_id=o.topic_id
+                    WHERE o.topic_id=i.topic_id AND o.ref=s.ref AND o.chat_id=s.chat_id AND o.message_id=s.message_id
+                      AND n.ops_chat_id=s.chat_id AND n.kind='question' AND n.status='sent'
+                      AND n.notice_id=m.reply_to_id)))) LIMIT 1""")
+    if 'rules_creation_deferred' in tables and connection.execute('SELECT 1 FROM rules_creation_deferred LIMIT 1').fetchone():
+        check('INVALID_CREATION_DEFERRED_OWNER', f"""SELECT 1 FROM rules_creation_deferred d
+            LEFT JOIN rules_creation_intents i ON i.intent_id=d.intent_id
+            LEFT JOIN messages m ON m.chat_id=d.chat_id AND m.message_id=d.message_id
+            WHERE i.intent_id IS NULL OR m.message_id IS NULL OR
+                (d.state='waiting' AND (i.state NOT IN {creation.ACTIVE_STATES_SQL} OR m.decision!='pending_review')) OR
+                (d.state='released' AND m.decision NOT IN ('queued','classifying')) OR
+                (d.state IN ('released','done') AND (i.state NOT IN ('done','escalated') OR
+                    typeof(d.replay_key)!='text' OR length(d.replay_key)=0)) OR
+                (d.state IN ('waiting','released') AND (m.github_called_at IS NOT NULL OR m.issue_number IS NOT NULL
+                    OR m.issue_url IS NOT NULL OR m.case_key IS NOT NULL OR m.group_key IS NOT NULL OR EXISTS (
+                        SELECT 1 FROM rules_creation_sources s
+                        WHERE s.chat_id=d.chat_id AND s.message_id=d.message_id AND s.owned=1))) LIMIT 1""")
+    if 'code_repro_jobs' in tables and connection.execute('SELECT 1 FROM code_repro_jobs LIMIT 1').fetchone():
+        check('MISMATCH_CREATION_JOB', """SELECT 1 FROM code_repro_jobs j WHERE j.kind='create' AND NOT EXISTS (
+            SELECT 1 FROM rules_creation_intents i WHERE i.intent_id=j.intent_id AND i.repo=j.repo COLLATE NOCASE
+            AND i.batch_id IS j.batch_id AND i.batch_ordinal IS j.batch_ordinal) LIMIT 1""")
+        check('ORPHAN_REPRO_APPEND', """SELECT 1 FROM code_repro_jobs j WHERE j.kind='followup' AND NOT EXISTS (
+            SELECT 1 FROM messages m WHERE m.chat_id=j.append_chat_id AND m.message_id=j.append_message_id) LIMIT 1""")
+        check('MISSING_REPRO_RUN', """SELECT 1 FROM code_repro_jobs j WHERE j.status='done' AND
+            (SELECT count(*) FROM code_repro_runs r WHERE r.job_id=j.job_id)!=1 LIMIT 1""")
+        check('MULTIPLE_REPRO_EPOCHS', """SELECT 1 FROM code_repro_jobs WHERE status='running'
+            LIMIT 1 OFFSET 1""")
+    if 'code_repro_runs' in tables and connection.execute('SELECT 1 FROM code_repro_runs LIMIT 1').fetchone():
+        check('INVALID_REPRO_RUN', """SELECT 1 FROM code_repro_runs r WHERE NOT EXISTS (
+            SELECT 1 FROM code_repro_jobs j WHERE j.job_id=r.job_id AND j.status='done'
+            AND j.worker_epoch=r.worker_epoch AND j.repo=r.repo COLLATE NOCASE
+            AND (j.kind='create' OR j.issue_number=r.issue_number)
+            AND (r.outcome='worker_crash')=(j.crash_attempts=2)) LIMIT 1""")
+    if 'code_repro_tool_calls' in tables and connection.execute('SELECT 1 FROM code_repro_tool_calls LIMIT 1').fetchone():
+        check('ORPHAN_REPRO_TOOL_CALL', """SELECT 1 FROM code_repro_tool_calls t WHERE NOT EXISTS (
+            SELECT 1 FROM code_repro_jobs j WHERE j.job_id=t.job_id) LIMIT 1""")

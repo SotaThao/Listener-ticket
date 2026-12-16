@@ -6,6 +6,8 @@ import hashlib
 import os
 import sqlite3
 import threading
+from contextlib import contextmanager
+from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -15,6 +17,7 @@ from .followup_store import FollowupStoreMixin
 from .topic_store import TopicStoreMixin
 from .autonomy_store import AutonomyStoreMixin
 from .config import ConfigError
+from .rules_creation_store import ACTIVE_STATES_SQL, recovery_message_owner_sql
 
 USAGE_RETENTION_DAYS = 90
 GITHUB_AMBIGUOUS_ERROR = "GitHub có thể đã tạo issue — kiểm tra repo trước khi tạo lại"
@@ -109,6 +112,7 @@ class Store(FollowupStoreMixin, TopicStoreMixin, AutonomyStoreMixin):
         self._read_only = read_only
         self.clock = clock
         self._lock = threading.RLock()
+        self._runtime_reservation = None
         self._usage_pruned_at = 0.0
         if read_only:
             try:
@@ -124,7 +128,7 @@ class Store(FollowupStoreMixin, TopicStoreMixin, AutonomyStoreMixin):
         self.connection.row_factory = sqlite3.Row
         if str(path) != ":memory:":
             Path(path).chmod(0o600)
-        with self.connection:
+        with self._lock, self.connection:
             self.connection.execute("""
                 CREATE TABLE IF NOT EXISTS messages (
                     chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL,
@@ -206,7 +210,7 @@ class Store(FollowupStoreMixin, TopicStoreMixin, AutonomyStoreMixin):
                     PRIMARY KEY (chat_id, message_id)
                 )
             """)
-            # Model-call accounting: counts, cost and timing only, never message text, images or keys.
+            # Model-call accounting stores metrics and request metadata, never message text, images or keys.
             self.connection.execute("""
                 CREATE TABLE IF NOT EXISTS model_usage (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -217,6 +221,9 @@ class Store(FollowupStoreMixin, TopicStoreMixin, AutonomyStoreMixin):
                     cost REAL NOT NULL DEFAULT 0
                 )
             """)
+            usage_columns = {row[1] for row in self.connection.execute("PRAGMA table_info(model_usage)")}
+            if "effort" not in usage_columns:
+                self.connection.execute("ALTER TABLE model_usage ADD COLUMN effort TEXT")
             self.connection.execute("CREATE INDEX IF NOT EXISTS idx_model_usage_ts ON model_usage(ts)")
             if "github_called_at" not in existing:
                 # Old ambiguous errors may already have created issues. Reserve
@@ -231,30 +238,54 @@ class Store(FollowupStoreMixin, TopicStoreMixin, AutonomyStoreMixin):
             from . import classification_log, collection_log
             classification_log.init_store(self.connection)
             collection_log.init_store(self.connection, recover_pending=recover_pending)
+            from . import rules_creation_store, code_repro_store
+            if not self.connection.in_transaction:
+                self.connection.execute("BEGIN IMMEDIATE")
+            rules_creation_store.init_store(self.connection)
+            code_repro_store.init_store(self.connection)
             if recover_pending:
                 from .rules_pending_store import recover_parent_pulls
                 recover_parent_pulls(self)
                 self._recover_cases()
+                unowned = " AND NOT " + recovery_message_owner_sql("messages")
                 if self.connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='rules_deferred_ops'").fetchone():
                     self.connection.execute("""UPDATE messages SET decision='pending_review',
                         reason='rules_reply_deferred_during_effect'
                         WHERE decision IN ('queued','classifying') AND github_called_at IS NULL AND EXISTS (
                             SELECT 1 FROM rules_deferred_ops d WHERE d.chat_id=messages.chat_id
-                            AND d.message_id=messages.message_id)""")
+                            AND d.message_id=messages.message_id)""" + unowned)
                 self.connection.execute("""
                     UPDATE messages SET decision = 'error',
                     error = 'Interrupted processing; review before any manual retry',
                     processed_at = ?, latency_ms = COALESCE(latency_ms, 0)
                     WHERE decision = 'pending'
-                """, (self.clock().isoformat(),))
+                """ + unowned, (self.clock().isoformat(),))
                 self.connection.execute("""
                     UPDATE messages SET decision='error', error='Lặp lỗi khi xử lý, cần người xem',
                     type=NULL, confidence=NULL, title=NULL, summary=NULL, priority=NULL,
                     processed_at=? WHERE decision IN ('queued', 'classifying') AND attempts >= 2
-                """, (self.clock().isoformat(),))
+                """ + unowned, (self.clock().isoformat(),))
                 self.connection.execute("""
                     UPDATE messages SET decision='queued' WHERE decision='classifying' AND attempts < 2
-                """)
+                """ + unowned)
+
+    @contextmanager
+    def read_snapshot(self) -> Iterator[sqlite3.Connection]:
+        """Read related rows consistently without requesting the SQLite writer slot."""
+        with self._lock:
+            self.connection.execute("BEGIN")
+            try:
+                yield self.connection
+            finally:
+                self.connection.rollback()
+
+    @contextmanager
+    def transaction(self) -> Iterator[sqlite3.Connection]:
+        """One short, locked write transaction for composing store SQL helpers."""
+        with self._lock:
+            self.connection.execute("BEGIN IMMEDIATE")
+            with self.connection:
+                yield self.connection
 
     def reserve_group_notice(self, chat_id, message_id, kind):
         """Commit the only transport attempt before sending; reserved is never retried."""
@@ -296,17 +327,17 @@ class Store(FollowupStoreMixin, TopicStoreMixin, AutonomyStoreMixin):
             return reply_to_id
 
     def record_model_usage(self, ts, provider, model, role, outcome, prompt_tokens=0,
-                           completion_tokens=0, cache_hit_tokens=0, latency_ms=0, cost=0.0):
+                           completion_tokens=0, cache_hit_tokens=0, latency_ms=0, cost=0.0, *, effort=None):
         """One row per model call (errors and fallbacks included). Old rows are pruned after 90 days."""
         def count(value):
             return value if type(value) is int and value >= 0 else 0
         with self._lock, self.connection:
             self.connection.execute(
                 "INSERT INTO model_usage (ts, provider, model, role, outcome, prompt_tokens,"
-                " completion_tokens, cache_hit_tokens, latency_ms, cost) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                " completion_tokens, cache_hit_tokens, latency_ms, cost, effort) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                 (float(ts), str(provider)[:200], str(model)[:200], str(role)[:20], str(outcome)[:60],
                  count(prompt_tokens), count(completion_tokens), count(cache_hit_tokens),
-                 count(latency_ms), float(cost)))
+                 count(latency_ms), float(cost), effort))
             if float(ts) - self._usage_pruned_at >= 3600:
                 self._usage_pruned_at = float(ts)
                 self.connection.execute("DELETE FROM model_usage WHERE ts < ?",
@@ -321,6 +352,7 @@ class Store(FollowupStoreMixin, TopicStoreMixin, AutonomyStoreMixin):
 
     def close(self):
         with self._lock:
+            self._runtime_reservation = None
             self.connection.close()
 
     def get(self, chat_id, message_id):
@@ -374,7 +406,10 @@ class Store(FollowupStoreMixin, TopicStoreMixin, AutonomyStoreMixin):
         with self._lock, self.connection:
             self.connection.execute("""
                 UPDATE messages SET sender_name=?, chat_username=?, chat_title=?
-                WHERE chat_id=? AND message_id=? AND decision='queued'
+                WHERE chat_id=? AND message_id=? AND (decision='queued' OR (
+                    decision='pending_review' AND EXISTS (SELECT 1 FROM rules_creation_deferred d
+                    WHERE d.chat_id=messages.chat_id AND d.message_id=messages.message_id
+                    AND d.state='waiting')))
             """, (message.sender_name, message.chat_username, message.chat_title, message.chat_id, message.message_id))
 
     def start_classifying(self, message) -> bool:
@@ -383,17 +418,40 @@ class Store(FollowupStoreMixin, TopicStoreMixin, AutonomyStoreMixin):
             cursor = self.connection.execute("""
                 UPDATE messages SET decision='classifying', attempts=attempts+1
                 WHERE chat_id=? AND message_id=? AND decision='queued' AND attempts < 2
-            """, (message.chat_id, message.message_id))
+                AND NOT """ + recovery_message_owner_sql('messages'),
+                (message.chat_id, message.message_id))
             return cursor.rowcount == 1
+
+    def start_creation_replay(self, receipts):
+        """Claim the complete released bundle under the intake lock."""
+        with self._lock, self.connection:
+            rows = []
+            for receipt in receipts:
+                row = self.connection.execute("""SELECT m.* FROM messages m
+                    JOIN rules_creation_deferred d USING (chat_id, message_id)
+                    WHERE m.chat_id=? AND m.message_id=? AND d.state='released'
+                      AND d.intent_id=? AND d.replay_key=?
+                      AND (m.decision='classifying' OR (m.decision='queued' AND m.attempts<2))
+                """, (receipt['chat_id'], receipt['message_id'], receipt['intent_id'],
+                      receipt['replay_key'])).fetchone()
+                if row is None:
+                    return False
+                rows.append(row)
+            self.connection.executemany("""UPDATE messages SET decision='classifying', attempts=attempts+1
+                WHERE chat_id=? AND message_id=? AND decision='queued'""",
+                [(row['chat_id'], row['message_id']) for row in rows])
+            return True
 
     def queued_messages(self):
         with self._lock:
             rows = self.connection.execute(
-                "SELECT * FROM messages WHERE decision='queued' ORDER BY received_at, chat_id, message_id"
+                "SELECT * FROM messages WHERE decision='queued' AND NOT "
+                + recovery_message_owner_sql("messages")
+                + " ORDER BY received_at, chat_id, message_id"
             ).fetchall()
         return [_to_message(row) for row in rows]
 
-    def reserve_github_call(self, message, limit) -> bool:
+    def reserve_github_call(self, message, limit, *, intent_id=None, body_receipt=None) -> bool:
         """Atomically commit quota consumption immediately before the HTTP call.
 
         For a message that belongs to a topic group (12.9) the reservation is taken for that
@@ -412,6 +470,24 @@ class Store(FollowupStoreMixin, TopicStoreMixin, AutonomyStoreMixin):
                 row = self.connection.execute(
                     "SELECT case_key, group_key FROM messages WHERE chat_id = ? AND message_id = ?",
                     (message.chat_id, message.message_id)).fetchone()
+                if intent_id is not None:
+                    from .rules_creation_store import encode_receipt
+                    from .rules_pending_store import _creation_effect_proof
+                    intent = self.connection.execute('SELECT * FROM rules_creation_intents WHERE intent_id=?',
+                                                     (intent_id,)).fetchone()
+                    if intent is None or intent['state'] != 'posting' or intent['write_kind'] != 'create':
+                        self.connection.rollback()
+                        return False
+                    _creation_effect_proof(self.connection, intent)
+                    owned = row is not None and row["case_key"] is not None and row["group_key"] is not None
+                    if not owned or body_receipt is None or self.connection.execute("""UPDATE rules_creation_intents
+                        SET body_receipt=? WHERE intent_id=? AND state='posting' AND write_kind='create'
+                          AND body_receipt IS NULL AND issue_receipt IS NULL AND notice_receipt IS NULL
+                          AND source_chat_id=? AND anchor_message_id=? AND case_key=? AND group_key=?""",
+                        (encode_receipt(body_receipt), intent_id, message.chat_id, message.message_id,
+                         row["case_key"], row["group_key"])).rowcount != 1:
+                        self.connection.rollback()
+                        return False
                 if row is not None and row["group_key"] is not None:
                     claimed = self.connection.execute("""
                         UPDATE groups SET github_called_at=?, status='analyzing'
@@ -435,9 +511,13 @@ class Store(FollowupStoreMixin, TopicStoreMixin, AutonomyStoreMixin):
                 cursor = self.connection.execute("""
                     UPDATE messages SET decision='pending', github_called_at=?
                     WHERE chat_id=? AND message_id=? AND decision IN ('classifying', 'in_case')
+                      AND github_called_at IS NULL
                 """, (now, message.chat_id, message.message_id))
+                if cursor.rowcount != 1:
+                    self.connection.rollback()
+                    return False
                 self.connection.commit()
-                return cursor.rowcount == 1
+                return True
             except Exception:
                 self.connection.rollback()
                 raise
@@ -445,28 +525,38 @@ class Store(FollowupStoreMixin, TopicStoreMixin, AutonomyStoreMixin):
     def finish(self, message, result):
         """Store a result on a message. A terminal result also settles the rest of its group
         (12.9; messages and group row) or, for a message of a case without groups, the case."""
+        with self._lock, self.connection:
+            self._finish_message_sql(message, result)
+
+    def _finish_message_sql(self, message, result):
+        from .rules_creation_store import consume_deferred, deferred_message
+
         classification = result.classification
         fields = ((classification.type, classification.confidence, classification.title,
                    classification.summary, classification.priority)
                   if classification is not None else (None,) * 5)
-        with self._lock, self.connection:
-            self.connection.execute("""
-                UPDATE messages SET tier = ?, type = ?, confidence = ?, title = ?,
-                summary = ?, priority = ?, decision = ?, issue_number = ?, issue_url = ?,
-                error = ?, processed_at = ?, latency_ms = ?, reason = ?, model_reason = ?
-                WHERE chat_id = ? AND message_id = ?
-            """, (result.tier, *fields, result.decision, result.issue_number, result.issue_url,
-                  result.error, self.clock().isoformat(), result.latency_ms, result.reason,
-                  result.model_reason, message.chat_id, message.message_id))
-            row = self.connection.execute(
-                "SELECT case_key, group_key FROM messages WHERE chat_id = ? AND message_id = ?",
-                (message.chat_id, message.message_id)).fetchone()
-            if row is not None and result.decision in TERMINAL_DECISIONS:
-                if row["group_key"] is not None:
-                    self._finish_group(row["group_key"], message, result, fields)
-                elif row["case_key"] is not None:
-                    self._finish_case(row["case_key"], message, result, fields)
-                self.project_topics(message.chat_id, row["case_key"])
+        self.connection.execute("""
+            UPDATE messages SET tier = ?, type = ?, confidence = ?, title = ?,
+            summary = ?, priority = ?, decision = ?, issue_number = ?, issue_url = ?,
+            error = ?, processed_at = ?, latency_ms = ?, reason = ?, model_reason = ?
+            WHERE chat_id = ? AND message_id = ?
+        """, (result.tier, *fields, result.decision, result.issue_number, result.issue_url,
+              result.error, self.clock().isoformat(), result.latency_ms, result.reason,
+              result.model_reason, message.chat_id, message.message_id))
+        receipt = deferred_message(self.connection, message.chat_id, message.message_id)
+        if receipt is not None and receipt['state'] == 'released':
+            if not consume_deferred(self.connection, message.chat_id, message.message_id,
+                                    receipt['replay_key'], disposition='intake_decision'):
+                raise ValueError('creation replay receipt changed')
+        row = self.connection.execute(
+            "SELECT case_key, group_key FROM messages WHERE chat_id = ? AND message_id = ?",
+            (message.chat_id, message.message_id)).fetchone()
+        if row is not None and result.decision in TERMINAL_DECISIONS:
+            if row["group_key"] is not None:
+                self._finish_group(row["group_key"], message, result, fields)
+            elif row["case_key"] is not None:
+                self._finish_case(row["case_key"], message, result, fields)
+            self.project_topics(message.chat_id, row["case_key"])
 
     def _finish_group(self, group_key, message, result, fields):
         """Close one topic group and mirror its outcome onto the group's unfinished messages."""
@@ -587,9 +677,13 @@ class Store(FollowupStoreMixin, TopicStoreMixin, AutonomyStoreMixin):
 
     def _recover_cases(self):
         """Never call GitHub twice for a case; re-analyze only when no call was made."""
-        rows = self.connection.execute(
-            "SELECT case_key, github_called_at, attempts FROM cases WHERE status='analyzing'"
-        ).fetchall()
+        owner = recovery_message_owner_sql("m")
+        rows = self.connection.execute(f"""
+            SELECT case_key, github_called_at, attempts FROM cases AS c WHERE status='analyzing'
+              AND NOT EXISTS (SELECT 1 FROM rules_creation_intents i
+                  WHERE i.case_key=c.case_key AND i.state IN {ACTIVE_STATES_SQL})
+              AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.case_key=c.case_key AND {owner})
+        """).fetchall()
         for row in rows:
             if row["github_called_at"] is not None:
                 self._mark_case_error(row["case_key"], GITHUB_AMBIGUOUS_ERROR + " (Interrupted)")
@@ -805,54 +899,60 @@ class Store(FollowupStoreMixin, TopicStoreMixin, AutonomyStoreMixin):
     def reconcile(self, case_key) -> Reconciliation:
         """Tally one window and store the result (12.9); the status says whether it may be `done`."""
         with self._lock, self.connection:
-            row = self.connection.execute("""
-                SELECT COUNT(*) AS received,
-                       COALESCE(SUM(decision IN ('issue', 'dry_run_issue')), 0) AS issue,
-                       COALESCE(SUM(decision = 'noise'), 0) AS noise,
-                       COALESCE(SUM(decision = 'chat'), 0) AS chat,
-                       COALESCE(SUM(decision = 'pending_review'), 0) AS pending_review,
-                       COALESCE(SUM(decision IN ('needs_human', 'dry_run_needs_human')), 0) AS needs_human,
-                       COALESCE(SUM(decision IN ('error', 'rate_limited')), 0) AS failed
-                FROM messages WHERE case_key = ?
-            """, (case_key,)).fetchone()
-            groups = self.connection.execute("""
-                SELECT COUNT(*) AS total, COALESCE(SUM(issue_number IS NOT NULL), 0) AS created
-                FROM groups WHERE case_key = ?
-            """, (case_key,)).fetchone()
-            value = Reconciliation(case_key, row["received"], row["issue"], row["noise"],
-                                   row["needs_human"], row["failed"], groups["total"],
-                                   groups["created"], "pending", row["chat"], row["pending_review"])
-            value = replace(value, status="done" if value.balanced and not value.failed else "error")
-            self.connection.execute("""
-                INSERT OR REPLACE INTO reconciliation
-                (case_key, received, issue, noise, needs_human, failed, groups, issues_created,
-                 balanced, status, checked_at, chat, pending_review)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (case_key, value.received, value.issue, value.noise, value.needs_human, value.failed,
-                  value.groups, value.issues_created, int(value.balanced), value.status,
-                  self.clock().isoformat(), value.chat, value.pending_review))
-            return value
+            return self._reconcile_sql(case_key)
+
+    def _reconcile_sql(self, case_key):
+        row = self.connection.execute("""
+            SELECT COUNT(*) AS received,
+                   COALESCE(SUM(decision IN ('issue', 'dry_run_issue')), 0) AS issue,
+                   COALESCE(SUM(decision = 'noise'), 0) AS noise,
+                   COALESCE(SUM(decision = 'chat'), 0) AS chat,
+                   COALESCE(SUM(decision = 'pending_review'), 0) AS pending_review,
+                   COALESCE(SUM(decision IN ('needs_human', 'dry_run_needs_human')), 0) AS needs_human,
+                   COALESCE(SUM(decision IN ('error', 'rate_limited')), 0) AS failed
+            FROM messages WHERE case_key = ?
+        """, (case_key,)).fetchone()
+        groups = self.connection.execute("""
+            SELECT COUNT(*) AS total, COALESCE(SUM(issue_number IS NOT NULL), 0) AS created
+            FROM groups WHERE case_key = ?
+        """, (case_key,)).fetchone()
+        value = Reconciliation(case_key, row["received"], row["issue"], row["noise"],
+                               row["needs_human"], row["failed"], groups["total"],
+                               groups["created"], "pending", row["chat"], row["pending_review"])
+        value = replace(value, status="done" if value.balanced and not value.failed else "error")
+        self.connection.execute("""
+            INSERT OR REPLACE INTO reconciliation
+            (case_key, received, issue, noise, needs_human, failed, groups, issues_created,
+             balanced, status, checked_at, chat, pending_review)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (case_key, value.received, value.issue, value.noise, value.needs_human, value.failed,
+              value.groups, value.issues_created, int(value.balanced), value.status,
+              self.clock().isoformat(), value.chat, value.pending_review))
+        return value
 
     def close_case(self, case_key, result, latency_ms) -> Reconciliation:
         """Close a window after all its groups ran: `done`/`noise` only when the tally balances."""
-        value = self.reconcile(case_key)
         with self._lock, self.connection:
-            if value.status != "done":
-                status = "error"
-                error = result.error or RECONCILIATION_ERROR
-            else:
-                # No issue to follow up on: such a window stays closed to late "follow-up" messages.
-                status = result.decision if result.decision in NO_TICKET_DECISIONS else "done"
-                error = None
-            self.connection.execute("""
-                UPDATE cases SET status = ?, decision = ?, issue_number = ?, issue_url = ?,
-                error = ?, closed_at = ? WHERE case_key = ?
-            """, (status, result.decision, result.issue_number, result.issue_url, error,
-                  self.clock().isoformat(), case_key))
-            self.connection.execute("""
-                UPDATE messages SET latency_ms = ?
-                WHERE case_key = ? AND decision NOT IN ('error', 'followup', 'in_case', 'queued')
-            """, (latency_ms, case_key))
+            return self._close_case_sql(case_key, result, latency_ms)
+
+    def _close_case_sql(self, case_key, result, latency_ms):
+        value = self._reconcile_sql(case_key)
+        if value.status != "done":
+            status = "error"
+            error = result.error or RECONCILIATION_ERROR
+        else:
+            # No issue to follow up on: such a window stays closed to late "follow-up" messages.
+            status = result.decision if result.decision in NO_TICKET_DECISIONS else "done"
+            error = None
+        self.connection.execute("""
+            UPDATE cases SET status = ?, decision = ?, issue_number = ?, issue_url = ?,
+            error = ?, closed_at = ? WHERE case_key = ?
+        """, (status, result.decision, result.issue_number, result.issue_url, error,
+              self.clock().isoformat(), case_key))
+        self.connection.execute("""
+            UPDATE messages SET latency_ms = ?
+            WHERE case_key = ? AND decision NOT IN ('error', 'followup', 'in_case', 'queued')
+        """, (latency_ms, case_key))
         return replace(value, status=status)
 
     def due_cases(self, now, window_minutes, max_messages):
@@ -868,7 +968,7 @@ class Store(FollowupStoreMixin, TopicStoreMixin, AutonomyStoreMixin):
     # ---- attachment quota (Assistant definition 12.8) ----------------------------------
 
     def reserve_attachment_call(self, case_key, message_id, asset_name, limit, *, chat_id=None):
-        """Commit one `gh release upload` before it runs; return its row id or None."""
+        """Commit one attachment write before it runs; return its row id or None."""
         with self._lock:
             try:
                 self.connection.execute("BEGIN IMMEDIATE")

@@ -1,8 +1,8 @@
 # Telegram triage → GitHub ticket — Rulebook
 
-**Version**: v1.1.2 · **Updated**: 2026-10-29 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Author**: Claude · **Baseline code**: `d8accc8`
+**Version**: v1.2.0 · **Updated**: 2026-12-05 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Author**: Claude / Codex · **Baseline code**: `d8accc8`
 
-**Status**: Bản chi tiết hóa, dạng kiểm được, của [Business DOCS](telegram-triage-noissue_business_261015_v1.0.0.md) v1.8.2. Không thêm quy tắc mới. Nếu một dòng ở đây khác Business DOCS, **Business DOCS thắng**; báo lại chỗ lệch. Bối cảnh, thuật ngữ và quy trình bàn giao: [Overview](../00-master/telegram-triage-noissue_overview_261027_v1.0.0.md).
+**Status**: Bản chi tiết hóa, dạng kiểm được, của [Business DOCS](telegram-triage-noissue_business_261015_v1.0.0.md). Không thêm quy tắc mới. Nếu một dòng ở đây khác Business DOCS, **Business DOCS thắng**; báo lại chỗ lệch. Bối cảnh, thuật ngữ và quy trình bàn giao: [Overview](../00-master/telegram-triage-noissue_overview_261027_v1.0.0.md).
 
 ## 0. Cách đọc
 
@@ -20,7 +20,7 @@
 | P-3 | Không biết thì hỏi hoặc giữ pending. MUST NOT đoán phạm vi, môi trường, nguyên nhân, bước tái hiện, assignee, deadline. |
 | P-4 | Side effect (tạo issue, comment, upload, notice) **tối đa một lần**. Kết quả không rõ ⇒ dừng, không làm lại. |
 | P-5 | Xác nhận của người dùng > giả thuyết model. Giữ provenance (ai nói, tin nào). |
-| P-6 | Không lưu/log/đưa vào issue: private reasoning, session, key, bio, toàn văn prompt. |
+| P-6 | Không lưu/log/đưa vào issue private reasoning, session, khóa của runtime, bio hay toàn văn prompt. Phần trích tin gốc áp quyền riêng ở TG-31. |
 | P-7 | Owner là AlexChu. Agent không đổi owner của state/journal. |
 
 ## 2. Nhận và lưu tin (TG-01, TG-02)
@@ -221,8 +221,10 @@ Code áp theo **đúng thứ tự** sau, bước đầu tiên khớp thì dừng
 | TG-25.1 | MUST NOT giữ lock SQLite trong lúc chờ model/Telegram/GitHub. | `store.py` |
 | TG-25.2 | Người dùng im lặng **không** phải là đồng ý. | — |
 | TG-31.1 | Repo và nhãn cố định bởi config/code. Nhãn hợp lệ: `bug, feature, question, task, feedback, triage, needs-human, source:telegram`. | `models.py:LABELS`, `github_issues.py` |
-| TG-31.2 | MUST redact email và số điện thoại trong quote; sanitize chống mention/link/reference/Markdown injection, trừ ngoại lệ dòng link nguồn do code dựng ở TG-31.3. | `issue_format.py` |
-| TG-31.3 | Theo Owner 2026-10-29, code dựng link nguồn http/https hợp lệ (không userinfo, host IDNA, tối đa 2000 ký tự), loại trùng tối đa 10; link chứa email/phone vẫn đầy đủ và click được, display được sanitize. Link github.com được click và có thể tạo cross-reference; ngoại lệ này chỉ áp dụng cho dòng link nguồn do code dựng. Quote vẫn redact email/phone và vô hiệu hóa link/reference. Link tính là evidence bug, nên không hỏi evidence tự động nếu chỉ có link. | `issue_format.py:source_links` |
+| TG-31.2 | MUST sanitize chống mention/link/reference/Markdown injection. Đường thông thường che email/số điện thoại trong quote. Ở đường tạo ticket dùng bộ kiểm xuất bản W2-B, title, tóm tắt, dữ kiện có cấu trúc và quote công khai được lọc trước khi rút ngắn. N9 dùng renderer và bộ lọc cũ ngay cả khi bật repro. | `issue_format.py:format_issue`, `rules_intake.py:_create_related_episode_inner` |
+| TG-31.3 | Code dựng tối đa 10 link nguồn HTTP/HTTPS hợp lệ, không userinfo, host IDNA, mỗi link tối đa 2.000 ký tự. Đường thông thường, gồm N9, giữ email/số điện thoại ở đích dòng link do code dựng và có thể tạo cross-reference GitHub. Đường tạo dùng bộ kiểm W2-B chỉ giữ link qua bộ lọc an toàn. Link trong quote bị vô hiệu hóa. Link nguồn hợp lệ tính là evidence bug. | `issue_format.py:source_links`, `redact_public_ticket_text` |
+| TG-31.4 | O10 chỉ giữ nguyên văn phần trích tin gốc khi khởi động và lúc render đều xác minh đúng `PersonalProjectJob/telegram-agent` (ID `1411467012`) private, với người xem đã được Owner xác minh. Quote vẫn qua xử lý Markdown. Nếu check thất bại thì dùng quote đã che. | `GitHubIssues.private_creation_destination_verified`, `Pipeline.private_creation_chat_allowed` |
+| TG-31.5 | Trong đường tạo TG-34, phê duyệt tệp gốc và Evidence từ code đã lọc theo O9/O11 chỉ áp dụng cho đúng `PersonalProjectJob/telegram-agent`, độc lập với visibility. Repo khác nhận Evidence tổng hợp. Đường đính kèm cũ, gồm N9, giữ điều kiện riêng. Trước khi ghi comment Evidence cập nhật, MUST xác minh đúng repo đã duyệt đang private. Các kênh model/log giữ điều kiện TG-30/TG-32. | `attachments.py:creation_source_evidence_allowed`, `rules_creation_flow.py:_issue_plan`, `code_repro_comments.py:CommentWorker._publish` |
 | TG-32.1 | Quota issue (`max_issues_per_hour`, mặc định 20) tính mọi lần tạo, kể cả sibling và outcome không rõ. Comment không tính. Upload có quota riêng. | `github_issues.py` |
 | TG-32.2 | Dry-run: không ghi GitHub, không upload, không gửi notice text; được tải/validate và thả ❤. | `pipeline.py` |
 | TG-32.3 | Log và usage MUST NOT chứa nội dung tin. Usage giữ 90 ngày. | `store.py:USAGE_RETENTION_DAYS`, `usage.py` |
@@ -247,6 +249,19 @@ Code áp theo **đúng thứ tự** sau, bước đầu tiên khớp thì dừng
 Sửa lại body ticket hiện có MUST dùng `format_issue` qua `scripts/reformat-telegram-issue.py` (TG-27), không viết Markdown tay.
 
 Soạn ticket hoặc comment thủ công (người hoặc Agent) MUST theo [hướng dẫn template](../templates/github-ticket/README.md). Runtime đọc layout và wording từ bộ template đóng gói; code giữ marker, title, nhãn, sanitization, liên kết và logic theo TG-31/TG-33. Reformat dùng cùng release và so sánh fingerprint.
+
+### 9.2 Tái hiện bug/task trên source code (TG-34)
+
+| ID | Rule | Thực thi |
+|---|---|---|
+| TG-34.1 | Khi bật trong rules mode, chỉ bug/task READY đúng nguồn được ghi lượt tái hiện. Tại lần ghi đầu chỉ giữ quyền xử lý và job. Restart tiếp tục đúng nhóm có chủ. Sibling không phải đợi. Recurrence N9 theo đường ticket liên quan hiện hành, không có Evidence/Status Code Repro. | `rules_creation_flow.py:park_ready_creation`, `resume_creation` |
+| TG-34.2 | Tái hiện chỉ đọc code theo nền tảng và SHA đã ghim. MUST dùng Knowledge MCP đã xác minh hoặc pack đã duyệt đúng SHA và digest. Lỗi kỹ thuật ở create dùng Evidence “Chưa tái hiện được trên code” nếu qua guard tạo. | `code_repro.py:ReproWorker`, `code_repro_knowledge.py:load_knowledge` |
+| TG-34.3 | T4 chỉ chốt khi issue, mapping và notice có proof. E yêu cầu chưa giữ lượt REST POST issue, chưa có proof issue và không có upload chưa rõ. E chỉ gửi vào ops câu “Mình chưa thể tạo ticket cho nội dung này. Nhờ anh/chị phụ trách kiểm tra tin gốc và xử lý giúp mình.” MUST NOT gửi notice riêng về Evidence hoặc reset lượt ghi chưa rõ. | `rules_creation_flow.py`, `group-replies.md:notice.creation_escalated` |
+| TG-34.4 | Upcoming chỉ dùng trong đúng chat/repo và theo thứ tự nguồn. Chỉ nhóm chọn APPEND đã được kiểm mới chờ, chưa cấp số issue trước T4. Replay sau T4 kiểm lại đích. E trả tin về intake. Recent của issue tạo qua intent tính 10 phút từ chốt T4, ticket cũ áp TG-18. | `recent_tickets.py:candidates`, `upcoming_replay_target`, `rules_pending_store.py` |
+| TG-34.5 | Evidence tối đa 16 KiB UTF-8, ba đoạn trích × 15 dòng, body tối đa 65.536 ký tự. MUST NOT cắt phần trích tin gốc O10 để ghi body quá dài. Chốt SHA của body và khối Evidence thực đăng. Refresh/reformat giữ nguyên bytes của khối đã chứng minh hoặc dừng trước PATCH. | `evidence_format.py`, `published_evidence.py:prove_snapshot`, `followups.py` |
+| TG-34.6 | Chỉ APPEND có comment nghiệp vụ, mapping, notice và lượt tạo đã chứng minh mới xếp followup. Chỉ kết quả có điểm mới so với lần công bố cuối mới có comment. Reserve một lần, đối soát đúng đích bằng marker/author/SHA. Ambiguous chặn riêng case đó. | `code_repro_store.py:enqueue_proven_append`, `code_repro_comments.py:CommentWorker` |
+| TG-34.7 | Khi bật board, chỉ đặt Status sau T4 theo kết luận và độ tin cậy. Define → Todo cần receipt Define do bot đặt và đọc lại trước/sau mutation. Phải giữ Status của người xử lý và đối soát khi chưa rõ. | `code_repro_board.py:BoardWorker` |
+| TG-34.8 | P3/P4 chưa GO. Canary chỉ dùng SotaThao #1 private khi Owner cấp scope riêng. Dry-run Code Repro không ghi GitHub, gửi notice hay đồng bộ Git. P3 đặt `source_reactions=false`. Source fingerprint bao gồm catalog đóng gói. Digest override là căn cứ cấu hình riêng. | [QA P3](../03-qa/code-repro-noissue_qa_261205_v1.0.0.md) |
 
 ## 10. Phản hồi trong Telegram (TG-11, TG-13, TG-26, TG-28, TG-29)
 
@@ -341,7 +356,7 @@ ID tin là giả lập.
 5. Nối vào ticket cũ khi không có Reply thật.
 6. Viết body issue bằng tay khi sửa ticket.
 7. Khởi tạo `Store` trên DB live; sửa DB tay.
-8. Lưu/log/đưa vào issue private reasoning, session, key, bio, nội dung tin trong log.
+8. Lưu/log/đưa vào issue private reasoning, session, khóa của runtime hoặc bio. Nội dung tin không vào log. Phần trích trong ticket theo TG-31.
 9. Đoán giới tính xưng hô; đòi hoặc tái hiện mật khẩu.
 10. Commit, push, deploy, đổi config/consent khi Owner chưa yêu cầu.
 11. Coi hash khớp, `planned`/`reserved`, hay đọc code là bằng chứng PASS.
@@ -359,6 +374,7 @@ ID tin là giả lập.
 
 | Version | Ngày giờ (Asia/Saigon) | Tác giả | Thay đổi |
 |---|---|---|---|
+| v1.2.0 | 2026-12-05 13:52 | Codex / owner AlexChu | Chi tiết TG-34, biên xuất bản TG-31 và gate QA P3 theo Business DOCS. |
 | v1.1.2 | 2026-10-29 | Codex / owner AlexChu | Đồng bộ quyết định Owner về link GitHub và email/phone trong link nguồn. |
 | v1.1.1 | 2026-10-29 | Codex / owner AlexChu | Đồng bộ TG-31: link nguồn an toàn trong evidence. |
 | v1.1.0 | 2026-10-28 | Codex / owner AlexChu | Đồng bộ TG-33, mẫu đóng gói và fingerprint. |

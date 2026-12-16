@@ -1,0 +1,898 @@
+{
+  "pin": "00496d2b36d362b6129697ec5411871a7d2db070",
+  "entries": {
+    "src/app/LoadingScreen.tsx": {
+      "kind": "shared",
+      "owners": [
+        "auth-login",
+        "community-feed",
+        "community-shell",
+        "customer-ai-assistant",
+        "customer-apps",
+        "customer-messages",
+        "member-apps",
+        "member-messages",
+        "taxiq-owner",
+        "taxiq-staff",
+        "touchpoints-qr-nfc"
+      ],
+      "blob": "aeb950f2a04b35463c0ba28d3239a819a6c9c347"
+    },
+    "src/app/SimulationPanel.tsx": {
+      "kind": "no-entry",
+      "owners": [],
+      "blob": "a43131757bfe5094837fe1d32e89df74df3a81f2"
+    },
+    "src/components/CustomSelect.tsx": {
+      "kind": "shared",
+      "owners": [
+        "direct-payments-activity",
+        "merchant-onboarding",
+        "merchant-staff-management",
+        "reviews",
+        "service-applications-a2p",
+        "staff-earnings-payments",
+        "support-legal",
+        "tips-payouts",
+        "touchpoints-qr-nfc"
+      ],
+      "blob": "64e88f7250c1af97b5babf6981b1ecad0cf2da57"
+    },
+    "src/components/community/audience/AudiencePicker.tsx": {
+      "kind": "shared",
+      "owners": [
+        "community-friends-profile",
+        "community-live"
+      ],
+      "blob": "549a0e5cb137ad1975b0e3c8328ccad0c8500242"
+    },
+    "src/components/community/music/MusicLibrary.tsx": {
+      "kind": "module",
+      "owners": [
+        "community-feed"
+      ],
+      "blob": "3d60c3b6dfe26a4703000180c30ecf1e23e1ea47"
+    },
+    "src/components/community/notes/NoteSheet.tsx": {
+      "kind": "shared",
+      "owners": [
+        "community-chat",
+        "customer-messages",
+        "member-messages"
+      ],
+      "blob": "41827f48475096374837e00e57b72d154faff2df"
+    },
+    "src/components/community/notes/NotesRow.tsx": {
+      "kind": "shared",
+      "owners": [
+        "community-chat",
+        "customer-messages",
+        "member-messages"
+      ],
+      "blob": "dc71d17383fd98d93e127a2a04d7e703f961ecb8"
+    },
+    "src/components/community/profile/edit/AboutFormShell.tsx": {
+      "kind": "module",
+      "owners": [
+        "community-friends-profile"
+      ],
+      "blob": "14b42f6572765b1864fad41f1a26e6077e094b1d"
+    },
+    "src/components/community/profile/edit/AboutRow.tsx": {
+      "kind": "module",
+      "owners": [
+        "community-friends-profile"
+      ],
+      "blob": "fc4c474f385a9fd3ae0264163ecff150db9e3426"
+    },
+    "src/components/community/profile/edit/AboutSection.tsx": {
+      "kind": "module",
+      "owners": [
+        "community-friends-profile"
+      ],
+      "blob": "e4abc9880cd9e17e580798e5a2de53d4d071a4b3"
+    },
+    "src/components/community/profile/edit/AccountSection.tsx": {
+      "kind": "module",
+      "owners": [
+        "community-friends-profile"
+      ],
+      "blob": "d3b591395b772ab5d45ab397dc7a50a2ed9988ab"
+    },
+    "src/components/community/profile/edit/AreaRow.tsx": {
+      "kind": "module",
+      "owners": [
+        "community-friends-profile"
+      ],
+      "blob": "d50ef3458b832c0cff2188befd920533ca8fe7f9"
+    },
+    "src/components/community/profile/edit/AudienceButton.tsx": {
+      "kind": "module",
+      "owners": [
+        "community-friends-profile"
+      ],
+      "blob": "b484bf307b5d80519a58e6bde6759dec80b63911"
+    },
+    "src/components/community/profile/edit/BioForm.tsx": {
+      "kind": "module",
+      "owners": [
+        "community-friends-profile"
+      ],
+      "blob": "a7199f1e72eccdeb8416788d87cb9a6f6c0d829a"
+    },
+    "src/components/community/profile/edit/BirthdayForm.tsx": {
+      "kind": "module",
+      "owners": [
+        "community-friends-profile"
+      ],
+      "blob": "3098fec45bc867964947a4484d9a43c483e45567"
+    },
+    "src/components/community/profile/edit/ContactSection.tsx": {
+      "kind": "module",
+      "owners": [
+        "community-friends-profile"
+      ],
+      "blob": "a5681a90034f3599a34683ee83f4a07e37482f66"
+    },
+    "src/components/community/profile/edit/EditAboutSections.tsx": {
+      "kind": "module",
+      "owners": [
+        "community-friends-profile"
+      ],
+      "blob": "48100b505f584fe8ad139d35a397b2a77caecda6"
+    },
+    "src/components/community/profile/edit/EducationForm.tsx": {
+      "kind": "module",
+      "owners": [
+        "community-friends-profile"
+      ],
+      "blob": "6efff77d6b7559e621b866ff9eacc4d0c2b3764f"
+    },
+    "src/components/community/profile/edit/LinkForm.tsx": {
+      "kind": "module",
+      "owners": [
+        "community-friends-profile"
+      ],
+      "blob": "0487b1531b4e5ad3690fa2d153c8eb0592a2e19c"
+    },
+    "src/components/community/profile/edit/NameForm.tsx": {
+      "kind": "module",
+      "owners": [
+        "community-friends-profile"
+      ],
+      "blob": "610379395df1630e472253a3da02f51ed86ef37c"
+    },
+    "src/components/community/profile/edit/PhoneForm.tsx": {
+      "kind": "module",
+      "owners": [
+        "community-friends-profile"
+      ],
+      "blob": "28cee2812d511be985e764847576e6b9634549d7"
+    },
+    "src/components/community/profile/edit/ProfileAudienceDialog.tsx": {
+      "kind": "module",
+      "owners": [
+        "community-friends-profile"
+      ],
+      "blob": "037c042f02f7f5f6ab573454357b5c68408cd84f"
+    },
+    "src/components/community/profile/edit/ProfilePhotosEditor.tsx": {
+      "kind": "module",
+      "owners": [
+        "community-friends-profile"
+      ],
+      "blob": "eca386581618f1533452d2c9c205d1b8eed211cf"
+    },
+    "src/components/community/profile/edit/RelationshipForm.tsx": {
+      "kind": "module",
+      "owners": [
+        "community-friends-profile"
+      ],
+      "blob": "8ab9016d972fc4a1b3e217c3515aa17c3b161ea4"
+    },
+    "src/components/community/profile/edit/SavedAudienceButton.tsx": {
+      "kind": "module",
+      "owners": [
+        "community-friends-profile"
+      ],
+      "blob": "ad9b3e651d36abbfc62ed09a4e1b63d5bf049572"
+    },
+    "src/components/community/profile/edit/WorkForm.tsx": {
+      "kind": "module",
+      "owners": [
+        "community-friends-profile"
+      ],
+      "blob": "4aa74a464aefff7fe4af9f2830bcde1f0ca5d687"
+    },
+    "src/components/dashboard/routes/index.tsx": {
+      "kind": "global",
+      "owners": [
+        "dashboard-shell"
+      ],
+      "blob": "92ab9b7769bd3d7f3568140aed6fdd4c208fa2e6"
+    },
+    "src/components/dashboard/views/AddSelfAsStaffButton.tsx": {
+      "kind": "module",
+      "owners": [
+        "merchant-staff-management"
+      ],
+      "blob": "5bb70f84ab8655f04d765fcbc78ca1c6837d7900"
+    },
+    "src/components/dashboard/views/NewsLibraryPdfPreviewModal.test.tsx": {
+      "kind": "test",
+      "owners": [
+        "community-blog-news"
+      ],
+      "blob": "88cf5bf8faa71bfec0c1706059e0d52171e07902"
+    },
+    "src/components/dashboard/views/NewsLibraryView.test.tsx": {
+      "kind": "test",
+      "owners": [
+        "community-blog-news"
+      ],
+      "blob": "46131376c18fa6f4c92bac3a6c8f9403e8c1cc09"
+    },
+    "src/components/dashboard/views/VoiceKnowledgePanel.test.tsx": {
+      "kind": "test",
+      "owners": [
+        "ai-hub-voice"
+      ],
+      "blob": "9cc79b82d8707bea472594d6f23add4d2a512934"
+    },
+    "src/components/dashboard/views/pos/ListingEditSuggestionsCard.tsx": {
+      "kind": "module",
+      "owners": [
+        "pos-salon-settings"
+      ],
+      "blob": "a2c02404ae2d0d243adea85ebd72118c00a8bc1d"
+    },
+    "src/components/dashboard/views/pos/PosCheckoutSuccessView.test.tsx": {
+      "kind": "test",
+      "owners": [
+        "pos-tickets-checkout"
+      ],
+      "blob": "350fb710ca3d1ca3bcadc5d4022a751554cb1257"
+    },
+    "src/components/dashboard/views/pos/PosGiftCardDevSimulator.tsx": {
+      "kind": "dev",
+      "owners": [
+        "pos-gift-card"
+      ],
+      "blob": "51d606eb70e959c4a3a83254bf90cff05c4c2673"
+    },
+    "src/components/dashboard/views/pos/PosGiftCardIssueStatus.tsx": {
+      "kind": "module",
+      "owners": [
+        "pos-gift-card"
+      ],
+      "blob": "80e9f34212bb854c8fe3193e2e243da6df8710d5"
+    },
+    "src/components/dashboard/views/pos/PosGiftCardPinDialog.tsx": {
+      "kind": "module",
+      "owners": [
+        "pos-tickets-checkout"
+      ],
+      "blob": "b44836067f6e7619cd48d2dbdf284d16209feee1"
+    },
+    "src/components/dashboard/views/pos/PosGiftCardSaleLine.tsx": {
+      "kind": "module",
+      "owners": [
+        "pos-tickets-checkout"
+      ],
+      "blob": "63dfb6673f6d370e4b308ac916a2bd265e60d54b"
+    },
+    "src/components/dashboard/views/pos/PosPaymentMethodsFeesView.test.tsx": {
+      "kind": "test",
+      "owners": [
+        "pos-card-payments-refunds"
+      ],
+      "blob": "43b08cb094a5180b055aa156d724b69d89d9ecdb"
+    },
+    "src/components/dashboard/views/pos/PosSettingsTabs.tsx": {
+      "kind": "shared",
+      "owners": [
+        "pos-salon-settings",
+        "restaurant-management"
+      ],
+      "blob": "36dfa476f2a0181c3b61396ab459a609b4a297a4"
+    },
+    "src/components/dashboard/views/pos/PosStaffScheduleEditor.tsx": {
+      "kind": "module",
+      "owners": [
+        "pos-salon-settings"
+      ],
+      "blob": "3cda21b70480e77ce4e319241102f6377bc26e0c"
+    },
+    "src/components/dashboard/views/pos/PosStaffScheduleReviewQueue.tsx": {
+      "kind": "module",
+      "owners": [
+        "pos-salon-settings"
+      ],
+      "blob": "47657d3879b2877c13b160debf996652dff6d46c"
+    },
+    "src/components/dashboard/views/pos/PosStaffScheduleSecondaryTabs.tsx": {
+      "kind": "module",
+      "owners": [
+        "pos-salon-settings"
+      ],
+      "blob": "9b8e6ea67a5e181a7dddad9d0a12e0a66ae4a281"
+    },
+    "src/components/dashboard/views/pos/PosStaffScheduleWorkspace.tsx": {
+      "kind": "module",
+      "owners": [
+        "pos-salon-settings"
+      ],
+      "blob": "83d67683b50f91056067cb5d31ff57e04c5d1db4"
+    },
+    "src/components/dashboard/views/pos/ScheduleSlotChanges.tsx": {
+      "kind": "module",
+      "owners": [
+        "pos-salon-settings"
+      ],
+      "blob": "a370eb31f651a65fe092b409785245c158f26f2d"
+    },
+    "src/components/dashboard/views/pos/modals/PosGiftCardSalePriceDialog.tsx": {
+      "kind": "module",
+      "owners": [
+        "pos-gift-card"
+      ],
+      "blob": "0245ac266d6cacd6897ff56a3d9b2fdbf173a91e"
+    },
+    "src/components/dashboard/views/pos/modals/PosStaffServicesModal.tsx": {
+      "kind": "module",
+      "owners": [
+        "pos-salon-settings"
+      ],
+      "blob": "6ff30a1d9864ef3f876df69fd6ccdbe7acd1e5bf"
+    },
+    "src/components/dashboard/views/pos/modals/StaffPinSection.tsx": {
+      "kind": "module",
+      "owners": [
+        "pos-staff-profiles"
+      ],
+      "blob": "48aeb2fcf4a63cc750e63cd1e11cc3a9b0d42a0b"
+    },
+    "src/components/dashboard/views/restaurant/RestaurantChimeToggle.tsx": {
+      "kind": "shared",
+      "owners": [
+        "restaurant-owner-stations",
+        "restaurant-staff-stations"
+      ],
+      "blob": "8097e207139fa8db4061eb1680ecea56cede1bef"
+    },
+    "src/components/dashboard/views/restaurant/RestaurantComingSoon.tsx": {
+      "kind": "no-entry",
+      "owners": [],
+      "blob": "24e5a0c4cf5c27c53953991f64dc7916fb8c1b4d"
+    },
+    "src/components/dashboard/views/restaurant/RestaurantNewWorkAnnouncer.tsx": {
+      "kind": "shared",
+      "owners": [
+        "restaurant-owner-stations",
+        "restaurant-staff-stations"
+      ],
+      "blob": "13889531ae37164ac3c874ff009ad3821b7e758b"
+    },
+    "src/components/dashboard/views/restaurant/RestaurantPageHeader.tsx": {
+      "kind": "shared",
+      "owners": [
+        "restaurant-management",
+        "restaurant-owner-stations",
+        "restaurant-staff-stations"
+      ],
+      "blob": "55e8a6ec9ab0d4dfeb8e72ea4c175dbfd0225acc"
+    },
+    "src/components/public/PublicBranchPicker.tsx": {
+      "kind": "shared",
+      "owners": [
+        "checkin-public",
+        "public-booking",
+        "public-website"
+      ],
+      "blob": "0751f571fca848a9f939023600efadb9415ec3f0"
+    },
+    "src/components/public/oneqr/RestaurantOneQrGuide.tsx": {
+      "kind": "module",
+      "owners": [
+        "oneqr-public-page"
+      ],
+      "blob": "a02aba8e4a0060898b8b938231d1ef9e4fbd5b1f"
+    },
+    "src/components/restaurantReceipt/RestaurantReceiptSheet.tsx": {
+      "kind": "shared",
+      "owners": [
+        "restaurant-guest",
+        "restaurant-owner-stations",
+        "restaurant-staff-stations"
+      ],
+      "blob": "78d45ab31384c2e971a5565395942141b54b3e27"
+    },
+    "src/components/role-switcher/RoleSwitcher.tsx": {
+      "kind": "shared",
+      "owners": [
+        "customer-loyalty-app",
+        "dashboard-shell",
+        "staff-dashboard-home"
+      ],
+      "blob": "15ffe85fb7cf7ef1c80733a7f6915bb1c09cfd94"
+    },
+    "src/components/settings/PosVerticalCard.tsx": {
+      "kind": "module",
+      "owners": [
+        "settings-profile-security"
+      ],
+      "blob": "f8120abd0812f2c36bbf54557e26b677e9a1e4bf"
+    },
+    "src/components/settings/PosVerticalSwitchDialog.tsx": {
+      "kind": "shared",
+      "owners": [
+        "dashboard-shell",
+        "homepage-public",
+        "settings-profile-security"
+      ],
+      "blob": "228e9192b61588f57f93408e34acace848d76a83"
+    },
+    "src/components/staffPin/MyStaffPinCard.tsx": {
+      "kind": "module",
+      "owners": [
+        "settings-profile-security"
+      ],
+      "blob": "990d46eff10e4ef5f3995548f2d584bd881dec4a"
+    },
+    "src/components/staffPin/StaffPinInput.tsx": {
+      "kind": "shared",
+      "owners": [
+        "pos-staff-profiles",
+        "restaurant-management",
+        "restaurant-owner-stations",
+        "restaurant-staff-stations",
+        "settings-profile-security"
+      ],
+      "blob": "8fe9218a1bf87f867d329fbd60eab18455a2f6bd"
+    },
+    "src/components/stickers/HouseStickerGroupTabs.tsx": {
+      "kind": "shared",
+      "owners": [
+        "community-chat",
+        "community-feed"
+      ],
+      "blob": "74cb3524c09a4c0264cbd19b6dadb6867cf14232"
+    },
+    "src/components/ui/CameraCapture.tsx": {
+      "kind": "shared",
+      "owners": [
+        "merchant-register",
+        "payout-methods"
+      ],
+      "blob": "6a3eaa98287ac047e9ecde62e7e88dc774af4a43"
+    },
+    "src/components/ui/CameraCaptureModal.tsx": {
+      "kind": "shared",
+      "owners": [
+        "community-jobs",
+        "pos-services-catalog",
+        "pos-tickets-checkout",
+        "staff-work-orders-calendar",
+        "tips-payouts"
+      ],
+      "blob": "45adce40cfc51b7e218910787cc81f2ea1af2617"
+    },
+    "src/components/ui/CopyableTransactionId.tsx": {
+      "kind": "shared",
+      "owners": [
+        "dashboard-shell",
+        "direct-payments-activity"
+      ],
+      "blob": "0d10e75c7ef135cf4a4970e0089269660cf6eee5"
+    },
+    "src/components/ui/ErrorBoundary.tsx": {
+      "kind": "global",
+      "owners": [],
+      "blob": "0ae9b5455e0f27506a84d376b50a97e016fcf783"
+    },
+    "src/components/ui/IconButton.tsx": {
+      "kind": "shared",
+      "owners": [
+        "checkin-kiosk-devices",
+        "community-chat",
+        "dashboard-shell",
+        "merchant-onboarding",
+        "merchant-staff-management",
+        "pos-booking",
+        "pos-card-payments-refunds",
+        "pos-front-desk-checkin",
+        "pos-gift-card",
+        "pos-services-catalog",
+        "pos-spin-wheel",
+        "pos-staff-profiles",
+        "pos-tickets-checkout",
+        "pos-time-clock-beeper",
+        "pos-turn-board",
+        "taxiq-owner",
+        "taxiq-staff",
+        "touchpoints-qr-nfc"
+      ],
+      "blob": "5d8b5a7582bf3e5d9e8139171f9e189fe9f6a0d8"
+    },
+    "src/components/ui/ImageFileInput.tsx": {
+      "kind": "shared",
+      "owners": [
+        "merchant-onboarding",
+        "merchant-register",
+        "merchant-staff-management",
+        "oneqr-merchant-config",
+        "payout-methods",
+        "pos-services-catalog",
+        "pos-tickets-checkout",
+        "staff-registration-invite",
+        "staff-work-orders-calendar",
+        "tips-payouts"
+      ],
+      "blob": "a910d80e39286d856a1a2b1e3567c97ad6b3fc8f"
+    },
+    "src/components/ui/KpiCard.tsx": {
+      "kind": "module",
+      "owners": [
+        "dashboard-overview"
+      ],
+      "blob": "5cb5d9d5734913dc1e77e4dc19b1d298102ba9da"
+    },
+    "src/components/ui/LanguageSwitcher.tsx": {
+      "kind": "shared",
+      "owners": [
+        "business-listings",
+        "checkin-public",
+        "dashboard-shell",
+        "merchant-onboarding",
+        "oneqr-public-page",
+        "pos-spin-wheel",
+        "public-booking",
+        "public-deal-site",
+        "restaurant-guest",
+        "staff-dashboard-home",
+        "staff-registration-invite",
+        "support-legal"
+      ],
+      "blob": "b2bfbd1606ed40fb963541926732f79e0a966c3f"
+    },
+    "src/components/ui/MenuIcon.tsx": {
+      "kind": "shared",
+      "owners": [
+        "dashboard-shell",
+        "homepage-public",
+        "staff-dashboard-home"
+      ],
+      "blob": "7cac21488556a6abf26e8c82ef7d49459890cd2b"
+    },
+    "src/components/ui/MobileKpiCard.tsx": {
+      "kind": "no-entry",
+      "owners": [],
+      "blob": "2b432fbe61c1faff44bdb4fea11677fadc8374bc"
+    },
+    "src/components/ui/MobileSidebarOverlay.tsx": {
+      "kind": "shared",
+      "owners": [
+        "dashboard-shell",
+        "staff-dashboard-home"
+      ],
+      "blob": "1ca06546f8200b319f0e309624b21fc8e3423930"
+    },
+    "src/components/ui/PageTitle.tsx": {
+      "kind": "no-entry",
+      "owners": [],
+      "blob": "1d64a9961c98c5f73595b119677c49e43eb3d547"
+    },
+    "src/components/ui/Pagination.tsx": {
+      "kind": "shared",
+      "owners": [
+        "ai-hub-voice",
+        "community-deals",
+        "community-jobs",
+        "community-marketplace",
+        "community-pages",
+        "community-shifts",
+        "direct-payments-activity",
+        "merchant-staff-management",
+        "oneqr-earnings-advertising",
+        "pos-booking",
+        "pos-card-payments-refunds",
+        "pos-customers",
+        "pos-front-desk-checkin",
+        "pos-promotions",
+        "pos-services-catalog",
+        "pos-sms-marketing",
+        "pos-spin-wheel",
+        "pos-staff-profiles",
+        "restaurant-management",
+        "reviews",
+        "sponsor-program",
+        "staff-earnings-payments",
+        "subscriptions-billing",
+        "taxiq-staff",
+        "tips-payouts",
+        "touchpoints-qr-nfc"
+      ],
+      "blob": "3229caed9fce5e620632dce4144752cc934ccf41"
+    },
+    "src/components/ui/Panel.tsx": {
+      "kind": "shared",
+      "owners": [
+        "dashboard-overview",
+        "direct-payments-activity",
+        "reviews"
+      ],
+      "blob": "7483f6fde9f806d5e353e8f0dcb63d19e405d070"
+    },
+    "src/components/ui/PhoneInput.tsx": {
+      "kind": "shared",
+      "owners": [
+        "merchant-onboarding",
+        "pos-spin-wheel",
+        "service-applications-a2p",
+        "settings-profile-security"
+      ],
+      "blob": "06f0f91bcfaf722e0fcf7b2e7c1b42d4981dfaba"
+    },
+    "src/components/ui/PhotoAttachments.tsx": {
+      "kind": "shared",
+      "owners": [
+        "pos-tickets-checkout",
+        "staff-work-orders-calendar"
+      ],
+      "blob": "365efd8368f7bef6b311aaaada154713d0e95210"
+    },
+    "src/components/ui/RestaurantMenuMedia.tsx": {
+      "kind": "shared",
+      "owners": [
+        "restaurant-guest",
+        "restaurant-owner-stations",
+        "restaurant-staff-stations"
+      ],
+      "blob": "357babbc88e934080eb6b995feeccae2239ad150"
+    },
+    "src/components/ui/SecondaryButton.tsx": {
+      "kind": "no-entry",
+      "owners": [],
+      "blob": "d9046e0997aede90d0bf5bebb6aa981b54ea45fa"
+    },
+    "src/components/ui/ShortReferenceId.tsx": {
+      "kind": "shared",
+      "owners": [
+        "ai-ads-credit",
+        "pos-promotions"
+      ],
+      "blob": "86069c428c4d1ab85a179e0902f3df99cfa69af6"
+    },
+    "src/components/ui/SplitCalendarDateInput.tsx": {
+      "kind": "shared",
+      "owners": [
+        "ai-hub-voice",
+        "community-jobs",
+        "pos-booking",
+        "pos-promotions",
+        "pos-salon-settings",
+        "staff-work-orders-calendar"
+      ],
+      "blob": "73bf8dcbd6be8226e737c2b8389710a70ff56b8f"
+    },
+    "src/components/ui/TimeCombobox.tsx": {
+      "kind": "shared",
+      "owners": [
+        "ai-hub-voice",
+        "pos-staff-profiles"
+      ],
+      "blob": "6cb407768373b6c7b1f1c335335930863a97f6f8"
+    },
+    "src/components/ui/ToggleSwitch.tsx": {
+      "kind": "shared",
+      "owners": [
+        "ai-hub-voice",
+        "community-chat",
+        "community-jobs",
+        "community-shifts",
+        "homepage-public",
+        "merchant-onboarding",
+        "merchant-register",
+        "merchant-staff-management",
+        "notifications",
+        "oneqr-merchant-config",
+        "payout-methods",
+        "pos-booking",
+        "pos-loyalty",
+        "pos-receipt-printer",
+        "pos-salon-settings",
+        "pos-services-catalog",
+        "pos-sms-marketing",
+        "pos-spin-wheel",
+        "staff-registration-invite",
+        "touchpoints-qr-nfc"
+      ],
+      "blob": "001e699a96c42b761db12987fb134af850a05bcb"
+    },
+    "src/components/ui/Tooltip.tsx": {
+      "kind": "shared",
+      "owners": [
+        "community-feed",
+        "community-shifts",
+        "dashboard-overview",
+        "pos-services-catalog",
+        "pos-tickets-checkout",
+        "settings-profile-security",
+        "staff-dashboard-home",
+        "staff-earnings-payments",
+        "staff-salons",
+        "taxiq-owner",
+        "taxiq-payroll",
+        "taxiq-staff",
+        "tips-payouts"
+      ],
+      "blob": "5b2b9097d0fb7138e9a6664c1154de5623098ab8"
+    },
+    "src/components/ui/button.tsx": {
+      "kind": "shared",
+      "owners": [
+        "community-feed",
+        "community-shell"
+      ],
+      "blob": "cbb0cd2e6f9d78bede8fe7bb6dfec8b15a838f89"
+    },
+    "src/components/ui/sheet.tsx": {
+      "kind": "shared",
+      "owners": [
+        "community-deals",
+        "community-feed"
+      ],
+      "blob": "cb345497e889188386d5f1a51e602f8adb020106"
+    },
+    "src/components/ui/skeleton/Skeleton.tsx": {
+      "kind": "shared",
+      "owners": [
+        "ai-hub-voice",
+        "certificates",
+        "checkin-kiosk-devices",
+        "checkin-public",
+        "community-deals",
+        "community-feed",
+        "community-groups",
+        "community-live",
+        "community-marketplace",
+        "community-pages",
+        "customer-loyalty-app",
+        "customer-shop-app",
+        "dashboard-overview",
+        "direct-payments-activity",
+        "homepage-public",
+        "merchant-staff-management",
+        "notifications",
+        "payout-methods",
+        "pos-booking",
+        "pos-card-payments-refunds",
+        "pos-customers",
+        "pos-front-desk-checkin",
+        "pos-loyalty",
+        "pos-promotions",
+        "pos-reports",
+        "pos-salon-settings",
+        "pos-services-catalog",
+        "pos-sms-marketing",
+        "pos-spin-wheel",
+        "pos-staff-profiles",
+        "pos-tickets-checkout",
+        "pos-time-clock-beeper",
+        "pos-turn-board",
+        "pos-website",
+        "public-booking",
+        "public-website",
+        "restaurant-management",
+        "restaurant-owner-stations",
+        "restaurant-staff-stations",
+        "reviews",
+        "settings-profile-security",
+        "staff-dashboard-home",
+        "staff-earnings-payments",
+        "staff-work-orders-calendar",
+        "subscriptions-billing",
+        "taxiq-owner",
+        "taxiq-payroll",
+        "taxiq-staff"
+      ],
+      "blob": "c190afa34c42284935a08d5cb2c440dbb5107060"
+    },
+    "src/components/ui/skeleton/SkeletonProvider.tsx": {
+      "kind": "shared",
+      "owners": [
+        "certificates",
+        "checkin-kiosk-devices",
+        "checkin-public",
+        "community-deals",
+        "community-feed",
+        "community-groups",
+        "community-live",
+        "community-marketplace",
+        "community-pages",
+        "customer-loyalty-app",
+        "customer-shop-app",
+        "dashboard-overview",
+        "merchant-staff-management",
+        "notifications",
+        "payout-methods",
+        "pos-booking",
+        "pos-card-payments-refunds",
+        "pos-customers",
+        "pos-front-desk-checkin",
+        "pos-loyalty",
+        "pos-promotions",
+        "pos-reports",
+        "pos-salon-settings",
+        "pos-services-catalog",
+        "pos-spin-wheel",
+        "pos-staff-profiles",
+        "pos-tickets-checkout",
+        "pos-time-clock-beeper",
+        "pos-turn-board",
+        "pos-website",
+        "public-website",
+        "restaurant-management",
+        "restaurant-owner-stations",
+        "restaurant-staff-stations",
+        "reviews",
+        "settings-profile-security",
+        "staff-dashboard-home",
+        "staff-earnings-payments",
+        "staff-work-orders-calendar",
+        "taxiq-owner",
+        "taxiq-payroll",
+        "taxiq-staff"
+      ],
+      "blob": "0e9aa18691bf9344dce1093bcdf0fd51fa8d9398"
+    },
+    "src/components/ui/skeleton/presets.tsx": {
+      "kind": "shared",
+      "owners": [
+        "certificates",
+        "checkin-kiosk-devices",
+        "checkin-public",
+        "community-deals",
+        "community-feed",
+        "community-groups",
+        "community-live",
+        "community-marketplace",
+        "community-pages",
+        "customer-loyalty-app",
+        "customer-shop-app",
+        "dashboard-overview",
+        "merchant-staff-management",
+        "notifications",
+        "payout-methods",
+        "pos-booking",
+        "pos-card-payments-refunds",
+        "pos-customers",
+        "pos-front-desk-checkin",
+        "pos-loyalty",
+        "pos-promotions",
+        "pos-reports",
+        "pos-salon-settings",
+        "pos-services-catalog",
+        "pos-spin-wheel",
+        "pos-staff-profiles",
+        "pos-tickets-checkout",
+        "pos-time-clock-beeper",
+        "pos-turn-board",
+        "pos-website",
+        "public-website",
+        "restaurant-management",
+        "restaurant-owner-stations",
+        "restaurant-staff-stations",
+        "reviews",
+        "settings-profile-security",
+        "staff-dashboard-home",
+        "staff-earnings-payments",
+        "staff-work-orders-calendar",
+        "taxiq-owner",
+        "taxiq-payroll",
+        "taxiq-staff"
+      ],
+      "blob": "3ba81e0d47e5d4277dc5d6e87245331efc1a42da"
+    }
+  }
+}

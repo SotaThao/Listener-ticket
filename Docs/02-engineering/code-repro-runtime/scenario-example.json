@@ -1,0 +1,147 @@
+{
+  "illustration_only": true,
+  "external_actions": false,
+  "source_messages": {
+    "msg-1": "Đổi ngày nhưng vẫn thấy lịch hôm qua.",
+    "msg-2": "Chỉ khi xem theo tuần."
+  },
+  "ready": {
+    "topic_ref": "sample-topic-a",
+    "decision_ref": "sample-gd1-1",
+    "revision": 1,
+    "intent": "bug",
+    "source_refs": [
+      "msg-1"
+    ],
+    "objectives": [
+      {
+        "id": "O1",
+        "text": "Xác định màn hình lịch, ngày đích và nguồn dữ liệu",
+        "basis_refs": [
+          "msg-1"
+        ]
+      },
+      {
+        "id": "O2",
+        "text": "Kiểm lịch sau khi đổi ngày",
+        "basis_refs": [
+          "msg-1"
+        ]
+      }
+    ],
+    "scenarios": [
+      {
+        "scenario_id": "S1",
+        "objective_ref": "O1",
+        "basis_refs": [
+          "msg-1"
+        ],
+        "question": "Ngày được chọn đi vào truy vấn và hiển thị qua đâu?",
+        "method": "source_lookup",
+        "completion_criteria": "Ghi route, xử lý ngày và múi giờ tại SHA đã kiểm hoặc lý do chưa xác định.",
+        "required_tools": [
+          "inspect_case",
+          "search_source"
+        ],
+        "result_kind": "source_findings",
+        "status": "planned"
+      },
+      {
+        "scenario_id": "S2",
+        "objective_ref": "O2",
+        "basis_refs": [
+          "msg-1"
+        ],
+        "question": "Sau khi đổi ngày, lịch còn giữ dữ liệu cũ đã nằm ngoài khoảng hiển thị không?",
+        "method": "ui_read",
+        "completion_criteria": "Với vai, múi giờ và dữ liệu đối chứng được phép, xác minh ngày và khoảng đang hiển thị đã đổi. So các mục thuộc khoảng cũ và mới khi tải xong. Ghi rõ khi chưa đủ dữ kiện.",
+        "required_tools": [
+          "propose_case"
+        ],
+        "result_kind": "reproduction_if_attempted",
+        "status": "planned"
+      }
+    ],
+    "gaps": [
+      "Cần xác minh vai, màn hình, múi giờ và hai khoảng ngày không giao nhau.",
+      "Chưa rõ chế độ xem."
+    ],
+    "output_template": "bug.md"
+  },
+  "append": {
+    "topic_ref": "sample-topic-a",
+    "decision_ref": "sample-gd1-2",
+    "revision": 2,
+    "intent": "bug",
+    "source_refs": [
+      "msg-1",
+      "msg-2"
+    ],
+    "objectives": [
+      {
+        "id": "O1",
+        "text": "Xác định màn hình lịch, ngày đích và nguồn dữ liệu",
+        "basis_refs": [
+          "msg-1"
+        ]
+      },
+      {
+        "id": "O2",
+        "text": "Kiểm lịch sau khi đổi ngày ở chế độ tuần",
+        "basis_refs": [
+          "msg-1",
+          "msg-2"
+        ]
+      }
+    ],
+    "scenarios": [
+      {
+        "scenario_id": "S1",
+        "objective_ref": "O1",
+        "basis_refs": [
+          "msg-1"
+        ],
+        "question": "Ngày được chọn đi vào truy vấn và hiển thị qua đâu?",
+        "method": "source_lookup",
+        "completion_criteria": "Ghi route, xử lý ngày và múi giờ tại SHA đã kiểm hoặc lý do chưa xác định.",
+        "required_tools": [
+          "inspect_case",
+          "search_source"
+        ],
+        "result_kind": "source_findings",
+        "status": "planned"
+      },
+      {
+        "scenario_id": "S2",
+        "objective_ref": "O2",
+        "basis_refs": [
+          "msg-1",
+          "msg-2"
+        ],
+        "question": "Sau khi đổi ngày trong chế độ tuần, lịch còn giữ dữ liệu cũ đã nằm ngoài khoảng hiển thị không?",
+        "method": "ui_read",
+        "completion_criteria": "Với vai, múi giờ và dữ liệu đối chứng được phép, xác minh ngày và khoảng đang hiển thị đã đổi. So các mục thuộc khoảng cũ và mới khi tải xong. Ghi rõ khi chưa đủ dữ kiện.",
+        "required_tools": [
+          "propose_case"
+        ],
+        "result_kind": "reproduction_if_attempted",
+        "status": "planned"
+      }
+    ],
+    "gaps": [
+      "Cần xác minh vai, màn hình, múi giờ và hai khoảng ngày không giao nhau."
+    ],
+    "output_template": "bug.md"
+  },
+  "update": {
+    "unchanged": [
+      "S1"
+    ],
+    "replan": [
+      "S2"
+    ],
+    "existing_receipt": "synthetic_verified_append",
+    "issue_creations": 0,
+    "repeat_comment": false
+  }
+}
