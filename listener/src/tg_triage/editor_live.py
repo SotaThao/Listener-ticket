@@ -3,7 +3,6 @@ from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
-import pwd
 import re
 import socket
 import stat
@@ -67,6 +66,11 @@ def validate(g, config):
 def sandbox(g, kind, number, reader):
     e.need(type(reader) is bool and ((kind == "issue" and number is None)
            or (kind == "append" and e.positive(number))))
+    return sandbox_argv(ROOT, STATE, kind, number, reader, g["repo"], g["repo_id"], g["actor"], g["pins"])
+
+
+def sandbox_argv(root, state, kind, number, reader, repo, repo_id, actor, pins):
+    """Only assemble the isolated launcher. Each host validates its own authorization."""
     argv = ["/usr/bin/bwrap", "--unshare-net", "--unshare-pid", "--unshare-ipc",
             "--die-with-parent", "--new-session", "--clearenv", "--ro-bind", "/usr", "/usr",
             "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib",
@@ -78,16 +82,16 @@ def sandbox(g, kind, number, reader):
     for path in ("/etc/fonts", "/etc/ssl/certs", "/etc/ld.so.cache"):
         argv += ["--ro-bind", path, path]
     for name in ("node", "node_modules", "browsers", "kit"):
-        argv += ["--ro-bind", str(ROOT / name), "/" + name]
-    argv += ["--ro-bind", str(STATE / "github.sock"), "/proxy.sock"]
+        argv += ["--ro-bind", str(root / name), "/" + name]
+    argv += ["--ro-bind", str(state / "github.sock"), "/proxy.sock"]
     for name in (("qa",) if reader else ("qa", "writer")):
-        argv += ["--ro-bind", str(STATE / (name + ".json")), "/auth/" + name + ".json"]
+        argv += ["--ro-bind", str(state / (name + ".json")), "/auth/" + name + ".json"]
     return tuple(argv + ["/node", "/kit/live.mjs", "reader" if reader else "writer", kind,
-                         str(number or 0), g["repo"], str(g["repo_id"]), g["actor"],
-                         json.dumps(g["pins"], separators=(",", ":"))])
+                         str(number or 0), repo, str(repo_id), actor, json.dumps(pins, separators=(",", ":"))])
 
 
 def load(path, config):
+    import pwd
     try:
         g = validate(_manifest(path), config)
         e.need(socket.gethostname().split(".")[0] == "gw-01" and os.getuid() == UID)

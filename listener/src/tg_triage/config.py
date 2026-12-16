@@ -268,6 +268,12 @@ class Gd2Config:
     poll_seconds: int = 60
     max_attempts: int = 3
     max_captures_per_hour: int = 6
+    publish: bool = False
+    repo: str = ""
+    repo_id: int = 0
+    actor: str = ""
+    root: str = "/opt/agentfleet/gd2"
+    state_dir: str = "/run/tg-bug"
 
 
 @dataclass(frozen=True)
@@ -1063,9 +1069,31 @@ def parse_gd2(table):
     enabled = table.get("enabled", False)
     if type(enabled) is not bool:
         raise ConfigError("gd2.enabled: expected true or false")
+    publish = table.get("publish", False)
+    if type(publish) is not bool:
+        raise ConfigError("gd2.publish: expected true or false")
+    values = dict(publish=publish)
+    if publish or "repo" in table:
+        repo = _string(table, "repo", "gd2.repo")
+        if not valid_gh_repo(repo) or not re.fullmatch(r"[\w-]+/[\w.-]+", repo, re.ASCII):
+            raise ConfigError("gd2.repo: expected owner/repo")
+        values["repo"] = repo
+    if publish or "repo_id" in table:
+        values["repo_id"] = _integer(table.get("repo_id"), "gd2.repo_id")
+        if values["repo_id"] >= 2**53:
+            raise ConfigError("gd2.repo_id: expected safe integer")
+    if publish or "actor" in table:
+        actor = _string(table, "actor", "gd2.actor")
+        if len(actor) > 39 or not re.fullmatch(r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*", actor):
+            raise ConfigError("gd2.actor: expected GitHub login")
+        values["actor"] = actor
+    for key in ("root", "state_dir"):
+        path = _string(table, key, "gd2." + key, default=getattr(Gd2Config, key))
+        if not re.fullmatch(r"(?:/[a-zA-Z0-9_.-]+)+", path) or {"..", "."}.intersection(path.split("/")):
+            raise ConfigError("gd2." + key + ": expected absolute directory")
+        values[key] = path
     if not enabled:
         return Gd2Config()
-    values = {}
     for key in ("db_path", "listener_db_path", "actions_path"):
         values[key] = _string(table, key, "gd2." + key)
     values["policy_path"] = _string(table, "policy_path", "gd2.policy_path", default=Gd2Config.policy_path)

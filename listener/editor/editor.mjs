@@ -33,8 +33,9 @@ function validate(s) {
   check(!['.','..'].includes(s.repo.split('/')[1]) && positive(s.repo_id))
   check(typeof s.actor === 'string' && /^[a-zA-Z0-9-]+(?:\[bot\])?$/.test(s.actor))
   check(['private','public'].includes(s.visibility))
-  check(['issue','append','feedback','n9','evidence','refresh'].includes(s.kind))
-  check(s.kind !== 'evidence' || s.visibility === 'private')
+  check(['issue','append','feedback','n9','evidence','refresh','upload'].includes(s.kind))
+  check(!['evidence','upload'].includes(s.kind) || s.visibility === 'private')
+  if (s.kind === 'upload') check(s.op === 'open' && Array.isArray(s.restored) && !s.restored.length)
   check(Array.isArray(s.labels) && s.labels.every(x => typeof x === 'string' && x.trim() && !/[,\r\n]/.test(x)))
   check(s.kind === 'issue' ? s.issue === null && s.labels.length : positive(s.issue) && !!s.labels.length === (s.kind === 'refresh'))
 }
@@ -271,17 +272,29 @@ async function readback(page,s,issue,marker,request) {
   return {...info,request,issue,comment,matches,title:created ? heading : '',body,media}
 }
 
-export async function serve(writerPage,qaPage,{offline=false,guard=(_q,run)=>run()}={}) {
+export async function serve(writerPage,qaPage,{offline=false,guard=(_q,run)=>run(),stdin=process.stdin,stdout=process.stdout}={}) {
   const w = writerPage, qa = qaPage
   check(w.context() !== qa.context())
   for (const page of [w,qa]) page.setDefaultTimeout(10000)
   let s, marker, post, landed, filled = false, failed = false
   const draft = {title:'',body:''}, requests = new Set(), assets = new Set()
+  const files = []
+  let finished = false
   function reserve(id) {
     check(typeof id === 'string' && /^[a-zA-Z0-9_.:-]{1,256}$/.test(id) && !requests.has(id))
     requests.add(id)
   }
   async function dispatch(q) {
+    if (s?.kind === 'upload') {
+      check(!finished && !failed && ['inspect','attach','finish'].includes(q.op))
+      fresh(s)
+      if (q.op === 'finish') {
+        await inspect(w,s,draft)
+        finished = true
+        return {files}
+      }
+      if (q.op === 'attach') check(q.ext === 'png')
+    }
     if (q.op === "open" || q.op === "observe") check(!q.rehearsal || offline)
     if (q.op === "open" && q.kind === "refresh") check(offline && q.rehearsal === true)
     if (q.op === 'observe') {
@@ -328,6 +341,7 @@ export async function serve(writerPage,qaPage,{offline=false,guard=(_q,run)=>run
         const result = await upload(w,s,draft,q)
         check(!assets.has(result.url))
         assets.add(result.url)
+        if (s.kind === 'upload') files.push([result.url,result.digest,result.size])
         return result
       }
       if (q.op === 'fill') {
@@ -370,7 +384,7 @@ export async function serve(writerPage,qaPage,{offline=false,guard=(_q,run)=>run
     }
     return (await inspect(w,s,draft)).state
   }
-  const input = createInterface({input:process.stdin,crlfDelay:Infinity})
+  const input = createInterface({input:stdin,crlfDelay:Infinity})
   for await (const line of input) {
     let result, done = false
     try {
@@ -381,8 +395,8 @@ export async function serve(writerPage,qaPage,{offline=false,guard=(_q,run)=>run
       failed = true
       result = {ok:false}
     }
-    process.stdout.write(JSON.stringify(result)+'\n')
+    stdout.write(JSON.stringify(result)+'\n')
     if (done) break
   }
-  process.stdin.pause()
+  stdin.pause()
 }
