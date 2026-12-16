@@ -219,6 +219,56 @@ function pair(action,before,after) {
           frames:{'01-before.png':before.data.toString('base64'),'02-after.png':after.data.toString('base64')}}
 }
 
+// D2 has a dedicated tenant and two independent pins. The most recently
+// opened UI role is not proof of ownership.
+export function verifyD2Binding(name, data, identities) {
+  const id = (v, key) => {
+    must(typeof v === 'string' && /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(v) &&
+      /[1-9a-f]/i.test(v) && sha(JSON.stringify(v)) === identities[key].digest)
+  }
+  const business = row => {
+    must(row && (Object.hasOwn(row,'id') || Object.hasOwn(row,'businessId')))
+    for (const key of ['id','businessId']) {
+      if (Object.hasOwn(row,key)) id(row[key],'merchant/business')
+    }
+  }
+  if (name === 'userprofile/me') {
+    id(data.id,name)
+    must(data.hasBusiness === true)
+    business(data.business)
+    if (Object.hasOwn(data,'businessId')) id(data.businessId,'merchant/business')
+  } else {
+    must(name === 'merchant/business' && data.isPublic === true && data.onboardingStep === 5)
+    business(data)
+    id(data.ownerUserProfileId,'userprofile/me')
+  }
+}
+
+// These optional bootstrap requests are aborted before route.fetch. They
+// must never gain a route to the network or change the six-read allowlist.
+const auxiliary = new Set(['userprofile/verified-status','community/features','merchant/payment-methods',
+  'merchant/restaurant/availability','Notifications/unread-count','community/chat/sessions',
+  'community/connect/requests'])
+export function denyD2Locally(request) {
+  const u = new URL(request.url()), kind = request.resourceType()
+  if (!clean(u) || request.postData() || request.isNavigationRequest() || request.redirectedFrom()) return false
+  if (request.method() === 'POST') return kind === 'fetch' &&
+    u.href === 'https://api.nexoratouch.com/hubs/community-chat/negotiate?negotiateVersion=1'
+  if (request.method() !== 'GET') return false
+  if (u.origin !== web && !u.href.startsWith(api)) return (
+    (kind === 'script' && u.href === 'https://js.stripe.com/dahlia/stripe.js') ||
+    (kind === 'stylesheet' && u.href ===
+      'https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&display=swap'))
+  if (u.origin === web && !u.search) return (
+    (kind === 'image' && ['/nexi/nexi-button.png','/assets/nexora-logo.png','/assets/icon_eco.svg'].includes(u.pathname)) ||
+    (kind === 'media' && ['/nexi/nexi-idle.mp4','/nexi/nexi-greeting-en.mp3'].includes(u.pathname)))
+  if (kind !== 'fetch' || !u.href.startsWith(api)) return false
+  const path = u.pathname.slice(new URL(api).pathname.length)
+  if (auxiliary.has(path)) return true
+  const m = /^merchant\/(businesses|pos|restaurant)\/[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\/(\w[\w-]*)$/i.exec(path)
+  return !!m && ({businesses:'locations',pos:'spin-wheel',restaurant:'access'})[m[1]] === m[2]
+}
+
 async function run() {
   const {deadline,view}=JSON.parse(readFileSync(0,'utf8'))
   must(hostname()==='gw-01' && process.getuid()===966 && Object.keys(networkInterfaces()).every(k=>k==='lo'))
@@ -234,7 +284,10 @@ async function run() {
     browser=await chromium.launch({headless:true,proxy:{server:'http://127.0.0.1:17894'}})
     const ctx=await browser.newContext({viewport:{width:1440,height:view.captureMode === 'services-d2' ? 900 : 1080},deviceScaleFactor:1,
       acceptDownloads:false,serviceWorkers:'block',storageState:'/nexora.json',locale:'en-US'})
-    const counters=new Map(), validated=new Set()
+    const counters=new Map(), validated=new Set(), d2=view.captureMode==='services-d2'
+    const page=await ctx.newPage()
+    if(d2) must(view.path==='/dashboard/pos/settings/services' && same(view.reads,endpoints) &&
+      /^[a-f0-9]{64}$/.test(view.documentSha))
     let inflight=0, failed=false
     await ctx.routeWebSocket(/.*/,ws=>ws.close())
     await ctx.route('**/*',async route=>{
@@ -243,17 +296,33 @@ async function run() {
       inflight++
       try {
         must(clean(u) && Number.isSafeInteger(deadline) && Date.now()<deadline*1000 &&
-             r.method()==='GET' && !r.redirectedFrom() && !failed)
+             !r.redirectedFrom() && !failed)
+        if(d2) {
+          must(r.frame()===page.mainFrame() && !r.serviceWorker())
+          if(denyD2Locally(r)) return await route.abort('blockedbyclient')
+        }
+        must(r.method()==='GET' && !r.postData())
         const read=r.url().startsWith(api) && endpoints.includes(name) && view.reads.includes(name)
         const asset=u.origin===web && Object.hasOwn(view.static,r.url())
-        must(read || asset || (u.href===site.href && r.isNavigationRequest()))
+        const document=u.href===site.href && r.isNavigationRequest()
+        if(d2) {
+          if(asset) must(/^\/assets\/[a-zA-Z0-9_.-]+\.(?:css|js|woff2?)$/.test(u.pathname) && !u.search)
+          must(document || (!r.isNavigationRequest() && (asset || (read && r.resourceType()==='fetch'))))
+        } else must(read || asset || document)
         const n=1+(counters.get(u.href)||0)
         counters.set(u.href,n)
         must(n<=(read?4:1))
-        response=await route.fetch({maxRedirects:0,maxRetries:0,timeout:12000})
+        const options={maxRedirects:0,maxRetries:0,timeout:12000}
+        if(d2 && !read) options.headers={'accept-encoding':'identity'}
+        response=await route.fetch(options)
         must(response.status()===200)
+        if(d2 && document) must(sha(await response.body())===view.documentSha)
         if(asset)must(sha(await response.body())===view.static[r.url()])
-        if(read && ['userprofile/me','merchant/business'].includes(name)) {
+        if(d2 && read) {
+          if(name==='userprofile/me' || name==='merchant/business')
+            verifyD2Binding(name, await response.json(), view.identities)
+          validated.add(name)
+        } else if(read && ['userprofile/me','merchant/business'].includes(name)) {
           const pin=view.identities[name], json=await response.json()
           const v=pin.path.reduce((obj,key)=>Object.hasOwn(obj,key)?obj[key]:null,json)
           must(v!=null && ['string','number'].includes(typeof v) && sha(JSON.stringify(v))===pin.digest)
@@ -269,9 +338,8 @@ async function run() {
         await route.abort('blockedbyclient').catch(()=>{})
       } finally {inflight--;await response?.dispose().catch(()=>{})}
     })
-    const page=await ctx.newPage()
     await page.goto(site.href,{waitUntil:'domcontentloaded',timeout:20000})
-    const active=()=>validated.size===2 && !failed && !inflight && Date.now()<deadline*1000 && ctx.pages().length===1
+    const active=()=>validated.size===(d2?endpoints.length:2) && !failed && !inflight && Date.now()<deadline*1000 && ctx.pages().length===1
     const pair=await measure(page,view,active)
     must(active())
     process.stdout.write(JSON.stringify(pair))

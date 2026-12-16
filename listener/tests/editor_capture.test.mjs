@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
 import {test} from 'node:test'
 import {chromium} from 'playwright'
-import {measure} from '../editor/capture.mjs'
+import {measure, verifyD2Binding, denyD2Locally} from '../editor/capture.mjs'
 
 const path = '/dashboard/pos/settings/services'
 const url = 'https://nexoratouch.com' + path
@@ -63,4 +63,33 @@ test('D2 checks the whole masked strip, including content below the viewport',as
   await reset()
   await assert.rejects(measure(page,policy,()=>false))
   assert.equal(await page.getByRole('button',{name:'Card view'}).getAttribute('aria-pressed'),'false')
+})
+
+test('D2 checks both directions even when the last UI role differs',()=>{
+  const id='00000000-0000-0000-0000-000000000001', shop=id.slice(0,-1)+'2'
+  const me='userprofile/me', business='merchant/business'
+  const pins={[me]:{digest:hash(JSON.stringify(id))},[business]:{digest:hash(JSON.stringify(shop))}}
+  const profile={id,hasBusiness:true,business:{id:shop},lastActiveRole:'Customer'}
+  const row={id:shop,isPublic:true,onboardingStep:5,ownerUserProfileId:id}
+  verifyD2Binding(me,profile,pins)
+  verifyD2Binding(business,row,pins)
+  for(const patch of [{hasBusiness:false},{business:{id}},{business:{id:shop,businessId:id}},
+      {businessId:id},{id:shop}]) {
+    assert.throws(()=>verifyD2Binding(me,{...profile,...patch,lastActiveRole:'Owner'},pins))
+  }
+  for(const patch of [{ownerUserProfileId:shop},{businessId:id},{id},{isPublic:false},{onboardingStep:4}])
+    assert.throws(()=>verifyD2Binding(business,{...row,...patch},pins))
+})
+
+test('D2 tolerates only locally aborted bootstrap traffic',()=>{
+  const api='https://api.nexoratouch.com/'
+  const check=(path,method='GET',body=null)=>denyD2Locally({url:()=>api+path,method:()=>method,
+    resourceType:()=>'fetch',postData:()=>body,isNavigationRequest:()=>false,redirectedFrom:()=>null})
+  const chat='hubs/community-chat/negotiate?negotiateVersion=1'
+  assert.equal(check(chat,'POST'),true)
+  assert.equal(check(chat,'POST','payload'),false)
+  assert.equal(check('api/v1/community/features'),true)
+  assert.equal(check('api/v1/community/features','POST'),false)
+  for(const p of ['merchant/services','merchant/staff','merchant/business','community/features/other',
+      'authentication/refresh-token','community/delete']) assert.equal(check('api/v1/'+p),false)
 })

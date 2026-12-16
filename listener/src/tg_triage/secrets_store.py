@@ -56,6 +56,7 @@ CATALOG = {
 RESOURCE_LABELS = {
     **CATALOG,
     workflow_models.ASSISTANT: "Model Assistant",
+    workflow_models.LIMITS: "Dự phòng khi App Server hết hạn mức",
     workflow_models.REPRO: "Model Code Repro",
 }
 # The OAuth account of the Code Repro App Server. Unlike every other name its token is not a file
@@ -322,7 +323,7 @@ def parse_expiry(value):
 def _validate_text(name, value):
     if name in workflow_models.WORKFLOWS:
         try:
-            return workflow_models.encode(workflow_models.pair(value))
+            return workflow_models.encode(workflow_models.pair(value, name=name))
         except (ValueError, TypeError, RecursionError):
             raise SecretError(name, "bad_format") from None
     if name == CODEX_MODEL_NAME:
@@ -488,7 +489,7 @@ def _read_codex_choice(path, platform, *, previous=False):
 def _read_workflow_pair(path, name, platform, *, previous=False):
     raw = _read_choice_bytes(path, name, platform, 1025, previous=previous)
     try:
-        return workflow_models.pair(raw, empty_primary=True)
+        return workflow_models.pair(raw, empty_primary=True, name=name)
     except (ValueError, RecursionError):
         raise SecretError(name, "bad_format") from None
 
@@ -1175,17 +1176,31 @@ class SecretsStore:
         path = self._directory(previous) / self.path(name).name
         return _read_workflow_pair(path, name, self.platform, previous=previous)
 
+    _journal_name = workflow_models.ASSISTANT
+    _journal_file = _ASSISTANT_LIVE_FILE
+
+    def assistant_journal(self, name):
+        """Reuse the audited activation protocol with an independent revision chain."""
+        if name == workflow_models.ASSISTANT:
+            return self
+        if name != workflow_models.LIMITS:
+            raise ValueError("unknown routing journal")
+        journal = SecretsStore(self.paths, platform=self.platform, now=self.now)
+        journal._journal_name = name
+        journal._journal_file = ".assistant-limits-live.json"
+        return journal
+
     def _assistant_pair_ref(self, pair=None, *, previous=False):
         if pair is None:
             try:
-                pair = self.workflow_pair(workflow_models.ASSISTANT, previous=previous)
+                pair = self.workflow_pair(self._journal_name, previous=previous)
             except SecretError as error:
                 if error.kind != "missing":
                     raise
         return hashlib.sha256(workflow_models.encode(pair).encode("ascii")).hexdigest()
 
     def _assistant_pair_revision(self, *, previous=False):
-        path = self._directory(previous) / workflow_models.ASSISTANT
+        path = self._directory(previous) / self._journal_name
         try:
             info = path.lstat()
         except FileNotFoundError:
@@ -1194,9 +1209,9 @@ class SecretsStore:
         return hashlib.sha256(workflow_models.encode(fields).encode("ascii")).hexdigest()
 
     def _assistant_live_state(self):
-        name = workflow_models.ASSISTANT
+        name = self._journal_name
         try:
-            raw = _read_choice_bytes(self.paths.dir / _ASSISTANT_LIVE_FILE, name, self.platform, 2049, previous=False)
+            raw = _read_choice_bytes(self.paths.dir / self._journal_file, name, self.platform, 2049, previous=False)
         except SecretError as error:
             if error.kind == "missing":
                 return dict(current=None, previous=None, ref=None, previous_ref=None,
@@ -1222,6 +1237,9 @@ class SecretsStore:
                         if state[field] is not None and not re.fullmatch(r"[a-f0-9]{64}", state[field]):
                             raise ValueError()
                 for slot in ("current", "previous"):
+                    if name == workflow_models.LIMITS and record[slot] is not None:
+                        workflow_models.pair(workflow_models.encode(record[slot]), name=name)
+                        continue
                     choice = workflow_models.selection(record[slot])
                     if choice is not None and choice["connection"] != "app_server":
                         raise ValueError()
@@ -1231,7 +1249,7 @@ class SecretsStore:
 
     def _write_assistant_live_state(self, state):
         raw = (workflow_models.encode(state) + "\n").encode("ascii")
-        self._atomic(self.paths.dir / _ASSISTANT_LIVE_FILE, raw, private=False)
+        self._atomic(self.paths.dir / self._journal_file, raw, private=False)
 
     def active_assistant_choice(self):
         """Expose the last audited choice, including while its replacement is pending."""

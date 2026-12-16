@@ -175,6 +175,7 @@ class AssistantConfig:
     gemini_timeout_s: float = 75
     gpt_timeout_s: float = 65
     deepseek_timeout_s: float = 40
+    flash_vision: bool = False
     turn_deadline_s: float = 180
     max_calls_per_minute: int = 20
     queue_max: int = 200
@@ -1020,6 +1021,9 @@ def _parse_config(data, env, *, include_admin):
                  authority=authority, decide_chat_ids=tuple(decide_chats),
                  append_confidence=append_confidence, pack_mode=pack_mode,
                  max_rule_lookups=max_rule_lookups if pack_mode == 'core' else AssistantConfig.max_rule_lookups)
+    extra["flash_vision"] = assistant_table.get("flash_vision", False)
+    if type(extra["flash_vision"]) is not bool:
+        raise ConfigError("assistant.flash_vision: expected boolean")
     for name, maximum in (('gemini_timeout_s', 75), ('gpt_timeout_s', 65),
                           ('deepseek_timeout_s', 40), ('turn_deadline_s', 180)):
         extra[name] = _number(assistant_table.get(name, maximum), 'assistant.' + name, .001, maximum)

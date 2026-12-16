@@ -515,7 +515,7 @@ Chỉ đổi prose do assistant tạo. Giữ nguyên source quote, URL và nội
 
 Provider local/hosted theo cấu hình. Cloud text cần consent và redact; cloud ảnh cần thêm image consent và provider hỗ trợ. Lỗi/unusable theo fallback cấu hình. Chỉ parse content, strip think block; private thinking không được lưu/log/đưa issue. Local think không hứa parity với hosted.
 
-**Phân loại bằng Assistant qua Codex App Server (PR-2).** Khi đã cấu hình `[assistant.app_server].model`, Assistant gọi OpenAI qua App Server bằng tài khoản OAuth Codex của bot. Phạm vi gửi gồm nội dung tin, ngữ cảnh quyết định và kết quả công cụ được phép đọc của ca. Phần chữ được che theo bộ lọc hiện có và chỉ gửi khi có `model.cloud_consent`. Ảnh cần thêm `model.cloud_image_consent` và toàn bộ ảnh phải vừa giới hạn của adapter. DeepSeek là đường dự phòng cho ca chỉ có chữ và có consent. Các luồng `propose`, `shadow` và `topic_ref` dùng hợp đồng dữ kiện nhóm. Assistant không gọi 9router.
+**Phân loại bằng Assistant qua Codex App Server (PR-2).** Khi đã cấu hình `[assistant.app_server].model`, Assistant gọi OpenAI qua App Server bằng tài khoản OAuth Codex của bot. Phạm vi gửi gồm nội dung tin, ngữ cảnh quyết định và kết quả công cụ được phép đọc của ca. Phần chữ được che theo bộ lọc hiện có và chỉ gửi khi có `model.cloud_consent`. Ảnh cần thêm `model.cloud_image_consent` và toàn bộ ảnh phải vừa giới hạn của adapter. Khi App Server hết hạn mức, ở luồng quyết định Admin có thể chọn riêng **DeepSeek Flash** cho tin chữ và **DeepSeek Flash Vision** cho tin có ảnh, hoặc chọn **Chờ App Server**. Cả hai dùng kết nối `deepseek-flash`. Flash Vision chỉ nhận đủ ảnh của ca, tối đa 4 ảnh, khi có cả hai quyền gửi dữ liệu. Lỗi từ chối nội dung, lỗi khác và phản hồi dở dang không kích hoạt Flash Vision. Các model DeepSeek khác giữ cách dự phòng cho chữ như trước. Các luồng `propose`, `shadow` và `topic_ref` dùng hợp đồng dữ kiện nhóm. Assistant không gọi 9router.
 
 Điều kiện gửi ảnh dựa trên tin nguồn của ca. App Server nhận đủ ảnh bắt buộc hoặc giữ ca lại. Thiếu ảnh do lỗi tải đi theo `image_unavailable`, còn ảnh vượt giới hạn đi theo `too_large`. Ca có ảnh giữ yêu cầu consent ảnh kể cả khi ảnh chưa tải được.
 
@@ -525,7 +525,7 @@ Nhật ký Admin hiển thị provider trước tên model theo từng lần g�
 
 **Chuẩn bị model trong Admin.** Admin lưu model chính và model dự phòng tùy chọn cho từng luồng. Code Repro đặt cả hai trong thẻ App Server đang dùng. Nút Kiểm tra dùng dữ liệu chữ giả và chỉ trả kết quả. Chạy thử và lưu yêu cầu xác thực lại rồi chạy thử từng lựa chọn có giá trị qua kết nối đã thiết lập. Model phải xác nhận đúng ID đã chọn và trả kết quả theo hợp đồng của luồng. Assistant thử hợp đồng quyết định và dữ kiện nhóm theo chế độ có thể chạy. Kết nối Router giữ nguyên alias và áp dụng giới hạn ID hiện hành. Probe Router và DeepSeek chạy trong tiến trình quyền thấp với đúng thông tin xác thực của kết nối. Kết quả thử App Server xác nhận đường relay riêng và tài khoản OAuth dùng để thử. Sức khỏe socket của Listener được kiểm riêng.
 
-Khi bài thử thất bại hoặc phiên bản cấu hình thay đổi trước lúc ghi, Admin giữ cấu hình trước. Khi ghi lựa chọn App Server, khóa tài khoản giữ phiên bản OAuth đã thử cho đến hết bước thay file. Thao tác quay về xác nhận đúng phiên bản trước đã hiển thị và kiểm khả năng cấu hình hiện tại tiếp nhận lựa chọn đó. Khi Owner chạy thử và lưu thành công model chính Assistant qua Codex App Server, cặp model và mức suy luận đã kiểm tra được công bố sau khi ghi audit. Cặp này có hiệu lực từ lượt Assistant mới kế tiếp. Mỗi lượt dùng một cặp cho toàn bộ lượt, kể cả gọi công cụ hoặc thử sửa phản hồi. Chọn Mặc định để App Server tự dùng mức của model, hoặc chọn low, medium, high. Kiểm tra khả dụng dùng cùng mức đã chọn và không đổi lựa chọn hiệu lực. Phiên Admin đã đăng nhập có thể chạy bài thử này. Chạy thử và lưu, hoặc quay về, vẫn cần nhập lại mật khẩu. Các cặp lưu trước mốc này vẫn dự kiến cho đến khi Owner chạy thử và lưu lại. Nếu helper bị gián đoạn sau khi ghi audit, Helper hoàn tất công bố từ biên nhận trước khi báo thành công. Quay về khôi phục cặp App Server có hiệu lực trước đó, sau khi thử lại bằng tài khoản OAuth hiện tại nếu cặp trước từng có hiệu lực. Nếu trước đó chưa kích hoạt cặp nào qua Admin, quay về dùng model trong TOML. Lưu lựa chọn dự kiến Router hay DeepSeek giữ nguyên cặp App Server đang dùng. Với model dự phòng Assistant qua App Server, mức suy luận được dùng để thử và lưu cấu hình dự kiến. DeepSeek dự phòng thật vẫn lấy theo cấu hình vận hành và dùng mức suy luận của kết nối. Mọi lượt gửi vẫn áp dụng consent, giới hạn lượt và cơ chế tạm dừng khi nhà cung cấp gặp lỗi.
+Khi bài thử thất bại hoặc phiên bản cấu hình thay đổi trước lúc ghi, Admin giữ cấu hình trước. Khi ghi lựa chọn App Server, khóa tài khoản giữ phiên bản OAuth đã thử cho đến hết bước thay file. Thao tác quay về xác nhận đúng phiên bản trước đã hiển thị và kiểm khả năng cấu hình hiện tại tiếp nhận lựa chọn đó. Khi Owner chạy thử và lưu thành công model chính Assistant qua Codex App Server, cặp model và mức suy luận đã kiểm tra được công bố sau khi ghi audit. Cặp này có hiệu lực từ lượt Assistant mới kế tiếp. Mỗi lượt dùng một cặp cho toàn bộ lượt, kể cả gọi công cụ hoặc thử sửa phản hồi. Chọn Mặc định để App Server tự dùng mức của model, hoặc chọn low, medium, high. Kiểm tra khả dụng dùng cùng mức đã chọn và không đổi lựa chọn hiệu lực. Phiên Admin đã đăng nhập có thể chạy bài thử này. Chạy thử và lưu, hoặc quay về, vẫn cần nhập lại mật khẩu. Các cặp lưu trước mốc này vẫn dự kiến cho đến khi Owner chạy thử và lưu lại. Nếu helper bị gián đoạn sau khi ghi audit, Helper hoàn tất công bố từ biên nhận trước khi báo thành công. Quay về khôi phục cặp App Server có hiệu lực trước đó, sau khi thử lại bằng tài khoản OAuth hiện tại nếu cặp trước từng có hiệu lực. Nếu trước đó chưa kích hoạt cặp nào qua Admin, quay về dùng model trong TOML. Lưu lựa chọn dự kiến Router hay DeepSeek giữ nguyên cặp App Server đang dùng. Với model dự phòng Assistant qua App Server, mức suy luận được dùng để thử và lưu cấu hình dự kiến. Trong **Key & cấu hình**, mục **Dự phòng khi App Server hết hạn mức** dùng kết nối DeepSeek đã cấu hình. Lựa chọn ở mục này có hiệu lực sau khi xác thực, lưu và ghi nhật ký, từ lượt phân loại tiếp theo. Chạy thử kiểm tra bằng tin chữ giả. Admin có thể quay về lựa chọn trước. Khi chưa có lựa chọn, tin chữ dùng Flash nếu đủ điều kiện, tin có ảnh chờ trừ khi đã bật `assistant.flash_vision`. Mọi lượt gửi vẫn áp dụng consent, giới hạn lượt và cơ chế tạm dừng khi nhà cung cấp gặp lỗi.
 
 Replay nhận một bản sao SQLite độc lập. Bước `--cohort-only` báo số lô hợp lệ và lý do loại mẫu theo từng trạng thái ghi sẵn. Cổng so khớp chỉ dùng ca chữ có đầu vào chứng minh được từ bản sao. Mỗi lô có ngân sách thời gian riêng và chỉ được tính khi đã gửi, có kết quả chấm được. Nếu thiếu lô đủ điều kiện thì cổng báo thiếu mẫu. Chế độ `--diagnostic-reconstructed` tách kết quả dựa trên lịch sử dựng lại khỏi cổng so khớp. File kết quả được tạo mới và chỉ chứa ID, chênh lệch quyết định và số tổng hợp. Replay thật gửi chữ đã qua bộ lọc tới OpenAI và cần Owner cho phép cùng cờ `--confirm-remote`. Owner chốt số lô, số mẫu tối thiểu và ngưỡng khớp trước khi sử dụng kết quả làm điều kiện chuyển bản.
 
@@ -4178,20 +4178,20 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/pyproject.toml": "b805e1b3f619789c074ad6161a86ca0b5d1bf24928f58a9efc1d3f96019a61aa",
     "listener/src/tg_triage/__init__.py": "a0d704101dd43989f394a4c0ca7d54624c9e13eec981f932e47b3b0106cff595",
     "listener/src/tg_triage/__main__.py": "20aac9605a38015df75215e1af1810dfdb31777b26abf5e1b4d4d1c78cd2ff6a",
-    "listener/src/tg_triage/admin.py": "5444b9bae3bfbdb9215bf2ec014536b91cd73fd074c87f2f335939c17df5b8b5",
+    "listener/src/tg_triage/admin.py": "eea5297995f9350dba5e86f72f87bba2c36f03cd3389d4a823cf7182568fb61c",
     "listener/src/tg_triage/admin_journey.py": "d6b60bb241a86abe8b315caa0e8a99bb0df04f1b62556a06c50977f71344784c",
     "listener/src/tg_triage/admin_static/app.css": "6e2a8e34407162149c2bf88a6593dc0527d128a7fdbabf806189f1ba711bb4c2",
-    "listener/src/tg_triage/admin_static/app.js": "c0f6b2d17cf0c660a8e800d841304c57b110e01339ae95dcc3f073ff8d0ffa21",
+    "listener/src/tg_triage/admin_static/app.js": "59bfbface8cf7bd1fc79bc7406b7550952f9054c31a760f486d727e74e120646",
     "listener/src/tg_triage/admin_static/index.html": "3f39d58dbfb8c48b292455aa5848fcc7ac74e73429da74b151a248cb17fee979",
     "listener/src/tg_triage/analysis_choices.py": "596f09a18aef815a1ec8e8a8af79535d55a32ddbe9bd6bffea3b0cbde0aadda1",
     "listener/src/tg_triage/analysis_task.py": "f91cf1e28732c6a585eca133000065bb9c21fecb50354046ea02c791ed3def3c",
     "listener/src/tg_triage/app_server_quota.py": "2554f71e892df1d68bf7696fcdc78b7ce1072f5291ac810bc46fa6fbeebd7e51",
-    "listener/src/tg_triage/assistant.py": "d7a791e10ea711b4dde66b944c845b5f835ebccea83e248a765386771e301c2a",
+    "listener/src/tg_triage/assistant.py": "a1c0e9f5d6a64f329f83c9664d9b4c0e02f942de6e51945077192eb74b22c165",
     "listener/src/tg_triage/assistant_app_server.py": "532431f1daff234d41fd46276170c730d70f2f83e2bb37dac9f8f27930af6f6e",
     "listener/src/tg_triage/assistant_contract.py": "07a3e8bd0db2f951b64591fd22e0be7256f29c863eac57827c2fef67e6705e6e",
     "listener/src/tg_triage/assistant_core.py": "a912c5a63c4f5b3e45afd0e9e3379241d2731b3778470c9e4db99858b4684969",
     "listener/src/tg_triage/assistant_errors.py": "3e0f18bc83d6136cf3ec9700fbfd1ac56854b72577c41317c19929e97d6eefd3",
-    "listener/src/tg_triage/assistant_extractor.py": "c8c9732013f8d8464b8ba503aa71087e60dc245409dff64a66d58ef2433f34a6",
+    "listener/src/tg_triage/assistant_extractor.py": "1afa80aa5b74f1558f97bdcf94e052dc9a7f4bfe3a31587f0d80304e5ae2701c",
     "listener/src/tg_triage/assistant_github.py": "9f1e25a83d12229360d6cd5e8f6c7ad50d8647df83367dc21416de7a9972ec35",
     "listener/src/tg_triage/assistant_local.py": "22f26dd82957fac5caa664138ea8d8ad137e0ec5d7f953321b63c0e28cb285ca",
     "listener/src/tg_triage/assistant_loop.py": "784389902c0e54343168b2e0669653b23f7331ceb608ffa8c2188e6ee8b92b82",
@@ -4228,7 +4228,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/codex_model.py": "c0a97533ef761d163d909ffa3da4b71c9fdc85e3fd122e48d49103118685d45b",
     "listener/src/tg_triage/codex_model_smoke.py": "fd75ad9b88fd29e9cbae2abcc308cc5fefb69e8306f1d8bbbb0fd2d853e39319",
     "listener/src/tg_triage/collection_log.py": "b83ae339a193e7401e65932c3aa18b290a167d403fa925b8e4410fe467385b3c",
-    "listener/src/tg_triage/config.py": "30dae6d8e60dea4f1a7ed41169774720be788764aa7ea5a7b1a03f1aa0ad59c0",
+    "listener/src/tg_triage/config.py": "6f12cf8579a02a5850b4530eb17d4f0bc85408575e0514919093028827e6adeb",
     "listener/src/tg_triage/decision_rules.py": "8b6447ef1973d5335276743510ff7616dbefe4c9595af917947141d277944e38",
     "listener/src/tg_triage/document_processing.py": "c2ee264bacb8145116156305cfafef22472ec72f0ad9a4bbb309153c76599abe",
     "listener/src/tg_triage/document_reader.py": "e24ccde2c8402ff6e62292f0eb0241a9baa3df3b2a4dffef0f465d253eecd3c8",
@@ -4284,12 +4284,12 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/scenario_drill.py": "b3de9021823b0d1e1f2312eb0ccc00c5d1b5289b0acab1f0999ff59a62ef3f58",
     "listener/src/tg_triage/scenario_enrichment.py": "455c196730adfcb4e04f9361187223c1a1e8eb9e5fffb150e5e034c857637570",
     "listener/src/tg_triage/scenario_plans.py": "ca79f4c2f4c6d36caf1c298dab6fd52d0774b3a458b8b7771a89c8f62a51790d",
-    "listener/src/tg_triage/secret_ipc.py": "d31aad477005d4c29cc8fa5901ab2b0a4feaf6cdd7251f6b3a59464bacd2a6b1",
+    "listener/src/tg_triage/secret_ipc.py": "4056b6d0bed0cfe22ea0c7e0a95013eccb7afc25f2e4b971769b1c776e611349",
     "listener/src/tg_triage/secret_notices.py": "51be4c455e364ac9e43d43e8e798345d82d86926d5ada06c56513a6cf4e34ef2",
     "listener/src/tg_triage/secret_rotation.py": "3b40b47be2b293fa4e46452fd5c33a8f16a897fead47ae0ac91d2fe96880ae12",
     "listener/src/tg_triage/secret_verify.py": "a930be942d2253674133f764f947d231dcdd0a4188e150eafda92e0d9e917b5c",
-    "listener/src/tg_triage/secretd.py": "7d039f34d6c007b61b69dd7bf34eadd8886d052fe86c159e008bcd23cf82354c",
-    "listener/src/tg_triage/secrets_store.py": "f6d9dd2f98e1ad692509b89af451a60fe966af36eb85f0850879ead0d5fe85bc",
+    "listener/src/tg_triage/secretd.py": "7753d68e66c0e517947c96bc5c32a6b1137088180fc99f1de6e26910b102d15d",
+    "listener/src/tg_triage/secrets_store.py": "8d84d12d8da2aa8eecc1fced70f8c86f49d314f42af43407dd154bd56566cfd8",
     "listener/src/tg_triage/store.py": "ce9a228232a30262c6af3351ee2cad35dfa0112e973d11173162ee7280de1547",
     "listener/src/tg_triage/telegram_io.py": "7c7f9582e9743ea8943ca3ee466c915ed43a4d44ae73b57dc55016bfe38ea885",
     "listener/src/tg_triage/thinking.py": "2b6b77fc94412144a68f7410b9ff594818d34dc0d6f3720ae93dede7970aa418",
@@ -4299,8 +4299,8 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/topic_store.py": "495bd90150783df45463d86a66dd32927e69fec001f7406808f8496f2466f672",
     "listener/src/tg_triage/trace.py": "3b4c55d7664a8024359c3a35113841c7af76e7770a1823dfe3843d3ea01d2ba0",
     "listener/src/tg_triage/usage.py": "50acbdb041162d6b7d9150e84efdcfc383649a57742bef736c742a514bf2071f",
-    "listener/src/tg_triage/workflow_model_smoke.py": "cbcb346f99be714ca093e90affcb9c5584f4242ec21221af23cddeb242296245",
-    "listener/src/tg_triage/workflow_models.py": "69969e33674fd0589b557441119a6d78cf724ab39db27b7cc821e8dc63a6366a",
+    "listener/src/tg_triage/workflow_model_smoke.py": "63553e0f48e100cd5de360312b07170b015d6d4d3e6ed804f2762aeb6deec601",
+    "listener/src/tg_triage/workflow_models.py": "3051fb32407fb634fe8760c8aeb11512b6683a6c977ba1a36af1051cf9ec1da9",
     "listener/templates/github-ticket/_common.md": "14be08601a1ef8cb0dce40bab5e54e317376cbbe56c8c9d41c1bc8d57e8e9716",
     "listener/templates/github-ticket/bug.md": "d517980a99b5ecfacf8de9e14d444f728b279d8841f699b767562f2579c2113c",
     "listener/templates/github-ticket/comments.md": "3a358d5d6ee36d1bcc810fadb03208c2f9cffbd9a672ccdb5348761fa43f8a27",
@@ -4403,7 +4403,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/rules/readiness.md": "ed17d39ed8b7d21f3fd0a652dbd74d82a3d38757503f1501be75b60b6ef06e8c",
     "listener/rules/examples.md": "29a7645b677ad3ca80e55f9df9ea1013cf6ecf94da1be5a00edff2706d1ecaee"
   },
-  "runtime_fingerprint": "4df4fe54d7a2e05e23081087152427ecd32e56fea658980139805b6de7cfd75c"
+  "runtime_fingerprint": "25f9becbb769e76fb189946cf58954a5a7e28830c60047a2c2c0c890caa97cd7"
 }
 ```
 

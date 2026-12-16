@@ -7,7 +7,10 @@ from .codex_app_relay import EFFORT_VALUES, MODEL_RE
 
 ASSISTANT = "assistant-models"
 REPRO = "code-repro-models"
-WORKFLOWS = (ASSISTANT, REPRO)
+LIMITS = "assistant-limits"
+FLASH = "deepseek-flash"
+WORKFLOWS = (ASSISTANT, REPRO, LIMITS)
+LIVE = (ASSISTANT, LIMITS)
 CONNECTIONS = ("app_server", "deepseek", "router")
 SLOTS = ("primary", "fallback")
 PROBE_CONTRACTS = (
@@ -49,15 +52,51 @@ def _unique_object(pairs):
     return result
 
 
-def pair(value, *, empty_primary=False):
+def pair(value, *, empty_primary=False, name=None):
     parsed = json.loads(value, object_pairs_hook=_unique_object)
     if type(parsed) is not dict or parsed.keys() != set(SLOTS):
         raise ValueError("invalid pair")
     result = {slot: selection(parsed[slot]) for slot in SLOTS}
-    if result["primary"] is None and not empty_primary:
+    if name == LIMITS:
+        if any(item is not None and item != flash() for item in result.values()):
+            raise ValueError("invalid quota fallback")
+    elif result["primary"] is None and not empty_primary:
         raise ValueError("missing primary")
     return result
 
 
 def encode(value):
     return json.dumps(value, ensure_ascii=True, separators=(",", ":"), sort_keys=True)
+
+
+def flash():
+    return dict(connection="deepseek", model=FLASH, effort=None)
+
+
+def limit_options(config):
+    """Primary and fallback slots encode text and image turns independently."""
+    model = config.model
+    text = model.provider == "deepseek" and model.name == FLASH and bool(model.cloud_consent)
+    return {"primary": text, "fallback": text and bool(model.cloud_image_consent)}
+
+
+def default_limits(config):
+    allowed = limit_options(config)
+    return {"primary": flash() if allowed["primary"] else None,
+            "fallback": flash() if allowed["fallback"] and config.assistant.flash_vision else None}
+
+
+def active_limits(config, store):
+    """An invalid or unconfirmed journal can never authorize an image transfer."""
+    from .secrets_store import SecretError
+    if store is not None:
+        try:
+            choice = store.assistant_journal(LIMITS).active_assistant_choice()
+            if choice is not None:
+                allowed = limit_options(config)
+                return {key: choice[key] if allowed[key] else None for key in SLOTS}
+            if store.path(LIMITS).exists() or (store.paths.dir / ".assistant-limits-live.json").exists():
+                return dict.fromkeys(SLOTS)
+        except (OSError, SecretError):
+            return dict.fromkeys(SLOTS)
+    return default_limits(config)

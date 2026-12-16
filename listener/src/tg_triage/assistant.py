@@ -239,7 +239,7 @@ def run_turn(*, sources_payload: list[dict], images: Mapping[str, str] | None,
              deepseek: Callable[[], dict] | None, images_carry_data: bool,
              deadline_s: float = 180, clock=time.monotonic, record_call=None,
              batch=(), guard_ctx=None, deepseek_link: Link | None = None,
-             decide_deepseek=None, core_pack=None, topic_refs=False) -> TurnResult:
+             decide_deepseek=None, core_pack=None, topic_refs=False, quota_fallback=False) -> TurnResult:
     """Run a proposal or a guarded decision using one caller-owned ToolBox.
 
     Router replies/errors use structural interfaces so independently developed
@@ -286,7 +286,12 @@ def run_turn(*, sources_payload: list[dict], images: Mapping[str, str] | None,
     tickets = {}
     rejected = None
     invalid = None
-    if (deciding or topic_refs) and deepseek_link is not None and decide_deepseek is not None and not (images or images_carry_data):
+    # A vision link is admitted only by the extractor after checking consent,
+    # source completeness, byte limits and the audited quota selection.
+    vision = (deciding and quota_fallback and images and images_carry_data
+              and deepseek_link is not None and deepseek_link.model == 'deepseek-flash')
+    if ((deciding or topic_refs) and deepseek_link is not None and decide_deepseek is not None
+            and (vision or not (images or images_carry_data))):
         links = (*links, deepseek_link)
     seen = set()
     forced = False
@@ -347,6 +352,9 @@ def run_turn(*, sources_payload: list[dict], images: Mapping[str, str] | None,
             json.dumps(diagnostics, ensure_ascii=False))
 
     for index, link in enumerate(links):
+        limited = quota_fallback and link.name == 'deepseek'
+        if limited and index and (result.error_class != 'rate_limited' or received_reply):
+            continue  # Never replay partial responses, refusals or unrelated failures on another provider.
         if clock() >= deadline:
             if not deciding or result.error_class is None:
                 budget_failure()
@@ -356,7 +364,10 @@ def run_turn(*, sources_payload: list[dict], images: Mapping[str, str] | None,
             first_reason = first_reason or 'breaker_open'
             continue
         result.link, result.model = link.name, link.model
-        result.fallback = index > 0
+        result.fallback = index > 0 or limited
+        if limited:
+            first_reason = 'rate_limited'
+
         repairing = False
         repair_message = None
         if deciding:

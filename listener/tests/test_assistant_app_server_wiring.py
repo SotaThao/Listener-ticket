@@ -192,6 +192,59 @@ class ConsentTests(Base):
         self.assertEqual(hosted.call_count, 1)  # the image case never reaches DeepSeek
 
 
+class FlashVisionTests(Base):
+    def flash(self, binder, **options):
+        runtime = self.runtime(binder, hosted=True, flash_vision=True, **options)
+        runtime.config = replace(runtime.config, model=replace(runtime.config.model, name="deepseek-flash"))
+        self.enterContext(patch("tg_triage.assistant_extractor.read_key", return_value="synthetic"))
+        self.send = self.enterContext(patch("tg_triage.router_transport.deepseek_chat", return_value=reply()))
+        return runtime
+
+    def test_quota_fallback_sends_flash_the_complete_image(self):
+        runtime = self.flash(Binder(RouterError("rate_limited")))
+        self.assertEqual(self.decide(runtime, self.job(image=True))[2], "done")
+        self.assertEqual(self.send.call_count, 1)
+        model, messages = self.send.call_args.args[2:4]
+        self.assertEqual(model, "deepseek-flash")
+        urls = [p["image_url"]["url"] for p in messages[1]["content"] if p["type"] == "image_url"]
+        self.assertEqual(len(urls), 1)
+        self.assertTrue(urls[0].startswith("data:image/png;base64,"))
+        self.assertEqual(self.rows()[0]["provider"], "deepseek")
+
+    def test_quota_cooling_bypasses_app_and_maintains_consent(self):
+        self.quota.note_limited(self.clock())
+        binder = Binder()
+        runtime = self.flash(binder)
+        self.assertEqual(self.decide(runtime, self.job(image=True))[2], "done")
+        self.assertEqual(binder.calls, [])
+        self.assertEqual(self.send.call_count, 1)
+        self.assertFalse(self.quota.decide_waiting)
+
+    def test_no_vision_on_transient_or_missing_consent(self):
+        runtime = self.flash(Binder(RouterError("transient")))
+        self.assertEqual(self.decide(runtime, self.job(image=True))[2], "infra")
+        self.quota.note_limited(self.clock())
+        runtime.config = replace(runtime.config, model=replace(runtime.config.model, cloud_image_consent=False))
+        self.assertEqual(self.decide(runtime, self.job(43, image=True))[2], "infra")
+        self.send.assert_not_called()
+
+    def test_missing_image_cannot_become_text(self):
+        runtime = self.flash(Binder())
+        self.quota.note_limited(self.clock())
+        job = self.job(image=True)
+        job["data"]["images"].clear()
+        self.assertEqual(self.decide(runtime, job)[2], "infra")
+        self.send.assert_not_called()
+
+    def test_turn_off_text_does_not_enable_images(self):
+        runtime = self.flash(Binder())
+        self.quota.note_limited(self.clock())
+        with patch("tg_triage.workflow_models.active_limits", return_value=dict(primary=None, fallback=None)):
+            self.assertEqual(self.decide(runtime, self.job())[2], "infra")
+            self.assertEqual(self.decide(runtime, self.job(43, image=True))[2], "infra")
+        self.send.assert_not_called()
+
+
 class BreakerAndQuotaTests(Base):
     def one_failure_opens(self, runtime):
         runtime.breakers["app_server"] = CircuitBreaker("app_server", clock=self.clock, threshold=1)
