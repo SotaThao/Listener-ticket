@@ -166,7 +166,7 @@ def validate_args(op, args):
         if not args["verify"]:
             raise RemoteError("bad_request")
         try:
-            workflow_models.pair(value)
+            workflow_models.pair(value, name=name)
         except (ValueError, RecursionError):
             raise RemoteError("bad_format") from None
     if name == CODEX_MODEL_NAME:

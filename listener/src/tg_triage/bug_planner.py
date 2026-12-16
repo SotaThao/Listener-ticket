@@ -103,11 +103,20 @@ def _plan(session, classifier, actor, actions, refs, authorize, append_text, max
     matches = found["untrusted_data"][_TARGET]
     modules = [m["id"] if type(m) is dict else m for m in matches]
     _require(len(modules) <= 10 and all(type(m) is str and 0 < len(m) <= 120 for m in modules))
+    tester = case.get("tester")
+    provenance = {}
+    if tester:
+        _require(tester["id"] == "test-generator" and tester["sha"] == pins["be"])
+        provenance = dict(skill=tester["id"], skill_sha256=tester["sha256"], skill_commit=tester["sha"],
+                          skill_lines=tester["lines"], knowledge_sha=case["knowledge_sha"])
     context = dict(actor=actor, reports=reports, options=actions, modules=modules,
-                   guidance=redact_text(case["guidance"])[:1200],
+                   guidance=redact_text(case["guidance"])[:320 if tester else 1200],
                    graph_hints=case["graph_hints"].get(_TARGET, [])[:3],
                    gd1_hints=(case.get("v1") or {}).get("module_hints", []),
                    docs=doc, source_sha=pins[_TARGET])
+
+    if tester:
+        context["test_generator"] = redact_text(tester["guidance"])
 
     def ask(note, *, proof=None):
         field = "module" if proof is None else "proof_ref"
@@ -136,6 +145,18 @@ def _plan(session, classifier, actor, actions, refs, authorize, append_text, max
     if module:
         result = read("get_module", target=_TARGET, id=modules[module - 1])
         _require(result["ok"] is True and result["tool"] == "get_module")
+    if tester and start == 1:
+        # The first turn has no source lines. Locate a candidate in the chosen file,
+        # then require a separate, ledger-backed read and an exact citation.
+        query = ".includes(" if option["action"] == "filter_local" else "aria-selected"
+        result = read("search_code", target=_TARGET, query=query, prefix=option["path"],
+                      scope="modules" if module else "repo")
+        if result.get("ok") is True and result.get("tool") == "search_code":
+            hits = result["untrusted_data"]["hits"]
+            for hit in hits:
+                if hit["path"] == option["path"] and type(hit["line"]) is int and 0 < hit["line"] <= 1000000:
+                    start = max(1, hit["line"] - 5)
+                    break
     proof = read("read_file", target=_TARGET, path=option["path"],
                  scope="modules" if module else "repo", **{"from": start, "to": start + 11})
     loc = _proof(proof, pins, "source_lookup")
@@ -147,6 +168,8 @@ def _plan(session, classifier, actor, actions, refs, authorize, append_text, max
              and start <= final["line"] <= loc["to"]
              and proof["untrusted_lines"][final["line"] - start].strip())
     check()
-    return dict(action=option["action"], actor=actor, proof=proof, docs=doc,
+    if tester:
+        provenance["source_line"] = final["line"]
+    return dict(provenance=provenance, action=option["action"], actor=actor, proof=proof, docs=doc,
                 objective_ref=goal, binding_digest=plan["binding_digest"],
                 **{k: option[k] for k in _KEYS})

@@ -5,6 +5,7 @@ Separate process from the Listener. It reads the Listener database read-only, ke
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import replace
+from datetime import datetime, timezone
 import base64
 import hashlib
 import json
@@ -18,7 +19,7 @@ from pathlib import Path
 
 from . import bug_actor
 from .bug_planner import plan_bug
-from .code_repro_store import V1_READY
+from .code_repro_store import V1_READY, utc_timestamp
 from .config import ConfigError, parse_gd2
 from .scenario_drill import measure_list
 from .scenario_plans import _digest, _ref, latest_plan
@@ -55,28 +56,51 @@ def open_readonly(path):
     return conn
 
 
-def candidates(conn, repo, limit=50):
+def candidates(conn, repo, limit=50, *, known=(), policy=None, telegram=None, issue=None):
     """Bug issues GD1 created whose Code Repro run finished 'ok' with no runtime decision pending."""
+    if limit <= 0:
+        return []
+    params, scope = [repo], ""
+    if policy is not None:
+        start, end = (utc_timestamp(datetime.fromtimestamp(policy[k], timezone.utc)) for k in ("start", "end"))
+        scope = """AND i.state='done' AND i.write_kind='create' AND i.repo=j.repo
+                   AND j.created_at>=? AND j.created_at<? AND r.published_at>=? AND r.published_at<?"""
+        params.extend((start, end, start, end))
+    if issue is not None:
+        scope += " AND r.issue_number=?"
+        params.append(issue)
     try:
-        rows = conn.execute(f"""SELECT r.issue_number, i.topic_id, r.result
+        rows = conn.execute(f"""SELECT r.issue_number, i.topic_id, r.result, i.source_chat_id
             FROM code_repro_jobs j
             JOIN code_repro_runs r ON r.job_id=j.job_id AND r.worker_epoch=j.worker_epoch
             JOIN rules_creation_intents i ON i.intent_id=j.intent_id
             WHERE j.kind='create' AND j.status='done' AND r.outcome='ok' AND j.repo=? AND r.repo=j.repo
               AND r.issue_number IS NOT NULL AND {V1_READY}
-            ORDER BY r.finished_at, r.run_id LIMIT ?""", (repo, limit)).fetchall()
+            {scope} ORDER BY r.finished_at, r.run_id""", params)
     except sqlite3.OperationalError as exc:
-        if "no such table" in str(exc):
+        if issue is None and "no such table" in str(exc):
             return []  # GD1 has not created its tables yet
         raise
-    found = []
+    found, seen = [], set(known)
     for row in rows:
+        number, chat = row["issue_number"], row["source_chat_id"]
+        if issue is None and number in seen:
+            continue
+        if telegram and (chat >= 0 or chat == telegram.ops_chat_id or
+                         (not telegram.listen_all_groups and chat not in telegram.chat_ids)):
+            continue
         try:
             plan = latest_plan(conn, row["topic_id"])
         except (ValueError, sqlite3.Error):
-            continue  # an invalid chain or a busy database skips this row only
+            if issue is not None:
+                raise  # No irreversible transition when a recheck cannot read its evidence.
+            continue  # discovery can still enqueue other issues
         if plan and plan["intent"] == "bug" and plan["state"] in ("READY", "APPEND"):
-            found.append(dict(issue_number=row["issue_number"], topic_id=row["topic_id"], result=row["result"]))
+            found.append(dict(issue_number=number, topic_id=row["topic_id"], result=row["result"],
+                              binding_digest=plan["binding_digest"]))
+            seen.add(number)
+            if len(found) >= limit:
+                break
     return found
 
 
@@ -109,6 +133,8 @@ class Gd2Store:
                 self.db.execute("DROP TABLE gd2_jobs_v1")
         if "section_sha" not in {r[1] for r in self.db.execute("PRAGMA table_info(gd2_jobs)")}:
             self.db.execute("ALTER TABLE gd2_jobs ADD COLUMN section_sha TEXT")
+        if "intake" not in {r[1] for r in self.db.execute("PRAGMA table_info(gd2_jobs)")}:
+            self.db.execute("ALTER TABLE gd2_jobs ADD COLUMN intake TEXT")
         self.db.execute(_CAPTURES)
 
     def close(self):
@@ -117,9 +143,9 @@ class Gd2Store:
     def get(self, repo, number):
         return self.db.execute("SELECT * FROM gd2_jobs WHERE repo=? AND issue_number=?", (repo, number)).fetchone()
 
-    def enqueue(self, repo, number, topic, now):
-        self.db.execute("""INSERT OR IGNORE INTO gd2_jobs(repo,issue_number,topic_id,state,created_at,updated_at)
-            VALUES(?,?,?,'queued',?,?)""", (repo, number, topic, now, now))
+    def enqueue(self, repo, number, topic, now, *, intake=None):
+        self.db.execute("""INSERT OR IGNORE INTO gd2_jobs(repo,issue_number,topic_id,state,created_at,updated_at,intake)
+            VALUES(?,?,?,'queued',?,?,?)""", (repo, number, topic, now, now, json.dumps(intake) if intake else None))
 
     def open_rows(self, publish=False):
         states = _OPEN if publish else _OPEN[:2]
@@ -177,7 +203,7 @@ class Gd2Store:
 
     def skip(self, repo, number, reason, now):
         self.db.execute("""UPDATE gd2_jobs SET state='skipped',reason=?,updated_at=? WHERE repo=? AND issue_number=?
-            AND state IN ('queued','planned')""", (reason, now, repo, number))
+            AND state IN ('queued','planned','captured','uploaded')""", (reason, now, repo, number))
 
     def captures_since(self, since):
         return self.db.execute("SELECT count(*) FROM gd2_captures WHERE started_at>?", (since,)).fetchone()[0]
@@ -233,14 +259,33 @@ class SingleInstance:
         self.handle.close()  # Closing the descriptor releases the lock.
 
 
+_SKILL_PATH = ".claude/skills/test-generator/SKILL.md"
+# Reviewed subset for a single, read-only comparison. The full skill also covers
+# authoring files and executing suites. Never grant those capabilities via the prompt.
+_SKILL_DIGEST = "1edefff9464fd1c345e9515def709c3e124543df2240ff1b73ecc3848a028bcb"
+
+
+def tester_guidance(reader, sha):
+    """Read only the fixed BE skill at the same trusted Git pin as CaseTools."""
+    lines = reader.read_file(sha, _SKILL_PATH)
+    raw = ("\n".join(lines) + "\n").encode()
+    if hashlib.sha256(raw).hexdigest() != _SKILL_DIGEST:
+        raise ValueError("test_generator_review_required")
+    # Sources, role, coverage, expected result and inconclusive checks.
+    numbers = (2, 24, 26, 27, 30, 40, 50, 63, 64, 69)
+    return {"id": "test-generator", "sha": sha, "sha256": _SKILL_DIGEST,
+            "lines": list(numbers), "guidance": "\n".join(lines[n - 1] for n in numbers)}
+
+
 class ReadOnlySession:
     """What bug_planner needs from a ScenarioSession, built over read-only data. Writes nothing.
 
     `context` is a ScenarioContext (plan, supplements, read tools); `tools` offers call() and ledger."""
 
-    def __init__(self, context, tools, pins, *, policy_ref, hints=()):
+    def __init__(self, context, tools, pins, *, policy_ref, hints=(), tester=None, graph=None):
         self._ctx, self._tools, self._pins = context, tools, dict(pins)
         self._hints = list(hints)
+        self._tester, self._graph = tester, graph or {}
         self._plan = context.inspect_case()["plan"]
         self._objectives = {o["id"] for o in self._plan["objectives"]}
         self._methods = {k: ["context", "source_lookup"] for k in self._objectives}
@@ -250,7 +295,8 @@ class ReadOnlySession:
         case = self._ctx.inspect_case()
         case["supplements"] = self._ctx.supplements()
         return dict(case, v1=dict(module_hints=list(self._hints)), methods=deepcopy(self._methods),
-                    source_pins=dict(self._pins), graph_hints={}, graph_is_evidence=False)
+                    source_pins=dict(self._pins), graph_hints=deepcopy(self._graph), graph_is_evidence=False,
+                    tester=deepcopy(self._tester))
 
     def search_source(self, objective_ref, name, args):
         from .scenario_enrichment import _clean
@@ -308,8 +354,18 @@ def live_session(config, conn, row):
         pins = pin_targets(readers, {k: sync.repos[GITHUB_REPOS[k]].refs[ALLOWED_REFS[k]] for k in readers})
         ctx = ScenarioContext(Shim, row["topic_id"])
         ctx.load_tools(settings=settings, repo=config.gh_repo, readers=readers, pins=pins)
-        yield ReadOnlySession(ctx, _Context(ctx), {k: p.sha40 for k, p in pins.items()},
-                              policy_ref="gd2-worker", hints=module_hints(row["result"]))
+        tester = tester_guidance(readers["be"], pins["be"].sha40)
+        shas = {k: p.sha40 for k, p in pins.items()}
+        observed = graph.read_projection(graph.PROJECTION, shas)
+        hints = {}
+        if observed:
+            for k, target in observed["targets"].items():
+                anchors = target.get("anchors")
+                if isinstance(anchors, list):
+                    hints[k] = [a["anchor"] for a in anchors if isinstance(a, dict)
+                                and a.get("status") == "observed" and isinstance(a.get("anchor"), dict)][:3]
+        yield ReadOnlySession(ctx, _Context(ctx), shas, policy_ref="gd2-worker",
+                              hints=json.loads(row["intake"])["hints"], tester=tester, graph=hints)
 
 
 class Gd2Worker:
@@ -343,8 +399,13 @@ class Gd2Worker:
         conn = open_readonly(self.cfg.listener_db_path)
         try:
             try:
-                for found in candidates(conn, self.config.gh_repo):
-                    self.store.enqueue(self.config.gh_repo, found["issue_number"], found["topic_id"], now)
+                policy, repo = self._policy(), self.config.gh_repo
+                known = {r[0] for r in self.store.db.execute("SELECT issue_number FROM gd2_jobs WHERE repo=?", (repo,))}
+                for found in candidates(conn, repo, known=known, policy=policy,
+                                        telegram=self.config.telegram):
+                    intake = dict(approval=policy["approval"], policy=bug_actor.digest(policy),
+                                  binding_digest=found["binding_digest"], hints=module_hints(found["result"]))
+                    self.store.enqueue(repo, found["issue_number"], found["topic_id"], now, intake=intake)
             except sqlite3.Error as exc:
                 LOG.warning("gd2 discovery held (%s)", type(exc).__name__)
             for row in self.store.open_rows(self.cfg.publish):
@@ -356,15 +417,35 @@ class Gd2Worker:
             conn.close()
         return {r[0]: r[1] for r in self.store.db.execute("SELECT state,count(*) FROM gd2_jobs GROUP BY state")}
 
+    def _fresh(self, conn, row, policy):
+        if self._policy() != policy or not policy["start"] <= self.clock() < policy["end"]:
+            return False
+        bound = json.loads(row["intake"] or "{}")
+        current = candidates(conn, row["repo"], limit=2, policy=policy, telegram=self.config.telegram,
+                             issue=row["issue_number"])
+        if len(current) != 1 or current[0]["topic_id"] != row["topic_id"]:
+            return False
+        head = current[0]
+        plan = json.loads(row["plan"] or "{}")
+        return bool(bound.get("approval") == policy["approval"]
+                    and bound.get("policy") == bug_actor.digest(policy)
+                    and head["binding_digest"] == bound.get("binding_digest")
+                    and (not plan or (plan.get("binding_digest") == head["binding_digest"]
+                         and any(all(opt[k] == plan[k] for k in ("action", *_KEYS))
+                                 and opt["path"] == plan.get("source_path") for opt in self._options(policy)))))
+
     def advance(self, conn, row):
         repo, number, limit = row["repo"], row["issue_number"], self.cfg.max_attempts
-        if self.cfg.publish and repo != self.cfg.repo:
+        if repo != self.config.gh_repo or (self.cfg.publish and repo != self.cfg.repo):
             return
         policy = self._policy()
         options = self._options(policy)
         now = self.clock()
         if not policy["start"] <= now < policy["end"] or not options:
             return  # Outside the approval window or no approved action yet: wait, no attempt consumed.
+        if not self._fresh(conn, row, policy):
+            self.store.skip(repo, number, "stale_binding", now)
+            return
         if row["state"] == "queued":
             if not self.store.begin(repo, number, limit, now):
                 return
@@ -376,7 +457,12 @@ class Gd2Worker:
             self.store.advance(repo, number, "queued", "planned", self.clock(), plan=json.dumps(plan, sort_keys=True))
             row = self.store.get(repo, number)
         if row["state"] == "planned":
-            if self.store.captures_since(now - 3600) >= self.cfg.max_captures_per_hour:
+            if not self._fresh(conn, row, policy):
+                self.store.skip(repo, number, "stale_binding", self.clock())
+                return
+            if self._budget_used(policy) and self.store.unfinished_capture(repo, number)[1] is None:
+                return
+            if self.store.captures_since(self.clock() - 3600) >= self.cfg.max_captures_per_hour:
                 return  # Deferred, not an attempt.
             if not self.store.begin(repo, number, limit, now):
                 return
@@ -390,15 +476,20 @@ class Gd2Worker:
                 row = self.store.get(repo, number)
                 if row["state"] != stage or self.clock() >= policy["end"]:
                     continue
+                if not self._fresh(conn, row, policy):
+                    self.store.skip(repo, number, "stale_binding", self.clock())
+                    return
+                def check():
+                    return self._fresh(conn, row, policy)
                 if not self.store.begin(repo, number, limit, self.clock()):
                     return
                 try:
                     if stage == "captured":
                         ticket = self.store.stored_ticket(row)
-                        uploads = self.publisher.upload(conn, row, ticket, self.exchange, policy)
+                        uploads = self.publisher.upload(conn, row, ticket, self.exchange, policy, check=check)
                         self.store.advance(repo, number, stage, "uploaded", self.clock(), uploads=json.dumps(uploads))
                     else:
-                        verified, section_sha = self.publisher.edit(conn, row, self.store)
+                        verified, section_sha = self.publisher.edit(conn, row, self.store, check=check)
                         self.store.advance(repo, number, stage, "published", self.clock(),
                                            published_sha=verified, section_sha=section_sha)
                 except Exception as exc:
@@ -409,14 +500,20 @@ class Gd2Worker:
         refs = {o[k] for o in options for k in _KEYS}
 
         def authorize():
-            return policy["start"] <= self.clock() < policy["end"]
+            return self._fresh(conn, row, policy)
 
         with self.session_factory(conn, row) as session:
             selected = plan_bug(session, self.classifier, actor="owner", actions=options,
                                 allowed_refs=refs, authorize=authorize)
-        return dict(action=selected["action"], objective_ref=selected["objective_ref"],
+        return dict(**selected.get("provenance", {}), action=selected["action"], objective_ref=selected["objective_ref"],
                     binding_digest=selected["binding_digest"], proof_ref=selected["proof"]["ref"],
-                    source_sha=selected["proof"]["location"]["sha"], **{k: selected[k] for k in _KEYS})
+                    source_sha=selected["proof"]["location"]["sha"], source_path=selected["proof"]["location"]["path"],
+                    **{k: selected[k] for k in _KEYS})
+
+    def _budget_used(self, policy):
+        used, = self.store.db.execute("""SELECT count(*) FROM gd2_captures
+            WHERE json_extract(ticket,'$.approval')=?""", (policy["approval"],)).fetchone()
+        return used >= policy.get("max_jobs", 1)
 
     def _capture(self, row, policy):
         repo, number = row["repo"], row["issue_number"]
@@ -431,6 +528,8 @@ class Gd2Worker:
                         job=_digest([policy["approval"], repo, number, claims]), run=secrets.token_hex(16),
                         action=action, kind="gd2", deadline=min(int(self.clock()) + 240, policy["end"]))
 
+        if self._budget_used(policy):
+            return
         ticket = self.store.start_capture(repo, number, make, self.clock())
         ident, _ = self.store.unfinished_capture(repo, number)
         try:
@@ -499,6 +598,8 @@ def main(config, once=False):
     if not config.gd2.enabled:
         LOG.info("gd2 worker disabled")
         return 0
+    if config.mode != "live" or not config.code_repro.enabled or not config.decision_rules_enabled:
+        raise ConfigError("gd2 requires live mode, decision rules and Code Repro")
     from .provider import build_provider
     from .usage import UsageRecorder
     classifier = build_provider(config, usage=UsageRecorder(_NoUsage(), config))

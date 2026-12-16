@@ -12,7 +12,132 @@ const web='https://nexoratouch.com', api='https://api.nexoratouch.com/api/v1/'
 const endpoints=['userprofile/me','merchant/business','merchant/services','merchant/categories',
   'merchant/pos/tags','merchant/staff?StatusFilter=Active&PageNumber=1&PageSize=1']
 const clean=u=>u.protocol==='https:' && !u.hash && !u.port && !u.username && !u.password
+
+// The approved services demo is wider than the evidence strip and may extend
+// below the viewport. Only allow a pair pinned from the offline D2 fixture.
+async function measureServices(page, view, idle) {
+  const {action, reference} = view
+  const url = web + '/dashboard/pos/settings/services'
+  must(page.url() === url && web + view.path === url && view.query === 'gel' &&
+    Object.keys(action).length === 4 &&
+    action.action === 'filter_local' && action.target_ref === 'service-search' &&
+    action.control_ref === 'gel' && action.subject_ref === 'other' &&
+    Array.isArray(reference) && reference.length === 2 && reference[0] !== reference[1] &&
+    reference.every(h => typeof h === 'string' && /^[a-f0-9]{64}$/.test(h)))
+  const panel = page.getByRole('tabpanel')
+  const by = (role, name) => panel.getByRole(role, {name, exact:true})
+  const box = by('searchbox', 'Search services...')
+  const mode = by('button', 'Card view')
+  const all = by('button', 'All')
+  const groups = panel.getByRole('group').filter({has:page.getByRole('button', {name:'All', exact:true})})
+  const categories = groups.locator('button:not(:first-child)')
+  const sections = panel.locator('section[aria-labelledby^="pos-card-category-"]')
+  const titles = sections.locator('h2')
+  const mask = [categories, titles]
+  const cards = panel.getByRole('article')
+  const subject = by('article', 'Wax Demo')
+  const control = by('article', 'Gel Demo')
+  const ready = async () => {
+    // Full-page screenshots may start lazy resource reads. Never accept a
+    // frame while one is outstanding or after the actor loses approval.
+    for (let i = 0; i < 20 && !idle(); i++) await page.waitForTimeout(100)
+    must(page.url() === url && idle() && await panel.count() === 1 &&
+      await box.isEditable() && await mode.isEnabled() && await all.getAttribute('aria-pressed') === 'true' &&
+      !await page.locator('[aria-busy=true]:visible,[role=dialog]:visible,[role=alertdialog]:visible').count())
+  }
+  await mode.waitFor({timeout:12000})
+  await page.waitForLoadState('networkidle', {timeout:6000})
+  await ready()
+  must(await box.inputValue() === '' && await mode.getAttribute('aria-pressed') === 'false')
+  await mode.click({timeout:2500})
+  async function capture(after) {
+    const count = after ? 1 : 2
+    await control.waitFor({timeout:6000})
+    await subject.waitFor({state:after ? 'detached' : 'visible', timeout:6000})
+    await page.evaluate(() => document.fonts.ready)
+    await page.waitForLoadState('networkidle', {timeout:6000})
+    const y = await page.evaluate(() => scrollY)
+    if (y) {
+      await page.mouse.move(636,566)
+      await page.mouse.wheel(0,-y)
+    }
+    await page.waitForTimeout(500)
+    async function inspect() {
+      await ready()
+      must(await mode.getAttribute('aria-pressed') === 'true' &&
+        await box.inputValue() === (after ? 'gel' : '') && await cards.count() === count &&
+        await subject.count() === count-1 && await control.isVisible() && (after || await subject.isVisible()) &&
+        await groups.count() === 1 && await categories.count() === 10 &&
+        await titles.count() === await sections.count() && await titles.count() >= count)
+      const clip = await panel.evaluate(p => {
+        const input = p.querySelector('input[type=search]')
+        const r = p.getBoundingClientRect(), b = input?.getBoundingClientRect()
+        if (innerWidth !== 1440 || innerHeight !== 900 || scrollX || scrollY || !b ||
+            p.querySelectorAll('input').length !== 1 || Math.abs(b.x-r.x) >= 0.4 ||
+            r.bottom > document.documentElement.scrollHeight + 1 ||
+            p.querySelector('img,canvas,iframe,video,object,embed,textarea,[contenteditable=true]')) return null
+        const allowed = new Set(['Card view','List view','All','Add Service','Gel Demo','Wax Demo',
+          '$0.00','15 min','15','min','Inactive','Edit','Delete','No services in this category yet.'])
+        const walk = document.createTreeWalker(p,NodeFilter.SHOW_TEXT)
+        while (walk.nextNode()) {
+          const n = walk.currentNode, el = n.parentElement
+          if (!n.textContent.trim() || !el.getClientRects().length ||
+              el.closest('[role=group] button:not(:first-child),section[aria-labelledby^="pos-card-category-"] h2')) continue
+          if (!allowed.has(n.textContent.trim())) return null
+        }
+        const clip = {x:Math.ceil(r.x), y:Math.ceil(r.y), width:Math.floor(b.width)-2, height:Math.floor(r.height)-1}
+        for (const el of p.querySelectorAll('article,input')) {
+          const a = el.getBoundingClientRect()
+          if (a.x < clip.x-1 || a.y < clip.y-1 || a.bottom > clip.y+clip.height+1 ||
+              a.right > clip.x+clip.width+2.5) return null
+        }
+        for (const el of document.querySelectorAll('body *')) {
+          if (p.contains(el) || el.contains(p) || !el.getClientRects().length) continue
+          const a = el.getBoundingClientRect()
+          if (a.width && a.height && a.left < clip.x+clip.width && a.right > clip.x &&
+              a.top < clip.y+clip.height && a.bottom > clip.y &&
+              el.checkVisibility({opacityProperty:true,visibilityProperty:true})) return null
+        }
+        return clip
+      })
+      must(clip && clip.width >= 320 && clip.width <= 550 && clip.height > 220 && clip.height <= 2304 &&
+        clip.x >= 0 && clip.x+clip.width <= 1440 && clip.y >= 0)
+      const masks = []
+      for (const loc of mask) {
+        for (const b of await loc.evaluateAll(ns => ns.map(n => n.getBoundingClientRect().toJSON()))) {
+          if (b.x >= clip.x+clip.width || b.right <= clip.x) continue
+          const x = Math.ceil(Math.max(0,b.x-clip.x))+2, y = Math.ceil(b.y-clip.y)+2
+          const u = Math.floor(Math.min(clip.width,b.right-clip.x))-2, v = Math.floor(b.bottom-clip.y)-2
+          must(y >= 0 && v <= clip.height && v-y > 5)
+          if (u > x) masks.push([x,y,u,v])
+        }
+      }
+      const anchor = masks.find(([x,y,u,v]) => u-x >= 80 && v-y >= 10)
+      must(anchor && masks.length >= count+1 && masks.length <= 220 && idle())
+      const state = {ready:true,active:(await box.inputValue()) === view.query,
+        control:await control.isVisible(),subject:await subject.isVisible()}
+      must(state.active === after && state.control && state.subject !== after && idle())
+      return {geometry:{clip,masks,mask:anchor},state}
+    }
+    const initial = await inspect()
+    const {geometry,state} = initial
+    const shot = () => page.screenshot({type:'png',fullPage:true,clip:geometry.clip,scale:'css',
+      mask,maskColor:'#1b2a41',timeout:5000})
+    const data = await shot()
+    must(data.length < 240000 && sha(data) === reference[Number(after)] &&
+      same(initial,await inspect()) && data.equals(await shot()) && same(initial,await inspect()))
+    return {data,state,meta:{...geometry,sha256:sha(data),size:data.length}}
+  }
+  const before = await capture(false)
+  await ready()
+  await box.fill(view.query,{timeout:2500})
+  const after = await capture(true)
+  return pair(action,before,after)
+}
+
 export async function measure(page,view,idle) {
+  if (view.captureMode === 'services-d2') return measureServices(page,view,idle)
+  must(view.captureMode === undefined)
   const {action,query,labels,masks}=view
   const loc=s=>page.locator(s)
   const root=loc(view.root), control=loc(view.control), item=loc(view.subject), target=loc(view.target)
@@ -84,10 +209,64 @@ export async function measure(page,view,idle) {
     await target.fill(query,{timeout:2500})
   }
   const after=await capture(true)
+  return pair(action,before,after)
+}
+
+function pair(action,before,after) {
   must(!before.data.equals(after.data))
   return {sample:{role:'owner',action:action.action,safe:true,before:before.state,after:after.state},
           files:{'01-before.png':before.meta,'02-after.png':after.meta},
           frames:{'01-before.png':before.data.toString('base64'),'02-after.png':after.data.toString('base64')}}
+}
+
+// D2 has a dedicated tenant and two independent pins. The most recently
+// opened UI role is not proof of ownership.
+export function verifyD2Binding(name, data, identities) {
+  const id = (v, key) => {
+    must(typeof v === 'string' && /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(v) &&
+      /[1-9a-f]/i.test(v) && sha(JSON.stringify(v)) === identities[key].digest)
+  }
+  const business = row => {
+    must(row && (Object.hasOwn(row,'id') || Object.hasOwn(row,'businessId')))
+    for (const key of ['id','businessId']) {
+      if (Object.hasOwn(row,key)) id(row[key],'merchant/business')
+    }
+  }
+  if (name === 'userprofile/me') {
+    id(data.id,name)
+    must(data.hasBusiness === true)
+    business(data.business)
+    if (Object.hasOwn(data,'businessId')) id(data.businessId,'merchant/business')
+  } else {
+    must(name === 'merchant/business' && data.isPublic === true && data.onboardingStep === 5)
+    business(data)
+    id(data.ownerUserProfileId,'userprofile/me')
+  }
+}
+
+// These optional bootstrap requests are aborted before route.fetch. They
+// must never gain a route to the network or change the six-read allowlist.
+const auxiliary = new Set(['userprofile/verified-status','community/features','merchant/payment-methods',
+  'merchant/restaurant/availability','Notifications/unread-count','community/chat/sessions',
+  'community/connect/requests'])
+export function denyD2Locally(request) {
+  const u = new URL(request.url()), kind = request.resourceType()
+  if (!clean(u) || request.postData() || request.isNavigationRequest() || request.redirectedFrom()) return false
+  if (request.method() === 'POST') return kind === 'fetch' &&
+    u.href === 'https://api.nexoratouch.com/hubs/community-chat/negotiate?negotiateVersion=1'
+  if (request.method() !== 'GET') return false
+  if (u.origin !== web && !u.href.startsWith(api)) return (
+    (kind === 'script' && u.href === 'https://js.stripe.com/dahlia/stripe.js') ||
+    (kind === 'stylesheet' && u.href ===
+      'https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&display=swap'))
+  if (u.origin === web && !u.search) return (
+    (kind === 'image' && ['/nexi/nexi-button.png','/assets/nexora-logo.png','/assets/icon_eco.svg'].includes(u.pathname)) ||
+    (kind === 'media' && ['/nexi/nexi-idle.mp4','/nexi/nexi-greeting-en.mp3'].includes(u.pathname)))
+  if (kind !== 'fetch' || !u.href.startsWith(api)) return false
+  const path = u.pathname.slice(new URL(api).pathname.length)
+  if (auxiliary.has(path)) return true
+  const m = /^merchant\/(businesses|pos|restaurant)\/[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\/(\w[\w-]*)$/i.exec(path)
+  return !!m && ({businesses:'locations',pos:'spin-wheel',restaurant:'access'})[m[1]] === m[2]
 }
 
 async function run() {
@@ -103,9 +282,12 @@ async function run() {
   let browser
   try {
     browser=await chromium.launch({headless:true,proxy:{server:'http://127.0.0.1:17894'}})
-    const ctx=await browser.newContext({viewport:{width:1440,height:1080},deviceScaleFactor:1,
+    const ctx=await browser.newContext({viewport:{width:1440,height:view.captureMode === 'services-d2' ? 900 : 1080},deviceScaleFactor:1,
       acceptDownloads:false,serviceWorkers:'block',storageState:'/nexora.json',locale:'en-US'})
-    const counters=new Map(), validated=new Set()
+    const counters=new Map(), validated=new Set(), d2=view.captureMode==='services-d2'
+    const page=await ctx.newPage()
+    if(d2) must(view.path==='/dashboard/pos/settings/services' && same(view.reads,endpoints) &&
+      /^[a-f0-9]{64}$/.test(view.documentSha))
     let inflight=0, failed=false
     await ctx.routeWebSocket(/.*/,ws=>ws.close())
     await ctx.route('**/*',async route=>{
@@ -114,17 +296,33 @@ async function run() {
       inflight++
       try {
         must(clean(u) && Number.isSafeInteger(deadline) && Date.now()<deadline*1000 &&
-             r.method()==='GET' && !r.redirectedFrom() && !failed)
+             !r.redirectedFrom() && !failed)
+        if(d2) {
+          must(r.frame()===page.mainFrame() && !r.serviceWorker())
+          if(denyD2Locally(r)) return await route.abort('blockedbyclient')
+        }
+        must(r.method()==='GET' && !r.postData())
         const read=r.url().startsWith(api) && endpoints.includes(name) && view.reads.includes(name)
         const asset=u.origin===web && Object.hasOwn(view.static,r.url())
-        must(read || asset || (u.href===site.href && r.isNavigationRequest()))
+        const document=u.href===site.href && r.isNavigationRequest()
+        if(d2) {
+          if(asset) must(/^\/assets\/[a-zA-Z0-9_.-]+\.(?:css|js|woff2?)$/.test(u.pathname) && !u.search)
+          must(document || (!r.isNavigationRequest() && (asset || (read && r.resourceType()==='fetch'))))
+        } else must(read || asset || document)
         const n=1+(counters.get(u.href)||0)
         counters.set(u.href,n)
         must(n<=(read?4:1))
-        response=await route.fetch({maxRedirects:0,maxRetries:0,timeout:12000})
+        const options={maxRedirects:0,maxRetries:0,timeout:12000}
+        if(d2 && !read) options.headers={'accept-encoding':'identity'}
+        response=await route.fetch(options)
         must(response.status()===200)
+        if(d2 && document) must(sha(await response.body())===view.documentSha)
         if(asset)must(sha(await response.body())===view.static[r.url()])
-        if(read && ['userprofile/me','merchant/business'].includes(name)) {
+        if(d2 && read) {
+          if(name==='userprofile/me' || name==='merchant/business')
+            verifyD2Binding(name, await response.json(), view.identities)
+          validated.add(name)
+        } else if(read && ['userprofile/me','merchant/business'].includes(name)) {
           const pin=view.identities[name], json=await response.json()
           const v=pin.path.reduce((obj,key)=>Object.hasOwn(obj,key)?obj[key]:null,json)
           must(v!=null && ['string','number'].includes(typeof v) && sha(JSON.stringify(v))===pin.digest)
@@ -140,9 +338,8 @@ async function run() {
         await route.abort('blockedbyclient').catch(()=>{})
       } finally {inflight--;await response?.dispose().catch(()=>{})}
     })
-    const page=await ctx.newPage()
     await page.goto(site.href,{waitUntil:'domcontentloaded',timeout:20000})
-    const active=()=>validated.size===2 && !failed && !inflight && Date.now()<deadline*1000 && ctx.pages().length===1
+    const active=()=>validated.size===(d2?endpoints.length:2) && !failed && !inflight && Date.now()<deadline*1000 && ctx.pages().length===1
     const pair=await measure(page,view,active)
     must(active())
     process.stdout.write(JSON.stringify(pair))

@@ -223,6 +223,44 @@ class WorkflowAdminTests(SecretFixture):
         response.status = 200
         return response
 
+    def flash_setup(self):
+        from dataclasses import replace
+        cfg = self.config_value
+        self.config_value = replace(cfg, model=replace(cfg.model, provider="deepseek", name=models.FLASH,
+                                    cloud_consent=True, cloud_image_consent=True))
+        return self.enterContext(patch.object(secretd.workflow_smoke, "probe", return_value=(None, None)))
+
+    def test_admin_limits_save_reload_rollback_and_reject_unapproved_models(self):
+        probe = self.flash_setup()
+        flash, name = models.flash(), models.LIMITS
+        start = self.summary()["workflow_models"][name]
+        self.assertEqual(start["pair"], dict(primary=flash, fallback=None))
+        self.submit(name, None, flash)
+        self.assertEqual(probe.call_count, 1)
+        active = dict(primary=None, fallback=flash)
+        self.assertEqual(self.summary()["workflow_models"][name]["pair"], active)
+        self.assertEqual(models.active_limits(self.config_value, self.store), active)
+        self.submit(name, None, None)
+        self.assertEqual(probe.call_count, 1)
+        self.assertEqual(models.active_limits(self.config_value, self.store), dict(primary=None, fallback=None))
+        self.submit(name, None, action="rollback")
+        self.assertEqual(models.active_limits(self.config_value, self.store), active)
+        self.submit(name, None, dict(flash, model="invalid"), expected=400)
+        self.assertIsNone(self.store.active_assistant_choice())
+
+    def test_flash_disabled_by_consent_or_failed_probe(self):
+        from dataclasses import replace
+        probe = self.flash_setup()
+        flash, name = models.flash(), models.LIMITS
+        probe.return_value = ("rate_limited", None)
+        self.submit(name, flash, flash)
+        self.assertFalse(self.store.path(name).exists())
+        self.config_value = replace(self.config_value, model=replace(self.config_value.model, cloud_image_consent=False))
+        self.assertFalse(self.summary()["workflow_models"][name]["allowed"]["fallback"])
+        self.submit(name, None, flash)
+        self.assertEqual(probe.call_count, 1)
+        self.assertFalse(self.store.path(name).exists())
+
     def test_check_and_save_reprobe_the_exact_alias_and_keep_workflows_separate(self):
         initial = self.summary()["workflow_models"]
         job_id = str(uuid4())

@@ -60,7 +60,7 @@ def session(cfg, number, deadline):
             raise e.Hold()
 
 
-def upload_pair(cfg, number, frames, deadline):
+def upload_pair(cfg, number, frames, deadline, *, check):
     with session(cfg, number, deadline) as process:
         target = dict(repo=cfg.repo, repo_id=cfg.repo_id, actor=cfg.actor, visibility="private",
                       issue=number, labels=[])
@@ -70,6 +70,7 @@ def upload_pair(cfg, number, frames, deadline):
                and all(opened[k] == v for k, v in target.items()))
         files = []
         for data in frames:
+            e.need(check() is True and time.time() < deadline)
             request = secrets.token_hex(16)
             result = process.call("attach", request=request, ext="png", data=base64.b64encode(data).decode("ascii"))
             e.need(result["request"] == request)
@@ -148,12 +149,16 @@ def _managed(conn, row):
 
 
 class Publisher:
+    def _authorize(self, check):
+        e.need(check() is True and self.github.authenticated_comment_author() == self.cfg.actor
+               and self.github.private_creation_destination_verified() is True and check() is True)
+
     def __init__(self, config, *, clock=time.time):
         self.cfg = config.gd2
         self.clock = clock
         self.github = GitHubIssues(self.cfg.repo, config.gh_token)
 
-    def upload(self, conn, row, ticket, exchange, policy):
+    def upload(self, conn, row, ticket, exchange, policy, *, check):
         _managed(conn, row)
         plan, result = json.loads(row["plan"]), json.loads(row["result"])
         e.need(row["uploads"] is None and ticket["run"] == result["run"] and ticket["job"] == result["job"]
@@ -167,11 +172,12 @@ class Publisher:
             meta = stored["files"][name]
             e.need(meta["sha256"] == asset.digest and meta["size"] == asset.size)
             e.verify_bytes(asset, data)
-        files = upload_pair(self.cfg, row["issue_number"], frames, min(int(self.clock()) + 300, policy["end"]))
+        self._authorize(check)
+        files = upload_pair(self.cfg, row["issue_number"], frames, min(int(self.clock()) + 300, policy["end"]), check=check)
         _links(assets, files)
         return dict(repo_id=self.cfg.repo_id, actor=self.cfg.actor, files=files)
 
-    def edit(self, conn, row, store):
+    def edit(self, conn, row, store, *, check):
         number = row["issue_number"]
         uploads = json.loads(row["uploads"])
         e.need(uploads["repo_id"] == self.cfg.repo_id and uploads["actor"] == self.cfg.actor)
@@ -210,7 +216,9 @@ class Publisher:
         if updated == body:
             return expected, section_sha
         desired = digest(updated)
+        self._authorize(check)
         store.reserve_edit(row, desired)
+        e.need(check() is True)
         try:
             verified = self.github.refresh_issue(number, expected, current["title"], marker,
                 Issue(current["title"], updated, owned), expected_labels=owned, expected_evidence=proof, body_only=True)

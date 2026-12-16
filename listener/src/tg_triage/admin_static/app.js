@@ -1161,7 +1161,8 @@
   const codexName = "codex-auth";
   const codexModelName = "codex-model";
   const stagedCodeReproName = "code-repro-models";
-  const workflowNames = { "assistant-models": "Assistant", [stagedCodeReproName]: "Code Repro" };
+  const limitName = "assistant-limits";
+  const workflowNames = { "assistant-models": "Assistant", [limitName]: "Dự phòng khi App Server hết hạn mức", [stagedCodeReproName]: "Code Repro" };
   const connectionNames = { app_server: "Codex App Server", deepseek: "DeepSeek", router: "Router" };
   const workflowPickers = new Map();
   const primarySecretNames = ["gh-token", codexName, "admin-password", "telegram-session"];
@@ -1896,10 +1897,11 @@
     form.hidden = false;
     part("title").textContent = title;
     const assistant = name === "assistant-models";
+    const limits = name === limitName;
     summaryHeading.textContent = "Cấu hình dự kiến";
     part("applies").hidden = false;
     part("applies").textContent = assistant
-      ? "Model chính qua Codex App Server và mức suy luận có hiệu lực từ lượt Assistant kế tiếp sau khi lưu thành công. Các lựa chọn khác được lưu dự kiến."
+      ? "Model chính qua Codex App Server và mức suy luận có hiệu lực từ lượt Assistant kế tiếp sau khi lưu thành công. Các lựa chọn khác được lưu dự kiến. Chọn cách xử lý khi hết hạn mức ở mục Dự phòng bên dưới."
       : "Cấu hình dự kiến cho giai đoạn định tuyến tiếp theo. Bot hiện dùng cấu hình vận hành.";
     part("note").hidden = false;
     part("note").textContent = "Kiểm tra khả dụng dùng dữ liệu giả. Nhập lại mật khẩu để lưu hoặc quay về. Kết quả App Server xác nhận relay riêng và hồ sơ OAuth. Socket của Listener chưa được kiểm tra.";
@@ -1928,7 +1930,36 @@
       return node;
     }
 
+    const limitLabels = { primary: "Chỉ có chữ", fallback: "Có ảnh" };
+    const limitModels = { primary: "DeepSeek Flash", fallback: "DeepSeek Flash Vision" };
+    const waitText = "Chờ App Server";
+    if (limits) {
+      part("applies").textContent = "Áp dụng từ lượt phân loại kế tiếp. Tin có ảnh phải có đủ ảnh, tối đa 4. Nếu thiếu ảnh, Assistant sẽ chờ.";
+      part("note").textContent = "Khi hết hạn mức, Assistant có thể gửi nội dung tin và ảnh đến DeepSeek theo quyền đã cấp. Cả hai dùng deepseek-flash. Chạy thử chỉ kiểm tra kết nối bằng chữ mẫu.";
+      part("confirm-text").textContent = "Quay về cách xử lý trước khi hết hạn mức?";
+    }
+
+    function makeLimit(key) {
+      const field = element("select", "field");
+      const id = name + "-" + key;
+      field.setAttribute("aria-describedby", name + "-note " + name + "-applies");
+      selectors.append(labelField(id, limitLabels[key], field, "codex-select"));
+      field.addEventListener("change", () => { setStatus(result, ""); controls(); });
+      function update(value) {
+        const enabled = status?.allowed[key] === true;
+        field.replaceChildren(option("", waitText), option("deepseek-flash", limitModels[key]));
+        field.options[1].disabled = !enabled;
+        field.value = enabled && value ? "deepseek-flash" : "";
+        field.disabled = !enabled;
+      }
+      return {
+        update, validate: () => true,
+        current: () => field.value ? { connection: "deepseek", model: field.value, effort: null } : null
+      };
+    }
+
     function makeSlot(key, label) {
+      if (limits) return makeLimit(key);
       const host = element("div", "secret-fields");
       const chooser = element("select", "field");
       const connection = element("select", "field");
@@ -2018,7 +2049,7 @@
     }
 
     const primary = makeSlot("primary", "Model chính");
-    const fallback = makeSlot("fallback", "Model dự phòng");
+    const fallback = makeSlot("fallback", assistant ? "Dự phòng dự kiến" : "Model dự phòng");
 
     function controls() {
       const disabled = !ready || busy || !progress.hidden;
@@ -2026,6 +2057,7 @@
       const validPrimary = primary.validate();
       const validFallback = fallback.validate();
       check.disabled = submit.disabled = disabled || confirmationRef !== null || !validPrimary || !validFallback;
+      if (limits && !primary.current() && !fallback.current()) check.disabled = true;
       rollback.disabled = disabled || !previousRef || confirmationRef !== null;
       part("confirm-rollback").disabled = disabled || confirmationRef === null || confirmationRef !== previousRef;
     }
@@ -2051,13 +2083,18 @@
         summaryHeading.textContent = next?.app_server_live ? "Cấu hình đang áp dụng" : "Cấu hình dự kiến";
         primary.update(draft?.primary ?? next?.pair.primary);
         fallback.update(draft ? draft.fallback : next?.pair.fallback);
-        detailRows(summary, [
+        if (limits) {
+          summaryHeading.textContent = "Đang áp dụng";
+          detailRows(summary, Object.entries(limitLabels).map(([key, label]) => [label,
+            !next ? "Chưa đọc được cấu hình" : !next.allowed[key] ? "Chờ · cấu hình chưa cho phép"
+              : next.pair[key] ? limitModels[key] : waitText]));
+        } else detailRows(summary, [
           ["Trạng thái", !next ? "Chưa đọc được cấu hình" : next.app_server_live ? "Đang áp dụng từ Admin"
             : next.staged ? "Đã lưu cấu hình dự kiến" : "Từ cấu hình hiện hành"],
           ...(assistant && next?.effective_app_server
             ? [["App Server đang dùng", description(next.effective_app_server)]] : []),
           ["Model chính", next ? description(next.pair.primary) : "Chưa rõ"],
-          ["Model dự phòng", next ? description(next.pair.fallback) : "Chưa rõ"]
+          [assistant ? "Dự phòng dự kiến" : "Model dự phòng", next ? description(next.pair.fallback) : "Chưa rõ"]
         ]);
       }
       controls();
@@ -2685,7 +2722,8 @@
     if (change !== codexModelChange) return;
     const check = job?.check;
     const failedProbe = job?.failed_probe;
-    const slot = failedProbe?.slot === "primary" ? "Model chính" : "Model dự phòng";
+    const slot = change.name === limitName ? "Dự phòng DeepSeek"
+      : failedProbe?.slot === "primary" ? "Model chính" : "Model dự phòng";
     const connection = connectionNames[failedProbe?.connection];
     const probeMessage = workflowCheckErrors[check];
     const failure = code === "verify_failed" && probeMessage
@@ -2698,7 +2736,9 @@
     const selected = assistant ? secretsData?.workflow_models?.[change.name] : null;
     const live = selected?.app_server_live;
     const deferred = selected?.pair.primary?.connection === "app_server" && !live;
-    const message = saved ? (change.action === "rollback" ? (assistant ? "Đã quay về lựa chọn trước."
+    const message = saved && change.name === limitName
+      ? (change.action === "rollback" ? "Đã khôi phục lựa chọn dự phòng trước." : "Đã lưu. Áp dụng từ lượt phân loại kế tiếp.")
+      : saved ? (change.action === "rollback" ? (assistant ? "Đã quay về lựa chọn trước."
       : "Đã quay về cấu hình dự kiến trước.") : live ? "Đã lưu. Model chính và mức suy luận áp dụng từ lượt Assistant kế tiếp."
       : deferred ? "Đã lưu lựa chọn. Xem App Server đang dùng để xác nhận hiệu lực."
         : "Đã chạy thử và lưu cấu hình dự kiến.") : verified ? "Đã chạy thử thành công. Chưa lưu lựa chọn."
@@ -2988,6 +3028,7 @@
         const row = element("tr");
         const action = { set: "Thay key", rollback: "Quay về", migrate: "Chuyển key" };
         const outcome = entry.name === codexName && entry.result === "saved_next_start" ? "Đã lưu, áp dụng ở kết nối kế tiếp"
+          : entry.name === limitName && entry.result === "model_staged" ? "Đã lưu lựa chọn dự phòng"
           : entry.name === "assistant-models" && entry.result === "model_staged" ? "Đã lưu lựa chọn model"
           : Object.hasOwn(secretHistoryLabels, entry.result) ? secretHistoryLabels[entry.result] : "Cần đối soát";
         const workflow = workflowNames[entry.name];

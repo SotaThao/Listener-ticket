@@ -40,6 +40,8 @@ def _choice(connection, model, effort=None):
 
 
 def baseline(workflow, config, store):
+    if workflow == models.LIMITS:
+        return models.default_limits(config)
     repro, settings = config.code_repro, config.assistant
     if workflow == models.REPRO:
         if repro.transport == "app_server":
@@ -84,6 +86,10 @@ def status(workflow, config, store):
         current, staged = original, False
     state = [current, original, file_revision(store.path(workflow))]
     result = {"pair": current, "staged": staged, "connections": options(workflow, config, current)}
+    if workflow == models.LIMITS:
+        result["allowed"] = models.limit_options(config)
+        result["pair"] = models.active_limits(config, store)
+        state.extend((result["allowed"], result["pair"]))
     if workflow == models.ASSISTANT:
         try:
             effective = store.active_assistant_choice() if config.model.cloud_consent else None
@@ -114,7 +120,7 @@ def profile(workflow, choice, config, store):
     connection = choice["connection"]
     repro, settings, deepseek = config.code_repro.app_server, config.assistant, config.model
     scope = ((contracts(workflow, config, connection), settings.decide_chat_ids, deepseek.cloud_consent)
-             if workflow == models.ASSISTANT else ())
+             if workflow in models.LIVE else ())
     if connection == "app_server":
         return (repro, settings.app_server, scope,
                 file_revision(repro.socket), file_revision(repro.workspace))
@@ -129,6 +135,8 @@ def profile(workflow, choice, config, store):
 def unavailable(workflow, choice, config):
     """Check current configuration without reading credentials or contacting a provider."""
     connection, model, effort = (choice[key] for key in ("connection", "model", "effort"))
+    if workflow == models.LIMITS and (choice != models.flash() or not models.limit_options(config)["primary"]):
+        return "connection_unavailable"
     is_repro = workflow == models.REPRO
     app = config.code_repro.app_server
     efforts = app.efforts if is_repro else EFFORT_VALUES

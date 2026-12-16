@@ -33,7 +33,7 @@ from types import SimpleNamespace
 
 from agentfleet_common.ai_transport import redact, read_key, ProviderError
 
-from . import assistant, assistant_app_server, classification_log, router_transport
+from . import assistant, assistant_app_server, classification_log, router_transport, workflow_models
 from .app_server_quota import QUOTA
 from .assistant_contract import PHASE_DECIDE, GroupDecision
 from .assistant_errors import ToolDenied, ToolUnavailable
@@ -276,6 +276,14 @@ class AssistantExtractor:
         model = self.config.model
         return model.provider == 'deepseek' and bool(model.cloud_consent)
 
+    def _quota_route(self, images):
+        if not self._deepseek_allowed():
+            return False
+        if self.config.model.name != workflow_models.FLASH:
+            return not images  # Preserve existing providers' text-only policy.
+        policy = workflow_models.active_limits(self.config, self.secrets_store)
+        return policy["fallback" if images else "primary"] is not None
+
     def _legacy_links(self):
         """The two injected-transport links of the variants without an App Server contract (offline seam only)."""
         if self.chat is None:
@@ -321,7 +329,7 @@ class AssistantExtractor:
             names.append('app_server')
         if not decides and not app:
             names.extend(self._legacy_links())
-        if not images and self._deepseek_allowed():
+        if (not images or decides and app) and self._quota_route(images):
             names.append('deepseek')
         return tuple(names)
 
@@ -1156,24 +1164,22 @@ class AssistantExtractor:
             # see. A failed download shrinks `images` but must not shrink the consent that applies.
             required = {str(m.message_id) for m in sources if m.has_image}
             incomplete = required != set(images)
-            over_cap = len(required) > min(self.app.max_images, VISION_MAX_IMAGES,
+            over_cap = len(required) > min(assistant_app_server.MAX_IMAGES, self.app.max_images, VISION_MAX_IMAGES,
                                            getattr(self.config.attachments, 'max_per_case', VISION_MAX_IMAGES))
             unavailable = incomplete and not over_cap
             deadline = min(started + self.settings.turn_deadline_s, job.get('deadline', float('inf')))
             decide_kwargs = {}
             if deciding:
                 decide_kwargs.update(batch=sources, guard_ctx=guard_ctx, core_pack=self.core_pack)
-            if deciding or topic_refs:
-                if self.config.model.provider == 'deepseek' and self.config.model.cloud_consent:
-                    decide_kwargs.update(deepseek_link=assistant.Link('deepseek', self.config.model.name,
-                        self.settings.deepseek_timeout_s), decide_deepseek=packed_deepseek)
-            # App Server supports decide/v1 and grouped facts. Production fallbacks stay text-only DeepSeek.
             links = []
             waits = set()  # 'quota' when this turn waited on the shared quota or the session gate
             app_blocked = None
             app_eligible = self._app_usable(bool(required), deciding=deciding, model=app_model)
             if app_eligible:
-                if unavailable:
+                if over_cap:
+                    # Reject locally even during a shared cooldown. Never forward a partial case.
+                    links = [assistant.Link('app_server', app_model, self.app.link_timeout_s)]
+                elif unavailable:
                     app_blocked = 'images'  # some of the case's images are missing: never send a part of them
                 elif self.clock() < self._cap_until.get('app_server', 0):
                     app_blocked = 'cap'  # this link's own daily cap is spent
@@ -1187,6 +1193,13 @@ class AssistantExtractor:
                 app_blocked = 'consent'
             images_fit = not over_cap and (not images or assistant_app_server.pixels_fit(
                 images, max_images=self.app.max_images))
+            flash = self.config.model.name == workflow_models.FLASH
+            if (deciding or topic_refs) and not incomplete and images_fit and self._quota_route(bool(required)):
+                limited = flash and deciding
+                if (not required or limited) and (not limited or links or app_blocked == 'quota'):
+                    decide_kwargs.update(deepseek_link=assistant.Link('deepseek', self.config.model.name,
+                        self.settings.deepseek_timeout_s), decide_deepseek=packed_deepseek,
+                        quota_fallback=limited)
             facts_schema = None if deciding else assistant._schema(assistant._snapshot())
             if not deciding and not app_eligible and self._legacy_links():
                 links = [assistant.Link(n, m, t) for n, m, t in zip(('gemini', 'gpt'), self.settings.models,
@@ -1209,7 +1222,8 @@ class AssistantExtractor:
                 result = assistant.run_turn(sources_payload=payload, images=images, pack_text=self.pack_text,
                     links=links,
                     chat=chat, toolbox=toolbox, breakers={n: _BreakerView(self, b) for n, b in self.breakers.items()},
-                    redact=redact_data, deepseek=None if deciding or topic_refs else self._deepseek(job, deadline, usage, start_call),
+                    redact=redact_data, deepseek=(None if deciding or topic_refs or not self._quota_route(False)
+                        else self._deepseek(job, deadline, usage, start_call)),
                     images_carry_data=any(m.has_image for m in sources),
                     deadline_s=max(0, deadline - self.clock()), clock=self.clock, record_call=record_call,
                     topic_refs=topic_refs, **decide_kwargs)

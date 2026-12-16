@@ -348,7 +348,7 @@ class SecretDaemon:
                         raise RemoteError("previous_invalid") from None
                     # First save can preserve an empty operational baseline. A previous
                     # configured choice still has to be supported by today's settings.
-                    if pair["primary"] is None and pair != workflow_smoke.baseline(name, config, self.store):
+                    if name != workflows.LIMITS and pair["primary"] is None and pair != workflow_smoke.baseline(name, config, self.store):
                         raise RemoteError("previous_invalid")
                     if any(item and workflow_smoke.unavailable(name, item, config) for item in pair.values()):
                         raise RemoteError("previous_invalid")
@@ -400,7 +400,7 @@ class SecretDaemon:
         name = args["name"]
         pair = None
         if name in workflows.WORKFLOWS and action in ("set", "check"):
-            pair = workflows.pair(args["value"])
+            pair = workflows.pair(args["value"], name=name)
             digest = hashlib.sha256(workflows.encode(pair).encode("ascii")).hexdigest()
             identity["pair_digest"] = digest
         elif action == "check":
@@ -570,10 +570,21 @@ class SecretDaemon:
 
     def _run_workflow(self, fd, key, action, params, actor, value, config, progress):
         name = params["name"]
-        assistant_write = name == workflows.ASSISTANT and action != "check"
-        pair = workflows.pair(value) if action in ("set", "check") else {}
+        assistant_write = name in workflows.LIVE and action != "check"
+        journal = self.store.assistant_journal(name) if assistant_write else None
+        pair = workflows.pair(value, name=name) if action in ("set", "check") else {}
+        if name == workflows.LIMITS and action == "rollback":
+            pair = self.store.workflow_pair(name, previous=True)
         selections = [(slot, choice) for slot, choice in pair.items() if choice is not None]
-        if assistant_write:
+        if name == workflows.LIMITS:
+            effective = pair
+            allowed = workflows.limit_options(config)
+            for slot, choice in selections:
+                if not allowed[slot]:
+                    return rotation.Outcome("verify_failed", check=f"{slot}:deepseek:connection_unavailable")
+            # Both options use the same provider, model, credential and adapter.
+            selections = selections[:1]
+        elif assistant_write:
             if action == "rollback":
                 pair = self.store.workflow_pair(name, previous=True)
                 effective = self.store.previous_assistant_choice()
@@ -651,14 +662,14 @@ class SecretDaemon:
                 raise rotation.VerifyFailed(rollback_failure)
             guard()
             if assistant_write:
-                self.store.prepare_assistant_choice(key, pair, effective)
+                journal.prepare_assistant_choice(key, pair, effective)
 
         with activation:
             result = rotation.rotate(self.store, fd, action=action, name=name, actor=actor, source="ui",
                                      check_guard=prepare_write, make_candidate=candidate, progress=progress,
                                      event_id=key, initial_previous=previous, write_gate=write_gate)
             if assistant_write and result.code not in ("recovery_required", "rollback_failed"):
-                self.store.finish_assistant_choice(key, committed=result.stored)
+                journal.finish_assistant_choice(key, committed=result.stored)
             return result
 
     def _recover(self, fd):
@@ -678,8 +689,8 @@ class SecretDaemon:
         if entry:
             os.fsync(fd)
             code = entry["result"]
-            if job["name"] == workflows.ASSISTANT and code not in ("recovery_required", "rollback_failed"):
-                self.store.finish_assistant_choice(key, committed=code == "model_staged")
+            if job["name"] in workflows.LIVE and code not in ("recovery_required", "rollback_failed"):
+                self.store.assistant_journal(job["name"]).finish_assistant_choice(key, committed=code == "model_staged")
             pid = job["result_pid"] if job["result_code"] == code else None
             self.jobs.finish(key, rotation.Outcome(code, pid=pid, check=job["checked"],
                                                   stored=code in ("saved_next_start", "ok_restarted", "model_staged")))
@@ -692,8 +703,8 @@ class SecretDaemon:
                              model=job["model"], effort=job["effort"])
         except (OSError, KeyboardInterrupt):
             code = "recovery_required"
-        if job["name"] == workflows.ASSISTANT and code != "recovery_required":
-            self.store.finish_assistant_choice(key, committed=False)
+        if job["name"] in workflows.LIVE and code != "recovery_required":
+            self.store.assistant_journal(job["name"]).finish_assistant_choice(key, committed=False)
         self.jobs.finish(key, rotation.Outcome(code, check=job["checked"]))
 
     def maintenance(self, *, notices=True):
@@ -811,8 +822,8 @@ def _ack_recovery(store, jobs, job_id):
                 store.audit(fd, action=row["action"], name=row["name"], actor=row["actor"],
                             source="ui", restart_result="recovery_required", event_id=job_id,
                             outcome="recovery_required", model=row["model"], effort=row["effort"])
-        if row["name"] == workflows.ASSISTANT:
-            store.reconcile_assistant_choice(job_id)
+        if row["name"] in workflows.LIVE:
+            store.assistant_journal(row["name"]).reconcile_assistant_choice(job_id)
         jobs.acknowledge(job_id)
     return 0
 

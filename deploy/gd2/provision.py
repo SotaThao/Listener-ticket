@@ -424,6 +424,36 @@ def matches_bwrap(pattern):
     return fnmatch.fnmatchcase(BWRAP, pattern)
 
 
+def resolved_attachment(path, pattern):
+    """Disambiguate only simple, file-local declarations verified after expanding includes.
+
+    A variable may contain multiple path components. The initial wildcard check deliberately
+    overmatches. Keep the refusal if the parser, definitions or expansions are ambiguous.
+    """
+    names = set(re.findall(r"@\{[a-zA-Z0-9_]+\}", pattern))
+    if not names:
+        return pattern
+    try:
+        parsed = subprocess.run(["/usr/sbin/apparmor_parser", "-K", "-p", str(path)],
+                                check=True, timeout=10, capture_output=True, text=True)
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        return pattern
+    text = re.sub(r"(?m)#.*$", "", parsed.stdout)
+    expanded = pattern
+    for name in names:
+        definitions = re.findall(r"(?m)^[ \t]*" + re.escape(name) + r"[ \t]*(\+?=.*)$", text)
+        if len(definitions) != 1:
+            return pattern
+        match = re.fullmatch(r"=[ \t]*([/a-zA-Z0-9_.,{}-]+)[ \t]*", definitions[0])
+        if not match or not re.fullmatch(r"(?:[/a-zA-Z0-9_.-]|\{[/a-zA-Z0-9_.,-]+\})+", match[1]):
+            return pattern
+        expanded = expanded.replace(name, match[1])
+    # Keep the conservative wildcard result on unsupported syntax or combinatorial expansion.
+    if "@" in expanded or len(expanded) > 512 or expanded.count("{") > 4 or expanded.count(",") > 12:
+        return pattern
+    return expanded
+
+
 def check_attachments(layout):
     ours = trusted(layout, PROFILE)
     if ours.exists():
@@ -436,7 +466,9 @@ def check_attachments(layout):
             continue
         text = re.sub(r"(?m)#.*$", "", path.read_text(encoding="utf8", errors="replace"))
         for match in header.finditer(text):
-            require(not matches_bwrap(match[1]), f"conflicting AppArmor attachment in {path}")
+            if matches_bwrap(match[1]):
+                resolved = resolved_attachment(path, match[1])
+                require(not matches_bwrap(resolved), f"conflicting AppArmor attachment in {path}")
 
 
 def apparmor(layout, remove):

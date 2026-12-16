@@ -965,6 +965,8 @@ def _public_workflow_models(value):
                 raise ValueError()
             projected = {"pair": {slot: workflows.selection(pair[slot]) for slot in workflows.SLOTS},
                          "connections": connections, "ref": ref, "staged": _bool(row["staged"])}
+            if name == workflows.LIMITS:
+                projected["allowed"] = {slot: _bool(row["allowed"][slot]) for slot in workflows.SLOTS}
             if name == workflows.ASSISTANT:
                 projected["app_server_live"] = _bool(row.get("app_server_live", False))
                 projected["effective_app_server"] = workflows.selection(row.get("effective_app_server"))
