@@ -12,6 +12,20 @@ const hash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex')
 const node=x=>typeof x==='string' && /^[A-Za-z0-9_=-]{5,180}$/.test(x)
 
 export function submit(r,u,{plan,draft,pins}) {
+  if(plan.kind==='gd2'){
+    must(plan.mode==='save' && safe(u) && u.origin===git && r.method()==='PATCH' &&
+      u.pathname==='/'+plan.repo+'/issues/'+plan.issue+'/body' &&
+      u.search==='?queryId=b411bace27cdbc90397fc8a7d2ee07d421fc94f234bb2650d28cf10a28f53523' &&
+      /^application\/json(?:;\s*charset=utf-8)?$/i.test(r.headers()['content-type']))
+    const bytes=r.postDataBuffer()
+    must(bytes && bytes.length<=524288)
+    const body=JSON.parse(bytes.toString('utf8'))
+    must(bytes.equals(Buffer.from(JSON.stringify(body))) && exact(body,['input']) &&
+      exact(body.input,['id','body','bodyVersion']) && node(plan.node) && hex(plan.version) &&
+      body.input.id===plan.node && body.input.bodyVersion===plan.version &&
+      body.input.body===draft.body && draft.body.startsWith(plan.marker+'\n'))
+    return
+  }
   must(safe(u) && u.origin===git && r.method()==='POST' &&
     /^application\/json(?:;\s*charset=utf-8)?$/i.test(r.headers()['content-type']))
   const b=r.postDataBuffer()

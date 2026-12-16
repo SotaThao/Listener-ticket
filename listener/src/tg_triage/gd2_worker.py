@@ -175,14 +175,21 @@ class Gd2Store:
         return bool(moved)
 
     def advance(self, repo, number, old, new, now, **columns):
+        reason = columns.pop("reason", None)
         names = "".join(f",{k}=?" for k in columns)
-        self.db.execute(f"""UPDATE gd2_jobs SET state=?,attempts=0,reason=NULL,updated_at=?{names}
-            WHERE repo=? AND issue_number=? AND state=?""", (new, now, *columns.values(), repo, number, old))
+        self.db.execute(f"""UPDATE gd2_jobs SET state=?,attempts=0,reason=?,updated_at=?{names}
+            WHERE repo=? AND issue_number=? AND state=?""", (new, reason, now, *columns.values(), repo, number, old))
 
     def fail_attempt(self, repo, number, limit, reason, now):
         self.db.execute("""UPDATE gd2_jobs SET reason=?,updated_at=?,
             state=CASE WHEN attempts>=? THEN 'failed' ELSE state END
             WHERE repo=? AND issue_number=? AND state IN (?,?,?,?)""", (reason, now, limit, repo, number, *_OPEN))
+
+    def checkpoint_upload(self, row, previous, receipt):
+        changed = self.db.execute("""UPDATE gd2_jobs SET uploads=? WHERE repo=? AND issue_number=?
+            AND state='captured' AND result=? AND uploads IS ?""",
+            (receipt, row["repo"], row["issue_number"], row["result"], previous)).rowcount
+        bug_actor.need(changed == 1)
 
     def reserve_edit(self, row, digest):
         changed = self.db.execute("""UPDATE gd2_jobs SET edit_sha=? WHERE repo=? AND issue_number=?
@@ -282,8 +289,9 @@ class ReadOnlySession:
 
     `context` is a ScenarioContext (plan, supplements, read tools); `tools` offers call() and ledger."""
 
-    def __init__(self, context, tools, pins, *, policy_ref, hints=(), tester=None, graph=None):
+    def __init__(self, context, tools, pins, *, policy_ref, hints=(), tester=None, graph=None, catalog=None):
         self._ctx, self._tools, self._pins = context, tools, dict(pins)
+        self.webapp_catalog = catalog
         self._hints = list(hints)
         self._tester, self._graph = tester, graph or {}
         self._plan = context.inspect_case()["plan"]
@@ -365,7 +373,8 @@ def live_session(config, conn, row):
                     hints[k] = [a["anchor"] for a in anchors if isinstance(a, dict)
                                 and a.get("status") == "observed" and isinstance(a.get("anchor"), dict)][:3]
         yield ReadOnlySession(ctx, _Context(ctx), shas, policy_ref="gd2-worker",
-                              hints=json.loads(row["intake"])["hints"], tester=tester, graph=hints)
+                              hints=json.loads(row["intake"])["hints"], tester=tester, graph=hints,
+                              catalog=ctx._tools._catalog)
 
 
 class Gd2Worker:
@@ -454,6 +463,10 @@ class Gd2Worker:
             except Exception as exc:
                 self.store.fail_attempt(repo, number, limit, type(exc).__name__, self.clock())
                 raise
+            if "blocked" in plan:
+                self.store.advance(repo, number, "queued", "skipped", self.clock(), plan=json.dumps(plan, sort_keys=True),
+                                   reason=plan["blocked"])
+                return
             self.store.advance(repo, number, "queued", "planned", self.clock(), plan=json.dumps(plan, sort_keys=True))
             row = self.store.get(repo, number)
         if row["state"] == "planned":
@@ -486,10 +499,12 @@ class Gd2Worker:
                 try:
                     if stage == "captured":
                         ticket = self.store.stored_ticket(row)
-                        uploads = self.publisher.upload(conn, row, ticket, self.exchange, policy, check=check)
+                        uploads = self.publisher.upload(conn, row, ticket, self.exchange, policy, check=check,
+                                                        store=self.store)
                         self.store.advance(repo, number, stage, "uploaded", self.clock(), uploads=json.dumps(uploads))
                     else:
-                        verified, section_sha = self.publisher.edit(conn, row, self.store, check=check)
+                        verified, section_sha = self.publisher.edit(conn, row, self.store, check=check,
+                                                                    end=policy["end"])
                         self.store.advance(repo, number, stage, "published", self.clock(),
                                            published_sha=verified, section_sha=section_sha)
                 except Exception as exc:
@@ -505,15 +520,22 @@ class Gd2Worker:
         with self.session_factory(conn, row) as session:
             selected = plan_bug(session, self.classifier, actor="owner", actions=options,
                                 allowed_refs=refs, authorize=authorize)
+        if "blocked" in selected:
+            return selected
         return dict(**selected.get("provenance", {}), action=selected["action"], objective_ref=selected["objective_ref"],
                     binding_digest=selected["binding_digest"], proof_ref=selected["proof"]["ref"],
                     source_sha=selected["proof"]["location"]["sha"], source_path=selected["proof"]["location"]["path"],
                     **{k: selected[k] for k in _KEYS})
 
     def _budget_used(self, policy):
+        limit = policy.get("max_jobs", 1)
+        if limit == "unlimited":
+            return False
+        if type(limit) is not int or not 1 <= limit <= 100000:
+            raise ValueError("invalid max_jobs")
         used, = self.store.db.execute("""SELECT count(*) FROM gd2_captures
             WHERE json_extract(ticket,'$.approval')=?""", (policy["approval"],)).fetchone()
-        return used >= policy.get("max_jobs", 1)
+        return used >= limit
 
     def _capture(self, row, policy):
         repo, number = row["repo"], row["issue_number"]

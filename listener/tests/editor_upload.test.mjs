@@ -73,3 +73,91 @@ test('a changed asset fails proof and poisons finish',async () => {
   const {replies}=await run([open,attach('a'),{op:'finish'}],true)
   assert.deepEqual(replies.map(r=>r.ok),[true,false,false])
 })
+
+import {submit} from '../editor/boundary.mjs'
+import {issueBinding} from '../editor/editor.mjs'
+
+const node='I_1234567890'
+const marker='<!-- tg:-1:42 -->'
+const original=marker+'\nOriginal'
+const hash=b=>createHash('sha256').update(b).digest('hex')
+const version=hash(original)
+const saveURL=home+'/issues/42/body?queryId=b411bace27cdbc90397fc8a7d2ee07d421fc94f234bb2650d28cf10a28f53523'
+const managed={...open,kind:'gd2',mode:'save',rehearsal:false,marker}
+const issueScript=body=>'id:"'+node+'",bodyVersion:"'+hash(body)+'"'
+test('Save is confined to GitHub web, one issue, the exact revision and draft',()=>{
+  const plan={...managed,node,version}
+  const draft={body:original+'\nextra'}
+  const request=(input={},url=saveURL,method='PATCH')=>submit({
+    method:()=>method, headers:()=>({'content-type':'application/json'}),
+    postDataBuffer:()=>Buffer.from(JSON.stringify({input:{id:node,body:draft.body,bodyVersion:version,...input}})),
+  },new URL(url),{plan,draft})
+  assert.deepEqual(issueBinding(issueScript(original)),{node,version})
+  assert.throws(()=>issueBinding(issueScript(original)+issueScript(original)))
+  request()
+  for(const input of [{id:'I_0000000000'},{body:'other'},{bodyVersion:hash('new')},{title:'bad'}])
+    assert.throws(()=>request(input))
+  for(const url of [saveURL+'1',saveURL.replace('/42/','/43/'),saveURL.replace('github','api.github')])
+    assert.throws(()=>request({},url))
+  assert.throws(()=>request({},saveURL,'POST'))
+})
+
+test('isolated browsers attach in Edit, then Save once and read back exact body and bytes',async()=>{
+  const writer=await browser.newPage(), qa=await browser.newPage()
+  const uploads=new Map(), reads=[], commits=[]
+  let body=original
+  const render=()=>html.split('<form>')[0]+'<div data-testid="issue-labels"><a>bug</a></div>'+
+    '<script type="application/json">'+issueScript(body)+'</script>'+
+    '<div data-testid="issue-body"><a href="/example" data-testid="issue-body-header-author">example</a>'+
+    '<textarea class="js-comment-field" readonly hidden>'+body.replaceAll('<','&lt;')+'</textarea>'+
+    '<button id="menu" aria-haspopup="menu"><svg class="octicon-kebab-horizontal"></svg></button>'+
+    '<div role="menu" hidden><button id="edit">Edit</button></div>'+
+    '<section hidden><textarea id="field"></textarea><input type="file"><button id="save">Save</button></section>'+
+    '</div><form><textarea></textarea></form></main><script>'+
+    'const box=document.querySelector("section"),items=document.querySelector("[role=menu]");'+
+    'menu.onclick=()=>{items.hidden=false;menu.setAttribute("aria-expanded","true")};'+
+    'edit.onclick=()=>{items.hidden=true;box.hidden=false;field.value=document.querySelector(".js-comment-field").value};'+
+    'document.querySelector("input").onchange=async e=>{const r=await fetch("/asset",{method:"POST",body:e.target.files[0]});'+
+    'e.target.value="";field.value="![png]("+await r.text()+")"};'+
+    'save.onclick=async()=>{const r=await fetch("/mock-save",{method:"PATCH",body:field.value});if(r.ok)box.hidden=true}</script>'
+  const dispatch=async packets=>{
+    const result=[]
+    await serve(writer,qa,{offline:true,stdin:Readable.from(packets.map(q=>JSON.stringify(q)+'\n')),
+      stdout:{write:line=>result.push(JSON.parse(line))}})
+    return result
+  }
+  try {
+    for(const page of [writer,qa]) await page.route('**/*',route=>{
+      const r=route.request(), url=r.url()
+      if(url===home+'/issues/42' && r.method()==='GET')
+        return route.fulfill({contentType:'text/html',body:render()})
+      if(page===writer && r.method()==='PATCH' && url==='https://github.com/mock-save'){
+        body=r.postData()
+        commits.push(body)
+        return route.fulfill({body:'ok'})
+      }
+      if(page===writer && r.method()==='POST' && url==='https://github.com/asset'){
+        const link='https://github.com/user-attachments/assets/'+randomUUID()
+        uploads.set(link,r.postDataBuffer())
+        return route.fulfill({body:link})
+      }
+      if(r.method()==='GET' && uploads.has(url)){
+        if(page===qa) reads.push(url)
+        return route.fulfill({body:uploads.get(url)})
+      }
+      return route.abort()
+    })
+    const attached=await dispatch([{...managed,mode:'attach'},attach('a'.repeat(32)),attach('b'.repeat(32)),{op:'finish'}])
+    assert.deepEqual(attached.map(r=>r.ok),[true,true,true,true])
+    assert.deepEqual(commits,[])
+    const files=attached[3].files
+    const updated=original+'\n'+files.map(([url])=>'![image]('+url+')').join('\n')
+    const saved=await dispatch([{...managed,files},{op:'fill',body:updated},{op:'press'},{op:'press'}])
+    assert.deepEqual(saved.map(r=>r.ok),[true,true,true,false])
+    assert.equal(saved[2].current.body,updated)
+    assert.deepEqual(commits,[updated])
+    assert.deepEqual(reads,[...uploads.keys()])
+    uploads.set(files[0][0],Buffer.from('changed'))
+    assert.deepEqual(await dispatch([{...managed,mode:'read',files}]),[{ok:false}])
+  } finally { await Promise.all([writer.close(),qa.close()]) }
+})

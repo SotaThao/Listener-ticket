@@ -13,7 +13,7 @@ from . import bug_actor, editor_receipts as e
 from .editor_live import NAMES, UID, _pinned, sandbox_argv
 from .editor_supervisor import UserUnits
 from .gd2_section import END, START, insert_section, split_section
-from .github_issues import GitHubConflict, GitHubError, GitHubIssues, GitHubNotSent
+from .github_issues import GitHubConflict, GitHubError, GitHubNotSent
 from .issue_format import Issue
 from .models import LABELS
 from .published_evidence import checked_suffix, digest, prove_snapshot
@@ -23,13 +23,13 @@ from .scenario_enrichment import _opaque
 
 def sandbox(cfg, number):
     e.need(cfg.publish and e.positive(number))
-    return sandbox_argv(PurePosixPath(cfg.root), PurePosixPath(cfg.state_dir), "upload", number, False,
+    return sandbox_argv(PurePosixPath(cfg.root), PurePosixPath(cfg.state_dir), "gd2", number, False,
                         cfg.repo, cfg.repo_id, cfg.actor, {})
 
 
 @contextmanager
 def session(cfg, number, deadline):
-    """Use the editor supervisor's transient unit, without a submit-capable intent or grant."""
+    """Use the editor supervisor's transient unit, with a single issue bound to both browsers."""
     root, state = Path(cfg.root), Path(cfg.state_dir)
     e.need(os.getuid() == UID)
     for name in ("node", "node_modules", "browsers", "kit/editor.mjs", "kit/live.mjs", "kit/boundary.mjs"):
@@ -60,21 +60,63 @@ def session(cfg, number, deadline):
             raise e.Hold()
 
 
-def upload_pair(cfg, number, frames, deadline, *, check):
+def _open(process, cfg, number, mode, marker, deadline, files=()):
+    current = process.call("open", kind="gd2", mode=mode, repo=cfg.repo, repo_id=cfg.repo_id, actor=cfg.actor,
+                           issue=number, visibility="private", rehearsal=False, marker=marker, labels=[],
+                           deadline=deadline, files=list(files))["current"]
+    e.need(current["number"] == number and current["state"] == "open" and "pull_request" not in current
+           and current["node"].startswith("I_") and digest(current["body"]) == current["version"]
+           and type(current["labels"]) is list and current["title"])
+    return current
+
+
+def _match(current, title, labels, marker, sha):
+    body = current["body"]
+    if (current["title"] != title or set(current["labels"]) & LABELS != set(labels)
+            or body.partition("\n")[0] != marker or body.count(marker) != 1 or current["version"] != sha):
+        raise GitHubConflict("managed issue changed")
+
+
+class BrowserIssues:
+    """Separate SotaThao sessions. No GĐ1 token or direct HTTP client."""
+    def __init__(self, cfg):
+        self.cfg = cfg
+
+    def read(self, number, deadline, files):
+        with session(self.cfg, number, deadline) as process:
+            return _open(process, self.cfg, number, "read", START, deadline, files)
+
+    def save(self, number, prior, marker, issue, proof, deadline, files, check):
+        with session(self.cfg, number, deadline) as process:
+            current = _open(process, self.cfg, number, "save", marker, deadline, files)
+            _match(current, issue.title, issue.labels, marker, digest(prior["body"]))
+            if current != prior:
+                raise GitHubConflict("issue changed before Edit")
+            if proof is not None:
+                proof.verify_body(current["body"])
+            sha = digest(issue.body)
+            e.need(process.call("fill", title="", body=issue.body)["digest"] == sha)
+            if check() is not True or time.time() >= deadline:
+                raise GitHubNotSent("stale before Save")
+            # After press every failure is ambiguous. Only a fresh QA read may settle it.
+            result = process.call("press")
+            e.need(result["current"] == dict(current, body=issue.body, version=sha))
+            return number
+
+
+def upload_pair(cfg, number, frames, deadline, *, check, marker, preflight, checkpoint):
     with session(cfg, number, deadline) as process:
-        target = dict(repo=cfg.repo, repo_id=cfg.repo_id, actor=cfg.actor, visibility="private",
-                      issue=number, labels=[])
-        opened = process.call("open", kind="upload", rehearsal=False, marker=START, restored=[],
-                              deadline=deadline, **target)
-        e.need(opened["opened"] is True and opened["body"] == opened["title"] == ""
-               and all(opened[k] == v for k, v in target.items()))
+        current = _open(process, cfg, number, "attach", marker, deadline)
+        preflight(current)
         files = []
         for data in frames:
             e.need(check() is True and time.time() < deadline)
             request = secrets.token_hex(16)
+            checkpoint(files, request)
             result = process.call("attach", request=request, ext="png", data=base64.b64encode(data).decode("ascii"))
             e.need(result["request"] == request)
             files.append([result["url"], result["digest"], result["size"]])
+            checkpoint(files, None)
         finished = process.call("finish")["files"]
         e.need(finished == files)
         return finished
@@ -148,21 +190,28 @@ def _managed(conn, row):
     return snapshot, marker, proof
 
 
-class Publisher:
-    def _authorize(self, check):
-        e.need(check() is True and self.github.authenticated_comment_author() == self.cfg.actor
-               and self.github.private_creation_destination_verified() is True and check() is True)
+class UploadUncertain(Exception):
+    """Do not replay an attachment when its outcome is unknown."""
 
+
+class Publisher:
     def __init__(self, config, *, clock=time.time):
         self.cfg = config.gd2
         self.clock = clock
-        self.github = GitHubIssues(self.cfg.repo, config.gh_token)
+        self.github = BrowserIssues(self.cfg)
 
-    def upload(self, conn, row, ticket, exchange, policy, *, check):
-        _managed(conn, row)
+    def upload(self, conn, row, ticket, exchange, policy, *, check, store):
+        snapshot, marker, proof = _managed(conn, row)
         plan, result = json.loads(row["plan"]), json.loads(row["result"])
-        e.need(row["uploads"] is None and ticket["run"] == result["run"] and ticket["job"] == result["job"]
+        e.need(ticket["run"] == result["run"] and ticket["job"] == result["job"]
                and ticket["action"] == {k: plan[k] for k in ("action", "target_ref", "subject_ref", "control_ref")})
+        pending = row["uploads"]
+        if pending is not None:
+            receipt = json.loads(pending)
+            if receipt.get("pending") or len(receipt["files"]) != 2:
+                raise UploadUncertain("reconcile interrupted attachment")
+            _links(_assets(row), receipt["files"])
+            return receipt
         # gd2store owns the private vault. Never read a filesystem path supplied by a job.
         stored = exchange("gd2store", bug_actor.upload_read(policy, ticket, self.clock()))
         e.need(measure_list(dict(role="owner", action=plan["action"]), stored["sample"]) == row["verdict"])
@@ -172,18 +221,43 @@ class Publisher:
             meta = stored["files"][name]
             e.need(meta["sha256"] == asset.digest and meta["size"] == asset.size)
             e.verify_bytes(asset, data)
-        self._authorize(check)
-        files = upload_pair(self.cfg, row["issue_number"], frames, min(int(self.clock()) + 300, policy["end"]), check=check)
+
+        def preflight(current):
+            body = current["body"]
+            _, old, _ = split_section(body)
+            if row["published_sha"] is None:
+                e.need(old is None)
+                expected = snapshot["body_sha"]
+            else:
+                e.need(old is not None)
+                expected = row["published_sha"]
+                if row["section_sha"] is not None:
+                    e.need(digest(old) == row["section_sha"])
+                    expected = digest(body)
+            _match(current, snapshot["title"], snapshot["owned_labels"], marker, expected)
+            if proof is not None:
+                replace(proof, body_sha=expected).verify_body(body)
+
+        def checkpoint(files, request):
+            nonlocal pending
+            record = dict(repo_id=self.cfg.repo_id, actor=self.cfg.actor, files=files, pending=request)
+            raw = json.dumps(record, sort_keys=True)
+            store.checkpoint_upload(row, pending, raw)
+            pending = raw
+
+        e.need(check() is True)
+        files = upload_pair(self.cfg, row["issue_number"], frames, min(int(self.clock()) + 300, policy["end"]),
+                            check=check, marker=marker, preflight=preflight, checkpoint=checkpoint)
         _links(assets, files)
         return dict(repo_id=self.cfg.repo_id, actor=self.cfg.actor, files=files)
 
-    def edit(self, conn, row, store, *, check):
+    def edit(self, conn, row, store, *, check, end):
         number = row["issue_number"]
         uploads = json.loads(row["uploads"])
         e.need(uploads["repo_id"] == self.cfg.repo_id and uploads["actor"] == self.cfg.actor)
         links = _links(_assets(row), uploads["files"])
         snapshot, marker, proof = _managed(conn, row)
-        current, _ = self.github._issue_request(number)
+        current = self.github.read(number, min(int(self.clock()) + 300, end), uploads["files"])
         body = current["body"]
         expected = digest(body)
         labels = {x["name"] if isinstance(x, dict) else x for x in current["labels"]}
@@ -195,7 +269,7 @@ class Publisher:
         updated, previous = _compose(body, section, proof.evidence_block if proof else None)
         section_sha = digest(section)
         if row["edit_sha"] is not None:
-            # A lost PATCH response is read-only reconciliation, never a second blind mutation.
+            # A lost Save response is read-only reconciliation, never a second blind mutation.
             if expected != row["edit_sha"] or updated != body:
                 raise GitHubError("GĐ2 refresh not confirmed")
             return expected, section_sha
@@ -216,12 +290,12 @@ class Publisher:
         if updated == body:
             return expected, section_sha
         desired = digest(updated)
-        self._authorize(check)
+        e.need(check() is True)
         store.reserve_edit(row, desired)
         e.need(check() is True)
         try:
-            verified = self.github.refresh_issue(number, expected, current["title"], marker,
-                Issue(current["title"], updated, owned), expected_labels=owned, expected_evidence=proof, body_only=True)
+            verified = self.github.save(number, current, marker, Issue(current["title"], updated, owned), proof,
+                                        min(int(self.clock()) + 300, end), uploads["files"], check)
         except (GitHubConflict, GitHubNotSent):
             store.clear_edit(row, desired)  # Proven not written. Retry only with a fresh snapshot check.
             raise

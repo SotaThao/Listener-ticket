@@ -473,6 +473,18 @@ class ActorClaims(unittest.TestCase):
             bug_actor.claim(self.folder, self.ticket("5"), policy)
         self.assertEqual(len(list(self.folder.iterdir())), 4)
 
+    def test_unlimited_bug_grant_keeps_replay_protection_and_legacy_limits(self):
+        policy = {"max_jobs": "unlimited"}
+        self.assertFalse(w.Gd2Worker._budget_used(None, policy))
+        for index in range(40):
+            bug_actor.claim(self.folder, dict(self.ticket("1"), job=f"{index:064x}"), policy)
+        with self.assertRaises(FileExistsError):
+            bug_actor.claim(self.folder, dict(self.ticket("1"), job="0"*64), policy)
+        for kind in ("issue", "append"):
+            bug_actor.claim(self.folder, self.ticket("2", kind=kind), policy)
+            with self.assertRaises(ValueError):
+                bug_actor.claim(self.folder, self.ticket("3", kind=kind), policy)
+
     def test_default_gd2_budget_is_one_and_a_job_is_single_use(self):
         bug_actor.claim(self.folder, self.ticket("1"), {})
         with self.assertRaises(ValueError):
@@ -499,3 +511,74 @@ class ActorClaims(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class WebappPlanning(WorkerCase):
+    def scoped(self, selected, interaction="select_tab"):
+        class Catalog:
+            def _get_module(self, target, name):
+                paths = {"services": ["src/dashboard/x.tsx"], "community": ["src/feed"]}
+                if name in paths:
+                    return dict(id=name, fe_paths=paths[name])
+
+        class ScopedTools(Tools):
+            def call(self, name, args):
+                if name == "find_modules":
+                    return dict(ok=True, tool=name, untrusted_data={"fe_webapp": ["community", "services"]})
+                if name == "get_module":
+                    return dict(ok=True, tool=name, untrusted_data=dict(module=Catalog()._get_module(None, args["id"])))
+                if name == "search_code":
+                    return dict(ok=True, tool=name, untrusted_data={"hits": []})
+                return super().call(name, args)
+
+        class Router(Classifier):
+            def _ask(self, body, parse, attempts):
+                context = json.loads(body["messages"][1]["content"])
+                self.options = context["options"]
+                if not context["git"]:
+                    return parse(json.dumps(dict(choice=1, line=1, module=selected, interaction=interaction,
+                                                 expectation="visible")))
+                return super()._ask(body, parse, attempts)
+
+        @contextmanager
+        def session(conn, row):
+            tester = dict(id="test-generator", sha=SHA, sha256="b"*64, guidance="Compare one control", lines=[2])
+            yield w.ReadOnlySession(Ctx(bug_plan(row["topic_id"])), ScopedTools(), {"fe_webapp": SHA, "be": SHA},
+                                    policy_ref="test", catalog=Catalog(), tester=tester)
+        worker = self.worker(classifier=Router())
+        worker.session_factory = session
+        return worker
+
+    def test_wrong_module_never_substitutes_the_only_approved_view(self):
+        worker = self.scoped(1)
+        self.assertEqual(worker.sweep(), {"skipped": 2})
+        for row in self.rows(worker).values():
+            plan = json.loads(row["plan"])
+            self.assertEqual((plan["module"], row["reason"]), ("community", "no_approved_view"))
+            self.assertEqual((plan["skill"], plan["source_sha"]), ("test-generator", SHA))
+            self.assertTrue(plan["observed_ref"] and plan["object_ref"])
+            self.assertNotIn("khong in", row["plan"])
+        self.assertEqual(self.log, [])
+
+    def test_unresolved_or_write_plan_never_reaches_browser(self):
+        for module, interaction, reason in ((0, "unknown", "module_unresolved"),
+                                            (2, "requires_write", "unsupported_scenario")):
+            worker = self.scoped(module, interaction)
+            for row in self.rows(worker).values():
+                worker.store.reset(REPO, row["issue_number"], self.now)
+            self.assertEqual(worker.sweep(), {"skipped": 2})
+            self.assertEqual({r["reason"] for r in self.rows(worker).values()}, {reason})
+        self.assertEqual(self.log, [])
+
+    def test_registry_is_scoped_before_model_budget_even_when_action_is_33rd(self):
+        worker = self.scoped(2)
+        path = Path(self.gd2.actions_path)
+        extra = [dict(ACTION, path="src/elsewhere.tsx", target_ref=f"id{i}") for i in range(32)]
+        path.write_text(json.dumps(extra + json.loads(path.read_text())))
+        f = Path(self.gd2.policy_path)
+        policy = json.loads(f.read_text())
+        policy["views"] += [dict(action={k: v for k, v in a.items() if k != "path"}) for a in extra]
+        f.write_text(json.dumps(policy))
+        self.assertEqual(worker.sweep(), {"captured": 2})
+        self.assertEqual(worker.classifier.options, [dict(ACTION, path="src/dashboard/x.tsx")])
+        for row in self.rows(worker).values():
+            self.assertEqual(json.loads(row["plan"])["module"], "services")

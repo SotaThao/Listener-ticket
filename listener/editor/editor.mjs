@@ -33,8 +33,8 @@ function validate(s) {
   check(!['.','..'].includes(s.repo.split('/')[1]) && positive(s.repo_id))
   check(typeof s.actor === 'string' && /^[a-zA-Z0-9-]+(?:\[bot\])?$/.test(s.actor))
   check(['private','public'].includes(s.visibility))
-  check(['issue','append','feedback','n9','evidence','refresh','upload'].includes(s.kind))
-  check(!['evidence','upload'].includes(s.kind) || s.visibility === 'private')
+  check(['issue','append','feedback','n9','evidence','refresh','upload','gd2'].includes(s.kind))
+  check(!['evidence','upload','gd2'].includes(s.kind) || s.visibility === 'private')
   if (s.kind === 'upload') check(s.op === 'open' && Array.isArray(s.restored) && !s.restored.length)
   check(Array.isArray(s.labels) && s.labels.every(x => typeof x === 'string' && x.trim() && !/[,\r\n]/.test(x)))
   check(s.kind === 'issue' ? s.issue === null && s.labels.length : positive(s.issue) && !!s.labels.length === (s.kind === 'refresh'))
@@ -121,11 +121,11 @@ async function inspect(page,s,draft) {
   const title = creating ? await one(main.locator(
     'input:is([placeholder="Title" i],[placeholder="Add a title" i],[aria-label="Title" i]):visible,textarea[placeholder="Add a title" i]:visible'
   )) : null
-  const body = await one(main.locator(s.kind === 'refresh' ?
+  const body = await one(main.locator(['refresh','gd2'].includes(s.kind) ?
     '[data-testid=issue-body] textarea:visible' : 'textarea:visible:not([placeholder="Add a title" i])'))
   check(await body.isEditable() && (!title || await title.isEditable()))
-  const name = creating ? /^(Create|Create issue|Submit new issue|Create [(] control enter [)])$/i : s.kind === 'refresh' ? /^Update comment$/i : /^Comment$/i
-  const scope = await one(body.locator('xpath=ancestor::*[self::form or self::main][1]'))
+  const name = creating ? /^(Create|Create issue|Submit new issue|Create [(] control enter [)])$/i : s.kind==='gd2' ? /^Save$/i : s.kind === 'refresh' ? /^Update comment$/i : /^Comment$/i
+  const scope = s.kind==='gd2' ? await one(main.locator('[data-testid=issue-body]')) : await one(body.locator('xpath=ancestor::*[self::form or self::main][1]'))
   const submit = await one(scope.getByRole('button',{name}))
   const state = {...info,issue:s.issue,opened:true,labels:await labels(page,s),
     title:title ? await title.inputValue() : s.kind === 'refresh' ? s.expectedTitle : '', body:await body.inputValue()}
@@ -198,7 +198,7 @@ async function source(page,card) {
   const raw = card.locator(':scope > textarea.js-comment-field[readonly]')
   if (await raw.count()) return (await one(raw,false)).inputValue()
   // Only use Copy Markdown inside a disposable, isolated QA clipboard.
-  const menu = await one(card.locator('button[aria-haspopup]:visible').filter({
+  const menu = await one(card.locator('button[aria-haspopup]:visible:not([data-testid^=tasklist-])').filter({
     has:page.locator('svg.octicon-kebab-horizontal'),
   }))
   const nonce = randomUUID()
@@ -272,6 +272,131 @@ async function readback(page,s,issue,marker,request) {
   return {...info,request,issue,comment,matches,title:created ? heading : '',body,media}
 }
 
+// The managed issue belongs to the GĐ1 writer. The browser login is a distinct
+// collaborator. Bind both the URL and GitHub's current issue node and revision.
+export function issueBinding(doc) {
+  const ids = new Set(Array.from(doc.matchAll(/\bid:"(I_[a-zA-Z0-9_-]{8,64})"/g), m=>m[1]))
+  const versions = Array.from(doc.matchAll(/\bbodyVersion:"([a-f0-9]{64})"/g),m=>m[1])
+  check(ids.size===1 && versions.length===1)
+  return {node:[...ids][0],version:versions[0]}
+}
+
+async function managedPage(page,s,edit) {
+  fresh(s)
+  const url=form(s)
+  const response=await page.goto(url,{waitUntil:'domcontentloaded',timeout:45000})
+  check(response?.status()===200 && !response.request().redirectedFrom() && page.url()===url)
+  const binding=issueBinding(await response.text())
+  const card=await one(page.locator('main [data-testid=issue-body]'))
+  await page.locator('main textarea:visible').first().waitFor({timeout:45000})
+  await page.bringToFront()
+  await identity(page,s,url)
+  const title=await target(page,s.issue)
+  const author=await one(card.locator('a[data-testid=issue-body-header-author]'))
+  const owner=s.repo.split('/')[0]
+  check((await author.innerText()).trim().toLowerCase()===owner.toLowerCase() &&
+        new URL(await author.getAttribute('href'),origin).href.toLowerCase()===(origin+'/'+owner).toLowerCase())
+  const chips=await page.locator('main [data-testid=issue-labels] a:visible').allInnerTexts()
+  const labels=chips.map(x=>x.trim()).sort()
+  check(labels.length && labels.every(Boolean) && new Set(labels).size===labels.length)
+  let body
+  if(edit){
+    const menu=await one(card.locator('button[aria-haspopup]:visible:not([data-testid^=tasklist-])')
+      .filter({has:page.locator('svg.octicon-kebab-horizontal')}))
+    await menu.click()
+    const item=page.locator('[role=menu]:visible').getByText('Edit',{exact:true})
+    await item.waitFor()
+    check(await menu.getAttribute('aria-expanded')==='true')
+    await (await one(item)).click()
+    const box=card.locator('textarea:visible')
+    await box.waitFor()
+    body=await (await one(box)).inputValue()
+  }else body=await source(page,card)
+  check(page.url()===url && body.length<=65536 && sha(Buffer.from(body))===binding.version)
+  fresh(s)
+  return {...binding,title,body,labels,state:'open',number:s.issue}
+}
+
+function managedEditor(w,qa) {
+  let plan,initial,filled,done=false
+  const draft={title:'',body:''},files=[],requests=new Set()
+  const equal=(x,y)=>check(JSON.stringify(x)===JSON.stringify(y))
+  const verifyPair=async()=>{
+    check(Array.isArray(plan.files) && plan.files.length===2 && plan.files[0][0]!==plan.files[1][0])
+    for(const asset of plan.files){
+      fresh(plan)
+      const [url]=asset
+      check(typeof url==='string' && url.match(link)?.[0]===url && url.includes('/assets/'))
+      equal(await proof(qa,url),asset)
+    }
+  }
+  return async q=>{
+    check(!done)
+    if(q.op==='open'){
+      check(!plan && q.kind==='gd2' && q.visibility==='private' && q.rehearsal===false &&
+            positive(q.issue) && ['read','attach','save'].includes(q.mode))
+      validate(q)
+      plan=q
+      if(q.mode==='read'){
+        done=true
+        const current=await managedPage(qa,q,false)
+        await verifyPair()
+        return {current}
+      }
+      initial=await managedPage(w,q,true)
+      check(initial.body.startsWith(q.marker+'\n') && initial.body.split(q.marker).length===2)
+      plan.node=initial.node
+      plan.version=initial.version
+      const textarea=await one(w.locator('main [data-testid=issue-body] textarea:visible'))
+      await textarea.fill('')
+      await inspect(w,q,draft)
+      return {current:initial}
+    }
+    check(plan)
+    fresh(plan)
+    if(q.op==='attach'){
+      check(plan.mode==='attach' && files.length<2 && q.ext==='png' &&
+            /^[a-f0-9]{32}$/.test(q.request) && !requests.has(q.request))
+      requests.add(q.request)
+      const item=await upload(w,plan,draft,q)
+      check(!files.some(f=>f[0]===item.url))
+      files.push([item.url,item.digest,item.size])
+      return item
+    }
+    if(q.op==='finish'){
+      check(plan.mode==='attach' && files.length===2)
+      await inspect(w,plan,draft)
+      done=true
+      return {files}
+    }
+    check(plan.mode==='save')
+    if(q.op==='fill'){
+      check(!filled && q.body.length<=65536 && q.body.startsWith(plan.marker+'\n') &&
+        q.body.split(plan.marker).length===2 && q.body!==initial.body)
+      const {body}=await inspect(w,plan,draft)
+      check(plan.files.length===2 && plan.files.every(([url])=>q.body.includes(']('+url+')')))
+      await body.fill(q.body)
+      draft.body=q.body
+      await inspect(w,plan,draft)
+      filled=true
+      return {digest:sha(Buffer.from(q.body))}
+    }
+    check(q.op==='press' && filled)
+    done=true
+    equal(await managedPage(qa,plan,false),initial)
+    await w.bringToFront()
+    const {submit}=await inspect(w,plan,draft)
+    check(await submit.isEnabled())
+    fresh(plan)
+    await submit.click({timeout:8000})
+    await w.locator('main [data-testid=issue-body] textarea:visible').waitFor({state:'hidden',timeout:45000})
+    const after=await managedPage(qa,plan,false)
+    equal(after,{...initial,body:draft.body,version:sha(Buffer.from(draft.body))})
+    await verifyPair()
+    return {current:after}
+  }
+}
+
 export async function serve(writerPage,qaPage,{offline=false,guard=(_q,run)=>run(),stdin=process.stdin,stdout=process.stdout}={}) {
   const w = writerPage, qa = qaPage
   check(w.context() !== qa.context())
@@ -284,7 +409,14 @@ export async function serve(writerPage,qaPage,{offline=false,guard=(_q,run)=>run
     check(typeof id === 'string' && /^[a-zA-Z0-9_.:-]{1,256}$/.test(id) && !requests.has(id))
     requests.add(id)
   }
+  const managed=managedEditor(w,qa)
+  let inManaged=false
   async function dispatch(q) {
+    if (inManaged || q.kind==='gd2') {
+      check(!s && !failed)
+      inManaged=true
+      return managed(q)
+    }
     if (s?.kind === 'upload') {
       check(!finished && !failed && ['inspect','attach','finish'].includes(q.op))
       fresh(s)

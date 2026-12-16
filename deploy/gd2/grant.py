@@ -29,7 +29,7 @@ def load_json(path, limit=1 << 20):
 
 
 def check_actions(actions):
-    need(type(actions) is list and 1 <= len(actions) <= 32, "actions: 1..32 entries")
+    need(type(actions) is list and 1 <= len(actions) <= 1024, "actions: 1..1024 entries")
     for item in actions:
         need(type(item) is dict and set(item) == ACTION_KEYS, "actions: keys must be " + ",".join(sorted(ACTION_KEYS)))
         need(item["action"] in ("select_tab", "filter_local"), "actions: action must be select_tab or filter_local")
@@ -53,7 +53,8 @@ def validate(policy, actions, *, now=None):
          and policy["start"] <= (time.time() if now is None else now) < policy["end"],
          "capture approval outside its time window")
     jobs = policy.get("max_jobs", 1)
-    need(type(jobs) is int and 1 <= jobs <= 100000, "max_jobs must be an integer in 1..100000")
+    need((type(jobs) is int and 1 <= jobs <= 100000) or jobs == "unlimited",
+         "max_jobs must be an integer in 1..100000 or unlimited")
     views = policy["views"]
     need(type(views) is list and all(type(v) is dict and type(v.get("action")) is dict for v in views),
          "views must be a list with action objects")

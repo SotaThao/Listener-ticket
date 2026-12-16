@@ -60,7 +60,7 @@ class Contracts(unittest.TestCase):
     def test_strict_settings_and_isolation(self):
         cfg = parse_gd2(TABLE)
         argv = pub.sandbox(cfg, 47)
-        self.assertEqual(argv[-9:], ("/node", "/kit/live.mjs", "writer", "upload", "47", REPO, "42", cfg.actor, "{}"))
+        self.assertEqual(argv[-9:], ("/node", "/kit/live.mjs", "writer", "gd2", "47", REPO, "42", cfg.actor, "{}"))
         for arg in ("--unshare-net", "--clearenv", "--die-with-parent", "/auth/writer.json", "/auth/qa.json",
                     "/run/tg-gd2/github.sock", "/opt/agentfleet/gd2/kit"):
             self.assertIn(arg, argv)
@@ -138,7 +138,9 @@ class Contracts(unittest.TestCase):
             process = session.return_value.__enter__.return_value
             def call(op, **packet):
                 if op == "open":
-                    return dict(packet, opened=True, title="", body="")
+                    self.assertEqual((packet["kind"], packet["mode"]), ("gd2", "attach"))
+                    return dict(current=dict(node="I_123456789", number=47, title="Test", state="open",
+                                             labels=["bug"], body="test", version=pub.digest("test")))
                 if op == "attach":
                     frame = base64.b64decode(packet["data"])
                     url, sha, size = FILES[list(PNGS.values()).index(frame)]
@@ -147,9 +149,41 @@ class Contracts(unittest.TestCase):
                     return dict(files=FILES)
                 self.fail(op)
             process.call.side_effect = call
-            self.assertEqual(pub.upload_pair(cfg, 47, list(PNGS.values()), int(time.time()) + 300, check=lambda: True), FILES)
+            self.assertEqual(pub.upload_pair(cfg, 47, list(PNGS.values()), int(time.time()) + 300, check=lambda: True,
+                             marker="test", preflight=lambda r: self.assertEqual(r["body"], "test"),
+                             checkpoint=lambda files, request: None), FILES)
             self.assertEqual([c.args[0] for c in process.call.call_args_list], ["open", "attach", "attach", "finish"])
             session.return_value.__exit__.assert_called_once()
+
+    def test_editor_binds_version_rechecks_and_never_uses_listener_token(self):
+        cfg = parse_gd2(TABLE)
+        marker = "<!-- tg:-1:42 -->"
+        original = marker + "\noriginal"
+        prior = dict(node="I_123456789", number=47, state="open", title="Test", labels=["bug"],
+                     body=original, version=pub.digest(original))
+        issue = Issue("Test", original + "\nAdded", ("bug",))
+        final = dict(prior, body=issue.body, version=pub.digest(issue.body))
+        end = time.time() + 180
+        with patch.object(pub, "session") as session:
+            process = session.return_value.__enter__.return_value
+            def call(op, **packet):
+                if op == "open":
+                    self.assertEqual((packet["kind"], packet["actor"], packet["files"]), ("gd2", cfg.actor, FILES))
+                    return dict(current=prior)
+                if op == "fill":
+                    return dict(digest=pub.digest(packet["body"]))
+                self.assertEqual(op, "press")
+                return dict(current=final)
+            process.call.side_effect = call
+            browser = pub.BrowserIssues(cfg)
+            self.assertEqual(browser.read(47, end, FILES), prior)
+            self.assertEqual(browser.save(47, prior, marker, issue, None, end, FILES, lambda: True), 47)
+            for stale in (dict(prior, node="I_000000000"), dict(prior, body=original + " ")):
+                with self.assertRaises(GitHubConflict):
+                    browser.save(47, stale, marker, issue, None, end, FILES, lambda: True)
+            with self.assertRaises(pub.GitHubNotSent):
+                browser.save(47, prior, marker, issue, None, end, FILES, lambda: False)
+            self.assertEqual(sum(c.args == ("press",) for c in process.call.call_args_list), 1)
 
     def test_legacy_schema_upgrade_preserves_pair_and_history(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -213,7 +247,15 @@ class Publishing(unittest.TestCase):
         self.github = GitHubIssues(REPO, "offline", opener=self.api)
         self.enterContext(patch.object(self.github, "authenticated_comment_author", return_value=TABLE["actor"]))
         self.enterContext(patch.object(self.github, "private_creation_destination_verified", return_value=True))
-        self.constructor = self.enterContext(patch.object(pub, "GitHubIssues", return_value=self.github))
+        # Reuse the legacy issue fixture as a reference model for GĐ1 interleaving only.
+        def save(number, prior, marker, issue, proof, deadline, files, check):
+            self.assertTrue(check())
+            return self.github.refresh_issue(number, pub.digest(prior["body"]), prior["title"], marker, issue,
+                expected_labels=issue.labels, expected_evidence=proof, body_only=True)
+        browser = Mock()
+        browser.read.side_effect = lambda n, *_: self.github._issue_request(n)[0]
+        browser.save.side_effect = save
+        self.constructor = self.enterContext(patch.object(pub, "BrowserIssues", return_value=browser))
         self.upload = self.enterContext(patch.object(pub, "upload_pair", return_value=copy.deepcopy(FILES)))
         self.enterContext(patch.object(w, "latest_plan", side_effect=lambda conn, topic: bug_plan(topic)))
         self.enterContext(patch.object(w.Gd2Worker, "_plan", return_value=dict(
@@ -233,7 +275,7 @@ class Publishing(unittest.TestCase):
         original = copy.deepcopy(self.api.issue)
         block = self.fixture.managed()[1]["evidence_block"]
         seen = []
-        def upload(cfg, number, frames, deadline, *, check):
+        def upload(cfg, number, frames, deadline, *, check, **kwargs):
             self.assertTrue(check())
             seen.append(worker.store.get(REPO, number)["state"])
             self.assertEqual(frames, list(PNGS.values()))
@@ -264,6 +306,32 @@ class Publishing(unittest.TestCase):
         self.assertIn("NOT_OBSERVED", body)
         self.assertEqual(pub.compose(body, ACTION, "NOT_OBSERVED", URLS, block), body)
         self.assertEqual(self.log.count(("gd2play", "capture")), 1)
+        self.upload.assert_called_once()
+
+    def test_interrupted_attachment_checkpoint_cannot_be_replayed(self):
+        worker = self.worker()
+        def lost(*args, **kwargs):
+            kwargs["checkpoint"]([], "a"*32)
+            kwargs["checkpoint"](FILES[:1], None)
+            kwargs["checkpoint"](FILES[:1], "b"*32)
+            raise TimeoutError()
+        self.upload.side_effect = lost
+        self.assertEqual(worker.sweep(), {"captured": 1})
+        self.assertEqual(self.worker().sweep(), {"failed": 1})
+        row = worker.store.get(REPO, 47)
+        self.assertEqual(json.loads(row["uploads"])["files"], FILES[:1])
+        self.assertEqual(row["reason"], "UploadUncertain")
+        self.upload.assert_called_once()
+        self.assertEqual(self.api.requests, [])
+
+    def test_confirmed_pair_survives_restart_before_transition(self):
+        worker = self.worker()
+        def lost(*args, **kwargs):
+            kwargs["checkpoint"](FILES, None)
+            raise TimeoutError()
+        self.upload.side_effect = lost
+        self.assertEqual(worker.sweep(), {"captured": 1})
+        self.assertEqual(self.worker().sweep(), {"published": 1})
         self.upload.assert_called_once()
 
     def test_disabled_never_contacts_editor_or_github_and_can_resume(self):
@@ -422,6 +490,21 @@ class Publishing(unittest.TestCase):
         self.assertEqual(self.worker().sweep(), {"published": 1})
         self.upload.assert_called_once()
         self.assertEqual(self.api.patches, 1)
+
+    def test_conflict_after_final_check_reconciles_read_only(self):
+        worker = self.worker()
+        human = self.api.issue["body"] + " human"
+        def reject(*args):
+            self.api.issue["body"] = human
+            raise pub.e.Hold()  # The browser rejected the stale revision during Save.
+        browser = self.constructor.return_value
+        browser.save.side_effect = reject
+        self.assertEqual(worker.sweep(), {"uploaded": 1})
+        self.assertIsNotNone(worker.store.get(REPO, 47)["edit_sha"])
+        self.assertEqual(self.worker().sweep(), {"failed": 1})
+        browser.save.assert_called_once()
+        self.assertEqual(self.api.issue["body"], human)
+        self.upload.assert_called_once()
 
     def test_lost_patch_response_reconciles_by_get_only(self):
         self.api.patch_unknown = True

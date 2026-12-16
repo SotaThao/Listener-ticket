@@ -3,7 +3,7 @@ from copy import deepcopy
 import json
 import re
 
-from .code_redact import redact_text
+from .code_redact import PathMatcher, redact_text
 from .code_repro_turn import _object, flagged
 from .scenario_enrichment import _clean, _fields, _opaque, _require
 from .scenario_plans import _digest
@@ -45,7 +45,9 @@ def plan_bug(session, classifier, *, actor, actions, allowed_refs, authorize,
 
 def _plan(session, classifier, actor, actions, refs, authorize, append_text, max_bytes):
     _require(type(max_bytes) is int and max_bytes > 0)
-    _require(_opaque(actor) and type(actions) in (tuple, list) and 1 <= len(actions) <= 32)
+    catalog = getattr(session, "webapp_catalog", None)
+    _require(_opaque(actor) and type(actions) in (tuple, list)
+             and 1 <= len(actions) <= (1024 if catalog is not None else 32))
     seen = set()
     for option in actions:
         _fields(option, "action target_ref subject_ref control_ref path")
@@ -109,6 +111,23 @@ def _plan(session, classifier, actor, actions, refs, authorize, append_text, max
         _require(tester["id"] == "test-generator" and tester["sha"] == pins["be"])
         provenance = dict(skill=tester["id"], skill_sha256=tester["sha256"], skill_commit=tester["sha"],
                           skill_lines=tester["lines"], knowledge_sha=case["knowledge_sha"])
+    # The complete action registry is never sent to the model. The reviewed catalog
+    # determines which options are relevant. Model output cannot introduce a path.
+    scoped = {}
+    if catalog is not None:
+        _require(tester)
+        hints = [hint for hint in (case.get("v1") or {}).get("module_hints", [])
+                 if catalog._get_module(_TARGET, hint)]
+        for hint in hints:
+            if hint not in modules and len(modules) < 10:
+                modules.append(hint)
+        for name in modules:
+            entry = catalog._get_module(_TARGET, name)
+            _require(entry and entry["id"] == name)
+            scoped[name] = PathMatcher(entry["fe_paths"], ignore_case=False)
+        actions = [a for a in actions if any(m.matches(a["path"]) for m in scoped.values())]
+        if len(actions) > 32:
+            actions = []  # Ambiguous registry. Plan only, never truncate to an arbitrary action.
     context = dict(actor=actor, reports=reports, options=actions, modules=modules,
                    guidance=redact_text(case["guidance"])[:320 if tester else 1200],
                    graph_hints=case["graph_hints"].get(_TARGET, [])[:3],
@@ -122,6 +141,14 @@ def _plan(session, classifier, actor, actions, refs, authorize, append_text, max
         field = "module" if proof is None else "proof_ref"
         props = dict(choice={"type": "integer"}, line={"type": "integer"})
         props[field] = {"type": "integer" if proof is None else "string"}
+        if catalog is not None and proof is None:
+            props["interaction"] = dict(type="string", enum=["filter_local", "select_tab", "inspect", "navigate",
+                                                           "requires_write", "unknown"])
+            props["expectation"] = dict(type="string", enum=["visible", "hidden", "unchanged", "updated",
+                                                           "loads", "no_error", "unspecified"])
+            note += (" Plan from the reported object and observation even without executable options. "
+                     "Return interaction and expected outcome. Use module 0 if unclear. "
+                     "If no exact safe option matches every detail, choose 0. Never substitute a different screen.")
         schema = dict(type="object", properties=props, required=list(props), additionalProperties=False)
         data = json.dumps(dict(context, git=proof), ensure_ascii=False, separators=(",", ":"))
         cap = min(24000, max_bytes, getattr(classifier, "request_budget_bytes", LOCAL_REQUEST_BUDGET_BYTES))
@@ -133,16 +160,41 @@ def _plan(session, classifier, actor, actions, refs, authorize, append_text, max
         check()
         result = classifier._ask(body, lambda raw: _object(raw, 2048), attempts=1)
         check()
-        _fields(result, "choice line " + field)
-        _require(type(result["choice"]) is int and 1 <= result["choice"] <= len(actions)
+        _fields(result, " ".join(props))
+        for key in ("interaction", "expectation"):
+            if key in props:
+                _require(result[key] in props[key]["enum"])
+        minimum = 0 if catalog is not None and proof is None else 1
+        _require(type(result["choice"]) is int and minimum <= result["choice"] <= len(actions)
                  and type(result["line"]) is int and 1 <= result["line"] <= 1000000)
         return result
 
     selected = ask("Select candidate, module (0 only if none), and first Git line to read. Default line 1.")
     index, module, start = selected["choice"], selected["module"], selected["line"]
+    if catalog is not None:
+        _require(type(module) is int and 0 <= module <= len(modules))
+        name = modules[module - 1] if module else None
+        scenario = dict(module=name, actor=actor, objective_ref=goal, object_ref=obj["id"],
+                        observed_ref=observed["id"], interaction=selected["interaction"],
+                        expectation=selected["expectation"], source_sha=pins[_TARGET],
+                        binding_digest=plan["binding_digest"], **provenance)
+        # These are planning records, never instructions for the browser.
+        if not name or (hints and name not in hints):
+            return dict(scenario, blocked="module_unresolved")
+        metadata = read("get_module", target=_TARGET, id=name)
+        _require(metadata["ok"] is True and metadata["tool"] == "get_module"
+                 and metadata["untrusted_data"]["module"]["id"] == name)
+        eligible = [a for a in actions if scoped[name].matches(a["path"])]
+        if not eligible:
+            return dict(scenario, blocked="no_approved_view")
+        if (not index or actions[index - 1] not in eligible
+                or actions[index - 1]["action"] != selected["interaction"]):
+            return dict(scenario, blocked="unsupported_scenario")
+        provenance.update(module=name, interaction=scenario["interaction"], expectation=scenario["expectation"],
+                          object_ref=obj["id"], observed_ref=observed["id"])
     option = actions[index - 1]
     _require(type(module) is int and (1 <= module <= len(modules) if modules else module == 0))
-    if module:
+    if module and catalog is None:
         result = read("get_module", target=_TARGET, id=modules[module - 1])
         _require(result["ok"] is True and result["tool"] == "get_module")
     if tester and start == 1:
