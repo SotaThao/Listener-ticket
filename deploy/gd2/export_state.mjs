@@ -2,7 +2,7 @@
 // Log in by hand, press Enter in this terminal, and the site's session is saved as a Playwright storageState.
 // Only cookies/origins of that one site are kept; an existing output file is never overwritten.
 // github: listener/editor/live.mjs state() keeps cookies of github.com / .github.com and needs exactly one
-//   `user_session` among them (one file per account: writer.json and qa.json must be two different accounts).
+//   `user_session` among them (qa.json and writer.json: two fresh logins of the SAME company account).
 // nexora: listener/editor/capture.mjs loads the whole file as storageState for https://nexoratouch.com.
 import { chromium } from 'playwright'
 import { existsSync, writeFileSync } from 'node:fs'
@@ -40,7 +40,16 @@ async function main() {
     const rl = createInterface({ input: process.stdin, output: process.stdout })
     await rl.question('Log in in the browser window, then press Enter here... ')
     rl.close()
+    let login
+    if (values.target === 'github') {
+      await page.goto('https://github.com/')
+      if (new URL(page.url()).origin !== 'https://github.com') throw new Error('check GitHub sign-in')
+      login = await page.locator('meta[name="user-login"]').getAttribute('content', { timeout: 5000 })
+      if (!login) throw new Error('missing authenticated GitHub login')
+      console.log('Set [gd2].actor to', login)
+    }
     const state = filterState(values.target, await context.storageState())
+    if (login) state.login = login
     writeFileSync(values.out, JSON.stringify(state), { flag: 'wx', mode: 0o600 })
     console.log(`saved ${state.cookies.length} cookies, ${state.origins.length} origins to ${values.out} (mode 0600)`)
   } finally {

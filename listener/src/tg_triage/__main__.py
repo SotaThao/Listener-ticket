@@ -282,8 +282,6 @@ def main(argv=None, *, editor_factory=None) -> int:
     for name in ("run", "login", "export-csv", "usage-daily", "check-config", "trace", "legacy-preflight", "legacy-transition", "legacy-release", "admin"):
         command = commands.add_parser(name)
         command.add_argument("--config", default=_DEFAULT_CONFIG)
-        if name in ("run", "check-config"):
-            command.add_argument("--bug-grant", type=Path, help="operator-provisioned Bug canary only")
         if name == "check-config":
             command.add_argument("--env-file", type=Path,
                                  help="read GH_REPO and TG_TRIAGE_MODE here if unset")
@@ -402,9 +400,6 @@ def main(argv=None, *, editor_factory=None) -> int:
                 os.environ, secrets_store.service_environment(args.env_file, os.environ))
             config, templates, decision_rules, pack = _checked_config(
                 args.config, environ=environ, warn_legacy=warn_legacy)
-            if args.bug_grant:
-                from .editor_live import load
-                load(args.bug_grant, config)
             result = config.redacted()
             result['assistant']['pack_fingerprint'] = pack.fingerprint if pack is not None else None
             if pack is not None and pack.core is not None:
@@ -441,12 +436,6 @@ def main(argv=None, *, editor_factory=None) -> int:
                 if name in os.environ:
                     del os.environ[name]
         config = load_config(args.config)
-        grant = None
-        if getattr(args, "bug_grant", None):
-            from .editor_live import load
-            if editor_factory is not None:
-                raise ValueError("An injected editor cannot be used in a canary")
-            grant = load(args.bug_grant, config)
         if args.command == "login":
             validate_data_directories(config)
             from .telegram_io import login
@@ -482,18 +471,9 @@ def main(argv=None, *, editor_factory=None) -> int:
                     classifier = _build_classifier(config, store)
                     github = (GitHubIssues(config.gh_repo, config.gh_token)
                               if config.mode == "live" else None)
-                    # Normal live mode (no grant, no editor host): GĐ1 behaviour, images upload
-                    # through the gh CLI (Assistant definition 12.8). A grant or an injected
-                    # editor host replaces that path; the canary never uses the CLI uploader.
-                    editor = canary = uploader = None
-                    if grant is not None:
-                        from .bug_live import LiveBug
-                        from .editor_live import ReadOnlyGitHub
-                        github = ReadOnlyGitHub(github)
-                        canary = LiveBug(store, config, grant)
-                        editor = canary.editor
-                        editor.recover()
-                    elif config.mode == "live":
+                    # GĐ1 uses the CLI uploader unless a test injects an editor.
+                    editor = uploader = None
+                    if config.mode == "live":
                         if editor_factory is None:
                             uploader = GhCliUploader(config.gh_repo, config.gh_token)
                         else:
@@ -514,8 +494,6 @@ def main(argv=None, *, editor_factory=None) -> int:
                             logging.getLogger(__name__).warning(
                                 'Private ticket destination not verified; applying TG-31 chat redaction')
                         pipeline_options['private_chat_allowed'] = private_chat_allowed
-                    if canary is not None:
-                        pipeline_options.update(scenario_plans=True, bug_live=canary)
                     pipeline = Pipeline(config, store, classifier, github, uploader=uploader, editor=editor, **pipeline_options)
                     asyncio.run(run(config, pipeline))
                 finally:

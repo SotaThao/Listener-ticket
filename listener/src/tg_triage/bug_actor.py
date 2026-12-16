@@ -12,10 +12,10 @@ import time
 from .gd2_transport import _pairs, peer, read_frame, send_frame
 
 
-POLICY = Path("/etc/tg-triage/bug-capture.json")
+POLICY = Path("/etc/tg-gd2/capture.json")
 ROOT = Path("/opt/agentfleet/gd2")
-STATE = Path("/run/tg-bug")
-DATA = Path("/data/agentfleet/gd2-evidence/bug-canary")
+STATE = Path("/run/tg-gd2")
+DATA = Path("/data/agentfleet/gd2-evidence/worker")
 VAULT = DATA / "pairs"
 UIDS = {"gd2play": 966, "gd2store": 967}
 LIMIT = 1 << 20
@@ -101,7 +101,9 @@ def sync(folder):
 
 
 def browser(ticket, view):
-    argv = ["/usr/bin/bwrap", "--unshare-net", "--unshare-pid", "--unshare-ipc", "--clearenv",
+    argv = ["/opt/agentfleet/gd2/bin/bwrap", "--cap-drop", "ALL",
+            "--unshare-user", "--disable-userns", "--uid", str(UIDS["gd2play"]),
+            "--unshare-net", "--unshare-pid", "--unshare-ipc", "--clearenv",
             "--new-session", "--die-with-parent", "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin",
             "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64",
             "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/dev/shm",
@@ -128,7 +130,7 @@ def handle(name, uid, packet, policy):
     op = packet["op"]
     if name == "gd2play":
         need(uid == 994 and op == "capture" and set(packet) == {"ticket", "op"})
-        claim(Path("/var/lib/gd2play/bug"), ticket, policy)
+        claim(Path("/var/lib/gd2play/claims"), ticket, policy)
         capture = browser(ticket, view)
         checked(policy, ticket)
         need(set(capture) == {"sample", "files", "frames"})

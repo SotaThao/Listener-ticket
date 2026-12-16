@@ -1,9 +1,9 @@
 [Unit]
-Description=Telegram Triage Bug canary nexora egress proxy socket
+Description=Telegram Triage GD2 nexora egress proxy socket
 After=systemd-tmpfiles-setup.service
 
 [Socket]
-ListenStream=/run/tg-bug/nexora.sock
+ListenStream=/run/tg-gd2/nexora.sock
 Accept=no
 RemoveOnStop=yes
 # Only the capture actor uid (966; bug_actor binds this file into its bwrap as /nexora.sock) may connect.

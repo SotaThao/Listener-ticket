@@ -1,11 +1,11 @@
-"""Decision functions of the bug-canary egress proxy; socket parts are Linux-only."""
+"""Decision functions of the GD2 egress proxy; socket parts are Linux-only."""
 
 import socket
 import sys
 import threading
 import unittest
 
-from .bug_canary import proxy
+from .gd2 import proxy
 
 
 def connect(target='github.com:443', method='CONNECT', version='HTTP/1.1', extra=''):

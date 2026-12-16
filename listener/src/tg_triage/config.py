@@ -263,7 +263,7 @@ class Gd2Config:
     enabled: bool = False
     db_path: str = ""
     listener_db_path: str = ""
-    policy_path: str = "/etc/tg-triage/bug-capture.json"
+    policy_path: str = "/etc/tg-gd2/capture.json"
     actions_path: str = ""
     poll_seconds: int = 60
     max_attempts: int = 3
@@ -273,7 +273,7 @@ class Gd2Config:
     repo_id: int = 0
     actor: str = ""
     root: str = "/opt/agentfleet/gd2"
-    state_dir: str = "/run/tg-bug"
+    state_dir: str = "/run/tg-gd2"
 
 
 @dataclass(frozen=True)
