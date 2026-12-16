@@ -23,6 +23,14 @@ Transfer the three exports securely into root-only `/run/gd2-input` (0700, files
 
 Use a fresh approval before new messages arrive. Set `max_jobs` to the approved total including retries. Discovery checks the current Telegram group policy, creation and publication times and a successful Code Repro run. The Listener records only Bug plans when both switches are enabled in live mode. Restart it after changing the intake switch. The worker uses the configured model provider and the Knowledge catalog. It reads a reviewed subset of the BE `test-generator` skill at the pinned commit. A skill digest change requires review. Git proof comes from the selected Webapp file. Codegraph observations are optional hints. Verify the skill commit, hash, line numbers, knowledge SHA and source citation in the worker plan before authorizing publication. A stale binding requires operator reconciliation.
 
+## Service list acceptance on gw-01
+
+The reviewed D2 demonstration is opt-in. In the approved view set `captureMode` to `services-d2`, `path` to `/dashboard/pos/settings/services`, `query` to `gel`, and `reference` to the ordered list of two different lowercase SHA-256 hashes of the **masked PNG files** from the reviewed offline fixture. Never derive the references from a live capture. Keep the approved GETs, identity pins and static hashes. The four action fields are `filter_local`, `service-search`, `gel` and `other`, in the order `action`, `target_ref`, `control_ref`, `subject_ref`. Set the matching planner path to `src/components/dashboard/views/pos/PosServicesView.tsx`.
+
+Playwright selects Card view locally, checks that Gel Demo and Wax Demo appear, then filters and verifies that only Gel Demo remains. The masked strip can extend below the 900 px viewport, up to the vault limit of 2,304 px. Missing controls, changed images or an unstable page stop the whole pair. A rejected pair cannot establish a verdict. Other views keep the existing viewport capture. Exercise the isolated regression test with `node --test tests/editor_capture.test.mjs` from `listener` with Playwright available.
+
+Keep `publish = false` during acceptance. Confirm the identity and store bindings separately before issuing a fresh grant. Count retries against the approved total of two reads.
+
 ## Deploy and capture
 
 Run as root from the trusted checkout. Set `LISTENER_STAGE` to the complete reviewed stage. Run each block interactively and stop on unexpected failures. The [main deploy driver](../../deploy/README.md) backs up the stopped Listener including SQLite. Keep its backup ID. Before upgrading an existing stack, also save its stopped DB, approval files, runtime and units, preserving owners and modes.
@@ -93,6 +101,8 @@ Run `gd2 rollback` and set both flags false. Rollback attempts all three tmpfs d
 [Runtime master](../00-master/code-repro-runtime-noissue_master_261204_v1.0.0.md) · [Product](../01-product/code-repro-runtime-noissue_product_261204_v1.0.0.md) · [Engineering](code-repro-runtime-noissue_engineering_261213_v1.0.0.md)
 
 ## Changelog
+
+2026-12-16 ICT · Added the D2 masked strip contract for the approved service list fixture.
 
 2026-12-16 12:48 ICT · Added boot-safe Listener and Admin isolation and nested user namespace checks.
 
