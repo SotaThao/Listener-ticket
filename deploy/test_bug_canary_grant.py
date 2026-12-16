@@ -27,7 +27,7 @@ EXAMPLE = Path(__file__).resolve().parents[1] / "config" / "bug-canary.example.t
 CHAT, OPS, SENDER, NOW = -1002000000001, -1002000000002, 424242, 1_800_000_000
 APPROVAL = "ab" * 16
 PINS = {"issue": "b" * 64, "append": "c" * 64}
-ACTIONS = [dict(action="select_tab", target_ref="t1", subject_ref="s1", control_ref="c1", path="/dashboard/services")]
+ACTIONS = [dict(action="select_tab", target_ref="t1", subject_ref="s1", control_ref="c1", path="src/dashboard/services.tsx")]
 POLICY = dict(approval=APPROVAL, start=NOW - 100, end=NOW + 90000, views=[])
 
 
@@ -65,7 +65,9 @@ class GrantTests(unittest.TestCase):
                         dict(actor=""), dict(pins={"issue": "b" * 64}), dict(pins={"issue": "B" * 64, "append": "c" * 64}),
                         dict(pins={"issue": "b" * 63, "append": "c" * 64}), dict(chat=5), dict(ops=CHAT),
                         dict(sender=-1), dict(actions=[]), dict(actions=[dict(ACTIONS[0], action="click")]),
-                        dict(actions=[dict(ACTIONS[0], target_ref="a b")]), dict(documents=[0] * 33)):
+                        dict(actions=[dict(ACTIONS[0], target_ref="a b")]), dict(documents=[0] * 33),
+                        *(dict(actions=[dict(ACTIONS[0], path=p)]) for p in (
+                            "/dashboard/services", "a//b", "a/./b", "a/../b", "a\\b", "C:x", "a\nb", "", "x" * 513))):
             with self.subTest(changes=changes), self.assertRaises(grant.GrantError):
                 build(**changes)
 

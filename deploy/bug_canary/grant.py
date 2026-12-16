@@ -50,7 +50,10 @@ def check_actions(actions):
         need(item["action"] in ("select_tab", "filter_local"), "actions: action must be select_tab or filter_local")
         need(all(type(item[k]) is str and REF.fullmatch(item[k]) for k in ("target_ref", "subject_ref", "control_ref")),
              "actions: refs must match [A-Za-z0-9_-]{1,64}")
-        need(type(item["path"]) is str and item["path"].startswith("/dashboard/"), "actions: path must start with /dashboard/")
+        path = item["path"]  # Same rule as bug_planner: a repo-relative Git file path.
+        need(type(path) is str and 0 < len(path) <= 512 and not re.search(r"[\\:\x00-\x1f]", path)
+             and not {"", ".", ".."}.intersection(path.split("/")),
+             "actions: path must be a repo-relative file path (no leading slash, empty, . or .. segment, backslash, colon)")
     return actions
 
 

@@ -1,0 +1,440 @@
+"""GD2 worker: a Bug issue that GD1 created and Code Repro verified gets one redacted before/after pair.
+
+Separate process from the Listener. It reads the Listener database read-only, keeps its own state in
+`[gd2] db_path`, and stops at "pair stored". It never writes GitHub or Telegram."""
+from contextlib import contextmanager
+from copy import deepcopy
+from dataclasses import replace
+import base64
+import hashlib
+import json
+import logging
+import re
+import secrets
+import sqlite3
+import threading
+import time
+from pathlib import Path
+
+from . import bug_actor
+from .bug_planner import plan_bug
+from .code_repro_store import V1_READY
+from .config import parse_gd2
+from .scenario_drill import measure_list
+from .scenario_plans import _digest, _ref, latest_plan
+
+LOG = logging.getLogger(__name__)
+NAMES = ("01-before.png", "02-after.png")  # Same names gd2store writes; bug_vault is POSIX-only.
+_KEYS = ("target_ref", "subject_ref", "control_ref")
+_READS = frozenset({"find_modules", "get_module", "search_code", "read_file", "list_dir"})
+_OPEN = ("queued", "planned")
+_PNG = b"\x89PNG\r\n\x1a\n"
+
+_SCHEMA = """CREATE TABLE IF NOT EXISTS gd2_jobs(
+    repo TEXT NOT NULL, issue_number INTEGER NOT NULL CHECK(issue_number>0), topic_id TEXT NOT NULL,
+    state TEXT NOT NULL CHECK(state IN ('queued','planned','captured','failed','skipped')),
+    attempts INTEGER NOT NULL DEFAULT 0, claims INTEGER NOT NULL DEFAULT 0, reason TEXT,
+    plan TEXT, result TEXT, verdict TEXT CHECK(verdict IS NULL OR verdict IN ('OBSERVED','NOT_OBSERVED')),
+    before_sha TEXT, after_sha TEXT,
+    created_at REAL NOT NULL, updated_at REAL NOT NULL, PRIMARY KEY(repo, issue_number))"""
+# Append-only: every capture START is a row, so retries count toward the hourly cap and the ticket/run
+# are durable before the browser runs (a retry can read back a pair that was stored after a timeout).
+_CAPTURES = """CREATE TABLE IF NOT EXISTS gd2_captures(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, repo TEXT NOT NULL, issue_number INTEGER NOT NULL,
+    job TEXT NOT NULL, run TEXT NOT NULL, ticket TEXT NOT NULL, started_at REAL NOT NULL,
+    outcome TEXT CHECK(outcome IS NULL OR outcome IN ('stored','abandoned')))"""
+
+
+def open_readonly(path):
+    """The Listener database is only ever opened this way: any write raises OperationalError."""
+    uri = Path(path).resolve().as_uri() + "?mode=ro"
+    conn = sqlite3.connect(uri, uri=True, timeout=5, isolation_level=None)  # autocommit: reads stay short
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA query_only=ON")
+    return conn
+
+
+def candidates(conn, repo, limit=50):
+    """Bug issues GD1 created whose Code Repro run finished 'ok' with no runtime decision pending."""
+    try:
+        rows = conn.execute(f"""SELECT r.issue_number, i.topic_id, r.result
+            FROM code_repro_jobs j
+            JOIN code_repro_runs r ON r.job_id=j.job_id AND r.worker_epoch=j.worker_epoch
+            JOIN rules_creation_intents i ON i.intent_id=j.intent_id
+            WHERE j.kind='create' AND j.status='done' AND r.outcome='ok' AND j.repo=? AND r.repo=j.repo
+              AND r.issue_number IS NOT NULL AND {V1_READY}
+            ORDER BY r.finished_at, r.run_id LIMIT ?""", (repo, limit)).fetchall()
+    except sqlite3.OperationalError as exc:
+        if "no such table" in str(exc):
+            return []  # GD1 has not created its tables yet
+        raise
+    found = []
+    for row in rows:
+        try:
+            plan = latest_plan(conn, row["topic_id"])
+        except (ValueError, sqlite3.Error):
+            continue  # an invalid chain or a busy database skips this row only
+        if plan and plan["intent"] == "bug" and plan["state"] in ("READY", "APPEND"):
+            found.append(dict(issue_number=row["issue_number"], topic_id=row["topic_id"], result=row["result"]))
+    return found
+
+
+def module_hints(result):
+    try:
+        mods = json.loads(result).get("modules", [])
+        return [m["id"] for m in mods if type(m) is dict and type(m.get("id")) is str and 0 < len(m["id"]) <= 120][:3]
+    except (TypeError, ValueError, AttributeError):
+        return []
+
+
+class Gd2Store:
+    """The worker's own state. One row per (repo, issue_number)."""
+
+    def __init__(self, path):
+        self.db = sqlite3.connect(str(path), isolation_level=None, timeout=10)
+        self.db.row_factory = sqlite3.Row
+        self.db.execute(_SCHEMA)
+        self.db.execute(_CAPTURES)
+
+    def close(self):
+        self.db.close()
+
+    def get(self, repo, number):
+        return self.db.execute("SELECT * FROM gd2_jobs WHERE repo=? AND issue_number=?", (repo, number)).fetchone()
+
+    def enqueue(self, repo, number, topic, now):
+        self.db.execute("""INSERT OR IGNORE INTO gd2_jobs(repo,issue_number,topic_id,state,created_at,updated_at)
+            VALUES(?,?,?,'queued',?,?)""", (repo, number, topic, now, now))
+
+    def open_rows(self):
+        return self.db.execute("SELECT * FROM gd2_jobs WHERE state IN ('queued','planned') ORDER BY created_at, issue_number").fetchall()
+
+    def reset(self, repo, number, now):
+        """Explicit operator action; the only way an issue is captured a second time."""
+        self.db.execute("""UPDATE gd2_jobs SET state='queued',attempts=0,reason=NULL,plan=NULL,result=NULL,verdict=NULL,
+            before_sha=NULL,after_sha=NULL,updated_at=? WHERE repo=? AND issue_number=?""", (now, repo, number))
+
+    def begin(self, repo, number, limit, now):
+        """Count one attempt at the current stage; past the cap the row fails instead of retrying forever."""
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            moved = self.db.execute("""UPDATE gd2_jobs SET attempts=attempts+1,updated_at=? WHERE repo=? AND issue_number=?
+                AND state IN ('queued','planned') AND attempts<?""", (now, repo, number, limit)).rowcount
+            if not moved:
+                self.db.execute("""UPDATE gd2_jobs SET state='failed',reason='max_attempts',updated_at=? WHERE repo=? AND issue_number=?
+                    AND state IN ('queued','planned')""", (now, repo, number))
+            self.db.execute("COMMIT")
+        except BaseException:
+            self.db.execute("ROLLBACK")
+            raise
+        return bool(moved)
+
+    def advance(self, repo, number, old, new, now, **columns):
+        names = "".join(f",{k}=?" for k in columns)
+        self.db.execute(f"""UPDATE gd2_jobs SET state=?,attempts=0,reason=NULL,updated_at=?{names}
+            WHERE repo=? AND issue_number=? AND state=?""", (new, now, *columns.values(), repo, number, old))
+
+    def fail_attempt(self, repo, number, limit, reason, now):
+        self.db.execute("""UPDATE gd2_jobs SET reason=?,updated_at=?,
+            state=CASE WHEN attempts>=? THEN 'failed' ELSE state END
+            WHERE repo=? AND issue_number=? AND state IN ('queued','planned')""", (reason, now, limit, repo, number))
+
+    def skip(self, repo, number, reason, now):
+        self.db.execute("""UPDATE gd2_jobs SET state='skipped',reason=?,updated_at=? WHERE repo=? AND issue_number=?
+            AND state IN ('queued','planned')""", (reason, now, repo, number))
+
+    def captures_since(self, since):
+        return self.db.execute("SELECT count(*) FROM gd2_captures WHERE started_at>?", (since,)).fetchone()[0]
+
+    def start_capture(self, repo, number, make_ticket, now):
+        """Persist the ticket and run BEFORE the browser runs. Every start is a row, retries included."""
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            self.db.execute("UPDATE gd2_captures SET outcome='abandoned' WHERE repo=? AND issue_number=? AND outcome IS NULL",
+                            (repo, number))
+            claims = self.db.execute("SELECT count(*) FROM gd2_captures WHERE repo=? AND issue_number=?",
+                                     (repo, number)).fetchone()[0] + 1
+            ticket = make_ticket(claims)
+            self.db.execute("""INSERT INTO gd2_captures(repo,issue_number,job,run,ticket,started_at) VALUES(?,?,?,?,?,?)""",
+                            (repo, number, ticket["job"], ticket["run"], json.dumps(ticket, sort_keys=True), now))
+            self.db.execute("COMMIT")
+        except BaseException:
+            self.db.execute("ROLLBACK")
+            raise
+        return ticket
+
+    def unfinished_capture(self, repo, number):
+        row = self.db.execute("""SELECT id,ticket FROM gd2_captures WHERE repo=? AND issue_number=? AND outcome IS NULL
+            ORDER BY id DESC LIMIT 1""", (repo, number)).fetchone()
+        return (row["id"], json.loads(row["ticket"])) if row else (None, None)
+
+    def finish_capture(self, ident):
+        self.db.execute("UPDATE gd2_captures SET outcome='stored' WHERE id=?", (ident,))
+
+
+class SingleInstance:
+    """Advisory lock next to the worker DB: `--once` and the service cannot run at the same time."""
+
+    def __init__(self, db_path):
+        self.path = str(db_path) + ".lock"
+        self.handle = None
+
+    def __enter__(self):
+        self.handle = open(self.path, "a+b")
+        try:
+            try:
+                import fcntl
+                fcntl.flock(self.handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except ImportError:  # Windows development hosts
+                import msvcrt
+                msvcrt.locking(self.handle.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError:
+            self.handle.close()
+            raise RuntimeError("gd2_already_running") from None
+        return self
+
+    def __exit__(self, *exc):
+        self.handle.close()  # Closing the descriptor releases the lock.
+
+
+class ReadOnlySession:
+    """What bug_planner needs from a ScenarioSession, built over read-only data. Writes nothing.
+
+    `context` is a ScenarioContext (plan, supplements, read tools); `tools` offers call() and ledger."""
+
+    def __init__(self, context, tools, pins, *, policy_ref, hints=()):
+        self._ctx, self._tools, self._pins = context, tools, dict(pins)
+        self._hints = list(hints)
+        self._plan = context.inspect_case()["plan"]
+        self._objectives = {o["id"] for o in self._plan["objectives"]}
+        self._methods = {k: ["context", "source_lookup"] for k in self._objectives}
+        self._scope = _digest([policy_ref, self._pins])
+
+    def inspect_case(self):
+        case = self._ctx.inspect_case()
+        case["supplements"] = self._ctx.supplements()
+        return dict(case, v1=dict(module_hints=list(self._hints)), methods=deepcopy(self._methods),
+                    source_pins=dict(self._pins), graph_hints={}, graph_is_evidence=False)
+
+    def search_source(self, objective_ref, name, args):
+        from .scenario_enrichment import _clean
+        if objective_ref not in self._objectives or name not in _READS or type(args) is not dict:
+            raise ValueError("unsupported_tool")
+        result = self._tools.call(name, deepcopy(args))
+        if name == "read_file" and result.get("ok") and result.get("tool") == "read_file":
+            page = result["untrusted_data"]
+            if page["lines"] and all(self._tools.ledger.proven(page["target"], page["path"], page[k])
+                                     for k in ("from", "to")):
+                sha = self._pins[page["target"]]
+                lines = [_clean(line[:4096], 500) for line in page["lines"]]
+                loc = {k: page[k] for k in ("target", "path", "from", "to")}
+                loc.update(sha=sha, method="source_lookup", excerpt_digest=_digest(lines), approved=False)
+                ref = _ref("evidence", self._plan["topic_ref"], self._plan["binding_digest"],
+                           objective_ref, self._scope, loc)
+                return dict(ref=ref, location=loc, untrusted_lines=lines)
+        return result
+
+
+class _NoUsage:
+    """Model usage is not accounted in the Listener database from this process."""
+
+    def record_model_usage(self, *args, **kwargs):
+        return None
+
+
+class _Context:
+    def __init__(self, ctx):
+        self._ctx = ctx
+        self.ledger = ctx._tools.ledger
+
+    def call(self, name, args):
+        return self._ctx.call(name, args)
+
+
+@contextmanager
+def live_session(config, conn, row):
+    """Real read boundary: trusted Git clones + the Knowledge bundle, bound to the read-only connection."""
+    import tempfile
+    from . import codegraph_indexer as graph
+    from .code_tools import ALLOWED_REFS, GITHUB_REPOS, GitReader, pin_targets
+    from .scenario_plans import ScenarioContext
+
+    settings = config.code_repro
+
+    class Shim:  # ScenarioContext only needs a lock and a connection.
+        _lock = threading.RLock()
+        connection = conn
+
+    with tempfile.TemporaryDirectory() as home:
+        readers = {t.name: GitReader(t, git="/usr/bin/git", home=home, timeout_s=settings.tool_call_timeout_s)
+                   for t in settings.repos}
+        sync = graph.read_ready_sync_status(settings.sync_status)
+        pins = pin_targets(readers, {k: sync.repos[GITHUB_REPOS[k]].refs[ALLOWED_REFS[k]] for k in readers})
+        ctx = ScenarioContext(Shim, row["topic_id"])
+        ctx.load_tools(settings=settings, repo=config.gh_repo, readers=readers, pins=pins)
+        yield ReadOnlySession(ctx, _Context(ctx), {k: p.sha40 for k, p in pins.items()},
+                              policy_ref="gd2-worker", hints=module_hints(row["result"]))
+
+
+class Gd2Worker:
+    def __init__(self, config, *, classifier, session_factory=None, exchange=None, clock=time.time, sleep=time.sleep):
+        self.config, self.cfg = config, config.gd2
+        self.classifier = classifier
+        self.session_factory = session_factory or (lambda conn, row: live_session(config, conn, row))
+        self.exchange = exchange or bug_actor.exchange
+        self.clock, self.sleep = clock, sleep
+        self.store = None
+
+    def _policy(self):
+        policy = json.loads(Path(self.cfg.policy_path).read_bytes())
+        bug_actor.need(type(policy) is dict and re.fullmatch(r"[0-9a-f]{32}", str(policy.get("approval"))))
+        return policy
+
+    def _options(self, policy):
+        actions = json.loads(Path(self.cfg.actions_path).read_bytes())
+        views = [v["action"] for v in policy["views"]]
+        return [o for o in actions if {k: o[k] for k in ("action", *_KEYS)} in views]
+
+    def sweep(self):
+        """One pass: enqueue eligible issues, then advance every open row. Returns {state: count}."""
+        now = self.clock()
+        conn = open_readonly(self.cfg.listener_db_path)
+        try:
+            try:
+                for found in candidates(conn, self.config.gh_repo):
+                    self.store.enqueue(self.config.gh_repo, found["issue_number"], found["topic_id"], now)
+            except sqlite3.Error as exc:
+                LOG.warning("gd2 discovery held (%s)", type(exc).__name__)
+            for row in self.store.open_rows():
+                try:
+                    self.advance(conn, row)
+                except Exception as exc:  # Never log the raw error: it may carry source text.
+                    LOG.warning("gd2 issue=%s held (%s)", row["issue_number"], type(exc).__name__)
+        finally:
+            conn.close()
+        return {r[0]: r[1] for r in self.store.db.execute("SELECT state,count(*) FROM gd2_jobs GROUP BY state")}
+
+    def advance(self, conn, row):
+        repo, number, limit = row["repo"], row["issue_number"], self.cfg.max_attempts
+        policy = self._policy()
+        options = self._options(policy)
+        now = self.clock()
+        if not policy["start"] <= now < policy["end"] or not options:
+            return  # Outside the approval window or no approved action yet: wait, no attempt consumed.
+        if row["state"] == "queued":
+            if not self.store.begin(repo, number, limit, now):
+                return
+            try:
+                plan = self._plan(conn, row, policy, options)
+            except Exception as exc:
+                self.store.fail_attempt(repo, number, limit, type(exc).__name__, self.clock())
+                raise
+            self.store.advance(repo, number, "queued", "planned", self.clock(), plan=json.dumps(plan, sort_keys=True))
+            row = self.store.get(repo, number)
+        if row["state"] != "planned":
+            return
+        if self.store.captures_since(now - 3600) >= self.cfg.max_captures_per_hour:
+            return  # Deferred, not an attempt.
+        if not self.store.begin(repo, number, limit, now):
+            return
+        try:
+            self._capture(row, policy)
+        except Exception as exc:
+            self.store.fail_attempt(repo, number, limit, type(exc).__name__, self.clock())
+            raise
+
+    def _plan(self, conn, row, policy, options):
+        refs = {o[k] for o in options for k in _KEYS}
+
+        def authorize():
+            return policy["start"] <= self.clock() < policy["end"]
+
+        with self.session_factory(conn, row) as session:
+            selected = plan_bug(session, self.classifier, actor="owner", actions=options,
+                                allowed_refs=refs, authorize=authorize)
+        return dict(action=selected["action"], objective_ref=selected["objective_ref"],
+                    binding_digest=selected["binding_digest"], proof_ref=selected["proof"]["ref"],
+                    source_sha=selected["proof"]["location"]["sha"], **{k: selected[k] for k in _KEYS})
+
+    def _capture(self, row, policy):
+        repo, number = row["repo"], row["issue_number"]
+        plan = json.loads(row["plan"])
+        action = {k: plan[k] for k in ("action", *_KEYS)}
+        ident, prior = self.store.unfinished_capture(repo, number)
+        if prior is not None and self._readback(row, ident, prior):
+            return  # An earlier start already stored its pair: never take a second one.
+
+        def make(claims):  # One job per (approval, repo, issue, start): bug_actor accepts each job id once.
+            return dict(approval=policy["approval"], policy=bug_actor.digest(policy),
+                        job=_digest([policy["approval"], repo, number, claims]), run=secrets.token_hex(16),
+                        action=action, kind="gd2", deadline=min(int(self.clock()) + 240, policy["end"]))
+
+        ticket = self.store.start_capture(repo, number, make, self.clock())
+        ident, _ = self.store.unfinished_capture(repo, number)
+        try:
+            capture = self.exchange("gd2play", dict(op="capture", ticket=ticket))
+            bug_actor.need(capture["status"] == "CAPTURED")
+            self._store_pair(row, ident, ticket, expect=capture["files"])
+        except Exception:
+            # A client timeout does not stop the actor: it may still store the pair for this very job.
+            if not self._readback(row, ident, ticket):
+                raise
+
+    def _readback(self, row, ident, ticket):
+        try:
+            self._store_pair(row, ident, ticket)
+            return True
+        except Exception:
+            return False
+
+    def _store_pair(self, row, ident, ticket, expect=None):
+        stored = self.exchange("gd2store", dict(op="read", ticket=ticket))
+        files = stored["files"]
+        bug_actor.need(set(files) == set(NAMES) and (expect is None or files == expect))
+        verdict = measure_list(dict(role="owner", action=ticket["action"]["action"]), stored["sample"])
+        bug_actor.need(verdict in ("OBSERVED", "NOT_OBSERVED"))
+        raw = {}
+        for name in NAMES:
+            data = base64.b64decode(stored["frames"][name], validate=True)
+            bug_actor.need(data.startswith(_PNG) and hashlib.sha256(data).hexdigest() == files[name]["sha256"])
+            raw[name] = data
+        bug_actor.need(raw[NAMES[0]] != raw[NAMES[1]])
+        out = {n: dict(path=str(bug_actor.VAULT / ticket["run"] / n), sha256=files[n]["sha256"],
+                       size=files[n]["size"]) for n in NAMES}
+        self.store.advance(row["repo"], row["issue_number"], "planned", "captured", self.clock(), verdict=verdict,
+                           before_sha=out[NAMES[0]]["sha256"], after_sha=out[NAMES[1]]["sha256"],
+                           result=json.dumps(dict(run=ticket["run"], job=ticket["job"], verdict=verdict, files=out),
+                                             sort_keys=True))
+        self.store.finish_capture(ident)
+
+    def run(self, once=False):
+        failures = 0
+        with SingleInstance(self.cfg.db_path):
+            self.store = Gd2Store(self.cfg.db_path)
+            try:
+                while True:
+                    try:
+                        self.sweep()
+                        failures = 0
+                    except Exception as exc:  # e.g. 'database is locked': log the type, back off, carry on
+                        failures += 1
+                        LOG.warning("gd2 sweep held (%s)", type(exc).__name__)
+                        if once:
+                            return 1
+                    if once:
+                        return 0
+                    self.sleep(min(self.cfg.poll_seconds * 2 ** failures, 600) if failures else self.cfg.poll_seconds)
+            finally:
+                self.store.close()
+
+
+def main(config, once=False):
+    """Entry for `gd2-worker`. The Listener only keeps the raw [gd2] table; it is validated here."""
+    config = replace(config, gd2=parse_gd2(config.gd2_raw)) if config.gd2_raw else config
+    if not config.gd2.enabled:
+        LOG.info("gd2 worker disabled")
+        return 0
+    from .provider import build_provider
+    from .usage import UsageRecorder
+    classifier = build_provider(config, usage=UsageRecorder(_NoUsage(), config))
+    return Gd2Worker(config, classifier=classifier).run(once=once)

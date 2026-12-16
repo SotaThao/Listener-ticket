@@ -4165,7 +4165,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/prompts/topics.md": "99dca8ee4272cca18bb283d489b709542661694639aad6ec720d63c7a2b47dc8",
     "listener/pyproject.toml": "e2d024b72b2cec13e5b10d31bf14863b4f7587e3765633a1bd15c126220f2aa6",
     "listener/src/tg_triage/__init__.py": "a0d704101dd43989f394a4c0ca7d54624c9e13eec981f932e47b3b0106cff595",
-    "listener/src/tg_triage/__main__.py": "ec07a2db460011364fc4e58e68ea996246fa5f2ba113a3d6c8640828d7185c56",
+    "listener/src/tg_triage/__main__.py": "0193f734308804122f34be541eacf8d187d24f8e21d880ada75c5601d1dc4f0d",
     "listener/src/tg_triage/admin.py": "5444b9bae3bfbdb9215bf2ec014536b91cd73fd074c87f2f335939c17df5b8b5",
     "listener/src/tg_triage/admin_journey.py": "d6b60bb241a86abe8b315caa0e8a99bb0df04f1b62556a06c50977f71344784c",
     "listener/src/tg_triage/admin_static/app.css": "6e2a8e34407162149c2bf88a6593dc0527d128a7fdbabf806189f1ba711bb4c2",
@@ -4212,7 +4212,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/codex_model.py": "c0a97533ef761d163d909ffa3da4b71c9fdc85e3fd122e48d49103118685d45b",
     "listener/src/tg_triage/codex_model_smoke.py": "fd75ad9b88fd29e9cbae2abcc308cc5fefb69e8306f1d8bbbb0fd2d853e39319",
     "listener/src/tg_triage/collection_log.py": "b83ae339a193e7401e65932c3aa18b290a167d403fa925b8e4410fe467385b3c",
-    "listener/src/tg_triage/config.py": "2317fac1710292824adb0fb3cf6f55b8b5dc36585d21341d5a9c7de9148c6a1e",
+    "listener/src/tg_triage/config.py": "9ca10e0ed00d4115edfbd409167118bc7b5bcdb4efe0c7ab69cdec31e1a8725e",
     "listener/src/tg_triage/decision_rules.py": "8b6447ef1973d5335276743510ff7616dbefe4c9595af917947141d277944e38",
     "listener/src/tg_triage/document_processing.py": "c2ee264bacb8145116156305cfafef22472ec72f0ad9a4bbb309153c76599abe",
     "listener/src/tg_triage/document_reader.py": "e24ccde2c8402ff6e62292f0eb0241a9baa3df3b2a4dffef0f465d253eecd3c8",
@@ -4349,11 +4349,12 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "systemd/tg-triage-code-sync.service": "729ec87556c10a798582b845eecef4d65b91e6bc066155f9a4047f8ccf79c688",
     "systemd/tg-triage-code-sync.timer": "77e8111218a22dafd496a043740cef4a309d2e7d202a71df55ae67c1309c69a2",
     "systemd/tg-triage-codegraph-index.service": "24c53872605964d0497b0f6d3c4dc9c79d5a3f57f728c2b6886222cc50d9cbf2",
-    "listener/src/tg_triage/bug_actor.py": "35c7b18532abc1c193dbdd7f69bfb20da9e6692a7d22f8729f2c9c96b6c95ab9",
+    "listener/src/tg_triage/bug_actor.py": "3c09976f582173f3063ef0f4b00e33519f65e401d6dfca0d6e9db96c5f6537ad",
     "listener/src/tg_triage/bug_live.py": "0fede37b88f1e005c6c5fa7348e0fefd32c1d92393914e7dbfd789b14d6ad9dd",
     "listener/src/tg_triage/bug_planner.py": "17f143801d858ed1151fb0a61638c5027422bb9947190a0ef1d3dffd2e1bd0aa",
     "listener/src/tg_triage/bug_vault.py": "dcdc32858eb279eb2ed7ffb1f7253299ff6ead4643bb82eda60e70ceaf9f364f",
-    "listener/src/tg_triage/editor_live.py": "7f8e11ca5af6f40a2a5cd6a7149b2163418a695c238741aac2d81d38fea5026e"
+    "listener/src/tg_triage/editor_live.py": "7f8e11ca5af6f40a2a5cd6a7149b2163418a695c238741aac2d81d38fea5026e",
+    "listener/src/tg_triage/gd2_worker.py": "ddced2d4fca85f4864fbb711f8e9cdb9fd6157f04eb8433e0679d7bb538db605"
   },
   "legacy_documents": [],
   "related_documents": [
@@ -4379,7 +4380,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
   ],
   "source_kind": "worktree_projection_for_w2_f_review",
   "runtime_fingerprint_algorithm": "sha256 of UTF-8 lines: path, single space, normalized SHA-256, newline; paths sorted",
-  "review_scope": "PM01 #2178 High R5, PM02 High R2 and PM03 High R3 APPROVED tested-source semantics only; PM03 approved checkpoint preserves all24 files including4 untracked files. Reviewed PM03 cumulative normalized patch SHA256 49958fd5971dc62b8e4d6cf85d305f69bd6a84280b918da93faa91a49bcc20c3. Controller frozen source unittest:1650 run,1648 passed,2 skipped,537.600s,exit0; all130 source hashes unchanged before this trace-only refresh. Owner approved lifecycle.md and analysis-status.md ACTIVE v2 on 2026-11-03; roles/preflight remain DRAFT; no real-model quality, installed, complete migration parity, release or live GO claim. P8 follow-up 2026-11-03: independent High approved extractor v2 and three red/green regressions; raw runtime SHA256 e5c24f790dfc04f873942b3c4b12e27d1861c9c266544b8be7b69967ea40c49d. Optional field-example cells are compacted; fixed extraction teaching balances intents and contrasts informational questions with requested work, without changing decision tables, source evidence or 8000-byte/2-call/40-second limits. Configured DeepSeek synthetic canonical routing 24/24 exact outcomes and supplemental early-route outcomes 3/3; strict supplemental raw-fact diagnostic remains failed and disclosed. P8 specified state criterion reviewed separately from full-source, installed, delivery and GO gates. 2026-11-04: ops-only change is incomplete; extension receipt and reply routing remain pending review and implementation. 2026-11-20 #3018: Owner đã chốt nghiệp vụ F7, PR chờ Owner duyệt theo README §8. 2026-12-05 W2-F: TG-34/TG-31 và fingerprint của source worktree đưa vào review Q9. Digest override/pack, bản cài, P3/P4 và Owner GO có hồ sơ riêng. 2026-12-05: Owner yêu cầu hoàn thiện bản live với Evidence tóm tắt. Fingerprint này nhận diện bản đang kiểm thử, chờ duyệt bản phát hành và phiếu GO. 2026-12-05: deadline chung sync 240 giây theo Owner. Kết quả P3 và quyền bật live có biên nhận riêng. Git sync chỉ đọc credential; biên nhận TC-06 ghi lỗi lock trước bản sửa. Sync giữ object nhận được trong pack để tương thích sandbox. O11: bổ sung đúng đường dẫn Git của file seed chứa khóa xác thực đã xác minh. 2026-12-15 PR #63 feature/noissue_bug-live-adapters: GD2 Bug live canary (bug_actor, bug_live, bug_planner, bug_vault, editor_live) plus normal-mode GhCliUploader restore; independent GATE 0b review APPROVED for main-service normal mode; canary readiness reviewed only for B/D. 2026-12-15 feature/noissue_bug-canary-infra: bug E (canary lifecycle confirmation no longer halts), canary units/proxy/grant/provision tools; GATE 0b APPROVED for merge + provisioning, start gated on B1/S1-S3 fixes.",
+  "review_scope": "PM01 #2178 High R5, PM02 High R2 and PM03 High R3 APPROVED tested-source semantics only; PM03 approved checkpoint preserves all24 files including4 untracked files. Reviewed PM03 cumulative normalized patch SHA256 49958fd5971dc62b8e4d6cf85d305f69bd6a84280b918da93faa91a49bcc20c3. Controller frozen source unittest:1650 run,1648 passed,2 skipped,537.600s,exit0; all130 source hashes unchanged before this trace-only refresh. Owner approved lifecycle.md and analysis-status.md ACTIVE v2 on 2026-11-03; roles/preflight remain DRAFT; no real-model quality, installed, complete migration parity, release or live GO claim. P8 follow-up 2026-11-03: independent High approved extractor v2 and three red/green regressions; raw runtime SHA256 e5c24f790dfc04f873942b3c4b12e27d1861c9c266544b8be7b69967ea40c49d. Optional field-example cells are compacted; fixed extraction teaching balances intents and contrasts informational questions with requested work, without changing decision tables, source evidence or 8000-byte/2-call/40-second limits. Configured DeepSeek synthetic canonical routing 24/24 exact outcomes and supplemental early-route outcomes 3/3; strict supplemental raw-fact diagnostic remains failed and disclosed. P8 specified state criterion reviewed separately from full-source, installed, delivery and GO gates. 2026-11-04: ops-only change is incomplete; extension receipt and reply routing remain pending review and implementation. 2026-11-20 #3018: Owner đã chốt nghiệp vụ F7, PR chờ Owner duyệt theo README §8. 2026-12-05 W2-F: TG-34/TG-31 và fingerprint của source worktree đưa vào review Q9. Digest override/pack, bản cài, P3/P4 và Owner GO có hồ sơ riêng. 2026-12-05: Owner yêu cầu hoàn thiện bản live với Evidence tóm tắt. Fingerprint này nhận diện bản đang kiểm thử, chờ duyệt bản phát hành và phiếu GO. 2026-12-05: deadline chung sync 240 giây theo Owner. Kết quả P3 và quyền bật live có biên nhận riêng. Git sync chỉ đọc credential; biên nhận TC-06 ghi lỗi lock trước bản sửa. Sync giữ object nhận được trong pack để tương thích sandbox. O11: bổ sung đúng đường dẫn Git của file seed chứa khóa xác thực đã xác minh. 2026-12-15 PR #63 feature/noissue_bug-live-adapters: GD2 Bug live canary (bug_actor, bug_live, bug_planner, bug_vault, editor_live) plus normal-mode GhCliUploader restore; independent GATE 0b review APPROVED for main-service normal mode; canary readiness reviewed only for B/D. 2026-12-15 feature/noissue_bug-canary-infra: bug E (canary lifecycle confirmation no longer halts), canary units/proxy/grant/provision tools; GATE 0b APPROVED for merge + provisioning, start gated on B1/S1-S3 fixes. 2026-12-15 feature/noissue_gd2-worker: GD2 worker item 1 (separate process, read-only Listener DB, capture only, disabled by default); bug_actor claims per (approval, kind) + gd2 kind; GATE 0b APPROVED.",
   "changed_rule_hashes": {
     "listener/rules/channels.md": "bc21ed66d7b57f515c16b15590aadc8b9cbddb1c2d5d90c7c48f5b726846f6ff",
     "listener/rules/questions.md": "7b1e1bd94b12184fa1c210d0033c1eb744dcf34114a759c5873b82fd0738e38a",
@@ -4388,7 +4389,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/rules/readiness.md": "ed17d39ed8b7d21f3fd0a652dbd74d82a3d38757503f1501be75b60b6ef06e8c",
     "listener/rules/examples.md": "29a7645b677ad3ca80e55f9df9ea1013cf6ecf94da1be5a00edff2706d1ecaee"
   },
-  "runtime_fingerprint": "af93571f80e52d2f14fe82b5dde2addeb2497cb6b7df88a61d3934b5054a6d13"
+  "runtime_fingerprint": "cea146afc9602fdcc363e36bac4164ded5b3d8c6fb76d0e81d0d333c57c9965d"
 }
 ```
 

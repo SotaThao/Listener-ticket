@@ -50,7 +50,7 @@ def exchange(service, packet):
 def checked(policy, ticket):
     need(set(ticket) == {"approval", "policy", "job", "run", "action", "kind", "deadline"})
     need(ticket["policy"] == digest(policy) and ticket["approval"] == policy["approval"])
-    need(re.fullmatch(r"[0-9a-f]{32}", ticket["approval"]) and ticket["kind"] in ("issue", "append"))
+    need(re.fullmatch(r"[0-9a-f]{32}", ticket["approval"]) and ticket["kind"] in ("issue", "append", "gd2"))
     need(re.fullmatch(r"[0-9a-f]{32}", ticket["run"]) and re.fullmatch(r"[0-9a-f]{64}", ticket["job"]))
     need(type(ticket["deadline"]) is int and policy["start"] <= time.time() < ticket["deadline"] <= policy["end"])
     action = ticket["action"]
@@ -60,10 +60,19 @@ def checked(policy, ticket):
     return view
 
 
-def claim(folder, ticket):
-    # Immutable single-use receipt, including when interrupted before a response.
-    path = folder / (ticket["approval"] + "-" + ticket["kind"])
-    with path.open("xb") as out:
+def claim(folder, ticket, policy):
+    # Immutable single-use receipt per (approval, kind, job), including when interrupted before a
+    # response. Budgets are per (approval, kind): the Listener's "issue" and "append" kinds stay at one
+    # use each (a legacy "{approval}-{kind}" receipt is one use); only the separate "gd2" kind may
+    # serve up to policy["max_jobs"] jobs, so it never touches the Listener's budgets.
+    limit = 1
+    if ticket["kind"] == "gd2":
+        limit = policy.get("max_jobs", 1)
+        need(type(limit) is int and 1 <= limit <= 100000)
+    stem = ticket["approval"] + "-" + ticket["kind"]
+    used = sum(1 for item in folder.iterdir() if item.name == stem or item.name.startswith(stem + "-"))
+    need(used < limit)
+    with (folder / (stem + "-" + ticket["job"])).open("xb") as out:
         out.write(digest(ticket).encode())
         out.flush()
         os.fsync(out.fileno())
@@ -106,7 +115,7 @@ def handle(name, uid, packet, policy):
     op = packet["op"]
     if name == "gd2play":
         need(uid == 994 and op == "capture" and set(packet) == {"ticket", "op"})
-        claim(Path("/var/lib/gd2play/bug"), ticket)
+        claim(Path("/var/lib/gd2play/bug"), ticket, policy)
         capture = browser(ticket, view)
         checked(policy, ticket)
         need(set(capture) == {"sample", "files", "frames"})
@@ -123,7 +132,7 @@ def handle(name, uid, packet, policy):
         meta = capture["files"]
         raw = {k: base64.b64decode(v, validate=True) for k, v in capture["frames"].items()}
         vault.validate(raw, meta)
-        claim(DATA / "claims", ticket)
+        claim(DATA / "claims", ticket, policy)
         vault.save(VAULT, run, raw, meta, vault.POLICIES[0])
         sync(VAULT / run)
         sync(VAULT)
