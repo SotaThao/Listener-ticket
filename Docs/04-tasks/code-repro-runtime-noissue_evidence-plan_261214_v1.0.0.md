@@ -1,8 +1,10 @@
 # GĐ2 · Kế hoạch quản lý thư mục evidence
 
-Bản đề xuất v1.0.0 · 14/12/2026 · Owner AlexChu · Chưa triển khai trên gw-01
+v1.0.1 · 16/12/2026 · Owner AlexChu · Thiết kế hồ sơ evidence và công cụ offline
 
-**Điểm bắt đầu khi điều tra** — Tìm ticket, chọn đúng lượt chạy rồi mở `RUNBOOK.md`. Nếu chưa có ticket, tra bằng `job_id`. Mỗi lượt có một runbook, kể cả khi dừng trước ảnh đầu tiên.
+**Tra ảnh của worker trên `gw-01`** theo [bàn giao Codegraph §2](code-repro-runtime-noissue_handoff_261216_v1.0.0.md). Worker ghi hai ảnh vào `pairs/<run>/`. Muốn tìm ảnh, bắt đầu từ repo và số issue đã có, rồi đối chiếu lượt lưu trong SQLite với biên nhận.
+
+**Thử cách tổ chức hồ sơ** theo §9 trong một thư mục riêng. Mục 2–6 và 8 mô tả phương án mở rộng. Worker hiện chưa tự sinh `RUNBOOK.md`, `tool-calls.jsonl` hoặc `manifest.json` cho từng lượt. Tránh đặt bất kỳ tệp phụ nào vào kho ảnh của worker.
 
 ## 1. Persona
 
@@ -10,11 +12,11 @@ Dev cần tìm bước gây lỗi và ảnh gốc. QA cần chạy lại đúng 
 
 ## 2. Scenario
 
-Bot nhận phản ánh về POS trước khi có số issue. Bot xem trên Production rồi cần chuyển sang Staging cho bước ghi. Lần đầu trang tải quá hạn. Lần sau tái hiện được. Khi GitHub trả số issue, cả hai lần chạy phải tra được từ ticket, kể cả khi upload ảnh bị tắt.
+Trong kịch bản mở rộng, bot nhận phản ánh về POS trước khi có số issue. Nếu cần thao tác ghi, dừng trên Production. Chỉ chuyển sang Staging khi có quyền thử riêng. Lần đầu trang tải quá hạn. Lần sau tái hiện được. Khi GitHub trả số issue, cả hai lần chạy phải tra được từ ticket, kể cả khi upload ảnh bị tắt.
 
 ## 3. Audit
 
-Master GĐ2 dự kiến lưu theo job trên gw-01. Product §4.4–4.6 quy định kết luận, giới hạn chạy và hiển thị ảnh. Hai tài liệu chưa chốt cách nối job với ticket trên đĩa. Nếu dùng số ticket ngay từ đầu sẽ thiếu khóa cho lượt đầu. Nếu chỉ dùng giờ chụp, hai worker có thể ghi trùng. Thư mục QA Admin trên máy phát triển nằm ngoài phạm vi này.
+[Worker GĐ2](../../listener/src/tg_triage/gd2_worker.py) tìm Bug đã có số issue và kết quả Code Repro GĐ1 hợp lệ. Cặp ảnh được lưu theo mã lượt. Hồ sơ đề xuất bổ sung cách tra cứu khi chưa có số issue và ghi lại quá trình ra quyết định. Nếu chỉ dùng giờ chụp, hai worker có thể ghi trùng.
 
 ## 4. Solution · Cách tra cứu
 
@@ -40,7 +42,7 @@ flowchart TD
 
 ## 6. Wireframe · Cấu trúc trên đĩa
 
-Gốc đề xuất `/var/lib/tg-triage/evidence/` trên gw-01. Dùng thư mục tạm riêng khi kiểm thử offline. Các mã dưới đây là ví dụ.
+Cây minh họa cho hồ sơ mở rộng. Dùng gốc riêng ngoài repo và ngoài `/data/agentfleet/gd2-evidence/`. CLI hiện tạo một môi trường mỗi lần gọi. Các ảnh, log và manifest dưới đây là ví dụ đầu ra dự kiến.
 
 ```text
 evidence/
@@ -67,28 +69,30 @@ Chỉ tạo thư mục môi trường đã dùng. Với Test dùng `test/`. Nế
 
 ## 7. Solution vs codebase
 
-Đối chiếu nhánh `feat/noissue_code-repro-p2` tại `4c4c33a`. Worktree hiện tại dựa trên `7a4c6ef`. Khi triển khai cần dùng nền có pipeline GĐ1 tương ứng.
+Đối chiếu mã tại `da126b3` trên `main` ngày 16/12/2026.
 
-| Điểm tích hợp trong listener/src/tg_triage | Thay đổi đề xuất |
+| Thành phần | Vai trò hiện tại |
 |---|---|
-| `code_repro_store.py` | Lập chỉ mục job, run, lần thử, ticket, đường dẫn tương đối, trạng thái lưu và công bố. Tra hai chiều. |
-| `code_repro_turn.py` và runner GĐ2 dự kiến | Cấp run trước khi chạy. Host ghi sự kiện thật và dựng runbook từ sự kiện đã lọc. |
-| `attachments.py` | Tận dụng ledger và release theo case hoặc intent tạo issue. Bổ sung định danh ảnh theo run, bước và loại ảnh. Không giả lập message Telegram. |
-| `evidence_format.py` và `listener/templates/github-ticket/` | Chỉ đưa tóm tắt và ảnh được phép vào Evidence v2. Giữ kết luận GĐ1 riêng. |
+| [Worker](../../listener/src/tg_triage/gd2_worker.py) | `gd2_jobs` theo repo và số issue. `gd2_captures` lưu từng lần bắt đầu, gồm job và run. Khi mất phản hồi, worker thử đọc lại ảnh của lượt cũ trước khi chụp tiếp. |
+| [Actor](../../listener/src/tg_triage/bug_actor.py) và [kho ảnh](../../listener/src/tg_triage/bug_vault.py) | `gd2store` kiểm cặp ảnh đã che, ghi ảnh và biên nhận riêng. Thêm tệp vào cặp có thể làm lần xác minh sau thất bại. |
+| [Công bố](../../listener/src/tg_triage/gd2_publish.py) | Khi được phép, đính cặp ảnh qua editor GitHub và cập nhật phần GĐ2 trên issue đã xác minh. |
+| [CLI offline](../../scripts/evidence-run.py) | Tạo thư mục hồ sơ, khởi tạo runbook, tạo nhật ký trống và in bảng kiểm kê. |
 
-## 8. Technical · Vòng đời một lượt
+## 8. Technical · Đề xuất cho hồ sơ riêng của một lượt
 
 1. **Cấp chỗ.** Host tạo ID ngẫu nhiên duy nhất kèm giờ UTC, khóa theo run và tạo thư mục độc quyền. Chỉ tài khoản dịch vụ được đọc ghi. Kiểm tra đường dẫn nằm trong gốc, từ chối liên kết tượng trưng và thành phần đường dẫn từ nội dung chat. Nếu thiếu dung lượng, ghi lỗi vào chỉ mục rồi dừng trước khi chạy.
 2. **Ghi từng bước.** Tạo runbook ở trạng thái đang chạy. Ghi sự kiện bắt đầu trước khi gọi tool và sự kiện kết thúc ngay khi nhận kết quả. Dùng cùng `call_id`. Cập nhật runbook qua tệp tạm và đổi tên nguyên tử. Lọc dữ liệu trước khi ghi, gồm lỗi tool, URL, console và network. Không lưu mật khẩu, cookie, token, prompt hay dữ liệu khách trong nhật ký. Chặn chụp màn hình nhập bí mật.
 3. **Chốt lượt.** Manifest lưu phiên bản định dạng, job, run, lượt trước, thời điểm, môi trường, vai, viewport, kết luận từng chặng và danh sách tệp gồm đường dẫn, bước, loại, số byte, SHA-256. Bao gồm runbook và nhật ký đã chốt, loại trừ chính manifest. Kiểm tra tệp tồn tại và khớp hash. Nếu mất tệp, đánh dấu thiếu evidence. Không suy ra lỗi ứng dụng từ lỗi lưu ảnh.
-4. **Phục hồi.** Sau khi xác nhận worker cũ đã dừng, dựng lại runbook từ các sự kiện hoàn chỉnh. Lệnh thiếu kết quả mang trạng thái chưa rõ. Đối chiếu tác động trước khi cân nhắc chạy lại. Mỗi lần thử mới cấp run mới, tổng tối đa hai lần thử lại trong 5 phút mỗi case. Không tự lặp thao tác ghi.
+4. **Phục hồi.** Sau khi xác nhận worker cũ đã dừng, dựng lại runbook từ các sự kiện hoàn chỉnh. Lệnh thiếu kết quả mang trạng thái chưa rõ. Đối chiếu tác động trước khi cân nhắc chạy lại. Khi đã xác minh cần chụp lại và còn trong hạn mức được duyệt, cấp run mới. Chỉ chuyển hồ sơ riêng, giữ nguyên cặp ảnh của worker. Không tự lặp thao tác ghi.
 5. **Gắn ticket.** Nếu ticket đã có, tạo trực tiếp dưới ticket. Nếu chưa có, giữ tại pending cho tới khi xác minh đúng repo và số issue. Ghi ý định di chuyển vào chỉ mục, đổi tên từng thư mục run đã chốt trên cùng filesystem rồi cập nhật chỉ mục. Khi gián đoạn, so run ID và manifest ở cả hai đầu. Nếu xung đột, giữ nguyên để kiểm tra. Không tạo lại issue chỉ vì mất phản hồi. Giữ liên kết ticket và kết quả upload trong chỉ mục để khỏi sửa bộ tệp đã chốt.
-6. **Công bố.** Với repo public và `allow_public_media=false`, chỉ đưa nội dung chữ đã lọc và mã run lên ticket. Nếu chưa rõ quyền hiển thị, giữ ảnh nội bộ. Khi được phép, kiểm tra ảnh trước khi upload, đối chiếu ledger theo run, bước, loại và hash. Chỉ nhúng ảnh có xác nhận. Không upload nguyên thư mục, runbook, nhật ký tool hay log thô.
-7. **Dọn dẹp.** Đề xuất chạy thống kê hằng ngày, liệt kê số lượt và số byte có thể thu hồi sau 30 ngày kể từ khi chốt. Mặc định chỉ báo cáo. Loại trừ lượt đang chạy, pending, thiếu xác nhận upload, đang điều tra hoặc cần giữ. Với lượt chỉ lưu nội bộ, cần quyết định riêng trước khi xóa bản duy nhất. Xóa local không xóa GitHub. Owner cần duyệt thời hạn, hạn mức đĩa và chế độ xóa trước khi bật.
+6. **Công bố.** Nghiệm thu chụp với `[gd2].publish = false`. Khi có phê duyệt riêng, đối chiếu actor, repo, issue, quyền chọn tệp, hash và biên nhận trước khi gửi. Giữ nguyên trạng thái chưa rõ để đối soát. Không tải qua GitHub Release hoặc đưa hồ sơ, runbook, nhật ký tool và log thô lên ticket.
+7. **Dọn dẹp.** [Chính sách GĐ2 §8.2](../02-engineering/code-repro-runtime/plan.md) giữ ảnh hợp lệ **7 ngày sau đối soát cuối**. Tách lượt chưa rõ và khóa dọn khi đang điều tra. Cần xác minh hạn mức đĩa, quyền và cơ chế dọn trước khi vận hành. CLI hiện chỉ kiểm kê, không xóa tệp.
 
 ## 9. To-Do List
 
-### Bàn giao cho nhánh chính · 14/12/2026 01:28
+### Kiểm tra offline từ checkout Codegraph hoặc main
+
+Trước khi tạo PR hoặc chuẩn bị triển khai, đọc [checklist và cách đối chiếu hai nhánh](code-repro-runtime-noissue_handoff_261216_v1.0.0.md).
 
 Bước đầu chạy offline bằng Python 3.12 trở lên. Chọn thư mục riêng đã tồn tại, ngoài repo và chỉ cho người vận hành truy cập. Ví dụ dùng một thư mục tạm mới trong PowerShell.
 
@@ -103,36 +107,35 @@ Khi đã có ticket, thêm cả `--repo owner/repo --ticket 221` vào lệnh ini
 Chạy inventory khi đã ngừng ghi. JSON trên stdout liệt kê đường dẫn, số byte và SHA-256, bỏ qua manifest ở gốc. Đây là đầu vào cho bước chốt manifest sau này. Công cụ chưa tự chụp, ghi sự kiện, di chuyển pending, công bố hay xóa dữ liệu.
 
 - [x] CLI offline tạo thư mục từng lượt và kiểm kê tệp.
-- [ ] Bước tiếp theo trên nền GĐ1 là nối job với run, ghi sự kiện thật rồi chốt manifest trước khi gắn ticket.
-
-- [ ] Owner và vận hành chốt đường dẫn, quyền đọc, dung lượng dự phòng, thời hạn giữ và xử lý pending quá hạn.
-- [ ] Backend kiểm tra schema GĐ1, thêm chỉ mục và thử phục hồi trên thư mục tạm trước khi nối browser.
-- [ ] Runner ghi sự kiện, sinh [RUNBOOK.md theo mẫu](../templates/code-repro-runtime-noissue_runbook_261214_v1.0.0.md), manifest và ảnh theo bước.
-- [ ] Backend nối ledger và kiểm tra nội dung ticket bằng GitHub giả lập với cả hai trạng thái cờ.
-- [ ] QA chạy các ca dưới đây. Vận hành đối chiếu báo cáo dung lượng trước khi đề xuất triển khai. Chưa bật xóa tự động.
+- [ ] Chọn vị trí lưu hồ sơ tách khỏi kho ảnh. Đối chiếu mã job và run với dữ liệu worker, giữ liên kết sau phục hồi.
+- [ ] Runner ghi sự kiện đã lọc, sinh [RUNBOOK.md theo mẫu](../templates/code-repro-runtime-noissue_runbook_261214_v1.0.0.md) và chốt manifest cho hồ sơ riêng.
+- [ ] Kiểm phục hồi khi chuyển hồ sơ từ pending, mất phản hồi và thiếu dung lượng. Xác minh chính sách 7 ngày bằng dữ liệu giả trước khi xét dọn tự động.
+- [ ] QA và vận hành ghi kết quả trên đúng bản ứng viên. Dùng [runbook worker](../02-engineering/gd2-runtime-noissue_runbook_261216_v1.0.0.md) cho các bước trên gateway.
 
 ## 10. Test Cases
+
+Các ca dưới đây dùng để nghiệm thu phương án mở rộng. Chưa có kết quả chỉ từ việc chạy CLI.
 
 | Ca | Thao tác | Kết quả cần thấy |
 |---|---|---|
 | 01 | Chạy trước khi có issue, cấp số rồi ngắt giữa lúc chuyển | Khởi động lại tìm được đúng một bản mỗi run, mọi liên kết tương đối còn dùng được |
 | 02 | Hai worker cùng giây, cùng ticket, thêm một lần thử lại | Ba run riêng, truy ngược đúng job, không ghi đè |
-| 03 | Chặn bước ghi trên Prod, chuyển Staging | Hai chặng riêng, không gửi lệnh ghi trên Prod, kết luận ghi rõ môi trường |
+| 03 | Chặn bước ghi trên Prod, chuyển Staging nếu được duyệt | Hai chặng riêng, không gửi lệnh ghi trên Prod, kết luận ghi rõ môi trường |
 | 04 | Đăng nhập lỗi trước khi có ảnh hoặc ngắt giữa tool | Runbook chỉ rõ bước dừng, không bịa ảnh, không tự lặp lệnh chưa rõ kết quả |
-| 05 | Cài chuỗi bí mật giả vào lỗi, URL và console, tắt media public | Không thấy chuỗi trong tệp hoặc ticket, không upload ảnh, có mã run |
-| 06 | Cho phép ảnh, giả lập mất phản hồi upload | Kiểm tra ledger và asset trước khi tiếp tục, không đính trùng |
+| 05 | Cài chuỗi bí mật giả vào lỗi, URL và console, đặt `publish = false` | Không thấy chuỗi trong hồ sơ, issue giữ nguyên, có mã run |
+| 06 | Cho phép ảnh, giả lập mất phản hồi upload | Đối soát biên nhận và URL trước khi tiếp tục, không đính trùng |
 | 07 | Thay ảnh sau khi chốt, thử đường dẫn ngoài gốc, mô phỏng đầy đĩa | Phát hiện sai hash, từ chối ghi ngoài gốc, báo lỗi lưu rõ ràng |
 | 08 | Chạy báo cáo với lượt quá hạn, đang chạy, giữ điều tra và bản duy nhất | Phân đúng nhóm, báo số byte, không xóa tệp |
 | 09 | Hết 5 phút hoặc hết hai lần thử lại | Dừng, giữ lịch sử và nêu bước cần người kiểm tra |
 
 ## Related Documents
 
-- [Master GĐ2, mục giả định](https://github.com/SotaThao/Listener-ticket/blob/4c4c33a184e2275898510c642122cf169087b3c3/Docs/00-master/code-repro-runtime-noissue_master_261204_v1.0.0.md#L196)
-- [Product GĐ2, mục 4 và 6](https://github.com/SotaThao/Listener-ticket/blob/4c4c33a184e2275898510c642122cf169087b3c3/Docs/01-product/code-repro-runtime-noissue_product_261204_v1.0.0.md)
-- Chưa có issue hoặc PR riêng cho đề xuất quản lý thư mục.
+- [Master GĐ2](../00-master/code-repro-runtime-noissue_master_261204_v1.0.0.md) · [Product GĐ2](../01-product/code-repro-runtime-noissue_product_261204_v1.0.0.md)
+- [Bàn giao cho PR và triển khai](code-repro-runtime-noissue_handoff_261216_v1.0.0.md) · [QA](../03-qa/code-repro-runtime-noissue_qa_261213_v1.0.0.md)
 
 ## Changelog
 
 | Phiên bản | Ngày giờ VN | Nội dung |
 |---|---|---|
+| v1.0.1 | 16/12/2026 18:20 | Tách phương án offline khỏi worker, cập nhật thời hạn lưu, cách đính ảnh và điểm bàn giao. |
 | v1.0.0 | 14/12/2026 01:11 | Đề xuất cấu trúc lưu trữ, runbook, phục hồi và kiểm thử offline. |

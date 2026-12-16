@@ -1,8 +1,8 @@
 # RUNBOOK.md · Hướng dẫn tái hiện và nhật ký của một lượt chạy
 
-Mẫu v1.0.0 · Owner AlexChu · Nội bộ · GĐ2
+Mẫu offline v1.0.1 · Owner AlexChu · Nội bộ · GĐ2
 
-Runner tạo một file `RUNBOOK.md` tại gốc mỗi run. Điền thông tin thực vào các trường trong ngoặc nhọn. Bỏ hướng dẫn soạn, ví dụ và phần tham chiếu mẫu khi sinh file. Nếu thiếu dữ liệu, ghi “chưa xác định” kèm nguyên nhân. Mọi đường dẫn tính từ thư mục run.
+Lệnh `init` của [CLI offline](../../scripts/evidence-run.py) tạo một file `RUNBOOK.md` ở gốc hồ sơ thử. Worker trên gateway lưu cặp ảnh riêng. Không đặt mẫu này vào `pairs/` hoặc `pairs/<run>/`. Điền thông tin thực vào các trường trong ngoặc nhọn. Bỏ hướng dẫn soạn, ví dụ và phần tham chiếu mẫu khi sinh file. Nếu thiếu dữ liệu, ghi “chưa xác định” kèm nguyên nhân. Mọi đường dẫn tính từ thư mục run.
 
 ## 1. Đọc nhanh
 
@@ -39,7 +39,7 @@ Chỉ ghi căn cứ có thể kiểm chứng, quy tắc áp dụng và hành đ�
 
 ## 4. Nhật ký gọi tool
 
-Host lấy dữ liệu từ `tool-calls.jsonl`. Mỗi lần gọi có một `call_id` duy nhất. Một bước có thể gọi nhiều tool. Ghi tên tool thực và tham số đã rút gọn theo danh sách cho phép. Đề xuất bị chặn trước khi gọi chỉ ghi ở §3. Không biến đề xuất thành lịch sử thực thi.
+Đối chiếu sự kiện thực trong `tool-calls.jsonl`. CLI tạo tệp trống. Nếu chưa thu được sự kiện, ghi rõ chưa có dữ liệu. Mỗi lần gọi có một `call_id` duy nhất. Một bước có thể gọi nhiều tool. Ghi tên tool thực và tham số đã rút gọn theo danh sách cho phép. Đề xuất bị chặn trước khi gọi chỉ ghi ở §3. Không biến đề xuất thành lịch sử thực thi.
 
 | Giờ UTC | Bước / call_id | Tool và mục đích | Đầu vào đã lọc | Trạng thái / ms | Kết quả, lỗi hoặc tệp |
 |---|---|---|---|---|---|
@@ -66,10 +66,10 @@ Ví dụ giả lập dưới đây dùng tên tool minh họa.
 | Đăng nhập lỗi, OTP hoặc tính năng native | Dừng và chuyển người có quyền kiểm tra | “Không chạy được” kèm lý do, không ghi mã OTP |
 | Tool mất phản hồi sau thao tác có tác động | Đánh dấu chưa rõ. Đối chiếu trạng thái bằng thao tác chỉ đọc. Nếu chưa xác minh được, dừng và bàn giao | Mã gọi, lần xác nhận cuối và việc cần kiểm tra trước khi thử lại |
 | Ảnh thiếu hoặc hash sai | Giữ tệp còn lại, chặn công bố ảnh lỗi, ghi thiếu evidence | Ảnh bị ảnh hưởng, bước liên quan và cách thu lại |
-| Upload chưa rõ kết quả | Tra ledger và đối chiếu asset trước khi gửi tiếp | Mã run để tra chỉ mục. Trạng thái phát hành sau khi chốt nằm trong ledger |
+| Upload chưa rõ kết quả | Giữ lượt, đối chiếu URL và biên nhận trên issue trước khi quyết định | Mã run để tra chỉ mục. Trạng thái phát hành sau khi chốt nằm trong ledger |
 
 <!-- example:start -->
-**Ví dụ giả lập về một quyết định.** Tại bước 001, ảnh `production/screenshots/001-open-pos.png` từ `c01` cho thấy màn hình POS đã mở. Bước tiếp theo cần tạo đơn. Quy tắc Production cấm ghi nên runner chưa gọi thao tác tạo đơn. QA cần mở phiên Staging với cùng vai, kiểm tra dữ liệu mẫu rồi tiếp tục. Nếu thiếu môi trường phù hợp, ghi “Không chạy được — thao tác bị cấm”.
+**Ví dụ giả lập về một quyết định.** Tại bước 001, ảnh `production/screenshots/001-open-pos.png` từ `c01` cho thấy màn hình POS đã mở. Bước tiếp theo cần tạo đơn. Quy tắc Production cấm ghi nên runner chưa gọi thao tác tạo đơn. QA chỉ mở phiên Staging với cùng vai khi có quyền thử riêng và dữ liệu mẫu phù hợp. Nếu thiếu môi trường phù hợp, ghi “Không chạy được — thao tác bị cấm”.
 
 <!-- example:end -->
 
@@ -84,10 +84,11 @@ Ví dụ giả lập dưới đây dùng tên tool minh họa.
 ## Related Documents
 
 - [Kế hoạch quản lý evidence GĐ2](../04-tasks/code-repro-runtime-noissue_evidence-plan_261214_v1.0.0.md)
-- [Master GĐ2](https://github.com/SotaThao/Listener-ticket/blob/4c4c33a184e2275898510c642122cf169087b3c3/Docs/00-master/code-repro-runtime-noissue_master_261204_v1.0.0.md)
+- [Bàn giao Codegraph](../04-tasks/code-repro-runtime-noissue_handoff_261216_v1.0.0.md) · [Master GĐ2](../00-master/code-repro-runtime-noissue_master_261204_v1.0.0.md)
 
 ## Changelog
 
 | Phiên bản | Ngày giờ VN | Nội dung |
 |---|---|---|
+| v1.0.1 | 16/12/2026 18:20 | Làm rõ phạm vi CLI offline, nhật ký trống và vị trí lưu tách biệt. |
 | v1.0.0 | 14/12/2026 01:11 | Mẫu runbook cho từng lượt chạy, quyết định, nhật ký tool và phục hồi. |
