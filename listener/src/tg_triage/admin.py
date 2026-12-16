@@ -287,7 +287,36 @@ def _columns(db, table):
 
 
 def _thread_key(columns):
-    return "COALESCE(log_thread_id, run_id)" if "log_thread_id" in columns else "run_id"
+    if "log_thread_id" not in columns:
+        return "run_id"
+    if not {"chat_id", "topic_id", "batch_fingerprint", "message_ids", "mode", "phase", "id_space"} <= set(columns):
+        return "COALESCE(log_thread_id, run_id)"
+    # Historical live extraction retries have no explicit thread. Resolve their
+    # first run before pagination, without altering any audit row or topic ref.
+    return """COALESCE(log_thread_id, CASE WHEN mode='live' AND id_space='message'
+        AND phase IN ('assistant_live','extract') AND TRIM(topic_id)<>''
+        AND TRIM(batch_fingerprint)<>''
+        AND CASE WHEN json_valid(message_ids) THEN json_array_length(message_ids)>0 ELSE 0 END
+        THEN (SELECT MIN(p.run_id) FROM classification_runs p
+              WHERE p.batch_fingerprint=classification_runs.batch_fingerprint
+                AND p.chat_id=classification_runs.chat_id AND p.topic_id=classification_runs.topic_id
+                AND p.message_ids=classification_runs.message_ids AND p.id_space='message'
+                AND p.mode='live' AND p.phase IN ('assistant_live','extract') AND p.log_thread_id IS NULL)
+        END, run_id)"""
+
+
+def _thread_members(key):
+    if "batch_fingerprint" not in key:
+        return f"{key}=?1"
+    # Use the thread and batch indexes to bound the candidates before resolving
+    # implicit membership. Otherwise every row on a page rescans the audit log.
+    return f"""(COALESCE(log_thread_id,run_id)=?1 OR batch_fingerprint=(
+        SELECT batch_fingerprint FROM classification_runs WHERE run_id=?1)) AND {key}=?1"""
+
+
+def _thread_root(db, run_id, key):
+    row = db.execute(f"SELECT {key} FROM classification_runs WHERE run_id=?", (run_id,)).fetchone()
+    return row[0] if row else run_id
 
 
 def _authority(phase):
@@ -384,9 +413,10 @@ def _bounded_int(value, minimum=1, maximum=MAX_SQLITE_ID):
 
 
 def _thread_summary(db, latest, now, key):
-    thread_id = dict(latest).get("log_thread_id") or latest["run_id"]
+    thread_id = _thread_root(db, latest["run_id"], key)
+    members = _thread_members(key)
     round_count, updated_at = db.execute(
-        f"SELECT COUNT(*), MAX(created_at) FROM classification_runs WHERE {key}=?", (thread_id,)
+        f"SELECT COUNT(*), MAX(created_at) FROM classification_runs WHERE {members}", (thread_id,)
     ).fetchone()
     # Message IDs and topic references are distinct namespaces.
     message_count = db.execute(
@@ -396,7 +426,7 @@ def _thread_summary(db, latest, now, key):
                 WHEN json_valid(message_ids) THEN
                     CASE WHEN json_type(message_ids)='array' THEN message_ids ELSE '[]' END
                 ELSE '[]' END) AS item
-            WHERE {key}=? AND item.type IN ('integer','text'))""", (thread_id,)
+            WHERE {members} AND item.type IN ('integer','text'))""", (thread_id,)
     ).fetchone()[0]
     result = _summary(db, latest, now)
     result.update(run_id=thread_id, latest_run_id=latest["run_id"], round_count=round_count,
@@ -404,7 +434,7 @@ def _thread_summary(db, latest, now, key):
                   decided_by=_authority(latest["phase"]))
     if not result["ticket_ref"]:
         ticket = db.execute(
-            f"SELECT ticket_ref FROM classification_runs WHERE {key}=? AND ticket_ref<>'' "
+            f"SELECT ticket_ref FROM classification_runs WHERE {members} AND ticket_ref<>'' "
             "ORDER BY run_id DESC LIMIT 1", (thread_id,)
         ).fetchone()
         result["ticket_ref"] = ticket[0] if ticket else None
@@ -514,13 +544,13 @@ def _round_detail(db, row, now, *, messages=None):
 def _detail(db, run_id, now):
     key = _thread_key(_columns(db, "classification_runs"))
     rows = db.execute(
-        f"SELECT * FROM classification_runs WHERE {key}=COALESCE("
-        f"(SELECT {key} FROM classification_runs WHERE run_id=?), ?) ORDER BY run_id DESC LIMIT ?",
-        (run_id, run_id, THREAD_ROUND_LIMIT + 1),
+        f"SELECT *, COUNT(*) OVER() AS total_rounds FROM classification_runs "
+        f"WHERE {_thread_members(key)} ORDER BY run_id DESC LIMIT ?",
+        (_thread_root(db, run_id, key), THREAD_ROUND_LIMIT),
     ).fetchall()
     if rows:
-        return ([_round_detail(db, row, now) for row in reversed(rows[:THREAD_ROUND_LIMIT])],
-                len(rows) > THREAD_ROUND_LIMIT)
+        return ([_round_detail(db, row, now) for row in reversed(rows)],
+                rows[0]["total_rounds"] - len(rows))
     return None
 
 
@@ -575,11 +605,11 @@ def _exact_round(db, run_id, now):
     row = db.execute("SELECT * FROM classification_runs WHERE run_id=?", (run_id,)).fetchone()
     if row is None:
         return None
-    thread = row["log_thread_id"] if "log_thread_id" in columns else None
     key = _thread_key(columns)
+    thread = _thread_root(db, run_id, key)
     round_index = db.execute(
-        f"SELECT COUNT(*) FROM classification_runs WHERE {key}=? AND run_id<=?",
-        (thread if thread is not None else run_id, run_id),
+        f"SELECT COUNT(*) FROM classification_runs WHERE {_thread_members(key)} AND run_id<=?",
+        (thread, run_id),
     ).fetchone()[0]
     inputs = _indexed_messages(db, row)
     return {**_format_round(_round_detail(db, row, now, messages=inputs or None)), "round_index": round_index}
@@ -640,12 +670,15 @@ def _present_rules(run):
 
 
 def _format_detail(detail):
-    items, truncated = detail
+    items, offset = detail
     rounds = [_format_round(item) for item in items]
+    if offset:
+        for index, entry in enumerate(rounds, offset + 1):
+            entry["round_index"] = index
     latest = rounds[-1]
     if len(rounds) == 1 and "code_precheck" not in latest["run"]:
         return latest  # Preserve the historical response on a legacy database.
-    return {**latest, "rounds": rounds, "truncated": truncated}
+    return {**latest, "rounds": rounds, "truncated": bool(offset)}
 
 
 def _recent_signatures(db, cursor, now):
@@ -1481,7 +1514,7 @@ class _Handler(BaseHTTPRequestHandler):
         for row in new:
             summary = _thread_summary(db, row, now, key)
             earlier = db.execute(
-                f"SELECT 1 FROM classification_runs WHERE {key}=? AND run_id<? LIMIT 1",
+                f"SELECT 1 FROM classification_runs WHERE {_thread_members(key)} AND run_id<? LIMIT 1",
                 (summary["run_id"], row["run_id"]),
             ).fetchone()
             event = "run.updated" if earlier else "run.created"
@@ -1495,7 +1528,7 @@ class _Handler(BaseHTTPRequestHandler):
                 continue
             thread_id = signatures[run_id][-1]
             row = db.execute(
-                f"SELECT * FROM classification_runs WHERE {key}=? ORDER BY run_id DESC LIMIT 1",
+                f"SELECT * FROM classification_runs WHERE {_thread_members(key)} ORDER BY run_id DESC LIMIT 1",
                 (thread_id,),
             ).fetchone()
             summary = _thread_summary(db, row, now, key)

@@ -247,12 +247,13 @@ class AssistantExtractor:
         self._blocked_until = 0
         self._budget_reason = None
         self._closing = False
-        self._live_waiting = set()
+        self._live_waiting = {}  # fingerprint -> grouped image extraction needs an explicit model
         self._live_ready = None
         self._live_ready_at = None
         self._live_grant_at = 0
         self._live_admitted = set()
         self._topic_proposals = OrderedDict()
+        self._pending_merges = OrderedDict()  # bounded in-flight topic and verified reply facts
         self._app_waiting = {}  # fingerprint -> carries images; messages that wait on the shared quota or gate
         self._app_running = set()  # fingerprints whose classification turn is running on the App Server
         self._why_open = {}  # link -> the failure kind that opened its breaker
@@ -319,19 +320,34 @@ class AssistantExtractor:
             model, _ = self._app_selection()
         return self._app_consent(images) and (deciding or bool(model))
 
-    def _eligible(self, sources):
+    def _eligible(self, sources, *, grouped_image=False):
         """Links this batch may use, by consent and by variant; an empty result means it cannot be served."""
-        images = any(m.has_image for m in sources)
+        images = grouped_image or any(m.has_image for m in sources)
         decides = self._decides(sources[0].chat_id if sources else None)
-        app = self._app_usable(images, deciding=decides)
+        app = self._app_usable(images, deciding=decides and not grouped_image)
         names = []
         if app:
             names.append('app_server')
         if not decides and not app:
             names.extend(self._legacy_links())
         if (not images or decides and app) and self._quota_route(images):
-            names.append('deepseek')
+            # An open breaker or a local daily cap is not a shared quota event.
+            # Flash cannot wake this wait unless the App Server could itself run
+            # or a genuine shared cooldown permits fallback.
+            quota_only = self.config.model.name == workflow_models.FLASH and decides
+            if not quota_only or (self.cap.has_room() and (
+                    not self._down('app_server') or self.quota.blocked(self.clock()))):
+                names.append('deepseek')
         return tuple(names)
+
+    def _routes_down(self, fp, sources, status):
+        names = self._eligible(sources, grouped_image=self._live_waiting.get(fp, False))
+        if any(not self._down(name) for name in names):
+            return False
+        if status == 'WAIT_INFRA' and 'app_server' in names and self.quota.blocked(self.clock()):
+            # Keep priority over Code Repro while this batch needs the shared quota.
+            self._note_app_wait(fp, any(m.has_image for m in sources), True)
+        return True
 
     def _down(self, name):
         """The link cannot be tried now: breaker open, its daily cap spent, or (App Server) the shared quota cooling."""
@@ -403,6 +419,10 @@ class AssistantExtractor:
         if self.settings.mode != 'live':
             return self.attempts.status(fp), self.attempts.due(fp) and self.clock() >= self._blocked_until
         with self._queue_lock:
+            # A successfully extracted reply can still be waiting for its topic
+            # merge. Only the foreground peek follows the unfinished step.
+            if not admit and fingerprint is None and (merge := self._pending_merges.get(fp)):
+                fp = merge[0]
             now = self.clock()
             ready = self._live_ready
             if ready is not None:
@@ -412,13 +432,17 @@ class AssistantExtractor:
                 if discard or expired:
                     self._live_ready = self._live_ready_at = None
                     if discard or not self.queue.push(ready):
-                        self._live_waiting.discard(ready)
+                        self._live_waiting.pop(ready, None)
             # A pre-reservation peek can be blocked before ever joining the FIFO.
             # It still belongs to the same bounded infrastructure wait.
             if fp in self._live_waiting or self._outage or now < self._blocked_until:
                 self.attempts.wait_infra(fp)
             status = self.attempts.status(fp)
             due = self.attempts.due(fp) and now >= self._blocked_until
+            if not admit and due and status == 'WAIT_INFRA':
+                # A sweep peeks before reserving and logging an extraction. Do not
+                # rewrite the same HOLD while every eligible provider is down.
+                return status, not self._routes_down(fp, sources, status)
             if not due or not admit:
                 return status, due
             if fp in self._live_admitted:
@@ -430,12 +454,8 @@ class AssistantExtractor:
                 status = self.attempts.wait_infra(fp)
                 if status == 'ESCALATED': return status, False
                 if not self.queue.push(fp): return status, False
-                self._live_waiting.add(fp)
-            names = self._eligible(sources)
-            if all(self._down(name) for name in names):
-                if status == 'WAIT_INFRA' and 'app_server' in names and self.quota.blocked(self.clock()):
-                    # Held back by the shared quota's cooldown: this message keeps its priority over Code Repro.
-                    self._note_app_wait(fp, any(m.has_image for m in sources), True)
+                self._live_waiting[fp] = False
+            if self._routes_down(fp, sources, status):
                 return status, False
             if self._outage:
                 self.queue.mark_recovered()
@@ -447,7 +467,7 @@ class AssistantExtractor:
                 self._live_ready_at = now if self._live_ready is not None else None
                 if self._live_ready is not None and not self.attempts.due(self._live_ready):
                     if self.attempts.status(self._live_ready) in ('DONE', 'ESCALATED'):
-                        self._live_waiting.discard(self._live_ready)
+                        self._live_waiting.pop(self._live_ready, None)
                     else:
                         self.queue.push(self._live_ready)
                     self._live_ready = None
@@ -456,21 +476,21 @@ class AssistantExtractor:
                 return status, False
             self._live_ready = None
             self._live_ready_at = None
-            self._live_waiting.discard(fp)
+            self._live_waiting.pop(fp, None)
             self._live_grant_at = self.clock() + LIVE_DRAIN_S
             self._live_admitted.add(fp)
             return status, True
 
-    def _queue_live(self, fp, outcome):
+    def _queue_live(self, fp, outcome, *, grouped_image=False):
         if self.settings.mode == 'live' and outcome == 'infra':
             with self._queue_lock:
                 self._outage = True
                 self.attempts.wait_infra(fp)
                 if fp not in self._live_waiting and self.queue.push(fp):
-                    self._live_waiting.add(fp)
+                    self._live_waiting[fp] = grouped_image
 
     def evaluate(self, evaluate, snapshot, provider, sources, *, topic_id=None, ref_sources=None,
-                 retry_fingerprint=None, **kwargs):
+                 retry_fingerprint=None, pending_reply=False, merge_parent=(), **kwargs):
         """Keep the caller's pure decision code and freeze reply context for shadow."""
         current = classification_log.CURRENT.get()
         topic_refs = ref_sources is not None or (current is not None and current.values.get('id_space') == 'topic_ref')
@@ -483,9 +503,17 @@ class AssistantExtractor:
             fp = classification_log.topic_fingerprint(topic_id or (current and current.values.get('topic_id')), keys)
         proposal_fp = fp
         fp = retry_fingerprint or fp
+        parent = batch_fingerprint(merge_parent) if merge_parent and topic_refs else None
         if self.settings.mode == 'live':
+            if parent and parent in self._topic_proposals:
+                # A surge of unrelated completed topics may evict the ordinary
+                # cache entry while this topic is cooling. Pin the parsed facts,
+                # never the raw input or image. Bound this wait list as well.
+                self._pending_merges[parent] = (fp, self._topic_proposals[parent])
+                if len(self._pending_merges) > TOPIC_PROPOSAL_CACHE_SIZE:
+                    self._pending_merges.popitem(last=False)
             status = self.attempts.status(fp)
-            if status == 'DONE' and not topic_refs:
+            if status == 'DONE' and not (topic_refs or pending_reply):
                 # A valid proposal need not have passed foreground reconciliation.
                 # Preserve dedupe; let the existing extractor spend later attempts.
                 return evaluate(snapshot, provider, sources, **kwargs)
@@ -522,12 +550,19 @@ class AssistantExtractor:
                 if (len(keys) != len(members) or
                         {(ref, chat_id) for ref, chat_id, _ in keys} != {(m.message_id, m.chat_id) for m in members}):
                     return None
-                if status == 'DONE':
-                    cached = self._topic_proposals.get(proposal_fp)
-                    if cached is None or cached[0] != _topic_evidence(body['messages'][1]):
-                        return None
+            if self.settings.mode == 'live' and status == 'DONE' and (topic_refs or pending_reply):
+                # Retry only the unfinished step. The exact evidence packet must
+                # match, including every pixel, before we reuse any parsed facts.
+                cached = self._topic_proposals.get(proposal_fp)
+                if cached is not None:
                     self._topic_proposals.move_to_end(proposal_fp)
-                    return copy.deepcopy(cached[1])
+                elif pending_reply and (merge := self._pending_merges.get(proposal_fp)):
+                    cached = merge[1]
+                if cached is None or cached[0] != _topic_evidence(body['messages'][1]):
+                    return None
+                if current is not None:
+                    current.replaced = True
+                return copy.deepcopy(cached[1])
             if self.settings.mode == 'shadow':
                 if len(members) != len(sources):
                     job['fingerprint'] = hashlib.sha256((fp + batch_fingerprint(members)).encode()).hexdigest()
@@ -546,7 +581,7 @@ class AssistantExtractor:
                         self._refund()
                     return None
                 live_begun = True
-            job.update(fingerprint=proposal_fp, deadline=deadline)
+            job.update(fingerprint=proposal_fp, deadline=deadline, pending_reply=pending_reply)
             if retry_fingerprint is not None:
                 job['retry_fingerprint'] = retry_fingerprint
             result = self.run(job, decision_kwargs=kwargs, track_attempt=False)
@@ -558,10 +593,10 @@ class AssistantExtractor:
                 validate = getattr(type(p), 'accept_extraction', None)
                 if validate is not None:
                     groups = validate(p, body, groups)
-                if groups is not None:
-                    # Keep only a digest of the evidence packet alongside the parsed facts.
-                    evidence = _topic_evidence(body['messages'][1])
-                    accepted_proposal = (evidence, copy.deepcopy(groups))
+            if (topic_refs or pending_reply) and groups is not None and len(members) == len(sources):
+                # Keep only a digest of the evidence packet alongside the parsed facts.
+                evidence = _topic_evidence(body['messages'][1])
+                accepted_proposal = (evidence, copy.deepcopy(groups))
             return groups
 
         try:
@@ -570,17 +605,19 @@ class AssistantExtractor:
             if live_begun:
                 outcome = _batch_outcome(None, [r for _, r in live_results] + [None])
                 self.attempts.finish(fp, outcome)
-                self._queue_live(fp, outcome)
+                self._queue_live(fp, outcome, grouped_image=any(m.has_image for m in sources))
                 if outcome == 'infra': self._refund()
             raise
         if live_begun:
             outcome = _batch_outcome(result, [r for _, r in live_results])
-            if topic_refs and outcome == 'ok' and accepted_proposal is not None:
+            if parent and outcome == 'ok':
+                self._pending_merges.pop(parent, None)
+            if outcome == 'ok' and accepted_proposal is not None:
                 self._topic_proposals[proposal_fp] = accepted_proposal
                 if len(self._topic_proposals) > TOPIC_PROPOSAL_CACHE_SIZE:
                     self._topic_proposals.popitem(last=False)
             self.attempts.finish(fp, outcome)
-            self._queue_live(fp, outcome)
+            self._queue_live(fp, outcome, grouped_image=any(m.has_image for m in sources))
             if outcome == 'infra': self._refund()
             retry = self.attempts.retry_at(fp)
             retry = (self.store.clock().timestamp() + max(0, max(retry, self._blocked_until) - self.clock())) if retry is not None else None
@@ -885,9 +922,10 @@ class AssistantExtractor:
                 values['_source_keys'] = classification_log.source_keys(sources)
             topic_refs = values['id_space'] == 'topic_ref'
             topic_sources = None
+            if job.get('pending_reply') or topic_refs:
+                values['image_ids'] = classification_log._json(sorted(job['data']['images'] or {}))
             if topic_refs:
                 values['_source_keys'] = job['source_keys']
-                values['image_ids'] = classification_log._json(sorted(job['data']['images'] or {}))
                 topic_sources = {ref: (chat_id, mid) for ref, chat_id, mid in job['source_keys']}
             if deciding:
                 upcoming_enabled = self.config.code_repro.enabled
@@ -1089,6 +1127,9 @@ class AssistantExtractor:
                 return chat
 
             def packed_deepseek(model, messages, **kw):
+                if self._budget_blocked and model == workflow_models.FLASH:
+                    # A local limiter can also raise rate_limited before a turn is sent.
+                    raise router_transport.RouterError('rate_limited')
                 if self._closing:
                     raise ConnectionError('Assistant is stopping')
                 c = self.config.model
@@ -1170,7 +1211,8 @@ class AssistantExtractor:
             deadline = min(started + self.settings.turn_deadline_s, job.get('deadline', float('inf')))
             decide_kwargs = {}
             if deciding:
-                decide_kwargs.update(batch=sources, guard_ctx=guard_ctx, core_pack=self.core_pack)
+                decide_kwargs.update(batch=sources, guard_ctx=guard_ctx, core_pack=self.core_pack,
+                                     decision_snapshot=snapshot)
             links = []
             waits = set()  # 'quota' when this turn waited on the shared quota or the session gate
             app_blocked = None
@@ -1194,14 +1236,22 @@ class AssistantExtractor:
             images_fit = not over_cap and (not images or assistant_app_server.pixels_fit(
                 images, max_images=self.app.max_images))
             flash = self.config.model.name == workflow_models.FLASH
-            if (deciding or topic_refs) and not incomplete and images_fit and self._quota_route(bool(required)):
-                limited = flash and deciding
-                if (not required or limited) and (not limited or links or app_blocked == 'quota'):
+            # A reply to a pending question uses grouped facts twice (message, then
+            # topic refs). It still belongs to the same live, opted-in decide chat.
+            followup = (bool(required) and not deciding and self.settings.mode == 'live' and app_eligible
+                        and (job.get('pending_reply') or topic_refs)
+                        and all(self._decides(m.chat_id) for m in sources)
+                        and all(self._decides(chat_id) for _, chat_id, _ in job.get('source_keys', ())))
+            if ((deciding or topic_refs or followup) and not incomplete and images_fit
+                    and self._quota_route(bool(required))):
+                limited = flash and (deciding or followup)
+                if ((not required or limited)
+                        and (not limited or self.cap.has_room() and (links or app_blocked == 'quota'))):
                     decide_kwargs.update(deepseek_link=assistant.Link('deepseek', self.config.model.name,
                         self.settings.deepseek_timeout_s), decide_deepseek=packed_deepseek,
                         quota_fallback=limited)
             facts_schema = None if deciding else assistant._schema(assistant._snapshot())
-            if not deciding and not app_eligible and self._legacy_links():
+            if not deciding and not app_eligible and not app_model and self._legacy_links():
                 links = [assistant.Link(n, m, t) for n, m, t in zip(('gemini', 'gpt'), self.settings.models,
                              (self.settings.gemini_timeout_s, self.settings.gpt_timeout_s))]
                 if topic_refs:
@@ -1222,7 +1272,7 @@ class AssistantExtractor:
                 result = assistant.run_turn(sources_payload=payload, images=images, pack_text=self.pack_text,
                     links=links,
                     chat=chat, toolbox=toolbox, breakers={n: _BreakerView(self, b) for n, b in self.breakers.items()},
-                    redact=redact_data, deepseek=(None if deciding or topic_refs or not self._quota_route(False)
+                    redact=redact_data, deepseek=(None if deciding or topic_refs or required or not self._quota_route(False)
                         else self._deepseek(job, deadline, usage, start_call)),
                     images_carry_data=any(m.has_image for m in sources),
                     deadline_s=max(0, deadline - self.clock()), clock=self.clock, record_call=record_call,

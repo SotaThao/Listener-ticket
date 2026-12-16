@@ -238,7 +238,7 @@ def run_turn(*, sources_payload: list[dict], images: Mapping[str, str] | None,
              breakers: Mapping, redact: Callable[[str], str],
              deepseek: Callable[[], dict] | None, images_carry_data: bool,
              deadline_s: float = 180, clock=time.monotonic, record_call=None,
-             batch=(), guard_ctx=None, deepseek_link: Link | None = None,
+             batch=(), guard_ctx=None, decision_snapshot=None, deepseek_link: Link | None = None,
              decide_deepseek=None, core_pack=None, topic_refs=False, quota_fallback=False) -> TurnResult:
     """Run a proposal or a guarded decision using one caller-owned ToolBox.
 
@@ -288,9 +288,9 @@ def run_turn(*, sources_payload: list[dict], images: Mapping[str, str] | None,
     invalid = None
     # A vision link is admitted only by the extractor after checking consent,
     # source completeness, byte limits and the audited quota selection.
-    vision = (deciding and quota_fallback and images and images_carry_data
+    vision = (quota_fallback and images and images_carry_data
               and deepseek_link is not None and deepseek_link.model == 'deepseek-flash')
-    if ((deciding or topic_refs) and deepseek_link is not None and decide_deepseek is not None
+    if ((deciding or topic_refs or vision) and deepseek_link is not None and decide_deepseek is not None
             and (vision or not (images or images_carry_data))):
         links = (*links, deepseek_link)
     seen = set()
@@ -351,6 +351,11 @@ def run_turn(*, sources_payload: list[dict], images: Mapping[str, str] | None,
         return 'Repair the decision once. Return JSON only. Violations: ' + redact(
             json.dumps(diagnostics, ensure_ascii=False))
 
+    def keep_question():
+        result.decisions, result.violations = original
+        result.error_class = None
+        return finish('ok')
+
     for index, link in enumerate(links):
         limited = quota_fallback and link.name == 'deepseek'
         if limited and index and (result.error_class != 'rate_limited' or received_reply):
@@ -369,7 +374,7 @@ def run_turn(*, sources_payload: list[dict], images: Mapping[str, str] | None,
             first_reason = 'rate_limited'
 
         repairing = False
-        repair_message = None
+        repair_message = original = hint = None
         if deciding:
             repair_used = False
             rejected = invalid = None  # rejections belong to the provider whose answer the repair could fix
@@ -377,7 +382,7 @@ def run_turn(*, sources_payload: list[dict], images: Mapping[str, str] | None,
         link_end = min(deadline, clock() + min(link.timeout_s, max_link_time))
         send = decide_deepseek if link.name == 'deepseek' else chat
         # At most eight tool steps, one answer and one repair, across a link.
-        topic_fallback = topic_refs and link.name == 'deepseek'
+        topic_fallback = (topic_refs or vision) and not deciding and link.name == 'deepseek'
         for _ in range(1 if topic_fallback else max_rounds):
             timeout = min(60, link_end - clock(), deadline - clock())
             if timeout <= 0:
@@ -517,6 +522,12 @@ def run_turn(*, sources_payload: list[dict], images: Mapping[str, str] | None,
                 decisions, violations = assistant_contract.parse(
                     content, batch=batch, ctx=_decision_context(guard_ctx, tickets))
                 blocking = [v for v in violations if v.blocking]
+                if original is not None:
+                    if (violations or not assistant_contract.grounded_bug(
+                            decisions, batch, hint, decision_snapshot or _snapshot())):
+                        capture(reply, error_class=violations[0].guard if violations else 'guard_grounding')
+                        breaker.record_success()
+                        return keep_question()
                 terminal = next((v for v in blocking if not v.repairable), None)
                 if terminal:
                     capture(reply, error_class=terminal.guard)
@@ -530,6 +541,18 @@ def run_turn(*, sources_payload: list[dict], images: Mapping[str, str] | None,
                         budget_failure(breaker)
                         break
                     capture(reply)
+                    if not repair_used and not violations:
+                        hint = assistant_contract.clarification_hint(decisions, batch)
+                        if hint:
+                            # Share the one repair slot and the same provider, budget and source packet.
+                            original = decisions, violations
+                            repair_used = repairing = True
+                            repair_message = {'role': 'user', 'content': (
+                                'Recheck the bug once using only the original source. Quote the object and '
+                                'observed symptom verbatim with their source_ids. Return READY R9 only if '
+                                'both are explicit. Include only those two fields. Otherwise keep NEED_INFO '
+                                'R12. No tools, targets or references. Return the same decision JSON schema.')}
+                            continue
                     breaker.record_success()
                     result.error_class = None
                     result.decisions = decisions
@@ -567,6 +590,8 @@ def run_turn(*, sources_payload: list[dict], images: Mapping[str, str] | None,
             failure('limit_reached')
             cancel = getattr(breaker, 'cancel_probe', None)
             if cancel is not None: cancel()
+        if original is not None and not refused:
+            return keep_question()
         if refused:
             break
 

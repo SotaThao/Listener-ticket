@@ -94,6 +94,89 @@ class AssistantDecideTurnTests(unittest.TestCase):
         self.assertTrue(all(prefix == prefixes[0] for prefix in prefixes))
         return hashlib.sha256(prefixes[0]).hexdigest()
 
+    def clarification(self, text, second):
+        job = self.job()
+        job['sources'] = (replace(job['sources'][0], text=text),)
+        job['data']['sources'][0]['text'] = text
+        job['guard_ctx'] = replace(job['guard_ctx'], rule_ids=frozenset({'R9', 'R12'}),
+                                   question_block_ids=frozenset({'ask.object', 'ask.observed'}))
+        first = reply(state='NEED_INFO', rule='R12', template='bug',
+                      question=dict(block_id='ask.object', fields=['object', 'observed']))
+        chat = Mock(side_effect=[first, second])
+        runtime = self.runtime(chat)
+        self.addCleanup(runtime.close)
+        groups, _, outcome = runtime.decide(job)
+        self.assertEqual(outcome, 'done')
+        return groups[0], chat
+
+    @staticmethod
+    def grounded_reply(obj='Trang hồ sơ', observed='không thể truy cập được'):
+        fields = {k: dict(value=v, source_ids=[42]) for k, v in
+                  [('object', obj), ('observed', observed)]}
+        return reply(state='READY', rule='R9', template='bug', issue=dict(title=obj, fields=fields))
+
+    def test_contradictory_bug_requires_one_literal_recheck_and_rules(self):
+        group, chat = self.clarification('Trang hồ sơ không thể truy cập được', self.grounded_reply())
+        self.assertEqual((chat.call_count, group.state, group.rule), (2, 'READY', 'R9'))
+        a, b = chat.call_args_list
+        self.assertEqual(a.args[1], b.args[1][:-1])
+        self.assertIn('verbatim', b.args[1][-1]['content'])
+        self.assertEqual(b.kwargs['tool_choice'], 'none')
+        self.assertEqual(len(self.rows()), 1)
+        self.assertEqual(len(self.rows('classification_model_calls')), 2)
+
+    def test_recheck_rejects_fabricated_evidence_and_stops(self):
+        group, chat = self.clarification('Trang hồ sơ không thể truy cập được',
+                                         self.grounded_reply(observed='mất toàn bộ dữ liệu'))
+        self.assertEqual((chat.call_count, group.state), (2, 'NEED_INFO'))
+
+    def test_review_timeout_preserves_original_question(self):
+        group, chat = self.clarification('Trang hồ sơ không thể truy cập được', RouterError('transient'))
+        self.assertEqual((chat.call_count, group.state), (2, 'NEED_INFO'))
+        self.assertEqual(group.question['block_id'], 'ask.object')
+
+    def test_recheck_cannot_retry_bad_json(self):
+        group, chat = self.clarification('Trang hồ sơ không thể truy cập được',
+                                         replace(reply(), content='wrong'))
+        self.assertEqual((chat.call_count, group.state), (2, 'NEED_INFO'))
+
+    def test_not_enough_to_quote_a_different_object_in_the_same_text(self):
+        group, chat = self.clarification('Trang hồ sơ vẫn mở, trang chủ không thể truy cập được',
+                                         self.grounded_reply())
+        self.assertEqual((chat.call_count, group.state), (2, 'NEED_INFO'))
+
+    def test_hypothesis_is_not_a_report(self):
+        group, chat = self.clarification('Nếu trang hồ sơ không thể truy cập được', self.grounded_reply())
+        self.assertEqual((chat.call_count, group.state), (1, 'NEED_INFO'))
+
+    def test_literal_evidence_cannot_override_the_readiness_snapshot(self):
+        with patch.object(type(self.snapshot), 'evaluate', return_value=Mock(
+                state='NEED_INFO', intent='bug', rule='R12')) as check:
+            group, chat = self.clarification('Trang hồ sơ không thể truy cập được', self.grounded_reply())
+        self.assertEqual((chat.call_count, group.state), (2, 'NEED_INFO'))
+        check.assert_called_once()
+
+    def test_resolved_incident_is_not_reopened_by_a_partial_quote(self):
+        group, chat = self.clarification('Trang hồ sơ không thể truy cập được là lỗi cũ, đã sửa xong',
+                                         self.grounded_reply())
+        self.assertEqual((chat.call_count, group.state), (1, 'NEED_INFO'))
+
+    def test_a_time_prefix_is_not_an_object(self):
+        group, chat = self.clarification('Từ sáng không thể truy cập được', self.grounded_reply())
+        self.assertEqual((chat.call_count, group.state), (1, 'NEED_INFO'))
+
+    def test_recheck_rejects_a_foreign_citation(self):
+        second = self.grounded_reply()
+        data = json.loads(second.content)
+        data['groups'][0]['issue']['fields']['object']['source_ids'] = [43]
+        group, chat = self.clarification('Trang hồ sơ không thể truy cập được',
+                                         replace(second, content=json.dumps(data)))
+        self.assertEqual((chat.call_count, group.state), (2, 'NEED_INFO'))
+
+    def test_generic_bug_does_not_spend_an_extra_call(self):
+        group, chat = self.clarification('Bị lỗi rồi', self.grounded_reply())
+        self.assertEqual((chat.call_count, group.state), (1, 'NEED_INFO'))
+
     def test_stable_prefix_across_batches_and_schema_repair(self):
         malformed = replace(reply(cache=5), content='broken')
         chat = Mock(side_effect=[malformed, reply(), reply(43, cache=9)])

@@ -2386,6 +2386,37 @@ class RealDecideIntakeTests(unittest.TestCase):
         self.assertEqual(group['violations'], [
             dict(guard='guard_target', detail='dropped 3 unproven ticket reference(s)')])
 
+    def test_text_quota_flash_recheck_reaches_one_issue_without_a_question(self):
+        from tg_triage.app_server_quota import AppServerQuota
+
+        app = Mock(side_effect=RouterError('rate_limited'))
+        pipeline = self.pipeline(app)
+        runtime = pipeline.assistant_runtime
+        runtime.quota = AppServerQuota()
+        runtime.secrets_store = None  # use only the fixture policy, without an Admin journal
+        runtime.config = replace(runtime.config, model=replace(runtime.config.model, provider='deepseek',
+                                 name='deepseek-flash', base_url='https://api.deepseek.com'))
+        source = message(1, 'Trang xác thực không thể truy cập được báo lỗi', mentions_listener=False)
+        first = reply(1, state='NEED_INFO', rule='R12', template='bug',
+                      question=dict(block_id='ask.object', fields=['object', 'observed']))
+        fields = dict(object=dict(value='Trang xác thực', source_ids=[1]),
+                      observed=dict(value='không thể truy cập được báo lỗi', source_ids=[1]))
+        second = reply(1, state='READY', rule='R9', template='bug',
+                       issue=dict(title='Trang xác thực', fields=fields))
+        with patch('tg_triage.assistant_extractor.read_key', return_value='synthetic'), \
+             patch('tg_triage.router_transport.deepseek_chat', side_effect=[first, second]) as send:
+            actual = pipeline.process(source)
+            self.assertEqual((actual.decision, actual.issue_number), ('issue', 42))
+            writes = len(pipeline.github.calls)
+            pipeline.process(source)
+            self.assertEqual(len(pipeline.github.calls), writes)
+            self.assertEqual((app.call_count, send.call_count), (1, 2))
+            self.assertEqual(send.call_args.kwargs['tool_choice'], 'none')
+        self.assertFalse(any(active().render('group-replies.md', 'ask.object') in call.args[2]
+                             for call in self.sent.call_args_list))
+        row, = self.rows(pipeline)
+        self.assertEqual((row['provider'], row['final_state'], row['decision_rule']), ('deepseek', 'READY', 'R9'))
+
     def test_need_info_without_question_sends_default_for_direct_and_downgraded_groups(self):
         for search in (False, True):
             with self.subTest(search=search):

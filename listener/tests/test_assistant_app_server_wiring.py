@@ -211,6 +211,14 @@ class FlashVisionTests(Base):
         self.assertTrue(urls[0].startswith("data:image/png;base64,"))
         self.assertEqual(self.rows()[0]["provider"], "deepseek")
 
+    def test_no_flash_vision_for_local_daily_cap(self):
+        runtime = self.flash(Binder(reply()), app=AssistantAppServerConfig(model="app-model", daily_cap=1))
+        self.assertEqual(self.decide(runtime, self.job())[2], "done")
+        self.assertEqual(self.decide(runtime, self.job(43, image=True))[2], "infra")
+        self.send.assert_not_called()
+        self.clock.advance(30)
+        self.assertFalse(runtime.waiting(self.job(43, image=True)["sources"], admit=False)[1])
+
     def test_quota_cooling_bypasses_app_and_maintains_consent(self):
         self.quota.note_limited(self.clock())
         binder = Binder()
@@ -412,6 +420,18 @@ class PriorityTests(Base):
         job = self.job()
         self.assertEqual(self.decide(runtime, job), (None, 1, "infra"))
         return runtime, job
+
+    def test_sweep_peek_avoids_empty_retry_runs_until_quota_recovers(self):
+        runtime, job = self.wait_on_quota()
+        for _ in range(12):
+            self.clock.advance(30)
+            self.assertEqual(runtime.waiting(job["sources"], admit=False), ("WAIT_INFRA", False))
+        self.assertTrue(self.quota.decide_waiting)
+        self.assertEqual(len(self.rows()), 1)
+        self.clock.advance(COOLDOWN_S)
+        self.assertEqual(runtime.waiting(job["sources"], admit=False), ("WAIT_INFRA", True))
+        self.assertEqual(self.decide(runtime, job)[2], "done")
+        self.assertFalse(self.quota.decide_waiting)
 
     def test_the_waiting_flag_survives_the_end_of_the_cooldown(self):
         runtime, job = self.wait_on_quota()

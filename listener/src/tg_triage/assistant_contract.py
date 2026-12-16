@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -409,6 +410,67 @@ def guard_channel(group, ctx, index):
                  or any(mid in ctx.reply_targets for mid in group.message_ids))):
         return Violation("guard_channel", index, "recent question needs candidates and no proven reply")
     return None
+
+
+# A hint to check the model's question, never a source of ticket fields.
+_SYMPTOM = re.compile(
+    r"\b(?:không (?:thể )?(?:truy cập|đăng nhập|hiển thị|phản hồi|hoạt động|mở|tải|lưu|gửi|điền)"
+    r"|bị (?:treo|đơ|văng)|báo lỗi)\b", re.IGNORECASE)
+
+
+def clarification_hint(groups, batch):
+    """Only revisit a standalone bug. Do not reinterpret a reply or merge separate reports."""
+    if len(groups) != 1 or len(batch) != 1:
+        return None
+    group, source = groups[0], batch[0]
+    question = group.question
+    if ((group.state, group.template, group.rule) != ("NEED_INFO", "bug", "R12")
+            or group.target or group.refs or group.relation or group.issue or not question
+            or question["block_id"] not in ("ask.object", "ask.observed")
+            or not set(question["fields"]) <= {"object", "observed"}
+            or source.reply_to_id or source.is_forward or source.has_document):
+        return None
+    text = source.text.strip()
+    match = _SYMPTOM.search(text)
+    if not match or "?" in text or text.startswith("/"):
+        return None
+    prefix = re.split(r"[.,;!:\n]", text[:match.start()])[-1].strip()
+    if (not prefix or not prefix[-1].isalnum()
+            or re.search(r"\b(?:nếu|giả sử|khi nào|không phải|chưa từng|lỗi cũ|hết lỗi"
+                         r"|đã (?:sửa|khắc phục|xử lý|hết)|hoạt động lại bình thường)\b", text, re.I)
+            or re.fullmatch(r"(?:tôi|mình|em|anh|chị|nó|cái này|hôm nay|hiện tại"
+                            r"|(?:từ )?(?:sáng|trưa|chiều|tối)(?: nay)?|từ .+ đến giờ)", prefix, re.I)):
+        return None
+    return prefix, text[match.start():]
+
+
+def grounded_bug(groups, batch, hint, snapshot):
+    """Require adjacent verbatim spans from the original report, then run its actual readiness rules."""
+    from .rules_intake import code_facts
+
+    if len(groups) != 1:
+        return False
+    group = groups[0]
+    if ((group.state, group.template, group.rule) != ("READY", "bug", "R9")
+            or not group.issue or group.target or group.relation or group.refs or group.question):
+        return False
+    fields = group.issue["fields"]
+    if set(fields) != {"object", "observed"}:
+        return False
+    ids = (batch[0].message_id,)
+    if any(tuple(field["source_ids"]) != ids for field in fields.values()):
+        return False
+    prefix, symptom = hint
+    obj, observed = (fields[key]["value"] for key in ("object", "observed"))
+    if (obj != prefix or not symptom.startswith(observed) or not _SYMPTOM.match(observed)
+            or (len(observed) < len(symptom) and symptom[len(observed)].isalnum())):
+        return False
+    facts = dict(fields, intent={"value": "bug", "source_ids": ids})
+    try:
+        result = snapshot.evaluate(facts, code_facts(batch))
+    except ValueError:
+        return False
+    return (result.state, result.intent, result.rule) == ("READY", "bug", "R9")
 
 
 def guard_grounding(group, ctx, index, batch):

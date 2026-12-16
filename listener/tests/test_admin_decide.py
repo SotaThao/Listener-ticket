@@ -88,6 +88,42 @@ class AdminDecideTests(unittest.TestCase):
         self.assertEqual([run["run_id"] for run in admin._runs(
             self.db, f"before={page['next_before']}", now)["runs"]], [first])
 
+    def test_unthreaded_live_retries_share_a_timeline_without_rewriting_history(self):
+        self.add_columns()
+        values = dict(topic_id="pending", phase="assistant_live", final_state="HOLD")
+        first = self.add_run(**values)
+        for i in range(1, 84):
+            self.add_run(**dict(values, phase="extract" if i % 2 else "assistant_live"))
+        known = admin._recent_signatures(self.db, 84, fixtures.NOW)
+        last = self.add_run(**dict(values, phase="extract", final_state="READY"))
+        changes = self.db.total_changes
+        event, = admin._Handler._poll(None, self.db, 84, known, fixtures.NOW)[0]
+        self.assertEqual((event[0], event[1]["run_id"], event[2]), ("run.updated", first, last))
+        row, = admin._runs(self.db, "", fixtures.NOW)["runs"]
+        self.assertEqual((row["run_id"], row["latest_run_id"], row["message_count"], row["round_count"]),
+                         (first, last, 1, 85))
+        self.assertEqual(admin._runs(self.db, f"before={last}", fixtures.NOW)["runs"], [])
+        detail = admin._format_detail(admin._detail(self.db, first, fixtures.NOW))
+        self.assertTrue(detail["truncated"])
+        self.assertEqual([r["round_index"] for r in detail["rounds"]], list(range(36, 86)))
+        self.assertEqual(admin._exact_round(self.db, 7, fixtures.NOW)["round_index"], 7)
+        self.assertEqual(self.db.total_changes, changes)
+
+    def test_unthreaded_live_retries_never_join_unrelated_scopes(self):
+        self.add_columns()
+        values = dict(topic_id="pending", phase="extract", message_ids="[1,2]")
+        first = self.add_run(**values)
+        other = [self.add_run(**dict(values, **change)) for change in (
+            dict(chat_id=123), dict(topic_id="other"), dict(message_ids="[2,1]"),
+            dict(batch_fingerprint="other"), dict(mode="shadow"), dict(id_space="topic_ref"),
+            dict(phase="code_repro"), dict(topic_id=None), dict(topic_id=None),
+            dict(batch_fingerprint=""), dict(batch_fingerprint=""))]
+        self.add_run(**dict(values, log_thread_id=other[-1]))
+        self.add_run(**dict(values, phase="assistant_live"))
+        rows = admin._runs(self.db, "", fixtures.NOW)["runs"]
+        self.assertEqual({row["run_id"] for row in rows}, {first, *other})
+        self.assertEqual(rows[0]["round_count"], 2)
+
     def test_old_database_uses_one_round_per_thread(self):
         code = self.add_run(decision_rule="F3")
         assistant = self.add_run(phase="assistant_shadow")

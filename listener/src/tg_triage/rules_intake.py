@@ -285,7 +285,7 @@ def _batch_thread(pipeline, sources, topic):
         reply_to_ids=tuple(dict.fromkeys(m.reply_to_id for m in sources if m.reply_to_id is not None)))
 
 
-def evaluate_batch(snapshot, provider, sources, *, images=None, reply_target_for=None, asked_counts=None, allow_mixed=False, documents=None, read_context=(), banter_context=None, chat_replies=frozenset(), confirm_followup=False, topic_id=None, ref_sources=None, retry_fingerprint=None):
+def evaluate_batch(snapshot, provider, sources, *, images=None, reply_target_for=None, asked_counts=None, allow_mixed=False, documents=None, read_context=(), banter_context=None, chat_replies=frozenset(), confirm_followup=False, topic_id=None, ref_sources=None, retry_fingerprint=None, pending_reply=False, merge_parent=()):
     """Record one rules attempt without changing the evaluation result."""
     sources = list(sources)
     phase = 'followup_confirm' if confirm_followup else 'pending_merge' if allow_mixed else 'extract'
@@ -296,6 +296,10 @@ def evaluate_batch(snapshot, provider, sources, *, images=None, reply_target_for
         from .thinking import CURRENT
         turn = CURRENT.get()
         runtime = getattr(turn.store, 'assistant_runtime', None) if turn is not None else None
+        if pending_reply:
+            run_options['pending_reply'] = True
+        if merge_parent:
+            run_options['merge_parent'] = merge_parent
         evaluate = (_evaluate_batch if runtime is None else lambda *a, **kw: runtime.evaluate(
             _evaluate_batch, *a, **kw, topic_id=topic_id, retry_fingerprint=retry_fingerprint, **run_options))
         result = evaluate(snapshot, provider, sources, images=images, reply_target_for=reply_target_for,
@@ -2258,6 +2262,7 @@ def _process_batch_inner(pipeline, sources, batch_id, expanded, reply_pulls, ear
                 states={proofs[m.message_id]['state'] for m in members if proofs.get(m.message_id)}
                 if len(states)>1: raise ValueError('conflicting lifecycle states')
                 return ('ticket_closed' if states=={'closed'} else 'ticket_open') if targets else 'none'
+            pending_reply = False
             if decide and early is None:
                 try:
                     for member in external:
@@ -2267,6 +2272,7 @@ def _process_batch_inner(pipeline, sources, batch_id, expanded, reply_pulls, ear
                         proofs.update((m.message_id, _resolve_reply_target(pipeline, m)) for m in external)
                     else:
                         # Keep the message-to-topic_ref merge on the rules executor.
+                        pending_reply = True
                         pending_bindings.clear()
                         decide = False
                 except Exception:
@@ -2325,7 +2331,7 @@ def _process_batch_inner(pipeline, sources, batch_id, expanded, reply_pulls, ear
                 groups=None if unread else evaluate_batch(
                     pipeline.rules_snapshot, pipeline.classifier, sources, images=images, documents=documents,
                     reply_target_for=reply_target, read_context=context, banter_context=_banter_history(pipeline,sources),
-                    chat_replies=chat_replies)
+                    chat_replies=chat_replies, pending_reply=pending_reply)
             too_large=outcome == 'too_large' or (groups is None and not unread and _too_large(turn))
             pending_groups={}
             if groups is not None:
@@ -2372,7 +2378,8 @@ def _process_batch_inner(pipeline, sources, batch_id, expanded, reply_pulls, ear
                         pipeline._prepared_images=pipeline.attachments.prepare_images(batch_id,list(actual.values()))
                         scoped_images={lookup[(m.chat_id,m.message_id)]:path for m,path in pipeline._prepared_images.accepted
                                        if (m.chat_id,m.message_id) in lookup}
-                    merged=evaluate_batch(pipeline.rules_snapshot,pipeline.classifier,scoped,images=scoped_images,asked_counts=asked,allow_mixed=True,topic_id=topic,ref_sources=originals)
+                    merged=evaluate_batch(pipeline.rules_snapshot,pipeline.classifier,scoped,images=scoped_images,asked_counts=asked,allow_mixed=True,
+                                          topic_id=topic,ref_sources=originals,merge_parent=sources if pending_reply else ())
                     if merged is None or len(merged)!=1:
                         too_large=too_large or (merged is None and _too_large(turn))
                         groups=None; break
