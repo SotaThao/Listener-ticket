@@ -21,6 +21,8 @@ Bot đọc tin nhắn trong group Telegram của team (text, ảnh, caption, rep
 
 ## Bắt đầu đọc từ đâu
 
+**Trước khi mở PR hoặc triển khai Evidence GĐ2 lên `gw-01`**, xem [bàn giao Codegraph cho main](Docs/04-tasks/code-repro-runtime-noissue_handoff_261216_v1.0.0.md). Mục 1 hướng dẫn kiểm tra `origin/PersonalProjectJob/Codegraph` ngay từ `main`. Mục 2 hướng dẫn tìm cặp ảnh theo issue.
+
 | Bạn là… | Đọc |
 |---|---|
 | Agent hoặc người tiếp nhận | [`listener/AGENTS.md`](listener/AGENTS.md) — tra vai, quyền, cổng bật trước khi làm bất cứ việc gì · việc đang dở: [Bàn giao #2178 §0](Docs/04-tasks/listener-scope-cleanup-2178_plan_261116_v1.0.0.md#0-bàn-giao--đọc-mục-này-trước-cập-nhật-2026-11-16) |
