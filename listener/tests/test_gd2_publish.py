@@ -491,6 +491,16 @@ class Publishing(unittest.TestCase):
         self.upload.assert_called_once()
         self.assertEqual(self.api.patches, 1)
 
+    def test_lowercase_creation_matches_canonical_browser_repo_only(self):
+        row = dict(repo="Sandbox/Triage", topic_id=self.fixture.topic, issue_number=47)
+        conn = self.fixture.store.connection
+        snapshot, marker, proof = pub._managed(conn, row)
+        self.assertEqual(snapshot["repo"], REPO)
+        self.assertEqual(proof.source_marker, marker)
+        for change in (dict(repo="Sandbox/Other"), dict(repo="Other/Triage"), dict(issue_number=48)):
+            with self.assertRaises((ValueError, pub.e.Hold)):
+                pub._managed(conn, dict(row, **change))
+
     def test_conflict_after_final_check_reconciles_read_only(self):
         worker = self.worker()
         human = self.api.issue["body"] + " human"

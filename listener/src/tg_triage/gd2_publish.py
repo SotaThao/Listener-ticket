@@ -180,7 +180,10 @@ def _managed(conn, row):
         WHERE i.state='done' AND i.write_kind='create' AND i.repo=? AND i.topic_id=?
           AND f.issue_number=? LIMIT 2""", (row["repo"], row["topic_id"], row["issue_number"])).fetchall()
     snapshot = json.loads(root["context_state"])["managed_snapshot"]
-    e.need(not json.loads(root["siblings"]) and not root["split_plan"] and snapshot["repo"] == row["repo"]
+    # GĐ1 stores lowercase repository slugs. Keep canonical casing in the browser URL.
+    e.need(not json.loads(root["siblings"]) and not root["split_plan"]
+           and snapshot["repo"].isascii() and row["repo"].isascii()
+           and snapshot["repo"].lower() == row["repo"].lower()
            and snapshot["issue_number"] == row["issue_number"] and snapshot["owned_labels"]
            and set(snapshot["owned_labels"]) <= LABELS)
     marker = f"<!-- tg:{root['chat_id']}:{root['source_message_id']} -->"
