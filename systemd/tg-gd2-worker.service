@@ -31,5 +31,6 @@ Delegate=no
 CapabilityBoundingSet=
 LimitCORE=0
 ReadOnlyPaths=/var/lib/agentfleet/tg /run/tg-triage-codex-app
-ReadWritePaths=/var/lib/tg-gd2
+# The classifier takes the shared model lock and creates foreground markers here.
+ReadWritePaths=/var/lib/tg-gd2 /run/agentfleet
 InaccessiblePaths=-/var/lib/agentfleet/tg/gateway.session -/etc/tg-triage-code-sync -/var/lib/tg-triage-secretd -/var/lib/tg-triage-audit -/run/tg-triage-secretd -/var/lib/tg-triage-codex -/var/lib/tg-triage-secret-notices

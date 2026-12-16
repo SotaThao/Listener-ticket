@@ -21,7 +21,7 @@ ProtectControlGroups=yes
 CapabilityBoundingSet=
 LimitCORE=0
 # No ProtectKernelTunables / ProtectProc / ProcSubset / RestrictNamespaces / RestrictAddressFamilies:
-# this actor runs /usr/bin/bwrap, which needs an unrestricted /proc to mount its own, user namespaces,
+# this actor runs the private GD2 bwrap, which needs an unrestricted /proc to mount its own, user namespaces,
 # netlink for the private loopback, and Chromium needs AF_INET on that loopback.
 ReadWritePaths=/var/lib/gd2play/claims /run/tg-gd2/gd2play
 # bwrap --unshare-net already cuts the browser off. This blocks everything but loopback as a second layer.

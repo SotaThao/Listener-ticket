@@ -7,6 +7,7 @@ import io
 import json
 import os
 from pathlib import Path
+import sys
 import tempfile
 import tomllib
 import unittest
@@ -18,6 +19,13 @@ from .gd2 import provision as bc
 
 EXAMPLE = bc.SOURCE / "config/listener.example.toml"
 LOGIN = "Company-Login"
+
+
+def example_with_gd2():
+    base, heading, block = EXAMPLE.read_text(encoding="utf8").partition("# [gd2]\n")
+    if not heading:
+        raise AssertionError("expected a commented [gd2] example")
+    return base + "[gd2]\n" + "".join(line.removeprefix("# ") for line in block.splitlines(keepends=True))
 
 
 def state(session=None, domain="github.com", login=LOGIN):
@@ -94,15 +102,20 @@ class ProvisionTests(unittest.TestCase):
         (runtime / "package.json").write_text("{}")
         node = self.write("node", "node22")
         with (mock.patch.object(bc, "NODE", node), mock.patch.object(os, "lchown", create=True),
+              mock.patch.object(bc, "BWRAP_SOURCE", self.write("bwrap", "test-bwrap")),
+              mock.patch.object(bc, "require_idle"), mock.patch.object(bc, "check_source"),
               mock.patch.object(bc, "check_seal"), mock.patch.object(bc, "ancestor_problems", return_value=[])):
             for _ in range(2):
-                bc.stage(self.layout, bc.SOURCE, runtime)
+                bc.stage(self.layout, bc.SOURCE, runtime, self.root)
                 bc.verify_runtime(self.layout)
+            self.assertIn("bin/bwrap", json.loads((dest / "MANIFEST.json").read_text()))
+            if os.name == "posix":
+                self.assertEqual((dest / "bin/bwrap").stat().st_mode & 0o777, 0o700)
             self.assertEqual({f.name for f in (dest / "kit").iterdir()}, set(bc.KIT))
             original = (dest / "node").read_bytes()
             node.write_bytes(b"new")
             with mock.patch.object(bc, "verify_runtime", side_effect=bc.Refuse), self.assertRaises(bc.Refuse):
-                bc.stage(self.layout, bc.SOURCE, runtime)
+                bc.stage(self.layout, bc.SOURCE, runtime, self.root)
             self.assertEqual((dest / "node").read_bytes(), original)
             (dest / "kit/live.mjs").write_bytes(b"tamper")
             with self.assertRaises(bc.Refuse):
@@ -111,14 +124,131 @@ class ProvisionTests(unittest.TestCase):
     def test_install_does_not_start_or_enable_services(self):
         self.layout.real(bc.TMPFILES).parent.mkdir(parents=True)
         self.layout.real(bc.UNIT_DIR + "/" + bc.MAIN).parent.mkdir(parents=True)
+        config = self.root / bc.CONFIG.lstrip("/")
+        config.parent.mkdir(parents=True)
+        config.write_text(example_with_gd2(), encoding="utf8")
         with (mock.patch.object(bc, "ancestor_problems", return_value=[]),
+              mock.patch.object(bc, "check_vault") as vault, mock.patch.object(bc, "verify_runtime"),
+              mock.patch.object(bc, "configure_bwrap") as group,
               mock.patch.object(bc, "check_directories"), mock.patch.object(bc, "run") as run):
+            config.write_text(example_with_gd2().replace("gateway.session", "elsewhere.session"), encoding="utf8")
+            with self.assertRaises(bc.Refuse):
+                bc.install(self.layout)
+            self.assertFalse(self.layout.real(bc.TMPFILES).exists())
+            config.write_text(example_with_gd2(), encoding="utf8")
             bc.install(self.layout)
+            vault.assert_called_once_with(self.layout, create=True)
+            group.assert_called_once_with(self.layout)
+            self.assertIn("InaccessiblePaths=/run/tg-gd2", self.layout.real(bc.DROP_IN).read_text())
             self.assertEqual(run.call_args_list, [
                 mock.call("systemd-tmpfiles", "--create", bc.TMPFILES), mock.call("systemctl", "daemon-reload"),
                 mock.call("loginctl", "enable-linger", "tglistener")])
             for name in bc.UNITS:
                 self.assertTrue(self.layout.real(bc.UNIT_DIR + "/" + name).is_file())
+
+    def test_stage_requires_idle_system_and_user_units(self):
+        with (mock.patch.object(bc, "run") as run, mock.patch.object(bc, "as_user") as user,
+              mock.patch.object(Path, "is_socket", return_value=True)):
+            run.return_value.stdout = "tg-gd2-other.socket loaded active listening"
+            with self.assertRaisesRegex(bc.Refuse, "tg-gd2"):
+                bc.require_idle()
+            user.assert_not_called()
+            run.return_value.stdout = ""
+            user.return_value.stdout = "tg-editor-abc.service loaded active running"
+            with self.assertRaisesRegex(bc.Refuse, "tg-editor"):
+                bc.require_idle()
+            self.assertIn("tg-gd2-*", run.call_args.args)
+            self.assertIn("tg-editor-*", user.call_args.args)
+            user.return_value.stdout = ""
+            bc.require_idle()
+        with (mock.patch.object(bc, "run") as run, mock.patch.object(Path, "is_socket", return_value=False)):
+            run.side_effect = [mock.Mock(stdout=""), mock.Mock(stdout="active")]
+            with self.assertRaisesRegex(bc.Refuse, "cannot inspect"):
+                bc.require_idle()
+
+    def test_source_matches_commit_and_role(self):
+        sha = "a" * 40
+        with mock.patch.object(bc, "run") as run:
+            run.return_value.stdout = sha + "\n"
+            for service, commit in (("listener", "b" * 40), ("nailhub", sha)):
+                self.write("build.json", dict(service=service, commit=commit))
+                with self.assertRaises(bc.Refuse):
+                    bc.check_source(self.root, self.root)
+            self.write("build.json", dict(service="listener", commit=sha))
+            bc.check_source(self.root, self.root)
+            self.assertIn("diff", run.call_args.args)
+
+    def test_bwrap_group_exact_membership_and_reversal(self):
+        binary = self.layout.real(bc.BWRAP)
+        binary.parent.mkdir(parents=True)
+        binary.write_bytes(b"stamp")
+        record = self.layout.real(bc.GROUP_RECORD)
+        record.parent.mkdir(parents=True)
+        group = argparse.Namespace(gr_gid=933, gr_mem=["tglistener", "gd2play"])
+        grp, pwd = mock.Mock(), mock.Mock()
+        grp.getgrnam.side_effect = [KeyError(), group, group]
+        pwd.getpwall.return_value = []
+        with (mock.patch.dict(sys.modules, {"grp": grp, "pwd": pwd}),
+              mock.patch.object(bc, "ancestor_problems", return_value=[]), mock.patch.object(bc, "run") as run,
+              mock.patch.object(bc, "BWRAP_SOURCE", binary), mock.patch.object(os, "chown", create=True) as owner):
+            bc.configure_bwrap(self.layout)
+            self.assertEqual(record.read_text(), "933")
+            owner.assert_called_once_with(binary, 0, 933)
+            self.assertEqual(run.call_args_list, [mock.call("groupadd", "--system", bc.BWRAP_GROUP),
+                                                 mock.call("gpasswd", "-M", "tglistener,gd2play", bc.BWRAP_GROUP)])
+            if os.name == "posix":
+                self.assertEqual(binary.stat().st_mode & 0o777, 0o750)
+            grp.getgrnam.side_effect = None
+            grp.getgrnam.return_value = group
+            bc.configure_bwrap(self.layout)
+            group.gr_mem.append("unrelated")
+            with self.assertRaises(bc.Refuse):
+                bc.configure_bwrap(self.layout)
+            group.gr_mem.pop()
+            pwd.getpwall.return_value = [argparse.Namespace(pw_gid=933)]
+            with self.assertRaises(bc.Refuse):
+                bc.group_id(self.layout)
+            pwd.getpwall.return_value = []
+            bc.configure_bwrap(self.layout, remove=True)
+            owner.assert_called_with(binary, 0, 0)
+            run.assert_called_with("groupdel", bc.BWRAP_GROUP)
+            self.assertFalse(record.exists())
+            with self.assertRaisesRegex(bc.Refuse, "refusing to adopt"):
+                bc.configure_bwrap(self.layout)
+
+    def test_existing_profile_attachments_block_installation(self):
+        path = self.layout.real(bc.PROFILE)
+        path.parent.mkdir(parents=True)
+        other = path.with_name("other")
+        with mock.patch.object(bc, "ancestor_problems", return_value=[]):
+            for header in (f'profile other "{bc.BWRAP}" flags=(unconfined)', f'profile {bc.BWRAP}',
+                           bc.BWRAP, 'profile other /opt/agentfleet/gd2/**', '/{opt,srv}/agentfleet/gd2/bin/bwrap'):
+                other.write_text(header + " {\n  userns,\n}\n")
+                with self.subTest(header=header), self.assertRaisesRegex(bc.Refuse, "conflicting"):
+                    bc.apparmor(self.layout, False)
+                self.assertFalse(path.exists())
+            other.write_text(f"# {bc.BWRAP} {{\nprofile other /usr/bin/bwrap {{\n {bc.BWRAP} ix,\n}}\n")
+            bc.check_attachments(self.layout)
+
+    def test_rollback_attempts_each_file_and_preserves_mask_when_unlink_fails(self):
+        folder = self.layout.real(bc.STATE)
+        folder.mkdir(parents=True)
+        (folder / "qa.json").mkdir()
+        for name in ("writer.json", "nexora.json"):
+            (folder / name).write_bytes(b"private")
+        with (mock.patch.object(bc, "Layout", return_value=self.layout), mock.patch.object(bc, "need_root"),
+              mock.patch.object(bc, "ancestor_problems", return_value=[]), mock.patch.object(bc, "run"),
+              mock.patch.object(bc, "configure_bwrap"), mock.patch.object(bc, "stop") as stop,
+              redirect_stderr(io.StringIO())):
+            self.layout.real(bc.DROP_IN).parent.mkdir(parents=True)
+            bc.listener_mask(self.layout)
+            def broken_stop():
+                self.assertEqual([p.name for p in folder.iterdir()], ["qa.json"])
+                raise OSError("systemd unavailable")
+            stop.side_effect = broken_stop
+            self.assertEqual(bc.main(["rollback"]), 1)
+            stop.assert_called_once()
+            self.assertTrue(self.layout.real(bc.DROP_IN).exists())
 
     def test_two_logins_one_actor(self):
         qa = self.write("qa", state("one"))
@@ -143,7 +273,7 @@ class ProvisionTests(unittest.TestCase):
     def test_state_install_validates_before_copy(self):
         path = self.root / bc.CONFIG.lstrip("/")
         path.parent.mkdir(parents=True)
-        path.write_text(EXAMPLE.read_text(encoding="utf8").replace("replace-with-company-login", LOGIN), encoding="utf8")
+        path.write_text(example_with_gd2().replace("replace-with-company-login", LOGIN), encoding="utf8")
         with self.assertRaises(bc.Refuse):
             bc.settings(self.layout, enabled=True)
         args = argparse.Namespace(qa=self.write("q", state("one")), writer=self.write("w", state("two")),
@@ -151,12 +281,18 @@ class ProvisionTests(unittest.TestCase):
         folder = self.layout.real(bc.STATE)
         folder.mkdir(parents=True)
         with (mock.patch.object(bc, "ancestor_problems", return_value=[]), mock.patch.object(bc, "run") as run,
+              mock.patch.object(bc, "check_listener_mask") as isolation,
               mock.patch.object(os, "chown", create=True) as owner):
             run.return_value.stdout = "ext4"
             with self.assertRaises(bc.Refuse):
                 bc.install_state(self.layout, args)
             owner.assert_not_called()
             run.return_value.stdout = "tmpfs\n"
+            isolation.side_effect = bc.Refuse("restart required")
+            with self.assertRaises(bc.Refuse):
+                bc.install_state(self.layout, args)
+            owner.assert_not_called()
+            isolation.side_effect = None
             bc.install_state(self.layout, args)
             self.assertEqual([c.args[1] for c in owner.call_args_list], [994, 994, 966])
             self.assertEqual({p.name for p in folder.iterdir()}, set(bc.AUTH))
@@ -171,9 +307,11 @@ class ProvisionTests(unittest.TestCase):
         path = self.layout.real(bc.PROFILE)
         path.parent.mkdir(parents=True)
         with (mock.patch.object(bc, "ancestor_problems", return_value=[]), mock.patch.object(bc, "run") as run,
+              mock.patch.object(bc, "check_private_binary"),
               mock.patch.object(bc, "aa_loaded", side_effect=[False, True])):
             bc.apparmor(self.layout, False)
-            self.assertIn(b"/usr/bin/bwrap", path.read_bytes())
+            self.assertIn(bc.BWRAP.encode(), path.read_bytes())
+            self.assertNotIn(b"/usr/bin/bwrap", path.read_bytes())
             self.assertIn(b"userns,", path.read_bytes())
             bc.apparmor(self.layout, False)
             bc.apparmor(self.layout, True)
@@ -195,6 +333,8 @@ class ProvisionTests(unittest.TestCase):
                         action()
             self.assertEqual([c.args[0] for c in probe.call_args_list], ["tglistener", "gd2play"] * 2)
             for call in probe.call_args_list:
+                self.assertEqual(call.args[1], bc.BWRAP)
+                self.assertIn("--cap-drop", call.args)
                 self.assertIn("--unshare-user", call.args)
                 self.assertIn("--unshare-net", call.args)
                 self.assertNotIn(bc.STATE, " ".join(call.args))
@@ -231,14 +371,19 @@ class ProvisionTests(unittest.TestCase):
         for name in (*bc.AUTH, "other"):
             (folder / name).write_text("x")
         with (mock.patch.object(bc, "ancestor_problems", return_value=[]), mock.patch.object(bc, "run") as run,
+              mock.patch.object(bc, "configure_bwrap") as group,
               mock.patch.object(bc, "apparmor") as profile, mock.patch.object(Path, "is_socket", return_value=False)):
             for opts in (False, True):
+                (self.root / bc.UNIT_DIR.lstrip("/")).mkdir(parents=True, exist_ok=True)
+                bc.listener_mask(self.layout)
                 args = argparse.Namespace(command="rollback", remove_linger=opts, remove_apparmor=opts)
                 for _, action in bc.steps(args, self.layout):
                     action()
                 self.assertEqual(run.call_args_list[:2], [mock.call("systemctl", op, *bc.UNITS) for op in ("stop", "disable")])
                 self.assertEqual(any("disable-linger" in c.args for c in run.call_args_list), opts)
                 self.assertEqual(profile.called, opts)
+                self.assertFalse(self.layout.real(bc.DROP_IN).exists())
+                group.assert_called_with(self.layout, remove=True)
                 run.reset_mock()
         self.assertEqual(main.read_text(), "unchanged")
         self.assertEqual([p.name for p in folder.iterdir()], ["other"])
@@ -246,7 +391,8 @@ class ProvisionTests(unittest.TestCase):
 
 class UnitContracts(unittest.TestCase):
     def test_config_and_units(self):
-        raw = tomllib.loads(EXAMPLE.read_text(encoding="utf8"))
+        self.assertNotIn("gd2", tomllib.loads(EXAMPLE.read_text(encoding="utf8")))
+        raw = tomllib.loads(example_with_gd2())
         table = raw["gd2"]
         self.assertEqual(set(table), {f.name for f in fields(Gd2Config)})
         self.assertFalse(table["enabled"] or table["publish"])
@@ -268,7 +414,9 @@ class UnitContracts(unittest.TestCase):
             units[name] = unit
         worker = units[bc.MAIN]["Service"]
         self.assertEqual(worker["User"], "tglistener")
-        self.assertEqual(worker["ReadWritePaths"].split(), [bc.DB_DIR])
+        self.assertEqual(worker["ReadWritePaths"].split(), [bc.DB_DIR, "/run/agentfleet"])
+        self.assertIn("agentfleet", worker["SupplementaryGroups"].split())
+        self.assertIn("-" + bc.SESSION, worker["InaccessiblePaths"].split())
         self.assertIn(bc.LISTENER, worker["ReadOnlyPaths"].split())
         self.assertIn("tgcodex", worker["SupplementaryGroups"].split())
         self.assertEqual(worker["BindReadOnlyPaths"], "/run/user/994")

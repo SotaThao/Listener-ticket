@@ -1,5 +1,6 @@
 """Provision only the GD2 worker on gw-01. Run with the deployed Listener Python and -B."""
 import argparse
+import fnmatch
 import hashlib
 import json
 import os
@@ -29,10 +30,17 @@ LISTENER = "/var/lib/agentfleet/tg"
 CODEX = "/run/tg-triage-codex-app/app.sock"
 BUS = "/run/user/994/bus"
 GD2 = "/opt/agentfleet/gd2"
+BWRAP_SOURCE = "/usr/bin/bwrap"
+BWRAP = GD2 + "/bin/bwrap"
+BWRAP_GROUP = "tg-gd2-bwrap"
+BWRAP_USERS = ("tglistener", "gd2play")
+GROUP_RECORD = "/etc/tg-gd2/bwrap.gid"
 STATE = "/run/tg-gd2"
 POLICY = "/etc/tg-gd2/capture.json"
 ACTIONS = "/etc/tg-gd2/actions.json"
 UNIT_DIR = "/etc/systemd/system"
+DROP_IN = UNIT_DIR + "/tg-triage.service.d/gd2-isolation.conf"
+SESSION = LISTENER + "/gateway.session"
 TMPFILES = "/etc/tmpfiles.d/tg-gd2.conf"
 VAULT = "/data/agentfleet/gd2-evidence"
 UIDS = {"tglistener": 994, "gd2play": 966, "gd2store": 967}
@@ -47,7 +55,7 @@ AA_NAME = "tg-gd2-bwrap"
 AA_PROFILE = b"""abi <abi/4.0>,
 include <tunables/global>
 
-profile tg-gd2-bwrap /usr/bin/bwrap flags=(unconfined) {
+profile tg-gd2-bwrap /opt/agentfleet/gd2/bin/bwrap flags=(unconfined) {
   userns,
 }
 """
@@ -63,7 +71,7 @@ def forbidden(path):
     p = PurePosixPath(path)
     if not p.is_absolute() or ".." in p.parts or "\\" in str(path):
         return True
-    return (str(p) not in (PROFILE, TMPFILES, VAULT, "/etc/tg-gd2", POLICY, ACTIONS)
+    return (str(p) not in (PROFILE, TMPFILES, VAULT, "/etc/tg-gd2", POLICY, ACTIONS, GROUP_RECORD, DROP_IN)
             and not (str(p.parent) == UNIT_DIR and p.name in UNITS)
             and not any(p.is_relative_to(base) for base in (GD2, STATE, DB_DIR, VAULT + "/worker",
                                                              "/var/lib/gd2play/claims")))
@@ -238,8 +246,132 @@ def lookup_users():
 
 
 def as_user(name, *cmd):
-    run("runuser", "-u", name, "--", "/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "LANG=C.UTF-8",
-        "/usr/bin/setpriv", "--no-new-privs", *cmd, timeout=60)
+    return run("runuser", "-u", name, "--", "/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "LANG=C.UTF-8",
+               "/usr/bin/setpriv", "--no-new-privs", *cmd, timeout=60, stdout=subprocess.PIPE)
+
+
+def check_session(layout):
+    raw = tomllib.loads((layout.root / CONFIG.lstrip("/")).read_text(encoding="utf8"))
+    require(raw["telegram"]["session_path"] == SESSION,
+            "telegram.session_path differs from worker InaccessiblePaths: expected " + SESSION)
+
+
+def check_model_lock():
+    import grp
+    gid = grp.getgrnam("agentfleet").gr_gid
+    directory = Path("/run/agentfleet").lstat()
+    lock = Path("/run/agentfleet/ollama.lock").lstat()
+    require(stat.S_ISDIR(directory.st_mode) and directory.st_gid == gid and directory.st_mode & 0o070 == 0o070
+            and stat.S_ISREG(lock.st_mode) and lock.st_gid == gid and lock.st_mode & 0o060 == 0o060,
+            "check agentfleet tmpfiles and shared model lock permissions")
+
+
+def listener_mask(layout, *, remove=False):
+    path = trusted(layout, DROP_IN)
+    content = (SOURCE / "systemd/tg-triage.service.d/gd2-isolation.conf").read_text().encode()
+    if path.exists():
+        require(path.read_bytes() == content, "different Listener isolation drop-in already exists")
+    if remove:
+        trusted(layout, STATE)
+        require(all(not os.path.lexists(layout.real(STATE + "/" + n)) for n in AUTH),
+                "keep Listener isolation until all GD2 state files are gone")
+        path.unlink(missing_ok=True)
+        ctl("daemon-reload")
+    else:
+        path.parent.mkdir(mode=0o755, exist_ok=True)
+        write_file(layout, DROP_IN, content)
+        print("  Restart tg-triage.service before installing credentials to apply its new mount namespace.")
+
+
+def check_listener_mask(layout):
+    require(trusted(layout, DROP_IN).read_bytes() ==
+            (SOURCE / "systemd/tg-triage.service.d/gd2-isolation.conf").read_text().encode(),
+            "missing GD2 isolation drop-in")
+    pid = int(run("systemctl", "show", "-p", "MainPID", "--value", "tg-triage.service", capture_output=True).stdout)
+    require(pid > 1, "start the main Listener before installing credentials")
+    hidden = Path(f"/proc/{pid}/root{STATE}").stat()
+    require(stat.S_IMODE(hidden.st_mode) == 0 and not os.path.samestat(hidden, layout.real(STATE).stat()),
+            "restart tg-triage.service to hide /run/tg-gd2 before installing credentials")
+
+
+def check_vault(layout, *, create=False):
+    import grp
+    path = layout.real(VAULT)
+    require(path.absolute() == path.resolve(), "symlink in " + VAULT)
+    if create and not path.exists():
+        run("install", "-d", "-o", "gd2store", "-g", "gd2store", "-m", "0700", str(path))
+    require(path.is_dir(), VAULT + " missing, install will create it as gd2store:gd2store 0700")
+    info = path.lstat()
+    require(info.st_uid == UIDS["gd2store"] and info.st_gid == grp.getgrnam("gd2store").gr_gid
+            and stat.S_IMODE(info.st_mode) == 0o700, VAULT + " must be gd2store:gd2store 0700")
+
+
+def group_id(layout):
+    import grp
+    import pwd
+    record = trusted(layout, GROUP_RECORD)
+    group = grp.getgrnam(BWRAP_GROUP)
+    require(record.is_file() and record.read_text().strip() == str(group.gr_gid)
+            and set(group.gr_mem) == set(BWRAP_USERS)
+            and not any(p.pw_gid == group.gr_gid for p in pwd.getpwall()),
+            "unmanaged GD2 group or unexpected membership")
+    return group.gr_gid
+
+
+def configure_bwrap(layout, *, remove=False):
+    import grp
+    record = trusted(layout, GROUP_RECORD)
+    binary = trusted(layout, BWRAP)
+    if remove:
+        if not record.exists():
+            return
+        if binary.exists():
+            binary.chmod(0o700)
+            os.chown(binary, 0, 0)
+        group_id(layout)
+        run("groupdel", BWRAP_GROUP)
+        record.unlink()
+        return
+    require(binary.is_file() and binary.stat().st_nlink == 1 and sha256_file(binary) == sha256_file(BWRAP_SOURCE),
+            "missing or outdated private bwrap, stage again")
+    if not record.exists():
+        try:
+            grp.getgrnam(BWRAP_GROUP)
+        except KeyError:
+            pass
+        else:
+            raise Refuse("refusing to adopt an existing group " + BWRAP_GROUP)
+        run("groupadd", "--system", BWRAP_GROUP)
+        try:
+            run("gpasswd", "-M", ",".join(BWRAP_USERS), BWRAP_GROUP)
+            write_file(layout, GROUP_RECORD, str(grp.getgrnam(BWRAP_GROUP).gr_gid).encode())
+        except BaseException:
+            run("groupdel", BWRAP_GROUP)
+            raise
+    gid = group_id(layout)
+    os.chown(binary, 0, gid)
+    binary.chmod(0o750)
+    print(f"  {BWRAP} root:{BWRAP_GROUP} 0750")
+
+
+def check_private_binary(layout):
+    gid = group_id(layout)
+    binary = trusted(layout, BWRAP)
+    info = binary.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_gid == gid
+            and stat.S_IMODE(info.st_mode) == 0o750 and sha256_file(binary) == sha256_file(BWRAP_SOURCE),
+            "check private bwrap owner, contents and mode")
+    return gid
+
+
+def check_bwrap(layout):
+    gid = check_private_binary(layout)
+    # The lingering user manager passes its existing groups to transient editor units.
+    pid = int(run("systemctl", "show", "-p", "MainPID", "--value", "user@994.service", capture_output=True).stdout)
+    require(pid > 1, "tglistener user manager missing")
+    groups = next((s.split()[1:] for s in Path(f"/proc/{pid}/status").read_text().splitlines()
+                   if s.startswith("Groups:")), [])
+    require(str(gid) in groups, "restart user@994.service while GD2 is stopped to refresh supplementary groups")
 
 
 def check_tmpfs(layout):
@@ -269,6 +401,31 @@ def aa_loaded():
     return any(line.startswith(AA_NAME + " ") for line in AA_LOADED.read_text().splitlines())
 
 
+def matches_bwrap(pattern):
+    # AppArmor attachments can include alternatives, e.g. /{opt,srv}/.../bwrap.
+    pattern = re.sub(r"@\{[^}]+\}", "*", pattern.strip('"'))
+    choices = re.search(r"\{([^{}]+)\}", pattern)
+    if choices:
+        return any(matches_bwrap(pattern[:choices.start()] + item + pattern[choices.end():])
+                   for item in choices[1].split(","))
+    return fnmatch.fnmatchcase(BWRAP, pattern)
+
+
+def check_attachments(layout):
+    ours = trusted(layout, PROFILE)
+    if ours.exists():
+        require(ours.read_bytes() == AA_PROFILE, "different AppArmor profile in " + PROFILE)
+    # Named and unnamed headers, with optional flags. Do not mistake path access rules for attachments.
+    header = re.compile(r'(?m)^[ \t]*(?:profile\s+(?:(?:"[^"]+"|\S+)\s+)?)?'
+                        r'("?(?:/|@\{)[^\s"]+"?)\s*(?:flags\s*=\s*)?(?:\([^)]*\)\s*)?\{(?=\s|\}|$)')
+    for path in ours.parent.rglob("*"):
+        if path == ours or not path.is_file():
+            continue
+        text = re.sub(r"(?m)#.*$", "", path.read_text(encoding="utf8", errors="replace"))
+        for match in header.finditer(text):
+            require(not matches_bwrap(match[1]), f"conflicting AppArmor attachment in {path}")
+
+
 def apparmor(layout, remove):
     path = trusted(layout, PROFILE)
     exists = path.exists()
@@ -280,6 +437,8 @@ def apparmor(layout, remove):
                 run("apparmor_parser", "-R", PROFILE)
             path.unlink()
         return
+    check_attachments(layout)
+    check_private_binary(layout)
     if not exists:
         require(not aa_loaded(), "profile already loaded outside GD2")
         write_file(layout, PROFILE, AA_PROFILE)
@@ -309,7 +468,7 @@ def check_bus():
 
 def smoke(name):
     # Same unprivileged bwrap mounts as the actors, without any production state or egress socket.
-    cmd = ["/usr/bin/bwrap", "--unshare-user", "--unshare-net", "--unshare-pid", "--unshare-ipc",
+    cmd = [BWRAP, "--cap-drop", "ALL", "--unshare-user", "--unshare-net", "--unshare-pid", "--unshare-ipc",
            "--new-session", "--die-with-parent", "--clearenv", "--ro-bind", "/usr", "/usr",
            "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64",
            "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/dev/shm",
@@ -319,13 +478,14 @@ def smoke(name):
         cmd.extend(("--ro-bind", path, path))
     for item in ("node", "node_modules", "browsers"):
         cmd.extend(("--ro-bind", GD2 + "/" + item, "/" + item))
-    as_user(name, *cmd, "/node", "-e", """
+    result = as_user(name, *cmd, "/node", "-e", """
 const {chromium} = require('/node_modules/playwright');
 chromium.launch({headless:true}).then(async browser => {
   try { await browser.newPage(); console.log(process.version, browser.version()); }
   finally { await browser.close(); }
 }).catch(e => { console.error(e); process.exitCode = 1 })
 """)
+    print(result.stdout.strip())
 
 
 def seal(root):
@@ -348,7 +508,7 @@ def check_seal(item):
 
 def verify_runtime(layout):
     root = trusted(layout, GD2)
-    for name in ("node", "node_modules", "browsers", "package.json", "proxy.py", "MANIFEST.json",
+    for name in ("node", "node_modules", "browsers", "package.json", "proxy.py", "MANIFEST.json", "bin/bwrap",
                  *("kit/" + k for k in KIT)):
         require(trusted(layout, GD2 + "/" + name).exists(), "missing " + name)
     for item in root.rglob("*"):
@@ -359,7 +519,35 @@ def verify_runtime(layout):
     require(actual == expected, "runtime manifest mismatch")
 
 
-def stage(layout, source, runtime):
+def require_idle():
+    listing = ("list-units", "--no-legend", "--no-pager", "--plain",
+               "--state=active,activating,reloading,deactivating")
+    active = run("systemctl", *listing, "tg-gd2-*", capture_output=True)
+    require(not active.stdout.strip(), "stop all tg-gd2-* units before staging")
+    if Path(BUS).is_socket():
+        editors = as_user("tglistener", "env", "XDG_RUNTIME_DIR=/run/user/994", "systemctl", "--user",
+                          *listing, "tg-editor-*")
+        require(not editors.stdout.strip(), "stop all tg-editor-* units before staging")
+    else:
+        state = run("systemctl", "show", "-p", "ActiveState", "--value", "user@994.service", capture_output=True)
+        require(state.stdout.strip() in ("inactive", "failed"), "cannot inspect tglistener user units")
+
+
+def check_source(source, listener_stage):
+    require(listener_stage, "set LISTENER_STAGE or pass --listener-stage")
+    build = json.loads((Path(listener_stage) / "build.json").read_bytes())
+    git = ("git", "-C", str(source))
+    commit = run(*git, "rev-parse", "HEAD", capture_output=True).stdout.strip()
+    require(re.fullmatch("[0-9a-f]{40}", commit) and build["service"] == "listener" and build["commit"] == commit,
+            "checkout HEAD must match the Listener build.json commit")
+    run(*git, "diff", "--quiet", "HEAD", "--", "listener/editor", "deploy/gd2", "systemd")
+    print("  Listener commit", commit)
+
+
+def stage(layout, source, runtime, listener_stage):
+    require_idle()
+    check_source(source, listener_stage)
+    check_attachments(layout)
     dest = trusted(layout, GD2)
     require(not dest.exists() or (dest / "MANIFEST.json").is_file(), "unmanaged GD2 tree")
     for name in ("node_modules", "browsers", "package.json"):
@@ -377,9 +565,15 @@ def stage(layout, source, runtime):
             print("  kit", name)
             shutil.copy(source / "listener/editor" / name, root / "kit" / name)
         seal(root)
+        # Keep this copy root-only until install has created and verified its dedicated group.
+        (root / "bin").mkdir(mode=0o755)
+        (root / "bin").chmod(0o755)
+        shutil.copyfile(BWRAP_SOURCE, root / "bin/bwrap")
+        (root / "bin/bwrap").chmod(0o700)
         (root / "MANIFEST.json").write_text(json.dumps(manifest(root), indent=1, sort_keys=True) + "\n")
         (root / "MANIFEST.json").chmod(0o444)
         previous = Path(work) / "old"
+        require_idle()
         if dest.exists():
             dest.rename(previous)
         try:
@@ -394,6 +588,10 @@ def stage(layout, source, runtime):
 
 
 def install(layout):
+    check_session(layout)
+    check_vault(layout, create=True)
+    check_attachments(layout)
+    verify_runtime(layout)
     here = SOURCE / "systemd"
     for name in UNITS:
         content = (here / name).read_text(encoding="utf8")
@@ -402,6 +600,8 @@ def install(layout):
     write_file(layout, TMPFILES, (here / "tg-gd2-tmpfiles.conf").read_text().encode())
     run("systemd-tmpfiles", "--create", TMPFILES)
     check_directories(layout)
+    configure_bwrap(layout)
+    listener_mask(layout)
     ctl("daemon-reload")
     run("loginctl", "enable-linger", "tglistener")
 
@@ -410,14 +610,26 @@ def approval(layout, policy, actions, *, install=False):
     values = grant.load_json(policy), grant.load_json(actions)
     grant.validate(*values)
     if install:
+        identity = values[0]["approval"]
+        for folder in ("/var/lib/gd2play/claims", VAULT + "/worker/claims"):
+            require(not any(p.name.startswith(identity + "-") for p in layout.real(folder).iterdir()),
+                    "approval already claimed in " + folder)
+        for receipt in layout.real(VAULT + "/worker/receipts").iterdir():
+            meta = receipt.lstat()
+            require(stat.S_ISREG(meta.st_mode) and meta.st_nlink == 1, "unexpected vault receipt")
+            require(grant.load_json(receipt)["ticket"]["approval"] != identity,
+                    "approval already recorded in worker receipts")
         for path, value in zip((POLICY, ACTIONS), values):
-            write_file(layout, path, (json.dumps(value, sort_keys=True) + "\n").encode())
+            payload = (json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n").encode()
+            require(len(payload) <= 1 << 20, "approval file exceeds actor limit")
+            write_file(layout, path, payload)
 
 
 def install_state(layout, args):
     cfg = settings(layout, enabled=False)
     files = check_state_files(args.qa, args.writer, args.nexora, cfg.actor)
     check_tmpfs(layout)
+    check_listener_mask(layout)
     for name, payload in files.items():
         write_file(layout, STATE + "/" + name, payload, 0o600, AUTH[name])
 
@@ -461,9 +673,14 @@ def stop():
 
 def clear_state(layout):
     trusted(layout, STATE)
+    failed = []
     for name in AUTH:
         print("  remove", name)
-        layout.real(STATE + "/" + name).unlink(missing_ok=True)
+        try:
+            layout.real(STATE + "/" + name).unlink(missing_ok=True)
+        except OSError:
+            failed.append(name)
+    require(not failed, "unable to remove state files: " + ", ".join(failed))
 
 
 def status():
@@ -476,20 +693,29 @@ def status():
 
 def checks(layout):
     yield "service users and groups", lookup_users
+    yield "Telegram session matches worker mask", lambda: check_session(layout)
+    yield "shared model lock permissions", check_model_lock
+    yield "vault parent permissions", lambda: check_vault(layout)
+    yield "main Listener cannot access browser state", lambda: check_listener_mask(layout)
     yield "AppArmor state", aa_status
     yield "system Node", lambda: run(NODE, "--version")
-    for user in ("tglistener", "gd2play"):
-        yield f"bwrap userns uid {UIDS[user]} (if denied inspect AppArmor)", lambda user=user: as_user(
-            user, "/usr/bin/bwrap", "--unshare-user", "--unshare-net", "--ro-bind", "/usr", "/usr",
-            "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64", "/usr/bin/true")
     yield "main venv readable by play", lambda: as_user("gd2play", PYTHON, "-IB", "-c", "import tg_triage.bug_actor")
     yield "vault actor with Pillow and capture_sha", lambda: as_user(
         "gd2store", PYTHON, "-IB", "-c", "from tg_triage import bug_vault; from tg_triage.bug_actor import upload_read")
     yield "Codex socket", check_codex
     yield "linger and user bus", check_bus
     yield "directory permissions, ancestors and tmpfs", lambda: check_directories(layout)
-    yield "sealed runtime manifest", lambda: verify_runtime(layout)
-    for user in ("tglistener", "gd2play"):
+    yield "private bwrap attachments", lambda: check_attachments(layout)
+    yield "sealed runtime and private bwrap", lambda: verify_runtime(layout)
+    yield "private bwrap and user manager group", lambda: check_bwrap(layout)
+    for user in BWRAP_USERS:
+        yield f"bwrap userns uid {UIDS[user]} (if denied inspect AppArmor)", lambda user=user: as_user(
+            user, BWRAP, "--cap-drop", "ALL", "--unshare-user", "--unshare-net", "--unshare-pid", "--ro-bind", "/usr", "/usr",
+            "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64", "--proc", "/proc",
+            "/usr/bin/python3", "-IB", "-c",
+            "import sys; sys.exit(any(int(v,16) for k,v in (l.split(':',1) for l in open('/proc/self/status')) "
+            "if k in ('CapInh','CapPrm','CapEff','CapAmb')))")
+    for user in BWRAP_USERS:
         yield f"offline Chromium launch uid {UIDS[user]}", lambda user=user: smoke(user)
 
 
@@ -501,7 +727,7 @@ def steps(args, layout):
         yield f"{args.action} {PROFILE}", lambda: apparmor(layout, args.action == "remove")
     elif command == "stage":
         yield f"seal {args.playwright} and {args.source}/listener/editor in {GD2}", lambda: stage(
-            layout, args.source, args.playwright)
+            layout, args.source, args.playwright, args.listener_stage)
     elif command == "install":
         yield "service users and groups", lookup_users
         yield "install static units, tmpfiles, directories, reload and enable linger for tglistener", lambda: install(layout)
@@ -519,10 +745,13 @@ def steps(args, layout):
     elif command == "status":
         yield "GD2 status", status
     else:
+        if command == "rollback":
+            yield "remove all browser state before stopping units", lambda: clear_state(layout)
         yield "stop worker, actors, proxies and transient editors", stop
         if command == "rollback":
             yield "disable GD2 units", lambda: ctl("disable", *UNITS)
-            yield "remove browser state", lambda: clear_state(layout)
+            yield "remove Listener isolation drop-in", lambda: listener_mask(layout, remove=True)
+            yield "revoke private bwrap and remove its managed group", lambda: configure_bwrap(layout, remove=True)
             if args.remove_linger:
                 yield "disable tglistener linger", lambda: run("loginctl", "disable-linger", "tglistener")
             if args.remove_apparmor:
@@ -541,6 +770,7 @@ def main(argv=None):
         elif name == "stage":
             cmd.add_argument("--source", type=Path, default=SOURCE)
             cmd.add_argument("--playwright", type=Path, default=RUNTIME)
+            cmd.add_argument("--listener-stage", type=Path, default=os.environ.get("LISTENER_STAGE"))
         elif name == "install":
             cmd.add_argument("--policy", type=Path)
             cmd.add_argument("--actions", type=Path)
@@ -565,7 +795,8 @@ def main(argv=None):
         except (Refuse, OSError, ValueError, KeyError, ImportError, subprocess.SubprocessError) as exc:
             print(f"FAIL {label}: {exc}", file=sys.stderr)
             failed = True
-            if action is need_root or args.command != "preflight" or label == "sealed runtime manifest":
+            if (action is need_root or args.command not in ("preflight", "rollback")
+                    or label.startswith(("sealed runtime", "private bwrap"))):
                 break
         else:
             print("PASS", label)

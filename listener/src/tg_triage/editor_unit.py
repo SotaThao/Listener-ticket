@@ -18,7 +18,7 @@ def _reply(**payload):
 
 
 def run(argv):
-    if not sys.flags.isolated or not sys.flags.dont_write_bytecode or not argv or argv[0] != "/usr/bin/bwrap":
+    if not sys.flags.isolated or not sys.flags.dont_write_bytecode or not argv or argv[0] != "/opt/agentfleet/gd2/bin/bwrap":
         return 2
     identity = os.environ.get("INVOCATION_ID", "")
     if not re.fullmatch("[a-f0-9]{32}", identity) or _request() != {"op":"identity"}:

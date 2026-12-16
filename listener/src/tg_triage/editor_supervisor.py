@@ -192,7 +192,7 @@ class SupervisedEditor(EditorHost):
         e.need(self._owner == monitor["owner"] and monitor["invocation"] is None)
         # Only the editor type and verified numeric destination are passed to the builder.
         argv = self._sandbox(p.kind, p.issue, monitor["reader"])
-        e.need(type(argv) is tuple and argv and argv[0] == "/usr/bin/bwrap"
+        e.need(type(argv) is tuple and argv and argv[0] == "/opt/agentfleet/gd2/bin/bwrap"
                and all(type(x) is str and "\0" not in x for x in argv))
         e.need({"--unshare-pid", "--die-with-parent", "--clearenv", "--new-session", "--unshare-ipc"} <= set(argv))
         e.need(not self.rehearsal or "--unshare-net" in argv)

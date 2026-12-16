@@ -101,7 +101,7 @@ def sync(folder):
 
 
 def browser(ticket, view):
-    argv = ["/usr/bin/bwrap", "--unshare-net", "--unshare-pid", "--unshare-ipc", "--clearenv",
+    argv = ["/opt/agentfleet/gd2/bin/bwrap", "--cap-drop", "ALL", "--unshare-net", "--unshare-pid", "--unshare-ipc", "--clearenv",
             "--new-session", "--die-with-parent", "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin",
             "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64",
             "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/dev/shm",

@@ -32,6 +32,29 @@ TABLE = dict(enabled=True, publish=True, repo=REPO, actor="issue-writer", repo_i
 
 
 class Contracts(unittest.TestCase):
+    def test_both_browsers_and_the_transient_unit_require_private_bwrap(self):
+        from tg_triage import editor_unit
+        from tg_triage.editor_supervisor import SupervisedEditor
+        argv = pub.sandbox(parse_gd2(TABLE), 47)
+        self.assertEqual(argv[:3], ("/opt/agentfleet/gd2/bin/bwrap", "--cap-drop", "ALL"))
+        with patch.object(bug_actor.subprocess, "run", return_value=Mock(stdout=b"{}")) as launch:
+            bug_actor.browser({"deadline": 100}, {})
+            self.assertEqual(tuple(launch.call_args.args[0][:3]), argv[:3])
+        wrong = ("/usr/bin/bwrap", *argv[1:])
+        with patch.object(editor_unit, "sys") as python, patch.dict(editor_unit.os.environ, INVOCATION_ID=""):
+            python.flags.isolated = python.flags.dont_write_bytecode = True
+            self.assertEqual(editor_unit.run(wrong), 2)
+            self.assertEqual(editor_unit.run(argv), 3)  # passed executable check, stopped before identity
+        host = Mock(_owner="o", _active=(None, dict(owner="o", invocation=None, reader=True)))
+        host._sandbox.return_value = wrong
+        with self.assertRaises(pub.e.Hold):
+            SupervisedEditor._start(host, Mock())
+        host.units.launch.assert_not_called()
+        host._sandbox.return_value = argv
+        host.units.launch.side_effect = OSError("simulated stop")
+        with self.assertRaisesRegex(OSError, "simulated stop"):
+            SupervisedEditor._start(host, Mock())
+
     def test_strict_settings_and_isolation(self):
         cfg = parse_gd2(TABLE)
         argv = pub.sandbox(cfg, 47)

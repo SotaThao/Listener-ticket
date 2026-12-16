@@ -9,7 +9,7 @@ from tg_triage.editor_supervisor import SupervisedEditor, UserUnits, _group, _re
 from tests import test_editor_cutover as cut
 
 
-ARGS = ("/usr/bin/bwrap", "--unshare-net", "--die-with-parent", "--clearenv",
+ARGS = ("/opt/agentfleet/gd2/bin/bwrap", "--unshare-net", "--die-with-parent", "--clearenv",
         "--unshare-pid", "--unshare-ipc", "--new-session")
 UNIT = "tg-editor-" + "e" * 32 + ".service"
 IDENT = "a" * 32

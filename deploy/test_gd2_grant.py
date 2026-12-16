@@ -25,6 +25,8 @@ class ApprovalTests(unittest.TestCase):
             options.write_text(json.dumps(OPTIONS))
             layout = p.Layout(root)
             layout.real(p.POLICY).parent.mkdir(parents=True)
+            for folder in ("/var/lib/gd2play/claims", p.VAULT + "/worker/claims", p.VAULT + "/worker/receipts"):
+                layout.real(folder).mkdir(parents=True)
             with patch.object(p, "ancestor_problems", return_value=[]):
                 p.approval(layout, policy, options, install=True)
             installed = grant.load_json(layout.real(p.POLICY))
@@ -33,6 +35,16 @@ class ApprovalTests(unittest.TestCase):
             ticket = dict(approval=POLICY["approval"], job="a" * 64, run="f" * 32, deadline=NOW + 200,
                           action=ACTION, kind="gd2", policy=bug_actor.digest(POLICY))
             self.assertEqual(bug_actor.checked(installed, ticket), POLICY["views"][0])
+            for folder in ("/var/lib/gd2play/claims", p.VAULT + "/worker/claims"):
+                claim = layout.real(folder) / (POLICY["approval"] + "-gd2-" + ticket["job"])
+                claim.write_text("claimed")
+                with self.assertRaisesRegex(p.Refuse, "already claimed"):
+                    p.approval(layout, policy, options, install=True)
+                claim.unlink()
+            (layout.real(p.VAULT + "/worker/receipts") / ticket["run"]).write_text(json.dumps(dict(ticket=ticket)))
+            with self.assertRaisesRegex(p.Refuse, "already recorded"):
+                p.approval(layout, policy, options, install=True)
+            p.approval(layout, policy, options)  # Normal restart must still allow publishing stored captures.
             policy.write_text('{"start": 1,"start": 2}')
             with self.assertRaises(grant.GrantError):
                 p.approval(layout, policy, options, install=True)

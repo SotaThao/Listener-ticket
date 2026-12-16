@@ -17,6 +17,8 @@ Transfer the three exports securely into root-only `/run/gd2-input` (0700, files
 - `capture.json` needs a fresh 32-lowercase-hex `approval`, UTC epoch seconds `start` and `end`, optional `max_jobs` (default 1, includes retries), and `views`. Each view pins its four-field action, dashboard path, selectors, masks, safe labels, static hashes, reads and identity digests per [capture.mjs](../../listener/editor/capture.mjs).
 - `actions.json` is a list of 1–32 matching actions. Each has `action` (`select_tab` or `filter_local`), distinct `target_ref`, `subject_ref`, `control_ref` and a repo-relative Webapp source `path`. Keep the same approved policy through capture and upload. Changing its digest invalidates existing tickets.
 
+**Issue a fresh approval for cutover.** Play claims moved from `/var/lib/gd2play/bug` to `/var/lib/gd2play/claims`. Under `/data/agentfleet/gd2-evidence`, store claims and receipts moved from `bug-canary` to `worker`. The new directories cannot account for old approvals. Install rejects an ID already used in either new claim directory or the new receipts. Keep old receipts intact. Use `start` to resume an existing approved run.
+
 ## Deploy and capture
 
 Run as root from the trusted checkout. Set `LISTENER_STAGE` to the complete reviewed stage. Run each block interactively and stop on unexpected failures. The [main deploy driver](../../deploy/README.md) backs up the stopped Listener including SQLite. Keep its backup ID. Before upgrading an existing stack, also save its stopped DB, approval files, runtime and units, preserving owners and modes.
@@ -34,23 +36,31 @@ loginctl show-user tglistener -p Linger
 gd2 preflight
 ```
 
-On first install expect missing linger, directories and staged browser checks. If the user namespace probes fail with an AppArmor denial, review the executable-wide exception for **all users of /usr/bin/bwrap** and run the following step explicitly. Leave the global sysctl unchanged. Skip this step if both probes work. Resolve any existing conflicting profile with the host administrator.
+On first install, expect missing GD2 directories, mask, group, private binary and linger. Resolve other failures first. Check that `telegram.session_path` is `/var/lib/agentfleet/tg/gateway.session`. Stage requires all `tg-gd2-*` and user `tg-editor-*` units stopped and a clean runtime checkout matching `build.json`. Install creates the vault parent if missing, the private group, static units, tmpfiles and the main Listener isolation drop-in. It enables linger and leaves GD2 stopped.
+
+```sh
+gd2 stage --listener-stage "$LISTENER_STAGE" --source "$PWD" --playwright /home/startechai/Listener-T3P-261213/runtime
+gd2 install --policy "$IN/capture.json" --actions "$IN/actions.json"
+systemd-analyze verify /etc/systemd/system/tg-gd2-*.service /etc/systemd/system/tg-gd2-*.socket tg-triage.service
+systemctl restart tg-triage.service
+gd2 preflight
+```
+
+### Preflight checklist
+
+- **B1** — Check `systemctl show tg-gd2-worker.service -p ReadWritePaths -p ReadOnlyPaths -p SupplementaryGroups`. Require write access to `/var/lib/tg-gd2` and `/run/agentfleet`, group `agentfleet`, and read-only `/var/lib/agentfleet/tg`. The planner opens `ollama.lock` read/write and creates foreground markers.
+- **Listener isolation** — The restart above applies `InaccessiblePaths=/run/tg-gd2`. Preflight and install-state verify the running Listener's mount namespace. If it still sees the host directory, stop and investigate before copying sessions.
+- **R1** — Check `stat -c '%U:%G %a' /opt/agentfleet/gd2/bin/bwrap` returns `root:tg-gd2-bwrap 750` and `getent group tg-gd2-bwrap` lists only tglistener and gd2play. After a stale-group warning, drain user units and restart `user@994.service` before retrying. Restage and reinstall after system bwrap upgrades.
+
+Only for an AppArmor user namespace denial on the **private copy**, apply the exception below. Resolve any competing attachment first. The system binary and sysctl stay unchanged. Launchers drop all capabilities and the probe checks the initial child. This does not implement Ubuntu's additional AppArmor child stacking. Require a clean preflight including both offline Chromium launches before continuing.
 
 ```sh
 gd2 apparmor install --dry-run
 gd2 apparmor install
-```
-
-Stage the reviewed local runtime with system Node 22. Install creates static units, directories and linger, and leaves GĐ2 stopped. Require a clean second preflight including isolated blank Chromium launches under 994 and 966.
-
-```sh
-gd2 stage --source "$PWD" --playwright /home/startechai/Listener-T3P-261213/runtime
-gd2 install --policy "$IN/capture.json" --actions "$IN/actions.json"
 gd2 preflight
-systemd-analyze verify /etc/systemd/system/tg-gd2-*.service /etc/systemd/system/tg-gd2-*.socket
 ```
 
-Copy only [the example's gd2 table](../../config/listener.example.toml) into `$CFG` with both flags false. Preserve root:tglistener 0640. Set `actor` to the exact exported login, verify `repo` against GH_REPO and `repo_id` against GitHub, and match `listener_db_path` to `storage.db_path`. Install checks the exported identities and distinct sessions offline. GitHub verifies both page identities at upload. Discard input copies of the three browser exports after installation.
+Copy and uncomment only [the example's gd2 table](../../config/listener.example.toml) in `$CFG` with both flags false. Preserve root:tglistener 0640. Set `actor` to the exact exported login, verify `repo` against GH_REPO and `repo_id` against GitHub, and match `listener_db_path` to `storage.db_path`. Install checks the exported identities and distinct sessions offline. GitHub verifies both page identities at upload. Discard input copies of the three browser exports after installation.
 
 ```sh
 gd2 install-state --qa "$IN/qa.json" --writer "$IN/writer.json" --nexora "$IN/nexora.json"
@@ -68,12 +78,14 @@ Both actors, both proxy sockets and the worker must be active. Proxy services ca
 
 After Owner approval, run `gd2 stop`, set `publish = true` in the live config, then run `gd2 start` and repeat the checks. Confirm `published` and a single GĐ2 section with two images on the issue. Investigate held jobs before retrying. After reboot reinstall fresh states and explicitly start again. Units have no boot target. Every CLI command supports `--dry-run`.
 
-For rollback run `gd2 rollback` and set both flags false. This stops/disables GĐ2, stops transient tg-editor units and removes the three installed tmpfs files. Use `gd2 rollback --remove-linger --remove-apparmor` only when both were added solely for GĐ2. The profile can also be removed independently with `gd2 apparmor remove`. Revoke sessions and remove any input copies. Retain DB, claims, evidence and backups for reconciliation. Rollback leaves published edits in place. If reverting main code too, follow the main driver rollback procedure after GĐ2 stops.
+Run `gd2 rollback` and set both flags false. Rollback attempts all three tmpfs deletions first, stops and disables GD2, stops transient editors, revokes private bwrap access and removes its managed group. It removes the Listener drop-in only after state is gone. Resolve any failure, verify the exports are gone and restart `tg-triage.service` to apply removal. Use `gd2 rollback --remove-linger --remove-apparmor` if both were added solely for GD2. The profile can also be removed with `gd2 apparmor remove`. Revoke sessions and discard input copies. Retain DB, claims, evidence and backups for reconciliation. Rollback leaves published edits in place. For a main code rollback, follow the main driver procedure after GD2 stops.
 
 ## Related documents
 
 [Runtime master](../00-master/code-repro-runtime-noissue_master_261204_v1.0.0.md) · [Product](../01-product/code-repro-runtime-noissue_product_261204_v1.0.0.md) · [Engineering](code-repro-runtime-noissue_engineering_261213_v1.0.0.md)
 
 ## Changelog
+
+2026-12-16 12:35 ICT · Review fixes for private bwrap, model lock, isolation and credential removal.
 
 2026-12-16 12:15 ICT · v1.0.0 · Initial GĐ2 worker rollout and rollback.
