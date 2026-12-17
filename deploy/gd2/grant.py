@@ -46,7 +46,7 @@ def check_actions(actions):
 def check_dynamic(grant):
     """Install only signed-in Webapp scopes. The actor resolves and checks each selected route again."""
     fields = {"modules", "writes", "identities", "documentSha", "static", "seeded"}
-    need(type(grant) is dict and set(grant) == fields, "invalid dynamic fields")
+    need(type(grant) is dict and fields <= grant.keys() <= fields | {"staff"}, "invalid dynamic fields")
     sha = re.compile(r"[0-9a-f]{64}")
     assets = grant["static"]
     need(type(assets) is dict and 1 <= len(assets) <= 4096 and all(
@@ -57,6 +57,13 @@ def check_dynamic(grant):
     need(type(ids) is dict and set(ids) == {"userprofile/me", "merchant/business"}
          and all(type(v) is dict and set(v) == {"digest"} and type(v["digest"]) is str
                  and sha.fullmatch(v["digest"]) for v in ids.values()), "both owner and store pins required")
+    if "staff" in grant:
+        staff = grant["staff"]
+        need(type(staff) is dict and set(staff) == {"userprofile/me", "staff/profile"}
+             and all(type(v) is dict and set(v) == {"digest"} and type(v["digest"]) is str
+                     and sha.fullmatch(v["digest"]) for v in staff.values()), "invalid staff pins")
+        owner_digests = {v["digest"] for v in ids.values()}
+        need(all(v["digest"] not in owner_digests for v in staff.values()), "staff pins must differ from owner")
     modules = grant["modules"]
     need(type(modules) is dict and 1 <= len(modules) <= 1024, "empty or oversized Webapp scope")
     for name, spec in modules.items():

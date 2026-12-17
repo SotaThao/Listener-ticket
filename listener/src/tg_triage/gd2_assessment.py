@@ -76,9 +76,10 @@ def _context(box, binding, case):
 
 def _scenarios(session, modules, grant, reports):
     """Intersect the root-owned route set with Knowledge at the current pin."""
-    from .gd2_scenario import routes, preparation_routes
+    from .gd2_scenario import routes, staff_routes, preparation_routes
     if not session.webapp_catalog:
         return []
+    has_staff = isinstance(grant.get("staff"), dict)
     # Long tickets can mention the exact module or path after the bounded search prefix.
     content = " ".join(value for _, value in reports).casefold()
     known = {item["id"] for item in modules if item["target"] == "fe_webapp"}
@@ -99,10 +100,16 @@ def _scenarios(session, modules, grant, reports):
         meta = session.webapp_catalog._get_module("fe_webapp", key)
         if not meta or meta["id"] != key:
             continue
+        matched_staff = ({i: path for i, path in staff_routes(module).items() if module["routes"][i-1] in meta["routes"]}
+                         if has_staff else {})
+        if matched_staff:
+            options.append(dict(module=index, role="staff", routes=matched_staff,
+                                prepare=False, prepare_routes=[], ops=["read"], check_states=["visible"]))
+            continue
         matched = {i: path for i, path in routes(module).items() if module["routes"][i-1] in meta["routes"]}
         if matched:
             setup = preparation_routes(grant, key, matched)
-            options.append(dict(module=index, routes=matched, prepare=bool(setup), prepare_routes=setup))
+            options.append(dict(module=index, role="owner", routes=matched, prepare=bool(setup), prepare_routes=setup))
     return options
 
 
@@ -116,15 +123,16 @@ def _scenario_request(classifier, packet, fields, check):
     return _ask(classifier,
         "Call process_case once, arguments only case_ref. Choose 1-based module index (0 unresolved), query a "
         "3-64 character ASCII code identifier. Follow latest corrections. Choose action 1 for a relevant "
-        "Playwright scenario as store owner. Use only a listed module and its numeric route key. Never infer "
-        "another role, substitute a screen, accept addresses, code, credentials or personal data. params is {} "
-        "except for tab,settingsTab,reportTab placeholders. Plan 1-8 steps with exact short English UI labels. "
-        "Start on that screen. read a visible anchor, tab, click, fill or select. value is empty unless filling "
-        "or selecting by option label. No submission. check is the exact final label and state under test. "
-        "For a Bug check.state is the REPORTED symptom, not the fix. Default write=none and previous empty. "
-        "Only on a prepare_routes index and when the ticket explicitly asks to create or rename a QA category: first "
-        "step prepare label QA, value the requested GD2 QA name or GD2 QA AUTO. Set write=create or edit, "
-        "previous is the exact old QA name for edits. Follow with a visible read. Otherwise do not prepare. "
+        "Playwright scenario matching the option's listed role (owner or staff). Use only a listed module, its "
+        "role, and its numeric route key. Never infer or switch role, substitute a screen, accept addresses, code, "
+        "credentials or personal data. For role=staff: params must be {}, use only op=read steps (1-8), "
+        "write=none, previous empty, and check.state=visible. For role=owner: params is {} except for "
+        "tab,settingsTab,reportTab placeholders; plan 1-8 steps with exact short English UI labels (read, tab, "
+        "click, fill or select; value empty unless filling or selecting by option label). No submission. check is "
+        "the exact final label and state under test. For an owner Bug check.state is the REPORTED symptom, not the "
+        "fix. Default write=none and previous empty. Only on an owner prepare_routes index and when the ticket "
+        "explicitly asks to create or rename a QA category: first step prepare label QA, value the requested "
+        "GD2 QA name or GD2 QA AUTO, write=create or edit, previous exact old QA name for edits, followed by read. "
         "For source analysis, unknown screen or unsupported request return action 0, route 0, params {}, steps [], "
         "check label empty and state visible, write none and previous empty.",
         packet, dict(fields, route=dict(type="integer"), params=dict(type="object"),
@@ -140,8 +148,12 @@ def _chosen_scenario(request, module, grant, options, records, ref):
                  and request["previous"] == "", "invalid_scenario")
         return None
     action = dict(action="scenario", module=module["id"], **{k: request[k] for k in qa.FIELDS})
-    _require(any(o["module"] == request["module"] and action["route"] in o["routes"] for o in options),
-             "invalid_scenario")
+    matched = [o for o in options if o["module"] == request["module"] and action["route"] in o["routes"]]
+    _require(len(matched) == 1, "invalid_scenario")
+    if matched[0].get("role") == "staff":
+        _require(action["write"] == "none" and action["check"]["state"] == "visible"
+                 and action["params"] == {} and action["previous"] == ""
+                 and all(s["op"] == "read" for s in action["steps"]), "invalid_scenario")
     if action["write"] == "create" and action["steps"] and action["steps"][0].get("value") == "GD2 QA AUTO":
         for item in [*action["steps"], action["check"]]:
             for key in ("label", "value"):
@@ -357,15 +369,16 @@ def render(plan, intent, *, observation=None, links=None):
                  capability="Tính năng được yêu cầu", append="Bổ sung")
     rows = [START, "## GĐ2 · Phân tích " + title, ""]
     if plan.get("action") == "scenario":
-        from .gd2_scenario import description, label
+        from .gd2_scenario import description, is_staff_module, label
         _require(intent != "bug" and observation in ("visible", "hidden"))
         rows += [""] + description(plan, observation == "visible")
         if intent == "task" or plan["context"] == "feature_request":
             check = plan["scenario"]["check"]
             subject = label(check["label"]).replace("&", "và")
             state = "hiển thị" if check["state"] == "visible" else "không hiển thị"
+            role_label = "nhân viên" if is_staff_module(plan["module"]) else "chủ cửa hàng"
             rows += [f"Ảnh hưởng cần kiểm tra — Khả năng tìm thấy mục “{subject}” trong {plan['module']}.",
-                     f"Tiêu chí nghiệm thu đề xuất — Sau các bước trên, mục “{subject}” {state} với vai chủ cửa hàng."]
+                     f"Tiêu chí nghiệm thu đề xuất — Sau các bước trên, mục “{subject}” {state} với vai {role_label}."]
         if plan["context"] == "feature_request":
             rows.append("Mức hỗ trợ đầy đủ của tính năng — Chưa xác minh.")
         before, after = links

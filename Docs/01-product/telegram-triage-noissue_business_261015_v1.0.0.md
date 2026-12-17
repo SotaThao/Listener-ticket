@@ -1,6 +1,6 @@
 # Telegram triage — nguồn quy tắc nghiệp vụ duy nhất
 
-**Version**: v1.18.40 · **Updated**: 2026-12-17 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
+**Version**: v1.18.41 · **Updated**: 2026-12-17 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
 
 **Status**: Nguồn nghiệp vụ của code THINKING trong PR #43 theo yêu cầu user. Bản chuẩn hóa trước đó đối chiếu THINKPAD với baseline `9746ef2`; implementation mới thêm controller, journal SQLite và prompt gọn. Kết quả review/test/installed/deploy do controller báo bằng evidence riêng, không suy từ hash tài liệu. Không replay các tin cũ. Chỉ tạo ticket thật trong kiểm thử khi user đã yêu cầu rõ, như luồng đọc hai file và tạo ticket; không tự tạo việc giả.
 
@@ -610,6 +610,8 @@ Code giữ marker nguồn, title, nhãn, sanitize/redact, liên kết do code d�
 Sau khi GĐ1 tạo ticket, Listener chuyển hồ sơ đã xác minh của Bug, Task hoặc Feedback cho Assistant. Mỗi lần bổ sung dùng đúng chủ đề và biên nhận gốc. Assistant gọi `process_case`, chọn module, từ khóa và thao tác trong một lượt. Harness đọc mã tại phiên bản đã ghim. Assistant đối chiếu đúng dòng và mục tiêu trước khi quan sát. Một ticket chưa có căn cứ phù hợp không được gắn kết luận hoặc ảnh từ màn hình khác.
 
 Mọi loại ticket đều có thể tra nguồn và kiểm hiện trạng bằng trình duyệt khi phiên được cấp có thao tác thích hợp. Cách chọn dựa trên yêu cầu, áp dụng như nhau giữa các môi trường. Nếu chỉ có căn cứ trong mã, phải nêu phần chưa kiểm trên giao diện. Task và đề xuất tính năng có thêm tiêu chí nghiệm thu dự kiến. Feedback giữ ý kiến của người gửi. Chỉ Bug có kết luận tái hiện dựa trên cặp ảnh và đối chứng hợp lệ.
+
+Với trang chủ nhân viên, thu nhập và thanh toán, cửa hàng, lịch và phiếu việc hoặc TaxIQ của nhân viên, Assistant dùng phiên Staff riêng khi được cấp. Chỉ kiểm nội dung đang hiển thị trên màn hình cá nhân. Nếu thiếu phiên, sai hồ sơ, có liên kết cửa hàng ngoài phạm vi đã cấp hoặc cần thao tác ghi, dừng kiểm giao diện và nêu rõ giới hạn. Không dùng phiên chủ cửa hàng thay cho nhân viên. Không xác nhận đã tái hiện khi chỉ có dữ liệu từ mã nguồn.
 
 Playwright chỉ sửa phần GĐ2 của issue gốc theo quyền đã cấp. Kiểm độc lập nhãn, phiên bản, nội dung, ảnh và mục đích trước khi lưu. Phiên QA đọc lại và đối soát khi mất phản hồi. Giữ bằng chứng cũ nếu bản bổ sung chỉ có chữ và chưa thể thay thế cặp ảnh đã công bố an toàn.
 
@@ -4262,7 +4264,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/attachments.py": "292ce9f138b8471cf7beaaa6e1f631067a36edc68480d4b9d086c7cee6223b96",
     "listener/src/tg_triage/autonomous.py": "7688848460e8ae91e3ce26caaf084fe6409584bf285009b8e753cdfea46832c3",
     "listener/src/tg_triage/autonomy_store.py": "acf6d7b783a13808b3a5db9b1743815b3bb8f18827b0da7eb96cc414fc3e937b",
-    "listener/src/tg_triage/bug_actor.py": "379aa74af14955ee4b4a6da00c1c35f704ab79a8d2f38bc1e9afcc2422371bdd",
+    "listener/src/tg_triage/bug_actor.py": "41d3d250fab64e09fbde25a47d4406726dd416afead62c4ada4d4c18bc694718",
     "listener/src/tg_triage/bug_live.py": "0fede37b88f1e005c6c5fa7348e0fefd32c1d92393914e7dbfd789b14d6ad9dd",
     "listener/src/tg_triage/bug_planner.py": "bae139c60a2ef90e14ee416bc949fbc95fa143f7ed636cdb9ba134ac4232f37f",
     "listener/src/tg_triage/bug_trial.py": "83f446524d1a2faa897f5768df8ff767f8ab2e506f0a405d5e6debb4e6dbef71",
@@ -4304,12 +4306,12 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/followup_model.py": "898ae428bc0e5101550665853ed66dbfa0a8324fcc2ba4df18f4ab33d513d934",
     "listener/src/tg_triage/followup_store.py": "697e5ec5b0d3c0609aae063758fc2c89b84682ed73dbe6b4690a5ac68d8a3602",
     "listener/src/tg_triage/followups.py": "87478cc2c8d5e226dc560c065f278284755dc89efe2bc3468ed1eab3dff92fe2",
-    "listener/src/tg_triage/gd2_assessment.py": "33911329566d48bc2bf0195c666b7a41651920aaed90e0c89c97abd6fca8b4d3",
+    "listener/src/tg_triage/gd2_assessment.py": "b8a44287f201375edddfbacf17767d887bcb29c41b482d6f98ed4f6bda9b5ed8",
     "listener/src/tg_triage/gd2_cases.py": "ef4e8c2b437e95e40ec6327b6da0d64f210ea2a6a37a9eaa69ac8b26fa07c0bc",
     "listener/src/tg_triage/gd2_intake.py": "ea1eddcc25af7c67e3186c6a4d2d12841a36f288eb0a60001a8f50157de70514",
     "listener/src/tg_triage/gd2_publish.py": "773c96fed4114e053e51dd2bf329301977237f1bb306e43deee1b434079a5ec2",
-    "listener/src/tg_triage/gd2_runbook.py": "4017a7116542a57c3508bfc4ac5fb553babf3be87f9ede44407c3f243df77c65",
-    "listener/src/tg_triage/gd2_scenario.py": "aea7a8e7d7afa1c095c06b996f269f10f63a5692dc9158e11ac51806b8707adb",
+    "listener/src/tg_triage/gd2_runbook.py": "b467f8ab4e4a436fc8f302ab545e55968bab1bcfceb5b8e5da245968f38609c2",
+    "listener/src/tg_triage/gd2_scenario.py": "a8a69359558f0defd3b8e0a631b6a9ddd9a774bd3bb425b7dd44958fdebae183",
     "listener/src/tg_triage/gd2_section.py": "e68035c7c2cdb1fcefb7552db5198f66caa2213300e44243989ebd91c5bd6d79",
     "listener/src/tg_triage/gd2_toolbox.py": "22cb60e007b50af4ac4189364aca07f7d11a5e701a5d6fdbf1fe804faaae082d",
     "listener/src/tg_triage/gd2_transport.py": "11c128aac97ff372fc0292c62004dd76939c19c0f0a39a58ea7bb87ad28b66fe",
@@ -4471,7 +4473,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/rules/readiness.md": "ed17d39ed8b7d21f3fd0a652dbd74d82a3d38757503f1501be75b60b6ef06e8c",
     "listener/rules/examples.md": "29a7645b677ad3ca80e55f9df9ea1013cf6ecf94da1be5a00edff2706d1ecaee"
   },
-  "runtime_fingerprint": "8cd297623f63292883d63b501f11cd39936052deb38b78607c1a4b1685a3e343"
+  "runtime_fingerprint": "95538d19466655788903f3bba750484e747a147c77224ccd34629da0728a83a6"
 }
 ```
 
@@ -4514,6 +4516,7 @@ flowchart TD
 
 | Version | Ngày giờ (Asia/Saigon) | Tác giả | Thay đổi |
 |---|---|---|---|
+| v1.18.41 | 2026-12-17 | AlexChu | TG-34. Tách phiên nhân viên và kiểm giao diện cá nhân khi chưa liên kết cửa hàng. |
 | v1.18.40 | 2026-12-17 | Codex / owner AlexChu | TG-34. Kịch bản QA theo ticket và giới hạn tạo, sửa dữ liệu thử. |
 | v1.18.39 | 2026-12-17 | Codex / owner AlexChu | TG-34. Assistant chọn công cụ theo yêu cầu và khả năng thực tế cho cả ba loại ticket. |
 | v1.18.38 | 2026-12-17 | Codex / owner AlexChu | TG-34. Nối kho công cụ theo loại GĐ1 và kiểm quyền lưu chữ cho Task, Feedback trên issue gốc. |

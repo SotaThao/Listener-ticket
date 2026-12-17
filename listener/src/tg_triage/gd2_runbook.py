@@ -97,15 +97,21 @@ class CaptureRun:
         self.repo, self.number = row["repo"], row["issue_number"]
         self.run, self.job = ticket["run"], ticket["job"]
         self.action = ticket["action"]["action"]
+        self.role = "owner"
         self.steps = {}
         if self.action == "scenario":
-            from .gd2_scenario import OPS
+            from .gd2_scenario import OPS, is_staff_module
             scenario = ticket["action"]
             operations = [step["op"] for step in scenario["steps"]]
             if (not all(item in OPS for item in operations) or scenario["write"] not in ("none", "create", "edit")
                     or scenario["check"]["state"] not in ("visible", "absent")
                     or not re.fullmatch(r"[a-z0-9_-]{1,120}", scenario["module"])):
                 raise RunbookError()
+            if is_staff_module(scenario["module"]):
+                if (scenario["write"] != "none" or scenario["check"]["state"] != "visible"
+                        or not operations or not all(item == "read" for item in operations)):
+                    raise RunbookError()
+                self.role = "staff"
             self.steps = dict(module=scenario["module"], operations=operations, write=scenario["write"],
                               check=scenario["check"]["state"])
         saved = db.execute("SELECT source_sha,events FROM gd2_runbooks WHERE capture_id=?", (ident,)).fetchone()
@@ -187,7 +193,7 @@ class CaptureRun:
         step = sum(e["event"] == "started" for e in self.events) + 1
         common = dict(run_id=self.run, job_id=self.job, env="webapp", step_id=f"{step:03}",
                       call_id=secrets.token_hex(8), tool=tool)
-        self._record(dict(common, event="started", at=_utc(), args=dict(action=self.action, role="owner", **self.steps),
+        self._record(dict(common, event="started", at=_utc(), args=dict(action=self.action, role=self.role, **self.steps),
                           recovery=recovery), required=tool == _CAPTURE)
         return self._invoke(common)
 
@@ -224,7 +230,7 @@ class CaptureRun:
                            "giữ mục đối chứng hiển thị. Chỉ chạy lại với quyền còn hạn và mã lượt mới.")
         lines = [
             "# RUNBOOK.md · Evidence GĐ2", "", "## 1. Đọc nhanh", "",
-            f"- Ticket `{self.repo}#{self.number}` · Webapp · vai `owner`",
+            f"- Ticket `{self.repo}#{self.number}` · Webapp · vai `{self.role}`",
             f"- Job `{self.job}`", f"- Run `{self.run}`",
             f"- Commit Webapp đã đọc `{self.source or 'chưa xác định'}`",
             f"- Nhật ký UTC từ {started[0]['at']} đến {last['at']}",

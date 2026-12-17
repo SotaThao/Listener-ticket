@@ -317,8 +317,57 @@ const guardPath = (path, business) => {
   })
 }
 
+// Staff may inspect a personal screen only. Until a salon is approved, any
+// new link invalidates this grant, including a link to the Owner's store.
+const personalPages = new Map([
+  ['staff-dashboard-home', ['/staff']],
+  ['staff-earnings-payments', ['/staff/earnings','/staff/payments','/staff/tips','/staff/transactions']],
+  ['staff-salons', ['/staff/salons']],
+  ['staff-work-orders-calendar', ['/staff/calendar','/staff/work-orders']],
+  ['taxiq-staff', ['/staff/taxiq',...['deductions','receipts','logs','income','payouts'].map(s=>'/staff/taxiq/'+s)]]
+])
+
+function verifyStaff(name, data, pins) {
+  const match = (id, key) => must(uuid(id) && sha(JSON.stringify(id)) === pins[key].digest)
+  if (name === 'staff/businesses' || name === 'staff/link-requests') {
+    must(data.totalCount === 0 && Array.isArray(data.items) && !data.items.length)
+    return
+  }
+  match(data.id, name)
+  if (name === 'userprofile/me') {
+    must(data.hasStaffProfile === true && data.hasBusiness === false &&
+      (data.lastActiveRole == null || data.lastActiveRole === 'Staff'))
+    if (data.staffProfileId != null) match(data.staffProfileId,'staff/profile')
+  } else {
+    must(name === 'staff/profile' && data.isLocalStaff === false)
+    match(data.userProfileId,'userprofile/me')
+  }
+}
+
+function staffRead(url, view) {
+  const path = url.pathname.slice('/api/v1/'.length)
+  if (['userprofile/me','staff/profile'].includes(path)) return !url.search
+  if (path === 'staff/link-requests') {
+    if (!['staff-salons','staff-dashboard-home'].includes(view.action.module) || !view.reads.includes(url.pathname)) return false
+    const query = new URLSearchParams(url.search)
+    query.sort()
+    return ['PageNumber=1&PageSize=50&statuses=WaitingStaffAcceptance','PageNumber=1&PageSize=50'].includes(query.toString())
+  }
+  const keys = new Set()
+  for (const [key,value] of url.searchParams) {
+    const k = key.toLowerCase()
+    if (keys.has(k) || !/^(page|pagenumber|pagesize|type|status|datefrom|dateto|from|to|startdate|enddate|year|month|period|timezone|date|taxyear)$/.test(k)
+        || !/^[a-z0-9_:+. /-]{1,48}$/i.test(value)) return false
+    keys.add(k)
+  }
+  if (path === 'staff/businesses') return true
+  if (!view.reads.includes(url.pathname)) return false
+  return /^(?:staff\/(?:dashboard\/(?:statistics|summary)|payments(?:\/stats)?|tips|payouts(?:\/stats)?|reports\/income|pos\/work-orders(?:\/(?:calendar|pending-acceptance-count|entry-target))?)|taxiq\/staff\/(?:deductions|mileage|payouts\/(?:history|pending)|self-reported-incomes|tax-years|tip-ledger))$/.test(path)
+}
+
 function allowedRead(url,view,business) {
   if (url.origin !== apiOrigin || !url.href.startsWith(api)) return false
+  if (view.slot === 'staff') return staffRead(url,view)
   const path = url.pathname
   if (['/api/v1/userprofile/me','/api/v1/merchant/business'].includes(path)) return !url.search
   // Owner setup status on the dashboard uses the two exact D2 bootstrap reads.
@@ -484,12 +533,25 @@ export async function dynamicCapture(ctx,page,view,deadline,fetchRoute=(route,op
       return await response.json()
     } finally { await response.dispose() }
   }
-  const me = await request('/api/v1/userprofile/me')
-  verifyD2Binding('userprofile/me',me,view.identities)
-  const business = await request('/api/v1/merchant/business')
-  verifyD2Binding('merchant/business',business,view.identities)
-  const site = new URL(web + guardPath(view.path,business))
-  must(clean(site) && site.origin === web && !/^\/(?:staff|a)(?:\/|$)/.test(site.pathname))
+  const staff = view.slot === 'staff'
+  must(staff || view.slot == null)
+  if (staff) {
+    must(personalPages.get(action.module)?.includes(view.path) && action.write === 'none' &&
+      action.check.state === 'visible' && action.steps.every(s=>s.op === 'read') && !view.endpoint)
+    for (const name of ['userprofile/me','staff/profile','staff/businesses']) {
+      const query = name === 'staff/businesses' ? '?PageNumber=1&PageSize=1' : ''
+      verifyStaff(name,await request('/api/v1/'+name+query),view.identities)
+    }
+  }
+  let business
+  if (!staff) {
+    const me = await request('/api/v1/userprofile/me')
+    verifyD2Binding('userprofile/me',me,view.identities)
+    business = await request('/api/v1/merchant/business')
+    verifyD2Binding('merchant/business',business,view.identities)
+  }
+  const site = new URL(web + (staff ? view.path : guardPath(view.path,business)))
+  must(clean(site) && site.origin === web && (staff || !/^\/(?:staff|a)(?:\/|$)/.test(site.pathname)))
   await ctx.routeWebSocket(/.*/,ws=>ws.close())
   // Lazy chunks arrive in bursts. Hand a freed slot directly to the oldest waiter.
   const counters = new Map(), waiting = []
@@ -503,6 +565,11 @@ export async function dynamicCapture(ctx,page,view,deadline,fetchRoute=(route,op
       must(active() && !failed && !r.redirectedFrom())
       if (!clean(u) || ![web,apiOrigin].includes(u.origin)) return await deny()
       if (u.pathname === '/api/v1/userprofile/verified-status') return await deny()
+      // Block background features without treating them as data for the selected screen.
+      if (staff && u.origin === apiOrigin && r.method() === 'GET' && !view.reads.includes(u.pathname) &&
+          ['community/connect/me','staff/pos/work-orders/pending-acceptance-count','taxiq/staff/tax-years',
+            'staff/payment-methods','staff/ai-assistant/status'].includes(u.pathname.slice('/api/v1/'.length))
+            && u.pathname.startsWith('/api/v1/')) return await deny()
       if (denyD2Locally(r) && !view.reads.includes(u.pathname)) return await deny()
       must(r.frame() === page.mainFrame() && !r.serviceWorker() && r.method() === 'GET' && !r.postData())
       const read = u.origin === apiOrigin && ['xhr','fetch'].includes(r.resourceType()) && allowedRead(u,view,business)
@@ -535,8 +602,10 @@ export async function dynamicCapture(ctx,page,view,deadline,fetchRoute=(route,op
       response = await fetchRoute(route,{...options,headers})
       must(active() && response.status() === 200)
       if (read) {
-        const name = u.href.slice(api.length)
-        if (['userprofile/me','merchant/business'].includes(name))
+        const name = u.href.slice(api.length).split('?')[0]
+        if (staff && ['userprofile/me','staff/profile','staff/businesses','staff/link-requests'].includes(name))
+          verifyStaff(name,await response.json(),view.identities)
+        else if (!staff && ['userprofile/me','merchant/business'].includes(name))
           verifyD2Binding(name,await response.json(),view.identities)
       } else {
         must(sha(await response.body()) === (document?view.documentSha:view.static[u.href]))
@@ -605,7 +674,9 @@ export async function dynamicCapture(ctx,page,view,deadline,fetchRoute=(route,op
   const after = await masked(page,anchor,true,observe)
   must(same(expected,after.state) && (expected.subject || !incomplete))
   await ready()
+  if (staff) must(!incomplete && expected.subject && site.href === page.url())
   const result = pair(action,before,after)
+  if (staff) result.sample.role = 'staff'
   if (writing) result.record_sha = record
   Object.assign(result.sample,{scenario_sha:view.scenario_sha,steps:action.steps.map(s=>s.op),write:action.write})
   return result
@@ -624,8 +695,18 @@ async function run() {
   let browser
   try {
     browser=await chromium.launch({headless:true,proxy:{server:'http://127.0.0.1:17894'}})
+    let storageState = '/nexora.json'
+    if (view.slot === 'staff') {
+      // initStorage removes all Nexora keys when the web storage version is missing.
+      storageState = JSON.parse(readFileSync(storageState,'utf8'))
+      const [origin] = storageState.origins
+      must(storageState.origins.length === 1 && origin.origin === web && !storageState.cookies.length)
+      const prefix = 'nexora_active_storage_prefix'
+      must(!origin.localStorage.some(item=>item.name === prefix))
+      origin.localStorage.push({name:prefix,value:'nexora_v3_'})
+    }
     const ctx=await browser.newContext({viewport:{width:1440,height:view.captureMode === 'services-d2' ? 900 : 1080},deviceScaleFactor:1,
-      acceptDownloads:false,serviceWorkers:'block',storageState:'/nexora.json',locale:'en-US'})
+      acceptDownloads:false,serviceWorkers:'block',storageState,locale:'en-US'})
     const counters=new Map(), validated=new Set(), d2=view.captureMode==='services-d2'
     const page=await ctx.newPage()
     if(view.captureMode === 'scenario') {
