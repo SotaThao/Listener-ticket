@@ -118,14 +118,14 @@ def _scenarios(session, modules, grant, reports):
     return options
 
 
-def _scenario_request(classifier, box, packet, fields, check):
+def _scenario_request(classifier, system, packet, fields, check):
     from .gd2_scenario import OPS
     text = dict(type="string")
     step = dict(type="object", properties=dict(op=dict(type="string", enum=list(OPS)), label=text, value=text),
                 required=["op", "label", "value"], additionalProperties=False)
     goal = dict(type="object", properties=dict(label=text, state=dict(type="string", enum=["visible", "absent"])),
                 required=["label", "state"], additionalProperties=False)
-    return _ask(classifier, box.prompt("scenario"),
+    return _ask(classifier, system,
         packet, dict(fields, route=dict(type="integer"), params=dict(type="object"),
                      steps=dict(type="array", items=step, maxItems=8), check=goal,
                      write=dict(type="string", enum=["none", "create", "edit"]), previous=text), check)
@@ -237,6 +237,17 @@ def _candidates(session, check, plan, records, case, binding):
     return modules
 
 
+def _source_only(records):
+    """Explicit exclusions in the report can narrow a grant, never expand one."""
+    restriction = (r"\b(?:(?<!khong )chi (?:can )?(?:tra|xem|doc|kiem(?: tra)?|doi chieu|phan tich) "
+                   r"(?:ma nguon|source(?: code)?|code)\b|(?<!not )(?:source(?:[ -]code)?|code)[ -]only\b|"
+                   r"khong (?:can|duoc) (?:quan sat|kiem tra|mo|chay|dung|su dung|thu) "
+                   r"(?:(?:tren|bang) )?(?:man hinh|giao dien|ui|playwright|trinh duyet)\b|"
+                   r"(?:skip|avoid|(?:do not|don[’']t) (?:use|open|run)) (?:the )?(?:ui|browser|playwright)\b)")
+    return any(re.search(restriction, normalize_vi(text.casefold().replace("đừng ", "không cần ")))
+               for key, text in records if key != "object")
+
+
 def select_tool(classifier, box, binding, case, check, session, actions):
     """After source analysis, restrict followup to the same module or finish without another tool."""
     schemas = tool_schemas()
@@ -247,6 +258,11 @@ def select_tool(classifier, box, binding, case, check, session, actions):
     prior = binding.get("invocation")
     context = _context(box, binding, case, choosing=True)
     records = context["untrusted_reports"]
+    source_only = _source_only(records)
+    if source_only:
+        if prior:
+            return None
+        actions = ()
     if prior:
         _require(prior["tool"] == source["name"] and prior["case_ref"] == ref and not prior["view"],
                  "invalid_case_call")
@@ -270,14 +286,19 @@ def select_tool(classifier, box, binding, case, check, session, actions):
     packet = dict(context, case_ref=ref, tools=[tool] if prior else [source, tool], modules=modules, options=options,
                   reads=[dict(name=s["name"], required=s["parameters"]["required"]) for s in case.get("reads", [])
                          if s["name"] in ("get_module", "search_code", "read_file")])
+    if source_only:
+        packet["tools"] = [source]
+        fields["name"]["enum"] = [source["name"]]
+        fields["action"]["enum"] = [0]
     if prior:
         fields["module"]["enum"] = [1]
         fields["query"]["enum"] = [prior["query"]]
         packet["query"] = prior["query"]
+    system = box.prompt("followup" if prior else "initial", "scenario" if dynamic else "selection")
     if dynamic:
-        request = _scenario_request(classifier, box, packet, fields, check)
+        request = _scenario_request(classifier, system, packet, fields, check)
     else:
-        request = _ask(classifier, box.prompt("selection"), packet, fields, check)
+        request = _ask(classifier, system, packet, fields, check)
     index, query, number = request["module"], request["query"], request["action"]
     expected = tool["name"] if number else ("finish" if prior else source["name"])
     _require(request["name"] == expected and request["arguments"] == {"case_ref": ref}
