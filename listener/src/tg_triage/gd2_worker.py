@@ -17,7 +17,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import bug_actor, gd2_cases, gd2_runbook, gd2_toolbox
+from . import bug_actor, gd2_cases, gd2_scenario, gd2_runbook, gd2_toolbox
 from .bug_planner import plan_bug
 from .code_repro_store import V1_READY, utc_timestamp
 from .config import ConfigError, parse_gd2
@@ -449,6 +449,9 @@ class Gd2Worker:
             if not row["plan"]:
                 return True
             plan = json.loads(row["plan"])
+            if plan.get("action") == "scenario":
+                # gd2_cases.fresh has already bound the exact invocation to this grant.
+                return "dynamic" in policy
             return (plan.get("binding_digest") == json.loads(row["intake"])["binding_digest"]
                     and any(all(opt[k] == plan[k] for k in ("action", *_KEYS))
                             and opt["path"] == plan.get("source_path") for opt in self._options(policy)))
@@ -516,9 +519,8 @@ class Gd2Worker:
             if not self._fresh(conn, row, policy):
                 self.store.skip(repo, number, "stale_binding", self.clock())
                 return
-            if self._budget_used(policy) and self.store.unfinished_capture(repo, number)[1] is None:
-                return
-            if self.store.captures_since(self.clock() - 3600) >= self.cfg.max_captures_per_hour:
+            if ((self._budget_used(policy) or self._hourly_full())
+                    and self.store.unfinished_capture(repo, number)[1] is None):
                 return  # Deferred, not an attempt.
             if not self.store.begin(repo, number, limit, now):
                 return
@@ -573,6 +575,10 @@ class Gd2Worker:
                     source_sha=selected["proof"]["location"]["sha"], source_path=selected["proof"]["location"]["path"],
                     **{k: selected[k] for k in _KEYS})
 
+    def _hourly_full(self):
+        hourly = self.cfg.max_captures_per_hour
+        return hourly != "unlimited" and self.store.captures_since(self.clock() - 3600) >= hourly
+
     def _budget_used(self, policy):
         limit = policy.get("max_jobs", 1)
         if limit == "unlimited":
@@ -586,19 +592,24 @@ class Gd2Worker:
     def _capture(self, row, policy):
         repo, number = row["repo"], row["issue_number"]
         plan = json.loads(row["plan"])
-        action = {k: plan[k] for k in ("action", *_KEYS)}
+        action = plan.get("scenario") or {k: plan[k] for k in ("action", *_KEYS)}
         ident, prior = self.store.unfinished_capture(repo, number)
         if prior is not None:
+            bug_actor.need(prior["action"] == action)
             journal = CaptureRun(self.store.db, self.store.path, ident, row, prior)
             if self._readback(row, ident, prior, journal):
                 return  # An earlier start already stored its pair: never take a second one.
+            if action.get("write", "none") != "none":
+                # A lost response can follow a successful POST. Keep the reservation
+                # for reconciliation, even if the actor never reached the screenshots.
+                raise ValueError("qa_write_unconfirmed")
 
         def make(claims):  # One job per (approval, repo, issue, start): bug_actor accepts each job id once.
             return dict(approval=policy["approval"], policy=bug_actor.digest(policy),
                         job=_digest([policy["approval"], repo, number, claims]), run=secrets.token_hex(16),
                         action=action, kind="gd2", deadline=min(int(self.clock()) + 240, policy["end"]))
 
-        if self._budget_used(policy):
+        if self._budget_used(policy) or self._hourly_full():
             return
         ident, ticket, journal, request = self.store.start_capture(row, make, self.clock())
         try:
@@ -622,10 +633,13 @@ class Gd2Worker:
 
     def _store_pair(self, row, ident, ticket, journal, *, recovery=False):
         with journal.read(recovery=recovery) as call:
-            stored = self.exchange("gd2store", dict(op="read", ticket=ticket))
+            request = dict(op="read", ticket=ticket)
+            if recovery and ticket["action"]["action"] == "scenario" and self.clock() >= ticket["deadline"]:
+                request = bug_actor.upload_read(self._policy(), ticket, self.clock())
+            stored = self.exchange("gd2store", request)
             call.error = "invalid_pair"
             verdict, out = self._verify_pair(ticket, stored, journal.expected_digest)
-            outcome = {"verdict": verdict}
+            outcome = {"verdict": gd2_scenario.bug_verdict(ticket["action"], verdict)}
             if json.loads(row["intake"] or "{}").get("intent", "bug") != "bug":
                 outcome = {"observation": "visible" if verdict == "OBSERVED" else "hidden"}
             call.verified(files=out, **outcome)
@@ -643,7 +657,9 @@ class Gd2Worker:
     def _verify_pair(ticket, stored, expect):
         files = stored["files"]
         bug_actor.need(set(files) == set(NAMES) and (expect is None or bug_actor.digest(files) == expect))
-        verdict = measure_list(dict(role="owner", action=ticket["action"]["action"]), stored["sample"])
+        action = ticket["action"]
+        verdict = (gd2_scenario.measure(action, stored["sample"]) if action["action"] == "scenario"
+                   else measure_list(dict(role="owner", action=action["action"]), stored["sample"]))
         bug_actor.need(verdict in ("OBSERVED", "NOT_OBSERVED"))
         raw = {}
         for name in NAMES:

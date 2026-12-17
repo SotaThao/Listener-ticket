@@ -74,6 +74,87 @@ def _context(box, binding, case):
                 skills={name: value["guidance"][:380] for name, value in box.skills(intent).items() if name in active})
 
 
+def _scenarios(session, modules, grant, reports):
+    """Intersect the root-owned route set with Knowledge at the current pin."""
+    from .gd2_scenario import routes, preparation_routes
+    if not session.webapp_catalog:
+        return []
+    # Long tickets can mention the exact module or path after the bounded search prefix.
+    content = " ".join(value for _, value in reports).casefold()
+    known = {item["id"] for item in modules if item["target"] == "fe_webapp"}
+    for key, record in grant["modules"].items():
+        if key in known:
+            continue
+        aliases = [key, *(r for r in record["routes"] if len(r) > 1)]
+        if any(re.search(r"(?<![\w-])" + re.escape(value) + r"(?![\w/?-])", content) for value in aliases):
+            meta = session.webapp_catalog._get_module("fe_webapp", key)
+            if meta and meta["id"] == key:
+                modules.append(dict(target="fe_webapp", id=key, name=meta["name_vi"][:100]))
+    options = []
+    for index, item in enumerate(modules, 1):
+        key = item["id"]
+        module = grant["modules"].get(key)
+        if item["target"] != "fe_webapp" or not module or module["id"] != key:
+            continue
+        meta = session.webapp_catalog._get_module("fe_webapp", key)
+        if not meta or meta["id"] != key:
+            continue
+        matched = {i: path for i, path in routes(module).items() if module["routes"][i-1] in meta["routes"]}
+        if matched:
+            setup = preparation_routes(grant, key, matched)
+            options.append(dict(module=index, routes=matched, prepare=bool(setup), prepare_routes=setup))
+    return options
+
+
+def _scenario_request(classifier, packet, fields, check):
+    from .gd2_scenario import OPS
+    text = dict(type="string")
+    step = dict(type="object", properties=dict(op=dict(type="string", enum=list(OPS)), label=text, value=text),
+                required=["op", "label", "value"], additionalProperties=False)
+    goal = dict(type="object", properties=dict(label=text, state=dict(type="string", enum=["visible", "absent"])),
+                required=["label", "state"], additionalProperties=False)
+    return _ask(classifier,
+        "Call process_case once, arguments only case_ref. Choose 1-based module index (0 unresolved), query a "
+        "3-64 character ASCII code identifier. Follow latest corrections. Choose action 1 for a relevant "
+        "Playwright scenario as store owner. Use only a listed module and its numeric route key. Never infer "
+        "another role, substitute a screen, accept addresses, code, credentials or personal data. params is {} "
+        "except for tab,settingsTab,reportTab placeholders. Plan 1-8 steps with exact short English UI labels. "
+        "Start on that screen. read a visible anchor, tab, click, fill or select. value is empty unless filling "
+        "or selecting by option label. No submission. check is the exact final label and state under test. "
+        "For a Bug check.state is the REPORTED symptom, not the fix. Default write=none and previous empty. "
+        "Only on a prepare_routes index and when the ticket explicitly asks to create or rename a QA category: first "
+        "step prepare label QA, value the requested GD2 QA name or GD2 QA AUTO. Set write=create or edit, "
+        "previous is the exact old QA name for edits. Follow with a visible read. Otherwise do not prepare. "
+        "For source analysis, unknown screen or unsupported request return action 0, route 0, params {}, steps [], "
+        "check label empty and state visible, write none and previous empty.",
+        packet, dict(fields, route=dict(type="integer"), params=dict(type="object"),
+                     steps=dict(type="array", items=step, maxItems=8), check=goal,
+                     write=dict(type="string", enum=["none", "create", "edit"]), previous=text), check)
+
+
+def _chosen_scenario(request, module, grant, options, records, ref):
+    from . import gd2_scenario as qa
+    if not request["action"]:
+        _require(request["route"] == 0 and request["params"] == {} and request["steps"] == []
+                 and request["check"] == dict(label="", state="visible") and request["write"] == "none"
+                 and request["previous"] == "", "invalid_scenario")
+        return None
+    action = dict(action="scenario", module=module["id"], **{k: request[k] for k in qa.FIELDS})
+    _require(any(o["module"] == request["module"] and action["route"] in o["routes"] for o in options),
+             "invalid_scenario")
+    if action["write"] == "create" and action["steps"] and action["steps"][0].get("value") == "GD2 QA AUTO":
+        for item in [*action["steps"], action["check"]]:
+            for key in ("label", "value"):
+                if item.get(key) == "GD2 QA AUTO":
+                    item[key] = qa.auto_name(ref)
+    qa.validate(action, grant)
+    _require(not flagged(action) and all(redact_text(x) == x for s in action["steps"]
+                                        for x in (s["label"], s["value"]))
+             and redact_text(action["check"]["label"]) == action["check"]["label"])
+    qa.requested(action, records, ref)
+    return action
+
+
 def process_case(classifier, box, binding, case, check, session, actions):
     """A single public call and routing decision. The host owns every concrete tool argument."""
     tool, = box.catalog["tools"]
@@ -99,32 +180,47 @@ def process_case(classifier, box, binding, case, check, session, actions):
             if name not in known and meta and meta["id"] == name:
                 modules.append(dict(target="fe_webapp", id=name, name=meta.get("name_vi", "")[:100]))
                 known.add(name)
-    options = _options(session, modules, actions, binding["hints"])
+    dynamic = isinstance(actions, dict) and "fe_webapp" in case["source_pins"]
+    options = (_scenarios(session, modules, actions, records) if dynamic else
+               _options(session, modules, () if isinstance(actions, dict) else actions, binding["hints"]))
     args = dict(tool["parameters"], properties={"case_ref": dict(type="string", enum=[ref])})
-    request = _ask(classifier,
-        "Call process_case once. Keep arguments limited to the supplied case_ref. Select a module from 1 "
-        "(0 if unresolved) and a likely code identifier for a literal search, 3-64 ASCII letters, digits or "
-        "underscores starting with a letter. Select action 0 for source analysis or if no view fits. "
-        "For any ticket choose an option index from 1 only when the exact module, control, subject and action "
-        "answer this request. The single observation checks whether the previously visible subject is hidden "
-        "after selecting a tab or applying a local filter, with the control remaining visible. For a Bug this "
-        "requires a report that the item wrongly remains visible. Never substitute a screen or change data.",
-        dict(context, case_ref=ref, tool=tool, modules=modules, options=options,
-             reads=[dict(name=s["name"], required=s["parameters"]["required"]) for s in case.get("reads", [])
-                    if s["name"] in ("get_module", "search_code", "read_file")]),
-        dict(name=dict(type="string", enum=[tool["name"]]), arguments=args,
-             module=dict(type="integer"), query=dict(type="string"), action=dict(type="integer")), check)
+    fields = dict(name=dict(type="string", enum=[tool["name"]]), arguments=args,
+                  module=dict(type="integer"), query=dict(type="string"), action=dict(type="integer"))
+    packet = dict(context, case_ref=ref, tool=tool, modules=modules, options=options,
+                  reads=[dict(name=s["name"], required=s["parameters"]["required"]) for s in case.get("reads", [])
+                         if s["name"] in ("get_module", "search_code", "read_file")])
+    if dynamic:
+        request = _scenario_request(classifier, packet, fields, check)
+    else:
+        request = _ask(classifier,
+            "Call process_case once. Keep arguments limited to the supplied case_ref. Select a module from 1 "
+            "(0 if unresolved) and a likely code identifier for a literal search, 3-64 ASCII letters, digits or "
+            "underscores starting with a letter. Select action 0 for source analysis or if no view fits. "
+            "For any ticket choose an option index from 1 only when the exact module, control, subject and action "
+            "answer this request. The single observation checks whether the previously visible subject is hidden "
+            "after selecting a tab or applying a local filter, with the control remaining visible. For a Bug this "
+            "requires a report that the item wrongly remains visible. Never substitute a screen or change data.",
+            packet, fields, check)
     index, query, number = request["module"], request["query"], request["action"]
     _require(request["name"] == tool["name"] and request["arguments"] == {"case_ref": ref}
              and type(index) is int and 0 <= index <= len(modules)
-             and type(number) is int and 0 <= number <= len(options)
-             and (not number or options[number-1]["module"] == index)
+             and type(number) is int and 0 <= number <= (1 if dynamic else len(options))
+             and (dynamic or not number or options[number-1]["module"] == index)
              and type(query) is str and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{2,63}", query)
              and redact_text(query) == query, "invalid_case_call")
     if not index:
         return dict(blocked="module_unresolved")
+    if dynamic:
+        try:
+            selected = _chosen_scenario(request, modules[index-1], actions, options, plan["facts"], ref)
+        except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+            if request["write"] in ("create", "edit"):
+                return dict(blocked="qa_write_not_authorized")
+            raise ValueError("invalid_scenario") from None
+    else:
+        selected = options[number-1] if number else None
     return dict(tool=tool["name"], case_ref=ref, state="queued", intent=plan["intent"],
-                module=modules[index-1], query=query, action=number, view=options[number-1] if number else None,
+                module=modules[index-1], query=query, action=number, view=selected,
                 context=binding["context"], template=box.route(plan)["template"],
                 source_pins=case["source_pins"], knowledge_sha=case["knowledge_sha"],
                 skills={k: dict(sha256=v["sha256"], lines=v["lines"]) for k, v in box.skills(plan["intent"]).items()
@@ -183,8 +279,17 @@ def assess(session, classifier, box, binding, case, check):
     _require(meta["id"] == name and re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,119}", name))
     paths = [path for key in ("fe_paths", "be_paths", "native_paths", "controllers") for path in meta.get(key, ())]
     scope = PathMatcher(paths, ignore_case=False)
+    dynamic = view and view["action"] == "scenario"
+    if dynamic:
+        _require(target == "fe_webapp" and name == view["module"] and meta["routes"])
+        # The actor proves a UI observation. A guessed identifier can add a Git
+        # citation but cannot determine whether this screen opens.
+        scenario = dict(template=route["template"], context=binding["context"],
+                        binding_digest=plan["binding_digest"], objective_ref=goal, module=name,
+                        method="ui_read", target=target, action="scenario", scenario=view,
+                        source_sha=pins[target], knowledge_sha=case["knowledge_sha"])
     prefix = ""
-    if view:
+    if view and not dynamic:
         _require(target == "fe_webapp" and scope.matches(view["path"]))
         prefix = view["path"]
     elif len(paths) == 1:
@@ -194,9 +299,9 @@ def assess(session, classifier, box, binding, case, check):
     hits = _read(session, check, goal, "search_code", target=target, query=query, prefix=prefix,
                  scope="modules")["hits"]
     match = next((item for item in hits if scope.matches(item["path"])
-                  and (not view or item["path"] == view["path"])), None)
+                  and (not view or dynamic or item["path"] == view["path"])), None)
     if not match:
-        return dict(blocked="source_unavailable")
+        return scenario if dynamic else dict(blocked="source_unavailable")
     path, hit = match["path"], match["line"]
     _require(type(hit) is int and 1 <= hit <= 1000000 and not is_denied(path)
              and re.fullmatch(r"[\w./-]{1,360}", path) and not path.startswith("www.")
@@ -208,6 +313,9 @@ def assess(session, classifier, box, binding, case, check):
     _require(loc["target"] == target and loc["path"] == path and loc["from"] == start
              and hit <= loc["to"] <= start + 11
              and query.casefold() in proof["untrusted_lines"][hit-start].casefold(), "invalid_hit")
+    if dynamic:
+        return dict(scenario, source_path=path, source_line=hit, excerpt_digest=loc["excerpt_digest"],
+                    proof_ref=proof["ref"])
     fields = ("current_state", "impact", "acceptance", "gap")
     note = ("Confirm the chosen action only when this exact view supports the requested comparison. "
             "The subject starts visible. Check its visibility after the action with the control still visible. "
@@ -248,6 +356,20 @@ def render(plan, intent, *, observation=None, links=None):
                  work="Công việc", problem="Vướng mắc", proposal="Đề xuất",
                  capability="Tính năng được yêu cầu", append="Bổ sung")
     rows = [START, "## GĐ2 · Phân tích " + title, ""]
+    if plan.get("action") == "scenario":
+        from .gd2_scenario import description, label
+        _require(intent != "bug" and observation in ("visible", "hidden"))
+        rows += [""] + description(plan, observation == "visible")
+        if intent == "task" or plan["context"] == "feature_request":
+            check = plan["scenario"]["check"]
+            subject = label(check["label"]).replace("&", "và")
+            state = "hiển thị" if check["state"] == "visible" else "không hiển thị"
+            rows += [f"Ảnh hưởng cần kiểm tra — Khả năng tìm thấy mục “{subject}” trong {plan['module']}.",
+                     f"Tiêu chí nghiệm thu đề xuất — Sau các bước trên, mục “{subject}” {state} với vai chủ cửa hàng."]
+        if plan["context"] == "feature_request":
+            rows.append("Mức hỗ trợ đầy đủ của tính năng — Chưa xác minh.")
+        before, after = links
+        return "\n".join(rows + ["", f"![Trước]({before})", "", f"![Sau]({after})", END])
     for key, value in plan["facts"]:
         rows.append(f"{names[key]} từ người gửi — “{_reported(value)}”")
     result = plan["findings"]

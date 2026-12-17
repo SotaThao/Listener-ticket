@@ -6,9 +6,9 @@ area: platform
 owner: AlexChu
 created: 2026-12-13
 updated: 2026-12-17
-version: "1.0.20"
+version: "1.0.21"
 review: workflow_revision
-revision_scope: "QA-3 · Assistant chọn cách kiểm theo yêu cầu"
+revision_scope: "QA-4 · Kịch bản theo ticket và dữ liệu QA"
 approved_baseline: "1.0.0"
 approved_on: 2026-12-13
 approved_by: AlexChu
@@ -16,7 +16,7 @@ approved_by: AlexChu
 
 # Tasks GĐ2 · Luồng chung từ Telegram đến ticket
 
-**noissue · v1.0.20 · 2026-12-17 11:42 ICT · AlexChu · Đã duyệt phạm vi thử khi qua kiểm tra**
+**noissue · v1.0.21 · 2026-12-17 14:04 ICT · AlexChu · Đã duyệt phạm vi thử khi qua kiểm tra**
 
 [Master](../00-master/code-repro-runtime-noissue_master_261204_v1.0.0.md) · [Product](../01-product/code-repro-runtime-noissue_product_261204_v1.0.0.md) · [Engineering](../02-engineering/code-repro-runtime-noissue_engineering_261213_v1.0.0.md) · [QA](../03-qa/code-repro-runtime-noissue_qa_261213_v1.0.0.md) · [Plan chi tiết](../02-engineering/code-repro-runtime/plan.md)
 
@@ -31,6 +31,8 @@ GĐ1 tạo issue trước. GĐ2 giao hồ sơ đã xác thực cho Assistant. M�
 **QA-3** — Kiểm từng loại với đường tra nguồn và đường có ảnh. Thiếu quyền quan sát vẫn có thể phân tích nguồn. Kiểm bổ sung đến khi chờ biên nhận, sai nhãn, ảnh thừa và sửa ngoài phần được quản lý. Không thay quyền tài khoản bằng thông tin trong ticket. Xem Plan §8.
 
 **Hồ sơ chụp Bug trong [PR #74](https://github.com/SotaThao/Listener-ticket/pull/74)** — Khi nghiệm thu QA-2, [tra mã lượt và hai tệp nội bộ](code-repro-runtime-noissue_handoff_261216_v1.0.0.md#2-tìm-đúng-cặp-ảnh). Lần đọc lại sau mất phản hồi phải giữ mã lượt. Lần chụp mới có mã riêng. Kiểm Task, Feedback và Bug bị chặn trước bước chụp không tạo hồ sơ ảnh. Giữ quyền đăng ảnh và lưu chữ riêng cho từng luồng.
+
+**QA-4 · Đã duyệt phạm vi** — Kiểm tra kịch bản chọn từ danh mục cho Bug, Task, Feedback và phần bổ sung. Kiểm trang ngoài POS với đúng phiên, đúng cửa hàng. Thử tạo và đổi tên bằng dữ liệu giả, sai chủ, mất biên nhận, trùng tên, bản ghi chưa do QA tạo, lệnh xóa và yêu cầu gửi ra ngoài. Kiểm lại cặp ảnh đã che và khả năng đối soát trước khi triển khai. Chỉ chạy ghi dữ liệu thật khi ticket yêu cầu đúng phạm vi.
 
 ### Việc cần làm theo thứ tự
 
@@ -223,6 +225,7 @@ Owner duyệt bộ hồ sơ ngày 13/12. Rà soát độc lập phát hiện hai
 | Phiên bản | Ngày | Giờ VN | Người soạn | Thay đổi | Duyệt |
 |---|---|---|---|---|---|
 | v1.0.19 | 2026-12-17 | 11:22 | Codex · AlexChu | Bổ sung kiểm nhật ký từng lượt chụp Bug vào QA-2 của PR #74. | Chờ nghiệm thu trên bản cài |
+| v1.0.21 | 2026-12-17 | 14:04 | Codex · AlexChu | Kiểm kịch bản Webapp, quyền chuẩn bị dữ liệu và đối soát. | Duyệt thực hiện khi đạt kiểm tra |
 | v1.0.20 | 2026-12-17 | 11:42 | Codex · AlexChu | Một lượt chọn công cụ theo yêu cầu sau GĐ1. | Duyệt triển khai sau kiểm tra |
 | v1.0.18 | 2026-12-17 | 10:56 | Codex · AlexChu | Phạm vi QA-2 cho chủ đề mới. | Duyệt thử sau kiểm tra |
 | v1.0.17 | 2026-12-17 | 10:01 | Codex · AlexChu | Thay phạm vi riêng Bug bằng một lần gọi cho mọi loại ticket GĐ1. | Chưa GO |

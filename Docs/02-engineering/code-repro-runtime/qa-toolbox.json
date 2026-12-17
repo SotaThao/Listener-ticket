@@ -1,8 +1,8 @@
 {
   "schema": "gd2-qa-toolbox/2",
   "owner": "AlexChu",
-  "revision": "2.1.0",
-  "plan": "1.0.27",
+  "revision": "2.2.0",
+  "plan": "1.0.28",
   "status": "host_opt_in",
   "runtime_enabled": true,
   "tools": [
@@ -87,7 +87,39 @@
     ],
     "action_zero": "source_lookup",
     "action_index": "verified_host_option",
-    "target": "original_managed_issue"
+    "target": "original_managed_issue",
+    "scenario": {
+      "route": "catalog_index_at_current_pin",
+      "steps": [
+        "read",
+        "tab",
+        "click",
+        "fill",
+        "select",
+        "prepare"
+      ],
+      "step_count": [
+        1,
+        8
+      ],
+      "check": [
+        "visible",
+        "absent"
+      ],
+      "writes": [
+        "none",
+        "create",
+        "edit"
+      ],
+      "setup": "explicit_current_request_and_verified_owner_store_qa_record",
+      "deny": [
+        "delete",
+        "external_messages",
+        "transactions",
+        "permissions"
+      ],
+      "unknown": "reconcile_only"
+    }
   },
   "result": {
     "state": [
@@ -223,7 +255,7 @@
         "test-generator"
       ],
       "lint": "skills/test-generator/scripts/lint_test_doc.py",
-      "output": "case_with_frozen_control",
+      "output": "case_with_frozen_observation_or_source_check",
       "when": "requires_testable_observation",
       "lint_scope": "optional_offline"
     },
@@ -231,7 +263,10 @@
       "role": "observe",
       "reuse": [
         "gd2_cases.capabilities",
-        "bug_actor.browser"
+        "bug_actor.browser",
+        "gd2_scenario.validate",
+        "gd2_scenario.requested",
+        "gd2_scenario.measure"
       ],
       "browser": "listener/editor/capture.mjs",
       "skills": [
@@ -240,10 +275,11 @@
       ],
       "current_actions": [
         "select_tab",
-        "filter_local"
+        "filter_local",
+        "scenario"
       ],
       "output": "measurement_and_masked_pair",
-      "when": "authorized_ui_read"
+      "when": "authorized_ui_scenario"
     },
     {
       "role": "verify",

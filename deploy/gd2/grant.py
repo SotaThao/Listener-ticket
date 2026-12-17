@@ -43,10 +43,51 @@ def check_actions(actions):
     return actions
 
 
+def check_dynamic(grant):
+    """Install only signed-in Webapp scopes. The actor resolves and checks each selected route again."""
+    fields = {"modules", "writes", "identities", "documentSha", "static", "seeded"}
+    need(type(grant) is dict and set(grant) == fields, "invalid dynamic fields")
+    sha = re.compile(r"[0-9a-f]{64}")
+    assets = grant["static"]
+    need(type(assets) is dict and 1 <= len(assets) <= 4096 and all(
+        re.fullmatch(r"https://nexoratouch\.com/assets/[A-Za-z0-9_][\w.-]{0,179}\.(js|css|woff2?)", url)
+        and type(h) is str and sha.fullmatch(h) for url, h in assets.items())
+        and type(grant["documentSha"]) is str and sha.fullmatch(grant["documentSha"]), "invalid Webapp pins")
+    ids = grant["identities"]
+    need(type(ids) is dict and set(ids) == {"userprofile/me", "merchant/business"}
+         and all(type(v) is dict and set(v) == {"digest"} and type(v["digest"]) is str
+                 and sha.fullmatch(v["digest"]) for v in ids.values()), "both owner and store pins required")
+    modules = grant["modules"]
+    need(type(modules) is dict and 1 <= len(modules) <= 1024, "empty or oversized Webapp scope")
+    for name, spec in modules.items():
+        need(re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,119}", name)
+             and type(spec) is dict and set(spec) == {"id", "routes", "api_endpoints"}
+             and spec["id"] == name, "invalid Webapp module")
+        for field in ("routes", "api_endpoints"):
+            values = spec[field]
+            need(type(values) is list and len(values) <= 1024 and all(
+                type(v) is str and 1 <= len(v) <= 512 and not re.search(r"[\x00-\x1f\\]|//|\.\.", v)
+                and (v.startswith("/") if field == "routes" else v.startswith("GET /api/v1/")
+                     or v.startswith(("POST /api/v1/", "PUT /api/v1/"))) for v in values),
+                "invalid Webapp path list")
+    categories = "/api/v1/merchant/categories"
+    transactions = "/api/v1/merchant/transaction-categories"
+    allowed = {"pos-services-catalog": categories, "income-payout-categories": transactions}
+    need(grant["seeded"] in ([], [transactions]), "invalid pre-existing dataset")
+    need(type(grant["writes"]) is dict, "writes must be an explicit map")
+    for name, item in grant["writes"].items():
+        path = allowed.get(name)
+        need(path and name in modules and item == {"path": path}
+             and (path == categories or path in grant["seeded"])
+             and all(verb + path + tail in modules[name]["api_endpoints"]
+                     for verb, tail in (("GET ", ""), ("POST ", ""), ("PUT ", "/:id"))),
+             "unsupported or incomplete QA data operation")
+
+
 def validate(policy, actions, *, now=None):
     fields = {"approval", "start", "end", "views"}
-    need(type(policy) is dict and fields <= policy.keys() <= fields | {"max_jobs"},
-         "policy: expected approval, start, end, views and optional max_jobs")
+    need(type(policy) is dict and fields <= policy.keys() <= fields | {"max_jobs", "dynamic"},
+         "policy: expected approval, start, end, views and optional max_jobs or dynamic scope")
     need(type(policy["approval"]) is str and re.fullmatch(r"[0-9a-f]{32}", policy["approval"]),
          "approval must be 32 lowercase hex digits")
     need(type(policy["start"]) is int and type(policy["end"]) is int
@@ -59,7 +100,12 @@ def validate(policy, actions, *, now=None):
     need(type(views) is list and all(type(v) is dict and type(v.get("action")) is dict for v in views),
          "views must be a list with action objects")
     approved = [v["action"] for v in views]
-    options = [{k: v for k, v in item.items() if k != "path"} for item in check_actions(actions)]
+    if "dynamic" in policy:
+        need(views == [] and actions == [], "remove fixed actions before enabling dynamic scope")
+        check_dynamic(policy["dynamic"])
+        options = []
+    else:
+        options = [{k: v for k, v in item.items() if k != "path"} for item in check_actions(actions)]
     need(len(approved) == len(options) and all(approved.count(o) == options.count(o) == 1 for o in options),
          "expected one unique view per planner action")
     # Match the actor's canonical digest, which rejects non-finite numbers.

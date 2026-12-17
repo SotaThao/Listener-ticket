@@ -14,7 +14,7 @@ import time
 
 LOG = logging.getLogger(__name__)
 NAMES = ("01-before.png", "02-after.png")
-_ACTIONS = {"select_tab": "Chọn thẻ đã duyệt", "filter_local": "Lọc danh sách tại trình duyệt"}
+_ACTIONS = {"scenario": "Kịch bản theo ticket", "select_tab": "Chọn thẻ đã duyệt", "filter_local": "Lọc danh sách tại trình duyệt"}
 _CAPTURE, _READ = "gd2play.capture", "gd2store.read"
 
 # Temporary, worker-only recovery data. Never replay a command to repair a missing file.
@@ -97,6 +97,17 @@ class CaptureRun:
         self.repo, self.number = row["repo"], row["issue_number"]
         self.run, self.job = ticket["run"], ticket["job"]
         self.action = ticket["action"]["action"]
+        self.steps = {}
+        if self.action == "scenario":
+            from .gd2_scenario import OPS
+            scenario = ticket["action"]
+            operations = [step["op"] for step in scenario["steps"]]
+            if (not all(item in OPS for item in operations) or scenario["write"] not in ("none", "create", "edit")
+                    or scenario["check"]["state"] not in ("visible", "absent")
+                    or not re.fullmatch(r"[a-z0-9_-]{1,120}", scenario["module"])):
+                raise RunbookError()
+            self.steps = dict(module=scenario["module"], operations=operations, write=scenario["write"],
+                              check=scenario["check"]["state"])
         saved = db.execute("SELECT source_sha,events FROM gd2_runbooks WHERE capture_id=?", (ident,)).fetchone()
         if saved:
             self.source, self.events = saved[0], json.loads(saved[1])
@@ -176,7 +187,7 @@ class CaptureRun:
         step = sum(e["event"] == "started" for e in self.events) + 1
         common = dict(run_id=self.run, job_id=self.job, env="webapp", step_id=f"{step:03}",
                       call_id=secrets.token_hex(8), tool=tool)
-        self._record(dict(common, event="started", at=_utc(), args=dict(action=self.action, role="owner"),
+        self._record(dict(common, event="started", at=_utc(), args=dict(action=self.action, role="owner", **self.steps),
                           recovery=recovery), required=tool == _CAPTURE)
         return self._invoke(common)
 
@@ -204,6 +215,13 @@ class CaptureRun:
         verdict = last.get("verdict")
         observation = last.get("observation")
         state = observation or verdict or ("Đang xử lý" if last["event"] == "started" else "Chưa xác minh cặp ảnh")
+        if self.steps:
+            description = (f"Module {self.steps['module']}. Thao tác {' → '.join(self.steps['operations'])}. "
+                           f"Chuẩn bị QA {self.steps['write']}. Đối chiếu {self.steps['check']}. "
+                           "Nếu chưa có biên nhận, đối soát trước khi ghi tiếp.")
+        else:
+            description = (f"{_ACTIONS[self.action]} ({self.action}). So sánh đối tượng trước và sau khi thao tác, "
+                           "giữ mục đối chứng hiển thị. Chỉ chạy lại với quyền còn hạn và mã lượt mới.")
         lines = [
             "# RUNBOOK.md · Evidence GĐ2", "", "## 1. Đọc nhanh", "",
             f"- Ticket `{self.repo}#{self.number}` · Webapp · vai `owner`",
@@ -212,8 +230,7 @@ class CaptureRun:
             f"- Nhật ký UTC từ {started[0]['at']} đến {last['at']}",
             (f"- Quan sát **{state}**" if observation else f"- Kết quả **{state}**"), "",
             ("## 2. Quan sát" if observation else "## 2. Tái hiện"), "",
-            f"{_ACTIONS[self.action]} (`{self.action}`). So sánh đối tượng trước và sau khi thao tác, "
-            "giữ mục đối chứng hiển thị. Chỉ chạy lại với quyền còn hạn và mã lượt mới.", "",
+            description, "",
             "## 3. Agent thinking · Tóm tắt quyết định", "",
         ]
         for event in started:
@@ -237,7 +254,12 @@ class CaptureRun:
                       "## 6. Kiểm tra cặp ảnh", ""])
         if verdict or observation:
             visible = observation == "visible" if observation else verdict == "OBSERVED"
-            lines.append("Sau thao tác, đối tượng " + ("vẫn hiển thị." if visible else "đã ẩn."))
+            if verdict and self.steps.get("check") == "absent":
+                visible = not visible
+            if self.steps:
+                lines.append("Sau thao tác, đối tượng " + ("hiển thị." if visible else "không hiển thị."))
+            else:
+                lines.append("Sau thao tác, đối tượng " + ("vẫn hiển thị." if visible else "đã ẩn."))
             lines.append("")
             for name in NAMES:
                 item = last["files"][name]

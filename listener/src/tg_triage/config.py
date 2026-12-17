@@ -268,7 +268,7 @@ class Gd2Config:
     actions_path: str = ""
     poll_seconds: int = 60
     max_attempts: int = 3
-    max_captures_per_hour: int = 6
+    max_captures_per_hour: int | str = 6
     publish: bool = False
     repo: str = ""
     repo_id: int = 0
@@ -1102,7 +1102,8 @@ def parse_gd2(table):
         values[key] = _string(table, key, "gd2." + key)
     values["policy_path"] = _string(table, "policy_path", "gd2.policy_path", default=Gd2Config.policy_path)
     for key in ("poll_seconds", "max_attempts", "max_captures_per_hour"):
-        values[key] = _integer(table.get(key, getattr(Gd2Config, key)), "gd2." + key)
+        value = table.get(key, getattr(Gd2Config, key))
+        values[key] = value if key == "max_captures_per_hour" and value == "unlimited" else _integer(value, "gd2." + key)
     return Gd2Config(enabled=True, **values)
 
 

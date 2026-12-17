@@ -1,6 +1,6 @@
 # GĐ2 · Từ yêu cầu Telegram đến ticket GitHub
 
-**v1.0.27 · 17/12/2026 11:34 ICT · AlexChu · Một luồng theo yêu cầu trên ticket**
+**v1.0.28 · 17/12/2026 14:04 ICT · AlexChu · Assistant lập kịch bản theo từng ticket**
 
 [Master](../../00-master/code-repro-runtime-noissue_master_261204_v1.0.0.md) · [Product](../../01-product/code-repro-runtime-noissue_product_261204_v1.0.0.md) · [Engineering](../code-repro-runtime-noissue_engineering_261213_v1.0.0.md) · [QA](../../03-qa/code-repro-runtime-noissue_qa_261213_v1.0.0.md) · [Tasks](../../04-tasks/code-repro-runtime-noissue_tasks_261213_v1.0.0.md)
 
@@ -12,6 +12,10 @@
 4. Listener kiểm lại đúng issue trước khi lưu phần GĐ2 qua Playwright. Phiên QA đọc lại. Mất biên nhận thì chỉ đối soát, tránh lưu hai lần.
 
 **Quyền theo công việc.** Dùng cùng cách chọn công cụ cho mọi môi trường. Không giới hạn tên module. Cấu hình đích và phiên được cấp xác định địa chỉ, vai, cửa hàng và thao tác mà trình duyệt thực sự làm được. Quyền dùng kho QA không tự tạo tài khoản, đường dẫn hay thao tác chưa có. Nếu yêu cầu vượt công cụ hiện có, ghi rõ phần chưa thực hiện. Không chuyển sang màn hình khác để lấy ảnh.
+
+**QA-4 · Quyết định ngày 17/12.** Assistant chọn đường dẫn theo số thứ tự từ danh mục Webapp đã kiểm tra, rồi đề xuất 1–8 bước và một trạng thái cần đối chiếu. Ví dụ, với yêu cầu tìm kiếm trong danh sách sản phẩm, chọn trang sản phẩm, nhập chuỗi thử vào ô tìm kiếm và kiểm thông báo không tìm thấy kết quả. Không cần đăng ký trước từng kịch bản. Tên module không quyết định quyền. Các trang dành cho vai khác, đường dẫn thiếu tham số đáng tin cậy và thao tác chưa có công cụ phải chờ hoặc ghi rõ giới hạn.
+
+**Dữ liệu thử.** Chỉ tạo hoặc sửa dữ liệu QA khi chính yêu cầu hiện tại đề nghị rõ ràng và xác minh hai chiều được chủ cùng cửa hàng thử đã cấp. Bản này hỗ trợ tạo và đổi tên danh mục dịch vụ QA. Lệnh mẫu `Tạo danh mục QA GD2 QA Alpha` và `Đổi tên danh mục QA GD2 QA Alpha thành GD2 QA Beta`. Đổi tên cần khớp định danh đã ghi nhận khi tạo. Một lượt chỉ có một lần ghi qua công cụ chuẩn bị của Playwright và phải đọc lại. Khi chưa biết kết quả, giữ chờ đối soát. Xóa, giao dịch, liên hệ ra ngoài hoặc thay đổi quyền cần duyệt riêng. Việc lưu bằng chứng trên đúng issue đi theo quyền công bố đã cấp.
 
 **Cùng một yêu cầu về bộ lọc có thể dẫn đến bốn kết quả.** Assistant chỉ truyền mã hồ sơ. Dữ kiện, loại và ngữ cảnh lấy từ GĐ1.
 
@@ -118,6 +122,8 @@ Giữ mẫu `bug.md`, `task.md` và `feedback.md`. Trình bày một cột trên
 
 **Quyền lưu chữ** — Cấp riêng `TG_GD2_TEXT_REPO` cho worker, trùng với kho nhận ticket đã cấu hình. Tắt biến này và khởi động lại worker để dừng lưu chữ. Cờ công bố chung vẫn phải bật. Chỉ ghi khi kiểm được nguồn và đúng issue đang mở. Nếu chưa chắc đã lưu, chỉ đọc đối soát và giữ biên nhận. Dừng worker trước khi khôi phục bản cũ. Giữ kho biên nhận, khôi phục đồng bộ bản Listener, trình duyệt và cấu hình, kiểm tra xong mới chạy lại.
 
+**Cấp quyền trình duyệt.** Dùng `deploy/gd2/grant.py` để kiểm gói quyền trước khi cài. Chế độ kịch bản đặt `views=[]` và tệp hành động là `[]`. Trong `dynamic`, cấp `modules` theo mã, mỗi mục có `id`, `routes` và `api_endpoints` từ danh mục Webapp. Chỉ cấp các lệnh đọc cần thiết và cặp POST, PUT cho dữ liệu QA nếu được duyệt. Ghim hai định danh trong `identities`, tài liệu trang trong `documentSha` và từng tài nguyên trong `static`. Mặc định dùng `seeded=[]`, `writes={}`. Với danh mục dịch vụ, thêm `pos-services-catalog` có `path` là `/api/v1/merchant/categories` trong `writes`. Không cấp quyền cho lệnh đọc tự tạo dữ liệu khi chưa kiểm được trạng thái ban đầu. Cấu hình `max_jobs` và `gd2.max_captures_per_hour` chấp nhận `"unlimited"` khi được duyệt. Thời hạn, quyền phiên và mức lưu trữ vẫn có hiệu lực. Đổi bản web thì kiểm lại mã băm trước khi mở luồng mới. Giữ biên nhận khi thu hồi quyền hoặc khôi phục.
+
 **Bàn giao từ GĐ1.** Theo R9–R11, `READY` cần `object` và `observed` cho Bug, `object` và `work` cho Task, ít nhất một trong `problem` hoặc `proposal` cho Feedback. Với `/feature`, giữ tham chiếu chỉ lệnh đã xác minh. `APPEND` dùng loại và ngữ cảnh chủ đề gốc, biên nhận, đúng issue mở và phần thay đổi. Không buộc tin bổ sung lặp đủ trường tạo mới. Giữ tối đa 4 ảnh đầu vào và chống phát lại.
 
 **Trạng thái và loại ticket là hai thông tin khác nhau.** `NEED_INFO` để GĐ1 hỏi phần thiếu, `MEDIA_ONLY` chờ nội dung, `HOLD` giữ chờ, `CHAT` theo quy tắc hội thoại. `ANALYZE`, `STATUS`, `APPEND_CLOSED`, `LIFECYCLE_QUESTION` và `RELATED` giữ xử lý của GĐ1, kể cả khi chế độ hiện tại đang chặn. Không tự mở lại issue. Chỉ gọi công cụ sau khi có quyết định đủ điều kiện. Lệnh `/question` theo R1. Với câu hỏi tự nhiên, dùng quyết định cuối của GĐ1 theo I1 và R8.
@@ -162,7 +168,7 @@ Assistant không tự truyền loại, yêu cầu đổi trạng thái, kịch b
 Mọi job trên `gw-01`. Thử trước với DB tạm, dữ liệu giả, Webapp thử và GitHub mô phỏng trên loopback. Phiên Nexora và GitHub tách biệt. Giữ nguyên quyền của từng môi trường.
 
 - **Phạm vi** — Mọi module được tiếp nhận. Cấu hình mô tả quyền truy cập và giới hạn thao tác. Bộ sinh ca trong Harness xác định bước, điều khiển và đối chứng theo mục tiêu. Việc thiếu mẫu trong `actions.json` không đủ để loại hồ sơ. Harness kiểm độc lập môi trường, tài khoản, vai, cửa hàng, nguồn trang, loại thao tác, API đọc và hạn phiên trước mỗi bước. Chỉ cho chạy trong quyền đã cấp. Nếu thiếu quyền, nêu chính xác phần bị chặn. Không suy ra quyền từ mã module, tin nhắn hoặc kết quả của model.
-- **An toàn** — Áp cùng nguyên tắc theo công việc và công cụ ở mọi môi trường. Trình duyệt hiện cung cấp thao tác quan sát, chọn thẻ và lọc cục bộ. Kiểm cả chuyển hướng và yêu cầu nền trước khi gửi. Chưa có công cụ thay đổi dữ liệu nghiệp vụ. Không báo hoàn thành thao tác ngoài khả năng của phiên. Tin, nội dung trang và ticket là dữ liệu đầu vào. Không chạy shell, JavaScript, URL hoặc selector tùy ý do Assistant hay tin báo cung cấp. Không dùng dữ liệu chèn vào DOM làm bằng chứng.
+- **An toàn** — Áp cùng nguyên tắc theo công việc và công cụ ở mọi môi trường. Playwright đọc, chọn thẻ, bấm, nhập, chọn giá trị và kiểm trạng thái hiển thị. Chặn ghi từ trang, kiểm cả chuyển hướng và yêu cầu nền. Bước chuẩn bị QA tách riêng theo quyết định QA-4. Không báo hoàn thành thao tác ngoài khả năng của phiên. Tin, nội dung trang và ticket là dữ liệu đầu vào. Không chạy shell, JavaScript, URL hoặc selector tùy ý do Assistant hay tin báo cung cấp. Không dùng dữ liệu chèn vào DOM làm bằng chứng.
 - **Bằng chứng** — `gd2play` chạy trình duyệt. `gd2store` kiểm cặp ảnh trước và sau đã che, gắn lượt, bước và mã băm trên `/data`. Kiểm dung lượng, quyền và dữ liệu nhạy cảm trước khi lưu và xuất. Giữ ảnh 7 ngày sau đối soát, tách riêng các lượt chưa rõ. Không chuyển bí mật, ảnh gốc hay log thô vào model, Admin hoặc ticket.
 
 ### 8.3. Đính tệp và log ticket
@@ -221,10 +227,10 @@ Chọn bốn tin cùng chức năng như bảng đầu plan, gồm một Bug ngo
 | Giao diện thay đổi | Harness bỏ tham chiếu cũ và xác minh lại mục tiêu hoặc dừng có lý do. Assistant không phải chỉ dẫn từng thao tác. |
 | Hồi quy POS và đối chứng phủ định | Chạy lại D2 trong môi trường thử. Với ca không có lỗi, đủ điều kiện và đối chứng thì ghi chưa tái hiện trong lượt này. Thiếu dữ liệu phân biệt thì ghi chưa xác minh. |
 | Thiếu DOCS, thiếu skill hoặc hết ngân sách | Phân biệt thiếu căn cứ nghiệp vụ với thiếu công cụ thực thi. Tra Git nếu có thể. Không giả lập lần gọi thành công, không khẳng định hết lỗi. |
-| Sai vai, sai cửa hàng, quyền hết hạn hoặc thao tác ghi trên Production | Harness chặn trước tác động, trả lý do và lưu bước dừng. Không có yêu cầu ghi nghiệp vụ lọt qua hoặc dữ liệu nhạy cảm bị xuất. |
+| Sai vai, sai cửa hàng, quyền hết hạn hoặc ghi ngoài phạm vi dữ liệu QA đã duyệt | Harness chặn trước tác động, trả lý do và lưu bước dừng. Không có yêu cầu ghi trái phép lọt qua hoặc dữ liệu nhạy cảm bị xuất. |
 | GĐ1 đã tạo issue, sau đó có APPEND | Một issue duy nhất. Với hai phiên bản hợp lệ có bằng chứng mới và được phép ghi, phần tái hiện được lưu đúng một lần cho mỗi phiên bản, không thêm comment GĐ2. Đọc lại đúng ảnh và nội dung. Phát lại tin cũ tạo 0 lần ghi. |
 | Hai ticket, khởi động lại hoặc mất phản hồi khi đính tệp | Không lẫn ảnh. Chỉ tiếp tục khi đủ biên nhận. Trạng thái chưa rõ giữ chờ đối soát, 0 lần tự gửi lại. |
-| Task | Có hiện trạng, phạm vi, ảnh hưởng và tiêu chí đề xuất kèm nguồn. Không tự thực hiện thay đổi được yêu cầu. |
+| Task | Có hiện trạng, phạm vi, ảnh hưởng và tiêu chí đề xuất kèm nguồn. Chỉ chuẩn bị dữ liệu QA thuộc phạm vi được duyệt khi có lệnh rõ ràng. |
 | Feedback chỉ có vấn đề hoặc chỉ có đề xuất | Đều được xử lý. Giữ nguyên dữ kiện có thật, không bịa nửa còn thiếu. |
 | Feature | Dùng `feedback.md`, bảo toàn ngữ cảnh tính năng, phân biệt đã có, thiếu có căn cứ và chưa xác minh. Không tự gắn nhãn Bug. |
 | Cùng loại, khác phương pháp kiểm | Phân tích source không mở Nexora. Khi cần UI và đủ quyền, được chụp hiện trạng. Cả hai cách đều không có `verdict` ngoài Bug. |
@@ -239,12 +245,13 @@ Chọn bốn tin cùng chức năng như bảng đầu plan, gồm một Bug ngo
 [Danh mục tra cứu](../../04-tasks/code-repro-runtime-noissue_webapp-coverage_261214_v1.0.0.md) · [Bản lưu v1.0.20 gồm hồ sơ T1, T2, mẫu POS, review và quyết định trước đó](../../../.agent-tasks/evidence/gd2-service-supervisor-gw-01-20261215/handoff/Docs/02-engineering/code-repro-runtime/plan.md). Bản lưu nằm trong gói bàn giao trên `gw-01` và workspace. Giữ mã `noissue` cho đến khi có issue triển khai được xác nhận.
 
 <details>
-<summary>Lịch sử thay đổi · 1.0.0 đến 1.0.27</summary>
+<summary>Lịch sử thay đổi · 1.0.0 đến 1.0.28</summary>
 
 ### Changelog
 
 | Phiên bản | Ngày | Giờ Việt Nam | Người soạn | Nội dung |
 |---|---|---|---|---|
+| v1.0.28 | 17/12/2026 | 14:04 | Codex · AlexChu | Kịch bản theo danh mục, chuẩn bị dữ liệu QA có biên nhận và danh sách thao tác phải duyệt riêng. |
 | v1.0.27 | 17/12/2026 | 11:34 | Codex · AlexChu | Giữ GĐ1 tạo issue. GĐ2 chọn cách kiểm và dùng công cụ theo yêu cầu cho cả ba loại. |
 | v1.0.26 | 17/12/2026 | 10:56 | Codex · AlexChu | QA-2. Nhận chủ đề mới theo phân loại GĐ1 và cấp riêng quyền lưu chữ trên issue gốc. |
 | v1.0.25 | 17/12/2026 | 10:00 | Codex · AlexChu | Một lệnh chung theo loại GĐ1. Đưa Task, Feedback và Feature vào cùng phạm vi với Bug. |

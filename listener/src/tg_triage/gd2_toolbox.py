@@ -10,8 +10,8 @@ import stat
 from .config import ConfigError
 
 _DOC = "Docs/02-engineering/code-repro-runtime/"
-_CATALOG = "4b41314534a79d3a2a31ce3b09d7abc80ed300805778cfc4b4e61891f15bb53c"
-_WORKFLOW = "58fc57d5e6e5539aa2c9ab54f5c4ea1a247f40f6ea4bec9d3ddb26c0593a7df9"
+_CATALOG = "b8128570bb9d74cdccb1679ea5d82ebbcd60263fae7f031edf78966402a7f642"
+_WORKFLOW = "01a77fadc7c09561a174d42b829d69d11d6c53b162466fbf5fb403f48243fffd"
 # Only these lines are guidance. Never evaluate scripts, commands, links or other instructions.
 _GUIDANCE = {"qa-tester": (36, 38), "test-generator": (26, 27, 50, 63, 64, 69),
              "e2e-setup": (77, 78), "evidence": (42, 43, 44, 45, 46)}

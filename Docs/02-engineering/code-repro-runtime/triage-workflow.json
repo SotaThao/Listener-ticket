@@ -288,7 +288,7 @@
       }
     }
   ],
-  "revision": "1.0.18",
+  "revision": "1.0.19",
   "authority": {
     "transitions": "Listener",
     "event_source": "host_verified",
@@ -956,7 +956,39 @@
       "feedback"
     ],
     "selection": "ticket_goal_and_host_capabilities",
-    "environment": "host_bound_same_routing"
+    "environment": "host_bound_same_routing",
+    "scenario": {
+      "route": "catalog_index_at_current_pin",
+      "steps": [
+        "read",
+        "tab",
+        "click",
+        "fill",
+        "select",
+        "prepare"
+      ],
+      "step_count": [
+        1,
+        8
+      ],
+      "check": [
+        "visible",
+        "absent"
+      ],
+      "writes": [
+        "none",
+        "create",
+        "edit"
+      ],
+      "setup": "explicit_current_request_and_verified_owner_store_qa_record",
+      "deny": [
+        "delete",
+        "external_messages",
+        "transactions",
+        "permissions"
+      ],
+      "unknown": "reconcile_only"
+    }
   },
   "publication": {
     "owner": "Listener",
@@ -985,7 +1017,7 @@
     "source_only": "separate_text_permission_and_no_required_evidence_missing"
   },
   "release_scope": {
-    "plan": "1.0.27",
+    "plan": "1.0.28",
     "gd2_intents": [
       "bug",
       "task",

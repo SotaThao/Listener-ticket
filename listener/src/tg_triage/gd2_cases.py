@@ -4,7 +4,7 @@ import logging
 import re
 import secrets
 
-from . import bug_actor, gd2_assessment, gd2_intake, gd2_toolbox
+from . import bug_actor, gd2_scenario, gd2_assessment, gd2_intake, gd2_toolbox
 from .published_evidence import digest
 from .scenario_enrichment import _require
 from .scenario_plans import _digest
@@ -23,6 +23,8 @@ def capabilities(worker, conn, row):
         root = gd2_intake.root_for(conn, row["repo"], row["issue_number"], row["topic_id"],
                                    worker.config.telegram.ops_chat_id)
         gd2_intake.verify(conn, root, worker.config, worker.toolbox, policy)
+        if "dynamic" in policy:
+            return policy, policy["dynamic"]
         return policy, worker._options(policy)
     except (OSError, TypeError, ValueError, KeyError):
         return None, ()
@@ -94,7 +96,18 @@ def fresh(worker, conn, row, policy):
                     or invocation.get("policy") != bug_actor.digest(policy)):
                 return False
             view = {k: v for k, v in invocation["view"].items() if k != "module"}
-            if view not in worker._options(policy):
+            if view["action"] == "scenario":
+                view = invocation["view"]
+                if (invocation["action"] != 1 or invocation["module"]["target"] != "fe_webapp"
+                        or view["module"] != invocation["module"]["id"]):
+                    return False
+                try:
+                    gd2_scenario.validate(view, policy["dynamic"])
+                    if view["write"] != "none":
+                        gd2_scenario.original_request(conn, row["topic_id"], bound["revision"], view, ref)
+                except (KeyError, TypeError, ValueError):
+                    return False
+            elif view not in worker._options(policy):
                 return False
         elif policy is not None or invocation.get("action") != 0:
             return False
@@ -108,7 +121,10 @@ def fresh(worker, conn, row, policy):
                     or plan.get("module") != invocation["module"]["id"]
                     or plan.get("method") != ("ui_read" if invocation["action"] else "source_lookup")):
                 return False
-            if invocation["action"] and (view["path"] != plan["source_path"]
+            if invocation["action"] and view["action"] == "scenario":
+                if plan.get("action") != "scenario" or plan.get("scenario") != view or plan["target"] != "fe_webapp":
+                    return False
+            elif invocation["action"] and (view["path"] != plan["source_path"]
                     or any(plan.get(k) != v for k, v in view.items() if k != "path")):
                 return False
     if current != bound:
@@ -165,6 +181,12 @@ def plan(worker, conn, row, policy):
                 if "blocked" in receipt:
                     return receipt
                 if receipt["view"]:
+                    if receipt["view"].get("write", "none") != "none":
+                        try:
+                            gd2_scenario.original_request(conn, row["topic_id"], binding["revision"],
+                                                          receipt["view"], binding["case_ref"])
+                        except (KeyError, TypeError, ValueError):
+                            return dict(blocked="qa_write_not_authorized")
                     policy = available
                     receipt["policy"] = bug_actor.digest(policy)
             except ValueError:

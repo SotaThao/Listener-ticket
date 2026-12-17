@@ -9,7 +9,7 @@ import secrets
 import stat
 import time
 
-from . import bug_actor, editor_receipts as e
+from . import bug_actor, gd2_scenario, editor_receipts as e
 from .editor_live import NAMES, UID, _pinned, sandbox_argv
 from .editor_supervisor import UserUnits
 from .gd2_section import END, START, insert_section, split_section
@@ -163,6 +163,14 @@ def _links(assets, files):
 
 
 def _section(plan, verdict, links):
+    if plan["action"] == "scenario":
+        action = plan["scenario"]
+        e.need(verdict in ("OBSERVED", "NOT_OBSERVED"))
+        visible = (verdict == "OBSERVED") == (action["check"]["state"] == "visible")
+        rows = [START, "## GĐ2 · Kiểm tra trên Webapp", ""] + gd2_scenario.description(plan, visible)
+        before, after = links
+        return "\n".join(rows + ["", f"![Trước]({before})", "", f"![Sau]({after})", "",
+                                  f"**Đối chiếu hiện tượng báo lỗi** — {verdict}.", END])
     target, subject, control = (plan[k] for k in ("target_ref", "subject_ref", "control_ref"))
     e.need(all(_opaque(ref) for ref in (target, subject, control)))
     action = {"select_tab": "Chọn thẻ", "filter_local": "Áp dụng bộ lọc"}[plan["action"]]
@@ -240,8 +248,8 @@ class Publisher:
     def upload(self, conn, row, ticket, exchange, policy, *, check, store):
         snapshot, marker, proof = _managed(conn, row)
         plan, result = json.loads(row["plan"]), json.loads(row["result"])
-        e.need(ticket["run"] == result["run"] and ticket["job"] == result["job"]
-               and ticket["action"] == {k: plan[k] for k in ("action", "target_ref", "subject_ref", "control_ref")})
+        action = plan.get("scenario") or {k: plan[k] for k in ("action", "target_ref", "subject_ref", "control_ref")}
+        e.need(ticket["run"] == result["run"] and ticket["job"] == result["job"] and ticket["action"] == action)
         pending = row["uploads"]
         if pending is not None:
             receipt = json.loads(pending)
@@ -251,11 +259,12 @@ class Publisher:
             return receipt
         # gd2store owns the private vault. Never read a filesystem path supplied by a job.
         stored = exchange("gd2store", bug_actor.upload_read(policy, ticket, self.clock()))
-        measured = measure_list(dict(role="owner", action=plan["action"]), stored["sample"])
+        measured = (gd2_scenario.measure(action, stored["sample"]) if plan["action"] == "scenario"
+                    else measure_list(dict(role="owner", action=plan["action"]), stored["sample"]))
         extra = {}
         intent = json.loads(row["intake"] or "{}").get("intent", "bug")
         if intent == "bug":
-            e.need(measured == row["verdict"])
+            e.need(gd2_scenario.bug_verdict(action, measured) == row["verdict"])
         else:
             e.need(intent in ("task", "feedback") and "verdict" not in result
                    and measured == {"visible": "OBSERVED", "hidden": "NOT_OBSERVED"}[result["observation"]])
@@ -336,7 +345,9 @@ class Publisher:
                 section = _section(json.loads(row["plan"]), row["verdict"], links)
         snapshot, marker, proof = _managed(conn, row)
         current = self.github.read(number, min(int(self.clock()) + 300, end), files, **extra)
-        if extra:
+        dynamic = binding.get("invocation", {}).get("view") or {}
+        verify_read = extra or dynamic.get("action") == "scenario"
+        if verify_read:
             e.need(current["number"] == number and current["node"].startswith("I_")
                    and digest(current["body"]) == current["version"])
         body = current["body"]
@@ -383,7 +394,7 @@ class Publisher:
             raise
         if type(verified) is not int or verified != number:
             raise GitHubError("GĐ2 refresh not verified")
-        if extra:
+        if verify_read:
             # Independent read in a fresh browser unit after the writer and its QA page exited.
             e.need("text_intent" not in extra or text_granted(self.cfg))
             after = self.github.read(number, min(int(self.clock()) + 300, end), files, **extra)
