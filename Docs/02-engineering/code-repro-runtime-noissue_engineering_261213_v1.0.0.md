@@ -1,30 +1,30 @@
 ---
 type: doc
-title: "Engineering GĐ2 · Tích hợp luồng Bug"
+title: "Engineering GĐ2 · Tích hợp theo phân loại GĐ1"
 status: draft
 area: platform
 owner: AlexChu
 created: 2026-12-13
-updated: 2026-12-15
-version: "1.0.11"
+updated: 2026-12-17
+version: "1.0.12"
 review: workflow_revision
-revision_scope: "Bug Webapp từ Telegram đến GitHub · Feature và Feedback sau Bug · NO-GO"
+revision_scope: "Một luồng theo ba loại ticket GĐ1 và ngữ cảnh Feature · NO-GO"
 approved_baseline: "1.0.0"
 approved_on: 2026-12-13
 approved_by: AlexChu
 ---
 
-# Engineering GĐ2 · Tích hợp luồng Bug
+# Engineering GĐ2 · Tích hợp theo phân loại GĐ1
 
-**noissue · v1.0.11 · 2026-12-15 13:02 ICT · AlexChu · Chưa nghiệm thu Bug · NO-GO**
+**noissue · v1.0.12 · 2026-12-17 10:02 ICT · AlexChu · Chưa nghiệm thu luồng chung · NO-GO**
 
 [Master](../00-master/code-repro-runtime-noissue_master_261204_v1.0.0.md) · [Product](../01-product/code-repro-runtime-noissue_product_261204_v1.0.0.md) · [QA](../03-qa/code-repro-runtime-noissue_qa_261213_v1.0.0.md) · [Tasks](../04-tasks/code-repro-runtime-noissue_tasks_261213_v1.0.0.md) · [Plan chi tiết](code-repro-runtime/plan.md)
 
-Nền [Listener `4c4c33a`](https://github.com/SotaThao/Listener-ticket/blob/4c4c33a184e2275898510c642122cf169087b3c3/listener/src/tg_triage) trên `gw-01`. Chưa gắn issue hoặc PR triển khai GĐ2.
+Bản thử quy trình dùng chung đối chiếu Listener `526ba7f` trên `gw-01`. Các kết quả thử trước đây giữ nguyên phạm vi đã ghi.
 
 ## 1. Phạm vi và căn cứ
 
-**Ưu tiên Bug Webapp từ Telegram đến GitHub.** Feature và Feedback ở trạng thái **Coming soon** sau khi nghiệm thu Bug. Mọi `task`, `feedback` và đề xuất `/feature` tiếp tục theo GĐ1, không tạo thêm kịch bản hoặc lượt ghi của GĐ2. Giữ khả năng đọc hồ sơ cũ. [Plan §9](code-repro-runtime/plan.md#bug-e2e).
+**Mọi loại ticket GĐ1 dùng chung một luồng.** Với `READY` và `APPEND` hợp lệ, Assistant chỉ xác định nhu cầu và gọi `process_case(case_ref)`. Harness kiểm theo loại gốc gồm Bug, Task và Feedback. Đề xuất `/feature` giữ ngữ cảnh tính năng trong Feedback. Chỉ Bug có kết luận tái hiện. [Plan §9](code-repro-runtime/plan.md#bug-e2e).
 
 **Bản 20 đã nối thử trên một DB.** Xem §4.7 để phân biệt bộ thử và cấu hình vận hành.
 
@@ -39,10 +39,10 @@ Nền [Listener `4c4c33a`](https://github.com/SotaThao/Listener-ticket/blob/4c4c
 ```mermaid
 flowchart TD
     A["Quyết định GĐ1 và nguồn đã xác minh"] --> B["Listener kiểm loại, chủ đề và phiên bản"]
-    B -->|Bug hợp lệ| C["Assistant tạo hoặc bổ sung kịch bản"]
-    B -->|Loại khác| R["Xử lý theo GĐ1"]
+    B -->|READY hoặc APPEND hợp lệ| C["Assistant gọi process_case với mã hồ sơ"]
+    B -->|Trạng thái khác| R["Xử lý theo GĐ1"]
     B -->|Sai nguồn hoặc đích| X
-    C --> Z["Tra cứu theo nhu cầu và kiểm nguồn"]
+    C --> Z["Harness kiểm nguồn và lập kế hoạch theo loại"]
     Z --> V{"Harness kiểm phương pháp"}
     V -->|Phân tích| Y["Kiểm đầu ra theo loại và mục tiêu"]
     V -->|Cần UI và được cấp| D["gd2play và gd2store"]
@@ -65,20 +65,20 @@ Không phát triển component, CSS, icon, bản dịch hay hiệu ứng mới. 
 
 ### 2.1 Bàn giao trước, bổ sung nguồn theo nhu cầu
 
-1. Chỉ với Bug từ `READY` hoặc `APPEND` đã xác minh, tạo kế hoạch theo quyết định GĐ1 và từng mục tiêu trước khi nhận kết quả kiểm source. Giữ liên kết từ từng dữ kiện đến tin, tài liệu và ảnh thuộc đúng chủ đề.
+1. Nhận `READY` hoặc `APPEND` hợp lệ từ cả ba loại. Xác minh mã phiên, loại gốc và mục tiêu, giữ ngữ cảnh Feature khi GĐ1 có căn cứ. Không nhận loại từ lời gọi công cụ. Chỉ xét thay đổi có biên nhận khi bổ sung.
 2. Bổ sung thông tin nếu có kết quả v1 hoặc cần tra Git, DOCS. Ghim SHA khi đọc mã. Phân biệt không tìm thấy với chức năng chưa tồn tại.
 3. Mỗi mục tiêu có phương pháp, kết quả cần trả và phần chưa xác minh. Chỉ biên dịch ca giao diện khi thật sự cần. Tách bằng chứng hiện trạng khỏi kết luận tái hiện bug.
 4. Một bên duy nhất giữ quyền ghi theo chủ đề và phiên bản. Khi GĐ1 đã công bố, chỉ xét nội dung mới theo đích và quyền hiện hữu. Không chạy hai đường tạo issue.
 
 **Hợp đồng T3.M đề xuất**
 
-[Đặc tả máy đọc](code-repro-runtime/triage-workflow.json) mô tả các bước dự kiến. Ưu tiên ánh xạ tên thao tác vào skill và tool đang có. Phần hợp đồng cho loại ngoài Bug chỉ để đọc tương thích và tham khảo sau này. Không dùng tệp này như cấu hình cấp quyền.
+[Đặc tả máy đọc](code-repro-runtime/triage-workflow.json) và [danh mục công cụ](code-repro-runtime/qa-toolbox.json) dùng chung một lệnh. Dữ liệu cấu hình thử không tự cấp quyền. Tại `526ba7f`, `scenario_plans` và `render_preview` đã hỗ trợ ba mẫu. Còn phải nối các điểm giới hạn Bug trong tiếp nhận, `gd2_worker`, `bug_planner`, `validate_case` và công bố. Không dùng quyền Bug cho loại khác.
 
 | Chủ thể | Đầu vào và trách nhiệm | Đầu ra |
 |---|---|---|
 | Listener | Nhận quyết định GĐ1 và giữ thứ tự, loại, đích, nguồn, phiên bản | Kế hoạch có định danh riêng, có thể chưa có v1 |
-| Assistant | Lập nhiều kịch bản, bổ sung nguồn theo mục tiêu | Phương pháp, căn cứ, điều kiện dừng và thông tin còn thiếu |
-| Harness | Ràng buộc tham chiếu với đối tượng duy nhất từ nguồn và chính sách. Kiểm kiểu, tham số, phiên, hiệu ứng phụ và hạn mức | Kế hoạch bất biến có hash hoặc mã dừng |
+| Assistant | Xác định nhu cầu và truyền nguyên mã hồ sơ | `process_case(case_ref)` |
+| Harness | Chọn phương pháp, nạp skill, kiểm đầu vào, nguồn, vai, phiên, thao tác và giới hạn | Kế hoạch có mã băm, phân tích theo nguồn hoặc lý do dừng |
 | gd2play và gd2store | Nhận lease theo lượt. Kiểm lại quyền từng bước, lưu và đọc lại ảnh đã che | Quan sát, mã bước và biên nhận kiểm hash cùng lượt |
 | Harness và Listener | Chấm dữ liệu đã kiểm. So với lần đã công bố. Xét quyền ghi độc lập | Bản xem trước hoặc lý do giữ. Nếu được phép, biên nhận Playwright và xác minh của QA |
 
@@ -148,7 +148,7 @@ Danh sách trên chưa bao phủ khởi tạo phiên, nguồn ảnh, tài nguyê
 
 ### 3.2 Schema đề xuất và điều kiện ghi
 
-Lọc loại trước `record_ready` và `record_append` của GĐ2. Tin bổ sung dùng loại gốc đã xác minh cùng đích mở và biên nhận. Quyết định `task`, `feedback` đi tiếp theo GĐ1. Không phát lại phần đã ghi khi nhận tin bổ sung. Không bỏ các kiểm tra quyền trong đường đính tệp dùng chung.
+Với cả ba loại, kiểm quyết định trước `record_ready` và `record_append`. Tin bổ sung dùng loại gốc, đúng đích mở và biên nhận. Nếu không có lượt Code Repro trước đó, tra nguồn theo quyền hoặc ghi rõ giới hạn. Không lặp phần đã công bố. Mẫu Task và Feedback chỉ có căn cứ hiện trạng, không có trường `verdict`. Ca nguồn thuần túy không cần ảnh, ca có quan sát bắt buộc xác minh ảnh.
 
 | Bản ghi | Khóa, dữ liệu và bất biến |
 |---|---|
@@ -181,9 +181,9 @@ Lọc loại trước `record_ready` và `record_append` của GĐ2. Tin bổ su
 
 1. Tạo hoặc cập nhật kế hoạch bằng giao dịch có kiểm phiên bản. Khi có kết quả v1, gắn đúng quyết định và tối đa một hàng runtime theo quy tắc cũ. Kế hoạch thuần văn bản không tạo hàng runtime.
 2. Giành khóa ghi SQLite rồi đọc đồng hồ ngay trước cập nhật có điều kiện. Nếu phải chờ khóa hoặc lặp lại giao dịch, lấy lại thời gian. Không dùng mốc đọc trước khóa để cấp suất. Nhận ca đủ điều kiện cũ nhất, sắp theo thời điểm rồi ID. Trong một giao dịch kiểm trạng thái chờ, `now < queue_deadline`, còn suất và quyền dùng tài khoản. Sweep chỉ chốt hàng chờ khi `now >= queue_deadline`. Dùng cập nhật có điều kiện và kiểm đúng một hàng đổi. Không giữ giao dịch SQLite, khóa Pipeline hoặc suất model khi chờ browser.
-3. Một suất Nexora và một suất GitHub độc lập. Chờ cấp suất tối đa 15 phút. Khi hết hạn chờ, chốt quá hạn trước khi giải phóng ca. GĐ2 dừng ở `hold`. GĐ1 chỉ được tạo bản chữ kèm lý do nếu đủ điều kiện chuyển một quyền ghi duy nhất theo Plan §8.3. Không chuyển khi có tác động chưa rõ. Follow-up giữ APPEND, chỉ ghi nếu có thay đổi hợp lệ. Không coi quá hạn chờ là một lần chạy thật.
+3. Một suất Nexora và một suất GitHub độc lập. Chờ cấp suất tối đa 15 phút. Quá hạn thì ghi `hold` và giải phóng suất. Giữ nguyên issue và APPEND của GĐ1. Khi chưa rõ tác động, chỉ đối soát. Thời gian chờ tách khỏi thời gian chạy.
 4. Khi đã cấp suất, tính hạn tuyệt đối 5 phút gồm mọi chặng, tối đa hai lần thử lại cho lỗi nhất thời theo P01–P03. Lưu mốc UTC qua restart. Chỉ nhận lại khi chứng minh worker cũ đã dừng và lần trước an toàn để lặp. Kiểm epoch, ID, trạng thái và hạn khi nhận kết quả. Từ chối trả muộn, chốt lý do hết giờ nếu chưa đủ căn cứ. Đọc lại nội dung đã lưu khi chỉ còn chờ ghi.
-5. Xác minh hash và tệp đã lưu bền trước khi ghi kết quả cuối. Thu hồi tệp tạm chưa gắn sau khi đối chiếu. Chỉ mở tính delta, chờ ghi, tạo issue và xét board khi có quyết định hợp lệ. Không áp thời gian chờ GitHub vào 5 phút chạy Nexora. Giữ thứ tự cùng issue đến lúc xác minh hoặc dừng hợp lệ.
+5. Xác minh hash và tệp đã lưu bền trước khi ghi kết quả cuối. Thu hồi tệp tạm chưa gắn sau khi đối chiếu. Chỉ mở tính delta, chờ ghi, cập nhật mục được quản lý và xét board khi có quyết định hợp lệ. Không áp thời gian chờ GitHub vào 5 phút chạy Nexora. Giữ thứ tự cùng issue đến lúc xác minh hoặc dừng hợp lệ.
 
 ## 4. Công bố qua editor và đối soát
 
@@ -194,7 +194,7 @@ sequenceDiagram
     participant P as Playwright GitHub
     participant G as Editor GitHub
     L->>S: Đọc kết quả cuối và manifest đúng lượt
-    L->>L: Kiểm nguồn, quyền, actor, đích và thứ tự
+    L->>L: Kiểm quyền và phiên bản, mở Edit trên issue GĐ1 đã xác minh
     loop Từng tệp đã duyệt
         L->>S: Giữ chỗ trước khi chọn tệp
         L->>P: Đính tệp đúng hash trong editor
@@ -203,10 +203,10 @@ sequenceDiagram
         P-->>L: Trả URL và vị trí
         L->>S: Lưu URL đã kiểm với đúng nguồn
     end
-    L->>L: Ghép URL vào kết luận đã lưu, kiểm editor và đích
+    L->>L: Ghép kết quả theo loại và URL nếu có, so lại nội dung và đích
     L->>S: Giữ chỗ lần gửi và hash cuối
     L->>P: Gửi một lần
-    P->>G: Tạo issue hoặc comment
+    P->>G: Lưu phần thay đổi trên cùng issue
     alt Tìm được bài khớp sau khi đọc lại
         G-->>L: ID, actor, marker và nội dung
         L->>S: Chốt biên nhận và ghi trạng thái ảnh riêng
@@ -219,12 +219,12 @@ Sơ đồ mô tả lần gửi thành công và trạng thái khi mất phản h
 
 | Mốc | Điều kiện và phục hồi |
 |---|---|
-| Trước tệp | Tách cờ chạy Nexora và chính sách tệp. Kiểm actor, ID repo, visibility, issue mở hoặc nhãn khi tạo, chính sách công bố, quota, hạn và SHA. Chọn tệp đã có thể ghi ra ngoài. Dry-run không mở đường ghi |
+| Trước tệp | Tách cờ chạy Nexora và chính sách tệp. Kiểm actor, ID repo, visibility, issue gốc còn mở, mẫu và phần được phép sửa, chính sách công bố, quota, hạn và SHA. Chọn tệp đã có thể ghi ra ngoài. Dry-run không mở đường ghi |
 | Đã chọn | Dùng `setInputFiles` hoặc `filechooser` của editor. Kiểm URL thật do GitHub chèn, thứ tự, quyền xem, loại và hash theo bản gửi. Thiếu phản hồi → `ambiguous`, tìm biên nhận. Chỉ tái sử dụng URL đã khớp. Không chọn lại khi chưa rõ |
 | Tệp bị chặn chắc chắn | Tệp bắt buộc → dừng, giữ ca. Tệp tùy chọn → nêu lý do, giữ các URL đã kiểm nếu chính sách cho phép. Chỉ dùng đường chữ khi chắc chắn chưa gửi và được phép. Không gọi endpoint upload ẩn hoặc Release |
 | Trước gửi | Chung bộ định dạng preview/live, có mã nguồn và marker Evidence thích hợp. Đo lại `evidence_max_bytes` tối đa 16 KiB UTF-8 và toàn body tối đa 65.536 ký tự sau thay link. Rút gọn theo TG-34. Kiểm lại actor, đích, nhãn, nguồn, khóa và nội dung editor. Chặn cả lần bấm và yêu cầu gửi trùng |
 | Sau gửi | Đọc theo repo, loại ghi, tác giả, marker và hash. Khớp đúng một kết quả mới chốt. Mất phản hồi, trùng hoặc lệch thì giữ chỗ theo TG-24/TG-27, không tự gửi lại. Có bài đúng nhưng ảnh hỏng thì ghi lỗi ảnh riêng, không tạo bài khác |
-| APPEND và board | Giữ APPEND theo nghiệp vụ gốc. So ý nghĩa với Evidence đã công bố, gồm cả thay đổi riêng phần runtime. Kiểm issue còn mở. Mở comment khi có điểm mới, giữ nguyên mốc nếu chưa xác minh. Chỉ nâng Define do bot đặt → Todo sau xác minh Evidence và đọc lại board, không hạ hoặc ghi đè thay đổi của người dùng |
+| APPEND và board | Giữ APPEND của GĐ1. Khi nội dung có thay đổi, cập nhật đúng phần theo loại trên cùng issue mở, giữ mốc cũ nếu chưa xác minh. Chỉ Bug mới xét nâng Define do bot đặt → Todo sau khi xác minh bằng chứng và đọc lại board. Giữ thay đổi của người dùng |
 | Lịch sử | Giữ URL Release cũ, đọc v1 và v2 khi phục hồi, refresh, reformat, preflight. Dừng nếu lệch byte hoặc SHA. Đối soát hết lần giữ chỗ cũ trước chuyển đổi. Sau chuyển đổi số lần tạo hay upload Release từ Listener bằng 0 |
 
 Luật v2 cho ca đã chạy theo Master §10. Tái hiện được → Todo. Không tái hiện được → Define. Không chạy được → Define trừ logic có căn cứ xử lý hoặc phép lọc đã kiểm và kết luận Khớp hay Đã định vị có độ tin cậy từ Trung bình. Không suy loại lỗi chỉ từ tên file hoặc model. Giữ `status_target` của GĐ1 cho luồng v1.
@@ -293,16 +293,16 @@ Giới hạn đã thử là một tin văn bản, một bổ sung cùng mục ti
 
 ## 6. Bàn giao triển khai
 
-Bảng dưới là phạm vi kiểm theo thành phần khi đưa ra vận hành. Ưu tiên đường xuyên suốt tại Tasks §1. Lịch sử diễn tập nhiều loại không mở rộng đợt Bug.
+Kiểm theo thành phần bên dưới và thực hiện luồng chung tại Tasks §1. Mọi kết quả trước đây là bằng chứng riêng của phiên bản đã thử.
 
 | Gói | Đầu ra cần review | Kiểm bắt buộc |
 |---|---|---|
 | T3.C | Chính sách, migration, worker, cổng ghi chung, fixture của hai transport và hợp đồng bàn giao cho T4 | TC-01–03, 05–06, 08, 12, 18–20 trên DB tạm. Kiểm các điểm mở ghi bằng đích giả |
-| T3.M | Chỉ kích hoạt kế hoạch GĐ2 cho Bug. Giữ đường cũ của GĐ1 | TC-21–24 và TC-27–30 theo QA §6 |
+| T3.M | Một lệnh cho ba mẫu và ngữ cảnh Feature. GĐ1 tiếp tục quyết định trạng thái | TC-21–24 và TC-27–30 theo QA §6 |
 | T4.A | Sổ biên nhận cách ly | Kiểm khóa SQLite, T2.G lưu trữ và hai editor mô phỏng |
 | T4.UI | Tra cứu Admin theo từng mục tiêu | TC-31–33, T4.A và ánh xạ T4.B |
 | T4.B | Đổi toàn bộ tuyến có tệp, biên nhận, render, refresh, board, template, preflight | T2 thật, TC-04, 08–11, 13, 15–19 và không còn upload Release |
-| T5 và T5.M | Gói đã ghim, công cụ, phiên bản hợp đồng, danh sách quyền và khả năng dừng | T3.M, T4.B, T4.UI, TC-21–33 áp dụng cho Bug, P3 chung đúng SHA và wheel, GATE 0b, GO, kiểm sau bật |
+| T5 và T5.M | Gói đã ghim, phiên bản công cụ, quyền theo loại và cách dừng | T3.M, T4.B, T4.UI, TC-21–33 theo loại, P3 chung đúng SHA và wheel, GATE 0b, GO, kiểm sau bật |
 
 Phần FE và BE cùng lập bản đầu ngày 13/12. Khi thay đổi ghi rõ phần ảnh hưởng tại lịch sử dưới đây.
 
@@ -315,6 +315,7 @@ Owner đã duyệt hợp đồng v1.0.0. Cần QA xác nhận bộ đọc và v�
 
 | Phiên bản | Ngày | Giờ VN | Người soạn | Thay đổi | Duyệt |
 |---|---|---|---|---|---|
+| v1.0.12 | 2026-12-17 | 10:02 | Codex · AlexChu | Dùng process_case cho ba mẫu. Tách xác minh hiện trạng và kết luận tái hiện. | Chưa GO |
 | v1.0.11 | 2026-12-15 | 13:02 | Codex · AlexChu | Gắn biên nhận theo tin, kịch bản gốc, cặp ảnh và đối chiếu Admin trong chế độ diễn tập. | Chưa GO |
 | v1.0.10 | 2026-12-15 | 12:25 | Codex · AlexChu | Ưu tiên kết nối dọc cho một Bug, giới hạn tiếp nhận và tách kiểm cách ly khỏi triển khai dịch vụ. | Chưa GO |
 | v1.0.9 | 2026-12-15 | 11:59 | Codex · AlexChu | Kiểm UID dịch vụ với bản 19. Phân biệt cấu hình hiện tại và phiên tạm, giữ NO-GO. | Chờ duyệt |

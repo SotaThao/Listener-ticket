@@ -1,4 +1,4 @@
-// One authenticated, read-only observation for a root-pinned Webapp view.
+// One authenticated run under a root-pinned Webapp grant.
 import { chromium } from 'playwright'
 import { createHash } from 'node:crypto'
 import { readFileSync, lstatSync } from 'node:fs'
@@ -269,14 +269,356 @@ export function denyD2Locally(request) {
   return !!m && ({businesses:'locations',pos:'spin-wheel',restaurant:'access'})[m[1]] === m[2]
 }
 
+// Browser traffic is read-only. A separately authorized QA setup has exactly one
+// mutation on the same Playwright session, with identity and record readback.
+const apiOrigin = new URL(api).origin
+const categories = '/api/v1/merchant/categories', tags = '/api/v1/merchant/transaction-categories'
+const uuid = s => typeof s === 'string' && /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(s) && /[1-9a-f]/i.test(s)
+const qaName = s => typeof s === 'string' && /^GD2 QA [a-zA-Z0-9][a-zA-Z0-9 -]{0,38}$/.test(s) && s.trim() === s
+
+async function prepare(view, request) {
+  const {endpoint,action} = view, {write,previous} = action
+  const {op,label,value} = action.steps[0]
+  must([categories,tags].includes(endpoint) && view.reads.includes(endpoint) &&
+    op === 'prepare' && label === 'QA' && qaName(value) && ['create','edit'].includes(write))
+  const read = async () => {
+    const rows = await request(endpoint)
+    must(Array.isArray(rows) && rows.every(r => uuid(r.id) && typeof r.name === 'string'))
+    return rows
+  }
+  const rows = await read()
+  const matching = (items,name) => items.filter(r => r.name.trim().toLowerCase() === name.toLowerCase())
+  must(!matching(rows,value).length)
+  let id
+  if (write === 'create') {
+    must(previous === '')
+    id = await request(endpoint,'POST',{name:value})
+    must(uuid(id) && !rows.some(r => r.id === id))
+  } else {
+    const old = matching(rows,previous)
+    must(qaName(previous) && old.length === 1 && old[0].name === previous &&
+      !old[0].imageUrl && !old[0].description && sha(old[0].id) === view.previous_sha &&
+      (endpoint !== categories || (old[0].menuItemCount === 0 && old[0].bannerCount === 0)))
+    id = old[0].id
+    must(await request(endpoint + '/' + id,'PUT',{name:value}) === true)
+  }
+  const current = await read(), found = matching(current,value)
+  must(found.length === 1 && found[0].id === id && found[0].name === value &&
+    (write !== 'edit' || !matching(current,previous).length))
+  return sha(id)
+}
+
+const guardPath = (path, business) => {
+  const slug = business.slug || business.businessSlug
+  return path.replace(/:(\w+)/g, (_,key) => {
+    if (key === 'businessId') return business.id || business.businessId
+    must(['businessSlug','salonSlug'].includes(key) && typeof slug === 'string' && /^[\w-]{1,80}$/.test(slug))
+    return slug
+  })
+}
+
+function allowedRead(url,view,business) {
+  if (url.origin !== apiOrigin || !url.href.startsWith(api)) return false
+  const path = url.pathname
+  if (['/api/v1/userprofile/me','/api/v1/merchant/business'].includes(path)) return !url.search
+  // Owner setup status on the dashboard uses the two exact D2 bootstrap reads.
+  if (/^\/dashboard(?:\/|\?|$)/.test(view.path) &&
+      (url.href === api + 'merchant/services' ||
+       url.href === api + 'merchant/staff?StatusFilter=Active&PageNumber=1&PageSize=1')) return true
+  if (/^\/api\/v1\/(?:customer(?:-auth)?|authentication|pos-device|integrations|userprofile|taxiq\/admin)(?:\/|$)/i.test(path)) return false
+  if (/\/(?:gifs|ice-servers|deal-demand|forms-reports|tax-reminders|staff\/|touch(?:\/|$)|one-?qr|readers?|card-payment|public\/|auth\/|export|download|token|sso|impersonate|redirect|join|invite|claim)/i.test(path)) return false
+  for (const [key,value] of url.searchParams) {
+    if (!/^[a-zA-Z][\w.]{0,48}$/.test(key) || /(?:id|token|secret|url|key|code|session|impersonat|staff|location|business)/i.test(key) ||
+        !/^[\p{L}\p{N} .,:_+-]{0,100}$/u.test(value)) return false
+  }
+  return view.reads.some(template => {
+    if (/:((?!businessId|businessSlug|salonSlug)\w+)/.test(template)) return false
+    return path === guardPath(template,business)
+  })
+}
+
+async function target(page,step) {
+  const {op,label} = step, named = {name:label,exact:true}
+  let el
+  if (op === 'tab') el = page.getByRole('tab',named)
+  else if (op === 'click') el = page.getByRole('button',named).or(page.getByRole('menuitem',named))
+  else if (op === 'select') el = page.getByRole('combobox',named)
+  else if (op === 'fill') el = page.getByRole('searchbox',named).or(page.getByRole('textbox',named))
+    .or(page.getByPlaceholder(label,{exact:true}))
+  else {
+    must(op === 'read')
+    el = page.getByText(label,{exact:true})
+    if (!await el.filter({visible:true}).count()) el = page.getByLabel(label,{exact:true}).or(
+      page.getByPlaceholder(label,{exact:true}))
+  }
+  return el.filter({visible:true})
+}
+
+async function perform(page,step,el) {
+  const {op,value} = step
+  await el.scrollIntoViewIfNeeded({timeout:3500})
+  must(await el.count() === 1 && await el.isVisible())
+  if (op === 'read') return
+  must(await el.isEnabled() && await el.evaluate(n =>
+    !n.closest('a, [contenteditable=true], [role=alertdialog], [type=submit], [type=password]') &&
+    !(n.tagName === 'BUTTON' && n.type === 'submit' && n.form)))
+  const opts = {timeout:3000}
+  if (op === 'fill') {
+    must(await el.evaluate(n => n.matches('textarea,input[type=search],input[type=text],input:not([type])') &&
+      !/password|otp|secret|session|token|mail|phone|payment|card/i.test([n.id,n.name,n.autocomplete].join(' '))))
+    await el.fill(value,opts)
+  } else if (op === 'select') {
+    await el.selectOption({label:value},opts)
+  } else {
+    must(op === 'click' || op === 'tab')
+    await el.click(opts)
+    if (op === 'tab') must(await el.getAttribute('aria-selected') === 'true')
+    return
+  }
+  // Controlled inputs may reflect the route update asynchronously. Only read again.
+  const until = Date.now() + 2000
+  for (;;) {
+    const timeout = until - Date.now()
+    must(timeout > 0)
+    const current = op === 'fill' ? await el.inputValue({timeout}) :
+      await el.evaluate(n => n.selectedOptions.length === 1 && n.selectedOptions[0].label, null, {timeout})
+    if (current === value) return
+    await page.waitForTimeout(Math.min(50,Math.max(0,until - Date.now())))
+  }
+}
+
+// Capture the live viewport. Suppress text, generated content, all media, values
+// and backgrounds containing images. The outline marks the measured element.
+// Redact both exposed edges of the crop, verified again by the image vault.
+async function masked(page,anchor,after,observe) {
+  await anchor.scrollIntoViewIfNeeded({timeout:4000})
+  await page.evaluate(() => document.fonts.ready)
+  const inspect = async () => {
+    const state = await observe()
+    const region = await anchor.evaluate(el => {
+      const box = el.getBoundingClientRect()
+      if (box.width < 1 || box.height < 1 || innerWidth !== 1440 || innerHeight < 380 ||
+          document.querySelector('dialog[open],iframe,object,embed') ||
+          [...document.querySelectorAll('*')].some(n => n.shadowRoot)) return null
+      const path = []
+      for (let p=el; p.parentElement; p=p.parentElement)
+        path.unshift(':nth-child(' + ([...p.parentElement.children].indexOf(p)+1) + ')')
+      const x = Math.round(Math.max(0,Math.min(900,box.x+Math.min(240,box.width/2)-270)))
+      const y = Math.round(Math.max(0,Math.min(innerHeight-360,box.y+Math.min(150,box.height/2)-180)))
+      if (box.bottom <= y+18 || box.y >= y+342 || box.right <= x || box.x >= x+540) return null
+      return {selector:'html > '+path.join(' > '),clip:{x,y,width:540,height:360}}
+    })
+    must(region)
+    return {state,...region}
+  }
+  const initial = await inspect(), {state,clip,selector} = initial
+  const style = [
+    '* {transition:none!important;animation:none!important;color:transparent!important; -webkit-text-fill-color:transparent!important; text-shadow:none!important; background-image:none!important; list-style:none!important; caret-color:transparent!important; mask-image:none!important;}',
+    'img,svg,canvas,video,audio,object,embed,iframe,picture,input[type=image],input[type=file],[contenteditable],meter,progress {visibility:hidden!important}',
+    '*::before,*::after,*::marker,*::placeholder {content:none!important;color:transparent!important;-webkit-text-fill-color:transparent!important;}',
+    // Native focus rings animate outside the masked input by a pixel on Chromium.
+    'input:focus,textarea:focus,select:focus {outline:none!important;}',
+    'html::before,html::after {content:""!important;visibility:visible!important;display:block!important;position:fixed!important;left:0!important;width:100vw!important;height:18px!important;background:#1b2a41!important;z-index:2147483647!important}',
+    'html::before {top:' + clip.y + 'px!important} html::after {top:' + (clip.y+342) + 'px!important}',
+    after ? selector + ' {outline:3px solid #007ca8!important;outline-offset:2px!important}' : ''
+  ].join('\n')
+  // Geometrically cover text (including emoji), native controls and media even
+  // if the site overrides a stylesheet. Reject pseudo content and image paints.
+  const masks = [[2,2,538,16],[2,344,538,358]]
+  const controls = page.locator('input,textarea,select,option,img,svg,canvas,video,audio,object,embed,iframe,picture,[contenteditable],meter,progress')
+  const text = page.locator('xpath=//*[text()[normalize-space(.) != ""]]')
+  const mask = [text,controls].map(item => item.filter({visible:true}))
+  const shield = await page.addStyleTag({content:style})
+  try {
+    const verify = async () => {
+      must(same(initial,await inspect()) && await page.evaluate(() => {
+        for (const el of document.querySelectorAll('body, body *')) {
+          if (!el.getClientRects().length) continue
+          const css = getComputedStyle(el)
+          if (css.visibility !== 'visible') continue
+          if (css.backgroundImage !== 'none' || css.borderImageSource !== 'none' ||
+              css.maskImage !== 'none' || css.listStyleImage !== 'none') return false
+          for (const pseudo of ['::before','::after','::marker'])
+            if (!['none','normal','""'].includes(getComputedStyle(el,pseudo).content)) return false
+          if (css.webkitTextFillColor !== 'rgba(0, 0, 0, 0)' || css.textShadow !== 'none') return false
+        }
+        return true
+      }))
+    }
+    const shot = () => page.screenshot({type:'png',clip,mask,maskColor:'#1b2a41',
+      animations:'disabled',caret:'hide',scale:'css',timeout:5000})
+    await verify()
+    const data = await shot()
+    await verify()
+    must(data.length < 240000 && data.equals(await shot()))
+    await verify()
+    return {data,state,meta:{clip,mask:masks[0],masks,sha256:sha(data),size:data.length}}
+  } finally { await shield.evaluate(item => item.remove()) }
+}
+
+export async function dynamicCapture(ctx,page,view,deadline,fetchRoute=(route,opts)=>route.fetch(opts)) {
+  const {action} = view
+  must(view.captureMode === 'scenario' && action.action === 'scenario' && /^[a-f0-9]{64}$/.test(view.scenario_sha) &&
+    action.steps.length > 0 && action.steps.length <= 8 && Number.isSafeInteger(deadline))
+  const active = () => Date.now() < deadline*1000 && ctx.pages().length === 1 && !page.isClosed()
+  const local = (await ctx.storageState()).origins.find(item=>item.origin === web).localStorage
+  const keys = local.filter(item => item.name === 'nexora_v3_nexora_auth_tokens')
+  must(keys.length === 1)
+  const token = JSON.parse(keys[0].value).accessToken
+  must(typeof token === 'string' && token.length && !/\s/.test(token))
+  const authorization = 'Bearer ' + token
+  const options = {maxRedirects:0,maxRetries:0,timeout:10000}
+  let spent = false, failed = false, incomplete = false, inflight = 0
+  const request = async (path,method='GET',data) => {
+    const writing = method !== 'GET'
+    must(active() && !failed && !inflight && (!writing || !spent))
+    if (writing) spent = true // No retry even after a timeout or ambiguous response.
+    const url = apiOrigin + path
+    const headers = {authorization,accept:'application/json'}
+    if (writing) headers['content-type'] = 'application/json'
+    const req = {url:()=>url,method:()=>method,postData:()=>data?JSON.stringify(data):null,headers:()=>headers}
+    const response = await fetchRoute({request:()=>req,fetch:opts=>ctx.request.fetch(url,opts)},
+      {...options,method,headers,...(data?{data}:{})})
+    try {
+      must(response.status() === (method === 'POST' ? 201 : 200) && active())
+      return await response.json()
+    } finally { await response.dispose() }
+  }
+  const me = await request('/api/v1/userprofile/me')
+  verifyD2Binding('userprofile/me',me,view.identities)
+  const business = await request('/api/v1/merchant/business')
+  verifyD2Binding('merchant/business',business,view.identities)
+  const site = new URL(web + guardPath(view.path,business))
+  must(clean(site) && site.origin === web && !/^\/(?:staff|a)(?:\/|$)/.test(site.pathname))
+  await ctx.routeWebSocket(/.*/,ws=>ws.close())
+  // Lazy chunks arrive in bursts. Hand a freed slot directly to the oldest waiter.
+  const counters = new Map(), waiting = []
+  let available = 5
+  await ctx.route('**/*', async route => {
+    const r = route.request(), u = new URL(r.url())
+    const deny = () => route.abort('blockedbyclient').catch(()=>{})
+    let response, reserved = false
+    inflight++
+    try {
+      must(active() && !failed && !r.redirectedFrom())
+      if (!clean(u) || ![web,apiOrigin].includes(u.origin)) return await deny()
+      if (u.pathname === '/api/v1/userprofile/verified-status') return await deny()
+      if (denyD2Locally(r) && !view.reads.includes(u.pathname)) return await deny()
+      must(r.frame() === page.mainFrame() && !r.serviceWorker() && r.method() === 'GET' && !r.postData())
+      const read = u.origin === apiOrigin && ['xhr','fetch'].includes(r.resourceType()) && allowedRead(u,view,business)
+      const asset = u.origin === web && !u.search && /^\/assets\/[a-zA-Z0-9_.-]+\.(?:css|js|woff2?)$/.test(u.pathname)
+        && Object.hasOwn(view.static,u.href)
+      const document = r.isNavigationRequest() && u.href === site.href && r.resourceType() === 'document'
+      if (!(asset || read || document)) {
+        if (u.origin === apiOrigin && ['xhr','fetch'].includes(r.resourceType())) {
+          // An aborted business read may produce a false empty state.
+          must(!view.reads.includes(u.pathname) && !u.pathname.startsWith(tags))
+          incomplete = true
+        }
+        must(!r.isNavigationRequest() && !['script','stylesheet'].includes(r.resourceType()))
+        return await deny()
+      }
+      const count = 1+(counters.get(u.href)||0)
+      counters.set(u.href,count)
+      must(count <= (document?2:8) && counters.size <= 2000)
+      const headers = {'accept-encoding':'identity'}
+      if (read) {
+        const initial = r.headers()
+        must(initial.authorization === authorization && !Object.keys(initial).some(k =>
+          /^x-(?:impersonation|business|location|tenant|merchant|staff)/i.test(k)))
+        Object.assign(headers,{authorization,origin:web,accept:'application/json'})
+      }
+      if (available > 0) available--
+      else await new Promise(resolve => waiting.push(resolve))
+      reserved = true
+      must(active() && !failed)
+      response = await fetchRoute(route,{...options,headers})
+      must(active() && response.status() === 200)
+      if (read) {
+        const name = u.href.slice(api.length)
+        if (['userprofile/me','merchant/business'].includes(name))
+          verifyD2Binding(name,await response.json(),view.identities)
+      } else {
+        must(sha(await response.body()) === (document?view.documentSha:view.static[u.href]))
+      }
+      await route.fulfill({response})
+    } catch {
+      failed = true
+      await deny()
+    } finally {
+      try { await response?.dispose().catch(()=>{}) }
+      finally {
+        inflight--
+        if (reserved) {
+          const next = waiting.shift()
+          if (next) next()
+          else available++
+        }
+      }
+    }
+  })
+  const ready = async () => {
+    for (let i=0; i<35 && inflight; i++) await page.waitForTimeout(65)
+    const u = new URL(page.url())
+    must(active() && !failed && !inflight && clean(u) && u.origin === site.origin && u.pathname === site.pathname &&
+      !await page.locator('[aria-busy=true]:visible,[role=alertdialog]:visible,[role=alert]:visible,input[type=password]:visible').count())
+  }
+  const settle = async () => {
+    await page.waitForTimeout(350)
+    await page.waitForLoadState('networkidle',{timeout:9000})
+    for (let i=0; i<30 && inflight; i++) await page.waitForTimeout(100)
+    await ready()
+  }
+  const observe = async () => {
+    await ready()
+    const item = await target(page,{op:'read',label:action.check.label})
+    const count = await item.count()
+    must(count <= 1)
+    return {ready:true,subject:count === 1}
+  }
+  const open = async () => {
+    await page.goto(site.href,{waitUntil:'domcontentloaded',timeout:20000})
+    await settle()
+    must(page.url() === site.href && await page.locator('body').evaluate(n=>!!n.innerText.trim()))
+  }
+  await open()
+  const writing = action.write !== 'none'
+  const first = writing ? page.locator('body') : await target(page,action.steps[0])
+  const before = await masked(page,first,false,observe)
+  let record
+  if (writing) {
+    record = await prepare(view,request)
+    await open()
+  }
+  let last
+  for (const step of action.steps.slice(Number(writing))) {
+    await ready()
+    last = await target(page,step)
+    await perform(page,step,last)
+    await settle()
+  }
+  const expected = await observe()
+  const anchor = expected.subject ? await target(page,{op:'read',label:action.check.label}) : last
+  // A missing target only means absence when a separate, stable UI anchor
+  // remains in view. A failed load or an unverified write never gets a verdict.
+  must(anchor && await anchor.count() === 1 && await anchor.isVisible() && spent === writing)
+  const after = await masked(page,anchor,true,observe)
+  must(same(expected,after.state) && (expected.subject || !incomplete))
+  await ready()
+  const result = pair(action,before,after)
+  if (writing) result.record_sha = record
+  Object.assign(result.sample,{scenario_sha:view.scenario_sha,steps:action.steps.map(s=>s.op),write:action.write})
+  return result
+}
+
 async function run() {
   const {deadline,view}=JSON.parse(readFileSync(0,'utf8'))
   must(hostname()==='gw-01' && process.getuid()===966 && Object.keys(networkInterfaces()).every(k=>k==='lo'))
   const st=lstatSync('/nexora.json')
   must(st.isFile() && st.uid===966 && (st.mode&0o777)===0o600 && st.size<=1048576 && st.nlink===1)
   const site=new URL(web+view.path)
-  must(clean(site) && site.origin===web && site.pathname.startsWith('/dashboard/') && !site.search &&
-       site.href===web+view.path && lstatSync('/nexora.sock').isSocket())
+  must(clean(site) && site.origin===web && site.href===web+view.path && lstatSync('/nexora.sock').isSocket())
+  if (view.captureMode !== 'scenario') must(site.pathname.startsWith('/dashboard/') && !site.search)
   const relay=createServer(c=>{const p=connect('/nexora.sock');c.on('error',()=>p.destroy());p.on('error',()=>c.destroy());c.pipe(p).pipe(c)})
   await new Promise((ok,no)=>relay.once('error',no).listen(17894,'127.0.0.1',ok))
   let browser
@@ -286,6 +628,10 @@ async function run() {
       acceptDownloads:false,serviceWorkers:'block',storageState:'/nexora.json',locale:'en-US'})
     const counters=new Map(), validated=new Set(), d2=view.captureMode==='services-d2'
     const page=await ctx.newPage()
+    if(view.captureMode === 'scenario') {
+      process.stdout.write(JSON.stringify(await dynamicCapture(ctx,page,view,deadline)))
+      return
+    }
     if(d2) must(view.path==='/dashboard/pos/settings/services' && same(view.reads,endpoints) &&
       /^[a-f0-9]{64}$/.test(view.documentSha))
     let inflight=0, failed=false

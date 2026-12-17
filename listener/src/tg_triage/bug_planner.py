@@ -34,16 +34,16 @@ def _proof(value, pins, method):
 
 
 def plan_bug(session, classifier, *, actor, actions, allowed_refs, authorize,
-             append_text=None, max_bytes=24000):
+             append_text=None, max_bytes=24000, guidance=None):
     """Return a proposal only. No raw provider or source errors reach the logs."""
     try:
         return _plan(session, classifier, actor, deepcopy(actions), frozenset(allowed_refs),
-                     authorize, append_text, max_bytes)
+                     authorize, append_text, max_bytes, guidance)
     except Exception:
         raise ValueError("bug_plan_unverified") from None
 
 
-def _plan(session, classifier, actor, actions, refs, authorize, append_text, max_bytes):
+def _plan(session, classifier, actor, actions, refs, authorize, append_text, max_bytes, guidance):
     _require(type(max_bytes) is int and max_bytes > 0)
     catalog = getattr(session, "webapp_catalog", None)
     _require(_opaque(actor) and type(actions) in (tuple, list)
@@ -134,6 +134,8 @@ def _plan(session, classifier, actor, actions, refs, authorize, append_text, max
                    gd1_hints=(case.get("v1") or {}).get("module_hints", []),
                    docs=doc, source_sha=pins[_TARGET])
 
+    if guidance:
+        context["qa_guidance"] = {key: value["guidance"] for key, value in guidance.items()}
     if tester:
         context["test_generator"] = redact_text(tester["guidance"])
 

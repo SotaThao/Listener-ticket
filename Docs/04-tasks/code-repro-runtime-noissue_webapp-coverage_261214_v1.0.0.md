@@ -1,8 +1,8 @@
 # GĐ2 · Tiêu chí vận hành và danh mục tra cứu Webapp
 
-**v1.0.3 · 15/12/2026 12:25 ICT · AlexChu · Đề xuất · NO-GO**
+**v1.0.4 · 17/12/2026 10:02 ICT · AlexChu · Đề xuất · NO-GO**
 
-**Ưu tiên Bug Webapp từ Telegram đến GitHub.** Feature và Feedback ở trạng thái **Coming soon** sau khi nghiệm thu Bug. Mọi `task`, `feedback` và đề xuất `/feature` tiếp tục theo GĐ1, không tạo thêm kịch bản hoặc lượt ghi của GĐ2. Giữ khả năng đọc hồ sơ cũ. Danh mục 95 mã phục vụ tra cứu. Phạm vi Bug bao gồm mọi module Webapp theo quyền. Đo tiến độ theo yêu cầu từ tin đến ticket. Không cần kiểm lần lượt từng mã hoặc từng vai.
+**Mọi loại ticket GĐ1 dùng chung một luồng.** Với `READY` và `APPEND` hợp lệ, Assistant chỉ xác định nhu cầu và gọi `process_case(case_ref)`. Harness kiểm theo loại gốc gồm Bug, Task và Feedback. Đề xuất `/feature` giữ ngữ cảnh tính năng trong Feedback. Chỉ Bug có kết luận tái hiện. Danh mục 95 mã dùng để tra cứu. Đo tiến độ theo hồ sơ, không yêu cầu thử từng tổ hợp module và vai.
 
 | Mục | Chứng cứ cần có | Trạng thái đề xuất |
 |---|---|---|
@@ -12,7 +12,7 @@
 | TC-24 | Nhiều job chung DB, dừng đột ngột, chặn dùng chéo | Chưa nghiệm thu |
 | TC-25 | Kiểm đích, một lần gửi, mất phản hồi, đối soát theo thao tác | Chưa nghiệm thu |
 | TC-26 | Diễn tập trước GO và đối chiếu gói sau GO | Chưa nghiệm thu |
-| TC-27 | Chỉ quyết định Bug hợp lệ vào GĐ2, kiểm hồi quy các tuyến GĐ1 | Chưa nghiệm thu |
+| TC-27 | Ba loại hợp lệ và ngữ cảnh Feature cùng qua một lệnh, đúng mẫu và quyền | Chưa nghiệm thu |
 | TC-28 | Nhiều mục tiêu và nhiều chủ đề | Chưa nghiệm thu |
 | TC-29 | Bổ sung và chống phát lại | Chưa nghiệm thu |
 | TC-30 | Phân biệt khảo sát và thực thi | Chưa nghiệm thu |
@@ -126,6 +126,7 @@ Nguồn là danh mục GĐ1 và bản nháp đối chiếu 95 mã lưu trên gw-
 
 | Phiên bản | Ngày | Giờ VN | Người soạn | Nội dung |
 |---|---|---|---|---|
+| v1.0.4 | 17/12/2026 | 10:02 | Codex · AlexChu | Đối chiếu độ phủ theo loại gốc và phương pháp kiểm. |
 | v1.0.3 | 15/12/2026 | 12:25 | Codex · AlexChu | Ưu tiên Bug từ tin đến ticket. Giữ 95 mã cho tra cứu. |
 | v1.0.2 | 15/12/2026 | 00:12 | Codex · AlexChu | Bổ sung tiêu chí tiếp nhận mọi loại GĐ1 và xử lý nhiều mục tiêu. |
 | v1.0.1 | 14/12/2026 | 23:58 | Codex · AlexChu | Đổi thành tiêu chí theo luồng và danh mục tham khảo. |

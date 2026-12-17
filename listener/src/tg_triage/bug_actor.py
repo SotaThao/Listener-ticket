@@ -55,6 +55,10 @@ def checked(policy, ticket):
     need(re.fullmatch(r"[0-9a-f]{32}", ticket["run"]) and re.fullmatch(r"[0-9a-f]{64}", ticket["job"]))
     need(type(ticket["deadline"]) is int and policy["start"] <= time.time() < ticket["deadline"] <= policy["end"])
     action = ticket["action"]
+    if action.get("action") == "scenario":
+        from .gd2_scenario import view as scenario_view
+        need(ticket["kind"] == "gd2")
+        return scenario_view(policy["dynamic"], action)
     need(set(action) == {"action", "target_ref", "subject_ref", "control_ref"} and
          action["action"] in ("select_tab", "filter_local"))
     view, = [v for v in policy["views"] if v["action"] == action]
@@ -126,14 +130,43 @@ def browser(ticket, view):
     return json.loads(result.stdout, object_pairs_hook=_pairs)
 
 
+def _qa_receipt(folder, view, name):
+    # Existing private claim directory. No business IDs, record names or tokens on disk.
+    return folder / ("qa-" + digest([view["identities"], view["endpoint"], name]))
+
+
+def _run_browser(folder, ticket, view):
+    action = ticket["action"]
+    if action.get("write", "none") == "none":
+        return browser(ticket, view)
+    if action["write"] == "edit":
+        from .bug_vault import regular
+        previous = regular(_qa_receipt(folder, view, action["previous"])).decode("ascii")
+        need(re.fullmatch(r"[a-f0-9]{64}", previous))
+        view = dict(view, previous_sha=previous)
+    path = _qa_receipt(folder, view, action["steps"][0]["value"])
+    need(not os.path.lexists(path))
+    capture = browser(ticket, view)
+    record = capture.pop("record_sha")
+    need(re.fullmatch(r"[a-f0-9]{64}", record) and record == view.get("previous_sha", record))
+    with path.open("xb") as out:
+        os.fchmod(out.fileno(), 0o600)
+        out.write(record.encode("ascii"))
+        out.flush()
+        os.fsync(out.fileno())
+    sync(folder)
+    return capture
+
+
 def handle(name, uid, packet, policy):
     ticket = packet["ticket"]
     view = checked(policy, ticket)
     op = packet["op"]
     if name == "gd2play":
         need(uid == 994 and ticket["kind"] == "gd2" and op == "capture" and set(packet) == {"ticket", "op"})
-        claim(Path("/var/lib/gd2play/claims"), ticket, policy)
-        capture = browser(ticket, view)
+        claims = Path("/var/lib/gd2play/claims")
+        claim(claims, ticket, policy)
+        capture = _run_browser(claims, ticket, view)
         checked(policy, ticket)
         need(set(capture) == {"sample", "files", "frames"})
         result = exchange("gd2store", dict(op="put", ticket=ticket, capture=capture))
