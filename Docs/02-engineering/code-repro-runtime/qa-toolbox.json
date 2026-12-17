@@ -1,14 +1,32 @@
 {
   "schema": "gd2-qa-toolbox/2",
   "owner": "AlexChu",
-  "revision": "2.2.0",
-  "plan": "1.0.28",
+  "revision": "2.3.0",
+  "plan": "1.0.29",
   "status": "host_opt_in",
   "runtime_enabled": true,
   "tools": [
     {
       "name": "process_case",
-      "description": "Dùng case_ref của ticket GĐ1. Chọn module và từ khóa để tra nguồn. Chỉ chọn thao tác quan sát khi phù hợp với yêu cầu. Listener giữ quyền cập nhật issue gốc.",
+      "description": "Kiểm giao diện trong phạm vi đã cấp cho case_ref.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "case_ref": {
+            "type": "string",
+            "pattern": "^case_[a-f0-9]{32}$",
+            "maxLength": 37
+          }
+        },
+        "required": [
+          "case_ref"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "code_repro",
+      "description": "Đọc và đối chiếu mã tại phiên bản đã xác minh cho case_ref.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -119,7 +137,8 @@
         "permissions"
       ],
       "unknown": "reconcile_only"
-    }
+    },
+    "source_tool": "code_repro"
   },
   "result": {
     "state": [
@@ -164,7 +183,17 @@
     "snapshot_manifest": "receipts/SKILLS.sha256",
     "snapshot_manifest_sha256": "37fcd52be58f3f8bba1edd8426e59e53f29ad5a05fd981b07ea6f4a72c50538b",
     "load": "verify_hash_then_load_scoped_guidance",
-    "execute_skill_text": false
+    "execute_skill_text": false,
+    "instructions": {
+      "business": {
+        "path": "receipts/TG-34.md",
+        "sha256": "2a7bbb245c9ec414d899fd30b8d46175c2c46932c44240d201a45ddf10bf238c"
+      },
+      "role": {
+        "path": "listener/assistant/gd2-qa.md",
+        "sha256": "a099b18aa92b857d7eebfe99b74d0baded47ca499f9ca6e6600cf1e20b8f8049"
+      }
+    }
   },
   "skills": [
     {

@@ -143,7 +143,8 @@ def fresh(worker, conn, row, policy):
     limits = worker.toolbox.workflow["limits"]
     if not invocation:
         return row["state"] == "queued" and worker.clock() < row["created_at"] + 60 * limits["max_queue_minutes"]
-    if invocation["case_ref"] != ref or invocation["tool"] != "process_case":
+    expected_tool = "process_case" if invocation.get("view") else "code_repro"
+    if invocation["case_ref"] != ref or invocation["tool"] != expected_tool:
         return False
     if row["edit_sha"] is None and worker.clock() >= invocation["started_at"] + limits["run_seconds"]:
         return False

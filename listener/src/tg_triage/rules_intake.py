@@ -3050,7 +3050,7 @@ def _append_batch_group(pipeline,topic,members,decision,proofs,document_reads,*,
 
 def _finish_append(pipeline, authority, topic, members):
     if (pipeline.config.mode == 'live' and pipeline.config.code_repro.enabled
-            and getattr(pipeline, "bug_live", None) is None):
+            and not pipeline.rules_pending.gd2_repro and getattr(pipeline, "bug_live", None) is None):
         pipeline.rules_pending.finish_append(
             authority.chat_id, authority.message_id, topic,
             repro_sources=tuple((member.chat_id, member.message_id) for member in members),

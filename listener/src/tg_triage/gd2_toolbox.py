@@ -10,8 +10,8 @@ import stat
 from .config import ConfigError
 
 _DOC = "Docs/02-engineering/code-repro-runtime/"
-_CATALOG = "b8128570bb9d74cdccb1679ea5d82ebbcd60263fae7f031edf78966402a7f642"
-_WORKFLOW = "01a77fadc7c09561a174d42b829d69d11d6c53b162466fbf5fb403f48243fffd"
+_CATALOG = "a0d7a84b4b28e95f13c1d114f6824246756abf69d6d10d8c7e7556e75104ed5c"
+_WORKFLOW = "060cc6307523eb3c02351b84271c6164b64c816216c7c00df52f4cbdaf11c244"
 # Only these lines are guidance. Never evaluate scripts, commands, links or other instructions.
 _GUIDANCE = {"qa-tester": (36, 38), "test-generator": (26, 27, 50, 63, 64, 69),
              "e2e-setup": (77, 78), "evidence": (42, 43, 44, 45, 46)}
@@ -51,6 +51,7 @@ class Toolbox:
     catalog: dict
     workflow: dict
     guidance: dict
+    instructions: str
     digest: str = _CATALOG
 
     def route(self, plan):
@@ -96,6 +97,11 @@ def load():
             lines = files[f"skills/{name}/SKILL.md"].splitlines()
             guidance[name] = dict(sha256=skill["sha256"], lines=list(_GUIDANCE[name]),
                                   guidance="\n".join(lines[i - 1] for i in _GUIDANCE[name]))
-        return Toolbox(int(os.environ["TG_GD2_TOOLBOX_SINCE"]), catalog, workflow, guidance)
+        # Only these two approved Markdown fragments are system instructions.
+        # Reports, source excerpts and skill data always stay in the user packet.
+        docs = assets["instructions"]
+        instructions = "\n\n".join(_read(root, docs[key]["path"], docs[key]["sha256"]).strip()
+                                    for key in ("role", "business"))
+        return Toolbox(int(os.environ["TG_GD2_TOOLBOX_SINCE"]), catalog, workflow, guidance, instructions)
     except (OSError, KeyError, ValueError, IndexError):
         raise ConfigError("gd2 toolbox unavailable or unverified") from None

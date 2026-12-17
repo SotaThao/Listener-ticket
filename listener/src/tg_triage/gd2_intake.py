@@ -53,19 +53,24 @@ def root_for(conn, repo, number, topic, ops):
     return root
 
 
-def _creation(conn, root, repo, snapshot, policy):
-    """GĐ1 parks Bug/Task. Feedback can finish directly with no Code Repro job."""
+def _creation(conn, root, repo, snapshot, policy, initial):
+    """A recorded direct handoff is distinct from a missing legacy receipt."""
+    direct = initial.get("source_stage") == "gd2"
     items = conn.execute("""SELECT * FROM rules_creation_intents WHERE topic_id=?
         OR (source_chat_id=? AND anchor_message_id=?) OR case_key=? OR group_key=? LIMIT 2""",
         (root["topic_id"], root["chat_id"], root["source_message_id"], root["case_key"], root["group_key"])).fetchall()
     if not items:
-        # A direct source-only ticket must have no trace of a parked creation.
-        _check(root["type"] in ("task", "feedback") and not conn.execute("""
+        _check(direct or root["type"] in ("task", "feedback"))
+        if policy is not None and root["type"] == "bug":
+            _check(all(policy["start"] <= datetime.fromisoformat(root[field]).timestamp() < policy["end"]
+                       for field in ("received_at", "recorded_at", "github_called_at")))
+        _check(not conn.execute("""
             SELECT 1 FROM rules_creation_sources WHERE chat_id=? AND message_id=?
             UNION ALL SELECT 1 FROM code_repro_runs r JOIN code_repro_jobs j USING(job_id)
               WHERE j.kind='create' AND r.repo=? COLLATE NOCASE AND r.issue_number=? LIMIT 1""",
             (root["chat_id"], root["source_message_id"], repo, root["issue_number"])).fetchone())
         return None, []
+    _check(not direct)
     item, = items
     _check(item["state"] == "done" and item["write_kind"] == "create"
            and item["topic_id"] == root["topic_id"] and item["repo"].casefold() == repo.casefold()
@@ -143,9 +148,9 @@ def verify(conn, root, config, box, policy):
            and set(snapshot["owned_labels"]) == {intent, "triage", "source:telegram"}
            and root["source_message_id"] in snapshot["source_ids"]
            and re.fullmatch(r"[0-9a-f]{64}", snapshot["body_sha"]))
-    creation, hints = _creation(conn, root, repo, snapshot, policy)
     plans = list(_plans(conn, root["topic_id"]))
     initial, head = plans[0], plans[-1]
+    creation, hints = _creation(conn, root, repo, snapshot, policy, initial)
     _check(initial["state"] == "READY" and initial["intent"] == intent
            and initial["decision_ref"] == _ref("decision", root["decision_id"]))
     box.route(head)

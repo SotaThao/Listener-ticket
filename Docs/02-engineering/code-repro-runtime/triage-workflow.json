@@ -65,7 +65,7 @@
       "state": "invoke",
       "actor": "Agent",
       "tool": "process_case",
-      "purpose": "Assistant gọi process_case theo loại GĐ1. Cùng lượt, Assistant chọn module, từ khóa và thao tác từ khả năng đã xác thực. Chỉ Listener được ghi kết quả trên issue gốc.",
+      "purpose": "TG-34",
       "on": {
         "accepted": "plan",
         "duplicate": "done",
@@ -73,7 +73,8 @@
         "stale": "hold",
         "denied": "hold",
         "uncertain": "reconcile"
-      }
+      },
+      "source_tool": "code_repro"
     },
     {
       "state": "plan",
@@ -288,7 +289,7 @@
       }
     }
   ],
-  "revision": "1.0.19",
+  "revision": "1.0.20",
   "authority": {
     "transitions": "Listener",
     "event_source": "host_verified",
@@ -305,7 +306,8 @@
     "unknown_side_effect": "reconcile",
     "on_unmatched_origin": "hold",
     "allowed_agent_tools": [
-      "process_case"
+      "process_case",
+      "code_repro"
     ],
     "module_required": false,
     "prebuilt_case_required": false,
@@ -685,6 +687,18 @@
         "evidence_refs"
       ],
       "conditional": "verdict_only_for_bug"
+    },
+    "code_repro": {
+      "inputs": [
+        "case_ref"
+      ],
+      "returns": [
+        "state",
+        "assessment_ref",
+        "evidence_refs",
+        "reason"
+      ],
+      "access": "read_only_pinned_source"
     }
   },
   "binding_scope": {

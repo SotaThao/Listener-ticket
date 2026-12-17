@@ -35,6 +35,7 @@ def _key(message):
 
 def should_park(pipeline, decision):
     return (pipeline.config.code_repro.enabled and pipeline.config.mode in ('dry-run', 'live')
+            and not pipeline.rules_pending.gd2_repro
             and decision.state == 'READY'
             and decision.intent in ('bug', 'task'))
 

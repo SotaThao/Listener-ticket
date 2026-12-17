@@ -28,7 +28,11 @@ DECIDE_VERIFICATION = (
     'scripts/pr2-assistant-acceptance.py',
     'scripts/router_usage.py',
 )
+TOOLBOX = 'Docs/02-engineering/code-repro-runtime/'
 CODE_REPRO_VERIFICATION = (
+    TOOLBOX + 'qa-toolbox.json',
+    TOOLBOX + 'triage-workflow.json',
+    'listener/assistant/gd2-qa.md',
     'deploy/codegraph-sync/check_projection.py',
     'deploy/codegraph-sync/tg-triage-code-sync.service.d/90-codegraph.conf',
     'deploy/codegraph-sync/tg-triage-codegraph-index.service.d/90-codegraph.conf',
@@ -122,6 +126,25 @@ def inventory_paths(root):
         paths.update(p.relative_to(root).as_posix() for p in (root / folder).glob(pattern) if p.is_file())
     return sorted(paths)
 
+def gd2_instructions(root, text):
+    """Build the two trusted prompt assets without passing the full Business DOCS to a model."""
+    start, end = '<!-- gd2-business -->', '<!-- /gd2-business -->'
+    if text.count(start) != 1 or text.count(end) != 1 or not text.index(start) < text.index(end):
+        raise PolicyError('expected a single TG-34 business excerpt')
+    excerpt = text.split(start)[1].split(end)[0].strip().encode('utf-8')
+    role = 'listener/assistant/gd2-qa.md'
+    files = {'receipts/TG-34.md': excerpt, role: local_path(root, role).read_text(encoding='utf-8').encode()}
+    try:
+        catalog = json.loads(local_path(root, TOOLBOX + 'qa-toolbox.json').read_text(encoding='utf-8'))
+        assets = catalog['assets']['instructions']
+        for key, name in (('role', role), ('business', 'receipts/TG-34.md')):
+            if not files[name] or assets[key] != dict(path=name, sha256=hashlib.sha256(files[name]).hexdigest()):
+                raise PolicyError('GĐ2 instruction digest mismatch for ' + key)
+    except (ValueError, KeyError, TypeError) as error:
+        raise PolicyError('invalid GĐ2 instructions') from error
+    return files
+
+
 def check(root, policy=POLICY):
     root = Path(root).resolve()
     doc = local_path(root, policy)
@@ -142,6 +165,7 @@ def check(root, policy=POLICY):
         raise PolicyError('expected contiguous rule headings TG-01..TG-34 in order')
     if ids != RULE_IDS:
         raise PolicyError('expected contiguous trace rules TG-01..TG-34 in order')
+    gd2_instructions(root, text)
     cache = {}
     for rule in rules:
         for kind in ('code', 'tests'):

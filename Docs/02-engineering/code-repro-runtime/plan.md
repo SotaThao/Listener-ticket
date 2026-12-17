@@ -1,13 +1,13 @@
 # GĐ2 · Từ yêu cầu Telegram đến ticket GitHub
 
-**v1.0.28 · 17/12/2026 14:04 ICT · AlexChu · Assistant lập kịch bản theo từng ticket**
+**v1.0.29 · 17/12/2026 17:42 ICT · AlexChu · Assistant lập kịch bản theo từng ticket**
 
 [Master](../../00-master/code-repro-runtime-noissue_master_261204_v1.0.0.md) · [Product](../../01-product/code-repro-runtime-noissue_product_261204_v1.0.0.md) · [Engineering](../code-repro-runtime-noissue_engineering_261213_v1.0.0.md) · [QA](../../03-qa/code-repro-runtime-noissue_qa_261213_v1.0.0.md) · [Tasks](../../04-tasks/code-repro-runtime-noissue_tasks_261213_v1.0.0.md)
 
 **GĐ1 phân loại và ghi issue. GĐ2 giao cho Assistant chọn công cụ. Listener lưu kết quả trên chính issue đó.**
 
 1. GĐ1 giữ quyết định, nội dung gốc, loại, chủ đề và biên nhận GitHub. Chỉ nhận `READY` hoặc `APPEND` hợp lệ. Giữ nguyên ngữ cảnh đề xuất tính năng khi GĐ1 ghi nhận `/feature`.
-2. Assistant gọi `process_case(case_ref)`. Trong cùng lượt, Assistant chọn module, từ khóa và cách kiểm theo yêu cầu. [Kho công cụ](qa-toolbox.json) cung cấp bốn skill và các thao tác khả dụng. [Hợp đồng](triage-workflow.json) ràng buộc yêu cầu với phiên bản và issue gốc.
+2. Assistant gọi `code_repro(case_ref)` để tra cứu mã hoặc `process_case(case_ref)` để kiểm giao diện. Trong cùng lượt, Assistant chọn module, từ khóa và cách kiểm theo yêu cầu. [Kho công cụ](qa-toolbox.json) cung cấp bốn skill và các thao tác khả dụng. [Hợp đồng](triage-workflow.json) ràng buộc yêu cầu với phiên bản và issue gốc.
 3. Harness tra nguồn đã ghim, xác nhận dòng mã và thực hiện quan sát khi thích hợp. Bug, Task và Feedback đều có thể dùng Playwright và ảnh đã che. Nếu chỉ kiểm được nguồn, kết quả phải nêu phần chưa quan sát. Chỉ Bug có kết luận tái hiện khi đủ bằng chứng.
 4. Listener kiểm lại đúng issue trước khi lưu phần GĐ2 qua Playwright. Phiên QA đọc lại. Mất biên nhận thì chỉ đối soát, tránh lưu hai lần.
 
@@ -72,7 +72,7 @@ flowchart TD
     A["Tin Telegram"] --> B{"GĐ1 xác nhận READY hoặc APPEND có thay đổi?"}
     B -->|Không| C["Giữ tuyến GĐ1"]
     B -->|Có| D["Listener cấp mã hồ sơ theo phiên bản"]
-    D --> E["Assistant xác định nhu cầu và gọi process_case"]
+    D --> E["Assistant chọn kiểm mã hoặc giao diện"]
     E --> F{"Harness xác minh mã hồ sơ và quyền"}
     F -->|Đã nhận| G["Trả biên nhận hiện có"]
     F -->|Từ chối| H["Ghi lý do và dừng"]
@@ -117,6 +117,11 @@ Giữ mẫu `bug.md`, `task.md` và `feedback.md`. Trình bày một cột trên
 <a id="qa-tester"></a>
 
 ### 8.1. Kho công cụ và cách gọi
+
+**Chuyển Code Repro sang GĐ2.** Khi Listener chạy live với GĐ2 và kho đã cấu hình, READY đi thẳng tới bước ghi issue. APPEND chỉ ghi nhận phiên bản bổ sung khi đã có biên nhận. Giữ nguyên hàng đợi cũ để phục hồi. Worker kiểm lại nguồn, quyền và phiên bản trước khi gọi công cụ. Lượt tra cứu chỉ đọc dùng Git đã ghim và không cấp quyền trình duyệt.
+
+Gói triển khai chứa đoạn nghiệp vụ giữa hai mốc `gd2-business` trong [TG-34](../../01-product/telegram-triage-noissue_business_261015_v1.0.0.md#tg-34--kiểm-mã-và-xử-lý-ticket-theo-phân-loại-gđ1) và [vai QA](../../../listener/assistant/gd2-qa.md). Đối chiếu mã băm theo danh mục trước khi nạp. Khi thay đổi hướng dẫn, cập nhật cả danh mục lẫn mã băm trong bộ nạp và triển khai đồng bộ với worker đã dừng. Giữ nguyên mốc tiếp nhận và kiểm hàng đợi trước khi đổi phiên bản.
+
 
 **Cách bật trên gw-01** — Cấp cùng đường dẫn tuyệt đối `TG_GD2_TOOLBOX_ROOT` và mốc UTC tính bằng giây `TG_GD2_TOOLBOX_SINCE` cho Listener và worker. Mốc xét theo tin gốc. Giữ nguyên mốc qua các lần khởi động lại. Worker kiểm mã băm danh mục, hợp đồng, danh sách tệp và nội dung trước khi nhận việc. Chỉ nạp các dòng hướng dẫn đã chọn. Không thực thi tệp lệnh trong gói skill.
 

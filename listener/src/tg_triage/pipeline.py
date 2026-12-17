@@ -320,6 +320,10 @@ class Pipeline:
             record_plans = (config.mode == "live" and config.code_repro.enabled
                             and getattr(config, "gd2_raw", {}).get("enabled") is True)
             self.rules_pending = RulesPendingStore(store, scenario_plans=scenario_plans or record_plans)
+            # Only this live, all-intent backend owns new source checks. The legacy worker
+            # remains available to settle previously claimed creates and follow-ups.
+            self.rules_pending.gd2_repro = (record_plans and gd2_toolbox.configured()
+                                            and bug_trial is None and bug_live is None)
             self.rules_pending.bug_only = (bug_trial is not None or bug_live is not None
                                            or (record_plans and not gd2_toolbox.configured()))
             if self.rules_pending.unresolved_ambiguity():
@@ -1094,7 +1098,11 @@ class Pipeline:
         self.store.finish(first, replace(result, decision="classifying"))
         try:
             found = AttachmentResult()
-            if self.store.count_recent_issues() < self.config.max_issues_per_hour:
+            # Direct Bug/Task creation inherits the same original-media grant as the
+            # parked path. Moving the analysis must never add a new attachment destination.
+            restricted = (self.rules_pending is not None and self.rules_pending.gd2_repro
+                          and plan.rule_id in ("R9", "R10") and not self.creation_source_evidence_allowed)
+            if not restricted and self.store.count_recent_issues() < self.config.max_issues_per_hour:
                 # Images go first so the issue can embed their URLs (12.8).
                 found = self._images(plan.key, plan.evidence_messages or plan.messages, live=True,document_reads=plan.document_reads)
             trusted = (plan.clarify is None or plan.action != "needs_human" or plan.typed)

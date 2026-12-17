@@ -316,7 +316,7 @@ class Publisher:
             result = json.loads(row["result"])
             e.need(text_granted(self.cfg) and self.cfg.repo == row["repo"] and row["state"] == "planned"
                    and binding["repo_id"] == self.cfg.repo_id and binding["actor"] == self.cfg.actor
-                   and binding["invocation"]["tool"] == "process_case"
+                   and binding["invocation"]["tool"] == "code_repro"
                    and binding["invocation"]["case_ref"] == binding["case_ref"]
                    and plan["binding_digest"] == binding["binding_digest"]
                    and result["state"] == "completed" and "verdict" not in result
