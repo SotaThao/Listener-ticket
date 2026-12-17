@@ -317,8 +317,7 @@ const guardPath = (path, business) => {
   })
 }
 
-// Staff may inspect a personal screen only. Until a salon is approved, any
-// new link invalidates this grant, including a link to the Owner's store.
+// Staff sessions are separate. A linked grant pins exactly one active salon.
 const personalPages = new Map([
   ['staff-dashboard-home', ['/staff']],
   ['staff-earnings-payments', ['/staff/earnings','/staff/payments','/staff/tips','/staff/transactions']],
@@ -327,8 +326,22 @@ const personalPages = new Map([
   ['taxiq-staff', ['/staff/taxiq',...['deductions','receipts','logs','income','payouts'].map(s=>'/staff/taxiq/'+s)]]
 ])
 
-function verifyStaff(name, data, pins) {
+export function verifyStaff(name, data, pins, businessPin) {
   const match = (id, key) => must(uuid(id) && sha(JSON.stringify(id)) === pins[key].digest)
+  if (name === 'staff/businesses' && businessPin !== undefined) {
+    must(data.totalCount === 1 && Array.isArray(data.items) && data.items.length === 1)
+    const [link] = data.items
+    must(link.linkStatus === 1 && link.role === 0 && uuid(link.businessId) &&
+      sha(JSON.stringify(link.businessId)) === businessPin)
+    return link.businessId
+  }
+  if (name === 'staff/link-requests' && businessPin && data.totalCount === 1) {
+    must(Array.isArray(data.items) && data.items.length === 1)
+    const [request] = data.items
+    must(request.status === 'Active' && request.businessRole === 'Staff' && uuid(request.businessId) &&
+      sha(JSON.stringify(request.businessId)) === businessPin)
+    return
+  }
   if (name === 'staff/businesses' || name === 'staff/link-requests') {
     must(data.totalCount === 0 && Array.isArray(data.items) && !data.items.length)
     return
@@ -344,13 +357,35 @@ function verifyStaff(name, data, pins) {
   }
 }
 
+function scheduleRead(path, url, view) {
+  const match = /^staff\/pos\/([^/]+)\/schedule\/(calendar|today|requests)$/.exec(path)
+  if (!match || !uuid(match[1]) || sha(JSON.stringify(match[1])) !== view.staffBusiness) return false
+  if (view.action.module !== 'staff-work-orders-calendar' || view.path !== '/staff/calendar') return false
+  if (match[2] === 'today') return !url.search
+  if (match[2] === 'requests') return !url.search
+  return /^\?from=\d{4}-\d{2}-\d{2}&to=\d{4}-\d{2}-\d{2}$/.test(url.search)
+}
+
 function staffRead(url, view) {
   const path = url.pathname.slice('/api/v1/'.length)
   if (['userprofile/me','staff/profile'].includes(path)) return !url.search
+  if (scheduleRead(path,url,view)) return true
+  if (path === 'staff/pos/work-orders' || path === 'staff/pos/work-orders/calendar') {
+    if (view.action.module !== 'staff-work-orders-calendar' || !view.reads.includes(url.pathname)) return false
+    const q = url.searchParams
+    const id = q.get('businessId')
+    if (!uuid(id) || sha(JSON.stringify(id)) !== view.staffBusiness || q.getAll('businessId').length !== 1 ||
+        q.getAll('date').length !== 1 || !/^\d{4}-\d{2}-\d{2}$/.test(q.get('date'))) return false
+    const statuses = q.getAll('status')
+    return [...q.keys()].every(k => ['businessId','date','status'].includes(k)) &&
+      (!statuses.length || (path === 'staff/pos/work-orders' && statuses.length <= 12 &&
+        statuses.every(value => /^[A-Za-z0-9_]{1,32}$/.test(value))))
+  }
   if (path === 'staff/link-requests') {
     if (!['staff-salons','staff-dashboard-home'].includes(view.action.module) || !view.reads.includes(url.pathname)) return false
     const query = new URLSearchParams(url.search)
     query.sort()
+    if (view.staffBusiness && query.toString() === 'PageNumber=1&PageSize=50&statuses=active') return true
     return ['PageNumber=1&PageSize=50&statuses=WaitingStaffAcceptance','PageNumber=1&PageSize=50'].includes(query.toString())
   }
   const keys = new Set()
@@ -362,10 +397,10 @@ function staffRead(url, view) {
   }
   if (path === 'staff/businesses') return true
   if (!view.reads.includes(url.pathname)) return false
-  return /^(?:staff\/(?:dashboard\/(?:statistics|summary)|payments(?:\/stats)?|tips|payouts(?:\/stats)?|reports\/income|pos\/work-orders(?:\/(?:calendar|pending-acceptance-count|entry-target))?)|taxiq\/staff\/(?:deductions|mileage|payouts\/(?:history|pending)|self-reported-incomes|tax-years|tip-ledger))$/.test(path)
+  return /^(?:staff\/(?:dashboard\/(?:statistics|summary)|payments(?:\/stats)?|tips|payouts(?:\/stats)?|reports\/income|pos\/work-orders\/pending-acceptance-count)|taxiq\/staff\/(?:deductions|mileage|payouts\/(?:history|pending)|self-reported-incomes|tax-years|tip-ledger))$/.test(path)
 }
 
-function allowedRead(url,view,business) {
+export function allowedRead(url,view,business) {
   if (url.origin !== apiOrigin || !url.href.startsWith(api)) return false
   if (view.slot === 'staff') return staffRead(url,view)
   const path = url.pathname
@@ -534,14 +569,17 @@ export async function dynamicCapture(ctx,page,view,deadline,fetchRoute=(route,op
     } finally { await response.dispose() }
   }
   const staff = view.slot === 'staff'
-  must(staff || view.slot == null)
+  must(staff || (view.slot == null && view.staffBusiness === undefined))
+  let salon
+  const membership = async () => verifyStaff('staff/businesses',
+    await request('/api/v1/staff/businesses?PageNumber=1&PageSize=1'),view.identities,view.staffBusiness)
   if (staff) {
     must(personalPages.get(action.module)?.includes(view.path) && action.write === 'none' &&
       action.check.state === 'visible' && action.steps.every(s=>s.op === 'read') && !view.endpoint)
-    for (const name of ['userprofile/me','staff/profile','staff/businesses']) {
-      const query = name === 'staff/businesses' ? '?PageNumber=1&PageSize=1' : ''
-      verifyStaff(name,await request('/api/v1/'+name+query),view.identities)
+    for (const name of ['userprofile/me','staff/profile']) {
+      verifyStaff(name,await request('/api/v1/'+name),view.identities)
     }
+    salon = await membership()
   }
   let business
   if (!staff) {
@@ -550,7 +588,9 @@ export async function dynamicCapture(ctx,page,view,deadline,fetchRoute=(route,op
     business = await request('/api/v1/merchant/business')
     verifyD2Binding('merchant/business',business,view.identities)
   }
-  const site = new URL(web + (staff ? view.path : guardPath(view.path,business)))
+  // Use only the account's verified business ID. Never follow a ticket-supplied detail link.
+  const staffPath = salon && view.path === '/staff/work-orders' ? view.path + '/' + salon : view.path
+  const site = new URL(web + (staff ? staffPath : guardPath(view.path,business)))
   must(clean(site) && site.origin === web && (staff || !/^\/(?:staff|a)(?:\/|$)/.test(site.pathname)))
   await ctx.routeWebSocket(/.*/,ws=>ws.close())
   // Lazy chunks arrive in bursts. Hand a freed slot directly to the oldest waiter.
@@ -565,6 +605,15 @@ export async function dynamicCapture(ctx,page,view,deadline,fetchRoute=(route,op
       must(active() && !failed && !r.redirectedFrom())
       if (!clean(u) || ![web,apiOrigin].includes(u.origin)) return await deny()
       if (u.pathname === '/api/v1/userprofile/verified-status') return await deny()
+      if (salon && u.origin === apiOrigin && r.method() === 'GET' &&
+          /^\/api\/v1\/staff\/clock\/[a-f0-9-]{36}\/status$/i.test(u.pathname)) return await deny()
+      if (salon && u.origin === apiOrigin && r.method() === 'GET' && view.path !== '/staff/calendar' &&
+          u.pathname === '/api/v1/staff/pos/'+salon+'/schedule/today') return await deny()
+      if (salon && u.origin === apiOrigin && r.method() === 'GET' && [
+        '/api/v1/staff/beeps/active', '/api/v1/merchant/pos/'+salon+'/access',
+        '/api/v1/merchant/restaurant/'+salon+'/access',
+        '/api/v1/merchant/restaurant/'+salon+'/cameras/access/me'
+      ].includes(u.pathname)) return await deny()
       // Block background features without treating them as data for the selected screen.
       if (staff && u.origin === apiOrigin && r.method() === 'GET' && !view.reads.includes(u.pathname) &&
           ['community/connect/me','staff/pos/work-orders/pending-acceptance-count','taxiq/staff/tax-years',
@@ -604,7 +653,7 @@ export async function dynamicCapture(ctx,page,view,deadline,fetchRoute=(route,op
       if (read) {
         const name = u.href.slice(api.length).split('?')[0]
         if (staff && ['userprofile/me','staff/profile','staff/businesses','staff/link-requests'].includes(name))
-          verifyStaff(name,await response.json(),view.identities)
+          verifyStaff(name,await response.json(),view.identities,view.staffBusiness)
         else if (!staff && ['userprofile/me','merchant/business'].includes(name))
           verifyD2Binding(name,await response.json(),view.identities)
       } else {
@@ -626,6 +675,12 @@ export async function dynamicCapture(ctx,page,view,deadline,fetchRoute=(route,op
       }
     }
   })
+  const atTarget = () => {
+    const u = new URL(page.url())
+    if (u.href === site.href) return true
+    return !!salon && view.path === '/staff/work-orders' && clean(u) && u.origin === site.origin &&
+      u.pathname === site.pathname && /^\?date=\d{4}-\d{2}-\d{2}&status=(assigned|all|in-service|completed)$/.test(u.search)
+  }
   const ready = async () => {
     for (let i=0; i<35 && inflight; i++) await page.waitForTimeout(65)
     const u = new URL(page.url())
@@ -648,7 +703,7 @@ export async function dynamicCapture(ctx,page,view,deadline,fetchRoute=(route,op
   const open = async () => {
     await page.goto(site.href,{waitUntil:'domcontentloaded',timeout:20000})
     await settle()
-    must(page.url() === site.href && await page.locator('body').evaluate(n=>!!n.innerText.trim()))
+    must(atTarget() && await page.locator('body').evaluate(n=>!!n.innerText.trim()))
   }
   await open()
   const writing = action.write !== 'none'
@@ -674,9 +729,12 @@ export async function dynamicCapture(ctx,page,view,deadline,fetchRoute=(route,op
   const after = await masked(page,anchor,true,observe)
   must(same(expected,after.state) && (expected.subject || !incomplete))
   await ready()
-  if (staff) must(!incomplete && expected.subject && site.href === page.url())
+  if (staff) must(!incomplete && expected.subject && atTarget())
   const result = pair(action,before,after)
-  if (staff) result.sample.role = 'staff'
+  if (staff) {
+    if (salon) must(await membership() === salon)
+    result.sample.role = 'staff'
+  }
   if (writing) result.record_sha = record
   Object.assign(result.sample,{scenario_sha:view.scenario_sha,steps:action.steps.map(s=>s.op),write:action.write})
   return result

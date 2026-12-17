@@ -1,6 +1,6 @@
 # Telegram triage — nguồn quy tắc nghiệp vụ duy nhất
 
-**Version**: v1.18.41 · **Updated**: 2026-12-17 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
+**Version**: v1.18.42 · **Updated**: 2026-12-17 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
 
 **Status**: Nguồn nghiệp vụ của code THINKING trong PR #43 theo yêu cầu user. Bản chuẩn hóa trước đó đối chiếu THINKPAD với baseline `9746ef2`; implementation mới thêm controller, journal SQLite và prompt gọn. Kết quả review/test/installed/deploy do controller báo bằng evidence riêng, không suy từ hash tài liệu. Không replay các tin cũ. Chỉ tạo ticket thật trong kiểm thử khi user đã yêu cầu rõ, như luồng đọc hai file và tạo ticket; không tự tạo việc giả.
 
@@ -611,7 +611,7 @@ Sau khi GĐ1 tạo ticket, Listener chuyển hồ sơ đã xác minh của Bug, 
 
 Mọi loại ticket đều có thể tra nguồn và kiểm hiện trạng bằng trình duyệt khi phiên được cấp có thao tác thích hợp. Cách chọn dựa trên yêu cầu, áp dụng như nhau giữa các môi trường. Nếu chỉ có căn cứ trong mã, phải nêu phần chưa kiểm trên giao diện. Task và đề xuất tính năng có thêm tiêu chí nghiệm thu dự kiến. Feedback giữ ý kiến của người gửi. Chỉ Bug có kết luận tái hiện dựa trên cặp ảnh và đối chứng hợp lệ.
 
-Với trang chủ nhân viên, thu nhập và thanh toán, cửa hàng, lịch và phiếu việc hoặc TaxIQ của nhân viên, Assistant dùng phiên Staff riêng khi được cấp. Chỉ kiểm nội dung đang hiển thị trên màn hình cá nhân. Nếu thiếu phiên, sai hồ sơ, có liên kết cửa hàng ngoài phạm vi đã cấp hoặc cần thao tác ghi, dừng kiểm giao diện và nêu rõ giới hạn. Không dùng phiên chủ cửa hàng thay cho nhân viên. Không xác nhận đã tái hiện khi chỉ có dữ liệu từ mã nguồn.
+Với trang chủ nhân viên, thu nhập và thanh toán, cửa hàng, lịch, phiếu việc hoặc TaxIQ, Assistant dùng phiên Staff riêng và chỉ kiểm nội dung hiển thị trên màn hình cá nhân. Khi chưa cấp cửa hàng, phiên phải chưa có liên kết. Khi đã cấp, Assistant kiểm trước và sau khi chụp rằng nhân viên có đúng một liên kết đang hoạt động với cửa hàng đã duyệt. Chỉ đọc lịch và danh sách phiếu việc của nhân viên tại cửa hàng đó. Nếu thiếu phiên, sai hồ sơ, sai liên kết, dữ liệu chưa tải đủ hoặc cần thao tác ghi, dừng kiểm giao diện và nêu rõ giới hạn. Không dùng phiên chủ cửa hàng thay cho nhân viên. Không xác nhận đã tái hiện khi chỉ có dữ liệu từ mã nguồn.
 
 Playwright chỉ sửa phần GĐ2 của issue gốc theo quyền đã cấp. Kiểm độc lập nhãn, phiên bản, nội dung, ảnh và mục đích trước khi lưu. Phiên QA đọc lại và đối soát khi mất phản hồi. Giữ bằng chứng cũ nếu bản bổ sung chỉ có chữ và chưa thể thay thế cặp ảnh đã công bố an toàn.
 
@@ -4311,7 +4311,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/gd2_intake.py": "ea1eddcc25af7c67e3186c6a4d2d12841a36f288eb0a60001a8f50157de70514",
     "listener/src/tg_triage/gd2_publish.py": "773c96fed4114e053e51dd2bf329301977237f1bb306e43deee1b434079a5ec2",
     "listener/src/tg_triage/gd2_runbook.py": "b467f8ab4e4a436fc8f302ab545e55968bab1bcfceb5b8e5da245968f38609c2",
-    "listener/src/tg_triage/gd2_scenario.py": "a8a69359558f0defd3b8e0a631b6a9ddd9a774bd3bb425b7dd44958fdebae183",
+    "listener/src/tg_triage/gd2_scenario.py": "e28d4c4bc7e00cd3eccc364e441f232c787503cf4e2b1b5ef8f98abf0e58e639",
     "listener/src/tg_triage/gd2_section.py": "e68035c7c2cdb1fcefb7552db5198f66caa2213300e44243989ebd91c5bd6d79",
     "listener/src/tg_triage/gd2_toolbox.py": "22cb60e007b50af4ac4189364aca07f7d11a5e701a5d6fdbf1fe804faaae082d",
     "listener/src/tg_triage/gd2_transport.py": "11c128aac97ff372fc0292c62004dd76939c19c0f0a39a58ea7bb87ad28b66fe",
@@ -4473,7 +4473,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/rules/readiness.md": "ed17d39ed8b7d21f3fd0a652dbd74d82a3d38757503f1501be75b60b6ef06e8c",
     "listener/rules/examples.md": "29a7645b677ad3ca80e55f9df9ea1013cf6ecf94da1be5a00edff2706d1ecaee"
   },
-  "runtime_fingerprint": "95538d19466655788903f3bba750484e747a147c77224ccd34629da0728a83a6"
+  "runtime_fingerprint": "5ebda1c5cf1679524d4bff02e11b31a21e970aabd090d397e728489f2ecb1089"
 }
 ```
 
@@ -4516,6 +4516,7 @@ flowchart TD
 
 | Version | Ngày giờ (Asia/Saigon) | Tác giả | Thay đổi |
 |---|---|---|---|
+| v1.18.42 | 2026-12-17 | AlexChu | TG-34. Kiểm liên kết Staff với đúng cửa hàng trước và sau khi đọc lịch và danh sách phiếu việc. |
 | v1.18.41 | 2026-12-17 | AlexChu | TG-34. Tách phiên nhân viên và kiểm giao diện cá nhân khi chưa liên kết cửa hàng. |
 | v1.18.40 | 2026-12-17 | Codex / owner AlexChu | TG-34. Kịch bản QA theo ticket và giới hạn tạo, sửa dữ liệu thử. |
 | v1.18.39 | 2026-12-17 | Codex / owner AlexChu | TG-34. Assistant chọn công cụ theo yêu cầu và khả năng thực tế cho cả ba loại ticket. |

@@ -231,6 +231,10 @@ def view(grant, action):
     )
     if staff:
         payload["slot"] = "staff"
+        if "staff_business" in grant:
+            pin = grant["staff_business"]
+            need(pin == grant["identities"]["merchant/business"])
+            payload["staffBusiness"] = pin["digest"]
     return payload
 
 
