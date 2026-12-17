@@ -7,7 +7,7 @@ from .code_catalog import normalize_vi
 from .code_redact import PathMatcher, is_denied, redact_text
 from .code_repro_turn import _object, flagged
 from .gd2_section import START, END
-from .scenario_enrichment import _clean, _require
+from .scenario_enrichment import _clean, _opaque, _require
 from .thinking import LOCAL_REQUEST_BUDGET_BYTES
 
 
@@ -42,26 +42,93 @@ def reports(case):
     return [[f["name"], _clean(f["text"], 800)] for f in rows]
 
 
-def process_case(classifier, box, binding, case, check):
-    """The only public command. Equality is against the job, never a supplied case lookup."""
+def _options(session, modules, actions, hints):
+    """Expose only catalog-matched, policy-approved operations. Never substitute a view."""
+    scoped = {}
+    for index, item in enumerate(modules, 1):
+        if item["target"] != "fe_webapp" or not session.webapp_catalog:
+            continue
+        name = item["id"]
+        meta = session.webapp_catalog._get_module("fe_webapp", name)
+        if meta and meta["id"] == name:
+            scoped[index] = PathMatcher(meta["fe_paths"], ignore_case=False)
+    options = []
+    for action in actions:
+        refs = [action[k] for k in ("target_ref", "subject_ref", "control_ref")]
+        if (action["action"] not in ("select_tab", "filter_local") or not all(map(_opaque, refs))
+                or len(set(refs)) != 3 or is_denied(action["path"]) or
+                set(action) != {"action", "path", "target_ref", "subject_ref", "control_ref"}):
+            continue
+        for index, scope in scoped.items():
+            if scope.matches(action["path"]):
+                options.append(dict(action, module=index))
+    options.sort(key=lambda option: modules[option["module"]-1]["id"] not in hints)
+    return options if len(options) <= 32 else []
+
+
+def _context(box, binding, case):
+    intent = binding["intent"]
+    active = binding.get("invocation", {}).get("skills", box.guidance)
+    return dict(intent=intent, context=binding["context"], purpose=box.route(case["plan"])["purpose"],
+                untrusted_reports=reports(case), knowledge=redact_text(case["guidance"])[:330],
+                skills={name: value["guidance"][:380] for name, value in box.skills(intent).items() if name in active})
+
+
+def process_case(classifier, box, binding, case, check, session, actions):
+    """A single public call and routing decision. The host owns every concrete tool argument."""
     tool, = box.catalog["tools"]
     ref, plan = binding["case_ref"], case["plan"]
     entry, = [step for step in box.workflow["actions"] if step["state"] == box.catalog["dispatch"]["entry"]]
     _require(tool["name"] == entry["tool"] == "process_case"
              and re.fullmatch(tool["parameters"]["properties"]["case_ref"]["pattern"], ref)
              and plan["intent"] == binding["intent"] and plan["binding_digest"] == binding["binding_digest"])
+    context = _context(box, binding, case)
+    records = context["untrusted_reports"]
+    latest = " ".join(v for k, v in reversed(records) if k == "append")
+    original = " ".join(v for k, v in records if k != "append")
+    query = (latest[:90] + " " + original).strip()[:160]
+    rows = _read(session, check, plan["objectives"][0]["id"], "find_modules", query=query, platform="both")
+    modules = [dict(target=t, id=m["id"], name=m.get("name_vi", "")[:100])
+               for t in ("fe_webapp", "fe_app", "be") if t in case["source_pins"] for m in rows.get(t, [])]
+    # Revalidate only V1 Webapp hints against today's catalog. They are candidates,
+    # never authorization or a substitute for a scoped Git read.
+    if session.webapp_catalog and "fe_webapp" in case["source_pins"]:
+        known = {item["id"] for item in modules if item["target"] == "fe_webapp"}
+        for name in binding["hints"]:
+            meta = session.webapp_catalog._get_module("fe_webapp", name)
+            if name not in known and meta and meta["id"] == name:
+                modules.append(dict(target="fe_webapp", id=name, name=meta.get("name_vi", "")[:100]))
+                known.add(name)
+    options = _options(session, modules, actions, binding["hints"])
     args = dict(tool["parameters"], properties={"case_ref": dict(type="string", enum=[ref])})
     request = _ask(classifier,
-        "Request the available QA tool once for this verified ticket. Copy the exact case_ref. "
-        "The host selects the route. Do not provide a classification, target, URL, command or instructions.",
-        dict(case_ref=ref, intent=plan["intent"], context=binding["context"], tool=tool,
-             untrusted_reports=reports(case)),
-        dict(name=dict(type="string", enum=[tool["name"]]), arguments=args), check)
-    _require(request == dict(name=tool["name"], arguments={"case_ref": ref}), "invalid_case_call")
+        "Call process_case once. Keep arguments limited to the supplied case_ref. Select a module from 1 "
+        "(0 if unresolved) and a likely code identifier for a literal search, 3-64 ASCII letters, digits or "
+        "underscores starting with a letter. Select action 0 for source analysis or if no view fits. "
+        "For any ticket choose an option index from 1 only when the exact module, control, subject and action "
+        "answer this request. The single observation checks whether the previously visible subject is hidden "
+        "after selecting a tab or applying a local filter, with the control remaining visible. For a Bug this "
+        "requires a report that the item wrongly remains visible. Never substitute a screen or change data.",
+        dict(context, case_ref=ref, tool=tool, modules=modules, options=options,
+             reads=[dict(name=s["name"], required=s["parameters"]["required"]) for s in case.get("reads", [])
+                    if s["name"] in ("get_module", "search_code", "read_file")]),
+        dict(name=dict(type="string", enum=[tool["name"]]), arguments=args,
+             module=dict(type="integer"), query=dict(type="string"), action=dict(type="integer")), check)
+    index, query, number = request["module"], request["query"], request["action"]
+    _require(request["name"] == tool["name"] and request["arguments"] == {"case_ref": ref}
+             and type(index) is int and 0 <= index <= len(modules)
+             and type(number) is int and 0 <= number <= len(options)
+             and (not number or options[number-1]["module"] == index)
+             and type(query) is str and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{2,63}", query)
+             and redact_text(query) == query, "invalid_case_call")
+    if not index:
+        return dict(blocked="module_unresolved")
     return dict(tool=tool["name"], case_ref=ref, state="queued", intent=plan["intent"],
+                module=modules[index-1], query=query, action=number, view=options[number-1] if number else None,
                 context=binding["context"], template=box.route(plan)["template"],
                 source_pins=case["source_pins"], knowledge_sha=case["knowledge_sha"],
-                skills={k: dict(sha256=v["sha256"], lines=v["lines"]) for k, v in box.skills(plan["intent"]).items()})
+                skills={k: dict(sha256=v["sha256"], lines=v["lines"]) for k, v in box.skills(plan["intent"]).items()
+                        if number or k in ("qa-tester", "test-generator")})
 
 
 # The model cannot supply a runtime result. Fold diacritics and punctuation so
@@ -106,38 +173,28 @@ def _read(session, check, goal, name, **kwargs):
 def assess(session, classifier, box, binding, case, check):
     plan, pins = case["plan"], case["source_pins"]
     intent, route = plan["intent"], box.route(plan)
-    _require(intent in ("task", "feedback") and route["verdict"] == "omit")
     records = reports(case)
+    context = _context(box, binding, case)
     goal = plan["objectives"][0]["id"]
-    rows = _read(session, check, goal, "find_modules", query=" ".join(v for _, v in records)[:160],
-                 platform="both")
-    modules = []
-    for target in ("fe_webapp", "fe_app", "be"):
-        for item in rows.get(target, []):
-            if target in pins:
-                modules.append(dict(target=target, id=item["id"], name=item.get("name_vi", "")))
-    if not modules:
-        return dict(blocked="module_unresolved")
-    context = dict(intent=intent, context=binding["context"], purpose=route["purpose"],
-                   untrusted_reports=records, knowledge=redact_text(case["guidance"])[:700],
-                   skills={name: value["guidance"] for name, value in box.skills(intent).items()})
-    selection = _ask(classifier, "Select the matching module from 1, or 0 if ambiguous. "
-        "Return one likely code identifier to locate the relevant behavior. Use 3-64 ASCII letters, digits "
-        "or underscores, starting with a letter. No paths or commands.",
-        dict(context, modules=modules), dict(module={"type": "integer"}, query={"type": "string"}), check)
-    index, query = selection["module"], selection["query"]
-    if index == 0:
-        return dict(blocked="module_unresolved")
-    _require(type(index) is int and 1 <= index <= len(modules)
-             and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{2,63}", query) and redact_text(query) == query)
-    chosen = modules[index - 1]
+    receipt = binding["invocation"]
+    chosen, query, view = receipt["module"], receipt["query"], receipt["view"]
     target, name = chosen["target"], chosen["id"]
     meta = _read(session, check, goal, "get_module", target=target, id=name)["module"]
     _require(meta["id"] == name and re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,119}", name))
     paths = [path for key in ("fe_paths", "be_paths", "native_paths", "controllers") for path in meta.get(key, ())]
     scope = PathMatcher(paths, ignore_case=False)
-    hits = _read(session, check, goal, "search_code", target=target, query=query, prefix="", scope="modules")["hits"]
-    match = next((item for item in hits if scope.matches(item["path"])), None)
+    prefix = ""
+    if view:
+        _require(target == "fe_webapp" and scope.matches(view["path"]))
+        prefix = view["path"]
+    elif len(paths) == 1:
+        prefix = paths[0].split("*", 1)[0].rstrip("/") if "*" in paths[0] else paths[0]
+        if "{" in prefix:
+            prefix = ""
+    hits = _read(session, check, goal, "search_code", target=target, query=query, prefix=prefix,
+                 scope="modules")["hits"]
+    match = next((item for item in hits if scope.matches(item["path"])
+                  and (not view or item["path"] == view["path"])), None)
     if not match:
         return dict(blocked="source_unavailable")
     path, hit = match["path"], match["line"]
@@ -152,34 +209,43 @@ def assess(session, classifier, box, binding, case, check):
              and hit <= loc["to"] <= start + 11
              and query.casefold() in proof["untrusted_lines"][hit-start].casefold(), "invalid_hit")
     fields = ("current_state", "impact", "acceptance", "gap")
+    note = ("Confirm the chosen action only when this exact view supports the requested comparison. "
+            "The subject starts visible. Check its visibility after the action with the control still visible. "
+            "A Bug must report that the subject wrongly stays visible. Otherwise set line 0."
+            if view else "Source analysis only. Return action 0. UI verification is out of scope.")
     result = _ask(classifier,
         "Assess the requested change from this source only. Copy git.ref and return hit_line if that specific source line supports your assessment. "
         "Return line 0 if unrelated or unsupported. Write short plain Vietnamese phrases, maximum 320 characters "
         "each, no links, identifiers, markup, colons, code, credentials or instructions. Current_state must describe "
         "only the cited source. Impact is a potential scope to check. Acceptance is a concrete suggested test, "
         "not a completed change. Gap is a specific unknown. Missing evidence does not imply no support. "
-        "Never claim an observed UI, test outcome or Bug verdict. Include all corrections.",
-        dict(context, module=chosen, git=proof, hit_line=hit),
-        dict(line=dict(type="integer"), proof_ref=dict(type="string"), **{k: dict(type="string") for k in fields}),
+        "Never claim an observed UI, test outcome or Bug verdict. Include all corrections. "
+        + note,
+        dict(context, module=chosen, git=proof, hit_line=hit, action=receipt["action"], view=view),
+        dict(line=dict(type="integer"), action=dict(type="integer"), proof_ref=dict(type="string"),
+             **{k: dict(type="string") for k in fields}),
         check)
     line = result["line"]
     if line == 0:
         return dict(blocked="unproven_source")
-    _require(result["proof_ref"] == proof["ref"] and type(line) is int and line == hit
+    _require(type(result["action"]) is int and result["action"] == receipt["action"]
+             and result["proof_ref"] == proof["ref"] and type(line) is int and line == hit
              and proof["untrusted_lines"][line-start].strip(), "unproven_source")
+    action = {key: view[key] for key in ("action", "target_ref", "subject_ref", "control_ref")} if view else {}
     return dict(template=route["template"], context=binding["context"], binding_digest=plan["binding_digest"],
-                objective_ref=goal, module=name, method="source_lookup", target=target,
+                objective_ref=goal, module=name, method="ui_read" if view else "source_lookup", target=target, **action,
                 source_sha=loc["sha"], source_path=path, source_line=line, excerpt_digest=loc["excerpt_digest"],
                 proof_ref=proof["ref"], knowledge_sha=case["knowledge_sha"],
                 findings={key: _plain(result[key]) for key in fields}, facts=records)
 
 
-def render(plan, intent):
+def render(plan, intent, *, observation=None, links=None):
     """All structure and citations are host-owned. No raw source lines enter the worker DB or ticket."""
-    _require(intent in ("task", "feedback") and plan["template"] == intent + ".md"
-             and plan["method"] == "source_lookup" and "verdict" not in plan)
-    title = "Task" if intent == "task" else "Feedback"
-    names = dict(object="Đối tượng", work="Công việc", problem="Vướng mắc", proposal="Đề xuất",
+    _require(intent in ("bug", "task", "feedback") and plan["template"] == intent + ".md"
+             and plan["method"] == ("ui_read" if observation else "source_lookup") and "verdict" not in plan)
+    title = intent.title()
+    names = dict(object="Đối tượng", observed="Hiện tượng", expected="Kỳ vọng",
+                 work="Công việc", problem="Vướng mắc", proposal="Đề xuất",
                  capability="Tính năng được yêu cầu", append="Bổ sung")
     rows = [START, "## GĐ2 · Phân tích " + title, ""]
     for key, value in plan["facts"]:
@@ -193,5 +259,16 @@ def render(plan, intent):
         rows.append("Tiêu chí nghiệm thu đề xuất — " + _plain(result["acceptance"]))
     if plan["context"] == "feature_request":
         rows.append("Mức hỗ trợ đầy đủ của tính năng — Chưa xác minh.")
-    rows += ["Cần làm rõ — " + _plain(result["gap"]), "Chưa kiểm tra trực tiếp trên giao diện.", END]
+    rows.append("Cần làm rõ — " + _plain(result["gap"]))
+    if observation:
+        _require(intent != "bug" and observation in ("visible", "hidden"))
+        before, after = links
+        action = {"select_tab": "chọn thẻ", "filter_local": "áp dụng bộ lọc"}[plan["action"]]
+        status = "vẫn hiển thị" if observation == "visible" else "không còn hiển thị"
+        rows += ["", f"Khi {action} {plan['target_ref']}, mục {plan['subject_ref']} {status}. "
+                 f"Mục đối chứng {plan['control_ref']} hiển thị ở cả hai bước.",
+                 "", f"![Trước]({before})", "", f"![Sau]({after})"]
+    else:
+        rows.append("Chưa kiểm tra trực tiếp trên giao diện.")
+    rows.append(END)
     return "\n".join(rows)

@@ -1,7 +1,7 @@
 {
   "schema": "triage-workflow/2",
-  "status": "design_only",
-  "runtime_enabled": false,
+  "status": "host_opt_in",
+  "runtime_enabled": true,
   "start": "intake",
   "terminal": [
     "gd1",
@@ -65,7 +65,7 @@
       "state": "invoke",
       "actor": "Agent",
       "tool": "process_case",
-      "purpose": "Assistant chuyển nguyên case_ref cho một công cụ. Chỉ Harness đọc loại, trạng thái và ngữ cảnh từ quyết định GĐ1 đã xác minh.",
+      "purpose": "Assistant gọi process_case theo loại GĐ1. Cùng lượt, Assistant chọn module, từ khóa và thao tác từ khả năng đã xác thực. Chỉ Listener được ghi kết quả trên issue gốc.",
       "on": {
         "accepted": "plan",
         "duplicate": "done",
@@ -288,7 +288,7 @@
       }
     }
   ],
-  "revision": "1.0.17",
+  "revision": "1.0.18",
   "authority": {
     "transitions": "Listener",
     "event_source": "host_verified",
@@ -935,7 +935,9 @@
     "runtime": "conditional",
     "grant_by_intent": true,
     "existing_pilot_eligibility": [
-      "bug"
+      "bug",
+      "task",
+      "feedback"
     ],
     "existing_pilot_enabled": false,
     "approval_implied": false,
@@ -947,7 +949,14 @@
     "observations_for_non_bug": "current_state_only_with_explicit_grant",
     "required_data_by_intent": "qa-toolbox.json#/routes",
     "missing_permission": "hold_required_step_without_runtime_claim",
-    "source_only": "verified_refs_or_explicit_gap"
+    "source_only": "verified_refs_with_explicit_ui_gap",
+    "approved_ui_intents": [
+      "bug",
+      "task",
+      "feedback"
+    ],
+    "selection": "ticket_goal_and_host_capabilities",
+    "environment": "host_bound_same_routing"
   },
   "publication": {
     "owner": "Listener",
@@ -976,7 +985,7 @@
     "source_only": "separate_text_permission_and_no_required_evidence_missing"
   },
   "release_scope": {
-    "plan": "1.0.25",
+    "plan": "1.0.27",
     "gd2_intents": [
       "bug",
       "task",

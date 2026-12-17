@@ -10,8 +10,8 @@ import stat
 from .config import ConfigError
 
 _DOC = "Docs/02-engineering/code-repro-runtime/"
-_CATALOG = "a0c38e3c460cc16c59741d24544db9f80fa605fe80bb804af7762c65be42e965"
-_WORKFLOW = "1eb810fb943f85d373b39245f3b954de51c9120b4feb812f8a4920963bbed8b0"
+_CATALOG = "4b41314534a79d3a2a31ce3b09d7abc80ed300805778cfc4b4e61891f15bb53c"
+_WORKFLOW = "58fc57d5e6e5539aa2c9ab54f5c4ea1a247f40f6ea4bec9d3ddb26c0593a7df9"
 # Only these lines are guidance. Never evaluate scripts, commands, links or other instructions.
 _GUIDANCE = {"qa-tester": (36, 38), "test-generator": (26, 27, 50, 63, 64, 69),
              "e2e-setup": (77, 78), "evidence": (42, 43, 44, 45, 46)}
@@ -65,9 +65,14 @@ class Toolbox:
             raise ValueError("unsupported_case")
         return route
 
+    def may_observe(self, intent):
+        return (intent in self.catalog["dispatch"]["approved_ui_intents"]
+                and intent in self.workflow["execution_policy"]["approved_ui_intents"])
+
     def skills(self, intent):
-        names = list(_GUIDANCE) if intent == "bug" else ["qa-tester", "test-generator"]
-        return {key: self.guidance[key] for key in names}
+        if intent not in self.catalog["dispatch"]["intents"]:
+            raise ValueError("unsupported_case")
+        return dict(self.guidance)
 
 
 def load():

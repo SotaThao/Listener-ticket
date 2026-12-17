@@ -299,10 +299,9 @@ async function managedPage(page,s,edit) {
   const chips=await page.locator('main [data-testid=issue-labels] a:visible').allInnerTexts()
   const labels=chips.map(x=>x.trim()).sort()
   check(labels.length && labels.every(Boolean) && new Set(labels).size===labels.length)
-  // The legacy managed path only has authority over Bug pairs. Missing the
-  // explicit text capability can never admit a Task or Feedback attachment.
+  // Default is the legacy Bug pair. Other categories require explicit intent.
   const categories=labels.filter(l=>['task','feedback','feature','question','bug','needs-human'].includes(l))
-  check(categories.length===1 && categories[0]===(s.text_intent??'bug'))
+  check(categories.length===1 && categories[0]===(s.text_intent??s.observation_intent??'bug'))
   let body
   if(edit){
     const menu=await one(card.locator('button[aria-haspopup]:visible:not([data-testid^=tasklist-])')
@@ -317,26 +316,41 @@ async function managedPage(page,s,edit) {
     body=await (await one(box)).inputValue()
   }else body=await source(page,card)
   check(page.url()===url && body.length<=65536 && sha(Buffer.from(body))===binding.version)
-  if(s.text_intent) textSection(body,s.text_intent)
+  if(s.text_intent || s.observation_intent) textSection(body,s.text_intent??s.observation_intent,!!s.observation_intent)
   fresh(s)
   return {...binding,title,body,labels,state:'open',number:s.issue}
 }
 
 // A source assessment is a separate capability. It can replace one plain-text
 // section for the same category, never remove a Bug pair or touch the GĐ1 body.
-function textSection(body,intent) {
+function textSection(body,intent,allowPair=false) {
   const start='<!-- tg-gd2:start -->', end='<!-- tg-gd2:end -->'
   const i=body.indexOf(start), j=body.indexOf(end)
   if(i<0 && j<0) return {base:body}
   check(i>1 && i<j && i===body.lastIndexOf(start) && j===body.lastIndexOf(end))
-  const header=start+'\n## GĐ2 · Phân tích '+(intent==='task'?'Task':'Feedback')+'\n'
+  const header=start+'\n## GĐ2 · Phân tích '+({task:'Task',feedback:'Feedback',bug:'Bug'})[intent]+'\n'
   const section=body.slice(i,j)
   check(section.startsWith(header))
-  const text=section.slice(header.length)
+  let text=section.slice(header.length)
+  const urls=Array.from(text.matchAll(link),m=>m[0])
+  if(allowPair && urls.length){
+    check(urls.length===2 && urls[0]!==urls[1] && urls.every(u=>u.includes('/assets/')))
+    const tail='![Trước]('+urls[0]+')\n\n![Sau]('+urls[1]+')\n'
+    check(text.endsWith(tail))
+    text=text.slice(0,-tail.length)
+  }
   check(text.trim() && !/[<>@#\x60\[\]\\!&=|~*{}]/.test(text) &&
         !/(?:https?:|www\.|\/\/)/i.test(text))
   return {base:body.slice(0,i-2)+body.slice(j+end.length),prefix:body.slice(0,i),
-          suffix:body.slice(j+end.length),offset:i}
+          suffix:body.slice(j+end.length),offset:i,urls}
+}
+
+function bugSection(body) {
+  const start='<!-- tg-gd2:start -->', end='<!-- tg-gd2:end -->'
+  const i=body.indexOf(start), j=body.indexOf(end)
+  if(i<0 && j<0) return null
+  check(i>1 && i<j && i===body.lastIndexOf(start) && j===body.lastIndexOf(end))
+  return {prefix:body.slice(0,i),suffix:body.slice(j+end.length),text:body.slice(i+start.length,j)}
 }
 
 function managedEditor(w,qa) {
@@ -363,8 +377,12 @@ function managedEditor(w,qa) {
             positive(q.issue) && ['read','attach','save'].includes(q.mode))
       validate(q)
       if(Object.hasOwn(q,'text_intent')) {
-        check(['task','feedback'].includes(q.text_intent) && q.mode!=='attach' &&
+        check(['task','feedback','bug'].includes(q.text_intent) && q.mode!=='attach' &&
               Array.isArray(q.files) && q.files.length===0)
+      }
+      if(Object.hasOwn(q,'observation_intent')) {
+        check(['task','feedback'].includes(q.observation_intent) && !q.text_intent &&
+              Array.isArray(q.files) && q.files.length===(q.mode==='attach'?0:2))
       }
       plan=q
       if(q.mode==='read'){
@@ -404,12 +422,31 @@ function managedEditor(w,qa) {
       check(!filled && q.body.length<=65536 && q.body.startsWith(plan.marker+'\n') &&
         q.body.split(plan.marker).length===2 && q.body!==initial.body)
       const {body}=await inspect(w,plan,draft)
-      if(plan.text_intent){
-        const old=textSection(initial.body,plan.text_intent), next=textSection(q.body,plan.text_intent)
+      if(plan.text_intent || plan.observation_intent) {
+        const intent=plan.text_intent??plan.observation_intent, pair=!!plan.observation_intent
+        const old=textSection(initial.body,intent,pair), next=textSection(q.body,intent,pair)
         check(next.offset && (old.offset ?
           old.prefix===next.prefix && old.suffix===next.suffix :
           next.prefix.endsWith('\n\n') && old.base===next.base))
-      }else check(plan.files.length===2 && plan.files.every(([url])=>q.body.includes(']('+url+')')))
+        if(pair) equal(next.urls,plan.files.map(([url])=>url))
+      }else {
+        check(plan.files.length===2 && plan.files[0][0]!==plan.files[1][0])
+        const old=bugSection(initial.body), next=bugSection(q.body)
+        if(next) {
+          check(next.text.startsWith('\n## GĐ2 · Kiểm tra trên Webapp\n'))
+          check(old ? old.prefix===next.prefix && old.suffix===next.suffix :
+            next.prefix.endsWith('\n\n') && initial.body===next.prefix.slice(0,-2)+next.suffix)
+        }else check(!old && q.body.startsWith(initial.body+'\n'))
+        const added=next?next.text:q.body.slice(initial.body.length)
+        equal(Array.from(added.matchAll(link),m=>m[0]),plan.files.map(([url])=>url))
+        const [before,after]=plan.files.map(([url])=>url)
+        const pair='![Trước]('+before+')\n\n![Sau]('+after+')'
+        if(next) {
+          check(added.includes(pair))
+          const other=added.slice('\n## GĐ2 · Kiểm tra trên Webapp\n'.length).replace(pair,'')
+          check(!/[<>@#!\[\]]/.test(other) && !/(?:https?:|www\.|\/\/)/i.test(other))
+        }else check(added==='\n![image]('+before+')\n![image]('+after+')')
+      }
       await body.fill(q.body)
       draft.body=q.body
       await inspect(w,plan,draft)

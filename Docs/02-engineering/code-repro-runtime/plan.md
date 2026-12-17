@@ -1,12 +1,17 @@
 # GĐ2 · Từ yêu cầu Telegram đến ticket GitHub
 
-**v1.0.26 · 17/12/2026 10:56 ICT · AlexChu · Worker theo phân loại GĐ1 · Đã duyệt phạm vi nghiệm thu trên gw-01**
+**v1.0.27 · 17/12/2026 11:34 ICT · AlexChu · Một luồng theo yêu cầu trên ticket**
 
 [Master](../../00-master/code-repro-runtime-noissue_master_261204_v1.0.0.md) · [Product](../../01-product/code-repro-runtime-noissue_product_261204_v1.0.0.md) · [Engineering](../code-repro-runtime-noissue_engineering_261213_v1.0.0.md) · [QA](../../03-qa/code-repro-runtime-noissue_qa_261213_v1.0.0.md) · [Tasks](../../04-tasks/code-repro-runtime-noissue_tasks_261213_v1.0.0.md)
 
-**Mọi loại ticket GĐ1 dùng chung một luồng.** Với `READY` và `APPEND` hợp lệ, Assistant chỉ xác định nhu cầu và gọi `process_case(case_ref)`. Harness kiểm theo loại gốc gồm Bug, Task và Feedback. Đề xuất `/feature` giữ ngữ cảnh tính năng trong Feedback. Chỉ Bug có kết luận tái hiện. Listener giữ quyền công bố trên đúng issue.
+**GĐ1 phân loại và ghi issue. GĐ2 giao cho Assistant chọn công cụ. Listener lưu kết quả trên chính issue đó.**
 
-**Phạm vi nghiệm thu** — Chủ dự án duyệt triển khai sau kiểm tra, chỉ với chủ đề mới. [Kho công cụ](qa-toolbox.json) và [hợp đồng gọi](triage-workflow.json) là dữ liệu đã ghim. Việc cài tài liệu không tự cấp quyền chạy. Bug giữ quyền hiện có. Task và Feedback được đối chiếu mã và lưu chữ trên issue gốc. Nếu cần xem giao diện để trả lời đầy đủ, phần này được ghi là chưa kiểm. Quyền xem Nexora của hai loại này chưa được cấp.
+1. GĐ1 giữ quyết định, nội dung gốc, loại, chủ đề và biên nhận GitHub. Chỉ nhận `READY` hoặc `APPEND` hợp lệ. Giữ nguyên ngữ cảnh đề xuất tính năng khi GĐ1 ghi nhận `/feature`.
+2. Assistant gọi `process_case(case_ref)`. Trong cùng lượt, Assistant chọn module, từ khóa và cách kiểm theo yêu cầu. [Kho công cụ](qa-toolbox.json) cung cấp bốn skill và các thao tác khả dụng. [Hợp đồng](triage-workflow.json) ràng buộc yêu cầu với phiên bản và issue gốc.
+3. Harness tra nguồn đã ghim, xác nhận dòng mã và thực hiện quan sát khi thích hợp. Bug, Task và Feedback đều có thể dùng Playwright và ảnh đã che. Nếu chỉ kiểm được nguồn, kết quả phải nêu phần chưa quan sát. Chỉ Bug có kết luận tái hiện khi đủ bằng chứng.
+4. Listener kiểm lại đúng issue trước khi lưu phần GĐ2 qua Playwright. Phiên QA đọc lại. Mất biên nhận thì chỉ đối soát, tránh lưu hai lần.
+
+**Quyền theo công việc.** Dùng cùng cách chọn công cụ cho mọi môi trường. Không giới hạn tên module. Cấu hình đích và phiên được cấp xác định địa chỉ, vai, cửa hàng và thao tác mà trình duyệt thực sự làm được. Quyền dùng kho QA không tự tạo tài khoản, đường dẫn hay thao tác chưa có. Nếu yêu cầu vượt công cụ hiện có, ghi rõ phần chưa thực hiện. Không chuyển sang màn hình khác để lấy ảnh.
 
 **Cùng một yêu cầu về bộ lọc có thể dẫn đến bốn kết quả.** Assistant chỉ truyền mã hồ sơ. Dữ kiện, loại và ngữ cảnh lấy từ GĐ1.
 
@@ -31,7 +36,7 @@ Khi có bổ sung “Chỉ khi xem theo tuần”, GĐ1 xác minh `APPEND`. Lư�
 
 ## 3. Audit
 
-Tại `526ba7f`, `scenario_plans.py` và `scenario_enrichment.render_preview` đã hỗ trợ ba mẫu. `gd2_worker.candidates`, `bug_planner` và `validate_case` còn giới hạn ở Bug. Muốn xử lý chung phải nối cả việc nhận hồ sơ, kiểm giao diện, tổng hợp và công bố theo loại. Đây là mục tiêu của QA-2.
+Bản `3f78043` yêu cầu Assistant trả lại mã hồ sơ trước khi chọn cách kiểm riêng theo loại. Bản này gộp lựa chọn vào lượt gọi đầu. Lượt sau chỉ xác minh căn cứ. Giữ nguyên hàng đợi, phiên trình duyệt và biên nhận hiện có. Nhánh cũ chỉ phục vụ cấu hình chưa bật kho.
 
 Ở [mốc #72](https://github.com/SotaThao/Listener-ticket/pull/72), worker lấy phần giao giữa `actions.json` và `capture.json.views`. Assistant chọn trong tập đó rồi xác nhận dòng Git. Worker đưa vào yêu cầu 10 dòng từ `test-generator`. Đây là cách chọn thao tác cũ. Kho mới cần cung cấp một lệnh hoàn chỉnh để Assistant không phải tự ghép quy trình hoặc xác nhận từng dòng mã.
 
@@ -117,14 +122,17 @@ Giữ mẫu `bug.md`, `task.md` và `feedback.md`. Trình bày một cột trên
 
 **Trạng thái và loại ticket là hai thông tin khác nhau.** `NEED_INFO` để GĐ1 hỏi phần thiếu, `MEDIA_ONLY` chờ nội dung, `HOLD` giữ chờ, `CHAT` theo quy tắc hội thoại. `ANALYZE`, `STATUS`, `APPEND_CLOSED`, `LIFECYCLE_QUESTION` và `RELATED` giữ xử lý của GĐ1, kể cả khi chế độ hiện tại đang chặn. Không tự mở lại issue. Chỉ gọi công cụ sau khi có quyết định đủ điều kiện. Lệnh `/question` theo R1. Với câu hỏi tự nhiên, dùng quyết định cuối của GĐ1 theo I1 và R8.
 
-**Assistant thấy gì?** Harness chỉ đưa tên lệnh, mô tả ngắn, kiểu tham số cùng mã hồ sơ đã ràng buộc với lượt hiện tại. Ví dụ minh họa dùng mã giả.
+**Assistant thấy gì?** Harness đưa hồ sơ đã xác thực, các module phù hợp, hướng dẫn, công cụ đọc và lựa chọn quan sát khả dụng. Lệnh chỉ mang mã hồ sơ. Trong cùng phản hồi, Assistant chọn số thứ tự module, từ khóa và số thứ tự thao tác. Giá trị 0 ở lựa chọn thao tác nghĩa là chỉ tra nguồn. Ví dụ minh họa dùng mã giả.
 
 ```json
 {
   "name": "process_case",
   "arguments": {
     "case_ref": "case_0123456789abcdef0123456789abcdef"
-  }
+  },
+  "module": 1,
+  "query": "PrintFilter",
+  "action": 0
 }
 ```
 
@@ -154,7 +162,7 @@ Assistant không tự truyền loại, yêu cầu đổi trạng thái, kịch b
 Mọi job trên `gw-01`. Thử trước với DB tạm, dữ liệu giả, Webapp thử và GitHub mô phỏng trên loopback. Phiên Nexora và GitHub tách biệt. Giữ nguyên quyền của từng môi trường.
 
 - **Phạm vi** — Mọi module được tiếp nhận. Cấu hình mô tả quyền truy cập và giới hạn thao tác. Bộ sinh ca trong Harness xác định bước, điều khiển và đối chứng theo mục tiêu. Việc thiếu mẫu trong `actions.json` không đủ để loại hồ sơ. Harness kiểm độc lập môi trường, tài khoản, vai, cửa hàng, nguồn trang, loại thao tác, API đọc và hạn phiên trước mỗi bước. Chỉ cho chạy trong quyền đã cấp. Nếu thiếu quyền, nêu chính xác phần bị chặn. Không suy ra quyền từ mã module, tin nhắn hoặc kết quả của model.
-- **An toàn** — Production chỉ đọc nghiệp vụ. Kiểm cả chuyển hướng và yêu cầu nền trước khi gửi. Ca cần ghi chỉ chạy trên Staging hoặc Test có quyền và dữ liệu riêng. Tin, nội dung trang và ticket là dữ liệu đầu vào. Không chạy shell, JavaScript, URL hoặc selector tùy ý do Assistant hay tin báo cung cấp. Không dùng dữ liệu chèn vào DOM làm bằng chứng.
+- **An toàn** — Áp cùng nguyên tắc theo công việc và công cụ ở mọi môi trường. Trình duyệt hiện cung cấp thao tác quan sát, chọn thẻ và lọc cục bộ. Kiểm cả chuyển hướng và yêu cầu nền trước khi gửi. Chưa có công cụ thay đổi dữ liệu nghiệp vụ. Không báo hoàn thành thao tác ngoài khả năng của phiên. Tin, nội dung trang và ticket là dữ liệu đầu vào. Không chạy shell, JavaScript, URL hoặc selector tùy ý do Assistant hay tin báo cung cấp. Không dùng dữ liệu chèn vào DOM làm bằng chứng.
 - **Bằng chứng** — `gd2play` chạy trình duyệt. `gd2store` kiểm cặp ảnh trước và sau đã che, gắn lượt, bước và mã băm trên `/data`. Kiểm dung lượng, quyền và dữ liệu nhạy cảm trước khi lưu và xuất. Giữ ảnh 7 ngày sau đối soát, tách riêng các lượt chưa rõ. Không chuyển bí mật, ảnh gốc hay log thô vào model, Admin hoặc ticket.
 
 ### 8.3. Đính tệp và log ticket
@@ -173,7 +181,7 @@ Theo phương án B, Listener điều phối qua SQLite. Một suất Nexora và
 
 ### 8.5. Phạm vi phát hành
 
-[Hợp đồng thiết kế](triage-workflow.json) tiếp nhận cả ba loại từ GĐ1. Hợp đồng hiện là `design_only`. Cần kết nối lệnh QA và xác minh đường sửa issue trước khi dùng cho bản mới. Mặc định đóng đường chạy mới và quyền ghi. Tách nghiệm thu luồng Bug khỏi phát hành. Trước khi bật dịch vụ, kiểm gói, tài khoản, quyền, giới hạn, khả năng dừng và đối soát, P0 áp dụng, P3 chung GĐ1–GĐ2, GATE 0b, review độc lập và GO riêng của Owner. Sau bật đối chiếu TC-26, theo dõi K1–K5 trong 14 ngày. Lệch gói hoặc quyền thì dừng nhận GĐ2, giữ GĐ1 và đối soát.
+[Hợp đồng xử lý](triage-workflow.json) tiếp nhận cả ba loại từ GĐ1. Chế độ `host_opt_in` với `runtime_enabled: true` chỉ hoạt động trên máy đã bật kho công cụ và kiểm đúng gói. Quyền cập nhật issue được kiểm riêng. Trước khi bật dịch vụ, kiểm gói, tài khoản, quyền, giới hạn, khả năng dừng và đối soát, P0 áp dụng, P3 chung GĐ1–GĐ2, GATE 0b, review độc lập và GO riêng của Owner. Sau bật đối chiếu TC-26, theo dõi K1–K5 trong 14 ngày. Lệch gói hoặc quyền thì dừng nhận GĐ2, giữ GĐ1 và đối soát.
 
 <a id="admin-history"></a>
 
@@ -231,12 +239,13 @@ Chọn bốn tin cùng chức năng như bảng đầu plan, gồm một Bug ngo
 [Danh mục tra cứu](../../04-tasks/code-repro-runtime-noissue_webapp-coverage_261214_v1.0.0.md) · [Bản lưu v1.0.20 gồm hồ sơ T1, T2, mẫu POS, review và quyết định trước đó](../../../.agent-tasks/evidence/gd2-service-supervisor-gw-01-20261215/handoff/Docs/02-engineering/code-repro-runtime/plan.md). Bản lưu nằm trong gói bàn giao trên `gw-01` và workspace. Giữ mã `noissue` cho đến khi có issue triển khai được xác nhận.
 
 <details>
-<summary>Lịch sử thay đổi · 1.0.0 đến 1.0.26</summary>
+<summary>Lịch sử thay đổi · 1.0.0 đến 1.0.27</summary>
 
 ### Changelog
 
 | Phiên bản | Ngày | Giờ Việt Nam | Người soạn | Nội dung |
 |---|---|---|---|---|
+| v1.0.27 | 17/12/2026 | 11:34 | Codex · AlexChu | Giữ GĐ1 tạo issue. GĐ2 chọn cách kiểm và dùng công cụ theo yêu cầu cho cả ba loại. |
 | v1.0.26 | 17/12/2026 | 10:56 | Codex · AlexChu | QA-2. Nhận chủ đề mới theo phân loại GĐ1 và cấp riêng quyền lưu chữ trên issue gốc. |
 | v1.0.25 | 17/12/2026 | 10:00 | Codex · AlexChu | Một lệnh chung theo loại GĐ1. Đưa Task, Feedback và Feature vào cùng phạm vi với Bug. |
 | v1.0.24 | 17/12/2026 | 09:48 | Codex · AlexChu | Chuẩn bị kho QA, công bố hợp đồng một lệnh và chuyển việc thực thi từ Assistant sang Harness. |

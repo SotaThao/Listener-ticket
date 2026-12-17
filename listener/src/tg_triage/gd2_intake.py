@@ -82,12 +82,14 @@ def _creation(conn, root, repo, snapshot, policy):
         WHERE j.intent_id=? AND j.kind='create' AND j.status='done' AND j.repo=? AND r.repo=j.repo
           AND r.issue_number=? AND r.published_at IS NOT NULL AND {V1_READY}""",
         (item["intent_id"], repo, root["issue_number"])).fetchall()
-    if root["type"] == "bug":
-        _check(policy and run["outcome"] == "ok" and all(
+    # Capture has its own approval window. It never gates a read-only source assessment.
+    if policy is not None and root["type"] == "bug":
+        _check(run["outcome"] == "ok" and all(
             policy["start"] <= datetime.fromisoformat(run[k]).timestamp() < policy["end"]
             for k in ("created_at", "published_at")))
     from .gd2_worker import module_hints
-    return _digest([item["intent_id"], item["plan_sha"], body, run["run_id"]]), module_hints(run["result"])
+    hints = module_hints(run["result"], target="fe_webapp") if run["outcome"] == "ok" else []
+    return _digest([item["intent_id"], item["plan_sha"], body, run["run_id"]]), hints
 
 
 def _basis(conn, root, plan, ops, ready):

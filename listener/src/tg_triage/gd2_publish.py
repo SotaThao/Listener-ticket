@@ -61,10 +61,14 @@ def session(cfg, number, deadline):
             raise e.Hold()
 
 
-def _open(process, cfg, number, mode, marker, deadline, files=(), *, text_intent=None):
+def _open(process, cfg, number, mode, marker, deadline, files=(), *, text_intent=None, observation_intent=None):
     extra = {}
+    if observation_intent is not None:
+        e.need(observation_intent in ("task", "feedback") and text_intent is None
+               and ((mode == "attach" and not files) or (mode in ("save", "read") and len(files) == 2)))
+        extra["observation_intent"] = observation_intent
     if text_intent is not None:
-        e.need(text_granted(cfg) and text_intent in ("task", "feedback") and mode in ("read", "save") and not files)
+        e.need(text_granted(cfg) and text_intent in ("bug", "task", "feedback") and mode in ("read", "save") and not files)
         extra["text_intent"] = text_intent
     current = process.call("open", kind="gd2", mode=mode, repo=cfg.repo, repo_id=cfg.repo_id, actor=cfg.actor,
                            issue=number, visibility="private", rehearsal=False, marker=marker, labels=[],
@@ -87,17 +91,19 @@ class BrowserIssues:
     def __init__(self, cfg):
         self.cfg = cfg
 
-    def read(self, number, deadline, files, *, text_intent=None):
+    def read(self, number, deadline, files, *, text_intent=None, observation_intent=None):
         if text_intent is not None:
             e.need(text_granted(self.cfg))
         with session(self.cfg, number, deadline) as process:
-            return _open(process, self.cfg, number, "read", START, deadline, files, text_intent=text_intent)
+            return _open(process, self.cfg, number, "read", START, deadline, files, text_intent=text_intent,
+                         observation_intent=observation_intent)
 
-    def save(self, number, prior, marker, issue, proof, deadline, files, check, *, text_intent=None):
+    def save(self, number, prior, marker, issue, proof, deadline, files, check, *, text_intent=None, observation_intent=None):
         if text_intent is not None:
             e.need(text_granted(self.cfg) and check() is True)
         with session(self.cfg, number, deadline) as process:
-            current = _open(process, self.cfg, number, "save", marker, deadline, files, text_intent=text_intent)
+            current = _open(process, self.cfg, number, "save", marker, deadline, files, text_intent=text_intent,
+                         observation_intent=observation_intent)
             _match(current, issue.title, issue.labels, marker, digest(prior["body"]))
             if current != prior:
                 raise GitHubConflict("issue changed before Edit")
@@ -113,9 +119,9 @@ class BrowserIssues:
             return number
 
 
-def upload_pair(cfg, number, frames, deadline, *, check, marker, preflight, checkpoint):
+def upload_pair(cfg, number, frames, deadline, *, check, marker, preflight, checkpoint, observation_intent=None):
     with session(cfg, number, deadline) as process:
-        current = _open(process, cfg, number, "attach", marker, deadline)
+        current = _open(process, cfg, number, "attach", marker, deadline, observation_intent=observation_intent)
         preflight(current)
         files = []
         for data in frames:
@@ -133,7 +139,11 @@ def upload_pair(cfg, number, frames, deadline, *, check, marker, preflight, chec
 
 def _assets(row):
     result = json.loads(row["result"])
-    e.need(result["verdict"] == row["verdict"] and row["before_sha"] != row["after_sha"])
+    e.need(row["before_sha"] != row["after_sha"])
+    if "observation" in result:
+        e.need("verdict" not in result and row["verdict"] is None and result["observation"] in ("visible", "hidden"))
+    else:
+        e.need(result["verdict"] == row["verdict"] and row["verdict"] in ("OBSERVED", "NOT_OBSERVED"))
     assets = []
     for i, (name, sha) in enumerate(zip(NAMES, (row["before_sha"], row["after_sha"])), 1):
         item = result["files"][name]
@@ -158,7 +168,12 @@ def _section(plan, verdict, links):
     action = {"select_tab": "Chọn thẻ", "filter_local": "Áp dụng bộ lọc"}[plan["action"]]
     conclusion = {"OBSERVED": "vẫn hiển thị", "NOT_OBSERVED": "không còn hiển thị"}[verdict]
     before, after = links
-    return (f"{START}\n## GĐ2 · Kiểm tra trên Webapp\n\n"
+    source = ""
+    if plan.get("method") == "ui_read":
+        from .gd2_assessment import _plain
+        source = (f"Nguồn — {plan['source_path']} · dòng {plan['source_line']} · Git {plan['source_sha']}\n"
+                  f"Cần làm rõ — {_plain(plan['findings']['gap'])}\n\n")
+    return (f"{START}\n## GĐ2 · Kiểm tra trên Webapp\n\n{source}"
             f"1. Kiểm tra mục `{subject}` và mục đối chứng `{control}` trong danh sách.\n"
             f"2. {action} `{target}`.\n"
             f"3. Đối chiếu hai mục sau thao tác.\n\n"
@@ -236,7 +251,15 @@ class Publisher:
             return receipt
         # gd2store owns the private vault. Never read a filesystem path supplied by a job.
         stored = exchange("gd2store", bug_actor.upload_read(policy, ticket, self.clock()))
-        e.need(measure_list(dict(role="owner", action=plan["action"]), stored["sample"]) == row["verdict"])
+        measured = measure_list(dict(role="owner", action=plan["action"]), stored["sample"])
+        extra = {}
+        intent = json.loads(row["intake"] or "{}").get("intent", "bug")
+        if intent == "bug":
+            e.need(measured == row["verdict"])
+        else:
+            e.need(intent in ("task", "feedback") and "verdict" not in result
+                   and measured == {"visible": "OBSERVED", "hidden": "NOT_OBSERVED"}[result["observation"]])
+            extra["observation_intent"] = intent
         assets = _assets(row)
         frames = [base64.b64decode(stored["frames"][name], validate=True) for name in NAMES]
         for name, asset, data in zip(NAMES, assets, frames):
@@ -269,7 +292,7 @@ class Publisher:
 
         e.need(check() is True)
         files = upload_pair(self.cfg, row["issue_number"], frames, min(int(self.clock()) + 300, policy["end"]),
-                            check=check, marker=marker, preflight=preflight, checkpoint=checkpoint)
+                            check=check, marker=marker, preflight=preflight, checkpoint=checkpoint, **extra)
         _links(assets, files)
         return dict(repo_id=self.cfg.repo_id, actor=self.cfg.actor, files=files)
 
@@ -277,7 +300,7 @@ class Publisher:
         number = row["issue_number"]
         binding = json.loads(row["intake"] or "{}") if "intake" in row.keys() else {}
         extra = {}
-        if binding.get("toolbox") and binding["intent"] in ("task", "feedback"):
+        if binding.get("toolbox") and row["state"] == "planned":
             from .gd2_assessment import render
             from .scenario_plans import _digest
             plan = json.loads(row["plan"])
@@ -303,7 +326,14 @@ class Publisher:
             e.need(uploads["repo_id"] == self.cfg.repo_id and uploads["actor"] == self.cfg.actor)
             files = uploads["files"]
             links = _links(_assets(row), files)
-            section = _section(json.loads(row["plan"]), row["verdict"], links)
+            if binding.get("toolbox") and binding["intent"] in ("task", "feedback"):
+                from .gd2_assessment import render
+                e.need(row["state"] == "uploaded" and row["verdict"] is None and check() is True)
+                extra["observation_intent"] = binding["intent"]
+                section = render(json.loads(row["plan"]), binding["intent"],
+                                 observation=json.loads(row["result"])["observation"], links=links)
+            else:
+                section = _section(json.loads(row["plan"]), row["verdict"], links)
         snapshot, marker, proof = _managed(conn, row)
         current = self.github.read(number, min(int(self.clock()) + 300, end), files, **extra)
         if extra:
@@ -323,6 +353,8 @@ class Publisher:
             if expected != row["edit_sha"] or updated != body:
                 raise GitHubError("GĐ2 refresh not confirmed")
             return expected, section_sha
+        if "text_intent" in extra and previous and "![" in previous:
+            raise GitHubConflict("GĐ2 observation requires a new verified pair")
         if row["published_sha"] is not None:
             # Older rows have only a full-body receipt. Never adopt an unverified section.
             if previous is None:
@@ -353,7 +385,7 @@ class Publisher:
             raise GitHubError("GĐ2 refresh not verified")
         if extra:
             # Independent read in a fresh browser unit after the writer and its QA page exited.
-            e.need(text_granted(self.cfg))
+            e.need("text_intent" not in extra or text_granted(self.cfg))
             after = self.github.read(number, min(int(self.clock()) + 300, end), files, **extra)
             e.need(after == dict(current, body=updated, version=desired))
         return desired, section_sha

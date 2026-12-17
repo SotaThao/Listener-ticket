@@ -1,6 +1,6 @@
 # Telegram triage — nguồn quy tắc nghiệp vụ duy nhất
 
-**Version**: v1.18.38 · **Updated**: 2026-12-17 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
+**Version**: v1.18.39 · **Updated**: 2026-12-17 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
 
 **Status**: Nguồn nghiệp vụ của code THINKING trong PR #43 theo yêu cầu user. Bản chuẩn hóa trước đó đối chiếu THINKPAD với baseline `9746ef2`; implementation mới thêm controller, journal SQLite và prompt gọn. Kết quả review/test/installed/deploy do controller báo bằng evidence riêng, không suy từ hash tài liệu. Không replay các tin cũ. Chỉ tạo ticket thật trong kiểm thử khi user đã yêu cầu rõ, như luồng đọc hai file và tạo ticket; không tự tạo việc giả.
 
@@ -604,11 +604,13 @@ Code giữ marker nguồn, title, nhãn, sanitize/redact, liên kết do code d�
 
 ### TG-34 — Kiểm mã và xử lý ticket theo phân loại GĐ1
 
-Khi bật kho công cụ GĐ2 cùng Code Repro, Listener lưu dữ kiện của Bug, Task và Feedback, kể cả phần bổ sung đã xác minh. Chỉ nhận chủ đề mới từ mốc mở kho. Worker đối chiếu quyết định GĐ1, nhóm, biên nhận tạo issue, thông báo vận hành và phiên bản hiện tại. Assistant gọi `process_case` với mã hồ sơ được cấp. Harness giữ nguyên loại gốc và ngữ cảnh đề xuất tính năng của Feedback. Tin thiếu căn cứ hoặc sai đích dừng trước khi ghi.
+Sau khi GĐ1 tạo ticket, Listener chuyển hồ sơ đã xác minh của Bug, Task hoặc Feedback cho Assistant. Mỗi lần bổ sung dùng đúng chủ đề và biên nhận gốc. Assistant gọi `process_case`, chọn module, từ khóa và thao tác trong một lượt. Harness đọc mã tại phiên bản đã ghim. Assistant đối chiếu đúng dòng và mục tiêu trước khi quan sát. Một ticket chưa có căn cứ phù hợp không được gắn kết luận hoặc ảnh từ màn hình khác.
 
-Với Task và Feedback, worker kiểm chứng dòng mã từ nguồn đã ghim, nêu hiện trạng theo mã và điểm cần làm rõ. Task và đề xuất tính năng có thêm tiêu chí nghiệm thu đề xuất. Hai luồng này chưa quan sát Nexora, không kết luận tái hiện và không đính ảnh. Khi được cấp riêng quyền lưu chữ cho đúng kho, Playwright chỉ cập nhật phần GĐ2 trên issue đang mở do GĐ1 tạo. Phiên QA đọc lại, lưu biên nhận và giữ chờ nếu chưa xác minh được. Bổ sung có thay đổi phải gắn với chính issue đó. Không gửi lại lệnh lưu chưa rõ kết quả.
+Mọi loại ticket đều có thể tra nguồn và kiểm hiện trạng bằng trình duyệt khi phiên được cấp có thao tác thích hợp. Cách chọn dựa trên yêu cầu, áp dụng như nhau giữa các môi trường. Nếu chỉ có căn cứ trong mã, phải nêu phần chưa kiểm trên giao diện. Task và đề xuất tính năng có thêm tiêu chí nghiệm thu dự kiến. Feedback giữ ý kiến của người gửi. Chỉ Bug có kết luận tái hiện dựa trên cặp ảnh và đối chứng hợp lệ.
 
-Với Bug, chỉ kiểm giao diện khi có kết quả kiểm mã thành công và thao tác nằm trong phạm vi, thời hạn và quyền đã duyệt. Assistant dùng phần hướng dẫn lập ca đã duyệt từ skill `test-generator` trong bản mã Nexora đã ghim. Danh mục, gợi ý GĐ1 và Codegraph giúp tìm mã. Mỗi kịch bản phải dẫn được tới dòng mã đọc trực tiếp trong Webapp. Khi skill thay đổi, việc lập ca dừng để rà soát. Số lượt mở trình duyệt gồm cả lần thử lại. Bật ghi dữ kiện và cho phép đăng ảnh lên ticket là hai quyền riêng.
+Playwright chỉ sửa phần GĐ2 của issue gốc theo quyền đã cấp. Kiểm độc lập nhãn, phiên bản, nội dung, ảnh và mục đích trước khi lưu. Phiên QA đọc lại và đối soát khi mất phản hồi. Giữ bằng chứng cũ nếu bản bổ sung chỉ có chữ và chưa thể thay thế cặp ảnh đã công bố an toàn.
+
+Assistant dùng phần hướng dẫn lập ca đã duyệt từ skill `test-generator` trong bản mã Nexora đã ghim. Danh mục, gợi ý GĐ1 và Codegraph giúp tìm mã. Mỗi kịch bản phải dẫn được tới dòng mã đọc trực tiếp trong Webapp. Khi skill thay đổi, việc lập ca dừng để rà soát. Số lượt mở trình duyệt gồm cả lần thử lại. Bật ghi dữ kiện và cho phép đăng ảnh lên ticket là hai quyền riêng.
 
 
 API cấu hình Code Repro dự kiến trước đây dùng dữ liệu chữ giả để thử, chạy một vòng công cụ giả và kiểm kết quả cuối. Hệ thống kiểm ID model ở cả lượt yêu cầu công cụ và lượt trả kết quả. App Server và Router là hai kết nối có bài thử Code Repro. Khi chọn DeepSeek trực tiếp, Admin báo adapter chưa hỗ trợ thử Code Repro. Admin hiển thị lựa chọn Code Repro có hiệu lực ở thẻ App Server. Dữ liệu dự kiến cũ vẫn được giữ cùng lịch sử.
@@ -623,7 +625,7 @@ Khi nguồn nêu rõ tab hoặc mục trên Webapp, GĐ1 ưu tiên đúng màn h
 
 Bản thử GĐ2 cho QA đối chiếu mã module với vai, màn hình, thao tác và vị trí trong mã nguồn mà GĐ1 đã kiểm. Cần đúng phiên bản danh mục và mã nguồn Webapp, máy chủ. Khi thiếu căn cứ hoặc nhiều chức năng cùng khớp, QA nhận lý do cần kiểm thêm. Bản xem trước không cho phép mở trình duyệt, đính tệp hay đăng ticket. Các điều kiện tạo và bổ sung ticket hiện hành vẫn giữ nguyên.
 
-**GĐ2 · Hồ sơ chụp nội bộ.** Mỗi lượt chụp Bug có [hướng dẫn tái hiện và nhật ký gọi công cụ](../04-tasks/code-repro-runtime-noissue_evidence-plan_261214_v1.0.0.md#7-solution-vs-codebase) riêng, tra theo ticket và mã lượt. Nếu chưa thể tạo đủ hai tệp, worker dừng trước khi gọi trình duyệt. Khi mất phản hồi, worker đối chiếu lại ảnh của lượt đó. Nếu thông tin ảnh khác với kết quả chụp đã nhận, worker giữ cặp ảnh ở trạng thái chưa xác minh. Task, Feedback và Bug bị chặn trước bước chụp không tạo hồ sơ ảnh.
+**GĐ2 · Hồ sơ chụp nội bộ.** Mỗi lượt chụp giao diện có [hướng dẫn tái hiện và nhật ký gọi công cụ](../04-tasks/code-repro-runtime-noissue_evidence-plan_261214_v1.0.0.md#7-solution-vs-codebase) riêng, tra theo ticket và mã lượt. Nếu chưa thể tạo đủ hai tệp, worker dừng trước khi gọi trình duyệt. Khi mất phản hồi, worker đối chiếu lại ảnh của lượt đó. Nếu thông tin ảnh khác với kết quả chụp đã nhận, worker giữ cặp ảnh ở trạng thái chưa xác minh. Task, Feedback và Bug bị chặn trước bước chụp không tạo hồ sơ ảnh.
 
 **GĐ2 · Cập nhật ticket Bug của GĐ1.** Mặc định worker lưu cặp ảnh đã che và hồ sơ chụp, chưa cập nhật ticket. Khi bật `publish = true` trong `[gd2]` ở chế độ live và đủ quyền, trình duyệt chỉ tải hai ảnh lên kho riêng tư và xác minh từng tệp. Worker lưu cả hai liên kết, mã băm và kích thước trước khi cập nhật nội dung ticket còn mở qua trình soạn thảo GitHub. Phần GĐ2 ghi các bước kiểm tra, ảnh trước và sau cùng kết quả quan sát. Worker giữ nguyên tiêu đề, nhãn, phần Evidence cuối bài và nội dung ngoài phần GĐ2. Worker không đăng bình luận hay gửi nhật ký nội bộ.
 
@@ -4287,16 +4289,16 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/followup_model.py": "898ae428bc0e5101550665853ed66dbfa0a8324fcc2ba4df18f4ab33d513d934",
     "listener/src/tg_triage/followup_store.py": "697e5ec5b0d3c0609aae063758fc2c89b84682ed73dbe6b4690a5ac68d8a3602",
     "listener/src/tg_triage/followups.py": "87478cc2c8d5e226dc560c065f278284755dc89efe2bc3468ed1eab3dff92fe2",
-    "listener/src/tg_triage/gd2_assessment.py": "1c5f73a0a9b0f996e34ab7f5d0de2b337d0f1f1b3c01a9cb15ecc2dc88afaebe",
-    "listener/src/tg_triage/gd2_cases.py": "87722629f10a5cc66af45b15555ab1ff2c521be77845c2c4e77e206f8e8c9d60",
-    "listener/src/tg_triage/gd2_intake.py": "34e131a222c7cee43f373efd3228f82898638573121fec2330b2b6c1ac9341df",
-    "listener/src/tg_triage/gd2_publish.py": "6267cf8a9b3f9989fc1687a35c4fa9a687d2cf0435a2f22ade1a81f645c38666",
-    "listener/src/tg_triage/gd2_runbook.py": "faffe45616191de6ecce17cfb93a777b5dc4b9b9c801e2baa96fea40b3432d18",
+    "listener/src/tg_triage/gd2_assessment.py": "e4b540d02a6dcdec4ae1ceaf6189d52c9872c0554bdb5a929086c0b08d1e0443",
+    "listener/src/tg_triage/gd2_cases.py": "f91096100dc342c4fefaa2f115db252ebd8818a076a15f39146ad17791256788",
+    "listener/src/tg_triage/gd2_intake.py": "ea1eddcc25af7c67e3186c6a4d2d12841a36f288eb0a60001a8f50157de70514",
+    "listener/src/tg_triage/gd2_publish.py": "8749d6a5ba78c779f59646396b8b53388504fa536bac06ffcd54eb984cc863fe",
+    "listener/src/tg_triage/gd2_runbook.py": "183c7db0755fef6b54657cde561c9ad6e7075543a1fc69c303978884caefcdd7",
     "listener/src/tg_triage/gd2_section.py": "e68035c7c2cdb1fcefb7552db5198f66caa2213300e44243989ebd91c5bd6d79",
-    "listener/src/tg_triage/gd2_toolbox.py": "a98e0fd2660ebc1cf702ff8beaec706177a7123247ee3accf04a9d77ce6efad5",
+    "listener/src/tg_triage/gd2_toolbox.py": "18d519da2cb293da6b0f7a5d735557fecac15c731f68806777db6cd54349ab63",
     "listener/src/tg_triage/gd2_transport.py": "11c128aac97ff372fc0292c62004dd76939c19c0f0a39a58ea7bb87ad28b66fe",
     "listener/src/tg_triage/gd2_webapp.py": "4ee6a219dd4a6811d803a2d2c7f8e957a627c9ee9deee25c6d48d24208499686",
-    "listener/src/tg_triage/gd2_worker.py": "cb79bd0e7d7e925ecac7a6f5be0153ebc3351afea0fd9eb722bbc79f653446c7",
+    "listener/src/tg_triage/gd2_worker.py": "921d9f28cdc7c1b7ac8675c49ce79e456c0a793faca74805d6fd0bb2da63c3ff",
     "listener/src/tg_triage/github_issues.py": "93f5436c0338fc5475f8b9b7318a3cd3c8702d93de30d50ba8cb4fc8442dc3c4",
     "listener/src/tg_triage/github_projects.py": "6564bca8c6e2647461936595181a6352ef6583ef2e07a0f40faba1f2a9717e3b",
     "listener/src/tg_triage/group_notices.py": "b5a47d444c7a7fcd640c5680cd17af4b20888791e81ca6edcf8a730cdd8495bb",
@@ -4453,7 +4455,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/rules/readiness.md": "ed17d39ed8b7d21f3fd0a652dbd74d82a3d38757503f1501be75b60b6ef06e8c",
     "listener/rules/examples.md": "29a7645b677ad3ca80e55f9df9ea1013cf6ecf94da1be5a00edff2706d1ecaee"
   },
-  "runtime_fingerprint": "01865eb1b3a8632e8be5968f70f05da180da8c5017e73a2cfdb66b2c9ca26e04"
+  "runtime_fingerprint": "c9c797d27c71c09e71b8e5b63b13e11798429dd6fb3394d79c42d2e07531dbe6"
 }
 ```
 
@@ -4496,6 +4498,7 @@ flowchart TD
 
 | Version | Ngày giờ (Asia/Saigon) | Tác giả | Thay đổi |
 |---|---|---|---|
+| v1.18.39 | 2026-12-17 | Codex / owner AlexChu | TG-34. Assistant chọn công cụ theo yêu cầu và khả năng thực tế cho cả ba loại ticket. |
 | v1.18.38 | 2026-12-17 | Codex / owner AlexChu | TG-34. Nối kho công cụ theo loại GĐ1 và kiểm quyền lưu chữ cho Task, Feedback trên issue gốc. |
 | v1.18.37 | 2026-12-16 | Codex / owner AlexChu | TG-34. Lưu dữ kiện Bug từ Listener, kiểm phạm vi và hạn mức, ghi nhận nguồn của kịch bản trước khi chụp và đăng ảnh. |
 | v1.18.36 | 2026-12-16 | Codex / owner AlexChu | TG-18, TG-34. GĐ1 giữ nguyên phần GĐ2 khi làm mới ticket. GĐ2 xác minh riêng phần đã đăng và dùng quyền đọc mới khi thử tải lại ảnh. |

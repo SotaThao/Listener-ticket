@@ -76,8 +76,14 @@ class _Call:
         self.error = "actor_error"
         self.result = {}
 
-    def verified(self, verdict, files):
-        self.result = dict(verdict=verdict, files={
+    def verified(self, verdict=None, files=None, *, observation=None):
+        if observation is None and verdict in ("OBSERVED", "NOT_OBSERVED"):
+            outcome = {"verdict": verdict}
+        elif verdict is None and observation in ("visible", "hidden"):
+            outcome = {"observation": observation}
+        else:
+            raise RunbookError()
+        self.result = dict(**outcome, files={
             name: dict(sha256=files[name]["sha256"], size=files[name]["size"]) for name in NAMES})
 
 
@@ -196,15 +202,16 @@ class CaptureRun:
         finished = {e["call_id"]: e for e in self.events if e["event"] == "finished"}
         last = self.events[-1]
         verdict = last.get("verdict")
-        state = verdict or ("Đang xử lý" if last["event"] == "started" else "Chưa xác minh cặp ảnh")
+        observation = last.get("observation")
+        state = observation or verdict or ("Đang xử lý" if last["event"] == "started" else "Chưa xác minh cặp ảnh")
         lines = [
             "# RUNBOOK.md · Evidence GĐ2", "", "## 1. Đọc nhanh", "",
             f"- Ticket `{self.repo}#{self.number}` · Webapp · vai `owner`",
             f"- Job `{self.job}`", f"- Run `{self.run}`",
             f"- Commit Webapp đã đọc `{self.source or 'chưa xác định'}`",
             f"- Nhật ký UTC từ {started[0]['at']} đến {last['at']}",
-            f"- Kết quả **{state}**", "",
-            "## 2. Tái hiện", "",
+            (f"- Quan sát **{state}**" if observation else f"- Kết quả **{state}**"), "",
+            ("## 2. Quan sát" if observation else "## 2. Tái hiện"), "",
             f"{_ACTIONS[self.action]} (`{self.action}`). So sánh đối tượng trước và sau khi thao tác, "
             "giữ mục đối chứng hiển thị. Chỉ chạy lại với quyền còn hạn và mã lượt mới.", "",
             "## 3. Agent thinking · Tóm tắt quyết định", "",
@@ -228,8 +235,9 @@ class CaptureRun:
                       "Lệnh chưa có kết quả mang trạng thái `unknown`. Đối chiếu biên nhận và "
                       "`gd2_captures` theo mã lượt. Không suy ra lỗi ứng dụng từ lỗi thu thập.", "",
                       "## 6. Kiểm tra cặp ảnh", ""])
-        if verdict:
-            lines.append("Sau thao tác, đối tượng " + ("vẫn hiển thị." if verdict == "OBSERVED" else "đã ẩn."))
+        if verdict or observation:
+            visible = observation == "visible" if observation else verdict == "OBSERVED"
+            lines.append("Sau thao tác, đối tượng " + ("vẫn hiển thị." if visible else "đã ẩn."))
             lines.append("")
             for name in NAMES:
                 item = last["files"][name]

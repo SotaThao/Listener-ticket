@@ -1,14 +1,14 @@
 {
   "schema": "gd2-qa-toolbox/2",
   "owner": "AlexChu",
-  "revision": "2.0.0",
-  "plan": "1.0.25",
-  "status": "offline_candidate",
-  "runtime_enabled": false,
+  "revision": "2.1.0",
+  "plan": "1.0.27",
+  "status": "host_opt_in",
+  "runtime_enabled": true,
   "tools": [
     {
       "name": "process_case",
-      "description": "Xử lý hồ sơ đã được GĐ1 xác minh, gồm Bug, Task, Feedback và đề xuất tính năng. Truyền nguyên case_ref hiện hành. Harness xác định cách kiểm từ phân loại gốc. Lệnh không cấp quyền ghi ticket.",
+      "description": "Dùng case_ref của ticket GĐ1. Chọn module và từ khóa để tra nguồn. Chỉ chọn thao tác quan sát khi phù hợp với yêu cầu. Listener giữ quyền cập nhật issue gốc.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -74,7 +74,20 @@
     "append": "gd1.append",
     "preserve_context": "gd1.commands",
     "unverified": "hold",
-    "non_ticket_states": "gd1.passthrough"
+    "non_ticket_states": "gd1.passthrough",
+    "approved_ui_intents": [
+      "bug",
+      "task",
+      "feedback"
+    ],
+    "selection": [
+      "module",
+      "query",
+      "action"
+    ],
+    "action_zero": "source_lookup",
+    "action_index": "verified_host_option",
+    "target": "original_managed_issue"
   },
   "result": {
     "state": [
@@ -115,7 +128,7 @@
     "skill_commit": "40f5818cc8f07f26a2143604fecbb56716ba7afd",
     "nexora_repo": "vlink-nexora",
     "nexora_commit": "4d950c0c6bc5e6742059b69b0f34027d2cdb3a5f",
-    "listener_commit": "526ba7f95d8ff23882014959292732390935720e",
+    "listener_commit": "3f78043051182cfa2525e717992997af714e16b6",
     "snapshot_manifest": "receipts/SKILLS.sha256",
     "snapshot_manifest_sha256": "37fcd52be58f3f8bba1edd8426e59e53f29ad5a05fd981b07ea6f4a72c50538b",
     "load": "verify_hash_then_load_scoped_guidance",
@@ -202,19 +215,22 @@
     {
       "role": "generate",
       "reuse": [
-        "scenario_enrichment.validate_case"
+        "scenario_plans.compose_plan",
+        "gd2_assessment.process_case",
+        "gd2_assessment.assess"
       ],
       "skills": [
         "test-generator"
       ],
       "lint": "skills/test-generator/scripts/lint_test_doc.py",
-      "pending": "skill_to_case_adapter_and_intent_aware_validation",
       "output": "case_with_frozen_control",
-      "when": "requires_testable_observation"
+      "when": "requires_testable_observation",
+      "lint_scope": "optional_offline"
     },
     {
       "role": "observe",
       "reuse": [
+        "gd2_cases.capabilities",
         "bug_actor.browser"
       ],
       "browser": "listener/editor/capture.mjs",
@@ -226,7 +242,6 @@
         "select_tab",
         "filter_local"
       ],
-      "pending": "per_intent_read_only_view_binding",
       "output": "measurement_and_masked_pair",
       "when": "authorized_ui_read"
     },
@@ -251,19 +266,16 @@
       "actor": "Listener",
       "after_return": true,
       "reuse": [
-        "gd2_publish.Publisher.upload",
-        "gd2_publish.BrowserIssues.save",
-        "gd2_publish.BrowserIssues.read"
+        "gd2_publish.Publisher.edit"
       ],
       "target": "existing_managed_issue_only",
       "transport": "playwright",
       "requires": "independent_write_guard_and_readback",
-      "output": "receipt_or_reconcile",
-      "pending": "managed_sections_by_intent_and_independent_write_authorization"
+      "output": "receipt_or_reconcile"
     }
   ],
   "missing_required_dependency": "hold",
-  "production_registration": "pending",
+  "production_registration": "requires_pinned_bundle_and_verified_host",
   "routes": {
     "bug": {
       "template": "bug.md",

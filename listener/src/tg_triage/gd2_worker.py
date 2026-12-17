@@ -104,10 +104,11 @@ def candidates(conn, repo, limit=50, *, known=(), policy=None, telegram=None, is
     return found
 
 
-def module_hints(result):
+def module_hints(result, *, target=None):
     try:
         mods = json.loads(result).get("modules", [])
-        return [m["id"] for m in mods if type(m) is dict and type(m.get("id")) is str and 0 < len(m["id"]) <= 120][:3]
+        return [m["id"] for m in mods if type(m) is dict and (not target or m.get("target") == target)
+                and type(m.get("id")) is str and 0 < len(m["id"]) <= 120][:3]
     except (TypeError, ValueError, AttributeError):
         return []
 
@@ -366,8 +367,8 @@ def live_session(config, conn, row):
         pins = pin_targets(readers, {k: sync.repos[GITHUB_REPOS[k]].refs[ALLOWED_REFS[k]] for k in readers})
         ctx = ScenarioContext(Shim, row["topic_id"])
         ctx.load_tools(settings=settings, repo=config.gh_repo, readers=readers, pins=pins)
-        tester = (tester_guidance(readers["be"], pins["be"].sha40)
-                  if ctx.inspect_case()["plan"]["intent"] == "bug" else None)
+        tester = (None if json.loads(row["intake"]).get("toolbox")
+                  else tester_guidance(readers["be"], pins["be"].sha40))
         shas = {k: p.sha40 for k, p in pins.items()}
         observed = graph.read_projection(graph.PROJECTION, shas)
         hints = {}
@@ -474,14 +475,15 @@ class Gd2Worker:
         intake = json.loads(row["intake"] or "{}")
         if bool(intake.get("toolbox")) != bool(self.toolbox):
             return  # Rolling back must never treat an assessment as a Bug.
-        text = self.toolbox and intake["intent"] in ("task", "feedback")
+        now = self.clock()
         if self.toolbox:
             limit = min(limit, 1 + self.toolbox.workflow["limits"]["max_retries"])
-        policy = None if text else self._policy()
-        options = () if text else self._options(policy)
-        now = self.clock()
-        if not text and (not policy["start"] <= now < policy["end"] or (not options and not self.toolbox)):
-            return  # Outside the approval window or no approved action yet: wait, no attempt consumed.
+            policy = self._policy() if intake.get("invocation", {}).get("view") else None
+        else:
+            policy = self._policy()
+            options = self._options(policy)
+            if not policy["start"] <= now < policy["end"] or not options:
+                return
         if not self._fresh(conn, row, policy):
             self.store.skip(repo, number, "stale_binding", now)
             return
@@ -490,11 +492,13 @@ class Gd2Worker:
                 return
             try:
                 if self.toolbox:
-                    plan = gd2_cases.plan(self, conn, row, policy, options)
+                    plan = gd2_cases.plan(self, conn, row, policy)
                     row = self.store.get(repo, number)
+                    if plan.get("method") == "ui_read":
+                        policy = self._policy()
                 else:
                     plan = self._plan(conn, row, policy, options)
-                result = gd2_cases.result(row, plan) if text and "blocked" not in plan else None
+                result = gd2_cases.result(row, plan) if self.toolbox and plan.get("method") == "source_lookup" else None
             except Exception as exc:
                 self.store.fail_attempt(repo, number, limit, type(exc).__name__, self.clock())
                 raise
@@ -505,7 +509,7 @@ class Gd2Worker:
             self.store.advance(repo, number, "queued", "planned", self.clock(),
                                plan=json.dumps(plan, sort_keys=True), result=result)
             row = self.store.get(repo, number)
-        if text:
+        if self.toolbox and policy is None:
             bug_actor.need(row["state"] == "planned")
             return gd2_cases.publish(self, conn, row, limit)
         if row["state"] == "planned":
@@ -621,15 +625,18 @@ class Gd2Worker:
             stored = self.exchange("gd2store", dict(op="read", ticket=ticket))
             call.error = "invalid_pair"
             verdict, out = self._verify_pair(ticket, stored, journal.expected_digest)
-            call.verified(verdict, out)
+            outcome = {"verdict": verdict}
+            if json.loads(row["intake"] or "{}").get("intent", "bug") != "bug":
+                outcome = {"observation": "visible" if verdict == "OBSERVED" else "hidden"}
+            call.verified(files=out, **outcome)
+        result = dict(run=ticket["run"], job=ticket["job"], files=out, **outcome)
         # The publisher must never see a captured row without its matching stored ticket.
         with self.store.db:
             self.store.db.execute("BEGIN IMMEDIATE")
             journal.checkpoint()  # A transient queue failure must not orphan a completed pair.
-            self.store.advance(row["repo"], row["issue_number"], "planned", "captured", self.clock(), verdict=verdict,
+            self.store.advance(row["repo"], row["issue_number"], "planned", "captured", self.clock(), verdict=outcome.get("verdict"),
                                before_sha=out[NAMES[0]]["sha256"], after_sha=out[NAMES[1]]["sha256"],
-                               result=json.dumps(dict(run=ticket["run"], job=ticket["job"], verdict=verdict, files=out),
-                                                 sort_keys=True))
+                               result=json.dumps(result, sort_keys=True))
             self.store.finish_capture(ident)
 
     @staticmethod

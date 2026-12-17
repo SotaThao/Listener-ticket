@@ -12,11 +12,20 @@ from .scenario_plans import _digest
 LOG = logging.getLogger(__name__)
 
 
-def _binding(worker, conn, root, policy):
-    binding = gd2_intake.verify(conn, root, worker.config, worker.toolbox, policy)
-    if binding["intent"] == "bug":
-        binding.update(approval=policy["approval"], policy=bug_actor.digest(policy))
-    return binding
+def capabilities(worker, conn, row):
+    """Missing, expired or unusable browser capabilities cannot disable source analysis."""
+    if not worker.toolbox.may_observe(json.loads(row["intake"])["intent"]):
+        return None, ()
+    try:
+        policy = worker._policy()
+        if not policy["start"] <= worker.clock() < policy["end"] or worker._budget_used(policy):
+            return None, ()
+        root = gd2_intake.root_for(conn, row["repo"], row["issue_number"], row["topic_id"],
+                                   worker.config.telegram.ops_chat_id)
+        gd2_intake.verify(conn, root, worker.config, worker.toolbox, policy)
+        return policy, worker._options(policy)
+    except (OSError, TypeError, ValueError, KeyError):
+        return None, ()
 
 
 def _replace(store, repo, root, old, binding, now):
@@ -31,7 +40,7 @@ def _replace(store, repo, root, old, binding, now):
             or any(previous[key] != binding[key] for key in ("origin", "intent", "target", "since", "toolbox"))
             or binding["revision"] <= previous["revision"]
             or (previous["delta"] == binding["delta"] and
-                (old["state"] == "published" or binding["intent"] == "bug"
+                (old["state"] == "published"
                  or old["state"] not in ("queued", "planned") and old["reason"] != "stale_binding"))
             or store.unfinished_capture(repo, number)[1] is not None
             or (old["state"] != "published" and (old["edit_sha"] is not None or old["uploads"] is not None))
@@ -64,8 +73,7 @@ def discover(worker, conn, now):
                                         (root["topic_id"],)).fetchone()
                 if version <= json.loads(old["intake"] or "{}").get("revision", version):
                     continue
-            policy = worker._policy() if root["type"] == "bug" else None
-            binding = _binding(worker, conn, root, policy)
+            binding = gd2_intake.verify(conn, root, worker.config, box, None)
             _replace(store, repo, root, old, binding, now)
         except Exception as exc:
             LOG.warning("gd2 intake issue=%s held (%s)", number, type(exc).__name__)
@@ -79,13 +87,35 @@ def fresh(worker, conn, row, policy):
         return False
     root = gd2_intake.root_for(conn, row["repo"], row["issue_number"], row["topic_id"],
                                worker.config.telegram.ops_chat_id)
-    current = _binding(worker, conn, root, policy)
+    current = gd2_intake.verify(conn, root, worker.config, worker.toolbox, policy)
+    if invocation:
+        if invocation.get("view"):
+            if (not worker.toolbox.may_observe(bound["intent"]) or policy is None
+                    or invocation.get("policy") != bug_actor.digest(policy)):
+                return False
+            view = {k: v for k, v in invocation["view"].items() if k != "module"}
+            if view not in worker._options(policy):
+                return False
+        elif policy is not None or invocation.get("action") != 0:
+            return False
+        if row["plan"]:
+            plan = json.loads(row["plan"])
+            if (plan.get("binding_digest") != bound["binding_digest"]
+                    or plan.get("template") != invocation["template"]
+                    or invocation["intent"] != bound["intent"]
+                    or plan.get("source_sha") != invocation["source_pins"].get(plan.get("target"))
+                    or plan.get("knowledge_sha") != invocation["knowledge_sha"]
+                    or plan.get("module") != invocation["module"]["id"]
+                    or plan.get("method") != ("ui_read" if invocation["action"] else "source_lookup")):
+                return False
+            if invocation["action"] and (view["path"] != plan["source_path"]
+                    or any(plan.get(k) != v for k, v in view.items() if k != "path")):
+                return False
     if current != bound:
         # A completed APPEND can overtake the first QA read after a lost Save response.
         # Only the existing reservation may be read back. The old version never gains a
         # write through this exception. verify() above validated the entire chain.
-        if (row["state"] != "planned" or row["edit_sha"] is None or policy is not None
-                or bound["intent"] not in ("task", "feedback") or not invocation
+        if (row["state"] not in ("planned", "uploaded") or row["edit_sha"] is None or not invocation
                 or current["revision"] <= bound["revision"]):
             return False
         ancestor, = conn.execute("""SELECT payload FROM rules_scenario_plans
@@ -111,7 +141,7 @@ def fresh(worker, conn, row, policy):
     return True
 
 
-def plan(worker, conn, row, policy, options):
+def plan(worker, conn, row, policy):
     """The host accepts a single typed call before doing any Git queries or capture."""
     repo, number = row["repo"], row["issue_number"]
     box = worker.toolbox
@@ -130,7 +160,13 @@ def plan(worker, conn, row, policy, options):
         if "invocation" not in binding:
             started = worker.clock()
             try:
-                receipt = gd2_assessment.process_case(worker.classifier, box, binding, case, check)
+                available, options = capabilities(worker, conn, row)
+                receipt = gd2_assessment.process_case(worker.classifier, box, binding, case, check, session, options)
+                if "blocked" in receipt:
+                    return receipt
+                if receipt["view"]:
+                    policy = available
+                    receipt["policy"] = bug_actor.digest(policy)
             except ValueError:
                 return dict(blocked="invalid_case_call")
             binding["invocation"] = dict(receipt, started_at=started)
@@ -142,10 +178,6 @@ def plan(worker, conn, row, policy, options):
         receipt = binding["invocation"]
         _require(case["source_pins"] == receipt["source_pins"] and case["knowledge_sha"] == receipt["knowledge_sha"])
         check()
-        if binding["intent"] == "bug":
-            if not options:
-                return dict(blocked="no_approved_view")
-            return worker._bug_plan(session, conn, row, policy, options, guidance=box.skills("bug"))
         assessment = gd2_assessment.assess(session, worker.classifier, box, binding, case, check)
         check()
         return assessment
