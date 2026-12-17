@@ -140,7 +140,7 @@ def fresh(worker, conn, row, policy):
                 or any(current.get(k) != v for k, v in bound.items()
                        if k not in ("revision", "delta", "binding_digest"))):
             return False
-    limits = worker.toolbox.workflow["limits"]
+    limits = worker.toolbox.catalog["limits"]
     if not invocation:
         return row["state"] == "queued" and worker.clock() < row["created_at"] + 60 * limits["max_queue_minutes"]
     expected_tool = "process_case" if invocation.get("view") else "code_repro"
@@ -232,7 +232,7 @@ def publish(worker, conn, row, limit):
         receipt = json.loads(row["intake"])["invocation"]
         # A pending Save can be reconciled by reading only, even after the action deadline.
         start = worker.clock() if row["edit_sha"] else receipt["started_at"]
-        end = int(start + worker.toolbox.workflow["limits"]["run_seconds"])
+        end = int(start + worker.toolbox.catalog["limits"]["run_seconds"])
         verified, section = worker.publisher.edit(conn, row, worker.store, check=check, end=end)
         worker.store.advance(repo, number, "planned", "published", worker.clock(),
                              published_sha=verified, section_sha=section)

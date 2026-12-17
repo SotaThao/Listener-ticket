@@ -1,8 +1,8 @@
 {
   "schema": "gd2-qa-toolbox/2",
   "owner": "AlexChu",
-  "revision": "2.3.0",
-  "plan": "1.0.29",
+  "revision": "2.4.0",
+  "plan": "1.0.30",
   "status": "host_opt_in",
   "runtime_enabled": true,
   "tools": [
@@ -50,8 +50,6 @@
     }
   },
   "dispatch": {
-    "workflow": "triage-workflow.json",
-    "entry": "invoke",
     "eligible": [
       "READY",
       "APPEND"
@@ -88,11 +86,7 @@
       "feedback"
     ],
     "classification": "verified_gd1_only",
-    "ready": "gd1.ready",
-    "append": "gd1.append",
-    "preserve_context": "gd1.commands",
     "unverified": "hold",
-    "non_ticket_states": "gd1.passthrough",
     "approved_ui_intents": [
       "bug",
       "task",
@@ -138,7 +132,16 @@
       ],
       "unknown": "reconcile_only"
     },
-    "source_tool": "code_repro"
+    "source_tool": "code_repro",
+    "required": [
+      "decision_ref",
+      "topic_ref",
+      "revision",
+      "state",
+      "source_refs",
+      "facts_ref",
+      "binding_digest"
+    ]
   },
   "result": {
     "state": [
@@ -187,11 +190,11 @@
     "instructions": {
       "business": {
         "path": "receipts/TG-34.md",
-        "sha256": "2a7bbb245c9ec414d899fd30b8d46175c2c46932c44240d201a45ddf10bf238c"
+        "sha256": "8326267b03b203852ed572397a7394b16fe113bf6fd29b8fd4d9d851200be6bc"
       },
       "role": {
         "path": "listener/assistant/gd2-qa.md",
-        "sha256": "a099b18aa92b857d7eebfe99b74d0baded47ca499f9ca6e6600cf1e20b8f8049"
+        "sha256": "1fe411274a166e9a97de15b50a69539e42aa24f1cf6375e25a9d9f4629aa3fc0"
       }
     }
   },
@@ -343,58 +346,30 @@
   "production_registration": "requires_pinned_bundle_and_verified_host",
   "routes": {
     "bug": {
-      "template": "bug.md",
-      "purpose": "verify_report",
-      "output": [
+      "all": [
         "object",
-        "observed",
-        "expected_if_known",
-        "source_findings",
-        "reproduction_if_attempted",
-        "gaps"
+        "observed"
       ],
-      "ui": "when_reproduction_needed_and_permitted",
-      "verdict": "verified_pair_or_unknown"
+      "template": "bug.md"
     },
     "task": {
-      "template": "task.md",
-      "purpose": "assess_requested_work",
-      "output": [
+      "all": [
         "object",
-        "work",
-        "current_state",
-        "scope",
-        "impact",
-        "proposed_acceptance",
-        "gaps"
+        "work"
       ],
-      "ui": "when_current_state_needed_and_permitted",
-      "verdict": "omit",
-      "implement_work": false
+      "template": "task.md"
     },
     "feedback": {
-      "template": "feedback.md",
-      "purpose": "assess_feedback",
-      "output": [
-        "context",
-        "problem_if_present",
-        "proposal_if_present",
-        "current_state_if_known",
-        "impact_if_grounded",
-        "gaps"
+      "any": [
+        "problem",
+        "proposal"
       ],
-      "ui": "when_current_state_needed_and_permitted",
-      "verdict": "omit",
-      "feature_request": {
-        "requires": "verified_gd1_feature_context",
-        "output": [
-          "requested_capability",
-          "verified_current_support",
-          "gap_or_unknown",
-          "proposed_acceptance"
-        ],
-        "absence_of_evidence": "unknown"
-      }
+      "template": "feedback.md"
     }
+  },
+  "limits": {
+    "max_queue_minutes": 15,
+    "run_seconds": 300,
+    "max_retries": 2
   }
 }

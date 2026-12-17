@@ -153,8 +153,9 @@ def verify(conn, root, config, box, policy):
     creation, hints = _creation(conn, root, repo, snapshot, policy, initial)
     _check(initial["state"] == "READY" and initial["intent"] == intent
            and initial["decision_ref"] == _ref("decision", root["decision_id"]))
-    box.route(head)
-    sources, feature = _basis(conn, root, initial, tg.ops_chat_id, box.workflow["gd1"]["ready"][intent])
+    _check(head["intent"] == intent)
+    route = box.route(head)
+    sources, feature = _basis(conn, root, initial, tg.ops_chat_id, route)
     target = _ref("target", chat, root["case_key"], number, f"https://github.com/{repo}/issues/{number}".casefold())
     seen = set()
     for plan in plans:
@@ -182,7 +183,7 @@ def verify(conn, root, config, box, policy):
             if text:
                 seen.add(text)
     return dict(toolbox=box.digest, since=box.since, intent=intent,
-                context=box.workflow["gd1"]["commands"]["/feature"]["context"] if feature else intent,
+                context="feature_request" if feature else intent,
                 revision=head["revision"], binding_digest=head["binding_digest"], delta=_digest(sorted(seen)),
                 target=target, ops=tg.ops_chat_id, hints=hints,
                 origin=_digest([dict(root), creation, sources]),

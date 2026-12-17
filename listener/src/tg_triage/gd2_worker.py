@@ -480,7 +480,7 @@ class Gd2Worker:
             return  # Rolling back must never treat an assessment as a Bug.
         now = self.clock()
         if self.toolbox:
-            limit = min(limit, 1 + self.toolbox.workflow["limits"]["max_retries"])
+            limit = min(limit, 1 + self.toolbox.catalog["limits"]["max_retries"])
             policy = self._policy() if intake.get("invocation", {}).get("view") else None
         else:
             policy = self._policy()

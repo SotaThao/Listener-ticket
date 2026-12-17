@@ -10,8 +10,8 @@ import stat
 from .config import ConfigError
 
 _DOC = "Docs/02-engineering/code-repro-runtime/"
-_CATALOG = "a0d7a84b4b28e95f13c1d114f6824246756abf69d6d10d8c7e7556e75104ed5c"
-_WORKFLOW = "060cc6307523eb3c02351b84271c6164b64c816216c7c00df52f4cbdaf11c244"
+_CATALOG = "c7b73f5348c681675abacdbf7413d0d228fef5f077a3ab2fe92a493c5f2ad7ca"
+
 # Only these lines are guidance. Never evaluate scripts, commands, links or other instructions.
 _GUIDANCE = {"qa-tester": (36, 38), "test-generator": (26, 27, 50, 63, 64, 69),
              "e2e-setup": (77, 78), "evidence": (42, 43, 44, 45, 46)}
@@ -49,26 +49,27 @@ def _read(root, relative, expected):
 class Toolbox:
     since: int
     catalog: dict
-    workflow: dict
     guidance: dict
     instructions: str
+    sections: dict[str, str]
     digest: str = _CATALOG
+
+    def prompt(self, *steps):
+        """Use only the host-selected sections of the pinned QA role."""
+        return "\n\n".join([self.instructions, *(self.sections[key] for key in steps)])
 
     def route(self, plan):
         intent = plan["intent"]
         dispatch = self.catalog["dispatch"]
-        spec = self.workflow["gd1"]["ready"][intent]
         route = self.catalog["routes"][intent]
         if (intent not in dispatch["intents"] or plan["state"] not in dispatch["eligible"]
-                or not all(plan.get(key) for key in self.workflow["gd1"]["required"])
-                or plan["output_template"] != spec["template"] or spec["template"] != route["template"]
-                or spec["route"] != dispatch["entry"]):
+                or not all(plan.get(key) for key in dispatch["required"])
+                or plan["output_template"] != route["template"] or route["template"] != intent + ".md"):
             raise ValueError("unsupported_case")
         return route
 
     def may_observe(self, intent):
-        return (intent in self.catalog["dispatch"]["approved_ui_intents"]
-                and intent in self.workflow["execution_policy"]["approved_ui_intents"])
+        return intent in self.catalog["dispatch"]["approved_ui_intents"] and intent in self.catalog["routes"]
 
     def skills(self, intent):
         if intent not in self.catalog["dispatch"]["intents"]:
@@ -84,7 +85,6 @@ def load():
     root = Path(os.environ["TG_GD2_TOOLBOX_ROOT"])
     try:
         catalog = json.loads(_read(root, _DOC + "qa-toolbox.json", _CATALOG))
-        workflow = json.loads(_read(root, _DOC + catalog["dispatch"]["workflow"], _WORKFLOW))
         assets = catalog["assets"]
         manifest = _read(root, assets["snapshot_manifest"], assets["snapshot_manifest_sha256"])
         files = {}
@@ -100,8 +100,19 @@ def load():
         # Only these two approved Markdown fragments are system instructions.
         # Reports, source excerpts and skill data always stay in the user packet.
         docs = assets["instructions"]
-        instructions = "\n\n".join(_read(root, docs[key]["path"], docs[key]["sha256"]).strip()
-                                    for key in ("role", "business"))
-        return Toolbox(int(os.environ["TG_GD2_TOOLBOX_SINCE"]), catalog, workflow, guidance, instructions)
+        role, business = (_read(root, docs[key]["path"], docs[key]["sha256"]).strip()
+                          for key in ("role", "business"))
+        intro, *blocks = role.split("\n## ")
+        sections = {}
+        for block in blocks:
+            name, body = block.split("\n", 1)
+            if name in sections or not body.strip():
+                raise ValueError("invalid QA section")
+            sections[name] = body.strip()
+        if not intro.strip() or not business or sections.keys() != {
+                "scenario", "selection", "assessment", "comparison", "source"}:
+            raise ValueError("missing QA instructions")
+        instructions = intro.strip() + "\n\n" + business
+        return Toolbox(int(os.environ["TG_GD2_TOOLBOX_SINCE"]), catalog, guidance, instructions, sections)
     except (OSError, KeyError, ValueError, IndexError):
         raise ConfigError("gd2 toolbox unavailable or unverified") from None

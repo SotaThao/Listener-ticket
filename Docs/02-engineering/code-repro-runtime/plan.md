@@ -1,19 +1,21 @@
 # GĐ2 · Từ yêu cầu Telegram đến ticket GitHub
 
-**v1.0.29 · 17/12/2026 17:42 ICT · AlexChu · Assistant lập kịch bản theo từng ticket**
+**v1.0.30 · 17/12/2026 18:34 ICT · AlexChu · Assistant lập kịch bản theo từng ticket**
 
 [Master](../../00-master/code-repro-runtime-noissue_master_261204_v1.0.0.md) · [Product](../../01-product/code-repro-runtime-noissue_product_261204_v1.0.0.md) · [Engineering](../code-repro-runtime-noissue_engineering_261213_v1.0.0.md) · [QA](../../03-qa/code-repro-runtime-noissue_qa_261213_v1.0.0.md) · [Tasks](../../04-tasks/code-repro-runtime-noissue_tasks_261213_v1.0.0.md)
 
 **GĐ1 phân loại và ghi issue. GĐ2 giao cho Assistant chọn công cụ. Listener lưu kết quả trên chính issue đó.**
 
 1. GĐ1 giữ quyết định, nội dung gốc, loại, chủ đề và biên nhận GitHub. Chỉ nhận `READY` hoặc `APPEND` hợp lệ. Giữ nguyên ngữ cảnh đề xuất tính năng khi GĐ1 ghi nhận `/feature`.
-2. Assistant gọi `code_repro(case_ref)` để tra cứu mã hoặc `process_case(case_ref)` để kiểm giao diện. Trong cùng lượt, Assistant chọn module, từ khóa và cách kiểm theo yêu cầu. [Kho công cụ](qa-toolbox.json) cung cấp bốn skill và các thao tác khả dụng. [Hợp đồng](triage-workflow.json) ràng buộc yêu cầu với phiên bản và issue gốc.
+2. Assistant gọi `code_repro(case_ref)` để tra cứu mã hoặc `process_case(case_ref)` để kiểm giao diện. Trong cùng lượt, Assistant chọn module, từ khóa và cách kiểm theo yêu cầu. [Kho công cụ](qa-toolbox.json) cung cấp bốn skill và các thao tác khả dụng. Listener ràng buộc yêu cầu với phiên bản và issue gốc.
 3. Harness tra nguồn đã ghim, xác nhận dòng mã và thực hiện quan sát khi thích hợp. Bug, Task và Feedback đều có thể dùng Playwright và ảnh đã che. Nếu chỉ kiểm được nguồn, kết quả phải nêu phần chưa quan sát. Chỉ Bug có kết luận tái hiện khi đủ bằng chứng.
 4. Listener kiểm lại đúng issue trước khi lưu phần GĐ2 qua Playwright. Phiên QA đọc lại. Mất biên nhận thì chỉ đối soát, tránh lưu hai lần.
 
 **Quyền theo công việc.** Dùng cùng cách chọn công cụ cho mọi môi trường. Không giới hạn tên module. Cấu hình đích và phiên được cấp xác định địa chỉ, vai, cửa hàng và thao tác mà trình duyệt thực sự làm được. Quyền dùng kho QA không tự tạo tài khoản, đường dẫn hay thao tác chưa có. Nếu yêu cầu vượt công cụ hiện có, ghi rõ phần chưa thực hiện. Không chuyển sang màn hình khác để lấy ảnh.
 
 **QA-4 · Quyết định ngày 17/12.** Assistant chọn đường dẫn theo số thứ tự từ danh mục Webapp đã kiểm tra, rồi đề xuất 1–8 bước và một trạng thái cần đối chiếu. Ví dụ, với yêu cầu tìm kiếm trong danh sách sản phẩm, chọn trang sản phẩm, nhập chuỗi thử vào ô tìm kiếm và kiểm thông báo không tìm thấy kết quả. Không cần đăng ký trước từng kịch bản. Tên module không quyết định quyền. Các trang dành cho vai khác, đường dẫn thiếu tham số đáng tin cậy và thao tác chưa có công cụ phải chờ hoặc ghi rõ giới hạn.
+
+**Hướng dẫn khi chạy.** [TG-34](../../01-product/telegram-triage-noissue_business_261015_v1.0.0.md#tg-34--kiểm-mã-và-xử-lý-ticket-theo-phân-loại-gđ1) quy định cách xử lý theo loại. [Vai trò QA](../../../listener/assistant/gd2-qa.md) cung cấp hướng dẫn cho từng lần gọi. Worker chỉ nạp phần cần dùng sau khi kiểm mã SHA-256. Khi đổi hướng dẫn, cập nhật mã kiểm tra, đóng gói và kiểm thử lại. Gói cũ cần đi cùng worker cũ khi khôi phục.
 
 **Dữ liệu thử.** Chỉ tạo hoặc sửa dữ liệu QA khi chính yêu cầu hiện tại đề nghị rõ ràng và xác minh hai chiều được chủ cùng cửa hàng thử đã cấp. Bản này hỗ trợ tạo và đổi tên danh mục dịch vụ QA. Lệnh mẫu `Tạo danh mục QA GD2 QA Alpha` và `Đổi tên danh mục QA GD2 QA Alpha thành GD2 QA Beta`. Đổi tên cần khớp định danh đã ghi nhận khi tạo. Một lượt chỉ có một lần ghi qua công cụ chuẩn bị của Playwright và phải đọc lại. Khi chưa biết kết quả, giữ chờ đối soát. Xóa, giao dịch, liên hệ ra ngoài hoặc thay đổi quyền cần duyệt riêng. Việc lưu bằng chứng trên đúng issue đi theo quyền công bố đã cấp.
 
@@ -192,7 +194,7 @@ Theo phương án B, Listener điều phối qua SQLite. Một suất Nexora và
 
 ### 8.5. Phạm vi phát hành
 
-[Hợp đồng xử lý](triage-workflow.json) tiếp nhận cả ba loại từ GĐ1. Chế độ `host_opt_in` với `runtime_enabled: true` chỉ hoạt động trên máy đã bật kho công cụ và kiểm đúng gói. Quyền cập nhật issue được kiểm riêng. Trước khi bật dịch vụ, kiểm gói, tài khoản, quyền, giới hạn, khả năng dừng và đối soát, P0 áp dụng, P3 chung GĐ1–GĐ2, GATE 0b, review độc lập và GO riêng của Owner. Sau bật đối chiếu TC-26, theo dõi K1–K5 trong 14 ngày. Lệch gói hoặc quyền thì dừng nhận GĐ2, giữ GĐ1 và đối soát.
+[Danh mục công cụ](qa-toolbox.json) tiếp nhận cả ba loại từ GĐ1. Chế độ `host_opt_in` với `runtime_enabled: true` chỉ hoạt động trên máy đã bật kho công cụ và kiểm đúng gói. Quyền cập nhật issue được kiểm riêng. Trước khi bật dịch vụ, kiểm gói, tài khoản, quyền, giới hạn, khả năng dừng và đối soát, P0 áp dụng, P3 chung GĐ1–GĐ2, GATE 0b, review độc lập và GO riêng của Owner. Sau bật đối chiếu TC-26, theo dõi K1–K5 trong 14 ngày. Lệch gói hoặc quyền thì dừng nhận GĐ2, giữ GĐ1 và đối soát.
 
 <a id="admin-history"></a>
 
@@ -250,12 +252,14 @@ Chọn bốn tin cùng chức năng như bảng đầu plan, gồm một Bug ngo
 [Danh mục tra cứu](../../04-tasks/code-repro-runtime-noissue_webapp-coverage_261214_v1.0.0.md) · [Bản lưu v1.0.20 gồm hồ sơ T1, T2, mẫu POS, review và quyết định trước đó](../../../.agent-tasks/evidence/gd2-service-supervisor-gw-01-20261215/handoff/Docs/02-engineering/code-repro-runtime/plan.md). Bản lưu nằm trong gói bàn giao trên `gw-01` và workspace. Giữ mã `noissue` cho đến khi có issue triển khai được xác nhận.
 
 <details>
-<summary>Lịch sử thay đổi · 1.0.0 đến 1.0.28</summary>
+<summary>Lịch sử thay đổi · 1.0.0 đến 1.0.30</summary>
 
 ### Changelog
 
 | Phiên bản | Ngày | Giờ Việt Nam | Người soạn | Nội dung |
 |---|---|---|---|---|
+| v1.0.30 | 17/12/2026 | 18:34 | AlexChu | T1–T2. Dùng TG-34, hướng dẫn QA theo bước và một danh mục đã kiểm. |
+| v1.0.29 | 17/12/2026 | 17:42 | AlexChu | Chuyển kiểm mã sau khi ghi ticket sang GĐ2. |
 | v1.0.28 | 17/12/2026 | 14:04 | Codex · AlexChu | Kịch bản theo danh mục, chuẩn bị dữ liệu QA có biên nhận và danh sách thao tác phải duyệt riêng. |
 | v1.0.27 | 17/12/2026 | 11:34 | Codex · AlexChu | Giữ GĐ1 tạo issue. GĐ2 chọn cách kiểm và dùng công cụ theo yêu cầu cho cả ba loại. |
 | v1.0.26 | 17/12/2026 | 10:56 | Codex · AlexChu | QA-2. Nhận chủ đề mới theo phân loại GĐ1 và cấp riêng quyền lưu chữ trên issue gốc. |

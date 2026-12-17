@@ -31,7 +31,6 @@ DECIDE_VERIFICATION = (
 TOOLBOX = 'Docs/02-engineering/code-repro-runtime/'
 CODE_REPRO_VERIFICATION = (
     TOOLBOX + 'qa-toolbox.json',
-    TOOLBOX + 'triage-workflow.json',
     'listener/assistant/gd2-qa.md',
     'deploy/codegraph-sync/check_projection.py',
     'deploy/codegraph-sync/tg-triage-code-sync.service.d/90-codegraph.conf',
