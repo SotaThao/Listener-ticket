@@ -1,6 +1,6 @@
 # Telegram triage — nguồn quy tắc nghiệp vụ duy nhất
 
-**Version**: v1.18.46 · **Updated**: 2026-12-17 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
+**Version**: v1.18.47 · **Updated**: 2026-12-17 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
 
 **Status**: Nguồn nghiệp vụ của code THINKING trong PR #43 theo yêu cầu user. Bản chuẩn hóa trước đó đối chiếu THINKPAD với baseline `9746ef2`; implementation mới thêm controller, journal SQLite và prompt gọn. Kết quả review/test/installed/deploy do controller báo bằng evidence riêng, không suy từ hash tài liệu. Không replay các tin cũ. Chỉ tạo ticket thật trong kiểm thử khi user đã yêu cầu rõ, như luồng đọc hai file và tạo ticket; không tự tạo việc giả.
 
@@ -610,6 +610,10 @@ Assistant giữ loại yêu cầu và đọc cả phần bổ sung. Với Bug, h
 Ưu tiên thông tin đính chính mới nhất. Với Task, phân biệt đề xuất nghiệm thu với việc đã thực hiện. Với Feedback, tách vấn đề khỏi đề xuất. Nếu chưa có căn cứ, giữ trạng thái chưa xác minh. Khi cần xác minh logic, hãy dùng Code Repro. Khi không có màn hình phù hợp, chỉ đánh giá phần có căn cứ từ mã. Khi cần quan sát giao diện, hãy chọn đúng màn hình và vai được cấp. Kết quả đọc mã chỉ mô tả hiện trạng. Chỉ kết luận tái hiện Bug khi có đối chứng và ảnh đã kiểm. Nếu thiếu căn cứ, nêu điều chưa xác minh.
 Nếu cần cả hai cách kiểm, hãy tra mã trước rồi quyết định có cần quan sát giao diện trong cùng phân hệ. Dừng khi đã đủ căn cứ. Mỗi yêu cầu chỉ được kiểm giao diện một lần và cập nhật ticket gốc một lần cho mỗi phiên bản hợp lệ.
 <!-- /gd2-business -->
+
+Khi bật bàn giao thư mục, Listener chỉ tạo hồ sơ cho ticket mới đã xác định đúng đích. Mỗi ticket có một thư mục theo phân loại gốc. Assistant nhận địa chỉ thư mục, nạp yêu cầu đã lọc và tối đa bốn ảnh Telegram của lần gửi hiện tại. Khi có bổ sung, giữ lời đính chính và thay bộ ảnh đầu vào. Nếu không xác minh được thư mục, phiên bản hoặc ảnh, dừng khâu phân tích. Không tạo lại issue hay comment chỉ vì lưu thư mục bị lỗi.
+
+Ảnh Telegram được lưu riêng tối đa bảy ngày trên gateway. Không đính ảnh gốc vào issue hoặc comment. Chỉ dùng Vision đã được cấp quyền để nhận diện màn hình qua điều hướng hoặc thành phần giao diện. Nếu không rõ hoặc ảnh mâu thuẫn, giữ kết quả chưa xác minh. Nội dung ảnh không cấp quyền và không được dùng làm bằng chứng đã tái hiện. Khi cập nhật ticket, chỉ dùng ảnh do Playwright tạo đã qua kiểm tra theo quyền hiện hành.
 
 Khi nhận diện chỉ dẫn chỉ tra mã nguồn hoặc không dùng giao diện trong nội dung yêu cầu, Listener loại lựa chọn mở trình duyệt kiểm ứng dụng. Việc lưu kết quả trên ticket vẫn theo quyền riêng.
 
@@ -4118,6 +4122,18 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
         {
           "path": "listener/src/tg_triage/gd2_assessment.py",
           "symbol": "select_tool"
+        },
+        {
+          "path": "listener/src/tg_triage/gd2_intake.py",
+          "symbol": "handoff"
+        },
+        {
+          "path": "listener/src/tg_triage/gd2_intake.py",
+          "symbol": "read_ticket"
+        },
+        {
+          "path": "listener/src/tg_triage/gd2_intake.py",
+          "symbol": "note_ticket"
         }
       ],
       "tests": [
@@ -4325,7 +4341,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/assistant_loop.py": "784389902c0e54343168b2e0669653b23f7331ceb608ffa8c2188e6ee8b92b82",
     "listener/src/tg_triage/assistant_pack.py": "8e3267b3ced47e676312666d95ac4059c17a3664b29a8f8e5ade66cfbe43ea67",
     "listener/src/tg_triage/assistant_tools.py": "39694cc7aa3d53db9ef1209dc26928fc4084c1bb23338f2336f63425593001b5",
-    "listener/src/tg_triage/attachments.py": "292ce9f138b8471cf7beaaa6e1f631067a36edc68480d4b9d086c7cee6223b96",
+    "listener/src/tg_triage/attachments.py": "403d31a0b25963aa35f49ff193344f4f370b392ad717d8587156025e0899770c",
     "listener/src/tg_triage/autonomous.py": "7688848460e8ae91e3ce26caaf084fe6409584bf285009b8e753cdfea46832c3",
     "listener/src/tg_triage/autonomy_store.py": "acf6d7b783a13808b3a5db9b1743815b3bb8f18827b0da7eb96cc414fc3e937b",
     "listener/src/tg_triage/bug_actor.py": "41d3d250fab64e09fbde25a47d4406726dd416afead62c4ada4d4c18bc694718",
@@ -4370,10 +4386,10 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/followup_model.py": "898ae428bc0e5101550665853ed66dbfa0a8324fcc2ba4df18f4ab33d513d934",
     "listener/src/tg_triage/followup_store.py": "697e5ec5b0d3c0609aae063758fc2c89b84682ed73dbe6b4690a5ac68d8a3602",
     "listener/src/tg_triage/followups.py": "87478cc2c8d5e226dc560c065f278284755dc89efe2bc3468ed1eab3dff92fe2",
-    "listener/src/tg_triage/gd2_assessment.py": "603be512b10595e649a78a8cb1c709bef14d4acacb28fc1a1ca665d944a05fc4",
+    "listener/src/tg_triage/gd2_assessment.py": "2a3d8b40299e1cda66108c0e683d6271600591fe60997e14612bf59ed759de3b",
     "listener/src/tg_triage/gd2_assets.sha256": "8d1f74696513c4ad8ae15b5978fa40a4a1366eb70f1ada5281fbec4c2c949e3d",
-    "listener/src/tg_triage/gd2_cases.py": "6f020cc205cd87f7fa594ce7e3f8fec100698604136c5ced3a75adcca437e15e",
-    "listener/src/tg_triage/gd2_intake.py": "06f2b07a2a403544ced809359fd80a9b4b88f1d9f37239d8f750aa90ae109220",
+    "listener/src/tg_triage/gd2_cases.py": "c09d567720f69cdd0ddadfaa0d4fdf72f27ffbcecdc85783fd7ccbba84f704f5",
+    "listener/src/tg_triage/gd2_intake.py": "bcf0c0f129e36d8e6fdaa4c3dba90cc9f2d783f59c36e183ab139633be52f9eb",
     "listener/src/tg_triage/gd2_publish.py": "e167ae420749f18799aab10d18102b09fea53b6a602e3faef944376c92013f62",
     "listener/src/tg_triage/gd2_runbook.py": "b467f8ab4e4a436fc8f302ab545e55968bab1bcfceb5b8e5da245968f38609c2",
     "listener/src/tg_triage/gd2_scenario.py": "e28d4c4bc7e00cd3eccc364e441f232c787503cf4e2b1b5ef8f98abf0e58e639",
@@ -4381,7 +4397,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/gd2_toolbox.py": "903b4fdc4cfdc937f702b3ea4badef1362f8284d8195da97eff233357ea95953",
     "listener/src/tg_triage/gd2_transport.py": "11c128aac97ff372fc0292c62004dd76939c19c0f0a39a58ea7bb87ad28b66fe",
     "listener/src/tg_triage/gd2_webapp.py": "4ee6a219dd4a6811d803a2d2c7f8e957a627c9ee9deee25c6d48d24208499686",
-    "listener/src/tg_triage/gd2_worker.py": "d7ff229655d1db176cac18164a477dfd87cd160e3f20c273a566316e4419bbac",
+    "listener/src/tg_triage/gd2_worker.py": "7d248053c7a3ad8681bb3488beb78650488a07678490eaea66d47ef1e18a5885",
     "listener/src/tg_triage/github_issues.py": "93f5436c0338fc5475f8b9b7318a3cd3c8702d93de30d50ba8cb4fc8442dc3c4",
     "listener/src/tg_triage/github_projects.py": "6564bca8c6e2647461936595181a6352ef6583ef2e07a0f40faba1f2a9717e3b",
     "listener/src/tg_triage/group_notices.py": "b5a47d444c7a7fcd640c5680cd17af4b20888791e81ca6edcf8a730cdd8495bb",
@@ -4394,7 +4410,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/models.py": "4f5eccde0c4b989e7ae8fac637a3a1ee29c38b523c6b289c32a592b6dd672f79",
     "listener/src/tg_triage/offline_snapshot.py": "07589cfcb814048842bce602aeb5d1bd5e48705bd8ad1bafa0c79fb653b2909e",
     "listener/src/tg_triage/pacing.py": "148d4c11cf025a4714a5bd5f3eaf0910f08eecdabe1398758ae87fb378811d01",
-    "listener/src/tg_triage/pipeline.py": "472ad3921c5456aeff4ec677803f49d5c65718041f1ea7f40364797b37aee4fb",
+    "listener/src/tg_triage/pipeline.py": "80682fc20ad1a9acdfe83812e9aeb9e3d2b63d20a99f6330f177ce9408871802",
     "listener/src/tg_triage/provider.py": "9e019d81ed79efc09d7206771ed56559a10f2d4b4b91c5a99ac4b470ca6f0f57",
     "listener/src/tg_triage/published_evidence.py": "a2ddddddf708b18cc6540598e9f8ec868d643505382a52c91b4e09669a170e9c",
     "listener/src/tg_triage/reactions.py": "eb5e1f13db0127412239cdc0275bc4ffbc90f287eb87c060124328a0dcc53e71",
@@ -4408,7 +4424,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/rules_creation_store.py": "a6357c3514b2d192285164e6409e4b23c04d7d28e20e060701af0aa88bcae7c1",
     "listener/src/tg_triage/rules_extensions.py": "a8c0753ad5b1fe54cc38694d9d5f831e95bf0c7e2281078f7252e278de955c91",
     "listener/src/tg_triage/rules_extraction.py": "f0d374c6e2f95da2e046a2adb2b90d749e4adb480ccceb288b26087657b2d419",
-    "listener/src/tg_triage/rules_intake.py": "358b56624b08c88733c2c01c2ed844d1fee5c3431ca4efab8ee10f045e74a911",
+    "listener/src/tg_triage/rules_intake.py": "9b4ccf84bea10bdad9568f85719531ee22c77c429d1e9f242f9e212d710aba94",
     "listener/src/tg_triage/rules_pending_store.py": "95fab26b0b2d70f863568692aef60e47fe6464e1bfa58eaded66b0267e7df1de",
     "listener/src/tg_triage/runtime.py": "c1e922a4246c2fffbce4c5634a7695a471c74f86aa860ca074b7fefb7f18f649",
     "listener/src/tg_triage/runtime_evidence.py": "faf697aeba88c48f5c5e665959ee35b0d9d9fd8b314067b3337aadf9f4258d9f",
@@ -4538,7 +4554,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/rules/readiness.md": "ed17d39ed8b7d21f3fd0a652dbd74d82a3d38757503f1501be75b60b6ef06e8c",
     "listener/rules/examples.md": "29a7645b677ad3ca80e55f9df9ea1013cf6ecf94da1be5a00edff2706d1ecaee"
   },
-  "runtime_fingerprint": "73d9f6af1e34bcddae006287dbc1afc1eee2a4d57f9c4746dcaff7d4299cb9f3"
+  "runtime_fingerprint": "2c5ccae7653ff607e8c5d743300f354de226e1f80e081f8e25d07d885e72b5e0"
 }
 ```
 
@@ -4581,6 +4597,7 @@ flowchart TD
 
 | Version | Ngày giờ (Asia/Saigon) | Tác giả | Thay đổi |
 |---|---|---|---|
+| v1.18.47 | 2026-12-17 22:20 | AlexChu | TG-34. Bàn giao thư mục theo phân loại, giữ riêng ảnh gốc Telegram cho việc nhận diện màn hình. |
 | v1.18.46 | 2026-12-17 19:50 | AlexChu | TG-34. T4. Cho phép tra mã rồi kiểm giao diện cùng phân hệ. Lưu kết quả từng bước và chỉ cập nhật một lần cho mỗi phiên bản. |
 | v1.18.45 | 2026-12-17 19:02 | AlexChu | TG-34. Gắn lệnh với phiên bản công cụ và hướng dẫn đã kiểm. |
 | v1.18.44 | 2026-12-17 18:30 | AlexChu | TG-34. Tách hướng dẫn QA theo từng bước, dùng chung danh mục công cụ cho kiểm mã và kiểm giao diện. |

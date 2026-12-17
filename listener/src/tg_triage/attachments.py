@@ -339,7 +339,7 @@ class AttachmentProcessor:
         return result
 
     def process(self, case_key, messages, *, live, prepared=None, document_reads=(), asset_proofs=None,
-                intent_id=None) -> AttachmentResult:
+                intent_id=None, private_images=False) -> AttachmentResult:
         result = AttachmentResult()
         limits = self.settings
         candidates = [m for m in messages if m.has_image] if limits.max_per_case > 0 else []
@@ -386,6 +386,8 @@ class AttachmentProcessor:
                 result.dry_run_count = len(accepted)
                 result.documents_dry_run = len(accepted_documents)
                 return result
+            if private_images:  # Keep original Telegram media out of both publication paths.
+                accepted = []
             if self.editor is not None and (accepted or accepted_documents):
                 if not self.editor or getattr(self.editor, "repo", None) != self.repo:
                     raise RulesHalt("Attachment editor unavailable for this destination")

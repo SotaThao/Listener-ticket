@@ -1,4 +1,4 @@
-"""One active GĐ2 version per issue. All mutations are confined to the worker database."""
+"""One active GĐ2 version per issue. The database owns state. Ticket folders hold private working notes."""
 import json
 import logging
 import re
@@ -233,7 +233,9 @@ def plan(worker, conn, row, policy):
                     check()
             available, options = capabilities(worker, conn, row)
             try:
-                selected = gd2_assessment.select_tool(worker.classifier, box, binding, case, check, session, options)
+                path = gd2_intake.folder(conn, row["topic_id"], number, binding["intent"])
+                selected = gd2_assessment.select_tool(worker.classifier, box, binding, case, check, session, options,
+                                                      folder=path, repo=repo)
             except ValueError as exc:
                 if str(exc) == "stale_case":
                     raise

@@ -1,6 +1,6 @@
 # GĐ2 · Từ yêu cầu Telegram đến ticket GitHub
 
-**v1.0.32 · 17/12/2026 19:50 ICT · AlexChu · Assistant lập kịch bản theo từng ticket**
+**v1.0.33 · 17/12/2026 22:18 ICT · AlexChu · Assistant lập kịch bản theo từng ticket**
 
 [Master](../../00-master/code-repro-runtime-noissue_master_261204_v1.0.0.md) · [Product](../../01-product/code-repro-runtime-noissue_product_261204_v1.0.0.md) · [Engineering](../code-repro-runtime-noissue_engineering_261213_v1.0.0.md) · [QA](../../03-qa/code-repro-runtime-noissue_qa_261213_v1.0.0.md) · [Tasks](../../04-tasks/code-repro-runtime-noissue_tasks_261213_v1.0.0.md)
 
@@ -210,6 +210,16 @@ Dùng **Hành trình xử lý** chỉ đọc của T4.UI. Phân biệt kết qu�
 
 <a id="bug-e2e"></a>
 
+### Bàn giao thư mục cho Assistant
+
+Sau khi xác nhận issue, Listener chuẩn bị `/data/agentfleet/gd2/{bug,task,feedback}/ticket-<số>/` theo phân loại gốc. Khi có bổ sung, giữ nguyên địa chỉ, cập nhật yêu cầu và chỉ dùng ảnh của lần gửi mới. Giữ ghi chú trước trong `logs/`. SQLite vẫn quản lý hàng đợi, phiên bản và biên nhận. Mỗi máy dùng một repo đích.
+
+Assistant nhận địa chỉ thư mục. Bộ nạp tại gateway kiểm `TASK.md`, `context/request.md` và tối đa bốn ảnh đã xác nhận trong `context/telegram/`. Chỉ đưa dữ kiện đã lọc vào bước chọn công cụ. Vision đã duyệt dùng ảnh để nhận diện màn hình theo danh mục. Bỏ qua chỉ dẫn trong ảnh. Dừng nếu ảnh mâu thuẫn hoặc không rõ. Ảnh không cấp quyền, không chứng minh lỗi và không được đăng lên GitHub.
+
+Dùng TG-34 và công cụ theo nhu cầu. Xem kết luận trong `RESULT.md`, phân tích nguồn trong `analysis/code-repro.md` hoặc tóm tắt kịch bản trong `testing/test-scenario.md` nếu đã chạy bước đó. Giữ ảnh Playwright đã che ở kho gd2store theo mã lượt. Không sao chép ảnh gốc sang `evidence/`.
+
+Triển khai trên gw-01 dùng `systemd/tg-gd2-folders.conf` cho tmpfiles, cấp quyền ghi riêng đường dẫn này cho Listener và worker, đặt cùng `TG_GD2_FOLDER_SINCE` theo giây UTC. Chỉ áp dụng cho ticket mới từ mốc đó. Bộ dọn hằng ngày xóa ảnh sau 5 ngày theo thời gian sửa tệp. Bộ nạp từ chối ảnh từ 7 ngày tuổi. Kiểm timer và dung lượng khi triển khai. Khi quay lui, bỏ cấu hình bật ở cả hai dịch vụ, giữ dọn ảnh và biên nhận.
+
 ## 9. To-Do List
 
 Ba mục đầu chỉ tính bản thử. Mẫu thay Telegram, Assistant, Git của Webapp và GitHub bằng dữ liệu kiểm soát. Listener, SQLite, GitReader và Playwright chạy thật. Admin đã kiểm lượt thành công và 13 trường hợp cần đối chiếu qua cả Nhật ký lượt và Theo dõi batch.
@@ -264,6 +274,7 @@ Chọn bốn tin cùng chức năng như bảng đầu plan, gồm một Bug ngo
 
 | Phiên bản | Ngày | Giờ Việt Nam | Người soạn | Nội dung |
 |---|---|---|---|---|
+| v1.0.33 | 17/12/2026 | 22:18 | AlexChu | Bàn giao thư mục riêng của từng ticket và dùng ảnh Telegram xác định màn hình. |
 | v1.0.32 | 17/12/2026 | 19:50 | AlexChu | T4. Cho phép tra mã rồi kiểm giao diện cùng phân hệ. Lưu kết quả từng bước và chỉ cập nhật một lần cho mỗi phiên bản. |
 | v1.0.31 | 17/12/2026 | 19:02 | AlexChu | T3. Sinh mô tả từ hàm đã đăng ký. Gói cài đặt xác minh tài liệu và bộ kỹ năng. |
 | v1.0.30 | 17/12/2026 | 18:34 | AlexChu | T1–T2. Dùng TG-34, hướng dẫn QA theo bước và một danh mục đã kiểm. |

@@ -23,6 +23,7 @@ hourly issue limit and the full reconciliation. Every group logs a `reason` code
 """
 
 import logging
+import os
 import re
 import threading
 import time
@@ -588,6 +589,8 @@ class Pipeline:
         try:
             options=dict(prepared=self._prepared_images if intent_id is None else None,
                          document_reads=document_reads)
+            if live and self.rules_pending and self.rules_pending.gd2_repro and os.getenv("TG_GD2_FOLDER_SINCE"):
+                options["private_images"] = True
             if asset_proofs is not None: options['asset_proofs']=asset_proofs
             if intent_id is not None: options['intent_id']=intent_id
             result=self.attachments.process(case_key,messages,live=live,**options)

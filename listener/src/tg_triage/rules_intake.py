@@ -3059,6 +3059,8 @@ def _finish_append(pipeline, authority, topic, members):
         pipeline.rules_pending.finish_append(authority.chat_id, authority.message_id, topic,
                                              ops_chat_id=pipeline.config.telegram.ops_chat_id,
                                              scenario_sources=tuple((m.chat_id, m.message_id) for m in members))
+        from .gd2_intake import handoff
+        handoff(pipeline, topic, authority)
     else:
         pipeline.rules_pending.finish_append(authority.chat_id, authority.message_id, topic)
 
@@ -3215,6 +3217,8 @@ def _create_single(pipeline, source, topic, decision, evidence_messages=None, me
     text = group_notices.notice_text(result,(),pipeline.config.gh_repo)
     if text: _send_ops(pipeline,source,topic,'other',text)
     if result.issue_number:
+        from .gd2_intake import handoff
+        handoff(pipeline, topic, source, result.issue_number)
         pipeline.rules_pending.close(topic,'CLOSED')
     return result
 
