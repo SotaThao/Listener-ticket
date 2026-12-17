@@ -1,0 +1,186 @@
+"""One active GĐ2 version per issue. All mutations are confined to the worker database."""
+import json
+import logging
+import re
+import secrets
+
+from . import bug_actor, gd2_assessment, gd2_intake, gd2_toolbox
+from .published_evidence import digest
+from .scenario_enrichment import _require
+from .scenario_plans import _digest
+
+LOG = logging.getLogger(__name__)
+
+
+def _binding(worker, conn, root, policy):
+    binding = gd2_intake.verify(conn, root, worker.config, worker.toolbox, policy)
+    if binding["intent"] == "bug":
+        binding.update(approval=policy["approval"], policy=bug_actor.digest(policy))
+    return binding
+
+
+def _replace(store, repo, root, old, binding, now):
+    number, topic = root["issue_number"], root["topic_id"]
+    binding["case_ref"] = "case_" + secrets.token_hex(16)
+    if old is None:
+        store.enqueue(repo, number, topic, now, intake=binding)
+        return
+    previous = json.loads(old["intake"] or "{}")
+    # Do not recycle ambiguous or legacy work, even when a later revision appears.
+    if (not previous.get("toolbox") or topic != old["topic_id"]
+            or any(previous[key] != binding[key] for key in ("origin", "intent", "target", "since", "toolbox"))
+            or binding["revision"] <= previous["revision"]
+            or (previous["delta"] == binding["delta"] and
+                (old["state"] == "published" or binding["intent"] == "bug"
+                 or old["state"] not in ("queued", "planned") and old["reason"] != "stale_binding"))
+            or store.unfinished_capture(repo, number)[1] is not None
+            or (old["state"] != "published" and (old["edit_sha"] is not None or old["uploads"] is not None))
+            or (old["state"] == "published" and (not old["published_sha"] or not old["section_sha"]
+                or old["edit_sha"] not in (None, old["published_sha"])))):
+        return
+    with store.db:
+        store.db.execute("BEGIN IMMEDIATE")
+        store.db.execute("""CREATE TABLE IF NOT EXISTS gd2_case_history(
+            repo TEXT NOT NULL, issue_number INTEGER NOT NULL, revision INTEGER NOT NULL, receipt TEXT NOT NULL,
+            PRIMARY KEY(repo, issue_number, revision))""")
+        store.db.execute("INSERT INTO gd2_case_history VALUES(?,?,?,?)",
+                         (repo, number, previous["revision"], json.dumps(dict(old), sort_keys=True)))
+        changed = store.db.execute("""UPDATE gd2_jobs SET state='queued',reason=NULL,attempts=0,plan=NULL,
+            result=NULL,verdict=NULL,uploads=NULL,edit_sha=NULL,before_sha=NULL,after_sha=NULL,
+            intake=?,created_at=?,updated_at=? WHERE repo=? AND issue_number=? AND intake=? AND state=?""",
+            (json.dumps(binding), now, now, repo, number, old["intake"], old["state"])).rowcount
+        _require(changed == 1)
+
+
+def discover(worker, conn, now):
+    box, repo, store = worker.toolbox, worker.config.gh_repo, worker.store
+    _require(gd2_toolbox.load() == box)
+    for root in gd2_intake.heads(conn, worker.config, box.since):
+        number = root["issue_number"]
+        try:
+            old = store.get(repo, number)
+            if old:
+                version, = conn.execute("SELECT max(revision) FROM rules_scenario_plans WHERE topic_id=?",
+                                        (root["topic_id"],)).fetchone()
+                if version <= json.loads(old["intake"] or "{}").get("revision", version):
+                    continue
+            policy = worker._policy() if root["type"] == "bug" else None
+            binding = _binding(worker, conn, root, policy)
+            _replace(store, repo, root, old, binding, now)
+        except Exception as exc:
+            LOG.warning("gd2 intake issue=%s held (%s)", number, type(exc).__name__)
+
+
+def fresh(worker, conn, row, policy):
+    bound = json.loads(row["intake"])
+    ref = bound.pop("case_ref")
+    invocation = bound.pop("invocation", None)
+    if not re.fullmatch(r"case_[0-9a-f]{32}", ref) or gd2_toolbox.load() != worker.toolbox:
+        return False
+    root = gd2_intake.root_for(conn, row["repo"], row["issue_number"], row["topic_id"],
+                               worker.config.telegram.ops_chat_id)
+    current = _binding(worker, conn, root, policy)
+    if current != bound:
+        # A completed APPEND can overtake the first QA read after a lost Save response.
+        # Only the existing reservation may be read back. The old version never gains a
+        # write through this exception. verify() above validated the entire chain.
+        if (row["state"] != "planned" or row["edit_sha"] is None or policy is not None
+                or bound["intent"] not in ("task", "feedback") or not invocation
+                or current["revision"] <= bound["revision"]):
+            return False
+        ancestor, = conn.execute("""SELECT payload FROM rules_scenario_plans
+            WHERE topic_id=? AND revision=?""", (row["topic_id"], bound["revision"])).fetchone()
+        if (json.loads(ancestor)["binding_digest"] != bound["binding_digest"]
+                or any(current.get(k) != v for k, v in bound.items()
+                       if k not in ("revision", "delta", "binding_digest"))):
+            return False
+    limits = worker.toolbox.workflow["limits"]
+    if not invocation:
+        return row["state"] == "queued" and worker.clock() < row["created_at"] + 60 * limits["max_queue_minutes"]
+    if invocation["case_ref"] != ref or invocation["tool"] != "process_case":
+        return False
+    if row["edit_sha"] is None and worker.clock() >= invocation["started_at"] + limits["run_seconds"]:
+        return False
+    if worker.live_sources:
+        from .code_tools import ALLOWED_REFS, GITHUB_REPOS
+        from .codegraph_indexer import read_ready_sync_status
+        status = read_ready_sync_status(worker.config.code_repro.sync_status)
+        if any(status.repos[GITHUB_REPOS[t]].refs[ALLOWED_REFS[t]] != sha
+               for t, sha in invocation["source_pins"].items()):
+            return False
+    return True
+
+
+def plan(worker, conn, row, policy, options):
+    """The host accepts a single typed call before doing any Git queries or capture."""
+    repo, number = row["repo"], row["issue_number"]
+    box = worker.toolbox
+    binding = json.loads(row["intake"])
+    with worker.session_factory(conn, row) as session:
+        case = session.inspect_case()
+        _require(case["plan"]["binding_digest"] == binding["binding_digest"]
+                 and case["guidance"] and re.fullmatch(r"[a-f0-9]{40}(?:[a-f0-9]{24})?", case["knowledge_sha"])
+                 and case["source_pins"] and all(re.fullmatch(r"[a-f0-9]{40}", pin)
+                                                 for pin in case["source_pins"].values()))
+
+        def check():
+            _require(worker._fresh(conn, row, policy) and session.inspect_case() == case, "stale_case")
+
+        check()
+        if "invocation" not in binding:
+            started = worker.clock()
+            try:
+                receipt = gd2_assessment.process_case(worker.classifier, box, binding, case, check)
+            except ValueError:
+                return dict(blocked="invalid_case_call")
+            binding["invocation"] = dict(receipt, started_at=started)
+            changed = worker.store.db.execute("""UPDATE gd2_jobs SET intake=? WHERE repo=? AND issue_number=?
+                AND intake=? AND state='queued'""",
+                (json.dumps(binding), repo, number, row["intake"])).rowcount
+            _require(changed == 1)
+            row = worker.store.get(repo, number)
+        receipt = binding["invocation"]
+        _require(case["source_pins"] == receipt["source_pins"] and case["knowledge_sha"] == receipt["knowledge_sha"])
+        check()
+        if binding["intent"] == "bug":
+            if not options:
+                return dict(blocked="no_approved_view")
+            return worker._bug_plan(session, conn, row, policy, options, guidance=box.skills("bug"))
+        assessment = gd2_assessment.assess(session, worker.classifier, box, binding, case, check)
+        check()
+        return assessment
+
+
+def result(row, plan):
+    binding = json.loads(row["intake"])
+    section = gd2_assessment.render(plan, binding["intent"])
+    return json.dumps(dict(state="completed", intent=binding["intent"], context=binding["context"],
+                           template=plan["template"], evidence_refs=[plan["proof_ref"]],
+                           assessment_ref=_digest(plan), section_sha=digest(section)), sort_keys=True)
+
+
+def publish(worker, conn, row, limit):
+    if not worker.publisher or not gd2_toolbox.text_granted(worker.cfg):
+        return
+    repo, number = row["repo"], row["issue_number"]
+
+    def check():
+        return (gd2_toolbox.text_granted(worker.cfg) and repo == worker.cfg.repo == worker.config.gh_repo
+                and worker._fresh(conn, row, None))
+
+    if not check():
+        worker.store.skip(repo, number, "stale_binding", worker.clock())
+        return
+    if not worker.store.begin(repo, number, limit, worker.clock()):
+        return
+    try:
+        receipt = json.loads(row["intake"])["invocation"]
+        # A pending Save can be reconciled by reading only, even after the action deadline.
+        start = worker.clock() if row["edit_sha"] else receipt["started_at"]
+        end = int(start + worker.toolbox.workflow["limits"]["run_seconds"])
+        verified, section = worker.publisher.edit(conn, row, worker.store, check=check, end=end)
+        worker.store.advance(repo, number, "planned", "published", worker.clock(),
+                             published_sha=verified, section_sha=section)
+    except Exception as exc:
+        worker.store.fail_attempt(repo, number, limit, type(exc).__name__, worker.clock())
+        raise

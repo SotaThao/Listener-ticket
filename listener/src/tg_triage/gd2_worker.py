@@ -1,4 +1,4 @@
-"""GD2 worker: a Bug issue that GD1 created and Code Repro verified gets one redacted before/after pair.
+"""GĐ2 worker: an opt-in case toolbox or the existing Bug-only path.
 
 Separate process from the Listener. It reads the Listener database read-only, keeps its own state in
 `[gd2] db_path`, and stops at "pair stored" unless publishing is explicitly enabled. No Telegram writes."""
@@ -17,7 +17,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import bug_actor
+from . import bug_actor, gd2_cases, gd2_toolbox
 from .bug_planner import plan_bug
 from .code_repro_store import V1_READY, utc_timestamp
 from .config import ConfigError, parse_gd2
@@ -193,13 +193,15 @@ class Gd2Store:
 
     def reserve_edit(self, row, digest):
         changed = self.db.execute("""UPDATE gd2_jobs SET edit_sha=? WHERE repo=? AND issue_number=?
-            AND state='uploaded' AND uploads=? AND edit_sha IS NULL""",
-            (digest, row["repo"], row["issue_number"], row["uploads"])).rowcount
+            AND state=? AND ((state='uploaded' AND uploads=?) OR
+                (state='planned' AND uploads IS NULL AND verdict IS NULL AND result=? AND plan=? AND intake=?))
+            AND edit_sha IS NULL""", (digest, row["repo"], row["issue_number"], row["state"], row["uploads"],
+                                       row["result"], row["plan"], row["intake"])).rowcount
         bug_actor.need(changed == 1)
 
     def clear_edit(self, row, digest):
         self.db.execute("""UPDATE gd2_jobs SET edit_sha=NULL WHERE repo=? AND issue_number=?
-            AND state='uploaded' AND edit_sha=?""", (row["repo"], row["issue_number"], digest))
+            AND state IN ('uploaded','planned') AND edit_sha=?""", (row["repo"], row["issue_number"], digest))
 
     def stored_ticket(self, row):
         result = json.loads(row["result"])
@@ -362,7 +364,8 @@ def live_session(config, conn, row):
         pins = pin_targets(readers, {k: sync.repos[GITHUB_REPOS[k]].refs[ALLOWED_REFS[k]] for k in readers})
         ctx = ScenarioContext(Shim, row["topic_id"])
         ctx.load_tools(settings=settings, repo=config.gh_repo, readers=readers, pins=pins)
-        tester = tester_guidance(readers["be"], pins["be"].sha40)
+        tester = (tester_guidance(readers["be"], pins["be"].sha40)
+                  if ctx.inspect_case()["plan"]["intent"] == "bug" else None)
         shas = {k: p.sha40 for k, p in pins.items()}
         observed = graph.read_projection(graph.PROJECTION, shas)
         hints = {}
@@ -381,6 +384,8 @@ class Gd2Worker:
     def __init__(self, config, *, classifier, session_factory=None, exchange=None, clock=time.time, sleep=time.sleep):
         self.config, self.cfg = config, config.gd2
         self.classifier = classifier
+        self.live_sources = session_factory is None
+        self.toolbox = gd2_toolbox.load()
         self.session_factory = session_factory or (lambda conn, row: live_session(config, conn, row))
         self.exchange = exchange or bug_actor.exchange
         self.clock, self.sleep = clock, sleep
@@ -408,13 +413,16 @@ class Gd2Worker:
         conn = open_readonly(self.cfg.listener_db_path)
         try:
             try:
-                policy, repo = self._policy(), self.config.gh_repo
-                known = {r[0] for r in self.store.db.execute("SELECT issue_number FROM gd2_jobs WHERE repo=?", (repo,))}
-                for found in candidates(conn, repo, known=known, policy=policy,
-                                        telegram=self.config.telegram):
-                    intake = dict(approval=policy["approval"], policy=bug_actor.digest(policy),
-                                  binding_digest=found["binding_digest"], hints=module_hints(found["result"]))
-                    self.store.enqueue(repo, found["issue_number"], found["topic_id"], now, intake=intake)
+                if self.toolbox:
+                    gd2_cases.discover(self, conn, now)
+                else:
+                    policy, repo = self._policy(), self.config.gh_repo
+                    known = {r[0] for r in self.store.db.execute("SELECT issue_number FROM gd2_jobs WHERE repo=?", (repo,))}
+                    for found in candidates(conn, repo, known=known, policy=policy,
+                                            telegram=self.config.telegram):
+                        intake = dict(approval=policy["approval"], policy=bug_actor.digest(policy),
+                                      binding_digest=found["binding_digest"], hints=module_hints(found["result"]))
+                        self.store.enqueue(repo, found["issue_number"], found["topic_id"], now, intake=intake)
             except sqlite3.Error as exc:
                 LOG.warning("gd2 discovery held (%s)", type(exc).__name__)
             for row in self.store.open_rows(self.cfg.publish):
@@ -427,6 +435,19 @@ class Gd2Worker:
         return {r[0]: r[1] for r in self.store.db.execute("SELECT state,count(*) FROM gd2_jobs GROUP BY state")}
 
     def _fresh(self, conn, row, policy):
+        if self.toolbox:
+            if not gd2_cases.fresh(self, conn, row, policy):
+                return False
+            if policy is None:
+                return True
+            if self._policy() != policy or not policy["start"] <= self.clock() < policy["end"]:
+                return False
+            if not row["plan"]:
+                return True
+            plan = json.loads(row["plan"])
+            return (plan.get("binding_digest") == json.loads(row["intake"])["binding_digest"]
+                    and any(all(opt[k] == plan[k] for k in ("action", *_KEYS))
+                            and opt["path"] == plan.get("source_path") for opt in self._options(policy)))
         if self._policy() != policy or not policy["start"] <= self.clock() < policy["end"]:
             return False
         bound = json.loads(row["intake"] or "{}")
@@ -447,10 +468,16 @@ class Gd2Worker:
         repo, number, limit = row["repo"], row["issue_number"], self.cfg.max_attempts
         if repo != self.config.gh_repo or (self.cfg.publish and repo != self.cfg.repo):
             return
-        policy = self._policy()
-        options = self._options(policy)
+        intake = json.loads(row["intake"] or "{}")
+        if bool(intake.get("toolbox")) != bool(self.toolbox):
+            return  # Rolling back must never treat an assessment as a Bug.
+        text = self.toolbox and intake["intent"] in ("task", "feedback")
+        if self.toolbox:
+            limit = min(limit, 1 + self.toolbox.workflow["limits"]["max_retries"])
+        policy = None if text else self._policy()
+        options = () if text else self._options(policy)
         now = self.clock()
-        if not policy["start"] <= now < policy["end"] or not options:
+        if not text and (not policy["start"] <= now < policy["end"] or (not options and not self.toolbox)):
             return  # Outside the approval window or no approved action yet: wait, no attempt consumed.
         if not self._fresh(conn, row, policy):
             self.store.skip(repo, number, "stale_binding", now)
@@ -459,7 +486,12 @@ class Gd2Worker:
             if not self.store.begin(repo, number, limit, now):
                 return
             try:
-                plan = self._plan(conn, row, policy, options)
+                if self.toolbox:
+                    plan = gd2_cases.plan(self, conn, row, policy, options)
+                    row = self.store.get(repo, number)
+                else:
+                    plan = self._plan(conn, row, policy, options)
+                result = gd2_cases.result(row, plan) if text and "blocked" not in plan else None
             except Exception as exc:
                 self.store.fail_attempt(repo, number, limit, type(exc).__name__, self.clock())
                 raise
@@ -467,8 +499,12 @@ class Gd2Worker:
                 self.store.advance(repo, number, "queued", "skipped", self.clock(), plan=json.dumps(plan, sort_keys=True),
                                    reason=plan["blocked"])
                 return
-            self.store.advance(repo, number, "queued", "planned", self.clock(), plan=json.dumps(plan, sort_keys=True))
+            self.store.advance(repo, number, "queued", "planned", self.clock(),
+                               plan=json.dumps(plan, sort_keys=True), result=result)
             row = self.store.get(repo, number)
+        if text:
+            bug_actor.need(row["state"] == "planned")
+            return gd2_cases.publish(self, conn, row, limit)
         if row["state"] == "planned":
             if not self._fresh(conn, row, policy):
                 self.store.skip(repo, number, "stale_binding", self.clock())
@@ -512,14 +548,17 @@ class Gd2Worker:
                     raise
 
     def _plan(self, conn, row, policy, options):
+        with self.session_factory(conn, row) as session:
+            return self._bug_plan(session, conn, row, policy, options)
+
+    def _bug_plan(self, session, conn, row, policy, options, *, guidance=None):
         refs = {o[k] for o in options for k in _KEYS}
 
         def authorize():
             return self._fresh(conn, row, policy)
 
-        with self.session_factory(conn, row) as session:
-            selected = plan_bug(session, self.classifier, actor="owner", actions=options,
-                                allowed_refs=refs, authorize=authorize)
+        selected = plan_bug(session, self.classifier, actor="owner", actions=options,
+                            allowed_refs=refs, authorize=authorize, guidance=guidance)
         if "blocked" in selected:
             return selected
         return dict(**selected.get("provenance", {}), action=selected["action"], objective_ref=selected["objective_ref"],

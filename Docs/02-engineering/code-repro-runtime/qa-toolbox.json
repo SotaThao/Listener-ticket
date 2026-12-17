@@ -1,0 +1,323 @@
+{
+  "schema": "gd2-qa-toolbox/2",
+  "owner": "AlexChu",
+  "revision": "2.0.0",
+  "plan": "1.0.25",
+  "status": "offline_candidate",
+  "runtime_enabled": false,
+  "tools": [
+    {
+      "name": "process_case",
+      "description": "Xử lý hồ sơ đã được GĐ1 xác minh, gồm Bug, Task, Feedback và đề xuất tính năng. Truyền nguyên case_ref hiện hành. Harness xác định cách kiểm từ phân loại gốc. Lệnh không cấp quyền ghi ticket.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "case_ref": {
+            "type": "string",
+            "pattern": "^case_[a-f0-9]{32}$",
+            "maxLength": 37
+          }
+        },
+        "required": [
+          "case_ref"
+        ],
+        "additionalProperties": false
+      }
+    }
+  ],
+  "example": {
+    "name": "process_case",
+    "arguments": {
+      "case_ref": "case_0123456789abcdef0123456789abcdef"
+    }
+  },
+  "dispatch": {
+    "workflow": "triage-workflow.json",
+    "entry": "invoke",
+    "eligible": [
+      "READY",
+      "APPEND"
+    ],
+    "resolve": "current_authenticated_job_only",
+    "host_bound": [
+      "job_id",
+      "topic_ref",
+      "decision_ref",
+      "revision",
+      "intent",
+      "state",
+      "source_refs",
+      "binding_digest",
+      "policy_hash",
+      "environment",
+      "actor_ref",
+      "tenant_ref",
+      "source_pins"
+    ],
+    "deduplicate_by": [
+      "topic_ref",
+      "revision",
+      "binding_digest",
+      "tool"
+    ],
+    "repeat": "existing_receipt_or_pending",
+    "on_uncertain": "reconcile_only",
+    "unknown_or_expired": "reject_before_execution",
+    "external_writes": false,
+    "intents": [
+      "bug",
+      "task",
+      "feedback"
+    ],
+    "classification": "verified_gd1_only",
+    "ready": "gd1.ready",
+    "append": "gd1.append",
+    "preserve_context": "gd1.commands",
+    "unverified": "hold",
+    "non_ticket_states": "gd1.passthrough"
+  },
+  "result": {
+    "state": [
+      "queued",
+      "completed",
+      "hold",
+      "rejected"
+    ],
+    "verdict": [
+      "OBSERVED",
+      "NOT_OBSERVED",
+      "UNKNOWN"
+    ],
+    "safe_fields": [
+      "state",
+      "run_ref",
+      "intent",
+      "context",
+      "template",
+      "assessment_ref",
+      "verdict",
+      "reason",
+      "evidence_refs"
+    ],
+    "evidence_refs": "opaque_verified_only",
+    "no_claim_without_verified_pair": true,
+    "verdict_applies_only_to": [
+      "bug"
+    ],
+    "omit_verdict_for": [
+      "task",
+      "feedback"
+    ],
+    "no_claim_without_verified_pair_applies_to": "ui_observation_and_bug_verdict"
+  },
+  "assets": {
+    "skill_repo": "skill-repo-vlink",
+    "skill_commit": "40f5818cc8f07f26a2143604fecbb56716ba7afd",
+    "nexora_repo": "vlink-nexora",
+    "nexora_commit": "4d950c0c6bc5e6742059b69b0f34027d2cdb3a5f",
+    "listener_commit": "526ba7f95d8ff23882014959292732390935720e",
+    "snapshot_manifest": "receipts/SKILLS.sha256",
+    "snapshot_manifest_sha256": "37fcd52be58f3f8bba1edd8426e59e53f29ad5a05fd981b07ea6f4a72c50538b",
+    "load": "verify_hash_then_load_scoped_guidance",
+    "execute_skill_text": false
+  },
+  "skills": [
+    {
+      "id": "qa-tester",
+      "source": "skill_repo",
+      "path": "qa-tester/SKILL.md",
+      "sha256": "6309ede83615f077cd5c6a4a2d96ad4cbf5548c6dfe473acb43a1cc5b12fc3ca",
+      "use": "Xác định bằng chứng cần thu và tiêu chí kiểm từ dữ kiện có nguồn.",
+      "includes": [
+        "references/manual-testing-guide.md",
+        "references/bug-report-guide.md",
+        "references/report-template.md"
+      ]
+    },
+    {
+      "id": "test-generator",
+      "source": "nexora_repo",
+      "path": ".claude/skills/test-generator/SKILL.md",
+      "sha256": "1edefff9464fd1c345e9515def709c3e124543df2240ff1b73ecc3848a028bcb",
+      "use": "Hướng dẫn soạn ca có căn cứ và đối chứng. Linter chỉ kiểm tài liệu.",
+      "includes": [
+        "references/coverage-checklist.md",
+        "references/example.md",
+        "references/execution-and-report.md",
+        "references/template.md",
+        "scripts/lint_test_doc.py"
+      ]
+    },
+    {
+      "id": "e2e-setup",
+      "source": "skill_repo",
+      "path": "e2e-setup/SKILL.md",
+      "sha256": "f6a1f4e4f6e73ee608d680ed2817126ae23e5a4a1fec7bd05b9242dec7b4bad2",
+      "use": "Kiểm điều kiện trình duyệt khi chuẩn bị môi trường.",
+      "includes": []
+    },
+    {
+      "id": "evidence",
+      "source": "skill_repo",
+      "path": "evidence/SKILL.md",
+      "sha256": "86f48a2460a8b834b71008e5a66a619c1290a0e6a676b315bfec35d1e58977a7",
+      "use": "Chọn mốc chụp và kiểm nguồn gốc ảnh theo từng bước.",
+      "includes": []
+    }
+  ],
+  "host_only": [
+    {
+      "role": "context",
+      "reuse": [
+        "scenario_plans.latest_plan",
+        "scenario_plans.compose_plan",
+        "gd2_worker.ReadOnlySession.inspect_case",
+        "scenario_plans.intake_binding",
+        "scenario_plans.record_append"
+      ],
+      "skills": [
+        "qa-tester"
+      ],
+      "output": "typed_objectives_and_gaps"
+    },
+    {
+      "role": "lookup",
+      "reuse": [
+        "code_tools.CaseTools.call",
+        "gd2_worker.ReadOnlySession.search_source",
+        "scenario_enrichment.ScenarioSession.search_source"
+      ],
+      "methods": [
+        "find_modules",
+        "get_module",
+        "search_code",
+        "list_dir",
+        "read_file"
+      ],
+      "conditional": [
+        "docs_lookup"
+      ],
+      "output": "pinned_sources_or_gap"
+    },
+    {
+      "role": "generate",
+      "reuse": [
+        "scenario_enrichment.validate_case"
+      ],
+      "skills": [
+        "test-generator"
+      ],
+      "lint": "skills/test-generator/scripts/lint_test_doc.py",
+      "pending": "skill_to_case_adapter_and_intent_aware_validation",
+      "output": "case_with_frozen_control",
+      "when": "requires_testable_observation"
+    },
+    {
+      "role": "observe",
+      "reuse": [
+        "bug_actor.browser"
+      ],
+      "browser": "listener/editor/capture.mjs",
+      "skills": [
+        "e2e-setup",
+        "evidence"
+      ],
+      "current_actions": [
+        "select_tab",
+        "filter_local"
+      ],
+      "pending": "per_intent_read_only_view_binding",
+      "output": "measurement_and_masked_pair",
+      "when": "authorized_ui_read"
+    },
+    {
+      "role": "verify",
+      "reuse": [
+        "bug_vault.validate",
+        "scenario_drill.measure_list"
+      ],
+      "output": "verified_observation_with_bug_verdict_only_for_bug"
+    },
+    {
+      "role": "summarize",
+      "reuse": [
+        "scenario_enrichment.render_preview"
+      ],
+      "output": "typed_preview_with_sources_and_gaps",
+      "when": "all_eligible_cases"
+    },
+    {
+      "role": "publish",
+      "actor": "Listener",
+      "after_return": true,
+      "reuse": [
+        "gd2_publish.Publisher.upload",
+        "gd2_publish.BrowserIssues.save",
+        "gd2_publish.BrowserIssues.read"
+      ],
+      "target": "existing_managed_issue_only",
+      "transport": "playwright",
+      "requires": "independent_write_guard_and_readback",
+      "output": "receipt_or_reconcile",
+      "pending": "managed_sections_by_intent_and_independent_write_authorization"
+    }
+  ],
+  "missing_required_dependency": "hold",
+  "production_registration": "pending",
+  "routes": {
+    "bug": {
+      "template": "bug.md",
+      "purpose": "verify_report",
+      "output": [
+        "object",
+        "observed",
+        "expected_if_known",
+        "source_findings",
+        "reproduction_if_attempted",
+        "gaps"
+      ],
+      "ui": "when_reproduction_needed_and_permitted",
+      "verdict": "verified_pair_or_unknown"
+    },
+    "task": {
+      "template": "task.md",
+      "purpose": "assess_requested_work",
+      "output": [
+        "object",
+        "work",
+        "current_state",
+        "scope",
+        "impact",
+        "proposed_acceptance",
+        "gaps"
+      ],
+      "ui": "when_current_state_needed_and_permitted",
+      "verdict": "omit",
+      "implement_work": false
+    },
+    "feedback": {
+      "template": "feedback.md",
+      "purpose": "assess_feedback",
+      "output": [
+        "context",
+        "problem_if_present",
+        "proposal_if_present",
+        "current_state_if_known",
+        "impact_if_grounded",
+        "gaps"
+      ],
+      "ui": "when_current_state_needed_and_permitted",
+      "verdict": "omit",
+      "feature_request": {
+        "requires": "verified_gd1_feature_context",
+        "output": [
+          "requested_capability",
+          "verified_current_support",
+          "gap_or_unknown",
+          "proposed_acceptance"
+        ],
+        "absence_of_evidence": "unknown"
+      }
+    }
+  }
+}

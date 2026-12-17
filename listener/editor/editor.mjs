@@ -299,6 +299,10 @@ async function managedPage(page,s,edit) {
   const chips=await page.locator('main [data-testid=issue-labels] a:visible').allInnerTexts()
   const labels=chips.map(x=>x.trim()).sort()
   check(labels.length && labels.every(Boolean) && new Set(labels).size===labels.length)
+  // The legacy managed path only has authority over Bug pairs. Missing the
+  // explicit text capability can never admit a Task or Feedback attachment.
+  const categories=labels.filter(l=>['task','feedback','feature','question','bug','needs-human'].includes(l))
+  check(categories.length===1 && categories[0]===(s.text_intent??'bug'))
   let body
   if(edit){
     const menu=await one(card.locator('button[aria-haspopup]:visible:not([data-testid^=tasklist-])')
@@ -313,8 +317,26 @@ async function managedPage(page,s,edit) {
     body=await (await one(box)).inputValue()
   }else body=await source(page,card)
   check(page.url()===url && body.length<=65536 && sha(Buffer.from(body))===binding.version)
+  if(s.text_intent) textSection(body,s.text_intent)
   fresh(s)
   return {...binding,title,body,labels,state:'open',number:s.issue}
+}
+
+// A source assessment is a separate capability. It can replace one plain-text
+// section for the same category, never remove a Bug pair or touch the GĐ1 body.
+function textSection(body,intent) {
+  const start='<!-- tg-gd2:start -->', end='<!-- tg-gd2:end -->'
+  const i=body.indexOf(start), j=body.indexOf(end)
+  if(i<0 && j<0) return {base:body}
+  check(i>1 && i<j && i===body.lastIndexOf(start) && j===body.lastIndexOf(end))
+  const header=start+'\n## GĐ2 · Phân tích '+(intent==='task'?'Task':'Feedback')+'\n'
+  const section=body.slice(i,j)
+  check(section.startsWith(header))
+  const text=section.slice(header.length)
+  check(text.trim() && !/[<>@#\x60\[\]\\!&=|~*{}]/.test(text) &&
+        !/(?:https?:|www\.|\/\/)/i.test(text))
+  return {base:body.slice(0,i-2)+body.slice(j+end.length),prefix:body.slice(0,i),
+          suffix:body.slice(j+end.length),offset:i}
 }
 
 function managedEditor(w,qa) {
@@ -322,6 +344,10 @@ function managedEditor(w,qa) {
   const draft={title:'',body:''},files=[],requests=new Set()
   const equal=(x,y)=>check(JSON.stringify(x)===JSON.stringify(y))
   const verifyPair=async()=>{
+    if(plan.text_intent) {
+      check(plan.files.length===0 && plan.mode!=='attach')
+      return
+    }
     check(Array.isArray(plan.files) && plan.files.length===2 && plan.files[0][0]!==plan.files[1][0])
     for(const asset of plan.files){
       fresh(plan)
@@ -336,6 +362,10 @@ function managedEditor(w,qa) {
       check(!plan && q.kind==='gd2' && q.visibility==='private' && q.rehearsal===false &&
             positive(q.issue) && ['read','attach','save'].includes(q.mode))
       validate(q)
+      if(Object.hasOwn(q,'text_intent')) {
+        check(['task','feedback'].includes(q.text_intent) && q.mode!=='attach' &&
+              Array.isArray(q.files) && q.files.length===0)
+      }
       plan=q
       if(q.mode==='read'){
         done=true
@@ -374,7 +404,12 @@ function managedEditor(w,qa) {
       check(!filled && q.body.length<=65536 && q.body.startsWith(plan.marker+'\n') &&
         q.body.split(plan.marker).length===2 && q.body!==initial.body)
       const {body}=await inspect(w,plan,draft)
-      check(plan.files.length===2 && plan.files.every(([url])=>q.body.includes(']('+url+')')))
+      if(plan.text_intent){
+        const old=textSection(initial.body,plan.text_intent), next=textSection(q.body,plan.text_intent)
+        check(next.offset && (old.offset ?
+          old.prefix===next.prefix && old.suffix===next.suffix :
+          next.prefix.endsWith('\n\n') && old.base===next.base))
+      }else check(plan.files.length===2 && plan.files.every(([url])=>q.body.includes(']('+url+')')))
       await body.fill(q.body)
       draft.body=q.body
       await inspect(w,plan,draft)

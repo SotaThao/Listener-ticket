@@ -13,6 +13,7 @@ from . import bug_actor, editor_receipts as e
 from .editor_live import NAMES, UID, _pinned, sandbox_argv
 from .editor_supervisor import UserUnits
 from .gd2_section import END, START, insert_section, split_section
+from .gd2_toolbox import text_granted
 from .github_issues import GitHubConflict, GitHubError, GitHubNotSent
 from .issue_format import Issue
 from .models import LABELS
@@ -60,10 +61,14 @@ def session(cfg, number, deadline):
             raise e.Hold()
 
 
-def _open(process, cfg, number, mode, marker, deadline, files=()):
+def _open(process, cfg, number, mode, marker, deadline, files=(), *, text_intent=None):
+    extra = {}
+    if text_intent is not None:
+        e.need(text_granted(cfg) and text_intent in ("task", "feedback") and mode in ("read", "save") and not files)
+        extra["text_intent"] = text_intent
     current = process.call("open", kind="gd2", mode=mode, repo=cfg.repo, repo_id=cfg.repo_id, actor=cfg.actor,
                            issue=number, visibility="private", rehearsal=False, marker=marker, labels=[],
-                           deadline=deadline, files=list(files))["current"]
+                           deadline=deadline, files=list(files), **extra)["current"]
     e.need(current["number"] == number and current["state"] == "open" and "pull_request" not in current
            and current["node"].startswith("I_") and digest(current["body"]) == current["version"]
            and type(current["labels"]) is list and current["title"])
@@ -82,13 +87,17 @@ class BrowserIssues:
     def __init__(self, cfg):
         self.cfg = cfg
 
-    def read(self, number, deadline, files):
+    def read(self, number, deadline, files, *, text_intent=None):
+        if text_intent is not None:
+            e.need(text_granted(self.cfg))
         with session(self.cfg, number, deadline) as process:
-            return _open(process, self.cfg, number, "read", START, deadline, files)
+            return _open(process, self.cfg, number, "read", START, deadline, files, text_intent=text_intent)
 
-    def save(self, number, prior, marker, issue, proof, deadline, files, check):
+    def save(self, number, prior, marker, issue, proof, deadline, files, check, *, text_intent=None):
+        if text_intent is not None:
+            e.need(text_granted(self.cfg) and check() is True)
         with session(self.cfg, number, deadline) as process:
-            current = _open(process, self.cfg, number, "save", marker, deadline, files)
+            current = _open(process, self.cfg, number, "save", marker, deadline, files, text_intent=text_intent)
             _match(current, issue.title, issue.labels, marker, digest(prior["body"]))
             if current != prior:
                 raise GitHubConflict("issue changed before Edit")
@@ -96,7 +105,7 @@ class BrowserIssues:
                 proof.verify_body(current["body"])
             sha = digest(issue.body)
             e.need(process.call("fill", title="", body=issue.body)["digest"] == sha)
-            if check() is not True or time.time() >= deadline:
+            if check() is not True or time.time() >= deadline or (text_intent and not text_granted(self.cfg)):
                 raise GitHubNotSent("stale before Save")
             # After press every failure is ambiguous. Only a fresh QA read may settle it.
             result = process.call("press")
@@ -174,17 +183,27 @@ def compose(body, plan, verdict, links, evidence=None):
 
 def _managed(conn, row):
     """Bind the worker job to the completed creation, never adopt remote text as a snapshot."""
-    root, = conn.execute("""SELECT f.* FROM followup_roots f JOIN rules_creation_intents i
-        ON i.source_chat_id=f.chat_id AND i.anchor_message_id=f.source_message_id
-        AND i.case_key=f.case_key AND i.group_key=f.group_key
-        WHERE i.state='done' AND i.write_kind='create' AND i.repo=? AND i.topic_id=?
-          AND f.issue_number=? LIMIT 2""", (row["repo"], row["topic_id"], row["issue_number"])).fetchall()
+    binding = json.loads(row["intake"] or "{}") if "intake" in row.keys() else {}
+    if binding.get("toolbox"):
+        from .gd2_intake import root_for
+        root = root_for(conn, row["repo"], row["issue_number"], row["topic_id"], binding["ops"])
+        e.need(binding["intent"] == root["type"])
+    else:
+        root, = conn.execute("""SELECT f.* FROM followup_roots f JOIN rules_creation_intents i
+            ON i.source_chat_id=f.chat_id AND i.anchor_message_id=f.source_message_id
+            AND i.case_key=f.case_key AND i.group_key=f.group_key
+            WHERE i.state='done' AND i.write_kind='create' AND i.repo=? AND i.topic_id=?
+              AND f.issue_number=? LIMIT 2""", (row["repo"], row["topic_id"], row["issue_number"])).fetchall()
+    return managed_snapshot(conn, root, row["repo"], row["issue_number"])
+
+
+def managed_snapshot(conn, root, repo, number):
     snapshot = json.loads(root["context_state"])["managed_snapshot"]
     # GĐ1 stores lowercase repository slugs. Keep canonical casing in the browser URL.
     e.need(not json.loads(root["siblings"]) and not root["split_plan"]
-           and snapshot["repo"].isascii() and row["repo"].isascii()
-           and snapshot["repo"].lower() == row["repo"].lower()
-           and snapshot["issue_number"] == row["issue_number"] and snapshot["owned_labels"]
+           and snapshot["repo"].isascii() and repo.isascii()
+           and snapshot["repo"].lower() == repo.lower()
+           and snapshot["issue_number"] == number and snapshot["owned_labels"]
            and set(snapshot["owned_labels"]) <= LABELS)
     marker = f"<!-- tg:{root['chat_id']}:{root['source_message_id']} -->"
     proof = prove_snapshot(conn, root, snapshot)
@@ -256,11 +275,40 @@ class Publisher:
 
     def edit(self, conn, row, store, *, check, end):
         number = row["issue_number"]
-        uploads = json.loads(row["uploads"])
-        e.need(uploads["repo_id"] == self.cfg.repo_id and uploads["actor"] == self.cfg.actor)
-        links = _links(_assets(row), uploads["files"])
+        binding = json.loads(row["intake"] or "{}") if "intake" in row.keys() else {}
+        extra = {}
+        if binding.get("toolbox") and binding["intent"] in ("task", "feedback"):
+            from .gd2_assessment import render
+            from .scenario_plans import _digest
+            plan = json.loads(row["plan"])
+            result = json.loads(row["result"])
+            e.need(text_granted(self.cfg) and self.cfg.repo == row["repo"] and row["state"] == "planned"
+                   and binding["repo_id"] == self.cfg.repo_id and binding["actor"] == self.cfg.actor
+                   and binding["invocation"]["tool"] == "process_case"
+                   and binding["invocation"]["case_ref"] == binding["case_ref"]
+                   and plan["binding_digest"] == binding["binding_digest"]
+                   and result["state"] == "completed" and "verdict" not in result
+                   and result["intent"] == binding["intent"] and result["template"] == plan["template"]
+                   and result["evidence_refs"] == [plan["proof_ref"]]
+                   and plan["source_sha"] == binding["invocation"]["source_pins"][plan["target"]]
+                   and plan["knowledge_sha"] == binding["invocation"]["knowledge_sha"]
+                   and all(row[k] is None for k in ("verdict", "uploads", "before_sha", "after_sha")))
+            section = render(plan, binding["intent"])
+            e.need(_digest(plan) == result["assessment_ref"] and digest(section) == result["section_sha"])
+            files = []
+            extra["text_intent"] = binding["intent"]
+            e.need(check() is True)
+        else:
+            uploads = json.loads(row["uploads"])
+            e.need(uploads["repo_id"] == self.cfg.repo_id and uploads["actor"] == self.cfg.actor)
+            files = uploads["files"]
+            links = _links(_assets(row), files)
+            section = _section(json.loads(row["plan"]), row["verdict"], links)
         snapshot, marker, proof = _managed(conn, row)
-        current = self.github.read(number, min(int(self.clock()) + 300, end), uploads["files"])
+        current = self.github.read(number, min(int(self.clock()) + 300, end), files, **extra)
+        if extra:
+            e.need(current["number"] == number and current["node"].startswith("I_")
+                   and digest(current["body"]) == current["version"])
         body = current["body"]
         expected = digest(body)
         labels = {x["name"] if isinstance(x, dict) else x for x in current["labels"]}
@@ -268,7 +316,6 @@ class Publisher:
         if (current.get("state") != "open" or "pull_request" in current or current["title"] != snapshot["title"]
                 or labels & LABELS != set(owned) or body.partition("\n")[0] != marker or body.count(marker) != 1):
             raise GitHubConflict("GĐ1 issue identity changed")
-        section = _section(json.loads(row["plan"]), row["verdict"], links)
         updated, previous = _compose(body, section, proof.evidence_block if proof else None)
         section_sha = digest(section)
         if row["edit_sha"] is not None:
@@ -298,10 +345,15 @@ class Publisher:
         e.need(check() is True)
         try:
             verified = self.github.save(number, current, marker, Issue(current["title"], updated, owned), proof,
-                                        min(int(self.clock()) + 300, end), uploads["files"], check)
+                                        min(int(self.clock()) + 300, end), files, check, **extra)
         except (GitHubConflict, GitHubNotSent):
             store.clear_edit(row, desired)  # Proven not written. Retry only with a fresh snapshot check.
             raise
         if type(verified) is not int or verified != number:
             raise GitHubError("GĐ2 refresh not verified")
+        if extra:
+            # Independent read in a fresh browser unit after the writer and its QA page exited.
+            e.need(text_granted(self.cfg))
+            after = self.github.read(number, min(int(self.clock()) + 300, end), files, **extra)
+            e.need(after == dict(current, body=updated, version=desired))
         return desired, section_sha

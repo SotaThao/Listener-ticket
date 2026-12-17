@@ -51,10 +51,10 @@
       "state": "intake",
       "actor": "Listener",
       "tool": "receive_gd1",
-      "purpose": "Xác minh quyết định GĐ1, với APPEND kiểm loại gốc, biên nhận và đích. Chỉ Bug hợp lệ phát ready hoặc append. Task và feedback theo passthrough, dữ kiện không hợp lệ theo invalid.",
+      "purpose": "Nhận READY hoặc APPEND hợp lệ của Bug, Task và Feedback. Giữ ngữ cảnh Feature đã xác minh. Các trạng thái khác theo GĐ1, không tự đổi loại.",
       "on": {
-        "ready": "plan",
-        "append": "plan",
+        "ready": "invoke",
+        "append": "invoke",
         "passthrough": "gd1",
         "disabled": "gd1",
         "duplicate": "done",
@@ -62,10 +62,24 @@
       }
     },
     {
-      "state": "plan",
+      "state": "invoke",
       "actor": "Agent",
+      "tool": "process_case",
+      "purpose": "Assistant chuyển nguyên case_ref cho một công cụ. Chỉ Harness đọc loại, trạng thái và ngữ cảnh từ quyết định GĐ1 đã xác minh.",
+      "on": {
+        "accepted": "plan",
+        "duplicate": "done",
+        "missing_tool": "blocked",
+        "stale": "hold",
+        "denied": "hold",
+        "uncertain": "reconcile"
+      }
+    },
+    {
+      "state": "plan",
+      "actor": "Harness",
       "tool": "compose_scenarios",
-      "purpose": "Tạo hoặc bổ sung kịch bản ngay từ các mục tiêu có nguồn trong chủ đề. Nêu đầu ra và dữ liệu còn thiếu.",
+      "purpose": "Xác định mục tiêu theo loại gốc, dùng tham chiếu nguồn thật và phần thay đổi của APPEND. Mỗi phiên bản chỉ có một lượt tổng hợp.",
       "on": {
         "needs_lookup": "source",
         "context_sufficient": "draft",
@@ -76,7 +90,7 @@
     },
     {
       "state": "source",
-      "actor": "Agent",
+      "actor": "Harness",
       "tool": "inspect_case",
       "purpose": "Đọc kết quả GĐ1 khi có. Tra tài liệu và source theo từng mục tiêu.",
       "on": {
@@ -90,7 +104,7 @@
     },
     {
       "state": "discover",
-      "actor": "Agent",
+      "actor": "Harness",
       "tool": "search_source",
       "purpose": "Tìm trong nguồn được cấp. Phân biệt chưa tìm thấy với chưa có tính năng.",
       "on": {
@@ -102,9 +116,9 @@
     },
     {
       "state": "draft",
-      "actor": "Agent",
+      "actor": "Harness",
       "tool": "propose_case",
-      "purpose": "Bổ sung kịch bản theo tài liệu và nguồn nếu cần. Nêu phần đã biết, tiêu chí đề xuất, thiếu sót và thao tác đọc tùy trường hợp.",
+      "purpose": "Lập kế hoạch kiểm theo mục tiêu. Khi cần quan sát, dùng test-generator cho ca giao diện và đối chứng. Nếu chỉ phân tích thì giữ tham chiếu và phần chưa rõ.",
       "on": {
         "proposed": "validate",
         "missing_input": "clarify",
@@ -171,15 +185,15 @@
       "on": {
         "observed": "aggregate",
         "not_observed": "aggregate",
-        "baseline_verified": "aggregate",
-        "inconclusive": "blocked"
+        "inconclusive": "blocked",
+        "baseline_verified": "aggregate"
       }
     },
     {
       "state": "aggregate",
       "actor": "Harness",
       "tool": "verify_outcomes",
-      "purpose": "Kiểm đủ mục tiêu cùng chủ đề, gắn nguồn và phần còn thiếu. Khóa một bản theo loại gốc, kiểm quyền xuất bản riêng.",
+      "purpose": "Tổng hợp theo mẫu gốc. Bug có thể có kết luận tái hiện. Task và Feedback chỉ nêu hiện trạng, phạm vi, khoảng trống và tiêu chí đề xuất.",
       "on": {
         "consistent": "preview",
         "invalid": "hold",
@@ -232,7 +246,7 @@
       "state": "publish",
       "actor": "GitHub writer",
       "tool": "attach_send_once",
-      "purpose": "Giữ chỗ, đính từng tệp trực tiếp trong editor, kiểm liên kết, gửi một lần. Không dùng Release.",
+      "purpose": "Playwright mở đúng issue GĐ1, kiểm phần theo loại, đính ảnh đã xác minh khi cần và lưu một lần. Quyền ghi thuộc Listener.",
       "on": {
         "submitted": "readback",
         "uncertain": "reconcile",
@@ -274,7 +288,7 @@
       }
     }
   ],
-  "revision": "1.0.15",
+  "revision": "1.0.17",
   "authority": {
     "transitions": "Listener",
     "event_source": "host_verified",
@@ -291,21 +305,20 @@
     "unknown_side_effect": "reconcile",
     "on_unmatched_origin": "hold",
     "allowed_agent_tools": [
-      "compose_scenarios",
-      "inspect_case",
-      "search_source",
-      "propose_case"
+      "process_case"
     ],
     "module_required": false,
     "prebuilt_case_required": false,
     "on_guard_failure": "hold",
     "on_uncertain_write": "reconcile",
     "recovery_priority": "origin_allowlist_then_requirements_else_hold",
-    "scope": "gd1_decision_bound_scenario_planning",
+    "scope": "gd1_bound_tool_call",
     "reference_scope": "resolve_against_pinned_source_and_allowed_accessibility_tree",
     "classification_source": "gd1_decision_only",
     "may_reclassify": false,
-    "may_create_topics": false
+    "may_create_topics": false,
+    "toolbox": "qa-toolbox.json",
+    "on_repeat": "existing_receipt_or_pending"
   },
   "recovery_by_origin": {
     "play": {
@@ -476,17 +489,23 @@
       "source_fresh",
       "preview_verified",
       "delta_verified",
-      "attachments_verified",
+      "required_attachments_verified",
       "no_open_receipt",
       "exclusive_reservation",
       "single_publisher",
       "matching_gd1_intent",
       "current_revision",
-      "no_duplicate_gd1_post"
+      "no_duplicate_gd1_post",
+      "existing_open_target",
+      "managed_gd1_issue",
+      "required_evidence_verified_by_method",
+      "current_body_checked",
+      "managed_section_for_original_intent",
+      "explicit_permission_for_output_kind"
     ],
     "submitted": [
       "correct_editor",
-      "attachment_urls_confirmed",
+      "all_required_attachment_urls_confirmed",
       "send_once"
     ],
     "verified_post": [
@@ -494,7 +513,7 @@
       "actor_verified",
       "marker_verified",
       "body_verified",
-      "attachments_verified",
+      "required_attachments_verified",
       "target_verified",
       "same_job",
       "same_plan",
@@ -518,7 +537,7 @@
       "source_verified",
       "known_intent",
       "decision_matches",
-      "bug_only"
+      "supported_gd1_intent"
     ],
     "append_valid": [
       "trusted_gd1",
@@ -532,7 +551,7 @@
       "resolved_original_intent",
       "ordered_delta",
       "same_topic_binding",
-      "bug_only"
+      "supported_gd1_intent"
     ],
     "analysis": [
       "same_intent",
@@ -556,13 +575,6 @@
       "pair_verified",
       "bug_only"
     ],
-    "verified_baseline": [
-      "control_valid",
-      "both_observed",
-      "predicate_frozen",
-      "pair_verified",
-      "non_bug_only"
-    ],
     "aggregate": [
       "same_intent",
       "template_matches",
@@ -570,12 +582,38 @@
       "evidence_matches_claims",
       "coverage_checked",
       "no_unknown_side_effect",
-      "all_gaps_labeled"
+      "all_gaps_labeled",
+      "verdict_allowed_for_original_intent",
+      "context_preserved"
     ],
     "delta_unchanged": [
       "verified_prior_revision",
       "same_topic",
       "no_material_change"
+    ],
+    "bound_call": [
+      "trusted_gd1",
+      "supported_gd1_intent",
+      "current_revision",
+      "case_ref_bound_to_job",
+      "caller_authorized",
+      "skill_and_tool_versions_verified",
+      "operation_reserved_once"
+    ],
+    "existing_call": [
+      "same_topic",
+      "current_revision",
+      "same_binding",
+      "existing_verified_operation"
+    ],
+    "verified_baseline": [
+      "non_bug_only",
+      "observation_scope_confirmed",
+      "control_valid",
+      "both_observed",
+      "predicate_frozen",
+      "pair_verified",
+      "no_bug_verdict"
     ]
   },
   "requirements": {
@@ -598,9 +636,11 @@
     "intake.append": "append_valid",
     "validate.analysis": "analysis",
     "validate.optional_unavailable": "optional",
-    "judge.baseline_verified": "verified_baseline",
     "aggregate.consistent": "aggregate",
-    "plan.no_delta": "delta_unchanged"
+    "plan.no_delta": "delta_unchanged",
+    "invoke.accepted": "bound_call",
+    "invoke.duplicate": "existing_call",
+    "judge.baseline_verified": "verified_baseline"
   },
   "dispositions": {
     "gd1": "existing_gd1_policy",
@@ -629,69 +669,22 @@
     ]
   },
   "agent_tools": {
-    "compose_scenarios": {
+    "process_case": {
       "inputs": [
-        "decision_ref",
-        "topic_ref",
-        "revision",
-        "facts_ref",
-        "source_refs",
-        "intent"
-      ],
-      "optional": [
-        "prior_plan_ref",
-        "verified_delta_ref",
-        "command_ref"
+        "case_ref"
       ],
       "returns": [
-        "objectives",
-        "scenarios",
-        "gaps",
-        "output_template"
-      ]
-    },
-    "inspect_case": {
-      "inputs": [
-        "scenario_plan_ref",
-        "allowed_refs"
+        "state",
+        "run_ref",
+        "intent",
+        "context",
+        "template",
+        "assessment_ref",
+        "verdict",
+        "reason",
+        "evidence_refs"
       ],
-      "optional": [
-        "v1_run_id",
-        "source_pins",
-        "documents_ref"
-      ],
-      "returns": [
-        "facts",
-        "source_refs",
-        "docs_refs",
-        "gaps"
-      ]
-    },
-    "search_source": {
-      "inputs": [
-        "source_pins",
-        "allowed_repo_scope",
-        "terms"
-      ],
-      "returns": [
-        "source_refs",
-        "source_path",
-        "gaps"
-      ]
-    },
-    "propose_case": {
-      "inputs": [
-        "scenario_plan_ref",
-        "verified_refs",
-        "constraints"
-      ],
-      "optional": [
-        "test_data_ref"
-      ],
-      "returns": [
-        "revised_plan_ref",
-        "gaps"
-      ]
+      "conditional": "verdict_only_for_bug"
     }
   },
   "binding_scope": {
@@ -715,6 +708,11 @@
       "runtime_id",
       "session_ref",
       "evidence_hashes"
+    ],
+    "invocation": [
+      "case_ref",
+      "authenticated_principal",
+      "current_job_only"
     ]
   },
   "verdict": {
@@ -753,7 +751,7 @@
           "object",
           "observed"
         ],
-        "route": "investigate",
+        "route": "invoke",
         "template": "bug.md"
       },
       "task": {
@@ -761,7 +759,7 @@
           "object",
           "work"
         ],
-        "route": "gd1",
+        "route": "invoke",
         "template": "task.md"
       },
       "feedback": {
@@ -769,7 +767,7 @@
           "problem",
           "proposal"
         ],
-        "route": "gd1",
+        "route": "invoke",
         "template": "feedback.md"
       }
     },
@@ -785,7 +783,9 @@
       "preserve_incoming_context": true,
       "repeat_original_comment": false,
       "check_creation_minimum": false,
-      "unbound": "hold"
+      "unbound": "hold",
+      "require_new_verified_delta": true,
+      "inherit_verified_feature_context": true
     },
     "commands": {
       "/feature": {
@@ -801,7 +801,10 @@
       "HOLD",
       "MEDIA_ONLY",
       "ANALYZE",
-      "STATUS"
+      "STATUS",
+      "APPEND_CLOSED",
+      "LIFECYCLE_QUESTION",
+      "RELATED"
     ],
     "unrecognized": "hold",
     "invalid_binding": "hold",
@@ -811,7 +814,7 @@
     "command_context_is_not_a_classification": true
   },
   "scenario_plan": {
-    "when": "immediately_after_verified_bug_handoff",
+    "when": "on_verified_tool_call",
     "required": [
       "topic_ref",
       "decision_ref",
@@ -941,7 +944,10 @@
     "no_v1": "omit_v1_link",
     "ui_contract": "case_contract",
     "case_contract_applies_only_to": "ui_read",
-    "observations_for_non_bug": "gd1_only"
+    "observations_for_non_bug": "current_state_only_with_explicit_grant",
+    "required_data_by_intent": "qa-toolbox.json#/routes",
+    "missing_permission": "hold_required_step_without_runtime_claim",
+    "source_only": "verified_refs_or_explicit_gap"
   },
   "publication": {
     "owner": "Listener",
@@ -956,42 +962,108 @@
       "docs_lookup": "cited_docs_or_explicit_gap",
       "source_lookup": "pinned_refs_or_limited_search",
       "ui_read": "verified_bound_manifest_or_no_runtime_claim"
-    }
+    },
+    "gd2_target": "edit_existing_managed_issue",
+    "transport": "playwright",
+    "create_issue": false,
+    "create_comment": false,
+    "qa_tool_can_publish": false,
+    "non_bug": "managed_section_for_verified_original_intent",
+    "require_verified_pair_for": [
+      "bug_reproduction",
+      "ui_observation"
+    ],
+    "source_only": "separate_text_permission_and_no_required_evidence_missing"
   },
   "release_scope": {
-    "plan": "1.0.22",
+    "plan": "1.0.25",
     "gd2_intents": [
-      "bug"
+      "bug",
+      "task",
+      "feedback"
     ],
     "applies_to": [
       "READY",
       "APPEND"
     ],
     "append_resolve": "resolved_original_intent",
-    "gd1_only": [
-      "task",
-      "feedback"
-    ],
-    "coming_soon": [
-      "feature",
-      "feedback"
-    ],
-    "start_after": "bug_e2e_accepted",
+    "gd1_only": [],
+    "coming_soon": [],
+    "start_after": "per_intent_acceptance_and_owner_go",
     "automatic_enablement": false,
     "blocked_gd2_result": "hold",
     "gd1_text_handoff": {
       "owner": "Listener",
-      "all": [
-        "terminal_stop_recorded",
-        "target_verified",
-        "text_write_permitted",
-        "no_required_file_missing",
-        "no_unresolved_effect",
-        "single_writer_transferred_to_gd1",
-        "new_verified_delta_if_append"
-      ],
+      "when": "gd1_policy_only_before_gd2",
+      "after_gd2_call": "keep_existing_issue",
       "unknown_upload_or_post": "reconcile_only",
       "automatic_retry": false
+    }
+  },
+  "host_tools": {
+    "compose_scenarios": {
+      "inputs": [
+        "decision_ref",
+        "topic_ref",
+        "revision",
+        "facts_ref",
+        "source_refs",
+        "intent"
+      ],
+      "optional": [
+        "prior_plan_ref",
+        "verified_delta_ref",
+        "command_ref"
+      ],
+      "returns": [
+        "objectives",
+        "scenarios",
+        "gaps",
+        "output_template"
+      ]
+    },
+    "inspect_case": {
+      "inputs": [
+        "scenario_plan_ref",
+        "allowed_refs"
+      ],
+      "optional": [
+        "v1_run_id",
+        "source_pins",
+        "documents_ref"
+      ],
+      "returns": [
+        "facts",
+        "source_refs",
+        "docs_refs",
+        "gaps"
+      ]
+    },
+    "search_source": {
+      "inputs": [
+        "source_pins",
+        "allowed_repo_scope",
+        "terms"
+      ],
+      "returns": [
+        "source_refs",
+        "source_path",
+        "gaps"
+      ]
+    },
+    "propose_case": {
+      "inputs": [
+        "scenario_plan_ref",
+        "verified_refs",
+        "constraints"
+      ],
+      "optional": [
+        "test_data_ref"
+      ],
+      "returns": [
+        "revised_plan_ref",
+        "gaps"
+      ]
     }
   }
 }

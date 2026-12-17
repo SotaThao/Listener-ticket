@@ -1,28 +1,28 @@
 ---
 type: doc
-title: "QA GĐ2 · Nghiệm thu Bug từ tin đến ticket"
+title: "QA GĐ2 · Nghiệm thu quy trình theo phân loại"
 status: draft
 area: platform
 owner: AlexChu
 created: 2026-12-13
-updated: 2026-12-15
-version: "1.0.14"
+updated: 2026-12-17
+version: "1.0.15"
 review: workflow_revision
-revision_scope: "Bug Webapp từ Telegram đến GitHub · Feature và Feedback sau Bug · NO-GO"
+revision_scope: "Một luồng theo ba loại ticket GĐ1 và ngữ cảnh Feature · NO-GO"
 approved_baseline: "1.0.0"
 approved_on: 2026-12-13
 approved_by: AlexChu
 ---
 
-# QA GĐ2 · Nghiệm thu Bug từ tin đến ticket
+# QA GĐ2 · Nghiệm thu quy trình theo phân loại
 
-**noissue · v1.0.14 · 2026-12-15 13:02 ICT · AlexChu · Chưa nghiệm thu Bug · NO-GO**
+**noissue · v1.0.15 · 2026-12-17 10:02 ICT · AlexChu · Chưa nghiệm thu luồng chung · NO-GO**
 
 [Master](../00-master/code-repro-runtime-noissue_master_261204_v1.0.0.md) · [Product](../01-product/code-repro-runtime-noissue_product_261204_v1.0.0.md) · [Engineering](../02-engineering/code-repro-runtime-noissue_engineering_261213_v1.0.0.md) · [Tasks](../04-tasks/code-repro-runtime-noissue_tasks_261213_v1.0.0.md) · [Plan chi tiết](../02-engineering/code-repro-runtime/plan.md)
 
-Nền [Listener `4c4c33a`](https://github.com/SotaThao/Listener-ticket/blob/4c4c33a184e2275898510c642122cf169087b3c3/listener/src/tg_triage) trên `gw-01`. Chưa gắn issue hoặc PR triển khai GĐ2.
+Bản thử quy trình dùng chung đối chiếu Listener `526ba7f` trên `gw-01`. Các kết quả thử trước đây giữ nguyên phạm vi đã ghi.
 
-> **Ưu tiên Bug Webapp từ Telegram đến GitHub.** Feature và Feedback ở trạng thái **Coming soon** sau khi nghiệm thu Bug. Mọi `task`, `feedback` và đề xuất `/feature` tiếp tục theo GĐ1, không tạo thêm kịch bản hoặc lượt ghi của GĐ2. Giữ khả năng đọc hồ sơ cũ. Mọi kết quả trước phiên bản này là biên bản của từng đợt thử. Áp dụng [Plan §10](../02-engineering/code-repro-runtime/plan.md#accept-bug) cho đợt mới.
+> **Mọi loại ticket GĐ1 dùng chung một luồng.** Với `READY` và `APPEND` hợp lệ, Assistant chỉ xác định nhu cầu và gọi `process_case(case_ref)`. Harness kiểm theo loại gốc gồm Bug, Task và Feedback. Đề xuất `/feature` giữ ngữ cảnh tính năng trong Feedback. Chỉ Bug có kết luận tái hiện. [Tiêu chí Plan §10](../02-engineering/code-repro-runtime/plan.md#accept-bug).
 
 ## 1. Kết luận kiểm thử tại ngày 13/12/2026
 
@@ -136,12 +136,12 @@ L1 kiểm hiển thị, L2 kiểm API/dữ liệu, L3 kiểm toàn tuyến. Mỗ
 - **Mong đợi** — GET khớp API, môi trường và lượt tải. Lọc cục bộ hoàn tất dù không có request mới.
 - **Bằng chứng** — Mốc điều hướng, GET đã lọc, vai, cửa hàng và ảnh kết quả.
 
-### TC-04 · Issue mới có ảnh runtime
+### TC-04 · Bổ sung ảnh cho issue GĐ1 đã xác minh
 
 **P0 · L3 · Luồng chính · D + M + G**
 
-- **Điều kiện và thao tác** — Tin chỉ có chữ, GĐ2 bật, đích thử hợp lệ. Chạy bản lỗi, đính ảnh Playwright vào editor tạo issue.
-- **Mong đợi** — Một lần gửi, 0 lần sửa body để thêm ảnh và 0 lần gọi Release. Body đầu tiên có code, bước, môi trường, marker và SHA khớp. Ảnh hiển thị với tài khoản QA. Todo khi bật board.
+- **Điều kiện và thao tác** — GĐ1 đã tạo issue Bug từ tin chỉ có chữ. Chạy bản lỗi. Kiểm đúng issue, mở Edit và đính ảnh Playwright vào phần được quản lý. Thử thêm trường hợp quyền bị thu hồi hoặc người dùng sửa trong lúc thao tác.
+- **Mong đợi** — Lưu đúng một lần khi đủ URL và quyền, giữ phần người dùng. Phiên QA đọc lại đúng mẫu, bước, môi trường, dấu nhận diện và SHA ảnh. GĐ2 tạo 0 issue, 0 comment, 0 Release. Khi mất quyền hoặc nội dung đã đổi, không lưu đè.
 - **Bằng chứng** — ID issue, actor, version ghi, hash body và ảnh đọc lại.
 
 ### TC-05 · Thiếu điều kiện
@@ -149,7 +149,7 @@ L1 kiểm hiển thị, L2 kiểm API/dữ liệu, L3 kiểm toàn tuyến. Mỗ
 **P0 · L3 · Ngoại lệ · F + N + D**
 
 - **Điều kiện và thao tác** — Thiếu dữ liệu đối chứng, sai role, về trang login, sai API host, selector hỏng hoặc chỉ có native. Chạy riêng từng ca.
-- **Mong đợi** — Không chạy được, đúng lý do. Ảnh login hoặc sai môi trường bị loại. GĐ2 giữ lượt. Chỉ GĐ1 được tạo một bản chữ sau khi Listener xác minh toàn bộ điều kiện chuyển quyền tại Plan §8.3. Thử cả trường hợp thiếu một điều kiện, kỳ vọng 0 lần ghi.
+- **Mong đợi** — Ghi đúng lý do. Ảnh đăng nhập hoặc sai môi trường bị loại. Nếu thiếu quan sát bắt buộc, giữ lượt và giữ nguyên ticket GĐ1. Không dùng bản chữ thay ảnh bắt buộc. Số lần ghi GĐ2 bằng 0.
 - **Bằng chứng** — Mã lý do, bước dừng, danh sách ảnh loại. Dùng giả lập khi kiểm host sai.
 
 ### TC-06 · Chặn đường ghi
@@ -181,7 +181,7 @@ L1 kiểm hiển thị, L2 kiểm API/dữ liệu, L3 kiểm toàn tuyến. Mỗ
 **P0 · L2 · Phục hồi · D + M**
 
 - **Điều kiện và thao tác** — Hai worker tranh một job. Ngắt sau khi chọn tệp, sau khi đã lưu URL vào ledger và sau khi bấm gửi. Khởi động lại tại từng điểm. Trả kết quả muộn từ phiên nhận việc cũ.
-- **Mong đợi** — Dùng lại tệp đã có biên nhận. Khi chưa rõ kết quả, số upload/gửi lại tự động bằng 0. Đối soát xác nhận đúng một issue hoặc comment khi đã ghi. Kết quả muộn của phiên cũ bị từ chối.
+- **Mong đợi** — Dùng lại tệp đã có biên nhận. Khi chưa rõ kết quả, số upload/gửi lại tự động bằng 0. Đối soát xác nhận đúng một lần cập nhật trên issue gốc khi đã ghi. Kết quả muộn của phiên cũ bị từ chối.
 - **Bằng chứng** — Epoch, checkpoint, URL, số POST thực và trạng thái ambiguous.
 
 **Kết quả diễn tập T4.B · 15/12.** [14 ca và hai bài bổ sung](../../.agent-tasks/evidence/gd2-service-supervisor-gw-01-20261215/handoff/QA-Supervisor/README.md) trên gw-01. Trong 13 lần dừng đồng thời, đóng băng nhóm trước khi dừng Listener và các tiến trình của unit. Lần còn lại chỉ dừng Listener sau khi đã nhả suất. Có hai điểm chặn ngay trước khi phản hồi HTTP đến trình duyệt. Tám lần tranh quyền đều chỉ có một bên được phục hồi. Ba biên nhận sai lượt hoặc sai unit đều bị từ chối khi lượt thứ hai còn sống. Kiểm riêng tệp không khớp, nội dung thay đổi và hai lần dừng liên tiếp. Kết quả này chỉ bao phủ đường editor của TC-09 và một phần TC-24, TC-25. Không dùng làm bằng chứng đã kiểm quyền thật, tải cao hay ba UID trong cùng bài này.
@@ -193,8 +193,8 @@ L1 kiểm hiển thị, L2 kiểm API/dữ liệu, L3 kiểm toàn tuyến. Mỗ
 **P0 · L3 · Luồng chính · D + M + G**
 
 - **Điều kiện và thao tác** — Issue mở, do bot đặt Define. APPEND thay đổi bước, GĐ1 trả cùng phần code và GĐ2 tái hiện được. Sau đó gửi dữ kiện tương đương. Thử thêm đổi Status tay và đóng issue ngay trước bước ghi.
-- **Mong đợi** — Một comment Evidence có ảnh cho chênh lệch runtime. Tối đa một lần nâng Todo sau khi xác minh ghi. Giữ thay đổi Status do người xử lý thực hiện. Số comment Evidence v2 mới vào issue đã đóng bằng 0.
-- **Bằng chứng** — So mốc đã công bố, đọc comment, kiểm Status trước và sau. Thử đóng issue trên đích giả.
+- **Mong đợi** — Một lần cập nhật mục Evidence trên issue đang mở, giữ nguyên comment gốc. Không tạo comment GĐ2. Không ghi khi đích đã đóng hoặc dữ kiện lặp. Chỉ xét nâng Todo với Bug sau đối soát. Giữ thay đổi Status của người dùng.
+- **Bằng chứng** — So mốc đã công bố, đọc lại phần đã cập nhật và kiểm comment gốc, kiểm Status trước và sau. Thử đóng issue trên đích giả.
 
 ### TC-11 · Tương thích giới hạn
 
@@ -217,7 +217,7 @@ L1 kiểm hiển thị, L2 kiểm API/dữ liệu, L3 kiểm toàn tuyến. Mỗ
 **P0 · L3 · Hồi quy · D + M**
 
 - **Điều kiện và thao tác** — Thử dry-run với ảnh Telegram, ảnh runtime, cờ tắt, feedback tạo trực tiếp và N9. Dùng đích GitHub giả.
-- **Mong đợi** — Không có gửi thật. Feedback theo GĐ1, có 0 việc GĐ2. Chỉ một tuyến có thể tạo ticket. Khi tắt, bảo toàn GĐ1.
+- **Mong đợi** — Không gửi thật. Khi bật thử, Feedback hợp lệ có đúng một hồ sơ theo loại. Khi tắt, chỉ GĐ1 tiếp tục xử lý. GĐ2 không tự tạo issue.
 - **Bằng chứng** — Preview, trạng thái DB và số request ở đích thật bằng 0.
 
 ### TC-14 · Khung nhìn và bàn phím
@@ -351,12 +351,12 @@ Kiểm [bộ 56 ca](../../.agent-tasks/evidence/gd2-service-supervisor-gw-01-202
 
 Đây là kiểm đầu vào và lập kịch bản. Cần kiểm lại toàn tuyến trên bản ứng viên trước GO. TC-29 và TC-30 còn các bước tích hợp.
 
-### TC-27 · Phân loại và giới hạn ở Bug
+### TC-27 · Kiểm một lần gọi cho mỗi loại GĐ1
 
 **P0 · L2 · D**
 
 - **Điều kiện và thao tác** — Trên cùng màn hình, đưa lần lượt Bug hợp lệ, task, feedback và đề xuất `/feature` qua GĐ1. Thử cả đề xuất mà GĐ1 kết luận là task và trường hợp trợ lý gợi ý Bug nhưng quyết định cuối khác.
-- **Mong đợi** — Chỉ quyết định Bug hợp lệ tạo kế hoạch GĐ2. Không đợi v1 để lập nháp. Mọi loại còn lại giữ đúng tuyến GĐ1. Không có lượt Nexora hoặc lượt công bố thứ hai.
+- **Mong đợi** — Mỗi hồ sơ hợp lệ gọi `process_case` một lần bằng `case_ref`. Đúng ba mẫu. Feature giữ ngữ cảnh trong Feedback. Chỉ Bug có `verdict`. Thử riêng Feedback chỉ có vấn đề và chỉ có đề xuất. Task không tự sửa sản phẩm. Không đòi có v1 trước khi nhận việc.
 - **Bằng chứng** — Quyết định cuối có nguồn, thời điểm lập kế hoạch, số việc GĐ2, lượt trình duyệt Nexora và số lần ghi theo chủ đề.
 
 ### TC-28 · Nhiều mục tiêu và nhiều chủ đề
@@ -364,7 +364,7 @@ Kiểm [bộ 56 ca](../../.agent-tasks/evidence/gd2-service-supervisor-gw-01-202
 **P0 · L2 · D**
 
 - **Điều kiện và thao tác** — Đưa hai Bug và một góp ý trong cùng batch. Một Bug có hai mục tiêu. Thiếu nguồn ở một mục tiêu, thử gắn nhầm ảnh giữa hai chủ đề.
-- **Mong đợi** — Kịch bản theo mục tiêu của Bug, mỗi chủ đề một nơi tổng hợp. Chặn ảnh sai, giữ phần chưa xác minh. Góp ý đi tiếp theo GĐ1. Không tách issue theo từng mục tiêu.
+- **Mong đợi** — Mỗi chủ đề có một kết quả theo loại gốc, kể cả góp ý. Chặn ảnh sai, giữ phần chưa xác minh. Không tách issue theo mục tiêu.
 - **Bằng chứng** — Bảng đối chiếu chủ đề, mục tiêu, nguồn, ảnh và số đích.
 
 #### Biên bản T3.M2 · gw-01 · 15/12/2026
@@ -384,16 +384,16 @@ M2 chưa mở trình duyệt hay xuất bản. T3.M3 đã bổ sung diễn tập
 
 **P0 · L3 · D + M**
 
-- **Điều kiện và thao tác** — APPEND vào Bug mở có biên nhận. Bổ sung điều kiện làm đổi kết quả, phát lại cùng tin, đưa bản cũ về muộn và thử sai đích. Đối chứng APPEND vào feedback không có v1.
-- **Mong đợi** — Đúng một comment bổ sung cho thay đổi hợp lệ trên Bug. Không lặp lại comment gốc, không tạo issue khác. Chặn sai đích, thiếu biên nhận và bản cũ. APPEND ngoài Bug giữ tuyến GĐ1.
+- **Điều kiện và thao tác** — APPEND vào từng loại có biên nhận, kể cả Feedback không có v1 và Feature có dữ kiện mới. Phát lại cùng tin, gửi dữ kiện trái loại, bản cũ về muộn và sai đích.
+- **Mong đợi** — Giữ loại gốc và ngữ cảnh đã xác minh. Chỉ cập nhật phần có thay đổi một lần. Không lặp comment GĐ1. Không tạo issue khác. Chặn sai đích, thiếu biên nhận, xung đột chưa giải quyết và bản cũ.
 - **Bằng chứng** — Phiên bản kế hoạch, hash, biên nhận gốc, số lần ghi và dấu vết dùng lại kết quả hợp lệ.
 
 ### TC-30 · Phân biệt khảo sát và thực thi
 
 **P0 · L3 · D + M**
 
-- **Điều kiện và thao tác** — Dùng CHAT, NEED_INFO, HOLD, MEDIA_ONLY, ANALYZE, STATUS, loại lạ, Bug thiếu DOCS và Bug ngoài quyền. Thử hai đường ghi cạnh tranh.
-- **Mong đợi** — Trạng thái ngoài bàn giao theo GĐ1, loại lạ giữ để xác minh. Thiếu quyền không chạy. Thiếu DOCS chỉ mô tả điều quan sát được. Một nơi giữ quyền công bố.
+- **Điều kiện và thao tác** — Thử CHAT, NEED_INFO, HOLD, MEDIA_ONLY, ANALYZE, STATUS, APPEND_CLOSED, LIFECYCLE_QUESTION, RELATED và loại lạ. So ca phân tích thuần nguồn với ca quan sát giao diện cho cả ba loại. Thử thiếu DOCS, sai quyền và hai đường ghi cạnh tranh.
+- **Mong đợi** — Giữ nguyên xử lý GĐ1 cho trạng thái ngoài bàn giao, loại lạ giữ chờ. Không gọi Nexora khi chỉ cần nguồn. Có UI thì cần phép và bằng chứng riêng. Ngoài Bug chỉ mô tả hiện trạng và phần chưa rõ. Không kết luận chưa có tính năng từ việc tìm không thấy.
 - **Bằng chứng** — Số lượt Playwright và số lần gửi, nội dung theo nguồn và lý do dừng.
 
 
@@ -423,7 +423,7 @@ Kiểm hai lối vào, lọc sớm, lần gọi không có phản hồi, bản g
 
 Hai ticket thử cùng giờ, trang tiếp theo, tải lại, hai APPEND, mục tiêu công việc và [board đang đợi](../../.agent-tasks/evidence/gd2-service-supervisor-gw-01-20261215/handoff/QA-Pre-T5/task/mobile/02-board.png). [Thiếu URL](../../.agent-tasks/evidence/gd2-service-supervisor-gw-01-20261215/handoff/QA-Pre-T5/missing/mobile/02-receipt.png) và [ticket có biên nhận nhưng tệp lỗi](../../.agent-tasks/evidence/gd2-service-supervisor-gw-01-20261215/handoff/QA-Pre-T5/bytes/mobile/02-receipt.png) đã tách bạch. Dữ liệu board là mẫu cục bộ. HTTP 204 thiếu URL được mô phỏng bằng mất liên kết trong transport thử. Chưa xác nhận đồng bộ v2 với Projects thật hay trường hợp cùng một batch chứa hết các loại. [Bộ ảnh và bằng chứng](../../.agent-tasks/evidence/gd2-service-supervisor-gw-01-20261215/handoff/QA-Pre-T5/README.md).
 
-- **Điều kiện và thao tác** — Dùng cùng một batch nhiều chủ đề, hai Bug trùng giờ, hai APPEND và một tin ngoài Bug chỉ có dữ liệu GĐ1. Chuyển tab, phân trang và tải lại.
+- **Điều kiện và thao tác** — Dùng cùng một batch gồm Bug, Task, Feedback, đề xuất Feature, hai APPEND và một tin CHAT. Chuyển tab, phân trang và tải lại.
 - **Mong đợi** — Các bản sửa đổi không lẫn nhau. Tách phân tích và kiểm giao diện, nguồn thiếu, bước bị chặn và thay đổi thực. Hiển thị đúng tệp, lần gửi, QA, board. HTTP 204 thiếu URL khác với ticket đã xác minh nhưng ảnh không mở.
 - **Bằng chứng** — Ảnh đối chiếu từng trạng thái và khóa nguồn, quyết định, phiên bản, job, lần gửi.
 
@@ -449,20 +449,20 @@ Năm DB tạm giữ nguyên băm và thời gian sửa. Dùng bàn phím trên b
 
 ## 6. Điều kiện nghiệm thu
 
-### Nghiệm thu Bug · đạt mô phỏng, chưa nghiệm thu thật
+### Nghiệm thu theo phân loại · lịch sử thử Bug và yêu cầu kiểm chung
 
 [Bản 20 và biên nhận](../../.agent-tasks/evidence/gd2-bug-e2e-gw-01-20261215/handoff/README.md) · gw-01 ngày 15/12. 20 tình huống đạt, 26 lần phát lại không phát sinh thao tác ghi thêm. Tin 42 tạo issue giả số 43. Phản hồi 57 dẫn tới một comment số 12345. Hai cặp PNG đã che khớp từng byte giữa kho và đích. Có đối chứng dương, âm và thiếu đối chứng. Thiếu quyền, sai tác giả, tệp hỏng, phiên bản đích thiếu hoặc đổi, tệp thiếu URL và mất phản hồi đều có bài kiểm. Playwright đã kiểm 14 bộ dữ liệu trên cả Nhật ký lượt và Theo dõi batch với 30 ảnh. Hai lối vào đều hiển thị kết quả và biên nhận chính, lý do chờ khi mất phản hồi, thiếu URL, sai phiên, ảnh hỏng hoặc thiếu đối chứng. SHA của từng DB không đổi sau khi xem.
 
 Giới hạn gồm nguồn Git mẫu, Assistant giả, Webapp thử, editor mô phỏng và cùng người dùng Linux trong thư mục riêng. Kết quả này chỉ xác nhận mục 1 bên dưới. Mục 2–4 cần bằng chứng trên môi trường được cấp phép.
 
-1. **Ngoại tuyến trên gw-01** — Dùng một DB thử, tin Telegram giả qua adapter đầu vào, Webapp thử có đối chứng và editor mô phỏng. Theo dõi GĐ1 → kiểm Git tại SHA → kịch bản theo tin → Playwright → kho ảnh → issue → bổ sung → comment → QA và Admin. Các bước tự chuyển giao. Không tự chép kết quả giữa chặng. Không gọi đích ngoài. Ghi riêng mọi thành phần mô phỏng, kể cả model.
-2. **Thử có quyền** — Trên cùng gói, khi được cấp phạm vi riêng, kiểm nhận tin ở kênh thử, Assistant gọi công cụ, quan sát môi trường được cấp và xác minh issue cùng comment trên repo thử bằng phiên QA chỉ đọc. Lưu biên nhận và ảnh đã lọc. Không dùng quyền cũ, kết quả ghép từ nhiều lần chạy hoặc hình mô phỏng để ký đạt.
-3. **Đối chiếu** — Với tin mới và một bổ sung có thay đổi, đúng 1 issue và 1 comment mới. Khi phát lại, thêm 0 lần ghi. Nếu thiếu URL, sai đích hoặc mất phản hồi thì giữ, không tự thử lại. Đủ cả đối chứng phủ định và trường hợp không chạy được. Không có ghi nghiệp vụ, lộ dữ liệu hay ảnh sai lượt. Tra được URL hoặc lý do chờ ở cả hai lối vào Admin.
-4. **Ký nhận** — Ghi mã tin đã lọc, chủ đề, phiên bản, SHA, mã lượt, biên nhận ảnh, đích và kết quả đọc lại. Chỉ khi có đủ bằng chứng Plan §10 mới chốt Bug và xem xét hai nhánh sau.
+1. **Ngoại tuyến trên gw-01** — Dùng một DB thử, tin Telegram giả qua adapter đầu vào, Webapp thử và editor mô phỏng. Theo dõi quyết định → mã hồ sơ → tra cứu hoặc quan sát → bản kết quả theo loại → cập nhật đúng issue → đọc lại và tra Admin. Ghi rõ các thành phần giả lập.
+2. **Thử có quyền** — Kiểm đủ ba loại và ngữ cảnh Feature theo Plan §10, có ca ngoài POS và ca chỉ cần nguồn. Dùng cùng gói và đích được cấp, xác minh issue qua phiên QA độc lập. Không dùng quyền cũ hoặc hình mô phỏng để ký đạt.
+3. **Đối chiếu** — Mỗi chủ đề một issue GĐ1. Mỗi phiên bản có thay đổi và đủ quyền chỉ cập nhật một lần. Gọi lặp ghi thêm 0 lần. Nếu mất biên nhận giữ chờ. Truy được kết quả trong Admin và không ghi nghiệp vụ.
+4. **Ký nhận** — Ghi mã tin, loại gốc, mục tiêu, SHA, mã lượt, bằng chứng theo phương pháp và trạng thái đọc lại. Chỉ ký phần có đủ bằng chứng Plan §10.
 
 ### Điều kiện phát hành riêng
 
-- [ ] Trước GO kiểm TC-21–25, TC-27–30 theo phạm vi Bug và diễn tập TC-26. Có ca mới chưa có mẫu, tình huống dừng và phục hồi. Không từ chối mọi ca để đạt tiêu chí an toàn. Không yêu cầu triển khai Feature hoặc Feedback.
+- [ ] Trước GO kiểm TC-21–25 và TC-27–30 theo loại, diễn tập TC-26. Có ca chưa có mẫu, tình huống dừng, sai loại và phục hồi. Không từ chối mọi ca để đạt tiêu chí an toàn.
 - [ ] Sau GO hoàn tất TC-26 trên bản đã nạp. Đối soát phiên bản, quyền và kết quả khôi phục. Không suy ra độ phủ bằng số mã danh mục.
 
 - [ ] Tất cả P0 đạt đúng thời điểm kiểm quy định ở trên. P1 có kết quả hoặc ngoại lệ được ghi bằng văn bản. Không dùng ảnh fixture làm bằng chứng cho N hoặc G.
@@ -482,6 +482,7 @@ Owner đã duyệt kế hoạch QA v1.0.0. QA và Lead còn kiểm kết quả t
 
 | Phiên bản | Ngày | Giờ VN | Người soạn | Thay đổi | Duyệt |
 |---|---|---|---|---|---|
+| v1.0.15 | 2026-12-17 | 10:02 | Codex · AlexChu | Kiểm Task, Feedback, Feature và Bug cùng qua một lệnh, gồm APPEND và trạng thái ngoài bàn giao. | Chưa GO |
 | v1.0.14 | 2026-12-15 | 13:02 | Codex · AlexChu | Ghi kết quả 20 ca cách ly, 26 lần phát lại và giới hạn của bộ giả lập. | Chưa GO |
 | v1.0.13 | 2026-12-15 | 12:25 | Codex · AlexChu | Nghiệm thu một Bug xuyên suốt, thử phát lại và đối soát. Ngoài Bug chỉ kiểm đường GĐ1. | Chưa GO |
 | v1.0.12 | 2026-12-15 | 11:59 | Codex · AlexChu | Kiểm UID dịch vụ với bản 19. Phân biệt cấu hình hiện tại và phiên tạm, giữ NO-GO. | Chờ duyệt |

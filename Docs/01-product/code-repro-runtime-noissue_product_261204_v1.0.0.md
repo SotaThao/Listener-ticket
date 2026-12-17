@@ -1,26 +1,26 @@
 ---
 type: doc
-title: "Product GĐ2 · Hành trình báo lỗi"
+title: "Product GĐ2 · Hành trình xử lý yêu cầu"
 status: draft
 area: platform
 created: 2026-12-04
-updated: 2026-12-15
-version: "1.0.11"
+updated: 2026-12-17
+version: "1.0.12"
 review: workflow_revision
-revision_scope: "Bug Webapp từ Telegram đến GitHub · Feature và Feedback sau Bug · NO-GO"
+revision_scope: "Một luồng theo ba loại ticket GĐ1 và ngữ cảnh Feature · NO-GO"
 approved_baseline: "1.0.2"
 approved_on: 2026-12-13
 approved_by: AlexChu
 owner: AlexChu
 ---
 
-# Product GĐ2 · Hành trình báo lỗi
+# Product GĐ2 · Hành trình xử lý yêu cầu
 
-**noissue · v1.0.11 · 2026-12-15 12:25 ICT · AlexChu · Chưa nghiệm thu Bug · NO-GO**
+**noissue · v1.0.12 · 2026-12-17 10:02 ICT · AlexChu · Chưa nghiệm thu luồng chung · NO-GO**
 
 [Master](../00-master/code-repro-runtime-noissue_master_261204_v1.0.0.md) · [Engineering](../02-engineering/code-repro-runtime-noissue_engineering_261213_v1.0.0.md) · [QA](../03-qa/code-repro-runtime-noissue_qa_261213_v1.0.0.md) · [Tasks](../04-tasks/code-repro-runtime-noissue_tasks_261213_v1.0.0.md) · [Plan chi tiết](../02-engineering/code-repro-runtime/plan.md)
 
-> **Ưu tiên Bug Webapp từ Telegram đến GitHub.** Feature và Feedback ở trạng thái **Coming soon** sau khi nghiệm thu Bug. Mọi `task`, `feedback` và đề xuất `/feature` tiếp tục theo GĐ1, không tạo thêm kịch bản hoặc lượt ghi của GĐ2. Giữ khả năng đọc hồ sơ cũ.
+> **Mọi loại ticket GĐ1 dùng chung một luồng.** Với `READY` và `APPEND` hợp lệ, Assistant chỉ xác định nhu cầu và gọi `process_case(case_ref)`. Harness kiểm theo loại gốc gồm Bug, Task và Feedback. Đề xuất `/feature` giữ ngữ cảnh tính năng trong Feedback. Chỉ Bug có kết luận tái hiện.
 
 Bot giữ riêng kết luận từ code và điều quan sát được trên trình duyệt. Tắt chạy thật thì giữ Evidence code, Status và quy tắc phân loại của GĐ1. Khi chuyển đường đính tệp ở T4, mọi ca có tệp được phép đều dùng editor GitHub qua Playwright. Không có đường upload Release dự phòng.
 
@@ -28,7 +28,7 @@ Bot giữ riêng kết luận từ code và điều quan sát được trên tr�
 
 | Vai | Ai | Cần gì |
 |---|---|---|
-| **Dev, QA và PM** | Xử lý Bug mới và tin bổ sung | Thấy ngay yêu cầu, căn cứ, phần cần làm rõ, ảnh đúng ngữ cảnh nếu có |
+| **Dev, QA và PM** | Xử lý yêu cầu mới và tin bổ sung | Thấy nhu cầu, căn cứ, phần cần làm rõ và bằng chứng đúng ngữ cảnh nếu có |
 | **Chính: Owner / người vận hành** | Người chốt và theo dõi board | Status Todo/Define đáng tin hơn vì dựa trên lỗi thấy thật. Chắc chắn bot **không bao giờ** thanh toán, chuyển tiền, tạo đơn hay lịch hẹn trên Production. Không có mật khẩu hay token nào lộ ra ticket hoặc nhật ký. |
 | **Phụ: Người báo lỗi** | Khách hoặc nhân viên báo qua Telegram | Lỗi được xử lý nhanh hơn, không phải mô tả lại nhiều lần. Không thấy gì khác trong nhóm Telegram (GĐ1 đã chốt không báo vào nhóm). |
 | **Phụ: Agent tái hiện** | Subagent vai "repro" của bot | Biết rõ được làm gì ở từng môi trường, kết luận nào dùng khi nào, để không biến "chưa chạy được" thành "không có lỗi". |
@@ -38,7 +38,7 @@ Bot giữ riêng kết luận từ code và điều quan sát được trên tr�
 | | Mô tả |
 |---|---|
 | **Hiện tại** | GĐ1 xác định loại và đích. Bug và task có đường đọc code. Feedback có đường tạo riêng |
-| **Mong muốn** | Với Bug, lập kịch bản ngay khi nhận quyết định hợp lệ. Lưu kết luận và đính đúng bằng chứng khi tạo hoặc bổ sung ticket |
+| **Mong muốn** | Dùng một quy trình kiểm cho cả ba loại. Ghi đúng phần kết quả trong mẫu ticket gốc. |
 | **Tác động** | Mỗi ticket thể hiện đúng nhu cầu và lý do kết luận. Có thể hoàn thành phần phân tích mà không cần mở trình duyệt |
 
 ## 3. Phân tích (Audit hiện trạng)
@@ -50,27 +50,27 @@ Bot giữ riêng kết luận từ code và điều quan sát được trên tr�
 - **Chưa biết bản nào đang chạy trên từng môi trường** (Q2). BE/FE Nexora chưa có endpoint hay biến phiên bản. GĐ2 ghi commit bot đọc và "chưa xác định bản đang chạy"; so phiên bản để phase sau.
 - **Quyền xem tệp** — R5 và R6 mô tả hoàn cảnh ngày 04/12. Xác minh lại đích và quyền thực tế trước khi chọn tệp. Một repo thử private không chứng minh quyền ở repo vận hành.
 - **UI có thể chập chờn.** Một lần chạy lỗi mạng hay timeout không có nghĩa là không có lỗi. Cần chạy lại có giới hạn (Q3) và tách "Không chạy được" khỏi "Không tái hiện được".
-- **Tái hiện trước khi tạo ticket** — Khi bị chặn, giữ yêu cầu tạo và lý do. GĐ2 dừng và giữ lý do. Chỉ chuyển về GĐ1 để xem xét bản chữ khi thỏa toàn bộ điều kiện Plan §8.3.
+- **Quyền ghi ticket** — GĐ1 quản lý việc tạo issue và ghi nhận tin bổ sung. GĐ2 chỉ cập nhật mục đã xác định trong issue gốc. Khi bị chặn, ghi rõ lý do và giữ nguyên phần đã công bố theo Plan §8.3.
 
 ## 4. Giải pháp
 
-**Cách xử lý** — GĐ1 giữ quyền phân loại. Với Bug mới, xác minh đối tượng và hiện tượng. Với tin bổ sung, kiểm loại của issue gốc và chỉ cập nhật phần thay đổi. Tin nhắn lặp không sinh thêm ticket. Khi chưa rõ đích, giữ để xác minh.
+**Cách xử lý** — GĐ1 giữ quyền phân loại. Với tin bổ sung, kiểm đúng issue mở, giữ loại gốc và chỉ cập nhật phần thay đổi. Tin lặp không sinh thêm lượt. Nếu chỉ cần tra cứu, không mở phiên Nexora.
 
-| Phân loại | Trải nghiệm trong đợt Bug |
+| Phân loại | Kết quả cần có |
 |---|---|
-| Bug | Có căn cứ từ nguồn, kết quả quan sát hoặc lý do dừng, liên kết issue hoặc comment khi đã xác minh. |
-| Feature và Feedback | **Coming soon** sau Bug. Giữ nguyên cách GĐ1 tiếp nhận và xử lý. |
-| Task | Theo GĐ1 kể cả khi nội dung yêu cầu triển khai tính năng. |
+| Bug | Hiện tượng, kỳ vọng, bằng chứng tái hiện hoặc lý do chưa xác minh. |
+| Feedback và Feature | Với góp ý, nêu nhu cầu và tác động có căn cứ. Với đề xuất tính năng, đối chiếu khả năng hiện có và thiếu sót, kèm tiêu chí đề xuất. |
+| Task | Hiện trạng, phạm vi công việc, ảnh hưởng và tiêu chí hoàn thành. Không tự thực hiện thay đổi. |
 
 Ví dụ, “không thấy lịch hẹn” có thể nói về trang đặt lịch công khai, lịch của nhân viên hoặc lịch trong POS. Người kiểm cần xác định người đang xem, cửa hàng, ngày và màn hình. Không tự mở trang Dịch vụ khi thiếu dữ kiện. Nếu thao tác tiếp theo cần xác nhận đặt lịch, bot dừng và ghi bước kiểm tay.
 
-Đếm theo Bug, tách số lượt quan sát và số yêu cầu đang chờ. Một ticket có nhiều kịch bản vẫn tính là một ticket.
+Đếm theo chủ đề và loại gốc, tách số lượt quan sát, số ca chỉ tra cứu và số yêu cầu đang chờ. Một ticket có nhiều mục tiêu vẫn tính một lần.
 
-### 4.1 Phạm vi Bug và giới hạn khi mở rộng
+### 4.1 Phạm vi áp dụng và giới hạn
 
 | Trong phạm vi (GĐ2) | Ngoài phạm vi |
 |---|---|
-| Bug Webapp và APPEND đúng đích | Tự đổi loại, mở thêm issue từ từng mục tiêu, thực hiện thay công việc hoặc tự duyệt đề xuất |
+| Bug, Task, Feedback, đề xuất Feature và APPEND đúng đích | Tự đổi loại, mở thêm issue theo từng mục tiêu, làm thay công việc hoặc tự duyệt đề xuất |
 | Chỉ chạy trên **môi trường đã được phép** phù hợp với tin báo (R1) | Thao tác ghi trên Production (bảng §4.3) |
 | Luồng ghi chạy trên **Staging** mặc định hoặc **Test** khi yêu cầu chỉ rõ (R8) | Thao tác chạm hệ thống thật bên ngoài từ Staging/Test (luồng tiền trên Test bị chặn cho tới khi Owner xác nhận sandbox, Q7) |
 | Tài khoản đúng **môi trường × vai** lấy từ `.env` trên gw-01; tài khoản Prod do Owner cấp riêng (R2) | Lách OTP, 2FA, captcha (hiện Prod chưa có, R7; nếu thêm sau ⇒ "Không chạy được — đăng nhập") |
@@ -84,7 +84,7 @@ Ví dụ, “không thấy lịch hẹn” có thể nói về trang đặt lị
 
 ### 4.2 Chọn môi trường và chặng chạy
 
-Bảng mô tả quy tắc chọn môi trường sau khi có quyền. Trong đợt Bug chỉ dùng phần Webapp cho phép đọc. Staging, Test, App hoặc thao tác ghi thuộc phạm vi mở rộng cần duyệt riêng.
+Khi cần kiểm giao diện, chỉ đọc Webapp trong phạm vi đã cấp. Staging, Test, App hoặc thao tác ghi cần quyền riêng. Không tự mở thêm quyền từ loại ticket.
 
 | Loại case | Môi trường | Ghi chú |
 |---|---|---|
@@ -124,7 +124,7 @@ Người dùng thấy chính sách này qua Evidence: mỗi bước bị chặn 
 
 ### 4.5 Status v2 trên Project board (Owner chốt 04/12/2026)
 
-Chỉ áp dụng cho ticket đi qua GĐ2. Luật Status GĐ1 giữ nguyên khi tính năng chạy thật tắt.
+Chỉ áp dụng bảng kết luận dưới đây cho Bug có kiểm tái hiện. Task và Feedback giữ trạng thái do GĐ1 xác định.
 
 | Chạy thật | Đọc code | Status |
 |---|---|---|
@@ -166,20 +166,20 @@ Chỉ áp dụng cho ticket đi qua GĐ2. Luật Status GĐ1 giữ nguyên khi t
 
 Từ **Theo dõi batch → Chi tiết xử lý batch** hoặc **Nhật ký lượt**, người vận hành chọn chủ đề và mở lịch sử. Hiển thị kết luận, căn cứ đã lọc, thời điểm, tác nhân và lý do dừng ở mỗi bước. Khi quy tắc lọc sớm, ghi “Không gọi trợ lý”. Khi thiếu bản ghi cũ, ghi “Chưa có dữ liệu”. Hai trạng thái này cần bằng chứng khác nhau.
 
-Ví dụ, người dùng bổ sung điều kiện chỉ gặp lỗi ở chế độ tuần. Đối chiếu phần thay đổi của Bug và mở đúng comment. Nếu GitHub đã nhận comment nhưng ảnh chưa được xác minh, hiển thị riêng trạng thái tệp. [Tiêu chí T4.UI](../02-engineering/code-repro-runtime/plan.md#admin-history).
+Ví dụ, người dùng bổ sung điều kiện chỉ gặp lỗi ở chế độ tuần. Đối chiếu phần thay đổi của Bug và mở đúng phần đã cập nhật trên issue. Nếu GitHub đã nhận thay đổi nhưng ảnh chưa được xác minh, hiển thị riêng trạng thái tệp. [Tiêu chí T4.UI](../02-engineering/code-repro-runtime/plan.md#admin-history).
 
 ## 5. Luồng người dùng
 
 ```mermaid
 flowchart TD
-    A["Người dùng gửi tin Telegram"] --> B{"GĐ1 xác định Bug hợp lệ?"}
+    A["Người dùng gửi tin Telegram"] --> B{"GĐ1 xác nhận hồ sơ đủ điều kiện?"}
     B -->|Không| C["Giữ đúng xử lý của GĐ1"]
-    B -->|Có| D["Đọc nguồn và lập bước thử"]
-    D -->|Đã kiểm| E["Lưu ảnh và kết quả"]
+    B -->|Có| D["Assistant gọi process_case"]
+    D -->|Đã kiểm| E["Harness tổng hợp theo loại và lưu ảnh nếu cần"]
     D -->|Bị chặn| G
     E --> F{"Đủ quyền, đúng đích và có thay đổi?"}
     F -->|Chưa| G["Lưu lý do, chưa gửi"]
-    F -->|Có| H["Tạo issue hoặc bổ sung đúng issue"]
+    F -->|Có| H["Cập nhật đúng phần trên issue GĐ1"]
     H --> I["Xác minh ticket và ảnh hoặc chờ đối soát"]
     I --> J["Tra cứu trong Admin"]
     G --> J
@@ -201,11 +201,11 @@ flowchart TD
 | Đã tải xong, báo trống rõ ràng | Không tái hiện được lỗi còn Wax Demo. Ghi riêng bất thường mất Gel Demo, cần kiểm tiếp | Define |
 | Thiếu đối chứng trước nhập, chưa tải xong, dữ liệu lỗi, trùng hoặc đổi màn | Không chạy được. Ghi bước dừng và dữ liệu cần xác minh | Theo §4.5, chưa phân loại → Define |
 
-**Khi có tin bổ sung** — Giữ APPEND gốc. Theo P07, chỉ chạy lại nếu điều kiện đổi. Listener so với phần đã công bố. Thay đổi riêng giờ chạy, SHA hoặc tên ảnh không làm phát sinh comment. Khi nhiều bug đến, ticket khác có thể tiếp tục trong lúc một ticket chờ GitHub. Thứ tự cập nhật trong cùng issue được giữ tới khi đối soát xong.
+**Khi có tin bổ sung** — Giữ APPEND gốc. Theo P07, chỉ kiểm lại phần bị ảnh hưởng. Đổi giờ chạy, SHA hoặc tên ảnh đơn thuần không tạo lượt ghi mới. Các ticket khác vẫn xử lý trong khi chờ GitHub. Giữ thứ tự cập nhật cùng issue đến khi đối soát xong.
 
 ## 6. Wireframe
 
-Tính năng không có màn hình mới. "Giao diện" là mục Evidence v2 trong body ticket GitHub và các comment cập nhật. Phần code giữ nguyên mẫu GĐ1 ([Product Doc GĐ1 §6](code-repro-noissue_product_261202_v1.0.0.md)); GĐ2 thêm một mục **chạy thật** ngay sau đó.
+Trên GitHub, giữ [mẫu GĐ1](code-repro-noissue_product_261202_v1.0.0.md) và phần người dùng đã viết. Cập nhật đúng mục theo phân loại gốc trong nội dung issue. Chỉ ghi kết quả chạy thật khi quan sát đã được xác minh. Ví dụ §6.1–6.3 và §6.5 dành cho Bug. Xem §6.4 cho Task và Feedback.
 
 Mọi ví dụ dưới đây là minh hoạ: commit, đường dẫn, số liệu, ảnh và nội dung là giả định, không lấy từ hệ thống thật. Không có tên đăng nhập hay URL thật.
 
@@ -336,11 +336,11 @@ Các lý do khác dùng cùng mẫu, chỉ đổi dòng **Kết luận chạy th
 - **Thao tác bị cấm:** "Bước 'Xác nhận' bị chặn trên Production và chưa có Staging/Test để chạy tiếp."
 - **Môi trường chập chờn:** "Trang không tải sau 3 lượt (1 lượt đầu + 2 lần chạy lại) trong 5 phút." Kèm ảnh lượt cuối nếu có.
 
-### 6.4 Feature và Feedback · Coming soon
+### 6.4 Task, Feedback và đề xuất tính năng
 
-Chỉ thiết kế phần GĐ2 cho hai loại này sau khi nghiệm thu Bug. Đề xuất `/feature` theo phân loại gốc của GĐ1. Task tiếp tục theo P06. Không tự chạy lại dữ liệu đã xử lý.
+Cùng một màn hình lịch, yêu cầu đưa nút lọc lên đầu là công việc có phạm vi và tiêu chí hoàn thành. Góp ý nút khó tìm cần mô tả hiện trạng. Đề xuất `/feature` nhớ bộ lọc cần đối chiếu khả năng đã có và phần chưa xác minh. Dùng mẫu gốc và chỉ chụp giao diện khi cần. Không có kết luận tái hiện Bug cho các trường hợp này.
 
-### 6.5 Comment Evidence khi có tin bổ sung
+### 6.5 Mục Evidence trên issue Bug sau tin bổ sung
 
 ```text
 ## ▶️ Evidence chạy thật cập nhật (bot) — sau tin bổ sung lúc 14:20
@@ -356,7 +356,7 @@ Chỉ thiết kế phần GĐ2 cho hai loại này sau khi nghiệm thu Bug. Đ�
 
 ![Nút Xác nhận bị che khi có 3 thợ, khoanh đỏ](link-anh-moi-khoanh-do)
 
-Dự kiến nâng Define → Todo sau khi xác minh comment và đọc lại trạng thái do bot đặt.
+Dự kiến nâng Define → Todo sau khi xác minh phần đã lưu và đọc lại trạng thái do bot đặt.
 ```
 
 Comment chỉ nêu phần khác lần trước, không chép lại toàn bộ Evidence, và chỉ thêm khi có điểm mới (luật GĐ1).
@@ -383,7 +383,7 @@ Nếu tệp tùy chọn bị chặn và quyền đăng chữ còn hiệu lực, 
 ### Audit Date: 2026-12-04
 ### Phạm vi đánh giá — không có UI ứng dụng mới. Hiển thị trên GitHub thật chờ QA.
 
-Không có UI web mới. Evidence v2 và comment dùng Markdown của GitHub, theo cùng quy ước với mẫu Evidence GĐ1 và các template ticket hiện có. Không có token hay giá trị hardcode nào cần kiểm.
+Dùng Markdown của GitHub theo mẫu của từng loại. Giữ nguyên phần người dùng sửa và các comment GĐ1. Đường dẫn từ Admin trỏ đến đúng issue.
 
 ## 8. Quyết định của Owner (04/12/2026)
 
@@ -419,7 +419,7 @@ Các mã P01–P08 là quyết định về hành vi người dùng. R1–R8 và
 | P03 | Tính 5 phút | Một ngân sách từ khi cấp suất, gồm mọi chặng và tối đa hai lần thử lại. Hết giờ trước khi kiểm được hiện tượng → Không chạy được | TC-12, 20 |
 | P04 | Khác môi trường | Ghi riêng từng chặng. Nếu chỉ thấy lỗi ở Staging thì ghi rõ “Tái hiện được trên Staging”, Todo, chưa biết trên Prod. Chưa bật chặng ghi | TC-07 |
 | P05 | Chi tiết mạng | Chỉ xuất phương thức, mẫu đường dẫn, trạng thái, thời gian và mã lỗi an toàn. Bỏ query, body, thông tin xác thực và log thô | TC-08 |
-| P06 | Task | Giữ ở GĐ1. Bản thử lập kế hoạch cho nhiều loại được lưu để tham khảo | TC-13, TC-27 |
+| P06 | Task | Ngày 17/12 thay phạm vi cũ. GĐ1 xác định loại, GĐ2 kiểm hiện trạng và phạm vi theo quy trình chung. Không tự làm thay yêu cầu. | TC-13, TC-27 |
 | P07 | APPEND | Chỉ chạy lại khi thay đổi bước, màn hình, vai, dữ liệu hoặc môi trường. Ghi thay đổi đáng kể so với bản đã đăng | TC-10, 19 |
 | P08 | Dữ liệu tạo mới | Dành tiền tố `[bot-repro]` cho chặng sandbox sau này, giữ để đối soát theo Q8. Pilot không tạo dữ liệu | TC-06, 07 |
 
@@ -443,6 +443,7 @@ Các mã P01–P08 là quyết định về hành vi người dùng. R1–R8 và
 
 | Thời gian | Phiên bản | Thay đổi |
 |---|---|---|
+| 17/12/2026 10:02 | v1.0.12 | Bổ sung kết quả theo từng loại và áp dụng một quy trình chung. |
 | 15/12/2026 12:25 | v1.0.11 | Thu gọn luồng người dùng về Bug. Hoãn Feature và Feedback đến sau nghiệm thu Bug. |
 | 15/12/2026 11:33 | v1.0.10 | Giữ lượt khi thiếu liên kết. Đọc lại bằng phiên mới khi chưa rõ kết quả gửi. |
 | 15/12/2026 10:56 | v1.0.9 | Tách kết quả ticket và trạng thái tệp trên bản cách ly. |

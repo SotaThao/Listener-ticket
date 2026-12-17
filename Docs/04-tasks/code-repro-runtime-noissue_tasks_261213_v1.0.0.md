@@ -1,38 +1,55 @@
 ---
 type: doc
-title: "Tasks GĐ2 · Hoàn thiện luồng Bug"
+title: "Tasks GĐ2 · Luồng chung từ Telegram đến ticket"
 status: draft
 area: platform
 owner: AlexChu
 created: 2026-12-13
-updated: 2026-12-15
-version: "1.0.14"
+updated: 2026-12-17
+version: "1.0.18"
 review: workflow_revision
-revision_scope: "Bug Webapp từ Telegram đến GitHub · Feature và Feedback sau Bug · NO-GO"
+revision_scope: "QA-2 · Nghiệm thu theo loại GĐ1 trên gw-01"
 approved_baseline: "1.0.0"
 approved_on: 2026-12-13
 approved_by: AlexChu
 ---
 
-# Tasks GĐ2 · Hoàn thiện luồng Bug
+# Tasks GĐ2 · Luồng chung từ Telegram đến ticket
 
-**noissue · v1.0.14 · 2026-12-15 13:02 ICT · AlexChu · Chưa nghiệm thu Bug · NO-GO**
+**noissue · v1.0.18 · 2026-12-17 10:56 ICT · AlexChu · Đã duyệt phạm vi thử khi qua kiểm tra**
 
 [Master](../00-master/code-repro-runtime-noissue_master_261204_v1.0.0.md) · [Product](../01-product/code-repro-runtime-noissue_product_261204_v1.0.0.md) · [Engineering](../02-engineering/code-repro-runtime-noissue_engineering_261213_v1.0.0.md) · [QA](../03-qa/code-repro-runtime-noissue_qa_261213_v1.0.0.md) · [Plan chi tiết](../02-engineering/code-repro-runtime/plan.md)
 
-Nền [Listener `4c4c33a`](https://github.com/SotaThao/Listener-ticket/blob/4c4c33a184e2275898510c642122cf169087b3c3/listener/src/tg_triage) trên `gw-01`. Chưa gắn issue hoặc PR triển khai GĐ2.
+Đối chiếu [#72](https://github.com/SotaThao/Listener-ticket/pull/72) và [#73](https://github.com/SotaThao/Listener-ticket/pull/73) trước khi sửa. Mã `noissue` áp dụng cho phần QA mới đến khi có issue triển khai được xác nhận.
+
+<a id="assistant-qa"></a>
 
 ## 1. Làm tiếp trên gw-01
 
-**Ưu tiên Bug Webapp từ Telegram đến GitHub.** Feature và Feedback ở trạng thái **Coming soon** sau khi nghiệm thu Bug. Mọi `task`, `feedback` và đề xuất `/feature` tiếp tục theo GĐ1, không tạo thêm kịch bản hoặc lượt ghi của GĐ2. Giữ khả năng đọc hồ sơ cũ.
+**Mọi loại ticket GĐ1 dùng chung một luồng.** Với `READY` và `APPEND` hợp lệ, Assistant chỉ xác định nhu cầu và gọi `process_case(case_ref)`. Harness kiểm theo loại gốc gồm Bug, Task và Feedback. Đề xuất `/feature` giữ ngữ cảnh tính năng trong Feedback. Chỉ Bug có kết luận tái hiện.
 
-**Đã kiểm cách ly trên gw-01.** [Bản 20 và biên nhận](../../.agent-tasks/evidence/gd2-bug-e2e-gw-01-20261215/handoff/README.md) gồm 20 ca, 26 lần phát lại. Ba mục đầu chỉ áp dụng cho mô phỏng. Tiếp theo kiểm cùng gói ở phạm vi được cấp, giữ quyền ghi và pilot đóng đến khi đủ điều kiện.
+**Phân công** — Assistant chọn đúng lệnh và truyền mã hồ sơ GĐ1. [Kho công cụ](../02-engineering/code-repro-runtime/qa-toolbox.json) và [quy trình](../02-engineering/code-repro-runtime/triage-workflow.json) do Harness quản lý. Listener giữ hàng đợi, biên nhận và đích ghi. [Plan §8.1](../02-engineering/code-repro-runtime/plan.md#qa-tester) quy định cách gọi. [Plan §10](../02-engineering/code-repro-runtime/plan.md#accept-bug) quy định điều kiện nghiệm thu.
+
+**QA-2 trên gw-01** — Chỉ nhận chủ đề từ mốc bật. Cùng một lệnh cho Bug, Task, Feedback. Giữ quyền Bug. Kiểm nguồn và quyền lưu riêng phần chữ bằng Playwright trên issue gốc cho Task và Feedback. Ghi rõ phần cần xác minh trực tiếp. Xem Plan §8.1 và §8.3. Kiểm chặn sửa nhầm, tin bổ sung đến khi mất phản hồi, quyền thiếu hoặc sai kho và trùng lệnh. Kiểm lại khi có ticket thật, không phát lại lịch sử.
+
+### Việc cần làm theo thứ tự
+
+Các mốc giờ là ước lượng sơ bộ, chưa tính thời gian chờ phiên, dữ liệu hoặc quyền. Mọi job chạy trên `gw-01`.
+
+- [x] **QA-1 · Kho cách ly · Vận hành và QA** — Mã `526ba7f`, một lệnh, ba mẫu, bốn skill đã ghim. Gói thử tại `/home/startechai/Listener-ticket-docs/526ba7f-tools-1.0.25.y7Zjdz`. Xem `receipts/SKILLS.sha256`. Chỉ áp dụng cho bản cách ly.
+- [ ] **QA-2 · Kết nối · Listener và Harness · Sau QA-1** — Cấp `case_ref` cho cả ba loại và giữ ngữ cảnh Feature. Nối `process_case` với nguồn, bộ sinh ca, kiểm quyền theo loại, kết quả UI khi cần, mẫu hiển thị và biên nhận bền vững. Đối chiếu Admin. Không bỏ kiểm quyền khi thay điều kiện nhận riêng Bug.
+- [ ] **QA-3 · QA độc lập · Sau QA-2** — Thử bốn ví dụ Plan §10 trên cùng gói, gồm Bug ngoài POS chưa có mẫu. Phân biệt ca chỉ phân tích, ca có UI và ca bị chặn. Kiểm `APPEND`, gọi lặp, sai đích và đọc lại đúng mẫu trên đích có quyền. Không dùng lại quyền T2.G.
+- [ ] **T5 · Deployment · Vận hành và Owner · 2–4 giờ · Sau QA-3** — Kiểm [Plan §8.5](../02-engineering/code-repro-runtime/plan.md#webapp-go-live), dừng và phục hồi đường mới độc lập với GĐ1. Chỉ phát hành gói đã nghiệm thu và có GO riêng.
+
+**Điểm chặn** — Nếu chưa có phiên đúng vai, dữ liệu phân biệt được kết quả, công cụ đã kiểm hoặc đích được phép, ghi rõ bước bị chặn và tiếp tục phần cách ly độc lập. Không lấy danh mục module, số lượt tối đa hoặc kết quả mô phỏng để xác nhận đã chạy thật.
+
+### Mốc thử trước khi kho công cụ QA
+
+[Bản 20 và biên nhận](../../.agent-tasks/evidence/gd2-bug-e2e-gw-01-20261215/handoff/README.md) gồm 20 ca, 26 lần phát lại. Ba mục sau chỉ áp dụng cho mô phỏng ngày 15/12. Đường tạo issue và comment của mô phỏng được giữ để tra lịch sử.
 
 - [x] **T3.M → T3.C · Listener và QA** — Phát một tin thử tại đầu vào Telegram của Listener cách ly. Kiểm quyết định GĐ1, SHA, kịch bản động, lượt Playwright, kết luận và ảnh theo cùng chủ đề. Không chèn kết quả trực tiếp vào DB.
 - [x] **T4.B · Listener và QA** — Dùng chính kết quả trên để tạo một issue có ảnh ở editor mô phỏng. Bổ sung dữ kiện qua Telegram, kiểm đúng một comment mới khi có thay đổi, đọc lại bằng phiên riêng. Không gọi hệ thống ngoài.
 - [x] **T4.UI · QA · kiểm cách ly** — Đối chiếu trong Admin. Phát lại tin, thử thiếu quyền, thiếu đối chứng và mất phản hồi. Kiểm số lượt ghi, tình trạng tệp và lý do chờ.
-- [ ] **Nghiệm thu Bug · QA và vận hành** — Khi có quyền thử riêng, chạy xuyên suốt với đích thử đã duyệt. Xác nhận các tiêu chí Plan §10. Không dùng lại quyền T2.G.
-- [ ] **T5 · Vận hành và Owner** — Kiểm điều kiện phát hành Bug tại Plan §8.5 trên gói ứng viên. Hoàn thành phần an toàn cần cho cách chạy đã chọn trước khi bật.
 
 [Plan §9–10](../02-engineering/code-repro-runtime/plan.md#bug-e2e) · [QA §6](../03-qa/code-repro-runtime-noissue_qa_261213_v1.0.0.md) · [Hợp đồng](../02-engineering/code-repro-runtime/triage-workflow.json) · [95 mã tra cứu](code-repro-runtime-noissue_webapp-coverage_261214_v1.0.0.md).
 
@@ -57,19 +74,16 @@ Nền [Listener `4c4c33a`](https://github.com/SotaThao/Listener-ticket/blob/4c4c
 
 ```mermaid
 flowchart TD
-    A["Bug qua GĐ1"] --> B["T3.M và T3.C · Kịch bản, quan sát, lưu ảnh"]
-    B --> C["T4.B · Issue và comment trên editor thử"]
-    C --> D["T4.UI · Truy vết và chống gửi trùng"]
-    D --> E["Khi có quyền, kiểm trên đích thử thật"]
-    E --> F{"QA nghiệm thu Bug?"}
-    F -->|Chưa| G["Sửa đúng chặng còn thiếu và kiểm lại"]
-    F -->|Đạt| H["T5 · Kiểm điều kiện phát hành riêng"]
-    F -->|Đạt| I["Sau Bug · Xem xét Feature và Feedback"]
+    A["QA-1 · Chuẩn bị kho công cụ và skill"] --> B["QA-2 · Nối một lệnh với quy trình QA"]
+    B --> C["QA-3 · Kiểm ba mẫu, ngữ cảnh Feature và các ca dừng"]
+    C --> D{"Đủ bằng chứng trên đích được phép?"}
+    D -->|Chưa| E["Giữ lý do và kết quả từng phần"]
+    D -->|Có| F["T5 · Kiểm điều kiện phát hành và GO riêng"]
 ```
 
 ## 2. Phase 1 · Setup và duyệt đầu vào
 
-Các dấu đã kiểm dưới đây ghi phạm vi của từng lượt trước, kể cả bản thử cả ba loại. Chỉ kiểm tính tương thích của GĐ1 với loại ngoài Bug trong lần tích hợp này.
+Các dấu đã kiểm dưới đây ghi phạm vi từng lượt trước. Đợt này kiểm cả ba loại theo §1, không dùng kết quả cũ để miễn thử.
 
 - [x] **T1.A · Lead** — Xác minh nền tích hợp, tài liệu và quyết định P3. Ghi tại T1 trong bản lưu Plan v1.0.20. Giữ nguyên SHA của Listener chạy thử.
 - [x] **T2.M · QA** — Ma trận editor giả, đối chứng mất phản hồi và kiểm quyền trước chọn tệp. Xem QA §1.
@@ -90,7 +104,7 @@ Bảng C1–C6 là ảnh chụp mốc chuẩn bị 13/12. Đối chiếu quyền
 
 | Mã | Người chốt | Hồ sơ cần có | Hiện trạng |
 |---|---|---|---|
-| C1 | Owner | Duyệt Product §9 P01–P08. Ghi rõ mục hoãn và phạm vi Webapp chỉ đọc | **Đã duyệt** ngày 13/12/2026. P06 giữ task ở GĐ1. P04 và P08 chỉ áp dụng khi mở rộng |
+| C1 | Owner | Duyệt Product §9 P01–P08. Ghi rõ mục hoãn và phạm vi Webapp chỉ đọc | **Đã duyệt** ngày 13/12/2026. P06 tại thời điểm đó giữ Task ở GĐ1. Mốc 17/12 tại bảng dưới đã thay quyết định này. P04 và P08 chỉ áp dụng khi mở rộng |
 | C2 | Lead, QA | Duyệt mẫu 13 bước, dữ liệu đối chứng, bốn cách chấm, tín hiệu hoàn tất trên UI thật và cách bổ sung bộ đọc theo R3 | **Một phần**. Đã kiểm 6 ca trên component dùng hooks giả. Còn phiên và dữ liệu cùng cửa hàng, tín hiệu hoàn tất thật và xác nhận cách dùng R3 |
 | C3 | Vận hành, Owner, reviewer | Danh sách origin, path, method, tham số và quyền theo vai cho từng request thật. Có kiểm chặn trước gửi, redaction, giới hạn dung lượng, hạn lưu và tệp bắt buộc | **Một phần**. Engineering §2.3 có danh sách đề nghị từ source. Còn xác minh từng origin, đường đăng nhập, tài nguyên, che dữ liệu trước lưu và giới hạn đĩa |
 | C4 | Vận hành | Gói trên gw-01, user sandbox riêng, thư mục, quyền tối thiểu, phiên Nexora đúng vai và cửa hàng thử. Chạy lại bốn ca fixture khi Windows tắt, ghi mã lượt và bằng chứng máy chạy | **Chưa đủ**. Lô `pos-c4-dry-261213` qua systemd đạt 20/20 trên fixture. Đã kiểm tách mạng và Linger. Chưa xác nhận user pilot riêng, tài khoản owner kèm cửa hàng hoặc thử khi Windows tắt |
@@ -107,7 +121,7 @@ C5 trước khi sửa Listener chốt thiết kế, ranh giới thời gian và 
 | P3 | [Tasks GĐ1](https://github.com/SotaThao/Listener-ticket/blob/4c4c33a184e2275898510c642122cf169087b3c3/Docs/04-tasks/code-repro-noissue_tasks_261203_v1.0.0.md#L186-L191), Owner xác nhận lại ngày 13/12. Nghiệm thu chung trước go-live | Đã chốt mốc, chưa nghiệm thu |
 | P01–P03 | Lỗi nhất thời mới thử lại, lấy lần hoàn tất đầu tiên, tối đa hai lần thử lại trong tổng 5 phút | Owner duyệt 13/12/2026 |
 | P04–P05 | Kết quả riêng theo môi trường, chỉ thông tin mạng tối thiểu đã lọc | Owner duyệt 13/12/2026 |
-| P06–P08 | Giữ P06 ở GĐ1. Lượt thử nhiều loại ngày 15/12 lưu làm tham khảo. Phần mới giới hạn ở Bug | Owner đã chốt thứ tự, chưa GO |
+| P06–P08 | P06 cũ chỉ áp dụng cho đợt trước. Từ 17/12, Task dùng luồng chung. Giữ quyền ghi và cấp môi trường tách riêng | Đã chốt phạm vi, chưa GO |
 | Ảnh và dung lượng | Che trước lưu, kiểm lại trước xuất. Giữ ảnh hợp lệ 7 ngày sau đối soát, tách lượt chưa rõ. Giới hạn đĩa chờ vận hành | Owner duyệt thời hạn, chưa áp cấu hình |
 | Suất và hạn | 1 Nexora và 1 GitHub. Hạn chờ 15 phút. Đồng hồ lấy lại sau khóa. Tối đa 2 lần thử lại trong 5 phút chạy | Owner duyệt thông số. Chờ đo tải thực |
 | T2.G | Thử PNG giới hạn ở #232. Lượt thiếu xác nhận vẫn giữ riêng | Không còn quyền thử mới từ đợt này |
@@ -169,7 +183,7 @@ Các ước lượng dưới đây là thời gian kỹ thuật dự kiến theo
 
 - [x] [T3.M3 kiểm lại](../../.agent-tasks/evidence/gd2-service-supervisor-gw-01-20261215/handoff/QA-Pre-T5/UID/receipts.json). 9 lượt, 3 ca âm, ngắt Listener tại ba chặng, ba UID tạm. Gói tác nhân khớp từng tệp với bản đã thử. Đây là môi trường diễn tập.
 - [x] [T4 ngoại tuyến](../../.agent-tasks/evidence/gd2-service-supervisor-gw-01-20261215/handoff/QA-Pre-T5/README.md). Kiểm lại 35 ca editor và 3 tuyến từ Pipeline. Kiểm trước và sau khi đọc lại, hai lần mở lại SQLite, chặn board sai đích.
-- [ ] Khi chuẩn bị T5, phân loại [11 phát hiện](../../.agent-tasks/evidence/gd2-service-supervisor-gw-01-20261215/handoff/QA-Pre-T5/README.md) theo ảnh hưởng đến Bug. Ghi bằng chứng cho phần áp dụng và lý do với phần hoãn. Không đóng thay cho minh chứng.
+- [ ] Khi chuẩn bị T5, phân loại [11 phát hiện](../../.agent-tasks/evidence/gd2-service-supervisor-gw-01-20261215/handoff/QA-Pre-T5/README.md) theo ảnh hưởng tới luồng chung. Ghi bằng chứng và lý do với phần hoãn.
 
 - [x] **QA.T3.M · diễn tập trên gw-01** — TC-21–24 và TC-27–30. Đổi loại trên cùng màn, thay mục tiêu, bổ sung một phần. Kiểm ca chưa từng gặp sau khi khóa gói. Không thay đổi gói để đạt ca kín.
 - [ ] **QA.T5.M** — TC-25 và diễn tập TC-26, thử rút quyền, thiếu công cụ, lệch gói, phục hồi đúng đích. Không cho qua chỉ vì số mã đầy đủ.
@@ -182,7 +196,7 @@ Các ước lượng dưới đây là thời gian kỹ thuật dự kiến theo
 
 ## 5. Phase 4 · Deployment và P3 chung
 
-T5 do QA và vận hành phụ trách sau nghiệm thu Bug. Bổ sung Feature và Feedback không thuộc điều kiện phát hành Bug.
+T5 do QA và vận hành phụ trách sau nghiệm thu Plan §10. Kiểm cả ba loại, ngữ cảnh Feature và các tuyến GĐ1 còn lại. Phân quyền theo từng môi trường và mục đích.
 
 - [ ] **T5.M trước GO** — Đối chiếu bản phát hành, phiên bản tool, quyền thực và các biên nhận độc lập. Bất kỳ P0 bắt buộc nào chưa đạt đều chặn phát hành.
 - [ ] Ghim SHA, wheel, Node, Playwright, Chromium, hash kit và cấu hình đã lọc. Rà TG-24, TG-27, TG-30 đến TG-34, template, policy checker và gói cài. Smoke bằng tài khoản đúng quyền trên gw-01 độc lập với máy cá nhân.
@@ -195,19 +209,23 @@ T5 do QA và vận hành phụ trách sau nghiệm thu Bug. Bổ sung Feature v�
 
 ## 6. Dependencies & Blockers
 
-Ưu tiên §1. Giữ §2.1–2.2 để tra mốc cũ. Trước khi ghi thật cần phạm vi riêng cho đích, tài khoản, phiên, dữ liệu và giới hạn. Các lần điều phối dưới đây là lịch sử của mốc chuẩn bị.
+Ưu tiên [§1](#assistant-qa) cho kho công cụ QA. Giữ §2.1–2.2 để tra mốc cũ. Trước khi ghi thật cần phạm vi riêng cho đích, tài khoản, phiên, dữ liệu và giới hạn. Các lần điều phối dưới đây là lịch sử của mốc chuẩn bị.
 
 **Mẫu ghi nhận** — Mã việc · ngày giờ ICT · vai và người quyết định · phiên bản tài liệu hoặc SHA/wheel · kết quả · đường dẫn bằng chứng · điểm còn mở. Bổ sung theo từng lượt, giữ nguyên lịch sử.
 
 
 ## 7. Phê duyệt và lịch sử
 
-Owner duyệt bộ hồ sơ ngày 13/12. Rà soát độc lập phát hiện hai điểm cần kiểm ở T3.C gồm tránh dùng DOM giả và đọc giờ sau khóa. Chưa ký nghiệm thu hoặc mở ghi thật.
+Owner duyệt bộ hồ sơ ngày 13/12. Rà soát độc lập phát hiện hai điểm cần kiểm ở T3.C gồm tránh dùng DOM giả và đọc giờ sau khóa. Chưa ký nghiệm thu hoặc mở quyền mới cho kho công cụ QA.
 
 [Master](../00-master/code-repro-runtime-noissue_master_261204_v1.0.0.md) · [Product](../01-product/code-repro-runtime-noissue_product_261204_v1.0.0.md) · [Engineering](../02-engineering/code-repro-runtime-noissue_engineering_261213_v1.0.0.md) · [QA](../03-qa/code-repro-runtime-noissue_qa_261213_v1.0.0.md) · [Plan chi tiết](../02-engineering/code-repro-runtime/plan.md)
 
 | Phiên bản | Ngày | Giờ VN | Người soạn | Thay đổi | Duyệt |
 |---|---|---|---|---|---|
+| v1.0.18 | 2026-12-17 | 10:56 | Codex · AlexChu | Phạm vi QA-2 cho chủ đề mới. | Duyệt thử sau kiểm tra |
+| v1.0.17 | 2026-12-17 | 10:01 | Codex · AlexChu | Thay phạm vi riêng Bug bằng một lần gọi cho mọi loại ticket GĐ1. | Chưa GO |
+| v1.0.16 | 2026-12-17 | 09:49 | Codex · AlexChu | Bàn giao kho riêng và hợp đồng gọi bằng mã hồ sơ. Phân biệt chuẩn bị, kết nối và nghiệm thu. | Chưa GO |
+| v1.0.15 | 2026-12-17 | 08:51 | Codex · AlexChu | Chia việc theo Plan 1.0.23, từ kiểm kê công cụ đến thử Bug ngoài POS và đối soát cùng issue. | Chưa GO |
 | v1.0.14 | 2026-12-15 | 13:02 | Codex · AlexChu | Chốt bước mô phỏng của Bug. Giữ lại nghiệm thu có quyền và điều kiện phát hành. | Chưa GO |
 | v1.0.13 | 2026-12-15 | 12:25 | Codex · AlexChu | Đặt kiểm một Bug đầu cuối lên trước hạ tầng mở rộng. Chỉ bắt đầu Feature và Feedback sau khi nghiệm thu Bug. | Chưa GO |
 | v1.0.12 | 2026-12-15 | 11:59 | Codex · AlexChu | Kiểm UID dịch vụ với bản 19. Phân biệt cấu hình hiện tại và phiên tạm, giữ NO-GO. | Chờ duyệt |
