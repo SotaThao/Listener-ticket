@@ -85,7 +85,7 @@ def fresh(worker, conn, row, policy):
     bound = json.loads(row["intake"])
     ref = bound.pop("case_ref")
     invocation = bound.pop("invocation", None)
-    if not re.fullmatch(r"case_[0-9a-f]{32}", ref) or gd2_toolbox.load() != worker.toolbox:
+    if not re.fullmatch(gd2_assessment.CASE_PATTERN, ref) or gd2_toolbox.load() != worker.toolbox:
         return False
     root = gd2_intake.root_for(conn, row["repo"], row["issue_number"], row["topic_id"],
                                worker.config.telegram.ops_chat_id)
@@ -140,13 +140,12 @@ def fresh(worker, conn, row, policy):
                 or any(current.get(k) != v for k, v in bound.items()
                        if k not in ("revision", "delta", "binding_digest"))):
             return False
-    limits = worker.toolbox.catalog["limits"]
     if not invocation:
-        return row["state"] == "queued" and worker.clock() < row["created_at"] + 60 * limits["max_queue_minutes"]
-    expected_tool = "process_case" if invocation.get("view") else "code_repro"
+        return row["state"] == "queued" and worker.clock() < row["created_at"] + 60 * gd2_toolbox.LIMITS.queue_minutes
+    expected_tool = gd2_assessment.tool_name(invocation.get("view"))
     if invocation["case_ref"] != ref or invocation["tool"] != expected_tool:
         return False
-    if row["edit_sha"] is None and worker.clock() >= invocation["started_at"] + limits["run_seconds"]:
+    if row["edit_sha"] is None and worker.clock() >= invocation["started_at"] + gd2_toolbox.LIMITS.run_seconds:
         return False
     if worker.live_sources:
         from .code_tools import ALLOWED_REFS, GITHUB_REPOS
@@ -178,7 +177,7 @@ def plan(worker, conn, row, policy):
             started = worker.clock()
             try:
                 available, options = capabilities(worker, conn, row)
-                receipt = gd2_assessment.process_case(worker.classifier, box, binding, case, check, session, options)
+                receipt = gd2_assessment.select_tool(worker.classifier, box, binding, case, check, session, options)
                 if "blocked" in receipt:
                     return receipt
                 if receipt["view"]:
@@ -232,7 +231,7 @@ def publish(worker, conn, row, limit):
         receipt = json.loads(row["intake"])["invocation"]
         # A pending Save can be reconciled by reading only, even after the action deadline.
         start = worker.clock() if row["edit_sha"] else receipt["started_at"]
-        end = int(start + worker.toolbox.catalog["limits"]["run_seconds"])
+        end = int(start + gd2_toolbox.LIMITS.run_seconds)
         verified, section = worker.publisher.edit(conn, row, worker.store, check=check, end=end)
         worker.store.advance(repo, number, "planned", "published", worker.clock(),
                              published_sha=verified, section_sha=section)

@@ -1,9 +1,14 @@
 """One case-bound call. After acceptance only the host chooses tools and destinations."""
+from functools import partial
+import inspect
 import json
 import re
+from types import MappingProxyType
+from typing import NewType
 
 from .bug_planner import _proof
 from .code_catalog import normalize_vi
+from .code_tools import tool_schema
 from .code_redact import PathMatcher, is_denied, redact_text
 from .code_repro_turn import _object, flagged
 from .gd2_section import START, END
@@ -153,15 +158,73 @@ def _chosen_scenario(request, module, grant, options, records, ref):
     return action
 
 
-def process_case(classifier, box, binding, case, check, session, actions):
-    """A single public call and routing decision. The host owns every concrete tool argument."""
-    tool, source = box.catalog["tools"]
+CaseRef = NewType("CaseRef", str)
+CASE_PATTERN = r"^case_[a-f0-9]{32}$"
+
+
+def _tool(*, observes_ui):
+    """Only explicitly marked methods with one public CaseRef can enter the registry."""
+    def register(handler):
+        params = list(inspect.signature(handler).parameters.values())
+        if (len(params) != 2 or params[0].name != "self" or params[1].name != "case_ref"
+                or params[1].kind != inspect.Parameter.POSITIONAL_OR_KEYWORD
+                or params[1].default is not inspect.Parameter.empty or params[1].annotation is not CaseRef
+                or not inspect.getdoc(handler)):
+            raise TypeError("invalid QA tool signature")
+        handler.public_arg = params[1].name
+        handler.observes_ui = observes_ui
+        return handler
+    return register
+
+
+class _CaseTools:
+    """Host dependencies stay on the instance and cannot be supplied by a model."""
+
+    def __init__(self, binding, execute):
+        self.binding = binding
+        self.execute = execute
+
+    @_tool(observes_ui=True)
+    def process_case(self, case_ref: CaseRef):
+        """Kiểm giao diện trong phạm vi đã cấp cho case_ref."""
+        receipt = self.binding["invocation"]
+        _require(case_ref == self.binding["case_ref"] and receipt["view"] and receipt["action"] > 0,
+                 "invalid_case_call")
+        return self.execute()
+
+    @_tool(observes_ui=False)
+    def code_repro(self, case_ref: CaseRef):
+        """Đọc và đối chiếu mã tại phiên bản đã xác minh cho case_ref."""
+        receipt = self.binding["invocation"]
+        _require(case_ref == self.binding["case_ref"] and receipt["view"] is None and receipt["action"] == 0,
+                 "invalid_case_call")
+        return self.execute()
+
+
+# Discover only reviewed methods in this class. Never import a tool from a ticket or an asset.
+_TOOLS = MappingProxyType({name: fn for name, fn in vars(_CaseTools).items() if hasattr(fn, "public_arg")})
+
+
+def tool_name(view):
+    """A single approved handler per action kind, including resumed invocations."""
+    name, = (key for key, fn in _TOOLS.items() if fn.observes_ui is bool(view))
+    return name
+
+
+def tool_schemas():
+    # New dictionaries per request, including the nested parameters.
+    return {name: tool_schema(name, inspect.getdoc(fn), (fn.public_arg,),
+                              **{fn.public_arg: dict(type="string", pattern=CASE_PATTERN, maxLength=37)})
+            for name, fn in _TOOLS.items()}
+
+
+def select_tool(classifier, box, binding, case, check, session, actions):
+    """Plan a single invocation. Save the receipt before resolving its handler."""
+    schemas = tool_schemas()
+    tool, source = schemas[tool_name(True)], schemas[tool_name(False)]
     ref, plan = binding["case_ref"], case["plan"]
-    _require(tool["name"] == "process_case"
-             and source["name"] == box.catalog["dispatch"]["source_tool"] == "code_repro"
-             and source["parameters"] == tool["parameters"]
-             and re.fullmatch(tool["parameters"]["properties"]["case_ref"]["pattern"], ref)
-             and plan["intent"] == binding["intent"] and plan["binding_digest"] == binding["binding_digest"])
+    _require(re.fullmatch(CASE_PATTERN, ref) and plan["intent"] == binding["intent"]
+             and plan["binding_digest"] == binding["binding_digest"])
     context = _context(box, binding, case)
     records = context["untrusted_reports"]
     latest = " ".join(v for k, v in reversed(records) if k == "append")
@@ -258,21 +321,17 @@ def _read(session, check, goal, name, **kwargs):
 
 
 def assess(session, classifier, box, binding, case, check):
-    invocation = binding["invocation"]
-    _require(invocation["tool"] == ("process_case" if invocation["view"] else "code_repro")
-             and bool(invocation["action"]) == bool(invocation["view"]), "invalid_case_call")
-    if invocation["tool"] == "code_repro":
-        return code_repro(session, classifier, box, binding, case, check)
-    return _assess_module(session, classifier, box, binding, case, check)
-
-
-def code_repro(session, classifier, box, binding, case, check):
-    """Only a scoped source assessment. Never request UI permissions or a Bug verdict."""
     receipt = binding["invocation"]
-    _require(receipt["tool"] == "code_repro" and receipt["action"] == 0 and receipt["view"] is None
-             and receipt["case_ref"] == binding["case_ref"] and receipt["source_pins"] == case["source_pins"]
-             and receipt["knowledge_sha"] == case["knowledge_sha"], "invalid_case_call")
-    return _assess_module(session, classifier, box, binding, case, check)
+    name = receipt["tool"]
+    _require(type(name) is str and name in _TOOLS and type(receipt["action"]) is int
+             and name == tool_name(receipt["view"])
+             and (not receipt["view"] or box.may_observe(binding["intent"]))
+             and re.fullmatch(CASE_PATTERN, receipt["case_ref"])
+             and receipt["source_pins"] == case["source_pins"] and receipt["knowledge_sha"] == case["knowledge_sha"]
+             and receipt["intent"] == binding["intent"] == case["plan"]["intent"]
+             and binding["binding_digest"] == case["plan"]["binding_digest"], "invalid_case_call")
+    execute = partial(_assess_module, session, classifier, box, binding, case, check)
+    return _TOOLS[name](_CaseTools(binding, execute), CaseRef(receipt["case_ref"]))
 
 
 def _assess_module(session, classifier, box, binding, case, check):

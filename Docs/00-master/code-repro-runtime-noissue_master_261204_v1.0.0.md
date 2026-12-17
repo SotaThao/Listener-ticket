@@ -6,7 +6,7 @@ area: platform
 created: 2026-12-04
 owner: AlexChu
 updated: 2026-12-17
-version: "1.0.19"
+version: "1.0.20"
 plan_status: active
 approved_baseline: "1.0.6"
 approved_on: 2026-12-04
@@ -17,11 +17,11 @@ approved_by: "Owner AlexChu"
 
 ## Metadata
 - **Feature ID**: noissue
-- **Branch Name**: đối chiếu [#72](https://github.com/SotaThao/Listener-ticket/pull/72) và [#73](https://github.com/SotaThao/Listener-ticket/pull/73). Chưa gắn nhánh triển khai cho kho công cụ QA.
+- **Branch Name**: đối chiếu [#72](https://github.com/SotaThao/Listener-ticket/pull/72) và [#73](https://github.com/SotaThao/Listener-ticket/pull/73). Kho công cụ QA trên [#76](https://github.com/SotaThao/Listener-ticket/pull/76).
 - **File Naming Convention**: `code-repro-runtime-noissue_<type>_<yymmdd>_v<major>.<month>.<day>.md`
 - **Created Date**: 2026-12-04 10:12
 - **Last Updated**: 2026-12-17 10:01 ICT
-- **Current Version**: v1.0.19
+- **Current Version**: v1.0.20
 - **Author**: Claude (harness AlexChu)
 - **Status** — Đang chuẩn bị kho công cụ và skill QA trên gw-01. Chưa nghiệm thu hoặc GO cho thay đổi này.
 - **Approved By**: Owner AlexChu (04/12/2026, xác nhận lại 13/12/2026 cho v1.0.6)
@@ -148,7 +148,7 @@ Trong [T4.UI](../02-engineering/code-repro-runtime/plan.md#admin-history), tra t
 
 ## 7. Related Documents
 
-Đợt 17/12 đồng bộ Plan 1.0.25, Tasks 1.0.17, Product 1.0.12, Engineering 1.0.12, QA 1.0.15, danh mục 1.0.4 và [kho công cụ v2](../02-engineering/code-repro-runtime/qa-toolbox.json). Bằng chứng dưới `.agent-tasks` thuộc các gói bàn giao lịch sử.
+Đợt 17/12 đồng bộ Plan 1.0.25, Tasks 1.0.17, Product 1.0.12, Engineering 1.0.12, QA 1.0.15, danh mục 1.0.4 và kho công cụ v2. Bằng chứng dưới `.agent-tasks` thuộc các gói bàn giao lịch sử.
 - [Danh mục tra cứu Webapp](../04-tasks/code-repro-runtime-noissue_webapp-coverage_261214_v1.0.0.md) · [Plan §8.5](../02-engineering/code-repro-runtime/plan.md#webapp-go-live) · [Tasks T3.M và T5.M](../04-tasks/code-repro-runtime-noissue_tasks_261213_v1.0.0.md)
 - **Master Doc GĐ1**: `code-repro-noissue_master_261202_v1.0.0.md`
 - **Engineering Doc GĐ1**: `../02-engineering/code-repro-noissue_engineering_261202_v1.0.0.md`
@@ -160,6 +160,7 @@ Trong [T4.UI](../02-engineering/code-repro-runtime/plan.md#admin-history), tra t
 ## 8. Changelog
 | Version | Date | Time (HH:mm) | Author | Description | Reviewed By | Status |
 |---------|------|--------------|--------|-------------|-------------|--------|
+| v1.0.20 | 2026-12-17 | 19:02 | AlexChu | T3. Đăng ký hai công cụ QA từ mã, giữ nguyên quyền và giới hạn. | Owner duyệt T3 | Kiểm trước phát hành |
 | v1.0.19 | 2026-12-17 | 10:01 | Codex · AlexChu | Mở luồng chung cho mọi loại ticket. Giữ loại gốc và ngữ cảnh khi bổ sung. | Chờ duyệt | Chưa GO |
 | v1.0.18 | 2026-12-17 | 09:48 | Codex · AlexChu | Thu gọn vai trò Assistant vào xác định nhu cầu và gọi công cụ QA. Harness giữ các bước thực thi. | Chờ duyệt | Chưa GO |
 | v1.0.17 | 2026-12-17 | 08:47 | Codex · AlexChu | Phân vai QA và Harness, gắn nghiệm thu ngoài POS với Plan 1.0.23 và Tasks 1.0.15. | Chờ duyệt | Chưa GO |

@@ -12,6 +12,9 @@ dependencies = ["telethon>=1.45,<2", "agentfleet-common==1.0.0", "Pillow==13.0.0
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+tg_triage = ["gd2_assets.sha256"]
+
 [tool.setuptools.data-files]
 "share/tg-triage/editor" = ["editor/editor.mjs", "editor/live.mjs", "editor/boundary.mjs", "editor/capture.mjs"]
 "share/tg-triage/prompts" = ["prompts/classify.md", "prompts/case.md", "prompts/topics.md", "prompts/followup.md", "prompts/thinking-topics.md", "prompts/autonomous.md", "prompts/code-repro.md"]

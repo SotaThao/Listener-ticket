@@ -28,9 +28,9 @@ DECIDE_VERIFICATION = (
     'scripts/pr2-assistant-acceptance.py',
     'scripts/router_usage.py',
 )
-TOOLBOX = 'Docs/02-engineering/code-repro-runtime/'
+QA_PINS = 'listener/src/tg_triage/gd2_assets.sha256'
 CODE_REPRO_VERIFICATION = (
-    TOOLBOX + 'qa-toolbox.json',
+    QA_PINS,
     'listener/assistant/gd2-qa.md',
     'deploy/codegraph-sync/check_projection.py',
     'deploy/codegraph-sync/tg-triage-code-sync.service.d/90-codegraph.conf',
@@ -134,12 +134,15 @@ def gd2_instructions(root, text):
     role = 'listener/assistant/gd2-qa.md'
     files = {'receipts/TG-34.md': excerpt, role: local_path(root, role).read_text(encoding='utf-8').encode()}
     try:
-        catalog = json.loads(local_path(root, TOOLBOX + 'qa-toolbox.json').read_text(encoding='utf-8'))
-        assets = catalog['assets']['instructions']
-        for key, name in (('role', role), ('business', 'receipts/TG-34.md')):
-            if not files[name] or assets[key] != dict(path=name, sha256=hashlib.sha256(files[name]).hexdigest()):
-                raise PolicyError('GĐ2 instruction digest mismatch for ' + key)
-    except (ValueError, KeyError, TypeError) as error:
+        rows = local_path(root, QA_PINS).read_text(encoding="utf-8").splitlines()
+        pins = {name: sha for sha, name in (row.split("  ") for row in rows)}
+        if (len(rows) != len(pins) or pins.keys() != {*files, 'receipts/SKILLS.sha256'}
+                or not all(re.fullmatch(r'[a-f0-9]{64}', sha) for sha in pins.values())):
+            raise PolicyError('invalid GĐ2 asset pins')
+        for name, data in files.items():
+            if not data or pins[name] != hashlib.sha256(data).hexdigest():
+                raise PolicyError('GĐ2 instruction digest mismatch for ' + name)
+    except ValueError as error:
         raise PolicyError('invalid GĐ2 instructions') from error
     return files
 

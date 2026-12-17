@@ -6,7 +6,7 @@ area: platform
 owner: AlexChu
 created: 2026-12-13
 updated: 2026-12-17
-version: "1.0.22"
+version: "1.0.23"
 review: workflow_revision
 revision_scope: "QA-4 · Kịch bản theo ticket và dữ liệu QA"
 approved_baseline: "1.0.0"
@@ -16,7 +16,7 @@ approved_by: AlexChu
 
 # Tasks GĐ2 · Luồng chung từ Telegram đến ticket
 
-**noissue · v1.0.22 · 2026-12-17 18:34 ICT · AlexChu · Đã duyệt phạm vi thử khi qua kiểm tra**
+**noissue · v1.0.23 · 2026-12-17 19:02 ICT · AlexChu · Đã duyệt phạm vi thử khi qua kiểm tra**
 
 [Master](../00-master/code-repro-runtime-noissue_master_261204_v1.0.0.md) · [Product](../01-product/code-repro-runtime-noissue_product_261204_v1.0.0.md) · [Engineering](../02-engineering/code-repro-runtime-noissue_engineering_261213_v1.0.0.md) · [QA](../03-qa/code-repro-runtime-noissue_qa_261213_v1.0.0.md) · [Plan chi tiết](../02-engineering/code-repro-runtime/plan.md)
 
@@ -53,7 +53,7 @@ Các mốc giờ là ước lượng sơ bộ, chưa tính thời gian chờ phi
 - [x] **T4.B · Listener và QA** — Dùng chính kết quả trên để tạo một issue có ảnh ở editor mô phỏng. Bổ sung dữ kiện qua Telegram, kiểm đúng một comment mới khi có thay đổi, đọc lại bằng phiên riêng. Không gọi hệ thống ngoài.
 - [x] **T4.UI · QA · kiểm cách ly** — Đối chiếu trong Admin. Phát lại tin, thử thiếu quyền, thiếu đối chứng và mất phản hồi. Kiểm số lượt ghi, tình trạng tệp và lý do chờ.
 
-[Plan §9–10](../02-engineering/code-repro-runtime/plan.md#bug-e2e) · [QA §6](../03-qa/code-repro-runtime-noissue_qa_261213_v1.0.0.md) · [Danh mục công cụ](../02-engineering/code-repro-runtime/qa-toolbox.json) · [95 mã tra cứu](code-repro-runtime-noissue_webapp-coverage_261214_v1.0.0.md).
+[Plan §9–10](../02-engineering/code-repro-runtime/plan.md#bug-e2e) · [QA §6](../03-qa/code-repro-runtime-noissue_qa_261213_v1.0.0.md) · [Bộ đăng ký công cụ](../../listener/src/tg_triage/gd2_assessment.py) · [95 mã tra cứu](code-repro-runtime-noissue_webapp-coverage_261214_v1.0.0.md).
 
 **Hoãn** — Mở rộng supervisor, systemd, phục hồi nhiều lần, tối ưu tải và màn hình Admin mới. Phần tối thiểu để chạy an toàn vẫn cần hoàn tất trước khi dùng dịch vụ thật. Các mục §2–6 là hồ sơ thành phần và điều kiện phát hành, không thay thứ tự ở trên.
 
@@ -225,6 +225,7 @@ Owner duyệt bộ hồ sơ ngày 13/12. Rà soát độc lập phát hiện hai
 | Phiên bản | Ngày | Giờ VN | Người soạn | Thay đổi | Duyệt |
 |---|---|---|---|---|---|
 | v1.0.19 | 2026-12-17 | 11:22 | Codex · AlexChu | Bổ sung kiểm nhật ký từng lượt chụp Bug vào QA-2 của PR #74. | Chờ nghiệm thu trên bản cài |
+| v1.0.23 | 2026-12-17 | 19:02 | AlexChu | T3. Đăng ký hai công cụ QA từ mã, giữ nguyên quyền và giới hạn. | Kiểm schema, mã lượt, tài liệu và đối soát. |
 | v1.0.22 | 2026-12-17 | 18:34 | AlexChu | T1–T2. Dùng hướng dẫn theo bước và một danh mục đã kiểm. | Giữ điều kiện kiểm quyền và biên nhận. |
 | v1.0.21 | 2026-12-17 | 14:04 | Codex · AlexChu | Kiểm kịch bản Webapp, quyền chuẩn bị dữ liệu và đối soát. | Duyệt thực hiện khi đạt kiểm tra |
 | v1.0.20 | 2026-12-17 | 11:42 | Codex · AlexChu | Một lượt chọn công cụ theo yêu cầu sau GĐ1. | Duyệt triển khai sau kiểm tra |

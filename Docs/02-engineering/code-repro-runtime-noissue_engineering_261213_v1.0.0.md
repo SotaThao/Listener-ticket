@@ -6,7 +6,7 @@ area: platform
 owner: AlexChu
 created: 2026-12-13
 updated: 2026-12-17
-version: "1.0.13"
+version: "1.0.14"
 review: workflow_revision
 revision_scope: "Một luồng theo ba loại ticket GĐ1 và ngữ cảnh Feature · NO-GO"
 approved_baseline: "1.0.0"
@@ -16,7 +16,7 @@ approved_by: AlexChu
 
 # Engineering GĐ2 · Tích hợp theo phân loại GĐ1
 
-**noissue · v1.0.13 · 2026-12-17 18:34 ICT · AlexChu · Chưa nghiệm thu luồng chung · NO-GO**
+**noissue · v1.0.14 · 2026-12-17 19:02 ICT · AlexChu · Chưa nghiệm thu luồng chung · NO-GO**
 
 [Master](../00-master/code-repro-runtime-noissue_master_261204_v1.0.0.md) · [Product](../01-product/code-repro-runtime-noissue_product_261204_v1.0.0.md) · [QA](../03-qa/code-repro-runtime-noissue_qa_261213_v1.0.0.md) · [Tasks](../04-tasks/code-repro-runtime-noissue_tasks_261213_v1.0.0.md) · [Plan chi tiết](code-repro-runtime/plan.md)
 
@@ -72,7 +72,7 @@ Không phát triển component, CSS, icon, bản dịch hay hiệu ứng mới. 
 
 **Hợp đồng T3.M đề xuất**
 
-[Danh mục công cụ](code-repro-runtime/qa-toolbox.json) ràng buộc hai lệnh `code_repro` và `process_case` với cùng mã lượt. Các phần `scenario` và `selection` dùng cho hai cách chọn hành động. Khi đánh giá mã, dùng `assessment` cùng `source` hoặc `comparison`. Nếu hướng dẫn sai mã kiểm tra hoặc thiếu mục, worker dừng trước khi gọi model. Dữ liệu cấu hình thử không tự cấp quyền. Tại `526ba7f`, `scenario_plans` và `render_preview` đã hỗ trợ ba mẫu. Còn phải nối các điểm giới hạn Bug trong tiếp nhận, `gd2_worker`, `bug_planner`, `validate_case` và công bố. Không dùng quyền Bug cho loại khác.
+[Bộ đăng ký](../../listener/src/tg_triage/gd2_assessment.py) sinh schema từ tên, docstring và tham số CaseRef của các hàm được đánh dấu. Listener chỉ chọn hàm theo loại thao tác đã cấp. Đối chiếu biên nhận, phiên bản mã và tài liệu trước khi gọi. Mỗi loại thao tác có đúng một hàm. Worker ràng buộc hai lệnh `code_repro` và `process_case` với cùng mã lượt. Các phần `scenario` và `selection` dùng cho hai cách chọn hành động. Khi đánh giá mã, dùng `assessment` cùng `source` hoặc `comparison`. Nếu hướng dẫn sai mã kiểm tra hoặc thiếu mục, worker dừng trước khi gọi model. Dữ liệu cấu hình thử không tự cấp quyền. Tại `526ba7f`, `scenario_plans` và `render_preview` đã hỗ trợ ba mẫu. Còn phải nối các điểm giới hạn Bug trong tiếp nhận, `gd2_worker`, `bug_planner`, `validate_case` và công bố. Không dùng quyền Bug cho loại khác.
 
 | Chủ thể | Đầu vào và trách nhiệm | Đầu ra |
 |---|---|---|
@@ -315,6 +315,7 @@ Owner đã duyệt hợp đồng v1.0.0. Cần QA xác nhận bộ đọc và v�
 
 | Phiên bản | Ngày | Giờ VN | Người soạn | Thay đổi | Duyệt |
 |---|---|---|---|---|---|
+| v1.0.14 | 2026-12-17 | 19:02 | AlexChu | T3. Đăng ký hai công cụ QA từ mã, giữ nguyên quyền và giới hạn. |
 | v1.0.13 | 2026-12-17 | 18:34 | AlexChu | T1–T2. Dùng hướng dẫn theo bước và một danh mục đã kiểm. |
 | v1.0.12 | 2026-12-17 | 10:02 | Codex · AlexChu | Dùng process_case cho ba mẫu. Tách xác minh hiện trạng và kết luận tái hiện. | Chưa GO |
 | v1.0.11 | 2026-12-15 | 13:02 | Codex · AlexChu | Gắn biên nhận theo tin, kịch bản gốc, cặp ảnh và đối chiếu Admin trong chế độ diễn tập. | Chưa GO |
