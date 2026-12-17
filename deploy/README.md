@@ -4,7 +4,7 @@ Owner/controller commands only. Nothing below has been executed on production by
 agent. Use a reviewed split commit and finish the independent production gate first.
 Keep configs, credentials, sessions, browser profiles and backups outside Git.
 
-For GĐ2 on `gw-01`, check the [Codegraph handoff and release checklist](../Docs/04-tasks/code-repro-runtime-noissue_handoff_261216_v1.0.0.md) and the [worker deployment and rollback runbook](../Docs/02-engineering/gd2-runtime-noissue_runbook_261216_v1.0.0.md) for the reviewed commit.
+For GĐ2 on `gw-01`, check the [capture records and release checklist](../Docs/04-tasks/code-repro-runtime-noissue_handoff_261216_v1.0.0.md) and the [worker deployment and rollback runbook](../Docs/02-engineering/gd2-runtime-noissue_runbook_261216_v1.0.0.md) for the reviewed commit. Verify free space and worker write access beside `[gd2].db_path`. Keep the two private journal files outside the image vault.
 
 ## Build stages from one commit
 

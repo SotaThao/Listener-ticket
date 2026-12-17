@@ -623,7 +623,9 @@ Khi nguồn nêu rõ tab hoặc mục trên Webapp, GĐ1 ưu tiên đúng màn h
 
 Bản thử GĐ2 cho QA đối chiếu mã module với vai, màn hình, thao tác và vị trí trong mã nguồn mà GĐ1 đã kiểm. Cần đúng phiên bản danh mục và mã nguồn Webapp, máy chủ. Khi thiếu căn cứ hoặc nhiều chức năng cùng khớp, QA nhận lý do cần kiểm thêm. Bản xem trước không cho phép mở trình duyệt, đính tệp hay đăng ticket. Các điều kiện tạo và bổ sung ticket hiện hành vẫn giữ nguyên.
 
-**GĐ2 · Cập nhật ticket Bug của GĐ1.** Mặc định worker riêng chỉ lưu cặp ảnh đã che. Khi bật `publish = true` trong `[gd2]` ở chế độ live, trình duyệt chỉ tải hai ảnh lên kho riêng tư và xác minh từng tệp. Worker lưu cả hai liên kết, mã băm và kích thước trước khi cập nhật nội dung ticket còn mở qua API. Phần GĐ2 ghi các bước kiểm tra, ảnh trước và sau cùng kết quả quan sát. Worker giữ nguyên tiêu đề, nhãn, phần Evidence cuối bài và nội dung ngoài phần GĐ2. Worker không đăng bình luận.
+**GĐ2 · Hồ sơ chụp nội bộ.** Mỗi lượt chụp Bug có [hướng dẫn tái hiện và nhật ký gọi công cụ](../04-tasks/code-repro-runtime-noissue_evidence-plan_261214_v1.0.0.md#7-solution-vs-codebase) riêng, tra theo ticket và mã lượt. Nếu chưa thể tạo đủ hai tệp, worker dừng trước khi gọi trình duyệt. Khi mất phản hồi, worker đối chiếu lại ảnh của lượt đó. Nếu thông tin ảnh khác với kết quả chụp đã nhận, worker giữ cặp ảnh ở trạng thái chưa xác minh. Task, Feedback và Bug bị chặn trước bước chụp không tạo hồ sơ ảnh.
+
+**GĐ2 · Cập nhật ticket Bug của GĐ1.** Mặc định worker lưu cặp ảnh đã che và hồ sơ chụp, chưa cập nhật ticket. Khi bật `publish = true` trong `[gd2]` ở chế độ live và đủ quyền, trình duyệt chỉ tải hai ảnh lên kho riêng tư và xác minh từng tệp. Worker lưu cả hai liên kết, mã băm và kích thước trước khi cập nhật nội dung ticket còn mở qua trình soạn thảo GitHub. Phần GĐ2 ghi các bước kiểm tra, ảnh trước và sau cùng kết quả quan sát. Worker giữ nguyên tiêu đề, nhãn, phần Evidence cuối bài và nội dung ngoài phần GĐ2. Worker không đăng bình luận hay gửi nhật ký nội bộ.
 
 Khi làm mới ticket theo TG-18, GĐ1 chỉ so và lưu mã băm nội dung do mình quản lý. GĐ1 giữ nguyên phần GĐ2 trước khối Evidence cuối bài hoặc ở cuối ticket nếu không có Evidence. Nếu nội dung ngoài phần GĐ2 bị sửa, hoặc dấu phân cách bị thiếu một đầu, đảo thứ tự hay lặp lại, GĐ1 dừng cập nhật.
 
@@ -4022,6 +4024,18 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
         {
           "path": "listener/src/tg_triage/gd2_cases.py",
           "symbol": "publish"
+        },
+        {
+          "path": "listener/src/tg_triage/gd2_worker.py",
+          "symbol": "Gd2Store.start_capture"
+        },
+        {
+          "path": "listener/src/tg_triage/gd2_runbook.py",
+          "symbol": "CaptureRun.flush"
+        },
+        {
+          "path": "listener/src/tg_triage/gd2_runbook.py",
+          "symbol": "recover"
         }
       ],
       "tests": [
@@ -4277,11 +4291,12 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/gd2_cases.py": "87722629f10a5cc66af45b15555ab1ff2c521be77845c2c4e77e206f8e8c9d60",
     "listener/src/tg_triage/gd2_intake.py": "34e131a222c7cee43f373efd3228f82898638573121fec2330b2b6c1ac9341df",
     "listener/src/tg_triage/gd2_publish.py": "6267cf8a9b3f9989fc1687a35c4fa9a687d2cf0435a2f22ade1a81f645c38666",
+    "listener/src/tg_triage/gd2_runbook.py": "faffe45616191de6ecce17cfb93a777b5dc4b9b9c801e2baa96fea40b3432d18",
     "listener/src/tg_triage/gd2_section.py": "e68035c7c2cdb1fcefb7552db5198f66caa2213300e44243989ebd91c5bd6d79",
     "listener/src/tg_triage/gd2_toolbox.py": "a98e0fd2660ebc1cf702ff8beaec706177a7123247ee3accf04a9d77ce6efad5",
     "listener/src/tg_triage/gd2_transport.py": "11c128aac97ff372fc0292c62004dd76939c19c0f0a39a58ea7bb87ad28b66fe",
     "listener/src/tg_triage/gd2_webapp.py": "4ee6a219dd4a6811d803a2d2c7f8e957a627c9ee9deee25c6d48d24208499686",
-    "listener/src/tg_triage/gd2_worker.py": "4fd30d619c6432e4276b4de9fc1b32e15b60bb8c9c0406554ce52192d5840b35",
+    "listener/src/tg_triage/gd2_worker.py": "cb79bd0e7d7e925ecac7a6f5be0153ebc3351afea0fd9eb722bbc79f653446c7",
     "listener/src/tg_triage/github_issues.py": "93f5436c0338fc5475f8b9b7318a3cd3c8702d93de30d50ba8cb4fc8442dc3c4",
     "listener/src/tg_triage/github_projects.py": "6564bca8c6e2647461936595181a6352ef6583ef2e07a0f40faba1f2a9717e3b",
     "listener/src/tg_triage/group_notices.py": "b5a47d444c7a7fcd640c5680cd17af4b20888791e81ca6edcf8a730cdd8495bb",
@@ -4438,7 +4453,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/rules/readiness.md": "ed17d39ed8b7d21f3fd0a652dbd74d82a3d38757503f1501be75b60b6ef06e8c",
     "listener/rules/examples.md": "29a7645b677ad3ca80e55f9df9ea1013cf6ecf94da1be5a00edff2706d1ecaee"
   },
-  "runtime_fingerprint": "ff6b7c23cc98348d467dd23fd58b0a4c336c08d96f52870741b04e620e4d777e"
+  "runtime_fingerprint": "01865eb1b3a8632e8be5968f70f05da180da8c5017e73a2cfdb66b2c9ca26e04"
 }
 ```
 

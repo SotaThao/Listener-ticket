@@ -21,7 +21,7 @@ Bot đọc tin nhắn trong group Telegram của team (text, ảnh, caption, rep
 
 ## Bắt đầu đọc từ đâu
 
-**Trước khi mở PR hoặc triển khai Evidence GĐ2 lên `gw-01`**, xem [bàn giao Codegraph cho main](Docs/04-tasks/code-repro-runtime-noissue_handoff_261216_v1.0.0.md). Mục 1 hướng dẫn kiểm tra `origin/PersonalProjectJob/Codegraph` ngay từ `main`. Mục 2 hướng dẫn tìm cặp ảnh theo issue.
+**Tra evidence GĐ2** theo [hướng dẫn bàn giao và phát hành](Docs/04-tasks/code-repro-runtime-noissue_handoff_261216_v1.0.0.md). Mục 1 hướng dẫn đối chiếu PR #74 với `main`. Mục 2 hướng dẫn tìm cặp ảnh Bug, `RUNBOOK.md` và `tool-calls.jsonl` theo repo, số issue và mã lượt chụp.
 
 | Bạn là… | Đọc |
 |---|---|

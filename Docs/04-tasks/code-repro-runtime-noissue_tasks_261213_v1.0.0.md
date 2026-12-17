@@ -6,7 +6,7 @@ area: platform
 owner: AlexChu
 created: 2026-12-13
 updated: 2026-12-17
-version: "1.0.18"
+version: "1.0.19"
 review: workflow_revision
 revision_scope: "QA-2 · Nghiệm thu theo loại GĐ1 trên gw-01"
 approved_baseline: "1.0.0"
@@ -16,7 +16,7 @@ approved_by: AlexChu
 
 # Tasks GĐ2 · Luồng chung từ Telegram đến ticket
 
-**noissue · v1.0.18 · 2026-12-17 10:56 ICT · AlexChu · Đã duyệt phạm vi thử khi qua kiểm tra**
+**noissue · v1.0.19 · 2026-12-17 11:22 ICT · AlexChu · Đã duyệt phạm vi thử khi qua kiểm tra**
 
 [Master](../00-master/code-repro-runtime-noissue_master_261204_v1.0.0.md) · [Product](../01-product/code-repro-runtime-noissue_product_261204_v1.0.0.md) · [Engineering](../02-engineering/code-repro-runtime-noissue_engineering_261213_v1.0.0.md) · [QA](../03-qa/code-repro-runtime-noissue_qa_261213_v1.0.0.md) · [Plan chi tiết](../02-engineering/code-repro-runtime/plan.md)
 
@@ -31,6 +31,8 @@ approved_by: AlexChu
 **Phân công** — Assistant chọn đúng lệnh và truyền mã hồ sơ GĐ1. [Kho công cụ](../02-engineering/code-repro-runtime/qa-toolbox.json) và [quy trình](../02-engineering/code-repro-runtime/triage-workflow.json) do Harness quản lý. Listener giữ hàng đợi, biên nhận và đích ghi. [Plan §8.1](../02-engineering/code-repro-runtime/plan.md#qa-tester) quy định cách gọi. [Plan §10](../02-engineering/code-repro-runtime/plan.md#accept-bug) quy định điều kiện nghiệm thu.
 
 **QA-2 trên gw-01** — Chỉ nhận chủ đề từ mốc bật. Cùng một lệnh cho Bug, Task, Feedback. Giữ quyền Bug. Kiểm nguồn và quyền lưu riêng phần chữ bằng Playwright trên issue gốc cho Task và Feedback. Ghi rõ phần cần xác minh trực tiếp. Xem Plan §8.1 và §8.3. Kiểm chặn sửa nhầm, tin bổ sung đến khi mất phản hồi, quyền thiếu hoặc sai kho và trùng lệnh. Kiểm lại khi có ticket thật, không phát lại lịch sử.
+
+**Hồ sơ chụp Bug trong [PR #74](https://github.com/SotaThao/Listener-ticket/pull/74)** — Khi nghiệm thu QA-2, [tra mã lượt và hai tệp nội bộ](code-repro-runtime-noissue_handoff_261216_v1.0.0.md#2-tìm-đúng-cặp-ảnh). Lần đọc lại sau mất phản hồi phải giữ mã lượt. Lần chụp mới có mã riêng. Kiểm Task, Feedback và Bug bị chặn trước bước chụp không tạo hồ sơ ảnh. Giữ quyền đăng ảnh và lưu chữ riêng cho từng luồng.
 
 ### Việc cần làm theo thứ tự
 
@@ -222,6 +224,7 @@ Owner duyệt bộ hồ sơ ngày 13/12. Rà soát độc lập phát hiện hai
 
 | Phiên bản | Ngày | Giờ VN | Người soạn | Thay đổi | Duyệt |
 |---|---|---|---|---|---|
+| v1.0.19 | 2026-12-17 | 11:22 | Codex · AlexChu | Bổ sung kiểm nhật ký từng lượt chụp Bug vào QA-2 của PR #74. | Chờ nghiệm thu trên bản cài |
 | v1.0.18 | 2026-12-17 | 10:56 | Codex · AlexChu | Phạm vi QA-2 cho chủ đề mới. | Duyệt thử sau kiểm tra |
 | v1.0.17 | 2026-12-17 | 10:01 | Codex · AlexChu | Thay phạm vi riêng Bug bằng một lần gọi cho mọi loại ticket GĐ1. | Chưa GO |
 | v1.0.16 | 2026-12-17 | 09:49 | Codex · AlexChu | Bàn giao kho riêng và hợp đồng gọi bằng mã hồ sơ. Phân biệt chuẩn bị, kết nối và nghiệm thu. | Chưa GO |

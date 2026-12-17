@@ -1,10 +1,10 @@
 # GĐ2 · Kế hoạch quản lý thư mục evidence
 
-v1.0.1 · 16/12/2026 · Owner AlexChu · Thiết kế hồ sơ evidence và công cụ offline
+v1.0.3 · 17/12/2026 · Owner AlexChu · Hồ sơ chụp của worker và công cụ offline
 
-**Tra ảnh của worker trên `gw-01`** theo [bàn giao Codegraph §2](code-repro-runtime-noissue_handoff_261216_v1.0.0.md). Worker ghi hai ảnh vào `pairs/<run>/`. Muốn tìm ảnh, bắt đầu từ repo và số issue đã có, rồi đối chiếu lượt lưu trong SQLite với biên nhận.
+**Tra ảnh của worker trên `gw-01`** theo [bàn giao §2](code-repro-runtime-noissue_handoff_261216_v1.0.0.md). Worker ghi hai ảnh vào `pairs/<run>/`. Muốn tìm ảnh, bắt đầu từ repo và số issue đã có, rồi đối chiếu lượt lưu trong SQLite với biên nhận.
 
-**Thử cách tổ chức hồ sơ** theo §9 trong một thư mục riêng. Mục 2–6 và 8 mô tả phương án mở rộng. Worker hiện chưa tự sinh `RUNBOOK.md`, `tool-calls.jsonl` hoặc `manifest.json` cho từng lượt. Tránh đặt bất kỳ tệp phụ nào vào kho ảnh của worker.
+**Đọc hồ sơ chụp tự động** theo §7. Bản worker có [mô-đun nhật ký](../../listener/src/tg_triage/gd2_runbook.py) sinh `RUNBOOK.md` và `tool-calls.jsonl` cho mỗi lượt chụp mới. Kiểm phiên bản đã cài trước khi tra trên gateway. Mục 2–6 và 8 mô tả phương án mở rộng, gồm `manifest.json`, hồ sơ trước khi có ticket và chuyển môi trường. CLI ở §9 vẫn dùng riêng cho thử nghiệm offline.
 
 ## 1. Persona
 
@@ -69,7 +69,7 @@ Chỉ tạo thư mục môi trường đã dùng. Với Test dùng `test/`. Nế
 
 ## 7. Solution vs codebase
 
-Đối chiếu mã tại `da126b3` trên `main` ngày 16/12/2026.
+[PR #74](https://github.com/SotaThao/Listener-ticket/pull/74) tích hợp nhật ký vào bước chụp Bug. Cả luồng Bug cũ và luồng qua `process_case(case_ref)` đều dùng bước này. Task, Feedback và Bug dừng trước bước chụp không tạo thư mục lượt. Một lần gọi `process_case` có thể không có ảnh.
 
 | Thành phần | Vai trò hiện tại |
 |---|---|
@@ -77,6 +77,23 @@ Chỉ tạo thư mục môi trường đã dùng. Với Test dùng `test/`. Nế
 | [Actor](../../listener/src/tg_triage/bug_actor.py) và [kho ảnh](../../listener/src/tg_triage/bug_vault.py) | `gd2store` kiểm cặp ảnh đã che, ghi ảnh và biên nhận riêng. Thêm tệp vào cặp có thể làm lần xác minh sau thất bại. |
 | [Công bố](../../listener/src/tg_triage/gd2_publish.py) | Khi được phép, đính cặp ảnh qua editor GitHub và cập nhật phần GĐ2 trên issue đã xác minh. |
 | [CLI offline](../../scripts/evidence-run.py) | Tạo thư mục hồ sơ, khởi tạo runbook, tạo nhật ký trống và in bảng kiểm kê. |
+
+### Hồ sơ tự động cho Bug Webapp đã có ticket
+
+Worker lấy thư mục chứa `[gd2].db_path` làm gốc. Với đường dẫn triển khai mẫu, mỗi lượt có hai tệp nội bộ như sau.
+
+```text
+/var/lib/tg-gd2/evidence/tickets/<owner>/<repo>/ticket-<number>/run-<run>/
+├── RUNBOOK.md
+└── tool-calls.jsonl
+```
+
+- `<run>` là 32 ký tự hex trong `gd2_captures.run`, trùng với tên thư mục ảnh của `gd2store`. Thư mục hồ sơ trên Linux có quyền `0700`, tệp có quyền `0600`. Không sao chép ảnh sang đây. Worker không gửi hai tệp lên GitHub hoặc Telegram.
+- Trước khi gọi trình duyệt, worker lưu mã lượt và khởi tạo trọn bộ hai tệp. Nếu bước này lỗi, worker ghi `RunbookError` khi DB còn ghi được. Lỗi tính vào số lần thử của job, chưa trừ hạn mức chụp. Kiểm quyền và dung lượng trước lần thử tiếp theo.
+- Nhật ký bao gồm các lệnh worker thực sự gọi để chụp và kiểm ảnh, `gd2play.capture` và `gd2store.read`. Ghép `started` với `finished` theo `call_id`. Mỗi sự kiện có giờ UTC, bước, job và run. Sự kiện kết thúc ghi thời lượng và trạng thái. Bước đọc kiểm mẫu đo, đối chiếu metadata nếu có, rồi kiểm nội dung và hash hai ảnh. Chỉ cặp hợp lệ mới có kết luận và hash từng ảnh trong runbook.
+- Mục quyết định tóm tắt căn cứ và thao tác. Phạm vi ghi bắt đầu sau khi lập kế hoạch, kết thúc ở khâu xác minh cặp ảnh. Không suy diễn thao tác nội bộ của Playwright, lần gọi model hay kết quả công bố. Không ghi prompt, tin nhắn, khóa phê duyệt, ảnh thô, URL hoặc nội dung lỗi gốc.
+- Khi mất phản hồi, worker ghi lần đọc lại với `recovery=true` vào cùng lượt. Lệnh dang dở hiện `unknown`. Chụp lại tạo mã lượt mới. Lượt cũ từ bản chưa có nhật ký chỉ ghi những lần gọi mới quan sát được.
+- Bảng tạm `gd2_runbooks` trong DB riêng của worker giữ sự kiện đã lọc cho lượt đang mở hoặc chờ ghi. Mỗi vòng quét thử ghi lại hồ sơ còn thiếu, kể cả khi cặp ảnh đã lưu. Việc ghi lại tệp không gọi trình duyệt. Nếu nội dung JSONL xung đột, giữ nguyên tệp để vận hành đối soát theo [bàn giao §2](code-repro-runtime-noissue_handoff_261216_v1.0.0.md). DB và biên nhận quyết định trạng thái lưu và công bố.
 
 ## 8. Technical · Đề xuất cho hồ sơ riêng của một lượt
 
@@ -107,8 +124,9 @@ Khi đã có ticket, thêm cả `--repo owner/repo --ticket 221` vào lệnh ini
 Chạy inventory khi đã ngừng ghi. JSON trên stdout liệt kê đường dẫn, số byte và SHA-256, bỏ qua manifest ở gốc. Đây là đầu vào cho bước chốt manifest sau này. Công cụ chưa tự chụp, ghi sự kiện, di chuyển pending, công bố hay xóa dữ liệu.
 
 - [x] CLI offline tạo thư mục từng lượt và kiểm kê tệp.
-- [ ] Chọn vị trí lưu hồ sơ tách khỏi kho ảnh. Đối chiếu mã job và run với dữ liệu worker, giữ liên kết sau phục hồi.
-- [ ] Runner ghi sự kiện đã lọc, sinh [RUNBOOK.md theo mẫu](../templates/code-repro-runtime-noissue_runbook_261214_v1.0.0.md) và chốt manifest cho hồ sơ riêng.
+- [x] Worker tách hồ sơ khỏi kho ảnh, đối chiếu mã job và run, giữ liên kết sau phục hồi.
+- [x] Worker ghi sự kiện đã lọc và sinh [runbook theo sáu mục của mẫu](../templates/code-repro-runtime-noissue_runbook_261214_v1.0.0.md). Xem [cách kiểm tra và phạm vi thử riêng](code-repro-runtime-noissue_handoff_261216_v1.0.0.md#3-checklist-trước-khi-tạo-pr).
+- [ ] Chốt manifest cho hồ sơ mở rộng.
 - [ ] Kiểm phục hồi khi chuyển hồ sơ từ pending, mất phản hồi và thiếu dung lượng. Xác minh chính sách 7 ngày bằng dữ liệu giả trước khi xét dọn tự động.
 - [ ] QA và vận hành ghi kết quả trên đúng bản ứng viên. Dùng [runbook worker](../02-engineering/gd2-runtime-noissue_runbook_261216_v1.0.0.md) cho các bước trên gateway.
 
@@ -137,5 +155,7 @@ Các ca dưới đây dùng để nghiệm thu phương án mở rộng. Chưa c
 
 | Phiên bản | Ngày giờ VN | Nội dung |
 |---|---|---|
+| v1.0.3 | 17/12/2026 11:22 | Xác định bước tạo hồ sơ trong kho công cụ của PR #74 và các trường hợp chỉ xử lý chữ. |
+| v1.0.2 | 16/12/2026 20:32 | Tách hồ sơ tự động của worker khỏi CLI, hướng dẫn tra cứu và phục hồi nhật ký. |
 | v1.0.1 | 16/12/2026 18:20 | Tách phương án offline khỏi worker, cập nhật thời hạn lưu, cách đính ảnh và điểm bàn giao. |
 | v1.0.0 | 14/12/2026 01:11 | Đề xuất cấu trúc lưu trữ, runbook, phục hồi và kiểm thử offline. |
