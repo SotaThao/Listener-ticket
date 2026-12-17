@@ -6,7 +6,7 @@ area: platform
 created: 2026-12-04
 owner: AlexChu
 updated: 2026-12-17
-version: "1.0.20"
+version: "1.0.21"
 plan_status: active
 approved_baseline: "1.0.6"
 approved_on: 2026-12-04
@@ -21,7 +21,7 @@ approved_by: "Owner AlexChu"
 - **File Naming Convention**: `code-repro-runtime-noissue_<type>_<yymmdd>_v<major>.<month>.<day>.md`
 - **Created Date**: 2026-12-04 10:12
 - **Last Updated**: 2026-12-17 10:01 ICT
-- **Current Version**: v1.0.20
+- **Current Version**: v1.0.21
 - **Author**: Claude (harness AlexChu)
 - **Status** — Đang chuẩn bị kho công cụ và skill QA trên gw-01. Chưa nghiệm thu hoặc GO cho thay đổi này.
 - **Approved By**: Owner AlexChu (04/12/2026, xác nhận lại 13/12/2026 cho v1.0.6)
@@ -29,7 +29,7 @@ approved_by: "Owner AlexChu"
 
 [Product](../01-product/code-repro-runtime-noissue_product_261204_v1.0.0.md) · [Engineering](../02-engineering/code-repro-runtime-noissue_engineering_261213_v1.0.0.md) · [QA](../03-qa/code-repro-runtime-noissue_qa_261213_v1.0.0.md) · [Tasks](../04-tasks/code-repro-runtime-noissue_tasks_261213_v1.0.0.md) · [Plan chi tiết](../02-engineering/code-repro-runtime/plan.md)
 
-> **Mọi loại ticket GĐ1 dùng chung một luồng.** Với `READY` và `APPEND` hợp lệ, Assistant chỉ xác định nhu cầu và gọi `process_case(case_ref)`. Harness kiểm theo loại gốc gồm Bug, Task và Feedback. Đề xuất `/feature` giữ ngữ cảnh tính năng trong Feedback. Chỉ Bug có kết luận tái hiện. [Việc kế tiếp](../04-tasks/code-repro-runtime-noissue_tasks_261213_v1.0.0.md#assistant-qa) · [Nghiệm thu](../02-engineering/code-repro-runtime/plan.md#accept-bug).
+> **Mọi loại ticket GĐ1 dùng chung một luồng.** Với `READY` và `APPEND` hợp lệ, Assistant có thể tra mã, kiểm giao diện trực tiếp hoặc tra mã rồi kiểm giao diện trong cùng phân hệ. Tối đa hai công cụ cho một phiên bản yêu cầu. Harness kiểm theo loại gốc gồm Bug, Task và Feedback. Đề xuất `/feature` giữ ngữ cảnh tính năng trong Feedback. Chỉ Bug có kết luận tái hiện. [Việc kế tiếp](../04-tasks/code-repro-runtime-noissue_tasks_261213_v1.0.0.md#assistant-qa) · [Nghiệm thu](../02-engineering/code-repro-runtime/plan.md#accept-bug).
 
 > **Mốc lịch sử ngày 13/12/2026** — Hướng B giữ SQLite và quyền điều phối ở Listener. Mọi job chạy trên `gw-01`. T3.P đã thử POS ngoại tuyến. Owner đã duyệt hồ sơ và P01–P08. Tiếp tục xác minh C2–C6 trước T3.C. Chưa bật chạy thật, đăng GitHub hay pilot.
 >
@@ -43,7 +43,7 @@ approved_by: "Owner AlexChu"
 
 ### Problem Statement
 
-GĐ1 đã xác định loại ticket. Đường chạy hiện tại chỉ nhận Bug và còn phụ thuộc vào màn hình đã cấu hình. Mục tiêu là tiếp nhận mọi loại đã xác minh bằng một lệnh. Harness chọn cách kiểm theo mục tiêu, giữ nguồn và trả đúng mẫu.
+GĐ1 đã xác định loại ticket. Assistant có thể tra mã, kiểm giao diện trực tiếp hoặc tra mã rồi kiểm giao diện trong cùng phân hệ. Tối đa hai công cụ cho một phiên bản yêu cầu. Harness chọn cách kiểm theo mục tiêu, giữ nguồn và trả đúng mẫu.
 
 ### Business Context
 
@@ -60,12 +60,12 @@ Owner (04/12/2026): *"Feedback trên môi trường Production, nếu chạy tr�
 ### Phạm vi Webapp khi go-live
 
 - **Tiếp nhận và thực hiện** — Mọi module Webapp và mọi loại ticket hợp lệ. GĐ1 quyết định loại, chủ đề, trạng thái và đích. `APPEND` kế thừa loại gốc và chỉ kiểm phần thay đổi. Không chờ thử hết 95 mã.
-- **Trách nhiệm** — Assistant gọi `process_case(case_ref)`. Harness tra căn cứ, nạp skill theo nhu cầu, phân tích hoặc quan sát rồi tổng hợp theo loại. Listener quản lý biên nhận và là bên duy nhất quyết định công bố.
+- **Trách nhiệm** — Assistant gọi `code_repro` hoặc `process_case` theo mục tiêu. Harness tra căn cứ, nạp skill theo nhu cầu, phân tích hoặc quan sát rồi tổng hợp theo loại. Listener quản lý biên nhận và là bên duy nhất quyết định công bố.
 - **Công bố** — Chỉ cập nhật phần tương ứng với mẫu gốc trên cùng issue được phép. Dùng Playwright, đính bằng chứng đúng lượt khi cần và đọc lại qua phiên QA riêng. Giữ nguyên phần của người dùng, không tạo issue hay comment GĐ2 trùng. Không dùng GitHub Release.
 
 ### Luồng ưu tiên
 
-Telegram → GĐ1 xác nhận loại và nguồn → Assistant gọi một lệnh → Harness kiểm theo mục tiêu → Listener giữ kết quả, cập nhật đúng issue nếu đủ quyền → QA đọc lại → Admin tra cứu.
+Telegram → GĐ1 xác nhận loại và nguồn → Assistant chọn tối đa hai công cụ → Harness kiểm theo mục tiêu → Listener giữ kết quả, cập nhật đúng issue nếu đủ quyền → QA đọc lại → Admin tra cứu.
 
 [Plan §8.1](../02-engineering/code-repro-runtime/plan.md#qa-tester) mô tả hợp đồng. [Plan §10](../02-engineering/code-repro-runtime/plan.md#accept-bug) kiểm Bug ngoài POS, Task, Feedback, Feature và tin bổ sung. Thử cách ly trước khi thử trên đích được cấp phép.
 
@@ -120,7 +120,7 @@ Trong [T4.UI](../02-engineering/code-repro-runtime/plan.md#admin-history), tra t
 
 ## 5. High-Level Timeline
 
-**Mốc tiếp theo ngày 17/12** — [Tasks §1](../04-tasks/code-repro-runtime-noissue_tasks_261213_v1.0.0.md#assistant-qa) nối một lệnh với hồ sơ đã xác minh, kiểm chọn đúng cách xử lý và mẫu theo loại.
+**Mốc tiếp theo ngày 17/12** — [Tasks §1](../04-tasks/code-repro-runtime-noissue_tasks_261213_v1.0.0.md#assistant-qa) nối công cụ với hồ sơ đã xác minh, kiểm chọn đúng cách xử lý và mẫu theo loại.
 
 **Mốc lịch sử ngày 15/12** — [Bản 20 và biên nhận](../../.agent-tasks/evidence/gd2-bug-e2e-gw-01-20261215/handoff/README.md) nối GĐ1 với tái hiện, một issue và một comment mô phỏng trên cùng DB ở gw-01. Chưa thử xuyên suốt trên đích thật. Ưu tiên riêng Bug của đợt đó đã hết hiệu lực ngày 17/12.
 
@@ -160,6 +160,7 @@ Trong [T4.UI](../02-engineering/code-repro-runtime/plan.md#admin-history), tra t
 ## 8. Changelog
 | Version | Date | Time (HH:mm) | Author | Description | Reviewed By | Status |
 |---------|------|--------------|--------|-------------|-------------|--------|
+| v1.0.21 | 2026-12-17 | 19:50 | AlexChu | T4. Cho phép tra mã rồi kiểm giao diện cùng phân hệ. Lưu kết quả từng bước và chỉ cập nhật một lần cho mỗi phiên bản. | Duyệt phạm vi T4 | Chờ nghiệm thu |
 | v1.0.20 | 2026-12-17 | 19:02 | AlexChu | T3. Đăng ký hai công cụ QA từ mã, giữ nguyên quyền và giới hạn. | Owner duyệt T3 | Kiểm trước phát hành |
 | v1.0.19 | 2026-12-17 | 10:01 | Codex · AlexChu | Mở luồng chung cho mọi loại ticket. Giữ loại gốc và ngữ cảnh khi bổ sung. | Chờ duyệt | Chưa GO |
 | v1.0.18 | 2026-12-17 | 09:48 | Codex · AlexChu | Thu gọn vai trò Assistant vào xác định nhu cầu và gọi công cụ QA. Harness giữ các bước thực thi. | Chờ duyệt | Chưa GO |

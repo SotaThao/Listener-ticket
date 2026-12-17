@@ -1,4 +1,4 @@
-"""One case-bound call. After acceptance only the host chooses tools and destinations."""
+"""Case-bound QA tools. The host owns permissions and destinations."""
 from functools import partial
 import inspect
 import json
@@ -71,9 +71,9 @@ def _options(session, modules, actions, hints):
     return options if len(options) <= 32 else []
 
 
-def _context(box, binding, case):
+def _context(box, binding, case, *, choosing=False):
     intent = binding["intent"]
-    active = binding.get("invocation", {}).get("skills", box.guidance)
+    active = box.guidance if choosing else binding.get("invocation", {}).get("skills", box.guidance)
     return dict(intent=intent, context=binding["context"],
                 untrusted_reports=reports(case), knowledge=redact_text(case["guidance"])[:330],
                 skills={name: value["guidance"][:380] for name, value in box.skills(intent).items() if name in active})
@@ -218,15 +218,7 @@ def tool_schemas():
             for name, fn in _TOOLS.items()}
 
 
-def select_tool(classifier, box, binding, case, check, session, actions):
-    """Plan a single invocation. Save the receipt before resolving its handler."""
-    schemas = tool_schemas()
-    tool, source = schemas[tool_name(True)], schemas[tool_name(False)]
-    ref, plan = binding["case_ref"], case["plan"]
-    _require(re.fullmatch(CASE_PATTERN, ref) and plan["intent"] == binding["intent"]
-             and plan["binding_digest"] == binding["binding_digest"])
-    context = _context(box, binding, case)
-    records = context["untrusted_reports"]
+def _candidates(session, check, plan, records, case, binding):
     latest = " ".join(v for k, v in reversed(records) if k == "append")
     original = " ".join(v for k, v in records if k != "append")
     query = (latest[:90] + " " + original).strip()[:160]
@@ -242,21 +234,54 @@ def select_tool(classifier, box, binding, case, check, session, actions):
             if name not in known and meta and meta["id"] == name:
                 modules.append(dict(target="fe_webapp", id=name, name=meta.get("name_vi", "")[:100]))
                 known.add(name)
+    return modules
+
+
+def select_tool(classifier, box, binding, case, check, session, actions):
+    """After source analysis, restrict followup to the same module or finish without another tool."""
+    schemas = tool_schemas()
+    tool, source = schemas[tool_name(True)], schemas[tool_name(False)]
+    ref, plan = binding["case_ref"], case["plan"]
+    _require(re.fullmatch(CASE_PATTERN, ref) and plan["intent"] == binding["intent"]
+             and plan["binding_digest"] == binding["binding_digest"])
+    prior = binding.get("invocation")
+    context = _context(box, binding, case, choosing=True)
+    records = context["untrusted_reports"]
+    if prior:
+        _require(prior["tool"] == source["name"] and prior["case_ref"] == ref and not prior["view"],
+                 "invalid_case_call")
+        modules = [prior["module"]]
+        evidence = prior["assessment"]
+        context["untrusted_source_result"] = evidence["findings"]
+    else:
+        modules = _candidates(session, check, plan, records, case, binding)
     dynamic = isinstance(actions, dict) and "fe_webapp" in case["source_pins"]
     options = (_scenarios(session, modules, actions, records) if dynamic else
                _options(session, modules, () if isinstance(actions, dict) else actions, binding["hints"]))
+    if prior:
+        options = [o for o in options if o["module"] == 1 and
+                   (dynamic or o["path"] == evidence["source_path"])]
+        if not options:
+            return None
+        modules = modules[:1]
     args = dict(tool["parameters"], properties={"case_ref": dict(type="string", enum=[ref])})
-    fields = dict(name=dict(type="string", enum=[source["name"], tool["name"]]), arguments=args,
+    fields = dict(name=dict(type="string", enum=["finish" if prior else source["name"], tool["name"]]), arguments=args,
                   module=dict(type="integer"), query=dict(type="string"), action=dict(type="integer"))
-    packet = dict(context, case_ref=ref, tools=[source, tool], modules=modules, options=options,
+    packet = dict(context, case_ref=ref, tools=[tool] if prior else [source, tool], modules=modules, options=options,
                   reads=[dict(name=s["name"], required=s["parameters"]["required"]) for s in case.get("reads", [])
                          if s["name"] in ("get_module", "search_code", "read_file")])
+    if prior:
+        fields["module"]["enum"] = [1]
+        fields["query"]["enum"] = [prior["query"]]
+        packet["query"] = prior["query"]
     if dynamic:
         request = _scenario_request(classifier, box, packet, fields, check)
     else:
         request = _ask(classifier, box.prompt("selection"), packet, fields, check)
     index, query, number = request["module"], request["query"], request["action"]
-    _require(request["name"] == (tool if number else source)["name"] and request["arguments"] == {"case_ref": ref}
+    expected = tool["name"] if number else ("finish" if prior else source["name"])
+    _require(request["name"] == expected and request["arguments"] == {"case_ref": ref}
+             and (not prior or (index == 1 and query == prior["query"]))
              and type(index) is int and 0 <= index <= len(modules)
              and type(number) is int and 0 <= number <= (1 if dynamic else len(options))
              and (dynamic or not number or options[number-1]["module"] == index)
@@ -273,6 +298,8 @@ def select_tool(classifier, box, binding, case, check, session, actions):
             raise ValueError("invalid_scenario") from None
     else:
         selected = options[number-1] if number else None
+    if prior and selected is None:
+        return None
     return dict(tool=request["name"], case_ref=ref, state="queued", intent=plan["intent"],
                 module=modules[index-1], query=query, action=number, view=selected,
                 context=binding["context"], template=box.route(plan)["template"],
@@ -357,6 +384,16 @@ def _assess_module(session, classifier, box, binding, case, check):
                         binding_digest=plan["binding_digest"], objective_ref=goal, module=name,
                         method="ui_read", target=target, action="scenario", scenario=view,
                         source_sha=pins[target], knowledge_sha=case["knowledge_sha"])
+    if "assessment" in receipt:
+        # The completed read is scoped to this module and pin. Never re-run the source tool.
+        evidence = receipt["assessment"]
+        _require(view and scope.matches(evidence["source_path"]), "invalid_case_call")
+        if dynamic:
+            return dict(scenario, **{k: evidence[k] for k in
+                        ("source_path", "source_line", "excerpt_digest", "proof_ref")})
+        _require(view["path"] == evidence["source_path"], "invalid_case_call")
+        return dict(evidence, facts=records, method="ui_read",
+                    **{k: view[k] for k in ("action", "target_ref", "subject_ref", "control_ref")})
     prefix = ""
     if view and not dynamic:
         _require(target == "fe_webapp" and scope.matches(view["path"]))

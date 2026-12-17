@@ -1,6 +1,6 @@
 # Telegram triage — nguồn quy tắc nghiệp vụ duy nhất
 
-**Version**: v1.18.45 · **Updated**: 2026-12-17 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
+**Version**: v1.18.46 · **Updated**: 2026-12-17 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
 
 **Status**: Nguồn nghiệp vụ của code THINKING trong PR #43 theo yêu cầu user. Bản chuẩn hóa trước đó đối chiếu THINKPAD với baseline `9746ef2`; implementation mới thêm controller, journal SQLite và prompt gọn. Kết quả review/test/installed/deploy do controller báo bằng evidence riêng, không suy từ hash tài liệu. Không replay các tin cũ. Chỉ tạo ticket thật trong kiểm thử khi user đã yêu cầu rõ, như luồng đọc hai file và tạo ticket; không tự tạo việc giả.
 
@@ -608,6 +608,7 @@ Code giữ marker nguồn, title, nhãn, sanitize/redact, liên kết do code d�
 GĐ1 phân loại, tạo ticket hoặc bổ sung đúng ticket gốc. Khi kho công cụ GĐ2 hoạt động, GĐ1 chuyển yêu cầu đã ghi thành công cho Assistant QA mà không chờ kiểm mã.
 Assistant giữ loại yêu cầu và đọc cả phần bổ sung. Với Bug, hãy đối chiếu hiện tượng. Với Task, hãy xác định phạm vi và đề xuất tiêu chí nghiệm thu. Với Feedback, hãy giữ ý kiến của người gửi. Đề xuất tính năng cần thêm tiêu chí nghiệm thu.
 Ưu tiên thông tin đính chính mới nhất. Với Task, phân biệt đề xuất nghiệm thu với việc đã thực hiện. Với Feedback, tách vấn đề khỏi đề xuất. Nếu chưa có căn cứ, giữ trạng thái chưa xác minh. Khi cần xác minh logic, hãy dùng Code Repro. Khi không có màn hình phù hợp, chỉ đánh giá phần có căn cứ từ mã. Khi cần quan sát giao diện, hãy chọn đúng màn hình và vai được cấp. Kết quả đọc mã chỉ mô tả hiện trạng. Chỉ kết luận tái hiện Bug khi có đối chứng và ảnh đã kiểm. Nếu thiếu căn cứ, nêu điều chưa xác minh.
+Nếu cần cả hai cách kiểm, hãy tra mã trước rồi quyết định có cần quan sát giao diện trong cùng phân hệ. Dừng khi đã đủ căn cứ. Mỗi yêu cầu chỉ được kiểm giao diện một lần và cập nhật ticket gốc một lần cho mỗi phiên bản hợp lệ.
 <!-- /gd2-business -->
 
 Assistant chỉ chọn trong danh sách công cụ do hệ thống cung cấp. Việc đăng ký công cụ không cấp thêm quyền. Nếu phiên bản tài liệu hoặc công cụ thay đổi khi đang xử lý, Listener giữ lại lượt cũ để đối soát.
@@ -622,7 +623,9 @@ flowchart TD
     C -->|Có| E[Assistant chọn cách kiểm]
     E --> F[Đối chiếu mã nguồn]
     E --> G[Quan sát giao diện]
-    F --> H[Kiểm bằng chứng]
+    F --> J{Cần xem giao diện?}
+    J -->|Có và đủ quyền| G
+    J -->|Chỉ dùng mã| H[Kiểm bằng chứng]
     G --> H
     H --> I([Cập nhật ticket gốc])
 ```
@@ -4289,7 +4292,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "deploy/stage_codegraph.py": "e97b42eacaebd0b999f47b47516d717d8c1d4918aad3c875d7dcaaa51fb315d3",
     "deploy/test_stage_codegraph.py": "e59713a8de91072f1c0085b2e33c0c174f7ce3278fb3e2ec96146178952de12e",
     "listener/assistant/assistant-core.json": "498353d3404f840977bc8c6cd806a0c0d0ef13d597b02b258894f1212343ab8c",
-    "listener/assistant/gd2-qa.md": "1fe411274a166e9a97de15b50a69539e42aa24f1cf6375e25a9d9f4629aa3fc0",
+    "listener/assistant/gd2-qa.md": "8ca569e4b75c41e72818d0e3dc0f2f6c5ae5474580f3f5f69864fa0516f63b5e",
     "listener/assistant/nexora-modules.json": "c1f9b9308e670c18df3b35f979d41a96324412959498747421f30811882cde91",
     "listener/prompts/autonomous.md": "9c1f0738ca44265bce8c601dc04694a064d77f2b4ce8d85dd709d97b4b188b22",
     "listener/prompts/case.md": "2a5f671cd9a9dbfb1316497dc6dfcd07c404a5abd038411bc66b4ccc9e6f190b",
@@ -4365,9 +4368,9 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/followup_model.py": "898ae428bc0e5101550665853ed66dbfa0a8324fcc2ba4df18f4ab33d513d934",
     "listener/src/tg_triage/followup_store.py": "697e5ec5b0d3c0609aae063758fc2c89b84682ed73dbe6b4690a5ac68d8a3602",
     "listener/src/tg_triage/followups.py": "87478cc2c8d5e226dc560c065f278284755dc89efe2bc3468ed1eab3dff92fe2",
-    "listener/src/tg_triage/gd2_assessment.py": "cfecc1b65f45ae377c4954280bbdc6d2a7f87f248a8dce0c6194ac5fe3aa3efb",
-    "listener/src/tg_triage/gd2_assets.sha256": "0a43c23752b1506e6d5e30602dba3af3a283ff26f665bd1a29e3e83ba48a8ea9",
-    "listener/src/tg_triage/gd2_cases.py": "561f68c58c762d00e18753f00f49963893ef83a3a3dd95482aa6e4600be523c2",
+    "listener/src/tg_triage/gd2_assessment.py": "88288ccf320d6bfe0fa509420c6230fc013da50f2e6057f19c761275fe163143",
+    "listener/src/tg_triage/gd2_assets.sha256": "57445ceeca188ff22d9190580526a24465b41edd72f15adc2d248b1ff620bf00",
+    "listener/src/tg_triage/gd2_cases.py": "34b798f9b9963f6fe72705adfa998c1cd6aad5ffc7a68c136c90161ceefca64c",
     "listener/src/tg_triage/gd2_intake.py": "06f2b07a2a403544ced809359fd80a9b4b88f1d9f37239d8f750aa90ae109220",
     "listener/src/tg_triage/gd2_publish.py": "e167ae420749f18799aab10d18102b09fea53b6a602e3faef944376c92013f62",
     "listener/src/tg_triage/gd2_runbook.py": "b467f8ab4e4a436fc8f302ab545e55968bab1bcfceb5b8e5da245968f38609c2",
@@ -4533,7 +4536,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/rules/readiness.md": "ed17d39ed8b7d21f3fd0a652dbd74d82a3d38757503f1501be75b60b6ef06e8c",
     "listener/rules/examples.md": "29a7645b677ad3ca80e55f9df9ea1013cf6ecf94da1be5a00edff2706d1ecaee"
   },
-  "runtime_fingerprint": "5e109f9a2a5d5d6a8d03fd31267baaaacc09a6919c4969a57fd0b17892df9335"
+  "runtime_fingerprint": "f1a9ccd3f9f4b1f7c5001a1bbffd6f9afdb64cdfb44e45d101418956bfa7ddaa"
 }
 ```
 
@@ -4576,6 +4579,7 @@ flowchart TD
 
 | Version | Ngày giờ (Asia/Saigon) | Tác giả | Thay đổi |
 |---|---|---|---|
+| v1.18.46 | 2026-12-17 19:50 | AlexChu | TG-34. T4. Cho phép tra mã rồi kiểm giao diện cùng phân hệ. Lưu kết quả từng bước và chỉ cập nhật một lần cho mỗi phiên bản. |
 | v1.18.45 | 2026-12-17 19:02 | AlexChu | TG-34. Gắn lệnh với phiên bản công cụ và hướng dẫn đã kiểm. |
 | v1.18.44 | 2026-12-17 18:30 | AlexChu | TG-34. Tách hướng dẫn QA theo từng bước, dùng chung danh mục công cụ cho kiểm mã và kiểm giao diện. |
 | v1.18.43 | 2026-12-17 17:42 | AlexChu | TG-34. GĐ1 tạo và bổ sung ticket trực tiếp. Assistant QA chọn kiểm mã ở GĐ2 sau khi xác minh biên nhận. |

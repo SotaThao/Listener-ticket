@@ -6,7 +6,7 @@ area: platform
 owner: AlexChu
 created: 2026-12-13
 updated: 2026-12-17
-version: "1.0.14"
+version: "1.0.15"
 review: workflow_revision
 revision_scope: "Một luồng theo ba loại ticket GĐ1 và ngữ cảnh Feature · NO-GO"
 approved_baseline: "1.0.0"
@@ -16,7 +16,7 @@ approved_by: AlexChu
 
 # Engineering GĐ2 · Tích hợp theo phân loại GĐ1
 
-**noissue · v1.0.14 · 2026-12-17 19:02 ICT · AlexChu · Chưa nghiệm thu luồng chung · NO-GO**
+**noissue · v1.0.15 · 2026-12-17 19:50 ICT · AlexChu · Chưa nghiệm thu luồng chung · NO-GO**
 
 [Master](../00-master/code-repro-runtime-noissue_master_261204_v1.0.0.md) · [Product](../01-product/code-repro-runtime-noissue_product_261204_v1.0.0.md) · [QA](../03-qa/code-repro-runtime-noissue_qa_261213_v1.0.0.md) · [Tasks](../04-tasks/code-repro-runtime-noissue_tasks_261213_v1.0.0.md) · [Plan chi tiết](code-repro-runtime/plan.md)
 
@@ -24,7 +24,7 @@ Bản thử quy trình dùng chung đối chiếu Listener `526ba7f` trên `gw-0
 
 ## 1. Phạm vi và căn cứ
 
-**Mọi loại ticket GĐ1 dùng chung một luồng.** Với `READY` và `APPEND` hợp lệ, Assistant chỉ xác định nhu cầu và gọi `process_case(case_ref)`. Harness kiểm theo loại gốc gồm Bug, Task và Feedback. Đề xuất `/feature` giữ ngữ cảnh tính năng trong Feedback. Chỉ Bug có kết luận tái hiện. [Plan §9](code-repro-runtime/plan.md#bug-e2e).
+**Mọi loại ticket GĐ1 dùng chung một luồng.** Với `READY` và `APPEND` hợp lệ, Assistant có thể tra mã, kiểm giao diện trực tiếp hoặc tra mã rồi kiểm giao diện trong cùng phân hệ. Tối đa hai công cụ cho một phiên bản yêu cầu. Harness kiểm theo loại gốc gồm Bug, Task và Feedback. Đề xuất `/feature` giữ ngữ cảnh tính năng trong Feedback. Chỉ Bug có kết luận tái hiện. [Plan §9](code-repro-runtime/plan.md#bug-e2e).
 
 **Bản 20 đã nối thử trên một DB.** Xem §4.7 để phân biệt bộ thử và cấu hình vận hành.
 
@@ -39,7 +39,7 @@ Bản thử quy trình dùng chung đối chiếu Listener `526ba7f` trên `gw-0
 ```mermaid
 flowchart TD
     A["Quyết định GĐ1 và nguồn đã xác minh"] --> B["Listener kiểm loại, chủ đề và phiên bản"]
-    B -->|READY hoặc APPEND hợp lệ| C["Assistant gọi process_case với mã hồ sơ"]
+    B -->|READY hoặc APPEND hợp lệ| C["Assistant chọn công cụ với mã hồ sơ"]
     B -->|Trạng thái khác| R["Xử lý theo GĐ1"]
     B -->|Sai nguồn hoặc đích| X
     C --> Z["Harness kiểm nguồn và lập kế hoạch theo loại"]
@@ -72,12 +72,16 @@ Không phát triển component, CSS, icon, bản dịch hay hiệu ứng mới. 
 
 **Hợp đồng T3.M đề xuất**
 
+**T4 · Quyết định sau khi tra mã.** Dùng chung mã hồ sơ, loại, phiên bản yêu cầu và giới hạn 300 giây. Worker lưu lựa chọn trước khi thực thi và lưu kết quả tra mã đã xác minh trước khi hỏi tiếp. Nếu đủ căn cứ hoặc không có màn hình được cấp, kết thúc với đánh giá từ mã. Nếu tra mã thiếu chứng cứ, dừng và giữ lý do. Không suy ra kết luận trên giao diện từ mã nguồn.
+
+Khi có màn hình phù hợp, Assistant chọn dừng hoặc gọi `process_case` cho cùng phân hệ và từ khóa. `finish` là quyết định dừng. Hệ thống không cho tra mã lần hai. Sau khi chọn giao diện, Listener kiểm lại quyền rồi dùng luồng chụp và công bố hiện có. Khi phục hồi, đối chiếu phiên bản mã, tài liệu, vị trí trích dẫn và biên nhận. Không cấp lại thời gian hoặc gọi lại bước đã lưu. Chỉ cập nhật phần GĐ2 trên issue gốc một lần cho mỗi phiên bản. Nếu mất phản hồi sau khi lưu, chỉ đọc lại để đối soát.
+
 [Bộ đăng ký](../../listener/src/tg_triage/gd2_assessment.py) sinh schema từ tên, docstring và tham số CaseRef của các hàm được đánh dấu. Listener chỉ chọn hàm theo loại thao tác đã cấp. Đối chiếu biên nhận, phiên bản mã và tài liệu trước khi gọi. Mỗi loại thao tác có đúng một hàm. Worker ràng buộc hai lệnh `code_repro` và `process_case` với cùng mã lượt. Các phần `scenario` và `selection` dùng cho hai cách chọn hành động. Khi đánh giá mã, dùng `assessment` cùng `source` hoặc `comparison`. Nếu hướng dẫn sai mã kiểm tra hoặc thiếu mục, worker dừng trước khi gọi model. Dữ liệu cấu hình thử không tự cấp quyền. Tại `526ba7f`, `scenario_plans` và `render_preview` đã hỗ trợ ba mẫu. Còn phải nối các điểm giới hạn Bug trong tiếp nhận, `gd2_worker`, `bug_planner`, `validate_case` và công bố. Không dùng quyền Bug cho loại khác.
 
 | Chủ thể | Đầu vào và trách nhiệm | Đầu ra |
 |---|---|---|
 | Listener | Nhận quyết định GĐ1 và giữ thứ tự, loại, đích, nguồn, phiên bản | Kế hoạch có định danh riêng, có thể chưa có v1 |
-| Assistant | Xác định nhu cầu và truyền nguyên mã hồ sơ | `process_case(case_ref)` |
+| Assistant | Xác định nhu cầu và truyền nguyên mã hồ sơ | `code_repro(case_ref)` hoặc `process_case(case_ref)` |
 | Harness | Chọn phương pháp, nạp skill, kiểm đầu vào, nguồn, vai, phiên, thao tác và giới hạn | Kế hoạch có mã băm, phân tích theo nguồn hoặc lý do dừng |
 | gd2play và gd2store | Nhận lease theo lượt. Kiểm lại quyền từng bước, lưu và đọc lại ảnh đã che | Quan sát, mã bước và biên nhận kiểm hash cùng lượt |
 | Harness và Listener | Chấm dữ liệu đã kiểm. So với lần đã công bố. Xét quyền ghi độc lập | Bản xem trước hoặc lý do giữ. Nếu được phép, biên nhận Playwright và xác minh của QA |
@@ -315,6 +319,7 @@ Owner đã duyệt hợp đồng v1.0.0. Cần QA xác nhận bộ đọc và v�
 
 | Phiên bản | Ngày | Giờ VN | Người soạn | Thay đổi | Duyệt |
 |---|---|---|---|---|---|
+| v1.0.15 | 2026-12-17 | 19:50 | AlexChu | T4. Cho phép tra mã rồi kiểm giao diện cùng phân hệ. Lưu kết quả từng bước và chỉ cập nhật một lần cho mỗi phiên bản. |
 | v1.0.14 | 2026-12-17 | 19:02 | AlexChu | T3. Đăng ký hai công cụ QA từ mã, giữ nguyên quyền và giới hạn. |
 | v1.0.13 | 2026-12-17 | 18:34 | AlexChu | T1–T2. Dùng hướng dẫn theo bước và một danh mục đã kiểm. |
 | v1.0.12 | 2026-12-17 | 10:02 | Codex · AlexChu | Dùng process_case cho ba mẫu. Tách xác minh hiện trạng và kết luận tái hiện. | Chưa GO |

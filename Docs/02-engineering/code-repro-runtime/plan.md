@@ -1,13 +1,13 @@
 # GĐ2 · Từ yêu cầu Telegram đến ticket GitHub
 
-**v1.0.31 · 17/12/2026 19:02 ICT · AlexChu · Assistant lập kịch bản theo từng ticket**
+**v1.0.32 · 17/12/2026 19:50 ICT · AlexChu · Assistant lập kịch bản theo từng ticket**
 
 [Master](../../00-master/code-repro-runtime-noissue_master_261204_v1.0.0.md) · [Product](../../01-product/code-repro-runtime-noissue_product_261204_v1.0.0.md) · [Engineering](../code-repro-runtime-noissue_engineering_261213_v1.0.0.md) · [QA](../../03-qa/code-repro-runtime-noissue_qa_261213_v1.0.0.md) · [Tasks](../../04-tasks/code-repro-runtime-noissue_tasks_261213_v1.0.0.md)
 
 **GĐ1 phân loại và ghi issue. GĐ2 giao cho Assistant chọn công cụ. Listener lưu kết quả trên chính issue đó.**
 
 1. GĐ1 giữ quyết định, nội dung gốc, loại, chủ đề và biên nhận GitHub. Chỉ nhận `READY` hoặc `APPEND` hợp lệ. Giữ nguyên ngữ cảnh đề xuất tính năng khi GĐ1 ghi nhận `/feature`.
-2. Assistant gọi `code_repro(case_ref)` để tra cứu mã hoặc `process_case(case_ref)` để kiểm giao diện. Trong cùng lượt, Assistant chọn module, từ khóa và cách kiểm theo yêu cầu. Kho công cụ cung cấp bốn skill và các thao tác khả dụng. Listener ràng buộc yêu cầu với phiên bản và issue gốc.
+2. Assistant gọi `code_repro(case_ref)` để tra cứu mã hoặc `process_case(case_ref)` để kiểm giao diện. Assistant có thể tra mã, kiểm giao diện trực tiếp hoặc tra mã rồi kiểm giao diện trong cùng phân hệ. Tối đa hai công cụ cho một phiên bản yêu cầu. Assistant chọn module, từ khóa và cách kiểm theo yêu cầu. Kho công cụ cung cấp bốn skill và các thao tác khả dụng. Listener ràng buộc yêu cầu với phiên bản và issue gốc.
 3. Harness tra nguồn đã ghim, xác nhận dòng mã và thực hiện quan sát khi thích hợp. Bug, Task và Feedback đều có thể dùng Playwright và ảnh đã che. Nếu chỉ kiểm được nguồn, kết quả phải nêu phần chưa quan sát. Chỉ Bug có kết luận tái hiện khi đủ bằng chứng.
 4. Listener kiểm lại đúng issue trước khi lưu phần GĐ2 qua Playwright. Phiên QA đọc lại. Mất biên nhận thì chỉ đối soát, tránh lưu hai lần.
 
@@ -53,7 +53,7 @@ Tại mốc kiểm [`526ba7f`](https://github.com/SotaThao/Listener-ticket/commi
 | Thành phần | Quyết định và đầu ra |
 |---|---|
 | GĐ1 | Phân loại, chốt chủ đề và phiên bản, chuyển tin gốc, nguồn, kết quả kiểm mã và biên nhận issue khi có. Xử lý yêu cầu bổ sung thông tin theo quy tắc hiện hành. |
-| **Assistant** | Đọc nhu cầu đã phân loại, chọn lệnh phù hợp trong danh sách được cấp và truyền nguyên `case_ref`. Đến đây Assistant đã xong việc. |
+| **Assistant** | Đọc nhu cầu đã phân loại, chọn lệnh phù hợp trong danh sách được cấp và truyền nguyên `case_ref`. Sau tra mã, quyết định dừng hoặc kiểm giao diện. |
 | **Harness · AlexChu** | Đọc loại gốc, nạp skill theo nhu cầu, tìm căn cứ, lập mục tiêu, thực hiện bước kiểm được phép và trả kết quả theo mẫu. Chỉ chạy trình duyệt khi cần kiểm giao diện. |
 | Listener | Giữ tiến độ theo chủ đề, xác minh biên nhận và điều kiện công bố, điều phối Playwright cập nhật đúng issue, lưu kết quả đối soát cho Admin. |
 
@@ -109,7 +109,7 @@ Giữ mẫu `bug.md`, `task.md` và `feedback.md`. Trình bày một cột trên
 | Thành phần hiện có | Giữ lại | Thay đổi cần thực hiện |
 |---|---|---|
 | `rules_intake.py`, `rules_creation_flow.py`, `scenario_plans.py` | Quyết định GĐ1, nguồn tin và phiên bản | Cấp mã hồ sơ gắn với quyết định GĐ1, phạm vi và phiên bản. |
-| `code_repro.py`, `code_tools.py`, `bug_planner.py`, `gd2_worker.py` | Knowledge, CodeGraph, Git, kiểm SHA và ngân sách | Nối một lệnh QA với tra cứu và bộ sinh ca của Harness. Bỏ điều kiện phải chọn được ca có sẵn trong `_options` trên đường mới. |
+| `code_repro.py`, `code_tools.py`, `bug_planner.py`, `gd2_worker.py` | Knowledge, CodeGraph, Git, kiểm SHA và ngân sách | Nối lựa chọn QA với tra cứu và bộ sinh ca của Harness. Bỏ điều kiện phải chọn được ca có sẵn trong `_options` trên đường mới. |
 | `deploy/gd2/grant.py`, `listener/editor/capture.mjs`, `scenario_drill.py` | Kiểm quyền, trình duyệt cách ly, mốc chụp, đối chứng | Tách quyền truy cập khỏi kịch bản. Cung cấp thao tác dùng chung và trả quan sát sau từng bước. D2 là ca hồi quy. |
 | `runtime_evidence.py`, `gd2_publish.py`, `gd2_section.py`, `listener/editor/` | Kho ảnh, phiên ghi và đọc lại riêng, chống gửi trùng | Gắn phần tái hiện của đúng phiên bản với các bước và ảnh đã xác thực. |
 | `admin_journey.py` | Nhật ký lượt và Theo dõi batch | Hiển thị được bằng chứng gọi skill, công cụ, kết quả và lý do dừng. |
@@ -135,11 +135,11 @@ Gói triển khai chứa đoạn nghiệp vụ giữa hai mốc `gd2-business` t
 
 **Trạng thái và loại ticket là hai thông tin khác nhau.** `NEED_INFO` để GĐ1 hỏi phần thiếu, `MEDIA_ONLY` chờ nội dung, `HOLD` giữ chờ, `CHAT` theo quy tắc hội thoại. `ANALYZE`, `STATUS`, `APPEND_CLOSED`, `LIFECYCLE_QUESTION` và `RELATED` giữ xử lý của GĐ1, kể cả khi chế độ hiện tại đang chặn. Không tự mở lại issue. Chỉ gọi công cụ sau khi có quyết định đủ điều kiện. Lệnh `/question` theo R1. Với câu hỏi tự nhiên, dùng quyết định cuối của GĐ1 theo I1 và R8.
 
-**Assistant thấy gì?** Harness đưa hồ sơ đã xác thực, các module phù hợp, hướng dẫn, công cụ đọc và lựa chọn quan sát khả dụng. Lệnh chỉ mang mã hồ sơ. Trong cùng phản hồi, Assistant chọn số thứ tự module, từ khóa và số thứ tự thao tác. Giá trị 0 ở lựa chọn thao tác nghĩa là chỉ tra nguồn. Ví dụ minh họa dùng mã giả.
+**Assistant thấy gì?** Harness đưa hồ sơ đã xác thực, các module phù hợp, hướng dẫn, công cụ đọc và lựa chọn quan sát khả dụng. Lệnh chỉ mang mã hồ sơ. Trong cùng phản hồi, Assistant chọn số thứ tự module, từ khóa và số thứ tự thao tác. Ở bước đầu, giá trị 0 nghĩa là tra nguồn. Ví dụ minh họa dùng mã giả.
 
 ```json
 {
-  "name": "process_case",
+  "name": "code_repro",
   "arguments": {
     "case_ref": "case_0123456789abcdef0123456789abcdef"
   },
@@ -151,7 +151,11 @@ Gói triển khai chứa đoạn nghiệp vụ giữa hai mốc `gd2-business` t
 
 Assistant không tự truyền loại, yêu cầu đổi trạng thái, kịch bản, selector, tài khoản, phán quyết hoặc đích ghi. Harness kiểm thông tin từ mã hồ sơ, lựa chọn thành phần và trả kết quả. Listener tiếp tục xử lý sau khi lượt model đã kết thúc.
 
-**T3 · Đăng ký công cụ.** [Worker](../../../listener/src/tg_triage/gd2_assessment.py) lấy tên, mô tả và tham số từ các hàm đã đánh dấu. Assistant chỉ truyền mã lượt được giao. Listener đối chiếu biên nhận trước khi thực thi. Quyền đọc mã và quyền kiểm giao diện được kiểm riêng. Mỗi lượt vẫn chọn một công cụ.
+**T3 · Đăng ký công cụ.** [Worker](../../../listener/src/tg_triage/gd2_assessment.py) lấy tên, mô tả và tham số từ các hàm đã đánh dấu. Assistant chỉ truyền mã lượt được giao. Listener đối chiếu biên nhận trước khi thực thi. Quyền đọc mã và quyền kiểm giao diện được kiểm riêng.
+
+**T4 · Quyết định sau khi tra mã.** Dùng chung mã hồ sơ, loại, phiên bản yêu cầu và giới hạn 300 giây. Worker lưu lựa chọn trước khi thực thi và lưu kết quả tra mã đã xác minh trước khi hỏi tiếp. Nếu đủ căn cứ hoặc không có màn hình được cấp, kết thúc với đánh giá từ mã. Nếu tra mã thiếu chứng cứ, dừng và giữ lý do. Không suy ra kết luận trên giao diện từ mã nguồn.
+
+Khi có màn hình phù hợp, Assistant chọn dừng hoặc gọi `process_case` cho cùng phân hệ và từ khóa. `finish` là quyết định dừng. Hệ thống không cho tra mã lần hai. Sau khi chọn giao diện, Listener kiểm lại quyền rồi dùng luồng chụp và công bố hiện có. Khi phục hồi, đối chiếu phiên bản mã, tài liệu, vị trí trích dẫn và biên nhận. Không cấp lại thời gian hoặc gọi lại bước đã lưu. Chỉ cập nhật phần GĐ2 trên issue gốc một lần cho mỗi phiên bản. Nếu mất phản hồi sau khi lưu, chỉ đọc lại để đối soát.
 
 [Gói cài đặt](../../../listener/src/tg_triage/gd2_assets.sha256) giữ ba mã kiểm tra cho TG-34, vai trò và danh sách tệp kỹ năng. Giữ bộ kỹ năng từ skill-repo-vlink `40f5818` và Nexora `4d950c0`. Khi cập nhật, kiểm cả nội dung từng tệp và phần hướng dẫn được trích. Lượt thuộc gói khác giữ lại để đối soát. Khi khôi phục, dùng đúng cặp gói và tài liệu đã sao lưu.
 
@@ -202,7 +206,7 @@ Listener tiếp nhận cả ba loại từ GĐ1 khi máy chủ đã bật kho c�
 
 ### 8.6. Admin UI
 
-Dùng **Hành trình xử lý** chỉ đọc của T4.UI. Phân biệt kết quả lọc bằng code, đề xuất Assistant, quyết định GĐ1, kết quả trình duyệt và trạng thái công bố. Hiển thị lời gọi duy nhất của Assistant. Bên dưới, liệt kê từng bước của Harness, skill và phiên bản đã nạp, công cụ đã chạy, kết quả đã lọc, mã bằng chứng và lý do từ chối. Chỉ ghi quyết định kiểm chứng được, không lưu suy luận nội bộ hay thông tin đăng nhập. Phân quyền tại máy chủ. Không mở thêm màn hình hoặc nút gửi lại trong đợt này.
+Dùng **Hành trình xử lý** chỉ đọc của T4.UI. Phân biệt kết quả lọc bằng code, đề xuất Assistant, quyết định GĐ1, kết quả trình duyệt và trạng thái công bố. Hiển thị các công cụ Assistant đã chọn theo thứ tự. Bên dưới, liệt kê từng bước của Harness, skill và phiên bản đã nạp, công cụ đã chạy, kết quả đã lọc, mã bằng chứng và lý do từ chối. Chỉ ghi quyết định kiểm chứng được, không lưu suy luận nội bộ hay thông tin đăng nhập. Phân quyền tại máy chủ. Không mở thêm màn hình hoặc nút gửi lại trong đợt này.
 
 <a id="bug-e2e"></a>
 
@@ -254,12 +258,13 @@ Chọn bốn tin cùng chức năng như bảng đầu plan, gồm một Bug ngo
 [Danh mục tra cứu](../../04-tasks/code-repro-runtime-noissue_webapp-coverage_261214_v1.0.0.md) · [Bản lưu v1.0.20 gồm hồ sơ T1, T2, mẫu POS, review và quyết định trước đó](../../../.agent-tasks/evidence/gd2-service-supervisor-gw-01-20261215/handoff/Docs/02-engineering/code-repro-runtime/plan.md). Bản lưu nằm trong gói bàn giao trên `gw-01` và workspace. Giữ mã `noissue` cho đến khi có issue triển khai được xác nhận.
 
 <details>
-<summary>Lịch sử thay đổi · 1.0.0 đến 1.0.31</summary>
+<summary>Lịch sử thay đổi · 1.0.0 đến 1.0.32</summary>
 
 ### Changelog
 
 | Phiên bản | Ngày | Giờ Việt Nam | Người soạn | Nội dung |
 |---|---|---|---|---|
+| v1.0.32 | 17/12/2026 | 19:50 | AlexChu | T4. Cho phép tra mã rồi kiểm giao diện cùng phân hệ. Lưu kết quả từng bước và chỉ cập nhật một lần cho mỗi phiên bản. |
 | v1.0.31 | 17/12/2026 | 19:02 | AlexChu | T3. Sinh mô tả từ hàm đã đăng ký. Gói cài đặt xác minh tài liệu và bộ kỹ năng. |
 | v1.0.30 | 17/12/2026 | 18:34 | AlexChu | T1–T2. Dùng TG-34, hướng dẫn QA theo bước và một danh mục đã kiểm. |
 | v1.0.29 | 17/12/2026 | 17:42 | AlexChu | Chuyển kiểm mã sau khi ghi ticket sang GĐ2. |
