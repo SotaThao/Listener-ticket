@@ -107,6 +107,24 @@ def sync(folder):
 
 
 def browser(ticket, view):
+    slot = view.get("slot")
+    if slot is not None:
+        action = ticket.get("action") or {}
+        need(slot == "staff" and ticket.get("kind") == "gd2"
+             and isinstance(action, dict) and action.get("action") == "scenario"
+             and action.get("write") == "none"
+             and isinstance(action.get("check"), dict) and action["check"].get("state") == "visible"
+             and isinstance(action.get("steps"), list) and len(action["steps"]) >= 1
+             and all(isinstance(s, dict) and s.get("op") == "read" for s in action["steps"])
+             and view.get("captureMode") == "scenario" and view.get("endpoint") is None
+             and isinstance(view.get("identities"), dict)
+             and set(view["identities"]) == {"userprofile/me", "staff/profile"})
+        auth_state = "staff.json"
+    else:
+        if view.get("captureMode") == "scenario":
+            need(isinstance(view.get("identities"), dict)
+                 and set(view["identities"]) == {"userprofile/me", "merchant/business"})
+        auth_state = "nexora.json"
     argv = ["/opt/agentfleet/gd2/bin/bwrap", "--cap-drop", "ALL",
             "--unshare-user", "--disable-userns", "--uid", str(UIDS["gd2play"]),
             "--unshare-net", "--unshare-pid", "--unshare-ipc", "--clearenv",
@@ -120,8 +138,8 @@ def browser(ticket, view):
         argv += ["--ro-bind", path, path]
     for name in ("node", "node_modules", "browsers", "kit/capture.mjs"):
         argv += ["--ro-bind", str(ROOT / name), "/" + name]
-    for name in ("nexora.sock", "nexora.json"):
-        argv += ["--ro-bind", str(STATE / name), "/" + name]
+    argv += ["--ro-bind", str(STATE / "nexora.sock"), "/nexora.sock"]
+    argv += ["--ro-bind", str(STATE / auth_state), "/nexora.json"]
     payload = json.dumps(dict(deadline=ticket["deadline"], view=view)).encode()
     result = subprocess.run(argv + ["/node", "/kit/capture.mjs"], env={"PATH": "/usr/bin:/bin"},
                             input=payload, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,

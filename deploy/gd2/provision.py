@@ -51,6 +51,7 @@ ACTORS = ("tg-gd2-store.service", "tg-gd2-play.service")
 MAIN = "tg-gd2-worker.service"
 UNITS = (MAIN, *ACTORS, *SOCKETS, "tg-gd2-github-proxy.service", "tg-gd2-nexora-proxy.service")
 AUTH = {"qa.json": 994, "writer.json": 994, "nexora.json": 966}
+ALL_AUTH = {**AUTH, "staff.json": AUTH["nexora.json"]}
 PROFILE = "/etc/apparmor.d/tg-gd2-bwrap"
 AA_NAME = "tg-gd2-bwrap"
 AA_PROFILE = b"""abi <abi/4.0>,
@@ -197,6 +198,24 @@ def read_state(path):
     return value, payload
 
 
+def staff_payload(path, owner):
+    state, raw = read_state(path)
+    require(state["cookies"] == [] and len(state["origins"]) == 1 and
+            state["origins"][0].get("origin") == "https://nexoratouch.com", "invalid Staff origin")
+    items = state["origins"][0].get("localStorage")
+    require(type(items) is list and len(items) == 1 and type(items[0]) is dict and
+            items[0].get("name") == "nexora_v3_nexora_auth_tokens", "Staff token storage required")
+    try:
+        from tg_triage.gd2_transport import _pairs
+        tokens = json.loads(items[0]["value"], object_pairs_hook=_pairs)
+        require(type(tokens) is dict and set(tokens) <= {"accessToken", "refreshToken", "tokenType", "expiresIn"}
+                and all(isinstance(tokens.get(k), str) and tokens[k].strip() and tokens[k].encode() not in owner
+                        for k in ("accessToken", "refreshToken")), "expected a separate Staff login")
+    except (ValueError, TypeError, KeyError, UnicodeError):
+        raise Refuse("invalid Staff login") from None
+    return raw
+
+
 def check_state_files(qa, writer, nexora, actor):
     data, sessions = {}, []
     for name, path in (("qa.json", qa), ("writer.json", writer)):
@@ -284,7 +303,7 @@ def listener_mask(layout, *, remove=False):
         masks.append((logical, path, content))
     if remove:
         trusted(layout, STATE)
-        require(all(not os.path.lexists(layout.real(STATE + "/" + n)) for n in AUTH),
+        require(all(not os.path.lexists(layout.real(STATE + "/" + n)) for n in ALL_AUTH),
                 "keep Listener and Admin isolation until all GD2 state files are gone")
         for _, path, _ in masks:
             path.unlink(missing_ok=True)
@@ -709,10 +728,15 @@ def approval(layout, policy, actions, *, install=False):
 def install_state(layout, args):
     cfg = settings(layout, enabled=False)
     files = check_state_files(args.qa, args.writer, args.nexora, cfg.actor)
+    if getattr(args, "staff", None):
+        files["staff.json"] = staff_payload(args.staff, files["nexora.json"])
+    else:
+        require(not os.path.lexists(layout.real(STATE + "/staff.json")),
+                "clear old Staff state before installing without --staff")
     check_tmpfs(layout)
     check_listener_mask(layout)
     for name, payload in files.items():
-        write_file(layout, STATE + "/" + name, payload, 0o600, AUTH[name])
+        write_file(layout, STATE + "/" + name, payload, 0o600, ALL_AUTH[name])
 
 
 def readiness(layout):
@@ -728,7 +752,13 @@ def readiness(layout):
         info = path.lstat()
         require(info.st_uid == uid and stat.S_IMODE(info.st_mode) == 0o600, "bad state permissions: " + name)
         paths.append(path)
-    check_state_files(*paths, cfg.actor)
+    states = check_state_files(*paths, cfg.actor)
+    staff = layout.real(STATE + "/staff.json")
+    if os.path.lexists(staff):
+        info = staff.lstat()
+        require(info.st_uid == ALL_AUTH["staff.json"] and stat.S_IMODE(info.st_mode) == 0o600,
+                "bad state permissions: staff.json")
+        staff_payload(staff, states["nexora.json"])
 
 
 def start_actors(layout):
@@ -755,7 +785,7 @@ def stop():
 def clear_state(layout):
     trusted(layout, STATE)
     failed = []
-    for name in AUTH:
+    for name in ALL_AUTH:
         print("  remove", name)
         try:
             layout.real(STATE + "/" + name).unlink(missing_ok=True)
@@ -768,7 +798,7 @@ def status():
     for unit in UNITS:
         result = ctl("is-active", unit, check=False, capture_output=True)
         print(unit, result.stdout.strip() or "unknown")
-    for name in AUTH:
+    for name in ALL_AUTH:
         print(name, "present" if (Path(STATE) / name).is_file() else "absent")
 
 
@@ -851,6 +881,7 @@ def main(argv=None):
             cmd.add_argument("--policy", type=Path)
             cmd.add_argument("--actions", type=Path)
         elif name == "install-state":
+            cmd.add_argument("--staff", type=Path)
             for option in ("qa", "writer", "nexora"):
                 cmd.add_argument("--" + option, type=Path, required=True)
         elif name == "start":

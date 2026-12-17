@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
 import {test} from 'node:test'
 import {chromium} from 'playwright'
-import {measure, verifyD2Binding, denyD2Locally} from '../editor/capture.mjs'
+import {measure, verifyD2Binding, denyD2Locally, verifyStaff, allowedRead} from '../editor/capture.mjs'
 
 const path = '/dashboard/pos/settings/services'
 const url = 'https://nexoratouch.com' + path
@@ -92,4 +92,43 @@ test('D2 tolerates only locally aborted bootstrap traffic',()=>{
   assert.equal(check('api/v1/community/features','POST'),false)
   for(const p of ['merchant/services','merchant/staff','merchant/business','community/features/other',
       'authentication/refresh-token','community/delete']) assert.equal(check('api/v1/'+p),false)
+})
+
+test('Staff requires exactly the approved salon, active membership and Staff role', () => {
+  const businessId = '40000000-0000-4000-8000-000000000001'
+  const digest = createHash('sha256').update(JSON.stringify(businessId)).digest('hex')
+  const row = {businessId, role:0, linkStatus:1}
+  const verify = items => verifyStaff('staff/businesses',{items,totalCount:items.length},{},digest)
+  assert.equal(verify([row]), businessId)
+  for (const rows of [[],[row,row],[{...row,role:1}],[{...row,linkStatus:0}],
+    [{...row,businessId:businessId.replace(/1$/, '2')}]]) assert.throws(()=>verify(rows))
+  assert.throws(()=>verifyStaff('staff/businesses',{items:[row],totalCount:2},{},digest))
+  assert.throws(()=>verifyStaff('staff/businesses',{items:[row],totalCount:1},{}))
+  verifyStaff('staff/businesses',{items:[],totalCount:0},{})
+  const request = {status:'Active',businessRole:'Staff',businessId}
+  verifyStaff('staff/link-requests',{items:[request],totalCount:1},{},digest)
+  assert.throws(()=>verifyStaff('staff/link-requests',{items:[{...request,status:'Pending'}],totalCount:1},{},digest))
+})
+
+test('Staff calendar and work orders never accept another tenant or a ticket detail', () => {
+  const id = '50000000-0000-4000-8000-000000000001'
+  const view = {action:{module:'staff-work-orders-calendar'},slot:'staff',path:'/staff/calendar',
+    staffBusiness:createHash('sha256').update(JSON.stringify(id)).digest('hex'),
+    reads:['/api/v1/staff/pos/work-orders','/api/v1/staff/pos/work-orders/calendar']}
+  const base = 'https://api.nexoratouch.com/api/v1/staff/pos/'
+  const read = path => allowedRead(new URL(path,base),view)
+  const q = '?businessId='+id+'&date=2026-12-17'
+  assert.ok(read('work-orders/calendar'+q))
+  assert.ok(read('work-orders'+q+'&status=Waiting'))
+  assert.ok(read(id+'/schedule/today'))
+  assert.ok(read(id+'/schedule/calendar?from=2026-12-14&to=2026-12-20'))
+  for (const path of ['work-orders', 'work-orders/calendar?date=2026-12-17',
+    'work-orders'+q+'&businessId='+id, 'work-orders'+q+'&ticketId=99', 'work-orders/'+id,
+    'work-orders'+q.replace(id,id.replace(/1$/, '2')),id.replace(/1$/, '2')+'/schedule/today',
+    id+'/schedule/requests?staff=2','https://other.invalid/api/v1/staff/pos/work-orders'+q]) {
+    assert.equal(read(path),false)
+  }
+  delete view.staffBusiness
+  assert.equal(read('work-orders'+q),false)
+  assert.equal(read(id+'/schedule/today'),false)
 })

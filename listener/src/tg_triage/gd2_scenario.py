@@ -14,6 +14,32 @@ TAGS = "/api/v1/merchant/transaction-categories"
 _REDIRECTS = {"/dashboard/pos/services": "/dashboard/pos/settings/services",
               "/dashboard/pos/categories": "/dashboard/pos/settings/services?servicesTab=categories"}
 _SETUP = {CATEGORY: _REDIRECTS["/dashboard/pos/categories"], TAGS: "/dashboard/category-management"}
+STAFF_ROUTES = {
+    "staff-dashboard-home": {
+        "/staff": "/staff",
+    },
+    "staff-earnings-payments": {
+        "/staff/earnings": "/staff/earnings",
+        "/staff/tips": "/staff/tips",
+        "/staff/payments": "/staff/payments",
+        "/staff/transactions": "/staff/transactions",
+    },
+    "staff-salons": {
+        "/staff/salons": "/staff/salons",
+    },
+    "staff-work-orders-calendar": {
+        "/staff/calendar": "/staff/calendar",
+        "/staff/work-orders/:salonId?/:ticketId?": "/staff/work-orders",
+    },
+    "taxiq-staff": {
+        "/staff/taxiq": "/staff/taxiq",
+        "/staff/taxiq/deductions": "/staff/taxiq/deductions",
+        "/staff/taxiq/receipts": "/staff/taxiq/receipts",
+        "/staff/taxiq/logs": "/staff/taxiq/logs",
+        "/staff/taxiq/income": "/staff/taxiq/income",
+        "/staff/taxiq/payouts": "/staff/taxiq/payouts",
+    },
+}
 QA = re.compile(r"GD2 QA [A-Za-z0-9][A-Za-z0-9 -]{0,38}")
 LABEL = re.compile(r"[\w ,.'’()…&%+\-–—?]{1,80}")
 UNSAFE = re.compile(r"\b(?:delete|remove|send|pay|refund|transfer|checkout|submit|publish|save|confirm|"
@@ -52,6 +78,23 @@ def routes(module):
     return result
 
 
+def is_staff_module(name):
+    return name in STAFF_ROUTES
+
+
+def staff_routes(module):
+    """Exact read-only staff screens for the 5 allowed staff modules."""
+    allowed = STAFF_ROUTES.get(module.get("id"))
+    if not allowed:
+        return {}
+    result = {}
+    for index, template in enumerate(module["routes"], 1):
+        path = allowed.get(template)
+        if path:
+            result[index] = path
+    return result
+
+
 def writable(grant, name):
     path = grant["writes"].get(name, {}).get("path")
     if path not in (CATEGORY, TAGS) or path == TAGS and path not in grant.get("seeded", []):
@@ -73,7 +116,13 @@ def validate(action, grant):
     need(type(name) is str and re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,119}", name) and type(index) is int)
     module = grant["modules"][name]
     need(module["id"] == name)
-    path = routes(module)[index]
+    staff = is_staff_module(name)
+    if staff:
+        need(isinstance(grant.get("staff"), dict)
+             and set(grant["staff"]) == {"userprofile/me", "staff/profile"})
+        path = staff_routes(module)[index]
+    else:
+        path = routes(module)[index]
     params = action["params"]
     need(type(params) is dict and set(params) == set(re.findall(r":(tab|settingsTab|reportTab)\b", path)))
     for key, value in params.items():
@@ -98,6 +147,9 @@ def validate(action, grant):
     previous = action["previous"]
     need((write == "edit" and QA.fullmatch(label(previous)) and previous != steps[0]["value"])
          or (write != "edit" and previous == ""))
+    if staff:
+        need(write == "none" and check["state"] == "visible" and params == {} and previous == ""
+             and all(step["op"] == "read" for step in steps))
     return path
 
 
@@ -160,20 +212,41 @@ def requested(action, facts, case_ref):
 
 def view(grant, action):
     path = validate(action, grant)
-    module = grant["modules"][action["module"]]
+    name = action["module"]
+    module = grant["modules"][name]
     reads = [v[4:] for v in module["api_endpoints"] if v.startswith("GET /api/v1/")]
     if TAGS not in grant.get("seeded", []):
         reads = [p for p in reads if not p.startswith(TAGS)]
-    return dict(captureMode="scenario", action=action, scenario_sha=digest(action), path=path, reads=reads,
-                endpoint=writable(grant, action["module"]) if action["write"] != "none" else None,
-                identities=grant["identities"], documentSha=grant["documentSha"], static=grant["static"])
+    staff = is_staff_module(name)
+    payload = dict(
+        captureMode="scenario",
+        action=action,
+        scenario_sha=digest(action),
+        path=path,
+        reads=reads,
+        endpoint=None if staff else (writable(grant, name) if action["write"] != "none" else None),
+        identities=grant["staff"] if staff else grant["identities"],
+        documentSha=grant["documentSha"],
+        static=grant["static"],
+    )
+    if staff:
+        payload["slot"] = "staff"
+        if "staff_business" in grant:
+            pin = grant["staff_business"]
+            need(pin == grant["identities"]["merchant/business"])
+            payload["staffBusiness"] = pin["digest"]
+    return payload
 
 
 def measure(action, sample):
+    expected_role = "staff" if is_staff_module(action["module"]) else "owner"
     need(set(sample) == {"role", "action", "safe", "scenario_sha", "before", "after", "steps", "write"}
-         and sample["role"] == "owner" and sample["action"] == "scenario" and sample["safe"] is True
+         and sample["role"] == expected_role and sample["action"] == "scenario" and sample["safe"] is True
          and sample["scenario_sha"] == digest(action) and sample["write"] == action["write"]
          and sample["steps"] == [s["op"] for s in action["steps"]])
+    if expected_role == "staff":
+        need(action["write"] == "none" and action["check"]["state"] == "visible"
+             and all(step["op"] == "read" for step in action["steps"]))
     for frame in ("before", "after"):
         state = sample[frame]
         need(set(state) == {"ready", "subject"} and state["ready"] is True and type(state["subject"]) is bool)
@@ -189,7 +262,8 @@ def bug_verdict(action, measured):
 
 def description(plan, visible):
     action = plan["scenario"]
-    lines = [f'Module {action["module"]} · Webapp · vai chủ cửa hàng.']
+    role_text = "vai nhân viên" if is_staff_module(action["module"]) else "vai chủ cửa hàng"
+    lines = [f'Module {action["module"]} · Webapp · {role_text}.']
     if plan.get("source_path"):
         lines.append(f'Vị trí tham khảo — {plan["source_path"]} · dòng {plan["source_line"]} · Git {plan["source_sha"]}')
     labels = dict(read="Đọc", click="Chọn", tab="Mở thẻ", select="Chọn giá trị", fill="Nhập vào")
