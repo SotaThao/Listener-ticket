@@ -196,7 +196,8 @@ def plan(worker, conn, row, policy):
                                                  for pin in case["source_pins"].values()))
 
         def check():
-            _require(worker._fresh(conn, row, policy) and session.inspect_case() == case, "stale_case")
+            _require(worker.clock() < started + gd2_toolbox.LIMITS.run_seconds
+                     and worker._fresh(conn, row, policy) and session.inspect_case() == case, "stale_case")
 
         def checkpoint(receipt):
             nonlocal row
@@ -209,8 +210,8 @@ def plan(worker, conn, row, policy):
             row = worker.store.get(repo, number)
             _require(json.loads(row["intake"]) == binding, "stale_case")
 
-        check()
         started = binding.get("invocation", {}).get("started_at", worker.clock())
+        check()
         # At most initial selection, one followup decision and the terminal UI assessment.
         for _ in range(3):
             receipt = binding.get("invocation")

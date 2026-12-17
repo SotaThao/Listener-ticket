@@ -248,6 +248,79 @@ def _source_only(records):
                for key, text in records if key != "object")
 
 
+def _explore(classifier, box, session, case, check, context, modules):
+    """Return leads only. No action, authority or evidence can be issued by discovery."""
+    from .code_repro_turn import MAX_CALLS_PER_ROUND
+    goal = case["plan"]["objectives"][0]["id"]
+    reads = {s["name"] for s in case["reads"]}
+    if "find_modules" not in reads:
+        return []
+    names = ["find_modules", "finish"]
+    if {"search_code", "get_module"} <= reads:
+        names.append("search_code")
+    schema = dict(name=dict(type="string", enum=names), module=dict(type="integer"), query=dict(type="string"))
+    leads, seen, scopes = [], set(), {}
+    for _ in range(MAX_CALLS_PER_ROUND):
+        packet = dict(context, modules=modules, untrusted_leads=leads, available=names)
+        choice = _ask(classifier, box.prompt("discovery"), packet, schema, check)
+        name, index, query = choice["name"], choice["module"], choice["query"]
+        _require(name in names and type(index) is int and type(query) is str, "invalid_case_call")
+        if name == "finish":
+            break
+        _require(re.fullmatch(r"[\w][\w -]{1,63}", query) and redact_text(query) == query
+                 and not flagged(query), "invalid_case_call")
+        signature = (name, index, normalize_vi(query))
+        if signature in seen:
+            break
+        seen.add(signature)
+        if name == "find_modules":
+            _require(index == 0, "invalid_case_call")
+            rows = _read(session, check, goal, name, query=query, platform="both")
+            added = []
+            for target in ("fe_webapp", "fe_app", "be"):
+                if target not in case["source_pins"]:
+                    continue
+                for item in rows.get(target, []):
+                    if len(added) == 6 or len(modules) >= 15:
+                        break
+                    if any(m["target"] == target and m["id"] == item["id"] for m in modules):
+                        continue
+                    modules.append(dict(target=target, id=item["id"], name=item.get("name_vi", "")[:100]))
+                    added.append(len(modules))
+            leads.append(dict(name=name, query=query, added=added))
+            continue
+        _require(1 <= index <= len(modules), "invalid_case_call")
+        module = modules[index - 1]
+        target = module["target"]
+        if index not in scopes:
+            if len(scopes) == 2:
+                break  # Reserve the third CaseTools slot for the final assessment.
+            meta = _read(session, check, goal, "get_module", target=target, id=module["id"])["module"]
+            _require(meta["id"] == module["id"], "invalid_case_call")
+            _, scopes[index] = _scope(meta)
+        scope = scopes[index]
+        hits = _read(session, check, goal, name, target=target, query=query, prefix="", scope="modules")["hits"]
+        paths = []
+        for hit in hits:
+            path = hit["path"]
+            if scope.matches(path) and not is_denied(path) and path not in paths and redact_text(path) == path:
+                paths.append(path)
+                if len(paths) == 5:
+                    break
+        # Graph anchors are navigation metadata only, never a citation or another scope.
+        symbols = [a["object"] for a in case.get("graph_hints", {}).get(target, [])
+                   if a.get("path") in paths and isinstance(a.get("object"), str)
+                   and re.fullmatch(r"[A-Za-z]\w{1,63}", a["object"]) and redact_text(a["object"]) == a["object"]]
+        leads.append(dict(name=name, module=index, query=query, files=paths, symbols=symbols))
+    return leads
+
+
+def _scope(meta):
+    paths = [path for key in ("fe_paths", "be_paths", "native_paths", "controllers") for path in meta.get(key, ())]
+    return paths, PathMatcher(paths, ignore_case=False)
+
+
+
 def select_tool(classifier, box, binding, case, check, session, actions):
     """After source analysis, restrict followup to the same module or finish without another tool."""
     schemas = tool_schemas()
@@ -295,10 +368,21 @@ def select_tool(classifier, box, binding, case, check, session, actions):
         fields["query"]["enum"] = [prior["query"]]
         packet["query"] = prior["query"]
     system = box.prompt("followup" if prior else "initial", "scenario" if dynamic else "selection")
-    if dynamic:
-        request = _scenario_request(classifier, system, packet, fields, check)
-    else:
-        request = _ask(classifier, system, packet, fields, check)
+    ask = _scenario_request if dynamic else _ask
+    request = ask(classifier, system, packet, fields, check) if modules else None
+    if not prior and (request is None or
+                      (type(request["module"]) is int and request["module"] == 0
+                       and request["name"] == source["name"] and request["arguments"] == {"case_ref": ref}
+                       and type(request["action"]) is int and request["action"] == 0
+                       and (not dynamic or request["write"] == "none"))):
+        leads = _explore(classifier, box, session, case, check, context, modules)
+        if not leads or not modules:
+            return dict(blocked="module_unresolved")
+        options = (_scenarios(session, modules, actions, records) if dynamic else
+                   _options(session, modules, () if isinstance(actions, dict) else actions, binding["hints"]))
+        packet.update(options=options, untrusted_leads=leads)
+        request = ask(classifier, system, packet, fields, check)
+    _require(request is not None, "invalid_case_call")
     index, query, number = request["module"], request["query"], request["action"]
     expected = tool["name"] if number else ("finish" if prior else source["name"])
     _require(request["name"] == expected and request["arguments"] == {"case_ref": ref}
@@ -394,8 +478,7 @@ def _assess_module(session, classifier, box, binding, case, check):
     target, name = chosen["target"], chosen["id"]
     meta = _read(session, check, goal, "get_module", target=target, id=name)["module"]
     _require(meta["id"] == name and re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,119}", name))
-    paths = [path for key in ("fe_paths", "be_paths", "native_paths", "controllers") for path in meta.get(key, ())]
-    scope = PathMatcher(paths, ignore_case=False)
+    paths, scope = _scope(meta)
     dynamic = view and view["action"] == "scenario"
     if dynamic:
         _require(target == "fe_webapp" and name == view["module"] and meta["routes"])

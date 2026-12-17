@@ -128,7 +128,7 @@ def load():
                 raise ValueError("invalid QA section")
             sections[name] = body.strip()
         if not intro.strip() or not business or sections.keys() != {
-                "initial", "followup", "scenario", "selection", "assessment", "comparison", "source"}:
+                "discovery", "initial", "followup", "scenario", "selection", "assessment", "comparison", "source"}:
             raise ValueError("missing QA instructions")
         instructions = intro.strip() + "\n\n" + business
         digest = _digest([pins, tool_schemas(), _GUIDANCE, _FACTS, _REQUIRED, _UI_INTENTS, LIMITS])
