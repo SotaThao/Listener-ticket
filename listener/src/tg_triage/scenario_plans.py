@@ -98,7 +98,7 @@ _GOALS = {
                "Gắn thông tin mới với mục tiêu gốc và nêu mâu thuẫn còn lại."),
 }
 _FIELDS = {"bug": ("object", "observed", "expected"), "task": ("object", "work"),
-           "feedback": ("problem", "proposal")}
+           "feedback": ("object", "problem", "proposal")}
 
 
 def _fact(name, value, refs):

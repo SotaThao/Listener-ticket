@@ -232,14 +232,22 @@ def plan(worker, conn, row, policy):
                     checkpoint(receipt)
                     check()
             available, options = capabilities(worker, conn, row)
+            events = []
             try:
                 path = gd2_intake.folder(conn, row["topic_id"], number, binding["intent"])
                 selected = gd2_assessment.select_tool(worker.classifier, box, binding, case, check, session, options,
-                                                      folder=path, repo=repo)
+                                                      folder=path, repo=repo, events=events)
+                if events and selected:
+                    events.append(selected.get("blocked") or f"{selected['tool']} · {selected['module']['id']}")
             except ValueError as exc:
                 if str(exc) == "stale_case":
                     raise
+                if events:
+                    events.append("invalid_case_call")
                 return dict(blocked="invalid_case_call")
+            finally:
+                if events:
+                    gd2_intake.note_reads(path, repo, number, case["plan"], events)
             if selected is None:
                 checkpoint(dict(receipt, finished=True))
                 check()

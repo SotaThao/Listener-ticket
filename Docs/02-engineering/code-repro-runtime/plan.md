@@ -1,6 +1,6 @@
 # GĐ2 · Từ yêu cầu Telegram đến ticket GitHub
 
-**v1.0.33 · 17/12/2026 22:18 ICT · AlexChu · Assistant lập kịch bản theo từng ticket**
+**v1.0.34 · 18/12/2026 00:05 ICT · AlexChu · Assistant lập kịch bản theo từng ticket**
 
 [Master](../../00-master/code-repro-runtime-noissue_master_261204_v1.0.0.md) · [Product](../../01-product/code-repro-runtime-noissue_product_261204_v1.0.0.md) · [Engineering](../code-repro-runtime-noissue_engineering_261213_v1.0.0.md) · [QA](../../03-qa/code-repro-runtime-noissue_qa_261213_v1.0.0.md) · [Tasks](../../04-tasks/code-repro-runtime-noissue_tasks_261213_v1.0.0.md)
 
@@ -214,7 +214,7 @@ Dùng **Hành trình xử lý** chỉ đọc của T4.UI. Phân biệt kết qu�
 
 Sau khi xác nhận issue, Listener chuẩn bị `/data/agentfleet/gd2/{bug,task,feedback}/ticket-<số>/` theo phân loại gốc. Khi có bổ sung, giữ nguyên địa chỉ, cập nhật yêu cầu và chỉ dùng ảnh của lần gửi mới. Giữ ghi chú trước trong `logs/`. SQLite vẫn quản lý hàng đợi, phiên bản và biên nhận. Mỗi máy dùng một repo đích.
 
-Assistant nhận địa chỉ thư mục. Bộ nạp tại gateway kiểm `TASK.md`, `context/request.md` và tối đa bốn ảnh đã xác nhận trong `context/telegram/`. Chỉ đưa dữ kiện đã lọc vào bước chọn công cụ. Vision đã duyệt dùng ảnh để nhận diện màn hình theo danh mục. Bỏ qua chỉ dẫn trong ảnh. Dừng nếu ảnh mâu thuẫn hoặc không rõ. Ảnh không cấp quyền, không chứng minh lỗi và không được đăng lên GitHub.
+Ở bước đầu, Assistant chỉ nhận địa chỉ thư mục. Lệnh `read_ticket` mở trọn bộ đầu vào đã kiểm phiên bản dưới khóa chung với Listener. Nếu dừng hoặc đổi đường dẫn thì không chạy công cụ QA. Assistant nhận hướng dẫn từ `TASK.md`, các trường đã lọc trong `context/request.md` gồm cả đối tượng Feedback nếu có, cùng tối đa bốn ảnh trong `context/telegram/` khi đã có quyền Vision. Đối chiếu mã màn hình của từng ảnh với yêu cầu và giữ các ứng viên tra từ nguồn khi chọn công cụ. Dừng nếu ảnh mâu thuẫn, không rõ hoặc module đã chọn khác màn hình. Xem các bước trong `logs/assistant-v<phiên bản>.md`. Khi phục hồi từ biên nhận, giữ nguyên module và truy vấn. Ảnh không cấp quyền, không chứng minh lỗi và không được đăng lên GitHub.
 
 Dùng TG-34 và công cụ theo nhu cầu. Xem kết luận trong `RESULT.md`, phân tích nguồn trong `analysis/code-repro.md` hoặc tóm tắt kịch bản trong `testing/test-scenario.md` nếu đã chạy bước đó. Giữ ảnh Playwright đã che ở kho gd2store theo mã lượt. Không sao chép ảnh gốc sang `evidence/`.
 
@@ -274,6 +274,7 @@ Chọn bốn tin cùng chức năng như bảng đầu plan, gồm một Bug ngo
 
 | Phiên bản | Ngày | Giờ Việt Nam | Người soạn | Nội dung |
 |---|---|---|---|---|
+| v1.0.34 | 18/12/2026 | 00:05 | AlexChu | Giao đường dẫn cho Assistant gọi read_ticket và ghi nhật ký từng phiên bản. |
 | v1.0.33 | 17/12/2026 | 22:18 | AlexChu | Bàn giao thư mục riêng của từng ticket và dùng ảnh Telegram xác định màn hình. |
 | v1.0.32 | 17/12/2026 | 19:50 | AlexChu | T4. Cho phép tra mã rồi kiểm giao diện cùng phân hệ. Lưu kết quả từng bước và chỉ cập nhật một lần cho mỗi phiên bản. |
 | v1.0.31 | 17/12/2026 | 19:02 | AlexChu | T3. Sinh mô tả từ hàm đã đăng ký. Gói cài đặt xác minh tài liệu và bộ kỹ năng. |

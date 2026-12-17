@@ -315,6 +315,15 @@ def handoff(pipeline, topic, message, number=None):
 
 
 def read_ticket(path, repo, case):
+    """Bind the read to a single revision, including during an APPEND swap."""
+    _private(_HOME)
+    _private(path.parent)
+    _check(path.parent == _HOME / case["plan"]["intent"] and re.fullmatch(r"ticket-[1-9][0-9]*", path.name))
+    with _locked(path.parent):
+        return _read_inputs(path, repo, case)
+
+
+def _read_inputs(path, repo, case):
     """Open only the current ticket's input. Never follow paths supplied by the reporter or model."""
     from .attachments import sniff_extension
     from .assistant_local import MAX_IMAGE_BYTES
@@ -339,8 +348,26 @@ def read_ticket(path, repo, case):
         _check(file.suffix == "." + str(sniff_extension(file)) and 0 <= time.time() - file.stat().st_mtime < 7 * 86400)
         expected += f"- {file.name} · {hashlib.sha256(data).hexdigest()}\n"
         images.append(data)
-    _check(read(path / "TASK.md", 4096).decode() == expected)
-    return [line[2:].split(" — ", 1) for line in source.rstrip("\n").split("\n")], images
+    task = read(path / "TASK.md", 4096).decode()
+    _check(task == expected)
+    # Keep integrity metadata local. Only the QA instructions and verified request leave the reader.
+    return {"TASK.md": task.split("\n\n")[1], "context/request.md": source}, images
+
+
+def note_reads(path, repo, number, plan, events):
+    """Record only host-controlled steps, never reporter text, image data or model arguments."""
+    from .gd2_runbook import _atomic
+    _private(_HOME)
+    _private(path.parent)
+    with _locked(path.parent):
+        _private(path)
+        _private(path / "logs")
+        marker = path / "TASK.md"
+        _check(marker.is_file() and not marker.is_symlink()
+               and marker.read_text(encoding="utf8").startswith(_task(repo, number, plan)))
+        revision = plan["revision"]
+        _atomic(path / "logs" / f"assistant-v{revision}.md",
+                f"# Assistant · #{number} · v{revision}\n\n" + "".join(f"- {e}\n" for e in events))
 
 
 @contextmanager
