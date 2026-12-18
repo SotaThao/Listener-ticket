@@ -1,0 +1,191 @@
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { runCodexAgent } from './codex-agent.mjs'
+import { runFlashAgent } from './flash-agent.mjs'
+import { parseTaskMd, publishTicketResult } from './publish.mjs'
+
+const HERE = dirname(fileURLToPath(import.meta.url))
+const TICKETS_ROOT = process.env.GD2_TICKETS_ROOT || '/data/agentfleet/gd2'
+const STATE_FILE = process.env.GD2_STATE_FILE || '/var/lib/tg-gd2/native-state.json'
+const SECRETS_DIR = process.env.GD2_SECRETS_DIR || '/etc/tg-triage/secrets'
+const AGENT_MD = process.env.GD2_AGENT_MD || join(HERE, 'AGENT.md')
+const OWNER_SESSION = process.env.GD2_OWNER_SESSION || '/run/tg-gd2/native-owner.json'
+const STAFF_SESSION = process.env.GD2_STAFF_SESSION || '/run/tg-gd2/native-staff.json'
+const POLL_MS = Number(process.env.GD2_POLL_MS || 5000)
+
+function loadState(stateFile = STATE_FILE) {
+  if (!existsSync(stateFile)) return { done: {} }
+  try {
+    const parsed = JSON.parse(readFileSync(stateFile, 'utf8'))
+    return parsed && typeof parsed.done === 'object' ? parsed : { done: {} }
+  } catch {
+    return { done: {} }
+  }
+}
+
+function saveState(state, stateFile = STATE_FILE) {
+  mkdirSync(dirname(stateFile), { recursive: true })
+  const tmp = `${stateFile}.tmp.${process.pid}`
+  writeFileSync(tmp, JSON.stringify(state, null, 2) + '\n', { mode: 0o600 })
+  renameSync(tmp, stateFile)
+}
+
+function readModelRouting(secretsDir = SECRETS_DIR) {
+  const p = join(secretsDir, 'assistant-models')
+  if (existsSync(p)) {
+    try { return JSON.parse(readFileSync(p, 'utf8')) } catch {}
+  }
+  return {
+    primary: { connection: 'app_server', model: 'gpt-6.3-astra', effort: 'medium' },
+    fallback: { connection: 'deepseek', model: 'deepseek-flash', effort: null },
+  }
+}
+
+function readDeepSeekKey(secretsDir = SECRETS_DIR) {
+  if (process.env.DEEPSEEK_API_KEY) return process.env.DEEPSEEK_API_KEY
+  const p = join(secretsDir, 'model-key.json')
+  if (!existsSync(p)) return ''
+  try { return JSON.parse(readFileSync(p, 'utf8')).key || '' } catch { return '' }
+}
+
+function readGhToken(secretsDir = SECRETS_DIR) {
+  if (process.env.GH_TOKEN) return process.env.GH_TOKEN
+  const p = join(secretsDir, 'gh-token')
+  return existsSync(p) ? readFileSync(p, 'utf8').trim() : ''
+}
+
+export function discoverTickets(root = TICKETS_ROOT) {
+  const found = []
+  for (const kind of ['bug', 'task', 'feedback']) {
+    const dir = join(root, kind)
+    if (!existsSync(dir)) continue
+    for (const entry of readdirSync(dir).sort()) {
+      const ticketDir = join(dir, entry)
+      const taskFile = join(ticketDir, 'TASK.md')
+      if (!existsSync(taskFile)) continue
+      const task = parseTaskMd(readFileSync(taskFile, 'utf8'))
+      if (!task) continue
+      found.push({ key: `${kind}/${entry}`, ticketDir, task })
+    }
+  }
+  return found
+}
+
+function buildPrompt(ticketDir, task, agentMd = AGENT_MD) {
+  const guide = readFileSync(agentMd, 'utf8')
+  const taskMd = readFileSync(join(ticketDir, 'TASK.md'), 'utf8')
+  const reqPath = join(ticketDir, 'context', 'request.md')
+  const reqMd = existsSync(reqPath) ? readFileSync(reqPath, 'utf8') : ''
+  return [
+    guide,
+    '\n---\n# Ticket hiện tại',
+    `- **Thư mục:** \`${ticketDir}\``,
+    `- **Repo / Issue:** \`${task.repo}#${task.issueNumber}\` (${task.intent}, v${task.revision})`,
+    '\n## TASK.md\n' + taskMd.trim(),
+    reqMd ? '\n## context/request.md\n' + reqMd.trim() : '',
+    '\nHãy thực hiện kiểm chứng và ghi kết quả cuối vào `' + join(ticketDir, 'RESULT.md') + '`.',
+  ].join('\n')
+}
+
+export async function processTicket(item, opts = {}) {
+  const { ticketDir, task } = item
+  const prompt = buildPrompt(ticketDir, task, opts.agentMd || AGENT_MD)
+  const routing = opts.routing || readModelRouting(opts.secretsDir || SECRETS_DIR)
+  const ownerSession = opts.ownerSession ?? (existsSync(OWNER_SESSION) ? OWNER_SESSION : null)
+  const staffSession = opts.staffSession ?? (existsSync(STAFF_SESSION) ? STAFF_SESSION : null)
+  const proxyServer = opts.proxyServer ?? process.env.GD2_PROXY_SERVER ?? null
+
+  let runResult
+  const primaryConn = routing.primary?.connection
+  if (primaryConn === 'app_server' && !opts.forceFlash) {
+    try {
+      runResult = await runCodexAgent({
+        ticketDir,
+        prompt,
+        model: routing.primary?.model || 'gpt-6.3-astra',
+        effort: routing.primary?.effort || 'medium',
+        storageState: ownerSession,
+        proxyServer,
+        codexBin: opts.codexBin,
+        codexHome: opts.codexHome,
+      })
+    } catch (err) {
+      console.error(`[gd2-native] Codex failed (${err.message}), falling back to DeepSeek Flash`)
+      runResult = await runFlashAgent({
+        ticketDir,
+        prompt,
+        apiBase: opts.flashApiBase || process.env.GD2_FLASH_API_BASE || 'https://api.deepseek.com/v1',
+        apiKey: opts.flashApiKey ?? readDeepSeekKey(opts.secretsDir || SECRETS_DIR),
+        model: routing.fallback?.model || 'deepseek-flash',
+        ownerSession,
+        staffSession,
+        proxyServer,
+      })
+    }
+  } else {
+    runResult = await runFlashAgent({
+      ticketDir,
+      prompt,
+      apiBase: opts.flashApiBase || process.env.GD2_FLASH_API_BASE || 'https://api.deepseek.com/v1',
+      apiKey: opts.flashApiKey ?? readDeepSeekKey(opts.secretsDir || SECRETS_DIR),
+      model: routing.primary?.model || routing.fallback?.model || 'deepseek-flash',
+      ownerSession,
+      staffSession,
+      proxyServer,
+    })
+  }
+
+  let pub = { skipped: true, reason: 'no_publish' }
+  if (!opts.skipPublish) {
+    pub = await publishTicketResult({
+      ticketDir,
+      task,
+      ghToken: opts.ghToken ?? readGhToken(opts.secretsDir || SECRETS_DIR),
+      githubApiBase: opts.githubApiBase || process.env.GD2_GITHUB_API_BASE || 'https://api.github.com',
+      provider: `${runResult.provider}:${runResult.model}`,
+    })
+  }
+  return { runResult, publish: pub }
+}
+
+export async function sweepOnce(opts = {}) {
+  const stateFile = opts.stateFile || STATE_FILE
+  const state = loadState(stateFile)
+  const tickets = discoverTickets(opts.ticketsRoot || TICKETS_ROOT)
+  let processed = 0
+  for (const item of tickets) {
+    if (state.done[item.key] === item.task.revSha) continue
+    console.log(`[gd2-native] Processing ${item.key} (#${item.task.issueNumber} v${item.task.revision})`)
+    try {
+      const outcome = await processTicket(item, opts)
+      state.done[item.key] = item.task.revSha
+      saveState(state, stateFile)
+      processed++
+      console.log(`[gd2-native] Done ${item.key}: provider=${outcome.runResult.provider} publish=${JSON.stringify(outcome.publish)}`)
+    } catch (err) {
+      console.error(`[gd2-native] Error ${item.key}: ${err.message}`)
+    }
+  }
+  return processed
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  if (process.argv.includes('--seed-existing')) {
+    const state = loadState()
+    const tickets = discoverTickets()
+    for (const item of tickets) state.done[item.key] = item.task.revSha
+    saveState(state)
+    console.log(`[gd2-native] Seeded ${tickets.length} existing tickets into ${STATE_FILE}`)
+    process.exit(0)
+  }
+  if (process.argv.includes('--once')) {
+    await sweepOnce()
+    process.exit(0)
+  }
+  console.log(`[gd2-native] Python-free GD2 runner started (root=${TICKETS_ROOT}, poll=${POLL_MS}ms)`)
+  for (;;) {
+    await sweepOnce()
+    await new Promise(r => setTimeout(r, POLL_MS))
+  }
+}
