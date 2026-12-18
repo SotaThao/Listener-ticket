@@ -980,6 +980,22 @@ class LoopTools:
                                     self.case["plan"]["facts"], self.binding["case_ref"])
         except (AttributeError, IndexError, KeyError, TypeError, ValueError):
             raise ValueError("invalid_scenario") from None
+        return self.observed(index, view)
+
+    def screen(self, args):
+        """Resolve an assigned screen. No script or expected outcome is needed to open it."""
+        self.check()
+        _fields(args, "module route params")
+        index, route = args["module"], args["route"]
+        module = self._module(index)
+        _require(type(route) is int and module["target"] == "fe_webapp" and
+                 any(o["module"] == index and route in o["routes"] for o in self.options), "view_not_granted")
+        return dict(action="scenario", live=True, module=module["id"], route=route,
+                    params=args["params"], write="none", previous="")
+
+    def observed(self, index, view):
+        module = self._module(index)
+        _require(view["module"] == module["id"], "view_not_granted")
         receipt = self._receipt(index, "", view)
         if self._source and self._source["module"] == module:
             receipt.update(query=self._source["query"], assessment=self._source["assessment"])
@@ -1005,8 +1021,11 @@ def render(plan, intent, *, observation=None, links=None):
             subject = label(check["label"]).replace("&", "và")
             state = "hiển thị" if check["state"] == "visible" else "không hiển thị"
             role_label = "nhân viên" if is_staff_module(plan["module"]) else "chủ cửa hàng"
-            rows += [f"Ảnh hưởng cần kiểm tra — Khả năng tìm thấy mục “{subject}” trong {plan['module']}.",
-                     f"Tiêu chí nghiệm thu đề xuất — Sau các bước trên, mục “{subject}” {state} với vai {role_label}."]
+            if check["state"] == "cropped":
+                rows.append(f"Tiêu chí nghiệm thu đề xuất — Ảnh hiển thị đủ nội dung với vai {role_label}.")
+            else:
+                rows += [f"Ảnh hưởng cần kiểm tra — Khả năng tìm thấy mục “{subject}” trong {plan['module']}.",
+                         f"Tiêu chí nghiệm thu đề xuất — Sau các bước trên, mục “{subject}” {state} với vai {role_label}."]
         if plan["context"] == "feature_request":
             rows.append("Mức hỗ trợ đầy đủ của tính năng — Chưa xác minh.")
         before, after = links

@@ -316,7 +316,7 @@ After consulting relevant guidance, perform the requested check. Stop with finis
 
 
 def _loop(worker, session, binding, case, options, check, checkpoint, capture, folder, events, started,
-          *, observation=None):
+          *, observation=None, interact=None):
     """One job, one toolbox. Only the worker can turn a proposal into a durable effect."""
     import base64
     import time
@@ -352,7 +352,12 @@ def _loop(worker, session, binding, case, options, check, checkpoint, capture, f
     outcome = None
     opened = False
     calls = 0
-    prompt = box.prompt("loop", "scenario", "assessment")
+    prompt = box.prompt("loop", "assessment")
+    # Interactive page contents are authorized only for the assigned Astra session.
+    can_interact = bool(interact and choice.model == "gpt-6.3-astra")
+    screen = None
+    used_browser = bool(saved.get("used_browser"))
+    progress["used_browser"] = used_browser
     prompt += "\nAssigned handle: " + str(folder) + "\nIntent: " + binding["intent"]
     if observation:
         prompt += "\nResume review only. Call read_ticket, then finish after checking the observation."
@@ -362,7 +367,7 @@ def _loop(worker, session, binding, case, options, check, checkpoint, capture, f
         checkpoint(reading=progress)
 
     def dispatch(name, args):
-        nonlocal opened, outcome, observation
+        nonlocal opened, outcome, observation, screen, used_browser
         if name == "read_ticket":
             _require(not args, "folder_mismatch")
             opened = True
@@ -387,10 +392,39 @@ def _loop(worker, session, binding, case, options, check, checkpoint, capture, f
             return {"finished": True}
         _require(observation is None, "review_only")
         if name == "playwright":
-            source = args.pop("source", None)
-            if source is not None:
-                tools.source(source)
-            receipt, plan = tools.ui(args)
+            op = args.pop("op", None)
+            if op == "prepare":
+                # The separate write capability still needs the exact original
+                # authorization and an idempotency receipt. Never replay live UI.
+                _require(not used_browser and args.get("write") in ("create", "edit"), "qa_write_not_authorized")
+                _require(set(args) == {"module", "route", "params", "write", "name", "previous"},
+                         "qa_write_not_authorized")
+                label = args.pop("name")
+                args.update(steps=[dict(op="prepare", label="QA", value=label),
+                                   dict(op="read", label=label, value="")],
+                            check=dict(label=label, state="visible"))
+                receipt, plan = tools.ui(args)
+            else:
+                _require(can_interact and type(op) is str, "interactive_unavailable")
+                if op == "open":
+                    _require(not used_browser, "step_limit")
+                    source = args.pop("source", None)
+                    if source is not None:
+                        tools.source(source)
+                    action = tools.screen(args)
+                    opened_view = interact("open", action)
+                    screen = args["module"]
+                    used_browser = progress["used_browser"] = True
+                    events.append("playwright · open")
+                    return opened_view
+                _require(screen and op not in ("commit", "abort"), "open_required")
+                reply = interact(op, args)
+                events.append("playwright · " + (op if op in gd2_scenario.LIVE_OPS or op in
+                                                  ("snapshot", "check") else "invalid"))
+                if "proposal" not in reply:
+                    return reply
+                _require(op == "check", "invalid_response")
+                receipt, plan = tools.observed(screen, reply["proposal"])
             receipt.update(started_at=started, loop=True)
             if "assessment" in receipt:
                 receipt["source_digest"] = _source_digest(binding, receipt)
@@ -398,6 +432,7 @@ def _loop(worker, session, binding, case, options, check, checkpoint, capture, f
             observation = capture(receipt, plan)
             return dict(observation=observation)
         if name == "code_repro":
+            _require(not used_browser or len(progress["reads"]) < 1, "step_limit")
             # One UI slot or another source assessment may follow. Discovery reads are separate.
             _require(set(args) == {"module", "query"}, "invalid_query")
             signature = _digest([gd2_assessment._literal(args["query"]), tools._module(args["module"])])
@@ -423,7 +458,8 @@ def _loop(worker, session, binding, case, options, check, checkpoint, capture, f
                 raise
             safe = {"invalid_scenario", "module_unresolved", "view_not_granted", "invalid_query",
                     "invalid_guidance", "source_unavailable", "unproven_source", "read_ticket_first",
-                    "step_limit", "review_only", "unsafe_text", "qa_write_not_authorized"}
+                    "step_limit", "review_only", "unsafe_text", "qa_write_not_authorized",
+                    "interactive_unavailable", "open_required", "browser_unavailable"}
             reason = str(exc) if str(exc) in safe else "invalid_arguments"
             events.append(reason)
             value = dict(error=reason)
@@ -447,6 +483,8 @@ def _loop(worker, session, binding, case, options, check, checkpoint, capture, f
         if exc.kind != "rate_limited" or calls:
             raise
         events.append("rate_limited · deepseek-flash")
+        can_interact = False
+        prompt += "\nLive browser unavailable on fallback. Use authorized source tools or report blocked."
         tools.page_chars = 4096  # Flash includes the page in its smaller request budget.
         _flash_loop(worker, prompt, images, callback, lambda: outcome is not None, check)
     check()
@@ -550,37 +588,78 @@ def plan(worker, conn, row, policy):
             path = gd2_intake.folder(conn, row["topic_id"], number, binding["intent"])
             events = []
 
+            browser = base = ident = None
+
+            def interact(op, args):
+                nonlocal browser, base, ident
+                _require(available and worker._policy() == available
+                         and available["start"] <= worker.clock() < available["end"], "view_not_granted")
+                if op == "open":
+                    _require(browser is None, "step_limit")
+                    gd2_scenario.validate(args, available["dynamic"])
+                    reservation = worker._reserve(row, available, args)
+                    _require(reservation, "step_limit")
+                    ident, base = reservation[:2]
+                    browser = bug_actor.LiveBrowser(base)
+                _require(browser is not None, "open_required")
+                try:
+                    return browser.start() if op == "open" else browser.step(dict(args, op=op))
+                except (OSError, ValueError):
+                    browser.close()
+                    return dict(error="browser_unavailable")
+
             def capture(receipt, proposed):
                 nonlocal row, policy
                 _require(available and proposed.get("action") == "scenario", "view_not_granted")
-                _require(not worker._hourly_full() and not worker._budget_used(available), "step_limit")
+                live = receipt["view"].get("live") is True
+                if live:
+                    _require(browser is not None and worker._policy() == available and
+                             all(receipt["view"].get(k) == v for k, v in base["action"].items()), "stale_case")
+                else:
+                    _require(browser is None and not worker._hourly_full() and
+                             not worker._budget_used(available), "step_limit")
                 if receipt["view"]["write"] != "none":
                     gd2_scenario.original_request(conn, row["topic_id"], binding["revision"],
                                                  receipt["view"], binding["case_ref"])
                 receipt["policy"] = bug_actor.digest(available)
-                checkpoint(receipt)
-                policy = available
-                check()
-                worker.store.advance(repo, number, "queued", "planned", worker.clock(),
-                                     plan=json.dumps(proposed, sort_keys=True))
+                # Bind the exact actor log to its original reservation atomically.
+                # A crash can leave either a read-only session or a recoverable pair,
+                # never a plan that can be executed as a new browser script.
+                with worker.store.db:
+                    worker.store.db.execute("BEGIN IMMEDIATE")
+                    checkpoint(receipt)
+                    policy = available
+                    check()
+                    if live:
+                        sealed = dict(base, action=receipt["view"])
+                        changed = worker.store.db.execute("""UPDATE gd2_captures SET ticket=?
+                            WHERE id=? AND outcome IS NULL AND ticket=?""",
+                            (json.dumps(sealed, sort_keys=True), ident, json.dumps(base, sort_keys=True))).rowcount
+                        _require(changed == 1, "stale_case")
+                    worker.store.advance(repo, number, "queued", "planned", worker.clock(),
+                                         plan=json.dumps(proposed, sort_keys=True))
                 row = worker.store.get(repo, number)
                 check()
                 _require(row["state"] == "planned" and worker.store.begin(
                     repo, number, min(worker.cfg.max_attempts, 1 + gd2_toolbox.LIMITS.max_retries),
                     worker.clock()), "stale_case")
-                worker._capture(row, policy)
+                worker._capture(row, policy, browser=browser)
                 row = worker.store.get(repo, number)
                 check()
                 return _observation(worker, row)
 
             try:
                 answer = _loop(worker, session, binding, case, options, check, checkpoint, capture,
-                               path, events, started)
+                               path, events, started, interact=interact)
                 if row["state"] == "captured":
                     _review(worker, row, answer)
                     return None
                 return answer
             finally:
+                if browser is not None:
+                    browser.close()
+                    worker.store.db.execute("""UPDATE gd2_captures SET outcome='abandoned'
+                        WHERE id=? AND outcome IS NULL AND ticket=?""", (ident, json.dumps(base, sort_keys=True)))
                 if events and path:
                     gd2_intake.note_reads(path, repo, number, case["plan"], events, followup=bool(progress))
         # The saved receipt, including after a restart, determines the remaining budget.

@@ -1,9 +1,10 @@
-"""Run under gd2play or gd2store. One request per connection. No model or GitHub access."""
+"""Run under gd2play or gd2store. One ticket per connection. No model or GitHub access."""
 import base64
 import json
 import os
 from pathlib import Path
 import re
+from select import select
 import socket
 import subprocess
 import sys
@@ -20,6 +21,7 @@ VAULT = DATA / "pairs"
 UIDS = {"gd2play": 966, "gd2store": 967}
 LIMIT = 1 << 20
 UPLOAD_READ_SECONDS = 30
+CLAIMS = Path("/var/lib/gd2play/claims")
 
 
 def need(ok):
@@ -46,6 +48,58 @@ def exchange(service, packet):
         result = read_frame(sock, LIMIT, deadline=end)
         need(result.get("request") == digest(packet))
         return result
+
+
+def _live_end(ticket):
+    remaining = min(240, ticket["deadline"] - time.time())
+    need(remaining > 0)
+    return time.monotonic() + remaining
+
+
+class LiveBrowser:
+    """One authenticated actor connection per ticket. EOF abandons the browser."""
+
+    def __init__(self, ticket):
+        self.ticket = ticket
+        self.end = _live_end(ticket)
+        self.sock = None
+
+    def _call(self, packet):
+        need(self.sock is not None)
+        try:
+            send_frame(self.sock, packet, LIMIT, deadline=self.end)
+            result = read_frame(self.sock, LIMIT, deadline=self.end)
+            need(result.pop("request") == digest(packet))
+            return result
+        except Exception:
+            self.close()
+            raise
+
+    def start(self):
+        need(self.sock is None)
+        self.sock = socket.socket(socket.AF_UNIX)
+        try:
+            self.sock.settimeout(3)
+            self.sock.connect(str(socket_path("gd2play")))
+            need(peer(self.sock)[1] == UIDS["gd2play"])
+            return self._call(dict(op="open", ticket=self.ticket))
+        except Exception:
+            self.close()
+            raise
+
+    def step(self, command):
+        return self._call(dict(op="step", command=command))
+
+    def commit(self, ticket):
+        try:
+            return self._call(dict(op="commit", ticket=ticket))
+        finally:
+            self.close()
+
+    def close(self):
+        if self.sock is not None:
+            self.sock.close()
+            self.sock = None
 
 
 def checked(policy, ticket):
@@ -106,16 +160,17 @@ def sync(folder):
         os.close(fd)
 
 
-def browser(ticket, view):
+def _browser_argv(ticket, view, *, live=False):
+    need(bool((ticket.get("action") or {}).get("live")) == live)
     slot = view.get("slot")
     if slot is not None:
         action = ticket.get("action") or {}
         need(slot == "staff" and ticket.get("kind") == "gd2"
              and isinstance(action, dict) and action.get("action") == "scenario"
              and action.get("write") == "none"
-             and isinstance(action.get("check"), dict) and action["check"].get("state") == "visible"
-             and isinstance(action.get("steps"), list) and len(action["steps"]) >= 1
-             and all(isinstance(s, dict) and s.get("op") == "read" for s in action["steps"])
+             and (live or (isinstance(action.get("check"), dict) and action["check"].get("state") == "visible"
+                           and isinstance(action.get("steps"), list) and len(action["steps"]) >= 1
+                           and all(isinstance(s, dict) and s.get("op") == "read" for s in action["steps"])))
              and view.get("captureMode") == "scenario" and view.get("endpoint") is None
              and isinstance(view.get("identities"), dict)
              and set(view["identities"]) == {"userprofile/me", "staff/profile"})
@@ -140,8 +195,12 @@ def browser(ticket, view):
         argv += ["--ro-bind", str(ROOT / name), "/" + name]
     argv += ["--ro-bind", str(STATE / "nexora.sock"), "/nexora.sock"]
     argv += ["--ro-bind", str(STATE / auth_state), "/nexora.json"]
+    return argv + ["/node", "/kit/capture.mjs"] + (["--interactive"] if live else [])
+
+
+def browser(ticket, view):
     payload = json.dumps(dict(deadline=ticket["deadline"], view=view)).encode()
-    result = subprocess.run(argv + ["/node", "/kit/capture.mjs"], env={"PATH": "/usr/bin:/bin"},
+    result = subprocess.run(_browser_argv(ticket, view), env={"PATH": "/usr/bin:/bin"},
                             input=payload, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                             check=True, timeout=72)
     need(len(result.stdout) <= LIMIT)
@@ -176,20 +235,116 @@ def _run_browser(folder, ticket, view):
     return capture
 
 
+def _policy():
+    props = POLICY.lstat()
+    need(props.st_uid == 0 and not props.st_mode & 0o022 and POLICY.is_file()
+         and not POLICY.is_symlink() and props.st_size <= LIMIT)
+    return json.loads(POLICY.read_bytes(), object_pairs_hook=_pairs)
+
+
+def _line(channel, payload, end, *, watch=None):
+    """The sandbox receives only an actor-built view and one command per turn."""
+    data = json.dumps(payload, allow_nan=False, separators=(",", ":")).encode()
+    need(len(data) <= LIMIT)
+    remaining = end - time.monotonic()
+    need(remaining > 0)
+    channel.settimeout(remaining)
+    channel.sendall(data + b"\n")
+    reply = bytearray()
+    while len(reply) <= LIMIT:
+        remaining = end - time.monotonic()
+        need(remaining > 0)
+        if watch is not None:
+            # A disconnected Listener cannot drive another step. Don't keep
+            # Chromium alive until the deadline if it is still loading.
+            ready, _, _ = select([channel, watch], [], [], remaining)
+            need(channel in ready and watch not in ready)
+        channel.settimeout(remaining)
+        chunk = channel.recv(65536)
+        need(chunk)
+        reply.extend(chunk)
+        if b"\n" in chunk:
+            need(len(reply) <= LIMIT and reply.endswith(b"\n") and reply.count(b"\n") == 1)
+            result = json.loads(reply.decode(), object_pairs_hook=_pairs)
+            need(type(result) is dict)
+            return result
+    raise ValueError("bug_actor_denied")
+
+
+def _dialog(conn, channel, packet, policy, view, end):
+    from . import gd2_scenario as qa
+    ticket = packet["ticket"]
+    scope = ticket["action"]
+    payload = dict(deadline=ticket["deadline"], view=view)
+    allowed = qa.STAFF_LIVE_OPS if view.get("slot") == "staff" else qa.LIVE_OPS
+    for _ in range(48):
+        reply = (_line(channel, payload, end, watch=conn) if payload is not None
+                 else dict(error="denied_action"))
+        need(time.time() < ticket["deadline"] and digest(_policy()) == ticket["policy"])
+        if "proposal" in reply:
+            need(set(reply) == {"proposal"} and payload.get("op") == "check")
+            action = reply["proposal"]
+            sealed = dict(ticket, action=action)
+            checked(policy, sealed)
+            need(digest(action) == digest(dict(scope, steps=action["steps"], check=action["check"])))
+        else:
+            need(set(reply) in ({"snapshot"}, {"error"}, {"snapshot", "error"}))
+            if "error" in reply:
+                need(re.fullmatch(r"[a-z_]{1,48}", reply["error"]))
+        send_frame(conn, dict(reply, request=digest(packet)), LIMIT, deadline=end)
+        packet = read_frame(conn, LIMIT, deadline=end)
+        need(time.time() < ticket["deadline"] and digest(_policy()) == ticket["policy"])
+        if "proposal" in reply:
+            need(digest(packet) == digest(dict(op="commit", ticket=sealed)))
+            capture = _line(channel, dict(op="commit", scenario_sha=digest(action)), end)
+            checked(_policy(), sealed)
+            qa.measure(action, capture["sample"])
+            return packet, _store(sealed, capture)
+        need(set(packet) == {"op", "command"} and packet["op"] == "step")
+        payload = packet["command"]
+        if type(payload) is not dict or payload.get("op") not in (*allowed, "snapshot", "check"):
+            payload = None  # recoverable, never forward an unauthorized op to Node
+    raise ValueError("bug_actor_denied")
+
+
+def _interactive(conn, uid, packet, policy):
+    need(uid == 994 and set(packet) == {"ticket", "op"} and packet["op"] == "open")
+    ticket = packet["ticket"]
+    view = checked(policy, ticket)
+    need(ticket["action"].get("live") is True and "steps" not in ticket["action"])
+    end = _live_end(ticket)
+    argv = _browser_argv(ticket, view, live=True)
+    claim(CLAIMS, ticket, policy)
+    channel, child = socket.socketpair()
+    with channel, child, subprocess.Popen(argv, stdin=child, stdout=child, stderr=subprocess.DEVNULL,
+                                          env={"PATH": "/usr/bin:/bin"}) as proc:
+        child.close()
+        try:
+            return _dialog(conn, channel, packet, policy, view, end)
+        finally:
+            # Tear down bwrap's PID namespace even if the model leaves a turn unfinished.
+            if proc.poll() is None:
+                proc.kill()
+
+
+def _store(ticket, capture):
+    need(set(capture) == {"sample", "files", "frames"})
+    result = exchange("gd2store", dict(op="put", ticket=ticket, capture=capture))
+    need(result["files"] == capture["files"])
+    return dict(status="CAPTURED", files=result["files"], sample=capture["sample"])
+
+
 def handle(name, uid, packet, policy):
     ticket = packet["ticket"]
     view = checked(policy, ticket)
     op = packet["op"]
     if name == "gd2play":
         need(uid == 994 and ticket["kind"] == "gd2" and op == "capture" and set(packet) == {"ticket", "op"})
-        claims = Path("/var/lib/gd2play/claims")
-        claim(claims, ticket, policy)
-        capture = _run_browser(claims, ticket, view)
+        need(not ticket["action"].get("live"))  # A log is never an executable script.
+        claim(CLAIMS, ticket, policy)
+        capture = _run_browser(CLAIMS, ticket, view)
         checked(policy, ticket)
-        need(set(capture) == {"sample", "files", "frames"})
-        result = exchange("gd2store", dict(op="put", ticket=ticket, capture=capture))
-        need(result["files"] == capture["files"])
-        return dict(status="CAPTURED", files=result["files"], sample=capture["sample"])
+        return _store(ticket, capture)
 
     from . import bug_vault as vault
     need(name == "gd2store")
@@ -197,6 +352,9 @@ def handle(name, uid, packet, policy):
     if op == "put":
         need(uid == 966 and set(packet) == {"ticket", "op", "capture"})
         capture = packet["capture"]
+        if ticket["action"].get("live"):
+            from .gd2_scenario import measure
+            measure(ticket["action"], capture["sample"])
         meta = capture["files"]
         raw = {k: base64.b64decode(v, validate=True) for k, v in capture["frames"].items()}
         vault.validate(raw, meta)
@@ -244,11 +402,11 @@ def main(name):
                         uid = peer(conn)[1]
                         need(uid in ((994,) if name == "gd2play" else (994, 966)))
                         request = read_frame(conn, LIMIT, deadline=time.monotonic() + 3)
-                        props = POLICY.lstat()
-                        need(props.st_uid == 0 and not props.st_mode & 0o022 and POLICY.is_file()
-                             and not POLICY.is_symlink() and props.st_size <= 1 << 20)
-                        policy = json.loads(POLICY.read_bytes(), object_pairs_hook=_pairs)
-                        result = handle(name, uid, request, policy)
+                        policy = _policy()
+                        if name == "gd2play" and request["op"] == "open":
+                            request, result = _interactive(conn, uid, request, policy)
+                        else:
+                            result = handle(name, uid, request, policy)
                         send_frame(conn, dict(result, request=digest(request)), LIMIT, deadline=time.monotonic() + 3)
                     except Exception:
                         print("bug_actor_hold", file=sys.stderr, flush=True)

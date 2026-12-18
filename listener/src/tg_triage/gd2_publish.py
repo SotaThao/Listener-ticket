@@ -166,7 +166,7 @@ def _section(plan, verdict, links):
     if plan["action"] == "scenario":
         action = plan["scenario"]
         e.need(verdict in ("OBSERVED", "NOT_OBSERVED"))
-        visible = (verdict == "OBSERVED") == (action["check"]["state"] == "visible")
+        visible = (verdict == "OBSERVED") == (action["check"]["state"] != "absent")
         rows = [START, "## GĐ2 · Kiểm tra trên Webapp", ""] + gd2_scenario.description(plan, visible)
         before, after = links
         return "\n".join(rows + ["", f"![Trước]({before})", "", f"![Sau]({after})", "",

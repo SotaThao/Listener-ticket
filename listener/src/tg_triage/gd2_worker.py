@@ -234,6 +234,10 @@ class Gd2Store:
             ident = self.db.execute("""INSERT INTO gd2_captures(repo,issue_number,job,run,ticket,started_at)
                 VALUES(?,?,?,?,?,?)""", (repo, number, ticket["job"], ticket["run"],
                                           json.dumps(ticket, sort_keys=True), now)).lastrowid
+            if ticket["action"].get("live"):
+                # The browser has not observed anything yet. Charge the session now,
+                # but only journal an evidence request after it returns a receipt.
+                return ident, ticket, None, None
             journal = CaptureRun(self.db, self.path, ident, row, ticket)
             request = journal.capture()
         return ident, ticket, journal, request
@@ -523,6 +527,17 @@ class Gd2Worker:
             options = self._options(policy)
             if not policy["start"] <= now < policy["end"] or not options:
                 return
+        if row["state"] == "queued" and self.toolbox:
+            ident, prior = self.store.unfinished_capture(repo, number)
+            if prior and prior["action"].get("live") and "steps" not in prior["action"]:
+                # The disconnected actor never received a commit-capable ticket.
+                # Close its reservation, never re-run an interrupted browser session.
+                with self.store.db:
+                    self.store.db.execute("BEGIN IMMEDIATE")
+                    self.store.skip(repo, number, "browser_interrupted", now)
+                    self.store.db.execute("UPDATE gd2_captures SET outcome='abandoned' WHERE id=? AND outcome IS NULL",
+                                          (ident,))
+                return
         if not self._fresh(conn, row, policy):
             self.store.skip(repo, number, "stale_binding", now)
             return
@@ -639,12 +654,33 @@ class Gd2Worker:
             WHERE json_extract(ticket,'$.approval')=?""", (policy["approval"],)).fetchone()
         return used >= limit
 
-    def _capture(self, row, policy):
+    def _reserve(self, row, policy, action):
+        if self._budget_used(policy) or self._hourly_full():
+            return None
+        def make(claims):
+            return dict(approval=policy["approval"], policy=bug_actor.digest(policy),
+                        job=_digest([policy["approval"], row["repo"], row["issue_number"], claims]),
+                        run=secrets.token_hex(16), action=action, kind="gd2",
+                        deadline=min(int(self.clock()) + 240, policy["end"]))
+        return self.store.start_capture(row, make, self.clock())
+
+    def _capture(self, row, policy, *, browser=None):
         repo, number = row["repo"], row["issue_number"]
         plan = json.loads(row["plan"])
         action = plan.get("scenario") or {k: plan[k] for k in ("action", *_KEYS)}
         ident, prior = self.store.unfinished_capture(repo, number)
-        if prior is not None:
+        if action.get("live"):
+            # A sealed live receipt is never an executable plan. After a disconnect
+            # only read the exact pair back, even if the worker has retry budget left.
+            bug_actor.need(prior is not None and prior["action"] == action)
+            ticket = prior
+            journal = CaptureRun(self.store.db, self.store.path, ident, row, ticket)
+            if browser is None:
+                if not self._readback(row, ident, ticket, journal):
+                    raise ValueError("live_capture_unconfirmed")
+                return
+            request = journal.capture()
+        elif prior is not None:
             bug_actor.need(prior["action"] == action)
             journal = CaptureRun(self.store.db, self.store.path, ident, row, prior)
             if self._readback(row, ident, prior, journal):
@@ -654,17 +690,15 @@ class Gd2Worker:
                 # for reconciliation, even if the actor never reached the screenshots.
                 raise ValueError("qa_write_unconfirmed")
 
-        def make(claims):  # One job per (approval, repo, issue, start): bug_actor accepts each job id once.
-            return dict(approval=policy["approval"], policy=bug_actor.digest(policy),
-                        job=_digest([policy["approval"], repo, number, claims]), run=secrets.token_hex(16),
-                        action=action, kind="gd2", deadline=min(int(self.clock()) + 240, policy["end"]))
-
-        if self._budget_used(policy) or self._hourly_full():
-            return
-        ident, ticket, journal, request = self.store.start_capture(row, make, self.clock())
+        if not action.get("live"):
+            reserved = self._reserve(row, policy, action)
+            if reserved is None:
+                return
+            ident, ticket, journal, request = reserved
         try:
             with request as call:
-                capture = self.exchange("gd2play", dict(op="capture", ticket=ticket))
+                capture = (browser.commit(ticket) if browser is not None
+                           else self.exchange("gd2play", dict(op="capture", ticket=ticket)))
                 call.error = "invalid_response"
                 bug_actor.need(capture["status"] == "CAPTURED")
                 call.result["files_digest"] = bug_actor.digest(capture["files"])

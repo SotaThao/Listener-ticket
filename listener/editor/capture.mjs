@@ -1,4 +1,5 @@
 // One authenticated run under a root-pinned Webapp grant.
+import { createInterface } from 'node:readline'
 import { chromium } from 'playwright'
 import { createHash } from 'node:crypto'
 import { readFileSync, lstatSync } from 'node:fs'
@@ -441,7 +442,7 @@ async function target(page,step) {
 async function perform(page,step,el) {
   const {op,value} = step
   await el.scrollIntoViewIfNeeded({timeout:3500})
-  must(await el.count() === 1 && await el.isVisible())
+  must((!el.count || await el.count() === 1) && await el.isVisible())
   if (op === 'read') return
   must(await el.isEnabled() && await el.evaluate(n =>
     !n.closest('a, [contenteditable=true], [role=alertdialog], [type=submit], [type=password]') &&
@@ -490,12 +491,18 @@ async function masked(page,anchor,after,observe) {
       const x = Math.round(Math.max(0,Math.min(900,box.x+Math.min(240,box.width/2)-270)))
       const y = Math.round(Math.max(0,Math.min(innerHeight-360,box.y+Math.min(150,box.height/2)-180)))
       if (box.bottom <= y+18 || box.y >= y+342 || box.right <= x || box.x >= x+540) return null
-      return {selector:'html > '+path.join(' > '),clip:{x,y,width:540,height:360}}
+      const imageBox = el.localName === 'img' ? [box.x,box.y,box.width,box.height] : null
+      return {selector:'html > '+path.join(' > '),clip:{x,y,width:540,height:360},imageBox}
     })
     must(region)
     return {state,...region}
   }
-  const initial = await inspect(), {state,clip,selector} = initial
+  const initial = await inspect(), {state,clip,selector,imageBox} = initial
+  // Media stays hidden. Show only its measured outline on the second frame.
+  const imageOutline = after && imageBox ?
+    'body::after {content:""!important;display:block!important;position:fixed!important;z-index:2147483646!important;' +
+    'left:'+imageBox[0]+'px!important;top:'+imageBox[1]+'px!important;width:'+imageBox[2]+'px!important;' +
+    'height:'+imageBox[3]+'px!important;outline:3px solid #007ca8!important;pointer-events:none!important}' : ''
   const style = [
     '* {transition:none!important;animation:none!important;color:transparent!important; -webkit-text-fill-color:transparent!important; text-shadow:none!important; background-image:none!important; list-style:none!important; caret-color:transparent!important; mask-image:none!important;}',
     'img,svg,canvas,video,audio,object,embed,iframe,picture,input[type=image],input[type=file],[contenteditable],meter,progress {visibility:hidden!important}',
@@ -504,6 +511,7 @@ async function masked(page,anchor,after,observe) {
     'input:focus,textarea:focus,select:focus {outline:none!important;}',
     'html::before,html::after {content:""!important;visibility:visible!important;display:block!important;position:fixed!important;left:0!important;width:100vw!important;height:18px!important;background:#1b2a41!important;z-index:2147483647!important}',
     'html::before {top:' + clip.y + 'px!important} html::after {top:' + (clip.y+342) + 'px!important}',
+    imageOutline,
     after ? selector + ' {outline:3px solid #007ca8!important;outline-offset:2px!important}' : ''
   ].join('\n')
   // Geometrically cover text (including emoji), native controls and media even
@@ -540,10 +548,230 @@ async function masked(page,anchor,after,observe) {
   } finally { await shield.evaluate(item => item.remove()) }
 }
 
-export async function dynamicCapture(ctx,page,view,deadline,fetchRoute=(route,opts)=>route.fetch(opts)) {
+// Build a control vocabulary from the exact verified UI build, never a feed
+// response. QA names may also appear as text. No unverified field values or URLs cross this boundary.
+function controlNames() {
+  const names = new Set(), known = new Set(), words = new Set()
+  return {
+    add(bytes) {
+      for (const [,word] of bytes.toString().matchAll(/["'>]([^"'<>\\\r\n]{1,120})(?=["'<])/gu)) {
+        if (names.size >= 80000) break
+        const text = word.trim().replace(/\s+/g,' ')
+        names.add(text)
+        if (words.size < 80000 && /^[\p{L} .!?-]+$/u.test(text))
+          for (const token of text.toLowerCase().split(/[ .!?-]+/)) words.add(token)
+      }
+    },
+    remember(...values) {
+      for (const value of values)
+        if (typeof value === 'string' && value.length <= 120) known.add(value)
+    },
+    get(value,control=false) {
+      if (!value || /(?:password|passcode|\botp\b|token|session|bearer|secret|cookie|@|https?:|[?&]\w+=|\d{6}|[\w-]{32})/i.test(value)) return ''
+      if (known.has(value) || names.has(value) || qaName(value)) return value
+      // Composed controls often include a live count or two translated labels.
+      const parts = value.toLowerCase().split(/[ .,!?()–—-]+/u).filter(Boolean)
+      return control && parts.length && parts.every(part => words.has(part) || /^\d{1,4}$/.test(part)) ? value : ''
+    }
+  }
+}
+
+// ElementHandles pin the exact nodes shown to the agent. Never re-resolve
+// a stale ordinal to a potentially unrelated element after a re-render.
+function inspectControl(n) {
+  if (!n.isConnected) return null
+  const tag = n.localName
+  const role = n.getAttribute('role') || ({a:'link',img:'image',select:'combobox',textarea:'textbox',
+    input:n.type === 'search'?'searchbox':'textbox',button:'button'})[tag] || (/^h[1-6]$/.test(tag)?'heading':'text')
+  const title = (n.getAttribute('aria-label') || n.placeholder || (tag==='img'||tag==='select'?'':n.innerText) || '')
+    .trim().replace(/\s+/g,' ')
+  const box = n.getBoundingClientRect()
+  const info = {role,label:title.length<=120?title:'',box:[box.left,box.top,box.width,box.height].map(Math.round),
+    disabled:n.matches(':disabled,[aria-disabled=true]'),selected:n.matches('[aria-selected=true],[aria-checked=true],:checked')}
+  if (tag === 'select') {
+    info.options = Array.from(n.options).slice(0,32).map(o => o.label)
+    info.value = n.selectedOptions[0]?.label || ''
+  }
+  if (tag === 'input' || tag === 'textarea') {
+    const described = (n.getAttribute('aria-labelledby') || '').split(/\s+/)
+      .map(id=>document.getElementById(id)?.textContent)
+    const field = [n.id,n.name,n.autocomplete,n.type,n.placeholder,n.title,n.getAttribute('aria-label'),
+      ...described,...Array.from(n.labels || [],label=>label.textContent)].join(' ')
+    if (/password|passcode|pin|otp|one.time|verification|security.code|secret|session|token|phone|mail|payment|card|cvv|cvc|cc-|mật khẩu|xác thực/i.test(field)) return null
+    if (!/^\s*\d[\d\s-]*$/.test(n.value)) info.value = n.value
+  }
+  if (tag === 'img') {
+    const fit = getComputedStyle(n).objectFit, w = n.clientWidth, h = n.clientHeight
+    info.image = {width:n.naturalWidth,height:n.naturalHeight,fit,loaded:n.complete && n.naturalWidth>0,
+      cropped:null}
+    if (info.image.loaded && w && h && ['cover','contain','fill'].includes(fit)) {
+      const scale = Math.max(w/n.naturalWidth,h/n.naturalHeight)
+      info.image.cropped = fit === 'cover' && Math.max(n.naturalWidth*scale-w,n.naturalHeight*scale-h)>1
+    }
+  }
+  return info
+}
+
+async function interactive(page,action,channel,names,staff,ready,settle,complete) {
+  let sequence = 0, mark, pinned, held
+  const steps = [], refs = new Map()
+  const roles = new Set(['button','tab','menuitem','link','textbox','searchbox','combobox','image','img',
+    'heading','status','text','checkbox','radio','option','switch','slider','listbox'])
+  async function snapshot() {
+    await ready()
+    for (const row of refs.values()) if (row.el !== mark?.el && row.el !== mark?.anchor?.el)
+      await row.el.dispose()
+    refs.clear()
+    await held?.dispose()
+    held = await page.evaluateHandle(() => {
+      const found = []
+      for (const n of document.querySelectorAll('button,input,select,textarea,a,img,h1,h2,h3,h4,h5,h6,[role],label,[data-testid],p,span,div')) {
+        if (n.closest('[contenteditable=true],[aria-hidden=true],[type=password],[type=hidden],script,style,svg')) continue
+        if (n.matches('p,span,div') && !n.hasAttribute('role') &&
+            (n.children.length || !n.textContent.trim() || n.closest('button,a,[role],label'))) continue
+        const b = n.getBoundingClientRect()
+        if (b.width <= 0 || b.height <= 0 || b.right <= 0 || b.bottom <= 0 || b.x >= innerWidth ||
+            b.y >= innerHeight || getComputedStyle(n).visibility !== 'visible') continue
+        found.push(n)
+      }
+      return found.sort((a,b)=>Number(a.matches('div:not([role]),span:not([role]),p'))-
+        Number(b.matches('div:not([role]),span:not([role]),p'))).slice(0,160)
+    })
+    const controls = []
+    let bytes = 0
+    for (const handle of (await held.getProperties()).values()) {
+      const el = handle.asElement(), info = el && await el.evaluate(inspectControl)
+      const label = info && names.get(info.label,info.role!=='text')
+      if (!info || !roles.has(info.role) || (!label && info.role === 'text')) {
+        await handle.dispose()
+        continue
+      }
+      const ref = 'e'+(++sequence)
+      const item = {...info,label,ref}
+      if (info.options) item.options = info.options.map(value=>names.get(value,true)).filter(Boolean)
+      if (Object.hasOwn(info,'value')) item.value = names.get(info.value,!!info.options)
+      bytes += Buffer.byteLength(JSON.stringify(item))+1
+      if (bytes > 60000) {await handle.dispose(); continue}
+      refs.set(ref,{el,info,ref,tag:info.role+' '+sequence})
+      controls.push(item)
+    }
+    await ready()
+    return {controls,marked:mark?.ref || null,incomplete:!complete()}
+  }
+  const live = async entry => {
+    if (!entry || !await entry.el.isVisible()) return false
+    const now = await entry.el.evaluate(inspectControl)
+    return now && now.label === entry.info.label && now.role === entry.info.role && same(now.box,entry.info.box)
+  }
+  const record = (op,entry) => steps.push({op,label:entry?.tag || 'page',value:''})
+  const visible = async () => ({ready:true,subject:true})
+  const seal = async (entry,state) => {
+    const absent = state === 'absent'
+    must(state === 'visible' || (!staff && (absent || state === 'cropped')))
+    if (absent) must(entry === mark && mark.anchor && await live(mark.anchor) && names.get(mark.info.label,true) && mark.unique && complete())
+    else must(await live(entry))
+    const anchor = absent ? mark.anchor : entry
+    const observeState = async () => {
+      await ready()
+      let subject = true
+      if (absent) {
+        const named = await target(page,{op:'read',label:mark.info.label})
+        const count = await named.count()
+        must(count<=1 && complete())
+        subject = count === 1 || await mark.el.isVisible()
+      } else {
+        const now = await entry.el.evaluate(inspectControl)
+        must(now && now.role === entry.info.role && now.label === entry.info.label)
+        if (now.image) must(now.image.loaded)
+        if (state === 'cropped') {
+          must(typeof now.image?.cropped === 'boolean' && same(now.image,entry.info.image))
+          subject = now.image.cropped
+        }
+      }
+      return {ready:true,subject}
+    }
+    const after = await masked(page,anchor.el,true,observeState)
+    must(same(after.state,await observeState()) && await live(anchor))
+    const result = pair(action,mark.before,after)
+    const proposal = {...action,steps,check:{label:entry.tag,state}}
+    return {result,proposal}
+  }
+  let error
+  for (let i=0; i<48; i++) {
+    const snap = await snapshot()
+    channel.send(error ? {error,snapshot:snap} : {snapshot:snap})
+    const command = await channel.next()
+    await ready()
+    const {op,ref,value,state,ms,dy} = command
+    const entry = op === 'check' && state === 'absent' && mark && ref === mark.ref ? mark : refs.get(ref)
+    error = undefined
+    if (op === 'snapshot') continue
+    if (staff && !['mark','read','scroll','wait','check'].includes(op)) {error='denied_action';continue}
+    if (op === 'check' && !mark) {error='mark_required';continue}
+    if (op === 'check') {
+      let sealed
+      try { sealed = await seal(entry,state) }
+      catch { error='check_unavailable';continue }
+      channel.send({proposal:sealed.proposal})
+      const ack = await channel.next()
+      must(ack.op === 'commit' && /^[a-f0-9]{64}$/.test(ack.scenario_sha))
+      await ready()
+      Object.assign(sealed.result.sample,{scenario_sha:ack.scenario_sha,steps:steps.map(s=>s.op),write:'none'})
+      return sealed.result
+    }
+    if (op === 'wait' || op === 'scroll') {
+      if (op === 'wait' && Number.isSafeInteger(ms) && ms>=100 && ms<=5000) await page.waitForTimeout(ms)
+      else if (op === 'scroll' && Number.isSafeInteger(dy) && dy && Math.abs(dy)<=2000) {
+        await page.mouse.wheel(0,dy)
+        await settle()
+      } else {error='invalid_command';continue}
+      record(op)
+      continue
+    }
+    if (!await live(entry)) {error='stale_ref';continue}
+    const {el,info} = entry
+    try {
+      if (op === 'mark') {
+        const before = await masked(page,el,false,visible)
+        must(await live(entry))
+        const anchor = [...refs.values()].find(x=>x!==entry && x.info.role==='heading' && names.get(x.info.label))
+        const unique = !!info.label && await (await target(page,{op:'read',label:info.label})).count() === 1
+        mark = {...entry,before,anchor,unique}
+      } else if (op === 'read') {
+        await el.scrollIntoViewIfNeeded({timeout:3000})
+      } else {
+        const permitted = {click:['button','menuitem','checkbox','radio','switch'],tab:['tab'],
+          fill:['textbox','searchbox'],select:['combobox']}
+        const label = names.get(info.label,true)
+        if (!label || info.disabled || /\b(delete|remove|send|pay|refund|transfer|checkout|submit|publish|save|confirm|invite|export|download|permission|logout)\b/i.test(label)) {
+          error='denied_action';continue
+        }
+        if (op === 'hover') await el.hover({timeout:3000})
+        else if (op === 'press') {
+          must(['ArrowDown','ArrowUp','ArrowLeft','ArrowRight','Home','End','Escape','Tab'].includes(value) &&
+            await el.evaluate(n=>!n.closest('form,a,[contenteditable=true],[role=alertdialog],[type=password]')))
+          await el.press(value,{timeout:3000})
+        } else {
+          must(Object.hasOwn(permitted,op) && permitted[op].includes(info.role))
+          if (op === 'fill' || op === 'select') must(typeof value === 'string' && /^[\p{L}\p{M}\p{N} .,\-]{0,100}$/u.test(value))
+          await perform(page,{op,value},el)
+          if (op === 'fill' || op === 'select') names.remember(value)
+        }
+        await settle()
+      }
+      record(op,entry)
+    } catch { error='interaction_failed' }
+  }
+  throw Error()
+}
+
+export async function dynamicCapture(ctx,page,view,deadline,fetchRoute=(route,opts)=>route.fetch(opts),channel) {
   const {action} = view
   must(view.captureMode === 'scenario' && action.action === 'scenario' && /^[a-f0-9]{64}$/.test(view.scenario_sha) &&
-    action.steps.length > 0 && action.steps.length <= 8 && Number.isSafeInteger(deadline))
+    Number.isSafeInteger(deadline) && (channel ?
+      action.live === true && action.write === 'none' && !view.endpoint && !action.steps && !action.check :
+      !action.live && action.steps.length > 0 && action.steps.length <= 8))
+  const names = channel && controlNames()
   const active = () => Date.now() < deadline*1000 && ctx.pages().length === 1 && !page.isClosed()
   const local = (await ctx.storageState()).origins.find(item=>item.origin === web).localStorage
   const keys = local.filter(item => item.name === 'nexora_v3_nexora_auth_tokens')
@@ -575,9 +803,11 @@ export async function dynamicCapture(ctx,page,view,deadline,fetchRoute=(route,op
     await request('/api/v1/staff/businesses?PageNumber=1&PageSize=1'),view.identities,view.staffBusiness)
   if (staff) {
     must(personalPages.get(action.module)?.includes(view.path) && action.write === 'none' &&
-      action.check.state === 'visible' && action.steps.every(s=>s.op === 'read') && !view.endpoint)
+      (channel || action.check.state === 'visible' && action.steps.every(s=>s.op === 'read')) && !view.endpoint)
     for (const name of ['userprofile/me','staff/profile']) {
-      verifyStaff(name,await request('/api/v1/'+name),view.identities)
+      const profile = await request('/api/v1/'+name)
+      verifyStaff(name,profile,view.identities)
+      if (channel) names.remember(profile.fullName,profile.displayName,profile.firstName,profile.lastName)
     }
     salon = await membership()
   }
@@ -587,6 +817,7 @@ export async function dynamicCapture(ctx,page,view,deadline,fetchRoute=(route,op
     verifyD2Binding('userprofile/me',me,view.identities)
     business = await request('/api/v1/merchant/business')
     verifyD2Binding('merchant/business',business,view.identities)
+    if (channel) names.remember(me.fullName,me.displayName,me.firstName,me.lastName,business.name,business.businessName)
   }
   // Use only the account's verified business ID. Never follow a ticket-supplied detail link.
   const staffPath = salon && view.path === '/staff/work-orders' ? view.path + '/' + salon : view.path
@@ -657,7 +888,9 @@ export async function dynamicCapture(ctx,page,view,deadline,fetchRoute=(route,op
         else if (!staff && ['userprofile/me','merchant/business'].includes(name))
           verifyD2Binding(name,await response.json(),view.identities)
       } else {
-        must(sha(await response.body()) === (document?view.documentSha:view.static[u.href]))
+        const bytes = await response.body()
+        must(sha(bytes) === (document?view.documentSha:view.static[u.href]))
+        if (channel && (document || r.resourceType() === 'script')) names.add(bytes)
       }
       await route.fulfill({response})
     } catch {
@@ -706,6 +939,17 @@ export async function dynamicCapture(ctx,page,view,deadline,fetchRoute=(route,op
     must(atTarget() && await page.locator('body').evaluate(n=>!!n.innerText.trim()))
   }
   await open()
+  if (channel) {
+    const result = await interactive(page,action,channel,names,staff,ready,settle,()=>!incomplete)
+    await ready()
+    must(!spent)
+    if (staff) {
+      must(!incomplete && result.sample.after.subject && atTarget())
+      if (salon) must(await membership() === salon)
+      result.sample.role = 'staff'
+    }
+    return result
+  }
   const writing = action.write !== 'none'
   const first = writing ? page.locator('body') : await target(page,action.steps[0])
   const before = await masked(page,first,false,observe)
@@ -741,7 +985,18 @@ export async function dynamicCapture(ctx,page,view,deadline,fetchRoute=(route,op
 }
 
 async function run() {
-  const {deadline,view}=JSON.parse(readFileSync(0,'utf8'))
+  const input = process.argv[2] === '--interactive' && createInterface({input:process.stdin,crlfDelay:Infinity})
+  const lines = input && input[Symbol.asyncIterator]()
+  const channel = input && {
+    async next() {
+      const {value,done} = await lines.next()
+      must(!done && value.length <= 1048576)
+      return JSON.parse(value)
+    },
+    send(packet) { process.stdout.write(JSON.stringify(packet)+'\n') }
+  }
+  const {deadline,view}=channel ? await channel.next() : JSON.parse(readFileSync(0,'utf8'))
+  if (channel) must(view.captureMode === 'scenario')
   must(hostname()==='gw-01' && process.getuid()===966 && Object.keys(networkInterfaces()).every(k=>k==='lo'))
   const st=lstatSync('/nexora.json')
   must(st.isFile() && st.uid===966 && (st.mode&0o777)===0o600 && st.size<=1048576 && st.nlink===1)
@@ -768,7 +1023,9 @@ async function run() {
     const counters=new Map(), validated=new Set(), d2=view.captureMode==='services-d2'
     const page=await ctx.newPage()
     if(view.captureMode === 'scenario') {
-      process.stdout.write(JSON.stringify(await dynamicCapture(ctx,page,view,deadline)))
+      const result = await dynamicCapture(ctx,page,view,deadline,undefined,channel)
+      if (channel) channel.send(result)
+      else process.stdout.write(JSON.stringify(result))
       return
     }
     if(d2) must(view.path==='/dashboard/pos/settings/services' && same(view.reads,endpoints) &&
@@ -829,8 +1086,12 @@ async function run() {
     must(active())
     process.stdout.write(JSON.stringify(pair))
   } finally {
+    if (input) input.close()
     await browser?.close()
     relay.close()
   }
 }
-if(process.argv[1]==='/kit/capture.mjs')run().catch(()=>{process.exitCode=1})
+if (process.argv[1] === '/kit/capture.mjs') run().catch(() => {
+  if (process.argv[2] === '--interactive') process.stdin.destroy()
+  process.exitCode = 1
+})

@@ -7,6 +7,9 @@ from .bug_actor import digest, need
 
 
 OPS = ("read", "click", "tab", "fill", "select", "prepare")
+STAFF_LIVE_OPS = ("mark", "read", "scroll", "wait")
+LIVE_OPS = STAFF_LIVE_OPS + ("click", "tab", "hover", "select", "fill", "press")
+LIVE_SCOPE = {"action", "module", "live", "route", "params", "write", "previous"}
 FIELDS = {"route", "params", "steps", "check", "write", "previous"}
 CATEGORY = "/api/v1/merchant/categories"
 TAGS = "/api/v1/merchant/transaction-categories"
@@ -110,8 +113,26 @@ def preparation_routes(grant, name, matched):
     return [index for index, path in matched.items() if path == allowed]
 
 
+def _live_receipt(action, staff):
+    """Only actor-produced log metadata is durable. Never persist values or DOM text."""
+    steps, check = action["steps"], action["check"]
+    allowed = STAFF_LIVE_OPS if staff else LIVE_OPS
+    need(type(steps) is list and 1 <= len(steps) <= 48 and set(check) == {"label", "state"}
+         and check["state"] in (("visible",) if staff else ("visible", "absent", "cropped")))
+    for item in [*steps, check]:
+        need(re.fullmatch(r"[a-zA-Z][a-zA-Z -]{0,28}( [0-9]{1,5})?", label(item["label"])))
+    for step in steps:
+        need(set(step) == {"op", "label", "value"} and step["op"] in allowed and step["value"] == "")
+
+
 def validate(action, grant):
-    need(set(action) == FIELDS | {"action", "module"} and action["action"] == "scenario")
+    live = action.get("live") is True
+    need(action["action"] == "scenario")
+    if live:
+        need(set(action) in (LIVE_SCOPE, LIVE_SCOPE | {"steps", "check"})
+             and action["write"] == "none" and action["previous"] == "")
+    else:
+        need(set(action) == FIELDS | {"action", "module"})
     name, index = action["module"], action["route"]
     need(type(name) is str and re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,119}", name) and type(index) is int)
     module = grant["modules"][name]
@@ -129,6 +150,10 @@ def validate(action, grant):
         need(type(value) is str and re.fullmatch(r"[a-z][a-z-]{0,35}", value)
              and not UNSAFE.search(folded(value)))
         path = path.replace(":" + key, value)
+    if live:
+        if "steps" in action:
+            _live_receipt(action, staff)
+        return path
     steps, check, write = action["steps"], action["check"], action["write"]
     need(type(steps) is list and 1 <= len(steps) <= 8 and set(check) == {"label", "state"}
          and check["state"] in ("visible", "absent") and write in ("none", "create", "edit"))
@@ -244,7 +269,10 @@ def measure(action, sample):
          and sample["role"] == expected_role and sample["action"] == "scenario" and sample["safe"] is True
          and sample["scenario_sha"] == digest(action) and sample["write"] == action["write"]
          and sample["steps"] == [s["op"] for s in action["steps"]])
-    if expected_role == "staff":
+    if action.get("live") is True:
+        need(action["write"] == "none")
+        _live_receipt(action, expected_role == "staff")
+    elif expected_role == "staff":
         need(action["write"] == "none" and action["check"]["state"] == "visible"
              and all(step["op"] == "read" for step in action["steps"]))
     for frame in ("before", "after"):
@@ -267,6 +295,7 @@ def description(plan, visible):
     if plan.get("source_path"):
         lines.append(f'Vị trí tham khảo — {plan["source_path"]} · dòng {plan["source_line"]} · Git {plan["source_sha"]}')
     labels = dict(read="Đọc", click="Chọn", tab="Mở thẻ", select="Chọn giá trị", fill="Nhập vào")
+    labels.update(mark="Đánh dấu", scroll="Cuộn", wait="Chờ", hover="Trỏ vào", press="Dùng phím tại")
     for index, step in enumerate(action["steps"], 1):
         op = step["op"]
         if op == "prepare":
@@ -274,11 +303,14 @@ def description(plan, visible):
             text = verb + " một danh mục QA qua API và đọc lại theo mã bản ghi."
         else:
             text = f'{labels[op]} “{label(step["label"])}”'
-            if op == "select":
+            if op == "select" and not action.get("live"):
                 text += f' — “{label(step["value"])}”'
         lines.append(f"{index}. {text}")
     actual = "hiển thị" if visible else "không hiển thị"
     expected = "hiển thị" if action["check"]["state"] == "visible" else "không hiển thị"
+    if action["check"]["state"] == "cropped":
+        expected = "bị cắt trong khung ảnh"
+        actual = "bị cắt trong khung ảnh" if visible else "không bị cắt trong khung ảnh"
     lines += ["", f'Trạng thái cần đối chiếu — “{label(action["check"]["label"])}” {expected}.',
               f"Quan sát sau các bước trên — mục này {actual} trên màn hình đang kiểm tra.",
               "Ảnh đã che thông tin riêng tư. Kết quả chỉ áp dụng cho các bước trên."]

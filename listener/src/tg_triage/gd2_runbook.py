@@ -100,16 +100,19 @@ class CaptureRun:
         self.role = "owner"
         self.steps = {}
         if self.action == "scenario":
-            from .gd2_scenario import OPS, is_staff_module
+            from .gd2_scenario import OPS, LIVE_OPS, STAFF_LIVE_OPS, is_staff_module
             scenario = ticket["action"]
             operations = [step["op"] for step in scenario["steps"]]
-            if (not all(item in OPS for item in operations) or scenario["write"] not in ("none", "create", "edit")
-                    or scenario["check"]["state"] not in ("visible", "absent")
+            live = scenario.get("live") is True
+            allowed = LIVE_OPS if live else OPS
+            states = ("visible", "absent", "cropped") if live else ("visible", "absent")
+            if (not all(item in allowed for item in operations) or scenario["write"] not in ("none", "create", "edit")
+                    or scenario["check"]["state"] not in states
                     or not re.fullmatch(r"[a-z0-9_-]{1,120}", scenario["module"])):
                 raise RunbookError()
             if is_staff_module(scenario["module"]):
                 if (scenario["write"] != "none" or scenario["check"]["state"] != "visible"
-                        or not operations or not all(item == "read" for item in operations)):
+                        or not operations or not all(item in (STAFF_LIVE_OPS if live else ("read",)) for item in operations)):
                     raise RunbookError()
                 self.role = "staff"
             self.steps = dict(module=scenario["module"], operations=operations, write=scenario["write"],
@@ -262,7 +265,9 @@ class CaptureRun:
             visible = observation == "visible" if observation else verdict == "OBSERVED"
             if verdict and self.steps.get("check") == "absent":
                 visible = not visible
-            if self.steps:
+            if self.steps.get("check") == "cropped":
+                lines.append("Sau thao tác, ảnh " + ("bị cắt." if visible else "không bị cắt."))
+            elif self.steps:
                 lines.append("Sau thao tác, đối tượng " + ("hiển thị." if visible else "không hiển thị."))
             else:
                 lines.append("Sau thao tác, đối tượng " + ("vẫn hiển thị." if visible else "đã ẩn."))
