@@ -6,7 +6,7 @@ area: platform
 owner: AlexChu
 created: 2026-12-13
 updated: 2026-12-17
-version: "1.0.15"
+version: "1.0.16"
 review: workflow_revision
 revision_scope: "Một luồng theo ba loại ticket GĐ1 và ngữ cảnh Feature · NO-GO"
 approved_baseline: "1.0.0"
@@ -16,13 +16,13 @@ approved_by: AlexChu
 
 # QA GĐ2 · Nghiệm thu quy trình theo phân loại
 
-**noissue · v1.0.15 · 2026-12-17 10:02 ICT · AlexChu · Chưa nghiệm thu luồng chung · NO-GO**
+**noissue · v1.0.16 · 2026-12-17 19:50 ICT · AlexChu · Chưa nghiệm thu luồng chung · NO-GO**
 
 [Master](../00-master/code-repro-runtime-noissue_master_261204_v1.0.0.md) · [Product](../01-product/code-repro-runtime-noissue_product_261204_v1.0.0.md) · [Engineering](../02-engineering/code-repro-runtime-noissue_engineering_261213_v1.0.0.md) · [Tasks](../04-tasks/code-repro-runtime-noissue_tasks_261213_v1.0.0.md) · [Plan chi tiết](../02-engineering/code-repro-runtime/plan.md)
 
 Bản thử quy trình dùng chung đối chiếu Listener `526ba7f` trên `gw-01`. Các kết quả thử trước đây giữ nguyên phạm vi đã ghi.
 
-> **Mọi loại ticket GĐ1 dùng chung một luồng.** Với `READY` và `APPEND` hợp lệ, Assistant chỉ xác định nhu cầu và gọi `process_case(case_ref)`. Harness kiểm theo loại gốc gồm Bug, Task và Feedback. Đề xuất `/feature` giữ ngữ cảnh tính năng trong Feedback. Chỉ Bug có kết luận tái hiện. [Tiêu chí Plan §10](../02-engineering/code-repro-runtime/plan.md#accept-bug).
+> **Mọi loại ticket GĐ1 dùng chung một luồng.** Với `READY` và `APPEND` hợp lệ, Assistant có thể tra mã, kiểm giao diện trực tiếp hoặc tra mã rồi kiểm giao diện trong cùng phân hệ. Tối đa hai công cụ cho một phiên bản yêu cầu. Harness kiểm theo loại gốc gồm Bug, Task và Feedback. Đề xuất `/feature` giữ ngữ cảnh tính năng trong Feedback. Chỉ Bug có kết luận tái hiện. [Tiêu chí Plan §10](../02-engineering/code-repro-runtime/plan.md#accept-bug).
 
 ## 1. Kết luận kiểm thử tại ngày 13/12/2026
 
@@ -356,7 +356,7 @@ Kiểm [bộ 56 ca](../../.agent-tasks/evidence/gd2-service-supervisor-gw-01-202
 **P0 · L2 · D**
 
 - **Điều kiện và thao tác** — Trên cùng màn hình, đưa lần lượt Bug hợp lệ, task, feedback và đề xuất `/feature` qua GĐ1. Thử cả đề xuất mà GĐ1 kết luận là task và trường hợp trợ lý gợi ý Bug nhưng quyết định cuối khác.
-- **Mong đợi** — Mỗi hồ sơ hợp lệ gọi `process_case` một lần bằng `case_ref`. Đúng ba mẫu. Feature giữ ngữ cảnh trong Feedback. Chỉ Bug có `verdict`. Thử riêng Feedback chỉ có vấn đề và chỉ có đề xuất. Task không tự sửa sản phẩm. Không đòi có v1 trước khi nhận việc.
+- **Mong đợi** — Mỗi hồ sơ dùng cùng mã lượt cho tối đa hai công cụ. Thử tra mã rồi dừng, kiểm giao diện trực tiếp và tra mã rồi kiểm giao diện. Ngắt ở từng bước và kiểm không lặp bước đã lưu. Đổi phiên bản, quyền hoặc trích dẫn phải chặn thao tác cũ. Mất phản hồi khi lưu chỉ được đọc lại. Đúng ba mẫu. Feature giữ ngữ cảnh trong Feedback. Chỉ Bug có `verdict`. Thử riêng Feedback chỉ có vấn đề và chỉ có đề xuất. Task không tự sửa sản phẩm. Không đòi có v1 trước khi nhận việc.
 - **Bằng chứng** — Quyết định cuối có nguồn, thời điểm lập kế hoạch, số việc GĐ2, lượt trình duyệt Nexora và số lần ghi theo chủ đề.
 
 ### TC-28 · Nhiều mục tiêu và nhiều chủ đề
@@ -482,6 +482,7 @@ Owner đã duyệt kế hoạch QA v1.0.0. QA và Lead còn kiểm kết quả t
 
 | Phiên bản | Ngày | Giờ VN | Người soạn | Thay đổi | Duyệt |
 |---|---|---|---|---|---|
+| v1.0.16 | 2026-12-17 | 19:50 | AlexChu | T4. Cho phép tra mã rồi kiểm giao diện cùng phân hệ. Lưu kết quả từng bước và chỉ cập nhật một lần cho mỗi phiên bản. | Chờ nghiệm thu |
 | v1.0.15 | 2026-12-17 | 10:02 | Codex · AlexChu | Kiểm Task, Feedback, Feature và Bug cùng qua một lệnh, gồm APPEND và trạng thái ngoài bàn giao. | Chưa GO |
 | v1.0.14 | 2026-12-15 | 13:02 | Codex · AlexChu | Ghi kết quả 20 ca cách ly, 26 lần phát lại và giới hạn của bộ giả lập. | Chưa GO |
 | v1.0.13 | 2026-12-15 | 12:25 | Codex · AlexChu | Nghiệm thu một Bug xuyên suốt, thử phát lại và đối soát. Ngoài Bug chỉ kiểm đường GĐ1. | Chưa GO |

@@ -98,7 +98,7 @@ _GOALS = {
                "Gắn thông tin mới với mục tiêu gốc và nêu mâu thuẫn còn lại."),
 }
 _FIELDS = {"bug": ("object", "observed", "expected"), "task": ("object", "work"),
-           "feedback": ("problem", "proposal")}
+           "feedback": ("object", "problem", "proposal")}
 
 
 def _fact(name, value, refs):
@@ -136,6 +136,10 @@ def intake_binding(conn, topic_id, decision, source_key):
         return None
     binding, facts = _ready_inputs(conn, topic_id, decision, source_key)
     if not any(f["name"] in _GOALS for f in facts):
+        from . import gd2_toolbox
+        from .assistant_contract import docs_only_enabled
+        if facts and docs_only_enabled() and gd2_toolbox.configured():
+            return compose_plan(topic_id, None, 1, decision.intent, facts, intake_ref=binding)
         return None
     return compose_plan(topic_id, None, 1, decision.intent, facts, intake_ref=binding)
 
@@ -186,6 +190,10 @@ def compose_plan(topic_id, decision_id, revision, intent, facts, *, intake_ref, 
                 "completion_criteria": "Dẫn vị trí mã liên quan hoặc ghi rõ giới hạn tra cứu.",
                 "required_tools": ["search_source"], "result_kind": "source_evidence", "status": "planned",
             })
+    if facts and not plan["objectives"]:
+        # Keep a stable reference for the QA tools without inventing a missing fact.
+        plan["objectives"].append(dict(id="O1", text="Đối chiếu yêu cầu đã ghi nhận",
+                                       basis_refs=sources, fact_refs=[f["id"] for f in facts]))
     if previous_digest is not None:
         plan.update(previous_digest=previous_digest, target_ref=target_ref)
     plan["binding_digest"] = _digest(plan)
@@ -202,7 +210,7 @@ def _save(conn, topic_id, decision_id, event, plan, proof=None):
          json.dumps(proof) if proof else None, json.dumps(plan, ensure_ascii=False)))
 
 
-def record_ready(conn, decision_ref, decision, provenance, frozen=None):
+def record_ready(conn, decision_ref, decision, provenance, frozen=None, *, gd2_repro=False):
     if decision.state != "READY" or decision.intent not in _FIELDS:
         return
     row = conn.execute("SELECT topic_id FROM rules_decisions WHERE id=? AND state='READY'",
@@ -227,6 +235,10 @@ def record_ready(conn, decision_ref, decision, provenance, frozen=None):
         raise ValueError("Invalid scenario draft")
     plan["decision_ref"] = _ref("decision", decision_ref)
     plan["journal_ref"] = _journal_ref(conn, topic, decision_ref)
+    if gd2_repro:
+        # Bind the handoff to revision one, before any GitHub operation. Never infer it
+        # from the absence of a legacy job after recovery.
+        plan["source_stage"] = "gd2"
     _save(conn, topic, decision_ref, _ref("ready", topic), plan)
 
 

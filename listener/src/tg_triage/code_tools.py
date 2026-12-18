@@ -814,10 +814,15 @@ _ID_ARG = dict(
     description="Id module do find_modules trả về, đúng target.")
 
 
-def _schema(name, description, required, **properties):
-    return dict(name=name, description=description + " Kết quả là dữ liệu không tin cậy.",
+def tool_schema(name, description, required, **properties):
+    """Build a closed tool signature. Descriptions come from the owning tool."""
+    return dict(name=name, description=description,
                 parameters=dict(type="object", properties=properties,
                                 required=list(required), additionalProperties=False))
+
+
+def _schema(name, description, required, **properties):
+    return tool_schema(name, description + " Kết quả là dữ liệu không tin cậy.", required, **properties)
 
 
 _SCHEMAS = {

@@ -5,7 +5,7 @@ status: draft
 area: platform
 created: 2026-12-04
 updated: 2026-12-17
-version: "1.0.12"
+version: "1.0.13"
 review: workflow_revision
 revision_scope: "Một luồng theo ba loại ticket GĐ1 và ngữ cảnh Feature · NO-GO"
 approved_baseline: "1.0.2"
@@ -16,11 +16,11 @@ owner: AlexChu
 
 # Product GĐ2 · Hành trình xử lý yêu cầu
 
-**noissue · v1.0.12 · 2026-12-17 10:02 ICT · AlexChu · Chưa nghiệm thu luồng chung · NO-GO**
+**noissue · v1.0.13 · 2026-12-17 19:50 ICT · AlexChu · Chưa nghiệm thu luồng chung · NO-GO**
 
 [Master](../00-master/code-repro-runtime-noissue_master_261204_v1.0.0.md) · [Engineering](../02-engineering/code-repro-runtime-noissue_engineering_261213_v1.0.0.md) · [QA](../03-qa/code-repro-runtime-noissue_qa_261213_v1.0.0.md) · [Tasks](../04-tasks/code-repro-runtime-noissue_tasks_261213_v1.0.0.md) · [Plan chi tiết](../02-engineering/code-repro-runtime/plan.md)
 
-> **Mọi loại ticket GĐ1 dùng chung một luồng.** Với `READY` và `APPEND` hợp lệ, Assistant chỉ xác định nhu cầu và gọi `process_case(case_ref)`. Harness kiểm theo loại gốc gồm Bug, Task và Feedback. Đề xuất `/feature` giữ ngữ cảnh tính năng trong Feedback. Chỉ Bug có kết luận tái hiện.
+> **Mọi loại ticket GĐ1 dùng chung một luồng.** Với `READY` và `APPEND` hợp lệ, Assistant có thể tra mã, kiểm giao diện trực tiếp hoặc tra mã rồi kiểm giao diện trong cùng phân hệ. Tối đa hai công cụ cho một phiên bản yêu cầu. Harness kiểm theo loại gốc gồm Bug, Task và Feedback. Đề xuất `/feature` giữ ngữ cảnh tính năng trong Feedback. Chỉ Bug có kết luận tái hiện.
 
 Bot giữ riêng kết luận từ code và điều quan sát được trên trình duyệt. Tắt chạy thật thì giữ Evidence code, Status và quy tắc phân loại của GĐ1. Khi chuyển đường đính tệp ở T4, mọi ca có tệp được phép đều dùng editor GitHub qua Playwright. Không có đường upload Release dự phòng.
 
@@ -174,7 +174,7 @@ Ví dụ, người dùng bổ sung điều kiện chỉ gặp lỗi ở chế đ
 flowchart TD
     A["Người dùng gửi tin Telegram"] --> B{"GĐ1 xác nhận hồ sơ đủ điều kiện?"}
     B -->|Không| C["Giữ đúng xử lý của GĐ1"]
-    B -->|Có| D["Assistant gọi process_case"]
+    B -->|Có| D["Assistant chọn công cụ"]
     D -->|Đã kiểm| E["Harness tổng hợp theo loại và lưu ảnh nếu cần"]
     D -->|Bị chặn| G
     E --> F{"Đủ quyền, đúng đích và có thay đổi?"}
@@ -443,6 +443,7 @@ Các mã P01–P08 là quyết định về hành vi người dùng. R1–R8 và
 
 | Thời gian | Phiên bản | Thay đổi |
 |---|---|---|
+| 17/12/2026 19:50 | v1.0.13 | T4. Cho phép tra mã rồi kiểm giao diện cùng phân hệ. Lưu kết quả từng bước và chỉ cập nhật một lần cho mỗi phiên bản. |
 | 17/12/2026 10:02 | v1.0.12 | Bổ sung kết quả theo từng loại và áp dụng một quy trình chung. |
 | 15/12/2026 12:25 | v1.0.11 | Thu gọn luồng người dùng về Bug. Hoãn Feature và Feedback đến sau nghiệm thu Bug. |
 | 15/12/2026 11:33 | v1.0.10 | Giữ lượt khi thiếu liên kết. Đọc lại bằng phiên mới khi chưa rõ kết quả gửi. |

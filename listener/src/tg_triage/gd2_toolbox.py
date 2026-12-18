@@ -1,17 +1,29 @@
-"""Pinned, data-only QA catalog. Environment opt-in is external to the design artifacts."""
+"""Case policy and verified QA guidance. Only Python handlers can expose a tool."""
 from dataclasses import dataclass
 import hashlib
-import json
 import os
 from pathlib import Path
 import re
 import stat
+from typing import NamedTuple
 
 from .config import ConfigError
+from .models import TICKET_CATEGORIES
+from .scenario_plans import _digest
 
-_DOC = "Docs/02-engineering/code-repro-runtime/"
-_CATALOG = "b8128570bb9d74cdccb1679ea5d82ebbcd60263fae7f031edf78966402a7f642"
-_WORKFLOW = "01a77fadc7c09561a174d42b829d69d11d6c53b162466fbf5fb403f48243fffd"
+
+class _Limits(NamedTuple):
+    queue_minutes: int
+    run_seconds: int
+    max_retries: int
+
+
+LIMITS = _Limits(queue_minutes=15, run_seconds=300, max_retries=2)
+_REQUIRED = ("decision_ref", "topic_ref", "revision", "state", "source_refs", "facts_ref", "binding_digest")
+_SKILLS = "receipts/SKILLS.sha256"
+_ROLE = "listener/assistant/gd2-qa.md"
+_BUSINESS = "receipts/TG-34.md"
+
 # Only these lines are guidance. Never evaluate scripts, commands, links or other instructions.
 _GUIDANCE = {"qa-tester": (36, 38), "test-generator": (26, 27, 50, 63, 64, 69),
              "e2e-setup": (77, 78), "evidence": (42, 43, 44, 45, 46)}
@@ -48,31 +60,40 @@ def _read(root, relative, expected):
 @dataclass(frozen=True)
 class Toolbox:
     since: int
-    catalog: dict
-    workflow: dict
     guidance: dict
-    digest: str = _CATALOG
+    instructions: str
+    sections: dict[str, str]
+    digest: str
+
+    def prompt(self, *steps):
+        """Use only the host-selected sections of the pinned QA role."""
+        return "\n\n".join([self.instructions, *(self.sections[key] for key in steps)])
 
     def route(self, plan):
         intent = plan["intent"]
-        dispatch = self.catalog["dispatch"]
-        spec = self.workflow["gd1"]["ready"][intent]
-        route = self.catalog["routes"][intent]
-        if (intent not in dispatch["intents"] or plan["state"] not in dispatch["eligible"]
-                or not all(plan.get(key) for key in self.workflow["gd1"]["required"])
-                or plan["output_template"] != spec["template"] or spec["template"] != route["template"]
-                or spec["route"] != dispatch["entry"]):
+        if (intent not in TICKET_CATEGORIES or plan["state"] not in ("READY", "APPEND")
+                or not all(plan.get(key) for key in _REQUIRED)
+                or plan["output_template"] != intent + ".md"):
             raise ValueError("unsupported_case")
-        return route
+        return dict(template=plan["output_template"])
 
     def may_observe(self, intent):
-        return (intent in self.catalog["dispatch"]["approved_ui_intents"]
-                and intent in self.workflow["execution_policy"]["approved_ui_intents"])
+        return intent in TICKET_CATEGORIES
 
     def skills(self, intent):
-        if intent not in self.catalog["dispatch"]["intents"]:
+        if intent not in TICKET_CATEGORIES:
             raise ValueError("unsupported_case")
         return dict(self.guidance)
+
+
+def _verified(root, manifest):
+    files = {}
+    for row in manifest.splitlines():
+        sha, name = row.split("  ")
+        if name in files or not name or Path(name).is_absolute() or ".." in Path(name).parts:
+            raise ValueError("invalid asset path")
+        files[name] = _read(root, name, sha)
+    return files
 
 
 def load():
@@ -82,20 +103,34 @@ def load():
         raise ConfigError("gd2 toolbox requires absolute root and UTC cutover")
     root = Path(os.environ["TG_GD2_TOOLBOX_ROOT"])
     try:
-        catalog = json.loads(_read(root, _DOC + "qa-toolbox.json", _CATALOG))
-        workflow = json.loads(_read(root, _DOC + catalog["dispatch"]["workflow"], _WORKFLOW))
-        assets = catalog["assets"]
-        manifest = _read(root, assets["snapshot_manifest"], assets["snapshot_manifest_sha256"])
-        files = {}
-        for row in manifest.splitlines():
-            sha, name = row.split("  ")
-            files[name] = _read(root, name, sha)
+        from .gd2_assessment import tool_schemas
+        # The wheel pins all three roots of trust. External files are data only.
+        pins = Path(__file__).with_name("gd2_assets.sha256").read_text(encoding="utf-8")
+        assets = _verified(root, pins)
+        if assets.keys() != {_ROLE, _BUSINESS, _SKILLS}:
+            raise ValueError("invalid QA assets")
+        files = _verified(root, assets[_SKILLS])
         guidance = {}
-        for skill in catalog["skills"]:
-            name = skill["id"]
-            lines = files[f"skills/{name}/SKILL.md"].splitlines()
-            guidance[name] = dict(sha256=skill["sha256"], lines=list(_GUIDANCE[name]),
-                                  guidance="\n".join(lines[i - 1] for i in _GUIDANCE[name]))
-        return Toolbox(int(os.environ["TG_GD2_TOOLBOX_SINCE"]), catalog, workflow, guidance)
+        for name, selected in _GUIDANCE.items():
+            data = files[f"skills/{name}/SKILL.md"]
+            lines = data.splitlines()
+            guidance[name] = dict(sha256=hashlib.sha256(data.encode()).hexdigest(), lines=list(selected),
+                                  guidance="\n".join(lines[i - 1] for i in selected))
+        # Only the role and business excerpt may supply system instructions.
+        role, business = assets[_ROLE].strip(), assets[_BUSINESS].strip()
+        intro, *blocks = role.split("\n## ")
+        sections = {}
+        for block in blocks:
+            name, body = block.split("\n", 1)
+            if name in sections or not body.strip():
+                raise ValueError("invalid QA section")
+            sections[name] = body.strip()
+        if not intro.strip() or not business or sections.keys() != {
+                "discovery", "initial", "followup", "scenario", "selection", "assessment", "comparison", "source",
+                "folder", "vision"}:
+            raise ValueError("missing QA instructions")
+        instructions = intro.strip() + "\n\n" + business
+        digest = _digest([pins, tool_schemas(), _GUIDANCE, _REQUIRED, TICKET_CATEGORIES, LIMITS])
+        return Toolbox(int(os.environ["TG_GD2_TOOLBOX_SINCE"]), guidance, instructions, sections, digest)
     except (OSError, KeyError, ValueError, IndexError):
         raise ConfigError("gd2 toolbox unavailable or unverified") from None

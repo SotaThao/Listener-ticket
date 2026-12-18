@@ -35,7 +35,7 @@ from agentfleet_common.ai_transport import redact, read_key, ProviderError
 
 from . import assistant, assistant_app_server, classification_log, router_transport, workflow_models
 from .app_server_quota import QUOTA
-from .assistant_contract import PHASE_DECIDE, GroupDecision
+from .assistant_contract import PHASE_DECIDE, GroupDecision, bind_for_listener
 from .assistant_errors import ToolDenied, ToolUnavailable
 from .assistant_github import GitHubReader
 from .assistant_local import LocalReader
@@ -157,6 +157,8 @@ def _decide_outcomes(result, sources, repo, recent_targets, upcoming_targets=Non
                  and group.target['basis'] != 'upcoming'
                  and group.state not in ('APPEND', 'APPEND_CLOSED') else []))),
             question_block=group.question['block_id'] if group.question else None))
+        if getattr(result, 'docs_context', None) is not None:
+            projected[-1].update(decision_mode="docs_only", omitted_fields=list(group.omitted_fields))
         if recent:
             projected[-1]['recent_ticket_candidates'] = recent
             projected[-1]['target'] = dict(group.target) if group.target else None
@@ -169,6 +171,9 @@ def _decide_outcomes(result, sources, repo, recent_targets, upcoming_targets=Non
             violations=[dict(guard=v.guard, detail=redact(v.detail)) for v in violations]))
         if recent:
             projected[-1]['recent_ticket_candidates'] = recent
+        if getattr(result, 'docs_context', None) is not None:
+            projected[-1].update(decision_mode="docs_only", omitted_fields=[],
+                                 requested_states=list(result.requested_states))
     return classification_log._json(projected)
 
 
@@ -1277,6 +1282,12 @@ class AssistantExtractor:
                     images_carry_data=any(m.has_image for m in sources),
                     deadline_s=max(0, deadline - self.clock()), clock=self.clock, record_call=record_call,
                     topic_refs=topic_refs, **decide_kwargs)
+            if deciding and result.outcome == 'ok' and getattr(result, 'docs_context', None) is not None:
+                bound, errors = bind_for_listener(result.decisions, sources, result.docs_context)
+                result.requested_states = tuple(group.state for group in result.decisions)
+                result.decisions = bound
+                if errors:
+                    result.outcome, result.error_class, result.violations = 'guard', errors[0].guard, errors
             result.model_calls = usage['calls']
             if self._closing:
                 return None  # A late worker must not write after store.close().

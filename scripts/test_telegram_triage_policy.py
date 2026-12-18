@@ -36,6 +36,9 @@ class TraceTests(unittest.TestCase):
             self.trace['runtime_inventory'][path] = checker.normalized_hash(self.root/path)
         self.trace['runtime_fingerprint'] = checker.runtime_fingerprint(self.trace['runtime_inventory'])
         self.headings = [f'### TG-{n:02} Rule' for n in range(1,35)]
+        doc = (source/checker.POLICY).read_text(encoding='utf-8')
+        start, end = '<!-- gd2-business -->', '<!-- /gd2-business -->'
+        self.headings[-1] += '\n' + doc[doc.index(start):doc.index(end)+len(end)]
         self.extra = ''
     def write(self):
         self.policy.write_text('\n'.join(self.headings)+'\n```json telegram-triage-trace\n'+json.dumps(self.trace)+'\n```\n'+self.extra,encoding='utf-8')

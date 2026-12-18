@@ -1,19 +1,21 @@
 # GĐ2 · Từ yêu cầu Telegram đến ticket GitHub
 
-**v1.0.28 · 17/12/2026 14:04 ICT · AlexChu · Assistant lập kịch bản theo từng ticket**
+**v1.0.34 · 18/12/2026 00:05 ICT · AlexChu · Assistant lập kịch bản theo từng ticket**
 
 [Master](../../00-master/code-repro-runtime-noissue_master_261204_v1.0.0.md) · [Product](../../01-product/code-repro-runtime-noissue_product_261204_v1.0.0.md) · [Engineering](../code-repro-runtime-noissue_engineering_261213_v1.0.0.md) · [QA](../../03-qa/code-repro-runtime-noissue_qa_261213_v1.0.0.md) · [Tasks](../../04-tasks/code-repro-runtime-noissue_tasks_261213_v1.0.0.md)
 
 **GĐ1 phân loại và ghi issue. GĐ2 giao cho Assistant chọn công cụ. Listener lưu kết quả trên chính issue đó.**
 
 1. GĐ1 giữ quyết định, nội dung gốc, loại, chủ đề và biên nhận GitHub. Chỉ nhận `READY` hoặc `APPEND` hợp lệ. Giữ nguyên ngữ cảnh đề xuất tính năng khi GĐ1 ghi nhận `/feature`.
-2. Assistant gọi `process_case(case_ref)`. Trong cùng lượt, Assistant chọn module, từ khóa và cách kiểm theo yêu cầu. [Kho công cụ](qa-toolbox.json) cung cấp bốn skill và các thao tác khả dụng. [Hợp đồng](triage-workflow.json) ràng buộc yêu cầu với phiên bản và issue gốc.
+2. Assistant gọi `code_repro(case_ref)` để tra cứu mã hoặc `process_case(case_ref)` để kiểm giao diện. Assistant có thể tra mã, kiểm giao diện trực tiếp hoặc tra mã rồi kiểm giao diện trong cùng phân hệ. Tối đa hai công cụ cho một phiên bản yêu cầu. Assistant chọn module, từ khóa và cách kiểm theo yêu cầu. Kho công cụ cung cấp bốn skill và các thao tác khả dụng. Listener ràng buộc yêu cầu với phiên bản và issue gốc.
 3. Harness tra nguồn đã ghim, xác nhận dòng mã và thực hiện quan sát khi thích hợp. Bug, Task và Feedback đều có thể dùng Playwright và ảnh đã che. Nếu chỉ kiểm được nguồn, kết quả phải nêu phần chưa quan sát. Chỉ Bug có kết luận tái hiện khi đủ bằng chứng.
 4. Listener kiểm lại đúng issue trước khi lưu phần GĐ2 qua Playwright. Phiên QA đọc lại. Mất biên nhận thì chỉ đối soát, tránh lưu hai lần.
 
 **Quyền theo công việc.** Dùng cùng cách chọn công cụ cho mọi môi trường. Không giới hạn tên module. Cấu hình đích và phiên được cấp xác định địa chỉ, vai, cửa hàng và thao tác mà trình duyệt thực sự làm được. Quyền dùng kho QA không tự tạo tài khoản, đường dẫn hay thao tác chưa có. Nếu yêu cầu vượt công cụ hiện có, ghi rõ phần chưa thực hiện. Không chuyển sang màn hình khác để lấy ảnh.
 
 **QA-4 · Quyết định ngày 17/12.** Assistant chọn đường dẫn theo số thứ tự từ danh mục Webapp đã kiểm tra, rồi đề xuất 1–8 bước và một trạng thái cần đối chiếu. Ví dụ, với yêu cầu tìm kiếm trong danh sách sản phẩm, chọn trang sản phẩm, nhập chuỗi thử vào ô tìm kiếm và kiểm thông báo không tìm thấy kết quả. Không cần đăng ký trước từng kịch bản. Tên module không quyết định quyền. Các trang dành cho vai khác, đường dẫn thiếu tham số đáng tin cậy và thao tác chưa có công cụ phải chờ hoặc ghi rõ giới hạn.
+
+**Hướng dẫn khi chạy.** [TG-34](../../01-product/telegram-triage-noissue_business_261015_v1.0.0.md#tg-34--kiểm-mã-và-xử-lý-ticket-theo-phân-loại-gđ1) quy định cách xử lý theo loại. [Vai trò QA](../../../listener/assistant/gd2-qa.md) cung cấp hướng dẫn cho từng lần gọi. Worker chỉ nạp phần cần dùng sau khi kiểm mã SHA-256. Khi đổi hướng dẫn, cập nhật mã kiểm tra, đóng gói và kiểm thử lại. Gói cũ cần đi cùng worker cũ khi khôi phục.
 
 **Dữ liệu thử.** Chỉ tạo hoặc sửa dữ liệu QA khi chính yêu cầu hiện tại đề nghị rõ ràng và xác minh hai chiều được chủ cùng cửa hàng thử đã cấp. Bản này hỗ trợ tạo và đổi tên danh mục dịch vụ QA. Lệnh mẫu `Tạo danh mục QA GD2 QA Alpha` và `Đổi tên danh mục QA GD2 QA Alpha thành GD2 QA Beta`. Đổi tên cần khớp định danh đã ghi nhận khi tạo. Một lượt chỉ có một lần ghi qua công cụ chuẩn bị của Playwright và phải đọc lại. Khi chưa biết kết quả, giữ chờ đối soát. Xóa, giao dịch, liên hệ ra ngoài hoặc thay đổi quyền cần duyệt riêng. Việc lưu bằng chứng trên đúng issue đi theo quyền công bố đã cấp.
 
@@ -51,7 +53,7 @@ Tại mốc kiểm [`526ba7f`](https://github.com/SotaThao/Listener-ticket/commi
 | Thành phần | Quyết định và đầu ra |
 |---|---|
 | GĐ1 | Phân loại, chốt chủ đề và phiên bản, chuyển tin gốc, nguồn, kết quả kiểm mã và biên nhận issue khi có. Xử lý yêu cầu bổ sung thông tin theo quy tắc hiện hành. |
-| **Assistant** | Đọc nhu cầu đã phân loại, chọn lệnh phù hợp trong danh sách được cấp và truyền nguyên `case_ref`. Đến đây Assistant đã xong việc. |
+| **Assistant** | Đọc nhu cầu đã phân loại, chọn lệnh phù hợp trong danh sách được cấp và truyền nguyên `case_ref`. Sau tra mã, quyết định dừng hoặc kiểm giao diện. |
 | **Harness · AlexChu** | Đọc loại gốc, nạp skill theo nhu cầu, tìm căn cứ, lập mục tiêu, thực hiện bước kiểm được phép và trả kết quả theo mẫu. Chỉ chạy trình duyệt khi cần kiểm giao diện. |
 | Listener | Giữ tiến độ theo chủ đề, xác minh biên nhận và điều kiện công bố, điều phối Playwright cập nhật đúng issue, lưu kết quả đối soát cho Admin. |
 
@@ -72,7 +74,7 @@ flowchart TD
     A["Tin Telegram"] --> B{"GĐ1 xác nhận READY hoặc APPEND có thay đổi?"}
     B -->|Không| C["Giữ tuyến GĐ1"]
     B -->|Có| D["Listener cấp mã hồ sơ theo phiên bản"]
-    D --> E["Assistant xác định nhu cầu và gọi process_case"]
+    D --> E["Assistant chọn kiểm mã hoặc giao diện"]
     E --> F{"Harness xác minh mã hồ sơ và quyền"}
     F -->|Đã nhận| G["Trả biên nhận hiện có"]
     F -->|Từ chối| H["Ghi lý do và dừng"]
@@ -107,7 +109,7 @@ Giữ mẫu `bug.md`, `task.md` và `feedback.md`. Trình bày một cột trên
 | Thành phần hiện có | Giữ lại | Thay đổi cần thực hiện |
 |---|---|---|
 | `rules_intake.py`, `rules_creation_flow.py`, `scenario_plans.py` | Quyết định GĐ1, nguồn tin và phiên bản | Cấp mã hồ sơ gắn với quyết định GĐ1, phạm vi và phiên bản. |
-| `code_repro.py`, `code_tools.py`, `bug_planner.py`, `gd2_worker.py` | Knowledge, CodeGraph, Git, kiểm SHA và ngân sách | Nối một lệnh QA với tra cứu và bộ sinh ca của Harness. Bỏ điều kiện phải chọn được ca có sẵn trong `_options` trên đường mới. |
+| `code_repro.py`, `code_tools.py`, `bug_planner.py`, `gd2_worker.py` | Knowledge, CodeGraph, Git, kiểm SHA và ngân sách | Nối lựa chọn QA với tra cứu và bộ sinh ca của Harness. Bỏ điều kiện phải chọn được ca có sẵn trong `_options` trên đường mới. |
 | `deploy/gd2/grant.py`, `listener/editor/capture.mjs`, `scenario_drill.py` | Kiểm quyền, trình duyệt cách ly, mốc chụp, đối chứng | Tách quyền truy cập khỏi kịch bản. Cung cấp thao tác dùng chung và trả quan sát sau từng bước. D2 là ca hồi quy. |
 | `runtime_evidence.py`, `gd2_publish.py`, `gd2_section.py`, `listener/editor/` | Kho ảnh, phiên ghi và đọc lại riêng, chống gửi trùng | Gắn phần tái hiện của đúng phiên bản với các bước và ảnh đã xác thực. |
 | `admin_journey.py` | Nhật ký lượt và Theo dõi batch | Hiển thị được bằng chứng gọi skill, công cụ, kết quả và lý do dừng. |
@@ -117,6 +119,11 @@ Giữ mẫu `bug.md`, `task.md` và `feedback.md`. Trình bày một cột trên
 <a id="qa-tester"></a>
 
 ### 8.1. Kho công cụ và cách gọi
+
+**Chuyển Code Repro sang GĐ2.** Khi Listener chạy live với GĐ2 và kho đã cấu hình, READY đi thẳng tới bước ghi issue. APPEND chỉ ghi nhận phiên bản bổ sung khi đã có biên nhận. Giữ nguyên hàng đợi cũ để phục hồi. Worker kiểm lại nguồn, quyền và phiên bản trước khi gọi công cụ. Lượt tra cứu chỉ đọc dùng Git đã ghim và không cấp quyền trình duyệt.
+
+Gói triển khai chứa đoạn nghiệp vụ giữa hai mốc `gd2-business` trong [TG-34](../../01-product/telegram-triage-noissue_business_261015_v1.0.0.md#tg-34--kiểm-mã-và-xử-lý-ticket-theo-phân-loại-gđ1) và [vai QA](../../../listener/assistant/gd2-qa.md). Đối chiếu mã băm theo danh mục trước khi nạp. Khi thay đổi hướng dẫn, cập nhật cả danh mục lẫn mã băm trong bộ nạp và triển khai đồng bộ với worker đã dừng. Giữ nguyên mốc tiếp nhận và kiểm hàng đợi trước khi đổi phiên bản.
+
 
 **Cách bật trên gw-01** — Cấp cùng đường dẫn tuyệt đối `TG_GD2_TOOLBOX_ROOT` và mốc UTC tính bằng giây `TG_GD2_TOOLBOX_SINCE` cho Listener và worker. Mốc xét theo tin gốc. Giữ nguyên mốc qua các lần khởi động lại. Worker kiểm mã băm danh mục, hợp đồng, danh sách tệp và nội dung trước khi nhận việc. Chỉ nạp các dòng hướng dẫn đã chọn. Không thực thi tệp lệnh trong gói skill.
 
@@ -128,11 +135,11 @@ Giữ mẫu `bug.md`, `task.md` và `feedback.md`. Trình bày một cột trên
 
 **Trạng thái và loại ticket là hai thông tin khác nhau.** `NEED_INFO` để GĐ1 hỏi phần thiếu, `MEDIA_ONLY` chờ nội dung, `HOLD` giữ chờ, `CHAT` theo quy tắc hội thoại. `ANALYZE`, `STATUS`, `APPEND_CLOSED`, `LIFECYCLE_QUESTION` và `RELATED` giữ xử lý của GĐ1, kể cả khi chế độ hiện tại đang chặn. Không tự mở lại issue. Chỉ gọi công cụ sau khi có quyết định đủ điều kiện. Lệnh `/question` theo R1. Với câu hỏi tự nhiên, dùng quyết định cuối của GĐ1 theo I1 và R8.
 
-**Assistant thấy gì?** Harness đưa hồ sơ đã xác thực, các module phù hợp, hướng dẫn, công cụ đọc và lựa chọn quan sát khả dụng. Lệnh chỉ mang mã hồ sơ. Trong cùng phản hồi, Assistant chọn số thứ tự module, từ khóa và số thứ tự thao tác. Giá trị 0 ở lựa chọn thao tác nghĩa là chỉ tra nguồn. Ví dụ minh họa dùng mã giả.
+**Assistant thấy gì?** Harness đưa hồ sơ đã xác thực, các module phù hợp, hướng dẫn, công cụ đọc và lựa chọn quan sát khả dụng. Lệnh chỉ mang mã hồ sơ. Trong cùng phản hồi, Assistant chọn số thứ tự module, từ khóa và số thứ tự thao tác. Ở bước đầu, giá trị 0 nghĩa là tra nguồn. Ví dụ minh họa dùng mã giả.
 
 ```json
 {
-  "name": "process_case",
+  "name": "code_repro",
   "arguments": {
     "case_ref": "case_0123456789abcdef0123456789abcdef"
   },
@@ -144,7 +151,13 @@ Giữ mẫu `bug.md`, `task.md` và `feedback.md`. Trình bày một cột trên
 
 Assistant không tự truyền loại, yêu cầu đổi trạng thái, kịch bản, selector, tài khoản, phán quyết hoặc đích ghi. Harness kiểm thông tin từ mã hồ sơ, lựa chọn thành phần và trả kết quả. Listener tiếp tục xử lý sau khi lượt model đã kết thúc.
 
-**Kho bên trong Harness** — [Danh mục](qa-toolbox.json) tách `tools` mà Assistant có thể gọi, `skills` chứa hướng dẫn và `host_only` chứa các thành phần thực thi. Tái dùng tài nguyên có sẵn, ghim nguồn và mã băm. Chỉ công bố lệnh đã được kết nối và đủ điều kiện cho phiên đó.
+**T3 · Đăng ký công cụ.** [Worker](../../../listener/src/tg_triage/gd2_assessment.py) lấy tên, mô tả và tham số từ các hàm đã đánh dấu. Assistant chỉ truyền mã lượt được giao. Listener đối chiếu biên nhận trước khi thực thi. Quyền đọc mã và quyền kiểm giao diện được kiểm riêng.
+
+**T4 · Quyết định sau khi tra mã.** Khi nhận diện chỉ dẫn chỉ tra mã nguồn hoặc không dùng giao diện trong nội dung yêu cầu, Listener loại lựa chọn mở trình duyệt kiểm ứng dụng. Việc lưu kết quả trên ticket vẫn theo quyền riêng. Dùng chung mã hồ sơ, loại, phiên bản yêu cầu và giới hạn 300 giây. Worker lưu lựa chọn trước khi thực thi và lưu kết quả tra mã đã xác minh trước khi hỏi tiếp. Nếu đủ căn cứ hoặc không có màn hình được cấp, kết thúc với đánh giá từ mã. Nếu tra mã thiếu chứng cứ, dừng và giữ lý do. Không suy ra kết luận trên giao diện từ mã nguồn.
+
+Khi có màn hình phù hợp, Assistant chọn dừng hoặc gọi `process_case` cho cùng phân hệ và từ khóa. `finish` là quyết định dừng. Hệ thống không cho tra mã lần hai. Sau khi chọn giao diện, Listener kiểm lại quyền rồi dùng luồng chụp và công bố hiện có. Khi phục hồi, đối chiếu phiên bản mã, tài liệu, vị trí trích dẫn và biên nhận. Không cấp lại thời gian hoặc gọi lại bước đã lưu. Chỉ cập nhật phần GĐ2 trên issue gốc một lần cho mỗi phiên bản. Nếu mất phản hồi sau khi lưu, chỉ đọc lại để đối soát.
+
+[Gói cài đặt](../../../listener/src/tg_triage/gd2_assets.sha256) giữ ba mã kiểm tra cho TG-34, vai trò và danh sách tệp kỹ năng. Giữ bộ kỹ năng từ skill-repo-vlink `40f5818` và Nexora `4d950c0`. Khi cập nhật, kiểm cả nội dung từng tệp và phần hướng dẫn được trích. Lượt thuộc gói khác giữ lại để đối soát. Khi khôi phục, dùng đúng cặp gói và tài liệu đã sao lưu.
 
 | Khâu | Thành phần được dùng lại | Đầu ra của Harness |
 |---|---|---|
@@ -187,15 +200,25 @@ Theo phương án B, Listener điều phối qua SQLite. Một suất Nexora và
 
 ### 8.5. Phạm vi phát hành
 
-[Hợp đồng xử lý](triage-workflow.json) tiếp nhận cả ba loại từ GĐ1. Chế độ `host_opt_in` với `runtime_enabled: true` chỉ hoạt động trên máy đã bật kho công cụ và kiểm đúng gói. Quyền cập nhật issue được kiểm riêng. Trước khi bật dịch vụ, kiểm gói, tài khoản, quyền, giới hạn, khả năng dừng và đối soát, P0 áp dụng, P3 chung GĐ1–GĐ2, GATE 0b, review độc lập và GO riêng của Owner. Sau bật đối chiếu TC-26, theo dõi K1–K5 trong 14 ngày. Lệch gói hoặc quyền thì dừng nhận GĐ2, giữ GĐ1 và đối soát.
+Listener tiếp nhận cả ba loại từ GĐ1 khi máy chủ đã bật kho công cụ và kiểm đúng gói. Quyền cập nhật issue được kiểm riêng. Trước khi bật dịch vụ, kiểm gói, tài khoản, quyền, giới hạn, khả năng dừng và đối soát, P0 áp dụng, P3 chung GĐ1–GĐ2, GATE 0b, review độc lập và GO riêng của Owner. Sau bật đối chiếu TC-26, theo dõi K1–K5 trong 14 ngày. Lệch gói hoặc quyền thì dừng nhận GĐ2, giữ GĐ1 và đối soát.
 
 <a id="admin-history"></a>
 
 ### 8.6. Admin UI
 
-Dùng **Hành trình xử lý** chỉ đọc của T4.UI. Phân biệt kết quả lọc bằng code, đề xuất Assistant, quyết định GĐ1, kết quả trình duyệt và trạng thái công bố. Hiển thị lời gọi duy nhất của Assistant. Bên dưới, liệt kê từng bước của Harness, skill và phiên bản đã nạp, công cụ đã chạy, kết quả đã lọc, mã bằng chứng và lý do từ chối. Chỉ ghi quyết định kiểm chứng được, không lưu suy luận nội bộ hay thông tin đăng nhập. Phân quyền tại máy chủ. Không mở thêm màn hình hoặc nút gửi lại trong đợt này.
+Dùng **Hành trình xử lý** chỉ đọc của T4.UI. Phân biệt kết quả lọc bằng code, đề xuất Assistant, quyết định GĐ1, kết quả trình duyệt và trạng thái công bố. Hiển thị các công cụ Assistant đã chọn theo thứ tự. Bên dưới, liệt kê từng bước của Harness, skill và phiên bản đã nạp, công cụ đã chạy, kết quả đã lọc, mã bằng chứng và lý do từ chối. Chỉ ghi quyết định kiểm chứng được, không lưu suy luận nội bộ hay thông tin đăng nhập. Phân quyền tại máy chủ. Không mở thêm màn hình hoặc nút gửi lại trong đợt này.
 
 <a id="bug-e2e"></a>
+
+### Bàn giao thư mục cho Assistant
+
+Sau khi xác nhận issue, Listener chuẩn bị `/data/agentfleet/gd2/{bug,task,feedback}/ticket-<số>/` theo phân loại gốc. Khi có bổ sung, giữ nguyên địa chỉ, cập nhật yêu cầu và chỉ dùng ảnh của lần gửi mới. Giữ ghi chú trước trong `logs/`. SQLite vẫn quản lý hàng đợi, phiên bản và biên nhận. Mỗi máy dùng một repo đích.
+
+Ở bước đầu, Assistant chỉ nhận địa chỉ thư mục. Lệnh `read_ticket` mở trọn bộ đầu vào đã kiểm phiên bản dưới khóa chung với Listener. Nếu dừng hoặc đổi đường dẫn thì không chạy công cụ QA. Assistant nhận hướng dẫn từ `TASK.md`, các trường đã lọc trong `context/request.md` gồm cả đối tượng Feedback nếu có, cùng tối đa bốn ảnh trong `context/telegram/` khi đã có quyền Vision. Đối chiếu mã màn hình của từng ảnh với yêu cầu và giữ các ứng viên tra từ nguồn khi chọn công cụ. Dừng nếu ảnh mâu thuẫn, không rõ hoặc module đã chọn khác màn hình. Xem các bước trong `logs/assistant-v<phiên bản>.md`. Khi phục hồi từ biên nhận, giữ nguyên module và truy vấn. Ảnh không cấp quyền, không chứng minh lỗi và không được đăng lên GitHub.
+
+Dùng TG-34 và công cụ theo nhu cầu. Xem kết luận trong `RESULT.md`, phân tích nguồn trong `analysis/code-repro.md` hoặc tóm tắt kịch bản trong `testing/test-scenario.md` nếu đã chạy bước đó. Giữ ảnh Playwright đã che ở kho gd2store theo mã lượt. Không sao chép ảnh gốc sang `evidence/`.
+
+Triển khai trên gw-01 dùng `systemd/tg-gd2-folders.conf` cho tmpfiles, cấp quyền ghi riêng đường dẫn này cho Listener và worker, đặt cùng `TG_GD2_FOLDER_SINCE` theo giây UTC. Chỉ áp dụng cho ticket mới từ mốc đó. Bộ dọn hằng ngày xóa ảnh sau 5 ngày theo thời gian sửa tệp. Bộ nạp từ chối ảnh từ 7 ngày tuổi. Kiểm timer và dung lượng khi triển khai. Khi quay lui, bỏ cấu hình bật ở cả hai dịch vụ, giữ dọn ảnh và biên nhận.
 
 ## 9. To-Do List
 
@@ -245,12 +268,18 @@ Chọn bốn tin cùng chức năng như bảng đầu plan, gồm một Bug ngo
 [Danh mục tra cứu](../../04-tasks/code-repro-runtime-noissue_webapp-coverage_261214_v1.0.0.md) · [Bản lưu v1.0.20 gồm hồ sơ T1, T2, mẫu POS, review và quyết định trước đó](../../../.agent-tasks/evidence/gd2-service-supervisor-gw-01-20261215/handoff/Docs/02-engineering/code-repro-runtime/plan.md). Bản lưu nằm trong gói bàn giao trên `gw-01` và workspace. Giữ mã `noissue` cho đến khi có issue triển khai được xác nhận.
 
 <details>
-<summary>Lịch sử thay đổi · 1.0.0 đến 1.0.28</summary>
+<summary>Lịch sử thay đổi · 1.0.0 đến 1.0.32</summary>
 
 ### Changelog
 
 | Phiên bản | Ngày | Giờ Việt Nam | Người soạn | Nội dung |
 |---|---|---|---|---|
+| v1.0.34 | 18/12/2026 | 00:05 | AlexChu | Giao đường dẫn cho Assistant gọi read_ticket và ghi nhật ký từng phiên bản. |
+| v1.0.33 | 17/12/2026 | 22:18 | AlexChu | Bàn giao thư mục riêng của từng ticket và dùng ảnh Telegram xác định màn hình. |
+| v1.0.32 | 17/12/2026 | 19:50 | AlexChu | T4. Cho phép tra mã rồi kiểm giao diện cùng phân hệ. Lưu kết quả từng bước và chỉ cập nhật một lần cho mỗi phiên bản. |
+| v1.0.31 | 17/12/2026 | 19:02 | AlexChu | T3. Sinh mô tả từ hàm đã đăng ký. Gói cài đặt xác minh tài liệu và bộ kỹ năng. |
+| v1.0.30 | 17/12/2026 | 18:34 | AlexChu | T1–T2. Dùng TG-34, hướng dẫn QA theo bước và một danh mục đã kiểm. |
+| v1.0.29 | 17/12/2026 | 17:42 | AlexChu | Chuyển kiểm mã sau khi ghi ticket sang GĐ2. |
 | v1.0.28 | 17/12/2026 | 14:04 | Codex · AlexChu | Kịch bản theo danh mục, chuẩn bị dữ liệu QA có biên nhận và danh sách thao tác phải duyệt riêng. |
 | v1.0.27 | 17/12/2026 | 11:34 | Codex · AlexChu | Giữ GĐ1 tạo issue. GĐ2 chọn cách kiểm và dùng công cụ theo yêu cầu cho cả ba loại. |
 | v1.0.26 | 17/12/2026 | 10:56 | Codex · AlexChu | QA-2. Nhận chủ đề mới theo phân loại GĐ1 và cấp riêng quyền lưu chữ trên issue gốc. |

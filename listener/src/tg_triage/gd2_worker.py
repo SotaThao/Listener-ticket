@@ -10,6 +10,7 @@ import base64
 import hashlib
 import json
 import logging
+import os
 import re
 import secrets
 import sqlite3
@@ -17,7 +18,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import bug_actor, gd2_cases, gd2_scenario, gd2_runbook, gd2_toolbox
+from . import bug_actor, gd2_cases, gd2_intake, gd2_scenario, gd2_runbook, gd2_toolbox
 from .bug_planner import plan_bug
 from .code_repro_store import V1_READY, utc_timestamp
 from .config import ConfigError, parse_gd2
@@ -432,6 +433,10 @@ class Gd2Worker:
             for row in self.store.open_rows(self.cfg.publish):
                 try:
                     self.advance(conn, row)
+                    if self.toolbox and os.getenv("TG_GD2_FOLDER_SINCE"):
+                        current = self.store.get(row["repo"], row["issue_number"])
+                        if current["state"] != row["state"]:
+                            gd2_intake.note_ticket(conn, current)
                 except Exception as exc:  # Never log the raw error: it may carry source text.
                     LOG.warning("gd2 issue=%s held (%s)", row["issue_number"], type(exc).__name__)
         finally:
@@ -480,7 +485,7 @@ class Gd2Worker:
             return  # Rolling back must never treat an assessment as a Bug.
         now = self.clock()
         if self.toolbox:
-            limit = min(limit, 1 + self.toolbox.workflow["limits"]["max_retries"])
+            limit = min(limit, 1 + gd2_toolbox.LIMITS.max_retries)
             policy = self._policy() if intake.get("invocation", {}).get("view") else None
         else:
             policy = self._policy()

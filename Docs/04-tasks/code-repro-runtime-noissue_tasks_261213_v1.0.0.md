@@ -6,7 +6,7 @@ area: platform
 owner: AlexChu
 created: 2026-12-13
 updated: 2026-12-17
-version: "1.0.21"
+version: "1.0.24"
 review: workflow_revision
 revision_scope: "QA-4 · Kịch bản theo ticket và dữ liệu QA"
 approved_baseline: "1.0.0"
@@ -16,7 +16,7 @@ approved_by: AlexChu
 
 # Tasks GĐ2 · Luồng chung từ Telegram đến ticket
 
-**noissue · v1.0.21 · 2026-12-17 14:04 ICT · AlexChu · Đã duyệt phạm vi thử khi qua kiểm tra**
+**noissue · v1.0.24 · 2026-12-17 19:50 ICT · AlexChu · Đã duyệt phạm vi thử khi qua kiểm tra**
 
 [Master](../00-master/code-repro-runtime-noissue_master_261204_v1.0.0.md) · [Product](../01-product/code-repro-runtime-noissue_product_261204_v1.0.0.md) · [Engineering](../02-engineering/code-repro-runtime-noissue_engineering_261213_v1.0.0.md) · [QA](../03-qa/code-repro-runtime-noissue_qa_261213_v1.0.0.md) · [Plan chi tiết](../02-engineering/code-repro-runtime/plan.md)
 
@@ -39,6 +39,7 @@ GĐ1 tạo issue trước. GĐ2 giao hồ sơ đã xác thực cho Assistant. M�
 Các mốc giờ là ước lượng sơ bộ, chưa tính thời gian chờ phiên, dữ liệu hoặc quyền. Mọi job chạy trên `gw-01`.
 
 - [x] **QA-1 · Kho cách ly · Vận hành và QA** — Mã `526ba7f`, một lệnh, ba mẫu, bốn skill đã ghim. Gói thử tại `/home/startechai/Listener-ticket-docs/526ba7f-tools-1.0.25.y7Zjdz`. Xem `receipts/SKILLS.sha256`. Chỉ áp dụng cho bản cách ly.
+- [x] **T4 · Nối công cụ** — Assistant có thể tra mã, kiểm giao diện trực tiếp hoặc tra mã rồi kiểm giao diện trong cùng phân hệ. Tối đa hai công cụ cho một phiên bản yêu cầu. Đã kiểm phục hồi trong môi trường cách ly. Nghiệm thu thật theo ticket mới.
 - [ ] **QA-2 · Kết nối · Listener và Harness · Sau QA-1** — Cấp `case_ref` cho cả ba loại và giữ ngữ cảnh Feature. Nối `process_case` với nguồn, bộ sinh ca, kiểm quyền theo loại, kết quả UI khi cần, mẫu hiển thị và biên nhận bền vững. Đối chiếu Admin. Không bỏ kiểm quyền khi thay điều kiện nhận riêng Bug.
 - [ ] **QA-3 · QA độc lập · Sau QA-2** — Thử bốn ví dụ Plan §10 trên cùng gói, gồm Bug ngoài POS chưa có mẫu. Phân biệt ca chỉ phân tích, ca có UI và ca bị chặn. Kiểm `APPEND`, gọi lặp, sai đích và đọc lại đúng mẫu trên đích có quyền. Không dùng lại quyền T2.G.
 - [ ] **T5 · Deployment · Vận hành và Owner · 2–4 giờ · Sau QA-3** — Kiểm [Plan §8.5](../02-engineering/code-repro-runtime/plan.md#webapp-go-live), dừng và phục hồi đường mới độc lập với GĐ1. Chỉ phát hành gói đã nghiệm thu và có GO riêng.
@@ -53,7 +54,7 @@ Các mốc giờ là ước lượng sơ bộ, chưa tính thời gian chờ phi
 - [x] **T4.B · Listener và QA** — Dùng chính kết quả trên để tạo một issue có ảnh ở editor mô phỏng. Bổ sung dữ kiện qua Telegram, kiểm đúng một comment mới khi có thay đổi, đọc lại bằng phiên riêng. Không gọi hệ thống ngoài.
 - [x] **T4.UI · QA · kiểm cách ly** — Đối chiếu trong Admin. Phát lại tin, thử thiếu quyền, thiếu đối chứng và mất phản hồi. Kiểm số lượt ghi, tình trạng tệp và lý do chờ.
 
-[Plan §9–10](../02-engineering/code-repro-runtime/plan.md#bug-e2e) · [QA §6](../03-qa/code-repro-runtime-noissue_qa_261213_v1.0.0.md) · [Hợp đồng](../02-engineering/code-repro-runtime/triage-workflow.json) · [95 mã tra cứu](code-repro-runtime-noissue_webapp-coverage_261214_v1.0.0.md).
+[Plan §9–10](../02-engineering/code-repro-runtime/plan.md#bug-e2e) · [QA §6](../03-qa/code-repro-runtime-noissue_qa_261213_v1.0.0.md) · [Bộ đăng ký công cụ](../../listener/src/tg_triage/gd2_assessment.py) · [95 mã tra cứu](code-repro-runtime-noissue_webapp-coverage_261214_v1.0.0.md).
 
 **Hoãn** — Mở rộng supervisor, systemd, phục hồi nhiều lần, tối ưu tải và màn hình Admin mới. Phần tối thiểu để chạy an toàn vẫn cần hoàn tất trước khi dùng dịch vụ thật. Các mục §2–6 là hồ sơ thành phần và điều kiện phát hành, không thay thứ tự ở trên.
 
@@ -76,7 +77,7 @@ Các mốc giờ là ước lượng sơ bộ, chưa tính thời gian chờ phi
 
 ```mermaid
 flowchart TD
-    A["QA-1 · Chuẩn bị kho công cụ và skill"] --> B["QA-2 · Nối một lệnh với quy trình QA"]
+    A["QA-1 · Chuẩn bị kho công cụ và skill"] --> B["QA-2 · Nối công cụ với quy trình QA"]
     B --> C["QA-3 · Kiểm ba mẫu, ngữ cảnh Feature và các ca dừng"]
     C --> D{"Đủ bằng chứng trên đích được phép?"}
     D -->|Chưa| E["Giữ lý do và kết quả từng phần"]
@@ -225,6 +226,9 @@ Owner duyệt bộ hồ sơ ngày 13/12. Rà soát độc lập phát hiện hai
 | Phiên bản | Ngày | Giờ VN | Người soạn | Thay đổi | Duyệt |
 |---|---|---|---|---|---|
 | v1.0.19 | 2026-12-17 | 11:22 | Codex · AlexChu | Bổ sung kiểm nhật ký từng lượt chụp Bug vào QA-2 của PR #74. | Chờ nghiệm thu trên bản cài |
+| v1.0.24 | 2026-12-17 | 19:50 | AlexChu | T4. Cho phép tra mã rồi kiểm giao diện cùng phân hệ. Lưu kết quả từng bước và chỉ cập nhật một lần cho mỗi phiên bản. | Chờ nghiệm thu |
+| v1.0.23 | 2026-12-17 | 19:02 | AlexChu | T3. Đăng ký hai công cụ QA từ mã, giữ nguyên quyền và giới hạn. | Kiểm schema, mã lượt, tài liệu và đối soát. |
+| v1.0.22 | 2026-12-17 | 18:34 | AlexChu | T1–T2. Dùng hướng dẫn theo bước và một danh mục đã kiểm. | Giữ điều kiện kiểm quyền và biên nhận. |
 | v1.0.21 | 2026-12-17 | 14:04 | Codex · AlexChu | Kiểm kịch bản Webapp, quyền chuẩn bị dữ liệu và đối soát. | Duyệt thực hiện khi đạt kiểm tra |
 | v1.0.20 | 2026-12-17 | 11:42 | Codex · AlexChu | Một lượt chọn công cụ theo yêu cầu sau GĐ1. | Duyệt triển khai sau kiểm tra |
 | v1.0.18 | 2026-12-17 | 10:56 | Codex · AlexChu | Phạm vi QA-2 cho chủ đề mới. | Duyệt thử sau kiểm tra |

@@ -1,4 +1,4 @@
-"""One active GĐ2 version per issue. All mutations are confined to the worker database."""
+"""One active GĐ2 version per issue. The database owns state. Ticket folders hold private working notes."""
 import json
 import logging
 import re
@@ -38,8 +38,12 @@ def _replace(store, repo, root, old, binding, now):
         return
     previous = json.loads(old["intake"] or "{}")
     # Do not recycle ambiguous or legacy work, even when a later revision appears.
+    if previous.get("toolbox") != binding["toolbox"] and (
+            old["state"] not in ("published", "skipped") or previous.get("delta") == binding["delta"]
+            or any(previous.get(k) != binding[k] for k in ("actor", "repo_id", "ops"))):
+        return
     if (not previous.get("toolbox") or topic != old["topic_id"]
-            or any(previous[key] != binding[key] for key in ("origin", "intent", "target", "since", "toolbox"))
+            or any(previous[key] != binding[key] for key in ("origin", "intent", "target", "since"))
             or binding["revision"] <= previous["revision"]
             or (previous["delta"] == binding["delta"] and
                 (old["state"] == "published"
@@ -81,16 +85,44 @@ def discover(worker, conn, now):
             LOG.warning("gd2 intake issue=%s held (%s)", number, type(exc).__name__)
 
 
+def _source_digest(binding, receipt):
+    return _digest([binding["case_ref"], binding["binding_digest"], receipt["started_at"],
+                    receipt["module"], receipt["query"], receipt["source_pins"], receipt["knowledge_sha"],
+                    receipt["assessment"]])
+
+
+def _valid_source(binding, step):
+    result = step.get("assessment")
+    target = step["module"]["target"]
+    return (type(result) is dict and result.get("method") == "source_lookup"
+            and result.get("binding_digest") == binding["binding_digest"]
+            and result.get("target") == target and result.get("module") == step["module"]["id"]
+            and target in step["source_pins"] and result.get("source_sha") == step["source_pins"][target]
+            and result.get("knowledge_sha") == step["knowledge_sha"]
+            and _source_digest(binding, step) == step.get("source_digest"))
+
+
 def fresh(worker, conn, row, policy):
     bound = json.loads(row["intake"])
     ref = bound.pop("case_ref")
     invocation = bound.pop("invocation", None)
-    if not re.fullmatch(r"case_[0-9a-f]{32}", ref) or gd2_toolbox.load() != worker.toolbox:
+    if not re.fullmatch(gd2_assessment.CASE_PATTERN, ref) or gd2_toolbox.load() != worker.toolbox:
         return False
     root = gd2_intake.root_for(conn, row["repo"], row["issue_number"], row["topic_id"],
                                worker.config.telegram.ops_chat_id)
     current = gd2_intake.verify(conn, root, worker.config, worker.toolbox, policy)
     if invocation:
+        if "finished" in invocation and (invocation["finished"] is not True or invocation.get("view")
+                                          or "assessment" not in invocation):
+            return False
+        if "previous_source" in invocation:
+            previous = invocation["previous_source"]
+            if (type(previous) is not dict or set(previous) != {"module", "query", "assessment", "source_digest"}
+                    or not _valid_source(dict(bound, case_ref=ref), dict(invocation, **previous))):
+                return False
+        if "assessment" in invocation or "source_digest" in invocation:
+            if not _valid_source(dict(bound, case_ref=ref), invocation):
+                return False
         if invocation.get("view"):
             if (not worker.toolbox.may_observe(bound["intent"]) or policy is None
                     or invocation.get("policy") != bug_actor.digest(policy)):
@@ -121,6 +153,14 @@ def fresh(worker, conn, row, policy):
                     or plan.get("module") != invocation["module"]["id"]
                     or plan.get("method") != ("ui_read" if invocation["action"] else "source_lookup")):
                 return False
+            if "assessment" in invocation:
+                evidence = invocation["assessment"]
+                if (plan.get("target") != evidence["target"]
+                        or any(plan.get(k) != evidence[k] for k in
+                               ("source_path", "source_line", "proof_ref", "excerpt_digest"))
+                        or (not invocation["view"] and
+                            (not invocation.get("finished") or plan.get("findings") != evidence["findings"]))):
+                    return False
             if invocation["action"] and view["action"] == "scenario":
                 if plan.get("action") != "scenario" or plan.get("scenario") != view or plan["target"] != "fe_webapp":
                     return False
@@ -140,12 +180,12 @@ def fresh(worker, conn, row, policy):
                 or any(current.get(k) != v for k, v in bound.items()
                        if k not in ("revision", "delta", "binding_digest"))):
             return False
-    limits = worker.toolbox.workflow["limits"]
     if not invocation:
-        return row["state"] == "queued" and worker.clock() < row["created_at"] + 60 * limits["max_queue_minutes"]
-    if invocation["case_ref"] != ref or invocation["tool"] != "process_case":
+        return row["state"] == "queued" and worker.clock() < row["created_at"] + 60 * gd2_toolbox.LIMITS.queue_minutes
+    expected_tool = gd2_assessment.tool_name(invocation.get("view"))
+    if invocation["case_ref"] != ref or invocation["tool"] != expected_tool:
         return False
-    if row["edit_sha"] is None and worker.clock() >= invocation["started_at"] + limits["run_seconds"]:
+    if row["edit_sha"] is None and worker.clock() >= invocation["started_at"] + gd2_toolbox.LIMITS.run_seconds:
         return False
     if worker.live_sources:
         from .code_tools import ALLOWED_REFS, GITHUB_REPOS
@@ -158,7 +198,7 @@ def fresh(worker, conn, row, policy):
 
 
 def plan(worker, conn, row, policy):
-    """The host accepts a single typed call before doing any Git queries or capture."""
+    """Persist each typed call before dispatch. A UI call always ends tool selection."""
     repo, number = row["repo"], row["issue_number"]
     box = worker.toolbox
     binding = json.loads(row["intake"])
@@ -170,39 +210,96 @@ def plan(worker, conn, row, policy):
                                                  for pin in case["source_pins"].values()))
 
         def check():
-            _require(worker._fresh(conn, row, policy) and session.inspect_case() == case, "stale_case")
+            _require(worker.clock() < started + gd2_toolbox.LIMITS.run_seconds
+                     and worker._fresh(conn, row, policy) and session.inspect_case() == case, "stale_case")
 
-        check()
-        if "invocation" not in binding:
-            started = worker.clock()
-            try:
-                available, options = capabilities(worker, conn, row)
-                receipt = gd2_assessment.process_case(worker.classifier, box, binding, case, check, session, options)
-                if "blocked" in receipt:
-                    return receipt
-                if receipt["view"]:
-                    if receipt["view"].get("write", "none") != "none":
-                        try:
-                            gd2_scenario.original_request(conn, row["topic_id"], binding["revision"],
-                                                          receipt["view"], binding["case_ref"])
-                        except (KeyError, TypeError, ValueError):
-                            return dict(blocked="qa_write_not_authorized")
-                    policy = available
-                    receipt["policy"] = bug_actor.digest(policy)
-            except ValueError:
-                return dict(blocked="invalid_case_call")
-            binding["invocation"] = dict(receipt, started_at=started)
+        def checkpoint(receipt):
+            nonlocal row
+            check()
+            binding["invocation"] = receipt
             changed = worker.store.db.execute("""UPDATE gd2_jobs SET intake=? WHERE repo=? AND issue_number=?
                 AND intake=? AND state='queued'""",
                 (json.dumps(binding), repo, number, row["intake"])).rowcount
-            _require(changed == 1)
+            _require(changed == 1, "stale_case")
             row = worker.store.get(repo, number)
-        receipt = binding["invocation"]
-        _require(case["source_pins"] == receipt["source_pins"] and case["knowledge_sha"] == receipt["knowledge_sha"])
+            _require(json.loads(row["intake"]) == binding, "stale_case")
+
+        started = binding.get("invocation", {}).get("started_at", worker.clock())
         check()
-        assessment = gd2_assessment.assess(session, worker.classifier, box, binding, case, check)
-        check()
-        return assessment
+        # The saved receipt, including after a restart, determines the remaining budget.
+        while True:
+            receipt = binding.get("invocation")
+            if receipt:
+                _require(case["source_pins"] == receipt["source_pins"]
+                         and case["knowledge_sha"] == receipt["knowledge_sha"], "stale_case")
+                check()
+                if receipt.get("finished"):
+                    return dict(receipt["assessment"], facts=gd2_assessment.reports(case))
+                if receipt["view"] or "assessment" not in receipt:
+                    result = gd2_assessment.assess(session, worker.classifier, box, binding, case, check)
+                    check()
+                    if receipt["view"] or "blocked" in result:
+                        return result
+                    # Keep the verified result, without duplicating the reporter's text or storing code.
+                    receipt = dict(receipt, assessment={k: v for k, v in result.items() if k != "facts"})
+                    receipt["source_digest"] = _source_digest(binding, receipt)
+                    checkpoint(receipt)
+                    check()
+                if "previous_source" in receipt:
+                    checkpoint(dict(receipt, finished=True))
+                    return dict(receipt["assessment"], facts=gd2_assessment.reports(case))
+            available, options = capabilities(worker, conn, row)
+            events, path = [], None
+            try:
+                path = gd2_intake.folder(conn, row["topic_id"], number, binding["intent"])
+                selected = gd2_assessment.select_tool(worker.classifier, box, binding, case, check, session, options,
+                                                      folder=path, repo=repo, events=events)
+                if events and selected:
+                    events.append(selected.get("blocked") or f"{selected['tool']} · {selected['module']['id']}")
+            except ValueError as exc:
+                if str(exc) == "stale_case":
+                    raise
+                reason = str(exc) if str(exc) in {
+                    "assistant_stopped", "folder_mismatch", "request_mismatch", "vision_unavailable",
+                    "invalid_vision", "invalid_discovery", "tool_unavailable", "case_mismatch",
+                    "module_unresolved", "module_mismatch", "view_not_granted", "invalid_query",
+                    "invalid_scenario", "invalid_response", "request_budget", "source_unavailable",
+                    "unproven_case", "qa_write_not_authorized",
+                } else "selection_error"
+                events.append(reason)
+                return dict(blocked=reason)
+            finally:
+                if events and path:
+                    gd2_intake.note_reads(path, repo, number, case["plan"], events, followup=bool(receipt))
+            if selected is None:
+                checkpoint(dict(receipt, finished=True))
+                check()
+                return dict(receipt["assessment"], facts=gd2_assessment.reports(case))
+            if "blocked" in selected:
+                return selected
+            if receipt:
+                _require("assessment" in receipt and selected["case_ref"] == receipt["case_ref"]
+                         and selected["source_pins"] == receipt["source_pins"]
+                         and selected["knowledge_sha"] == receipt["knowledge_sha"], "stale_case")
+                view = selected["view"]
+                previous = receipt["assessment"]
+                if (view and selected["module"] == receipt["module"]
+                        and (view["action"] == "scenario" or view["path"] == previous["source_path"])):
+                    selected.update(query=receipt["query"], assessment=previous, source_digest=receipt["source_digest"])
+                else:
+                    # Keep the first receipt for recovery. Its citations never describe a different module.
+                    selected["previous_source"] = {k: receipt[k] for k in
+                                                   ("module", "query", "assessment", "source_digest")}
+            if selected["view"]:
+                if selected["view"].get("write", "none") != "none":
+                    try:
+                        gd2_scenario.original_request(conn, row["topic_id"], binding["revision"],
+                                                      selected["view"], binding["case_ref"])
+                    except (KeyError, TypeError, ValueError):
+                        return dict(blocked="qa_write_not_authorized")
+                selected["policy"] = bug_actor.digest(available)
+            checkpoint(dict(selected, started_at=started))
+            policy = available if selected["view"] else None
 
 
 def result(row, plan):
@@ -231,7 +328,7 @@ def publish(worker, conn, row, limit):
         receipt = json.loads(row["intake"])["invocation"]
         # A pending Save can be reconciled by reading only, even after the action deadline.
         start = worker.clock() if row["edit_sha"] else receipt["started_at"]
-        end = int(start + worker.toolbox.workflow["limits"]["run_seconds"])
+        end = int(start + gd2_toolbox.LIMITS.run_seconds)
         verified, section = worker.publisher.edit(conn, row, worker.store, check=check, end=end)
         worker.store.advance(repo, number, "planned", "published", worker.clock(),
                              published_sha=verified, section_sha=section)

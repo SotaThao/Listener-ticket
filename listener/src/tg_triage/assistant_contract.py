@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
@@ -51,6 +52,11 @@ RECENT_PROOF_KEYS = ("number", "repo", "chat_id", "source_message_id",
 _PHASE_ONE_BLOCKED = frozenset({"ANALYZE", "RELATED", "LIFECYCLE_QUESTION", "APPEND_CLOSED"})
 DEFAULT_QUESTION_BLOCK = "question.fallback"
 RECENT_QUESTION_BLOCK = "question.recent_ticket"
+
+
+def docs_only_enabled():
+    """Operator setting for decide/v1. Never taken from a message, model or ticket."""
+    return os.environ.get("TG_ASSISTANT_DOCS_ONLY") == "1"
 
 
 def _object(properties, *, required=None):
@@ -123,6 +129,7 @@ class GroupDecision(Decision):
     document_reads: tuple[Mapping, ...] = ()
     related: tuple[int, ...] = ()
     question_candidate_numbers: tuple[int, ...] = ()
+    omitted_fields: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -505,6 +512,10 @@ def guard_document(group, ctx, index, batch):
 
 
 def guard_sanitize(group, ctx):
+    return _clean_issue(group, ctx)
+
+
+def _clean_issue(group, ctx):
     if group.issue is None:
         return group
 
@@ -558,9 +569,9 @@ def _unique_object(pairs):
     return result
 
 
-def parse(text_or_obj, *, batch: Sequence[IncomingMessage], ctx: GuardContext
+def parse(text_or_obj, *, batch: Sequence[IncomingMessage], ctx: GuardContext, model_only=False
           ) -> tuple[list[GroupDecision], list[Violation]]:
-    """Validate the whole response and return candidates plus violations.
+    """Return candidates plus violations. For model_only, call bind_for_listener before use.
 
     Malformed responses yield no candidates. Only blocking violations prevent
     execution. An uncertain but proven search target becomes a related ticket
@@ -576,12 +587,15 @@ def parse(text_or_obj, *, batch: Sequence[IncomingMessage], ctx: GuardContext
         index = path[1] if len(path) >= 2 and path[0] == "groups" else None
         # State is both a wire enum and an executor guard, so give it the
         # same diagnostic when it is rejected at the schema boundary.
-        guard = "guard_state" if len(path) == 3 and path[2] == "state" else "schema"
+        guard = "guard_state" if not model_only and len(path) == 3 and path[2] == "state" else "schema"
         location = ".".join(map(str, path)) or CONTRACT
         return [], [Violation(guard, index, f"{location}: {detail}")]
 
     groups = [GroupDecision(**{key: _freeze(value) for key, value in group.items()},
                             chat_id=ctx.chat_id) for group in obj["groups"]]
+    if model_only:
+        # Decisions are data. The listener binds them to its own records before execution.
+        return groups, []
     if error := guard_coverage(groups, batch, ctx):
         return [], [error]
     messages = {message.message_id: message for message in batch}
@@ -650,6 +664,68 @@ def parse(text_or_obj, *, batch: Sequence[IncomingMessage], ctx: GuardContext
         groups[index] = replace(group, targets=targets, question_candidate_numbers=numbers,
                                 document_reads=document_reads)
     return groups, errors
+
+
+def _bind_fields(group, ctx, messages):
+    """Never copy history, a mixed citation or an unobserved file into a write plan."""
+    if group.issue is None:
+        return group
+    available = {mid for mid in group.message_ids if messages[mid].text.strip()
+                 or (messages[mid].has_image and mid in ctx.seen_image_ids)
+                 or (messages[mid].has_document and mid in ctx.read_document_ids)}
+    group = _clean_issue(group, ctx)
+    fields = group.issue["fields"]
+    kept = {k: v for k, v in fields.items()
+            if v["value"].strip() and v["source_ids"] and set(v["source_ids"]) <= available}
+    omitted = tuple(k for k in fields if k not in kept)
+    return replace(group, issue=_freeze({"title": "", "fields": kept}), omitted_fields=omitted)
+
+
+def bind_for_listener(groups, batch, ctx):
+    """Bind once after inference. No semantic retry, retargeting or change of decision."""
+    if error := guard_coverage(groups, batch, ctx):
+        return [], [error]
+    messages = {m.message_id: m for m in batch}
+    bound = []
+    for index, raw in enumerate(groups):
+        group = _bind_fields(raw, ctx, messages)
+        group, _ = _filter_refs(group, ctx, index)
+        if group.rule in ctx.rule_ids:
+            group = replace(group, rule_text=ctx.rule_text(group.rule)[:2048])
+        else:
+            # Do not persist arbitrary model text as a trusted rule identifier.
+            group = replace(group, rule="DOCS")
+        if group.state != "APPEND" and (group.target is None or group.target["basis"] == "upcoming"):
+            group = replace(group, target=None)
+        if group.state != "NEED_INFO":
+            group = replace(group, question=None)
+        elif not group.question or guard_channel(group, ctx, index):
+            group = replace(group, question=_freeze({"block_id": DEFAULT_QUESTION_BLOCK, "fields": []}))
+        if group.state == "READY":
+            fields = group.issue["fields"] if group.issue else {}
+            if not group.template or not fields.keys() - {"expected"}:
+                return [], [Violation("listener_empty_issue", index, "no renderable ticket data", repairable=False)]
+        # The executor cannot write outside its repo, use stale/ambiguous ticket proof
+        # or perform lifecycle operations that require a separate host receipt.
+        error = guard_provenance(group.state, index) or guard_repo(group, ctx, index)
+        if error:
+            return [], [error]
+        target_error = guard_target(group, ctx, index, messages)
+        if group.state == "APPEND":
+            replies = {ctx.reply_targets[mid] for mid in group.message_ids if mid in ctx.reply_targets}
+            if any(not _reply_repo_matches(mid, ctx) for mid in group.message_ids if mid in ctx.reply_targets):
+                return [], [Violation("guard_repo", index, "conflicting reply repository", repairable=False)]
+            if target_error or (replies and replies != {(group.target.get("number"), "open")}):
+                return [], [Violation("guard_target", index, "unbound or conflicting append target", repairable=False)]
+        elif target_error:
+            group = replace(group, target=None)
+        targets = _targets(group, ctx, messages) if group.target else ()
+        reads = tuple(_freeze(ctx.document_reads[mid]) for mid in sorted(group.message_ids)
+                      if mid in ctx.read_document_ids and mid in ctx.document_reads)
+        numbers = (tuple(ctx.recent_targets) if group.question
+                   and group.question["block_id"] == RECENT_QUESTION_BLOCK else ())
+        bound.append(replace(group, targets=targets, document_reads=reads, question_candidate_numbers=numbers))
+    return bound, []
 
 
 def to_plan(group: GroupDecision, *, rules_fingerprint: str) -> dict:
