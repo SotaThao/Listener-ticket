@@ -1,8 +1,10 @@
 """Case-bound QA tools. The host owns permissions and destinations."""
+from copy import copy
 from functools import partial
 import base64
 import inspect
 import json
+import os
 import re
 from types import MappingProxyType
 from typing import NewType
@@ -17,7 +19,7 @@ from .scenario_enrichment import _clean, _opaque, _require
 from .thinking import LOCAL_REQUEST_BUDGET_BYTES
 
 
-def _ask(classifier, system, packet, properties, check, *, images=(), optional=()):
+def _request(classifier, system, packet, properties, optional):
     required = [key for key in properties if key not in optional]
     schema = dict(type="object", properties=properties, required=required, additionalProperties=False)
     data = json.dumps(packet, ensure_ascii=False, separators=(",", ":"))
@@ -26,6 +28,20 @@ def _ask(classifier, system, packet, properties, check, *, images=(), optional=(
                 options=dict(temperature=0), format=schema, _request_limit=cap, _narrow_output=640,
                 messages=[dict(role="system", content=system),
                           dict(role="user", content=data)])
+    return body, cap
+
+
+def _ask(classifier, system, packet, properties, check, *, images=(), optional=()):
+    if (os.environ.get("TG_GD2_REFERENCE_READS") == "1" or "untrusted_page" in packet
+            or packet.get("untrusted_notes") or packet.get("library")
+            or packet.get("prior_note")):
+        _require(_references_enabled(classifier), "invalid_guidance")
+        if getattr(classifier, "_fallback", None) is not None:
+            # The pinned role also appears in system messages. Never reroute this GD2 turn.
+            classifier = copy(classifier)
+            classifier._fallback = None
+    body, cap = _request(classifier, system, packet, properties, optional)
+    required = body["format"]["required"]
     _require(not flagged(packet) and len(json.dumps(body, ensure_ascii=False).encode()) <= cap, "request_budget")
     if images:
         body["messages"][-1]["images"] = [base64.b64encode(image).decode("ascii") for image in images]
@@ -76,11 +92,114 @@ def _options(session, modules, actions, hints):
 
 
 def _context(box, binding, case, *, choosing=False):
-    intent = binding["intent"]
-    active = box.guidance if choosing else binding.get("invocation", {}).get("skills", box.guidance)
-    return dict(intent=intent, context=binding["context"],
-                untrusted_reports=reports(case), knowledge=redact_text(case["guidance"])[:330],
-                skills={name: value["guidance"][:380] for name, value in box.skills(intent).items() if name in active})
+    step = binding.get("invocation", {})
+    return dict(intent=binding["intent"], context=binding["context"],
+                untrusted_reports=reports(case), untrusted_notes=dict(step.get("untrusted_notes", {})))
+
+
+def _clean_reference(value):
+    from .issue_format import redact, redact_public_ticket_text
+    text = redact(redact_public_ticket_text(value))
+    _require(text.strip() and not contains_secret(text) and not flagged(text), "invalid_guidance")
+    return text
+
+
+def _summarize(classifier, box, key, text, context, check, events, partial, record):
+    """Read sequentially. Preserve the whole filtered text across requests, never execute it."""
+    text = _clean_reference(text)
+    offset, note = partial.get("offset", 0), partial.get("note", "")
+    if offset:
+        _require(partial["ref"] == key and 0 < offset < len(text), "invalid_guidance")
+        events.append(f"resume_guidance · {key} · {partial['page']}")
+    fields = {"note": dict(type="string", maxLength=480)}
+    system = box.prompt("reading")
+    for page in range(partial.get("page", 0) + 1, 33):
+        check()
+        packet = dict(ref=key, prior_note=note, offset=offset,
+                      topic=str(context["untrusted_reports"][-1][-1])[:320])
+        # Measure the exact payload, including JSON inside the user message, before inference.
+        lo, hi = 0, min(len(text) - offset, 24000)
+        while lo < hi:
+            n = (lo + hi + 1) // 2
+            packet.update(untrusted_page=text[offset:offset+n], eof=offset+n == len(text))
+            body, cap = _request(classifier, system, packet, fields, ())
+            if len(json.dumps(body, ensure_ascii=False).encode()) <= cap - 512:
+                lo = n
+            else:
+                hi = n - 1
+        _require(lo, "request_budget")
+        packet.update(untrusted_page=text[offset:offset+lo], eof=offset+lo == len(text))
+        answer = _ask(classifier, system, packet, fields, check)
+        _require(type(answer["note"]) is str, "invalid_guidance")
+        note = _clean_reference(answer["note"])[:480]
+        offset += lo
+        events.append(f"read_guidance · {key} · {page}" + (" · complete" if offset == len(text) else ""))
+        if offset == len(text):
+            return note
+        record(dict(ref=key, offset=offset, note=note, page=page))
+    raise ValueError("request_budget")
+
+
+def _references(box, case):
+    from .gd2_toolbox import KNOWLEDGE_COMMIT
+    refs = {"role:" + k: v for k, v in box.sections.items()}
+    refs.update({"skill:" + k: v["guidance"] for k, v in box.guidance.items()})
+    if case["knowledge_sha"] == KNOWLEDGE_COMMIT:
+        refs["knowledge"] = case["guidance"]
+    return refs
+
+
+def _references_enabled(classifier):
+    cfg = getattr(classifier, "model_config", None)
+    return (os.environ.get("TG_GD2_REFERENCE_READS") == "1"
+            and getattr(cfg, "cloud_consent", False) is True
+            and getattr(classifier, "name", None) == getattr(cfg, "provider", None) == "deepseek"
+            and getattr(cfg, "name", None) == classifier.settings.model == "deepseek-flash"
+            and getattr(cfg, "base_url", "") in ("https://api.deepseek.com", "https://api.deepseek.com/",
+                                                 "https://api.deepseek.com/v1", "https://api.deepseek.com/v1/"))
+
+
+def _reference_turn(classifier, session, box, case, context, request, state, check, events,
+                    partial, record):
+    _require(_references_enabled(classifier), "invalid_guidance")
+    from .code_tools import ToolError
+    name, cursor, key = request["name"], request["module"], request.get("query", "")
+    _require(type(key) is str and len(key) <= 240 and type(cursor) is int and cursor >= 0,
+             "invalid_guidance")
+    notes = context["untrusted_notes"]
+    references = _references(box, case)
+    check()
+    try:
+        if name == "list_guidance":
+            # Build the list from the pinned Git tree, never from an arbitrary path.
+            docs = sorted(session.business_docs()) if hasattr(session, "business_docs") else []
+            words = re.findall(r"\w+", normalize_vi(key).replace("_", " "))
+            matches = [p for p in docs if all(w in normalize_vi(p) for w in words)]
+            batch = matches[cursor:cursor + 12]
+            state["options"] = {"doc:" + str(docs.index(p) + 1): p for p in batch}
+            state["next"] = cursor + len(batch) if cursor + len(batch) < len(matches) else None
+            events.append("list_guidance")
+            return
+        if key in notes or len(notes) >= 6 or cursor != 0:
+            state["error"] = "already_read_or_limit"
+            return
+        if key in state.get("options", {}):
+            text = session.read_business(state["options"][key])
+        elif key in references:
+            text = references[key]
+        else:
+            state["error"] = "unknown_reference"
+            return
+    except ToolError as exc:
+        _require(exc.code in ("timeout", "not_found"), "invalid_guidance")
+        state["error"] = "reference_unavailable"
+        return
+    if key.startswith("role:"):
+        notes[key] = _clean_reference(text)
+        events.append("read_guidance · " + key + " · complete")
+    else:
+        notes[key] = _summarize(classifier, box, key, text, context, check, events, partial, record)
+    state.pop("error", None)
 
 
 def _scenarios(session, modules, grant, reports):
@@ -359,7 +478,12 @@ def _screen(classifier, box, session, case, images, check, docs):
     return [keys[i-1] if i else None for i in screens], result["basis"]
 
 
-def select_tool(classifier, box, binding, case, check, session, actions, *, folder=None, repo=None, events=None):
+def same_read(prior, chosen, query):
+    return (prior["module"]["target"] == chosen["target"] and prior["module"]["id"] == chosen["id"]
+            and prior["query"].strip().casefold() == query.strip().casefold())
+
+
+def select_tool(classifier, box, binding, case, check, session, actions, *, folder=None, repo=None, events=None, save=None):
     """Ask for a registered tool first. Only a selected browser tool needs a scenario."""
     schemas = tool_schemas()
     source = schemas[tool_name(False)]
@@ -389,14 +513,25 @@ def select_tool(classifier, box, binding, case, check, session, actions, *, fold
     if prior:
         _require(prior["tool"] == source["name"] and prior["case_ref"] == ref and not prior["view"],
                  "stale_case")
-        context.update(previous_module=prior["module"], previous_query=prior["query"],
-                       untrusted_source_result=prior["assessment"]["findings"])
+        context.update(previous_module=prior["module"], previous_query=prior["query"])
+        if "read_failure" in prior:
+            context["previous_failure"] = prior["read_failure"]["reason"]
+            events.append(context["previous_failure"])
+        else:
+            context["untrusted_source_result"] = prior["assessment"]["findings"]
         screens = prior.get("screen_hints", [])
         context.update(screen_hints=screens, screen_basis=prior.get("screen_basis"))
         # Finishing from a checkpoint needs no new source lookup. Use discover to extend the scope.
         modules = [prior["module"]]
     else:
-        modules = _candidates(session, check, plan, records, case, binding)
+        try:
+            modules = _candidates(session, check, plan, records, case, binding)
+        except SourceReadError as exc:
+            if str(exc) != "source_unavailable":
+                raise
+            events.append("source_unavailable")
+            context["lookup_failure"] = "source_unavailable"
+            modules = []
     if screens and session.webapp_catalog:
         # A screen is a discovery lead. Only the current catalog can bind an actual module.
         for target in ("fe_webapp", "fe_app"):
@@ -408,37 +543,74 @@ def select_tool(classifier, box, binding, case, check, session, actions, *, fold
     dynamic = isinstance(actions, dict) and "fe_webapp" in case["source_pins"]
     args = dict(source["parameters"], properties={"case_ref": dict(type="string", enum=[ref])})
     packet = dict(context, case_ref=ref, modules=modules)
-    system = box.prompt("initial", "followup") if prior else box.prompt("initial")
+    system = box.prompt("chooser")
+    library = dict(refs=list(_references(box, case)), options={})
+    progress = binding.get("reading", {})
+    partial = progress.get("partial", {})
+    remaining = progress.get("remaining", 10)
+    allow_refs = _references_enabled(classifier)
+    if progress:
+        _require(allow_refs, "invalid_guidance")
+        library.update(options=progress["options"])
+        context["untrusted_notes"].update(progress["notes"])
+
+    def record(page):
+        if save:
+            save(reading=dict(partial=page, notes=context["untrusted_notes"], remaining=remaining,
+                              options=library["options"]))
+
+    if partial:
+        retry = dict(name="read_guidance", module=0, query=partial["ref"])
+        _reference_turn(classifier, session, box, case, context, retry, library, check, events,
+                        partial, record)
+        record({})
+
     leads = None
     can_discover = any(read["name"] == "find_modules" for read in case["reads"])
     while True:
         options = (_scenarios(session, modules, actions, records) if dynamic else
                    _options(session, modules, () if isinstance(actions, dict) else actions, binding["hints"]))
-        available = [name for name, fn in _TOOLS.items() if options or not fn.observes_ui]
+        available = [name for name, fn in _TOOLS.items() if modules and (options or not fn.observes_ui)]
         tools = [schemas[key] for key in available]
         if can_discover and leads is None:
             available.append("discover")
+        if allow_refs and remaining > 0:
+            available.extend(["list_guidance", "read_guidance"])
         available.append("finish")
         # Send the full route/step vocabulary only for the selected module.
         views = [{k: o[k] for k in ("module", "role", "prepare")} for o in options] if dynamic else options
-        packet.update(available=available, tools=tools, options=views)
-        if modules:
-            events.append("select_tool")
-            fields = dict(name=dict(type="string", enum=available), arguments=args,
-                          module=dict(type="integer"), query=dict(type="string"))
-            request = _ask(classifier, system, packet, fields, check, optional=("query",))
-            name, index = request["name"], request["module"]
-            _require(name in available, "tool_unavailable")
-            _require(request["arguments"] == {"case_ref": ref}, "case_mismatch")
-            if name == "finish":
-                events.append("finish")
-                return None if prior else dict(blocked="assistant_stopped")
-            if name != "discover":
-                break
+        notes = context["untrusted_notes"]
+        visible = dict(library, completed=sorted(notes), remaining=remaining,
+                       refs=[k for k in library["refs"] if k not in notes],
+                       options={k: v for k, v in library["options"].items() if k not in notes})
+        packet.update(available=available, tools=tools, options=views, library=visible if allow_refs else {})
+        events.append("select_tool")
+        fields = dict(name=dict(type="string", enum=available), arguments=args,
+                      module=dict(type="integer"), query=dict(type="string"))
+        request = _ask(classifier, system, packet, fields, check, optional=("query",))
+        name, index = request["name"], request["module"]
+        _require(name in available, "tool_unavailable")
+        _require(request["arguments"] == {"case_ref": ref}, "case_mismatch")
+        if name in ("list_guidance", "read_guidance"):
+            remaining -= 1
+            _reference_turn(classifier, session, box, case, context, request, library, check, events, {}, record)
+            record({})
+            continue
+        if name == "finish":
+            events.append("finish")
+            return None if prior else dict(blocked="assistant_stopped")
+        if name != "discover":
+            break
         if not can_discover or leads is not None:
             return dict(blocked="module_unresolved")
         events.append("discover")
-        leads = _explore(classifier, box, session, case, check, context, modules)
+        try:
+            leads = _explore(classifier, box, session, case, check, context, modules)
+        except SourceReadError as exc:
+            if str(exc) != "source_unavailable":
+                raise
+            events.append("source_unavailable")
+            leads = [dict(error="source_unavailable")]
         packet["untrusted_leads"] = leads
 
     _require(type(index) is int and 1 <= index <= len(modules), "module_unresolved")
@@ -470,7 +642,7 @@ def select_tool(classifier, box, binding, case, check, session, actions, *, fold
             query = _literal(choice["query"])
     else:
         query = _literal(request.get("query"))
-        if prior and chosen == prior["module"] and query == prior["query"]:
+        if prior and same_read(prior, chosen, query):
             events.append("already_checked")
             return None
     return dict(tool=request["name"], case_ref=ref, state="queued", intent=plan["intent"],
@@ -478,8 +650,9 @@ def select_tool(classifier, box, binding, case, check, session, actions, *, fold
                 screen_hints=screens, screen_basis=context.get("screen_basis"),
                 context=binding["context"], template=box.route(plan)["template"],
                 source_pins=case["source_pins"], knowledge_sha=case["knowledge_sha"],
-                skills={k: dict(sha256=v["sha256"], lines=v["lines"]) for k, v in box.skills(plan["intent"]).items()
-                        if number or k in ("qa-tester", "test-generator")})
+                untrusted_notes=context["untrusted_notes"],
+                skills={k: dict(sha256=v["sha256"]) for k, v in box.skills(plan["intent"]).items()
+                        if "skill:" + k in context["untrusted_notes"]})
 
 
 # The model cannot supply a runtime result. Fold diacritics and punctuation so
@@ -511,13 +684,28 @@ def _reported(value):
     return text
 
 
+class SourceReadError(ValueError):
+    """A specific read failure, never a transport retry for a write."""
+
+
 def _read(session, check, goal, name, **kwargs):
     check()
-    value = session.search_source(goal, name, kwargs)
+    try:
+        value = session.search_source(goal, name, kwargs)
+    except TimeoutError:
+        check()
+        raise SourceReadError("source_unavailable") from None
     check()
+    if not isinstance(value, dict):
+        raise SourceReadError("source_read_rejected")
+    if value.get("ok") is False:
+        if value.get("tool") == name and value.get("error") in ("not_found", "timeout"):
+            raise SourceReadError("source_unavailable")
+        raise SourceReadError("source_read_rejected")
     if name == "read_file":
         return value
-    _require(value.get("ok") is True and value.get("tool") == name, "source_unavailable")
+    if value.get("ok") is not True or value.get("tool") != name:
+        raise SourceReadError("source_read_rejected")
     return value["untrusted_data"]
 
 
@@ -581,7 +769,7 @@ def _assess_module(session, classifier, box, binding, case, check):
     match = next((item for item in hits if scope.matches(item["path"])
                   and (not view or item["path"] == view["path"])), None)
     if not match:
-        return dict(blocked="source_unavailable")
+        return dict(blocked="source_no_match" if not view else "source_unavailable")
     path, hit = match["path"], match["line"]
     _require(type(hit) is int and 1 <= hit <= 1000000 and not is_denied(path)
              and re.fullmatch(r"[\w./-]{1,360}", path) and not path.startswith("www.")

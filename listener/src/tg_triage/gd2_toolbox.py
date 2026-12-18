@@ -24,9 +24,12 @@ _SKILLS = "receipts/SKILLS.sha256"
 _ROLE = "listener/assistant/gd2-qa.md"
 _BUSINESS = "receipts/TG-34.md"
 
-# Only these lines are guidance. Never evaluate scripts, commands, links or other instructions.
-_GUIDANCE = {"qa-tester": (36, 38), "test-generator": (26, 27, 50, 63, 64, 69),
-             "e2e-setup": (77, 78), "evidence": (42, 43, 44, 45, 46)}
+# References are integrity-checked data, never executable instructions.
+# Approved snapshots are separate from the moving CodeGraph source pins.
+BUSINESS_COMMIT = "4ff8b884e8a8f77a7d0af00f634a2e6d60082edc"
+BUSINESS_TREE = "fbe1eb93e704fb9fefb0916dd9c4562152298752"
+KNOWLEDGE_COMMIT = "9c63105c4701c8ce6dc9dbfb4dfcf08cd302b797"
+_GUIDANCE = ("qa-tester", "test-generator", "e2e-setup", "evidence")
 
 
 def configured():
@@ -111,11 +114,9 @@ def load():
             raise ValueError("invalid QA assets")
         files = _verified(root, assets[_SKILLS])
         guidance = {}
-        for name, selected in _GUIDANCE.items():
+        for name in _GUIDANCE:
             data = files[f"skills/{name}/SKILL.md"]
-            lines = data.splitlines()
-            guidance[name] = dict(sha256=hashlib.sha256(data.encode()).hexdigest(), lines=list(selected),
-                                  guidance="\n".join(lines[i - 1] for i in selected))
+            guidance[name] = dict(sha256=hashlib.sha256(data.encode()).hexdigest(), guidance=data)
         # Only the role and business excerpt may supply system instructions.
         role, business = assets[_ROLE].strip(), assets[_BUSINESS].strip()
         intro, *blocks = role.split("\n## ")
@@ -127,10 +128,11 @@ def load():
             sections[name] = body.strip()
         if not intro.strip() or not business or sections.keys() != {
                 "discovery", "initial", "followup", "scenario", "selection", "assessment", "comparison", "source",
-                "folder", "vision"}:
+                "folder", "vision", "chooser", "reading"}:
             raise ValueError("missing QA instructions")
         instructions = intro.strip() + "\n\n" + business
-        digest = _digest([pins, tool_schemas(), _GUIDANCE, _REQUIRED, TICKET_CATEGORIES, LIMITS])
+        digest = _digest([pins, tool_schemas(), _GUIDANCE, _REQUIRED, TICKET_CATEGORIES, LIMITS,
+                          BUSINESS_COMMIT, BUSINESS_TREE, KNOWLEDGE_COMMIT])
         return Toolbox(int(os.environ["TG_GD2_TOOLBOX_SINCE"]), guidance, instructions, sections, digest)
     except (OSError, KeyError, ValueError, IndexError):
         raise ConfigError("gd2 toolbox unavailable or unverified") from None

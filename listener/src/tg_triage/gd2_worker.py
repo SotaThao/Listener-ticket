@@ -295,9 +295,10 @@ class ReadOnlySession:
 
     `context` is a ScenarioContext (plan, supplements, read tools); `tools` offers call() and ledger."""
 
-    def __init__(self, context, tools, pins, *, policy_ref, hints=(), tester=None, graph=None, catalog=None):
+    def __init__(self, context, tools, pins, *, policy_ref, hints=(), tester=None, graph=None, catalog=None, business_reader=None):
         self._ctx, self._tools, self._pins = context, tools, dict(pins)
         self.webapp_catalog = catalog
+        self._business_reader = business_reader
         self._hints = list(hints)
         self._tester, self._graph = tester, graph or {}
         self._plan = context.inspect_case()["plan"]
@@ -311,6 +312,32 @@ class ReadOnlySession:
         return dict(case, v1=dict(module_hints=list(self._hints)), methods=deepcopy(self._methods),
                     source_pins=dict(self._pins), graph_hints=deepcopy(self._graph), graph_is_evidence=False,
                     tester=deepcopy(self._tester))
+
+    def business_docs(self):
+        """Offer only regular Markdown entries from the approved backend tree."""
+        if not self._business_reader or "be" not in self._pins:
+            return {}
+        from .code_redact import is_denied
+        from .gd2_toolbox import BUSINESS_COMMIT, BUSINESS_TREE
+        root = "docs/modules/business"
+        entries = self._business_reader._tree(BUSINESS_COMMIT, (root,))
+        if root not in entries or entries[root].oid != BUSINESS_TREE:
+            raise ValueError("invalid_guidance")
+        docs = {path[len(root)+1:-3]: path for path, entry in sorted(entries.items())
+                if entry.regular and path.startswith(root + "/") and path.endswith(".md")
+                and not is_denied(path) and re.fullmatch(r"[a-zA-Z0-9_./-]+", path)}
+
+        if len(docs) != 155:
+            raise ValueError("invalid_guidance")
+        return docs
+
+    def read_business(self, key):
+        from .gd2_toolbox import BUSINESS_COMMIT
+        # No caller can supply a filesystem path, revision or repository.
+        path = self.business_docs().get(key)
+        if not path:
+            raise ValueError("unknown_reference")
+        return "\n".join(self._business_reader.read_file(BUSINESS_COMMIT, path))
 
     def search_source(self, objective_ref, name, args):
         from .scenario_enrichment import _clean
@@ -381,7 +408,7 @@ def live_session(config, conn, row):
                                 and a.get("status") == "observed" and isinstance(a.get("anchor"), dict)][:3]
         yield ReadOnlySession(ctx, _Context(ctx), shas, policy_ref="gd2-worker",
                               hints=json.loads(row["intake"])["hints"], tester=tester, graph=hints,
-                              catalog=ctx._tools._catalog)
+                              catalog=ctx._tools._catalog, business_reader=readers.get("be"))
 
 
 class Gd2Worker:

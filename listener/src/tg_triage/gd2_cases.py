@@ -91,6 +91,32 @@ def _source_digest(binding, receipt):
                     receipt["assessment"]])
 
 
+_RECOVERABLE = ("source_no_match", "source_unavailable", "unproven_source")
+
+
+def _failure(binding, step, reason):
+    item = dict(module=step["module"], query=step["query"], reason=reason)
+    item["digest"] = _digest(["failed-read/v1", binding["case_ref"], binding["binding_digest"],
+                              step["started_at"], step["source_pins"], step["knowledge_sha"], item])
+    return item
+
+
+def _valid_failure(binding, step, item):
+    if (type(item) is not dict or item.get("reason") not in _RECOVERABLE
+            or type(item.get("module")) is not dict or type(item.get("query")) is not str
+            or item["module"].get("target") not in step["source_pins"]
+            or not item["module"].get("id") or not item["query"].strip()):
+        return False
+    failed = dict(step, module=item["module"], query=item["query"])
+    return item == _failure(binding, failed, item["reason"])
+
+
+def _finish(receipt, case):
+    if "read_failure" in receipt:
+        return dict(blocked=receipt["read_failure"]["reason"])
+    return dict(receipt["assessment"], facts=gd2_assessment.reports(case))
+
+
 def _valid_source(binding, step):
     result = step.get("assessment")
     target = step["module"]["target"]
@@ -102,8 +128,20 @@ def _valid_source(binding, step):
             and _source_digest(binding, step) == step.get("source_digest"))
 
 
+def _progress_hash(binding):
+    return _digest(["gd2-progress/v1", binding["case_ref"], binding["binding_digest"],
+                    binding.get("invocation"), binding.get("reading")])
+
+
 def fresh(worker, conn, row, policy):
     bound = json.loads(row["intake"])
+    if ("invocation" in bound or "reading" in bound) and bound.get("progress_hash") != _progress_hash(bound):
+        return False
+    bound.pop("progress_hash", None)
+    pending = bound.pop("reading", None)
+    if pending and (row["state"] != "queued" or worker.clock() >=
+                    pending["started_at"] + gd2_toolbox.LIMITS.run_seconds):
+        return False
     ref = bound.pop("case_ref")
     invocation = bound.pop("invocation", None)
     if not re.fullmatch(gd2_assessment.CASE_PATTERN, ref) or gd2_toolbox.load() != worker.toolbox:
@@ -112,8 +150,21 @@ def fresh(worker, conn, row, policy):
                                worker.config.telegram.ops_chat_id)
     current = gd2_intake.verify(conn, root, worker.config, worker.toolbox, policy)
     if invocation:
+        for key in ("read_failure", "previous_failure"):
+            if key in invocation and not _valid_failure(dict(bound, case_ref=ref), invocation, invocation[key]):
+                return False
+        if "read_failure" in invocation:
+            failure = invocation["read_failure"]
+            if (invocation["view"] or "assessment" in invocation or "source_digest" in invocation
+                    or invocation["module"] != failure["module"] or invocation["query"] != failure["query"]):
+                return False
+        if "previous_failure" in invocation:
+            prev = invocation["previous_failure"]
+            if "previous_source" in invocation or (not invocation["view"] and gd2_assessment.same_read(
+                    prev, invocation["module"], invocation["query"])):
+                return False
         if "finished" in invocation and (invocation["finished"] is not True or invocation.get("view")
-                                          or "assessment" not in invocation):
+                                          or not ("assessment" in invocation or "read_failure" in invocation)):
             return False
         if "previous_source" in invocation:
             previous = invocation["previous_source"]
@@ -213,10 +264,16 @@ def plan(worker, conn, row, policy):
             _require(worker.clock() < started + gd2_toolbox.LIMITS.run_seconds
                      and worker._fresh(conn, row, policy) and session.inspect_case() == case, "stale_case")
 
-        def checkpoint(receipt):
+        def checkpoint(receipt=None, *, reading=None):
             nonlocal row
             check()
-            binding["invocation"] = receipt
+            if reading is not None:
+                binding["reading"] = dict(reading, started_at=started, source_pins=case["source_pins"],
+                                          knowledge_sha=case["knowledge_sha"])
+            else:
+                binding["invocation"] = receipt
+                binding.pop("reading", None)
+            binding["progress_hash"] = _progress_hash(binding)
             changed = worker.store.db.execute("""UPDATE gd2_jobs SET intake=? WHERE repo=? AND issue_number=?
                 AND intake=? AND state='queued'""",
                 (json.dumps(binding), repo, number, row["intake"])).rowcount
@@ -224,7 +281,11 @@ def plan(worker, conn, row, policy):
             row = worker.store.get(repo, number)
             _require(json.loads(row["intake"]) == binding, "stale_case")
 
-        started = binding.get("invocation", {}).get("started_at", worker.clock())
+        progress = binding.get("reading") or binding.get("invocation")
+        if progress:
+            _require(progress["source_pins"] == case["source_pins"]
+                     and progress["knowledge_sha"] == case["knowledge_sha"], "stale_case")
+        started = progress["started_at"] if progress else worker.clock()
         check()
         # The saved receipt, including after a restart, determines the remaining budget.
         while True:
@@ -234,26 +295,33 @@ def plan(worker, conn, row, policy):
                          and case["knowledge_sha"] == receipt["knowledge_sha"], "stale_case")
                 check()
                 if receipt.get("finished"):
-                    return dict(receipt["assessment"], facts=gd2_assessment.reports(case))
-                if receipt["view"] or "assessment" not in receipt:
-                    result = gd2_assessment.assess(session, worker.classifier, box, binding, case, check)
+                    return _finish(receipt, case)
+                if receipt["view"] or not ("assessment" in receipt or "read_failure" in receipt):
+                    try:
+                        result = gd2_assessment.assess(session, worker.classifier, box, binding, case, check)
+                    except gd2_assessment.SourceReadError as exc:
+                        result = dict(blocked=str(exc))
                     check()
-                    if receipt["view"] or "blocked" in result:
+                    if receipt["view"]:
                         return result
-                    # Keep the verified result, without duplicating the reporter's text or storing code.
-                    receipt = dict(receipt, assessment={k: v for k, v in result.items() if k != "facts"})
-                    receipt["source_digest"] = _source_digest(binding, receipt)
+                    if "blocked" in result:
+                        if result["blocked"] not in _RECOVERABLE:
+                            return result
+                        receipt = dict(receipt, read_failure=_failure(binding, receipt, result["blocked"]))
+                    else:
+                        receipt = dict(receipt, assessment={k: v for k, v in result.items() if k != "facts"})
+                        receipt["source_digest"] = _source_digest(binding, receipt)
                     checkpoint(receipt)
                     check()
-                if "previous_source" in receipt:
+                if "previous_source" in receipt or "previous_failure" in receipt:
                     checkpoint(dict(receipt, finished=True))
-                    return dict(receipt["assessment"], facts=gd2_assessment.reports(case))
+                    return _finish(receipt, case)
             available, options = capabilities(worker, conn, row)
             events, path = [], None
             try:
                 path = gd2_intake.folder(conn, row["topic_id"], number, binding["intent"])
                 selected = gd2_assessment.select_tool(worker.classifier, box, binding, case, check, session, options,
-                                                      folder=path, repo=repo, events=events)
+                                                      folder=path, repo=repo, events=events, save=checkpoint)
                 if events and selected:
                     events.append(selected.get("blocked") or f"{selected['tool']} · {selected['module']['id']}")
             except ValueError as exc:
@@ -264,7 +332,7 @@ def plan(worker, conn, row, policy):
                     "invalid_vision", "invalid_discovery", "tool_unavailable", "case_mismatch",
                     "module_unresolved", "module_mismatch", "view_not_granted", "invalid_query",
                     "invalid_scenario", "invalid_response", "request_budget", "source_unavailable",
-                    "unproven_case", "qa_write_not_authorized",
+                    "unproven_case", "qa_write_not_authorized", "source_read_rejected", "invalid_guidance",
                 } else "selection_error"
                 events.append(reason)
                 return dict(blocked=reason)
@@ -274,13 +342,17 @@ def plan(worker, conn, row, policy):
             if selected is None:
                 checkpoint(dict(receipt, finished=True))
                 check()
-                return dict(receipt["assessment"], facts=gd2_assessment.reports(case))
+                return _finish(receipt, case)
             if "blocked" in selected:
                 return selected
             if receipt:
-                _require("assessment" in receipt and selected["case_ref"] == receipt["case_ref"]
+                _require(("assessment" in receipt or "read_failure" in receipt)
+                         and selected["case_ref"] == receipt["case_ref"]
                          and selected["source_pins"] == receipt["source_pins"]
                          and selected["knowledge_sha"] == receipt["knowledge_sha"], "stale_case")
+                if "read_failure" in receipt:
+                    selected["previous_failure"] = receipt["read_failure"]
+            if receipt and "assessment" in receipt:
                 view = selected["view"]
                 previous = receipt["assessment"]
                 if (view and selected["module"] == receipt["module"]
