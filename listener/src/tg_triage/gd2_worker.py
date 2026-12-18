@@ -417,6 +417,10 @@ class Gd2Worker:
         self.classifier = classifier
         self.live_sources = session_factory is None
         self.toolbox = gd2_toolbox.load()
+        self.codex_loop = os.environ.get("TG_GD2_CODEX_LOOP") == "1"
+        if self.codex_loop and (not self.toolbox or os.environ.get("TG_GD2_CODEX_CONSENT") != "1"
+                               or os.environ.get("TG_GD2_REFERENCE_READS") != "1"):
+            raise ConfigError("gd2 codex loop requires verified assets and explicit consent")
         self.session_factory = session_factory or (lambda conn, row: live_session(config, conn, row))
         self.exchange = exchange or bug_actor.exchange
         self.clock, self.sleep = clock, sleep
@@ -529,6 +533,8 @@ class Gd2Worker:
                 if self.toolbox:
                     plan = gd2_cases.plan(self, conn, row, policy)
                     row = self.store.get(repo, number)
+                    if plan is None:
+                        return  # A native tool checkpointed the capture. Resume at the stored stage.
                     if plan.get("method") == "ui_read":
                         policy = self._policy()
                 else:
@@ -561,6 +567,18 @@ class Gd2Worker:
             except Exception as exc:
                 self.store.fail_attempt(repo, number, limit, type(exc).__name__, self.clock())
                 raise
+        if self.toolbox:
+            row = self.store.get(repo, number)
+            invocation = json.loads(row["intake"]).get("invocation", {})
+            if row["state"] == "captured" and invocation.get("loop") and not invocation.get("reviewed"):
+                if not self.store.begin(repo, number, limit, self.clock()):
+                    return
+                try:
+                    gd2_cases.review_capture(self, conn, row, policy)
+                except Exception as exc:
+                    self.store.fail_attempt(repo, number, limit, type(exc).__name__, self.clock())
+                    raise
+                return
         if self.publisher:
             for stage in ("captured", "uploaded"):
                 row = self.store.get(repo, number)

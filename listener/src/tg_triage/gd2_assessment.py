@@ -1,5 +1,5 @@
 """Case-bound QA tools. The host owns permissions and destinations."""
-from copy import copy
+from copy import copy, deepcopy
 from functools import partial
 import base64
 import inspect
@@ -11,11 +11,11 @@ from typing import NewType
 
 from .bug_planner import _proof
 from .code_catalog import normalize_vi
-from .code_tools import _QUERY_ARG, _valid_arg, tool_schema
+from .code_tools import _QUERY_ARG, _valid_arg, tool_schema, ToolError
 from .code_redact import PathMatcher, contains_secret, is_denied, redact_text
 from .code_repro_turn import _object, flagged
 from .gd2_section import START, END
-from .scenario_enrichment import _clean, _opaque, _require
+from .scenario_enrichment import _clean, _fields, _opaque, _require
 from .thinking import LOCAL_REQUEST_BUDGET_BYTES
 
 
@@ -167,7 +167,6 @@ def _references_enabled(classifier):
 def _reference_turn(classifier, session, box, case, context, request, state, check, events,
                     partial, record):
     _require(_references_enabled(classifier), "invalid_guidance")
-    from .code_tools import ToolError
     name, cursor, key = request["name"], request["module"], request.get("query", "")
     _require(type(key) is str and len(key) <= 240 and type(cursor) is int and cursor >= 0,
              "invalid_guidance")
@@ -342,10 +341,10 @@ def tool_schemas():
             for name, fn in _TOOLS.items()}
 
 
-def _candidates(session, check, plan, records, case, binding):
+def _candidates(session, check, plan, records, case, binding, *, query=""):
     latest = " ".join(v for k, v in reversed(records) if k == "append")
     original = " ".join(v for k, v in records if k != "append")
-    query = (latest[:90] + " " + original).strip()[:160]
+    query = query or (latest[:90] + " " + original).strip()[:160]
     rows = _read(session, check, plan["objectives"][0]["id"], "find_modules", query=query, platform="both")
     modules = [dict(target=t, id=m["id"], name=m.get("name_vi", "")[:100])
                for t in ("fe_webapp", "fe_app", "be") if t in case["source_pins"] for m in rows.get(t, [])]
@@ -418,20 +417,25 @@ def _explore(classifier, box, session, case, check, context, modules):
             _require(meta["id"] == module["id"], "module_mismatch")
             _, scopes[index] = _scope(meta)
         scope = scopes[index]
-        hits = _read(session, check, goal, name, target=target, query=query, prefix="", scope="modules")["hits"]
-        paths = []
-        for hit in hits:
-            path = hit["path"]
-            if scope.matches(path) and not is_denied(path) and path not in paths and redact_text(path) == path:
-                paths.append(path)
-                if len(paths) == 5:
-                    break
-        # Graph anchors are navigation metadata only, never a citation or another scope.
-        symbols = [a["object"] for a in case.get("graph_hints", {}).get(target, [])
-                   if a.get("path") in paths and isinstance(a.get("object"), str)
-                   and re.fullmatch(r"[A-Za-z]\w{1,63}", a["object"]) and redact_text(a["object"]) == a["object"]]
-        leads.append(dict(name=name, module=index, query=query, files=paths, symbols=symbols))
+        leads.append(dict(name=name, module=index, query=query,
+                          **_lead(session, check, case, goal, target, query, scope)))
     return leads
+
+
+def _lead(session, check, case, goal, target, query, scope):
+    hits = _read(session, check, goal, "search_code", target=target, query=query, prefix="", scope="modules")["hits"]
+    paths = []
+    for hit in hits:
+        path = hit["path"]
+        if scope.matches(path) and not is_denied(path) and path not in paths and redact_text(path) == path:
+            paths.append(path)
+            if len(paths) == 5:
+                break
+    # Graph anchors are navigation metadata only, never a citation or another scope.
+    symbols = [a["object"] for a in case.get("graph_hints", {}).get(target, [])
+               if a.get("path") in paths and isinstance(a.get("object"), str)
+               and re.fullmatch(r"[A-Za-z]\w{1,63}", a["object"]) and redact_text(a["object"]) == a["object"]]
+    return dict(files=paths, symbols=symbols)
 
 
 def _scope(meta):
@@ -732,8 +736,7 @@ def assess(session, classifier, box, binding, case, check):
 def _assess_module(session, classifier, box, binding, case, check):
     """Shared pinned Git evidence for a source assessment or a browser scenario."""
     plan, pins = case["plan"], case["source_pins"]
-    intent, route = plan["intent"], box.route(plan)
-    records = reports(case)
+    route = box.route(plan)
     context = _context(box, binding, case)
     goal = plan["objectives"][0]["id"]
     receipt = binding["invocation"]
@@ -758,10 +761,26 @@ def _assess_module(session, classifier, box, binding, case, check):
             return dict(scenario, **{k: evidence[k] for k in
                         ("source_path", "source_line", "excerpt_digest", "proof_ref")})
         _require(view["path"] == evidence["source_path"], "invalid_case_call")
-        return dict(evidence, facts=records, method="ui_read",
+        return dict(evidence, facts=reports(case), method="ui_read",
                     **{k: view[k] for k in ("action", "target_ref", "subject_ref", "control_ref")})
     if dynamic:
         return scenario
+    data = _lookup(session, check, goal, target, query, pins, paths, scope, view)
+    if not data:
+        return dict(blocked="source_no_match" if not view else "source_unavailable")
+    hit, proof = data
+    result = _ask(classifier, box.prompt("assessment", "comparison" if view else "source"),
+        dict(context, module=chosen, git=proof, hit_line=hit, action=receipt["action"], view=view),
+        dict(line=dict(type="integer"), action=dict(type="integer"), proof_ref=dict(type="string"),
+             **{k: dict(type="string") for k in _FINDINGS}),
+        check)
+    return _source_plan(box, binding, case, receipt, hit, proof, result)
+
+
+_FINDINGS = ("current_state", "impact", "acceptance", "gap")
+
+
+def _lookup(session, check, goal, target, query, pins, paths, scope, view=None):
     prefix = ""
     if view:
         _require(target == "fe_webapp" and scope.matches(view["path"]))
@@ -775,7 +794,7 @@ def _assess_module(session, classifier, box, binding, case, check):
     match = next((item for item in hits if scope.matches(item["path"])
                   and (not view or item["path"] == view["path"])), None)
     if not match:
-        return dict(blocked="source_no_match" if not view else "source_unavailable")
+        return None
     path, hit = match["path"], match["line"]
     _require(type(hit) is int and 1 <= hit <= 1000000 and not is_denied(path)
              and re.fullmatch(r"[\w./-]{1,360}", path) and not path.startswith("www.")
@@ -787,24 +806,182 @@ def _assess_module(session, classifier, box, binding, case, check):
     _require(loc["target"] == target and loc["path"] == path and loc["from"] == start
              and hit <= loc["to"] <= start + 11
              and query.casefold() in proof["untrusted_lines"][hit-start].casefold(), "invalid_hit")
-    fields = ("current_state", "impact", "acceptance", "gap")
-    result = _ask(classifier, box.prompt("assessment", "comparison" if view else "source"),
-        dict(context, module=chosen, git=proof, hit_line=hit, action=receipt["action"], view=view),
-        dict(line=dict(type="integer"), action=dict(type="integer"), proof_ref=dict(type="string"),
-             **{k: dict(type="string") for k in fields}),
-        check)
+    return hit, proof
+
+
+def _source_plan(box, binding, case, receipt, hit, proof, result):
+    plan, view = case["plan"], receipt["view"]
+    target, name = receipt["module"]["target"], receipt["module"]["id"]
+    goal, loc = plan["objectives"][0]["id"], proof["location"]
     line = result["line"]
     if line == 0:
         return dict(blocked="unproven_source")
     _require(type(result["action"]) is int and result["action"] == receipt["action"]
              and result["proof_ref"] == proof["ref"] and type(line) is int and line == hit
-             and proof["untrusted_lines"][line-start].strip(), "unproven_source")
+             and proof["untrusted_lines"][line - loc["from"]].strip(), "unproven_source")
     action = {key: view[key] for key in ("action", "target_ref", "subject_ref", "control_ref")} if view else {}
-    return dict(template=route["template"], context=binding["context"], binding_digest=plan["binding_digest"],
+    return dict(template=box.route(plan)["template"], context=binding["context"], binding_digest=plan["binding_digest"],
                 objective_ref=goal, module=name, method="ui_read" if view else "source_lookup", target=target, **action,
-                source_sha=loc["sha"], source_path=path, source_line=line, excerpt_digest=loc["excerpt_digest"],
+                source_sha=loc["sha"], source_path=loc["path"], source_line=line, excerpt_digest=loc["excerpt_digest"],
                 proof_ref=proof["ref"], knowledge_sha=case["knowledge_sha"],
-                findings={key: _plain(result[key]) for key in fields}, facts=records)
+                findings={key: _plain(result[key]) for key in _FINDINGS}, facts=reports(case))
+
+
+class LoopTools:
+    """A single revision's read handles, in-memory proof ledger and typed proposals."""
+
+    def __init__(self, session, box, binding, case, actions, check, events):
+        plan = case["plan"]
+        _require(re.fullmatch(CASE_PATTERN, binding["case_ref"])
+                 and binding["intent"] == plan["intent"]
+                 and binding["binding_digest"] == plan["binding_digest"], "stale_case")
+        self.session, self.box, self.binding, self.case = session, box, binding, case
+        self.actions, self.check, self.events = actions, check, events
+        self.records, self.goal = reports(case), plan["objectives"][0]["id"]
+        self.template = box.route(plan)["template"]
+        self.modules, self.options, self.notes = [], [], {}
+        self._docs, self._proofs, self._source = {}, {}, None
+
+    def _module(self, index):
+        _require(type(index) is int and 1 <= index <= len(self.modules), "module_unresolved")
+        return self.modules[index - 1]
+
+    def read(self, name, args):
+        """Tool arguments never include a ticket path, repository, commit or shell command."""
+        self.check()
+        _require(type(args) is dict and not flagged(args))
+        if name in ("list_guidance", "read_guidance"):
+            try:
+                result = self._guidance(name, args)
+            except ToolError as exc:
+                _require(exc.code in ("timeout", "not_found"), "invalid_guidance")
+                self.events.append("reference_unavailable")
+                return dict(error="reference_unavailable")
+        elif name == "codegraph":
+            _fields(args, "")
+            hints = {}
+            for target, anchors in self.case.get("graph_hints", {}).items():
+                if target not in self.case["source_pins"]:
+                    continue
+                hints[target] = [dict(path=a["path"], object=a["object"]) for a in anchors
+                    if type(a.get("path")) is str and re.fullmatch(r"[\w./-]{1,360}", a["path"])
+                    and not is_denied(a["path"]) and redact_text(a["path"]) == a["path"]
+                    and type(a.get("object")) is str and re.fullmatch(r"[A-Za-z]\w{1,63}", a["object"])
+                    and redact_text(a["object"]) == a["object"]]
+            result = dict(graph_hints=hints, graph_is_evidence=False)
+        elif name == "find_modules":
+            _fields(args, "", "query")
+            query = args.get("query", "")
+            if query != "":
+                _literal(query)
+            matches = _candidates(self.session, self.check, self.case["plan"], self.records,
+                                  self.case, self.binding, query=query)
+            for item in matches:
+                if not any((m["id"], m["target"]) == (item["id"], item["target"]) for m in self.modules):
+                    self.modules.append(item)
+            if isinstance(self.actions, dict) and "fe_webapp" in self.case["source_pins"]:
+                self.options = _scenarios(self.session, self.modules, self.actions, self.records)
+            result = dict(modules=[dict(item, module=i) for i, item in enumerate(self.modules, 1)],
+                          options=self.options)
+        else:
+            _require(name in ("search_code", "code_repro"), "tool_unavailable")
+            _fields(args, "module query")
+            index, query = args["module"], _literal(args["query"])
+            module = self._module(index)
+            target, key = module["target"], module["id"]
+            meta = _read(self.session, self.check, self.goal, "get_module", target=target, id=key)["module"]
+            _require(meta["id"] == key and re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,119}", key), "module_mismatch")
+            paths, scope = _scope(meta)
+            if name == "search_code":
+                result = _lead(self.session, self.check, self.case, self.goal, target, query, scope)
+            else:
+                data = self._proofs.get((index, query)) or _lookup(
+                    self.session, self.check, self.goal, target, query, self.case["source_pins"], paths, scope)
+                if not data:
+                    self.events.append("code_repro · source_no_match")
+                    return dict(error="source_no_match")
+                hit, proof = data
+                _require(not flagged(proof) and not contains_secret("\n".join(proof["untrusted_lines"])),
+                         "source_read_rejected")
+                self._proofs[index, query] = data
+                result = dict(module=index, query=query, line=hit, proof_ref=proof["ref"], git=proof)
+        self.check()
+        _require(not flagged(result), "invalid_response")
+        if name != "read_guidance":
+            self.events.append(name)
+        return deepcopy(result)
+
+    def _guidance(self, name, args):
+        if name == "list_guidance":
+            _fields(args, "", "query cursor")
+            query, cursor = args.get("query", ""), args.get("cursor", 0)
+            _require(type(cursor) is int and cursor >= 0 and type(query) is str and len(query) <= 240,
+                     "invalid_guidance")
+            words = re.findall(r"\w+", normalize_vi(query).replace("_", " "))
+            matches = [(f"doc:{i}", key) for i, key in enumerate(sorted(self.session.business_docs()), 1)
+                       if all(word in normalize_vi(key) for word in words)]
+            options = dict(matches[cursor:cursor+12])
+            self._docs.update(options)
+            end = cursor + len(options)
+            return dict(options=options, next=end if end < len(matches) else None, matches=len(matches))
+        _fields(args, "ref", "offset")
+        key, offset = args["ref"], args.get("offset", 0)
+        _require(type(key) is str and type(offset) is int
+                 and (key in self.notes or len(self.notes) < 6), "invalid_guidance")
+        if key in self._docs:
+            text = self.session.read_business(self._docs[key])
+        else:
+            refs = _references(self.box, self.case)
+            _require(key in refs, "invalid_guidance")
+            text = refs[key]
+        text = _clean_reference(text)
+        _require(0 <= offset < len(text), "invalid_guidance")
+        page = text[offset:offset+4096]
+        end = offset + len(page)
+        self.notes[key] = "read"
+        self.events.append(f"read_guidance · {key} · {offset}" + (" · complete" if end == len(text) else ""))
+        return dict(ref=key, offset=offset, untrusted_page=page, next=end if end < len(text) else None)
+
+    def _receipt(self, index, query, view=None):
+        return dict(tool=tool_name(view), case_ref=self.binding["case_ref"], state="queued",
+                    intent=self.binding["intent"], module=self._module(index), query=query,
+                    action=int(bool(view)), view=view, screen_hints=[], screen_basis=None,
+                    context=self.binding["context"], template=self.template,
+                    source_pins=self.case["source_pins"], knowledge_sha=self.case["knowledge_sha"],
+                    untrusted_notes=dict(self.notes),
+                    skills={k: dict(sha256=v["sha256"]) for k, v in self.box.guidance.items()
+                            if "skill:" + k in self.notes})
+
+    def source(self, args):
+        self.check()
+        _fields(args, "module query line proof_ref " + " ".join(_FINDINGS))
+        receipt = self._receipt(args["module"], _literal(args["query"]))
+        data = self._proofs.get((args["module"], args["query"]))
+        _require(data and args["line"] != 0, "unproven_source")
+        _require(all(type(args[key]) is str and not contains_secret(args[key]) for key in _FINDINGS),
+                 "unsafe_text")
+        plan = _source_plan(self.box, self.binding, self.case, receipt, *data, dict(args, action=0))
+        receipt["assessment"] = {k: v for k, v in plan.items() if k != "facts"}
+        self._source = deepcopy(receipt)
+        return receipt, plan
+
+    def ui(self, args):
+        self.check()
+        _fields(args, "module route params steps check write previous")
+        index = args["module"]
+        module = self._module(index)
+        _require(type(self.actions) is dict and self.options and module["target"] == "fe_webapp"
+                 and type(args["route"]) is int, "view_not_granted")
+        try:
+            view = _chosen_scenario(deepcopy(args), module, self.actions, self.options,
+                                    self.case["plan"]["facts"], self.binding["case_ref"])
+        except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+            raise ValueError("invalid_scenario") from None
+        receipt = self._receipt(index, "", view)
+        if self._source and self._source["module"] == module:
+            receipt.update(query=self._source["query"], assessment=self._source["assessment"])
+        plan = assess(self.session, None, self.box, dict(self.binding, invocation=receipt), self.case, self.check)
+        return receipt, plan
 
 
 def render(plan, intent, *, observation=None, links=None):

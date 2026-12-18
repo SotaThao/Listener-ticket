@@ -5,7 +5,8 @@ client's socket. The relay spawns ``codex app-server`` as a child over pipes and
 both ways, except that every request the client may make is rebuilt here: the relay, not the
 client, decides the thread configuration (read-only sandbox, no approvals, every built-in tool
 off) and which methods exist at all. A client that can reach the socket therefore cannot switch
-the shell tool back on or ask the server for anything but a model answer.
+the shell tool back on. An opted-in GĐ2 thread may request only fixed client-side tools.
+The relay has no access to their handlers or to the ticket folder.
 
 Only the standard library is used, so the process starts from the Listener venv without any
 third-party import. Nothing here logs a message body: only method names and refusal reasons.
@@ -64,7 +65,7 @@ _EXP_MIN, _EXP_MAX = -8334632851200, 8210298412799  # chrono's DateTime<Utc> ran
 _RFC3339 = re.compile(r"(\d{4}-\d{2}-\d{2})[Tt](\d{2}:\d{2}:\d{2})(?:\.(\d+))?([Zz]|[+-]\d{2}:\d{2})",
                       re.ASCII)
 
-# Verified on 0.169.1: with this thread-level override the model request carries no tools at all
+# Verified on 0.169.1: this override disables built-ins independently of dynamic tools
 # (shell, view_image, goals, multi_agent, web search, apps/connectors, request_user_input).
 LOCKED_CONFIG = {
     "features": {"shell_tool": False, "view_image": False, "goals": False, "multi_agent": False,
@@ -87,6 +88,19 @@ _MAX_ID_CHARS = 128
 _MAX_MESSAGE_CHARS = 200
 _ALLOWED_NOTIFICATION = "initialized"
 _CLIENT_NAME = {"name": "listener_code_repro", "version": "1.0.0"}
+
+
+GD2_NAMES = ("read_ticket", "list_guidance", "read_guidance", "find_modules", "codegraph",
+             "search_code", "code_repro", "playwright", "finish")
+GD2_TOOLS = [
+    dict(type="function", name=name, description=f"Case-scoped {name}. Pass request as a JSON object encoded "
+         "in a string, using the QA instructions. Use '{}' for empty arguments.",
+         inputSchema=dict(type="object", properties=dict(request=dict(type="string")),
+                          required=["request"], additionalProperties=False))
+    for name in GD2_NAMES
+]
+GD2_MAX_CALLS = 64
+GD2_RESULT_LIMIT = 96 * 1024
 
 
 class Verdict(NamedTuple):
@@ -164,7 +178,73 @@ def _turn_start(params):
     return rebuilt
 
 
-def _request(ident, method, params, workspace):
+def gd2_call(params, thread, turn):
+    """Validate both the RPC scope and the exact single-string input envelope."""
+    if (type(params) is not dict or not thread or not turn or params.get("threadId") != thread
+            or params.get("turnId") != turn or params.get("namespace") is not None
+            or params.get("tool") not in GD2_NAMES or type(params.get("callId")) is not str
+            or not 1 <= len(params["callId"]) <= 256):
+        return False
+    args = params.get("arguments")
+    return (type(args) is dict and set(args) == {"request"} and type(args["request"]) is str
+            and len(args["request"].encode("utf-8")) <= 16 * 1024)
+
+
+class _Gd2Calls:
+    """One ephemeral thread/turn per opted-in connection. No cross-thread result forwarding."""
+    def __init__(self):
+        self.thread_request = self.turn_request = self.thread = self.turn = None
+        self.pending, self.seen = set(), set()
+        self.lock = threading.Lock()
+
+    def start(self, method, ident, params):
+        with self.lock:
+            if method == "thread/start":
+                if self.thread_request is not None:
+                    raise _Invalid()
+                if params.get("dynamicTools") == GD2_TOOLS:
+                    self.thread_request = ident
+                    return True
+            elif self.thread_request is not None:
+                if not self.thread or params["threadId"] != self.thread or self.turn_request is not None:
+                    raise _Invalid()
+                self.turn_request = ident
+        return False
+
+    def observe(self, line):
+        if self.thread_request is None:
+            return
+        message = _json_object(line)
+        if type(message) is not dict:
+            raise ValueError("invalid server event")
+        ident = message.get("id")
+        with self.lock:
+            if "method" not in message:
+                result = message.get("result", {})
+                if ident == self.thread_request and self.thread is None:
+                    self.thread = result.get("thread", {}).get("id")
+                elif self.turn_request is not None and ident == self.turn_request and self.turn is None:
+                    self.turn = result.get("turn", {}).get("id")
+            elif "id" in message:
+                if (message["method"] != "item/tool/call" or not _valid_id(ident)
+                        or not gd2_call(message.get("params"), self.thread, self.turn)
+                        or ident in self.seen or len(self.seen) >= GD2_MAX_CALLS):
+                    raise ValueError("unexpected server request")
+                self.pending.add(ident)
+                self.seen.add(ident)
+            elif message["method"] == "turn/completed":
+                self.pending.clear()
+                self.turn = None
+
+    def consume(self, ident):
+        with self.lock:
+            if ident in self.pending:
+                self.pending.remove(ident)
+                return True
+        return False
+
+
+def _request(ident, method, params, workspace, calls=None):
     if method not in _METHODS:
         LOG.info("relay refused method=%s", _label(method))
         return Verdict("reply", _error(ident, -32601, "Method not available"), "method_refused")
@@ -177,16 +257,28 @@ def _request(ident, method, params, workspace):
             rebuilt = {"refreshToken": False}
         elif method == "thread/start":
             rebuilt = _thread_start(params, workspace)
+            if calls and calls.start(method, ident, params):
+                rebuilt["dynamicTools"] = GD2_TOOLS
         else:
             rebuilt = _turn_start(params)
+            if calls:
+                calls.start(method, ident, rebuilt)
     except _Invalid:
         LOG.info("relay refused params method=%s", method)
         return Verdict("reply", _error(ident, -32602, "Invalid params"), "params_refused")
     return Verdict("forward", _dump({"id": ident, "method": method, "params": rebuilt}), method)
 
 
-def _response(message):
-    """Only a refusal of a server request may travel back: an `error` and no `result`."""
+def _response(message, calls=None):
+    """Only an outstanding GĐ2 tool may receive a single bounded text reply."""
+    if calls and calls.consume(message["id"]) and set(message) == {"id", "result"}:
+        result = message["result"]
+        if type(result) is dict and set(result) == {"contentItems", "success"} and result["success"] is True:
+            items = result["contentItems"]
+            if (type(items) is list and len(items) == 1 and type(items[0]) is dict
+                    and set(items[0]) == {"type", "text"} and items[0]["type"] == "inputText"
+                    and type(items[0]["text"]) is str and len(items[0]["text"].encode()) <= GD2_RESULT_LIMIT):
+                return Verdict("forward", _dump(message), "tool_result")
     error = message.get("error")
     if "result" in message or type(error) is not dict:
         return Verdict("close", None, "response_refused")
@@ -196,8 +288,8 @@ def _response(message):
     return Verdict("forward", _error(message["id"], code, text[:_MAX_MESSAGE_CHARS]), "response")
 
 
-def filter_client_line(line, workspace):
-    """Decide what to do with one client line (without its newline). Pure: no I/O, no logging of bodies."""
+def filter_client_line(line, workspace, *, calls=None):
+    """Decide what to do with one client line (without its newline). No I/O or logging of bodies."""
     try:
         message = json.loads(line, parse_constant=_reject_constant)
     except (ValueError, RecursionError):
@@ -215,9 +307,9 @@ def filter_client_line(line, workspace):
             return Verdict("close", None, "notification_refused")
         if not _valid_id(message["id"]):
             return Verdict("close", None, "invalid_id")
-        return _request(message["id"], method, message.get("params"), workspace)
+        return _request(message["id"], method, message.get("params"), workspace, calls)
     if has_id and _valid_id(message["id"]):
-        return _response(message)
+        return _response(message, calls)
     return Verdict("close", None, "invalid_message")
 
 
@@ -423,6 +515,7 @@ def enter(home, *, wait_s, now=time.time, read=read_auth, lock=acquire):
 
 class Relay:
     def __init__(self, client_in, client_out, child, workspace, *, grace=None, spawned_at=None):
+        self._calls = _Gd2Calls()
         self._client_in = client_in
         self._client = _Sink(client_out)
         self._child = child
@@ -447,7 +540,7 @@ class Relay:
                 line = _read_line(self._client_in, CLIENT_LINE_LIMIT)
                 if line is None:
                     return self._finish("client_closed")
-                verdict = filter_client_line(line, self._workspace)
+                verdict = filter_client_line(line, self._workspace, calls=self._calls)
                 if verdict.action == "forward":
                     self._server.send(verdict.frame)
                 elif verdict.action == "reply":
@@ -468,6 +561,7 @@ class Relay:
                 if not self._ready_logged:
                     self._ready_logged = True
                     LOG.info("relay ready_ms=%d", max(0, int((time.monotonic() - self._spawned_at) * 1000)))
+                self._calls.observe(line)
                 self._client.send(line)
         except _TooLong:
             self._finish("server_line_too_long")

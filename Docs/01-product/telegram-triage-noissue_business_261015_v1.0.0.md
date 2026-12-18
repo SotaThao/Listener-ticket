@@ -1,6 +1,6 @@
 # Telegram triage — nguồn quy tắc nghiệp vụ duy nhất
 
-**Version**: v1.18.51 · **Updated**: 2026-12-18 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
+**Version**: v1.18.52 · **Updated**: 2026-12-18 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
 
 **Status**: Nguồn nghiệp vụ của code THINKING trong PR #43 theo yêu cầu user. Bản chuẩn hóa trước đó đối chiếu THINKPAD với baseline `9746ef2`; implementation mới thêm controller, journal SQLite và prompt gọn. Kết quả review/test/installed/deploy do controller báo bằng evidence riêng, không suy từ hash tài liệu. Không replay các tin cũ. Chỉ tạo ticket thật trong kiểm thử khi user đã yêu cầu rõ, như luồng đọc hai file và tạo ticket; không tự tạo việc giả.
 
@@ -629,9 +629,13 @@ Assistant chọn công cụ theo yêu cầu mới nhất và kết quả từng 
 Chọn hướng dẫn theo phân hệ. Khi đọc mã gặp lỗi tạm thời hoặc không tìm thấy kết quả, có thể đổi truy vấn, kiểm giao diện theo quyền hoặc dừng ở mức chưa xác minh.
 <!-- /gd2-business -->
 
-Với Bug, Task và Feedback, Assistant tự chọn tài liệu theo yêu cầu mới nhất và phân hệ cần kiểm. Phạm vi gồm 155 tài liệu nghiệp vụ Nexora tại phiên bản đã duyệt, hướng dẫn QA, Knowledge và bốn kỹ năng qa-tester, test-generator, e2e-setup, evidence. Chỉ gửi nội dung đã lọc dữ liệu nhạy cảm tới DeepSeek Flash, tối đa 24.000 byte mỗi yêu cầu. Khi đọc tài liệu dài, Assistant tiếp tục từ trang đã lưu sau gián đoạn. Chỉ ghi nhận đã đọc đủ khi các trang liền mạch từ đầu đến cuối. Tài liệu không cấp thêm quyền hoặc chứng minh thao tác đã diễn ra.
+Với Bug, Task và Feedback, Assistant tự chọn tài liệu theo yêu cầu mới nhất và phân hệ cần kiểm. Phạm vi gồm 155 tài liệu nghiệp vụ Nexora tại phiên bản đã duyệt, hướng dẫn QA, Knowledge và bốn kỹ năng qa-tester, test-generator, e2e-setup, evidence. Khi bật Agent Loop, Assistant dùng phiên Codex riêng cho từng phiên bản ticket. Listener chỉ chuyển thông tin của ticket đó, tối đa bốn ảnh đầu vào, kết quả tra cứu có căn cứ và trang tài liệu đã lọc. Tài liệu không cấp thêm quyền.
 
-Khi tra mã không tìm thấy kết quả phù hợp hoặc gặp lỗi đọc tạm thời, hệ thống lưu lý do và trả lại cho Assistant để đổi truy vấn, kiểm giao diện theo quyền hoặc dừng với kết quả chưa xác minh. Không lặp lại truy vấn đã thất bại hoặc dùng lỗi làm bằng chứng. Mỗi phiên bản ticket giữ giới hạn hai bước xử lý chính, tối đa một lần kiểm giao diện và một lần cập nhật ticket gốc. Đọc tài liệu dùng chung thời hạn của lượt xử lý. Nếu chưa nhận được phản hồi chữ có thể đọc, hệ thống được hỏi lại cùng model một lần trong thời hạn này. Không gửi lại ảnh, không thực thi lại công cụ và không chấp nhận mã lượt khác. Nếu sai quyền, sai ticket hoặc sai phiên bản, hệ thống dừng. Nếu chưa rõ kết quả ghi, hệ thống chờ đối soát trước khi thực hiện thêm thao tác.
+Assistant đọc yêu cầu, đối chiếu ảnh và chọn công cụ theo kết quả vừa nhận. Trước khi lập kịch bản, Assistant tra nghiệp vụ liên quan và tham khảo kỹ năng test-generator. CodeGraph cung cấp gợi ý để tìm mã. Assistant trích dẫn mã sau khi đối chiếu đúng phiên bản nguồn. Khi công cụ chưa tìm thấy kết quả, Assistant có thể đổi truy vấn, chọn màn hình phù hợp hoặc dừng ở mức chưa xác minh.
+
+Mỗi phiên bản có tối đa hai bước kiểm chính, trong đó có tối đa một lần kiểm giao diện. Sau khi nhận kết quả Playwright, Assistant xác nhận đủ căn cứ hoặc dừng. Nếu phiên bị gián đoạn sau khi lưu ảnh, Listener kiểm biên nhận và đưa kết quả cũ cho Assistant xem lại. Listener chỉ cập nhật ticket gốc một lần và giữ lại lượt chưa rõ kết quả ghi để đối soát.
+
+Khi Codex hết hạn mức trước lần gọi công cụ đầu tiên của phiên, Assistant có thể dùng DeepSeek Flash nếu Admin đã bật dự phòng cho loại dữ liệu tương ứng. Listener giữ nguyên quyền, công cụ và thời hạn của lượt. Sau khi một công cụ đã chạy, hệ thống giữ biên nhận và dừng phiên lỗi. Khi không xác minh được quyền, nguồn hoặc phiên bản ticket, hệ thống dừng trước khi ghi.
 
 Khi bật bàn giao thư mục, Listener chỉ tạo hồ sơ cho ticket mới đã xác định đúng đích. Mỗi ticket có một thư mục theo phân loại gốc. Assistant nhận địa chỉ thư mục, nạp yêu cầu đã lọc và tối đa bốn ảnh Telegram của lần gửi hiện tại. Khi có bổ sung, giữ lời đính chính và thay bộ ảnh đầu vào. Nếu không xác minh được thư mục, phiên bản hoặc ảnh, dừng khâu phân tích. Không tạo lại issue hay comment chỉ vì lưu thư mục bị lỗi.
 
@@ -653,7 +657,8 @@ flowchart TD
     J -->|Còn bước| C
     J -->|Hết bước| G
     C -->|Cần quan sát| F[Kiểm giao diện theo quyền]
-    F --> G[Đối chiếu bằng chứng]
+    F --> K[Assistant xem kết quả]
+    K --> G[Đối chiếu bằng chứng]
     E -->|Đủ bước| G
     C -->|Kết thúc| G
     G -->|Có bằng chứng| H([Cập nhật ticket gốc])
@@ -4353,7 +4358,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "deploy/stage_codegraph.py": "e97b42eacaebd0b999f47b47516d717d8c1d4918aad3c875d7dcaaa51fb315d3",
     "deploy/test_stage_codegraph.py": "e59713a8de91072f1c0085b2e33c0c174f7ce3278fb3e2ec96146178952de12e",
     "listener/assistant/assistant-core.json": "498353d3404f840977bc8c6cd806a0c0d0ef13d597b02b258894f1212343ab8c",
-    "listener/assistant/gd2-qa.md": "cd5d11a3cdbae411707b9fdf1a6c45e5289d64def8069e9ad41648329ea7477b",
+    "listener/assistant/gd2-qa.md": "1176d5bd5a49ca286f871bf62d5252038139eaa4da54ddc3ecd6cae4361e01bf",
     "listener/assistant/nexora-modules.json": "c1f9b9308e670c18df3b35f979d41a96324412959498747421f30811882cde91",
     "listener/prompts/autonomous.md": "9c1f0738ca44265bce8c601dc04694a064d77f2b4ce8d85dd709d97b4b188b22",
     "listener/prompts/case.md": "2a5f671cd9a9dbfb1316497dc6dfcd07c404a5abd038411bc66b4ccc9e6f190b",
@@ -4409,8 +4414,8 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/code_sync_status.py": "d084ac66fbb7f17a5d0dbb84fb1d496cbfde27325002f7a38476a460d0812f70",
     "listener/src/tg_triage/code_tools.py": "656497a8ed9d23e52fbfab75a66f387a9f3c8581f8401802b1e4a94425e11de6",
     "listener/src/tg_triage/codegraph_indexer.py": "f6be8521ce9a26ee99d9150e1245975a3bee05cfe5ce0a106fc0da862bbdfd68",
-    "listener/src/tg_triage/codex_app_relay.py": "f2ec70f18a71c02748a94e3365960a51c80f3ceb4750ca49a392c6e969d5db57",
-    "listener/src/tg_triage/codex_app_server.py": "342e49ffd917c14188f37144c1382c066c567f0a5a481fda18b57c92e4948f1d",
+    "listener/src/tg_triage/codex_app_relay.py": "2e7359d52bc33160fc22411c673326bd12c8581cf0f7c67c591654b3101b21bb",
+    "listener/src/tg_triage/codex_app_server.py": "6a99bf103997ffe2060d0bd78856039e9decbb2dafa08f92d879692196a51fda",
     "listener/src/tg_triage/codex_auth.py": "6be1fb5c3d3fb20b2af466eb3557be146398d2f9c01a99b1b953adbd22eccce4",
     "listener/src/tg_triage/codex_model.py": "c0a97533ef761d163d909ffa3da4b71c9fdc85e3fd122e48d49103118685d45b",
     "listener/src/tg_triage/codex_model_smoke.py": "fd75ad9b88fd29e9cbae2abcc308cc5fefb69e8306f1d8bbbb0fd2d853e39319",
@@ -4429,18 +4434,18 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/followup_model.py": "898ae428bc0e5101550665853ed66dbfa0a8324fcc2ba4df18f4ab33d513d934",
     "listener/src/tg_triage/followup_store.py": "697e5ec5b0d3c0609aae063758fc2c89b84682ed73dbe6b4690a5ac68d8a3602",
     "listener/src/tg_triage/followups.py": "87478cc2c8d5e226dc560c065f278284755dc89efe2bc3468ed1eab3dff92fe2",
-    "listener/src/tg_triage/gd2_assessment.py": "134202618889187d4840070f3cbe26597d561917f40737db06d588adb195503a",
-    "listener/src/tg_triage/gd2_assets.sha256": "a5e3970fff84522331abcc0f5213f1f146817d70c3852c148ce1f97cea7a718e",
-    "listener/src/tg_triage/gd2_cases.py": "2ec84a353cf6c9c7c1a4704ccbb24da9a4458b34aa64b784b36ee2e2837fa1c8",
+    "listener/src/tg_triage/gd2_assessment.py": "d2756533447b4d6e35818b4b2588fb08936d6d0c2d01765ddf09a65c989d8203",
+    "listener/src/tg_triage/gd2_assets.sha256": "deb41cc6e764bb4d89e851be675034aca8b08dd77ac576d6c8bf1dfb61c401cc",
+    "listener/src/tg_triage/gd2_cases.py": "9438ae91be0de7faaa412760642de6657d9440dda092762eef9b9474b88f98d1",
     "listener/src/tg_triage/gd2_intake.py": "77fc5226530afcfad1f0ec691f62ed14a24a04c6699e65f774a9b429a645cded",
     "listener/src/tg_triage/gd2_publish.py": "e167ae420749f18799aab10d18102b09fea53b6a602e3faef944376c92013f62",
     "listener/src/tg_triage/gd2_runbook.py": "b467f8ab4e4a436fc8f302ab545e55968bab1bcfceb5b8e5da245968f38609c2",
     "listener/src/tg_triage/gd2_scenario.py": "e28d4c4bc7e00cd3eccc364e441f232c787503cf4e2b1b5ef8f98abf0e58e639",
     "listener/src/tg_triage/gd2_section.py": "e68035c7c2cdb1fcefb7552db5198f66caa2213300e44243989ebd91c5bd6d79",
-    "listener/src/tg_triage/gd2_toolbox.py": "d353d0ce9db9c52cec1e44a756fbb2917b600f9b791d129b96184d4d27a4080e",
+    "listener/src/tg_triage/gd2_toolbox.py": "7d137f234096ad9325b9d1da2163c9aff8c21edd3475d18e344acc62972ca65a",
     "listener/src/tg_triage/gd2_transport.py": "11c128aac97ff372fc0292c62004dd76939c19c0f0a39a58ea7bb87ad28b66fe",
     "listener/src/tg_triage/gd2_webapp.py": "4ee6a219dd4a6811d803a2d2c7f8e957a627c9ee9deee25c6d48d24208499686",
-    "listener/src/tg_triage/gd2_worker.py": "1c067f2115a102f2ec9dc6fe3958eef4627a8947956bf61ad73f124a7a5e1503",
+    "listener/src/tg_triage/gd2_worker.py": "c5c74462e35bb3aed843a7106843089aecef3019226f6ce193ce4d02cbabe1fb",
     "listener/src/tg_triage/github_issues.py": "93f5436c0338fc5475f8b9b7318a3cd3c8702d93de30d50ba8cb4fc8442dc3c4",
     "listener/src/tg_triage/github_projects.py": "6564bca8c6e2647461936595181a6352ef6583ef2e07a0f40faba1f2a9717e3b",
     "listener/src/tg_triage/group_notices.py": "b5a47d444c7a7fcd640c5680cd17af4b20888791e81ca6edcf8a730cdd8495bb",
@@ -4597,7 +4602,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/rules/readiness.md": "ed17d39ed8b7d21f3fd0a652dbd74d82a3d38757503f1501be75b60b6ef06e8c",
     "listener/rules/examples.md": "29a7645b677ad3ca80e55f9df9ea1013cf6ecf94da1be5a00edff2706d1ecaee"
   },
-  "runtime_fingerprint": "e733cde10e529643200bc69abca8bdfd0b96142af150faa67fe4c3b6cceefb3e"
+  "runtime_fingerprint": "b7854fa7122675eb9bf3815e7102e8607435f3fb6b4441f499439d9f4637368e"
 }
 ```
 
@@ -4640,6 +4645,7 @@ flowchart TD
 
 | Version | Ngày giờ (Asia/Saigon) | Tác giả | Thay đổi |
 |---|---|---|---|
+| v1.18.52 | 2026-12-18 11:43 | AlexChu | TG-34. Assistant tự chọn công cụ trong từng lần xử lý và xem kết quả quan sát trước khi đăng. |
 | v1.18.51 | 2026-12-18 10:32 | AlexChu | TG-34. Chọn tài liệu theo yêu cầu, tiếp tục đọc sau gián đoạn và đổi cách kiểm khi tra mã thất bại. |
 | v1.18.50 | 2026-12-18 09:40 | AlexChu | TG-34. Assistant chọn công cụ theo yêu cầu và kết quả từng bước. |
 | v1.18.49 | 2026-12-18 09:10 | AlexChu | TG-07. Assistant phân loại theo Markdown, Listener đối chiếu nguồn và quyền trước khi ghi. |

@@ -1,6 +1,7 @@
 """One active GĐ2 version per issue. The database owns state. Ticket folders hold private working notes."""
 import json
 import logging
+import os
 import re
 import secrets
 
@@ -163,6 +164,15 @@ def fresh(worker, conn, row, policy):
             if "previous_source" in invocation or (not invocation["view"] and gd2_assessment.same_read(
                     prev, invocation["module"], invocation["query"])):
                 return False
+        if invocation.get("loop"):
+            if not invocation.get("view") or not worker.codex_loop:
+                return False
+            if "reviewed" in invocation:
+                if row["state"] not in ("captured", "uploaded", "published") or (
+                        invocation["reviewed"] != _digest([row["plan"], row["result"]])):
+                    return False
+            elif row["state"] in ("uploaded", "published"):
+                return False
         if "finished" in invocation and (invocation["finished"] is not True or invocation.get("view")
                                           or not ("assessment" in invocation or "read_failure" in invocation)):
             return False
@@ -248,6 +258,253 @@ def fresh(worker, conn, row, policy):
     return True
 
 
+def _flash_loop(worker, prompt, images, callback, done, check):
+    """Only for an approved quota fallback before the first Codex callback."""
+    from . import workflow_models
+    from .secrets_store import SecretsStore
+    from .codex_app_relay import GD2_TOOLS
+    cfg = worker.config
+    permissions = workflow_models.active_limits(cfg, SecretsStore(cfg.secrets))
+    _require(permissions["primary"] and gd2_assessment._references_enabled(worker.classifier)
+             and (not images or (permissions["fallback"] and worker.classifier.cloud_images)),
+             "invalid_guidance")
+    fields = dict(name=dict(type="string", enum=[tool["name"] for tool in GD2_TOOLS]),
+                  request=dict(type="object"), memory=dict(type="string"))
+    system = prompt + """
+Use a single JSON object in every response. Fields: name (exact tool name), request (object,
+not encoded here), memory (up to 1200 chars of working notes for the next turn, no sensitive data).
+Use the case, previous result, completed references (next=null), module indices and memory below.
+Do not repeat completed calls. When images arrive, keep screen hints and any conflict in memory.
+After consulting relevant guidance, perform the requested check. Stop with finish."""
+    packet = {"next": "read_ticket"}
+    completed = set()
+    counts = {}
+    pending_images = ()
+    for _ in range(48):
+        if done():
+            break
+        # Do not silently truncate a page or evict a correction. Reopen the catalog on demand.
+        body, cap = gd2_assessment._request(worker.classifier, system, packet, fields, ())
+        if len(json.dumps(body, ensure_ascii=False).encode()) > cap:
+            packet.pop("catalog", None)
+            packet.pop("memory", None)
+        answer = gd2_assessment._ask(worker.classifier, system, packet, fields, check, images=pending_images)
+        pending_images = ()
+        _require(type(answer["request"]) is dict and type(answer["name"]) is str
+                 and answer["name"] in fields["name"]["enum"] and type(answer["memory"]) is str,
+                 "invalid_response")
+        name, args = answer["name"], answer["request"]
+        signature = _digest([name, args])
+        counts[signature] = counts.get(signature, 0) + 1
+        _require(counts[signature] <= 3, "repeated_call")
+        if signature in completed:
+            value = dict(error="already_read")
+        else:
+            value = json.loads(callback(name, json.dumps(args, ensure_ascii=False)))
+            if name == "read_ticket" and "reports" in value:
+                packet.pop("next", None)
+                packet["case"] = value.pop("reports")
+                pending_images, images = images, ()
+            if name == "read_guidance" and "next" in value:
+                packet.setdefault("references_next", {})[value["ref"]] = value["next"]
+            if name == "find_modules" and "modules" in value:
+                packet["catalog"] = dict(modules=value.pop("modules"), options=value.pop("options"))
+            if "error" not in value:
+                completed.add(signature)
+        packet.update(previous=answer["name"], result=value,
+                      memory=gd2_assessment._clean(answer["memory"], 1200))
+
+
+def _loop(worker, session, binding, case, options, check, checkpoint, capture, folder, events, started,
+          *, observation=None):
+    """One job, one toolbox. Only the worker can turn a proposal into a durable effect."""
+    import base64
+    import time
+    from . import codex_app_server, codex_model
+    from .code_repro_turn import _object, flagged
+    from .router_transport import RouterError
+    from .app_server_quota import QUOTA
+    from .secrets_store import SecretsStore
+    cfg, box = worker.config, worker.toolbox
+    app = cfg.code_repro.app_server
+    _require(os.getenv("TG_GD2_CODEX_CONSENT") == "1" and os.getenv("TG_GD2_REFERENCE_READS") == "1"
+             and cfg.code_repro.transport == "app_server" and cfg.model.cloud_consent, "invalid_guidance")
+    choice = codex_model.effective_model(app, SecretsStore(cfg.secrets))
+    _require(choice.state in ("ok", "none") and choice.model, "invalid_model")
+    check()
+    _require(folder is not None, "folder_mismatch")
+    docs, images = gd2_intake.read_ticket(folder, cfg.gh_repo, case)
+    if observation:
+        images = []
+    _require(len(images) <= min(4, cfg.assistant.app_server.max_images) and (not images or cfg.model.cloud_image_consent),
+             "vision_unavailable")
+    def data_url(raw):
+        mime = "png" if raw.startswith(b"\x89PNG") else "jpeg" if raw.startswith(b"\xff\xd8") else "webp"
+        return "data:image/" + mime + ";base64," + base64.b64encode(raw).decode("ascii")
+
+    tools = gd2_assessment.LoopTools(session, box, binding, case, options, check, events)
+    saved = binding.get("reading", {})
+    # Persist metadata only. Reopen source proofs against the original pins after a disconnect.
+    progress = dict(calls=saved.get("calls", 0), reads=saved.get("reads", []),
+                    trace=saved.get("trace", []))
+    if saved:
+        events.extend([*progress["trace"], "resume"])
+    outcome = None
+    opened = False
+    calls = 0
+    prompt = box.prompt("loop", "scenario", "assessment")
+    prompt += "\nAssigned handle: " + str(folder) + "\nIntent: " + binding["intent"]
+    if observation:
+        prompt += "\nResume review only. Call read_ticket, then finish after checking the observation."
+    events.append("codex")
+    deadline = time.monotonic() + started + gd2_toolbox.LIMITS.run_seconds - worker.clock()
+    if observation is None:
+        checkpoint(reading=progress)
+
+    def dispatch(name, args):
+        nonlocal opened, outcome, observation
+        if name == "read_ticket":
+            _require(not args, "folder_mismatch")
+            opened = True
+            events.append(name)
+            return dict(task=docs["TASK.md"], reports=tools.records, images=len(images),
+                        references=list(gd2_assessment._references(box, case)),
+                        previous_reads=progress["reads"], observation=observation)
+        _require(opened, "read_ticket_first")
+        if name == "finish":
+            if args == {"blocked": True}:
+                outcome = dict(blocked="assistant_stopped")
+            elif observation:
+                _require(not args, "invalid_observation")
+                outcome = dict(reviewed=True)
+            else:
+                receipt, result = tools.source(args)
+                receipt.update(started_at=started, finished=True)
+                receipt["source_digest"] = _source_digest(binding, receipt)
+                checkpoint(receipt)
+                outcome = result
+            events.append("finish")
+            return {"finished": True}
+        _require(observation is None, "review_only")
+        if name == "playwright":
+            source = args.pop("source", None)
+            if source is not None:
+                tools.source(source)
+            receipt, plan = tools.ui(args)
+            receipt.update(started_at=started, loop=True)
+            if "assessment" in receipt:
+                receipt["source_digest"] = _source_digest(binding, receipt)
+            events.append(name)
+            observation = capture(receipt, plan)
+            return dict(observation=observation)
+        if name == "code_repro":
+            # One UI slot or another source assessment may follow. Discovery reads are separate.
+            _require(set(args) == {"module", "query"}, "invalid_query")
+            signature = _digest([gd2_assessment._literal(args["query"]), tools._module(args["module"])])
+            if signature not in progress["reads"]:
+                _require(len(progress["reads"]) < 2, "step_limit")
+                progress["reads"].append(signature)
+        return tools.read(name, args)
+
+    def callback(name, request):
+        nonlocal calls
+        check()
+        _require(outcome is None and progress["calls"] < 48 and time.monotonic() < deadline, "step_limit")
+        calls += 1
+        progress["calls"] += 1
+        try:
+            args = _object(request, 16384)
+            _require(not flagged(args), "invalid_request")
+            if name == "playwright":
+                _require(len(progress["reads"]) < 2, "step_limit")
+            value = dispatch(name, args)
+        except (KeyError, TypeError, ValueError, IndexError) as exc:
+            if str(exc) == "stale_case" or (observation is None and binding.get("invocation")):
+                raise
+            safe = {"invalid_scenario", "module_unresolved", "view_not_granted", "invalid_query",
+                    "invalid_guidance", "source_unavailable", "unproven_source", "read_ticket_first",
+                    "step_limit", "review_only", "unsafe_text", "qa_write_not_authorized"}
+            reason = str(exc) if str(exc) in safe else "invalid_arguments"
+            events.append(reason)
+            value = dict(error=reason)
+            if reason == "invalid_scenario":
+                value.update(check_states=["visible", "absent"], required_step_keys=["op", "label", "value"])
+        check()
+        if not observation and not outcome:
+            progress["trace"] = events[-100:]
+            checkpoint(reading=progress)
+        _require(not flagged(value), "invalid_response")
+        return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+    try:
+        if not QUOTA.repro_may_start(time.monotonic()):
+            raise RouterError("rate_limited", host_deadline=True)
+        codex_app_server.run_gd2_loop(app, choice.model, choice.effort, prompt, [data_url(x) for x in images],
+                                     callback, deadline)
+    except RouterError as exc:
+        if exc.kind == "rate_limited" and not exc.host_deadline:
+            QUOTA.note_limited(time.monotonic())
+        if exc.kind != "rate_limited" or calls:
+            raise
+        events.append("rate_limited · deepseek-flash")
+        _flash_loop(worker, prompt, images, callback, lambda: outcome is not None, check)
+    check()
+    _require(outcome, "incomplete_loop")
+    return outcome
+
+
+
+def _observation(worker, row):
+    _require(row["state"] == "captured", "stale_case")
+    result = json.loads(row["result"])
+    from .gd2_publish import NAMES, _assets
+    _assets(row)
+    _require(set(result["files"]) == set(NAMES)
+             and ("verdict" in result) == (json.loads(row["intake"])["intent"] == "bug"), "stale_case")
+    ticket = worker.store.stored_ticket(row)
+    _require(ticket["action"] == json.loads(row["plan"])["scenario"], "stale_case")
+    return dict(action=ticket["action"], evidence_count=len(result["files"]),
+                **{k: result[k] for k in ("verdict", "observation") if k in result})
+
+
+def _review(worker, row, answer):
+    if not answer.get("reviewed"):
+        worker.store.skip(row["repo"], row["issue_number"], "assistant_stopped", worker.clock())
+        return
+    binding = json.loads(row["intake"])
+    binding["invocation"]["reviewed"] = _digest([row["plan"], row["result"]])
+    binding["progress_hash"] = _progress_hash(binding)
+    changed = worker.store.db.execute("""UPDATE gd2_jobs SET intake=?, attempts=0, reason=NULL
+        WHERE repo=? AND issue_number=? AND state='captured' AND intake=? AND result=?""",
+        (json.dumps(binding), row["repo"], row["issue_number"], row["intake"], row["result"])).rowcount
+    _require(changed == 1, "stale_case")
+
+
+def review_capture(worker, conn, row, policy):
+    """After an interrupted call only offer the verified observation, never another actor."""
+    binding = json.loads(row["intake"])
+    receipt = binding["invocation"]
+    _require(worker.codex_loop and receipt["loop"], "stale_case")
+    path = gd2_intake.folder(conn, row["topic_id"], row["issue_number"], binding["intent"])
+    events = ["resume_observation"]
+    with worker.session_factory(conn, row) as session:
+        case = session.inspect_case()
+
+        def check():
+            _require(worker._fresh(conn, row, policy) and case == session.inspect_case()
+                     and case["source_pins"] == receipt["source_pins"]
+                     and case["knowledge_sha"] == receipt["knowledge_sha"]
+                     and case["plan"]["binding_digest"] == binding["binding_digest"], "stale_case")
+
+        try:
+            answer = _loop(worker, session, binding, case, (), check, None, None, path, events,
+                           receipt["started_at"], observation=_observation(worker, row))
+            _review(worker, row, answer)
+        finally:
+            if path:
+                gd2_intake.note_reads(path, row["repo"], row["issue_number"], case["plan"], events, followup=True)
+
+
 def plan(worker, conn, row, policy):
     """Persist each typed call before dispatch. A UI call always ends tool selection."""
     repo, number = row["repo"], row["issue_number"]
@@ -287,6 +544,44 @@ def plan(worker, conn, row, policy):
                      and progress["knowledge_sha"] == case["knowledge_sha"], "stale_case")
         started = progress["started_at"] if progress else worker.clock()
         check()
+        if worker.codex_loop and not binding.get("invocation"):
+            available, options = capabilities(worker, conn, row)
+            path = gd2_intake.folder(conn, row["topic_id"], number, binding["intent"])
+            events = []
+
+            def capture(receipt, proposed):
+                nonlocal row, policy
+                _require(available and proposed.get("action") == "scenario", "view_not_granted")
+                _require(not worker._hourly_full() and not worker._budget_used(available), "step_limit")
+                if receipt["view"]["write"] != "none":
+                    gd2_scenario.original_request(conn, row["topic_id"], binding["revision"],
+                                                 receipt["view"], binding["case_ref"])
+                receipt["policy"] = bug_actor.digest(available)
+                checkpoint(receipt)
+                policy = available
+                check()
+                worker.store.advance(repo, number, "queued", "planned", worker.clock(),
+                                     plan=json.dumps(proposed, sort_keys=True))
+                row = worker.store.get(repo, number)
+                check()
+                _require(row["state"] == "planned" and worker.store.begin(
+                    repo, number, min(worker.cfg.max_attempts, 1 + gd2_toolbox.LIMITS.max_retries),
+                    worker.clock()), "stale_case")
+                worker._capture(row, policy)
+                row = worker.store.get(repo, number)
+                check()
+                return _observation(worker, row)
+
+            try:
+                answer = _loop(worker, session, binding, case, options, check, checkpoint, capture,
+                               path, events, started)
+                if row["state"] == "captured":
+                    _review(worker, row, answer)
+                    return None
+                return answer
+            finally:
+                if events and path:
+                    gd2_intake.note_reads(path, repo, number, case["plan"], events, followup=bool(progress))
         # The saved receipt, including after a restart, determines the remaining budget.
         while True:
             receipt = binding.get("invocation")
