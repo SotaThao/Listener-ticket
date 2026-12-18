@@ -447,6 +447,7 @@ def _loop(worker, session, binding, case, options, check, checkpoint, capture, f
         if exc.kind != "rate_limited" or calls:
             raise
         events.append("rate_limited · deepseek-flash")
+        tools.page_chars = 4096  # Flash includes the page in its smaller request budget.
         _flash_loop(worker, prompt, images, callback, lambda: outcome is not None, check)
     check()
     _require(outcome, "incomplete_loop")

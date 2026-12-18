@@ -1,6 +1,6 @@
 # Telegram triage — nguồn quy tắc nghiệp vụ duy nhất
 
-**Version**: v1.18.52 · **Updated**: 2026-12-18 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
+**Version**: v1.18.53 · **Updated**: 2026-12-18 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
 
 **Status**: Nguồn nghiệp vụ của code THINKING trong PR #43 theo yêu cầu user. Bản chuẩn hóa trước đó đối chiếu THINKPAD với baseline `9746ef2`; implementation mới thêm controller, journal SQLite và prompt gọn. Kết quả review/test/installed/deploy do controller báo bằng evidence riêng, không suy từ hash tài liệu. Không replay các tin cũ. Chỉ tạo ticket thật trong kiểm thử khi user đã yêu cầu rõ, như luồng đọc hai file và tạo ticket; không tự tạo việc giả.
 
@@ -631,7 +631,7 @@ Chọn hướng dẫn theo phân hệ. Khi đọc mã gặp lỗi tạm thời h
 
 Với Bug, Task và Feedback, Assistant tự chọn tài liệu theo yêu cầu mới nhất và phân hệ cần kiểm. Phạm vi gồm 155 tài liệu nghiệp vụ Nexora tại phiên bản đã duyệt, hướng dẫn QA, Knowledge và bốn kỹ năng qa-tester, test-generator, e2e-setup, evidence. Khi bật Agent Loop, Assistant dùng phiên Codex riêng cho từng phiên bản ticket. Listener chỉ chuyển thông tin của ticket đó, tối đa bốn ảnh đầu vào, kết quả tra cứu có căn cứ và trang tài liệu đã lọc. Tài liệu không cấp thêm quyền.
 
-Assistant đọc yêu cầu, đối chiếu ảnh và chọn công cụ theo kết quả vừa nhận. Trước khi lập kịch bản, Assistant tra nghiệp vụ liên quan và tham khảo kỹ năng test-generator. CodeGraph cung cấp gợi ý để tìm mã. Assistant trích dẫn mã sau khi đối chiếu đúng phiên bản nguồn. Khi công cụ chưa tìm thấy kết quả, Assistant có thể đổi truy vấn, chọn màn hình phù hợp hoặc dừng ở mức chưa xác minh.
+Assistant đọc yêu cầu, đối chiếu ảnh và chọn công cụ theo kết quả vừa nhận. Trước khi lập kịch bản giao diện, kể cả khi chỉ xem, Assistant đọc tài liệu nghiệp vụ liên quan và kỹ năng test-generator. Nếu tài liệu có nhiều trang, Assistant theo dõi vị trí đọc tiếp cho đến hết. CodeGraph cung cấp gợi ý để tìm mã. Assistant trích dẫn mã sau khi đối chiếu đúng phiên bản nguồn. Khi công cụ chưa tìm thấy kết quả, Assistant có thể đổi truy vấn, chọn màn hình phù hợp hoặc dừng ở mức chưa xác minh.
 
 Mỗi phiên bản có tối đa hai bước kiểm chính, trong đó có tối đa một lần kiểm giao diện. Sau khi nhận kết quả Playwright, Assistant xác nhận đủ căn cứ hoặc dừng. Nếu phiên bị gián đoạn sau khi lưu ảnh, Listener kiểm biên nhận và đưa kết quả cũ cho Assistant xem lại. Listener chỉ cập nhật ticket gốc một lần và giữ lại lượt chưa rõ kết quả ghi để đối soát.
 
@@ -4358,7 +4358,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "deploy/stage_codegraph.py": "e97b42eacaebd0b999f47b47516d717d8c1d4918aad3c875d7dcaaa51fb315d3",
     "deploy/test_stage_codegraph.py": "e59713a8de91072f1c0085b2e33c0c174f7ce3278fb3e2ec96146178952de12e",
     "listener/assistant/assistant-core.json": "498353d3404f840977bc8c6cd806a0c0d0ef13d597b02b258894f1212343ab8c",
-    "listener/assistant/gd2-qa.md": "1176d5bd5a49ca286f871bf62d5252038139eaa4da54ddc3ecd6cae4361e01bf",
+    "listener/assistant/gd2-qa.md": "03a081264f67b39be3a874fd288519ac274f79c81f5613d2d946eb4e1014e184",
     "listener/assistant/nexora-modules.json": "c1f9b9308e670c18df3b35f979d41a96324412959498747421f30811882cde91",
     "listener/prompts/autonomous.md": "9c1f0738ca44265bce8c601dc04694a064d77f2b4ce8d85dd709d97b4b188b22",
     "listener/prompts/case.md": "2a5f671cd9a9dbfb1316497dc6dfcd07c404a5abd038411bc66b4ccc9e6f190b",
@@ -4434,9 +4434,9 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/followup_model.py": "898ae428bc0e5101550665853ed66dbfa0a8324fcc2ba4df18f4ab33d513d934",
     "listener/src/tg_triage/followup_store.py": "697e5ec5b0d3c0609aae063758fc2c89b84682ed73dbe6b4690a5ac68d8a3602",
     "listener/src/tg_triage/followups.py": "87478cc2c8d5e226dc560c065f278284755dc89efe2bc3468ed1eab3dff92fe2",
-    "listener/src/tg_triage/gd2_assessment.py": "d2756533447b4d6e35818b4b2588fb08936d6d0c2d01765ddf09a65c989d8203",
-    "listener/src/tg_triage/gd2_assets.sha256": "deb41cc6e764bb4d89e851be675034aca8b08dd77ac576d6c8bf1dfb61c401cc",
-    "listener/src/tg_triage/gd2_cases.py": "9438ae91be0de7faaa412760642de6657d9440dda092762eef9b9474b88f98d1",
+    "listener/src/tg_triage/gd2_assessment.py": "d90ffafbdd24bd4b050c635820e7c446d72a98cd8e9b68c1c069edb4402908c9",
+    "listener/src/tg_triage/gd2_assets.sha256": "35afee64247fe98f19ed72bb9232d501f1bc9c2d7e32362709c9208bf31ee39f",
+    "listener/src/tg_triage/gd2_cases.py": "d3154620900375cf2b508622e51efb00d1f09e5a862b31365d8e3e3d95b61d7f",
     "listener/src/tg_triage/gd2_intake.py": "77fc5226530afcfad1f0ec691f62ed14a24a04c6699e65f774a9b429a645cded",
     "listener/src/tg_triage/gd2_publish.py": "e167ae420749f18799aab10d18102b09fea53b6a602e3faef944376c92013f62",
     "listener/src/tg_triage/gd2_runbook.py": "b467f8ab4e4a436fc8f302ab545e55968bab1bcfceb5b8e5da245968f38609c2",
@@ -4602,7 +4602,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/rules/readiness.md": "ed17d39ed8b7d21f3fd0a652dbd74d82a3d38757503f1501be75b60b6ef06e8c",
     "listener/rules/examples.md": "29a7645b677ad3ca80e55f9df9ea1013cf6ecf94da1be5a00edff2706d1ecaee"
   },
-  "runtime_fingerprint": "b7854fa7122675eb9bf3815e7102e8607435f3fb6b4441f499439d9f4637368e"
+  "runtime_fingerprint": "3fe45115d2f77b486379b4f3f5f98f7bb3de6ff3f88e04c2db29ab0ef03ea5f8"
 }
 ```
 
@@ -4645,6 +4645,7 @@ flowchart TD
 
 | Version | Ngày giờ (Asia/Saigon) | Tác giả | Thay đổi |
 |---|---|---|---|
+| v1.18.53 | 2026-12-18 13:58 | AlexChu | TG-34. Hướng dẫn Assistant tra tài liệu và test-generator trước cả kịch bản chỉ xem. |
 | v1.18.52 | 2026-12-18 11:43 | AlexChu | TG-34. Assistant tự chọn công cụ trong từng lần xử lý và xem kết quả quan sát trước khi đăng. |
 | v1.18.51 | 2026-12-18 10:32 | AlexChu | TG-34. Chọn tài liệu theo yêu cầu, tiếp tục đọc sau gián đoạn và đổi cách kiểm khi tra mã thất bại. |
 | v1.18.50 | 2026-12-18 09:40 | AlexChu | TG-34. Assistant chọn công cụ theo yêu cầu và kết quả từng bước. |

@@ -830,6 +830,9 @@ def _source_plan(box, binding, case, receipt, hit, proof, result):
 class LoopTools:
     """A single revision's read handles, in-memory proof ledger and typed proposals."""
 
+    # A JSON string needs at most six UTF-8 bytes per character. Leave room in the 96 KiB reply.
+    page_chars = 15 * 1024
+
     def __init__(self, session, box, binding, case, actions, check, events):
         plan = case["plan"]
         _require(re.fullmatch(CASE_PATTERN, binding["case_ref"])
@@ -936,7 +939,7 @@ class LoopTools:
             text = refs[key]
         text = _clean_reference(text)
         _require(0 <= offset < len(text), "invalid_guidance")
-        page = text[offset:offset+4096]
+        page = text[offset:offset+self.page_chars]
         end = offset + len(page)
         self.notes[key] = "read"
         self.events.append(f"read_guidance · {key} · {offset}" + (" · complete" if end == len(text) else ""))
