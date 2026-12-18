@@ -46,8 +46,13 @@ def _ask(classifier, system, packet, properties, check, *, images=(), optional=(
     if images:
         body["messages"][-1]["images"] = [base64.b64encode(image).decode("ascii") for image in images]
     check()
+    # A missing text reply has caused no tool call. Ask the same model once more,
+    # under the original deadline. Never retry an image or a parsed decision.
     result = classifier._ask(body, lambda raw: _object(raw, 4096), attempts=1)
     check()
+    if result is None and not images and _references_enabled(classifier):
+        result = classifier._ask(body, lambda raw: _object(raw, 4096), attempts=1)
+        check()
     _require(type(result) is dict and set(required) <= result.keys() <= properties.keys(), "invalid_response")
     return result
 
@@ -176,6 +181,7 @@ def _reference_turn(classifier, session, box, case, context, request, state, che
             words = re.findall(r"\w+", normalize_vi(key).replace("_", " "))
             matches = [p for p in docs if all(w in normalize_vi(p) for w in words)]
             batch = matches[cursor:cursor + 12]
+            state["search"] = dict(matches=len(matches), cursor=cursor)
             state["options"] = {"doc:" + str(docs.index(p) + 1): p for p in batch}
             state["next"] = cursor + len(batch) if cursor + len(batch) < len(matches) else None
             events.append("list_guidance")
@@ -542,7 +548,7 @@ def select_tool(classifier, box, binding, case, check, session, actions, *, fold
                         modules.append(dict(target=target, id=screen, name=meta["name_vi"][:100]))
     dynamic = isinstance(actions, dict) and "fe_webapp" in case["source_pins"]
     args = dict(source["parameters"], properties={"case_ref": dict(type="string", enum=[ref])})
-    packet = dict(context, case_ref=ref, modules=modules)
+    packet = dict(context, case_ref=ref, modules=modules, arguments=dict(case_ref=ref))
     system = box.prompt("chooser")
     library = dict(refs=list(_references(box, case)), options={})
     progress = binding.get("reading", {})

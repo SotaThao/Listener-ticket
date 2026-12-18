@@ -631,7 +631,7 @@ Chọn hướng dẫn theo phân hệ. Khi đọc mã gặp lỗi tạm thời h
 
 Với Bug, Task và Feedback, Assistant tự chọn tài liệu theo yêu cầu mới nhất và phân hệ cần kiểm. Phạm vi gồm 155 tài liệu nghiệp vụ Nexora tại phiên bản đã duyệt, hướng dẫn QA, Knowledge và bốn kỹ năng qa-tester, test-generator, e2e-setup, evidence. Chỉ gửi nội dung đã lọc dữ liệu nhạy cảm tới DeepSeek Flash, tối đa 24.000 byte mỗi yêu cầu. Khi đọc tài liệu dài, Assistant tiếp tục từ trang đã lưu sau gián đoạn. Chỉ ghi nhận đã đọc đủ khi các trang liền mạch từ đầu đến cuối. Tài liệu không cấp thêm quyền hoặc chứng minh thao tác đã diễn ra.
 
-Khi tra mã không tìm thấy kết quả phù hợp hoặc gặp lỗi đọc tạm thời, hệ thống lưu lý do và trả lại cho Assistant để đổi truy vấn, kiểm giao diện theo quyền hoặc dừng với kết quả chưa xác minh. Không lặp lại truy vấn đã thất bại hoặc dùng lỗi làm bằng chứng. Mỗi phiên bản ticket giữ giới hạn hai bước xử lý chính, tối đa một lần kiểm giao diện và một lần cập nhật ticket gốc. Đọc tài liệu dùng chung thời hạn của lượt xử lý. Nếu sai quyền, sai ticket hoặc sai phiên bản, hệ thống dừng. Nếu chưa rõ kết quả ghi, hệ thống chờ đối soát trước khi thực hiện thêm thao tác.
+Khi tra mã không tìm thấy kết quả phù hợp hoặc gặp lỗi đọc tạm thời, hệ thống lưu lý do và trả lại cho Assistant để đổi truy vấn, kiểm giao diện theo quyền hoặc dừng với kết quả chưa xác minh. Không lặp lại truy vấn đã thất bại hoặc dùng lỗi làm bằng chứng. Mỗi phiên bản ticket giữ giới hạn hai bước xử lý chính, tối đa một lần kiểm giao diện và một lần cập nhật ticket gốc. Đọc tài liệu dùng chung thời hạn của lượt xử lý. Nếu chưa nhận được phản hồi chữ có thể đọc, hệ thống được hỏi lại cùng model một lần trong thời hạn này. Không gửi lại ảnh, không thực thi lại công cụ và không chấp nhận mã lượt khác. Nếu sai quyền, sai ticket hoặc sai phiên bản, hệ thống dừng. Nếu chưa rõ kết quả ghi, hệ thống chờ đối soát trước khi thực hiện thêm thao tác.
 
 Khi bật bàn giao thư mục, Listener chỉ tạo hồ sơ cho ticket mới đã xác định đúng đích. Mỗi ticket có một thư mục theo phân loại gốc. Assistant nhận địa chỉ thư mục, nạp yêu cầu đã lọc và tối đa bốn ảnh Telegram của lần gửi hiện tại. Khi có bổ sung, giữ lời đính chính và thay bộ ảnh đầu vào. Nếu không xác minh được thư mục, phiên bản hoặc ảnh, dừng khâu phân tích. Không tạo lại issue hay comment chỉ vì lưu thư mục bị lỗi.
 
@@ -4353,7 +4353,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "deploy/stage_codegraph.py": "e97b42eacaebd0b999f47b47516d717d8c1d4918aad3c875d7dcaaa51fb315d3",
     "deploy/test_stage_codegraph.py": "e59713a8de91072f1c0085b2e33c0c174f7ce3278fb3e2ec96146178952de12e",
     "listener/assistant/assistant-core.json": "498353d3404f840977bc8c6cd806a0c0d0ef13d597b02b258894f1212343ab8c",
-    "listener/assistant/gd2-qa.md": "983746cbc2cdca358cf06c952f9e73ecb882c44644fc163f54213b137f48a401",
+    "listener/assistant/gd2-qa.md": "9f460cc126bfe4366afdf9eccd015f8901a7ebf75a7f97740720e1c937bedbd7",
     "listener/assistant/nexora-modules.json": "c1f9b9308e670c18df3b35f979d41a96324412959498747421f30811882cde91",
     "listener/prompts/autonomous.md": "9c1f0738ca44265bce8c601dc04694a064d77f2b4ce8d85dd709d97b4b188b22",
     "listener/prompts/case.md": "2a5f671cd9a9dbfb1316497dc6dfcd07c404a5abd038411bc66b4ccc9e6f190b",
@@ -4429,8 +4429,8 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/followup_model.py": "898ae428bc0e5101550665853ed66dbfa0a8324fcc2ba4df18f4ab33d513d934",
     "listener/src/tg_triage/followup_store.py": "697e5ec5b0d3c0609aae063758fc2c89b84682ed73dbe6b4690a5ac68d8a3602",
     "listener/src/tg_triage/followups.py": "87478cc2c8d5e226dc560c065f278284755dc89efe2bc3468ed1eab3dff92fe2",
-    "listener/src/tg_triage/gd2_assessment.py": "bb25729e8593c5fc7ab3c7f4d53275cbb7415815fb0edc9f63108007c805c646",
-    "listener/src/tg_triage/gd2_assets.sha256": "77eaa9960a2f50dcdcdeb83b5d4236e0a7767821b0fb1f16453b345a62d2dbb9",
+    "listener/src/tg_triage/gd2_assessment.py": "134202618889187d4840070f3cbe26597d561917f40737db06d588adb195503a",
+    "listener/src/tg_triage/gd2_assets.sha256": "66aa6d137ebfc77b7af3e8763eb01cee0373b39ea03daab8da774f18212c81e9",
     "listener/src/tg_triage/gd2_cases.py": "2ec84a353cf6c9c7c1a4704ccbb24da9a4458b34aa64b784b36ee2e2837fa1c8",
     "listener/src/tg_triage/gd2_intake.py": "77fc5226530afcfad1f0ec691f62ed14a24a04c6699e65f774a9b429a645cded",
     "listener/src/tg_triage/gd2_publish.py": "e167ae420749f18799aab10d18102b09fea53b6a602e3faef944376c92013f62",
@@ -4597,7 +4597,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/rules/readiness.md": "ed17d39ed8b7d21f3fd0a652dbd74d82a3d38757503f1501be75b60b6ef06e8c",
     "listener/rules/examples.md": "29a7645b677ad3ca80e55f9df9ea1013cf6ecf94da1be5a00edff2706d1ecaee"
   },
-  "runtime_fingerprint": "34765990d81e3e3508e05836f21cbf699aed150cbdbe04ec9fcefbdf1c38badb"
+  "runtime_fingerprint": "9fe297cd71543387896512e491eb6111d2fec9caaf2f91df36b6698d57d42c1a"
 }
 ```
 
