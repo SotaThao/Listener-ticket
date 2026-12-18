@@ -124,22 +124,31 @@ def upload_pair(cfg, number, frames, deadline, *, check, marker, preflight, chec
         current = _open(process, cfg, number, "attach", marker, deadline, observation_intent=observation_intent)
         preflight(current)
         files = []
-        for data in frames:
+        # Unchanged screens have two capture receipts but need only one physical attachment.
+        e.need(len(frames) == 2)
+        reuse = frames[0] == frames[1]
+        for data in frames[:1] if reuse else frames:
             e.need(check() is True and time.time() < deadline)
             request = secrets.token_hex(16)
             checkpoint(files, request)
             result = process.call("attach", request=request, ext="png", data=base64.b64encode(data).decode("ascii"))
             e.need(result["request"] == request)
             files.append([result["url"], result["digest"], result["size"]])
+            if reuse:
+                files.append(files[0].copy())
             checkpoint(files, None)
-        finished = process.call("finish")["files"]
+        finished = process.call("finish", **({"reuse": True} if reuse else {}))["files"]
         e.need(finished == files)
         return finished
 
 
 def _assets(row):
     result = json.loads(row["result"])
-    e.need(row["before_sha"] != row["after_sha"])
+    if any("format" in f for f in result["files"].values()):
+        from .bug_vault import MAX_PNG, viewport_pair
+        e.need(viewport_pair(result["files"]) and all(f["size"] <= MAX_PNG for f in result["files"].values()))
+    else:
+        e.need(row["before_sha"] != row["after_sha"])
     if "observation" in result:
         e.need("verdict" not in result and row["verdict"] is None and result["observation"] in ("visible", "hidden"))
     else:
@@ -156,7 +165,7 @@ def _links(assets, files):
     e.need(type(files) is list and len(files) == 2)
     links = []
     for asset, (url, sha, size) in zip(assets, files):
-        e.need(e.url_ok(url, asset) and url not in links and sha == asset.digest
+        e.need(e.url_ok(url, asset) and (url not in links or files[0] == files[1]) and sha == asset.digest
                and e.positive(size) and size == asset.size)
         links.append(url)
     return links
@@ -274,7 +283,8 @@ class Publisher:
         frames = [base64.b64decode(stored["frames"][name], validate=True) for name in NAMES]
         for name, asset, data in zip(NAMES, assets, frames):
             meta = stored["files"][name]
-            e.need(meta["sha256"] == asset.digest and meta["size"] == asset.size)
+            e.need(meta["sha256"] == asset.digest and meta["size"] == asset.size
+                   and meta.get("format") == result["files"][name].get("format"))
             e.verify_bytes(asset, data)
 
         def preflight(current):

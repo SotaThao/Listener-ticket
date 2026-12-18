@@ -14,7 +14,6 @@ const web='https://nexoratouch.com', api='https://api.nexoratouch.com/api/v1/'
 const clean=u=>u.protocol==='https:' && !u.hash && !u.port && !u.username && !u.password
 
 export function pair(action,before,after) {
-  must(!before.data.equals(after.data))
   return {sample:{role:'owner',action:action.action,safe:true,before:before.state,after:after.state},
           files:{'01-before.png':before.meta,'02-after.png':after.meta},
           frames:{'01-before.png':before.data.toString('base64'),'02-after.png':after.data.toString('base64')}}
@@ -219,82 +218,16 @@ export function allowedRead(url,view,business) {
   })
 }
 
-// Capture the live viewport. Suppress text, generated content, all media, values
-// and backgrounds containing images. The outline marks the measured element.
-// Redact both exposed edges of the crop, verified again by the image vault.
-export async function masked(page,anchor,after,observe,viewport=false) {
-  if (!viewport) await anchor.scrollIntoViewIfNeeded({timeout:4000})
-  await page.evaluate(() => document.fonts.ready)
-  const inspect = async () => {
-    const state = await observe()
-    const region = await anchor.evaluate((el,viewport) => {
-      const box = el.getBoundingClientRect()
-      if (box.width < 1 || box.height < 1 || innerWidth !== 1440 || innerHeight < 380 ||
-          document.querySelector('dialog[open],iframe,object,embed') ||
-          [...document.querySelectorAll('*')].some(n => n.shadowRoot)) return null
-      if (viewport) return {selector:'body',clip:{x:450,y:Math.round(innerHeight/2-180),width:540,height:360},imageBox:null}
-      const path = []
-      for (let p=el; p.parentElement; p=p.parentElement)
-        path.unshift(':nth-child(' + ([...p.parentElement.children].indexOf(p)+1) + ')')
-      const x = Math.round(Math.max(0,Math.min(900,box.x+Math.min(240,box.width/2)-270)))
-      const y = Math.round(Math.max(0,Math.min(innerHeight-360,box.y+Math.min(150,box.height/2)-180)))
-      if (box.bottom <= y+18 || box.y >= y+342 || box.right <= x || box.x >= x+540) return null
-      const imageBox = el.localName === 'img' ? [box.x,box.y,box.width,box.height] : null
-      return {selector:'html > '+path.join(' > '),clip:{x,y,width:540,height:360},imageBox}
-    },viewport)
-    must(region)
-    return {state,...region}
-  }
-  const initial = await inspect(), {state,clip,selector,imageBox} = initial
-  // Media stays hidden. Show only its measured outline on the second frame.
-  const imageOutline = after && imageBox ?
-    'body::after {content:""!important;display:block!important;position:fixed!important;z-index:2147483646!important;' +
-    'left:'+imageBox[0]+'px!important;top:'+imageBox[1]+'px!important;width:'+imageBox[2]+'px!important;' +
-    'height:'+imageBox[3]+'px!important;outline:3px solid #007ca8!important;pointer-events:none!important}' : ''
-  const style = [
-    '* {transition:none!important;animation:none!important;color:transparent!important; -webkit-text-fill-color:transparent!important; text-shadow:none!important; background-image:none!important; list-style:none!important; caret-color:transparent!important; mask-image:none!important;}',
-    'img,svg,canvas,video,audio,object,embed,iframe,picture,input[type=image],input[type=file],[contenteditable],meter,progress {visibility:hidden!important}',
-    '*::before,*::after,*::marker,*::placeholder {content:none!important;color:transparent!important;-webkit-text-fill-color:transparent!important;}',
-    // Native focus rings animate outside the masked input by a pixel on Chromium.
-    'input:focus,textarea:focus,select:focus {outline:none!important;}',
-    'html::before,html::after {content:""!important;visibility:visible!important;display:block!important;position:fixed!important;left:0!important;width:100vw!important;height:18px!important;background:#1b2a41!important;z-index:2147483647!important}',
-    'html::before {top:' + clip.y + 'px!important} html::after {top:' + (clip.y+342) + 'px!important}',
-    imageOutline,
-    viewport && after ? 'body::after {content:""!important;display:block!important;position:fixed!important;z-index:2147483646!important;left:455px!important;top:' + (clip.y+24) + 'px!important;width:530px!important;height:312px!important;outline:2px solid #007ca8!important;pointer-events:none!important}' : '',
-    after ? selector + ' {outline:3px solid #007ca8!important;outline-offset:2px!important}' : ''
-  ].join('\n')
-  // Geometrically cover text (including emoji), native controls and media even
-  // if the site overrides a stylesheet. Reject pseudo content and image paints.
-  const masks = [[2,2,538,16],[2,344,538,358]]
-  const controls = page.locator('input,textarea,select,option,img,svg,canvas,video,audio,object,embed,iframe,picture,[contenteditable],meter,progress')
-  const text = page.locator('xpath=//*[text()[normalize-space(.) != ""]]')
-  const mask = [text,controls].map(item => item.filter({visible:true}))
-  const shield = await page.addStyleTag({content:style})
-  try {
-    const verify = async () => {
-      must(same(initial,await inspect()) && await page.evaluate(() => {
-        for (const el of document.querySelectorAll('body, body *')) {
-          if (!el.getClientRects().length) continue
-          const css = getComputedStyle(el)
-          if (css.visibility !== 'visible') continue
-          if (css.backgroundImage !== 'none' || css.borderImageSource !== 'none' ||
-              css.maskImage !== 'none' || css.listStyleImage !== 'none') return false
-          for (const pseudo of ['::before','::after','::marker'])
-            if (!['none','normal','""'].includes(getComputedStyle(el,pseudo).content)) return false
-          if (css.webkitTextFillColor !== 'rgba(0, 0, 0, 0)' || css.textShadow !== 'none') return false
-        }
-        return true
-      }))
-    }
-    const shot = () => page.screenshot({type:'png',clip,mask,maskColor:'#1b2a41',
-      animations:'disabled',caret:'hide',scale:'css',timeout:5000})
-    await verify()
-    const data = await shot()
-    await verify()
-    must(data.length < 240000 && data.equals(await shot()))
-    await verify()
-    return {data,state,meta:{clip,mask:masks[0],masks,sha256:sha(data),size:data.length}}
-  } finally { await shield.evaluate(item => item.remove()) }
+// A screenshot is one unmodified Playwright viewport. Never change the page
+// for capture. The agent and the ticket receive exactly these PNG bytes.
+async function screenshot(page,ready) {
+  await ready()
+  const data = await page.screenshot({type:'png'})
+  await ready()
+  must(data.length > 24 && data.length <= 6*1024*1024 &&
+    data.readUInt32BE(16) === 1440 && data.readUInt32BE(20) === 1080)
+  return {data,meta:{format:'viewport-png-v1',sha256:sha(data),size:data.length,
+    clip:{x:0,y:0,width:1440,height:1080}}}
 }
 
 // Build a control vocabulary from the exact verified UI build, never a feed
@@ -421,19 +354,13 @@ async function interactive(page,action,channel,names,ready,settle,signals) {
   }
   const record = (op,entry) => steps.push({op,label:entry?.tag || 'page',value:''})
   const viewport = {ref:'page',tag:'page',el:page.locator('body')}
-  const take = async (entry,after,subject) => {
-    must(await live(entry))
-    const frame = await masked(page,entry.el,after,async () => {
-      await ready()
-      return {ready:true,subject}
-    },entry===viewport)
-    must(await live(entry))
-    return frame
-  }
   let error
   for (;;) {
     const snap = await snapshot()
-    channel.send(error ? {error,snapshot:snap} : {snapshot:snap})
+    const frame = await screenshot(page,ready)
+    const packet = {snapshot:snap,screenshot:frame.data.toString('base64')}
+    if (error) packet.error = error
+    channel.send(packet)
     const {op,ref,value,outcome,ms,dy} = await channel.next()
     await ready()
     const entry = ref === 'page' ? viewport : refs.get(ref)
@@ -443,11 +370,9 @@ async function interactive(page,action,channel,names,ready,settle,signals) {
       if (!mark) {error='mark_required';continue}
       if (!['observed','not_observed'].includes(outcome)) {error='invalid_outcome';continue}
       if (!await live(entry)) {error='stale_ref';continue}
-      let result
-      try {
-        const after = await take(entry,true,outcome==='observed')
-        result = pair(action,mark.before,after)
-      } catch { error='capture_unavailable';continue }
+      // Use the image the agent actually saw. Unchanged states can be byte-identical.
+      const after = {...frame,state:{ready:true,subject:outcome==='observed'}}
+      const result = pair(action,mark.before,after)
       channel.send({proposal:{...action,steps,check:{label:entry.tag,state:outcome}}})
       const ack = await channel.next()
       must(ack.op === 'commit' && /^[a-f0-9]{64}$/.test(ack.scenario_sha))
@@ -468,7 +393,7 @@ async function interactive(page,action,channel,names,ready,settle,signals) {
     const {el,info} = entry
     try {
       if (op === 'mark') {
-        mark = {ref,before:await take(entry,false,true)}
+        mark = {ref,before:{...frame,state:{ready:true,subject:true}}}
       } else if (op === 'read') {
         if (entry!==viewport) await el.scrollIntoViewIfNeeded({timeout:3000})
       } else {
@@ -710,18 +635,11 @@ export async function dynamicCapture(ctx,page,view,deadline,fetchRoute,channel) 
     }
     return result
   }
-  const before = await masked(page,page.locator('body'),false,async () => ({ready:true,subject:false}),true)
+  const before = {...await screenshot(page,ready),state:{ready:true,subject:false}}
   const record = await prepare(view,request)
   await open()
-  const item = page.getByText(action.steps[0].value,{exact:true}).filter({visible:true})
-  // prepare() already verified the exact QA record by ID on readback. A paginated
-  // list may not show that row. Anchor to the viewport without guessing a UI symptom.
-  const visible = await item.count() === 1
-  const after = await masked(page,visible ? item : page.locator('body'),true,async () => {
-    await ready()
-    must(wrote())
-    return {ready:true,subject:true}
-  },!visible)
+  must(wrote())
+  const after = {...await screenshot(page,ready),state:{ready:true,subject:true}}
   const result = pair(action,before,after)
   result.record_sha = record
   Object.assign(result.sample,{scenario_sha:view.scenario_sha,steps:['prepare','read'],write:action.write})

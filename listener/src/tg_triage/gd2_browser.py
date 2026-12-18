@@ -24,7 +24,9 @@ STATE = Path("/run/tg-gd2")
 DATA = Path("/data/agentfleet/gd2-evidence/worker")
 VAULT = DATA / "pairs"
 UIDS = {"gd2play": 966, "gd2store": 967}
-LIMIT = 1 << 20
+CONTROL_LIMIT = 1 << 20
+# Two 6 MiB PNGs expand to 16 MiB in base64. No additional command budget.
+LIMIT = CONTROL_LIMIT + (16 << 20)
 UPLOAD_READ_SECONDS = 30
 CLAIMS = Path("/var/lib/gd2play/claims")
 
@@ -323,7 +325,7 @@ class LiveBrowser:
     def _call(self, packet):
         need(self.sock is not None)
         try:
-            send_frame(self.sock, packet, LIMIT, deadline=self.end)
+            send_frame(self.sock, packet, CONTROL_LIMIT, deadline=self.end)
             result = read_frame(self.sock, LIMIT, deadline=self.end)
             need(result.pop("request") == digest(packet))
             return result
@@ -489,14 +491,14 @@ def _run_browser(folder, ticket, view):
 def _policy():
     props = POLICY.lstat()
     need(props.st_uid == 0 and not props.st_mode & 0o022 and POLICY.is_file()
-         and not POLICY.is_symlink() and props.st_size <= LIMIT)
+         and not POLICY.is_symlink() and props.st_size <= CONTROL_LIMIT)
     return json.loads(POLICY.read_bytes(), object_pairs_hook=_pairs)
 
 
 def _line(channel, payload, end, *, watch=None):
     """The sandbox receives only an actor-built view and one command per turn."""
     data = json.dumps(payload, allow_nan=False, separators=(",", ":")).encode()
-    need(len(data) <= LIMIT)
+    need(len(data) <= CONTROL_LIMIT)
     remaining = end - time.monotonic()
     need(remaining > 0)
     channel.settimeout(remaining)
@@ -538,11 +540,17 @@ def _dialog(conn, channel, packet, policy, view, end):
             checked(policy, sealed)
             need(digest(action) == digest(dict(scope, steps=action["steps"], check=action["check"])))
         else:
-            need(set(reply) in ({"snapshot"}, {"error"}, {"snapshot", "error"}))
+            need(set(reply) in ({"snapshot"}, {"error"}, {"snapshot", "error"},
+                                {"snapshot", "screenshot"}, {"error", "snapshot", "screenshot"}))
+            if "screenshot" in reply:
+                from .bug_vault import MAX_PNG, viewport_png
+                image = reply["screenshot"]
+                need(type(image) is str and len(image) <= 4 * (MAX_PNG // 3))
+                viewport_png(base64.b64decode(image, validate=True))
             if "error" in reply:
                 need(re.fullmatch(r"[a-z_]{1,48}", reply["error"]))
         send_frame(conn, dict(reply, request=digest(packet)), LIMIT, deadline=end)
-        packet = read_frame(conn, LIMIT, deadline=end)
+        packet = read_frame(conn, CONTROL_LIMIT, deadline=end)
         need(time.time() < ticket["deadline"] and digest(_policy()) == ticket["policy"])
         if "proposal" in reply:
             need(digest(packet) == digest(dict(op="commit", ticket=sealed)))
@@ -651,7 +659,8 @@ def main(name):
                     try:
                         uid = peer(conn)[1]
                         need(uid in ((994,) if name == "gd2play" else (994, 966)))
-                        request = read_frame(conn, LIMIT, deadline=time.monotonic() + 3)
+                        limit = LIMIT if name == "gd2store" and uid == 966 else CONTROL_LIMIT
+                        request = read_frame(conn, limit, deadline=time.monotonic() + 3)
                         policy = _policy()
                         if name == "gd2play" and request["op"] == "open":
                             request, result = _interactive(conn, uid, request, policy)

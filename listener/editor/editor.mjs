@@ -334,7 +334,7 @@ function textSection(body,intent,allowPair=false) {
   let text=section.slice(header.length)
   const urls=Array.from(text.matchAll(link),m=>m[0])
   if(allowPair && urls.length){
-    check(urls.length===2 && urls[0]!==urls[1] && urls.every(u=>u.includes('/assets/')))
+    check(urls.length===2 && urls.every(u=>u.includes('/assets/')))
     const tail='![Trước]('+urls[0]+')\n\n![Sau]('+urls[1]+')\n'
     check(text.endsWith(tail))
     text=text.slice(0,-tail.length)
@@ -357,12 +357,16 @@ function managedEditor(w,qa) {
   let plan,initial,filled,done=false
   const draft={title:'',body:''},files=[],requests=new Set()
   const equal=(x,y)=>check(JSON.stringify(x)===JSON.stringify(y))
+  const checkPair=()=>{
+    check(Array.isArray(plan.files) && plan.files.length===2)
+    if(plan.files[0][0]===plan.files[1][0]) equal(plan.files[0],plan.files[1])
+  }
   const verifyPair=async()=>{
     if(plan.text_intent) {
       check(plan.files.length===0 && plan.mode!=='attach')
       return
     }
-    check(Array.isArray(plan.files) && plan.files.length===2 && plan.files[0][0]!==plan.files[1][0])
+    checkPair()
     for(const asset of plan.files){
       fresh(plan)
       const [url]=asset
@@ -412,6 +416,10 @@ function managedEditor(w,qa) {
       return item
     }
     if(q.op==='finish'){
+      if(q.reuse===true){
+        check(plan.mode==='attach' && files.length===1)
+        files.push([...files[0]])
+      }
       check(plan.mode==='attach' && files.length===2)
       await inspect(w,plan,draft)
       done=true
@@ -430,7 +438,7 @@ function managedEditor(w,qa) {
           next.prefix.endsWith('\n\n') && old.base===next.base))
         if(pair) equal(next.urls,plan.files.map(([url])=>url))
       }else {
-        check(plan.files.length===2 && plan.files[0][0]!==plan.files[1][0])
+        checkPair()
         const old=bugSection(initial.body), next=bugSection(q.body)
         if(next) {
           check(next.text.startsWith('\n## GĐ2 · Kiểm tra trên Webapp\n'))

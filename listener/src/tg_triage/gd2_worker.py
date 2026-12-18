@@ -751,9 +751,18 @@ class Gd2Worker:
             gd2_browser.need(data.startswith(_PNG) and hashlib.sha256(data).hexdigest() == files[name]["sha256"])
             gd2_browser.need(type(files[name]["size"]) is int and files[name]["size"] == len(data))
             raw[name] = data
-        gd2_browser.need(raw[NAMES[0]] != raw[NAMES[1]])
+        viewport = any("format" in f for f in files.values())
+        if viewport:
+            from . import bug_vault
+            gd2_browser.need(bug_vault.viewport_pair(files))
+            bug_vault.validate(raw, files)
+        else:
+            gd2_browser.need(raw[NAMES[0]] != raw[NAMES[1]])
         out = {n: dict(path=str(gd2_browser.VAULT / ticket["run"] / n), sha256=files[n]["sha256"],
                        size=files[n]["size"]) for n in NAMES}
+        if viewport:
+            for name in NAMES:
+                out[name]["format"] = files[name]["format"]
         return verdict, out
 
     def run(self, once=False):

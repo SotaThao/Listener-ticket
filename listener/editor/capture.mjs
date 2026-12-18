@@ -1,7 +1,7 @@
 // Historical fixtures only. No executable entry point or browser session bootstrap.
 import {createHash} from 'node:crypto'
 import {isDeepStrictEqual as same} from 'node:util'
-import {pair,openPage,masked,prepare} from './browser.mjs'
+import {pair as pack,openPage,prepare} from './browser.mjs'
 export {verifyD2Binding,denyD2Locally,verifyStaff,allowedRead} from './browser.mjs'
 const must=ok=>{if(!ok)throw Error()}
 const sha=data=>createHash('sha256').update(data).digest('hex')
@@ -203,6 +203,89 @@ export async function measure(page,view,idle) {
   }
   const after=await capture(true)
   return pair(action,before,after)
+}
+
+function pair(action,before,after) {
+  must(!before.data.equals(after.data))
+  return pack(action,before,after)
+}
+
+// Capture the live viewport. Suppress text, generated content, all media, values
+// and backgrounds containing images. The outline marks the measured element.
+// Redact both exposed edges of the crop, verified again by the image vault.
+async function masked(page,anchor,after,observe,viewport=false) {
+  if (!viewport) await anchor.scrollIntoViewIfNeeded({timeout:4000})
+  await page.evaluate(() => document.fonts.ready)
+  const inspect = async () => {
+    const state = await observe()
+    const region = await anchor.evaluate((el,viewport) => {
+      const box = el.getBoundingClientRect()
+      if (box.width < 1 || box.height < 1 || innerWidth !== 1440 || innerHeight < 380 ||
+          document.querySelector('dialog[open],iframe,object,embed') ||
+          [...document.querySelectorAll('*')].some(n => n.shadowRoot)) return null
+      if (viewport) return {selector:'body',clip:{x:450,y:Math.round(innerHeight/2-180),width:540,height:360},imageBox:null}
+      const path = []
+      for (let p=el; p.parentElement; p=p.parentElement)
+        path.unshift(':nth-child(' + ([...p.parentElement.children].indexOf(p)+1) + ')')
+      const x = Math.round(Math.max(0,Math.min(900,box.x+Math.min(240,box.width/2)-270)))
+      const y = Math.round(Math.max(0,Math.min(innerHeight-360,box.y+Math.min(150,box.height/2)-180)))
+      if (box.bottom <= y+18 || box.y >= y+342 || box.right <= x || box.x >= x+540) return null
+      const imageBox = el.localName === 'img' ? [box.x,box.y,box.width,box.height] : null
+      return {selector:'html > '+path.join(' > '),clip:{x,y,width:540,height:360},imageBox}
+    },viewport)
+    must(region)
+    return {state,...region}
+  }
+  const initial = await inspect(), {state,clip,selector,imageBox} = initial
+  // Media stays hidden. Show only its measured outline on the second frame.
+  const imageOutline = after && imageBox ?
+    'body::after {content:""!important;display:block!important;position:fixed!important;z-index:2147483646!important;' +
+    'left:'+imageBox[0]+'px!important;top:'+imageBox[1]+'px!important;width:'+imageBox[2]+'px!important;' +
+    'height:'+imageBox[3]+'px!important;outline:3px solid #007ca8!important;pointer-events:none!important}' : ''
+  const style = [
+    '* {transition:none!important;animation:none!important;color:transparent!important; -webkit-text-fill-color:transparent!important; text-shadow:none!important; background-image:none!important; list-style:none!important; caret-color:transparent!important; mask-image:none!important;}',
+    'img,svg,canvas,video,audio,object,embed,iframe,picture,input[type=image],input[type=file],[contenteditable],meter,progress {visibility:hidden!important}',
+    '*::before,*::after,*::marker,*::placeholder {content:none!important;color:transparent!important;-webkit-text-fill-color:transparent!important;}',
+    // Native focus rings animate outside the masked input by a pixel on Chromium.
+    'input:focus,textarea:focus,select:focus {outline:none!important;}',
+    'html::before,html::after {content:""!important;visibility:visible!important;display:block!important;position:fixed!important;left:0!important;width:100vw!important;height:18px!important;background:#1b2a41!important;z-index:2147483647!important}',
+    'html::before {top:' + clip.y + 'px!important} html::after {top:' + (clip.y+342) + 'px!important}',
+    imageOutline,
+    viewport && after ? 'body::after {content:""!important;display:block!important;position:fixed!important;z-index:2147483646!important;left:455px!important;top:' + (clip.y+24) + 'px!important;width:530px!important;height:312px!important;outline:2px solid #007ca8!important;pointer-events:none!important}' : '',
+    after ? selector + ' {outline:3px solid #007ca8!important;outline-offset:2px!important}' : ''
+  ].join('\n')
+  // Geometrically cover text (including emoji), native controls and media even
+  // if the site overrides a stylesheet. Reject pseudo content and image paints.
+  const masks = [[2,2,538,16],[2,344,538,358]]
+  const controls = page.locator('input,textarea,select,option,img,svg,canvas,video,audio,object,embed,iframe,picture,[contenteditable],meter,progress')
+  const text = page.locator('xpath=//*[text()[normalize-space(.) != ""]]')
+  const mask = [text,controls].map(item => item.filter({visible:true}))
+  const shield = await page.addStyleTag({content:style})
+  try {
+    const verify = async () => {
+      must(same(initial,await inspect()) && await page.evaluate(() => {
+        for (const el of document.querySelectorAll('body, body *')) {
+          if (!el.getClientRects().length) continue
+          const css = getComputedStyle(el)
+          if (css.visibility !== 'visible') continue
+          if (css.backgroundImage !== 'none' || css.borderImageSource !== 'none' ||
+              css.maskImage !== 'none' || css.listStyleImage !== 'none') return false
+          for (const pseudo of ['::before','::after','::marker'])
+            if (!['none','normal','""'].includes(getComputedStyle(el,pseudo).content)) return false
+          if (css.webkitTextFillColor !== 'rgba(0, 0, 0, 0)' || css.textShadow !== 'none') return false
+        }
+        return true
+      }))
+    }
+    const shot = () => page.screenshot({type:'png',clip,mask,maskColor:'#1b2a41',
+      animations:'disabled',caret:'hide',scale:'css',timeout:5000})
+    await verify()
+    const data = await shot()
+    await verify()
+    must(data.length < 240000 && data.equals(await shot()))
+    await verify()
+    return {data,state,meta:{clip,mask:masks[0],masks,sha256:sha(data),size:data.length}}
+  } finally { await shield.evaluate(item => item.remove()) }
 }
 
 const personalPages = new Map([

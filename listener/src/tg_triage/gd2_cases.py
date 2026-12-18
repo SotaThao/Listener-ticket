@@ -471,8 +471,13 @@ def _loop(worker, session, binding, case, options, check, checkpoint, capture, f
         if not observation and not outcome:
             progress["trace"] = events[-100:]
             checkpoint(reading=progress)
+        # The image belongs only to this live tool result, outside the text, trace and checkpoint.
+        frame = None
+        if name == "playwright" and can_interact and isinstance(value, dict) and "snapshot" in value:
+            frame = value.pop("screenshot", None)
         _require(not flagged(value), "invalid_response")
-        return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+        text = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+        return (text, "data:image/png;base64," + frame) if frame else text
 
     try:
         if not QUOTA.repro_may_start(time.monotonic()):

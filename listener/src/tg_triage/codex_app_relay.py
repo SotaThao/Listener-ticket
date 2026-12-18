@@ -194,7 +194,7 @@ class _Gd2Calls:
     """One ephemeral thread/turn per opted-in connection. No cross-thread result forwarding."""
     def __init__(self):
         self.thread_request = self.turn_request = self.thread = self.turn = None
-        self.pending, self.seen = set(), set()
+        self.pending, self.seen = {}, set()
         self.lock = threading.Lock()
 
     def start(self, method, ident, params):
@@ -230,7 +230,7 @@ class _Gd2Calls:
                         or not gd2_call(message.get("params"), self.thread, self.turn)
                         or ident in self.seen or len(self.seen) >= GD2_MAX_CALLS):
                     raise ValueError("unexpected server request")
-                self.pending.add(ident)
+                self.pending[ident] = message["params"]["tool"]
                 self.seen.add(ident)
             elif message["method"] == "turn/completed":
                 self.pending.clear()
@@ -238,10 +238,7 @@ class _Gd2Calls:
 
     def consume(self, ident):
         with self.lock:
-            if ident in self.pending:
-                self.pending.remove(ident)
-                return True
-        return False
+            return self.pending.pop(ident, None)
 
 
 def _request(ident, method, params, workspace, calls=None):
@@ -269,16 +266,32 @@ def _request(ident, method, params, workspace, calls=None):
     return Verdict("forward", _dump({"id": ident, "method": method, "params": rebuilt}), method)
 
 
+def gd2_screen(url):
+    """One inline PNG per Playwright result. No file or network URL in a dynamic tool reply."""
+    prefix = "data:image/png;base64,"
+    if type(url) is not str or not url.startswith(prefix) or len(url) > len(prefix) + (8 << 20):
+        return False
+    try:
+        data = base64.b64decode(url[len(prefix):], validate=True)
+    except (ValueError, binascii.Error):
+        return False
+    return data.startswith(b"\x89PNG\r\n\x1a\n")
+
+
 def _response(message, calls=None):
-    """Only an outstanding GĐ2 tool may receive a single bounded text reply."""
-    if calls and calls.consume(message["id"]) and set(message) == {"id", "result"}:
+    """Keep screenshots scoped to the outstanding Playwright request on this turn."""
+    tool = calls.consume(message["id"]) if calls else None
+    if tool and set(message) == {"id", "result"}:
         result = message["result"]
         if type(result) is dict and set(result) == {"contentItems", "success"} and result["success"] is True:
             items = result["contentItems"]
-            if (type(items) is list and len(items) == 1 and type(items[0]) is dict
+            if (type(items) is list and len(items) in (1, 2) and type(items[0]) is dict
                     and set(items[0]) == {"type", "text"} and items[0]["type"] == "inputText"
                     and type(items[0]["text"]) is str and len(items[0]["text"].encode()) <= GD2_RESULT_LIMIT):
-                return Verdict("forward", _dump(message), "tool_result")
+                if len(items) == 1 or (tool == "playwright" and type(items[1]) is dict
+                        and set(items[1]) == {"type", "imageUrl"} and items[1]["type"] == "inputImage"
+                        and gd2_screen(items[1]["imageUrl"])):
+                    return Verdict("forward", _dump(message), "tool_result")
     error = message.get("error")
     if "result" in message or type(error) is not dict:
         return Verdict("close", None, "response_refused")

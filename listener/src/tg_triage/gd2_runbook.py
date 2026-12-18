@@ -302,12 +302,12 @@ def description(plan, visible):
     if action["check"]["state"] in ("observed", "not_observed"):
         status = "đã" if visible else "chưa"
         lines += ["", f"Assistant {status} quan sát được hiện tượng cần kiểm trong lượt này.",
-                  "Ảnh đã che thông tin riêng tư. Kết quả chỉ áp dụng cho các thao tác trên."]
+                  "Ảnh ghi lại vùng Webapp trước và sau thao tác. Kết quả chỉ áp dụng cho lượt kiểm này."]
         return [text.replace("&", "và") for text in lines]
     if action.get("write") in ("create", "edit"):
         status = "Đã" if visible else "Chưa"
         lines += ["", f"{status} xác minh bản ghi QA qua API.",
-                  "Ảnh đã che thông tin riêng tư. Danh sách có thể hiển thị một trang khác."]
+                  "Danh sách trong ảnh có thể hiển thị một trang khác."]
         return [text.replace("&", "và") for text in lines]
     actual = "hiển thị" if visible else "không hiển thị"
     expected = "hiển thị" if action["check"]["state"] == "visible" else "không hiển thị"
@@ -316,5 +316,5 @@ def description(plan, visible):
         actual = "bị cắt trong khung ảnh" if visible else "không bị cắt trong khung ảnh"
     lines += ["", f'Trạng thái cần đối chiếu — “{label(action["check"]["label"])}” {expected}.',
               f"Quan sát sau các bước trên — mục này {actual} trên màn hình đang kiểm tra.",
-              "Ảnh đã che thông tin riêng tư. Kết quả chỉ áp dụng cho các bước trên."]
+              "Kết quả chỉ áp dụng cho các bước trên."]
     return [text.replace("&", "và") for text in lines]

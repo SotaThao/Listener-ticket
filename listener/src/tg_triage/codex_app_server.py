@@ -34,7 +34,7 @@ from .code_repro_turn import (
     MAX_CALLS_PER_ROUND, _IMAGE_DATA, _IMAGE_MIMES, _MAX_IMAGE_BASE64, _NOT_FOUND_RULE, _object,
 )
 from .codex_app_relay import (
-    EFFORT_VALUES, GATE_BUSY_CODE, GD2_MAX_CALLS, GD2_RESULT_LIMIT, GD2_TOOLS, LOCKED_CONFIG, MODEL_RE,
+    EFFORT_VALUES, GATE_BUSY_CODE, GD2_MAX_CALLS, GD2_RESULT_LIMIT, GD2_TOOLS, LOCKED_CONFIG, MODEL_RE, gd2_screen,
     _valid_id, gd2_call,
 )
 from .router_transport import RouterError, RouterReply, ToolCall
@@ -501,12 +501,24 @@ class _Rpc:
                         or params["callId"] in seen or len(seen) >= GD2_MAX_CALLS):
                     raise RouterError("unsupported")
                 seen.add(params["callId"])
-                text = gd2_callback(params["tool"], params["arguments"]["request"])
+                tool = params["tool"]
+                text = gd2_callback(tool, params["arguments"]["request"])
+                image = None
+                if type(text) is tuple:
+                    if (tool != "playwright" or len(text) != 2 or not gd2_screen(text[1])):
+                        raise RouterError("unsupported")
+                    text, image = text
                 if type(text) is not str or len(text.encode()) > GD2_RESULT_LIMIT:
                     raise RouterError("too_large")
-                self._send({"id": event["id"], "result": {
-                    "success": True, "contentItems": [{"type": "inputText", "text": text}],
-                }}, deadline)
+                items = [{"type": "inputText", "text": text}]
+                extra = 0
+                if image:
+                    items.append({"type": "inputImage", "imageUrl": image})
+                    extra = len(image)
+                    # The CLI can echo the tool image in an item/completed event.
+                    self._allowance = max(self._allowance, extra + _ECHO_SLACK)
+                self._send({"id": event["id"], "result": {"success": True, "contentItems": items}},
+                           deadline, extra=extra)
                 continue
             if params.get("threadId") != thread:
                 continue

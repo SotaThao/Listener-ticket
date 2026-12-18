@@ -158,18 +158,21 @@ the separate owner QA setup below. Do not delete, contact people, send, transact
   with the exact source-only finish fields below.
 - Inspect snapshot.controls and decide the next action. Target controls by current ref. Each
   snapshot replaces the previous refs. Use {"op":"snapshot"} to refresh. Inspect roles, labels,
-  state, boxes and image geometry. The latest snapshot is evidence of what is present now.
+  state and boxes alongside the attached, original Playwright PNG of the entire viewport.
+  Look at the visible text, pictures, colors and layout in that frame. Compare actual pixels
+  with the request and the expected behavior. Use references for interaction.
 - To act, call playwright with op and ref. Use read, hover, click, tab, focus, fill, select or
   press as needed. For fill, select or press add value (test input, option label or key).
   Use scroll with dy or wait with ms to inspect the UI over time. A stale ref or recoverable
   failure is a reason to examine the updated controls and choose another approach.
-- Capture the baseline with {"op":"mark","ref":"e1"} using a current ref or "page". Then
-  reproduce the relevant behavior. Do not assume seeing a label proves or disproves the report.
-  A geometry mismatch can demonstrate clipping, but cannot identify which facial features are
-  clipped. A missing meeting control alone does not establish disconnection.
-- When the test is conclusive use {"op":"conclude","ref":"e9","outcome":"observed"} or
-  outcome "not_observed". Choose an after-image anchor using a current ref or "page"; the
-  original subject may have changed or disappeared. You decide the outcome from the evidence.
+- Use {"op":"mark","ref":"e1"} with a current ref or "page" to keep the current viewport
+  as the before image. Reproduce the reported behavior. Scroll first if the subject is off screen.
+  A visible control alone cannot establish that the reported feature works.
+- When the current frame shows the result use {"op":"conclude","ref":"e9","outcome":"observed"}
+  or outcome "not_observed". Use a current ref or "page" even if the subject disappeared.
+  The ticket receives the original before and after PNGs exactly as seen in the browser,
+  including visible data. Intermediate frames stay out of the ticket. Telegram images are
+  references only. Judge the outcome from what happened, including an unchanged screen.
   For a Bug assess the reported symptom. For Task and Feedback assess the requested behavior,
   not completion of development. Review the receipt and confirm with finish {}.
 - If no reliable conclusion is possible, use finish {"blocked":true}. A failed tool, unloaded
