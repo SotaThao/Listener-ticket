@@ -209,7 +209,7 @@ def _reference_turn(classifier, session, box, case, context, request, state, che
 
 def _scenarios(session, modules, grant, reports):
     """Intersect the root-owned route set with Knowledge at the current pin."""
-    from .gd2_scenario import routes, staff_routes, preparation_routes
+    from .gd2_browser import routes, staff_routes, preparation_routes
     if not session.webapp_catalog:
         return []
     has_staff = isinstance(grant.get("staff"), dict)
@@ -237,7 +237,7 @@ def _scenarios(session, modules, grant, reports):
                          if has_staff else {})
         if matched_staff:
             options.append(dict(module=index, role="staff", routes=matched_staff,
-                                prepare=False, prepare_routes=[], ops=["read"], check_states=["visible"]))
+                                prepare=False, prepare_routes=[]))
             continue
         matched = {i: path for i, path in routes(module).items() if module["routes"][i-1] in meta["routes"]}
         if matched:
@@ -247,9 +247,8 @@ def _scenarios(session, modules, grant, reports):
 
 
 def _scenario_request(classifier, system, packet, check):
-    from .gd2_scenario import OPS
     text = dict(type="string")
-    step = dict(type="object", properties=dict(op=dict(type="string", enum=list(OPS)), label=text, value=text),
+    step = dict(type="object", properties=dict(op=text, label=text, value=text),
                 required=["op", "label", "value"], additionalProperties=False)
     goal = dict(type="object", properties=dict(label=text, state=dict(type="string", enum=["visible", "absent"])),
                 required=["label", "state"], additionalProperties=False)
@@ -260,7 +259,7 @@ def _scenario_request(classifier, system, packet, check):
 
 
 def _chosen_scenario(request, module, grant, options, records, ref):
-    from . import gd2_scenario as qa
+    from . import gd2_browser as qa
     action = dict(action="scenario", module=module["id"], **{k: request[k] for k in qa.FIELDS})
     matched = [o for o in options if o["module"] == request["module"] and action["route"] in o["routes"]]
     _require(len(matched) == 1, "invalid_scenario")
@@ -1013,7 +1012,8 @@ def render(plan, intent, *, observation=None, links=None):
                  capability="Tính năng được yêu cầu", append="Bổ sung")
     rows = [START, "## GĐ2 · Phân tích " + title, ""]
     if plan.get("action") == "scenario":
-        from .gd2_scenario import description, is_staff_module, label
+        from .gd2_runbook import description
+        from .gd2_browser import is_staff_module, label
         _require(intent != "bug" and observation in ("visible", "hidden"))
         rows += [""] + description(plan, observation == "visible")
         if intent == "task" or plan["context"] == "feature_request":
@@ -1021,7 +1021,9 @@ def render(plan, intent, *, observation=None, links=None):
             subject = label(check["label"]).replace("&", "và")
             state = "hiển thị" if check["state"] == "visible" else "không hiển thị"
             role_label = "nhân viên" if is_staff_module(plan["module"]) else "chủ cửa hàng"
-            if check["state"] == "cropped":
+            if check["state"] in ("observed", "not_observed"):
+                rows.append(f"Tiêu chí nghiệm thu đề xuất — Đối chiếu hành vi trong yêu cầu với vai {role_label}.")
+            elif check["state"] == "cropped":
                 rows.append(f"Tiêu chí nghiệm thu đề xuất — Ảnh hiển thị đủ nội dung với vai {role_label}.")
             else:
                 rows += [f"Ảnh hưởng cần kiểm tra — Khả năng tìm thấy mục “{subject}” trong {plan['module']}.",

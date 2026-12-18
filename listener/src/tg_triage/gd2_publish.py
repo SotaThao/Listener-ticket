@@ -9,7 +9,7 @@ import secrets
 import stat
 import time
 
-from . import bug_actor, gd2_scenario, editor_receipts as e
+from . import gd2_browser, editor_receipts as e
 from .editor_live import NAMES, UID, _pinned, sandbox_argv
 from .editor_supervisor import UserUnits
 from .gd2_section import END, START, insert_section, split_section
@@ -166,8 +166,9 @@ def _section(plan, verdict, links):
     if plan["action"] == "scenario":
         action = plan["scenario"]
         e.need(verdict in ("OBSERVED", "NOT_OBSERVED"))
+        from .gd2_runbook import description
         visible = (verdict == "OBSERVED") == (action["check"]["state"] != "absent")
-        rows = [START, "## GĐ2 · Kiểm tra trên Webapp", ""] + gd2_scenario.description(plan, visible)
+        rows = [START, "## GĐ2 · Kiểm tra trên Webapp", ""] + description(plan, visible)
         before, after = links
         return "\n".join(rows + ["", f"![Trước]({before})", "", f"![Sau]({after})", "",
                                   f"**Đối chiếu hiện tượng báo lỗi** — {verdict}.", END])
@@ -258,13 +259,13 @@ class Publisher:
             _links(_assets(row), receipt["files"])
             return receipt
         # gd2store owns the private vault. Never read a filesystem path supplied by a job.
-        stored = exchange("gd2store", bug_actor.upload_read(policy, ticket, self.clock()))
-        measured = (gd2_scenario.measure(action, stored["sample"]) if plan["action"] == "scenario"
+        stored = exchange("gd2store", gd2_browser.upload_read(policy, ticket, self.clock()))
+        measured = (gd2_browser.measure(action, stored["sample"]) if plan["action"] == "scenario"
                     else measure_list(dict(role="owner", action=plan["action"]), stored["sample"]))
         extra = {}
         intent = json.loads(row["intake"] or "{}").get("intent", "bug")
         if intent == "bug":
-            e.need(gd2_scenario.bug_verdict(action, measured) == row["verdict"])
+            e.need(gd2_browser.bug_verdict(action, measured) == row["verdict"])
         else:
             e.need(intent in ("task", "feedback") and "verdict" not in result
                    and measured == {"visible": "OBSERVED", "hidden": "NOT_OBSERVED"}[result["observation"]])

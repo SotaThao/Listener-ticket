@@ -14,7 +14,7 @@ import tomllib
 import unittest
 from unittest import mock
 
-from tg_triage import bug_actor
+from tg_triage import gd2_browser
 from tg_triage.config import Gd2Config, parse_gd2
 from .gd2 import provision as bc
 
@@ -472,7 +472,7 @@ class UnitContracts(unittest.TestCase):
         self.assertEqual(cfg.listener_db_path, raw["storage"]["db_path"])
         self.assertEqual((cfg.root, cfg.policy_path, cfg.state_dir, cfg.actions_path),
                          (bc.GD2, bc.POLICY, bc.STATE, bc.ACTIONS))
-        self.assertEqual([p.as_posix() for p in (bug_actor.ROOT, bug_actor.POLICY, bug_actor.STATE)],
+        self.assertEqual([p.as_posix() for p in (gd2_browser.ROOT, gd2_browser.POLICY, gd2_browser.STATE)],
                          [cfg.root, cfg.policy_path, cfg.state_dir])
         units = {}
         for name in bc.UNITS:
@@ -499,10 +499,10 @@ class UnitContracts(unittest.TestCase):
             if line.startswith("d "):
                 self.assertFalse(bc.forbidden(line.split()[1]), line)
         self.assertIn(f"d {bc.DB_DIR} 0700 tglistener tglistener", text)
-        self.assertIn(f"d {bug_actor.VAULT.as_posix()} 0700 gd2store gd2store", text)
+        self.assertIn(f"d {gd2_browser.VAULT.as_posix()} 0700 gd2store gd2store", text)
         for name, user in zip(bc.ACTORS, ("gd2store", "gd2play")):
             self.assertEqual(units[name]["Service"]["User"], user)
-            self.assertIn(f"{bc.PYTHON} -I -B -m tg_triage.bug_actor {user}", units[name]["Service"]["ExecStart"])
+            self.assertIn(f"{bc.PYTHON} -I -B -m tg_triage.gd2_browser {user}", units[name]["Service"]["ExecStart"])
         for name, owner, site in zip(bc.SOCKETS, ("tglistener", "gd2play"), ("github", "nexora")):
             socket = units[name]["Socket"]
             self.assertEqual(socket["SocketUser"], owner)

@@ -5,10 +5,10 @@ After=systemd-tmpfiles-setup.service
 [Service]
 User=gd2store
 Group=gd2store
-# `python -m tg_triage.bug_actor gd2store`: binds /run/tg-gd2/gd2store/actor.sock; bug_vault needs Pillow.
-# bug_actor removes its socket in a finally block that SIGTERM skips; clear a stale one first.
+# `python -m tg_triage.gd2_browser gd2store`: binds /run/tg-gd2/gd2store/actor.sock; bug_vault needs Pillow.
+# gd2_browser removes its socket in a finally block that SIGTERM skips; clear a stale one first.
 ExecStartPre=/usr/bin/rm -f /run/tg-gd2/gd2store/actor.sock
-ExecStart=/opt/agentfleet/listener/.venv/bin/python -I -B -m tg_triage.bug_actor gd2store
+ExecStart=/opt/agentfleet/listener/.venv/bin/python -I -B -m tg_triage.gd2_browser gd2store
 Restart=no
 UMask=0077
 NoNewPrivileges=yes
@@ -24,7 +24,7 @@ RestrictSUIDSGID=yes
 RestrictNamespaces=yes
 LockPersonality=yes
 LimitCORE=0
-# claims/, receipts/ and pairs/ live under bug_actor.DATA; the socket directory is /run/tg-gd2/gd2store.
+# claims/, receipts/ and pairs/ live under gd2_browser.DATA; the socket directory is /run/tg-gd2/gd2store.
 ReadWritePaths=/data/agentfleet/gd2-evidence/worker /run/tg-gd2/gd2store
 # Unix sockets only: no IP traffic at all.
 IPAddressDeny=any

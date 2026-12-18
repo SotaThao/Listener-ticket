@@ -11,7 +11,7 @@ from .bug_planner import plan_bug
 from .code_tools import GitReader
 from .editor_live import GRANT, NAMES, LiveEditor, fingerprint, load
 from .editor_publish import _outside, history_for
-from .bug_actor import exchange
+from .gd2_browser import exchange
 from .scenario_drill import measure_list
 from .scenario_plans import _ref, latest_plan
 from .thinking import CURRENT

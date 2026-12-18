@@ -45,7 +45,7 @@ SESSION = LISTENER + "/gateway.session"
 TMPFILES = "/etc/tmpfiles.d/tg-gd2.conf"
 VAULT = "/data/agentfleet/gd2-evidence"
 UIDS = {"tglistener": 994, "gd2play": 966, "gd2store": 967}
-KIT = ("editor.mjs", "live.mjs", "boundary.mjs", "capture.mjs")
+KIT = ("editor.mjs", "live.mjs", "boundary.mjs", "browser.mjs")
 SOCKETS = ("tg-gd2-github-proxy.socket", "tg-gd2-nexora-proxy.socket")
 ACTORS = ("tg-gd2-store.service", "tg-gd2-play.service")
 MAIN = "tg-gd2-worker.service"
@@ -810,9 +810,9 @@ def checks(layout):
     yield "Listener and Admin cannot access browser state", lambda: check_listener_mask(layout)
     yield "AppArmor state", aa_status
     yield "system Node", lambda: run(NODE, "--version")
-    yield "main venv readable by play", lambda: as_user("gd2play", PYTHON, "-IB", "-c", "import tg_triage.bug_actor")
+    yield "main venv readable by play", lambda: as_user("gd2play", PYTHON, "-IB", "-c", "import tg_triage.gd2_browser")
     yield "vault actor with Pillow and capture_sha", lambda: as_user(
-        "gd2store", PYTHON, "-IB", "-c", "from tg_triage import bug_vault; from tg_triage.bug_actor import upload_read")
+        "gd2store", PYTHON, "-IB", "-c", "from tg_triage import bug_vault; from tg_triage.gd2_browser import upload_read")
     yield "Codex socket", check_codex
     yield "linger and user bus", check_bus
     yield "directory permissions, ancestors and tmpfs", lambda: check_directories(layout)

@@ -5,7 +5,7 @@ import os
 import re
 import secrets
 
-from . import bug_actor, gd2_scenario, gd2_assessment, gd2_intake, gd2_toolbox
+from . import gd2_browser, gd2_assessment, gd2_intake, gd2_toolbox
 from .published_evidence import digest
 from .scenario_enrichment import _require
 from .scenario_plans import _digest
@@ -186,7 +186,7 @@ def fresh(worker, conn, row, policy):
                 return False
         if invocation.get("view"):
             if (not worker.toolbox.may_observe(bound["intent"]) or policy is None
-                    or invocation.get("policy") != bug_actor.digest(policy)):
+                    or invocation.get("policy") != gd2_browser.digest(policy)):
                 return False
             view = {k: v for k, v in invocation["view"].items() if k != "module"}
             if view["action"] == "scenario":
@@ -195,9 +195,9 @@ def fresh(worker, conn, row, policy):
                         or view["module"] != invocation["module"]["id"]):
                     return False
                 try:
-                    gd2_scenario.validate(view, policy["dynamic"])
+                    gd2_browser.validate(view, policy["dynamic"])
                     if view["write"] != "none":
-                        gd2_scenario.original_request(conn, row["topic_id"], bound["revision"], view, ref)
+                        gd2_browser.original_request(conn, row["topic_id"], bound["revision"], view, ref)
                 except (KeyError, TypeError, ValueError):
                     return False
             elif view not in worker._options(policy):
@@ -419,11 +419,13 @@ def _loop(worker, session, binding, case, options, check, checkpoint, capture, f
                     return opened_view
                 _require(screen and op not in ("commit", "abort"), "open_required")
                 reply = interact(op, args)
-                events.append("playwright · " + (op if op in gd2_scenario.LIVE_OPS or op in
-                                                  ("snapshot", "check") else "invalid"))
+                # Log only the tool verb. UI content, values and targets stay in memory.
+                verb = op if re.fullmatch(r"[a-z][a-z0-9_]{0,31}", op) else "invalid"
+                events.append("playwright · " + verb)
                 if "proposal" not in reply:
                     return reply
-                _require(op == "check", "invalid_response")
+                _require(op == "conclude" and args.get("outcome") == reply["proposal"]["check"]["state"],
+                         "invalid_response")
                 receipt, plan = tools.observed(screen, reply["proposal"])
             receipt.update(started_at=started, loop=True)
             if "assessment" in receipt:
@@ -596,11 +598,12 @@ def plan(worker, conn, row, policy):
                          and available["start"] <= worker.clock() < available["end"], "view_not_granted")
                 if op == "open":
                     _require(browser is None, "step_limit")
-                    gd2_scenario.validate(args, available["dynamic"])
+                    # Resolve scope from the grant. The Agent has not chosen any actions yet.
+                    gd2_browser.validate(args, available["dynamic"])
                     reservation = worker._reserve(row, available, args)
                     _require(reservation, "step_limit")
                     ident, base = reservation[:2]
-                    browser = bug_actor.LiveBrowser(base)
+                    browser = gd2_browser.LiveBrowser(base)
                 _require(browser is not None, "open_required")
                 try:
                     return browser.start() if op == "open" else browser.step(dict(args, op=op))
@@ -619,9 +622,9 @@ def plan(worker, conn, row, policy):
                     _require(browser is None and not worker._hourly_full() and
                              not worker._budget_used(available), "step_limit")
                 if receipt["view"]["write"] != "none":
-                    gd2_scenario.original_request(conn, row["topic_id"], binding["revision"],
+                    gd2_browser.original_request(conn, row["topic_id"], binding["revision"],
                                                  receipt["view"], binding["case_ref"])
-                receipt["policy"] = bug_actor.digest(available)
+                receipt["policy"] = gd2_browser.digest(available)
                 # Bind the exact actor log to its original reservation atomically.
                 # A crash can leave either a read-only session or a recoverable pair,
                 # never a plan that can be executed as a new browser script.
@@ -740,11 +743,11 @@ def plan(worker, conn, row, policy):
             if selected["view"]:
                 if selected["view"].get("write", "none") != "none":
                     try:
-                        gd2_scenario.original_request(conn, row["topic_id"], binding["revision"],
+                        gd2_browser.original_request(conn, row["topic_id"], binding["revision"],
                                                       selected["view"], binding["case_ref"])
                     except (KeyError, TypeError, ValueError):
                         return dict(blocked="qa_write_not_authorized")
-                selected["policy"] = bug_actor.digest(available)
+                selected["policy"] = gd2_browser.digest(available)
             checkpoint(dict(selected, started_at=started))
             policy = available if selected["view"] else None
 
