@@ -1,4 +1,4 @@
-"""Browser and vault transport, with one isolated session per authorized ticket.
+"""Browser and vault transport, with isolated sessions scoped to the authorized ticket.
 
 The role, URL scope, secret mounts and independent store are host capabilities.
 Only the agent supplies actions and the observation reported by conclude.
@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 from select import select
+from types import SimpleNamespace
 import socket
 import subprocess
 import sys
@@ -514,7 +515,8 @@ def _line(channel, payload, end, *, watch=None):
             need(channel in ready and watch not in ready)
         channel.settimeout(remaining)
         chunk = channel.recv(65536)
-        need(chunk)
+        if not chunk:
+            raise EOFError
         reply.extend(chunk)
         if b"\n" in chunk:
             need(len(reply) <= LIMIT and reply.endswith(b"\n") and reply.count(b"\n") == 1)
@@ -524,12 +526,35 @@ def _line(channel, payload, end, *, watch=None):
     raise ValueError("browser_denied")
 
 
-def _dialog(conn, channel, packet, policy, view, end):
+class _PeerClosed(Exception):
+    """Listener ended an uncommitted session between commands."""
+
+
+def _failure_code(exc):
+    # Authentication and page errors may contain secrets. Only emit fixed categories.
+    if isinstance(exc, TimeoutError):
+        return "timeout"
+    if isinstance(exc, EOFError):
+        return "actor_eof"
+    if isinstance(exc, ConnectionError):
+        return "disconnected"
+    if isinstance(exc, OSError):
+        return "io"
+    if isinstance(exc, (ValueError, KeyError, TypeError)):
+        return "invalid"
+    return "internal"
+
+
+def _dialog(conn, channel, packet, policy, view, end, trace=None):
+    if trace is None:
+        trace = SimpleNamespace()
     ticket = packet["ticket"]
     scope = ticket["action"]
     payload = dict(deadline=ticket["deadline"], view=view)
     while time.monotonic() < end:
+        trace.stage = "browser_step" if "op" in payload else "browser_open"
         reply = _line(channel, payload, end, watch=conn)
+        trace.stage = "browser_reply"
         need(time.time() < ticket["deadline"] and digest(_policy()) == ticket["policy"])
         if "proposal" in reply:
             need(set(reply) == {"proposal"} and payload.get("op") == "conclude")
@@ -550,13 +575,25 @@ def _dialog(conn, channel, packet, policy, view, end):
             if "error" in reply:
                 need(re.fullmatch(r"[a-z_]{1,48}", reply["error"]))
         send_frame(conn, dict(reply, request=digest(packet)), LIMIT, deadline=end)
+        trace.stage = "commit_request" if "proposal" in reply else "listener_command"
+        # EOF at a command boundary is expected when the agent changes views or
+        # ends without evidence. Partial frames and interrupted commits still fail.
+        if "proposal" not in reply:
+            remaining = end - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError
+            conn.settimeout(remaining)
+            if not conn.recv(1, socket.MSG_PEEK):
+                raise _PeerClosed
         packet = read_frame(conn, CONTROL_LIMIT, deadline=end)
         need(time.time() < ticket["deadline"] and digest(_policy()) == ticket["policy"])
         if "proposal" in reply:
             need(digest(packet) == digest(dict(op="commit", ticket=sealed)))
+            trace.stage = "browser_commit"
             capture = _line(channel, dict(op="commit", scenario_sha=digest(action)), end)
             checked(_policy(), sealed)
             measure(action, capture["sample"])
+            trace.stage = "vault_commit"
             return packet, _store(sealed, capture)
         need(set(packet) == {"op", "command"} and packet["op"] == "step")
         payload = packet["command"]
@@ -565,7 +602,9 @@ def _dialog(conn, channel, packet, policy, view, end):
     raise ValueError("browser_denied")
 
 
-def _interactive(conn, uid, packet, policy):
+def _interactive(conn, uid, packet, policy, trace=None):
+    if trace is None:
+        trace = SimpleNamespace()
     need(uid == 994 and set(packet) == {"ticket", "op"} and packet["op"] == "open")
     ticket = packet["ticket"]
     view = checked(policy, ticket)
@@ -578,7 +617,7 @@ def _interactive(conn, uid, packet, policy):
                                           env={"PATH": "/usr/bin:/bin"}) as proc:
         child.close()
         try:
-            return _dialog(conn, channel, packet, policy, view, end)
+            return _dialog(conn, channel, packet, policy, view, end, trace)
         finally:
             # Tear down bwrap's PID namespace even if the model leaves a turn unfinished.
             if proc.poll() is None:
@@ -656,19 +695,28 @@ def main(name):
             while True:
                 conn, _ = server.accept()
                 with conn:
+                    trace = SimpleNamespace(stage="peer")
                     try:
                         uid = peer(conn)[1]
                         need(uid in ((994,) if name == "gd2play" else (994, 966)))
                         limit = LIMIT if name == "gd2store" and uid == 966 else CONTROL_LIMIT
+                        trace.stage = "request"
                         request = read_frame(conn, limit, deadline=time.monotonic() + 3)
+                        trace.stage = "policy"
                         policy = _policy()
                         if name == "gd2play" and request["op"] == "open":
-                            request, result = _interactive(conn, uid, request, policy)
+                            trace.stage = "launch"
+                            request, result = _interactive(conn, uid, request, policy, trace)
                         else:
+                            trace.stage = "vault" if name == "gd2store" else "capture"
                             result = handle(name, uid, request, policy)
+                        trace.stage = "response"
                         send_frame(conn, dict(result, request=digest(request)), LIMIT, deadline=time.monotonic() + 3)
-                    except Exception:
-                        print("browser_hold", file=sys.stderr, flush=True)
+                    except _PeerClosed:
+                        print("browser_closed stage=listener_command code=peer_eof", file=sys.stderr, flush=True)
+                    except Exception as exc:
+                        print(f"browser_hold stage={trace.stage} code={_failure_code(exc)}",
+                              file=sys.stderr, flush=True)
         finally:
             address.unlink(missing_ok=True)
 

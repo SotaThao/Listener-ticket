@@ -34,7 +34,7 @@ from .code_repro_turn import (
     MAX_CALLS_PER_ROUND, _IMAGE_DATA, _IMAGE_MIMES, _MAX_IMAGE_BASE64, _NOT_FOUND_RULE, _object,
 )
 from .codex_app_relay import (
-    EFFORT_VALUES, GATE_BUSY_CODE, GD2_MAX_CALLS, GD2_RESULT_LIMIT, GD2_TOOLS, LOCKED_CONFIG, MODEL_RE, gd2_screen,
+    EFFORT_VALUES, GATE_BUSY_CODE, GD2_RESULT_LIMIT, GD2_TOOLS, LOCKED_CONFIG, MODEL_RE, gd2_screen,
     _valid_id, gd2_call,
 )
 from .router_transport import RouterError, RouterReply, ToolCall
@@ -485,7 +485,8 @@ class _Rpc:
     def _await_turn(self, thread, turn, deadline, usage=None, *, expected_model=None, gd2_callback=None):
         final = None
         gd2 = gd2_callback is not None
-        seen = set()
+        # Keep both identifiers for the entire turn, including answered requests.
+        seen, request_ids = set(), set()
         while True:
             if self._notifications:
                 event, size = self._notifications.popleft()
@@ -497,10 +498,11 @@ class _Rpc:
             if gd2 and time.monotonic() >= deadline:
                 raise RouterError("transient", host_deadline=True)
             if gd2 and method == "item/tool/call":
-                if (not gd2_call(params, thread, turn) or "id" not in event
-                        or params["callId"] in seen or len(seen) >= GD2_MAX_CALLS):
+                if (not gd2_call(params, thread, turn) or not _valid_id(event.get("id"))
+                        or params["callId"] in seen or event["id"] in request_ids):
                     raise RouterError("unsupported")
                 seen.add(params["callId"])
+                request_ids.add(event["id"])
                 tool = params["tool"]
                 text = gd2_callback(tool, params["arguments"]["request"])
                 image = None

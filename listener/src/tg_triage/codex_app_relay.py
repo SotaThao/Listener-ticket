@@ -99,7 +99,6 @@ GD2_TOOLS = [
                           required=["request"], additionalProperties=False))
     for name in GD2_NAMES
 ]
-GD2_MAX_CALLS = 64
 GD2_RESULT_LIMIT = 96 * 1024
 
 
@@ -194,7 +193,7 @@ class _Gd2Calls:
     """One ephemeral thread/turn per opted-in connection. No cross-thread result forwarding."""
     def __init__(self):
         self.thread_request = self.turn_request = self.thread = self.turn = None
-        self.pending, self.seen = {}, set()
+        self.pending, self.seen, self.call_ids = {}, set(), set()
         self.lock = threading.Lock()
 
     def start(self, method, ident, params):
@@ -228,10 +227,11 @@ class _Gd2Calls:
             elif "id" in message:
                 if (message["method"] != "item/tool/call" or not _valid_id(ident)
                         or not gd2_call(message.get("params"), self.thread, self.turn)
-                        or ident in self.seen or len(self.seen) >= GD2_MAX_CALLS):
+                        or ident in self.seen or message["params"]["callId"] in self.call_ids):
                     raise ValueError("unexpected server request")
                 self.pending[ident] = message["params"]["tool"]
                 self.seen.add(ident)
+                self.call_ids.add(message["params"]["callId"])
             elif message["method"] == "turn/completed":
                 self.pending.clear()
                 self.turn = None

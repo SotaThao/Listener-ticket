@@ -842,7 +842,7 @@ class LoopTools:
         self.records, self.goal = reports(case), plan["objectives"][0]["id"]
         self.template = box.route(plan)["template"]
         self.modules, self.options, self.notes = [], [], {}
-        self._docs, self._proofs, self._source = {}, {}, None
+        self._proofs = {}
 
     def _module(self, index):
         _require(type(index) is int and 1 <= index <= len(self.modules), "module_unresolved")
@@ -923,15 +923,17 @@ class LoopTools:
             matches = [(f"doc:{i}", key) for i, key in enumerate(sorted(self.session.business_docs()), 1)
                        if all(word in normalize_vi(key) for word in words)]
             options = dict(matches[cursor:cursor+12])
-            self._docs.update(options)
             end = cursor + len(options)
             return dict(options=options, next=end if end < len(matches) else None, matches=len(matches))
         _fields(args, "ref", "offset")
         key, offset = args["ref"], args.get("offset", 0)
-        _require(type(key) is str and type(offset) is int
-                 and (key in self.notes or len(self.notes) < 6), "invalid_guidance")
-        if key in self._docs:
-            text = self.session.read_business(self._docs[key])
+        _require(type(key) is str and type(offset) is int, "invalid_guidance")
+        # A reference can be used directly, but only against this case's pinned catalog.
+        if re.fullmatch(r"doc:[1-9][0-9]{0,5}", key):
+            docs = sorted(self.session.business_docs())
+            index = int(key[4:]) - 1
+            _require(index < len(docs), "invalid_guidance")
+            text = self.session.read_business(docs[index])
         else:
             refs = _references(self.box, self.case)
             _require(key in refs, "invalid_guidance")
@@ -964,7 +966,6 @@ class LoopTools:
                  "unsafe_text")
         plan = _source_plan(self.box, self.binding, self.case, receipt, *data, dict(args, action=0))
         receipt["assessment"] = {k: v for k, v in plan.items() if k != "facts"}
-        self._source = deepcopy(receipt)
         return receipt, plan
 
     def ui(self, args):
@@ -992,12 +993,12 @@ class LoopTools:
         return dict(action="scenario", live=True, module=module["id"], route=route,
                     params=args["params"], write="none", previous="")
 
-    def observed(self, index, view):
+    def observed(self, index, view, source=None):
         module = self._module(index)
         _require(view["module"] == module["id"], "view_not_granted")
         receipt = self._receipt(index, "", view)
-        if self._source and self._source["module"] == module:
-            receipt.update(query=self._source["query"], assessment=self._source["assessment"])
+        if source and source["module"] == module:
+            receipt.update(query=source["query"], assessment=source["assessment"])
         plan = assess(self.session, None, self.box, dict(self.binding, invocation=receipt), self.case, self.check)
         return receipt, plan
 
