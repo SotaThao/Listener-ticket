@@ -1,6 +1,6 @@
 # Telegram triage — nguồn quy tắc nghiệp vụ duy nhất
 
-**Version**: v1.18.58 · **Updated**: 2026-12-18 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
+**Version**: v1.18.59 · **Updated**: 2026-12-18 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
 
 **Status**: Nguồn nghiệp vụ của code THINKING trong PR #43 theo yêu cầu user. Bản chuẩn hóa trước đó đối chiếu THINKPAD với baseline `9746ef2`; implementation mới thêm controller, journal SQLite và prompt gọn. Kết quả review/test/installed/deploy do controller báo bằng evidence riêng, không suy từ hash tài liệu. Không replay các tin cũ. Chỉ tạo ticket thật trong kiểm thử khi user đã yêu cầu rõ, như luồng đọc hai file và tạo ticket; không tự tạo việc giả.
 
@@ -627,7 +627,7 @@ GĐ1 phân loại, tạo ticket hoặc bổ sung đúng ticket gốc. Khi kho c�
 Assistant giữ loại yêu cầu và đọc cả phần bổ sung. Với Bug, hãy đối chiếu hiện tượng. Với Task, hãy xác định phạm vi và đề xuất tiêu chí nghiệm thu. Với Feedback, hãy giữ ý kiến của người gửi. Đề xuất tính năng cần thêm tiêu chí nghiệm thu.
 Ưu tiên thông tin đính chính mới nhất. Với Task, phân biệt đề xuất nghiệm thu với việc đã thực hiện. Với Feedback, tách vấn đề khỏi đề xuất. Nếu chưa có căn cứ, giữ trạng thái chưa xác minh. Khi cần xác minh logic, hãy dùng Code Repro. Khi không có màn hình phù hợp, chỉ đánh giá phần có căn cứ từ mã. Khi cần quan sát giao diện, hãy chọn đúng màn hình và vai được cấp. Kết quả đọc mã chỉ mô tả hiện trạng. Chỉ kết luận tái hiện Bug khi có đối chứng và ảnh đã kiểm. Nếu thiếu căn cứ, nêu điều chưa xác minh.
 Assistant tự chọn công cụ và thứ tự kiểm theo yêu cầu mới nhất, tài liệu nghiệp vụ, hướng dẫn QA và kết quả vừa nhận. Có thể đọc lại tài liệu, đổi truy vấn, tra mã khi đang xem giao diện hoặc mở lại màn hình được cấp quyền. Tôn trọng yêu cầu chỉ tra mã. Khi chuyển phân hệ, dùng căn cứ của đúng phân hệ. Khi mở lại trình duyệt, chọn lại hai mốc ảnh trong cùng phiên. Mỗi phiên bản chỉ cập nhật đúng ticket gốc một lần.
-Khi kiểm giao diện, hãy thao tác trực tiếp qua Playwright và xem ảnh gốc của toàn bộ vùng Webapp đang hiển thị. Nếu phiên ngắt trước khi có kết quả, coi mục tiêu đó là chưa xác minh. Đánh dấu trạng thái ban đầu, thực hiện thao tác rồi đối chiếu kết quả. Hai ảnh có thể giống hệt nhau khi giao diện không thay đổi.
+Khi kiểm giao diện, hãy chọn thao tác qua Playwright MCP và xem ảnh gốc của toàn bộ vùng Webapp đang hiển thị. Nếu phiên ngắt trước khi có kết quả, coi mục tiêu đó là chưa xác minh. Có thể giữ ảnh đầu phiên hoặc chọn lại mốc trước khi đối chiếu. Hai ảnh có thể giống hệt nhau khi giao diện không thay đổi.
 Chọn hướng dẫn theo phân hệ. Khi đọc mã gặp lỗi tạm thời hoặc không tìm thấy kết quả, có thể đổi truy vấn, kiểm giao diện theo quyền hoặc dừng ở mức chưa xác minh.
 <!-- /gd2-business -->
 
@@ -637,7 +637,7 @@ Assistant đọc yêu cầu, đối chiếu ảnh và chọn công cụ theo k�
 
 Trong thời gian được cấp cho một lượt, Assistant quyết định số lần tra cứu, số tài liệu cần đọc và thời điểm chuyển giữa kiểm mã và kiểm giao diện. Ví dụ, khi hình đăng bị cắt, Assistant có thể xem bài đăng, tra cách hiển thị ảnh trong mã, mở lại trang và so sánh cùng một bài ở hai thời điểm. Mỗi lần mở mới thay thế màn hình trước. Assistant dùng điều khiển và ảnh của phiên mới. Khi đủ căn cứ, Assistant chọn một cặp ảnh trong cùng phiên, tự kết luận rồi kiểm lại biên nhận.
 
-Với lượt mới, Playwright gửi cho Astra ảnh PNG nguyên bản của vùng Webapp đang hiển thị cùng các điều khiển để thao tác. Assistant xem cả chữ, hình ảnh, màu sắc và bố cục. Mọi nội dung đang hiển thị đều có thể xuất hiện trên ticket, kể cả thông tin cá nhân hiển thị trong tài khoản thử. Hệ thống giữ nguyên kích thước và nội dung ảnh, không cắt, che, tô viền hay ghi chú lên ảnh. Chỉ hai thời điểm trước và sau được chọn làm bằng chứng. Các ảnh trung gian phục vụ quan sát trong phiên. Nhật ký chỉ giữ thao tác, mã lỗi khi có và biên nhận. Nội dung trang không cấp thêm quyền. Nhân viên được tương tác để kiểm tra giao diện trong quyền đọc của tài khoản. Chủ cửa hàng chỉ chuẩn bị dữ liệu QA khi có yêu cầu và quyền tương ứng. Xóa, gửi ra ngoài và giao dịch vẫn cần phê duyệt riêng.
+Với lượt mới, Playwright MCP gửi cho Assistant đã được cấp quyền ảnh PNG nguyên bản của vùng Webapp đang hiển thị cùng các điều khiển để thao tác. Assistant xem cả chữ, hình ảnh, màu sắc và bố cục. Mọi nội dung đang hiển thị đều có thể xuất hiện trên ticket, kể cả thông tin cá nhân hiển thị trong tài khoản thử. Hệ thống giữ nguyên kích thước và nội dung ảnh, không cắt, che, tô viền hay ghi chú lên ảnh. Chỉ hai thời điểm trước và sau được chọn làm bằng chứng. Các ảnh trung gian phục vụ quan sát trong phiên. Nhật ký chỉ giữ thao tác, mã lỗi khi có và biên nhận. Nội dung trang không cấp thêm quyền. Nhân viên được tương tác để kiểm tra giao diện trong quyền đọc của tài khoản. Chủ cửa hàng chỉ chuẩn bị dữ liệu QA khi có yêu cầu và quyền tương ứng. Xóa, gửi ra ngoài và giao dịch vẫn cần phê duyệt riêng.
 
 Với Bug, Assistant cho biết đã quan sát hay chưa quan sát thấy hiện tượng sau khi thực sự kiểm tra. Với Task và Feedback, Assistant đối chiếu hành vi được yêu cầu. Một nút có thể vẫn hiển thị trong cả hai trường hợp. Khi thiếu dữ liệu hoặc không thực hiện được thao tác cần thiết, Assistant ghi nhận chưa xác minh. Hệ thống lưu hai thời điểm trong cùng phiên, kết luận của Assistant và biên nhận của đúng ticket.
 
@@ -645,7 +645,7 @@ Sau khi hệ thống xác nhận vai và màn hình được phép, Assistant g�
 
 Nếu điều khiển biến mất, hãy đối chiếu với trạng thái trước đó. Khi ảnh bị cắt, đối chiếu nội dung nhìn thấy trên ảnh màn hình với ảnh tham chiếu và tài liệu nghiệp vụ. Khi trình duyệt gặp lỗi trước khi chốt ảnh và lượt điều tra còn hoạt động, Assistant có thể mở lại trong phạm vi được cấp. Listener không tự phát lại thao tác. Khi đã lưu ảnh, Listener kiểm biên nhận và đưa kết quả cũ cho Assistant xem lại. Listener chỉ cập nhật ticket gốc một lần và giữ lại lượt chưa rõ kết quả ghi để đối soát.
 
-Khi Codex hết hạn mức trước lần gọi công cụ đầu tiên của phiên, Assistant có thể dùng DeepSeek Flash nếu Admin đã bật dự phòng cho loại dữ liệu tương ứng. Dự phòng có thể tra cứu theo quyền đã cấp. Chỉ Astra nhận thông tin trực tiếp từ trình duyệt thử. Nếu Codex hết hạn mức sau khi công cụ đã chạy, hệ thống giữ biên nhận và dừng phiên lỗi. Khi không xác minh được quyền, nguồn hoặc phiên bản ticket, hệ thống dừng trước khi ghi.
+Khi Codex hết hạn mức trước lần gọi công cụ đầu tiên của phiên, Assistant có thể dùng DeepSeek Flash nếu Admin đã bật dự phòng cho loại dữ liệu tương ứng. Dự phòng có thể tra cứu theo quyền đã cấp. Astra và Flash dùng chung công cụ kiểm trình duyệt. Flash chỉ nhận nội dung giao diện và ảnh gốc khi có quyền riêng cho màn hình QA và quyền dùng ảnh trên đám mây. Nếu thiếu quyền, Flash chỉ dùng tài liệu, mã và các nguồn đã được cấp. Nếu Codex hết hạn mức sau khi công cụ đã chạy, hệ thống giữ biên nhận và dừng phiên lỗi. Khi không xác minh được quyền, nguồn hoặc phiên bản ticket, hệ thống dừng trước khi ghi.
 
 Khi bật bàn giao thư mục, Listener chỉ tạo hồ sơ cho ticket mới đã xác định đúng đích. Mỗi ticket có một thư mục theo phân loại gốc. Assistant nhận địa chỉ thư mục, nạp yêu cầu đã lọc và tối đa bốn ảnh Telegram của lần gửi hiện tại. Khi có bổ sung, giữ lời đính chính và thay bộ ảnh đầu vào. Nếu không xác minh được thư mục, phiên bản hoặc ảnh, dừng khâu phân tích. Không tạo lại issue hay comment chỉ vì lưu thư mục bị lỗi.
 
@@ -663,7 +663,7 @@ flowchart TD
     B -->|Cần quan sát| E[Thao tác qua Playwright theo vai được cấp]
     C --> B
     D --> B
-    E -->|Nhận kết quả| F[Astra xem ảnh nguyên bản]
+    E -->|Nhận kết quả| F[Assistant xem ảnh nguyên bản]
     E -->|Phiên ngắt| B
     F --> B
     B -->|Đủ căn cứ| G[Chốt kết quả và bằng chứng]
@@ -4380,7 +4380,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "deploy/stage_codegraph.py": "e97b42eacaebd0b999f47b47516d717d8c1d4918aad3c875d7dcaaa51fb315d3",
     "deploy/test_stage_codegraph.py": "e59713a8de91072f1c0085b2e33c0c174f7ce3278fb3e2ec96146178952de12e",
     "listener/assistant/assistant-core.json": "498353d3404f840977bc8c6cd806a0c0d0ef13d597b02b258894f1212343ab8c",
-    "listener/assistant/gd2-qa.md": "cfc91acd69d3ad4c1a11ab43a5d547587b33cbf78798c57c4dccee340076067d",
+    "listener/assistant/gd2-qa.md": "b1d5fa8bc35fb4d18ac0a3bf0addc310b5e8134dd787d26469712dfd03a8601d",
     "listener/assistant/nexora-modules.json": "c1f9b9308e670c18df3b35f979d41a96324412959498747421f30811882cde91",
     "listener/prompts/autonomous.md": "9c1f0738ca44265bce8c601dc04694a064d77f2b4ce8d85dd709d97b4b188b22",
     "listener/prompts/case.md": "2a5f671cd9a9dbfb1316497dc6dfcd07c404a5abd038411bc66b4ccc9e6f190b",
@@ -4456,15 +4456,15 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/followup_model.py": "898ae428bc0e5101550665853ed66dbfa0a8324fcc2ba4df18f4ab33d513d934",
     "listener/src/tg_triage/followup_store.py": "697e5ec5b0d3c0609aae063758fc2c89b84682ed73dbe6b4690a5ac68d8a3602",
     "listener/src/tg_triage/followups.py": "87478cc2c8d5e226dc560c065f278284755dc89efe2bc3468ed1eab3dff92fe2",
-    "listener/src/tg_triage/gd2_assessment.py": "b72a9268cd1f9a9491e9a97e5a94aaabd6513cbd00b12bd7ec36ebdb6f7edb2e",
-    "listener/src/tg_triage/gd2_assets.sha256": "4d98f71345584a2921a181157fb3b7d630671d979d43bfef8faa14bc71df79c6",
-    "listener/src/tg_triage/gd2_cases.py": "aae15a4e7d8c0d051b809836eaf4a8abf10152ae79e9a246e8fd486264deb838",
+    "listener/src/tg_triage/gd2_assessment.py": "eda1c918ef312254162df919866a90a697cca362efea36ceb124287fba0aba40",
+    "listener/src/tg_triage/gd2_assets.sha256": "b7fd72cb7283ef34960620c343f723dbf1b64428b919b490f9e4ff949d8c45f4",
+    "listener/src/tg_triage/gd2_cases.py": "78a4393fde1db075f690f3037f6c02687153c50a21aff0de90936904627a2a72",
     "listener/src/tg_triage/gd2_intake.py": "77fc5226530afcfad1f0ec691f62ed14a24a04c6699e65f774a9b429a645cded",
     "listener/src/tg_triage/gd2_publish.py": "f4f63eaa539ee3f67999c81a8eba00295b97143c6c8235abed405fc4ec513b0c",
     "listener/src/tg_triage/gd2_runbook.py": "a6048cedeb94fdad1377c81dbbdb23845b3f5c4088f51fd8306aa63c5825e08d",
     "listener/src/tg_triage/gd2_scenario.py": "f2489f3cfacc2d9c7191b120df699e870be845da9ad0eae086daf2bcb955e38f",
     "listener/src/tg_triage/gd2_section.py": "e68035c7c2cdb1fcefb7552db5198f66caa2213300e44243989ebd91c5bd6d79",
-    "listener/src/tg_triage/gd2_session.py": "dc73680b591db69c401a83249055553799a1aa28723b421381e3e10ac4c10ca5",
+    "listener/src/tg_triage/gd2_session.py": "816e7adbfcdc4a79c0b4442958d66c97ac9d4052621070cffea7086238079984",
     "listener/src/tg_triage/gd2_toolbox.py": "7d137f234096ad9325b9d1da2163c9aff8c21edd3475d18e344acc62972ca65a",
     "listener/src/tg_triage/gd2_transport.py": "11c128aac97ff372fc0292c62004dd76939c19c0f0a39a58ea7bb87ad28b66fe",
     "listener/src/tg_triage/gd2_webapp.py": "4ee6a219dd4a6811d803a2d2c7f8e957a627c9ee9deee25c6d48d24208499686",
@@ -4625,7 +4625,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/rules/readiness.md": "ed17d39ed8b7d21f3fd0a652dbd74d82a3d38757503f1501be75b60b6ef06e8c",
     "listener/rules/examples.md": "29a7645b677ad3ca80e55f9df9ea1013cf6ecf94da1be5a00edff2706d1ecaee"
   },
-  "runtime_fingerprint": "51a4050ff18193cca227e155676f3547113cace0ab38b34e90ec21dfe998f834"
+  "runtime_fingerprint": "6030071b60bd32a236c1b2abbd259c5a0a4c65598b9df74d63634be6e990bcd2"
 }
 ```
 
@@ -4668,6 +4668,7 @@ flowchart TD
 
 | Version | Ngày giờ (Asia/Saigon) | Tác giả | Thay đổi |
 |---|---|---|---|
+| v1.18.59 | 2026-12-18 22:59 | AlexChu | TG-34. Assistant chọn thao tác qua Playwright MCP. Quyền xem màn hình khi dự phòng và cách chọn ảnh đối chứng. |
 | v1.18.58 | 2026-12-18 21:01 | AlexChu | TG-34. Assistant trao đổi trực tiếp với Playwright. Tách quyền thao tác khỏi quyền lưu bằng chứng và công bố. Khi mất kết nối trước kết luận, giữ trạng thái chưa xác minh. |
 | v1.18.57 | 2026-12-18 19:55 | AlexChu | TG-34. Assistant tự chọn thứ tự, tra cứu lại và mở lại màn hình trước khi chốt bằng chứng cho ticket. |
 | v1.18.56 | 2026-12-18 18:24 | AlexChu | TG-34. Astra xem ảnh gốc của Webapp và ticket nhận ảnh nguyên bản trước và sau thao tác. |

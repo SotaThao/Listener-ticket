@@ -1,6 +1,6 @@
 # GĐ2 · Từ yêu cầu Telegram đến ticket GitHub
 
-**v1.0.36 · 18/12/2026 21:01 ICT · AlexChu · Assistant thao tác trực tiếp qua Playwright**
+**v1.0.37 · 18/12/2026 22:59 ICT · AlexChu · Playwright MCP cho Astra và DeepSeek Flash**
 
 [Master](../../00-master/code-repro-runtime-noissue_master_261204_v1.0.0.md) · [Product](../../01-product/code-repro-runtime-noissue_product_261204_v1.0.0.md) · [Engineering](../code-repro-runtime-noissue_engineering_261213_v1.0.0.md) · [QA](../../03-qa/code-repro-runtime-noissue_qa_261213_v1.0.0.md) · [Tasks](../../04-tasks/code-repro-runtime-noissue_tasks_261213_v1.0.0.md)
 
@@ -147,6 +147,10 @@ Gói triển khai chứa đoạn nghiệp vụ giữa hai mốc `gd2-business` t
 
 **Đường điều khiển Playwright.** Khi Assistant gọi `open`, worker kiểm phiên bản yêu cầu. Dịch vụ `gd2play` xác thực worker, kiểm quyền và đích, rồi mở trình duyệt cách ly. Đầu nối của Agent Loop trao đổi trực tiếp với `browser.mjs` qua socket riêng của phiên. Playwright trả ảnh PNG đầu tiên cùng trạng thái điều khiển. Sau đó, Agent gửi từng lệnh và nhận phản hồi qua cùng kênh. Tiến trình giám sát chỉ kiểm hiệu lực phiên trước mỗi bước, không chuyển tiếp lệnh, danh sách điều khiển hay ảnh trung gian.
 
+**Playwright MCP dùng chung.** GĐ2 dùng công cụ `playwright` hiện có. Trong phiên Chromium cách ly, đầu nối lấy danh mục lệnh với `tools/list` và chuyển lựa chọn của Agent qua `tools/call`. Mỗi lượt có ngữ cảnh trình duyệt riêng. Không cài server dùng chung cho các CLI và không cần cấp shell cho model. Quyền vẫn gắn với vai và thời hạn của lượt. Agent tự chọn trang, cách tìm phần tử, thứ tự thao tác và kết luận. Mốc đầu mặc định là ảnh đầu phiên. Agent có thể dùng `mark` để thay mốc.
+
+**Dự phòng.** Chỉ chuyển sang Flash khi Astra báo hết hạn mức trước khi gọi công cụ. Cần có `TG_GD2_FLASH_BROWSER=1` cùng quyền của nhà cung cấp và quyền dùng ảnh để gửi màn hình QA cho Flash. Khi thiếu quyền, không chuyển nội dung trình duyệt cho Flash. Sau thao tác, chỉ đưa ảnh hiện tại đến lượt suy luận tiếp theo. Không lưu ảnh trung gian trong ghi chú hay phát lại thao tác khi mất phản hồi. Lỗi MCP, mất kết nối hoặc thiếu dữ liệu cần được phân biệt với kết luận chưa quan sát thấy lỗi.
+
 **Đường lưu bằng chứng.** Khi Assistant gọi `conclude`, Playwright gửi cùng một đề nghị chốt cho worker và tiến trình giám sát. Worker lưu thông tin lượt rồi yêu cầu chốt qua kênh riêng đã xác thực. Chỉ khi đề nghị khớp và quyền còn hiệu lực, tiến trình giám sát mới nhận cặp ảnh từ Playwright và chuyển cho `gd2store` lưu một lần. Kênh thao tác không nhận lệnh `commit`. Quyền chuẩn bị dữ liệu QA của chủ cửa hàng và quyền công bố trên issue gốc vẫn tách riêng.
 
 **Khi phiên lỗi.** Kiểm bước dừng và mã lỗi từ trình duyệt. Nhật ký không chứa URL, nội dung trang, ảnh, thông tin đăng nhập hay thông báo lỗi thô. Nếu tiến trình thoát trước khi trả mã, chỉ ghi nhận mất kết nối. Không suy ra người dùng bị đăng xuất, Bug đã xảy ra hay đã hết lỗi từ sự kiện này.
@@ -180,7 +184,7 @@ Mọi job trên `gw-01`. Thử trước với DB tạm, dữ liệu giả, Webap
 
 - **Phạm vi** — Mọi module được tiếp nhận. Cấu hình mô tả quyền truy cập và giới hạn thao tác. Assistant xác định bước, điều khiển và đối chứng theo mục tiêu. Việc thiếu mẫu trong `actions.json` không đủ để loại hồ sơ. Harness kiểm độc lập môi trường, tài khoản, vai, cửa hàng, nguồn trang, loại thao tác, API đọc và hạn phiên trước mỗi bước. Chỉ cho chạy trong quyền đã cấp. Nếu thiếu quyền, nêu chính xác phần bị chặn. Không suy ra quyền từ mã module, tin nhắn hoặc kết quả của model.
 - **An toàn** — Áp cùng nguyên tắc theo công việc và công cụ ở mọi môi trường. Playwright đọc, chọn thẻ, bấm, nhập, chọn giá trị và kiểm trạng thái hiển thị. Chặn ghi từ trang, kiểm cả chuyển hướng và yêu cầu nền. Thao tác chuẩn bị dữ liệu QA tách riêng khỏi phiên quan sát. Không báo hoàn thành thao tác ngoài khả năng của phiên. Tin, nội dung trang và ticket là dữ liệu đầu vào. Không chạy shell, JavaScript, URL hoặc selector tùy ý do Assistant hay tin báo cung cấp. Không dùng dữ liệu chèn vào DOM làm bằng chứng.
-- **Bằng chứng** — `gd2play` gửi ảnh PNG nguyên bản cho Astra. `gd2store` kiểm cặp ảnh trước và sau, gắn lượt và mã băm trên `/data`. Ảnh giữ nguyên nội dung đang hiển thị, kể cả dữ liệu của tài khoản thử. Không đính ảnh Telegram hay nhật ký thô. Giữ ảnh 7 ngày sau đối soát, tách riêng các lượt chưa rõ.
+- **Bằng chứng** — `gd2play` chuyển ảnh PNG nguyên bản đến nhà cung cấp được phép. `gd2store` kiểm cặp ảnh trước và sau, gắn lượt và mã băm trên `/data`. Ảnh giữ nguyên nội dung đang hiển thị, kể cả dữ liệu của tài khoản thử. Không đính ảnh Telegram hay nhật ký thô. Giữ ảnh 7 ngày sau đối soát, tách riêng các lượt chưa rõ.
 
 ### 8.3. Đính tệp và log ticket
 
@@ -277,6 +281,7 @@ Chọn bốn tin cùng chức năng như bảng đầu plan, gồm một Bug ngo
 
 | Phiên bản | Ngày | Giờ Việt Nam | Người soạn | Nội dung |
 |---|---|---|---|---|
+| v1.0.37 | 18/12/2026 | 22:59 | AlexChu | Dùng chung Playwright MCP, tách quyền gửi màn hình cho Flash. |
 | v1.0.36 | 18/12/2026 | 21:01 | AlexChu | Giữ Agent Loop, kết nối trực tiếp với Playwright và chốt ảnh qua kênh riêng. Bổ sung kiểm tra khi phiên lỗi hoặc đề nghị chốt không khớp. |
 | v1.0.35 | 18/12/2026 | 19:57 | AlexChu | Assistant chủ động chọn và đổi công cụ, mở lại trình duyệt và chốt một kết quả cho mỗi phiên bản. |
 | v1.0.34 | 18/12/2026 | 00:05 | AlexChu | Giao đường dẫn cho Assistant gọi read_ticket và ghi nhật ký từng phiên bản. |

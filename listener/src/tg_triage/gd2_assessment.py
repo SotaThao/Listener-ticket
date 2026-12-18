@@ -848,6 +848,30 @@ class LoopTools:
         _require(type(index) is int and 1 <= index <= len(self.modules), "module_unresolved")
         return self.modules[index - 1]
 
+    def _web_handle(self, key):
+        """Address the granted catalog directly, independently of ranked search results."""
+        if (not isinstance(self.actions, dict) or key not in self.actions["modules"]
+                or not self.session.webapp_catalog or "fe_webapp" not in self.case["source_pins"]):
+            return None
+        for i, item in enumerate(self.modules, 1):
+            if item["target"] == "fe_webapp" and item["id"] == key:
+                return i
+        meta = self.session.webapp_catalog._get_module("fe_webapp", key)
+        if meta and meta["id"] == key:
+            self.modules.append(dict(target="fe_webapp", id=key, name=meta.get("name_vi", "")[:100]))
+            return len(self.modules)
+
+    def _web_page(self, cursor):
+        _require(type(cursor) is int and cursor >= 0, "invalid_query")
+        if not isinstance(self.actions, dict):
+            return dict(modules=[], options=[], next=None)
+        keys = sorted(self.actions["modules"])
+        handles = [self._web_handle(key) for key in keys[cursor:cursor+8]]
+        self.options = _scenarios(self.session, self.modules, self.actions, ())
+        options = [o for o in self.options if o["module"] in handles]
+        return dict(modules=[dict(self._module(o["module"]), module=o["module"]) for o in options],
+                    options=options, next=cursor+8 if cursor+8 < len(keys) else None)
+
     def read(self, name, args):
         """Tool arguments never include a ticket path, repository, commit or shell command."""
         self.check()
@@ -871,6 +895,9 @@ class LoopTools:
                     and type(a.get("object")) is str and re.fullmatch(r"[A-Za-z]\w{1,63}", a["object"])
                     and redact_text(a["object"]) == a["object"]]
             result = dict(graph_hints=hints, graph_is_evidence=False)
+        elif name == "find_modules" and "cursor" in args:
+            _fields(args, "cursor")
+            result = self._web_page(args["cursor"])
         elif name == "find_modules":
             _fields(args, "", "query")
             query = args.get("query", "")
@@ -883,8 +910,11 @@ class LoopTools:
                     self.modules.append(item)
             if isinstance(self.actions, dict) and "fe_webapp" in self.case["source_pins"]:
                 self.options = _scenarios(self.session, self.modules, self.actions, self.records)
-            result = dict(modules=[dict(item, module=i) for i, item in enumerate(self.modules, 1)],
-                          options=self.options)
+            # Include prior handles on small results. Explicit paging is available for large catalogs.
+            selected = {i for i, item in enumerate(self.modules, 1)
+                        if len(self.modules) <= 16 or item in matches}
+            result = dict(modules=[dict(self._module(i), module=i) for i in sorted(selected)],
+                          options=[o for o in self.options if o["module"] in selected])
         else:
             _require(name in ("search_code", "code_repro"), "tool_unavailable")
             _fields(args, "module query")
@@ -987,6 +1017,10 @@ class LoopTools:
         self.check()
         _fields(args, "module route params")
         index, route = args["module"], args["route"]
+        if type(index) is str:
+            index = self._web_handle(index)
+            _require(index is not None, "view_not_granted")
+            self.options = _scenarios(self.session, self.modules, self.actions, ())
         module = self._module(index)
         _require(type(route) is int and module["target"] == "fe_webapp" and
                  any(o["module"] == index and route in o["routes"] for o in self.options), "view_not_granted")
@@ -994,6 +1028,8 @@ class LoopTools:
                     params=args["params"], write="none", previous="")
 
     def observed(self, index, view, source=None):
+        if type(index) is str:
+            index = self._web_handle(index)
         module = self._module(index)
         _require(view["module"] == module["id"], "view_not_granted")
         receipt = self._receipt(index, "", view)

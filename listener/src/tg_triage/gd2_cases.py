@@ -258,11 +258,24 @@ def fresh(worker, conn, row, policy):
     return True
 
 
+def _flash_browser(worker):
+    """Screen data has separate consent from the ticket and its attachments."""
+    from . import workflow_models
+    from .secrets_store import SecretsStore
+    if (os.getenv("TG_GD2_FLASH_BROWSER") != "1"
+            or not gd2_assessment._references_enabled(worker.classifier)
+            or not worker.config.model.cloud_image_consent or not worker.classifier.cloud_images):
+        return False
+    routes = workflow_models.active_limits(worker.config, SecretsStore(worker.config.secrets))
+    return bool(routes["primary"] and routes["fallback"])
+
+
 def _flash_loop(worker, prompt, images, callback, done, check):
     """Only for an approved quota fallback before the first Codex callback."""
     from . import workflow_models
     from .secrets_store import SecretsStore
     from .codex_app_relay import GD2_TOOLS
+    import base64
     cfg = worker.config
     permissions = workflow_models.active_limits(cfg, SecretsStore(cfg.secrets))
     _require(permissions["primary"] and gd2_assessment._references_enabled(worker.classifier)
@@ -277,20 +290,36 @@ Use the case, previous result, completed references (next=null), module indices 
 When images arrive, keep screen hints and any conflict in memory. Stop with finish."""
     packet = {}
     pending_images = ()
+    screen_data = False
     while not done():
         check()
-        # Do not silently truncate a page or evict a correction. Reopen the catalog on demand.
-        body, cap = gd2_assessment._request(worker.classifier, system, packet, fields, ())
-        if len(json.dumps(body, ensure_ascii=False).encode()) > cap:
-            packet.pop("catalog", None)
-            packet.pop("memory", None)
+        # Keep the latest tool result intact. Older context is available by handle.
+        for key in ("references_next", "memory", "case", "catalog"):
+            body, cap = gd2_assessment._request(worker.classifier, system, packet, fields, ())
+            if len(json.dumps(body, ensure_ascii=False).encode()) <= cap:
+                break
+            if key != "catalog" or packet.get("previous") != "find_modules":
+                packet.pop(key, None)
+        if screen_data:
+            _require(_flash_browser(worker), "vision_unavailable")
         answer = gd2_assessment._ask(worker.classifier, system, packet, fields, check, images=pending_images)
         pending_images = ()
         _require(type(answer["request"]) is dict and type(answer["name"]) is str
                  and answer["name"] in fields["name"]["enum"] and type(answer["memory"]) is str,
                  "invalid_response")
         name, args = answer["name"], answer["request"]
-        value = json.loads(callback(name, json.dumps(args, ensure_ascii=False)))
+        reply = callback(name, json.dumps(args, ensure_ascii=False))
+        if isinstance(reply, tuple):
+            # Keep a single original PNG out of the text context and durable trace.
+            _require(name == "playwright" and len(reply) == 2 and _flash_browser(worker),
+                     "vision_unavailable")
+            reply, frame = reply
+            prefix = "data:image/png;base64,"
+            _require(type(frame) is str and frame.startswith(prefix), "invalid_response")
+            pending_images = (base64.b64decode(frame[len(prefix):], validate=True),)
+        value = json.loads(reply)
+        screen_data = name == "playwright" and "snapshot" in value
+        _require(not pending_images or screen_data, "invalid_response")
         if name == "read_ticket" and "reports" in value:
             packet["case"] = value.pop("reports")
             pending_images, images = images, ()
@@ -340,8 +369,9 @@ def _loop(worker, session, binding, case, options, check, checkpoint, capture, f
     review_pending = observation is not None
     calls = 0
     prompt = box.prompt("loop", "assessment")
-    # Interactive page contents are authorized only for the assigned Astra session.
-    can_interact = bool(interact and choice.model == "gpt-6.3-astra")
+    # Both transports expose the same case tool. No second agent gets a partially run session.
+    can_interact = bool(interact and choice.model == "gpt-6.3-astra" and cfg.model.cloud_image_consent)
+    flash = False
     screen = source = None
     used_browser = bool(saved.get("used_browser"))
     progress["used_browser"] = used_browser
@@ -380,10 +410,10 @@ def _loop(worker, session, binding, case, options, check, checkpoint, capture, f
         _require(observation is None, "review_only")
         if name == "playwright":
             op = args.pop("op", None)
-            # Only host-defined verbs go into the trace, never selectors or input data.
-            verbs = ("prepare", "open", "snapshot", "read", "hover", "click", "tab", "focus",
-                     "fill", "select", "press", "wait", "scroll", "mark", "conclude")
-            events.append("playwright · " + (op if op in verbs else "invalid"))
+            # Record only host event names. Arbitrary MCP parameters stay in the session.
+            events.append("playwright · " + (op if op in ("open", "prepare", "tools", "mark", "conclude")
+                                              else "mcp"))
+            _require(not flash or (can_interact and _flash_browser(worker)), "interactive_unavailable")
             if op == "prepare":
                 # The separate write capability still needs the exact original
                 # authorization and an idempotency receipt. Never replay live UI.
@@ -482,8 +512,10 @@ def _loop(worker, session, binding, case, options, check, checkpoint, capture, f
         if exc.kind != "rate_limited" or calls:
             raise
         events.append("rate_limited · deepseek-flash")
-        can_interact = False
-        prompt += "\nLive browser unavailable on fallback. Use authorized source tools or report blocked."
+        flash = True
+        can_interact = bool(interact and _flash_browser(worker))
+        if not can_interact:
+            prompt += "\nBrowser access unavailable. Use authorized source tools or report blocked."
         tools.page_chars = 4096  # Flash includes the page in its smaller request budget.
         _flash_loop(worker, prompt, images, callback, lambda: outcome is not None, check)
     check()

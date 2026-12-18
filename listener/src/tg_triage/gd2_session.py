@@ -125,7 +125,8 @@ def preparation_routes(grant, name, matched):
 def _receipt(action):
     """The actor records opaque references and operation names, never input values."""
     steps, check = action["steps"], action["check"]
-    need(type(steps) is list and steps and set(check) == {"label", "state"}
+    # The first frame may itself show the symptom. The broker validates the sealed pair.
+    need(type(steps) is list and set(check) == {"label", "state"}
          and check["state"] in ("observed", "not_observed", "visible", "absent", "cropped"))
     for item in [*steps, check]:
         need(re.fullmatch(r"[a-zA-Z][a-zA-Z _-]{0,36}( [0-9]{1,6})?", label(item["label"])))
