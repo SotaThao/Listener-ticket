@@ -422,9 +422,8 @@ class Gd2Worker:
         self.live_sources = session_factory is None
         self.toolbox = gd2_toolbox.load()
         self.codex_loop = os.environ.get("TG_GD2_CODEX_LOOP") == "1"
-        if self.codex_loop and (not self.toolbox or os.environ.get("TG_GD2_CODEX_CONSENT") != "1"
-                               or os.environ.get("TG_GD2_REFERENCE_READS") != "1"):
-            raise ConfigError("gd2 codex loop requires verified assets and explicit consent")
+        if self.codex_loop and not self.toolbox:
+            raise ConfigError("gd2 codex loop requires toolbox markdown assets")
         self.session_factory = session_factory or (lambda conn, row: live_session(config, conn, row))
         self.exchange = exchange or gd2_session.exchange
         self.clock, self.sleep = clock, sleep

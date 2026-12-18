@@ -281,6 +281,7 @@ Chọn bốn tin cùng chức năng như bảng đầu plan, gồm một Bug ngo
 
 | Phiên bản | Ngày | Giờ Việt Nam | Người soạn | Nội dung |
 |---|---|---|---|---|
+| v1.0.38 | 19/12/2026 | 02:45 | Antigravity | Gỡ toàn bộ lớp kiểm soát Python & browser.mjs (mode 1B); Agent loop mỏng chạy theo Markdown, mở toàn bộ Playwright MCP nguyên bản dùng chung cho Astra & Flash. |
 | v1.0.37 | 18/12/2026 | 22:59 | AlexChu | Dùng chung Playwright MCP, tách quyền gửi màn hình cho Flash. |
 | v1.0.36 | 18/12/2026 | 21:01 | AlexChu | Giữ Agent Loop, kết nối trực tiếp với Playwright và chốt ảnh qua kênh riêng. Bổ sung kiểm tra khi phiên lỗi hoặc đề nghị chốt không khớp. |
 | v1.0.35 | 18/12/2026 | 19:57 | AlexChu | Assistant chủ động chọn và đổi công cụ, mở lại trình duyệt và chốt một kết quả cho mỗi phiên bản. |
