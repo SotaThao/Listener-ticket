@@ -100,16 +100,17 @@ class CaptureRun:
         self.role = "owner"
         self.steps = {}
         if self.action == "scenario":
-            from .gd2_scenario import OPS, is_staff_module
+            from .gd2_session import is_staff_module
             scenario = ticket["action"]
             operations = [step["op"] for step in scenario["steps"]]
-            if (not all(item in OPS for item in operations) or scenario["write"] not in ("none", "create", "edit")
-                    or scenario["check"]["state"] not in ("visible", "absent")
-                    or not re.fullmatch(r"[a-z0-9_-]{1,120}", scenario["module"])):
+            # Journal observed verbs, never decide which browser actions constitute a test.
+            if (not all(type(op) is str and re.fullmatch(r"[a-z][a-z0-9_]{0,31}", op) for op in operations)
+                    or not re.fullmatch(r"[a-z0-9_-]{1,120}", scenario["module"])
+                    or not re.fullmatch(r"[a-z_]{1,24}", scenario["check"]["state"])
+                    or scenario["write"] not in ("none", "create", "edit")):
                 raise RunbookError()
             if is_staff_module(scenario["module"]):
-                if (scenario["write"] != "none" or scenario["check"]["state"] != "visible"
-                        or not operations or not all(item == "read" for item in operations)):
+                if scenario["write"] != "none":
                     raise RunbookError()
                 self.role = "staff"
             self.steps = dict(module=scenario["module"], operations=operations, write=scenario["write"],
@@ -262,7 +263,11 @@ class CaptureRun:
             visible = observation == "visible" if observation else verdict == "OBSERVED"
             if verdict and self.steps.get("check") == "absent":
                 visible = not visible
-            if self.steps:
+            if self.steps.get("check") in ("observed", "not_observed"):
+                lines.append("Assistant " + ("đã" if visible else "chưa") + " quan sát được hiện tượng cần kiểm.")
+            elif self.steps.get("check") == "cropped":
+                lines.append("Sau thao tác, ảnh " + ("bị cắt." if visible else "không bị cắt."))
+            elif self.steps:
                 lines.append("Sau thao tác, đối tượng " + ("hiển thị." if visible else "không hiển thị."))
             else:
                 lines.append("Sau thao tác, đối tượng " + ("vẫn hiển thị." if visible else "đã ẩn."))
@@ -273,3 +278,43 @@ class CaptureRun:
         else:
             lines.append("Chưa có cặp ảnh được xác minh. Kiểm tra lần đọc kho gần nhất.")
         return "\n".join(lines) + "\n"
+
+
+def description(plan, visible):
+    from .gd2_session import is_staff_module, label
+    action = plan["scenario"]
+    role_text = "vai nhân viên" if is_staff_module(action["module"]) else "vai chủ cửa hàng"
+    lines = [f'Module {action["module"]} · Webapp · {role_text}.']
+    if plan.get("source_path"):
+        lines.append(f'Vị trí tham khảo — {plan["source_path"]} · dòng {plan["source_line"]} · Git {plan["source_sha"]}')
+    labels = dict(read="Đọc", click="Chọn", tab="Mở thẻ", select="Chọn giá trị", fill="Nhập vào")
+    labels.update(focus="Đặt tiêu điểm tại", mark="Đánh dấu", scroll="Cuộn", wait="Chờ", hover="Trỏ vào", press="Dùng phím tại")
+    for index, step in enumerate(action["steps"], 1):
+        op = step["op"]
+        if op == "prepare":
+            verb = "Tạo" if action["write"] == "create" else "Đổi tên"
+            text = verb + " một danh mục QA qua API và đọc lại theo mã bản ghi."
+        else:
+            text = f'{labels.get(op, label(op))} “{label(step["label"])}”'
+            if op == "select" and not action.get("live"):
+                text += f' — “{label(step["value"])}”'
+        lines.append(f"{index}. {text}")
+    if action["check"]["state"] in ("observed", "not_observed"):
+        status = "đã" if visible else "chưa"
+        lines += ["", f"Assistant {status} quan sát được hiện tượng cần kiểm trong lượt này.",
+                  "Ảnh ghi lại vùng Webapp trước và sau thao tác. Kết quả chỉ áp dụng cho lượt kiểm này."]
+        return [text.replace("&", "và") for text in lines]
+    if action.get("write") in ("create", "edit"):
+        status = "Đã" if visible else "Chưa"
+        lines += ["", f"{status} xác minh bản ghi QA qua API.",
+                  "Danh sách trong ảnh có thể hiển thị một trang khác."]
+        return [text.replace("&", "và") for text in lines]
+    actual = "hiển thị" if visible else "không hiển thị"
+    expected = "hiển thị" if action["check"]["state"] == "visible" else "không hiển thị"
+    if action["check"]["state"] == "cropped":
+        expected = "bị cắt trong khung ảnh"
+        actual = "bị cắt trong khung ảnh" if visible else "không bị cắt trong khung ảnh"
+    lines += ["", f'Trạng thái cần đối chiếu — “{label(action["check"]["label"])}” {expected}.',
+              f"Quan sát sau các bước trên — mục này {actual} trên màn hình đang kiểm tra.",
+              "Kết quả chỉ áp dụng cho các bước trên."]
+    return [text.replace("&", "và") for text in lines]

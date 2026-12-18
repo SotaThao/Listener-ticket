@@ -28,11 +28,15 @@ import stat
 import struct
 import sys
 import time
+import threading
 
 from .code_repro_turn import (
     MAX_CALLS_PER_ROUND, _IMAGE_DATA, _IMAGE_MIMES, _MAX_IMAGE_BASE64, _NOT_FOUND_RULE, _object,
 )
-from .codex_app_relay import EFFORT_VALUES, GATE_BUSY_CODE, LOCKED_CONFIG, MODEL_RE
+from .codex_app_relay import (
+    EFFORT_VALUES, GATE_BUSY_CODE, GD2_RESULT_LIMIT, GD2_TOOLS, LOCKED_CONFIG, MODEL_RE, gd2_screen,
+    _valid_id, gd2_call,
+)
 from .router_transport import RouterError, RouterReply, ToolCall
 
 
@@ -367,7 +371,7 @@ class _Rpc:
                 self._broken = True
                 raise RouterError("cancelled" if self._cancel.is_set() else "transient") from None
 
-    def _receive(self, deadline):
+    def _receive(self, deadline, *, gd2=False):
         while True:
             if self._cancel.is_set():
                 raise RouterError("cancelled")
@@ -378,6 +382,8 @@ class _Rpc:
                 if type(event) is not dict:
                     raise RouterError("schema")
                 if "id" in event and "method" in event:
+                    if gd2 and event["method"] == "item/tool/call" and _valid_id(event["id"]):
+                        return event, len(line)
                     self._send({"id": event["id"], "error": {"code": -32601, "message": "Tools are brokered by Listener"}},
                                deadline)
                     raise RouterError("unsupported")
@@ -435,7 +441,7 @@ class _Rpc:
                 json.dumps(identity, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
 
     def answer(self, request, schema, *, images=(), workspace, model, deadline, effort=None, on_turn_sent=None,
-               before_turn_send=None, turn_timeout=None, usage=None, require_model_match=False):
+               before_turn_send=None, turn_timeout=None, usage=None, require_model_match=False, gd2_callback=None):
         """`on_turn_sent` is called right after the `turn/start` frame was written: until then nothing reached the
         model (a failure of the connection, of `thread/start` or of the write is not a model call). `usage`, a dict
         given by the caller, is filled with the token counts the server reported for this turn, when it reported
@@ -448,6 +454,7 @@ class _Rpc:
         started_thread = self.invoke("thread/start", {
             "model": model, "cwd": workspace, "sandbox": "read-only",
             "approvalPolicy": "never", "ephemeral": True, "config": _THREAD_CONFIG,
+            **({"dynamicTools": GD2_TOOLS} if gd2_callback is not None else {}),
         }, deadline, caller_deadline=caller_deadline)
         if require_model_match and started_thread.get("model") != model:
             raise _model_identity_error(started_thread.get("model"))
@@ -460,7 +467,7 @@ class _Rpc:
                 "input": [{"type": "text", "text": request},
                           *({"type": "image", "url": url} for url in images)],
                 "approvalPolicy": "never", "sandboxPolicy": {"type": "readOnly", "networkAccess": False},
-                "outputSchema": schema,
+                **({"outputSchema": schema} if gd2_callback is None else {}),
             }
             if effort is not None:
                 params["effort"] = effort
@@ -470,20 +477,51 @@ class _Rpc:
                 deadline = min(deadline, time.monotonic() + turn_timeout)
             turn = self.invoke("turn/start", params, deadline, extra=size + _IMAGE_FRAME * len(images),
                                sent=on_turn_sent, caller_deadline=caller_deadline)["turn"]["id"]
-            return self._await_turn(thread, turn, deadline, usage, expected_model=model if require_model_match else None)
+            return self._await_turn(thread, turn, deadline, usage, expected_model=model if require_model_match else None,
+                                    gd2_callback=gd2_callback)
         finally:
             self._allowance = 0
 
-    def _await_turn(self, thread, turn, deadline, usage=None, *, expected_model=None):
+    def _await_turn(self, thread, turn, deadline, usage=None, *, expected_model=None, gd2_callback=None):
         final = None
+        gd2 = gd2_callback is not None
+        # Keep both identifiers for the entire turn, including answered requests.
+        seen, request_ids = set(), set()
         while True:
             if self._notifications:
                 event, size = self._notifications.popleft()
                 self._queued -= size
             else:
-                event = self._receive(deadline)[0]
+                event = self._receive(deadline, gd2=gd2)[0]
             params = event.get("params") or {}
             method = event.get("method")
+            if gd2 and time.monotonic() >= deadline:
+                raise RouterError("transient", host_deadline=True)
+            if gd2 and method == "item/tool/call":
+                if (not gd2_call(params, thread, turn) or not _valid_id(event.get("id"))
+                        or params["callId"] in seen or event["id"] in request_ids):
+                    raise RouterError("unsupported")
+                seen.add(params["callId"])
+                request_ids.add(event["id"])
+                tool = params["tool"]
+                text = gd2_callback(tool, params["arguments"]["request"])
+                image = None
+                if type(text) is tuple:
+                    if (tool != "playwright" or len(text) != 2 or not gd2_screen(text[1])):
+                        raise RouterError("unsupported")
+                    text, image = text
+                if type(text) is not str or len(text.encode()) > GD2_RESULT_LIMIT:
+                    raise RouterError("too_large")
+                items = [{"type": "inputText", "text": text}]
+                extra = 0
+                if image:
+                    items.append({"type": "inputImage", "imageUrl": image})
+                    extra = len(image)
+                    # The CLI can echo the tool image in an item/completed event.
+                    self._allowance = max(self._allowance, extra + _ECHO_SLACK)
+                self._send({"id": event["id"], "result": {"success": True, "contentItems": items}},
+                           deadline, extra=extra)
+                continue
             if params.get("threadId") != thread:
                 continue
             if (expected_model is not None and method == "model/rerouted"
@@ -493,6 +531,8 @@ class _Rpc:
                 _token_usage(params.get("tokenUsage"), usage)
             if method in ("item/started", "item/completed") and params.get("turnId") == turn:
                 item = params["item"]
+                if gd2 and item["type"] == "dynamicToolCall":
+                    continue
                 if item["type"] not in _ITEMS:
                     kind = item["type"]
                     LOG.info("app server item type unsupported: %s",
@@ -504,7 +544,8 @@ class _Rpc:
             if method == "turn/completed" and (completed := params["turn"]).get("id") == turn:
                 if completed.get("status") != "completed":
                     raise _turn_failure(completed.get("error"))
-                return _object(final, 48 * 1024)
+                # Only the host callback can commit a GĐ2 decision. Ignore free-form final text.
+                return None if gd2 else _object(final, 48 * 1024)
 
 
 class _Chat:
@@ -730,6 +771,27 @@ def _connect_rpc(socket_path, cancel, case_timeout_s, *, not_after=None):
             raise RouterError("transient") from None
         _check_peer(endpoint)
         yield _handshake(endpoint, cancel, case_timeout_s, not_after)
+
+
+def run_gd2_loop(app, model, effort, prompt, images, callback, deadline):
+    """Run one ephemeral QA turn. The worker owns receipts and the absolute case deadline."""
+    cancel = threading.Event()
+    if (type(deadline) not in (float, int) or not math.isfinite(deadline) or not callable(callback)
+            or type(prompt) is not str or not prompt or type(images) not in (list, tuple)):
+        raise RouterError("schema")
+    if (len(prompt.encode()) > _PACKET_LIMIT or len(images) > 4
+            or any(_image_url({"image_url": {"url": url}}) is None for url in images)
+            or sum(map(len, images)) > _IMAGE_TOTAL_LIMIT):
+        raise RouterError("too_large")
+    path, workspace = _validated(app.socket, app.workspace, model, cancel, 300, 3, len(images), effort)
+    try:
+        with _connect_rpc(path, cancel, 300, not_after=deadline) as (client, end):
+            client.answer(prompt, None, images=images, workspace=workspace, model=model, deadline=end,
+                          effort=effort, require_model_match=True, gd2_callback=callback)
+    except OSError:
+        raise RouterError("transient") from None
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        raise RouterError("schema") from None
 
 
 @contextmanager

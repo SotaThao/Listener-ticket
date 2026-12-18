@@ -9,7 +9,7 @@ import secrets
 import stat
 import time
 
-from . import bug_actor, gd2_scenario, editor_receipts as e
+from . import gd2_session, editor_receipts as e
 from .editor_live import NAMES, UID, _pinned, sandbox_argv
 from .editor_supervisor import UserUnits
 from .gd2_section import END, START, insert_section, split_section
@@ -124,22 +124,31 @@ def upload_pair(cfg, number, frames, deadline, *, check, marker, preflight, chec
         current = _open(process, cfg, number, "attach", marker, deadline, observation_intent=observation_intent)
         preflight(current)
         files = []
-        for data in frames:
+        # Unchanged screens have two capture receipts but need only one physical attachment.
+        e.need(len(frames) == 2)
+        reuse = frames[0] == frames[1]
+        for data in frames[:1] if reuse else frames:
             e.need(check() is True and time.time() < deadline)
             request = secrets.token_hex(16)
             checkpoint(files, request)
             result = process.call("attach", request=request, ext="png", data=base64.b64encode(data).decode("ascii"))
             e.need(result["request"] == request)
             files.append([result["url"], result["digest"], result["size"]])
+            if reuse:
+                files.append(files[0].copy())
             checkpoint(files, None)
-        finished = process.call("finish")["files"]
+        finished = process.call("finish", **({"reuse": True} if reuse else {}))["files"]
         e.need(finished == files)
         return finished
 
 
 def _assets(row):
     result = json.loads(row["result"])
-    e.need(row["before_sha"] != row["after_sha"])
+    if any("format" in f for f in result["files"].values()):
+        from .bug_vault import MAX_PNG, viewport_pair
+        e.need(viewport_pair(result["files"]) and all(f["size"] <= MAX_PNG for f in result["files"].values()))
+    else:
+        e.need(row["before_sha"] != row["after_sha"])
     if "observation" in result:
         e.need("verdict" not in result and row["verdict"] is None and result["observation"] in ("visible", "hidden"))
     else:
@@ -156,7 +165,7 @@ def _links(assets, files):
     e.need(type(files) is list and len(files) == 2)
     links = []
     for asset, (url, sha, size) in zip(assets, files):
-        e.need(e.url_ok(url, asset) and url not in links and sha == asset.digest
+        e.need(e.url_ok(url, asset) and (url not in links or files[0] == files[1]) and sha == asset.digest
                and e.positive(size) and size == asset.size)
         links.append(url)
     return links
@@ -166,8 +175,9 @@ def _section(plan, verdict, links):
     if plan["action"] == "scenario":
         action = plan["scenario"]
         e.need(verdict in ("OBSERVED", "NOT_OBSERVED"))
-        visible = (verdict == "OBSERVED") == (action["check"]["state"] == "visible")
-        rows = [START, "## GĐ2 · Kiểm tra trên Webapp", ""] + gd2_scenario.description(plan, visible)
+        from .gd2_runbook import description
+        visible = (verdict == "OBSERVED") == (action["check"]["state"] != "absent")
+        rows = [START, "## GĐ2 · Kiểm tra trên Webapp", ""] + description(plan, visible)
         before, after = links
         return "\n".join(rows + ["", f"![Trước]({before})", "", f"![Sau]({after})", "",
                                   f"**Đối chiếu hiện tượng báo lỗi** — {verdict}.", END])
@@ -258,13 +268,13 @@ class Publisher:
             _links(_assets(row), receipt["files"])
             return receipt
         # gd2store owns the private vault. Never read a filesystem path supplied by a job.
-        stored = exchange("gd2store", bug_actor.upload_read(policy, ticket, self.clock()))
-        measured = (gd2_scenario.measure(action, stored["sample"]) if plan["action"] == "scenario"
+        stored = exchange("gd2store", gd2_session.upload_read(policy, ticket, self.clock()))
+        measured = (gd2_session.measure(action, stored["sample"]) if plan["action"] == "scenario"
                     else measure_list(dict(role="owner", action=plan["action"]), stored["sample"]))
         extra = {}
         intent = json.loads(row["intake"] or "{}").get("intent", "bug")
         if intent == "bug":
-            e.need(gd2_scenario.bug_verdict(action, measured) == row["verdict"])
+            e.need(gd2_session.bug_verdict(action, measured) == row["verdict"])
         else:
             e.need(intent in ("task", "feedback") and "verdict" not in result
                    and measured == {"visible": "OBSERVED", "hidden": "NOT_OBSERVED"}[result["observation"]])
@@ -273,7 +283,8 @@ class Publisher:
         frames = [base64.b64decode(stored["frames"][name], validate=True) for name in NAMES]
         for name, asset, data in zip(NAMES, assets, frames):
             meta = stored["files"][name]
-            e.need(meta["sha256"] == asset.digest and meta["size"] == asset.size)
+            e.need(meta["sha256"] == asset.digest and meta["size"] == asset.size
+                   and meta.get("format") == result["files"][name].get("format"))
             e.verify_bytes(asset, data)
 
         def preflight(current):

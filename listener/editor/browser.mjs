@@ -1,0 +1,738 @@
+import bundle from 'playwright-core/lib/coreBundle'
+// Per-ticket Playwright driver. Only the Agent evaluates the reported behavior.
+// The browser authenticates a scoped session, returns observations and seals the selected pair.
+import { chromium } from 'playwright'
+import { createHash } from 'node:crypto'
+import { readFileSync, lstatSync, fstatSync } from 'node:fs'
+import { createServer, connect, Socket } from 'node:net'
+import { hostname, networkInterfaces } from 'node:os'
+import { isDeepStrictEqual as same } from 'node:util'
+
+const must=ok=>{if(!ok)throw Error()}
+const sha=data=>createHash('sha256').update(data).digest('hex')
+const web='https://nexoratouch.com', api='https://api.nexoratouch.com/api/v1/'
+const clean=u=>u.protocol==='https:' && !u.hash && !u.port && !u.username && !u.password
+
+export function pair(action,before,after) {
+  return {sample:{role:'owner',action:action.action,safe:true,before:before.state,after:after.state},
+          files:{'01-before.png':before.meta,'02-after.png':after.meta},
+          frames:{'01-before.png':before.data.toString('base64'),'02-after.png':after.data.toString('base64')}}
+}
+
+// D2 has a dedicated tenant and two independent pins. The most recently
+// opened UI role is not proof of ownership.
+export function verifyD2Binding(name, data, identities) {
+  const id = (v, key) => {
+    must(typeof v === 'string' && /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(v) &&
+      /[1-9a-f]/i.test(v) && sha(JSON.stringify(v)) === identities[key].digest)
+  }
+  const business = row => {
+    must(row && (Object.hasOwn(row,'id') || Object.hasOwn(row,'businessId')))
+    for (const key of ['id','businessId']) {
+      if (Object.hasOwn(row,key)) id(row[key],'merchant/business')
+    }
+  }
+  if (name === 'userprofile/me') {
+    id(data.id,name)
+    must(data.hasBusiness === true)
+    business(data.business)
+    if (Object.hasOwn(data,'businessId')) id(data.businessId,'merchant/business')
+  } else {
+    must(name === 'merchant/business' && data.isPublic === true && data.onboardingStep === 5)
+    business(data)
+    id(data.ownerUserProfileId,'userprofile/me')
+  }
+}
+
+// These optional bootstrap requests are aborted before route.fetch. They
+// must never gain a route to the network or change the six-read allowlist.
+const auxiliary = new Set(['userprofile/verified-status','community/features','merchant/payment-methods',
+  'merchant/restaurant/availability','Notifications/unread-count','community/chat/sessions',
+  'community/connect/requests'])
+export function denyD2Locally(request) {
+  const u = new URL(request.url()), kind = request.resourceType()
+  if (!clean(u) || request.postData() || request.isNavigationRequest() || request.redirectedFrom()) return false
+  if (request.method() === 'POST') return kind === 'fetch' &&
+    u.href === 'https://api.nexoratouch.com/hubs/community-chat/negotiate?negotiateVersion=1'
+  if (request.method() !== 'GET') return false
+  if (u.origin !== web && !u.href.startsWith(api)) return (
+    (kind === 'script' && u.href === 'https://js.stripe.com/dahlia/stripe.js') ||
+    (kind === 'stylesheet' && u.href ===
+      'https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&display=swap'))
+  if (u.origin === web && !u.search) return (
+    (kind === 'image' && ['/nexi/nexi-button.png','/assets/nexora-logo.png','/assets/icon_eco.svg'].includes(u.pathname)) ||
+    (kind === 'media' && ['/nexi/nexi-idle.mp4','/nexi/nexi-greeting-en.mp3'].includes(u.pathname)))
+  if (kind !== 'fetch' || !u.href.startsWith(api)) return false
+  const path = u.pathname.slice(new URL(api).pathname.length)
+  if (auxiliary.has(path)) return true
+  const m = /^merchant\/(businesses|pos|restaurant)\/[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\/(\w[\w-]*)$/i.exec(path)
+  return !!m && ({businesses:'locations',pos:'spin-wheel',restaurant:'access'})[m[1]] === m[2]
+}
+
+// Browser traffic is read-only. A separately authorized QA setup has exactly one
+// mutation on the same Playwright session, with identity and record readback.
+const apiOrigin = new URL(api).origin
+const categories = '/api/v1/merchant/categories', tags = '/api/v1/merchant/transaction-categories'
+const uuid = s => typeof s === 'string' && /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(s) && /[1-9a-f]/i.test(s)
+const qaName = s => typeof s === 'string' && /^GD2 QA [a-zA-Z0-9][a-zA-Z0-9 -]{0,38}$/.test(s) && s.trim() === s
+
+export async function prepare(view, request) {
+  const {endpoint,action} = view, {write,previous} = action
+  const {op,label,value} = action.steps[0]
+  must([categories,tags].includes(endpoint) && view.reads.includes(endpoint) &&
+    op === 'prepare' && label === 'QA' && qaName(value) && ['create','edit'].includes(write))
+  const read = async () => {
+    const rows = await request(endpoint)
+    must(Array.isArray(rows) && rows.every(r => uuid(r.id) && typeof r.name === 'string'))
+    return rows
+  }
+  const rows = await read()
+  const matching = (items,name) => items.filter(r => r.name.trim().toLowerCase() === name.toLowerCase())
+  must(!matching(rows,value).length)
+  let id
+  if (write === 'create') {
+    must(previous === '')
+    id = await request(endpoint,'POST',{name:value})
+    must(uuid(id) && !rows.some(r => r.id === id))
+  } else {
+    const old = matching(rows,previous)
+    must(qaName(previous) && old.length === 1 && old[0].name === previous &&
+      !old[0].imageUrl && !old[0].description && sha(old[0].id) === view.previous_sha &&
+      (endpoint !== categories || (old[0].menuItemCount === 0 && old[0].bannerCount === 0)))
+    id = old[0].id
+    must(await request(endpoint + '/' + id,'PUT',{name:value}) === true)
+  }
+  const current = await read(), found = matching(current,value)
+  must(found.length === 1 && found[0].id === id && found[0].name === value &&
+    (write !== 'edit' || !matching(current,previous).length))
+  return sha(id)
+}
+
+const guardPath = (path, business, profile) => {
+  const slug = business.slug || business.businessSlug
+  return path.replace(/:(\w+)/g, (_,key) => {
+    if (key === 'handle') {
+      const handle = profile.handle || profile.userName || profile.username
+      must(typeof handle === 'string' && /^[\w-]{1,80}$/.test(handle))
+      return handle
+    }
+    if (key === 'businessId') return business.id || business.businessId
+    must(['businessSlug','salonSlug'].includes(key) && typeof slug === 'string' && /^[\w-]{1,80}$/.test(slug))
+    return slug
+  })
+}
+
+// Staff sessions are separate. A linked grant pins exactly one active salon.
+export function verifyStaff(name, data, pins, businessPin) {
+  const match = (id, key) => must(uuid(id) && sha(JSON.stringify(id)) === pins[key].digest)
+  if (name === 'staff/businesses' && businessPin !== undefined) {
+    must(data.totalCount === 1 && Array.isArray(data.items) && data.items.length === 1)
+    const [link] = data.items
+    must(link.linkStatus === 1 && link.role === 0 && uuid(link.businessId) &&
+      sha(JSON.stringify(link.businessId)) === businessPin)
+    return link.businessId
+  }
+  if (name === 'staff/link-requests' && businessPin && data.totalCount === 1) {
+    must(Array.isArray(data.items) && data.items.length === 1)
+    const [request] = data.items
+    must(request.status === 'Active' && request.businessRole === 'Staff' && uuid(request.businessId) &&
+      sha(JSON.stringify(request.businessId)) === businessPin)
+    return
+  }
+  if (name === 'staff/businesses' || name === 'staff/link-requests') {
+    must(data.totalCount === 0 && Array.isArray(data.items) && !data.items.length)
+    return
+  }
+  match(data.id, name)
+  if (name === 'userprofile/me') {
+    must(data.hasStaffProfile === true && data.hasBusiness === false &&
+      (data.lastActiveRole == null || data.lastActiveRole === 'Staff'))
+    if (data.staffProfileId != null) match(data.staffProfileId,'staff/profile')
+  } else {
+    must(name === 'staff/profile' && data.isLocalStaff === false)
+    match(data.userProfileId,'userprofile/me')
+  }
+}
+
+function scheduleRead(path, url, view) {
+  const match = /^staff\/pos\/([^/]+)\/schedule\/(calendar|today|requests)$/.exec(path)
+  if (!match || !uuid(match[1]) || sha(JSON.stringify(match[1])) !== view.staffBusiness) return false
+  if (view.action.module !== 'staff-work-orders-calendar' || view.path !== '/staff/calendar') return false
+  if (match[2] === 'today') return !url.search
+  if (match[2] === 'requests') return !url.search
+  return /^\?from=\d{4}-\d{2}-\d{2}&to=\d{4}-\d{2}-\d{2}$/.test(url.search)
+}
+
+function staffRead(url, view) {
+  const path = url.pathname.slice('/api/v1/'.length)
+  if (['userprofile/me','staff/profile'].includes(path)) return !url.search
+  if (scheduleRead(path,url,view)) return true
+  if (path === 'staff/pos/work-orders' || path === 'staff/pos/work-orders/calendar') {
+    if (view.action.module !== 'staff-work-orders-calendar' || !view.reads.includes(url.pathname)) return false
+    const q = url.searchParams
+    const id = q.get('businessId')
+    if (!uuid(id) || sha(JSON.stringify(id)) !== view.staffBusiness || q.getAll('businessId').length !== 1 ||
+        q.getAll('date').length !== 1 || !/^\d{4}-\d{2}-\d{2}$/.test(q.get('date'))) return false
+    const statuses = q.getAll('status')
+    return [...q.keys()].every(k => ['businessId','date','status'].includes(k)) &&
+      (!statuses.length || (path === 'staff/pos/work-orders' && statuses.length <= 12 &&
+        statuses.every(value => /^[A-Za-z0-9_]{1,32}$/.test(value))))
+  }
+  if (path === 'staff/link-requests') {
+    if (!['staff-salons','staff-dashboard-home'].includes(view.action.module) || !view.reads.includes(url.pathname)) return false
+    const query = new URLSearchParams(url.search)
+    query.sort()
+    if (view.staffBusiness && query.toString() === 'PageNumber=1&PageSize=50&statuses=active') return true
+    return ['PageNumber=1&PageSize=50&statuses=WaitingStaffAcceptance','PageNumber=1&PageSize=50'].includes(query.toString())
+  }
+  const keys = new Set()
+  for (const [key,value] of url.searchParams) {
+    const k = key.toLowerCase()
+    if (keys.has(k) || !/^(page|pagenumber|pagesize|type|status|datefrom|dateto|from|to|startdate|enddate|year|month|period|timezone|date|taxyear)$/.test(k)
+        || !/^[a-z0-9_:+. /-]{1,48}$/i.test(value)) return false
+    keys.add(k)
+  }
+  if (path === 'staff/businesses') return true
+  if (!view.reads.includes(url.pathname)) return false
+  return /^(?:staff\/(?:dashboard\/(?:statistics|summary)|payments(?:\/stats)?|tips|payouts(?:\/stats)?|reports\/income|pos\/work-orders\/pending-acceptance-count)|taxiq\/staff\/(?:deductions|mileage|payouts\/(?:history|pending)|self-reported-incomes|tax-years|tip-ledger))$/.test(path)
+}
+
+export function allowedRead(url,view,business) {
+  if (url.origin !== apiOrigin || !url.href.startsWith(api)) return false
+  if (view.slot === 'staff') return staffRead(url,view)
+  const path = url.pathname
+  if (['/api/v1/userprofile/me','/api/v1/merchant/business'].includes(path)) return !url.search
+  // Owner setup status on the dashboard uses the two exact D2 bootstrap reads.
+  if (/^\/dashboard(?:\/|\?|$)/.test(view.path) &&
+      (url.href === api + 'merchant/services' ||
+       url.href === api + 'merchant/staff?StatusFilter=Active&PageNumber=1&PageSize=1')) return true
+  if (/^\/api\/v1\/(?:customer(?:-auth)?|authentication|pos-device|integrations|userprofile|taxiq\/admin)(?:\/|$)/i.test(path)) return false
+  if (/\/(?:gifs|ice-servers|deal-demand|forms-reports|tax-reminders|staff\/|touch(?:\/|$)|one-?qr|readers?|card-payment|public\/|auth\/|export|download|token|sso|impersonate|redirect|join|invite|claim)/i.test(path)) return false
+  for (const [key,value] of url.searchParams) {
+    if (!/^[a-zA-Z][\w.]{0,48}$/.test(key) || /(?:id|token|secret|url|key|code|session|impersonat|staff|location|business)/i.test(key) ||
+        !/^[\p{L}\p{N} .,:_+-]{0,100}$/u.test(value)) return false
+  }
+  return view.reads.some(template => {
+    if (/^\/api\/v1\/community\//.test(template) && view.action?.live && /:(?:postId|slug)\b/.test(template)) {
+      const parts = path.split('/')
+      const spec = template.split('/')
+      return parts.length === spec.length && spec.every((part,i)=>
+        part === ':postId' ? uuid(parts[i]) :
+        part === ':slug' ? /^[a-zA-Z0-9_-]{1,90}$/.test(parts[i]) :
+        part === parts[i])
+    }
+    if (/:((?!businessId|businessSlug|salonSlug)\w+)/.test(template)) return false
+    return path === guardPath(template,business)
+  })
+}
+
+// A screenshot is one unmodified Playwright viewport. Never change the page
+// for capture. The agent and the ticket receive exactly these PNG bytes.
+async function screenshot(page,ready) {
+  await ready()
+  const data = await page.screenshot({type:'png'})
+  await ready()
+  must(data.length > 24 && data.length <= 6*1024*1024 &&
+    data.readUInt32BE(16) === 1440 && data.readUInt32BE(20) === 1080)
+  return {data,meta:{format:'viewport-png-v1',sha256:sha(data),size:data.length,
+    clip:{x:0,y:0,width:1440,height:1080}}}
+}
+
+// Single-use, in-process MCP transport: one request at a time on the sandbox's existing context.
+async function connectMcp(ctx) {
+  const server = await bundle.tools.createConnection({
+    capabilities:['vision'],codegen:'none',snapshot:{mode:'none'},
+    timeouts:{action:3000,navigation:20000}
+  },async()=>ctx)
+  let seq = 0, answer
+  const transport = {
+    async start() {},
+    async close() { this.onclose?.() },
+    async send(message) {
+      if (message.id === seq) answer(message)
+    }
+  }
+  await server.connect(transport)
+  const rpc = async (method,params) => {
+    const reply = new Promise(resolve=>{ answer = resolve })
+    transport.onmessage({jsonrpc:'2.0',id:++seq,method,params})
+    const {result,error} = await reply
+    must(!error && result)
+    return result
+  }
+  await rpc('initialize',{protocolVersion:'2025-06-18',capabilities:{},clientInfo:{name:'gd2',version:'1'}})
+  transport.onmessage({jsonrpc:'2.0',method:'notifications/initialized'})
+  const {tools} = await rpc('tools/list',{})
+  return {tools,call:(name,args)=>rpc('tools/call',{name,arguments:args}),close:()=>server.close()}
+}
+
+// The isolated browser context is the only authority for Webapp requests.
+// Exclude server configuration, code, network interception, files and session storage.
+const interactiveTools = new Set([
+  'browser_snapshot','browser_click','browser_drag','browser_hover','browser_select_option',
+  'browser_fill_form','browser_type','browser_press_key','browser_mouse_move_xy','browser_mouse_click_xy',
+  'browser_mouse_drag_xy','browser_mouse_down','browser_mouse_up','browser_mouse_wheel',
+  'browser_navigate','browser_navigate_back','browser_wait_for'
+])
+function canVisit(url,staff) {
+  if (url.origin !== web || !clean(url) || !/^\/[a-zA-Z0-9_@~./-]*$/.test(url.pathname) ||
+      url.pathname.includes('//') || /^\/(?:a|api)(?:\/|$)/i.test(url.pathname)) return false
+  return /^\/staff(?:\/|$)/i.test(url.pathname) === staff
+}
+
+// Accept only MCP accessibility references, never selectors or locator programs.
+function validTargets(args) {
+  const ref = value=>typeof value === 'string' && /^(?:f\d+)?e\d+$/.test(value)
+  return ['target','startTarget','endTarget'].every(k=>!Object.hasOwn(args,k) || ref(args[k])) &&
+    (!Object.hasOwn(args,'fields') || (Array.isArray(args.fields) && args.fields.every(f=>ref(f?.target))))
+}
+
+function snapshotText(result,containsToken) {
+  // Use only the structured accessibility tree, never console, event, path or code logs.
+  const {snapshot=''} = JSON.parse(result.content[0].text)
+  must(typeof snapshot === 'string' && !containsToken(snapshot))
+  const data = Buffer.from(snapshot)
+  let end = Math.min(data.length,6000)
+  while (end && (data[end] & 192) === 128) end--
+  return {text:data.toString('utf8',0,end),truncated:end < data.length}
+}
+
+async function interactive(page,action,channel,ready,settle,signals,staff,containsToken) {
+  const mcp = await connectMcp(page.context())
+  try {
+    const available = new Map(mcp.tools.filter(t=>interactiveTools.has(t.name)).map(t=>[t.name,t.inputSchema]))
+    must(available.has('browser_snapshot') && available.has('browser_navigate'))
+    const tools = [...available.keys(),'browser_reload']
+    const signatures = Object.fromEntries([...available].map(([key,schema])=>[key,
+      Object.keys(schema.properties).filter(k=>k!=='filename').map(k=>schema.required?.includes(k)?k:k+'?')]))
+    signatures.browser_reload = []
+    const invoke = (op,args)=>mcp.call(op,{...args,_meta:{json:true}})
+    const steps = []
+    let before, error, specific, describe = false
+    for (;;) {
+      channel.stage?.('snapshot_failed')
+      await ready()
+      const aria = specific ?? await invoke('browser_snapshot',{})
+      specific = undefined
+      must(!aria.isError)
+      const snapshot = {tools,...snapshotText(aria,containsToken),...signals()}
+      if (describe) snapshot.signatures = signatures
+      describe = false
+      const frame = await screenshot(page,ready)
+      before ??= frame
+      const packet = {snapshot,screenshot:frame.data.toString('base64')}
+      if (error) packet.error = error
+      error = undefined
+      await channel.send(packet)
+      const {op,...args} = await channel.next()
+      await ready()
+      if (op === 'tools') {describe = true; continue}
+      if (op === 'conclude') {
+        const {outcome} = args
+        if (!['observed','not_observed'].includes(outcome)) {error='invalid_outcome';continue}
+        const result = pair(action,{...before,state:{ready:true,subject:true}},
+          {...frame,state:{ready:true,subject:outcome==='observed'}})
+        await channel.send({proposal:{...action,steps,check:{label:'page',state:outcome}}})
+        const ack = await channel.next()
+        must(ack.op === 'commit' && /^[a-f0-9]{64}$/.test(ack.scenario_sha))
+        channel.stage?.('capture_failed')
+        await ready()
+        Object.assign(result.sample,{scenario_sha:ack.scenario_sha,steps:steps.map(s=>s.op),write:'none'})
+        return result
+      }
+      if (op === 'mark') {
+        before = frame
+      } else {
+        // In Playwright 1.62 browser_reload is CLI-only. Use the same MCP navigation tool.
+        const reload = op === 'browser_reload'
+        const name = reload ? 'browser_navigate' : op
+        const schema = available.get(name)
+        if (!schema || !validTargets(args) || Object.keys(args).some(k=>reload || k==='filename' || !Object.hasOwn(schema.properties,k))) {
+          error='invalid_command'
+          continue
+        }
+        if (name === 'browser_navigate') {
+          if (reload) args.url = page.url()
+          const next = typeof args.url === 'string' && URL.parse(args.url,page.url())
+          if (!next || containsToken(next.href) || !canVisit(next,staff)) {error='denied_navigation'; continue}
+          args.url = next.href
+        }
+        const result = await invoke(name,args)
+        if (result.isError) {error='interaction_failed';continue}
+        if (op === 'browser_snapshot') specific = result
+        else await settle()
+      }
+      steps.push({op,label:'page',value:''})
+    }
+  } finally {
+    await mcp.close()
+  }
+}
+
+export async function openPage(ctx,page,view,deadline,fetchRoute=(route,opts)=>route.fetch(opts),channel) {
+  const {action} = view
+  must(view.captureMode === 'scenario' && action.action === 'scenario' && /^[a-f0-9]{64}$/.test(view.scenario_sha) &&
+    Number.isSafeInteger(deadline) && (channel ?
+      action.live === true && action.write === 'none' && !view.endpoint && !action.steps && !action.check :
+      !action.live))
+  const active = () => Date.now() < deadline*1000 && ctx.pages().length === 1 && !page.isClosed()
+  const local = (await ctx.storageState()).origins.find(item=>item.origin === web).localStorage
+  const keys = local.filter(item => item.name === 'nexora_v3_nexora_auth_tokens')
+  must(keys.length === 1)
+  const {accessToken:token,refreshToken} = JSON.parse(keys[0].value)
+  const secrets = [token,refreshToken].filter(v=>typeof v === 'string' && v.length)
+  // Reject credential-bearing input or observations before any fetch or screenshot.
+  function containsToken(text) {
+    for (let pass=0;pass<3;pass++) {
+      if (secrets.some(value=>text.includes(value))) return true
+      const decoded = text.replace(/%[0-9a-f]{2}/gi,hex=>String.fromCharCode(parseInt(hex.slice(1),16)))
+      if (decoded === text) break
+      text = decoded
+    }
+    return false
+  }
+  must(typeof token === 'string' && token.length && !/\s/.test(token))
+  const authorization = 'Bearer ' + token
+  const options = {maxRedirects:0,maxRetries:0,timeout:10000}
+  const httpErrors = new Set()
+  let spent = false, failed = false, incomplete = false, inflight = 0
+  const request = async (path,method='GET',data) => {
+    const writing = method !== 'GET'
+    must(active() && !failed && !inflight && (!writing || !spent))
+    if (writing) spent = true // No retry even after a timeout or ambiguous response.
+    const url = apiOrigin + path
+    const headers = {authorization,accept:'application/json'}
+    if (writing) headers['content-type'] = 'application/json'
+    const req = {url:()=>url,method:()=>method,postData:()=>data?JSON.stringify(data):null,headers:()=>headers}
+    const response = await fetchRoute({request:()=>req,fetch:opts=>ctx.request.fetch(url,opts)},
+      {...options,method,headers,...(data?{data}:{})})
+    try {
+      must(response.status() === (method === 'POST' ? 201 : 200) && active())
+      return await response.json()
+    } finally { await response.dispose() }
+  }
+  const staff = view.slot === 'staff'
+  must(staff || (view.slot == null && view.staffBusiness === undefined))
+  let salon
+  const membership = async () => verifyStaff('staff/businesses',
+    await request('/api/v1/staff/businesses?PageNumber=1&PageSize=1'),view.identities,view.staffBusiness)
+  if (staff) {
+    must(/^\/staff(?:\/|$)/.test(view.path) && action.write === 'none' && !view.endpoint)
+    for (const name of ['userprofile/me','staff/profile']) {
+      const profile = await request('/api/v1/'+name)
+      verifyStaff(name,profile,view.identities)
+    }
+    salon = await membership()
+  }
+  let business, me
+  if (!staff) {
+    me = await request('/api/v1/userprofile/me')
+    verifyD2Binding('userprofile/me',me,view.identities)
+    business = await request('/api/v1/merchant/business')
+    verifyD2Binding('merchant/business',business,view.identities)
+  }
+  // Use only the account's verified business ID. Never follow a ticket-supplied detail link.
+  const staffPath = salon && view.path === '/staff/work-orders' ? view.path + '/' + salon : view.path
+  const site = new URL(web + (staff ? staffPath : guardPath(view.path,business,me)))
+  must(!containsToken(site.href) && clean(site) && site.origin === web && (staff || !/^\/(?:staff|a)(?:\/|$)/.test(site.pathname)))
+  await ctx.routeWebSocket(/.*/,ws=>ws.close())
+  // Lazy chunks arrive in bursts. Hand a freed slot directly to the oldest waiter.
+  const counters = new Map(), waiting = []
+  let available = 5
+  await ctx.route('**/*', async route => {
+    const r = route.request(), u = new URL(r.url())
+    const deny = () => route.abort('blockedbyclient').catch(()=>{})
+    let response, reserved = false
+    inflight++
+    try {
+      must(active() && !failed && !r.redirectedFrom() && !containsToken(u.href))
+      if (!clean(u) || ![web,apiOrigin].includes(u.origin)) return await deny()
+      if (u.pathname === '/api/v1/userprofile/verified-status') return await deny()
+      if (salon && u.origin === apiOrigin && r.method() === 'GET' &&
+          /^\/api\/v1\/staff\/clock\/[a-f0-9-]{36}\/status$/i.test(u.pathname)) return await deny()
+      if (salon && u.origin === apiOrigin && r.method() === 'GET' && view.path !== '/staff/calendar' &&
+          u.pathname === '/api/v1/staff/pos/'+salon+'/schedule/today') return await deny()
+      if (salon && u.origin === apiOrigin && r.method() === 'GET' && [
+        '/api/v1/staff/beeps/active', '/api/v1/merchant/pos/'+salon+'/access',
+        '/api/v1/merchant/restaurant/'+salon+'/access',
+        '/api/v1/merchant/restaurant/'+salon+'/cameras/access/me'
+      ].includes(u.pathname)) return await deny()
+      // Block background features without treating them as data for the selected screen.
+      if (staff && u.origin === apiOrigin && r.method() === 'GET' && !view.reads.includes(u.pathname) &&
+          ['community/connect/me','staff/pos/work-orders/pending-acceptance-count','taxiq/staff/tax-years',
+            'staff/payment-methods','staff/ai-assistant/status'].includes(u.pathname.slice('/api/v1/'.length))
+            && u.pathname.startsWith('/api/v1/')) return await deny()
+      if (denyD2Locally(r) && !view.reads.includes(u.pathname)) return await deny()
+      if (channel && (r.method() !== 'GET' || r.postData())) {
+        incomplete = true
+        return await deny()
+      }
+      must(r.frame() === page.mainFrame() && !r.serviceWorker() && r.method() === 'GET' && !r.postData())
+      const read = u.origin === apiOrigin && ['xhr','fetch'].includes(r.resourceType()) && allowedRead(u,view,business)
+      const asset = u.origin === web && !u.search && /^\/assets\/[a-zA-Z0-9_.-]+\.(?:css|js|woff2?)$/.test(u.pathname)
+        && Object.hasOwn(view.static,u.href)
+      const document = r.isNavigationRequest() && r.resourceType() === 'document' &&
+        (channel ? canVisit(u,staff) : u.href === site.href)
+      if (!(asset || read || document)) {
+        if (u.origin === apiOrigin && ['xhr','fetch'].includes(r.resourceType())) {
+          // An aborted business read may produce a false empty state.
+          if (!channel) must(!view.reads.includes(u.pathname) && !u.pathname.startsWith(tags))
+          incomplete = true
+        }
+        must(!r.isNavigationRequest() && !['script','stylesheet'].includes(r.resourceType()))
+        return await deny()
+      }
+      const count = 1+(counters.get(u.href)||0)
+      counters.set(u.href,count)
+      must((channel || count <= (document?2:8)) && counters.size <= 2000)
+      const headers = {'accept-encoding':'identity'}
+      if (read) {
+        const initial = r.headers()
+        must(initial.authorization === authorization && !Object.keys(initial).some(k =>
+          /^x-(?:impersonation|business|location|tenant|merchant|staff)/i.test(k)))
+        Object.assign(headers,{authorization,origin:web,accept:'application/json'})
+      }
+      if (available > 0) available--
+      else await new Promise(resolve => waiting.push(resolve))
+      reserved = true
+      must(active() && !failed)
+      response = await fetchRoute(route,{...options,headers})
+      if (channel && read && response.status() !== 200) {
+        incomplete = true
+        httpErrors.add(response.status())
+        return await deny()
+      }
+      must(active() && response.status() === 200)
+      if (read) {
+        const name = u.href.slice(api.length).split('?')[0]
+        if (staff && ['userprofile/me','staff/profile','staff/businesses','staff/link-requests'].includes(name))
+          verifyStaff(name,await response.json(),view.identities,view.staffBusiness)
+        else if (!staff && ['userprofile/me','merchant/business'].includes(name))
+          verifyD2Binding(name,await response.json(),view.identities)
+      } else {
+        const bytes = await response.body()
+        if (sha(bytes) !== (document ? view.documentSha : view.static[u.href])) {
+          channel?.fail?.('asset_mismatch')
+          throw Error()
+        }
+      }
+      await route.fulfill({response})
+    } catch {
+      channel?.fail?.('blocked_request')
+      failed = true
+      await deny()
+    } finally {
+      try { await response?.dispose().catch(()=>{}) }
+      finally {
+        inflight--
+        if (reserved) {
+          const next = waiting.shift()
+          if (next) next()
+          else available++
+        }
+      }
+    }
+  })
+  const atTarget = () => {
+    const u = new URL(page.url())
+    if (u.href === site.href) return true
+    return !!salon && view.path === '/staff/work-orders' && clean(u) && u.origin === site.origin &&
+      u.pathname === site.pathname && /^\?date=\d{4}-\d{2}-\d{2}&status=(assigned|all|in-service|completed)$/.test(u.search)
+  }
+  const ready = async () => {
+    for (let i=0; i<35 && inflight; i++) await page.waitForTimeout(65)
+    const u = new URL(page.url())
+    must(active() && !failed && !inflight && !containsToken(u.href) && clean(u) && u.origin === site.origin &&
+      (channel ? canVisit(u,staff) : u.pathname === site.pathname) &&
+      (channel || !await page.locator('[aria-busy=true]:visible,[role=alertdialog]:visible,[role=alert]:visible,input[type=password]:visible').count()))
+  }
+  const settle = async () => {
+    await page.waitForTimeout(350)
+    await page.waitForLoadState('networkidle',{timeout:9000})
+    for (let i=0; i<30 && inflight; i++) await page.waitForTimeout(100)
+    await ready()
+  }
+  const open = async () => {
+    channel?.stage?.('navigation_failed')
+    await page.goto(site.href,{waitUntil:'domcontentloaded',timeout:20000})
+    channel?.stage?.('page_not_ready')
+    await settle()
+    must(atTarget() && (channel || await page.locator('body').evaluate(n=>!!n.innerText.trim())))
+  }
+
+  const signals = () => ({incomplete,httpErrors:[...httpErrors]})
+  return {open,ready,settle,atTarget,salon,staff,membership,request,signals,containsToken,wrote:()=>spent}
+}
+
+export async function dynamicCapture(ctx,page,view,deadline,fetchRoute,channel) {
+  const {action} = view
+  // Mutations are a separate authenticated one-shot call. Never execute a recorded script.
+  must(channel || (!view.slot && view.endpoint && ['create','edit'].includes(action.write) &&
+    action.steps?.length === 2 && action.steps[0].op === 'prepare' && action.steps[1].op === 'read'))
+  channel?.stage?.('session_invalid')
+  const {open,ready,settle,staff,salon,membership,request,signals,containsToken,wrote} =
+    await openPage(ctx,page,view,deadline,fetchRoute,channel)
+  await open()
+  if (channel) {
+    const result = await interactive(page,action,channel,ready,settle,signals,staff,containsToken)
+    await ready()
+    must(!wrote())
+    if (staff) {
+      if (salon) must(await membership() === salon)
+      result.sample.role = 'staff'
+    }
+    return result
+  }
+  const before = {...await screenshot(page,ready),state:{ready:true,subject:false}}
+  const record = await prepare(view,request)
+  await open()
+  must(wrote())
+  const after = {...await screenshot(page,ready),state:{ready:true,subject:true}}
+  const result = pair(action,before,after)
+  result.record_sha = record
+  Object.assign(result.sample,{scenario_sha:view.scenario_sha,steps:['prepare','read'],write:action.write})
+  return result
+}
+
+// Exactly one request is in flight. Reject oversized or truncated lines and
+// pipelined frames before using a command. The two streams have different peers.
+async function* commands(stream) {
+  const utf8 = new TextDecoder('utf-8',{fatal:true})
+  let parts = [], bytes = 0
+  for await (const chunk of stream) {
+    const end = chunk.indexOf(10)
+    must(end < 0 || end === chunk.length-1)
+    bytes += chunk.length
+    must(bytes <= 1048576 + 1)
+    parts.push(chunk)
+    if (end < 0) continue
+    const packet = JSON.parse(utf8.decode(Buffer.concat(parts,bytes)))
+    must(packet && typeof packet === 'object' && !Array.isArray(packet))
+    parts = []
+    bytes = 0
+    yield packet
+  }
+  must(bytes === 0)
+}
+
+async function sendLine(stream, packet) {
+  const line = JSON.stringify(packet)+'\n'
+  must(Buffer.byteLength(line) <= 17*1024*1024)
+  await new Promise((resolve,reject) => stream.write(line, error => error ? reject(error) : resolve()))
+}
+
+// The capability supervisor authenticates the session over stdio. Only the
+// separate, inherited socket carries the agent's actions and viewport images.
+// Neither a browser action nor an agent-supplied packet may authorize storage.
+export async function runDirect(execute) {
+  const control = commands(process.stdin)
+  const closed = Symbol('peer closed')
+  let socket, proposed = false, failed, stage = 'transport_failed'
+  const notify = packet => sendLine(process.stdout,packet)
+  const receive = async () => {
+    const {value,done} = await control.next()
+    must(!done)
+    return value
+  }
+  const authorize = async packet => {
+    await notify(packet)
+    must(same(await receive(),{ok:true}))
+  }
+  // Failed writes also reject sendLine. Do not print raw stream errors.
+  process.stdout.on('error',()=>{})
+  try {
+    const {deadline,view,directFd} = await receive()
+    must(Number.isSafeInteger(deadline) && deadline*1000 > Date.now())
+    must(Number.isSafeInteger(directFd) && directFd > 2 && fstatSync(directFd).isSocket())
+    socket = new Socket({fd:directFd,readable:true,writable:true})
+    socket.on('error',()=>{})
+    const client = commands(socket)
+    const channel = {
+      stage(value) { stage = value },
+      fail(value) { failed ??= value },
+      async send(packet) {
+        stage = 'transport_failed'
+        must(!proposed)
+        if (packet.proposal) {
+          await authorize(packet)
+          proposed = true
+        }
+        await sendLine(socket,packet)
+      },
+      async next() {
+        stage = 'transport_failed'
+        if (proposed) return await receive()
+        const {done,value} = await client.next()
+        if (done) throw closed
+        must(typeof value.op === 'string' && value.op !== 'commit')
+        await authorize({check:true})
+        must(Date.now() < deadline*1000)
+        stage = 'action_failed'
+        return value
+      }
+    }
+    stage = 'session_invalid'
+    const capture = await execute(channel,deadline,view)
+    must(proposed && !failed)
+    stage = 'transport_failed'
+    await notify(capture)
+  } catch (error) {
+    if (error === closed) {
+      await notify({closed:true}).catch(()=>{})
+      return
+    }
+    const packet = {failure:failed || stage}
+    await notify(packet).catch(()=>{})
+    if (socket?.writable && !proposed) await sendLine(socket,packet).catch(()=>{})
+    process.exitCode = 1
+  } finally {
+    socket?.destroy()
+    process.stdin.pause()
+  }
+}
+
+async function run(channel,deadline,view) {
+  must(view.captureMode === 'scenario')
+  must(hostname()==='gw-01' && process.getuid()===966 && Object.keys(networkInterfaces()).every(k=>k==='lo'))
+  const st=lstatSync('/nexora.json')
+  must(st.isFile() && st.uid===966 && (st.mode&0o777)===0o600 && st.size<=1048576 && st.nlink===1)
+  const site=new URL(web+view.path)
+  must(clean(site) && site.origin===web && site.href===web+view.path && lstatSync('/nexora.sock').isSocket())
+  const relay=createServer(c=>{const p=connect('/nexora.sock');c.on('error',()=>p.destroy());p.on('error',()=>c.destroy());c.pipe(p).pipe(c)})
+  await new Promise((ok,no)=>relay.once('error',no).listen(17894,'127.0.0.1',ok))
+  let browser
+  try {
+    channel?.stage?.('launch_failed')
+    browser=await chromium.launch({headless:true,proxy:{server:'http://127.0.0.1:17894'}})
+    channel?.stage?.('session_invalid')
+    let storageState = '/nexora.json'
+    if (view.slot === 'staff') {
+      // initStorage removes all Nexora keys when the web storage version is missing.
+      storageState = JSON.parse(readFileSync(storageState,'utf8'))
+      const [origin] = storageState.origins
+      must(storageState.origins.length === 1 && origin.origin === web && !storageState.cookies.length)
+      const prefix = 'nexora_active_storage_prefix'
+      must(!origin.localStorage.some(item=>item.name === prefix))
+      origin.localStorage.push({name:prefix,value:'nexora_v3_'})
+    }
+    const ctx=await browser.newContext({viewport:{width:1440,height:1080},deviceScaleFactor:1,
+      acceptDownloads:false,serviceWorkers:'block',storageState,locale:'en-US'})
+    const page=await ctx.newPage()
+    return await dynamicCapture(ctx,page,view,deadline,undefined,channel)
+  } finally {
+    await browser?.close()
+    relay.close()
+  }
+}
+
+if (process.argv[1] === '/kit/browser.mjs') {
+  if (process.argv[2] === '--interactive') await runDirect(run)
+  else {
+    try {
+      const {deadline,view} = JSON.parse(readFileSync(0,'utf8'))
+      process.stdout.write(JSON.stringify(await run(null,deadline,view)))
+    } catch {
+      process.exitCode = 1
+    }
+  }
+}

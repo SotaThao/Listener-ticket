@@ -9,6 +9,10 @@ RUN = re.compile(r'[0-9a-f]{32}')
 MIB = 1024**2
 POLICIES = [(32*MIB,5120*MIB,20480*MIB)]
 MASK = (27,42,65)
+VIEWPORT = 'viewport-png-v1'
+MAX_PNG = 6*MIB
+VIEWPORT_CLIP = dict(x=0, y=0, width=1440, height=1080)
+
 def require(ok):
     if not ok: raise ValueError('VAULT_REJECTED')
 
@@ -29,7 +33,35 @@ def regular(p):
         require(len(data)==t.st_size==s.st_size)
         return data
 
+def viewport_png(data):
+    # Validate the original browser bytes in memory. Keep the exact file for upload.
+    require(type(data) is bytes and 0 < len(data) <= MAX_PNG)
+    require(data.endswith(b'\0\0\0\0IEND\xaeB\x60\x82'))
+    with Image.open(io.BytesIO(data), formats=['PNG']) as im:
+        require(im.size == (VIEWPORT_CLIP['width'], VIEWPORT_CLIP['height'])
+                and im.mode in ('RGB', 'RGBA') and not im.is_animated)
+        im.verify()
+    with Image.open(io.BytesIO(data), formats=['PNG']) as im:
+        im.load()
+        require(not im.text and not im.getexif())
+
+
+def viewport_pair(info):
+    require(set(info) == set(NAMES))
+    formats = {info[n].get('format') for n in NAMES}
+    require(formats in ({None}, {VIEWPORT}))
+    return formats == {VIEWPORT}
+
+
 def check(data, receipt):
+    if receipt.get('format') == VIEWPORT:
+        require(set(receipt) == {'sha256', 'size', 'format', 'clip'})
+        require(type(receipt['size']) is int and len(data) == receipt['size'])
+        require(receipt['clip'] == VIEWPORT_CLIP and all(type(v) is int for v in receipt['clip'].values()))
+        require(hashlib.sha256(data).hexdigest() == receipt['sha256'])
+        viewport_png(data)
+        return
+    # Existing private vault pairs retain their original mask and crop checks.
     require(type(data) is bytes and 0<len(data)<=32*MIB)
     require(hashlib.sha256(data).hexdigest()==receipt['sha256'])
     require(data.endswith(b'\0\0\0\0IEND\xaeB\x60\x82'))
@@ -89,7 +121,7 @@ def save(root,run,data,expected,policy):
     with locked(root,run):
         dest=root/run
         require(not os.path.lexists(dest) and set(data)==set(expected)==set(NAMES))
-        require(data[NAMES[0]]!=data[NAMES[1]])
+        require(viewport_pair(expected) or data[NAMES[0]]!=data[NAMES[1]])
         for name in NAMES: check(data[name],expected[name])
         size=sum(map(len,data.values()))
         block=os.statvfs(root).f_frsize
@@ -136,6 +168,9 @@ def pixels(data,meta):
         x,y,u,v=meta['mask'];must(u-x>=80 and v-y>=10,'MASK_ANCHOR')
 def validate(frames,info):
     must(set(frames)==set(info)==set(NAMES),'PAIR_MISSING')
-    for n in NAMES:pixels(frames[n],info[n])
-    must(frames[NAMES[0]]!=frames[NAMES[1]],'IDENTICAL')
+    if viewport_pair(info):
+        for n in NAMES: check(frames[n],info[n])
+    else:
+        for n in NAMES:pixels(frames[n],info[n])
+        must(frames[NAMES[0]]!=frames[NAMES[1]],'IDENTICAL')
     must(sum(map(len,frames.values()))<=LIMITS[0],'QUOTA')
