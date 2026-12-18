@@ -100,7 +100,7 @@ class CaptureRun:
         self.role = "owner"
         self.steps = {}
         if self.action == "scenario":
-            from .gd2_browser import is_staff_module
+            from .gd2_session import is_staff_module
             scenario = ticket["action"]
             operations = [step["op"] for step in scenario["steps"]]
             # Journal observed verbs, never decide which browser actions constitute a test.
@@ -281,7 +281,7 @@ class CaptureRun:
 
 
 def description(plan, visible):
-    from .gd2_browser import is_staff_module, label
+    from .gd2_session import is_staff_module, label
     action = plan["scenario"]
     role_text = "vai nhân viên" if is_staff_module(action["module"]) else "vai chủ cửa hàng"
     lines = [f'Module {action["module"]} · Webapp · {role_text}.']

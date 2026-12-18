@@ -6,11 +6,11 @@ After=tg-gd2-nexora-proxy.socket systemd-tmpfiles-setup.service
 [Service]
 User=gd2play
 Group=gd2play
-# `python -m tg_triage.gd2_browser gd2play`: main() in gd2_browser.py checks uid 966 and host gw-01, binds
+# `python -m tg_triage.gd2_session gd2play`: main() in gd2_session.py checks uid 966 and host gw-01, binds
 # /run/tg-gd2/gd2play/actor.sock and claims tickets under /var/lib/gd2play/claims.
-# gd2_browser removes its socket in a finally block that SIGTERM skips; clear a stale one first.
+# gd2_session removes its socket in a finally block that SIGTERM skips; clear a stale one first.
 ExecStartPre=/usr/bin/rm -f /run/tg-gd2/gd2play/actor.sock
-ExecStart=/opt/agentfleet/listener/.venv/bin/python -I -B -m tg_triage.gd2_browser gd2play
+ExecStart=/opt/agentfleet/listener/.venv/bin/python -I -B -m tg_triage.gd2_session gd2play
 Restart=no
 UMask=0077
 NoNewPrivileges=yes

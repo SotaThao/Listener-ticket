@@ -1,6 +1,7 @@
-"""Browser and vault transport, with isolated sessions scoped to the authorized ticket.
+"""Grant-bound session launcher and private evidence transport for direct Playwright.
 
-The role, URL scope, secret mounts and independent store are host capabilities.
+The worker talks directly to the sandbox over a one-session socket. The supervisor
+confirms the role, URL scope and terminal receipt, and owns the secret mounts.
 Only the agent supplies actions and the observation reported by conclude.
 """
 import base64
@@ -315,43 +316,103 @@ def _live_end(ticket):
     return time.monotonic() + remaining
 
 
+def _direct_socket(control, end):
+    # socket.recv_fds in the installed Python ignores its flags parameter.
+    # Request close-on-exec atomically even if another thread is starting a tool.
+    from array import array
+    descriptors = array("i")
+    control.settimeout(_remaining(end))
+    data, records, flags, _ = control.recvmsg(1, socket.CMSG_SPACE(descriptors.itemsize),
+                                              socket.MSG_CMSG_CLOEXEC)
+    try:
+        for level, kind, raw in records:
+            if (level, kind) == (socket.SOL_SOCKET, socket.SCM_RIGHTS):
+                descriptors.frombytes(raw[:len(raw) - len(raw) % descriptors.itemsize])
+        need(data == b"D" and not flags & (socket.MSG_CTRUNC | socket.MSG_TRUNC)
+             and len(records) == len(descriptors) == 1)
+        channel = socket.fromfd(descriptors[0], socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            need(channel.getsockopt(socket.SOL_SOCKET, socket.SO_TYPE) == socket.SOCK_STREAM
+                 and peer(channel) == peer(control))
+            return channel
+        except Exception:
+            channel.close()
+            raise
+    finally:
+        for fd in descriptors:
+            os.close(fd)
+
+
 class LiveBrowser:
-    """One authenticated actor connection per ticket. EOF abandons the browser."""
+    """Per-run tool channel to Node. The supervisor only opens and seals a session."""
 
     def __init__(self, ticket):
         self.ticket = ticket
         self.end = _live_end(ticket)
-        self.sock = None
+        self.sock = self.direct = self.sealed = None
 
-    def _call(self, packet):
-        need(self.sock is not None)
+    def _reply(self, command):
         try:
-            send_frame(self.sock, packet, CONTROL_LIMIT, deadline=self.end)
-            result = read_frame(self.sock, LIMIT, deadline=self.end)
-            need(result.pop("request") == digest(packet))
-            return result
-        except Exception:
-            self.close()
+            reply = _receive_line(self.direct, self.end)
+        except _SandboxError as exc:
+            # The direct fd can close before Node's private stdout. Distinguish
+            # this case from an intentional worker close without waiting on it.
+            if exc.code == "actor_eof":
+                try:
+                    self.sock.setblocking(False)
+                    self.sock.send(b"E")
+                except OSError:
+                    pass
             raise
+        checked(_policy(), self.ticket)
+        if "proposal" in reply:
+            need(command.get("op") == "conclude" and set(reply) == {"proposal"})
+            self.sealed = _seal(self.ticket, reply["proposal"])
+            need(reply["proposal"]["check"]["state"] == command.get("outcome"))
+        else:
+            need(set(reply) in ({"snapshot"}, {"error"}, {"snapshot", "error"},
+                                {"snapshot", "screenshot"}, {"error", "snapshot", "screenshot"}))
+            if "screenshot" in reply:
+                from .bug_vault import MAX_PNG, viewport_png
+                image = reply["screenshot"]
+                need(type(image) is str and len(image) <= 4 * (MAX_PNG // 3))
+                viewport_png(base64.b64decode(image, validate=True))
+            if "error" in reply:
+                need(type(reply["error"]) is str and re.fullmatch(r"[a-z_]{1,48}", reply["error"]))
+        return reply
 
     def start(self):
-        need(self.sock is None)
+        need(self.sock is None and self.sealed is None)
         self.sock = socket.socket(socket.AF_UNIX)
         try:
             self.sock.settimeout(3)
             self.sock.connect(str(socket_path("gd2play")))
             need(peer(self.sock)[1] == UIDS["gd2play"])
-            return self._call(dict(op="open", ticket=self.ticket))
+            send_frame(self.sock, dict(op="open", ticket=self.ticket), CONTROL_LIMIT, deadline=self.end)
+            self.direct = _direct_socket(self.sock, self.end)
+            return self._reply({})
         except Exception:
             self.close()
             raise
 
     def step(self, command):
-        return self._call(dict(op="step", command=command))
+        try:
+            need(self.direct is not None and self.sealed is None and type(command) is dict
+                 and type(command.get("op")) is str and command["op"] != "commit")
+            _send_line(self.direct, command, self.end)
+            return self._reply(command)
+        except Exception:
+            self.close()
+            raise
 
     def commit(self, ticket):
         try:
-            return self._call(dict(op="commit", ticket=ticket))
+            need(self.sock is not None and self.sealed is not None and self.sealed == digest(ticket))
+            packet = dict(op="commit", ticket=ticket)
+            send_frame(self.sock, packet, CONTROL_LIMIT, deadline=self.end)
+            result = read_frame(self.sock, LIMIT, deadline=self.end)
+            need(result.pop("request") == digest(packet))
+            return result
         finally:
             self.close()
 
@@ -359,6 +420,9 @@ class LiveBrowser:
         if self.sock is not None:
             self.sock.close()
             self.sock = None
+        if self.direct is not None:
+            self.direct.close()
+            self.direct = None
 
 
 def checked(policy, ticket):
@@ -496,46 +560,72 @@ def _policy():
     return json.loads(POLICY.read_bytes(), object_pairs_hook=_pairs)
 
 
-def _line(channel, payload, end, *, watch=None):
-    """The sandbox receives only an actor-built view and one command per turn."""
+def _remaining(end):
+    remaining = end - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError
+    return remaining
+
+
+def _send_line(channel, payload, end):
     data = json.dumps(payload, allow_nan=False, separators=(",", ":")).encode()
     need(len(data) <= CONTROL_LIMIT)
-    remaining = end - time.monotonic()
-    need(remaining > 0)
-    channel.settimeout(remaining)
+    channel.settimeout(_remaining(end))
     channel.sendall(data + b"\n")
-    reply = bytearray()
-    while len(reply) <= LIMIT:
-        remaining = end - time.monotonic()
-        need(remaining > 0)
-        if watch is not None:
-            # A disconnected Listener cannot drive another step. Don't keep
-            # Chromium alive until the deadline if it is still loading.
-            ready, _, _ = select([channel, watch], [], [], remaining)
-            need(channel in ready and watch not in ready)
-        channel.settimeout(remaining)
-        chunk = channel.recv(65536)
-        if not chunk:
-            raise EOFError
-        reply.extend(chunk)
-        if b"\n" in chunk:
-            need(len(reply) <= LIMIT and reply.endswith(b"\n") and reply.count(b"\n") == 1)
-            result = json.loads(reply.decode(), object_pairs_hook=_pairs)
-            need(type(result) is dict)
-            return result
-    raise ValueError("browser_denied")
 
 
 class _PeerClosed(Exception):
-    """Listener ended an uncommitted session between commands."""
+    """The worker dropped an uncommitted session."""
+
+
+class _SandboxError(OSError):
+    """Only these diagnostics may cross the process boundary."""
+
+    def __init__(self, code):
+        need(code in ("launch_failed", "session_invalid", "navigation_failed", "asset_mismatch",
+                      "blocked_request", "page_not_ready", "snapshot_failed", "action_failed",
+                      "capture_failed", "transport_failed", "browser_failed", "actor_eof"))
+        super().__init__(code)
+        self.code = code
+
+
+def _receive_line(channel, end, *, watch=None, limit=LIMIT):
+    reply = bytearray()
+    while len(reply) < limit:
+        if watch is not None:
+            ready, _, _ = select([channel, watch], [], [], _remaining(end))
+            if not ready:
+                raise TimeoutError
+            if watch in ready and channel not in ready:
+                marker = watch.recv(1, socket.MSG_PEEK)
+                if marker == b"E":
+                    raise _SandboxError("actor_eof")
+                if not reply and not marker:
+                    raise _PeerClosed
+                raise ValueError("unexpected control frame")
+        channel.settimeout(_remaining(end))
+        chunk = channel.recv(min(65536, limit - len(reply)))
+        if not chunk:
+            raise _SandboxError("actor_eof")
+        reply.extend(chunk)
+        if b"\n" in chunk:
+            need(chunk.endswith(b"\n") and chunk.count(b"\n") == 1)
+            try:
+                result = json.loads(reply.decode(), object_pairs_hook=_pairs)
+            except RecursionError as exc:
+                raise ValueError("invalid sandbox frame") from exc
+            need(type(result) is dict)
+            if set(result) == {"failure"}:
+                raise _SandboxError(result["failure"])
+            return result
+    raise ValueError("oversize sandbox frame")
 
 
 def _failure_code(exc):
-    # Authentication and page errors may contain secrets. Only emit fixed categories.
+    if isinstance(exc, _SandboxError):
+        return exc.code
     if isinstance(exc, TimeoutError):
         return "timeout"
-    if isinstance(exc, EOFError):
-        return "actor_eof"
     if isinstance(exc, ConnectionError):
         return "disconnected"
     if isinstance(exc, OSError):
@@ -545,61 +635,43 @@ def _failure_code(exc):
     return "internal"
 
 
-def _dialog(conn, channel, packet, policy, view, end, trace=None):
-    if trace is None:
-        trace = SimpleNamespace()
-    ticket = packet["ticket"]
-    scope = ticket["action"]
-    payload = dict(deadline=ticket["deadline"], view=view)
-    while time.monotonic() < end:
-        trace.stage = "browser_step" if "op" in payload else "browser_open"
-        reply = _line(channel, payload, end, watch=conn)
-        trace.stage = "browser_reply"
-        need(time.time() < ticket["deadline"] and digest(_policy()) == ticket["policy"])
-        if "proposal" in reply:
-            need(set(reply) == {"proposal"} and payload.get("op") == "conclude")
-            action = reply["proposal"]
-            sealed = dict(ticket, action=action)
-            need(payload["outcome"] in ("observed", "not_observed")
-                 and action["check"]["state"] == payload["outcome"])
-            checked(policy, sealed)
-            need(digest(action) == digest(dict(scope, steps=action["steps"], check=action["check"])))
-        else:
-            need(set(reply) in ({"snapshot"}, {"error"}, {"snapshot", "error"},
-                                {"snapshot", "screenshot"}, {"error", "snapshot", "screenshot"}))
-            if "screenshot" in reply:
-                from .bug_vault import MAX_PNG, viewport_png
-                image = reply["screenshot"]
-                need(type(image) is str and len(image) <= 4 * (MAX_PNG // 3))
-                viewport_png(base64.b64decode(image, validate=True))
-            if "error" in reply:
-                need(re.fullmatch(r"[a-z_]{1,48}", reply["error"]))
-        send_frame(conn, dict(reply, request=digest(packet)), LIMIT, deadline=end)
-        trace.stage = "commit_request" if "proposal" in reply else "listener_command"
-        # EOF at a command boundary is expected when the agent changes views or
-        # ends without evidence. Partial frames and interrupted commits still fail.
-        if "proposal" not in reply:
-            remaining = end - time.monotonic()
-            if remaining <= 0:
-                raise TimeoutError
-            conn.settimeout(remaining)
-            if not conn.recv(1, socket.MSG_PEEK):
-                raise _PeerClosed
-        packet = read_frame(conn, CONTROL_LIMIT, deadline=end)
-        need(time.time() < ticket["deadline"] and digest(_policy()) == ticket["policy"])
-        if "proposal" in reply:
-            need(digest(packet) == digest(dict(op="commit", ticket=sealed)))
-            trace.stage = "browser_commit"
-            capture = _line(channel, dict(op="commit", scenario_sha=digest(action)), end)
-            checked(_policy(), sealed)
-            measure(action, capture["sample"])
-            trace.stage = "vault_commit"
-            return packet, _store(sealed, capture)
-        need(set(packet) == {"op", "command"} and packet["op"] == "step")
-        payload = packet["command"]
-        # The browser owns its operation vocabulary. Only the host can commit.
-        need(type(payload) is dict and type(payload.get("op")) is str and payload["op"] != "commit")
-    raise ValueError("browser_denied")
+def _seal(ticket, action):
+    """Both peers must see the same proposal, bound to the original grant and session."""
+    need(type(action) is dict and action["check"]["state"] in ("observed", "not_observed"))
+    sealed = dict(ticket, action=action)
+    checked(_policy(), sealed)
+    need(digest(action) == digest(dict(ticket["action"], steps=action["steps"], check=action["check"])))
+    return digest(sealed)
+
+
+def _authorize(conn, control, ticket, end, trace):
+    """Authorize steps without seeing their arguments, pixels or results."""
+    while True:
+        item = _receive_line(control, end, watch=conn, limit=CONTROL_LIMIT)
+        if set(item) == {"closed"} and item["closed"] is True:
+            raise _PeerClosed
+        if set(item) == {"proposal"}:
+            break
+        need(set(item) == {"check"} and item["check"] is True)
+        checked(_policy(), ticket)
+        _send_line(control, dict(ok=True), end)
+        trace.stage = "browser_step"
+
+    trace.stage = "proposal"
+    expected = _seal(ticket, item["proposal"])
+    _send_line(control, dict(ok=True), end)
+    trace.stage = "commit_request"
+    packet = read_frame(conn, CONTROL_LIMIT, deadline=end)
+    need(set(packet) == {"op", "ticket"} and packet["op"] == "commit" and digest(packet["ticket"]) == expected)
+    sealed = packet["ticket"]
+    checked(_policy(), sealed)
+    trace.stage = "browser_commit"
+    _send_line(control, dict(op="commit", scenario_sha=digest(sealed["action"])), end)
+    capture = _receive_line(control, end)
+    checked(_policy(), sealed)
+    measure(sealed["action"], capture["sample"])
+    trace.stage = "vault_commit"
+    return packet, _store(sealed, capture)
 
 
 def _interactive(conn, uid, packet, policy, trace=None):
@@ -612,16 +684,27 @@ def _interactive(conn, uid, packet, policy, trace=None):
     end = _live_end(ticket)
     argv = _browser_argv(ticket, view, live=True)
     claim(CLAIMS, ticket, policy)
-    channel, child = socket.socketpair()
-    with channel, child, subprocess.Popen(argv, stdin=child, stdout=child, stderr=subprocess.DEVNULL,
-                                          env={"PATH": "/usr/bin:/bin"}) as proc:
-        child.close()
-        try:
-            return _dialog(conn, channel, packet, policy, view, end, trace)
-        finally:
-            # Tear down bwrap's PID namespace even if the model leaves a turn unfinished.
-            if proc.poll() is None:
-                proc.kill()
+    # Give Node an independent command socket. Only the authenticated worker
+    # receives the other end. Child stdio remains private for authorization.
+    agent, node = socket.socketpair()
+    with agent, node:
+        control, child = socket.socketpair()
+        fd = node.fileno()
+        with control, child, subprocess.Popen(argv, stdin=child, stdout=child, pass_fds=(fd,),
+                                              stderr=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin"}) as proc:
+            try:
+                child.close()
+                node.close()
+                conn.settimeout(_remaining(end))
+                need(socket.send_fds(conn, [b"D"], [agent.fileno()]) == 1)
+                agent.close()
+                trace.stage = "browser_open"
+                _send_line(control, dict(deadline=ticket["deadline"], view=view, directFd=fd), end)
+                return _authorize(conn, control, ticket, end, trace)
+            finally:
+                # EOF, rejection and expiry all tear down the sandbox PID namespace.
+                if proc.poll() is None:
+                    proc.kill()
 
 
 def _store(ticket, capture):

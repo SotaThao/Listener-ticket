@@ -1,10 +1,9 @@
 // Per-ticket Playwright driver. Only the Agent evaluates the reported behavior.
 // The browser authenticates a scoped session, returns observations and seals the selected pair.
-import { createInterface } from 'node:readline'
 import { chromium } from 'playwright'
 import { createHash } from 'node:crypto'
-import { readFileSync, lstatSync } from 'node:fs'
-import { createServer, connect } from 'node:net'
+import { readFileSync, lstatSync, fstatSync } from 'node:fs'
+import { createServer, connect, Socket } from 'node:net'
 import { hostname, networkInterfaces } from 'node:os'
 import { isDeepStrictEqual as same } from 'node:util'
 
@@ -356,11 +355,12 @@ async function interactive(page,action,channel,names,ready,settle,signals) {
   const viewport = {ref:'page',tag:'page',el:page.locator('body')}
   let error
   for (;;) {
+    channel.stage?.('snapshot_failed')
     const snap = await snapshot()
     const frame = await screenshot(page,ready)
     const packet = {snapshot:snap,screenshot:frame.data.toString('base64')}
     if (error) packet.error = error
-    channel.send(packet)
+    await channel.send(packet)
     const {op,ref,value,outcome,ms,dy} = await channel.next()
     await ready()
     const entry = ref === 'page' ? viewport : refs.get(ref)
@@ -373,9 +373,10 @@ async function interactive(page,action,channel,names,ready,settle,signals) {
       // Use the image the agent actually saw. Unchanged states can be byte-identical.
       const after = {...frame,state:{ready:true,subject:outcome==='observed'}}
       const result = pair(action,mark.before,after)
-      channel.send({proposal:{...action,steps,check:{label:entry.tag,state:outcome}}})
+      await channel.send({proposal:{...action,steps,check:{label:entry.tag,state:outcome}}})
       const ack = await channel.next()
       must(ack.op === 'commit' && /^[a-f0-9]{64}$/.test(ack.scenario_sha))
+      channel.stage?.("capture_failed")
       await ready()
       Object.assign(result.sample,{scenario_sha:ack.scenario_sha,steps:steps.map(s=>s.op),write:'none'})
       return result
@@ -570,11 +571,15 @@ export async function openPage(ctx,page,view,deadline,fetchRoute=(route,opts)=>r
           verifyD2Binding(name,await response.json(),view.identities)
       } else {
         const bytes = await response.body()
-        must(sha(bytes) === (document?view.documentSha:view.static[u.href]))
+        if (sha(bytes) !== (document ? view.documentSha : view.static[u.href])) {
+          channel?.fail?.('asset_mismatch')
+          throw Error()
+        }
         if (channel && (document || r.resourceType() === 'script')) names.add(bytes)
       }
       await route.fulfill({response})
     } catch {
+      channel?.fail?.('blocked_request')
       failed = true
       await deny()
     } finally {
@@ -608,7 +613,9 @@ export async function openPage(ctx,page,view,deadline,fetchRoute=(route,opts)=>r
     await ready()
   }
   const open = async () => {
+    channel?.stage?.('navigation_failed')
     await page.goto(site.href,{waitUntil:'domcontentloaded',timeout:20000})
+    channel?.stage?.('page_not_ready')
     await settle()
     must(atTarget() && (channel || await page.locator('body').evaluate(n=>!!n.innerText.trim())))
   }
@@ -622,6 +629,7 @@ export async function dynamicCapture(ctx,page,view,deadline,fetchRoute,channel) 
   // Mutations are a separate authenticated one-shot call. Never execute a recorded script.
   must(channel || (!view.slot && view.endpoint && ['create','edit'].includes(action.write) &&
     action.steps?.length === 2 && action.steps[0].op === 'prepare' && action.steps[1].op === 'read'))
+  channel?.stage?.('session_invalid')
   const {open,ready,settle,names,staff,salon,membership,request,signals,wrote} =
     await openPage(ctx,page,view,deadline,fetchRoute,channel)
   await open()
@@ -646,18 +654,104 @@ export async function dynamicCapture(ctx,page,view,deadline,fetchRoute,channel) 
   return result
 }
 
-async function run() {
-  const input = process.argv[2] === '--interactive' && createInterface({input:process.stdin,crlfDelay:Infinity})
-  const lines = input && input[Symbol.asyncIterator]()
-  const channel = input && {
-    async next() {
-      const {value,done} = await lines.next()
-      must(!done && value.length <= 1048576)
-      return JSON.parse(value)
-    },
-    send(packet) { process.stdout.write(JSON.stringify(packet)+'\n') }
+// Exactly one request is in flight. Reject oversized or truncated lines and
+// pipelined frames before using a command. The two streams have different peers.
+async function* commands(stream) {
+  const utf8 = new TextDecoder('utf-8',{fatal:true})
+  let parts = [], bytes = 0
+  for await (const chunk of stream) {
+    const end = chunk.indexOf(10)
+    must(end < 0 || end === chunk.length-1)
+    bytes += chunk.length
+    must(bytes <= 1048576 + 1)
+    parts.push(chunk)
+    if (end < 0) continue
+    const packet = JSON.parse(utf8.decode(Buffer.concat(parts,bytes)))
+    must(packet && typeof packet === 'object' && !Array.isArray(packet))
+    parts = []
+    bytes = 0
+    yield packet
   }
-  const {deadline,view}=channel ? await channel.next() : JSON.parse(readFileSync(0,'utf8'))
+  must(bytes === 0)
+}
+
+async function sendLine(stream, packet) {
+  const line = JSON.stringify(packet)+'\n'
+  must(Buffer.byteLength(line) <= 17*1024*1024)
+  await new Promise((resolve,reject) => stream.write(line, error => error ? reject(error) : resolve()))
+}
+
+// The capability supervisor authenticates the session over stdio. Only the
+// separate, inherited socket carries the agent's actions and viewport images.
+// Neither a browser action nor an agent-supplied packet may authorize storage.
+export async function runDirect(execute) {
+  const control = commands(process.stdin)
+  const closed = Symbol('peer closed')
+  let socket, proposed = false, failed, stage = 'transport_failed'
+  const notify = packet => sendLine(process.stdout,packet)
+  const receive = async () => {
+    const {value,done} = await control.next()
+    must(!done)
+    return value
+  }
+  const authorize = async packet => {
+    await notify(packet)
+    must(same(await receive(),{ok:true}))
+  }
+  // Failed writes also reject sendLine. Do not print raw stream errors.
+  process.stdout.on('error',()=>{})
+  try {
+    const {deadline,view,directFd} = await receive()
+    must(Number.isSafeInteger(deadline) && deadline*1000 > Date.now())
+    must(Number.isSafeInteger(directFd) && directFd > 2 && fstatSync(directFd).isSocket())
+    socket = new Socket({fd:directFd,readable:true,writable:true})
+    socket.on('error',()=>{})
+    const client = commands(socket)
+    const channel = {
+      stage(value) { stage = value },
+      fail(value) { failed ??= value },
+      async send(packet) {
+        stage = 'transport_failed'
+        must(!proposed)
+        if (packet.proposal) {
+          await authorize(packet)
+          proposed = true
+        }
+        await sendLine(socket,packet)
+      },
+      async next() {
+        stage = 'transport_failed'
+        if (proposed) return await receive()
+        const {done,value} = await client.next()
+        if (done) throw closed
+        must(typeof value.op === 'string' && value.op !== 'commit')
+        await authorize({check:true})
+        must(Date.now() < deadline*1000)
+        stage = 'action_failed'
+        return value
+      }
+    }
+    stage = 'session_invalid'
+    const capture = await execute(channel,deadline,view)
+    must(proposed && !failed)
+    stage = 'transport_failed'
+    await notify(capture)
+  } catch (error) {
+    if (error === closed) {
+      await notify({closed:true}).catch(()=>{})
+      return
+    }
+    const packet = {failure:failed || stage}
+    await notify(packet).catch(()=>{})
+    if (socket?.writable && !proposed) await sendLine(socket,packet).catch(()=>{})
+    process.exitCode = 1
+  } finally {
+    socket?.destroy()
+    process.stdin.pause()
+  }
+}
+
+async function run(channel,deadline,view) {
   must(view.captureMode === 'scenario')
   must(hostname()==='gw-01' && process.getuid()===966 && Object.keys(networkInterfaces()).every(k=>k==='lo'))
   const st=lstatSync('/nexora.json')
@@ -668,7 +762,9 @@ async function run() {
   await new Promise((ok,no)=>relay.once('error',no).listen(17894,'127.0.0.1',ok))
   let browser
   try {
+    channel?.stage?.('launch_failed')
     browser=await chromium.launch({headless:true,proxy:{server:'http://127.0.0.1:17894'}})
+    channel?.stage?.('session_invalid')
     let storageState = '/nexora.json'
     if (view.slot === 'staff') {
       // initStorage removes all Nexora keys when the web storage version is missing.
@@ -682,16 +778,21 @@ async function run() {
     const ctx=await browser.newContext({viewport:{width:1440,height:1080},deviceScaleFactor:1,
       acceptDownloads:false,serviceWorkers:'block',storageState,locale:'en-US'})
     const page=await ctx.newPage()
-    const result = await dynamicCapture(ctx,page,view,deadline,undefined,channel)
-    if (channel) channel.send(result)
-    else process.stdout.write(JSON.stringify(result))
+    return await dynamicCapture(ctx,page,view,deadline,undefined,channel)
   } finally {
-    if (input) input.close()
     await browser?.close()
     relay.close()
   }
 }
-if (process.argv[1] === '/kit/browser.mjs') run().catch(() => {
-  if (process.argv[2] === '--interactive') process.stdin.destroy()
-  process.exitCode = 1
-})
+
+if (process.argv[1] === '/kit/browser.mjs') {
+  if (process.argv[2] === '--interactive') await runDirect(run)
+  else {
+    try {
+      const {deadline,view} = JSON.parse(readFileSync(0,'utf8'))
+      process.stdout.write(JSON.stringify(await run(null,deadline,view)))
+    } catch {
+      process.exitCode = 1
+    }
+  }
+}

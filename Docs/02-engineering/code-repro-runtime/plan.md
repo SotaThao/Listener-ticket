@@ -1,6 +1,6 @@
 # GĐ2 · Từ yêu cầu Telegram đến ticket GitHub
 
-**v1.0.35 · 18/12/2026 19:57 ICT · AlexChu · Assistant điều tra theo yêu cầu và bằng chứng**
+**v1.0.36 · 18/12/2026 21:01 ICT · AlexChu · Assistant thao tác trực tiếp qua Playwright**
 
 [Master](../../00-master/code-repro-runtime-noissue_master_261204_v1.0.0.md) · [Product](../../01-product/code-repro-runtime-noissue_product_261204_v1.0.0.md) · [Engineering](../code-repro-runtime-noissue_engineering_261213_v1.0.0.md) · [QA](../../03-qa/code-repro-runtime-noissue_qa_261213_v1.0.0.md) · [Tasks](../../04-tasks/code-repro-runtime-noissue_tasks_261213_v1.0.0.md)
 
@@ -80,10 +80,12 @@ flowchart TD
     F -->|Hợp lệ| E{"Assistant chọn bước tiếp"}
     E -->|Cần ngữ cảnh| I["Đọc yêu cầu, tài liệu và kỹ năng"]
     E -->|Cần kiểm mã| J["Tra cứu nguồn đã ghim"]
-    E -->|Cần quan sát| K["Mở, thao tác hoặc mở lại trình duyệt"]
+    E -->|Cần quan sát| K["Mở hoặc mở lại phiên theo vai và màn hình được cấp"]
+    K -->|Mở thành công| V["Assistant trao đổi trực tiếp với Playwright"]
     I --> E
     J --> E
-    K --> E
+    K -->|Mở thất bại| E
+    V -->|Ảnh và điều khiển hoặc báo lỗi| E
     E -->|Không thể xác minh| H
     E -->|Đủ căn cứ| S["Chốt kết quả và ảnh nếu có"]
     S --> M{"Listener đủ quyền, đúng issue và có thay đổi?"}
@@ -110,7 +112,7 @@ Giữ mẫu `bug.md`, `task.md` và `feedback.md`. Trình bày một cột trên
 |---|---|---|
 | `rules_intake.py`, `rules_creation_flow.py`, `scenario_plans.py` | Quyết định GĐ1, nguồn tin và phiên bản | Cấp mã hồ sơ gắn với quyết định GĐ1, phạm vi và phiên bản. |
 | `code_repro.py`, `code_tools.py`, `bug_planner.py`, `gd2_worker.py` | Knowledge, CodeGraph, Git, kiểm SHA và ngân sách | Nối lựa chọn QA với tra cứu và bộ sinh ca của Harness. Bỏ điều kiện phải chọn được ca có sẵn trong `_options` trên đường mới. |
-| `deploy/gd2/grant.py`, `listener/editor/capture.mjs`, `scenario_drill.py` | Kiểm quyền, trình duyệt cách ly, mốc chụp, đối chứng | Tách quyền truy cập khỏi kịch bản. Cung cấp thao tác dùng chung và trả quan sát sau từng bước. D2 là ca hồi quy. |
+| `gd2_cases.py`, `gd2_session.py`, `listener/editor/browser.mjs` | Agent Loop, kiểm quyền, trình duyệt cách ly và kho bằng chứng | Giữ Agent Loop trong `gd2_cases.py`. Bỏ `gd2_browser.py`. Tách đường gửi lệnh và nhận ảnh khỏi đường kiểm phiên và chốt bằng chứng. |
 | `runtime_evidence.py`, `gd2_publish.py`, `gd2_section.py`, `listener/editor/` | Kho ảnh, phiên ghi và đọc lại riêng, chống gửi trùng | Gắn phần tái hiện của đúng phiên bản với các bước và ảnh đã xác thực. |
 | `admin_journey.py` | Nhật ký lượt và Theo dõi batch | Hiển thị được bằng chứng gọi skill, công cụ, kết quả và lý do dừng. |
 
@@ -135,13 +137,19 @@ Gói triển khai chứa đoạn nghiệp vụ giữa hai mốc `gd2-business` t
 
 **Trạng thái và loại ticket là hai thông tin khác nhau.** `NEED_INFO` để GĐ1 hỏi phần thiếu, `MEDIA_ONLY` chờ nội dung, `HOLD` giữ chờ, `CHAT` theo quy tắc hội thoại. `ANALYZE`, `STATUS`, `APPEND_CLOSED`, `LIFECYCLE_QUESTION` và `RELATED` giữ xử lý của GĐ1, kể cả khi chế độ hiện tại đang chặn. Không tự mở lại issue. Chỉ gọi công cụ sau khi có quyết định đủ điều kiện. Lệnh `/question` theo R1. Với câu hỏi tự nhiên, dùng quyết định cuối của GĐ1 theo I1 và R8.
 
-**Công cụ trong Agent Loop.** Assistant nhận một phiên gắn với đúng ticket. Python chuyển lệnh cho công cụ đã đăng ký, kiểm quyền, thời hạn và biên nhận. Assistant dùng TG-34 và Markdown để quyết định bước tiếp theo. Không áp số lượt đọc, số lần mở trình duyệt hay thứ tự giữa các công cụ.
+**Công cụ trong Agent Loop.** Assistant nhận một phiên gắn với đúng ticket. Worker kết nối chín công cụ đã đăng ký. Hạ tầng kiểm quyền, thời hạn và biên nhận. Assistant dùng TG-34 và Markdown để quyết định bước tiếp theo. Không áp số lượt đọc, số lần mở trình duyệt hay thứ tự giữa các công cụ.
 
 | Mục đích | Công cụ |
 |---|---|
 | Đọc yêu cầu, ảnh và tài liệu | `read_ticket`, `list_guidance`, `read_guidance` |
 | Định vị phân hệ, tìm và kiểm nguồn | `find_modules`, `codegraph`, `search_code`, `code_repro` |
 | Thao tác trên Webapp và chốt kết quả | `playwright`, `finish` |
+
+**Đường điều khiển Playwright.** Khi Assistant gọi `open`, worker kiểm phiên bản yêu cầu. Dịch vụ `gd2play` xác thực worker, kiểm quyền và đích, rồi mở trình duyệt cách ly. Đầu nối của Agent Loop trao đổi trực tiếp với `browser.mjs` qua socket riêng của phiên. Playwright trả ảnh PNG đầu tiên cùng trạng thái điều khiển. Sau đó, Agent gửi từng lệnh và nhận phản hồi qua cùng kênh. Tiến trình giám sát chỉ kiểm hiệu lực phiên trước mỗi bước, không chuyển tiếp lệnh, danh sách điều khiển hay ảnh trung gian.
+
+**Đường lưu bằng chứng.** Khi Assistant gọi `conclude`, Playwright gửi cùng một đề nghị chốt cho worker và tiến trình giám sát. Worker lưu thông tin lượt rồi yêu cầu chốt qua kênh riêng đã xác thực. Chỉ khi đề nghị khớp và quyền còn hiệu lực, tiến trình giám sát mới nhận cặp ảnh từ Playwright và chuyển cho `gd2store` lưu một lần. Kênh thao tác không nhận lệnh `commit`. Quyền chuẩn bị dữ liệu QA của chủ cửa hàng và quyền công bố trên issue gốc vẫn tách riêng.
+
+**Khi phiên lỗi.** Kiểm bước dừng và mã lỗi từ trình duyệt. Nhật ký không chứa URL, nội dung trang, ảnh, thông tin đăng nhập hay thông báo lỗi thô. Nếu tiến trình thoát trước khi trả mã, chỉ ghi nhận mất kết nối. Không suy ra người dùng bị đăng xuất, Bug đã xảy ra hay đã hết lỗi từ sự kiện này.
 
 **Chuyển công cụ.** Assistant có thể tra nhiều đoạn mã khi đang xem giao diện, đổi truy vấn, đọc lại tài liệu và mở lại phiên nếu cần. Nếu gặp lỗi trình duyệt trước khi kết luận, Assistant có thể chọn lại lệnh `open` trong phạm vi còn hiệu lực. Lần mở mới không kế thừa điều khiển, mốc ảnh hoặc bằng chứng của phiên trước. Khi đưa căn cứ mã vào kết quả giao diện, Assistant dùng trường `source` ở `open` hoặc `conclude` cho đúng phân hệ đang kiểm.
 
@@ -237,6 +245,8 @@ Chọn bốn tin cùng chức năng như bảng đầu plan, gồm một Bug ngo
 |---|---|
 | Bug chưa có mẫu, đủ quyền | Assistant chọn kỹ năng, tra tài liệu và thử trực tiếp. Khi đủ đối chứng, chốt cặp ảnh nguyên bản và kết luận trên đúng issue gốc. |
 | Đổi thứ tự và lặp công cụ | Kiểm hơn 64 lời gọi hợp lệ trong thời hạn, đọc hơn 6 tài liệu, tra ít nhất 3 truy vấn sau khi mở Playwright rồi mở lại. Không dừng vì số lượt hoặc thứ tự. |
+| Mở phiên trực tiếp | Cấm nạp `gd2_browser.py` khi thử worker và cả hai dịch vụ. Lệnh, ảnh và điều khiển đi giữa worker và Playwright. Nhật ký chỉ có mã chẩn đoán được phép. |
+| Chốt sai kênh hoặc sai phiên | Không lưu cặp ảnh khi lệnh chốt đến từ kênh thao tác, đề nghị bị thay đổi hoặc quyền đã hết hạn. Kiểm lại biên nhận sau khi chốt thành công. |
 | Phiên bị ngắt trước khi chốt | Assistant có thể mở lại, lấy điều khiển và mốc ảnh mới. Không ghép ảnh hai phiên. Đủ căn cứ mới kết luận. |
 | Gọi sai hoặc phát lại | Từ chối sai đích, chỉ dẫn trái quyền hoặc sai phiên bản. Khi đã có biên nhận, chỉ đối soát, không ghi lại. |
 | Hồi quy POS và đối chứng phủ định | Chạy lại D2 trong môi trường thử. Với ca không có lỗi, đủ điều kiện và đối chứng thì ghi chưa tái hiện trong lượt này. Thiếu dữ liệu phân biệt thì ghi chưa xác minh. |
@@ -254,17 +264,20 @@ Chọn bốn tin cùng chức năng như bảng đầu plan, gồm một Bug ngo
 
 ### Related Documents
 
+[Quy tắc TG-34](../../01-product/telegram-triage-noissue_business_261015_v1.0.0.md#tg-34--kiểm-mã-và-xử-lý-ticket-theo-phân-loại-gđ1) · [PR #77](https://github.com/SotaThao/Listener-ticket/pull/77)
+
 [Master](../../00-master/code-repro-runtime-noissue_master_261204_v1.0.0.md) · [Product](../../01-product/code-repro-runtime-noissue_product_261204_v1.0.0.md) · [Engineering](../code-repro-runtime-noissue_engineering_261213_v1.0.0.md) · [QA](../../03-qa/code-repro-runtime-noissue_qa_261213_v1.0.0.md) · [Tasks](../../04-tasks/code-repro-runtime-noissue_tasks_261213_v1.0.0.md)
 
 [Danh mục tra cứu](../../04-tasks/code-repro-runtime-noissue_webapp-coverage_261214_v1.0.0.md) · [Bản lưu v1.0.20 gồm hồ sơ T1, T2, mẫu POS, review và quyết định trước đó](../../../.agent-tasks/evidence/gd2-service-supervisor-gw-01-20261215/handoff/Docs/02-engineering/code-repro-runtime/plan.md). Bản lưu nằm trong gói bàn giao trên `gw-01` và workspace. Giữ mã `noissue` cho đến khi có issue triển khai được xác nhận.
 
 <details>
-<summary>Lịch sử thay đổi · 1.0.0 đến 1.0.35</summary>
+<summary>Lịch sử thay đổi · 1.0.0 đến 1.0.36</summary>
 
 ### Changelog
 
 | Phiên bản | Ngày | Giờ Việt Nam | Người soạn | Nội dung |
 |---|---|---|---|---|
+| v1.0.36 | 18/12/2026 | 21:01 | AlexChu | Giữ Agent Loop, kết nối trực tiếp với Playwright và chốt ảnh qua kênh riêng. Bổ sung kiểm tra khi phiên lỗi hoặc đề nghị chốt không khớp. |
 | v1.0.35 | 18/12/2026 | 19:57 | AlexChu | Assistant chủ động chọn và đổi công cụ, mở lại trình duyệt và chốt một kết quả cho mỗi phiên bản. |
 | v1.0.34 | 18/12/2026 | 00:05 | AlexChu | Giao đường dẫn cho Assistant gọi read_ticket và ghi nhật ký từng phiên bản. |
 | v1.0.33 | 17/12/2026 | 22:18 | AlexChu | Bàn giao thư mục riêng của từng ticket và dùng ảnh Telegram xác định màn hình. |

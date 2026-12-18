@@ -5,7 +5,7 @@ import os
 import re
 import secrets
 
-from . import gd2_browser, gd2_assessment, gd2_intake, gd2_toolbox
+from . import gd2_session, gd2_assessment, gd2_intake, gd2_toolbox
 from .published_evidence import digest
 from .scenario_enrichment import _require
 from .scenario_plans import _digest
@@ -186,7 +186,7 @@ def fresh(worker, conn, row, policy):
                 return False
         if invocation.get("view"):
             if (not worker.toolbox.may_observe(bound["intent"]) or policy is None
-                    or invocation.get("policy") != gd2_browser.digest(policy)):
+                    or invocation.get("policy") != gd2_session.digest(policy)):
                 return False
             view = {k: v for k, v in invocation["view"].items() if k != "module"}
             if view["action"] == "scenario":
@@ -195,9 +195,9 @@ def fresh(worker, conn, row, policy):
                         or view["module"] != invocation["module"]["id"]):
                     return False
                 try:
-                    gd2_browser.validate(view, policy["dynamic"])
+                    gd2_session.validate(view, policy["dynamic"])
                     if view["write"] != "none":
-                        gd2_browser.original_request(conn, row["topic_id"], bound["revision"], view, ref)
+                        gd2_session.original_request(conn, row["topic_id"], bound["revision"], view, ref)
                 except (KeyError, TypeError, ValueError):
                     return False
             elif view not in worker._options(policy):
@@ -604,13 +604,13 @@ def plan(worker, conn, row, policy):
                 _require(available and worker._policy() == available
                          and available["start"] <= worker.clock() < available["end"], "view_not_granted")
                 if op == "open":
-                    gd2_browser.validate(args, available["dynamic"])
+                    gd2_session.validate(args, available["dynamic"])
                     reservation = worker._reserve(row, available, args)
                     _require(reservation, "capture_unavailable")
                     ident, base = reservation[:2]
                 try:
                     if op == "open":
-                        browser = gd2_browser.LiveBrowser(base)
+                        browser = gd2_session.LiveBrowser(base)
                         return browser.start()
                     _require(browser is not None, "open_required")
                     return browser.step(dict(args, op=op))
@@ -630,9 +630,9 @@ def plan(worker, conn, row, policy):
                     _require(browser is None and not worker._hourly_full() and
                              not worker._budget_used(available), "capture_unavailable")
                 if receipt["view"]["write"] != "none":
-                    gd2_browser.original_request(conn, row["topic_id"], binding["revision"],
+                    gd2_session.original_request(conn, row["topic_id"], binding["revision"],
                                                  receipt["view"], binding["case_ref"])
-                receipt["policy"] = gd2_browser.digest(available)
+                receipt["policy"] = gd2_session.digest(available)
                 # Bind the exact actor log to its original reservation atomically.
                 # A crash can leave either a read-only session or a recoverable pair,
                 # never a plan that can be executed as a new browser script.
@@ -748,11 +748,11 @@ def plan(worker, conn, row, policy):
             if selected["view"]:
                 if selected["view"].get("write", "none") != "none":
                     try:
-                        gd2_browser.original_request(conn, row["topic_id"], binding["revision"],
+                        gd2_session.original_request(conn, row["topic_id"], binding["revision"],
                                                       selected["view"], binding["case_ref"])
                     except (KeyError, TypeError, ValueError):
                         return dict(blocked="qa_write_not_authorized")
-                selected["policy"] = gd2_browser.digest(available)
+                selected["policy"] = gd2_session.digest(available)
             checkpoint(dict(selected, started_at=started))
             policy = available if selected["view"] else None
 

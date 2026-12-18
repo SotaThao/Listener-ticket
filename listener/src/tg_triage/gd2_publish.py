@@ -9,7 +9,7 @@ import secrets
 import stat
 import time
 
-from . import gd2_browser, editor_receipts as e
+from . import gd2_session, editor_receipts as e
 from .editor_live import NAMES, UID, _pinned, sandbox_argv
 from .editor_supervisor import UserUnits
 from .gd2_section import END, START, insert_section, split_section
@@ -268,13 +268,13 @@ class Publisher:
             _links(_assets(row), receipt["files"])
             return receipt
         # gd2store owns the private vault. Never read a filesystem path supplied by a job.
-        stored = exchange("gd2store", gd2_browser.upload_read(policy, ticket, self.clock()))
-        measured = (gd2_browser.measure(action, stored["sample"]) if plan["action"] == "scenario"
+        stored = exchange("gd2store", gd2_session.upload_read(policy, ticket, self.clock()))
+        measured = (gd2_session.measure(action, stored["sample"]) if plan["action"] == "scenario"
                     else measure_list(dict(role="owner", action=plan["action"]), stored["sample"]))
         extra = {}
         intent = json.loads(row["intake"] or "{}").get("intent", "bug")
         if intent == "bug":
-            e.need(gd2_browser.bug_verdict(action, measured) == row["verdict"])
+            e.need(gd2_session.bug_verdict(action, measured) == row["verdict"])
         else:
             e.need(intent in ("task", "feedback") and "verdict" not in result
                    and measured == {"visible": "OBSERVED", "hidden": "NOT_OBSERVED"}[result["observation"]])

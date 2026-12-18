@@ -1,5 +1,5 @@
 """Legacy import surface. Interactive browser sessions do not use script schemas."""
-from .gd2_browser import (
+from .gd2_session import (
     CATEGORY, TAGS, FIELDS, auto_name, bug_verdict, is_staff_module, label, measure,
     original_request, preparation_routes, requested, routes, staff_routes, validate, view, writable,
 )

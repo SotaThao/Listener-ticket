@@ -18,7 +18,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import gd2_browser, gd2_cases, gd2_intake, gd2_runbook, gd2_toolbox
+from . import gd2_session, gd2_cases, gd2_intake, gd2_runbook, gd2_toolbox
 from .bug_planner import plan_bug
 from .code_repro_store import V1_READY, utc_timestamp
 from .config import ConfigError, parse_gd2
@@ -193,7 +193,7 @@ class Gd2Store:
         changed = self.db.execute("""UPDATE gd2_jobs SET uploads=? WHERE repo=? AND issue_number=?
             AND state='captured' AND result=? AND uploads IS ?""",
             (receipt, row["repo"], row["issue_number"], row["result"], previous)).rowcount
-        gd2_browser.need(changed == 1)
+        gd2_session.need(changed == 1)
 
     def reserve_edit(self, row, digest):
         changed = self.db.execute("""UPDATE gd2_jobs SET edit_sha=? WHERE repo=? AND issue_number=?
@@ -201,7 +201,7 @@ class Gd2Store:
                 (state='planned' AND uploads IS NULL AND verdict IS NULL AND result=? AND plan=? AND intake=?))
             AND edit_sha IS NULL""", (digest, row["repo"], row["issue_number"], row["state"], row["uploads"],
                                        row["result"], row["plan"], row["intake"])).rowcount
-        gd2_browser.need(changed == 1)
+        gd2_session.need(changed == 1)
 
     def clear_edit(self, row, digest):
         self.db.execute("""UPDATE gd2_jobs SET edit_sha=NULL WHERE repo=? AND issue_number=?
@@ -426,7 +426,7 @@ class Gd2Worker:
                                or os.environ.get("TG_GD2_REFERENCE_READS") != "1"):
             raise ConfigError("gd2 codex loop requires verified assets and explicit consent")
         self.session_factory = session_factory or (lambda conn, row: live_session(config, conn, row))
-        self.exchange = exchange or gd2_browser.exchange
+        self.exchange = exchange or gd2_session.exchange
         self.clock, self.sleep = clock, sleep
         self.store = None
         self.publisher = None
@@ -438,7 +438,7 @@ class Gd2Worker:
 
     def _policy(self):
         policy = json.loads(Path(self.cfg.policy_path).read_bytes())
-        gd2_browser.need(type(policy) is dict and re.fullmatch(r"[0-9a-f]{32}", str(policy.get("approval"))))
+        gd2_session.need(type(policy) is dict and re.fullmatch(r"[0-9a-f]{32}", str(policy.get("approval"))))
         return policy
 
     def _options(self, policy):
@@ -460,7 +460,7 @@ class Gd2Worker:
                     known = {r[0] for r in self.store.db.execute("SELECT issue_number FROM gd2_jobs WHERE repo=?", (repo,))}
                     for found in candidates(conn, repo, known=known, policy=policy,
                                             telegram=self.config.telegram):
-                        intake = dict(approval=policy["approval"], policy=gd2_browser.digest(policy),
+                        intake = dict(approval=policy["approval"], policy=gd2_session.digest(policy),
                                       binding_digest=found["binding_digest"], hints=module_hints(found["result"]))
                         self.store.enqueue(repo, found["issue_number"], found["topic_id"], now, intake=intake)
             except sqlite3.Error as exc:
@@ -505,7 +505,7 @@ class Gd2Worker:
         head = current[0]
         plan = json.loads(row["plan"] or "{}")
         return bool(bound.get("approval") == policy["approval"]
-                    and bound.get("policy") == gd2_browser.digest(policy)
+                    and bound.get("policy") == gd2_session.digest(policy)
                     and head["binding_digest"] == bound.get("binding_digest")
                     and (not plan or (plan.get("binding_digest") == head["binding_digest"]
                          and any(all(opt[k] == plan[k] for k in ("action", *_KEYS))
@@ -566,7 +566,7 @@ class Gd2Worker:
                                plan=json.dumps(plan, sort_keys=True), result=result)
             row = self.store.get(repo, number)
         if self.toolbox and policy is None:
-            gd2_browser.need(row["state"] == "planned")
+            gd2_session.need(row["state"] == "planned")
             return gd2_cases.publish(self, conn, row, limit)
         if row["state"] == "planned":
             if not self._fresh(conn, row, policy):
@@ -658,7 +658,7 @@ class Gd2Worker:
         if self._budget_used(policy) or self._hourly_full():
             return None
         def make(claims):
-            return dict(approval=policy["approval"], policy=gd2_browser.digest(policy),
+            return dict(approval=policy["approval"], policy=gd2_session.digest(policy),
                         job=_digest([policy["approval"], row["repo"], row["issue_number"], claims]),
                         run=secrets.token_hex(16), action=action, kind="gd2",
                         deadline=min(int(self.clock()) + 240, policy["end"]))
@@ -672,7 +672,7 @@ class Gd2Worker:
         if action.get("live"):
             # A sealed live receipt is never an executable plan. After a disconnect
             # only read the exact pair back, even if the worker has retry budget left.
-            gd2_browser.need(prior is not None and prior["action"] == action)
+            gd2_session.need(prior is not None and prior["action"] == action)
             ticket = prior
             journal = CaptureRun(self.store.db, self.store.path, ident, row, ticket)
             if browser is None:
@@ -681,7 +681,7 @@ class Gd2Worker:
                 return
             request = journal.capture()
         elif prior is not None:
-            gd2_browser.need(prior["action"] == action)
+            gd2_session.need(prior["action"] == action)
             journal = CaptureRun(self.store.db, self.store.path, ident, row, prior)
             if self._readback(row, ident, prior, journal):
                 return  # An earlier start already stored its pair: never take a second one.
@@ -700,8 +700,8 @@ class Gd2Worker:
                 capture = (browser.commit(ticket) if browser is not None
                            else self.exchange("gd2play", dict(op="capture", ticket=ticket)))
                 call.error = "invalid_response"
-                gd2_browser.need(capture["status"] == "CAPTURED")
-                call.result["files_digest"] = gd2_browser.digest(capture["files"])
+                gd2_session.need(capture["status"] == "CAPTURED")
+                call.result["files_digest"] = gd2_session.digest(capture["files"])
             self._store_pair(row, ident, ticket, journal)
         except Exception:
             # A client timeout does not stop the actor: it may still store the pair for this very job.
@@ -719,11 +719,11 @@ class Gd2Worker:
         with journal.read(recovery=recovery) as call:
             request = dict(op="read", ticket=ticket)
             if recovery and ticket["action"]["action"] == "scenario" and self.clock() >= ticket["deadline"]:
-                request = gd2_browser.upload_read(self._policy(), ticket, self.clock())
+                request = gd2_session.upload_read(self._policy(), ticket, self.clock())
             stored = self.exchange("gd2store", request)
             call.error = "invalid_pair"
             verdict, out = self._verify_pair(ticket, stored, journal.expected_digest)
-            outcome = {"verdict": gd2_browser.bug_verdict(ticket["action"], verdict)}
+            outcome = {"verdict": gd2_session.bug_verdict(ticket["action"], verdict)}
             if json.loads(row["intake"] or "{}").get("intent", "bug") != "bug":
                 outcome = {"observation": "visible" if verdict == "OBSERVED" else "hidden"}
             call.verified(files=out, **outcome)
@@ -740,25 +740,25 @@ class Gd2Worker:
     @staticmethod
     def _verify_pair(ticket, stored, expect):
         files = stored["files"]
-        gd2_browser.need(set(files) == set(NAMES) and (expect is None or gd2_browser.digest(files) == expect))
+        gd2_session.need(set(files) == set(NAMES) and (expect is None or gd2_session.digest(files) == expect))
         action = ticket["action"]
-        verdict = (gd2_browser.measure(action, stored["sample"]) if action["action"] == "scenario"
+        verdict = (gd2_session.measure(action, stored["sample"]) if action["action"] == "scenario"
                    else measure_list(dict(role="owner", action=action["action"]), stored["sample"]))
-        gd2_browser.need(verdict in ("OBSERVED", "NOT_OBSERVED"))
+        gd2_session.need(verdict in ("OBSERVED", "NOT_OBSERVED"))
         raw = {}
         for name in NAMES:
             data = base64.b64decode(stored["frames"][name], validate=True)
-            gd2_browser.need(data.startswith(_PNG) and hashlib.sha256(data).hexdigest() == files[name]["sha256"])
-            gd2_browser.need(type(files[name]["size"]) is int and files[name]["size"] == len(data))
+            gd2_session.need(data.startswith(_PNG) and hashlib.sha256(data).hexdigest() == files[name]["sha256"])
+            gd2_session.need(type(files[name]["size"]) is int and files[name]["size"] == len(data))
             raw[name] = data
         viewport = any("format" in f for f in files.values())
         if viewport:
             from . import bug_vault
-            gd2_browser.need(bug_vault.viewport_pair(files))
+            gd2_session.need(bug_vault.viewport_pair(files))
             bug_vault.validate(raw, files)
         else:
-            gd2_browser.need(raw[NAMES[0]] != raw[NAMES[1]])
-        out = {n: dict(path=str(gd2_browser.VAULT / ticket["run"] / n), sha256=files[n]["sha256"],
+            gd2_session.need(raw[NAMES[0]] != raw[NAMES[1]])
+        out = {n: dict(path=str(gd2_session.VAULT / ticket["run"] / n), sha256=files[n]["sha256"],
                        size=files[n]["size"]) for n in NAMES}
         if viewport:
             for name in NAMES:

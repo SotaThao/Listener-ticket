@@ -209,7 +209,7 @@ def _reference_turn(classifier, session, box, case, context, request, state, che
 
 def _scenarios(session, modules, grant, reports):
     """Intersect the root-owned route set with Knowledge at the current pin."""
-    from .gd2_browser import routes, staff_routes, preparation_routes
+    from .gd2_session import routes, staff_routes, preparation_routes
     if not session.webapp_catalog:
         return []
     has_staff = isinstance(grant.get("staff"), dict)
@@ -259,7 +259,7 @@ def _scenario_request(classifier, system, packet, check):
 
 
 def _chosen_scenario(request, module, grant, options, records, ref):
-    from . import gd2_browser as qa
+    from . import gd2_session as qa
     action = dict(action="scenario", module=module["id"], **{k: request[k] for k in qa.FIELDS})
     matched = [o for o in options if o["module"] == request["module"] and action["route"] in o["routes"]]
     _require(len(matched) == 1, "invalid_scenario")
@@ -1014,7 +1014,7 @@ def render(plan, intent, *, observation=None, links=None):
     rows = [START, "## GĐ2 · Phân tích " + title, ""]
     if plan.get("action") == "scenario":
         from .gd2_runbook import description
-        from .gd2_browser import is_staff_module, label
+        from .gd2_session import is_staff_module, label
         _require(intent != "bug" and observation in ("visible", "hidden"))
         rows += [""] + description(plan, observation == "visible")
         if intent == "task" or plan["context"] == "feature_request":

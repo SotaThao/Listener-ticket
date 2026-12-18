@@ -810,9 +810,9 @@ def checks(layout):
     yield "Listener and Admin cannot access browser state", lambda: check_listener_mask(layout)
     yield "AppArmor state", aa_status
     yield "system Node", lambda: run(NODE, "--version")
-    yield "main venv readable by play", lambda: as_user("gd2play", PYTHON, "-IB", "-c", "import tg_triage.gd2_browser")
+    yield "main venv readable by play", lambda: as_user("gd2play", PYTHON, "-IB", "-c", "import tg_triage.gd2_session")
     yield "vault actor with Pillow and capture_sha", lambda: as_user(
-        "gd2store", PYTHON, "-IB", "-c", "from tg_triage import bug_vault; from tg_triage.gd2_browser import upload_read")
+        "gd2store", PYTHON, "-IB", "-c", "from tg_triage import bug_vault; from tg_triage.gd2_session import upload_read")
     yield "Codex socket", check_codex
     yield "linger and user bus", check_bus
     yield "directory permissions, ancestors and tmpfs", lambda: check_directories(layout)
