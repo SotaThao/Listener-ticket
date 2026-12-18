@@ -62,6 +62,8 @@ class TurnResult:
     infra: bool = False
     decisions: list[assistant_contract.GroupDecision] | None = None
     violations: list[assistant_contract.Violation] | None = None
+    docs_context: assistant_contract.GuardContext | None = None
+    requested_states: tuple[str, ...] = ()
 
 
 # Public decide prefix API (see the #3018 integration fence).
@@ -249,6 +251,7 @@ def run_turn(*, sources_payload: list[dict], images: Mapping[str, str] | None,
     deadline = started + min(180, max(0, deadline_s))
     result = TurnResult('failed')
     deciding = guard_ctx is not None
+    docs_only = deciding and assistant_contract.docs_only_enabled()
     core_mode = deciding and core_pack is not None
     # Allow one extra tool round for the structured lookup exhaustion result.
     max_rounds = 10 + (toolbox.max_rule_lookups + 1 if core_mode else 0)
@@ -519,8 +522,9 @@ def run_turn(*, sources_payload: list[dict], images: Mapping[str, str] | None,
                 continue
             content = router_proposal_content(reply.content)
             if deciding:
+                context = _decision_context(guard_ctx, tickets)
                 decisions, violations = assistant_contract.parse(
-                    content, batch=batch, ctx=_decision_context(guard_ctx, tickets))
+                    content, batch=batch, ctx=context, model_only=docs_only)
                 blocking = [v for v in violations if v.blocking]
                 if original is not None:
                     if (violations or not assistant_contract.grounded_bug(
@@ -541,7 +545,9 @@ def run_turn(*, sources_payload: list[dict], images: Mapping[str, str] | None,
                         budget_failure(breaker)
                         break
                     capture(reply)
-                    if not repair_used and not violations:
+                    if docs_only:
+                        result.docs_context = context
+                    elif not repair_used and not violations:
                         hint = assistant_contract.clarification_hint(decisions, batch)
                         if hint:
                             # Share the one repair slot and the same provider, budget and source packet.

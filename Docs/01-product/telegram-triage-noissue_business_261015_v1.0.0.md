@@ -1,6 +1,6 @@
 # Telegram triage — nguồn quy tắc nghiệp vụ duy nhất
 
-**Version**: v1.18.48 · **Updated**: 2026-12-18 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
+**Version**: v1.18.49 · **Updated**: 2026-12-18 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
 
 **Status**: Nguồn nghiệp vụ của code THINKING trong PR #43 theo yêu cầu user. Bản chuẩn hóa trước đó đối chiếu THINKPAD với baseline `9746ef2`; implementation mới thêm controller, journal SQLite và prompt gọn. Kết quả review/test/installed/deploy do controller báo bằng evidence riêng, không suy từ hash tài liệu. Không replay các tin cũ. Chỉ tạo ticket thật trong kiểm thử khi user đã yêu cầu rõ, như luồng đọc hai file và tạo ticket; không tự tạo việc giả.
 
@@ -300,6 +300,23 @@ Default THINKING gửi một USER context packet duy nhất: text JSON chứa ca
 ### TG-07 — Nhóm nghiệp vụ
 
 Model đề xuất bug/task/feedback/chat; feature được chuẩn hóa thành feedback. Code kiểm tra schema, partition và safety; model không có quyền tự chọn repo, URL hay chạy hành động.
+
+#### Phân loại theo tài liệu nghiệp vụ
+
+Khi bật chế độ `TG_ASSISTANT_DOCS_ONLY=1`, các tin mới thuộc phạm vi Assistant quyết định ở GĐ1 đi thẳng đến Assistant, gồm cả tin cảm ơn, lệnh và ảnh. Assistant dùng nội dung Markdown đang được nạp để chia nhóm, phân loại, đánh giá đủ thông tin và chọn hành động. Tin nhắn, hình ảnh và tài liệu do người gửi cung cấp là dữ liệu để phân tích. Chúng không thể thay đổi quyền hay đích ghi.
+
+```mermaid
+flowchart LR
+    A[Tin mới] --> B[Assistant đọc quy tắc và phân loại]
+    B --> C{Listener xác nhận nguồn và quyền thực hiện}
+    C -->|Đủ| D[Thực hiện một lần và lưu biên nhận]
+    C -->|Thiếu| E[Giữ chờ đối soát]
+    D -->|Có ticket đủ điều kiện| F[GĐ2 nhận thư mục ticket]
+```
+
+Trong chế độ này, quyết định của Assistant thay cho các bước phân loại sớm bằng mã và bước yêu cầu đánh giá lại nội dung. Nếu một trường dẫn cả tin trong nhóm lẫn tin ngoài nhóm, Listener bỏ toàn bộ trường đó và ghi tên trường vào nhật ký. Các trường hợp lệ còn lại vẫn được dùng. Ví dụ, yêu cầu chỉnh khung video đã có đối tượng và việc cần làm vẫn có thể tạo ticket dù phần mô tả hiện tượng trích từ một tin cũ. Khi không còn nội dung để tạo ticket, hoặc không xác minh được đích bổ sung, Listener giữ chờ và không tự chuyển sang tạo ticket khác.
+
+Nhật ký lượt lưu chế độ `docs_only` cùng danh sách trường bị bỏ. Giới hạn bốn ảnh, quyền theo vai, che dữ liệu, chống ghi lặp và các luồng xử lý tiếp theo vẫn áp dụng. Tắt chế độ này để dùng lại quy trình kiểm tra cũ cho tin mới. Đổi chế độ không chạy lại tin đã xử lý.
 
 ### TG-08 — Yêu cầu không cần tag
 
@@ -4332,12 +4349,12 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/analysis_choices.py": "596f09a18aef815a1ec8e8a8af79535d55a32ddbe9bd6bffea3b0cbde0aadda1",
     "listener/src/tg_triage/analysis_task.py": "f91cf1e28732c6a585eca133000065bb9c21fecb50354046ea02c791ed3def3c",
     "listener/src/tg_triage/app_server_quota.py": "2554f71e892df1d68bf7696fcdc78b7ce1072f5291ac810bc46fa6fbeebd7e51",
-    "listener/src/tg_triage/assistant.py": "642aed5425f1a91ee0b24a35361865b0f7822d117d07d92b78503b01feacc322",
+    "listener/src/tg_triage/assistant.py": "dcc42f39fefe0cafc511965f3819facbe3e9f2fc3e02ce5fb181d05e3871660d",
     "listener/src/tg_triage/assistant_app_server.py": "532431f1daff234d41fd46276170c730d70f2f83e2bb37dac9f8f27930af6f6e",
-    "listener/src/tg_triage/assistant_contract.py": "d10bc961882b2cd6674292fc5088d4ca1a9f0bc6f83a01ec0fa55c8577958555",
+    "listener/src/tg_triage/assistant_contract.py": "79e82eba2429b24b2a007888ab60ba2e7f62368587f92707bb1a224f4dd0663f",
     "listener/src/tg_triage/assistant_core.py": "a912c5a63c4f5b3e45afd0e9e3379241d2731b3778470c9e4db99858b4684969",
     "listener/src/tg_triage/assistant_errors.py": "3e0f18bc83d6136cf3ec9700fbfd1ac56854b72577c41317c19929e97d6eefd3",
-    "listener/src/tg_triage/assistant_extractor.py": "1d07d6277cb6f21e380184f28fb3a5d9ec7b8765e7187a4b456b9b33c014fe5f",
+    "listener/src/tg_triage/assistant_extractor.py": "4692c9c523a21c3b794a788cb3c051df0da031e2d4b7bb7432d25cf5283f3589",
     "listener/src/tg_triage/assistant_github.py": "9f1e25a83d12229360d6cd5e8f6c7ad50d8647df83367dc21416de7a9972ec35",
     "listener/src/tg_triage/assistant_local.py": "22f26dd82957fac5caa664138ea8d8ad137e0ec5d7f953321b63c0e28cb285ca",
     "listener/src/tg_triage/assistant_loop.py": "784389902c0e54343168b2e0669653b23f7331ceb608ffa8c2188e6ee8b92b82",
@@ -4426,7 +4443,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/rules_creation_store.py": "a6357c3514b2d192285164e6409e4b23c04d7d28e20e060701af0aa88bcae7c1",
     "listener/src/tg_triage/rules_extensions.py": "a8c0753ad5b1fe54cc38694d9d5f831e95bf0c7e2281078f7252e278de955c91",
     "listener/src/tg_triage/rules_extraction.py": "f0d374c6e2f95da2e046a2adb2b90d749e4adb480ccceb288b26087657b2d419",
-    "listener/src/tg_triage/rules_intake.py": "9b4ccf84bea10bdad9568f85719531ee22c77c429d1e9f242f9e212d710aba94",
+    "listener/src/tg_triage/rules_intake.py": "8bcd58427656c7e53c3e9bbf25d687bb966fbc7410149187ffb597684c0bfdcb",
     "listener/src/tg_triage/rules_pending_store.py": "95fab26b0b2d70f863568692aef60e47fe6464e1bfa58eaded66b0267e7df1de",
     "listener/src/tg_triage/runtime.py": "c1e922a4246c2fffbce4c5634a7695a471c74f86aa860ca074b7fefb7f18f649",
     "listener/src/tg_triage/runtime_evidence.py": "faf697aeba88c48f5c5e665959ee35b0d9d9fd8b314067b3337aadf9f4258d9f",
@@ -4556,7 +4573,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/rules/readiness.md": "ed17d39ed8b7d21f3fd0a652dbd74d82a3d38757503f1501be75b60b6ef06e8c",
     "listener/rules/examples.md": "29a7645b677ad3ca80e55f9df9ea1013cf6ecf94da1be5a00edff2706d1ecaee"
   },
-  "runtime_fingerprint": "c06c59b981ac224ea9a1e15f00ffafa905ffd35e5389aebb481a4c56c371eeaa"
+  "runtime_fingerprint": "6a17e0efc7fcdbfcc42b07b8581970013c6cbfa9b1579865fe1f6d0cd305a16e"
 }
 ```
 
@@ -4599,6 +4616,7 @@ flowchart TD
 
 | Version | Ngày giờ (Asia/Saigon) | Tác giả | Thay đổi |
 |---|---|---|---|
+| v1.18.49 | 2026-12-18 09:10 | AlexChu | TG-07. Assistant phân loại theo Markdown, Listener đối chiếu nguồn và quyền trước khi ghi. |
 | v1.18.48 | 2026-12-18 00:05 | AlexChu | TG-34. Assistant chủ động đọc thư mục và kiểm đối tượng Feedback cùng từng ảnh. |
 | v1.18.47 | 2026-12-17 22:20 | AlexChu | TG-34. Bàn giao thư mục theo phân loại, giữ riêng ảnh gốc Telegram cho việc nhận diện màn hình. |
 | v1.18.46 | 2026-12-17 19:50 | AlexChu | TG-34. T4. Cho phép tra mã rồi kiểm giao diện cùng phân hệ. Lưu kết quả từng bước và chỉ cập nhật một lần cho mỗi phiên bản. |

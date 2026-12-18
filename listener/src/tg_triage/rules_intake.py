@@ -273,6 +273,15 @@ def early_decision_trace(snapshot, sources, *, prefilter=True, banter_context=()
     return decision, trace
 
 
+def _intake_trace(pipeline, sources, decide):
+    from .assistant_contract import docs_only_enabled
+    if decide and docs_only_enabled():
+        return None, dict(handled_by_code=False, checks=[], decided_rule=None, rule_text=None,
+                          handoff='assistant', reason='DOCS only · Assistant phân loại theo Markdown')
+    return early_decision_trace(pipeline.rules_snapshot, sources,
+        banter_context=_banter_history(pipeline, sources), chat_replies=_chat_reply_ids(pipeline, sources))
+
+
 def _decide_applies(pipeline, chat_id):
     settings = getattr(pipeline.config, 'assistant', None)
     return (getattr(settings, 'authority', None) == 'decide'
@@ -542,9 +551,7 @@ def process(pipeline, message, start, *, replay_key=None):
         anchor = _to_message(pipeline.store.get(chat,mid))
         return _complete_source_followup(pipeline, anchor, checkpoint, claim_queued=True)
     decide = _decide_applies(pipeline, message.chat_id)
-    decision, trace = early_decision_trace(pipeline.rules_snapshot, [message],
-                                          banter_context=_banter_history(pipeline, [message]),
-                                          chat_replies=_chat_reply_ids(pipeline, [message]))
+    decision, trace = _intake_trace(pipeline, [message], decide)
     if decision is not None and decision.rule == REPLY_CHAT_RULE and decide:
         selection = _pull_parents(pipeline, [message])
         if selection[1]:
@@ -1869,8 +1876,7 @@ def _process_batch(pipeline, sources, batch_id=None, *, allow_parent_pull=True, 
     early = trace = None
     pulled, reply_pulls = [], {}
     if cached is None and decide:
-        early, trace = early_decision_trace(pipeline.rules_snapshot, sources,
-            banter_context=_banter_history(pipeline, sources), chat_replies=_chat_reply_ids(pipeline, sources))
+        early, trace = _intake_trace(pipeline, sources, decide)
         if (allow_parent_pull and (early is None or early.rule == REPLY_CHAT_RULE)
                 and any(m.reply_to_id is not None for m in sources)
                 and not _parent_pull_disabled(pipeline.store, key)):
@@ -1928,7 +1934,7 @@ def _guard_reason(store, run_id):
             (run_id,)).fetchone()
     if row:
         for reason in (row['decision_rule'], row['error_class']):
-            if reason in GUARDS:
+            if reason in GUARDS or reason == 'listener_empty_issue':
                 return reason
         try:
             for group in json.loads(row['outcomes_json'] or '[]'):
@@ -1954,7 +1960,7 @@ def _decide_batch(pipeline, sources, batch_id, proofs, documents, images, contex
     import json
     import time
     from dataclasses import replace
-    from .assistant_contract import GuardContext, PHASE_DECIDE, to_plan
+    from .assistant_contract import GuardContext, PHASE_DECIDE, docs_only_enabled, to_plan
     from .assistant_extractor import batch_fingerprint, visible_recent_candidates
     from .recent_tickets import candidates
     from .rules_creation_store import deferred_message
@@ -2004,7 +2010,7 @@ def _decide_batch(pipeline, sources, batch_id, proofs, documents, images, contex
                 logged.values.update(error_class=reason, error=reason)
         return None, None, reason
     chat_id = sources[0].chat_id
-    rows = _snapshot_rule_rows(snapshot)
+    rows = _snapshot_rule_rows(snapshot, include_code_only=docs_only_enabled())
     blocks = active().blocks['group-replies.md']
     reads = {row['message_id']: row for row in documents if row.get('read_status') == 'read'}
     proofs = {mid: proof for mid, proof in proofs.items() if proof is not None}
