@@ -105,7 +105,7 @@ def _creation(conn, root, repo, snapshot, policy, initial):
     return _digest([item["intent_id"], item["plan_sha"], body, run["run_id"]]), hints
 
 
-def _basis(conn, root, plan, ops, ready):
+def _basis(conn, root, plan, ops):
     """Check fact membership against the journal and current source rows, not message commands alone."""
     facts, topic = plan["facts"], root["topic_id"]
     provenance = json.loads(root["present_sources"])
@@ -133,8 +133,7 @@ def _basis(conn, root, plan, ops, ready):
         if field in ("proposal", "problem") and (field == "proposal" or "proposal" not in provenance):
             _check((name == "capability") == feature)
         names.add(name)
-    valid = names | ({"proposal"} if "capability" in names else set())
-    _check(set(ready.get("all", [])) <= valid and ("any" not in ready or valid.intersection(ready["any"])))
+    _check(names and plan["objectives"])
     return _digest(sorted(sources.items())), "capability" in names
 
 
@@ -162,8 +161,8 @@ def verify(conn, root, config, box, policy):
     _check(initial["state"] == "READY" and initial["intent"] == intent
            and initial["decision_ref"] == _ref("decision", root["decision_id"]))
     _check(head["intent"] == intent)
-    route = box.route(head)
-    sources, feature = _basis(conn, root, initial, tg.ops_chat_id, route)
+    box.route(head)
+    sources, feature = _basis(conn, root, initial, tg.ops_chat_id)
     target = _ref("target", chat, root["case_key"], number, f"https://github.com/{repo}/issues/{number}".casefold())
     seen = set()
     for plan in plans:
@@ -354,7 +353,7 @@ def _read_inputs(path, repo, case):
     return {"TASK.md": task.split("\n\n")[1], "context/request.md": source}, images
 
 
-def note_reads(path, repo, number, plan, events):
+def note_reads(path, repo, number, plan, events, *, followup=False):
     """Record only host-controlled steps, never reporter text, image data or model arguments."""
     from .gd2_runbook import _atomic
     _private(_HOME)
@@ -366,7 +365,8 @@ def note_reads(path, repo, number, plan, events):
         _check(marker.is_file() and not marker.is_symlink()
                and marker.read_text(encoding="utf8").startswith(_task(repo, number, plan)))
         revision = plan["revision"]
-        _atomic(path / "logs" / f"assistant-v{revision}.md",
+        suffix = "-followup" if followup else ""
+        _atomic(path / "logs" / f"assistant-v{revision}{suffix}.md",
                 f"# Assistant · #{number} · v{revision}\n\n" + "".join(f"- {e}\n" for e in events))
 
 

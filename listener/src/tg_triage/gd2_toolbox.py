@@ -8,6 +8,7 @@ import stat
 from typing import NamedTuple
 
 from .config import ConfigError
+from .models import TICKET_CATEGORIES
 from .scenario_plans import _digest
 
 
@@ -19,9 +20,6 @@ class _Limits(NamedTuple):
 
 LIMITS = _Limits(queue_minutes=15, run_seconds=300, max_retries=2)
 _REQUIRED = ("decision_ref", "topic_ref", "revision", "state", "source_refs", "facts_ref", "binding_digest")
-_FACTS = {"bug": {"all": ("object", "observed")}, "task": {"all": ("object", "work")},
-          "feedback": {"any": ("problem", "proposal")}}
-_UI_INTENTS = ("bug", "task", "feedback")
 _SKILLS = "receipts/SKILLS.sha256"
 _ROLE = "listener/assistant/gd2-qa.md"
 _BUSINESS = "receipts/TG-34.md"
@@ -73,17 +71,17 @@ class Toolbox:
 
     def route(self, plan):
         intent = plan["intent"]
-        if (intent not in _FACTS or plan["state"] not in ("READY", "APPEND")
+        if (intent not in TICKET_CATEGORIES or plan["state"] not in ("READY", "APPEND")
                 or not all(plan.get(key) for key in _REQUIRED)
                 or plan["output_template"] != intent + ".md"):
             raise ValueError("unsupported_case")
-        return dict(template=plan["output_template"], **_FACTS[intent])
+        return dict(template=plan["output_template"])
 
     def may_observe(self, intent):
-        return intent in _UI_INTENTS and intent in _FACTS
+        return intent in TICKET_CATEGORIES
 
     def skills(self, intent):
-        if intent not in _FACTS:
+        if intent not in TICKET_CATEGORIES:
             raise ValueError("unsupported_case")
         return dict(self.guidance)
 
@@ -128,10 +126,11 @@ def load():
                 raise ValueError("invalid QA section")
             sections[name] = body.strip()
         if not intro.strip() or not business or sections.keys() != {
-                "discovery", "initial", "followup", "scenario", "selection", "assessment", "comparison", "source"}:
+                "discovery", "initial", "followup", "scenario", "selection", "assessment", "comparison", "source",
+                "folder", "vision"}:
             raise ValueError("missing QA instructions")
         instructions = intro.strip() + "\n\n" + business
-        digest = _digest([pins, tool_schemas(), _GUIDANCE, _FACTS, _REQUIRED, _UI_INTENTS, LIMITS])
+        digest = _digest([pins, tool_schemas(), _GUIDANCE, _REQUIRED, TICKET_CATEGORIES, LIMITS])
         return Toolbox(int(os.environ["TG_GD2_TOOLBOX_SINCE"]), guidance, instructions, sections, digest)
     except (OSError, KeyError, ValueError, IndexError):
         raise ConfigError("gd2 toolbox unavailable or unverified") from None

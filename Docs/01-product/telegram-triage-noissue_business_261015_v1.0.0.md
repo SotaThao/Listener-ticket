@@ -1,6 +1,6 @@
 # Telegram triage — nguồn quy tắc nghiệp vụ duy nhất
 
-**Version**: v1.18.49 · **Updated**: 2026-12-18 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
+**Version**: v1.18.50 · **Updated**: 2026-12-18 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
 
 **Status**: Nguồn nghiệp vụ của code THINKING trong PR #43 theo yêu cầu user. Bản chuẩn hóa trước đó đối chiếu THINKPAD với baseline `9746ef2`; implementation mới thêm controller, journal SQLite và prompt gọn. Kết quả review/test/installed/deploy do controller báo bằng evidence riêng, không suy từ hash tài liệu. Không replay các tin cũ. Chỉ tạo ticket thật trong kiểm thử khi user đã yêu cầu rõ, như luồng đọc hai file và tạo ticket; không tự tạo việc giả.
 
@@ -625,16 +625,32 @@ Code giữ marker nguồn, title, nhãn, sanitize/redact, liên kết do code d�
 GĐ1 phân loại, tạo ticket hoặc bổ sung đúng ticket gốc. Khi kho công cụ GĐ2 hoạt động, GĐ1 chuyển yêu cầu đã ghi thành công cho Assistant QA mà không chờ kiểm mã.
 Assistant giữ loại yêu cầu và đọc cả phần bổ sung. Với Bug, hãy đối chiếu hiện tượng. Với Task, hãy xác định phạm vi và đề xuất tiêu chí nghiệm thu. Với Feedback, hãy giữ ý kiến của người gửi. Đề xuất tính năng cần thêm tiêu chí nghiệm thu.
 Ưu tiên thông tin đính chính mới nhất. Với Task, phân biệt đề xuất nghiệm thu với việc đã thực hiện. Với Feedback, tách vấn đề khỏi đề xuất. Nếu chưa có căn cứ, giữ trạng thái chưa xác minh. Khi cần xác minh logic, hãy dùng Code Repro. Khi không có màn hình phù hợp, chỉ đánh giá phần có căn cứ từ mã. Khi cần quan sát giao diện, hãy chọn đúng màn hình và vai được cấp. Kết quả đọc mã chỉ mô tả hiện trạng. Chỉ kết luận tái hiện Bug khi có đối chứng và ảnh đã kiểm. Nếu thiếu căn cứ, nêu điều chưa xác minh.
-Nếu cần cả hai cách kiểm, hãy tra mã trước rồi quyết định có cần quan sát giao diện trong cùng phân hệ. Dừng khi đã đủ căn cứ. Mỗi yêu cầu chỉ được kiểm giao diện một lần và cập nhật ticket gốc một lần cho mỗi phiên bản hợp lệ.
+Assistant chọn công cụ theo yêu cầu mới nhất và kết quả từng bước. Có thể tra cứu thêm, đọc mã, kiểm giao diện trực tiếp hoặc kết thúc. Tôn trọng yêu cầu chỉ tra mã. Nếu cần cả hai cách kiểm, tra mã trước. Khi chuyển phân hệ, kiểm lại quyền và dùng bằng chứng riêng. Mỗi phiên bản cho phép tối đa hai bước xử lý chính, một lần kiểm giao diện và một lần cập nhật đúng ticket gốc. Lưu biên nhận để tiếp tục sau gián đoạn.
 <!-- /gd2-business -->
 
 Khi bật bàn giao thư mục, Listener chỉ tạo hồ sơ cho ticket mới đã xác định đúng đích. Mỗi ticket có một thư mục theo phân loại gốc. Assistant nhận địa chỉ thư mục, nạp yêu cầu đã lọc và tối đa bốn ảnh Telegram của lần gửi hiện tại. Khi có bổ sung, giữ lời đính chính và thay bộ ảnh đầu vào. Nếu không xác minh được thư mục, phiên bản hoặc ảnh, dừng khâu phân tích. Không tạo lại issue hay comment chỉ vì lưu thư mục bị lỗi.
 
-Assistant nhận đường dẫn rồi gọi `read_ticket` để mở hướng dẫn, yêu cầu và ảnh trong đúng thư mục được giao. Nếu Assistant dừng hoặc yêu cầu đường dẫn khác, hệ thống dừng xử lý lượt đó. Với Feedback, giữ cả đối tượng mà người gửi nhắc đến nếu GĐ1 đã xác định được. Đối chiếu từng ảnh với yêu cầu và các module tìm thấy trong mã nguồn. Khi ảnh chỉ sang các màn hình khác nhau hoặc mâu thuẫn với đối tượng, dừng trước khi chạy công cụ xử lý ticket. Nhật ký của từng phiên bản ghi các bước đọc, số ảnh và lựa chọn công cụ, không chép lại nội dung tin hay ảnh.
+Assistant nhận đường dẫn rồi gọi `read_ticket` để mở hướng dẫn, yêu cầu và ảnh trong đúng thư mục được giao. Nếu Assistant dừng hoặc yêu cầu đường dẫn khác, hệ thống dừng xử lý lượt đó. Với Feedback, giữ cả đối tượng mà người gửi nhắc đến nếu GĐ1 đã xác định được. Đối chiếu từng ảnh với yêu cầu và các module tìm thấy trong mã nguồn. Nếu ảnh và nội dung chưa khớp, Assistant có thể tra cứu thêm. Khi chưa giải quyết được mâu thuẫn, dừng với kết quả chưa xác minh. Nhật ký của từng phiên bản ghi các bước đọc, số ảnh và lựa chọn công cụ, không chép lại nội dung tin hay ảnh.
 
 Ảnh Telegram được lưu riêng tối đa bảy ngày trên gateway. Không đính ảnh gốc vào issue hoặc comment. Chỉ dùng Vision đã được cấp quyền để nhận diện màn hình qua điều hướng hoặc thành phần giao diện. Nếu không rõ hoặc ảnh mâu thuẫn, giữ kết quả chưa xác minh. Nội dung ảnh không cấp quyền và không được dùng làm bằng chứng đã tái hiện. Khi cập nhật ticket, chỉ dùng ảnh do Playwright tạo đã qua kiểm tra theo quyền hiện hành.
 
-Khi nhận diện chỉ dẫn chỉ tra mã nguồn hoặc không dùng giao diện trong nội dung yêu cầu, Listener loại lựa chọn mở trình duyệt kiểm ứng dụng. Việc lưu kết quả trên ticket vẫn theo quyền riêng.
+Assistant quyết định cách kiểm từ tài liệu nghiệp vụ và hướng dẫn vai QA. Không xét lại mức độ đầy đủ của các trường đã được GĐ1 chấp nhận. Mỗi dữ kiện vẫn phải đối chiếu được với nguồn của ticket. Khi tra mã có thể tìm bằng cụm từ tiếng Việt hoặc tên có dấu nối. Khi kiểm giao diện theo kịch bản, Assistant chọn màn hình và thao tác theo vai đã cấp mà không phải đoán tên hàm. Việc lưu kết quả trên ticket vẫn theo quyền riêng.
+
+```mermaid
+flowchart TD
+    A([Nhận thư mục ticket]) --> B[Đọc yêu cầu và ảnh]
+    B --> C{Assistant chọn bước tiếp}
+    C -->|Cần thêm ngữ cảnh| D[Tra cứu tài liệu và mã]
+    D --> C
+    C -->|Cần đối chiếu mã| E[Kiểm mã và lưu kết quả]
+    E -->|Còn bước| C
+    C -->|Cần quan sát| F[Kiểm giao diện theo quyền]
+    F --> G[Đối chiếu bằng chứng]
+    E -->|Đủ bước| G
+    C -->|Kết thúc| G
+    G -->|Có bằng chứng| H([Cập nhật ticket gốc])
+    G -->|Chưa đủ| I([Ghi nhận chưa xác minh])
+```
 
 Assistant chỉ chọn trong danh sách công cụ do hệ thống cung cấp. Việc đăng ký công cụ không cấp thêm quyền. Nếu phiên bản tài liệu hoặc công cụ thay đổi khi đang xử lý, Listener giữ lại lượt cũ để đối soát.
 
@@ -4329,7 +4345,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "deploy/stage_codegraph.py": "e97b42eacaebd0b999f47b47516d717d8c1d4918aad3c875d7dcaaa51fb315d3",
     "deploy/test_stage_codegraph.py": "e59713a8de91072f1c0085b2e33c0c174f7ce3278fb3e2ec96146178952de12e",
     "listener/assistant/assistant-core.json": "498353d3404f840977bc8c6cd806a0c0d0ef13d597b02b258894f1212343ab8c",
-    "listener/assistant/gd2-qa.md": "e0124d0cbd94b4afb692fb6d039fd296f268e481c85cc4e1319537fb37088b5e",
+    "listener/assistant/gd2-qa.md": "d2b6a39fe152f35f67bf1976d1c6986eea08a220177904b65ece369c78025c10",
     "listener/assistant/nexora-modules.json": "c1f9b9308e670c18df3b35f979d41a96324412959498747421f30811882cde91",
     "listener/prompts/autonomous.md": "9c1f0738ca44265bce8c601dc04694a064d77f2b4ce8d85dd709d97b4b188b22",
     "listener/prompts/case.md": "2a5f671cd9a9dbfb1316497dc6dfcd07c404a5abd038411bc66b4ccc9e6f190b",
@@ -4405,15 +4421,15 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/followup_model.py": "898ae428bc0e5101550665853ed66dbfa0a8324fcc2ba4df18f4ab33d513d934",
     "listener/src/tg_triage/followup_store.py": "697e5ec5b0d3c0609aae063758fc2c89b84682ed73dbe6b4690a5ac68d8a3602",
     "listener/src/tg_triage/followups.py": "87478cc2c8d5e226dc560c065f278284755dc89efe2bc3468ed1eab3dff92fe2",
-    "listener/src/tg_triage/gd2_assessment.py": "8633afda8c79cea36e448a7311ddb010a9c00758dfdbf3f8a10e082fbbf18f8f",
-    "listener/src/tg_triage/gd2_assets.sha256": "8d1f74696513c4ad8ae15b5978fa40a4a1366eb70f1ada5281fbec4c2c949e3d",
-    "listener/src/tg_triage/gd2_cases.py": "928bf3e470df29b9aac9efd6106a45696b2d749cd4fa1fd3677e4c4115e1c5b6",
-    "listener/src/tg_triage/gd2_intake.py": "67a4ab408eb661d7637d732dc1b015441724664e24275b8beb5fae2e0ec27ac8",
+    "listener/src/tg_triage/gd2_assessment.py": "1108beb68b4fa51e6d5e0be95a672b9898559a05767ff25c5249503e75d99bd4",
+    "listener/src/tg_triage/gd2_assets.sha256": "caac7d25a17c6c001e9e8dc93372cceaab82285381c2816c892f34c1afd62f68",
+    "listener/src/tg_triage/gd2_cases.py": "7b3106b076424c6fba179b45d81cd38c5c3bb70fed8ecd9fa6c88f788d28fbb6",
+    "listener/src/tg_triage/gd2_intake.py": "77fc5226530afcfad1f0ec691f62ed14a24a04c6699e65f774a9b429a645cded",
     "listener/src/tg_triage/gd2_publish.py": "e167ae420749f18799aab10d18102b09fea53b6a602e3faef944376c92013f62",
     "listener/src/tg_triage/gd2_runbook.py": "b467f8ab4e4a436fc8f302ab545e55968bab1bcfceb5b8e5da245968f38609c2",
     "listener/src/tg_triage/gd2_scenario.py": "e28d4c4bc7e00cd3eccc364e441f232c787503cf4e2b1b5ef8f98abf0e58e639",
     "listener/src/tg_triage/gd2_section.py": "e68035c7c2cdb1fcefb7552db5198f66caa2213300e44243989ebd91c5bd6d79",
-    "listener/src/tg_triage/gd2_toolbox.py": "903b4fdc4cfdc937f702b3ea4badef1362f8284d8195da97eff233357ea95953",
+    "listener/src/tg_triage/gd2_toolbox.py": "25aed3ae864a82266b3723e9c631f27a26f5607babfd444fdccba98b641092df",
     "listener/src/tg_triage/gd2_transport.py": "11c128aac97ff372fc0292c62004dd76939c19c0f0a39a58ea7bb87ad28b66fe",
     "listener/src/tg_triage/gd2_webapp.py": "4ee6a219dd4a6811d803a2d2c7f8e957a627c9ee9deee25c6d48d24208499686",
     "listener/src/tg_triage/gd2_worker.py": "7d248053c7a3ad8681bb3488beb78650488a07678490eaea66d47ef1e18a5885",
@@ -4453,7 +4469,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/runtime_scope.py": "7b7bd679ba92a57e34e5f0de01b8023f353e2c893f2574826799f5bf72b7f183",
     "listener/src/tg_triage/scenario_drill.py": "b3de9021823b0d1e1f2312eb0ccc00c5d1b5289b0acab1f0999ff59a62ef3f58",
     "listener/src/tg_triage/scenario_enrichment.py": "455c196730adfcb4e04f9361187223c1a1e8eb9e5fffb150e5e034c857637570",
-    "listener/src/tg_triage/scenario_plans.py": "8eddc258e7d50567720889bbfe1851af9e6eea62fc0e1959ba713372981b3945",
+    "listener/src/tg_triage/scenario_plans.py": "6eecef4b9e122bcdd03bdf6617568c531fbbb35eb4c05a3d3d8a4d4e4e54fc6a",
     "listener/src/tg_triage/secret_ipc.py": "4056b6d0bed0cfe22ea0c7e0a95013eccb7afc25f2e4b971769b1c776e611349",
     "listener/src/tg_triage/secret_notices.py": "51be4c455e364ac9e43d43e8e798345d82d86926d5ada06c56513a6cf4e34ef2",
     "listener/src/tg_triage/secret_rotation.py": "3b40b47be2b293fa4e46452fd5c33a8f16a897fead47ae0ac91d2fe96880ae12",
@@ -4573,7 +4589,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/rules/readiness.md": "ed17d39ed8b7d21f3fd0a652dbd74d82a3d38757503f1501be75b60b6ef06e8c",
     "listener/rules/examples.md": "29a7645b677ad3ca80e55f9df9ea1013cf6ecf94da1be5a00edff2706d1ecaee"
   },
-  "runtime_fingerprint": "6a17e0efc7fcdbfcc42b07b8581970013c6cbfa9b1579865fe1f6d0cd305a16e"
+  "runtime_fingerprint": "2c191ceae3ad0659801574de7f09e7b2ac62e80ad66c8c98b308c273acdb722d"
 }
 ```
 
@@ -4616,6 +4632,7 @@ flowchart TD
 
 | Version | Ngày giờ (Asia/Saigon) | Tác giả | Thay đổi |
 |---|---|---|---|
+| v1.18.50 | 2026-12-18 09:40 | AlexChu | TG-34. Assistant chọn công cụ theo yêu cầu và kết quả từng bước. |
 | v1.18.49 | 2026-12-18 09:10 | AlexChu | TG-07. Assistant phân loại theo Markdown, Listener đối chiếu nguồn và quyền trước khi ghi. |
 | v1.18.48 | 2026-12-18 00:05 | AlexChu | TG-34. Assistant chủ động đọc thư mục và kiểm đối tượng Feedback cùng từng ảnh. |
 | v1.18.47 | 2026-12-17 22:20 | AlexChu | TG-34. Bàn giao thư mục theo phân loại, giữ riêng ảnh gốc Telegram cho việc nhận diện màn hình. |

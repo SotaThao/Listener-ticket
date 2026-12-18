@@ -136,6 +136,10 @@ def intake_binding(conn, topic_id, decision, source_key):
         return None
     binding, facts = _ready_inputs(conn, topic_id, decision, source_key)
     if not any(f["name"] in _GOALS for f in facts):
+        from . import gd2_toolbox
+        from .assistant_contract import docs_only_enabled
+        if facts and docs_only_enabled() and gd2_toolbox.configured():
+            return compose_plan(topic_id, None, 1, decision.intent, facts, intake_ref=binding)
         return None
     return compose_plan(topic_id, None, 1, decision.intent, facts, intake_ref=binding)
 
@@ -186,6 +190,10 @@ def compose_plan(topic_id, decision_id, revision, intent, facts, *, intake_ref, 
                 "completion_criteria": "Dẫn vị trí mã liên quan hoặc ghi rõ giới hạn tra cứu.",
                 "required_tools": ["search_source"], "result_kind": "source_evidence", "status": "planned",
             })
+    if facts and not plan["objectives"]:
+        # Keep a stable reference for the QA tools without inventing a missing fact.
+        plan["objectives"].append(dict(id="O1", text="Đối chiếu yêu cầu đã ghi nhận",
+                                       basis_refs=sources, fact_refs=[f["id"] for f in facts]))
     if previous_digest is not None:
         plan.update(previous_digest=previous_digest, target_ref=target_ref)
     plan["binding_digest"] = _digest(plan)

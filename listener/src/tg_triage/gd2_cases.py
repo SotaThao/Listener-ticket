@@ -38,8 +38,12 @@ def _replace(store, repo, root, old, binding, now):
         return
     previous = json.loads(old["intake"] or "{}")
     # Do not recycle ambiguous or legacy work, even when a later revision appears.
+    if previous.get("toolbox") != binding["toolbox"] and (
+            old["state"] not in ("published", "skipped") or previous.get("delta") == binding["delta"]
+            or any(previous.get(k) != binding[k] for k in ("actor", "repo_id", "ops"))):
+        return
     if (not previous.get("toolbox") or topic != old["topic_id"]
-            or any(previous[key] != binding[key] for key in ("origin", "intent", "target", "since", "toolbox"))
+            or any(previous[key] != binding[key] for key in ("origin", "intent", "target", "since"))
             or binding["revision"] <= previous["revision"]
             or (previous["delta"] == binding["delta"] and
                 (old["state"] == "published"
@@ -87,6 +91,17 @@ def _source_digest(binding, receipt):
                     receipt["assessment"]])
 
 
+def _valid_source(binding, step):
+    result = step.get("assessment")
+    target = step["module"]["target"]
+    return (type(result) is dict and result.get("method") == "source_lookup"
+            and result.get("binding_digest") == binding["binding_digest"]
+            and result.get("target") == target and result.get("module") == step["module"]["id"]
+            and target in step["source_pins"] and result.get("source_sha") == step["source_pins"][target]
+            and result.get("knowledge_sha") == step["knowledge_sha"]
+            and _source_digest(binding, step) == step.get("source_digest"))
+
+
 def fresh(worker, conn, row, policy):
     bound = json.loads(row["intake"])
     ref = bound.pop("case_ref")
@@ -100,14 +115,13 @@ def fresh(worker, conn, row, policy):
         if "finished" in invocation and (invocation["finished"] is not True or invocation.get("view")
                                           or "assessment" not in invocation):
             return False
+        if "previous_source" in invocation:
+            previous = invocation["previous_source"]
+            if (type(previous) is not dict or set(previous) != {"module", "query", "assessment", "source_digest"}
+                    or not _valid_source(dict(bound, case_ref=ref), dict(invocation, **previous))):
+                return False
         if "assessment" in invocation or "source_digest" in invocation:
-            result = invocation.get("assessment")
-            if (not result or result.get("method") != "source_lookup" or result.get("binding_digest") != bound["binding_digest"]
-                    or result.get("target") != invocation["module"]["target"]
-                    or result.get("module") != invocation["module"]["id"]
-                    or result.get("source_sha") != invocation["source_pins"].get(result["target"])
-                    or result.get("knowledge_sha") != invocation["knowledge_sha"]
-                    or _source_digest(dict(bound, case_ref=ref), invocation) != invocation.get("source_digest")):
+            if not _valid_source(dict(bound, case_ref=ref), invocation):
                 return False
         if invocation.get("view"):
             if (not worker.toolbox.may_observe(bound["intent"]) or policy is None
@@ -212,8 +226,8 @@ def plan(worker, conn, row, policy):
 
         started = binding.get("invocation", {}).get("started_at", worker.clock())
         check()
-        # At most initial selection, one followup decision and the terminal UI assessment.
-        for _ in range(3):
+        # The saved receipt, including after a restart, determines the remaining budget.
+        while True:
             receipt = binding.get("invocation")
             if receipt:
                 _require(case["source_pins"] == receipt["source_pins"]
@@ -231,8 +245,11 @@ def plan(worker, conn, row, policy):
                     receipt["source_digest"] = _source_digest(binding, receipt)
                     checkpoint(receipt)
                     check()
+                if "previous_source" in receipt:
+                    checkpoint(dict(receipt, finished=True))
+                    return dict(receipt["assessment"], facts=gd2_assessment.reports(case))
             available, options = capabilities(worker, conn, row)
-            events = []
+            events, path = [], None
             try:
                 path = gd2_intake.folder(conn, row["topic_id"], number, binding["intent"])
                 selected = gd2_assessment.select_tool(worker.classifier, box, binding, case, check, session, options,
@@ -242,12 +259,18 @@ def plan(worker, conn, row, policy):
             except ValueError as exc:
                 if str(exc) == "stale_case":
                     raise
-                if events:
-                    events.append("invalid_case_call")
-                return dict(blocked="invalid_case_call")
+                reason = str(exc) if str(exc) in {
+                    "assistant_stopped", "folder_mismatch", "request_mismatch", "vision_unavailable",
+                    "invalid_vision", "invalid_discovery", "tool_unavailable", "case_mismatch",
+                    "module_unresolved", "module_mismatch", "view_not_granted", "invalid_query",
+                    "invalid_scenario", "invalid_response", "request_budget", "source_unavailable",
+                    "unproven_case", "qa_write_not_authorized",
+                } else "selection_error"
+                events.append(reason)
+                return dict(blocked=reason)
             finally:
-                if events:
-                    gd2_intake.note_reads(path, repo, number, case["plan"], events)
+                if events and path:
+                    gd2_intake.note_reads(path, repo, number, case["plan"], events, followup=bool(receipt))
             if selected is None:
                 checkpoint(dict(receipt, finished=True))
                 check()
@@ -255,9 +278,18 @@ def plan(worker, conn, row, policy):
             if "blocked" in selected:
                 return selected
             if receipt:
-                _require(selected["view"] and selected["module"] == receipt["module"]
-                         and selected["query"] == receipt["query"], "invalid_case_call")
-                selected.update(assessment=receipt["assessment"], source_digest=receipt["source_digest"])
+                _require("assessment" in receipt and selected["case_ref"] == receipt["case_ref"]
+                         and selected["source_pins"] == receipt["source_pins"]
+                         and selected["knowledge_sha"] == receipt["knowledge_sha"], "stale_case")
+                view = selected["view"]
+                previous = receipt["assessment"]
+                if (view and selected["module"] == receipt["module"]
+                        and (view["action"] == "scenario" or view["path"] == previous["source_path"])):
+                    selected.update(query=receipt["query"], assessment=previous, source_digest=receipt["source_digest"])
+                else:
+                    # Keep the first receipt for recovery. Its citations never describe a different module.
+                    selected["previous_source"] = {k: receipt[k] for k in
+                                                   ("module", "query", "assessment", "source_digest")}
             if selected["view"]:
                 if selected["view"].get("write", "none") != "none":
                     try:
@@ -268,7 +300,6 @@ def plan(worker, conn, row, policy):
                 selected["policy"] = bug_actor.digest(available)
             checkpoint(dict(selected, started_at=started))
             policy = available if selected["view"] else None
-        raise ValueError("invalid_case_call")
 
 
 def result(row, plan):
