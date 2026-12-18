@@ -4353,7 +4353,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "deploy/stage_codegraph.py": "e97b42eacaebd0b999f47b47516d717d8c1d4918aad3c875d7dcaaa51fb315d3",
     "deploy/test_stage_codegraph.py": "e59713a8de91072f1c0085b2e33c0c174f7ce3278fb3e2ec96146178952de12e",
     "listener/assistant/assistant-core.json": "498353d3404f840977bc8c6cd806a0c0d0ef13d597b02b258894f1212343ab8c",
-    "listener/assistant/gd2-qa.md": "9f460cc126bfe4366afdf9eccd015f8901a7ebf75a7f97740720e1c937bedbd7",
+    "listener/assistant/gd2-qa.md": "cd5d11a3cdbae411707b9fdf1a6c45e5289d64def8069e9ad41648329ea7477b",
     "listener/assistant/nexora-modules.json": "c1f9b9308e670c18df3b35f979d41a96324412959498747421f30811882cde91",
     "listener/prompts/autonomous.md": "9c1f0738ca44265bce8c601dc04694a064d77f2b4ce8d85dd709d97b4b188b22",
     "listener/prompts/case.md": "2a5f671cd9a9dbfb1316497dc6dfcd07c404a5abd038411bc66b4ccc9e6f190b",
@@ -4430,7 +4430,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/followup_store.py": "697e5ec5b0d3c0609aae063758fc2c89b84682ed73dbe6b4690a5ac68d8a3602",
     "listener/src/tg_triage/followups.py": "87478cc2c8d5e226dc560c065f278284755dc89efe2bc3468ed1eab3dff92fe2",
     "listener/src/tg_triage/gd2_assessment.py": "134202618889187d4840070f3cbe26597d561917f40737db06d588adb195503a",
-    "listener/src/tg_triage/gd2_assets.sha256": "66aa6d137ebfc77b7af3e8763eb01cee0373b39ea03daab8da774f18212c81e9",
+    "listener/src/tg_triage/gd2_assets.sha256": "a5e3970fff84522331abcc0f5213f1f146817d70c3852c148ce1f97cea7a718e",
     "listener/src/tg_triage/gd2_cases.py": "2ec84a353cf6c9c7c1a4704ccbb24da9a4458b34aa64b784b36ee2e2837fa1c8",
     "listener/src/tg_triage/gd2_intake.py": "77fc5226530afcfad1f0ec691f62ed14a24a04c6699e65f774a9b429a645cded",
     "listener/src/tg_triage/gd2_publish.py": "e167ae420749f18799aab10d18102b09fea53b6a602e3faef944376c92013f62",
@@ -4597,7 +4597,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/rules/readiness.md": "ed17d39ed8b7d21f3fd0a652dbd74d82a3d38757503f1501be75b60b6ef06e8c",
     "listener/rules/examples.md": "29a7645b677ad3ca80e55f9df9ea1013cf6ecf94da1be5a00edff2706d1ecaee"
   },
-  "runtime_fingerprint": "9fe297cd71543387896512e491eb6111d2fec9caaf2f91df36b6698d57d42c1a"
+  "runtime_fingerprint": "e733cde10e529643200bc69abca8bdfd0b96142af150faa67fe4c3b6cceefb3e"
 }
 ```
 

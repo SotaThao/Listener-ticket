@@ -90,7 +90,13 @@ Choose one name from available using the latest request and previous results.
 For code_repro give a short literal query and the 1-based
 module. For process_case use a permitted module and an empty query. For finish and discover use
 module 0 and an empty query. Previous failure is not evidence. Do not repeat a failed call.
-Never choose UI if the reporter asks for source only. With no evidence, finish as unverified.
+An initial ticket has no evidence yet. Investigate useful leads before deciding to finish.
+For Bug, Task and Feedback, if a matching module and a concrete term are available and UI is
+unavailable, choose code_repro to check the current implementation. This includes usability
+feedback, even when the reporter does not explicitly ask for a code check. Use the reported
+feature or control as the search term. A source match alone cannot prove a visual problem.
+Never choose UI for a source-only request. Finish once the requested checks are complete,
+or when no permitted step can add evidence. In the latter case leave the result unverified.
 
 The active QA instructions already apply. Consult additional Markdown only when needed.
 If the request asks for a source lookup and the module is clear, choose code_repro directly.
