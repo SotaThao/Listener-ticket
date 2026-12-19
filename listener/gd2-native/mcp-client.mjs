@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 const DEFAULT_NODE = process.env.GD2_NODE || '/opt/agentfleet/gd2/node'
 const DEFAULT_CLI = process.env.GD2_PLAYWRIGHT_CLI || '/opt/agentfleet/gd2/node_modules/playwright/cli.js'
 const DEFAULT_BROWSERS = process.env.PLAYWRIGHT_BROWSERS_PATH || '/opt/agentfleet/gd2/browsers'
+const SNAPSHOT_MAX_CHARS = Number(process.env.GD2_SNAPSHOT_MAX_CHARS || 6000)
 
 export function prepareStorageState(sessionPath, role = 'owner') {
   if (!sessionPath || !existsSync(sessionPath)) return { path: null, cleanup: () => {} }
@@ -22,12 +23,35 @@ export function prepareStorageState(sessionPath, role = 'owner') {
   return { path: out, cleanup: () => rmSync(dir, { recursive: true, force: true }) }
 }
 
-export function buildMcpArgs({ storageState, outputDir, proxyServer, viewport = '1440x1080' } = {}) {
-  const args = [DEFAULT_CLI, 'mcp', '--browser', 'chromium', '--headless', '--isolated', '--caps', 'vision', '--viewport-size', viewport, '--snapshot-mode', 'full', '--image-responses', 'allow']
+export function buildMcpArgs({ storageState, outputDir, proxyServer, viewport = '1440x1080', snapshotMode = 'incremental' } = {}) {
+  const args = [DEFAULT_CLI, 'mcp', '--browser', 'chromium', '--headless', '--isolated', '--caps', 'vision', '--viewport-size', viewport, '--snapshot-mode', snapshotMode, '--image-responses', 'allow']
   if (storageState) args.push('--storage-state', storageState)
   if (outputDir) args.push('--output-dir', outputDir)
   if (proxyServer) args.push('--proxy-server', proxyServer)
   return args
+}
+
+function slimSchema(schema) {
+  if (!schema || typeof schema !== 'object') return schema
+  if (Array.isArray(schema)) return schema.map(slimSchema)
+  const out = {}
+  for (const [k, v] of Object.entries(schema)) {
+    if (k === '$schema' || k === 'additionalProperties' || k === 'title') continue
+    if (k === 'description' && typeof v === 'string') out[k] = v.slice(0, 120)
+    else out[k] = slimSchema(v)
+  }
+  return out
+}
+
+export function compactMcpTools(mcpTools) {
+  return (mcpTools || []).map(t => ({
+    type: 'function',
+    function: {
+      name: t.name,
+      description: (t.description || '').replace(/\s+/g, ' ').trim().slice(0, 140),
+      parameters: slimSchema(t.inputSchema || { type: 'object', properties: {} }),
+    },
+  }))
 }
 
 export class PlaywrightMcpClient {
@@ -49,13 +73,15 @@ export class PlaywrightMcpClient {
       outputDir: this.options.outputDir,
       proxyServer: this.options.proxyServer,
       viewport: this.options.viewport || '1440x1080',
+      snapshotMode: this.options.snapshotMode || 'incremental',
     })
     this.proc = spawn(this.options.nodeBin || DEFAULT_NODE, args, {
       cwd: this.options.outputDir || process.cwd(),
       stdio: ['pipe', 'pipe', 'pipe'],
       env: { ...process.env, PLAYWRIGHT_BROWSERS_PATH: this.options.browsersPath || DEFAULT_BROWSERS },
     })
-    this.proc.stdin.on('error', () => {}); let buf = ''
+    this.proc.stdin.on('error', () => {})
+    let buf = ''
     this.proc.stdout.on('data', chunk => {
       buf += chunk.toString('utf8')
       let nl
@@ -132,7 +158,9 @@ export class PlaywrightMcpClient {
     if (snapMatch) {
       const snapPath = resolve(baseDir, snapMatch[1])
       if (existsSync(snapPath)) {
-        combined += '\n\n### Snapshot YAML\n' + readFileSync(snapPath, 'utf8').slice(0, 12000)
+        const raw = readFileSync(snapPath, 'utf8')
+        combined += '\n\n### Snapshot YAML\n' + raw.slice(0, SNAPSHOT_MAX_CHARS) +
+          (raw.length > SNAPSHOT_MAX_CHARS ? `\n... [truncated ${raw.length - SNAPSHOT_MAX_CHARS} chars; use read_file on ${snapMatch[1]} if needed]` : '')
       }
     }
     if (!images.length) {

@@ -111,12 +111,14 @@ export async function processTicket(item, opts = {}) {
         model: routing.primary?.model || 'gpt-6.3-astra',
         effort: routing.primary?.effort || 'medium',
         storageState: ownerSession,
+        staffSession,
         proxyServer,
         codexBin: opts.codexBin,
         codexHome: opts.codexHome,
       })
     } catch (err) {
-      const detail = err.output ? ` :: ${String(err.output).replace(/\s+/g, ' ').slice(0, 220)}` : ''
+      const tailLines = err.output ? String(err.output).split('\n').map(l => l.trim()).filter(Boolean).slice(-2).join(' | ') : ''
+      const detail = tailLines ? ` :: ${tailLines.slice(0, 220)}` : ''
       console.error(`[gd2-native] Codex failed (${err.message}${detail}), falling back to DeepSeek Flash`)
       runResult = await runFlashAgent({
         ticketDir,
