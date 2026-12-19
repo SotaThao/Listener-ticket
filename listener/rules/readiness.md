@@ -39,7 +39,7 @@ Lọc local **trước khi gọi model** và trước bảng `decision`. Chỉ x
 
 | # | Bước |
 |---|---|
-| P1 | Tin có ít nhất một link GitHub tới PR hoặc issue: `github.com/<owner>/<repo>/pull/<số>` hoặc `github.com/<owner>/<repo>/issues/<số>` |
+| P1 | Tin có ít nhất một link GitHub tới PR hoặc issue (`github.com/<owner>/<repo>/pull/<số>` hoặc `issues/<số>`), hoặc nhắc rõ tới `pr`/`prs`/`pull request` hoặc `issue #<số>` |
 | P2 | Bỏ ký tự vô hình; bỏ link GitHub ở P1 (đuôi link dừng ở `,` `;`, khoảng trắng và chữ có dấu); còn link khác ⇒ không khớp; bỏ mọi `@tên`, mọi cụm chỉ gồm số hoặc `#` + số; đổi dấu câu, emoji và `_` thành khoảng trắng; chữ thường; tách theo khoảng trắng |
 | P3 | Mọi từ còn lại thuộc bảng `prefilter_words`, và có ít nhất một từ loại `việc` |
 | P4 | Khớp P1–P3 ⇒ `CHAT` (luật `F1`); báo lỗi sản phẩm hay có chữ ngoài bảng ⇒ không khớp |
@@ -54,16 +54,34 @@ Lọc local **trước khi gọi model** và trước bảng `decision`. Chỉ x
 | `việc` | `rv` |
 | `việc` | `duyệt` |
 | `việc` | `approve` |
+| `việc` | `approved` |
 | `việc` | `merge` |
+| `việc` | `merged` |
 | `việc` | `xem` |
 | `việc` | `coi` |
 | `việc` | `check` |
+| `việc` | `resolve` |
+| `việc` | `conflict` |
+| `việc` | `rebase` |
+| `việc` | `comment` |
+| `việc` | `reviewing` |
+| `việc` | `reviewed` |
+| `việc` | `lgtm` |
+| `việc` | `golive` |
+| `việc` | `xử` |
+| `đệm` | `a` |
+| `đệm` | `e` |
 | `đệm` | `anh` |
 | `đệm` | `em` |
 | `đệm` | `chị` |
 | `đệm` | `bạn` |
 | `đệm` | `mình` |
 | `đệm` | `team` |
+| `đệm` | `sếp` |
+| `đệm` | `ad` |
+| `đệm` | `mọi` |
+| `đệm` | `người` |
+| `đệm` | `mn` |
 | `đệm` | `giúp` |
 | `đệm` | `giùm` |
 | `đệm` | `dùm` |
@@ -81,13 +99,59 @@ Lọc local **trước khi gọi model** và trước bảng `decision`. Chỉ x
 | `đệm` | `này` |
 | `đệm` | `cái` |
 | `đệm` | `đây` |
+| `đệm` | `lại` |
+| `đệm` | `rồi` |
+| `đệm` | `đã` |
+| `đệm` | `xong` |
+| `đệm` | `mấy` |
+| `đệm` | `các` |
+| `đệm` | `của` |
+| `đệm` | `vào` |
+| `đệm` | `lên` |
+| `đệm` | `mới` |
+| `đệm` | `tạo` |
+| `đệm` | `mở` |
+| `đệm` | `gửi` |
+| `đệm` | `đẩy` |
+| `đệm` | `push` |
+| `đệm` | `commit` |
+| `đệm` | `branch` |
+| `đệm` | `staging` |
+| `đệm` | `dev` |
+| `đệm` | `main` |
+| `đệm` | `be` |
+| `đệm` | `fe` |
+| `đệm` | `copilot` |
+| `đệm` | `con` |
+| `đệm` | `ticket` |
 | `đệm` | `link` |
 | `đệm` | `pr` |
+| `đệm` | `prs` |
 | `đệm` | `pull` |
 | `đệm` | `request` |
 | `đệm` | `issue` |
+| `đệm` | `issues` |
 | `đệm` | `please` |
 | `đệm` | `pls` |
+| `đệm` | `ok` |
+| `đệm` | `oke` |
+| `đệm` | `thanks` |
+| `đệm` | `thank` |
+| `đệm` | `tks` |
+| `đệm` | `cảm` |
+| `đệm` | `ơn` |
+| `đệm` | `nho` |
+| `đệm` | `giup` |
+| `đệm` | `gium` |
+| `đệm` | `dum` |
+| `đệm` | `ho` |
+| `đệm` | `voi` |
+| `đệm` | `nay` |
+| `đệm` | `cai` |
+| `đệm` | `day` |
+| `đệm` | `roi` |
+| `đệm` | `da` |
+| `đệm` | `lai` |
 
 ## Bảng: merge_word
 
@@ -142,6 +206,14 @@ Từ xã giao (Owner duyệt 2026-11-06). Thêm từ: một dòng mới, đúng 
 | `đồng ý` | `yep` |
 | `đồng ý` | `đúng` |
 | `đồng ý` | `chuẩn` |
+| `đồng ý` | `okela` |
+| `đồng ý` | `okok` |
+| `đồng ý` | `uhm` |
+| `đồng ý` | `uk` |
+| `đồng ý` | `ukie` |
+| `đồng ý` | `noted` |
+| `đồng ý` | `done` |
+| `đồng ý` | `rõ` |
 | `cảm ơn` | `cảm` |
 | `cảm ơn` | `cám` |
 | `cảm ơn` | `ơn` |
@@ -149,36 +221,76 @@ Từ xã giao (Owner duyệt 2026-11-06). Thêm từ: một dòng mới, đúng 
 | `cảm ơn` | `thank` |
 | `cảm ơn` | `thx` |
 | `cảm ơn` | `tks` |
+| `cảm ơn` | `tk` |
 | `cảm ơn` | `ty` |
+| `cảm ơn` | `cam` |
+| `cảm ơn` | `on` |
 | `xong` | `rồi` |
 | `xong` | `xong` |
 | `xong` | `ổn` |
 | `xong` | `tốt` |
 | `xong` | `good` |
 | `xong` | `nice` |
+| `xong` | `golive` |
+| `xong` | `ready` |
+| `xong` | `merged` |
+| `xong` | `lgtm` |
+| `xong` | `deployed` |
 | `cười` | `haha` |
 | `cười` | `hihi` |
 | `cười` | `hehe` |
 | `cười` | `kk` |
 | `cười` | `kkk` |
 | `cười` | `lol` |
+| `cười` | `hahaha` |
+| `cười` | `hihihi` |
+| `cười` | `hehehe` |
+| `cười` | `kkkk` |
+| `cười` | `lmao` |
+| `cười` | `ahaha` |
+| `đệm` | `a` |
+| `đệm` | `e` |
 | `đệm` | `anh` |
 | `đệm` | `em` |
 | `đệm` | `chị` |
 | `đệm` | `mình` |
 | `đệm` | `bạn` |
 | `đệm` | `team` |
+| `đệm` | `mọi` |
+| `đệm` | `người` |
+| `đệm` | `mn` |
+| `đệm` | `sếp` |
+| `đệm` | `ad` |
 | `đệm` | `ạ` |
 | `đệm` | `nha` |
 | `đệm` | `nhé` |
 | `đệm` | `nhe` |
 | `đệm` | `nhá` |
 | `đệm` | `à` |
+| `đệm` | `á` |
 | `đệm` | `ơi` |
 | `đệm` | `luôn` |
 | `đệm` | `nhiều` |
 | `đệm` | `lắm` |
 | `đệm` | `nè` |
+| `đệm` | `zô` |
+| `đệm` | `vô` |
+| `đệm` | `đi` |
+| `đệm` | `r` |
+| `đệm` | `roi` |
+| `đệm` | `rùi` |
+| `đệm` | `nữa` |
+| `đệm` | `vậy` |
+| `đệm` | `nhỉ` |
+| `đệm` | `nghen` |
+| `đệm` | `nghe` |
+| `đệm` | `hen` |
+| `đệm` | `ha` |
+| `đệm` | `há` |
+| `đệm` | `cả` |
+| `đệm` | `nhà` |
+| `đệm` | `bro` |
+| `đệm` | `boss` |
 
 ## Bảng: banter_only
 

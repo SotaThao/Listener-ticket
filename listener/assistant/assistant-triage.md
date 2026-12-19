@@ -1,12 +1,12 @@
 <!-- assistant-triage pack v1
-pack_fingerprint: 30f804094e450aa449f3cdb027613589e9c56aab5e9ffab47a1b9b48a226842a
+pack_fingerprint: 998b7ef97675608f8fdd8c1a2ecc142c4016bb121139ecc24d4c885efa7b5784
 source principles.md sha256 892fe663f18518e9614b93536c6f049a6be204911c95eab5043f957532e8361d
 source states.md sha256 9ca16a2562c1d08cbe95653124c191f7504cfd30a85ec438e5c0a491da5ce458
 source facts.md sha256 6aaf256a86f6050664bd855c45970832fbbc6a94edbabca15070797afa796182
-source readiness.md sha256 82feceab6c01da7a4ef507e6aea1915c8aed184fa09c051de2f1f98e66a98a9f
+source readiness.md sha256 717e8ab6d1e9265d0db2d3a0b7b2b8350e29ac25da8948eaae4d01f7473a86e2
 source questions.md sha256 7b1e1bd94b12184fa1c210d0033c1eb744dcf34114a759c5873b82fd0738e38a
 source channels.md sha256 bc21ed66d7b57f515c16b15590aadc8b9cbddb1c2d5d90c7c48f5b726846f6ff
-source examples.md sha256 c33e6ae813aa80beb443544e1cf18351ea6e869a9d8333858b0b66f82050b3a0
+source examples.md sha256 f4a32173fb1b2e7f67ea3212e4ea69435eb3046b7662297f0e9df9ef8470f082
 source lifecycle.md sha256 6a20e1a60247ed43909cb1374825f50f094b5db7be0f65d57ce428ae7706a154
 source analysis-status.md sha256 7ed57f1a5cbba92ada10934a857b20874209b3a7cf453cfe824acb47cad75485
 -->
@@ -297,7 +297,7 @@ Lọc local **trước khi gọi model** và trước bảng `decision`. Chỉ x
 
 | # | Bước |
 |---|---|
-| P1 | Tin có ít nhất một link GitHub tới PR hoặc issue: `github.com/<owner>/<repo>/pull/<số>` hoặc `github.com/<owner>/<repo>/issues/<số>` |
+| P1 | Tin có ít nhất một link GitHub tới PR hoặc issue (`github.com/<owner>/<repo>/pull/<số>` hoặc `issues/<số>`), hoặc nhắc rõ tới `pr`/`prs`/`pull request` hoặc `issue #<số>` |
 | P2 | Bỏ ký tự vô hình; bỏ link GitHub ở P1 (đuôi link dừng ở `,` `;`, khoảng trắng và chữ có dấu); còn link khác ⇒ không khớp; bỏ mọi `@tên`, mọi cụm chỉ gồm số hoặc `#` + số; đổi dấu câu, emoji và `_` thành khoảng trắng; chữ thường; tách theo khoảng trắng |
 | P3 | Mọi từ còn lại thuộc bảng `prefilter_words`, và có ít nhất một từ loại `việc` |
 | P4 | Khớp P1–P3 ⇒ `CHAT` (luật `F1`); báo lỗi sản phẩm hay có chữ ngoài bảng ⇒ không khớp |
@@ -312,16 +312,34 @@ Lọc local **trước khi gọi model** và trước bảng `decision`. Chỉ x
 | `việc` | `rv` |
 | `việc` | `duyệt` |
 | `việc` | `approve` |
+| `việc` | `approved` |
 | `việc` | `merge` |
+| `việc` | `merged` |
 | `việc` | `xem` |
 | `việc` | `coi` |
 | `việc` | `check` |
+| `việc` | `resolve` |
+| `việc` | `conflict` |
+| `việc` | `rebase` |
+| `việc` | `comment` |
+| `việc` | `reviewing` |
+| `việc` | `reviewed` |
+| `việc` | `lgtm` |
+| `việc` | `golive` |
+| `việc` | `xử` |
+| `đệm` | `a` |
+| `đệm` | `e` |
 | `đệm` | `anh` |
 | `đệm` | `em` |
 | `đệm` | `chị` |
 | `đệm` | `bạn` |
 | `đệm` | `mình` |
 | `đệm` | `team` |
+| `đệm` | `sếp` |
+| `đệm` | `ad` |
+| `đệm` | `mọi` |
+| `đệm` | `người` |
+| `đệm` | `mn` |
 | `đệm` | `giúp` |
 | `đệm` | `giùm` |
 | `đệm` | `dùm` |
@@ -339,13 +357,59 @@ Lọc local **trước khi gọi model** và trước bảng `decision`. Chỉ x
 | `đệm` | `này` |
 | `đệm` | `cái` |
 | `đệm` | `đây` |
+| `đệm` | `lại` |
+| `đệm` | `rồi` |
+| `đệm` | `đã` |
+| `đệm` | `xong` |
+| `đệm` | `mấy` |
+| `đệm` | `các` |
+| `đệm` | `của` |
+| `đệm` | `vào` |
+| `đệm` | `lên` |
+| `đệm` | `mới` |
+| `đệm` | `tạo` |
+| `đệm` | `mở` |
+| `đệm` | `gửi` |
+| `đệm` | `đẩy` |
+| `đệm` | `push` |
+| `đệm` | `commit` |
+| `đệm` | `branch` |
+| `đệm` | `staging` |
+| `đệm` | `dev` |
+| `đệm` | `main` |
+| `đệm` | `be` |
+| `đệm` | `fe` |
+| `đệm` | `copilot` |
+| `đệm` | `con` |
+| `đệm` | `ticket` |
 | `đệm` | `link` |
 | `đệm` | `pr` |
+| `đệm` | `prs` |
 | `đệm` | `pull` |
 | `đệm` | `request` |
 | `đệm` | `issue` |
+| `đệm` | `issues` |
 | `đệm` | `please` |
 | `đệm` | `pls` |
+| `đệm` | `ok` |
+| `đệm` | `oke` |
+| `đệm` | `thanks` |
+| `đệm` | `thank` |
+| `đệm` | `tks` |
+| `đệm` | `cảm` |
+| `đệm` | `ơn` |
+| `đệm` | `nho` |
+| `đệm` | `giup` |
+| `đệm` | `gium` |
+| `đệm` | `dum` |
+| `đệm` | `ho` |
+| `đệm` | `voi` |
+| `đệm` | `nay` |
+| `đệm` | `cai` |
+| `đệm` | `day` |
+| `đệm` | `roi` |
+| `đệm` | `da` |
+| `đệm` | `lai` |
 
 ## Bảng: merge_word
 
@@ -400,6 +464,14 @@ Từ xã giao (Owner duyệt 2026-11-06). Thêm từ: một dòng mới, đúng 
 | `đồng ý` | `yep` |
 | `đồng ý` | `đúng` |
 | `đồng ý` | `chuẩn` |
+| `đồng ý` | `okela` |
+| `đồng ý` | `okok` |
+| `đồng ý` | `uhm` |
+| `đồng ý` | `uk` |
+| `đồng ý` | `ukie` |
+| `đồng ý` | `noted` |
+| `đồng ý` | `done` |
+| `đồng ý` | `rõ` |
 | `cảm ơn` | `cảm` |
 | `cảm ơn` | `cám` |
 | `cảm ơn` | `ơn` |
@@ -407,36 +479,76 @@ Từ xã giao (Owner duyệt 2026-11-06). Thêm từ: một dòng mới, đúng 
 | `cảm ơn` | `thank` |
 | `cảm ơn` | `thx` |
 | `cảm ơn` | `tks` |
+| `cảm ơn` | `tk` |
 | `cảm ơn` | `ty` |
+| `cảm ơn` | `cam` |
+| `cảm ơn` | `on` |
 | `xong` | `rồi` |
 | `xong` | `xong` |
 | `xong` | `ổn` |
 | `xong` | `tốt` |
 | `xong` | `good` |
 | `xong` | `nice` |
+| `xong` | `golive` |
+| `xong` | `ready` |
+| `xong` | `merged` |
+| `xong` | `lgtm` |
+| `xong` | `deployed` |
 | `cười` | `haha` |
 | `cười` | `hihi` |
 | `cười` | `hehe` |
 | `cười` | `kk` |
 | `cười` | `kkk` |
 | `cười` | `lol` |
+| `cười` | `hahaha` |
+| `cười` | `hihihi` |
+| `cười` | `hehehe` |
+| `cười` | `kkkk` |
+| `cười` | `lmao` |
+| `cười` | `ahaha` |
+| `đệm` | `a` |
+| `đệm` | `e` |
 | `đệm` | `anh` |
 | `đệm` | `em` |
 | `đệm` | `chị` |
 | `đệm` | `mình` |
 | `đệm` | `bạn` |
 | `đệm` | `team` |
+| `đệm` | `mọi` |
+| `đệm` | `người` |
+| `đệm` | `mn` |
+| `đệm` | `sếp` |
+| `đệm` | `ad` |
 | `đệm` | `ạ` |
 | `đệm` | `nha` |
 | `đệm` | `nhé` |
 | `đệm` | `nhe` |
 | `đệm` | `nhá` |
 | `đệm` | `à` |
+| `đệm` | `á` |
 | `đệm` | `ơi` |
 | `đệm` | `luôn` |
 | `đệm` | `nhiều` |
 | `đệm` | `lắm` |
 | `đệm` | `nè` |
+| `đệm` | `zô` |
+| `đệm` | `vô` |
+| `đệm` | `đi` |
+| `đệm` | `r` |
+| `đệm` | `roi` |
+| `đệm` | `rùi` |
+| `đệm` | `nữa` |
+| `đệm` | `vậy` |
+| `đệm` | `nhỉ` |
+| `đệm` | `nghen` |
+| `đệm` | `nghe` |
+| `đệm` | `hen` |
+| `đệm` | `ha` |
+| `đệm` | `há` |
+| `đệm` | `cả` |
+| `đệm` | `nhà` |
+| `đệm` | `bro` |
+| `đệm` | `boss` |
 
 ## Bảng: banter_only
 
@@ -941,6 +1053,11 @@ Bot chạy bảng này mỗi lần nạp rules (`readiness.md` · `prefilter`). 
 | PF21 | [PR](https://github.com/org/repo/pull/12) review giúp em | `CHAT` |
 | PF22 | review giúp em https://github.com/org/repo/pull/12/files | `CHAT` |
 | PF23 | PR#12 review giúp em https://github.com/org/repo/pull/12 | `CHAT` |
+| PF24 | review PR #82 giúp em nha anh | `CHAT` |
+| PF25 | em mới tạo PR #82 anh review lại giúp | `CHAT` |
+| PF26 | @vomaingoc resolve conflict PR này nha https://github.com/org/repo/pull/3424 | `CHAT` |
+| PF27 | https://github.com/org/repo/pull/3424 review lại giúp em pr nha anh | `CHAT` |
+| PF28 | xem issue #237 giúp em nha anh | `CHAT` |
 
 ## Bảng: link_cases
 
@@ -983,6 +1100,10 @@ Bot chạy bảng này mỗi lần nạp rules (`readiness.md` · `chat_only`). 
 | CC12 | xong rồi, nhưng màn Queue bị trắng | `không` |
 | CC13 | xong rồi à anh? | `không` |
 | CC14 | ok? | `không` |
+| CC15 | golive xong rồi nha mọi người @Sellisloss | `CHAT` |
+| CC16 | zô @Sellisloss | `CHAT` |
+| CC17 | noted nha sếp | `CHAT` |
+| CC18 | done rồi nha mn | `CHAT` |
 
 ## Bảng: banter_cases
 
