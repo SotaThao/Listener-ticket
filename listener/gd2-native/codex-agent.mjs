@@ -30,8 +30,8 @@ export async function runCodexAgent({
   role = 'owner',
   proxyServer,
   codexBin = DEFAULT_CODEX,
-  codexHome = process.env.CODEX_HOME || '/var/lib/tg-triage-codex',
-  timeoutMs = 600000,
+  codexHome = process.env.CODEX_HOME || '/var/lib/tg-gd2/codex-home',
+  timeoutMs = 900000,
 }) {
   const evidenceDir = join(ticketDir, 'evidence')
   const logsDir = join(ticketDir, 'logs')

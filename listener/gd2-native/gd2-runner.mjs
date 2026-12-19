@@ -13,14 +13,19 @@ const AGENT_MD = process.env.GD2_AGENT_MD || join(HERE, 'AGENT.md')
 const OWNER_SESSION = process.env.GD2_OWNER_SESSION || '/run/tg-gd2/native-owner.json'
 const STAFF_SESSION = process.env.GD2_STAFF_SESSION || '/run/tg-gd2/native-staff.json'
 const POLL_MS = Number(process.env.GD2_POLL_MS || 5000)
+const MAX_ATTEMPTS = Number(process.env.GD2_MAX_ATTEMPTS || 2)
+const RETRY_BACKOFF_MS = Number(process.env.GD2_RETRY_BACKOFF_MS || 60000)
 
 function loadState(stateFile = STATE_FILE) {
-  if (!existsSync(stateFile)) return { done: {} }
+  if (!existsSync(stateFile)) return { done: {}, failed: {} }
   try {
     const parsed = JSON.parse(readFileSync(stateFile, 'utf8'))
-    return parsed && typeof parsed.done === 'object' ? parsed : { done: {} }
+    return {
+      done: parsed && typeof parsed.done === 'object' ? parsed.done : {},
+      failed: parsed && typeof parsed.failed === 'object' ? parsed.failed : {},
+    }
   } catch {
-    return { done: {} }
+    return { done: {}, failed: {} }
   }
 }
 
@@ -111,7 +116,8 @@ export async function processTicket(item, opts = {}) {
         codexHome: opts.codexHome,
       })
     } catch (err) {
-      console.error(`[gd2-native] Codex failed (${err.message}), falling back to DeepSeek Flash`)
+      const detail = err.output ? ` :: ${String(err.output).replace(/\s+/g, ' ').slice(0, 220)}` : ''
+      console.error(`[gd2-native] Codex failed (${err.message}${detail}), falling back to DeepSeek Flash`)
       runResult = await runFlashAgent({
         ticketDir,
         prompt,
@@ -151,20 +157,37 @@ export async function processTicket(item, opts = {}) {
 
 export async function sweepOnce(opts = {}) {
   const stateFile = opts.stateFile || STATE_FILE
+  const maxAttempts = opts.maxAttempts ?? MAX_ATTEMPTS
+  const retryBackoffMs = opts.retryBackoffMs ?? RETRY_BACKOFF_MS
   const state = loadState(stateFile)
   const tickets = discoverTickets(opts.ticketsRoot || TICKETS_ROOT)
   let processed = 0
   for (const item of tickets) {
     if (state.done[item.key] === item.task.revSha) continue
+    const prevFail = state.failed[item.key]
+    if (prevFail && prevFail.revSha === item.task.revSha) {
+      if (prevFail.attempts >= maxAttempts) continue
+      if (Date.now() < (prevFail.nextRetryAt || 0)) continue
+    }
     console.log(`[gd2-native] Processing ${item.key} (#${item.task.issueNumber} v${item.task.revision})`)
     try {
       const outcome = await processTicket(item, opts)
       state.done[item.key] = item.task.revSha
+      delete state.failed[item.key]
       saveState(state, stateFile)
       processed++
       console.log(`[gd2-native] Done ${item.key}: provider=${outcome.runResult.provider} publish=${JSON.stringify(outcome.publish)}`)
     } catch (err) {
-      console.error(`[gd2-native] Error ${item.key}: ${err.message}`)
+      const attempts = (prevFail && prevFail.revSha === item.task.revSha ? prevFail.attempts : 0) + 1
+      state.failed[item.key] = {
+        revSha: item.task.revSha,
+        attempts,
+        lastError: err.message,
+        failedAt: new Date().toISOString(),
+        nextRetryAt: attempts < maxAttempts ? Date.now() + retryBackoffMs : null,
+      }
+      saveState(state, stateFile)
+      console.error(`[gd2-native] Error ${item.key} (attempt ${attempts}/${maxAttempts}): ${err.message}`)
     }
   }
   return processed
@@ -174,7 +197,10 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   if (process.argv.includes('--seed-existing')) {
     const state = loadState()
     const tickets = discoverTickets()
-    for (const item of tickets) state.done[item.key] = item.task.revSha
+    for (const item of tickets) {
+      state.done[item.key] = item.task.revSha
+      delete state.failed[item.key]
+    }
     saveState(state)
     console.log(`[gd2-native] Seeded ${tickets.length} existing tickets into ${STATE_FILE}`)
     process.exit(0)

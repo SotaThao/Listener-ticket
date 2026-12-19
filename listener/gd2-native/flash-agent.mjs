@@ -130,8 +130,8 @@ export async function runFlashAgent({
   ownerSession,
   staffSession,
   proxyServer,
-  maxTurns = 35,
-  timeoutMs = 600000,
+  maxTurns = Number(process.env.GD2_FLASH_MAX_TURNS || 0),
+  timeoutMs = Number(process.env.GD2_FLASH_TIMEOUT_MS || 900000),
 }) {
   if (!apiKey) throw new Error('missing_deepseek_api_key')
   const evidenceDir = join(ticketDir, 'evidence')
@@ -162,8 +162,9 @@ export async function runFlashAgent({
       { role: 'user', content: userContent },
     ]
     const ctx = { ticketDir, finished: false }
+    const wrapUpAt = deadline - Math.min(90000, Math.floor(timeoutMs * 0.15))
 
-    for (let turn = 0; turn < maxTurns && !ctx.finished && Date.now() < deadline; turn++) {
+    for (let turn = 0; (maxTurns <= 0 || turn < maxTurns) && !ctx.finished && Date.now() < wrapUpAt; turn++) {
       const resp = await fetch(`${apiBase.replace(/\/$/, '')}/chat/completions`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` },
@@ -183,6 +184,7 @@ export async function runFlashAgent({
       if (!calls.length) {
         if (msg.content && !existsSync(join(ticketDir, 'RESULT.md'))) {
           writeFileSync(join(ticketDir, 'RESULT.md'), msg.content.trim() + '\n', 'utf8')
+          ctx.finished = true
         }
         break
       }
@@ -224,6 +226,36 @@ export async function runFlashAgent({
             { type: 'image_url', image_url: { url: `data:${last.mimeType};base64,${last.data}` } },
           ],
         })
+      }
+    }
+
+    // Safety wrap-up turn if agent hit time/turn ceiling without writing RESULT.md
+    if (!ctx.finished && !existsSync(join(ticketDir, 'RESULT.md'))) {
+      const writeOnlyTool = LOCAL_TOOLS.filter(t => t.function.name === 'write_result')
+      messages.push({
+        role: 'user',
+        content: 'Đã gần hết thời gian xử lý. Hãy tổng hợp ngay toàn bộ kết quả kiểm chứng, đối chiếu mã nguồn/DOCS và bằng chứng đã thu thập vào công cụ write_result để ghi RESULT.md.',
+      })
+      const resp = await fetch(`${apiBase.replace(/\/$/, '')}/chat/completions`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` },
+        body: JSON.stringify({ model, messages, tools: writeOnlyTool, tool_choice: { type: 'function', function: { name: 'write_result' } } }),
+        signal: AbortSignal.timeout(90000),
+      })
+      if (resp.ok) {
+        const data = await resp.json()
+        const msg = data.choices?.[0]?.message
+        const call = msg?.tool_calls?.find(c => c.function?.name === 'write_result')
+        if (call) {
+          let parsed = {}
+          try { parsed = JSON.parse(call.function?.arguments || '{}') } catch {}
+          trace.push('wrapup:write_result')
+          await runLocalTool('write_result', parsed, ctx)
+        } else if (msg?.content) {
+          writeFileSync(join(ticketDir, 'RESULT.md'), msg.content.trim() + '\n', 'utf8')
+          ctx.finished = true
+          trace.push('wrapup:text')
+        }
       }
     }
 
