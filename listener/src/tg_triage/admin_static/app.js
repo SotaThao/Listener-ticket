@@ -109,6 +109,16 @@
   let costsStage = "all";
   let costsRequest = null;
   let costsData = null;
+  let gd2PollTimer = null;
+  const gd2ActiveStatuses = new Set(["queued", "running", "publishing"]);
+  const gd2StatusLabels = new Map([
+    ["queued", "Chờ GĐ2 nhận"],
+    ["running", "Đang chạy QA"],
+    ["publishing", "Đang đăng GitHub"],
+    ["published", "Đã đăng GitHub"],
+    ["done", "Hoàn tất"],
+    ["failed", "Lỗi GĐ2"],
+  ]);
   const secretIdKey = "listener-admin.secret-job";
   const codexTargetKey = "listener-admin.codex-choice-job";
   const secretIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -811,11 +821,21 @@
       else if (receipt.phase === "planned") wait = "Chưa đủ điều kiện gửi. Cần kiểm tra phiên và đích.";
     }
     const ready = allVersions.filter(v => v.route).length;
+    const gd2 = run.gd2_progress;
+    const gd2Summary = gd2
+      ? join(
+          gd2StatusLabels.get(gd2.status) || gd2.status,
+          gd2.verdict,
+          gd2.turn ? "vòng " + number(gd2.turn) : "",
+          gd2.last_action && gd2.status === "running" ? gd2.last_action : "",
+          gd2.evidence_count ? number(gd2.evidence_count) + " ảnh" : ""
+        )
+      : (wait || (ready ? ready + " phiên bản có kết quả" : "Chưa có kết quả đã xác minh"));
     for (const line of [
       phrase(time(run.created_at), "GĐ1", pre),
       phrase("Trợ lý", proposed),
       phrase("Code", decision, allVersions.length && allVersions.length + " phiên bản"),
-      phrase("GĐ2", wait || (ready ? ready + " phiên bản có kết quả" : "Chưa có kết quả đã xác minh"))
+      phrase("GĐ2", gd2Summary)
     ]) timeline.append(element("li", "", line));
     if (wait) timeline.lastElementChild.setAttribute("role", "status");
     card.append(heading, values, timeline);
@@ -849,7 +869,7 @@
     const count = element("small", "journey-count");
     count.setAttribute("role", "status");
     if (groups.length) card.append(filters, count);
-    else if (!wait) card.append(element("p", "", "Chưa xác minh được mục tiêu từ nguồn của lượt này."));
+    else if (!wait && !gd2) card.append(element("p", "", "Chưa xác minh được mục tiêu từ nguồn của lượt này."));
     const entries = [];
     groups.forEach(({ topic, title, rows }, i) => {
       const subject = "Chủ đề " + topic.index;
@@ -943,6 +963,287 @@
     return card;
   }
 
+  function gd2IssueNumber(run) {
+    if (run.gd2_progress?.issue_number) return run.gd2_progress.issue_number;
+    const ref = run.ticket_ref || run.ticket_url || "";
+    const match = /(?:issues\/|#)(\d+)$/.exec(String(ref).trim());
+    return match ? Number(match[1]) : null;
+  }
+
+  function gd2StageMetrics(progress) {
+    const status = progress?.status || "queued";
+    const action = String(progress?.last_action || "").toLowerCase();
+    const evidence = Number(progress?.evidence_count || 0);
+    const turn = Number(progress?.turn || 0);
+    // 5-stage index: 0=GĐ1 Tiếp nhận, 1=Tạo Ticket, 2=GĐ2 Phân tích, 3=Tái hiện QA, 4=Đăng GitHub
+    let activeIdx = 2;
+    let pct = 28;
+    if (status === "published" || status === "done") {
+      activeIdx = 5;
+      pct = 100;
+    } else if (status === "publishing" || progress?.stage === "publish") {
+      activeIdx = 4;
+      pct = 88;
+    } else if (status === "running") {
+      const inBrowser = evidence > 0 || action.startsWith("browser_") || action === "write_result" || action === "wrapup";
+      activeIdx = inBrowser ? 3 : 2;
+      pct = inBrowser
+        ? Math.min(82, 56 + evidence * 4 + Math.min(14, Math.floor(turn / 8)))
+        : Math.min(54, 34 + Math.min(18, turn * 2));
+    } else if (status === "failed") {
+      activeIdx = progress?.stage === "publish" ? 4 : (evidence > 0 ? 3 : 2);
+      pct = activeIdx === 4 ? 85 : activeIdx === 3 ? 65 : 40;
+    } else {
+      activeIdx = 2;
+      pct = 24;
+    }
+    return { status, activeIdx, pct };
+  }
+
+  function renderGd2Stepper(progress) {
+    const { status, activeIdx, pct } = gd2StageMetrics(progress);
+    const isRunning = gd2ActiveStatuses.has(status);
+    const isFailed = status === "failed";
+    const labels = ["GĐ1 Phân loại", "Tạo Ticket", "GĐ2 Phân tích", "Tái hiện QA", "Đăng GitHub"];
+    const wrap = element("div", "gd2-visual");
+
+    const stepper = element("ol", "gd2-stepper");
+    labels.forEach((label, idx) => {
+      let state = "pending";
+      if (idx < activeIdx) state = "done";
+      else if (idx === activeIdx) state = isFailed ? "failed" : "active";
+      const li = element("li", "gd2-step");
+      li.dataset.state = state;
+      const dot = element("span", "gd2-step-dot", state === "done" ? "✓" : state === "failed" ? "!" : String(idx + 1));
+      li.append(dot, element("span", "gd2-step-label", label));
+      stepper.append(li);
+    });
+
+    const track = element("div", "gd2-bar-track");
+    track.setAttribute("role", "progressbar");
+    track.setAttribute("aria-valuemin", "0");
+    track.setAttribute("aria-valuemax", "100");
+    track.setAttribute("aria-valuenow", String(pct));
+    const bucket = pct >= 100 ? 100 : Math.max(20, Math.min(90, Math.round(pct / 10) * 10));
+    const fill = element("div", "gd2-bar-fill");
+    fill.dataset.state = isFailed ? "failed" : isRunning ? "active" : "done";
+    fill.dataset.pct = String(bucket);
+    track.append(fill);
+
+    wrap.append(stepper, track);
+    return wrap;
+  }
+
+  function appendInlineMarkdown(parent, text) {
+    const pattern = /(`[^`\n]+`|\*\*[^*\n]+\*\*|https?:\/\/[^\s`)]+)/g;
+    let last = 0;
+    let match;
+    while ((match = pattern.exec(text)) !== null) {
+      if (match.index > last) parent.append(document.createTextNode(text.slice(last, match.index)));
+      const token = match[0];
+      if (token.startsWith("`") && token.endsWith("`")) {
+        const inner = token.slice(1, -1);
+        if (/^https?:\/\/\S+$/.test(inner)) {
+          const a = element("a", "", inner);
+          a.href = inner;
+          a.target = "_blank";
+          a.rel = "noopener noreferrer";
+          parent.append(a);
+        } else {
+          parent.append(element("code", "gd2-inline-code", inner));
+        }
+      } else if (token.startsWith("**") && token.endsWith("**")) {
+        parent.append(element("strong", "", token.slice(2, -2)));
+      } else {
+        const a = element("a", "", token);
+        a.href = token;
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        parent.append(a);
+      }
+      last = pattern.lastIndex;
+    }
+    if (last < text.length) parent.append(document.createTextNode(text.slice(last)));
+  }
+
+  function renderGd2Summary(summaryText, verdict) {
+    const lines = String(summaryText || "")
+      .split(/\r?\n/)
+      .map(line => line.trim())
+      .filter(Boolean)
+      .filter(line => !(verdict && /^[-*•]?\s*\*?\*?Trạng thái GĐ2\s*:?\*?\*?/i.test(line)));
+    if (!lines.length) return null;
+    const ul = element("ul", "gd2-summary-list");
+    for (const raw of lines) {
+      const cleaned = raw.replace(/^[-*•]\s+/, "");
+      const li = element("li");
+      const kv = /^\*\*([^*]+?)\*\*\s*:?\s*(.+)$/.exec(cleaned);
+      if (kv) {
+        const label = kv[1].replace(/:$/, "").trim();
+        li.append(element("span", "gd2-summary-key", label + ": "));
+        appendInlineMarkdown(li, kv[2].trim());
+      } else {
+        appendInlineMarkdown(li, cleaned);
+      }
+      ul.append(li);
+    }
+    return ul;
+  }
+
+  function paintGd2Panel(panel, progress, issueNum) {
+    const status = progress?.status || "queued";
+    const isRunning = gd2ActiveStatuses.has(status);
+    const head = element("div", "gd2-progress-head");
+    const pill = element("span", "gd2-pill");
+    pill.dataset.status = status;
+    if (isRunning) pill.append(element("span", "gd2-pulse-dot"));
+    pill.append(gd2StatusLabels.get(status) || status);
+
+    if (!progress) {
+      head.append(pill, element("strong", "gd2-current-step",
+        issueNum ? "Ticket #" + issueNum + " đang chờ worker GĐ2 nhận việc…" : "Đang chờ GĐ2…"));
+      panel.replaceChildren(head, renderGd2Stepper(null));
+      return;
+    }
+
+    const stepText = join(
+      progress.turn ? "Vòng " + number(progress.turn) : "",
+      progress.last_action && progress.last_action !== "done" ? progress.last_action : "",
+      progress.verdict || progress.last_detail
+    );
+    head.append(pill, element("strong", "gd2-current-step", stepText || "Đang xử lý…"));
+
+    const elapsedS = progress.started_at
+      ? Math.max(0, Math.round(((progress.finished_at || (Date.now() / 1000)) - progress.started_at)))
+      : null;
+    const usage = progress.usage || {};
+    const stats = element("dl", "kv gd2-kv");
+    const pairs = [
+      ["Model", join(progress.provider, progress.model) || "Chưa gán"],
+      ["Ảnh evidence", number(progress.evidence_count || 0) + " ảnh"],
+      ["Thời gian", join(
+        elapsedS != null ? number(elapsedS) + " s" : "",
+        progress.updated_at ? "cập nhật " + time(progress.updated_at) : ""
+      ) || "—"],
+      ["Token & chi phí", join(
+        usage.tokens_in || usage.tokens_out
+          ? formatCompactTokens(usage.tokens_in || 0) + " → " + formatCompactTokens(usage.tokens_out || 0) + " tok"
+          : "0 tok",
+        formatCostShort(progress.cost_estimate)
+      )],
+    ];
+    for (const [k, v] of pairs) {
+      stats.append(element("dt", "", k), element("dd", "", v));
+    }
+
+    const children = [head, renderGd2Stepper(progress), stats];
+
+    if (progress.error) {
+      const errBox = element("div", "gd2-feedback-banner");
+      errBox.dataset.tone = "error";
+      errBox.append(
+        element("strong", "", "Phát hiện lỗi GĐ2 ngay lập tức"),
+        element("p", "", progress.error)
+      );
+      children.push(errBox);
+    } else if (progress.result_summary || progress.verdict) {
+      const okBox = element("div", "gd2-feedback-banner");
+      okBox.dataset.tone = /không tái hiện/i.test(progress.verdict || "") ? "warn" : "ok";
+      const boxHead = element("div", "gd2-feedback-head");
+      boxHead.append(element("strong", "", join("Kết quả GĐ2", progress.verdict)));
+      if (progress.ticket_url) {
+        const ghLink = element("a", "", "Xem Issue " + (progress.ticket_label || "") + " ↗");
+        ghLink.href = progress.ticket_url;
+        ghLink.target = "_blank";
+        ghLink.rel = "noopener noreferrer";
+        boxHead.append(ghLink);
+      }
+      okBox.append(boxHead);
+      if (progress.result_summary) {
+        const formatted = renderGd2Summary(progress.result_summary, progress.verdict);
+        if (formatted) okBox.append(formatted);
+      }
+      children.push(okBox);
+    }
+
+    if (progress.publish && !progress.publish.skipped) {
+      const pub = progress.publish;
+      const pubNote = join(
+        pub.commentId ? "Comment #" + pub.commentId : "Đã cập nhật Issue",
+        pub.uploadedImages != null ? number(pub.uploadedImages) + " ảnh inline" : ""
+      );
+      children.push(element("p", "batch-note", "Xuất bản GitHub: " + pubNote));
+    }
+    const steps = Array.isArray(progress.recent_steps) ? progress.recent_steps : [];
+    if (steps.length) {
+      const box = element("details");
+      box.open = isRunning || status === "failed";
+      box.append(element("summary", "", "Nhật ký thao tác GĐ2 (" + number(steps.length) + " bước)"));
+      const ol = element("ol", "gd2-steps-list");
+      for (const s of [...steps].reverse()) {
+        const li = element("li");
+        li.append(
+          element("span", "cost-mono", time(s.ts)),
+          " ",
+          element("strong", "", join(s.turn ? "Vòng " + s.turn : "", s.action)),
+          s.detail ? " — " + s.detail : ""
+        );
+        ol.append(li);
+      }
+      box.append(ol);
+      children.push(box);
+    }
+    panel.replaceChildren(...children);
+  }
+
+  function scheduleGd2Poll() {
+    clearTimeout(gd2PollTimer);
+    gd2PollTimer = null;
+    if (!active || (view !== "runs" && view !== "batches")) return;
+    const panels = [...document.querySelectorAll("[data-gd2-issue][data-gd2-active='true']")]
+      .filter(node => !node.closest("[hidden]"));
+    if (!panels.length) return;
+    gd2PollTimer = setTimeout(async () => {
+      gd2PollTimer = null;
+      const seen = new Map();
+      for (const panel of panels) {
+        if (!panel.isConnected || panel.closest("[hidden]")) continue;
+        const issue = panel.dataset.gd2Issue;
+        if (!seen.has(issue)) {
+          try {
+            const resp = await request("/api/gd2/progress/" + encodeURIComponent(issue));
+            if (resp && resp.ok) {
+              const payload = await resp.json();
+              seen.set(issue, payload.progress || null);
+            }
+          } catch {}
+        }
+        if (seen.has(issue)) {
+          const prog = seen.get(issue);
+          panel.dataset.gd2Active = String(!prog || gd2ActiveStatuses.has(prog.status));
+          paintGd2Panel(panel, prog, Number(issue));
+        }
+      }
+      scheduleGd2Poll();
+    }, 2000);
+  }
+
+  function renderGd2Progress(panel, run) {
+    const card = panel.closest(".gd2-progress-card");
+    const issueNum = gd2IssueNumber(run);
+    if (!run.gd2_progress && issueNum == null) {
+      if (card) card.hidden = true;
+      return;
+    }
+    if (card) card.hidden = false;
+    if (issueNum != null) {
+      panel.dataset.gd2Issue = String(issueNum);
+      panel.dataset.gd2Active = String(!run.gd2_progress || gd2ActiveStatuses.has(run.gd2_progress.status));
+    }
+    paintGd2Panel(panel, run.gd2_progress || null, issueNum);
+    queueMicrotask(scheduleGd2Poll);
+  }
+
   function renderRound({ run, inputs, steps, round_index }, index, { batch = false, scope = null, chatId = null } = {}) {
     const round = roundTemplate.cloneNode(true);
     const panel = key => round.querySelector("#run-" + key);
@@ -960,6 +1261,7 @@
     renderSteps(panel("steps"), orderedSteps, run.effort);
     renderProposal(panel("proposal"), orderedSteps, run);
     renderDecision(panel("decision"), run);
+    renderGd2Progress(panel("gd2"), run);
     for (const disclosure of round.querySelectorAll("details")) {
       disclosure.dataset.key = run.run_id + "-" + keyForDisclosure(disclosure);
     }
@@ -3752,6 +4054,8 @@
     costsRequest?.abort();
     costsRequest = null;
     costsData = null;
+    clearTimeout(gd2PollTimer);
+    gd2PollTimer = null;
     secretsRequest = null;
     secretsSnapshot = null;
     secretsData = null;
