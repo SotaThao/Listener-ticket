@@ -298,7 +298,68 @@
       setText(option, label);
     }, "option");
     $("batch-content").hidden = false;
+    renderBatchKpis(costSum);
     renderBatchTrace();
+  }
+
+  function renderBatchKpis(costSum) {
+    const host = $("batch-kpis");
+    if (!host) return;
+    if (!costSum || (!costSum.runs_count && !(costSum.gd2_tickets && costSum.gd2_tickets.length))) {
+      host.hidden = true;
+      host.replaceChildren();
+      return;
+    }
+    const gd2Tickets = Array.isArray(costSum.gd2_tickets) ? costSum.gd2_tickets : [];
+    const totalTokens = (costSum.total_tokens_in || 0) + (costSum.total_tokens_out || 0);
+    const cards = [
+      {
+        label: "Tổng chi phí batch",
+        value: formatUsd(costSum.total_cost_usd, costSum.billing_mode) || "$0",
+        sub: join(costSum.billing_label, gd2Tickets.length ? "GĐ1 + GĐ2 (" + gd2Tickets.join(", ") + ")" : "Chỉ GĐ1"),
+      },
+      {
+        label: "GĐ1 · Phân loại",
+        value: formatUsd(costSum.gd1_cost_usd) || "$0",
+        sub: join(
+          costSum.gd1_runs ? number(costSum.gd1_runs) + " lượt AI" : "0 token (code lọc)",
+          costSum.gd1_tokens_in || costSum.gd1_tokens_out
+            ? formatCompactTokens(costSum.gd1_tokens_in) + " → " + formatCompactTokens(costSum.gd1_tokens_out) + " tok"
+            : ""
+        ),
+      },
+      {
+        label: "GĐ2 · Tái hiện QA",
+        value: gd2Tickets.length ? (formatUsd(costSum.gd2_cost_usd) || "$0") : "—",
+        sub: gd2Tickets.length
+          ? join(
+              "Ticket " + gd2Tickets.join(", "),
+              costSum.gd2_tokens_in || costSum.gd2_tokens_out
+                ? formatCompactTokens(costSum.gd2_tokens_in) + " → " + formatCompactTokens(costSum.gd2_tokens_out) + " tok"
+                : "Chưa ghi token"
+            )
+          : "Không phát sinh GĐ2",
+      },
+      {
+        label: "Tổng token & Cache",
+        value: formatCompactTokens(totalTokens),
+        sub: totalTokens
+          ? "In " + formatCompactTokens(costSum.total_tokens_in || 0)
+            + " · Cache " + decimalFormat.format(costSum.cache_hit_rate || 0) + "%"
+            + " · Out " + formatCompactTokens(costSum.total_tokens_out || 0)
+          : "0 token",
+      },
+    ];
+    host.replaceChildren(...cards.map(k => {
+      const card = element("article", "cost-kpi");
+      card.append(
+        element("span", "cost-kpi-label", k.label),
+        element("strong", "cost-kpi-value", k.value),
+        element("small", "batch-note", k.sub)
+      );
+      return card;
+    }));
+    host.hidden = false;
   }
 
   function batchScope() {
@@ -4166,9 +4227,10 @@
     batchDetailUpdated = 0;
     messageId = null;
     batchListOnPhone = false;
-    for (const id of ["batches-list", "batch-messages", "batch-scope", "batch-receipts", "batch-rounds"]) {
+    for (const id of ["batches-list", "batch-messages", "batch-scope", "batch-receipts", "batch-rounds", "batch-kpis"]) {
       $(id).replaceChildren();
     }
+    $("batch-kpis").hidden = true;
     $("batch-content").hidden = true;
     $("batch-empty").hidden = true;
     setStatus($("batches-status"), "Đang tải danh sách batch…");

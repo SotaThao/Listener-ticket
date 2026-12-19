@@ -890,13 +890,17 @@ def _batch_detail(db, batch_id):
     if batch is None:
         return None
     chat_id = batch["chat_id"]
-    rows = db.execute("""SELECT bm.message_id,m.received_at,m.sender_name,m.text,m.decision
+    rows = db.execute("""SELECT bm.message_id,m.received_at,m.sender_name,m.text,m.decision,m.issue_url
         FROM collection_batch_messages bm
         LEFT JOIN messages m ON m.chat_id=? AND m.message_id=bm.message_id
         WHERE bm.batch_id=? ORDER BY bm.ordinal""", (chat_id, batch_id))
     messages = {}
+    batch_ticket_refs = []
     for row in rows:
         message = dict(row, run_ids=[])
+        issue_url = message.pop("issue_url", None)
+        if issue_url:
+            batch_ticket_refs.append(issue_url)
         message["received_at"] = _timestamp(message["received_at"])
         messages[row["message_id"]] = message
     batch_run_ids = set()
@@ -910,35 +914,84 @@ def _batch_detail(db, batch_id):
         for row in links:
             messages[row["message_id"]]["run_ids"].append(row["run_id"])
             batch_run_ids.add(row["run_id"])
-    cost_summary = {"cost_usd": 0.0, "tokens_in": 0, "tokens_out": 0, "cache_hit_tokens": 0,
-                    "runs_count": len(batch_run_ids), "billing_mode": "zero",
-                    "billing_label": pricing_catalog.BILLING_LABELS["zero"]}
+    cost_summary = {
+        "cost_usd": 0.0, "tokens_in": 0, "tokens_out": 0, "cache_hit_tokens": 0,
+        "runs_count": len(batch_run_ids), "billing_mode": "zero",
+        "billing_label": pricing_catalog.BILLING_LABELS["zero"],
+        "gd1_cost_usd": 0.0, "gd1_runs": 0, "gd1_tokens_in": 0, "gd1_cache_hit_tokens": 0, "gd1_tokens_out": 0,
+        "gd2_cost_usd": 0.0, "gd2_tickets": [], "gd2_tokens_in": 0, "gd2_cache_hit_tokens": 0, "gd2_tokens_out": 0,
+        "total_cost_usd": 0.0, "total_tokens_in": 0, "total_cache_hit_tokens": 0, "total_tokens_out": 0,
+        "cache_hit_rate": 0.0,
+    }
+    modes = set()
     if batch_run_ids:
         placeholders = ",".join("?" for _ in batch_run_ids)
         run_rows = db.execute(
-            f"SELECT provider, model, tokens_in, tokens_out, cache_hit_tokens, reasoning_tokens, created_at "
+            f"SELECT provider, model, tokens_in, tokens_out, cache_hit_tokens, reasoning_tokens, created_at, ticket_ref "
             f"FROM classification_runs WHERE run_id IN ({placeholders})",
             tuple(batch_run_ids),
         ).fetchall()
-        total_cost = 0.0
-        modes = set()
+        gd1_cost = 0.0
         for r in run_rows:
+            if r["ticket_ref"]:
+                batch_ticket_refs.append(r["ticket_ref"])
             est = _run_cost(r)
             if est["cost_usd"] is not None:
-                total_cost += est["cost_usd"]
+                gd1_cost += est["cost_usd"]
             if est["billing_mode"] != "zero":
                 modes.add(est["billing_mode"])
-            cost_summary["tokens_in"] += int(r["tokens_in"] or 0)
-            cost_summary["tokens_out"] += int(r["tokens_out"] or 0)
-            cost_summary["cache_hit_tokens"] += int(r["cache_hit_tokens"] or 0)
-        cost_summary["cost_usd"] = round(total_cost, 8)
-        if len(modes) == 1:
-            mode = next(iter(modes))
-            cost_summary["billing_mode"] = mode
-            cost_summary["billing_label"] = pricing_catalog.BILLING_LABELS.get(mode, mode)
-        elif modes:
-            cost_summary["billing_mode"] = "mixed"
-            cost_summary["billing_label"] = "Nhiều nền tảng"
+                cost_summary["gd1_runs"] += 1
+            cost_summary["gd1_tokens_in"] += int(r["tokens_in"] or 0)
+            cost_summary["gd1_tokens_out"] += int(r["tokens_out"] or 0)
+            cost_summary["gd1_cache_hit_tokens"] += int(r["cache_hit_tokens"] or 0)
+        cost_summary["gd1_cost_usd"] = round(gd1_cost, 8)
+
+    gd2_issues = []
+    seen_issues = set()
+    for ref in batch_ticket_refs:
+        _, label, _ = pricing_catalog.normalize_ticket_ref(ref)
+        if label and label.startswith("#") and label[1:].isdigit():
+            num = int(label[1:])
+            if num not in seen_issues:
+                seen_issues.add(num)
+                gd2_issues.append(num)
+    if gd2_issues:
+        by_issue, _ = _gd2_progress_index()
+        gd2_cost = 0.0
+        for num in gd2_issues:
+            prog = by_issue.get(num)
+            if not prog:
+                continue
+            cost_summary["gd2_tickets"].append(f"#{num}")
+            usage = prog.get("usage") if isinstance(prog.get("usage"), dict) else {}
+            cost_summary["gd2_tokens_in"] += int(usage.get("tokens_in") or 0)
+            cost_summary["gd2_cache_hit_tokens"] += int(usage.get("cache_hit_tokens") or 0)
+            cost_summary["gd2_tokens_out"] += int(usage.get("tokens_out") or 0)
+            est = prog.get("cost_estimate") if isinstance(prog.get("cost_estimate"), dict) else {}
+            if est.get("cost_usd") is not None:
+                gd2_cost += float(est["cost_usd"])
+            if est.get("billing_mode") and est["billing_mode"] != "zero":
+                modes.add(est["billing_mode"])
+        cost_summary["gd2_cost_usd"] = round(gd2_cost, 8)
+
+    cost_summary["total_cost_usd"] = round(cost_summary["gd1_cost_usd"] + cost_summary["gd2_cost_usd"], 8)
+    cost_summary["total_tokens_in"] = cost_summary["gd1_tokens_in"] + cost_summary["gd2_tokens_in"]
+    cost_summary["total_cache_hit_tokens"] = cost_summary["gd1_cache_hit_tokens"] + cost_summary["gd2_cache_hit_tokens"]
+    cost_summary["total_tokens_out"] = cost_summary["gd1_tokens_out"] + cost_summary["gd2_tokens_out"]
+    cost_summary["cache_hit_rate"] = round(
+        (cost_summary["total_cache_hit_tokens"] / cost_summary["total_tokens_in"]) * 100.0, 1
+    ) if cost_summary["total_tokens_in"] > 0 else 0.0
+    cost_summary["cost_usd"] = cost_summary["total_cost_usd"]
+    cost_summary["tokens_in"] = cost_summary["total_tokens_in"]
+    cost_summary["cache_hit_tokens"] = cost_summary["total_cache_hit_tokens"]
+    cost_summary["tokens_out"] = cost_summary["total_tokens_out"]
+    if len(modes) == 1:
+        mode = next(iter(modes))
+        cost_summary["billing_mode"] = mode
+        cost_summary["billing_label"] = pricing_catalog.BILLING_LABELS.get(mode, mode)
+    elif modes:
+        cost_summary["billing_mode"] = "mixed"
+        cost_summary["billing_label"] = "Nhiều nền tảng"
     return {"batch": dict(batch), "messages": list(messages.values()), "cost_summary": cost_summary}
 
 

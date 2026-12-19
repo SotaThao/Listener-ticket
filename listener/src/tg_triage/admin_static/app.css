@@ -497,6 +497,10 @@ header .filters { order: 2; flex: 1 1 0; min-width: 0; margin-inline: 0; }
 .costs-toolbar { display: flex; flex-wrap: wrap; gap: var(--sp-3); align-items: center; justify-content: space-between; }
 .costs-filter-group { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
 .costs-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--sp-3); }
+.batch-kpis { margin-top: var(--sp-4); }
+.batch-kpis[hidden] { display: none; }
+.batch-kpis .cost-kpi { padding: var(--sp-3); }
+.batch-kpis .cost-kpi-value { font-size: 1.25rem; }
 .cost-kpi { background: var(--card); border: 1px solid var(--border); border-radius: var(--r); padding: var(--sp-4); display: grid; gap: var(--sp-1); }
 .cost-kpi-label { color: var(--fg-muted); font-size: var(--t-xs); text-transform: uppercase; letter-spacing: .04em; }
 .cost-kpi-value { font-size: 1.5rem; line-height: 1.2; font-weight: 700; color: var(--fg); }
