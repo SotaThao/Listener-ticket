@@ -359,32 +359,75 @@
   }
 
   function renderBatchRounds(recorded) {
-    reconcileRows($("batch-rounds"), recorded, ({ id }) => String(id), (wrapper, { id, round }) => {
+    // Filter out redundant 0-token `extract` shell rounds when a sibling `assistant_live` round ran for the same turn.
+    const visible = recorded.filter(({ round }) => {
+      const r = round.result.run;
+      if (r.phase === "extract" && !r.model && !r.model_calls) {
+        const hasLiveSibling = recorded.some(other => {
+          const o = other.round.result.run;
+          return o.run_id !== r.run_id
+            && (o.phase === "assistant_live" || o.phase === "assistant_decide")
+            && Math.abs((o.created_at || 0) - (r.created_at || 0)) <= 5;
+        });
+        if (hasLiveSibling) return false;
+      }
+      return true;
+    });
+    const finalId = visible.length ? visible.at(-1).id : null;
+    const hasMultiple = visible.length > 1;
+    // Show the final decisive round first, followed by collapsible intermediate steps if any.
+    const ordered = hasMultiple ? [visible.at(-1), ...visible.slice(0, -1)] : visible;
+
+    reconcileRows($("batch-rounds"), ordered, ({ id }) => String(id), (wrapper, { id, round }) => {
+      const isFinal = id === finalId;
       const rendered = renderedBatchRounds.get(wrapper);
-      if (rendered?.scope === messageId && rendered.revision === round.revision) return;
-      // Only replace rounds whose data or message highlight changed.
-      renderedBatchRounds.set(wrapper, { scope: messageId, revision: round.revision });
+      if (rendered?.scope === messageId && rendered.revision === round.revision && rendered.isFinal === isFinal && rendered.count === ordered.length) return;
+      renderedBatchRounds.set(wrapper, { scope: messageId, revision: round.revision, isFinal, count: ordered.length });
       const focused = document.activeElement;
       const expanded = new Set([...wrapper.querySelectorAll("details[open]")].map(keyForDisclosure));
       const focusedLink = wrapper.querySelector(".batch-run-title a") === focused;
       const focusedKey = focused.tagName === "SUMMARY" && wrapper.contains(focused)
         ? keyForDisclosure(focused.parentElement) : null;
       const { run } = round.result;
-      const heading = element("h4", "batch-run-title");
-      const link = element("a", "", "Lượt #" + id);
-      link.href = "#run-" + id;
-      heading.append(link, badge(run));
-      const meta = element("p", "batch-note", join(time(run.created_at), run.activity_label, number(run.message_count) + " tin",
+      const roleLabel = !hasMultiple
+        ? "Lượt #" + id
+        : isFinal
+          ? "Kết quả cuối · Lượt #" + id
+          : "Bước trung gian · Lượt #" + id;
+      const metaText = join(time(run.created_at), run.activity_label, number(run.message_count) + " tin",
         run.model || run.provider, number(run.model_calls) + " lần gọi", duration(run.latency_ms),
-        formatCostShort(run.cost_estimate)));
-      const entry = renderRound(round.result, 0, { batch: true, scope: messageId, chatId: batchData.batch.chat_id });
-      wrapper.replaceChildren(heading, meta, entry);
-      for (const disclosure of entry.querySelectorAll("details")) {
+        formatCostShort(run.cost_estimate));
+      const entry = renderRound(round.result, 0, { batch: true, scope: messageId, chatId: batchData.batch.chat_id, showGd2: isFinal });
+
+      if (hasMultiple && !isFinal) {
+        const box = element("details", "batch-intermediate");
+        box.dataset.key = "batch-step-" + id;
+        const summary = element("summary", "batch-intermediate-summary");
+        summary.append(
+          badge(run),
+          element("strong", "", roleLabel),
+          element("span", "batch-note", metaText)
+        );
+        const linkWrap = element("p", "batch-note");
+        const link = element("a", "", "Mở riêng lượt #" + id + " →");
+        link.href = "#run-" + id;
+        linkWrap.append("Bước kiểm tra sơ bộ trước khi gộp hồ sơ · ", link);
+        box.append(summary, linkWrap, entry);
+        wrapper.replaceChildren(box);
+      } else {
+        const heading = element("h4", "batch-run-title");
+        const link = element("a", "", roleLabel);
+        link.href = "#run-" + id;
+        heading.append(link, badge(run));
+        const meta = element("p", "batch-note", metaText);
+        wrapper.replaceChildren(heading, meta, entry);
+        if (focusedLink) link.focus({ preventScroll: true });
+      }
+      for (const disclosure of wrapper.querySelectorAll("details")) {
         const key = keyForDisclosure(disclosure);
-        disclosure.open = expanded.has(key);
+        if (expanded.has(key)) disclosure.open = true;
         if (key === focusedKey) disclosure.firstChild.focus({ preventScroll: true });
       }
-      if (focusedLink) link.focus({ preventScroll: true });
     }, "article");
   }
 
@@ -1066,12 +1109,28 @@
     if (last < text.length) parent.append(document.createTextNode(text.slice(last)));
   }
 
+  function clipSentence(text, max = 450) {
+    const clean = String(text || "").trim();
+    if (clean.length <= max) return clean;
+    const cut = clean.slice(0, max);
+    const sent = Math.max(cut.lastIndexOf(". "), cut.lastIndexOf("! "), cut.lastIndexOf("? "));
+    if (sent >= Math.floor(max * 0.35)) return cut.slice(0, sent + 1).trim();
+    const semi = cut.lastIndexOf("; ");
+    if (semi >= Math.floor(max * 0.35)) return cut.slice(0, semi).trim() + ".";
+    const space = cut.lastIndexOf(" ");
+    return (space > 40 ? cut.slice(0, space) : cut).replace(/[,;:\-–—]+$/, "").trim() + "…";
+  }
+
   function renderGd2Summary(summaryText, verdict) {
-    const lines = String(summaryText || "")
-      .split(/\r?\n/)
-      .map(line => line.trim())
-      .filter(Boolean)
-      .filter(line => !(verdict && /^[-*•]?\s*\*?\*?Trạng thái GĐ2\s*:?\*?\*?/i.test(line)));
+    const lines = [];
+    for (const rawLine of String(summaryText || "").split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      if (/^#{1,6}\s/.test(line) || /^[-*•]?\s*\*?\*?2\.\s*Lỗi/i.test(line)) break;
+      if (verdict && /^[-*•]?\s*\*?\*?Trạng thái GĐ2\s*:?/i.test(line)) continue;
+      lines.push(line);
+      if (lines.length >= 2) break;
+    }
     if (!lines.length) return null;
     const ul = element("ul", "gd2-summary-list");
     for (const raw of lines) {
@@ -1081,16 +1140,16 @@
       if (kv) {
         const label = kv[1].replace(/:$/, "").trim();
         li.append(element("span", "gd2-summary-key", label + ": "));
-        appendInlineMarkdown(li, kv[2].trim());
+        appendInlineMarkdown(li, clipSentence(kv[2].trim(), 450));
       } else {
-        appendInlineMarkdown(li, cleaned);
+        appendInlineMarkdown(li, clipSentence(cleaned, 450));
       }
       ul.append(li);
     }
     return ul;
   }
 
-  function paintGd2Panel(panel, progress, issueNum) {
+  function paintGd2Panel(panel, progress, issueNum, fallbackTicketUrl = null) {
     const status = progress?.status || "queued";
     const isRunning = gd2ActiveStatuses.has(status);
     const head = element("div", "gd2-progress-head");
@@ -1151,9 +1210,10 @@
       okBox.dataset.tone = /không tái hiện/i.test(progress.verdict || "") ? "warn" : "ok";
       const boxHead = element("div", "gd2-feedback-head");
       boxHead.append(element("strong", "", join("Kết quả GĐ2", progress.verdict)));
-      if (progress.ticket_url) {
-        const ghLink = element("a", "", "Xem Issue " + (progress.ticket_label || "") + " ↗");
-        ghLink.href = progress.ticket_url;
+      const ticketUrl = progress.ticket_url || fallbackTicketUrl;
+      if (ticketUrl) {
+        const ghLink = element("a", "gd2-ticket-btn", "Xem chi tiết trên Ticket " + (progress.ticket_label || (issueNum ? "#" + issueNum : "")) + " ↗");
+        ghLink.href = ticketUrl;
         ghLink.target = "_blank";
         ghLink.rel = "noopener noreferrer";
         boxHead.append(ghLink);
@@ -1221,30 +1281,33 @@
         if (seen.has(issue)) {
           const prog = seen.get(issue);
           panel.dataset.gd2Active = String(!prog || gd2ActiveStatuses.has(prog.status));
-          paintGd2Panel(panel, prog, Number(issue));
+          paintGd2Panel(panel, prog, Number(issue), panel.dataset.gd2Url || null);
         }
       }
       scheduleGd2Poll();
     }, 2000);
   }
 
-  function renderGd2Progress(panel, run) {
+  function renderGd2Progress(panel, run, showGd2 = true) {
     const card = panel.closest(".gd2-progress-card");
     const issueNum = gd2IssueNumber(run);
-    if (!run.gd2_progress && issueNum == null) {
+    if (!showGd2 || (!run.gd2_progress && issueNum == null)) {
       if (card) card.hidden = true;
       return;
     }
     if (card) card.hidden = false;
+    const ticketUrl = run.gd2_progress?.ticket_url || run.ticket_url
+      || (/^https?:\/\//.test(String(run.ticket_ref || "")) ? run.ticket_ref : null);
     if (issueNum != null) {
       panel.dataset.gd2Issue = String(issueNum);
       panel.dataset.gd2Active = String(!run.gd2_progress || gd2ActiveStatuses.has(run.gd2_progress.status));
+      if (ticketUrl) panel.dataset.gd2Url = ticketUrl;
     }
-    paintGd2Panel(panel, run.gd2_progress || null, issueNum);
+    paintGd2Panel(panel, run.gd2_progress || null, issueNum, ticketUrl);
     queueMicrotask(scheduleGd2Poll);
   }
 
-  function renderRound({ run, inputs, steps, round_index }, index, { batch = false, scope = null, chatId = null } = {}) {
+  function renderRound({ run, inputs, steps, round_index }, index, { batch = false, scope = null, chatId = null, showGd2 = true } = {}) {
     const round = roundTemplate.cloneNode(true);
     const panel = key => round.querySelector("#run-" + key);
     const roundNumber = round_index ?? (index + 1);
@@ -1261,7 +1324,7 @@
     renderSteps(panel("steps"), orderedSteps, run.effort);
     renderProposal(panel("proposal"), orderedSteps, run);
     renderDecision(panel("decision"), run);
-    renderGd2Progress(panel("gd2"), run);
+    renderGd2Progress(panel("gd2"), run, showGd2);
     for (const disclosure of round.querySelectorAll("details")) {
       disclosure.dataset.key = run.run_id + "-" + keyForDisclosure(disclosure);
     }

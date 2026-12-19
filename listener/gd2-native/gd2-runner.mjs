@@ -104,6 +104,18 @@ function buildPrompt(ticketDir, task, agentMd = AGENT_MD) {
   ].join('\n')
 }
 
+function clipAtBoundary(text, max = 450) {
+  const clean = String(text || '').trim()
+  if (clean.length <= max) return clean
+  const cut = clean.slice(0, max)
+  const sent = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('! '), cut.lastIndexOf('? '))
+  if (sent >= Math.floor(max * 0.35)) return cut.slice(0, sent + 1).trim()
+  const semi = cut.lastIndexOf('; ')
+  if (semi >= Math.floor(max * 0.35)) return cut.slice(0, semi).trim() + '.'
+  const space = cut.lastIndexOf(' ')
+  return (space > 40 ? cut.slice(0, space) : cut).replace(/[,;:\-–—]+$/, '').trim() + '…'
+}
+
 function extractResultSummary(ticketDir) {
   try {
     const p = join(ticketDir, 'RESULT.md')
@@ -111,13 +123,14 @@ function extractResultSummary(ticketDir) {
     const raw = readFileSync(p, 'utf8')
     const vm = /Trạng thái GĐ2:\s*([^\r\n]+)/i.exec(raw)
     const verdict = vm ? vm[1].replace(/\*+/g, '').trim() : null
-    const sec = /##?\s*1\.\s*Tóm tắt([\s\S]*?)(?:\n##?\s*2\.|\n---|$)/i.exec(raw)
+    const sec = /(?:^|\r?\n)#{1,4}\s*1\.\s*Tóm tắt\s*\r?\n([\s\S]*?)(?=\r?\n#{1,4}\s*2\.|\r?\n---|$)/i.exec(raw)
     const lines = (sec ? sec[1] : raw)
       .split(/\r?\n/)
       .map(l => l.trim())
-      .filter(Boolean)
-      .slice(0, 12)
-    const summary = lines.join('\n').slice(0, 1800) || null
+      .filter(l => l && !/^#{1,6}\s/.test(l) && !/^[-*•]?\s*\*?\*?Trạng thái GĐ2\s*:?/i.test(l))
+      .slice(0, 2)
+      .map(l => clipAtBoundary(l, 450))
+    const summary = lines.join('\n') || null
     return { verdict, summary }
   } catch {
     return { verdict: null, summary: null }
