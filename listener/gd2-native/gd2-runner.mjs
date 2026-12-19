@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { runCodexAgent } from './codex-agent.mjs'
@@ -8,6 +8,7 @@ import { parseTaskMd, publishTicketResult } from './publish.mjs'
 const HERE = dirname(fileURLToPath(import.meta.url))
 const TICKETS_ROOT = process.env.GD2_TICKETS_ROOT || '/data/agentfleet/gd2'
 const STATE_FILE = process.env.GD2_STATE_FILE || '/var/lib/tg-gd2/native-state.json'
+const USAGE_FILE = process.env.GD2_USAGE_FILE || '/var/lib/tg-gd2/usage.jsonl'
 const SECRETS_DIR = process.env.GD2_SECRETS_DIR || '/etc/tg-triage/secrets'
 const AGENT_MD = process.env.GD2_AGENT_MD || join(HERE, 'AGENT.md')
 const OWNER_SESSION = process.env.GD2_OWNER_SESSION || '/run/tg-gd2/native-owner.json'
@@ -34,6 +35,15 @@ function saveState(state, stateFile = STATE_FILE) {
   const tmp = `${stateFile}.tmp.${process.pid}`
   writeFileSync(tmp, JSON.stringify(state, null, 2) + '\n', { mode: 0o600 })
   renameSync(tmp, stateFile)
+}
+
+function recordUsage(entry, usageFile = USAGE_FILE) {
+  try {
+    mkdirSync(dirname(usageFile), { recursive: true })
+    appendFileSync(usageFile, JSON.stringify(entry) + '\n', { mode: 0o640 })
+  } catch (err) {
+    console.error(`[gd2-native] Failed to write usage log: ${err.message}`)
+  }
 }
 
 function readModelRouting(secretsDir = SECRETS_DIR) {
@@ -101,6 +111,7 @@ export async function processTicket(item, opts = {}) {
   const staffSession = opts.staffSession ?? (existsSync(STAFF_SESSION) ? STAFF_SESSION : null)
   const proxyServer = opts.proxyServer ?? process.env.GD2_PROXY_SERVER ?? null
 
+  const startedAt = Date.now()
   let runResult
   const primaryConn = routing.primary?.connection
   if (primaryConn === 'app_server' && !opts.forceFlash) {
@@ -154,6 +165,26 @@ export async function processTicket(item, opts = {}) {
       provider: `${runResult.provider}:${runResult.model}`,
     })
   }
+  const finishedAt = Date.now()
+  const usage = runResult.usage || {}
+  recordUsage({
+    ts: Math.round(finishedAt / 1000),
+    stage: 'gd2',
+    phase: 'gd2_qa',
+    ticket_key: item.key,
+    ticket_ref: `${task.repo}#${task.issueNumber}`,
+    intent: task.intent || null,
+    revision: task.revision || null,
+    provider: runResult.provider,
+    model: runResult.model,
+    model_calls: Number(usage.model_calls || runResult.turns || 0),
+    latency_ms: Math.max(0, finishedAt - startedAt),
+    tokens_in: Number(usage.tokens_in || 0),
+    cache_hit_tokens: Number(usage.cache_hit_tokens || 0),
+    tokens_out: Number(usage.tokens_out || 0),
+    reasoning_tokens: Number(usage.reasoning_tokens || 0),
+    published: Boolean(pub && !pub.skipped),
+  }, opts.usageFile || USAGE_FILE)
   return { runResult, publish: pub }
 }
 

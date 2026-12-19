@@ -11,6 +11,49 @@ export function isQuotaError(text) {
   return /rate.?limit|usage.?limit|weekly.?limit|quota|out of credits|too many requests|429|limit reached/i.test(text || '')
 }
 
+export function parseCodexUsage(text) {
+  const usage = { model_calls: 0, tokens_in: 0, cache_hit_tokens: 0, tokens_out: 0, reasoning_tokens: 0 }
+  if (!text) return usage
+  let matchedJson = false
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (!line.startsWith('{') || !line.endsWith('}')) continue
+    try {
+      const ev = JSON.parse(line)
+      const u = ev?.usage || ev?.response?.usage
+      if (!u || typeof u !== 'object') continue
+      if (ev.type === 'turn.completed' || ev.type === 'response.completed' || u.input_tokens != null || u.output_tokens != null) {
+        matchedJson = true
+        usage.model_calls += 1
+        usage.tokens_in += Number(u.input_tokens || u.prompt_tokens || 0)
+        usage.cache_hit_tokens += Number(u.cached_input_tokens || u.input_tokens_details?.cached_tokens || u.prompt_tokens_details?.cached_tokens || 0)
+        usage.tokens_out += Number(u.output_tokens || u.completion_tokens || 0)
+        usage.reasoning_tokens += Number(u.reasoning_output_tokens || u.output_tokens_details?.reasoning_tokens || 0)
+      }
+    } catch {}
+  }
+  if (matchedJson) return usage
+
+  let matchedDetailed = false
+  for (const m of text.matchAll(/input_tokens["':=\s]+([0-9,]+)[\s\S]{0,120}?output_tokens["':=\s]+([0-9,]+)/gi)) {
+    matchedDetailed = true
+    usage.model_calls += 1
+    usage.tokens_in += Number(m[1].replace(/,/g, '')) || 0
+    usage.tokens_out += Number(m[2].replace(/,/g, '')) || 0
+  }
+  for (const m of text.matchAll(/cached_input_tokens["':=\s]+([0-9,]+)/gi)) {
+    usage.cache_hit_tokens += Number(m[1].replace(/,/g, '')) || 0
+  }
+  if (!matchedDetailed) {
+    const m = /tokens used\s*[\r\n]+\s*([0-9,]+)/i.exec(text)
+    if (m) {
+      usage.model_calls = 1
+      usage.tokens_in = Number(m[1].replace(/,/g, '')) || 0
+    }
+  }
+  return usage
+}
+
 function listTelegramImages(ticketDir) {
   const dir = join(ticketDir, 'context', 'telegram')
   if (!existsSync(dir)) return []
@@ -46,6 +89,7 @@ export async function runCodexAgent({
 
   const cliArgs = [
     'exec',
+    '--json',
     '--skip-git-repo-check',
     '--dangerously-bypass-approvals-and-sandbox',
     '-m', model,
@@ -97,7 +141,7 @@ export async function runCodexAgent({
           reject(err)
           return
         }
-        resolve({ provider: 'codex', model, stdout, stderr })
+        resolve({ provider: 'codex', model, stdout, stderr, usage: parseCodexUsage(combined) })
       })
       child.stdin.on('error', () => {})
       child.stdin.write(prompt)

@@ -151,6 +151,21 @@ export async function runFlashAgent({
       { role: 'user', content: userContent },
     ]
     const ctx = { ticketDir, finished: false }
+    const usage = {
+      model_calls: 0,
+      tokens_in: 0,
+      cache_hit_tokens: 0,
+      tokens_out: 0,
+      reasoning_tokens: 0,
+    }
+    const addUsage = u => {
+      if (!u || typeof u !== 'object') return
+      usage.model_calls += 1
+      usage.tokens_in += Number(u.prompt_tokens || 0)
+      usage.cache_hit_tokens += Number(u.prompt_cache_hit_tokens || u.prompt_tokens_details?.cached_tokens || 0)
+      usage.tokens_out += Number(u.completion_tokens || 0)
+      usage.reasoning_tokens += Number(u.completion_tokens_details?.reasoning_tokens || 0)
+    }
     const wrapUpAt = deadline - Math.min(90000, Math.floor(timeoutMs * 0.15))
 
     for (let turn = 0; (maxTurns <= 0 || turn < maxTurns) && !ctx.finished && Date.now() < wrapUpAt; turn++) {
@@ -166,6 +181,7 @@ export async function runFlashAgent({
         throw new Error(`flash_http_${resp.status}: ${body.slice(0, 300)}`)
       }
       const data = await resp.json()
+      addUsage(data.usage)
       const msg = data.choices?.[0]?.message
       if (!msg) throw new Error('flash_empty_choice')
       messages.push(msg)
@@ -234,6 +250,7 @@ export async function runFlashAgent({
       })
       if (resp.ok) {
         const data = await resp.json()
+        addUsage(data.usage)
         const msg = data.choices?.[0]?.message
         const call = msg?.tool_calls?.find(c => c.function?.name === 'write_result')
         if (call) {
@@ -249,8 +266,8 @@ export async function runFlashAgent({
       }
     }
 
-    writeFileSync(join(logsDir, 'flash-native.log'), `turns=${trace.length}\ntrace=${trace.join(', ')}\nfinished=${ctx.finished}\n`)
-    return { provider: 'deepseek-flash', model, turns: trace.length, trace }
+    writeFileSync(join(logsDir, 'flash-native.log'), `turns=${trace.length}\ntrace=${trace.join(', ')}\nusage=${JSON.stringify(usage)}\nfinished=${ctx.finished}\n`)
+    return { provider: 'deepseek', model, turns: trace.length, trace, usage }
   } finally {
     await mcp.close()
   }
