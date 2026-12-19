@@ -153,43 +153,8 @@ def _repro(db, topic, proof, expected, members):
 
 
 def _trial(db, topic, plan, proof, goals, events):
-    """Only project a measured rehearsal that matches this source and its editor receipt."""
-    if plan["intent"] != "bug" or not db.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='rehearsal'").fetchone():
-        return None
-    from .scenario_drill import Queue, fingerprint
-
-    event = plan["event_ref"]
-    row = db.execute("SELECT * FROM rehearsal WHERE operation_id=?",
-                     (fingerprint(["bug-trial", event]),)).fetchone()
-    if not row:
-        return None
-    lease = Queue._lease(row)
-    bound = lease["binding"]
-    origin = plan["previous_digest"] if proof else plan["binding_digest"]
-    _check(bound["domain"] == "rehearsal" and bound["publication"] is False
-           and bound["topic_ref"] == plan["topic_ref"] and bound["decision_ref"] == plan["decision_ref"]
-           and bound["trial_event"] == event and bound["trial_plan"] == origin)
-    source = db.execute("""SELECT m.text,m.issue_number FROM rules_sources s
-        JOIN messages m USING(chat_id,message_id) WHERE s.topic_id=? LIMIT 2""",
-        (proof[2] if proof else topic,)).fetchall()
-    _check(len(source) == 1 and fingerprint(source[0][0]) == bound["trial_source"]
-           and bound["trial_target"] == (source[0][1] if proof else None))
-    sha = bound["source_pins"]["fe_webapp"]["sha40"]
-    _check(re.fullmatch("[0-9a-f]{40}", sha))
-    held = row["state"] == "HOLD"
-    verdict = "BLOCKED" if held else Queue.verified_result(row, lease)
-    if events:
-        _check(len(events) == 1 and events[0].get("trial") == (fingerprint(bound), verdict))
-    complete = verdict in ("OBSERVED", "NOT_OBSERVED")
-    first = goals[0]
-    first.update(status="done" if complete else "hold", runtime=verdict, rehearsal=True,
-                 role=_enum(bound["role"], "owner manager business staff customer admin"), versions=[sha[:12]])
-    if complete:
-        first["gaps"] = [gap for gap in first.get("gaps", []) if gap != "observation_required"]
-    return dict(status="done" if complete else "hold", ok=complete, tools=[], versions=[sha[:12]],
-                runtime=dict(stage="failed" if held else "verified", environment="rehearse",
-                             role=first["role"], verdict=verdict), wait=None, board=None)
+    """Legacy rehearsal drill retired."""
+    return None
 
 
 def _trial_wait(db, run):

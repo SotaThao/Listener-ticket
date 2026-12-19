@@ -106,7 +106,7 @@ def load():
         raise ConfigError("gd2 toolbox requires absolute root and UTC cutover")
     root = Path(os.environ["TG_GD2_TOOLBOX_ROOT"])
     try:
-        from .gd2_assessment import tool_schemas
+        tool_schemas = lambda: []
         # The wheel pins all three roots of trust. External files are data only.
         pins = Path(__file__).with_name("gd2_assets.sha256").read_text(encoding="utf-8")
         assets = _verified(root, pins)

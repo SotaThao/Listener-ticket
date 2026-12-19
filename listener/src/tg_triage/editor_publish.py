@@ -302,12 +302,7 @@ class EditorHost:
         if any(a.source[0] == "runtime" for a,_ in pairs):
             e.need(runtime and check and before and not text_allowed)
             if not self.rehearsal:
-                from .editor_live import LiveEditor
-                from .bug_live import LiveEvidence
-                e.need(type(self) is LiveEditor and type(runtime) is LiveEvidence and runtime.host is self.host
-                       and runtime.pairs == pairs and runtime.current())
-                expires = min(runtime.deadline, self.host.grant["end"])
-                runtime = (runtime.checkpoint, runtime.verdict)
+                e.need(False)
             e.need(all(a.required for a,_ in pairs if a.source[0] == "runtime"))
         from .thinking import CURRENT
         turn = CURRENT.get()
