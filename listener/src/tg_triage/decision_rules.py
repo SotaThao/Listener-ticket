@@ -19,11 +19,12 @@ SCHEMA = {
     "examples": {"examples": "#|Tin (rút gọn)|command|command_payload|text|media_seen|media_unseen|extraction_ok|reply_target|intent (model)|Dữ kiện|Kết quả|Luật|Hỏi", "prefilter_cases": "#|Tin|Kết quả", "merge_cases": "#|Tin|Kết quả", "team_cases": "#|Tin|tag bot|intent (model)|Luật", "link_cases": "#|Tin|Kết quả", "chat_cases": "#|Tin|Kết quả", "banter_cases": "#|Tin|Bối cảnh|Kết quả", "reply_chat_cases": "#|Tin|Reply vào|Kết quả", "parent_pull_cases": "#|Tin|Luật cha|Tuổi (giây)|Forward|Đã gắn|Chủ đề mở|Lọc ứng viên|Lọc Reply|Authority|Trạng thái nhóm|Kết quả", "image_split_cases": "#|Nhóm|Kết quả", "normalize_cases": "#|Trường|Giá trị|Chung chung", "source_followup_cases": "#|Tin|Bối cảnh|Kết quả|Luật"},
 }
 PREFILTER_RULE = "F1"
-PREFILTER_SHA256 = "2233c9f83d201a0e901d7136ffa17d786e20af01b476faf21679e1d2dd46de73"
+PREFILTER_SHA256 = "71046a7cc02a17eadf79da45fbc5db2542210d29d193f81600b8cfd170368787"
 # readiness.md · prefilter P1–P4, implemented explicitly (the prose is hash-locked in _validate).
 # A link/mention tail is printable ASCII without `,` `;` so text glued after it ("…/80,lỗi") is kept.
 _TAIL = r"[\x21-\x2b\x2d-\x3a\x3c-\x7e]"
 _GITHUB_REF = re.compile(r"(?:https?://)?(?:www\.)?github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/(?P<kind>pull|issues)/[0-9]+(?![A-Za-z0-9_])" + _TAIL + "*", re.I)
+_PR_ISSUE_REF = re.compile(r"(?<!\w)(?:prs?|pull\s+requests?)(?!\w)|(?<!\w)issues?\s*#\s*[0-9]+(?!\w)", re.I)
 _BARE_URL_START = r"\b[A-Za-z0-9.-]+\.[A-Za-z]{2,}/"
 _URL = re.compile(r"(?:https?://|www\.)" + _TAIL + r"+|" + _BARE_URL_START, re.I)
 _MENTION = re.compile(r"@\w+")
@@ -499,9 +500,10 @@ class RulesSnapshot:
         """readiness.md · prefilter P1–P3 on one message text: True ⇒ CHAT (F1) without the model."""
         if not isinstance(text, str): return False
         value = unicodedata.normalize('NFC', _INVISIBLE.sub('', text))
-        if not _GITHUB_REF.search(value): return False
+        has_github = bool(_GITHUB_REF.search(value))
         value = _GITHUB_REF.sub(' ', value)
         if _URL.search(value): return False  # any other link may carry a bug report: let the model judge
+        if not has_github and not _PR_ISSUE_REF.search(_MENTION.sub(' ', value)): return False
         tokens = _prefilter_tokens(value)
         return (bool(tokens) and all(w in self.prefilter_work or w in self.prefilter_filler for w in tokens)
                 and any(w in self.prefilter_work for w in tokens))
@@ -568,11 +570,14 @@ class RulesSnapshot:
             return True
         if reason != PREFILTER_RULE or not isinstance(reply_text, str) or not isinstance(target_text, str):
             return False
-        acknowledgement = unicodedata.normalize('NFC', _INVISIBLE.sub('', reply_text)).strip().casefold()
+        acknowledgement = _MENTION.sub(' ', unicodedata.normalize('NFC', _INVISIBLE.sub('', reply_text))).strip().casefold()
+        acknowledgement = re.sub(r'[ \t]+', ' ', acknowledgement)
         if not _MERGE_ACKNOWLEDGEMENT.fullmatch(acknowledgement):
             return False
         parent = unicodedata.normalize('NFC', _INVISIBLE.sub('', target_text))
-        return any(ref['kind'].lower() == 'pull' for ref in _GITHUB_REF.finditer(parent)) and self.prefilter_text(parent)
+        is_pr_parent = (any(ref['kind'].lower() == 'pull' for ref in _GITHUB_REF.finditer(parent))
+                        or bool(re.search(r'(?<!\w)(?:prs?|pull\s+requests?)(?!\w)', _MENTION.sub(' ', parent), re.I)))
+        return is_pr_parent and self.prefilter_text(parent)
 
     def _reply_chat_case(self, text, target) -> bool:
         from datetime import datetime, timezone

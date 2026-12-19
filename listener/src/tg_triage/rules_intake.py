@@ -274,10 +274,6 @@ def early_decision_trace(snapshot, sources, *, prefilter=True, banter_context=()
 
 
 def _intake_trace(pipeline, sources, decide):
-    from .assistant_contract import docs_only_enabled
-    if decide and docs_only_enabled():
-        return None, dict(handled_by_code=False, checks=[], decided_rule=None, rule_text=None,
-                          handoff='assistant', reason='DOCS only · Assistant phân loại theo Markdown')
     return early_decision_trace(pipeline.rules_snapshot, sources,
         banter_context=_banter_history(pipeline, sources), chat_replies=_chat_reply_ids(pipeline, sources))
 
