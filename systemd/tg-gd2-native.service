@@ -12,14 +12,14 @@ UMask=0077
 WorkingDirectory=/data/agentfleet/gd2
 Environment=NODE_ENV=production
 Environment=PLAYWRIGHT_BROWSERS_PATH=/opt/agentfleet/gd2/browsers
-Environment=CODEX_HOME=/var/lib/tg-triage-codex
+Environment=CODEX_HOME=/var/lib/tg-gd2/codex-home
 Environment=GD2_TICKETS_ROOT=/data/agentfleet/gd2
 Environment=GD2_STATE_FILE=/var/lib/tg-gd2/native-state.json
 Environment=GD2_SECRETS_DIR=/etc/tg-triage/secrets
 Environment=GD2_OWNER_SESSION=/run/tg-gd2/native-owner.json
 Environment=GD2_STAFF_SESSION=/run/tg-gd2/native-staff.json
 Environment=GD2_POLL_MS=5000
-ExecStartPre=+/bin/bash -c 'install -d -o root -g root -m 0755 /run/tg-gd2; [ -f /run/tg-gd2/nexora.json ] && install -o tglistener -g tglistener -m 0600 /run/tg-gd2/nexora.json /run/tg-gd2/native-owner.json || true; [ -f /run/tg-gd2/staff.json ] && install -o tglistener -g tglistener -m 0600 /run/tg-gd2/staff.json /run/tg-gd2/native-staff.json || true'
+ExecStartPre=+/bin/bash -c 'install -d -o root -g root -m 0755 /run/tg-gd2; [ -f /run/tg-gd2/nexora.json ] && install -o tglistener -g tglistener -m 0600 /run/tg-gd2/nexora.json /run/tg-gd2/native-owner.json || true; [ -f /run/tg-gd2/staff.json ] && install -o tglistener -g tglistener -m 0600 /run/tg-gd2/staff.json /run/tg-gd2/native-staff.json || true; install -d -o tglistener -g tglistener -m 0700 /var/lib/tg-gd2 /var/lib/tg-gd2/codex-home; [ -f /var/lib/tg-triage-codex/auth.json ] && install -o tglistener -g tglistener -m 0600 /var/lib/tg-triage-codex/auth.json /var/lib/tg-gd2/codex-home/auth.json || true; [ -f /var/lib/tg-triage-codex/config.toml ] && install -o tglistener -g tglistener -m 0600 /var/lib/tg-triage-codex/config.toml /var/lib/tg-gd2/codex-home/config.toml || true'
 ExecStart=/opt/agentfleet/gd2/node /opt/agentfleet/gd2/native/gd2-runner.mjs
 Restart=on-failure
 RestartSec=5
