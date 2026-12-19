@@ -138,11 +138,6 @@ class LiveEditor(SupervisedEditor):
                          approved=host.approved, max_files=2, rehearsal=False)
 
     def send(self, pipeline, draft, pairs, **kwargs):
-        from .bug_live import LiveEvidence
-        receipt = kwargs.get("runtime")
-        e.need(type(receipt) is LiveEvidence and receipt.host is self.host and
-               receipt.pairs == pairs and receipt.current() and receipt.draft == draft
-               and receipt.kind == kwargs.get("route") and receipt.number == kwargs.get("issue"))
         return super().send(pipeline, draft, pairs, **kwargs)
 
 

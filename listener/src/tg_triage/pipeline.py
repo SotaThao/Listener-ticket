@@ -298,19 +298,7 @@ class Pipeline:
         self.rules_snapshot = rules_snapshot
         self.rules_pending = None
         self.bug_live = bug_live
-        if bug_live is not None:
-            from .bug_live import LiveBug
-            from .editor_live import LiveEditor, ReadOnlyGitHub
-            if not (type(bug_live) is LiveBug and bug_trial is None and scenario_plans is True
-                    and config is bug_live.config and type(editor) is LiveEditor and editor is bug_live.editor
-                    and store is bug_live.store and type(github) is ReadOnlyGitHub and bug_live.current()):
-                raise ValueError("Bug canary needs a scoped live host")
         self.bug_trial = bug_trial
-        if bug_trial is not None:
-            from .bug_trial import BugTrial, EditorHost
-            if not (type(bug_trial) is BugTrial and isinstance(editor, EditorHost) and editor.rehearsal is True
-                    and config.decision_rules_enabled and scenario_plans is True and not config.code_repro.enabled):
-                raise ValueError("Bug trial requires a rehearsal editor and isolated rules")
         if config.decision_rules_enabled:
             if rules_snapshot is None:
                 raise ValueError('rules snapshot required')

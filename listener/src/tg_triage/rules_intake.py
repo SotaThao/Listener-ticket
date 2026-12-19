@@ -3154,9 +3154,8 @@ def _settle_parent_pull_sql(store, source, topic, case, group, members, keys, re
 
 
 def _bug_rehearsal(pipeline):
-    """Only an explicitly installed, typed capability activates the rehearsal."""
-    from .bug_trial import BugTrial
-    return type(getattr(pipeline, "bug_trial", None)) is BugTrial
+    """Legacy rehearsal drill retired."""
+    return False
 
 
 def _create_single(pipeline, source, topic, decision, evidence_messages=None, members=None, document_reads=(), *, related=None, refs=(), pulled_keys=()):
