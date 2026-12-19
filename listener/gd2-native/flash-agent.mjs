@@ -1,17 +1,21 @@
 import { execFile } from 'node:child_process'
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
-import { PlaywrightMcpClient } from './mcp-client.mjs'
+import { PlaywrightMcpClient, compactMcpTools } from './mcp-client.mjs'
 
 const execFileAsync = promisify(execFile)
+const RECENT_MESSAGES_KEEP = Number(process.env.GD2_FLASH_KEEP_RECENT || 16)
+const MAX_ACTIVE_SCREENSHOTS = Number(process.env.GD2_FLASH_KEEP_SCREENSHOTS || 2)
+const COMPACT_TOOL_LIMIT = 500
+const COMPACT_TOOL_HEAD = 350
 
 const LOCAL_TOOLS = [
   {
     type: 'function',
     function: {
       name: 'read_file',
-      description: 'Read UTF-8 text from any file (DOCS, Skills, CodeGraph projection, Nexora source, or ticket files).',
+      description: 'Read UTF-8 text lines from a file (DOCS, Skills, source code, ticket files).',
       parameters: {
         type: 'object',
         properties: { path: { type: 'string' }, start_line: { type: 'integer' }, end_line: { type: 'integer' } },
@@ -22,24 +26,8 @@ const LOCAL_TOOLS = [
   {
     type: 'function',
     function: {
-      name: 'list_dir',
-      description: 'List files and directories at a given path.',
-      parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },
-    },
-  },
-  {
-    type: 'function',
-    function: {
-      name: 'search_text',
-      description: 'Search text or regex in a directory using grep.',
-      parameters: { type: 'object', properties: { query: { type: 'string' }, dir: { type: 'string' } }, required: ['query', 'dir'] },
-    },
-  },
-  {
-    type: 'function',
-    function: {
       name: 'run_shell',
-      description: 'Run a shell command in the ticket workspace.',
+      description: 'Run a bash command in the ticket workspace (ls, rg, grep, git, curl, node, etc.).',
       parameters: { type: 'object', properties: { command: { type: 'string' } }, required: ['command'] },
     },
   },
@@ -61,20 +49,36 @@ const LOCAL_TOOLS = [
   },
 ]
 
-function mcpToOpenAiTools(mcpTools) {
-  return mcpTools.map(t => ({
-    type: 'function',
-    function: {
-      name: t.name,
-      description: (t.description || '').slice(0, 500),
-      parameters: t.inputSchema || { type: 'object', properties: {} },
-    },
-  }))
-}
-
-function truncateText(text, max = 14000) {
+function truncateText(text, max = 8000) {
   if (!text || text.length <= max) return text || ''
   return text.slice(0, max) + `\n... [truncated ${text.length - max} chars]`
+}
+
+/**
+ * Compact older tool outputs and drop stale viewport base64 screenshots from messages[]
+ * while keeping system/initial prompt + Telegram images + recent turns 100% verbatim.
+ */
+export function compactMessages(messages, { keepRecent = RECENT_MESSAGES_KEEP, keepScreenshots = MAX_ACTIVE_SCREENSHOTS } = {}) {
+  const cutoff = Math.max(2, messages.length - keepRecent)
+  const screenshotIndices = []
+  for (let i = 2; i < messages.length; i++) {
+    const m = messages[i]
+    if (m.role === 'user' && Array.isArray(m.content) && m.content.some(c => c.type === 'image_url')) {
+      screenshotIndices.push(i)
+    }
+  }
+  const staleScreens = new Set(screenshotIndices.slice(0, Math.max(0, screenshotIndices.length - keepScreenshots)))
+
+  for (let i = 2; i < messages.length; i++) {
+    const m = messages[i]
+    if (staleScreens.has(i)) {
+      messages[i] = { role: 'user', content: '[Earlier Playwright viewport screenshot already inspected]' }
+      continue
+    }
+    if (i < cutoff && m.role === 'tool' && typeof m.content === 'string' && m.content.length > COMPACT_TOOL_LIMIT) {
+      m.content = `${m.content.slice(0, COMPACT_TOOL_HEAD)}\n... [compacted from ${m.content.length} chars; re-run tool if needed]`
+    }
+  }
 }
 
 async function runLocalTool(name, args, ctx) {
@@ -82,23 +86,8 @@ async function runLocalTool(name, args, ctx) {
     const raw = readFileSync(resolve(ctx.ticketDir, args.path), 'utf8')
     const lines = raw.split('\n')
     const start = Math.max(1, Number(args.start_line) || 1)
-    const end = Math.min(lines.length, Number(args.end_line) || start + 250)
-    return truncateText(lines.slice(start - 1, end).map((l, i) => `${start + i}: ${l}`).join('\n'))
-  }
-  if (name === 'list_dir') {
-    const target = resolve(ctx.ticketDir, args.path)
-    return readdirSync(target).sort().slice(0, 200).map(e => {
-      try { return statSync(join(target, e)).isDirectory() ? e + '/' : e } catch { return e }
-    }).join('\n')
-  }
-  if (name === 'search_text') {
-    const target = resolve(ctx.ticketDir, args.dir)
-    try {
-      const { stdout } = await execFileAsync('grep', ['-rn', '-m', '50', '--', String(args.query), target], { timeout: 15000, maxBuffer: 2 * 1024 * 1024 })
-      return truncateText(stdout, 10000)
-    } catch (err) {
-      return truncateText(err.stdout || 'No matches found.', 4000)
-    }
+    const end = Math.min(lines.length, Number(args.end_line) || start + 180)
+    return truncateText(lines.slice(start - 1, end).map((l, i) => `${start + i}: ${l}`).join('\n'), 8000)
   }
   if (name === 'run_shell') {
     try {
@@ -108,9 +97,9 @@ async function runLocalTool(name, args, ctx) {
         maxBuffer: 2 * 1024 * 1024,
         env: { ...process.env, GD2_TICKET_DIR: ctx.ticketDir },
       })
-      return truncateText(`${stdout}${stderr ? '\nSTDERR:\n' + stderr : ''}`, 10000)
+      return truncateText(`${stdout}${stderr ? '\nSTDERR:\n' + stderr : ''}`, 6000)
     } catch (err) {
-      return truncateText(`exit=${err.code}\n${err.stdout || ''}\n${err.stderr || err.message}`, 6000)
+      return truncateText(`exit=${err.code}\n${err.stdout || ''}\n${err.stderr || err.message}`, 4000)
     }
   }
   if (name === 'write_result') {
@@ -146,7 +135,7 @@ export async function runFlashAgent({
   const trace = []
   const deadline = Date.now() + timeoutMs
   try {
-    let tools = [...LOCAL_TOOLS, ...mcpToOpenAiTools(mcp.tools)]
+    let tools = [...LOCAL_TOOLS, ...compactMcpTools(mcp.tools)]
     const userContent = [{ type: 'text', text: prompt }]
     const tgDir = join(ticketDir, 'context', 'telegram')
     if (existsSync(tgDir)) {
@@ -165,6 +154,7 @@ export async function runFlashAgent({
     const wrapUpAt = deadline - Math.min(90000, Math.floor(timeoutMs * 0.15))
 
     for (let turn = 0; (maxTurns <= 0 || turn < maxTurns) && !ctx.finished && Date.now() < wrapUpAt; turn++) {
+      compactMessages(messages)
       const resp = await fetch(`${apiBase.replace(/\/$/, '')}/chat/completions`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` },
@@ -202,13 +192,13 @@ export async function runFlashAgent({
             await mcp.close()
             mcp = new PlaywrightMcpClient({ storageState: role === 'staff' ? staffSession : ownerSession, role, outputDir: evidenceDir, proxyServer })
             await mcp.start()
-            tools = [...LOCAL_TOOLS, ...mcpToOpenAiTools(mcp.tools)]
+            tools = [...LOCAL_TOOLS, ...compactMcpTools(mcp.tools)]
             outputText = `Switched Playwright MCP to ${role} session (${mcp.tools.length} tools).`
           } else if (LOCAL_TOOLS.some(t => t.function.name === fn)) {
             outputText = await runLocalTool(fn, parsed, ctx)
           } else {
             const res = await mcp.callTool(fn, parsed)
-            outputText = truncateText(res.text || (res.isError ? 'MCP tool returned error' : 'ok'))
+            outputText = truncateText(res.text || (res.isError ? 'MCP tool returned error' : 'ok'), 8000)
             for (const img of res.images) pendingImages.push(img)
           }
         } catch (err) {
@@ -229,8 +219,8 @@ export async function runFlashAgent({
       }
     }
 
-    // Safety wrap-up turn if agent hit time/turn ceiling without writing RESULT.md
     if (!ctx.finished && !existsSync(join(ticketDir, 'RESULT.md'))) {
+      compactMessages(messages)
       const writeOnlyTool = LOCAL_TOOLS.filter(t => t.function.name === 'write_result')
       messages.push({
         role: 'user',

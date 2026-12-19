@@ -8,7 +8,7 @@ const DEFAULT_NODE = process.env.GD2_NODE || '/opt/agentfleet/gd2/node'
 const DEFAULT_BROWSERS = process.env.PLAYWRIGHT_BROWSERS_PATH || '/opt/agentfleet/gd2/browsers'
 
 export function isQuotaError(text) {
-  return /rate.?limit|usage.?limit|weekly.?limit|quota|too many requests|429|limit reached/i.test(text || '')
+  return /rate.?limit|usage.?limit|weekly.?limit|quota|out of credits|too many requests|429|limit reached/i.test(text || '')
 }
 
 function listTelegramImages(ticketDir) {
@@ -27,6 +27,7 @@ export async function runCodexAgent({
   model = 'gpt-6.3-astra',
   effort = 'medium',
   storageState,
+  staffSession,
   role = 'owner',
   proxyServer,
   codexBin = DEFAULT_CODEX,
@@ -38,8 +39,9 @@ export async function runCodexAgent({
   mkdirSync(evidenceDir, { recursive: true })
   mkdirSync(logsDir, { recursive: true })
 
-  const { path: statePath, cleanup } = prepareStorageState(storageState, role)
-  const mcpArgs = buildMcpArgs({ storageState: statePath, outputDir: evidenceDir, proxyServer })
+  const ownerPrep = prepareStorageState(storageState, role)
+  const staffPrep = staffSession ? prepareStorageState(staffSession, 'staff') : { path: null, cleanup: () => {} }
+  const mcpArgs = buildMcpArgs({ storageState: ownerPrep.path, outputDir: evidenceDir, proxyServer })
   const images = listTelegramImages(ticketDir)
 
   const cliArgs = [
@@ -52,6 +54,14 @@ export async function runCodexAgent({
     '-c', `mcp_servers.playwright.env.PLAYWRIGHT_BROWSERS_PATH=${JSON.stringify(DEFAULT_BROWSERS)}`,
     '-C', ticketDir,
   ]
+  if (staffPrep.path) {
+    const staffArgs = buildMcpArgs({ storageState: staffPrep.path, outputDir: evidenceDir, proxyServer })
+    cliArgs.push(
+      '-c', `mcp_servers.playwright_staff.command=${JSON.stringify(DEFAULT_NODE)}`,
+      '-c', `mcp_servers.playwright_staff.args=${JSON.stringify(staffArgs)}`,
+      '-c', `mcp_servers.playwright_staff.env.PLAYWRIGHT_BROWSERS_PATH=${JSON.stringify(DEFAULT_BROWSERS)}`,
+    )
+  }
   if (effort) cliArgs.push('-c', `model_reasoning_effort=${JSON.stringify(effort)}`)
   for (const img of images) cliArgs.push('-i', img)
   cliArgs.push('-')
@@ -89,10 +99,12 @@ export async function runCodexAgent({
         }
         resolve({ provider: 'codex', model, stdout, stderr })
       })
-      child.stdin.on('error', () => {}); child.stdin.write(prompt)
+      child.stdin.on('error', () => {})
+      child.stdin.write(prompt)
       child.stdin.end()
     })
   } finally {
-    cleanup()
+    ownerPrep.cleanup()
+    staffPrep.cleanup()
   }
 }
