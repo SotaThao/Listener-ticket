@@ -26,7 +26,7 @@ from importlib import resources
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import classification_log, secret_ipc, workflow_models as workflows
+from . import classification_log, pricing_catalog, secret_ipc, workflow_models as workflows
 from .assistant_contract import PHASE_DECIDE
 from .codex_app_relay import EFFORT_VALUES
 from .codex_model import CLEAR_BACKUP, CODEX_MODEL_NAME, MODEL_CHECK_FAILURES, format_route, parse_route
@@ -48,6 +48,9 @@ MAX_STEPS_PER_KIND = 256
 MAX_SQLITE_ID = 2**63 - 1
 MAX_LOGIN_BYTES = 8192
 MAX_CONFIRM_BYTES = 1024
+GD2_USAGE_PATH = Path(os.environ.get("GD2_USAGE_FILE", "/var/lib/tg-gd2/usage.jsonl"))
+COST_RECENT_LIMIT = 100
+COST_RECENT_MAX = 300
 SECRET_BODY_SECONDS = 5
 SECRET_PREFIX = "/api/secrets/"
 CODEX_AUTH = CODEX_NAME
@@ -383,6 +386,22 @@ def _repro_running(db, run):
     ).fetchone() is not None
 
 
+def _row_get(row, key, default=None):
+    return row[key] if key in row.keys() else default
+
+
+def _run_cost(row):
+    return pricing_catalog.estimate_cost(
+        _row_get(row, "provider"),
+        _row_get(row, "model"),
+        _row_get(row, "tokens_in") or 0,
+        _row_get(row, "tokens_out") or 0,
+        cache_hit=_row_get(row, "cache_hit_tokens") or 0,
+        reasoning_tokens=_row_get(row, "reasoning_tokens") or 0,
+        ts=_row_get(row, "created_at"),
+    )
+
+
 def _summary(db, run, now, *, ids=None, messages=None):
     if ids is None:
         ids = _list_json(run["message_ids"])
@@ -390,12 +409,16 @@ def _summary(db, run, now, *, ids=None, messages=None):
         messages = _messages(db, run, ids)
     result = {key: run[key] for key in SUMMARY_FIELDS}
     tool_count = db.execute("SELECT COUNT(*) FROM classification_tool_calls WHERE run_id=?", (run["run_id"],))
+    _, activity_key, activity_label = pricing_catalog.activity_info(run["phase"])
     result.update(
         chat_label=next((row["chat_username"] for row in messages if row["chat_username"]), None),
         message_count=len(ids),
         image_count=len(_list_json(run["image_ids"])),
         tool_calls=tool_count.fetchone()[0],
         ticket_url=next((row["issue_url"] for row in messages if _https_url(row["issue_url"])), None),
+        activity_key=activity_key,
+        activity_label=activity_label,
+        cost_estimate=_run_cost(run),
         in_progress=(run["phase"].startswith("assistant_") and run["provider"] is None
                      and run["model_calls"] == 0 and run["error_class"] == "infra"
                      and now - 600 <= run["created_at"] <= now) or _repro_running(db, run),
@@ -429,6 +452,23 @@ def _thread_summary(db, latest, now, key):
             WHERE {members} AND item.type IN ('integer','text'))""", (thread_id,)
     ).fetchone()[0]
     result = _summary(db, latest, now)
+    if round_count > 1:
+        round_rows = db.execute(
+            f"SELECT provider, model, tokens_in, tokens_out, cache_hit_tokens, reasoning_tokens, created_at "
+            f"FROM classification_runs WHERE {members}", (thread_id,)
+        ).fetchall()
+        estimates = [_run_cost(r) for r in round_rows]
+        known = [e["cost_usd"] for e in estimates if e["cost_usd"] is not None]
+        modes = {e["billing_mode"] for e in estimates if e["billing_mode"] != "zero"}
+        result["cost_estimate"] = {
+            **result["cost_estimate"],
+            "cost_usd": round(sum(known), 8) if known else None,
+            "billing_mode": next(iter(modes)) if len(modes) == 1 else ("mixed" if modes else "zero"),
+            "billing_label": (
+                pricing_catalog.BILLING_LABELS.get(next(iter(modes)), "Hỗn hợp")
+                if len(modes) == 1 else ("Nhiều nền tảng" if modes else pricing_catalog.BILLING_LABELS["zero"])
+            ),
+        }
     result.update(run_id=thread_id, latest_run_id=latest["run_id"], round_count=round_count,
                   message_count=message_count, updated_at=updated_at,
                   decided_by=_authority(latest["phase"]))
@@ -493,8 +533,21 @@ def _steps(models, tools):
         raw_calls = row["tool_calls_json"]
         # `provider` is absent from a database that was never migrated, and NULL on older rows: derive a label.
         stored = row["provider"] if "provider" in row.keys() else None
+        cached = row["cached_tokens"] if "cached_tokens" in row.keys() else 0
+        prov_label = classification_log.call_provider_label(stored, row["link"])
+        step_cost = None if row["link"] == "listener" else pricing_catalog.estimate_cost(
+            stored or prov_label,
+            row["model"],
+            row["prompt_tokens"] or 0,
+            row["completion_tokens"] or 0,
+            cache_hit=cached or 0,
+            reasoning_tokens=row["reasoning_tokens"] or 0,
+            ts=row["started_at"],
+        )
         steps.append(dict({key: row[key] for key in MODEL_FIELDS},
-                          provider=classification_log.call_provider_label(stored, row["link"]),
+                          cached_tokens=cached,
+                          provider=prov_label,
+                          cost_estimate=step_cost,
                           kind="model", tool_calls=_parse_json(raw_calls, invalid=raw_calls)))
     for row in tools:
         tool = dict(row)
@@ -586,6 +639,7 @@ def _batch_detail(db, batch_id):
         message = dict(row, run_ids=[])
         message["received_at"] = _timestamp(message["received_at"])
         messages[row["message_id"]] = message
+    batch_run_ids = set()
     if _columns(db, "classification_run_sources"):
         # Drive the lookup from batch members so polling never scans a chat's history.
         links = db.execute("""SELECT DISTINCT bm.message_id,s.run_id
@@ -595,7 +649,435 @@ def _batch_detail(db, batch_id):
             WHERE bm.batch_id=? ORDER BY s.run_id""", (chat_id, batch_id))
         for row in links:
             messages[row["message_id"]]["run_ids"].append(row["run_id"])
-    return {"batch": dict(batch), "messages": list(messages.values())}
+            batch_run_ids.add(row["run_id"])
+    cost_summary = {"cost_usd": 0.0, "tokens_in": 0, "tokens_out": 0, "cache_hit_tokens": 0,
+                    "runs_count": len(batch_run_ids), "billing_mode": "zero",
+                    "billing_label": pricing_catalog.BILLING_LABELS["zero"]}
+    if batch_run_ids:
+        placeholders = ",".join("?" for _ in batch_run_ids)
+        run_rows = db.execute(
+            f"SELECT provider, model, tokens_in, tokens_out, cache_hit_tokens, reasoning_tokens, created_at "
+            f"FROM classification_runs WHERE run_id IN ({placeholders})",
+            tuple(batch_run_ids),
+        ).fetchall()
+        total_cost = 0.0
+        modes = set()
+        for r in run_rows:
+            est = _run_cost(r)
+            if est["cost_usd"] is not None:
+                total_cost += est["cost_usd"]
+            if est["billing_mode"] != "zero":
+                modes.add(est["billing_mode"])
+            cost_summary["tokens_in"] += int(r["tokens_in"] or 0)
+            cost_summary["tokens_out"] += int(r["tokens_out"] or 0)
+            cost_summary["cache_hit_tokens"] += int(r["cache_hit_tokens"] or 0)
+        cost_summary["cost_usd"] = round(total_cost, 8)
+        if len(modes) == 1:
+            mode = next(iter(modes))
+            cost_summary["billing_mode"] = mode
+            cost_summary["billing_label"] = pricing_catalog.BILLING_LABELS.get(mode, mode)
+        elif modes:
+            cost_summary["billing_mode"] = "mixed"
+            cost_summary["billing_label"] = "Nhiều nền tảng"
+    return {"batch": dict(batch), "messages": list(messages.values()), "cost_summary": cost_summary}
+
+
+def _load_gd2_usage(path, cutoff):
+    records = []
+    if not path or not path.exists():
+        return records
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as stream:
+            for line in stream:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(entry, dict):
+                    continue
+                ts = _timestamp(entry.get("ts"))
+                if ts is None:
+                    continue
+                if cutoff is not None and ts < cutoff:
+                    continue
+                records.append({
+                    "id": f"gd2:{entry.get('ticket_key') or entry.get('ticket_ref') or int(ts)}:{int(ts)}",
+                    "run_id": None,
+                    "ts": ts,
+                    "stage": "gd2",
+                    "phase": entry.get("phase") or "gd2_qa",
+                    "provider": entry.get("provider"),
+                    "model": entry.get("model"),
+                    "model_calls": int(entry.get("model_calls") or 0),
+                    "latency_ms": entry.get("latency_ms"),
+                    "final_state": "PUBLISHED" if entry.get("published") else "DONE",
+                    "decision_rule": entry.get("intent"),
+                    "ticket_ref": entry.get("ticket_ref") or entry.get("ticket_key"),
+                    "tokens_in": int(entry.get("tokens_in") or 0),
+                    "cache_hit_tokens": int(entry.get("cache_hit_tokens") or 0),
+                    "tokens_out": int(entry.get("tokens_out") or 0),
+                    "reasoning_tokens": int(entry.get("reasoning_tokens") or 0),
+                })
+    except OSError:
+        return []
+    return records
+
+
+def _costs(db, query, now, *, gd2_usage_path=GD2_USAGE_PATH):
+    params = parse_qs(query, keep_blank_values=True, max_num_fields=16)
+    days_raw = params.get("days", ["7"])[0]
+    days = _bounded_int(days_raw, minimum=0, maximum=3650)
+    stage_filter = params.get("stage", ["all"])[0].strip().lower()
+    if stage_filter not in ("all", "gd1", "gd2"):
+        raise ValueError()
+    limit = _bounded_int(params.get("limit", [str(COST_RECENT_LIMIT)])[0], minimum=1, maximum=COST_RECENT_MAX)
+    cutoff = None if days == 0 else now - days * 86400
+
+    turns = []
+    if stage_filter in ("all", "gd1") and _columns(db, "classification_runs"):
+        where = " WHERE created_at >= ?" if cutoff is not None else ""
+        sql_params = (cutoff,) if cutoff is not None else ()
+        rows = db.execute(
+            "SELECT run_id, created_at, phase, mode, provider, model, model_calls, latency_ms, "
+            "final_state, decision_rule, ticket_ref, tokens_in, cache_hit_tokens, tokens_out, reasoning_tokens "
+            f"FROM classification_runs{where} ORDER BY created_at DESC, run_id DESC",
+            sql_params,
+        ).fetchall()
+        for r in rows:
+            turns.append({
+                "id": f"gd1:{r['run_id']}",
+                "run_id": r["run_id"],
+                "ts": float(r["created_at"]) if r["created_at"] is not None else 0.0,
+                "stage": "gd1",
+                "phase": r["phase"],
+                "provider": r["provider"],
+                "model": r["model"],
+                "model_calls": int(r["model_calls"] or 0),
+                "latency_ms": r["latency_ms"],
+                "final_state": r["final_state"],
+                "decision_rule": r["decision_rule"],
+                "ticket_ref": r["ticket_ref"],
+                "tokens_in": int(r["tokens_in"] or 0),
+                "cache_hit_tokens": int(r["cache_hit_tokens"] or 0),
+                "tokens_out": int(r["tokens_out"] or 0),
+                "reasoning_tokens": int(r["reasoning_tokens"] or 0),
+            })
+
+    if stage_filter in ("all", "gd2"):
+        turns.extend(_load_gd2_usage(gd2_usage_path, cutoff))
+
+    turns.sort(key=lambda item: (item["ts"], item["run_id"] or 0), reverse=True)
+
+    summary = {
+        "days": days,
+        "stage": stage_filter,
+        "total_cost_usd": 0.0,
+        "api_cost_usd": 0.0,
+        "oauth_equivalent_usd": 0.0,
+        "total_turns": len(turns),
+        "model_turns": 0,
+        "zero_token_turns": 0,
+        "unknown_model_turns": 0,
+        "tokens_in": 0,
+        "cache_hit_tokens": 0,
+        "tokens_out": 0,
+        "reasoning_tokens": 0,
+        "cache_hit_rate": 0.0,
+        "avg_cost_per_model_turn": 0.0,
+    }
+    by_stage = {}
+    for st_key in (("gd1", "gd2") if stage_filter == "all" else (stage_filter,)):
+        by_stage[st_key] = {
+            "stage": st_key,
+            "stage_label": pricing_catalog.STAGE_LABELS[st_key],
+            "turns": 0,
+            "model_turns": 0,
+            "zero_token_turns": 0,
+            "tokens_in": 0,
+            "cache_hit_tokens": 0,
+            "tokens_out": 0,
+            "reasoning_tokens": 0,
+            "cost_usd": 0.0,
+            "api_cost_usd": 0.0,
+            "oauth_equivalent_usd": 0.0,
+        }
+    by_activity = {}
+    by_model = {}
+    by_ticket = {}
+    recent_turns = []
+
+    for turn in turns:
+        stage, act_key, act_label = pricing_catalog.activity_info(turn["phase"], turn["stage"])
+        est = pricing_catalog.estimate_cost(
+            turn["provider"],
+            turn["model"],
+            turn["tokens_in"],
+            turn["tokens_out"],
+            cache_hit=turn["cache_hit_tokens"],
+            reasoning_tokens=turn["reasoning_tokens"],
+            ts=turn["ts"],
+        )
+        cost = est["cost_usd"]
+        mode = est["billing_mode"]
+        is_zero = mode == "zero"
+
+        summary["tokens_in"] += turn["tokens_in"]
+        summary["cache_hit_tokens"] += turn["cache_hit_tokens"]
+        summary["tokens_out"] += turn["tokens_out"]
+        summary["reasoning_tokens"] += turn["reasoning_tokens"]
+        if is_zero:
+            summary["zero_token_turns"] += 1
+        else:
+            summary["model_turns"] += 1
+        if mode == "unknown":
+            summary["unknown_model_turns"] += 1
+        if cost is not None:
+            summary["total_cost_usd"] += cost
+            if mode == "api":
+                summary["api_cost_usd"] += cost
+            elif mode == "oauth_equivalent":
+                summary["oauth_equivalent_usd"] += cost
+
+        st_row = by_stage.get(stage)
+        if st_row is not None:
+            st_row["turns"] += 1
+            if is_zero:
+                st_row["zero_token_turns"] += 1
+            else:
+                st_row["model_turns"] += 1
+            st_row["tokens_in"] += turn["tokens_in"]
+            st_row["cache_hit_tokens"] += turn["cache_hit_tokens"]
+            st_row["tokens_out"] += turn["tokens_out"]
+            st_row["reasoning_tokens"] += turn["reasoning_tokens"]
+            if cost is not None:
+                st_row["cost_usd"] += cost
+                if mode == "api":
+                    st_row["api_cost_usd"] += cost
+                elif mode == "oauth_equivalent":
+                    st_row["oauth_equivalent_usd"] += cost
+
+        t_key, t_label, t_url = pricing_catalog.normalize_ticket_ref(turn["ticket_ref"])
+        if t_key is not None:
+            trow = by_ticket.get(t_key)
+            if trow is None:
+                trow = {
+                    "ticket_key": t_key,
+                    "ticket_label": t_label,
+                    "ticket_url": t_url,
+                    "latest_ts": turn["ts"],
+                    "latest_run_id": turn["run_id"],
+                    "gd1_turns": 0,
+                    "gd1_cost_usd": 0.0,
+                    "gd1_tokens_in": 0,
+                    "gd1_tokens_out": 0,
+                    "gd2_turns": 0,
+                    "gd2_cost_usd": 0.0,
+                    "gd2_tokens_in": 0,
+                    "gd2_tokens_out": 0,
+                    "total_turns": 0,
+                    "total_tokens_in": 0,
+                    "total_cache_hit_tokens": 0,
+                    "total_tokens_out": 0,
+                    "total_cost_usd": 0.0,
+                    "api_cost_usd": 0.0,
+                    "oauth_equivalent_usd": 0.0,
+                }
+                by_ticket[t_key] = trow
+            if t_url and not trow["ticket_url"]:
+                trow["ticket_url"] = t_url
+            if turn["ts"] > trow["latest_ts"]:
+                trow["latest_ts"] = turn["ts"]
+            if turn["run_id"] is not None and (trow["latest_run_id"] is None or turn["run_id"] > trow["latest_run_id"]):
+                trow["latest_run_id"] = turn["run_id"]
+            trow["total_turns"] += 1
+            trow["total_tokens_in"] += turn["tokens_in"]
+            trow["total_cache_hit_tokens"] += turn["cache_hit_tokens"]
+            trow["total_tokens_out"] += turn["tokens_out"]
+            if stage == "gd2":
+                trow["gd2_turns"] += 1
+                trow["gd2_tokens_in"] += turn["tokens_in"]
+                trow["gd2_tokens_out"] += turn["tokens_out"]
+                if cost is not None:
+                    trow["gd2_cost_usd"] += cost
+            else:
+                trow["gd1_turns"] += 1
+                trow["gd1_tokens_in"] += turn["tokens_in"]
+                trow["gd1_tokens_out"] += turn["tokens_out"]
+                if cost is not None:
+                    trow["gd1_cost_usd"] += cost
+            if cost is not None:
+                trow["total_cost_usd"] += cost
+                if mode == "api":
+                    trow["api_cost_usd"] += cost
+                elif mode == "oauth_equivalent":
+                    trow["oauth_equivalent_usd"] += cost
+
+        act = by_activity.get(act_key)
+        if act is None:
+            act = {
+                "activity_key": act_key,
+                "activity_label": act_label,
+                "stage": stage,
+                "turns": 0,
+                "model_turns": 0,
+                "zero_token_turns": 0,
+                "tokens_in": 0,
+                "cache_hit_tokens": 0,
+                "tokens_out": 0,
+                "reasoning_tokens": 0,
+                "cost_usd": 0.0,
+                "api_cost_usd": 0.0,
+                "oauth_equivalent_usd": 0.0,
+            }
+            by_activity[act_key] = act
+        act["turns"] += 1
+        if is_zero:
+            act["zero_token_turns"] += 1
+        else:
+            act["model_turns"] += 1
+        act["tokens_in"] += turn["tokens_in"]
+        act["cache_hit_tokens"] += turn["cache_hit_tokens"]
+        act["tokens_out"] += turn["tokens_out"]
+        act["reasoning_tokens"] += turn["reasoning_tokens"]
+        if cost is not None:
+            act["cost_usd"] += cost
+            if mode == "api":
+                act["api_cost_usd"] += cost
+            elif mode == "oauth_equivalent":
+                act["oauth_equivalent_usd"] += cost
+
+        if not is_zero:
+            model_name = est["pricing_model"] or turn["model"] or "Chưa rõ"
+            prov_name = turn["provider"] or est["platform"] or "unknown"
+            mkey = (prov_name, model_name, mode)
+            mrow = by_model.get(mkey)
+            if mrow is None:
+                card = next((c for c in pricing_catalog.RATE_CARDS if c.canonical == est["pricing_model"]), None)
+                mrow = {
+                    "provider": prov_name,
+                    "model": model_name,
+                    "platform_label": est["platform_label"] or prov_name,
+                    "billing_mode": mode,
+                    "billing_label": est["billing_label"],
+                    "rate_in": card.input_per_1m if card else None,
+                    "rate_cache": card.cache_hit_per_1m if card else None,
+                    "rate_out": card.output_per_1m if card else None,
+                    "off_peak_multiplier": card.off_peak_multiplier if card else 1.0,
+                    "turns": 0,
+                    "tokens_in": 0,
+                    "cache_hit_tokens": 0,
+                    "tokens_out": 0,
+                    "reasoning_tokens": 0,
+                    "cost_usd": 0.0,
+                }
+                by_model[mkey] = mrow
+            mrow["turns"] += 1
+            mrow["tokens_in"] += turn["tokens_in"]
+            mrow["cache_hit_tokens"] += turn["cache_hit_tokens"]
+            mrow["tokens_out"] += turn["tokens_out"]
+            mrow["reasoning_tokens"] += turn["reasoning_tokens"]
+            if cost is not None:
+                mrow["cost_usd"] += cost
+
+        if len(recent_turns) < limit:
+            recent_turns.append({
+                "id": turn["id"],
+                "run_id": turn["run_id"],
+                "ts": turn["ts"],
+                "stage": stage,
+                "activity_key": act_key,
+                "activity_label": act_label,
+                "provider": turn["provider"],
+                "model": turn["model"],
+                "pricing_model": est["pricing_model"],
+                "platform_label": est["platform_label"],
+                "model_calls": turn["model_calls"],
+                "latency_ms": turn["latency_ms"],
+                "final_state": turn["final_state"],
+                "decision_rule": turn["decision_rule"],
+                "ticket_ref": turn["ticket_ref"],
+                "tokens_in": turn["tokens_in"],
+                "cache_hit_tokens": turn["cache_hit_tokens"],
+                "tokens_out": turn["tokens_out"],
+                "reasoning_tokens": turn["reasoning_tokens"],
+                "cost_usd": cost,
+                "billing_mode": mode,
+                "billing_label": est["billing_label"],
+                "peak": est["peak"],
+            })
+
+    summary["total_cost_usd"] = round(summary["total_cost_usd"], 6)
+    summary["api_cost_usd"] = round(summary["api_cost_usd"], 6)
+    summary["oauth_equivalent_usd"] = round(summary["oauth_equivalent_usd"], 6)
+    summary["cache_hit_rate"] = round(
+        (summary["cache_hit_tokens"] / summary["tokens_in"]) * 100.0, 1
+    ) if summary["tokens_in"] > 0 else 0.0
+    summary["avg_cost_per_model_turn"] = round(
+        summary["total_cost_usd"] / summary["model_turns"], 6
+    ) if summary["model_turns"] > 0 else 0.0
+
+    activity_rows = []
+    for act in by_activity.values():
+        act["cost_usd"] = round(act["cost_usd"], 6)
+        act["api_cost_usd"] = round(act["api_cost_usd"], 6)
+        act["oauth_equivalent_usd"] = round(act["oauth_equivalent_usd"], 6)
+        act["avg_cost_usd"] = round(act["cost_usd"] / act["model_turns"], 6) if act["model_turns"] > 0 else 0.0
+        activity_rows.append(act)
+    activity_rows.sort(key=lambda r: (r["cost_usd"], r["turns"]), reverse=True)
+
+    model_rows = []
+    for mrow in by_model.values():
+        mrow["cost_usd"] = round(mrow["cost_usd"], 6)
+        mrow["cache_hit_rate"] = round(
+            (mrow["cache_hit_tokens"] / mrow["tokens_in"]) * 100.0, 1
+        ) if mrow["tokens_in"] > 0 else 0.0
+        mrow["avg_cost_usd"] = round(mrow["cost_usd"] / mrow["turns"], 6) if mrow["turns"] > 0 else 0.0
+        model_rows.append(mrow)
+    model_rows.sort(key=lambda r: (r["cost_usd"], r["turns"]), reverse=True)
+
+    stage_rows = []
+    for st_row in by_stage.values():
+        st_row["cost_usd"] = round(st_row["cost_usd"], 6)
+        st_row["api_cost_usd"] = round(st_row["api_cost_usd"], 6)
+        st_row["oauth_equivalent_usd"] = round(st_row["oauth_equivalent_usd"], 6)
+        st_row["cache_hit_rate"] = round(
+            (st_row["cache_hit_tokens"] / st_row["tokens_in"]) * 100.0, 1
+        ) if st_row["tokens_in"] > 0 else 0.0
+        st_row["avg_cost_usd"] = round(st_row["cost_usd"] / st_row["model_turns"], 6) if st_row["model_turns"] > 0 else 0.0
+        stage_rows.append(st_row)
+
+    ticket_rows = []
+    for trow in by_ticket.values():
+        trow["gd1_cost_usd"] = round(trow["gd1_cost_usd"], 6)
+        trow["gd2_cost_usd"] = round(trow["gd2_cost_usd"], 6)
+        trow["total_cost_usd"] = round(trow["total_cost_usd"], 6)
+        trow["api_cost_usd"] = round(trow["api_cost_usd"], 6)
+        trow["oauth_equivalent_usd"] = round(trow["oauth_equivalent_usd"], 6)
+        ticket_rows.append(trow)
+    ticket_rows.sort(key=lambda r: (r["latest_ts"], r["total_cost_usd"]), reverse=True)
+    ticket_totals = {
+        "ticket_count": len(ticket_rows),
+        "gd1_cost_usd": round(sum(r["gd1_cost_usd"] for r in ticket_rows), 6),
+        "gd2_cost_usd": round(sum(r["gd2_cost_usd"] for r in ticket_rows), 6),
+        "total_cost_usd": round(sum(r["total_cost_usd"] for r in ticket_rows), 6),
+        "avg_cost_per_ticket": round(
+            sum(r["total_cost_usd"] for r in ticket_rows) / len(ticket_rows), 6
+        ) if ticket_rows else 0.0,
+    }
+
+    return {
+        "summary": summary,
+        "by_stage": stage_rows,
+        "by_activity": activity_rows,
+        "by_ticket": ticket_rows[:100],
+        "ticket_totals": ticket_totals,
+        "by_model": model_rows,
+        "recent_turns": recent_turns,
+        "rate_cards": pricing_catalog.rate_cards_public(),
+    }
 
 
 def _exact_round(db, run_id, now):
@@ -1397,6 +1879,17 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/stream":
             self._stream()
+            return
+        if path == "/api/costs":
+            try:
+                with _read_database(self.server.db_path) as db:
+                    value = _costs(db, self.path.partition("?")[2], self.server.clock())
+            except ValueError:
+                self._json(400, {"error": "bad_request"})
+            except sqlite3.Error:
+                self._unavailable()
+            else:
+                self._json(200, value)
             return
         route, _, identifier = path.removeprefix("/api/").partition("/")
         if not path.startswith("/api/") or route not in ("runs", "batches", "rounds"):

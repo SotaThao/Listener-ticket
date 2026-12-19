@@ -5,6 +5,7 @@
   const list = $("runs-list");
   const dashboard = $("dashboard");
   const batchDashboard = $("batch-dashboard");
+  const costsDashboard = $("costs-dashboard");
   const secretsDashboard = $("secrets-dashboard");
   const detail = $("run-detail");
   const roundTemplate = $("run-round").cloneNode(true);
@@ -13,6 +14,9 @@
   const phone = matchMedia("(max-width: 767px)");
   const timeFormat = new Intl.DateTimeFormat("vi-VN", {
     hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23"
+  });
+  const dateTimeFormat = new Intl.DateTimeFormat("vi-VN", {
+    day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23"
   });
   const numberFormat = new Intl.NumberFormat("vi-VN");
   const decimalFormat = new Intl.NumberFormat("vi-VN", {
@@ -101,6 +105,10 @@
   let secretPollTimer;
   let secretPollDelay = 1000;
   let secretHistoryRequest = null;
+  let costsDays = 7;
+  let costsStage = "all";
+  let costsRequest = null;
+  let costsData = null;
   const secretIdKey = "listener-admin.secret-job";
   const codexTargetKey = "listener-admin.codex-choice-job";
   const secretIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -131,6 +139,36 @@
 
   function duration(ms) {
     return Number.isFinite(ms) ? decimalFormat.format(ms / 1000) + " s" : "";
+  }
+
+  function dateTime(seconds) {
+    return Number.isFinite(seconds) ? dateTimeFormat.format(seconds * 1000) : "—";
+  }
+
+  function formatUsd(amount, mode = null) {
+    if (amount == null || !Number.isFinite(amount)) return mode === "unknown" ? "Chưa rõ giá" : "";
+    if (mode === "local") return "$0 (local)";
+    if (amount === 0) return "$0";
+    if (amount < 0.0001) return "<$0.0001";
+    if (amount < 1) return "$" + amount.toFixed(4);
+    return "$" + amount.toFixed(2);
+  }
+
+  function formatCostShort(est) {
+    if (!est || typeof est !== "object") return "";
+    if (est.billing_mode === "zero") return "$0";
+    if (est.billing_mode === "local") return "$0 (local)";
+    if (est.cost_usd == null) return "";
+    const base = "~" + formatUsd(est.cost_usd, est.billing_mode);
+    if (est.billing_mode === "oauth_equivalent") return base + " (quy đổi API)";
+    return base;
+  }
+
+  function formatCompactTokens(value) {
+    if (!Number.isFinite(value)) return "0";
+    if (value >= 1_000_000) return (value / 1_000_000).toFixed(2) + "M";
+    if (value >= 10_000) return (value / 1_000).toFixed(1) + "K";
+    return numberFormat.format(value);
   }
 
   function join(...parts) {
@@ -210,7 +248,16 @@
     $("batch-title").title = "Batch #" + batch.batch_id;
     setText($("batch-badge"), batchState(batch));
     $("batch-badge").dataset.state = batch.status;
-    setText($("batch-meta"), join(chatLabel(batch), "Bắt đầu " + time(batch.started_at), number(batch.message_count) + " tin"));
+    const costSum = batchData.cost_summary;
+    const batchCostText = costSum && costSum.runs_count
+      ? join(
+          formatCostShort(costSum),
+          costSum.tokens_in || costSum.tokens_out
+            ? formatCompactTokens(costSum.tokens_in) + " → " + formatCompactTokens(costSum.tokens_out) + " tok"
+            : ""
+        )
+      : "";
+    setText($("batch-meta"), join(chatLabel(batch), "Bắt đầu " + time(batch.started_at), number(batch.message_count) + " tin", batchCostText));
     setText($("batch-messages-title"), "Tin trong batch (" + number(messages.length) + ")");
     reconcileRows($("batch-messages"), messages, message => String(message.message_id), (row, message, id) => {
       if (!row.firstChild) {
@@ -317,8 +364,9 @@
       const link = element("a", "", "Lượt #" + id);
       link.href = "#run-" + id;
       heading.append(link, badge(run));
-      const meta = element("p", "batch-note", join(time(run.created_at), number(run.message_count) + " tin",
-        run.model || run.provider, number(run.model_calls) + " lần gọi", duration(run.latency_ms)));
+      const meta = element("p", "batch-note", join(time(run.created_at), run.activity_label, number(run.message_count) + " tin",
+        run.model || run.provider, number(run.model_calls) + " lần gọi", duration(run.latency_ms),
+        formatCostShort(run.cost_estimate)));
       const entry = renderRound(round.result, 0, { batch: true, scope: messageId, chatId: batchData.batch.chat_id });
       wrapper.replaceChildren(heading, meta, entry);
       for (const disclosure of entry.querySelectorAll("details")) {
@@ -571,6 +619,8 @@
         ? join(step.provider, step.model || "Chưa ghi tên model", effort && "Mức suy luận " + effort, duration(step.latency_ms),
           step.reasoning_tokens == null ? "" : "suy luận " + number(step.reasoning_tokens) + " token",
           step.prompt_tokens == null ? "" : number(step.prompt_tokens) + " → " + number(step.completion_tokens) + " token",
+          step.cached_tokens ? "cache " + number(step.cached_tokens) : "",
+          formatCostShort(step.cost_estimate),
           step.timeout_s == null ? "" : "giới hạn " + number(step.timeout_s) + " s",
           step.finish_reason, step.error_class, step.schema_error_kind)
         : join(duration(step.latency_ms), step.result_bytes == null ? "" : number(step.result_bytes) + " B", step.error);
@@ -898,7 +948,12 @@
     const panel = key => round.querySelector("#run-" + key);
     const roundNumber = round_index ?? (index + 1);
     round.querySelector(".round-title").after(renderJourney(run));
-    round.querySelector(".round-title").textContent = join("Vòng " + roundNumber, time(run.created_at));
+    round.querySelector(".round-title").textContent = join(
+      "Vòng " + roundNumber,
+      run.activity_label,
+      time(run.created_at),
+      formatCostShort(run.cost_estimate)
+    );
     renderPrecheck(panel("precheck"), run);
     renderInputs(panel("inputs"), inputs, run, { batch, scope, chatId });
     const orderedSteps = [...steps].sort(stepOrder);
@@ -936,6 +991,20 @@
         run.reasoning_tokens == null ? "" : "suy luận " + number(run.reasoning_tokens),
         run.cache_hit_tokens ? "cache " + number(run.cache_hit_tokens) : ""
       )));
+    }
+    const detailRounds = rounds || [{ run, inputs, steps }];
+    const totalRoundCost = detailRounds.reduce((acc, item) => acc + (item.run.cost_estimate?.cost_usd || 0), 0);
+    const anyCost = detailRounds.some(item => item.run.cost_estimate);
+    if (anyCost) {
+      const latestEst = run.cost_estimate || {};
+      const costItem = element("li");
+      const label = detailRounds.length > 1 ? "Tổng chi phí " + detailRounds.length + " vòng: " : "Chi phí ước tính: ";
+      const shownCost = detailRounds.length > 1
+        ? (totalRoundCost > 0 ? "~" + formatUsd(totalRoundCost) : "$0")
+        : (formatCostShort(latestEst) || "$0");
+      costItem.append(label, element("b", "", shownCost));
+      if (detailRounds.length === 1 && latestEst.peak === false) costItem.append(" · Off-Peak 0.5×");
+      $("run-meta").append(costItem);
     }
     detail.replaceChildren($("run-meta"), ...(rounds || [{ run, inputs, steps }]).map((entry, index) => renderRound(entry, index)));
     if (truncated) {
@@ -993,10 +1062,10 @@
       button.replaceChildren(
         badge(run), element("span", "title", "#" + id + " · " + chatLabel(run)), when,
         element("span", "sub", join(
-          run.decided_by, number(run.round_count) + " vòng", number(run.message_count) + " tin",
+          run.activity_label || run.decided_by, number(run.round_count) + " vòng", number(run.message_count) + " tin",
           run.template, run.model || run.provider,
           run.tool_calls == null ? "" : number(run.tool_calls) + " công cụ",
-          duration(run.latency_ms), run.ticket_ref, run.error_class,
+          duration(run.latency_ms), formatCostShort(run.cost_estimate), run.ticket_ref, run.error_class,
           run.fallback_reason ? "fallback: " + run.fallback_reason : ""
         ))
       );
@@ -3307,15 +3376,305 @@
     if (dialog.open) dialog.close();
   }
 
+  function costPill(mode, label) {
+    const span = element("span", "cost-pill", label || mode || "—");
+    span.dataset.mode = mode || "unknown";
+    return span;
+  }
+
+  function renderCosts(data) {
+    costsData = data;
+    const {
+      summary,
+      by_stage: stages = [],
+      by_activity: activities = [],
+      by_ticket: tickets = [],
+      ticket_totals: ticketTotals = null,
+      by_model: models = [],
+      recent_turns: turns = [],
+    } = data;
+    const periodLabel = costsDays === 0 ? "toàn bộ lịch sử" : costsDays === 1 ? "24 giờ qua" : costsDays + " ngày qua";
+    setStatus($("costs-status"), join(
+      "Phạm vi: " + periodLabel,
+      number(summary.total_turns) + " lượt (" + number(summary.model_turns) + " gọi model, " + number(summary.zero_token_turns) + " lọc 0 token)",
+      summary.unknown_model_turns ? number(summary.unknown_model_turns) + " lượt chưa có bảng giá" : ""
+    ));
+
+    const kpis = [
+      {
+        label: "Tổng chi phí ước tính",
+        value: formatUsd(summary.total_cost_usd) || "$0",
+        sub: join(
+          "API trực tiếp: " + (formatUsd(summary.api_cost_usd) || "$0"),
+          summary.oauth_equivalent_usd > 0 ? "Quy đổi OAuth: " + formatUsd(summary.oauth_equivalent_usd) : ""
+        ),
+      },
+      {
+        label: "Tổng token xử lý",
+        value: formatCompactTokens(summary.tokens_in + summary.tokens_out),
+        sub: "In " + formatCompactTokens(summary.tokens_in)
+          + " · Cache " + decimalFormat.format(summary.cache_hit_rate) + "%"
+          + " · Out " + formatCompactTokens(summary.tokens_out),
+      },
+      {
+        label: "Lượt lọc 0 token (Code)",
+        value: number(summary.zero_token_turns) + " / " + number(summary.total_turns),
+        sub: summary.total_turns
+          ? decimalFormat.format((summary.zero_token_turns / summary.total_turns) * 100) + "% không tốn token model"
+          : "Chưa có lượt nào",
+      },
+      {
+        label: "Chi phí TB / lượt gọi model",
+        value: formatUsd(summary.avg_cost_per_model_turn) || "$0",
+        sub: number(summary.model_turns) + " lượt gọi trợ lý / QA",
+      },
+    ];
+    $("costs-kpis").replaceChildren(...kpis.map(k => {
+      const card = element("article", "cost-kpi");
+      card.append(element("span", "cost-kpi-label", k.label), element("strong", "cost-kpi-value", k.value), element("small", "batch-note", k.sub));
+      return card;
+    }));
+
+    const stageBody = $("costs-stage-rows");
+    const stageFoot = $("costs-stage-foot");
+    stageBody.replaceChildren(...stages.map(row => {
+      const tr = element("tr");
+      const nameCell = element("td");
+      nameCell.append(element("strong", "", row.stage_label));
+      const turnsCell = element("td", "num-col",
+        row.zero_token_turns
+          ? number(row.turns) + " (" + number(row.model_turns) + " AI · " + number(row.zero_token_turns) + " code)"
+          : number(row.turns));
+      const inCell = element("td", "num-col cost-mono",
+        formatCompactTokens(row.tokens_in) + (row.cache_hit_tokens ? " / " + formatCompactTokens(row.cache_hit_tokens) : ""));
+      const outCell = element("td", "num-col cost-mono",
+        formatCompactTokens(row.tokens_out) + (row.reasoning_tokens ? " (+" + formatCompactTokens(row.reasoning_tokens) + ")" : ""));
+      const apiCell = element("td", "num-col", formatUsd(row.api_cost_usd) || "$0");
+      const oauthCell = element("td", "num-col", formatUsd(row.oauth_equivalent_usd) || "$0");
+      const totalCell = element("td", "num-col");
+      totalCell.append(element("strong", "", formatUsd(row.cost_usd) || "$0"));
+      tr.append(nameCell, turnsCell, inCell, outCell, apiCell, oauthCell, totalCell);
+      return tr;
+    }));
+    const footRow = element("tr", "costs-total-row");
+    const footLabel = element("td");
+    footLabel.append(element("strong", "", costsStage === "all" ? "Tổng cả 2 giai đoạn (GĐ1 + GĐ2)" : "Tổng phạm vi đang lọc"));
+    const footTurns = element("td", "num-col", number(summary.total_turns) + " (" + number(summary.model_turns) + " AI)");
+    const footIn = element("td", "num-col cost-mono",
+      formatCompactTokens(summary.tokens_in) + (summary.cache_hit_tokens ? " / " + formatCompactTokens(summary.cache_hit_tokens) : ""));
+    const footOut = element("td", "num-col cost-mono",
+      formatCompactTokens(summary.tokens_out) + (summary.reasoning_tokens ? " (+" + formatCompactTokens(summary.reasoning_tokens) + ")" : ""));
+    const footApi = element("td", "num-col", formatUsd(summary.api_cost_usd) || "$0");
+    const footOauth = element("td", "num-col", formatUsd(summary.oauth_equivalent_usd) || "$0");
+    const footTotal = element("td", "num-col");
+    footTotal.append(element("strong", "", formatUsd(summary.total_cost_usd) || "$0"));
+    footRow.append(footLabel, footTurns, footIn, footOut, footApi, footOauth, footTotal);
+    stageFoot.replaceChildren(footRow);
+
+    const actBody = $("costs-activity-rows");
+    if (!activities.length) {
+      const tr = element("tr");
+      const td = element("td", "batch-note", "Chưa có dữ liệu lượt xử lý trong khoảng thời gian này.");
+      td.colSpan = 6;
+      tr.append(td);
+      actBody.replaceChildren(tr);
+    } else {
+      actBody.replaceChildren(...activities.map(row => {
+        const tr = element("tr");
+        const nameCell = element("td");
+        nameCell.dataset.label = "Hoạt động";
+        nameCell.append(element("strong", "", row.activity_label));
+        const turnsCell = element("td", "num-col",
+          row.zero_token_turns
+            ? number(row.turns) + " (" + number(row.model_turns) + " AI · " + number(row.zero_token_turns) + " code)"
+            : number(row.turns));
+        turnsCell.dataset.label = "Số lượt";
+        const inCell = element("td", "num-col",
+          formatCompactTokens(row.tokens_in) + (row.cache_hit_tokens ? " / " + formatCompactTokens(row.cache_hit_tokens) : ""));
+        inCell.dataset.label = "Token In / Cache";
+        const outCell = element("td", "num-col",
+          formatCompactTokens(row.tokens_out) + (row.reasoning_tokens ? " (+" + formatCompactTokens(row.reasoning_tokens) + " reas)" : ""));
+        outCell.dataset.label = "Token Out";
+        const avgCell = element("td", "num-col", formatUsd(row.avg_cost_usd) || "$0");
+        avgCell.dataset.label = "TB / lượt gọi";
+        const totalCell = element("td", "num-col");
+        totalCell.dataset.label = "Ước tính ($)";
+        totalCell.append(element("strong", "", formatUsd(row.cost_usd) || "$0"));
+        tr.append(nameCell, turnsCell, inCell, outCell, avgCell, totalCell);
+        return tr;
+      }));
+    }
+
+    const ticketSummaryEl = $("costs-ticket-summary");
+    if (ticketTotals && ticketTotals.ticket_count) {
+      setText(ticketSummaryEl, join(
+        number(ticketTotals.ticket_count) + " ticket",
+        "Tổng " + (formatUsd(ticketTotals.total_cost_usd) || "$0"),
+        "TB " + (formatUsd(ticketTotals.avg_cost_per_ticket) || "$0") + "/ticket"
+      ));
+    } else {
+      setText(ticketSummaryEl, "");
+    }
+    const ticketBody = $("costs-ticket-rows");
+    if (!tickets.length) {
+      const tr = element("tr");
+      const td = element("td", "batch-note", "Chưa có lượt gắn mã ticket trong khoảng thời gian này.");
+      td.colSpan = 5;
+      tr.append(td);
+      ticketBody.replaceChildren(tr);
+    } else {
+      ticketBody.replaceChildren(...tickets.map(row => {
+        const tr = element("tr");
+        const tCell = element("td");
+        if (row.ticket_url) {
+          const gh = element("a", "", row.ticket_label);
+          gh.href = row.ticket_url;
+          gh.target = "_blank";
+          gh.rel = "noopener noreferrer";
+          tCell.append(gh);
+        } else {
+          tCell.append(element("strong", "", row.ticket_label));
+        }
+        const subBits = element("div", "batch-note");
+        subBits.append(dateTime(row.latest_ts));
+        if (row.latest_run_id != null) {
+          subBits.append(" · ");
+          const runLink = element("a", "", "lượt #" + row.latest_run_id);
+          runLink.href = "#run-" + row.latest_run_id;
+          subBits.append(runLink);
+        }
+        tCell.append(subBits);
+        const g1Cell = element("td", "num-col",
+          row.gd1_turns ? number(row.gd1_turns) + " lượt · " + (formatUsd(row.gd1_cost_usd) || "$0") : "—");
+        const g2Cell = element("td", "num-col",
+          row.gd2_turns ? number(row.gd2_turns) + " lượt · " + (formatUsd(row.gd2_cost_usd) || "$0") : "—");
+        const tokCell = element("td", "num-col cost-mono",
+          formatCompactTokens(row.total_tokens_in) + " / " + formatCompactTokens(row.total_cache_hit_tokens) + " / " + formatCompactTokens(row.total_tokens_out));
+        const sumCell = element("td", "num-col");
+        sumCell.append(element("strong", "", formatUsd(row.total_cost_usd) || "$0"));
+        tr.append(tCell, g1Cell, g2Cell, tokCell, sumCell);
+        return tr;
+      }));
+    }
+
+    const modelBody = $("costs-model-rows");
+    if (!models.length) {
+      const tr = element("tr");
+      const td = element("td", "batch-note", "Chưa có lượt gọi model trong khoảng thời gian này.");
+      td.colSpan = 6;
+      tr.append(td);
+      modelBody.replaceChildren(tr);
+    } else {
+      modelBody.replaceChildren(...models.map(row => {
+        const tr = element("tr");
+        const modelCell = element("td");
+        modelCell.dataset.label = "Model / Nền tảng";
+        modelCell.append(element("code", "", row.model), element("div", "batch-note", join(row.platform_label, row.provider)));
+        const modeCell = element("td");
+        modeCell.dataset.label = "Cách tính";
+        modeCell.append(costPill(row.billing_mode, row.billing_label));
+        const rateText = row.rate_in == null
+          ? "Chưa có bảng giá"
+          : "$" + row.rate_in + " / $" + row.rate_cache + " / $" + row.rate_out
+            + (row.off_peak_multiplier !== 1 ? " (Off-Peak 0.5×)" : "");
+        const rateCell = element("td", "cost-mono", rateText);
+        rateCell.dataset.label = "Đơn giá ($/1M)";
+        const turnsCell = element("td", "num-col", number(row.turns));
+        turnsCell.dataset.label = "Số lượt";
+        const tokCell = element("td", "num-col",
+          formatCompactTokens(row.tokens_in) + " → " + formatCompactTokens(row.tokens_out)
+          + (row.cache_hit_tokens ? " (" + decimalFormat.format(row.cache_hit_rate) + "%)" : ""));
+        tokCell.dataset.label = "Token (Cache %)";
+        const costCell = element("td", "num-col");
+        costCell.dataset.label = "Ước tính ($)";
+        costCell.append(element("strong", "", formatUsd(row.cost_usd, row.billing_mode) || "$0"));
+        tr.append(modelCell, modeCell, rateCell, turnsCell, tokCell, costCell);
+        return tr;
+      }));
+    }
+
+    const turnsBody = $("costs-turns-rows");
+    if (!turns.length) {
+      const tr = element("tr");
+      const td = element("td", "batch-note", "Chưa có lượt xử lý nào.");
+      td.colSpan = 6;
+      tr.append(td);
+      turnsBody.replaceChildren(tr);
+    } else {
+      turnsBody.replaceChildren(...turns.map(row => {
+        const tr = element("tr");
+        const tsCell = element("td", "cost-mono", dateTime(row.ts));
+        tsCell.dataset.label = "Thời điểm";
+        const actCell = element("td");
+        actCell.dataset.label = "Hoạt động";
+        if (row.run_id != null) {
+          const link = element("a", "", "#" + row.run_id + " · " + row.activity_label);
+          link.href = "#run-" + row.run_id;
+          actCell.append(link);
+        } else {
+          actCell.append(element("strong", "", row.activity_label));
+        }
+        if (row.model_calls) actCell.append(element("div", "batch-note", join(number(row.model_calls) + " lần gọi", duration(row.latency_ms))));
+        const modelCell = element("td");
+        modelCell.dataset.label = "Model";
+        modelCell.append(
+          element("code", "", row.model || "Code (0 token)"),
+          element("div", "batch-note", join(row.platform_label || row.provider, row.peak === true ? "Peak" : row.peak === false ? "Off-Peak 0.5×" : ""))
+        );
+        const resCell = element("td", "", join(row.final_state, row.decision_rule, row.ticket_ref));
+        resCell.dataset.label = "Kết quả / Ticket";
+        const tokCell = element("td", "num-col cost-mono",
+          row.tokens_in || row.tokens_out
+            ? formatCompactTokens(row.tokens_in) + " / " + formatCompactTokens(row.cache_hit_tokens) + " / " + formatCompactTokens(row.tokens_out)
+            : "0");
+        tokCell.dataset.label = "Token (In / Cache / Out)";
+        const costCell = element("td", "num-col");
+        costCell.dataset.label = "Ước tính ($)";
+        costCell.append(
+          element("strong", "", formatUsd(row.cost_usd, row.billing_mode) || "$0"),
+          " ",
+          costPill(row.billing_mode, row.billing_label)
+        );
+        tr.append(tsCell, actCell, modelCell, resCell, tokCell, costCell);
+        return tr;
+      }));
+    }
+  }
+
+  async function refreshCosts() {
+    if (!active) return;
+    costsRequest?.abort();
+    const controller = new AbortController();
+    costsRequest = controller;
+    setStatus($("costs-status"), "Đang tải thống kê chi phí…");
+    try {
+      const response = await request("/api/costs?days=" + encodeURIComponent(costsDays) + "&stage=" + encodeURIComponent(costsStage), {
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]),
+      });
+      if (!response || controller.signal.aborted) return;
+      if (!response.ok) throw new Error();
+      const data = await response.json();
+      if (controller.signal.aborted) return;
+      renderCosts(data);
+    } catch {
+      if (!controller.signal.aborted) setStatus($("costs-status"), "Không tải được dữ liệu chi phí. Nhấn Làm mới để thử lại.");
+    } finally {
+      if (costsRequest === controller) costsRequest = null;
+    }
+  }
+
   function syncView() {
     const id = hashId();
     const secretAnchor = /^#(secret-card-[\w.-]+)$/.exec(location.hash);
     const nextView = location.hash === "#secrets" || secretAnchor ? "secrets"
+      : location.hash === "#costs" ? "costs"
       : id !== null || location.hash === "#runs" ? "runs" : "batches";
     if (nextView === view) {
       if (view === "runs") {
         updatePhoneView();
         selectRun(id ?? latestId());
+      } else if (view === "costs") {
+        refreshCosts();
       } else if (secretAnchor) {
         scrollSecretAnchor(secretAnchor[1]);
       }
@@ -3324,14 +3683,17 @@
     view = nextView;
     const batchView = view === "batches";
     const runView = view === "runs";
+    const costView = view === "costs";
     dashboard.hidden = !runView;
     batchDashboard.hidden = !batchView;
+    costsDashboard.hidden = !costView;
     secretsDashboard.hidden = view !== "secrets";
     $("filters").hidden = !runView;
-    $("live-status").hidden = view === "secrets";
-    $("pause-button").hidden = view === "secrets";
+    $("live-status").hidden = view === "secrets" || costView;
+    $("pause-button").hidden = view === "secrets" || costView;
     $("batch-view-link").setAttribute("aria-current", String(batchView));
     $("run-view-link").setAttribute("aria-current", String(runView));
+    $("costs-view-link").setAttribute("aria-current", String(costView));
     $("secrets-view-link").setAttribute("aria-current", String(view === "secrets"));
     document.body.classList.toggle("show-batch-list", batchListOnPhone);
     if (view !== "secrets") {
@@ -3354,6 +3716,10 @@
       if (runs.size) loadPage({ reconcile: true });
       else loadPage();
       connect();
+    } else if (costView) {
+      stopBatchUpdates();
+      stopRunUpdates();
+      refreshCosts();
     } else {
       stopBatchUpdates();
       stopRunUpdates();
@@ -3381,7 +3747,11 @@
     sessionCheck = null;
     dashboard.hidden = true;
     batchDashboard.hidden = true;
+    costsDashboard.hidden = true;
     secretsDashboard.hidden = true;
+    costsRequest?.abort();
+    costsRequest = null;
+    costsData = null;
     secretsRequest = null;
     secretsSnapshot = null;
     secretsData = null;
@@ -3607,6 +3977,26 @@
     if (document.hidden) stopBatchUpdates();
     else refreshBatches();
   });
+  $("costs-refresh").addEventListener("click", () => refreshCosts());
+  for (const button of document.querySelectorAll("[data-cost-days]")) {
+    button.addEventListener("click", () => {
+      costsDays = Number(button.dataset.costDays);
+      for (const item of document.querySelectorAll("[data-cost-days]")) {
+        item.setAttribute("aria-pressed", String(item === button));
+      }
+      refreshCosts();
+    });
+  }
+  for (const button of document.querySelectorAll("[data-cost-stage]")) {
+    button.addEventListener("click", () => {
+      costsStage = button.dataset.costStage;
+      for (const item of document.querySelectorAll("[data-cost-stage]")) {
+        item.setAttribute("aria-pressed", String(item === button));
+      }
+      refreshCosts();
+    });
+  }
+
   window.addEventListener("hashchange", () => {
     if (active) syncView();
   });
