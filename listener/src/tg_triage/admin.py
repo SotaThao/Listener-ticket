@@ -49,6 +49,9 @@ MAX_SQLITE_ID = 2**63 - 1
 MAX_LOGIN_BYTES = 8192
 MAX_CONFIRM_BYTES = 1024
 GD2_USAGE_PATH = Path(os.environ.get("GD2_USAGE_FILE", "/var/lib/tg-gd2/usage.jsonl"))
+GD2_TICKETS_ROOT = Path(os.environ.get("GD2_TICKETS_ROOT", "/data/agentfleet/gd2"))
+GD2_STATE_PATH = Path(os.environ.get("GD2_STATE_FILE", "/var/lib/tg-gd2/native-state.json"))
+GD2_PROGRESS_DIR = Path(os.environ.get("GD2_PROGRESS_DIR", "/var/lib/tg-gd2/progress"))
 COST_RECENT_LIMIT = 100
 COST_RECENT_MAX = 300
 SECRET_BODY_SECONDS = 5
@@ -576,6 +579,260 @@ def _timestamp(value):
     return (dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)).timestamp()
 
 
+def _gd2_read_state(state_path=GD2_STATE_PATH):
+    try:
+        data = json.loads(state_path.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            return data.get("done") or {}, data.get("failed") or {}
+    except (OSError, ValueError):
+        pass
+    return {}, {}
+
+
+def _gd2_ticket_progress(ticket_dir, key, done_map, failed_map):
+    logs_dir = ticket_dir / "logs"
+    ev_dir = ticket_dir / "evidence"
+    evidence_count = 0
+    if ev_dir.exists():
+        try:
+            evidence_count = sum(
+                1 for p in ev_dir.iterdir()
+                if p.is_file() and p.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp")
+            )
+        except OSError:
+            evidence_count = 0
+
+    progress_file = logs_dir / "progress.json"
+    record = None
+    if progress_file.exists():
+        try:
+            loaded = json.loads(progress_file.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                record = loaded
+        except (OSError, ValueError):
+            record = None
+
+    if record is None:
+        m = re.search(r"ticket-(\d+)$", ticket_dir.name)
+        issue_num = int(m.group(1)) if m else None
+        task_file = ticket_dir / "TASK.md"
+        repo = None
+        if task_file.exists():
+            try:
+                t_text = task_file.read_text(encoding="utf-8", errors="replace")
+                rm = re.search(r"^\s*-\s*\*\*Repo:\*\*\s*`?([^`\s]+)`?", t_text, re.M)
+                if rm:
+                    repo = rm.group(1).strip()
+            except OSError:
+                pass
+        result_file = ticket_dir / "RESULT.md"
+        uploaded_file = logs_dir / "uploaded-images.json"
+        flash_log = logs_dir / "flash-native.log"
+        codex_log = logs_dir / "codex-native.log"
+        started_at = int(task_file.stat().st_mtime) if task_file.exists() else None
+        latest_mtime = started_at or 0
+        for candidate in (result_file, uploaded_file, flash_log, codex_log, ev_dir):
+            if candidate.exists():
+                try:
+                    latest_mtime = max(latest_mtime, int(candidate.stat().st_mtime))
+                except OSError:
+                    pass
+        fail_info = failed_map.get(key)
+        is_done = key in done_map
+        if is_done:
+            status, stage = "published" if uploaded_file.exists() or result_file.exists() else "done", "done"
+            last_action, last_detail = "done", "Đã hoàn tất & đăng kết quả lên GitHub"
+        elif fail_info:
+            status, stage = "failed", "failed"
+            last_action, last_detail = "error", str(fail_info.get("lastError") or "Lỗi GĐ2")
+        elif logs_dir.exists() and (flash_log.exists() or codex_log.exists() or evidence_count > 0):
+            status, stage = "running", "agent"
+            last_action, last_detail = "running", f"Đang kiểm chứng ({evidence_count} ảnh evidence)"
+        else:
+            status, stage = "queued", "queued"
+            last_action, last_detail = "queued", "Đang chờ worker GĐ2 tiếp nhận"
+        turns = 0
+        provider = None
+        model = None
+        fallback_usage = {"model_calls": 0, "tokens_in": 0, "cache_hit_tokens": 0, "tokens_out": 0, "reasoning_tokens": 0}
+        if flash_log.exists():
+            try:
+                ft = flash_log.read_text(encoding="utf-8", errors="replace")
+                tm = re.search(r"turns=(\d+)", ft)
+                if tm:
+                    turns = int(tm.group(1))
+                    fallback_usage["model_calls"] = turns
+                um = re.search(r"^usage=(\{.*\})$", ft, re.M)
+                if um:
+                    parsed_u = json.loads(um.group(1))
+                    if isinstance(parsed_u, dict):
+                        fallback_usage.update(parsed_u)
+                provider, model = "deepseek", "deepseek-flash"
+            except (OSError, ValueError):
+                pass
+        elif codex_log.exists():
+            provider, model = "codex", "gpt-6.3-astra"
+        record = {
+            "ticket_key": key,
+            "ticket_ref": f"{repo}#{issue_num}" if repo and issue_num else (f"#{issue_num}" if issue_num else key),
+            "issue_number": issue_num,
+            "intent": key.split("/", 1)[0] if "/" in key else None,
+            "status": status,
+            "stage": stage,
+            "provider": provider,
+            "model": model,
+            "started_at": started_at,
+            "updated_at": latest_mtime or started_at,
+            "finished_at": latest_mtime if status in ("published", "done", "failed") else None,
+            "turn": turns,
+            "last_action": last_action,
+            "last_detail": last_detail,
+            "evidence_count": evidence_count,
+            "recent_steps": [],
+            "usage": fallback_usage,
+            "publish": None,
+            "error": fail_info.get("lastError") if isinstance(fail_info, dict) else None,
+        }
+    else:
+        record = dict(record)
+        record["evidence_count"] = max(int(record.get("evidence_count") or 0), evidence_count)
+
+    _, label, url = pricing_catalog.normalize_ticket_ref(record.get("ticket_ref") or "")
+    record["ticket_label"] = label or (f"#{record['issue_number']}" if record.get("issue_number") else key)
+    record["ticket_url"] = url
+    usage = record.get("usage") if isinstance(record.get("usage"), dict) else {}
+    record["cost_estimate"] = pricing_catalog.estimate_cost(
+        record.get("provider"),
+        record.get("model"),
+        usage.get("tokens_in") or 0,
+        usage.get("tokens_out") or 0,
+        cache_hit=usage.get("cache_hit_tokens") or 0,
+        reasoning_tokens=usage.get("reasoning_tokens") or 0,
+        ts=record.get("updated_at") or record.get("started_at"),
+    )
+    return record
+
+
+def _gd2_enrich_record(record, key=""):
+    record = dict(record)
+    _, label, url = pricing_catalog.normalize_ticket_ref(record.get("ticket_ref") or "")
+    issue_num = record.get("issue_number")
+    if issue_num is None and label and label.startswith("#") and label[1:].isdigit():
+        issue_num = int(label[1:])
+        record["issue_number"] = issue_num
+    record["ticket_label"] = label or (f"#{issue_num}" if issue_num else key)
+    record["ticket_url"] = record.get("ticket_url") or url
+    usage = record.get("usage") if isinstance(record.get("usage"), dict) else {}
+    record["cost_estimate"] = pricing_catalog.estimate_cost(
+        record.get("provider"),
+        record.get("model"),
+        usage.get("tokens_in") or 0,
+        usage.get("tokens_out") or 0,
+        cache_hit=usage.get("cache_hit_tokens") or 0,
+        reasoning_tokens=usage.get("reasoning_tokens") or 0,
+        ts=record.get("updated_at") or record.get("started_at"),
+    )
+    return record
+
+
+def _gd2_progress_index(root=GD2_TICKETS_ROOT, state_path=GD2_STATE_PATH, progress_dir=GD2_PROGRESS_DIR):
+    by_issue = {}
+    items = []
+    # 1. Primary source: /var/lib/tg-gd2/progress/*.json (accessible inside Admin's systemd sandbox)
+    if progress_dir and progress_dir.exists():
+        try:
+            files = sorted(progress_dir.glob("*.json"))
+        except OSError:
+            files = []
+        for pfile in files:
+            try:
+                loaded = json.loads(pfile.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(loaded, dict):
+                continue
+            rec = _gd2_enrich_record(loaded, pfile.stem)
+            if rec.get("issue_number") is not None:
+                by_issue[int(rec["issue_number"])] = rec
+            items.append(rec)
+
+    # 2. Secondary fallback: scan GD2_TICKETS_ROOT when accessible (non-sandboxed or dev environments)
+    if root and root.exists():
+        done_map, failed_map = _gd2_read_state(state_path)
+        for kind in ("bug", "task", "feedback"):
+            kind_dir = root / kind
+            if not kind_dir.exists():
+                continue
+            try:
+                entries = sorted(kind_dir.iterdir())
+            except OSError:
+                continue
+            for tdir in entries:
+                if not tdir.is_dir() or not (tdir / "TASK.md").exists():
+                    continue
+                rec = _gd2_ticket_progress(tdir, f"{kind}/{tdir.name}", done_map, failed_map)
+                issue_num = rec.get("issue_number")
+                if issue_num is not None and int(issue_num) in by_issue:
+                    continue
+                items.append(rec)
+                if issue_num is not None:
+                    by_issue[int(issue_num)] = rec
+
+    # 3. Tertiary fallback: usage.jsonl entries not already represented
+    for rec in _load_gd2_usage(GD2_USAGE_PATH, None):
+        _, label, url = pricing_catalog.normalize_ticket_ref(rec.get("ticket_ref") or "")
+        if not label or not label.startswith("#") or not label[1:].isdigit():
+            continue
+        issue_num = int(label[1:])
+        if issue_num in by_issue:
+            continue
+        synth = _gd2_enrich_record({
+            "ticket_key": rec.get("ticket_ref") or label,
+            "ticket_ref": rec.get("ticket_ref"),
+            "issue_number": issue_num,
+            "intent": rec.get("decision_rule"),
+            "status": "published" if rec.get("final_state") == "PUBLISHED" else "done",
+            "stage": "done",
+            "provider": rec.get("provider"),
+            "model": rec.get("model"),
+            "started_at": int(rec["ts"] - (rec.get("latency_ms") or 0) / 1000.0) if rec.get("ts") else None,
+            "updated_at": int(rec["ts"]) if rec.get("ts") else None,
+            "finished_at": int(rec["ts"]) if rec.get("ts") else None,
+            "turn": rec.get("model_calls") or 0,
+            "last_action": "done",
+            "last_detail": "Đã hoàn tất & đăng kết quả lên GitHub",
+            "evidence_count": 0,
+            "recent_steps": [],
+            "usage": {
+                "model_calls": rec.get("model_calls") or 0,
+                "tokens_in": rec.get("tokens_in") or 0,
+                "cache_hit_tokens": rec.get("cache_hit_tokens") or 0,
+                "tokens_out": rec.get("tokens_out") or 0,
+                "reasoning_tokens": rec.get("reasoning_tokens") or 0,
+            },
+            "publish": None,
+            "verdict": None,
+            "result_summary": None,
+            "error": None,
+        }, label)
+        by_issue[issue_num] = synth
+        items.append(synth)
+
+    items.sort(key=lambda r: (r.get("status") not in ("running", "publishing", "queued"), -(r.get("updated_at") or 0)))
+    return by_issue, items
+
+
+def _gd2_progress_for_ref(ref, root=GD2_TICKETS_ROOT, state_path=GD2_STATE_PATH):
+    if not ref:
+        return None
+    _, label, _ = pricing_catalog.normalize_ticket_ref(ref)
+    if not label or not label.startswith("#") or not label[1:].isdigit():
+        return None
+    issue_num = int(label[1:])
+    by_issue, _ = _gd2_progress_index(root, state_path)
+    return by_issue.get(issue_num)
+
+
 def _round_detail(db, row, now, *, messages=None):
     ids = _list_json(row["message_ids"])
     if messages is None:
@@ -591,6 +848,9 @@ def _round_detail(db, row, now, *, messages=None):
     if _columns(db, "classification_run_sources"):
         from .admin_journey import journey
         run["journey"] = journey(db, row)
+    gd2_ref = run.get("ticket_ref") or run.get("ticket_url")
+    if gd2_ref:
+        run["gd2_progress"] = _gd2_progress_for_ref(gd2_ref)
     return run, messages, row["proposal_json"], row["outcomes_json"], _step_rows(db, row["run_id"])
 
 
@@ -630,13 +890,17 @@ def _batch_detail(db, batch_id):
     if batch is None:
         return None
     chat_id = batch["chat_id"]
-    rows = db.execute("""SELECT bm.message_id,m.received_at,m.sender_name,m.text,m.decision
+    rows = db.execute("""SELECT bm.message_id,m.received_at,m.sender_name,m.text,m.decision,m.issue_url
         FROM collection_batch_messages bm
         LEFT JOIN messages m ON m.chat_id=? AND m.message_id=bm.message_id
         WHERE bm.batch_id=? ORDER BY bm.ordinal""", (chat_id, batch_id))
     messages = {}
+    batch_ticket_refs = []
     for row in rows:
         message = dict(row, run_ids=[])
+        issue_url = message.pop("issue_url", None)
+        if issue_url:
+            batch_ticket_refs.append(issue_url)
         message["received_at"] = _timestamp(message["received_at"])
         messages[row["message_id"]] = message
     batch_run_ids = set()
@@ -650,35 +914,84 @@ def _batch_detail(db, batch_id):
         for row in links:
             messages[row["message_id"]]["run_ids"].append(row["run_id"])
             batch_run_ids.add(row["run_id"])
-    cost_summary = {"cost_usd": 0.0, "tokens_in": 0, "tokens_out": 0, "cache_hit_tokens": 0,
-                    "runs_count": len(batch_run_ids), "billing_mode": "zero",
-                    "billing_label": pricing_catalog.BILLING_LABELS["zero"]}
+    cost_summary = {
+        "cost_usd": 0.0, "tokens_in": 0, "tokens_out": 0, "cache_hit_tokens": 0,
+        "runs_count": len(batch_run_ids), "billing_mode": "zero",
+        "billing_label": pricing_catalog.BILLING_LABELS["zero"],
+        "gd1_cost_usd": 0.0, "gd1_runs": 0, "gd1_tokens_in": 0, "gd1_cache_hit_tokens": 0, "gd1_tokens_out": 0,
+        "gd2_cost_usd": 0.0, "gd2_tickets": [], "gd2_tokens_in": 0, "gd2_cache_hit_tokens": 0, "gd2_tokens_out": 0,
+        "total_cost_usd": 0.0, "total_tokens_in": 0, "total_cache_hit_tokens": 0, "total_tokens_out": 0,
+        "cache_hit_rate": 0.0,
+    }
+    modes = set()
     if batch_run_ids:
         placeholders = ",".join("?" for _ in batch_run_ids)
         run_rows = db.execute(
-            f"SELECT provider, model, tokens_in, tokens_out, cache_hit_tokens, reasoning_tokens, created_at "
+            f"SELECT provider, model, tokens_in, tokens_out, cache_hit_tokens, reasoning_tokens, created_at, ticket_ref "
             f"FROM classification_runs WHERE run_id IN ({placeholders})",
             tuple(batch_run_ids),
         ).fetchall()
-        total_cost = 0.0
-        modes = set()
+        gd1_cost = 0.0
         for r in run_rows:
+            if r["ticket_ref"]:
+                batch_ticket_refs.append(r["ticket_ref"])
             est = _run_cost(r)
             if est["cost_usd"] is not None:
-                total_cost += est["cost_usd"]
+                gd1_cost += est["cost_usd"]
             if est["billing_mode"] != "zero":
                 modes.add(est["billing_mode"])
-            cost_summary["tokens_in"] += int(r["tokens_in"] or 0)
-            cost_summary["tokens_out"] += int(r["tokens_out"] or 0)
-            cost_summary["cache_hit_tokens"] += int(r["cache_hit_tokens"] or 0)
-        cost_summary["cost_usd"] = round(total_cost, 8)
-        if len(modes) == 1:
-            mode = next(iter(modes))
-            cost_summary["billing_mode"] = mode
-            cost_summary["billing_label"] = pricing_catalog.BILLING_LABELS.get(mode, mode)
-        elif modes:
-            cost_summary["billing_mode"] = "mixed"
-            cost_summary["billing_label"] = "Nhiều nền tảng"
+                cost_summary["gd1_runs"] += 1
+            cost_summary["gd1_tokens_in"] += int(r["tokens_in"] or 0)
+            cost_summary["gd1_tokens_out"] += int(r["tokens_out"] or 0)
+            cost_summary["gd1_cache_hit_tokens"] += int(r["cache_hit_tokens"] or 0)
+        cost_summary["gd1_cost_usd"] = round(gd1_cost, 8)
+
+    gd2_issues = []
+    seen_issues = set()
+    for ref in batch_ticket_refs:
+        _, label, _ = pricing_catalog.normalize_ticket_ref(ref)
+        if label and label.startswith("#") and label[1:].isdigit():
+            num = int(label[1:])
+            if num not in seen_issues:
+                seen_issues.add(num)
+                gd2_issues.append(num)
+    if gd2_issues:
+        by_issue, _ = _gd2_progress_index()
+        gd2_cost = 0.0
+        for num in gd2_issues:
+            prog = by_issue.get(num)
+            if not prog:
+                continue
+            cost_summary["gd2_tickets"].append(f"#{num}")
+            usage = prog.get("usage") if isinstance(prog.get("usage"), dict) else {}
+            cost_summary["gd2_tokens_in"] += int(usage.get("tokens_in") or 0)
+            cost_summary["gd2_cache_hit_tokens"] += int(usage.get("cache_hit_tokens") or 0)
+            cost_summary["gd2_tokens_out"] += int(usage.get("tokens_out") or 0)
+            est = prog.get("cost_estimate") if isinstance(prog.get("cost_estimate"), dict) else {}
+            if est.get("cost_usd") is not None:
+                gd2_cost += float(est["cost_usd"])
+            if est.get("billing_mode") and est["billing_mode"] != "zero":
+                modes.add(est["billing_mode"])
+        cost_summary["gd2_cost_usd"] = round(gd2_cost, 8)
+
+    cost_summary["total_cost_usd"] = round(cost_summary["gd1_cost_usd"] + cost_summary["gd2_cost_usd"], 8)
+    cost_summary["total_tokens_in"] = cost_summary["gd1_tokens_in"] + cost_summary["gd2_tokens_in"]
+    cost_summary["total_cache_hit_tokens"] = cost_summary["gd1_cache_hit_tokens"] + cost_summary["gd2_cache_hit_tokens"]
+    cost_summary["total_tokens_out"] = cost_summary["gd1_tokens_out"] + cost_summary["gd2_tokens_out"]
+    cost_summary["cache_hit_rate"] = round(
+        (cost_summary["total_cache_hit_tokens"] / cost_summary["total_tokens_in"]) * 100.0, 1
+    ) if cost_summary["total_tokens_in"] > 0 else 0.0
+    cost_summary["cost_usd"] = cost_summary["total_cost_usd"]
+    cost_summary["tokens_in"] = cost_summary["total_tokens_in"]
+    cost_summary["cache_hit_tokens"] = cost_summary["total_cache_hit_tokens"]
+    cost_summary["tokens_out"] = cost_summary["total_tokens_out"]
+    if len(modes) == 1:
+        mode = next(iter(modes))
+        cost_summary["billing_mode"] = mode
+        cost_summary["billing_label"] = pricing_catalog.BILLING_LABELS.get(mode, mode)
+    elif modes:
+        cost_summary["billing_mode"] = "mixed"
+        cost_summary["billing_label"] = "Nhiều nền tảng"
     return {"batch": dict(batch), "messages": list(messages.values()), "cost_summary": cost_summary}
 
 
@@ -1890,6 +2203,19 @@ class _Handler(BaseHTTPRequestHandler):
                 self._unavailable()
             else:
                 self._json(200, value)
+            return
+        if path == "/api/gd2/progress":
+            _, items = _gd2_progress_index()
+            self._json(200, {"items": items[:50], "server_time": self.server.clock()})
+            return
+        if path.startswith("/api/gd2/progress/"):
+            ident = path.removeprefix("/api/gd2/progress/")
+            if not (ident.isascii() and ident.isdecimal()):
+                self._json(404, {"error": "not_found"})
+                return
+            by_issue, _ = _gd2_progress_index()
+            item = by_issue.get(int(ident))
+            self._json(200, {"progress": item, "server_time": self.server.clock()})
             return
         route, _, identifier = path.removeprefix("/api/").partition("/")
         if not path.startswith("/api/") or route not in ("runs", "batches", "rounds"):

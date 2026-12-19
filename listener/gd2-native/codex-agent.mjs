@@ -76,6 +76,7 @@ export async function runCodexAgent({
   codexBin = DEFAULT_CODEX,
   codexHome = process.env.CODEX_HOME || '/var/lib/tg-gd2/codex-home',
   timeoutMs = 900000,
+  onProgress = null,
 }) {
   const evidenceDir = join(ticketDir, 'evidence')
   const logsDir = join(ticketDir, 'logs')
@@ -122,12 +123,65 @@ export async function runCodexAgent({
           PLAYWRIGHT_BROWSERS_PATH: DEFAULT_BROWSERS,
         },
       })
-      let stdout = '', stderr = ''
+      let stdout = '', stderr = '', lineBuf = ''
+      let liveTurn = 0
+      const liveUsage = { model_calls: 0, tokens_in: 0, cache_hit_tokens: 0, tokens_out: 0, reasoning_tokens: 0 }
+      const emit = (action, detail = '') => {
+        if (typeof onProgress !== 'function') return
+        try {
+          let evidenceCount = 0
+          try {
+            evidenceCount = readdirSync(evidenceDir).filter(f => /\.(png|jpe?g|webp)$/i.test(f)).length
+          } catch {}
+          onProgress({
+            stage: 'codex',
+            provider: 'codex',
+            model,
+            turn: liveTurn || 1,
+            action,
+            detail: String(detail || '').slice(0, 140),
+            evidence_count: evidenceCount,
+            usage: { ...liveUsage },
+          })
+        } catch {}
+      }
+      emit('codex_start', `Khởi chạy ${model}`)
       const timer = setTimeout(() => {
         child.kill('SIGTERM')
         reject(new Error('codex_timeout'))
       }, timeoutMs)
-      child.stdout.on('data', d => { stdout += d.toString('utf8') })
+      child.stdout.on('data', d => {
+        const chunk = d.toString('utf8')
+        stdout += chunk
+        lineBuf += chunk
+        const lines = lineBuf.split(/\r?\n/)
+        lineBuf = lines.pop() || ''
+        for (const raw of lines) {
+          const line = raw.trim()
+          if (!line.startsWith('{') || !line.endsWith('}')) continue
+          try {
+            const ev = JSON.parse(line)
+            if (ev.type === 'turn.started') {
+              liveTurn += 1
+              emit('thinking', `Codex lượt ${liveTurn}`)
+            } else if (ev.type === 'item.started' || ev.type === 'item.completed') {
+              const item = ev.item || {}
+              const kind = item.type || 'step'
+              const name = item.tool || item.name || (kind === 'command_execution' ? 'shell' : kind)
+              const detail = item.command || item.arguments?.url || item.arguments?.filename || item.text || ''
+              emit(name, detail)
+            } else if (ev.type === 'turn.completed' && ev.usage) {
+              const u = ev.usage
+              liveUsage.model_calls += 1
+              liveUsage.tokens_in += Number(u.input_tokens || 0)
+              liveUsage.cache_hit_tokens += Number(u.cached_input_tokens || 0)
+              liveUsage.tokens_out += Number(u.output_tokens || 0)
+              liveUsage.reasoning_tokens += Number(u.reasoning_output_tokens || 0)
+              emit('turn_completed', `Hoàn tất lượt ${liveTurn || liveUsage.model_calls}`)
+            }
+          } catch {}
+        }
+      })
       child.stderr.on('data', d => { stderr += d.toString('utf8') })
       child.on('error', err => { clearTimeout(timer); reject(err) })
       child.on('close', code => {

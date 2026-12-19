@@ -9,6 +9,7 @@ const HERE = dirname(fileURLToPath(import.meta.url))
 const TICKETS_ROOT = process.env.GD2_TICKETS_ROOT || '/data/agentfleet/gd2'
 const STATE_FILE = process.env.GD2_STATE_FILE || '/var/lib/tg-gd2/native-state.json'
 const USAGE_FILE = process.env.GD2_USAGE_FILE || '/var/lib/tg-gd2/usage.jsonl'
+const PROGRESS_DIR = process.env.GD2_PROGRESS_DIR || '/var/lib/tg-gd2/progress'
 const SECRETS_DIR = process.env.GD2_SECRETS_DIR || '/etc/tg-triage/secrets'
 const AGENT_MD = process.env.GD2_AGENT_MD || join(HERE, 'AGENT.md')
 const OWNER_SESSION = process.env.GD2_OWNER_SESSION || '/run/tg-gd2/native-owner.json'
@@ -103,6 +104,123 @@ function buildPrompt(ticketDir, task, agentMd = AGENT_MD) {
   ].join('\n')
 }
 
+function clipAtBoundary(text, max = 450) {
+  const clean = String(text || '').trim()
+  if (clean.length <= max) return clean
+  const cut = clean.slice(0, max)
+  const sent = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('! '), cut.lastIndexOf('? '))
+  if (sent >= Math.floor(max * 0.35)) return cut.slice(0, sent + 1).trim()
+  const semi = cut.lastIndexOf('; ')
+  if (semi >= Math.floor(max * 0.35)) return cut.slice(0, semi).trim() + '.'
+  const space = cut.lastIndexOf(' ')
+  return (space > 40 ? cut.slice(0, space) : cut).replace(/[,;:\-–—]+$/, '').trim() + '…'
+}
+
+function extractResultSummary(ticketDir) {
+  try {
+    const p = join(ticketDir, 'RESULT.md')
+    if (!existsSync(p)) return { verdict: null, summary: null }
+    const raw = readFileSync(p, 'utf8')
+    const vm = /Trạng thái GĐ2:\s*([^\r\n]+)/i.exec(raw)
+    const verdict = vm ? vm[1].replace(/\*+/g, '').trim() : null
+    const sec = /(?:^|\r?\n)#{1,4}\s*1\.\s*Tóm tắt\s*\r?\n([\s\S]*?)(?=\r?\n#{1,4}\s*2\.|\r?\n---|$)/i.exec(raw)
+    const lines = (sec ? sec[1] : raw)
+      .split(/\r?\n/)
+      .map(l => l.trim())
+      .filter(l => l && !/^#{1,6}\s/.test(l) && !/^[-*•]?\s*\*?\*?Trạng thái GĐ2\s*:?/i.test(l))
+      .slice(0, 2)
+      .map(l => clipAtBoundary(l, 450))
+    const summary = lines.join('\n') || null
+    return { verdict, summary }
+  } catch {
+    return { verdict: null, summary: null }
+  }
+}
+
+function writeJsonAtomic(file, data) {
+  try {
+    mkdirSync(dirname(file), { recursive: true })
+    const tmp = `${file}.tmp.${process.pid}`
+    writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n', { mode: 0o640 })
+    renameSync(tmp, file)
+  } catch {}
+}
+
+function writeProgress(ticketDir, snapshot, progressDir = PROGRESS_DIR) {
+  writeJsonAtomic(join(ticketDir, 'logs', 'progress.json'), snapshot)
+  if (progressDir && snapshot.issue_number) {
+    writeJsonAtomic(join(progressDir, `ticket-${snapshot.issue_number}.json`), snapshot)
+  }
+}
+
+function createProgressTracker(item, startedAt, progressDir = PROGRESS_DIR) {
+  const { ticketDir, task } = item
+  const state = {
+    ticket_key: item.key,
+    ticket_ref: `${task.repo}#${task.issueNumber}`,
+    issue_number: task.issueNumber,
+    intent: task.intent || null,
+    revision: task.revision || null,
+    status: 'running',
+    stage: 'start',
+    provider: null,
+    model: null,
+    started_at: Math.round(startedAt / 1000),
+    updated_at: Math.round(startedAt / 1000),
+    finished_at: null,
+    turn: 0,
+    last_action: 'start',
+    last_detail: 'Bắt đầu phiên GĐ2',
+    evidence_count: 0,
+    recent_steps: [],
+    usage: { model_calls: 0, tokens_in: 0, cache_hit_tokens: 0, tokens_out: 0, reasoning_tokens: 0 },
+    publish: null,
+    verdict: null,
+    result_summary: null,
+    error: null,
+  }
+  const flush = () => writeProgress(ticketDir, state, progressDir)
+  const recordStep = (action, detail) => {
+    const ts = Math.round(Date.now() / 1000)
+    const label = String(action || 'step')
+    const info = String(detail || '').slice(0, 140)
+    const last = state.recent_steps.at(-1)
+    if (!last || last.action !== label || last.detail !== info) {
+      state.recent_steps.push({ ts, turn: state.turn, action: label, detail: info })
+      if (state.recent_steps.length > 25) state.recent_steps = state.recent_steps.slice(-25)
+    }
+    state.updated_at = ts
+    state.last_action = label
+    state.last_detail = info
+    flush()
+  }
+  flush()
+  return {
+    onAgentProgress(ev) {
+      if (ev.stage) state.stage = ev.stage
+      if (ev.provider) state.provider = ev.provider
+      if (ev.model) state.model = ev.model
+      if (ev.turn != null) state.turn = Number(ev.turn) || state.turn
+      if (ev.evidence_count != null) state.evidence_count = Number(ev.evidence_count) || 0
+      if (ev.usage) state.usage = { ...state.usage, ...ev.usage }
+      recordStep(ev.action, ev.detail)
+    },
+    setStage(stage, action, detail, extra = {}) {
+      state.stage = stage
+      Object.assign(state, extra)
+      recordStep(action, detail)
+    },
+    finish(status, extra = {}) {
+      const ts = Math.round(Date.now() / 1000)
+      state.status = status
+      state.finished_at = ts
+      state.updated_at = ts
+      Object.assign(state, extra)
+      flush()
+    },
+  }
+}
+
 export async function processTicket(item, opts = {}) {
   const { ticketDir, task } = item
   const prompt = buildPrompt(ticketDir, task, opts.agentMd || AGENT_MD)
@@ -112,80 +230,113 @@ export async function processTicket(item, opts = {}) {
   const proxyServer = opts.proxyServer ?? process.env.GD2_PROXY_SERVER ?? null
 
   const startedAt = Date.now()
+  const progress = createProgressTracker(item, startedAt, opts.progressDir || PROGRESS_DIR)
   let runResult
-  const primaryConn = routing.primary?.connection
-  if (primaryConn === 'app_server' && !opts.forceFlash) {
-    try {
-      runResult = await runCodexAgent({
-        ticketDir,
-        prompt,
-        model: routing.primary?.model || 'gpt-6.3-astra',
-        effort: routing.primary?.effort || 'medium',
-        storageState: ownerSession,
-        staffSession,
-        proxyServer,
-        codexBin: opts.codexBin,
-        codexHome: opts.codexHome,
-      })
-    } catch (err) {
-      const tailLines = err.output ? String(err.output).split('\n').map(l => l.trim()).filter(Boolean).slice(-2).join(' | ') : ''
-      const detail = tailLines ? ` :: ${tailLines.slice(0, 220)}` : ''
-      console.error(`[gd2-native] Codex failed (${err.message}${detail}), falling back to DeepSeek Flash`)
+  try {
+    const primaryConn = routing.primary?.connection
+    if (primaryConn === 'app_server' && !opts.forceFlash) {
+      const codexModel = routing.primary?.model || 'gpt-6.3-astra'
+      progress.setStage('codex', 'start_codex', `Khởi chạy ${codexModel}`, { provider: 'codex', model: codexModel })
+      try {
+        runResult = await runCodexAgent({
+          ticketDir,
+          prompt,
+          model: codexModel,
+          effort: routing.primary?.effort || 'medium',
+          storageState: ownerSession,
+          staffSession,
+          proxyServer,
+          codexBin: opts.codexBin,
+          codexHome: opts.codexHome,
+          onProgress: ev => progress.onAgentProgress(ev),
+        })
+      } catch (err) {
+        const tailLines = err.output ? String(err.output).split('\n').map(l => l.trim()).filter(Boolean).slice(-2).join(' | ') : ''
+        const detail = tailLines ? ` :: ${tailLines.slice(0, 220)}` : ''
+        console.error(`[gd2-native] Codex failed (${err.message}${detail}), falling back to DeepSeek Flash`)
+        const flashModel = routing.fallback?.model || 'deepseek-flash'
+        progress.setStage('fallback_flash', 'fallback', `Codex lỗi (${err.message}) → chuyển sang ${flashModel}`, { provider: 'deepseek', model: flashModel })
+        runResult = await runFlashAgent({
+          ticketDir,
+          prompt,
+          apiBase: opts.flashApiBase || process.env.GD2_FLASH_API_BASE || 'https://api.deepseek.com/v1',
+          apiKey: opts.flashApiKey ?? readDeepSeekKey(opts.secretsDir || SECRETS_DIR),
+          model: flashModel,
+          ownerSession,
+          staffSession,
+          proxyServer,
+          onProgress: ev => progress.onAgentProgress(ev),
+        })
+      }
+    } else {
+      const flashModel = routing.primary?.model || routing.fallback?.model || 'deepseek-flash'
+      progress.setStage('flash', 'start_flash', `Khởi chạy ${flashModel}`, { provider: 'deepseek', model: flashModel })
       runResult = await runFlashAgent({
         ticketDir,
         prompt,
         apiBase: opts.flashApiBase || process.env.GD2_FLASH_API_BASE || 'https://api.deepseek.com/v1',
         apiKey: opts.flashApiKey ?? readDeepSeekKey(opts.secretsDir || SECRETS_DIR),
-        model: routing.fallback?.model || 'deepseek-flash',
+        model: flashModel,
         ownerSession,
         staffSession,
         proxyServer,
+        onProgress: ev => progress.onAgentProgress(ev),
       })
     }
-  } else {
-    runResult = await runFlashAgent({
-      ticketDir,
-      prompt,
-      apiBase: opts.flashApiBase || process.env.GD2_FLASH_API_BASE || 'https://api.deepseek.com/v1',
-      apiKey: opts.flashApiKey ?? readDeepSeekKey(opts.secretsDir || SECRETS_DIR),
-      model: routing.primary?.model || routing.fallback?.model || 'deepseek-flash',
-      ownerSession,
-      staffSession,
-      proxyServer,
-    })
-  }
 
-  let pub = { skipped: true, reason: 'no_publish' }
-  if (!opts.skipPublish) {
-    pub = await publishTicketResult({
-      ticketDir,
-      task,
-      ghToken: opts.ghToken ?? readGhToken(opts.secretsDir || SECRETS_DIR),
-      githubApiBase: opts.githubApiBase || process.env.GD2_GITHUB_API_BASE || 'https://api.github.com',
-      provider: `${runResult.provider}:${runResult.model}`,
+    let pub = { skipped: true, reason: 'no_publish' }
+    if (!opts.skipPublish) {
+      progress.setStage('publish', 'publish_github', 'Tải ảnh evidence và cập nhật GitHub Issue', { status: 'publishing' })
+      pub = await publishTicketResult({
+        ticketDir,
+        task,
+        ghToken: opts.ghToken ?? readGhToken(opts.secretsDir || SECRETS_DIR),
+        githubApiBase: opts.githubApiBase || process.env.GD2_GITHUB_API_BASE || 'https://api.github.com',
+        provider: `${runResult.provider}:${runResult.model}`,
+      })
+    }
+    const finishedAt = Date.now()
+    const usage = runResult.usage || {}
+    recordUsage({
+      ts: Math.round(finishedAt / 1000),
+      stage: 'gd2',
+      phase: 'gd2_qa',
+      ticket_key: item.key,
+      ticket_ref: `${task.repo}#${task.issueNumber}`,
+      intent: task.intent || null,
+      revision: task.revision || null,
+      provider: runResult.provider,
+      model: runResult.model,
+      model_calls: Number(usage.model_calls || runResult.turns || 0),
+      latency_ms: Math.max(0, finishedAt - startedAt),
+      tokens_in: Number(usage.tokens_in || 0),
+      cache_hit_tokens: Number(usage.cache_hit_tokens || 0),
+      tokens_out: Number(usage.tokens_out || 0),
+      reasoning_tokens: Number(usage.reasoning_tokens || 0),
+      published: Boolean(pub && !pub.skipped),
+    }, opts.usageFile || USAGE_FILE)
+    const { verdict, summary } = extractResultSummary(ticketDir)
+    progress.finish(pub && !pub.skipped ? 'published' : 'done', {
+      stage: 'done',
+      provider: runResult.provider,
+      model: runResult.model,
+      usage,
+      publish: pub,
+      verdict,
+      result_summary: summary,
+      last_action: 'done',
+      last_detail: verdict || (pub && !pub.skipped ? 'Đã đăng kết quả & ảnh lên GitHub' : 'Hoàn tất kiểm chứng'),
     })
+    return { runResult, publish: pub }
+  } catch (err) {
+    progress.finish('failed', {
+      stage: 'failed',
+      error: err.message,
+      last_action: 'error',
+      last_detail: err.message,
+    })
+    throw err
   }
-  const finishedAt = Date.now()
-  const usage = runResult.usage || {}
-  recordUsage({
-    ts: Math.round(finishedAt / 1000),
-    stage: 'gd2',
-    phase: 'gd2_qa',
-    ticket_key: item.key,
-    ticket_ref: `${task.repo}#${task.issueNumber}`,
-    intent: task.intent || null,
-    revision: task.revision || null,
-    provider: runResult.provider,
-    model: runResult.model,
-    model_calls: Number(usage.model_calls || runResult.turns || 0),
-    latency_ms: Math.max(0, finishedAt - startedAt),
-    tokens_in: Number(usage.tokens_in || 0),
-    cache_hit_tokens: Number(usage.cache_hit_tokens || 0),
-    tokens_out: Number(usage.tokens_out || 0),
-    reasoning_tokens: Number(usage.reasoning_tokens || 0),
-    published: Boolean(pub && !pub.skipped),
-  }, opts.usageFile || USAGE_FILE)
-  return { runResult, publish: pub }
 }
 
 export async function sweepOnce(opts = {}) {

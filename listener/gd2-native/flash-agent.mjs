@@ -121,6 +121,7 @@ export async function runFlashAgent({
   proxyServer,
   maxTurns = Number(process.env.GD2_FLASH_MAX_TURNS || 0),
   timeoutMs = Number(process.env.GD2_FLASH_TIMEOUT_MS || 900000),
+  onProgress = null,
 }) {
   if (!apiKey) throw new Error('missing_deepseek_api_key')
   const evidenceDir = join(ticketDir, 'evidence')
@@ -166,9 +167,29 @@ export async function runFlashAgent({
       usage.tokens_out += Number(u.completion_tokens || 0)
       usage.reasoning_tokens += Number(u.completion_tokens_details?.reasoning_tokens || 0)
     }
+    const emitProgress = (turnNum, action, detail = '') => {
+      if (typeof onProgress !== 'function') return
+      try {
+        let evidenceCount = 0
+        try {
+          evidenceCount = readdirSync(evidenceDir).filter(f => /\.(png|jpe?g|webp)$/i.test(f)).length
+        } catch {}
+        onProgress({
+          stage: 'flash',
+          provider: 'deepseek',
+          model,
+          turn: turnNum,
+          action,
+          detail: String(detail || '').slice(0, 140),
+          evidence_count: evidenceCount,
+          usage: { ...usage },
+        })
+      } catch {}
+    }
     const wrapUpAt = deadline - Math.min(90000, Math.floor(timeoutMs * 0.15))
 
     for (let turn = 0; (maxTurns <= 0 || turn < maxTurns) && !ctx.finished && Date.now() < wrapUpAt; turn++) {
+      emitProgress(turn + 1, 'thinking', `Gọi ${model} (lượt ${turn + 1})`)
       compactMessages(messages)
       const resp = await fetch(`${apiBase.replace(/\/$/, '')}/chat/completions`, {
         method: 'POST',
@@ -201,6 +222,8 @@ export async function runFlashAgent({
         let parsed = {}
         try { parsed = JSON.parse(call.function?.arguments || '{}') } catch {}
         trace.push(`${turn}:${fn}`)
+        const argHint = parsed.url || parsed.path || parsed.filename || parsed.element || parsed.command || parsed.role || ''
+        emitProgress(turn + 1, fn, argHint)
         let outputText = ''
         try {
           if (fn === 'switch_browser_role') {
@@ -236,6 +259,7 @@ export async function runFlashAgent({
     }
 
     if (!ctx.finished && !existsSync(join(ticketDir, 'RESULT.md'))) {
+      emitProgress(usage.model_calls + 1, 'wrapup', 'Tổng hợp kết quả vào RESULT.md')
       compactMessages(messages)
       const writeOnlyTool = LOCAL_TOOLS.filter(t => t.function.name === 'write_result')
       messages.push({
