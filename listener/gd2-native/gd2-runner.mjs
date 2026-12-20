@@ -1,7 +1,7 @@
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { runCodexAgent } from './codex-agent.mjs'
+import { parseCodexLog, runCodexAgent } from './codex-agent.mjs'
 import { runFlashAgent } from './flash-agent.mjs'
 import { parseTaskMd, publishTicketResult } from './publish.mjs'
 
@@ -169,21 +169,37 @@ function createProgressTracker(item, startedAt, progressDir = PROGRESS_DIR) {
     updated_at: Math.round(startedAt / 1000),
     finished_at: null,
     turn: 0,
+    tool_calls_count: 0,
+    thinking_count: 0,
     last_action: 'start',
     last_detail: 'Bắt đầu phiên GĐ2',
     evidence_count: 0,
     recent_steps: [],
+    trace_steps: [],
     usage: { model_calls: 0, tokens_in: 0, cache_hit_tokens: 0, tokens_out: 0, reasoning_tokens: 0 },
     publish: null,
     verdict: null,
     result_summary: null,
     error: null,
   }
+  const MAX_TRACE_STEPS = 150
   const flush = () => writeProgress(ticketDir, state, progressDir)
+  const upsertTraceStep = step => {
+    if (!step || typeof step !== 'object') return
+    const idx = step.item_id ? state.trace_steps.findIndex(s => s.item_id === step.item_id) : -1
+    if (idx >= 0) {
+      state.trace_steps[idx] = { ...state.trace_steps[idx], ...step }
+    } else {
+      state.trace_steps.push({ ...step })
+      if (state.trace_steps.length > MAX_TRACE_STEPS) {
+        state.trace_steps = state.trace_steps.slice(-MAX_TRACE_STEPS)
+      }
+    }
+  }
   const recordStep = (action, detail) => {
     const ts = Math.round(Date.now() / 1000)
     const label = String(action || 'step')
-    const info = String(detail || '').slice(0, 140)
+    const info = String(detail || '').slice(0, 160)
     const last = state.recent_steps.at(-1)
     if (!last || last.action !== label || last.detail !== info) {
       state.recent_steps.push({ ts, turn: state.turn, action: label, detail: info })
@@ -201,8 +217,11 @@ function createProgressTracker(item, startedAt, progressDir = PROGRESS_DIR) {
       if (ev.provider) state.provider = ev.provider
       if (ev.model) state.model = ev.model
       if (ev.turn != null) state.turn = Number(ev.turn) || state.turn
+      if (ev.tool_calls_count != null) state.tool_calls_count = Number(ev.tool_calls_count) || 0
+      if (ev.thinking_count != null) state.thinking_count = Number(ev.thinking_count) || 0
       if (ev.evidence_count != null) state.evidence_count = Number(ev.evidence_count) || 0
       if (ev.usage) state.usage = { ...state.usage, ...ev.usage }
+      if (ev.step) upsertTraceStep(ev.step)
       recordStep(ev.action, ev.detail)
     },
     setStage(stage, action, detail, extra = {}) {
@@ -316,10 +335,17 @@ export async function processTicket(item, opts = {}) {
       published: Boolean(pub && !pub.skipped),
     }, opts.usageFile || USAGE_FILE)
     const { verdict, summary } = extractResultSummary(ticketDir)
+    const finalTrace = Array.isArray(runResult.trace_steps) && runResult.trace_steps.length
+      ? runResult.trace_steps.slice(-150)
+      : undefined
     progress.finish(pub && !pub.skipped ? 'published' : 'done', {
       stage: 'done',
       provider: runResult.provider,
       model: runResult.model,
+      ...(runResult.rounds ? { turn: runResult.rounds } : {}),
+      ...(runResult.tool_calls_count != null ? { tool_calls_count: runResult.tool_calls_count } : {}),
+      ...(runResult.thinking_count != null ? { thinking_count: runResult.thinking_count } : {}),
+      ...(finalTrace ? { trace_steps: finalTrace } : {}),
       usage,
       publish: pub,
       verdict,
@@ -377,7 +403,60 @@ export async function sweepOnce(opts = {}) {
   return processed
 }
 
+export function backfillCodexProgress({ ticketsRoot = TICKETS_ROOT, progressDir = PROGRESS_DIR } = {}) {
+  const updated = []
+  for (const item of discoverTickets(ticketsRoot)) {
+    const codexLog = join(item.ticketDir, 'logs', 'codex-native.log')
+    if (!existsSync(codexLog)) continue
+    const parsed = parseCodexLog(readFileSync(codexLog, 'utf8'))
+    if (!parsed.steps.length) continue
+    const progFile = join(progressDir, `ticket-${item.task.issueNumber}.json`)
+    const localFile = join(item.ticketDir, 'logs', 'progress.json')
+    let existing = {}
+    for (const candidate of [progFile, localFile]) {
+      if (existsSync(candidate)) {
+        try { existing = JSON.parse(readFileSync(candidate, 'utf8')); break } catch {}
+      }
+    }
+    const { verdict, summary } = extractResultSummary(item.ticketDir)
+    const evDir = join(item.ticketDir, 'evidence')
+    let evidenceCount = Number(existing.evidence_count || 0)
+    if (existsSync(evDir)) {
+      try {
+        evidenceCount = Math.max(evidenceCount, readdirSync(evDir).filter(f => /\.(png|jpe?g|webp)$/i.test(f)).length)
+      } catch {}
+    }
+    const merged = {
+      ...existing,
+      ticket_key: existing.ticket_key || item.key,
+      ticket_ref: existing.ticket_ref || `${item.task.repo}#${item.task.issueNumber}`,
+      issue_number: existing.issue_number || item.task.issueNumber,
+      intent: existing.intent || item.task.intent || null,
+      provider: existing.provider || 'codex',
+      model: existing.model || 'gpt-6.3-astra',
+      status: existing.status || 'published',
+      stage: existing.stage || 'done',
+      turn: parsed.round,
+      tool_calls_count: parsed.tool_calls_count,
+      thinking_count: parsed.thinking_count,
+      evidence_count: evidenceCount,
+      trace_steps: parsed.steps.slice(-150),
+      usage: existing.usage?.tokens_in ? existing.usage : parsed.usage,
+      verdict: existing.verdict || verdict,
+      result_summary: existing.result_summary || summary,
+    }
+    writeProgress(item.ticketDir, merged, progressDir)
+    updated.push({ issue: item.task.issueNumber, rounds: parsed.round, tools: parsed.tool_calls_count, thinking: parsed.thinking_count })
+  }
+  return updated
+}
+
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  if (process.argv.includes('--backfill-progress')) {
+    const res = backfillCodexProgress()
+    console.log(`[gd2-native] Backfilled ${res.length} ticket progress traces:`, JSON.stringify(res))
+    process.exit(0)
+  }
   if (process.argv.includes('--seed-existing')) {
     const state = loadState()
     const tickets = discoverTickets()

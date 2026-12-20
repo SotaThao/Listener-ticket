@@ -407,10 +407,12 @@ class DecideChat:
             raise _carry_usage(RouterError("transient"), usage) from None
         except (ValueError, KeyError, TypeError, RecursionError, UnicodeError):
             raise _carry_usage(RouterError("schema"), usage) from None
+        reasoning_text = getattr(self._client, "last_reasoning_text", None)
         return RouterReply(content, calls, "tool_calls" if calls else "stop",
                            usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0),
                            usage.get("reasoning_tokens"), usage.get("cached_tokens", 0), self._model,
-                           int((time.monotonic() - started) * 1000))
+                           int((time.monotonic() - started) * 1000),
+                           reasoning_text=reasoning_text if isinstance(reasoning_text, str) else None)
 
     def _turn_sent(self):
         self.reached = True
