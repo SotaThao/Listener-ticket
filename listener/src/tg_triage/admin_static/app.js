@@ -719,6 +719,22 @@
     return byTime || (a.kind === b.kind ? a.seq - b.seq : a.kind === "model" ? -1 : 1);
   }
 
+  function extractDecideReasoning(contentText) {
+    if (typeof contentText !== "string" || !contentText.trim().startsWith("{")) return null;
+    try {
+      const parsed = JSON.parse(contentText);
+      const groups = Array.isArray(parsed?.groups) ? parsed.groups : [];
+      const summaries = groups
+        .map(g => (typeof g?.reasoning_summary === "string" ? g.reasoning_summary.trim() : ""))
+        .filter(Boolean);
+      if (summaries.length) return summaries.join("\n");
+      if (typeof parsed?.reasoning_summary === "string" && parsed.reasoning_summary.trim()) {
+        return parsed.reasoning_summary.trim();
+      }
+    } catch {}
+    return null;
+  }
+
   function renderSteps(panel, steps, effort) {
     const timeline = element("ol", "steps");
     for (const step of steps) {
@@ -744,9 +760,28 @@
         element("span", "sub", " " + metadata)
       );
       if (isModel) {
-        if (step.reasoning_text) item.append(codeBlock(step.reasoning_text, "Nội dung suy luận"));
+        if (step.reasoning_text) {
+          item.append(codeBlock(step.reasoning_text, "Nội dung suy luận", { prose: true }));
+        } else {
+          const summary = extractDecideReasoning(step.content_text);
+          if (summary) {
+            const note = element("div", "gd1-reasoning-note");
+            note.append(element("strong", "", "Tóm tắt suy luận: "), document.createTextNode(summary));
+            item.append(note);
+          }
+        }
         if (step.content_text) item.append(codeBlock(step.content_text, "Đầu ra thô", { collapsed: true }));
-        if (step.tool_calls != null) item.append(codeBlock(step.tool_calls, "Yêu cầu gọi công cụ", { json: typeof step.tool_calls !== "string", collapsed: true }));
+        if (Array.isArray(step.tool_calls)) {
+          if (step.tool_calls.length) {
+            const names = step.tool_calls.map(c => c?.name || c?.function?.name).filter(Boolean);
+            const label = "Yêu cầu gọi công cụ (" + number(step.tool_calls.length) + ")" + (names.length ? ": " + names.join(", ") : "");
+            item.append(codeBlock(step.tool_calls, label, { json: true, collapsed: true }));
+          } else {
+            item.append(element("div", "sub gd1-no-tools", "Không gọi công cụ ở bước phân loại này (trả kết quả trực tiếp)."));
+          }
+        } else if (step.tool_calls != null) {
+          item.append(codeBlock(step.tool_calls, "Yêu cầu gọi công cụ", { json: typeof step.tool_calls !== "string", collapsed: true }));
+        }
       } else {
         if (step.args != null) item.append(codeBlock(step.args, "Tham số", { json: true }));
         if (step.result != null) {
@@ -1210,7 +1245,185 @@
     return ul;
   }
 
+  function renderGd2Trace(panel, progress, isRunning, status, prevOpenKeys) {
+    const traceSteps = Array.isArray(progress.trace_steps) ? progress.trace_steps : [];
+    if (!traceSteps.length) return null;
+
+    const byRound = new Map();
+    let totalTools = 0;
+    let totalThinking = 0;
+    for (const s of traceSteps) {
+      const r = Number(s.round) || 1;
+      if (!byRound.has(r)) byRound.set(r, []);
+      byRound.get(r).push(s);
+      if (s.kind === "tool") totalTools += 1;
+      else if (s.kind === "thinking" || s.kind === "message") totalThinking += 1;
+    }
+    const roundNums = [...byRound.keys()].sort((a, b) => a - b);
+    const activeFilter = panel.dataset.gd2Filter || "all";
+
+    const section = element("div", "gd2-trace");
+    const head = element("div", "gd2-trace-head");
+    const title = element("strong", "",
+      "Chi tiết các vòng xử lý (" + number(roundNums.length) + " vòng · "
+      + number(totalTools) + " công cụ · " + number(totalThinking) + " thinking)");
+    const filterGroup = element("div", "gd2-trace-filters");
+    const filterDefs = [
+      ["all", "Tất cả (" + number(traceSteps.length) + ")"],
+      ["tool", "Công cụ (" + number(totalTools) + ")"],
+      ["thinking", "Thinking (" + number(totalThinking) + ")"],
+    ];
+    const filterButtons = [];
+    const roundNodes = [];
+
+    function applyFilter(mode, userTriggered = false) {
+      panel.dataset.gd2Filter = mode;
+      for (const { btn, key } of filterButtons) {
+        btn.setAttribute("aria-pressed", String(key === mode));
+      }
+      for (const { det, items } of roundNodes) {
+        let visibleCount = 0;
+        for (const { li, kind } of items) {
+          const show = mode === "all"
+            || (mode === "tool" && kind === "tool")
+            || (mode === "thinking" && (kind === "thinking" || kind === "message"));
+          li.hidden = !show;
+          if (show) visibleCount += 1;
+        }
+        det.hidden = visibleCount === 0;
+        if (userTriggered && mode !== "all" && visibleCount > 0) det.open = true;
+      }
+    }
+
+    for (const [key, label] of filterDefs) {
+      const btn = element("button", "chip gd2-filter-chip", label);
+      btn.type = "button";
+      btn.setAttribute("aria-pressed", String(key === activeFilter));
+      btn.addEventListener("click", () => applyFilter(key, true));
+      filterButtons.push({ btn, key });
+      filterGroup.append(btn);
+    }
+    head.append(title, filterGroup);
+    section.append(head);
+
+    const lastRound = roundNums.at(-1);
+    for (const r of roundNums) {
+      const rSteps = byRound.get(r);
+      const rTools = rSteps.filter(s => s.kind === "tool");
+      const rThink = rSteps.filter(s => s.kind === "thinking" || s.kind === "message");
+      const rFails = rTools.filter(s => s.status === "failed");
+      const rKey = "gd2-round-" + r;
+
+      const det = element("details", "gd2-round");
+      det.dataset.key = rKey;
+      if (prevOpenKeys.has(rKey)) {
+        det.open = prevOpenKeys.get(rKey);
+      } else {
+        det.open = (isRunning || status === "failed") ? r === lastRound : roundNums.length === 1;
+      }
+
+      const sum = element("summary");
+      const sumTitle = element("span", "gd2-round-title", "Vòng " + number(r));
+      const metaParts = [];
+      if (rThink.length) {
+        const isOnlyConclusion = rThink.every(s => s.kind === "message");
+        metaParts.push(isOnlyConclusion ? "Kết luận" : number(rThink.length) + " thinking");
+      }
+      if (rTools.length) metaParts.push(number(rTools.length) + " công cụ");
+      if (rFails.length) metaParts.push(number(rFails.length) + " lỗi");
+      const meta = element("span", "gd2-round-meta" + (rFails.length ? " has-error" : ""), metaParts.join(" · "));
+
+      const previewSource = rThink[0]?.summary || rTools[0]?.tool + (rTools[0]?.summary ? ": " + rTools[0].summary : "");
+      const preview = element("span", "gd2-round-preview", previewSource || "");
+      sum.append(sumTitle, meta, preview);
+      det.append(sum);
+
+      const ol = element("ol", "steps gd2-round-steps");
+      const itemRefs = [];
+      for (const step of rSteps) {
+        const isTool = step.kind === "tool";
+        const isMsg = step.kind === "message";
+        const cls = isTool
+          ? (step.status === "failed" ? "step tool tool-fail" : step.status === "running" ? "step tool tool-run" : "step tool")
+          : (isMsg ? "step msg-step" : "step think");
+        const li = element("li", cls);
+        const kindLabel = isTool
+          ? "Công cụ"
+          : (isMsg ? "Kết luận" : (step.subtype === "reasoning" ? "Suy luận" : "Thinking"));
+        const lblText = isTool
+          ? (step.tool || "tool")
+          : (isMsg ? "Tổng kết phiên" : "Kế hoạch & suy luận");
+        const metaText = isTool
+          ? join(
+              step.status === "running" ? "đang chạy…" : "",
+              duration(step.duration_ms),
+              step.exit_code != null ? "exit " + step.exit_code : "",
+              step.error,
+              step.ts ? time(step.ts) : ""
+            )
+          : join(step.ts ? time(step.ts) : "");
+
+        li.append(
+          element("span", "kind", kindLabel),
+          element("span", "lbl", lblText),
+          metaText ? element("span", "sub", " " + metaText) : ""
+        );
+
+        if (isTool) {
+          if (step.summary) li.append(element("div", "gd2-step-summary", step.summary));
+          if (step.args != null && (typeof step.args !== "object" || Object.keys(step.args).length > 0)) {
+            const argsKey = "gd2-step-" + step.seq + "-args";
+            const argsNode = codeBlock(step.args, "Tham số", { json: typeof step.args !== "string", collapsed: true });
+            if (argsNode.tagName === "DETAILS") {
+              argsNode.dataset.key = argsKey;
+              if (prevOpenKeys.has(argsKey)) argsNode.open = prevOpenKeys.get(argsKey);
+            }
+            li.append(argsNode);
+          }
+          if (step.result) {
+            const resKey = "gd2-step-" + step.seq + "-res";
+            const resNode = codeBlock(step.result, "Kết quả", { collapsed: true });
+            if (resNode.tagName === "DETAILS") {
+              resNode.dataset.key = resKey;
+              if (prevOpenKeys.has(resKey)) resNode.open = prevOpenKeys.get(resKey);
+            }
+            li.append(resNode);
+          }
+        } else if (step.text) {
+          const textNode = codeBlock(step.text, isMsg ? "Nội dung kết luận" : "Nội dung thinking", {
+            prose: true,
+            collapsed: step.text.length > 700,
+          });
+          if (textNode.tagName === "DETAILS") {
+            const txtKey = "gd2-step-" + step.seq + "-text";
+            textNode.dataset.key = txtKey;
+            if (prevOpenKeys.has(txtKey)) textNode.open = prevOpenKeys.get(txtKey);
+          } else {
+            textNode.classList.add("gd2-step-prose");
+          }
+          li.append(textNode);
+        }
+        ol.append(li);
+        itemRefs.push({ li, kind: step.kind });
+      }
+      det.append(ol);
+      section.append(det);
+      roundNodes.push({ det, items: itemRefs });
+    }
+
+    applyFilter(activeFilter);
+    return section;
+  }
+
   function paintGd2Panel(panel, progress, issueNum, fallbackTicketUrl = null) {
+    const prevOpenKeys = new Map();
+    for (const det of panel.querySelectorAll("details[data-key]")) {
+      const rawKey = det.dataset.key;
+      prevOpenKeys.set(rawKey, det.open);
+      const stripped = rawKey.replace(/^\d+-/, "");
+      if (stripped !== rawKey) prevOpenKeys.set(stripped, det.open);
+    }
+
     const status = progress?.status || "queued";
     const isRunning = gd2ActiveStatuses.has(status);
     const head = element("div", "gd2-progress-head");
@@ -1226,10 +1439,19 @@
       return;
     }
 
+    const traceSteps = Array.isArray(progress.trace_steps) ? progress.trace_steps : [];
+    const roundCount = traceSteps.length
+      ? Math.max(...traceSteps.map(s => Number(s.round) || 1))
+      : Number(progress.turn || 0);
+    const toolCount = progress.tool_calls_count != null
+      ? Number(progress.tool_calls_count)
+      : traceSteps.filter(s => s.kind === "tool").length;
+
     const stepText = join(
-      progress.turn ? "Vòng " + number(progress.turn) : "",
-      progress.last_action && progress.last_action !== "done" ? progress.last_action : "",
-      progress.verdict || progress.last_detail
+      roundCount ? (isRunning ? "Vòng " + number(roundCount) : number(roundCount) + " vòng") : "",
+      toolCount ? number(toolCount) + " công cụ" : "",
+      isRunning && progress.last_action && progress.last_action !== "done" ? progress.last_action : "",
+      progress.verdict || (isRunning ? progress.last_detail : "")
     );
     head.append(pill, element("strong", "gd2-current-step", stepText || "Đang xử lý…"));
 
@@ -1268,7 +1490,7 @@
       children.push(errBox);
     } else if (progress.result_summary || progress.verdict) {
       const okBox = element("div", "gd2-feedback-banner");
-      okBox.dataset.tone = /không tái hiện/i.test(progress.verdict || "") ? "warn" : "ok";
+      okBox.dataset.tone = /không tái hiện|chưa xác minh/i.test(progress.verdict || "") ? "warn" : "ok";
       const boxHead = element("div", "gd2-feedback-head");
       boxHead.append(element("strong", "", join("Kết quả GĐ2", progress.verdict)));
       const ticketUrl = progress.ticket_url || fallbackTicketUrl;
@@ -1295,24 +1517,31 @@
       );
       children.push(element("p", "batch-note", "Xuất bản GitHub: " + pubNote));
     }
-    const steps = Array.isArray(progress.recent_steps) ? progress.recent_steps : [];
-    if (steps.length) {
-      const box = element("details");
-      box.open = isRunning || status === "failed";
-      box.append(element("summary", "", "Nhật ký thao tác GĐ2 (" + number(steps.length) + " bước)"));
-      const ol = element("ol", "gd2-steps-list");
-      for (const s of [...steps].reverse()) {
-        const li = element("li");
-        li.append(
-          element("span", "cost-mono", time(s.ts)),
-          " ",
-          element("strong", "", join(s.turn ? "Vòng " + s.turn : "", s.action)),
-          s.detail ? " — " + s.detail : ""
-        );
-        ol.append(li);
+
+    const richTrace = renderGd2Trace(panel, progress, isRunning, status, prevOpenKeys);
+    if (richTrace) {
+      children.push(richTrace);
+    } else {
+      const steps = Array.isArray(progress.recent_steps) ? progress.recent_steps : [];
+      if (steps.length) {
+        const box = element("details");
+        box.dataset.key = "gd2-legacy-steps";
+        box.open = prevOpenKeys.has("gd2-legacy-steps") ? prevOpenKeys.get("gd2-legacy-steps") : (isRunning || status === "failed");
+        box.append(element("summary", "", "Nhật ký thao tác GĐ2 (" + number(steps.length) + " bước)"));
+        const ol = element("ol", "gd2-steps-list");
+        for (const s of [...steps].reverse()) {
+          const li = element("li");
+          li.append(
+            element("span", "cost-mono", time(s.ts)),
+            " ",
+            element("strong", "", join(s.turn ? "Vòng " + s.turn : "", s.action)),
+            s.detail ? " — " + s.detail : ""
+          );
+          ol.append(li);
+        }
+        box.append(ol);
+        children.push(box);
       }
-      box.append(ol);
-      children.push(box);
     }
     panel.replaceChildren(...children);
   }

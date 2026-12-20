@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { PlaywrightMcpClient, compactMcpTools } from './mcp-client.mjs'
+import { sanitizeArgs } from './codex-agent.mjs'
 
 const execFileAsync = promisify(execFile)
 const RECENT_MESSAGES_KEEP = Number(process.env.GD2_FLASH_KEEP_RECENT || 16)
@@ -52,6 +53,11 @@ const LOCAL_TOOLS = [
 function truncateText(text, max = 8000) {
   if (!text || text.length <= max) return text || ''
   return text.slice(0, max) + `\n... [truncated ${text.length - max} chars]`
+}
+
+function firstLine(text, max = 160) {
+  const s = String(text || '').replace(/\s+/g, ' ').trim()
+  return s.length <= max ? s : s.slice(0, max - 1) + '…'
 }
 
 /**
@@ -134,6 +140,23 @@ export async function runFlashAgent({
   await mcp.start()
 
   const trace = []
+  const traceSteps = []
+  let traceSeq = 0
+  let toolCallsCount = 0
+  let thinkingCount = 0
+  const recordStep = (itemId, patch) => {
+    const existing = itemId ? traceSteps.find(s => s.item_id === itemId) : null
+    if (existing) {
+      Object.assign(existing, patch)
+      return existing
+    }
+    traceSeq += 1
+    const entry = { seq: traceSeq, item_id: itemId || `flash_${traceSeq}`, ts: Math.round(Date.now() / 1000), ...patch }
+    traceSteps.push(entry)
+    if (entry.kind === 'tool') toolCallsCount += 1
+    else if (entry.kind === 'thinking' || entry.kind === 'message') thinkingCount += 1
+    return entry
+  }
   const deadline = Date.now() + timeoutMs
   try {
     let tools = [...LOCAL_TOOLS, ...compactMcpTools(mcp.tools)]
@@ -167,7 +190,7 @@ export async function runFlashAgent({
       usage.tokens_out += Number(u.completion_tokens || 0)
       usage.reasoning_tokens += Number(u.completion_tokens_details?.reasoning_tokens || 0)
     }
-    const emitProgress = (turnNum, action, detail = '') => {
+    const emitProgress = (turnNum, action, detail = '', step = null) => {
       if (typeof onProgress !== 'function') return
       try {
         let evidenceCount = 0
@@ -179,10 +202,13 @@ export async function runFlashAgent({
           provider: 'deepseek',
           model,
           turn: turnNum,
+          tool_calls_count: toolCallsCount,
+          thinking_count: thinkingCount,
           action,
-          detail: String(detail || '').slice(0, 140),
+          detail: String(detail || '').slice(0, 160),
           evidence_count: evidenceCount,
           usage: { ...usage },
+          ...(step ? { step: { ...step } } : {}),
         })
       } catch {}
     }
@@ -208,6 +234,33 @@ export async function runFlashAgent({
       messages.push(msg)
 
       const calls = msg.tool_calls || []
+      const roundNum = turn + 1
+      if (typeof msg.reasoning_content === 'string' && msg.reasoning_content.trim()) {
+        const text = truncateText(msg.reasoning_content.trim(), 1800)
+        const step = recordStep(`flash_reason_${roundNum}`, {
+          round: roundNum,
+          kind: 'thinking',
+          subtype: 'reasoning',
+          tool: null,
+          status: 'completed',
+          summary: firstLine(text, 160),
+          text,
+        })
+        emitProgress(roundNum, 'thinking', step.summary, step)
+      }
+      if (typeof msg.content === 'string' && msg.content.trim()) {
+        const text = truncateText(msg.content.trim(), 1800)
+        const step = recordStep(`flash_msg_${roundNum}`, {
+          round: roundNum,
+          kind: calls.length ? 'thinking' : 'message',
+          subtype: 'agent_message',
+          tool: null,
+          status: 'completed',
+          summary: firstLine(text, 160),
+          text,
+        })
+        emitProgress(roundNum, calls.length ? 'agent_message' : 'message', step.summary, step)
+      }
       if (!calls.length) {
         if (msg.content && !existsSync(join(ticketDir, 'RESULT.md'))) {
           writeFileSync(join(ticketDir, 'RESULT.md'), msg.content.trim() + '\n', 'utf8')
@@ -217,14 +270,29 @@ export async function runFlashAgent({
       }
 
       const pendingImages = []
-      for (const call of calls) {
+      for (let callIdx = 0; callIdx < calls.length; callIdx++) {
+        const call = calls[callIdx]
         const fn = call.function?.name
         let parsed = {}
         try { parsed = JSON.parse(call.function?.arguments || '{}') } catch {}
         trace.push(`${turn}:${fn}`)
-        const argHint = parsed.url || parsed.path || parsed.filename || parsed.element || parsed.command || parsed.role || ''
-        emitProgress(turn + 1, fn, argHint)
+        const argHint = firstLine(parsed.url || parsed.path || parsed.filename || parsed.element || parsed.command || parsed.role || '', 160)
+        const itemId = call.id || `flash_tool_${roundNum}_${callIdx}`
+        const startedTool = Date.now()
+        const runningStep = recordStep(itemId, {
+          round: roundNum,
+          kind: 'tool',
+          tool: fn,
+          status: 'running',
+          summary: argHint,
+          args: sanitizeArgs(parsed),
+          result: '',
+          error: null,
+        })
+        emitProgress(roundNum, fn, argHint, runningStep)
         let outputText = ''
+        let failed = false
+        let errMsg = null
         try {
           if (fn === 'switch_browser_role') {
             role = parsed.role === 'staff' ? 'staff' : 'owner'
@@ -237,12 +305,23 @@ export async function runFlashAgent({
             outputText = await runLocalTool(fn, parsed, ctx)
           } else {
             const res = await mcp.callTool(fn, parsed)
+            failed = Boolean(res.isError)
             outputText = truncateText(res.text || (res.isError ? 'MCP tool returned error' : 'ok'), 8000)
+            if (failed) errMsg = firstLine(outputText, 240)
             for (const img of res.images) pendingImages.push(img)
           }
         } catch (err) {
+          failed = true
+          errMsg = firstLine(err.message, 240)
           outputText = `Tool error (${fn}): ${err.message}`
         }
+        const doneStep = recordStep(itemId, {
+          status: failed ? 'failed' : 'completed',
+          result: truncateText(outputText, 1400),
+          error: errMsg,
+          duration_ms: Math.max(0, Date.now() - startedTool),
+        })
+        emitProgress(roundNum, fn, argHint, doneStep)
         messages.push({ role: 'tool', tool_call_id: call.id, content: outputText || 'ok' })
       }
 
@@ -291,7 +370,17 @@ export async function runFlashAgent({
     }
 
     writeFileSync(join(logsDir, 'flash-native.log'), `turns=${trace.length}\ntrace=${trace.join(', ')}\nusage=${JSON.stringify(usage)}\nfinished=${ctx.finished}\n`)
-    return { provider: 'deepseek', model, turns: trace.length, trace, usage }
+    return {
+      provider: 'deepseek',
+      model,
+      turns: trace.length,
+      rounds: Math.max(1, usage.model_calls),
+      tool_calls_count: toolCallsCount,
+      thinking_count: thinkingCount,
+      trace,
+      trace_steps: traceSteps,
+      usage,
+    }
   } finally {
     await mcp.close()
   }

@@ -11,6 +11,273 @@ export function isQuotaError(text) {
   return /rate.?limit|usage.?limit|weekly.?limit|quota|out of credits|too many requests|429|limit reached/i.test(text || '')
 }
 
+function clipText(value, max = 1400) {
+  const s = String(value ?? '').trim()
+  if (!s) return ''
+  if (s.length <= max) return s
+  return s.slice(0, max) + `\n… [cắt bớt ${s.length - max} ký tự]`
+}
+
+function firstLine(value, max = 160) {
+  const s = String(value ?? '').replace(/\s+/g, ' ').trim()
+  if (!s) return ''
+  return s.length <= max ? s : s.slice(0, max - 1) + '…'
+}
+
+export function sanitizeArgs(value, maxStr = 600, maxKeys = 20) {
+  if (value == null) return null
+  if (typeof value === 'string') return clipText(value, maxStr)
+  if (typeof value !== 'object') return value
+  if (Array.isArray(value)) return value.slice(0, 12).map(v => sanitizeArgs(v, 300, 10))
+  const out = {}
+  const entries = Object.entries(value).slice(0, maxKeys)
+  for (const [k, v] of entries) {
+    if (typeof v === 'string') out[k] = clipText(v, maxStr)
+    else if (v && typeof v === 'object') out[k] = sanitizeArgs(v, 300, 10)
+    else out[k] = v
+  }
+  return out
+}
+
+function cleanShellHint(cmd) {
+  let s = String(cmd || '').trim()
+  s = s.replace(/^(?:\/usr)?\/bin\/(?:ba)?sh\s+-[a-z]*c\s+/i, '').trim()
+  if ((s.startsWith("'") && s.endsWith("'")) || (s.startsWith('"') && s.endsWith('"'))) {
+    s = s.slice(1, -1).trim()
+  }
+  return firstLine(s, 160)
+}
+
+function extractMcpResultText(result, error) {
+  if (error) {
+    if (typeof error === 'string') return clipText(error, 1200)
+    return clipText(error.message || JSON.stringify(error), 1200)
+  }
+  if (result == null) return ''
+  if (typeof result === 'string') return clipText(result, 1400)
+  if (Array.isArray(result.content)) {
+    const parts = []
+    for (const block of result.content) {
+      if (!block || typeof block !== 'object') continue
+      if (block.type === 'text' && block.text) parts.push(String(block.text))
+      else if (block.type === 'image') parts.push(`[Ảnh ${block.mimeType || 'image'}]`)
+      else if (block.text) parts.push(String(block.text))
+    }
+    if (parts.length) return clipText(parts.join('\n'), 1400)
+  }
+  if (result.structured_content != null) {
+    try { return clipText(JSON.stringify(result.structured_content, null, 2), 1400) } catch {}
+  }
+  try { return clipText(JSON.stringify(result), 1400) } catch { return '' }
+}
+
+function extractReasoningText(item) {
+  const parts = []
+  for (const key of ['summary', 'content', 'text']) {
+    const val = item?.[key]
+    if (typeof val === 'string' && val.trim()) parts.push(val.trim())
+    else if (Array.isArray(val)) {
+      for (const entry of val) {
+        if (typeof entry === 'string' && entry.trim()) parts.push(entry.trim())
+        else if (entry && typeof entry === 'object') {
+          const txt = entry.text || entry.summary
+          if (typeof txt === 'string' && txt.trim()) parts.push(txt.trim())
+        }
+      }
+    }
+  }
+  return clipText([...new Set(parts)].join('\n'), 1800)
+}
+
+function toolSummaryFromArgs(tool, args) {
+  if (!args || typeof args !== 'object') return ''
+  const candidate = args.url || args.filename || args.path || args.element || args.ref
+    || args.text || args.key || args.command || args.query || args.role || ''
+  if (candidate) return firstLine(candidate, 160)
+  try {
+    const raw = JSON.stringify(args)
+    return raw && raw !== '{}' ? firstLine(raw, 140) : ''
+  } catch {
+    return ''
+  }
+}
+
+export function createCodexTraceParser({ now = () => Date.now() } = {}) {
+  let round = 1
+  let sawToolInRound = false
+  let seq = 0
+  const steps = []
+  const byId = new Map()
+  const startedAtById = new Map()
+  const usage = { model_calls: 0, tokens_in: 0, cache_hit_tokens: 0, tokens_out: 0, reasoning_tokens: 0 }
+
+  const upsertStep = (itemId, patch) => {
+    const existing = itemId ? byId.get(itemId) : null
+    if (existing) {
+      Object.assign(existing, patch)
+      return existing
+    }
+    seq += 1
+    const entry = { seq, item_id: itemId || `step_${seq}`, ts: Math.round(now() / 1000), ...patch }
+    steps.push(entry)
+    if (itemId) byId.set(itemId, entry)
+    return entry
+  }
+
+  const countStats = () => {
+    let toolCalls = 0
+    let thinking = 0
+    for (const s of steps) {
+      if (s.kind === 'tool') toolCalls += 1
+      else if (s.kind === 'thinking' || s.kind === 'message') thinking += 1
+    }
+    return { round, tool_calls_count: toolCalls, thinking_count: thinking }
+  }
+
+  const feedEvent = ev => {
+    if (!ev || typeof ev !== 'object') return null
+    if (ev.type === 'turn.started') {
+      return { action: 'thinking', detail: `Codex vòng ${round}`, ...countStats(), usage: { ...usage } }
+    }
+    if (ev.type === 'turn.completed' && ev.usage) {
+      const u = ev.usage
+      usage.model_calls += 1
+      usage.tokens_in += Number(u.input_tokens || u.prompt_tokens || 0)
+      usage.cache_hit_tokens += Number(u.cached_input_tokens || u.input_tokens_details?.cached_tokens || 0)
+      usage.tokens_out += Number(u.output_tokens || u.completion_tokens || 0)
+      usage.reasoning_tokens += Number(u.reasoning_output_tokens || u.output_tokens_details?.reasoning_tokens || 0)
+      return { action: 'turn_completed', detail: `Hoàn tất (${round} vòng)`, ...countStats(), usage: { ...usage } }
+    }
+    if (ev.type !== 'item.started' && ev.type !== 'item.completed') return null
+    const item = ev.item || {}
+    const itemType = item.type || 'step'
+    const itemId = item.id || null
+    const isStart = ev.type === 'item.started'
+
+    if (itemType === 'reasoning' || itemType === 'agent_message') {
+      if (isStart) return null
+      const text = itemType === 'reasoning' ? extractReasoningText(item) : clipText(item.text || '', 1800)
+      if (!text) return null
+      if (sawToolInRound) {
+        round += 1
+        sawToolInRound = false
+      }
+      const step = upsertStep(itemId, {
+        round,
+        kind: 'thinking',
+        subtype: itemType,
+        tool: null,
+        status: 'completed',
+        summary: firstLine(text, 160),
+        text,
+      })
+      return { action: itemType === 'reasoning' ? 'thinking' : 'agent_message', detail: step.summary, step, ...countStats(), usage: { ...usage } }
+    }
+
+    if (itemType === 'mcp_tool_call') {
+      const existing = itemId ? byId.get(itemId) : null
+      const stepRound = existing ? existing.round : round
+      sawToolInRound = true
+      if (isStart && itemId) startedAtById.set(itemId, now())
+      const fullTool = item.server && item.tool ? `${item.server}.${item.tool}` : (item.tool || item.name || 'mcp_tool')
+      const args = sanitizeArgs(item.arguments)
+      const errText = item.error ? extractMcpResultText(null, item.error) : null
+      const status = isStart ? 'running' : (errText || item.status === 'failed' ? 'failed' : 'completed')
+      const durationMs = !isStart && itemId && startedAtById.has(itemId) ? Math.max(0, now() - startedAtById.get(itemId)) : undefined
+      const step = upsertStep(itemId, {
+        round: stepRound,
+        kind: 'tool',
+        tool: fullTool,
+        status,
+        summary: toolSummaryFromArgs(fullTool, args),
+        args,
+        result: isStart ? '' : extractMcpResultText(item.result, null),
+        error: errText || null,
+        ...(durationMs != null ? { duration_ms: durationMs } : {}),
+      })
+      return { action: fullTool, detail: step.summary, step, ...countStats(), usage: { ...usage } }
+    }
+
+    if (itemType === 'command_execution') {
+      const existing = itemId ? byId.get(itemId) : null
+      const stepRound = existing ? existing.round : round
+      sawToolInRound = true
+      if (isStart && itemId) startedAtById.set(itemId, now())
+      const cmd = String(item.command || '')
+      const exitCode = item.exit_code != null ? Number(item.exit_code) : null
+      const status = isStart ? 'running' : (item.status === 'failed' || (exitCode != null && exitCode !== 0) ? 'failed' : 'completed')
+      const durationMs = !isStart && itemId && startedAtById.has(itemId) ? Math.max(0, now() - startedAtById.get(itemId)) : undefined
+      const step = upsertStep(itemId, {
+        round: stepRound,
+        kind: 'tool',
+        tool: 'shell',
+        status,
+        summary: cleanShellHint(cmd),
+        args: { command: clipText(cmd, 800) },
+        result: isStart ? '' : clipText(item.aggregated_output || '', 1400),
+        exit_code: exitCode,
+        error: status === 'failed' && exitCode != null ? `exit ${exitCode}` : null,
+        ...(durationMs != null ? { duration_ms: durationMs } : {}),
+      })
+      return { action: 'shell', detail: step.summary, step, ...countStats(), usage: { ...usage } }
+    }
+
+    // Other Codex tool items (file_change, web_search, etc.)
+    const existing = itemId ? byId.get(itemId) : null
+    const stepRound = existing ? existing.round : round
+    sawToolInRound = true
+    if (isStart && itemId) startedAtById.set(itemId, now())
+    const toolName = item.tool || item.name || itemType
+    const args = sanitizeArgs(item.arguments || item.changes || item.query || null)
+    const status = isStart ? 'running' : (item.error || item.status === 'failed' ? 'failed' : 'completed')
+    const durationMs = !isStart && itemId && startedAtById.has(itemId) ? Math.max(0, now() - startedAtById.get(itemId)) : undefined
+    const step = upsertStep(itemId, {
+      round: stepRound,
+      kind: 'tool',
+      tool: toolName,
+      status,
+      summary: toolSummaryFromArgs(toolName, typeof args === 'object' ? args : { value: args }) || firstLine(item.text || '', 140),
+      args,
+      result: isStart ? '' : clipText(item.output || item.text || '', 1200),
+      error: item.error ? firstLine(String(item.error), 300) : null,
+      ...(durationMs != null ? { duration_ms: durationMs } : {}),
+    })
+    return { action: toolName, detail: step.summary, step, ...countStats(), usage: { ...usage } }
+  }
+
+  const feedLine = raw => {
+    const line = String(raw || '').trim()
+    if (!line.startsWith('{') || !line.endsWith('}')) return null
+    try {
+      return feedEvent(JSON.parse(line))
+    } catch {
+      return null
+    }
+  }
+
+  const finalize = () => {
+    const last = steps.at(-1)
+    if (last && last.kind === 'thinking' && last.subtype === 'agent_message' && steps.length > 1) {
+      last.kind = 'message'
+    }
+    return { ...countStats(), steps, usage: { ...usage } }
+  }
+
+  return { feedLine, feedEvent, finalize, getSteps: () => steps, getSummary: countStats }
+}
+
+export function parseCodexLog(text) {
+  const parser = createCodexTraceParser()
+  for (const line of String(text || '').split(/\r?\n/)) {
+    parser.feedLine(line)
+  }
+  const result = parser.finalize()
+  if (!result.usage.model_calls) {
+    result.usage = parseCodexUsage(text)
+  }
+  return result
+}
+
 export function parseCodexUsage(text) {
   const usage = { model_calls: 0, tokens_in: 0, cache_hit_tokens: 0, tokens_out: 0, reasoning_tokens: 0 }
   if (!text) return usage
@@ -124,24 +391,27 @@ export async function runCodexAgent({
         },
       })
       let stdout = '', stderr = '', lineBuf = ''
-      let liveTurn = 0
-      const liveUsage = { model_calls: 0, tokens_in: 0, cache_hit_tokens: 0, tokens_out: 0, reasoning_tokens: 0 }
-      const emit = (action, detail = '') => {
+      const parser = createCodexTraceParser()
+      const emit = (action, detail = '', extra = {}) => {
         if (typeof onProgress !== 'function') return
         try {
           let evidenceCount = 0
           try {
             evidenceCount = readdirSync(evidenceDir).filter(f => /\.(png|jpe?g|webp)$/i.test(f)).length
           } catch {}
+          const stats = parser.getSummary()
           onProgress({
             stage: 'codex',
             provider: 'codex',
             model,
-            turn: liveTurn || 1,
+            turn: extra.round || stats.round || 1,
+            tool_calls_count: extra.tool_calls_count ?? stats.tool_calls_count,
+            thinking_count: extra.thinking_count ?? stats.thinking_count,
             action,
-            detail: String(detail || '').slice(0, 140),
+            detail: String(detail || '').slice(0, 160),
             evidence_count: evidenceCount,
-            usage: { ...liveUsage },
+            ...(extra.usage ? { usage: { ...extra.usage } } : {}),
+            ...(extra.step ? { step: { ...extra.step } } : {}),
           })
         } catch {}
       }
@@ -157,35 +427,19 @@ export async function runCodexAgent({
         const lines = lineBuf.split(/\r?\n/)
         lineBuf = lines.pop() || ''
         for (const raw of lines) {
-          const line = raw.trim()
-          if (!line.startsWith('{') || !line.endsWith('}')) continue
-          try {
-            const ev = JSON.parse(line)
-            if (ev.type === 'turn.started') {
-              liveTurn += 1
-              emit('thinking', `Codex lượt ${liveTurn}`)
-            } else if (ev.type === 'item.started' || ev.type === 'item.completed') {
-              const item = ev.item || {}
-              const kind = item.type || 'step'
-              const name = item.tool || item.name || (kind === 'command_execution' ? 'shell' : kind)
-              const detail = item.command || item.arguments?.url || item.arguments?.filename || item.text || ''
-              emit(name, detail)
-            } else if (ev.type === 'turn.completed' && ev.usage) {
-              const u = ev.usage
-              liveUsage.model_calls += 1
-              liveUsage.tokens_in += Number(u.input_tokens || 0)
-              liveUsage.cache_hit_tokens += Number(u.cached_input_tokens || 0)
-              liveUsage.tokens_out += Number(u.output_tokens || 0)
-              liveUsage.reasoning_tokens += Number(u.reasoning_output_tokens || 0)
-              emit('turn_completed', `Hoàn tất lượt ${liveTurn || liveUsage.model_calls}`)
-            }
-          } catch {}
+          const parsed = parser.feedLine(raw)
+          if (parsed) emit(parsed.action, parsed.detail, parsed)
         }
       })
       child.stderr.on('data', d => { stderr += d.toString('utf8') })
       child.on('error', err => { clearTimeout(timer); reject(err) })
       child.on('close', code => {
         clearTimeout(timer)
+        if (lineBuf.trim()) {
+          const parsed = parser.feedLine(lineBuf)
+          if (parsed) emit(parsed.action, parsed.detail, parsed)
+        }
+        const trace = parser.finalize()
         writeFileSync(join(logsDir, 'codex-native.log'), `exit=${code}\n--- STDOUT ---\n${stdout}\n--- STDERR ---\n${stderr}\n`)
         const combined = `${stdout}\n${stderr}`
         if (code !== 0) {
@@ -195,7 +449,17 @@ export async function runCodexAgent({
           reject(err)
           return
         }
-        resolve({ provider: 'codex', model, stdout, stderr, usage: parseCodexUsage(combined) })
+        resolve({
+          provider: 'codex',
+          model,
+          stdout,
+          stderr,
+          usage: parseCodexUsage(combined),
+          rounds: trace.round,
+          tool_calls_count: trace.tool_calls_count,
+          thinking_count: trace.thinking_count,
+          trace_steps: trace.steps,
+        })
       })
       child.stdin.on('error', () => {})
       child.stdin.write(prompt)

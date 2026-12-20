@@ -579,6 +579,25 @@ header .filters { order: 2; flex: 1 1 0; min-width: 0; margin-inline: 0; }
 .gd2-kv { margin-bottom: var(--sp-2); }
 .gd2-steps-list { margin: var(--sp-2) 0 0; padding: 0 0 0 var(--sp-4); display: grid; gap: var(--sp-1); font-size: var(--t-xs); color: var(--fg-muted); }
 .gd2-steps-list strong { color: var(--fg); }
+.gd1-reasoning-note { margin-top: var(--sp-2); padding: var(--sp-2) var(--sp-3); border-radius: 6px; background: #132038; border: 1px solid #284066; color: var(--fg); font-size: var(--t-sm); line-height: 1.5; white-space: pre-wrap; }
+.gd1-no-tools { margin-top: var(--sp-2); }
+.gd2-trace { margin-top: var(--sp-3); display: grid; gap: var(--sp-2); }
+.gd2-trace-head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); flex-wrap: wrap; }
+.gd2-trace-filters { display: flex; gap: var(--sp-1); flex-wrap: wrap; }
+.gd2-filter-chip { min-height: 30px; padding: 0 10px; font-size: var(--t-xs); }
+.gd2-round { background: #111b2e; border: 1px solid var(--border); border-radius: var(--r); padding: var(--sp-2) var(--sp-3); }
+.gd2-round > summary { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; margin: 0; min-height: 36px; color: var(--fg); font-size: var(--t-sm); }
+.gd2-round[open] > summary { padding-bottom: var(--sp-2); margin-bottom: var(--sp-3); border-bottom: 1px solid var(--border); }
+.gd2-round-title { font-weight: 700; color: var(--fg); white-space: nowrap; }
+.gd2-round-meta { font-size: var(--t-xs); padding: 2px 8px; border-radius: 999px; background: var(--muted); color: var(--fg-muted); white-space: nowrap; }
+.gd2-round-meta.has-error { background: var(--surface-danger); color: var(--fg-danger); }
+.gd2-round-preview { color: var(--fg-muted); font-size: var(--t-xs); flex: 1 1 200px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gd2-round-steps { margin-top: var(--sp-1); }
+.step.msg-step::before { background: var(--s-ready); }
+.step.tool-fail::before { background: var(--s-esc); }
+.step.tool-run::before { background: var(--s-run); animation: gd2Pulse 1.4s ease-out infinite; }
+.gd2-step-summary { margin-top: 2px; font-family: var(--font-mono); font-size: var(--t-xs); color: var(--fg-muted); overflow-wrap: anywhere; }
+.gd2-step-prose { margin-top: var(--sp-1); padding: var(--sp-2) var(--sp-3); border-radius: 6px; background: #0f192d; border: 1px solid var(--border); color: var(--fg); font-size: var(--t-sm); line-height: 1.55; }
 @keyframes gd2Pulse {
   0% { box-shadow: 0 0 0 0 rgb(59 130 246 / .65); }
   70% { box-shadow: 0 0 0 8px rgb(59 130 246 / 0); }
