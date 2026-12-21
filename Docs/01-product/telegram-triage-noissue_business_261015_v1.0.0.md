@@ -1,6 +1,6 @@
 # Telegram triage — nguồn quy tắc nghiệp vụ duy nhất
 
-**Version**: v1.18.59 · **Updated**: 2026-12-18 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
+**Version**: v1.18.60 · **Updated**: 2026-12-21 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
 
 **Status**: Nguồn nghiệp vụ của code THINKING trong PR #43 theo yêu cầu user. Bản chuẩn hóa trước đó đối chiếu THINKPAD với baseline `9746ef2`; implementation mới thêm controller, journal SQLite và prompt gọn. Kết quả review/test/installed/deploy do controller báo bằng evidence riêng, không suy từ hash tài liệu. Không replay các tin cũ. Chỉ tạo ticket thật trong kiểm thử khi user đã yêu cầu rõ, như luồng đọc hai file và tạo ticket; không tự tạo việc giả.
 
@@ -746,6 +746,10 @@ Model gửi cả trường nguyên nhân (`cause`) và tác động (`impact`), 
 Model của lượt tái hiện chọn bằng `code_repro.transport`: mặc định `router`; `app_server` dùng Codex App Server trên cùng máy. Với `app_server`, dữ liệu của ca được gửi tới OpenAI qua tài khoản OAuth Codex do Owner cấu hình: nội dung tin Telegram của ca (đoạn trích đầu và `get_messages`), tiêu đề/nội dung ticket (`get_ticket`), subject commit (`file_history`), đoạn code Nexora đã đọc, hướng dẫn tri thức, và ảnh Telegram chỉ khi có `model.cloud_consent` cùng `model.cloud_image_consent`. Danh sách đầy đủ, mức che dữ liệu và hiện trạng consent phần chữ (code không kiểm `model.cloud_consent` cho phần chữ; việc Owner cần quyết) nằm ở TG-30. Ca không rơi về router trong cùng ca. Bot chạy công cụ chỉ đọc và kiểm bằng chứng trước khi xét cổng tạo ticket theo mẫu hiện hành.
 
 Các phiên App Server dùng cùng tài khoản Codex được điều phối bằng khóa phiên. Khi gần đến lúc làm mới token, một phiên giữ khóa độc quyền để các phiên khác chờ. Nếu khóa bận khi bắt đầu một ca Code Repro, bot thử kết nối lại tối đa hai lần, mỗi lần cách nhau 20 giây. Khi đổi hoặc quay về tài khoản, Admin cần khóa độc quyền. Nếu phiên khác giữ khóa, Admin báo thử lại sau và giữ tài khoản hiện tại.
+
+**Tài khoản Codex dùng chung cho App Server.** Owner quản lý cùng một danh sách qua CLI trên máy chạy bot và mục **Key & cấu hình → Tài khoản Codex** trong Admin. Mỗi tài khoản có tên gợi nhớ và phiên đăng nhập riêng. Danh sách hiện email đã che, gói, kết quả kiểm tra và lần xác minh thành công gần nhất. Thêm và đăng nhập lại dùng mã thiết bị OpenAI chỉ hiện cho phiên yêu cầu. Đăng nhập lại phải khớp danh tính đã lưu. Thêm, kiểm tra và hết hạn mức đều giữ nguyên lựa chọn.
+
+Owner chọn thủ công tài khoản cho kết nối tiếp theo, kể cả lần đầu. Hệ thống xác minh lại trước khi chuyển, giữ lựa chọn cũ nếu bot bận hoặc xác minh thất bại. Bot không cần khởi động lại. Chỉ gỡ được tài khoản đang nghỉ. Thao tác trên Admin cần phiên hợp lệ và xác nhận mật khẩu khi gửi yêu cầu. Nhật ký ghi người thao tác, nguồn và kết quả, không ghi email, mã thiết bị hay token. Nếu chưa xác định được kết quả ghi, khóa thao tác ghi tiếp để Owner đối soát.
 
 Với App Server, Owner duyệt tối đa 8 model trong `code_repro.app_server.models`, gồm model mặc định ở `model`. Nếu chưa khai báo danh sách thì danh sách chọn sẵn chỉ có model mặc định. Owner có thể mở các mức `low`, `medium`, `high` trong `efforts`. “Theo cấu hình” dùng giá trị `effort` trong cấu hình nếu có, hoặc để OpenAI dùng mức mặc định của model. Trong ô Model chính, Admin có thể chọn mục có sẵn hoặc nhập ID tùy chỉnh. Ô Model dự phòng cho phép chọn hoặc nhập một ID khác model chính, hoặc để trống. Mỗi model có mức suy luận riêng. Mặc định của model dự phòng do App Server quyết định. Hai model dùng cùng tài khoản Codex. Nút Kiểm tra khả dụng chỉ chạy các ca giả bằng phiên Admin đã đăng nhập và giữ nguyên cấu hình. App Server phải xác nhận đúng từng ID đã chọn. Chạy thử và lưu yêu cầu nhập lại mật khẩu và cả hai model phải qua kiểm tra trước khi ghi. Quay về yêu cầu nhập lại mật khẩu và khôi phục cả cấu hình trước theo một job, bỏ qua bước chạy thử. Phiên Admin đã mở trước khi có ô dự phòng phải tải lại trang nếu thao tác không chỉ rõ cách xử lý model dự phòng đang lưu.
 
@@ -4389,14 +4393,14 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/prompts/followup.md": "136e9d24a0df2a50f7161db9176cb1fcf2e7d568973112548a799ff6697e40e3",
     "listener/prompts/thinking-topics.md": "f3295f8cdf8d3707d8844ffe61c2eeca0efc1763a0f9879c86b375c1a8b15a58",
     "listener/prompts/topics.md": "99dca8ee4272cca18bb283d489b709542661694639aad6ec720d63c7a2b47dc8",
-    "listener/pyproject.toml": "14e5e7aa2c3f4cd80577173e1dc23491538034b7e288893e49bee0e9d2735ebf",
+    "listener/pyproject.toml": "069a6e8352b5046daf54aebc841ecf576a9d967c97bce88e650eb791b398bb96",
     "listener/src/tg_triage/__init__.py": "a0d704101dd43989f394a4c0ca7d54624c9e13eec981f932e47b3b0106cff595",
-    "listener/src/tg_triage/__main__.py": "20aac9605a38015df75215e1af1810dfdb31777b26abf5e1b4d4d1c78cd2ff6a",
-    "listener/src/tg_triage/admin.py": "c3c01b97955895c35c8acd795ff784a0c3b236e4829834066265caf52cd7c34d",
+    "listener/src/tg_triage/__main__.py": "ecc361b7a8ea7c26e633045478501944dde0a969365fd811a13b383f47cce900",
+    "listener/src/tg_triage/admin.py": "e379462c993813ac59ae9212db98279eea2565b4f787c73b986ff15679b7b051",
     "listener/src/tg_triage/admin_journey.py": "d6b60bb241a86abe8b315caa0e8a99bb0df04f1b62556a06c50977f71344784c",
-    "listener/src/tg_triage/admin_static/app.css": "6e2a8e34407162149c2bf88a6593dc0527d128a7fdbabf806189f1ba711bb4c2",
-    "listener/src/tg_triage/admin_static/app.js": "59bfbface8cf7bd1fc79bc7406b7550952f9054c31a760f486d727e74e120646",
-    "listener/src/tg_triage/admin_static/index.html": "3f39d58dbfb8c48b292455aa5848fcc7ac74e73429da74b151a248cb17fee979",
+    "listener/src/tg_triage/admin_static/app.css": "b18e56b8e1bd4bcd2157435854c7a135e5720ade53c4a1705c3abc0bc838d57f",
+    "listener/src/tg_triage/admin_static/app.js": "ddab8ee8e503928ba08b1c30d19fb4ffdef4d9512683497b5ecb8b9af88a0873",
+    "listener/src/tg_triage/admin_static/index.html": "64b702662360815d47be3703589a446466c508b49a6660c14bec5f64b650fd0e",
     "listener/src/tg_triage/analysis_choices.py": "596f09a18aef815a1ec8e8a8af79535d55a32ddbe9bd6bffea3b0cbde0aadda1",
     "listener/src/tg_triage/analysis_task.py": "f91cf1e28732c6a585eca133000065bb9c21fecb50354046ea02c791ed3def3c",
     "listener/src/tg_triage/app_server_quota.py": "2554f71e892df1d68bf7696fcdc78b7ce1072f5291ac810bc46fa6fbeebd7e51",
@@ -4436,11 +4440,12 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/code_sync_status.py": "d084ac66fbb7f17a5d0dbb84fb1d496cbfde27325002f7a38476a460d0812f70",
     "listener/src/tg_triage/code_tools.py": "656497a8ed9d23e52fbfab75a66f387a9f3c8581f8401802b1e4a94425e11de6",
     "listener/src/tg_triage/codegraph_indexer.py": "f6be8521ce9a26ee99d9150e1245975a3bee05cfe5ce0a106fc0da862bbdfd68",
-    "listener/src/tg_triage/codex_app_relay.py": "3559252e02eb3223ab7b9a9ddec56eaa0ee78618108ed92a5331e4b6bb9698e9",
+    "listener/src/tg_triage/codex_accounts.py": "296784c51bba96e68169777af740bebc1818c3a9b7f4ca1c400e58ead70dc2b1",
+    "listener/src/tg_triage/codex_app_relay.py": "2d9f2019b0bdb4b370d4c2d8f83a35f1d772cf5b6134b2141832a930def22c63",
     "listener/src/tg_triage/codex_app_server.py": "9d1f5c24fb89e1abee054a010ecf6a7cb517b6aef638fc2cdf4ae853dc2fd45d",
-    "listener/src/tg_triage/codex_auth.py": "6be1fb5c3d3fb20b2af466eb3557be146398d2f9c01a99b1b953adbd22eccce4",
+    "listener/src/tg_triage/codex_auth.py": "3f618942f18ac2ca539d336ed83660335b0c0326b1596f93377542bb5b84dbd6",
     "listener/src/tg_triage/codex_model.py": "c0a97533ef761d163d909ffa3da4b71c9fdc85e3fd122e48d49103118685d45b",
-    "listener/src/tg_triage/codex_model_smoke.py": "fd75ad9b88fd29e9cbae2abcc308cc5fefb69e8306f1d8bbbb0fd2d853e39319",
+    "listener/src/tg_triage/codex_model_smoke.py": "c9f05e9655ef740d14418ba6c8925362177f2f372bfd0561df574c2d4b5239fb",
     "listener/src/tg_triage/collection_log.py": "b83ae339a193e7401e65932c3aa18b290a167d403fa925b8e4410fe467385b3c",
     "listener/src/tg_triage/config.py": "bca642c08e480b3375e1b47deb32d7de18630efc4ae6db3fb72a11af999e1ea2",
     "listener/src/tg_triage/decision_rules.py": "8b6447ef1973d5335276743510ff7616dbefe4c9595af917947141d277944e38",
@@ -4506,11 +4511,11 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/scenario_drill.py": "b3de9021823b0d1e1f2312eb0ccc00c5d1b5289b0acab1f0999ff59a62ef3f58",
     "listener/src/tg_triage/scenario_enrichment.py": "455c196730adfcb4e04f9361187223c1a1e8eb9e5fffb150e5e034c857637570",
     "listener/src/tg_triage/scenario_plans.py": "6eecef4b9e122bcdd03bdf6617568c531fbbb35eb4c05a3d3d8a4d4e4e54fc6a",
-    "listener/src/tg_triage/secret_ipc.py": "4056b6d0bed0cfe22ea0c7e0a95013eccb7afc25f2e4b971769b1c776e611349",
-    "listener/src/tg_triage/secret_notices.py": "51be4c455e364ac9e43d43e8e798345d82d86926d5ada06c56513a6cf4e34ef2",
-    "listener/src/tg_triage/secret_rotation.py": "3b40b47be2b293fa4e46452fd5c33a8f16a897fead47ae0ac91d2fe96880ae12",
+    "listener/src/tg_triage/secret_ipc.py": "e0f030f41df76b75caeba97465efbc00f9e255058caf1b10d1731c14e2f6a775",
+    "listener/src/tg_triage/secret_notices.py": "fd729f9bf079836ac86ee128d0924701cc539577a2afee0943b6dc7ac93e7e6d",
+    "listener/src/tg_triage/secret_rotation.py": "ef4635f59121c84295c8d183fa844d41c936be0b315354262a4c9f845f84f04d",
     "listener/src/tg_triage/secret_verify.py": "a930be942d2253674133f764f947d231dcdd0a4188e150eafda92e0d9e917b5c",
-    "listener/src/tg_triage/secretd.py": "7753d68e66c0e517947c96bc5c32a6b1137088180fc99f1de6e26910b102d15d",
+    "listener/src/tg_triage/secretd.py": "0c61073a0d52465fedf329e48431e5736703c96c331fd3aaf28d2fc3ee906dfc",
     "listener/src/tg_triage/secrets_store.py": "8d84d12d8da2aa8eecc1fced70f8c86f49d314f42af43407dd154bd56566cfd8",
     "listener/src/tg_triage/store.py": "ce9a228232a30262c6af3351ee2cad35dfa0112e973d11173162ee7280de1547",
     "listener/src/tg_triage/telegram_io.py": "7c7f9582e9743ea8943ca3ee466c915ed43a4d44ae73b57dc55016bfe38ea885",
@@ -4625,7 +4630,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/rules/readiness.md": "ed17d39ed8b7d21f3fd0a652dbd74d82a3d38757503f1501be75b60b6ef06e8c",
     "listener/rules/examples.md": "29a7645b677ad3ca80e55f9df9ea1013cf6ecf94da1be5a00edff2706d1ecaee"
   },
-  "runtime_fingerprint": "6030071b60bd32a236c1b2abbd259c5a0a4c65598b9df74d63634be6e990bcd2"
+  "runtime_fingerprint": "fcb5c4a5eda867222f3f41a2e49709bb86324f82750777d1841cb491cc728951"
 }
 ```
 
@@ -4668,6 +4673,7 @@ flowchart TD
 
 | Version | Ngày giờ (Asia/Saigon) | Tác giả | Thay đổi |
 |---|---|---|---|
+| v1.18.60 | 2026-12-21 | AlexChu | Quản lý tài khoản Codex từ CLI và Admin, xác minh bằng mã thiết bị và chuyển thủ công dưới khóa phiên. |
 | v1.18.59 | 2026-12-18 22:59 | AlexChu | TG-34. Assistant chọn thao tác qua Playwright MCP. Quyền xem màn hình khi dự phòng và cách chọn ảnh đối chứng. |
 | v1.18.58 | 2026-12-18 21:01 | AlexChu | TG-34. Assistant trao đổi trực tiếp với Playwright. Tách quyền thao tác khỏi quyền lưu bằng chứng và công bố. Khi mất kết nối trước kết luận, giữ trạng thái chưa xác minh. |
 | v1.18.57 | 2026-12-18 19:55 | AlexChu | TG-34. Assistant tự chọn thứ tự, tra cứu lại và mở lại màn hình trước khi chốt bằng chứng cho ticket. |

@@ -16,21 +16,23 @@ import stat
 import sys
 import threading
 import time
+from uuid import uuid4
 
 from .codex_auth import DEFAULT_STATE, CodexAuth, CodexState
+from . import codex_accounts
 from .codex_app_relay import EFFORT_VALUES
 from .codex_model import CLEAR_BACKUP, CODEX_MODEL_NAME, MODEL_CHECK_FAILURES, effective_model, format_route, parse_route
 from .codex_model_smoke import locked_profile_revision, run_child as run_model_child, verify_model
 from .config import MODEL_RE, ConfigError, load_secrets_setup, secret_model_status
 from .secret_ipc import (ADMIN_GROUP, DEFAULT_SOCKET, MAX_CODEX_FRAME, Peer, RemoteError, VERSION, WRITE_NAMES,
-                         WRITE_OPS, decode_request, harden_process, read_cgroup, read_frame,
+                         PROFILE_ACTIONS, PROFILE_RESULTS, WRITE_OPS, decode_request, harden_process, read_cgroup, read_frame,
                          send_frame, valid_id, validate_args)
 from . import secret_rotation as rotation
 from . import workflow_model_smoke as workflow_smoke
 from . import workflow_models as workflows
 from .secret_verify import isolated_verify
 from .secrets_store import (AuditMigrationError, CODEX_NAME, DEFAULT_ENV_FILE, SecretError, SecretsStore,
-                            WriterBusy, model_scope, service_environment)
+                            WriterBusy, model_scope, service_environment, sudo_actor)
 
 STATE = DEFAULT_STATE  # /var/lib/tg-triage-secretd
 _NO_PREVIOUS = {"available": False, "updated_at": None, "ref": None}
@@ -207,6 +209,10 @@ class Jobs:
                "phase": phase, "stored": bool(row["stored"]), "check": check,
                "started_at": _timestamp(row["started"]), "finished_at": _timestamp(row["finished"]),
                "result": result}
+        if row["name"] == CODEX_NAME and row["intent"]:
+            operation = json.loads(row["intent"]).get("operation")
+            if operation in PROFILE_ACTIONS:
+                job["operation"] = operation
         if row["name"] in workflows.WORKFLOWS and check and ":" in check:
             slot, connection, verdict = check.split(":", 2)
             if slot in workflows.SLOTS and connection in workflows.CONNECTIONS and verdict in workflows.PROBE_FAILURES:
@@ -225,9 +231,11 @@ def _no_peer():
 class SecretDaemon:
     def __init__(self, store, jobs, setup, check_config, *, verify=isolated_verify,
                  unit_run=None, restart=rotation.restart_unit, reconcile=None, codex=None,
-                 model_runner=run_model_child):
+                 model_runner=run_model_child, accounts=None):
         self.store = store
         self.codex = codex
+        self.accounts = accounts
+        self.approval = None
         self.model_runner = model_runner
         self.jobs = jobs
         self.setup = setup
@@ -281,9 +289,23 @@ class SecretDaemon:
         except (ConfigError, SecretError, OSError, RemoteError):
             model, codex_model, ready = None, None, False
         active = self.jobs.unfinished()
+        previous = self._previous()
+        codex = self.codex.status() if self.codex is not None else dict(_NO_CODEX)
+        profiles = {}
+        if self.accounts:
+            try:
+                data = self.accounts.list()
+                profiles["codex_accounts"] = data
+                if data["managed"]:
+                    codex = codex_accounts.summary(data)
+                    previous[CODEX_NAME] = dict(_NO_PREVIOUS)
+            except RemoteError:
+                # Don't let an unavailable Codex installation break management of other keys.
+                profiles["codex_accounts"] = None
+                codex = dict(_NO_CODEX)
+                previous[CODEX_NAME] = dict(_NO_PREVIOUS)
         return {"bot": rotation.bot_status(self.unit_run, timeout=rotation.IPC_SHOW_TIMEOUT),
-                "model": model, "previous": self._previous(),
-                "codex": self.codex.status() if self.codex is not None else dict(_NO_CODEX),
+                "model": model, "previous": previous, "codex": codex, **profiles,
                 "codex_model": codex_model, "workflow_models": workflow_models,
                 "write_ready": ready, "write_block_reason": reason,
                 "active_job": None if active is None else self.jobs.public(active)}
@@ -323,6 +345,12 @@ class SecretDaemon:
         name = args["name"]
         if name == CODEX_NAME and self.codex is None:
             raise RemoteError("write_not_ready")
+        if name == CODEX_NAME and self.accounts:
+            data = self.accounts.list()
+            if "operation" in args:
+                codex_accounts.guard(data, args["operation"], args["alias"], args["ref"])
+            elif data["managed"]:
+                raise RemoteError("accounts_changed")
         if not before_restart:
             if action == "set" and name == "model-key.json":
                 if args["model_ref"] != secret_model_status(config.model)["ref"]:
@@ -380,6 +408,15 @@ class SecretDaemon:
         validate_args(action, args)
         if action == "status":
             return self._status()
+        if action in ("device", "cancel"):
+            approval = self.approval
+            if not approval or approval.owner != (args["id"], args["actor"]):
+                raise RemoteError("job_not_found")
+            if action == "cancel":
+                approval.cancel()
+            return approval.challenge()
+        if action == "profile":
+            return self.profile(args, peer_check)
         if action == "history":
             try:
                 return {"entries": self.store.history()}
@@ -391,6 +428,11 @@ class SecretDaemon:
                 raise RemoteError("job_not_found")
             return found
         return self._admit(action, args, peer_check)
+
+    def profile(self, args, peer_check=_no_peer):
+        if not self.accounts:
+            raise RemoteError("write_not_ready")
+        return self._admit("set", dict(args, restart=False, verify=True), peer_check)
 
     def _admit(self, action, args, peer_check):
         # Neither key nor actor is part of an idempotency fingerprint. An old ID
@@ -425,7 +467,8 @@ class SecretDaemon:
                              or name == workflows.ASSISTANT and action == "rollback"
                              or pair is not None and any(choice and choice["connection"] == "app_server"
                                                          for choice in pair.values()))
-                if (app_smoke or name == CODEX_NAME) and rotation.codex_app_smoke_blocked(self.unit_run):
+                needs_gate = name == CODEX_NAME and params.get("operation") not in ("add", "login")
+                if (app_smoke or needs_gate) and rotation.codex_app_smoke_blocked(self.unit_run):
                     raise RemoteError("code_repro_busy")
                 try:
                     fd = stack.enter_context(self.store.writer(blocking=False))
@@ -465,6 +508,8 @@ class SecretDaemon:
                                 ("pending" if args["verify"] or args["name"] == CODEX_NAME else "skipped")
                                 if action in ("set", "check") else None, model=model, effort=effort)
                 ack = self._lookup(key)
+                if "operation" in params:
+                    self.approval = codex_accounts.Approval(key, args["actor"])
                 lock = stack.pop_all()
                 worker = threading.Thread(target=self._run, name="secretd-writer", args=(
                     lock, fd, key, action, params, args["actor"], value, config, env, model, effort,
@@ -472,6 +517,7 @@ class SecretDaemon:
                 try:
                     worker.start()
                 except BaseException:
+                    self.approval = None
                     lock.close()
                     raise
                 self.worker = worker
@@ -548,6 +594,14 @@ class SecretDaemon:
                             result = rotation.Outcome("model_verified", check="verified")
                     else:
                         result = rotation.Outcome("verify_failed", check=check)
+                elif name == CODEX_NAME and "operation" in params:
+                    try:
+                        result = rotation.rotate_codex(
+                            self.store, fd, self.codex, action=action, actor=actor, progress=progress,
+                            event_id=key, operation=params["operation"],
+                            profile=lambda: self.accounts.change(params, self.approval, progress))
+                    finally:
+                        self.approval = None
                 elif name == CODEX_NAME:
                     pasted, value = value, None
                     result = rotation.rotate_codex(self.store, fd, self.codex, action=action, actor=actor,
@@ -693,13 +747,15 @@ class SecretDaemon:
                 self.store.assistant_journal(job["name"]).finish_assistant_choice(key, committed=code == "model_staged")
             pid = job["result_pid"] if job["result_code"] == code else None
             self.jobs.finish(key, rotation.Outcome(code, pid=pid, check=job["checked"],
-                                                  stored=code in ("saved_next_start", "ok_restarted", "model_staged")))
+                                                  stored=code in ("saved_next_start", "ok_restarted", "model_staged",
+                                                                  *PROFILE_RESULTS.values())))
             return
         code = ("restart_interrupted" if job["restored"]
                 else "recovery_required" if job["may_have_changed"] else "interrupted_no_change")
         try:
             self.store.audit(fd, action=job["action"], name=job["name"], actor=job["actor"],
-                             source="ui", restart_result=code, outcome=code, event_id=key,
+                             source="cli" if job["actor"].startswith("cli.") else "ui",
+                             restart_result=code, outcome=code, event_id=key,
                              model=job["model"], effort=job["effort"])
         except (OSError, KeyboardInterrupt):
             code = "recovery_required"
@@ -820,12 +876,87 @@ def _ack_recovery(store, jobs, job_id):
                 entry = None
             if entry is None:
                 store.audit(fd, action=row["action"], name=row["name"], actor=row["actor"],
-                            source="ui", restart_result="recovery_required", event_id=job_id,
+                            source="cli" if row["actor"].startswith("cli.") else "ui",
+                            restart_result="recovery_required", event_id=job_id,
                             outcome="recovery_required", model=row["model"], effort=row["effort"])
         if row["name"] in workflows.LIVE:
             store.assistant_journal(row["name"]).reconcile_assistant_choice(job_id)
         jobs.acknowledge(job_id)
     return 0
+
+
+def _codex_cli(server, operation, alias):
+    data = server.accounts.list()
+    if operation in ("list", "status"):
+        print("active:", data["active"] or "-")
+        for row in data["accounts"]:
+            if operation == "list" or row["alias"] == data["active"]:
+                print("*" if row["alias"] == data["active"] else " ", row["alias"],
+                      row["account"] or "-", row["plan"] or "-", row["check"] or "unchecked",
+                      row["verified_at"] or "-")
+        return 0
+    if operation == "check" and alias is None:
+        alias = data["active"]
+        if not alias:
+            print("No active account. Run 'tg-triage codex list' and 'tg-triage codex use NAME'.", file=sys.stderr)
+            return 1
+    codex_accounts.guard(data, operation, alias, data["ref"])
+    actor = "cli." + hashlib.sha256(sudo_actor(os.environ).encode()).hexdigest()[:12]
+    key = str(uuid4())
+    server.profile(dict(name=CODEX_NAME, id=key, actor=actor, operation=operation, alias=alias, ref=data["ref"]))
+    displayed = False
+    try:
+        while server.worker.is_alive():
+            approval = server.approval
+            code = approval.challenge()["code"] if approval else None
+            if code and not displayed:
+                print("Open", codex_accounts.DEVICE_URL, "and enter", code, "(Ctrl+C to cancel)", flush=True)
+                displayed = True
+            time.sleep(0.15)
+    except (KeyboardInterrupt, BrokenPipeError):
+        approval = server.approval
+        if approval:
+            try:
+                approval.cancel()
+            except RemoteError:
+                pass  # The write has already started. Report its actual outcome.
+        server.worker.join()
+    job = server.jobs.public(server.jobs.row(key))
+    result = (job["result"] or {}).get("code", "recovery_required")
+    if result != PROFILE_RESULTS[operation]:
+        print("codex:", result, job["check"] or "-", "job", key, file=sys.stderr)
+        return 130 if job["check"] == "cancelled" else 1
+    print(result, alias)
+    return _codex_cli(server, "status" if operation == "use" else "list", None)
+
+
+def codex_command(config_path, operation, alias):
+    """Use the same writer, receipts, recovery latch and audit as Admin without granting socket access."""
+    _require_root()
+    harden_process()
+    try:
+        _trusted_parents(STATE)
+        _trusted_directory(STATE, mode=0o700)
+        state = CodexState(STATE)
+        config, _ = _service_setup(config_path)
+        for path in (config.secrets.dir, config.secrets.audit_log.parent):
+            _trusted_parents(path)
+            _trusted_directory(path)
+        server = SecretDaemon(SecretsStore(config.secrets), Jobs(STATE), lambda: _service_setup(config_path),
+                              None, codex=CodexAuth(state), accounts=codex_accounts.Accounts(state))
+        return _codex_cli(server, operation, alias)
+    except RemoteError as error:
+        hint = {
+            "code_repro_busy": "Wait for the current Codex session to finish.",
+            "accounts_changed": "Refresh with 'tg-triage codex list' and retry.",
+            "account_conflict": "Check the alias with 'tg-triage codex list'. Use 'login' to reauthenticate.",
+            "busy": "Another change is running. Retry later.",
+            "rate_limited": f"Retry in {error.retry_after} seconds.",
+        }.get(error.code, "")
+        print("codex:", error.code, hint, file=sys.stderr)
+        return 1
+    except (OSError, KeyError, SecretError, sqlite3.Error):
+        raise ConfigError("codex: unavailable or unsafe service configuration") from None
 
 
 def run_service(config_path, checked_config, *, acknowledge=None, list_recovery=False):
@@ -888,7 +1019,7 @@ def run_service(config_path, checked_config, *, acknowledge=None, list_recovery=
                 pass
         server = SecretDaemon(store, jobs, setup, lambda env: checked_config(config_path, environ=env),
                               reconcile=lambda audit: reconcile(audit, STATE / "notice-cursor.json"),
-                              codex=CodexAuth(CodexState(STATE)))
+                              codex=CodexAuth(CodexState(STATE)), accounts=codex_accounts.Accounts(CodexState(STATE)))
         for sig in (signal.SIGTERM, signal.SIGINT):
             signal.signal(sig, lambda *_: server.stop.set())
         _serve(server, uid, gid)
@@ -943,6 +1074,12 @@ def _serve(server, uid, gid):
                     conn.close()
     finally:
         server.stop.set()
+        approval = server.approval
+        if approval:
+            try:
+                approval.cancel()
+            except RemoteError:
+                pass
         if server.worker is not None:
             server.worker.join()
         if socket_created:

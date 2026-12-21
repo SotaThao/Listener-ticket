@@ -14,7 +14,7 @@ import sys
 import threading
 import time
 
-from .codex_app_relay import EFFORT_VALUES, EXCLUSIVE_GRACE_S, GRACE_S, GateError, acquire
+from .codex_app_relay import EFFORT_VALUES, EXCLUSIVE_GRACE_S, GRACE_S, GateError, acquire, active_home
 from .codex_app_server import _INITIALIZE_S, _TURN_TIMEOUT_S, _open_chat
 from .codex_auth import CODEX_CLI, CODEX_HOME, VERIFY_TIMEOUT, _PATH, _account_identity, drop_privileges
 from .config import MODEL_RE
@@ -120,8 +120,8 @@ def _smoke(model, effort, *, timeout, connection, open_chat, clock):
 def _profile_revision():
     """An opaque metadata revision. The probe never opens the OAuth credential."""
     try:
-        info = (CODEX_HOME / "auth.json").lstat()
-    except OSError:
+        info = (active_home(CODEX_HOME) / "auth.json").lstat()
+    except (OSError, GateError):
         return None
     if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077
             or info.st_size == 0):

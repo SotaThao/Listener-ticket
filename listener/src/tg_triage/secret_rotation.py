@@ -13,7 +13,7 @@ from .codex_auth import validate_auth_json
 from .codex_model import CODEX_MODEL_NAME
 from .workflow_models import WORKFLOWS
 from .config import ConfigError
-from .secret_ipc import RemoteError
+from .secret_ipc import PROFILE_RESULTS, RemoteError
 from .secrets_store import CODEX_NAME, AuditError, SecretError, format_value, parse_expiry
 
 BOT_UNIT = "tg-triage"
@@ -299,7 +299,8 @@ def _codex_outcome(result):
     return Outcome("write_failed_rolled_back", error_type="CodexWriteError")
 
 
-def rotate_codex(store, audit, codex, *, action, actor, value=None, progress=_noop, event_id=None):
+def rotate_codex(store, audit, codex, *, action, actor, value=None, progress=_noop, event_id=None,
+                 profile=None, operation=None):
     """`codex-auth` for the socket worker. The token is verified and installed by a child that runs
     as codexapp (codex_auth.py), never as a file of `store`, so there is no snapshot to restore:
     the child changes nothing unless the new account passed. It never restarts the bot (the next
@@ -309,7 +310,13 @@ def rotate_codex(store, audit, codex, *, action, actor, value=None, progress=_no
     outcome = None
     try:
         progress("validating")
-        if action == "set":
+        if profile is not None:
+            progress("verifying")
+            outcome = _codex_outcome(profile())
+            if outcome.stored:
+                outcome = replace(outcome, code=PROFILE_RESULTS[operation],
+                                  check="skipped" if operation == "remove" else "verified")
+        elif action == "set":
             try:
                 validate_auth_json(value)
             except SecretError as error:
@@ -324,7 +331,8 @@ def rotate_codex(store, audit, codex, *, action, actor, value=None, progress=_no
         outcome = Outcome("write_failed_rolled_back", error_type=_error_name(error))
     try:
         progress("finalizing", result=outcome)
-        store.audit(audit, action=action, name=CODEX_NAME, actor=actor, source="ui",
+        store.audit(audit, action=action, name=CODEX_NAME, actor=actor,
+                    source="cli" if actor.startswith("cli.") else "ui",
                     restart_result=_LEGACY_RESULTS.get(outcome.code, outcome.code),
                     error_type=outcome.error_type, event_id=event_id, outcome=outcome.code)
     except (OSError, KeyboardInterrupt) as error:

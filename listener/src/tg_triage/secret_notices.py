@@ -32,6 +32,11 @@ LOG = logging.getLogger(__name__)
 _ROOT = 0
 _FIELDS = frozenset(("v", "event_id", "ts", "name", "actor", "outcome"))
 OUTCOME_LABELS = {
+    "account_added": "Đã thêm tài khoản Codex",
+    "account_signed_in": "Đã đăng nhập lại tài khoản Codex",
+    "account_verified": "Đã xác minh tài khoản Codex",
+    "account_switched": "Đã chuyển tài khoản Codex",
+    "account_removed": "Đã gỡ tài khoản Codex",
     "model_staged": "Đã lưu cấu hình dự kiến",
     "ok_restarted": "Đã lưu và khởi động lại",
     "saved_next_start": "Đã lưu, hiệu lực ở lần khởi động tới",

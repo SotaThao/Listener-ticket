@@ -146,6 +146,67 @@ details > summary { cursor: pointer; color: var(--link); font-size: var(--t-xs);
 #secrets-dashboard .secrets-content .card { margin: 0; }
 #secrets-workflow-models { display: grid; gap: var(--sp-3); }
 #secrets-workflow-models:empty { display: none; }
+/* The account table collapses into labelled rows on narrow Admin screens. */
+.profiles { min-width: 0; }
+.profiles h3 { margin: 0; font-size: var(--t-md); }
+.profiles > p { margin: var(--sp-1) 0 var(--sp-3); }
+.profiles-tools { padding: var(--sp-4); }
+.profiles-tools .secret-editor { margin-bottom: 0; }
+.profiles .profiles-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2); }
+.profiles .action-btn { display: inline-flex; align-items: center; justify-content: center; min-height: 44px;
+  font-weight: 600; text-decoration: none; }
+.profiles .action-btn:not(:disabled):active { box-shadow: inset 0 0 0 2px currentColor; }
+.profiles .badge { color: var(--fg-muted); border: 1px solid var(--border); max-width: 100%;
+  overflow-wrap: anywhere; white-space: normal; line-height: 1.2; }
+.profiles .badge[data-tone="ok"], .profiles .action-btn[data-operation="use"]:not(:disabled) {
+  color: var(--s-ready); background: var(--surface-success); border-color: #216339; }
+.profiles .badge[data-tone="warn"], .profiles .action-btn[data-tone="warn"]:not(:disabled) {
+  background: var(--surface-warning); color: var(--s-need); border-color: #815318; }
+.profiles [data-operation="remove"] { background: transparent; color: var(--fg-muted); }
+.profiles [data-operation="remove"]:hover { color: var(--fg-danger); }
+.profiles-fields { display: flex; align-items: end; flex-wrap: wrap; gap: var(--sp-3); }
+.profiles-fields > div:not(.profiles-actions) { flex: 1 1 220px; min-width: 0; max-width: 420px; }
+.profiles-fields .field { margin-top: var(--sp-1); }
+.profiles-challenge { display: flex; gap: var(--sp-3); align-items: center; justify-content: space-between;
+  flex-wrap: wrap; background: var(--card); border: 1px solid var(--border); padding: var(--sp-3); border-radius: var(--r); }
+.profiles-challenge strong, #profiles-table th { color: var(--fg-muted); font-size: var(--t-xs); text-transform: uppercase; }
+#profiles-code { user-select: all; font: 700 var(--t-xl)/1.2 var(--font-mono); letter-spacing: .09em;
+  background: var(--muted); padding: var(--sp-2) var(--sp-3); border-radius: var(--r); border: 1px solid var(--border-strong); }
+#profiles-device .badge { color: var(--link); }
+#profiles-device ol { margin: 0; padding-left: var(--sp-5); line-height: 1.8; }
+#profiles-message { margin: var(--sp-3) 0 0; color: var(--fg-muted); }
+#profiles-message[data-tone="danger"] { color: var(--fg-danger); }
+#profiles-message[data-tone="ok"] { color: var(--s-ready); }
+#profiles-table { width: 100%; border-collapse: collapse; table-layout: fixed; text-align: left; }
+#profiles-table th, #profiles-table td { border-top: 1px solid var(--border); padding: var(--sp-3) var(--sp-4);
+  overflow-wrap: anywhere; text-align: left; }
+#profiles-table th { background: rgb(15 23 42 / 40%); }
+#profiles-table th:first-child { width: 12%; }
+#profiles-table th:nth-child(2) { width: 18%; }
+#profiles-table th:nth-child(3) { width: 8%; }
+#profiles-table th:nth-child(4) { width: 17%; }
+#profiles-rows [data-active="true"] { background: rgb(23 57 47 / 28%); box-shadow: inset 3px 0 var(--s-ready); }
+#profiles-rows td:first-child { font-weight: 600; }
+#profiles-rows td:first-child::before { content: ""; display: inline-block; width: 8px; height: 8px;
+  margin-right: var(--sp-2); border-radius: 50%; background: var(--s-chat); }
+#profiles-rows [data-active="true"] td:first-child::before { background: var(--s-ready); box-shadow: 0 0 0 3px #216339; }
+#profiles-rows td:nth-child(2) { font-family: var(--font-mono); color: var(--fg-muted); }
+#profiles-rows time { display: block; color: var(--fg-muted); font-size: var(--t-xs); margin-top: var(--sp-1); }
+@media (max-width: 880px) {
+  .profiles-tools, .profiles-tools .secret-editor { padding: var(--sp-3); }
+  #profiles-table, #profiles-table td { display: block; width: 100%; min-width: 0; }
+  #profiles-table thead { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
+  #profiles-rows { display: grid; gap: var(--sp-3); padding: 0 var(--sp-3) var(--sp-3); }
+  #profiles-rows tr { display: grid; align-items: center; grid-template-columns: minmax(0, 1fr) minmax(0, auto);
+    gap: var(--sp-2); background: var(--bg); border-radius: var(--r); padding: var(--sp-3); border: 1px solid var(--border); }
+  #profiles-table td { border: none; padding: 0; grid-column: 1 / -1; }
+  #profiles-table td:first-child { grid-column: 1; grid-row: 1; }
+  #profiles-table td:nth-child(4) { grid-column: 2; grid-row: 1; text-align: right; }
+  #profiles-table td[data-label] { display: flex; align-items: baseline; justify-content: space-between; gap: var(--sp-2); }
+  #profiles-table td[data-label]::before { content: attr(data-label); color: var(--fg-muted); font: 400 var(--t-sm) var(--font-sans); }
+  #profiles-table .profiles-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #profiles-table .action-btn { padding: 0 var(--sp-1); font-size: var(--t-sm); }
+}
 #secrets-dashboard .secrets-content [id^="secret-card-"] { scroll-margin-block-start: var(--sp-4); }
 #secrets-dashboard .secrets-overview { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-2); }
 #secrets-dashboard .secret-tile { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start;

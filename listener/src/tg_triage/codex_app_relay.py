@@ -28,7 +28,7 @@ from datetime import datetime, timezone
 import json
 import logging
 import os
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 import re
 import stat
 import subprocess
@@ -512,13 +512,67 @@ def acquire(home, *, exclusive, wait_s, clock=time.monotonic, sleep=time.sleep):
     return None
 
 
+REGISTRY = "listener-accounts.json"
+PROFILE_ID = re.compile(r"[0-9a-f]{32}")
+
+
+def registry(home):
+    """The one atomic selection record. Only its absence denotes a legacy installation."""
+    try:
+        fd = os.open(Path(home) / REGISTRY, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                     | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+    except FileNotFoundError:
+        return None
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 32768:
+            raise ValueError()
+        data = json.loads(stream.read(32769), object_pairs_hook=_no_duplicates)
+    if (type(data) is not dict or data.get("v") != 1 or type(data.get("profiles")) is not dict
+            or "active" not in data or data["active"] is not None and data["active"] not in data["profiles"]):
+        raise ValueError()
+    return data
+
+
+def profile_home(home, key):
+    if key == "default":
+        return Path(home)
+    if not isinstance(key, str) or not PROFILE_ID.fullmatch(key):
+        raise ValueError()
+    path = Path(home) / ("account-" + key)
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode) or (os.name == "posix" and (
+            info.st_uid != os.geteuid() or info.st_mode & 0o077)):
+        raise ValueError()
+    return path
+
+
+def active_home(home):
+    try:
+        data = registry(home)
+        return Path(home) if data is None else profile_home(home, data["active"])
+    except (OSError, ValueError, TypeError, RecursionError):
+        raise GateError("profile_invalid") from None
+
+
 def enter(home, *, wait_s, now=time.time, read=read_auth, lock=acquire):
     """Decide the mode from `auth.json`, take the lock, return a Gate; None when it stayed busy."""
-    data = read(home)
+    data = read(active_home(home))
     due, reason = refresh_due(data, now())
     del data
     mode = "exclusive" if due else "shared"
     fd = lock(home, exclusive=due, wait_s=wait_s)
+    # A switch or refresh can finish between the optimistic read and acquiring the root lock.
+    if fd is not None and not due:
+        try:
+            due, reason = refresh_due(read(active_home(home)), now())
+        except BaseException:
+            os.close(fd)
+            raise
+        if due:
+            os.close(fd)
+            mode = "exclusive"
+            fd = lock(home, exclusive=True, wait_s=wait_s)
     if fd is None:
         LOG.info("codex gate busy mode=%s", mode)
         return None
@@ -619,8 +673,9 @@ def _command(codex):
 
 
 def _spawn(codex, workspace, pass_fds=()):
+    home = str(active_home(os.environ["CODEX_HOME"]))
     return subprocess.Popen(_command(codex), stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd=workspace,
-                            pass_fds=pass_fds)
+                            env={**os.environ, "HOME": home, "CODEX_HOME": home}, pass_fds=pass_fds)
 
 
 def _refuse(stdin, stdout, code=GATE_BUSY_CODE, text="Session gate busy"):
@@ -666,7 +721,7 @@ def main(argv=None, *, enter=enter, stdin=None, stdout=None):
     try:
         # The child inherits the lock; this process never closes the fd before it exits.
         child = _spawn(args.codex, args.workspace, pass_fds=(gate.fd,))
-    except OSError:
+    except (OSError, GateError):
         LOG.error("relay could not start the App Server")
         return 1
     # An exclusive session may be refreshing the token: a client that hangs up must not cut the

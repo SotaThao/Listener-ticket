@@ -305,6 +305,19 @@ def main(argv=None, *, editor_factory=None) -> int:
             command.add_argument("--message-id", type=int)
             command.add_argument("--limit", type=int, default=100)
             command.add_argument("--include-text", action="store_true")
+    codex = commands.add_parser("codex", help="manage saved App Server accounts as Linux root")
+    actions = codex.add_subparsers(dest="operation", required=True)
+    for action, help_text in {
+        "list": "list masked accounts", "status": "show the active account",
+        "add": "pair a new account by device code", "login": "sign in to an existing account again",
+        "check": "verify the active account or a named account without switching",
+        "use": "verify and switch for the next connection", "remove": "forget an inactive account locally",
+    }.items():
+        command = actions.add_parser(action, help=help_text)
+        if action == "check":
+            command.add_argument("alias", nargs="?", help="defaults to the active account")
+        elif action not in ("list", "status"):
+            command.add_argument("alias")
     daemon = commands.add_parser("secretd", help="serve local Admin credential requests")
     daemon.add_argument("--config", default=_DEFAULT_CONFIG)
     recovery = daemon.add_mutually_exclusive_group()
@@ -319,13 +332,16 @@ def main(argv=None, *, editor_factory=None) -> int:
     _add_secrets_commands(commands)
     args, extra = parser.parse_known_args(argv)
     if extra:
-        parser.error("unexpected secrets arguments" if args.command in ("secrets", "secretd", "secretd-probe")
+        parser.error("unexpected secrets arguments" if args.command in ("secrets", "secretd", "secretd-probe", "codex")
                      else "unrecognized arguments: " + " ".join(extra))
     logging.basicConfig(level=logging.INFO, stream=sys.stdout,
                         format="%(asctime)s %(levelname)s %(message)s")
     try:
         if args.command == "secrets":
             return _secrets_command(args)
+        if args.command == "codex":
+            from .secretd import codex_command
+            return codex_command(_DEFAULT_CONFIG, args.operation, getattr(args, "alias", None))
         if args.command == "secretd":
             from .secretd import run_service
             return run_service(args.config, _checked_config, acknowledge=args.ack_recovery,
