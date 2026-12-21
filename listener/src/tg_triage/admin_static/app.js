@@ -1772,18 +1772,24 @@
   let profileForm = null;
   let profileJob = null;
   let profileSnapshot = null;
+  let challengeExpiry;
+  let challengeRequest;
 
   function profileMessage(text, tone = "") {
     $("profiles-message").dataset.tone = tone;
     setStatus($("profiles-message"), text);
   }
 
-  function clearDevice() {
+  function clearChallenge() {
+    challengeRequest = null;
+    clearTimeout(challengeExpiry);
     $("profiles-device").hidden = true;
     $("profiles-open").removeAttribute("href");
     setText($("profiles-code"), "");
+    setText($("profiles-ssh"), "");
     setText($("profiles-time"), "");
     setText($("profiles-copy"), "Sao chép mã");
+    setText($("profiles-copy-ssh"), "Sao chép lệnh");
   }
 
   function closeProfile(restore = false) {
@@ -1808,15 +1814,28 @@
     $("profiles-name").hidden = !add;
     $("profiles-alias").disabled = !add;
     setText($("profiles-action"), profileLabels[operation] + (alias ? " · " + alias : ""));
-    setText($("profiles-hint"), {
+    $("profiles-methods").hidden = !add && operation !== "login";
+    updateProfileMethod();
+    (add ? $("profiles-alias") : $("profiles-password")).focus();
+  }
+
+  function updateProfileMethod() {
+    if (!profileForm) return;
+    const { operation } = profileForm;
+    const browser = !$("profiles-methods").hidden && $("profiles-browser").checked;
+    const hint = {
       add: "Dùng 1–32 ký tự, bắt đầu bằng chữ thường. Có thể thêm số, dấu gạch dưới và gạch ngang.",
       use: "Chỉ chuyển sau khi xác minh thành công. Nếu bot đang bận, tài khoản hiện tại vẫn được giữ.",
       check: "Xác minh với OpenAI và cập nhật trạng thái. Tài khoản đang dùng sẽ được giữ nguyên.",
-      login: "Đăng nhập bằng mã thiết bị với đúng tài khoản đã lưu.",
+      login: "Đăng nhập lại đúng tài khoản đã lưu.",
       remove: "Xóa phiên đăng nhập này khỏi máy chủ. Muốn thêm lại, bạn cần đăng nhập lại trên OpenAI."
-    }[operation]);
-    setText($("profiles-submit"), add || operation === "login" ? "Lấy mã thiết bị" : profileLabels[operation]);
-    (add ? $("profiles-alias") : $("profiles-password")).focus();
+    }[operation];
+    setText($("profiles-hint"), browser
+      ? (operation === "login" ? hint + " " : "") +
+        "Không cần mã thiết bị. Nếu Listener chạy trên máy khác, bạn cần mở kết nối SSH trên máy dùng để đăng nhập."
+      : hint);
+    setText($("profiles-submit"), $("profiles-methods").hidden ? profileLabels[operation]
+      : browser ? "Tạo liên kết" : "Lấy mã thiết bị");
   }
 
   function renderProfiles(payload, busy) {
@@ -1887,23 +1906,59 @@
     $("profiles-rows").replaceChildren(...rows);
   }
 
-  async function showDevice(id) {
+  function validChallenge({ url, port, method, seconds, code }) {
+    if (typeof url !== "string" || !Number.isInteger(seconds) || seconds < 1) return false;
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol !== "https:" || parsed.host !== "auth.openai.com" ||
+          parsed.username || parsed.password || parsed.hash) return false;
+      if (method === undefined) {
+        return parsed.pathname === "/codex/device" && !parsed.search && Boolean(code) && seconds <= 900;
+      }
+      if (method !== "browser" || parsed.pathname !== "/oauth/authorize" ||
+          ![1455, 1457].includes(port) || seconds > 600) return false;
+      const redirects = parsed.searchParams.getAll("redirect_uri");
+      if (redirects.length !== 1) return false;
+      const callback = new URL(redirects[0]);
+      return callback.protocol === "http:" && callback.hostname === "127.0.0.1" &&
+        callback.port === String(port) && callback.pathname === "/auth/callback" &&
+        !callback.username && !callback.password && !callback.search && !callback.hash;
+    } catch { return false; }
+  }
+
+  async function showChallenge(id) {
+    if (challengeRequest?.id === id) return;
+    const pending = { id };
+    challengeRequest = pending;
     try {
       const response = await request("/api/secrets/codex-auth/device/" + id, { signal: AbortSignal.timeout(4000) });
-      if (!response?.ok) return;
-      const data = await response.json();
-      if (secretPendingId !== id || view !== "secrets" || profileJob?.cancelling) return;
-      if (!data.code) {
-        clearDevice();
+      const data = response?.ok ? await response.json() : null;
+      if (challengeRequest !== pending || secretPendingId !== id || view !== "secrets" || profileJob?.cancelling) return;
+      if (!data || !validChallenge(data)) {
+        clearChallenge();
         return;
       }
+      const browser = data.method === "browser";
+      $("profiles-browser-steps").hidden = !browser;
+      $("profiles-device-steps").hidden = browser;
+      $("profiles-copy").hidden = browser;
+      setText($("profiles-login-title"), browser ? "Đăng nhập qua trình duyệt" : "Đăng nhập thiết bị OpenAI (Device Code)");
+      if (browser) {
+        const loopback = "127.0.0.1:" + data.port;
+        setText($("profiles-ssh"), "ssh -N -o ExitOnForwardFailure=yes -L " + loopback + ":" + loopback + " user@server");
+      } else {
+        setText($("profiles-code"), data.code);
+      }
       $("profiles-open").href = data.url;
-      setText($("profiles-code"), data.code);
-      setText($("profiles-time"), "Thời gian chờ còn tối đa " + Math.ceil(data.seconds / 60) + " phút");
+      const pad = n => String(n).padStart(2, "0");
+      setText($("profiles-time"), "Còn " + pad(Math.floor(data.seconds / 60)) + ":" + pad(data.seconds % 60));
+      clearTimeout(challengeExpiry);
+      challengeExpiry = setTimeout(clearChallenge, data.seconds * 1000);
       $("profiles-device").hidden = false;
       $("profiles-cancel").disabled = false;
       profileMessage("");
     } catch { /* The next job poll retries. */ }
+    finally { if (challengeRequest === pending) challengeRequest = null; }
   }
 
   function profileProgress(job, note) {
@@ -1911,18 +1966,18 @@
       closeProfile();
       profileJob = { id: job.id, operation: job.operation };
     }
-    const device = ["login", "add"].includes(profileJob.operation);
+    const login = ["login", "add"].includes(profileJob.operation);
     if (secretsData) renderProfiles(secretsData, true);
-    if (!profileJob.cancelling && device && job && !job.actor.startsWith("cli.")) void showDevice(job.id);
+    if (!profileJob.cancelling && login && job && !job.actor.startsWith("cli.")) void showChallenge(job.id);
     if ($("profiles-device").hidden || note) {
-      profileMessage(note || (profileJob.cancelling ? "Đang hủy…" : device ? "Đang xử lý đăng nhập…" :
+      profileMessage(note || (profileJob.cancelling ? "Đang hủy…" : login ? "Đang xử lý đăng nhập…" :
         profileJob.operation === "remove" ? "Đang gỡ tài khoản…" : "Đang xác minh tài khoản…"));
     }
   }
 
   function finishProfile(code, job) {
     profileJob = null;
-    clearDevice();
+    clearChallenge();
     const success = profileSuccess[code];
     const message = success || profileChecks[job?.check] || ({
       code_repro_busy: "Bot đang có phiên Codex. Tài khoản chưa thay đổi. Hãy thử lại khi phiên kết thúc.",
@@ -1946,7 +2001,8 @@
     event.preventDefault();
     if (!profileForm || secretPendingId || $("profiles-submit").disabled) return;
     const { operation, alias, ref } = profileForm;
-    const body = JSON.stringify({ operation, alias: alias || $("profiles-alias").value, ref,
+    const method = !$("profiles-methods").hidden && $("profiles-browser").checked ? "browser" : undefined;
+    const body = JSON.stringify({ operation, method, alias: alias || $("profiles-alias").value, ref,
       confirm_password: $("profiles-password").value });
     closeProfile();
     const id = secretId();
@@ -1965,7 +2021,7 @@
           "Idempotency-Key": job.id }, body: "{}", signal: AbortSignal.timeout(5000)
       });
       if (!response?.ok) throw new Error();
-      if (profileJob === job) clearDevice();
+      if (profileJob === job) clearChallenge();
     } catch {
       if (profileJob === job) {
         job.cancelling = false;
@@ -3581,7 +3637,7 @@
     document.body.classList.toggle("show-batch-list", batchListOnPhone);
     if (view !== "secrets") {
       stopSecretPolling();
-      clearDevice();
+      clearChallenge();
       closeProfile();
       clearSecretInputs();
       if (!secretPendingId) codexModelPicker?.close();
@@ -3635,7 +3691,7 @@
     secretsData = null;
     profileSnapshot = null;
     profileJob = null;
-    clearDevice();
+    clearChallenge();
     closeProfile();
     profileMessage("");
     $("profiles-rows").replaceChildren();
@@ -3835,6 +3891,7 @@
     else openProfile("add", null, event.currentTarget);
   });
   $("profiles-form").addEventListener("submit", submitProfile);
+  $("profiles-methods").addEventListener("change", updateProfileMethod);
   $("profiles-form").addEventListener("keydown", event => {
     if (event.key === "Escape") closeProfile(true);
   });
@@ -3842,6 +3899,9 @@
   $("profiles-cancel").addEventListener("click", cancelProfile);
   $("profiles-copy").addEventListener("click", () => {
     void copySecretText($("profiles-device"), $("profiles-code"), $("profiles-copy"));
+  });
+  $("profiles-copy-ssh").addEventListener("click", () => {
+    void copySecretText($("profiles-browser-steps"), $("profiles-ssh"), $("profiles-copy-ssh"));
   });
   $("secret-form").addEventListener("submit", submitSecret);
   $("secret-close").addEventListener("click", () => closeSecretEditor());

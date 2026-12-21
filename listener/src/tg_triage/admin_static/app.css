@@ -164,6 +164,14 @@ details > summary { cursor: pointer; color: var(--link); font-size: var(--t-xs);
   background: var(--surface-warning); color: var(--s-need); border-color: #815318; }
 .profiles [data-operation="remove"] { background: transparent; color: var(--fg-muted); }
 .profiles [data-operation="remove"]:hover { color: var(--fg-danger); }
+#profiles-methods { display: flex; flex-wrap: wrap; gap: var(--sp-2); min-width: 0; margin: 0; padding: 0; border: 0; }
+#profiles-methods label { display: inline-flex; align-items: center; min-height: 44px; gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3); border: 1px solid var(--border-strong); border-radius: var(--r);
+  background: var(--card); color: var(--fg); cursor: pointer; font-weight: 600; }
+#profiles-methods label:hover, #profiles-methods label:has(:checked) { border-color: var(--link); color: var(--link); }
+#profiles-methods input { width: 16px; height: 16px; margin: 0; accent-color: var(--link); }
+.profiles-steps { display: grid; gap: var(--sp-3); min-width: 0; }
+#profiles-ssh { user-select: all; font: var(--t-sm)/1.6 var(--font-mono); overflow-wrap: anywhere; }
 .profiles-fields { display: flex; align-items: end; flex-wrap: wrap; gap: var(--sp-3); }
 .profiles-fields > div:not(.profiles-actions) { flex: 1 1 220px; min-width: 0; max-width: 420px; }
 .profiles-fields .field { margin-top: var(--sp-1); }

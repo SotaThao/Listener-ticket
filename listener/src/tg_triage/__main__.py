@@ -309,11 +309,14 @@ def main(argv=None, *, editor_factory=None) -> int:
     actions = codex.add_subparsers(dest="operation", required=True)
     for action, help_text in {
         "list": "list masked accounts", "status": "show the active account",
-        "add": "pair a new account by device code", "login": "sign in to an existing account again",
+        "add": "sign in to a new account", "login": "sign in to an existing account again",
         "check": "verify the active account or a named account without switching",
         "use": "verify and switch for the next connection", "remove": "forget an inactive account locally",
     }.items():
         command = actions.add_parser(action, help=help_text)
+        if action in ("add", "login"):
+            command.add_argument("--browser", action="store_true",
+                                 help="use a browser link (SSH tunnel on remote hosts) instead of a device code")
         if action == "check":
             command.add_argument("alias", nargs="?", help="defaults to the active account")
         elif action not in ("list", "status"):
@@ -341,7 +344,8 @@ def main(argv=None, *, editor_factory=None) -> int:
             return _secrets_command(args)
         if args.command == "codex":
             from .secretd import codex_command
-            return codex_command(_DEFAULT_CONFIG, args.operation, getattr(args, "alias", None))
+            options = {"browser": True} if getattr(args, "browser", False) else {}
+            return codex_command(_DEFAULT_CONFIG, args.operation, getattr(args, "alias", None), **options)
         if args.command == "secretd":
             from .secretd import run_service
             return run_service(args.config, _checked_config, acknowledge=args.ack_recovery,
