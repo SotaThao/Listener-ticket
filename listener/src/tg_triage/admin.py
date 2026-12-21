@@ -26,7 +26,7 @@ from importlib import resources
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import classification_log, secret_ipc, workflow_models as workflows
+from . import classification_log, codex_accounts, secret_ipc, workflow_models as workflows
 from .assistant_contract import PHASE_DECIDE
 from .codex_app_relay import EFFORT_VALUES
 from .codex_model import CLEAR_BACKUP, CODEX_MODEL_NAME, MODEL_CHECK_FAILURES, format_route, parse_route
@@ -52,6 +52,7 @@ SECRET_BODY_SECONDS = 5
 SECRET_PREFIX = "/api/secrets/"
 CODEX_AUTH = CODEX_NAME
 SECRET_ERRORS = {
+    "accounts_changed": 409, "account_conflict": 409,
     "bad_request": 400, "bad_format": 400, "unknown_secret": 404,
     "job_not_found": 404, "job_expired": 410, "no_previous": 409,
     "previous_changed": 409, "previous_invalid": 409, "model_changed": 409, "idempotency_conflict": 409,
@@ -770,7 +771,7 @@ def _public_job(job, expected_id=None):
     if not secret_ipc.valid_id(job_id) or (expected_id is not None and job_id != expected_id):
         raise ValueError()
     actor = job["actor"]
-    if not isinstance(actor, str) or not re.fullmatch(r"admin-ui\.[0-9a-f]{12}", actor):
+    if not isinstance(actor, str) or not re.fullmatch(r"(admin-ui|cli)\.[0-9a-f]{12}", actor):
         raise ValueError()
     name = _enum(job["name"], secret_ipc.WRITE_NAMES)
     action = _enum(job["action"], secret_ipc.JOB_OPS)
@@ -798,6 +799,8 @@ def _public_job(job, expected_id=None):
         "started_at": _stamp(job["started_at"]), "finished_at": _stamp(job["finished_at"]),
         "result": result,
     }
+    if name == CODEX_AUTH and "operation" in job:
+        public["operation"] = _enum(job["operation"], secret_ipc.PROFILE_ACTIONS)
     failed = job.get("failed_probe")
     if failed is not None and name in workflows.WORKFLOWS and check in workflows.PROBE_FAILURES:
         public["failed_probe"] = {"slot": _enum(failed["slot"], workflows.SLOTS),
@@ -958,7 +961,14 @@ def _public_helper_status(data):
             raise ValueError()
         model = {"provider": _enum(model["provider"], SUPPORTED_PROVIDERS),
                  "base_url": base_url, "ref": _ref(model["ref"])}
+    accounts = {}
+    if "codex_accounts" in data:
+        try:
+            accounts["codex_accounts"] = codex_accounts.public_accounts(data["codex_accounts"])
+        except (TypeError, KeyError, ValueError):
+            accounts["codex_accounts"] = None
     return {
+        **accounts,
         "bot": {"state": _enum(bot["state"], ("running", "stopped", "transitioning", "unknown")),
                 "pid": _pid(bot["pid"]), "instance": _ref(bot["instance"])},
         "model": model,
@@ -1184,6 +1194,18 @@ class _Handler(BaseHTTPRequestHandler):
             if path == SECRET_PREFIX + "history":
                 data = self._call_secret_helper("history")
                 self._json(200, {"entries": _public_history(data["entries"])})
+            elif path.startswith(SECRET_PREFIX + "codex-auth/device/"):
+                job_id = path.removeprefix(SECRET_PREFIX + "codex-auth/device/")
+                context = self.server.sessions.context(self._sid())
+                if context is None or not secret_ipc.valid_id(job_id):
+                    self._secret_error("bad_request")
+                    return
+                data = self._call_secret_helper("device", {"name": CODEX_AUTH, "id": job_id, "actor": context[1]})
+                code, seconds = data["code"], data["seconds"]
+                if type(seconds) is not int or not 0 <= seconds <= codex_accounts.DEVICE_TIMEOUT:
+                    raise ValueError()
+                self._json(200, {"code": None if code is None else codex_accounts.device_code(code),
+                                 "url": codex_accounts.DEVICE_URL, "seconds": seconds})
             elif path.startswith(SECRET_PREFIX + "jobs/"):
                 job_id = path.removeprefix(SECRET_PREFIX + "jobs/")
                 if not secret_ipc.valid_id(job_id):
@@ -1227,6 +1249,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._secret_error("bad_method", status=405)
             return
         paths = (SECRET_PREFIX + name, SECRET_PREFIX + name + "/rollback")
+        if name == CODEX_AUTH:
+            paths += (SECRET_PREFIX + "codex-auth/profile", SECRET_PREFIX + "codex-auth/cancel")
         if name in secret_ipc.MODEL_NAMES:
             paths += (SECRET_PREFIX + name + "/check",)
         if name not in secret_ipc.WRITE_NAMES or path not in paths:
@@ -1286,6 +1310,7 @@ class _Handler(BaseHTTPRequestHandler):
         custom_choice = False
         changes_backup = False
         model_check = op == "check" and name in secret_ipc.MODEL_NAMES
+        cancel = op == "cancel" and name == CODEX_AUTH
         try:
             args = self._read_secret_body(
                 secret_ipc.value_limit(name) if name == CODEX_AUTH else secret_ipc.MAX_FRAME)
@@ -1295,7 +1320,7 @@ class _Handler(BaseHTTPRequestHandler):
                 self._secret_error("bad_request")
                 return
             password = args.pop("confirm_password", None)
-            if not model_check:
+            if not model_check and not cancel:
                 if not isinstance(password, str):
                     self._secret_error("bad_request")
                     return
@@ -1305,7 +1330,7 @@ class _Handler(BaseHTTPRequestHandler):
                     return
             else:
                 password = None  # Older Admin assets may still include this field.
-            if name == CODEX_AUTH:
+            if name == CODEX_AUTH and op not in ("profile", "cancel"):
                 # An account swap never restarts the bot; the next App Server connection picks it up.
                 args.update(restart=False, bot_ref=None)
             if name == CODEX_MODEL_NAME:
@@ -1334,7 +1359,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._secret_error("bad_request")
             return
         correct, retry = True, None
-        if not model_check:
+        if not model_check and not cancel:
             try:
                 correct, retry = self.server.sessions.reauthenticate(password, self.client_address[0])
             finally:
@@ -1358,8 +1383,13 @@ class _Handler(BaseHTTPRequestHandler):
                             or changes_backup and "fallback_model" not in model):
                         raise secret_ipc.RemoteError("helper_incompatible")
                 data = self._call_secret_helper(op, args)
+                if cancel:
+                    self._json(200, {"cancelled": True})
+                    return
                 job = _public_job(data["job"], job_id)
-                if (job["name"], job["action"]) != (name, op):
+                if (job["name"], job["action"]) != (name, "set" if op == "profile" else op):
+                    raise ValueError()
+                if op == "profile" and job.get("operation") != args["operation"]:
                     raise ValueError()
             except secret_ipc.RemoteError as error:
                 self._secret_error(error.code, error.retry_after)

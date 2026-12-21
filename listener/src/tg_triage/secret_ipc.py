@@ -37,11 +37,17 @@ WRITE_NAMES = frozenset((
 MODEL_NAMES = frozenset((CODEX_MODEL_NAME, *workflow_models.WORKFLOWS))
 WRITE_OPS = frozenset(("set", "rollback"))
 JOB_OPS = WRITE_OPS | {"check"}
+SUBMISSION_OPS = JOB_OPS | {"profile"}
 # The last five are the fixed reasons a codex-auth verification can fail (`verify_failed`, or
 # `previous_invalid` on rollback).
 CODEX_CHECKS = ("auth", "network", "timeout", "unsupported", "cli_missing")
+PROFILE_CHECKS = (*CODEX_CHECKS, "cancelled", "identity")
+PROFILE_ACTIONS = ("add", "login", "check", "use", "remove")
+PROFILE_ALIAS = re.compile(r"[a-z][a-z0-9_-]{0,31}")
+PROFILE_RESULTS = {"add": "account_added", "login": "account_signed_in", "check": "account_verified",
+                   "use": "account_switched", "remove": "account_removed"}
 CHECKS = frozenset(("pending", "verified", "format_only", "write_unconfirmed", "skipped", "failed",
-                    *CODEX_CHECKS, *workflow_models.PROBE_FAILURES, None))
+                    *PROFILE_CHECKS, *workflow_models.PROBE_FAILURES, None))
 PHASES = frozenset((
     "queued", "validating", "verifying", "saving", "stopping", "starting", "health",
     "restoring", "rollback_stopping", "rollback_starting", "rollback_health", "done",
@@ -51,11 +57,14 @@ OUTCOMES = frozenset((
     "recovery_required", "restart_interrupted", "rollback_restart_failed", "bad_format",
     "verify_failed", "config_invalid_rolled_back", "write_failed_rolled_back",
     "bot_state_changed", "interrupted_no_change", "no_previous", "previous_changed",
-    "model_changed", "previous_invalid", "code_repro_busy", "model_staged",
+    "model_changed", "previous_invalid", "code_repro_busy", "model_staged", *PROFILE_RESULTS.values(),
 ))
 MODEL_CHECK_OUTCOMES = frozenset(("model_verified", "verify_failed", "model_changed", "interrupted_no_change"))
 _FIELDS = {
     "status": frozenset(),
+    "profile": frozenset(("id", "actor", "name", "operation", "alias", "ref")),
+    "device": frozenset(("id", "actor", "name")),
+    "cancel": frozenset(("id", "actor", "name")),
     "history": frozenset(),
     "job_status": frozenset(("id",)),
     "set": frozenset(("id", "name", "actor", "value", "expires_at", "verify", "restart",
@@ -68,6 +77,7 @@ _ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-
 _ACTOR = re.compile(r"admin-ui\.[0-9a-f]{12}")
 _REF = re.compile(r"[0-9a-f]{32,64}")
 PUBLIC_ERRORS = frozenset((
+    "accounts_changed", "account_conflict",
     "bad_request", "bad_format", "unknown_secret", "busy", "code_repro_busy", "bot_state_changed",
     "no_previous", "previous_changed", "previous_invalid", "model_changed", "idempotency_conflict",
     "rate_limited", "write_not_ready", "history_unavailable", "job_not_found", "job_expired",
@@ -130,6 +140,14 @@ def validate_args(op, args):
     if not valid_id(args["id"]):
         raise RemoteError("bad_request")
     if op == "job_status":
+        return
+    if op in ("profile", "device", "cancel"):
+        if (args["name"] != CODEX_NAME or not isinstance(args["actor"], str)
+                or not _ACTOR.fullmatch(args["actor"])):
+            raise RemoteError("bad_request")
+        if op == "profile" and (args["operation"] not in PROFILE_ACTIONS or not _is_ref(args["ref"])
+                                or not isinstance(args["alias"], str) or not PROFILE_ALIAS.fullmatch(args["alias"])):
+            raise RemoteError("bad_request")
         return
     name, actor, restart, bot = (args[k] for k in ("name", "actor", "restart", "bot_ref"))
     if not isinstance(name, str) or name not in WRITE_NAMES:
@@ -326,11 +344,11 @@ def request(op, args=None, *, path=DEFAULT_SOCKET):
             try:
                 response = read_frame(conn, start + 3)
             except RemoteError:
-                if op in JOB_OPS:
+                if op in SUBMISSION_OPS:
                     raise RemoteError("submission_unknown") from None
                 raise RemoteError("helper_incompatible") from None
     except (AttributeError, OSError):
-        raise RemoteError("submission_unknown" if sent and op in JOB_OPS else "helper_unavailable") from None
+        raise RemoteError("submission_unknown" if sent and op in SUBMISSION_OPS else "helper_unavailable") from None
     if type(response.get("v")) is not int or response["v"] != VERSION or type(response.get("ok")) is not bool:
         raise RemoteError("helper_incompatible")
     if response["ok"] and response.keys() == {"v", "ok", "data"} and type(response["data"]) is dict:

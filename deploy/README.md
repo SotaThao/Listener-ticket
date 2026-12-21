@@ -1244,13 +1244,12 @@ Socket bị mask thì driver từ chối cài trước khi dừng bot. Trạng t
       - `grep` in `CapPrm: 00000000000000c1` và `CapEff: 00000000000000c1`.
       - `stat` in `750 root:tg-triage-admin-ipc`.
 
-   5. Trên UI Admin, thử một `auth.json` đúng định dạng với token giả. Kết quả
+   5. Nếu còn dùng giao diện nhập tệp cũ, thử một `auth.json` đúng định dạng với token giả. Kết quả
       phải là `verify_failed`. Chạy lại `secretd --list-recovery` và xác nhận không
       có job chờ đối soát mới. Dừng nếu kết quả khác.
 
-   6. Owner dùng một phiên `codex login` riêng cho bot, dán `auth.json` thật trong
-      thẻ **Tài khoản Codex (App Server)** của Admin rồi chờ xác nhận đã lưu.
-      Helper verify trước khi ghi vào `CODEX_HOME`.
+   6. Owner vào **Key & cấu hình → Tài khoản Codex**, thêm tài khoản riêng của bot bằng
+      mã thiết bị và chọn **Chuyển sang**. Kiểm tra tên đang dùng bằng `sudo tg-triage codex status`.
 
    Chạy smoke và đổi transport sau khi UI báo đã cấu hình.
    Nếu App Server đã chạy, tạm ngừng nhận ca Code Repro và đợi mọi instance App Server
@@ -1388,6 +1387,29 @@ Socket bị mask thì driver từ chối cài trước khi dừng bot. Trạng t
    Tạm dừng thay đổi lựa chọn trên Admin và để bot hiện tại gửi xong các thông báo có mức suy luận trước khi rollback về wheel cũ. Đối chiếu thông báo trong nhóm ops hoặc receipt `sent` của từng `event_id` có liên quan. Outbox giữ tệp theo thời hạn lưu nên kiểm receipt thay vì đợi thư mục trống. Wheel cũ bỏ qua sự kiện có trường `effort`. Nếu cần rollback ngay, ghi lại các ID còn chờ để Owner đối soát khi quay lại bản hỗ trợ. Giữ nguyên outbox và receipt để tránh gửi trùng.
 
 5. **Khẩn cấp.** Trên máy dùng đường dẫn secrets mặc định, đợi mọi job ghi kết thúc và tạm dừng thao tác ghi từ Admin. Owner lưu bản sao bảo mật rồi có thể chạy `sudo rm /etc/tg-triage/secrets/codex-model`. Ca kế tiếp dùng các mặc định trong TOML. Xóa trực tiếp bỏ qua audit và thông báo ops của helper. Chạy lại `check-config` để xác nhận `model_source=config`, `model_override_state=none` và `effort_source` theo cấu hình dự kiến.
+
+### Quản lý nhiều tài khoản Codex
+
+Owner có thể quản lý tối đa 12 tài khoản trên Admin hoặc bằng [CLI của Listener](../listener/README.md).
+Tên dài 1–32 ký tự, bắt đầu bằng chữ thường, có thể dùng chữ thường, số, `_` và `-`.
+Hai tên `default` và `previous` dành cho tài khoản hiện tại và bản trước của cách cài đặt cũ.
+Chạy `sudo tg-triage codex list` để xem danh sách và `sudo tg-triage codex check default`
+để kiểm tra tài khoản cũ. Việc xem và kiểm tra vẫn giữ cách nhập tệp và quay về trước đây.
+Khi bắt đầu quản lý danh sách, dùng `codex use <tên>` để quay lại bất kỳ tài khoản còn hợp lệ nào.
+
+- `sudo tg-triage codex add work` và `sudo tg-triage codex login work` yêu cầu mở
+  `https://auth.openai.com/codex/device` và nhập mã ngắn hạn. Chỉ phiên bắt đầu thao tác thấy mã.
+  Hủy bằng Ctrl+C hoặc **Hủy**. Đóng tab không hủy yêu cầu. Thời gian chờ cấp quyền tối đa 15 phút.
+- Trong lúc chờ, bot vẫn chạy. Helper giữ khóa ghi secrets cho đến khi job kết thúc.
+  Các job đã nhận dùng chung giới hạn 10 lượt mỗi giờ. Nếu gặp `code_repro_busy`, đợi phiên hiện tại
+  kết thúc rồi thử lại. `sudo tg-triage codex use work` kiểm tra lại trước khi chọn cho mọi kết nối mới.
+- Chỉ tiến trình `codexapp` đọc token. Tệp `listener-accounts.json` trong `/var/lib/tg-triage-codex`
+  chứa chỉ mục và lựa chọn. Mỗi thư mục `account-<id>` có quyền 0700, `auth.json` có quyền 0600.
+  Khóa phiên luôn ở thư mục gốc. Tránh chạy Codex trực tiếp trong các thư mục này.
+- Nếu gặp `recovery_required`, dừng thao tác ghi và đối chiếu `sudo tg-triage codex list`, nhật ký
+  cùng `sudo tg-triage secretd --list-recovery` trước khi Owner xác nhận phục hồi. Không in nội dung tệp
+  đăng nhập. Trước khi hạ phiên bản, kiểm tra `default` và chuyển về tài khoản đó. Nếu đã gỡ `default`,
+  cần lập kế hoạch đăng nhập lại cho bản cũ vì relay cũ chỉ đọc `auth.json` ở thư mục gốc.
 
 ### Cổng phiên App Server
 

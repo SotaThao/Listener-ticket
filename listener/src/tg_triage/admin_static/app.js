@@ -1073,44 +1073,48 @@
     const button = element("button", "action-btn", "Sao chép");
     button.type = "button";
     button.setAttribute("aria-label", "Sao chép lệnh " + command);
-    button.addEventListener("click", async () => {
-      let copied = false;
-      try {
-        if (navigator.clipboard) {
-          await navigator.clipboard.writeText(command);
-          copied = true;
-        }
-      } catch {
-        // Plain HTTP on the private network may not expose the Clipboard API.
-      }
-      if (!copied) {
-        const buffer = element("textarea", "secret-copy-buffer");
-        buffer.value = command;
-        buffer.readOnly = true;
-        buffer.tabIndex = -1;
-        row.append(buffer);
-        try {
-          buffer.select();
-          copied = document.execCommand("copy");
-        } catch {
-          // Leave the exact command selected for manual copy.
-        } finally {
-          buffer.remove();
-          button.focus({ preventScroll: true });
-        }
-      }
-      if (!copied) {
-        const selection = window.getSelection();
-        const range = document.createRange();
-        range.selectNodeContents(code);
-        selection.removeAllRanges();
-        selection.addRange(range);
-      }
-      button.textContent = copied ? "Đã chép" : "Chép thủ công";
-      setText($("copy-status"), copied ? "Đã sao chép lệnh." : "Đã chọn lệnh để sao chép thủ công.");
-    });
+    button.addEventListener("click", () => copySecretText(row, code, button));
     row.append(code, button);
     return row;
+  }
+
+  async function copySecretText(row, code, button) {
+    const command = code.textContent;
+    let copied = false;
+    try {
+      if (navigator.clipboard) {
+        await navigator.clipboard.writeText(command);
+        copied = true;
+      }
+    } catch {
+      // Plain HTTP on the private network may not expose the Clipboard API.
+    }
+    if (!copied) {
+      const buffer = element("textarea", "secret-copy-buffer");
+      buffer.value = command;
+      buffer.readOnly = true;
+      buffer.tabIndex = -1;
+      row.append(buffer);
+      try {
+        buffer.select();
+        copied = document.execCommand("copy");
+      } catch {
+        // Leave the exact command selected for manual copy.
+      } finally {
+        buffer.remove();
+        button.focus({ preventScroll: true });
+      }
+    }
+    if (!copied) {
+      const selection = window.getSelection();
+      const range = document.createRange();
+      range.selectNodeContents(code);
+      selection.removeAllRanges();
+      selection.addRange(range);
+    }
+    button.textContent = copied ? "Đã chép" : "Chép thủ công";
+    const label = button.id === "profiles-copy" ? "mã" : "lệnh";
+    setText($("copy-status"), copied ? "Đã sao chép " + label + "." : "Đã chọn " + label + " để sao chép thủ công.");
   }
 
   const auditWriteBlockMessages = {
@@ -1752,8 +1756,228 @@
     return { block, update, close, showProgress, showResult };
   }
 
+  const profileLabels = { add: "Thêm tài khoản", login: "Đăng nhập lại", check: "Kiểm tra", use: "Chuyển sang", remove: "Gỡ" };
+  const profileSuccess = {
+    account_added: "Đã thêm tài khoản. Chọn “Chuyển sang” khi muốn sử dụng.",
+    account_verified: "Đã xác minh tài khoản.", account_signed_in: "Đã đăng nhập lại.",
+    account_switched: "Đã chuyển tài khoản cho các kết nối mới.", account_removed: "Đã gỡ tài khoản khỏi máy chủ."
+  };
+  const profileChecks = {
+    auth: "OpenAI không chấp nhận phiên đăng nhập. Hãy đăng nhập lại.",
+    identity: "Tài khoản đã lưu hoặc không khớp với tên đã chọn. Hãy kiểm tra tài khoản trên OpenAI.",
+    network: "Chưa kết nối được với OpenAI. Thử kiểm tra lại sau.",
+    timeout: "Đã hết thời gian chờ. Hãy thử lại.", cancelled: "Đã hủy đăng nhập.",
+    unsupported: "App Server chưa hỗ trợ thao tác này.", cli_missing: "Máy chủ chưa cài Codex CLI."
+  };
+  let profileForm = null;
+  let profileJob = null;
+  let profileSnapshot = null;
+
+  function profileMessage(text, tone = "") {
+    $("profiles-message").dataset.tone = tone;
+    setStatus($("profiles-message"), text);
+  }
+
+  function clearDevice() {
+    $("profiles-device").hidden = true;
+    $("profiles-open").removeAttribute("href");
+    setText($("profiles-code"), "");
+    setText($("profiles-time"), "");
+    setText($("profiles-copy"), "Sao chép mã");
+  }
+
+  function closeProfile(restore = false) {
+    const trigger = profileForm?.trigger;
+    profileForm = null;
+    $("profiles-form").reset();
+    $("profiles-form").hidden = true;
+    $("profiles-add").setAttribute("aria-expanded", "false");
+    setText($("profiles-add"), "＋ Thêm tài khoản");
+    if (restore && trigger?.isConnected) trigger.focus();
+  }
+
+  function openProfile(operation, alias, trigger) {
+    if (secretPendingId || secretEditor || !secretsData?.codex_accounts) return;
+    closeProfile();
+    const add = operation === "add";
+    profileForm = { operation, alias, trigger, ref: secretsData.codex_accounts.ref };
+    profileMessage("");
+    $("profiles-form").hidden = false;
+    $("profiles-add").setAttribute("aria-expanded", String(add));
+    if (add) setText($("profiles-add"), "× Thêm tài khoản");
+    $("profiles-name").hidden = !add;
+    $("profiles-alias").disabled = !add;
+    setText($("profiles-action"), profileLabels[operation] + (alias ? " · " + alias : ""));
+    setText($("profiles-hint"), {
+      add: "Dùng 1–32 ký tự, bắt đầu bằng chữ thường. Có thể thêm số, dấu gạch dưới và gạch ngang.",
+      use: "Chỉ chuyển sau khi xác minh thành công. Nếu bot đang bận, tài khoản hiện tại vẫn được giữ.",
+      check: "Xác minh với OpenAI và cập nhật trạng thái. Tài khoản đang dùng sẽ được giữ nguyên.",
+      login: "Đăng nhập bằng mã thiết bị với đúng tài khoản đã lưu.",
+      remove: "Xóa phiên đăng nhập này khỏi máy chủ. Muốn thêm lại, bạn cần đăng nhập lại trên OpenAI."
+    }[operation]);
+    setText($("profiles-submit"), add || operation === "login" ? "Lấy mã thiết bị" : profileLabels[operation]);
+    (add ? $("profiles-alias") : $("profiles-password")).focus();
+  }
+
+  function renderProfiles(payload, busy) {
+    const data = payload.codex_accounts;
+    const host = $("secret-card-codex-accounts");
+    host.hidden = data === undefined;
+    if (host.hidden) return;
+    const disabled = !data || !payload.helper.write_ready || busy || Boolean(secretEditor);
+    $("profiles-add").disabled = disabled;
+    $("profiles-submit").disabled = disabled;
+    if (!data) {
+      closeProfile();
+      $("profiles-table").hidden = true;
+      setText($("profiles-current"), "Chưa đọc được tài khoản");
+      setText($("profiles-count"), "—");
+      profileSnapshot = null;
+      return;
+    }
+    if (profileForm && profileForm.ref !== data.ref) {
+      closeProfile();
+      profileMessage("Danh sách đã thay đổi. Hãy chọn lại tài khoản.");
+    }
+    const signature = JSON.stringify([data, disabled]);
+    if (signature === profileSnapshot) return;
+    profileSnapshot = signature;
+    setText($("profiles-current"), data.active ? "Đang dùng: " + data.active : "Chưa chọn tài khoản");
+    $("profiles-current").dataset.tone = data.active ? "ok" : "warn";
+    setText($("profiles-count"), data.accounts.length + " tài khoản");
+    $("profiles-table").hidden = !data.accounts.length;
+    const rows = data.accounts.map(item => {
+      const current = item.alias === data.active;
+      const expired = item.check === "auth";
+      const row = element("tr");
+      row.dataset.active = String(current);
+      const email = element("td", null, item.account || "—");
+      const plan = element("td", null, codexPlan(item) || "—");
+      email.dataset.label = "Email";
+      plan.dataset.label = "Gói";
+      const status = element("td");
+      const label = expired ? "Cần đăng nhập lại" : item.check === "network" ? "Lỗi kết nối"
+        : item.check === "timeout" ? "Quá thời gian" : item.check && item.check !== "verified" ? "Cần kiểm tra"
+        : current ? "Đang dùng" : item.check === "verified" ? "Đã xác minh" : "Chưa kiểm tra";
+      const badge = element("span", "badge", label);
+      badge.dataset.tone = item.check && item.check !== "verified" ? "warn" : current ? "ok" : "";
+      status.append(badge);
+      if (item.verified_at) {
+        const stamp = element("time", null, codexStamp(item.verified_at));
+        stamp.dateTime = item.verified_at;
+        stamp.title = "Xác minh thành công gần nhất";
+        status.append(stamp);
+      }
+      const actions = element("div", "profiles-actions");
+      for (const operation of ["check", "use", "login", "remove"]) {
+        if (operation === "use" && (current || expired) || current && operation === "remove") continue;
+        const button = element("button", "action-btn", profileLabels[operation]);
+        button.type = "button";
+        button.dataset.operation = operation;
+        button.disabled = disabled;
+        if (expired && operation === "login") button.dataset.tone = "warn";
+        button.addEventListener("click", () => openProfile(operation, item.alias, button));
+        actions.append(button);
+      }
+      const cell = element("td");
+      cell.append(actions);
+      row.append(element("td", null, item.alias), email, plan, status, cell);
+      return row;
+    });
+    $("profiles-rows").replaceChildren(...rows);
+  }
+
+  async function showDevice(id) {
+    try {
+      const response = await request("/api/secrets/codex-auth/device/" + id, { signal: AbortSignal.timeout(4000) });
+      if (!response?.ok) return;
+      const data = await response.json();
+      if (secretPendingId !== id || view !== "secrets" || profileJob?.cancelling) return;
+      if (!data.code) {
+        clearDevice();
+        return;
+      }
+      $("profiles-open").href = data.url;
+      setText($("profiles-code"), data.code);
+      setText($("profiles-time"), "Thời gian chờ còn tối đa " + Math.ceil(data.seconds / 60) + " phút");
+      $("profiles-device").hidden = false;
+      $("profiles-cancel").disabled = false;
+      profileMessage("");
+    } catch { /* The next job poll retries. */ }
+  }
+
+  function profileProgress(job, note) {
+    if (job && job.id !== profileJob?.id) {
+      closeProfile();
+      profileJob = { id: job.id, operation: job.operation };
+    }
+    const device = ["login", "add"].includes(profileJob.operation);
+    if (secretsData) renderProfiles(secretsData, true);
+    if (!profileJob.cancelling && device && job && !job.actor.startsWith("cli.")) void showDevice(job.id);
+    if ($("profiles-device").hidden || note) {
+      profileMessage(note || (profileJob.cancelling ? "Đang hủy…" : device ? "Đang xử lý đăng nhập…" :
+        profileJob.operation === "remove" ? "Đang gỡ tài khoản…" : "Đang xác minh tài khoản…"));
+    }
+  }
+
+  function finishProfile(code, job) {
+    profileJob = null;
+    clearDevice();
+    const success = profileSuccess[code];
+    const message = success || profileChecks[job?.check] || ({
+      code_repro_busy: "Bot đang có phiên Codex. Tài khoản chưa thay đổi. Hãy thử lại khi phiên kết thúc.",
+      accounts_changed: "Danh sách đã thay đổi. Hãy chọn lại tài khoản.",
+      account_conflict: "Kiểm tra tên và giới hạn 12 tài khoản. Hai tên default và previous dành cho tài khoản cũ.",
+      rate_limited: "Đã đạt giới hạn thao tác trong giờ. Hãy thử lại sau.",
+      recovery_required: "Cần đối soát trên máy chủ trước khi tiếp tục.",
+      locked: "Đã nhập sai mật khẩu nhiều lần. Vui lòng thử lại sau.",
+      write_not_ready: "Máy chủ chưa sẵn sàng.", job_not_found: "Chưa nhận được thao tác. Hãy kiểm tra lịch sử."
+    })[code] || secretErrors[code] || "Chưa xác nhận được kết quả. Hãy xem lịch sử.";
+    profileMessage(message, success ? "ok" : job?.check === "cancelled" ? "" : "danger");
+    profileSnapshot = null;
+    if (secretsData) renderProfiles(secretsData, Boolean(job));
+    // A summary requested before completion may still contain the old active account.
+    if (secretsRequest) void secretsRequest.then(() => refreshSecrets());
+    else void refreshSecrets();
+    refreshSecretHistory();
+  }
+
+  function submitProfile(event) {
+    event.preventDefault();
+    if (!profileForm || secretPendingId || $("profiles-submit").disabled) return;
+    const { operation, alias, ref } = profileForm;
+    const body = JSON.stringify({ operation, alias: alias || $("profiles-alias").value, ref,
+      confirm_password: $("profiles-password").value });
+    closeProfile();
+    const id = secretId();
+    profileJob = { id, operation };
+    void sendSecretChange(codexName, "profile", id, body);
+  }
+
+  async function cancelProfile() {
+    const job = profileJob;
+    if (!job || job.cancelling || secretPendingId !== job.id) return;
+    job.cancelling = true;
+    $("profiles-cancel").disabled = true;
+    try {
+      const response = await request("/api/secrets/codex-auth/cancel", {
+        method: "POST", headers: { "Content-Type": "application/json", "X-CSRF-Token": secretsData.csrf_token,
+          "Idempotency-Key": job.id }, body: "{}", signal: AbortSignal.timeout(5000)
+      });
+      if (!response?.ok) throw new Error();
+      if (profileJob === job) clearDevice();
+    } catch {
+      if (profileJob === job) {
+        job.cancelling = false;
+        $("profiles-cancel").disabled = false;
+        profileMessage("Chưa xác nhận được yêu cầu hủy. Đang kiểm tra lại.");
+      }
+    }
+  }
+
   function renderSecretCards(payload) {
     const busy = Boolean((payload.active_job && payload.active_job.id !== secretLastDoneId) || secretPendingId);
+    renderProfiles(payload, busy);
     const workflowsHost = $("secrets-workflow-models");
     for (const [name, title] of Object.entries(workflowNames)) {
       // Code Repro uses the live picker below. Keep the staged name for pending jobs and history.
@@ -1778,7 +2002,7 @@
       return;
     }
     const signature = JSON.stringify([payload.secrets, payload.helper, payload.previous, payload.codex,
-      payload.telegram_session, busy]);
+      payload.telegram_session, busy, payload.codex_accounts?.managed, payload.codex_accounts === null]);
     if (signature === secretsSnapshot) return;
     secretsSnapshot = signature;
     const focusedElement = document.activeElement;
@@ -1856,6 +2080,7 @@
       }
       return [item.name, card];
     }));
+    if (payload.codex_accounts?.managed || payload.codex_accounts === null) cards.delete(codexName);
     $("secrets-list").replaceChildren(...primarySecretNames.map(name => cards.get(name)).filter(Boolean));
     const other = [...cards].filter(([name]) => !primarySecretNames.includes(name)).map(([, card]) => card);
     $("secrets-other-list").replaceChildren(...other);
@@ -2455,6 +2680,10 @@
   }
 
   function secretProgress(job, note = "") {
+    if (job?.operation || (!job && profileJob)) {
+      profileProgress(job, note);
+      return;
+    }
     const workflow = job?.name ?? codexModelChange?.name;
     if (Object.hasOwn(workflowNames, workflow)) {
       codexModelChange ??= { id: job.id, name: workflow, action: job.action };
@@ -2788,6 +3017,13 @@
   }
 
   function updateSecretJob(job) {
+    if (job.operation && job.name === codexName) {
+      if (job.phase !== "done") return profileProgress(job);
+      finishSecretTracking();
+      secretLastDoneId = job.id;
+      finishProfile(job.result.code, job);
+      return;
+    }
     if (codexModelChange?.id === job.id && (job.name !== (codexModelChange.name ?? codexModelName)
         || job.action !== codexModelChange.action)) {
       finishSecretTracking();
@@ -2864,6 +3100,9 @@
         secretPollDelay = 1000;
         secretAccepted = true;
         updateSecretJob(payload.job);
+      } else if (profileJob && ["job_not_found", "job_expired"].includes(payload.error)) {
+        finishSecretTracking();
+        finishProfile(payload.error);
       } else if (payload.error === "job_not_found" && !secretAccepted) {
         if (codexModelChange?.name === stagedCodeReproName) {
           finishSecretTracking();
@@ -2971,6 +3210,10 @@
         throw new Error();
       } else {
         finishSecretTracking();
+        if (action === "profile") {
+          finishProfile(payload.error);
+          return;
+        }
         if (name === codexModelName) {
           void finishCodexModelChange(payload.error, null, payload.retry_after);
           return;
@@ -3002,6 +3245,7 @@
   }
 
   const secretHistoryLabels = {
+    ...profileSuccess,
     model_staged: "Đã lưu cấu hình dự kiến",
     ok_restarted: "Đã lưu, bot chạy lại", saved_next_start: "Đã lưu, hiệu lực lần tới",
     restart_failed_rolled_back: "Đã quay về key cũ", rollback_failed: "Rollback hỏng",
@@ -3034,7 +3278,8 @@
         const workflow = workflowNames[entry.name];
         const name = workflow ? "Model " + workflow
           : entry.name === codexModelName ? join(entry.name, entry.model, entry.effort) : entry.name;
-        const cells = [secretDate(entry.ts), workflow && entry.action === "set" ? "Lưu model" : action[entry.action],
+        const cells = [secretDate(entry.ts), Object.hasOwn(profileSuccess, entry.result) ? "Tài khoản Codex"
+          : workflow && entry.action === "set" ? "Lưu model" : action[entry.action],
           name, entry.actor, outcome];
         row.append(...cells.map((value, index) => {
           const cell = element("td", null, value || "—");
@@ -3336,6 +3581,8 @@
     document.body.classList.toggle("show-batch-list", batchListOnPhone);
     if (view !== "secrets") {
       stopSecretPolling();
+      clearDevice();
+      closeProfile();
       clearSecretInputs();
       if (!secretPendingId) codexModelPicker?.close();
       if (!secretPendingId) for (const picker of workflowPickers.values()) picker.close();
@@ -3366,6 +3613,7 @@
   }
 
   function scrollSecretAnchor(id) {
+    if (id === "secret-card-codex-auth" && secretsData?.codex_accounts) id = "secret-card-codex-accounts";
     const card = $(id);
     if (!card || !secretsDashboard.contains(card)) return;
     card.focus({ preventScroll: true });
@@ -3385,6 +3633,13 @@
     secretsRequest = null;
     secretsSnapshot = null;
     secretsData = null;
+    profileSnapshot = null;
+    profileJob = null;
+    clearDevice();
+    closeProfile();
+    profileMessage("");
+    $("profiles-rows").replaceChildren();
+    $("secret-card-codex-accounts").hidden = true;
     codexModelPicker = null;
     workflowPickers.clear();
     $("secrets-workflow-models").replaceChildren();
@@ -3575,6 +3830,19 @@
   });
   $("batch-trace-jump").addEventListener("click", () => setBatchScope(null, true));
   $("batch-scope").addEventListener("change", event => setBatchScope(event.target.value || null));
+  $("profiles-add").addEventListener("click", event => {
+    if (profileForm?.operation === "add") closeProfile(true);
+    else openProfile("add", null, event.currentTarget);
+  });
+  $("profiles-form").addEventListener("submit", submitProfile);
+  $("profiles-form").addEventListener("keydown", event => {
+    if (event.key === "Escape") closeProfile(true);
+  });
+  $("profiles-close").addEventListener("click", () => closeProfile(true));
+  $("profiles-cancel").addEventListener("click", cancelProfile);
+  $("profiles-copy").addEventListener("click", () => {
+    void copySecretText($("profiles-device"), $("profiles-code"), $("profiles-copy"));
+  });
   $("secret-form").addEventListener("submit", submitSecret);
   $("secret-close").addEventListener("click", () => closeSecretEditor());
   $("secret-rollback").addEventListener("click", event => submitSecret(event, "rollback"));

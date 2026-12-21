@@ -68,7 +68,29 @@ khi bot đang chạy. Nếu đang dừng, Web lưu key cho lần khởi động 
 bật bot qua CLI sau GO. Đóng tab không hủy job. Khi mất kết nối hãy xem tiến độ
 hoặc lịch sử trước khi gửi lại, không chạy lại CLI trong lúc job chưa rõ kết quả.
 
-CLI trên máy chạy vẫn là phương án dự phòng. Các lệnh ghi cần `sudo` và hỏi
+**Tài khoản Codex.** Owner vào **Key & cấu hình → Tài khoản Codex**, chọn **Thêm tài khoản**,
+đặt tên và nhập lại mật khẩu Admin. Mở OpenAI, nhập mã thiết bị và cấp quyền. Sau khi
+xác minh, chọn **Chuyển sang** để dùng tài khoản cho kết nối App Server tiếp theo.
+Thêm tài khoản đầu tiên cũng cần bước chọn này. Không cần khởi động lại bot.
+CLI trên máy Linux dùng chung danh sách với Admin.
+
+~~~sh
+sudo tg-triage codex list
+sudo tg-triage codex status
+sudo tg-triage codex check
+sudo tg-triage codex add work
+sudo tg-triage codex check work
+sudo tg-triage codex use work
+~~~
+
+`status` hiển thị thông tin đã lưu. `check` xác minh tài khoản đang dùng với OpenAI.
+Thêm tên sau `check` để kiểm tra riêng tài khoản đó mà không chuyển.
+Dùng `sudo tg-triage codex login work` khi cần đăng nhập lại đúng tài khoản. Chọn tài khoản khác
+trước khi gỡ bằng `sudo tg-triage codex remove work`. Gỡ chỉ xóa phiên lưu trên máy chủ.
+Không gửi mã cho người khác. Chọn **Hủy** hoặc nhấn Ctrl+C trên CLI khi muốn dừng đăng nhập.
+Xem [giới hạn, tài khoản cũ và khôi phục](../deploy/README.md#quản-lý-nhiều-tài-khoản-codex).
+
+CLI trên máy chạy vẫn là phương án dự phòng cho các key khác. Các lệnh ghi cần `sudo` và hỏi
 giá trị hai lần, không hiện ký tự.
 Nhóm lệnh `secrets` ưu tiên `GH_REPO` và `TG_TRIAGE_MODE` trong môi trường tiến
 trình. Nếu thiếu, lệnh tự đọc đúng hai biến này từ file env của dịch vụ.

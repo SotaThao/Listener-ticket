@@ -1,6 +1,6 @@
 """The ChatGPT account behind Code Repro's Codex App Server (secret name `codex-auth`).
 
-The token exists in one place only: `CODEX_HOME/auth.json` (codexapp, 0600). secretd never keeps a
+Each token lives in its profile's `CODEX_HOME/auth.json` (codexapp, 0600). secretd never keeps a
 copy and never writes it as root. Instead it starts `python -m tg_triage.codex_auth` as a child that
 drops to codexapp (`setgid` -> `setgroups([])` -> `setuid`) before it reads the pasted auth.json from
 stdin. The child verifies it with the pinned `codex app-server` on a throw-away CODEX_HOME and, only
@@ -31,7 +31,7 @@ import tempfile
 import threading
 import time
 
-from .codex_app_relay import AUTH_FILE_LIMIT, GateError, acquire
+from .codex_app_relay import AUTH_FILE_LIMIT, REGISTRY, GateError, acquire
 from .secret_ipc import CODEX_CHECKS, MAX_CODEX_VALUE, harden_process
 from .secrets_store import CODEX_NAME, SecretError, SecretsStore
 
@@ -207,14 +207,20 @@ class _Session:
         # 126/127: the launcher could not run (no node, not executable).
         return "cli_missing" if code in (126, 127) else "unsupported"
 
-    def _receive(self):
+    def _receive(self, cancelled=None):
         remaining = self.deadline - self.clock()
         if remaining <= 0:
             raise VerifyError("timeout")
-        try:
-            line = self.lines.get(timeout=remaining)
-        except queue.Empty:
-            raise VerifyError("timeout") from None
+        while True:
+            if cancelled and cancelled():
+                raise VerifyError("cancelled")
+            try:
+                line = self.lines.get(timeout=min(remaining, 0.25) if cancelled else remaining)
+                break
+            except queue.Empty:
+                remaining = self.deadline - self.clock()
+                if not cancelled or remaining <= 0:
+                    raise VerifyError("timeout") from None
         if not line or len(line) > _LINE_LIMIT or not line.endswith(b"\n"):
             raise VerifyError(self._exit_check())
         try:
@@ -225,12 +231,12 @@ class _Session:
             raise VerifyError("unsupported")
         return message
 
-    def call(self, method, params):
+    def call(self, method, params, *, cancelled=None):
         self.sequence += 1
         ident = self.sequence
         self.send({"id": ident, "method": method, "params": params})
         while True:
-            message = self._receive()
+            message = self._receive(cancelled)
             if "method" in message:
                 if "id" in message:  # a request from the server: nothing is brokered here
                     self.send({"id": message["id"], "error": {"code": -32601, "message": "unsupported"}})
@@ -295,7 +301,7 @@ def _stop(process):
         pass
 
 
-def verify_auth(directory, command, *, timeout=VERIFY_TIMEOUT, clock=time.monotonic):
+def verify_auth(directory, command, *, timeout=VERIFY_TIMEOUT, clock=time.monotonic, login=None, cancelled=None):
     """initialize + initialized + account/read{refreshToken: true} on a CODEX_HOME that holds
     only this auth.json. Returns (masked email, plan) of a ChatGPT account or raises VerifyError."""
     env = {"CODEX_HOME": str(directory), "HOME": str(directory), "PATH": _PATH, "LANG": "C.UTF-8"}
@@ -310,11 +316,13 @@ def verify_auth(directory, command, *, timeout=VERIFY_TIMEOUT, clock=time.monoto
     try:
         session = _Session(process, deadline, clock)
         reply = session.call("initialize", {"clientInfo": {"name": "listener_secretd", "version": "1.0.0"},
-                                            "capabilities": {"experimentalApi": True}})
+                                            "capabilities": {"experimentalApi": True}}, cancelled=cancelled)
         if "error" in reply or type(reply.get("result")) is not dict:
             raise VerifyError("unsupported")
         session.send({"method": "initialized"})
-        return _account(session.call("account/read", {"refreshToken": True}))
+        if login:
+            login(session)
+        return _account(session.call("account/read", {"refreshToken": True}, cancelled=cancelled))
     finally:
         _stop(process)
 
@@ -458,7 +466,11 @@ def child_main(stdin=None, stdout=None, *, home=CODEX_HOME, command=None, identi
             answer = {"ok": False, "code": "code_repro_busy", "check": None}
         else:
             try:
-                answer = _operate(op, auth, Path(home), command, timeout - (clock() - waited_from), clock)
+                # Never let an old browser overwrite the legacy file behind a managed selection.
+                if os.path.lexists(Path(home) / REGISTRY):
+                    answer = {"ok": False, "code": "write_failed", "check": None}
+                else:
+                    answer = _operate(op, auth, Path(home), command, timeout - (clock() - waited_from), clock)
             except UncertainWrite:
                 answer = {"ok": False, "code": "recovery_required", "check": None}
             except OSError:
@@ -510,7 +522,7 @@ class CodexResult:
     kept_previous: bool = False
 
 
-def parse_answer(raw):
+def parse_answer(raw, *, checks=CODEX_CHECKS):
     """Strict reading of the child answer. A missing or invalid reply cannot confirm a write."""
     failed = CodexResult("recovery_required")
     try:
@@ -532,7 +544,7 @@ def parse_answer(raw):
     code, check = data.get("code"), data.get("check")
     if (data.get("ok") is not False or data.keys() != {"ok", "code", "check"}
             or not isinstance(code, str) or code not in _FAILURES
-            or not (check is None or (isinstance(check, str) and check in CODEX_CHECKS))):
+            or not (check is None or (isinstance(check, str) and check in checks))):
         return failed
     return CodexResult(code, check)
 
@@ -595,7 +607,13 @@ class CodexState:
 def read_status(directory=DEFAULT_STATE):
     """Best-effort read for processes that are not secretd (the CLI as root). Never raises."""
     try:
-        return CodexAuth(CodexState(directory)).status()
+        state = CodexState(directory)
+        if directory == DEFAULT_STATE and sys.platform == "linux" and os.geteuid() == 0:
+            from .codex_accounts import Accounts, summary
+            data = Accounts(state).list()
+            if data["managed"]:
+                return summary(data)
+        return CodexAuth(state).status()
     except Exception:
         return dict(_NO_STATUS)
 

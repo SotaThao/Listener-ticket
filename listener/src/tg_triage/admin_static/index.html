@@ -162,6 +162,71 @@
         <h3 id="secrets-overview-title">Tổng quan</h3>
         <div id="secrets-overview" class="secrets-overview"></div>
       </nav>
+      <section id="secret-card-codex-accounts" class="secrets-section profiles" tabindex="-1"
+               aria-labelledby="profiles-title" hidden>
+        <div class="secret-panel-heading">
+          <h3 id="profiles-title">Tài khoản Codex</h3>
+          <div class="profiles-actions">
+            <span id="profiles-current" class="badge"></span>
+            <span id="profiles-count" class="badge"></span>
+          </div>
+        </div>
+        <p class="batch-note">Thêm tài khoản bằng mã thiết bị. Mỗi lần chỉ dùng một tài khoản cho các kết nối mới.</p>
+        <div class="card">
+          <div class="profiles-tools">
+            <button id="profiles-add" class="action-btn secret-primary" type="button"
+                    aria-controls="profiles-form" aria-expanded="false">＋ Thêm tài khoản</button>
+            <form id="profiles-form" class="secret-editor" autocomplete="off" hidden>
+              <strong id="profiles-action"></strong>
+              <p id="profiles-hint" class="batch-note"></p>
+              <div class="profiles-fields">
+                <div id="profiles-name">
+                  <label for="profiles-alias">Tên gợi nhớ</label>
+                  <input id="profiles-alias" class="field" pattern="[a-z][a-z0-9_\-]{0,31}" required maxlength="32"
+                         placeholder="Ví dụ work" autocapitalize="none" spellcheck="false" autocomplete="off">
+                </div>
+                <div>
+                  <label for="profiles-password">Mật khẩu Admin</label>
+                  <input id="profiles-password" class="field" type="password" required autocomplete="off">
+                </div>
+                <div class="profiles-actions">
+                  <button id="profiles-submit" class="action-btn secret-primary" type="submit">Xác nhận</button>
+                  <button id="profiles-close" class="action-btn" type="button">Hủy</button>
+                </div>
+              </div>
+            </form>
+            <div id="profiles-device" class="secret-editor" hidden>
+              <div class="secret-panel-heading">
+                <strong>Đăng nhập thiết bị OpenAI (Device Code)</strong>
+                <span class="badge">Đang chờ xác nhận</span>
+                <span id="profiles-time" class="batch-note"></span>
+              </div>
+              <div class="profiles-challenge">
+                <div><strong>Mã thiết bị</strong><p class="batch-note">Chỉ nhập mã trên trang xác thực của OpenAI.</p></div>
+                <code id="profiles-code"></code>
+              </div>
+              <ol>
+                <li>Sao chép mã thiết bị. Không chia sẻ mã này với người khác.</li>
+                <li>Mở OpenAI, đăng nhập đúng tài khoản ChatGPT và nhập mã.</li>
+                <li>Hoàn tất cấp quyền rồi quay lại đây để xem kết quả xác minh.</li>
+              </ol>
+              <div class="profiles-actions">
+                <a id="profiles-open" class="action-btn secret-primary" target="_blank" rel="noopener noreferrer">Mở OpenAI</a>
+                <button id="profiles-copy" type="button" class="action-btn">Sao chép mã</button>
+                <button id="profiles-cancel" type="button" class="action-btn">Hủy</button>
+              </div>
+            </div>
+            <p id="profiles-message" role="status" hidden></p>
+          </div>
+          <table id="profiles-table" aria-labelledby="profiles-title" hidden>
+            <thead><tr>
+              <th scope="col">Tài khoản</th><th scope="col">Email</th><th scope="col">Gói</th>
+              <th scope="col">Trạng thái</th><th scope="col">Thao tác</th>
+            </tr></thead>
+            <tbody id="profiles-rows"></tbody>
+          </table>
+        </div>
+      </section>
       <div id="secrets-workflow-models"></div>
       <div id="secrets-code-repro"></div>
       <section class="secrets-section" aria-labelledby="secrets-keys-title">
