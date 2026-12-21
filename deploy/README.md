@@ -1249,7 +1249,8 @@ Socket bị mask thì driver từ chối cài trước khi dừng bot. Trạng t
       có job chờ đối soát mới. Dừng nếu kết quả khác.
 
    6. Owner vào **Key & cấu hình → Tài khoản Codex**, thêm tài khoản riêng của bot bằng
-      mã thiết bị và chọn **Chuyển sang**. Kiểm tra tên đang dùng bằng `sudo tg-triage codex status`.
+      mã thiết bị hoặc **Trình duyệt (SSH)** và chọn **Chuyển sang**. Kiểm tra tên đang dùng bằng
+      `sudo tg-triage codex status`.
 
    Chạy smoke và đổi transport sau khi UI báo đã cấu hình.
    Nếu App Server đã chạy, tạm ngừng nhận ca Code Repro và đợi mọi instance App Server
@@ -1399,7 +1400,16 @@ Khi bắt đầu quản lý danh sách, dùng `codex use <tên>` để quay lạ
 
 - `sudo tg-triage codex add work` và `sudo tg-triage codex login work` yêu cầu mở
   `https://auth.openai.com/codex/device` và nhập mã ngắn hạn. Chỉ phiên bắt đầu thao tác thấy mã.
-  Hủy bằng Ctrl+C hoặc **Hủy**. Đóng tab không hủy yêu cầu. Thời gian chờ cấp quyền tối đa 15 phút.
+  Thời gian chờ cấp quyền bằng mã thiết bị tối đa 15 phút.
+- Nếu không dùng được mã thiết bị, thêm `--browser` vào lệnh `add` hoặc `login`, hoặc chọn
+  **Trình duyệt (SSH) → Tạo liên kết** trong Admin. Chỉ phiên yêu cầu nhận được liên kết.
+  App Server 0.169.1 chờ tối đa 10 phút trên `127.0.0.1` ở cổng 1455 hoặc 1457.
+  Khi dùng trình duyệt trên máy khác, chép đúng lệnh SSH vừa hiển thị, thay `user@server` bằng
+  đích SSH của máy chạy Listener, rồi chạy lệnh trên máy dùng trình duyệt. Giữ kết nối đó
+  trong lúc mở liên kết và cấp quyền trên OpenAI. Nếu SSH báo cổng bận hoặc không cho phép
+  chuyển tiếp, dừng đăng nhập và xử lý kết nối trước khi thử lại. Không mở cổng ra mạng.
+- Không chia sẻ mã hoặc liên kết đăng nhập. Hủy bằng Ctrl+C trong CLI hoặc **Hủy** trong Admin.
+  Đóng tab không hủy yêu cầu. Sau khi có kết quả, dùng Ctrl+C trong cửa sổ SSH để đóng đường hầm.
 - Trong lúc chờ, bot vẫn chạy. Helper giữ khóa ghi secrets cho đến khi job kết thúc.
   Các job đã nhận dùng chung giới hạn 10 lượt mỗi giờ. Nếu gặp `code_repro_busy`, đợi phiên hiện tại
   kết thúc rồi thử lại. `sudo tg-triage codex use work` kiểm tra lại trước khi chọn cho mọi kết nối mới.

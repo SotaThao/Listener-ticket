@@ -432,6 +432,9 @@ class SecretDaemon:
     def profile(self, args, peer_check=_no_peer):
         if not self.accounts:
             raise RemoteError("write_not_ready")
+        if args.get("method") == "device":
+            # Explicit and default device logins have the same idempotency fingerprint.
+            args = {k: v for k, v in args.items() if k != "method"}
         return self._admit("set", dict(args, restart=False, verify=True), peer_check)
 
     def _admit(self, action, args, peer_check):
@@ -885,7 +888,7 @@ def _ack_recovery(store, jobs, job_id):
     return 0
 
 
-def _codex_cli(server, operation, alias):
+def _codex_cli(server, operation, alias, *, browser=False):
     data = server.accounts.list()
     if operation in ("list", "status"):
         print("active:", data["active"] or "-")
@@ -903,15 +906,29 @@ def _codex_cli(server, operation, alias):
     codex_accounts.guard(data, operation, alias, data["ref"])
     actor = "cli." + hashlib.sha256(sudo_actor(os.environ).encode()).hexdigest()[:12]
     key = str(uuid4())
-    server.profile(dict(name=CODEX_NAME, id=key, actor=actor, operation=operation, alias=alias, ref=data["ref"]))
+    args = dict(name=CODEX_NAME, id=key, actor=actor, operation=operation, alias=alias, ref=data["ref"])
+    if browser:
+        args["method"] = "browser"
+    server.profile(args)
     displayed = False
     try:
         while server.worker.is_alive():
             approval = server.approval
-            code = approval.challenge()["code"] if approval else None
-            if code and not displayed:
-                print("Open", codex_accounts.DEVICE_URL, "and enter", code, "(Ctrl+C to cancel)", flush=True)
-                displayed = True
+            if approval and not displayed:
+                challenge = approval.challenge()
+                if challenge.get("auth_url"):
+                    url = challenge["auth_url"]
+                    port = codex_accounts.browser_port(url)
+                    print("For a remote Listener, run this in another terminal on the browser machine.")
+                    print("Replace user@server with your SSH destination and keep the tunnel open:")
+                    print(f"ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:{port}:127.0.0.1:{port} user@server")
+                    print("Skip SSH when the browser runs on this host. Open this private link within 10 minutes.")
+                    print("Do not share it. Press Ctrl+C to cancel.", url, sep="\n", flush=True)
+                    displayed = True
+                elif challenge.get("code"):
+                    print("Open", codex_accounts.DEVICE_URL, "and enter", challenge["code"],
+                          "(Ctrl+C to cancel)", flush=True)
+                    displayed = True
             time.sleep(0.15)
     except (KeyboardInterrupt, BrokenPipeError):
         approval = server.approval
@@ -930,7 +947,7 @@ def _codex_cli(server, operation, alias):
     return _codex_cli(server, "status" if operation == "use" else "list", None)
 
 
-def codex_command(config_path, operation, alias):
+def codex_command(config_path, operation, alias, *, browser=False):
     """Use the same writer, receipts, recovery latch and audit as Admin without granting socket access."""
     _require_root()
     harden_process()
@@ -944,7 +961,7 @@ def codex_command(config_path, operation, alias):
             _trusted_directory(path)
         server = SecretDaemon(SecretsStore(config.secrets), Jobs(STATE), lambda: _service_setup(config_path),
                               None, codex=CodexAuth(state), accounts=codex_accounts.Accounts(state))
-        return _codex_cli(server, operation, alias)
+        return _codex_cli(server, operation, alias, browser=browser)
     except RemoteError as error:
         hint = {
             "code_repro_busy": "Wait for the current Codex session to finish.",

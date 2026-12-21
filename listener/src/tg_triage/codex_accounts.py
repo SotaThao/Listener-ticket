@@ -2,7 +2,7 @@
 
 The relay and account list read the same atomic selection. A user's alias is only a label.
 The root writer serializes jobs. The session lock is only taken for verification/commit,
-never while a person is authorizing a device.
+never while a person is signing in.
 """
 
 import base64
@@ -22,6 +22,7 @@ import sys
 import tempfile
 import threading
 import time
+from urllib.parse import parse_qs
 
 from . import codex_auth as auth
 from .codex_app_relay import PROFILE_ID, REGISTRY, GateError, acquire, profile_home, registry
@@ -31,6 +32,15 @@ from .secrets_store import SecretError, SecretsStore
 MAX_ACCOUNTS = 12
 DEVICE_URL = "https://auth.openai.com/codex/device"
 DEVICE_TIMEOUT = 15 * 60
+BROWSER_TIMEOUT = 10 * 60
+_AUTHORIZE = "https://auth.openai.com/oauth/authorize?"
+# Public OAuth application and consent scope of the pinned Codex CLI.
+_BROWSER_PARAMS = {
+    "client_id": "app_EMoamEEZ73f0CkXaXp7hrann",
+    "scope": "openid profile email offline_access api.connectors.read api.connectors.invoke",
+    "response_type": "code",
+    "code_challenge_method": "S256",
+}
 _LOGIN = ("add", "login")
 _LIMIT = 16384
 
@@ -41,17 +51,55 @@ def device_code(value):
     return value
 
 
-def _login(session, publish, cancelled):
-    reply = session.call("account/login/start", {"type": "chatgptDeviceCode"}, cancelled=cancelled)
+def browser_port(url):
+    """Only accept the Codex 0.169.1 authorization endpoint and loopback callback pair.
+
+    The child runs without privileges. Recheck its output before showing a link or building
+    an SSH command. Neither the URL nor a caller-provided string ever becomes shell input.
+    """
+    if (not isinstance(url, str) or len(url) > 4096 or not url.startswith(_AUTHORIZE)
+            or not re.fullmatch(r"[A-Za-z0-9._~:/?&=+%-]+", url)):
+        raise ValueError()
+    query = parse_qs(url[len(_AUTHORIZE):], keep_blank_values=True, strict_parsing=True, max_num_fields=16)
+    if (any(len(values) != 1 or not values[0] for values in query.values())
+            or query.keys() - _BROWSER_PARAMS.keys() - {"redirect_uri", "state", "code_challenge", "originator",
+                                                        "id_token_add_organizations", "codex_cli_simplified_flow"}
+            or any(query.get(key) != [expected] for key, expected in _BROWSER_PARAMS.items())
+            or any(not re.fullmatch(r"[A-Za-z0-9_-]{43}", query.get(key, [""])[0])
+                   for key in ("state", "code_challenge"))):
+        raise ValueError()
+    match = re.fullmatch(r"http://127\.0\.0\.1:(1455|1457)/auth/callback", query.get("redirect_uri", [""])[0])
+    if not match:
+        raise ValueError()
+    return int(match[1])
+
+
+def _login_timeout(request):
+    return BROWSER_TIMEOUT if request.get("method") == "browser" else DEVICE_TIMEOUT
+
+
+def _login(session, publish, cancelled, request):
+    browser = request.get("method") == "browser"
+    kind = "chatgpt" if browser else "chatgptDeviceCode"
+    reply = session.call("account/login/start", {"type": kind}, cancelled=cancelled)
     result = reply.get("result")
-    if (type(result) is not dict or result.get("type") != "chatgptDeviceCode"
-            or result.get("verificationUrl") != DEVICE_URL
+    if (type(result) is not dict or result.get("type") != kind
             or not isinstance(result.get("loginId"), str) or not 0 < len(result["loginId"]) <= 128):
         raise auth.VerifyError("unsupported")
     login_id = result["loginId"]
     try:
-        session.deadline = session.clock() + DEVICE_TIMEOUT
-        publish(device_code(result.get("userCode")))
+        session.deadline = session.clock() + _login_timeout(request)
+        if browser:
+            url = result.get("authUrl")
+            try:
+                browser_port(url)
+            except ValueError:
+                raise auth.VerifyError("unsupported") from None
+            publish(url)
+        else:
+            if result.get("verificationUrl") != DEVICE_URL:
+                raise auth.VerifyError("unsupported")
+            publish(device_code(result.get("userCode")))
         while True:
             event = session._receive(cancelled)
             params = event.get("params")
@@ -59,6 +107,7 @@ def _login(session, publish, cancelled):
                     and params.get("loginId") == login_id):
                 if params.get("success") is not True:
                     raise auth.VerifyError("auth")
+                publish(None)  # Stop disclosing the challenge before account/read and the write gate.
                 session.deadline = session.clock() + auth.VERIFY_TIMEOUT
                 return
     except (auth.VerifyError, ValueError, OSError):
@@ -300,7 +349,8 @@ def operate(request, home, command, *, publish, cancelled, before_write, gate=ac
         directory = Path(folder)
         login_result = None
         if operation in _LOGIN:
-            login_result = _verify(directory, command, lambda session: _login(session, publish, cancelled), cancelled)
+            login_result = _verify(directory, command, lambda session: _login(session, publish, cancelled, request),
+                                   cancelled)
         if cancelled():
             raise auth.VerifyError("cancelled")
         fd = gate(os.fspath(home), exclusive=True, wait_s=auth.AUTH_GATE_WAIT_S)
@@ -338,7 +388,7 @@ def _serve_request(source, target, request, home, command, gate):
 
     try:
         result = operate(request, home, command, gate=gate,
-                         publish=lambda code: _write(target, {"code": code}),
+                         publish=lambda value: _write(target, {"challenge": value}),
                          cancelled=lambda: bool(select.select([source], [], [], 0)[0]),
                          before_write=ready)
     except auth.VerifyError as error:
@@ -360,7 +410,7 @@ def child_main():
         source, target = sys.stdin.buffer, sys.stdout.buffer
         request = json.loads(source.readline(_LIMIT))
         signal.alarm(int(auth.VERIFY_TIMEOUT * 2 + auth.CHILD_GRACE +
-                         (DEVICE_TIMEOUT if request["operation"] in _LOGIN else 0)))
+                         (_login_timeout(request) if request["operation"] in _LOGIN else 0)))
 
         _serve_request(source, target, request, auth.CODEX_HOME, [auth.CODEX_CLI, "app-server"], acquire)
         return 0
@@ -376,18 +426,30 @@ class Approval:
         self.lock = threading.Lock()
         self.cancelled = threading.Event()
         self.code = None
+        self.auth_url = None
         self.deadline = 0
         self.started = False
 
-    def publish(self, code):
+    def publish(self, value, *, browser=False):
         with self.lock:
-            if not self.cancelled.is_set() and not self.started:
-                self.code = device_code(code)
+            if self.cancelled.is_set() or self.started:
+                return
+            if value is None:
+                self.code = self.auth_url = None
+                self.deadline = 0
+            elif browser:
+                browser_port(value)
+                self.auth_url = value
+                self.deadline = time.monotonic() + BROWSER_TIMEOUT
+            else:
+                self.code = device_code(value)
                 self.deadline = time.monotonic() + DEVICE_TIMEOUT
 
     def challenge(self):
         with self.lock:
             seconds = max(0, math.ceil(self.deadline - time.monotonic()))
+            if self.auth_url and seconds:
+                return {"auth_url": self.auth_url, "seconds": seconds}
             return {"code": self.code if seconds else None, "seconds": seconds if self.code else 0}
 
     def cancel(self):
@@ -395,22 +457,22 @@ class Approval:
             if self.started:
                 raise RemoteError("busy")
             self.cancelled.set()
-            self.code = None
+            self.code = self.auth_url = None
 
     def begin(self):
         with self.lock:
             if self.cancelled.is_set():
                 raise auth.VerifyError("cancelled")
-            self.code = None
+            self.code = self.auth_url = None
             self.started = True
 
 
 def run_child(request, approval=None, progress=None):
-    # Control messages contain a short device code and an explicit write boundary only.
+    # The challenge travels over private pipes, never in arguments, receipts or journal entries.
     # A disconnected parent cannot leave an approval that silently activates later.
     limit = 3 if approval is None else 2 * auth.VERIFY_TIMEOUT + auth.CHILD_GRACE + 5
     if request["operation"] in _LOGIN:
-        limit += DEVICE_TIMEOUT
+        limit += _login_timeout(request)
     deadline = time.monotonic() + limit
     with subprocess.Popen([sys.executable, "-I", "-B", "-m", "tg_triage.codex_accounts"],
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -434,8 +496,8 @@ def _exchange(source, sink, request, approval, progress, deadline):
             return public_accounts(message)
         if type(message) is not dict:
             break
-        if message.keys() == {"code"} and request["operation"] in _LOGIN:
-            approval.publish(message["code"])
+        if message.keys() == {"challenge"} and request["operation"] in _LOGIN:
+            approval.publish(message["challenge"], browser=request.get("method") == "browser")
         elif message == {"ready": True} and not approval.started:
             approval.begin()
             progress("verifying", may_have_changed=True)
@@ -465,6 +527,8 @@ class Accounts:
 
     def change(self, params, approval, progress):
         request = self._request(params["operation"], alias=params["alias"], ref=params["ref"])
+        if params.get("method") == "browser":
+            request["method"] = "browser"
         try:
             result = self.runner(request, approval, progress)
             if result.code == "ok" and params["operation"] == "check" and (result.account or result.plan):

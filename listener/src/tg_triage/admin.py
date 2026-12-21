@@ -1201,11 +1201,22 @@ class _Handler(BaseHTTPRequestHandler):
                     self._secret_error("bad_request")
                     return
                 data = self._call_secret_helper("device", {"name": CODEX_AUTH, "id": job_id, "actor": context[1]})
-                code, seconds = data["code"], data["seconds"]
-                if type(seconds) is not int or not 0 <= seconds <= codex_accounts.DEVICE_TIMEOUT:
-                    raise ValueError()
-                self._json(200, {"code": None if code is None else codex_accounts.device_code(code),
-                                 "url": codex_accounts.DEVICE_URL, "seconds": seconds})
+                if self.server.sessions.context(self._sid()) != context:
+                    self._secret_error("unauthorized", status=401)
+                    return
+                seconds = data["seconds"]
+                if "auth_url" in data:
+                    if type(seconds) is not int or not 0 < seconds <= codex_accounts.BROWSER_TIMEOUT:
+                        raise ValueError()
+                    url = data["auth_url"]
+                    self._json(200, {"method": "browser", "url": url, "port": codex_accounts.browser_port(url),
+                                     "seconds": seconds})
+                else:
+                    if type(seconds) is not int or not 0 <= seconds <= codex_accounts.DEVICE_TIMEOUT:
+                        raise ValueError()
+                    code = data["code"]
+                    self._json(200, {"code": None if code is None else codex_accounts.device_code(code),
+                                     "url": codex_accounts.DEVICE_URL, "seconds": seconds})
             elif path.startswith(SECRET_PREFIX + "jobs/"):
                 job_id = path.removeprefix(SECRET_PREFIX + "jobs/")
                 if not secret_ipc.valid_id(job_id):

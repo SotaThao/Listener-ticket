@@ -171,13 +171,18 @@
             <span id="profiles-count" class="badge"></span>
           </div>
         </div>
-        <p class="batch-note">Thêm tài khoản bằng mã thiết bị. Mỗi lần chỉ dùng một tài khoản cho các kết nối mới.</p>
+        <p class="batch-note">Tài khoản mới chỉ được dùng khi bạn chọn “Chuyển sang”.</p>
         <div class="card">
           <div class="profiles-tools">
             <button id="profiles-add" class="action-btn secret-primary" type="button"
                     aria-controls="profiles-form" aria-expanded="false">＋ Thêm tài khoản</button>
             <form id="profiles-form" class="secret-editor" autocomplete="off" hidden>
               <strong id="profiles-action"></strong>
+              <fieldset id="profiles-methods" hidden>
+                <legend class="sr">Cách đăng nhập</legend>
+                <label><input type="radio" name="profile-method" value="device" checked> Mã thiết bị</label>
+                <label><input id="profiles-browser" type="radio" name="profile-method" value="browser"> Trình duyệt (SSH)</label>
+              </fieldset>
               <p id="profiles-hint" class="batch-note"></p>
               <div class="profiles-fields">
                 <div id="profiles-name">
@@ -187,7 +192,8 @@
                 </div>
                 <div>
                   <label for="profiles-password">Mật khẩu Admin</label>
-                  <input id="profiles-password" class="field" type="password" required autocomplete="off">
+                  <input id="profiles-password" class="field" type="password" required autocomplete="off"
+                         placeholder="Nhập lại mật khẩu">
                 </div>
                 <div class="profiles-actions">
                   <button id="profiles-submit" class="action-btn secret-primary" type="submit">Xác nhận</button>
@@ -197,19 +203,32 @@
             </form>
             <div id="profiles-device" class="secret-editor" hidden>
               <div class="secret-panel-heading">
-                <strong>Đăng nhập thiết bị OpenAI (Device Code)</strong>
+                <strong id="profiles-login-title">Đăng nhập thiết bị OpenAI (Device Code)</strong>
                 <span class="badge">Đang chờ xác nhận</span>
                 <span id="profiles-time" class="batch-note"></span>
               </div>
-              <div class="profiles-challenge">
-                <div><strong>Mã thiết bị</strong><p class="batch-note">Chỉ nhập mã trên trang xác thực của OpenAI.</p></div>
-                <code id="profiles-code"></code>
+              <div id="profiles-device-steps" class="profiles-steps">
+                <div class="profiles-challenge">
+                  <div><strong>Mã thiết bị</strong><p class="batch-note">Chỉ nhập mã trên trang xác thực của OpenAI.</p></div>
+                  <code id="profiles-code"></code>
+                </div>
+                <ol>
+                  <li>Sao chép mã thiết bị. Không chia sẻ mã này với người khác.</li>
+                  <li>Mở OpenAI, đăng nhập đúng tài khoản ChatGPT và nhập mã.</li>
+                  <li>Hoàn tất cấp quyền rồi quay lại đây để xem kết quả xác minh.</li>
+                </ol>
               </div>
-              <ol>
-                <li>Sao chép mã thiết bị. Không chia sẻ mã này với người khác.</li>
-                <li>Mở OpenAI, đăng nhập đúng tài khoản ChatGPT và nhập mã.</li>
-                <li>Hoàn tất cấp quyền rồi quay lại đây để xem kết quả xác minh.</li>
-              </ol>
+              <div id="profiles-browser-steps" class="profiles-steps" hidden>
+                <div>1. Trên máy mở trình duyệt, thay <code>user@server</code> bằng địa chỉ SSH của bạn.
+                  Chạy lệnh trong cửa sổ dòng lệnh mới và giữ cửa sổ đó mở.</div>
+                <div class="profiles-challenge">
+                  <code id="profiles-ssh"></code>
+                  <button id="profiles-copy-ssh" type="button" class="action-btn">Sao chép lệnh</button>
+                </div>
+                <div>2. Mở OpenAI, chọn đúng tài khoản rồi quay lại đây để xem kết quả.</div>
+                <p class="batch-note">Nếu trình duyệt chạy ngay trên máy Listener, bỏ qua bước 1.
+                  Không chia sẻ liên kết đăng nhập.</p>
+              </div>
               <div class="profiles-actions">
                 <a id="profiles-open" class="action-btn secret-primary" target="_blank" rel="noopener noreferrer">Mở OpenAI</a>
                 <button id="profiles-copy" type="button" class="action-btn">Sao chép mã</button>

@@ -69,7 +69,8 @@ bật bot qua CLI sau GO. Đóng tab không hủy job. Khi mất kết nối hã
 hoặc lịch sử trước khi gửi lại, không chạy lại CLI trong lúc job chưa rõ kết quả.
 
 **Tài khoản Codex.** Owner vào **Key & cấu hình → Tài khoản Codex**, chọn **Thêm tài khoản**,
-đặt tên và nhập lại mật khẩu Admin. Mở OpenAI, nhập mã thiết bị và cấp quyền. Sau khi
+đặt tên, chọn cách đăng nhập và nhập lại mật khẩu Admin. Mặc định, mở OpenAI và nhập mã thiết bị.
+Nếu tài khoản không cho phép mã thiết bị, chọn **Trình duyệt (SSH) → Tạo liên kết**. Sau khi
 xác minh, chọn **Chuyển sang** để dùng tài khoản cho kết nối App Server tiếp theo.
 Thêm tài khoản đầu tiên cũng cần bước chọn này. Không cần khởi động lại bot.
 CLI trên máy Linux dùng chung danh sách với Admin.
@@ -87,7 +88,18 @@ sudo tg-triage codex use work
 Thêm tên sau `check` để kiểm tra riêng tài khoản đó mà không chuyển.
 Dùng `sudo tg-triage codex login work` khi cần đăng nhập lại đúng tài khoản. Chọn tài khoản khác
 trước khi gỡ bằng `sudo tg-triage codex remove work`. Gỡ chỉ xóa phiên lưu trên máy chủ.
-Không gửi mã cho người khác. Chọn **Hủy** hoặc nhấn Ctrl+C trên CLI khi muốn dừng đăng nhập.
+
+Để đăng nhập qua trình duyệt, dùng `sudo tg-triage codex add work --browser` khi thêm
+hoặc `sudo tg-triage codex login work --browser` khi đăng nhập lại. Cả CLI và Admin đều
+hiển thị lệnh SSH để chuyển tiếp cổng nếu trình duyệt chạy trên máy khác.
+
+1. Trên máy dùng trình duyệt, mở cửa sổ dòng lệnh mới. Chép lệnh SSH vừa nhận, thay
+   `user@server` bằng địa chỉ SSH của máy chạy Listener và giữ kết nối mở.
+   Bỏ qua bước này nếu mở trình duyệt ngay trên máy Listener.
+2. Mở liên kết do CLI hiển thị hoặc bấm **Mở OpenAI** trong Admin. Đăng nhập đúng tài khoản
+   ChatGPT trong vòng 10 phút. Quay lại CLI hoặc Admin để kiểm tra kết quả rồi đóng kết nối SSH.
+
+Không chia sẻ mã hay liên kết đăng nhập. Chọn **Hủy** hoặc nhấn Ctrl+C trên CLI khi muốn dừng.
 Xem [giới hạn, tài khoản cũ và khôi phục](../deploy/README.md#quản-lý-nhiều-tài-khoản-codex).
 
 CLI trên máy chạy vẫn là phương án dự phòng cho các key khác. Các lệnh ghi cần `sudo` và hỏi

@@ -133,7 +133,14 @@ def decode_object(raw):
 
 
 def validate_args(op, args):
-    if not isinstance(op, str) or op not in _FIELDS or type(args) is not dict or args.keys() != _FIELDS[op]:
+    if not isinstance(op, str) or op not in _FIELDS or type(args) is not dict:
+        raise RemoteError("bad_request")
+    fields = _FIELDS[op]
+    if op == "profile" and "method" in args:
+        if args.get("operation") not in ("add", "login") or args["method"] not in ("device", "browser"):
+            raise RemoteError("bad_request")
+        fields = fields | {"method"}
+    if args.keys() != fields:
         raise RemoteError("bad_request")
     if op in ("status", "history"):
         return
