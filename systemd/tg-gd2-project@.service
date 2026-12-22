@@ -1,0 +1,37 @@
+[Unit]
+Description=Telegram Triage GD2 for GitHub repository %i
+After=network-online.target tg-triage-codex-app.socket tg-triage.service
+ConditionPathExists=/etc/tg-gd2/projects/%i.toml
+ConditionPathIsDirectory=/var/lib/tg-gd2/sources/%i
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Service]
+User=tglistener
+Group=tglistener
+SupplementaryGroups=agentfleet tgcodex
+EnvironmentFile=/etc/agentfleet/tg-triage.env
+EnvironmentFile=-/etc/tg-gd2/projects/%i.env
+Environment=XDG_RUNTIME_DIR=/run/user/994 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/994/bus
+ExecStart=/opt/agentfleet/listener/.venv/bin/python -I -B -m tg_triage gd2-worker --config /etc/tg-gd2/projects/%i.toml --project-id %i --project-source /var/lib/tg-gd2/sources/%i
+Restart=on-failure
+RestartSec=150
+UMask=0077
+StateDirectory=tg-gd2/projects/%i
+StateDirectoryMode=0700
+TimeoutStopSec=150
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=tmpfs
+BindReadOnlyPaths=/run/user/994
+ProtectControlGroups=yes
+Delegate=no
+CapabilityBoundingSet=
+LimitCORE=0
+ReadOnlyPaths=/var/lib/agentfleet/tg /run/tg-triage-codex-app /var/lib/tg-gd2/sources/%i
+ReadWritePaths=/var/lib/tg-gd2/projects/%i /run/agentfleet -/data/agentfleet/gd2/projects/%i
+InaccessiblePaths=-/var/lib/agentfleet/tg/gateway.session -/etc/tg-triage-code-sync -/var/lib/tg-triage-secretd -/var/lib/tg-triage-audit -/run/tg-triage-secretd -/var/lib/tg-triage-codex -/var/lib/tg-triage-secret-notices
+
+[Install]
+WantedBy=multi-user.target

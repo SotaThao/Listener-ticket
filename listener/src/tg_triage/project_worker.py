@@ -5,6 +5,7 @@ import logging
 from dataclasses import replace
 
 from . import telegram_io
+from .attachments import AttachmentProcessor
 from .config import CodeReproConfig, Gd2Config
 from .pipeline import Pipeline
 from .projects import ProjectGitHub
@@ -30,9 +31,25 @@ def project_config(base, project, directory):
                                     ops_chat_id=project.get("ops_chat_id") or base.telegram.ops_chat_id),
                    assistant=replace(base.assistant, github_repos=(repo,), github_token=token,
                                      github_token_file="", decide_chat_ids=ids),
-                   code_repro=CodeReproConfig(), gd2=Gd2Config(), gd2_raw={},
-                   # The original repo's Telegram attachment grant is not transferable.
-                   attachments=replace(base.attachments, max_per_case=0, max_documents_per_case=0))
+                   code_repro=CodeReproConfig(app_server=base.code_repro.app_server,
+                                              transport=base.code_repro.transport),
+                   gd2=Gd2Config(), gd2_raw={},
+                   # The assistant also checks max_per_case when admitting an image batch.
+                   attachments=replace(base.attachments, max_documents_per_case=0))
+
+
+class _ProjectAttachments(AttachmentProcessor):
+    """Allow private vision input without inheriting the original repo's publication grant."""
+
+    def __init__(self, vision):
+        # Publication can reuse prepared pixels even without a downloader. Keep its
+        # budget at zero and expose no downloader to document readers.
+        super().__init__(replace(vision.settings, max_per_case=0), vision.store,
+                         repo=vision.repo, strict_uploads=vision.strict_uploads)
+        self.vision = vision
+
+    def prepare_images(self, case_key, messages):
+        return self.vision.prepare_images(case_key, messages)
 
 
 def build_pipeline(parent, config, repo_id):
@@ -44,8 +61,15 @@ def build_pipeline(parent, config, repo_id):
             store.enable_topic_registry()
         classifier = build_provider(config, usage=UsageRecorder(store, config))
         github = ProjectGitHub(config.gh_repo, config.gh_token, repo_id) if config.mode == "live" else None
+        # Use the same READY/APPEND journal as the primary listener. The project
+        # worker consumes verified tickets directly, never legacy Code Repro jobs.
+        direct = github is not None and config.decision_rules_enabled
         pipeline = Pipeline(config, store, classifier, github, rules_snapshot=parent.rules_snapshot,
-                            assistant_pack=parent.assistant_pack)
+                            assistant_pack=parent.assistant_pack, scenario_plans=direct)
+        if direct:
+            pipeline.rules_pending.project_id = repo_id
+            pipeline.rules_pending.gd2_repro = True
+        pipeline.attachments = _ProjectAttachments(pipeline.attachments)
         runtime = pipeline.assistant_runtime
         if runtime is not None:
             runtime.limiter = parent.assistant_runtime.limiter
@@ -69,12 +93,25 @@ class ProjectWorker:
         self.react = react if self.config.mode == "live" else None
         self.client = client
 
-    def start(self):
+    def _owns_source(self, chat_id, message_id):
         pipeline, tg = self.pipeline, self.config.telegram
+        return (chat_id in tg.chat_ids or
+                (chat_id == tg.ops_chat_id and pipeline.rules_pending is not None and
+                 pipeline.rules_pending.is_bound_ops_reply(chat_id, message_id)))
+
+    def start(self):
+        pipeline = self.pipeline
+        download = telegram_io.make_media_downloader(
+            self.client, asyncio.get_running_loop(), image_max_bytes=self.config.attachments.max_bytes)
+
+        def download_image(chat_id, message_id, directory):
+            if self._owns_source(chat_id, message_id):
+                return download(chat_id, message_id, directory)
+            return None
+
+        pipeline.attachments.vision.downloader = download_image
         for message in pipeline.store.queued_messages():
-            if (message.chat_id in tg.chat_ids or
-                    (message.chat_id == tg.ops_chat_id and pipeline.rules_pending is not None and
-                     pipeline.rules_pending.is_bound_ops_reply(message.chat_id, message.message_id))):
+            if self._owns_source(message.chat_id, message.message_id):
                 self.queue.put_nowait(message)
         effects = {}
         if self.config.mode == "live":

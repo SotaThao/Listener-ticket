@@ -1118,6 +1118,7 @@ class RulesPendingStore:
         self.bug_only = False
         self.scenario_plans = scenario_plans
         self.gd2_repro = False
+        self.project_id = None
         self.store = store
         with store._lock, store.connection:
             store.connection.execute("""CREATE INDEX IF NOT EXISTS idx_messages_recent_ticket_source
@@ -1688,7 +1689,8 @@ class RulesPendingStore:
                     VALUES(?,?,?,?,?,?,?)''', (topic,now,decision.state,decision.intent_rule,decision.rule,decision.fingerprint,json.dumps(provenance,separators=(',',':'))))
                 if self.plans_for(decision):
                     from .scenario_plans import record_ready
-                    record_ready(connection, cur.lastrowid, decision, provenance, gd2_repro=self.gd2_repro)
+                    record_ready(connection, cur.lastrowid, decision, provenance, gd2_repro=self.gd2_repro,
+                                 project_id=self.project_id)
                 plan = dict(topic=topic,state=decision.state,intent=decision.intent,intent_rule=decision.intent_rule,rule=decision.rule,
                             present={k:dict(value=v.value,source_ids=list(v.source_ids)) for k,v in decision.present.items()},
                             questions=list(decision.questions),asked_fields=list(decision.asked_fields),
@@ -1755,7 +1757,7 @@ class RulesPendingStore:
         if self.plans_for(decision):
             from .scenario_plans import record_ready
             record_ready(self.store.connection, cur.lastrowid, decision, provenance, intake,
-                         gd2_repro=self.gd2_repro)
+                         gd2_repro=self.gd2_repro, project_id=self.project_id)
 
     def close(self, topic_id, status):
         if status not in ('CLOSED','EXPIRED','ESCALATED'): raise ValueError('invalid terminal state')

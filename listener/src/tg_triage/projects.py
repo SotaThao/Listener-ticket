@@ -62,6 +62,10 @@ def access_token(value):
 
 
 def repository_id(github):
+    return repository_metadata(github)["id"]
+
+
+def repository_metadata(github):
     data, _ = github._readback_get("")
     if (not isinstance(data, dict) or type(data.get("id")) is not int or data["id"] < 1
             or not isinstance(data.get("full_name"), str)
@@ -69,7 +73,7 @@ def repository_id(github):
         raise ProjectError("repo_mismatch")
     if data.get("has_issues") is not True or data.get("archived") or data.get("disabled"):
         raise ProjectError("issues_disabled")
-    return data["id"]
+    return data
 
 
 class ProjectGitHub(GitHubIssues):

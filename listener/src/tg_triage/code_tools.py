@@ -426,9 +426,13 @@ class _EitherCancel:
 class GitReader:
     """Read a trusted clone. W2-D can pass its run Event here before pin_targets."""
 
+    @staticmethod
+    def _allowed_target(target):
+        return (target.name in TARGETS and target.ref == ALLOWED_REFS[target.name]
+                and target.github == GITHUB_REPOS[target.name])
+
     def __init__(self, target, *, git, home, timeout_s=30, cancel=None):
-        if (target.name not in TARGETS or target.ref != ALLOWED_REFS[target.name]
-                or target.github != GITHUB_REPOS[target.name]):
+        if not self._allowed_target(target):
             raise ToolError("bad_args")
         try:
             clone, git = Path(target.path), Path(git)
