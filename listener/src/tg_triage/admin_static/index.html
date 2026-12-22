@@ -269,6 +269,14 @@
               </div>
               <div id="project-groups" role="group" aria-label="Chọn nhóm Telegram"></div>
               <div id="project-settings">
+                <div id="project-ops-field">
+                  <label for="project-ops">Nhóm Ops nhận phản hồi</label>
+                  <select id="project-ops" class="field" aria-describedby="project-ops-guide"></select>
+                  <p id="project-ops-guide" class="batch-note"></p>
+                </div>
+                <label id="project-transfer-warning" hidden>
+                  <input id="project-confirm-transfer" type="checkbox"> <span id="project-transfer-label"></span>
+                </label>
                 <fieldset class="profiles-actions">
                   <legend>Chế độ</legend>
                   <label><input type="radio" name="project-mode" value="paused"> Tạm dừng</label>

@@ -1071,7 +1071,8 @@
     invalid_repo: "Nhập owner/repo hoặc đường dẫn repo trên github.com.",
     invalid_name: "Nhập tên dự án từ 1 đến 80 ký tự.",
     invalid_groups: "Chọn ít nhất một nhóm hợp lệ. Nếu đã quét từ lâu, hãy quét lại.",
-    group_taken: "Nhóm đã có dự án hoặc thuộc luồng cũ. Hãy chọn nhóm khác.",
+    group_taken: "Nhóm đã được dùng, có việc cần giữ hoặc là nhóm cuối của luồng cũ. Hãy quét lại và chọn nhóm khác.",
+    confirm_transfer: "Hãy quét lại và xác nhận đúng các nhóm cần chuyển từ luồng cũ.",
     repo_taken: "Repo đã có trong danh sách. Mở cấu hình dự án đó để thêm nhóm.",
     missing_token: "Chưa có token hợp lệ. Hãy nhập token riêng cho dự án.",
     repo_access: "Không đọc được repo hoặc Issues. Kiểm tra tên repo và quyền của token.",
@@ -1103,6 +1104,8 @@
     $("project-drafts").hidden = true;
     $("project-drafts").replaceChildren();
     $("project-groups").replaceChildren();
+    $("project-ops").replaceChildren();
+    $("project-ops").setCustomValidity("");
     projectGroups = [];
     editingProject = null;
     if (reset) {
@@ -1182,7 +1185,8 @@
       const shadow = item.mode === "shadow";
       const state = item.mode === "paused" ? "Tạm dừng" : !item.running ? "Cần kiểm tra"
         : shadow ? "Thử nghiệm" : "Ghi ticket thật";
-      const line = row(item.name, item.repo + " · " + item.groups.map(id => item.titles[id]).join(", "),
+      const ops = item.ops_chat_id ? item.ops_title + " (" + item.ops_chat_id + ")" : "Ops hiện tại";
+      const line = row(item.name, [item.repo, item.groups.map(id => item.titles[id]).join(", "), ops].join(" · "),
         state, !item.running ? "warn" : shadow ? "shadow" : "ok");
       if (shadow) line.append(projectButton("Xem bản nháp", () => showDrafts(item)));
       line.append(projectButton("Cấu hình", () => editProject(item)));
@@ -1212,29 +1216,64 @@
     return Array.from($("project-groups").querySelectorAll("input:checked"), node => Number(node.value));
   }
 
+  function transfers() {
+    if (editingProject || projectData.wildcard) return [];
+    const ids = new Set([...selectedGroups(), Number($("project-ops").value)]);
+    return projectGroups.filter(group => group.transferable && ids.has(group.id));
+  }
+
   function showGroups() {
     const list = $("project-groups");
     const chosen = new Set(selectedGroups());
     list.replaceChildren();
     const freeze = projectData.wildcard;
-    const used = new Set(projectData.projects.flatMap(item => item.groups));
+    const used = new Set(projectData.projects.flatMap(item => [...item.groups, item.ops_chat_id]));
     const assigned = new Set(editingProject?.groups);
+    const ops = $("project-ops");
+    const selectedOps = Number(ops.value) || (!ops.options.length && editingProject?.ops_chat_id);
+    ops.replaceChildren(new Option("Dùng nhóm Ops hiện tại của Listener", ""));
+    if (editingProject?.ops_chat_id) {
+      const { ops_chat_id: id, ops_title: title } = editingProject;
+      ops.add(new Option(title + " (" + id + ")", String(id)));
+    }
     const normalize = s => s.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
     const slug = normalize($("project-repo").value.trim().replace(/\/$/, "").split("/").pop().replace(/\.git$/, ""));
     const matches = title => !freeze && slug && (" " + normalize(title) + " ").includes(" " + slug + " ");
     const groups = new Map(projectGroups.map(item => [item.id, item]));
     for (const id of assigned) groups.set(id, { id, title: editingProject.titles[id] });
     const sorted = [...groups.values()].sort((a, b) => Number(!!matches(b.title)) - Number(!!matches(a.title)));
+    const canTransfer = group => !freeze && !editingProject && group.transferable;
+    const unavailable = group => used.has(group.id) || (group.locked && !canTransfer(group));
+    for (const group of sorted) {
+      if (freeze || unavailable(group)) continue;
+      ops.add(new Option(group.title + " (" + group.id + ")" + (canTransfer(group) ? " · Chuyển từ luồng cũ" : ""),
+        String(group.id)));
+    }
+    if (selectedOps) ops.value = String(selectedOps);
+    const missingOps = ops.selectedIndex < 0;
+    if (missingOps) {
+      const option = new Option("Nhóm " + selectedOps + " không còn khả dụng. Chọn lại nhóm Ops.", String(selectedOps));
+      option.disabled = true;
+      ops.add(option);
+      option.selected = true;
+    }
+    ops.setCustomValidity(missingOps ? "Hãy chọn lại nhóm Ops trước khi lưu." : "");
+    ops.disabled = editingProject?.mode === "live";
+    setText($("project-ops-guide"), ops.disabled
+      ? "Để đổi nhóm Ops, chuyển dự án sang Thử nghiệm trước."
+      : "Quét nhóm để chọn Ops riêng. Nhóm Ops không dùng làm nguồn tạo ticket.");
     for (const group of sorted) {
       const label = element("label");
       const check = element("input");
       check.type = "checkbox";
       check.value = group.id;
-      check.disabled = group.locked || used.has(group.id);
+      const isOps = group.id === Number(ops.value);
+      check.disabled = isOps || unavailable(group);
       check.checked = freeze ? true : assigned.has(group.id) || (!check.disabled && chosen.has(group.id));
       label.append(check, element("strong", null, group.title), element("span", "batch-note", String(group.id)));
-      const hint = assigned.has(group.id) ? "Đã liên kết" : group.locked ? "Luồng cũ"
-        : used.has(group.id) ? "Đã có dự án" : matches(group.title) ? "Tên khớp với repo" : "";
+      const hint = assigned.has(group.id) ? "Đã liên kết" : isOps ? "Nhóm Ops"
+        : used.has(group.id) ? "Đã có dự án" : canTransfer(group) ? "Chuyển từ luồng cũ"
+          : group.locked ? "Luồng cũ" : matches(group.title) ? "Tên khớp với repo" : "";
       if (hint) {
         const badge = element("span", "badge", hint);
         if (!check.disabled) badge.dataset.tone = "shadow";
@@ -1246,24 +1285,43 @@
 
   function updateProjectMode() {
     const freeze = projectData.wildcard;
-    const added = selectedGroups().some(id => !editingProject?.groups.includes(id));
+    const sources = new Set(selectedGroups());
+    const ops = $("project-ops");
+    for (const option of ops.options) {
+      option.disabled = sources.has(Number(option.value)) || (option.selected && !ops.validity.valid);
+    }
+    const added = [...sources].some(id => !editingProject?.groups.includes(id));
     const live = $("project-live");
-    live.disabled = !projectData.live_allowed || !editingProject || editingProject.mode === "paused" || added;
+    const needsTrial = !!editingProject && (editingProject.mode === "paused" || added);
+    live.disabled = freeze || !projectData.live_allowed || needsTrial;
     if (live.disabled && live.checked) projectForm.elements["project-mode"].value = "shadow";
     const mode = projectForm.elements["project-mode"].value;
     const pauseOnly = !!editingProject && mode === "paused";
+    ops.disabled = pauseOnly || editingProject?.mode === "live";
     for (const id of ["project-repo-fields", "project-scan", "project-groups"]) $(id).inert = pauseOnly;
     $("project-repo-fields").hidden = freeze || pauseOnly;
     $("project-scan").hidden = pauseOnly;
     $("project-groups").hidden = pauseOnly;
+    $("project-ops-field").hidden = pauseOnly;
     $("project-guide").parentElement.parentElement.hidden = pauseOnly;
+    const repo = $("project-repo").value.trim().replace(/^https:\/\/github\.com\//, "")
+      .replace(/\/$/, "").replace(/\.git$/, "") || "repo đã nhập";
+    const moved = transfers().map(g => g.title + " (" + g.id + ")" +
+      (g.id === Number($("project-ops").value) ? " làm nhóm Ops" : ""));
+    $("project-transfer-warning").hidden = !moved.length;
+    $("project-confirm-transfer").required = !!moved.length;
+    $("project-confirm-transfer").checked = false;
+    setText($("project-transfer-label"), "Tôi xác nhận chuyển " + moved.join(", ") + " từ " +
+      projectData.legacy_repo + " sang " + repo + ". Lịch sử xử lý vẫn ở luồng cũ.");
     $("project-warning").hidden = !live.checked;
     $("project-confirm-live").required = live.checked;
     $("project-confirm-live").checked = false;
-    setText($("project-confirm-label"), "Xác nhận ghi ticket thật vào " + (editingProject?.repo || "") + " cho tin mới.");
+    setText($("project-confirm-label"), "Xác nhận ghi ticket thật vào " + repo + " cho tin mới. Phản hồi qua " +
+      (ops.value ? ops.selectedOptions[0].text : "nhóm Ops hiện tại của Listener") + ".");
     setText($("project-effect"), mode === "paused" ? "Dừng xử lý các nhóm này. Liên kết với repo vẫn được giữ."
       : live.checked ? "Chỉ xử lý tin mới. Bản nháp cũ không được gửi lên GitHub."
-        : "Chỉ xem bản nháp trong Admin. Không ghi GitHub hoặc phản hồi Telegram. Lưu thử nghiệm trước khi bật ghi thật.");
+        : "Chỉ xem bản nháp trong Admin. Không ghi GitHub hoặc phản hồi Telegram." +
+          (needsTrial ? " Lưu thử nghiệm trước khi bật ghi thật." : ""));
     setText($("project-save"), freeze ? "Giữ các nhóm đã chọn"
       : live.checked ? "Bật ghi ticket thật" : mode === "paused" ? "Tạm dừng" : "Lưu thử nghiệm");
   }
@@ -1278,7 +1336,7 @@
     for (const id of ["project-repo-fields", "project-ai", "project-settings"]) $(id).hidden = freeze;
     setText($("project-guide"), freeze
       ? "Listener đang nghe tất cả nhóm. Quét và giữ các nhóm đang chạy trước khi mời Listener vào nhóm mới. Sau khi lưu, các nhóm chưa gán sẽ được bỏ qua. Nhóm đã có lịch sử luôn được giữ."
-      : "Tên nhóm chỉ dùng để gợi ý. Chọn nhóm để liên kết theo ID. Nhóm đã liên kết không thể chuyển sang repo khác.");
+      : "Tên nhóm chỉ dùng để gợi ý. Chọn nhóm theo ID. Nếu chuyển nhóm từ luồng cũ, bạn cần xác nhận trước khi lưu.");
     $("project-repo").readOnly = !!item;
     $("project-repo").value = item?.repo || "";
     $("project-name").value = item?.name || "";
@@ -1314,8 +1372,11 @@
     projectStatus("");
     $("project-add").focus();
   });
-  $("project-repo-fields").addEventListener("input", () => setStatus($("project-access"), ""));
-  $("project-repo").addEventListener("input", showGroups);
+  $("project-repo-fields").addEventListener("input", event => {
+    setStatus($("project-access"), "");
+    if (event.target === $("project-repo")) showGroups();
+    updateProjectMode();
+  });
   $("project-credential").addEventListener("change", () => {
     $("project-token").value = "";
     $("project-token").hidden = $("project-credential").value !== "custom";
@@ -1327,12 +1388,22 @@
   $("project-scan").addEventListener("click", async () => {
     const result = await projectCall("scan");
     if (!result) return;
+    const previous = selectedGroups();
     projectGroups = result.groups;
     showGroups();
     updateProjectMode();
+    const remaining = new Set(selectedGroups());
+    if (previous.some(id => !remaining.has(id)) || !$("project-ops").validity.valid) {
+      projectStatus("Một số nhóm đã chọn không còn khả dụng. Kiểm tra lại nhóm nguồn và nhóm Ops.", "error");
+      return;
+    }
     if (!projectGroups.length) projectStatus("Không có nhóm. Kiểm tra tài khoản Telegram của Listener.");
   });
   $("project-groups").addEventListener("change", updateProjectMode);
+  $("project-ops").addEventListener("change", () => {
+    showGroups();
+    updateProjectMode();
+  });
   for (const radio of projectForm.elements["project-mode"]) radio.addEventListener("change", updateProjectMode);
   projectForm.addEventListener("submit", async event => {
     event.preventDefault();
@@ -1345,6 +1416,8 @@
       credential: editingProject.custom ? "saved" : "default", mode: "paused"
     } : {
       ...projectArgs(), name: $("project-name").value, mode: projectForm.elements["project-mode"].value,
+      ops_chat_id: Number($("project-ops").value) || null,
+      confirmed_transfer_ids: $("project-confirm-transfer").checked ? transfers().map(g => g.id) : [],
       confirm_live: $("project-confirm-live").checked
     };
     if (!pauseOnly) args.groups = groups;

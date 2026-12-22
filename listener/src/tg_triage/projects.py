@@ -1,6 +1,7 @@
 """Owner-confirmed Telegram routes. Only the running Listener writes this registry."""
 
 import json
+import logging
 import os
 import re
 import stat
@@ -34,6 +35,18 @@ def group_ids(values):
             or len(set(values)) != len(values)):
         raise ProjectError("invalid_groups")
     return sorted(values)
+
+
+def project_chats(row):
+    """Reserve both source groups and the optional dedicated Ops destination."""
+    ops = row.get("ops_chat_id")
+    sources = set(group_ids(row["groups"]))
+    if ops is not None:
+        group_ids([ops])
+        if ops in sources:
+            raise ProjectError("invalid_groups")
+        sources.add(ops)
+    return sources
 
 
 def display_name(value):
@@ -101,7 +114,9 @@ def _check_state(state):
     for row in state["projects"]:
         name = repo_name(row["repo"]).casefold()
         key = row["id"]
-        chats = group_ids(row["groups"])
+        chats = project_chats(row)
+        if row.get("ops_chat_id") is not None and not isinstance(row.get("ops_title"), str):
+            raise ProjectError("invalid_state")
         if (type(key) is not int or key <= 0 or key in ids or name in names or taken.intersection(chats)
                 or row["repo"] != repo_name(row["repo"]) or row["mode"] not in MODES
                 or not re.fullmatch("[0-9a-f]{32}", row["generation"])
@@ -111,11 +126,32 @@ def _check_state(state):
         if row["token"] is not None:
             access_token(row["token"])
         labels = row["titles"]
-        if not isinstance(labels, dict) or any(not isinstance(labels.get(str(c)), str) for c in chats):
+        if not isinstance(labels, dict) or any(not isinstance(labels.get(str(c)), str) for c in row["groups"]):
             raise ProjectError("invalid_state")
         names.add(name)
         ids.add(key)
         taken.update(chats)
+
+
+def _write_private(path, data):
+    fd, tmp = tempfile.mkstemp(dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(tmp, path)
+    finally:
+        Path(tmp).unlink(missing_ok=True)
+
+
+def _sync_parent(path):
+    if os.name == "posix":
+        directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
 
 
 class ProjectRegistry:
@@ -142,6 +178,9 @@ class ProjectRegistry:
             state = json.loads(self.path.read_text(encoding="utf-8"))
             _check_state(state)
             self.state = state
+            if state["legacy"] is not None and set(state["legacy"]) != self.recovery_groups():
+                # A crash between two renames may leave an older, still valid registry.
+                self.broken = True
         except (OSError, ValueError, TypeError, KeyError, RecursionError):
             self.broken = True
 
@@ -173,23 +212,26 @@ class ProjectRegistry:
         data = json.dumps(state, ensure_ascii=False).encode()
         if len(data) > 2**20:
             raise ProjectError("limit")
-        if not self.scope.exists():
+        update_scope = legacy is not None or not self.scope.exists()
+        if update_scope:
+            # Narrow recovery *before* the authoritative swap. After a crash a
+            # missing registry must never send a transferred group back to the old repo.
             self.scope.parent.mkdir(mode=0o700, exist_ok=True)
-            with self.scope.open("x", encoding="utf-8") as marker:
-                json.dump(state["legacy"] or list(self.config.telegram.chat_ids), marker)
-                marker.flush()
-                os.fsync(marker.fileno())
-        # The optional per-project token never enters the Admin read model, logs or command line.
-        fd, path = tempfile.mkstemp(dir=self.path.parent)
+            _write_private(self.scope, json.dumps(state["legacy"] or list(self.config.telegram.chat_ids)).encode())
         try:
-            with os.fdopen(fd, "wb") as stream:
-                stream.write(data)
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.replace(path, self.path)
-            self.state = state
-        finally:
-            Path(path).unlink(missing_ok=True)
+            if update_scope:
+                _sync_parent(self.scope)
+            _write_private(self.path, data)
+        except OSError:
+            if update_scope and self.state["legacy"] is not None:
+                _write_private(self.scope, json.dumps(self.state["legacy"]).encode())
+            raise
+        self.state = state
+        try:
+            _sync_parent(self.path)
+        except OSError:
+            # The rename already committed. Keep this process on the published route.
+            logging.getLogger(__name__).error("Could not sync project registry directory")
 
     def find(self, key):
         if key is None:
@@ -219,7 +261,7 @@ class ProjectRegistry:
             raise ProjectError("missing_token")
         return repo, token, old
 
-    def project(self, args, groups, history, repo_id):
+    def project(self, args, groups, history, repo_id, transferable):
         repo, token, old = self.resolve(args)
         if self.legacy is None:
             raise ProjectError("freeze_first")
@@ -233,26 +275,41 @@ class ProjectRegistry:
         ids = group_ids(args.get("groups"))
         existing = set(old["groups"]) if old else set()
         added = set(ids) - existing
-        if not existing.issubset(ids) or not added.issubset(groups):
+        previous_ops = old.get("ops_chat_id") if old else None
+        ops = args.get("ops_chat_id", previous_ops)
+        requested = project_chats(dict(groups=ids, ops_chat_id=ops))
+        owned = project_chats(old) if old else set()
+        if not existing.issubset(ids) or not (requested - owned).issubset(groups):
             raise ProjectError("invalid_groups")
-        reserved = self.legacy | history | {self.config.telegram.ops_chat_id}
+        if old and (previous_ops in ids or (old["mode"] == "live" and ops != previous_ops)):
+            raise ProjectError("group_taken")
+        moved = requested & self.legacy
+        confirmed = args.get("confirmed_transfer_ids", [])
+        if moved and (old or not moved <= transferable or moved == self.legacy):
+            raise ProjectError("group_taken")
+        if confirmed != []:
+            confirmed = group_ids(confirmed)
+        if sorted(moved) != confirmed:
+            raise ProjectError("confirm_transfer")
+        reserved = (history - moved - owned) | {self.config.telegram.ops_chat_id}
         for p in self.state["projects"]:
             if p is not old:
-                reserved.update(p["groups"])
-        if reserved.intersection(ids):
+                reserved.update(project_chats(p))
+        if reserved.intersection(requested):
             raise ProjectError("group_taken")
         if mode not in MODES:
             raise ProjectError("bad_request")
         if mode == "live":
             if self.config.mode != "live" or args.get("confirm_live") is not True:
                 raise ProjectError("live_disabled")
-            if not old or added or old["mode"] == "paused":
+            if old and (added or old["mode"] == "paused"):
                 raise ProjectError("shadow_first")
         same_mode = old and old["mode"] == mode and not added
         titles = {str(c): groups.get(c) or old["titles"][str(c)] for c in ids}
+        ops_title = (groups.get(ops) or old["ops_title"]) if ops is not None else ""
         # New activation gets a fresh store. A shadow decision or a paused backlog can
         # never be consumed by a live worker, even after a crash and restart.
         return dict(id=repo_id, repo=repo, token=token, name=display_name(args.get("name")),
-                    groups=ids, titles=titles, mode=mode,
+                    groups=ids, titles=titles, mode=mode, ops_chat_id=ops, ops_title=ops_title,
                     since=old["since"] if same_mode else int(time.time()) + 1,
                     generation=old["generation"] if same_mode else uuid4().hex)
