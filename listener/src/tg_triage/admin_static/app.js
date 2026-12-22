@@ -1061,6 +1061,303 @@
     return response;
   }
 
+  // Load routes on demand. Refreshing the secrets panel never resets an edited project.
+  const projectForm = $("project-form");
+  let projectData = null;
+  let editingProject = null;
+  let projectRequest = null;
+  let projectGroups = [];
+  const projectErrors = {
+    invalid_repo: "Nhập owner/repo hoặc đường dẫn repo trên github.com.",
+    invalid_name: "Nhập tên dự án từ 1 đến 80 ký tự.",
+    invalid_groups: "Chọn ít nhất một nhóm hợp lệ. Nếu đã quét từ lâu, hãy quét lại.",
+    group_taken: "Nhóm đã có dự án hoặc thuộc luồng cũ. Hãy chọn nhóm khác.",
+    repo_taken: "Repo đã có trong danh sách. Mở cấu hình dự án đó để thêm nhóm.",
+    missing_token: "Chưa có token hợp lệ. Hãy nhập token riêng cho dự án.",
+    repo_access: "Không đọc được repo hoặc Issues. Kiểm tra tên repo và quyền của token.",
+    issues_disabled: "Repo đã lưu trữ, bị vô hiệu hóa hoặc chưa bật Issues.",
+    repo_mismatch: "Repo không khớp với dự án đã lưu. Kiểm tra lại trên GitHub.",
+    freeze_first: "Xác nhận các nhóm đang chạy trước khi thêm dự án.",
+    shadow_first: "Hãy lưu thử nghiệm các nhóm đã chọn trước khi bật ghi thật.",
+    live_disabled: "Cần xác nhận ghi thật và Listener phải chạy ở chế độ live.",
+    reauth_failed: "Mật khẩu Admin chưa đúng. Nhập lại mật khẩu.",
+    locked: "Đã có nhiều lần nhập sai mật khẩu. Hãy thử lại sau.",
+    invalid_state: "Cấu hình dự án không hợp lệ. Kiểm tra Listener trên máy chủ.",
+    stale: "Cấu hình đã thay đổi. Tải lại danh sách dự án trước khi tiếp tục.",
+    busy: "Listener đang xử lý. Hãy thử lại sau khi hoàn tất.",
+    limit: "Số nhóm hoặc dự án vượt giới hạn.",
+    unavailable: "Chưa kết nối được với Listener. Kiểm tra trạng thái và phiên bản dịch vụ."
+  };
+
+  function projectStatus(message, tone = "") {
+    const status = $("project-status");
+    status.dataset.tone = tone;
+    setStatus(status, message);
+    if (tone === "error") status.focus();
+  }
+
+  function closeProject(reset = false) {
+    projectForm.reset();
+    projectForm.hidden = true;
+    $("project-token").value = $("project-password").value = "";
+    $("project-drafts").hidden = true;
+    $("project-drafts").replaceChildren();
+    $("project-groups").replaceChildren();
+    projectGroups = [];
+    editingProject = null;
+    if (reset) {
+      projectRequest?.abort();
+      projectRequest = projectData = null;
+      $("project-panel").inert = false;
+      $("project-rows").replaceChildren();
+      $("project-body").hidden = true;
+      setText($("project-refresh"), "Xem dự án");
+      projectStatus("");
+    }
+  }
+
+  async function projectCall(op, args = {}) {
+    if (projectRequest || !secretsData?.csrf_token) {
+      projectStatus("Đang tải cấu hình. Hãy thử lại sau.", "error");
+      return null;
+    }
+    const controller = new AbortController();
+    projectRequest = controller;
+    $("project-panel").inert = true;
+    projectStatus(op === "scan" ? "Đang quét nhóm Telegram…" : "Đang xử lý…");
+    try {
+      const response = await request("/api/secrets/projects/" + op, {
+        method: "POST", headers: { "Content-Type": "application/json", "X-CSRF-Token": secretsData.csrf_token },
+        body: JSON.stringify(args), signal: AbortSignal.any([controller.signal, AbortSignal.timeout(48000)])
+      });
+      if (!response || projectRequest !== controller) return null;
+      const data = await response.json();
+      if (projectRequest !== controller) return null;
+      if (!response.ok) throw new Error(data.error);
+      projectStatus("");
+      return data;
+    } catch (error) {
+      if (projectRequest === controller) {
+        $("project-panel").inert = false;
+        projectStatus(projectErrors[error.message] || "Chưa xác nhận được kết quả. Tải lại danh sách dự án.", "error");
+      }
+      return null;
+    } finally {
+      if (projectRequest === controller) {
+        projectRequest = null;
+        $("project-panel").inert = false;
+      }
+    }
+  }
+
+  function projectButton(text, action) {
+    const button = element("button", "action-btn", text);
+    button.type = "button";
+    button.addEventListener("click", action);
+    return button;
+  }
+
+  function renderProjects(data) {
+    closeProject();
+    projectData = data;
+    $("project-body").hidden = false;
+    setText($("project-refresh"), "Tải lại");
+    const rows = $("project-rows");
+    rows.replaceChildren();
+    function row(name, summary, state, tone) {
+      const line = element("div");
+      const info = element("div");
+      info.append(element("strong", null, name), element("div", "batch-note", summary));
+      const badge = element("span", "badge", state);
+      badge.dataset.tone = tone;
+      line.append(info, badge);
+      rows.append(line);
+      return line;
+    }
+    const scope = data.wildcard ? "Tất cả nhóm" : data.legacy_groups.join(", ");
+    const legacy = row("Dự án hiện tại", [data.legacy_repo || "Chưa cấu hình repo", scope, "Chỉ xem"].join(" · "),
+      data.live_allowed ? "Đang chạy" : "Chạy thử", "ok");
+    if (data.wildcard) legacy.append(projectButton("Xác nhận nhóm cũ", () => editProject()));
+    for (const item of data.projects) {
+      const shadow = item.mode === "shadow";
+      const state = item.mode === "paused" ? "Tạm dừng" : !item.running ? "Cần kiểm tra"
+        : shadow ? "Thử nghiệm" : "Ghi ticket thật";
+      const line = row(item.name, item.repo + " · " + item.groups.map(id => item.titles[id]).join(", "),
+        state, !item.running ? "warn" : shadow ? "shadow" : "ok");
+      if (shadow) line.append(projectButton("Xem bản nháp", () => showDrafts(item)));
+      line.append(projectButton("Cấu hình", () => editProject(item)));
+    }
+  }
+
+  async function showDrafts(item) {
+    closeProject();
+    const data = await projectCall("drafts", { id: item.id });
+    if (!data) return;
+    const panel = $("project-drafts");
+    panel.append(element("h4", null, "Bản nháp · " + item.repo));
+    if (!data.drafts.length) panel.append(element("p", "batch-note", "Chưa có tin mới đủ điều kiện tạo ticket."));
+    for (const draft of data.drafts) {
+      const summary = element("div");
+      summary.append(element("strong", null, draft.title),
+        element("p", null, draft.summary), element("p", "batch-note",
+          item.titles[draft.chat_id] + " · Tin " + draft.message_id + " · " + draft.processed_at));
+      panel.append(summary);
+    }
+    panel.append(projectButton("Đóng", () => closeProject()));
+    panel.hidden = false;
+    panel.focus();
+  }
+
+  function selectedGroups() {
+    return Array.from($("project-groups").querySelectorAll("input:checked"), node => Number(node.value));
+  }
+
+  function showGroups() {
+    const list = $("project-groups");
+    const chosen = new Set(selectedGroups());
+    list.replaceChildren();
+    const freeze = projectData.wildcard;
+    const used = new Set(projectData.projects.flatMap(item => item.groups));
+    const assigned = new Set(editingProject?.groups);
+    const normalize = s => s.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+    const slug = normalize($("project-repo").value.trim().replace(/\/$/, "").split("/").pop().replace(/\.git$/, ""));
+    const matches = title => !freeze && slug && (" " + normalize(title) + " ").includes(" " + slug + " ");
+    const groups = new Map(projectGroups.map(item => [item.id, item]));
+    for (const id of assigned) groups.set(id, { id, title: editingProject.titles[id] });
+    const sorted = [...groups.values()].sort((a, b) => Number(!!matches(b.title)) - Number(!!matches(a.title)));
+    for (const group of sorted) {
+      const label = element("label");
+      const check = element("input");
+      check.type = "checkbox";
+      check.value = group.id;
+      check.disabled = group.locked || used.has(group.id);
+      check.checked = freeze ? true : assigned.has(group.id) || (!check.disabled && chosen.has(group.id));
+      label.append(check, element("strong", null, group.title), element("span", "batch-note", String(group.id)));
+      const hint = assigned.has(group.id) ? "Đã liên kết" : group.locked ? "Luồng cũ"
+        : used.has(group.id) ? "Đã có dự án" : matches(group.title) ? "Tên khớp với repo" : "";
+      if (hint) {
+        const badge = element("span", "badge", hint);
+        if (!check.disabled) badge.dataset.tone = "shadow";
+        label.append(badge);
+      }
+      list.append(label);
+    }
+  }
+
+  function updateProjectMode() {
+    const freeze = projectData.wildcard;
+    const added = selectedGroups().some(id => !editingProject?.groups.includes(id));
+    const live = $("project-live");
+    live.disabled = !projectData.live_allowed || !editingProject || editingProject.mode === "paused" || added;
+    if (live.disabled && live.checked) projectForm.elements["project-mode"].value = "shadow";
+    const mode = projectForm.elements["project-mode"].value;
+    const pauseOnly = !!editingProject && mode === "paused";
+    for (const id of ["project-repo-fields", "project-scan", "project-groups"]) $(id).inert = pauseOnly;
+    $("project-repo-fields").hidden = freeze || pauseOnly;
+    $("project-scan").hidden = pauseOnly;
+    $("project-groups").hidden = pauseOnly;
+    $("project-guide").parentElement.parentElement.hidden = pauseOnly;
+    $("project-warning").hidden = !live.checked;
+    $("project-confirm-live").required = live.checked;
+    $("project-confirm-live").checked = false;
+    setText($("project-confirm-label"), "Xác nhận ghi ticket thật vào " + (editingProject?.repo || "") + " cho tin mới.");
+    setText($("project-effect"), mode === "paused" ? "Dừng xử lý các nhóm này. Liên kết với repo vẫn được giữ."
+      : live.checked ? "Chỉ xử lý tin mới. Bản nháp cũ không được gửi lên GitHub."
+        : "Chỉ xem bản nháp trong Admin. Không ghi GitHub hoặc phản hồi Telegram. Lưu thử nghiệm trước khi bật ghi thật.");
+    setText($("project-save"), freeze ? "Giữ các nhóm đã chọn"
+      : live.checked ? "Bật ghi ticket thật" : mode === "paused" ? "Tạm dừng" : "Lưu thử nghiệm");
+  }
+
+  function editProject(item = null) {
+    closeProject();
+    editingProject = item;
+    const freeze = projectData.wildcard;
+    projectForm.hidden = false;
+    projectStatus("");
+    setText($("project-heading"), freeze ? "Xác nhận phạm vi luồng cũ" : item ? "Cấu hình " + item.name : "Thêm dự án");
+    for (const id of ["project-repo-fields", "project-ai", "project-settings"]) $(id).hidden = freeze;
+    setText($("project-guide"), freeze
+      ? "Listener đang nghe tất cả nhóm. Quét và giữ các nhóm đang chạy trước khi mời Listener vào nhóm mới. Sau khi lưu, các nhóm chưa gán sẽ được bỏ qua. Nhóm đã có lịch sử luôn được giữ."
+      : "Tên nhóm chỉ dùng để gợi ý. Chọn nhóm để liên kết theo ID. Nhóm đã liên kết không thể chuyển sang repo khác.");
+    $("project-repo").readOnly = !!item;
+    $("project-repo").value = item?.repo || "";
+    $("project-name").value = item?.name || "";
+    $("project-saved").hidden = !item?.custom;
+    $("project-credential").value = item?.custom ? "saved" : "default";
+    $("project-token").hidden = true;
+    setStatus($("project-access"), "");
+    projectForm.elements["project-mode"].value = item?.mode || "shadow";
+    showGroups();
+    updateProjectMode();
+    $("project-heading").focus();
+    $("project-heading").scrollIntoView({ block: "nearest" });
+  }
+
+  function projectArgs() {
+    const credential = $("project-credential").value;
+    return { id: editingProject?.id, revision: projectData.revision, repo: $("project-repo").value,
+      credential, token: credential === "custom" ? $("project-token").value : undefined };
+  }
+
+  async function loadProjects(add) {
+    const data = await projectCall("list");
+    if (data) {
+      renderProjects(data);
+      if (add) editProject();
+    }
+  }
+
+  $("project-refresh").addEventListener("click", () => loadProjects(false));
+  $("project-add").addEventListener("click", () => loadProjects(true));
+  $("project-cancel").addEventListener("click", () => {
+    closeProject();
+    projectStatus("");
+    $("project-add").focus();
+  });
+  $("project-repo-fields").addEventListener("input", () => setStatus($("project-access"), ""));
+  $("project-repo").addEventListener("input", showGroups);
+  $("project-credential").addEventListener("change", () => {
+    $("project-token").value = "";
+    $("project-token").hidden = $("project-credential").value !== "custom";
+  });
+  $("project-check").addEventListener("click", async () => {
+    const result = await projectCall("check", projectArgs());
+    setStatus($("project-access"), result ? "Đọc được repo và Issues. Quyền ghi chưa được thử." : "");
+  });
+  $("project-scan").addEventListener("click", async () => {
+    const result = await projectCall("scan");
+    if (!result) return;
+    projectGroups = result.groups;
+    showGroups();
+    updateProjectMode();
+    if (!projectGroups.length) projectStatus("Không có nhóm. Kiểm tra tài khoản Telegram của Listener.");
+  });
+  $("project-groups").addEventListener("change", updateProjectMode);
+  for (const radio of projectForm.elements["project-mode"]) radio.addEventListener("change", updateProjectMode);
+  projectForm.addEventListener("submit", async event => {
+    event.preventDefault();
+    const freeze = projectData.wildcard;
+    const groups = selectedGroups();
+    if (!groups.length) return projectStatus(projectErrors.invalid_groups, "error");
+    const pauseOnly = editingProject && projectForm.elements["project-mode"].value === "paused";
+    const args = freeze ? { revision: projectData.revision } : pauseOnly ? {
+      revision: projectData.revision, id: editingProject.id, repo: editingProject.repo,
+      credential: editingProject.custom ? "saved" : "default", mode: "paused"
+    } : {
+      ...projectArgs(), name: $("project-name").value, mode: projectForm.elements["project-mode"].value,
+      confirm_live: $("project-confirm-live").checked
+    };
+    if (!pauseOnly) args.groups = groups;
+    args.confirm_password = $("project-password").value;
+    $("project-password").value = "";
+    const result = await projectCall(freeze ? "freeze" : "save", args);
+    if (result) {
+      renderProjects(result);
+      projectStatus(freeze ? "Đã giữ phạm vi nhóm cũ. Có thể thêm dự án mới." : "Đã lưu cấu hình dự án.", "ok");
+      $("project-status").focus();
+    }
+  });
+
   function secretBadge(item) {
     const badge = element("span", "badge secret-state", item.status);
     badge.dataset.state = item.state;
@@ -3580,6 +3877,7 @@
     $("secrets-view-link").setAttribute("aria-current", String(view === "secrets"));
     document.body.classList.toggle("show-batch-list", batchListOnPhone);
     if (view !== "secrets") {
+      closeProject(true);
       stopSecretPolling();
       clearDevice();
       closeProfile();
@@ -3633,6 +3931,7 @@
     secretsRequest = null;
     secretsSnapshot = null;
     secretsData = null;
+    closeProject(true);
     profileSnapshot = null;
     profileJob = null;
     clearDevice();

@@ -379,6 +379,40 @@ main { flex: 1; min-height: 0; height: auto; grid-template-columns: minmax(300px
 .message-text { white-space: pre-wrap; }
 .status-text { margin: var(--sp-3) var(--sp-4); color: var(--fg-muted); }
 .error { color: var(--fg); border-left: 3px solid var(--s-esc); padding-left: var(--sp-2); }
+/* Project controls share Admin's existing form and navigation styles. */
+#project-panel { min-width: 0; overflow-wrap: anywhere; }
+#project-panel h4 { margin: 0; font-size: var(--t-md); }
+#project-body { margin-top: var(--sp-2); }
+#project-rows > div { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-3); }
+#project-rows > div + div { border-top: 1px solid var(--border); padding-top: var(--sp-3); margin-top: var(--sp-3); }
+#project-rows > div > div:first-child { flex: 1 1 260px; min-width: 0; }
+#project-rows strong { font-size: var(--t-md); }
+#project-panel .badge[data-tone="shadow"] { color: var(--link); background: var(--muted); }
+#project-panel .field { min-height: 44px; min-width: 0; }
+#project-panel .project-pair { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: var(--sp-3); }
+#project-panel .project-pair .field { width: 100%; margin-top: var(--sp-1); }
+#project-repo-fields, #project-drafts, #project-groups { display: grid; gap: var(--sp-2); min-width: 0; }
+#project-panel .profiles-actions .field { width: auto; max-width: 100%; flex: 1 1 200px; }
+#project-groups { max-height: min(36dvh, 320px); overflow: auto; padding: 3px; }
+#project-groups label, #project-settings label { display: flex; align-items: center; gap: var(--sp-2); min-height: 44px; cursor: pointer; }
+#project-groups label { padding: var(--sp-2) var(--sp-3); border: 1px solid var(--border-strong);
+  border-radius: var(--r); background: var(--card); flex-wrap: wrap; }
+#project-groups label:has(:checked) { border-color: var(--link); }
+#project-groups label:has(:disabled) { cursor: default; }
+#project-groups .badge { margin-inline-start: auto; }
+#project-settings fieldset { padding: 0; margin: 0; min-width: 0; border: none; column-gap: var(--sp-4); }
+#project-settings legend { font-weight: 600; padding: 0; }
+#project-panel :is([type=radio],[type=checkbox]) { width: 18px; height: 18px; margin: 0; accent-color: var(--link); flex: none; }
+#project-status[data-tone=error] { color: var(--fg-danger); }
+#project-status[data-tone=ok], #project-access { color: var(--accent); }
+#project-panel [hidden] { display: none; }
+@media (max-width: 640px) {
+  #project-panel .project-pair { grid-template-columns: minmax(0, 1fr); }
+  #project-panel .secret-editor, #project-settings fieldset { min-width: 0; }
+  #project-panel .secret-editor { grid-template-columns: minmax(0, 1fr); }
+  #project-panel .profiles-fields > div, #project-panel .profiles-fields .action-btn { flex: 1 1 100%; }
+}
+
 .action-btn {
   min-height: 36px; min-width: 44px; padding: 0 var(--sp-3); border: 1px solid var(--border);
   border-radius: var(--r); background: var(--muted); cursor: pointer;

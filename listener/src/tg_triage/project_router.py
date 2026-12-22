@@ -1,0 +1,236 @@
+"""Coordinate opt-in routes on the existing Telegram session's event loop."""
+
+import asyncio
+import logging
+import time
+from collections import deque
+
+from . import project_ipc
+from .project_worker import ProjectWorker, build_pipeline, project_config
+from .projects import ProjectError, ProjectRegistry, check_repository, group_ids
+from .store import Store
+
+LOG = logging.getLogger(__name__)
+
+
+class ProjectRouter:
+    def __init__(self, config, parent, client, events, react):
+        self.registry = ProjectRegistry(config)
+        self.config, self.parent, self.client = config, parent, client
+        self.events, self.react = events, react
+        self.server = None
+        self.workers = {}
+        self.switching = {}
+        self.groups = {}
+        self.scanned = None
+        self.lock = asyncio.Lock()
+        self.closing = False
+        self.subscribed = False
+        self.ready = asyncio.Event()
+        self.legacy = self.registry.legacy
+        if self.registry.broken or (config.telegram.listen_all_groups and self.legacy == set()):
+            # Never turn an unreadable routing policy back into wildcard writes.
+            LOG.error("Project registry unavailable or legacy scope changed")
+            self.registry.broken = True
+            if config.telegram.listen_all_groups:
+                self.legacy = self._history() | self.registry.recovery_groups()
+        self.reserved = {c for p in self.registry.state["projects"] for c in p["groups"]}
+
+    def _history(self):
+        store = self.parent.store
+        with store._lock:
+            return {row[0] for row in store.connection.execute("SELECT DISTINCT chat_id FROM messages")
+                    if row[0] < 0 and row[0] != self.config.telegram.ops_chat_id}
+
+    def is_legacy(self, chat_id):
+        if chat_id == self.config.telegram.ops_chat_id:
+            return True
+        return chat_id not in self.reserved and (self.legacy is None or chat_id in self.legacy)
+
+    def subscribe(self):
+        if not self.subscribed and self.reserved:
+            # Keep the original Telethon filter intact, including its catch-up behavior.
+            self.client.add_event_handler(self.receive, self.events.NewMessage())
+            self.subscribed = True
+
+    async def receive(self, event):
+        ops = event.chat_id == self.config.telegram.ops_chat_id
+        if not (event.chat_id in self.reserved or ops) or self.closing:
+            return
+        await self.ready.wait()
+        for row in self.registry.state["projects"]:
+            if ops or event.chat_id in row["groups"]:
+                if row["id"] in self.switching:
+                    self.switching[row["id"]].append(event)
+                else:
+                    await self._deliver(row["id"], event)
+
+    async def _deliver(self, key, event):
+        worker = self.workers.get(key)
+        if worker:
+            try:
+                await worker.receive(event)
+            except Exception as exc:
+                LOG.error("Project event failed exception=%s", type(exc).__name__)
+
+    async def start(self):
+        try:
+            if not self.registry.broken:
+                for row in self.registry.state["projects"]:
+                    if row["mode"] != "paused":
+                        try:
+                            self._activate(row, await self._prepare(row))
+                        except Exception as exc:
+                            LOG.error("Project unavailable exception=%s", type(exc).__name__)
+            self.server = await project_ipc.serve(self.config.db_path, self.command)
+        except Exception as exc:
+            LOG.error("Project Admin unavailable exception=%s", type(exc).__name__)
+        finally:
+            self.ready.set()
+
+    async def close(self):
+        self.closing = True
+        self.ready.set()
+        if self.server:
+            self.server.close()
+            await self.server.wait_closed()
+            project_ipc.socket_path(self.config.db_path).unlink(missing_ok=True)
+        if self.subscribed:
+            self.client.remove_event_handler(self.receive)
+        async with self.lock:
+            await asyncio.gather(*(worker.close() for worker in self.workers.values()), return_exceptions=True)
+            self.workers.clear()
+
+    async def _prepare(self, row):
+        if (not self.legacy or set(row["groups"]).intersection(self.legacy)
+                or self.config.telegram.ops_chat_id in row["groups"]
+                or self.config.gh_repo.casefold() == row["repo"].casefold()):
+            raise ProjectError("group_taken")
+        config = project_config(self.config, row, self.registry.path.parent)
+        pipeline = await asyncio.to_thread(build_pipeline, self.parent, config, row["id"])
+        return ProjectWorker(self.client, row, pipeline, self.react)
+
+    def _activate(self, row, worker):
+        self.workers[row["id"]] = worker
+        worker.start()
+
+    def _status(self):
+        rows = []
+        for row in self.registry.state["projects"]:
+            worker = self.workers.get(row["id"])
+            item = {k: row[k] for k in ("id", "repo", "name", "groups", "titles", "mode")}
+            item.update(custom=bool(row["token"]), running=bool(worker and worker.task and not worker.task.done()))
+            rows.append(item)
+        return dict(revision=self.registry.state["revision"], legacy_repo=self.config.gh_repo,
+                    legacy_groups=sorted(self.legacy or ()), wildcard=self.legacy is None,
+                    live_allowed=self.config.mode == "live", projects=rows)
+
+    async def _scan(self):
+        groups = {}
+        async with asyncio.timeout(30):
+            async for dialog in self.client.iter_dialogs():
+                if (dialog.is_group and type(dialog.id) is int and dialog.id < 0
+                        and dialog.id != self.config.telegram.ops_chat_id):
+                    groups[dialog.id] = str(dialog.title or dialog.id)[:128]
+                    if len(groups) > 1024:
+                        raise ProjectError("limit")
+        history = self._history()
+        self.groups, self.scanned = groups, time.monotonic()
+        return {"groups": [dict(id=c, title=t, locked=c in history or c in (self.legacy or ()))
+                           for c, t in groups.items()]}
+
+    def _drafts(self, row):
+        if not row or row["mode"] != "shadow":
+            raise ProjectError("shadow_only")
+        config = project_config(self.config, row, self.registry.path.parent)
+        store = Store(config.db_path, read_only=True)
+        try:
+            rows = store.connection.execute("""
+                SELECT chat_id, message_id, processed_at, type, title, summary FROM messages
+                WHERE decision = 'dry_run_issue' ORDER BY processed_at DESC LIMIT 25
+            """)
+            return {"drafts": [dict(item) for item in rows]}
+        finally:
+            store.close()
+
+    async def command(self, op, args):
+        if self.lock.locked() or self.closing:
+            raise ProjectError("busy")
+        async with self.lock:
+            if self.registry.broken:
+                raise ProjectError("invalid_state")
+            if op == "list":
+                return self._status()
+            if op == "scan":
+                return await self._scan()
+            if op == "drafts":
+                return await asyncio.to_thread(self._drafts, self.registry.find(args.get("id")))
+            if args.get("revision") != self.registry.state["revision"]:
+                raise ProjectError("stale")
+            recent = self.scanned is not None and time.monotonic() - self.scanned < 600
+            if op == "freeze":
+                ids = set(group_ids(args.get("groups")))
+                if self.legacy is not None or not recent or not ids.issubset(self.groups):
+                    raise ProjectError("invalid_groups")
+                # A previously handled group can never be removed by the discovery UI.
+                self.registry.persist(legacy=sorted(ids | self._history()))
+                self.legacy = self.registry.legacy
+                return self._status()
+            if op not in ("check", "save"):
+                raise ProjectError("bad_request")
+            repo, token, old = self.registry.resolve(args)
+            if op == "save" and old and args.get("mode") == "paused":
+                # Pausing must remain available even after credential expiry or a GitHub outage.
+                row = dict(old, mode="paused")
+            else:
+                repo_id = await asyncio.to_thread(check_repository, repo, token or self.config.gh_token)
+                if old and repo_id != old["id"]:
+                    raise ProjectError("repo_mismatch")
+                if op == "check":
+                    return {"readable": True, "issues": True}
+                row = self.registry.project(args, self.groups if recent else {}, self._history(), repo_id)
+            await self._install(row)
+            return self._status()
+
+    async def _install(self, row):
+        # Telegram emits sequential updates. Buffer only the affected project while its
+        # consumer is replaced, including rollback. Never block unrelated source groups.
+        key = row["id"]
+        buffered = self.switching[key] = deque()
+        try:
+            await self._replace(row)
+        finally:
+            try:
+                while buffered:
+                    await self._deliver(key, buffered.popleft())
+            finally:
+                del self.switching[key]
+
+    async def _replace(self, row):
+        old = self.workers.get(row["id"])
+        if old:
+            if not await old.idle():
+                raise ProjectError("busy")
+            await old.close()
+            del self.workers[row["id"]]
+        worker = None
+        try:
+            if row["mode"] != "paused":
+                worker = await self._prepare(row)
+                previous = self.registry.find(row["id"]) if old else None
+                if not previous or previous["generation"] != row["generation"]:
+                    row["since"] = worker.since = int(time.time()) + 1
+            self.registry.persist(project=row)
+        except Exception:
+            if worker:
+                await worker.close()
+            # The old mapping is still authoritative if persistence/preparation failed.
+            if old:
+                previous = self.registry.find(row["id"])
+                self._activate(previous, await self._prepare(previous))
+            raise
+        self.reserved.update(row["groups"])
+        self.subscribe()
+        if worker:
+            self._activate(row, worker)
+        LOG.info("Owner configured project id=%s mode=%s", row["id"], row["mode"])

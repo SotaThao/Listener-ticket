@@ -1034,6 +1034,7 @@ class AdminServer(ThreadingHTTPServer):
         self.telegram_session_path = telegram_session_path
         self.secret_client = secret_client
         self.secret_posts = threading.BoundedSemaphore(2)
+        self.project_posts = threading.BoundedSemaphore(2)
         self.streams = threading.BoundedSemaphore(4)
         super().__init__(address, _Handler)
         port = self.server_address[1]
@@ -1245,6 +1246,9 @@ class _Handler(BaseHTTPRequestHandler):
         if "?" in self.path:
             self._secret_error("bad_request")
             return
+        if name == "projects":
+            self._project_post(sid, suffix)
+            return
         if path == SECRET_PREFIX + "history" or path.startswith(SECRET_PREFIX + "jobs/"):
             self._secret_error("bad_method", status=405)
             return
@@ -1267,6 +1271,44 @@ class _Handler(BaseHTTPRequestHandler):
             self._admit_secret(sid, actor, ids[0], name, suffix or "set")
         finally:
             self.server.secret_posts.release()
+
+    def _project_post(self, sid, op):
+        from . import project_ipc
+
+        if op not in project_ipc.OPERATIONS:
+            self._secret_error("bad_request")
+            return
+        if not self.server.project_posts.acquire(blocking=False):
+            self._secret_error("busy", retry_after=1)
+            return
+        try:
+            args = self._read_secret_body(project_ipc.REQUEST_LIMIT - 128)
+            if args is None:
+                return
+            if op in ("save", "freeze"):
+                password = args.pop("confirm_password", None)
+                if not isinstance(password, str) or len(password.encode()) > MAX_CONFIRM_BYTES:
+                    self._secret_error("bad_request")
+                    return
+                correct, retry = self.server.sessions.reauthenticate(password.encode(), self.client_address[0])
+                del password
+                if retry:
+                    self._secret_error("locked", retry, status=429)
+                    return
+                if not correct:
+                    self._secret_error("reauth_failed", status=401)
+                    return
+            if not self.server.sessions.valid(sid):
+                self._secret_error("unauthorized", status=401)
+                return
+            payload = project_ipc.request(self.server.db_path, op, args)
+            self._json(409 if "error" in payload else 200, payload)
+        except (UnicodeError, secret_ipc.RemoteError):
+            self._secret_error("bad_request")
+        except OSError:
+            self._json(503, {"error": "unavailable"})
+        finally:
+            self.server.project_posts.release()
 
     def _read_secret_body(self, limit):
         content = self.headers.get_all("Content-Type", [])

@@ -227,6 +227,71 @@
           </table>
         </div>
       </section>
+      <section id="project-panel" class="profiles secrets-section" aria-labelledby="project-title">
+        <div class="secret-panel-heading">
+          <h3 id="project-title">Quản lý dự án</h3>
+          <div class="profiles-actions">
+            <button id="project-refresh" class="action-btn" type="button">Xem dự án</button>
+            <button id="project-add" class="action-btn" type="button">+ Thêm dự án</button>
+          </div>
+        </div>
+        <div id="project-body" class="card" hidden>
+          <div class="profiles-tools">
+            <div id="project-rows"></div>
+            <div id="project-drafts" class="secret-editor" tabindex="-1" hidden></div>
+            <form id="project-form" class="secret-editor" hidden method="post" autocomplete="off">
+              <div class="secret-panel-heading">
+                <h4 id="project-heading" tabindex="-1">Thêm dự án</h4>
+                <span id="project-ai" class="batch-note">Dùng tài khoản và model AI hiện tại</span>
+              </div>
+              <div id="project-repo-fields">
+                <div class="project-pair">
+                  <label>Repo GitHub<input id="project-repo" class="field" placeholder="owner/repo" maxlength="180" spellcheck="false"></label>
+                  <label>Tên hiển thị<input id="project-name" class="field" placeholder="Microbig" maxlength="80"></label>
+                </div>
+                <div class="profiles-actions">
+                  <select id="project-credential" class="field" aria-label="Token GitHub">
+                    <option value="default">Dùng token GitHub hiện tại</option>
+                    <option id="project-saved" value="saved" hidden>Dùng token riêng đã lưu</option>
+                    <option value="custom">Nhập token riêng</option>
+                  </select>
+                  <input id="project-token" class="field" type="password" aria-label="Token riêng" autocomplete="off" placeholder="Token riêng" maxlength="512" hidden>
+                  <button id="project-check" class="action-btn" type="button">Kiểm tra quyền</button>
+                </div>
+                <p id="project-access" class="batch-note" role="status" hidden></p>
+              </div>
+              <div class="secret-panel-heading">
+                <div>
+                  <strong>Nhóm Telegram</strong>
+                  <p id="project-guide" class="batch-note"></p>
+                </div>
+                <button id="project-scan" class="action-btn" type="button">Quét nhóm Telegram</button>
+              </div>
+              <div id="project-groups" role="group" aria-label="Chọn nhóm Telegram"></div>
+              <div id="project-settings">
+                <fieldset class="profiles-actions">
+                  <legend>Chế độ</legend>
+                  <label><input type="radio" name="project-mode" value="paused"> Tạm dừng</label>
+                  <label><input type="radio" name="project-mode" value="shadow" checked> Thử nghiệm</label>
+                  <label><input id="project-live" type="radio" name="project-mode" value="live"> Ghi ticket thật</label>
+                </fieldset>
+                <p id="project-effect" class="batch-note"></p>
+                <label id="project-warning" hidden><input id="project-confirm-live" type="checkbox"> <span id="project-confirm-label"></span></label>
+              </div>
+              <div class="profiles-fields">
+                <div><label for="project-password">Mật khẩu Admin</label>
+                  <input id="project-password" class="field" type="password" autocomplete="off" placeholder="Nhập lại mật khẩu" required>
+                </div>
+                <div class="profiles-actions">
+                  <button id="project-save" type="submit" class="action-btn secret-primary">Lưu thử nghiệm</button>
+                  <button id="project-cancel" type="button" class="action-btn">Hủy</button>
+                </div>
+              </div>
+            </form>
+          </div>
+        </div>
+        <p id="project-status" role="status" tabindex="-1" hidden></p>
+      </section>
       <div id="secrets-workflow-models"></div>
       <div id="secrets-code-repro"></div>
       <section class="secrets-section" aria-labelledby="secrets-keys-title">

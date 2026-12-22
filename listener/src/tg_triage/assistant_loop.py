@@ -1,11 +1,12 @@
 """In-memory assistant scheduling policy; callers provide clocks and perform I/O.
 
-Use monotonic seconds for scheduling and Unix seconds for DailyCap. These helpers
-are deliberately single-owner: the caller serializes turns and persists state.
+Use monotonic seconds for scheduling and Unix seconds for DailyCap. Queues and
+turns stay single-owner. Admission counters are shared by project workers.
 """
 from collections import deque
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from threading import Lock
 from types import MappingProxyType
 
 
@@ -113,15 +114,17 @@ class RateLimiter:
         self._limit = max_per_minute
         self._clock = clock
         self._calls = deque()
+        self._lock = Lock()
 
     def try_acquire(self) -> bool:
-        now = self._clock()
-        while self._calls and self._calls[0] <= now - 60:
-            self._calls.popleft()
-        if len(self._calls) >= self._limit:
-            return False
-        self._calls.append(now)
-        return True
+        with self._lock:
+            now = self._clock()
+            while self._calls and self._calls[0] <= now - 60:
+                self._calls.popleft()
+            if len(self._calls) >= self._limit:
+                return False
+            self._calls.append(now)
+            return True
 
 
 @dataclass
@@ -270,7 +273,7 @@ class DailyCap:
     """Count admitted model calls by local day using a Unix-seconds clock.
 
     ``try_acquire`` (also named ``allow``) checks and consumes one call atomically
-    within the caller's serialized loop. Zero disables enforcement, not counting.
+    across workers. Zero disables enforcement, not counting.
     """
 
     def __init__(self, limit=0, *, clock, tz_offset_hours=7):
@@ -281,20 +284,23 @@ class DailyCap:
         self._offset_s = tz_offset_hours * 3600
         self._day = None
         self._calls = 0
+        self._lock = Lock()
 
     def try_acquire(self) -> bool:
-        day = (self._clock() + self._offset_s) // 86400
-        if day != self._day:
-            self._day = day
-            self._calls = 0
-        if self._limit and self._calls >= self._limit:
-            return False
-        self._calls += 1
-        return True
+        with self._lock:
+            day = (self._clock() + self._offset_s) // 86400
+            if day != self._day:
+                self._day = day
+                self._calls = 0
+            if self._limit and self._calls >= self._limit:
+                return False
+            self._calls += 1
+            return True
 
     allow = try_acquire
 
     def has_room(self) -> bool:
         """Would `try_acquire` succeed now? Reads only: the call is counted later, when it is really made."""
-        day = (self._clock() + self._offset_s) // 86400
-        return not self._limit or day != self._day or self._calls < self._limit
+        with self._lock:
+            day = (self._clock() + self._offset_s) // 86400
+            return not self._limit or day != self._day or self._calls < self._limit
