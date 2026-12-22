@@ -400,6 +400,10 @@ main { flex: 1; min-height: 0; height: auto; grid-template-columns: minmax(300px
 #project-groups label:has(:checked) { border-color: var(--link); }
 #project-groups label:has(:disabled) { cursor: default; }
 #project-groups .badge { margin-inline-start: auto; }
+#project-settings { min-width: 0; }
+#project-ops-field { margin-bottom: var(--sp-3); }
+#project-panel #project-ops { display: block; width: 100%; margin-top: var(--sp-1); text-overflow: ellipsis; }
+#project-panel #project-ops-field label { display: block; min-height: 0; }
 #project-settings fieldset { padding: 0; margin: 0; min-width: 0; border: none; column-gap: var(--sp-4); }
 #project-settings legend { font-weight: 600; padding: 0; }
 #project-panel :is([type=radio],[type=checkbox]) { width: 18px; height: 18px; margin: 0; accent-color: var(--link); flex: none; }

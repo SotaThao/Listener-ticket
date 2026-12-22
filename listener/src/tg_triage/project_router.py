@@ -7,7 +7,7 @@ from collections import deque
 
 from . import project_ipc
 from .project_worker import ProjectWorker, build_pipeline, project_config
-from .projects import ProjectError, ProjectRegistry, check_repository, group_ids
+from .projects import ProjectError, ProjectRegistry, check_repository, group_ids, project_chats
 from .store import Store
 
 LOG = logging.getLogger(__name__)
@@ -33,14 +33,46 @@ class ProjectRouter:
             LOG.error("Project registry unavailable or legacy scope changed")
             self.registry.broken = True
             if config.telegram.listen_all_groups:
-                self.legacy = self._history() | self.registry.recovery_groups()
-        self.reserved = {c for p in self.registry.state["projects"] for c in p["groups"]}
+                # History includes completed conversations transferred out of this scope.
+                recovery = self.registry.recovery_groups()
+                self.legacy = recovery & self.legacy if self.legacy else recovery
+        self.reserved = {c for p in self.registry.state["projects"] for c in project_chats(p)}
 
     def _history(self):
         store = self.parent.store
         with store._lock:
             return {row[0] for row in store.connection.execute("SELECT DISTINCT chat_id FROM messages")
                     if row[0] < 0 and row[0] != self.config.telegram.ops_chat_id}
+
+    def _transferable(self):
+        """Only a frozen wildcard scope can release an idle, ticket-free group."""
+        if not self.config.telegram.listen_all_groups or not self.legacy or len(self.legacy) < 2:
+            return set()
+        eligible = self.legacy - self.reserved - set(self.config.telegram.chat_ids)
+        eligible.discard(self.config.telegram.ops_chat_id)
+        store = self.parent.store
+        with store._lock:
+            db = store.connection
+            tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            for query in (
+                """SELECT DISTINCT chat_id FROM messages WHERE decision NOT IN ('chat','noise')
+                   OR github_called_at IS NOT NULL OR issue_number IS NOT NULL OR issue_url IS NOT NULL""",
+                "SELECT DISTINCT chat_id FROM collection_batches WHERE status != 'finished'",
+            ):
+                eligible.difference_update(r[0] for r in db.execute(query))
+            for table in ("cases", "groups"):
+                eligible.difference_update(r[0] for r in db.execute(f"""
+                    SELECT DISTINCT chat_id FROM {table} WHERE closed_at IS NULL
+                    OR status NOT IN ('chat','noise') OR decision IS NULL OR decision != status
+                    OR github_called_at IS NOT NULL OR issue_number IS NOT NULL OR issue_url IS NOT NULL
+                """))
+            if "rules_topics" in tables:
+                eligible.difference_update(r[0] for r in db.execute(
+                    "SELECT DISTINCT source_chat_id FROM rules_topics WHERE status != 'CLOSED'"))
+            if "rules_creation_intents" in tables:
+                eligible.difference_update(r[0] for r in db.execute(
+                    "SELECT DISTINCT source_chat_id FROM rules_creation_intents"))
+        return eligible
 
     def is_legacy(self, chat_id):
         if chat_id == self.config.telegram.ops_chat_id:
@@ -59,7 +91,8 @@ class ProjectRouter:
             return
         await self.ready.wait()
         for row in self.registry.state["projects"]:
-            if ops or event.chat_id in row["groups"]:
+            destination = row.get("ops_chat_id") or self.config.telegram.ops_chat_id
+            if event.chat_id == destination or event.chat_id in row["groups"]:
                 if row["id"] in self.switching:
                     self.switching[row["id"]].append(event)
                 else:
@@ -101,9 +134,10 @@ class ProjectRouter:
             await asyncio.gather(*(worker.close() for worker in self.workers.values()), return_exceptions=True)
             self.workers.clear()
 
-    async def _prepare(self, row):
-        if (not self.legacy or set(row["groups"]).intersection(self.legacy)
-                or self.config.telegram.ops_chat_id in row["groups"]
+    async def _prepare(self, row, *, transferring=frozenset()):
+        chats = project_chats(row)
+        if (not self.legacy or chats.intersection(self.legacy) != transferring
+                or self.config.telegram.ops_chat_id in chats
                 or self.config.gh_repo.casefold() == row["repo"].casefold()):
             raise ProjectError("group_taken")
         config = project_config(self.config, row, self.registry.path.parent)
@@ -119,6 +153,7 @@ class ProjectRouter:
         for row in self.registry.state["projects"]:
             worker = self.workers.get(row["id"])
             item = {k: row[k] for k in ("id", "repo", "name", "groups", "titles", "mode")}
+            item.update(ops_chat_id=row.get("ops_chat_id"), ops_title=row.get("ops_title", ""))
             item.update(custom=bool(row["token"]), running=bool(worker and worker.task and not worker.task.done()))
             rows.append(item)
         return dict(revision=self.registry.state["revision"], legacy_repo=self.config.gh_repo,
@@ -135,8 +170,10 @@ class ProjectRouter:
                     if len(groups) > 1024:
                         raise ProjectError("limit")
         history = self._history()
+        transferable = self._transferable()
         self.groups, self.scanned = groups, time.monotonic()
-        return {"groups": [dict(id=c, title=t, locked=c in history or c in (self.legacy or ()))
+        return {"groups": [dict(id=c, title=t, locked=c in history or c in (self.legacy or ()),
+                                transferable=c in transferable)
                            for c, t in groups.items()]}
 
     def _drafts(self, row):
@@ -188,7 +225,9 @@ class ProjectRouter:
                     raise ProjectError("repo_mismatch")
                 if op == "check":
                     return {"readable": True, "issues": True}
-                row = self.registry.project(args, self.groups if recent else {}, self._history(), repo_id)
+                recent = self.scanned is not None and time.monotonic() - self.scanned < 600
+                row = self.registry.project(args, self.groups if recent else {}, self._history(), repo_id,
+                                            self._transferable() if not old else set())
             await self._install(row)
             return self._status()
 
@@ -207,6 +246,8 @@ class ProjectRouter:
                 del self.switching[key]
 
     async def _replace(self, row):
+        chats = project_chats(row)
+        moved = chats.intersection(self.legacy or ())
         old = self.workers.get(row["id"])
         if old:
             if not await old.idle():
@@ -216,11 +257,19 @@ class ProjectRouter:
         worker = None
         try:
             if row["mode"] != "paused":
-                worker = await self._prepare(row)
+                worker = await self._prepare(row, transferring=moved) if moved else await self._prepare(row)
                 previous = self.registry.find(row["id"]) if old else None
                 if not previous or previous["generation"] != row["generation"]:
                     row["since"] = worker.since = int(time.time()) + 1
-            self.registry.persist(project=row)
+            # Telegram continued using the old routing while we prepared the worker.
+            # Recheck without yielding between the final eligibility check and cutover.
+            if moved:
+                if not moved <= self._transferable() or time.monotonic() - self.scanned >= 600:
+                    raise ProjectError("group_taken")
+                self.registry.persist(project=row, legacy=sorted(self.legacy - moved))
+                self.legacy = self.registry.legacy
+            else:
+                self.registry.persist(project=row)
         except Exception:
             if worker:
                 await worker.close()
@@ -229,7 +278,7 @@ class ProjectRouter:
                 previous = self.registry.find(row["id"])
                 self._activate(previous, await self._prepare(previous))
             raise
-        self.reserved.update(row["groups"])
+        self.reserved = {c for p in self.registry.state["projects"] for c in project_chats(p)}
         self.subscribe()
         if worker:
             self._activate(row, worker)

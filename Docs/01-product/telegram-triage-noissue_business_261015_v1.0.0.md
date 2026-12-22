@@ -1,6 +1,6 @@
 # Telegram triage — nguồn quy tắc nghiệp vụ duy nhất
 
-**Version**: v1.18.61 · **Updated**: 2026-12-22 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
+**Version**: v1.18.62 · **Updated**: 2026-12-22 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
 
 **Status**: Nguồn nghiệp vụ của code THINKING trong PR #43 theo yêu cầu user. Bản chuẩn hóa trước đó đối chiếu THINKPAD với baseline `9746ef2`; implementation mới thêm controller, journal SQLite và prompt gọn. Kết quả review/test/installed/deploy do controller báo bằng evidence riêng, không suy từ hash tài liệu. Không replay các tin cũ. Chỉ tạo ticket thật trong kiểm thử khi user đã yêu cầu rõ, như luồng đọc hai file và tạo ticket; không tự tạo việc giả.
 
@@ -421,7 +421,9 @@ Reply được chứng minh bằng sent notice cùng chat hoặc source member t
 
 1. Nếu đang nghe tất cả nhóm, **xác nhận nhóm cũ trước khi mời Listener vào nhóm mới**. Giữ các nhóm đang chạy. Những nhóm đã có lịch sử luôn được giữ. Sau khi xác nhận, Listener bỏ qua nhóm chưa được gán. Nếu đã cấu hình danh sách ID cụ thể, bước này không cần thiết.
 2. Thêm tài khoản Telegram đang chạy Listener vào nhóm dự án. Quét nhóm, đối chiếu ID rồi chọn nhóm. Ví dụ, tên `[Microbig] Feedback` gợi ý `PersonalProjectJob/microbig`. Liên kết chỉ có hiệu lực sau khi Owner nhập lại mật khẩu và lưu. Một repo có thể nhận nhiều nhóm. Mỗi nhóm thuộc tối đa một dự án. Nhóm xử lý chung không phải nguồn dự án. Đổi tên nhóm, nhắc repo khác trong tin nhắn hoặc lỗi token đều không chuyển đích.
-3. Lưu **Thử nghiệm** để xử lý tin mới và xem tối đa 25 bản nháp đủ điều kiện tạo ticket. Không ghi GitHub, gửi thông báo hoặc thả reaction trong chế độ này. **Ghi ticket thật** yêu cầu đã lưu thử nghiệm, Listener chạy live và Owner xác nhận lại repo. Khi đổi chế độ, hàng đợi và lịch sử xử lý mới tách khỏi phiên trước. Không phát lại tin cũ. **Tạm dừng** giữ liên kết và ngừng tiếp nhận tin của dự án. Để bật lại, lưu thử nghiệm trước.
+3. Khi **thêm dự án**, có thể chọn nhóm có nhãn **Chuyển từ luồng cũ** nếu trước đây Listener nghe tất cả nhóm và Owner đã chốt phạm vi. Chỉ chuyển nhóm không có ticket, lần gọi ghi GitHub hoặc việc còn chờ. Các cuộc trò chuyện đã kết thúc được giữ trong lịch sử cũ. Owner xác nhận riêng từng danh sách ID cần chuyển. Listener kiểm tra lại lúc lưu và giữ ít nhất một nhóm trong luồng cũ. Không chuyển nhóm cấu hình cố định hoặc đã gắn với dự án khác.
+4. **Nhóm Ops nhận phản hồi** mặc định dùng nhóm Ops hiện tại của Listener. Có thể quét và chọn một nhóm riêng cho dự án. Nhóm này nhận thông báo và câu hỏi của dự án. Chỉ câu trả lời đúng câu hỏi mới được xử lý. Nhóm Ops riêng không thể đồng thời làm nguồn tạo ticket. Nếu nhóm Ops cũng thuộc luồng cũ, hãy kiểm tra ID trong xác nhận chuyển nhóm. Khi dự án đang ghi thật, lưu **Thử nghiệm** trước khi đổi Ops.
+5. **Thử nghiệm** là lựa chọn mặc định. Admin hiển thị tối đa 25 bản nháp đủ điều kiện tạo ticket. Listener không ghi GitHub, gửi thông báo hoặc thả reaction khi thử nghiệm. Nếu Listener chạy live, Owner có thể chọn **Ghi ticket thật** ngay khi tạo dự án, kiểm tra repo và nhóm Ops, xác nhận ghi rồi nhập lại mật khẩu Admin. Chỉ xử lý tin mới sau khi lưu. Khi đổi chế độ, hàng đợi và lịch sử xử lý tách khỏi phiên trước. **Tạm dừng** giữ liên kết và ngừng tiếp nhận tin. Để bật lại hoặc thêm nhóm nguồn vào dự án có sẵn, lưu thử nghiệm trước khi bật ghi thật.
 
 Mỗi dự án có cơ sở dữ liệu riêng, dùng chung tài khoản, model và giới hạn gọi AI. Quy tắc tạo và bổ sung ticket tiếp tục áp dụng trong phạm vi repo đã xác nhận. Trước khi ghi, Listener đối chiếu cả tên và ID repo GitHub. Dự án mới không kế thừa quyền đăng tệp gốc, Code Repro hoặc GĐ2 của dự án cũ. Không tự chuyển tin sang repo mặc định khi dự án lỗi.
 
@@ -4686,6 +4688,7 @@ flowchart TD
 | Version | Ngày giờ (Asia/Saigon) | Tác giả | Thay đổi |
 |---|---|---|---|
 | v1.18.61 | 2026-12-22 | AlexChu | TG-17. Liên kết nhóm Telegram với repo trong Admin, thử nghiệm bằng bản nháp và xác nhận trước khi ghi ticket thật. |
+| v1.18.62 | 2026-12-22 | AlexChu | TG-17. Chuyển nhóm đủ điều kiện, chọn Ops riêng và cho phép xác nhận ghi ticket thật ngay khi tạo dự án. |
 | v1.18.60 | 2026-12-21 | AlexChu | Quản lý tài khoản Codex từ CLI và Admin, xác minh bằng mã thiết bị và chuyển thủ công dưới khóa phiên. |
 | v1.18.59 | 2026-12-18 22:59 | AlexChu | TG-34. Assistant chọn thao tác qua Playwright MCP. Quyền xem màn hình khi dự phòng và cách chọn ảnh đối chứng. |
 | v1.18.58 | 2026-12-18 21:01 | AlexChu | TG-34. Assistant trao đổi trực tiếp với Playwright. Tách quyền thao tác khỏi quyền lưu bằng chứng và công bố. Khi mất kết nối trước kết luận, giữ trạng thái chưa xác minh. |
