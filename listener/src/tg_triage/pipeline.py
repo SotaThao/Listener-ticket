@@ -296,6 +296,7 @@ class Pipeline:
         self.notice_sender = notice_sender
         self.notice_editor = notice_editor
         self.rules_snapshot = rules_snapshot
+        self.assistant_pack = assistant_pack
         self.rules_pending = None
         self.bug_live = bug_live
         if bug_live is not None:

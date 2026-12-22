@@ -1049,8 +1049,16 @@ async def run(config, pipeline):
     stop = asyncio.Event()
     cleanup_signals = lambda: None
     arbiter = None
+    projects = None
+    if (getattr(pipeline, "config", None) is config and getattr(pipeline, "bug_live", None) is None
+            and getattr(pipeline, "bug_trial", None) is None and getattr(pipeline, "editor", None) is None
+            and config.db_path != ":memory:"):
+        from .project_router import ProjectRouter
+        projects = ProjectRouter(config, pipeline, client, events, react)
 
     async def handler(event):
+        if projects is not None and not projects.is_legacy(event.chat_id):
+            return
         canary = getattr(pipeline, "bug_live", None)
         if canary is not None and not canary.accepts(event.chat_id, getattr(event, "sender_id", None), event.date):
             return
@@ -1085,6 +1093,8 @@ async def run(config, pipeline):
     try:
         cleanup_signals = install_signal_handlers(stop)
         for message in pipeline.store.queued_messages():
+            if projects is not None and not projects.is_legacy(message.chat_id):
+                continue
             pending = getattr(pipeline, 'rules_pending', None)
             is_ops = pending is not None and message.chat_id == config.telegram.ops_chat_id
             if (is_ops and pending.is_bound_ops_reply(message.chat_id, message.message_id) or
@@ -1097,6 +1107,8 @@ async def run(config, pipeline):
         builder = (events.NewMessage() if config.telegram.listen_all_groups
                    else events.NewMessage(chats=subscribed))
         client.add_event_handler(handler, builder)
+        if projects is not None:
+            projects.subscribe()
         stopper = asyncio.create_task(stop.wait())
         startup = asyncio.create_task(initialize())
         tasks = [stopper, startup]
@@ -1106,6 +1118,8 @@ async def run(config, pipeline):
             await asyncio.gather(startup, return_exceptions=True)
             return
         startup.result()
+        if projects is not None:
+            await projects.start()
         attach_downloader = getattr(pipeline, "set_media_downloader", None)
         if attach_downloader is not None:
             attach_downloader(make_media_downloader(client, asyncio.get_running_loop()))
@@ -1160,6 +1174,8 @@ async def run(config, pipeline):
             if notice_task is not None:
                 notice_task.cancel()
                 await asyncio.gather(notice_task, return_exceptions=True)
+            if projects is not None:
+                effect_tasks.append(asyncio.create_task(projects.close()))
             if repro is None and not effect_tasks:
                 await graceful_shutdown(client, worker_task)
             else:

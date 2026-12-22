@@ -1,6 +1,6 @@
 # Telegram triage — nguồn quy tắc nghiệp vụ duy nhất
 
-**Version**: v1.18.60 · **Updated**: 2026-12-21 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
+**Version**: v1.18.61 · **Updated**: 2026-12-22 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
 
 **Status**: Nguồn nghiệp vụ của code THINKING trong PR #43 theo yêu cầu user. Bản chuẩn hóa trước đó đối chiếu THINKPAD với baseline `9746ef2`; implementation mới thêm controller, journal SQLite và prompt gọn. Kết quả review/test/installed/deploy do controller báo bằng evidence riêng, không suy từ hash tài liệu. Không replay các tin cũ. Chỉ tạo ticket thật trong kiểm thử khi user đã yêu cầu rõ, như luồng đọc hai file và tạo ticket; không tự tạo việc giả.
 
@@ -416,6 +416,14 @@ Reply được chứng minh bằng sent notice cùng chat hoặc source member t
 `context_pending` không cấp quyền conversational followup. Chỉ exact pending source/no-issue + notice đã sent cùng chat được nhận diện để **fresh intake**, bypass aggregate vào case cũ; không chọn repo/issue từ notice hoặc source ngoại lai. Unknown/failed/foreign notice và positive ticket ack vẫn theo route cũ. Ingress dedup và original pending row/group vẫn được giữ nguyên.
 
 ### TG-17 — Chứng minh repository
+
+**Liên kết dự án trong Admin.** Khi chưa cấu hình thêm dự án, Listener giữ nguyên repo và phạm vi nhóm đã cấu hình. Trong **Key & cấu hình → Quản lý dự án**, Owner có thể thêm repo bằng địa chỉ GitHub hoặc `owner/repo`, dùng token hiện tại hoặc token riêng. Kiểm tra quyền chỉ đọc thông tin repo và Issues. Token phải có quyền ghi Issues để ghi thật. Không dùng lệnh tạo ticket để thử quyền.
+
+1. Nếu đang nghe tất cả nhóm, **xác nhận nhóm cũ trước khi mời Listener vào nhóm mới**. Giữ các nhóm đang chạy. Những nhóm đã có lịch sử luôn được giữ. Sau khi xác nhận, Listener bỏ qua nhóm chưa được gán. Nếu đã cấu hình danh sách ID cụ thể, bước này không cần thiết.
+2. Thêm tài khoản Telegram đang chạy Listener vào nhóm dự án. Quét nhóm, đối chiếu ID rồi chọn nhóm. Ví dụ, tên `[Microbig] Feedback` gợi ý `PersonalProjectJob/microbig`. Liên kết chỉ có hiệu lực sau khi Owner nhập lại mật khẩu và lưu. Một repo có thể nhận nhiều nhóm. Mỗi nhóm thuộc tối đa một dự án. Nhóm xử lý chung không phải nguồn dự án. Đổi tên nhóm, nhắc repo khác trong tin nhắn hoặc lỗi token đều không chuyển đích.
+3. Lưu **Thử nghiệm** để xử lý tin mới và xem tối đa 25 bản nháp đủ điều kiện tạo ticket. Không ghi GitHub, gửi thông báo hoặc thả reaction trong chế độ này. **Ghi ticket thật** yêu cầu đã lưu thử nghiệm, Listener chạy live và Owner xác nhận lại repo. Khi đổi chế độ, hàng đợi và lịch sử xử lý mới tách khỏi phiên trước. Không phát lại tin cũ. **Tạm dừng** giữ liên kết và ngừng tiếp nhận tin của dự án. Để bật lại, lưu thử nghiệm trước.
+
+Mỗi dự án có cơ sở dữ liệu riêng, dùng chung tài khoản, model và giới hạn gọi AI. Quy tắc tạo và bổ sung ticket tiếp tục áp dụng trong phạm vi repo đã xác nhận. Trước khi ghi, Listener đối chiếu cả tên và ID repo GitHub. Dự án mới không kế thừa quyền đăng tệp gốc, Code Repro hoặc GĐ2 của dự án cũ. Không tự chuyển tin sang repo mặc định khi dự án lỗi.
 
 Trước model và trước resume write, issue URL gốc phải canonical khớp repo cấu hình và issue number lưu tin cậy. Thiếu/mismatch thì hỏi Owner, không write/đoán link. Chấp nhận khác hoa thường cùng repo; query/URL giả không hợp lệ.
 
@@ -4396,11 +4404,11 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/pyproject.toml": "069a6e8352b5046daf54aebc841ecf576a9d967c97bce88e650eb791b398bb96",
     "listener/src/tg_triage/__init__.py": "a0d704101dd43989f394a4c0ca7d54624c9e13eec981f932e47b3b0106cff595",
     "listener/src/tg_triage/__main__.py": "ecc361b7a8ea7c26e633045478501944dde0a969365fd811a13b383f47cce900",
-    "listener/src/tg_triage/admin.py": "e379462c993813ac59ae9212db98279eea2565b4f787c73b986ff15679b7b051",
+    "listener/src/tg_triage/admin.py": "e3882c6695a85521327fbf08d8523a00275dfac86f06ea76809491bc285adc03",
     "listener/src/tg_triage/admin_journey.py": "d6b60bb241a86abe8b315caa0e8a99bb0df04f1b62556a06c50977f71344784c",
-    "listener/src/tg_triage/admin_static/app.css": "b18e56b8e1bd4bcd2157435854c7a135e5720ade53c4a1705c3abc0bc838d57f",
-    "listener/src/tg_triage/admin_static/app.js": "ddab8ee8e503928ba08b1c30d19fb4ffdef4d9512683497b5ecb8b9af88a0873",
-    "listener/src/tg_triage/admin_static/index.html": "64b702662360815d47be3703589a446466c508b49a6660c14bec5f64b650fd0e",
+    "listener/src/tg_triage/admin_static/app.css": "1be48d42dfd5c8ff14e46cda73de9ebedcd18af0f5fa5d3cb8e4d9edf6bb2511",
+    "listener/src/tg_triage/admin_static/app.js": "981fdef0257e2e09094caa0d24e936f7854915e3d36d45962e54bda13e8cf423",
+    "listener/src/tg_triage/admin_static/index.html": "61648d96107953f936feacacd681cbc1148716a04934783cc9b3202fe718edd7",
     "listener/src/tg_triage/analysis_choices.py": "596f09a18aef815a1ec8e8a8af79535d55a32ddbe9bd6bffea3b0cbde0aadda1",
     "listener/src/tg_triage/analysis_task.py": "f91cf1e28732c6a585eca133000065bb9c21fecb50354046ea02c791ed3def3c",
     "listener/src/tg_triage/app_server_quota.py": "2554f71e892df1d68bf7696fcdc78b7ce1072f5291ac810bc46fa6fbeebd7e51",
@@ -4412,7 +4420,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/assistant_extractor.py": "4692c9c523a21c3b794a788cb3c051df0da031e2d4b7bb7432d25cf5283f3589",
     "listener/src/tg_triage/assistant_github.py": "9f1e25a83d12229360d6cd5e8f6c7ad50d8647df83367dc21416de7a9972ec35",
     "listener/src/tg_triage/assistant_local.py": "22f26dd82957fac5caa664138ea8d8ad137e0ec5d7f953321b63c0e28cb285ca",
-    "listener/src/tg_triage/assistant_loop.py": "784389902c0e54343168b2e0669653b23f7331ceb608ffa8c2188e6ee8b92b82",
+    "listener/src/tg_triage/assistant_loop.py": "8225f43afb9213cf9bf330d3cea56dc14b11478424acd29ddb77b2e70a213f1e",
     "listener/src/tg_triage/assistant_pack.py": "8e3267b3ced47e676312666d95ac4059c17a3664b29a8f8e5ade66cfbe43ea67",
     "listener/src/tg_triage/assistant_tools.py": "39694cc7aa3d53db9ef1209dc26928fc4084c1bb23338f2336f63425593001b5",
     "listener/src/tg_triage/attachments.py": "403d31a0b25963aa35f49ff193344f4f370b392ad717d8587156025e0899770c",
@@ -4486,7 +4494,11 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/models.py": "4f5eccde0c4b989e7ae8fac637a3a1ee29c38b523c6b289c32a592b6dd672f79",
     "listener/src/tg_triage/offline_snapshot.py": "07589cfcb814048842bce602aeb5d1bd5e48705bd8ad1bafa0c79fb653b2909e",
     "listener/src/tg_triage/pacing.py": "148d4c11cf025a4714a5bd5f3eaf0910f08eecdabe1398758ae87fb378811d01",
-    "listener/src/tg_triage/pipeline.py": "80682fc20ad1a9acdfe83812e9aeb9e3d2b63d20a99f6330f177ce9408871802",
+    "listener/src/tg_triage/pipeline.py": "c7f364aceaf77cb4fc32482ef55e12c561370a2ad760e2ffb05dfbeb86cd003b",
+    "listener/src/tg_triage/project_ipc.py": "bc9d0f8bee03a9e34a491183b79ac808efaee968c0e475fdb66966f304f674d3",
+    "listener/src/tg_triage/project_router.py": "f597ab860d0bd207c253c6082179d04726098e659a018a78ff48ea4ac59aa486",
+    "listener/src/tg_triage/project_worker.py": "be73a3108308130bce888f6aafa84878ec04fa274e094fb7f1a90b43288b9250",
+    "listener/src/tg_triage/projects.py": "121657f8297d6dadedb8b217bf5514bf39cd48c218c7ed9905c0ee46a099eb6b",
     "listener/src/tg_triage/provider.py": "9e019d81ed79efc09d7206771ed56559a10f2d4b4b91c5a99ac4b470ca6f0f57",
     "listener/src/tg_triage/published_evidence.py": "a2ddddddf708b18cc6540598e9f8ec868d643505382a52c91b4e09669a170e9c",
     "listener/src/tg_triage/reactions.py": "eb5e1f13db0127412239cdc0275bc4ffbc90f287eb87c060124328a0dcc53e71",
@@ -4518,7 +4530,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/secretd.py": "0c61073a0d52465fedf329e48431e5736703c96c331fd3aaf28d2fc3ee906dfc",
     "listener/src/tg_triage/secrets_store.py": "8d84d12d8da2aa8eecc1fced70f8c86f49d314f42af43407dd154bd56566cfd8",
     "listener/src/tg_triage/store.py": "ce9a228232a30262c6af3351ee2cad35dfa0112e973d11173162ee7280de1547",
-    "listener/src/tg_triage/telegram_io.py": "7c7f9582e9743ea8943ca3ee466c915ed43a4d44ae73b57dc55016bfe38ea885",
+    "listener/src/tg_triage/telegram_io.py": "9d0a888b3f39e82e94c1eb705c01d2a320c554b869c764c083569315c9c8152e",
     "listener/src/tg_triage/thinking.py": "2b6b77fc94412144a68f7410b9ff594818d34dc0d6f3720ae93dede7970aa418",
     "listener/src/tg_triage/thinking_transport.py": "265710b6c25984f992b020ff25db4c5208f9829fb21f126ed27f650607f1ef98",
     "listener/src/tg_triage/ticket_status.py": "6ca9ee02dcfd523df6e778247e4ed1bdac82ccc9233c9aacf0dad7cdcfe2d4bb",
@@ -4630,7 +4642,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/rules/readiness.md": "ed17d39ed8b7d21f3fd0a652dbd74d82a3d38757503f1501be75b60b6ef06e8c",
     "listener/rules/examples.md": "29a7645b677ad3ca80e55f9df9ea1013cf6ecf94da1be5a00edff2706d1ecaee"
   },
-  "runtime_fingerprint": "fcb5c4a5eda867222f3f41a2e49709bb86324f82750777d1841cb491cc728951"
+  "runtime_fingerprint": "f0875a1cd3cbdbafbd2f4d4ed6617cce02ac6fdaf9eae6e76d4c921a14517576"
 }
 ```
 
@@ -4673,6 +4685,7 @@ flowchart TD
 
 | Version | Ngày giờ (Asia/Saigon) | Tác giả | Thay đổi |
 |---|---|---|---|
+| v1.18.61 | 2026-12-22 | AlexChu | TG-17. Liên kết nhóm Telegram với repo trong Admin, thử nghiệm bằng bản nháp và xác nhận trước khi ghi ticket thật. |
 | v1.18.60 | 2026-12-21 | AlexChu | Quản lý tài khoản Codex từ CLI và Admin, xác minh bằng mã thiết bị và chuyển thủ công dưới khóa phiên. |
 | v1.18.59 | 2026-12-18 22:59 | AlexChu | TG-34. Assistant chọn thao tác qua Playwright MCP. Quyền xem màn hình khi dự phòng và cách chọn ảnh đối chứng. |
 | v1.18.58 | 2026-12-18 21:01 | AlexChu | TG-34. Assistant trao đổi trực tiếp với Playwright. Tách quyền thao tác khỏi quyền lưu bằng chứng và công bố. Khi mất kết nối trước kết luận, giữ trạng thái chưa xác minh. |
