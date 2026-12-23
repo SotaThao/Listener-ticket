@@ -25,6 +25,7 @@
     <nav id="view-nav" class="view-nav" aria-label="Chế độ theo dõi" hidden>
       <a id="batch-view-link" href="#batches">Theo dõi batch</a>
       <a id="run-view-link" href="#runs">Nhật ký lượt</a>
+      <a id="agent-view-link" href="#agent-reports">Báo cáo Agent</a>
       <a id="secrets-view-link" href="#secrets">Key &amp; cấu hình</a>
     </nav>
     <nav id="filters" class="filters" aria-label="Lọc lượt" hidden>
@@ -54,6 +55,21 @@
       </form>
     </div>
   </section>
+
+  <main id="agent-dashboard" hidden>
+    <aside class="agent-sidebar" aria-labelledby="agent-title">
+      <h2 id="agent-title">Báo cáo Agent</h2>
+      <div class="agent-line"><span class="agent-note">Microbig-DEV</span>
+        <button type="button" class="action-btn" id="agent-refresh">Làm mới</button>
+      </div>
+      <p id="agent-status" role="status" class="agent-note"></p>
+      <ol id="agent-list"></ol>
+    </aside>
+    <section class="agent-detail" aria-label="Chi tiết báo cáo">
+      <button class="action-btn" id="agent-back" type="button">Danh sách ticket</button>
+      <div id="agent-body"></div>
+    </section>
+  </main>
 
   <main id="batch-dashboard" hidden>
     <aside class="batch-sidebar" aria-labelledby="batches-title">

@@ -1019,6 +1019,195 @@ def _public_workflow_models(value):
     return public
 
 
+# The independent worker accepts a bounded Owner decision for an exact report revision.
+_REPORTS = Path("/var/lib/microbig-review")
+_REPORT_REPO = "PersonalProjectJob/microbig"
+_REPORT_STATES = frozenset(("waiting-gd2", "running", "awaiting-approval", "retry", "held", "closed", "needs-human",
+                            "new", "executing", "rejected", "stale", "execution-failed", "review-ready"))
+
+
+_REPORT_GENERATION = "ac9e9f70348e4c04bd11cca287804e3b"
+_REPORT_ID = re.compile(r"[a-f0-9]{64}")
+_PATCH_LIMIT = 65536
+
+
+def _decision_enabled(directory, start):
+    folder = directory / "decisions"
+    if (start.get("generation") != _REPORT_GENERATION or start["floor"] < 33 or
+            folder.is_symlink() or not folder.is_dir()):
+        return False
+    meta = folder.stat()
+    return os.name != "posix" or (meta.st_uid == os.geteuid() and not meta.st_mode & 0o077)
+
+
+def _decision_actions(directory, data):
+    if data["state"] in ("stale", "execution-failed"):
+        return ["refresh"]
+    if data["state"] != "awaiting-approval":
+        return []
+    if not _REPORT_ID.fullmatch(data.get("ticket_digest", "")):
+        return ["refresh", "reject"]
+    if data["plan"].get("ui"):
+        try:
+            _report_preview(directory, data["number"], data.get("preview_sha", ""))
+        except (OSError, ValueError):
+            return ["refresh", "reject"]
+    return ["approve", "reject"]
+
+
+def _report_preview(directory, number, expected):
+    png = _report_file(directory, f"issue-{number}.png", 2 * 1024 * 1024)
+    if not png.startswith(b"\x89PNG\r\n\x1a\n") or (
+            expected is not None and hashlib.sha256(png).hexdigest() != expected):
+        raise ValueError("invalid preview")
+    return png
+
+
+def _save_decision(directory, number, revision, action, actor, now):
+    # The worker owns reports. Admin can only publish one immutable choice per report.
+    item = _agent_reports(directory, f"/api/agent-reports/{number}")
+    if not item or item.get("revision") != revision or action not in item.get("actions", ()):
+        raise FileExistsError("expired decision")
+    record = dict(number=number, revision=revision, action=action, actor=actor, at=int(now))
+    folder = directory / "decisions"
+    destination = folder / f"{number}-{revision}.json"
+    tmp = folder / (".pending-" + secrets.token_hex(16))
+    with tmp.open("xb") as stream:
+        try:
+            if os.name == "posix":
+                os.fchmod(stream.fileno(), 0o600)
+            stream.write(_json_bytes(record))
+            stream.flush()
+            os.fsync(stream.fileno())
+        except BaseException:
+            stream.close()
+            tmp.unlink(missing_ok=True)
+            raise
+    try:
+        # Atomic publish without replacing a simultaneous decision from another session.
+        os.link(tmp, destination)
+    finally:
+        tmp.unlink(missing_ok=True)
+    if os.name == "posix":
+        fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def _report_file(directory, name, limit):
+    path = directory / name
+    if directory.is_symlink() or path.is_symlink():
+        raise ValueError("invalid report path")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    with os.fdopen(os.open(path, flags), "rb") as stream:
+        meta = os.fstat(stream.fileno())
+        if not stat.S_ISREG(meta.st_mode) or meta.st_nlink != 1 or meta.st_size > limit:
+            raise ValueError("invalid report")
+        if os.name == "posix" and (meta.st_uid != os.geteuid() or meta.st_mode & 0o077):
+            raise ValueError("invalid report permissions")
+        return stream.read(limit)
+
+
+def _report(directory, number, full, enabled=False):
+    raw = _report_file(directory, f"issue-{number}.json", 131072)
+    data = json.loads(raw)
+    if not isinstance(data, dict) or data.get("number") != number or data.get("state") not in _REPORT_STATES:
+        raise ValueError("invalid report")
+    def text(value, limit=1200):
+        return value[:limit] if type(value) is str else ""
+    def texts(values):
+        return [text(v) for v in values[:12]] if type(values) is list else []
+    def sha(value):
+        return value if isinstance(value, str) and re.fullmatch("[0-9a-f]{40}", value) else ""
+    def integer(value):
+        return value if type(value) is int and 0 <= value <= 9999999999 else 0
+    view = dict(number=number, state=data["state"], title=text(data.get("title"), 240),
+                seen=integer(data.get("seen")), started=integer(data.get("started")),
+                completed=integer(data.get("completed")), gd2_state=text(data.get("gd2_state"), 20))
+    if enabled and data["state"] in ("awaiting-approval", "stale", "execution-failed"):
+        revision = hashlib.sha256(raw).hexdigest()
+        folder = directory / "decisions"
+        try:
+            decision = json.loads(_report_file(folder, f"{number}-{revision}.json", 1024))
+        except FileNotFoundError:
+            if full:
+                view.update(revision=revision, actions=_decision_actions(directory, data))
+        else:
+            if decision["number"] != number or decision["revision"] != revision:
+                raise ValueError("invalid decision")
+            view["state"] = {"approve": "queued", "reject": "rejected", "refresh": "refreshing"}[decision["action"]]
+            view["decided_at"] = integer(decision["at"])
+    if not full:
+        return view
+    view.update(main=sha(data.get("main")), gd2_sha=sha(data.get("gd2_sha")),
+                model=text(data.get("model"), 100), effort=text(data.get("effort"), 12),
+                issue_url=f"https://github.com/{_REPORT_REPO}/issues/{number}", tools=[],
+                attempts=integer(data.get("attempts")), next=integer(data.get("next")))
+    if "decision" in data:
+        view["decided_at"] = integer(data["decision"]["at"])
+    view["reason"] = text(data.get("reason"), 40)
+    view["analysis_calls"] = len(data.get("tools", [])[:12])
+    for event in data.get("tools", [])[:12] + data.get("execution_tools", [])[:17]:
+        if isinstance(event, dict) and event.get("tool") in ("read_ticket", "find_modules", "search_code",
+                "code_repro", "playwright", "finish", "list_guidance", "read_guidance", "codegraph",
+                "apply_patch", "git_apply_check", "verify_result"):
+            view["tools"].append(dict(tool=event["tool"], status=text(event.get("status"), 16),
+                                      path=text(event.get("path"), 250), ms=integer(event.get("ms")),
+                                      start=integer(event.get("start")), end=integer(event.get("end"))))
+    if data["state"] in ("awaiting-approval", "executing", "stale", "execution-failed", "review-ready", "rejected"):
+        plan = data["plan"]
+        findings = [dict(path=text(f.get("path"), 250), observation=text(f.get("observation")))
+                    for f in plan["findings"][:10] if isinstance(f, dict)]
+        view["plan"] = dict(summary=text(plan["summary"]), findings=findings, ui=plan.get("ui") is True,
+                            proposed=texts(plan["proposed"]), checks=texts(plan["checks"]),
+                            questions=texts(plan["questions"]), screen=text(plan.get("screen"), 120))
+        if plan.get("ui"):
+            view["preview_sha"] = data.get("preview_sha")
+        if data["state"] == "review-ready":
+            patch = _report_file(directory, f"issue-{number}.patch", _PATCH_LIMIT)
+            if not patch or hashlib.sha256(patch).hexdigest() != data["patch_sha"]:
+                raise ValueError("invalid patch")
+            view.update(patch=patch.decode("utf-8"), patch_sha=data["patch_sha"],
+                        changed=texts(data["changed"]))
+    return view
+
+
+def _agent_reports(directory, path):
+    match = re.fullmatch(r"/api/agent-reports(?:/([1-9][0-9]{0,9})(/preview\.png|/changes\.patch)?)?", path)
+    if not match:
+        return None
+    if not (directory / "start.json").exists():
+        return {"configured": False, "items": []} if not match[1] else None
+    start = json.loads(_report_file(directory, "start.json", 4096))
+    if (start["repo"], start["group"]) != (1498903305, -1005964032909) or type(start["floor"]) is not int:
+        raise ValueError("wrong project")
+    enabled = _decision_enabled(directory, start)
+    if not match[1]:
+        numbers = sorted((int(m[1]) for p in directory.glob("issue-*.json")
+                          if (m := re.fullmatch(r"issue-([1-9][0-9]{0,9})\.json", p.name))
+                          and int(m[1]) > start["floor"]), reverse=True)
+        items = []
+        for number in numbers[:100]:
+            try:
+                items.append(_report(directory, number, False, enabled))
+            except (OSError, ValueError, KeyError, TypeError, RecursionError):
+                items.append(dict(number=number, state="invalid", title=""))
+        return {"configured": True, "items": items}
+    number = int(match[1])
+    if number <= start["floor"]:
+        return None
+    item = _report(directory, number, True, enabled)
+    if not match[2]:
+        return item
+    if match[2] == "/changes.patch":
+        return item["patch"].encode() if item.get("patch") else None
+    if item.get("plan", {}).get("ui") is not True:
+        return None
+    return _report_preview(directory, number, item.get("preview_sha"))
+
+
 class AdminServer(ThreadingHTTPServer):
     def __init__(self, address, db_path, password_hash_file, *, session_hours=12, clock=time.time,
                  secrets_store=None, required_secrets=frozenset(), telegram_session_path="",
@@ -1044,6 +1233,15 @@ class AdminServer(ThreadingHTTPServer):
         connection, address = super().get_request()
         connection.settimeout(5)
         return connection, address
+
+    def close_request(self, request):
+        # TCPServer has already sent FIN. Winsock may reset the response when a
+        # rejected request still has unread bytes. Drain at most one bounded chunk.
+        if os.name == "nt":
+            with suppress(OSError):
+                request.settimeout(0.05)
+                request.recv(8192)
+        super().close_request(request)
 
     def handle_error(self, request, client_address):
         # A handler exception can include private data. Do not emit a traceback.
@@ -1128,10 +1326,65 @@ class _Handler(BaseHTTPRequestHandler):
             else:
                 self.server.sessions.logout(self._sid())
                 self._respond(204, cookie="la_sid=; Max-Age=0; HttpOnly; SameSite=Strict; Path=/")
+        elif match := re.fullmatch(r"/api/agent-reports/([1-9][0-9]{0,9})/decision", self.path):
+            self._agent_decision(int(match[1]))
         elif path.startswith(SECRET_PREFIX):
             self._secret_post(path)
         elif not path.startswith("/api/") or self._authorized():
             self._json(404, {"error": "not_found"})
+
+    def _agent_decision(self, number):
+        self.close_connection = True
+        sid = self._sid()
+        context = self.server.sessions.context(sid)
+        if context is None:
+            self._json(401, {"error": "unauthorized"})
+            return
+        csrf, actor = context
+        tokens = self.headers.get_all("X-CSRF-Token", [])
+        if (self.headers.get_all("Origin", []) != ["http://" + self.headers["Host"].lower()]
+                or len(tokens) != 1 or not _REPORT_ID.fullmatch(tokens[0])
+                or not hmac.compare_digest(tokens[0], csrf)):
+            self._json(403, {"error": "csrf"})
+            return
+        if not self.server.project_posts.acquire(blocking=False):
+            self._json(429, {"error": "busy"}, retry_after=1)
+            return
+        try:
+            try:
+                args = self._read_secret_body(8192)
+                if args is None:
+                    return
+                if args.keys() != {"revision", "action", "confirm_password"}:
+                    raise ValueError()
+                action, revision = args["action"], args["revision"]
+                password = args.pop("confirm_password")
+                if (action not in ("approve", "reject", "refresh") or not isinstance(revision, str)
+                        or not _REPORT_ID.fullmatch(revision) or not isinstance(password, str)
+                        or not 0 < len(password.encode()) <= MAX_CONFIRM_BYTES):
+                    raise ValueError()
+                correct, retry = self.server.sessions.reauthenticate(password.encode(), self.client_address[0])
+                del password
+            except (secret_ipc.RemoteError, ValueError, TypeError):
+                self._json(400, {"error": "bad_request"})
+                return
+            if not self.server.sessions.valid(sid):
+                self._json(401, {"error": "unauthorized"})
+            elif retry:
+                self._json(429, {"error": "locked", "retry_after": retry}, retry_after=retry)
+            elif not correct:
+                self._json(401, {"error": "reauth_failed"})
+            else:
+                try:
+                    _save_decision(_REPORTS, number, revision, action, actor, self.server.clock())
+                except (FileNotFoundError, FileExistsError):
+                    self._json(409, {"error": "report_changed"})
+                except (OSError, KeyError, TypeError, ValueError, RecursionError):
+                    self._unavailable()
+                else:
+                    self._json(202, {"accepted": True})
+        finally:
+            self.server.project_posts.release()
 
     def _login(self):
         password = None
@@ -1457,6 +1710,36 @@ class _Handler(BaseHTTPRequestHandler):
                 self._respond(200, body, content_type)
             return
         if path.startswith("/api/") and not self._authorized():
+            return
+        if path == "/api/agent-reports" or path.startswith("/api/agent-reports/"):
+            try:
+                result = _agent_reports(_REPORTS, path)
+            except FileNotFoundError:
+                result = None
+            except (OSError, ValueError, TypeError, KeyError, RecursionError):
+                self._unavailable()
+                return
+            if result is None:
+                self._json(404, {"error": "not_found"})
+            elif isinstance(result, bytes):
+                if path.endswith("/changes.patch"):
+                    number = path.split("/")[3]
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/octet-stream")
+                    self.send_header("Content-Disposition", f'attachment; filename="microbig-{number}.patch"')
+                    self.send_header("Content-Length", str(len(result)))
+                    self.end_headers()
+                    self.wfile.write(result)
+                else:
+                    self._respond(200, result, "image/png")
+            else:
+                if result.get("actions"):
+                    context = self.server.sessions.context(self._sid())
+                    if context is None:
+                        self._json(401, {"error": "unauthorized"})
+                        return
+                    result["csrf_token"] = context[0]
+                self._json(200, result)
             return
         if path == "/api/me":
             self._json(200, {"ok": True, "server_time": self.server.clock(), "poll_ms": 1000})

@@ -1,0 +1,48 @@
+#!/bin/sh
+# Read-only view for operators. Never execute ticket content as root.
+set -eu
+if [ "$(id -u)" = 0 ]; then
+    exec /usr/sbin/runuser -u tglistener -- "$0" "$@"
+fi
+exec /usr/bin/python3 -I -B - "$@" <<'PY'
+import json, os, re, sys
+from pathlib import Path
+base=Path('/var/lib/microbig-review')
+args=sys.argv[1:]
+def read(p):
+    if p.is_symlink() or not p.is_file():
+        sys.exit('Không tìm thấy kết quả.')
+    return json.loads(p.read_bytes())
+if not args:
+    info=read(base/'start.json')
+    print('Microbig-DEV → PersonalProjectJob/microbig   •   Sau #'+str(info['floor']))
+    items=sorted(base.glob('issue-*.json'),key=lambda p:p.stat().st_mtime,reverse=True)
+    if not items: print('Chưa có ticket mới.')
+    for p in items:
+        d=read(p)
+        print('#'+str(d['number']),d['state'],'| GĐ2',d.get('gd2_state','–'),d.get('error',''))
+    sys.exit()
+if not re.fullmatch('[1-9][0-9]{0,9}',args[0]) or args[1:] not in ([],['--png']):
+    sys.exit('sudo microbig-review [SỐ_TICKET [--png]]')
+n=args[0]
+d=read(base/('issue-'+n+'.json'))
+if d['state']!='awaiting-approval':
+    sys.exit(d['state']+' '+d.get('error',''))
+p=d['plan']
+if len(args)>1:
+    if not p['ui']: sys.exit('Không có phác thảo giao diện.')
+    if sys.stdout.isatty():sys.exit('Hãy chuyển đầu ra vào tệp .png.')
+    sys.stdout.buffer.write((base/('issue-'+n+'.png')).read_bytes())
+    sys.exit()
+print('https://github.com/PersonalProjectJob/microbig/issues/'+n)
+print('CHỜ DUYỆT   •   main',d['main'][:12],'   •   GĐ2',d['gd2_state'],(d.get('gd2_sha') or '')[:12])
+print(p['summary'])
+for f in p['findings']:print('·',f['path'],'—',f['observation'])
+for title,key in [('Đề xuất','proposed'),('Cách kiểm thử','checks'),('Cần xác nhận','questions')]:
+    if p[key]:
+        print('\n'+title)
+        for item in p[key]:print('·',item)
+if p['ui']:
+    print('\nPhác thảo',p['screen'])
+    print('sudo microbig-review '+n+' --png > microbig-'+n+'.png')
+PY
