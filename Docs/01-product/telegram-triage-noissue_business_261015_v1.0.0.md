@@ -1,6 +1,6 @@
 # Telegram triage — nguồn quy tắc nghiệp vụ duy nhất
 
-**Version**: v1.18.66 · **Updated**: 2026-12-23 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
+**Version**: v1.18.67 · **Updated**: 2026-12-23 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
 
 **Status**: Nguồn nghiệp vụ của code THINKING trong PR #43 theo yêu cầu user. Bản chuẩn hóa trước đó đối chiếu THINKPAD với baseline `9746ef2`; implementation mới thêm controller, journal SQLite và prompt gọn. Kết quả review/test/installed/deploy do controller báo bằng evidence riêng, không suy từ hash tài liệu. Không replay các tin cũ. Chỉ tạo ticket thật trong kiểm thử khi user đã yêu cầu rõ, như luồng đọc hai file và tạo ticket; không tự tạo việc giả.
 
@@ -432,6 +432,10 @@ Khi **Ghi ticket thật**, GĐ1 lưu kế hoạch kiểm tra cho đúng dự án
 **Báo cáo Agent cho Microbig.** Khi bật dịch vụ phân tích riêng, Admin hiển thị tối đa 100 ticket mới nhất từ Microbig-DEV sau mốc cài đặt. Dịch vụ đối chiếu bản ghi tạo ticket của GĐ1 với nhóm, tài khoản tạo, nhãn và tin gốc trên GitHub. Ticket cũ, PR, tin bổ sung và lần GĐ2 cập nhật cùng issue không mở việc mới. Ticket đã đóng hoặc cần người bổ sung không được chuyển cho Agent phân tích.
 
 Dịch vụ kiểm tra hàng đợi mỗi phút khi rảnh, lần lượt xử lý từng ticket. Nếu GĐ2 chưa có kết quả, dịch vụ đợi tối đa 5 phút tính từ lúc phát hiện, sau đó vẫn có thể phân tích GĐ1. Kết quả GĐ2 chỉ dùng để đối chiếu. Agent phải gọi công cụ đọc ticket, tìm tệp và đọc mã trên một commit của `main` trước khi trả đề xuất. Admin hiển thị trạng thái, phiên bản mã, nhận định, cách kiểm thử, nhật ký gọi công cụ và phác thảo PNG khi đề xuất đổi giao diện. Quá trình phân tích dừng ở **Chờ duyệt**.
+
+**Model Agent Microbig.** Trong **Key & cấu hình**, Owner chọn riêng model và mức suy luận cho phân tích và thực thi. Cả hai mặc định dùng `gpt-6.3-astra` ở mức `high`. Danh sách chỉ gồm model hiện trên tài khoản Codex đang dùng và mức Listener hỗ trợ. Tác vụ đọc danh sách từ bộ nhớ đệm của App Server khi đổi tài khoản và theo lịch. Nếu danh sách chưa sẵn sàng, Admin tạm khóa thay đổi. Các bước này giữ nguyên cấu hình của Assistant, GĐ1, GĐ2 và Nexora.
+
+Owner nhập lại mật khẩu Admin khi **Kiểm tra khả dụng**, **Lưu cấu hình** hoặc **Khôi phục**. Kiểm tra dùng dữ liệu mẫu khi worker rảnh, có thể tốn hạn mức và giữ nguyên cấu hình. Nếu hai bước trùng lựa chọn, hệ thống kiểm tra một lần. Lưu hoặc khôi phục áp dụng cho lần phân tích mới, không cần khởi động lại dịch vụ. Mỗi báo cáo giữ hai lựa chọn từ đầu lượt, kể cả khi thử lại hoặc chờ duyệt. Báo cáo cũ giữ mặc định. **Báo cáo Agent** phân biệt lựa chọn dự kiến và model đã chạy. Nếu tài khoản mới thiếu model đã lưu, ticket mới chờ cấu hình phù hợp và không tốn lượt thử. Nếu App Server từ chối hoặc trả model khác, Agent dừng bước đó và cho phép Owner yêu cầu phân tích lại.
 
 **Quyết định của Owner.** Trong **Báo cáo Agent**, Owner kiểm tra đề xuất và các tệp liên quan rồi nhập lại mật khẩu Admin để **Từ chối** hoặc **Duyệt và thực thi**. Từ chối kết thúc lượt. Mỗi quyết định chỉ áp dụng một lần cho đúng phiên bản đã xem. Báo cáo cũ thiếu dấu đối chiếu nội dung hoặc ảnh cần **Phân tích lại** trước khi duyệt. Phân tích lại luôn tạo lượt cần duyệt mới.
 
@@ -2350,6 +2354,34 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
         {
           "path": "listener/tools/microbig_review/review.py",
           "symbol": "verify_patch"
+        },
+        {
+          "path": "listener/src/tg_triage/microbig_models.py",
+          "symbol": "export_catalog"
+        },
+        {
+          "path": "listener/src/tg_triage/microbig_models.py",
+          "symbol": "catalog"
+        },
+        {
+          "path": "listener/src/tg_triage/microbig_models.py",
+          "symbol": "change"
+        },
+        {
+          "path": "listener/src/tg_triage/microbig_models.py",
+          "symbol": "pinned"
+        },
+        {
+          "path": "listener/src/tg_triage/microbig_models.py",
+          "symbol": "check_pending"
+        },
+        {
+          "path": "listener/tools/microbig_review/review.py",
+          "symbol": "process"
+        },
+        {
+          "path": "listener/tools/microbig_review/review.py",
+          "symbol": "probe_model"
         }
       ],
       "tests": [
@@ -2396,6 +2428,18 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
         {
           "path": "listener/tests/test_agent_execution.py",
           "symbol": "DecisionTests.test_main_changed_during"
+        },
+        {
+          "path": "listener/tests/test_microbig_models.py",
+          "symbol": "ModelTests.test_auth_scope_and_input"
+        },
+        {
+          "path": "listener/tests/test_microbig_models.py",
+          "symbol": "ModelTests.test_pinned_across_save_restore_and_execution"
+        },
+        {
+          "path": "listener/tests/test_microbig_models.py",
+          "symbol": "CatalogTests.test_switch_to_uncached_account_invalidates_old_catalog"
         }
       ]
     },
@@ -4504,11 +4548,11 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/pyproject.toml": "069a6e8352b5046daf54aebc841ecf576a9d967c97bce88e650eb791b398bb96",
     "listener/src/tg_triage/__init__.py": "a0d704101dd43989f394a4c0ca7d54624c9e13eec981f932e47b3b0106cff595",
     "listener/src/tg_triage/__main__.py": "7f8b0c6ce039d502bbd9515d12d05cd18a42f37a70dfa204a346c8c319022ba6",
-    "listener/src/tg_triage/admin.py": "6380516427238412ee96f894d507f0bfbdd49adce94d1d25e6da0ed32e7513b9",
+    "listener/src/tg_triage/admin.py": "264a6d07465b73c026c0b65b5100c605685dc2f476304b78ff12ac1b6821b547",
     "listener/src/tg_triage/admin_journey.py": "d6b60bb241a86abe8b315caa0e8a99bb0df04f1b62556a06c50977f71344784c",
-    "listener/src/tg_triage/admin_static/app.css": "9c766a479118168209ab5320d394c4e40e8f051b86468e52eec5d24f8690d0c1",
-    "listener/src/tg_triage/admin_static/app.js": "a94f319f1f9966806cd9f4a7aa1e5635a26b684d609b7ee4bd22b8a972779264",
-    "listener/src/tg_triage/admin_static/index.html": "d1b9f58262a39675b9dc816c8e8326a2efe483bd8916cfdf8a11345e862a95c6",
+    "listener/src/tg_triage/admin_static/app.css": "3de76cd40669ad96ed7aa4328949eed59a391cb9eb89fa8228f8baf15712af57",
+    "listener/src/tg_triage/admin_static/app.js": "42f2828c5affc484c87add7d706ae767bd6e8f5e5a9e2c398286334900f2d88c",
+    "listener/src/tg_triage/admin_static/index.html": "1c7fce76d6768aa8a9e5541c89a87dd09d02df5915c42f1bb998928850a9ae24",
     "listener/src/tg_triage/analysis_choices.py": "596f09a18aef815a1ec8e8a8af79535d55a32ddbe9bd6bffea3b0cbde0aadda1",
     "listener/src/tg_triage/analysis_task.py": "f91cf1e28732c6a585eca133000065bb9c21fecb50354046ea02c791ed3def3c",
     "listener/src/tg_triage/app_server_quota.py": "2554f71e892df1d68bf7696fcdc78b7ce1072f5291ac810bc46fa6fbeebd7e51",
@@ -4708,7 +4752,8 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "scripts/test_repro_report.py": "a4d0b19a669d6664db851ee7d451095a3e94de6aa4d066697599e13d21006f03",
     "systemd/tg-triage-code-sync.service": "729ec87556c10a798582b845eecef4d65b91e6bc066155f9a4047f8ccf79c688",
     "systemd/tg-triage-code-sync.timer": "77e8111218a22dafd496a043740cef4a309d2e7d202a71df55ae67c1309c69a2",
-    "systemd/tg-triage-codegraph-index.service": "24c53872605964d0497b0f6d3c4dc9c79d5a3f57f728c2b6886222cc50d9cbf2"
+    "systemd/tg-triage-codegraph-index.service": "24c53872605964d0497b0f6d3c4dc9c79d5a3f57f728c2b6886222cc50d9cbf2",
+    "listener/src/tg_triage/microbig_models.py": "ad13515c28bb734ccaa9168f60ae7ac04ca17d78ba33742aad0c5b1f0b9776c4"
   },
   "legacy_documents": [],
   "related_documents": [
@@ -4743,7 +4788,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/rules/readiness.md": "ed17d39ed8b7d21f3fd0a652dbd74d82a3d38757503f1501be75b60b6ef06e8c",
     "listener/rules/examples.md": "29a7645b677ad3ca80e55f9df9ea1013cf6ecf94da1be5a00edff2706d1ecaee"
   },
-  "runtime_fingerprint": "3f9af23059e0d1e66fa752de3c84c4008a253fd37ac719887cedc6852efd1cd2"
+  "runtime_fingerprint": "16906600caebb04d76154ed74776aec65c38053904a3ce097f65eb08757c0396"
 }
 ```
 
@@ -4786,6 +4831,7 @@ flowchart TD
 
 | Version | Ngày giờ (Asia/Saigon) | Tác giả | Thay đổi |
 |---|---|---|---|
+| v1.18.67 | 2026-12-23 11:49 | AlexChu | TG-17. Chọn model phân tích và thực thi của Agent Microbig. Giữ lựa chọn theo báo cáo và tách khỏi Assistant. |
 | v1.18.66 | 2026-12-23 11:26 | AlexChu | TG-17. Duyệt và thực thi bản vá Microbig trên bản sao riêng. |
 | v1.18.64 | 2026-12-22 18:19 | AlexChu | TG-17, TG-34. Tự động bàn giao ticket và tin bổ sung từ GĐ1 sang GĐ2. Tách thư mục, mã Git và quyền cập nhật kết quả theo dự án. |
 | v1.18.63 | 2026-12-22 15:41 | AlexChu | TG-15, TG-17. Khôi phục phân tích ảnh cho dự án mới và giữ nguyên giới hạn đăng tệp lên GitHub. |

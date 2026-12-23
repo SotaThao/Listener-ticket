@@ -10,9 +10,11 @@ import sys
 import time
 import urllib.request
 
+from tg_triage import microbig_models
+
 RID, REPO, GROUP, ACTOR = 1498903305, 'PersonalProjectJob/microbig', -1005964032909, 265256106
 GEN = 'ac9e9f70348e4c04bd11cca287804e3b'
-MODEL, EFFORT = 'gpt-6.3-astra', 'high'
+MODEL, EFFORT = microbig_models.DEFAULT
 ROOT = Path('/var/lib/agentfleet/tg')
 SOURCE = ROOT / 'projects' / GEN / 'triage.sqlite3'
 GD2 = Path('/var/lib/tg-gd2/projects') / str(RID) / GEN / 'gd2.sqlite3'
@@ -272,7 +274,7 @@ def excerpt(body, args):
     need(output)
     return dict(from_line=start+1,to_line=end,total_lines=len(lines),source='\n'.join(output))
 
-def proposal(issue, head, files, before, gd2, trace):
+def proposal(issue, head, files, before, gd2, trace, selection):
     from types import SimpleNamespace
     from tg_triage.codex_app_server import run_gd2_loop
     from tg_triage.code_repro_turn import _object
@@ -337,9 +339,10 @@ def proposal(issue, head, files, before, gd2, trace):
 
     before()
     app=SimpleNamespace(socket=SOCKET,workspace='/tmp')
-    run_gd2_loop(app,MODEL,EFFORT,RULES,[],callback,deadline)
+    model, effort = selection['model'], selection['effort']
+    run_gd2_loop(app,model,effort,RULES,[],callback,deadline)
     need(outcome and succeeded('finish') and succeeded('search_code'))
-    return dict(main=head,files=list(reads),model=MODEL,effort=EFFORT,plan=outcome)
+    return dict(main=head,files=list(reads),model=model,effort=effort,plan=outcome)
 
 
 class Busy(Exception):
@@ -531,7 +534,9 @@ def edit_copy(doc, files, trace):
             trace(event)
 
     app = SimpleNamespace(socket=SOCKET, workspace='/tmp')
-    run_gd2_loop(app, MODEL, EFFORT, EXECUTE_RULES, [], callback, deadline)
+    selection = microbig_models.pinned(doc)['execution']
+    run_gd2_loop(app, selection['model'], selection['effort'], EXECUTE_RULES, [], callback, deadline)
+    doc['execution_verified'] = True
     need(finished and not blocked and changes and events[-1]['status'] == 'ok')
     return originals, changes
 
@@ -558,7 +563,11 @@ def execute(root, floor, doc, dest):
         identity()
         verify_ticket(root, floor, doc)
         head, files = source_index()
-        if head != doc['main'] or (doc.get('model'), doc.get('effort')) != (MODEL, EFFORT):
+        try:
+            microbig_models.pinned(doc)
+        except ValueError:
+            raise Stale() from None
+        if head != doc['main']:
             raise Stale()
         need(doc['plan'] == validated(doc['plan'], files))
         if doc['plan']['ui']:
@@ -599,7 +608,7 @@ def handle_decision(root, floor, doc, dest):
         doc.update(state='execution-failed', reason='interrupted', ended=int(time.time()))
         save(dest, doc)
         return doc['state']
-    if doc['state'] not in ('awaiting-approval','execution-failed','stale'):
+    if doc['state'] not in ('awaiting-approval','execution-failed','stale','model-blocked'):
         return None
     decision = decision_for(dest, root[0])
     if not decision:
@@ -621,6 +630,24 @@ def handle_decision(root, floor, doc, dest):
     return execute(root, floor, doc, dest)
 
 
+def probe_model(model, effort):
+    """One synthetic, ephemeral tool call through the same relay, with no ticket access."""
+    from types import SimpleNamespace
+    from tg_triage.codex_app_server import run_gd2_loop
+    done = False
+
+    def probe_tool(name, request):
+        nonlocal done
+        need(not done and name == 'finish' and json.loads(request) == {})
+        done = True
+        return '{"finished":true}'
+
+    prompt = 'Availability check only. Call finish exactly once with request "{}" and stop. Do not call other tools.'
+    app = SimpleNamespace(socket=SOCKET, workspace='/tmp')
+    run_gd2_loop(app, model, effort, prompt, [], probe_tool, time.monotonic() + 45)
+    need(done)
+
+
 def tick():
     token()
     marker = load(STATE / 'start.json')
@@ -636,6 +663,11 @@ def tick():
             continue
         if result:
             return result
+    # Never run a probe ahead of an actionable ticket or an Owner decision.
+    try:
+        microbig_models.check_pending(STATE, available, probe_model)
+    except (OSError, ValueError, TypeError, KeyError, RecursionError) as exc:
+        print('Microbig model check unavailable', type(exc).__name__)
     return 'idle'
 
 
@@ -654,7 +686,7 @@ def process(root, floor):
         doc.update(state='retry' if doc['attempts']<4 else 'held', error='Interrupted')
         save(dest,doc)
         print('issue',n,'interrupted',doc['state'])
-    if doc['state'] not in ('retry','new','waiting-gd2') or doc.get('next', 0) > time.time():
+    if doc['state'] not in ('retry','new','waiting-gd2','waiting-model') or doc.get('next', 0) > time.time():
         return None
     doc.update(attempts=doc['attempts']+1)
     try:
@@ -667,7 +699,25 @@ def process(root, floor):
             return None
         if not available():
             return 'deferred'
-        doc.update(state='running',started=int(time.time()),tools=[],model=MODEL,effort=EFFORT)
+        # Pin both stages at the first analysis, including across busy deferrals and retries.
+        pair = doc.get('models')
+        if pair is None:
+            pair = (microbig_models.defaults() if doc.get('model') and doc.get('issue_id')
+                    else microbig_models.settings(STATE)['selected'])
+        options, _ = microbig_models.catalog()
+        try:
+            # Keep the original default usable on installations without a catalogue.
+            microbig_models.validate(pair, None if not options and pair == microbig_models.defaults() else options)
+        except ValueError:
+            # No attempt or paid call for a new ticket with incompatible account settings.
+            state = 'model-blocked' if 'models' in doc and doc.get('issue_id') else 'waiting-model'
+            if doc['state'] != state:
+                doc.update(state=state, attempts=doc['attempts']-1)
+                save(dest,doc)
+            return None
+        # A failure before ticket identification must not strand a selection without
+        # a valid issue_id. No model can have seen this ticket at that point.
+        doc.update(state='running',started=int(time.time()),tools=[])
         save(dest,doc)
         identity()
         path = '/issues/' + str(n)
@@ -676,6 +726,8 @@ def process(root, floor):
         need(issue['id'] == doc.get('issue_id', issue['id']))
         doc.update(state=status, issue_id=issue['id'])
         if status == 'open':
+            selection = pair['analysis']
+            doc.update(models=pair, model=selection['model'], effort=selection['effort'])
             head, files = source_index()
             def before(final=False):
                 token()
@@ -690,7 +742,7 @@ def process(root, floor):
             def trace(entry):
                 doc['tools'].append(entry)
                 save(dest,doc)
-            report = proposal(issue, head, files, before, gd2, trace)
+            report = proposal(issue, head, files, before, gd2, trace, selection)
             before(final=True)
             if report['plan']['ui']:
                 png = preview(n, report['plan'])
@@ -703,6 +755,10 @@ def process(root, floor):
     except Busy:
         doc.update(state='retry',attempts=doc['attempts']-1,next=int(time.time())+90)
     except Exception as exc:
+        if doc.get('issue_id') and (getattr(exc, 'model_unavailable', False) or getattr(exc, 'model_identity', None)):
+            doc.update(state='model-blocked', error='ModelUnavailable')
+            save(dest, doc)
+            return doc['state']
         tries = doc['attempts']
         doc.update(state='retry' if tries < 4 else 'held', error=type(exc).__name__,
                    next=int(time.time()) + (120, 600, 3600, 21600)[min(tries-1, 3)])

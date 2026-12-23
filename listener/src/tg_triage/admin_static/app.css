@@ -662,3 +662,36 @@ header .filters { order: 2; flex: 1 1 0; min-width: 0; margin-inline: 0; }
 @media (max-width: 440px) {
   .agent-controls .action-btn { flex: 1 1 100%; }
 }
+
+/* Microbig model settings share the Admin palette but have their own state and controls. */
+.mb-models .c { display: grid; gap: 18px; overflow-wrap: anywhere; }
+.mb-models h3 { justify-content: space-between; flex-wrap: wrap; }
+.mb-models h3 span { color: var(--fg-muted); font-weight: 400; font-size: var(--t-sm); }
+.mb-slots { display: grid; gap: var(--sp-4); grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.mb-slot { display: grid; gap: var(--sp-3); min-width: 0; background: var(--bg); padding: var(--sp-4);
+           border: 1px solid var(--border); border-radius: var(--r); }
+.mb-slot h4 { margin: 0; font-size: var(--t-md); }
+.mb-fields { display: grid; gap: var(--sp-3); grid-template-columns: minmax(0, 1fr) minmax(130px, 35%); }
+.mb-models label { min-width: 0; display: grid; gap: 6px; }
+.mb-models .field { min-height: 44px; width: 100%; min-width: 0; font-size: var(--t-md); }
+.mb-models select.field { appearance: auto; padding: 6px 10px; background-image: none; text-overflow: ellipsis; }
+#secrets-dashboard .mb-models .batch-note { max-inline-size: none; }
+.mb-models .batch-note strong { font-weight: 500; color: var(--fg); }
+.mb-controls { display: flex; flex-wrap: wrap; align-items: end; gap: var(--sp-3); }
+.mb-controls label { flex: 1 1 200px; max-width: 380px; }
+.mb-controls button { min-height: 44px; }
+.mb-models p { margin: 0; }
+.mb-intro { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: var(--sp-2); }
+#mb-catalog { color: #77e6b4; font-size: var(--t-sm); }
+.mb-tips { border-top: 1px solid var(--border); padding-top: 14px; }
+@media (max-width: 880px) {
+  .mb-slots { grid-template-columns: 1fr; }
+  .mb-controls label { flex-basis: 100%; max-width: none; }
+  .mb-controls button { flex: 1 1 auto; }
+}
+@media (max-width: 470px) {
+  .mb-fields { grid-template-columns: minmax(0, 1fr); }
+  .mb-controls button { width: 100%; }
+  .mb-slot { padding: var(--sp-3); }
+  .mb-controls { gap: var(--sp-2); }
+}

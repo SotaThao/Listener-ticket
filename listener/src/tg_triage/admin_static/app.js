@@ -3932,6 +3932,188 @@
     ["approve", "Duyệt và thực thi"], ["reject", "Từ chối"], ["refresh", "Phân tích lại"]
   ]);
 
+  // Microbig has a separate settings file. Never submit these controls to the shared secrets helper.
+  const modelPanel = $("secret-card-microbig-models");
+  const modelPath = "/api/agent-reports/models";
+  const stages = ["analysis", "execution"];
+  const modelPassword = $("mb-password");
+  let modelState = null, modelTimer = null, modelRequest = 0, savingModels = false;
+
+  function stopMicrobigModels() {
+    modelRequest++;
+    clearTimeout(modelTimer);
+    modelPassword.value = "";
+    modelState = null;
+    modelPanel.hidden = true;
+    savingModels = false;
+    setStatus($("mb-feedback"), "");
+  }
+
+  function selectedModels() {
+    return Object.fromEntries(stages.map(key => [key, {
+      model: $("mb-" + key).value, effort: $("mb-" + key + "-effort").value
+    }]));
+  }
+
+  function describeModel(choice) {
+    return choice.model + " · " + choice.effort;
+  }
+
+  function modelHint(text, failed = false) {
+    const node = $("mb-feedback");
+    node.classList.toggle("agent-error", failed);
+    setStatus(node, text);
+  }
+
+  function updateModelActions() {
+    const s = modelState;
+    const selected = selectedModels();
+    const supported = pair => pair && stages.every(key => Object.hasOwn(s.options, pair[key].model)
+      && s.options[pair[key].model].includes(pair[key].effort));
+    const valid = s && supported(selected);
+    const checking = ["pending", "running"].includes(s?.check?.state);
+    for (const input of modelPanel.querySelectorAll("select")) input.disabled = savingModels || !s?.catalog;
+    modelPassword.disabled = savingModels || !s?.catalog;
+    $("mb-check").disabled = savingModels || !valid || checking;
+    $("mb-save").disabled = savingModels || !valid || stages.every(key =>
+      describeModel(selected[key]) === describeModel(s.selected[key]));
+    $("mb-restore").disabled = savingModels || !s || !supported(s.previous);
+    const previous = s?.previous;
+    setStatus($("mb-previous"), previous ? "Khôi phục về cấu hình trước · Phân tích " +
+      describeModel(previous.analysis) + " · Thực thi " + describeModel(previous.execution) : "");
+  }
+
+  function fillChoices(input, choices, current) {
+    const entries = choices.map(value => new Option(value, value));
+    if (current && !choices.includes(current)) {
+      const unavailable = new Option(current + " (không khả dụng)", current);
+      unavailable.disabled = true;
+      entries.unshift(unavailable);
+    }
+    input.replaceChildren(...entries);
+    if (current) input.value = current;
+  }
+
+  function fillEfforts(key, current) {
+    const model = $("mb-" + key).value;
+    const options = modelState.options;
+    const choices = Object.hasOwn(options, model) ? options[model] : [];
+    fillChoices($("mb-" + key + "-effort"), choices, current);
+  }
+
+  function showModelCheck(check) {
+    const states = { pending: "Chờ worker rảnh để kiểm tra", running: "Đang kiểm tra qua App Server",
+      ok: "Kiểm tra thành công", failed: "Kiểm tra chưa thành công. Vui lòng thử lại khi App Server rảnh",
+      expired: "Kết quả đã hết hạn. Hãy kiểm tra lại" };
+    const node = $("mb-check-result");
+    node.classList.toggle("agent-error", ["failed", "expired"].includes(check?.state));
+    setStatus(node, check ? states[check.state] + " · Phân tích " + describeModel(check.selected.analysis)
+      + " · Thực thi " + describeModel(check.selected.execution) : "");
+  }
+
+  async function loadMicrobigModels(message = "", polling = false, draft = null) {
+    const seq = ++modelRequest;
+    clearTimeout(modelTimer);
+    const fresh = () => seq === modelRequest && active && view === "secrets";
+    try {
+      const response = await request(modelPath);
+      if (!response || !fresh()) return;
+      const data = await response.json();
+      if (!fresh()) return;
+      if (!response.ok) throw new Error();
+      if (!data.configured) { stopMicrobigModels(); return; }
+      const keep = polling && modelState?.revision === data.revision && modelState.catalog === data.catalog;
+      modelPanel.hidden = false;
+      modelState = data;
+      const models = Object.keys(data.options);
+      const levels = new Set(Object.values(data.options).flat());
+      $("mb-catalog").textContent = models.length ? models.length + " model · " + levels.size + " mức suy luận"
+        : "Chưa có danh sách model từ App Server";
+      if (!keep) {
+        modelPassword.value = "";
+        for (const key of stages) {
+          const choice = draft && data.check && stages.every(k =>
+            describeModel(data.check.selected[k]) === describeModel(draft[k])) ? draft[key] : data.selected[key];
+          fillChoices($("mb-" + key), models, choice.model);
+          fillEfforts(key, choice.effort);
+          $("mb-" + key + "-current").textContent = describeModel(data.selected[key]);
+        }
+        modelHint(polling ? "Danh sách hoặc cấu hình đã thay đổi. Đã tải lại." : message);
+      }
+      showModelCheck(data.check);
+      savingModels = false;
+      updateModelActions();
+      const checking = ["pending", "running"].includes(data.check?.state);
+      modelTimer = setTimeout(() => loadMicrobigModels("", true), checking ? 5000 : 60000);
+    } catch {
+      if (!fresh()) return;
+      savingModels = false;
+      modelState = null;
+      modelPassword.value = "";
+      modelPanel.hidden = false;
+      $("mb-catalog").textContent = "";
+      modelHint("Chưa đọc được cấu hình Microbig. Hệ thống sẽ tải lại sau 30 giây.", true);
+      updateModelActions();
+      modelTimer = setTimeout(() => loadMicrobigModels(), 30000);
+    }
+  }
+
+  async function changeModels(action) {
+    if (!modelState || savingModels || !modelPassword.reportValidity()) return;
+    const s = modelState;
+    const seq = ++modelRequest;
+    clearTimeout(modelTimer);
+    modelTimer = null;
+    const selected = action === "restore" ? s.previous : selectedModels();
+    savingModels = true;
+    updateModelActions();
+    modelHint("Đang xác nhận…");
+    try {
+      const result = request(modelPath, { method: "POST",
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": s.csrf_token },
+        body: JSON.stringify({ action, selected, revision: s.revision, catalog: s.catalog,
+          confirm_password: modelPassword.value }) });
+      modelPassword.value = "";
+      const response = await result;
+      if (!response || seq !== modelRequest) return;
+      const reply = await response.json();
+      if (seq !== modelRequest) return;
+      if (response.ok && reply.accepted) {
+        const message = action === "check" ? "Đã gửi yêu cầu kiểm tra. Cấu hình đang dùng giữ nguyên."
+          : action === "restore" ? "Đã khôi phục cấu hình trước." : "Đã lưu cấu hình Microbig.";
+        return loadMicrobigModels(message, false, action === "check" ? selected : null);
+      }
+      if (response.status === 409) return loadMicrobigModels("Cấu hình đã thay đổi hoặc đang có yêu cầu kiểm tra. Đã tải lại.");
+      modelHint(response.status === 401 ? "Mật khẩu Admin chưa đúng."
+        : response.status === 429 ? "Quá nhiều yêu cầu. Vui lòng thử lại sau."
+        : "Không thể xác nhận lựa chọn. Vui lòng tải lại trang.", true);
+    } catch {
+      if (seq === modelRequest) modelHint("Chưa xác nhận được kết quả. Hãy tải lại trước khi thử tiếp.", true);
+    } finally {
+      if (seq === modelRequest) {
+        modelPassword.value = "";
+        savingModels = false;
+        updateModelActions();
+        const checking = ["pending", "running"].includes(modelState?.check?.state);
+        modelTimer = setTimeout(() => loadMicrobigModels("", true), checking ? 5000 : 60000);
+      }
+    }
+  }
+
+  for (const key of stages) {
+    const effort = $("mb-" + key + "-effort");
+    $("mb-" + key).addEventListener("change", () => {
+      const selected = modelState.options[$("mb-" + key).value];
+      fillEfforts(key, selected.includes(effort.value) ? effort.value : selected[0]);
+      updateModelActions();
+    });
+    effort.addEventListener("change", updateModelActions);
+  }
+  for (const action of ["check", "save", "restore"]) {
+    $("mb-" + action).addEventListener("click", () => changeModels(action));
+  }
+
+
   function agentDecision(item) {
     const canApprove = item.actions.includes("approve");
     const block = agentBlock((canApprove ? "Duyệt đề xuất #" : "Cập nhật đề xuất #") + item.number, []);
@@ -4051,6 +4233,7 @@
     ["execution-failed", "Cần kiểm tra"], ["refreshing", "Chờ phân tích lại"],
     ["waiting-gd2", "Đợi GĐ2"], ["running", "Đang phân tích"], ["retry", "Đợi thử lại"],
     ["awaiting-approval", "Chờ duyệt"], ["closed", "Ticket đã đóng"], ["held", "Cần kiểm tra"],
+    ["waiting-model", "Chờ chọn model"], ["model-blocked", "Cần chọn lại model"],
     ["needs-human", "Cần bổ sung"], ["invalid", "Không đọc được báo cáo"]
   ]);
   let agentNumber = null;
@@ -4121,7 +4304,13 @@
     link.target = "_blank";
     link.rel = "noopener noreferrer";
     top.append(heading, link);
-    const meta = ["PersonalProjectJob/microbig", item.main && "main @ " + item.main.slice(0, 8), item.model, item.effort];
+    const meta = ["PersonalProjectJob/microbig", item.main && "main @ " + item.main.slice(0, 8)];
+    if (item.models) {
+      meta.push((item.analysis_verified ? "Đã phân tích " : "Phân tích ") + describeModel(item.models.analysis),
+        (item.execution_verified ? "Đã thực thi " : "Thực thi dự kiến ") + describeModel(item.models.execution));
+    } else {
+      meta.push(item.model, item.effort);
+    }
     const ready = Boolean(item.gd2_sha);
     const stage = item.state === "waiting-gd2" ? "Đang đợi" : item.gd2_state === "skipped" ? "Đã bỏ qua"
       : item.gd2_state === "failed" ? "Gặp lỗi" : ready ? "Đã phân tích" : "Chưa có kết quả";
@@ -4151,6 +4340,8 @@
         ["waiting-gd2", "Chờ kết quả GĐ2 tối đa 5 phút trước khi phân tích trên main."],
         ["running", "Agent đang kiểm tra ticket và mã nguồn."],
         ["retry", "Hệ thống sẽ thử lại khi có thể."], ["held", "Đã tạm dừng sau nhiều lần thử. Cần kiểm tra nhật ký dịch vụ."],
+        ["waiting-model", "Kiểm tra model Microbig trong Key & cấu hình. Agent sẽ tiếp tục khi cả hai lựa chọn khả dụng."],
+        ["model-blocked", "Model đã chọn không khả dụng. Chọn lại trong Key & cấu hình rồi yêu cầu phân tích lại."],
         ["needs-human", "Cần người xử lý bổ sung thông tin."], ["closed", "Ticket đã đóng. Agent không tiếp tục xử lý."]
       ]);
       left.append(element("p", "agent-note", notes.get(item.state) || "Chưa có đề xuất."));
@@ -4280,6 +4471,7 @@
     $("secrets-view-link").setAttribute("aria-current", String(view === "secrets"));
     document.body.classList.toggle("show-batch-list", batchListOnPhone);
     if (view !== "secrets") {
+      stopMicrobigModels();
       closeProject(true);
       stopSecretPolling();
       clearDevice();
@@ -4309,6 +4501,7 @@
     } else {
       stopBatchUpdates();
       stopRunUpdates();
+      loadMicrobigModels();
       refreshSecrets().then(() => {
         if (secretAnchor && location.hash === secretAnchor[0]) scrollSecretAnchor(secretAnchor[1]);
       });
@@ -4339,6 +4532,7 @@
     secretsRequest = null;
     secretsSnapshot = null;
     secretsData = null;
+    stopMicrobigModels();
     closeProject(true);
     profileSnapshot = null;
     profileJob = null;

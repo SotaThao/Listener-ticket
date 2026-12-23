@@ -316,6 +316,46 @@
         </div>
         <p id="project-status" role="status" tabindex="-1" hidden></p>
       </section>
+      <section id="secret-card-microbig-models" class="card mb-models" tabindex="-1"
+               aria-labelledby="mb-title" hidden>
+        <h3 id="mb-title">Agent Microbig <span>Codex App Server</span></h3>
+        <div class="c">
+          <div class="mb-intro">
+            <p>Dùng tài khoản Codex hiện tại của Listener. Cài đặt này chỉ áp dụng cho Microbig.</p>
+            <span id="mb-catalog"></span>
+          </div>
+          <div class="mb-slots">
+            <section class="mb-slot">
+              <h4>Agent phân tích</h4>
+              <div class="mb-fields">
+                <label>Model<select id="mb-analysis" class="field"></select></label>
+                <label>Mức suy luận<select id="mb-analysis-effort" class="field"></select></label>
+              </div>
+              <p class="batch-note">Đang dùng <strong id="mb-analysis-current"></strong></p>
+            </section>
+            <section class="mb-slot">
+              <h4>Agent thực thi</h4>
+              <div class="mb-fields">
+                <label>Model<select id="mb-execution" class="field"></select></label>
+                <label>Mức suy luận<select id="mb-execution-effort" class="field"></select></label>
+              </div>
+              <p class="batch-note">Đang dùng <strong id="mb-execution-current"></strong></p>
+            </section>
+          </div>
+          <p class="batch-note">Kiểm tra dùng dữ liệu mẫu và có thể tốn hạn mức. Nhập lại mật khẩu Admin để xác nhận thao tác.</p>
+          <div class="mb-controls">
+            <label>Mật khẩu Admin<input id="mb-password" class="field" type="password" autocomplete="current-password"
+              placeholder="Xác nhận thao tác" required></label>
+            <button id="mb-check" type="button" class="action-btn">Kiểm tra khả dụng</button>
+            <button id="mb-save" type="button" class="action-btn secret-primary">Lưu cấu hình</button>
+            <button id="mb-restore" type="button" class="action-btn">Khôi phục</button>
+          </div>
+          <p id="mb-previous" class="batch-note" hidden></p>
+          <p id="mb-feedback" role="status" hidden></p>
+          <p id="mb-check-result" role="status" hidden></p>
+          <p class="batch-note mb-tips">Áp dụng từ lần phân tích tiếp theo. Đề xuất đã tạo giữ nguyên model của cả hai bước.</p>
+        </div>
+      </section>
       <div id="secrets-workflow-models"></div>
       <div id="secrets-code-repro"></div>
       <section class="secrets-section" aria-labelledby="secrets-keys-title">
