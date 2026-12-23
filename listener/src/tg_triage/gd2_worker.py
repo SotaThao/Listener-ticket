@@ -299,8 +299,10 @@ class ReadOnlySession:
 
     `context` is a ScenarioContext (plan, supplements, read tools); `tools` offers call() and ledger."""
 
-    def __init__(self, context, tools, pins, *, policy_ref, hints=(), tester=None, graph=None, catalog=None, business_reader=None):
+    def __init__(self, context, tools, pins, *, policy_ref, hints=(), tester=None, graph=None, catalog=None,
+                 business_reader=None, project_scope=None):
         self._ctx, self._tools, self._pins = context, tools, dict(pins)
+        self._project_scope = project_scope
         self.webapp_catalog = catalog
         self._business_reader = business_reader
         self._hints = list(hints)
@@ -312,6 +314,8 @@ class ReadOnlySession:
 
     def inspect_case(self):
         case = self._ctx.inspect_case()
+        if self._project_scope is not None:
+            case["project_scope"] = self._project_scope
         case["supplements"] = self._ctx.supplements()
         return dict(case, v1=dict(module_hints=list(self._hints)), methods=deepcopy(self._methods),
                     source_pins=dict(self._pins), graph_hints=deepcopy(self._graph), graph_is_evidence=False,
@@ -416,12 +420,21 @@ def live_session(config, conn, row):
 
 
 class Gd2Worker:
-    def __init__(self, config, *, classifier, session_factory=None, exchange=None, clock=time.time, sleep=time.sleep):
+    def __init__(self, config, *, classifier, session_factory=None, exchange=None, clock=time.time, sleep=time.sleep,
+                 project=None):
         self.config, self.cfg = config, config.gd2
+        self.project = project
+        if project is not None:
+            if config is not project.config or session_factory is not None:
+                raise ConfigError("project QA requires a bound source")
+            session_factory = project.session
         self.classifier = classifier
         self.live_sources = session_factory is None
         self.toolbox = gd2_toolbox.load()
-        self.codex_loop = os.environ.get("TG_GD2_CODEX_LOOP") == "1"
+        if project is not None and not self.toolbox:
+            raise ConfigError("project QA requires the verified GĐ2 toolbox")
+        self.codex_loop = (os.environ.get("TG_GD2_CODEX_LOOP") == "1"
+                           and (project is None or config.code_repro.transport == "app_server"))
         if self.codex_loop and (not self.toolbox or os.environ.get("TG_GD2_CODEX_CONSENT") != "1"
                                or os.environ.get("TG_GD2_REFERENCE_READS") != "1"):
             raise ConfigError("gd2 codex loop requires verified assets and explicit consent")
@@ -437,6 +450,8 @@ class Gd2Worker:
             self.publisher = Publisher(config, clock=self.clock)
 
     def _policy(self):
+        if self.project is not None:
+            raise ValueError("the primary browser policy does not cover this project")
         policy = json.loads(Path(self.cfg.policy_path).read_bytes())
         gd2_session.need(type(policy) is dict and re.fullmatch(r"[0-9a-f]{32}", str(policy.get("approval"))))
         return policy
@@ -448,13 +463,19 @@ class Gd2Worker:
 
     def sweep(self):
         """One pass: enqueue eligible issues, then advance every open row. Returns {state: count}."""
+        if self.project is not None:
+            # Validate the Git pin before starting a ticket's queue deadline.
+            self.project.preflight()
+            if self.codex_loop and not gd2_intake.project_folders(self.project.repo_id):
+                raise ConfigError("project QA requires its own ticket folders for the Codex loop")
         gd2_runbook.recover(self.store.db, self.store.path)
         now = self.clock()
+        held = False
         conn = open_readonly(self.cfg.listener_db_path)
         try:
             try:
                 if self.toolbox:
-                    gd2_cases.discover(self, conn, now)
+                    held = gd2_cases.discover(self, conn, now)
                 else:
                     policy, repo = self._policy(), self.config.gh_repo
                     known = {r[0] for r in self.store.db.execute("SELECT issue_number FROM gd2_jobs WHERE repo=?", (repo,))}
@@ -464,21 +485,34 @@ class Gd2Worker:
                                       binding_digest=found["binding_digest"], hints=module_hints(found["result"]))
                         self.store.enqueue(repo, found["issue_number"], found["topic_id"], now, intake=intake)
             except sqlite3.Error as exc:
+                held = True
                 LOG.warning("gd2 discovery held (%s)", type(exc).__name__)
             for row in self.store.open_rows(self.cfg.publish):
+                # A project assessment has no pending publisher. Only discovery of
+                # a new APPEND revision may requeue this completed source check.
+                if self.project is not None and not self.publisher and row["state"] == "planned" and row["result"]:
+                    continue
                 try:
                     self.advance(conn, row)
-                    if self.toolbox and os.getenv("TG_GD2_FOLDER_SINCE"):
+                    if (self.toolbox and os.getenv("TG_GD2_FOLDER_SINCE")
+                            and (self.project is None or gd2_intake.project_folders(self.project.repo_id))):
                         current = self.store.get(row["repo"], row["issue_number"])
                         if current["state"] != row["state"]:
-                            gd2_intake.note_ticket(conn, current)
+                            gd2_intake.note_ticket(conn, current, scope=self.project.scope if self.project else None)
                 except Exception as exc:  # Never log the raw error: it may carry source text.
+                    held = True
                     LOG.warning("gd2 issue=%s held (%s)", row["issue_number"], type(exc).__name__)
         finally:
             conn.close()
+        if self.project is not None and held:
+            raise RuntimeError("project_qa_held")
         return {r[0]: r[1] for r in self.store.db.execute("SELECT state,count(*) FROM gd2_jobs GROUP BY state")}
 
     def _fresh(self, conn, row, policy):
+        if self.project is not None:
+            self.project.check()
+            if row["plan"] and json.loads(row["plan"]).get("source_sha") != self.project.run["commit"]:
+                return False
         if self.toolbox:
             if not gd2_cases.fresh(self, conn, row, policy):
                 return False
@@ -555,6 +589,9 @@ class Gd2Worker:
                 else:
                     plan = self._plan(conn, row, policy, options)
                 result = gd2_cases.result(row, plan) if self.toolbox and plan.get("method") == "source_lookup" else None
+                if result is not None and self.project is not None:
+                    gd2_session.need(self._fresh(conn, row, policy))
+                    result = self.project.with_evidence(result, plan)
             except Exception as exc:
                 self.store.fail_attempt(repo, number, limit, type(exc).__name__, self.clock())
                 raise

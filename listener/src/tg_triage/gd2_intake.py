@@ -137,7 +137,7 @@ def _basis(conn, root, plan, ops):
     return _digest(sorted(sources.items())), "capability" in names
 
 
-def verify(conn, root, config, box, policy):
+def verify(conn, root, config, box, policy, *, project=False):
     repo, chat, number = config.gh_repo, root["chat_id"], root["issue_number"]
     tg = config.telegram
     _check(chat < 0 and chat != tg.ops_chat_id and (tg.listen_all_groups or chat in tg.chat_ids)
@@ -157,6 +157,9 @@ def verify(conn, root, config, box, policy):
            and re.fullmatch(r"[0-9a-f]{64}", snapshot["body_sha"]))
     plans = list(_plans(conn, root["topic_id"]))
     initial, head = plans[0], plans[-1]
+    if project or "project_id" in initial:
+        _check(initial.get("source_stage") == "gd2" and type(initial.get("project_id")) is int
+               and initial["project_id"] == config.gd2.repo_id)
     creation, hints = _creation(conn, root, repo, snapshot, policy, initial)
     _check(initial["state"] == "READY" and initial["intent"] == intent
            and initial["decision_ref"] == _ref("decision", root["decision_id"]))
@@ -201,7 +204,33 @@ def verify(conn, root, config, box, policy):
 _HOME = Path("/data/agentfleet/gd2")
 
 
-def folder(conn, topic, number, intent):
+def project_folders(repo_id):
+    # An explicitly provisioned private directory enables the same input
+    # retention as the primary listener. Never fall back to its ticket paths.
+    return bool(os.getenv("TG_GD2_FOLDER_SINCE") and type(repo_id) is int and repo_id > 0
+                and (_HOME / "projects" / str(repo_id)).is_dir())
+
+
+def _folder_parent(intent, scope, *, create=False):
+    _check(intent in ("bug", "task", "feedback"))
+    if scope is None:
+        return _HOME / intent
+    repo_id, generation = scope
+    _check(type(repo_id) is int and repo_id > 0 and re.fullmatch("[0-9a-f]{32}", generation))
+    _private(_HOME)
+    parent = _HOME / "projects"
+    _private(parent)
+    parent = parent / str(repo_id)
+    _private(parent)
+    for part in (generation, intent):
+        parent = parent / part
+        if create:
+            parent.mkdir(mode=0o700, exist_ok=True)
+        _private(parent)
+    return parent
+
+
+def folder(conn, topic, number, intent, *, scope=None, create=False):
     since = os.getenv("TG_GD2_FOLDER_SINCE")
     if not since:
         return None
@@ -210,7 +239,7 @@ def folder(conn, topic, number, intent):
         USING(chat_id,message_id) WHERE s.topic_id=? AND m.issue_number=?""", (topic, number)).fetchone()
     if datetime.fromisoformat(stamp).timestamp() < int(since):
         return None  # Do not migrate old tickets or replay their messages.
-    return _HOME / intent / f"ticket-{number}"
+    return _folder_parent(intent, scope, create=create) / f"ticket-{number}"
 
 
 def _private(path):
@@ -241,6 +270,10 @@ def handoff(pipeline, topic, message, number=None):
     from .assistant_local import MAX_IMAGE_BYTES
     try:
         conn, repo = pipeline.store.connection, pipeline.config.gh_repo
+        project = getattr(pipeline.rules_pending, "project_id", None)
+        if project is not None and not project_folders(project):
+            return
+        scope = (project, Path(pipeline.config.db_path).parent.name) if project is not None else None
         chat, mid = message.chat_id, message.message_id
         root, append = topic, number is None
         if append:
@@ -252,7 +285,9 @@ def handoff(pipeline, topic, message, number=None):
         plans = list(_plans(conn, root))
         plan = plans[-1]
         _check(plan["event_ref"] == (_ref("append", chat, mid) if append else _ref("ready", root)))
-        path = folder(conn, root, number, plan["intent"])
+        if scope:
+            _check(plans[0].get("project_id") == project)
+        path = folder(conn, root, number, plan["intent"], scope=scope, create=True)
         if path is None:
             return
         _private(_HOME)
@@ -277,7 +312,7 @@ def handoff(pipeline, topic, message, number=None):
                 (new / name).mkdir(parents=True, mode=0o700)
             new.chmod(0o700)
             (new / "context").chmod(0o700)
-            (new / "context/request.md").write_text(_request(plans), encoding="utf8")
+            (new / "context/request.md").write_text(_request(plans), encoding="utf8", newline="\n")
             task = _task(repo, number, plan)
             for i, key in enumerate(images, 1):
                 src = accepted[key]
@@ -286,13 +321,18 @@ def handoff(pipeline, topic, message, number=None):
                 dst = new / "context/telegram" / f"{i:02}.{ext}"
                 shutil.copyfile(src, dst)
                 task += f"- {dst.name} · {hashlib.sha256(dst.read_bytes()).hexdigest()}\n"
-            (new / "TASK.md").write_text(task, encoding="utf8")
+            (new / "TASK.md").write_text(task, encoding="utf8", newline="\n")
             if path.exists() or path.is_symlink():
                 _private(path)
                 # Only a proven next revision can replace an existing folder. Keep prior notes, never old inputs.
                 old = path / "TASK.md"
                 _check(append and old.is_file() and not old.is_symlink()
                        and old.read_text(encoding="utf8").startswith(_task(repo, number, plans[-2])))
+                if scope is not None:
+                    _private(path / "logs")
+                    # Import the previous log directory into the new revision.
+                    # Windows cannot rename it over an existing empty directory.
+                    (new / "logs").rmdir()
                 archive = Path(tmp) / "prior"
                 path.rename(archive)
                 try:
@@ -317,7 +357,8 @@ def read_ticket(path, repo, case):
     """Bind the read to a single revision, including during an APPEND swap."""
     _private(_HOME)
     _private(path.parent)
-    _check(path.parent == _HOME / case["plan"]["intent"] and re.fullmatch(r"ticket-[1-9][0-9]*", path.name))
+    _check(path.parent == _folder_parent(case["plan"]["intent"], case.get("project_scope"))
+           and re.fullmatch(r"ticket-[1-9][0-9]*", path.name))
     with _locked(path.parent):
         return _read_inputs(path, repo, case)
 
@@ -381,13 +422,13 @@ def _locked(parent):
         os.close(fd)
 
 
-def note_ticket(conn, row):
+def note_ticket(conn, row, *, scope=None):
     """Project verified results for the current revision. Never drive a tool or retry from a file."""
     from .gd2_runbook import _atomic
     from .gd2_assessment import render
     binding = json.loads(row["intake"])
     intent, number = binding["intent"], row["issue_number"]
-    path = folder(conn, row["topic_id"], number, intent)
+    path = folder(conn, row["topic_id"], number, intent, scope=scope)
     if path is None:
         return
     _private(_HOME)
