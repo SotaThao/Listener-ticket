@@ -1,0 +1,35 @@
+[Unit]
+Description=Publish visible Microbig model choices from the active Codex cache
+After=local-fs.target
+ConditionPathExists=/var/lib/microbig-review/start.json
+
+[Service]
+Type=oneshot
+User=codexapp
+Group=codexapp
+RuntimeDirectory=microbig-models
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+UMask=0077
+ExecStart=/opt/agentfleet/listener/.venv/bin/python -I -B -m tg_triage.microbig_models
+TimeoutStartSec=15
+Nice=19
+CPUQuota=10%
+MemoryMax=64M
+TasksMax=4
+LimitCORE=0
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX
+LockPersonality=yes
+InaccessiblePaths=-/etc/agentfleet -/etc/tg-gd2 -/run/tg-triage-codex-app -/run/tg-triage-secretd -/var/lib/tg-triage-secretd -/var/lib/agentfleet -/var/lib/microbig-review -/data/agentfleet

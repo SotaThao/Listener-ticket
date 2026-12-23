@@ -1,0 +1,243 @@
+"""Model choices for Microbig only. Admin publishes selections, the worker owns probe results."""
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import secrets
+import stat
+import threading
+import time
+
+from .codex_app_relay import EFFORT_VALUES, MODEL_RE, active_home
+
+DEFAULT = ("gpt-6.3-astra", "high")
+STAGES = ("analysis", "execution")
+CATALOG = Path("/run/microbig-models/catalog.json")
+HOME = Path("/var/lib/tg-triage-codex")
+SETTINGS = "microbig-models.json"
+RESULT = "model-check.json"
+CHECK_TTL = 600
+_WRITE_LOCK = threading.Lock()  # The sole writer is the threaded Admin server.
+
+
+def defaults():
+    return {key: dict(model=DEFAULT[0], effort=DEFAULT[1]) for key in STAGES}
+
+
+def _digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def _read(path, *, public=False, limit=16384):
+    if path.is_symlink() or path.parent.is_symlink():
+        raise ValueError("unsafe model path")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    with os.fdopen(os.open(path, flags), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > limit:
+            raise ValueError("invalid model file")
+        if os.name == "posix":
+            if public:
+                import pwd
+                if info.st_uid != pwd.getpwnam("codexapp").pw_uid or info.st_mode & 0o022:
+                    raise ValueError("invalid catalogue owner")
+            elif info.st_uid != os.geteuid() or info.st_mode & 0o077:
+                raise ValueError("invalid model permissions")
+        raw = stream.read(limit + 1)
+    if len(raw) > limit or type(data := json.loads(raw)) is not dict:
+        raise ValueError("invalid model data")
+    return data
+
+
+def _publish(path, value, mode=0o600):
+    tmp = path.with_name(".models-" + secrets.token_hex(16))
+    with tmp.open("xb") as stream:
+        try:
+            if os.name == "posix":
+                os.fchmod(stream.fileno(), mode)
+            stream.write(json.dumps(value, separators=(",", ":")).encode())
+            stream.flush()
+            os.fsync(stream.fileno())
+        except BaseException:
+            stream.close()
+            tmp.unlink(missing_ok=True)
+            raise
+    try:
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+    if os.name == "posix":
+        fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def export_catalog():
+    """Run as codexapp. Only publish visible IDs and efforts accepted by this Listener relay."""
+    try:
+        _export_active()
+    except Exception:
+        # A switch can leave the new account without a cache until its first real turn.
+        # Never leave the previous profile's choices available on disk in that case.
+        CATALOG.unlink(missing_ok=True)
+        raise
+
+
+def _export_active():
+    home = active_home(HOME)
+    cache = home / "models_cache.json"
+    # Codex may write a 0644 cache inside its private account directory.
+    data = _read(cache, public=True, limit=8 * 1024 * 1024)
+    options = {}
+    for row in data["models"]:
+        if not isinstance(row, dict) or row.get("visibility") != "list":
+            continue
+        model = row.get("slug")
+        levels = [v.get("effort") for v in row.get("supported_reasoning_levels", []) if isinstance(v, dict)]
+        allowed = [effort for effort in EFFORT_VALUES if effort in levels]
+        if isinstance(model, str) and MODEL_RE.fullmatch(model) and allowed:
+            options[model] = allowed
+    if not 0 < len(options) <= 64 or active_home(HOME) != home:
+        raise ValueError("catalogue unavailable")
+    # The version changes on a profile switch even when both accounts offer the same choices.
+    _publish(CATALOG, dict(options=options, version=_digest([home.name, options]), at=int(time.time())), 0o644)
+    if active_home(HOME) != home:
+        raise ValueError("profile changed")
+
+
+def catalog():
+    try:
+        value = _read(CATALOG, public=True)
+        if not 0 <= time.time() - value["at"] <= 240:
+            return {}, ""
+        options, version = value["options"], value["version"]
+        if (type(options) is not dict or not 0 < len(options) <= 64 or not isinstance(version, str)
+                or len(version) != 64 or any(c not in "0123456789abcdef" for c in version)):
+            return {}, ""
+        for model, efforts in options.items():
+            if (not MODEL_RE.fullmatch(model) or not isinstance(efforts, list) or not efforts
+                    or efforts != [v for v in EFFORT_VALUES if v in efforts]):
+                return {}, ""
+        return options, version
+    except (OSError, ValueError, TypeError, KeyError, RecursionError):
+        return {}, ""
+
+
+def validate(pair, options=None):
+    if type(pair) is not dict or pair.keys() != set(STAGES):
+        raise ValueError("invalid stages")
+    for item in pair.values():
+        if (type(item) is not dict or item.keys() != {"model", "effort"}
+                or not isinstance(item["model"], str) or not MODEL_RE.fullmatch(item["model"])
+                or item["effort"] not in EFFORT_VALUES
+                or options is not None and item["effort"] not in options.get(item["model"], ())):
+            raise ValueError("invalid model selection")
+    return pair
+
+
+def pinned(doc):
+    # Legacy proposals predate the split. They could only run on DEFAULT, even after a settings change.
+    pair = validate(doc["models"]) if "models" in doc else defaults()
+    if pair["analysis"] != dict(model=doc.get("model"), effort=doc.get("effort")):
+        raise ValueError("inconsistent proposal")
+    return pair
+
+
+def settings(root):
+    try:
+        data = _read(root / "decisions" / SETTINGS)
+    except FileNotFoundError:
+        return dict(selected=defaults(), previous=None, check=None)
+    validate(data["selected"])
+    if data["previous"] is not None:
+        validate(data["previous"])
+    return data
+
+
+def _check_status(root, job, version, now):
+    if not job:
+        return None
+    selected = validate(job["selected"])
+    state = "pending"
+    try:
+        result = _read(root / RESULT)
+    except FileNotFoundError:
+        result = {}
+    if job["catalog"] != version:
+        state = "expired"
+    elif result.get("id") == job["id"] and result.get("state") in ("running", "ok", "failed"):
+        state = result["state"]
+    if state in ("running", "pending") and not 0 <= now - job["at"] < CHECK_TTL:
+        state = "expired"
+    return dict(state=state, selected=selected, at=job["at"])
+
+
+def view(root):
+    data = settings(root)
+    options, version = catalog()
+    return dict(options=options, catalog=version, selected=data["selected"], previous=data["previous"],
+                revision=_digest(data), check=_check_status(root, data["check"], version, time.time()))
+
+
+class Conflict(Exception):
+    pass
+
+
+def change(root, args, actor):
+    """Serialize compare-and-replace across all Admin tabs. No session data enters the settings file."""
+    action = args.get("action")
+    if action not in ("check", "save", "restore") or args.keys() != {"revision", "action", "catalog", "selected"}:
+        raise ValueError("invalid action")
+    with _WRITE_LOCK:
+        data = settings(root)
+        options, version = catalog()
+        if not options or version != args["catalog"] or args["revision"] != _digest(data):
+            raise Conflict()
+        selected = validate(args["selected"], options)
+        now = int(time.time())
+        if action == "check":
+            prior = _check_status(root, data["check"], version, now)
+            if prior and (prior["state"] in ("pending", "running") or now - prior["at"] < 30):
+                raise Conflict()
+            data["check"] = dict(selected=selected, at=now, catalog=version, id=secrets.token_hex(16))
+        else:
+            if selected == data["selected"] or (action == "restore" and selected != data["previous"]):
+                raise Conflict()
+            data.update(previous=data["selected"], selected=selected, check=None)
+        data.update(actor=actor, action=action, at=now, operation=secrets.token_hex(16))
+        _publish(root / "decisions" / SETTINGS, data)
+
+
+def check_pending(root, available, probe):
+    """The worker holds its regular flock. A crashed check cannot spend quota a second time."""
+    job = settings(root)["check"]
+    if not job:
+        return
+    options, version = catalog()
+    if _check_status(root, job, version, time.time())["state"] != "pending" or not available():
+        return
+    choices = validate(job["selected"], options)
+    receipt = root / RESULT
+    _publish(receipt, dict(id=job["id"], state="running"))
+    try:
+        for model, effort in dict.fromkeys((v["model"], v["effort"]) for v in choices.values()):
+            if (not available() or catalog()[1] != version or settings(root)["check"] != job):
+                raise Conflict()
+            probe(model, effort)
+        if catalog()[1] != version:
+            raise Conflict()
+    except Exception:
+        state = "failed"
+    else:
+        state = "ok"
+    _publish(receipt, dict(id=job["id"], state=state))
+
+
+if __name__ == "__main__":
+    try:
+        export_catalog()
+    except FileNotFoundError:
+        print("Waiting for the active App Server cache")

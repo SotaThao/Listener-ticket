@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh the Microbig model menu without using an App Server connection
+
+[Timer]
+OnBootSec=60s
+OnUnitInactiveSec=60s
+AccuracySec=5s
+Unit=microbig-models.service
+
+[Install]
+WantedBy=timers.target

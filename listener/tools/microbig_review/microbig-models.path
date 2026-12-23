@@ -1,0 +1,9 @@
+[Unit]
+Description=Refresh Microbig model choices when the active Codex account changes
+
+[Path]
+PathChanged=/var/lib/tg-triage-codex/listener-accounts.json
+Unit=microbig-models.service
+
+[Install]
+WantedBy=multi-user.target

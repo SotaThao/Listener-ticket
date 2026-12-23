@@ -26,6 +26,7 @@ from importlib import resources
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
+from . import microbig_models
 from . import classification_log, codex_accounts, secret_ipc, workflow_models as workflows
 from .assistant_contract import PHASE_DECIDE
 from .codex_app_relay import EFFORT_VALUES
@@ -1022,7 +1023,7 @@ def _public_workflow_models(value):
 # The independent worker accepts a bounded Owner decision for an exact report revision.
 _REPORTS = Path("/var/lib/microbig-review")
 _REPORT_REPO = "PersonalProjectJob/microbig"
-_REPORT_STATES = frozenset(("waiting-gd2", "running", "awaiting-approval", "retry", "held", "closed", "needs-human",
+_REPORT_STATES = frozenset(("waiting-model", "model-blocked", "waiting-gd2", "running", "awaiting-approval", "retry", "held", "closed", "needs-human",
                             "new", "executing", "rejected", "stale", "execution-failed", "review-ready"))
 
 
@@ -1040,8 +1041,17 @@ def _decision_enabled(directory, start):
     return os.name != "posix" or (meta.st_uid == os.geteuid() and not meta.st_mode & 0o077)
 
 
+def _models_enabled(directory):
+    try:
+        start = json.loads(_report_file(directory, "start.json", 4096))
+    except FileNotFoundError:
+        return False
+    return (start.get("repo") == 1498903305 and start.get("group") == -1005964032909
+            and type(start.get("floor")) is int and _decision_enabled(directory, start))
+
+
 def _decision_actions(directory, data):
-    if data["state"] in ("stale", "execution-failed"):
+    if data["state"] in ("stale", "execution-failed", "model-blocked"):
         return ["refresh"]
     if data["state"] != "awaiting-approval":
         return []
@@ -1052,6 +1062,10 @@ def _decision_actions(directory, data):
             _report_preview(directory, data["number"], data.get("preview_sha", ""))
         except (OSError, ValueError):
             return ["refresh", "reject"]
+    try:
+        microbig_models.pinned(data)
+    except ValueError:
+        return ["refresh", "reject"]
     return ["approve", "reject"]
 
 
@@ -1126,7 +1140,7 @@ def _report(directory, number, full, enabled=False):
     view = dict(number=number, state=data["state"], title=text(data.get("title"), 240),
                 seen=integer(data.get("seen")), started=integer(data.get("started")),
                 completed=integer(data.get("completed")), gd2_state=text(data.get("gd2_state"), 20))
-    if enabled and data["state"] in ("awaiting-approval", "stale", "execution-failed"):
+    if enabled and data["state"] in ("awaiting-approval", "stale", "execution-failed", "model-blocked"):
         revision = hashlib.sha256(raw).hexdigest()
         folder = directory / "decisions"
         try:
@@ -1145,6 +1159,13 @@ def _report(directory, number, full, enabled=False):
                 model=text(data.get("model"), 100), effort=text(data.get("effort"), 12),
                 issue_url=f"https://github.com/{_REPORT_REPO}/issues/{number}", tools=[],
                 attempts=integer(data.get("attempts")), next=integer(data.get("next")))
+    if data.get("model"):
+        try:
+            view["models"] = microbig_models.pinned(data)
+            view["analysis_verified"] = bool(data.get("plan"))
+            view["execution_verified"] = data.get("execution_verified") is True or data["state"] == "review-ready"
+        except ValueError:
+            pass
     if "decision" in data:
         view["decided_at"] = integer(data["decision"]["at"])
     view["reason"] = text(data.get("reason"), 40)
@@ -1328,6 +1349,8 @@ class _Handler(BaseHTTPRequestHandler):
                 self._respond(204, cookie="la_sid=; Max-Age=0; HttpOnly; SameSite=Strict; Path=/")
         elif match := re.fullmatch(r"/api/agent-reports/([1-9][0-9]{0,9})/decision", self.path):
             self._agent_decision(int(match[1]))
+        elif self.path == "/api/agent-reports/models":
+            self._agent_decision(None)
         elif path.startswith(SECRET_PREFIX):
             self._secret_post(path)
         elif not path.startswith("/api/") or self._authorized():
@@ -1355,11 +1378,15 @@ class _Handler(BaseHTTPRequestHandler):
                 args = self._read_secret_body(8192)
                 if args is None:
                     return
-                if args.keys() != {"revision", "action", "confirm_password"}:
+                fields = {"revision", "action", "confirm_password"}
+                if number is None:
+                    fields.update(("selected", "catalog"))
+                if args.keys() != fields:
                     raise ValueError()
                 action, revision = args["action"], args["revision"]
                 password = args.pop("confirm_password")
-                if (action not in ("approve", "reject", "refresh") or not isinstance(revision, str)
+                actions = ("check", "save", "restore") if number is None else ("approve", "reject", "refresh")
+                if (action not in actions or not isinstance(revision, str)
                         or not _REPORT_ID.fullmatch(revision) or not isinstance(password, str)
                         or not 0 < len(password.encode()) <= MAX_CONFIRM_BYTES):
                     raise ValueError()
@@ -1374,6 +1401,19 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json(429, {"error": "locked", "retry_after": retry}, retry_after=retry)
             elif not correct:
                 self._json(401, {"error": "reauth_failed"})
+            elif number is None:
+                try:
+                    if not _models_enabled(_REPORTS):
+                        raise microbig_models.Conflict()
+                    microbig_models.change(_REPORTS, args, actor)
+                except microbig_models.Conflict:
+                    self._json(409, {"error": "settings_changed"})
+                except ValueError:
+                    self._json(400, {"error": "invalid_selection"})
+                except (OSError, KeyError, TypeError, AttributeError, RecursionError):
+                    self._unavailable()
+                else:
+                    self._json(202 if action == "check" else 200, {"accepted": True})
             else:
                 try:
                     _save_decision(_REPORTS, number, revision, action, actor, self.server.clock())
@@ -1710,6 +1750,21 @@ class _Handler(BaseHTTPRequestHandler):
                 self._respond(200, body, content_type)
             return
         if path.startswith("/api/") and not self._authorized():
+            return
+        if self.path == "/api/agent-reports/models":
+            context = self.server.sessions.context(self._sid())
+            if context is None:
+                self._json(401, {"error": "unauthorized"})
+                return
+            try:
+                if not _models_enabled(_REPORTS):
+                    self._json(200, {"configured": False})
+                    return
+                result = microbig_models.view(_REPORTS)
+            except (OSError, KeyError, ValueError, TypeError, AttributeError, RecursionError):
+                self._unavailable()
+            else:
+                self._json(200, dict(result, configured=True, csrf_token=context[0]))
             return
         if path == "/api/agent-reports" or path.startswith("/api/agent-reports/"):
             try:
