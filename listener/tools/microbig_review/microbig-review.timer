@@ -1,0 +1,11 @@
+[Unit]
+Description=Check for new Microbig Listener issues each minute
+
+[Timer]
+OnBootSec=75s
+OnUnitInactiveSec=60s
+AccuracySec=5s
+Unit=microbig-review.service
+
+[Install]
+WantedBy=timers.target

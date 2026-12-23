@@ -25,6 +25,7 @@
     <nav id="view-nav" class="view-nav" aria-label="Chế độ theo dõi" hidden>
       <a id="batch-view-link" href="#batches">Theo dõi batch</a>
       <a id="run-view-link" href="#runs">Nhật ký lượt</a>
+      <a id="agent-view-link" href="#agent-reports">Báo cáo Agent</a>
       <a id="secrets-view-link" href="#secrets">Key &amp; cấu hình</a>
     </nav>
     <nav id="filters" class="filters" aria-label="Lọc lượt" hidden>
@@ -54,6 +55,21 @@
       </form>
     </div>
   </section>
+
+  <main id="agent-dashboard" hidden>
+    <aside class="agent-sidebar" aria-labelledby="agent-title">
+      <h2 id="agent-title">Báo cáo Agent</h2>
+      <div class="agent-line"><span class="agent-note">Microbig-DEV</span>
+        <button type="button" class="action-btn" id="agent-refresh">Làm mới</button>
+      </div>
+      <p id="agent-status" role="status" class="agent-note"></p>
+      <ol id="agent-list"></ol>
+    </aside>
+    <section class="agent-detail" aria-label="Chi tiết báo cáo">
+      <button class="action-btn" id="agent-back" type="button">Danh sách ticket</button>
+      <div id="agent-body"></div>
+    </section>
+  </main>
 
   <main id="batch-dashboard" hidden>
     <aside class="batch-sidebar" aria-labelledby="batches-title">
@@ -299,6 +315,46 @@
           </div>
         </div>
         <p id="project-status" role="status" tabindex="-1" hidden></p>
+      </section>
+      <section id="secret-card-microbig-models" class="card mb-models" tabindex="-1"
+               aria-labelledby="mb-title" hidden>
+        <h3 id="mb-title">Agent Microbig <span>Codex App Server</span></h3>
+        <div class="c">
+          <div class="mb-intro">
+            <p>Dùng tài khoản Codex hiện tại của Listener. Cài đặt này chỉ áp dụng cho Microbig.</p>
+            <span id="mb-catalog"></span>
+          </div>
+          <div class="mb-slots">
+            <section class="mb-slot">
+              <h4>Agent phân tích</h4>
+              <div class="mb-fields">
+                <label>Model<select id="mb-analysis" class="field"></select></label>
+                <label>Mức suy luận<select id="mb-analysis-effort" class="field"></select></label>
+              </div>
+              <p class="batch-note">Đang dùng <strong id="mb-analysis-current"></strong></p>
+            </section>
+            <section class="mb-slot">
+              <h4>Agent thực thi</h4>
+              <div class="mb-fields">
+                <label>Model<select id="mb-execution" class="field"></select></label>
+                <label>Mức suy luận<select id="mb-execution-effort" class="field"></select></label>
+              </div>
+              <p class="batch-note">Đang dùng <strong id="mb-execution-current"></strong></p>
+            </section>
+          </div>
+          <p class="batch-note">Kiểm tra dùng dữ liệu mẫu và có thể tốn hạn mức. Nhập lại mật khẩu Admin để xác nhận thao tác.</p>
+          <div class="mb-controls">
+            <label>Mật khẩu Admin<input id="mb-password" class="field" type="password" autocomplete="current-password"
+              placeholder="Xác nhận thao tác" required></label>
+            <button id="mb-check" type="button" class="action-btn">Kiểm tra khả dụng</button>
+            <button id="mb-save" type="button" class="action-btn secret-primary">Lưu cấu hình</button>
+            <button id="mb-restore" type="button" class="action-btn">Khôi phục</button>
+          </div>
+          <p id="mb-previous" class="batch-note" hidden></p>
+          <p id="mb-feedback" role="status" hidden></p>
+          <p id="mb-check-result" role="status" hidden></p>
+          <p class="batch-note mb-tips">Áp dụng từ lần phân tích tiếp theo. Đề xuất đã tạo giữ nguyên model của cả hai bước.</p>
+        </div>
       </section>
       <div id="secrets-workflow-models"></div>
       <div id="secrets-code-repro"></div>

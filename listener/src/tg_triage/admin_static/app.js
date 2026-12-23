@@ -1044,10 +1044,13 @@
 
   async function request(path, options) {
     const current = session;
-    const secretPost = path.startsWith("/api/secrets/") && options?.method === "POST";
+    const secretPost = (path.startsWith("/api/secrets/") || path.startsWith("/api/agent-reports/"))
+      && options?.method === "POST";
     const pending = fetch(path, options);
     options = null;
     const response = await pending;
+    // These session probes only use the status. Release their response bodies promptly.
+    if (path === "/api/me" || (path === "/api/secrets" && !response.ok)) await response.body?.cancel();
     if (current !== session) return null;
     if (response.status === 401 && path !== "/api/login") {
       if (secretPost) {
@@ -3922,10 +3925,525 @@
     if (dialog.open) dialog.close();
   }
 
+  const agentDashboard = $("agent-dashboard");
+  const agentList = $("agent-list");
+  const agentBody = $("agent-body");
+  const decisionLabels = new Map([
+    ["approve", "Duyệt và thực thi"], ["reject", "Từ chối"], ["refresh", "Phân tích lại"]
+  ]);
+
+  // Microbig has a separate settings file. Never submit these controls to the shared secrets helper.
+  const modelPanel = $("secret-card-microbig-models");
+  const modelPath = "/api/agent-reports/models";
+  const stages = ["analysis", "execution"];
+  const modelPassword = $("mb-password");
+  let modelState = null, modelTimer = null, modelRequest = 0, savingModels = false;
+
+  function stopMicrobigModels() {
+    modelRequest++;
+    clearTimeout(modelTimer);
+    modelPassword.value = "";
+    modelState = null;
+    modelPanel.hidden = true;
+    savingModels = false;
+    setStatus($("mb-feedback"), "");
+  }
+
+  function selectedModels() {
+    return Object.fromEntries(stages.map(key => [key, {
+      model: $("mb-" + key).value, effort: $("mb-" + key + "-effort").value
+    }]));
+  }
+
+  function describeModel(choice) {
+    return choice.model + " · " + choice.effort;
+  }
+
+  function modelHint(text, failed = false) {
+    const node = $("mb-feedback");
+    node.classList.toggle("agent-error", failed);
+    setStatus(node, text);
+  }
+
+  function updateModelActions() {
+    const s = modelState;
+    const selected = selectedModels();
+    const supported = pair => pair && stages.every(key => Object.hasOwn(s.options, pair[key].model)
+      && s.options[pair[key].model].includes(pair[key].effort));
+    const valid = s && supported(selected);
+    const checking = ["pending", "running"].includes(s?.check?.state);
+    for (const input of modelPanel.querySelectorAll("select")) input.disabled = savingModels || !s?.catalog;
+    modelPassword.disabled = savingModels || !s?.catalog;
+    $("mb-check").disabled = savingModels || !valid || checking;
+    $("mb-save").disabled = savingModels || !valid || stages.every(key =>
+      describeModel(selected[key]) === describeModel(s.selected[key]));
+    $("mb-restore").disabled = savingModels || !s || !supported(s.previous);
+    const previous = s?.previous;
+    setStatus($("mb-previous"), previous ? "Khôi phục về cấu hình trước · Phân tích " +
+      describeModel(previous.analysis) + " · Thực thi " + describeModel(previous.execution) : "");
+  }
+
+  function fillChoices(input, choices, current) {
+    const entries = choices.map(value => new Option(value, value));
+    if (current && !choices.includes(current)) {
+      const unavailable = new Option(current + " (không khả dụng)", current);
+      unavailable.disabled = true;
+      entries.unshift(unavailable);
+    }
+    input.replaceChildren(...entries);
+    if (current) input.value = current;
+  }
+
+  function fillEfforts(key, current) {
+    const model = $("mb-" + key).value;
+    const options = modelState.options;
+    const choices = Object.hasOwn(options, model) ? options[model] : [];
+    fillChoices($("mb-" + key + "-effort"), choices, current);
+  }
+
+  function showModelCheck(check) {
+    const states = { pending: "Chờ worker rảnh để kiểm tra", running: "Đang kiểm tra qua App Server",
+      ok: "Kiểm tra thành công", failed: "Kiểm tra chưa thành công. Vui lòng thử lại khi App Server rảnh",
+      expired: "Kết quả đã hết hạn. Hãy kiểm tra lại" };
+    const node = $("mb-check-result");
+    node.classList.toggle("agent-error", ["failed", "expired"].includes(check?.state));
+    setStatus(node, check ? states[check.state] + " · Phân tích " + describeModel(check.selected.analysis)
+      + " · Thực thi " + describeModel(check.selected.execution) : "");
+  }
+
+  async function loadMicrobigModels(message = "", polling = false, draft = null) {
+    const seq = ++modelRequest;
+    clearTimeout(modelTimer);
+    const fresh = () => seq === modelRequest && active && view === "secrets";
+    try {
+      const response = await request(modelPath);
+      if (!response || !fresh()) return;
+      const data = await response.json();
+      if (!fresh()) return;
+      if (!response.ok) throw new Error();
+      if (!data.configured) { stopMicrobigModels(); return; }
+      const keep = polling && modelState?.revision === data.revision && modelState.catalog === data.catalog;
+      modelPanel.hidden = false;
+      modelState = data;
+      const models = Object.keys(data.options);
+      const levels = new Set(Object.values(data.options).flat());
+      $("mb-catalog").textContent = models.length ? models.length + " model · " + levels.size + " mức suy luận"
+        : "Chưa có danh sách model từ App Server";
+      if (!keep) {
+        modelPassword.value = "";
+        for (const key of stages) {
+          const choice = draft && data.check && stages.every(k =>
+            describeModel(data.check.selected[k]) === describeModel(draft[k])) ? draft[key] : data.selected[key];
+          fillChoices($("mb-" + key), models, choice.model);
+          fillEfforts(key, choice.effort);
+          $("mb-" + key + "-current").textContent = describeModel(data.selected[key]);
+        }
+        modelHint(polling ? "Danh sách hoặc cấu hình đã thay đổi. Đã tải lại." : message);
+      }
+      showModelCheck(data.check);
+      savingModels = false;
+      updateModelActions();
+      const checking = ["pending", "running"].includes(data.check?.state);
+      modelTimer = setTimeout(() => loadMicrobigModels("", true), checking ? 5000 : 60000);
+    } catch {
+      if (!fresh()) return;
+      savingModels = false;
+      modelState = null;
+      modelPassword.value = "";
+      modelPanel.hidden = false;
+      $("mb-catalog").textContent = "";
+      modelHint("Chưa đọc được cấu hình Microbig. Hệ thống sẽ tải lại sau 30 giây.", true);
+      updateModelActions();
+      modelTimer = setTimeout(() => loadMicrobigModels(), 30000);
+    }
+  }
+
+  async function changeModels(action) {
+    if (!modelState || savingModels || !modelPassword.reportValidity()) return;
+    const s = modelState;
+    const seq = ++modelRequest;
+    clearTimeout(modelTimer);
+    modelTimer = null;
+    const selected = action === "restore" ? s.previous : selectedModels();
+    savingModels = true;
+    updateModelActions();
+    modelHint("Đang xác nhận…");
+    try {
+      const result = request(modelPath, { method: "POST",
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": s.csrf_token },
+        body: JSON.stringify({ action, selected, revision: s.revision, catalog: s.catalog,
+          confirm_password: modelPassword.value }) });
+      modelPassword.value = "";
+      const response = await result;
+      if (!response || seq !== modelRequest) return;
+      const reply = await response.json();
+      if (seq !== modelRequest) return;
+      if (response.ok && reply.accepted) {
+        const message = action === "check" ? "Đã gửi yêu cầu kiểm tra. Cấu hình đang dùng giữ nguyên."
+          : action === "restore" ? "Đã khôi phục cấu hình trước." : "Đã lưu cấu hình Microbig.";
+        return loadMicrobigModels(message, false, action === "check" ? selected : null);
+      }
+      if (response.status === 409) return loadMicrobigModels("Cấu hình đã thay đổi hoặc đang có yêu cầu kiểm tra. Đã tải lại.");
+      modelHint(response.status === 401 ? "Mật khẩu Admin chưa đúng."
+        : response.status === 429 ? "Quá nhiều yêu cầu. Vui lòng thử lại sau."
+        : "Không thể xác nhận lựa chọn. Vui lòng tải lại trang.", true);
+    } catch {
+      if (seq === modelRequest) modelHint("Chưa xác nhận được kết quả. Hãy tải lại trước khi thử tiếp.", true);
+    } finally {
+      if (seq === modelRequest) {
+        modelPassword.value = "";
+        savingModels = false;
+        updateModelActions();
+        const checking = ["pending", "running"].includes(modelState?.check?.state);
+        modelTimer = setTimeout(() => loadMicrobigModels("", true), checking ? 5000 : 60000);
+      }
+    }
+  }
+
+  for (const key of stages) {
+    const effort = $("mb-" + key + "-effort");
+    $("mb-" + key).addEventListener("change", () => {
+      const selected = modelState.options[$("mb-" + key).value];
+      fillEfforts(key, selected.includes(effort.value) ? effort.value : selected[0]);
+      updateModelActions();
+    });
+    effort.addEventListener("change", updateModelActions);
+  }
+  for (const action of ["check", "save", "restore"]) {
+    $("mb-" + action).addEventListener("click", () => changeModels(action));
+  }
+
+
+  function agentDecision(item) {
+    const canApprove = item.actions.includes("approve");
+    const block = agentBlock((canApprove ? "Duyệt đề xuất #" : "Cập nhật đề xuất #") + item.number, []);
+    block.classList.add("agent-approval");
+    block.append(element("p", "agent-note", canApprove
+      ? "Agent chỉ sửa các tệp đã nêu trên bản sao riêng và kiểm tra bản vá. Website và GitHub giữ nguyên."
+      : "Cần phân tích lại trước khi duyệt. Agent sẽ dừng ở đề xuất mới."));
+    const label = element("label", "", "Mật khẩu Admin");
+    const password = element("input");
+    password.id = "agent-confirm";
+    password.type = "password";
+    password.autocomplete = "current-password";
+    password.placeholder = "Xác nhận quyết định";
+    password.required = true;
+    label.htmlFor = password.id;
+    const controls = element("div", "agent-controls");
+    const status = element("p", "agent-note");
+    status.setAttribute("role", "status");
+    status.hidden = true;
+    block.append(label, password, controls, status);
+    let pending = false;
+    const buttons = [];
+    for (const action of item.actions) {
+      if (!decisionLabels.has(action)) continue;
+      const button = element("button", "action-btn", decisionLabels.get(action));
+      button.type = "button";
+      if (action !== "reject") button.classList.add("agent-primary");
+      buttons.push(button);
+      controls.append(button);
+      button.addEventListener("click", async () => {
+        if (pending || !block.isConnected || item.number !== agentNumber || !password.reportValidity()) return;
+        pending = true;
+        buttons.forEach(b => { b.disabled = true; });
+        password.disabled = true;
+        status.className = "agent-note";
+        setStatus(status, "Đang xác nhận…");
+        try {
+          const response = request("/api/agent-reports/" + item.number + "/decision", {
+            method: "POST", headers: { "Content-Type": "application/json", "X-CSRF-Token": item.csrf_token },
+            body: JSON.stringify({ action, revision: item.revision, confirm_password: password.value })
+          });
+          password.value = "";
+          const result = await response;
+          if (!result || !block.isConnected) return;
+          const reply = await result.json();
+          if (reply.accepted === true && result.ok || result.status === 409) {
+            setStatus(status, result.ok ? "Đã ghi nhận quyết định." : "Báo cáo đã thay đổi. Đang tải lại…");
+            agentDetailKey = "";
+            await refreshAgentReports();
+            return;
+          }
+          const problem = reply;
+          const errors = {
+            reauth_failed: "Mật khẩu Admin không đúng. Vui lòng nhập lại.",
+            locked: "Tạm khóa xác nhận. Vui lòng thử lại sau " + (problem.retry_after || 60) + " giây.",
+            csrf: "Phiên đã thay đổi. Vui lòng tải lại trang.",
+            busy: "Admin đang bận. Vui lòng thử lại."
+          };
+          status.className = "agent-error";
+          setStatus(status, errors[problem.error] || "Không xác nhận được. Vui lòng làm mới báo cáo.");
+        } catch {
+          status.className = "agent-error";
+          setStatus(status, "Chưa rõ kết quả. Hãy làm mới báo cáo để kiểm tra.");
+        } finally {
+          pending = false;
+          password.value = "";
+          password.disabled = false;
+          buttons.forEach(b => { b.disabled = false; });
+          if (block.isConnected && status.className === "agent-error") password.focus();
+        }
+      });
+    }
+    return block;
+  }
+
+  function executionResult(item) {
+    const notes = new Map([
+      ["queued", "Đã duyệt. Agent sẽ thực thi khi có lượt trống."],
+      ["refreshing", "Đang đợi phân tích lại. Đề xuất mới sẽ cần bạn duyệt."],
+      ["executing", "Agent đang sửa và kiểm tra trên bản sao riêng."],
+      ["rejected", "Đã từ chối. Agent không sửa mã."],
+      ["stale", "Ticket, bản phác thảo hoặc mã nguồn đã thay đổi. Đã dừng thực thi."],
+      ["execution-failed", ({
+        context: "Không xác minh được ticket và mã nguồn. Đã dừng thực thi.",
+        edit: "Agent chưa tạo được thay đổi hợp lệ trong phạm vi đã duyệt.",
+        check: "Bản vá chưa vượt qua kiểm tra. Không có tệp để tải.",
+        interrupted: "Lượt thực thi bị gián đoạn. Agent không tự chạy lại."
+      })[item.reason] || "Không thực thi được đề xuất."]
+    ]);
+    const ready = item.state === "review-ready";
+    if (!ready && !notes.has(item.state)) return null;
+    const block = agentBlock(ready ? "Bản sửa chờ kiểm tra" : "Kết quả xử lý", []);
+    if (item.decided_at) {
+      const when = new Date(item.decided_at * 1000).toLocaleString("vi-VN");
+      const verb = item.state === "rejected" ? "Đã từ chối" : item.state === "refreshing" ? "Đã yêu cầu" : "Đã duyệt";
+      block.append(element("p", "agent-note", verb + " lúc " + when + " · main @ " + item.main.slice(0, 8)));
+    }
+    if (ready) {
+      block.append(element("p", "agent-ok", "Bản vá đã áp dụng đúng trên bản sao riêng (" + item.changed.length + " tệp)."));
+      const diff = element("pre", "agent-diff", item.patch);
+      diff.tabIndex = 0;
+      diff.setAttribute("aria-label", "Thay đổi trong bản vá");
+      const download = element("a", "", "Tải bản vá");
+      download.href = "/api/agent-reports/" + item.number + "/changes.patch";
+      download.download = "microbig-" + item.number + ".patch";
+      block.append(diff, download, element("p", "agent-note",
+        "Chưa chạy thử website, đẩy mã hay triển khai. Hãy kiểm tra thay đổi trước khi sử dụng."));
+    } else {
+      block.append(element("p", "", notes.get(item.state)));
+    }
+    return block;
+  }
+
+  const agentLabels = new Map([
+    ["new", "Chờ phân tích"], ["queued", "Đã duyệt"], ["executing", "Đang thực thi"],
+    ["review-ready", "Chờ kiểm tra"], ["rejected", "Đã từ chối"], ["stale", "Đề xuất đã cũ"],
+    ["execution-failed", "Cần kiểm tra"], ["refreshing", "Chờ phân tích lại"],
+    ["waiting-gd2", "Đợi GĐ2"], ["running", "Đang phân tích"], ["retry", "Đợi thử lại"],
+    ["awaiting-approval", "Chờ duyệt"], ["closed", "Ticket đã đóng"], ["held", "Cần kiểm tra"],
+    ["waiting-model", "Chờ chọn model"], ["model-blocked", "Cần chọn lại model"],
+    ["needs-human", "Cần bổ sung"], ["invalid", "Không đọc được báo cáo"]
+  ]);
+  let agentNumber = null;
+  let agentRequest = 0;
+  let agentTimer;
+  let agentListKey = "";
+  let agentDetailKey = "";
+
+  function stopAgentReports() {
+    clearTimeout(agentTimer);
+    agentRequest++;
+    agentDashboard.hidden = true;
+    agentDashboard.classList.remove("show-agent");
+    agentNumber = null;
+    agentBody.replaceChildren();
+    agentList.replaceChildren();
+    agentDetailKey = agentListKey = "";
+    setText($("agent-status"), "");
+  }
+
+  function reportState(value) {
+    const tone = ["invalid", "held", "execution-failed", "stale"].includes(value) ? "agent-error"
+      : value === "review-ready" ? "agent-ok" : "agent-wait";
+    return element("span", tone, agentLabels.get(value) || "Chưa xác định");
+  }
+
+  function renderReports(items) {
+    const key = JSON.stringify(items);
+    if (agentListKey !== key) {
+      agentListKey = key;
+      const selected = agentList.contains(document.activeElement) ? document.activeElement.dataset.issue : null;
+      agentList.replaceChildren();
+      for (const item of items) {
+        const button = element("button");
+        button.type = "button";
+        button.dataset.issue = String(item.number);
+        const top = element("span", "agent-line");
+        top.append(element("b", "", "#" + item.number), reportState(item.state));
+        button.append(top);
+        if (item.title) button.append(element("strong", "", item.title));
+        if (item.seen) button.append(element("span", "agent-note", new Date(item.seen * 1000).toLocaleString("vi-VN")));
+        const li = element("li");
+        li.append(button);
+        agentList.append(li);
+        if (button.dataset.issue === selected) button.focus({ preventScroll: true });
+      }
+    }
+    for (const button of agentList.querySelectorAll("button")) {
+      button.setAttribute("aria-current", String(Number(button.dataset.issue) === agentNumber));
+    }
+  }
+
+  function agentBlock(title, lines) {
+    const block = element("section", "agent-block");
+    block.append(element("h3", "", title));
+    for (const line of lines) block.append(element("p", "", line));
+    return block;
+  }
+
+  function renderAgentReport(item) {
+    const key = JSON.stringify(item);
+    if (agentDetailKey === key) return;
+    const top = element("div", "agent-line");
+    const heading = element("h2", "", "#" + item.number + (item.title ? " · " + item.title : ""));
+    heading.tabIndex = -1;
+    const link = element("a", "", "Mở ticket GitHub");
+    link.href = item.issue_url;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    top.append(heading, link);
+    const meta = ["PersonalProjectJob/microbig", item.main && "main @ " + item.main.slice(0, 8)];
+    if (item.models) {
+      meta.push((item.analysis_verified ? "Đã phân tích " : "Phân tích ") + describeModel(item.models.analysis),
+        (item.execution_verified ? "Đã thực thi " : "Thực thi dự kiến ") + describeModel(item.models.execution));
+    } else {
+      meta.push(item.model, item.effort);
+    }
+    const ready = Boolean(item.gd2_sha);
+    const stage = item.state === "waiting-gd2" ? "Đang đợi" : item.gd2_state === "skipped" ? "Đã bỏ qua"
+      : item.gd2_state === "failed" ? "Gặp lỗi" : ready ? "Đã phân tích" : "Chưa có kết quả";
+    const flow = element("div", "agent-step");
+    const status = reportState(item.state);
+    flow.append(element("strong", "agent-ok", "GĐ1 · Đã tạo ticket"),
+      element("strong", ready ? "agent-ok" : "", "GĐ2 · " + stage),
+      element("strong", status.className, "Agent · " + status.textContent));
+    const content = element("div", item.plan?.ui ? "agent-grid" : "");
+    const left = element("div");
+    content.append(left);
+    const plan = item.plan;
+    if (plan) {
+      const summary = agentBlock("Đề xuất xử lý", [plan.summary, ...plan.proposed]);
+      if (ready && item.gd2_sha !== item.main) {
+        summary.append(element("p", "agent-note", "GĐ2 dùng bản " + item.gd2_sha.slice(0, 8) + ". Agent đã đối chiếu lại trên main."));
+      }
+      summary.append(element("h3", "", "Tệp liên quan"));
+      for (const finding of plan.findings) {
+        summary.append(element("p", "", finding.path), element("p", "agent-note", finding.observation));
+      }
+      if (plan.questions.length) summary.append(element("h3", "", "Cần xác nhận"),
+        ...plan.questions.map(question => element("p", "", question)));
+      left.append(summary);
+    } else {
+      const notes = new Map([
+        ["waiting-gd2", "Chờ kết quả GĐ2 tối đa 5 phút trước khi phân tích trên main."],
+        ["running", "Agent đang kiểm tra ticket và mã nguồn."],
+        ["retry", "Hệ thống sẽ thử lại khi có thể."], ["held", "Đã tạm dừng sau nhiều lần thử. Cần kiểm tra nhật ký dịch vụ."],
+        ["waiting-model", "Kiểm tra model Microbig trong Key & cấu hình. Agent sẽ tiếp tục khi cả hai lựa chọn khả dụng."],
+        ["model-blocked", "Model đã chọn không khả dụng. Chọn lại trong Key & cấu hình rồi yêu cầu phân tích lại."],
+        ["needs-human", "Cần người xử lý bổ sung thông tin."], ["closed", "Ticket đã đóng. Agent không tiếp tục xử lý."]
+      ]);
+      left.append(element("p", "agent-note", notes.get(item.state) || "Chưa có đề xuất."));
+    }
+    const execution = executionResult(item);
+    if (execution) left.append(execution);
+    if (item.actions?.length && item.csrf_token) left.append(agentDecision(item));
+    const attempt = item.attempts > 1 ? " · lần " + item.attempts : "";
+    const log = agentBlock("Nhật ký gọi công cụ" + attempt, []);
+    if (!item.tools.length) log.append(element("p", "agent-note", "Chưa có lần gọi công cụ nào."));
+    for (const [index, call] of item.tools.entries()) {
+      if (index === item.analysis_calls) log.append(element("h3", "", "Thực thi"));
+      const row = element("div", "agent-tool");
+      const ok = call.status === "ok";
+      const label = ok ? "Thành công" : call.status === "rejected" ? "Bị từ chối" : "Lỗi";
+      row.append(element("code", "", call.tool), element("span", ok ? "agent-ok" : "agent-error", label),
+        element("span", "", call.ms === 0 ? "< 1 ms" : number(call.ms) + " ms"));
+      const range = call.start > 0 ? " · dòng " + call.start + "–" + call.end : "";
+      if (call.path) row.append(element("small", "", call.path + range));
+      log.append(row);
+    }
+    left.append(log);
+    if (plan) {
+      left.append(agentBlock("Cách kiểm thử", plan.checks));
+      if (plan.ui) {
+        const block = agentBlock("Phác thảo giao diện", []);
+        const image = element("img");
+        image.alt = plan.screen;
+        image.src = "/api/agent-reports/" + item.number + "/preview.png";
+        image.addEventListener("error", () => image.replaceWith(element("p", "agent-error", "Không tải được ảnh.")), { once: true });
+        const open = element("a", "", "Xem ảnh lớn");
+        open.href = image.src;
+        open.target = "_blank";
+        open.rel = "noopener noreferrer";
+        block.append(image, open, element("p", "agent-note", "Bản phác thảo giúp bạn đối chiếu đề xuất."));
+        content.append(block);
+      }
+    }
+    agentBody.replaceChildren(top, element("p", "agent-note", meta.filter(Boolean).join(" · ")), flow, content);
+    agentDetailKey = key;
+  }
+
+  async function refreshAgentReports() {
+    clearTimeout(agentTimer);
+    if (!active || view !== "agents" || document.hidden) return;
+    const id = ++agentRequest;
+    const fresh = () => active && view === "agents" && id === agentRequest;
+    const status = $("agent-status");
+    if (!agentListKey) setText(status, "Đang tải báo cáo…");
+    try {
+      const result = await request("/api/agent-reports");
+      if (!result?.ok) throw new Error();
+      const { items, configured } = await result.json();
+      if (!fresh()) return;
+      if (!items.some(item => item.number === agentNumber)) agentNumber = items[0]?.number ?? null;
+      renderReports(items);
+      setText(status, items.length ? "" : configured ? "Chưa có ticket mới." : "Chưa bật báo cáo cho Microbig.");
+      if (!agentNumber) {
+        agentDashboard.classList.remove("show-agent");
+        agentBody.replaceChildren(element("p", "agent-note", status.textContent));
+        agentDetailKey = "";
+        return;
+      }
+      const detail = await request("/api/agent-reports/" + agentNumber);
+      if (!detail?.ok) throw new Error();
+      const item = await detail.json();
+      if (fresh() && item.number === agentNumber) renderAgentReport(item);
+    } catch {
+      if (!fresh()) return;
+      const message = "Không tải được báo cáo. Vui lòng thử lại.";
+      setText(status, message);
+      agentBody.replaceChildren(element("p", "agent-error", message));
+      agentDetailKey = "";
+    } finally {
+      if (fresh() && !document.hidden) agentTimer = setTimeout(refreshAgentReports, 15000);
+    }
+  }
+
+  agentList.addEventListener("click", event => {
+    const button = event.target.closest("button[data-issue]");
+    if (!button) return;
+    agentNumber = Number(button.dataset.issue);
+    agentDashboard.classList.add("show-agent");
+    agentDetailKey = "";
+    agentBody.replaceChildren(element("p", "agent-note", "Đang tải báo cáo…"));
+    void refreshAgentReports().then(() => {
+      if (phone.matches && agentDashboard.classList.contains("show-agent")) agentBody.querySelector("h2")?.focus();
+    });
+  });
+  $("agent-refresh").addEventListener("click", refreshAgentReports);
+  $("agent-back").addEventListener("click", () => {
+    const input = $("agent-confirm");
+    if (input) input.value = "";
+    agentDashboard.classList.remove("show-agent");
+    agentList.querySelector('[aria-current="true"]')?.focus();
+  });
+
   function syncView() {
     const id = hashId();
     const secretAnchor = /^#(secret-card-[\w.-]+)$/.exec(location.hash);
     const nextView = location.hash === "#secrets" || secretAnchor ? "secrets"
+      : location.hash === "#agent-reports" ? "agents"
       : id !== null || location.hash === "#runs" ? "runs" : "batches";
     if (nextView === view) {
       if (view === "runs") {
@@ -3936,20 +4454,24 @@
       }
       return;
     }
+    if (view === "agents") stopAgentReports();
     view = nextView;
     const batchView = view === "batches";
     const runView = view === "runs";
     dashboard.hidden = !runView;
+    agentDashboard.hidden = view !== "agents";
     batchDashboard.hidden = !batchView;
     secretsDashboard.hidden = view !== "secrets";
     $("filters").hidden = !runView;
-    $("live-status").hidden = view === "secrets";
-    $("pause-button").hidden = view === "secrets";
+    $("live-status").hidden = view === "secrets" || view === "agents";
+    $("pause-button").hidden = view === "secrets" || view === "agents";
     $("batch-view-link").setAttribute("aria-current", String(batchView));
     $("run-view-link").setAttribute("aria-current", String(runView));
+    $("agent-view-link").setAttribute("aria-current", String(view === "agents"));
     $("secrets-view-link").setAttribute("aria-current", String(view === "secrets"));
     document.body.classList.toggle("show-batch-list", batchListOnPhone);
     if (view !== "secrets") {
+      stopMicrobigModels();
       closeProject(true);
       stopSecretPolling();
       clearDevice();
@@ -3972,9 +4494,14 @@
       if (runs.size) loadPage({ reconcile: true });
       else loadPage();
       connect();
+    } else if (view === "agents") {
+      stopRunUpdates();
+      stopBatchUpdates();
+      refreshAgentReports();
     } else {
       stopBatchUpdates();
       stopRunUpdates();
+      loadMicrobigModels();
       refreshSecrets().then(() => {
         if (secretAnchor && location.hash === secretAnchor[0]) scrollSecretAnchor(secretAnchor[1]);
       });
@@ -3999,11 +4526,13 @@
     stopRunUpdates();
     sessionCheck = null;
     dashboard.hidden = true;
+    stopAgentReports();
     batchDashboard.hidden = true;
     secretsDashboard.hidden = true;
     secretsRequest = null;
     secretsSnapshot = null;
     secretsData = null;
+    stopMicrobigModels();
     closeProject(true);
     profileSnapshot = null;
     profileJob = null;
@@ -4237,6 +4766,10 @@
     scrollSecretAnchor(link.hash.slice(1));
   });
   document.addEventListener("visibilitychange", () => {
+    if (view === "agents") {
+      if (document.hidden) clearTimeout(agentTimer);
+      else refreshAgentReports();
+    }
     if (document.hidden) stopSecretPolling();
     else {
       refreshSecrets();

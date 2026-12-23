@@ -268,18 +268,29 @@ def _document_info(event):
             name if isinstance(name, str) else None)
 
 
-def make_media_downloader(client, loop, *, timeout=DOWNLOAD_TIMEOUT_SECONDS):
+def make_media_downloader(client, loop, *, timeout=DOWNLOAD_TIMEOUT_SECONDS, image_max_bytes=None):
     """Synchronous `download(chat_id, message_id, directory)` for the pipeline thread.
 
     Telethon is bound to the event loop, so the coroutine runs there while the worker
     thread waits. Returns the saved path (Telethon picks the name inside `directory`)
-    or None when the message has no media.
+    or None when the message has no media. With image_max_bytes, recheck the current
+    message before downloading since an attachment can change after enqueue.
     """
     def download(chat_id, message_id, directory, *, cancel=None):
         async def fetch():
             target = await client.get_messages(chat_id, ids=message_id)
             if target is None or not getattr(target, "media", None):
                 return None
+            if image_max_bytes is not None:
+                from .attachments import ALLOWED_MIME
+                # get_messages returns a Message, not a NewMessage event.
+                if ((target.chat_id, target.id) != (chat_id, message_id)
+                        or type(target.media).__name__ == "MessageMediaWebPage"):
+                    return None
+                image, size, mime = _image_info(target)
+                if (not image or (size is not None and size > image_max_bytes)
+                        or (mime is not None and mime not in ALLOWED_MIME)):
+                    return None
             return await client.download_media(target, file=str(directory))
 
         future = asyncio.run_coroutine_threadsafe(fetch(), loop)

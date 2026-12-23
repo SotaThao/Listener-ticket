@@ -210,7 +210,7 @@ def _save(conn, topic_id, decision_id, event, plan, proof=None):
          json.dumps(proof) if proof else None, json.dumps(plan, ensure_ascii=False)))
 
 
-def record_ready(conn, decision_ref, decision, provenance, frozen=None, *, gd2_repro=False):
+def record_ready(conn, decision_ref, decision, provenance, frozen=None, *, gd2_repro=False, project_id=None):
     if decision.state != "READY" or decision.intent not in _FIELDS:
         return
     row = conn.execute("SELECT topic_id FROM rules_decisions WHERE id=? AND state='READY'",
@@ -239,6 +239,8 @@ def record_ready(conn, decision_ref, decision, provenance, frozen=None, *, gd2_r
         # Bind the handoff to revision one, before any GitHub operation. Never infer it
         # from the absence of a legacy job after recovery.
         plan["source_stage"] = "gd2"
+        if project_id is not None:
+            plan["project_id"] = project_id
     _save(conn, topic, decision_ref, _ref("ready", topic), plan)
 
 
@@ -247,7 +249,7 @@ def _receipt(conn, chat_id, message_id, topic, ops_chat_id, sequence=None):
     rows = conn.execute("""
         SELECT DISTINCT p.topic_id, p.decision_id, p.payload, root.type,
                         root.message_id AS root_id, m.case_key, m.issue_number, m.issue_url,
-                        n.sequence, n.notice_id, c.result, m.group_key, root.github_called_at
+                        n.sequence, n.notice_id, c.result, m.group_key, root.github_called_at, c.repo
         FROM rules_append_completions a
         JOIN rules_comments c USING(chat_id, message_id)
         JOIN messages m USING(chat_id, message_id)
@@ -268,9 +270,21 @@ def _receipt(conn, chat_id, message_id, topic, ops_chat_id, sequence=None):
     targets = {}
     for row in rows:
         initial = json.loads(row["payload"])
-        if (row["type"] in TICKET_CATEGORIES and row["type"] == initial["intent"]
-                and _ref("source", chat_id, row["root_id"]) in initial["source_refs"]):
-            targets.setdefault(row["topic_id"], row)
+        if row["type"] not in TICKET_CATEGORIES or row["type"] != initial["intent"]:
+            continue
+        if "project_id" in initial and initial.get("source_stage") == "gd2":
+            # In a batch the GitHub creation anchor can precede the message
+            # describing the bug. Require the original issue and Ops receipt.
+            from .gd2_intake import root_for
+            try:
+                anchor = root_for(conn, row["repo"], row["issue_number"], row["topic_id"], ops_chat_id)
+            except ValueError:
+                continue
+            if (anchor["chat_id"], anchor["source_message_id"]) != (chat_id, row["root_id"]):
+                continue
+        elif _ref("source", chat_id, row["root_id"]) not in initial["source_refs"]:
+            continue
+        targets.setdefault(row["topic_id"], row)
     if len(targets) != 1:
         return None
     root_topic, row = next(iter(targets.items()))
@@ -350,12 +364,16 @@ class ScenarioContext:
 
     def load_tools(self, *, settings, repo, readers, pins, cancel=None):
         from .code_repro_knowledge import load_knowledge
-        from .code_tools import CaseTools
 
         self._check()
         task_id = f"tg-scenario-{self._plan['binding_digest'][:24]}"
         bundle = load_knowledge(settings, task_id=task_id, repo=repo,
                                 cancel=cancel.is_set if cancel is not None else None)
+        self.bind_tools(bundle, readers, pins, cancel=cancel)
+
+    def bind_tools(self, bundle, readers, pins, *, cancel=None):
+        from .code_tools import CaseTools
+
         self._check()
         self._knowledge = bundle
         self._tools = CaseTools(dict(readers), dict(pins), bundle.catalog, cancel=cancel)

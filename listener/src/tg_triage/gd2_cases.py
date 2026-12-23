@@ -71,6 +71,8 @@ def _replace(store, repo, root, old, binding, now):
 def discover(worker, conn, now):
     box, repo, store = worker.toolbox, worker.config.gh_repo, worker.store
     _require(gd2_toolbox.load() == box)
+    project = getattr(worker, "project", None) is not None
+    held = False
     for root in gd2_intake.heads(conn, worker.config, box.since):
         number = root["issue_number"]
         try:
@@ -80,10 +82,15 @@ def discover(worker, conn, now):
                                         (root["topic_id"],)).fetchone()
                 if version <= json.loads(old["intake"] or "{}").get("revision", version):
                     continue
-            binding = gd2_intake.verify(conn, root, worker.config, box, None)
+            binding = gd2_intake.verify(conn, root, worker.config, box, None, project=project)
+            if (project and old and old["state"] == "planned"
+                    and old["result"] and json.loads(old["intake"])["delta"] == binding["delta"]):
+                continue  # A duplicate APPEND adds no facts to the completed assessment.
             _replace(store, repo, root, old, binding, now)
         except Exception as exc:
+            held = True
             LOG.warning("gd2 intake issue=%s held (%s)", number, type(exc).__name__)
+    return held
 
 
 def _source_digest(binding, receipt):
@@ -149,7 +156,8 @@ def fresh(worker, conn, row, policy):
         return False
     root = gd2_intake.root_for(conn, row["repo"], row["issue_number"], row["topic_id"],
                                worker.config.telegram.ops_chat_id)
-    current = gd2_intake.verify(conn, root, worker.config, worker.toolbox, policy)
+    current = gd2_intake.verify(conn, root, worker.config, worker.toolbox, policy,
+                                project=getattr(worker, "project", None) is not None)
     if invocation:
         for key in ("read_failure", "previous_failure"):
             if key in invocation and not _valid_failure(dict(bound, case_ref=ref), invocation, invocation[key]):
@@ -616,7 +624,7 @@ def plan(worker, conn, row, policy):
         check()
         if worker.codex_loop and not binding.get("invocation"):
             available, options = capabilities(worker, conn, row)
-            path = gd2_intake.folder(conn, row["topic_id"], number, binding["intent"])
+            path = gd2_intake.folder(conn, row["topic_id"], number, binding["intent"], scope=case.get("project_scope"))
             events = []
 
             browser = base = ident = None
@@ -734,7 +742,9 @@ def plan(worker, conn, row, policy):
             available, options = capabilities(worker, conn, row)
             events, path = [], None
             try:
-                path = gd2_intake.folder(conn, row["topic_id"], number, binding["intent"])
+                if getattr(worker, "project", None) is None or gd2_intake.project_folders(worker.project.repo_id):
+                    path = gd2_intake.folder(conn, row["topic_id"], number, binding["intent"],
+                                             scope=case.get("project_scope"))
                 selected = gd2_assessment.select_tool(worker.classifier, box, binding, case, check, session, options,
                                                       folder=path, repo=repo, events=events, save=checkpoint)
                 if events and selected:

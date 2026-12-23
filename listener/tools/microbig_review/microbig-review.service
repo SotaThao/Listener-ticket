@@ -1,0 +1,37 @@
+[Unit]
+Description=Prepare new Microbig Listener issues for owner review
+After=network-online.target tg-triage.service tg-triage-codex-app.socket
+ConditionPathExists=/var/lib/microbig-review/start.json
+
+[Service]
+Type=oneshot
+User=tglistener
+Group=tglistener
+SupplementaryGroups=tgcodex
+StateDirectory=microbig-review
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/opt/agentfleet/listener/.venv/bin/python -I -B /usr/local/libexec/microbig-review.py tick
+TimeoutStartSec=10min
+Nice=15
+CPUQuota=35%
+MemoryMax=260M
+TasksMax=8
+LimitCORE=0
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+LockPersonality=yes
+TemporaryFileSystem=/var/lib/agentfleet:ro /var/lib/tg-gd2:ro
+BindReadOnlyPaths=-/var/lib/tg-gd2/projects/1498903305/ac9e9f70348e4c04bd11cca287804e3b
+BindReadOnlyPaths=/var/lib/agentfleet/tg/project-routes.json /var/lib/agentfleet/tg/projects/ac9e9f70348e4c04bd11cca287804e3b
+InaccessiblePaths=-/etc/agentfleet -/etc/tg-gd2 -/run/agentfleet -/run/tg-triage-secretd -/var/lib/tg-triage-secretd -/var/lib/tg-triage-codex -/data/agentfleet
