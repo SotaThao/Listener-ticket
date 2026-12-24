@@ -26,6 +26,7 @@ class CatalogTests(unittest.TestCase):
         self.cache = self.directory / "models_cache.json"
         self.target = self.directory / "catalog.json"
         self.enterContext(patch.object(models, "CATALOG", self.target))
+        self.enterContext(patch.object(models, "VENDORS", self.directory / "vendors"))
         self.enterContext(patch.object(models, "active_home", return_value=self.directory))
         if os.name == "posix":
             self.enterContext(patch("pwd.getpwnam", return_value=type("User", (), {"pw_uid":os.getuid()})))
@@ -65,6 +66,39 @@ class CatalogTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             models.export_catalog()
         self.assertFalse(self.target.exists())
+
+    def vendor(self, name, text):
+        folder = self.directory / "vendors" / name
+        folder.mkdir(parents=True)
+        (folder / "vendor.json").write_text(text if type(text) is str else json.dumps(text))
+
+    def test_other_vendors_follow_codex(self):
+        levels = [dict(effort="high")]
+        self.cache.write_text(json.dumps(dict(models=[
+            dict(slug=slug, visibility="list", supported_reasoning_levels=levels) for slug in ("gpt-6.3-astra", "claude:fake")])))
+        self.vendor("claude", dict(models={"claude-opus-5-6": ["high", "max", "low"], "none": ["max"], "a b": ["low"], "none-2": 7}))
+        self.vendor("qwen", dict(models={"qwen4-coder": ["medium"]}, command=["private"]))
+        for name, text in (("broken", "{"), ("list", []), ("flat", dict(models=["x"])), (".new", dict(models={"x": ["low"]})),
+                           ("codex", dict(models={"x": ["low"]})), ("Upper", dict(models={"x": ["low"]}))):
+            self.vendor(name, text)
+        models.export_catalog()
+        # A vendor with one unreadable line is left out as a whole, the others stay.
+        self.assertEqual(models.catalog()[0], {"gpt-6.3-astra": ["high"], "qwen:qwen4-coder": ["medium"]})
+        (self.directory / "vendors/claude/vendor.json").write_text(
+            json.dumps(dict(models={"claude-opus-5-6": ["high", "max", "low"], "none": ["max"], "a b": ["low"]})))
+        before = models.catalog()[1]
+        models.export_catalog()
+        options, version = models.catalog()
+        self.assertEqual(list(options.items()), [("gpt-6.3-astra", ["high"]), ("claude:claude-opus-5-6", ["low", "high"]), ("qwen:qwen4-coder", ["medium"])])
+        self.assertNotEqual(version, before)
+        self.assertNotIn("private", self.target.read_text())
+        pair = dict(analysis=dict(model="claude:claude-opus-5-6", effort="high"), execution=dict(model="gpt-6.3-astra", effort="high"))
+        self.assertEqual(models.validate(pair, options), pair)
+
+    def test_other_vendors_do_not_wait_for_codex(self):
+        self.vendor("claude", dict(models={"claude-opus-5-6": ["low"]}))
+        models.export_catalog()
+        self.assertEqual(models.catalog()[0], {"claude:claude-opus-5-6": ["low"]})
 
 
 class ModelTests(unittest.TestCase):

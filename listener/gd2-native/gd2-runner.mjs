@@ -1,7 +1,7 @@
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { parseCodexLog, runCodexAgent } from './codex-agent.mjs'
+import { parseCodexLog, runCodexAgent, splitModel, vendorName } from './codex-agent.mjs'
 import { runFlashAgent } from './flash-agent.mjs'
 import { parseTaskMd, publishTicketResult } from './publish.mjs'
 
@@ -251,12 +251,12 @@ export function createProgressTracker(item, startedAt, progressDir = PROGRESS_DI
 }
 
 const two = n => String(n).padStart(2, '0')
-function quotaText(resetAt) {
+function quotaText(resetAt, provider = 'codex') {
   const at = resetAt && new Date(resetAt)
-  return `Hết hạn mức Codex${at ? `, dùng lại được từ ${two(at.getHours())}:${two(at.getMinutes())} ngày ${at.getDate()}/${at.getMonth() + 1}` : ''}. `
-    + 'GĐ2 tự chạy lại khi có hạn mức hoặc khi bạn đổi tài khoản.'
+  return `Hết hạn mức ${vendorName(provider)}${at ? `, dùng lại được từ ${two(at.getHours())}:${two(at.getMinutes())} ngày ${at.getDate()}/${at.getMonth() + 1}` : ''}. `
+    + 'GĐ2 tự chạy lại khi có hạn mức hoặc khi bạn đổi tài khoản, đổi model.'
 }
-const showWaiting = (progress, resetAt) => progress.finish('queued', { last_action: 'quota', last_detail: quotaText(resetAt) })
+const showWaiting = (progress, { resetAt, provider }) => progress.finish('queued', { last_action: 'quota', last_detail: quotaText(resetAt, provider) })
 
 export async function processTicket(item, opts = {}) {
   const { ticketDir, task } = item
@@ -274,13 +274,14 @@ export async function processTicket(item, opts = {}) {
   try {
     const primaryConn = routing.primary?.connection
     if (primaryConn === 'app_server' && !opts.forceFlash) {
-      const codexModel = routing.primary?.model || 'gpt-6.3-astra'
-      progress.setStage('codex', 'start_codex', `Khởi chạy ${codexModel}`, { provider: 'codex', model: codexModel })
+      const chosen = routing.primary?.model || 'gpt-6.3-astra'
+      const { provider, model } = splitModel(chosen)
+      progress.setStage('codex', `start_${provider}`, `Khởi chạy ${model}`, { provider, model })
       try {
-        runResult = await runCodexAgent({
+        runResult = await (opts.agent || runCodexAgent)({
           ticketDir,
           prompt,
-          model: codexModel,
+          model: chosen,
           effort: routing.primary?.effort || 'medium',
           storageState: ownerSession,
           staffSession,
@@ -379,7 +380,7 @@ export async function processTicket(item, opts = {}) {
     })
     return { runResult, publish: pub }
   } catch (err) {
-    if (err.quota) showWaiting(progress, err.resetAt)
+    if (err.quota) showWaiting(progress, err)
     else progress.finish('failed', {
       stage: 'failed',
       error: err.message,
@@ -412,7 +413,7 @@ export async function sweepOnce(opts = {}) {
     // All tickets run on one account, so without quota none of them can start. Another account or model may have some.
     if (state.quota && state.quota.account === used && Date.now() < state.quota.nextTryAt) {
       if (state.quota.told[item.key] === item.task.revSha) continue
-      showWaiting(createProgressTracker(item, Date.now(), opts.progressDir || PROGRESS_DIR), state.quota.resetAt)
+      showWaiting(createProgressTracker(item, Date.now(), opts.progressDir || PROGRESS_DIR), state.quota)
       state.quota.told[item.key] = item.task.revSha
       saveState(state, stateFile)
       continue
@@ -431,7 +432,7 @@ export async function sweepOnce(opts = {}) {
         // Not the ticket's fault: it keeps its attempts and starts again later.
         const now = Date.now(), wait = opts.quotaWaitMs ?? QUOTA_WAIT_MS
         const soon = err.resetAt > now + 60000 && err.resetAt < now + wait
-        state.quota = { account: used, resetAt: err.resetAt, nextTryAt: soon ? err.resetAt + 30000 : now + wait,
+        state.quota = { account: used, provider: err.provider, resetAt: err.resetAt, nextTryAt: soon ? err.resetAt + 30000 : now + wait,
           told: { [item.key]: item.task.revSha } }
         saveState(state, stateFile)
         console.error(`[gd2-native] Out of quota at ${item.key}, next try ${new Date(state.quota.nextTryAt).toISOString()}`)

@@ -4,16 +4,26 @@ import { join } from 'node:path'
 import { buildMcpArgs, prepareStorageState } from './mcp-client.mjs'
 
 const DEFAULT_CODEX = process.env.GD2_CODEX_BIN || '/opt/codex-app/node_modules/.bin/codex'
-const DEFAULT_NODE = process.env.GD2_NODE || '/opt/agentfleet/gd2/node'
-const DEFAULT_BROWSERS = process.env.PLAYWRIGHT_BROWSERS_PATH || '/opt/agentfleet/gd2/browsers'
+export const DEFAULT_NODE = process.env.GD2_NODE || '/opt/agentfleet/gd2/node'
+export const DEFAULT_BROWSERS = process.env.PLAYWRIGHT_BROWSERS_PATH || '/opt/agentfleet/gd2/browsers'
 
-/** Codex's own words for an account that has nothing left, see UsageLimitReachedError in its source. */
-export function isQuotaError(text) {
-  return /usage limit|rate.?limit|quota exceeded|out of credits|spend (?:limit|cap)|too many requests/i.test(text || '')
+/** "claude:claude-opus-5-6" is a model of the vendor "claude". A name without a prefix is Codex's. */
+export function splitModel(name) {
+  const [, provider, model] = /^([a-z][a-z0-9-]{0,30}):(.+)$/.exec(name || '') || [null, 'codex', name]
+  return { provider, model }
 }
 
-/** When Codex expects the quota back, in ms: "try again at 9:05 PM" is today, "at Dec 25th, 2026 3:05 PM" is later. */
+export const vendorName = provider => provider[0].toUpperCase() + provider.slice(1)
+
+/** A CLI's own words for an account that has nothing left: Codex (UsageLimitReachedError in its source), Claude, Gemini, OpenAI style APIs. */
+export function isQuotaError(text) {
+  return /usage limit|rate.?limit|quota (?:exceeded|reached)|exceeded .{0,30}quota|insufficient.{0,3}(?:quota|balance|credit)|out of credits|spend (?:limit|cap)|too many requests|hit your .{0,40}(?:limit|budget)|credit balance|resource.{0,10}exhausted|\b429\b/i.test(text || '')
+}
+
+/** When the quota is back, in ms. Codex: "try again at 9:05 PM" is today, "at Dec 25th, 2026 3:05 PM" is later. Antigravity: "Resets in 5h10m26s". */
 export function quotaReset(text, now = new Date()) {
+  const left = /resets in (?=\d)(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?/i.exec(text || '')
+  if (left) return now.getTime() + left.slice(1).reduce((sum, part) => sum * 60 + Number(part || 0), 0) * 1000
   const said = /try again at (?:([A-Z][a-z]{2} \d{1,2})[a-z]{2}(, \d{4}) )?(\d{1,2}:\d{2} [AP]M)/.exec(text || '')
   return said && Date.parse(`${said[1] ? said[1] + said[2] : now.toDateString()} ${said[3]}`) || null
 }
@@ -113,7 +123,7 @@ export function createCodexTraceParser({ now = () => Date.now() } = {}) {
   let round = 1
   let sawToolInRound = false
   let seq = 0
-  let failure = ''
+  let failure = '', resetAt = null
   const steps = []
   const byId = new Map()
   const startedAtById = new Map()
@@ -156,7 +166,10 @@ export function createCodexTraceParser({ now = () => Date.now() } = {}) {
       usage.reasoning_tokens += Number(u.reasoning_output_tokens || u.output_tokens_details?.reasoning_tokens || 0)
       return { action: 'turn_completed', detail: `Hoàn tất (${round} vòng)`, ...countStats(), usage: { ...usage } }
     }
-    if (ev.type === 'error' || ev.type === 'turn.failed') failure = String(ev.message || ev.error?.message || failure)
+    if (ev.type === 'error' || ev.type === 'turn.failed') {
+      failure = String(ev.message || ev.error?.message || failure)
+      resetAt = ev.error?.reset_at || resetAt
+    }
     if (ev.type !== 'item.started' && ev.type !== 'item.completed') return null
     const item = ev.item || {}
     const itemType = item.type || 'step'
@@ -269,7 +282,7 @@ export function createCodexTraceParser({ now = () => Date.now() } = {}) {
     if (last && last.kind === 'thinking' && last.subtype === 'agent_message' && steps.length > 1) {
       last.kind = 'message'
     }
-    return { ...countStats(), steps, failure, usage: { ...usage } }
+    return { ...countStats(), steps, failure, resetAt, usage: { ...usage } }
   }
 
   return { feedLine, feedEvent, finalize, getSteps: () => steps, getSummary: countStats }
@@ -330,7 +343,7 @@ export function parseCodexUsage(text) {
   return usage
 }
 
-function listTelegramImages(ticketDir) {
+export function listTelegramImages(ticketDir) {
   const dir = join(ticketDir, 'context', 'telegram')
   if (!existsSync(dir)) return []
   return readdirSync(dir)
@@ -338,6 +351,111 @@ function listTelegramImages(ticketDir) {
     .sort()
     .slice(0, 4)
     .map(f => join(dir, f))
+}
+
+/**
+ * Start an Agent CLI, follow its events and judge its end. `translate` is for the other vendors: it turns one line
+ * of theirs into Codex events, so progress, trace and Admin are the same for all of them.
+ */
+export async function runCli({ bin, args, input, env = {}, ticketDir, provider = 'codex', model, timeoutMs, onProgress, signal, translate }) {
+  const evidenceDir = join(ticketDir, 'evidence')
+  const logsDir = join(ticketDir, 'logs')
+  mkdirSync(evidenceDir, { recursive: true })
+  mkdirSync(logsDir, { recursive: true })
+  return new Promise((resolve, reject) => {
+    const child = spawn(bin, args, {
+      cwd: ticketDir,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env, ...env, GD2_TICKET_DIR: ticketDir, PLAYWRIGHT_BROWSERS_PATH: DEFAULT_BROWSERS },
+    })
+    let stdout = '', stderr = '', lineBuf = ''
+    const parser = createCodexTraceParser()
+    const feed = raw => {
+      for (const parsed of translate ? translate(raw).map(parser.feedEvent) : [parser.feedLine(raw)]) {
+        if (parsed) emit(parsed.action, parsed.detail, parsed)
+      }
+    }
+    const emit = (action, detail = '', extra = {}) => {
+      if (typeof onProgress !== 'function') return
+      try {
+        let evidenceCount = 0
+        try {
+          evidenceCount = readdirSync(evidenceDir).filter(f => /\.(png|jpe?g|webp)$/i.test(f)).length
+        } catch {}
+        const stats = parser.getSummary()
+        onProgress({
+          stage: 'codex',
+          provider,
+          model,
+          turn: extra.round || stats.round || 1,
+          tool_calls_count: extra.tool_calls_count ?? stats.tool_calls_count,
+          thinking_count: extra.thinking_count ?? stats.thinking_count,
+          action,
+          detail: String(detail || '').slice(0, 160),
+          evidence_count: evidenceCount,
+          ...(extra.usage ? { usage: { ...extra.usage } } : {}),
+          ...(extra.step ? { step: { ...extra.step } } : {}),
+        })
+      } catch {}
+    }
+    emit(`${provider}_start`, `Khởi chạy ${model}`)
+    const timer = setTimeout(() => {
+      child.kill('SIGTERM')
+      reject(new Error(`${provider}_timeout`))
+    }, timeoutMs)
+    signal?.addEventListener('abort', () => {
+      clearTimeout(timer)
+      child.kill('SIGTERM')
+      reject(new Error('cancelled'))
+    }, { once: true })
+    child.stdout.on('data', d => {
+      const chunk = d.toString('utf8')
+      stdout += chunk
+      lineBuf += chunk
+      const lines = lineBuf.split(/\r?\n/)
+      lineBuf = lines.pop() || ''
+      for (const raw of lines) feed(raw)
+    })
+    child.stderr.on('data', d => { stderr += d.toString('utf8') })
+    child.on('error', err => { clearTimeout(timer); reject(err) })
+    child.on('close', code => {
+      clearTimeout(timer)
+      if (lineBuf.trim()) feed(lineBuf)
+      const trace = parser.finalize()
+      // The other vendors repeat every picture they look at in their events.
+      const kept = translate ? stdout.replace(/[A-Za-z0-9+/=]{4000,}/g, '…') : stdout
+      // After a timeout, a cancel or a failed start the caller may already have removed the folder.
+      try { writeFileSync(join(logsDir, `${provider}-native.log`), `exit=${code}\n--- STDOUT ---\n${kept}\n--- STDERR ---\n${stderr}\n`) } catch {}
+      const combined = `${stdout}\n${stderr}`
+      if (code !== 0 || (translate && trace.failure)) {
+        // Only what the CLI reports as its own error: a page or a command may print the same words.
+        const failure = trace.failure || (translate ? firstLine(stderr, 600) : '')
+        const quota = isQuotaError(failure)
+        const err = new Error(quota ? 'rate_limited' : translate && failure ? `${vendorName(provider)}: ${firstLine(failure, 200)}` : `${provider}_exit_${code}`)
+        if (translate && !quota) err.reason = err.message
+        err.quota = quota
+        err.provider = provider
+        err.resetAt = quota ? trace.resetAt || quotaReset(failure) : null
+        err.output = combined.slice(-2000)
+        reject(err)
+        return
+      }
+      resolve({
+        provider,
+        model,
+        stdout,
+        stderr,
+        usage: translate ? trace.usage : parseCodexUsage(combined),
+        rounds: trace.round,
+        tool_calls_count: trace.tool_calls_count,
+        thinking_count: trace.thinking_count,
+        trace_steps: trace.steps,
+      })
+    })
+    child.stdin.on('error', () => {})
+    child.stdin.write(input)
+    child.stdin.end()
+  })
 }
 
 export async function runCodexAgent({
@@ -356,10 +474,6 @@ export async function runCodexAgent({
   signal = null,
 }) {
   const evidenceDir = join(ticketDir, 'evidence')
-  const logsDir = join(ticketDir, 'logs')
-  mkdirSync(evidenceDir, { recursive: true })
-  mkdirSync(logsDir, { recursive: true })
-
   const ownerPrep = prepareStorageState(storageState, role)
   const staffPrep = staffSession ? prepareStorageState(staffSession, 'staff') : { path: null, cleanup: () => {} }
   const mcpArgs = buildMcpArgs({ storageState: ownerPrep.path, outputDir: evidenceDir, proxyServer })
@@ -389,101 +503,7 @@ export async function runCodexAgent({
   cliArgs.push('-')
 
   try {
-    return await new Promise((resolve, reject) => {
-      const child = spawn(codexBin, cliArgs, {
-        cwd: ticketDir,
-        stdio: ['pipe', 'pipe', 'pipe'],
-        env: {
-          ...process.env,
-          CODEX_HOME: codexHome,
-          GD2_TICKET_DIR: ticketDir,
-          PLAYWRIGHT_BROWSERS_PATH: DEFAULT_BROWSERS,
-        },
-      })
-      let stdout = '', stderr = '', lineBuf = ''
-      const parser = createCodexTraceParser()
-      const emit = (action, detail = '', extra = {}) => {
-        if (typeof onProgress !== 'function') return
-        try {
-          let evidenceCount = 0
-          try {
-            evidenceCount = readdirSync(evidenceDir).filter(f => /\.(png|jpe?g|webp)$/i.test(f)).length
-          } catch {}
-          const stats = parser.getSummary()
-          onProgress({
-            stage: 'codex',
-            provider: 'codex',
-            model,
-            turn: extra.round || stats.round || 1,
-            tool_calls_count: extra.tool_calls_count ?? stats.tool_calls_count,
-            thinking_count: extra.thinking_count ?? stats.thinking_count,
-            action,
-            detail: String(detail || '').slice(0, 160),
-            evidence_count: evidenceCount,
-            ...(extra.usage ? { usage: { ...extra.usage } } : {}),
-            ...(extra.step ? { step: { ...extra.step } } : {}),
-          })
-        } catch {}
-      }
-      emit('codex_start', `Khởi chạy ${model}`)
-      const timer = setTimeout(() => {
-        child.kill('SIGTERM')
-        reject(new Error('codex_timeout'))
-      }, timeoutMs)
-      signal?.addEventListener('abort', () => {
-        clearTimeout(timer)
-        child.kill('SIGTERM')
-        reject(new Error('cancelled'))
-      }, { once: true })
-      child.stdout.on('data', d => {
-        const chunk = d.toString('utf8')
-        stdout += chunk
-        lineBuf += chunk
-        const lines = lineBuf.split(/\r?\n/)
-        lineBuf = lines.pop() || ''
-        for (const raw of lines) {
-          const parsed = parser.feedLine(raw)
-          if (parsed) emit(parsed.action, parsed.detail, parsed)
-        }
-      })
-      child.stderr.on('data', d => { stderr += d.toString('utf8') })
-      child.on('error', err => { clearTimeout(timer); reject(err) })
-      child.on('close', code => {
-        clearTimeout(timer)
-        if (lineBuf.trim()) {
-          const parsed = parser.feedLine(lineBuf)
-          if (parsed) emit(parsed.action, parsed.detail, parsed)
-        }
-        const trace = parser.finalize()
-        // After a timeout, a cancel or a failed start the caller may already have removed the folder.
-        try { writeFileSync(join(logsDir, 'codex-native.log'), `exit=${code}\n--- STDOUT ---\n${stdout}\n--- STDERR ---\n${stderr}\n`) } catch {}
-        const combined = `${stdout}\n${stderr}`
-        if (code !== 0) {
-          // Only what Codex reports as its own error: a page or a command may print the same words.
-          const quota = isQuotaError(trace.failure)
-          const err = new Error(quota ? 'rate_limited' : `codex_exit_${code}`)
-          err.quota = quota
-          err.resetAt = quota ? quotaReset(trace.failure) : null
-          err.output = combined.slice(-2000)
-          reject(err)
-          return
-        }
-        resolve({
-          provider: 'codex',
-          model,
-          stdout,
-          stderr,
-          usage: parseCodexUsage(combined),
-          rounds: trace.round,
-          tool_calls_count: trace.tool_calls_count,
-          thinking_count: trace.thinking_count,
-          trace_steps: trace.steps,
-        })
-      })
-      child.stdin.on('error', () => {})
-      child.stdin.write(prompt)
-      child.stdin.end()
-    })
+    return await runCli({ bin: codexBin, args: cliArgs, input: prompt, env: { CODEX_HOME: codexHome }, ticketDir, model, timeoutMs, onProgress, signal })
   } finally {
     ownerPrep.cleanup()
     staffPrep.cleanup()

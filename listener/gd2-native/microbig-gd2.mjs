@@ -4,11 +4,12 @@ import { createHash } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { sweepOnce } from './gd2-runner.mjs'
+import { runAgent, vendorKeys, vendorsFolder } from './vendor-agent.mjs'
 import { exportTree, projectToken, Refused, REPO, syncMirror } from './microbig-workspace.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
-const SECRET = /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|sk-[A-Za-z0-9_-]{20,}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{5,})|\b\d{8,10}:[A-Za-z0-9_-]{30,}\b/
-export const holdsSecret = text => SECRET.test(text)
+const SECRET = /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|sk-[A-Za-z0-9_-]{20,}|AIza[\w-]{35}|ya29\.[\w-]{20,}|1\/\/0[\w-]{30,}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{5,})|\b\d{8,10}:[A-Za-z0-9_-]{30,}\b/
+export const holdsSecret = text => SECRET.test(text) || vendorKeys().some(key => text.includes(key))
 const strings = (value, max) => Array.isArray(value) && value.length <= max
   && value.every(v => typeof v === 'string' && v.trim() && v.length <= 1200)
 
@@ -106,14 +107,15 @@ export function options(env = process.env) {
   const login = env.CODEX_LOGIN || '/run/tg-gd2-codex/auth.json'
   return {
     agentMd: join(HERE, 'MICROBIG-GD2.md'),
+    agent: runAgent,
     noFallback: true,
     ownerSession: false,
     staffSession: false,
     evidenceNote: 'ticket',
     ghToken: token,
     routing: () => ({ primary: { connection: 'app_server', ...selection(models, 'analysis') } }),
-    // Both files change when the Owner picks another account or model on Admin. That ends a wait for quota at once.
-    account: () => [login, models].map(file => statSync(file, { throwIfNoEntry: false })?.mtimeMs).join(),
+    // One of these changes when the Owner picks another account or model, or loads a vendor. That ends a wait for quota at once.
+    account: () => [login, models, vendorsFolder(env)].map(file => statSync(file, { throwIfNoEntry: false })?.mtimeMs).join(),
     // A new answer makes it a new piece of work, also after the last allowed attempt.
     revise({ task }) {
       const items = ownerAnswers(answered, task.issueNumber)

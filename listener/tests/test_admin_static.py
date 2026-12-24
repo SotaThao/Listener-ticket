@@ -130,8 +130,8 @@ ASK_FLOW = r"""
     (await until(() => byText("Xử lý ticket"), "area")).click();
     if (MODE === "quota") {
       const card = await until(() => document.querySelector(".delivery-next"), "card"), list = document.getElementById("agent-list");
-      if (card.dataset.who !== "sys" || card.querySelector("h3").textContent !== "Chờ hạn mức Codex" || !card.textContent.includes("bạn chưa cần làm gì")
-        || !card.textContent.includes("Dừng ticket này") || !list.textContent.includes("Chờ hạn mức Codex")) throw new Error(card.textContent);
+      if (card.dataset.who !== "sys" || card.querySelector("h3").textContent !== "Chờ hạn mức" || !card.textContent.includes("bạn chưa cần làm gì")
+        || !card.textContent.includes("Dừng ticket này") || !list.textContent.includes("Chờ hạn mức")) throw new Error(card.textContent);
       const panel = await until(() => document.querySelector(".gd2-panel .gd2-feedback-banner"), "banner");
       if (panel.dataset.tone !== "warn" || panel.textContent !== "Lý do chờHết hạn mức Codex, dùng lại được từ 21:05 ngày 24/12.") throw new Error(panel.textContent);
       if (document.querySelector(".gd2-pill").textContent !== "GĐ2 · Đang chờ" || byText("Trả lời GĐ2")) throw new Error("pill");
@@ -145,6 +145,45 @@ ASK_FLOW = r"""
     if (MODE !== "idle" && !byText("Phân tích lại theo các chỉ dẫn trước của tôi.")) throw new Error("retry");
     document.title = "ASK_PASS";
   } catch (error) { document.title = "ASK_FAIL " + error.message; }
+})();
+"""
+# The models of Microbig: Codex without a prefix, every other vendor by name. The server gets the ids unchanged.
+MODELS_HTTP = r"""
+const sent = [];
+const one = (model, effort) => ({ model, effort });
+const state = { configured: true, options: { "gpt-6.3-astra": ["low", "high"], "claude:claude-opus-5-6": ["low", "high"] }, catalog: "c".repeat(64), revision: "r".repeat(64),
+  selected: { analysis: one("gpt-6.3-astra", "high"), execution: one("qwen:qwen4-coder", "medium") }, previous: null, check: null, csrf_token: "b".repeat(64) };
+window.fetch = async (path, options = {}) => {
+  const reply = (status, data) => new Response(JSON.stringify(data), { status });
+  if (path === "/api/me") return reply(200, {});
+  if (path !== "/api/agent-reports/models") return reply(404, {});
+  if (options.method !== "POST") return reply(200, state);
+  sent.push(JSON.parse(options.body));
+  Object.assign(state, { previous: state.selected, selected: sent[0].selected, revision: "s".repeat(64) });
+  return reply(202, { accepted: true });
+};
+"""
+MODELS_FLOW = r"""
+(async () => {
+  const until = async (check, what) => {
+    for (let i = 0; i < 200; i++) { const value = check(); if (value) return value; await new Promise(r => setTimeout(r, 25)); }
+    throw new Error("timeout " + what);
+  };
+  const expect = (value, what) => { if (!value) throw new Error(what); };
+  const $ = id => document.getElementById(id), labels = id => [...$(id).options].map(o => o.text).join("|");
+  const choose = (id, value) => { $(id).value = value; $(id).dispatchEvent(new Event("change", { bubbles: true })); };
+  try {
+    await until(() => $("mb-analysis").options.length, "models");
+    expect(labels("mb-analysis") === "gpt-6.3-astra|Claude · claude-opus-5-6", labels("mb-analysis"));
+    expect(labels("mb-execution") === "Qwen · qwen4-coder (không khả dụng)|gpt-6.3-astra|Claude · claude-opus-5-6", labels("mb-execution"));
+    expect($("mb-execution-current").textContent === "Qwen · qwen4-coder · medium", "current");
+    choose("mb-analysis", "claude:claude-opus-5-6"); choose("mb-execution", "claude:claude-opus-5-6");
+    $("mb-password").value = "x"; $("mb-save").click();
+    await until(() => $("mb-analysis-current").textContent === "Claude · claude-opus-5-6 · high", "saved");
+    expect(sent.length === 1 && JSON.stringify(sent[0].selected) === JSON.stringify({ analysis: one("claude:claude-opus-5-6", "high"), execution: one("claude:claude-opus-5-6", "low") }), "ids");
+    expect(document.documentElement.scrollWidth <= innerWidth, "width");
+    document.title = "MODELS_PASS";
+  } catch (error) { document.title = "MODELS_FAIL " + error.message; }
 })();
 """
 ANSWER_FLOW = r"""
@@ -357,6 +396,13 @@ class AdminStaticTests(unittest.TestCase):
         for mode in ("idle", "failed", "quota"):
             with self.subTest(mode=mode):
                 self.assertEqual(self.headless_title(1440, ANSWER_HTTP, f'const MODE = "{mode}";' + ASK_FLOW), "ASK_PASS")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
+                         "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
+    def test_other_vendors_can_be_chosen_by_name_in_browser(self):
+        for viewport in (390, 1440):
+            with self.subTest(viewport=viewport):
+                self.assertEqual(self.headless_title(viewport, MODELS_HTTP, MODELS_FLOW), "MODELS_PASS")
 
     @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
                          "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
