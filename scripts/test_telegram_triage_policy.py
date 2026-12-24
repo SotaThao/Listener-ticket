@@ -28,14 +28,14 @@ class TraceTests(unittest.TestCase):
         self.policy.parent.mkdir(parents=True)
         self.trace = {'schema': 'telegram-triage-policy/v1', 'owner': 'AlexChu', 'rules': [],
                       'runtime_inventory': {}, 'legacy_documents': [], 'related_documents': []}
-        for n in range(1,35):
+        for n in range(1,36):
             self.trace['rules'].append({'id': f'TG-{n:02}',
                 'code': [{'path':'listener/src/tg_triage/rules.py', 'symbol':'evaluate'}],
                 'tests': [{'path':'listener/tests/test_rules.py', 'symbol':'RulesTests.test_all_commands_are_confident_and_keep_payload'}]})
         for path in checker.inventory_paths(self.root):
             self.trace['runtime_inventory'][path] = checker.normalized_hash(self.root/path)
         self.trace['runtime_fingerprint'] = checker.runtime_fingerprint(self.trace['runtime_inventory'])
-        self.headings = [f'### TG-{n:02} Rule' for n in range(1,35)]
+        self.headings = [f'### TG-{n:02} Rule' for n in range(1,36)]
         doc = (source/checker.POLICY).read_text(encoding='utf-8')
         start, end = '<!-- gd2-business -->', '<!-- /gd2-business -->'
         self.headings[-1] += '\n' + doc[doc.index(start):doc.index(end)+len(end)]
@@ -50,7 +50,7 @@ class TraceTests(unittest.TestCase):
         p=self.root/'listener/src/tg_triage/rules.py'
         p.write_bytes(p.read_bytes().replace(b'\r\n',b'\n').replace(b'\n',b'\r\n'))
         self.write()
-        self.assertEqual(checker.check(self.root)['rules'],34)
+        self.assertEqual(checker.check(self.root)['rules'],35)
     def test_runtime_fingerprint_uses_sorted_paths_normalized_hashes_and_final_newline(self):
         lines = 'listener/a.py ' + '0' * 64 + '\nlistener/z.py ' + 'f' * 64 + '\n'
         self.assertEqual(checker.runtime_fingerprint({'listener/z.py': 'f' * 64, 'listener/a.py': '0' * 64}),
@@ -60,11 +60,11 @@ class TraceTests(unittest.TestCase):
         self.assert_rejected('REVIEW_REQUIRED runtime fingerprint')
     def test_duplicate_heading(self):
         self.headings.append(self.headings[0]); self.assert_rejected('headings')
-    def test_missing_tg34_heading(self):
-        self.headings.pop(); self.assert_rejected('headings TG-01..TG-34')
+    def test_missing_tg35_heading(self):
+        self.headings.pop(); self.assert_rejected('headings TG-01..TG-35')
     def test_out_of_order_trace_rules(self):
         self.trace['rules'][-1], self.trace['rules'][-2] = self.trace['rules'][-2], self.trace['rules'][-1]
-        self.assert_rejected('trace rules TG-01..TG-34')
+        self.assert_rejected('trace rules TG-01..TG-35')
     def test_missing_rule(self):
         self.trace['rules'].pop(); self.assert_rejected('trace rules')
     def test_duplicate_rule(self):

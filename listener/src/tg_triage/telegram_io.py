@@ -1092,6 +1092,7 @@ async def run(config, pipeline):
     git_home = None
     sweep_wake = None
     assistant_runtime = getattr(pipeline, 'assistant_runtime', None)
+    delivery = None
 
     async def initialize():
         await client.connect()
@@ -1131,6 +1132,13 @@ async def run(config, pipeline):
         startup.result()
         if projects is not None:
             await projects.start()
+        if getattr(config, 'delivery_enabled', False) is True and projects is not None:
+            # GĐ3 stays outside `tasks`: its failure must never stop the Listener.
+            try:
+                from . import delivery_send
+                delivery = delivery_send.start(client, config)
+            except Exception as error:
+                LOG.warning("Delivery sender not started exception=%s", type(error).__name__)
         attach_downloader = getattr(pipeline, "set_media_downloader", None)
         if attach_downloader is not None:
             attach_downloader(make_media_downloader(client, asyncio.get_running_loop()))
@@ -1182,6 +1190,11 @@ async def run(config, pipeline):
         if repro is not None:
             repro.request_stop()
         try:
+            if delivery is not None:
+                sender, delivery_task = delivery
+                delivery_task.cancel()
+                await asyncio.wait([delivery_task], timeout=5)
+                sender.close()
             if notice_task is not None:
                 notice_task.cancel()
                 await asyncio.gather(notice_task, return_exceptions=True)

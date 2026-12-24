@@ -1,0 +1,36 @@
+[Unit]
+Description=Give GD2 the Codex account chosen in Admin, without its refresh token
+Before=tg-gd2-native.service
+
+[Service]
+User=codexapp
+Group=codexapp
+UMask=0027
+RuntimeDirectory=tg-gd2-codex
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
+ExecStartPre=-/opt/agentfleet/listener/.venv/bin/python -I -B /usr/local/libexec/tg-gd2-codex-auth.py /var/lib/tg-triage-codex /run/tg-gd2-codex/auth.json --once
+ExecStart=/opt/agentfleet/listener/.venv/bin/python -I -B /usr/local/libexec/tg-gd2-codex-auth.py /var/lib/tg-triage-codex /run/tg-gd2-codex/auth.json
+Restart=always
+RestartSec=5
+Nice=10
+MemoryMax=64M
+TasksMax=4
+LimitCORE=0
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target
