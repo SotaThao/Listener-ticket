@@ -1,0 +1,149 @@
+"""Live progress and pictures of the Agent on Admin: bounded, redacted, only for tickets of this project."""
+import hashlib
+import json
+import time
+import unittest
+from unittest.mock import patch
+
+from tests import test_agent_reports as reports
+
+PNG = b"\x89PNG\r\n\x1a\n"
+JOB = "34-fix-" + "a" * 16
+LIVE = "34-live-" + "b" * 16
+SECRET = "ghp_" + "A1b2C3d4E5" * 4
+
+
+def progress(**values):
+    data = dict(ticket_key=JOB, issue_number=34, intent="fix", status="running", stage="reproduce", provider="codex",
+                model="gpt-6.3-astra", started_at=100, updated_at=160, finished_at=None, turn=2, tool_calls_count=1,
+                thinking_count=1, last_action="browser_navigate", last_detail="Mở trang", evidence_count=1,
+                usage=dict(tokens_in=1200, tokens_out=30, reasoning_tokens=9), publish=None, verdict=None,
+                result_summary=None, error=None, private="MUST_NOT_RETURN",
+                trace_steps=[dict(item_id="1", seq=1, round=1, kind="thinking", subtype="reasoning", text="Xem trang", summary="Xem trang", ts=101),
+                             dict(item_id="2", seq=2, round=2, kind="tool", tool="shell", status="completed", summary="npm test",
+                                  args=dict(command="echo " + SECRET), result="token " + SECRET + " " + "x" * 9000, exit_code=0, duration_ms=1500,
+                                  secret="MUST_NOT_RETURN", ts=102)])
+    return dict(data, **values)
+
+
+class ProgressApiTests(reports.ReportApiTests):
+    def setUp(self):
+        super().setUp()
+        self.save("start.json", reports.BASE)
+        for name in ("jobs", "progress", "progress/gd2", "progress/gd3"):
+            (self.root / name).mkdir()
+
+    def raw(self, path, data):
+        path = self.root / path
+        path.write_bytes(data)
+        path.chmod(0o600)
+
+    def report(self, state="executing", **values):
+        self.save("issue-34.json", dict(number=34, state=state, plan=reports.PLAN, main="a" * 40, **values))
+
+    def get(self, suffix="/34/progress", status=200):
+        got, headers, body = self.http.request(self.api + suffix, cookie=self.cookie)
+        self.assertEqual(got, status, body[:200])
+        return json.loads(body) if headers["Content-Type"].startswith("application/json") else body
+
+    def test_progress_is_bounded_redacted_and_needs_a_login(self):
+        self.report()
+        self.save("progress/gd3/ticket-34.json", progress())
+        self.assertEqual(self.http.request(self.api + "/34/progress")[0], 401)
+        data = self.get()
+        self.assertEqual((data["number"], data["state"], data["gd2"]), (34, "executing", None))
+        shown = data["gd3"]
+        self.assertEqual((shown["status"], shown["stage"], shown["intent"], shown["evidence_count"]), ("running", "reproduce", "fix", 1))
+        self.assertEqual(shown["usage"], dict(tokens_in=1200, tokens_out=30))
+        thinking, tool = shown["trace_steps"]
+        self.assertEqual((thinking["text"], tool["tool"], tool["exit_code"]), ("Xem trang", "shell", 0))
+        self.assertLessEqual(len(tool["result"]), 2100)
+        for hidden in (SECRET, "MUST_NOT_RETURN"):
+            self.assertNotIn(hidden, json.dumps(data))
+        self.assertEqual(self.get("/34")["progress"], ["gd3"])
+        self.assertEqual(self.get("")["items"][0]["progress"], ["gd3"])
+
+    def test_a_dead_or_cancelled_run_is_not_shown_as_running(self):
+        self.report()
+        self.save("progress/gd3/ticket-34.json", progress())
+        for suffix, reason in ((".result", "interrupted"), (".cancel", "cancelled")):
+            self.raw("jobs/" + JOB + suffix, b"{}")
+            self.assertEqual([self.get()["gd3"][k] for k in ("status", "error")], ["failed", reason])
+
+    def test_waiting_for_quota_is_shown_with_its_reason(self):
+        self.report("waiting-gd2", gd2_state="quota")
+        self.save("progress/gd2/ticket-34.json", progress(status="queued", last_detail="Hết hạn mức Codex, dùng lại được từ 21:05 ngày 24/12."))
+        shown = self.get()["gd2"]
+        self.assertEqual((shown["status"], shown["last_detail"]), ("queued", "Hết hạn mức Codex, dùng lại được từ 21:05 ngày 24/12."))
+        self.assertEqual(self.get("")["items"][0]["gd2_state"], "quota")
+
+    def test_broken_progress_never_breaks_the_report(self):
+        self.report()
+        for data in (b"{", b"[]", b"null", json.dumps(progress(issue_number=35)).encode(), json.dumps(progress(status="odd")).encode(),
+                     json.dumps(progress(trace_steps=7)).encode(), json.dumps(progress(trace_steps=["x"])).encode(),
+                     json.dumps(progress(usage=None)).encode(), b" " * ((4 << 20) + 1)):
+            self.raw("progress/gd3/ticket-34.json", data)
+            self.assertIsNone(self.get()["gd3"], data[:40])
+            self.assertEqual(self.get("/34")["state"], "executing")
+        (self.root / "progress/gd3/ticket-34.json").unlink()
+        self.assertNotIn("progress", self.get("/34"))
+
+    def test_only_tickets_of_this_project(self):
+        self.save("issue-32.json", dict(number=32, state="executing", plan=reports.PLAN))
+        self.save("progress/gd3/ticket-32.json", progress(issue_number=32))
+        for suffix in ("/32/progress", "/35/progress", "/progress", "/34/progress/", "/34/other.png", "/34/before.png/x"):
+            self.get(suffix, 404)
+
+    def test_pictures_and_the_account_of_the_agent(self):
+        agent = dict(job=JOB, cause="Sai phép tính", change="Đổi " + SECRET, page="/san-pham", steps=["Mở trang"],
+                     images={}, checks=[dict(name="lint", ok=True, seconds=9)])
+        self.report("review-ready", agent=agent, changed=["a.js"], patch_sha=hashlib.sha256(b"diff").hexdigest())
+        self.raw("issue-34.patch", b"diff")
+        self.raw("jobs/" + JOB + "-before.png", PNG + b"1")
+        self.raw("jobs/" + LIVE + "-live.png", PNG + b"3")
+        self.get("/34/after.png", 404)
+        self.get("/34/live.png", 404)
+        self.save("live-34.json", dict(number=34, state="done", verdict="fixed", code="", note="Hết lỗi", job=LIVE))
+        view = self.get("/34")
+        self.assertTrue(view["native"])
+        self.assertEqual((view["agent"]["cause"], view["agent"]["images"]), ("Sai phép tính", ["before"]))
+        self.assertEqual(view["agent"]["checks"], [dict(name="lint", ok=True, seconds=9)])
+        self.assertEqual(view["live"], dict(state="done", verdict="fixed", code="", note="Hết lỗi", image=True))
+        self.assertNotIn(SECRET, json.dumps(view))
+        self.assertEqual(self.get("/34/before.png"), PNG + b"1")
+        self.assertEqual(self.get("/34/live.png"), PNG + b"3")
+        self.assertEqual(self.http.request(self.api + "/34/before.png")[0], 401)
+        self.raw("jobs/" + JOB + "-before.png", b"<html>")
+        self.get("/34/before.png", 503)
+        for job in ("../../passwd", "35-fix-" + "a" * 16, None, 7):
+            self.report("review-ready", agent=dict(agent, job=job), changed=["a.js"], patch_sha=hashlib.sha256(b"diff").hexdigest())
+            self.get("/34/before.png", 404)
+
+    def test_an_unclear_gd2_shows_its_questions(self):
+        self.report("gd2-unclear", note="Thiếu ảnh")
+        view = self.get("/34")
+        self.assertEqual((view["state"], view["plan"]["questions"], view["note"]), ("gd2-unclear", reports.PLAN["questions"], "Thiếu ảnh"))
+
+    def test_a_full_trace_is_quick_to_read(self):
+        self.report()
+        step = progress()["trace_steps"][1]
+        self.save("progress/gd3/ticket-34.json", progress(trace_steps=[dict(step, seq=i, text="y" * 6000, result="const a = 1; " * 150) for i in range(150)]))
+        started = time.monotonic()
+        self.assertEqual(len(self.get()["gd3"]["trace_steps"]), 150)
+        self.assertLess(time.monotonic() - started, 2)
+
+    def test_reports_without_the_new_folders_are_unchanged(self):
+        import shutil
+        for name in ("jobs", "progress"):
+            shutil.rmtree(self.root / name)
+        self.report()
+        self.assertFalse({"native", "progress", "agent", "live", "note"} & set(self.get("/34")))
+        self.assertEqual([self.get()[k] for k in ("gd2", "gd3")], [None, None])
+
+
+# The inherited cases already run in their own module.
+for _name in [n for n in dir(reports.ReportApiTests) if n.startswith("test_")]:
+    setattr(ProgressApiTests, _name, None)
+
+if __name__ == "__main__":
+    unittest.main()

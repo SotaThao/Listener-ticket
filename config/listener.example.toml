@@ -175,6 +175,12 @@ retention_days = 90
 # bind = "127.0.0.1:8787"
 # session_hours = 12 # 1..72
 
+# GĐ3 Microbig delivery (approve patch, pull request, merge, deploy check, one reply).
+# Both default to false. Release gates for GitHub writes live in /etc/tg-delivery/gates.toml.
+# [delivery]
+# enabled = false # Admin GĐ3 areas and the Listener sender task
+# telegram_send = false # any reply or Ops message, including manual approval
+
 # Separate GD2 worker. Set the company login (exact case), repo and numeric ID before use.
 # Capture first. Publishing also requires live mode, GH_REPO == repo, and Owner approval.
 # [gd2]

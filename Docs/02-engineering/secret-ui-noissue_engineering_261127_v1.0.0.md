@@ -1,6 +1,6 @@
 # Thay key Listener trên Admin UI — thiết kế GĐ2
 
-**noissue · v1.0.4 · 27/11/2026 · Owner AlexChu · Trạng thái: DRAFT, chờ Owner duyệt**
+**noissue · v1.0.5 · 27/11/2026 · Owner AlexChu · Trạng thái: DRAFT, chờ Owner duyệt**
 
 Vòng A chỉ thiết kế. Giữ hành vi người dùng đã chốt trong Product Doc. Tài liệu này thay phần phác thảo kỹ thuật GĐ2 ở §4 của thiết kế GĐ1, không thay các quyết định Owner. Chỉ bắt đầu vòng B sau khi Owner duyệt.
 
@@ -411,7 +411,7 @@ Bot tải lại `model`, `models`, `effort` và `efforts` mỗi ca. Cấu hình 
 
 Mỗi lần lưu chạy một smoke, kiểm tra mật khẩu và giữ một bản trước của cả cặp. Child nhận JSON `{"model": "...", "effort": null}` hoặc một mức đã cho phép, dùng relay giới hạn trong phiên thử bằng văn bản. Khi lựa chọn kế thừa mức từ TOML, smoke thử đúng mức hiệu lực lúc nhận job. Nếu mức mặc định thay đổi trước bước ghi, helper trả `model_changed`. Helper kiểm lại allowlist trước khi ghi và kiểm cặp bản trước trước khi rollback. Rollback dùng `prev_ref` và khôi phục cả cặp mà không chạy smoke.
 
-`status.codex_model` bổ sung `default_effort`, `efforts`, `selected_effort`, `effective_effort`, `previous_effort` và trạng thái `effort_not_allowed`. Admin chỉ cho sửa khi helper gửi hợp đồng mới hợp lệ, transport là App Server và helper sẵn sàng ghi. Khu vực **Code Repro** nằm riêng trong **Key & cấu hình**, có bộ chọn native cho model và mức suy luận. Kết quả theo ID job, cặp lựa chọn và tham chiếu rollback. Mật khẩu chỉ dùng để xác nhận lần ghi.
+`status.codex_model` bổ sung `default_effort`, `efforts`, `selected_effort`, `effective_effort`, `previous_effort` và trạng thái `effort_not_allowed`. Admin chỉ cho sửa khi helper gửi hợp đồng mới hợp lệ, transport là App Server và helper sẵn sàng ghi. Khu vực **Code Repro** nằm riêng trong **Key & cấu hình**, có combobox chọn model (tìm trong danh sách) và ô chọn mức suy luận, theo [Design System Select và Combobox](../01-product/design-system/select-box/microbig-delivery-noissue_product_261223_v1.0.0.md). Kết quả theo ID job, cặp lựa chọn và tham chiếu rollback. Mật khẩu chỉ dùng để xác nhận lần ghi.
 
 DB thêm cột nullable `jobs.effort` và `model_usage.effort`. Lịch sử job cũ giữ giá trị NULL. Audit và notice của `codex-model` ghi ID model và mức đã chọn nếu có, kể cả kết quả đối soát sau gián đoạn. Tầng Code Repro ghi mức hiệu lực trong usage và `classification_runs.effort` cho lượt gọi App Server, gồm lần thử lại kết nối trong usage. Giá trị mặc định phía model và lượt router giữ NULL. Chi tiết trace có thể hiển thị enum, còn nội dung suy luận riêng của App Server không lưu.
 
@@ -434,3 +434,4 @@ DB thêm cột nullable `jobs.effort` và `model_usage.effort`. Lịch sử job 
 | v1.0.2 | 07/12/2026 23:08 | Ghi cách tải lại model theo ca, cột job phục vụ đối soát, lưu lại model mặc định, cảnh báo dữ liệu lỗi và giới hạn sandbox, khóa, quota. |
 | v1.0.3 | 07/12/2026 23:50 | Thêm kiểm tra phiên App Server trước khi nhận job chạy thử, mã Admin, cách tính quota và giới hạn của truy vấn trạng thái. |
 | v1.0.4 | 08/12/2026 | Vòng K thêm bộ chọn mức suy luận và mô tả định dạng cặp, tương thích phiên bản, chạy thử, quay về và đối soát. |
+| v1.0.5 | 23/12/2026 19:35 | Sửa mô tả Code Repro: model là combobox, mức suy luận là ô chọn theo Design System Select và Combobox. Không đổi hợp đồng. |

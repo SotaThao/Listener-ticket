@@ -36,6 +36,158 @@ class Markup(HTMLParser):
             self.text.append(data.strip())
 
 
+# The dialog's own password field plus one input and one textarea, built the way app.js builds them.
+DELIVERY_FIELD_FLOW = r"""
+(() => {
+  const dialog = document.getElementById("delivery-confirm");
+  for (const tag of ["input", "textarea"]) {
+    const node = document.createElement(tag);
+    node.className = "field";
+    document.getElementById("delivery-confirm-body").append(node);
+  }
+  dialog.showModal();
+  const rgb = c => c.match(/[\d.]+/g).slice(0, 3).map(v => c.startsWith("color(") ? v * 255 : +v);
+  const lum = c => rgb(c).map(v => (v /= 255) <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)
+    .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+  const behind = lum(getComputedStyle(dialog).backgroundColor);
+  const fields = [...dialog.querySelectorAll("input, textarea")].filter(node => node.getClientRects().length);
+  const edges = fields.map(node => {
+    const edge = lum(getComputedStyle(node).borderTopColor);
+    return (Math.max(edge, behind) + 0.05) / (Math.min(edge, behind) + 0.05);
+  });
+  document.title = fields.length === 3 && edges.every(value => value >= 3)
+    ? "DELIVERY_FIELD_PASS" : "DELIVERY_FIELD_FAIL " + edges.map(value => value.toFixed(2)).join(",");
+})();
+"""
+
+
+# What the GĐ2 Agent wrote on a real ticket, plus markup that must stay text.
+RESULT_FLOW = r"""
+(() => {
+  const text = "- **Trang:** `/san-pham/micro-bac` và 11 trang. Đích là `/ky-thuat#huong-dan`.\n"
+    + "- **Kết luận ngắn:** Đổi thành **SẢN PHẨM CỦA CHÚNG TÔI**, giữ <img src=x onerror=alert(1)>.\nDòng thường";
+  const box = resultSummary(text);
+  document.body.replaceChildren(box, ...richLines(["Sửa `a.tsx`", "Chạy **build**"], true));
+  const all = selector => [...document.querySelectorAll(selector)].map(node => node.textContent).join("|");
+  const ok = all(".gd2-result dt") === "Kết luận|Trang" && all(".gd2-result strong") === "SẢN PHẨM CỦA CHÚNG TÔI"
+    && all(".gd2-result code") === "/san-pham/micro-bac|/ky-thuat#huong-dan" && all("ol.rich-list > li") === "Sửa a.tsx|Chạy build"
+    && !document.querySelector("img") && all("dd").includes("<img src=x") && !/[*`]/.test(box.textContent)
+    && box.lastChild.textContent === "Dòng thường" && document.documentElement.scrollWidth <= innerWidth;
+  document.title = ok ? "RESULT_PASS" : "RESULT_FAIL " + box.textContent;
+})();
+"""
+
+
+# One ticket on which GĐ2 asks the Owner. Everything the page reads is made up here.
+ANSWER_HTTP = r"""
+const sent = [];
+const rev = "a".repeat(64);
+const report = { number: 47, state: "gd2-unclear", title: "Chốt hình trưng bày", seen: 1798094000, native: true, progress: [], gd2_state: "published",
+  revision: rev, actions: [], answerable: true, csrf_token: "b".repeat(64), main: "c".repeat(40), gd2_sha: "c".repeat(40), tools: [], attempts: 1,
+  plan: { summary: "Cần chốt mẫu trước khi Design gửi 27 ảnh.", findings: [], proposed: ["Giữ khung 4:3."], checks: ["Đủ 27 mã."],
+    questions: ["Duyệt mẫu hiện tại cho cả 27 sản phẩm?", "Ảnh tách nền hay ảnh ghép sẵn?"], options: ["Duyệt mẫu cho cả 27 sản phẩm"], ui: false, screen: "" } };
+const ticket = { number: 47, state: "tracking", title: report.title, paused: false, reason: null, revision: 1, step: 2, updated_at: "2026-12-24T06:58:23Z",
+  actions: ["stop_ticket"], blocked: [], pr: [], ops: [], fixes: [], last_command: null,
+  agent: null, alerts: [], auto: { merge: false, send: true }, content_changed: false, draft: null, history: [], linked_tickets: [], live: null, permitted: false,
+  proofs: {}, receipt: null, release: null, report: { changed: [], main: null, patch_sha: null, revision: rev, state: "gd2-unclear" },
+  source: { chat_id: -1, message_id: 121, text: "Chốt hình", topic_id: null, code: null, source_sha: null }, patch: null };
+window.fetch = async (path, options = {}) => {
+  const reply = (status, data) => new Response(JSON.stringify(data), { status });
+  if (path === "/api/me") return reply(200, {});
+  if (path === "/api/agent-reports") return reply(200, { configured: true, items: [report] });
+  if (path === "/api/agent-reports/47") return reply(200, report);
+  if (path === "/api/agent-reports/47/progress") return reply(200, { number: 47, state: report.state, gd3: null, gd2: { status: "queued", stage: "codex", intent: "task",
+    provider: "codex", model: "m", last_action: "quota", last_detail: "Hết hạn mức Codex, dùng lại được từ 21:05 ngày 24/12.", verdict: "", result_summary: "", error: "",
+    started_at: 1798094000, updated_at: 1798094100, finished_at: 1798094100, turn: 0, tool_calls_count: 0, thinking_count: 0, evidence_count: 0,
+    usage: { tokens_in: 0, tokens_out: 0 }, trace_steps: [] } });
+  if (path === "/api/agent-reports/47/decision") {
+    sent.push(JSON.parse(options.body));
+    if (sent.length === 1) return reply(401, { error: "reauth_failed" });
+    Object.assign(report, { state: "refreshing", decided_at: 1798095000 });
+    for (const key of ["actions", "answerable", "csrf_token", "revision"]) delete report[key];
+    return reply(202, { accepted: true });
+  }
+  if (path === "/api/delivery") return reply(200, { configured: true, stale: false, csrf_token: "b".repeat(64), overview: { schema: 1, actions: [], alerts: [],
+    capabilities: {}, gates: {}, policy: { enabled: true, stopped: false, auto_merge: false, auto_send: true, ops_alert: false, revision: 1 }, revocable: {},
+    heartbeat_at: 1798095000, tickets: [ticket] } });
+  if (path === "/api/delivery/tickets/47") return reply(200, ticket);
+  return reply(404, {});
+};
+"""
+# GĐ2 gave up, waits for quota or found nothing to change: the next step still says what the Owner can do.
+ASK_FLOW = r"""
+(async () => {
+  const until = async (check, what) => {
+    for (let i = 0; i < 200; i++) { const value = check(); if (value) return value; await new Promise(r => setTimeout(r, 25)); }
+    throw new Error("timeout " + what);
+  };
+  const byText = text => [...document.querySelectorAll("button")].find(b => b.textContent === text && b.getClientRects().length);
+  try {
+    if (MODE === "idle") Object.assign(report, { idle: true });
+    else { Object.assign(report, { state: "waiting-gd2", gd2_state: MODE }); delete report.plan; }
+    if (MODE === "quota") { Object.assign(report, { answerable: false, progress: ["gd2"] }); delete report.csrf_token; }
+    location.hash = "#agent-reports"; dispatchEvent(new HashChangeEvent("hashchange"));
+    (await until(() => byText("Xử lý ticket"), "area")).click();
+    if (MODE === "quota") {
+      const card = await until(() => document.querySelector(".delivery-next"), "card"), list = document.getElementById("agent-list");
+      if (card.dataset.who !== "sys" || card.querySelector("h3").textContent !== "Chờ hạn mức Codex" || !card.textContent.includes("bạn chưa cần làm gì")
+        || !card.textContent.includes("Dừng ticket này") || !list.textContent.includes("Chờ hạn mức Codex")) throw new Error(card.textContent);
+      const panel = await until(() => document.querySelector(".gd2-panel .gd2-feedback-banner"), "banner");
+      if (panel.dataset.tone !== "warn" || panel.textContent !== "Lý do chờHết hạn mức Codex, dùng lại được từ 21:05 ngày 24/12.") throw new Error(panel.textContent);
+      if (document.querySelector(".gd2-pill").textContent !== "GĐ2 · Đang chờ" || byText("Trả lời GĐ2")) throw new Error("pill");
+      document.title = "ASK_PASS";
+      return;
+    }
+    await until(() => byText("Trả lời GĐ2"), "jump");
+    const next = document.querySelector(".delivery-next"), title = MODE === "idle" ? "Chưa cần sửa mã" : "GĐ2 đã dừng";
+    if (next.querySelector("h3").textContent !== title || !next.textContent.includes("Dừng ticket này")) throw new Error(next.textContent);
+    if (next.dataset.who !== "me" || !document.getElementById("agent-list").textContent.includes(title)) throw new Error("list");
+    if (MODE !== "idle" && !byText("Phân tích lại theo các chỉ dẫn trước của tôi.")) throw new Error("retry");
+    document.title = "ASK_PASS";
+  } catch (error) { document.title = "ASK_FAIL " + error.message; }
+})();
+"""
+ANSWER_FLOW = r"""
+(async () => {
+  const until = async (check, what) => {
+    for (let i = 0; i < 200; i++) { const value = check(); if (value) return value; await new Promise(r => setTimeout(r, 25)); }
+    throw new Error("timeout " + what);
+  };
+  const expect = (value, what) => { if (!value) throw new Error(what); };
+  const byText = text => [...document.querySelectorAll("button")].find(b => b.textContent === text && b.getClientRects().length);
+  try {
+    location.hash = "#agent-reports"; dispatchEvent(new HashChangeEvent("hashchange"));
+    const open = innerWidth < 768 ? "Mở Xử lý ticket" : "Xử lý ticket";
+    (await until(() => byText(open), "area")).click();
+    if (innerWidth < 768) (await until(() => [...document.querySelectorAll("#agent-list button[data-issue]")].find(b => b.getClientRects().length), "list")).click();
+    const jump = await until(() => byText("Trả lời GĐ2"), "jump");
+    const answer = () => document.getElementById("agent-answer");
+    jump.click();
+    expect(document.activeElement === answer(), "focus");
+    const box = answer().closest("section");
+    expect(box.textContent.includes("Trả lời GĐ2 #47") && !byText("Duyệt và thực thi"), "title");
+    expect(document.querySelectorAll("ul.rich-list > li").length === 2 && ![...document.querySelectorAll("h3")].some(h => h.textContent === "Tệp liên quan"), "questions");
+    byText("Gửi cho GĐ2").click();
+    expect(sent.length === 0 && box.textContent.includes("Hãy ghi câu trả lời"), "empty");
+    const next = document.querySelector(".delivery-next");
+    expect(next.textContent.includes("Trả lời GĐ2") && next.textContent.includes("Dừng ticket này") && !next.querySelector("details"), "next step");
+    expect(box.querySelectorAll(".agent-picks button").length === 3, "ready answers");
+    byText("Duyệt mẫu cho cả 27 sản phẩm").click(); byText("Duyệt mẫu cho cả 27 sản phẩm").click();
+    expect(answer().value === "Duyệt mẫu cho cả 27 sản phẩm" && document.activeElement === answer(), "picked");
+    document.getElementById("agent-confirm").value = "sai"; byText("Gửi cho GĐ2").click();
+    await until(() => box.textContent.includes("Mật khẩu Admin không đúng"), "refused");
+    expect(answer().value === "Duyệt mẫu cho cả 27 sản phẩm", "kept");
+    expect(document.documentElement.scrollWidth <= innerWidth, "width");
+    if (new URLSearchParams(location.search).has("still")) { document.title = "STILL"; return; }
+    document.getElementById("agent-confirm").value = "đúng"; byText("Gửi cho GĐ2").click();
+    await until(() => !answer(), "closed");
+    expect(sent[1].action === "answer" && sent[1].note === "Duyệt mẫu cho cả 27 sản phẩm" && sent[1].revision === "a".repeat(64), "body");
+    document.title = "ANSWER_PASS";
+  } catch (error) { document.title = "ANSWER_FAIL " + error.message; }
+})();
+"""
+
+
 class AdminStaticTests(unittest.TestCase):
     def read(self, name):
         return (STATIC_DIR / name).read_text(encoding="utf-8")
@@ -184,6 +336,37 @@ class AdminStaticTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr[-1500:])
         self.assertIsNotNone(title, "Chromium did not produce a document")
         return title[1]
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
+                         "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
+    def test_delivery_confirm_field_borders_reach_three_to_one_in_browser(self):
+        for viewport in (390, 1440):
+            with self.subTest(viewport=viewport):
+                self.assertEqual(self.headless_title(viewport, MOCK_HTTP, DELIVERY_FIELD_FLOW), "DELIVERY_FIELD_PASS")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
+                         "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
+    def test_the_owner_answers_gd2_on_the_ticket_in_browser(self):
+        for viewport in (390, 1440):
+            with self.subTest(viewport=viewport):
+                self.assertEqual(self.headless_title(viewport, ANSWER_HTTP, ANSWER_FLOW), "ANSWER_PASS")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
+                         "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
+    def test_a_stopped_waiting_or_idle_gd2_names_the_next_step_in_browser(self):
+        for mode in ("idle", "failed", "quota"):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.headless_title(1440, ANSWER_HTTP, f'const MODE = "{mode}";' + ASK_FLOW), "ASK_PASS")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
+                         "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
+    def test_agent_markdown_is_drawn_as_labelled_rows_in_browser(self):
+        script = self.read("app.js")
+        parts = [re.search(r"^  function " + name + r"\(.*?^  }$", script, re.S | re.M)[0]
+                 for name in ("element", "appendInlineMarkdown", "richText", "richLines", "resultSummary")]
+        for viewport in (390, 1440):
+            with self.subTest(viewport=viewport):
+                self.assertEqual(self.headless_title(viewport, MOCK_HTTP, "\n".join(parts) + RESULT_FLOW), "RESULT_PASS")
 
     @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
                          "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
@@ -982,15 +1165,18 @@ function submitWorkflow(name, action) {
 async function workflowsUI() {
   await untilWorkflow(() => wf(wfAssistant, "primary") && wf("codex-model", "current")?.textContent === defaultModel,
     "Assistant and active Code Repro forms");
+  // Design System Select v1.0.0: the pair sits side by side, and stacks on a narrow screen.
   const aligned = (model, effort) => {
     const a = model.getBoundingClientRect(), b = effort.getBoundingClientRect();
-    return a.width > 0 && b.width > 0 && Math.abs(a.top - b.top) < 2 && a.right <= b.left;
+    if (!a.width || !b.width) return false;
+    return innerWidth < 600 ? b.top >= a.bottom && Math.abs(a.left - b.left) < 2
+      : Math.abs(a.top - b.top) < 2 && a.right <= b.left;
   };
   assertFlow(!wf(wfAssistant, "fallback").value && wf(wfAssistant, "fallback-effort").disabled,
     "optional fallback defaults to empty");
   assertFlow(aligned(wf(wfAssistant, "primary"), wf(wfAssistant, "primary-effort"))
     && aligned(wf(wfAssistant, "fallback"), wf(wfAssistant, "fallback-effort")),
-    "model and effort sit on the same row for both Assistant slots");
+    "model and effort are paired for both Assistant slots");
   assertFlow(document.querySelectorAll("#assistant-models-fallback").length === 1, "one Assistant fallback input");
   assertFlow(!wf(wfRepro, "title") && !wf("codex-model", "form").hidden
     && document.querySelectorAll("#secrets-code-repro section").length === 1,
@@ -1316,9 +1502,10 @@ async function testCodexModel() {
   const main = item("select").getBoundingClientRect(), mainEffort = item("effort").getBoundingClientRect();
   const backup = item("fallback").getBoundingClientRect(),
     backupEffort = item("fallback-effort").getBoundingClientRect();
-  must(Math.abs(main.top - mainEffort.top) < 2 && main.right <= mainEffort.left
-    && Math.abs(backup.top - backupEffort.top) < 2 && backup.right <= backupEffort.left,
-    "primary and fallback effort fields sit on their own model rows");
+  const paired = (a, b) => innerWidth < 600 ? b.top >= a.bottom && Math.abs(a.left - b.left) < 2
+    : Math.abs(a.top - b.top) < 2 && a.right <= b.left;
+  must(paired(main, mainEffort) && paired(backup, backupEffort) && backup.top >= mainEffort.bottom,
+    "primary and fallback effort fields sit with their own model rows");
   testModel();
   await until(() => text("result").includes("dự phòng " + otherModel) && text("result").includes("Chưa lưu"),
     "fallback check result");

@@ -8,7 +8,7 @@ import sys
 
 POLICY = 'Docs/01-product/telegram-triage-noissue_business_261015_v1.0.0.md'
 MARKER = 'telegram-triage-trace'
-RULE_IDS = tuple(f'TG-{n:02}' for n in range(1, 35))
+RULE_IDS = tuple(f'TG-{n:02}' for n in range(1, 36))
 DECIDE_VERIFICATION = (
     'listener/assistant/assistant-core.json',
     'listener/tests/test_admin_decide.py',
@@ -164,9 +164,9 @@ def check(root, policy=POLICY):
     rules = trace.get('rules', [])
     ids = tuple(rule.get('id') for rule in rules)
     if headings != RULE_IDS:
-        raise PolicyError('expected contiguous rule headings TG-01..TG-34 in order')
+        raise PolicyError('expected contiguous rule headings TG-01..TG-35 in order')
     if ids != RULE_IDS:
-        raise PolicyError('expected contiguous trace rules TG-01..TG-34 in order')
+        raise PolicyError('expected contiguous trace rules TG-01..TG-35 in order')
     gd2_instructions(root, text)
     cache = {}
     for rule in rules:

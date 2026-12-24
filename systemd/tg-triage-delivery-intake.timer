@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh the GĐ3 inbox each minute
+
+[Timer]
+OnBootSec=90s
+OnUnitInactiveSec=60s
+AccuracySec=5s
+Unit=tg-triage-delivery-intake.service
+
+[Install]
+WantedBy=timers.target

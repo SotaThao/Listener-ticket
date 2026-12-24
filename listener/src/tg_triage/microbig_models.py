@@ -211,29 +211,31 @@ def change(root, args, actor):
         _publish(root / "decisions" / SETTINGS, data)
 
 
-def check_pending(root, available, probe):
-    """The worker holds its regular flock. A crashed check cannot spend quota a second time."""
+def check_by_job(root, start, poll, stop):
+    """Ask the Agent loops to try the selected models. They answer later, through a job. One job per request."""
     job = settings(root)["check"]
     if not job:
         return
     options, version = catalog()
-    if _check_status(root, job, version, time.time())["state"] != "pending" or not available():
-        return
-    choices = validate(job["selected"], options)
-    receipt = root / RESULT
-    _publish(receipt, dict(id=job["id"], state="running"))
+    state, receipt = _check_status(root, job, version, time.time())["state"], root / RESULT
     try:
-        for model, effort in dict.fromkeys((v["model"], v["effort"]) for v in choices.values()):
-            if (not available() or catalog()[1] != version or settings(root)["check"] != job):
-                raise Conflict()
-            probe(model, effort)
-        if catalog()[1] != version:
-            raise Conflict()
-    except Exception:
-        state = "failed"
-    else:
-        state = "ok"
-    _publish(receipt, dict(id=job["id"], state=state))
+        record = _read(receipt)
+    except FileNotFoundError:
+        record = {}
+    if record.get("state") == "running" and "job" in record:
+        if record["id"] == job["id"] and state == "running":
+            result = poll(record)
+            if result is None:
+                return
+        else:
+            # The Owner asked for something else, or no longer waits. Do not spend quota on it.
+            stop(record)
+            result = dict(state="failed")
+        _publish(receipt, dict(id=record["id"], state="ok" if result["state"] == "done" else "failed"))
+    if state == "pending":
+        choices = validate(job["selected"], options)
+        start(dict(id=job["id"], state="running"), receipt,
+              [dict(v) for v in dict.fromkeys(tuple(v.items()) for v in choices.values())])
 
 
 if __name__ == "__main__":

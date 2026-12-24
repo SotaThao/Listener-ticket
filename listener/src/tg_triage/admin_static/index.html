@@ -57,6 +57,31 @@
   </section>
 
   <main id="agent-dashboard" hidden>
+    <div id="delivery-bar" class="delivery-bar" hidden>
+      <div id="delivery-tabs" class="delivery-tabs" role="tablist" aria-label="Khu vực Báo cáo Agent">
+        <button type="button" role="tab" id="delivery-tab-overview" aria-selected="false" tabindex="-1">Tổng quan</button>
+        <button type="button" role="tab" id="delivery-tab-ticket" aria-selected="false" tabindex="-1">Xử lý ticket</button>
+        <button type="button" role="tab" id="delivery-tab-pr" aria-selected="false" tabindex="-1">PR &amp; triển khai</button>
+        <button type="button" role="tab" id="delivery-tab-reply" aria-selected="false" tabindex="-1">Phản hồi Telegram</button>
+        <button type="button" role="tab" id="delivery-tab-config" aria-selected="false" tabindex="-1">Cấu hình &amp; lịch sử</button>
+      </div>
+      <div class="delivery-area">
+        <label for="delivery-area">Khu vực</label>
+        <select id="delivery-area" class="field">
+            <option value="overview">Tổng quan</option>
+            <option value="ticket">Xử lý ticket</option>
+            <option value="pr">PR &amp; triển khai</option>
+            <option value="reply">Phản hồi Telegram</option>
+            <option value="config">Cấu hình &amp; lịch sử</option>
+        </select>
+      </div>
+      <div class="delivery-phase">
+        <span id="delivery-phase" class="delivery-tag" role="status"></span>
+        <button type="button" class="action-btn delivery-stop delivery-danger" id="delivery-stop">Dừng khẩn cấp</button>
+      </div>
+    </div>
+    <div id="delivery-notice" role="status" hidden></div>
+    <section id="delivery-view" class="delivery-view" aria-label="Khu vực GĐ3" hidden></section>
     <aside class="agent-sidebar" aria-labelledby="agent-title">
       <h2 id="agent-title">Báo cáo Agent</h2>
       <div class="agent-line"><span class="agent-note">Microbig-DEV</span>
@@ -64,10 +89,13 @@
       </div>
       <p id="agent-status" role="status" class="agent-note"></p>
       <ol id="agent-list"></ol>
+      <ol id="delivery-list" class="agent-items" hidden></ol>
     </aside>
     <section class="agent-detail" aria-label="Chi tiết báo cáo">
       <button class="action-btn" id="agent-back" type="button">Danh sách ticket</button>
+      <div id="delivery-card" hidden></div>
       <div id="agent-body"></div>
+      <div id="delivery-detail" hidden></div>
     </section>
   </main>
 
@@ -104,7 +132,7 @@
           <h3 id="batch-trace-title" class="batch-section-title" tabindex="-1"></h3>
           <div class="batch-scope">
             <label for="batch-scope">Phạm vi</label>
-            <span class="batch-scope-control">
+            <span class="batch-scope-control control">
               <select id="batch-scope" class="field"></select>
             </span>
           </div>
@@ -266,11 +294,14 @@
                   <label>Tên hiển thị<input id="project-name" class="field" placeholder="Microbig" maxlength="80"></label>
                 </div>
                 <div class="profiles-actions">
-                  <select id="project-credential" class="field" aria-label="Token GitHub">
-                    <option value="default">Dùng token GitHub hiện tại</option>
-                    <option id="project-saved" value="saved" hidden>Dùng token riêng đã lưu</option>
-                    <option value="custom">Nhập token riêng</option>
-                  </select>
+                  <div class="project-credential-field">
+                    <label for="project-credential">Token GitHub</label>
+                    <select id="project-credential" class="field">
+                      <option value="default">Dùng token GitHub hiện tại</option>
+                      <option id="project-saved" value="saved" hidden>Dùng token riêng đã lưu</option>
+                      <option value="custom">Nhập token riêng</option>
+                    </select>
+                  </div>
                   <input id="project-token" class="field" type="password" aria-label="Token riêng" autocomplete="off" placeholder="Token riêng" maxlength="512" hidden>
                   <button id="project-check" class="action-btn" type="button">Kiểm tra quyền</button>
                 </div>
@@ -287,7 +318,8 @@
               <div id="project-settings">
                 <div id="project-ops-field">
                   <label for="project-ops">Nhóm Ops nhận phản hồi</label>
-                  <select id="project-ops" class="field" aria-describedby="project-ops-guide"></select>
+                  <select id="project-ops" class="field" aria-describedby="project-ops-error project-ops-guide"></select>
+                  <p id="project-ops-error" class="secret-field-error" aria-live="polite" hidden></p>
                   <p id="project-ops-guide" class="batch-note"></p>
                 </div>
                 <label id="project-transfer-warning" hidden>
@@ -450,7 +482,7 @@
               <div class="codex-model-selects">
                 <div>
                   <label id="codex-model-label" for="codex-model-select">Model chính</label>
-                  <div class="codex-model-combobox">
+                  <div class="codex-model-combobox control">
                     <input id="codex-model-select" class="field" type="text" role="combobox"
                            autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="128"
                            aria-expanded="false" aria-autocomplete="list" aria-controls="codex-model-options"
@@ -464,7 +496,7 @@
                 </div>
                 <div>
                   <label for="codex-model-effort">Mức suy luận</label>
-                  <div class="codex-select">
+                  <div class="codex-select control">
                     <select id="codex-model-effort" class="field"
                             aria-describedby="codex-model-note codex-model-effort-note"></select>
                   </div>
@@ -474,7 +506,7 @@
               <div class="codex-model-selects" id="codex-model-fallback-row" hidden>
                 <div>
                   <label id="codex-model-fallback-label" for="codex-model-fallback">Model dự phòng</label>
-                  <div class="codex-model-combobox">
+                  <div class="codex-model-combobox control">
                     <input id="codex-model-fallback" class="field" type="text" role="combobox"
                            placeholder="Để trống" autocomplete="off" autocapitalize="none" spellcheck="false"
                            maxlength="128" aria-expanded="false" aria-autocomplete="list"
@@ -491,7 +523,7 @@
                 </div>
                 <div>
                   <label for="codex-model-fallback-effort">Mức suy luận</label>
-                  <div class="codex-select">
+                  <div class="codex-select control">
                     <select id="codex-model-fallback-effort" class="field"
                             aria-describedby="codex-model-fallback-note"></select>
                   </div>
@@ -534,6 +566,20 @@
       </div>
     </section>
   </template>
+
+  <dialog id="delivery-confirm" class="delivery-confirm" aria-labelledby="delivery-confirm-title">
+    <form id="delivery-confirm-form" method="dialog" autocomplete="off">
+      <h2 id="delivery-confirm-title" tabindex="-1"></h2>
+      <div id="delivery-confirm-body"></div>
+      <label for="delivery-confirm-password">Mật khẩu Admin</label>
+      <input id="delivery-confirm-password" class="field" type="password" autocomplete="current-password" maxlength="1024" required>
+      <p id="delivery-confirm-error" class="delivery-error" role="alert" hidden></p>
+      <div class="delivery-actions">
+        <button type="button" class="action-btn" id="delivery-cancel">Hủy</button>
+        <button type="submit" class="action-btn delivery-primary" id="delivery-ok">Xác nhận</button>
+      </div>
+    </form>
+  </dialog>
 
   <dialog id="filter-dialog" class="filter-dialog" aria-labelledby="filter-label">
     <form id="filter-form">

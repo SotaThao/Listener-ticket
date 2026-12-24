@@ -327,12 +327,10 @@ def main(argv=None, *, editor_factory=None) -> int:
     gd2 = commands.add_parser("gd2-worker", help="separate Webapp reproduction worker (reads, never writes, the Listener DB)")
     gd2.add_argument("--config", default=_DEFAULT_CONFIG)
     gd2.add_argument("--once", action="store_true", help="run one sweep and exit")
-    gd2.add_argument("--project-id", type=int, help="live Telegram project (numeric GitHub repository ID)")
-    gd2.add_argument("--project-source", help="trusted Git clone for that project")
-    gd2.add_argument("--project-evidence", help="optional Playwright run for the same Git revision")
-    gd2.add_argument("--project-state", help="project QA state root (default /var/lib/tg-gd2/projects)")
     passwd = commands.add_parser("admin-passwd")
     passwd.add_argument("--out", required=True)
+    from . import delivery_cli
+    delivery_cli.add_commands(commands)
     _add_secrets_commands(commands)
     args, extra = parser.parse_known_args(argv)
     if extra:
@@ -351,15 +349,10 @@ def main(argv=None, *, editor_factory=None) -> int:
             return run_service(args.config, _checked_config, acknowledge=args.ack_recovery,
                                list_recovery=args.list_recovery)
         if args.command == "gd2-worker":
-            if any(v is not None for v in (args.project_id, args.project_source, args.project_evidence,
-                                           args.project_state)):
-                if not (args.project_id and args.project_id > 0 and args.project_source):
-                    parser.error("project QA requires --project-id and --project-source")
-                from .project_gd2 import run_project
-                return run_project(load_config(args.config), args.project_id, args.project_source,
-                                   args.project_evidence, state=args.project_state, once=args.once)
             from .gd2_worker import main as gd2_main
             return gd2_main(load_config(args.config), once=args.once)
+        if args.command in delivery_cli.RUNNERS:
+            return delivery_cli.RUNNERS[args.command](args)
         if args.command == "secretd-probe":
             return secret_verify.probe_main(sys.stdin.buffer, sys.stdout)
         if args.command == "admin":

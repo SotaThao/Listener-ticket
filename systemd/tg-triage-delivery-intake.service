@@ -1,0 +1,35 @@
+[Unit]
+Description=Copy read-only Microbig facts for GĐ3
+After=tg-triage.service
+ConditionPathExists=/var/lib/microbig-review/start.json
+
+[Service]
+Type=oneshot
+User=tglistener
+Group=tglistener
+SupplementaryGroups=mbdelivery
+ExecStart=/opt/agentfleet/listener/.venv/bin/python -I -B -m tg_triage delivery-intake
+TimeoutStartSec=60
+UMask=0077
+Nice=10
+MemoryMax=200M
+TasksMax=8
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+LimitCORE=0
+TemporaryFileSystem=/var/lib/agentfleet:ro
+BindReadOnlyPaths=/var/lib/agentfleet/tg/project-routes.json /var/lib/agentfleet/tg/projects/ac9e9f70348e4c04bd11cca287804e3b
+ReadWritePaths=/var/lib/microbig-delivery/inbox
+InaccessiblePaths=-/etc/agentfleet -/etc/tg-gd2 -/var/lib/tg-gd2 -/run/agentfleet -/run/tg-triage-secretd -/var/lib/tg-triage-secretd -/var/lib/tg-triage-codex -/var/lib/microbig-delivery/db -/var/lib/microbig-delivery/commands

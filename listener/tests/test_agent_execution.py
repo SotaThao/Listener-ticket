@@ -8,12 +8,12 @@ from unittest.mock import patch
 from tg_triage import admin
 from tests import test_agent_reports as reports
 from tests import test_admin_service as service
+from tests.delivery_support import agent_answer, agent_fix, gd2_folder
 
 worker = reports.worker
 FILE = reports.FILE
 SOURCE = 'export const hint = "Xem ảnh";\n'
 AFTER = 'export const hint = "Xem ảnh lớn";\n'
-REV = "a"*40
 
 
 class DecisionTests(unittest.TestCase):
@@ -40,10 +40,7 @@ class DecisionTests(unittest.TestCase):
         self.headers = {"Origin": "http://127.0.0.1:"+str(self.http.server.server_address[1]),
                         "X-CSRF-Token": self.item["csrf_token"]}
         self.choice = {"confirm_password": service.PASSWORD, "action":"approve", "revision":self.item["revision"]}
-        self.runner.loop.reset_mock()
-        self.runner.loop.side_effect = self.model
         self.enterContext(patch.object(worker, "verified_blob", return_value=SOURCE.encode()))
-        worker.get.side_effect = lambda path: {"sha":REV} if path == "/commits/main" else reports.ISSUE
 
     def get(self):
         status, _, body = self.http.request(self.detail, cookie=self.cookie)
@@ -55,16 +52,12 @@ class DecisionTests(unittest.TestCase):
                                  cookie=self.cookie if cookie is None else cookie, body=body or self.choice,
                                  headers=self.headers if headers is None else headers)[0]
 
-    def model(self, app, model, effort, prompt, images, callback, deadline):
-        self.assertEqual((model,effort), ("gpt-6.3-astra","high"))
-        ticket = json.loads(callback("read_ticket", "{}"))
-        self.assertIn("approved", ticket)
-        self.assertNotIn("layout", ticket["approved"])
-        self.assertEqual([FILE], json.loads(callback("find_modules", "{}"))["paths"])
-        self.assertIn("source", json.loads(callback("search_code", json.dumps(dict(path=FILE)))))
-        edit = dict(path=FILE, before=SOURCE.strip(), after=AFTER.strip())
-        self.assertTrue(json.loads(callback("code_repro", json.dumps(edit)))["edited"])
-        self.assertTrue(json.loads(callback("finish", "{}"))["finished"])
+    def run_agent(self, changes=None):
+        """The service hands over the approved work, the Agent answers and the service checks what it left."""
+        self.assertEqual(worker.tick(), "executing", worker.load(self.dest))
+        job = max(self.runner.jobs(), key=lambda j: j["id"] == worker.load(self.dest)["job"])
+        agent_fix(self.root, job, changes or {FILE: AFTER})
+        return worker.tick()
 
     def test_auth_csrf_and_reauthentication(self):
         self.assertEqual(self.post(cookie=""),401)
@@ -81,7 +74,7 @@ class DecisionTests(unittest.TestCase):
         self.assertEqual(self.post(path="/api/agent-reports/35/decision"),409)
         self.assertEqual(list(self.inbox.iterdir()),[])
         self.assertEqual(worker.tick(),"idle")
-        self.runner.loop.assert_not_called()
+        self.assertEqual(self.runner.jobs(),[])
 
     def test_expired_session_and_lockout(self):
         for _ in range(4):
@@ -101,31 +94,103 @@ class DecisionTests(unittest.TestCase):
         self.assertNotIn(self.headers["X-CSRF-Token"],decision.read_text())
         self.assertEqual(self.post(),409)
 
+    def answer(self, note="Duyệt mẫu hiện tại, giao ảnh tách nền.", **values):
+        item = self.get()
+        return self.post({**dict(confirm_password=service.PASSWORD, action="answer", revision=item["revision"], note=note), **values})
+
+    def progress(self, **values):
+        path = self.root / "folders/task/ticket-34/logs/progress.json"
+        path.write_text(json.dumps(dict(json.loads(path.read_text()), **values)))
+
+    def test_an_answer_starts_gd2_again_and_only_its_new_result_counts(self):
+        self.runner.gd2(dict(reports.GD2, status="unclear", findings=[], questions=["Mẫu nào?"]))
+        self.assertEqual(self.post(dict(self.choice, action="reject", revision=self.get()["revision"])), 202)
+        self.dest.unlink()
+        self.assertEqual(worker.tick(), "gd2-unclear")
+        item = self.get()
+        self.assertEqual((item["actions"], item["answerable"], "csrf_token" in item), ([], True, True))
+        for bad in ("", "  ", "x"*2001, 7, None):
+            self.assertEqual(self.answer(bad), 400, bad)
+        self.assertEqual(self.answer(action="approve"), 400)
+        self.assertEqual(self.answer(confirm_password="sai"), 401)
+        self.assertFalse((self.root / "answers").exists())
+        self.assertEqual(self.answer(), 202)
+        self.assertEqual((self.get()["state"], self.post(dict(self.choice, revision=item["revision"]))), ("refreshing", 409))
+        self.assertEqual(worker.tick(), "new")
+        saved, = worker.load(self.root / "answers/34.json")["items"]
+        self.assertEqual(saved["note"], "Duyệt mẫu hiện tại, giao ảnh tách nền.")
+        # The old result is still in the folder. It must not come back as the new one.
+        self.runner.gd2()
+        self.assertEqual(worker.tick(), "idle")
+        self.assertEqual(self.get()["state"], "waiting-gd2")
+        self.assertNotIn("answerable", self.get())
+        self.progress(answers=1)
+        self.assertEqual(worker.tick(), "awaiting-approval")
+
+    def test_nothing_to_change_is_a_result_with_ready_answers(self):
+        self.dest.unlink()
+        self.runner.gd2(dict(reports.GD2, findings=[], proposed=[], checks=[], options=["Chờ đủ 27 ảnh.", 7, "x"*400, "", "c", "d"]))
+        self.assertEqual(worker.tick(), "gd2-unclear")
+        item = self.get()
+        self.assertEqual((item["idle"], item["actions"], item["answerable"]), (True, [], True))
+        self.assertEqual(item["plan"]["options"], ["Chờ đủ 27 ảnh.", "x"*300])
+        self.assertEqual(self.answer("Chờ đủ 27 ảnh."), 202)
+        self.assertEqual(worker.tick(), "new")
+        self.runner.gd2(dict(reports.GD2, status="unclear", findings=[], questions=["Mẫu nào?"]))
+        self.progress(answers=1)
+        self.assertEqual(worker.tick(), "gd2-unclear")
+        self.assertNotIn("idle", self.get())
+        self.assertEqual(self.get()["plan"]["options"], [])
+
+    def test_waiting_for_quota_asks_nothing_and_goes_on_by_itself(self):
+        self.dest.unlink()
+        self.runner.gd2(None, status="queued")
+        self.assertEqual(worker.tick(), "idle")
+        item = self.get()
+        self.assertEqual((item["state"], item["gd2_state"]), ("waiting-gd2", "quota"))
+        self.assertFalse({"actions", "answerable", "csrf_token"} & set(item))
+        self.runner.gd2()
+        self.assertEqual(worker.tick(), "awaiting-approval")
+
+    def test_an_answer_restarts_a_ticket_gd2_gave_up_on(self):
+        self.dest.unlink()
+        self.runner.gd2(None, status="failed")
+        self.assertEqual(worker.tick(), "idle")
+        self.assertEqual((self.get()["gd2_state"], self.get()["actions"], self.get()["answerable"]), ("failed", [], True))
+        self.assertEqual(self.post(dict(self.choice, revision=self.get()["revision"])), 409)
+        self.assertEqual(self.answer("Gỡ cả 31 bài"), 202)
+        self.assertEqual(worker.tick(), "new")
+        self.assertEqual(worker.tick(), "idle")
+        self.assertEqual((self.get()["state"], self.get()["gd2_state"]), ("waiting-gd2", "pending"))
+        self.runner.gd2()
+        self.progress(answers=1)
+        self.assertEqual(worker.tick(), "awaiting-approval")
+        self.assertEqual(self.answer("Chỉ gỡ tin tức"), 202)
+        self.assertEqual(worker.tick(), "new")
+        self.assertEqual([i["note"] for i in worker.answers(34)], ["Gỡ cả 31 bài", "Chỉ gỡ tin tức"])
+        self.assertEqual(self.runner.jobs(), [])
+
     def test_reject_never_runs(self):
         self.assertEqual(self.post(dict(self.choice,action="reject")),202)
         self.assertEqual(self.get()["state"],"rejected")
         self.assertEqual(worker.tick(),"rejected")
         self.assertEqual(worker.tick(),"idle")
         self.assertEqual(self.post(),409)
-        self.runner.loop.assert_not_called()
+        self.assertEqual(self.runner.jobs(),[])
         self.assertFalse(self.patch.exists())
 
     def test_full_flow_and_artifact_integrity(self):
         self.assertEqual(self.post(),202)
         self.assertEqual(self.get()["state"],"queued")
-        worker.available.return_value = False
-        self.assertEqual(worker.tick(),"deferred")
-        worker.available.return_value = True
-        self.assertEqual(worker.tick(),"review-ready",worker.load(self.dest).get("error"))
+        self.assertEqual(self.run_agent(),"review-ready",worker.load(self.dest).get("error"))
         self.assertEqual(worker.tick(),"idle")
         self.assertEqual(self.post(),409)
-        self.runner.loop.assert_called_once()
+        self.assertEqual(len(self.runner.jobs()),1)
         detail = self.get()
         self.assertNotIn("actions",detail)
         self.assertNotIn("csrf_token",detail)
         self.assertEqual(detail["changed"],[FILE])
         self.assertIn("+"+AFTER,detail["patch"])
-        self.assertEqual(detail["tools"][-1]["tool"],"verify_result")
         url = self.detail + "/changes.patch"
         self.assertEqual(self.http.request(url)[0],401)
         code,headers,body = self.http.request(url,cookie=self.cookie)
@@ -145,7 +210,6 @@ class DecisionTests(unittest.TestCase):
         self.assertEqual(self.post(dict(self.choice,revision=item["revision"])),409)
         self.assertEqual(self.post(dict(self.choice,revision=item["revision"],action="refresh")),202)
         self.assertEqual(worker.tick(),"new")
-        self.runner.loop.side_effect = self.runner.model
         self.assertEqual(worker.tick(),"awaiting-approval")
         self.assertNotEqual(self.get()["revision"],item["revision"])
         self.assertEqual(worker.tick(),"idle")
@@ -175,66 +239,71 @@ class DecisionTests(unittest.TestCase):
 
     def test_issue_changed(self):
         self.assertEqual(self.post(),202)
-        worker.get.side_effect = None
         worker.get.return_value = dict(reports.ISSUE,body=reports.ISSUE["body"]+" updated")
         self.assertEqual(worker.tick(),"stale")
         self.assertEqual(self.get()["actions"],["refresh"])
-        self.runner.loop.assert_not_called()
+        self.assertEqual(self.runner.jobs(),[])
         self.assertFalse(self.patch.exists())
 
-    def test_main_changed_before(self):
+    def test_issue_changed_while_the_agent_works(self):
         self.assertEqual(self.post(),202)
-        worker.source_index.return_value = ("c"*40,{FILE:"d"*40})
-        self.assertEqual(worker.tick(),"stale")
-        self.runner.loop.assert_not_called()
-
-    def test_main_changed_during(self):
-        self.assertEqual(self.post(),202)
-        worker.get.side_effect = lambda path: {"sha":"c"*40} if path == "/commits/main" else reports.ISSUE
+        self.assertEqual(worker.tick(),"executing")
+        worker.get.return_value = dict(reports.ISSUE,title="Khác")
+        agent_fix(self.root, self.runner.jobs()[0], {FILE: AFTER})
         self.assertEqual(worker.tick(),"stale")
         self.assertFalse(self.patch.exists())
+
+    def test_an_approved_file_is_gone_from_main(self):
+        self.assertEqual(self.post(),202)
+        worker.source_index.return_value = ("c"*40,{"src/other.ts":"d"*40})
+        self.assertEqual(worker.tick(),"stale")
+        self.assertEqual(self.runner.jobs(),[])
 
     def test_interrupted_never_replays(self):
         self.assertEqual(self.post(),202)
-        self.runner.loop.side_effect = KeyboardInterrupt()
-        with self.assertRaises(KeyboardInterrupt):
+        real = worker.save
+        def cut(path, doc):
+            if path.parent.name == "jobs":
+                raise KeyboardInterrupt()
+            real(path, doc)
+        with patch.object(worker, "save", side_effect=cut), self.assertRaises(KeyboardInterrupt):
             worker.tick()
         self.assertEqual(worker.tick(),"execution-failed")
         self.assertEqual(self.get()["reason"],"interrupted")
         self.assertEqual(worker.tick(),"idle")
-        self.runner.loop.assert_called_once()
+        self.assertEqual(self.runner.jobs(),[])
+
+    def test_work_left_by_the_earlier_version_is_not_repeated(self):
+        worker.save(self.dest, dict(worker.load(self.dest), state="executing", execution_tools=[]))
+        self.assertEqual(worker.tick(),"execution-failed")
+        self.assertEqual((self.get()["reason"],self.runner.jobs()),("interrupted",[]))
 
     def test_untrusted_edits(self):
+        for name, changes in dict(path={"../../x":"x\n"}, other={"src/other.ts":"x\n"}, both={FILE:AFTER,"src/other.ts":"x\n"},
+                                  control={FILE:"bad\x00\n"}, hidden={FILE:AFTER+"\u202e\n"}, empty={FILE:""}, same={FILE:SOURCE},
+                                  none={}, wrong=[FILE], number={FILE:1}).items():
+            with self.subTest(name):
+                self.doCleanups()
+                self.setUp()
+                self.assertEqual(self.post(),202)
+                self.assertEqual(self.run_agent(changes or {"":""}),"execution-failed")
+                self.assertFalse(self.patch.exists())
+
+    def test_the_agent_stops(self):
         self.assertEqual(self.post(),202)
-        def invalid(*args):
-            call = args[-2]
-            for name, params in (("read_ticket",{}), ("find_modules",{}), ("search_code",{"path":FILE})):
-                call(name,json.dumps(params))
-            for path, before, after in (("../../x","hint","x"), ("src/other.ts","hint","x"),
-                                       (FILE,"missing","foo"), (FILE,"hint","bad\x00"),(FILE,"","test")):
-                answer = json.loads(call("code_repro",json.dumps(dict(path=path,before=before,after=after))))
-                self.assertIn("error",answer)
-            self.assertIn("error",json.loads(call("finish","{}")))
-        self.runner.loop.side_effect = invalid
+        self.assertEqual(worker.tick(),"executing")
+        agent_answer(self.root, self.runner.jobs()[0], "stopped", code="blocked", reason="Không thấy lỗi")
         self.assertEqual(worker.tick(),"execution-failed")
-        self.assertFalse(self.patch.exists())
+        self.assertEqual((self.get()["reason"],self.get()["actions"]),("blocked",["refresh"]))
 
     def test_one_broken_report_does_not_block_another(self):
         self.dest.write_text("broken")
+        gd2_folder(self.root / "folders", 35, reports.GD2, kind="task")
         worker.candidates.return_value = [reports.ROOT, (35,78,"task")]
         worker.get.side_effect = lambda path: dict(reports.ISSUE, number=35, html_url=worker.WEB+"/issues/35",
                                             body=reports.ISSUE["body"].replace(":77",":78"),state="closed")
         self.assertEqual(worker.tick(),"closed")
         self.assertEqual(worker.load(self.root/"issue-35.json")["state"],"closed")
-
-    def test_model_in_use_after_github_readback(self):
-        self.assertEqual(self.post(),202)
-        worker.available.side_effect = [True,False]
-        self.assertEqual(worker.tick(),"deferred")
-        self.runner.loop.assert_not_called()
-        self.assertEqual(self.get()["state"],"queued")
-        worker.available.side_effect = None
-        self.assertEqual(worker.tick(),"review-ready")
 
     def test_reject_malformed_changes_and_check_git(self):
         originals = {"src/abc.json":"{}"}
@@ -246,3 +315,8 @@ class DecisionTests(unittest.TestCase):
             worker.verify_patch(old,new,diff)
             with self.assertRaises(ValueError):
                 worker.verify_patch(old,{FILE:"z"},diff)
+        # What is already in the file may stay, nothing invisible may be added.
+        worker.make_patch({FILE:"a\x1b\n"},{FILE:"b\x1b\n"})
+        for mark in "\x00\x1b\u202e\u2066":
+            with self.assertRaises(ValueError):
+                worker.make_patch({FILE:"a\n"},{FILE:"b"+mark+"\n"})

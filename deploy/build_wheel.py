@@ -38,6 +38,38 @@ OPTIONAL_TEST_ROOT_FILES = {
         'scripts/pr2-assistant-acceptance.py',  # uses eval-assistant-p8's synthetic job/pack helpers
         'scripts/router_usage.py',  # imported by eval-assistant-p8.py
         'scripts/probe-prompt-cache.py',  # loaded by test_eval_assistant_p8 and test_router_usage
+        # Units and operator files that test_delivery_units, test_gd2_codex_auth and test_codegraph_indexer read.
+        'systemd/microbig-gd2.service',
+        'systemd/microbig-gd3.service',
+        'systemd/microbig-review.service.d/delivery.conf',
+        'systemd/microbig-review.service.d/native.conf',
+        'systemd/microbig-tmpfiles.conf',
+        'systemd/tg-delivery-tmpfiles.conf',
+        'systemd/tg-gd2-codex-auth.service',
+        'systemd/tg-gd2-github-proxy.service',
+        'systemd/tg-gd2-github-proxy.service.d/delivery.conf',
+        'systemd/tg-gd2-native.service.d/50-codex-exec.conf',
+        'systemd/tg-gd2-nexora-proxy.service',
+        'systemd/tg-gd2-nexora-proxy.service.d/delivery.conf',
+        'systemd/tg-gd2-play.service',
+        'systemd/tg-gd2-play.service.d/delivery.conf',
+        'systemd/tg-gd2-project@.service.d/delivery.conf',
+        'systemd/tg-gd2-store.service',
+        'systemd/tg-gd2-store.service.d/delivery.conf',
+        'systemd/tg-gd2-worker.service',
+        'systemd/tg-gd2-worker.service.d/delivery.conf',
+        'systemd/tg-triage-admin.service.d/delivery.conf',
+        'systemd/tg-triage-codegraph-index.service',
+        'systemd/tg-triage-delivery-intake.service',
+        'systemd/tg-triage-delivery-intake.timer',
+        'systemd/tg-triage-delivery.path',
+        'systemd/tg-triage-delivery.service',
+        'systemd/tg-triage-delivery.timer',
+        'systemd/tg-triage.service.d/delivery.conf',
+        'deploy/codegraph-sync/check_projection.py',
+        'deploy/codegraph-sync/tg-triage-code-sync.service.d/90-codegraph.conf',
+        'deploy/codegraph-sync/tg-triage-codegraph-index.service.d/90-codegraph.conf',
+        'scripts/nexora-modules/compare_codegraph.py',
     ),
     'nailhub': COMMON_OPTIONAL_TEST_ROOT_FILES,
 }
@@ -152,7 +184,7 @@ def archive_sources(archive, service, commit):
     if not re.fullmatch(r'[0-9a-f]{40}', commit):
         raise ValueError('Full commit SHA required')
     root_files = TEST_ROOT_FILES[service] + OPTIONAL_TEST_ROOT_FILES[service]
-    root_dirs = {path.rsplit('/', 1)[0] for path in root_files if '/' in path}
+    root_dirs = {parent.as_posix() for path in root_files for parent in PurePosixPath(path).parents}
     result = {}
     with tarfile.open(fileobj=io.BytesIO(archive), mode='r:') as tar:
         if tar.pax_headers.get('comment') != commit:

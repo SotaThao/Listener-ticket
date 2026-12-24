@@ -285,6 +285,8 @@ class AdminConfig:
     secrets: secrets.SecretPaths = field(default_factory=secrets.SecretPaths)
     required_secrets: frozenset[str] = frozenset()
     telegram_session_path: str = ""
+    delivery_enabled: bool = False
+    delivery_telegram_send: bool = False
 
     @property
     def address(self):
@@ -324,6 +326,8 @@ class Config:
     gd2: Gd2Config = field(default_factory=Gd2Config)
     gd2_raw: dict = field(default_factory=dict, repr=False, compare=False, hash=False)  # unvalidated [gd2]; only gd2-worker parses it
     source_path: Path | None = field(default=None, repr=False, compare=False)
+    delivery_enabled: bool = False
+    delivery_telegram_send: bool = False
 
     def redacted(self) -> dict:
         result = asdict(self)
@@ -331,6 +335,8 @@ class Config:
         result.pop("required_secrets")
         result.pop("source_path")
         result.pop("gd2_raw")
+        if not self.delivery_enabled:
+            result.pop("delivery_telegram_send")
         result["secrets"] = {"dir": str(self.secrets.dir), "audit_log": str(self.secrets.audit_log)}
         if self.admin is not None:
             result["admin"] = {"bind": self.admin.bind, "configured": self.admin.configured}
@@ -553,7 +559,22 @@ def _parse_admin_config(data, paths, required):
         raise ConfigError("admin.session_hours: expected integer from 1 to 72")
     session = _string(_optional_table(data, "telegram"), "session_path",
                       "telegram.session_path", empty=True, default="")
-    return AdminConfig(bind, paths.dir / "admin-password", hours, paths, required, session)
+    return AdminConfig(bind, paths.dir / "admin-password", hours, paths, required, session,
+                       **_parse_delivery(data))
+
+
+def _parse_delivery(data):
+    """GĐ3 is off unless the operator says otherwise; both switches default closed."""
+    table = _optional_table(data, "delivery")
+    if set(table) - {"enabled", "telegram_send"}:
+        raise ConfigError("delivery: unknown configuration key")
+    result = {}
+    for name in ("enabled", "telegram_send"):
+        value = table.get(name, False)
+        if type(value) is not bool:
+            raise ConfigError(f"delivery.{name}: expected boolean")
+        result["delivery_" + name] = value
+    return result
 
 
 def load_secrets_setup(path, environ=None):
@@ -1063,6 +1084,7 @@ def _parse_config(data, env, *, include_admin):
         secrets=paths, required_secrets=required,
         code_repro=_parse_code_repro(data),
         gd2_raw=dict(data.get("gd2")) if isinstance(data.get("gd2"), dict) else {},
+        **_parse_delivery(data),
     )
 
 
