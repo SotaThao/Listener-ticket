@@ -643,6 +643,7 @@ class AdminServiceTests(unittest.TestCase):
         self.assertEqual(set(data["run"]), set(admin.SUMMARY_FIELDS + admin.DETAIL_FIELDS) | {
             "proposal", "outcomes", "chat_label", "message_count", "image_count",
             "tool_calls", "ticket_url", "in_progress",
+            "activity_key", "activity_label", "cost_estimate", "gd2_progress",
         })
         self.assertEqual(data["run"]["tokens_in"], 23)
         self.assertEqual(data["run"]["reasoning_tokens"], 7)
