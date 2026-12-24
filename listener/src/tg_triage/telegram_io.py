@@ -25,6 +25,7 @@ LOG = logging.getLogger(__name__)
 
 SWEEP_SECONDS = 15  # how often the worker closes cases whose window expired
 DOWNLOAD_TIMEOUT_SECONDS = 60
+METADATA_LOOKUP_TIMEOUT_SECONDS = 3.0
 SHUTDOWN_SECONDS = 120
 COLLECTION_OBSERVER_BACKLOG = 4096
 
@@ -323,6 +324,67 @@ def make_media_downloader(client, loop, *, timeout=DOWNLOAD_TIMEOUT_SECONDS, ima
     return download
 
 
+def _entity_display_name(entity) -> str:
+    """Best human-readable display name for a Telegram user, chat, or channel entity."""
+    if entity is None:
+        return ""
+    name = " ".join(
+        value.strip()
+        for value in (getattr(entity, "first_name", None), getattr(entity, "last_name", None))
+        if isinstance(value, str) and value.strip()
+    )
+    if name:
+        return name
+    title = getattr(entity, "title", None)
+    if isinstance(title, str) and title.strip():
+        return title.strip()
+    username = getattr(entity, "username", None)
+    if isinstance(username, str) and username.strip():
+        return "@" + username.strip().lstrip("@")
+    return ""
+
+
+async def _lookup_with_timeout(coro, *, label: str, timeout: float = METADATA_LOOKUP_TIMEOUT_SECONDS):
+    try:
+        return await asyncio.wait_for(coro, timeout=timeout)
+    except Exception as error:
+        LOG.warning("%s lookup failed exception=%s", label, type(error).__name__)
+        return None
+
+
+async def _resolve_forwarded_sender_name(event, *, timeout: float = METADATA_LOOKUP_TIMEOUT_SECONDS) -> str:
+    """Resolve the original author name of a forwarded message (e.g. Brian Nguyen)."""
+    fwd = getattr(event, "fwd_from", None)
+    if fwd is None:
+        return ""
+    from_name = getattr(fwd, "from_name", None)
+    if isinstance(from_name, str) and from_name.strip():
+        return from_name.strip()
+    forward = getattr(event, "forward", None)
+    if forward is not None:
+        fwd_custom_name = getattr(forward, "from_name", None)
+        if isinstance(fwd_custom_name, str) and fwd_custom_name.strip():
+            return fwd_custom_name.strip()
+        for method_name in ("get_sender", "get_chat"):
+            getter = getattr(forward, method_name, None)
+            if callable(getter):
+                entity = await _lookup_with_timeout(getter(), label=f"Forwarded {method_name}", timeout=timeout)
+                name = _entity_display_name(entity)
+                if name:
+                    return name
+    from_id = getattr(fwd, "from_id", None)
+    client = getattr(event, "client", None)
+    if from_id is not None and client is not None and callable(getattr(client, "get_entity", None)):
+        entity = await _lookup_with_timeout(client.get_entity(from_id), label="Forwarded entity", timeout=timeout)
+        name = _entity_display_name(entity)
+        if name:
+            return name
+    post_author = getattr(fwd, "post_author", None)
+    if isinstance(post_author, str) and post_author.strip():
+        return post_author.strip()
+    return ""
+
+
 async def enqueue_event(event, queue, chat_ids, store, *, stop=None, react=None,
                         listen_all_groups=False, ignored_command_prefixes=(),
                         ops_chat_id=None, rules_pending=None, pending_expiry_days=None):
@@ -375,19 +437,12 @@ async def enqueue_event(event, queue, chat_ids, store, *, stop=None, react=None,
         # 12.13: /question is never a ticket, so it gets no heart. Chỉ tin mới (enqueue True); lỗi reaction đã được react() nuốt và log.
         if await reactions.react(react, message.chat_id, message.message_id, reactions.RECEIVED):
             _mark(store, message.chat_id, message.message_id, "received")
-    try:
-        sender = await event.get_sender()
-    except Exception as error:
-        LOG.warning("Sender lookup failed exception=%s", type(error).__name__)
-        sender = None
-    try:
-        chat = await event.get_chat()
-    except Exception as error:
-        LOG.warning("Chat lookup failed exception=%s", type(error).__name__)
-        chat = None
-    name = " ".join(value for value in (
-        getattr(sender, "first_name", None), getattr(sender, "last_name", None)) if value)
-    name = name or getattr(sender, "title", None) or "không rõ người gửi"
+    fwd_name = await _resolve_forwarded_sender_name(event) if message.is_forward else ""
+    sender = None
+    if not fwd_name:
+        sender = await _lookup_with_timeout(event.get_sender(), label="Sender")
+    chat = await _lookup_with_timeout(event.get_chat(), label="Chat")
+    name = fwd_name or _entity_display_name(sender) or "không rõ người gửi"
     message = replace(message, sender_name=name, chat_username=getattr(chat, "username", None),
                       chat_title=getattr(chat, "title", None))
     store.update_metadata(message)
@@ -1142,8 +1197,10 @@ async def run(config, pipeline):
         attach_downloader = getattr(pipeline, "set_media_downloader", None)
         if attach_downloader is not None:
             attach_downloader(make_media_downloader(client, asyncio.get_running_loop()))
+        rules_pending = getattr(pipeline, 'rules_pending', None)
+        gd2_repro_active = bool(getattr(rules_pending, 'gd2_repro', False))
         if (getattr(getattr(config, 'code_repro', None), 'enabled', False)
-                and getattr(pipeline, 'rules_pending', None) is not None):
+                and rules_pending is not None and not gd2_repro_active):
             from .repro_rpc import ReproRpcArbiter
 
             loop = asyncio.get_running_loop()
@@ -1176,9 +1233,10 @@ async def run(config, pipeline):
                  asyncio.create_task(client.run_until_disconnected()), stopper]
         if repro is not None:
             tasks.append(asyncio.create_task(_supervise_repro(repro, stop)))
-        effect_tasks = [asyncio.create_task(_supervise_repro_effect(effect, stop))
-                        for effect in _make_repro_effects(config, pipeline, stop)]
-        tasks.extend(effect_tasks)
+        if not gd2_repro_active:
+            effect_tasks = [asyncio.create_task(_supervise_repro_effect(effect, stop))
+                            for effect in _make_repro_effects(config, pipeline, stop)]
+            tasks.extend(effect_tasks)
         done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         if stopper in done:
             return

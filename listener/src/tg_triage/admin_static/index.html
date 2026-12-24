@@ -25,6 +25,7 @@
     <nav id="view-nav" class="view-nav" aria-label="Chế độ theo dõi" hidden>
       <a id="batch-view-link" href="#batches">Theo dõi batch</a>
       <a id="run-view-link" href="#runs">Nhật ký lượt</a>
+      <a id="costs-view-link" href="#costs">Chi phí</a>
       <a id="agent-view-link" href="#agent-reports">Báo cáo Agent</a>
       <a id="secrets-view-link" href="#secrets">Key &amp; cấu hình</a>
     </nav>
@@ -129,6 +130,7 @@
           <ol id="batch-messages" class="batch-list"></ol>
         </section>
         <section id="batch-trace" aria-labelledby="batch-trace-title">
+          <div id="batch-kpis" class="costs-kpis batch-kpis" aria-label="KPI chi phí batch" hidden></div>
           <h3 id="batch-trace-title" class="batch-section-title" tabindex="-1"></h3>
           <div class="batch-scope">
             <label for="batch-scope">Phạm vi</label>
@@ -185,9 +187,130 @@
           <h3><span class="num" aria-hidden="true">4</span>Code quyết định</h3>
           <div id="run-decision" class="c"></div>
         </article>
+        <article class="card gd2-progress-card" hidden>
+          <h3><span class="num" aria-hidden="true">5</span>Tiến trình GĐ2 (Tái hiện QA)</h3>
+          <div id="run-gd2" class="c"></div>
+        </article>
         </section>
       </div>
     </section>
+  </main>
+
+  <main id="costs-dashboard" aria-labelledby="costs-title" hidden>
+    <div class="costs-content">
+      <div class="costs-heading">
+        <div>
+          <h2 id="costs-title" tabindex="-1">Ước tính chi phí token</h2>
+          <p id="costs-status" class="batch-note" role="status">Đang tính chi phí…</p>
+        </div>
+        <button id="costs-refresh" type="button" class="action-btn">Làm mới</button>
+      </div>
+      <div class="costs-toolbar" aria-label="Bộ lọc thống kê chi phí">
+        <div class="costs-filter-group" role="group" aria-label="Khoảng thời gian">
+          <button type="button" class="chip" data-cost-days="1" aria-pressed="false">24 giờ</button>
+          <button type="button" class="chip" data-cost-days="7" aria-pressed="true">7 ngày</button>
+          <button type="button" class="chip" data-cost-days="30" aria-pressed="false">30 ngày</button>
+          <button type="button" class="chip" data-cost-days="0" aria-pressed="false">Toàn bộ</button>
+        </div>
+        <div class="costs-filter-group" role="group" aria-label="Giai đoạn">
+          <button type="button" class="chip" data-cost-stage="all" aria-pressed="true">Tất cả</button>
+          <button type="button" class="chip" data-cost-stage="gd1" aria-pressed="false">GĐ1</button>
+          <button type="button" class="chip" data-cost-stage="gd2" aria-pressed="false">GĐ2</button>
+        </div>
+      </div>
+      <section id="costs-kpis" class="costs-kpis" aria-label="Tổng quan chi phí"></section>
+      <section class="card costs-card" aria-labelledby="costs-stage-title">
+        <h3 id="costs-stage-title">Tổng chi phí theo Giai đoạn (GĐ1 + GĐ2)</h3>
+        <div class="costs-table-wrap">
+          <table class="costs-table" id="costs-stage-table">
+            <thead><tr>
+              <th scope="col">Giai đoạn</th>
+              <th scope="col" class="num-col">Số lượt</th>
+              <th scope="col" class="num-col">Token In / Cache</th>
+              <th scope="col" class="num-col">Token Out</th>
+              <th scope="col" class="num-col">API trực tiếp</th>
+              <th scope="col" class="num-col">Quy đổi OAuth</th>
+              <th scope="col" class="num-col">Tổng ước tính ($)</th>
+            </tr></thead>
+            <tbody id="costs-stage-rows"></tbody>
+            <tfoot id="costs-stage-foot"></tfoot>
+          </table>
+        </div>
+      </section>
+      <section class="card costs-card" aria-labelledby="costs-activity-title">
+        <h3 id="costs-activity-title">Chi phí theo hoạt động</h3>
+        <div class="costs-table-wrap">
+          <table class="costs-table" id="costs-activity-table">
+            <thead><tr>
+              <th scope="col">Hoạt động</th>
+              <th scope="col" class="num-col">Số lượt</th>
+              <th scope="col" class="num-col">Token In / Cache</th>
+              <th scope="col" class="num-col">Token Out</th>
+              <th scope="col" class="num-col">TB / lượt gọi</th>
+              <th scope="col" class="num-col">Ước tính ($)</th>
+            </tr></thead>
+            <tbody id="costs-activity-rows"></tbody>
+          </table>
+        </div>
+      </section>
+      <section class="card costs-card" aria-labelledby="costs-ticket-title">
+        <h3 id="costs-ticket-title">Tổng chi phí theo Ticket (GĐ1 + GĐ2) <small id="costs-ticket-summary" class="costs-card-sub"></small></h3>
+        <div class="costs-table-wrap">
+          <table class="costs-table" id="costs-ticket-table">
+            <thead><tr>
+              <th scope="col">Ticket</th>
+              <th scope="col" class="num-col">GĐ1 (lượt · $)</th>
+              <th scope="col" class="num-col">GĐ2 (lượt · $)</th>
+              <th scope="col" class="num-col">Tổng token (In / Cache / Out)</th>
+              <th scope="col" class="num-col">Tổng 2 giai đoạn ($)</th>
+            </tr></thead>
+            <tbody id="costs-ticket-rows"></tbody>
+          </table>
+        </div>
+      </section>
+      <section class="card costs-card" aria-labelledby="costs-model-title">
+        <h3 id="costs-model-title">Chi phí theo Model &amp; Đơn giá API</h3>
+        <div class="costs-table-wrap">
+          <table class="costs-table" id="costs-model-table">
+            <thead><tr>
+              <th scope="col">Model / Nền tảng</th>
+              <th scope="col">Cách tính</th>
+              <th scope="col">Đơn giá ($/1M: In / Cache / Out)</th>
+              <th scope="col" class="num-col">Số lượt</th>
+              <th scope="col" class="num-col">Token (Cache %)</th>
+              <th scope="col" class="num-col">Ước tính ($)</th>
+            </tr></thead>
+            <tbody id="costs-model-rows"></tbody>
+          </table>
+        </div>
+      </section>
+      <section class="card costs-card" aria-labelledby="costs-turns-title">
+        <h3 id="costs-turns-title">Chi phí theo từng lượt xử lý</h3>
+        <div class="costs-table-wrap">
+          <table class="costs-table" id="costs-turns-table">
+            <thead><tr>
+              <th scope="col">Thời điểm</th>
+              <th scope="col">Hoạt động</th>
+              <th scope="col">Model</th>
+              <th scope="col">Kết quả / Ticket</th>
+              <th scope="col" class="num-col">Token (In / Cache / Out)</th>
+              <th scope="col" class="num-col">Ước tính ($)</th>
+            </tr></thead>
+            <tbody id="costs-turns-rows"></tbody>
+          </table>
+        </div>
+      </section>
+      <details class="costs-note-box">
+        <summary>Ghi chú đơn giá API áp dụng</summary>
+        <p class="batch-note">
+          Ước tính theo đơn giá công bố của từng nền tảng (USD / 1 triệu token):
+          DeepSeek tự áp hệ số Off-Peak 0.5× ngoài khung Peak (T2–T6 01:00–04:00 &amp; 06:00–10:00 UTC);
+          Google Gemini cộng reasoning token vào giá Output;
+          OpenAI qua Codex App Server (OAuth) được đánh nhãn <strong>Quy đổi API</strong> để phân biệt với chi phí API trả trực tiếp;
+          Ollama local tính $0. Các lượt GĐ2 mới sẽ tự động ghi nhận vào danh sách sau khi chạy.
+        </p>
+      </details>
+    </div>
   </main>
 
   <main id="secrets-dashboard" aria-labelledby="secrets-title" hidden>

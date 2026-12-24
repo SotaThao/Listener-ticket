@@ -37,7 +37,7 @@ from .codex_app_relay import (
     EFFORT_VALUES, GATE_BUSY_CODE, GD2_RESULT_LIMIT, GD2_TOOLS, LOCKED_CONFIG, MODEL_RE, gd2_screen,
     _valid_id, gd2_call,
 )
-from .router_transport import RouterError, RouterReply, ToolCall
+from .router_transport import RouterError, RouterReply, ToolCall, bounded_text
 
 
 LOG = logging.getLogger(__name__)
@@ -334,6 +334,33 @@ def _token_usage(value, usage):
             usage[target] = count
 
 
+def _reasoning_item_text(item):
+    """Extract readable summary/content text from a Codex App Server `reasoning` item, if any."""
+    parts = []
+    for key in ("summary", "content", "text"):
+        val = item.get(key)
+        if isinstance(val, str) and val.strip():
+            parts.append(val.strip())
+        elif isinstance(val, list):
+            for entry in val:
+                if isinstance(entry, str) and entry.strip():
+                    parts.append(entry.strip())
+                elif isinstance(entry, dict):
+                    txt = entry.get("text") or entry.get("summary")
+                    if isinstance(txt, str) and txt.strip():
+                        parts.append(txt.strip())
+    if not parts:
+        return None
+    # Preserve order while removing exact duplicates (e.g., summary repeated in content)
+    seen = set()
+    unique = []
+    for p in parts:
+        if p not in seen:
+            seen.add(p)
+            unique.append(p)
+    return "\n".join(unique)
+
+
 class _Rpc:
     def __init__(self, endpoint, cancel):
         self._endpoint = endpoint
@@ -345,6 +372,7 @@ class _Rpc:
         self._allowance = 0
         self._broken = False
         self.account_fingerprint = None
+        self.last_reasoning_text = None
 
     def _send(self, packet, deadline, extra=0, *, caller_deadline=None):
         frame = _json(packet).encode("utf-8") + b"\n"
@@ -450,6 +478,7 @@ class _Rpc:
         # must not count against this call's line and byte ceilings.
         self._notifications.clear()
         self._queued = 0
+        self.last_reasoning_text = None
         caller_deadline = deadline if turn_timeout is not None else None
         started_thread = self.invoke("thread/start", {
             "model": model, "cwd": workspace, "sandbox": "read-only",
@@ -484,6 +513,7 @@ class _Rpc:
 
     def _await_turn(self, thread, turn, deadline, usage=None, *, expected_model=None, gd2_callback=None):
         final = None
+        reasoning_parts = []
         gd2 = gd2_callback is not None
         # Keep both identifiers for the entire turn, including answered requests.
         seen, request_ids = set(), set()
@@ -538,10 +568,16 @@ class _Rpc:
                     LOG.info("app server item type unsupported: %s",
                              kind if type(kind) is str and _LABEL.fullmatch(kind) else "invalid")
                     raise RouterError("unsupported")
+                if method == "item/completed" and item["type"] == "reasoning":
+                    rtext = _reasoning_item_text(item)
+                    if rtext:
+                        reasoning_parts.append(rtext)
                 if (method == "item/completed" and item["type"] == "agentMessage"
                         and item.get("phase") in (None, "final_answer")):
                     final = item.get("text")
             if method == "turn/completed" and (completed := params["turn"]).get("id") == turn:
+                if reasoning_parts:
+                    self.last_reasoning_text = bounded_text("\n\n".join(reasoning_parts))
                 if completed.get("status") != "completed":
                     raise _turn_failure(completed.get("error"))
                 # Only the host callback can commit a GĐ2 decision. Ignore free-form final text.
