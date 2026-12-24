@@ -375,6 +375,21 @@ class ModelCheck(LoopCase):
         self.answer(self.jobs("probe")[0], state="failed")
         review.tick()
         self.assertEqual(self.state(), "failed")
+        self.assertNotIn("problem", models.view(self.env.review)["check"])
+
+    def test_a_failed_check_says_what_to_do(self):
+        for name, answer, told in (("b", dict(code="login", model="gpt-6.3-astra", reason="private"), ("login", "gpt-6.3-astra")),
+                                   ("c", dict(code="quota", model="private"), ("quota", None)), ("d", dict(code="private"), (None, None))):
+            with self.subTest(name):
+                self.ask(name)
+                review.tick()
+                job = next(job for job in self.jobs("probe") if job["id"] not in getattr(self, "answered", ()))
+                self.answered = (*getattr(self, "answered", ()), job["id"])
+                self.answer(job, state="failed", **answer)
+                review.tick()
+                check = models.view(self.env.review)["check"]
+                self.assertEqual((check["state"], check.get("problem"), check.get("model")), ("failed", *told))
+                self.assertNotIn("private", json.dumps(check))
 
     def test_a_check_nobody_waits_for_is_cancelled(self):
         cancelled = lambda: len(list((self.env.review / "jobs").glob("*.cancel")))

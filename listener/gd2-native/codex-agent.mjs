@@ -13,12 +13,15 @@ export function splitModel(name) {
   return { provider, model }
 }
 
-export const vendorName = provider => provider[0].toUpperCase() + provider.slice(1)
+export const vendorName = provider => provider.replace(/(^|-)(\w)/g, (_, dash, first) => (dash && ' ') + first.toUpperCase())
 
 /** A CLI's own words for an account that has nothing left: Codex (UsageLimitReachedError in its source), Claude, Gemini, OpenAI style APIs. */
 export function isQuotaError(text) {
   return /usage limit|rate.?limit|quota (?:exceeded|reached)|exceeded .{0,30}quota|insufficient.{0,3}(?:quota|balance|credit)|out of credits|spend (?:limit|cap)|too many requests|hit your .{0,40}(?:limit|budget)|credit balance|resource.{0,10}exhausted|\b429\b/i.test(text || '')
 }
+
+/** ... and for a key or a sign-in the service does not take. */
+export const isLoginError = text => /\b401\b|unauthori[sz]ed|authenticat|invalid.{0,20}(?:api.?key|token|credential)|incorrect api key|not (?:logged|signed) in|\/login\b/i.test(text || '')
 
 /** When the quota is back, in ms. Codex: "try again at 9:05 PM" is today, "at Dec 25th, 2026 3:05 PM" is later. Antigravity: "Resets in 5h10m26s". */
 export function quotaReset(text, now = new Date()) {
@@ -200,7 +203,7 @@ export function createCodexTraceParser({ now = () => Date.now() } = {}) {
       const existing = itemId ? byId.get(itemId) : null
       const stepRound = existing ? existing.round : round
       sawToolInRound = true
-      if (isStart && itemId) startedAtById.set(itemId, now())
+      if (isStart && itemId) startedAtById.set(itemId, item.started_at || now())
       const fullTool = item.server && item.tool ? `${item.server}.${item.tool}` : (item.tool || item.name || 'mcp_tool')
       const args = sanitizeArgs(item.arguments)
       const errText = item.error ? extractMcpResultText(null, item.error) : null
@@ -224,7 +227,7 @@ export function createCodexTraceParser({ now = () => Date.now() } = {}) {
       const existing = itemId ? byId.get(itemId) : null
       const stepRound = existing ? existing.round : round
       sawToolInRound = true
-      if (isStart && itemId) startedAtById.set(itemId, now())
+      if (isStart && itemId) startedAtById.set(itemId, item.started_at || now())
       const cmd = String(item.command || '')
       const exitCode = item.exit_code != null ? Number(item.exit_code) : null
       const status = isStart ? 'running' : (item.status === 'failed' || (exitCode != null && exitCode !== 0) ? 'failed' : 'completed')
@@ -248,7 +251,7 @@ export function createCodexTraceParser({ now = () => Date.now() } = {}) {
     const existing = itemId ? byId.get(itemId) : null
     const stepRound = existing ? existing.round : round
     sawToolInRound = true
-    if (isStart && itemId) startedAtById.set(itemId, now())
+    if (isStart && itemId) startedAtById.set(itemId, item.started_at || now())
     const toolName = item.tool || item.name || itemType
     const args = sanitizeArgs(item.arguments || item.changes || item.query || null)
     const status = isStart ? 'running' : (item.error || item.status === 'failed' ? 'failed' : 'completed')
@@ -371,9 +374,11 @@ export async function runCli({ bin, args, input, env = {}, ticketDir, provider =
     let stdout = '', stderr = '', lineBuf = ''
     const parser = createCodexTraceParser()
     const feed = raw => {
-      for (const parsed of translate ? translate(raw).map(parser.feedEvent) : [parser.feedLine(raw)]) {
+      const events = translate?.(raw)
+      for (const parsed of events ? events.map(parser.feedEvent) : [parser.feedLine(raw)]) {
         if (parsed) emit(parsed.action, parsed.detail, parsed)
       }
+      if (events?.some(event => event.stop)) child.kill('SIGTERM') // it failed and would only wait
     }
     const emit = (action, detail = '', extra = {}) => {
       if (typeof onProgress !== 'function') return

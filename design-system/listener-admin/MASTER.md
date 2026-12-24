@@ -49,7 +49,7 @@ Token đầy đủ nằm tại [tokens.css](tokens.css) (đồng bộ 1:1 với 
 - **Single Source of Truth Sidebar (`#app-sidebar`):**
   1. **Project Context Switcher (`#project-switcher`):** 1 bộ chọn dự án duy nhất dạng Searchable Combobox Popover (scale 1–30+ dự án), áp dụng chung cho `Theo dõi batch` và `Nhật ký lượt`; khi đang lọc 1 dự án, Topbar hiện 1 pill trạng thái gọn `#project-scope-pill` có nút `×` để gỡ lọc.
   2. **Nhóm Giám sát:** `Theo dõi batch` (`#batches`), `Nhật ký lượt` (`#runs`), `Báo cáo Agent` (`#agent-reports`).
-  3. **Nhóm Tài nguyên & Cài đặt:** `Tổng quan` (`#secrets` — giữ đủ DOM tương thích deep-link `#secret-card-*` & test E2E), `Dự án` (`#secrets/projects` — tự nạp dự án + nút tắt `Theo dõi`), `Tài khoản Codex` (`#secrets/accounts`), `AI & Model` (`#secrets/models`), `Key & Secrets` (`#secrets/keys`), `Lịch sử thay đổi` (`#secrets/history`).
+  3. **Nhóm Tài nguyên & Cài đặt:** `Tổng quan` (`#secrets` — giữ đủ DOM tương thích deep-link `#secret-card-*` & test E2E), `Dự án` (`#secrets/projects` — tự nạp dự án + nút tắt `Theo dõi`), `Tài khoản Codex` (`#secrets/accounts`), `AI & Model` (`#secrets/models` — gồm thẻ `Kết nối vendor` ngay trên `Agent Microbig`), `Key & Secrets` (`#secrets/keys`), `Lịch sử thay đổi` (`#secrets/history`).
   4. **Sidebar Footer:** Trạng thái Bot (`#sidebar-bot-state`) + nút chuyển Sáng/Tối (`#theme-toggle`).
 - **Global Slim Alert Strip (`#expiry-banner`):** full-bleed sát dưới Topbar (`display: block`), link `Xem Key & cấu hình` luôn nối đuôi inline ngay sau text ở mọi viewport.
 - **Dedicated Runs Filter Bar (`#filters`):** sub-toolbar riêng ngay dưới Topbar/Alert, chỉ hiện ở `#runs`.

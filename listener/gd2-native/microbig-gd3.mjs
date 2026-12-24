@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process'
 import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { splitModel } from './codex-agent.mjs'
+import { isLoginError, splitModel } from './codex-agent.mjs'
 import { createProgressTracker } from './gd2-runner.mjs'
 import { holdsSecret } from './microbig-gd2.mjs'
 import { changedFiles, commitBaseline, dependencies, exportTree, projectToken, Refused, REPO, syncMirror, treeOf, writeFiles } from './microbig-workspace.mjs'
@@ -23,6 +23,7 @@ const TWICE = 'test:unit'
 const failedTests = tail => [...new Set([...tail.matchAll(/^\s*(?:✖|not ok \d+ -)\s+(.+?)(?:\s+\([\d.]+ms\))?\s*$/gm)].map(m => m[1]))]
   .filter(name => name !== 'failing tests:').slice(0, 3)
 const MINUTES = { fix: 45, repair: 30, live: 10 }
+const SITE = 'https://microbig-prototype.pages.dev/'
 
 function config(env = process.env) {
   const state = env.MICROBIG_STATE || '/var/lib/microbig-review'
@@ -278,26 +279,39 @@ export async function processJob(job, cfg, overrides = {}) {
   return out
 }
 
-/** Try the models the Owner picked the way real work uses them: same CLI, login and sandbox, one shell command. */
+/**
+ * Try the models the Owner picked the way real work uses them: same CLI, login and sandbox, one shell command.
+ * Another vendor is saved as soon as it is signed in, so here it also has to use the browser and leave a picture.
+ * Admin has a sentence for `quota`, `login`, `timeout`, `result` and `picture`, see microbig_models.py.
+ */
 export async function processProbe(job, cfg, overrides = {}) {
   const agent = overrides.agent || runAgent
   const out = { schema: 1, id: job.id, number: job.number, kind: 'probe', state: 'failed', code: '', reason: '' }
   const abort = new AbortController()
   const watch = setInterval(() => { if (existsSync(join(cfg.jobs, job.id + '.cancel'))) abort.abort() }, 1000)
   const work = join(cfg.data, 'work', job.id)
+  let tried
   try {
     if (!Array.isArray(job.choices) || !job.choices.length || job.choices.length > 2) throw new Refused('job')
     for (const { model, effort } of job.choices) {
+      const other = splitModel(model).provider !== 'codex'
+      tried = model
       rmSync(work, { recursive: true, force: true })
-      mkdirSync(work, { recursive: true })
-      await agent({ ticketDir: work, model, effort, codexBin: cfg.sandbox, timeoutMs: 120000, signal: abort.signal,
-        prompt: 'Availability check only. Run one shell command that writes the word OK to RESULT.txt in the current folder, then stop.' })
-      const file = join(work, 'RESULT.txt')
+      mkdirSync(join(work, 'evidence'), { recursive: true })
+      await agent({ ticketDir: work, model, effort, codexBin: cfg.sandbox, timeoutMs: other ? 180000 : 120000, signal: abort.signal,
+        prompt: other ? 'This is a check of your tools. Do exactly these two steps, then stop:\n1. Run one shell command that writes the word OK to RESULT.txt in the current folder.\n'
+          + `2. With the Playwright browser tools open ${SITE} and save a screenshot as evidence/page.png.`
+          : 'Availability check only. Run one shell command that writes the word OK to RESULT.txt in the current folder, then stop.' })
+      const file = join(work, 'RESULT.txt'), picture = join(work, 'evidence/page.png')
       if (!existsSync(file) || readFileSync(file, 'utf8').trim() !== 'OK') throw new Refused('result', model)
+      if (other && !(existsSync(picture) && statSync(picture).size > 1000)) throw new Refused('picture', model)
     }
     out.state = 'done'
   } catch (error) {
-    out.code = abort.signal.aborted ? 'cancelled' : String(error.code || error.message).slice(0, 40)
+    out.code = abort.signal.aborted ? 'cancelled' : error.quota ? 'quota' : /_timeout$/.test(error.message) ? 'timeout'
+      : isLoginError(error.reason) ? 'login' : String(error.code || error.message).slice(0, 40)
+    out.model = tried
+    console.error(`[gd3-microbig] ${job.id}: ${tried} ${holdsSecret(error.message) ? out.code : error.message}`)
   } finally {
     clearInterval(watch)
     rmSync(work, { recursive: true, force: true })
