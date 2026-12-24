@@ -1,0 +1,37 @@
+[Unit]
+Description=GĐ3 Microbig delivery pass (the only GitHub writer)
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/var/lib/microbig-delivery/gate.lock
+
+[Service]
+Type=oneshot
+User=tgdelivery
+Group=tgdelivery
+SupplementaryGroups=mbdelivery
+LoadCredential=github-token:/etc/tg-delivery/github-token
+ExecStart=/opt/agentfleet/listener/.venv/bin/python -I -B -m tg_triage delivery-worker
+TimeoutStartSec=120
+UMask=0077
+Nice=10
+MemoryMax=200M
+TasksMax=16
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+# Private and link-local ranges are refused. Loopback stays for the local DNS stub; if the host
+# resolver sits on a private address, allow that one address with IPAddressAllow=.
+IPAddressDeny=10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 fc00::/7 fe80::/10
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+LimitCORE=0
+ReadWritePaths=/var/lib/microbig-delivery/db /var/lib/microbig-delivery/policy /var/lib/microbig-delivery/view /var/lib/microbig-delivery/outbox /var/lib/microbig-delivery/claims /var/lib/microbig-delivery/fixes
+InaccessiblePaths=-/var/lib/agentfleet -/etc/agentfleet -/etc/tg-triage -/var/lib/microbig-review -/etc/tg-gd2 -/var/lib/tg-gd2 -/run/agentfleet -/run/tg-triage-secretd -/var/lib/tg-triage-secretd -/var/lib/tg-triage-codex

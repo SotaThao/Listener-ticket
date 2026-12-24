@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from tg_triage import microbig_models as models
+from tests.delivery_support import agent_answer
 from tests import test_agent_execution as execution, test_agent_reports as reports, test_admin_service as service
 
 worker = reports.worker
@@ -106,7 +107,7 @@ class ModelTests(unittest.TestCase):
         self.assertEqual(self.get(), {"configured":False})
         self.assertEqual(self.submit(),409)
         self.assertFalse(self.file.exists())
-        self.app.runner.loop.assert_not_called()
+        self.assertEqual(self.app.runner.jobs(), [])
 
     def test_rotation_and_racing_tabs(self):
         self.assertEqual(self.view["selected"], models.defaults())
@@ -122,7 +123,7 @@ class ModelTests(unittest.TestCase):
         self.assertEqual(self.submit("restore", models.defaults(), saved),200)
         self.assertEqual(self.get()["selected"], models.defaults())
         self.assertEqual(self.submit(),409)
-        self.app.runner.loop.assert_not_called()
+        self.assertEqual(self.app.runner.jobs(), [])
 
     def test_missing_catalog_and_profile_change(self):
         self.catalog.return_value = (OPTIONS, "d"*64)
@@ -135,26 +136,26 @@ class ModelTests(unittest.TestCase):
     def test_probe_is_idle_only_and_deduplicated(self):
         self.assertEqual(self.submit("check", models.defaults()),202)
         self.assertEqual(self.submit("check", PAIR, self.get()),409)
-        worker.available.return_value = False
-        self.assertEqual(worker.tick(), "idle")
-        self.assertEqual(self.get()["check"]["state"], "pending")
-        self.app.runner.loop.assert_not_called()
-        worker.available.return_value = True
-        def synthetic(app, model, effort, prompt, images, callback, deadline):
-            self.assertNotIn("issue", prompt)
-            self.assertEqual(images, [])
-            self.assertEqual(json.loads(callback("finish", "{}")), {"finished":True})
-        self.app.runner.loop.side_effect = synthetic
+        self.assertEqual(self.app.post(),202)
+        self.assertEqual(worker.tick(), "executing")
+        self.assertEqual((self.get()["check"]["state"], self.app.runner.jobs("probe")), ("pending", []))
+        for _ in range(3):
+            self.assertEqual(worker.tick(), "idle")
+        job, = self.app.runner.jobs("probe")
+        self.assertEqual((job["number"], job["choices"]), (0, [models.defaults()["analysis"]]))
+        self.assertNotIn("title", job)
+        agent_answer(self.app.root, job)
         self.assertEqual(worker.tick(), "idle")
         self.assertEqual(self.get()["check"]["state"], "ok")
         self.assertEqual(worker.tick(), "idle")
-        self.app.runner.loop.assert_called_once()
+        self.assertEqual(len(self.app.runner.jobs("probe")), 1)
         self.assertEqual(self.get()["selected"], models.defaults())
-        self.assertEqual(self.app.item["revision"], self.app.get()["revision"])
 
     def test_failed_probe_does_not_leak_or_change_selection(self):
         self.assertEqual(self.submit("check"),202)
-        self.app.runner.loop.side_effect = RuntimeError("private")
+        self.assertEqual(worker.tick(),"idle")
+        job, = self.app.runner.jobs("probe")
+        agent_answer(self.app.root, job, "failed", code="private", reason="private")
         self.assertEqual(worker.tick(),"idle")
         data = self.get()
         self.assertEqual(data["check"]["state"], "failed")
@@ -166,30 +167,25 @@ class ModelTests(unittest.TestCase):
         with patch.object(models.time, "time", return_value=time.time()+700):
             self.assertEqual(worker.tick(),"idle")
             self.assertEqual(self.get()["check"]["state"], "expired")
-        self.app.runner.loop.assert_not_called()
+        self.assertEqual(self.app.runner.jobs("probe"), [])
 
     def test_pinned_across_save_restore_and_execution(self):
         self.assertEqual(self.submit(),200)
         # The existing proposal still uses the old default on approval.
         self.assertEqual(self.app.post(),202)
-        self.assertEqual(worker.tick(), "review-ready")
-        self.app.runner.loop.assert_called_once()
+        self.assertEqual(self.app.run_agent(), "review-ready")
+        first, = self.app.runner.jobs()
+        self.assertEqual((first["model"], first["effort"]), models.DEFAULT)
         self.app.dest.unlink()
-        observed = []
-        def route(app, model, effort, *args):
-            observed.append((model,effort))
-            fn = self.app.runner.model if len(observed)==1 else self.app.model
-            return fn(app, *models.DEFAULT, *args)
-        self.app.runner.loop.side_effect = route
         self.assertEqual(worker.tick(), "awaiting-approval")
         detail = self.app.get()
         self.assertEqual(detail["models"], PAIR)
-        self.assertTrue(detail["analysis_verified"])
         self.assertFalse(detail["execution_verified"])
         self.assertEqual(self.app.post(dict(self.app.choice,revision=detail["revision"])),202)
         self.assertEqual(self.submit("restore", models.defaults(), self.get()),200)
-        self.assertEqual(worker.tick(), "review-ready")
-        self.assertEqual(observed,[("gpt-6.2-sol","medium"),("gpt-6.3-astra","low")])
+        self.assertEqual(self.app.run_agent(), "review-ready")
+        second, = [j for j in self.app.runner.jobs() if j["id"] != first["id"]]
+        self.assertEqual(dict(model=second["model"], effort=second["effort"]), PAIR["execution"])
         self.assertEqual(self.app.get()["models"],PAIR)
         self.assertTrue(self.app.get()["execution_verified"])
 
@@ -201,52 +197,25 @@ class ModelTests(unittest.TestCase):
         detail = self.app.get()
         self.assertEqual(detail["models"],models.defaults())
         self.assertEqual(self.app.post(dict(self.app.choice,revision=detail["revision"])),202)
-        self.assertEqual(worker.tick(),"review-ready")
-
-    def test_account_without_selected_models_waits_without_spending_attempts(self):
-        self.assertEqual(self.submit(),200)
-        self.app.dest.unlink()
-        self.catalog.return_value = ({"gpt-6.3-astra":["high"]}, "f"*64)
-        for _ in range(5):
-            self.assertEqual(worker.tick(), "idle")
-        self.app.runner.loop.assert_not_called()
-        self.assertEqual(self.app.get()["state"], "waiting-model")
-        self.assertEqual(worker.load(self.app.dest)["attempts"],0)
-        self.assertNotIn("models", worker.load(self.app.dest))
-        self.assertEqual(self.submit("restore", models.defaults(), self.get()),200)
-        self.app.runner.loop.side_effect = self.app.runner.model
-        self.assertEqual(worker.tick(),"awaiting-approval")
-        self.assertEqual(self.app.get()["models"], models.defaults())
+        self.assertEqual(self.app.run_agent(),"review-ready")
 
     def test_github_retry_before_identification_can_use_new_selection(self):
         self.assertEqual(self.submit(),200)
         self.app.dest.unlink()
-        with patch.object(worker, "identity", side_effect=TimeoutError):
-            self.assertEqual(worker.tick(),"retry")
-        retry = worker.load(self.app.dest)
-        self.assertNotIn("issue_id",retry)
-        self.assertNotIn("models",retry)
-        self.catalog.return_value = ({"gpt-6.3-astra":["high"]}, "d"*64)
-        with patch.object(worker.time, "time", return_value=retry["next"]+1):
+        with patch.object(worker, "identity", side_effect=TimeoutError), patch.object(worker, "print", create=True):
             self.assertEqual(worker.tick(),"idle")
-            self.assertEqual(self.app.get()["state"], "waiting-model")
-            self.assertEqual(self.submit("restore", models.defaults(), self.get()),200)
-            self.app.runner.loop.side_effect = self.app.runner.model
-            self.assertEqual(worker.tick(),"awaiting-approval")
-            self.assertEqual(self.app.get()["models"],models.defaults())
+        self.assertFalse(self.app.dest.exists())
+        self.assertEqual(self.submit("restore", models.defaults(), self.get()),200)
+        self.assertEqual(worker.tick(),"awaiting-approval")
+        self.assertEqual(self.app.get()["models"],models.defaults())
 
-    def test_unavailable_pinned_model_needs_explicit_reanalysis(self):
-        self.app.dest.unlink()
-        unavailable = RuntimeError("unavailable")
-        unavailable.model_unavailable = True
-        self.app.runner.loop.side_effect = unavailable
-        self.assertEqual(worker.tick(), "model-blocked")
+    def test_a_ticket_blocked_by_the_earlier_version_needs_explicit_reanalysis(self):
+        worker.save(self.app.dest, dict(worker.load(self.app.dest), state="model-blocked", error="ModelUnavailable"))
         self.assertEqual(worker.tick(), "idle")
         detail = self.app.get()
         self.assertEqual(detail["actions"],["refresh"])
         self.assertEqual(self.app.post(dict(self.app.choice,revision=detail["revision"],action="refresh")),202)
         self.assertEqual(worker.tick(),"new")
-        self.app.runner.loop.side_effect = self.app.runner.model
         self.assertEqual(worker.tick(),"awaiting-approval")
 
     def test_corrupt_pair_cannot_be_approved(self):
@@ -257,4 +226,4 @@ class ModelTests(unittest.TestCase):
         detail = self.app.get()
         self.assertEqual(detail["actions"], ["refresh","reject"])
         self.assertEqual(self.app.post(dict(self.app.choice,revision=detail["revision"])),409)
-        self.app.runner.loop.assert_not_called()
+        self.assertEqual(self.app.runner.jobs(), [])

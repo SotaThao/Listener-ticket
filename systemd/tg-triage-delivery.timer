@@ -1,0 +1,11 @@
+[Unit]
+Description=Run the GĐ3 delivery pass each minute
+
+[Timer]
+OnBootSec=120s
+OnUnitInactiveSec=60s
+AccuracySec=5s
+Unit=tg-triage-delivery.service
+
+[Install]
+WantedBy=timers.target

@@ -5,6 +5,7 @@
   const list = $("runs-list");
   const dashboard = $("dashboard");
   const batchDashboard = $("batch-dashboard");
+  const costsDashboard = $("costs-dashboard");
   const secretsDashboard = $("secrets-dashboard");
   const detail = $("run-detail");
   const roundTemplate = $("run-round").cloneNode(true);
@@ -50,6 +51,9 @@
   let projectCatalog = [];
   const timeFormat = new Intl.DateTimeFormat("vi-VN", {
     hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23"
+  });
+  const dateTimeFormat = new Intl.DateTimeFormat("vi-VN", {
+    day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23"
   });
   const numberFormat = new Intl.NumberFormat("vi-VN");
   const decimalFormat = new Intl.NumberFormat("vi-VN", {
@@ -138,6 +142,20 @@
   let secretPollTimer;
   let secretPollDelay = 1000;
   let secretHistoryRequest = null;
+  let costsDays = 7;
+  let costsStage = "all";
+  let costsRequest = null;
+  let costsData = null;
+  let gd2PollTimer = null;
+  const gd2ActiveStatuses = new Set(["queued", "running", "publishing"]);
+  const gd2StatusLabels = new Map([
+    ["queued", "Chờ GĐ2 nhận"],
+    ["running", "Đang chạy QA"],
+    ["publishing", "Đang đăng GitHub"],
+    ["published", "Đã đăng GitHub"],
+    ["done", "Hoàn tất"],
+    ["failed", "Lỗi GĐ2"],
+  ]);
   const secretIdKey = "listener-admin.secret-job";
   const codexTargetKey = "listener-admin.codex-choice-job";
   const secretIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -148,6 +166,62 @@
     if (value != null) node.textContent = value;
     return node;
   }
+
+  // One control style for every select and model combobox (Design System "Select và Combobox").
+  const controlRuler = document.createElement("canvas").getContext("2d");
+  const controlSizes = new ResizeObserver(entries => entries.forEach(entry => syncControl(entry.target)));
+  const wrappedControls = new WeakSet();
+
+  function wrapControl(control) {
+    if (wrappedControls.has(control)) return;
+    wrappedControls.add(control);
+    if (!control.closest(".control")) {
+      const wrap = element("span", "control");
+      control.before(wrap);
+      wrap.append(control);
+    }
+    // A value written by script fires no event, so follow the assignment itself.
+    const native = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(control), "value");
+    Object.defineProperty(control, "value", {
+      configurable: true,
+      get() { return native.get.call(this); },
+      set(value) {
+        native.set.call(this, value);
+        queueMicrotask(() => syncControl(this));
+      }
+    });
+    if (control.tagName === "SELECT") new MutationObserver(() => syncControl(control)).observe(control, { childList: true });
+    control.addEventListener(control.tagName === "SELECT" ? "change" : "input", () => syncControl(control));
+    controlSizes.observe(control);
+    syncControl(control);
+  }
+
+  // Show the whole value on its own line when the closed control has to clip it.
+  function syncControl(control) {
+    const wrap = control.closest(".control");
+    if (!wrap) return;
+    let full = wrap.nextElementSibling;
+    if (!full?.classList.contains("control-full")) {
+      full = element("span", "control-full");
+      full.setAttribute("aria-hidden", "true");
+      full.hidden = true;
+      wrap.after(full);
+    }
+    const value = control.tagName === "SELECT" ? control.selectedOptions[0]?.text || "" : control.value;
+    let clipped = false;
+    if (value && control.clientWidth) {
+      const style = getComputedStyle(control);
+      controlRuler.font = style.fontWeight + " " + style.fontSize + " " + style.fontFamily;
+      const room = control.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+      clipped = controlRuler.measureText(value).width > room - 1;
+    }
+    full.hidden = !clipped;
+    setText(full, clipped ? value : "");
+  }
+
+  document.addEventListener("reset", event => setTimeout(() => {
+    event.target.querySelectorAll(".control > select, .control > input").forEach(syncControl);
+  }), true);
 
   function setStatus(node, message) {
     setText(node, message);
@@ -168,6 +242,36 @@
 
   function duration(ms) {
     return Number.isFinite(ms) ? decimalFormat.format(ms / 1000) + " s" : "";
+  }
+
+  function dateTime(seconds) {
+    return Number.isFinite(seconds) ? dateTimeFormat.format(seconds * 1000) : "—";
+  }
+
+  function formatUsd(amount, mode = null) {
+    if (amount == null || !Number.isFinite(amount)) return mode === "unknown" ? "Chưa rõ giá" : "";
+    if (mode === "local") return "$0 (local)";
+    if (amount === 0) return "$0";
+    if (amount < 0.0001) return "<$0.0001";
+    if (amount < 1) return "$" + amount.toFixed(4);
+    return "$" + amount.toFixed(2);
+  }
+
+  function formatCostShort(est) {
+    if (!est || typeof est !== "object") return "";
+    if (est.billing_mode === "zero") return "$0";
+    if (est.billing_mode === "local") return "$0 (local)";
+    if (est.cost_usd == null) return "";
+    const base = "~" + formatUsd(est.cost_usd, est.billing_mode);
+    if (est.billing_mode === "oauth_equivalent") return base + " (quy đổi API)";
+    return base;
+  }
+
+  function formatCompactTokens(value) {
+    if (!Number.isFinite(value)) return "0";
+    if (value >= 1_000_000) return (value / 1_000_000).toFixed(2) + "M";
+    if (value >= 10_000) return (value / 1_000).toFixed(1) + "K";
+    return numberFormat.format(value);
   }
 
   function join(...parts) {
@@ -634,7 +738,16 @@
     $("batch-title").title = "Batch #" + batch.batch_id;
     setText($("batch-badge"), batchState(batch));
     $("batch-badge").dataset.state = batch.status;
-    setText($("batch-meta"), join(chatLabel(batch), "Bắt đầu " + time(batch.started_at), number(batch.message_count) + " tin"));
+    const costSum = batchData.cost_summary;
+    const batchCostText = costSum && costSum.runs_count
+      ? join(
+          formatCostShort(costSum),
+          costSum.tokens_in || costSum.tokens_out
+            ? formatCompactTokens(costSum.tokens_in) + " → " + formatCompactTokens(costSum.tokens_out) + " tok"
+            : ""
+        )
+      : "";
+    setText($("batch-meta"), join(chatLabel(batch), "Bắt đầu " + time(batch.started_at), number(batch.message_count) + " tin", batchCostText));
     setText($("batch-messages-title"), "Tin trong batch (" + number(messages.length) + ")");
     reconcileRows($("batch-messages"), messages, message => String(message.message_id), (row, message, id) => {
       if (!row.firstChild) {
@@ -665,7 +778,68 @@
       setText(option, label);
     }, "option");
     $("batch-content").hidden = false;
+    renderBatchKpis(costSum);
     renderBatchTrace();
+  }
+
+  function renderBatchKpis(costSum) {
+    const host = $("batch-kpis");
+    if (!host) return;
+    if (!costSum || (!costSum.runs_count && !(costSum.gd2_tickets && costSum.gd2_tickets.length))) {
+      host.hidden = true;
+      host.replaceChildren();
+      return;
+    }
+    const gd2Tickets = Array.isArray(costSum.gd2_tickets) ? costSum.gd2_tickets : [];
+    const totalTokens = (costSum.total_tokens_in || 0) + (costSum.total_tokens_out || 0);
+    const cards = [
+      {
+        label: "Tổng chi phí batch",
+        value: formatUsd(costSum.total_cost_usd, costSum.billing_mode) || "$0",
+        sub: join(costSum.billing_label, gd2Tickets.length ? "GĐ1 + GĐ2 (" + gd2Tickets.join(", ") + ")" : "Chỉ GĐ1"),
+      },
+      {
+        label: "GĐ1 · Phân loại",
+        value: formatUsd(costSum.gd1_cost_usd) || "$0",
+        sub: join(
+          costSum.gd1_runs ? number(costSum.gd1_runs) + " lượt AI" : "0 token (code lọc)",
+          costSum.gd1_tokens_in || costSum.gd1_tokens_out
+            ? formatCompactTokens(costSum.gd1_tokens_in) + " → " + formatCompactTokens(costSum.gd1_tokens_out) + " tok"
+            : ""
+        ),
+      },
+      {
+        label: "GĐ2 · Tái hiện QA",
+        value: gd2Tickets.length ? (formatUsd(costSum.gd2_cost_usd) || "$0") : "—",
+        sub: gd2Tickets.length
+          ? join(
+              "Ticket " + gd2Tickets.join(", "),
+              costSum.gd2_tokens_in || costSum.gd2_tokens_out
+                ? formatCompactTokens(costSum.gd2_tokens_in) + " → " + formatCompactTokens(costSum.gd2_tokens_out) + " tok"
+                : "Chưa ghi token"
+            )
+          : "Không phát sinh GĐ2",
+      },
+      {
+        label: "Tổng token & Cache",
+        value: formatCompactTokens(totalTokens),
+        sub: totalTokens
+          ? "In " + formatCompactTokens(costSum.total_tokens_in || 0)
+            + " · Cache " + decimalFormat.format(costSum.cache_hit_rate || 0) + "%"
+            + " · Out " + formatCompactTokens(costSum.total_tokens_out || 0)
+          : "0 token",
+      },
+    ];
+    host.replaceChildren(...cards.map(k => {
+      const card = element("article", "cost-kpi");
+      card.append(
+        element("span", "cost-kpi-label", k.label),
+        element("strong", "cost-kpi-value", k.value),
+        element("small", "batch-note", k.sub)
+      );
+      return card;
+    }));
+    host.hidden = false;
   }
 
   function batchScope() {
@@ -726,31 +900,75 @@
   }
 
   function renderBatchRounds(recorded) {
-    reconcileRows($("batch-rounds"), recorded, ({ id }) => String(id), (wrapper, { id, round }) => {
+    // Filter out redundant 0-token `extract` shell rounds when a sibling `assistant_live` round ran for the same turn.
+    const visible = recorded.filter(({ round }) => {
+      const r = round.result.run;
+      if (r.phase === "extract" && !r.model && !r.model_calls) {
+        const hasLiveSibling = recorded.some(other => {
+          const o = other.round.result.run;
+          return o.run_id !== r.run_id
+            && (o.phase === "assistant_live" || o.phase === "assistant_decide")
+            && Math.abs((o.created_at || 0) - (r.created_at || 0)) <= 5;
+        });
+        if (hasLiveSibling) return false;
+      }
+      return true;
+    });
+    const finalId = visible.length ? visible.at(-1).id : null;
+    const hasMultiple = visible.length > 1;
+    // Show the final decisive round first, followed by collapsible intermediate steps if any.
+    const ordered = hasMultiple ? [visible.at(-1), ...visible.slice(0, -1)] : visible;
+
+    reconcileRows($("batch-rounds"), ordered, ({ id }) => String(id), (wrapper, { id, round }) => {
+      const isFinal = id === finalId;
       const rendered = renderedBatchRounds.get(wrapper);
-      if (rendered?.scope === messageId && rendered.revision === round.revision) return;
-      // Only replace rounds whose data or message highlight changed.
-      renderedBatchRounds.set(wrapper, { scope: messageId, revision: round.revision });
+      if (rendered?.scope === messageId && rendered.revision === round.revision && rendered.isFinal === isFinal && rendered.count === ordered.length) return;
+      renderedBatchRounds.set(wrapper, { scope: messageId, revision: round.revision, isFinal, count: ordered.length });
       const focused = document.activeElement;
       const expanded = new Set([...wrapper.querySelectorAll("details[open]")].map(keyForDisclosure));
       const focusedLink = wrapper.querySelector(".batch-run-title a") === focused;
       const focusedKey = focused.tagName === "SUMMARY" && wrapper.contains(focused)
         ? keyForDisclosure(focused.parentElement) : null;
       const { run } = round.result;
-      const heading = element("h4", "batch-run-title");
-      const link = element("a", "", "Lượt #" + id);
-      link.href = "#run-" + id;
-      heading.append(link, badge(run));
-      const meta = element("p", "batch-note", join(time(run.created_at), number(run.message_count) + " tin",
-        run.model || run.provider, number(run.model_calls) + " lần gọi", duration(run.latency_ms)));
-      const entry = renderRound(round.result, 0, { batch: true, scope: messageId, chatId: batchData.batch.chat_id });
-      wrapper.replaceChildren(heading, meta, entry);
-      for (const disclosure of entry.querySelectorAll("details")) {
+      const roleLabel = !hasMultiple
+        ? "Lượt #" + id
+        : isFinal
+          ? "Kết quả cuối · Lượt #" + id
+          : "Bước trung gian · Lượt #" + id;
+      const metaText = join(time(run.created_at), run.activity_label, number(run.message_count) + " tin",
+        run.model || run.provider, number(run.model_calls) + " lần gọi", duration(run.latency_ms),
+        formatCostShort(run.cost_estimate));
+      const entry = renderRound(round.result, 0, { batch: true, scope: messageId, chatId: batchData.batch.chat_id, showGd2: isFinal });
+
+      if (hasMultiple && !isFinal) {
+        const box = element("details", "batch-intermediate");
+        box.dataset.key = "batch-step-" + id;
+        const summary = element("summary", "batch-intermediate-summary");
+        summary.append(
+          badge(run),
+          element("strong", "", roleLabel),
+          element("span", "batch-note", metaText)
+        );
+        const linkWrap = element("p", "batch-note");
+        const link = element("a", "", "Mở riêng lượt #" + id + " →");
+        link.href = "#run-" + id;
+        linkWrap.append("Bước kiểm tra sơ bộ trước khi gộp hồ sơ · ", link);
+        box.append(summary, linkWrap, entry);
+        wrapper.replaceChildren(box);
+      } else {
+        const heading = element("h4", "batch-run-title");
+        const link = element("a", "", roleLabel);
+        link.href = "#run-" + id;
+        heading.append(link, badge(run));
+        const meta = element("p", "batch-note", metaText);
+        wrapper.replaceChildren(heading, meta, entry);
+        if (focusedLink) link.focus({ preventScroll: true });
+      }
+      for (const disclosure of wrapper.querySelectorAll("details")) {
         const key = keyForDisclosure(disclosure);
-        disclosure.open = expanded.has(key);
+        if (expanded.has(key)) disclosure.open = true;
         if (key === focusedKey) disclosure.firstChild.focus({ preventScroll: true });
       }
-      if (focusedLink) link.focus({ preventScroll: true });
     }, "article");
   }
 
@@ -993,6 +1211,22 @@
     return byTime || (a.kind === b.kind ? a.seq - b.seq : a.kind === "model" ? -1 : 1);
   }
 
+  function extractDecideReasoning(contentText) {
+    if (typeof contentText !== "string" || !contentText.trim().startsWith("{")) return null;
+    try {
+      const parsed = JSON.parse(contentText);
+      const groups = Array.isArray(parsed?.groups) ? parsed.groups : [];
+      const summaries = groups
+        .map(g => (typeof g?.reasoning_summary === "string" ? g.reasoning_summary.trim() : ""))
+        .filter(Boolean);
+      if (summaries.length) return summaries.join("\n");
+      if (typeof parsed?.reasoning_summary === "string" && parsed.reasoning_summary.trim()) {
+        return parsed.reasoning_summary.trim();
+      }
+    } catch {}
+    return null;
+  }
+
   function renderSteps(panel, steps, effort) {
     const timeline = element("ol", "steps");
     for (const step of steps) {
@@ -1007,6 +1241,8 @@
         ? join(step.provider, step.model || "Chưa ghi tên model", effort && "Mức suy luận " + effort, duration(step.latency_ms),
           step.reasoning_tokens == null ? "" : "suy luận " + number(step.reasoning_tokens) + " token",
           step.prompt_tokens == null ? "" : number(step.prompt_tokens) + " → " + number(step.completion_tokens) + " token",
+          step.cached_tokens ? "cache " + number(step.cached_tokens) : "",
+          formatCostShort(step.cost_estimate),
           step.timeout_s == null ? "" : "giới hạn " + number(step.timeout_s) + " s",
           step.finish_reason, step.error_class, step.schema_error_kind)
         : join(duration(step.latency_ms), step.result_bytes == null ? "" : number(step.result_bytes) + " B", step.error);
@@ -1016,9 +1252,28 @@
         element("span", "sub", " " + metadata)
       );
       if (isModel) {
-        if (step.reasoning_text) item.append(codeBlock(step.reasoning_text, "Nội dung suy luận"));
+        if (step.reasoning_text) {
+          item.append(codeBlock(step.reasoning_text, "Nội dung suy luận", { prose: true }));
+        } else {
+          const summary = extractDecideReasoning(step.content_text);
+          if (summary) {
+            const note = element("div", "gd1-reasoning-note");
+            note.append(element("strong", "", "Tóm tắt suy luận: "), document.createTextNode(summary));
+            item.append(note);
+          }
+        }
         if (step.content_text) item.append(codeBlock(step.content_text, "Đầu ra thô", { collapsed: true }));
-        if (step.tool_calls != null) item.append(codeBlock(step.tool_calls, "Yêu cầu gọi công cụ", { json: typeof step.tool_calls !== "string", collapsed: true }));
+        if (Array.isArray(step.tool_calls)) {
+          if (step.tool_calls.length) {
+            const names = step.tool_calls.map(c => c?.name || c?.function?.name).filter(Boolean);
+            const label = "Yêu cầu gọi công cụ (" + number(step.tool_calls.length) + ")" + (names.length ? ": " + names.join(", ") : "");
+            item.append(codeBlock(step.tool_calls, label, { json: true, collapsed: true }));
+          } else {
+            item.append(element("div", "sub gd1-no-tools", "Không gọi công cụ ở bước phân loại này (trả kết quả trực tiếp)."));
+          }
+        } else if (step.tool_calls != null) {
+          item.append(codeBlock(step.tool_calls, "Yêu cầu gọi công cụ", { json: typeof step.tool_calls !== "string", collapsed: true }));
+        }
       } else {
         if (step.args != null) item.append(codeBlock(step.args, "Tham số", { json: true }));
         if (step.result != null) {
@@ -1035,6 +1290,175 @@
     panel.replaceChildren(timeline.childElementCount ? timeline : element("div", "sub", "Chưa có bước được ghi lại."));
   }
 
+  const proposalStateLabels = new Map([
+    ["READY", "Tạo ticket mới"],
+    ["APPEND", "Bổ sung vào ticket"],
+    ["APPEND_CLOSED", "Mở lại / bổ sung ticket đóng"],
+    ["RELATED", "Liên quan ticket khác"],
+    ["NEED_INFO", "Cần hỏi thêm thông tin"],
+    ["CHAT", "Tin trao đổi (không tạo ticket)"],
+    ["HOLD", "Tạm giữ chờ kiểm tra"],
+    ["ESCALATE", "Chuyển xử lý thủ công"],
+  ]);
+
+  const proposalFieldLabels = new Map([
+    ["object", "Đối tượng / vị trí"],
+    ["observed", "Hiện tượng thực tế"],
+    ["expected", "Kỳ vọng"],
+    ["steps", "Các bước tái hiện"],
+    ["impact", "Ảnh hưởng"],
+    ["work", "Phạm vi công việc"],
+    ["problem", "Vấn đề / trở ngại"],
+    ["proposal", "Đề xuất"],
+    ["capability", "Tính năng yêu cầu"],
+    ["environment", "Môi trường"],
+    ["intent", "Phân loại"],
+    ["media_ids", "Ảnh đính kèm"],
+  ]);
+
+  function proposalStateBadge(state) {
+    const code = String(state || "HOLD").toUpperCase();
+    const cls = code === "READY" || code === "APPEND" ? code
+      : code === "NEED_INFO" ? "NEED"
+      : code === "HOLD" || code === "RELATED" || code === "APPEND_CLOSED" ? "HOLD"
+      : code === "CHAT" ? "CHAT"
+      : "ESC";
+    return element("span", "badge " + cls, code);
+  }
+
+  function renderDecideProposal(parsed) {
+    const groups = Array.isArray(parsed?.groups) ? parsed.groups : [];
+    const wrap = element("div", "proposal-groups");
+    groups.forEach((g, idx) => {
+      const card = element("div", "proposal-card");
+      const head = element("div", "proposal-card-head");
+      head.append(proposalStateBadge(g.state));
+      const stateHint = proposalStateLabels.get(String(g.state || "").toUpperCase());
+      if (stateHint) head.append(element("strong", "proposal-state-label", stateHint));
+
+      const pills = [];
+      if (g.rule) pills.push("Luật " + g.rule);
+      if (g.template) pills.push("Mẫu " + g.template);
+      if (typeof g.confidence === "number" && Number.isFinite(g.confidence)) {
+        pills.push("Tin cậy " + Math.round(g.confidence * 100) + "%");
+      }
+      if (Array.isArray(g.message_ids) && g.message_ids.length) {
+        pills.push("Tin " + g.message_ids.map(id => "#" + id).join(", "));
+      }
+      for (const txt of pills) {
+        head.append(element("span", "proposal-pill", txt));
+      }
+      if (groups.length > 1) {
+        head.append(element("span", "sub", "Nhóm " + (idx + 1) + "/" + groups.length));
+      }
+      card.append(head);
+
+      if (g.reasoning_summary) {
+        const reason = element("p", "proposal-reason", g.reasoning_summary);
+        card.append(reason);
+      }
+
+      const details = element("dl", "kv proposal-kv");
+      let hasKv = false;
+      const addKv = (label, value) => {
+        if (value == null || value === "") return;
+        hasKv = true;
+        details.append(element("dt", "", label), element("dd", "", value));
+      };
+
+      if (g.issue && typeof g.issue === "object") {
+        if (g.issue.title) addKv("Tiêu đề đề xuất", g.issue.title);
+        if (g.issue.fields && typeof g.issue.fields === "object") {
+          for (const [k, v] of Object.entries(g.issue.fields)) {
+            if (v == null) continue;
+            const fieldLabel = proposalFieldLabels.get(k) || k;
+            if (typeof v === "object" && !Array.isArray(v)) {
+              const valText = v.value != null ? String(v.value) : "";
+              const srcText = Array.isArray(v.source_ids) && v.source_ids.length
+                ? " (tin " + v.source_ids.map(id => "#" + id).join(", ") + ")"
+                : "";
+              if (valText) addKv(fieldLabel, valText + srcText);
+            } else {
+              addKv(fieldLabel, Array.isArray(v) ? v.join(", ") : String(v));
+            }
+          }
+        }
+      }
+
+      if (g.target && typeof g.target === "object") {
+        const targetText = join(
+          g.target.number ? "Ticket #" + g.target.number : (g.target.candidate_id ? "Ứng viên " + g.target.candidate_id : ""),
+          g.relation ? "(" + g.relation + ")" : "",
+          g.target.basis ? "nguồn: " + g.target.basis : ""
+        );
+        if (targetText) addKv("Ticket đích", targetText);
+      }
+
+      if (Array.isArray(g.refs) && g.refs.length) {
+        const refText = g.refs
+          .map(r => (typeof r === "object" && r?.number ? "#" + r.number : String(r)))
+          .filter(Boolean)
+          .join(", ");
+        if (refText) addKv("Ticket liên quan", refText);
+      }
+
+      if (g.question && typeof g.question === "object") {
+        const qParts = [];
+        if (g.question.text) qParts.push(g.question.text);
+        if (g.question.block_id) qParts.push("mã câu hỏi: " + g.question.block_id);
+        if (Array.isArray(g.question.missing_fields) && g.question.missing_fields.length) {
+          qParts.push("thiếu: " + g.question.missing_fields.map(f => proposalFieldLabels.get(f) || f).join(", "));
+        }
+        if (qParts.length) addKv("Cần hỏi thêm", qParts.join(" · "));
+      }
+
+      if (hasKv) card.append(details);
+      wrap.append(card);
+    });
+    return wrap;
+  }
+
+  function renderGroupedFactsProposal(list) {
+    const wrap = element("div", "proposal-groups");
+    const intentLabels = new Map([
+      ["bug", "Báo lỗi"], ["task", "Công việc"], ["feedback", "Góp ý"],
+      ["status", "Hỏi tiến độ"], ["analyze", "Phân tích"], ["other", "Khác"],
+    ]);
+    for (const g of list) {
+      if (!g || typeof g !== "object") continue;
+      const card = element("div", "proposal-card");
+      const head = element("div", "proposal-card-head");
+      const intentText = intentLabels.get(g.intent) || g.intent || "Chưa rõ";
+      head.append(element("strong", "proposal-state-label", intentText));
+      if (Array.isArray(g.message_ids) && g.message_ids.length) {
+        head.append(element("span", "proposal-pill", "Tin " + g.message_ids.map(id => "#" + id).join(", ")));
+      }
+      if (g.lifecycle_kind) head.append(element("span", "proposal-pill", g.lifecycle_kind));
+      if (g.has_task) head.append(element("span", "proposal-pill", "Có đầu việc"));
+      card.append(head);
+
+      const details = element("dl", "kv proposal-kv");
+      let hasKv = false;
+      if (g.fields && typeof g.fields === "object") {
+        const names = Object.entries(g.fields).map(([k, ids]) => {
+          const label = proposalFieldLabels.get(k) || k;
+          return Array.isArray(ids) && ids.length ? label + " (#" + ids.join(", #") + ")" : label;
+        });
+        if (names.length) {
+          hasKv = true;
+          details.append(element("dt", "", "Dữ kiện trích xuất"), element("dd", "", names.join(" · ")));
+        }
+      }
+      if (Array.isArray(g.media_ids) && g.media_ids.length) {
+        hasKv = true;
+        details.append(element("dt", "", "Ảnh tham chiếu"), element("dd", "", g.media_ids.map(id => "#" + id).join(", ")));
+      }
+      if (hasKv) card.append(details);
+      wrap.append(card);
+    }
+    return wrap;
+  }
+
   function renderProposal(panel, steps, run) {
     const modelSteps = steps.filter(step => step.kind === "model" && step.link !== "listener");
     const lastModel = modelSteps.at(-1);
@@ -1046,14 +1470,43 @@
     panel.replaceChildren();
     if (context) panel.append(element("div", "sub", context));
     if (run.proposal != null) {
-      panel.append(codeBlock(run.proposal, "Đề xuất", { json: true }));
+      if (Array.isArray(run.proposal) && run.proposal.length && run.proposal.every(x => x && typeof x === "object" && "message_ids" in x)) {
+        panel.append(renderGroupedFactsProposal(run.proposal));
+        panel.append(codeBlock(run.proposal, "Xem JSON đề xuất gốc", { json: true, collapsed: true }));
+      } else {
+        panel.append(codeBlock(run.proposal, "Đề xuất", { json: true }));
+      }
       return;
     }
     const finalOutput = (run.phase === "assistant_decide" || run.phase === "code_repro") && modelSteps.findLast(step =>
       step.finish_reason !== "tool_calls" && step.content_text?.trim());
     if (finalOutput) {
+      let parsed = null;
+      try {
+        parsed = JSON.parse(finalOutput.content_text);
+      } catch {}
+      if (parsed && typeof parsed === "object" && Array.isArray(parsed.groups)) {
+        panel.append(renderDecideProposal(parsed));
+        panel.append(codeBlock(parsed, "Xem JSON gốc (" + (parsed.contract || "decide") + ")", { json: true, collapsed: true }));
+        return;
+      }
+      if (parsed && typeof parsed === "object" && parsed.contract === "code_repro/v1") {
+        const card = element("div", "proposal-card");
+        const kv = element("dl", "kv proposal-kv");
+        for (const [k, v] of [
+          ["Kết luận", join(parsed.conclusion, parsed.confidence && "tin cậy " + parsed.confidence)],
+          ["Nền tảng", join(parsed.platform, parsed.platform_reason)],
+          ["Nguyên nhân", parsed.cause],
+          ["Tác động", parsed.impact],
+        ]) {
+          if (v) kv.append(element("dt", "", k), element("dd", "", v));
+        }
+        card.append(kv);
+        panel.append(card, codeBlock(parsed, "Xem JSON gốc (code_repro/v1)", { json: true, collapsed: true }));
+        return;
+      }
       panel.append(element("div", "sub", "Đầu ra thô của lần gọi " + finalOutput.seq),
-        codeBlock(finalOutput.content_text, "Xem đầu ra thô"));
+        codeBlock(parsed ?? finalOutput.content_text, "Xem đầu ra thô", { json: parsed != null }));
       return;
     }
     panel.append(element("div", "sub", "Chưa có đầu ra được ghi lại."));
@@ -1197,11 +1650,21 @@
       else if (receipt.phase === "planned") wait = "Chưa đủ điều kiện gửi. Cần kiểm tra phiên và đích.";
     }
     const ready = allVersions.filter(v => v.route).length;
+    const gd2 = run.gd2_progress;
+    const gd2Summary = gd2
+      ? join(
+          gd2StatusLabels.get(gd2.status) || gd2.status,
+          gd2.verdict,
+          gd2.turn ? "vòng " + number(gd2.turn) : "",
+          gd2.last_action && gd2.status === "running" ? gd2.last_action : "",
+          gd2.evidence_count ? number(gd2.evidence_count) + " ảnh" : ""
+        )
+      : (wait || (ready ? ready + " phiên bản có kết quả" : "Chưa có kết quả đã xác minh"));
     for (const line of [
       phrase(time(run.created_at), "GĐ1", pre),
       phrase("Trợ lý", proposed),
       phrase("Code", decision, allVersions.length && allVersions.length + " phiên bản"),
-      phrase("GĐ2", wait || (ready ? ready + " phiên bản có kết quả" : "Chưa có kết quả đã xác minh"))
+      phrase("GĐ2", gd2Summary)
     ]) timeline.append(element("li", "", line));
     if (wait) timeline.lastElementChild.setAttribute("role", "status");
     card.append(heading, values, timeline);
@@ -1235,7 +1698,7 @@
     const count = element("small", "journey-count");
     count.setAttribute("role", "status");
     if (groups.length) card.append(filters, count);
-    else if (!wait) card.append(element("p", "", "Chưa xác minh được mục tiêu từ nguồn của lượt này."));
+    else if (!wait && !gd2) card.append(element("p", "", "Chưa xác minh được mục tiêu từ nguồn của lượt này."));
     const entries = [];
     groups.forEach(({ topic, title, rows }, i) => {
       const subject = "Chủ đề " + topic.index;
@@ -1295,6 +1758,7 @@
       select.addEventListener("change", applyFilters);
       field.append(select);
       filters.append(field);
+      wrapControl(select);
       return select;
     });
     function applyFilters() {
@@ -1329,18 +1793,519 @@
     return card;
   }
 
-  function renderRound({ run, inputs, steps, round_index }, index, { batch = false, scope = null, chatId = null } = {}) {
+  function gd2IssueNumber(run) {
+    if (run.gd2_progress?.issue_number) return run.gd2_progress.issue_number;
+    const ref = run.ticket_ref || run.ticket_url || "";
+    const match = /(?:issues\/|#)(\d+)$/.exec(String(ref).trim());
+    return match ? Number(match[1]) : null;
+  }
+
+  function gd2StageMetrics(progress) {
+    const status = progress?.status || "queued";
+    const action = String(progress?.last_action || "").toLowerCase();
+    const evidence = Number(progress?.evidence_count || 0);
+    const turn = Number(progress?.turn || 0);
+    // 5-stage index: 0=GĐ1 Tiếp nhận, 1=Tạo Ticket, 2=GĐ2 Phân tích, 3=Tái hiện QA, 4=Đăng GitHub
+    let activeIdx = 2;
+    let pct = 28;
+    if (status === "published" || status === "done") {
+      activeIdx = 5;
+      pct = 100;
+    } else if (status === "publishing" || progress?.stage === "publish") {
+      activeIdx = 4;
+      pct = 88;
+    } else if (status === "running") {
+      const inBrowser = evidence > 0 || action.startsWith("browser_") || action === "write_result" || action === "wrapup";
+      activeIdx = inBrowser ? 3 : 2;
+      pct = inBrowser
+        ? Math.min(82, 56 + evidence * 4 + Math.min(14, Math.floor(turn / 8)))
+        : Math.min(54, 34 + Math.min(18, turn * 2));
+    } else if (status === "failed") {
+      activeIdx = progress?.stage === "publish" ? 4 : (evidence > 0 ? 3 : 2);
+      pct = activeIdx === 4 ? 85 : activeIdx === 3 ? 65 : 40;
+    } else {
+      activeIdx = 2;
+      pct = 24;
+    }
+    return { status, activeIdx, pct };
+  }
+
+  function renderGd2Stepper(progress) {
+    const { status, activeIdx, pct } = gd2StageMetrics(progress);
+    const isRunning = gd2ActiveStatuses.has(status);
+    const isFailed = status === "failed";
+    const labels = ["GĐ1 Phân loại", "Tạo Ticket", "GĐ2 Phân tích", "Tái hiện QA", "Đăng GitHub"];
+    const wrap = element("div", "gd2-visual");
+
+    const stepper = element("ol", "gd2-stepper");
+    labels.forEach((label, idx) => {
+      let state = "pending";
+      if (idx < activeIdx) state = "done";
+      else if (idx === activeIdx) state = isFailed ? "failed" : "active";
+      const li = element("li", "gd2-step");
+      li.dataset.state = state;
+      const dot = element("span", "gd2-step-dot", state === "done" ? "✓" : state === "failed" ? "!" : String(idx + 1));
+      li.append(dot, element("span", "gd2-step-label", label));
+      stepper.append(li);
+    });
+
+    const track = element("div", "gd2-bar-track");
+    track.setAttribute("role", "progressbar");
+    track.setAttribute("aria-valuemin", "0");
+    track.setAttribute("aria-valuemax", "100");
+    track.setAttribute("aria-valuenow", String(pct));
+    const bucket = pct >= 100 ? 100 : Math.max(20, Math.min(90, Math.round(pct / 10) * 10));
+    const fill = element("div", "gd2-bar-fill");
+    fill.dataset.state = isFailed ? "failed" : isRunning ? "active" : "done";
+    fill.dataset.pct = String(bucket);
+    track.append(fill);
+
+    wrap.append(stepper, track);
+    return wrap;
+  }
+
+  function appendInlineMarkdown(parent, text) {
+    const pattern = /(`[^`\n]+`|\*\*[^*\n]+\*\*|https?:\/\/[^\s`)]+)/g;
+    let last = 0;
+    let match;
+    while ((match = pattern.exec(text)) !== null) {
+      if (match.index > last) parent.append(document.createTextNode(text.slice(last, match.index)));
+      const token = match[0];
+      if (token.startsWith("`") && token.endsWith("`")) {
+        const inner = token.slice(1, -1);
+        if (/^https?:\/\/\S+$/.test(inner)) {
+          const a = element("a", "", inner);
+          a.href = inner;
+          a.target = "_blank";
+          a.rel = "noopener noreferrer";
+          parent.append(a);
+        } else {
+          parent.append(element("code", "gd2-inline-code", inner));
+        }
+      } else if (token.startsWith("**") && token.endsWith("**")) {
+        parent.append(element("strong", "", token.slice(2, -2)));
+      } else {
+        const a = element("a", "", token);
+        a.href = token;
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        parent.append(a);
+      }
+      last = pattern.lastIndex;
+    }
+    if (last < text.length) parent.append(document.createTextNode(text.slice(last)));
+  }
+
+  function clipSentence(text, max = 450) {
+    const clean = String(text || "").trim();
+    if (clean.length <= max) return clean;
+    const cut = clean.slice(0, max);
+    const sent = Math.max(cut.lastIndexOf(". "), cut.lastIndexOf("! "), cut.lastIndexOf("? "));
+    if (sent >= Math.floor(max * 0.35)) return cut.slice(0, sent + 1).trim();
+    const semi = cut.lastIndexOf("; ");
+    if (semi >= Math.floor(max * 0.35)) return cut.slice(0, semi).trim() + ".";
+    const space = cut.lastIndexOf(" ");
+    return (space > 40 ? cut.slice(0, space) : cut).replace(/[,;:\-–—]+$/, "").trim() + "…";
+  }
+
+  function renderGd2Summary(summaryText, verdict) {
+    const lines = [];
+    for (const rawLine of String(summaryText || "").split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      if (/^#{1,6}\s/.test(line) || /^[-*•]?\s*\*?\*?2\.\s*Lỗi/i.test(line)) break;
+      if (verdict && /^[-*•]?\s*\*?\*?Trạng thái GĐ2\s*:?/i.test(line)) continue;
+      lines.push(line);
+      if (lines.length >= 2) break;
+    }
+    if (!lines.length) return null;
+    const ul = element("ul", "gd2-summary-list");
+    for (const raw of lines) {
+      const cleaned = raw.replace(/^[-*•]\s+/, "");
+      const li = element("li");
+      const kv = /^\*\*([^*]+?)\*\*\s*:?\s*(.+)$/.exec(cleaned);
+      if (kv) {
+        const label = kv[1].replace(/:$/, "").trim();
+        li.append(element("span", "gd2-summary-key", label + ": "));
+        appendInlineMarkdown(li, clipSentence(kv[2].trim(), 450));
+      } else {
+        appendInlineMarkdown(li, clipSentence(cleaned, 450));
+      }
+      ul.append(li);
+    }
+    return ul;
+  }
+
+  function renderGd2Trace(panel, progress, isRunning, status, prevOpenKeys) {
+    const traceSteps = Array.isArray(progress.trace_steps) ? progress.trace_steps : [];
+    if (!traceSteps.length) return null;
+
+    const byRound = new Map();
+    let totalTools = 0;
+    let totalThinking = 0;
+    for (const s of traceSteps) {
+      const r = Number(s.round) || 1;
+      if (!byRound.has(r)) byRound.set(r, []);
+      byRound.get(r).push(s);
+      if (s.kind === "tool") totalTools += 1;
+      else if (s.kind === "thinking" || s.kind === "message") totalThinking += 1;
+    }
+    const roundNums = [...byRound.keys()].sort((a, b) => a - b);
+    const activeFilter = panel.dataset.gd2Filter || "all";
+
+    const section = element("div", "gd2-trace");
+    const head = element("div", "gd2-trace-head");
+    const title = element("strong", "",
+      "Chi tiết các vòng xử lý (" + number(roundNums.length) + " vòng · "
+      + number(totalTools) + " công cụ · " + number(totalThinking) + " thinking)");
+    const filterGroup = element("div", "gd2-trace-filters");
+    const filterDefs = [
+      ["all", "Tất cả (" + number(traceSteps.length) + ")"],
+      ["tool", "Công cụ (" + number(totalTools) + ")"],
+      ["thinking", "Thinking (" + number(totalThinking) + ")"],
+    ];
+    const filterButtons = [];
+    const roundNodes = [];
+
+    function applyFilter(mode, userTriggered = false) {
+      panel.dataset.gd2Filter = mode;
+      for (const { btn, key } of filterButtons) {
+        btn.setAttribute("aria-pressed", String(key === mode));
+      }
+      for (const { det, items } of roundNodes) {
+        let visibleCount = 0;
+        for (const { li, kind } of items) {
+          const show = mode === "all"
+            || (mode === "tool" && kind === "tool")
+            || (mode === "thinking" && (kind === "thinking" || kind === "message"));
+          li.hidden = !show;
+          if (show) visibleCount += 1;
+        }
+        det.hidden = visibleCount === 0;
+        if (userTriggered && mode !== "all" && visibleCount > 0) det.open = true;
+      }
+    }
+
+    for (const [key, label] of filterDefs) {
+      const btn = element("button", "chip gd2-filter-chip", label);
+      btn.type = "button";
+      btn.setAttribute("aria-pressed", String(key === activeFilter));
+      btn.addEventListener("click", () => applyFilter(key, true));
+      filterButtons.push({ btn, key });
+      filterGroup.append(btn);
+    }
+    head.append(title, filterGroup);
+    section.append(head);
+
+    const lastRound = roundNums.at(-1);
+    for (const r of roundNums) {
+      const rSteps = byRound.get(r);
+      const rTools = rSteps.filter(s => s.kind === "tool");
+      const rThink = rSteps.filter(s => s.kind === "thinking" || s.kind === "message");
+      const rFails = rTools.filter(s => s.status === "failed");
+      const rKey = "gd2-round-" + r;
+
+      const det = element("details", "gd2-round");
+      det.dataset.key = rKey;
+      if (prevOpenKeys.has(rKey)) {
+        det.open = prevOpenKeys.get(rKey);
+      } else {
+        det.open = (isRunning || status === "failed") ? r === lastRound : roundNums.length === 1;
+      }
+
+      const sum = element("summary");
+      const sumTitle = element("span", "gd2-round-title", "Vòng " + number(r));
+      const metaParts = [];
+      if (rThink.length) {
+        const isOnlyConclusion = rThink.every(s => s.kind === "message");
+        metaParts.push(isOnlyConclusion ? "Kết luận" : number(rThink.length) + " thinking");
+      }
+      if (rTools.length) metaParts.push(number(rTools.length) + " công cụ");
+      if (rFails.length) metaParts.push(number(rFails.length) + " lỗi");
+      const meta = element("span", "gd2-round-meta" + (rFails.length ? " has-error" : ""), metaParts.join(" · "));
+
+      const previewSource = rThink[0]?.summary || rTools[0]?.tool + (rTools[0]?.summary ? ": " + rTools[0].summary : "");
+      const preview = element("span", "gd2-round-preview", previewSource || "");
+      sum.append(sumTitle, meta, preview);
+      det.append(sum);
+
+      const ol = element("ol", "steps gd2-round-steps");
+      const itemRefs = [];
+      for (const step of rSteps) {
+        const isTool = step.kind === "tool";
+        const isMsg = step.kind === "message";
+        const cls = isTool
+          ? (step.status === "failed" ? "step tool tool-fail" : step.status === "running" ? "step tool tool-run" : "step tool")
+          : (isMsg ? "step msg-step" : "step think");
+        const li = element("li", cls);
+        const kindLabel = isTool
+          ? "Công cụ"
+          : (isMsg ? "Kết luận" : (step.subtype === "reasoning" ? "Suy luận" : "Thinking"));
+        const lblText = isTool
+          ? (step.tool || "tool")
+          : (isMsg ? "Tổng kết phiên" : "Kế hoạch & suy luận");
+        const metaText = isTool
+          ? join(
+              step.status === "running" ? "đang chạy…" : "",
+              duration(step.duration_ms),
+              step.exit_code != null ? "exit " + step.exit_code : "",
+              step.error,
+              step.ts ? time(step.ts) : ""
+            )
+          : join(step.ts ? time(step.ts) : "");
+
+        li.append(
+          element("span", "kind", kindLabel),
+          element("span", "lbl", lblText),
+          metaText ? element("span", "sub", " " + metaText) : ""
+        );
+
+        if (isTool) {
+          if (step.summary) li.append(element("div", "gd2-step-summary", step.summary));
+          if (step.args != null && (typeof step.args !== "object" || Object.keys(step.args).length > 0)) {
+            const argsKey = "gd2-step-" + step.seq + "-args";
+            const argsNode = codeBlock(step.args, "Tham số", { json: typeof step.args !== "string", collapsed: true });
+            if (argsNode.tagName === "DETAILS") {
+              argsNode.dataset.key = argsKey;
+              if (prevOpenKeys.has(argsKey)) argsNode.open = prevOpenKeys.get(argsKey);
+            }
+            li.append(argsNode);
+          }
+          if (step.result) {
+            const resKey = "gd2-step-" + step.seq + "-res";
+            const resNode = codeBlock(step.result, "Kết quả", { collapsed: true });
+            if (resNode.tagName === "DETAILS") {
+              resNode.dataset.key = resKey;
+              if (prevOpenKeys.has(resKey)) resNode.open = prevOpenKeys.get(resKey);
+            }
+            li.append(resNode);
+          }
+        } else if (step.text) {
+          const textNode = codeBlock(step.text, isMsg ? "Nội dung kết luận" : "Nội dung thinking", {
+            prose: true,
+            collapsed: step.text.length > 700,
+          });
+          if (textNode.tagName === "DETAILS") {
+            const txtKey = "gd2-step-" + step.seq + "-text";
+            textNode.dataset.key = txtKey;
+            if (prevOpenKeys.has(txtKey)) textNode.open = prevOpenKeys.get(txtKey);
+          } else {
+            textNode.classList.add("gd2-step-prose");
+          }
+          li.append(textNode);
+        }
+        ol.append(li);
+        itemRefs.push({ li, kind: step.kind });
+      }
+      det.append(ol);
+      section.append(det);
+      roundNodes.push({ det, items: itemRefs });
+    }
+
+    applyFilter(activeFilter);
+    return section;
+  }
+
+  function paintGd2Panel(panel, progress, issueNum, fallbackTicketUrl = null) {
+    const prevOpenKeys = new Map();
+    for (const det of panel.querySelectorAll("details[data-key]")) {
+      const rawKey = det.dataset.key;
+      prevOpenKeys.set(rawKey, det.open);
+      const stripped = rawKey.replace(/^\d+-/, "");
+      if (stripped !== rawKey) prevOpenKeys.set(stripped, det.open);
+    }
+
+    const status = progress?.status || "queued";
+    const isRunning = gd2ActiveStatuses.has(status);
+    const head = element("div", "gd2-progress-head");
+    const pill = element("span", "gd2-pill");
+    pill.dataset.status = status;
+    if (isRunning) pill.append(element("span", "gd2-pulse-dot"));
+    pill.append(gd2StatusLabels.get(status) || status);
+
+    if (!progress) {
+      head.append(pill, element("strong", "gd2-current-step",
+        issueNum ? "Ticket #" + issueNum + " đang chờ worker GĐ2 nhận việc…" : "Đang chờ GĐ2…"));
+      panel.replaceChildren(head, renderGd2Stepper(null));
+      return;
+    }
+
+    const traceSteps = Array.isArray(progress.trace_steps) ? progress.trace_steps : [];
+    const roundCount = traceSteps.length
+      ? Math.max(...traceSteps.map(s => Number(s.round) || 1))
+      : Number(progress.turn || 0);
+    const toolCount = progress.tool_calls_count != null
+      ? Number(progress.tool_calls_count)
+      : traceSteps.filter(s => s.kind === "tool").length;
+
+    const stepText = join(
+      roundCount ? (isRunning ? "Vòng " + number(roundCount) : number(roundCount) + " vòng") : "",
+      toolCount ? number(toolCount) + " công cụ" : "",
+      isRunning && progress.last_action && progress.last_action !== "done" ? progress.last_action : "",
+      progress.verdict || (isRunning ? progress.last_detail : "")
+    );
+    head.append(pill, element("strong", "gd2-current-step", stepText || "Đang xử lý…"));
+
+    const elapsedS = progress.started_at
+      ? Math.max(0, Math.round(((progress.finished_at || (Date.now() / 1000)) - progress.started_at)))
+      : null;
+    const usage = progress.usage || {};
+    const stats = element("dl", "kv gd2-kv");
+    const pairs = [
+      ["Model", join(progress.provider, progress.model) || "Chưa gán"],
+      ["Ảnh evidence", number(progress.evidence_count || 0) + " ảnh"],
+      ["Thời gian", join(
+        elapsedS != null ? number(elapsedS) + " s" : "",
+        progress.updated_at ? "cập nhật " + time(progress.updated_at) : ""
+      ) || "—"],
+      ["Token & chi phí", join(
+        usage.tokens_in || usage.tokens_out
+          ? formatCompactTokens(usage.tokens_in || 0) + " → " + formatCompactTokens(usage.tokens_out || 0) + " tok"
+          : "0 tok",
+        formatCostShort(progress.cost_estimate)
+      )],
+    ];
+    for (const [k, v] of pairs) {
+      stats.append(element("dt", "", k), element("dd", "", v));
+    }
+
+    const children = [head, renderGd2Stepper(progress), stats];
+
+    if (progress.error) {
+      const errBox = element("div", "gd2-feedback-banner");
+      errBox.dataset.tone = "error";
+      errBox.append(
+        element("strong", "", "Phát hiện lỗi GĐ2 ngay lập tức"),
+        element("p", "", progress.error)
+      );
+      children.push(errBox);
+    } else if (progress.result_summary || progress.verdict) {
+      const okBox = element("div", "gd2-feedback-banner");
+      okBox.dataset.tone = /không tái hiện|chưa xác minh/i.test(progress.verdict || "") ? "warn" : "ok";
+      const boxHead = element("div", "gd2-feedback-head");
+      boxHead.append(element("strong", "", join("Kết quả GĐ2", progress.verdict)));
+      const ticketUrl = progress.ticket_url || fallbackTicketUrl;
+      if (ticketUrl) {
+        const ghLink = element("a", "gd2-ticket-btn", "Xem chi tiết trên Ticket " + (progress.ticket_label || (issueNum ? "#" + issueNum : "")) + " ↗");
+        ghLink.href = ticketUrl;
+        ghLink.target = "_blank";
+        ghLink.rel = "noopener noreferrer";
+        boxHead.append(ghLink);
+      }
+      okBox.append(boxHead);
+      if (progress.result_summary) {
+        const formatted = renderGd2Summary(progress.result_summary, progress.verdict);
+        if (formatted) okBox.append(formatted);
+      }
+      children.push(okBox);
+    }
+
+    if (progress.publish && !progress.publish.skipped) {
+      const pub = progress.publish;
+      const pubNote = join(
+        pub.commentId ? "Comment #" + pub.commentId : "Đã cập nhật Issue",
+        pub.uploadedImages != null ? number(pub.uploadedImages) + " ảnh inline" : ""
+      );
+      children.push(element("p", "batch-note", "Xuất bản GitHub: " + pubNote));
+    }
+
+    const richTrace = renderGd2Trace(panel, progress, isRunning, status, prevOpenKeys);
+    if (richTrace) {
+      children.push(richTrace);
+    } else {
+      const steps = Array.isArray(progress.recent_steps) ? progress.recent_steps : [];
+      if (steps.length) {
+        const box = element("details");
+        box.dataset.key = "gd2-legacy-steps";
+        box.open = prevOpenKeys.has("gd2-legacy-steps") ? prevOpenKeys.get("gd2-legacy-steps") : (isRunning || status === "failed");
+        box.append(element("summary", "", "Nhật ký thao tác GĐ2 (" + number(steps.length) + " bước)"));
+        const ol = element("ol", "gd2-steps-list");
+        for (const s of [...steps].reverse()) {
+          const li = element("li");
+          li.append(
+            element("span", "cost-mono", time(s.ts)),
+            " ",
+            element("strong", "", join(s.turn ? "Vòng " + s.turn : "", s.action)),
+            s.detail ? " — " + s.detail : ""
+          );
+          ol.append(li);
+        }
+        box.append(ol);
+        children.push(box);
+      }
+    }
+    panel.replaceChildren(...children);
+  }
+
+  function scheduleGd2Poll() {
+    clearTimeout(gd2PollTimer);
+    gd2PollTimer = null;
+    if (!active || (view !== "runs" && view !== "batches")) return;
+    const panels = [...document.querySelectorAll("[data-gd2-issue][data-gd2-active='true']")]
+      .filter(node => !node.closest("[hidden]"));
+    if (!panels.length) return;
+    gd2PollTimer = setTimeout(async () => {
+      gd2PollTimer = null;
+      const seen = new Map();
+      for (const panel of panels) {
+        if (!panel.isConnected || panel.closest("[hidden]")) continue;
+        const issue = panel.dataset.gd2Issue;
+        if (!seen.has(issue)) {
+          try {
+            const resp = await request("/api/gd2/progress/" + encodeURIComponent(issue));
+            if (resp && resp.ok) {
+              const payload = await resp.json();
+              seen.set(issue, payload.progress || null);
+            }
+          } catch {}
+        }
+        if (seen.has(issue)) {
+          const prog = seen.get(issue);
+          panel.dataset.gd2Active = String(!prog || gd2ActiveStatuses.has(prog.status));
+          paintGd2Panel(panel, prog, Number(issue), panel.dataset.gd2Url || null);
+        }
+      }
+      scheduleGd2Poll();
+    }, 2000);
+  }
+
+  function renderGd2Progress(panel, run, showGd2 = true) {
+    const card = panel.closest(".gd2-progress-card");
+    const issueNum = gd2IssueNumber(run);
+    if (!showGd2 || (!run.gd2_progress && issueNum == null)) {
+      if (card) card.hidden = true;
+      return;
+    }
+    if (card) card.hidden = false;
+    const ticketUrl = run.gd2_progress?.ticket_url || run.ticket_url
+      || (/^https?:\/\//.test(String(run.ticket_ref || "")) ? run.ticket_ref : null);
+    if (issueNum != null) {
+      panel.dataset.gd2Issue = String(issueNum);
+      panel.dataset.gd2Active = String(!run.gd2_progress || gd2ActiveStatuses.has(run.gd2_progress.status));
+      if (ticketUrl) panel.dataset.gd2Url = ticketUrl;
+    }
+    paintGd2Panel(panel, run.gd2_progress || null, issueNum, ticketUrl);
+    queueMicrotask(scheduleGd2Poll);
+  }
+
+  function renderRound({ run, inputs, steps, round_index }, index, { batch = false, scope = null, chatId = null, showGd2 = true } = {}) {
     const round = roundTemplate.cloneNode(true);
     const panel = key => round.querySelector("#run-" + key);
     const roundNumber = round_index ?? (index + 1);
     round.querySelector(".round-title").after(renderJourney(run));
-    round.querySelector(".round-title").textContent = join("Vòng " + roundNumber, time(run.created_at));
+    round.querySelector(".round-title").textContent = join(
+      "Vòng " + roundNumber,
+      run.activity_label,
+      time(run.created_at),
+      formatCostShort(run.cost_estimate)
+    );
     renderPrecheck(panel("precheck"), run);
     renderInputs(panel("inputs"), inputs, run, { batch, scope, chatId });
     const orderedSteps = [...steps].sort(stepOrder);
     renderSteps(panel("steps"), orderedSteps, run.effort);
     renderProposal(panel("proposal"), orderedSteps, run);
     renderDecision(panel("decision"), run);
+    renderGd2Progress(panel("gd2"), run, showGd2);
     for (const disclosure of round.querySelectorAll("details")) {
       disclosure.dataset.key = run.run_id + "-" + keyForDisclosure(disclosure);
     }
@@ -1372,6 +2337,20 @@
         run.reasoning_tokens == null ? "" : "suy luận " + number(run.reasoning_tokens),
         run.cache_hit_tokens ? "cache " + number(run.cache_hit_tokens) : ""
       )));
+    }
+    const detailRounds = rounds || [{ run, inputs, steps }];
+    const totalRoundCost = detailRounds.reduce((acc, item) => acc + (item.run.cost_estimate?.cost_usd || 0), 0);
+    const anyCost = detailRounds.some(item => item.run.cost_estimate);
+    if (anyCost) {
+      const latestEst = run.cost_estimate || {};
+      const costItem = element("li");
+      const label = detailRounds.length > 1 ? "Tổng chi phí " + detailRounds.length + " vòng: " : "Chi phí ước tính: ";
+      const shownCost = detailRounds.length > 1
+        ? (totalRoundCost > 0 ? "~" + formatUsd(totalRoundCost) : "$0")
+        : (formatCostShort(latestEst) || "$0");
+      costItem.append(label, element("b", "", shownCost));
+      if (detailRounds.length === 1 && latestEst.peak === false) costItem.append(" · Off-Peak 0.5×");
+      $("run-meta").append(costItem);
     }
     detail.replaceChildren($("run-meta"), ...(rounds || [{ run, inputs, steps }]).map((entry, index) => renderRound(entry, index)));
     if (truncated) {
@@ -1439,10 +2418,10 @@
       button.replaceChildren(
         badge(run), titleNode, when,
         element("span", "sub", join(
-          run.decided_by, number(run.round_count) + " vòng", number(run.message_count) + " tin",
+          run.activity_label || run.decided_by, number(run.round_count) + " vòng", number(run.message_count) + " tin",
           run.template, run.model || run.provider,
           run.tool_calls == null ? "" : number(run.tool_calls) + " công cụ",
-          duration(run.latency_ms), run.ticket_ref, run.error_class,
+          duration(run.latency_ms), formatCostShort(run.cost_estimate), run.ticket_ref, run.error_class,
           run.fallback_reason ? "fallback: " + run.fallback_reason : ""
         ))
       );
@@ -1490,8 +2469,8 @@
 
   async function request(path, options) {
     const current = session;
-    const secretPost = (path.startsWith("/api/secrets/") || path.startsWith("/api/agent-reports/"))
-      && options?.method === "POST";
+    const secretPost = (path.startsWith("/api/secrets/") || path.startsWith("/api/agent-reports/")
+      || path.startsWith("/api/delivery/")) && options?.method === "POST";
     const pending = fetch(path, options);
     options = null;
     const response = await pending;
@@ -1555,6 +2534,8 @@
     $("project-groups").replaceChildren();
     $("project-ops").replaceChildren();
     $("project-ops").setCustomValidity("");
+    $("project-ops").removeAttribute("aria-invalid");
+    setStatus($("project-ops-error"), "");
     projectGroups = [];
     editingProject = null;
     if (reset) {
@@ -1704,12 +2685,15 @@
     if (selectedOps) ops.value = String(selectedOps);
     const missingOps = ops.selectedIndex < 0;
     if (missingOps) {
-      const option = new Option("Nhóm " + selectedOps + " không còn khả dụng. Chọn lại nhóm Ops.", String(selectedOps));
+      const option = new Option("Nhóm " + selectedOps + " không còn khả dụng", String(selectedOps));
       option.disabled = true;
       ops.add(option);
       option.selected = true;
     }
     ops.setCustomValidity(missingOps ? "Hãy chọn lại nhóm Ops trước khi lưu." : "");
+    if (missingOps) ops.setAttribute("aria-invalid", "true");
+    else ops.removeAttribute("aria-invalid");
+    setStatus($("project-ops-error"), missingOps ? "Nhóm Ops đã chọn không còn khả dụng. Hãy chọn lại nhóm." : "");
     ops.disabled = editingProject?.mode === "live";
     setText($("project-ops-guide"), ops.disabled
       ? "Để đổi nhóm Ops, chuyển dự án sang Thử nghiệm trước."
@@ -2256,6 +3240,7 @@
     let needsReset = false;
     let note = "";
     let customChoice = false;
+    block.querySelectorAll("select, input[role=combobox]").forEach(wrapControl);
     const primaryPicker = bindCodexCombobox(modelInput, toggle, part("options"), primaryOptions,
       () => { customChoice = true; changeSelection(); },
       choice => { customChoice = choice.custom; changeSelection(); });
@@ -2972,7 +3957,7 @@
       caption.htmlFor = id;
       wrapper.append(caption);
       if (style) {
-        const surface = element("div", style);
+        const surface = element("div", style + " control");
         surface.append(field);
         wrapper.append(surface);
       } else {
@@ -3107,6 +4092,7 @@
 
     const primary = makeSlot("primary", "Model chính");
     const fallback = makeSlot("fallback", assistant ? "Dự phòng dự kiến" : "Model dự phòng");
+    block.querySelectorAll("select").forEach(wrapControl);
 
     function controls() {
       const disabled = !ready || busy || !progress.hidden;
@@ -4390,12 +5376,302 @@
     if (dialog.open) dialog.close();
   }
 
+  function costPill(mode, label) {
+    const span = element("span", "cost-pill", label || mode || "—");
+    span.dataset.mode = mode || "unknown";
+    return span;
+  }
+
+  function renderCosts(data) {
+    costsData = data;
+    const {
+      summary,
+      by_stage: stages = [],
+      by_activity: activities = [],
+      by_ticket: tickets = [],
+      ticket_totals: ticketTotals = null,
+      by_model: models = [],
+      recent_turns: turns = [],
+    } = data;
+    const periodLabel = costsDays === 0 ? "toàn bộ lịch sử" : costsDays === 1 ? "24 giờ qua" : costsDays + " ngày qua";
+    setStatus($("costs-status"), join(
+      "Phạm vi: " + periodLabel,
+      number(summary.total_turns) + " lượt (" + number(summary.model_turns) + " gọi model, " + number(summary.zero_token_turns) + " lọc 0 token)",
+      summary.unknown_model_turns ? number(summary.unknown_model_turns) + " lượt chưa có bảng giá" : ""
+    ));
+
+    const kpis = [
+      {
+        label: "Tổng chi phí ước tính",
+        value: formatUsd(summary.total_cost_usd) || "$0",
+        sub: join(
+          "API trực tiếp: " + (formatUsd(summary.api_cost_usd) || "$0"),
+          summary.oauth_equivalent_usd > 0 ? "Quy đổi OAuth: " + formatUsd(summary.oauth_equivalent_usd) : ""
+        ),
+      },
+      {
+        label: "Tổng token xử lý",
+        value: formatCompactTokens(summary.tokens_in + summary.tokens_out),
+        sub: "In " + formatCompactTokens(summary.tokens_in)
+          + " · Cache " + decimalFormat.format(summary.cache_hit_rate) + "%"
+          + " · Out " + formatCompactTokens(summary.tokens_out),
+      },
+      {
+        label: "Lượt lọc 0 token (Code)",
+        value: number(summary.zero_token_turns) + " / " + number(summary.total_turns),
+        sub: summary.total_turns
+          ? decimalFormat.format((summary.zero_token_turns / summary.total_turns) * 100) + "% không tốn token model"
+          : "Chưa có lượt nào",
+      },
+      {
+        label: "Chi phí TB / lượt gọi model",
+        value: formatUsd(summary.avg_cost_per_model_turn) || "$0",
+        sub: number(summary.model_turns) + " lượt gọi trợ lý / QA",
+      },
+    ];
+    $("costs-kpis").replaceChildren(...kpis.map(k => {
+      const card = element("article", "cost-kpi");
+      card.append(element("span", "cost-kpi-label", k.label), element("strong", "cost-kpi-value", k.value), element("small", "batch-note", k.sub));
+      return card;
+    }));
+
+    const stageBody = $("costs-stage-rows");
+    const stageFoot = $("costs-stage-foot");
+    stageBody.replaceChildren(...stages.map(row => {
+      const tr = element("tr");
+      const nameCell = element("td");
+      nameCell.append(element("strong", "", row.stage_label));
+      const turnsCell = element("td", "num-col",
+        row.zero_token_turns
+          ? number(row.turns) + " (" + number(row.model_turns) + " AI · " + number(row.zero_token_turns) + " code)"
+          : number(row.turns));
+      const inCell = element("td", "num-col cost-mono",
+        formatCompactTokens(row.tokens_in) + (row.cache_hit_tokens ? " / " + formatCompactTokens(row.cache_hit_tokens) : ""));
+      const outCell = element("td", "num-col cost-mono",
+        formatCompactTokens(row.tokens_out) + (row.reasoning_tokens ? " (+" + formatCompactTokens(row.reasoning_tokens) + ")" : ""));
+      const apiCell = element("td", "num-col", formatUsd(row.api_cost_usd) || "$0");
+      const oauthCell = element("td", "num-col", formatUsd(row.oauth_equivalent_usd) || "$0");
+      const totalCell = element("td", "num-col");
+      totalCell.append(element("strong", "", formatUsd(row.cost_usd) || "$0"));
+      tr.append(nameCell, turnsCell, inCell, outCell, apiCell, oauthCell, totalCell);
+      return tr;
+    }));
+    const footRow = element("tr", "costs-total-row");
+    const footLabel = element("td");
+    footLabel.append(element("strong", "", costsStage === "all" ? "Tổng cả 2 giai đoạn (GĐ1 + GĐ2)" : "Tổng phạm vi đang lọc"));
+    const footTurns = element("td", "num-col", number(summary.total_turns) + " (" + number(summary.model_turns) + " AI)");
+    const footIn = element("td", "num-col cost-mono",
+      formatCompactTokens(summary.tokens_in) + (summary.cache_hit_tokens ? " / " + formatCompactTokens(summary.cache_hit_tokens) : ""));
+    const footOut = element("td", "num-col cost-mono",
+      formatCompactTokens(summary.tokens_out) + (summary.reasoning_tokens ? " (+" + formatCompactTokens(summary.reasoning_tokens) + ")" : ""));
+    const footApi = element("td", "num-col", formatUsd(summary.api_cost_usd) || "$0");
+    const footOauth = element("td", "num-col", formatUsd(summary.oauth_equivalent_usd) || "$0");
+    const footTotal = element("td", "num-col");
+    footTotal.append(element("strong", "", formatUsd(summary.total_cost_usd) || "$0"));
+    footRow.append(footLabel, footTurns, footIn, footOut, footApi, footOauth, footTotal);
+    stageFoot.replaceChildren(footRow);
+
+    const actBody = $("costs-activity-rows");
+    if (!activities.length) {
+      const tr = element("tr");
+      const td = element("td", "batch-note", "Chưa có dữ liệu lượt xử lý trong khoảng thời gian này.");
+      td.colSpan = 6;
+      tr.append(td);
+      actBody.replaceChildren(tr);
+    } else {
+      actBody.replaceChildren(...activities.map(row => {
+        const tr = element("tr");
+        const nameCell = element("td");
+        nameCell.dataset.label = "Hoạt động";
+        nameCell.append(element("strong", "", row.activity_label));
+        const turnsCell = element("td", "num-col",
+          row.zero_token_turns
+            ? number(row.turns) + " (" + number(row.model_turns) + " AI · " + number(row.zero_token_turns) + " code)"
+            : number(row.turns));
+        turnsCell.dataset.label = "Số lượt";
+        const inCell = element("td", "num-col",
+          formatCompactTokens(row.tokens_in) + (row.cache_hit_tokens ? " / " + formatCompactTokens(row.cache_hit_tokens) : ""));
+        inCell.dataset.label = "Token In / Cache";
+        const outCell = element("td", "num-col",
+          formatCompactTokens(row.tokens_out) + (row.reasoning_tokens ? " (+" + formatCompactTokens(row.reasoning_tokens) + " reas)" : ""));
+        outCell.dataset.label = "Token Out";
+        const avgCell = element("td", "num-col", formatUsd(row.avg_cost_usd) || "$0");
+        avgCell.dataset.label = "TB / lượt gọi";
+        const totalCell = element("td", "num-col");
+        totalCell.dataset.label = "Ước tính ($)";
+        totalCell.append(element("strong", "", formatUsd(row.cost_usd) || "$0"));
+        tr.append(nameCell, turnsCell, inCell, outCell, avgCell, totalCell);
+        return tr;
+      }));
+    }
+
+    const ticketSummaryEl = $("costs-ticket-summary");
+    if (ticketTotals && ticketTotals.ticket_count) {
+      setText(ticketSummaryEl, join(
+        number(ticketTotals.ticket_count) + " ticket",
+        "Tổng " + (formatUsd(ticketTotals.total_cost_usd) || "$0"),
+        "TB " + (formatUsd(ticketTotals.avg_cost_per_ticket) || "$0") + "/ticket"
+      ));
+    } else {
+      setText(ticketSummaryEl, "");
+    }
+    const ticketBody = $("costs-ticket-rows");
+    if (!tickets.length) {
+      const tr = element("tr");
+      const td = element("td", "batch-note", "Chưa có lượt gắn mã ticket trong khoảng thời gian này.");
+      td.colSpan = 5;
+      tr.append(td);
+      ticketBody.replaceChildren(tr);
+    } else {
+      ticketBody.replaceChildren(...tickets.map(row => {
+        const tr = element("tr");
+        const tCell = element("td");
+        if (row.ticket_url) {
+          const gh = element("a", "", row.ticket_label);
+          gh.href = row.ticket_url;
+          gh.target = "_blank";
+          gh.rel = "noopener noreferrer";
+          tCell.append(gh);
+        } else {
+          tCell.append(element("strong", "", row.ticket_label));
+        }
+        const subBits = element("div", "batch-note");
+        subBits.append(dateTime(row.latest_ts));
+        if (row.latest_run_id != null) {
+          subBits.append(" · ");
+          const runLink = element("a", "", "lượt #" + row.latest_run_id);
+          runLink.href = "#run-" + row.latest_run_id;
+          subBits.append(runLink);
+        }
+        tCell.append(subBits);
+        const g1Cell = element("td", "num-col",
+          row.gd1_turns ? number(row.gd1_turns) + " lượt · " + (formatUsd(row.gd1_cost_usd) || "$0") : "—");
+        const g2Cell = element("td", "num-col",
+          row.gd2_turns ? number(row.gd2_turns) + " lượt · " + (formatUsd(row.gd2_cost_usd) || "$0") : "—");
+        const tokCell = element("td", "num-col cost-mono",
+          formatCompactTokens(row.total_tokens_in) + " / " + formatCompactTokens(row.total_cache_hit_tokens) + " / " + formatCompactTokens(row.total_tokens_out));
+        const sumCell = element("td", "num-col");
+        sumCell.append(element("strong", "", formatUsd(row.total_cost_usd) || "$0"));
+        tr.append(tCell, g1Cell, g2Cell, tokCell, sumCell);
+        return tr;
+      }));
+    }
+
+    const modelBody = $("costs-model-rows");
+    if (!models.length) {
+      const tr = element("tr");
+      const td = element("td", "batch-note", "Chưa có lượt gọi model trong khoảng thời gian này.");
+      td.colSpan = 6;
+      tr.append(td);
+      modelBody.replaceChildren(tr);
+    } else {
+      modelBody.replaceChildren(...models.map(row => {
+        const tr = element("tr");
+        const modelCell = element("td");
+        modelCell.dataset.label = "Model / Nền tảng";
+        modelCell.append(element("code", "", row.model), element("div", "batch-note", join(row.platform_label, row.provider)));
+        const modeCell = element("td");
+        modeCell.dataset.label = "Cách tính";
+        modeCell.append(costPill(row.billing_mode, row.billing_label));
+        const rateText = row.rate_in == null
+          ? "Chưa có bảng giá"
+          : "$" + row.rate_in + " / $" + row.rate_cache + " / $" + row.rate_out
+            + (row.off_peak_multiplier !== 1 ? " (Off-Peak 0.5×)" : "");
+        const rateCell = element("td", "cost-mono", rateText);
+        rateCell.dataset.label = "Đơn giá ($/1M)";
+        const turnsCell = element("td", "num-col", number(row.turns));
+        turnsCell.dataset.label = "Số lượt";
+        const tokCell = element("td", "num-col",
+          formatCompactTokens(row.tokens_in) + " → " + formatCompactTokens(row.tokens_out)
+          + (row.cache_hit_tokens ? " (" + decimalFormat.format(row.cache_hit_rate) + "%)" : ""));
+        tokCell.dataset.label = "Token (Cache %)";
+        const costCell = element("td", "num-col");
+        costCell.dataset.label = "Ước tính ($)";
+        costCell.append(element("strong", "", formatUsd(row.cost_usd, row.billing_mode) || "$0"));
+        tr.append(modelCell, modeCell, rateCell, turnsCell, tokCell, costCell);
+        return tr;
+      }));
+    }
+
+    const turnsBody = $("costs-turns-rows");
+    if (!turns.length) {
+      const tr = element("tr");
+      const td = element("td", "batch-note", "Chưa có lượt xử lý nào.");
+      td.colSpan = 6;
+      tr.append(td);
+      turnsBody.replaceChildren(tr);
+    } else {
+      turnsBody.replaceChildren(...turns.map(row => {
+        const tr = element("tr");
+        const tsCell = element("td", "cost-mono", dateTime(row.ts));
+        tsCell.dataset.label = "Thời điểm";
+        const actCell = element("td");
+        actCell.dataset.label = "Hoạt động";
+        if (row.run_id != null) {
+          const link = element("a", "", "#" + row.run_id + " · " + row.activity_label);
+          link.href = "#run-" + row.run_id;
+          actCell.append(link);
+        } else {
+          actCell.append(element("strong", "", row.activity_label));
+        }
+        if (row.model_calls) actCell.append(element("div", "batch-note", join(number(row.model_calls) + " lần gọi", duration(row.latency_ms))));
+        const modelCell = element("td");
+        modelCell.dataset.label = "Model";
+        modelCell.append(
+          element("code", "", row.model || "Code (0 token)"),
+          element("div", "batch-note", join(row.platform_label || row.provider, row.peak === true ? "Peak" : row.peak === false ? "Off-Peak 0.5×" : ""))
+        );
+        const resCell = element("td", "", join(row.final_state, row.decision_rule, row.ticket_ref));
+        resCell.dataset.label = "Kết quả / Ticket";
+        const tokCell = element("td", "num-col cost-mono",
+          row.tokens_in || row.tokens_out
+            ? formatCompactTokens(row.tokens_in) + " / " + formatCompactTokens(row.cache_hit_tokens) + " / " + formatCompactTokens(row.tokens_out)
+            : "0");
+        tokCell.dataset.label = "Token (In / Cache / Out)";
+        const costCell = element("td", "num-col");
+        costCell.dataset.label = "Ước tính ($)";
+        costCell.append(
+          element("strong", "", formatUsd(row.cost_usd, row.billing_mode) || "$0"),
+          " ",
+          costPill(row.billing_mode, row.billing_label)
+        );
+        tr.append(tsCell, actCell, modelCell, resCell, tokCell, costCell);
+        return tr;
+      }));
+    }
+  }
+
+  async function refreshCosts() {
+    if (!active) return;
+    costsRequest?.abort();
+    const controller = new AbortController();
+    costsRequest = controller;
+    setStatus($("costs-status"), "Đang tải thống kê chi phí…");
+    try {
+      const response = await request("/api/costs?days=" + encodeURIComponent(costsDays) + "&stage=" + encodeURIComponent(costsStage), {
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]),
+      });
+      if (!response || controller.signal.aborted) return;
+      if (!response.ok) throw new Error();
+      const data = await response.json();
+      if (controller.signal.aborted) return;
+      renderCosts(data);
+    } catch {
+      if (!controller.signal.aborted) setStatus($("costs-status"), "Không tải được dữ liệu chi phí. Nhấn Làm mới để thử lại.");
+    } finally {
+      if (costsRequest === controller) costsRequest = null;
+    }
+  }
+
   const agentDashboard = $("agent-dashboard");
   const agentList = $("agent-list");
   const agentBody = $("agent-body");
   const decisionLabels = new Map([
-    ["approve", "Duyệt và thực thi"], ["reject", "Từ chối"], ["refresh", "Phân tích lại"]
+    ["approve", "Duyệt và thực thi"], ["reject", "Từ chối"], ["refresh", "Phân tích lại"], ["answer", "Gửi cho GĐ2"]
   ]);
+  // What the Owner is writing to GĐ2, by ticket: a refresh of the page never loses it.
+  const agentNotes = new Map();
+  const agentTyping = () => $("agent-confirm")?.value || $("agent-answer") && $("agent-answer") === document.activeElement;
 
   // Microbig has a separate settings file. Never submit these controls to the shared secrets helper.
   const modelPanel = $("secret-card-microbig-models");
@@ -4565,6 +5841,11 @@
     }
   }
 
+  for (const id of ["project-credential", "project-ops", "batch-scope"]) wrapControl($(id));
+  for (const key of stages) {
+    wrapControl($("mb-" + key));
+    wrapControl($("mb-" + key + "-effort"));
+  }
   for (const key of stages) {
     const effort = $("mb-" + key + "-effort");
     $("mb-" + key).addEventListener("change", () => {
@@ -4579,13 +5860,390 @@
   }
 
 
+  // With GĐ3 on, one approval also covers the pull request and the reply (Business TG-17, TG-35).
+  const agentCarries = item => Boolean(delivery && !delivery.stale)
+    && deliveryTickets().some(t => t.number === item.number && t.actions.includes("execute"));
+
+  // --- live progress of the Agent, the same view GĐ2 has ---------------------------
+  const agentPhases = ["Chuẩn bị", "Tái hiện lỗi", "Sửa mã", "Kiểm chứng", "PR & CI", "Merge", "Triển khai",
+    "Kiểm website", "Trả lời"];
+  const analysisPhases = ["Tạo ticket", "Phân tích", "Tái hiện lỗi", "Ghi ticket", "Bạn duyệt"];
+  const runningStates = new Set(["running", "publishing"]);
+  const progressWords = new Map([["running", "Đang chạy"], ["publishing", "Đang ghi ticket"], ["published", "Hoàn tất"],
+    ["done", "Hoàn tất"], ["failed", "Đã dừng"], ["queued", "Đang chờ"]]);
+  const agentReasons = new Map([
+    ["blocked", "Agent dừng và cần bạn quyết định."], ["needs_scope", "Cách sửa cần rộng hơn phạm vi đã duyệt."],
+    ["scope", "Agent sửa ngoài phạm vi đã duyệt nên hệ thống không nhận."], ["no_change", "Agent không để lại thay đổi nào."],
+    ["evidence", "Thiếu ảnh trước hoặc sau, hoặc ảnh không hợp lệ."], ["checks", "Kiểm thử của dự án chưa đạt."],
+    ["changed_by_checks", "Kiểm thử làm đổi mã nên kết quả không còn đáng tin."],
+    ["secret", "Kết quả có chuỗi giống mật khẩu hoặc khóa nên không được nhận."],
+    ["result", "Agent chưa ghi kết quả đúng dạng."], ["prepare", "Không chuẩn bị được mã nguồn hoặc môi trường."],
+    ["cancelled", "Đã dừng theo yêu cầu."], ["timeout", "Quá thời gian cho phép."],
+    ["interrupted", "Lượt chạy bị gián đoạn. Agent không tự chạy lại."], ["not_started", "Dịch vụ Agent chưa nhận việc sau 6 giờ."],
+    ["file_type", "Agent tạo loại tệp không được phép."], ["file_content", "Agent để lại tệp không đọc được."],
+    ["rate_limited", "Hết hạn mức Codex. Khi có hạn mức hoặc đã đổi tài khoản thì cho chạy lại."]
+  ]);
+  const reasonText = code => agentReasons.get(code) || code;
+
+  // Where the ticket is: [step, how it stands]. GĐ3's own state decides once there is a patch.
+  function agentStep(progress, state, ticket) {
+    const where = ticket?.state || "";
+    if (["replied", "self_replied", "skipped"].includes(where)) return [agentPhases.length, "done"];
+    const how = ticket && !ticket.paused && stateInfo(ticket).tone === "danger" ? "failed"
+      : ticket && stateInfo(ticket).who === "owner" ? "wait" : "active";
+    if (where.startsWith("reply") || where === "content_wait") {
+      const live = ticket.live?.status;
+      if (where === "content_wait" || ticket.reason === "agent_checking" || live === "requested") return [7, "active"];
+      return ticket.agent && live && live !== "fixed" ? [7, "failed"] : [8, how];
+    }
+    if (where.startsWith("deploy")) return [6, how];
+    if (where.startsWith("merg")) return [5, how];
+    if (/^(pr_|ci_|patch_|approval_)/.test(where)) return [4, how];
+    const index = { prepare: 0, reproduce: 1, fix: 2, prove: 3, check: 3, done: 4 }[progress?.stage] ?? 0;
+    const stopped = progress?.status === "failed" || ["execution-failed", "stale"].includes(state) || where === "rejected";
+    return [index, stopped ? "failed" : "active"];
+  }
+
+  function analysisStep(progress, state, idle) {
+    const done = ["published", "done"].includes(progress?.status);
+    if (done) return state === "awaiting-approval" || idle ? [4, "wait"] : state === "gd2-unclear" ? [4, "failed"]
+      : ["waiting-gd2", "waiting-model", "running"].includes(state) ? [4, "active"] : [5, "done"];
+    const index = progress?.status === "publishing" || progress?.stage === "publish" ? 3
+      : progress?.evidence_count > 0 || /^browser_|^write_result$|^wrapup$/.test(progress?.last_action || "") ? 2 : 1;
+    return [index, { failed: "failed", queued: "wait" }[progress?.status] || "active"];
+  }
+
+  function renderStepper(labels, [current, how]) {
+    const wrap = element("div", "gd2-visual");
+    const stepper = element("ol", "gd2-stepper");
+    stepper.dataset.steps = String(labels.length);
+    stepper.setAttribute("aria-label", "Tiến trình");
+    labels.forEach((label, index) => {
+      const state = index < current ? "done" : index === current ? how : "pending";
+      const item = element("li", "gd2-step");
+      item.dataset.state = state;
+      if (index === current) item.setAttribute("aria-current", "step");
+      const dot = element("span", "gd2-step-dot", state === "done" ? "✓" : state === "failed" ? "!" : String(index + 1));
+      item.append(dot, element("span", "gd2-step-label", label));
+      stepper.append(item);
+    });
+    const percent = Math.min(100, Math.round((current + (how === "done" ? 0 : .5)) / labels.length * 10) * 10);
+    const track = element("div", "gd2-bar-track");
+    track.setAttribute("role", "progressbar");
+    track.setAttribute("aria-label", "Tiến độ");
+    track.setAttribute("aria-valuemin", "0");
+    track.setAttribute("aria-valuemax", "100");
+    track.setAttribute("aria-valuenow", String(percent));
+    const fill = element("div", "gd2-bar-fill");
+    fill.dataset.state = how;
+    fill.dataset.pct = String(percent);
+    track.append(fill);
+    wrap.append(stepper, track);
+    return wrap;
+  }
+
+  function traceStep(step, stage) {
+    const tool = step.kind === "tool", message = step.kind === "message";
+    const item = element("li", tool ? "step tool" + (step.status === "failed" ? " tool-fail" : step.status === "running" ? " tool-run" : "")
+      : message ? "step msg-step" : "step think");
+    item.dataset.kind = tool ? "tool" : "thinking";
+    const meta = join(tool && step.status === "running" ? "đang chạy…" : "", tool && step.duration_ms ? duration(step.duration_ms) : "",
+      tool && step.exit_code != null ? "exit " + step.exit_code : "", tool ? step.error : "", step.ts ? time(step.ts) : "");
+    item.append(element("span", "kind", tool ? "Công cụ" : message ? "Kết luận" : step.subtype === "reasoning" ? "Suy luận" : "Thinking"),
+      element("span", "lbl", tool ? step.tool || "tool" : message ? "Tổng kết phiên" : "Kế hoạch & suy luận"),
+      element("span", "sub", " " + meta));
+    const part = (name, value, label, options) => {
+      const node = codeBlock(value, label, options);
+      if (node.tagName === "DETAILS") node.dataset.key = stage + "-" + step.seq + "-" + name;
+      else node.classList.add("gd2-step-prose");
+      item.append(node);
+    };
+    if (tool) {
+      if (step.summary) item.append(element("div", "gd2-step-summary", step.summary));
+      if (step.args) part("args", step.args, "Tham số", { collapsed: true });
+      if (step.result) part("result", step.result, "Kết quả", { collapsed: true });
+    } else if (step.text) {
+      part("text", step.text, message ? "Nội dung kết luận" : "Nội dung thinking", { prose: true, collapsed: step.text.length > 700 });
+    }
+    return item;
+  }
+
+  function renderTrace(panel, progress, stage) {
+    const steps = progress.trace_steps;
+    if (!steps.length) return null;
+    const rounds = new Map();
+    for (const step of steps) rounds.set(step.round || 1, [...(rounds.get(step.round || 1) || []), step]);
+    const tools = steps.filter(step => step.kind === "tool").length;
+    const section = element("div", "gd2-trace");
+    const head = element("div", "gd2-trace-head");
+    const filters = element("div", "gd2-trace-filters");
+    head.append(element("strong", "", "Chi tiết các vòng xử lý (" + number(rounds.size) + " vòng · " + number(tools) + " công cụ · "
+      + number(steps.length - tools) + " thinking)"), filters);
+    section.append(head);
+    const apply = (mode, opened) => {
+      panel.dataset.filter = mode;
+      for (const button of filters.children) button.setAttribute("aria-pressed", String(button.dataset.mode === mode));
+      for (const round of section.querySelectorAll(".gd2-round")) {
+        let shown = 0;
+        for (const item of round.querySelectorAll("li[data-kind]")) {
+          item.hidden = mode !== "all" && item.dataset.kind !== mode;
+          if (!item.hidden) shown += 1;
+        }
+        round.hidden = shown === 0;
+        if (opened && mode !== "all" && shown) round.open = true;
+      }
+    };
+    for (const [mode, label, count] of [["all", "Tất cả", steps.length], ["tool", "Công cụ", tools], ["thinking", "Thinking", steps.length - tools]]) {
+      const button = element("button", "chip gd2-filter-chip", label + " (" + number(count) + ")");
+      button.type = "button";
+      button.dataset.mode = mode;
+      button.dataset.key = stage + "-filter-" + mode;
+      button.addEventListener("click", () => apply(mode, true));
+      filters.append(button);
+    }
+    const last = Math.max(...rounds.keys());
+    for (const [index, items] of [...rounds].sort((a, b) => a[0] - b[0])) {
+      const used = items.filter(step => step.kind === "tool");
+      const failed = used.filter(step => step.status === "failed").length;
+      const thinking = items.filter(step => step.kind !== "tool");
+      const round = element("details", "gd2-round");
+      round.dataset.key = stage + "-round-" + index;
+      round.open = rounds.size === 1 || index === last && !["published", "done"].includes(progress.status);
+      const summary = element("summary");
+      summary.append(element("span", "gd2-round-title", "Vòng " + number(index)),
+        element("span", "gd2-round-meta" + (failed ? " has-error" : ""), join(
+          thinking.length ? thinking.every(step => step.kind === "message") ? "Kết luận" : number(thinking.length) + " thinking" : "",
+          used.length ? number(used.length) + " công cụ" : "", failed ? number(failed) + " lỗi" : "")),
+        element("span", "gd2-round-preview", thinking[0]?.summary || join(used[0]?.tool, used[0]?.summary)));
+      const list = element("ol", "steps gd2-round-steps");
+      list.append(...items.map(step => traceStep(step, stage)));
+      round.append(summary, list);
+      section.append(round);
+    }
+    apply(panel.dataset.filter || "all", false);
+    return section;
+  }
+
+  const progressElapsed = progress => {
+    const end = runningStates.has(progress.status) || !progress.finished_at ? Date.now() / 1000 : progress.finished_at;
+    const quiet = Date.now() / 1000 - progress.updated_at;
+    const minutes = Math.max(0, Math.round((end - progress.started_at) / 6) / 10);
+    return join(number(minutes) + " phút", "cập nhật " + time(progress.updated_at),
+      runningStates.has(progress.status) && quiet > 1200 ? "không có tin mới " + number(Math.round(quiet / 60)) + " phút" : "");
+  };
+
+  function progressNodes(panel, stage, progress) {
+    const running = runningStates.has(progress.status);
+    const head = element("div", "gd2-progress-head");
+    const pill = element("span", "gd2-pill");
+    pill.dataset.status = progress.status;
+    if (running) pill.append(element("span", "gd2-pulse-dot"));
+    const work = stage === "gd2" ? "GĐ2" : { repair: "Sửa lỗi CI", live: "Kiểm website thật" }[progress.intent] || "GĐ3";
+    pill.append(work + " · " + (progressWords.get(progress.status) || progress.status));
+    head.append(pill, element("strong", "gd2-current-step", join(
+      progress.turn ? number(progress.turn) + " vòng" : "", progress.tool_calls_count ? number(progress.tool_calls_count) + " công cụ" : "",
+      running ? progress.last_detail || progress.last_action : progress.verdict)));
+    const kv = element("dl", "kv gd2-kv");
+    const elapsed = element("dd", "", progressElapsed(progress));
+    elapsed.dataset.elapsed = stage;
+    const tokens = value => value >= 1e6 ? (value / 1e6).toFixed(2) + "M" : value >= 1e4 ? (value / 1e3).toFixed(1) + "K" : number(value);
+    for (const [name, value] of [["Model", join(progress.provider, progress.model) || "Chưa gán"],
+      ["Ảnh evidence", number(progress.evidence_count) + " ảnh"], ["Thời gian", elapsed],
+      ["Token", tokens(progress.usage.tokens_in) + " → " + tokens(progress.usage.tokens_out)]]) {
+      kv.append(element("dt", "", name), value instanceof Node ? value : element("dd", "", value));
+    }
+    const nodes = [head, kv], waits = progress.status === "queued";
+    if (progress.error || progress.result_summary || waits) {
+      const banner = element("div", "gd2-feedback-banner");
+      banner.dataset.tone = progress.error ? "error"
+        : waits || /không tái hiện|chưa|vẫn còn/i.test(progress.verdict) ? "warn" : "ok";
+      banner.append(element("strong", "", progress.error ? "Lý do dừng" : waits ? "Lý do chờ" : "Kết quả " + work),
+        progress.error || waits ? element("p", "gd2-summary", progress.error ? reasonText(progress.error) : progress.last_detail)
+          : resultSummary(progress.result_summary));
+      nodes.push(banner);
+    }
+    nodes.push(renderTrace(panel, progress, stage));
+    return nodes.filter(Boolean);
+  }
+
+  function paintProgress(panel, data) {
+    const ticket = [deliveryTicket, ...deliveryTickets()].find(item => item?.number === data.number);
+    const key = JSON.stringify([data, ticket?.state, ticket?.reason, ticket?.paused, ticket?.live, deliveryReports.find(r => r.number === data.number)?.state]);
+    for (const node of panel.querySelectorAll("[data-elapsed]")) {
+      if (data[node.dataset.elapsed]) setText(node, progressElapsed(data[node.dataset.elapsed]));
+    }
+    if (panel.progressKey === key) return;
+    panel.progressKey = key;
+    const opened = new Map([...panel.querySelectorAll("details[data-key]")].map(node => [node.dataset.key, node.open]));
+    const active = document.activeElement;
+    const focused = panel.contains(active) ? active.dataset.key || active.closest("details[data-key]")?.dataset.key : null;
+    const fixing = data.gd3 || ["queued", "executing", "execution-failed", "review-ready"].includes(data.state);
+    const nodes = [element("h3", "", "Tiến trình"),
+      fixing ? renderStepper(agentPhases, agentStep(data.gd3, data.state, ticket))
+        : renderStepper(analysisPhases, analysisStep(data.gd2, data.state, deliveryReports.find(r => r.number === data.number)?.idle))];
+    if (data.gd3) nodes.push(...progressNodes(panel, "gd3", data.gd3));
+    else if (fixing) nodes.push(element("p", "agent-note", "Agent sẽ bắt đầu khi có lượt trống."));
+    if (data.gd2 && fixing) {
+      const earlier = element("details", "gd2-earlier");
+      earlier.dataset.key = "gd2-all";
+      earlier.append(element("summary", "", "Phiên phân tích GĐ2"), ...progressNodes(panel, "gd2", data.gd2));
+      nodes.push(earlier);
+    } else if (data.gd2) nodes.push(...progressNodes(panel, "gd2", data.gd2));
+    panel.replaceChildren(...nodes);
+    for (const node of panel.querySelectorAll("details[data-key]")) {
+      if (opened.has(node.dataset.key)) node.open = opened.get(node.dataset.key);
+    }
+    if (focused) {
+      const target = panel.querySelector('[data-key="' + CSS.escape(focused) + '"]');
+      (target?.tagName === "DETAILS" ? target.querySelector("summary") : target)?.focus({ preventScroll: true });
+    }
+  }
+
+  function progressPanel() {
+    const panel = element("section", "agent-block gd2-panel");
+    panel.setAttribute("aria-label", "Tiến trình của Agent");
+    panel.hidden = true;
+    return panel;
+  }
+  // One for the report page, one for the PR and reply pages.
+  const agentProgress = progressPanel(), deliveryProgress = progressPanel();
+  let progressTimer;
+  let progressRequest = 0;
+
+  function showProgress(panel, issue, followed) {
+    if (panel.dataset.issue !== String(issue)) {
+      panel.dataset.issue = String(issue);
+      panel.progressKey = "";
+      panel.replaceChildren(element("p", "agent-note", "Đang tải tiến trình…"));
+    }
+    panel.hidden = !followed;
+    return panel;
+  }
+
+  async function pollProgress() {
+    clearTimeout(progressTimer);
+    const id = ++progressRequest;
+    const panel = delivery && deliveryInDetail() ? deliveryProgress : agentProgress;
+    const issue = panel.dataset.issue;
+    if (!active || view !== "agents" || document.hidden || panel.hidden || !panel.isConnected) return;
+    let wait = 5000;
+    try {
+      const response = await request("/api/agent-reports/" + issue + "/progress");
+      if (id !== progressRequest || !response) return;
+      if (!response.ok) throw new Error();
+      const data = await response.json();
+      if (id !== progressRequest || panel.dataset.issue !== issue) return;
+      paintProgress(panel, data);
+      wait = [data.gd2, data.gd3].some(item => runningStates.has(item?.status)) ? 2000 : 0;
+      // The report moved on: load it now, unless a password is being typed.
+      if (panel === agentProgress && agentItem?.number === data.number && agentItem.state !== data.state && !agentTyping()) {
+        void refreshAgentReports();
+        return;
+      }
+    } catch {
+      // The next round reads it again; the page keeps what it last knew.
+    }
+    if (id === progressRequest && wait) progressTimer = setTimeout(pollProgress, wait);
+  }
+
+  function jobImages(item, names) {
+    const grid = element("div", "agent-shots");
+    for (const [name, title] of names) {
+      const figure = element("figure"), link = element("a"), image = element("img");
+      image.alt = title;
+      image.src = "/api/agent-reports/" + item.number + "/" + name + ".png";
+      image.addEventListener("error", () => link.replaceWith(element("p", "agent-error", "Không tải được ảnh.")), { once: true });
+      link.href = image.src;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      link.append(image);
+      figure.append(link, element("figcaption", "agent-note", title));
+      grid.append(figure);
+    }
+    return grid;
+  }
+
+  /** What the Agent did, in its own words, with the pictures and the checks the system ran. */
+  function agentWork(item) {
+    const work = item.agent;
+    const nodes = [];
+    for (const [title, value] of [["Nguyên nhân", work.cause], ["Đã sửa", work.change]]) {
+      if (value) nodes.push(element("h3", "", title), element("p", "", value));
+    }
+    const shots = [["before", "Trước khi sửa"], ["after", "Sau khi sửa"]].filter(([name]) => work.images.includes(name));
+    if (shots.length) nodes.push(element("h3", "", "Ảnh cùng một tình huống" + (work.page ? " · " + work.page : "")), jobImages(item, shots));
+    if (work.steps.length) {
+      const steps = element("ol", "agent-steps");
+      steps.append(...work.steps.map(step => element("li", "", step)));
+      nodes.push(element("h3", "", "Các bước tái hiện"), steps);
+    }
+    if (work.checks.length) {
+      nodes.push(element("h3", "", "Kiểm thử hệ thống đã chạy"),
+        checkList(work.checks.map(check => [check.ok ? "pass" : "fail", check.name, number(check.seconds) + " giây"])));
+    }
+    if (item.live) {
+      const words = { fixed: "Agent đã mở lại website thật: lỗi đã hết.", still: "Agent mở lại website thật: lỗi vẫn còn.",
+        unsure: "Agent mở lại website thật nhưng chưa đủ căn cứ kết luận." };
+      nodes.push(element("h3", "", "Website thật sau triển khai"), element("p", item.live.verdict === "fixed" ? "agent-ok" : "agent-note",
+        words[item.live.verdict] || (item.live.state === "running" ? "Agent đang mở lại website thật." : "Không kiểm được website thật. " + reasonText(item.live.code))));
+      if (item.live.note) nodes.push(element("p", "", item.live.note));
+      if (item.live.image) nodes.push(jobImages(item, [["live", "Website thật"]]));
+    }
+    return nodes;
+  }
+
   function agentDecision(item) {
     const canApprove = item.actions.includes("approve");
-    const block = agentBlock((canApprove ? "Duyệt đề xuất #" : "Cập nhật đề xuất #") + item.number, []);
+    const carries = canApprove && agentCarries(item);
+    const onlyAnswer = !item.actions.length;
+    const actions = item.answerable ? [...item.actions, "answer"] : item.actions;
+    const block = agentBlock((canApprove ? "Duyệt đề xuất #" : onlyAnswer ? "Trả lời GĐ2 #" : "Cập nhật đề xuất #") + item.number, []);
     block.classList.add("agent-approval");
-    block.append(element("p", "agent-note", canApprove
+    block.append(element("p", "agent-note", onlyAnswer
+      ? "Câu trả lời vào thẳng hồ sơ của Agent, không gửi lên Telegram. GĐ2 chạy lại sau khoảng một phút, rồi đề xuất mới chờ bạn duyệt."
+      : carries && item.native
+      ? "Bạn cho phép một lần: Agent tái hiện lại lỗi, sửa các tệp đã nêu, chụp ảnh trước và sau, chạy kiểm thử rồi tạo PR vào main; "
+        + "nếu CI lỗi thì sửa tiếp tối đa 2 lượt. Bạn merge PR. Khi triển khai xong, Agent mở lại website thật để xác nhận, "
+        + "rồi hệ thống tự trả lời tin gốc trên Telegram. Bạn xem và sửa được câu này trước đó."
+      : carries
+      ? "Bạn cho phép một lần: Agent sửa các tệp đã nêu, commit và tạo PR vào main; nếu CI lỗi thì sửa tiếp tối đa 2 lượt. "
+        + "Bạn merge PR. Khi GitHub Actions triển khai xong, hệ thống tự trả lời tin gốc trên Telegram bằng câu Agent soạn. "
+        + "Bạn xem và sửa được câu này trước đó."
+      : canApprove
       ? "Agent chỉ sửa các tệp đã nêu trên bản sao riêng và kiểm tra bản vá. Website và GitHub giữ nguyên."
       : "Cần phân tích lại trước khi duyệt. Agent sẽ dừng ở đề xuất mới."));
+    let answer = null;
+    if (item.answerable) {
+      const title = element("label", "", onlyAnswer ? "Câu trả lời hoặc chỉ dẫn của bạn" : "Muốn chỉnh? Ghi chỉ dẫn để GĐ2 phân tích lại (không bắt buộc)");
+      answer = element("textarea");
+      answer.id = title.htmlFor = "agent-answer";
+      answer.rows = onlyAnswer ? 5 : 3;
+      answer.maxLength = 2000;
+      answer.placeholder = onlyAnswer ? "Ví dụ: Duyệt mẫu hiện tại cho cả 27 sản phẩm. Design giao ảnh tách nền." : "Ví dụ: Giữ nguyên tiêu đề, chỉ đổi màu nút.";
+      answer.value = agentNotes.get(item.number) || "";
+      answer.addEventListener("input", () => agentNotes.set(item.number, answer.value));
+      const ready = [...(item.plan?.options || []), ...(!onlyAnswer ? [] : item.gd2_state === "failed"
+        ? ["Phân tích lại theo các chỉ dẫn trước của tôi."]
+        : ["Làm trước phần đã đủ thông tin, phần còn thiếu để sau.", "Tự chọn phương án hợp lý nhất, ghi rõ giả định, rồi đề xuất để tôi duyệt."])];
+      if (ready.length) {
+        const picks = element("div", "agent-picks");
+        picks.setAttribute("role", "group");
+        picks.setAttribute("aria-label", "Câu trả lời có sẵn");
+        for (const choice of ready) {
+          const pick = element("button", "action-btn", choice);
+          pick.type = "button";
+          pick.addEventListener("click", () => {
+            const now = answer.value.trim();
+            if (!now.split("\n").includes(choice)) answer.value = (now ? now + "\n" : "") + choice;
+            agentNotes.set(item.number, answer.value);
+            answer.focus();
+          });
+          picks.append(pick);
+        }
+        block.append(element("p", "agent-note", "Bấm để chọn, sửa lại được trong ô bên dưới:"), picks);
+      }
+      block.append(title, answer);
+    }
     const label = element("label", "", "Mật khẩu Admin");
     const password = element("input");
     password.id = "agent-confirm";
@@ -4601,15 +6259,24 @@
     block.append(label, password, controls, status);
     let pending = false;
     const buttons = [];
-    for (const action of item.actions) {
+    for (const action of actions) {
       if (!decisionLabels.has(action)) continue;
       const button = element("button", "action-btn", decisionLabels.get(action));
       button.type = "button";
-      if (action !== "reject") button.classList.add("agent-primary");
+      if (action === "answer" ? onlyAnswer : action !== "reject") button.classList.add("agent-primary");
       buttons.push(button);
       controls.append(button);
       button.addEventListener("click", async () => {
-        if (pending || !block.isConnected || item.number !== agentNumber || !password.reportValidity()) return;
+        if (pending || !block.isConnected || item.number !== agentNumber) return;
+        const note = answer?.value.trim() || "";
+        if (action === "answer" ? !note : note) {
+          status.className = "agent-error";
+          setStatus(status, action === "answer" ? "Hãy ghi câu trả lời trước khi gửi."
+            : "Bạn đang có chỉ dẫn chưa gửi. Bấm Gửi cho GĐ2, hoặc xóa chỉ dẫn rồi bấm lại.");
+          answer.focus();
+          return;
+        }
+        if (!password.reportValidity()) return;
         pending = true;
         buttons.forEach(b => { b.disabled = true; });
         password.disabled = true;
@@ -4618,14 +6285,18 @@
         try {
           const response = request("/api/agent-reports/" + item.number + "/decision", {
             method: "POST", headers: { "Content-Type": "application/json", "X-CSRF-Token": item.csrf_token },
-            body: JSON.stringify({ action, revision: item.revision, confirm_password: password.value })
+            body: JSON.stringify({ action, revision: item.revision, confirm_password: password.value,
+              ...(action === "answer" ? { note } : {}), ...(carries && action === "approve" ? { delivery: true } : {}) })
           });
           password.value = "";
           const result = await response;
           if (!result || !block.isConnected) return;
           const reply = await result.json();
           if (reply.accepted === true && result.ok || result.status === 409) {
-            setStatus(status, result.ok ? "Đã ghi nhận quyết định." : "Báo cáo đã thay đổi. Đang tải lại…");
+            setStatus(status, result.ok ? (reply.delivery === false
+              ? "Đã ghi nhận quyết định. GĐ3 chưa nhận được quyền, bạn sẽ cần duyệt bản vá." : "Đã ghi nhận quyết định.") : "Báo cáo đã thay đổi. Đang tải lại…");
+            if (result.ok) agentNotes.delete(item.number);
+            answer?.blur();
             agentDetailKey = "";
             await refreshAgentReports();
             return;
@@ -4666,17 +6337,18 @@
         edit: "Agent chưa tạo được thay đổi hợp lệ trong phạm vi đã duyệt.",
         check: "Bản vá chưa vượt qua kiểm tra. Không có tệp để tải.",
         interrupted: "Lượt thực thi bị gián đoạn. Agent không tự chạy lại."
-      })[item.reason] || "Không thực thi được đề xuất."]
+      })[item.reason] || agentReasons.get(item.reason) || "Không thực thi được đề xuất."]
     ]);
     const ready = item.state === "review-ready";
     if (!ready && !notes.has(item.state)) return null;
-    const block = agentBlock(ready ? "Bản sửa chờ kiểm tra" : "Kết quả xử lý", []);
+    const block = agentBlock(ready ? item.agent ? "Bản sửa của Agent" : "Bản sửa chờ kiểm tra" : "Kết quả xử lý", []);
     if (item.decided_at) {
       const when = new Date(item.decided_at * 1000).toLocaleString("vi-VN");
       const verb = item.state === "rejected" ? "Đã từ chối" : item.state === "refreshing" ? "Đã yêu cầu" : "Đã duyệt";
       block.append(element("p", "agent-note", verb + " lúc " + when + " · main @ " + item.main.slice(0, 8)));
     }
     if (ready) {
+      if (item.agent) block.append(...agentWork(item), element("h3", "", "Thay đổi"));
       block.append(element("p", "agent-ok", "Bản vá đã áp dụng đúng trên bản sao riêng (" + item.changed.length + " tệp)."));
       const diff = element("pre", "agent-diff", item.patch);
       diff.tabIndex = 0;
@@ -4684,10 +6356,11 @@
       const download = element("a", "", "Tải bản vá");
       download.href = "/api/agent-reports/" + item.number + "/changes.patch";
       download.download = "microbig-" + item.number + ".patch";
-      block.append(diff, download, element("p", "agent-note",
+      block.append(diff, download, element("p", "agent-note", item.agent ? "Website đã được chạy thử trên bản sao riêng với bản sửa này." :
         "Chưa chạy thử website, đẩy mã hay triển khai. Hãy kiểm tra thay đổi trước khi sử dụng."));
     } else {
       block.append(element("p", "", notes.get(item.state)));
+      if (item.note && item.state === "execution-failed") block.append(element("p", "agent-quote", item.note));
     }
     return block;
   }
@@ -4699,6 +6372,7 @@
     ["waiting-gd2", "Đợi GĐ2"], ["running", "Đang phân tích"], ["retry", "Đợi thử lại"],
     ["awaiting-approval", "Chờ duyệt"], ["closed", "Ticket đã đóng"], ["held", "Cần kiểm tra"],
     ["waiting-model", "Chờ chọn model"], ["model-blocked", "Cần chọn lại model"],
+    ["gd2-unclear", "GĐ2 cần thêm thông tin"],
     ["needs-human", "Cần bổ sung"], ["invalid", "Không đọc được báo cáo"]
   ]);
   let agentNumber = null;
@@ -4706,9 +6380,12 @@
   let agentTimer;
   let agentListKey = "";
   let agentDetailKey = "";
+  let agentItem = null;
 
   function stopAgentReports() {
     clearTimeout(agentTimer);
+    clearTimeout(progressTimer);
+    progressRequest++;
     agentRequest++;
     agentDashboard.hidden = true;
     agentDashboard.classList.remove("show-agent");
@@ -4717,26 +6394,52 @@
     agentList.replaceChildren();
     agentDetailKey = agentListKey = "";
     setText($("agent-status"), "");
+    closeDelivery();
   }
 
-  function reportState(value) {
-    const tone = ["invalid", "held", "execution-failed", "stale"].includes(value) ? "agent-error"
+  function reportState(value, item) {
+    // The new loop has proved its own fix; what is left happens on the pull request.
+    if (value === "review-ready" && item?.native) return element("span", "agent-ok", "Đã sửa xong");
+    if (value === "waiting-gd2" && item?.gd2_state === "failed") return element("span", "agent-error", "GĐ2 đã dừng");
+    if (value === "waiting-gd2" && item?.gd2_state === "quota") return element("span", "agent-wait", "Chờ hạn mức Codex");
+    if (item?.idle) return element("span", "agent-wait", "Chưa cần sửa mã");
+    const tone = ["invalid", "held", "execution-failed", "stale", "gd2-unclear"].includes(value) ? "agent-error"
       : value === "review-ready" ? "agent-ok" : "agent-wait";
     return element("span", tone, agentLabels.get(value) || "Chưa xác định");
   }
 
+  // With GĐ3 on, the same list is grouped by who holds the work; otherwise it is unchanged.
+  function reportGroups(items) {
+    const tickets = new Map(deliveryTickets().map(ticket => [ticket.number, ticket]));
+    if (!tickets.size) return null;
+    const groups = [["Cần bạn làm ở khu này", []], ["Ticket GĐ3 khác", []], ["Báo cáo Agent ngoài GĐ3", []]];
+    for (const item of items) {
+      const ticket = tickets.get(item.number);
+      const index = !ticket ? 2 : actionable(ticket) && stateInfo(ticket).area === "ticket" ? 0 : 1;
+      groups[index][1].push(item);
+    }
+    return groups.filter(group => group[1].length);
+  }
+
   function renderReports(items) {
-    const key = JSON.stringify(items);
+    const groups = reportGroups(items);
+    const key = JSON.stringify(groups ? [items, groups.map(g => [g[0], g[1].map(item => item.number)])] : items);
     if (agentListKey !== key) {
       agentListKey = key;
       const selected = agentList.contains(document.activeElement) ? document.activeElement.dataset.issue : null;
       agentList.replaceChildren();
-      for (const item of items) {
+      const headings = new Map((groups || []).map(([title, rows]) => [rows[0].number, title + " (" + rows.length + ")"]));
+      for (const item of groups ? groups.flatMap(group => group[1]) : items) {
+        if (headings.has(item.number)) {
+          const heading = element("li", "delivery-group");
+          heading.append(element("h3", "", headings.get(item.number)));
+          agentList.append(heading);
+        }
         const button = element("button");
         button.type = "button";
         button.dataset.issue = String(item.number);
         const top = element("span", "agent-line");
-        top.append(element("b", "", "#" + item.number), reportState(item.state));
+        top.append(element("b", "", "#" + item.number), reportState(item.state, item));
         button.append(top);
         if (item.title) button.append(element("strong", "", item.title));
         if (item.seen) button.append(element("span", "agent-note", new Date(item.seen * 1000).toLocaleString("vi-VN")));
@@ -4751,15 +6454,48 @@
     }
   }
 
+  // The Agent writes Markdown. It is drawn with DOM nodes only, never as HTML.
+  function richText(tag, className, text) {
+    const node = element(tag, className);
+    appendInlineMarkdown(node, String(text));
+    return node;
+  }
+
+  function richLines(lines, ordered = false) {
+    if (lines.length < 2) return lines.map(line => richText("p", "", line));
+    const list = element(ordered ? "ol" : "ul", "rich-list");
+    list.append(...lines.map(line => richText("li", "", line)));
+    return [list];
+  }
+
+  /** "- **Trang:** …" lines become labelled rows, the conclusion first. */
+  function resultSummary(text) {
+    const box = element("dl", "gd2-result");
+    const rows = String(text).split("\n").map(line => line.trim()).filter(Boolean).map(line => {
+      const found = /^(?:[-*•]\s+)?\*\*([^*:]{1,40})(?::\*\*|\*\*\s*:)\s*(.+)$/.exec(line);
+      return found ? [found[1].trim().replace(/^Kết luận ngắn$/i, "Kết luận"), found[2]] : ["", line.replace(/^[-*•]\s+/, "")];
+    });
+    rows.sort((a, b) => (b[0] === "Kết luận") - (a[0] === "Kết luận"));
+    for (const [label, value] of rows) {
+      const row = element("div");
+      if (label) row.append(element("dt", "", label));
+      row.append(richText("dd", "", value));
+      box.append(row);
+    }
+    return box;
+  }
+
   function agentBlock(title, lines) {
     const block = element("section", "agent-block");
     block.append(element("h3", "", title));
-    for (const line of lines) block.append(element("p", "", line));
+    for (const line of lines) block.append(richText("p", "", line));
     return block;
   }
 
   function renderAgentReport(item) {
-    const key = JSON.stringify(item);
+    // What the approval covers is part of the page: it changes when GĐ3 loads or its switches move.
+    const key = JSON.stringify([item, Boolean(item.actions?.includes("approve")) && agentCarries(item)]);
+    agentItem = item;
     if (agentDetailKey === key) return;
     const top = element("div", "agent-line");
     const heading = element("h2", "", "#" + item.number + (item.title ? " · " + item.title : ""));
@@ -4777,10 +6513,10 @@
       meta.push(item.model, item.effort);
     }
     const ready = Boolean(item.gd2_sha);
-    const stage = item.state === "waiting-gd2" ? "Đang đợi" : item.gd2_state === "skipped" ? "Đã bỏ qua"
-      : item.gd2_state === "failed" ? "Gặp lỗi" : ready ? "Đã phân tích" : "Chưa có kết quả";
+    const stage = item.gd2_state === "failed" ? "Gặp lỗi" : item.state === "waiting-gd2" ? "Đang đợi" : item.gd2_state === "skipped" ? "Đã bỏ qua"
+      : ready ? "Đã phân tích" : "Chưa có kết quả";
     const flow = element("div", "agent-step");
-    const status = reportState(item.state);
+    const status = reportState(item.state, item);
     flow.append(element("strong", "agent-ok", "GĐ1 · Đã tạo ticket"),
       element("strong", ready ? "agent-ok" : "", "GĐ2 · " + stage),
       element("strong", status.className, "Agent · " + status.textContent));
@@ -4789,20 +6525,23 @@
     content.append(left);
     const plan = item.plan;
     if (plan) {
-      const summary = agentBlock("Đề xuất xử lý", [plan.summary, ...plan.proposed]);
+      const summary = agentBlock("Đề xuất xử lý", [plan.summary]);
+      summary.append(...richLines(plan.proposed, true));
       if (ready && item.gd2_sha !== item.main) {
         summary.append(element("p", "agent-note", "GĐ2 dùng bản " + item.gd2_sha.slice(0, 8) + ". Agent đã đối chiếu lại trên main."));
       }
-      summary.append(element("h3", "", "Tệp liên quan"));
+      if (plan.findings.length) summary.append(element("h3", "", "Tệp liên quan"));
       for (const finding of plan.findings) {
-        summary.append(element("p", "", finding.path), element("p", "agent-note", finding.observation));
+        summary.append(richText("p", "", "`" + finding.path + "`"), richText("p", "agent-note", finding.observation));
       }
       if (plan.questions.length) summary.append(element("h3", "", "Cần xác nhận"),
-        ...plan.questions.map(question => element("p", "", question)));
+        ...richLines(plan.questions));
       left.append(summary);
     } else {
       const notes = new Map([
-        ["waiting-gd2", "Chờ kết quả GĐ2 tối đa 5 phút trước khi phân tích trên main."],
+        ["waiting-gd2", item.gd2_state === "failed" ? "GĐ2 đã dừng và không tự chạy lại. Ghi chỉ dẫn bên dưới để GĐ2 làm lại."
+          : item.gd2_state === "quota" ? "Codex hết hạn mức nên GĐ2 chưa phân tích được ticket này." : item.native ? "Chờ GĐ2 tái hiện lỗi và ghi đề xuất vào ticket."
+          : "Chờ kết quả GĐ2 tối đa 5 phút trước khi phân tích trên main."],
         ["running", "Agent đang kiểm tra ticket và mã nguồn."],
         ["retry", "Hệ thống sẽ thử lại khi có thể."], ["held", "Đã tạm dừng sau nhiều lần thử. Cần kiểm tra nhật ký dịch vụ."],
         ["waiting-model", "Kiểm tra model Microbig trong Key & cấu hình. Agent sẽ tiếp tục khi cả hai lựa chọn khả dụng."],
@@ -4813,9 +6552,10 @@
     }
     const execution = executionResult(item);
     if (execution) left.append(execution);
-    if (item.actions?.length && item.csrf_token) left.append(agentDecision(item));
+    if ((item.actions?.length || item.answerable) && item.csrf_token) left.append(agentDecision(item));
     const attempt = item.attempts > 1 ? " · lần " + item.attempts : "";
     const log = agentBlock("Nhật ký gọi công cụ" + attempt, []);
+    log.hidden = Boolean(item.native) && !item.tools.length;
     if (!item.tools.length) log.append(element("p", "agent-note", "Chưa có lần gọi công cụ nào."));
     for (const [index, call] of item.tools.entries()) {
       if (index === item.analysis_calls) log.append(element("h3", "", "Thực thi"));
@@ -4830,7 +6570,9 @@
     }
     left.append(log);
     if (plan) {
-      left.append(agentBlock("Cách kiểm thử", plan.checks));
+      const checks = agentBlock("Cách kiểm thử", []);
+      checks.append(...richLines(plan.checks));
+      left.append(checks);
       if (plan.ui) {
         const block = agentBlock("Phác thảo giao diện", []);
         const image = element("img");
@@ -4845,7 +6587,8 @@
         content.append(block);
       }
     }
-    agentBody.replaceChildren(top, element("p", "agent-note", meta.filter(Boolean).join(" · ")), flow, content);
+    agentBody.replaceChildren(top, element("p", "agent-note", meta.filter(Boolean).join(" · ")), flow,
+      showProgress(agentProgress, item.number, item.progress), content);
     agentDetailKey = key;
   }
 
@@ -4862,6 +6605,7 @@
       const { items, configured } = await result.json();
       if (!fresh()) return;
       if (!items.some(item => item.number === agentNumber)) agentNumber = items[0]?.number ?? null;
+      deliveryReports = items;
       renderReports(items);
       setText(status, items.length ? "" : configured ? "Chưa có ticket mới." : "Chưa bật báo cáo cho Microbig.");
       if (!agentNumber) {
@@ -4881,6 +6625,7 @@
       agentBody.replaceChildren(element("p", "agent-error", message));
       agentDetailKey = "";
     } finally {
+      if (fresh()) void refreshDelivery().finally(pollProgress);
       if (fresh() && !document.hidden) agentTimer = setTimeout(refreshAgentReports, 15000);
     }
   }
@@ -4901,16 +6646,1539 @@
     const input = $("agent-confirm");
     if (input) input.value = "";
     agentDashboard.classList.remove("show-agent");
-    agentList.querySelector('[aria-current="true"]')?.focus();
+    (agentList.hidden ? deliveryList : agentList).querySelector('[aria-current="true"]')?.focus();
+  });
+
+  // --- GĐ3 Microbig -------------------------------------------------------------
+  // The server decides what is allowed; this block shows it, locks what cannot be
+  // used right now and asks for the Admin password before every command.
+  const deliveryBar = $("delivery-bar");
+  const deliveryNotice = $("delivery-notice");
+  const deliveryView = $("delivery-view");
+  const deliveryCard = $("delivery-card");
+  const deliveryDetail = $("delivery-detail");
+  const deliveryList = $("delivery-list");
+  const deliveryDialog = $("delivery-confirm");
+  const deliveryPassword = $("delivery-confirm-password");
+  const deliverySelect = $("delivery-area");
+  const deliveryAreas = [["overview", "Tổng quan"], ["ticket", "Xử lý ticket"], ["pr", "PR & triển khai"],
+    ["reply", "Phản hồi Telegram"], ["config", "Cấu hình & lịch sử"]];
+  const deliverySteps = ["GĐ1", "GĐ2", "Đề xuất", "Bản vá", "PR & CI", "Triển khai", "Phản hồi"];
+  // state: [area, who holds the work, label, tone]
+  const deliveryStates = new Map([
+    ["tracking", ["ticket", "sys", "Đang chờ hệ thống", "run"]],
+    ["patch_pending", ["ticket", "owner", "Chờ duyệt bản vá", "need"]],
+    ["pr_pending", ["pr", "owner", "Chưa có PR", "need"]],
+    ["pr_creating", ["pr", "sys", "Đang tạo PR", "run"]],
+    ["pr_unknown", ["pr", "owner", "Tạo PR chưa rõ kết quả", "danger"]],
+    ["ci_wait", ["pr", "sys", "Đang chờ CI", "run"]],
+    ["pr_blocked", ["pr", "owner", "PR bị chặn", "danger"]],
+    ["approval_void", ["pr", "owner", "Phê duyệt đã hủy", "danger"]],
+    ["merge_wait", ["pr", "owner", "Chờ merge thủ công", "need"]],
+    ["merge_queued", ["pr", "sys", "Xếp hàng tự merge", "run"]],
+    ["merging", ["pr", "sys", "Đang merge", "run"]],
+    ["merge_unknown", ["pr", "owner", "Đã gọi merge, chưa có biên nhận", "danger"]],
+    ["merge_hold", ["pr", "owner", "Giữ: merge chưa được xác nhận", "danger"]],
+    ["deploy_wait", ["pr", "sys", "Đang chờ triển khai", "run"]],
+    ["deploy_unverified", ["pr", "owner", "Chưa xác minh triển khai", "danger"]],
+    ["content_wait", ["reply", "sys", "Chờ đủ nội dung", "run"]],
+    ["reply_wait", ["reply", "owner", "Chờ duyệt phản hồi", "need"]],
+    ["reply_queued", ["reply", "sys", "Đang xếp hàng gửi", "run"]],
+    ["reply_held", ["reply", "owner", "Giữ: chưa xác minh tin gốc", "danger"]],
+    ["reply_unknown", ["reply", "owner", "Gửi chưa rõ kết quả", "danger"]],
+    ["reply_hold_final", ["reply", "owner", "Giữ: không thấy tin", "danger"]],
+    ["replied", ["reply", "done", "Đã gửi phản hồi", "ok"]],
+    ["self_replied", ["reply", "done", "Đã tự trả lời", "ok"]],
+    ["skipped", ["reply", "done", "Đã bỏ qua phản hồi", "idle"]],
+    ["rejected", ["ticket", "done", "Đã từ chối bản vá", "idle"]]
+  ]);
+  // state: title, text, primary, secondary, other actions (Product 5.4)
+  const deliveryNext = new Map([
+    ["tracking", ["Đang chờ Agent", "Agent sửa mã sau khi bạn cho phép, rồi hệ thống tự tạo PR.", null, [], ["stop_ticket"]]],
+    ["patch_pending", ["Xem thay đổi rồi duyệt bản vá",
+      "Ticket này chưa có quyền chạy tự động nên bạn duyệt riêng bản vá. Bản vá mới được kiểm áp bằng Git, website chưa chạy thử.",
+      "approve_patch", ["rework", "reject_patch"], []]],
+    ["pr_pending", ["Tạo PR vào main, hoặc liên kết PR phù hợp",
+      "Bản vá đã duyệt. PR có sẵn chỉ được liên kết sau khi kiểm đúng repo, nhánh main và phạm vi bản sửa.",
+      "create_pr", ["link_pr"], []]],
+    ["pr_creating", ["Đang tạo PR", "Yêu cầu đã gửi GitHub. Chờ biên nhận.", null, [], []]],
+    ["pr_unknown", ["Chưa biết PR đã được tạo hay chưa", "Không gọi lại. Đọc lại bằng chứng rồi đối soát.",
+      "recheck", ["reconcile"], ["link_pr"]]],
+    ["ci_wait", ["Đang chờ kiểm tra của PR", "Chỉ merge khi CI đạt đúng head và base.", null, ["recheck"],
+      ["stop_ticket", "link_pr"]]],
+    ["pr_blocked", ["Gỡ các điểm chặn trên PR", "Hệ thống không merge khi còn điểm chặn dưới đây.",
+      "recheck", ["rework"], ["stop_ticket", "link_pr"]]],
+    ["approval_void", ["PR đổi sau khi bạn duyệt. Xem lại thay đổi mới",
+      "Phê duyệt cũ hết hiệu lực vì head hoặc base đã đổi.", "approve_head", ["rework"], ["link_pr"]]],
+    ["merge_wait", ["CI đạt. Bạn quyết định merge",
+      "Merge tại đây hoặc trên GitHub, hệ thống đều kiểm lại triển khai. Xem câu trả lời ở khu Phản hồi Telegram trước khi merge.",
+      "merge", ["open_pr"], ["stop_ticket", "link_pr"]]],
+    ["merge_queued", ["Agent sẽ merge khi đến lượt", "Đã ủy quyền tự merge. Yêu cầu chưa rời máy.", null,
+      ["stop_ticket"], ["link_pr"]]],
+    ["merging", ["Đang merge", "Yêu cầu đã rời máy. Không gọi lại, chỉ đọc kết quả và đối soát.", "recheck",
+      ["reconcile"], []]],
+    ["merge_unknown", ["Yêu cầu merge đã rời máy", "Không gọi lại. Chỉ đọc kết quả và đối soát.", "recheck",
+      ["reconcile"], []]],
+    ["merge_hold", ["Giữ ticket sau đối soát merge", "Không tự merge lại. Đọc lại bằng chứng trước khi tiếp tục.",
+      "recheck", [], ["stop_ticket"]]],
+    ["deploy_wait", ["Đang chờ triển khai", "Cần đủ 5 bằng chứng mới tính là đã triển khai.", null, ["recheck"],
+      ["stop_ticket", "link_pr"]]],
+    ["deploy_unverified", ["Chưa xác minh được triển khai",
+      "Chưa được báo người phản ánh. Đối soát không chuyển ticket thành đã triển khai.", "recheck", ["reconcile"], []]],
+    ["content_wait", ["Đang chờ đủ toàn bộ nội dung", "Chỉ soạn gửi phản hồi khi mọi nội dung đã triển khai.", null,
+      ["stop_ticket"], ["link_pr"]]],
+    ["reply_wait", ["Đã xác minh triển khai. Duyệt nội dung trả lời", "Một phản hồi duy nhất, gửi vào đúng tin gốc.",
+      "approve_send", ["edit_draft", "skip"], ["self_replied", "stop_ticket", "link_pr"]]],
+    ["reply_queued", ["Phản hồi đang xếp hàng", "Yêu cầu chưa rời máy. Sửa nháp sẽ chuyển về duyệt tay.", null,
+      ["edit_draft", "stop_ticket"], []]],
+    ["reply_held", ["Giữ phản hồi vì chưa xác minh được tin gốc",
+      "Không gửi khi tin bị xóa, đổi nhóm, mất quyền hoặc xác minh thất bại.", "verify_source",
+      ["self_replied", "skip"], []]],
+    ["reply_unknown", ["Chưa biết tin đã tới Telegram hay chưa",
+      "Hệ thống không tự gửi lại. Bạn kiểm tra nhóm rồi ghi kết quả đối soát.", "reconcile", [], []]],
+    ["reply_hold_final", ["Không thấy tin. Hệ thống vẫn không gửi lại",
+      "Bạn tự trả lời rồi đánh dấu kèm mã tin, hoặc bỏ qua.", "self_replied", ["skip"], []]],
+    ["replied", ["Hoàn tất", "Đã gửi một phản hồi vào tin gốc và lưu biên nhận. Không gửi thêm.", null, [], []]],
+    ["self_replied", ["Hoàn tất", "Bạn đã tự trả lời. Hệ thống không gửi thêm.", null, [], []]],
+    ["skipped", ["Đã bỏ qua phản hồi", "Không gửi tin cho ticket này. Lịch sử được giữ.", null, [], []]],
+    ["rejected", ["Đã từ chối bản vá", "Không tạo PR. Lịch sử được giữ.", null, [], []]]
+  ]);
+  const deliveryLabels = new Map([
+    ["approve_patch", "Duyệt bản vá"], ["rework", "Yêu cầu làm lại"], ["reject_patch", "Từ chối"],
+    ["create_pr", "Tạo PR"], ["link_pr", "Liên kết PR có sẵn"], ["recheck", "Đọc lại bằng chứng"],
+    ["reconcile", "Ghi đối soát"], ["approve_head", "Duyệt lại head mới"], ["merge", "Merge vào main"],
+    ["approve_send", "Duyệt và gửi"], ["edit_draft", "Sửa nháp"], ["skip", "Bỏ qua"],
+    ["self_replied", "Đã tự trả lời…"], ["verify_source", "Kiểm tra lại tin gốc"], ["stop_ticket", "Dừng ticket này"],
+    ["resume_ticket", "Tiếp tục ticket"], ["open_pr", "Mở PR trên GitHub"]
+  ]);
+  const deliveryPassive = new Set(["recheck", "reconcile"]);
+  // Before the reply stage the next-action card sits in another area, so the draft card offers editing.
+  const deliveryEditElsewhere = new Set(["pr_pending", "pr_unknown", "ci_wait", "pr_blocked", "approval_void",
+    "merge_wait", "merge_queued", "merging", "merge_unknown", "merge_hold", "deploy_wait", "content_wait"]);
+  const deliverySwitches = [
+    ["enabled", "Bật GĐ3 cho Microbig", "Chỉ nhận ticket mới sau thời điểm bật. Tắt sẽ tắt luôn ba mục dưới và thu hồi ủy quyền đang chờ."],
+    ["auto_merge", "Tự merge cho ticket mới", "Agent merge khi đủ điều kiện. Tắt sẽ thu hồi ngay ủy quyền đang chờ."],
+    ["auto_send", "Tự gửi phản hồi cho ticket duyệt từng bước", "Ticket bạn đã cho Agent xử lý thì luôn tự trả lời khi triển khai xong, không cần mục này. Tắt sẽ thu hồi ngay mọi ủy quyền đang chờ."],
+    ["ops_alert", "Gửi cảnh báo tới nhóm Ops", "Cảnh báo luôn hiện trên Admin dù tắt mục này."]
+  ];
+  const deliveryBlocks = new Map([
+    ["pr_closed", "PR đã đóng."], ["wrong_base", "PR không trỏ vào main."], ["fork", "PR đến từ fork."],
+    ["head_changed", "Head đã đổi so với bản đã duyệt."], ["draft", "PR đang là bản nháp (draft)."],
+    ["not_mergeable", "Có xung đột hoặc GitHub chưa cho merge."], ["behind_main", "PR chưa theo main mới nhất."], ["main_unknown", "Chưa đọc được đỉnh main trên GitHub."],
+    ["ci_changed", "CI vừa chạy lại; đang đọc kết quả mới."], ["issue_closed", "Ticket GitHub đã đóng."],
+    ["issue_needs_human", "Ticket được gắn needs-human."], ["ticket_changed", "Ticket GitHub không còn khớp."],
+    ["report_changed", "Báo cáo Agent đã đổi sau khi duyệt. Hãy yêu cầu làm lại."],
+    ["source_stale", "Chưa có dữ liệu mới của ticket."], ["old_generation", "Ticket thuộc lần cài route cũ."],
+    ["changes_requested", "Có review yêu cầu thay đổi."], ["uncovered_files", "PR có tệp ngoài phạm vi đã duyệt."],
+    ["shared_blocked", "Một ticket dùng chung PR này đang bị chặn."], ["ci_missing", "Chưa thấy CI trên đúng head và base."],
+    ["ci_running", "CI đang chạy."], ["ci_failed", "CI không đạt."], ["job_failed", "Job Verify prototype không đạt."],
+    ["rework_pending", "Đang chờ Agent nhận yêu cầu làm lại."], ["deploy_busy", "Đang có merge khác chờ triển khai."],
+    ["merge_gate_closed", "Cổng merge trên máy chủ đang đóng."], ["write_gate_closed", "Cổng ghi GitHub trên máy chủ đang đóng."],
+    ["github_error", "GitHub trả lỗi."], ["github_denied", "Token GitHub của GĐ3 bị từ chối hoặc thiếu quyền."]
+  ]);
+  const deliveryRefusals = new Map([
+    ["revision_changed", "Dữ liệu đã đổi. Chưa ghi nhận gì. Đóng hộp này và xem lại bản mới."],
+    ["report_changed", "Báo cáo đã đổi. Chưa ghi nhận gì."], ["ticket_changed", "Ticket GitHub đã đổi. Chưa ghi nhận gì."],
+    ["not_allowed", "Thao tác không còn hợp với trạng thái hiện tại."], ["disabled", "GĐ3 đang tắt. Chưa ghi nhận gì."],
+    ["stopped", "Đang dừng khẩn cấp. Chưa ghi nhận gì."], ["stale", "Dữ liệu cũ. Làm mới được rồi mới thao tác."],
+    ["gate_closed", "Cổng phát hành trên máy chủ đang đóng."], ["not_found", "Không còn thấy ticket này."],
+    ["revoke_failed", "KHÔNG xác nhận được việc thu hồi. Đừng coi là đã dừng. Kiểm tra máy chủ."],
+    ["unavailable", "Máy chủ chưa đọc hoặc ghi được dữ liệu GĐ3."], ["busy", "Admin đang bận. Vui lòng thử lại."],
+    ["csrf", "Phiên đã thay đổi. Vui lòng tải lại trang."], ["bad_request", "Yêu cầu không hợp lệ."]
+  ]);
+  // Results the worker records after it has taken a command.
+  const deliveryResults = new Map([
+    ["accepted", "đã nhận"], ["revoked", "quyền đã bị thu hồi"], ["expired", "quá hạn 15 phút"],
+    ["revision_changed", "dữ liệu đã đổi"], ["report_changed", "báo cáo đã đổi"], ["ticket_changed", "ticket đã đổi"],
+    ["not_allowed", "không hợp trạng thái"], ["disabled", "GĐ3 đang tắt"], ["stopped", "đang dừng khẩn cấp"],
+    ["route_unavailable", "Listener chưa chạy live"], ["route_changed", "route đã đổi hoặc tạm ngưng"],
+    ["source_stale", "chưa có dữ liệu mới của ticket"], ["old_generation", "ticket thuộc route cũ"], ["store_changed", "dữ liệu GĐ3 đã khởi tạo lại, lệnh trước đó không dùng"],
+    ["issue_closed", "ticket đã đóng"], ["issue_needs_human", "ticket cần người xử lý"], ["token_missing", "chưa có token GitHub của GĐ3"],
+    ["wrong_repo", "token không đúng repo"], ["github_error", "GitHub trả lỗi"], ["gate_closed", "cổng phát hành đang đóng"],
+    ["main_changed", "main đã đổi"], ["head_changed", "head đã đổi"], ["draft_changed", "nháp đã đổi"],
+    ["source_changed", "tin gốc đã đổi"], ["release_not_ready", "chưa đủ bằng chứng triển khai"],
+    ["content_open", "còn nội dung chưa xử lý"], ["pr_unusable", "PR không dùng được"],
+    ["pr_unrelated", "PR không liên quan bản vá"], ["pr_unreadable", "không đọc được PR"],
+    ["shared_blocked", "ticket dùng chung PR đang bị chặn"], ["tickets_incomplete", "thiếu ticket dùng chung PR"],
+    ["path_denied", "bản vá đụng đường dẫn bị cấm"], ["secret", "bản vá chứa nội dung nhạy cảm"],
+    ["patch_changed", "bản vá đã đổi"], ["patch_paths", "bản vá không khớp tệp đã duyệt"],
+    ["patch_shape", "bản vá không đúng dạng"], ["rework_pending", "yêu cầu làm lại chưa được nhận"],
+    ["operation_pending", "còn thao tác chưa rõ kết quả"], ["not_confirmed", "GitHub chưa thấy kết quả"],
+    ["observed_done", "GitHub cho thấy đã thực hiện"], ["ambiguous", "Chưa xác định được PR của lần tạo này, hãy liên kết đúng PR"], ["receipt_required", "thiếu mã tin làm biên nhận"],
+    ["failed", "xử lý lỗi"], ["blob", "không đọc được tệp trên main"], ["compare", "không so được với main"],
+    ["tree_truncated", "cây tệp quá lớn"], ["not_found", "không còn thấy"], ["create_not_sent", "chưa gửi được yêu cầu tạo PR"],
+    ["create_not_seen", "đã đối soát, không thấy PR"], ["create_unknown", "tạo PR chưa rõ kết quả"]
+  ]);
+  const deliveryAlerts = new Map([
+    ["pr_unknown", "Tạo PR chưa rõ kết quả"], ["merge_unknown", "Merge đã gọi, chưa có biên nhận"],
+    ["no_run", "Không thấy run sau 5 phút"], ["slow_run", "Run chạy quá 35 phút"],
+    ["deploy_unverified", "Chưa xác minh triển khai"], ["reply_held", "Giữ phản hồi: chưa xác minh tin gốc"],
+    ["reply_unknown", "Gửi phản hồi chưa rõ kết quả"], ["reply_mismatch", "Biên nhận phản hồi không khớp"],
+    ["held", "GĐ3 dừng bước tự động, chờ bạn quyết định"], ["fix_failed", "Agent chưa sửa được lỗi CI"],
+    ["fix_exhausted", "CI vẫn lỗi sau 2 lượt Agent sửa"], ["fix_unknown", "Đẩy bản sửa CI chưa rõ kết quả"],
+    ["live_check", "Website thật chưa xác nhận hết lỗi, chưa tự trả lời"],
+    ["pr_ambiguous", "Chưa xác định được PR của lần tạo này: không tạo lại, hãy liên kết đúng PR"],
+    ["changed_after_send", "Nội dung ticket đổi sau khi gửi"],
+    ["state_lost", "Mất tệp trạng thái GĐ3: đã tự tắt, cần bật lại"],
+    ["store_lost", "Mất cơ sở dữ liệu GĐ3: đã khởi tạo lại và đang tắt, cần bật lại"]
+  ]);
+  const deliveryProofs = [["on_main", "1 · Commit merge nằm trên main"], ["run", "2 · Workflow Prototype CI and deploy"],
+    ["job", "3 · Job Verify prototype"], ["pages_smoke", "4 · Triển khai Pages và smoke"],
+    ["version", "5 · prototype-version.txt đúng SHA"]];
+  const dayFormat = new Intl.DateTimeFormat("vi-VN", {
+    day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23"
+  });
+
+  let delivery = null;
+  let deliveryArea = null;
+  let deliveryNumber = null;
+  let deliveryTicket = null;
+  let deliveryHistory = [];
+  let deliveryRequest = 0;
+  let deliveryFailed = false;
+  let deliveryToast = "";
+  let deliveryReports = [];
+  let deliveryKey = "";
+  let deliveryCardKey = "";
+  let deliveryFocus = false;
+  let deliveryRowAt = -1000;
+  let deliverySpec = null;
+  let deliverySending = false;
+  let deliveryOpener = null;
+  let deliveryPressed = null;
+  let deliveryOpenerKey = "";
+  let deliveryMore = false;
+  const deliveryPending = new Map();
+
+  const deliveryOverview = () => delivery?.overview ?? null;
+  const deliveryPolicy = () => deliveryOverview()?.policy ?? null;
+  const deliveryTickets = () => deliveryOverview()?.tickets ?? [];
+  const deliveryInDetail = () => deliveryArea === "pr" || deliveryArea === "reply";
+  const short = value => typeof value === "string" ? value.slice(0, 8) : "—";
+
+  function stamp(value) {
+    const date = new Date(typeof value === "number" ? value * 1000 : value);
+    return Number.isNaN(date.getTime()) ? "—" : dayFormat.format(date);
+  }
+
+  // The new loop stops on purpose and says why; the next move is the Owner's.
+  const agentStopped = new Map([["execution-failed", "Agent đã dừng"], ["stale", "Đề xuất đã cũ"],
+    ["gd2-unclear", "GĐ2 cần thêm thông tin"]]);
+
+  const gd2Asks = new Map([
+    ["GĐ2 cần thêm thông tin", "Bấm Trả lời GĐ2, chọn một câu có sẵn hoặc tự ghi. GĐ2 chạy lại sau khoảng một phút rồi đưa đề xuất để bạn duyệt."],
+    ["Chưa cần sửa mã", "GĐ2 đã hiểu việc nhưng lúc này không có tệp nào phải sửa, lý do ở phần Đề xuất xử lý. Khi có thêm ảnh, video hoặc quyết định thì bấm Trả lời GĐ2 để làm tiếp."],
+    ["GĐ2 đã dừng", "GĐ2 gặp lỗi và không tự chạy lại. Bấm Trả lời GĐ2 rồi chọn Phân tích lại, hoặc ghi chỉ dẫn mới."]
+  ]);
+
+  function stateInfo(ticket) {
+    const [area, who, label, tone] = deliveryStates.get(ticket.state) || ["ticket", "sys", "Chưa xác định", "idle"];
+    const info = { area, who, label, tone };
+    if (ticket.paused) return { ...info, label: "Đang dừng", tone: "hold", who: "owner" };
+    if (ticket.state === "tracking") {
+      const report = deliveryReports.find(item => item.number === ticket.number);
+      if (report?.state === "awaiting-approval") return { ...info, who: "owner", label: "Chờ duyệt đề xuất", tone: "need" };
+      if (report?.state === "waiting-gd2" && report.gd2_state === "failed") return { ...info, who: "owner", label: "GĐ2 đã dừng", tone: "danger" };
+      if (report?.state === "waiting-gd2" && report.gd2_state === "quota") return { ...info, label: "Chờ hạn mức Codex", tone: "hold" };
+      if (report?.idle) return { ...info, who: "owner", label: "Chưa cần sửa mã", tone: "need" };
+      if (report?.native && agentStopped.has(report.state)) return { ...info, who: "owner", label: agentStopped.get(report.state), tone: "danger" };
+    }
+    if (ticket.state === "pr_blocked" && ticket.reason === "agent_fixing") {
+      return { ...info, who: "sys", label: "Agent đang sửa lỗi CI", tone: "run" };
+    }
+    if (ticket.state === "reply_wait" && ticket.reason === "agent_checking") {
+      return { ...info, who: "sys", label: "Agent đang kiểm website thật", tone: "run" };
+    }
+    const alert = (deliveryOverview()?.alerts || []).find(a => a.ticket === ticket.number
+      && (a.kind === "no_run" || a.kind === "slow_run"));
+    if (alert && ticket.state === "deploy_wait") {
+      return { ...info, who: "owner", tone: "danger", label: alert.kind === "no_run" ? "Cảnh báo: chưa thấy run" : "Cảnh báo: chạy quá lâu" };
+    }
+    return info;
+  }
+
+  function actionable(ticket) {
+    if (deliveryPending.has(ticket.number) || delivery?.stale) return false;
+    const info = stateInfo(ticket);
+    if (info.who !== "owner") return false;
+    if (info.label === "Chờ duyệt đề xuất" || ticket.state === "tracking" && !ticket.paused) return true;
+    return ticket.actions.length > 0;
+  }
+
+  function deliveryTag(text, tone) {
+    const tag = element("span", "delivery-tag", text);
+    tag.dataset.tone = tone;
+    return tag;
+  }
+
+  function deliveryButton(label, className, run, key) {
+    const button = element("button", "action-btn" + (className ? " " + className : ""), label);
+    button.type = "button";
+    if (key) button.dataset.key = key;
+    button.addEventListener("click", run);
+    return button;
+  }
+
+  function deliveryCardBlock(title, ...nodes) {
+    const card = element("section", "delivery-card");
+    if (title) card.append(element("h3", "", title));
+    card.append(...nodes.filter(Boolean));
+    return card;
+  }
+
+  function pairs(rows) {
+    const list = element("dl", "delivery-kv");
+    for (const [name, value] of rows) {
+      const dd = element("dd");
+      dd.append(value instanceof Node ? value : document.createTextNode(String(value)));
+      list.append(element("dt", "", name), dd);
+    }
+    return list;
+  }
+
+  function checkList(rows) {
+    const list = element("ul", "delivery-checks");
+    const words = { pass: ["✓", "Đạt"], fail: ["✕", "Không đạt"], wait: ["…", "Chờ"] };
+    for (const [state, title, text] of rows) {
+      const item = element("li");
+      const mark = element("span", "delivery-mark", words[state][0]);
+      mark.dataset.state = state;
+      mark.setAttribute("aria-hidden", "true");
+      const body = element("div");
+      body.append(element("b", "", title), element("span", "agent-note", " " + words[state][1]));
+      if (text) body.append(element("p", "", text));
+      item.append(mark, body);
+      list.append(item);
+    }
+    return list;
+  }
+
+  function deliveryToastNode() {
+    if (!deliveryToast) return null;
+    const node = element("p", "delivery-toast", deliveryToast);
+    node.setAttribute("role", "status");
+    return node;
+  }
+
+  // Why a command cannot be used right now; an empty string when it can.
+  function deliveryLock(action, ticket) {
+    if (action === "open_pr") return "";
+    const policy = deliveryPolicy();
+    if (!policy) return "Chưa đọc được trạng thái worker GĐ3.";
+    if (delivery.stale) return "Dữ liệu cũ: làm mới được rồi mới thao tác.";
+    if (!deliveryPassive.has(action)) {
+      if (!policy.enabled) return "GĐ3 đang tắt. Chỉ xem, đọc lại và đối soát.";
+      if (policy.stopped) return "Đang dừng khẩn cấp. Chỉ xem, đọc lại và đối soát.";
+    }
+    if (ticket.actions.includes(action)) return "";
+    if (action === "approve_send") {
+      if (ticket.draft?.needs_description) return "Viết phần mô tả trong nháp trước khi gửi.";
+      return "Chưa đủ điều kiện gửi.";
+    }
+    const code = ticket.blocked.find(value => deliveryBlocks.has(value));
+    return code ? deliveryBlocks.get(code) : "Chưa dùng được ở trạng thái này.";
+  }
+
+  function deliveryOffered(action, ticket) {
+    if (action === "reconcile") return ticket.ops.length > 0;
+    if (action === "approve_patch" || action === "rework") return !ticket.blocked.includes("rework_pending");
+    if (action === "merge" || action === "approve_head" || action === "open_pr") return openPulls(ticket).length > 0;
+    return true;
+  }
+
+  const openPulls = ticket => ticket.pr.filter(pull => !pull.merge_sha && pull.state === "open");
+
+  function actionNode(action, ticket, primary) {
+    if (action === "open_pr") {
+      const pull = openPulls(ticket)[0];
+      const link = element("a", "action-btn delivery-link", deliveryLabels.get(action));
+      link.href = pull.url;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      return link;
+    }
+    const label = action === "recheck" && ticket.state === "pr_blocked" ? "Đọc lại PR" : deliveryLabels.get(action);
+    const danger = action === "reject_patch" || action === "skip";
+    const button = deliveryButton(label, primary ? "delivery-primary" : danger ? "delivery-danger" : "",
+      () => openTicketAction(action, ticket.number), "action-" + action);
+    button.disabled = Boolean(deliveryLock(action, ticket));
+    return button;
+  }
+
+  function nextCard(ticket, area) {
+    const info = stateInfo(ticket);
+    const card = element("section", "delivery-card delivery-next");
+    card.setAttribute("aria-label", "Việc tiếp theo");
+    if (deliveryPending.has(ticket.number)) {
+      card.dataset.who = "sys";
+      card.append(element("p", "delivery-kicker", "ĐANG CHỜ HỆ THỐNG"),
+        element("h3", "", deliveryPending.get(ticket.number).label),
+        element("p", "", "Không cần bấm lại. Trạng thái tự cập nhật khi worker trả kết quả."));
+      return card;
+    }
+    let [title, text, primary, secondary, more] = deliveryNext.get(ticket.state) || [info.label, "", null, [], []];
+    if (ticket.paused) {
+      [title, text, primary, secondary, more] = ["Bạn đã dừng ticket này",
+        "Không có thao tác tự động mới. Lịch sử được giữ.", "resume_ticket", [], []];
+    }
+    // A failed deployment holds the merge slot whatever the ticket is doing now.
+    const failedDeploy = !ticket.paused && ticket.ops.some(op => op.kind === "deploy");
+    if (failedDeploy && ![primary, ...secondary, ...more].includes("reconcile")) secondary = [...secondary, "reconcile"];
+    // GĐ2 waits for a word of the Owner: say what to do, and what to do when there is nothing to say yet.
+    const asks = ticket.state === "tracking" && !ticket.paused && gd2Asks.get(info.label);
+    if (asks) {
+      [title, text, secondary, more] = [info.label, asks + " Chưa muốn làm lúc này thì bấm Dừng ticket này, tiếp tục lại lúc nào cũng được.", ["stop_ticket"], []];
+    } else if (ticket.state === "tracking" && info.tone === "danger" && !ticket.paused) {
+      title = info.label;
+      text = "Xem lý do trong báo cáo bên dưới. Muốn làm tiếp thì bấm Phân tích lại, rồi duyệt đề xuất mới.";
+    } else if (ticket.state === "tracking" && info.who === "owner" && !ticket.paused) {
+      title = "Cho phép Agent xử lý";
+      text = "Xem đề xuất rồi bấm Duyệt và thực thi trong báo cáo bên dưới. Đây là lần cho phép duy nhất tới khi có PR.";
+    } else if (info.label === "Chờ hạn mức Codex") {
+      title = info.label;
+      text = "Có hạn mức là GĐ2 tự chạy tiếp, bạn chưa cần làm gì. Muốn chạy ngay thì đổi tài khoản Codex trong Key & cấu hình.";
+    }
+    if (ticket.state === "pr_blocked" && ticket.reason === "agent_fixing" && !ticket.paused) {
+      title = "Agent đang sửa lỗi CI";
+      text = "Agent đọc lỗi CI và đẩy thêm commit vào chính PR này, lượt " + Math.max(1, ticket.fixes?.length || 0)
+        + "/2. Bạn chưa cần làm gì.";
+      [primary, secondary, more] = [null, ["recheck"], ["stop_ticket"]];
+    }
+    if (ticket.state === "reply_wait" && ticket.agent && !ticket.paused) {
+      if (ticket.reason === "agent_checking") {
+        title = "Agent đang mở lại website thật";
+        text = "Nếu lỗi đã hết, hệ thống tự trả lời tin gốc. Bạn chưa cần làm gì.";
+        [primary, secondary, more] = [null, ["edit_draft"], ["approve_send", "skip", "self_replied", "stop_ticket"]];
+      } else if (ticket.live && !["fixed", "requested"].includes(ticket.live.status)) {
+        title = "Website thật chưa xác nhận hết lỗi. Bạn quyết định trả lời";
+        text = join({ still: "Agent vẫn thấy lỗi", unsure: "Agent chưa đủ căn cứ kết luận" }[ticket.live.status]
+          || "Agent không kiểm được website", reasonText(ticket.live.note || ""));
+        [primary, secondary] = ["edit_draft", ["approve_send", "skip"]];
+      }
+    }
+    if (["patch_pending", "pr_pending"].includes(ticket.state) && !ticket.paused && ticket.permitted
+        && deliveryResults.has(ticket.reason)) {
+      text = "Bước tự động đã dừng: " + deliveryResults.get(ticket.reason) + ". Hệ thống không tự thử lại, bạn quyết định tiếp.";
+    }
+    card.dataset.who = ticket.paused ? "hold" : info.who === "owner" ? "me" : info.who;
+    const kicker = ticket.paused ? "ĐANG DỪNG" : info.who === "owner" ? "VIỆC TIẾP THEO · CẦN BẠN"
+      : info.who === "sys" ? "VIỆC TIẾP THEO · HỆ THỐNG ĐANG CHỜ" : "ĐÃ XONG";
+    card.append(element("p", "delivery-kicker", kicker), element("h3", "", title), element("p", "", text));
+    const reasons = ticket.blocked.filter(code => deliveryBlocks.has(code));
+    if (reasons.length) {
+      const why = element("div", "delivery-why");
+      const list = element("ul");
+      for (const code of reasons) list.append(element("li", "", "✕ " + deliveryBlocks.get(code)));
+      why.append(element("b", "", "Đang bị chặn vì:"), list);
+      card.append(why);
+    }
+    if (ticket.state === "content_wait") {
+      const missing = ticket.pr.filter(pull => !pull.proofs || Object.values(pull.proofs).some(value => value !== "pass"));
+      if (missing.length) card.append(element("p", "delivery-why",
+        "Chưa đủ bằng chứng triển khai: " + missing.map(pull => "PR #" + pull.number).join(", ") + "."));
+    }
+    // A deployment finding is recorded where the deployment is shown.
+    const home = ticket.paused || (failedDeploy && area === "pr") ? area : info.area;
+    if (home !== area && (primary || secondary.length)) {
+      const actions = element("div", "delivery-actions");
+      actions.append(deliveryButton("Mở khu " + deliveryAreas.find(a => a[0] === home)[1], "delivery-primary",
+        () => setDeliveryArea(home, ticket.number), "goto"));
+      card.append(actions);
+    } else {
+      const offered = action => deliveryOffered(action, ticket);
+      const shown = element("div", "delivery-actions");
+      if (primary && offered(primary)) shown.append(actionNode(primary, ticket, true));
+      for (const action of secondary.filter(offered)) shown.append(actionNode(action, ticket, false));
+      if (asks) {
+        shown.prepend(deliveryButton("Trả lời GĐ2", "delivery-primary", () => {
+          $("agent-answer")?.scrollIntoView({ block: "center" });
+          $("agent-answer")?.focus();
+        }, "answer"));
+      }
+      if (shown.childElementCount) card.append(shown);
+      const extra = more.filter(offered);
+      if (extra.length) {
+        const details = element("details", "delivery-more");
+        const row = element("div", "delivery-actions");
+        for (const action of extra) row.append(actionNode(action, ticket, false));
+        details.append(element("summary", "", "Thao tác khác"), row);
+        card.append(details);
+      }
+      const locks = new Set([primary, ...secondary, ...more].filter(action => action && offered(action))
+        .map(action => deliveryLock(action, ticket)).filter(Boolean));
+      if (locks.size) card.append(element("p", "delivery-why", [...locks].join(" ")));
+    }
+    const last = ticket.last_command;
+    if (last?.status === "rejected") {
+      card.append(element("p", "delivery-why", "Yêu cầu gần nhất (" + (deliveryLabels.get(last.action) || last.action)
+        + ") bị từ chối: " + (deliveryResults.get(last.code) || last.code) + "."));
+    }
+    return card;
+  }
+
+  // The live panel already shows every step of these tickets.
+  const followed = ticket => Boolean(deliveryReports.find(item => item.number === ticket.number)?.progress);
+
+  function stepNodes(ticket) {
+    if (followed(ticket)) return [];
+    const done = ["replied", "self_replied", "skipped"].includes(ticket.state);
+    const index = done ? deliverySteps.length : ticket.state === "rejected" ? 3 : ticket.step - 1;
+    const list = element("ol", "delivery-steps");
+    list.setAttribute("aria-label", "Tiến trình ticket");
+    deliverySteps.forEach((name, i) => {
+      const item = element("li", i < index ? "done" : i === index ? "now" : "", (i < index ? "✓ " : "") + name);
+      if (i === index) item.setAttribute("aria-current", "step");
+      list.append(item);
+    });
+    const summary = element("p", "delivery-steps-short", done ? "Đã qua đủ 7 bước"
+      : "Đang ở bước " + (index + 1) + "/7: " + deliverySteps[index]);
+    return [list, summary];
+  }
+
+  function detailHead(ticket) {
+    const info = stateInfo(ticket);
+    const head = element("div", "agent-line");
+    const title = element("h2", "", "#" + ticket.number + (ticket.title ? " · " + ticket.title : ""));
+    title.tabIndex = -1;
+    head.append(title, deliveryTag(info.label, info.tone));
+    return head;
+  }
+
+  const modeText = ticket => "PersonalProjectJob/microbig · thuộc GĐ3 · merge "
+    + (ticket.auto.merge ? "được ủy quyền" : "thủ công") + ", " + (ticket.auto.send ? "tự gửi" : "duyệt phản hồi");
+
+  function proofCard(pull, proofs) {
+    if (!proofs) {
+      return deliveryCardBlock("Bằng chứng triển khai", element("p", "agent-note",
+        "Chưa có vì PR chưa merge. Cần đủ 5 bằng chứng mới tính là đã triển khai."));
+    }
+    const rows = deliveryProofs.map(([key, name]) => [proofs[key] || "wait", name, ""]);
+    const passed = rows.filter(row => row[0] === "pass").length;
+    return deliveryCardBlock("Bằng chứng triển khai · " + passed + "/5 " + (passed === 5 ? "— Đã triển khai"
+      : "— Chưa được tính là đã triển khai"), pull?.merge_sha ? element("p", "agent-note", "SHA merge " + short(pull.merge_sha)) : null,
+    checkList(rows));
+  }
+
+  function ciCard(pull) {
+    const reasons = new Set(pull.reasons);
+    const state = (bad, waiting) => !pull.checked ? "wait" : bad.some(code => reasons.has(code)) ? "fail"
+      : waiting?.some(code => reasons.has(code)) ? "wait" : "pass";
+    return deliveryCardBlock("CI và điều kiện merge", checkList([
+      [state(["ci_failed", "job_failed"], ["ci_running", "ci_missing"]), "CI trên đúng head và base",
+        "head " + short(pull.head_sha) + " → main @ " + short(pull.base_sha)],
+      [state(["draft", "pr_closed"]), "PR đang mở và không còn là draft", ""],
+      [state(["not_mergeable"]), "Không xung đột", ""],
+      [state(["changes_requested"]), "Không có review chặn", ""],
+      [state(["behind_main", "main_unknown", "head_changed", "wrong_base", "fork"]), "Đúng head đã duyệt, theo main mới nhất", ""],
+      [state(["uncovered_files", "shared_blocked", "report_changed", "ticket_changed", "issue_closed",
+        "issue_needs_human", "source_stale", "old_generation"]), "Chỉ gồm tệp và ticket đã được duyệt",
+        pull.uncovered.length ? "Tệp ngoài phạm vi: " + pull.uncovered.join(", ") : ""]
+    ]));
+  }
+
+  function prArea(ticket) {
+    if (ticket.step < 5) {
+      return [deliveryCardBlock("PR", element("p", "agent-note", "Chưa tới bước này. Cần duyệt bản vá trước."))];
+    }
+    if (!ticket.pr.length) {
+      return [deliveryCardBlock("PR", element("p", "", "Chưa có PR cho ticket này."),
+        pairs([["Repo", "PersonalProjectJob/microbig"], ["Đích bắt buộc", "main"]])), proofCard(null, null)];
+    }
+    const nodes = [];
+    for (const pull of ticket.pr) {
+      const merged = Boolean(pull.merge_sha);
+      const link = element("a", "", "Mở PR trên GitHub");
+      link.href = pull.url;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      const files = element("ul", "delivery-files");
+      for (const path of pull.files) files.append(element("li", "", path));
+      const others = pull.tickets.filter(t => t.number !== ticket.number);
+      nodes.push(deliveryCardBlock("PR #" + pull.number,
+        pairs([["Đích", "main"], ["Head", short(pull.head_sha)], ["Head đã duyệt", short(pull.approved_head)],
+          ["Trạng thái", merged ? "Đã merge vào main" : pull.state === "open" ? "Đang mở" : "Đã đóng"]]),
+        pull.files.length ? files : null,
+        others.length ? element("p", "delivery-why", "PR này dùng chung với ticket "
+          + others.map(t => "#" + t.number).join(", ") + ". Mỗi ticket có nháp phản hồi riêng.") : null, link));
+      const grid = element("div", "delivery-grid");
+      if (merged) grid.append(proofCard(pull, pull.proofs), ciCard(pull));
+      else grid.append(ciCard(pull), proofCard(pull, pull.proofs));
+      nodes.push(grid);
+    }
+    return nodes;
+  }
+
+  // Listener answers "ok" together with the hash of what it read; anything else it says is a failure.
+  function deliverySourceState(source) {
+    if (!source.code) return "wait";
+    return source.code === "ok" && /^[a-f0-9]{64}$/.test(source.source_sha || "") ? "pass" : "fail";
+  }
+
+  function replyArea(ticket) {
+    const state = ticket.state;
+    const draft = ticket.draft;
+    const reached = state === "content_wait" || state.startsWith("reply") || ["replied", "self_replied", "skipped"].includes(state);
+    const nodes = [];
+    const source = ticket.source;
+    const quote = element("p", "delivery-quote", source.text || "Không có nội dung để hiển thị.");
+    nodes.push(deliveryCardBlock("Tin gốc của ticket #" + ticket.number,
+      element("p", "agent-note", "Microbig-DEV" + (source.topic_id ? " · topic " + source.topic_id : "")
+        + " · tin " + source.message_id), quote));
+    let body = null;
+    if (ticket.receipt?.status === "sent" && ticket.receipt.message_id) {
+      body = deliveryCardBlock("Biên nhận", pairs([["Tin đã gửi", ticket.receipt.message_id],
+        ["Trả lời tin", source.message_id], ["Nguồn", ticket.receipt.code === "manual" ? "Đối soát tay" : "Listener gửi"],
+        ["Lúc", stamp(ticket.receipt.at)]]), draft ? element("p", "delivery-quote", draft.text) : null);
+    } else if (state === "reply_unknown") {
+      body = deliveryCardBlock("Lần gửi gần nhất", deliveryTag("Kết quả chưa rõ", "danger"),
+        element("p", "", "Đã gọi gửi, chưa nhận biên nhận. Không tự thử lại."),
+        draft ? element("p", "delivery-quote", draft.text) : null);
+    } else if (draft) {
+      const written = draft.origin === "agent" ? "Câu này do Agent soạn. " : "";
+      const note = draft.needs_description ? "Cần viết phần mô tả trong nháp trước khi gửi hoặc tự gửi."
+        : ticket.auto.send ? written + "Tự gửi khi triển khai xong. Sửa trước khi triển khai xong thì gửi câu đã sửa, "
+          + "sửa sau đó thì chờ bạn duyệt gửi."
+          : "Chế độ: Owner duyệt trước khi gửi.";
+      const early = deliveryEditElsewhere.has(state);
+      const lock = early ? deliveryLock("edit_draft", ticket) : "";
+      body = deliveryCardBlock("Nháp phản hồi (r" + draft.revision + ")",
+        element("p", "delivery-quote", draft.text), element("p", "agent-note", note),
+        early ? actionNode("edit_draft", ticket, false) : null, lock ? element("p", "delivery-why", lock) : null);
+    } else {
+      body = deliveryCardBlock("Nháp phản hồi", element("p", "agent-note",
+        "Chưa có nháp. Nháp được tạo sau khi duyệt bản vá."));
+    }
+    const sourceState = deliverySourceState(source);
+    const gates = deliveryOverview()?.gates || {};
+    const conditions = deliveryCardBlock("Điều kiện gửi", checkList([
+      [reached ? (state === "content_wait" ? "wait" : "pass") : "wait", "Triển khai đủ toàn bộ nội dung",
+        reached ? (state === "content_wait" ? "Còn nội dung chưa triển khai." : "") : "Chưa đủ bằng chứng triển khai."],
+      ...(ticket.agent ? [[{ fixed: "pass", requested: "wait" }[ticket.live?.status] || (ticket.live ? "fail" : "wait"),
+        "Agent mở lại website thật, lỗi đã hết", reasonText(ticket.live?.note || "")]] : []),
+      [sourceState, "Tin gốc theo biên nhận GĐ1", sourceState === "pass" ? "Còn tồn tại, đúng nhóm và topic"
+        : sourceState === "fail" ? "Không xác minh được ("
+          + (source.code === "ok" ? "thiếu mã kiểm tin gốc" : source.code) + ")" : "Chờ Listener xác minh"],
+      [deliveryOverview()?.route_live ? "pass" : "wait", "Nguồn live và phiên route", ""],
+      [gates.telegram_send ? "pass" : "fail", "Gửi Telegram đã bật trên máy chủ",
+        gates.telegram_send ? "" : "Đang tắt trong cấu hình. Chưa gửi được."]
+    ]));
+    const grid = element("div", "delivery-grid");
+    grid.append(body, conditions);
+    nodes.push(grid);
+    if (ticket.content_changed) {
+      nodes.unshift(element("p", "delivery-why",
+        "Nội dung ticket đã đổi sau khi triển khai. Không tự gửi; bạn cần duyệt lại."));
+    }
+    return nodes;
+  }
+
+  const historyWords = new Map([
+    ...deliveryLabels, ["set_policy", "Đổi công tắc"], ["emergency_stop", "Dừng khẩn cấp"], ["resume", "Tiếp tục GĐ3"],
+    ["admit", "Nhận ticket"], ["state", "Đổi trạng thái"], ["unqueue", "Thu hồi ủy quyền đang chờ"]
+  ]);
+
+  function historyText(row) {
+    const word = historyWords.get(row.action) || row.action;
+    const move = row.after ? " · " + (deliveryStates.get(row.after)?.[2] || row.after) : "";
+    let detail = row.detail || "";
+    try {
+      const parsed = JSON.parse(detail);
+      if (parsed?.result) detail = deliveryResults.get(parsed.result) || parsed.result;
+      else if (parsed?.message_id) detail = "tin " + parsed.message_id;
+    } catch {
+      detail = deliveryResults.get(detail) || detail;
+    }
+    return [word + move, detail];
+  }
+
+  function ticketHistory(ticket) {
+    const details = element("details", "delivery-card");
+    const list = element("ul", "delivery-rows");
+    for (const row of ticket.history) {
+      const [word, detail] = historyText(row);
+      const item = element("li");
+      item.append(element("span", "", stamp(row.at) + " · " + row.actor + " · " + word),
+        element("span", "agent-note", detail));
+      list.append(item);
+    }
+    if (!ticket.history.length) list.append(element("li", "", "Chưa có thao tác."));
+    details.append(element("summary", "", "Lịch sử của ticket"), list);
+    return details;
+  }
+
+  function deliveryEmpty(title, text, ...buttons) {
+    const box = element("div", "delivery-empty");
+    const row = element("div", "delivery-actions");
+    row.append(...buttons);
+    box.append(element("h2", "", title), element("p", "agent-note", text), row);
+    return box;
+  }
+
+  const areaButton = (area, label, primary) => deliveryButton(label, primary ? "delivery-primary" : "",
+    () => setDeliveryArea(area, null), "goto-" + area);
+
+  function overviewRow(number, title, note, area) {
+    const item = element("li");
+    const button = element("button", "delivery-row");
+    button.type = "button";
+    button.dataset.key = "row-" + number + "-" + note;
+    const main = element("span", "delivery-row-main");
+    const name = element("b");
+    name.append(element("span", "sr", "Mở ticket "), document.createTextNode("#" + number + (title ? " · " + title : "")));
+    main.append(name, element("span", "agent-note", note));
+    const go = element("span", "delivery-row-go", "Mở ›");
+    go.setAttribute("aria-hidden", "true");
+    button.append(main, element("span", "sr", ", xem tại khu " + deliveryAreas.find(a => a[0] === area)[1]), go);
+    button.addEventListener("click", event => {
+      deliveryRowAt = event.timeStamp;
+      setDeliveryArea(area, number);
+    });
+    item.append(button);
+    return item;
+  }
+
+  function countHeading(text, count) {
+    const heading = element("h3", "", text + " ");
+    heading.append(element("span", "delivery-count", String(count)));
+    return heading;
+  }
+
+  function overviewNodes() {
+    const overview = deliveryOverview();
+    const tickets = deliveryTickets();
+    const mine = tickets.filter(actionable);
+    const head = element("div", "agent-line");
+    head.append(element("h2", "", "Tổng quan"), element("span", "agent-note", "Cập nhật " + time(overview.heartbeat_at)));
+    const todo = element("section", "delivery-card delivery-todo");
+    todo.setAttribute("aria-label", "Cần bạn làm");
+    const rowFor = ticket => {
+      const info = stateInfo(ticket);
+      return overviewRow(ticket.number, ticket.title, info.label, info.area);
+    };
+    const list = element("ul", "delivery-list-rows");
+    list.append(...mine.slice(0, 5).map(rowFor));
+    if (!mine.length) list.append(element("li", "", "Không có việc nào làm được lúc này."));
+    todo.append(countHeading("Cần bạn làm", mine.length), list);
+    if (mine.length > 5) {
+      const details = element("details", "delivery-more");
+      details.open = deliveryMore;
+      details.addEventListener("toggle", () => { deliveryMore = details.open; });
+      const rest = element("ul", "delivery-list-rows");
+      rest.append(...mine.slice(5).map(rowFor));
+      details.append(element("summary", "", "Xem thêm " + (mine.length - 5) + " ticket"), rest);
+      todo.append(details);
+    }
+    const alerts = element("section", "delivery-card delivery-alerts");
+    alerts.setAttribute("aria-label", "Cảnh báo Admin");
+    const alertList = element("ul", "delivery-list-rows");
+    for (const alert of overview.alerts) {
+      if (alert.ticket === null) {
+        alertList.append(element("li", "", deliveryAlerts.get(alert.kind) + " · " + stamp(alert.first_at)));
+        continue;
+      }
+      const ticket = tickets.find(t => t.number === alert.ticket);
+      if (!ticket) continue;
+      alertList.append(overviewRow(ticket.number, ticket.title,
+        (deliveryAlerts.get(alert.kind) || alert.kind) + " · " + stamp(alert.first_at), stateInfo(ticket).area));
+    }
+    const found = alertList.childElementCount;
+    if (!found) alertList.append(element("li", "", "Không có cảnh báo."));
+    alerts.append(countHeading("Cảnh báo Admin", found), alertList, element("p", "agent-note",
+      "Gửi thêm tới nhóm Ops: " + (overview.policy.ops_alert ? "đang bật" : "đang tắt") + ". Không bao giờ gửi lỗi vào nhóm nguồn."));
+    const policy = overview.policy;
+    const mode = deliveryCardBlock("Chế độ cho ticket mới", pairs([["GĐ3", policy.enabled ? "Đang bật" : "Đang tắt"],
+      ["Merge", policy.auto_merge ? "Agent được ủy quyền" : "Thủ công (mặc định)"],
+      ["Phản hồi", policy.auto_send ? "Tự gửi khi đủ điều kiện" : "Tự gửi với ticket đã cho Agent xử lý, còn lại Owner duyệt"],
+      ["Xếp hàng tự làm", tickets.filter(t => t.state === "merge_queued" || t.state === "reply_queued").length + " ticket"]]));
+    const numbers = new Set(tickets.map(t => t.number));
+    const legacy = deliveryReports.filter(item => !numbers.has(item.number)).length;
+    const outside = deliveryCardBlock("Báo cáo Agent ngoài GĐ3",
+      element("p", "agent-note", legacy + " báo cáo ngoài GĐ3. Dùng luồng hiện có."), areaButton("ticket", "Mở Xử lý ticket"));
+    const grid = element("div", "delivery-grid");
+    const left = element("div");
+    const right = element("div");
+    left.append(todo);
+    right.append(alerts, mode, outside);
+    grid.append(left, right);
+    return [head, element("p", "agent-note", "Microbig-DEV · chỉ ticket tạo sau khi bật GĐ3"), grid];
+  }
+
+  function switchRow([key, title, text]) {
+    const policy = deliveryPolicy();
+    const child = key !== "enabled";
+    const on = Boolean(policy[key]);
+    let why = "";
+    if (delivery.stale) why = " Dữ liệu cũ: làm mới rồi mới đổi.";
+    else if (!on && policy.stopped) why = " Đang dừng khẩn cấp.";
+    else if (!on && child && !policy.enabled) why = " Bật GĐ3 trước.";
+    else if (!on && !child && !deliveryOverview().route_live) why = " Listener chưa chạy live.";
+    const row = element("label", "delivery-switch");
+    const input = element("input");
+    input.type = "checkbox";
+    input.checked = on;
+    input.disabled = Boolean(why) || deliveryPending.has("policy");
+    input.dataset.key = "switch-" + key;
+    input.addEventListener("change", () => {
+      const value = input.checked;
+      input.checked = !value;
+      openSwitch(key, value);
+    });
+    const body = element("span");
+    body.append(element("b", "", title), element("span", "agent-note", text + why));
+    row.append(input, body, deliveryTag(on ? "Đang bật" : "Đang tắt", on ? "ok" : "idle"));
+    return row;
+  }
+
+  function configNodes() {
+    const policy = element("section", "delivery-card");
+    policy.append(element("h3", "", "Chính sách GĐ3 · Microbig"), ...deliverySwitches.map(switchRow));
+    if (deliveryPending.has("policy")) {
+      policy.append(element("p", "delivery-why", "Đang chờ worker: " + deliveryPending.get("policy").label));
+    }
+    const history = element("section", "delivery-card");
+    history.append(element("h3", "", "Lịch sử thao tác"));
+    if (!deliveryHistory.length) history.append(element("p", "agent-note", "Chưa có thao tác GĐ3."));
+    else {
+      const table = element("table", "delivery-table");
+      const head = element("thead");
+      const titles = ["Giờ", "Ai", "Ticket", "Thao tác", "Chi tiết"];
+      const top = element("tr");
+      top.append(...titles.map(name => element("th", "", name)));
+      head.append(top);
+      const body = element("tbody");
+      for (const row of deliveryHistory) {
+        const [word, detail] = historyText(row);
+        const line = element("tr");
+        const cells = [stamp(row.at), row.actor, row.ticket ? "#" + row.ticket : "—", word, detail];
+        cells.forEach((value, i) => {
+          const cell = element("td", "", value);
+          cell.dataset.label = titles[i];
+          line.append(cell);
+        });
+        body.append(line);
+      }
+      table.append(head, body);
+      history.append(table);
+    }
+    return [element("h2", "", "Cấu hình & lịch sử"),
+      element("p", "agent-note", "Mặc định khi cài: tất cả đang tắt. Mọi thay đổi cần nhập lại mật khẩu."), policy, history];
+  }
+
+  // Redrawing keeps the focused control, found again by its key.
+  function redraw(container, nodes) {
+    const focused = container.contains(document.activeElement) ? document.activeElement.dataset.key : null;
+    const open = [...container.querySelectorAll("details")].map(node => node.open);
+    container.replaceChildren(...nodes.filter(Boolean));
+    container.querySelectorAll("details").forEach((node, i) => { if (open[i]) node.open = true; });
+    if (focused) container.querySelector('[data-key="' + CSS.escape(focused) + '"]')?.focus({ preventScroll: true });
+  }
+
+  function renderDeliveryBar() {
+    const policy = deliveryPolicy();
+    const phase = $("delivery-phase");
+    const unknown = !policy;
+    setText(phase, unknown ? "GĐ3: chưa đọc được trạng thái" : !policy.enabled ? "GĐ3: đang tắt"
+      : policy.stopped ? "GĐ3: đang dừng khẩn cấp" : "GĐ3: đang bật");
+    phase.dataset.tone = unknown || !policy.enabled ? "idle" : policy.stopped ? "danger" : "ok";
+    const stop = $("delivery-stop");
+    const resume = Boolean(policy?.stopped);
+    setText(stop, resume ? "Tiếp tục GĐ3" : "Dừng khẩn cấp");
+    stop.classList.toggle("delivery-primary", resume);
+    stop.classList.toggle("delivery-danger", !resume);
+    // Stopping stays possible with an old view; resuming does not.
+    stop.disabled = resume ? delivery.stale : Boolean(policy) && !policy.enabled && !delivery.stale;
+    for (const [area] of deliveryAreas) {
+      const tab = $("delivery-tab-" + area);
+      const selected = area === deliveryArea;
+      tab.setAttribute("aria-selected", String(selected));
+      tab.tabIndex = selected ? 0 : -1;
+    }
+    deliverySelect.value = deliveryArea;
+  }
+
+  function renderDeliveryNotice() {
+    const overview = deliveryOverview();
+    const policy = deliveryPolicy();
+    const notices = [];
+    const add = (tone, strong, text, button) => {
+      const box = element("div", "delivery-notice");
+      box.dataset.tone = tone;
+      const line = element("p");
+      line.append(element("b", "", strong), document.createTextNode(" " + text));
+      box.append(line);
+      if (button) box.append(button);
+      notices.push(box);
+    };
+    const refresh = () => deliveryButton("Làm mới", "", () => refreshAgentReports(), "refresh");
+    if (deliveryFailed) add("need", "Không tải được trạng thái GĐ3.", "Chưa có thao tác nào được thực hiện.", refresh());
+    else if (delivery.stale) add("need", overview ? "Dữ liệu cũ (" + time(overview.heartbeat_at) + ")." : "Worker GĐ3 chưa ghi trạng thái.",
+      "Các thao tác GĐ3 đang khóa, trừ dừng khẩn cấp.", refresh());
+    if (policy) {
+      if (!policy.enabled && deliveryArea !== "config") {
+        add("idle", "GĐ3 đang tắt.", "Không tạo PR, không merge, không gửi. Duyệt đề xuất, xem và tải bản vá vẫn dùng được.",
+          areaButton("config", "Mở cấu hình GĐ3"));
+      }
+      if (policy.stopped) add("danger", "Đã dừng khẩn cấp.",
+        "Không có thao tác GĐ3 mới, kể cả việc đang xếp hàng. Yêu cầu đã gửi ra ngoài vẫn được đọc kết quả và đối soát.");
+      if (policy.enabled && overview.capabilities.github_denied) {
+        add("need", "Thiếu quyền GitHub.", "Không tạo được PR và không merge được. Vẫn xem được trạng thái.");
+      }
+      if (policy.enabled && !overview.capabilities.github_write) {
+        add("need", "Chưa được ghi GitHub.", "Không tạo được PR và không merge được. Vẫn xem được trạng thái.");
+      }
+    }
+    if (deliveryToast && !deliveryInDetail()) {
+      add("idle", "Thông báo:", deliveryToast);
+    }
+    redraw(deliveryNotice, notices);
+  }
+
+  function deliveryListNodes() {
+    const tickets = deliveryTickets();
+    const mine = tickets.filter(t => actionable(t) && stateInfo(t).area === deliveryArea);
+    const rest = tickets.filter(t => !mine.includes(t));
+    const nodes = [];
+    for (const [title, rows] of [["Cần bạn làm ở khu này", mine], ["Ticket GĐ3 khác", rest]]) {
+      if (!rows.length) continue;
+      const heading = element("li", "delivery-group");
+      heading.append(element("h3", "", title + " (" + rows.length + ")"));
+      nodes.push(heading);
+      for (const ticket of rows) {
+        const info = stateInfo(ticket);
+        const item = element("li");
+        const button = element("button");
+        button.type = "button";
+        button.dataset.issue = button.dataset.key = String(ticket.number);
+        button.setAttribute("aria-current", String(ticket.number === deliveryNumber));
+        const top = element("span", "agent-line");
+        top.append(element("b", "", "#" + ticket.number), deliveryTag(info.label, info.tone));
+        button.append(top, element("strong", "", ticket.title));
+        item.append(button);
+        nodes.push(item);
+      }
+    }
+    return nodes;
+  }
+
+  // A redraw replaces the controls, and every poll carries a new worker heartbeat. While a press is under way
+  // the redraw waits, so the click lands on the control the Owner aimed at.
+  let deliveryHeld = 0, deliveryOwed = false;
+
+  function holdDelivery() {
+    clearTimeout(deliveryHeld);
+    deliveryHeld = setTimeout(releaseDelivery, 10000);
+  }
+
+  function releaseDelivery() {
+    clearTimeout(deliveryHeld);
+    deliveryHeld = 0;
+    if (!deliveryOwed) return;
+    deliveryOwed = false;
+    renderDelivery();
+  }
+
+  function renderDelivery() {
+    if (delivery && deliveryHeld) {
+      deliveryOwed = true;
+      return;
+    }
+    const main = agentDashboard;
+    if (!delivery) {
+      main.classList.remove("delivery-on", "delivery-wide", "delivery-detailed");
+      for (const node of [deliveryBar, deliveryNotice, deliveryView, deliveryCard, deliveryDetail, deliveryList]) node.hidden = true;
+      for (const node of [deliveryNotice, deliveryView, deliveryCard, deliveryDetail, deliveryList]) node.replaceChildren();
+      deliveryKey = deliveryCardKey = "";
+      agentList.hidden = agentBody.hidden = false;
+      if (deliveryReports.length) renderReports(deliveryReports);
+      return;
+    }
+    const overview = deliveryOverview();
+    if (!deliveryArea) deliveryArea = overview?.policy.enabled ? "overview" : "ticket";
+    const tickets = deliveryTickets();
+    if (!tickets.some(t => t.number === deliveryNumber)) {
+      deliveryNumber = (tickets.find(t => actionable(t) && stateInfo(t).area === deliveryArea) || tickets[0])?.number ?? null;
+    }
+    const number = deliveryInDetail() ? deliveryNumber : agentNumber;
+    const ticket = deliveryTicket?.number === number ? deliveryTicket : null;
+    const key = JSON.stringify([delivery.stale, delivery.overview, deliveryArea, number, ticket, deliveryReports,
+      deliveryHistory, deliveryFailed, deliveryToast, [...deliveryPending]]);
+    main.classList.add("delivery-on");
+    deliveryBar.hidden = deliveryNotice.hidden = false;
+    deliveryView.dataset.area = deliveryArea;
+    renderDeliveryBar();
+    if (deliveryReports.length) renderReports(deliveryReports);
+    if (key === deliveryKey) return;
+    deliveryKey = key;
+    renderDeliveryNotice();
+    const hasTickets = tickets.length > 0;
+    let wide = null;
+    if (deliveryArea === "config") {
+      wide = overview ? configNodes() : [deliveryEmpty("Chưa đọc được cấu hình", "Worker GĐ3 chưa ghi trạng thái.")];
+    } else if (deliveryArea !== "ticket" && !hasTickets) {
+      wide = [overview?.policy.enabled
+        ? deliveryEmpty("Chưa có ticket GĐ3 mới", "GĐ3 đã bật. Ticket tạo trước thời điểm bật không được đưa vào đây.",
+          areaButton("ticket", "Xem báo cáo Agent hiện có", true))
+        : deliveryEmpty("GĐ3 đang tắt", "Báo cáo Agent hiện có vẫn dùng được ở Xử lý ticket.",
+          areaButton("ticket", "Mở Xử lý ticket", true), areaButton("config", "Mở Cấu hình & lịch sử"))];
+    } else if (deliveryArea === "overview") {
+      wide = overviewNodes();
+    }
+    main.classList.toggle("delivery-wide", Boolean(wide));
+    deliveryView.hidden = !wide;
+    redraw(deliveryView, wide ? [deliveryToastNode(), ...wide] : []);
+    const detailed = !wide && deliveryInDetail();
+    main.classList.toggle("delivery-detailed", detailed);
+    deliveryList.hidden = deliveryDetail.hidden = !detailed;
+    agentList.hidden = agentBody.hidden = detailed;
+    redraw(deliveryList, detailed ? deliveryListNodes() : []);
+    redraw(deliveryDetail, !detailed ? [] : !ticket ? [element("p", "agent-note", "Đang tải ticket…")]
+      : [deliveryToastNode(), detailHead(ticket), element("p", "agent-note", modeText(ticket)), ...stepNodes(ticket),
+        nextCard(ticket, deliveryArea), followed(ticket) ? showProgress(deliveryProgress, ticket.number, true) : null,
+        ...(deliveryArea === "pr" ? prArea(ticket) : replyArea(ticket)), ticketHistory(ticket)]);
+    deliveryCard.hidden = !(deliveryArea === "ticket" && ticket);
+    redraw(deliveryCard, deliveryCard.hidden ? []
+      : [detailHead(ticket), element("p", "agent-note", modeText(ticket)), ...stepNodes(ticket), nextCard(ticket, "ticket")]);
+    if (deliveryFocus) {
+      const host = detailed ? deliveryDetail : deliveryArea !== "ticket" ? deliveryView
+        : deliveryCard.hidden ? agentBody : deliveryCard;
+      const title = host.querySelector("h2");
+      if (title && (!detailed || ticket)) {
+        deliveryFocus = false;
+        title.tabIndex = -1;
+        title.focus({ preventScroll: true });
+        window.scrollTo(0, 0);
+      }
+    }
+  }
+
+  function settlePending() {
+    for (const [target, sent] of deliveryPending) {
+      const view = target === "policy" ? deliveryPolicy() : deliveryTickets().find(t => t.number === target);
+      if (!view || view.revision !== sent.revision) deliveryPending.delete(target);
+    }
+  }
+
+  async function refreshDelivery() {
+    const id = ++deliveryRequest;
+    const fresh = () => active && view === "agents" && id === deliveryRequest;
+    try {
+      const response = await request("/api/delivery");
+      if (!response || !fresh()) return;
+      if (response.status === 404) { delivery = null; renderDelivery(); return; }
+      if (!response.ok) throw new Error();
+      const data = await response.json();
+      if (!fresh()) return;
+      delivery = data.configured === true ? data : null;
+      deliveryFailed = false;
+      if (!delivery) { renderDelivery(); return; }
+      settlePending();
+      if (!deliveryArea) deliveryArea = deliveryPolicy()?.enabled ? "overview" : "ticket";
+      if (!deliveryTickets().some(t => t.number === deliveryNumber)) deliveryNumber = null;
+      if (deliveryArea === "config") {
+        const history = await request("/api/delivery/history");
+        if (history?.ok) deliveryHistory = (await history.json()).rows;
+        if (!fresh()) return;
+      }
+      if (deliveryInDetail() && deliveryNumber === null) {
+        deliveryNumber = (deliveryTickets().find(t => actionable(t) && stateInfo(t).area === deliveryArea)
+          || deliveryTickets()[0])?.number ?? null;
+      }
+      const number = deliveryInDetail() ? deliveryNumber : deliveryArea === "ticket" ? agentNumber : null;
+      if (deliveryTickets().some(t => t.number === number)) {
+        const detail = await request("/api/delivery/tickets/" + number);
+        if (!fresh()) return;
+        deliveryTicket = detail?.ok ? await detail.json() : null;
+        if (!fresh()) return;
+      } else deliveryTicket = null;
+      renderDelivery();
+      // A half-typed password is never thrown away; the next poll catches up.
+      if (agentItem?.number === agentNumber && agentDetailKey && !agentTyping()) renderAgentReport(agentItem);
+    } catch {
+      if (!fresh() || !delivery) return;
+      deliveryFailed = true;
+      delivery = { ...delivery, stale: true };
+      renderDelivery();
+    }
+  }
+
+  function setDeliveryArea(area, number) {
+    deliveryArea = area;
+    deliveryToast = "";
+    deliveryFocus = number !== null;
+    if (number !== null) {
+      if (area === "ticket") {
+        agentNumber = number;
+        agentDetailKey = "";
+        agentBody.replaceChildren(element("p", "agent-note", "Đang tải báo cáo…"));
+      } else deliveryNumber = number;
+      agentDashboard.classList.add("show-agent");
+    } else {
+      if (area === "pr" || area === "reply") deliveryNumber = null;
+      agentDashboard.classList.remove("show-agent");
+    }
+    deliveryKey = "";
+    renderDelivery();
+    void refreshAgentReports();
+  }
+
+  // --- confirmation dialog -------------------------------------------------------
+  function openDeliveryDialog(spec) {
+    deliverySpec = spec;
+    deliverySending = false;
+    // WebKit does not focus a button on a mouse click, so the pressed control is remembered itself.
+    deliveryOpener = deliveryPressed?.isConnected ? deliveryPressed : document.activeElement;
+    deliveryPressed = null;
+    deliveryOpenerKey = deliveryOpener?.dataset?.key || deliveryOpener?.id || "";
+    setText($("delivery-confirm-title"), spec.title);
+    $("delivery-confirm-body").replaceChildren(...spec.body.filter(Boolean));
+    const ok = $("delivery-ok");
+    ok.textContent = spec.ok;
+    ok.disabled = false;
+    $("delivery-cancel").disabled = false;
+    deliveryPassword.value = "";
+    deliveryPassword.removeAttribute("aria-invalid");
+    setStatus($("delivery-confirm-error"), "");
+    deliveryDialog.showModal();
+    deliveryDialog.scrollTop = 0;
+    $("delivery-confirm-title").focus({ preventScroll: true });
+  }
+
+  function dialogField(labelText, control) {
+    const wrap = element("div", "delivery-field");
+    control.id = "delivery-field-" + control.name;
+    const label = element("label", "", labelText);
+    label.htmlFor = control.id;
+    wrap.append(label, control);
+    return wrap;
+  }
+
+  function textInput(name, value, required, numeric) {
+    const input = element("input", "field");
+    input.name = name;
+    input.type = "text";
+    input.value = value || "";
+    input.required = required;
+    input.autocomplete = "off";
+    if (numeric) {
+      input.inputMode = "numeric";
+      input.pattern = "[1-9][0-9]{0,11}";
+    }
+    return input;
+  }
+
+  function textArea(name, value, limit, required) {
+    const area = element("textarea", "field");
+    area.name = name;
+    area.rows = 4;
+    area.maxLength = limit;
+    area.value = value || "";
+    area.required = required;
+    return area;
+  }
+
+  const fieldValue = name => $("delivery-field-" + name).value;
+
+  // Build the dialog for one ticket command from the ticket view now on screen.
+  function ticketSpec(action, ticket) {
+    const number = ticket.number;
+    const report = ticket.report;
+    const label = action === "recheck" && ticket.state === "pr_blocked" ? "Đọc lại PR" : deliveryLabels.get(action).replace("…", "");
+    const intro = element("p");
+    intro.append(element("b", "", "Ticket #" + number), document.createTextNode(ticket.title ? " · " + ticket.title : ""));
+    const spec = { title: label + " · #" + number, ok: label, action, ticket: number, revision: ticket.revision,
+      body: [intro], payload: () => ({}) };
+    const note = text => spec.body.push(element("p", "", text));
+    if (action === "approve_patch") {
+      spec.payload = () => ({ report_revision: report.revision, patch_sha: report.patch_sha, main: report.main });
+      note((report.changed?.length || 0) + " tệp · main @ " + short(report.main) + " · bản vá " + short(report.patch_sha));
+      const patch = element("pre", "agent-diff", ticket.patch || "Chưa đọc được bản vá.");
+      patch.tabIndex = 0;
+      patch.setAttribute("aria-label", "Bản vá sẽ được duyệt");
+      spec.body.push(patch);
+      note("Duyệt xong mới được tạo PR. Chưa ghi GitHub ở bước này.");
+      spec.blocked = ticket.patch ? "" : "Chưa đọc được bản vá để duyệt.";
+    } else if (action === "rework") {
+      spec.payload = () => ({ report_revision: report.revision });
+      note("Phê duyệt cũ không được giữ. Agent phân tích lại và bản mới phải duyệt lại.");
+    } else if (action === "reject_patch") note("Không tạo PR cho bản vá này. Lịch sử được giữ.");
+    else if (action === "create_pr") {
+      spec.payload = () => ({ patch_sha: report.patch_sha });
+      note("Đích: main. Bản vá đã duyệt " + short(report.patch_sha) + ". Tiêu đề và mô tả đã lọc nội dung riêng tư.");
+    } else if (action === "link_pr") {
+      note("Hệ thống kiểm đúng repo, base main và phạm vi bản sửa trước khi nhận.");
+      spec.body.push(dialogField("Số PR", textInput("pr", "", true, true)));
+      spec.payload = () => ({ pr: Number(fieldValue("pr")) });
+    } else if (action === "merge" || action === "approve_head") {
+      const pulls = openPulls(ticket);
+      const select = element("select");
+      select.name = "pull";
+      for (const pull of pulls) select.append(new Option("PR #" + pull.number + " · head " + short(pull.head_sha), String(pull.number)));
+      const facts = element("div");
+      const chosen = () => pulls.find(pull => pull.number === Number(select.value)) || pulls[0];
+      const paint = () => {
+        const pull = chosen();
+        const rows = [["PR", "#" + pull.number], ["Head", short(pull.head_sha)],
+          ["Base main", short(pull.base_sha)], ["Ticket liên quan", pull.tickets.map(t => "#" + t.number).join(", ")]];
+        if (pull.differs?.length) rows.push(["Khác bản vá đã duyệt", pull.differs.join(", ")]);
+        rows.push(["Sau đó", action === "merge" ? "Squash vào main, xác minh push, Pages, smoke và phiên bản website"
+          : "Kiểm CI rồi chờ quyết định merge"]);
+        facts.replaceChildren(pairs(rows));
+      };
+      if (pulls.length > 1) {
+        const field = dialogField("PR", select);
+        spec.body.push(field);
+        wrapControl(select);
+        select.addEventListener("change", paint);
+      }
+      spec.body.push(facts);
+      paint();
+      spec.payload = () => {
+        const pull = chosen();
+        return { pr: pull.number, head_sha: pull.head_sha, base_sha: pull.base_sha,
+          tickets: pull.tickets.map(t => ({ number: t.number, revision: t.revision })) };
+      };
+    } else if (action === "recheck") note("Chỉ đọc lại GitHub và website. Không ghi gì ra ngoài.");
+    else if (action === "reconcile") reconcileSpec(spec, ticket);
+    else if (action === "edit_draft") {
+      note("Chỉ sửa phần mô tả, giữ nguyên câu khung. Lưu nháp không gửi tin.");
+      spec.body.push(dialogField("Nội dung nháp của ticket #" + number, textArea("draft", ticket.draft?.text, 400, true)));
+      spec.payload = () => ({ draft_revision: ticket.draft.revision, text: fieldValue("draft") });
+      spec.ok = "Lưu nháp";
+    } else if (action === "approve_send") {
+      spec.title = "Gửi một phản hồi vào tin gốc · #" + number;
+      spec.ok = "Gửi phản hồi";
+      spec.body.push(pairs([["Nhóm", "Microbig-DEV"], ["Topic", ticket.source.topic_id || "Không dùng topic cho tin gốc"],
+        ["Trả lời tin", ticket.source.message_id]]),
+      element("p", "agent-note", "Tin gốc"), element("p", "delivery-quote", ticket.source.text),
+      element("p", "agent-note", "Nội dung được duyệt (nháp r" + ticket.draft.revision + ")"),
+      element("p", "delivery-quote", ticket.draft.text), element("p", "", "Mỗi ticket chỉ có một phản hồi."));
+      spec.payload = () => ({ draft_revision: ticket.draft.revision, draft_sha: ticket.draft.draft_sha,
+        source_sha: ticket.source.source_sha });
+    } else if (action === "skip") {
+      note("Ticket này sẽ không được trả lời tự động.");
+      spec.body.push(dialogField("Lý do", textArea("note", "", 500, true)));
+      spec.payload = () => ({ note: fieldValue("note") });
+    } else if (action === "self_replied") {
+      note("Tin gốc " + ticket.source.message_id + ". Hệ thống không gửi thêm sau khi lưu.");
+      spec.body.push(dialogField("Mã tin bạn đã gửi", textInput("message", "", true, true)),
+        dialogField("Ghi chú", textArea("note", "", 500, false)));
+      spec.payload = () => ({ message_id: Number(fieldValue("message")), note: fieldValue("note") });
+      spec.ok = "Lưu bằng chứng";
+    } else if (action === "verify_source") note("Listener đọc lại tin gốc. Không gửi tin.");
+    else if (action === "stop_ticket") note("Ngừng thao tác tự động cho ticket này. Lịch sử được giữ.");
+    else if (action === "resume_ticket") note("Hệ thống kiểm lại phiên bản và bằng chứng trước khi làm tiếp.");
+    return spec;
+  }
+
+  function reconcileSpec(spec, ticket) {
+    const names = { create_ref: "Tạo nhánh", create_pr: "Tạo PR", update_ref: "Đẩy bản sửa CI", merge: "Merge", send: "Gửi phản hồi", deploy: "Triển khai" };
+    const ops = ticket.ops;
+    const select = element("select");
+    select.name = "op";
+    ops.forEach(op => select.append(new Option((names[op.kind] || op.kind) + " · " + short(op.op_key.split(":").pop()), op.op_key)));
+    const chosen = () => ops.find(op => op.op_key === select.value) || ops[0];
+    if (ops.length > 1) {
+      const field = dialogField("Thao tác cần đối soát", select);
+      spec.body.push(field);
+      wrapControl(select);
+    }
+    const form = element("div");
+    const paint = () => {
+      const kind = chosen().kind;
+      const nodes = [];
+      if (kind === "deploy") {
+        nodes.push(element("p", "", "Đối soát không chuyển ticket thành đã triển khai. Vẫn cần đủ 5 bằng chứng. "
+          + "Xác nhận này được ghi vào lịch sử và giải phóng lượt merge đang giữ, nếu có."));
+      } else {
+        const set = element("fieldset", "delivery-radios");
+        set.append(element("legend", "", "Kết quả kiểm tra"));
+        for (const [value, text] of [["done", kind === "send" ? "Đã thấy phản hồi trên Telegram" : "Đã thấy kết quả trên GitHub"],
+          ["not_seen", kind === "send" ? "Không thấy phản hồi" : "Không thấy kết quả"]]) {
+          const label = element("label");
+          const radio = element("input");
+          radio.type = "radio";
+          radio.name = "observed";
+          radio.value = value;
+          radio.required = true;
+          label.append(radio, document.createTextNode(text));
+          set.append(label);
+        }
+        nodes.push(set);
+        if (kind === "send") {
+          const found = textInput("message", "", false, true);
+          set.addEventListener("change", event => { found.required = event.target.value === "done"; });
+          nodes.push(dialogField("Mã tin tìm thấy (bắt buộc nếu đã thấy)", found));
+        }
+      }
+      nodes.push(dialogField("Bạn đã kiểm gì", textArea("note", "", 500, true)));
+      form.replaceChildren(...nodes);
+    };
+    select.addEventListener("change", paint);
+    spec.body.push(form);
+    paint();
+    spec.ok = "Lưu đối soát";
+    spec.payload = () => {
+      const op = chosen();
+      const observed = op.kind === "deploy" ? "not_seen"
+        : form.querySelector('[name="observed"]:checked').value;
+      const payload = { op_key: op.op_key, observed, note: fieldValue("note") };
+      if (op.kind === "send") payload.message_id = observed === "done" && fieldValue("message") ? Number(fieldValue("message")) : null;
+      return payload;
+    };
+  }
+
+  function openTicketAction(action, number) {
+    const ticket = deliveryTicket?.number === number ? deliveryTicket : null;
+    if (!ticket || deliveryDialog.open) return;
+    const reason = deliveryLock(action, ticket);
+    if (reason) {
+      deliveryToast = reason;
+      renderDelivery();
+      return;
+    }
+    const spec = ticketSpec(action, ticket);
+    spec.guard = () => {
+      const current = deliveryTickets().find(t => t.number === number);
+      if (!current) return "Không còn thấy ticket này.";
+      if (current.revision !== spec.revision) return "Ticket đã đổi. Đóng hộp và xem lại.";
+      return deliveryLock(action, ticket) || spec.blocked || "";
+    };
+    openDeliveryDialog(spec);
+  }
+
+  function openSwitch(key, value) {
+    const policy = deliveryPolicy();
+    const names = { enabled: "GĐ3", auto_merge: "tự merge", auto_send: "tự gửi phản hồi", ops_alert: "cảnh báo Ops" };
+    // Counted by the worker: a manual approval survives turning an automatic switch off.
+    const waiting = deliveryOverview()?.revocable?.[key] || 0;
+    const body = value
+      ? [element("p", "", "Chỉ áp dụng cho ticket nhận sau khi bật. Không chạy bù cho ticket đang có."),
+        key === "enabled" ? element("p", "", "Ticket nào bạn bấm Duyệt và thực thi thì Agent sửa mã, tạo PR và tự trả lời tin gốc "
+          + "khi triển khai xong. Tự merge vẫn tắt, bạn là người merge.") : null]
+      : [element("p", "", "Thu hồi ngay " + waiting + " ủy quyền đang chờ và chuyển về thủ công."),
+        element("p", "", "Yêu cầu đã rời máy chỉ được đối soát. Bật lại không chạy bù.")];
+    openDeliveryDialog({ title: (value ? "Bật " : "Tắt ") + names[key], ok: value ? "Bật" : "Tắt", action: "set_policy",
+      ticket: null, revision: policy.revision, body, payload: () => ({ key, value }),
+      guard: () => {
+        const current = deliveryPolicy();
+        if (delivery.stale) return "Dữ liệu cũ: làm mới được rồi mới thao tác.";
+        if (!value) return "";
+        if (current.stopped) return "Đang dừng khẩn cấp.";
+        return key !== "enabled" && !current.enabled ? "GĐ3 đang tắt." : "";
+      } });
+  }
+
+  function openStop() {
+    const policy = deliveryPolicy();
+    const resume = Boolean(policy?.stopped);
+    openDeliveryDialog({ title: resume ? "Tiếp tục GĐ3" : "Dừng khẩn cấp GĐ3", ok: resume ? "Tiếp tục" : "Dừng ngay",
+      action: resume ? "resume" : "emergency_stop", ticket: null, revision: policy?.revision ?? 0, payload: () => ({}),
+      body: [element("p", "", resume ? "Hệ thống đối soát thao tác dở trước khi làm tiếp. Không tự chạy lại thao tác cũ."
+        : "Chặn mọi thao tác GĐ3 mới và thu hồi ủy quyền đang xếp hàng. Yêu cầu đã gửi vẫn được đọc kết quả.")],
+      guard: () => resume && delivery.stale ? "Dữ liệu cũ: làm mới được rồi mới tiếp tục." : "" });
+  }
+
+  function acceptedText(spec, reply) {
+    const kinds = { create_ref: "tạo nhánh", create_pr: "tạo PR", update_ref: "đẩy bản sửa CI", merge: "merge", send: "gửi phản hồi" };
+    const outside = (reply.inflight || []).map(item => (kinds[item.kind] || item.kind) + (item.ticket ? " #" + item.ticket : ""));
+    if (reply.revocation === "pending") {
+      return "CHƯA xác nhận thu hồi. Yêu cầu đã hoặc có thể đã rời máy phải đối soát."
+        + (outside.length ? " Đang ngoài máy: " + outside.join(", ") + "." : "");
+    }
+    if (outside.length) return "Đã ghi nhận. Đã rời máy, phải đối soát: " + outside.join(", ") + ".";
+    if (reply.revocation === "confirmed") return "Đã thu hồi quyền. Chờ worker cập nhật trạng thái.";
+    return "Đã ghi nhận yêu cầu. Chờ worker xử lý.";
+  }
+
+  async function submitDelivery(event) {
+    event.preventDefault();
+    const form = $("delivery-confirm-form");
+    const spec = deliverySpec;
+    if (!spec || deliverySending || !form.reportValidity()) return;
+    const error = $("delivery-confirm-error");
+    const ok = $("delivery-ok");
+    const refuse = message => {
+      ok.disabled = true;
+      ok.textContent = spec.ok;
+      deliveryPassword.value = "";
+      setStatus(error, message);
+      $("delivery-cancel").focus({ preventScroll: true });
+      deliveryDialog.scrollTop = deliveryDialog.scrollHeight;
+    };
+    const blocked = spec.guard?.();
+    if (blocked) return refuse(blocked + " Chưa ghi nhận gì.");
+    const command = { action: spec.action, ticket: spec.ticket, revision: spec.revision, payload: spec.payload() };
+    deliverySending = true;
+    ok.disabled = $("delivery-cancel").disabled = true;
+    ok.textContent = "Đang xác nhận…";
+    setStatus(error, "");
+    try {
+      const pending = request("/api/delivery/commands", { method: "POST",
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": delivery.csrf_token },
+        body: JSON.stringify({ ...command, confirm_password: deliveryPassword.value }) });
+      deliveryPassword.value = "";
+      const response = await pending;
+      if (!response || deliverySpec !== spec) return;
+      const reply = await response.json();
+      if (deliverySpec !== spec) return;
+      deliverySending = false;
+      $("delivery-cancel").disabled = false;
+      if (response.status === 202 && reply.accepted) {
+        deliveryToast = acceptedText(spec, reply);
+        // A stop must never look finished while revocation is unconfirmed.
+        if (spec.action !== "emergency_stop" && reply.revocation !== "pending") {
+          deliveryPending.set(spec.ticket ?? "policy", { revision: spec.revision, label: spec.title });
+        }
+        deliveryDialog.close();
+        deliveryKey = "";
+        renderDelivery();
+        void refreshAgentReports();
+        return;
+      }
+      if (reply.error === "reauth_failed") {
+        ok.disabled = false;
+        ok.textContent = spec.ok;
+        deliveryPassword.setAttribute("aria-invalid", "true");
+        setStatus(error, "Mật khẩu Admin không đúng. Vui lòng nhập lại.");
+        deliveryPassword.focus();
+        error.scrollIntoView({ block: "nearest" });
+        return;
+      }
+      if (reply.error === "locked") return refuse("Tạm khóa xác nhận. Vui lòng thử lại sau " + (reply.retry_after || 60) + " giây.");
+      refuse(deliveryRefusals.get(reply.error) || "Không xác nhận được. Chưa rõ kết quả, hãy làm mới.");
+      deliveryKey = "";
+      void refreshAgentReports();
+    } catch {
+      if (deliverySpec !== spec) return;
+      deliverySending = false;
+      $("delivery-cancel").disabled = false;
+      refuse("Chưa rõ kết quả. Không tự gửi lại. Đóng hộp và chờ trạng thái mới từ máy chủ.");
+    }
+  }
+
+  function closeDelivery() {
+    deliveryRequest++;
+    deliverySpec = null;
+    deliverySending = false;
+    deliveryPassword.value = "";
+    if (deliveryDialog.open) deliveryDialog.close();
+    delivery = deliveryTicket = null;
+    deliveryReports = [];
+    deliveryHistory = [];
+    deliveryFailed = false;
+    deliveryToast = "";
+    renderDelivery();
+  }
+
+  function revealInDialog() {
+    const node = document.activeElement;
+    if (!deliveryDialog.open || node === $("delivery-confirm-title") || !deliveryDialog.contains(node)
+        || !node.matches(":focus-visible")) return;
+    const box = deliveryDialog.getBoundingClientRect();
+    const rect = node.getBoundingClientRect();
+    const gap = 12;
+    const above = box.top + gap - rect.top;
+    const below = rect.bottom + gap - box.bottom;
+    if (above > 0) deliveryDialog.scrollTop -= above;
+    else if (below > 0) deliveryDialog.scrollTop += Math.min(below, -above);
+  }
+
+  for (const [area] of deliveryAreas) {
+    $("delivery-tab-" + area).addEventListener("click", () => setDeliveryArea(area, null));
+  }
+  $("delivery-tabs").addEventListener("keydown", event => {
+    const index = deliveryAreas.findIndex(a => a[0] === deliveryArea);
+    const count = deliveryAreas.length;
+    const next = { ArrowRight: (index + 1) % count, ArrowLeft: (index + count - 1) % count, Home: 0, End: count - 1 }[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    setDeliveryArea(deliveryAreas[next][0], null);
+    $("delivery-tab-" + deliveryAreas[next][0]).focus();
+  });
+  deliverySelect.addEventListener("change", () => setDeliveryArea(deliverySelect.value, null));
+  wrapControl(deliverySelect);
+  agentDashboard.addEventListener("pointerdown", holdDelivery, true);
+  agentDashboard.addEventListener("keydown", event => {
+    if (event.key === " " && event.target.closest("button")) holdDelivery();
+  }, true);
+  // The click follows in the same turn; releasing after it also covers a press that ends elsewhere.
+  for (const type of ["pointerup", "pointercancel", "keyup", "contextmenu"]) {
+    window.addEventListener(type, () => { if (deliveryHeld) setTimeout(releaseDelivery); }, true);
+  }
+  window.addEventListener("blur", releaseDelivery);
+  // Capture phase: recorded before the control's own handler opens the dialog.
+  agentDashboard.addEventListener("click", event => {
+    // The click has its target: its handler may redraw at once.
+    clearTimeout(deliveryHeld);
+    deliveryHeld = 0;
+    const control = event.target.closest("button, input");
+    if (control && !deliveryDialog.contains(control)) deliveryPressed = control;
+  }, true);
+  $("delivery-stop").addEventListener("click", openStop);
+  deliveryList.addEventListener("click", event => {
+    const button = event.target.closest("button[data-issue]");
+    if (!button) return;
+    deliveryNumber = Number(button.dataset.issue);
+    agentDashboard.classList.add("show-agent");
+    deliveryToast = "";
+    deliveryFocus = phone.matches;
+    deliveryKey = "";
+    renderDelivery();
+    void refreshDelivery();
+  });
+  // The second click of a double click lands on the new view; ignore it.
+  agentDashboard.addEventListener("click", event => {
+    if (event.detail > 1 && event.timeStamp - deliveryRowAt < 700) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  }, true);
+  $("delivery-confirm-form").addEventListener("submit", submitDelivery);
+  $("delivery-cancel").addEventListener("click", () => deliveryDialog.close());
+  deliveryDialog.addEventListener("focusin", () => requestAnimationFrame(revealInDialog));
+  deliveryDialog.addEventListener("input", () => requestAnimationFrame(revealInDialog));
+  window.visualViewport?.addEventListener("resize", () => requestAnimationFrame(revealInDialog));
+  deliveryDialog.addEventListener("keydown", event => {
+    if (event.key === "Escape" && deliverySending) return event.preventDefault();
+    if (event.key !== "Tab") return;
+    const stops = [...deliveryDialog.querySelectorAll("input, textarea, select, button, [tabindex='0']")]
+      .filter(node => !node.disabled && node.getClientRects().length && !(node.type === "radio" && !node.checked
+        && deliveryDialog.querySelector('[name="' + node.name + '"]:checked')));
+    if (!stops.length) return event.preventDefault();
+    const at = document.activeElement;
+    const first = stops[0];
+    const last = stops[stops.length - 1];
+    if (event.shiftKey && (at === first || at === $("delivery-confirm-title"))) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && at === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  });
+  deliveryDialog.addEventListener("cancel", event => { if (deliverySending) event.preventDefault(); });
+  deliveryDialog.addEventListener("close", () => {
+    deliveryPassword.value = "";
+    $("delivery-confirm-body").replaceChildren();
+    deliverySpec = null;
+    if (!active || view !== "agents") return;
+    if (deliveryOpener?.isConnected && !deliveryOpener.disabled) return deliveryOpener.focus();
+    const again = deliveryOpenerKey && (document.querySelector('#agent-dashboard [data-key="' + CSS.escape(deliveryOpenerKey) + '"]')
+      || $(deliveryOpenerKey));
+    const target = again && !again.disabled ? again : agentDashboard.querySelector(".delivery-next h3, h2") || $("delivery-stop");
+    if (target.matches("h2, h3")) target.tabIndex = -1;
+    target.focus({ preventScroll: true });
   });
 
   function syncNavState() {
     const batchView = view === "batches";
     const runView = view === "runs";
+    const costView = view === "costs";
     const agentView = view === "agents";
     const secretView = view === "secrets";
     $("batch-view-link")?.setAttribute("aria-current", String(batchView));
     $("run-view-link")?.setAttribute("aria-current", String(runView));
+    $("costs-view-link")?.setAttribute("aria-current", String(costView));
     $("agent-view-link")?.setAttribute("aria-current", String(agentView));
     $("secrets-view-link")?.setAttribute("aria-current", String(secretView && resourceTab === "all"));
     for (const link of document.querySelectorAll("[data-resource-link]")) {
@@ -4926,6 +8194,7 @@
     let group = "Giám sát";
     let title = "Theo dõi batch";
     if (view === "runs") title = "Nhật ký lượt";
+    else if (view === "costs") title = "Chi phí";
     else if (view === "agents") title = "Báo cáo Agent";
     else if (view === "secrets") {
       group = "Tài nguyên & Cài đặt";
@@ -4951,6 +8220,7 @@
     const secretAnchor = /^#(secret-card-[\w.-]+)$/.exec(location.hash);
     const nextResourceTab = secretTabMatch ? secretTabMatch[1] : "all";
     const nextView = location.hash === "#secrets" || secretTabMatch || secretAnchor ? "secrets"
+      : location.hash === "#costs" ? "costs"
       : location.hash === "#agent-reports" ? "agents"
       : id !== null || location.hash === "#runs" ? "runs" : "batches";
     if (narrowNav.matches) closeSidebarDrawer();
@@ -4958,6 +8228,8 @@
       if (view === "runs") {
         updatePhoneView();
         selectRun(id ?? latestId());
+      } else if (view === "costs") {
+        refreshCosts();
       } else if (view === "secrets") {
         applyResourceTab(nextResourceTab);
         if (secretAnchor) scrollSecretAnchor(secretAnchor[1]);
@@ -4971,13 +8243,15 @@
     view = nextView;
     const batchView = view === "batches";
     const runView = view === "runs";
+    const costView = view === "costs";
     dashboard.hidden = !runView;
     agentDashboard.hidden = view !== "agents";
     batchDashboard.hidden = !batchView;
+    costsDashboard.hidden = !costView;
     secretsDashboard.hidden = view !== "secrets";
     $("filters").hidden = !runView;
-    $("live-status").hidden = view === "secrets" || view === "agents";
-    $("pause-button").hidden = view === "secrets" || view === "agents";
+    $("live-status").hidden = view === "secrets" || view === "agents" || costView;
+    $("pause-button").hidden = view === "secrets" || view === "agents" || costView;
     if (view === "secrets") {
       applyResourceTab(nextResourceTab);
     } else {
@@ -5011,6 +8285,10 @@
       if (runs.size) loadPage({ reconcile: true });
       else loadPage();
       connect();
+    } else if (costView) {
+      stopBatchUpdates();
+      stopRunUpdates();
+      refreshCosts();
     } else if (view === "agents") {
       stopRunUpdates();
       stopBatchUpdates();
@@ -5044,6 +8322,8 @@
   function showLogin(message) {
     session++;
     active = false;
+    deliveryArea = deliveryNumber = null;
+    deliveryPending.clear();
     view = null;
     resourceTab = "all";
     if (secretsDashboard) secretsDashboard.dataset.resourceTab = "all";
@@ -5081,7 +8361,13 @@
     dashboard.hidden = true;
     stopAgentReports();
     batchDashboard.hidden = true;
+    costsDashboard.hidden = true;
     secretsDashboard.hidden = true;
+    costsRequest?.abort();
+    costsRequest = null;
+    costsData = null;
+    clearTimeout(gd2PollTimer);
+    gd2PollTimer = null;
     secretsRequest = null;
     secretsSnapshot = null;
     secretsData = null;
@@ -5138,9 +8424,10 @@
     batchDetailUpdated = 0;
     messageId = null;
     batchListOnPhone = false;
-    for (const id of ["batches-list", "batch-messages", "batch-scope", "batch-receipts", "batch-rounds"]) {
+    for (const id of ["batches-list", "batch-messages", "batch-scope", "batch-receipts", "batch-rounds", "batch-kpis"]) {
       $(id).replaceChildren();
     }
+    $("batch-kpis").hidden = true;
     $("batch-content").hidden = true;
     $("batch-empty").hidden = true;
     setStatus($("batches-status"), "Đang tải danh sách batch…");
@@ -5407,6 +8694,26 @@
     if (document.hidden) stopBatchUpdates();
     else refreshBatches();
   });
+  $("costs-refresh").addEventListener("click", () => refreshCosts());
+  for (const button of document.querySelectorAll("[data-cost-days]")) {
+    button.addEventListener("click", () => {
+      costsDays = Number(button.dataset.costDays);
+      for (const item of document.querySelectorAll("[data-cost-days]")) {
+        item.setAttribute("aria-pressed", String(item === button));
+      }
+      refreshCosts();
+    });
+  }
+  for (const button of document.querySelectorAll("[data-cost-stage]")) {
+    button.addEventListener("click", () => {
+      costsStage = button.dataset.costStage;
+      for (const item of document.querySelectorAll("[data-cost-stage]")) {
+        item.setAttribute("aria-pressed", String(item === button));
+      }
+      refreshCosts();
+    });
+  }
+
   window.addEventListener("hashchange", () => {
     if (active) syncView();
   });

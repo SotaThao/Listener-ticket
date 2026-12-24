@@ -7,8 +7,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from tg_triage import admin, codex_app_server
+from tg_triage import admin
 from tests import test_admin_service as service
+from tests.delivery_support import agent_jobs, gd2_folder
 
 SPEC = importlib.util.spec_from_file_location(
     "microbig_review", Path(__file__).resolve().parents[1] / "tools" / "microbig_review" / "review.py")
@@ -24,65 +25,79 @@ ISSUE = dict(number=34, id=12345, title="Bố cục ảnh", state="open",
 PLAN = dict(ui=False, questions=[], proposed=["Giữ nguồn ảnh"], summary="Kiểm tra ảnh",
             findings=[dict(path=FILE, observation="Nút mở ảnh")], checks=["Kiểm tra trên điện thoại"],
             screen="", layout=[])
+GD2 = dict({k: PLAN[k] for k in ("summary", "findings", "proposed", "checks", "questions")}, status="ready")
+
+
+class SourceAreaTests(unittest.TestCase):
+    def test_a_plan_may_change_checks_but_no_script_that_holds_the_token(self):
+        inside = ["src/app/[[...slug]]/page.tsx", "scripts/postbuild.mjs", "scripts/verify.mjs", "tests/website.spec.ts",
+                  "scripts/prototype/publication.mjs", "content/articles.json", "package.json"]
+        outside = ["scripts/prototype/published.mjs", "scripts/content-pull.mjs", "scripts/staff-bootstrap.mjs", "scripts/lib/db.mjs",
+                   ".github/workflows/prototype.yml", "wrangler.jsonc", "package-lock.json", "scripts/secrets.mjs", "tests/run.sh"]
+        tree = [dict(path=p, sha="b"*40, type="blob", mode="100644", size=9) for p in inside + outside]
+        with patch.object(worker, "get", return_value=dict(truncated=False, tree=tree)):
+            self.assertEqual(sorted(worker.source_index("a"*40)[1]), sorted(inside))
 
 
 class ReaderTests(unittest.TestCase):
     def setUp(self):
         self.path = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(worker, "STATE", self.path))
+        self.enterContext(patch.object(worker, "FOLDERS", self.path / "folders"))
         self.dest = self.path / "issue-34.json"
         worker.save(self.path / "start.json", BASE)
+        (self.path / "jobs").mkdir()
         self.enterContext(patch.object(worker, "token", return_value="test"))
         self.enterContext(patch.object(worker, "identity"))
-        self.enterContext(patch.object(worker, "available", return_value=True))
-        self.enterContext(patch.object(worker, "assessment", return_value={"state":"skipped"}))
         self.enterContext(patch.object(worker, "get", return_value=ISSUE))
         self.enterContext(patch.object(worker, "source_index", return_value=("a"*40, {FILE:"b"*40})))
-        self.enterContext(patch.object(worker, "blob", return_value="export function Gallery() {}"))
         self.enterContext(patch.object(worker, "candidates", return_value=[ROOT]))
-        self.loop = self.enterContext(patch.object(codex_app_server, "run_gd2_loop", side_effect=self.model))
+        self.gd2()
 
-    def model(self, app, model, effort, prompt, images, callback, deadline):
-        self.assertEqual((model, effort), ("gpt-6.3-astra", "high"))
-        self.assertIn("issue", json.loads(callback("read_ticket", "{}")))
-        self.assertIn(FILE, json.loads(callback("find_modules", "{}"))["paths"])
-        self.assertIn("source", json.loads(callback("search_code", json.dumps(dict(path=FILE)))))
-        self.assertEqual(json.loads(callback("finish", json.dumps(PLAN))), {"finished":True})
+    def gd2(self, plan=GD2, **options):
+        gd2_folder(self.path / "folders", 34, plan, kind="task", **options)
 
-    def test_required_order_and_untrusted_paths(self):
-        def wrong(*args):
-            call = args[-2]
-            for name, data in [("finish", PLAN), ("read_ticket", {}), ("find_modules", {}),
-                               ("search_code", {"path":"../../.env"}), ("playwright", {}), ("finish", PLAN)]:
-                value = json.loads(call(name, json.dumps(data)))
-                if name not in ("read_ticket","find_modules"):
-                    self.assertIn("error", value)
-        self.loop.side_effect = wrong
-        self.assertEqual(worker.tick(), "retry")
-        worker.blob.assert_not_called()
-        self.assertNotIn("plan", worker.load(self.dest))
+    def jobs(self, kind="fix"):
+        return agent_jobs(self.path, kind)
 
     def test_one_proposal_per_issue_and_no_raw_data(self):
         self.assertEqual(worker.tick(), "awaiting-approval")
+        before = self.dest.read_bytes()
         worker.get.return_value = dict(ISSUE, body=ISSUE["body"]+"\n\n<!-- tg-gd2:start -->result<!-- tg-gd2:end -->")
         self.assertEqual(worker.tick(), "idle")
-        self.loop.assert_called_once()
+        self.assertEqual((self.dest.read_bytes(), self.jobs()), (before, []))
         record = worker.load(self.dest)
-        self.assertEqual([t["tool"] for t in record["tools"]], ["read_ticket","find_modules","search_code","finish"])
-        self.assertNotIn("export function", str(record))
+        self.assertEqual((record["plan"], record["tools"]), (PLAN, []))
         self.assertNotIn("<!-- tg", str(record))
 
-    def test_edited_during_review(self):
-        worker.get.side_effect = [ISSUE, ISSUE, dict(ISSUE, title="Changed")]
-        self.assertEqual(worker.tick(), "retry")
-        self.assertNotIn("plan", worker.load(self.dest))
+    def test_nothing_runs_until_the_loops_are_enabled(self):
+        (self.path / "jobs").rmdir()
+        with self.assertRaises(ValueError):
+            worker.tick()
+        worker.get.assert_not_called()
+        self.assertFalse(self.dest.exists())
+
+    def test_github_outage_is_tried_again(self):
+        worker.identity.side_effect = TimeoutError
+        with patch.object(worker, "print", create=True):
+            self.assertEqual(worker.tick(), "idle")
+        self.assertFalse(self.dest.exists())
+        worker.identity.side_effect = None
+        self.assertEqual(worker.tick(), "awaiting-approval")
+
+    def test_reports_left_by_the_earlier_version(self):
+        for state, expected in (("retry", "awaiting-approval"), ("running", "awaiting-approval"),
+                                ("waiting-model", "awaiting-approval"), ("held", "idle"), ("closed", "idle")):
+            with self.subTest(state):
+                worker.save(self.dest, dict(state=state, number=34, attempts=1, seen=1, message=77, error="x", next=9999999999))
+                self.assertEqual(worker.tick(), expected)
 
     def test_closed_and_human(self):
         for case in (dict(ISSUE,state="closed"),dict(ISSUE,labels=[dict(name="needs-human")])):
             self.dest.unlink(missing_ok=True)
             worker.get.return_value = case
             self.assertIn(worker.tick(), ("closed","needs-human"))
-        self.loop.assert_not_called()
+            self.assertNotIn("plan", worker.load(self.dest))
 
     def test_wrong_identity(self):
         for values in (dict(user={"id":7}),dict(body="<!-- tg:-1:77 -->"),dict(pull_request={}),
@@ -96,7 +111,6 @@ class ReaderTests(unittest.TestCase):
         self.assertEqual(worker.tick(),"idle")
         worker.candidates.assert_called_once_with(33)
         worker.get.assert_not_called()
-        self.loop.assert_not_called()
 
     def test_pause_and_other_project(self):
         valid=dict(id=worker.RID,repo=worker.REPO,groups=[worker.GROUP],mode="live",generation=worker.GEN,token="ok")
@@ -106,29 +120,11 @@ class ReaderTests(unittest.TestCase):
                 worker.route({"projects":[dict(valid,**bad)]})
 
     def test_wait_gd2_then_ready(self):
-        worker.assessment.return_value = {"state":"pending"}
+        self.gd2(status="running")
         self.assertEqual(worker.tick(),"idle")
         self.assertEqual(worker.load(self.dest)["state"],"waiting-gd2")
-        worker.assessment.return_value = {"state":"published","sha":"c"*40}
+        self.gd2()
         self.assertEqual(worker.tick(),"awaiting-approval")
-        self.assertEqual(worker.load(self.dest)["gd2_sha"],"c"*40)
-        self.loop.assert_called_once()
-
-    def test_gd2_timeout(self):
-        worker.assessment.return_value = {"state":"unavailable"}
-        with patch.object(worker.time,"time",return_value=100):
-            worker.tick()
-        with patch.object(worker.time,"time",return_value=401):
-            self.assertEqual(worker.tick(),"awaiting-approval")
-
-    def test_recovery_and_busy(self):
-        worker.available.return_value=False
-        self.assertEqual(worker.tick(),"deferred")
-        self.loop.assert_not_called()
-        worker.available.return_value=True
-        worker.save(self.dest,dict(state="running",number=34,attempts=1,seen=1,message=77))
-        self.assertEqual(worker.tick(),"awaiting-approval")
-        self.assertEqual(worker.load(self.dest)["attempts"],2)
 
     def test_split_two_issues_and_exclude_previous(self):
         p=self.path/"listener.sqlite3"

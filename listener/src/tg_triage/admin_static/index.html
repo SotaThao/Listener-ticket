@@ -50,6 +50,10 @@
             <span>Nhật ký lượt</span>
             <span id="nav-run-count" class="nav-count" hidden></span>
           </a>
+          <a id="costs-view-link" href="#costs">
+            <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.75" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M14.8 9A2 2 0 0 0 13 8h-2a2 2 0 1 0 0 4h2a2 2 0 1 1 0 4h-2a2 2 0 0 1-1.8-1"/><path d="M12 6v2m0 8v2"/></svg>
+            <span>Chi phí</span>
+          </a>
           <a id="agent-view-link" href="#agent-reports">
             <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.75" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="8" width="16" height="12" rx="2"/><path d="M12 4v4"/><path d="M9 14h.01"/><path d="M15 14h.01"/></svg>
             <span>Báo cáo Agent</span>
@@ -166,6 +170,31 @@
       </section>
 
   <main id="agent-dashboard" hidden>
+    <div id="delivery-bar" class="delivery-bar" hidden>
+      <div id="delivery-tabs" class="delivery-tabs" role="tablist" aria-label="Khu vực Báo cáo Agent">
+        <button type="button" role="tab" id="delivery-tab-overview" aria-selected="false" tabindex="-1">Tổng quan</button>
+        <button type="button" role="tab" id="delivery-tab-ticket" aria-selected="false" tabindex="-1">Xử lý ticket</button>
+        <button type="button" role="tab" id="delivery-tab-pr" aria-selected="false" tabindex="-1">PR &amp; triển khai</button>
+        <button type="button" role="tab" id="delivery-tab-reply" aria-selected="false" tabindex="-1">Phản hồi Telegram</button>
+        <button type="button" role="tab" id="delivery-tab-config" aria-selected="false" tabindex="-1">Cấu hình &amp; lịch sử</button>
+      </div>
+      <div class="delivery-area">
+        <label for="delivery-area">Khu vực</label>
+        <select id="delivery-area" class="field">
+            <option value="overview">Tổng quan</option>
+            <option value="ticket">Xử lý ticket</option>
+            <option value="pr">PR &amp; triển khai</option>
+            <option value="reply">Phản hồi Telegram</option>
+            <option value="config">Cấu hình &amp; lịch sử</option>
+        </select>
+      </div>
+      <div class="delivery-phase">
+        <span id="delivery-phase" class="delivery-tag" role="status"></span>
+        <button type="button" class="action-btn delivery-stop delivery-danger" id="delivery-stop">Dừng khẩn cấp</button>
+      </div>
+    </div>
+    <div id="delivery-notice" role="status" hidden></div>
+    <section id="delivery-view" class="delivery-view" aria-label="Khu vực GĐ3" hidden></section>
     <aside class="agent-sidebar" aria-labelledby="agent-title">
       <h2 id="agent-title">Báo cáo Agent</h2>
       <div class="agent-line"><span class="agent-note">Microbig-DEV</span>
@@ -173,10 +202,13 @@
       </div>
       <p id="agent-status" role="status" class="agent-note"></p>
       <ol id="agent-list"></ol>
+      <ol id="delivery-list" class="agent-items" hidden></ol>
     </aside>
     <section class="agent-detail" aria-label="Chi tiết báo cáo">
       <button class="action-btn" id="agent-back" type="button">Danh sách ticket</button>
+      <div id="delivery-card" hidden></div>
       <div id="agent-body"></div>
+      <div id="delivery-detail" hidden></div>
     </section>
   </main>
 
@@ -210,10 +242,11 @@
           <ol id="batch-messages" class="batch-list"></ol>
         </section>
         <section id="batch-trace" aria-labelledby="batch-trace-title">
+          <div id="batch-kpis" class="costs-kpis batch-kpis" aria-label="KPI chi phí batch" hidden></div>
           <h3 id="batch-trace-title" class="batch-section-title" tabindex="-1"></h3>
           <div class="batch-scope">
             <label for="batch-scope">Phạm vi</label>
-            <span class="batch-scope-control">
+            <span class="batch-scope-control control">
               <select id="batch-scope" class="field"></select>
             </span>
           </div>
@@ -266,9 +299,130 @@
           <h3><span class="num" aria-hidden="true">4</span>Code quyết định</h3>
           <div id="run-decision" class="c"></div>
         </article>
+        <article class="card gd2-progress-card" hidden>
+          <h3><span class="num" aria-hidden="true">5</span>Tiến trình GĐ2 (Tái hiện QA)</h3>
+          <div id="run-gd2" class="c"></div>
+        </article>
         </section>
       </div>
     </section>
+  </main>
+
+  <main id="costs-dashboard" aria-labelledby="costs-title" hidden>
+    <div class="costs-content">
+      <div class="costs-heading">
+        <div>
+          <h2 id="costs-title" tabindex="-1">Ước tính chi phí token</h2>
+          <p id="costs-status" class="batch-note" role="status">Đang tính chi phí…</p>
+        </div>
+        <button id="costs-refresh" type="button" class="action-btn">Làm mới</button>
+      </div>
+      <div class="costs-toolbar" aria-label="Bộ lọc thống kê chi phí">
+        <div class="costs-filter-group" role="group" aria-label="Khoảng thời gian">
+          <button type="button" class="chip" data-cost-days="1" aria-pressed="false">24 giờ</button>
+          <button type="button" class="chip" data-cost-days="7" aria-pressed="true">7 ngày</button>
+          <button type="button" class="chip" data-cost-days="30" aria-pressed="false">30 ngày</button>
+          <button type="button" class="chip" data-cost-days="0" aria-pressed="false">Toàn bộ</button>
+        </div>
+        <div class="costs-filter-group" role="group" aria-label="Giai đoạn">
+          <button type="button" class="chip" data-cost-stage="all" aria-pressed="true">Tất cả</button>
+          <button type="button" class="chip" data-cost-stage="gd1" aria-pressed="false">GĐ1</button>
+          <button type="button" class="chip" data-cost-stage="gd2" aria-pressed="false">GĐ2</button>
+        </div>
+      </div>
+      <section id="costs-kpis" class="costs-kpis" aria-label="Tổng quan chi phí"></section>
+      <section class="card costs-card" aria-labelledby="costs-stage-title">
+        <h3 id="costs-stage-title">Tổng chi phí theo Giai đoạn (GĐ1 + GĐ2)</h3>
+        <div class="costs-table-wrap">
+          <table class="costs-table" id="costs-stage-table">
+            <thead><tr>
+              <th scope="col">Giai đoạn</th>
+              <th scope="col" class="num-col">Số lượt</th>
+              <th scope="col" class="num-col">Token In / Cache</th>
+              <th scope="col" class="num-col">Token Out</th>
+              <th scope="col" class="num-col">API trực tiếp</th>
+              <th scope="col" class="num-col">Quy đổi OAuth</th>
+              <th scope="col" class="num-col">Tổng ước tính ($)</th>
+            </tr></thead>
+            <tbody id="costs-stage-rows"></tbody>
+            <tfoot id="costs-stage-foot"></tfoot>
+          </table>
+        </div>
+      </section>
+      <section class="card costs-card" aria-labelledby="costs-activity-title">
+        <h3 id="costs-activity-title">Chi phí theo hoạt động</h3>
+        <div class="costs-table-wrap">
+          <table class="costs-table" id="costs-activity-table">
+            <thead><tr>
+              <th scope="col">Hoạt động</th>
+              <th scope="col" class="num-col">Số lượt</th>
+              <th scope="col" class="num-col">Token In / Cache</th>
+              <th scope="col" class="num-col">Token Out</th>
+              <th scope="col" class="num-col">TB / lượt gọi</th>
+              <th scope="col" class="num-col">Ước tính ($)</th>
+            </tr></thead>
+            <tbody id="costs-activity-rows"></tbody>
+          </table>
+        </div>
+      </section>
+      <section class="card costs-card" aria-labelledby="costs-ticket-title">
+        <h3 id="costs-ticket-title">Tổng chi phí theo Ticket (GĐ1 + GĐ2) <small id="costs-ticket-summary" class="costs-card-sub"></small></h3>
+        <div class="costs-table-wrap">
+          <table class="costs-table" id="costs-ticket-table">
+            <thead><tr>
+              <th scope="col">Ticket</th>
+              <th scope="col" class="num-col">GĐ1 (lượt · $)</th>
+              <th scope="col" class="num-col">GĐ2 (lượt · $)</th>
+              <th scope="col" class="num-col">Tổng token (In / Cache / Out)</th>
+              <th scope="col" class="num-col">Tổng 2 giai đoạn ($)</th>
+            </tr></thead>
+            <tbody id="costs-ticket-rows"></tbody>
+          </table>
+        </div>
+      </section>
+      <section class="card costs-card" aria-labelledby="costs-model-title">
+        <h3 id="costs-model-title">Chi phí theo Model &amp; Đơn giá API</h3>
+        <div class="costs-table-wrap">
+          <table class="costs-table" id="costs-model-table">
+            <thead><tr>
+              <th scope="col">Model / Nền tảng</th>
+              <th scope="col">Cách tính</th>
+              <th scope="col">Đơn giá ($/1M: In / Cache / Out)</th>
+              <th scope="col" class="num-col">Số lượt</th>
+              <th scope="col" class="num-col">Token (Cache %)</th>
+              <th scope="col" class="num-col">Ước tính ($)</th>
+            </tr></thead>
+            <tbody id="costs-model-rows"></tbody>
+          </table>
+        </div>
+      </section>
+      <section class="card costs-card" aria-labelledby="costs-turns-title">
+        <h3 id="costs-turns-title">Chi phí theo từng lượt xử lý</h3>
+        <div class="costs-table-wrap">
+          <table class="costs-table" id="costs-turns-table">
+            <thead><tr>
+              <th scope="col">Thời điểm</th>
+              <th scope="col">Hoạt động</th>
+              <th scope="col">Model</th>
+              <th scope="col">Kết quả / Ticket</th>
+              <th scope="col" class="num-col">Token (In / Cache / Out)</th>
+              <th scope="col" class="num-col">Ước tính ($)</th>
+            </tr></thead>
+            <tbody id="costs-turns-rows"></tbody>
+          </table>
+        </div>
+      </section>
+      <details class="costs-note-box">
+        <summary>Ghi chú đơn giá API áp dụng</summary>
+        <p class="batch-note">
+          Ước tính theo đơn giá công bố của từng nền tảng (USD / 1 triệu token):
+          DeepSeek tự áp hệ số Off-Peak 0.5× ngoài khung Peak (T2–T6 01:00–04:00 &amp; 06:00–10:00 UTC);
+          Google Gemini cộng reasoning token vào giá Output;
+          OpenAI qua Codex App Server (OAuth) được đánh nhãn <strong>Quy đổi API</strong> để phân biệt với chi phí API trả trực tiếp;
+          Ollama local tính $0. Các lượt GĐ2 mới sẽ tự động ghi nhận vào danh sách sau khi chạy.
+        </p>
+      </details>
+    </div>
   </main>
 
   <main id="secrets-dashboard" data-resource-tab="all" aria-labelledby="secrets-title" hidden>
@@ -379,11 +533,14 @@
                   <label>Tên hiển thị<input id="project-name" class="field" placeholder="Microbig" maxlength="80"></label>
                 </div>
                 <div class="profiles-actions">
-                  <select id="project-credential" class="field" aria-label="Token GitHub">
-                    <option value="default">Dùng token GitHub hiện tại</option>
-                    <option id="project-saved" value="saved" hidden>Dùng token riêng đã lưu</option>
-                    <option value="custom">Nhập token riêng</option>
-                  </select>
+                  <div class="project-credential-field">
+                    <label for="project-credential">Token GitHub</label>
+                    <select id="project-credential" class="field">
+                      <option value="default">Dùng token GitHub hiện tại</option>
+                      <option id="project-saved" value="saved" hidden>Dùng token riêng đã lưu</option>
+                      <option value="custom">Nhập token riêng</option>
+                    </select>
+                  </div>
                   <input id="project-token" class="field" type="password" aria-label="Token riêng" autocomplete="off" placeholder="Token riêng" maxlength="512" hidden>
                   <button id="project-check" class="action-btn" type="button">Kiểm tra quyền</button>
                 </div>
@@ -400,7 +557,8 @@
               <div id="project-settings">
                 <div id="project-ops-field">
                   <label for="project-ops">Nhóm Ops nhận phản hồi</label>
-                  <select id="project-ops" class="field" aria-describedby="project-ops-guide"></select>
+                  <select id="project-ops" class="field" aria-describedby="project-ops-error project-ops-guide"></select>
+                  <p id="project-ops-error" class="secret-field-error" aria-live="polite" hidden></p>
                   <p id="project-ops-guide" class="batch-note"></p>
                 </div>
                 <label id="project-transfer-warning" hidden>
@@ -567,7 +725,7 @@
               <div class="codex-model-selects">
                 <div>
                   <label id="codex-model-label" for="codex-model-select">Model chính</label>
-                  <div class="codex-model-combobox">
+                  <div class="codex-model-combobox control">
                     <input id="codex-model-select" class="field" type="text" role="combobox"
                            autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="128"
                            aria-expanded="false" aria-autocomplete="list" aria-controls="codex-model-options"
@@ -581,7 +739,7 @@
                 </div>
                 <div>
                   <label for="codex-model-effort">Mức suy luận</label>
-                  <div class="codex-select">
+                  <div class="codex-select control">
                     <select id="codex-model-effort" class="field"
                             aria-describedby="codex-model-note codex-model-effort-note"></select>
                   </div>
@@ -591,7 +749,7 @@
               <div class="codex-model-selects" id="codex-model-fallback-row" hidden>
                 <div>
                   <label id="codex-model-fallback-label" for="codex-model-fallback">Model dự phòng</label>
-                  <div class="codex-model-combobox">
+                  <div class="codex-model-combobox control">
                     <input id="codex-model-fallback" class="field" type="text" role="combobox"
                            placeholder="Để trống" autocomplete="off" autocapitalize="none" spellcheck="false"
                            maxlength="128" aria-expanded="false" aria-autocomplete="list"
@@ -608,7 +766,7 @@
                 </div>
                 <div>
                   <label for="codex-model-fallback-effort">Mức suy luận</label>
-                  <div class="codex-select">
+                  <div class="codex-select control">
                     <select id="codex-model-fallback-effort" class="field"
                             aria-describedby="codex-model-fallback-note"></select>
                   </div>
@@ -651,6 +809,20 @@
       </div>
     </section>
   </template>
+
+  <dialog id="delivery-confirm" class="delivery-confirm" aria-labelledby="delivery-confirm-title">
+    <form id="delivery-confirm-form" method="dialog" autocomplete="off">
+      <h2 id="delivery-confirm-title" tabindex="-1"></h2>
+      <div id="delivery-confirm-body"></div>
+      <label for="delivery-confirm-password">Mật khẩu Admin</label>
+      <input id="delivery-confirm-password" class="field" type="password" autocomplete="current-password" maxlength="1024" required>
+      <p id="delivery-confirm-error" class="delivery-error" role="alert" hidden></p>
+      <div class="delivery-actions">
+        <button type="button" class="action-btn" id="delivery-cancel">Hủy</button>
+        <button type="submit" class="action-btn delivery-primary" id="delivery-ok">Xác nhận</button>
+      </div>
+    </form>
+  </dialog>
 
   <dialog id="filter-dialog" class="filter-dialog" aria-labelledby="filter-label">
     <form id="filter-form">

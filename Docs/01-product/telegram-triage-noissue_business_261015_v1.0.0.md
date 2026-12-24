@@ -1,6 +1,6 @@
 # Telegram triage — nguồn quy tắc nghiệp vụ duy nhất
 
-**Version**: v1.18.67 · **Updated**: 2026-12-23 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
+**Version**: v1.18.81 · **Updated**: 2026-12-24 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
 
 **Status**: Nguồn nghiệp vụ của code THINKING trong PR #43 theo yêu cầu user. Bản chuẩn hóa trước đó đối chiếu THINKPAD với baseline `9746ef2`; implementation mới thêm controller, journal SQLite và prompt gọn. Kết quả review/test/installed/deploy do controller báo bằng evidence riêng, không suy từ hash tài liệu. Không replay các tin cũ. Chỉ tạo ticket thật trong kiểm thử khi user đã yêu cầu rõ, như luồng đọc hai file và tạo ticket; không tự tạo việc giả.
 
@@ -431,17 +431,21 @@ Khi **Ghi ticket thật**, GĐ1 lưu kế hoạch kiểm tra cho đúng dự án
 
 **Báo cáo Agent cho Microbig.** Khi bật dịch vụ phân tích riêng, Admin hiển thị tối đa 100 ticket mới nhất từ Microbig-DEV sau mốc cài đặt. Dịch vụ đối chiếu bản ghi tạo ticket của GĐ1 với nhóm, tài khoản tạo, nhãn và tin gốc trên GitHub. Ticket cũ, PR, tin bổ sung và lần GĐ2 cập nhật cùng issue không mở việc mới. Ticket đã đóng hoặc cần người bổ sung không được chuyển cho Agent phân tích.
 
-Dịch vụ kiểm tra hàng đợi mỗi phút khi rảnh, lần lượt xử lý từng ticket. Nếu GĐ2 chưa có kết quả, dịch vụ đợi tối đa 5 phút tính từ lúc phát hiện, sau đó vẫn có thể phân tích GĐ1. Kết quả GĐ2 chỉ dùng để đối chiếu. Agent phải gọi công cụ đọc ticket, tìm tệp và đọc mã trên một commit của `main` trước khi trả đề xuất. Admin hiển thị trạng thái, phiên bản mã, nhận định, cách kiểm thử, nhật ký gọi công cụ và phác thảo PNG khi đề xuất đổi giao diện. Quá trình phân tích dừng ở **Chờ duyệt**.
+Dịch vụ kiểm tra hàng đợi mỗi phút, lần lượt xử lý từng ticket. Báo cáo GĐ2 là đề xuất để Owner duyệt; không có lượt phân tích thứ hai và ticket đợi tới khi GĐ2 xong. Admin hiển thị trạng thái, phiên bản mã, nhận định, cách kiểm thử, tiến trình và ảnh. Khi chưa được duyệt, việc dừng ở **Chờ duyệt**.
 
 **Model Agent Microbig.** Trong **Key & cấu hình**, Owner chọn riêng model và mức suy luận cho phân tích và thực thi. Cả hai mặc định dùng `gpt-6.3-astra` ở mức `high`. Danh sách chỉ gồm model hiện trên tài khoản Codex đang dùng và mức Listener hỗ trợ. Tác vụ đọc danh sách từ bộ nhớ đệm của App Server khi đổi tài khoản và theo lịch. Nếu danh sách chưa sẵn sàng, Admin tạm khóa thay đổi. Các bước này giữ nguyên cấu hình của Assistant, GĐ1, GĐ2 và Nexora.
 
-Owner nhập lại mật khẩu Admin khi **Kiểm tra khả dụng**, **Lưu cấu hình** hoặc **Khôi phục**. Kiểm tra dùng dữ liệu mẫu khi worker rảnh, có thể tốn hạn mức và giữ nguyên cấu hình. Nếu hai bước trùng lựa chọn, hệ thống kiểm tra một lần. Lưu hoặc khôi phục áp dụng cho lần phân tích mới, không cần khởi động lại dịch vụ. Mỗi báo cáo giữ hai lựa chọn từ đầu lượt, kể cả khi thử lại hoặc chờ duyệt. Báo cáo cũ giữ mặc định. **Báo cáo Agent** phân biệt lựa chọn dự kiến và model đã chạy. Nếu tài khoản mới thiếu model đã lưu, ticket mới chờ cấu hình phù hợp và không tốn lượt thử. Nếu App Server từ chối hoặc trả model khác, Agent dừng bước đó và cho phép Owner yêu cầu phân tích lại.
+Owner nhập lại mật khẩu Admin khi **Kiểm tra khả dụng**, **Lưu cấu hình** hoặc **Khôi phục**. Kiểm tra dùng dữ liệu mẫu, có thể tốn hạn mức và giữ nguyên cấu hình. Phép kiểm tra chạy bằng chính vòng Agent của GĐ2 và GĐ3, không qua App Server, và không phải chờ lượt sửa đang chạy. Nếu hai bước trùng lựa chọn, hệ thống kiểm tra một lần. Lưu hoặc khôi phục áp dụng cho đề xuất mới, không cần khởi động lại dịch vụ. Mỗi báo cáo giữ hai lựa chọn từ lúc có đề xuất tới khi sửa xong. Báo cáo cũ giữ mặc định. **Báo cáo Agent** phân biệt lựa chọn dự kiến và model đã chạy. Nếu tài khoản không dùng được model đã lưu, lượt sửa dừng, nêu lý do và cho phép Owner yêu cầu phân tích lại.
 
 **Quyết định của Owner.** Trong **Báo cáo Agent**, Owner kiểm tra đề xuất và các tệp liên quan rồi nhập lại mật khẩu Admin để **Từ chối** hoặc **Duyệt và thực thi**. Từ chối kết thúc lượt. Mỗi quyết định chỉ áp dụng một lần cho đúng phiên bản đã xem. Báo cáo cũ thiếu dấu đối chiếu nội dung hoặc ảnh cần **Phân tích lại** trước khi duyệt. Phân tích lại luôn tạo lượt cần duyệt mới.
 
-**Thực thi trên bản sao riêng.** Khi có lượt trống, Agent kiểm tra lại nguồn GĐ1, nhóm, quyền xử lý, trạng thái và nội dung ticket, bản phác thảo nếu có, cùng commit của main. Agent chỉ sửa tệp có trong đề xuất đã duyệt. Worker áp dụng thử bản vá bằng Git, so sánh kết quả với nội dung cần sửa và xác minh lại ticket cùng mã nguồn. Nếu thông tin đã thay đổi, lượt chạy bị gián đoạn hoặc kiểm tra thất bại, Agent dừng và yêu cầu phân tích lại. Khi thành công, Owner xem nhật ký công cụ, thay đổi và tải bản vá ở **Chờ kiểm tra**. Bước này chỉ kiểm tra bản vá, chưa chạy ứng dụng hay bộ kiểm thử của website. Dịch vụ không ghi GitHub, gửi Telegram hoặc triển khai website. Khi dự án đổi phiên dữ liệu hoặc nhóm, cần kiểm tra lại liên kết trên máy chủ trước khi tiếp tục.
+**Kiểm trước và sau khi Agent sửa.** Trước khi giao việc và trước khi nhận kết quả, dịch vụ kiểm tra lại nguồn GĐ1, nhóm, quyền xử lý, trạng thái và nội dung ticket. Kết quả được đối chiếu với `main` thật, áp dụng thử bằng Git và so sánh với nội dung cần sửa. Nếu thông tin đã thay đổi, lượt chạy bị gián đoạn hoặc kiểm tra thất bại, hệ thống dừng và yêu cầu phân tích lại. Khi thành công, Owner xem ảnh trước, ảnh sau, thay đổi và tải bản vá ở **Chờ kiểm tra**. Dịch vụ không ghi GitHub, gửi Telegram hoặc triển khai website. Khi dự án đổi phiên dữ liệu hoặc nhóm, cần kiểm tra lại liên kết trên máy chủ trước khi tiếp tục.
 
 Ở cả hai chế độ **Thử nghiệm** và **Ghi ticket thật**, Listener có thể dùng ảnh để phân tích tin theo giới hạn và quyền cho phép ở TG-15. Ảnh phải thuộc nhóm nguồn của dự án hoặc nằm trong câu trả lời đúng câu hỏi của dự án tại nhóm Ops. Listener kiểm tra lại ảnh trước khi tải và xóa bản tạm sau khi xử lý. Dự án mới không đính kèm ảnh gốc vào ticket GitHub.
+
+**Vòng Agent của Microbig.** Owner duyệt ngày 24/12/2026; chỉ chạy sau khi người vận hành bật. GĐ2 tái hiện lỗi trên website, nêu nguyên nhân, hướng sửa và phạm vi. Agent đọc cả nguyên văn tin gốc và tin bổ sung trên ticket, gồm liên kết; liên kết không mở được thì nêu rõ cần cấp quyền. GĐ2 chưa rõ thì Admin nêu câu cần hỏi và không cho duyệt. Sau khi được duyệt, Agent làm trên bản sao `main` mới nhất: tái hiện lại và chụp ảnh trước, sửa nguyên nhân gốc, chạy lại đúng tình huống và chụp ảnh sau. Hệ thống chỉ kiểm kết quả: đủ ảnh, chỉ tệp đã duyệt cộng test mới, không có bí mật, lint, typecheck, test và build đạt, quyền duyệt còn hiệu lực. Agent dừng và hỏi Owner khi không tái hiện được, cần sửa rộng hơn, cần quyết định nội dung hay nghiệp vụ, hoặc phải đụng tới triển khai, mật khẩu, dữ liệu. Agent không giữ quyền GitHub hay Telegram và không thấy dữ liệu của Listener. Admin hiển thị tiến trình trực tiếp của GĐ2 và GĐ3: bước hiện tại, từng vòng suy luận và công cụ, ảnh, thời gian, token, lý do dừng. Lượt bị ngắt không tự chạy lại.
+
+**Tiếp nối GĐ3 cho Microbig.** GĐ3 đưa một bản vá đã qua **Chờ kiểm tra** tới PR, CI, merge, xác minh triển khai và một phản hồi theo TG-35. Mọi lớp đều tắt khi cài: cờ cấu hình, công tắc **Bật GĐ3**, cổng ghi GitHub, cổng merge và cổng gửi Telegram. Chỉ nhận ticket Microbig-DEV tạo sau thời điểm Owner bật, đúng ID repo, nhóm và phiên dữ liệu; không chạy bù. GĐ3 chạy bằng tiến trình và dữ liệu riêng với quyền ghi riêng. Dịch vụ phân tích và thực thi ở trên vẫn không ghi GitHub; chỉ tiến trình giao hàng của GĐ3 tạo nhánh, PR và merge. Khi ticket thuộc GĐ3 và trang đã nêu phạm vi, **Duyệt và thực thi** là lần cho phép duy nhất cho đúng đề xuất đó: Agent sửa các tệp đã nêu, tiến trình giao hàng commit và tạo PR vào `main`; CI lỗi thì Agent sửa tiếp trong đúng các tệp đó, commit nối tiếp vào cùng PR, tối đa 2 lượt, sau đó giữ và báo Owner. Owner merge; triển khai đủ bằng chứng thì trả lời theo TG-35. Bước tự động bị từ chối thì dừng và chờ Owner, không tự thử lại. Dừng ticket, dừng khẩn cấp hoặc tắt GĐ3 thu hồi lần cho phép. Không có lần cho phép này thì duyệt bản vá là lần duyệt riêng, sau duyệt đề xuất. Merge mặc định thủ công; tự merge chỉ áp dụng cho ticket nhận sau khi Owner bật. Khi tắt, dừng khẩn cấp, thiếu quyền, thiếu cấu hình hoặc lỗi, GĐ3 không ghi ra ngoài, còn GĐ1, GĐ2, Nexora và Báo cáo Agent hiện có giữ nguyên. Duyệt, lệnh và yêu cầu làm lại chỉ có hiệu lực với đúng bộ dữ liệu GĐ3 đã tạo ra chúng; mất hoặc khởi tạo lại dữ liệu thì không dùng lại lệnh cũ, Owner phải bật và duyệt lại. Không xác định được đúng một PR do GĐ3 đã tạo, hoặc PR đó đã được liên kết cho ticket khác, thì giữ ticket để Owner liên kết đúng PR; không tạo thêm PR và không đổi quyền, liên kết hay phê duyệt đã ghi. Thiết kế: [Engineering GĐ3](../02-engineering/microbig-delivery-noissue_engineering_261223_v1.0.0.md).
 
 Trước model và trước resume write, issue URL gốc phải canonical khớp repo cấu hình và issue number lưu tin cậy. Thiếu/mismatch thì hỏi Owner, không write/đoán link. Chấp nhận khác hoa thường cùng repo; query/URL giả không hợp lệ.
 
@@ -624,6 +628,8 @@ Trong TG-34, công cụ áp deny list và che secret khi đọc source. Issue v�
 
 Template là nội dung tin cậy được phát hành, không phải kênh chứa nội dung do user hay model cung cấp; các giá trị vẫn phải qua các biện pháp bảo vệ của code.
 
+GĐ3 Microbig dùng token GitHub riêng, chỉ cho repo `PersonalProjectJob/microbig`, để tạo nhánh, PR và merge sau khi qua đủ cổng ở TG-17. Token không cấp quyền Workflows, Administration hay Secrets và chỉ tiến trình giao hàng đọc được. Tiêu đề và mô tả PR do code dựng, đã che nội dung riêng tư. Phản hồi ra nhóm nguồn theo TG-35.
+
 ### TG-32 — Quota, dry-run và dữ liệu
 
 Trong Listener Admin, **Theo dõi batch** hiện các tin mà Listener đang gom theo từng chat, từ khi Listener chạy phiên bản hỗ trợ ghi batch. Chọn batch để đọc giờ nhận, người gửi, nội dung và trạng thái của từng tin. Chọn một tin để xem các lượt có tin đó làm đầu vào. Năm phần của mỗi lượt gồm Code lọc trước, Đầu vào, Thinking & công cụ, Đầu ra của trợ lý và Code quyết định. Hai tin dùng chung lượt sẽ cùng dẫn tới nhật ký đó. Khi batch đang gom hoặc lượt chưa ghi kết quả, màn hình hiển thị trạng thái tương ứng. Các lượt đã ghi trước khi có lịch sử batch vẫn tra được trong **Nhật ký lượt**.
@@ -644,6 +650,8 @@ Lượt Code Repro (TG-34) cũng được ghi vào ba bảng capture này, với
 
 Layout và wording ticket, comment và phản hồi group lấy từ bộ Markdown đóng gói tại `listener/templates/github-ticket/`; thay đổi bằng PR và release, không có thư mục override hoặc hot reload. Validator kiểm tra tập tệp, block, slot, cú pháp và nội dung tĩnh trước khi chạy; template hỏng làm `run` và `check-config` thoát mã 2. Fingerprint SHA-256 xác định bộ template và được ghi lúc chạy, xuất qua `check-config` và preview reformat.
 
+Khung phản hồi và câu cảnh báo Ops của GĐ3 nằm riêng tại `listener/templates/delivery/replies.md` (TG-35), cũng đổi bằng PR và release. Thiếu tệp này thì tác vụ gửi GĐ3 không chạy; GĐ1 không phụ thuộc vào tệp.
+
 Code giữ marker nguồn, title, nhãn, sanitize/redact, liên kết do code dựng, link nguồn, quote, logic chọn template, điều kiện thiếu và giới hạn; template điều khiển thứ tự, heading, nhãn, câu chữ và các phần tùy chọn. Giá trị từ user/model chỉ là dữ liệu đã xử lý, không được diễn giải thành directive của template (TG-31).
 
 ### TG-34 — Kiểm mã và xử lý ticket theo phân loại GĐ1
@@ -653,19 +661,15 @@ GĐ1 phân loại, tạo ticket hoặc bổ sung đúng ticket gốc. Khi kho c�
 Assistant giữ loại yêu cầu và đọc cả phần bổ sung. Với Bug, hãy đối chiếu hiện tượng. Với Task, hãy xác định phạm vi và đề xuất tiêu chí nghiệm thu. Với Feedback, hãy giữ ý kiến của người gửi. Đề xuất tính năng cần thêm tiêu chí nghiệm thu.
 Ưu tiên thông tin đính chính mới nhất. Với Task, phân biệt đề xuất nghiệm thu với việc đã thực hiện. Với Feedback, tách vấn đề khỏi đề xuất. Nếu chưa có căn cứ, giữ trạng thái chưa xác minh. Khi cần xác minh logic, hãy dùng Code Repro. Khi không có màn hình phù hợp, chỉ đánh giá phần có căn cứ từ mã. Khi cần quan sát giao diện, hãy chọn đúng màn hình và vai được cấp. Kết quả đọc mã chỉ mô tả hiện trạng. Chỉ kết luận tái hiện Bug khi có đối chứng và ảnh đã kiểm. Nếu thiếu căn cứ, nêu điều chưa xác minh.
 Assistant tự chọn công cụ và thứ tự kiểm theo yêu cầu mới nhất, tài liệu nghiệp vụ, hướng dẫn QA và kết quả vừa nhận. Có thể đọc lại tài liệu, đổi truy vấn, tra mã khi đang xem giao diện hoặc mở lại màn hình được cấp quyền. Tôn trọng yêu cầu chỉ tra mã. Khi chuyển phân hệ, dùng căn cứ của đúng phân hệ. Khi mở lại trình duyệt, chọn lại hai mốc ảnh trong cùng phiên. Mỗi phiên bản chỉ cập nhật đúng ticket gốc một lần.
-Khi kiểm giao diện, hãy chọn thao tác qua Playwright MCP và xem ảnh gốc của toàn bộ vùng Webapp đang hiển thị. Nếu phiên ngắt trước khi có kết quả, coi mục tiêu đó là chưa xác minh. Có thể giữ ảnh đầu phiên hoặc chọn lại mốc trước khi đối chiếu. Hai ảnh có thể giống hệt nhau khi giao diện không thay đổi.
+Khi kiểm giao diện, Assistant (Astra và Flash) thao tác tự do qua Playwright MCP nguyên bản theo hướng dẫn Markdown và Business DOCS, không qua lớp chặn nghiệp vụ hay lọc quyền bằng Python. Xem ảnh gốc toàn bộ vùng Webapp đang hiển thị; có thể giữ ảnh đầu phiên hoặc chọn lại mốc trước khi đối chiếu. Nếu phiên ngắt trước khi có kết quả, coi mục tiêu đó là chưa xác minh.
 Chọn hướng dẫn theo phân hệ. Khi đọc mã gặp lỗi tạm thời hoặc không tìm thấy kết quả, có thể đổi truy vấn, kiểm giao diện theo quyền hoặc dừng ở mức chưa xác minh.
 <!-- /gd2-business -->
 
-**Dự án Telegram có repo riêng.** GĐ2 dùng quy trình kiểm mã của Listener, đọc mã web trong `src/` và `worker/` tại commit đã kiểm tra. Mỗi lần kích hoạt có dữ liệu riêng. GĐ2 đối chiếu ID repo, nhóm nguồn, nhóm Ops, phiên bản ticket và mốc tiếp nhận. Không đọc thư mục ticket, tài liệu sản phẩm hoặc cấu hình chụp màn hình của Nexora cho dự án khác.
-
-Với bộ công cụ GĐ2 đã xác minh và mốc tiếp nhận đã cấu hình, chạy `gd2-worker --project-id <ID-repo> --project-source <đường-dẫn-tuyệt-đối-đến-clone>`. Worker tự quét liên tục. Dùng `--once` khi chỉ muốn quét một lần. Mỗi lượt đọc lại cấu hình dự án và đối chiếu nhánh mặc định trên GitHub với bản sao Git. Nếu không khớp, GĐ2 chờ đồng bộ trước khi đưa ticket vào hàng đợi. Khi tạm dừng hoặc chưa có dữ liệu của lần kích hoạt mới, worker chờ và kiểm tra lại. GĐ1 tiếp tục gửi thông báo và câu hỏi đến đúng nhóm Ops.
+**Dự án Telegram có repo riêng.** GĐ2 chỉ có cho Microbig và chạy bằng vòng Agent ở TG-17: tệp vai trò, DOCS và mã của Microbig, trình duyệt mở website Microbig. Mỗi lần kích hoạt có dữ liệu riêng. Không đọc thư mục ticket, tài liệu sản phẩm hoặc cấu hình chụp màn hình của Nexora cho dự án khác, không dùng phiên QA của Nexora. Dự án khác chỉ có GĐ1 cho đến khi Owner duyệt GĐ2 riêng. Worker GĐ2 cũ theo dự án (`gd2-worker --project-id`) đã gỡ khỏi mã nguồn. Khi tài khoản Codex hết hạn mức, GĐ2 của Microbig tự chờ rồi chạy lại, không tính là lượt hỏng của ticket.
 
 Khi bật Assistant qua App Server, dùng cùng cơ chế bàn giao yêu cầu, ảnh, phân tích và kết quả theo phiên bản. Kho riêng nằm dưới `/data/agentfleet/gd2/projects/<ID-repo>/<lần-kích-hoạt>/`. Chỉ bật lưu ảnh khi đã cấu hình mốc bàn giao và cấp thư mục dự án riêng. Áp dụng cùng thời hạn dọn ảnh với luồng chính. Khi có bổ sung, chỉ giữ ảnh của lượt mới. Không đăng tệp Telegram gốc lên GitHub.
 
-GĐ2 mặc định chỉ lưu kết quả riêng. Để cập nhật phần do Listener quản lý trong ticket gốc, phiên soạn thảo phải có quyền ghi văn bản của chính repo, đúng ID và tài khoản. Phải có cấu hình `[gd2]` riêng, `TG_GD2_TEXT_REPO`, thư mục phiên `/run/tg-gd2/projects/<ID-repo>` và bộ soạn thảo riêng tại `/opt/agentfleet/gd2/projects/<ID-repo>` với tệp `kit/project-gd2.json` do root quản lý, chỉ chứa `repo`, `repo_id` và `actor`. Worker kiểm tra nội dung trước khi sửa rồi đọc lại sau khi lưu. Mẫu `systemd/tg-gd2-project@.service` dùng cấu hình Listener của dự án tại `/etc/tg-gd2/projects/<ID-repo>.toml` và clone đã đồng bộ trong `/var/lib/tg-gd2/sources/<ID-repo>`. Khi dùng thư mục bàn giao, tạo trước thư mục riêng của ID repo với quyền 0700 cho tglistener, áp dụng `systemd/tg-gd2-project-folders.conf` và cấp quyền ghi thư mục đó cho hai dịch vụ.
-
-Có thể đối chiếu thêm kết quả Playwright bằng `--project-evidence <thư-mục-bản-chạy>`. Với Microbig, bản chạy dùng nhánh `release/1.0.0`. Bộ bằng chứng gồm `manifest.json` ghi `repo`, `repo_id`, `branch`, `commit` và số ca Playwright (`passed`, `failed`, `skipped`, `total` trong `playwright`), báo cáo JSON gốc `playwright.json`, ảnh PNG và `SHA256SUMS.txt` cho các tệp, kể cả video và trace nếu có. GĐ2 từ chối bộ bằng chứng sai phiên bản. Kết quả chạy trên bản mã không đủ để kết luận đã tái hiện từng phản ánh. Microbig không mở trình duyệt bằng phiên QA của Nexora.
+GĐ2 chỉ cập nhật phần do Listener quản lý trong ticket gốc, qua dịch vụ ghi riêng giữ đúng repo, ID và tài khoản; Agent không cầm quyền đó. Trước khi bật, thư mục riêng của ID repo có quyền 0700 cho tglistener.
 
 Với Bug, Task và Feedback, Assistant tự chọn tài liệu theo yêu cầu mới nhất và phân hệ cần kiểm. Phạm vi gồm 155 tài liệu nghiệp vụ Nexora tại phiên bản đã duyệt, hướng dẫn QA, Knowledge và bốn kỹ năng qa-tester, test-generator, e2e-setup, evidence. Khi bật Agent Loop, Assistant dùng phiên Codex riêng cho từng phiên bản ticket. Listener chỉ chuyển thông tin của ticket đó, tối đa bốn ảnh đầu vào, kết quả tra cứu có căn cứ và trang tài liệu đã lọc. Tài liệu không cấp thêm quyền.
 
@@ -806,6 +810,22 @@ Trong chế độ trợ lý quyết định, một intent đang chờ có thể 
 Tái hiện lại chỉ được xếp sau APPEND có comment nghiệp vụ, mapping và notice đã chứng minh, trên issue đã có lượt tạo của Code Repro. Bot đăng comment Evidence khi kết luận hoặc độ tin cậy thay đổi, hoặc xác minh thêm vị trí so với lượt có biên nhận công bố. Comment mô tả thay đổi bằng câu cố định. Đổi SHA, số dòng hoặc thiếu vị trí cũ đơn thuần không tạo comment. Comment phải qua kiểm đích theo TG-31, giữ marker và SHA để đối soát, tối đa một POST cho mỗi lượt. Comment chưa rõ kết quả chặn riêng lượt sau của issue đó. Intake và các issue khác vẫn tiếp tục.
 
 Projects là tác vụ phụ khi board được bật và issue đã chốt. Kết luận “Khớp code” hoặc “Đã định vị” với độ tin cậy trung bình trở lên dùng Todo; trường hợp còn lại dùng Define. Khi bổ sung, chỉ cân nhắc Define → Todo nếu có điểm mới và biên nhận còn khớp giá trị Define do bot đặt. Bot đọc lại Status ngay trước ghi và đọc lại sau ghi, giữ giá trị đã có của người xử lý và không thử lại mutation chưa rõ. Phạm vi canary là SotaThao #1 private và cần Owner duyệt riêng. P3/P4 chưa có GO cho Code Repro; cấu hình mặc định tắt. Dry-run Code Repro dùng dữ liệu riêng, không ghi GitHub, gửi notice hay đồng bộ Git. P3 đặt `source_reactions=false` để cả reaction bằng 0. Xem [QA P3](../03-qa/code-repro-noissue_qa_261205_v1.0.0.md).
+
+### TG-35 — Phản hồi hoàn thành GĐ3 Microbig
+
+Owner AlexChu duyệt ngày 23/12/2026 lúc 18:11 (giờ Việt Nam) cùng khung câu. Cổng gửi mặc định tắt; chưa được bật trên máy thật.
+
+1. Chỉ nhóm nguồn Microbig-DEV, repo ID 1498903305, ticket nhận sau khi bật. Đây là ngoại lệ duy nhất với quy tắc nhóm nguồn chỉ nhận reaction; `rules/channels.md` và mọi tin khác của bot giữ nguyên.
+2. Chỉ gửi khi mọi PR của ticket đã đủ bằng chứng triển khai, trang đang ở đúng bản cuối, tin gốc còn nguyên và đúng topic. Trang đã sang phiên bản khác thì giữ để đối soát, không gửi.
+3. Tối đa một phản hồi hoàn thành mỗi ticket, reply đúng tin gốc. Ticket Owner đã cho phép Agent xử lý (TG-17) thì tự gửi khi đủ điều kiện ở điều 2; nếu bản sửa do vòng Agent mới làm, Agent phải mở lại website thật và thấy lỗi đã hết thì mới tự gửi, còn lại thì giữ và báo Owner; ticket khác thì Owner duyệt từng tin, trừ khi Owner bật tự gửi. Mọi trường hợp tự gửi đều cần có mô tả trước khi ticket đủ điều kiện.
+4. Câu theo khung; phần mô tả do Agent soạn lúc sửa mã hoặc do Owner viết, Owner xem và sửa được trước khi gửi. Mô tả của Agent sai quy tắc thì bỏ và chờ Owner viết. Không nêu tên người, liên kết, mã, đường dẫn. Bot xưng "Em", gọi "Anh/Chị" cho mọi người nhận. Đây là ngoại lệ so với TG-28: không tra bio và không cá nhân hóa lúc gửi, để gửi đúng nội dung đã duyệt.
+5. Không chắc thì giữ, không gửi. Gửi chưa rõ kết quả thì không gửi lại. Lỗi nội bộ không vào nhóm nguồn; cảnh báo, nếu Owner bật, chỉ tới nhóm Ops của dự án.
+
+Khung: `Em đã cập nhật {mô tả} và kiểm tra trên website. Anh/Chị xem lại giúp Em nhé.`
+
+Ví dụ đầy đủ: `Em đã cập nhật phần hiển thị ảnh sản phẩm trên điện thoại và kiểm tra trên website. Anh/Chị xem lại giúp Em nhé.`
+
+Điều 3 và 4 đổi theo các luồng Owner duyệt ngày 24/12/2026. Kiểm tự động không nhận ra được tên riêng trong phần mô tả; Owner nên xem câu trước khi merge. Phiên bản trang được đọc ngay trước khi giữ quyền gửi; hệ thống không khóa được website, nên thay đổi giữa lần đọc cuối và lúc Telegram nhận tin chỉ được phát hiện và cảnh báo sau.
 
 ## Ví dụ đa lượt và giới hạn
 
@@ -2296,10 +2316,6 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
           "symbol": "build_pipeline"
         },
         {
-          "path": "listener/src/tg_triage/project_gd2.py",
-          "symbol": "_route"
-        },
-        {
           "path": "listener/src/tg_triage/followups.py",
           "symbol": "_run"
         },
@@ -2328,28 +2344,12 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
           "symbol": "tick"
         },
         {
-          "path": "listener/tools/microbig_review/review.py",
-          "symbol": "assessment"
-        },
-        {
-          "path": "listener/tools/microbig_review/review.py",
-          "symbol": "proposal"
-        },
-        {
           "path": "listener/src/tg_triage/admin.py",
           "symbol": "_save_decision"
         },
         {
           "path": "listener/src/tg_triage/admin.py",
           "symbol": "_Handler._agent_decision"
-        },
-        {
-          "path": "listener/tools/microbig_review/review.py",
-          "symbol": "execute"
-        },
-        {
-          "path": "listener/tools/microbig_review/review.py",
-          "symbol": "edit_copy"
         },
         {
           "path": "listener/tools/microbig_review/review.py",
@@ -2372,16 +2372,100 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
           "symbol": "pinned"
         },
         {
-          "path": "listener/src/tg_triage/microbig_models.py",
-          "symbol": "check_pending"
-        },
-        {
           "path": "listener/tools/microbig_review/review.py",
           "symbol": "process"
         },
         {
+          "path": "listener/src/tg_triage/delivery_intake.py",
+          "symbol": "run"
+        },
+        {
+          "path": "listener/src/tg_triage/delivery_worker.py",
+          "symbol": "Worker._admit_one"
+        },
+        {
+          "path": "listener/src/tg_triage/delivery_worker.py",
+          "symbol": "Worker._do_approve_patch"
+        },
+        {
+          "path": "listener/src/tg_triage/delivery_worker.py",
+          "symbol": "Worker._do_create_pr"
+        },
+        {
+          "path": "listener/src/tg_triage/delivery_worker.py",
+          "symbol": "Worker._merge"
+        },
+        {
+          "path": "listener/src/tg_triage/delivery_worker.py",
+          "symbol": "Worker._deployment"
+        },
+        {
+          "path": "listener/src/tg_triage/delivery_admin.py",
+          "symbol": "DeliveryAdmin.command"
+        },
+        {
           "path": "listener/tools/microbig_review/review.py",
-          "symbol": "probe_model"
+          "symbol": "rework_for"
+        },
+        {
+          "path": "listener/src/tg_triage/delivery_worker.py",
+          "symbol": "Worker._sync_state"
+        },
+        {
+          "path": "listener/src/tg_triage/delivery_worker.py",
+          "symbol": "Worker._precheck"
+        },
+        {
+          "path": "listener/src/tg_triage/delivery_worker.py",
+          "symbol": "Worker._confirm"
+        },
+        {
+          "path": "listener/src/tg_triage/delivery_worker.py",
+          "symbol": "Worker._forget_clicks"
+        },
+        {
+          "path": "listener/src/tg_triage/delivery_worker.py",
+          "symbol": "Worker._do_link_pr"
+        },
+        {
+          "path": "listener/src/tg_triage/admin.py",
+          "symbol": "_agent_progress"
+        },
+        {
+          "path": "listener/src/tg_triage/admin.py",
+          "symbol": "_agent_work"
+        },
+        {
+          "path": "listener/src/tg_triage/admin.py",
+          "symbol": "_job_image"
+        },
+        {
+          "path": "listener/tools/microbig_review/review.py",
+          "symbol": "gd2_result"
+        },
+        {
+          "path": "listener/tools/microbig_review/review.py",
+          "symbol": "propose"
+        },
+        {
+          "path": "listener/tools/microbig_review/review.py",
+          "symbol": "begin_fix"
+        },
+        {
+          "path": "listener/tools/microbig_review/review.py",
+          "symbol": "end_fix"
+        },
+        {
+          "path": "listener/tools/microbig_review/review.py",
+          "symbol": "live_for"
+        },
+        {
+          "path": "listener/tools/microbig_review/review.py",
+          "symbol": "end_repair"
+        },
+        {
+          "path": "listener/src/tg_triage/microbig_models.py",
+          "symbol": "check_by_job"
         }
       ],
       "tests": [
@@ -2426,10 +2510,6 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
           "symbol": "DecisionTests.test_auth_csrf_and_reauthentication"
         },
         {
-          "path": "listener/tests/test_agent_execution.py",
-          "symbol": "DecisionTests.test_main_changed_during"
-        },
-        {
           "path": "listener/tests/test_microbig_models.py",
           "symbol": "ModelTests.test_auth_scope_and_input"
         },
@@ -2440,6 +2520,102 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
         {
           "path": "listener/tests/test_microbig_models.py",
           "symbol": "CatalogTests.test_switch_to_uncached_account_invalidates_old_catalog"
+        },
+        {
+          "path": "listener/tests/test_delivery_cases.py",
+          "symbol": "Tickets.test_tc01_new_install_is_off_and_writes_nothing"
+        },
+        {
+          "path": "listener/tests/test_delivery_cases.py",
+          "symbol": "Tickets.test_tc02_enable_records_floor_and_adopts_nothing_old"
+        },
+        {
+          "path": "listener/tests/test_delivery_flow.py",
+          "symbol": "Journey.test_full_path_sends_one_reply_to_the_source_message"
+        },
+        {
+          "path": "listener/tests/test_delivery_review.py",
+          "symbol": "LostDatabase.test_a_merge_click_in_its_window_is_not_replayed"
+        },
+        {
+          "path": "listener/tests/test_delivery_review.py",
+          "symbol": "UnknownPullRequest.test_two_matches_are_never_linked_nor_taken_as_absent"
+        },
+        {
+          "path": "listener/tests/test_delivery_review.py",
+          "symbol": "SharedPullRequest.test_rework_of_the_other_ticket_blocks_manual_and_automatic_merge"
+        },
+        {
+          "path": "listener/tests/test_delivery_service.py",
+          "symbol": "Rework.test_a_request_from_a_lost_database_changes_nothing_after_enabling_again"
+        },
+        {
+          "path": "listener/tests/test_delivery_review.py",
+          "symbol": "UnknownPullRequest.test_a_pull_request_linked_to_another_ticket_is_never_taken_as_absent"
+        },
+        {
+          "path": "listener/tests/test_delivery_review.py",
+          "symbol": "UnknownPullRequest.test_a_closed_match_is_not_taken_beside_one_that_is_linked_elsewhere"
+        },
+        {
+          "path": "listener/tests/test_admin_static.py",
+          "symbol": "AdminStaticTests.test_delivery_confirm_field_borders_reach_three_to_one_in_browser"
+        },
+        {
+          "path": "listener/tests/test_delivery_loop.py",
+          "symbol": "Proposal.test_the_gd2_report_is_the_proposal"
+        },
+        {
+          "path": "listener/tests/test_delivery_loop.py",
+          "symbol": "Proposal.test_nothing_to_approve_without_a_reproduced_fault"
+        },
+        {
+          "path": "listener/tests/test_delivery_loop.py",
+          "symbol": "Fixing.test_two_owner_actions_from_ticket_to_reply"
+        },
+        {
+          "path": "listener/tests/test_delivery_loop.py",
+          "symbol": "Fixing.test_what_the_agent_left_is_checked_again"
+        },
+        {
+          "path": "listener/tests/test_agent_progress.py",
+          "symbol": "ProgressApiTests.test_progress_is_bounded_redacted_and_needs_a_login"
+        },
+        {
+          "path": "listener/tests/test_agent_progress.py",
+          "symbol": "ProgressApiTests.test_a_dead_or_cancelled_run_is_not_shown_as_running"
+        },
+        {
+          "path": "listener/tests/test_agent_progress.py",
+          "symbol": "ProgressApiTests.test_reports_without_the_new_folders_are_unchanged"
+        },
+        {
+          "path": "listener/tests/test_delivery_loop.py",
+          "symbol": "ModelCheck.test_the_agent_loop_answers_the_check_once"
+        },
+        {
+          "path": "listener/tests/test_agent_reports.py",
+          "symbol": "ReaderTests.test_nothing_runs_until_the_loops_are_enabled"
+        },
+        {
+          "path": "listener/tests/test_agent_reports.py",
+          "symbol": "ReaderTests.test_reports_left_by_the_earlier_version"
+        },
+        {
+          "path": "listener/tests/test_agent_execution.py",
+          "symbol": "DecisionTests.test_untrusted_edits"
+        },
+        {
+          "path": "listener/tests/test_agent_execution.py",
+          "symbol": "DecisionTests.test_interrupted_never_replays"
+        },
+        {
+          "path": "listener/tests/test_agent_execution.py",
+          "symbol": "DecisionTests.test_issue_changed_while_the_agent_works"
+        },
+        {
+          "path": "listener/tests/test_delivery_units.py",
+          "symbol": "DeliveryUnitTests.test_installing_the_loops_does_not_switch_them_on"
         }
       ]
     },
@@ -3683,6 +3859,10 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
         {
           "path": "listener/src/tg_triage/editor_publish.py",
           "symbol": "history_for"
+        },
+        {
+          "path": "listener/src/tg_triage/delivery_github.py",
+          "symbol": "GitHub._url"
         }
       ],
       "tests": [
@@ -3781,6 +3961,10 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
         {
           "path": "listener/tests/test_pre_t5.py",
           "symbol": "ReceiptProjection.test_missing_permalink_receipt_stays_unknown"
+        },
+        {
+          "path": "listener/tests/test_delivery_telegram.py",
+          "symbol": "Telegram.test_tc54_only_the_approved_frame_is_accepted"
         }
       ]
     },
@@ -4061,18 +4245,6 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     {
       "id": "TG-34",
       "code": [
-        {
-          "path": "listener/src/tg_triage/project_gd2.py",
-          "symbol": "ProjectQA.preflight"
-        },
-        {
-          "path": "listener/src/tg_triage/project_gd2.py",
-          "symbol": "browser_run"
-        },
-        {
-          "path": "listener/src/tg_triage/project_gd2.py",
-          "symbol": "ProjectQA.with_evidence"
-        },
         {
           "path": "listener/src/tg_triage/rules_creation_flow.py",
           "symbol": "park_ready_creation"
@@ -4360,6 +4532,10 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
         {
           "path": "listener/src/tg_triage/gd2_intake.py",
           "symbol": "note_ticket"
+        },
+        {
+          "path": "listener/tools/microbig_review/review.py",
+          "symbol": "gd2_result"
         }
       ],
       "tests": [
@@ -4522,11 +4698,99 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
         {
           "path": "listener/tests/test_pre_t5.py",
           "symbol": "BoardFence.test_queued_item_cannot_follow_rebound_destination"
+        },
+        {
+          "path": "listener/tests/test_delivery_loop.py",
+          "symbol": "Proposal.test_waiting_for_gd2"
         }
       ],
       "prompts": [
         "listener/prompts/code-repro.md"
       ]
+    },
+    {
+      "id": "TG-35",
+      "code": [
+        {
+          "path": "listener/src/tg_triage/delivery_flow.py",
+          "symbol": "check_text"
+        },
+        {
+          "path": "listener/src/tg_triage/delivery_flow.py",
+          "symbol": "needs_description"
+        },
+        {
+          "path": "listener/src/tg_triage/delivery_worker.py",
+          "symbol": "Worker._do_approve_send"
+        },
+        {
+          "path": "listener/src/tg_triage/delivery_worker.py",
+          "symbol": "Worker._send_auto"
+        },
+        {
+          "path": "listener/src/tg_triage/delivery_worker.py",
+          "symbol": "Worker._send"
+        },
+        {
+          "path": "listener/src/tg_triage/delivery_send.py",
+          "symbol": "Sender._check_before_network"
+        },
+        {
+          "path": "listener/src/tg_triage/delivery_send.py",
+          "symbol": "Sender._claim"
+        },
+        {
+          "path": "listener/src/tg_triage/delivery_send.py",
+          "symbol": "Sender._deliver"
+        },
+        {
+          "path": "listener/src/tg_triage/delivery_worker.py",
+          "symbol": "Worker._request_live"
+        },
+        {
+          "path": "listener/src/tg_triage/delivery_worker.py",
+          "symbol": "Worker._live_result"
+        }
+      ],
+      "tests": [
+        {
+          "path": "listener/tests/test_delivery_telegram.py",
+          "symbol": "Telegram.test_tc39_sends_exactly_once_and_respects_the_send_gate"
+        },
+        {
+          "path": "listener/tests/test_delivery_telegram.py",
+          "symbol": "Telegram.test_tc41_default_needs_the_owner"
+        },
+        {
+          "path": "listener/tests/test_delivery_telegram.py",
+          "symbol": "Telegram.test_tc42_auto_send_needs_a_description_written_beforehand"
+        },
+        {
+          "path": "listener/tests/test_delivery_telegram.py",
+          "symbol": "Telegram.test_tc45_edited_source"
+        },
+        {
+          "path": "listener/tests/test_delivery_telegram.py",
+          "symbol": "Telegram.test_tc45_site_changed_before_claim"
+        },
+        {
+          "path": "listener/tests/test_delivery_telegram.py",
+          "symbol": "Telegram.test_tc47_unknown_send_not_seen_never_reopens"
+        },
+        {
+          "path": "listener/tests/test_delivery_telegram.py",
+          "symbol": "Telegram.test_tc54_only_the_approved_frame_is_accepted"
+        },
+        {
+          "path": "listener/tests/test_delivery_loop.py",
+          "symbol": "Fixing.test_a_page_that_is_not_right_is_left_to_the_owner"
+        },
+        {
+          "path": "listener/tests/test_delivery_loop.py",
+          "symbol": "Fixing.test_no_answer_about_the_page"
+        }
+      ],
+      "prompts": []
     }
   ],
   "runtime_inventory": {
@@ -4535,8 +4799,8 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "deploy/codegraph-sync/tg-triage-codegraph-index.service.d/90-codegraph.conf": "10a6e2df8139cd2ee6bf5c3001f75f19f18b60e5bed4c73b72cf4c29dc6e9b2c",
     "deploy/stage_codegraph.py": "e97b42eacaebd0b999f47b47516d717d8c1d4918aad3c875d7dcaaa51fb315d3",
     "deploy/test_stage_codegraph.py": "e59713a8de91072f1c0085b2e33c0c174f7ce3278fb3e2ec96146178952de12e",
-    "listener/assistant/assistant-core.json": "498353d3404f840977bc8c6cd806a0c0d0ef13d597b02b258894f1212343ab8c",
-    "listener/assistant/gd2-qa.md": "b1d5fa8bc35fb4d18ac0a3bf0addc310b5e8134dd787d26469712dfd03a8601d",
+    "listener/assistant/assistant-core.json": "e28ede6edc8a4e86f69c279013e5e11684b7916ca130eb85ec59b9c7163f326f",
+    "listener/assistant/gd2-qa.md": "c44109aabe6ceb630558af4cd256d359db692862041d24a4a917f4d409d8efaa",
     "listener/assistant/nexora-modules.json": "c1f9b9308e670c18df3b35f979d41a96324412959498747421f30811882cde91",
     "listener/prompts/autonomous.md": "9c1f0738ca44265bce8c601dc04694a064d77f2b4ce8d85dd709d97b4b188b22",
     "listener/prompts/case.md": "2a5f671cd9a9dbfb1316497dc6dfcd07c404a5abd038411bc66b4ccc9e6f190b",
@@ -4545,19 +4809,19 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/prompts/followup.md": "136e9d24a0df2a50f7161db9176cb1fcf2e7d568973112548a799ff6697e40e3",
     "listener/prompts/thinking-topics.md": "f3295f8cdf8d3707d8844ffe61c2eeca0efc1763a0f9879c86b375c1a8b15a58",
     "listener/prompts/topics.md": "99dca8ee4272cca18bb283d489b709542661694639aad6ec720d63c7a2b47dc8",
-    "listener/pyproject.toml": "069a6e8352b5046daf54aebc841ecf576a9d967c97bce88e650eb791b398bb96",
+    "listener/pyproject.toml": "4f90accea359a9e13ff4cc11539042925635192699d61f8bfc451fe1c034ced6",
     "listener/src/tg_triage/__init__.py": "a0d704101dd43989f394a4c0ca7d54624c9e13eec981f932e47b3b0106cff595",
-    "listener/src/tg_triage/__main__.py": "7f8b0c6ce039d502bbd9515d12d05cd18a42f37a70dfa204a346c8c319022ba6",
-    "listener/src/tg_triage/admin.py": "264a6d07465b73c026c0b65b5100c605685dc2f476304b78ff12ac1b6821b547",
+    "listener/src/tg_triage/__main__.py": "5e4919626e118d28e6357bb0968fd4d2963fa3c9009ff01a6f045088c2182b3f",
+    "listener/src/tg_triage/admin.py": "0cb00f87006990746d75ec4e8f50b83eb5a284114fc87c3909ade4e2fbce8d19",
     "listener/src/tg_triage/admin_journey.py": "d6b60bb241a86abe8b315caa0e8a99bb0df04f1b62556a06c50977f71344784c",
-    "listener/src/tg_triage/admin_static/app.css": "d3d47451511aa852998f6444c80b35946d82e275313498be29de25bf75a84263",
-    "listener/src/tg_triage/admin_static/app.js": "37da823970d0f03e908f5549e51e8c62923e7ef20897f844a648904f83b6e7ad",
-    "listener/src/tg_triage/admin_static/index.html": "d685642307e3ff15173820746cca7d772794959440dcec3baaa4015ba12208f5",
+    "listener/src/tg_triage/admin_static/app.css": "54f5d6f88c0e4ed4604c747a04220a6b16975208716723810a8e19c6ac01aa8b",
+    "listener/src/tg_triage/admin_static/app.js": "c63efa6a4b62346a6433babfb5c743da50fbd781e77f97f894d250cf7244a0d9",
+    "listener/src/tg_triage/admin_static/index.html": "deb810da3b5009b95681579f8ec5aeb113e7734f13fe659e01119ec8649053fb",
     "listener/src/tg_triage/analysis_choices.py": "596f09a18aef815a1ec8e8a8af79535d55a32ddbe9bd6bffea3b0cbde0aadda1",
     "listener/src/tg_triage/analysis_task.py": "f91cf1e28732c6a585eca133000065bb9c21fecb50354046ea02c791ed3def3c",
     "listener/src/tg_triage/app_server_quota.py": "2554f71e892df1d68bf7696fcdc78b7ce1072f5291ac810bc46fa6fbeebd7e51",
     "listener/src/tg_triage/assistant.py": "dcc42f39fefe0cafc511965f3819facbe3e9f2fc3e02ce5fb181d05e3871660d",
-    "listener/src/tg_triage/assistant_app_server.py": "532431f1daff234d41fd46276170c730d70f2f83e2bb37dac9f8f27930af6f6e",
+    "listener/src/tg_triage/assistant_app_server.py": "bc046f2e6c3014b5ddc9bb214a7117f700cc4da9fc229542104bb7756067d3ea",
     "listener/src/tg_triage/assistant_contract.py": "79e82eba2429b24b2a007888ab60ba2e7f62368587f92707bb1a224f4dd0663f",
     "listener/src/tg_triage/assistant_core.py": "a912c5a63c4f5b3e45afd0e9e3379241d2731b3778470c9e4db99858b4684969",
     "listener/src/tg_triage/assistant_errors.py": "3e0f18bc83d6136cf3ec9700fbfd1ac56854b72577c41317c19929e97d6eefd3",
@@ -4594,13 +4858,23 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/codegraph_indexer.py": "f6be8521ce9a26ee99d9150e1245975a3bee05cfe5ce0a106fc0da862bbdfd68",
     "listener/src/tg_triage/codex_accounts.py": "296784c51bba96e68169777af740bebc1818c3a9b7f4ca1c400e58ead70dc2b1",
     "listener/src/tg_triage/codex_app_relay.py": "2d9f2019b0bdb4b370d4c2d8f83a35f1d772cf5b6134b2141832a930def22c63",
-    "listener/src/tg_triage/codex_app_server.py": "9d1f5c24fb89e1abee054a010ecf6a7cb517b6aef638fc2cdf4ae853dc2fd45d",
+    "listener/src/tg_triage/codex_app_server.py": "8d58d461c5706f8bafcb051b275b481441dedb25716957a75fa933cb31d8799d",
     "listener/src/tg_triage/codex_auth.py": "3f618942f18ac2ca539d336ed83660335b0c0326b1596f93377542bb5b84dbd6",
     "listener/src/tg_triage/codex_model.py": "c0a97533ef761d163d909ffa3da4b71c9fdc85e3fd122e48d49103118685d45b",
     "listener/src/tg_triage/codex_model_smoke.py": "c9f05e9655ef740d14418ba6c8925362177f2f372bfd0561df574c2d4b5239fb",
     "listener/src/tg_triage/collection_log.py": "b83ae339a193e7401e65932c3aa18b290a167d403fa925b8e4410fe467385b3c",
-    "listener/src/tg_triage/config.py": "bca642c08e480b3375e1b47deb32d7de18630efc4ae6db3fb72a11af999e1ea2",
-    "listener/src/tg_triage/decision_rules.py": "8b6447ef1973d5335276743510ff7616dbefe4c9595af917947141d277944e38",
+    "listener/src/tg_triage/config.py": "052c6bb6507e28ba25f12071c548134de708272346976060456382ad49c19504",
+    "listener/src/tg_triage/decision_rules.py": "f132ebba7da5fbc9455ba961c72e95938601549345480db8e2b880cc86e26b45",
+    "listener/src/tg_triage/delivery_admin.py": "4c4e9c89db39be4a0a96838cf2a6eb5555ab8946bfb7cc0331fa2ec7d9ae4172",
+    "listener/src/tg_triage/delivery_cli.py": "f91d5de439dd6e6f1200e9912d8100b8869ff7a7c02abbbb20ab636d8aca6daa",
+    "listener/src/tg_triage/delivery_files.py": "b6b4405d4f09cbb41f3b1c9f3d12e2ab5b51f92bc4404f702134c0ecd57e5478",
+    "listener/src/tg_triage/delivery_flow.py": "bc1a065e26063db2be3f2687467a9488ec97dfe7ed526e15a749e5f1dc9490c7",
+    "listener/src/tg_triage/delivery_gate.py": "cc8b0ffde063bdaa74bc5b8ebbbacc97086d414b96dd59ff3383f6053f2f5451",
+    "listener/src/tg_triage/delivery_github.py": "8add403e8d522b4bee241f40f8f46571e8bbc28ac89fd7e960f3314e3f1b07fd",
+    "listener/src/tg_triage/delivery_intake.py": "59ae24414268639779d19aabe8ae7431bba1a31fb622c0868c0ced9caeed619b",
+    "listener/src/tg_triage/delivery_send.py": "c978f7bd3b6cf1ecb14dca8e8d31d125c803f1640e72a40c3c3b8e4a0bec6f2a",
+    "listener/src/tg_triage/delivery_store.py": "62892bfead89d0008c46f32f7bbc7099c61c721c4e7dac7faee379ca34dcae09",
+    "listener/src/tg_triage/delivery_worker.py": "9e125278a497538e8676285d7ab833a32e1061ba33d43481f911187e46e9a62d",
     "listener/src/tg_triage/document_processing.py": "c2ee264bacb8145116156305cfafef22472ec72f0ad9a4bbb309153c76599abe",
     "listener/src/tg_triage/document_reader.py": "e24ccde2c8402ff6e62292f0eb0241a9baa3df3b2a4dffef0f465d253eecd3c8",
     "listener/src/tg_triage/editor_live.py": "8a2835720b514ae6ddc722a0fbcc2e1af196461253178fb0273e45c59cf07fd6",
@@ -4613,15 +4887,15 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/followup_model.py": "898ae428bc0e5101550665853ed66dbfa0a8324fcc2ba4df18f4ab33d513d934",
     "listener/src/tg_triage/followup_store.py": "697e5ec5b0d3c0609aae063758fc2c89b84682ed73dbe6b4690a5ac68d8a3602",
     "listener/src/tg_triage/followups.py": "87478cc2c8d5e226dc560c065f278284755dc89efe2bc3468ed1eab3dff92fe2",
-    "listener/src/tg_triage/gd2_assessment.py": "eda1c918ef312254162df919866a90a697cca362efea36ceb124287fba0aba40",
-    "listener/src/tg_triage/gd2_assets.sha256": "b7fd72cb7283ef34960620c343f723dbf1b64428b919b490f9e4ff949d8c45f4",
-    "listener/src/tg_triage/gd2_cases.py": "d2e7fbcb97436246d56094913301df18e7d4ba71e93455268c8ac32568809977",
+    "listener/src/tg_triage/gd2_assessment.py": "c12f9bb1ada54ffb3239c9240405d3456f4ff1df46819f61909cf0525c88f754",
+    "listener/src/tg_triage/gd2_assets.sha256": "f9c47ffbacd333708ebf007e83906dfb6f17eb411b8e7fc2ab282d2cf7ceb5a3",
+    "listener/src/tg_triage/gd2_cases.py": "25896eeee26835bca46280f8a0a583ea71dcd946285728c9b0d93fbdaf718398",
     "listener/src/tg_triage/gd2_intake.py": "e5c344c345a893e8d63cd7668479dfbe949cc2e8c88862816a50954dc55dec0d",
     "listener/src/tg_triage/gd2_publish.py": "f4f63eaa539ee3f67999c81a8eba00295b97143c6c8235abed405fc4ec513b0c",
     "listener/src/tg_triage/gd2_runbook.py": "a6048cedeb94fdad1377c81dbbdb23845b3f5c4088f51fd8306aa63c5825e08d",
     "listener/src/tg_triage/gd2_scenario.py": "f2489f3cfacc2d9c7191b120df699e870be845da9ad0eae086daf2bcb955e38f",
     "listener/src/tg_triage/gd2_section.py": "e68035c7c2cdb1fcefb7552db5198f66caa2213300e44243989ebd91c5bd6d79",
-    "listener/src/tg_triage/gd2_session.py": "816e7adbfcdc4a79c0b4442958d66c97ac9d4052621070cffea7086238079984",
+    "listener/src/tg_triage/gd2_session.py": "d281fc1cbaac9a26f8aa458e92a0cbb778e551ff8e7ac02f360bcf4941d9cf96",
     "listener/src/tg_triage/gd2_toolbox.py": "7d137f234096ad9325b9d1da2163c9aff8c21edd3475d18e344acc62972ca65a",
     "listener/src/tg_triage/gd2_transport.py": "11c128aac97ff372fc0292c62004dd76939c19c0f0a39a58ea7bb87ad28b66fe",
     "listener/src/tg_triage/gd2_webapp.py": "4ee6a219dd4a6811d803a2d2c7f8e957a627c9ee9deee25c6d48d24208499686",
@@ -4635,11 +4909,12 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/legacy_preflight.py": "69223cb9c84b1e43594cfb5032f3a57ef379953534ae33f054f3feed2ff67b99",
     "listener/src/tg_triage/legacy_reconciliation.py": "e7eb60f2790be98f676d363431e70a4db8bf83924de86b89384fa7efb0fa7f89",
     "listener/src/tg_triage/lifecycle.py": "0c06d3a4360364b28a1be851bc7ff88080293486c3a7d6d8e276286eede84155",
+    "listener/src/tg_triage/microbig_models.py": "18d3dca6fb872b228c3e7b5245f9b34ffcec0eb6894a095afdb795ad95ee71b9",
     "listener/src/tg_triage/models.py": "4f5eccde0c4b989e7ae8fac637a3a1ee29c38b523c6b289c32a592b6dd672f79",
     "listener/src/tg_triage/offline_snapshot.py": "07589cfcb814048842bce602aeb5d1bd5e48705bd8ad1bafa0c79fb653b2909e",
     "listener/src/tg_triage/pacing.py": "148d4c11cf025a4714a5bd5f3eaf0910f08eecdabe1398758ae87fb378811d01",
     "listener/src/tg_triage/pipeline.py": "c7f364aceaf77cb4fc32482ef55e12c561370a2ad760e2ffb05dfbeb86cd003b",
-    "listener/src/tg_triage/project_gd2.py": "1aed71308ec08c5ad6696998a5440845b7df483f6c0d6d37ebe9c035a7406a33",
+    "listener/src/tg_triage/pricing_catalog.py": "a094c7877893551476a45aa1cf727ffc3a7c42be913e00bf21f412bb4e7f4132",
     "listener/src/tg_triage/project_ipc.py": "bc9d0f8bee03a9e34a491183b79ac808efaee968c0e475fdb66966f304f674d3",
     "listener/src/tg_triage/project_router.py": "f64b6e4f228d9ee9d088877dd3e9064f8180222efc3201486875d18cdf8e7dfd",
     "listener/src/tg_triage/project_worker.py": "f2e06a1a901d011b9124ab8c5f629bb1f81a1a6f6042d3c928afd30ef6c699b4",
@@ -4657,7 +4932,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/rules_creation_store.py": "a6357c3514b2d192285164e6409e4b23c04d7d28e20e060701af0aa88bcae7c1",
     "listener/src/tg_triage/rules_extensions.py": "a8c0753ad5b1fe54cc38694d9d5f831e95bf0c7e2281078f7252e278de955c91",
     "listener/src/tg_triage/rules_extraction.py": "f0d374c6e2f95da2e046a2adb2b90d749e4adb480ccceb288b26087657b2d419",
-    "listener/src/tg_triage/rules_intake.py": "8bcd58427656c7e53c3e9bbf25d687bb966fbc7410149187ffb597684c0bfdcb",
+    "listener/src/tg_triage/rules_intake.py": "2368cb50dd7fb7db86e221fd97e12b250bdf2f0ebca19847c3a02357dfc5d171",
     "listener/src/tg_triage/rules_pending_store.py": "f8fa44da68990dfa83e6933745f471e8a9cbf671321dc2011d1fa47dd63b3f65",
     "listener/src/tg_triage/runtime.py": "c1e922a4246c2fffbce4c5634a7695a471c74f86aa860ca074b7fefb7f18f649",
     "listener/src/tg_triage/runtime_evidence.py": "faf697aeba88c48f5c5e665959ee35b0d9d9fd8b314067b3337aadf9f4258d9f",
@@ -4675,7 +4950,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/secretd.py": "0c61073a0d52465fedf329e48431e5736703c96c331fd3aaf28d2fc3ee906dfc",
     "listener/src/tg_triage/secrets_store.py": "8d84d12d8da2aa8eecc1fced70f8c86f49d314f42af43407dd154bd56566cfd8",
     "listener/src/tg_triage/store.py": "ce9a228232a30262c6af3351ee2cad35dfa0112e973d11173162ee7280de1547",
-    "listener/src/tg_triage/telegram_io.py": "32fec8c06cae2a2e81fb619be1322b4d67f45f3383fa6b43b732cb908f19e7d1",
+    "listener/src/tg_triage/telegram_io.py": "68d4319cf8408cdb749e8d62c06f313e38ddd5646b7ae2879aa50c98c09a8821",
     "listener/src/tg_triage/thinking.py": "2b6b77fc94412144a68f7410b9ff594818d34dc0d6f3720ae93dede7970aa418",
     "listener/src/tg_triage/thinking_transport.py": "265710b6c25984f992b020ff25db4c5208f9829fb21f126ed27f650607f1ef98",
     "listener/src/tg_triage/ticket_status.py": "6ca9ee02dcfd523df6e778247e4ed1bdac82ccc9233c9aacf0dad7cdcfe2d4bb",
@@ -4685,6 +4960,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/usage.py": "50acbdb041162d6b7d9150e84efdcfc383649a57742bef736c742a514bf2071f",
     "listener/src/tg_triage/workflow_model_smoke.py": "63553e0f48e100cd5de360312b07170b015d6d4d3e6ed804f2762aeb6deec601",
     "listener/src/tg_triage/workflow_models.py": "3051fb32407fb634fe8760c8aeb11512b6683a6c977ba1a36af1051cf9ec1da9",
+    "listener/templates/delivery/replies.md": "f1ecb27c3596fa38682c9eaec98e267cc56ba75b5939c6590c8abcc60cac804d",
     "listener/templates/github-ticket/_common.md": "14be08601a1ef8cb0dce40bab5e54e317376cbbe56c8c9d41c1bc8d57e8e9716",
     "listener/templates/github-ticket/bug.md": "d517980a99b5ecfacf8de9e14d444f728b279d8841f699b767562f2579c2113c",
     "listener/templates/github-ticket/comments.md": "3a358d5d6ee36d1bcc810fadb03208c2f9cffbd9a672ccdb5348761fa43f8a27",
@@ -4697,7 +4973,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/tests/fixtures/github_projects_schema.json": "cffb8201874afbe5107f3e7b65f39ff486727ffd44eca9e786162c43cd698497",
     "listener/tests/test_admin_decide.py": "f5b8d32e046242551251260545e76d8b87d2049521d3c5a76ef9a5d8802584c5",
     "listener/tests/test_admin_service.py": "c873b5db669e827e97583826bcbdbf8c56e4c4a48e2722601cb9f677a5e2f7b1",
-    "listener/tests/test_admin_static.py": "f429d981d98793531aafae305d745eb0307be02a9936baf9d9e6378aa3c925e7",
+    "listener/tests/test_admin_static.py": "de37e019c3b244612975118010b5bd7509574a86fe5fe29625638d5636127a1c",
     "listener/tests/test_assistant_contract.py": "4752715467f546e1dcebfeb26ab6755fc191174dc2198d60a7745b3d50864d9f",
     "listener/tests/test_assistant_decide_turn.py": "9618f75f73e940b02782a0fc8375e0c55cdbd058fab06cf31110289f29e23767",
     "listener/tests/test_assistant_pack_format.py": "cbd5169b2b3a0ff201d1f60f8bd9e042e7ad5502fcd3e54d0fd41e903dd2769c",
@@ -4752,8 +5028,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "scripts/test_repro_report.py": "a4d0b19a669d6664db851ee7d451095a3e94de6aa4d066697599e13d21006f03",
     "systemd/tg-triage-code-sync.service": "729ec87556c10a798582b845eecef4d65b91e6bc066155f9a4047f8ccf79c688",
     "systemd/tg-triage-code-sync.timer": "77e8111218a22dafd496a043740cef4a309d2e7d202a71df55ae67c1309c69a2",
-    "systemd/tg-triage-codegraph-index.service": "24c53872605964d0497b0f6d3c4dc9c79d5a3f57f728c2b6886222cc50d9cbf2",
-    "listener/src/tg_triage/microbig_models.py": "ad13515c28bb734ccaa9168f60ae7ac04ca17d78ba33742aad0c5b1f0b9776c4"
+    "systemd/tg-triage-codegraph-index.service": "24c53872605964d0497b0f6d3c4dc9c79d5a3f57f728c2b6886222cc50d9cbf2"
   },
   "legacy_documents": [],
   "related_documents": [
@@ -4777,9 +5052,9 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "Docs/04-tasks/telegram-triage-noissue_tasks_261029_v1.0.0.md",
     "Docs/04-tasks/telegram-triage-noissue_rules-spec_261029_v1.0.0.md"
   ],
-  "source_kind": "worktree_projection_for_w2_f_review",
+  "source_kind": "worktree_projection_for_gd3_review",
   "runtime_fingerprint_algorithm": "sha256 of UTF-8 lines: path, single space, normalized SHA-256, newline; paths sorted",
-  "review_scope": "PM01 #2178 High R5, PM02 High R2 and PM03 High R3 APPROVED tested-source semantics only; PM03 approved checkpoint preserves all24 files including4 untracked files. Reviewed PM03 cumulative normalized patch SHA256 49958fd5971dc62b8e4d6cf85d305f69bd6a84280b918da93faa91a49bcc20c3. Controller frozen source unittest:1650 run,1648 passed,2 skipped,537.600s,exit0; all130 source hashes unchanged before this trace-only refresh. Owner approved lifecycle.md and analysis-status.md ACTIVE v2 on 2026-11-03; roles/preflight remain DRAFT; no real-model quality, installed, complete migration parity, release or live GO claim. P8 follow-up 2026-11-03: independent High approved extractor v2 and three red/green regressions; raw runtime SHA256 e5c24f790dfc04f873942b3c4b12e27d1861c9c266544b8be7b69967ea40c49d. Optional field-example cells are compacted; fixed extraction teaching balances intents and contrasts informational questions with requested work, without changing decision tables, source evidence or 8000-byte/2-call/40-second limits. Configured DeepSeek synthetic canonical routing 24/24 exact outcomes and supplemental early-route outcomes 3/3; strict supplemental raw-fact diagnostic remains failed and disclosed. P8 specified state criterion reviewed separately from full-source, installed, delivery and GO gates. 2026-11-04: ops-only change is incomplete; extension receipt and reply routing remain pending review and implementation. 2026-11-20 #3018: Owner đã chốt nghiệp vụ F7, PR chờ Owner duyệt theo README §8. 2026-12-05 W2-F: TG-34/TG-31 và fingerprint của source worktree đưa vào review Q9. Digest override/pack, bản cài, P3/P4 và Owner GO có hồ sơ riêng. 2026-12-05: Owner yêu cầu hoàn thiện bản live với Evidence tóm tắt. Fingerprint này nhận diện bản đang kiểm thử, chờ duyệt bản phát hành và phiếu GO. 2026-12-05: deadline chung sync 240 giây theo Owner. Kết quả P3 và quyền bật live có biên nhận riêng. Git sync chỉ đọc credential; biên nhận TC-06 ghi lỗi lock trước bản sửa. Sync giữ object nhận được trong pack để tương thích sandbox. O11: bổ sung đúng đường dẫn Git của file seed chứa khóa xác thực đã xác minh. 2026-12-15 PR #63 feature/noissue_bug-live-adapters: GD2 Bug live canary (bug_actor, bug_live, bug_planner, bug_vault, editor_live) plus normal-mode GhCliUploader restore; independent GATE 0b review APPROVED for main-service normal mode; canary readiness reviewed only for B/D. 2026-12-15 feature/noissue_bug-canary-infra: bug E (canary lifecycle confirmation no longer halts), canary units/proxy/grant/provision tools; GATE 0b APPROVED for merge + provisioning, start gated on B1/S1-S3 fixes. 2026-12-15 feature/noissue_gd2-worker: GD2 worker item 1 (separate process, read-only Listener DB, capture only, disabled by default); bug_actor claims per (approval, kind) + gd2 kind; GATE 0b APPROVED. GĐ2 item 2: upload-only editor kind + issue edit GĐ2: GĐ1 refresh preserves GĐ2 section; fresh upload ticket GĐ2 item 3: worker runtime units and provisioning GĐ2 item 3: review fixes GĐ2 item 3: round-2 should-fix",
+  "review_scope": "PM01 #2178 High R5, PM02 High R2 and PM03 High R3 APPROVED tested-source semantics only; PM03 approved checkpoint preserves all24 files including4 untracked files. Reviewed PM03 cumulative normalized patch SHA256 49958fd5971dc62b8e4d6cf85d305f69bd6a84280b918da93faa91a49bcc20c3. Controller frozen source unittest:1650 run,1648 passed,2 skipped,537.600s,exit0; all130 source hashes unchanged before this trace-only refresh. Owner approved lifecycle.md and analysis-status.md ACTIVE v2 on 2026-11-03; roles/preflight remain DRAFT; no real-model quality, installed, complete migration parity, release or live GO claim. P8 follow-up 2026-11-03: independent High approved extractor v2 and three red/green regressions; raw runtime SHA256 e5c24f790dfc04f873942b3c4b12e27d1861c9c266544b8be7b69967ea40c49d. Optional field-example cells are compacted; fixed extraction teaching balances intents and contrasts informational questions with requested work, without changing decision tables, source evidence or 8000-byte/2-call/40-second limits. Configured DeepSeek synthetic canonical routing 24/24 exact outcomes and supplemental early-route outcomes 3/3; strict supplemental raw-fact diagnostic remains failed and disclosed. P8 specified state criterion reviewed separately from full-source, installed, delivery and GO gates. 2026-11-04: ops-only change is incomplete; extension receipt and reply routing remain pending review and implementation. 2026-11-20 #3018: Owner đã chốt nghiệp vụ F7, PR chờ Owner duyệt theo README §8. 2026-12-05 W2-F: TG-34/TG-31 và fingerprint của source worktree đưa vào review Q9. Digest override/pack, bản cài, P3/P4 và Owner GO có hồ sơ riêng. 2026-12-05: Owner yêu cầu hoàn thiện bản live với Evidence tóm tắt. Fingerprint này nhận diện bản đang kiểm thử, chờ duyệt bản phát hành và phiếu GO. 2026-12-05: deadline chung sync 240 giây theo Owner. Kết quả P3 và quyền bật live có biên nhận riêng. Git sync chỉ đọc credential; biên nhận TC-06 ghi lỗi lock trước bản sửa. Sync giữ object nhận được trong pack để tương thích sandbox. O11: bổ sung đúng đường dẫn Git của file seed chứa khóa xác thực đã xác minh. 2026-12-15 PR #63 feature/noissue_bug-live-adapters: GD2 Bug live canary (bug_actor, bug_live, bug_planner, bug_vault, editor_live) plus normal-mode GhCliUploader restore; independent GATE 0b review APPROVED for main-service normal mode; canary readiness reviewed only for B/D. 2026-12-15 feature/noissue_bug-canary-infra: bug E (canary lifecycle confirmation no longer halts), canary units/proxy/grant/provision tools; GATE 0b APPROVED for merge + provisioning, start gated on B1/S1-S3 fixes. 2026-12-15 feature/noissue_gd2-worker: GD2 worker item 1 (separate process, read-only Listener DB, capture only, disabled by default); bug_actor claims per (approval, kind) + gd2 kind; GATE 0b APPROVED. GĐ2 item 2: upload-only editor kind + issue edit GĐ2: GĐ1 refresh preserves GĐ2 section; fresh upload ticket GĐ2 item 3: worker runtime units and provisioning GĐ2 item 3: review fixes GĐ2 item 3: round-2 should-fix 2026-12-23 feature/noissue_microbig-delivery: GĐ3 source added under TG-35 and TG-17; every gate is closed by default; independent review is pending; not installed, no live GO.",
   "changed_rule_hashes": {
     "listener/rules/channels.md": "bc21ed66d7b57f515c16b15590aadc8b9cbddb1c2d5d90c7c48f5b726846f6ff",
     "listener/rules/questions.md": "7b1e1bd94b12184fa1c210d0033c1eb744dcf34114a759c5873b82fd0738e38a",
@@ -4788,7 +5063,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/rules/readiness.md": "ed17d39ed8b7d21f3fd0a652dbd74d82a3d38757503f1501be75b60b6ef06e8c",
     "listener/rules/examples.md": "29a7645b677ad3ca80e55f9df9ea1013cf6ecf94da1be5a00edff2706d1ecaee"
   },
-  "runtime_fingerprint": "5cb051b852490d815d2fc933f22702184278e13b974bbc021d6d9992fb8d7702"
+  "runtime_fingerprint": "b96fcb3af0919e51c03fa0cb63bc86820fcc76d80cd090ff0b32204193b439a2"
 }
 ```
 
@@ -4831,6 +5106,20 @@ flowchart TD
 
 | Version | Ngày giờ (Asia/Saigon) | Tác giả | Thay đổi |
 |---|---|---|---|
+| v1.18.81 | 2026-12-24 17:58 | Claude Code / AlexChu | Microbig: khi Codex hết hạn mức, GĐ2 tự chờ và chạy lại khi có hạn mức hoặc khi Owner đổi tài khoản; không tính là lượt hỏng của ticket, Admin nêu lý do chờ. GĐ1, GĐ3 và Nexora không đổi. Owner yêu cầu ngày 24/12/2026. |
+| v1.18.80 | 2026-12-24 15:17 | Claude Code / AlexChu | Microbig: PR merge bằng nút Merge pull request hoặc Squash đều được GĐ3 theo tiếp tới triển khai và trả lời. GĐ2 được kết luận “chưa cần sửa mã” và đưa sẵn câu trả lời để Owner chọn; Admin luôn nêu việc tiếp theo khi GĐ2 hỏi hoặc dừng. GĐ1 và Nexora không đổi. Owner yêu cầu ngày 24/12/2026. |
+| v1.18.79 | 2026-12-24 14:21 | Claude Code / AlexChu | Microbig: Owner trả lời hoặc chỉ dẫn GĐ2 ngay trên Admin khi GĐ2 cần thêm thông tin, dừng vì lỗi, đang chờ duyệt hoặc GĐ3 dừng. GĐ2 chạy lại với câu trả lời đó và đề xuất mới phải duyệt lại. Câu trả lời không gửi lên Telegram. GĐ1 và Nexora không đổi. Owner yêu cầu ngày 24/12/2026. |
+| v1.18.78 | 2026-12-24 14:06 | Claude Code / AlexChu | Microbig: GĐ3 được sửa thêm tệp có sẵn trong `scripts/` và `tests/` khi Owner duyệt trong ticket; script giữ token triển khai, đổi tài khoản hoặc dữ liệu đã đăng vẫn bị chặn. Mỗi lượt GĐ3 kết thúc thì xóa thư mục làm việc, chỉ giữ nhật ký và kết quả. GĐ1 và Nexora không đổi. Owner duyệt ngày 24/12/2026. |
+| v1.18.77 | 2026-12-24 14:01 | Claude Code / AlexChu | Microbig: Admin hiển thị kết quả và đề xuất của Agent thành các mục có nhãn, “Kết luận” đứng đầu. Bộ kiểm kế hoạch GĐ2 nhận tên thư mục có `...` và nêu lý do khi từ chối; phần này chưa cài trên gw-01. GĐ1 và Nexora không đổi. Owner yêu cầu sửa hiển thị ngày 24/12/2026. |
+| v1.18.76 | 2026-12-24 13:15 | Claude Code / AlexChu | TG-34, TG-35, Microbig: Agent GĐ2 và GĐ3 đọc cả nguyên văn tin gốc và tin bổ sung trên ticket, gồm liên kết. Liên kết không mở được thì nêu rõ cần cấp quyền, không hỏi xin lại. GĐ1 và Nexora không đổi. Owner duyệt ngày 24/12/2026. |
+| v1.18.75 | 2026-12-24 13:05 | Claude Code / AlexChu | TG-35, Microbig: cổng ghi GitHub đã mở lúc 12:57 sau khi kiểm token đạt. GĐ3 chỉ nhận ticket tạo sau khi Owner bật công tắc trong Admin; Owner merge. |
+| v1.18.74 | 2026-12-24 12:55 | Claude Code / AlexChu | TG-34, TG-35, Microbig: vòng GĐ2 và GĐ3 mới đã cài trên máy chủ theo yêu cầu của Owner ngày 24/12/2026. Vòng GĐ2 mới chỉ nhận ticket phát sinh sau khi bật, không làm lại ticket cũ. Cổng ghi GitHub còn đóng, chờ token. |
+| v1.18.73 | 2026-12-24 10:19 | Claude Code / AlexChu | TG-17, TG-34: báo cáo GĐ2 là đề xuất duy nhất, kiểm tra model bằng vòng Agent; gỡ vòng phân tích và sửa cũ của Microbig cùng worker GĐ2 theo dự án, sau khi thử đạt một ticket trên máy chủ. Owner duyệt ngày 24/12/2026. Vòng mới chưa bật, mọi cổng vẫn tắt. |
+| v1.18.72 | 2026-12-24 03:11 | Claude Code / AlexChu | TG-17, TG-35, GĐ3 Microbig: báo cáo GĐ2 là đề xuất để duyệt; Agent tái hiện, sửa, chụp trước và sau; mở lại website thật trước khi tự trả lời; tiến trình trên Admin. Owner duyệt ngày 24/12/2026. Vòng mới chưa cài, mọi cổng vẫn tắt. |
+| v1.18.71 | 2026-12-24 02:00 | Claude Code / AlexChu | TG-17, TG-35, GĐ3 Microbig: một lần cho phép tới khi có PR, Agent sửa CI tối đa 2 lượt, tự trả lời sau triển khai bằng câu Agent soạn. Owner duyệt ngày 24/12/2026. Mọi cổng vẫn tắt. |
+| v1.18.70 | 2026-12-24 00:42 | Claude Code / AlexChu | TG-17, GĐ3 Microbig: khi khôi phục tạo PR, PR đã liên kết vẫn tính là kết quả; không chắc thì giữ cho Owner liên kết. Mọi cổng vẫn tắt. Chờ coordinator kiểm (P6.3). |
+| v1.18.69 | 2026-12-23 22:25 | Claude Code / AlexChu | TG-35, GĐ3 Microbig: lệnh và yêu cầu làm lại gắn với bộ dữ liệu GĐ3 đã tạo ra chúng; khôi phục tạo PR giữ khi có nhiều PR khớp. Mọi cổng vẫn tắt. Chờ coordinator kiểm (P6.3). |
+| v1.18.68 | 2026-12-23 19:30 | AlexChu | TG-35 (mới), TG-17, TG-31, TG-33. GĐ3 Microbig: PR, CI, merge, xác minh triển khai và một phản hồi vào tin gốc. Mọi cổng mặc định tắt. Owner duyệt 18:11 ngày 23/12/2026. |
 | v1.18.67 | 2026-12-23 11:49 | AlexChu | TG-17. Chọn model phân tích và thực thi của Agent Microbig. Giữ lựa chọn theo báo cáo và tách khỏi Assistant. |
 | v1.18.66 | 2026-12-23 11:26 | AlexChu | TG-17. Duyệt và thực thi bản vá Microbig trên bản sao riêng. |
 | v1.18.64 | 2026-12-22 18:19 | AlexChu | TG-17, TG-34. Tự động bàn giao ticket và tin bổ sung từ GĐ1 sang GĐ2. Tách thư mục, mã Git và quyền cập nhật kết quả theo dự án. |
