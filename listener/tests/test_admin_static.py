@@ -433,6 +433,44 @@ class AdminStaticTests(unittest.TestCase):
         self.assertIn(".action-btn.secret-primary {", css)
         self.assertNotRegex(css, r"(?m)^\.secret-primary \{")
 
+    def test_v2_shell_resource_navigation_and_project_switcher_markup(self):
+        markup = Markup(self.read("index.html"))
+        ids = {attrs["id"]: (tag, attrs) for tag, attrs in markup.elements if "id" in attrs}
+        for ident, tag in {
+            "app-sidebar": "aside",
+            "sidebar-backdrop": "div",
+            "sidebar-toggle": "button",
+            "theme-toggle": "button",
+            "login-theme-toggle": "button",
+            "project-switcher": "div",
+            "project-switcher-btn": "button",
+            "project-switcher-pop": "div",
+            "project-switcher-search": "input",
+            "project-switcher-list": "div",
+            "res-projects-link": "a",
+            "res-accounts-link": "a",
+            "res-models-link": "a",
+            "res-keys-link": "a",
+            "res-history-link": "a",
+            "costs-view-link": "a",
+            "costs-dashboard": "main",
+            "secrets-refresh-btn": "button",
+        }.items():
+            with self.subTest(ident=ident):
+                self.assertEqual(ids[ident][0], tag)
+        self.assertEqual(ids["res-projects-link"][1].get("href"), "#secrets/projects")
+        self.assertEqual(ids["res-accounts-link"][1].get("href"), "#secrets/accounts")
+        self.assertEqual(ids["res-models-link"][1].get("href"), "#secrets/models")
+        self.assertEqual(ids["res-keys-link"][1].get("href"), "#secrets/keys")
+        self.assertEqual(ids["res-history-link"][1].get("href"), "#secrets/history")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
+                         "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
+    def test_v2_theme_resource_tabs_and_responsive_shell_in_browser(self):
+        for viewport in (390, 780, 1200):
+            with self.subTest(viewport=viewport):
+                self.assertEqual(self.headless_title(viewport, MOCK_HTTP, V2_SHELL_FLOW, "secrets"), "V2_SHELL_PASS")
+
 
 # Real shipped JS/CSS run in Chromium with local HTTP and clipboard fixtures.
 MOCK_HTTP = r"""
@@ -1630,7 +1668,7 @@ const text = node => node.textContent.replace(/\s+/g, " ").trim();
   must(seed.classList.contains("think") && text(seed.querySelector(".kind")) === "Listener", "step 0 not labelled Listener");
   must(text(seed).split("Bước 1").length === 2 && text(seed).includes("0,8 s"), "listener metadata");
   must(!/token|giới hạn|suy luận/.test(text(seed.querySelector(".sub"))), "listener step shows token or time limit");
-  const seedRequest = [...seed.querySelectorAll("details")].find(node => text(node.firstChild) === "Yêu cầu gọi công cụ");
+  const seedRequest = [...seed.querySelectorAll("details")].find(node => text(node.firstChild).startsWith("Yêu cầu gọi công cụ"));
   must(seedRequest, "listener calls hidden");
   const seedArgs = JSON.parse(JSON.parse(seedRequest.querySelector("pre").textContent)[0].arguments);
   must(seedArgs.query_chars === 13 && !("query" in seedArgs), "module lookup should only show query length");
@@ -1639,7 +1677,7 @@ const text = node => node.textContent.replace(/\s+/g, " ").trim();
   must(text(ask.querySelector(".sub")).includes("30.894 → 210 token") && text(ask.querySelector(".sub")).includes("giới hạn 55 s"),
     "model step lost token or limit");
   must(text(ask.querySelector(".sub")).includes("Mức suy luận high"), "trace effort missing");
-  const request = [...ask.querySelectorAll("details")].find(node => text(node.firstChild) === "Yêu cầu gọi công cụ");
+  const request = [...ask.querySelectorAll("details")].find(node => text(node.firstChild).startsWith("Yêu cầu gọi công cụ"));
   must(request, "tool request missing");
   request.querySelector("summary").click();
   const requestText = request.querySelector("pre").textContent;
@@ -1741,6 +1779,65 @@ const sub = node => node.querySelector(".sub").textContent.replace(/\s+/g, " ").
   must(document.documentElement.scrollWidth <= viewport, "horizontal overflow at " + viewport);
   document.title = "PROVIDER_UI_PASS";
 })().catch(error => { document.title = "PROVIDER_UI_FAIL " + error.message; });
+"""
+
+
+V2_SHELL_FLOW = r"""
+const byId = id => document.getElementById(id);
+function must(ok, why) { if (!ok) throw new Error(why); }
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+async function until(expect, why) {
+  for (let index = 0; index < 150; index++) {
+    if (expect()) return;
+    await wait(30);
+  }
+  throw new Error(why);
+}
+
+(async () => {
+  const viewport = Number(new URLSearchParams(location.search).get("viewport"));
+  await until(() => document.querySelector('[data-secret-action="set"]'), "v2 initial render");
+  // Light default -> toggle to Dark -> back to Light
+  must((document.documentElement.dataset.theme || "light") === "light", "default theme must be light");
+  byId("theme-toggle").click();
+  must(document.documentElement.dataset.theme === "dark", "theme toggle did not switch to dark");
+  byId("theme-toggle").click();
+  must(document.documentElement.dataset.theme === "light", "theme toggle did not switch back to light");
+
+  // Resource sub-view routing (#secrets/keys, #secrets/history, #secrets/models, #secrets)
+  for (const [linkId, expectedTab] of [
+    ["res-keys-link", "keys"],
+    ["res-history-link", "history"],
+    ["res-models-link", "models"],
+    ["secrets-view-link", "all"]
+  ]) {
+    byId(linkId).click();
+    await until(() => byId("secrets-dashboard").dataset.resourceTab === expectedTab, "tab not switched to " + expectedTab);
+    must(document.documentElement.scrollWidth <= viewport, "horizontal overflow on " + expectedTab + " at " + viewport);
+  }
+
+  // Responsive sidebar toggle (drawer on < 1200, collapse on >= 1200)
+  byId("sidebar-toggle").click();
+  if (viewport < 1200) {
+    must(document.body.classList.contains("sidebar-open"), "narrow drawer did not open");
+    byId("sidebar-backdrop").click();
+    must(!document.body.classList.contains("sidebar-open"), "narrow drawer did not close on backdrop");
+  } else {
+    must(document.body.classList.contains("sidebar-collapsed"), "desktop sidebar did not collapse");
+    byId("sidebar-toggle").click();
+    must(!document.body.classList.contains("sidebar-collapsed"), "desktop sidebar did not expand");
+  }
+
+  // Mobile 390px: Refresh button stays on same top row as page title
+  if (viewport <= 480) {
+    const t = byId("secrets-title").getBoundingClientRect();
+    const r = byId("secrets-refresh-btn").getBoundingClientRect();
+    must(Math.abs(t.top - r.top) < 16 && r.left >= t.right - 2, "refresh button not aligned with title row on phone");
+  }
+
+  must(document.documentElement.scrollWidth <= viewport, "final horizontal overflow at " + viewport);
+  document.title = "V2_SHELL_PASS";
+})().catch(error => { document.title = "V2_SHELL_FAIL " + error.message; });
 """
 
 
