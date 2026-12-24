@@ -288,7 +288,7 @@ using('without quota GĐ2 waits, keeps its attempts and goes on by itself', asyn
   }
   const stateFile = join(f.root, 's.json'), progressDir = join(f.root, 'gd2'), started = []
   let account = 'a'
-  const opts = { ...options({ MICROBIG_DATA: f.cfg.data, MICROBIG_ROUTES: f.cfg.routes, MICROBIG_STATE: f.root }), account: () => account, ticketsRoot: f.cfg.tickets, stateFile,
+  const opts = { ...options({ MICROBIG_DATA: f.cfg.data, MICROBIG_ROUTES: f.cfg.routes, MICROBIG_STATE: f.root, MICROBIG_MODELS: join(f.root, 'models.json') }), account: () => account, ticketsRoot: f.cfg.tickets, stateFile,
     usageFile: join(f.root, 'u.jsonl'), progressDir, skipPublish: true, codexBin: process.execPath, codexHome: f.root, retryBackoffMs: 0,
     beforeTicket: ({ task }) => { started.push(task.issueNumber) } }
   const state = () => JSON.parse(readFileSync(stateFile, 'utf8'))

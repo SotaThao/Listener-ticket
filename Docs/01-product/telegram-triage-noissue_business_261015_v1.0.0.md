@@ -4972,10 +4972,10 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/templates/github-ticket/task.md": "c141ad2e985e28a85944e67ecec7b19746ae8b75ffcedfa1cf53217e5e4db056",
     "listener/tests/fixtures/github_projects_schema.json": "cffb8201874afbe5107f3e7b65f39ff486727ffd44eca9e786162c43cd698497",
     "listener/tests/test_admin_decide.py": "f5b8d32e046242551251260545e76d8b87d2049521d3c5a76ef9a5d8802584c5",
-    "listener/tests/test_admin_service.py": "c873b5db669e827e97583826bcbdbf8c56e4c4a48e2722601cb9f677a5e2f7b1",
+    "listener/tests/test_admin_service.py": "9ab2c0d1dd88f44e0be5ba8855de1ccb639d3385f7887b0e65fdaa77af3f032b",
     "listener/tests/test_admin_static.py": "31709c0fb659e84112e4d3137aa64dab014d4b89ae377e9f0fe309b4eedaef9e",
-    "listener/tests/test_assistant_contract.py": "4752715467f546e1dcebfeb26ab6755fc191174dc2198d60a7745b3d50864d9f",
-    "listener/tests/test_assistant_decide_turn.py": "9618f75f73e940b02782a0fc8375e0c55cdbd058fab06cf31110289f29e23767",
+    "listener/tests/test_assistant_contract.py": "370d8adda39967bef2a23d7dc05d81c015e9fb9c6e890dce705e3710a8b64e10",
+    "listener/tests/test_assistant_decide_turn.py": "8feb73cb777593fb957078f3b0fbcf59bebf2050dd5a32d0c069559bbe9a0e76",
     "listener/tests/test_assistant_pack_format.py": "cbd5169b2b3a0ff201d1f60f8bd9e042e7ad5502fcd3e54d0fd41e903dd2769c",
     "listener/tests/test_assistant_pack_runtime.py": "57a77548ffbbe185137a8887e058998f6563580824cabd8a24bb170bed2900ad",
     "listener/tests/test_assistant_tools.py": "3fdf1eb0121165fb54813b3079469e1da907eaa14af5525bd4b2e5dafe3db4ea",
@@ -5011,7 +5011,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/tests/test_router_usage.py": "3981b5d832beb2936b264f6775cc4602c4f937545e055c59d4f86f7d15f34378",
     "listener/tests/test_rules_creation_store.py": "f0ee4c1c0d038286871b5a4634489978e4ce885b5c1e407f806b2cd09e0e6798",
     "listener/tests/test_rules_extensions.py": "3685dd40c872053d93935009bfccb7f3e74711166b8a04d9ab3960b7279956ad",
-    "listener/tests/test_rules_intake_decide.py": "4b73d136e594fc7ef87f2d9683ca1e3968ed0a696b0aafe67815e37d40898317",
+    "listener/tests/test_rules_intake_decide.py": "71eb2ac1e38a81cd512ea133d3124c4cddd565f39c03b95e22d6ec0af93b7d65",
     "listener/tests/test_rules_pending_store.py": "979c4358b2d539cc4679a7443f5a2846313411c155f6cb72407f14a112dfd335",
     "listener/tests/test_ticket_templates.py": "f8f8e9703d7fad0ee4855fc18da80208ab5b80b36bf29e2957c78bc3d5b6e130",
     "scripts/build-assistant-pack.py": "dd1f78b0e6d9160ac7eea5a22b4ddfe222fc0a2027514c7573f78fa416ddf32b",
@@ -5063,7 +5063,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/rules/readiness.md": "ed17d39ed8b7d21f3fd0a652dbd74d82a3d38757503f1501be75b60b6ef06e8c",
     "listener/rules/examples.md": "29a7645b677ad3ca80e55f9df9ea1013cf6ecf94da1be5a00edff2706d1ecaee"
   },
-  "runtime_fingerprint": "b0be8b13e6f2a34e700c5dad3195df79e7246b1d0b1e24ac19ab541847932108"
+  "runtime_fingerprint": "80af85e90a84577299441096c0347de3aa0eca5829471891376b824d1b8db1cd"
 }
 ```
 

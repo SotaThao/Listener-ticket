@@ -441,6 +441,6 @@ class ProposeCompatibilityTests(unittest.TestCase):
                 }, sort_keys=True).encode("utf-8"))
         self.assertEqual(*results)
         self.assertEqual(hashlib.sha256(results[0]).hexdigest(),
-                         "a722b43f6e2e7151b6d7f2e31003c2c7306510df21ae77d8e400a9fcae7badde")
-        self.assertEqual(snapshot.fingerprint, "cda10207939b67b36e8105adf1f68a3f224390d6e867b83d728c199ada0bcc77")
-        self.assertEqual(pack.fingerprint, "30f804094e450aa449f3cdb027613589e9c56aab5e9ffab47a1b9b48a226842a")
+                         "4b9ee6c7d2e474c5c2ef8f35447cc19d329d426041dfe855de1fa7f96f8cf1bc")
+        self.assertEqual(snapshot.fingerprint, "d21f25e4365a3b694e47998d92e65564fc353ff12f30effdc32884a83cf15779")
+        self.assertEqual(pack.fingerprint, "998b7ef97675608f8fdd8c1a2ecc142c4016bb121139ecc24d4c885efa7b5784")

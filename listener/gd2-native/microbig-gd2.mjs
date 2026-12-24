@@ -115,7 +115,9 @@ export function options(env = process.env) {
     ghToken: token,
     routing: () => ({ primary: { connection: 'app_server', ...selection(models, 'analysis') } }),
     // One of these changes when the Owner picks another account or model, or loads a vendor. That ends a wait for quota at once.
-    account: () => [login, models, vendorsFolder(env)].map(file => statSync(file, { throwIfNoEntry: false })?.mtimeMs).join(),
+    account: () => [login, models, vendorsFolder(env)].map(file => {
+      try { return statSync(file, { throwIfNoEntry: false })?.mtimeMs } catch { return undefined }
+    }).join(),
     // A new answer makes it a new piece of work, also after the last allowed attempt.
     revise({ task }) {
       const items = ownerAnswers(answered, task.issueNumber)

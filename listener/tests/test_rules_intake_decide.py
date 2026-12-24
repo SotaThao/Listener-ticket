@@ -854,7 +854,7 @@ class DecideIntakeTests(unittest.TestCase):
         pipeline, _, jobs, _ = self.pipeline()
         batch = [
             message(1, '3 PR của e merge rồi nha @vomaingoc', mentions_listener=False),
-            message(2, '@NguyenLe171120 PR BE check comment của con copilot nha', mentions_listener=False),
+            message(2, '@NguyenLe171120 nút thanh toán vẫn báo lỗi 500 nha', mentions_listener=False),
             message(3, 'https://github.com/vlink-group/vlink-nexora/pull/3048\nreview giúp em pr nha anh @PmqQuan',
                     mentions_listener=False),
         ]
@@ -909,7 +909,7 @@ class DecideIntakeTests(unittest.TestCase):
         pipeline, _, jobs, _ = self.pipeline()
         parent = message(10, PR_REVIEW, sender_id=201, mentions_listener=False)
         foreign_parent = replace(parent, chat_id=CHAT - 1, message_id=8)
-        issue_parent = replace(parent, message_id=9, text=PR_REVIEW.replace('/pull/', '/issues/'))
+        issue_parent = replace(parent, message_id=9, text=PR_REVIEW.replace('/pull/', '/issues/').replace('PR', 'issue'))
         for target in (foreign_parent, issue_parent, parent):
             self.assertEqual('F1', pipeline.process(target).reason)
         acknowledgement = message(11, MERGE_ACK, sender_id=202, reply_to_id=10, mentions_listener=False)
