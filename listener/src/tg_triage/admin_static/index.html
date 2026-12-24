@@ -3,58 +3,167 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="color-scheme" content="dark">
+  <meta name="color-scheme" content="light dark">
   <title>Listener Admin</title>
   <link rel="stylesheet" href="/static/app.css">
   <script defer src="/static/app.js"></script>
 </head>
 <body>
-  <header>
-    <h1>Listener Admin</h1>
-    <span id="live-status" class="live" data-status="offline" hidden>
-      <span class="dot" aria-hidden="true"></span>
-      <span id="connection-label" role="status">Đang kết nối</span>
-      <small id="last-update" hidden><span class="update-prefix">· cập nhật lúc </span><time id="update-time"></time></small>
-    </span>
-    <button id="pause-button" type="button" class="icon-btn" aria-label="Tạm dừng cập nhật realtime" title="Tạm dừng" aria-pressed="false" hidden>
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-        <g id="pause-icon"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></g>
-        <path id="resume-icon" d="M8 5v14l12-7z" hidden/>
-      </svg>
-    </button>
-    <nav id="view-nav" class="view-nav" aria-label="Chế độ theo dõi" hidden>
-      <a id="batch-view-link" href="#batches">Theo dõi batch</a>
-      <a id="run-view-link" href="#runs">Nhật ký lượt</a>
-      <a id="agent-view-link" href="#agent-reports">Báo cáo Agent</a>
-      <a id="secrets-view-link" href="#secrets">Key &amp; cấu hình</a>
-    </nav>
-    <nav id="filters" class="filters" aria-label="Lọc lượt" hidden>
-      <button type="button" class="chip" data-filter="" aria-pressed="true">Tất cả</button>
-      <button type="button" class="chip" data-filter="READY" aria-pressed="false">READY</button>
-      <button type="button" class="chip" data-filter="NEED_INFO" aria-pressed="false">NEED_INFO</button>
-      <button type="button" class="chip" data-filter="hold-errors" aria-pressed="false">HOLD / lỗi</button>
-      <button id="model-filter" type="button" class="chip" aria-haspopup="dialog" aria-pressed="false">Model ▾</button>
-      <button id="chat-filter" type="button" class="chip" aria-haspopup="dialog" aria-pressed="false">Chat ▾</button>
-      <button id="follow-button" type="button" class="chip" aria-pressed="true">Theo lượt mới nhất</button>
-    </nav>
-    <aside id="expiry-banner" class="expiry-banner" aria-label="Hạn dùng key" hidden>
-      <span id="expiry-message" role="status"></span>
-      <a href="#secrets">Xem Key &amp; cấu hình</a>
-    </aside>
-  </header>
+  <div class="app-shell">
+    <div id="sidebar-backdrop" class="sidebar-backdrop" hidden></div>
+    <aside id="app-sidebar" class="app-sidebar" aria-label="Thanh điều hướng">
+      <div class="sidebar-brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.75" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/><path d="M12 12l8-4.5"/><path d="M12 12v9"/><path d="M12 12L4 7.5"/></svg>
+        </span>
+        <div>
+          <h1>Listener Admin</h1>
+          <span class="sidebar-sub">Workspace Console</span>
+        </div>
+      </div>
 
-  <p id="startup-status" class="status-text" role="status">Đang kiểm tra phiên đăng nhập…</p>
-  <section id="login-view" class="login-view card" aria-labelledby="login-title" hidden>
-    <div class="c">
-      <h2 id="login-title">Đăng nhập</h2>
-      <form id="login-form" method="post" action="/api/login">
-        <label for="password">Mật khẩu</label>
-        <input id="password" class="field" type="password" autocomplete="current-password" aria-describedby="login-error" required>
-        <p id="login-error" class="error login-error" role="alert" hidden></p>
-        <button id="login-submit" class="action-btn" type="submit">Đăng nhập</button>
-      </form>
-    </div>
-  </section>
+      <div id="project-switcher" class="switcher-wrap" hidden>
+        <button id="project-switcher-btn" type="button" class="switcher-trigger" aria-haspopup="listbox" aria-expanded="false">
+          <span class="switcher-main">
+            <span class="switcher-kicker">Dự án đang xem</span>
+            <span id="project-switcher-label" class="switcher-val">Tất cả dự án</span>
+            <span id="project-switcher-sub" class="switcher-sub">Tất cả nhóm đang theo dõi</span>
+          </span>
+          <svg class="switcher-chevron" width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.75" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 15l5 5 5-5"/><path d="M7 9l5-5 5 5"/></svg>
+        </button>
+        <div id="project-switcher-pop" class="switcher-popover" hidden>
+          <input id="project-switcher-search" class="switcher-search" type="search" placeholder="Tìm dự án…" autocomplete="off" aria-label="Tìm dự án">
+          <div id="project-switcher-list" class="switcher-list" role="listbox" aria-label="Danh sách dự án"></div>
+        </div>
+      </div>
+
+      <nav id="view-nav" class="view-nav" aria-label="Chế độ theo dõi" hidden>
+        <div class="nav-group">
+          <span class="nav-label">Giám sát</span>
+          <a id="batch-view-link" href="#batches">
+            <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.75" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+            <span>Theo dõi batch</span>
+            <span id="nav-batch-count" class="nav-count" hidden></span>
+          </a>
+          <a id="run-view-link" href="#runs">
+            <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.75" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h4l3-9 4 18 3-9h4"/></svg>
+            <span>Nhật ký lượt</span>
+            <span id="nav-run-count" class="nav-count" hidden></span>
+          </a>
+          <a id="agent-view-link" href="#agent-reports">
+            <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.75" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="8" width="16" height="12" rx="2"/><path d="M12 4v4"/><path d="M9 14h.01"/><path d="M15 14h.01"/></svg>
+            <span>Báo cáo Agent</span>
+          </a>
+        </div>
+        <div class="nav-group">
+          <span class="nav-label">Tài nguyên &amp; Cài đặt</span>
+          <a id="secrets-view-link" href="#secrets" data-resource-link="all">
+            <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.75" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+            <span>Tổng quan</span>
+          </a>
+          <a id="res-projects-link" href="#secrets/projects" data-resource-link="projects">
+            <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.75" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/></svg>
+            <span>Dự án</span>
+          </a>
+          <a id="res-accounts-link" href="#secrets/accounts" data-resource-link="accounts">
+            <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.75" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+            <span>Tài khoản Codex</span>
+          </a>
+          <a id="res-models-link" href="#secrets/models" data-resource-link="models">
+            <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.75" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3"/><path d="M15 1v3"/><path d="M9 20v3"/><path d="M15 20v3"/><path d="M20 9h3"/><path d="M20 14h3"/><path d="M1 9h3"/><path d="M1 14h3"/></svg>
+            <span>AI &amp; Model</span>
+          </a>
+          <a id="res-keys-link" href="#secrets/keys" data-resource-link="keys">
+            <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.75" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="15.5" r="4.5"/><path d="M21 2l-9.6 9.6"/><path d="M15.5 7.5l3 3L22 7l-3-3"/></svg>
+            <span>Key &amp; Secrets</span>
+          </a>
+          <a id="res-history-link" href="#secrets/history" data-resource-link="history">
+            <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.75" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+            <span>Lịch sử thay đổi</span>
+          </a>
+        </div>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="sidebar-bot-pill">
+          <span id="sidebar-bot-dot" class="bot-dot" aria-hidden="true"></span>
+          <span id="sidebar-bot-state">Bot: Chưa xác nhận</span>
+        </div>
+        <button id="theme-toggle" type="button" class="action-btn theme-btn" aria-pressed="false">
+          <svg id="theme-sun" width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.75" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="M4.93 4.93l1.41 1.41"/><path d="M17.66 17.66l1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="M6.34 17.66l-1.41 1.41"/><path d="M19.07 4.93l-1.41 1.41"/></svg>
+          <svg id="theme-moon" width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.75" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+          <span id="theme-label">Giao diện: Sáng</span>
+        </button>
+      </div>
+    </aside>
+
+    <div class="app-main">
+      <header class="app-topbar">
+        <div class="topbar-left">
+          <button id="sidebar-toggle" type="button" class="icon-btn sidebar-toggle" aria-label="Đóng hoặc mở thanh điều hướng" aria-controls="app-sidebar" aria-expanded="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.75" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg>
+          </button>
+          <div class="topbar-crumb">
+            <span id="topbar-group">Giám sát</span>
+            <span class="crumb-sep" aria-hidden="true">/</span>
+            <strong id="topbar-title">Theo dõi batch</strong>
+            <span id="project-scope-pill" class="scope-pill" hidden><span id="project-scope-name"></span><button id="project-scope-clear" type="button" aria-label="Bỏ lọc dự án">×</button></span>
+          </div>
+        </div>
+        <div class="topbar-right">
+          <span id="live-status" class="live" data-status="offline" hidden>
+            <span class="dot" aria-hidden="true"></span>
+            <span id="connection-label" role="status">Đang kết nối</span>
+            <small id="last-update" hidden><span class="update-prefix">· cập nhật lúc </span><time id="update-time"></time></small>
+          </span>
+          <button id="pause-button" type="button" class="icon-btn" aria-label="Tạm dừng cập nhật realtime" title="Tạm dừng" aria-pressed="false" hidden>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <g id="pause-icon"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></g>
+              <path id="resume-icon" d="M8 5v14l12-7z" hidden/>
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <aside id="expiry-banner" class="expiry-banner" aria-label="Hạn dùng key" hidden>
+        <span id="expiry-message" role="status"></span>
+        <a href="#secrets">Xem Key &amp; cấu hình</a>
+      </aside>
+
+      <nav id="filters" class="filters" aria-label="Lọc lượt" hidden>
+        <button type="button" class="chip" data-filter="" aria-pressed="true">Tất cả</button>
+        <button type="button" class="chip" data-filter="READY" aria-pressed="false">READY</button>
+        <button type="button" class="chip" data-filter="NEED_INFO" aria-pressed="false">NEED_INFO</button>
+        <button type="button" class="chip" data-filter="hold-errors" aria-pressed="false">HOLD / lỗi</button>
+        <button id="model-filter" type="button" class="chip" aria-haspopup="dialog" aria-pressed="false">Model ▾</button>
+        <button id="chat-filter" type="button" class="chip" aria-haspopup="dialog" aria-pressed="false">Chat ▾</button>
+        <button id="follow-button" type="button" class="chip" aria-pressed="true">Theo lượt mới nhất</button>
+      </nav>
+
+      <p id="startup-status" class="status-text" role="status">Đang kiểm tra phiên đăng nhập…</p>
+      <section id="login-view" class="login-view card" aria-labelledby="login-title" hidden>
+        <div class="login-head">
+          <div class="login-brand">
+            <span class="brand-mark" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.75" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/><path d="M12 12l8-4.5"/><path d="M12 12v9"/><path d="M12 12L4 7.5"/></svg>
+            </span>
+            <div>
+              <strong class="login-brand-name">Listener Admin</strong>
+              <span class="login-brand-sub">Workspace Console</span>
+            </div>
+          </div>
+          <button id="login-theme-toggle" type="button" class="action-btn login-theme-btn" aria-pressed="false">Đổi giao diện</button>
+        </div>
+        <div class="c">
+          <h2 id="login-title">Đăng nhập</h2>
+          <form id="login-form" method="post" action="/api/login">
+            <label for="password">Mật khẩu</label>
+            <input id="password" class="field" type="password" autocomplete="current-password" aria-describedby="login-error" required>
+            <p id="login-error" class="error login-error" role="alert" hidden></p>
+            <button id="login-submit" class="action-btn" type="submit">Đăng nhập</button>
+          </form>
+        </div>
+      </section>
 
   <main id="agent-dashboard" hidden>
     <aside class="agent-sidebar" aria-labelledby="agent-title">
@@ -162,23 +271,27 @@
     </section>
   </main>
 
-  <main id="secrets-dashboard" aria-labelledby="secrets-title" hidden>
+  <main id="secrets-dashboard" data-resource-tab="all" aria-labelledby="secrets-title" hidden>
     <div class="secrets-content">
       <div class="secrets-heading">
-        <h2 id="secrets-title" tabindex="-1">Key &amp; cấu hình</h2>
-        <div class="secrets-header-status">
-          <span id="secret-bot-state" class="badge" role="status">Bot: Chưa xác nhận</span>
-          <time id="secrets-updated" class="batch-note" hidden></time>
+        <div class="secrets-heading-row">
+          <h2 id="secrets-title" tabindex="-1">Key &amp; cấu hình</h2>
+          <div class="secrets-header-status">
+            <span id="secret-bot-state" class="badge" role="status">Bot: Chưa xác nhận</span>
+            <time id="secrets-updated" class="batch-note" hidden></time>
+          </div>
+          <button id="secrets-refresh-btn" type="button" class="action-btn">Làm mới</button>
         </div>
+        <p id="secrets-subtitle" class="batch-note">Quản lý tập trung dự án, tài khoản Codex, model AI, key và lịch sử thay đổi.</p>
       </div>
       <p id="secrets-status" class="batch-note" role="status">Đang đọc trạng thái key…</p>
       <p id="copy-status" class="sr" role="status"></p>
       <div id="secret-resume" class="secret-result" role="status" hidden></div>
-      <nav class="secrets-section" aria-labelledby="secrets-overview-title">
+      <nav class="secrets-section" data-resource-group="overview" aria-labelledby="secrets-overview-title">
         <h3 id="secrets-overview-title">Tổng quan</h3>
         <div id="secrets-overview" class="secrets-overview"></div>
       </nav>
-      <section id="secret-card-codex-accounts" class="secrets-section profiles" tabindex="-1"
+      <section id="secret-card-codex-accounts" class="secrets-section profiles" data-resource-group="accounts" tabindex="-1"
                aria-labelledby="profiles-title" hidden>
         <div class="secret-panel-heading">
           <h3 id="profiles-title">Tài khoản Codex</h3>
@@ -243,7 +356,7 @@
           </table>
         </div>
       </section>
-      <section id="project-panel" class="profiles secrets-section" aria-labelledby="project-title">
+      <section id="project-panel" class="profiles secrets-section" data-resource-group="projects" aria-labelledby="project-title">
         <div class="secret-panel-heading">
           <h3 id="project-title">Quản lý dự án</h3>
           <div class="profiles-actions">
@@ -316,8 +429,9 @@
         </div>
         <p id="project-status" role="status" tabindex="-1" hidden></p>
       </section>
-      <section id="secret-card-microbig-models" class="card mb-models" tabindex="-1"
-               aria-labelledby="mb-title" hidden>
+      <div id="secrets-models-group" class="secrets-models-group" data-resource-group="models">
+        <section id="secret-card-microbig-models" class="card mb-models" tabindex="-1"
+                 aria-labelledby="mb-title" hidden>
         <h3 id="mb-title">Agent Microbig <span>Codex App Server</span></h3>
         <div class="c">
           <div class="mb-intro">
@@ -356,9 +470,10 @@
           <p class="batch-note mb-tips">Áp dụng từ lần phân tích tiếp theo. Đề xuất đã tạo giữ nguyên model của cả hai bước.</p>
         </div>
       </section>
-      <div id="secrets-workflow-models"></div>
-      <div id="secrets-code-repro"></div>
-      <section class="secrets-section" aria-labelledby="secrets-keys-title">
+        <div id="secrets-workflow-models"></div>
+        <div id="secrets-code-repro"></div>
+      </div>
+      <section class="secrets-section" data-resource-group="keys" aria-labelledby="secrets-keys-title">
         <h3 id="secrets-keys-title">Key &amp; tài khoản</h3>
         <ul id="secrets-list" class="secrets-list"></ul>
         <details id="secrets-other" hidden>
@@ -366,7 +481,7 @@
           <ul id="secrets-other-list" class="secrets-list"></ul>
         </details>
       </section>
-      <section id="secret-panel" class="secret-editor" aria-labelledby="secret-panel-title" hidden>
+      <section id="secret-panel" class="secret-editor" data-resource-group="keys" aria-labelledby="secret-panel-title" hidden>
         <div class="secret-panel-heading">
           <h3 id="secret-panel-title" tabindex="-1">Thay key</h3>
           <button id="secret-close" type="button" class="action-btn">Đóng</button>
@@ -411,7 +526,7 @@
         <div id="secret-result" class="secret-result" role="status" aria-live="polite" hidden></div>
         <div id="secret-recovery-command"></div>
       </section>
-      <section class="card secret-history" aria-labelledby="secret-history-title">
+      <section class="card secret-history" data-resource-group="history" aria-labelledby="secret-history-title">
         <h3 id="secret-history-title" tabindex="-1">Lịch sử thay đổi</h3>
         <p id="secret-history-status" class="batch-note" role="status">Đang đọc lịch sử…</p>
         <table id="secret-history-table" hidden>
@@ -424,6 +539,8 @@
       </section>
     </div>
   </main>
+    </div>
+  </div>
 
   <template id="codex-model-template">
     <section id="secret-card-codex-model" class="card codex-model-block" aria-labelledby="codex-model-title" tabindex="-1">

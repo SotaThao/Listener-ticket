@@ -11,6 +11,43 @@
   const dialog = $("filter-dialog");
   const filterButtons = [...document.querySelectorAll("[data-filter]")];
   const phone = matchMedia("(max-width: 767px)");
+  const narrowNav = matchMedia("(max-width: 1199px)");
+  const themeStorageKey = "listener-admin.theme";
+  const sidebarStorageKey = "listener-admin.sidebar";
+  const resourceMeta = {
+    all: {
+      title: "Key & cấu hình",
+      subtitle: "Quản lý tập trung dự án, tài khoản Codex, model AI, key và lịch sử thay đổi."
+    },
+    projects: {
+      title: "Dự án & nhóm Telegram",
+      subtitle: "Quản lý liên kết repo GitHub, nhóm Telegram nguồn, nhóm Ops và chế độ vận hành."
+    },
+    accounts: {
+      title: "Tài khoản Codex",
+      subtitle: "Quản lý tài khoản ChatGPT / Codex dùng cho App Server và chuyển đổi phiên đăng nhập."
+    },
+    models: {
+      title: "Cấu hình AI & Model",
+      subtitle: "Chọn model và mức suy luận cho Assistant, Code Repro, Agent Microbig và cấu hình dự phòng."
+    },
+    keys: {
+      title: "Key & Secrets",
+      subtitle: "Xem hạn dùng, thay mới hoặc khôi phục các key tích hợp và phiên Telegram."
+    },
+    history: {
+      title: "Lịch sử thay đổi",
+      subtitle: "Nhật ký kiểm toán các thao tác thay key, đổi tài khoản và cập nhật cấu hình."
+    }
+  };
+  let currentTheme = "light";
+  let sidebarCollapsed = false;
+  let resourceTab = "all";
+  let activeProjectId = "all";
+  let switcherProjectData = null;
+  let switcherProjectRequest = null;
+  const knownChats = new Map();
+  let projectCatalog = [];
   const timeFormat = new Intl.DateTimeFormat("vi-VN", {
     hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23"
   });
@@ -175,19 +212,406 @@
     if (container.contains(focused) && document.activeElement !== focused) focused.focus({ preventScroll: true });
   }
 
+  function readStorage(key) {
+    try {
+      return localStorage.getItem(key);
+    } catch {
+      return null;
+    }
+  }
+
+  function writeStorage(key, value) {
+    try {
+      localStorage.setItem(key, value);
+    } catch {
+      // Storage may be unavailable in restricted browser contexts.
+    }
+  }
+
+  function applyTheme(theme) {
+    const isDark = theme === "dark";
+    currentTheme = isDark ? "dark" : "light";
+    document.documentElement.dataset.theme = currentTheme;
+    document.querySelector('meta[name="color-scheme"]')?.setAttribute("content", currentTheme);
+    const label = isDark ? "Giao diện: Tối" : "Giao diện: Sáng";
+    const toggle = $("theme-toggle");
+    if (toggle) toggle.setAttribute("aria-pressed", String(isDark));
+    const loginToggle = $("login-theme-toggle");
+    if (loginToggle) {
+      loginToggle.setAttribute("aria-pressed", String(isDark));
+      setText(loginToggle, label);
+    }
+    const sun = $("theme-sun");
+    if (sun) sun.hidden = isDark;
+    const moon = $("theme-moon");
+    if (moon) moon.hidden = !isDark;
+    const themeLabel = $("theme-label");
+    if (themeLabel) setText(themeLabel, label);
+    writeStorage(themeStorageKey, currentTheme);
+  }
+
+  function initTheme() {
+    const saved = readStorage(themeStorageKey);
+    applyTheme(saved === "dark" ? "dark" : "light");
+  }
+
+  function syncSidebarToggleAria() {
+    const toggle = $("sidebar-toggle");
+    if (!toggle) return;
+    const expanded = narrowNav.matches
+      ? document.body.classList.contains("sidebar-open")
+      : !document.body.classList.contains("sidebar-collapsed");
+    toggle.setAttribute("aria-expanded", String(expanded));
+  }
+
+  function closeSidebarDrawer() {
+    document.body.classList.remove("sidebar-open");
+    const backdrop = $("sidebar-backdrop");
+    if (backdrop) backdrop.hidden = true;
+    syncSidebarToggleAria();
+  }
+
+  function syncSidebarState() {
+    if (narrowNav.matches) {
+      document.body.classList.remove("sidebar-collapsed");
+      closeSidebarDrawer();
+    } else {
+      closeSidebarDrawer();
+      document.body.classList.toggle("sidebar-collapsed", sidebarCollapsed);
+      syncSidebarToggleAria();
+    }
+  }
+
+  function initSidebar() {
+    sidebarCollapsed = readStorage(sidebarStorageKey) === "collapsed";
+    syncSidebarState();
+  }
+
+  function normalizeSearch(value) {
+    return String(value || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+  }
+
+  function rememberChat(chatId, label) {
+    if (chatId == null) return;
+    const id = Number(chatId);
+    if (!Number.isFinite(id)) return;
+    const next = label || ("Chat " + id);
+    const prev = knownChats.get(id);
+    if (!prev || (prev === "Chat " + id && label)) {
+      knownChats.set(id, next);
+      if (!switcherProjectData) rebuildProjectCatalog();
+    }
+  }
+
+  function activeProject() {
+    return projectCatalog.find(item => item.id === activeProjectId) || projectCatalog[0] || null;
+  }
+
+  function matchesProjectChat(chatId) {
+    if (activeProjectId === "all") return true;
+    const proj = activeProject();
+    if (!proj || proj.id === "all") return true;
+    if (chatId == null) return false;
+    const num = Number(chatId);
+    if (!Number.isFinite(num)) return false;
+    if (proj.excludeGroups) return !proj.excludeGroups.has(num);
+    if (proj.groupSet) return proj.groupSet.has(num);
+    return true;
+  }
+
+  function effectiveChatFilter() {
+    if (filters.chat) return filters.chat;
+    const proj = activeProject();
+    if (proj && proj.id !== "all" && Array.isArray(proj.groups) && proj.groups.length === 1) {
+      return String(proj.groups[0]);
+    }
+    return "";
+  }
+
+  function projectForChat(chatId) {
+    if (!switcherProjectData || chatId == null) return null;
+    const num = Number(chatId);
+    if (!Number.isFinite(num)) return null;
+    for (const item of switcherProjectData.projects || []) {
+      if ((item.groups || []).some(id => Number(id) === num)) return item.name;
+    }
+    if (switcherProjectData.wildcard || (switcherProjectData.legacy_groups || []).some(id => Number(id) === num)) {
+      return "Dự án hiện tại";
+    }
+    return null;
+  }
+
+  function rebuildProjectCatalog() {
+    const next = [{
+      id: "all",
+      name: "Tất cả dự án",
+      sub: "Tất cả nhóm đang theo dõi",
+      groups: null,
+      groupSet: null,
+      excludeGroups: null,
+      badge: "",
+      tone: "",
+      searchText: normalizeSearch("Tất cả dự án all")
+    }];
+    if (switcherProjectData) {
+      const data = switcherProjectData;
+      const namedGroups = new Set((data.projects || []).flatMap(item => (item.groups || []).map(Number).filter(Number.isFinite)));
+      const legacyGroups = (data.legacy_groups || []).map(Number).filter(Number.isFinite);
+      next.push({
+        id: "legacy",
+        name: "Dự án hiện tại",
+        repo: data.legacy_repo || "",
+        sub: join(data.legacy_repo || "Luồng mặc định",
+          data.wildcard ? "Tất cả nhóm còn lại" : number(legacyGroups.length) + " nhóm"),
+        groups: data.wildcard ? null : legacyGroups,
+        groupSet: data.wildcard ? null : new Set(legacyGroups),
+        excludeGroups: data.wildcard ? namedGroups : null,
+        badge: data.live_allowed ? "Đang chạy" : "Chạy thử",
+        tone: "ok",
+        searchText: normalizeSearch(["Dự án hiện tại", data.legacy_repo, ...legacyGroups.map(String)].join(" "))
+      });
+      for (const item of data.projects || []) {
+        const groups = (item.groups || []).map(Number).filter(Number.isFinite);
+        const titles = (item.groups || []).map(id => item.titles?.[id]).filter(Boolean);
+        const shadow = item.mode === "shadow";
+        const state = item.mode === "paused" ? "Tạm dừng" : !item.running ? "Cần kiểm tra"
+          : shadow ? "Thử nghiệm" : "Ghi ticket thật";
+        next.push({
+          id: String(item.id),
+          name: item.name,
+          repo: item.repo || "",
+          mode: item.mode,
+          sub: join(item.repo, groups.length ? number(groups.length) + " nhóm" : "Chưa gán nhóm"),
+          groups,
+          groupSet: new Set(groups),
+          excludeGroups: null,
+          badge: state,
+          tone: !item.running ? "warn" : shadow ? "shadow" : "ok",
+          searchText: normalizeSearch([item.name, item.repo, state, ...titles, ...groups.map(String)].join(" "))
+        });
+      }
+    } else {
+      for (const [cid, label] of knownChats) {
+        next.push({
+          id: "chat:" + cid,
+          name: label,
+          sub: "Chat " + cid,
+          groups: [cid],
+          groupSet: new Set([cid]),
+          excludeGroups: null,
+          badge: "",
+          tone: "",
+          searchText: normalizeSearch(label + " " + cid)
+        });
+      }
+    }
+    projectCatalog = next;
+    if (activeProjectId.startsWith("chat:") && switcherProjectData) {
+      const cid = Number(activeProjectId.slice(5));
+      const matched = projectCatalog.find(item => item.id !== "all" && item.id !== "legacy" && item.groupSet?.has(cid))
+        || projectCatalog.find(item => item.id === "legacy" && (item.excludeGroups ? !item.excludeGroups.has(cid) : item.groupSet?.has(cid)));
+      activeProjectId = matched ? matched.id : "all";
+    } else if (activeProjectId !== "all" && !projectCatalog.some(item => item.id === activeProjectId)) {
+      activeProjectId = "all";
+    }
+    updateProjectSwitcherUI();
+    if (isProjectSwitcherOpen()) renderProjectSwitcherOptions();
+  }
+
+  function setSwitcherProjectData(data) {
+    switcherProjectData = data;
+    rebuildProjectCatalog();
+    if (view === "batches") applyProjectFilterToBatches(false);
+    else if (view === "runs") renderList();
+  }
+
+  function updateProjectSwitcherUI() {
+    const proj = activeProject() || { id: "all", name: "Tất cả dự án", sub: "Tất cả nhóm đang theo dõi" };
+    const label = $("project-switcher-label");
+    if (label) setText(label, proj.name);
+    const sub = $("project-switcher-sub");
+    if (sub) setText(sub, proj.sub || "Tất cả nhóm đang theo dõi");
+    const pill = $("project-scope-pill");
+    if (pill) pill.hidden = !active || proj.id === "all";
+    const pillName = $("project-scope-name");
+    if (pillName) setText(pillName, proj.id === "all" ? "" : proj.name);
+  }
+
+  function isProjectSwitcherOpen() {
+    const pop = $("project-switcher-pop");
+    return Boolean(pop && !pop.hidden);
+  }
+
+  function renderProjectSwitcherOptions() {
+    const container = $("project-switcher-list");
+    if (!container) return;
+    const query = normalizeSearch($("project-switcher-search")?.value);
+    const items = query
+      ? projectCatalog.filter(item => item.searchText.includes(query))
+      : projectCatalog;
+    const nodes = items.map(item => {
+      const btn = element("button", "switcher-opt");
+      btn.type = "button";
+      btn.setAttribute("role", "option");
+      btn.setAttribute("aria-selected", String(item.id === activeProjectId));
+      btn.dataset.projectId = item.id;
+      btn.title = join(item.name, item.sub, item.badge);
+      btn.append(element("span", "switcher-opt-name", item.name));
+      const detailText = item.id === "all" ? "" : (item.badge || item.sub);
+      if (detailText) btn.append(element("small", "switcher-opt-sub", detailText));
+      btn.addEventListener("click", () => {
+        selectProject(item.id);
+        closeProjectSwitcher(true);
+        if (narrowNav.matches && (view === "batches" || view === "runs")) closeSidebarDrawer();
+      });
+      return btn;
+    });
+    if (!nodes.length) {
+      nodes.push(element("p", "switcher-empty batch-note", "Không tìm thấy dự án phù hợp."));
+    }
+    if (switcherProjectRequest && !switcherProjectData) {
+      nodes.push(element("p", "switcher-empty batch-note", "Đang tải danh sách dự án…"));
+    }
+    container.replaceChildren(...nodes);
+  }
+
+  function openProjectSwitcher() {
+    const pop = $("project-switcher-pop");
+    const btn = $("project-switcher-btn");
+    if (!pop || !btn) return;
+    const search = $("project-switcher-search");
+    if (search) search.value = "";
+    pop.hidden = false;
+    btn.setAttribute("aria-expanded", "true");
+    renderProjectSwitcherOptions();
+    search?.focus({ preventScroll: true });
+    if (!switcherProjectData && !projectData && !projectRequest && !switcherProjectRequest) {
+      if (secretsData?.csrf_token) {
+        void loadProjectsForSwitcher();
+      } else if (secretsRequest) {
+        secretsRequest.then(() => {
+          if (isProjectSwitcherOpen() && !switcherProjectData && !projectData
+              && !projectRequest && !switcherProjectRequest && secretsData?.csrf_token) {
+            void loadProjectsForSwitcher();
+          }
+        });
+      }
+    }
+  }
+
+  function closeProjectSwitcher(restoreFocus = false) {
+    const pop = $("project-switcher-pop");
+    const btn = $("project-switcher-btn");
+    if (!pop || pop.hidden) return;
+    pop.hidden = true;
+    btn?.setAttribute("aria-expanded", "false");
+    if (restoreFocus) btn?.focus({ preventScroll: true });
+  }
+
+  async function loadProjectsForSwitcher() {
+    if (switcherProjectData || projectData || projectRequest || switcherProjectRequest || !secretsData?.csrf_token) {
+      return null;
+    }
+    const currentSession = session;
+    const controller = new AbortController();
+    switcherProjectRequest = controller;
+    if (isProjectSwitcherOpen()) renderProjectSwitcherOptions();
+    try {
+      const response = await request("/api/secrets/projects/list", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": secretsData.csrf_token },
+        body: "{}",
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)])
+      });
+      if (!response || currentSession !== session || switcherProjectRequest !== controller) return null;
+      if (!response.ok) return null;
+      const data = await response.json();
+      if (currentSession !== session || switcherProjectRequest !== controller) return null;
+      setSwitcherProjectData(data);
+      return data;
+    } catch {
+      return null;
+    } finally {
+      if (switcherProjectRequest === controller) {
+        switcherProjectRequest = null;
+        if (isProjectSwitcherOpen()) renderProjectSwitcherOptions();
+      }
+    }
+  }
+
+  function selectProject(id, { reload = true } = {}) {
+    activeProjectId = projectCatalog.some(item => item.id === id) ? id : "all";
+    updateProjectSwitcherUI();
+    if (isProjectSwitcherOpen()) renderProjectSwitcherOptions();
+    if (!reload) return;
+    if (view === "batches") applyProjectFilterToBatches(true);
+    else if (view === "runs") changeFilters();
+  }
+
+  function monitorProject(id) {
+    selectProject(id, { reload: false });
+    if (location.hash !== "#batches") location.hash = "#batches";
+    else syncView();
+  }
+
+  function visibleBatchesList() {
+    return [...batches.values()].filter(batch => matchesProjectChat(batch.chat_id));
+  }
+
+  function clearSelectedBatch() {
+    batchId = null;
+    messageId = null;
+    batchData = null;
+    batchDetailUpdated = 0;
+    batchRoundCache.clear();
+    $("batch-rounds").replaceChildren();
+    $("batch-content").hidden = true;
+    setStatus($("batch-detail-status"), "");
+  }
+
+  function applyProjectFilterToBatches(triggerFetch = false) {
+    const visible = visibleBatchesList();
+    if (!visible.length) {
+      clearSelectedBatch();
+      renderBatches();
+    } else if (batchId === null || !visible.some(b => b.batch_id === batchId)) {
+      selectBatch(visible[0].batch_id);
+      if (triggerFetch) refreshBatches({ cancel: true, manual: true });
+    } else {
+      renderBatches();
+    }
+    setStatus($("batches-status"), visible.length ? ""
+      : batches.size && activeProjectId !== "all" ? "Không có batch nào thuộc dự án đang chọn."
+      : "Chưa có batch nào được ghi lại.");
+    $("batch-empty").hidden = Boolean(visible.length || batchId !== null);
+  }
+
   function renderBatches() {
-    reconcileRows($("batches-list"), batches.values(), batch => batch.batch_id, (row, batch, id) => {
+    const visible = visibleBatchesList();
+    const navBatchCount = $("nav-batch-count");
+    if (navBatchCount) {
+      navBatchCount.hidden = !visible.length;
+      setText(navBatchCount, visible.length ? number(visible.length) : "");
+    }
+    reconcileRows($("batches-list"), visible, batch => batch.batch_id, (row, batch, id) => {
       if (!row.firstChild) {
         const button = element("button", "batch-item");
         button.type = "button";
-        button.append(element("strong"), element("span", "batch-note"));
+        const head = element("span", "batch-item-head");
+        head.append(element("strong"), " ", element("span", "proj-tag"));
+        button.append(head, element("span", "batch-note"));
         button.addEventListener("click", () => selectBatch(id, true));
         row.append(button);
       }
       const button = row.firstChild;
+      const head = button.firstChild;
+      const projTag = head.lastChild;
+      const projName = projectForChat(batch.chat_id);
       button.setAttribute("aria-current", String(id === batchId));
       button.title = "Batch #" + id;
-      setText(button.firstChild, chatLabel(batch));
+      setText(head.firstChild, chatLabel(batch));
+      projTag.hidden = !projName;
+      setText(projTag, projName || "");
       setText(button.lastChild, join("#" + batchCode(batch), batchState(batch), number(batch.message_count) + " tin"));
     });
   }
@@ -377,11 +801,23 @@
     if (signal.aborted) return;
     if (!payload) throw new Error();
     batches.clear();
-    for (const batch of payload.batches) batches.set(batch.batch_id, batch);
-    if (batchId === null && batches.size) selectBatch(batches.keys().next().value);
-    else renderBatches();
-    setStatus($("batches-status"), batches.size ? "" : "Chưa có batch nào được ghi lại.");
-    $("batch-empty").hidden = Boolean(batches.size || batchId !== null);
+    for (const batch of payload.batches) {
+      batches.set(batch.batch_id, batch);
+      rememberChat(batch.chat_id, batch.chat_label);
+    }
+    const visible = visibleBatchesList();
+    if (!visible.length) {
+      clearSelectedBatch();
+      renderBatches();
+    } else if (batchId === null || !visible.some(batch => batch.batch_id === batchId)) {
+      selectBatch(visible[0].batch_id);
+    } else {
+      renderBatches();
+    }
+    setStatus($("batches-status"), visible.length ? ""
+      : batches.size && activeProjectId !== "all" ? "Không có batch nào thuộc dự án đang chọn."
+      : "Chưa có batch nào được ghi lại.");
+    $("batch-empty").hidden = Boolean(visible.length || batchId !== null);
   }
 
   async function updateBatchDetail(signal) {
@@ -962,11 +1398,17 @@
       : !filters.state || run.final_state === filters.state;
     return stateMatches
       && (!filters.model || String(run.model ?? "").toLowerCase().includes(filters.model.toLowerCase()))
-      && (!filters.chat || String(run.chat_id) === filters.chat);
+      && (!filters.chat || String(run.chat_id) === filters.chat)
+      && matchesProjectChat(run.chat_id);
   }
 
   function renderList() {
     const sorted = [...runs.values()].sort(newestFirst);
+    const navRunCount = $("nav-run-count");
+    if (navRunCount) {
+      navRunCount.hidden = !sorted.length;
+      setText(navRunCount, sorted.length ? number(sorted.length) : "");
+    }
     for (const [id, row] of rows) {
       if (!runs.has(id)) {
         row.remove();
@@ -990,8 +1432,12 @@
       const updated = run.updated_at ?? run.created_at;
       const when = element("time", "", time(updated));
       if (Number.isFinite(updated)) when.dateTime = new Date(updated * 1000).toISOString();
+      const titleNode = element("span", "title");
+      titleNode.append("#" + id + " · " + chatLabel(run));
+      const projName = projectForChat(run.chat_id);
+      if (projName) titleNode.append(" ", element("span", "proj-tag", projName));
       button.replaceChildren(
-        badge(run), element("span", "title", "#" + id + " · " + chatLabel(run)), when,
+        badge(run), titleNode, when,
         element("span", "sub", join(
           run.decided_by, number(run.round_count) + " vòng", number(run.message_count) + " tin",
           run.template, run.model || run.provider,
@@ -1166,6 +1612,7 @@
   function renderProjects(data) {
     closeProject();
     projectData = data;
+    setSwitcherProjectData(data);
     $("project-body").hidden = false;
     setText($("project-refresh"), "Tải lại");
     const rows = $("project-rows");
@@ -1183,6 +1630,7 @@
     const scope = data.wildcard ? "Tất cả nhóm" : data.legacy_groups.join(", ");
     const legacy = row("Dự án hiện tại", [data.legacy_repo || "Chưa cấu hình repo", scope, "Chỉ xem"].join(" · "),
       data.live_allowed ? "Đang chạy" : "Chạy thử", "ok");
+    legacy.append(projectButton("Theo dõi", () => monitorProject("legacy")));
     if (data.wildcard) legacy.append(projectButton("Xác nhận nhóm cũ", () => editProject()));
     for (const item of data.projects) {
       const shadow = item.mode === "shadow";
@@ -1192,6 +1640,7 @@
       const line = row(item.name, [item.repo, item.groups.map(id => item.titles[id]).join(", "), ops].join(" · "),
         state, !item.running ? "warn" : shadow ? "shadow" : "ok");
       if (shadow) line.append(projectButton("Xem bản nháp", () => showDrafts(item)));
+      line.append(projectButton("Theo dõi", () => monitorProject(String(item.id))));
       line.append(projectButton("Cấu hình", () => editProject(item)));
     }
   }
@@ -1513,8 +1962,18 @@
       transitioning: "Đang chuyển trạng thái", unknown: "Chưa xác nhận"
     };
     const indicator = $("secret-bot-state");
+    const botText = "Bot: " + join(botLabel[bot.state], bot.state === "running" ? "PID " + bot.pid : null);
     indicator.dataset.state = bot.state;
-    setText(indicator, "Bot: " + join(botLabel[bot.state], bot.state === "running" ? "PID " + bot.pid : null));
+    setText(indicator, botText);
+    const sidebarBotState = $("sidebar-bot-state");
+    if (sidebarBotState) {
+      sidebarBotState.dataset.state = bot.state;
+      setText(sidebarBotState, botText);
+      const pill = sidebarBotState.closest(".sidebar-bot-pill");
+      if (pill) pill.dataset.state = bot.state;
+    }
+    const sidebarBotDot = $("sidebar-bot-dot");
+    if (sidebarBotDot) sidebarBotDot.dataset.state = bot.state;
     const now = new Date();
     const updated = $("secrets-updated");
     updated.dateTime = now.toISOString();
@@ -3706,7 +4165,8 @@
     const query = new URLSearchParams({ limit: "50" });
     if (before !== null) query.set("before", before);
     if (filters.model) query.set("model", filters.model);
-    if (filters.chat) query.set("chat", filters.chat);
+    const chatQuery = effectiveChatFilter();
+    if (chatQuery) query.set("chat", chatQuery);
     async function fetchRuns(params) {
       const response = await request("/api/runs?" + params);
       if (!response) return null;
@@ -3759,9 +4219,13 @@
         }
       }
       for (const run of page.runs) {
+        rememberChat(run.chat_id, run.chat_label);
         const updated = job.changes.get(run.run_id);
-        if (!job.changes.has(run.run_id)) runs.set(run.run_id, run);
-        else if (updated && matchesFilters(updated)) runs.set(run.run_id, updated);
+        if (!job.changes.has(run.run_id)) {
+          if (matchesProjectChat(run.chat_id)) runs.set(run.run_id, run);
+        } else if (updated && matchesFilters(updated)) {
+          runs.set(run.run_id, updated);
+        }
       }
       if (!reconcile || nextBefore === null) nextBefore = page.next_before;
       renderList();
@@ -3818,6 +4282,7 @@
     let createdId = null;
     let selectedChanged = false;
     for (const { run, created } of changes) {
+      rememberChat(run.chat_id, run.chat_label);
       const id = run.run_id;
       if (run.replaced_thread_id != null) {
         runs.delete(run.replaced_thread_id);
@@ -4439,18 +4904,66 @@
     agentList.querySelector('[aria-current="true"]')?.focus();
   });
 
+  function syncNavState() {
+    const batchView = view === "batches";
+    const runView = view === "runs";
+    const agentView = view === "agents";
+    const secretView = view === "secrets";
+    $("batch-view-link")?.setAttribute("aria-current", String(batchView));
+    $("run-view-link")?.setAttribute("aria-current", String(runView));
+    $("agent-view-link")?.setAttribute("aria-current", String(agentView));
+    $("secrets-view-link")?.setAttribute("aria-current", String(secretView && resourceTab === "all"));
+    for (const link of document.querySelectorAll("[data-resource-link]")) {
+      const target = link.dataset.resourceLink || (/^#secrets\/([a-z]+)$/.exec(link.getAttribute("href") || "")?.[1] ?? "all");
+      link.setAttribute("aria-current", String(secretView && resourceTab === target));
+    }
+  }
+
+  function syncTopbar() {
+    const groupNode = $("topbar-group");
+    const titleNode = $("topbar-title");
+    if (!groupNode && !titleNode) return;
+    let group = "Giám sát";
+    let title = "Theo dõi batch";
+    if (view === "runs") title = "Nhật ký lượt";
+    else if (view === "agents") title = "Báo cáo Agent";
+    else if (view === "secrets") {
+      group = "Tài nguyên & Cài đặt";
+      title = (resourceMeta[resourceTab] || resourceMeta.all).title;
+    }
+    if (groupNode) setText(groupNode, group);
+    if (titleNode) setText(titleNode, title);
+  }
+
+  function applyResourceTab(tab) {
+    resourceTab = Object.hasOwn(resourceMeta, tab) ? tab : "all";
+    if (secretsDashboard) secretsDashboard.dataset.resourceTab = resourceTab;
+    const meta = resourceMeta[resourceTab] || resourceMeta.all;
+    if ($("secrets-title")) setText($("secrets-title"), meta.title);
+    if ($("secrets-subtitle")) setText($("secrets-subtitle"), meta.subtitle);
+    syncNavState();
+    syncTopbar();
+  }
+
   function syncView() {
     const id = hashId();
+    const secretTabMatch = /^#secrets\/(projects|accounts|models|keys|history)$/.exec(location.hash);
     const secretAnchor = /^#(secret-card-[\w.-]+)$/.exec(location.hash);
-    const nextView = location.hash === "#secrets" || secretAnchor ? "secrets"
+    const nextResourceTab = secretTabMatch ? secretTabMatch[1] : "all";
+    const nextView = location.hash === "#secrets" || secretTabMatch || secretAnchor ? "secrets"
       : location.hash === "#agent-reports" ? "agents"
       : id !== null || location.hash === "#runs" ? "runs" : "batches";
+    if (narrowNav.matches) closeSidebarDrawer();
     if (nextView === view) {
       if (view === "runs") {
         updatePhoneView();
         selectRun(id ?? latestId());
-      } else if (secretAnchor) {
-        scrollSecretAnchor(secretAnchor[1]);
+      } else if (view === "secrets") {
+        applyResourceTab(nextResourceTab);
+        if (secretAnchor) scrollSecretAnchor(secretAnchor[1]);
+        else if (nextResourceTab === "projects" && !projectData && !projectRequest && secretsData?.csrf_token) {
+          void loadProjects(false);
+        }
       }
       return;
     }
@@ -4465,10 +4978,14 @@
     $("filters").hidden = !runView;
     $("live-status").hidden = view === "secrets" || view === "agents";
     $("pause-button").hidden = view === "secrets" || view === "agents";
-    $("batch-view-link").setAttribute("aria-current", String(batchView));
-    $("run-view-link").setAttribute("aria-current", String(runView));
-    $("agent-view-link").setAttribute("aria-current", String(view === "agents"));
-    $("secrets-view-link").setAttribute("aria-current", String(view === "secrets"));
+    if (view === "secrets") {
+      applyResourceTab(nextResourceTab);
+    } else {
+      resourceTab = "all";
+      if (secretsDashboard) secretsDashboard.dataset.resourceTab = "all";
+      syncNavState();
+      syncTopbar();
+    }
     document.body.classList.toggle("show-batch-list", batchListOnPhone);
     if (view !== "secrets") {
       stopMicrobigModels();
@@ -4502,8 +5019,14 @@
       stopBatchUpdates();
       stopRunUpdates();
       loadMicrobigModels();
+      if (resourceTab === "projects" && !projectData && !projectRequest && secretsData?.csrf_token) {
+        void loadProjects(false);
+      }
       refreshSecrets().then(() => {
         if (secretAnchor && location.hash === secretAnchor[0]) scrollSecretAnchor(secretAnchor[1]);
+        if (view === "secrets" && resourceTab === "projects" && !projectData && !projectRequest && secretsData?.csrf_token) {
+          void loadProjects(false);
+        }
       });
       refreshSecretHistory();
     }
@@ -4522,6 +5045,36 @@
     session++;
     active = false;
     view = null;
+    resourceTab = "all";
+    if (secretsDashboard) secretsDashboard.dataset.resourceTab = "all";
+    document.body.classList.add("is-login");
+    closeSidebarDrawer();
+    closeProjectSwitcher(false);
+    switcherProjectRequest?.abort();
+    switcherProjectRequest = null;
+    switcherProjectData = null;
+    knownChats.clear();
+    activeProjectId = "all";
+    rebuildProjectCatalog();
+    if ($("project-switcher")) $("project-switcher").hidden = true;
+    if ($("project-scope-pill")) $("project-scope-pill").hidden = true;
+    if ($("nav-batch-count")) {
+      $("nav-batch-count").hidden = true;
+      setText($("nav-batch-count"), "");
+    }
+    if ($("nav-run-count")) {
+      $("nav-run-count").hidden = true;
+      setText($("nav-run-count"), "");
+    }
+    const sidebarBotState = $("sidebar-bot-state");
+    if (sidebarBotState) {
+      delete sidebarBotState.dataset.state;
+      setText(sidebarBotState, "Bot: Chưa xác nhận");
+      const pill = sidebarBotState.closest(".sidebar-bot-pill");
+      if (pill) delete pill.dataset.state;
+    }
+    const sidebarBotDot = $("sidebar-bot-dot");
+    if (sidebarBotDot) delete sidebarBotDot.dataset.state;
     stopBatchUpdates();
     stopRunUpdates();
     sessionCheck = null;
@@ -4615,6 +5168,9 @@
     lastUpdate = null;
     nextBefore = null;
     needsSnapshot = false;
+    document.body.classList.remove("is-login");
+    if ($("project-switcher")) $("project-switcher").hidden = false;
+    updateProjectSwitcherUI();
     $("load-more").hidden = true;
     $("login-view").hidden = true;
     $("startup-status").hidden = true;
@@ -4763,7 +5319,78 @@
     if (!link || event.button !== 0 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
     event.preventDefault();
     if (location.hash !== link.hash) history.pushState(null, "", link.hash);
+    if (resourceTab !== "all") applyResourceTab("all");
     scrollSecretAnchor(link.hash.slice(1));
+  });
+  $("theme-toggle")?.addEventListener("click", () => applyTheme(currentTheme === "dark" ? "light" : "dark"));
+  $("login-theme-toggle")?.addEventListener("click", () => applyTheme(currentTheme === "dark" ? "light" : "dark"));
+  $("sidebar-toggle")?.addEventListener("click", () => {
+    if (narrowNav.matches) {
+      const open = document.body.classList.toggle("sidebar-open");
+      const backdrop = $("sidebar-backdrop");
+      if (backdrop) backdrop.hidden = !open;
+    } else {
+      sidebarCollapsed = !sidebarCollapsed;
+      document.body.classList.toggle("sidebar-collapsed", sidebarCollapsed);
+      writeStorage(sidebarStorageKey, sidebarCollapsed ? "collapsed" : "expanded");
+    }
+    syncSidebarToggleAria();
+  });
+  $("sidebar-backdrop")?.addEventListener("click", closeSidebarDrawer);
+  narrowNav.addEventListener("change", syncSidebarState);
+  $("view-nav")?.addEventListener("click", event => {
+    if (narrowNav.matches && event.target.closest("a")) closeSidebarDrawer();
+  });
+  $("res-projects-link")?.addEventListener("click", () => {
+    if (view === "secrets" && resourceTab === "projects" && !projectData && !projectRequest && secretsData?.csrf_token) {
+      void loadProjects(false);
+    }
+  });
+  $("secrets-refresh-btn")?.addEventListener("click", () => {
+    void refreshSecrets();
+    void refreshSecretHistory();
+    if (view === "secrets" && resourceTab === "projects" && !projectRequest && secretsData?.csrf_token) {
+      void loadProjects(false);
+    }
+  });
+  $("project-switcher-btn")?.addEventListener("click", () => {
+    if (isProjectSwitcherOpen()) closeProjectSwitcher(true);
+    else openProjectSwitcher();
+  });
+  $("project-switcher-search")?.addEventListener("input", renderProjectSwitcherOptions);
+  $("project-switcher-pop")?.addEventListener("keydown", event => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      closeProjectSwitcher(true);
+      return;
+    }
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      const options = [...($("project-switcher-list")?.querySelectorAll("button.switcher-opt") || [])];
+      if (!options.length) return;
+      event.preventDefault();
+      const idx = options.indexOf(document.activeElement);
+      const nextIdx = event.key === "ArrowDown"
+        ? (idx < 0 ? 0 : (idx + 1) % options.length)
+        : (idx <= 0 ? options.length - 1 : idx - 1);
+      options[nextIdx].focus();
+    }
+  });
+  $("project-scope-clear")?.addEventListener("click", () => selectProject("all"));
+  document.addEventListener("click", event => {
+    if (isProjectSwitcherOpen() && !$("project-switcher")?.contains(event.target)) {
+      closeProjectSwitcher(false);
+    }
+  });
+  document.addEventListener("keydown", event => {
+    if (event.key !== "Escape") return;
+    if (isProjectSwitcherOpen()) {
+      event.preventDefault();
+      closeProjectSwitcher(true);
+    } else if (document.body.classList.contains("sidebar-open")) {
+      event.preventDefault();
+      closeSidebarDrawer();
+      $("sidebar-toggle")?.focus({ preventScroll: true });
+    }
   });
   document.addEventListener("visibilitychange", () => {
     if (view === "agents") {
@@ -4784,5 +5411,8 @@
     if (active) syncView();
   });
 
+  initTheme();
+  initSidebar();
+  rebuildProjectCatalog();
   checkLogin().catch(() => showLogin("Không kiểm tra được phiên. Vui lòng thử đăng nhập."));
 })();

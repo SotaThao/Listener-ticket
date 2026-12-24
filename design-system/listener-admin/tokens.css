@@ -1,0 +1,132 @@
+/* ==========================================================================
+   Listener Admin Design System — Canonical Design Tokens (v2.0.0)
+   Source of Truth synchronized 1:1 with:
+   listener/src/tg_triage/admin_static/app.css
+   Theme: Light Default (:root) + Dark Obsidian (:root[data-theme="dark"])
+   Style: Full-Width Flat Frosted Glassmorphism + Soft Morphism (Orca + shadcn)
+   ========================================================================== */
+
+:root {
+  color-scheme: light;
+
+  /* Ambient Mesh Canvas */
+  --bg: #eef2f9;
+  --canvas-mesh:
+    radial-gradient(62% 54% at 12% 8%, rgba(99, 102, 241, 0.09) 0%, transparent 62%),
+    radial-gradient(52% 48% at 88% 12%, rgba(56, 189, 248, 0.09) 0%, transparent 60%),
+    radial-gradient(58% 52% at 62% 94%, rgba(16, 185, 129, 0.07) 0%, transparent 62%),
+    #eef2f9;
+
+  /* Flat Frosted Glass & Recessed Soft-Morphism Surfaces */
+  --glass-pane: rgba(255, 255, 255, 0.80);
+  --glass-sidebar: rgba(255, 255, 255, 0.66);
+  --glass-topbar: rgba(255, 255, 255, 0.78);
+  --glass-popover: rgba(255, 255, 255, 0.94);
+  --card: var(--glass-pane);
+  --well: rgba(241, 245, 249, 0.80);
+  --well-strong: rgba(226, 232, 240, 0.74);
+  --muted: rgba(241, 245, 249, 0.84);
+  --hover: rgba(15, 23, 42, 0.045);
+  --active-bg: rgba(79, 70, 229, 0.09);
+  --active-border: rgba(79, 70, 229, 0.28);
+
+  --blur-pane: blur(18px) saturate(165%);
+  --blur-sidebar: blur(22px) saturate(180%);
+  --blur-popover: blur(24px) saturate(185%);
+
+  /* Borders, Specular Rim & Overlay Shadow */
+  --border: rgba(15, 23, 42, 0.09);
+  --border-strong: rgba(15, 23, 42, 0.16);
+  --rim: inset 0 1px 0 rgba(255, 255, 255, 0.92);
+  --well-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.06), 0 1px 0 rgba(255, 255, 255, 0.85);
+  --shadow-overlay:
+    0 20px 48px -14px rgba(15, 23, 42, 0.16),
+    0 4px 14px -2px rgba(15, 23, 42, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 0.96);
+
+  /* Ink (WCAG AA >= 6.8:1) */
+  --fg: #0f172a;
+  --fg-muted: #475569;
+  --fg-subtle: #64748b;
+  --on-light: #0f172a;
+  --on-dark: #f8fafc;
+
+  /* Accent & Controls */
+  --accent: #4f46e5;
+  --accent-soft: rgba(79, 70, 229, 0.10);
+  --link: #2563eb;
+  --ring: #4f46e5;
+  --btn-bg: rgba(255, 255, 255, 0.84);
+  --btn-hover: rgba(255, 255, 255, 0.98);
+  --btn-primary-solid: #0f172a;
+  --btn-primary-grad: linear-gradient(180deg, #1e293b 0%, #0f172a 100%);
+  --btn-primary-hover: linear-gradient(180deg, #334155 0%, #1e293b 100%);
+  --btn-primary-fg: #f8fafc;
+
+  /* Semantic Status Pills */
+  --ok-bg: rgba(16, 185, 129, 0.12);
+  --ok-bd: rgba(16, 185, 129, 0.30);
+  --ok-fg: #047857;
+  --warn-bg: rgba(245, 158, 11, 0.13);
+  --warn-bd: rgba(217, 119, 6, 0.32);
+  --warn-fg: #92400e;
+  --hold-bg: rgba(139, 92, 246, 0.12);
+  --hold-bd: rgba(124, 58, 237, 0.28);
+  --hold-fg: #5b21b6;
+  --chat-bg: rgba(100, 116, 139, 0.11);
+  --chat-bd: rgba(100, 116, 139, 0.26);
+  --chat-fg: #334155;
+  --err-bg: rgba(239, 68, 68, 0.11);
+  --err-bd: rgba(220, 38, 38, 0.28);
+  --err-fg: #b91c1c;
+  --run-bg: rgba(59, 130, 246, 0.12);
+  --run-bd: rgba(37, 99, 235, 0.28);
+  --run-fg: #1d4ed8;
+
+  /* Typography */
+  --font-sans: "Inter", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "SF Pro Text", Roboto, "Noto Sans", sans-serif;
+  --font-mono: ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, "Noto Sans Mono", monospace;
+  --t-xs: 0.75rem;
+  --t-sm: 0.875rem;
+  --t-md: 1rem;
+  --t-lg: 1.125rem;
+  --t-xl: 1.25rem;
+
+  /* Spacing & Radii (8px rhythm) */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 24px;
+  --sp-6: 32px;
+  --r-sm: 6px;
+  --r: 8px;
+  --r-md: 10px;
+  --r-lg: 14px;
+  --header-h: 46px;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #070912;
+  --canvas-mesh:
+    radial-gradient(60% 52% at 14% 10%, rgba(99, 102, 241, 0.16) 0%, transparent 62%),
+    radial-gradient(50% 48% at 86% 14%, rgba(16, 185, 129, 0.09) 0%, transparent 58%),
+    radial-gradient(56% 50% at 54% 94%, rgba(139, 92, 246, 0.12) 0%, transparent 64%),
+    #070912;
+  --glass-pane: rgba(15, 19, 30, 0.80);
+  --glass-sidebar: rgba(11, 14, 24, 0.76);
+  --glass-topbar: rgba(13, 17, 28, 0.82);
+  --glass-popover: rgba(15, 20, 34, 0.96);
+  --well: rgba(8, 11, 20, 0.74);
+  --border: rgba(255, 255, 255, 0.09);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --fg: #f8fafc;
+  --fg-muted: #94a3b8;
+  --fg-subtle: #64748b;
+  --accent: #818cf8;
+  --link: #60a5fa;
+  --ring: #818cf8;
+  --btn-primary-solid: #f1f5f9;
+  --btn-primary-fg: #0f172a;
+}
