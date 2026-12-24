@@ -93,26 +93,6 @@ async function dispatchRoute(route,writable) {
   } finally {if(res)await res.dispose().catch(()=>{})}
 }
 
-function authorizeGd2(q) {
-  must(/^[1-9][0-9]*$/.test(String(q.issue)))
-  if(q.repo_id===1411467012 || q.repo.toLowerCase()==='personalprojectjob/telegram-agent') {
-    must(q.repo==='PersonalProjectJob/telegram-agent' && q.repo_id===1411467012 && q.actor==='SotaThao')
-    return
-  }
-  // Only a separately provisioned, read-only project kit can authorize text.
-  // The request and the model cannot choose this file or its contents.
-  const path='/kit/project-gd2.json', st=lstatSync(path)
-  // Both files are pinned to root on the host. In the bwrap user namespace
-  // host root can be unmapped, so compare their sandbox identities.
-  must(st.isFile() && st.uid===lstatSync('/kit/live.mjs').uid && st.uid!==process.getuid() &&
-    st.nlink===1 && !(st.mode & 0o022) && st.size>0 && st.size<=4096)
-  const grant=JSON.parse(readFileSync(path,'utf8'))
-  must(Object.keys(grant).sort().join(',')==='actor,repo,repo_id' &&
-    grant.repo===q.repo && grant.repo_id===q.repo_id && grant.actor===q.actor)
-  must(['read','save'].includes(q.mode) && ['bug','task','feedback'].includes(q.text_intent) &&
-    !Object.hasOwn(q,'observation_intent') && Array.isArray(q.files) && q.files.length===0)
-}
-
 async function guard(q,run) {
   try {
     must(!failed && (!reader || q.op==='observe'))
@@ -120,7 +100,8 @@ async function guard(q,run) {
       must(['open','attach','finish','fill','press'].includes(q.op))
       if(q.op==='attach') must(plan?.mode==='attach' && q.ext==='png')
       if(q.op==='press') must(plan?.mode==='save' && draft?.body)
-      if(q.op==='open') authorizeGd2(q)
+      if(q.op==='open') must(q.repo==='PersonalProjectJob/telegram-agent' && q.repo_id===1411467012 &&
+        q.actor==='SotaThao' && /^[1-9][0-9]*$/.test(String(q.issue)))
     }
     if(kind==='upload') must(['open','inspect','attach','finish'].includes(q.op))
     if(['open','observe'].includes(q.op)) {

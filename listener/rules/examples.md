@@ -167,6 +167,11 @@ Bot chạy bảng này mỗi lần nạp rules (`readiness.md` · `prefilter`). 
 | PF21 | [PR](https://github.com/org/repo/pull/12) review giúp em | `CHAT` |
 | PF22 | review giúp em https://github.com/org/repo/pull/12/files | `CHAT` |
 | PF23 | PR#12 review giúp em https://github.com/org/repo/pull/12 | `CHAT` |
+| PF24 | review PR #82 giúp em nha anh | `CHAT` |
+| PF25 | em mới tạo PR #82 anh review lại giúp | `CHAT` |
+| PF26 | @vomaingoc resolve conflict PR này nha https://github.com/org/repo/pull/3424 | `CHAT` |
+| PF27 | https://github.com/org/repo/pull/3424 review lại giúp em pr nha anh | `CHAT` |
+| PF28 | xem issue #237 giúp em nha anh | `CHAT` |
 
 ## Bảng: link_cases
 
@@ -209,6 +214,10 @@ Bot chạy bảng này mỗi lần nạp rules (`readiness.md` · `chat_only`). 
 | CC12 | xong rồi, nhưng màn Queue bị trắng | `không` |
 | CC13 | xong rồi à anh? | `không` |
 | CC14 | ok? | `không` |
+| CC15 | golive xong rồi nha mọi người @Sellisloss | `CHAT` |
+| CC16 | zô @Sellisloss | `CHAT` |
+| CC17 | noted nha sếp | `CHAT` |
+| CC18 | done rồi nha mn | `CHAT` |
 
 ## Bảng: banter_cases
 

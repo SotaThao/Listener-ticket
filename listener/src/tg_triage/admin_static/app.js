@@ -5,6 +5,7 @@
   const list = $("runs-list");
   const dashboard = $("dashboard");
   const batchDashboard = $("batch-dashboard");
+  const costsDashboard = $("costs-dashboard");
   const secretsDashboard = $("secrets-dashboard");
   const detail = $("run-detail");
   const roundTemplate = $("run-round").cloneNode(true);
@@ -13,6 +14,9 @@
   const phone = matchMedia("(max-width: 767px)");
   const timeFormat = new Intl.DateTimeFormat("vi-VN", {
     hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23"
+  });
+  const dateTimeFormat = new Intl.DateTimeFormat("vi-VN", {
+    day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23"
   });
   const numberFormat = new Intl.NumberFormat("vi-VN");
   const decimalFormat = new Intl.NumberFormat("vi-VN", {
@@ -101,6 +105,20 @@
   let secretPollTimer;
   let secretPollDelay = 1000;
   let secretHistoryRequest = null;
+  let costsDays = 7;
+  let costsStage = "all";
+  let costsRequest = null;
+  let costsData = null;
+  let gd2PollTimer = null;
+  const gd2ActiveStatuses = new Set(["queued", "running", "publishing"]);
+  const gd2StatusLabels = new Map([
+    ["queued", "Chờ GĐ2 nhận"],
+    ["running", "Đang chạy QA"],
+    ["publishing", "Đang đăng GitHub"],
+    ["published", "Đã đăng GitHub"],
+    ["done", "Hoàn tất"],
+    ["failed", "Lỗi GĐ2"],
+  ]);
   const secretIdKey = "listener-admin.secret-job";
   const codexTargetKey = "listener-admin.codex-choice-job";
   const secretIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -189,6 +207,36 @@
     return Number.isFinite(ms) ? decimalFormat.format(ms / 1000) + " s" : "";
   }
 
+  function dateTime(seconds) {
+    return Number.isFinite(seconds) ? dateTimeFormat.format(seconds * 1000) : "—";
+  }
+
+  function formatUsd(amount, mode = null) {
+    if (amount == null || !Number.isFinite(amount)) return mode === "unknown" ? "Chưa rõ giá" : "";
+    if (mode === "local") return "$0 (local)";
+    if (amount === 0) return "$0";
+    if (amount < 0.0001) return "<$0.0001";
+    if (amount < 1) return "$" + amount.toFixed(4);
+    return "$" + amount.toFixed(2);
+  }
+
+  function formatCostShort(est) {
+    if (!est || typeof est !== "object") return "";
+    if (est.billing_mode === "zero") return "$0";
+    if (est.billing_mode === "local") return "$0 (local)";
+    if (est.cost_usd == null) return "";
+    const base = "~" + formatUsd(est.cost_usd, est.billing_mode);
+    if (est.billing_mode === "oauth_equivalent") return base + " (quy đổi API)";
+    return base;
+  }
+
+  function formatCompactTokens(value) {
+    if (!Number.isFinite(value)) return "0";
+    if (value >= 1_000_000) return (value / 1_000_000).toFixed(2) + "M";
+    if (value >= 10_000) return (value / 1_000).toFixed(1) + "K";
+    return numberFormat.format(value);
+  }
+
   function join(...parts) {
     return parts.filter(value => value !== "" && value != null).join(" · ");
   }
@@ -266,7 +314,16 @@
     $("batch-title").title = "Batch #" + batch.batch_id;
     setText($("batch-badge"), batchState(batch));
     $("batch-badge").dataset.state = batch.status;
-    setText($("batch-meta"), join(chatLabel(batch), "Bắt đầu " + time(batch.started_at), number(batch.message_count) + " tin"));
+    const costSum = batchData.cost_summary;
+    const batchCostText = costSum && costSum.runs_count
+      ? join(
+          formatCostShort(costSum),
+          costSum.tokens_in || costSum.tokens_out
+            ? formatCompactTokens(costSum.tokens_in) + " → " + formatCompactTokens(costSum.tokens_out) + " tok"
+            : ""
+        )
+      : "";
+    setText($("batch-meta"), join(chatLabel(batch), "Bắt đầu " + time(batch.started_at), number(batch.message_count) + " tin", batchCostText));
     setText($("batch-messages-title"), "Tin trong batch (" + number(messages.length) + ")");
     reconcileRows($("batch-messages"), messages, message => String(message.message_id), (row, message, id) => {
       if (!row.firstChild) {
@@ -297,7 +354,68 @@
       setText(option, label);
     }, "option");
     $("batch-content").hidden = false;
+    renderBatchKpis(costSum);
     renderBatchTrace();
+  }
+
+  function renderBatchKpis(costSum) {
+    const host = $("batch-kpis");
+    if (!host) return;
+    if (!costSum || (!costSum.runs_count && !(costSum.gd2_tickets && costSum.gd2_tickets.length))) {
+      host.hidden = true;
+      host.replaceChildren();
+      return;
+    }
+    const gd2Tickets = Array.isArray(costSum.gd2_tickets) ? costSum.gd2_tickets : [];
+    const totalTokens = (costSum.total_tokens_in || 0) + (costSum.total_tokens_out || 0);
+    const cards = [
+      {
+        label: "Tổng chi phí batch",
+        value: formatUsd(costSum.total_cost_usd, costSum.billing_mode) || "$0",
+        sub: join(costSum.billing_label, gd2Tickets.length ? "GĐ1 + GĐ2 (" + gd2Tickets.join(", ") + ")" : "Chỉ GĐ1"),
+      },
+      {
+        label: "GĐ1 · Phân loại",
+        value: formatUsd(costSum.gd1_cost_usd) || "$0",
+        sub: join(
+          costSum.gd1_runs ? number(costSum.gd1_runs) + " lượt AI" : "0 token (code lọc)",
+          costSum.gd1_tokens_in || costSum.gd1_tokens_out
+            ? formatCompactTokens(costSum.gd1_tokens_in) + " → " + formatCompactTokens(costSum.gd1_tokens_out) + " tok"
+            : ""
+        ),
+      },
+      {
+        label: "GĐ2 · Tái hiện QA",
+        value: gd2Tickets.length ? (formatUsd(costSum.gd2_cost_usd) || "$0") : "—",
+        sub: gd2Tickets.length
+          ? join(
+              "Ticket " + gd2Tickets.join(", "),
+              costSum.gd2_tokens_in || costSum.gd2_tokens_out
+                ? formatCompactTokens(costSum.gd2_tokens_in) + " → " + formatCompactTokens(costSum.gd2_tokens_out) + " tok"
+                : "Chưa ghi token"
+            )
+          : "Không phát sinh GĐ2",
+      },
+      {
+        label: "Tổng token & Cache",
+        value: formatCompactTokens(totalTokens),
+        sub: totalTokens
+          ? "In " + formatCompactTokens(costSum.total_tokens_in || 0)
+            + " · Cache " + decimalFormat.format(costSum.cache_hit_rate || 0) + "%"
+            + " · Out " + formatCompactTokens(costSum.total_tokens_out || 0)
+          : "0 token",
+      },
+    ];
+    host.replaceChildren(...cards.map(k => {
+      const card = element("article", "cost-kpi");
+      card.append(
+        element("span", "cost-kpi-label", k.label),
+        element("strong", "cost-kpi-value", k.value),
+        element("small", "batch-note", k.sub)
+      );
+      return card;
+    }));
+    host.hidden = false;
   }
 
   function batchScope() {
@@ -358,31 +476,75 @@
   }
 
   function renderBatchRounds(recorded) {
-    reconcileRows($("batch-rounds"), recorded, ({ id }) => String(id), (wrapper, { id, round }) => {
+    // Filter out redundant 0-token `extract` shell rounds when a sibling `assistant_live` round ran for the same turn.
+    const visible = recorded.filter(({ round }) => {
+      const r = round.result.run;
+      if (r.phase === "extract" && !r.model && !r.model_calls) {
+        const hasLiveSibling = recorded.some(other => {
+          const o = other.round.result.run;
+          return o.run_id !== r.run_id
+            && (o.phase === "assistant_live" || o.phase === "assistant_decide")
+            && Math.abs((o.created_at || 0) - (r.created_at || 0)) <= 5;
+        });
+        if (hasLiveSibling) return false;
+      }
+      return true;
+    });
+    const finalId = visible.length ? visible.at(-1).id : null;
+    const hasMultiple = visible.length > 1;
+    // Show the final decisive round first, followed by collapsible intermediate steps if any.
+    const ordered = hasMultiple ? [visible.at(-1), ...visible.slice(0, -1)] : visible;
+
+    reconcileRows($("batch-rounds"), ordered, ({ id }) => String(id), (wrapper, { id, round }) => {
+      const isFinal = id === finalId;
       const rendered = renderedBatchRounds.get(wrapper);
-      if (rendered?.scope === messageId && rendered.revision === round.revision) return;
-      // Only replace rounds whose data or message highlight changed.
-      renderedBatchRounds.set(wrapper, { scope: messageId, revision: round.revision });
+      if (rendered?.scope === messageId && rendered.revision === round.revision && rendered.isFinal === isFinal && rendered.count === ordered.length) return;
+      renderedBatchRounds.set(wrapper, { scope: messageId, revision: round.revision, isFinal, count: ordered.length });
       const focused = document.activeElement;
       const expanded = new Set([...wrapper.querySelectorAll("details[open]")].map(keyForDisclosure));
       const focusedLink = wrapper.querySelector(".batch-run-title a") === focused;
       const focusedKey = focused.tagName === "SUMMARY" && wrapper.contains(focused)
         ? keyForDisclosure(focused.parentElement) : null;
       const { run } = round.result;
-      const heading = element("h4", "batch-run-title");
-      const link = element("a", "", "Lượt #" + id);
-      link.href = "#run-" + id;
-      heading.append(link, badge(run));
-      const meta = element("p", "batch-note", join(time(run.created_at), number(run.message_count) + " tin",
-        run.model || run.provider, number(run.model_calls) + " lần gọi", duration(run.latency_ms)));
-      const entry = renderRound(round.result, 0, { batch: true, scope: messageId, chatId: batchData.batch.chat_id });
-      wrapper.replaceChildren(heading, meta, entry);
-      for (const disclosure of entry.querySelectorAll("details")) {
+      const roleLabel = !hasMultiple
+        ? "Lượt #" + id
+        : isFinal
+          ? "Kết quả cuối · Lượt #" + id
+          : "Bước trung gian · Lượt #" + id;
+      const metaText = join(time(run.created_at), run.activity_label, number(run.message_count) + " tin",
+        run.model || run.provider, number(run.model_calls) + " lần gọi", duration(run.latency_ms),
+        formatCostShort(run.cost_estimate));
+      const entry = renderRound(round.result, 0, { batch: true, scope: messageId, chatId: batchData.batch.chat_id, showGd2: isFinal });
+
+      if (hasMultiple && !isFinal) {
+        const box = element("details", "batch-intermediate");
+        box.dataset.key = "batch-step-" + id;
+        const summary = element("summary", "batch-intermediate-summary");
+        summary.append(
+          badge(run),
+          element("strong", "", roleLabel),
+          element("span", "batch-note", metaText)
+        );
+        const linkWrap = element("p", "batch-note");
+        const link = element("a", "", "Mở riêng lượt #" + id + " →");
+        link.href = "#run-" + id;
+        linkWrap.append("Bước kiểm tra sơ bộ trước khi gộp hồ sơ · ", link);
+        box.append(summary, linkWrap, entry);
+        wrapper.replaceChildren(box);
+      } else {
+        const heading = element("h4", "batch-run-title");
+        const link = element("a", "", roleLabel);
+        link.href = "#run-" + id;
+        heading.append(link, badge(run));
+        const meta = element("p", "batch-note", metaText);
+        wrapper.replaceChildren(heading, meta, entry);
+        if (focusedLink) link.focus({ preventScroll: true });
+      }
+      for (const disclosure of wrapper.querySelectorAll("details")) {
         const key = keyForDisclosure(disclosure);
-        disclosure.open = expanded.has(key);
+        if (expanded.has(key)) disclosure.open = true;
         if (key === focusedKey) disclosure.firstChild.focus({ preventScroll: true });
       }
-      if (focusedLink) link.focus({ preventScroll: true });
     }, "article");
   }
 
@@ -613,6 +775,22 @@
     return byTime || (a.kind === b.kind ? a.seq - b.seq : a.kind === "model" ? -1 : 1);
   }
 
+  function extractDecideReasoning(contentText) {
+    if (typeof contentText !== "string" || !contentText.trim().startsWith("{")) return null;
+    try {
+      const parsed = JSON.parse(contentText);
+      const groups = Array.isArray(parsed?.groups) ? parsed.groups : [];
+      const summaries = groups
+        .map(g => (typeof g?.reasoning_summary === "string" ? g.reasoning_summary.trim() : ""))
+        .filter(Boolean);
+      if (summaries.length) return summaries.join("\n");
+      if (typeof parsed?.reasoning_summary === "string" && parsed.reasoning_summary.trim()) {
+        return parsed.reasoning_summary.trim();
+      }
+    } catch {}
+    return null;
+  }
+
   function renderSteps(panel, steps, effort) {
     const timeline = element("ol", "steps");
     for (const step of steps) {
@@ -627,6 +805,8 @@
         ? join(step.provider, step.model || "Chưa ghi tên model", effort && "Mức suy luận " + effort, duration(step.latency_ms),
           step.reasoning_tokens == null ? "" : "suy luận " + number(step.reasoning_tokens) + " token",
           step.prompt_tokens == null ? "" : number(step.prompt_tokens) + " → " + number(step.completion_tokens) + " token",
+          step.cached_tokens ? "cache " + number(step.cached_tokens) : "",
+          formatCostShort(step.cost_estimate),
           step.timeout_s == null ? "" : "giới hạn " + number(step.timeout_s) + " s",
           step.finish_reason, step.error_class, step.schema_error_kind)
         : join(duration(step.latency_ms), step.result_bytes == null ? "" : number(step.result_bytes) + " B", step.error);
@@ -636,9 +816,28 @@
         element("span", "sub", " " + metadata)
       );
       if (isModel) {
-        if (step.reasoning_text) item.append(codeBlock(step.reasoning_text, "Nội dung suy luận"));
+        if (step.reasoning_text) {
+          item.append(codeBlock(step.reasoning_text, "Nội dung suy luận", { prose: true }));
+        } else {
+          const summary = extractDecideReasoning(step.content_text);
+          if (summary) {
+            const note = element("div", "gd1-reasoning-note");
+            note.append(element("strong", "", "Tóm tắt suy luận: "), document.createTextNode(summary));
+            item.append(note);
+          }
+        }
         if (step.content_text) item.append(codeBlock(step.content_text, "Đầu ra thô", { collapsed: true }));
-        if (step.tool_calls != null) item.append(codeBlock(step.tool_calls, "Yêu cầu gọi công cụ", { json: typeof step.tool_calls !== "string", collapsed: true }));
+        if (Array.isArray(step.tool_calls)) {
+          if (step.tool_calls.length) {
+            const names = step.tool_calls.map(c => c?.name || c?.function?.name).filter(Boolean);
+            const label = "Yêu cầu gọi công cụ (" + number(step.tool_calls.length) + ")" + (names.length ? ": " + names.join(", ") : "");
+            item.append(codeBlock(step.tool_calls, label, { json: true, collapsed: true }));
+          } else {
+            item.append(element("div", "sub gd1-no-tools", "Không gọi công cụ ở bước phân loại này (trả kết quả trực tiếp)."));
+          }
+        } else if (step.tool_calls != null) {
+          item.append(codeBlock(step.tool_calls, "Yêu cầu gọi công cụ", { json: typeof step.tool_calls !== "string", collapsed: true }));
+        }
       } else {
         if (step.args != null) item.append(codeBlock(step.args, "Tham số", { json: true }));
         if (step.result != null) {
@@ -655,6 +854,175 @@
     panel.replaceChildren(timeline.childElementCount ? timeline : element("div", "sub", "Chưa có bước được ghi lại."));
   }
 
+  const proposalStateLabels = new Map([
+    ["READY", "Tạo ticket mới"],
+    ["APPEND", "Bổ sung vào ticket"],
+    ["APPEND_CLOSED", "Mở lại / bổ sung ticket đóng"],
+    ["RELATED", "Liên quan ticket khác"],
+    ["NEED_INFO", "Cần hỏi thêm thông tin"],
+    ["CHAT", "Tin trao đổi (không tạo ticket)"],
+    ["HOLD", "Tạm giữ chờ kiểm tra"],
+    ["ESCALATE", "Chuyển xử lý thủ công"],
+  ]);
+
+  const proposalFieldLabels = new Map([
+    ["object", "Đối tượng / vị trí"],
+    ["observed", "Hiện tượng thực tế"],
+    ["expected", "Kỳ vọng"],
+    ["steps", "Các bước tái hiện"],
+    ["impact", "Ảnh hưởng"],
+    ["work", "Phạm vi công việc"],
+    ["problem", "Vấn đề / trở ngại"],
+    ["proposal", "Đề xuất"],
+    ["capability", "Tính năng yêu cầu"],
+    ["environment", "Môi trường"],
+    ["intent", "Phân loại"],
+    ["media_ids", "Ảnh đính kèm"],
+  ]);
+
+  function proposalStateBadge(state) {
+    const code = String(state || "HOLD").toUpperCase();
+    const cls = code === "READY" || code === "APPEND" ? code
+      : code === "NEED_INFO" ? "NEED"
+      : code === "HOLD" || code === "RELATED" || code === "APPEND_CLOSED" ? "HOLD"
+      : code === "CHAT" ? "CHAT"
+      : "ESC";
+    return element("span", "badge " + cls, code);
+  }
+
+  function renderDecideProposal(parsed) {
+    const groups = Array.isArray(parsed?.groups) ? parsed.groups : [];
+    const wrap = element("div", "proposal-groups");
+    groups.forEach((g, idx) => {
+      const card = element("div", "proposal-card");
+      const head = element("div", "proposal-card-head");
+      head.append(proposalStateBadge(g.state));
+      const stateHint = proposalStateLabels.get(String(g.state || "").toUpperCase());
+      if (stateHint) head.append(element("strong", "proposal-state-label", stateHint));
+
+      const pills = [];
+      if (g.rule) pills.push("Luật " + g.rule);
+      if (g.template) pills.push("Mẫu " + g.template);
+      if (typeof g.confidence === "number" && Number.isFinite(g.confidence)) {
+        pills.push("Tin cậy " + Math.round(g.confidence * 100) + "%");
+      }
+      if (Array.isArray(g.message_ids) && g.message_ids.length) {
+        pills.push("Tin " + g.message_ids.map(id => "#" + id).join(", "));
+      }
+      for (const txt of pills) {
+        head.append(element("span", "proposal-pill", txt));
+      }
+      if (groups.length > 1) {
+        head.append(element("span", "sub", "Nhóm " + (idx + 1) + "/" + groups.length));
+      }
+      card.append(head);
+
+      if (g.reasoning_summary) {
+        const reason = element("p", "proposal-reason", g.reasoning_summary);
+        card.append(reason);
+      }
+
+      const details = element("dl", "kv proposal-kv");
+      let hasKv = false;
+      const addKv = (label, value) => {
+        if (value == null || value === "") return;
+        hasKv = true;
+        details.append(element("dt", "", label), element("dd", "", value));
+      };
+
+      if (g.issue && typeof g.issue === "object") {
+        if (g.issue.title) addKv("Tiêu đề đề xuất", g.issue.title);
+        if (g.issue.fields && typeof g.issue.fields === "object") {
+          for (const [k, v] of Object.entries(g.issue.fields)) {
+            if (v == null) continue;
+            const fieldLabel = proposalFieldLabels.get(k) || k;
+            if (typeof v === "object" && !Array.isArray(v)) {
+              const valText = v.value != null ? String(v.value) : "";
+              const srcText = Array.isArray(v.source_ids) && v.source_ids.length
+                ? " (tin " + v.source_ids.map(id => "#" + id).join(", ") + ")"
+                : "";
+              if (valText) addKv(fieldLabel, valText + srcText);
+            } else {
+              addKv(fieldLabel, Array.isArray(v) ? v.join(", ") : String(v));
+            }
+          }
+        }
+      }
+
+      if (g.target && typeof g.target === "object") {
+        const targetText = join(
+          g.target.number ? "Ticket #" + g.target.number : (g.target.candidate_id ? "Ứng viên " + g.target.candidate_id : ""),
+          g.relation ? "(" + g.relation + ")" : "",
+          g.target.basis ? "nguồn: " + g.target.basis : ""
+        );
+        if (targetText) addKv("Ticket đích", targetText);
+      }
+
+      if (Array.isArray(g.refs) && g.refs.length) {
+        const refText = g.refs
+          .map(r => (typeof r === "object" && r?.number ? "#" + r.number : String(r)))
+          .filter(Boolean)
+          .join(", ");
+        if (refText) addKv("Ticket liên quan", refText);
+      }
+
+      if (g.question && typeof g.question === "object") {
+        const qParts = [];
+        if (g.question.text) qParts.push(g.question.text);
+        if (g.question.block_id) qParts.push("mã câu hỏi: " + g.question.block_id);
+        if (Array.isArray(g.question.missing_fields) && g.question.missing_fields.length) {
+          qParts.push("thiếu: " + g.question.missing_fields.map(f => proposalFieldLabels.get(f) || f).join(", "));
+        }
+        if (qParts.length) addKv("Cần hỏi thêm", qParts.join(" · "));
+      }
+
+      if (hasKv) card.append(details);
+      wrap.append(card);
+    });
+    return wrap;
+  }
+
+  function renderGroupedFactsProposal(list) {
+    const wrap = element("div", "proposal-groups");
+    const intentLabels = new Map([
+      ["bug", "Báo lỗi"], ["task", "Công việc"], ["feedback", "Góp ý"],
+      ["status", "Hỏi tiến độ"], ["analyze", "Phân tích"], ["other", "Khác"],
+    ]);
+    for (const g of list) {
+      if (!g || typeof g !== "object") continue;
+      const card = element("div", "proposal-card");
+      const head = element("div", "proposal-card-head");
+      const intentText = intentLabels.get(g.intent) || g.intent || "Chưa rõ";
+      head.append(element("strong", "proposal-state-label", intentText));
+      if (Array.isArray(g.message_ids) && g.message_ids.length) {
+        head.append(element("span", "proposal-pill", "Tin " + g.message_ids.map(id => "#" + id).join(", ")));
+      }
+      if (g.lifecycle_kind) head.append(element("span", "proposal-pill", g.lifecycle_kind));
+      if (g.has_task) head.append(element("span", "proposal-pill", "Có đầu việc"));
+      card.append(head);
+
+      const details = element("dl", "kv proposal-kv");
+      let hasKv = false;
+      if (g.fields && typeof g.fields === "object") {
+        const names = Object.entries(g.fields).map(([k, ids]) => {
+          const label = proposalFieldLabels.get(k) || k;
+          return Array.isArray(ids) && ids.length ? label + " (#" + ids.join(", #") + ")" : label;
+        });
+        if (names.length) {
+          hasKv = true;
+          details.append(element("dt", "", "Dữ kiện trích xuất"), element("dd", "", names.join(" · ")));
+        }
+      }
+      if (Array.isArray(g.media_ids) && g.media_ids.length) {
+        hasKv = true;
+        details.append(element("dt", "", "Ảnh tham chiếu"), element("dd", "", g.media_ids.map(id => "#" + id).join(", ")));
+      }
+      if (hasKv) card.append(details);
+      wrap.append(card);
+    }
+    return wrap;
+  }
+
   function renderProposal(panel, steps, run) {
     const modelSteps = steps.filter(step => step.kind === "model" && step.link !== "listener");
     const lastModel = modelSteps.at(-1);
@@ -666,14 +1034,43 @@
     panel.replaceChildren();
     if (context) panel.append(element("div", "sub", context));
     if (run.proposal != null) {
-      panel.append(codeBlock(run.proposal, "Đề xuất", { json: true }));
+      if (Array.isArray(run.proposal) && run.proposal.length && run.proposal.every(x => x && typeof x === "object" && "message_ids" in x)) {
+        panel.append(renderGroupedFactsProposal(run.proposal));
+        panel.append(codeBlock(run.proposal, "Xem JSON đề xuất gốc", { json: true, collapsed: true }));
+      } else {
+        panel.append(codeBlock(run.proposal, "Đề xuất", { json: true }));
+      }
       return;
     }
     const finalOutput = (run.phase === "assistant_decide" || run.phase === "code_repro") && modelSteps.findLast(step =>
       step.finish_reason !== "tool_calls" && step.content_text?.trim());
     if (finalOutput) {
+      let parsed = null;
+      try {
+        parsed = JSON.parse(finalOutput.content_text);
+      } catch {}
+      if (parsed && typeof parsed === "object" && Array.isArray(parsed.groups)) {
+        panel.append(renderDecideProposal(parsed));
+        panel.append(codeBlock(parsed, "Xem JSON gốc (" + (parsed.contract || "decide") + ")", { json: true, collapsed: true }));
+        return;
+      }
+      if (parsed && typeof parsed === "object" && parsed.contract === "code_repro/v1") {
+        const card = element("div", "proposal-card");
+        const kv = element("dl", "kv proposal-kv");
+        for (const [k, v] of [
+          ["Kết luận", join(parsed.conclusion, parsed.confidence && "tin cậy " + parsed.confidence)],
+          ["Nền tảng", join(parsed.platform, parsed.platform_reason)],
+          ["Nguyên nhân", parsed.cause],
+          ["Tác động", parsed.impact],
+        ]) {
+          if (v) kv.append(element("dt", "", k), element("dd", "", v));
+        }
+        card.append(kv);
+        panel.append(card, codeBlock(parsed, "Xem JSON gốc (code_repro/v1)", { json: true, collapsed: true }));
+        return;
+      }
       panel.append(element("div", "sub", "Đầu ra thô của lần gọi " + finalOutput.seq),
-        codeBlock(finalOutput.content_text, "Xem đầu ra thô"));
+        codeBlock(parsed ?? finalOutput.content_text, "Xem đầu ra thô", { json: parsed != null }));
       return;
     }
     panel.append(element("div", "sub", "Chưa có đầu ra được ghi lại."));
@@ -817,11 +1214,21 @@
       else if (receipt.phase === "planned") wait = "Chưa đủ điều kiện gửi. Cần kiểm tra phiên và đích.";
     }
     const ready = allVersions.filter(v => v.route).length;
+    const gd2 = run.gd2_progress;
+    const gd2Summary = gd2
+      ? join(
+          gd2StatusLabels.get(gd2.status) || gd2.status,
+          gd2.verdict,
+          gd2.turn ? "vòng " + number(gd2.turn) : "",
+          gd2.last_action && gd2.status === "running" ? gd2.last_action : "",
+          gd2.evidence_count ? number(gd2.evidence_count) + " ảnh" : ""
+        )
+      : (wait || (ready ? ready + " phiên bản có kết quả" : "Chưa có kết quả đã xác minh"));
     for (const line of [
       phrase(time(run.created_at), "GĐ1", pre),
       phrase("Trợ lý", proposed),
       phrase("Code", decision, allVersions.length && allVersions.length + " phiên bản"),
-      phrase("GĐ2", wait || (ready ? ready + " phiên bản có kết quả" : "Chưa có kết quả đã xác minh"))
+      phrase("GĐ2", gd2Summary)
     ]) timeline.append(element("li", "", line));
     if (wait) timeline.lastElementChild.setAttribute("role", "status");
     card.append(heading, values, timeline);
@@ -855,7 +1262,7 @@
     const count = element("small", "journey-count");
     count.setAttribute("role", "status");
     if (groups.length) card.append(filters, count);
-    else if (!wait) card.append(element("p", "", "Chưa xác minh được mục tiêu từ nguồn của lượt này."));
+    else if (!wait && !gd2) card.append(element("p", "", "Chưa xác minh được mục tiêu từ nguồn của lượt này."));
     const entries = [];
     groups.forEach(({ topic, title, rows }, i) => {
       const subject = "Chủ đề " + topic.index;
@@ -950,18 +1357,519 @@
     return card;
   }
 
-  function renderRound({ run, inputs, steps, round_index }, index, { batch = false, scope = null, chatId = null } = {}) {
+  function gd2IssueNumber(run) {
+    if (run.gd2_progress?.issue_number) return run.gd2_progress.issue_number;
+    const ref = run.ticket_ref || run.ticket_url || "";
+    const match = /(?:issues\/|#)(\d+)$/.exec(String(ref).trim());
+    return match ? Number(match[1]) : null;
+  }
+
+  function gd2StageMetrics(progress) {
+    const status = progress?.status || "queued";
+    const action = String(progress?.last_action || "").toLowerCase();
+    const evidence = Number(progress?.evidence_count || 0);
+    const turn = Number(progress?.turn || 0);
+    // 5-stage index: 0=GĐ1 Tiếp nhận, 1=Tạo Ticket, 2=GĐ2 Phân tích, 3=Tái hiện QA, 4=Đăng GitHub
+    let activeIdx = 2;
+    let pct = 28;
+    if (status === "published" || status === "done") {
+      activeIdx = 5;
+      pct = 100;
+    } else if (status === "publishing" || progress?.stage === "publish") {
+      activeIdx = 4;
+      pct = 88;
+    } else if (status === "running") {
+      const inBrowser = evidence > 0 || action.startsWith("browser_") || action === "write_result" || action === "wrapup";
+      activeIdx = inBrowser ? 3 : 2;
+      pct = inBrowser
+        ? Math.min(82, 56 + evidence * 4 + Math.min(14, Math.floor(turn / 8)))
+        : Math.min(54, 34 + Math.min(18, turn * 2));
+    } else if (status === "failed") {
+      activeIdx = progress?.stage === "publish" ? 4 : (evidence > 0 ? 3 : 2);
+      pct = activeIdx === 4 ? 85 : activeIdx === 3 ? 65 : 40;
+    } else {
+      activeIdx = 2;
+      pct = 24;
+    }
+    return { status, activeIdx, pct };
+  }
+
+  function renderGd2Stepper(progress) {
+    const { status, activeIdx, pct } = gd2StageMetrics(progress);
+    const isRunning = gd2ActiveStatuses.has(status);
+    const isFailed = status === "failed";
+    const labels = ["GĐ1 Phân loại", "Tạo Ticket", "GĐ2 Phân tích", "Tái hiện QA", "Đăng GitHub"];
+    const wrap = element("div", "gd2-visual");
+
+    const stepper = element("ol", "gd2-stepper");
+    labels.forEach((label, idx) => {
+      let state = "pending";
+      if (idx < activeIdx) state = "done";
+      else if (idx === activeIdx) state = isFailed ? "failed" : "active";
+      const li = element("li", "gd2-step");
+      li.dataset.state = state;
+      const dot = element("span", "gd2-step-dot", state === "done" ? "✓" : state === "failed" ? "!" : String(idx + 1));
+      li.append(dot, element("span", "gd2-step-label", label));
+      stepper.append(li);
+    });
+
+    const track = element("div", "gd2-bar-track");
+    track.setAttribute("role", "progressbar");
+    track.setAttribute("aria-valuemin", "0");
+    track.setAttribute("aria-valuemax", "100");
+    track.setAttribute("aria-valuenow", String(pct));
+    const bucket = pct >= 100 ? 100 : Math.max(20, Math.min(90, Math.round(pct / 10) * 10));
+    const fill = element("div", "gd2-bar-fill");
+    fill.dataset.state = isFailed ? "failed" : isRunning ? "active" : "done";
+    fill.dataset.pct = String(bucket);
+    track.append(fill);
+
+    wrap.append(stepper, track);
+    return wrap;
+  }
+
+  function appendInlineMarkdown(parent, text) {
+    const pattern = /(`[^`\n]+`|\*\*[^*\n]+\*\*|https?:\/\/[^\s`)]+)/g;
+    let last = 0;
+    let match;
+    while ((match = pattern.exec(text)) !== null) {
+      if (match.index > last) parent.append(document.createTextNode(text.slice(last, match.index)));
+      const token = match[0];
+      if (token.startsWith("`") && token.endsWith("`")) {
+        const inner = token.slice(1, -1);
+        if (/^https?:\/\/\S+$/.test(inner)) {
+          const a = element("a", "", inner);
+          a.href = inner;
+          a.target = "_blank";
+          a.rel = "noopener noreferrer";
+          parent.append(a);
+        } else {
+          parent.append(element("code", "gd2-inline-code", inner));
+        }
+      } else if (token.startsWith("**") && token.endsWith("**")) {
+        parent.append(element("strong", "", token.slice(2, -2)));
+      } else {
+        const a = element("a", "", token);
+        a.href = token;
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        parent.append(a);
+      }
+      last = pattern.lastIndex;
+    }
+    if (last < text.length) parent.append(document.createTextNode(text.slice(last)));
+  }
+
+  function clipSentence(text, max = 450) {
+    const clean = String(text || "").trim();
+    if (clean.length <= max) return clean;
+    const cut = clean.slice(0, max);
+    const sent = Math.max(cut.lastIndexOf(". "), cut.lastIndexOf("! "), cut.lastIndexOf("? "));
+    if (sent >= Math.floor(max * 0.35)) return cut.slice(0, sent + 1).trim();
+    const semi = cut.lastIndexOf("; ");
+    if (semi >= Math.floor(max * 0.35)) return cut.slice(0, semi).trim() + ".";
+    const space = cut.lastIndexOf(" ");
+    return (space > 40 ? cut.slice(0, space) : cut).replace(/[,;:\-–—]+$/, "").trim() + "…";
+  }
+
+  function renderGd2Summary(summaryText, verdict) {
+    const lines = [];
+    for (const rawLine of String(summaryText || "").split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      if (/^#{1,6}\s/.test(line) || /^[-*•]?\s*\*?\*?2\.\s*Lỗi/i.test(line)) break;
+      if (verdict && /^[-*•]?\s*\*?\*?Trạng thái GĐ2\s*:?/i.test(line)) continue;
+      lines.push(line);
+      if (lines.length >= 2) break;
+    }
+    if (!lines.length) return null;
+    const ul = element("ul", "gd2-summary-list");
+    for (const raw of lines) {
+      const cleaned = raw.replace(/^[-*•]\s+/, "");
+      const li = element("li");
+      const kv = /^\*\*([^*]+?)\*\*\s*:?\s*(.+)$/.exec(cleaned);
+      if (kv) {
+        const label = kv[1].replace(/:$/, "").trim();
+        li.append(element("span", "gd2-summary-key", label + ": "));
+        appendInlineMarkdown(li, clipSentence(kv[2].trim(), 450));
+      } else {
+        appendInlineMarkdown(li, clipSentence(cleaned, 450));
+      }
+      ul.append(li);
+    }
+    return ul;
+  }
+
+  function renderGd2Trace(panel, progress, isRunning, status, prevOpenKeys) {
+    const traceSteps = Array.isArray(progress.trace_steps) ? progress.trace_steps : [];
+    if (!traceSteps.length) return null;
+
+    const byRound = new Map();
+    let totalTools = 0;
+    let totalThinking = 0;
+    for (const s of traceSteps) {
+      const r = Number(s.round) || 1;
+      if (!byRound.has(r)) byRound.set(r, []);
+      byRound.get(r).push(s);
+      if (s.kind === "tool") totalTools += 1;
+      else if (s.kind === "thinking" || s.kind === "message") totalThinking += 1;
+    }
+    const roundNums = [...byRound.keys()].sort((a, b) => a - b);
+    const activeFilter = panel.dataset.gd2Filter || "all";
+
+    const section = element("div", "gd2-trace");
+    const head = element("div", "gd2-trace-head");
+    const title = element("strong", "",
+      "Chi tiết các vòng xử lý (" + number(roundNums.length) + " vòng · "
+      + number(totalTools) + " công cụ · " + number(totalThinking) + " thinking)");
+    const filterGroup = element("div", "gd2-trace-filters");
+    const filterDefs = [
+      ["all", "Tất cả (" + number(traceSteps.length) + ")"],
+      ["tool", "Công cụ (" + number(totalTools) + ")"],
+      ["thinking", "Thinking (" + number(totalThinking) + ")"],
+    ];
+    const filterButtons = [];
+    const roundNodes = [];
+
+    function applyFilter(mode, userTriggered = false) {
+      panel.dataset.gd2Filter = mode;
+      for (const { btn, key } of filterButtons) {
+        btn.setAttribute("aria-pressed", String(key === mode));
+      }
+      for (const { det, items } of roundNodes) {
+        let visibleCount = 0;
+        for (const { li, kind } of items) {
+          const show = mode === "all"
+            || (mode === "tool" && kind === "tool")
+            || (mode === "thinking" && (kind === "thinking" || kind === "message"));
+          li.hidden = !show;
+          if (show) visibleCount += 1;
+        }
+        det.hidden = visibleCount === 0;
+        if (userTriggered && mode !== "all" && visibleCount > 0) det.open = true;
+      }
+    }
+
+    for (const [key, label] of filterDefs) {
+      const btn = element("button", "chip gd2-filter-chip", label);
+      btn.type = "button";
+      btn.setAttribute("aria-pressed", String(key === activeFilter));
+      btn.addEventListener("click", () => applyFilter(key, true));
+      filterButtons.push({ btn, key });
+      filterGroup.append(btn);
+    }
+    head.append(title, filterGroup);
+    section.append(head);
+
+    const lastRound = roundNums.at(-1);
+    for (const r of roundNums) {
+      const rSteps = byRound.get(r);
+      const rTools = rSteps.filter(s => s.kind === "tool");
+      const rThink = rSteps.filter(s => s.kind === "thinking" || s.kind === "message");
+      const rFails = rTools.filter(s => s.status === "failed");
+      const rKey = "gd2-round-" + r;
+
+      const det = element("details", "gd2-round");
+      det.dataset.key = rKey;
+      if (prevOpenKeys.has(rKey)) {
+        det.open = prevOpenKeys.get(rKey);
+      } else {
+        det.open = (isRunning || status === "failed") ? r === lastRound : roundNums.length === 1;
+      }
+
+      const sum = element("summary");
+      const sumTitle = element("span", "gd2-round-title", "Vòng " + number(r));
+      const metaParts = [];
+      if (rThink.length) {
+        const isOnlyConclusion = rThink.every(s => s.kind === "message");
+        metaParts.push(isOnlyConclusion ? "Kết luận" : number(rThink.length) + " thinking");
+      }
+      if (rTools.length) metaParts.push(number(rTools.length) + " công cụ");
+      if (rFails.length) metaParts.push(number(rFails.length) + " lỗi");
+      const meta = element("span", "gd2-round-meta" + (rFails.length ? " has-error" : ""), metaParts.join(" · "));
+
+      const previewSource = rThink[0]?.summary || rTools[0]?.tool + (rTools[0]?.summary ? ": " + rTools[0].summary : "");
+      const preview = element("span", "gd2-round-preview", previewSource || "");
+      sum.append(sumTitle, meta, preview);
+      det.append(sum);
+
+      const ol = element("ol", "steps gd2-round-steps");
+      const itemRefs = [];
+      for (const step of rSteps) {
+        const isTool = step.kind === "tool";
+        const isMsg = step.kind === "message";
+        const cls = isTool
+          ? (step.status === "failed" ? "step tool tool-fail" : step.status === "running" ? "step tool tool-run" : "step tool")
+          : (isMsg ? "step msg-step" : "step think");
+        const li = element("li", cls);
+        const kindLabel = isTool
+          ? "Công cụ"
+          : (isMsg ? "Kết luận" : (step.subtype === "reasoning" ? "Suy luận" : "Thinking"));
+        const lblText = isTool
+          ? (step.tool || "tool")
+          : (isMsg ? "Tổng kết phiên" : "Kế hoạch & suy luận");
+        const metaText = isTool
+          ? join(
+              step.status === "running" ? "đang chạy…" : "",
+              duration(step.duration_ms),
+              step.exit_code != null ? "exit " + step.exit_code : "",
+              step.error,
+              step.ts ? time(step.ts) : ""
+            )
+          : join(step.ts ? time(step.ts) : "");
+
+        li.append(
+          element("span", "kind", kindLabel),
+          element("span", "lbl", lblText),
+          metaText ? element("span", "sub", " " + metaText) : ""
+        );
+
+        if (isTool) {
+          if (step.summary) li.append(element("div", "gd2-step-summary", step.summary));
+          if (step.args != null && (typeof step.args !== "object" || Object.keys(step.args).length > 0)) {
+            const argsKey = "gd2-step-" + step.seq + "-args";
+            const argsNode = codeBlock(step.args, "Tham số", { json: typeof step.args !== "string", collapsed: true });
+            if (argsNode.tagName === "DETAILS") {
+              argsNode.dataset.key = argsKey;
+              if (prevOpenKeys.has(argsKey)) argsNode.open = prevOpenKeys.get(argsKey);
+            }
+            li.append(argsNode);
+          }
+          if (step.result) {
+            const resKey = "gd2-step-" + step.seq + "-res";
+            const resNode = codeBlock(step.result, "Kết quả", { collapsed: true });
+            if (resNode.tagName === "DETAILS") {
+              resNode.dataset.key = resKey;
+              if (prevOpenKeys.has(resKey)) resNode.open = prevOpenKeys.get(resKey);
+            }
+            li.append(resNode);
+          }
+        } else if (step.text) {
+          const textNode = codeBlock(step.text, isMsg ? "Nội dung kết luận" : "Nội dung thinking", {
+            prose: true,
+            collapsed: step.text.length > 700,
+          });
+          if (textNode.tagName === "DETAILS") {
+            const txtKey = "gd2-step-" + step.seq + "-text";
+            textNode.dataset.key = txtKey;
+            if (prevOpenKeys.has(txtKey)) textNode.open = prevOpenKeys.get(txtKey);
+          } else {
+            textNode.classList.add("gd2-step-prose");
+          }
+          li.append(textNode);
+        }
+        ol.append(li);
+        itemRefs.push({ li, kind: step.kind });
+      }
+      det.append(ol);
+      section.append(det);
+      roundNodes.push({ det, items: itemRefs });
+    }
+
+    applyFilter(activeFilter);
+    return section;
+  }
+
+  function paintGd2Panel(panel, progress, issueNum, fallbackTicketUrl = null) {
+    const prevOpenKeys = new Map();
+    for (const det of panel.querySelectorAll("details[data-key]")) {
+      const rawKey = det.dataset.key;
+      prevOpenKeys.set(rawKey, det.open);
+      const stripped = rawKey.replace(/^\d+-/, "");
+      if (stripped !== rawKey) prevOpenKeys.set(stripped, det.open);
+    }
+
+    const status = progress?.status || "queued";
+    const isRunning = gd2ActiveStatuses.has(status);
+    const head = element("div", "gd2-progress-head");
+    const pill = element("span", "gd2-pill");
+    pill.dataset.status = status;
+    if (isRunning) pill.append(element("span", "gd2-pulse-dot"));
+    pill.append(gd2StatusLabels.get(status) || status);
+
+    if (!progress) {
+      head.append(pill, element("strong", "gd2-current-step",
+        issueNum ? "Ticket #" + issueNum + " đang chờ worker GĐ2 nhận việc…" : "Đang chờ GĐ2…"));
+      panel.replaceChildren(head, renderGd2Stepper(null));
+      return;
+    }
+
+    const traceSteps = Array.isArray(progress.trace_steps) ? progress.trace_steps : [];
+    const roundCount = traceSteps.length
+      ? Math.max(...traceSteps.map(s => Number(s.round) || 1))
+      : Number(progress.turn || 0);
+    const toolCount = progress.tool_calls_count != null
+      ? Number(progress.tool_calls_count)
+      : traceSteps.filter(s => s.kind === "tool").length;
+
+    const stepText = join(
+      roundCount ? (isRunning ? "Vòng " + number(roundCount) : number(roundCount) + " vòng") : "",
+      toolCount ? number(toolCount) + " công cụ" : "",
+      isRunning && progress.last_action && progress.last_action !== "done" ? progress.last_action : "",
+      progress.verdict || (isRunning ? progress.last_detail : "")
+    );
+    head.append(pill, element("strong", "gd2-current-step", stepText || "Đang xử lý…"));
+
+    const elapsedS = progress.started_at
+      ? Math.max(0, Math.round(((progress.finished_at || (Date.now() / 1000)) - progress.started_at)))
+      : null;
+    const usage = progress.usage || {};
+    const stats = element("dl", "kv gd2-kv");
+    const pairs = [
+      ["Model", join(progress.provider, progress.model) || "Chưa gán"],
+      ["Ảnh evidence", number(progress.evidence_count || 0) + " ảnh"],
+      ["Thời gian", join(
+        elapsedS != null ? number(elapsedS) + " s" : "",
+        progress.updated_at ? "cập nhật " + time(progress.updated_at) : ""
+      ) || "—"],
+      ["Token & chi phí", join(
+        usage.tokens_in || usage.tokens_out
+          ? formatCompactTokens(usage.tokens_in || 0) + " → " + formatCompactTokens(usage.tokens_out || 0) + " tok"
+          : "0 tok",
+        formatCostShort(progress.cost_estimate)
+      )],
+    ];
+    for (const [k, v] of pairs) {
+      stats.append(element("dt", "", k), element("dd", "", v));
+    }
+
+    const children = [head, renderGd2Stepper(progress), stats];
+
+    if (progress.error) {
+      const errBox = element("div", "gd2-feedback-banner");
+      errBox.dataset.tone = "error";
+      errBox.append(
+        element("strong", "", "Phát hiện lỗi GĐ2 ngay lập tức"),
+        element("p", "", progress.error)
+      );
+      children.push(errBox);
+    } else if (progress.result_summary || progress.verdict) {
+      const okBox = element("div", "gd2-feedback-banner");
+      okBox.dataset.tone = /không tái hiện|chưa xác minh/i.test(progress.verdict || "") ? "warn" : "ok";
+      const boxHead = element("div", "gd2-feedback-head");
+      boxHead.append(element("strong", "", join("Kết quả GĐ2", progress.verdict)));
+      const ticketUrl = progress.ticket_url || fallbackTicketUrl;
+      if (ticketUrl) {
+        const ghLink = element("a", "gd2-ticket-btn", "Xem chi tiết trên Ticket " + (progress.ticket_label || (issueNum ? "#" + issueNum : "")) + " ↗");
+        ghLink.href = ticketUrl;
+        ghLink.target = "_blank";
+        ghLink.rel = "noopener noreferrer";
+        boxHead.append(ghLink);
+      }
+      okBox.append(boxHead);
+      if (progress.result_summary) {
+        const formatted = renderGd2Summary(progress.result_summary, progress.verdict);
+        if (formatted) okBox.append(formatted);
+      }
+      children.push(okBox);
+    }
+
+    if (progress.publish && !progress.publish.skipped) {
+      const pub = progress.publish;
+      const pubNote = join(
+        pub.commentId ? "Comment #" + pub.commentId : "Đã cập nhật Issue",
+        pub.uploadedImages != null ? number(pub.uploadedImages) + " ảnh inline" : ""
+      );
+      children.push(element("p", "batch-note", "Xuất bản GitHub: " + pubNote));
+    }
+
+    const richTrace = renderGd2Trace(panel, progress, isRunning, status, prevOpenKeys);
+    if (richTrace) {
+      children.push(richTrace);
+    } else {
+      const steps = Array.isArray(progress.recent_steps) ? progress.recent_steps : [];
+      if (steps.length) {
+        const box = element("details");
+        box.dataset.key = "gd2-legacy-steps";
+        box.open = prevOpenKeys.has("gd2-legacy-steps") ? prevOpenKeys.get("gd2-legacy-steps") : (isRunning || status === "failed");
+        box.append(element("summary", "", "Nhật ký thao tác GĐ2 (" + number(steps.length) + " bước)"));
+        const ol = element("ol", "gd2-steps-list");
+        for (const s of [...steps].reverse()) {
+          const li = element("li");
+          li.append(
+            element("span", "cost-mono", time(s.ts)),
+            " ",
+            element("strong", "", join(s.turn ? "Vòng " + s.turn : "", s.action)),
+            s.detail ? " — " + s.detail : ""
+          );
+          ol.append(li);
+        }
+        box.append(ol);
+        children.push(box);
+      }
+    }
+    panel.replaceChildren(...children);
+  }
+
+  function scheduleGd2Poll() {
+    clearTimeout(gd2PollTimer);
+    gd2PollTimer = null;
+    if (!active || (view !== "runs" && view !== "batches")) return;
+    const panels = [...document.querySelectorAll("[data-gd2-issue][data-gd2-active='true']")]
+      .filter(node => !node.closest("[hidden]"));
+    if (!panels.length) return;
+    gd2PollTimer = setTimeout(async () => {
+      gd2PollTimer = null;
+      const seen = new Map();
+      for (const panel of panels) {
+        if (!panel.isConnected || panel.closest("[hidden]")) continue;
+        const issue = panel.dataset.gd2Issue;
+        if (!seen.has(issue)) {
+          try {
+            const resp = await request("/api/gd2/progress/" + encodeURIComponent(issue));
+            if (resp && resp.ok) {
+              const payload = await resp.json();
+              seen.set(issue, payload.progress || null);
+            }
+          } catch {}
+        }
+        if (seen.has(issue)) {
+          const prog = seen.get(issue);
+          panel.dataset.gd2Active = String(!prog || gd2ActiveStatuses.has(prog.status));
+          paintGd2Panel(panel, prog, Number(issue), panel.dataset.gd2Url || null);
+        }
+      }
+      scheduleGd2Poll();
+    }, 2000);
+  }
+
+  function renderGd2Progress(panel, run, showGd2 = true) {
+    const card = panel.closest(".gd2-progress-card");
+    const issueNum = gd2IssueNumber(run);
+    if (!showGd2 || (!run.gd2_progress && issueNum == null)) {
+      if (card) card.hidden = true;
+      return;
+    }
+    if (card) card.hidden = false;
+    const ticketUrl = run.gd2_progress?.ticket_url || run.ticket_url
+      || (/^https?:\/\//.test(String(run.ticket_ref || "")) ? run.ticket_ref : null);
+    if (issueNum != null) {
+      panel.dataset.gd2Issue = String(issueNum);
+      panel.dataset.gd2Active = String(!run.gd2_progress || gd2ActiveStatuses.has(run.gd2_progress.status));
+      if (ticketUrl) panel.dataset.gd2Url = ticketUrl;
+    }
+    paintGd2Panel(panel, run.gd2_progress || null, issueNum, ticketUrl);
+    queueMicrotask(scheduleGd2Poll);
+  }
+
+  function renderRound({ run, inputs, steps, round_index }, index, { batch = false, scope = null, chatId = null, showGd2 = true } = {}) {
     const round = roundTemplate.cloneNode(true);
     const panel = key => round.querySelector("#run-" + key);
     const roundNumber = round_index ?? (index + 1);
     round.querySelector(".round-title").after(renderJourney(run));
-    round.querySelector(".round-title").textContent = join("Vòng " + roundNumber, time(run.created_at));
+    round.querySelector(".round-title").textContent = join(
+      "Vòng " + roundNumber,
+      run.activity_label,
+      time(run.created_at),
+      formatCostShort(run.cost_estimate)
+    );
     renderPrecheck(panel("precheck"), run);
     renderInputs(panel("inputs"), inputs, run, { batch, scope, chatId });
     const orderedSteps = [...steps].sort(stepOrder);
     renderSteps(panel("steps"), orderedSteps, run.effort);
     renderProposal(panel("proposal"), orderedSteps, run);
     renderDecision(panel("decision"), run);
+    renderGd2Progress(panel("gd2"), run, showGd2);
     for (const disclosure of round.querySelectorAll("details")) {
       disclosure.dataset.key = run.run_id + "-" + keyForDisclosure(disclosure);
     }
@@ -993,6 +1901,20 @@
         run.reasoning_tokens == null ? "" : "suy luận " + number(run.reasoning_tokens),
         run.cache_hit_tokens ? "cache " + number(run.cache_hit_tokens) : ""
       )));
+    }
+    const detailRounds = rounds || [{ run, inputs, steps }];
+    const totalRoundCost = detailRounds.reduce((acc, item) => acc + (item.run.cost_estimate?.cost_usd || 0), 0);
+    const anyCost = detailRounds.some(item => item.run.cost_estimate);
+    if (anyCost) {
+      const latestEst = run.cost_estimate || {};
+      const costItem = element("li");
+      const label = detailRounds.length > 1 ? "Tổng chi phí " + detailRounds.length + " vòng: " : "Chi phí ước tính: ";
+      const shownCost = detailRounds.length > 1
+        ? (totalRoundCost > 0 ? "~" + formatUsd(totalRoundCost) : "$0")
+        : (formatCostShort(latestEst) || "$0");
+      costItem.append(label, element("b", "", shownCost));
+      if (detailRounds.length === 1 && latestEst.peak === false) costItem.append(" · Off-Peak 0.5×");
+      $("run-meta").append(costItem);
     }
     detail.replaceChildren($("run-meta"), ...(rounds || [{ run, inputs, steps }]).map((entry, index) => renderRound(entry, index)));
     if (truncated) {
@@ -1050,10 +1972,10 @@
       button.replaceChildren(
         badge(run), element("span", "title", "#" + id + " · " + chatLabel(run)), when,
         element("span", "sub", join(
-          run.decided_by, number(run.round_count) + " vòng", number(run.message_count) + " tin",
+          run.activity_label || run.decided_by, number(run.round_count) + " vòng", number(run.message_count) + " tin",
           run.template, run.model || run.provider,
           run.tool_calls == null ? "" : number(run.tool_calls) + " công cụ",
-          duration(run.latency_ms), run.ticket_ref, run.error_class,
+          duration(run.latency_ms), formatCostShort(run.cost_estimate), run.ticket_ref, run.error_class,
           run.fallback_reason ? "fallback: " + run.fallback_reason : ""
         ))
       );
@@ -3989,6 +4911,293 @@
     if (dialog.open) dialog.close();
   }
 
+  function costPill(mode, label) {
+    const span = element("span", "cost-pill", label || mode || "—");
+    span.dataset.mode = mode || "unknown";
+    return span;
+  }
+
+  function renderCosts(data) {
+    costsData = data;
+    const {
+      summary,
+      by_stage: stages = [],
+      by_activity: activities = [],
+      by_ticket: tickets = [],
+      ticket_totals: ticketTotals = null,
+      by_model: models = [],
+      recent_turns: turns = [],
+    } = data;
+    const periodLabel = costsDays === 0 ? "toàn bộ lịch sử" : costsDays === 1 ? "24 giờ qua" : costsDays + " ngày qua";
+    setStatus($("costs-status"), join(
+      "Phạm vi: " + periodLabel,
+      number(summary.total_turns) + " lượt (" + number(summary.model_turns) + " gọi model, " + number(summary.zero_token_turns) + " lọc 0 token)",
+      summary.unknown_model_turns ? number(summary.unknown_model_turns) + " lượt chưa có bảng giá" : ""
+    ));
+
+    const kpis = [
+      {
+        label: "Tổng chi phí ước tính",
+        value: formatUsd(summary.total_cost_usd) || "$0",
+        sub: join(
+          "API trực tiếp: " + (formatUsd(summary.api_cost_usd) || "$0"),
+          summary.oauth_equivalent_usd > 0 ? "Quy đổi OAuth: " + formatUsd(summary.oauth_equivalent_usd) : ""
+        ),
+      },
+      {
+        label: "Tổng token xử lý",
+        value: formatCompactTokens(summary.tokens_in + summary.tokens_out),
+        sub: "In " + formatCompactTokens(summary.tokens_in)
+          + " · Cache " + decimalFormat.format(summary.cache_hit_rate) + "%"
+          + " · Out " + formatCompactTokens(summary.tokens_out),
+      },
+      {
+        label: "Lượt lọc 0 token (Code)",
+        value: number(summary.zero_token_turns) + " / " + number(summary.total_turns),
+        sub: summary.total_turns
+          ? decimalFormat.format((summary.zero_token_turns / summary.total_turns) * 100) + "% không tốn token model"
+          : "Chưa có lượt nào",
+      },
+      {
+        label: "Chi phí TB / lượt gọi model",
+        value: formatUsd(summary.avg_cost_per_model_turn) || "$0",
+        sub: number(summary.model_turns) + " lượt gọi trợ lý / QA",
+      },
+    ];
+    $("costs-kpis").replaceChildren(...kpis.map(k => {
+      const card = element("article", "cost-kpi");
+      card.append(element("span", "cost-kpi-label", k.label), element("strong", "cost-kpi-value", k.value), element("small", "batch-note", k.sub));
+      return card;
+    }));
+
+    const stageBody = $("costs-stage-rows");
+    const stageFoot = $("costs-stage-foot");
+    stageBody.replaceChildren(...stages.map(row => {
+      const tr = element("tr");
+      const nameCell = element("td");
+      nameCell.append(element("strong", "", row.stage_label));
+      const turnsCell = element("td", "num-col",
+        row.zero_token_turns
+          ? number(row.turns) + " (" + number(row.model_turns) + " AI · " + number(row.zero_token_turns) + " code)"
+          : number(row.turns));
+      const inCell = element("td", "num-col cost-mono",
+        formatCompactTokens(row.tokens_in) + (row.cache_hit_tokens ? " / " + formatCompactTokens(row.cache_hit_tokens) : ""));
+      const outCell = element("td", "num-col cost-mono",
+        formatCompactTokens(row.tokens_out) + (row.reasoning_tokens ? " (+" + formatCompactTokens(row.reasoning_tokens) + ")" : ""));
+      const apiCell = element("td", "num-col", formatUsd(row.api_cost_usd) || "$0");
+      const oauthCell = element("td", "num-col", formatUsd(row.oauth_equivalent_usd) || "$0");
+      const totalCell = element("td", "num-col");
+      totalCell.append(element("strong", "", formatUsd(row.cost_usd) || "$0"));
+      tr.append(nameCell, turnsCell, inCell, outCell, apiCell, oauthCell, totalCell);
+      return tr;
+    }));
+    const footRow = element("tr", "costs-total-row");
+    const footLabel = element("td");
+    footLabel.append(element("strong", "", costsStage === "all" ? "Tổng cả 2 giai đoạn (GĐ1 + GĐ2)" : "Tổng phạm vi đang lọc"));
+    const footTurns = element("td", "num-col", number(summary.total_turns) + " (" + number(summary.model_turns) + " AI)");
+    const footIn = element("td", "num-col cost-mono",
+      formatCompactTokens(summary.tokens_in) + (summary.cache_hit_tokens ? " / " + formatCompactTokens(summary.cache_hit_tokens) : ""));
+    const footOut = element("td", "num-col cost-mono",
+      formatCompactTokens(summary.tokens_out) + (summary.reasoning_tokens ? " (+" + formatCompactTokens(summary.reasoning_tokens) + ")" : ""));
+    const footApi = element("td", "num-col", formatUsd(summary.api_cost_usd) || "$0");
+    const footOauth = element("td", "num-col", formatUsd(summary.oauth_equivalent_usd) || "$0");
+    const footTotal = element("td", "num-col");
+    footTotal.append(element("strong", "", formatUsd(summary.total_cost_usd) || "$0"));
+    footRow.append(footLabel, footTurns, footIn, footOut, footApi, footOauth, footTotal);
+    stageFoot.replaceChildren(footRow);
+
+    const actBody = $("costs-activity-rows");
+    if (!activities.length) {
+      const tr = element("tr");
+      const td = element("td", "batch-note", "Chưa có dữ liệu lượt xử lý trong khoảng thời gian này.");
+      td.colSpan = 6;
+      tr.append(td);
+      actBody.replaceChildren(tr);
+    } else {
+      actBody.replaceChildren(...activities.map(row => {
+        const tr = element("tr");
+        const nameCell = element("td");
+        nameCell.dataset.label = "Hoạt động";
+        nameCell.append(element("strong", "", row.activity_label));
+        const turnsCell = element("td", "num-col",
+          row.zero_token_turns
+            ? number(row.turns) + " (" + number(row.model_turns) + " AI · " + number(row.zero_token_turns) + " code)"
+            : number(row.turns));
+        turnsCell.dataset.label = "Số lượt";
+        const inCell = element("td", "num-col",
+          formatCompactTokens(row.tokens_in) + (row.cache_hit_tokens ? " / " + formatCompactTokens(row.cache_hit_tokens) : ""));
+        inCell.dataset.label = "Token In / Cache";
+        const outCell = element("td", "num-col",
+          formatCompactTokens(row.tokens_out) + (row.reasoning_tokens ? " (+" + formatCompactTokens(row.reasoning_tokens) + " reas)" : ""));
+        outCell.dataset.label = "Token Out";
+        const avgCell = element("td", "num-col", formatUsd(row.avg_cost_usd) || "$0");
+        avgCell.dataset.label = "TB / lượt gọi";
+        const totalCell = element("td", "num-col");
+        totalCell.dataset.label = "Ước tính ($)";
+        totalCell.append(element("strong", "", formatUsd(row.cost_usd) || "$0"));
+        tr.append(nameCell, turnsCell, inCell, outCell, avgCell, totalCell);
+        return tr;
+      }));
+    }
+
+    const ticketSummaryEl = $("costs-ticket-summary");
+    if (ticketTotals && ticketTotals.ticket_count) {
+      setText(ticketSummaryEl, join(
+        number(ticketTotals.ticket_count) + " ticket",
+        "Tổng " + (formatUsd(ticketTotals.total_cost_usd) || "$0"),
+        "TB " + (formatUsd(ticketTotals.avg_cost_per_ticket) || "$0") + "/ticket"
+      ));
+    } else {
+      setText(ticketSummaryEl, "");
+    }
+    const ticketBody = $("costs-ticket-rows");
+    if (!tickets.length) {
+      const tr = element("tr");
+      const td = element("td", "batch-note", "Chưa có lượt gắn mã ticket trong khoảng thời gian này.");
+      td.colSpan = 5;
+      tr.append(td);
+      ticketBody.replaceChildren(tr);
+    } else {
+      ticketBody.replaceChildren(...tickets.map(row => {
+        const tr = element("tr");
+        const tCell = element("td");
+        if (row.ticket_url) {
+          const gh = element("a", "", row.ticket_label);
+          gh.href = row.ticket_url;
+          gh.target = "_blank";
+          gh.rel = "noopener noreferrer";
+          tCell.append(gh);
+        } else {
+          tCell.append(element("strong", "", row.ticket_label));
+        }
+        const subBits = element("div", "batch-note");
+        subBits.append(dateTime(row.latest_ts));
+        if (row.latest_run_id != null) {
+          subBits.append(" · ");
+          const runLink = element("a", "", "lượt #" + row.latest_run_id);
+          runLink.href = "#run-" + row.latest_run_id;
+          subBits.append(runLink);
+        }
+        tCell.append(subBits);
+        const g1Cell = element("td", "num-col",
+          row.gd1_turns ? number(row.gd1_turns) + " lượt · " + (formatUsd(row.gd1_cost_usd) || "$0") : "—");
+        const g2Cell = element("td", "num-col",
+          row.gd2_turns ? number(row.gd2_turns) + " lượt · " + (formatUsd(row.gd2_cost_usd) || "$0") : "—");
+        const tokCell = element("td", "num-col cost-mono",
+          formatCompactTokens(row.total_tokens_in) + " / " + formatCompactTokens(row.total_cache_hit_tokens) + " / " + formatCompactTokens(row.total_tokens_out));
+        const sumCell = element("td", "num-col");
+        sumCell.append(element("strong", "", formatUsd(row.total_cost_usd) || "$0"));
+        tr.append(tCell, g1Cell, g2Cell, tokCell, sumCell);
+        return tr;
+      }));
+    }
+
+    const modelBody = $("costs-model-rows");
+    if (!models.length) {
+      const tr = element("tr");
+      const td = element("td", "batch-note", "Chưa có lượt gọi model trong khoảng thời gian này.");
+      td.colSpan = 6;
+      tr.append(td);
+      modelBody.replaceChildren(tr);
+    } else {
+      modelBody.replaceChildren(...models.map(row => {
+        const tr = element("tr");
+        const modelCell = element("td");
+        modelCell.dataset.label = "Model / Nền tảng";
+        modelCell.append(element("code", "", row.model), element("div", "batch-note", join(row.platform_label, row.provider)));
+        const modeCell = element("td");
+        modeCell.dataset.label = "Cách tính";
+        modeCell.append(costPill(row.billing_mode, row.billing_label));
+        const rateText = row.rate_in == null
+          ? "Chưa có bảng giá"
+          : "$" + row.rate_in + " / $" + row.rate_cache + " / $" + row.rate_out
+            + (row.off_peak_multiplier !== 1 ? " (Off-Peak 0.5×)" : "");
+        const rateCell = element("td", "cost-mono", rateText);
+        rateCell.dataset.label = "Đơn giá ($/1M)";
+        const turnsCell = element("td", "num-col", number(row.turns));
+        turnsCell.dataset.label = "Số lượt";
+        const tokCell = element("td", "num-col",
+          formatCompactTokens(row.tokens_in) + " → " + formatCompactTokens(row.tokens_out)
+          + (row.cache_hit_tokens ? " (" + decimalFormat.format(row.cache_hit_rate) + "%)" : ""));
+        tokCell.dataset.label = "Token (Cache %)";
+        const costCell = element("td", "num-col");
+        costCell.dataset.label = "Ước tính ($)";
+        costCell.append(element("strong", "", formatUsd(row.cost_usd, row.billing_mode) || "$0"));
+        tr.append(modelCell, modeCell, rateCell, turnsCell, tokCell, costCell);
+        return tr;
+      }));
+    }
+
+    const turnsBody = $("costs-turns-rows");
+    if (!turns.length) {
+      const tr = element("tr");
+      const td = element("td", "batch-note", "Chưa có lượt xử lý nào.");
+      td.colSpan = 6;
+      tr.append(td);
+      turnsBody.replaceChildren(tr);
+    } else {
+      turnsBody.replaceChildren(...turns.map(row => {
+        const tr = element("tr");
+        const tsCell = element("td", "cost-mono", dateTime(row.ts));
+        tsCell.dataset.label = "Thời điểm";
+        const actCell = element("td");
+        actCell.dataset.label = "Hoạt động";
+        if (row.run_id != null) {
+          const link = element("a", "", "#" + row.run_id + " · " + row.activity_label);
+          link.href = "#run-" + row.run_id;
+          actCell.append(link);
+        } else {
+          actCell.append(element("strong", "", row.activity_label));
+        }
+        if (row.model_calls) actCell.append(element("div", "batch-note", join(number(row.model_calls) + " lần gọi", duration(row.latency_ms))));
+        const modelCell = element("td");
+        modelCell.dataset.label = "Model";
+        modelCell.append(
+          element("code", "", row.model || "Code (0 token)"),
+          element("div", "batch-note", join(row.platform_label || row.provider, row.peak === true ? "Peak" : row.peak === false ? "Off-Peak 0.5×" : ""))
+        );
+        const resCell = element("td", "", join(row.final_state, row.decision_rule, row.ticket_ref));
+        resCell.dataset.label = "Kết quả / Ticket";
+        const tokCell = element("td", "num-col cost-mono",
+          row.tokens_in || row.tokens_out
+            ? formatCompactTokens(row.tokens_in) + " / " + formatCompactTokens(row.cache_hit_tokens) + " / " + formatCompactTokens(row.tokens_out)
+            : "0");
+        tokCell.dataset.label = "Token (In / Cache / Out)";
+        const costCell = element("td", "num-col");
+        costCell.dataset.label = "Ước tính ($)";
+        costCell.append(
+          element("strong", "", formatUsd(row.cost_usd, row.billing_mode) || "$0"),
+          " ",
+          costPill(row.billing_mode, row.billing_label)
+        );
+        tr.append(tsCell, actCell, modelCell, resCell, tokCell, costCell);
+        return tr;
+      }));
+    }
+  }
+
+  async function refreshCosts() {
+    if (!active) return;
+    costsRequest?.abort();
+    const controller = new AbortController();
+    costsRequest = controller;
+    setStatus($("costs-status"), "Đang tải thống kê chi phí…");
+    try {
+      const response = await request("/api/costs?days=" + encodeURIComponent(costsDays) + "&stage=" + encodeURIComponent(costsStage), {
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]),
+      });
+      if (!response || controller.signal.aborted) return;
+      if (!response.ok) throw new Error();
+      const data = await response.json();
+      if (controller.signal.aborted) return;
+      renderCosts(data);
+    } catch {
+      if (!controller.signal.aborted) setStatus($("costs-status"), "Không tải được dữ liệu chi phí. Nhấn Làm mới để thử lại.");
+    } finally {
+      if (costsRequest === controller) costsRequest = null;
+    }
+  }
+
   const agentDashboard = $("agent-dashboard");
   const agentList = $("agent-list");
   const agentBody = $("agent-body");
@@ -4778,38 +5987,6 @@
     for (const button of agentList.querySelectorAll("button")) {
       button.setAttribute("aria-current", String(Number(button.dataset.issue) === agentNumber));
     }
-  }
-
-  function appendInlineMarkdown(parent, text) {
-    const pattern = /(`[^`\n]+`|\*\*[^*\n]+\*\*|https?:\/\/[^\s`)]+)/g;
-    let last = 0;
-    let match;
-    while ((match = pattern.exec(text)) !== null) {
-      if (match.index > last) parent.append(document.createTextNode(text.slice(last, match.index)));
-      const token = match[0];
-      if (token.startsWith("`") && token.endsWith("`")) {
-        const inner = token.slice(1, -1);
-        if (/^https?:\/\/\S+$/.test(inner)) {
-          const a = element("a", "", inner);
-          a.href = inner;
-          a.target = "_blank";
-          a.rel = "noopener noreferrer";
-          parent.append(a);
-        } else {
-          parent.append(element("code", "gd2-inline-code", inner));
-        }
-      } else if (token.startsWith("**") && token.endsWith("**")) {
-        parent.append(element("strong", "", token.slice(2, -2)));
-      } else {
-        const a = element("a", "", token);
-        a.href = token;
-        a.target = "_blank";
-        a.rel = "noopener noreferrer";
-        parent.append(a);
-      }
-      last = pattern.lastIndex;
-    }
-    if (last < text.length) parent.append(document.createTextNode(text.slice(last)));
   }
 
   // The Agent writes Markdown. It is drawn with DOM nodes only, never as HTML.
@@ -6532,12 +7709,15 @@
     const id = hashId();
     const secretAnchor = /^#(secret-card-[\w.-]+)$/.exec(location.hash);
     const nextView = location.hash === "#secrets" || secretAnchor ? "secrets"
+      : location.hash === "#costs" ? "costs"
       : location.hash === "#agent-reports" ? "agents"
       : id !== null || location.hash === "#runs" ? "runs" : "batches";
     if (nextView === view) {
       if (view === "runs") {
         updatePhoneView();
         selectRun(id ?? latestId());
+      } else if (view === "costs") {
+        refreshCosts();
       } else if (secretAnchor) {
         scrollSecretAnchor(secretAnchor[1]);
       }
@@ -6547,15 +7727,18 @@
     view = nextView;
     const batchView = view === "batches";
     const runView = view === "runs";
+    const costView = view === "costs";
     dashboard.hidden = !runView;
     agentDashboard.hidden = view !== "agents";
     batchDashboard.hidden = !batchView;
+    costsDashboard.hidden = !costView;
     secretsDashboard.hidden = view !== "secrets";
     $("filters").hidden = !runView;
-    $("live-status").hidden = view === "secrets" || view === "agents";
-    $("pause-button").hidden = view === "secrets" || view === "agents";
+    $("live-status").hidden = view === "secrets" || view === "agents" || costView;
+    $("pause-button").hidden = view === "secrets" || view === "agents" || costView;
     $("batch-view-link").setAttribute("aria-current", String(batchView));
     $("run-view-link").setAttribute("aria-current", String(runView));
+    $("costs-view-link").setAttribute("aria-current", String(costView));
     $("agent-view-link").setAttribute("aria-current", String(view === "agents"));
     $("secrets-view-link").setAttribute("aria-current", String(view === "secrets"));
     document.body.classList.toggle("show-batch-list", batchListOnPhone);
@@ -6583,6 +7766,10 @@
       if (runs.size) loadPage({ reconcile: true });
       else loadPage();
       connect();
+    } else if (costView) {
+      stopBatchUpdates();
+      stopRunUpdates();
+      refreshCosts();
     } else if (view === "agents") {
       stopRunUpdates();
       stopBatchUpdates();
@@ -6619,7 +7806,13 @@
     dashboard.hidden = true;
     stopAgentReports();
     batchDashboard.hidden = true;
+    costsDashboard.hidden = true;
     secretsDashboard.hidden = true;
+    costsRequest?.abort();
+    costsRequest = null;
+    costsData = null;
+    clearTimeout(gd2PollTimer);
+    gd2PollTimer = null;
     secretsRequest = null;
     secretsSnapshot = null;
     secretsData = null;
@@ -6676,9 +7869,10 @@
     batchDetailUpdated = 0;
     messageId = null;
     batchListOnPhone = false;
-    for (const id of ["batches-list", "batch-messages", "batch-scope", "batch-receipts", "batch-rounds"]) {
+    for (const id of ["batches-list", "batch-messages", "batch-scope", "batch-receipts", "batch-rounds", "batch-kpis"]) {
       $(id).replaceChildren();
     }
+    $("batch-kpis").hidden = true;
     $("batch-content").hidden = true;
     $("batch-empty").hidden = true;
     setStatus($("batches-status"), "Đang tải danh sách batch…");
@@ -6871,6 +8065,26 @@
     if (document.hidden) stopBatchUpdates();
     else refreshBatches();
   });
+  $("costs-refresh").addEventListener("click", () => refreshCosts());
+  for (const button of document.querySelectorAll("[data-cost-days]")) {
+    button.addEventListener("click", () => {
+      costsDays = Number(button.dataset.costDays);
+      for (const item of document.querySelectorAll("[data-cost-days]")) {
+        item.setAttribute("aria-pressed", String(item === button));
+      }
+      refreshCosts();
+    });
+  }
+  for (const button of document.querySelectorAll("[data-cost-stage]")) {
+    button.addEventListener("click", () => {
+      costsStage = button.dataset.costStage;
+      for (const item of document.querySelectorAll("[data-cost-stage]")) {
+        item.setAttribute("aria-pressed", String(item === button));
+      }
+      refreshCosts();
+    });
+  }
+
   window.addEventListener("hashchange", () => {
     if (active) syncView();
   });
