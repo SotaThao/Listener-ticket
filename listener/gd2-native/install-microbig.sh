@@ -93,7 +93,8 @@ install)
   install_tools
   rm -rf "$code.new"; install -d -m 0755 "$code.new"
   install -m 0644 "$src"/listener/gd2-native/*.mjs "$src"/listener/gd2-native/*.md "$code.new"
-  install -m 0755 "$src/listener/gd2-native/microbig-sandbox.sh" "$code.new"
+  install -m 0755 "$src/listener/gd2-native/microbig-sandbox.sh" "$src/listener/gd2-native/add-vendor.sh" "$code.new"
+  install -d -m 0755 "$code.new/vendors"; install -m 0644 "$src"/listener/gd2-native/vendors/*.json "$code.new/vendors"
   rm -rf "$code.old"; [ ! -e "$code" ] || mv "$code" "$code.old"; mv "$code.new" "$code"
   install -m 0644 "$src/systemd/microbig-tmpfiles.conf" /etc/tmpfiles.d/microbig-agent.conf
   systemd-tmpfiles --create /etc/tmpfiles.d/microbig-agent.conf

@@ -3,11 +3,12 @@ import { spawn } from 'node:child_process'
 import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { runCodexAgent } from './codex-agent.mjs'
+import { splitModel } from './codex-agent.mjs'
 import { createProgressTracker } from './gd2-runner.mjs'
 import { holdsSecret } from './microbig-gd2.mjs'
 import { changedFiles, commitBaseline, dependencies, exportTree, projectToken, Refused, REPO, syncMirror, treeOf, writeFiles } from './microbig-workspace.mjs'
 import { uploadEvidenceImages } from './publish.mjs'
+import { runAgent } from './vendor-agent.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const JOB = /^(\d{1,10})-(fix|repair|live|probe)-[0-9a-f]{16}$/
@@ -179,7 +180,7 @@ function tidy(work) {
 
 export async function processJob(job, cfg, overrides = {}) {
   const deps = {
-    agent: runCodexAgent,
+    agent: runAgent,
     sync: syncMirror,
     token: () => projectToken(cfg.routes),
     run: (work, cwd, command, extra) => sandboxed(cfg.sandbox, work, cwd, command, extra),
@@ -193,7 +194,7 @@ export async function processJob(job, cfg, overrides = {}) {
   rmSync(work, { recursive: true, force: true })
   mkdirSync(join(work, 'logs'), { recursive: true })
   const progress = createProgressTracker({ key: job.id, ticketDir: work, task }, Date.now(), cfg.progressDir, 'Chuẩn bị mã nguồn main và môi trường')
-  progress.setStage('prepare', 'prepare', job.kind === 'live' ? 'Chuẩn bị kiểm tra website thật' : 'Chuẩn bị mã nguồn main và môi trường', { provider: 'codex', model: job.model })
+  progress.setStage('prepare', 'prepare', job.kind === 'live' ? 'Chuẩn bị kiểm tra website thật' : 'Chuẩn bị mã nguồn main và môi trường', splitModel(job.model))
   const abort = new AbortController()
   const cancel = join(cfg.jobs, job.id + '.cancel')
   const watch = setInterval(() => { if (existsSync(cancel)) abort.abort() }, 3000)
@@ -279,7 +280,7 @@ export async function processJob(job, cfg, overrides = {}) {
 
 /** Try the models the Owner picked the way real work uses them: same CLI, login and sandbox, one shell command. */
 export async function processProbe(job, cfg, overrides = {}) {
-  const agent = overrides.agent || runCodexAgent
+  const agent = overrides.agent || runAgent
   const out = { schema: 1, id: job.id, number: job.number, kind: 'probe', state: 'failed', code: '', reason: '' }
   const abort = new AbortController()
   const watch = setInterval(() => { if (existsSync(join(cfg.jobs, job.id + '.cancel'))) abort.abort() }, 1000)

@@ -16,7 +16,7 @@ owner: AlexChu
 - **File Naming Convention**: `microbig-delivery-noissue_<type>_<yymmdd>_v<major>.<month>.<day>.md`
 - **Created Date**: 2026-12-23 17:43
 - **Last Updated**: 2026-12-24 13:32 (giờ Việt Nam)
-- **Current Version**: v1.0.20
+- **Current Version**: v1.0.21
 - **Author**: Claude Code (executor, harness AlexChu)
 - **Status**: Owner AlexChu duyệt bộ P0, TG-35, khung câu và mặc định giữ đối soát lúc 18:11 ngày 23/12/2026 (giờ Việt Nam). Mã đã viết theo tài liệu, chờ kiểm độc lập P6.3; đã cài trên máy chủ ngày 24/12/2026, cổng ghi GitHub mở từ 24/12/2026 12:57, cổng merge đóng
 - **Mã nền**: `0a379aa3349ae90808e45d4f8d35c3171759a012`
@@ -665,7 +665,7 @@ Agent không giữ token GitHub, không gọi GitHub để ghi và không gửi 
 
 ### 6.10 Vòng Agent của GĐ2 và GĐ3 (Microbig)
 
-**Dùng lại.** `listener/gd2-native/` là runner GĐ2 đang chạy cho Nexora (`gd2-runner.mjs`, `codex-agent.mjs`, `mcp-client.mjs`, `publish.mjs`), thêm vài tham số tùy chọn; không truyền thì hành vi như cũ. Phần riêng của Microbig là bốn tệp `microbig-*` và ba tệp vai trò `MICROBIG-GD2.md`, `MICROBIG-GD3.md`, `MICROBIG-LIVE.md`. Mỗi việc là một phiên `codex exec` có trình duyệt Playwright; hệ thống không xen vào giữa phiên.
+**Dùng lại.** `listener/gd2-native/` là runner GĐ2 đang chạy cho Nexora (`gd2-runner.mjs`, `codex-agent.mjs`, `mcp-client.mjs`, `publish.mjs`), thêm vài tham số tùy chọn; không truyền thì hành vi như cũ. Phần riêng của Microbig là bốn tệp `microbig-*`, ba tệp vai trò `MICROBIG-GD2.md`, `MICROBIG-GD3.md`, `MICROBIG-LIVE.md`, cùng `vendor-agent.mjs` và `add-vendor.sh` cho vendor khác Codex. Mỗi việc là một phiên CLI có trình duyệt Playwright: `codex exec`, hoặc CLI của vendor Owner chọn; hệ thống không xen vào giữa phiên.
 
 **Công tắc.** Thư mục `/var/lib/microbig-review/jobs`, chỉ `enable` tạo. Không có thư mục thì `review.py` dừng ngay, không đọc GitHub và không đổi báo cáo. Báo cáo do bản cũ để lại: `new`, `waiting-gd2`, `retry`, `running`, `waiting-model` được lập đề xuất lại từ GĐ2; `executing` không có tên việc thành `interrupted`; các trạng thái khác giữ nguyên.
 
@@ -685,11 +685,11 @@ Agent không giữ token GitHub, không gọi GitHub để ghi và không gửi 
 
 **Kiểm tra model.** `review.py` giao việc `0-probe-{16 hex}`, không gọi App Server, vì App Server và vòng Agent chạy hai phiên bản CLI khác nhau. Runner thử từng lựa chọn bằng đúng CLI, đăng nhập và hộp cát của việc thật: Agent phải chạy được một lệnh ghi tệp. Việc này có hàng đợi riêng nên không chờ một lượt sửa đang chạy. Owner đổi yêu cầu hoặc quá 10 phút thì tạo `.cancel`.
 
-**Hộp cát.** `microbig-sandbox.sh` (bubblewrap) bọc Codex, trình duyệt, npm và các bộ kiểm. Bên trong chỉ có thư mục của ticket, mã nguồn chỉ đọc, công cụ và mạng; không có token GitHub, phiên Telegram, dữ liệu Listener hay ticket khác. Đăng nhập Codex là bản không có refresh token. Kho mã được chép ra không kèm lịch sử hay địa chỉ remote.
+**Hộp cát.** `microbig-sandbox.sh` (bubblewrap) bọc CLI của Agent, trình duyệt, npm và các bộ kiểm. Bên trong chỉ có thư mục của ticket, mã nguồn chỉ đọc, công cụ và mạng; không có token GitHub, phiên Telegram, dữ liệu Listener hay ticket khác. Đăng nhập Codex là bản không có refresh token. Vendor khác chỉ thấy chương trình và đăng nhập của chính nó; khóa đi qua pipe nên không nằm trong tham số tiến trình. Kho mã được chép ra không kèm lịch sử hay địa chỉ remote.
 
 **Tiến trình.** Runner ghi `progress/{gd2|gd3}/ticket-{n}.json` theo đúng định dạng GĐ2. Bước của GĐ3 suy ra từ tệp Agent đã để lại (chưa có `before.png` là đang tái hiện, có rồi là đang sửa, có `after.png` là đang kiểm chứng); Agent không phải báo cáo tiến trình.
 
-**Giới hạn.** Hộp cát có mạng, nên nội dung ticket độc có thể khiến Agent gửi ra ngoài thứ nó thấy: mã nguồn Microbig, nội dung ticket đó và đăng nhập Codex ngắn hạn.
+**Giới hạn.** Hộp cát có mạng, nên nội dung ticket độc có thể khiến Agent gửi ra ngoài thứ nó thấy: mã nguồn Microbig, nội dung ticket đó và đăng nhập Codex ngắn hạn. Với vendor khác, đó là khóa hoặc đăng nhập của vendor ấy, thường không tự hết hạn, nên cần khóa hoặc tài khoản riêng có đặt hạn mức chi tiêu. Kết quả chứa khóa đã nạp bị từ chối như mọi bí mật khác.
 
 **Kiểm `PLAN.json`.** Đường dẫn chỉ bị từ chối khi `..` là cả một tầng thư mục, nên thư mục kiểu `[[...slug]]` của Next.js hợp lệ. Kế hoạch sai dạng thì lượt đó hỏng và lý do cụ thể hiện trên Admin (ví dụ `plan: findings phải là danh sách, tối đa 6 tệp`). Giới hạn được ghi trong `MICROBIG-GD2.md`.
 
@@ -703,11 +703,48 @@ Agent không giữ token GitHub, không gọi GitHub để ghi và không gửi 
 
 **Kết quả “chưa cần sửa mã” và câu trả lời có sẵn.** `PLAN.json` có `status=ready` và `findings=[]` là kết quả hợp lệ: GĐ2 đã hiểu việc nhưng không có tệp nào phải sửa lúc này. Báo cáo vẫn ở `gd2-unclear` với `plan.idle=true`, không có nút duyệt. `options` (tối đa 4 câu, mỗi câu 300 ký tự) hiện thành nút để điền vào ô trả lời; Admin thêm sẵn hai câu chung, hoặc câu “Phân tích lại” khi GĐ2 dừng. Thẻ “Việc tiếp theo” của ba tình huống (cần thông tin, chưa cần sửa mã, GĐ2 dừng) luôn có **Trả lời GĐ2** và **Dừng ticket này**.
 
-**GĐ2 chờ hạn mức.** Mọi ticket GĐ2 dùng chung một tài khoản Codex nên khi hết hạn mức thì cả hàng đợi dừng. Chỉ sự kiện lỗi của chính Codex (`error`, `turn.failed`) được tính là hết hạn mức; chữ “429” hay “quota” trong trang web hoặc kết quả lệnh không được tính. Lượt bị cắt không trừ vào hai lượt của ticket và chạy lại từ đầu. `gd2-state.json` giữ mục `quota` (dấu của tài khoản và model, giờ có lại hạn mức nếu Codex báo, giờ thử tiếp) nên khởi động lại dịch vụ vẫn chờ tiếp. GĐ2 thử lại 15 phút một lần (`GD2_QUOTA_WAIT_MS`) hoặc ngay sau giờ Codex báo; đổi tài khoản hay model trên Admin thì thử ngay. `progress.json` có `status=queued`, báo cáo giữ `waiting-gd2` với `gd2_state=quota`, Admin ghi “Chờ hạn mức Codex” cùng lý do. Ticket đã hỏng đủ hai lượt trước bản này không tự chạy lại. GĐ3 không đổi: hết hạn mức thì lượt sửa dừng, Admin nêu rõ lý do.
+**GĐ2 chờ hạn mức.** Mọi ticket GĐ2 dùng chung tài khoản của model đang chọn (Codex hoặc vendor khác) nên khi hết hạn mức thì cả hàng đợi dừng. Chỉ lỗi do chính CLI báo (với Codex là `error`, `turn.failed`) được tính là hết hạn mức; chữ “429” hay “quota” trong trang web hoặc kết quả lệnh không được tính. Lượt bị cắt không trừ vào hai lượt của ticket và chạy lại từ đầu. `gd2-state.json` giữ mục `quota` (dấu của tài khoản và model, giờ có lại hạn mức nếu CLI báo, giờ thử tiếp) nên khởi động lại dịch vụ vẫn chờ tiếp. GĐ2 thử lại 15 phút một lần (`GD2_QUOTA_WAIT_MS`) hoặc ngay sau giờ CLI báo; đổi tài khoản, đổi model trên Admin hoặc nạp lại vendor thì thử ngay. `progress.json` có `status=queued`, báo cáo giữ `waiting-gd2` với `gd2_state=quota`, Admin ghi “Chờ hạn mức” cùng lý do. Ticket đã hỏng đủ hai lượt trước bản này không tự chạy lại. GĐ3 không đổi: hết hạn mức thì lượt sửa dừng, Admin nêu rõ lý do.
 
 **Owner trả lời GĐ2 trên Admin.** Báo cáo có trường `answerable` khi GĐ2 cần thêm thông tin, GĐ2 dừng vì lỗi, đề xuất đang chờ duyệt hoặc GĐ3 dừng. Admin gửi quyết định `answer` kèm `note` (1–2000 ký tự) qua cùng đường, cùng mật khẩu và cùng mã phiên bản báo cáo như duyệt. `review.py` ghi vào `answers/<số ticket>.json`. GĐ2 đưa câu trả lời vào `context/owner.md`, tính lại mã phiên bản công việc nên chạy lại cả khi đã hết lượt. `progress.json` ghi số câu trả lời đã đọc; kết quả của lượt chưa đọc câu mới nhất bị coi là chưa xong. GĐ3 nhận cùng tệp, phạm vi sửa vẫn theo đề xuất đã duyệt. Câu trả lời không gửi lên Telegram hay GitHub.
 
 **Nguyên văn tin gốc.** `context/request.md` chỉ là bản GĐ1 tóm lại. Trước mỗi lượt, GĐ2 đọc issue và ghi `context/messages.md`: phần “Tin gốc” cùng các bổ sung do chính tài khoản tạo issue ghi, khôi phục liên kết như người gửi viết, tối đa 40.000 ký tự. Bình luận của người khác không được lấy. Đọc lỗi thì lượt đó hỏng và được thử lại, không chạy thiếu dữ liệu. GĐ3 dùng lại đúng tệp của GĐ2 nên không thấy tin đến sau lúc duyệt. Liên kết không mở được thì Agent nêu rõ cần cấp quyền.
+
+**Vendor khác Codex.** Mỗi vendor là một thư mục `/data/agent-vendors/<tên>` gồm `vendor.json` (mô tả), `program/` (CLI) và `login/` (khóa hoặc tệp đăng nhập, chỉ tài khoản dịch vụ đọc được). `vendor-agent.mjs` gọi CLI theo mô tả, luôn trong hộp cát, rồi đổi sự kiện của nó sang dạng của Codex. Nhờ vậy GĐ2, GĐ3, tiến trình, chờ hạn mức và kiểm tra model dùng chung một đường. `microbig_models.py` đọc thư mục này theo lịch; trong cấu hình, model của vendor có dạng `vendor:model`, Admin hiện “Claude · claude-opus-5-6”.
+
+Nạp trên máy chủ bằng `sudo`, trong một cửa sổ terminal:
+
+| Lệnh | Việc |
+|---|---|
+| `add-vendor.sh claude` | Nạp hoặc cập nhật vendor có sẵn mô tả trong `vendors/` (hiện có `claude`, `antigravity`) |
+| `add-vendor.sh TÊN MÔ_TẢ.json [THƯ_MỤC]` | Nạp vendor bất kỳ từ mô tả tự viết; thêm thư mục khi chương trình không tải về được |
+| `add-vendor.sh remove TÊN` | Gỡ vendor; từ chối khi Admin còn chọn model của vendor đó |
+
+Script tải chương trình và đối chiếu mã kiểm (gói npm thì cài trong hộp cát), hỏi khóa hoặc mở bước đăng nhập, rồi chạy thử một lượt thật dưới đúng giới hạn của dịch vụ: một lệnh ghi tệp và một ảnh chụp trang Microbig. Chỉ khi đạt thì thư mục mới vào chỗ và Admin mới hiện model. Hỏng ở bước nào thì vendor đang dùng giữ nguyên. Vendor đang xử lý ticket thì script không chạy.
+
+| Trường của `vendor.json` | Ý nghĩa |
+|---|---|
+| `npm`, hoặc `download` và `checksum` | Nguồn chương trình: gói npm kèm phiên bản, hoặc liên kết https kèm `sha256:…` hay `sha512:…` |
+| `login` | `keys`: biến môi trường nhận khóa và phần đầu của khóa. Hoặc `command`: lệnh đăng nhập, và `keep`: các tệp cần giữ. `hint`: câu hướng dẫn |
+| `command`, `stdin`, `files` | Cách gọi CLI, nội dung đưa vào, tệp cấu hình đặt trong thư mục home của phiên. Chỗ thay: `{program}`, `{model}`, `{effort}`, `{prompt}`, `{work}`, `{mcp}`, `{servers}` |
+| `output` | `claude` (Claude Code, Qwen Code), `antigravity`, `codex`, hoặc `text` cho CLI khác. Với `text`, Admin chỉ thấy đang chạy và kết quả, không thấy từng bước |
+| `models`, hoặc `list` | Model kèm mức `low`, `medium`, `high`; hoặc lệnh hỏi CLI danh sách model của tài khoản |
+| `trial` | Model dùng khi chạy thử; bỏ trống thì lấy model đầu tiên |
+
+Ví dụ một nhà cung cấp chuẩn OpenAI, chạy qua Qwen Code:
+
+```json
+{
+  "npm": "@qwen-code/qwen-code@0.31.1",
+  "login": {"hint": "Khóa API của nhà cung cấp.", "keys": {"OPENAI_API_KEY": ""}},
+  "command": ["env", "OPENAI_BASE_URL=https://api.example.com/v1", "{program}/node_modules/.bin/qwen", "--auth-type", "openai",
+    "--model", "{model}", "--output-format", "stream-json", "--yolo"],
+  "files": {".qwen/settings.json": "{\"general\":{\"enableAutoUpdate\":false},\"model\":{\"generationConfig\":{\"maxRetries\":1}},\"mcpServers\":{servers}}"},
+  "output": "claude",
+  "models": {"ten-model": ["medium"]}
+}
+```
+
+Tên model trong `models` chỉ gồm chữ, số, `.`, `_`, `-`; tên có dấu `/` thì viết thẳng trong `command`. Nên giới hạn số lần CLI tự thử lại: Qwen Code để mặc định thì sau 9 phút vẫn chưa báo hết hạn mức. Hệ thống không tự chuyển vendor; đề xuất đã lập giữ model của nó. Phần này chỉ dành cho Microbig, GĐ2 của Nexora chạy bản riêng.
 
 ## 7. Admin API
 
@@ -953,6 +990,7 @@ Các điểm dưới đây làm rõ hoặc khác bản thiết kế đã duyệt
 
 | Version | Date | Time (HH:mm) | Author | Description | Reviewed By | Status |
 |---|---|---|---|---|---|---|
+| v1.0.21 | 2026-12-24 | 19:03 | Claude Code | Mục 6.10: nạp thêm vendor Agent (Claude, Antigravity, CLI bất kỳ) cho GĐ2 và GĐ3 của Microbig; hộp cát, giới hạn và chờ hạn mức áp dụng cho mọi vendor. | @AlexChu (“từ branch này tách nhánh để tôi có thể nạp thêm vendor ví dụ như Antigravity hoặc claude hoặc bất kỳ 1 vendo nào”) | Review |
 | v1.0.20 | 2026-12-24 | 17:58 | Claude Code | Mục 6.10: GĐ2 tự chờ khi hết hạn mức Codex, không trừ lượt, chạy lại khi có hạn mức hoặc khi đổi tài khoản. | @AlexChu (“ok sửa để GĐ2 tự chờ khi hết hạn mức”) | Review |
 | v1.0.19 | 2026-12-24 | 15:17 | Claude Code | Nhận cả hai kiểu merge của GitHub; đọc lại merge khi Owner bấm Kiểm tra lại. GĐ2 có kết quả “chưa cần sửa mã” và câu trả lời có sẵn; Admin nêu rõ việc tiếp theo. | @AlexChu (“ok cài, #48 và #47 thiếu hướng để admin theo tác tiếp theo”) | Review |
 | v1.0.18 | 2026-12-24 | 14:21 | Claude Code | Mục 6.10: Owner trả lời GĐ2 ngay trên Admin. Đã cài trên gw-01 lúc 14:20. | @AlexChu (“cần thêm thông tin nhưng không có input để admin ra lệnh”) | Review |

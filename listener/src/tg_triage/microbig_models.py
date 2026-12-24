@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import stat
 import threading
@@ -15,6 +16,7 @@ DEFAULT = ("gpt-6.3-astra", "high")
 STAGES = ("analysis", "execution")
 CATALOG = Path("/run/microbig-models/catalog.json")
 HOME = Path("/var/lib/tg-triage-codex")
+VENDORS = Path("/data/agent-vendors")
 SETTINGS = "microbig-models.json"
 RESULT = "model-check.json"
 CHECK_TTL = 600
@@ -86,20 +88,43 @@ def export_catalog():
         raise
 
 
+def _vendor_options():
+    """Models of the other Agent CLIs on this server, as `vendor:model`. listener/gd2-native/add-vendor.sh loads them."""
+    options = {}
+    for file in sorted(VENDORS.glob("*/vendor.json")):
+        vendor = file.parent.name
+        if not re.fullmatch(r"[a-z][a-z0-9-]{0,30}", vendor) or vendor == "codex":
+            continue  # `.new` holds a vendor that has not passed its trial.
+        try:
+            models = list(json.loads(file.read_bytes())["models"].items())
+            found = {f"{vendor}:{model}": [v for v in EFFORT_VALUES if v in efforts] for model, efforts in models}
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+            continue  # One broken description must not hide the other vendors.
+        options.update((model, efforts) for model, efforts in found.items() if MODEL_RE.fullmatch(model) and efforts)
+    return options
+
+
 def _export_active():
     home = active_home(HOME)
-    cache = home / "models_cache.json"
-    # Codex may write a 0644 cache inside its private account directory.
-    data = _read(cache, public=True, limit=8 * 1024 * 1024)
+    vendors = _vendor_options()
+    try:
+        # Codex may write a 0644 cache inside its private account directory.
+        rows = _read(home / "models_cache.json", public=True, limit=8 * 1024 * 1024)["models"]
+    except FileNotFoundError:
+        # The other vendors do not wait for the first turn of a new Codex account.
+        if not vendors:
+            raise
+        rows = []
     options = {}
-    for row in data["models"]:
+    for row in rows:
         if not isinstance(row, dict) or row.get("visibility") != "list":
             continue
         model = row.get("slug")
         levels = [v.get("effort") for v in row.get("supported_reasoning_levels", []) if isinstance(v, dict)]
         allowed = [effort for effort in EFFORT_VALUES if effort in levels]
-        if isinstance(model, str) and MODEL_RE.fullmatch(model) and allowed:
+        if isinstance(model, str) and ":" not in model and MODEL_RE.fullmatch(model) and allowed:
             options[model] = allowed
+    options.update(vendors)
     if not 0 < len(options) <= 64 or active_home(HOME) != home:
         raise ValueError("catalogue unavailable")
     # The version changes on a profile switch even when both accounts offer the same choices.

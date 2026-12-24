@@ -293,13 +293,13 @@ using('without quota GĐ2 waits, keeps its attempts and goes on by itself', asyn
     beforeTicket: ({ task }) => { started.push(task.issueNumber) } }
   const state = () => JSON.parse(readFileSync(stateFile, 'utf8'))
   const shown = n => { const p = JSON.parse(readFileSync(join(progressDir, `ticket-${n}.json`), 'utf8')); return [p.status, p.error, p.last_detail] }
-  const waits = ['queued', null, 'Hết hạn mức Codex, dùng lại được từ 15:05 ngày 25/12. GĐ2 tự chạy lại khi có hạn mức hoặc khi bạn đổi tài khoản.']
+  const waits = ['queued', null, 'Hết hạn mức Codex, dùng lại được từ 15:05 ngày 25/12. GĐ2 tự chạy lại khi có hạn mức hoặc khi bạn đổi tài khoản, đổi model.']
   for (let i = 0; i < 3; i++) assert.equal(await sweepOnce(opts), 0)
   assert.deepEqual([started, state().failed, shown(101), shown(102)], [[101], {}, waits, waits], 'one try, both tickets say why')
   await sweepOnce({ ...opts, quotaWaitMs: 1 })
   assert.deepEqual(started, [101], 'not before its time')
   account = 'b'
-  await sweepOnce({ ...opts, quotaWaitMs: 1 })
+  await sweepOnce({ ...opts, quotaWaitMs: 0 })
   assert.deepEqual(started, [101, 101, 102], 'another account is tried at once')
   await new Promise(r => setTimeout(r, 20))
   place(join(f.cfg.tickets, 'bug/ticket-101'), { exec: '', 'PLAN.json': JSON.stringify(PLAN), 'RESULT.md': RESULT })

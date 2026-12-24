@@ -5696,8 +5696,14 @@
     }]));
   }
 
+  // "claude:claude-opus-5-6" is a model of another vendor. A name without a vendor is Codex's.
+  function modelName(id) {
+    const end = id.indexOf(":");
+    return end < 1 ? id : id[0].toUpperCase() + id.slice(1, end) + " · " + id.slice(end + 1);
+  }
+
   function describeModel(choice) {
-    return choice.model + " · " + choice.effort;
+    return modelName(choice.model) + " · " + choice.effort;
   }
 
   function modelHint(text, failed = false) {
@@ -5725,9 +5731,9 @@
   }
 
   function fillChoices(input, choices, current) {
-    const entries = choices.map(value => new Option(value, value));
+    const entries = choices.map(value => new Option(modelName(value), value));
     if (current && !choices.includes(current)) {
-      const unavailable = new Option(current + " (không khả dụng)", current);
+      const unavailable = new Option(modelName(current) + " (không khả dụng)", current);
       unavailable.disabled = true;
       entries.unshift(unavailable);
     }
@@ -5743,8 +5749,8 @@
   }
 
   function showModelCheck(check) {
-    const states = { pending: "Chờ worker rảnh để kiểm tra", running: "Đang kiểm tra qua App Server",
-      ok: "Kiểm tra thành công", failed: "Kiểm tra chưa thành công. Vui lòng thử lại khi App Server rảnh",
+    const states = { pending: "Chờ worker rảnh để kiểm tra", running: "Đang kiểm tra",
+      ok: "Kiểm tra thành công", failed: "Kiểm tra chưa thành công. Vui lòng thử lại sau",
       expired: "Kết quả đã hết hạn. Hãy kiểm tra lại" };
     const node = $("mb-check-result");
     node.classList.toggle("agent-error", ["failed", "expired"].includes(check?.state));
@@ -5769,7 +5775,7 @@
       const models = Object.keys(data.options);
       const levels = new Set(Object.values(data.options).flat());
       $("mb-catalog").textContent = models.length ? models.length + " model · " + levels.size + " mức suy luận"
-        : "Chưa có danh sách model từ App Server";
+        : "Chưa có danh sách model";
       if (!keep) {
         modelPassword.value = "";
         for (const key of stages) {
@@ -5881,7 +5887,7 @@
     ["cancelled", "Đã dừng theo yêu cầu."], ["timeout", "Quá thời gian cho phép."],
     ["interrupted", "Lượt chạy bị gián đoạn. Agent không tự chạy lại."], ["not_started", "Dịch vụ Agent chưa nhận việc sau 6 giờ."],
     ["file_type", "Agent tạo loại tệp không được phép."], ["file_content", "Agent để lại tệp không đọc được."],
-    ["rate_limited", "Hết hạn mức Codex. Khi có hạn mức hoặc đã đổi tài khoản thì cho chạy lại."]
+    ["rate_limited", "Hết hạn mức của model đang dùng. Khi có hạn mức hoặc đã đổi tài khoản thì cho chạy lại."]
   ]);
   const reasonText = code => agentReasons.get(code) || code;
 
@@ -6401,7 +6407,7 @@
     // The new loop has proved its own fix; what is left happens on the pull request.
     if (value === "review-ready" && item?.native) return element("span", "agent-ok", "Đã sửa xong");
     if (value === "waiting-gd2" && item?.gd2_state === "failed") return element("span", "agent-error", "GĐ2 đã dừng");
-    if (value === "waiting-gd2" && item?.gd2_state === "quota") return element("span", "agent-wait", "Chờ hạn mức Codex");
+    if (value === "waiting-gd2" && item?.gd2_state === "quota") return element("span", "agent-wait", "Chờ hạn mức");
     if (item?.idle) return element("span", "agent-wait", "Chưa cần sửa mã");
     const tone = ["invalid", "held", "execution-failed", "stale", "gd2-unclear"].includes(value) ? "agent-error"
       : value === "review-ready" ? "agent-ok" : "agent-wait";
@@ -6540,7 +6546,7 @@
     } else {
       const notes = new Map([
         ["waiting-gd2", item.gd2_state === "failed" ? "GĐ2 đã dừng và không tự chạy lại. Ghi chỉ dẫn bên dưới để GĐ2 làm lại."
-          : item.gd2_state === "quota" ? "Codex hết hạn mức nên GĐ2 chưa phân tích được ticket này." : item.native ? "Chờ GĐ2 tái hiện lỗi và ghi đề xuất vào ticket."
+          : item.gd2_state === "quota" ? "Agent hết hạn mức nên GĐ2 chưa phân tích được ticket này." : item.native ? "Chờ GĐ2 tái hiện lỗi và ghi đề xuất vào ticket."
           : "Chờ kết quả GĐ2 tối đa 5 phút trước khi phân tích trên main."],
         ["running", "Agent đang kiểm tra ticket và mã nguồn."],
         ["retry", "Hệ thống sẽ thử lại khi có thể."], ["held", "Đã tạm dừng sau nhiều lần thử. Cần kiểm tra nhật ký dịch vụ."],
@@ -6879,7 +6885,7 @@
       const report = deliveryReports.find(item => item.number === ticket.number);
       if (report?.state === "awaiting-approval") return { ...info, who: "owner", label: "Chờ duyệt đề xuất", tone: "need" };
       if (report?.state === "waiting-gd2" && report.gd2_state === "failed") return { ...info, who: "owner", label: "GĐ2 đã dừng", tone: "danger" };
-      if (report?.state === "waiting-gd2" && report.gd2_state === "quota") return { ...info, label: "Chờ hạn mức Codex", tone: "hold" };
+      if (report?.state === "waiting-gd2" && report.gd2_state === "quota") return { ...info, label: "Chờ hạn mức", tone: "hold" };
       if (report?.idle) return { ...info, who: "owner", label: "Chưa cần sửa mã", tone: "need" };
       if (report?.native && agentStopped.has(report.state)) return { ...info, who: "owner", label: agentStopped.get(report.state), tone: "danger" };
     }
@@ -7034,9 +7040,9 @@
     } else if (ticket.state === "tracking" && info.who === "owner" && !ticket.paused) {
       title = "Cho phép Agent xử lý";
       text = "Xem đề xuất rồi bấm Duyệt và thực thi trong báo cáo bên dưới. Đây là lần cho phép duy nhất tới khi có PR.";
-    } else if (info.label === "Chờ hạn mức Codex") {
+    } else if (info.label === "Chờ hạn mức") {
       title = info.label;
-      text = "Có hạn mức là GĐ2 tự chạy tiếp, bạn chưa cần làm gì. Muốn chạy ngay thì đổi tài khoản Codex trong Key & cấu hình.";
+      text = "Có hạn mức là GĐ2 tự chạy tiếp, bạn chưa cần làm gì. Muốn chạy ngay thì đổi tài khoản hoặc đổi model trong Key & cấu hình.";
     }
     if (ticket.state === "pr_blocked" && ticket.reason === "agent_fixing" && !ticket.paused) {
       title = "Agent đang sửa lỗi CI";
