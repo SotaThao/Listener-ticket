@@ -16,6 +16,7 @@ from tg_triage.pipeline import Pipeline
 from tg_triage.router_transport import RouterError, RouterReply, ToolCall
 from tg_triage.rules_extraction import split_and_extract
 from tg_triage.rules_intake import _evaluate_batch
+from tg_triage.secrets_store import SecretPaths
 from tg_triage.store import Store
 from tests.helpers import write_test_config
 from tests.helpers import config, message, FakeDownloader, FakeGitHub, FakeUploader, EXAMPLE, FAKE_HASH, JPG, NOW
@@ -60,8 +61,11 @@ class AssistantIntegrationTests(unittest.TestCase):
         self.addCleanup(self.store.close)
         self.snapshot = _load_decision_rules()
         self.clock = Clock()
+        secrets_dir = Path(self.temp.name) / 'secrets'
+        secrets_dir.mkdir()
         self.settings = replace(config(), db_path=str(self.path), autonomous_enabled=True,
             decision_rules_enabled=True, assistant=AssistantConfig(enabled=True, router_key='test'),
+            secrets=SecretPaths(secrets_dir, Path(self.temp.name) / 'secrets-audit.log'),
             telegram=replace(config().telegram, ops_chat_id=-1009876543210))
 
     def runtime(self, chat, mode='shadow', **changes):
@@ -495,8 +499,12 @@ class TopicRefHotfixTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         db_path = Path(directory.name) / 'triage.db'
+        secrets_dir = Path(directory.name) / 'secrets'
+        secrets_dir.mkdir()
         settings = replace(config('live'), db_path=db_path, decision_rules_enabled=True,
-                           autonomous_enabled=True, telegram=replace(config().telegram, ops_chat_id=self.OPS))
+                           autonomous_enabled=True,
+                           secrets=SecretPaths(secrets_dir, Path(directory.name) / 'secrets-audit.log'),
+                           telegram=replace(config().telegram, ops_chat_id=self.OPS))
         store = Store(db_path, clock=lambda: NOW)
         self.addCleanup(store.close)
         from tg_triage.decision_rules import RulesSnapshot
