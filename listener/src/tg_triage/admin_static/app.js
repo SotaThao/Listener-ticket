@@ -422,27 +422,35 @@
     return true;
   }
 
-  function effectiveChatFilter() {
-    if (filters.chat) return filters.chat;
-    const proj = activeProject();
-    if (proj && proj.id !== "all" && Array.isArray(proj.groups) && proj.groups.length === 1) {
-      return String(proj.groups[0]);
-    }
-    return "";
+  // The server names the project of every run, batch and cost. What has none belongs to the main Listener.
+  const mainProject = "Dự án hiện tại";
+  const seenProjects = new Map();
+
+  function rememberProject(row) {
+    if (row.project == null || seenProjects.has(String(row.project))) return;
+    seenProjects.set(String(row.project), row.project_name);
+    if (!switcherProjectData) rebuildProjectCatalog();
   }
 
-  function projectForChat(chatId) {
-    if (!switcherProjectData || chatId == null) return null;
-    const num = Number(chatId);
-    if (!Number.isFinite(num)) return null;
-    for (const item of switcherProjectData.projects || []) {
-      if ((item.groups || []).some(id => Number(id) === num)) return item.name;
-    }
-    if (switcherProjectData.wildcard || (switcherProjectData.legacy_groups || []).some(id => Number(id) === num)) {
-      return "Dự án hiện tại";
-    }
-    return null;
+  function matchesProject(row) {
+    if (activeProjectId === "all") return true;
+    if (activeProjectId.startsWith("chat:")) return "chat:" + row.chat_id === activeProjectId;
+    return String(row.project ?? "legacy") === activeProjectId;
   }
+
+  const projectName = row => row.project_name || (seenProjects.size || switcherProjectData ? mainProject : "");
+
+  /** The chosen project as the server knows it. Before the list of projects is loaded only a chat can be chosen. */
+  function projectQuery(query) {
+    if (activeProjectId.startsWith("chat:")) query.set("chat", activeProjectId.slice(5));
+    else if (activeProjectId !== "all") query.set("project", activeProjectId);
+    return query;
+  }
+
+  const missingNote = data => data?.missing?.length ? "Chưa đọc được dữ liệu của " + data.missing.join(", ") + "." : "";
+
+  // Each project counts its runs from 1. The address keeps the whole number, the page shows the short one.
+  const runNumber = id => "#" + id % 1_000_000_000;
 
   function rebuildProjectCatalog() {
     const next = [{
@@ -462,7 +470,7 @@
       const legacyGroups = (data.legacy_groups || []).map(Number).filter(Number.isFinite);
       next.push({
         id: "legacy",
-        name: "Dự án hiện tại",
+        name: mainProject,
         repo: data.legacy_repo || "",
         sub: join(data.legacy_repo || "Luồng mặc định",
           data.wildcard ? "Tất cả nhóm còn lại" : number(legacyGroups.length) + " nhóm"),
@@ -493,6 +501,12 @@
           searchText: normalizeSearch([item.name, item.repo, state, ...titles, ...groups.map(String)].join(" "))
         });
       }
+    } else if (seenProjects.size) {
+      // The rows on the page already say which projects there are, also while the bot is not running.
+      for (const [id, name] of [["legacy", mainProject], ...seenProjects]) {
+        next.push({ id, name, sub: "", groups: null, groupSet: null, excludeGroups: null, badge: "", tone: "",
+          searchText: normalizeSearch(name) });
+      }
     } else {
       for (const [cid, label] of knownChats) {
         next.push({
@@ -509,6 +523,7 @@
       }
     }
     projectCatalog = next;
+    const before = activeProjectId;
     if (activeProjectId.startsWith("chat:") && switcherProjectData) {
       const cid = Number(activeProjectId.slice(5));
       const matched = projectCatalog.find(item => item.id !== "all" && item.id !== "legacy" && item.groupSet?.has(cid))
@@ -517,6 +532,7 @@
     } else if (activeProjectId !== "all" && !projectCatalog.some(item => item.id === activeProjectId)) {
       activeProjectId = "all";
     }
+    if (view === "costs" && before !== activeProjectId) refreshCosts();
     updateProjectSwitcherUI();
     if (isProjectSwitcherOpen()) renderProjectSwitcherOptions();
   }
@@ -650,6 +666,7 @@
     if (!reload) return;
     if (view === "batches") applyProjectFilterToBatches(true);
     else if (view === "runs") changeFilters();
+    else if (view === "costs") refreshCosts();
     else if (view === "agents") renderAgentScope();
   }
 
@@ -660,7 +677,7 @@
   }
 
   function visibleBatchesList() {
-    return [...batches.values()].filter(batch => matchesProjectChat(batch.chat_id));
+    return [...batches.values()].filter(matchesProject);
   }
 
   function clearSelectedBatch() {
@@ -712,7 +729,7 @@
     return visible.filter(batch => {
       if (batchFilter === "look" && !batchNeedsLook(batch) || batchFilter === "ticket" && !batch.tickets?.length) return false;
       if (!words.length) return true;
-      const text = normalizeSearch([chatLabel(batch), batch.sender, batch.preview, batch.batch_id, batchOutcome(batch)[0],
+      const text = normalizeSearch([projectName(batch), chatLabel(batch), batch.sender, batch.preview, batch.batch_id, batchOutcome(batch)[0],
         ...(batch.tickets || []).map(ticket => "#" + ticket)].join(" "));
       return words.every(word => text.includes(word));
     });
@@ -771,7 +788,7 @@
       const [head, preview, foot] = button.children;
       const [tag, count, projTag] = foot.children;
       const [outcome, tone] = batchOutcome(batch);
-      const projName = projectForChat(batch.chat_id);
+      const projName = projectName(batch);
       button.setAttribute("aria-current", String(id === batchId));
       button.title = "Batch #" + id;
       setText(head.firstChild, chatLabel(batch));
@@ -859,18 +876,22 @@
   function renderBatchKpis(costSum) {
     const host = $("batch-kpis");
     if (!host) return;
-    if (!costSum || (!costSum.runs_count && !(costSum.gd2_tickets && costSum.gd2_tickets.length))) {
+    if (!costSum || !costSum.runs_count && !costSum.gd2_tickets?.length && !costSum.gd3_tickets?.length) {
       host.hidden = true;
       host.replaceChildren();
       return;
     }
     const gd2Tickets = Array.isArray(costSum.gd2_tickets) ? costSum.gd2_tickets : [];
+    const gd3Tickets = Array.isArray(costSum.gd3_tickets) ? costSum.gd3_tickets : [];
+    const agentTickets = [...new Set([...gd2Tickets, ...gd3Tickets])];
     const totalTokens = (costSum.total_tokens_in || 0) + (costSum.total_tokens_out || 0);
     const cards = [
       {
         label: "Tổng chi phí batch",
         value: formatUsd(costSum.total_cost_usd, costSum.billing_mode) || "$0",
-        sub: join(costSum.billing_label, gd2Tickets.length ? "GĐ1 + GĐ2 (" + gd2Tickets.join(", ") + ")" : "Chỉ GĐ1"),
+        sub: join(costSum.billing_label, agentTickets.length
+          ? ["GĐ1", gd2Tickets.length && "GĐ2", gd3Tickets.length && "GĐ3"].filter(Boolean).join(" + ") + " (" + agentTickets.join(", ") + ")"
+          : "Chỉ GĐ1"),
       },
       {
         label: "GĐ1 · Phân loại",
@@ -894,6 +915,12 @@
             )
           : "Không phát sinh GĐ2",
       },
+      ...(gd3Tickets.length ? [{
+        label: "GĐ3 · Sửa mã & kiểm tra",
+        value: formatUsd(costSum.gd3_cost_usd) || "$0",
+        sub: join("Ticket " + gd3Tickets.join(", "),
+          formatCompactTokens(costSum.gd3_tokens_in) + " → " + formatCompactTokens(costSum.gd3_tokens_out) + " tok"),
+      }] : []),
       {
         label: "Tổng token & Cache",
         value: formatCompactTokens(totalTokens),
@@ -1005,10 +1032,10 @@
         ? keyForDisclosure(focused.parentElement) : null;
       const { run } = round.result;
       const roleLabel = !hasMultiple
-        ? "Lượt #" + id
+        ? "Lượt " + runNumber(id)
         : isFinal
-          ? "Kết quả cuối · Lượt #" + id
-          : "Bước trung gian · Lượt #" + id;
+          ? "Kết quả cuối · Lượt " + runNumber(id)
+          : "Bước trung gian · Lượt " + runNumber(id);
       const metaText = join(time(run.created_at), run.activity_label, number(run.message_count) + " tin",
         run.model || run.provider, number(run.model_calls) + " lần gọi", duration(run.latency_ms),
         formatCostShort(run.cost_estimate));
@@ -1024,7 +1051,7 @@
           element("span", "batch-note", metaText)
         );
         const linkWrap = element("p", "batch-note");
-        const link = element("a", "", "Mở riêng lượt #" + id + " →");
+        const link = element("a", "", "Mở riêng lượt " + runNumber(id) + " →");
         link.href = "#run-" + id;
         linkWrap.append("Bước kiểm tra sơ bộ trước khi gộp hồ sơ · ", link);
         box.append(summary, linkWrap, entry);
@@ -1094,9 +1121,13 @@
     const payload = await fetchBatchJson("/api/batches", signal);
     if (signal.aborted) return;
     if (!payload) throw new Error();
+    // A project that is busy for a moment keeps what the page already shows of it.
+    const kept = [...batches.values()].filter(batch => payload.missing?.includes(batch.project_name));
     batches.clear();
-    for (const batch of payload.batches) {
+    for (const batch of [...payload.batches, ...kept].sort((a, b) =>
+      batchIsOpen(b) - batchIsOpen(a) || b.started_at - a.started_at)) {
       batches.set(batch.batch_id, batch);
+      rememberProject(batch);
       rememberChat(batch.chat_id, batch.chat_label);
     }
     const visible = visibleBatchesList();
@@ -1108,9 +1139,9 @@
     } else {
       renderBatches();
     }
-    setStatus($("batches-status"), visible.length ? ""
+    setStatus($("batches-status"), missingNote(payload) || (visible.length ? ""
       : batches.size && activeProjectId !== "all" ? "Không có batch nào thuộc dự án đang chọn."
-      : "Chưa có batch nào được ghi lại.");
+      : "Chưa có batch nào được ghi lại."));
     $("batch-empty").hidden = Boolean(visible.length || batchId !== null);
   }
 
@@ -2325,10 +2356,12 @@
       const seen = new Map();
       for (const panel of panels) {
         if (!panel.isConnected || panel.closest("[hidden]")) continue;
-        const issue = panel.dataset.gd2Issue;
+        // The same number is another ticket in another project.
+        const number = panel.dataset.gd2Issue;
+        const issue = number + (panel.dataset.gd2Project ? "?project=" + panel.dataset.gd2Project : "");
         if (!seen.has(issue)) {
           try {
-            const resp = await request("/api/gd2/progress/" + encodeURIComponent(issue));
+            const resp = await request("/api/gd2/progress/" + issue);
             if (resp && resp.ok) {
               const payload = await resp.json();
               seen.set(issue, payload.progress || null);
@@ -2338,7 +2371,7 @@
         if (seen.has(issue)) {
           const prog = seen.get(issue);
           panel.dataset.gd2Active = String(!prog || gd2ActiveStatuses.has(prog.status));
-          paintGd2Panel(panel, prog, Number(issue), panel.dataset.gd2Url || null);
+          paintGd2Panel(panel, prog, Number(number), panel.dataset.gd2Url || null);
         }
       }
       scheduleGd2Poll();
@@ -2357,6 +2390,7 @@
       || (/^https?:\/\//.test(String(run.ticket_ref || "")) ? run.ticket_ref : null);
     if (issueNum != null) {
       panel.dataset.gd2Issue = String(issueNum);
+      if (run.project != null) panel.dataset.gd2Project = String(run.project);
       panel.dataset.gd2Active = String(!run.gd2_progress || gd2ActiveStatuses.has(run.gd2_progress.status));
       if (ticketUrl) panel.dataset.gd2Url = ticketUrl;
     }
@@ -2399,7 +2433,7 @@
       ? keyForDisclosure(focused.parentElement) : null;
     $("run-badge").replaceChildren(badge(run));
     const when = element("li");
-    when.append(element("b", "", time(run.created_at)), " · " + chatLabel(run));
+    when.append(element("b", "", time(run.created_at)), " · " + join(chatLabel(run), projectName(run)));
     const calls = element("li");
     calls.append(number(run.model_calls) + " lần gọi");
     if (duration(run.latency_ms)) calls.append(" · ", element("b", "", duration(run.latency_ms)));
@@ -2454,7 +2488,7 @@
     return stateMatches
       && (!filters.model || String(run.model ?? "").toLowerCase().includes(filters.model.toLowerCase()))
       && (!filters.chat || String(run.chat_id) === filters.chat)
-      && matchesProjectChat(run.chat_id);
+      && matchesProject(run);
   }
 
   function renderList() {
@@ -2488,19 +2522,18 @@
       const when = element("time", "", time(updated));
       if (Number.isFinite(updated)) when.dateTime = new Date(updated * 1000).toISOString();
       const titleNode = element("span", "title");
-      titleNode.append("#" + id + " · " + chatLabel(run));
-      const projName = projectForChat(run.chat_id);
-      if (projName) titleNode.append(" ", element("span", "proj-tag", projName));
-      button.replaceChildren(
-        badge(run), titleNode, when,
-        element("span", "sub", join(
+      titleNode.append(runNumber(id) + " · " + chatLabel(run));
+      const projName = projectName(run);
+      const sub = element("span", "sub");
+      if (projName) sub.append(element("span", "proj-tag", projName), " ");
+      sub.append(join(
           run.activity_label || run.decided_by, number(run.round_count) + " vòng", number(run.message_count) + " tin",
           run.template, run.model || run.provider,
           run.tool_calls == null ? "" : number(run.tool_calls) + " công cụ",
           duration(run.latency_ms), formatCostShort(run.cost_estimate), run.ticket_ref, run.error_class,
           run.fallback_reason ? "fallback: " + run.fallback_reason : ""
-        ))
-      );
+        ));
+      button.replaceChildren(badge(run), titleNode, when, sub);
       if (item !== position) list.insertBefore(item, position);
       position = item.nextElementSibling;
     }
@@ -4525,7 +4558,7 @@
     selectedId = id;
     if (!refresh) {
       refreshSelection();
-      $("run-title").textContent = id === null ? "Chi tiết lượt" : "Lượt #" + id;
+      $("run-title").textContent = id === null ? "Chi tiết lượt" : "Lượt " + runNumber(id);
       $("run-badge").replaceChildren();
       detail.hidden = true;
       for (const panel of detail.querySelectorAll(".meta, .c")) panel.replaceChildren();
@@ -4553,38 +4586,19 @@
     const query = new URLSearchParams({ limit: "50" });
     if (before !== null) query.set("before", before);
     if (filters.model) query.set("model", filters.model);
-    const chatQuery = effectiveChatFilter();
-    if (chatQuery) query.set("chat", chatQuery);
-    async function fetchRuns(params) {
-      const response = await request("/api/runs?" + params);
-      if (!response) return null;
-      if (!response.ok) throw new Error();
-      return response.json();
-    }
-    if (filters.state !== "hold-errors") {
-      if (filters.state) query.set("state", filters.state);
-      return fetchRuns(query);
-    }
-    const holds = new URLSearchParams(query);
-    const errors = new URLSearchParams(query);
-    holds.set("state", "HOLD");
-    errors.set("errors", "1");
-    const pages = await Promise.all([fetchRuns(holds), fetchRuns(errors)]);
-    if (pages.some(page => page === null)) return null;
-    // Both pages start at the same cursor. The newest 50 unique rows form the union page.
-    const combined = new Map();
-    for (const page of pages) for (const run of page.runs) combined.set(run.run_id, run);
-    const sorted = [...combined.values()].sort(newestFirst);
-    const union = sorted.slice(0, 50);
-    const hasMore = sorted.length > union.length || pages.some(page => page.next_before != null);
-    return {
-      runs: union,
-      next_before: hasMore ? latestRound(union.at(-1)) : null
-    };
+    if (filters.state) query.set("state", filters.state);
+    projectQuery(query);
+    if (filters.chat) query.set("chat", filters.chat);
+    const response = await request("/api/runs?" + query);
+    if (!response) return null;
+    if (!response.ok) throw new Error();
+    return response.json();
   }
 
   const latestRound = run => run?.latest_run_id ?? run?.run_id ?? null;
-  const newestFirst = (a, b) => latestRound(b) - latestRound(a);
+  // Numbers of two projects say nothing about which run is newer.
+  const runTime = run => run?.updated_at ?? run?.created_at ?? 0;
+  const newestFirst = (a, b) => runTime(b) - runTime(a) || latestRound(b) - latestRound(a);
 
   function latestId() {
     return [...runs.values()].sort(newestFirst)[0]?.run_id ?? null;
@@ -4601,23 +4615,24 @@
       if (!page || pageRequest !== job) return;
       if (reconcile) {
         const freshIds = new Set(page.runs.map(run => run.run_id));
-        const floor = page.next_before ?? 0;
+        const last = page.next_before == null ? null : page.runs.at(-1);
         for (const [id, run] of runs) {
-          if (latestRound(run) >= floor && !freshIds.has(id) && !job.changes.has(id)) runs.delete(id);
+          if ((!last || newestFirst(run, last) <= 0) && !page.missing?.includes(run.project_name) && !freshIds.has(id) && !job.changes.has(id)) runs.delete(id);
         }
       }
       for (const run of page.runs) {
+        rememberProject(run);
         rememberChat(run.chat_id, run.chat_label);
         const updated = job.changes.get(run.run_id);
         if (!job.changes.has(run.run_id)) {
-          if (matchesProjectChat(run.chat_id)) runs.set(run.run_id, run);
+          if (matchesProject(run)) runs.set(run.run_id, run);
         } else if (updated && matchesFilters(updated)) {
           runs.set(run.run_id, updated);
         }
       }
       if (!reconcile || nextBefore === null) nextBefore = page.next_before;
       renderList();
-      setStatus($("list-status"), runs.size ? "" : "Không có lượt phù hợp.");
+      setStatus($("list-status"), missingNote(page) || (runs.size ? "" : "Không có lượt phù hợp."));
       const newest = latestId();
       if (hashId() === null && (selectedId === null || (!append && !reconcile && !runs.has(selectedId)))) {
         selectRun(newest);
@@ -4669,7 +4684,9 @@
   function applyChanges(changes) {
     let createdId = null;
     let selectedChanged = false;
+    const oldest = nextBefore === null ? null : [...runs.values()].sort(newestFirst).at(-1);
     for (const { run, created } of changes) {
+      rememberProject(run);
       rememberChat(run.chat_id, run.chat_label);
       const id = run.run_id;
       if (run.replaced_thread_id != null) {
@@ -4678,7 +4695,7 @@
         if (selectedId === run.replaced_thread_id) showRun(id);
       }
       if (matchesFilters(run)) {
-        if (created || nextBefore === null || latestRound(run) >= nextBefore || runs.has(id)) runs.set(id, run);
+        if (created || !oldest || newestFirst(run, oldest) <= 0 || runs.has(id)) runs.set(id, run);
         if (created && (createdId === null || newestFirst(run, runs.get(createdId)) < 0)) createdId = id;
       } else {
         runs.delete(id);
@@ -4786,9 +4803,11 @@
 
   function renderCosts(data) {
     costsData = data;
+    data.by_project?.forEach(rememberProject);
     const {
       summary,
       by_stage: stages = [],
+      by_project: projects = [],
       by_activity: activities = [],
       by_ticket: tickets = [],
       ticket_totals: ticketTotals = null,
@@ -4798,8 +4817,10 @@
     const periodLabel = costsDays === 0 ? "toàn bộ lịch sử" : costsDays === 1 ? "24 giờ qua" : costsDays + " ngày qua";
     setStatus($("costs-status"), join(
       "Phạm vi: " + periodLabel,
+      activeProjectId === "all" ? "mọi dự án" : activeProject()?.name,
       number(summary.total_turns) + " lượt (" + number(summary.model_turns) + " gọi model, " + number(summary.zero_token_turns) + " lọc 0 token)",
-      summary.unknown_model_turns ? number(summary.unknown_model_turns) + " lượt chưa có bảng giá" : ""
+      summary.unknown_model_turns ? number(summary.unknown_model_turns) + " lượt chưa có bảng giá" : "",
+      missingNote(data)
     ));
 
     const kpis = [
@@ -4828,13 +4849,36 @@
       {
         label: "Chi phí TB / lượt gọi model",
         value: formatUsd(summary.avg_cost_per_model_turn) || "$0",
-        sub: number(summary.model_turns) + " lượt gọi trợ lý / QA",
+        sub: number(summary.model_turns) + " lượt gọi model",
       },
     ];
     $("costs-kpis").replaceChildren(...kpis.map(k => {
       const card = element("article", "cost-kpi");
       card.append(element("span", "cost-kpi-label", k.label), element("strong", "cost-kpi-value", k.value), element("small", "batch-note", k.sub));
       return card;
+    }));
+
+    const cost = (turns, usd) => turns || usd ? formatUsd(usd) || "$0" : "—";
+    $("costs-project-card").hidden = projects.length < 2;
+    $("costs-project-rows").replaceChildren(...projects.map(row => {
+      const tr = element("tr");
+      const nameCell = element("td");
+      const choose = element("button", "text-button", row.project_name);
+      choose.type = "button";
+      choose.title = "Chỉ xem chi phí của " + row.project_name;
+      choose.addEventListener("click", () => {
+        selectProject(String(row.project ?? "legacy"));
+        $("costs-title").focus();
+      });
+      nameCell.append(choose);
+      if (row.repo) nameCell.append(element("div", "batch-note", row.repo));
+      const totalCell = element("td", "num-col");
+      totalCell.append(element("strong", "", formatUsd(row.cost_usd) || "$0"));
+      const share = summary.total_cost_usd > 0 ? row.cost_usd / summary.total_cost_usd * 100 : 0;
+      tr.append(nameCell, element("td", "num-col", number(row.turns) + " (" + number(row.model_turns) + " AI)"),
+        ...["gd1", "gd2", "gd3"].map(stage => element("td", "num-col", cost(0, row[stage + "_cost_usd"]))),
+        totalCell, element("td", "num-col", decimalFormat.format(share) + "%"));
+      return tr;
     }));
 
     const stageBody = $("costs-stage-rows");
@@ -4860,7 +4904,7 @@
     }));
     const footRow = element("tr", "costs-total-row");
     const footLabel = element("td");
-    footLabel.append(element("strong", "", costsStage === "all" ? "Tổng cả 2 giai đoạn (GĐ1 + GĐ2)" : "Tổng phạm vi đang lọc"));
+    footLabel.append(element("strong", "", costsStage === "all" ? "Tổng cả 3 giai đoạn" : "Tổng phạm vi đang lọc"));
     const footTurns = element("td", "num-col", number(summary.total_turns) + " (" + number(summary.model_turns) + " AI)");
     const footIn = element("td", "num-col cost-mono",
       formatCompactTokens(summary.tokens_in) + (summary.cache_hit_tokens ? " / " + formatCompactTokens(summary.cache_hit_tokens) : ""));
@@ -4921,7 +4965,7 @@
     if (!tickets.length) {
       const tr = element("tr");
       const td = element("td", "batch-note", "Chưa có lượt gắn mã ticket trong khoảng thời gian này.");
-      td.colSpan = 5;
+      td.colSpan = 6;
       tr.append(td);
       ticketBody.replaceChildren(tr);
     } else {
@@ -4937,24 +4981,23 @@
         } else {
           tCell.append(element("strong", "", row.ticket_label));
         }
+        if (projectName(row)) tCell.append(" ", element("span", "proj-tag", projectName(row)));
         const subBits = element("div", "batch-note");
         subBits.append(dateTime(row.latest_ts));
         if (row.latest_run_id != null) {
           subBits.append(" · ");
-          const runLink = element("a", "", "lượt #" + row.latest_run_id);
+          const runLink = element("a", "", "lượt " + runNumber(row.latest_run_id));
           runLink.href = "#run-" + row.latest_run_id;
           subBits.append(runLink);
         }
         tCell.append(subBits);
-        const g1Cell = element("td", "num-col",
-          row.gd1_turns ? number(row.gd1_turns) + " lượt · " + (formatUsd(row.gd1_cost_usd) || "$0") : "—");
-        const g2Cell = element("td", "num-col",
-          row.gd2_turns ? number(row.gd2_turns) + " lượt · " + (formatUsd(row.gd2_cost_usd) || "$0") : "—");
+        const stageCells = ["gd1", "gd2", "gd3"].map(stage => element("td", "num-col", row[stage + "_turns"]
+          ? number(row[stage + "_turns"]) + " lượt · " + (formatUsd(row[stage + "_cost_usd"]) || "$0") : "—"));
         const tokCell = element("td", "num-col cost-mono",
           formatCompactTokens(row.total_tokens_in) + " / " + formatCompactTokens(row.total_cache_hit_tokens) + " / " + formatCompactTokens(row.total_tokens_out));
         const sumCell = element("td", "num-col");
         sumCell.append(element("strong", "", formatUsd(row.total_cost_usd) || "$0"));
-        tr.append(tCell, g1Cell, g2Cell, tokCell, sumCell);
+        tr.append(tCell, ...stageCells, tokCell, sumCell);
         return tr;
       }));
     }
@@ -5010,12 +5053,13 @@
         const actCell = element("td");
         actCell.dataset.label = "Hoạt động";
         if (row.run_id != null) {
-          const link = element("a", "", "#" + row.run_id + " · " + row.activity_label);
+          const link = element("a", "", runNumber(row.run_id) + " · " + row.activity_label);
           link.href = "#run-" + row.run_id;
           actCell.append(link);
         } else {
           actCell.append(element("strong", "", row.activity_label));
         }
+        if (projectName(row)) actCell.append(" ", element("span", "proj-tag", projectName(row)));
         if (row.model_calls) actCell.append(element("div", "batch-note", join(number(row.model_calls) + " lần gọi", duration(row.latency_ms))));
         const modelCell = element("td");
         modelCell.dataset.label = "Model";
@@ -5050,7 +5094,7 @@
     costsRequest = controller;
     setStatus($("costs-status"), "Đang tải thống kê chi phí…");
     try {
-      const response = await request("/api/costs?days=" + encodeURIComponent(costsDays) + "&stage=" + encodeURIComponent(costsStage), {
+      const response = await request("/api/costs?" + projectQuery(new URLSearchParams({ days: costsDays, stage: costsStage })), {
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]),
       });
       if (!response || controller.signal.aborted) return;
@@ -9431,6 +9475,7 @@
     switcherProjectRequest = null;
     switcherProjectData = null;
     knownChats.clear();
+    seenProjects.clear();
     activeProjectId = "all";
     rebuildProjectCatalog();
     if ($("project-switcher")) $("project-switcher").hidden = true;

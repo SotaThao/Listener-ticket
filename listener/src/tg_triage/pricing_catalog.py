@@ -46,6 +46,9 @@ ACTIVITY_LABELS = {
     "followup_confirm": ("gd1", "GĐ1 · Xác nhận bổ sung"),
     "assistant_shadow": ("gd1", "GĐ1 · Chạy thử (Shadow)"),
     "gd2_qa": ("gd2", "GĐ2 · Tái hiện QA"),
+    "gd3_fix": ("gd3", "GĐ3 · Sửa mã"),
+    "gd3_repair": ("gd3", "GĐ3 · Sửa lỗi CI"),
+    "gd3_live": ("gd3", "GĐ3 · Kiểm website thật"),
 }
 
 BILLING_LABELS = {
@@ -60,6 +63,7 @@ BILLING_LABELS = {
 STAGE_LABELS = {
     "gd1": "GĐ1 · Phân loại & Tiếp nhận",
     "gd2": "GĐ2 · Tái hiện QA",
+    "gd3": "GĐ3 · Sửa mã & kiểm tra",
 }
 
 _GH_ISSUE_URL_RE = re.compile(r"^https?://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/(\d+)(?:[/?#].*)?$", re.I)
@@ -91,6 +95,8 @@ def activity_info(phase, stage=None):
     key = (phase or "").strip()
     if stage == "gd2" or key.startswith("gd2"):
         return "gd2", "gd2_qa", ACTIVITY_LABELS["gd2_qa"][1]
+    if stage == "gd3" and key not in ACTIVITY_LABELS:
+        return "gd3", key or "gd3", "GĐ3 · " + (key or "Khác")
     if key in ACTIVITY_LABELS:
         st, label = ACTIVITY_LABELS[key]
         return st, key, label

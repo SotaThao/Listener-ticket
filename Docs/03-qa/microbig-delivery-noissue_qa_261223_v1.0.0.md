@@ -15,8 +15,8 @@ owner: AlexChu
 - **Branch Name**: `feature/noissue_microbig-delivery`
 - **File Naming Convention**: `microbig-delivery-noissue_<type>_<yymmdd>_v<major>.<month>.<day>.md`
 - **Created Date**: 2026-12-23 17:45
-- **Last Updated**: 2026-12-25 22:30 (giờ Việt Nam)
-- **Current Version**: v1.0.31
+- **Last Updated**: 2026-12-25 23:20 (giờ Việt Nam)
+- **Current Version**: v1.0.32
 - **Author**: Claude Code (executor, harness AlexChu)
 - **Status**: Owner AlexChu duyệt bộ P0, TG-35, khung câu và mặc định giữ đối soát lúc 18:11 ngày 23/12/2026 (giờ Việt Nam). Ca sản phẩm đã chạy bằng test cô lập và trình duyệt trên máy Windows; coordinator kiểm độc lập trên Windows và máy ảo Linux; kết quả từng ca nằm trong báo cáo bằng chứng ngoài Git. P6.3 chưa được coordinator xác nhận trên bản chốt; trên máy chủ mới chạy thử một ticket, không ghi ra ngoài
 - **Nguồn đã chốt**: [Master](../00-master/microbig-delivery-noissue_master_261223_v1.0.0.md), [Product](../01-product/microbig-delivery-noissue_product_261223_v1.0.0.md), [Engineering](../02-engineering/microbig-delivery-noissue_engineering_261223_v1.0.0.md), [Design System](../01-product/design-system/select-box/microbig-delivery-noissue_product_261223_v1.0.0.md)
@@ -233,6 +233,7 @@ Test: `test_delivery_loop.py`, `test_agent_progress.py`, `test_delivery_units.py
 | AL36 | P0 | Kéo thẻ sang cột khác: thả đúng cột, thả ra ngoài, Esc, Hủy, sai mật khẩu, đúng mật khẩu, bước GĐ3, bước từ nút "⋯"; chuột và cảm ứng; 390, 1024, 1440px | Mỗi cột nói đúng việc sẽ làm; không có yêu cầu ghi nào trước khi xác nhận bằng mật khẩu; Hủy thì thẻ và tiêu điểm về chỗ cũ; không để lại lớp phủ; bấm thường vẫn mở ticket; ngón tay trượt ngay thì cuộn trang |
 | AL37 | P0 | Xếp hàng chờ: kéo, nút "⋯", Hoàn tác, hai trang cùng xếp, tệp thứ tự hỏng, thiếu phiên, sai Origin hoặc CSRF, body sai; GĐ2 và GĐ3 khi thứ tự đổi giữa lúc đang chạy, ticket mới tới | Thứ tự trên bảng bằng thứ tự Agent nhận việc; mỗi ticket chạy một lần; việc đang chạy không bị ngắt; trang chậm hơn nhận `409` và đọc lại; tệp hỏng không làm dừng Agent |
 | AL38 | P0 | Một lần nhập mật khẩu cho nhiều ticket: bước GĐ2, GĐ3, merge, dừng khẩn cấp; hết 30 phút, hết giờ lúc hộp đang mở, Khóa duyệt, đăng xuất, phiên khác, IP khác, sai CSRF; công tắc, tiếp tục và model; 390 và 1440px | Trong 30 phút không hỏi lại, vẫn có hộp xác nhận trước mỗi lần duyệt; dùng không kéo dài thời gian; hết giờ hoặc đã khóa thì hỏi lại, không ghi gì; công tắc, tiếp tục, model luôn hỏi và không mở thời gian này |
+| AL39 | P1 | Hai dự án cùng số lượt, cùng số ticket; phân trang và luồng trực tiếp qua hai CSDL, nối lại giữa chừng; nhóm được chuyển từ luồng chính; dự án chưa từng chạy, CSDL bận, danh sách dự án hỏng; phiên GĐ3 đạt, không đạt, không có token; 390 và 1440px | Mỗi lượt, batch, ticket đúng dự án, không trùng và không sót giữa các trang; tổng theo dự án bằng tổng theo giai đoạn; phần đọc được vẫn hiện và trang nêu tên dự án thiếu; token GĐ3 tính cả phiên không đạt |
 
 **Cài thật trên máy chủ** (24/12/2026 12:35, Owner yêu cầu): bản ghép từ `main`, nhánh này và mã đang chạy trên máy chủ. Trước khi cài: 4.915 test, 32 bỏ qua, 0 lỗi trong môi trường mới; diễn tập lỗi ở từng bước đều trở về như cũ (dịch vụ giả). Sau khi cài: GĐ1, Admin, vòng GĐ2 và GĐ3 của Microbig chạy, không khởi động lại bất thường; GĐ2 của Nexora không bị khởi động lại; bộ luật và gói Assistant của GĐ1 không đổi. **Lỗi tìm thấy sau khi bật**: vòng GĐ2 làm lại ticket cũ và thay kết quả trên #23; đã dừng trong 3 phút, đánh dấu 20 ticket cũ và sửa `install-microbig.sh`. Token GitHub kiểm đạt lúc 12:57, bộ chạy GĐ3 chạy mỗi phút không lỗi. Ticket mới đầu tiên #43: lượt 1 không ra kế hoạch hợp lệ khi tin bổ sung tới giữa chừng, lượt 2 đăng kết quả kèm 3 ảnh. **Thiếu sót tìm thấy**: Agent chỉ nhận ý GĐ1 tóm lại, không thấy nguyên văn và liên kết trong tin gốc, nên đã hỏi lại liên kết khách đã gửi. Đã sửa: runner 19/19 ca đạt trên Linux; đọc thử #43, #39, #24 ra đúng nguyên văn và liên kết. Chưa có: PR, CI, triển khai, phản hồi Telegram và rollback thật.
 
@@ -353,7 +354,7 @@ K2 **chưa được xác nhận**: phần executor còn TC61, TC63, TC65 dựa v
 
 - [ ] 66/66 ca TC có kết quả ghi lại (K1); P0, P1 đạt 100% (K2)
 - [ ] K3–K9 đạt
-- [ ] AG01–AG10, AL01–AL38, UI01–UI08, SEL01–SEL17, REG01–REG08 đạt; SEL18 ghi rõ nền tảng chưa thử
+- [ ] AG01–AG10, AL01–AL39, UI01–UI08, SEL01–SEL17, REG01–REG08 đạt; SEL18 ghi rõ nền tảng chưa thử
 - [ ] Review độc lập và diễn tập lùi (TC65) xong
 - [ ] Test hồi quy GĐ3 nằm trong PR; ảnh, video, log, dữ liệu để ngoài Git
 
@@ -380,6 +381,7 @@ Bảng đếm phần executor, không cộng phần coordinator:
 
 | Version | Date | Time (HH:mm) | Author | Description | Reviewed By | Status |
 |---|---|---|---|---|---|---|
+| v1.0.32 | 2026-12-25 | 23:20 | Claude Code | Thêm AL39 cho trang tổng quan của mọi dự án và chi phí GĐ3. Đã chạy trên gw-01 với dữ liệu mẫu; chưa chạy với dữ liệu thật. | @AlexChu (“Cần đồng bộ dữ liệu tính năng cho các dự án”) | Review |
 | v1.0.31 | 2026-12-25 | 22:30 | Claude Code | Thêm AL38 cho xác nhận dùng lại 30 phút. Đã chạy trên gw-01 với dữ liệu mẫu; chưa chạy với ticket thật. | @AlexChu (“tránh nhập lại liên tục cải thiện UX”) | Review |
 | v1.0.30 | 2026-12-25 | 21:00 | Claude Code | Thêm AL34 cho Bảng ticket, AL35 cho danh sách batch, AL36 và AL37 cho kéo thả. Đã chạy trên trình duyệt với dữ liệu mẫu ở gw-01; chưa chạy với ticket thật. | @AlexChu (“cải thiện các màn hình khác ưu tiên UX dễ sử dụng”) | Review |
 | v1.0.29 | 2026-12-25 | 18:45 | Claude Code | AL31 và AL33 đạt trên gw-01 với tài khoản thật. AL32: Antigravity trả lời khác dạng dự kiến, đã sửa theo câu trả lời thật; DeepSeek, Moonshot AI, OpenRouter chưa có tài khoản để thử. | @AlexChu (“commit, tạo PR, merge vào main và cài lên gw-01”) | Review |

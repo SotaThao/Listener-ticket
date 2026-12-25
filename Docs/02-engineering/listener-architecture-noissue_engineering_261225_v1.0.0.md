@@ -100,9 +100,9 @@ Mọi giai đoạn chọn được model của Codex, Claude, Antigravity hoặc
 | Nơi lưu | Nội dung | Ai ghi |
 |---|---|---|
 | `/var/lib/agentfleet/tg/triage.sqlite3` | Tin, quyết định, issue, chi phí của luồng chính | Listener |
-| `…/tg/projects/<mã>/triage.sqlite3` | Như trên, riêng từng dự án thêm vào | Listener |
+| `…/tg/projects/<mã>/triage.sqlite3` | Như trên, riêng từng dự án thêm vào. Admin đọc gộp với luồng chính | Listener |
 | `/data/agentfleet/gd2/` | Thư mục ticket: yêu cầu, ảnh gốc, bằng chứng, `RESULT.md` | Listener, các vòng GĐ2 |
-| `/var/lib/microbig-review/` | Báo cáo, quyết định của Owner, việc giao cho Agent | `microbig-review`, `microbig-gd2`, `microbig-gd3`, Admin |
+| `/var/lib/microbig-review/` | Báo cáo, quyết định của Owner, việc giao cho Agent, token GĐ2 và GĐ3 | `microbig-review`, `microbig-gd2`, `microbig-gd3`, Admin |
 | `/var/lib/microbig-delivery/` | Lệnh, quyền, CSDL giao hàng, giấy phép gửi, biên nhận | Mỗi thư mục con có một bên ghi |
 | `/etc/tg-triage/secrets/` | Key GitHub, Telegram, model | `secretd` hoặc CLI của root |
 

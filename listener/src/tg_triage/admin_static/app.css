@@ -1875,8 +1875,8 @@ main {
   text-overflow: ellipsis;
 }
 
-.row .title .proj-tag {
-  margin-inline-start: 5px;
+.row .sub .proj-tag {
+  margin-inline-end: 2px;
   vertical-align: middle;
 }
 
@@ -5543,7 +5543,7 @@ body.is-login::before {
   color: var(--accent);
 }
 .costs-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--sp-3); }
-.batch-kpis { margin-top: var(--sp-4); }
+.batch-kpis { grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); margin-top: var(--sp-4); }
 .batch-kpis[hidden] { display: none; }
 .batch-kpis .cost-kpi { padding: 13px; }
 .batch-kpis .cost-kpi-value { font-size: var(--t-xl); }
@@ -5614,6 +5614,7 @@ body.is-login::before {
 }
 .costs-card-sub { margin-left: auto; font-size: var(--t-xs); font-weight: 400; color: var(--fg-muted); }
 .costs-table .num-col { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+#costs-project-rows td { vertical-align: middle; }
 .costs-table .cost-mono { font-size: var(--t-xs); }
 .cost-pill {
   display: inline-block;
