@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { after, describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { createCodexTraceParser, isQuotaError, quotaReset, splitModel } from '../codex-agent.mjs'
+import { createCodexTraceParser, isLoginError, isQuotaError, quotaReset, splitModel } from '../codex-agent.mjs'
 import { sweepOnce } from '../gd2-runner.mjs'
 import { holdsSecret, options } from '../microbig-gd2.mjs'
 import { processJob } from '../microbig-gd3.mjs'
@@ -27,6 +27,8 @@ const call = (id, name, input) => claude('assistant', { type: 'tool_use', id, na
 const back = (tool_use_id, content, is_error) => claude('user', { type: 'tool_result', tool_use_id, content, ...(is_error === undefined ? {} : { is_error }) })
 const agy = (step_index, state, tool_name, parameters, more = {}) => ({ event: 'step_update', step_update: { step_index, state, step_type: 'tool', tool_name, tool_info: { name: tool_name, parameters, ...more } } })
 const say = (state, text_delta) => ({ event: 'step_update', step_update: { step_index: 9, state, step_type: 'agent_response', text_delta } })
+const code_ = (type, part, more = {}) => ({ type, timestamp: 1, part, ...more })
+const used = (id, tool, input, state) => code_('tool_use', { id, tool, state: { status: 'completed', input, time: { start: 1, end: 2 }, ...state } })
 const page = { url: 'https://x.test/' }
 
 describe('vendors', { concurrency: 6 }, () => {
@@ -49,6 +51,12 @@ test('every CLI shows the same steps on Admin', () => {
     agy(6, 'DONE', 'call_mcp_tool', { ServerName: 'playwright', ToolName: 'browser_navigate', Arguments: page }, { output: browser }), say('ACTIVE', 'Xo'), say('DONE', 'ng'),
     { event: 'result', result: { status: 'SUCCESS', usage: { input_tokens: 50, cache_read_tokens: 1000, output_tokens: 140 } } }]),
   { failure: '', resetAt: null, usage, steps: seen.slice(1) })
+  assert.deepEqual(steps('opencode', [code_('step_start', {}), code_('reasoning', { text: 'Xem trang trước' }), used('c0', 'shell', { command: 'cat a' }, { output: 'OK', metadata: { metadata: { exit: 0 } } }),
+    code_('step_finish', { reason: 'tool-calls', tokens: { input: 20, output: 90, reasoning: 10, cache: { read: 400 } } }),
+    used('c1', 'shell', { command: 'ls /x' }, { output: 'ls: no', metadata: { metadata: { exit: 2 } } }), used('c2', 'playwright_browser_navigate', page, { output: browser }),
+    code_('text', { text: 'Xong' }), code_('step_finish', { reason: 'stop', tokens: { input: 30, output: 40, cache: { read: 600 } } })]), { failure: '', resetAt: null, usage, steps: seen })
+  assert.deepEqual(steps('opencode', [used('c3', 'playwright_browser_click', { target: 'e9' }, { status: 'error', error: '### Error\nError: Ref e9 not found' })]).steps,
+    [['tool', 'playwright.browser_click', 'failed', '{"target":"e9"}', 'Error: Ref e9 not found']])
   const refused = steps('antigravity', [agy(8, 'ACTIVE', 'call_mcp_tool', { ServerName: 'playwright', ToolName: 'browser_click', Arguments: {} }),
     agy(8, 'ERROR', 'call_mcp_tool', { ServerName: 'playwright', ToolName: 'browser_click', Arguments: {} }, { error: { type: 'TOOL_ERROR', message: 'invalid arguments' } })])
   assert.deepEqual(refused.steps.map(s => [s[1], s[2], s[4]]), [['playwright.browser_click', 'failed', 'invalid arguments']], 'a step that failed is not still running')
@@ -60,9 +68,18 @@ test('the end of a run and its quota are told by the CLI itself', () => {
     ["You've hit your 5-hour limit · resets 8:06pm", 1798117571000])
   assert.deepEqual(end('claude', { type: 'result', subtype: 'error_during_execution', is_error: true, error: { message: '[API Error: 401 Incorrect API key provided.]' } }), ['[API Error: 401 Incorrect API key provided.]', null])
   assert.deepEqual(end('antigravity', { event: 'result', result: { status: 'ERROR', error: 'authentication failed or timed out' } }), ['authentication failed or timed out', null])
+  const wrong = (type, message, more) => ({ type: 'error', error: { type, message }, ...more }), later = Date.now() + 900000
+  assert.deepEqual(end('opencode', wrong('provider.auth', 'Your api key: ****7890 is invalid')), ['Unauthorized: Your api key: ****7890 is invalid', null])
+  assert.ok(isQuotaError(end('opencode', wrong('provider.quota', 'This request requires more credits, or fewer max_tokens.'))[0]), 'its kind says it, not its words')
+  assert.deepEqual(end('opencode', wrong('provider.rate-limit', 'Try later', { type: 'retry', attempt: 2, nextRetryAt: later })), ['Rate limit: Try later', later])
+  assert.deepEqual(end('opencode', wrong('provider.internal', 'overloaded', { type: 'retry', attempt: 7, nextRetryAt: Date.now() + 9000 })), ['', null], 'a short trouble passes by itself')
+  assert.deepEqual(end('opencode', wrong('provider.internal', 'overloaded', { type: 'retry', attempt: 8, nextRetryAt: Date.now() + 9000 })), ['overloaded', null])
   for (const words of ["You've hit your 5-hour limit · resets 8:06pm", "API Error: Request rejected (429) · This request would exceed your account's rate limit.", 'Credit balance is too low',
     'RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 5h10m26s.', 'You exceeded your current quota, please check your plan and billing details.', '402 Insufficient Balance']) assert.ok(isQuotaError(words), words)
   for (const words of ['Invalid API key · Fix external API key', 'authentication failed or timed out', 'model x is not recognized', '']) assert.ok(!isQuotaError(words), words)
+  for (const words of ['Invalid API key · Fix external API key', 'authentication failed or timed out', 'Unauthorized: Your api key: ****7890 is invalid', 'Failed to authenticate. API Error: 401 OAuth token has expired', 'Not logged in · Please run /login'])
+    assert.ok(isLoginError(words) && !isQuotaError(words), words)
+  for (const words of ['model x is not recognized', 'Credit balance is too low', 'max_tokens is 4010 too large', '', undefined]) assert.ok(!isLoginError(words), words)
   const now = new Date(2026, 11, 24, 17, 0)
   assert.deepEqual(['Resets in 5h10m26s.', 'Resets in 45s', 'resets 8:06pm'].map(words => quotaReset(words, now)), [now.getTime() + 18626000, now.getTime() + 45000, null])
   assert.deepEqual(['claude:claude-opus-5-6', 'gpt-6.3-astra', undefined].map(splitModel).map(m => [m.provider, m.model]), [['claude', 'claude-opus-5-6'], ['codex', 'gpt-6.3-astra'], ['codex', undefined]])
@@ -71,11 +88,14 @@ test('the end of a run and its quota are told by the CLI itself', () => {
 test('every description we ship can be loaded and chosen', () => {
   const folder = join(dirname(fileURLToPath(import.meta.url)), '..', 'vendors')
   assert.deepEqual(readdirSync(folder).sort(), ['antigravity.json', 'claude.json'])
-  for (const file of readdirSync(folder)) {
-    const { version, download, checksum, login, command, output, list, trial, models = {} } = JSON.parse(readFileSync(join(folder, file), 'utf8'))
+  const others = JSON.parse(readFileSync(join(folder, '../providers.json'), 'utf8')), ids = Object.keys(others.providers)
+  assert.ok(ids.length > 200 && ids.includes('deepseek') && ids.every(id => /^[a-z][a-z0-9-]{0,30}$/.test(id) && !['codex', 'claude', 'antigravity'].includes(id)))
+  for (const [label, key] of Object.values(others.providers)) assert.ok(label && label.length < 60 && !/[<>\n]/.test(label) && /^[A-Z][A-Z0-9_]{3,60}$/.test(key), label)
+  for (const [file, description] of [['providers.json', { ...others.description, login: { keys: {} } }], ...readdirSync(folder).map(name => [name, JSON.parse(readFileSync(join(folder, name), 'utf8'))])]) {
+    const { version, download, checksum, login, command, output, list, catalog, models = {} } = description
     assert.ok(download.startsWith('https://') && download.includes(version) && /^sha(256:[0-9a-f]{64}|512:[0-9a-f]{128})$/.test(checksum), file)
     assert.ok(reader(output) && command.some(part => part.includes('{model}')) && command.some(part => part.startsWith('{program}/')) && (login.keys || login.command), file)
-    assert.ok(list?.[0].startsWith('{program}/') || models[trial], file)
+    assert.ok(list?.some(part => part.startsWith('{program}/')) || catalog?.startsWith('https://') || Object.keys(models).length, file)
     for (const [model, efforts] of Object.entries(models)) assert.ok(/^[A-Za-z0-9._-]{1,90}$/.test(model) && efforts.length && efforts.every(e => ['low', 'medium', 'high'].includes(e)), model)
   }
 })
@@ -110,6 +130,10 @@ using('a vendor is called the way its description says, always inside the sandbo
   assert.ok(asked.hỏi.startsWith('Sửa "ảnh" {này}\n') && asked.hỏi.includes(join('context', 'telegram', '01.png')) && asked.ở === f.root, 'the words stay as they are and the pictures are named')
   assert.equal(readFileSync(join(f.root, 'model.txt'), 'utf8'), 'lon-1 low\n')
   assert.ok(!args.join().includes('khoa-rieng'), 'a key is never an argument')
+  // A model with no efforts of its own refuses one.
+  load('muc', 'echo "$1" >> muc.txt', { command: ['{program}/cli', '{provider}/{model}{variant}'], models: { 'a/b:c': [], d: ['low'] }, output: 'text' })
+  for (const model of ['muc:a/b:c', 'muc:d']) await runAgent({ ticketDir: f.root, prompt: 'x', model, effort: 'low', codexBin: sandbox(f) })
+  assert.equal(readFileSync(join(f.root, 'muc.txt'), 'utf8'), 'muc/a/b:c\nmuc/d#low\n')
   const old = process.env.GD2_CODEX_BIN
   delete process.env.GD2_CODEX_BIN
   try { await assert.rejects(runAgent({ ticketDir: f.root, prompt: 'x', model: 'mau:m', effort: 'low' }), /no_sandbox/) } finally { if (old) process.env.GD2_CODEX_BIN = old }
@@ -125,6 +149,10 @@ using('what went wrong is said in the words of the vendor', async f => {
   assert.deepEqual(await run('im', 'exit 3', { output: 'text' }), ['im_exit_3', 'im_exit_3', false, 'im'])
   assert.deepEqual(await run('loi', line({ type: 'result', is_error: true, result: 'Invalid API key' })), ['Loi: Invalid API key', 'Loi: Invalid API key', false, 'loi'], 'also when it leaves with 0')
   assert.deepEqual(await run('het', line({ type: 'result', is_error: true, result: "You've hit your weekly limit" })), ['rate_limited', undefined, true, 'het'])
+  const later = Date.now() + 900000, start = Date.now()
+  assert.deepEqual(await run('cho-lau', `${line({ type: 'retry', attempt: 2, nextRetryAt: later, error: { type: 'provider.rate-limit', message: 'Rate limit reached' } })}; exec sleep 30`, { output: 'opencode' }),
+    ['rate_limited', undefined, true, 'cho-lau'])
+  assert.ok(Date.now() - start < 15000, 'a CLI that would only wait is stopped')
   assert.deepEqual(await run('trang', `${line(call('t', 'Bash', { command: 'curl' }))}; ${line(back('t', 'HTTP 429 quota exceeded', true))}; exit 1`), ['trang_exit_1', 'trang_exit_1', false, 'trang'], 'a page may print the same words')
 })
 

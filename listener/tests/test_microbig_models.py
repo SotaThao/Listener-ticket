@@ -100,6 +100,28 @@ class CatalogTests(unittest.TestCase):
         models.export_catalog()
         self.assertEqual(models.catalog()[0], {"claude:claude-opus-5-6": ["low"]})
 
+    def test_a_router_brings_hundreds_of_models(self):
+        self.cache.write_text(json.dumps(dict(models=[dict(slug="gpt-6.3-astra", visibility="list", supported_reasoning_levels=[dict(effort="high")])])))
+        many = {f"maker-{n}/model-{n}:free": ["low", "high"] for n in range(400)}
+        self.vendor("openrouter", dict(models={"~google/gemini-latest": [], "x-ai/grok@4": ["high"], "a/../b c": ["low"], **many}))
+        models.export_catalog()
+        options, _ = models.catalog()
+        # No efforts of its own: Admin shows one, the CLI is not given any.
+        self.assertEqual(options["openrouter:~google/gemini-latest"], ["medium"])
+        self.assertEqual(options["openrouter:x-ai/grok@4"], ["high"])
+        self.assertEqual(len(options), 403)
+        choice = dict(model="openrouter:maker-7/model-7:free", effort="low")
+        pair = dict(analysis=choice, execution=dict(model="gpt-6.3-astra", effort="high"))
+        self.assertEqual(models.validate(pair, options), pair)
+        for bad in ("maker-7/model-7", "Openrouter:x", "openrouter:", "openrouter:a b", "openrouter:" + "x" * 91, "openrouter:x\n"):
+            with self.subTest(bad), self.assertRaises(ValueError):
+                models.validate(dict(pair, analysis=dict(model=bad, effort="low")))
+        # Too many vendors never hide the models of Codex.
+        with patch.object(models, "MOST", 5):
+            models.export_catalog()
+            self.assertEqual(list(models.catalog()[0])[0], "gpt-6.3-astra")
+            self.assertEqual(len(models.catalog()[0]), 5)
+
 
 class ModelTests(unittest.TestCase):
     def setUp(self):

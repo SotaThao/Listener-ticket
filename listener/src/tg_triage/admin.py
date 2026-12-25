@@ -28,7 +28,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import microbig_models
-from . import classification_log, codex_accounts, pricing_catalog, secret_ipc, workflow_models as workflows
+from . import classification_log, codex_accounts, pricing_catalog, secret_ipc, vendor_connect, workflow_models as workflows
 from .assistant_contract import PHASE_DECIDE
 from .codex_app_relay import EFFORT_VALUES
 from .codex_model import CLEAR_BACKUP, CODEX_MODEL_NAME, MODEL_CHECK_FAILURES, format_route, parse_route
@@ -2138,7 +2138,7 @@ def _agent_reports(directory, path):
 class AdminServer(ThreadingHTTPServer):
     def __init__(self, address, db_path, password_hash_file, *, session_hours=12, clock=time.time,
                  secrets_store=None, required_secrets=frozenset(), telegram_session_path="",
-                 secret_client=secret_ipc.request, delivery=None):
+                 secret_client=secret_ipc.request, vendor_client=vendor_connect.request, delivery=None):
         host = ipaddress.IPv4Address(address[0])
         if not (host.is_loopback or host in ipaddress.IPv4Network("100.64.0.0/10")):
             raise ConfigError("admin.bind: expected a loopback or Tailscale IPv4 address and port")
@@ -2149,6 +2149,7 @@ class AdminServer(ThreadingHTTPServer):
         self.required_secrets = required_secrets
         self.telegram_session_path = telegram_session_path
         self.secret_client = secret_client
+        self.vendor_client = vendor_client
         self.secret_posts = threading.BoundedSemaphore(2)
         self.project_posts = threading.BoundedSemaphore(2)
         self.delivery = delivery
@@ -2259,6 +2260,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._agent_decision(int(match[1]))
         elif self.path == "/api/agent-reports/models":
             self._agent_decision(None)
+        elif self.path == "/api/agent-reports/vendors":
+            self._vendor_change()
         elif self.path == "/api/delivery/commands":
             self._delivery_command()
         elif path.startswith(SECRET_PREFIX):
@@ -2266,19 +2269,26 @@ class _Handler(BaseHTTPRequestHandler):
         elif not path.startswith("/api/") or self._authorized():
             self._json(404, {"error": "not_found"})
 
-    def _agent_decision(self, number):
-        self.close_connection = True
+    def _change_allowed(self):
+        """The session and actor of a change sent by this page itself. Answers alone when it is not."""
         sid = self._sid()
         context = self.server.sessions.context(sid)
         if context is None:
             self._json(401, {"error": "unauthorized"})
-            return
+            return None, None
         csrf, actor = context
         tokens = self.headers.get_all("X-CSRF-Token", [])
         if (self.headers.get_all("Origin", []) != ["http://" + self.headers["Host"].lower()]
                 or len(tokens) != 1 or not _REPORT_ID.fullmatch(tokens[0])
                 or not hmac.compare_digest(tokens[0], csrf)):
             self._json(403, {"error": "csrf"})
+            return None, None
+        return sid, actor
+
+    def _agent_decision(self, number):
+        self.close_connection = True
+        sid, actor = self._change_allowed()
+        if sid is None:
             return
         if not self.server.project_posts.acquire(blocking=False):
             self._json(429, {"error": "busy"}, retry_after=1)
@@ -2347,20 +2357,51 @@ class _Handler(BaseHTTPRequestHandler):
         finally:
             self.server.project_posts.release()
 
+    def _vendor_change(self):
+        """Connecting and removing a vendor need the password again. Answers to its sign-in belong to that one run."""
+        self.close_connection = True
+        sid, actor = self._change_allowed()
+        if sid is None:
+            return
+        if not self.server.project_posts.acquire(blocking=False):
+            self._json(429, {"error": "busy"}, retry_after=1)
+            return
+        try:
+            args = self._read_secret_body(16384)
+            if args is None:
+                return
+            action = args.pop("action", None)
+            if action in ("connect", "remove"):
+                password = args.pop("confirm_password", None)
+                if not isinstance(password, str) or not 0 < len(password.encode()) <= MAX_CONFIRM_BYTES:
+                    raise ValueError()
+                correct, retry = self.server.sessions.reauthenticate(password.encode(), self.client_address[0])
+                del password
+                if not self.server.sessions.valid(sid):
+                    self._json(401, {"error": "unauthorized"})
+                    return
+                if retry:
+                    self._json(429, {"error": "locked", "retry_after": retry}, retry_after=retry)
+                    return
+                if not correct:
+                    self._json(401, {"error": "reauth_failed"})
+                    return
+                args["actor"] = actor
+            elif action not in ("answer", "cancel"):
+                raise ValueError()
+            self._json(202, self.server.vendor_client(action, args))
+        except (secret_ipc.RemoteError, ValueError, TypeError) as error:
+            code = getattr(error, "code", "bad_request")
+            self._json({"bad_request": 400, "bad_format": 400, "helper_unavailable": 503, "helper_incompatible": 503}
+                       .get(code, 409), {"error": code})
+        finally:
+            self.server.project_posts.release()
+
     def _delivery_command(self):
         """Same order of checks as an Agent decision; the body never carries the authority."""
         self.close_connection = True
-        sid = self._sid()
-        context = self.server.sessions.context(sid)
-        if context is None:
-            self._json(401, {"error": "unauthorized"})
-            return
-        csrf, actor = context
-        tokens = self.headers.get_all("X-CSRF-Token", [])
-        if (self.headers.get_all("Origin", []) != ["http://" + self.headers["Host"].lower()]
-                or len(tokens) != 1 or not _REPORT_ID.fullmatch(tokens[0])
-                or not hmac.compare_digest(tokens[0], csrf)):
-            self._json(403, {"error": "csrf"})
+        sid, actor = self._change_allowed()
+        if sid is None:
             return
         if not self.server.delivery_posts.acquire(blocking=False):
             self._json(429, {"error": "busy"}, retry_after=1)
@@ -2759,6 +2800,20 @@ class _Handler(BaseHTTPRequestHandler):
                 self._unavailable()
             else:
                 self._json(200, dict(result, configured=True, csrf_token=context[0]))
+            return
+        if self.path == "/api/agent-reports/vendors":
+            context = self.server.sessions.context(self._sid())
+            if context is None:
+                self._json(401, {"error": "unauthorized"})
+            elif not _models_enabled(_REPORTS) or not vendor_connect.SOCKET.exists():
+                self._json(200, {"configured": False})
+            else:
+                try:
+                    result = self.server.vendor_client("status", {})
+                except secret_ipc.RemoteError:
+                    self._unavailable()
+                else:
+                    self._json(200, dict(result, configured=True, csrf_token=context[0]))
             return
         if path == "/api/agent-reports" or path.startswith("/api/agent-reports/"):
             try:

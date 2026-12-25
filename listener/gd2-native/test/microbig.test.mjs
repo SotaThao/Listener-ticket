@@ -183,6 +183,16 @@ using('a model check uses each model once and wants a real command', async f => 
   const second = async o => { if (o.model === 'm1') await works(o) }
   assert.deepEqual([(await processProbe(spec, f.cfg, { agent: second })).code], ['result'])
   assert.equal((await processProbe(spec, f.cfg, { agent: async () => { throw new Error('codex_exit_1') } })).code, 'codex_exit_1')
+  // A vendor is saved without a trial, so this is where its browser and pictures are tried, and it says what is missing.
+  const other = { ...spec, choices: [{ model: 'claude:claude-opus-5-6', effort: 'low' }] }
+  const picture = async o => { await works(o); place(o.ticketDir, { 'evidence/page.png': 'x'.repeat(2000) }) }
+  const say = async agent => { const { state, code, model, reason } = await processProbe(other, f.cfg, { agent }); return [state, code, model, reason] }
+  const fails = fields => async () => { throw Object.assign(new Error('x'), fields) }
+  assert.deepEqual(await say(picture), ['done', '', undefined, ''])
+  for (const [agent, code] of [[works, 'picture'], [async () => {}, 'result'], [fails({ quota: true }), 'quota'], [fails({ message: 'claude_timeout' }), 'timeout'],
+    [fails({ reason: 'Claude: Invalid API key · Fix external API key' }), 'login'], [fails({ reason: 'Claude: model not found' }), 'x']]) {
+    assert.deepEqual(await say(agent), ['failed', code, 'claude:claude-opus-5-6', ''])
+  }
   // It has its own queue, so a long fix does not hold it up.
   writeFileSync(join(f.cfg.jobs, spec.id + '.json'), JSON.stringify(spec))
   assert.equal(await sweepJobs(f.cfg, { agent: works }, kind => kind !== 'probe'), 0)

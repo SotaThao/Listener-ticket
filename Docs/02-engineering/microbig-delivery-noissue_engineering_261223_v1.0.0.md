@@ -16,7 +16,7 @@ owner: AlexChu
 - **File Naming Convention**: `microbig-delivery-noissue_<type>_<yymmdd>_v<major>.<month>.<day>.md`
 - **Created Date**: 2026-12-23 17:43
 - **Last Updated**: 2026-12-24 13:32 (giờ Việt Nam)
-- **Current Version**: v1.0.21
+- **Current Version**: v1.0.22
 - **Author**: Claude Code (executor, harness AlexChu)
 - **Status**: Owner AlexChu duyệt bộ P0, TG-35, khung câu và mặc định giữ đối soát lúc 18:11 ngày 23/12/2026 (giờ Việt Nam). Mã đã viết theo tài liệu, chờ kiểm độc lập P6.3; đã cài trên máy chủ ngày 24/12/2026, cổng ghi GitHub mở từ 24/12/2026 12:57, cổng merge đóng
 - **Mã nền**: `0a379aa3349ae90808e45d4f8d35c3171759a012`
@@ -665,7 +665,7 @@ Agent không giữ token GitHub, không gọi GitHub để ghi và không gửi 
 
 ### 6.10 Vòng Agent của GĐ2 và GĐ3 (Microbig)
 
-**Dùng lại.** `listener/gd2-native/` là runner GĐ2 đang chạy cho Nexora (`gd2-runner.mjs`, `codex-agent.mjs`, `mcp-client.mjs`, `publish.mjs`), thêm vài tham số tùy chọn; không truyền thì hành vi như cũ. Phần riêng của Microbig là bốn tệp `microbig-*`, ba tệp vai trò `MICROBIG-GD2.md`, `MICROBIG-GD3.md`, `MICROBIG-LIVE.md`, cùng `vendor-agent.mjs` và `add-vendor.sh` cho vendor khác Codex. Mỗi việc là một phiên CLI có trình duyệt Playwright: `codex exec`, hoặc CLI của vendor Owner chọn; hệ thống không xen vào giữa phiên.
+**Dùng lại.** `listener/gd2-native/` là runner GĐ2 đang chạy cho Nexora (`gd2-runner.mjs`, `codex-agent.mjs`, `mcp-client.mjs`, `publish.mjs`), thêm vài tham số tùy chọn; không truyền thì hành vi như cũ. Phần riêng của Microbig là bốn tệp `microbig-*`, ba tệp vai trò `MICROBIG-GD2.md`, `MICROBIG-GD3.md`, `MICROBIG-LIVE.md`, cùng `vendor-agent.mjs`, `add-vendor.sh` và `providers.json` cho vendor khác Codex. Mỗi việc là một phiên CLI có trình duyệt Playwright: `codex exec`, hoặc CLI của vendor Owner chọn; hệ thống không xen vào giữa phiên.
 
 **Công tắc.** Thư mục `/var/lib/microbig-review/jobs`, chỉ `enable` tạo. Không có thư mục thì `review.py` dừng ngay, không đọc GitHub và không đổi báo cáo. Báo cáo do bản cũ để lại: `new`, `waiting-gd2`, `retry`, `running`, `waiting-model` được lập đề xuất lại từ GĐ2; `executing` không có tên việc thành `interrupted`; các trạng thái khác giữ nguyên.
 
@@ -709,28 +709,45 @@ Agent không giữ token GitHub, không gọi GitHub để ghi và không gửi 
 
 **Nguyên văn tin gốc.** `context/request.md` chỉ là bản GĐ1 tóm lại. Trước mỗi lượt, GĐ2 đọc issue và ghi `context/messages.md`: phần “Tin gốc” cùng các bổ sung do chính tài khoản tạo issue ghi, khôi phục liên kết như người gửi viết, tối đa 40.000 ký tự. Bình luận của người khác không được lấy. Đọc lỗi thì lượt đó hỏng và được thử lại, không chạy thiếu dữ liệu. GĐ3 dùng lại đúng tệp của GĐ2 nên không thấy tin đến sau lúc duyệt. Liên kết không mở được thì Agent nêu rõ cần cấp quyền.
 
-**Vendor khác Codex.** Mỗi vendor là một thư mục `/data/agent-vendors/<tên>` gồm `vendor.json` (mô tả), `program/` (CLI) và `login/` (khóa hoặc tệp đăng nhập, chỉ tài khoản dịch vụ đọc được). `vendor-agent.mjs` gọi CLI theo mô tả, luôn trong hộp cát, rồi đổi sự kiện của nó sang dạng của Codex. Nhờ vậy GĐ2, GĐ3, tiến trình, chờ hạn mức và kiểm tra model dùng chung một đường. `microbig_models.py` đọc thư mục này theo lịch; trong cấu hình, model của vendor có dạng `vendor:model`, Admin hiện “Claude · claude-opus-5-6”.
+**Vendor khác Codex.** Mỗi vendor là một thư mục `/data/agent-vendors/<tên>` gồm `vendor.json` (mô tả), `program/` (CLI) và `login/` (khóa hoặc tệp đăng nhập, chỉ tài khoản dịch vụ đọc được). `vendor-agent.mjs` gọi CLI theo mô tả, luôn trong hộp cát, rồi đổi sự kiện của nó sang dạng của Codex. Nhờ vậy GĐ2, GĐ3, tiến trình, chờ hạn mức và kiểm tra model dùng chung một đường. `microbig_models.py` đọc thư mục này theo lịch; trong cấu hình, model của vendor có dạng `vendor:model`, Admin xếp theo từng vendor.
 
-Nạp trên máy chủ bằng `sudo`, trong một cửa sổ terminal:
+**Kết nối trên Admin.** Thẻ **Kết nối vendor** làm theo luồng kết nối của Orca: mở trang của hãng, dán mã, xong là dùng được.
+
+| Vendor | Owner làm gì | Thứ được giữ trên máy chủ |
+|---|---|---|
+| Codex | Nhập mã thiết bị ở thẻ **Tài khoản Codex** | Như trước |
+| Antigravity | Đăng nhập trang Google, dán mã; có nhiều gói thì chọn một gói | Hai tệp token của CLI |
+| Claude | Đăng nhập trang claude.ai, dán mã; hoặc dán khóa | Khóa dài hạn do `setup-token` cấp, hoặc khóa API |
+| 280 nhà cung cấp khác | Chọn trong danh sách, dán một khóa API | Khóa API; OpenCode gọi model |
+
+Admin không có Internet và không được cài chương trình, nên `vendor_connect.py` làm thay. systemd khởi động nó bằng root khi Admin gọi `/run/microbig-vendors/vendors.sock` (`microbig-vendors.socket`, `microbig-vendors.service`). Nó chỉ nhận yêu cầu từ dịch vụ Admin và tự thoát sau 60 giây không có việc. Nó chạy `add-vendor.sh`, đọc đường dẫn và câu hỏi CLI in ra, rồi chuyển câu trả lời của Owner vào CLI. Mỗi lúc chỉ một lượt; tải lại trang vẫn thấy bước đang dở. Lượt dừng khi CLI không đưa ra đường dẫn sau 60 giây, hoặc Owner chưa đăng nhập xong sau 10 phút.
+
+Đường dẫn, mã và khóa không vào nhật ký. Admin chỉ nhận đường dẫn tới đúng tên miền `login.host` và tài khoản đã che. Lời báo lỗi của CLI chỉ nằm trong nhật ký, đã lọc khóa và tài khoản; trang hiện câu do hệ thống viết.
+
+`add-vendor.sh` có hai bước: tải chương trình và đối chiếu mã kiểm (gói npm thì cài trong hộp cát), rồi đăng nhập và lấy danh sách model. Đủ cả hai thì thư mục mới vào chỗ và Admin hiện model ngay, không có lượt chạy thử. Hỏng hoặc hủy thì vendor đang dùng giữ nguyên. Vendor đang xử lý ticket thì script không chạy. Owner thử bằng **Kiểm tra khả dụng**: với vendor khác Codex, Agent phải chạy một lệnh và chụp một trang Microbig. Khi hỏng, `model-check.json` chỉ ghi model và một trong các mã `quota`, `login`, `timeout`, `result`, `picture`.
+
+Mỗi lượt Agent nhận một bản sao riêng của đăng nhập và bỏ những gì CLI ghi thêm. Vì vậy chỉ dùng được đăng nhập không tự đổi sau mỗi lần dùng: khóa API, khóa `setup-token`, refresh token của Google.
+
+Root cũng chạy được script trong terminal:
 
 | Lệnh | Việc |
 |---|---|
-| `add-vendor.sh claude` | Nạp hoặc cập nhật vendor có sẵn mô tả trong `vendors/` (hiện có `claude`, `antigravity`) |
-| `add-vendor.sh TÊN MÔ_TẢ.json [THƯ_MỤC]` | Nạp vendor bất kỳ từ mô tả tự viết; thêm thư mục khi chương trình không tải về được |
-| `add-vendor.sh remove TÊN` | Gỡ vendor; từ chối khi Admin còn chọn model của vendor đó |
+| `add-vendor.sh TÊN` | Như Admin, với vendor có mô tả trong `vendors/` hoặc nhà cung cấp có trong `providers.json` |
+| `add-vendor.sh TÊN MÔ_TẢ.json [THƯ_MỤC]` | CLI bất kỳ, từ mô tả tự viết; thêm thư mục khi chương trình không tải về được. Sau đó vendor có hàng riêng trên Admin |
+| `add-vendor.sh remove TÊN` | Gỡ; từ chối khi Admin còn chọn model của vendor đó |
 
-Script tải chương trình và đối chiếu mã kiểm (gói npm thì cài trong hộp cát), hỏi khóa hoặc mở bước đăng nhập, rồi chạy thử một lượt thật dưới đúng giới hạn của dịch vụ: một lệnh ghi tệp và một ảnh chụp trang Microbig. Chỉ khi đạt thì thư mục mới vào chỗ và Admin mới hiện model. Hỏng ở bước nào thì vendor đang dùng giữ nguyên. Vendor đang xử lý ticket thì script không chạy.
+Mã thoát 10 nghĩa là dòng cuối dành cho người dùng, Admin hiện nguyên dòng đó.
 
 | Trường của `vendor.json` | Ý nghĩa |
 |---|---|
+| `label` | Tên hiện trên Admin; bỏ trống thì lấy tên thư mục, viết hoa chữ đầu |
 | `npm`, hoặc `download` và `checksum` | Nguồn chương trình: gói npm kèm phiên bản, hoặc liên kết https kèm `sha256:…` hay `sha512:…` |
-| `login` | `keys`: biến môi trường nhận khóa và phần đầu của khóa. Hoặc `command`: lệnh đăng nhập, và `keep`: các tệp cần giữ. `hint`: câu hướng dẫn |
-| `command`, `stdin`, `files` | Cách gọi CLI, nội dung đưa vào, tệp cấu hình đặt trong thư mục home của phiên. Chỗ thay: `{program}`, `{model}`, `{effort}`, `{prompt}`, `{work}`, `{mcp}`, `{servers}` |
-| `output` | `claude` (Claude Code, Qwen Code), `antigravity`, `codex`, hoặc `text` cho CLI khác. Với `text`, Admin chỉ thấy đang chạy và kết quả, không thấy từng bước |
-| `models`, hoặc `list` | Model kèm mức `low`, `medium`, `high`; hoặc lệnh hỏi CLI danh sách model của tài khoản |
-| `trial` | Model dùng khi chạy thử; bỏ trống thì lấy model đầu tiên |
+| `login` | `keys`: biến môi trường nhận khóa và phần đầu của khóa. Hoặc `command`: lệnh đăng nhập, kèm `host` (tên miền của trang đăng nhập), `terminal` (CLI cần màn hình terminal), và `keep` (mọi tệp CLI cần để nhận ra đăng nhập, kể cả tệp rỗng) hoặc `token` (biến môi trường và mẫu của khóa CLI in ra). `hint`: câu hướng dẫn |
+| `command`, `stdin`, `files` | Cách gọi CLI, nội dung đưa vào, tệp cấu hình đặt trong thư mục home của phiên. Chỗ thay: `{program}`, `{provider}`, `{model}`, `{effort}`, `{variant}` (`#medium`, rỗng khi model không có mức), `{prompt}`, `{work}`; máy chủ MCP theo dạng `{mcp}`, `{servers}` hoặc `{local}` (OpenCode) |
+| `output` | `claude` (Claude Code, Qwen Code), `antigravity`, `opencode`, `codex`, hoặc `text` cho CLI khác. Với `text`, Admin chỉ thấy đang chạy và kết quả, không thấy từng bước |
+| `models`, `list` hoặc `catalog` | Model kèm mức `low`, `medium`, `high`, để trống khi model không có mức; lệnh hỏi CLI danh sách model của tài khoản; hoặc danh mục công khai theo dạng của OpenCode, chỉ lấy model gọi được công cụ và xem được ảnh |
 
-Ví dụ một nhà cung cấp chuẩn OpenAI, chạy qua Qwen Code:
+Ví dụ một địa chỉ chuẩn OpenAI không có trong danh sách, chạy qua Qwen Code:
 
 ```json
 {
@@ -744,7 +761,22 @@ Ví dụ một nhà cung cấp chuẩn OpenAI, chạy qua Qwen Code:
 }
 ```
 
-Tên model trong `models` chỉ gồm chữ, số, `.`, `_`, `-`; tên có dấu `/` thì viết thẳng trong `command`. Nên giới hạn số lần CLI tự thử lại: Qwen Code để mặc định thì sau 9 phút vẫn chưa báo hết hạn mức. Hệ thống không tự chuyển vendor; đề xuất đã lập giữ model của nó. Phần này chỉ dành cho Microbig, GĐ2 của Nexora chạy bản riêng.
+Tên model gồm chữ, số và `. _ - : / @ ~`, tối đa 90 ký tự. Nên giới hạn số lần CLI tự thử lại: Qwen Code để mặc định thì sau 9 phút vẫn chưa báo hết hạn mức. Hệ thống không tự chuyển vendor; đề xuất đã lập giữ model của nó. Phần này chỉ dành cho Microbig, GĐ2 của Nexora chạy bản riêng.
+
+`providers.json` giữ một mô tả chung cho OpenCode và danh sách `"mã": ["tên", "BIẾN_KHÓA"]`, 20 nhà cung cấp hay dùng đứng đầu. Có trong danh sách khi chỉ cần một khóa và có ít nhất một model gọi được công cụ, xem được ảnh. Anthropic đã có hàng Claude; nơi cần nhiều thông tin như Amazon Bedrock hay Azure chưa nối được bằng cách này. Khi nâng OpenCode, lập lại `providers` từ `catalog` bằng `jq -f`:
+
+```jq
+def usable: .type == "chat" and .status != "deprecated" and .capabilities.tools.supported == true
+  and any(.modalities.input[]?; startswith("image")) and any(.modalities.output[]?; . == "text");
+["openrouter", "google", "openai", "xai", "deepseek", "moonshotai", "zai", "alibaba", "minimax", "mistral", "xiaomi",
+ "groq", "cerebras", "togetherai", "fireworks-ai", "huggingface", "nvidia", "vercel", "github-copilot", "opencode"] as $first
+| [to_entries[] | .value as $p | (if .key == "google" then ["GEMINI_API_KEY"] elif .key == "zenifra" then $p.env[:1] else $p.env // [] end) as $keys
+   | select((.key | test("^[a-z][a-z0-9-]{0,30}$")) and .key != "anthropic" and ($keys | length) == 1 and any($p.models[]; usable))
+   | {key, value: [$p.name, $keys[0]]}]
+| sort_by(.key as $id | ($first | index($id)) // 999, (.value[0] | ascii_downcase)) | from_entries
+```
+
+OpenCode tự thử lại không giới hạn, nên runner dừng nó ở lần thử thứ 8 hoặc khi dịch vụ hẹn quá 2 phút, rồi báo đúng lỗi của dịch vụ.
 
 ## 7. Admin API
 
@@ -756,6 +788,8 @@ Tên model trong `models` chỉ gồm chữ, số, `.`, `_`, `-`; tên có dấu
 | `GET /api/agent-reports/{n}/progress` | `{number, state, gd2, gd3}` | Đọc tối đa 4 MB mỗi tệp, 150 bước; chỉ trả trường đã chọn, cắt độ dài, lọc bí mật. Tệp hỏng trả `null`, không làm hỏng báo cáo. `running` mà việc đã có kết quả hoặc đã hủy thì trả `failed` |
 | `GET /api/agent-reports/{n}/before.png`, `after.png`, `live.png` | Ảnh PNG | Tên việc lấy từ báo cáo và phải đúng số ticket |
 | `POST /api/agent-reports/{n}/decision` (đang có) | Thêm `delivery: bool` trong kết quả khi yêu cầu có `delivery` | Khóa tùy chọn `delivery: true` chỉ đi với `approve`, chỉ trang đã nêu phạm vi GĐ3 mới gửi. Không có khóa: như trước |
+| `GET /api/agent-reports/vendors` | `{configured, vendors, providers, job, csrf_token}` | `configured:false` khi chưa cài phần kết nối. `job` là lượt đang chạy hoặc vừa xong; trang hỏi lại 1,5 giây một lần khi lượt còn chạy |
+| `POST /api/agent-reports/vendors` | `202` và cùng nội dung | `action`: `connect` (`vendor`, `way`, `key`) và `remove` (`vendor`) cần `confirm_password`; `answer` (`job`, `turn`, `text`) và `cancel` (`job`) chỉ có tác dụng với lượt đang chạy nên không cần. Phiên, Origin và CSRF kiểm như mọi lệnh. Lỗi riêng: `400 bad_format`, `409 busy`, `job_expired`, `job_not_found`, `503 helper_unavailable` |
 | `POST /api/delivery/commands` | `202 {accepted, command_id, revocation, inflight}` (`revocation`: `confirmed`, `pending`, hoặc `null` với lệnh cấp quyền) | Body tối đa 8192 byte |
 
 Body POST đúng 5 trường: `action`, `ticket` (số hoặc `null`), `revision`, `payload`, `confirm_password`. Kiểm theo thứ tự như `_agent_decision`: phiên, Origin, CSRF, semaphore `delivery_posts` (2), đọc body, xác thực lại (dùng chung bộ đếm khóa tạm), phiên còn hiệu lực, cờ, độ mới của view, `revision`, `action` có trong `actions[]`, schema `payload`. Sau đó mới thu hồi (mục 5.3) và ghi lệnh.
@@ -990,6 +1024,7 @@ Các điểm dưới đây làm rõ hoặc khác bản thiết kế đã duyệt
 
 | Version | Date | Time (HH:mm) | Author | Description | Reviewed By | Status |
 |---|---|---|---|---|---|---|
+| v1.0.22 | 2026-12-25 | 00:30 | Claude Code | Mục 6.10: kết nối vendor trên Admin theo luồng của Orca (`vendor_connect.py`), thêm 280 nhà cung cấp qua OpenCode, bỏ lượt chạy thử khi kết nối; **Kiểm tra khả dụng** thử cả trình duyệt và nêu lý do hỏng. Mục 7: API kết nối. | @AlexChu (“thực hiện như Orca để đơn giản hóa”, “không giới hạn claude, codex, antigravity”) | Review |
 | v1.0.21 | 2026-12-24 | 19:03 | Claude Code | Mục 6.10: nạp thêm vendor Agent (Claude, Antigravity, CLI bất kỳ) cho GĐ2 và GĐ3 của Microbig; hộp cát, giới hạn và chờ hạn mức áp dụng cho mọi vendor. | @AlexChu (“từ branch này tách nhánh để tôi có thể nạp thêm vendor ví dụ như Antigravity hoặc claude hoặc bất kỳ 1 vendo nào”) | Review |
 | v1.0.20 | 2026-12-24 | 17:58 | Claude Code | Mục 6.10: GĐ2 tự chờ khi hết hạn mức Codex, không trừ lượt, chạy lại khi có hạn mức hoặc khi đổi tài khoản. | @AlexChu (“ok sửa để GĐ2 tự chờ khi hết hạn mức”) | Review |
 | v1.0.19 | 2026-12-24 | 15:17 | Claude Code | Nhận cả hai kiểu merge của GitHub; đọc lại merge khi Owner bấm Kiểm tra lại. GĐ2 có kết quả “chưa cần sửa mã” và câu trả lời có sẵn; Admin nêu rõ việc tiếp theo. | @AlexChu (“ok cài, #48 và #47 thiếu hướng để admin theo tác tiếp theo”) | Review |

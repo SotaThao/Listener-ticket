@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+from itertools import islice
 from pathlib import Path
 import re
 import secrets
@@ -20,11 +21,19 @@ VENDORS = Path("/data/agent-vendors")
 SETTINGS = "microbig-models.json"
 RESULT = "model-check.json"
 CHECK_TTL = 600
+# `vendor:model`. Routers name their models `maker/model`, which the relay of the other workflows does not take.
+VENDOR_MODEL_RE = re.compile(r"[a-z][a-z0-9-]{0,30}:[A-Za-z0-9._:/@~-]{1,90}")
+MOST = 2000  # one router alone offers hundreds
+PROBLEMS = ("quota", "login", "timeout", "result", "picture")  # what a failed check may tell Admin
 _WRITE_LOCK = threading.Lock()  # The sole writer is the threaded Admin server.
 
 
 def defaults():
     return {key: dict(model=DEFAULT[0], effort=DEFAULT[1]) for key in STAGES}
+
+
+def _valid(model):
+    return isinstance(model, str) and bool((VENDOR_MODEL_RE if ":" in model else MODEL_RE).fullmatch(model))
 
 
 def _digest(value):
@@ -94,13 +103,14 @@ def _vendor_options():
     for file in sorted(VENDORS.glob("*/vendor.json")):
         vendor = file.parent.name
         if not re.fullmatch(r"[a-z][a-z0-9-]{0,30}", vendor) or vendor == "codex":
-            continue  # `.new` holds a vendor that has not passed its trial.
+            continue  # `.new` holds a vendor that is not connected yet.
         try:
             models = list(json.loads(file.read_bytes())["models"].items())
-            found = {f"{vendor}:{model}": [v for v in EFFORT_VALUES if v in efforts] for model, efforts in models}
+            # A model without efforts of its own runs without one, whatever is chosen, see vendor-agent.mjs.
+            found = {f"{vendor}:{model}": [v for v in EFFORT_VALUES if v in (efforts if efforts != [] else ["medium"])] for model, efforts in models}
         except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
             continue  # One broken description must not hide the other vendors.
-        options.update((model, efforts) for model, efforts in found.items() if MODEL_RE.fullmatch(model) and efforts)
+        options.update((model, efforts) for model, efforts in found.items() if _valid(model) and efforts)
     return options
 
 
@@ -122,10 +132,10 @@ def _export_active():
         model = row.get("slug")
         levels = [v.get("effort") for v in row.get("supported_reasoning_levels", []) if isinstance(v, dict)]
         allowed = [effort for effort in EFFORT_VALUES if effort in levels]
-        if isinstance(model, str) and ":" not in model and MODEL_RE.fullmatch(model) and allowed:
+        if _valid(model) and ":" not in model and allowed:
             options[model] = allowed
-    options.update(vendors)
-    if not 0 < len(options) <= 64 or active_home(HOME) != home:
+    options.update(islice(vendors.items(), MOST - len(options)))
+    if not options or active_home(HOME) != home:
         raise ValueError("catalogue unavailable")
     # The version changes on a profile switch even when both accounts offer the same choices.
     _publish(CATALOG, dict(options=options, version=_digest([home.name, options]), at=int(time.time())), 0o644)
@@ -135,15 +145,15 @@ def _export_active():
 
 def catalog():
     try:
-        value = _read(CATALOG, public=True)
+        value = _read(CATALOG, public=True, limit=512 * 1024)
         if not 0 <= time.time() - value["at"] <= 240:
             return {}, ""
         options, version = value["options"], value["version"]
-        if (type(options) is not dict or not 0 < len(options) <= 64 or not isinstance(version, str)
+        if (type(options) is not dict or not 0 < len(options) <= MOST or not isinstance(version, str)
                 or len(version) != 64 or any(c not in "0123456789abcdef" for c in version)):
             return {}, ""
         for model, efforts in options.items():
-            if (not MODEL_RE.fullmatch(model) or not isinstance(efforts, list) or not efforts
+            if (not _valid(model) or not isinstance(efforts, list) or not efforts
                     or efforts != [v for v in EFFORT_VALUES if v in efforts]):
                 return {}, ""
         return options, version
@@ -156,7 +166,7 @@ def validate(pair, options=None):
         raise ValueError("invalid stages")
     for item in pair.values():
         if (type(item) is not dict or item.keys() != {"model", "effort"}
-                or not isinstance(item["model"], str) or not MODEL_RE.fullmatch(item["model"])
+                or not _valid(item["model"])
                 or item["effort"] not in EFFORT_VALUES
                 or options is not None and item["effort"] not in options.get(item["model"], ())):
             raise ValueError("invalid model selection")
@@ -197,7 +207,10 @@ def _check_status(root, job, version, now):
         state = result["state"]
     if state in ("running", "pending") and not 0 <= now - job["at"] < CHECK_TTL:
         state = "expired"
-    return dict(state=state, selected=selected, at=job["at"])
+    status = dict(state=state, selected=selected, at=job["at"])
+    if state == "failed" and result.get("problem") in PROBLEMS:
+        status.update(problem=result["problem"], model=next((v["model"] for v in selected.values() if v["model"] == result.get("model")), None))
+    return status
 
 
 def view(root):
@@ -256,7 +269,10 @@ def check_by_job(root, start, poll, stop):
             # The Owner asked for something else, or no longer waits. Do not spend quota on it.
             stop(record)
             result = dict(state="failed")
-        _publish(receipt, dict(id=record["id"], state="ok" if result["state"] == "done" else "failed"))
+        done = result["state"] == "done"
+        # Never the words of a CLI: only what this page has a sentence for.
+        known = {} if done or result.get("code") not in PROBLEMS else dict(problem=result["code"], model=result.get("model"))
+        _publish(receipt, dict(id=record["id"], state="ok" if done else "failed", **known))
     if state == "pending":
         choices = validate(job["selected"], options)
         start(dict(id=job["id"], state="running"), receipt,

@@ -1,0 +1,13 @@
+# Requests of Admin to connect another Agent CLI for Microbig. They start microbig-vendors.service.
+[Unit]
+Description=Microbig vendors: requests from Admin
+
+[Socket]
+ListenStream=/run/microbig-vendors/vendors.sock
+SocketUser=root
+# Only tg-triage-admin.service has this group. The helper also checks which service calls.
+SocketGroup=tg-triage-admin-ipc
+SocketMode=0660
+
+[Install]
+WantedBy=sockets.target

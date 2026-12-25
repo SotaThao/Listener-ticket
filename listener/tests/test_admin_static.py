@@ -159,7 +159,8 @@ window.fetch = async (path, options = {}) => {
   if (path !== "/api/agent-reports/models") return reply(404, {});
   if (options.method !== "POST") return reply(200, state);
   sent.push(JSON.parse(options.body));
-  Object.assign(state, { previous: state.selected, selected: sent[0].selected, revision: "s".repeat(64) });
+  Object.assign(state, { previous: state.selected, selected: sent[0].selected, revision: "s".repeat(64),
+    check: { state: "failed", selected: sent[0].selected, at: 1798095000, problem: "login", model: "claude:claude-opus-5-6" } });
   return reply(202, { accepted: true });
 };
 """
@@ -180,10 +181,81 @@ MODELS_FLOW = r"""
     choose("mb-analysis", "claude:claude-opus-5-6"); choose("mb-execution", "claude:claude-opus-5-6");
     $("mb-password").value = "x"; $("mb-save").click();
     await until(() => $("mb-analysis-current").textContent === "Claude · claude-opus-5-6 · high", "saved");
+    expect([...$("mb-analysis").querySelectorAll("optgroup")].map(g => g.label).join() === "Codex,Claude", "one group per vendor");
+    const told = $("mb-check-result").textContent;
+    expect(told === "Kiểm tra chưa thành công: Claude · claude-opus-5-6 đăng nhập hoặc khóa không được nhận, hãy kết nối lại.", told);
     expect(sent.length === 1 && JSON.stringify(sent[0].selected) === JSON.stringify({ analysis: one("claude:claude-opus-5-6", "high"), execution: one("claude:claude-opus-5-6", "low") }), "ids");
     expect(document.documentElement.scrollWidth <= innerWidth, "width");
     document.title = "MODELS_PASS";
   } catch (error) { document.title = "MODELS_FAIL " + error.message; }
+})();
+"""
+# Connecting a vendor the way Orca connects an account: open the link, paste the code, done. Any other provider: a key.
+VENDORS_HTTP = r"""
+const sent = [], link = "https://claude.ai/oauth/authorize?I" + "a".repeat(200);
+const vendor = (name, label, ways, connected = false) => ({ name, label, ways, connected, models: connected ? 3 : 0, prefixes: ways.includes("key") ? ["sk-ant-oat", "sk-ant-api"] : [], hint: null });
+const state = { configured: true, csrf_token: "b".repeat(64), job: null, vendors: [vendor("antigravity", "Antigravity", ["link"]), vendor("claude", "Claude", ["link", "key"])],
+  providers: [["openrouter", "OpenRouter"], ["xai", "SpaceXSI"], ...Array.from({ length: 30 }, (_, n) => ["hang-" + n, "Hãng " + n])] };
+const job = (phase, fields) => Object.assign(state, { job: { id: "1", vendor: "claude", label: "Claude", turn: 0, account: null, phase, ...fields } });
+window.fetch = async (path, options = {}) => {
+  const reply = (status, data) => new Response(JSON.stringify(data), { status });
+  if (path === "/api/me") return reply(200, {});
+  if (path !== "/api/agent-reports/vendors") return reply(404, {});
+  if (options.method !== "POST") return reply(200, state);
+  const body = JSON.parse(options.body);
+  sent.push(body);
+  if (body.confirm_password === "sai") return reply(401, { error: "reauth_failed" });
+  if (body.action === "cancel") job("cancelled");
+  else if (body.action === "answer") job("done", { turn: 1, account: "o***@example.com", message: "Đã kết nối Claude." });
+  else if (body.action === "remove") job("failed", { id: "2", message: "Agent Microbig đang dùng model của Claude." });
+  else if (body.way === "link") job("waiting", { url: link, code: null, seconds: 590 });
+  else job("starting", { vendor: body.vendor, label: "SpaceXSI", percent: 43 });
+  if (body.action === "answer") state.vendors = [state.vendors[0], vendor("claude", "Claude", ["link", "key"], true)];
+  return reply(202, state);
+};
+"""
+VENDORS_FLOW = r"""
+(async () => {
+  const until = async (check, what) => {
+    for (let i = 0; i < 200; i++) { const value = check(); if (value) return value; await new Promise(r => setTimeout(r, 25)); }
+    throw new Error("timeout " + what);
+  };
+  const expect = (value, what) => { if (!value) throw new Error(what); };
+  const $ = id => document.getElementById(id), row = name => document.querySelector(`[data-vendor="${name}"]`), seen = id => $(id).getClientRects().length > 0;
+  const press = (name, text) => [...row(name).querySelectorAll("button")].find(b => b.textContent === text).click();
+  const narrow = what => expect(document.documentElement.scrollWidth <= innerWidth, what + " " + document.documentElement.scrollWidth);
+  const confirm = password => { $("vendors-password").value = password; $("vendors-submit").click(); };
+  try {
+    await until(() => row("claude"), "rows"); narrow("rows");
+    expect(!seen("vendors-tools") && $("vendors-count").textContent === "Chỉ có Codex", "nothing is open");
+    press("claude", "Kết nối");
+    expect(row("claude").contains($("vendors-form")) && !seen("vendors-key-field") && document.activeElement === $("vendors-password"), "in its own row");
+    confirm("sai"); await until(() => $("vendors-message").textContent === "Mật khẩu Admin chưa đúng.", "password"); expect(seen("vendors-form"), "still open");
+    confirm("x"); await until(() => seen("vendors-link"), "link"); narrow("link");
+    expect(!seen("vendors-form") && $("vendors-open").href === link && $("vendors-url").textContent === link && $("vendors-open").rel === "noopener noreferrer", "link");
+    expect($("vendors-progress").textContent === "Đang chờ bạn đăng nhập Claude. Còn 10 phút." && document.activeElement === $("vendors-open"), $("vendors-progress").textContent);
+    expect([...document.querySelectorAll("#vendors-list button[data-operation], #vendors-add")].every(b => b.disabled) && !row("claude").querySelector("[data-operation]"), "one at a time");
+    $("vendors-cancel").click(); await until(() => $("vendors-message").textContent === "Đã hủy. Chưa có gì thay đổi.", "cancelled"); expect(!$("vendors-open").href, "no old link");
+    press("claude", "Kết nối"); confirm("x"); await until(() => seen("vendors-answer"), "again");
+    $("vendors-code").value = "ma#1"; $("vendors-continue").click();
+    await until(() => $("vendors-message").textContent === "Tài khoản o***@example.com. Đã kết nối Claude.", "done");
+    expect(row("claude").contains($("vendors-message")) && row("claude").querySelector(".badge").textContent === "Đã kết nối · 3 model", "row"); narrow("done");
+    press("claude", "Kết nối lại"); $("vendors-ways").querySelector("[value=key]").click();
+    expect(seen("vendors-key-field") && $("vendors-key-hint").textContent === "Khóa bắt đầu bằng sk-ant-oat hoặc sk-ant-api.", "key"); narrow("key");
+    $("vendors-close").click(); expect(!seen("vendors-tools") && document.activeElement.textContent === "Kết nối lại", "closed");
+    press("claude", "Gỡ"); confirm("x"); await until(() => $("vendors-message").textContent === "Agent Microbig đang dùng model của Claude.", "refused at once");
+    expect(seen("vendors-message") && !seen("vendors-form"), "the answer is not behind the form");
+    const list = $("vendors-provider"), groups = [...list.querySelectorAll("optgroup")];
+    expect($("vendors-add").disabled && groups.map(g => g.children.length).join() === "20,12" && list.options[2].text === "SpaceXSI (xai)", "providers");
+    list.value = "xai"; list.dispatchEvent(new Event("change", { bubbles: true })); $("vendors-add").click();
+    expect($("vendors-other").contains($("vendors-form")) && !seen("vendors-ways") && document.activeElement === $("vendors-key"), "a key is all");
+    $("vendors-key").value = "khoa-bi-mat"; confirm("x"); await until(() => seen("vendors-job"), "job");
+    expect($("vendors-progress").textContent === "Máy chủ đang tải chương trình của SpaceXSI… 43%" && !$("vendors-key").value && list.value === "xai", "download"); narrow("job");
+    const told = sent.map(({ confirm_password, ...body }) => JSON.stringify(body));
+    expect(told.join() === ['{"action":"connect","vendor":"claude","way":"link","key":""}', '{"action":"connect","vendor":"claude","way":"link","key":""}', '{"action":"cancel","job":"1"}',
+      '{"action":"connect","vendor":"claude","way":"link","key":""}', '{"action":"answer","job":"1","turn":0,"text":"ma#1"}', '{"action":"remove","vendor":"claude"}', '{"action":"connect","vendor":"xai","way":"key","key":"khoa-bi-mat"}'].join(), told.join());
+    document.title = "VENDORS_PASS";
+  } catch (error) { document.title = "VENDORS_FAIL " + error.message; }
 })();
 """
 ANSWER_FLOW = r"""
@@ -403,6 +475,13 @@ class AdminStaticTests(unittest.TestCase):
         for viewport in (390, 1440):
             with self.subTest(viewport=viewport):
                 self.assertEqual(self.headless_title(viewport, MODELS_HTTP, MODELS_FLOW), "MODELS_PASS")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
+                         "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
+    def test_a_vendor_is_connected_by_link_or_key_in_browser(self):
+        for viewport in (390, 1440):
+            with self.subTest(viewport=viewport):
+                self.assertEqual(self.headless_title(viewport, VENDORS_HTTP, VENDORS_FLOW), "VENDORS_PASS")
 
     @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
                          "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
