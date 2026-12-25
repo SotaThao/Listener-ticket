@@ -6,6 +6,11 @@
     "catalog": "https://models.opencode.ai/experimental/v2.0/api.json",
     "command": ["env", "OPENCODE_MODELS_PATH={program}/catalog.json", "OPENCODE_DISABLE_MODELS_FETCH=1", "OPENCODE_DISABLE_AUTOUPDATE=1", "OPENCODE_DISABLE_PROJECT_CONFIG=1", "{program}/package/bin/opencode", "run", "--standalone", "--format", "json", "--auto", "--thinking", "--title", "Microbig", "--model", "{provider}/{model}{variant}"],
     "files": {".config/opencode/opencode.json": "{\"update\":\"disable\",\"share\":\"disabled\",\"snapshots\":false,\"mcp\":{\"servers\":{local}}}"},
+    "chat": {
+      "command": ["env", "OPENCODE_MODELS_PATH={program}/catalog.json", "OPENCODE_DISABLE_MODELS_FETCH=1", "OPENCODE_DISABLE_AUTOUPDATE=1", "OPENCODE_DISABLE_PROJECT_CONFIG=1", "{program}/package/bin/opencode", "run", "--standalone", "--format", "json", "--thinking", "--title", "Listener", "--agent", "chat", "--model", "{provider}/{model}{variant}"],
+      "files": {".config/opencode/opencode.json": "{\"update\":\"disable\",\"share\":\"disabled\",\"snapshots\":false,\"agents\":{\"chat\":{\"mode\":\"primary\",\"system\":\"Follow the instructions of the message.\",\"permissions\":[{\"action\":\"*\",\"resource\":\"*\",\"effect\":\"deny\"}]}}}"},
+      "pictures": "files"
+    },
     "output": "opencode"
   },
   "providers": {

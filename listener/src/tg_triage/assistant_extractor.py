@@ -6,7 +6,8 @@ in memory (lost on restart). The worker has no GitHub/Telegram writing interface
 
 Links (Owner 08/12/2026: classification no longer calls 9router): ``app_server`` (the Codex App Server,
 through ``assistant_app_server.bind_decide_chat``) then ``deepseek`` (text only, needs
-``model.cloud_consent``). Every variant uses ``app_server`` as its primary link when it has consent: the
+``model.cloud_consent``). A connected provider the Owner chose for the time Codex has no quota left (``vendor``, see
+``vendor_chat``) takes the place of ``deepseek``, only for that time. Every variant uses ``app_server`` as its primary link when it has consent: the
 decide turn with the decide/v1 conclusion, the propose, shadow and topic_ref turns with the grouped-facts
 conclusion (``facts_schema``), which needs a configured model or an activated Admin choice. Without a
 model those three variants use only the consented DeepSeek fallback. Nothing reaches a router (an injected
@@ -33,8 +34,8 @@ from types import SimpleNamespace
 
 from agentfleet_common.ai_transport import redact, read_key, ProviderError
 
-from . import assistant, assistant_app_server, classification_log, router_transport, workflow_models
-from .app_server_quota import QUOTA
+from . import assistant, assistant_app_server, classification_log, router_transport, vendor_chat, workflow_models
+from .app_server_quota import QUOTA, AppServerQuota
 from .assistant_contract import PHASE_DECIDE, GroupDecision, bind_for_listener
 from .assistant_errors import ToolDenied, ToolUnavailable
 from .assistant_github import GitHubReader
@@ -54,6 +55,7 @@ TOPIC_PROPOSAL_CACHE_SIZE = 256
 
 # The provider that ran a call, by link. The retired router pair (only an injected test transport has it) is
 # `router`, as on the rows written before the move; DeepSeek is priced by its own table, the App Server is not.
+# A connected provider is told by its own name, the first part of `vendor:model`.
 CALL_PROVIDERS = {'app_server': 'app_server', 'deepseek': 'deepseek', 'gemini': 'router', 'gpt': 'router'}
 
 
@@ -283,12 +285,19 @@ class AssistantExtractor:
         return model.provider == 'deepseek' and bool(model.cloud_consent)
 
     def _quota_route(self, images):
-        if not self._deepseek_allowed():
-            return False
-        if self.config.model.name != workflow_models.FLASH:
-            return not images  # Preserve existing providers' text-only policy.
-        policy = workflow_models.active_limits(self.config, self.secrets_store)
-        return policy["fallback" if images else "primary"] is not None
+        """The selection that may answer when the App Server cannot, or None."""
+        model = self.config.model
+        if model.cloud_consent:
+            choice = workflow_models.active_limits(self.config, self.secrets_store)["fallback" if images else "primary"]
+            if choice is not None and choice['connection'] == workflow_models.VENDOR:
+                # Every model has its own breaker, so a new choice does not wait for the last one.
+                self.breakers.setdefault(choice['model'], CircuitBreaker(choice['model'], clock=self.clock))
+                return choice
+            if model.name == workflow_models.FLASH:
+                return choice if self._deepseek_allowed() else None
+        # Preserve existing providers' text-only policy.
+        return (dict(connection='deepseek', model=model.name, effort=None)
+                if self._deepseek_allowed() and not images else None)
 
     def _legacy_links(self):
         """The two injected-transport links of the variants without an App Server contract (offline seam only)."""
@@ -335,14 +344,16 @@ class AssistantExtractor:
             names.append('app_server')
         if not decides and not app:
             names.extend(self._legacy_links())
-        if (not images or decides and app) and self._quota_route(images):
+        route = self._quota_route(images) if not images or decides and app else None
+        vendor = route is not None and route['connection'] == workflow_models.VENDOR
+        if route is not None and (decides or not vendor):
             # An open breaker or a local daily cap is not a shared quota event.
             # Flash cannot wake this wait unless the App Server could itself run
             # or a genuine shared cooldown permits fallback.
-            quota_only = self.config.model.name == workflow_models.FLASH and decides
+            quota_only = vendor or self.config.model.name == workflow_models.FLASH and decides
             if not quota_only or (self.cap.has_room() and (
                     not self._down('app_server') or self.quota.blocked(self.clock()))):
-                names.append('deepseek')
+                names.append(route['model'] if vendor else 'deepseek')
         return tuple(names)
 
     def _routes_down(self, fp, sources, status):
@@ -989,7 +1000,7 @@ class AssistantExtractor:
                 started_at, started_monotonic, timeout = timing
                 try:
                     details = dict(link=link, model=model, started_at=started_at, timeout_s=timeout,
-                                   provider=CALL_PROVIDERS.get(link),
+                                   provider=model.split(':')[0] if link == 'vendor' else CALL_PROVIDERS.get(link),
                                    latency_ms=max(0, int((self.clock() - started_monotonic) * 1000)),
                                    error_class=error_class, schema_error_kind=schema_error_kind,
                                    finish_reason=finish_reason)
@@ -1177,6 +1188,58 @@ class AssistantExtractor:
                     raise ConnectionError('Assistant is stopping')
                 return reply
 
+            def connected_vendor(stack, choice, facts_schema=None):
+                """The same turn as on the App Server, answered by a connected provider. Its limits never touch the
+                quota shared with Code Repro."""
+                bound = stack.enter_context(self._open_chat(
+                    vendor_chat.SOCKET, workspace='/', model=choice['model'], link_timeout_s=vendor_chat.LINK_S,
+                    max_images=self.app.max_images, upcoming=bool(deciding and guard_ctx.upcoming_enabled),
+                    quota=AppServerQuota(), cancel=self._cancel, quota_clock=self.clock, connect=vendor_chat.connect,
+                    effort=choice['effort'], **({} if facts_schema is None else {'facts_schema': facts_schema})))
+
+                def chat(model, messages, **kw):
+                    if self._budget_blocked:
+                        # A local limiter can also raise rate_limited before a turn is sent.
+                        raise router_transport.RouterError('rate_limited')
+                    if self._closing:
+                        raise ConnectionError('Assistant is stopping')
+                    call_deadline = min(deadline, self.clock() + kw['timeout'])
+                    self._acquire(model)
+                    arbiter = self.repro_arbiter
+                    with arbiter.foreground(shared_router=False) if arbiter is not None else nullcontext():
+                        timeout = call_deadline - self.clock()
+                        if timeout <= 0:
+                            raise router_transport.RouterError('transient', host_deadline=True)
+                        started, outcome, reply, counts = None, 'error', None, None
+
+                        def sent():
+                            nonlocal started
+                            if started is None:
+                                started = self.clock()
+                                self.deepseek_cap.try_acquire()
+                                start_call(timeout)
+
+                        bound.on_turn_sent = sent
+                        try:
+                            reply = bound(model, messages, **dict(kw, timeout=timeout))
+                            sent()  # a completed reply also proves a send through an injected transport
+                            outcome = 'ok'
+                        except router_transport.RouterError as error:
+                            outcome, counts = _usage_outcome(error), getattr(error, 'usage', None)
+                            raise
+                        finally:
+                            if started is not None:
+                                self._record_usage(
+                                    model.split(':')[0], model, role, outcome, started, reply=reply,
+                                    usage=None if not counts else dict(
+                                        prompt_tokens=counts.get('prompt_tokens', 0),
+                                        completion_tokens=counts.get('completion_tokens', 0),
+                                        cache_hit_tokens=counts.get('cached_tokens', 0)))
+                    if self._closing:
+                        raise ConnectionError('Assistant is stopping')
+                    return reply
+                return chat
+
             payload = list(packet['sources']) if deciding else packet['sources']
             if deciding:
                 visible = frozenset(packet.get('images_order', ()))
@@ -1247,15 +1310,19 @@ class AssistantExtractor:
                         and (job.get('pending_reply') or topic_refs)
                         and all(self._decides(m.chat_id) for m in sources)
                         and all(self._decides(chat_id) for _, chat_id, _ in job.get('source_keys', ())))
-            if ((deciding or topic_refs or followup) and not incomplete and images_fit
-                    and self._quota_route(bool(required))):
-                limited = flash and (deciding or followup)
-                if ((not required or limited)
-                        and (not limited or self.cap.has_room() and (links or app_blocked == 'quota'))):
-                    decide_kwargs.update(deepseek_link=assistant.Link('deepseek', self.config.model.name,
-                        self.settings.deepseek_timeout_s), decide_deepseek=packed_deepseek,
-                        quota_fallback=limited)
             facts_schema = None if deciding else assistant._schema(assistant._snapshot())
+            route, vendor = None, None
+            if (deciding or topic_refs or followup) and not incomplete and images_fit:
+                route = self._quota_route(bool(required))
+            if route is not None:
+                vendor = route if route['connection'] == workflow_models.VENDOR else None
+                limited = vendor is not None or flash and (deciding or followup)
+                if ((not required or limited and (deciding or followup))
+                        and (not limited or self.cap.has_room() and (links or app_blocked == 'quota'))):
+                    decide_kwargs.update(
+                        deepseek_link=assistant.Link('vendor', vendor['model'], vendor_chat.LINK_S) if vendor
+                        else assistant.Link('deepseek', self.config.model.name, self.settings.deepseek_timeout_s),
+                        decide_deepseek=packed_deepseek, quota_fallback=limited)
             if not deciding and not app_eligible and not app_model and self._legacy_links():
                 links = [assistant.Link(n, m, t) for n, m, t in zip(('gemini', 'gpt'), self.settings.models,
                              (self.settings.gemini_timeout_s, self.settings.gpt_timeout_s))]
@@ -1274,10 +1341,14 @@ class AssistantExtractor:
                     chat = app_server_chat(stack, facts_schema) if images_fit else refuse_images
                 else:
                     chat = injected_chat if links else no_chat
+                breakers = {n: _BreakerView(self, b) for n, b in self.breakers.items()}
+                if vendor and 'deepseek_link' in decide_kwargs:
+                    decide_kwargs['decide_deepseek'] = connected_vendor(stack, vendor, facts_schema)
+                    breakers['vendor'] = breakers[vendor['model']]
+                plain = None if deciding or topic_refs or required else self._quota_route(False)
                 result = assistant.run_turn(sources_payload=payload, images=images, pack_text=self.pack_text,
-                    links=links,
-                    chat=chat, toolbox=toolbox, breakers={n: _BreakerView(self, b) for n, b in self.breakers.items()},
-                    redact=redact_data, deepseek=(None if deciding or topic_refs or required or not self._quota_route(False)
+                    links=links, chat=chat, toolbox=toolbox, breakers=breakers,
+                    redact=redact_data, deepseek=(None if plain is None or plain['connection'] != 'deepseek'
                         else self._deepseek(job, deadline, usage, start_call)),
                     images_carry_data=any(m.has_image for m in sources),
                     deadline_s=max(0, deadline - self.clock()), clock=self.clock, record_call=record_call,
@@ -1320,10 +1391,10 @@ class AssistantExtractor:
                     template += '.md'
             else:
                 states, template, projected = self._evaluate_proposal(job, result, decision_kwargs)
-            values = dict(provider={'deepseek': 'deepseek', 'app_server': 'app_server',
-                                    'gemini': '9router', 'gpt': '9router'}.get(result.link),
+            values = dict(provider={'deepseek': 'deepseek', 'app_server': 'app_server', 'gemini': '9router', 'gpt': '9router',
+                                    'vendor': vendor and vendor['model'].split(':')[0]}.get(result.link),
                 model=result.model or (self.config.model.name if result.link == 'deepseek' else None),
-                effort=app_effort if result.link == 'app_server' else None,
+                effort={'app_server': app_effort, 'vendor': vendor and vendor['effort']}.get(result.link),
                 model_calls=result.model_calls, tokens_in=result.prompt_tokens + usage.get('prompt_tokens', 0),
                 tokens_out=result.completion_tokens + usage.get('completion_tokens', 0),
                 cache_hit_tokens=result.cached_tokens + usage.get('cache_hit_tokens', 0),

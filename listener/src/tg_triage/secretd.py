@@ -215,7 +215,7 @@ class Jobs:
                 job["operation"] = operation
         if row["name"] in workflows.WORKFLOWS and check and ":" in check:
             slot, connection, verdict = check.split(":", 2)
-            if slot in workflows.SLOTS and connection in workflows.CONNECTIONS and verdict in workflows.PROBE_FAILURES:
+            if slot in workflows.SLOTS and connection in workflows.PROVIDERS and verdict in workflows.PROBE_FAILURES:
                 job.update(check=verdict, failed_probe={"slot": slot, "connection": connection})
         if row["name"] == CODEX_MODEL_NAME and check and check.startswith("fallback:"):
             verdict = check.removeprefix("fallback:")
@@ -634,10 +634,10 @@ class SecretDaemon:
             effective = pair
             allowed = workflows.limit_options(config)
             for slot, choice in selections:
-                if not allowed[slot]:
-                    return rotation.Outcome("verify_failed", check=f"{slot}:deepseek:connection_unavailable")
-            # Both options use the same provider, model, credential and adapter.
-            selections = selections[:1]
+                if choice["connection"] not in allowed[slot]:
+                    return rotation.Outcome("verify_failed", check=f"{slot}:{choice['connection']}:connection_unavailable")
+            # The same model in both slots is one provider, credential and adapter: one check.
+            selections = [row for index, row in enumerate(selections) if row[1] not in [choice for _, choice in selections[:index]]]
         elif assistant_write:
             if action == "rollback":
                 pair = self.store.workflow_pair(name, previous=True)
@@ -658,7 +658,10 @@ class SecretDaemon:
         def probe():
             progress("verifying")
             for slot, choice in selections:
-                check, revision = workflow_smoke.probe(name, choice, config, self.store)
+                if choice["connection"] == workflows.VENDOR:
+                    check, revision = workflow_smoke.vendor_probe(choice, config, pictures=pair["fallback"] == choice), None
+                else:
+                    check, revision = workflow_smoke.probe(name, choice, config, self.store)
                 if check is not None:
                     return f"{slot}:{choice['connection']}:{check}"
                 if revision is not None:

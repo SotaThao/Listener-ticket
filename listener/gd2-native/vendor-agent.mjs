@@ -123,14 +123,23 @@ export function reader(output) {
   }
 }
 
-const fill = (value, known) => typeof value === 'string' ? value.replace(/\{(\w+)\}/g, (all, key) => known[key] ?? all)
+export const fill = (value, known) => typeof value === 'string' ? value.replace(/\{(\w+)\}/g, (all, key) => known[key] ?? all)
   : Array.isArray(value) ? value.map(item => fill(item, known))
   : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([key, item]) => [key, fill(item, known)])) : value
 
-function describe(provider) {
+export function describe(provider) {
   const file = join(vendorsFolder(), provider, 'vendor.json')
   if (!existsSync(file)) throw Object.assign(new Error(`Chưa nạp ${vendorName(provider)} trên máy chủ`), { reason: `Chưa nạp ${vendorName(provider)} trên máy chủ` })
   return JSON.parse(readFileSync(file, 'utf8'))
+}
+
+/** How the vendor answers without tools, see vendor-chat.mjs. The newest description wins: a vendor may have been connected long ago. */
+export function chatOf(provider, vendor) {
+  const read = url => JSON.parse(readFileSync(url, 'utf8'))
+  const own = new URL(`vendors/${provider}.json`, import.meta.url)
+  if (existsSync(own)) return read(own).chat
+  const { description, providers } = read(new URL('providers.json', import.meta.url))
+  return providers[provider] && vendor.output === description.output ? description.chat : vendor.chat
 }
 
 /** Run the Agent of the chosen model. It takes what runCodexAgent takes and answers the same way. */

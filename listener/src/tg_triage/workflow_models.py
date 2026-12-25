@@ -4,6 +4,7 @@ import json
 import re
 
 from .codex_app_relay import EFFORT_VALUES, MODEL_RE
+from .microbig_models import VENDOR_MODEL_RE
 
 ASSISTANT = "assistant-models"
 REPRO = "code-repro-models"
@@ -12,6 +13,10 @@ FLASH = "deepseek-flash"
 WORKFLOWS = (ASSISTANT, REPRO, LIMITS)
 LIVE = (ASSISTANT, LIMITS)
 CONNECTIONS = ("app_server", "deepseek", "router")
+# A provider connected on Admin, with models named `vendor:model`. Only LIMITS takes it: the other files are also read
+# by services that know the three connections above.
+VENDOR = "vendor"
+PROVIDERS = (*CONNECTIONS, VENDOR)
 SLOTS = ("primary", "fallback")
 PROBE_CONTRACTS = (
     ("repro",), ("topic_facts",), ("facts", "topic_facts"),
@@ -22,12 +27,12 @@ ROUTER_MODEL_RE = re.compile(r"[A-Za-z0-9._:-]+(?:/[A-Za-z0-9._:-]+)*")
 PROBE_FAILURES = frozenset((
     "auth", "network", "timeout", "model_refused", "rate_limited", "invalid_reply",
     "connection_unavailable", "adapter_unavailable", "effort_unsupported", "tool_round_failed",
-    "contract_mismatch", "model_mismatch", "identity_unverified",
+    "contract_mismatch", "model_mismatch", "identity_unverified", "picture_not_seen",
 ))
 
 
 def model_id(connection, value):
-    pattern = ROUTER_MODEL_RE if connection == "router" else MODEL_RE
+    pattern = {"router": ROUTER_MODEL_RE, VENDOR: VENDOR_MODEL_RE}.get(connection, MODEL_RE)
     if (not isinstance(value, str) or len(value) > 128 or not pattern.fullmatch(value)
             or any(part in {".", ".."} for part in value.split("/"))):
         raise ValueError("invalid model ID")
@@ -40,7 +45,8 @@ def selection(value):
     if type(value) is not dict or value.keys() != {"connection", "model", "effort"}:
         raise ValueError("invalid selection")
     connection, model, effort = (value[key] for key in ("connection", "model", "effort"))
-    if connection not in CONNECTIONS or (effort is not None and effort not in EFFORT_VALUES):
+    if (connection not in PROVIDERS or (effort is not None and effort not in EFFORT_VALUES)
+            or connection == VENDOR and effort is None):
         raise ValueError("invalid selection")
     return {"connection": connection, "model": model_id(connection, model), "effort": effort}
 
@@ -57,9 +63,12 @@ def pair(value, *, empty_primary=False, name=None):
     if type(parsed) is not dict or parsed.keys() != set(SLOTS):
         raise ValueError("invalid pair")
     result = {slot: selection(parsed[slot]) for slot in SLOTS}
+    chosen = [item for item in result.values() if item is not None]
     if name == LIMITS:
-        if any(item is not None and item != flash() for item in result.values()):
+        if any(item != flash() and item["connection"] != VENDOR for item in chosen):
             raise ValueError("invalid quota fallback")
+    elif any(item["connection"] == VENDOR for item in chosen):
+        raise ValueError("provider not supported here")
     elif result["primary"] is None and not empty_primary:
         raise ValueError("missing primary")
     return result
@@ -74,16 +83,17 @@ def flash():
 
 
 def limit_options(config):
-    """Primary and fallback slots encode text and image turns independently."""
+    """The connections each slot may use. Primary and fallback encode text and image turns independently."""
     model = config.model
-    text = model.provider == "deepseek" and model.name == FLASH and bool(model.cloud_consent)
-    return {"primary": text, "fallback": text and bool(model.cloud_image_consent)}
+    offered = [*(["deepseek"] if model.provider == "deepseek" and model.name == FLASH else []), VENDOR]
+    text = offered if model.cloud_consent else []
+    return {"primary": text, "fallback": text if model.cloud_image_consent else []}
 
 
 def default_limits(config):
     allowed = limit_options(config)
-    return {"primary": flash() if allowed["primary"] else None,
-            "fallback": flash() if allowed["fallback"] and config.assistant.flash_vision else None}
+    return {"primary": flash() if "deepseek" in allowed["primary"] else None,
+            "fallback": flash() if "deepseek" in allowed["fallback"] and config.assistant.flash_vision else None}
 
 
 def active_limits(config, store):
@@ -94,7 +104,8 @@ def active_limits(config, store):
             choice = store.assistant_journal(LIMITS).active_assistant_choice()
             if choice is not None:
                 allowed = limit_options(config)
-                return {key: choice[key] if allowed[key] else None for key in SLOTS}
+                return {key: choice[key] if choice[key] and choice[key]["connection"] in allowed[key] else None
+                        for key in SLOTS}
             if store.path(LIMITS).exists() or (store.paths.dir / ".assistant-limits-live.json").exists():
                 return dict.fromkeys(SLOTS)
         except (OSError, SecretError):

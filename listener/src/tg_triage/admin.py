@@ -1602,7 +1602,7 @@ def _public_job(job, expected_id=None):
     failed = job.get("failed_probe")
     if failed is not None and name in workflows.WORKFLOWS and check in workflows.PROBE_FAILURES:
         public["failed_probe"] = {"slot": _enum(failed["slot"], workflows.SLOTS),
-                                  "connection": _enum(failed["connection"], workflows.CONNECTIONS)}
+                                  "connection": _enum(failed["connection"], workflows.PROVIDERS)}
     if name == CODEX_MODEL_NAME and job.get("failed_slot") is not None and check in MODEL_CHECK_FAILURES:
         public["failed_slot"] = _enum(job["failed_slot"], workflows.SLOTS)
     return public
@@ -1807,7 +1807,8 @@ def _public_workflow_models(value):
             projected = {"pair": {slot: workflows.selection(pair[slot]) for slot in workflows.SLOTS},
                          "connections": connections, "ref": ref, "staged": _bool(row["staged"])}
             if name == workflows.LIMITS:
-                projected["allowed"] = {slot: _bool(row["allowed"][slot]) for slot in workflows.SLOTS}
+                projected["allowed"] = {slot: [_enum(item, workflows.PROVIDERS) for item in row["allowed"][slot]]
+                                        for slot in workflows.SLOTS}
             if name == workflows.ASSISTANT:
                 projected["app_server_live"] = _bool(row.get("app_server_live", False))
                 projected["effective_app_server"] = workflows.selection(row.get("effective_app_server"))

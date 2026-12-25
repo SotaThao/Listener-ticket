@@ -45,6 +45,7 @@ from . import codex_app_server as _server
 from .app_server_quota import QUOTA
 from .code_repro_turn import _object
 from .codex_app_relay import EFFORT_VALUES, MODEL_RE
+from .microbig_models import VENDOR_MODEL_RE
 from .codex_app_server import (
     _FRAME_LIMIT, _ID_MARGIN, _IMAGE_TOTAL_LIMIT, _INITIALIZE_S, _MAX_STEP_CALLS, _PACKET_LIMIT, _STEP_SCHEMA,
     _TURN_TIMEOUT_S, _image_url, _json,
@@ -443,7 +444,7 @@ class DecideChat:
 def _validated(socket_path, workspace, model, link_timeout_s, max_images, upcoming, cancel, facts_schema=None):
     if (type(socket_path) is not str or type(workspace) is not str or "\0" in socket_path or "\0" in workspace
             or not PurePosixPath(socket_path).is_absolute() or not PurePosixPath(workspace).is_absolute()
-            or type(model) is not str or not MODEL_RE.fullmatch(model)
+            or type(model) is not str or not (VENDOR_MODEL_RE if ":" in model else MODEL_RE).fullmatch(model)
             or type(link_timeout_s) not in (int, float) or not math.isfinite(link_timeout_s)
             or not _INITIALIZE_S < link_timeout_s <= _MAX_LINK_S
             or type(max_images) is not int or not 0 <= max_images <= MAX_IMAGES

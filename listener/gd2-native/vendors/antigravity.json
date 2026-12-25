@@ -12,6 +12,15 @@
   ],
   "stdin": {"event": "user", "message": {"content": "{prompt}"}},
   "files": {".gemini/config/mcp_config.json": "{mcp}"},
+  "chat": {
+    "command": [
+      "env", "AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1", "AGY_CLI_DISABLE_AUTO_UPDATE=true", "{program}/antigravity", "--no-server", "--input-format", "stream-json", "--output-format", "stream-json",
+      "--model", "{model}-{effort}", "--disable-slash-commands",
+      "--settings", "{\"permissions\":{\"deny\":[\"command(*)\",\"write_file(*)\",\"read_url(*)\",\"execute_url(*)\",\"mcp(*)\",\"read_file(/home/agent)\"]}}"
+    ],
+    "stdin": {"event": "user", "message": {"content": "{prompt}"}},
+    "pictures": "read"
+  },
   "output": "antigravity",
   "list": ["env", "AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1", "AGY_CLI_DISABLE_AUTO_UPDATE=true", "{program}/antigravity", "models"]
 }
