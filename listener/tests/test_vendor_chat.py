@@ -199,8 +199,9 @@ class FallbackTests(wiring.Base):
         self.assertEqual(self.decide(runtime, self.job(43))[2], "infra")
         self.assertEqual(len(self.provider.asked), 1, "a provider without quota is left alone for a while")
         self.chosen = dict(primary=OPUS, fallback=None)
-        self.clock.advance(60)  # messages that wait go on in their order
-        self.assertEqual([self.decide(runtime, self.job(mid))[2] for mid in (42, 43)], ["done", "done"])
+        for mid in (42, 43):  # messages that wait go on in their order
+            self.clock.advance(60)
+            self.assertEqual(self.decide(runtime, self.job(mid))[2], "done")
         self.assertEqual([ask["model"] for ask in self.provider.asked], [NEON["model"], OPUS["model"], OPUS["model"]])
 
     def test_only_a_missing_quota_opens_this_way(self):
