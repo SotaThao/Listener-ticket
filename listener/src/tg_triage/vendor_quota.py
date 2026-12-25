@@ -95,10 +95,8 @@ def _words(value):
 
 
 def _antigravity(data):
-    """`antigravity usage --json` 1.6.4: groups of models, each with its limits."""
-    if "groups" not in data:
-        data = next(value for value in data.values() if type(value) is dict and "groups" in value)
-    windows = []
+    """`antigravity usage --json` 1.6.4: groups of models, each with its limits, in command.data."""
+    data, windows = data["command"]["data"], []
     for group in data["groups"][:8]:
         name = re.sub(r"\s*models?$", "", _words(group.get("name")), flags=re.I)
         for row in group["buckets"][:8]:
