@@ -255,9 +255,10 @@ class WorkflowAdminTests(SecretFixture):
         neon = choice("antigravity:gemini-4-neon", models.VENDOR, "medium")
         longest = choice("openrouter:" + "a" * 90, models.VENDOR, "high")
         self.assertEqual(self.summary()["workflow_models"][name]["allowed"], dict.fromkeys(models.SLOTS, ["deepseek", "app_server", "vendor"]))
+        # Each pair follows the one before it, and a slot that stays as it was is not tried again.
         for primary, fallback, asked, flash_asked in (
-                (neon, neon, [(neon, True)], 0), (neon, None, [(neon, False)], 0), (flash, neon, [(neon, True)], 1),
-                (longest, longest, [(longest, True)], 0), (neon, longest, [(neon, False), (longest, True)], 0)):
+                (neon, neon, [(neon, True)], 0), (neon, None, [], 0), (flash, neon, [(neon, True)], 1),
+                (longest, longest, [(longest, True)], 0), (neon, longest, [(neon, False)], 0)):
             with self.subTest(primary=primary, fallback=fallback):
                 ask.reset_mock(), probe.reset_mock()
                 self.submit(name, primary, fallback)
@@ -325,6 +326,44 @@ class WorkflowAdminTests(SecretFixture):
         self.enterContext(patch.object(secretd.workflow_smoke, "catalog", return_value=({neon["model"]: ["high"]}, "a" * 64)))
         self.assertTrue(self.submit(name, None, action="rollback")["job"]["stored"])
         self.assertEqual(self.store.active_assistant_choice(), neon)
+
+    def tried_setup(self):
+        probe = self.flash_setup()
+        reads = self.enterContext(patch.object(secretd.workflow_smoke, "vendor_probe", return_value=None))
+        tools = self.enterContext(patch.object(secretd.workflow_smoke, "vendor_tool_probe", return_value=None))
+        self.enterContext(patch.object(secretd.workflow_smoke, "catalog", return_value=(
+            {"antigravity:gemini-4-neon": ["low"], "claude:claude-opus-5-6": ["low"]}, "a" * 64)))
+        neon, claude = (choice(name, models.VENDOR, "low") for name in ("antigravity:gemini-4-neon", "claude:claude-opus-5-6"))
+
+        def tried(name, primary, fallback=None, action="set"):
+            for ask in (probe, reads, tools):
+                ask.reset_mock()
+            self.assertIn(self.submit(name, primary, fallback, action=action)["job"]["result"]["code"], ("model_staged", "model_verified"))
+            return ([call.args[1]["model"] for call in probe.call_args_list], [(call.args[0]["model"], call.kwargs["pictures"]) for call in reads.call_args_list],
+                    [call.args[0] for call in tools.call_args_list])
+
+        return tried, neon, claude
+
+    def test_only_the_fallback_that_changed_is_tried(self):
+        tried, neon, claude = self.tried_setup()
+        limits, flash = models.LIMITS, models.flash()
+        self.assertEqual(tried(limits, flash, neon, "check"), ([], [(neon["model"], True)], []))  # Flash is what runs already
+        self.assertEqual(tried(limits, flash, neon), ([], [(neon["model"], True)], []))
+        self.assertEqual(tried(limits, claude, neon), ([], [(claude["model"], False)], []))
+        self.assertEqual(tried(limits, claude, claude), ([], [(claude["model"], True)], []))  # the slot for pictures is new, so it has to see them
+        self.assertEqual(tried(limits, claude, claude, "check"), ([], [(claude["model"], True)], []))
+        self.assertEqual(tried(limits, claude, None), ([], [], []))
+        self.assertEqual(tried(limits, None, action="rollback"), ([], [(claude["model"], True)], []))
+
+    def test_only_the_model_of_the_assistant_that_changed_is_tried(self):
+        tried, neon, claude = self.tried_setup()
+        name, codex = models.ASSISTANT, choice("gpt-6.3-astra", "app_server", "high")
+        self.assertEqual(tried(name, codex, neon), ([codex["model"]], [], [neon["model"]]))
+        self.assertEqual(tried(name, codex, claude), ([], [], [claude["model"]]))
+        self.assertEqual(self.store.active_assistant_choice(), codex)
+        self.assertEqual(tried(name, neon, claude), ([], [(neon["model"], True)], [neon["model"]]))
+        self.assertEqual(self.store.active_assistant_choice(), neon)
+        self.assertEqual(tried(name, neon, claude, "check"), ([], [(neon["model"], True)], [neon["model"], claude["model"]]))
 
     def test_codex_may_help_a_provider_without_quota(self):
         self.flash_setup()

@@ -4064,16 +4064,16 @@
       codexModelChange ??= { id: job.id, name: workflow, action: job.action };
       const unit = modelUnits.get(workflow);
       const message = note || (codexModelChange.action === "rollback" ? "Đang quay về lựa chọn trước…"
-        : "Đang chạy thử " + workflowNames[workflow] + "…");
+        : "Đang chạy thử " + (codexModelChange.tried || workflowNames[workflow]) + "…");
       if (unit) unit.showProgress(message, Boolean(job));
       else setStatus($("secret-resume"), message);
       return;
     }
     if (job?.name === codexModelName || (!job && codexModelChange)) {
       codexModelChange ??= { id: job.id, action: job.action };
-      const { action, target, defaultEffort } = codexModelChange;
+      const { action, target, defaultEffort, tried } = codexModelChange;
       const operation = action === "rollback" ? "Đang quay về" : "Đang chạy thử";
-      const message = note || operation + (target ? " " + codexTargetLabel(target, defaultEffort) : " lựa chọn Code Repro") + "…";
+      const message = note || operation + (tried ? " " + tried : target ? " " + codexTargetLabel(target, defaultEffort) : " lựa chọn Code Repro") + "…";
       modelUnits.get(codexModelName).showProgress(message, Boolean(job));
       return;
     }
@@ -4331,7 +4331,7 @@
     const message = saved ? (change.action === "rollback" ? "Đã quay về lựa chọn trước."
       : change.name === stagedCodeReproName ? "Đã chạy thử và lưu cấu hình dự kiến."
       : live ? "Đã lưu. Áp dụng từ lượt kế tiếp." : "Đã lưu. Assistant vẫn dùng model như trước.")
-      : verified ? "Chạy thử thành công." + (unsaved ? " Chưa lưu." : "") : failure + retryText;
+      : verified ? (change.tried ? change.tried + " dùng được." : "Chạy thử thành công.") + (unsaved ? " Chưa lưu." : "") : failure + retryText;
     showModelResult(saved || verified ? "success" : "danger", message, change.action, code);
     codexModelChange = null;
     if (secretsData) renderSecretCards(secretsData);
@@ -4355,7 +4355,7 @@
     codexModelChange = null;
     const unsaved = modelUnits.get(codexModelName).changes().length > 0;
     if (verified) {
-      const target = codexTargetLabel(change.target, change.defaultEffort);
+      const target = change.tried || codexTargetLabel(change.target, change.defaultEffort);
       showModelResult("success", (target || "Model") + (outsideCodex(change.target) ? " dùng được." : " dùng được với tài khoản Codex hiện tại.") + (unsaved ? " Chưa lưu." : ""), "check", code);
     } else if (success) {
       // E3 does not return a target in job status. A different tab's selection may already be active.
@@ -5643,6 +5643,14 @@
       .map(key => ({ label: title + " · " + spec.slots[key].label, from: pickers[key].describe(unit.saved[key]), to: pickers[key].describe() }));
     unit.problem = () => !keys.every(key => pickers[key].valid()) ? "Hãy chọn lại model ở " + title + "." : unit.conflict?.() ?? "";
     unit.describe = key => pickers[key].describe();
+    /** The slots a trial is about: those that differ from what is saved, or all of them when none does. */
+    unit.tried = () => {
+      const changed = keys.filter(key => !same(pickers[key].value, unit.saved[key]));
+      return (changed.length ? changed : keys).filter(key => pickers[key].value.key);
+    };
+    /** Named only when a part of the choices is left out. */
+    unit.triedLabel = () => unit.tried().length === keys.filter(key => pickers[key].value.key).length ? ""
+      : unit.tried().map(key => spec.slots[key].label + " " + pickers[key].describe()).join(", ");
     unit.show = show;
     unit.close = () => keys.forEach(key => pickers[key].close());
     unit.reset = () => {
@@ -5704,7 +5712,10 @@
 
     check.addEventListener("click", () => {
       if (name === microbigName) openModelsDialog("check", [unit]);
-      else void runModels("check", group.filter(one => one.ready && !one.idle?.()), "");
+      else {
+        const usable = group.filter(one => one.ready && !one.idle?.()), changed = usable.filter(one => one.changes().length);
+        void runModels("check", changed.length ? changed : usable, "");
+      }
     });
     rollback.addEventListener("click", () => openModelsDialog("rollback", [unit]));
     modelUnits.set(name, unit);
@@ -5741,7 +5752,7 @@
     modelsPending = { action, units, refs: new Map(units.map(unit => [unit, unit.previousRef])) };
     setText($("models-confirm-title"), saving ? "Lưu thay đổi model" : (action === "check" ? "Chạy thử " : "Quay về lần lưu trước · ") + units[0].title);
     $("models-confirm-list").replaceChildren(...units.flatMap(unit => saving ? [...unit.changes(), ...(unit.extra?.() ?? [])]
-      : [{ label: unit.title, to: action === "check" ? Object.keys(unit.slots).map(key => unit.describe(key)).join(" / ")
+      : [{ label: unit.title, to: action === "check" ? unit.tried().map(key => unit.describe(key)).join(" / ")
         : unit.previousLabel || "Cặp model của lần lưu trước" }]).map(({ label, from, to }) => {
       const row = element("li");
       const line = element("p");
@@ -5753,7 +5764,7 @@
     setText($("models-confirm-note"), action === "rollback" ? "Quay về ngay, không chạy thử lại."
       : action === "check" ? "Chạy thử dùng dữ liệu mẫu và có thể tốn hạn mức. Cấu hình đang dùng giữ nguyên."
       : (units.some(unit => unit.name !== microbigName) ? "Model của Listener được chạy thử trước, không đạt thì giữ cấu hình cũ. " : "")
-        + (own ? "Model GĐ2 và GĐ3 được lưu ngay rồi chạy thử sau. " : "") + "Chạy thử có thể tốn hạn mức.");
+        + (own ? "Model GĐ2 và GĐ3 được lưu ngay rồi chạy thử sau. " : "") + "Chỉ chạy thử ô bạn vừa đổi, có thể tốn hạn mức.");
     setText($("models-confirm-ok"), saving ? "Chạy thử và lưu" : action === "check" ? "Chạy thử" : "Quay về");
     modelsPassword.value = "";
     modelsSending(false);
@@ -5821,6 +5832,7 @@
     const ref = restore ? previousRef : unit.ref;
     const target = !restore ? unit.write(unit.values()) : repro ? unit.previousTarget : ref;
     const defaultEffort = unit.status.default_effort;
+    const tried = restore ? "" : unit.triedLabel();
     let body = JSON.stringify({ ...(action === "check" ? {} : { confirm_password: password }),
       ...(restore ? { prev_ref: ref } : { value: target, ...(repro ? {} : { model_ref: ref }) }) });
     const attempt = secretSubmission = secretId();
@@ -5832,18 +5844,18 @@
       && (repro ? retry.target === target && (restore ? retry.previousRef === ref : retry.defaultEffort === defaultEffort)
         : retry.ref === ref && (retry.target === target || (digest !== null && retry.digest === digest)));
     const id = sameChange ? retry.id : attempt;
-    codexModelChange = repro ? { id, action, target, previousRef: unit.previousRef, defaultEffort } : { id, name, action, target, digest, ref };
+    codexModelChange = repro ? { id, action, target, previousRef: unit.previousRef, defaultEffort, tried } : { id, name, action, target, digest, ref, tried };
     return unit.wait(() => { void sendSecretChange(name, action, id, body); body = null; });
   }
 
   // Microbig has a separate settings file. Never submit its choices to the shared secrets helper.
-  async function postMicrobig(action, password, selected) {
+  async function postMicrobig(action, password, selected, only) {
     const seq = ++modelRequest;
     clearTimeout(modelTimer);
     try {
       const response = await request(modelPath, { method: "POST",
         headers: { "Content-Type": "application/json", "X-CSRF-Token": modelState.csrf_token },
-        body: JSON.stringify({ action, selected, revision: modelState.revision, catalog: modelState.catalog, confirm_password: password }) });
+        body: JSON.stringify({ action, selected, ...(only ? { only } : {}), revision: modelState.revision, catalog: modelState.catalog, confirm_password: password }) });
       if (!response || seq !== modelRequest) return { ok: false, code: "left" };
       const reply = await response.json();
       if (seq !== modelRequest) return { ok: false, code: "left" };
@@ -5860,16 +5872,17 @@
 
   async function sendMicrobig(unit, action, password) {
     const selected = action === "rollback" ? modelState.previous : unit.write(unit.values());
+    const tried = unit.changes().length ? unit.tried() : null;
     unit.show("busy", action === "check" ? "Đang gửi yêu cầu chạy thử…" : "Đang lưu…");
-    const outcome = await postMicrobig({ set: "save", rollback: "restore", check: "check" }[action], password, selected);
+    const outcome = await postMicrobig({ set: "save", rollback: "restore", check: "check" }[action], password, selected, action === "check" && tried?.length ? tried : null);
     if (outcome.code === "left") return outcome;
     if (outcome.ok) closeModelsDialog();
     unit.show(outcome.ok ? "success" : "danger", outcome.message ?? (action === "check" ? "" : "Đã lưu. Áp dụng từ lần phân tích tiếp theo."));
     await loadMicrobigModels();
-    if (action === "set" && outcome.ok && modelState) {
-      const tried = await postMicrobig("check", password, selected);
-      if (tried.code === "left") return tried;
-      if (!tried.ok) unit.show("warning", "Đã lưu. Chưa chạy thử được, hãy bấm Chạy thử sau ít phút.");
+    if (action === "set" && outcome.ok && modelState && tried?.length) {
+      const trial = await postMicrobig("check", password, selected, tried);
+      if (trial.code === "left") return trial;
+      if (!trial.ok) unit.show("warning", "Đã lưu. Chưa chạy thử được, hãy bấm Chạy thử sau ít phút.");
       await loadMicrobigModels();
     }
     return outcome;
@@ -5883,9 +5896,9 @@
       picture: "chạy được lệnh nhưng chưa chụp được ảnh trang web" };
     const problem = problems[check.problem];
     const tone = { ok: "success", failed: "danger", expired: "warning" }[check.state] ?? "busy";
-    const tried = describeStages(check.selected);
+    const tried = check.only ? check.only.map(key => stagesUnit.slots[key].label + " " + describeModel(check.selected[key])).join(", ") : describeStages(check.selected);
     // Without quota the trial goes on with the others, so this problem alone means that they work.
-    const rest = check.problem === "quota" && new Set(Object.values(check.selected).filter(Boolean).map(choice => choice.model)).size > 1
+    const rest = check.problem === "quota" && new Set((check.only ?? Object.keys(check.selected)).map(key => check.selected[key]).filter(Boolean).map(choice => choice.model)).size > 1
       ? ". Model còn lại chạy được" : "";
     return [tone, problem ? "Chạy thử chưa thành công: " + (check.model ? modelName(check.model) + " " : "") + problem + rest + "."
       : states[check.state] + (tried === describeStages(modelState.selected) ? "." : " · " + tried + ".")];
