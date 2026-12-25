@@ -143,7 +143,10 @@ class Job:
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/root", "LANG": "C.UTF-8"})
         self.output = self.process.stdout.fileno()
-        self._write(first, "\n")
+        try:
+            self._write(first, "\n")
+        except RemoteError:
+            pass  # the loader has already ended, and its output says why
 
     def _write(self, text, end):
         self.typed = text if len(text) > 5 else "\0"  # not for the log

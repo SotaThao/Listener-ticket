@@ -18,19 +18,15 @@
   const resourceMeta = {
     all: {
       title: "Key & cấu hình",
-      subtitle: "Quản lý tập trung dự án, tài khoản Codex, model AI, key và lịch sử thay đổi."
+      subtitle: "Quản lý tập trung dự án, AI & Provider, key và lịch sử thay đổi."
     },
     projects: {
       title: "Dự án & nhóm Telegram",
       subtitle: "Quản lý liên kết repo GitHub, nhóm Telegram nguồn, nhóm Ops và chế độ vận hành."
     },
-    accounts: {
-      title: "Tài khoản Codex",
-      subtitle: "Quản lý tài khoản ChatGPT / Codex dùng cho App Server và chuyển đổi phiên đăng nhập."
-    },
     models: {
-      title: "AI & Model",
-      subtitle: "Chọn model cho từng việc, lưu một lần. Kết nối thêm hãng AI ở cuối trang."
+      title: "AI & Provider",
+      subtitle: "Chọn model cho từng việc, quản lý tài khoản Codex và kết nối các hãng AI khác."
     },
     keys: {
       title: "Key & Secrets",
@@ -3127,6 +3123,149 @@
   let profileForm = null;
   let profileJob = null;
   let profileSnapshot = null;
+  let profilePlace = null; // the account whose row holds the form, the device code and the answer
+
+  /** The step a row needs is a button, everything else is behind "⋯". `run` gets the control that focus returns to. */
+  function rowActions(name, items) {
+    const host = element("div", "profiles-actions"), root = element("div", "row-more");
+    const more = element("button", "icon-btn", "⋯"), menu = element("div", "switcher-popover row-menu");
+    const show = open => {
+      menu.hidden = !open;
+      more.setAttribute("aria-expanded", String(open));
+    };
+    for (const { operation, text, main, tone, disabled, run } of items) {
+      const button = element("button", main ? "action-btn" : "switcher-opt", text);
+      button.type = "button";
+      button.dataset.operation = operation;
+      button.disabled = disabled;
+      if (tone) button.dataset.tone = tone;
+      button.setAttribute("aria-label", text + " " + name);
+      button.addEventListener("click", () => {
+        show(false);
+        run(main ? button : more);
+      });
+      (main ? host : menu).append(button);
+    }
+    if (!menu.childElementCount) return host;
+    more.type = "button";
+    more.disabled = items.every(item => item.disabled);
+    more.setAttribute("aria-label", "Thao tác khác với " + name);
+    root.tabIndex = -1; // Safari does not focus a pressed button; the focus must not leave the menu for that
+    show(false);
+    more.addEventListener("click", () => {
+      show(menu.hidden);
+      if (!menu.hidden) menu.firstElementChild.focus();
+    });
+    root.addEventListener("focusout", event => { if (!root.contains(event.relatedTarget)) show(false); });
+    root.addEventListener("keydown", event => {
+      if (event.key !== "Escape" || menu.hidden) return;
+      event.stopPropagation();
+      show(false);
+      more.focus();
+    });
+    root.append(more, menu);
+    host.append(root);
+    return host;
+  }
+
+  /** One line for each limit of an account, or what is left of its money. The reset time is on the page once little is left. */
+  function quotaLines(quota, problem) {
+    if (!quota) return [];
+    const { windows, money, state } = quota;
+    if (money) {
+      const line = element("small", null, (money.kind === "spent" ? "Đã tiêu tháng này " : "Số dư ") + money.amount + " " + money.currency);
+      if (money.kind === "balance" && Number(money.amount) <= 0) line.dataset.tone = "danger";
+      return [line];
+    }
+    if (!windows.length) {
+      return [element("small", null, state === "login" ? problem : state === "unknown" ? "Hãng này chưa có cách đọc mức đã dùng" : "Chưa đọc được mức đã dùng")];
+    }
+    const groups = new Set(windows.map(({ group }) => group)).size > 1;
+    return windows.flatMap(({ group, label: title, minutes, used, resets, left }, index) => {
+      const label = minutes === 10080 ? "Tuần" : minutes === 43200 ? "Tháng" : !minutes ? title || "Hạn mức"
+        : minutes % 1440 ? Math.round(minutes / 60) + " giờ" : minutes / 1440 + " ngày";
+      const line = element("div", "quota-line"), nodes = [line];
+      if (groups && group && group !== windows[index - 1]?.group) nodes.unshift(element("small", "quota-group", group));
+      line.append(element("span", null, label));
+      if (used != null) {
+        const bar = element("progress");
+        bar.max = 100;
+        bar.value = used;
+        bar.setAttribute("aria-label", "Đã dùng, " + (groups && group ? group + ", " : "") + label);
+        line.dataset.tone = used >= 95 ? "danger" : used >= 80 ? "warn" : "";
+        line.append(bar);
+      }
+      line.append(element("span", null, used != null ? "đã dùng " + used + "%" : "còn " + left));
+      const reset = resets && "Làm mới lúc " + codexStamp(resets * 1000);
+      if (reset) line.title = reset;
+      if (reset && used >= 80) nodes.push(element("small", null, reset));
+      return nodes;
+    });
+  }
+
+  function paintVendorQuota() {
+    for (const row of $("vendors-list").querySelectorAll("li[data-vendor]")) {
+      row.querySelector(".quota").replaceChildren(...quotaLines(secretsData?.vendor_quota?.[row.dataset.vendor], "Hãng không nhận đăng nhập này. Hãy kết nối lại."));
+    }
+  }
+
+  // Two services read the limits by themselves every five minutes. The button only makes them start now.
+  let quotaWaiting = false;
+
+  function paintQuotaRead(message) {
+    const times = Object.values(secretsData?.quota_read ?? {});
+    $("quota-ask").hidden = !times.length;
+    if (!times.length || quotaWaiting && !message) return;
+    const text = message || "Quota đọc lúc " + codexStamp(Math.min(...times) * 1000);
+    if ($("quota-read").textContent !== text) $("quota-read").textContent = text;
+  }
+
+  $("quota-refresh").addEventListener("click", async () => {
+    if (quotaWaiting) return;
+    const current = session, button = $("quota-refresh"), failed = "Chưa gửi được yêu cầu. Vui lòng thử lại.";
+    let message = failed;
+    quotaWaiting = true;
+    button.setAttribute("aria-disabled", "true"); // a disabled button would lose the focus
+    $("quota-read").setAttribute("aria-live", "polite");
+    paintQuotaRead("Đang đọc quota…");
+    try {
+      const response = await request("/api/quota", { method: "POST", headers: { "X-CSRF-Token": secretsData.csrf_token }, signal: AbortSignal.timeout(8000) });
+      if (response?.ok) {
+        const { asked } = await response.json();
+        message = "Chưa đọc xong. Số mới sẽ tự hiện sau.";
+        // An account takes a few seconds, and they are read one after another.
+        for (const end = Date.now() + 120000; Date.now() < end && current === session;) {
+          await new Promise(resolve => setTimeout(resolve, 2000));
+          const read = (await refreshSecrets())?.quota_read;
+          if (read && Object.values(read).every(time => time >= asked)) { message = ""; break; }
+        }
+      }
+    } catch {
+      message = failed;
+    } finally {
+      quotaWaiting = false;
+      button.removeAttribute("aria-disabled");
+      if (current === session) paintQuotaRead(message);
+      setTimeout(() => $("quota-read").setAttribute("aria-live", "off"), 1000);
+    }
+  });
+
+  function placeProfileTools() {
+    const row = profilePlace && $("profiles-rows").querySelector(`[data-alias="${profilePlace}"]`);
+    if (row) row.append($("profiles-tools"));
+    else $("profiles-rows").before($("profiles-tools"));
+  }
+
+  function expandProfiles(open) {
+    $("profiles-body").hidden = !open;
+    $("profiles-toggle").setAttribute("aria-expanded", String(open));
+  }
+
+  /** Codex and the other providers are read apart. The list is there as soon as one of them is. */
+  function showProviders() {
+    $("vendors-other").hidden = !vendorsOpen;
+    $("secret-card-vendors").hidden = $("models-more").hidden = !vendorsOpen && $("secret-card-codex-accounts").hidden;
+  }
 
   function profileMessage(text, tone = "") {
     $("profiles-message").dataset.tone = tone;
@@ -3147,7 +3286,6 @@
     $("profiles-form").reset();
     $("profiles-form").hidden = true;
     $("profiles-add").setAttribute("aria-expanded", "false");
-    setText($("profiles-add"), "＋ Thêm tài khoản");
     if (restore && trigger?.isConnected) trigger.focus();
   }
 
@@ -3157,9 +3295,11 @@
     const add = operation === "add";
     profileForm = { operation, alias, trigger, ref: secretsData.codex_accounts.ref };
     profileMessage("");
+    profilePlace = alias;
+    placeProfileTools();
+    expandProfiles(true);
     $("profiles-form").hidden = false;
     $("profiles-add").setAttribute("aria-expanded", String(add));
-    if (add) setText($("profiles-add"), "× Thêm tài khoản");
     $("profiles-name").hidden = !add;
     $("profiles-alias").disabled = !add;
     setText($("profiles-action"), profileLabels[operation] + (alias ? " · " + alias : ""));
@@ -3178,15 +3318,19 @@
     const data = payload.codex_accounts;
     const host = $("secret-card-codex-accounts");
     host.hidden = data === undefined;
+    showProviders();
     if (host.hidden) return;
     const disabled = !data || !payload.helper.write_ready || busy || Boolean(secretEditor);
     $("profiles-add").disabled = disabled;
     $("profiles-submit").disabled = disabled;
     if (!data) {
       closeProfile();
-      $("profiles-table").hidden = true;
+      $("profiles-rows").before($("profiles-tools"));
+      $("profiles-rows").replaceChildren();
       setText($("profiles-current"), "Chưa đọc được tài khoản");
-      setText($("profiles-count"), "—");
+      $("profiles-current").dataset.tone = "warn";
+      $("profiles-quota").replaceChildren();
+      setText($("profiles-count"), "");
       profileSnapshot = null;
       return;
     }
@@ -3196,50 +3340,53 @@
     }
     const signature = JSON.stringify([data, disabled]);
     if (signature === profileSnapshot) return;
+    // The numbers change every few minutes. An open menu stays, the next reading draws them.
+    if ($("profiles-rows").querySelector('[aria-expanded="true"]')) return;
     profileSnapshot = signature;
+    $("profiles-quota").replaceChildren(...quotaLines(data.accounts.find(item => item.alias === data.active)?.quota, "Bấm Kiểm tra để đọc mức đã dùng"));
     setText($("profiles-current"), data.active ? "Đang dùng: " + data.active : "Chưa chọn tài khoản");
     $("profiles-current").dataset.tone = data.active ? "ok" : "warn";
     setText($("profiles-count"), data.accounts.length + " tài khoản");
-    $("profiles-table").hidden = !data.accounts.length;
     const rows = data.accounts.map(item => {
       const current = item.alias === data.active;
       const expired = item.check === "auth";
-      const row = element("tr");
+      const row = element("li", "provider-row");
+      row.dataset.alias = item.alias;
       row.dataset.active = String(current);
-      const email = element("td", null, item.account || "—");
-      const plan = element("td", null, codexPlan(item) || "—");
-      email.dataset.label = "Email";
-      plan.dataset.label = "Gói";
-      const status = element("td");
+      const who = element("div", "provider-who");
+      const about = element("small", null, [item.account && item.alias, codexPlan(item)].filter(Boolean).join(" · "));
+      if (item.verified_at) {
+        const stamp = element("time", null, "Xác minh " + codexStamp(item.verified_at));
+        stamp.dateTime = item.verified_at;
+        about.append(about.textContent && " · ", stamp);
+      }
+      who.append(element("strong", null, item.account || item.alias), about);
       const label = expired ? "Cần đăng nhập lại" : item.check === "network" ? "Lỗi kết nối"
         : item.check === "timeout" ? "Quá thời gian" : item.check && item.check !== "verified" ? "Cần kiểm tra"
         : current ? "Đang dùng" : item.check === "verified" ? "Đã xác minh" : "Chưa kiểm tra";
       const badge = element("span", "badge", label);
       badge.dataset.tone = item.check && item.check !== "verified" ? "warn" : current ? "ok" : "";
+      const status = element("div");
       status.append(badge);
-      if (item.verified_at) {
-        const stamp = element("time", null, codexStamp(item.verified_at));
-        stamp.dateTime = item.verified_at;
-        stamp.title = "Xác minh thành công gần nhất";
-        status.append(stamp);
-      }
-      const actions = element("div", "profiles-actions");
-      for (const operation of ["check", "use", "login", "remove"]) {
-        if (operation === "use" && (current || expired) || current && operation === "remove") continue;
-        const button = element("button", "action-btn", profileLabels[operation]);
-        button.type = "button";
-        button.dataset.operation = operation;
-        button.disabled = disabled;
-        if (expired && operation === "login") button.dataset.tone = "warn";
-        button.addEventListener("click", () => openProfile(operation, item.alias, button));
-        actions.append(button);
-      }
-      const cell = element("td");
-      cell.append(actions);
-      row.append(element("td", null, item.alias), email, plan, status, cell);
+      const quota = element("div", "quota");
+      if (!expired) quota.append(...quotaLines(item.quota, "Bấm Kiểm tra để đọc mức đã dùng"));
+      status.append(quota);
+      const main = expired ? "login" : current ? "" : "use";
+      const operations = ["use", "check", "login", "remove"].filter(operation =>
+        !(operation === "use" && (current || expired) || operation === "remove" && current));
+      row.append(who, status, rowActions(item.account || item.alias, operations.map(operation => ({
+        operation, text: profileLabels[operation], main: operation === main, tone: expired && operation === "login" ? "warn" : "",
+        disabled, run: trigger => openProfile(operation, item.alias, trigger)
+      }))));
       return row;
     });
+    const tools = $("profiles-tools"), focused = tools.contains(document.activeElement) && document.activeElement;
+    const pressed = !focused && document.activeElement.closest("#profiles-rows button");
+    const button = pressed && `[data-alias="${pressed.closest("li").dataset.alias}"] ` + (pressed.dataset.operation ? `[data-operation="${pressed.dataset.operation}"]` : ".icon-btn");
+    $("profiles-rows").before(tools); // it stays while the rows are new
     $("profiles-rows").replaceChildren(...rows);
+    placeProfileTools();
+    (focused || button && $("profiles-rows").querySelector(button))?.focus?.({ preventScroll: true });
   }
 
   async function showDevice(id) {
@@ -3265,6 +3412,7 @@
     if (job && job.id !== profileJob?.id) {
       closeProfile();
       profileJob = { id: job.id, operation: job.operation };
+      expandProfiles(true);
     }
     const device = ["login", "add"].includes(profileJob.operation);
     if (secretsData) renderProfiles(secretsData, true);
@@ -3333,6 +3481,8 @@
   function renderSecretCards(payload) {
     const busy = Boolean((payload.active_job && payload.active_job.id !== secretLastDoneId) || secretPendingId);
     renderProfiles(payload, busy);
+    paintVendorQuota();
+    paintQuotaRead();
     for (const unit of modelUnits.values()) if (unit.name !== microbigName) unit.update(payload);
     paintModels();
     // Do not replace the panel (or the focused password field) during a metadata refresh.
@@ -5733,8 +5883,9 @@
     $("models-title").focus({ preventScroll: true });
   });
   $("models-more").addEventListener("click", () => {
-    $("secret-card-vendors").scrollIntoView({ block: "start" });
-    $("secret-card-vendors").focus({ preventScroll: true });
+    const section = $("secret-card-vendors");
+    section.scrollIntoView({ block: "start" });
+    section.focus({ preventScroll: true });
   });
   $("models-confirm-form").addEventListener("submit", event => {
     event.preventDefault();
@@ -5750,15 +5901,14 @@
   for (const id of ["project-credential", "project-ops", "batch-scope", "vendors-provider"]) wrapControl($(id));
 
   // Other Agent CLIs for Microbig. The server signs in; this page opens the link, takes the code and shows where it stands.
-  const vendorPanel = $("secret-card-vendors");
   const vendorPath = "/api/agent-reports/vendors";
   const vendorTools = $("vendors-tools");
   const vendorEnded = job => !job || ["done", "failed", "cancelled"].includes(job.phase);
-  let vendorState = null, vendorForm = null, vendorTimer = null, vendorRequest = 0, vendorRows = "", vendorShown = "", vendorChoices = "";
+  let vendorState = null, vendorsOpen = false, vendorForm = null, vendorTimer = null, vendorRequest = 0, vendorRows = "", vendorShown = "", vendorChoices = "";
 
   /** The block opens in the row of its vendor. A provider without a row of its own uses the one with the list. */
   function placeVendorTools(name) {
-    const row = $("vendors-list").querySelector(`[data-vendor="${name}"]`) || $("vendors-other");
+    const row = $("vendors-list").querySelector(`li[data-vendor="${name}"]`) || $("vendors-other");
     if (vendorTools.parentElement !== row) row.append(vendorTools);
   }
 
@@ -5792,7 +5942,8 @@
     clearVendorLink();
     $("vendors-job").hidden = true;
     closeVendor();
-    vendorPanel.hidden = true;
+    vendorsOpen = false;
+    showProviders();
   }
 
   function showVendorWay() {
@@ -5884,31 +6035,27 @@
 
   function drawVendorRows(vendors, working) {
     const rows = vendors.map(vendor => {
-      const row = element("li");
+      const row = element("li", "provider-row");
       row.dataset.vendor = vendor.name;
       const busy = vendor.name === working;
-      const badge = element("span", "badge", busy ? "Đang kết nối" : vendor.connected ? "Đã kết nối · " + vendor.models + " model" : "Chưa kết nối");
+      const badge = element("span", "badge", busy ? "Đang kết nối" : vendor.connected ? "Đã kết nối" : "Chưa kết nối");
       badge.dataset.tone = busy ? "warn" : vendor.connected ? "ok" : "";
       const state = element("div");
-      state.append(badge);
-      const actions = element("div", "profiles-actions");
-      for (const [action, text] of [["connect", vendor.connected ? "Kết nối lại" : "Kết nối"], ["remove", "Gỡ"]]) {
-        if (busy || action === "remove" && !vendor.connected) continue;
-        const button = element("button", "action-btn", text);
-        button.type = "button";
-        button.dataset.operation = action;
-        button.disabled = Boolean(working);
-        button.setAttribute("aria-label", text + " " + vendor.label);
-        button.addEventListener("click", () => openVendor(action, vendor, button));
-        actions.append(button);
-      }
-      row.append(element("strong", null, vendor.label), state, actions);
+      state.append(badge, element("div", "quota"));
+      const who = element("div", "provider-who");
+      who.append(vendorIcon(vendor.name), element("strong", null, vendor.label));
+      if (vendor.connected) who.append(element("small", null, vendor.models + " model"));
+      const choices = vendor.connected ? [["connect", "Kết nối lại"], ["remove", "Gỡ"]] : [["connect", "Kết nối"]];
+      row.append(who, state, rowActions(vendor.label, busy ? [] : choices.map(([operation, text]) => ({
+        operation, text, main: !vendor.connected, disabled: Boolean(working), run: trigger => openVendor(operation, vendor, trigger)
+      }))));
       return row;
     });
     const list = $("vendors-list");
     list.after(vendorTools); // it stays while the rows are new
-    list.querySelectorAll("[data-vendor]").forEach(row => row.remove());
+    list.querySelectorAll("li[data-vendor]").forEach(row => row.remove()); // the marks have the attribute too
     $("vendors-other").before(...rows);
+    paintVendorQuota();
     if (vendorForm) closeVendor();
     placeVendorTools(vendorState.job?.vendor);
   }
@@ -5917,10 +6064,8 @@
     vendorState = data;
     const { vendors, providers, job } = data;
     const working = vendorEnded(job) ? "" : job.vendor;
-    const connected = vendors.filter(vendor => vendor.connected).length;
-    vendorPanel.hidden = false;
-    setText($("vendors-count"), connected ? connected + " vendor đã kết nối" : "Chỉ có Codex");
-    $("vendors-count").dataset.tone = connected ? "ok" : "";
+    vendorsOpen = true;
+    showProviders();
     const choices = JSON.stringify(providers);
     if (choices !== vendorChoices) {
       vendorChoices = choices;
@@ -5964,7 +6109,8 @@
       if (!vendorEnded(data.job)) wait = 1500;
     } catch {
       if (!fresh()) return;
-      vendorPanel.hidden = false;
+      vendorsOpen = true;
+      showProviders();
       vendorMessage("Chưa hỏi được máy chủ về các vendor. Hệ thống sẽ tự thử lại.", "danger");
       wait = 5000;
     }
@@ -8393,8 +8539,10 @@
   function syncView() {
     const id = hashId();
     const secretTabMatch = /^#secrets\/(projects|accounts|models|keys|history)$/.exec(location.hash);
-    const secretAnchor = /^#(secret-card-[\w.-]+)$/.exec(location.hash);
-    const nextResourceTab = secretTabMatch ? secretTabMatch[1] : "all";
+    // The Codex accounts had a page of their own. Its address opens them on the page they are on now.
+    const oldAccounts = secretTabMatch?.[1] === "accounts";
+    const secretAnchor = oldAccounts ? [location.hash, "secret-card-codex-accounts"] : /^#(secret-card-[\w.-]+)$/.exec(location.hash);
+    const nextResourceTab = oldAccounts ? "models" : secretTabMatch ? secretTabMatch[1] : "all";
     const nextView = location.hash === "#secrets" || secretTabMatch || secretAnchor ? "secrets"
       : location.hash === "#costs" ? "costs"
       : location.hash === "#agent-reports" ? "agents"
@@ -8471,12 +8619,12 @@
     } else {
       stopBatchUpdates();
       stopRunUpdates();
-      loadMicrobigModels();
+      const models = loadMicrobigModels(); // the board stands above the accounts and grows with it
       loadVendors();
       if (resourceTab === "projects" && !projectData && !projectRequest && secretsData?.csrf_token) {
         void loadProjects(false);
       }
-      refreshSecrets().then(() => {
+      Promise.all([refreshSecrets(), oldAccounts && models]).then(() => {
         if (secretAnchor && location.hash === secretAnchor[0]) scrollSecretAnchor(secretAnchor[1]);
         if (view === "secrets" && resourceTab === "projects" && !projectData && !projectRequest && secretsData?.csrf_token) {
           void loadProjects(false);
@@ -8488,11 +8636,12 @@
   }
 
   function scrollSecretAnchor(id) {
+    const jump = id === "secret-card-codex-accounts"; // past the whole board
     if (id === "secret-card-codex-auth" && secretsData?.codex_accounts) id = "secret-card-codex-accounts";
     const card = $(id);
     if (!card || !secretsDashboard.contains(card)) return;
     card.focus({ preventScroll: true });
-    card.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
+    card.scrollIntoView({ behavior: jump || matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
   }
 
   function showLogin(message) {
@@ -8555,8 +8704,12 @@
     clearDevice();
     closeProfile();
     profileMessage("");
+    profilePlace = null;
+    placeProfileTools();
+    expandProfiles(true);
     $("profiles-rows").replaceChildren();
     $("secret-card-codex-accounts").hidden = true;
+    showProviders();
     codexModelChange = null;
     secretHistoryRequest = null;
     openingSecretEditor = false;
@@ -8747,6 +8900,8 @@
   });
   $("batch-trace-jump").addEventListener("click", () => setBatchScope(null, true));
   $("batch-scope").addEventListener("change", event => setBatchScope(event.target.value || null));
+  $("profiles-who").prepend(vendorIcon("codex"));
+  $("profiles-toggle").addEventListener("click", () => expandProfiles($("profiles-body").hidden));
   $("profiles-add").addEventListener("click", event => {
     if (profileForm?.operation === "add") closeProfile(true);
     else openProfile("add", null, event.currentTarget);

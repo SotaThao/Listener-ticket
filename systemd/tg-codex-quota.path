@@ -1,0 +1,11 @@
+[Unit]
+Description=Read the limits again when an account is added, checked, switched or removed
+
+[Path]
+PathChanged=/var/lib/tg-triage-codex/listener-accounts.json
+# The button on the Admin page.
+PathChanged=/run/tg-triage-admin/quota-asked
+Unit=tg-codex-quota.service
+
+[Install]
+WantedBy=multi-user.target

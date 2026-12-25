@@ -16,7 +16,7 @@ owner: AlexChu
 - **File Naming Convention**: `microbig-delivery-noissue_<type>_<yymmdd>_v<major>.<month>.<day>.md`
 - **Created Date**: 2026-12-23 17:45
 - **Last Updated**: 2026-12-25 11:20 (giờ Việt Nam)
-- **Current Version**: v1.0.27
+- **Current Version**: v1.0.28
 - **Author**: Claude Code (executor, harness AlexChu)
 - **Status**: Owner AlexChu duyệt bộ P0, TG-35, khung câu và mặc định giữ đối soát lúc 18:11 ngày 23/12/2026 (giờ Việt Nam). Ca sản phẩm đã chạy bằng test cô lập và trình duyệt trên máy Windows; coordinator kiểm độc lập trên Windows và máy ảo Linux; kết quả từng ca nằm trong báo cáo bằng chứng ngoài Git. P6.3 chưa được coordinator xác nhận trên bản chốt; trên máy chủ mới chạy thử một ticket, không ghi ra ngoài
 - **Nguồn đã chốt**: [Master](../00-master/microbig-delivery-noissue_master_261223_v1.0.0.md), [Product](../01-product/microbig-delivery-noissue_product_261223_v1.0.0.md), [Engineering](../02-engineering/microbig-delivery-noissue_engineering_261223_v1.0.0.md), [Design System](../01-product/design-system/select-box/microbig-delivery-noissue_product_261223_v1.0.0.md)
@@ -224,6 +224,10 @@ Test: `test_delivery_loop.py`, `test_agent_progress.py`, `test_delivery_units.py
 | AL27 | P0 | GĐ2 Nexora: vendor là model chính, và vendor làm thay khi model chính lỗi, trong hộp cát; phiên Owner và Staff; ticket khác; tệp ngoài danh sách; báo cáo chứa khóa | Agent đọc được mã nguồn và phiên, không ghi được mã nguồn, không thấy ticket khác hay thư mục khóa của Listener; phiên không nằm trong tham số tiến trình; báo cáo có khóa không được đăng |
 | AL28 | P0 | GĐ1 với vendor là model chính: tin chữ, tin có ảnh; hết hạn mức; Codex là dự phòng; Code Repro chạy cùng lúc | Vendor trả lời, Codex không bị gọi và không bị giữ chỗ; hết hạn mức thì sang đúng lựa chọn dự phòng |
 | AL29 | P0 | DeepSeek bằng khóa của bot: kết nối, đổi khóa bot, bot dùng nhà cung cấp khác, kết nối lại bằng khóa riêng, gỡ khi đang dùng | Khóa mới tới DeepSeek; khóa riêng không bị ghi đè; bot không có khóa DeepSeek thì báo rõ; đang dùng thì không gỡ được; khóa không hiện trên trang và không vào nhật ký |
+| AL30 | P0 | Trang AI & Provider: bảng model rồi một danh sách hãng; mở và thu gọn Codex; nút “⋯” bằng chuột và bàn phím; đường dẫn cũ `#secrets/accounts`; đăng nhập lại một tài khoản; nhập khóa OpenAI ở Nhà cung cấp khác; 390px và 1440px | Mỗi hãng một dòng, có biểu tượng; mỗi tài khoản chỉ hiện một thao tác chính; menu không bị cắt, Escape đóng và trả focus; form và kết quả nằm đúng dòng; yêu cầu gửi đúng tài khoản; tiêu đề không bị thanh đầu trang che; các trang khác không có phần này |
+| AL31 | P0 | Mức đã dùng của tài khoản Codex: nhiều tài khoản, một hạn mức hoặc hai, mất mạng, 401, câu trả lời sai dạng, token sắp hết hạn, số cũ, tên gợi nhớ chuyển sang người khác, chưa cài unit | Đúng số cho đúng tài khoản; file đăng nhập không đổi; bản sao không có refresh token; lỗi một tài khoản không chặn tài khoản khác; số cũ hơn 30 phút không hiện; file kết quả không có email, tên hay token |
+| AL32 | P0 | Mức đã dùng của các hãng khác: Antigravity nhiều nhóm model, số dư DeepSeek và Moonshot AI, OpenRouter có và không có hạn mức, khóa bị từ chối, chuyển hướng, câu trả lời sai dạng, hãng không cho đọc, kết nối lại, đang kết nối thì tới giờ đọc | Khóa chỉ tới một địa chỉ của đúng hãng; CLI chạy trong hộp cát; hãng từ chối thì trang nhắc kết nối lại; số của kết nối cũ không hiện; file kết quả và log không có khóa |
+| AL33 | P1 | Nút Cập nhật quota: bấm một lần, bấm liên tiếp, máy chủ từ chối, một dịch vụ xong trước, quá 2 phút, thiếu phiên hoặc mã CSRF, chưa cài drop-in; bàn phím | Cả Codex và các hãng khác được đọc lại; nút giữ focus và không gửi hai lần; chỉ báo xong khi cả hai đã đọc; lỗi được nói rõ; chưa cài thì không có nút |
 
 **Cài thật trên máy chủ** (24/12/2026 12:35, Owner yêu cầu): bản ghép từ `main`, nhánh này và mã đang chạy trên máy chủ. Trước khi cài: 4.915 test, 32 bỏ qua, 0 lỗi trong môi trường mới; diễn tập lỗi ở từng bước đều trở về như cũ (dịch vụ giả). Sau khi cài: GĐ1, Admin, vòng GĐ2 và GĐ3 của Microbig chạy, không khởi động lại bất thường; GĐ2 của Nexora không bị khởi động lại; bộ luật và gói Assistant của GĐ1 không đổi. **Lỗi tìm thấy sau khi bật**: vòng GĐ2 làm lại ticket cũ và thay kết quả trên #23; đã dừng trong 3 phút, đánh dấu 20 ticket cũ và sửa `install-microbig.sh`. Token GitHub kiểm đạt lúc 12:57, bộ chạy GĐ3 chạy mỗi phút không lỗi. Ticket mới đầu tiên #43: lượt 1 không ra kế hoạch hợp lệ khi tin bổ sung tới giữa chừng, lượt 2 đăng kết quả kèm 3 ảnh. **Thiếu sót tìm thấy**: Agent chỉ nhận ý GĐ1 tóm lại, không thấy nguyên văn và liên kết trong tin gốc, nên đã hỏi lại liên kết khách đã gửi. Đã sửa: runner 19/19 ca đạt trên Linux; đọc thử #43, #39, #24 ra đúng nguyên văn và liên kết. Chưa có: PR, CI, triển khai, phản hồi Telegram và rollback thật.
 
@@ -344,7 +348,7 @@ K2 **chưa được xác nhận**: phần executor còn TC61, TC63, TC65 dựa v
 
 - [ ] 66/66 ca TC có kết quả ghi lại (K1); P0, P1 đạt 100% (K2)
 - [ ] K3–K9 đạt
-- [ ] AG01–AG10, AL01–AL29, UI01–UI08, SEL01–SEL17, REG01–REG08 đạt; SEL18 ghi rõ nền tảng chưa thử
+- [ ] AG01–AG10, AL01–AL33, UI01–UI08, SEL01–SEL17, REG01–REG08 đạt; SEL18 ghi rõ nền tảng chưa thử
 - [ ] Review độc lập và diễn tập lùi (TC65) xong
 - [ ] Test hồi quy GĐ3 nằm trong PR; ảnh, video, log, dữ liệu để ngoài Git
 
@@ -371,6 +375,7 @@ Bảng đếm phần executor, không cộng phần coordinator:
 
 | Version | Date | Time (HH:mm) | Author | Description | Reviewed By | Status |
 |---|---|---|---|---|---|---|
+| v1.0.28 | 2026-12-25 | 17:50 | Claude Code | Thêm AL30 cho trang AI & Provider AL31 cho mức đã dùng của Codex, AL32 cho các hãng khác, AL33 cho nút Cập nhật quota. Đã chạy trên trình duyệt với dữ liệu mẫu và App Server giả; ba địa chỉ thật từ chối khóa giả đúng như chờ đợi, CLI Antigravity thật báo cần đăng nhập; chưa chạy với tài khoản thật. | @AlexChu (“gom phần tài khoản CODEX vào AI & Provider”, “tham khảo bố cục của Orca”, “bổ sung thêm phần theo dõi Quota”, “các provider khác cũng cập nhật quota”, “đã có nút cập nhật thủ công chưa?”) | Review |
 | v1.0.27 | 2026-12-25 | 17:10 | Claude Code | Thêm AL25–AL29 cho kho model chung và DeepSeek bằng khóa của bot. Đã chạy trên máy chủ với vendor giả và khóa giả; chưa chạy với Antigravity và DeepSeek thật. | @AlexChu (“không setup đc vendor đã connect”, “cần thống nhất kho chung của AI & Provider”) | Review |
 | v1.0.26 | 2026-12-25 | 15:00 | Claude Code | Thêm AL24 cho bảng model chung của Admin. Đã chạy trên trình duyệt với dữ liệu mẫu, chưa chạy trên máy chủ. | @AlexChu (“cần cấu trúc và cải thiện UX khi admin setup”) | Review |
 | v1.0.25 | 2026-12-25 | 11:20 | Claude Code | Kết quả cài trên máy chủ và lượt dự phòng thật đầu tiên qua Antigravity. | @AlexChu (tự cài và bấm kiểm tra) | Review |

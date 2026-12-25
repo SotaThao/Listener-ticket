@@ -11,6 +11,7 @@
 | **Bản chỉnh 2026-12-25** | Owner duyệt **phương án A — Pure Liquid Glass Rim**: nút, chip và tile bỏ hẳn viền xám, thay bằng viền khúc xạ `--rim-liquid`; nút thành viên thuốc. Quy tắc ở mục 2.4, 5, 6 và 10 |
 | **Select và dropdown 2026-12-25** | Owner yêu cầu đồng bộ ô chọn và menu xổ. Mọi `<select>`, bộ chọn model và bộ chọn dự án giờ là **một họ**: cùng ô đóng, cùng menu mở. Quy tắc ở mục 10.1, giá trị ở mục 12 của `tokens.css` |
 | **Bộ chọn model 2026-12-25** | Owner yêu cầu chọn được model của mọi vendor đã kết nối, theo cách của Orca. Mọi ô chọn model dùng `createModelPicker`, thành viên thứ ba của họ ô chọn (mục 10.1) |
+| **Danh sách hãng AI 2026-12-25** | Owner yêu cầu theo bố cục của Orca. Mỗi hãng một `.provider-row`: tên, trạng thái, thao tác; tài khoản Codex là các dòng con cùng cột. Mỗi dòng có tối đa một nút chính, phần còn lại nằm trong `⋯` (`rowActions`). Form mở ngay trong dòng của nó. Mức đã dùng là `<progress>` dưới pill trạng thái (`quotaLines`): xanh, cam từ 80%, đỏ từ 95%, luôn kèm số. Hãng có nhiều nhóm model thì mỗi nhóm một tên nhỏ phía trên; hãng tính tiền thì hiện một dòng số dư; hãng không cho đọc thì nói rõ. Đầu danh sách có giờ đọc gần nhất và nút `Cập nhật quota`; đang đọc thì nút dùng `aria-disabled` để giữ focus |
 | **Bảng model 2026-12-25** | Owner báo mỗi nơi một kiểu cài đặt, khó dùng. Bốn thẻ model gộp thành **một bảng**, cùng `createModelPicker`, một thanh lưu, một hộp nhập mật khẩu (mục 10.2). Combobox model `.codex-model-*` đã bỏ |
 | **Giữ nguyên từ v2.0.0** | Workspace phẳng full-width, kiến trúc sidebar, 4 bậc responsive, container query, zero-build, CSP nghiêm ngặt |
 
@@ -202,7 +203,7 @@ Ba điều kiện đầu được xử lý chủ yếu bằng cách **đổi gi�
 - **Single Source of Truth Sidebar (`#app-sidebar`):**
   1. **Project Context Switcher (`#project-switcher`):** 1 bộ chọn dự án duy nhất dạng Searchable Combobox Popover (scale 1–30+ dự án), áp dụng chung cho `Theo dõi batch` và `Nhật ký lượt`; khi đang lọc 1 dự án, Topbar hiện 1 pill trạng thái gọn `#project-scope-pill` có nút `×` để gỡ lọc.
   2. **Nhóm Giám sát:** `Theo dõi batch` (`#batches`), `Nhật ký lượt` (`#runs`), `Chi phí` (`#costs`), `Báo cáo Agent` (`#agent-reports`).
-  3. **Nhóm Tài nguyên & Cài đặt:** `Tổng quan` (`#secrets` — giữ đủ DOM tương thích deep-link `#secret-card-*` & test E2E), `Dự án` (`#secrets/projects` — tự nạp dự án + nút tắt `Theo dõi`), `Tài khoản Codex` (`#secrets/accounts`), `AI & Model` (`#secrets/models` — gồm bảng `Model cho từng việc`, rồi `Kết nối hãng AI`), `Key & Secrets` (`#secrets/keys`), `Lịch sử thay đổi` (`#secrets/history`).
+  3. **Nhóm Tài nguyên & Cài đặt:** `Tổng quan` (`#secrets` — giữ đủ DOM tương thích deep-link `#secret-card-*` & test E2E), `Dự án` (`#secrets/projects` — tự nạp dự án + nút tắt `Theo dõi`), `AI & Provider` (`#secrets/models` — gồm bảng `Model cho từng việc`, rồi danh sách `Hãng AI & tài khoản`; địa chỉ cũ `#secrets/accounts` mở trang này ở dòng Codex), `Key & Secrets` (`#secrets/keys`), `Lịch sử thay đổi` (`#secrets/history`).
   4. **Sidebar Footer:** Trạng thái Bot (`#sidebar-bot-state`) + nút chuyển Sáng/Tối (`#theme-toggle`).
 - **Global Slim Alert Strip (`#expiry-banner`):** full-bleed sát dưới Topbar (`display: block`), link `Xem Key & cấu hình` luôn nối đuôi inline ngay sau text ở mọi viewport.
 - **Dedicated Runs Filter Bar (`#filters`):** sub-toolbar riêng ngay dưới Topbar/Alert, chỉ hiện ở `#runs`.
@@ -215,7 +216,7 @@ Ba điều kiện đầu được xử lý chủ yếu bằng cách **đổi gi�
 |---|---|---|---|---|
 | **Desktop / MBP 13"** | `>= 1200px` (`1200–1320px`: `216px`; `> 1320px`: `228px`) | Cố định + nút thu gọn (`body.sidebar-collapsed`) | Master `256–340px` + Flat Detail full phần còn lại | 5 KPI 1 hàng · 2 cột Key/Model · Bảng 5 cột |
 | **iPad Landscape / Cửa sổ hẹp** | `1024px – 1199px` | Drawer kính nổi (`body.sidebar-open` + lớp phủ blur) | Master `256–340px` + Flat Detail full phần còn lại | 5 KPI 1 hàng · 2 cột Key/Model · Bảng 5 cột |
-| **iPad Portrait / Narrow** | `768px – 1023px` | Drawer kính nổi | Master `232–286px` + Flat Detail (tự xếp dòng qua `@container`) | KPI tài nguyên và chi phí 2 cột · `AI & Model` xếp dọc · Bảng 5 cột |
+| **iPad Portrait / Narrow** | `768px – 1023px` | Drawer kính nổi | Master `232–286px` + Flat Detail (tự xếp dòng qua `@container`) | KPI tài nguyên và chi phí 2 cột · `AI & Provider` xếp dọc · Bảng 5 cột |
 | **Phone** | `< 768px` | Drawer kính nổi | Chuyển 2 màn hình List ⇄ Detail (`100%` width) | Tiêu đề + nút `Làm mới` cùng hàng 1 · KPI tài nguyên 2 cột (thẻ lẻ full hàng) · Bảng lịch sử và tài khoản → Card rows (`display: block`) |
 
 - **CSS Container Query (`container-type: inline-size; container-name: detail`):** đặt trên `.batch-detail`, `.detail`, `.agent-detail` — khi cột chi tiết `≤ 560px`, mỗi hàng tin nhắn tự chuyển sang layout 2 hàng (Hàng 1: Giờ + Trạng thái; Hàng 2: Người gửi + Nội dung full-width), ngăn lỗi badge đè chữ hoặc bóp text.

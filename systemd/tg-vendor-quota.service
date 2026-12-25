@@ -1,0 +1,32 @@
+[Unit]
+Description=Read how much the connected AI providers have left, for Admin
+After=network-online.target
+Wants=network-online.target
+# Many changes at once must not stop the .path unit for good.
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+# The logins of the providers belong to this user, and Admin runs as it too.
+User=tglistener
+Group=tglistener
+UMask=0077
+RuntimeDirectory=tg-vendor-quota
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+ExecStart=/opt/agentfleet/listener/.venv/bin/python -I -B -m tg_triage.vendor_quota
+TimeoutStartSec=600
+Nice=19
+CPUQuota=100%
+MemoryMax=1G
+TasksMax=200
+LimitCORE=0
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+# The sandbox of the CLI needs user namespaces and a fresh /proc, so the same settings stay out as in microbig-gd2.service.
+InaccessiblePaths=-/etc/tg-triage -/etc/agentfleet -/var/lib/agentfleet -/var/lib/microbig-delivery -/var/lib/microbig-review -/var/lib/tg-triage-codex -/run/tg-triage-secretd -/var/lib/tg-triage-secretd -/run/tg-gd2-codex -/data/agentfleet

@@ -12,6 +12,7 @@ token, no CLI output, no path, no exception text. secretd keeps only that metada
 state directory, for the `codex` block of `status`.
 """
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
@@ -301,9 +302,9 @@ def _stop(process):
         pass
 
 
-def verify_auth(directory, command, *, timeout=VERIFY_TIMEOUT, clock=time.monotonic, login=None, cancelled=None):
-    """initialize + initialized + account/read{refreshToken: true} on a CODEX_HOME that holds
-    only this auth.json. Returns (masked email, plan) of a ChatGPT account or raises VerifyError."""
+@contextmanager
+def app_server(directory, command, *, timeout, clock=time.monotonic, cancelled=None):
+    """An initialized `codex app-server` on this CODEX_HOME; it ends with the block. Raises VerifyError."""
     env = {"CODEX_HOME": str(directory), "HOME": str(directory), "PATH": _PATH, "LANG": "C.UTF-8"}
     deadline = clock() + timeout
     try:
@@ -320,11 +321,18 @@ def verify_auth(directory, command, *, timeout=VERIFY_TIMEOUT, clock=time.monoto
         if "error" in reply or type(reply.get("result")) is not dict:
             raise VerifyError("unsupported")
         session.send({"method": "initialized"})
+        yield session
+    finally:
+        _stop(process)
+
+
+def verify_auth(directory, command, *, timeout=VERIFY_TIMEOUT, clock=time.monotonic, login=None, cancelled=None):
+    """account/read{refreshToken: true} on a CODEX_HOME that holds only this auth.json.
+    Returns (masked email, plan) of a ChatGPT account or raises VerifyError."""
+    with app_server(directory, command, timeout=timeout, clock=clock, cancelled=cancelled) as session:
         if login:
             login(session)
         return _account(session.call("account/read", {"refreshToken": True}, cancelled=cancelled))
-    finally:
-        _stop(process)
 
 
 def _write_private(path, data):

@@ -22,5 +22,6 @@
     "pictures": "read"
   },
   "output": "antigravity",
-  "list": ["env", "AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1", "AGY_CLI_DISABLE_AUTO_UPDATE=true", "{program}/antigravity", "models"]
+  "list": ["env", "AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1", "AGY_CLI_DISABLE_AUTO_UPDATE=true", "{program}/antigravity", "models"],
+  "usage": ["env", "AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1", "AGY_CLI_DISABLE_AUTO_UPDATE=true", "{program}/antigravity", "usage", "--json"]
 }
