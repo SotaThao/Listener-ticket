@@ -1,6 +1,6 @@
 # Telegram triage — nguồn quy tắc nghiệp vụ duy nhất
 
-**Version**: v1.18.87 · **Updated**: 2026-12-25 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
+**Version**: v1.18.88 · **Updated**: 2026-12-25 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
 
 **Status**: Nguồn nghiệp vụ của code THINKING trong PR #43 theo yêu cầu user. Bản chuẩn hóa trước đó đối chiếu THINKPAD với baseline `9746ef2`; implementation mới thêm controller, journal SQLite và prompt gọn. Kết quả review/test/installed/deploy do controller báo bằng evidence riêng, không suy từ hash tài liệu. Không replay các tin cũ. Chỉ tạo ticket thật trong kiểm thử khi user đã yêu cầu rõ, như luồng đọc hai file và tạo ticket; không tự tạo việc giả.
 
@@ -433,11 +433,11 @@ Khi **Ghi ticket thật**, GĐ1 lưu kế hoạch kiểm tra cho đúng dự án
 
 Dịch vụ kiểm tra hàng đợi mỗi phút, lần lượt xử lý từng ticket. Báo cáo GĐ2 là đề xuất để Owner duyệt; không có lượt phân tích thứ hai và ticket đợi tới khi GĐ2 xong. Admin hiển thị trạng thái, phiên bản mã, nhận định, cách kiểm thử, tiến trình và ảnh. Khi chưa được duyệt, việc dừng ở **Chờ duyệt**.
 
-**Bảng model.** Trang **AI & Model** gom model của bốn việc vào một bảng: **Assistant và GĐ2 Nexora**, **Khi model chính hết hạn mức**, **Code Repro**, **Agent Microbig**. Mọi ô chọn từ cùng một kho gồm model Codex và model của mọi hãng đã kết nối, kể cả DeepSeek. Owner đổi bao nhiêu ô cũng được, bấm **Lưu thay đổi**, xem lại danh sách cũ → mới rồi nhập mật khẩu Admin một lần. Hệ thống lưu lần lượt từng việc. Việc nào chạy thử không đạt thì giữ cấu hình cũ và nêu lý do, việc khác vẫn được lưu. Sai mật khẩu hoặc bị khóa thì dừng lại.
+**Bảng model.** Trang **AI & Provider** gồm hai phần: **Model cho từng việc** và **Hãng AI & tài khoản**. Phần đầu gom model của bốn việc vào một bảng: **Assistant và GĐ2 Nexora**, **Khi model chính hết hạn mức**, **Code Repro**, **Agent Microbig**. Mọi ô chọn từ cùng một kho gồm model Codex và model của mọi hãng đã kết nối, kể cả DeepSeek. Owner đổi bao nhiêu ô cũng được, bấm **Lưu thay đổi**, xem lại danh sách cũ → mới rồi nhập mật khẩu Admin một lần. Hệ thống lưu lần lượt từng việc. Việc nào chạy thử không đạt thì giữ cấu hình cũ và nêu lý do, việc khác vẫn được lưu. Sai mật khẩu hoặc bị khóa thì dừng lại.
 
-**Model Agent Microbig.** Trong **AI & Model**, Owner chọn riêng model và mức suy luận cho phân tích và thực thi. Cả hai mặc định dùng `gpt-6.3-astra` ở mức `high`. Danh sách gồm model hiện trên tài khoản Codex đang dùng và model của các vendor đã kết nối, ở các mức Listener hỗ trợ. Tác vụ đọc danh sách từ bộ nhớ đệm của App Server khi đổi tài khoản và theo lịch. Nếu danh sách chưa sẵn sàng, Admin tạm khóa thay đổi. Các bước này giữ nguyên cấu hình của Assistant, GĐ1, GĐ2 và Nexora.
+**Model Agent Microbig.** Trong **AI & Provider**, Owner chọn riêng model và mức suy luận cho phân tích và thực thi. Cả hai mặc định dùng `gpt-6.3-astra` ở mức `high`. Danh sách gồm model hiện trên tài khoản Codex đang dùng và model của các vendor đã kết nối, ở các mức Listener hỗ trợ. Tác vụ đọc danh sách từ bộ nhớ đệm của App Server khi đổi tài khoản và theo lịch. Nếu danh sách chưa sẵn sàng, Admin tạm khóa thay đổi. Các bước này giữ nguyên cấu hình của Assistant, GĐ1, GĐ2 và Nexora.
 
-**Kết nối vendor.** Trong **AI & Model**, mục **Kết nối hãng AI**, Owner tự kết nối vendor khác Codex: đăng nhập Claude hoặc Antigravity trên trang của hãng rồi dán mã, hoặc chọn một nhà cung cấp khác (DeepSeek, OpenRouter, Google, OpenAI và các nơi có trong danh sách) rồi dán khóa API. Kết nối, kết nối lại và gỡ cần nhập lại mật khẩu Admin. Kết nối xong, model của vendor có ngay trong danh sách; Owner nên **Chạy thử** trước khi lưu. Vendor đang được chọn ở bất kỳ ô nào thì không gỡ được. Đăng nhập nằm trên máy chủ, Admin không hiện lại khóa. DeepSeek có hàng riêng và kết nối được bằng **khóa DeepSeek của bot**, không phải dán lại; khi Owner đổi khóa đó trong Key & Secrets, kết nối này nhận khóa mới.
+**Kết nối vendor.** Trong **AI & Provider**, mục **Hãng AI & tài khoản**, mỗi hãng một dòng; dòng Codex mở ra danh sách tài khoản. Tại đây Owner tự kết nối vendor khác Codex: đăng nhập Claude hoặc Antigravity trên trang của hãng rồi dán mã, hoặc chọn một nhà cung cấp khác (DeepSeek, OpenRouter, Google, OpenAI và các nơi có trong danh sách) rồi dán khóa API. Kết nối, kết nối lại và gỡ cần nhập lại mật khẩu Admin. Kết nối xong, model của vendor có ngay trong danh sách; Owner nên **Chạy thử** trước khi lưu. Vendor đang được chọn ở bất kỳ ô nào thì không gỡ được. Đăng nhập nằm trên máy chủ, Admin không hiện lại khóa. DeepSeek có hàng riêng và kết nối được bằng **khóa DeepSeek của bot**, không phải dán lại; khi Owner đổi khóa đó trong Key & Secrets, kết nối này nhận khóa mới.
 
 Khi Owner chọn model của vendor nào, nội dung ticket, ảnh và mã nguồn của dự án đó được gửi tới vendor ấy; nhà cung cấp trung gian như OpenRouter chuyển tiếp tới hãng làm ra model. Agent Microbig không tự chuyển vendor, kể cả khi hết hạn mức. Nên dùng tài khoản hoặc khóa riêng có giới hạn chi tiêu. GĐ1 chỉ gọi đúng các hãng Owner đã chọn: hãng của model chính, và khi hãng đó hết hạn mức thì hãng ở ô dự phòng.
 
@@ -803,7 +803,22 @@ Model của lượt tái hiện chọn bằng `code_repro.transport`: mặc đ�
 
 Các phiên App Server dùng cùng tài khoản Codex được điều phối bằng khóa phiên. Khi gần đến lúc làm mới token, một phiên giữ khóa độc quyền để các phiên khác chờ. Nếu khóa bận khi bắt đầu một ca Code Repro, bot thử kết nối lại tối đa hai lần, mỗi lần cách nhau 20 giây. Khi đổi hoặc quay về tài khoản, Admin cần khóa độc quyền. Nếu phiên khác giữ khóa, Admin báo thử lại sau và giữ tài khoản hiện tại.
 
-**Tài khoản Codex dùng chung cho App Server.** Owner quản lý cùng một danh sách qua CLI trên máy chạy bot và mục **Key & cấu hình → Tài khoản Codex** trong Admin. Mỗi tài khoản có tên gợi nhớ và phiên đăng nhập riêng. Danh sách hiện email đã che, gói, kết quả kiểm tra và lần xác minh thành công gần nhất. Thêm và đăng nhập lại dùng mã thiết bị OpenAI chỉ hiện cho phiên yêu cầu. Đăng nhập lại phải khớp danh tính đã lưu. Thêm, kiểm tra và hết hạn mức đều giữ nguyên lựa chọn.
+**Tài khoản Codex dùng chung cho App Server.** Owner quản lý cùng một danh sách qua CLI trên máy chạy bot và mục **AI & Provider → Codex** trong Admin. Mỗi tài khoản có tên gợi nhớ và phiên đăng nhập riêng. Danh sách hiện email đã che, gói, kết quả kiểm tra và lần xác minh thành công gần nhất. Thêm và đăng nhập lại dùng mã thiết bị OpenAI chỉ hiện cho phiên yêu cầu. Đăng nhập lại phải khớp danh tính đã lưu. Thêm, kiểm tra và hết hạn mức đều giữ nguyên lựa chọn.
+
+**Mức đã dùng của tài khoản Codex.** Trang **AI & Provider** hiện phần trăm đã dùng của từng hạn mức mà OpenAI báo cho mỗi tài khoản, thường là tuần và 5 giờ. Từ 80% trở lên có thêm giờ làm mới. Số được đọc mỗi 5 phút và ngay sau khi thêm, kiểm tra hoặc chuyển tài khoản. Việc đọc không gọi model nên không tốn hạn mức, và không thể làm mới hay làm mất phiên đăng nhập. Số cũ hơn 30 phút không được hiện. Tài khoản lâu không dùng cần bấm **Kiểm tra** để đọc lại. Mức này chỉ để xem: hệ thống không tự chuyển tài khoản.
+
+**Mức đã dùng của các hãng khác.** Mỗi hãng đã kết nối hiện số mà chính hãng đó cho đọc, cũng 5 phút một lần và ngay sau khi kết nối:
+
+| Hãng | Hiện trên trang |
+|---|---|
+| Antigravity | Phần trăm đã dùng theo từng nhóm model, thường là tuần và 5 giờ |
+| DeepSeek, Moonshot AI | Số dư còn lại |
+| OpenRouter | Phần trăm đã dùng nếu khóa có hạn mức; không có thì số tiền đã tiêu trong tháng |
+| Claude và các hãng còn lại | “Hãng này chưa có cách đọc mức đã dùng” |
+
+Việc đọc không gọi model. Khóa của hãng nào chỉ gửi tới địa chỉ chính thức của hãng đó. Nếu hãng từ chối đăng nhập, trang nhắc kết nối lại. Số cũ hơn 30 phút không được hiện.
+
+**Cập nhật quota.** Nút ở đầu danh sách hãng đọc lại ngay mức đã dùng của Codex và mọi hãng, không cần mật khẩu Admin. Trang tự thay số khi đọc xong và ghi giờ đọc gần nhất.
 
 Owner chọn thủ công tài khoản cho kết nối tiếp theo, kể cả lần đầu. Hệ thống xác minh lại trước khi chuyển, giữ lựa chọn cũ nếu bot bận hoặc xác minh thất bại. Bot không cần khởi động lại. Chỉ gỡ được tài khoản đang nghỉ. Thao tác trên Admin cần phiên hợp lệ và xác nhận mật khẩu khi gửi yêu cầu. Nhật ký ghi người thao tác, nguồn và kết quả, không ghi email, mã thiết bị hay token. Nếu chưa xác định được kết quả ghi, khóa thao tác ghi tiếp để Owner đối soát.
 
@@ -4892,11 +4907,11 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/pyproject.toml": "4f90accea359a9e13ff4cc11539042925635192699d61f8bfc451fe1c034ced6",
     "listener/src/tg_triage/__init__.py": "a0d704101dd43989f394a4c0ca7d54624c9e13eec981f932e47b3b0106cff595",
     "listener/src/tg_triage/__main__.py": "5e4919626e118d28e6357bb0968fd4d2963fa3c9009ff01a6f045088c2182b3f",
-    "listener/src/tg_triage/admin.py": "6989ce68a3d8f83e6a1bf2146ead987eba79524376db7144036ada98cfdb9c1b",
+    "listener/src/tg_triage/admin.py": "bf88d03e887c4c38140ac2a4557d8db4c16a8338506600c30dab1c4ac82991b4",
     "listener/src/tg_triage/admin_journey.py": "d6b60bb241a86abe8b315caa0e8a99bb0df04f1b62556a06c50977f71344784c",
-    "listener/src/tg_triage/admin_static/app.css": "b4e00fd7b37c08729ea89e178901884635a6d155f2450d9ea5cb834723d076e9",
-    "listener/src/tg_triage/admin_static/app.js": "e27e116b0a0397d9da2d7720cc626bbb68dfd57e4977b91cda4c4e603676af00",
-    "listener/src/tg_triage/admin_static/index.html": "9d68c862b0c84a69b5a6d6c965d9438f99618e6a7c92e919506367b13004f9df",
+    "listener/src/tg_triage/admin_static/app.css": "9175f02f480168090057f381b23e589a9118177e38627b49525716313e34daa8",
+    "listener/src/tg_triage/admin_static/app.js": "000d9b643a2de0a5564f202f3a8726ff6d653a1bb0a9aaec76333965aa986fc5",
+    "listener/src/tg_triage/admin_static/index.html": "bcba8deb9669816530c16fe0b1a53f66c82e5a422dc43ca0cdbed5acb658fa4e",
     "listener/src/tg_triage/analysis_choices.py": "596f09a18aef815a1ec8e8a8af79535d55a32ddbe9bd6bffea3b0cbde0aadda1",
     "listener/src/tg_triage/analysis_task.py": "f91cf1e28732c6a585eca133000065bb9c21fecb50354046ea02c791ed3def3c",
     "listener/src/tg_triage/app_server_quota.py": "2554f71e892df1d68bf7696fcdc78b7ce1072f5291ac810bc46fa6fbeebd7e51",
@@ -4939,9 +4954,10 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/codex_accounts.py": "296784c51bba96e68169777af740bebc1818c3a9b7f4ca1c400e58ead70dc2b1",
     "listener/src/tg_triage/codex_app_relay.py": "2d9f2019b0bdb4b370d4c2d8f83a35f1d772cf5b6134b2141832a930def22c63",
     "listener/src/tg_triage/codex_app_server.py": "c594adeee2316d8d77b800d3ceb1ba4264426e2b38f3c6234c81972e5c026cc2",
-    "listener/src/tg_triage/codex_auth.py": "3f618942f18ac2ca539d336ed83660335b0c0326b1596f93377542bb5b84dbd6",
+    "listener/src/tg_triage/codex_auth.py": "aa202f77bcac368b4ef7d8168a3a1af03d8017e2500103d95745b830383c5630",
     "listener/src/tg_triage/codex_model.py": "84ae1d1b3f9a86c23fa7083cf7b5771567546a14f6b27f2a19604be6328fd90c",
     "listener/src/tg_triage/codex_model_smoke.py": "c9f05e9655ef740d14418ba6c8925362177f2f372bfd0561df574c2d4b5239fb",
+    "listener/src/tg_triage/codex_quota.py": "b5511fe31a10193611f891ab117ba696d2a4faf5871f2ec6f44a26f7e6b4c5d7",
     "listener/src/tg_triage/collection_log.py": "b83ae339a193e7401e65932c3aa18b290a167d403fa925b8e4410fe467385b3c",
     "listener/src/tg_triage/config.py": "052c6bb6507e28ba25f12071c548134de708272346976060456382ad49c19504",
     "listener/src/tg_triage/decision_rules.py": "f132ebba7da5fbc9455ba961c72e95938601549345480db8e2b880cc86e26b45",
@@ -5046,7 +5062,8 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/trace.py": "3b4c55d7664a8024359c3a35113841c7af76e7770a1823dfe3843d3ea01d2ba0",
     "listener/src/tg_triage/usage.py": "50acbdb041162d6b7d9150e84efdcfc383649a57742bef736c742a514bf2071f",
     "listener/src/tg_triage/vendor_chat.py": "908a8cc8e90e8e5b33c4b1c1f73b6c437c705ffd0f9f17fb12d24ba94307e352",
-    "listener/src/tg_triage/vendor_connect.py": "9fb595f62997a0221fa4e0247ffae700d915eb3e2bf440952e3f969ca273aab9",
+    "listener/src/tg_triage/vendor_connect.py": "d2ed69275264f36eef5f545f0892ac2e030e918465d07f6139407172af3866e3",
+    "listener/src/tg_triage/vendor_quota.py": "6c6485d45aa5d87d1bfda06a9697a2b17437ec980e51153ac2c18679ba5ce84b",
     "listener/src/tg_triage/workflow_model_smoke.py": "ee90463e16a0017ae60d3e8c9ce617a9e2cbc649f84720121ecc57d3e08de57b",
     "listener/src/tg_triage/workflow_models.py": "484e9a8cd1c76764cb988e308bf336c25c66122100117c34290a708aa0b65eb3",
     "listener/templates/delivery/replies.md": "f1ecb27c3596fa38682c9eaec98e267cc56ba75b5939c6590c8abcc60cac804d",
@@ -5062,7 +5079,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/tests/fixtures/github_projects_schema.json": "cffb8201874afbe5107f3e7b65f39ff486727ffd44eca9e786162c43cd698497",
     "listener/tests/test_admin_decide.py": "f5b8d32e046242551251260545e76d8b87d2049521d3c5a76ef9a5d8802584c5",
     "listener/tests/test_admin_service.py": "9ab2c0d1dd88f44e0be5ba8855de1ccb639d3385f7887b0e65fdaa77af3f032b",
-    "listener/tests/test_admin_static.py": "15e34ec364a798280f9cc75de14fa42dac1192c6ba83804d7b54fdf101835148",
+    "listener/tests/test_admin_static.py": "a5c589f347e802f67c034f4bf80036752321f916c4f16f7e0ffa5d79d78f31fc",
     "listener/tests/test_assistant_contract.py": "370d8adda39967bef2a23d7dc05d81c015e9fb9c6e890dce705e3710a8b64e10",
     "listener/tests/test_assistant_decide_turn.py": "f248acd02f66817f6f3dc48ba4ff4cf435444b6e8f6a8f1b85dd6bb5ad34da96",
     "listener/tests/test_assistant_pack_format.py": "cbd5169b2b3a0ff201d1f60f8bd9e042e7ad5502fcd3e54d0fd41e903dd2769c",
@@ -5152,7 +5169,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/rules/readiness.md": "ed17d39ed8b7d21f3fd0a652dbd74d82a3d38757503f1501be75b60b6ef06e8c",
     "listener/rules/examples.md": "29a7645b677ad3ca80e55f9df9ea1013cf6ecf94da1be5a00edff2706d1ecaee"
   },
-  "runtime_fingerprint": "7b1b628bd8dc57263147dcec1ba5bab034623053131d8129a3ff87461c6c7dde"
+  "runtime_fingerprint": "7711eae77dabbd997314fbc36c00a86ed5f3ebcb13d3211a83f919dec780a419"
 }
 ```
 
@@ -5195,6 +5212,7 @@ flowchart TD
 
 | Version | Ngày giờ (Asia/Saigon) | Tác giả | Thay đổi |
 |---|---|---|---|
+| v1.18.88 | 2026-12-25 17:50 | Claude Code / AlexChu | Admin: phần Tài khoản Codex chuyển vào trang AI & Model, trang đổi tên thành AI & Provider; menu bớt một mục. Codex và các hãng khác nằm chung một danh sách theo bố cục của Orca: mỗi hãng một dòng, Codex mở ra từng tài khoản, thao tác ít dùng nằm trong nút “⋯”. Đường dẫn cũ `#secrets/accounts` vẫn mở đúng phần này. Thao tác tài khoản và quyền không đổi. Thêm mức đã dùng của từng tài khoản Codex theo từng hạn mức (tuần, 5 giờ), đọc mỗi 5 phút; Antigravity, DeepSeek, Moonshot AI và OpenRouter cũng hiện mức đã dùng hoặc số dư; có nút **Cập nhật quota** để đọc ngay. Sửa lỗi hiếm: gỡ hoặc kết nối một hãng bị từ chối quá nhanh thì trang không nêu được lý do. Owner yêu cầu ngày 25/12/2026. |
 | v1.18.87 | 2026-12-25 17:10 | Claude Code / AlexChu | Một kho model chung cho cả Admin: mọi ô của Assistant, GĐ2 Nexora, Khi model chính hết hạn mức, Code Repro và Agent Microbig, cả chính lẫn dự phòng, chọn được Codex và mọi hãng đã kết nối. DeepSeek vào kho này và kết nối được bằng khóa của bot. Nội dung tin, ticket, ảnh và mã nguồn liên quan được gửi tới đúng hãng Owner chọn. Code Repro đổi sang hãng dự phòng khi hãng chính hết hạn mức. Lựa chọn đã lưu không đổi. Owner yêu cầu ngày 25/12/2026. |
 | v1.18.86 | 2026-12-25 15:00 | Claude Code / AlexChu | Admin: gộp bốn chỗ chọn model (Assistant và GĐ2 Nexora, Khi Codex hết hạn mức, Code Repro, Agent Microbig) vào một bảng, cùng một kiểu chọn, lưu một lần với một lần nhập mật khẩu. Nhóm lưu hỏng giữ lựa chọn và không chặn nhóm khác. Lưu model Agent Microbig xong thì tự chạy thử. Máy chủ, file cấu hình và nơi dữ liệu được gửi tới không đổi. Owner yêu cầu ngày 25/12/2026. |
 | v1.18.85 | 2026-12-25 13:20 | Claude Code / AlexChu | Tách `rules_intake.py` (4.114 dòng) thành 7 module theo việc: `rules_evaluation`, `rules_ops`, `rules_lifecycle`, `rules_parent_pull`, `rules_effects`, `rules_batch`, `rules_replies`; `rules_intake.py` giữ `process` và `sweep`. Chỉ chuyển chỗ, không đổi rule, câu chữ hay hành vi. Trace trỏ sang module mới. |

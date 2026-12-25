@@ -68,7 +68,7 @@ khi bot đang chạy. Nếu đang dừng, Web lưu key cho lần khởi động 
 bật bot qua CLI sau GO. Đóng tab không hủy job. Khi mất kết nối hãy xem tiến độ
 hoặc lịch sử trước khi gửi lại, không chạy lại CLI trong lúc job chưa rõ kết quả.
 
-**Tài khoản Codex.** Owner vào **Key & cấu hình → Tài khoản Codex**, chọn **Thêm tài khoản**,
+**Tài khoản Codex.** Owner vào **AI & Provider**, ở dòng **Codex** chọn **Thêm**,
 đặt tên và nhập lại mật khẩu Admin. Mở OpenAI, nhập mã thiết bị và cấp quyền. Sau khi
 xác minh, chọn **Chuyển sang** để dùng tài khoản cho kết nối App Server tiếp theo.
 Thêm tài khoản đầu tiên cũng cần bước chọn này. Không cần khởi động lại bot.

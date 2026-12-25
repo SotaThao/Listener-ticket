@@ -2889,7 +2889,6 @@ main {
 
 /* Resource Tab Filtering */
 #secrets-dashboard[data-resource-tab="projects"] [data-resource-group]:not([data-resource-group="projects"]),
-#secrets-dashboard[data-resource-tab="accounts"] [data-resource-group]:not([data-resource-group="accounts"]),
 #secrets-dashboard[data-resource-tab="models"] [data-resource-group]:not([data-resource-group="models"]),
 #secrets-dashboard[data-resource-tab="keys"] [data-resource-group]:not([data-resource-group="keys"]),
 #secrets-dashboard[data-resource-tab="history"] [data-resource-group]:not([data-resource-group="history"]) {
@@ -2912,7 +2911,7 @@ main {
 
 #secrets-dashboard .secrets-models-group {
   display: grid;
-  gap: var(--sp-4);
+  gap: var(--sp-5);
   min-width: 0;
 }
 
@@ -3223,11 +3222,7 @@ main {
   margin: var(--sp-1) 0 var(--sp-3);
 }
 
-.profiles-tools {
-  padding: var(--sp-4);
-}
-
-.profiles-tools .secret-editor {
+.profiles .secret-editor {
   margin-bottom: 0;
 }
 
@@ -3298,8 +3293,7 @@ main {
   border-radius: var(--r-sm);
 }
 
-.profiles-challenge strong,
-#profiles-table th {
+.profiles-challenge strong {
   color: var(--fg-muted);
   font-size: var(--t-xs);
   font-weight: 700;
@@ -3342,76 +3336,6 @@ main {
 
 #profiles-message[data-tone="ok"] {
   color: var(--ok-fg);
-}
-
-#profiles-table {
-  width: 100%;
-  border-collapse: collapse;
-  table-layout: fixed;
-  text-align: left;
-}
-
-#profiles-table th,
-#profiles-table td {
-  border-top: 1px solid var(--border);
-  padding: 12px var(--sp-4);
-  overflow-wrap: anywhere;
-  text-align: left;
-}
-
-#profiles-table th {
-  background: var(--well);
-}
-
-#profiles-table th:first-child {
-  width: 13%;
-}
-
-#profiles-table th:nth-child(2) {
-  width: 21%;
-}
-
-#profiles-table th:nth-child(3) {
-  width: 9%;
-}
-
-#profiles-table th:nth-child(4) {
-  width: 18%;
-}
-
-#profiles-rows [data-active="true"] {
-  background: linear-gradient(90deg, var(--ok-bg), transparent 72%);
-  box-shadow: inset 3px 0 0 var(--s-ready);
-}
-
-#profiles-rows td:first-child {
-  font-weight: 600;
-}
-
-#profiles-rows td:first-child::before {
-  content: "";
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  margin-right: var(--sp-2);
-  border-radius: 50%;
-  background: var(--fg-subtle);
-}
-
-#profiles-rows [data-active="true"] td:first-child::before {
-  background: var(--dot-live);
-  box-shadow: 0 0 0 3px var(--ok-bg);
-}
-
-#profiles-rows td:nth-child(2) {
-  color: var(--fg-muted);
-}
-
-#profiles-rows time {
-  display: block;
-  color: var(--fg-muted);
-  font-size: var(--t-xs);
-  margin-top: var(--sp-1);
 }
 
 /* Project Management Panel */
@@ -3580,23 +3504,215 @@ main {
   display: none;
 }
 
-/* Vendors of the Microbig Agent (rows; the sign-in opens inside the row of its vendor) */
-.vendors-list {
+/* One list: a row for each provider, and under Codex a row for each account. Name, state and actions keep their
+   columns in both. A form or a sign-in opens inside the row it belongs to. */
+.vendors-list,
+.provider-accounts {
   list-style: none;
   margin: 0;
   padding: 0;
 }
 
-.vendors-list li {
+.provider-row {
   display: grid;
-  grid-template-columns: minmax(8rem, 12rem) minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 15rem) 12rem;
   align-items: center;
   gap: var(--sp-2) var(--sp-4);
-  padding: var(--sp-3) var(--sp-4);
+  padding: var(--sp-2) var(--sp-4);
+  min-height: 60px;
 }
 
-.vendors-list li + li {
+.vendors-list > .provider-row + .provider-row,
+.provider-accounts > .provider-row {
   border-top: 1px solid var(--border);
+}
+
+.provider-who {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px var(--sp-3);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.provider-who small {
+  color: var(--fg-muted);
+  font-size: var(--t-xs);
+}
+
+.provider-row > .profiles-actions {
+  justify-content: flex-end;
+  flex-wrap: nowrap;
+}
+
+.provider-row .icon-btn {
+  min-width: 44px;
+  min-height: 44px;
+  font-size: var(--t-md);
+}
+
+.provider-row .switcher-chevron {
+  margin: 0;
+}
+
+#profiles-toggle[aria-expanded="true"] .switcher-chevron {
+  transform: rotate(180deg);
+}
+
+/* Open, the row of the account in use says it */
+.provider-row:has(> .provider-body:not([hidden])) :is(#profiles-current[data-tone="ok"], #profiles-quota) {
+  display: none;
+}
+
+.quota {
+  display: grid;
+  grid-template-columns: fit-content(7rem) minmax(2rem, 1fr) max-content;
+  gap: 2px var(--sp-2);
+  margin-top: 6px;
+  font-size: var(--t-xs);
+  color: var(--fg-muted);
+}
+
+.quota:empty {
+  display: none;
+}
+
+.quota-ask {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2) var(--sp-3);
+  color: var(--fg-muted);
+}
+
+.quota > * {
+  grid-column: 1 / -1;
+}
+
+.quota-group {
+  margin-top: 2px;
+  font-weight: 600;
+}
+
+.quota [data-tone="danger"] {
+  color: var(--err-fg);
+}
+
+.quota-line {
+  display: grid;
+  grid-template-columns: subgrid;
+  align-items: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.quota-line > :last-child {
+  grid-column: -2;
+  text-align: end;
+}
+
+.quota-line[data-tone="warn"] > :last-child {
+  color: var(--warn-fg);
+  font-weight: 600;
+}
+
+.quota-line[data-tone="danger"] > :last-child {
+  color: var(--err-fg);
+  font-weight: 600;
+}
+
+.quota progress {
+  --quota: var(--s-ready);
+  appearance: none;
+  width: 100%;
+  height: 6px;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: var(--well-strong);
+  overflow: hidden;
+}
+
+.quota-line[data-tone="warn"] progress {
+  --quota: var(--s-need);
+}
+
+.quota-line[data-tone="danger"] progress {
+  --quota: var(--s-esc);
+}
+
+.quota progress::-webkit-progress-bar {
+  background: transparent;
+}
+
+.quota progress::-webkit-progress-value {
+  border-radius: var(--r-pill);
+  background: var(--quota);
+}
+
+.quota progress::-moz-progress-bar {
+  border-radius: var(--r-pill);
+  background: var(--quota);
+}
+
+/* The accounts start under the name of Codex, their other columns stay under those of the providers */
+.provider-body {
+  grid-column: 1 / -1;
+  min-width: 0;
+  margin-inline: calc(20px + var(--sp-3)) calc(-1 * var(--sp-4));
+}
+
+.provider-accounts > .provider-row {
+  padding-inline-start: 0;
+}
+
+.provider-accounts .provider-who {
+  display: grid;
+}
+
+.provider-accounts strong {
+  font-weight: 600;
+}
+
+.provider-tools {
+  grid-column: 1 / -1;
+  min-width: 0;
+  padding: var(--sp-1) 0 var(--sp-3);
+}
+
+.provider-body > .provider-tools {
+  padding-inline-end: var(--sp-4);
+}
+
+.provider-tools:not(:has(> :not([hidden]))) {
+  display: none;
+}
+
+.row-more {
+  position: relative;
+}
+
+.row-more:focus {
+  outline: none;
+}
+
+.row-more .row-menu {
+  inset-inline: auto 0;
+  min-width: 11rem;
+}
+
+.row-menu .switcher-opt {
+  min-block-size: 44px;
+  font-weight: 500;
+}
+
+.row-menu [data-operation="remove"] {
+  color: var(--btn-danger-fg);
+}
+
+/* An open menu lies over the cards that follow it */
+.card:has(.row-more > [aria-expanded="true"]) {
+  position: relative;
+  z-index: 3;
 }
 
 .vendors-list strong {
@@ -3701,16 +3817,57 @@ main {
 }
 
 @media (max-width: 767px) {
-  .vendors-list li {
-    grid-template-columns: minmax(0, 1fr);
+  .provider-row {
+    grid-template-columns: minmax(0, 1fr) auto;
     padding: var(--sp-3);
+  }
+
+  /* The name keeps the whole first line but for the round button, the next step stands beside the state */
+  .provider-row > .provider-who {
+    grid-column: 1 / -1;
+    grid-row: 1;
+    min-height: 44px;
+    padding-inline-end: calc(44px + var(--sp-2));
+  }
+
+  .provider-row > .provider-who + div {
+    grid-row: 2;
+  }
+
+  .provider-row > .profiles-actions {
+    display: contents;
+  }
+
+  .provider-row > .profiles-actions > .action-btn {
+    grid-area: 2 / 2;
+  }
+
+  .provider-row > .profiles-actions > :is(.row-more, .icon-btn) {
+    grid-area: 1 / 2;
+    justify-self: end;
+  }
+
+  .provider-row > .profiles-actions > #profiles-add {
+    grid-area: 1 / 2;
+    margin-inline-end: calc(44px + var(--sp-2));
+  }
+
+  .provider-accounts .provider-who {
+    align-content: center;
+  }
+
+  .provider-body {
+    margin-inline: 0 calc(-1 * var(--sp-3));
+  }
+
+  .provider-body > .provider-tools {
+    padding-inline-end: var(--sp-3);
   }
 
   .vendors-list .control {
     max-width: none;
   }
 
-  .vendors-list li > .profiles-actions .action-btn,
   #vendors-form .action-btn {
     flex: 1 1 auto;
   }
@@ -4174,81 +4331,8 @@ body.is-login::before {
 }
 
 @media (max-width: 880px) {
-  .profiles-tools,
-  .profiles-tools .secret-editor {
+  .profiles .secret-editor {
     padding: var(--sp-3);
-  }
-
-  #profiles-table,
-  #profiles-table td {
-    display: block;
-    width: 100%;
-    min-width: 0;
-  }
-
-  #profiles-table thead {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    clip-path: inset(50%);
-    overflow: hidden;
-  }
-
-  #profiles-rows {
-    display: grid;
-    gap: var(--sp-3);
-    padding: 0 var(--sp-3) var(--sp-3);
-  }
-
-  #profiles-rows tr {
-    display: grid;
-    align-items: center;
-    grid-template-columns: minmax(0, 1fr) minmax(0, auto);
-    gap: var(--sp-2);
-    background: var(--well);
-    border-radius: var(--r-sm);
-    padding: var(--sp-3);
-    border: 1px solid var(--border);
-  }
-
-  #profiles-table td {
-    border: none;
-    padding: 0;
-    grid-column: 1 / -1;
-  }
-
-  #profiles-table td:first-child {
-    grid-column: 1;
-    grid-row: 1;
-  }
-
-  #profiles-table td:nth-child(4) {
-    grid-column: 2;
-    grid-row: 1;
-    text-align: right;
-  }
-
-  #profiles-table td[data-label] {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: var(--sp-2);
-  }
-
-  #profiles-table td[data-label]::before {
-    content: attr(data-label);
-    color: var(--fg-muted);
-    font: 500 var(--t-xs) var(--font-sans);
-  }
-
-  #profiles-table .profiles-actions {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  #profiles-table .action-btn {
-    padding: 0 var(--sp-2);
-    font-size: var(--t-sm);
   }
 }
 
@@ -4427,6 +4511,11 @@ body.is-login::before {
 
   #batch-trace {
     scroll-margin-top: 88px;
+  }
+
+  /* Here the page itself scrolls, below the sticky top bar. */
+  #secrets-dashboard .secrets-content [id^="secret-card-"] {
+    scroll-margin-block-start: 76px;
   }
 
   /* Secrets Dashboard Phone Layout */
@@ -5284,6 +5373,8 @@ body.is-login::before {
   box-shadow: var(--shadow-overlay);
 }
 .models-bar[hidden] { display: none; }
+.models-jumps { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
+#models-board > .secret-panel-heading { margin-bottom: var(--sp-3); }
 #secrets-dashboard .models-bar:focus { outline: none; }
 .models-bar p { flex: 1 1 14rem; margin: 0; min-height: 44px; display: flex; align-items: center; font-weight: 600; overflow-wrap: anywhere; }
 .models-bar .action-btn { min-height: 44px; }

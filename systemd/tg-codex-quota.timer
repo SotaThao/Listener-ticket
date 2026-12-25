@@ -1,0 +1,11 @@
+[Unit]
+Description=Read the limits of the Codex accounts every five minutes
+
+[Timer]
+OnBootSec=90s
+OnUnitInactiveSec=5min
+AccuracySec=15s
+Unit=tg-codex-quota.service
+
+[Install]
+WantedBy=timers.target

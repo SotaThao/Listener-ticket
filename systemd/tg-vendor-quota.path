@@ -1,0 +1,11 @@
+[Unit]
+Description=Read again when a provider is connected or removed
+
+[Path]
+PathChanged=/data/agent-vendors
+# The button on the Admin page.
+PathChanged=/run/tg-triage-admin/quota-asked
+Unit=tg-vendor-quota.service
+
+[Install]
+WantedBy=multi-user.target

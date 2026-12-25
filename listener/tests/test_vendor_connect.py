@@ -254,6 +254,18 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(self.call("remove", vendor="deepseek", actor=ACTOR)["job"]["phase"], "removing")
         self.assertEqual(self.until("done")["message"], "Đã gỡ deepseek.")
 
+    def test_a_loader_that_ends_at_once_still_says_why(self):
+        def start(*args, _start=vendor.subprocess.Popen, **options):
+            process = _start(*args, **options)
+            process.wait()
+            return process
+        (self.loaded / "thu").mkdir()
+        (self.loaded / "thu" / "vendor.json").write_text(json.dumps(dict(DESCRIPTIONS["thu"], models={"thu-a": ["high"]})))
+        self.serve()
+        with patch.object(vendor.subprocess, "Popen", start):
+            self.call("remove", vendor="thu", actor=ACTOR)
+        self.assertEqual(self.until("failed")["message"], "Agent Microbig đang dùng model của Thu, hãy chọn model khác trước")
+
     def test_only_admin_may_call_and_it_leaves_when_idle(self):
         other = lambda conn: secret_ipc.Peer.connect(conn, uid=os.getuid(), gid=os.getgid(), cgroup=b"0::/system.slice/khac.service")
         thread = self.serve(idle=1, permit=other)
@@ -339,6 +351,17 @@ class AdminTests(unittest.TestCase):
         self.assertNotIn(PASSWORD, raw.decode())
         self.assertNotIn(KEY, raw.decode())
         return status, json.loads(raw)
+
+    def test_reading_the_quota_again_needs_only_this_page(self):
+        origin = f"http://127.0.0.1:{self.server.server_port}"
+        token = self.server.sessions.context(self.cookie.split("=", 1)[1])[0]
+        with patch.object(admin.vendor_quota, "read_again", side_effect=[5.5, OSError()]) as ask:
+            for headers, cookie, status in (({"Origin": origin, "X-CSRF-Token": token}, None, 401), ({"Origin": origin}, self.cookie, 403),
+                                            ({"Origin": "http://evil.example", "X-CSRF-Token": token}, self.cookie, 403)):
+                self.assertEqual(self.send("/api/quota", {}, headers, cookie)[0], status)
+            ask.assert_not_called()
+            answers = [self.send("/api/quota", {}, {"Origin": origin, "X-CSRF-Token": token}, self.cookie) for _ in range(2)]
+        self.assertEqual([(status, json.loads(raw)) for status, _, raw in answers], [(202, {"asked": 5.5}), (503, {"error": "unavailable"})])
 
     def test_shown_only_where_the_helper_is_installed(self):
         status, data = self.get()

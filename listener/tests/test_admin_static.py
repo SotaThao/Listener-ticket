@@ -363,6 +363,94 @@ PICKER
   } catch (error) { document.title = "SPARE_FAIL " + error.message; }
 })();
 """
+# Codex accounts, the other providers and the models that use them are one page.
+AI_PAGE_HTTP = r"""
+const pvAccounts = { managed: true, ref: "e".repeat(64), active: "work", accounts: [
+  { alias: "work", account: "a***@example.com", plan: "plus", check: "verified", verified_at: stamp,
+    quota: { state: "ok", windows: [{ minutes: 10080, used: 100, resets: 1798340400 }, { minutes: 300, used: 0, resets: 1798250400 }] } },
+  { alias: "du-phong", account: "b***@example.com", plan: "team", check: "auth", verified_at: null, quota: { state: "login", windows: [] } },
+  { alias: "kho", account: "c***@example.com", plan: "team", check: "verified", verified_at: stamp,
+    quota: { state: "ok", windows: [{ minutes: 10080, used: 42, resets: 1798340400 }, { minutes: 300, used: 83, resets: 1798250400 }] } },
+  { alias: "moi", account: "d***@example.com", plan: "plus", check: "verified", verified_at: stamp, quota: { state: "login", windows: [] } }] };
+const pvVendors = { configured: true, csrf_token: "b".repeat(64), job: null, providers: [["openrouter", "OpenRouter"], ["openai", "OpenAI"]], vendors: [
+  { name: "antigravity", label: "Antigravity", ways: ["link"], connected: true, models: 6, prefixes: [], hint: null },
+  { name: "deepseek", label: "DeepSeek", ways: ["bot", "key"], connected: false, models: 0, prefixes: [""], hint: null },
+  { name: "claude", label: "Claude", ways: ["link"], connected: true, models: 3, prefixes: [], hint: null }, { name: "moonshotai", label: "Moonshot AI", ways: ["key"], connected: true, models: 4, prefixes: [""], hint: null }] };
+const pvLimit = (group, minutes, used) => ({ group, label: "", minutes, used, resets: 1798340400, left: null });
+const pvQuota = { antigravity: { state: "ok", money: null, windows: [pvLimit("Gemini", 10080, 14), pvLimit("Gemini", 300, 0), pvLimit("Claude and GPT", 10080, 88), pvLimit("Claude and GPT", 300, 30)] },
+  claude: { state: "unknown", windows: [], money: null }, moonshotai: { state: "ok", windows: [], money: { kind: "balance", amount: "12.50", currency: "USD" } } };
+const pvPosts = [], pvAsked = [], pvFetch = window.fetch, pvRead = { codex: 1798200000, vendors: 1798200060 };
+window.fetch = async (path, options = {}) => {
+  if (path === "/api/agent-reports/vendors") return new Response(JSON.stringify(pvVendors));
+  if (path === "/api/secrets/codex-auth/profile") { pvPosts.push(JSON.parse(options.body)); return new Response(JSON.stringify({ error: "accounts_changed" }), { status: 409 }); }
+  if (path === "/api/quota") {
+    pvAsked.push([options.method, options.headers["X-CSRF-Token"]]);
+    if (pvAsked.length === 1) return new Response("{}", { status: 503 });
+    pvRead.vendors = 1798201000; setTimeout(() => { pvRead.codex = 1798201020; pvQuota.moonshotai.money.amount = "9.10"; }, 2500);
+    return new Response(JSON.stringify({ asked: 1798200990.5 }), { status: 202 });
+  }
+  const response = await pvFetch(path, options);
+  return path === "/api/secrets" ? new Response(JSON.stringify({ ...await response.json(), codex_accounts: pvAccounts, vendor_quota: pvQuota, quota_read: pvRead })) : response;
+};
+"""
+AI_PAGE_FLOW = r"""
+(async () => {
+  const until = async (check, what) => {
+    for (let i = 0; i < 200; i++) { const value = check(); if (value) return value; await new Promise(r => setTimeout(r, 25)); }
+    throw new Error("timeout " + what);
+  };
+  const expect = (value, what) => { if (!value) throw new Error(what); };
+  const $ = id => document.getElementById(id), seen = id => $(id).getClientRects().length > 0, top = id => $(id).getBoundingClientRect().top;
+  const bar = document.querySelector(".app-topbar"), reads = id => { const y = top(id), low = bar.getBoundingClientRect().bottom; return y >= low - 1 && y < innerHeight - 60; };
+  const accounts = "secret-card-codex-accounts", vendors = "secret-card-vendors";
+  try {
+    await until(() => $(accounts).contains(document.activeElement) || document.activeElement === $(accounts), "the old address opens the accounts");
+    await until(() => reads("profiles-title"), "their title can be read " + top("profiles-title"));
+    expect($("secrets-dashboard").dataset.resourceTab === "models" && $("secrets-title").textContent === "AI & Provider", "one page");
+    expect($("res-models-link").getAttribute("aria-current") === "true" && !document.querySelector('nav [href="#secrets/accounts"]'), "one entry in the menu");
+    expect(seen("models-board") && seen(accounts) && top("models-board") < top(vendors) && $(vendors).contains($(accounts)), "the models, then one list");
+    await until(() => document.querySelector('[data-vendor="deepseek"]'), "providers");
+    expect([...document.querySelectorAll("#vendors-list > li > .provider-who > strong")].map(n => n.textContent).join() === "Codex,Antigravity,DeepSeek,Claude,Moonshot AI,Nhà cung cấp khác", "a row for each provider");
+    const row = alias => document.querySelector(`#profiles-rows [data-alias="${alias}"]`), shown = root => [...root.querySelectorAll("button")].filter(b => b.getClientRects().length).map(b => b.textContent).join();
+    expect([...document.querySelectorAll("#vendors-list > li > .provider-who > .model-icon")].filter(n => n.firstElementChild || n.textContent).length === 6, "every provider has its mark");
+    expect($("profiles-current").textContent === "Đang dùng: work" && !seen("profiles-current") && $("profiles-count").textContent === "4 tài khoản" && row("work").querySelector("strong").textContent === "a***@example.com", "accounts");
+    expect(shown(row("work")) === "⋯" && shown(row("du-phong")) === "Đăng nhập lại,⋯" && shown(row("kho")) === "Chuyển sang,⋯", "the next step of each account");
+    const quota = root => [...root.querySelectorAll(".quota-line, .quota small")].filter(n => n.getClientRects().length).map(n => n.textContent.replace(/ lúc .*/, "")).join("|");
+    expect(quota(row("work")) === "Tuầnđã dùng 100%|Làm mới|5 giờđã dùng 0%" && row("work").querySelector("progress").value === 100, "limits " + quota(row("work")));
+    expect(quota(row("kho")) === "Tuầnđã dùng 42%|5 giờđã dùng 83%|Làm mới" && [...row("kho").querySelectorAll(".quota-line")].map(n => n.dataset.tone).join() === ",warn", "little left " + quota(row("kho")));
+    expect(!quota(row("du-phong")) && quota(row("moi")) === "Bấm Kiểm tra để đọc mức đã dùng" && !quota(document.querySelector("#profiles-quota").parentElement), "no numbers");
+    const other = name => quota(document.querySelector(`li[data-vendor="${name}"]`));
+    expect(other("antigravity") === "Gemini|Tuầnđã dùng 14%|5 giờđã dùng 0%|Claude and GPT|Tuầnđã dùng 88%|Làm mới|5 giờđã dùng 30%", "a group of models has its own limits " + other("antigravity"));
+    expect(other("moonshotai") === "Số dư 12.50 USD" && other("claude") === "Hãng này chưa có cách đọc mức đã dùng" && !other("deepseek"), "money, or nothing to read");
+    const said = () => $("quota-read").textContent, ask = $("quota-refresh"), first = said();
+    expect(seen("quota-ask") && first.startsWith("Quota đọc lúc ") && $("quota-read").getAttribute("aria-live") === "off", "the time of the last reading " + first);
+    ask.focus(); ask.click(); await until(() => said() === "Chưa gửi được yêu cầu. Vui lòng thử lại." && !ask.hasAttribute("aria-disabled"), "refused " + said());
+    ask.click(); ask.click(); expect(said() === "Đang đọc quota…" && ask.getAttribute("aria-disabled") === "true" && document.activeElement === ask, "waiting");
+    await until(() => pvRead.codex > 1798201000 || said() !== "Đang đọc quota…", "reading"); expect(said() === "Đang đọc quota…", "both readers have to answer");
+    await until(() => !ask.hasAttribute("aria-disabled"), "read"); expect(said().startsWith("Quota đọc lúc ") && said() !== first && other("moonshotai") === "Số dư 9.10 USD", "new numbers " + said());
+    expect(pvAsked.length === 2 && pvAsked.every(([method, token]) => method === "POST" && token === "a".repeat(64)), "one request for each press");
+    $("models-more").click(); expect(document.activeElement === $(vendors), "to the list"); await until(() => reads("vendors-title"), "vendors title " + top("vendors-title"));
+    $("profiles-toggle").click(); expect(!row("work").getClientRects().length && seen("profiles-current") && quota($("profiles-quota").parentElement).startsWith("Tuầnđã dùng 100%") && $("profiles-toggle").getAttribute("aria-expanded") === "false", "closed"); $("profiles-toggle").click();
+    const more = row("kho").querySelector(".icon-btn"), key = name => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true }));
+    more.click(); expect(shown(row("kho")) === "Chuyển sang,⋯,Kiểm tra,Đăng nhập lại,Gỡ" && document.activeElement.dataset.operation === "check", "menu " + shown(row("kho")));
+    const box = document.activeElement.parentElement.getBoundingClientRect(); expect(box.left >= 0 && box.right <= innerWidth, "menu inside the page " + box.left + " " + box.right);
+    key("Escape"); expect(shown(row("kho")) === "Chuyển sang,⋯" && document.activeElement === more, "Escape"); more.click(); $("profiles-toggle").focus(); expect(shown(row("kho")) === "Chuyển sang,⋯", "leaving closes it");
+    more.click(); document.activeElement.click(); expect(row("kho").contains($("profiles-form")) && $("profiles-action").textContent === "Kiểm tra · kho" && document.activeElement === $("profiles-password"), "in the row of its account");
+    key("Escape"); expect(!seen("profiles-form") && document.activeElement === more, "back to the menu");
+    $("vendors-provider").value = "openai"; $("vendors-provider").dispatchEvent(new Event("change", { bubbles: true })); $("vendors-add").click();
+    expect($("vendors-other").contains($("vendors-form")) && seen("vendors-form"), "OpenAI by key is not the row of Codex"); $("vendors-close").click();
+    row("du-phong").querySelector('[data-operation="login"]').click(); expect(row("du-phong").contains($("profiles-form")) && document.activeElement === $("profiles-password"), "sign in again");
+    $("profiles-password").value = "x"; $("profiles-submit").click();
+    await until(() => pvPosts.length === 1, "sent"); expect(pvPosts[0].operation === "login" && pvPosts[0].alias === "du-phong", "what is sent");
+    await until(() => $("profiles-message").textContent.startsWith("Danh sách đã thay đổi"), "answer " + $("profiles-message").textContent);
+    expect(row("du-phong").contains($("profiles-message")), "the answer is in the same row");
+    expect(document.documentElement.scrollWidth <= innerWidth, "width " + document.documentElement.scrollWidth);
+    for (const tab of ["keys", "projects"]) { location.hash = "#secrets/" + tab; await until(() => $("secrets-dashboard").dataset.resourceTab === tab, tab); expect(!seen(accounts), "only on its page"); }
+    location.hash = "#secrets/accounts"; await until(() => seen(accounts) && document.activeElement === $(accounts), "from another page");
+    document.title = "AI_PAGE_PASS";
+  } catch (error) { document.title = "AI_PAGE_FAIL " + error.message; }
+})();
+"""
 # Connecting a vendor the way Orca connects an account: open the link, paste the code, done. Any other provider: a key.
 VENDORS_HTTP = r"""
 const sent = [], link = "https://claude.ai/oauth/authorize?I" + "a".repeat(200);
@@ -400,7 +488,7 @@ VENDORS_FLOW = r"""
   const confirm = password => { $("vendors-password").value = password; $("vendors-submit").click(); };
   try {
     await until(() => row("claude"), "rows"); narrow("rows");
-    expect(!seen("vendors-tools") && $("vendors-count").textContent === "Chỉ có Codex", "nothing is open");
+    expect(!seen("vendors-tools") && !seen("secret-card-codex-accounts"), "nothing is open, and the list does not wait for Codex");
     press("deepseek", "Kết nối");
     expect($("vendors-ways").innerText.includes("Dùng khóa DeepSeek của bot") && $("vendors-ways").querySelector("[value=bot]").checked && !seen("vendors-key-field"), "the key of the bot needs no typing");
     confirm("x"); await until(() => sent.length === 1, "bot"); expect(JSON.stringify(sent.shift()) === '{"action":"connect","vendor":"deepseek","confirm_password":"x","way":"bot","key":""}', "bot way");
@@ -416,10 +504,10 @@ VENDORS_FLOW = r"""
     press("claude", "Kết nối"); confirm("x"); await until(() => seen("vendors-answer"), "again");
     $("vendors-code").value = "ma#1"; $("vendors-continue").click();
     await until(() => $("vendors-message").textContent === "Tài khoản o***@example.com. Đã kết nối Claude.", "done");
-    expect(row("claude").contains($("vendors-message")) && row("claude").querySelector(".badge").textContent === "Đã kết nối · 3 model", "row"); narrow("done");
+    expect(row("claude").contains($("vendors-message")) && row("claude").querySelector(".badge").textContent === "Đã kết nối" && row("claude").querySelector("small").textContent === "3 model", "row"); narrow("done");
     press("claude", "Kết nối lại"); $("vendors-ways").querySelector("[value=key]").click();
     expect(seen("vendors-key-field") && $("vendors-key-hint").textContent === "Khóa bắt đầu bằng sk-ant-oat hoặc sk-ant-api.", "key"); narrow("key");
-    $("vendors-close").click(); expect(!seen("vendors-tools") && document.activeElement.textContent === "Kết nối lại", "closed");
+    $("vendors-close").click(); expect(!seen("vendors-tools") && document.activeElement.getAttribute("aria-label") === "Thao tác khác với Claude", "closed");
     press("claude", "Gỡ"); confirm("x"); await until(() => $("vendors-message").textContent === "Agent Microbig đang dùng model của Claude.", "refused at once");
     expect(seen("vendors-message") && !seen("vendors-form"), "the answer is not behind the form");
     const list = $("vendors-provider"), groups = [...list.querySelectorAll("optgroup")];
@@ -670,6 +758,14 @@ class AdminStaticTests(unittest.TestCase):
             with self.subTest(viewport=viewport):
                 self.assertEqual(self.headless_title(viewport, mock, SPARE_FLOW.replace("PICKER", PICKER)), "SPARE_PASS")
 
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
+                         "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
+    def test_codex_accounts_and_the_other_providers_share_the_page_of_the_models_in_browser(self):
+        mock = (CODEX_HTTP + CODEX_MODEL_HTTP + "const wfLegacyFound = false, PICTURES = true;" + WORKFLOW_HTTP + LIMITS_HTTP + AI_PAGE_HTTP)
+        for viewport in (390, 1440):
+            with self.subTest(viewport=viewport):
+                self.assertEqual(self.headless_title(viewport, mock, AI_PAGE_FLOW, "secrets/accounts"), "AI_PAGE_PASS")
+
     def test_provider_marks_are_drawn_from_the_page_itself(self):
         page = self.read("index.html")
         marks = re.search(r'<template id="vendor-icons">(.*?)</template>', page, re.S)[1]
@@ -774,7 +870,6 @@ class AdminStaticTests(unittest.TestCase):
             "project-switcher-search": "input",
             "project-switcher-list": "div",
             "res-projects-link": "a",
-            "res-accounts-link": "a",
             "res-models-link": "a",
             "res-keys-link": "a",
             "res-history-link": "a",
@@ -785,7 +880,7 @@ class AdminStaticTests(unittest.TestCase):
             with self.subTest(ident=ident):
                 self.assertEqual(ids[ident][0], tag)
         self.assertEqual(ids["res-projects-link"][1].get("href"), "#secrets/projects")
-        self.assertEqual(ids["res-accounts-link"][1].get("href"), "#secrets/accounts")
+        self.assertNotIn("res-accounts-link", ids)  # the Codex accounts are on the page of the models
         self.assertEqual(ids["res-models-link"][1].get("href"), "#secrets/models")
         self.assertEqual(ids["res-keys-link"][1].get("href"), "#secrets/keys")
         self.assertEqual(ids["res-history-link"][1].get("href"), "#secrets/history")

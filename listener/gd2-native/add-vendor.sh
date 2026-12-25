@@ -35,7 +35,11 @@ said=$(jq -r '.label // empty' "$live/vendor.json" 2>/dev/null) || true; label=$
 file=$(realpath -m -- "${2:-$here/vendors/$name.json}"); folder=${3:+$(realpath -e -- "$3")}
 cd /
 exec {lock}< "$here/add-vendor.sh"; flock -n $lock || die "Đang kết nối một vendor khác, hãy đợi xong rồi thử lại"
-idle() { ! pgrep -f "$live/program" >/dev/null || die "$label đang xử lý một ticket, hãy thử lại sau"; }
+idle() { # tg-vendor-quota.service runs a CLI for some seconds
+  local try
+  for try in {1..10}; do pgrep -f "$live/program" >/dev/null || return 0; sleep 1; done
+  die "$label đang xử lý một ticket, hãy thử lại sau"
+}
 idle
 
 if [ $action = remove ]; then
@@ -197,4 +201,4 @@ rm -rf "$root/.old"; mkdir "$root/.old"
 mv "$new" "$live"; signing=; rm -rf "$root/.old"
 systemctl start microbig-models.service || true
 jq -e --arg v "$name:" '.options | keys | any(startswith($v))' "$catalog" >/dev/null || die "Đã kết nối $label nhưng Admin chưa nhận danh sách model"
-echo "Đã kết nối $label. Chọn model ở trang AI & Model trên Admin, chạy thử rồi lưu."
+echo "Đã kết nối $label. Chọn model ở trang AI & Provider trên Admin, chạy thử rồi lưu."

@@ -1,0 +1,44 @@
+[Unit]
+Description=Read how much of its limits each Codex account has used, for Admin
+After=network-online.target
+Wants=network-online.target
+# Many changes at once must not stop the .path unit for good.
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+User=codexapp
+Group=codexapp
+UMask=0077
+RuntimeDirectory=tg-codex-quota
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+ExecStart=/opt/agentfleet/listener/.venv/bin/python -I -B -m tg_triage.codex_quota
+# At most 12 accounts, 30 seconds each.
+TimeoutStartSec=420
+Nice=19
+CPUQuota=50%
+MemoryMax=512M
+TasksMax=128
+LimitCORE=0
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+# The account folders are read-only here: this service can never change a login.
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+InaccessiblePaths=-/etc/tg-triage -/etc/tg-gd2 -/etc/agentfleet -/var/lib/agentfleet -/var/lib/tg-triage-secretd \
+                  -/var/lib/tg-triage-audit -/var/lib/microbig-review -/run/tg-triage-secretd -/run/tg-triage-codex-app \
+                  -/data/repos -/data/agentfleet

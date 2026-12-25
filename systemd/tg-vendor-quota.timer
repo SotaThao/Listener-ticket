@@ -1,0 +1,11 @@
+[Unit]
+Description=Read what the connected AI providers have left every five minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=5min
+AccuracySec=15s
+Unit=tg-vendor-quota.service
+
+[Install]
+WantedBy=timers.target

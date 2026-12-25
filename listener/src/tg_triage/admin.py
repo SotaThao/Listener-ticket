@@ -28,7 +28,8 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import microbig_models
-from . import classification_log, codex_accounts, pricing_catalog, secret_ipc, vendor_connect, workflow_models as workflows
+from . import classification_log, codex_accounts, codex_quota, pricing_catalog, secret_ipc, vendor_connect, workflow_models as workflows
+from . import vendor_quota
 from .assistant_contract import PHASE_DECIDE
 from .codex_app_relay import EFFORT_VALUES
 from .codex_model import CLEAR_BACKUP, CODEX_MODEL_NAME, MODEL_CHECK_FAILURES, format_route, is_model, is_vendor, parse_route
@@ -1768,9 +1769,15 @@ def _public_helper_status(data):
     accounts = {}
     if "codex_accounts" in data:
         try:
-            accounts["codex_accounts"] = codex_accounts.public_accounts(data["codex_accounts"])
+            accounts["codex_accounts"] = codex_quota.attach(codex_accounts.public_accounts(data["codex_accounts"]))
         except (TypeError, KeyError, ValueError):
             accounts["codex_accounts"] = None
+    providers = vendor_quota.view()
+    if providers:
+        accounts["vendor_quota"] = providers
+    read = vendor_quota.reading()
+    if read:
+        accounts["quota_read"] = read
     return {
         **accounts,
         "bot": {"state": _enum(bot["state"], ("running", "stopped", "transitioning", "unknown")),
@@ -2269,6 +2276,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._agent_decision(None)
         elif self.path == "/api/agent-reports/vendors":
             self._vendor_change()
+        elif self.path == "/api/quota":
+            self._read_quota()
         elif self.path == "/api/delivery/commands":
             self._delivery_command()
         elif path.startswith(SECRET_PREFIX):
@@ -2403,6 +2412,18 @@ class _Handler(BaseHTTPRequestHandler):
                        .get(code, 409), {"error": code})
         finally:
             self.server.project_posts.release()
+
+    def _read_quota(self):
+        """Only reads numbers again, so the session is enough."""
+        self.close_connection = True
+        if self._change_allowed()[0] is None:
+            return
+        try:
+            asked = vendor_quota.read_again()
+        except OSError:
+            self._unavailable()
+        else:
+            self._json(202, {"asked": asked})
 
     def _delivery_command(self):
         """Same order of checks as an Agent decision; the body never carries the authority."""

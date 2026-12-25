@@ -16,7 +16,7 @@ owner: AlexChu
 - **File Naming Convention**: `microbig-delivery-noissue_<type>_<yymmdd>_v<major>.<month>.<day>.md`
 - **Created Date**: 2026-12-23 17:43
 - **Last Updated**: 2026-12-25 10:25 (giờ Việt Nam)
-- **Current Version**: v1.0.25
+- **Current Version**: v1.0.26
 - **Author**: Claude Code (executor, harness AlexChu)
 - **Status**: Owner AlexChu duyệt bộ P0, TG-35, khung câu và mặc định giữ đối soát lúc 18:11 ngày 23/12/2026 (giờ Việt Nam). Mã đã viết theo tài liệu, chờ kiểm độc lập P6.3; đã cài trên máy chủ ngày 24/12/2026, cổng ghi GitHub mở từ 24/12/2026 12:57, cổng merge đóng
 - **Mã nền**: `0a379aa3349ae90808e45d4f8d35c3171759a012`
@@ -711,11 +711,24 @@ Agent không giữ token GitHub, không gọi GitHub để ghi và không gửi 
 
 **Vendor khác Codex.** Mỗi vendor là một thư mục `/data/agent-vendors/<tên>` gồm `vendor.json` (mô tả), `program/` (CLI) và `login/` (khóa hoặc tệp đăng nhập, chỉ tài khoản dịch vụ đọc được). `vendor-agent.mjs` gọi CLI theo mô tả, luôn trong hộp cát, rồi đổi sự kiện của nó sang dạng của Codex. Nhờ vậy GĐ2, GĐ3, tiến trình, chờ hạn mức và kiểm tra model dùng chung một đường. `microbig_models.py` đọc thư mục này theo lịch; trong cấu hình, model của vendor có dạng `vendor:model`, Admin xếp theo từng vendor.
 
-**Kết nối trên Admin.** Thẻ **Kết nối vendor** làm theo luồng kết nối của Orca: mở trang của hãng, dán mã, xong là dùng được.
+**Mức đã dùng của Codex.** `tg-codex-quota.service` chạy `tg_triage.codex_quota` bằng `codexapp`, theo `tg-codex-quota.timer` (5 phút) và `tg-codex-quota.path` (khi danh sách tài khoản đổi). Với mỗi tài khoản, nó tạo `CODEX_HOME` tạm chứa bản đăng nhập đã bỏ refresh token, hỏi App Server ghim `account/rateLimits/read` rồi xóa thư mục tạm. Thư mục tài khoản chỉ được đọc (`ProtectSystem=strict`, không có `ReadWritePaths`), nên không cần khóa phiên. Kết quả ở `/run/tg-codex-quota/quota.json` chỉ có mã băm của tài khoản, phần trăm và giờ làm mới; Admin ghép vào danh sách tài khoản. Chưa cài unit này thì trang chỉ không hiện mức đã dùng. Cài: chép ba unit vào `/etc/systemd/system`, `systemctl daemon-reload`, `systemctl enable --now tg-codex-quota.timer tg-codex-quota.path`.
+
+**Mức đã dùng của các hãng khác.** `tg-vendor-quota.service` chạy `tg_triage.vendor_quota` bằng `tglistener`, chủ của `/data/agent-vendors/*/login`; Admin không có Internet nên không tự hỏi được. Timer 5 phút, `tg-vendor-quota.path` chạy lại khi một hãng được kết nối hoặc gỡ. Có hai cách đọc:
+
+| Cách | Hãng | Chi tiết |
+|---|---|---|
+| Lệnh `usage` trong `vendors/<hãng>.json` | Antigravity | `antigravity usage --json` chạy qua `microbig-sandbox.sh --vendor`, nên CLI chỉ có bản sao của đăng nhập. Bộ đọc câu trả lời khai trong `COMMANDS` |
+| Một địa chỉ HTTPS cố định | DeepSeek `/user/balance`, Moonshot AI `/v1/users/me/balance`, OpenRouter `/api/v1/key` | Khóa lấy từ `login/env`, gửi trong header, không theo chuyển hướng, không qua proxy. Khai trong `ADDRESSES` |
+
+Kết quả ở `/run/tg-vendor-quota/quota.json` (0600) chỉ có trạng thái, phần trăm, số tiền và giờ. Mất mạng một lần thì giữ số cũ tới 30 phút. Kết nối lại tạo thư mục mới, nên số của tài khoản cũ bị bỏ ngay (so inode). Dịch vụ chờ `add-vendor.sh` làm xong; `add-vendor.sh` chờ tối đa 10 giây nếu CLI đang được hỏi. Cài như trên với ba unit `tg-vendor-quota.*`, và chép `add-vendor.sh`, `vendors/antigravity.json` vào `/opt/agentfleet/gd2/microbig`.
+
+**Đọc ngay.** Nút **Cập nhật quota** gọi `POST /api/quota` (cần phiên và mã CSRF). Admin ghi file `/run/tg-triage-admin/quota-asked`, hai unit `.path` thấy file đổi thì chạy hai dịch vụ đọc. Các lần bấm trong 15 giây tính là một. Trang hỏi lại mỗi 2 giây, tối đa 2 phút, tới khi cả hai file kết quả mới hơn lúc bấm. Cài thêm `tg-triage-admin.service.d/quota.conf` rồi khởi động lại Admin; chưa có thư mục này thì trang ẩn nút.
+
+**Kết nối trên Admin.** Mục **Hãng AI & tài khoản** ở trang **AI & Provider** làm theo luồng kết nối của Orca: mở trang của hãng, dán mã, xong là dùng được.
 
 | Vendor | Owner làm gì | Thứ được giữ trên máy chủ |
 |---|---|---|
-| Codex | Nhập mã thiết bị ở thẻ **Tài khoản Codex** | Như trước |
+| Codex | Nhập mã thiết bị ở dòng **Codex**, nút **Thêm** hoặc **Đăng nhập lại** | Như trước |
 | Antigravity | Đăng nhập trang Google, dán mã; có nhiều gói thì chọn một gói | Hai tệp token của CLI |
 | Claude | Đăng nhập trang claude.ai, dán mã; hoặc dán khóa | Khóa dài hạn do `setup-token` cấp, hoặc khóa API |
 | 280 nhà cung cấp khác | Chọn trong danh sách, dán một khóa API | Khóa API; OpenCode gọi model |
@@ -1051,6 +1064,7 @@ Các điểm dưới đây làm rõ hoặc khác bản thiết kế đã duyệt
 
 | Version | Date | Time (HH:mm) | Author | Description | Reviewed By | Status |
 |---|---|---|---|---|---|---|
+| v1.0.26 | 2026-12-25 | 17:50 | Claude Code | Tài khoản Codex và các hãng khác nằm chung một danh sách ở trang AI & Provider; đổi tên trong mục Kết nối trên Admin. Mục 6.10: mức đã dùng của tài khoản Codex (`codex_quota.py`, `tg-codex-quota`) và của các hãng khác (`vendor_quota.py`, `tg-vendor-quota`). | @AlexChu (“gom phần tài khoản CODEX vào AI & Provider”, “tham khảo bố cục của Orca”, “bổ sung thêm phần theo dõi Quota”, “các provider khác cũng cập nhật quota”, “đã có nút cập nhật thủ công chưa?”) | Review |
 | v1.0.25 | 2026-12-25 | 17:10 | Claude Code | Mục 6.10: kho model chung cho mọi ô, vendor làm model chính hoặc dự phòng cho GĐ1, GĐ2 Nexora và Code Repro; DeepSeek bằng khóa của bot (`bot`, `bot-key`, `microbig-bot-key.path`); tùy chọn `--pass`, `--see` của hộp cát; bước cài cho Nexora. | @AlexChu (“không setup đc vendor đã connect”, “cần thống nhất kho chung của AI & Provider”) | Review |
 | v1.0.24 | 2026-12-25 | 15:00 | Claude Code | Mục 6.10: model của Microbig là một hàng trong bảng model chung của Admin; lưu xong tự gửi `check`. API `/api/agent-reports/models` không đổi. | @AlexChu (“hiện tại mỗi nơi có 1 setup riêng rất khó sử dụng”) | Review |
 | v1.0.23 | 2026-12-25 | 10:25 | Claude Code | Mục 6.10: GĐ1 gọi vendor đã kết nối khi Codex hết hạn mức (`vendor_chat.py`, `vendor-chat.mjs`, `tg-vendor-chat.socket`), trường `chat` của mô tả vendor. | @AlexChu (“hiện tại phần dự phòng chỉ chọn được DEEPSEEK trong khi đó còn có các provider khác được connect như antigravity”, “giống như solution của ORCA”) | Review |
