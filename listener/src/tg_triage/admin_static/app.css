@@ -205,6 +205,25 @@
   --dur-liquid: 220ms;
   --lift-liquid: -0.5px;
   --press-liquid: 0.97;
+
+  /* 12. Select and dropdown family. Every closed trigger (native select, model combobox, project switcher) and every
+     open menu (native picker, model list, project list) reads these. --menu-rim is a diagonal specular rim made of two
+     inset highlights plus one glass hairline. --menu-solid is for browsers that draw the native list themselves */
+  --select-radius: 12px;
+  --select-fill: var(--sheen-tile), var(--glass-tile);
+  --select-hover: var(--sheen-tile), var(--btn-hover);
+  --menu-gap: 6px;
+  --menu-pad: 6px;
+  --menu-radius: 16px;
+  --menu-max: 20rem;
+  --menu-solid: #ffffff;
+  --menu-rim: inset 1px 1px 0 rgba(255, 255, 255, 1), inset -1px -1px 0 rgba(255, 255, 255, 0.72), inset 0 0 14px rgba(255, 255, 255, 0.46), 0 0 0 1px var(--border-glass);
+  --menu-shadow: var(--menu-rim), var(--shadow-overlay);
+  --option-min: 36px;
+  --option-pad: 8px 12px;
+  --option-radius: calc(var(--menu-radius) - var(--menu-pad));
+  --option-hover: rgba(60, 60, 67, 0.075);
+  --option-selected: rgba(0, 122, 255, 0.13);
 }
 
 :root[data-theme="dark"] {
@@ -331,6 +350,13 @@
   --run-bg: rgba(10, 132, 255, 0.21);
   --run-bd: rgba(64, 156, 255, 0.30);
   --run-fg: #93ccff;
+
+  /* 12. Select and dropdown family */
+  --select-hover: var(--sheen-overlay), rgba(235, 240, 255, 0.095);
+  --menu-solid: #1c2130;
+  --menu-rim: inset 1px 1px 0 rgba(255, 255, 255, 0.24), inset -1px -1px 0 rgba(255, 255, 255, 0.10), inset 0 0 18px rgba(255, 255, 255, 0.045), 0 0 0 1px var(--border-glass);
+  --option-hover: rgba(235, 235, 245, 0.09);
+  --option-selected: rgba(10, 132, 255, 0.24);
 }
 
 /* No backdrop-filter: nothing softens the content under a floating layer, so the glass gets denser */
@@ -1045,8 +1071,8 @@ body.is-login .app-main {
   min-height: 44px;
   padding: 9px 13px;
   border: 0;
-  border-radius: var(--r-md);
-  background: var(--sheen-tile), var(--glass-tile);
+  border-radius: var(--select-radius);
+  background: var(--select-fill);
   box-shadow: var(--shadow-liquid);
   color: var(--fg);
   font-size: var(--t-sm);
@@ -1056,15 +1082,7 @@ body.is-login .app-main {
 }
 
 .switcher-trigger:hover {
-  background: var(--sheen-tile), var(--btn-hover);
-}
-
-.switcher-trigger[aria-expanded="true"] {
-  box-shadow: 0 0 0 3px var(--accent-soft);
-}
-
-.switcher-trigger[aria-expanded="true"]::after {
-  background: var(--accent);
+  background: var(--select-hover);
 }
 
 .switcher-main {
@@ -1104,27 +1122,36 @@ body.is-login .app-main {
   text-overflow: ellipsis;
 }
 
+/* The same single chevron as every select: only the lower half of the icon, at the size the selects draw theirs */
 .switcher-chevron {
   flex: none;
+  width: 20px;
+  height: 20px;
+  margin-inline-end: -1px;
+  stroke-width: 2.4;
   color: var(--fg-muted);
+}
+
+.switcher-chevron path:first-child {
+  transform: translateY(-5.5px);
+}
+
+.switcher-chevron path:last-child {
+  display: none;
 }
 
 #project-switcher-pop,
 .switcher-popover {
-  position: absolute;
-  inset: calc(100% + 6px) 0 auto 0;
   z-index: 60;
-  padding: 8px;
-  border-radius: var(--r-lg);
 }
 
 .switcher-search {
   display: block;
   width: 100%;
   min-height: 36px;
-  margin: 0 0 6px;
-  padding: 6px 10px;
-  border-radius: var(--r-sm);
+  margin: 0 0 var(--menu-pad);
+  padding: 6px 11px;
+  border-radius: var(--option-radius);
   background: var(--well-field);
   border: 1px solid var(--control-border);
   box-shadow: var(--well-shadow);
@@ -1144,51 +1171,13 @@ body.is-login .app-main {
   list-style: none;
   margin: 0;
   padding: 0;
-  max-height: 240px;
+  max-height: calc(var(--menu-max) - 3.25rem);
   overflow-y: auto;
-  display: grid;
-  gap: 2px;
 }
 
 .switcher-opt {
-  display: flex;
-  align-items: center;
   justify-content: space-between;
-  gap: var(--sp-2);
-  width: 100%;
-  min-height: 36px;
-  padding: 6px 10px;
-  border: 1px solid transparent;
-  border-radius: var(--r-sm);
-  background: transparent;
-  color: var(--fg);
-  font-size: var(--t-sm);
-  text-align: left;
-  cursor: pointer;
   overflow: hidden;
-}
-
-.switcher-opt:hover {
-  background: var(--hover);
-}
-
-.switcher-opt[aria-selected="true"] {
-  background: var(--active-bg);
-  border-color: var(--active-border);
-  color: var(--fg);
-  font-weight: 600;
-}
-
-.switcher-opt[aria-selected="true"]::after {
-  content: "";
-  flex: none;
-  order: 1;
-  width: 5px;
-  height: 10px;
-  margin: 0 3px 3px 0;
-  border: solid var(--accent);
-  border-width: 0 2px 2px 0;
-  transform: rotate(45deg);
 }
 
 .switcher-opt-name {
@@ -1549,7 +1538,9 @@ header .filters {
    ========================================================================== */
 
 /* Liquid rim: raised controls and tiles have no outline. A 1px diagonal ring refracts light along the edge.
-   It lives on ::after, because ::before already carries the hover light and the selection marker. */
+   It lives on ::after, because ::before already carries the hover light and the selection marker. Selects and
+   comboboxes cannot hold a pseudo-element, so their wrapper draws it on ::before; its ::after is the chevron. */
+.control::before,
 .action-btn::after,
 .icon-btn::after,
 .chip::after,
@@ -2403,43 +2394,6 @@ main {
   color: var(--fg);
 }
 
-.batch-scope-control {
-  position: relative;
-  min-width: 0;
-  width: min(100%, 24rem);
-  color: var(--fg-muted);
-}
-
-.batch-scope-control::after {
-  content: "";
-  position: absolute;
-  inset-inline-end: 14px;
-  top: 50%;
-  width: 7px;
-  height: 7px;
-  border: solid currentColor;
-  border-width: 0 1.75px 1.75px 0;
-  transform: translateY(-65%) rotate(45deg);
-  pointer-events: none;
-}
-
-.batch-scope select {
-  appearance: none;
-  cursor: pointer;
-  padding-inline-end: 2.5rem;
-  text-overflow: ellipsis;
-}
-
-.batch-scope-control:hover,
-.batch-scope-control:focus-within {
-  color: var(--accent);
-}
-
-.batch-scope option {
-  background: var(--bg);
-  color: var(--fg);
-}
-
 .batch-receipts {
   padding-inline-start: var(--sp-5);
   color: var(--fg-muted);
@@ -2557,21 +2511,6 @@ main {
   background: var(--accent);
 }
 
-.journey-filters select {
-  display: block;
-  width: 100%;
-  margin-block: 4px 8px;
-  min-height: 44px;
-  font: inherit;
-  border: 1px solid var(--control-border);
-  border-radius: var(--r-sm);
-  padding: 6px 10px;
-  background: var(--well-field);
-  box-shadow: var(--well-shadow);
-  color: var(--fg);
-  cursor: pointer;
-}
-
 .journey-card details {
   margin-top: 10px;
 }
@@ -2587,8 +2526,7 @@ main {
   border-radius: var(--r-sm);
 }
 
-.journey-card summary:hover,
-.journey-card select:hover {
+.journey-card summary:hover {
   background: var(--hover);
 }
 
@@ -3687,27 +3625,12 @@ main {
   font-size: var(--t-md);
 }
 
-#secrets-dashboard .codex-model-block select.field {
-  appearance: none;
-  cursor: pointer;
-  padding-inline-end: 2.25rem;
-}
-
-#secrets-dashboard .codex-select,
-#secrets-dashboard .codex-model-combobox {
-  position: relative;
-}
-
-#secrets-dashboard .codex-model-combobox > input {
-  padding-inline-end: 44px;
-}
-
 #secrets-dashboard .codex-model-toggle {
   position: absolute;
   inset: 0 0 0 auto;
-  inline-size: 44px;
+  inline-size: var(--control-end);
   border: 0;
-  border-radius: var(--r-sm);
+  border-radius: var(--select-radius);
   display: grid;
   place-items: center;
   padding: 0;
@@ -3725,71 +3648,17 @@ main {
   z-index: 3;
 }
 
-/* Pure CSS Chevron (zero external or SVG URL references) */
-#secrets-dashboard .codex-select:has(select:enabled)::after,
-#secrets-dashboard .codex-model-toggle::after {
-  content: "";
-  width: 7px;
-  height: 7px;
-  pointer-events: none;
-  border-right: 1.75px solid var(--fg-muted);
-  border-bottom: 1.75px solid var(--fg-muted);
-  transform: translateY(-2px) rotate(45deg);
-}
-
-#secrets-dashboard .codex-select:has(select:enabled)::after {
-  position: absolute;
-  inset: 0 14px 0 auto;
-  margin-block: auto;
-}
-
 #secrets-dashboard .codex-model-options {
-  position: absolute;
-  inset: calc(100% + 6px) 0 auto;
   z-index: 30;
-  max-block-size: 15rem;
+  max-block-size: var(--menu-max);
   overflow-y: auto;
   overscroll-behavior: contain;
   margin: 0;
-  padding: 4px;
   list-style: none;
-  border-radius: var(--r-md);
-}
-
-#secrets-dashboard .codex-model-options [role="option"] {
-  display: flex;
-  align-items: center;
-  min-block-size: 44px;
-  padding: var(--sp-2) var(--sp-3);
-  border-radius: var(--r-sm);
-  cursor: pointer;
-  overflow-wrap: anywhere;
-}
-
-#secrets-dashboard .codex-model-options [role="option"]:hover,
-#secrets-dashboard .codex-model-options [aria-selected="true"] {
-  background: var(--active-bg);
-  color: var(--fg);
 }
 
 #secrets-dashboard .codex-model-block .field:hover:not(:disabled, [data-warning], [aria-invalid="true"]) {
   border-color: var(--accent);
-}
-
-#secrets-dashboard .codex-model-block #codex-model-effort[data-warning] {
-  border-color: var(--s-need);
-}
-
-#secrets-dashboard .codex-model-block select.field:disabled {
-  padding-inline-end: var(--sp-2);
-}
-
-#secrets-dashboard .codex-model-block select.field:disabled,
-#secrets-dashboard .codex-model-combobox > input:disabled {
-  opacity: 0.72;
-  background-color: var(--muted);
-  color: var(--fg-muted);
-  cursor: not-allowed;
 }
 
 /* Keep Model + Effort aligned on the same horizontal row at 390px and 1200px */
@@ -3814,10 +3683,6 @@ main {
   text-overflow: ellipsis;
 }
 
-#secrets-dashboard .codex-model-selects select.field {
-  text-overflow: ellipsis;
-}
-
 #secrets-dashboard #codex-model-effort-note {
   margin-block-start: var(--sp-2);
 }
@@ -3828,10 +3693,6 @@ main {
 
 #secrets-dashboard #codex-model-password-field {
   max-inline-size: 20rem;
-}
-
-#secrets-dashboard :is(#codex-model-select, #codex-model-fallback)[aria-invalid="true"] {
-  border-color: var(--s-esc);
 }
 
 #secrets-dashboard #codex-model-confirm-text {
@@ -4054,13 +3915,6 @@ main {
   font-size: var(--t-md);
 }
 
-.mb-models select.field {
-  appearance: auto;
-  padding: 6px 10px;
-  background-image: none;
-  text-overflow: ellipsis;
-}
-
 #secrets-dashboard .mb-models .batch-note {
   max-inline-size: none;
 }
@@ -4246,10 +4100,8 @@ main {
    Elevated Liquid Glass: Popovers, Login Card & Dialogs
    ========================================================================== */
 
-/* One recipe for every floating layer. background-color stays real, so contrast can be measured on it. */
-#project-switcher-pop,
-.switcher-popover,
-#secrets-dashboard .codex-model-options,
+/* One recipe for dialogs and the login card. Menus have their own, in the select and dropdown family below.
+   background-color stays real, so contrast can be measured on it. */
 .login-view,
 .filter-dialog,
 .delivery-confirm {
@@ -4269,13 +4121,6 @@ main {
   background-color: var(--glass-pane);
   border-radius: var(--r-xl);
   overflow: hidden;
-}
-
-/* Menus open inside a pane that already has a blur, so a denser glass keeps the text under them from showing through */
-#project-switcher-pop,
-.switcher-popover,
-#secrets-dashboard .codex-model-options {
-  background-color: var(--glass-menu);
 }
 
 /* Only wallpaper lies behind the login card, so extra light gathers there and shows through the glass */
@@ -4700,7 +4545,6 @@ body.is-login::before {
   .action-btn,
   .text-button,
   .switcher-trigger,
-  .switcher-opt,
   .view-nav a {
     min-height: 44px;
   }
@@ -4991,22 +4835,6 @@ body.is-login::before {
 }
 
 /* ==========================================================================
-   Forced-Colors / High-Contrast Accessibility
-   ========================================================================== */
-
-@media (forced-colors: active) {
-  #secrets-dashboard .codex-model-block select.field,
-  .batch-scope select {
-    appearance: auto;
-  }
-
-  #secrets-dashboard .codex-select::after,
-  .batch-scope-control::after {
-    display: none;
-  }
-}
-
-/* ==========================================================================
    Spring Motion: transform and opacity only
    Entrances fill backwards, never forwards: a transform left behind would trap menus under the next card.
    ========================================================================== */
@@ -5110,6 +4938,21 @@ body.is-login::before {
     animation: panelExpand var(--dur-base) var(--ease-spring) backwards;
   }
 
+  .switcher-opt::before,
+  #secrets-dashboard .codex-model-options [role="option"]::before {
+    transition: opacity var(--dur-fast) linear;
+  }
+
+  @supports (appearance: base-select) {
+    select:open::picker(select) {
+      animation: panelExpand var(--dur-base) var(--ease-spring) backwards;
+    }
+
+    select option::before {
+      transition: opacity var(--dur-fast) linear;
+    }
+  }
+
   .login-view:not([hidden]),
   .filter-dialog[open],
   .delivery-confirm[open] {
@@ -5201,6 +5044,12 @@ body.is-login::before {
   body.sidebar-open .app-sidebar {
     animation: softFade var(--dur-fast) linear;
   }
+
+  @supports (appearance: base-select) {
+    select:open::picker(select) {
+      animation: softFade var(--dur-fast) linear;
+    }
+  }
 }
 
 /* ==========================================================================
@@ -5243,70 +5092,384 @@ body.is-login::before {
   align-content: start;
 }
 
-/* Unified Select & Combobox Wrapper (.control) */
-.control { position: relative; display: block; min-width: 0; max-width: 100%; }
-.control > select,
-.control > input[role="combobox"],
-#secrets-dashboard .control > .field,
-#project-panel .control > .field {
+/* ==========================================================================
+   Select and Dropdown Family
+   One look for every closed trigger (native select, model combobox, project switcher) and every open menu
+   (native picker, model list, project list). Sizes, rims and row colors come from section 12 of the tokens.
+   ========================================================================== */
+
+.control {
+  position: relative;
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.control::before {
+  border-radius: var(--select-radius);
+}
+
+:is(#secrets-dashboard, body) .control > :is(select, input[role="combobox"]) {
   appearance: none;
   display: block;
+  flex: none;
   width: 100%;
   min-width: 0;
   min-height: 44px;
   margin: 0;
-  flex: none;
-  padding: var(--sp-2) var(--control-end) var(--sp-2) var(--sp-3);
-  border: 1px solid var(--control-border);
-  border-radius: var(--r-sm);
-  background-color: var(--well-field);
+  padding: var(--sp-2) var(--control-end) var(--sp-2) 13px;
+  border: 0;
+  border-radius: var(--select-radius);
+  background: var(--select-fill);
+  box-shadow: var(--shadow-liquid);
   color: var(--fg);
   color-scheme: inherit;
+  font-family: var(--font-sans);
   font-size: var(--t-sm);
   font-weight: 400;
   line-height: 1.5;
   text-overflow: ellipsis;
   white-space: nowrap;
   overflow: hidden;
-  box-shadow: var(--well-shadow);
 }
-.control > select { cursor: pointer; }
-.control > select option { background: var(--bg); color: var(--fg); }
-.control:has(> select)::after {
-  content: "";
-  position: absolute;
-  inset-inline-end: calc(var(--control-end) / 2 - 4px);
-  top: 50%;
-  width: 8px;
-  height: 8px;
-  border: solid var(--fg-muted);
-  border-width: 0 2px 2px 0;
-  transform: translateY(-70%) rotate(45deg);
-  pointer-events: none;
+
+.control > select {
+  cursor: pointer;
 }
-#secrets-dashboard .control > .field:enabled:hover,
-#secrets-dashboard .control > .field:focus-visible,
-.control > :is(select, input):enabled:hover,
-.control > :is(select, input):focus-visible { border-color: var(--accent); }
-#secrets-dashboard .control > .field[data-warning],
-.control > select[data-warning] { border-color: var(--s-need); }
-#secrets-dashboard .control > .field:disabled,
-#project-panel .control > .field:disabled,
-.control > :is(select, input):disabled {
+
+:is(#secrets-dashboard, body) .control > :is(select, input[role="combobox"]):enabled:hover {
+  background: var(--select-hover);
+}
+
+:is(#secrets-dashboard, body) .control > :is(select, input[role="combobox"]):disabled {
   opacity: 0.72;
-  background-color: var(--muted);
+  background: var(--muted);
+  box-shadow: none;
   color: var(--fg-muted);
-  border-style: dashed;
   cursor: not-allowed;
 }
-#secrets-dashboard .control > .field[aria-invalid="true"],
-#secrets-dashboard .control > .field[aria-invalid="true"]:enabled:hover,
-#project-panel .control > .field[aria-invalid="true"],
-.control > :is(select, input)[aria-invalid="true"],
-.control > :is(select, input)[aria-invalid="true"]:enabled:hover {
-  border-color: var(--s-esc);
-  box-shadow: inset 0 0 0 1px var(--s-esc);
+
+/* One chevron for the whole family; the project switcher sizes its icon to match */
+.control:has(> select)::after,
+#secrets-dashboard .codex-model-toggle::after {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border: solid var(--fg-muted);
+  border-width: 0 2px 2px 0;
+  transform: translateY(-2px) rotate(45deg);
+  pointer-events: none;
 }
+
+.control:has(> select)::after {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: calc(var(--control-end) / 2 - 3.5px);
+  margin-block: auto;
+}
+
+.control:has(> :disabled)::before,
+.control:has(> :disabled)::after {
+  opacity: 0.5;
+}
+
+/* Open or focused: the rim becomes a 1px accent edge inside a soft halo */
+.switcher-trigger[aria-expanded="true"],
+.control > input[aria-expanded="true"] {
+  outline: 3px solid var(--focus-halo);
+  outline-offset: 0;
+}
+
+.switcher-trigger[aria-expanded="true"]::after,
+.control:has(> :focus-visible)::before,
+.control:has(> [aria-expanded="true"])::before {
+  background: var(--ring);
+}
+
+.control:has(> [data-warning])::before {
+  background: var(--s-need);
+}
+
+.control:has(> [aria-invalid="true"])::before {
+  padding: 2px;
+  background: var(--s-esc);
+}
+
+/* Menus that open inside a pane. The pane is already blurred and a nested blur softens nothing under them,
+   so they use the denser --glass-menu; the native picker below uses --glass-popover. All the rest is shared. */
+#project-switcher-pop,
+.switcher-popover,
+#secrets-dashboard .codex-model-options {
+  position: absolute;
+  inset: calc(100% + var(--menu-gap)) 0 auto;
+  padding: var(--menu-pad);
+  border: 0;
+  border-radius: var(--menu-radius);
+  background-color: var(--glass-menu);
+  background-image: var(--sheen-overlay);
+  backdrop-filter: var(--blur-popover);
+  -webkit-backdrop-filter: var(--blur-popover);
+  box-shadow: var(--menu-shadow);
+  color: var(--fg);
+}
+
+:is(.switcher-list, #secrets-dashboard .codex-model-options) {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+.switcher-opt,
+#secrets-dashboard .codex-model-options [role="option"] {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  width: 100%;
+  min-block-size: var(--option-min);
+  padding: var(--option-pad);
+  border: 0;
+  border-radius: var(--option-radius);
+  background: transparent;
+  color: var(--fg);
+  font-family: var(--font-sans);
+  font-size: var(--t-sm);
+  font-weight: 400;
+  line-height: 1.4;
+  text-align: start;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.switcher-opt + .switcher-opt,
+#secrets-dashboard .codex-model-options [role="option"] + [role="option"] {
+  margin-block-start: 2px;
+}
+
+/* Hover pill: it is always there and only its opacity changes. The chosen row keeps its own blue pill */
+.switcher-opt::before,
+#secrets-dashboard .codex-model-options [role="option"]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background: var(--option-hover);
+  opacity: 0;
+}
+
+.switcher-opt:not([aria-selected="true"]):is(:hover, :focus-visible)::before,
+#secrets-dashboard .codex-model-options [role="option"]:not([aria-selected="true"]):hover::before {
+  opacity: 1;
+}
+
+.switcher-opt:focus-visible {
+  outline: 1.5px solid var(--accent);
+  outline-offset: -1.5px;
+  border-radius: var(--option-radius);
+}
+
+.switcher-opt[aria-selected="true"],
+#secrets-dashboard .codex-model-options [aria-selected="true"] {
+  background: var(--option-selected);
+  font-weight: 600;
+}
+
+/* The tick means "in use now". The model list marks the row under the arrow keys, not the model in use,
+   so that row gets the blue pill and no tick */
+.switcher-opt[aria-selected="true"]::after {
+  content: "";
+  flex: none;
+  order: 1;
+  width: 6px;
+  height: 11px;
+  margin: 0 3px 3px auto;
+  border: solid var(--accent);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+
+/* Native select: the browser keeps the element, its value and its events, only the drawing is ours.
+   The picker opens in the top layer, above every pane and dialog, and there its own blur works. */
+@supports (appearance: base-select) {
+  select,
+  select::picker(select),
+  :is(#secrets-dashboard, body) .control > select:not([multiple]) {
+    appearance: base-select;
+  }
+
+  /* A long value ends in an ellipsis: the browser puts it in an inner box, which text-overflow cannot reach */
+  :is(#secrets-dashboard, body) .control > select:not([multiple]) {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 1;
+    align-content: center;
+    padding-block: calc(1.375rem - 0.75em);
+    white-space: normal;
+    word-break: break-all;
+    overflow: clip;
+    overflow-clip-margin: content-box;
+  }
+
+  .control > select::picker-icon {
+    display: none;
+  }
+
+  .control > select:open {
+    outline: 3px solid var(--focus-halo);
+    outline-offset: 0;
+  }
+
+  .control:has(> select:open)::before {
+    background: var(--ring);
+  }
+
+  select::picker(select) {
+    position-try-order: normal;
+    position-try-fallbacks: flip-block, --menu-below, --menu-above;
+    min-inline-size: anchor-size(self-inline);
+    max-inline-size: min(28rem, calc(100vw - 24px));
+    max-block-size: var(--menu-max);
+    margin-block: var(--menu-gap);
+    margin-inline-end: var(--sp-2);
+    padding: var(--menu-pad);
+    border: 0;
+    border-radius: var(--menu-radius);
+    background-color: var(--glass-popover);
+    background-image: var(--sheen-overlay);
+    backdrop-filter: var(--blur-popover);
+    -webkit-backdrop-filter: var(--blur-popover);
+    box-shadow: var(--menu-shadow);
+    color: var(--fg);
+    font-family: var(--font-sans);
+    font-size: var(--t-sm);
+    line-height: 1.4;
+    word-break: normal;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: var(--border-strong) transparent;
+  }
+
+  select option {
+    position: relative;
+    isolation: isolate;
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    min-block-size: var(--option-min);
+    padding: var(--option-pad);
+    border: 0;
+    border-radius: var(--option-radius);
+    background: transparent;
+    color: var(--fg);
+    font-size: var(--t-sm);
+    font-weight: 400;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+  }
+
+  select :is(option, optgroup) + :is(option, optgroup) {
+    margin-block-start: 2px;
+  }
+
+  select option::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    border-radius: inherit;
+    background: var(--option-hover);
+    opacity: 0;
+  }
+
+  select option:enabled:not(:checked):is(:hover, :focus-visible)::before {
+    opacity: 1;
+  }
+
+  :is(#secrets-dashboard, body) select option:focus-visible {
+    outline: 1.5px solid var(--accent);
+    outline-offset: -1.5px;
+    border-radius: var(--option-radius);
+  }
+
+  select option:checked {
+    background: var(--option-selected);
+    font-weight: 600;
+  }
+
+  select option::checkmark {
+    content: "";
+    flex: none;
+    order: 1;
+    width: 6px;
+    height: 11px;
+    margin: 0 3px 3px auto;
+    border: solid var(--accent);
+    border-width: 0 2px 2px 0;
+    transform: rotate(45deg);
+  }
+
+  select option:disabled {
+    color: var(--fg-subtle);
+    cursor: not-allowed;
+  }
+
+  /* Group names: quiet section heads, aligned with the text of the rows */
+  select optgroup {
+    color: var(--fg-muted);
+    font-size: var(--t-xs);
+    font-weight: 600;
+    text-indent: calc(12px - 0.5em);
+    line-height: 2;
+  }
+
+  select optgroup option {
+    text-indent: 0;
+    line-height: 1.4;
+  }
+
+  /* Neither side has room for a full menu: take what is there and scroll */
+  @position-try --menu-below {
+    min-block-size: 9rem;
+    max-block-size: calc(100% - 2 * var(--menu-gap));
+  }
+
+  @position-try --menu-above {
+    position-area: self-block-start span-self-inline-end;
+    max-block-size: calc(100% - 2 * var(--menu-gap));
+  }
+}
+
+/* Older browsers draw the list themselves: give it an opaque surface in both themes */
+@supports not (appearance: base-select) {
+  select :is(option, optgroup) {
+    background-color: var(--menu-solid);
+    color: var(--fg);
+  }
+
+  select option:disabled {
+    color: var(--fg-subtle);
+  }
+}
+
+@media (max-width: 767px), (pointer: coarse) {
+  .switcher-opt,
+  #secrets-dashboard .codex-model-options [role="option"],
+  select option {
+    min-block-size: 44px;
+  }
+}
+
+@media (prefers-contrast: more) {
+  .switcher-opt[aria-selected="true"],
+  #secrets-dashboard .codex-model-options [aria-selected="true"],
+  select option:checked {
+    box-shadow: inset 0 0 0 1px var(--active-border);
+  }
+}
+
 .control-full {
   display: block;
   margin-top: 6px;
@@ -5315,15 +5478,37 @@ body.is-login::before {
   color: var(--fg);
   overflow-wrap: anywhere;
 }
+/* Forced colors: hand the native select back to the system and give our own menus a real border */
 @media (forced-colors: active) {
-  .control:has(> select)::after { display: none; }
-  .control > select,
-  #secrets-dashboard .control > select.field,
-  #project-panel .control > select.field {
-    appearance: auto;
-    padding-inline-end: var(--sp-2);
+  .switcher-chevron {
+    color: ButtonText;
   }
-  .control > [aria-invalid="true"] { border-style: double; }
+
+  .control::before,
+  .control:has(> select)::after {
+    display: none;
+  }
+
+  :is(#secrets-dashboard, body) .control > :is(select, input[role="combobox"]) {
+    border: 1px solid ButtonBorder;
+  }
+
+  :is(#secrets-dashboard, body) .control > select:not([multiple]) {
+    appearance: auto;
+    display: block;
+    padding: var(--sp-2);
+    white-space: nowrap;
+  }
+
+  :is(#secrets-dashboard, body) .control > [aria-invalid="true"] {
+    border: 3px double;
+  }
+
+  #project-switcher-pop,
+  .switcher-popover,
+  #secrets-dashboard .codex-model-options {
+    border: 1px solid ButtonBorder;
+  }
 }
 
 /* Cost Estimation Dashboard (#costs-dashboard) — Full-Width Flat Glass */
@@ -6148,7 +6333,6 @@ a.delivery-link { display: inline-flex; align-items: center; justify-content: ce
   .text-button,
   .switcher-trigger,
   .switcher-search,
-  .switcher-opt,
   .view-nav a,
   .delivery-tabs button,
   .gd2-ticket-btn,
@@ -6183,7 +6367,6 @@ a.delivery-link { display: inline-flex; align-items: center; justify-content: ce
     text-decoration: none;
   }
 
-  .switcher-opt[aria-selected="true"],
   #agent-list button[aria-current="true"],
   #delivery-list [aria-current="true"] {
     border-color: var(--active-border);
@@ -6218,6 +6401,7 @@ a.delivery-link { display: inline-flex; align-items: center; justify-content: ce
   .chip[aria-pressed="true"],
   .icon-btn[aria-pressed="true"],
   .switcher-opt[aria-selected="true"],
+  .codex-model-options [aria-selected="true"],
   #agent-list button[aria-current="true"] {
     outline: 2px solid Highlight;
     outline-offset: -2px;

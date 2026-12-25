@@ -9,6 +9,7 @@
 | **Chế độ `apple-hig`** | `web_apple_inspired`: web lấy cảm hứng từ Apple, **không phải** component native của iOS hay macOS, và không làm giống giao diện hệ thống đến mức gây nhầm là sản phẩm của Apple |
 | **Khác v2.0.0** | Thêm 5 bậc vật liệu kính, viền sáng (specular), tile KPI nổi, pill đang chọn, màu hệ thống Apple đã hiệu chỉnh tương phản, thang bo góc mới, chuyển động chỉ dùng `transform`/`opacity`, và fallback cho giảm trong suốt, tăng tương phản, giảm chuyển động |
 | **Bản chỉnh 2026-12-25** | Owner duyệt **phương án A — Pure Liquid Glass Rim**: nút, chip và tile bỏ hẳn viền xám, thay bằng viền khúc xạ `--rim-liquid`; nút thành viên thuốc. Quy tắc ở mục 2.4, 5, 6 và 10 |
+| **Select và dropdown 2026-12-25** | Owner yêu cầu đồng bộ ô chọn và menu xổ. Mọi `<select>`, combobox model và bộ chọn dự án giờ là **một họ**: cùng ô đóng, cùng menu mở. Quy tắc ở mục 10.1, giá trị ở mục 12 của `tokens.css` |
 | **Giữ nguyên từ v2.0.0** | Workspace phẳng full-width, kiến trúc sidebar, 4 bậc responsive, container query, zero-build, CSP nghiêm ngặt |
 
 **Nhãn nguồn gốc** dùng trong tài liệu và token: `Platform convention` (theo thông lệ nền tảng Apple), `Project decision` (dự án tự chọn), `Assumption` (chưa kiểm chứng). Giá trị không gắn nhãn là `Project decision`. Không có giá trị nào ở đây được ghi là `Apple official`.
@@ -24,8 +25,8 @@
 | Loại | Dùng cho | Cách dựng |
 |---|---|---|
 | **Pane phẳng full-width** | Sidebar, Topbar, cột danh sách, Detail Inspector, Lượt, Chi phí, Báo cáo Agent, Tài nguyên | Vật liệu kính + blur, ngăn cách bằng hairline `--border`. **Không** đổ bóng, **không** bọc nội dung thành card lơ lửng |
-| **Lớp nổi (Elevated Liquid Glass)** | `Project Switcher Popover`, menu chọn model, `Filter Dialog`, hộp xác nhận GĐ3, Sidebar Drawer, `Login Auth Card` | **Một** hairline `--border-glass` + `--rim-glass` + lớp sáng `--sheen-*` + `--shadow-overlay` |
-| **Điều khiển và tile kính lỏng (Liquid Rim)** | Nút, chip lọc, nút toolbar, bộ chọn dự án, tile KPI/tài nguyên, mục đang chọn | **Không viền.** Mép là `--rim-liquid` vẽ trên `::after`; thân dùng `--btn-*`, `--glass-tile` hoặc `--glass-pill`; độ nổi là `--shadow-liquid` (tile: `--rim-glass` + `--shadow-tile`) |
+| **Lớp nổi (Elevated Liquid Glass)** | `Filter Dialog`, hộp xác nhận GĐ3, Sidebar Drawer, `Login Auth Card`; mọi menu xổ | Dialog, drawer, login: **một** hairline `--border-glass` + `--rim-glass` + lớp sáng `--sheen-*` + `--shadow-overlay`. Menu xổ: `border: 0` + `--menu-shadow` (mục 10.1) |
+| **Điều khiển và tile kính lỏng (Liquid Rim)** | Nút, chip lọc, nút toolbar, ô chọn, combobox, bộ chọn dự án, tile KPI/tài nguyên, mục đang chọn | **Không viền.** Mép là `--rim-liquid` vẽ trên `::after`; thân dùng `--btn-*`, `--glass-tile` hoặc `--glass-pill`; độ nổi là `--shadow-liquid` (tile: `--rim-glass` + `--shadow-tile`) |
 | **Giếng lõm (Recessed Soft Glass Well)** | Ô nhập, ô tìm kiếm, mã thiết bị, khối code/diff, form chỉnh sửa, đầu bảng | `--well` / `--code-bg` + `--well-shadow`. Ô nhập dùng `--well-field`, sáng hơn, để không bị nhầm là đang khoá |
 
 - **Full-width là bắt buộc:** pane nội dung luôn rộng 100% phần còn lại. Không thêm `max-width` để lại lề trống hai bên. Chỉ được giới hạn độ dài dòng của một đoạn văn (`80ch`, `110ch`) hoặc độ rộng của một ô nhập đơn lẻ.
@@ -41,7 +42,7 @@
 | `--glass-ultra-thin` | trắng 36% | trắng xanh 4,5% | `blur(10px) saturate(180%)` | `--glass-card`: card nằm trong pane. Blur của bậc này dùng cho lớp phủ nền (`--blur-scrim`) |
 | `--glass-thin` | trắng 48% | obsidian 52% | `blur(20px) saturate(185%)` | `--glass-list`: cột danh sách |
 | `--glass-regular` | trắng 64% | obsidian 66% | `blur(28px) saturate(190%)` | `--glass-pane`: pane nội dung chính và thẻ đăng nhập |
-| `--glass-thick` | trắng 88% | obsidian 90% | `blur(40px) saturate(210%)` | `--glass-popover`: dialog, drawer; làm nền cho dải cảnh báo có sắc cam hoặc đỏ |
+| `--glass-thick` | trắng 88% | obsidian 90% | `blur(40px) saturate(210%)` | `--glass-popover`: dialog, drawer, menu của `<select>`; làm nền cho dải cảnh báo có sắc cam hoặc đỏ |
 | `--glass-chrome` | ngọc trai 56% | obsidian 58% | `blur(32px) saturate(200%)` | `--glass-sidebar`, `--glass-topbar`: thanh điều hướng, thanh lọc |
 | `--glass-menu` | trắng 98% | obsidian 98% | dùng `--blur-popover` | Menu mở **bên trong** một pane đã có blur: bộ chọn dự án, menu chọn model |
 
@@ -52,7 +53,7 @@ Component **chỉ gọi token vai trò** (`--glass-pane`, `--blur-pane`…). The
 1. Chỉ đặt `backdrop-filter` ở **lớp ngoài cùng** của một vùng: sidebar, topbar, cột danh sách, pane, popover, dialog, lớp phủ. Card, tile, pill và giếng nằm trong pane **không** có blur riêng. Lý do: trình duyệt chỉ lấy nền đến tổ tiên gần nhất có `backdrop-filter`, nên blur lồng nhau tốn GPU mà không thấy khác.
 2. Luôn viết đủ cặp `backdrop-filter` và `-webkit-backdrop-filter`, cùng giá trị `var(--blur-*)`.
 3. Card chứa menu xổ xuống **không** được có `backdrop-filter`, `filter` hay `transform` còn hiệu lực sau khi animation kết thúc. Các thuộc tính này tạo stacking context và làm menu bị card kế tiếp che.
-4. Blur lồng nhau không làm mờ được chữ nằm dưới menu, nên menu trong pane phải dùng `--glass-menu`. Không dùng `--glass-thick` ở đó.
+4. Blur lồng nhau không làm mờ được chữ nằm dưới menu, nên menu trong pane phải dùng `--glass-menu`. Không dùng `--glass-thick` ở đó. Menu của `<select>` là ngoại lệ: trình duyệt mở nó ở top layer, ngoài mọi pane, nên blur của nó có tác dụng thật và nó dùng `--glass-popover`.
 5. Trong suốt không được là dấu hiệu duy nhất để tách lớp. Mỗi lớp luôn có thêm hairline, viền sáng hoặc bóng.
 6. Nút kính lỏng cũng theo quy tắc 1. Mockup được duyệt có `backdrop-filter` riêng trên nút, nhưng trong app nút luôn nằm trong pane đã blur, nên bỏ đi và giữ đúng phần thân, viền và bóng.
 
@@ -76,6 +77,7 @@ Component **chỉ gọi token vai trò** (`--glass-pane`, `--blur-pane`…). The
 | `--rim-mask` | Mặt nạ giữ lại đúng 1px ở mép (`mask-composite: exclude`, kèm `-webkit-mask-composite: xor`) |
 | `--edge-depth` | Điểm mờ nhất trên viền khúc xạ: 5% ở light, 4% ở dark. **Không còn** là đường viền ngoài |
 | `--rim` / `--rim-glass` / `--rim-pill` | Vệt sáng cho bề mặt phẳng / mép vát bên trong cho lớp nổi và tile / vệt nhẹ cho pill trạng thái |
+| `--menu-rim`, `--menu-shadow` | Mép của menu xổ: vệt sáng trên trái, vệt nhạt hơn dưới phải, một hairline kính. Vẽ bằng `box-shadow` vì menu của `<select>` không có pseudo-element. `--menu-shadow` cộng thêm `--shadow-overlay` |
 | `--shadow-liquid`, `-hover`, `-ok`; `--shadow-primary`, `-hover` | Mặt khum bên trong (sáng trên, sáng dưới, ánh mềm) + **một** bóng lông rất nhạt. Nút xanh thêm quầng xanh nhẹ |
 | `--sheen-tile`, `--sheen-overlay`, `--sheen-head`, `--sheen-hover` | Lớp sáng bên trong tile, lớp nổi, đầu card, và khi rê chuột |
 | `--shadow-liquid` → `--shadow-tile` → `--shadow-float` → `--shadow-overlay` | Bóng môi trường tăng dần theo độ cao. Pane phẳng và card trong pane không dùng |
@@ -83,7 +85,7 @@ Component **chỉ gọi token vai trò** (`--glass-pane`, `--blur-pane`…). The
 **Cách dựng viền kính lỏng (bắt buộc cho mọi điều khiển nổi mới):**
 
 1. `border: 0` và `position: relative`. Thêm selector vào nhóm `::after` dùng chung trong `app.css`, không viết lại gradient hay mặt nạ ở từng component.
-2. `::after` chỉ dành cho viền. `::before` đã dùng cho ánh sáng khi rê chuột (nút, tile) và vạch đánh dấu (mục đang chọn).
+2. `::after` chỉ dành cho viền. `::before` đã dùng cho ánh sáng khi rê chuột (nút, tile) và vạch đánh dấu (mục đang chọn). Ngoại lệ duy nhất: `.control` bọc ngoài `<select>` và combobox, vì hai thẻ này không chứa được pseudo-element. Ở đó `::before` là viền, `::after` là mũi tên.
 3. **Không chồng viền:** không đặt `border` xám, `box-shadow: 0 0 0 …` hay bóng đậm lên cùng một nút. Ba lớp đó chồng nhau là lý do bản đầu của v2.1.0 trông nặng.
 4. Card trong danh sách Agent vẫn có hairline khi nghỉ, nên viền kính của nó đặt `inset: -1px` để trùng lên hairline.
 
@@ -106,12 +108,12 @@ Ghi chú 27.3 của Apple không nêu thay đổi Liquid Glass nào; phần ch�
 
 ## 3. Màu & tương phản (WCAG AA)
 
-Ngưỡng của dự án (`Project decision`, theo WCAG AA): **chữ ≥ 4.5:1**, **vòng focus, viền ô nhập và hình trạng thái ≥ 3:1**. Tỷ lệ dưới đây là **giá trị thấp nhất** trên mọi lớp bề mặt mà component thật sự dùng, lấy tại điểm xấu nhất của nền wallpaper sau khi áp `saturate()` của vật liệu.
+Ngưỡng của dự án (`Project decision`, theo WCAG AA): **chữ ≥ 4.5:1**, **vòng focus, viền ô nhập chữ và hình trạng thái ≥ 3:1**. Tỷ lệ dưới đây là **giá trị thấp nhất** trên mọi lớp bề mặt mà component thật sự dùng, lấy tại điểm xấu nhất của nền wallpaper sau khi áp `saturate()` của vật liệu.
 
 | Vai trò | Light | Thấp nhất | Dark | Thấp nhất |
 |---|---|---|---|---|
 | Chữ chính `--fg` | `#1d1d1f` | 11.0:1 | `#f5f5f7` | 6.1:1 |
-| Chữ phụ `--fg-muted` | `#484b55` | 5.7:1 | `#b6bbca` | 4.7:1 |
+| Chữ phụ `--fg-muted` | `#484b55` | 5.7:1 | `#b6bbca` | 4.5:1 |
 | Accent và link `--accent`, `--link` | `#0055b3` | 4.7:1 | `#8ac9ff` | 4.6:1 |
 | Chữ trên nút chính `--btn-primary-fg` | `#ffffff` trên xanh kính `rgba(0, 104, 224, 0.93)` → `rgba(0, 92, 206, 0.94)` | 4.6:1 | `#ffffff` trên `rgba(14, 116, 230, 0.92)` → `rgba(8, 100, 208, 0.94)` | 4.8:1 |
 | Nút xanh lá `--btn-ok-fg` | `#145a28` | 5.4:1 | `#86efac` | 4.6:1 |
@@ -123,6 +125,9 @@ Ngưỡng của dự án (`Project decision`, theo WCAG AA): **chữ ≥ 4.5:1**
 | Pill tạm giữ `--hold-fg` | `#713790` | 5.9:1 | `#e0b3ff` | 4.6:1 |
 | Pill đang chạy `--run-fg` | `#004e9f` | 6.0:1 | `#93ccff` | 4.6:1 |
 | Pill trung tính `--chat-fg` | `#3f424b` | 7.5:1 | `#d3d7e2` | 5.2:1 |
+| Chữ mục menu `--fg` trên viên đang chọn `--option-selected` | `#1d1d1f` | 12.6:1 | `#f5f5f7` | 8.5:1 |
+| Chữ phụ và tên nhóm trong menu `--fg-muted` | `#484b55` | 6.5:1 | `#b6bbca` | 4.8:1 |
+| Dấu tích `--accent` trên viên đang chọn (ngưỡng 3:1) | `#0055b3` | 5.3:1 | `#8ac9ff` | 5.2:1 |
 | Vòng focus `--ring` | `#0071e3` | 3.2:1 | `#409cff` | 4.9:1 |
 | Viền ô nhập `--control-border` | xám 62% | 3.0:1 | trắng 46% | 3.5:1 |
 
@@ -131,6 +136,7 @@ Ngưỡng của dự án (`Project decision`, theo WCAG AA): **chữ ≥ 4.5:1**
 - **Sắc nền trạng thái ở light** (`--*-bg`) đã pha sẵn với trắng, alpha khoảng 80%, để pill không bị đục khi nằm trên nền xanh, tím hay mint. Dark giữ màu hệ thống với alpha thấp.
 - **Màu nút chính khác mockup có chủ ý:** xanh `rgba(10, 132, 255, 0.88)` → `rgba(0, 113, 227, 0.94)` trong mockup chỉ cho chữ trắng 3.1–4.3:1. Token dùng xanh sâu hơn một chút để đạt 4.5:1 ở mọi điểm của gradient.
 - **Viền pill trạng thái** (`--*-bd`) giảm còn khoảng 20% ở light và 25–30% ở dark, để pill không nặng hơn nút. Khi giảm trong suốt hoặc tăng tương phản, viền này đậm trở lại.
+- **Ô chọn không có viền 3:1, và có chủ ý.** Người dùng nhận ra ô chọn nhờ chữ và mũi tên `--fg-muted`, cả hai đều ≥ 4.5:1. Ô gõ chữ thuần thì vẫn phải có viền `--control-border` ≥ 3:1. Bật tăng tương phản thì ô chọn có viền đặc.
 - **Không truyền trạng thái chỉ bằng màu.** Pill luôn có chữ. Mục đang chọn có thêm mặt kính nổi và vạch đánh dấu. Bước tiến trình có số và nhãn.
 
 ---
@@ -150,9 +156,9 @@ Ngưỡng của dự án (`Project decision`, theo WCAG AA): **chữ ≥ 4.5:1**
 
 ## 5. Hình học
 
-- **Bo góc:** `--r-xs` 6 (code, ô nhỏ) · `--r-sm` 10 (ô nhập, mục menu, mục sidebar) · `--r-md` 14 (giếng lớn, hộp lồng trong card, menu chọn model, bộ chọn dự án) · `--r-lg` 18 (card, tile, popover) · `--r-xl` 22 (dialog, login, drawer) · `--r-pill` 999 (nút, chip, pill, chấm).
-- **Đồng tâm:** góc trong = góc ngoài − padding. Ví dụ popover 18 với padding 8 thì mục bên trong bo 10.
-- **Nút là viên thuốc (Owner duyệt 2026-12-25):** nút hành động, nút toolbar, chip lọc và mục đang chọn trong nhóm phân đoạn dùng `--r-pill`. Card, tile, ô nhập, pane, dialog và menu giữ góc vuông mềm. Ngoại lệ: nút chứa câu dài xuống dòng (`.agent-picks`) dùng `--r-md`, bộ chọn dự án hai dòng dùng `--r-md`.
+- **Bo góc:** `--r-xs` 6 (code, ô nhỏ) · `--r-sm` 10 (ô nhập, mục sidebar) · `--select-radius` 12 (ô chọn, combobox, bộ chọn dự án) · `--r-md` 14 (giếng lớn, hộp lồng trong card) · `--menu-radius` 16 (mọi menu xổ) · `--r-lg` 18 (card, tile) · `--r-xl` 22 (dialog, login, drawer) · `--r-pill` 999 (nút, chip, pill, chấm).
+- **Đồng tâm:** góc trong = góc ngoài − padding. Menu xổ bo 16 với padding 6 thì mục bên trong bo 10: `--option-radius` được tính từ hai token kia, không viết số riêng.
+- **Nút là viên thuốc (Owner duyệt 2026-12-25):** nút hành động, nút toolbar, chip lọc và mục đang chọn trong nhóm phân đoạn dùng `--r-pill`. Card, tile, ô nhập, pane, dialog và menu giữ góc vuông mềm. Ngoại lệ: nút chứa câu dài xuống dòng (`.agent-picks`) dùng `--r-md`. Ô chọn không phải nút nên dùng `--select-radius`.
 - **Phân biệt nút với pill trạng thái** khi cả hai đều là viên thuốc: nút cao từ `36px`, có mép kính, bóng và chữ 14px; pill thấp hơn, chữ 12px, có viền sắc nhạt và không có bóng.
 - **Khoảng cách:** nhịp 4/8px: `--sp-1` 4 · `--sp-2` 8 · `--sp-3` 12 · `--sp-4` 16 · `--sp-5` 24 · `--sp-6` 32.
 - **Vùng chạm:** ≥ `44px` ở `< 768px` và trên mọi thiết bị cảm ứng (`@media (pointer: coarse)`). Với chuột, nút cao tối thiểu `36px`.
@@ -167,6 +173,7 @@ Ngưỡng của dự án (`Project decision`, theo WCAG AA): **chữ ≥ 4.5:1**
 - **Đường cong và thời lượng:** `--ease-spring: cubic-bezier(0.22, 1, 0.36, 1)`; `--dur-fast` 120ms (nhấn, hover) · `--dur-base` 200ms (popover, vạch chọn) · `--dur-slow` 320ms (drawer, dialog).
 - **Nút và chip kính lỏng:** nhấc `--lift-liquid` (`-0.5px`) khi rê chuột, co `--press-liquid` (`scale(0.97)`) khi nhấn, `--dur-liquid` 220ms với `--ease-spring`. Nút đang khoá không nhúc nhích.
 - **Tương tác nhỏ khác:** tile tài nguyên nâng 2px và sáng lên khi rê chuột; tile, hàng danh sách và bộ chọn dự án co `scale(0.985)` khi nhấn, vì bề mặt rộng mà co 3% thì giật; popover và dialog bung từ `scale(0.985)`; drawer trượt bằng `translateX`.
+- **Menu xổ:** bung bằng `panelExpand` 200ms như mọi popover. Viên sáng khi rê chuột nằm sẵn trên `::before` của từng mục và chỉ đổi `opacity` trong 120ms.
 - Hiệu ứng rê chuột nằm trong `@media (hover: hover)`. Toàn bộ chuyển động nằm trong `@media (prefers-reduced-motion: no-preference)`.
 - Animation vào màn hình dùng `backwards`, không dùng `both`/`forwards`, để không giữ lại stacking context (mục 2.2).
 - Logic trạng thái không phụ thuộc `animationend` hay `transitionend`.
@@ -180,8 +187,9 @@ Ngưỡng của dự án (`Project decision`, theo WCAG AA): **chữ ≥ 4.5:1**
 | `prefers-reduced-transparency: reduce` | Mọi vật liệu thành màu đặc, tắt blur, tắt lớp sáng và bóng khum, nền canvas một màu. `--rim-liquid` thành **viền đặc** `--border-glass`, viền pill đậm hơn |
 | `prefers-contrast: more` | Kính gần như đặc, chữ và màu trạng thái đậm hơn (dark: sáng hơn), viền pill và ô nhập đậm, link luôn gạch chân. `--rim-liquid` và `--rim-primary` thành **viền đặc** 66–68%; mục đang chọn có viền `--active-border` |
 | `prefers-reduced-motion: reduce` | Bỏ trượt, nâng, co giãn, nhịp đập và sọc chạy. Popover, dialog và drawer chỉ còn mờ dần 120ms |
-| `forced-colors: active` | Gradient và bóng bị trình duyệt bỏ, nên nút, chip và tile có lại `border: 1px solid ButtonBorder`. Trả ô chọn về giao diện hệ thống; mục đang chọn có viền `Highlight`; chấm và thanh tiến độ vẫn thấy được |
+| `forced-colors: active` | Gradient và bóng bị trình duyệt bỏ, nên nút, chip và tile có lại `border: 1px solid ButtonBorder`. Trả `<select>` về giao diện hệ thống (`appearance: auto`, bỏ mũi tên riêng), menu tự vẽ có viền `ButtonBorder`; mục đang chọn có viền `Highlight`; chấm và thanh tiến độ vẫn thấy được |
 | Trình duyệt không hỗ trợ `backdrop-filter` | Pane dùng bậc kính dày hơn qua `@supports not`, chữ vẫn đọc được |
+| Trình duyệt không hỗ trợ `appearance: base-select` | Ô đóng giữ nguyên hình dạng. Danh sách mở ra do trình duyệt vẽ, có nền đặc `--menu-solid` và chữ `--fg` theo đúng theme |
 
 Ba điều kiện đầu được xử lý chủ yếu bằng cách **đổi giá trị token**, nên component mới tự có fallback nếu chỉ dùng token.
 
@@ -232,12 +240,41 @@ Ba điều kiện đầu được xử lý chủ yếu bằng cách **đổi gi�
 | **Tile tài nguyên** `.secret-tile` | `--glass-tile` + `--sheen-tile`, không viền, mép `--rim-liquid`, `--shadow-tile`. Là link nên có hover và nhấn |
 | **Tile chi phí** `.cost-kpi` | Cùng mặt kính với tile tài nguyên, **không** có hover vì không bấm được |
 | **Card trong pane** `.card`, `.journey-card`, `.agent-block`, `.costs-card` | `--glass-card` + hairline + `--rim`. Không đổ bóng |
-| **Ô nhập, ô chọn** `.field`, `.control` | Giếng `--well-field`, viền `--control-border` ≥ 3:1, focus: viền 1px `--ring` + quầng mờ `--focus-halo` 3px sát viền. Ô tích và nút radio gốc dùng `accent-color: var(--ring)` |
-| **Popover, dialog, drawer, login** | Dialog và drawer `--glass-popover`, menu trong pane `--glass-menu`, login `--glass-pane`; cùng `--blur-popover` + `--sheen-overlay` + `--rim-glass` + `--shadow-overlay`. Dialog phải có `background-color` thật để đo tương phản |
+| **Ô nhập chữ** `.field` | Giếng `--well-field`, viền `--control-border` ≥ 3:1, focus: viền 1px `--ring` + quầng mờ `--focus-halo` 3px sát viền. Ô tích và nút radio gốc dùng `accent-color: var(--ring)` |
+| **Ô chọn, combobox, menu xổ** | Xem mục 10.1 |
+| **Dialog, drawer, login** | Dialog và drawer `--glass-popover`, login `--glass-pane`; cùng `--blur-popover` + `--sheen-overlay` + `--rim-glass` + `--shadow-overlay`. Dialog phải có `background-color` thật để đo tương phản |
 | **Pill trạng thái** `.badge`, `.batch-pill`, `.gd2-pill`, `.delivery-tag`, `.cost-pill` | Nền và viền theo `--*-bg`, `--*-bd`; chữ `--*-fg`; `--rim-pill`; luôn có chữ |
 | **Card trạng thái** `.delivery-next`, `.delivery-todo`, `.delivery-alerts` | Viền theo `--*-bd`; sắc `--*-bg` mờ dần từ mép trên. `todo` và `alerts` chỉ có sắc khi danh sách có mục thật. Chữ hoặc số đếm luôn nêu trạng thái |
 | **Nhãn dự án** `.proj-tag` | `inline-block`, một dòng, tên dài kết thúc bằng dấu `…` |
 | **Bảng** | Đầu bảng là giếng lõm; ngăn hàng bằng hairline; hàng đang rê dùng `--hover` |
+
+### 10.1 Select và Combobox
+
+Một họ duy nhất cho mọi chỗ "bấm để chọn". Không component nào được có kiểu riêng.
+
+| Phần | `<select>` | Combobox model | Bộ chọn dự án |
+|---|---|---|---|
+| Ô đóng | `.control > select` | `.control > input[role="combobox"]` | `.switcher-trigger` |
+| Menu mở | `select::picker(select)` | `.codex-model-options` | `.switcher-popover` |
+| Mục | `option` | `[role="option"]` | `.switcher-opt` |
+
+**Ô đóng**
+
+- `border: 0`, bo `--select-radius` (12px), thân `--select-fill`, mép `--rim-liquid`, bóng `--shadow-liquid`, chữ `--font-sans` cỡ `--t-sm`, cao tối thiểu 44px. Rê chuột: `--select-hover`.
+- **Một mũi tên duy nhất:** nét 2px, rộng khoảng 10px, tâm cách mép phải 22px, màu `--fg-muted`. `::picker-icon` của trình duyệt bị ẩn trong `.control`, nên không bao giờ có hai mũi tên.
+- Đang mở hoặc đang focus: viền kính đổi thành 1px `--ring` cộng quầng `--focus-halo` 3px. Cảnh báo: viền `--s-need`. Sai: viền 2px `--s-esc`. Đang khoá: nền phẳng `--muted`, không bóng, viền và mũi tên mờ một nửa.
+- Giá trị dài kết thúc bằng dấu `…`; `app.js` ghi lại đủ giá trị ở dòng `.control-full` bên dưới.
+
+**Menu mở**
+
+- `border: 0`, bo `--menu-radius` (16px), padding `--menu-pad` (6px), cách ô `--menu-gap` (6px), cao tối đa `--menu-max` (20rem) rồi cuộn. Mép và bóng: `--menu-shadow`. Nền có `--sheen-overlay` và `--blur-popover`.
+- Chỉ **độ đặc của nền** khác nhau, vì lý do kỹ thuật ở mục 2.2: menu của `<select>` dùng `--glass-popover`, hai menu nằm trong pane dùng `--glass-menu`.
+- Mục: cao tối thiểu `--option-min` (36px, thành 44px trên điện thoại và màn cảm ứng), padding `--option-pad` (8px 12px), bo `--option-radius` (10px), cách nhau 2px. Rê chuột: viên xám `--option-hover`. Đang chọn: viên xanh `--option-selected`, chữ đậm 600 và dấu tích `--accent` ở cuối hàng.
+- **Dấu tích nghĩa là "đang dùng".** Trong combobox model, `aria-selected` chỉ đánh dấu hàng mà phím mũi tên đang đứng, nên hàng đó có viên xanh nhưng **không** có dấu tích.
+- Tên nhóm (`optgroup`): chữ `--t-xs` đậm 600, màu `--fg-muted`, thẳng hàng với chữ của mục.
+- Menu của `<select>` mở xuống dưới. Không đủ chỗ thì mở lên trên. Cả hai phía đều chật thì co lại và cuộn. Menu cách mép phải màn hình ít nhất 8px.
+
+**Giữ nguyên hành vi gốc:** `appearance: base-select` chỉ đổi cách vẽ. ID, `value`, sự kiện `change`, bàn phím và trình đọc màn hình vẫn là của `<select>` gốc. Không thay `<select>` bằng danh sách tự viết.
 
 ---
 
@@ -266,6 +303,8 @@ Ba điều kiện đầu được xử lý chủ yếu bằng cách **đổi gi�
 - `Assumption`: giá trị màu hệ thống ở mục 3 lấy theo yêu cầu của bản nâng cấp này, chưa đối chiếu lại với trang Apple HIG hiện hành.
 - `Assumption`: người dùng Admin chạy trình duyệt evergreen có `:has()`, container query và `dvh` (đã là yêu cầu từ v2.0.0).
 - `Assumption`: các điểm của macOS 27 ở mục 2.5 lấy từ trang giới thiệu của Apple và báo công nghệ, chưa so trên máy Mac thật.
-- Trên card gần trắng ở light, nút thường chỉ tách khỏi nền nhờ mép sáng và bóng nhạt, đúng như mockup được duyệt. Chữ nút luôn đạt mục 3; mép nút không đạt 3:1 và WCAG không bắt buộc khi nút đã có chữ.
+- Trên card gần trắng ở light, nút thường và ô chọn chỉ tách khỏi nền nhờ mép sáng và bóng nhạt, đúng như mockup được duyệt. Chữ nút luôn đạt mục 3; mép nút không đạt 3:1 và WCAG không bắt buộc khi nút đã có chữ.
 - Nút xác nhận trong hộp GĐ3 luôn là nút chính màu xanh, kể cả khi thao tác nguy hiểm như `Dừng ngay`. Muốn đổi sang đỏ thì `app.js` phải gắn class theo loại thao tác.
+- Menu model chưa đánh dấu được model **đang dùng** khi vừa mở, vì `app.js` không ghi thông tin đó vào danh sách. Muốn có dấu tích như `<select>` thì phải sửa `app.js`.
+- Bản Chromium 158 và Edge 159 đã vẽ menu kính cho `<select>`. `Assumption`: Safari 27.2 cũng vậy; bản WebKit 27.2 trên Windows vẽ đúng hình dạng nhưng không vẽ blur ở bất kỳ đâu, nên chưa kết luận được cho máy Mac.
 - Chưa kiểm trên Safari iOS thật và chưa thử với VoiceOver. Hai mục này cần thiết bị thật trước khi coi là đạt.

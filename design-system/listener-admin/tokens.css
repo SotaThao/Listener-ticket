@@ -211,6 +211,25 @@
   --dur-liquid: 220ms;
   --lift-liquid: -0.5px;
   --press-liquid: 0.97;
+
+  /* 12. Select and dropdown family. Every closed trigger (native select, model combobox, project switcher) and every
+     open menu (native picker, model list, project list) reads these. --menu-rim is a diagonal specular rim made of two
+     inset highlights plus one glass hairline. --menu-solid is for browsers that draw the native list themselves */
+  --select-radius: 12px;
+  --select-fill: var(--sheen-tile), var(--glass-tile);
+  --select-hover: var(--sheen-tile), var(--btn-hover);
+  --menu-gap: 6px;
+  --menu-pad: 6px;
+  --menu-radius: 16px;
+  --menu-max: 20rem;
+  --menu-solid: #ffffff;
+  --menu-rim: inset 1px 1px 0 rgba(255, 255, 255, 1), inset -1px -1px 0 rgba(255, 255, 255, 0.72), inset 0 0 14px rgba(255, 255, 255, 0.46), 0 0 0 1px var(--border-glass);
+  --menu-shadow: var(--menu-rim), var(--shadow-overlay);
+  --option-min: 36px;
+  --option-pad: 8px 12px;
+  --option-radius: calc(var(--menu-radius) - var(--menu-pad));
+  --option-hover: rgba(60, 60, 67, 0.075);
+  --option-selected: rgba(0, 122, 255, 0.13);
 }
 
 :root[data-theme="dark"] {
@@ -337,6 +356,13 @@
   --run-bg: rgba(10, 132, 255, 0.21);
   --run-bd: rgba(64, 156, 255, 0.30);
   --run-fg: #93ccff;
+
+  /* 12. Select and dropdown family */
+  --select-hover: var(--sheen-overlay), rgba(235, 240, 255, 0.095);
+  --menu-solid: #1c2130;
+  --menu-rim: inset 1px 1px 0 rgba(255, 255, 255, 0.24), inset -1px -1px 0 rgba(255, 255, 255, 0.10), inset 0 0 18px rgba(255, 255, 255, 0.045), 0 0 0 1px var(--border-glass);
+  --option-hover: rgba(235, 235, 245, 0.09);
+  --option-selected: rgba(10, 132, 255, 0.24);
 }
 
 /* No backdrop-filter: nothing softens the content under a floating layer, so the glass gets denser */
