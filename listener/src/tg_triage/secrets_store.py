@@ -1211,7 +1211,7 @@ class SecretsStore:
     def _assistant_live_state(self):
         name = self._journal_name
         try:
-            raw = _read_choice_bytes(self.paths.dir / self._journal_file, name, self.platform, 2049, previous=False)
+            raw = _read_choice_bytes(self.paths.dir / self._journal_file, name, self.platform, 4097, previous=False)
         except SecretError as error:
             if error.kind == "missing":
                 return dict(current=None, previous=None, ref=None, previous_ref=None,

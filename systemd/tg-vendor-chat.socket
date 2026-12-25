@@ -1,0 +1,16 @@
+# GĐ1 asks a connected vendor here while Codex has no quota left. Every connection starts one tg-vendor-chat@.service.
+[Unit]
+Description=Telegram Triage: one answer of a connected vendor
+
+[Socket]
+ListenStream=/run/tg-vendor-chat/chat.sock
+Accept=yes
+SocketUser=root
+# tg-triage.service gets this group from tg-triage.service.d/codex-app.conf. tg-triage-secretd.service tries a model as root.
+SocketGroup=tgcodex
+SocketMode=0660
+# One turn of the bot, and the three questions of a check in Admin.
+MaxConnections=5
+
+[Install]
+WantedBy=sockets.target

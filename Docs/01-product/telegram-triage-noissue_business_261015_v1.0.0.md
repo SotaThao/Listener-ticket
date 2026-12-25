@@ -1,6 +1,6 @@
 # Telegram triage — nguồn quy tắc nghiệp vụ duy nhất
 
-**Version**: v1.18.83 · **Updated**: 2026-12-25 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
+**Version**: v1.18.84 · **Updated**: 2026-12-25 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
 
 **Status**: Nguồn nghiệp vụ của code THINKING trong PR #43 theo yêu cầu user. Bản chuẩn hóa trước đó đối chiếu THINKPAD với baseline `9746ef2`; implementation mới thêm controller, journal SQLite và prompt gọn. Kết quả review/test/installed/deploy do controller báo bằng evidence riêng, không suy từ hash tài liệu. Không replay các tin cũ. Chỉ tạo ticket thật trong kiểm thử khi user đã yêu cầu rõ, như luồng đọc hai file và tạo ticket; không tự tạo việc giả.
 
@@ -435,9 +435,9 @@ Dịch vụ kiểm tra hàng đợi mỗi phút, lần lượt xử lý từng t
 
 **Model Agent Microbig.** Trong **Key & cấu hình**, Owner chọn riêng model và mức suy luận cho phân tích và thực thi. Cả hai mặc định dùng `gpt-6.3-astra` ở mức `high`. Danh sách gồm model hiện trên tài khoản Codex đang dùng và model của các vendor đã kết nối, ở các mức Listener hỗ trợ. Tác vụ đọc danh sách từ bộ nhớ đệm của App Server khi đổi tài khoản và theo lịch. Nếu danh sách chưa sẵn sàng, Admin tạm khóa thay đổi. Các bước này giữ nguyên cấu hình của Assistant, GĐ1, GĐ2 và Nexora.
 
-**Kết nối vendor.** Trong **Key & cấu hình**, Owner tự kết nối vendor khác Codex: đăng nhập Claude hoặc Antigravity trên trang của hãng rồi dán mã, hoặc chọn một nhà cung cấp khác (DeepSeek, OpenRouter, Google, OpenAI và các nơi có trong danh sách) rồi dán khóa API. Kết nối, kết nối lại và gỡ cần nhập lại mật khẩu Admin. Kết nối xong, model của vendor có ngay trong danh sách; Owner nên **Kiểm tra khả dụng** trước khi lưu. Vendor đang được chọn thì không gỡ được. Đăng nhập nằm trên máy chủ, chỉ Agent Microbig dùng, Admin không hiện lại khóa.
+**Kết nối vendor.** Trong **Key & cấu hình**, Owner tự kết nối vendor khác Codex: đăng nhập Claude hoặc Antigravity trên trang của hãng rồi dán mã, hoặc chọn một nhà cung cấp khác (DeepSeek, OpenRouter, Google, OpenAI và các nơi có trong danh sách) rồi dán khóa API. Kết nối, kết nối lại và gỡ cần nhập lại mật khẩu Admin. Kết nối xong, model của vendor có ngay trong danh sách; Owner nên **Kiểm tra khả dụng** trước khi lưu. Vendor đang được chọn cho Agent Microbig hoặc cho phần **Dự phòng khi App Server hết hạn mức** thì không gỡ được. Đăng nhập nằm trên máy chủ, chỉ Agent Microbig và phần dự phòng đó dùng, Admin không hiện lại khóa.
 
-Khi Owner chọn model của vendor nào, nội dung ticket, ảnh và mã nguồn Microbig được gửi tới vendor đó; nhà cung cấp trung gian như OpenRouter chuyển tiếp tới hãng làm ra model. Hệ thống không tự chuyển vendor, kể cả khi hết hạn mức. Nên dùng tài khoản hoặc khóa riêng có giới hạn chi tiêu. Phần này chỉ áp dụng cho Microbig.
+Khi Owner chọn model của vendor nào, nội dung ticket, ảnh và mã nguồn Microbig được gửi tới vendor đó; nhà cung cấp trung gian như OpenRouter chuyển tiếp tới hãng làm ra model. Agent Microbig không tự chuyển vendor, kể cả khi hết hạn mức. Nên dùng tài khoản hoặc khóa riêng có giới hạn chi tiêu. GĐ1 chỉ gọi vendor khi Codex hết hạn mức và chỉ gọi đúng vendor Owner đã chọn ở phần dự phòng. GĐ2 của Nexora không dùng vendor.
 
 Owner nhập lại mật khẩu Admin khi **Kiểm tra khả dụng**, **Lưu cấu hình** hoặc **Khôi phục**. Kiểm tra dùng dữ liệu mẫu, có thể tốn hạn mức và giữ nguyên cấu hình. Phép kiểm tra chạy bằng chính vòng Agent của GĐ2 và GĐ3, không qua App Server, và không phải chờ lượt sửa đang chạy. Nếu hai bước trùng lựa chọn, hệ thống kiểm tra một lần. Lưu hoặc khôi phục áp dụng cho đề xuất mới, không cần khởi động lại dịch vụ. Mỗi báo cáo giữ hai lựa chọn từ lúc có đề xuất tới khi sửa xong. Báo cáo cũ giữ mặc định. **Báo cáo Agent** phân biệt lựa chọn dự kiến và model đã chạy. Nếu tài khoản không dùng được model đã lưu, lượt sửa dừng, nêu lý do và cho phép Owner yêu cầu phân tích lại.
 
@@ -567,11 +567,13 @@ Chỉ đổi prose do assistant tạo. Giữ nguyên source quote, URL và nội
 
 Provider local/hosted theo cấu hình. Cloud text cần consent và redact; cloud ảnh cần thêm image consent và provider hỗ trợ. Lỗi/unusable theo fallback cấu hình. Chỉ parse content, strip think block; private thinking không được lưu/log/đưa issue. Local think không hứa parity với hosted.
 
-**Phân loại bằng Assistant qua Codex App Server (PR-2).** Khi đã cấu hình `[assistant.app_server].model`, Assistant gọi OpenAI qua App Server bằng tài khoản OAuth Codex của bot. Phạm vi gửi gồm nội dung tin, ngữ cảnh quyết định và kết quả công cụ được phép đọc của ca. Phần chữ được che theo bộ lọc hiện có và chỉ gửi khi có `model.cloud_consent`. Ảnh cần thêm `model.cloud_image_consent` và toàn bộ ảnh phải vừa giới hạn của adapter. Khi App Server hết hạn mức, ở luồng quyết định Admin có thể chọn riêng **DeepSeek Flash** cho tin chữ và **DeepSeek Flash Vision** cho tin có ảnh, hoặc chọn **Chờ App Server**. Cả hai dùng kết nối `deepseek-flash`. Flash Vision chỉ nhận đủ ảnh của ca, tối đa 4 ảnh, khi có cả hai quyền gửi dữ liệu. Lỗi từ chối nội dung, lỗi khác và phản hồi dở dang không kích hoạt Flash Vision. Các model DeepSeek khác giữ cách dự phòng cho chữ như trước. Các luồng `propose`, `shadow` và `topic_ref` dùng hợp đồng dữ kiện nhóm. Assistant không gọi 9router.
+**Phân loại bằng Assistant qua Codex App Server (PR-2).** Khi đã cấu hình `[assistant.app_server].model`, Assistant gọi OpenAI qua App Server bằng tài khoản OAuth Codex của bot. Phạm vi gửi gồm nội dung tin, ngữ cảnh quyết định và kết quả công cụ được phép đọc của ca. Phần chữ được che theo bộ lọc hiện có và chỉ gửi khi có `model.cloud_consent`. Ảnh cần thêm `model.cloud_image_consent` và toàn bộ ảnh phải vừa giới hạn của adapter. Khi App Server hết hạn mức, ở luồng quyết định Admin chọn riêng cho tin chữ và cho tin có ảnh: một model của **vendor đã kết nối** kèm mức suy luận, **DeepSeek Flash** (với tin có ảnh là **DeepSeek Flash Vision**), hoặc **Chờ App Server**. Hai lựa chọn DeepSeek dùng kết nối `deepseek-flash` của bot. Tin có ảnh chỉ được gửi khi đủ ảnh của ca, tối đa 4 ảnh, và có cả hai quyền gửi dữ liệu. Lỗi từ chối nội dung, lỗi khác và phản hồi dở dang không kích hoạt Flash Vision. Các model DeepSeek khác giữ cách dự phòng cho chữ như trước. Các luồng `propose`, `shadow` và `topic_ref` dùng hợp đồng dữ kiện nhóm. Assistant không gọi 9router.
+
+Vendor đã kết nối nhận cùng nội dung đã che, cùng ảnh và cùng công cụ tra cứu của Listener như App Server; kết quả qua cùng bộ kiểm. Listener chỉ gọi vendor khi Codex báo hết hạn mức, không gọi vì lỗi khác. Mỗi lần gọi tối đa 120 giây, mỗi lượt tối đa 180 giây. CLI của vendor chạy trong hộp cát, không có công cụ nào ngoài việc mở ảnh được giao, và không giữ lại nội dung tin trên máy chủ của Listener. Nếu vendor hết hạn mức, lỗi đăng nhập, quá giờ hoặc trả lời sai dạng, ca chờ hoặc được xử lý theo các quy tắc lỗi hiện có; Listener không thử vendor thứ hai.
 
 Khi một tin báo lỗi độc lập đã nêu dấu hiệu về đối tượng và hiện tượng nhưng Assistant trả `NEED_INFO` theo R12 cho hai trường này, Listener dùng tối đa một lượt kiểm lại trong ngân sách sửa của cùng model. Assistant phải trích nguyên văn hai trường từ cùng tin gốc. Chỉ chuyển sang `READY` khi kiểm tra nguồn, hợp đồng quyết định và luật R9 đều đạt. Nếu chứng cứ không đủ, giữ câu hỏi ban đầu. Từ chối của nhà cung cấp vẫn dừng lượt theo chính sách hiện hành.
 
-Khi người gửi trả lời câu hỏi đang chờ bằng ảnh, lựa chọn Flash Vision của Admin cũng áp dụng cho hai bước trích xuất dữ kiện và ghép theo chủ đề trong luồng quyết định đang chạy. Chỉ chuyển khi App Server hết hạn mức trước khi trả lời, đủ quyền và đủ ảnh trong giới hạn 4 ảnh. Trong thời gian chờ hạ tầng, nếu tất cả nhà cung cấp phù hợp đều chưa sẵn sàng, vòng quét bỏ qua lượt trích xuất mới và vẫn kiểm hạn chờ.
+Khi người gửi trả lời câu hỏi đang chờ bằng ảnh, lựa chọn của Admin cho tin có ảnh, gồm Flash Vision và vendor đã kết nối, cũng áp dụng cho hai bước trích xuất dữ kiện và ghép theo chủ đề trong luồng quyết định đang chạy. Chỉ chuyển khi App Server hết hạn mức trước khi trả lời, đủ quyền và đủ ảnh trong giới hạn 4 ảnh. Trong thời gian chờ hạ tầng, nếu tất cả nhà cung cấp phù hợp đều chưa sẵn sàng, vòng quét bỏ qua lượt trích xuất mới và vẫn kiểm hạn chờ.
 
 Điều kiện gửi ảnh dựa trên tin nguồn của ca. App Server nhận đủ ảnh bắt buộc hoặc giữ ca lại. Thiếu ảnh do lỗi tải đi theo `image_unavailable`, còn ảnh vượt giới hạn đi theo `too_large`. Ca có ảnh giữ yêu cầu consent ảnh kể cả khi ảnh chưa tải được.
 
@@ -585,7 +587,7 @@ Nhật ký Admin hiển thị provider trước tên model theo từng lần g�
 
 **Chuẩn bị model trong Admin.** Admin lưu model chính và model dự phòng tùy chọn cho từng luồng. Code Repro đặt cả hai trong thẻ App Server đang dùng. Nút Kiểm tra dùng dữ liệu chữ giả và chỉ trả kết quả. Chạy thử và lưu yêu cầu xác thực lại rồi chạy thử từng lựa chọn có giá trị qua kết nối đã thiết lập. Model phải xác nhận đúng ID đã chọn và trả kết quả theo hợp đồng của luồng. Assistant thử hợp đồng quyết định và dữ kiện nhóm theo chế độ có thể chạy. Kết nối Router giữ nguyên alias và áp dụng giới hạn ID hiện hành. Probe Router và DeepSeek chạy trong tiến trình quyền thấp với đúng thông tin xác thực của kết nối. Kết quả thử App Server xác nhận đường relay riêng và tài khoản OAuth dùng để thử. Sức khỏe socket của Listener được kiểm riêng.
 
-Khi bài thử thất bại hoặc phiên bản cấu hình thay đổi trước lúc ghi, Admin giữ cấu hình trước. Khi ghi lựa chọn App Server, khóa tài khoản giữ phiên bản OAuth đã thử cho đến hết bước thay file. Thao tác quay về xác nhận đúng phiên bản trước đã hiển thị và kiểm khả năng cấu hình hiện tại tiếp nhận lựa chọn đó. Khi Owner chạy thử và lưu thành công model chính Assistant qua Codex App Server, cặp model và mức suy luận đã kiểm tra được công bố sau khi ghi audit. Cặp này có hiệu lực từ lượt Assistant mới kế tiếp. Mỗi lượt dùng một cặp cho toàn bộ lượt, kể cả gọi công cụ hoặc thử sửa phản hồi. Chọn Mặc định để App Server tự dùng mức của model, hoặc chọn low, medium, high. Kiểm tra khả dụng dùng cùng mức đã chọn và không đổi lựa chọn hiệu lực. Phiên Admin đã đăng nhập có thể chạy bài thử này. Chạy thử và lưu, hoặc quay về, vẫn cần nhập lại mật khẩu. Các cặp lưu trước mốc này vẫn dự kiến cho đến khi Owner chạy thử và lưu lại. Nếu helper bị gián đoạn sau khi ghi audit, Helper hoàn tất công bố từ biên nhận trước khi báo thành công. Quay về khôi phục cặp App Server có hiệu lực trước đó, sau khi thử lại bằng tài khoản OAuth hiện tại nếu cặp trước từng có hiệu lực. Nếu trước đó chưa kích hoạt cặp nào qua Admin, quay về dùng model trong TOML. Lưu lựa chọn dự kiến Router hay DeepSeek giữ nguyên cặp App Server đang dùng. Với model dự phòng Assistant qua App Server, mức suy luận được dùng để thử và lưu cấu hình dự kiến. Trong **Key & cấu hình**, mục **Dự phòng khi App Server hết hạn mức** dùng kết nối DeepSeek đã cấu hình. Lựa chọn ở mục này có hiệu lực sau khi xác thực, lưu và ghi nhật ký, từ lượt phân loại tiếp theo. Chạy thử kiểm tra bằng tin chữ giả. Admin có thể quay về lựa chọn trước. Khi chưa có lựa chọn, tin chữ dùng Flash nếu đủ điều kiện, tin có ảnh chờ trừ khi đã bật `assistant.flash_vision`. Mọi lượt gửi vẫn áp dụng consent, giới hạn lượt và cơ chế tạm dừng khi nhà cung cấp gặp lỗi.
+Khi bài thử thất bại hoặc phiên bản cấu hình thay đổi trước lúc ghi, Admin giữ cấu hình trước. Khi ghi lựa chọn App Server, khóa tài khoản giữ phiên bản OAuth đã thử cho đến hết bước thay file. Thao tác quay về xác nhận đúng phiên bản trước đã hiển thị và kiểm khả năng cấu hình hiện tại tiếp nhận lựa chọn đó. Khi Owner chạy thử và lưu thành công model chính Assistant qua Codex App Server, cặp model và mức suy luận đã kiểm tra được công bố sau khi ghi audit. Cặp này có hiệu lực từ lượt Assistant mới kế tiếp. Mỗi lượt dùng một cặp cho toàn bộ lượt, kể cả gọi công cụ hoặc thử sửa phản hồi. Chọn Mặc định để App Server tự dùng mức của model, hoặc chọn low, medium, high. Kiểm tra khả dụng dùng cùng mức đã chọn và không đổi lựa chọn hiệu lực. Phiên Admin đã đăng nhập có thể chạy bài thử này. Chạy thử và lưu, hoặc quay về, vẫn cần nhập lại mật khẩu. Các cặp lưu trước mốc này vẫn dự kiến cho đến khi Owner chạy thử và lưu lại. Nếu helper bị gián đoạn sau khi ghi audit, Helper hoàn tất công bố từ biên nhận trước khi báo thành công. Quay về khôi phục cặp App Server có hiệu lực trước đó, sau khi thử lại bằng tài khoản OAuth hiện tại nếu cặp trước từng có hiệu lực. Nếu trước đó chưa kích hoạt cặp nào qua Admin, quay về dùng model trong TOML. Lưu lựa chọn dự kiến Router hay DeepSeek giữ nguyên cặp App Server đang dùng. Với model dự phòng Assistant qua App Server, mức suy luận được dùng để thử và lưu cấu hình dự kiến. Trong **Key & cấu hình**, mục **Dự phòng khi App Server hết hạn mức** cho chọn mọi model của các vendor đã kết nối và DeepSeek của bot nếu đã cấu hình. Theo yêu cầu của Owner ngày 25/12/2026, nội dung tin và ảnh được gửi tới đúng vendor Owner chọn trong lúc Codex hết hạn mức. Lựa chọn ở mục này có hiệu lực sau khi xác thực, lưu và ghi nhật ký, từ lượt phân loại tiếp theo. Chạy thử dùng tin chữ giả; vendor được chọn cho tin có ảnh còn phải nhận đúng màu và thứ tự của hai ảnh mẫu. Các thẻ model khác của Assistant chưa nhận vendor. Admin có thể quay về lựa chọn trước. Khi chưa có lựa chọn, tin chữ dùng Flash nếu đủ điều kiện, tin có ảnh chờ trừ khi đã bật `assistant.flash_vision`. Mọi lượt gửi vẫn áp dụng consent, giới hạn lượt và cơ chế tạm dừng khi nhà cung cấp gặp lỗi.
 
 Replay nhận một bản sao SQLite độc lập. Bước `--cohort-only` báo số lô hợp lệ và lý do loại mẫu theo từng trạng thái ghi sẵn. Cổng so khớp chỉ dùng ca chữ có đầu vào chứng minh được từ bản sao. Mỗi lô có ngân sách thời gian riêng và chỉ được tính khi đã gửi, có kết quả chấm được. Nếu thiếu lô đủ điều kiện thì cổng báo thiếu mẫu. Chế độ `--diagnostic-reconstructed` tách kết quả dựa trên lịch sử dựng lại khỏi cổng so khớp. File kết quả được tạo mới và chỉ chứa ID, chênh lệch quyết định và số tổng hợp. Replay thật gửi chữ đã qua bộ lọc tới OpenAI và cần Owner cho phép cùng cờ `--confirm-remote`. Owner chốt số lô, số mẫu tối thiểu và ngưỡng khớp trước khi sử dụng kết quả làm điều kiện chuyển bản.
 
@@ -3612,6 +3614,22 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
         {
           "path": "listener/src/tg_triage/workflow_model_smoke.py",
           "symbol": "contracts"
+        },
+        {
+          "path": "listener/src/tg_triage/workflow_model_smoke.py",
+          "symbol": "vendor_probe"
+        },
+        {
+          "path": "listener/src/tg_triage/workflow_models.py",
+          "symbol": "limit_options"
+        },
+        {
+          "path": "listener/src/tg_triage/assistant_extractor.py",
+          "symbol": "AssistantExtractor._quota_route"
+        },
+        {
+          "path": "listener/src/tg_triage/vendor_chat.py",
+          "symbol": "connect"
         }
       ],
       "tests": [
@@ -3818,6 +3836,30 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
         {
           "path": "listener/tests/test_workflow_models.py",
           "symbol": "WorkflowAdapterTests.test_probe_child_transmits_only_selected_credential_and_sanitizes_reply"
+        },
+        {
+          "path": "listener/tests/test_vendor_chat.py",
+          "symbol": "FallbackTests.test_text_goes_to_the_chosen_provider_when_codex_says_it_has_no_quota"
+        },
+        {
+          "path": "listener/tests/test_vendor_chat.py",
+          "symbol": "FallbackTests.test_a_provider_that_cannot_answer_means_waiting_and_never_another_provider"
+        },
+        {
+          "path": "listener/tests/test_vendor_chat.py",
+          "symbol": "FallbackTests.test_only_a_missing_quota_opens_this_way"
+        },
+        {
+          "path": "listener/tests/test_vendor_chat.py",
+          "symbol": "FallbackTests.test_nothing_leaves_without_consent"
+        },
+        {
+          "path": "listener/tests/test_vendor_chat.py",
+          "symbol": "CheckTests.test_a_model_that_guesses_the_pictures_does_not_pass"
+        },
+        {
+          "path": "listener/tests/test_vendor_chat.py",
+          "symbol": "UnitTests.test_only_the_bot_and_secretd_may_ask_and_the_answer_reads_no_state"
         }
       ]
     },
@@ -4840,20 +4882,20 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/pyproject.toml": "4f90accea359a9e13ff4cc11539042925635192699d61f8bfc451fe1c034ced6",
     "listener/src/tg_triage/__init__.py": "a0d704101dd43989f394a4c0ca7d54624c9e13eec981f932e47b3b0106cff595",
     "listener/src/tg_triage/__main__.py": "5e4919626e118d28e6357bb0968fd4d2963fa3c9009ff01a6f045088c2182b3f",
-    "listener/src/tg_triage/admin.py": "b083e2f99abccae57998a549ff24051634417b6f8e86815b6a3eea08a7f87cf4",
+    "listener/src/tg_triage/admin.py": "a7e4fc1c02840c5ba7e24a0e378dda42371c7238f6ecbaa8b156a4255f1fb383",
     "listener/src/tg_triage/admin_journey.py": "d6b60bb241a86abe8b315caa0e8a99bb0df04f1b62556a06c50977f71344784c",
-    "listener/src/tg_triage/admin_static/app.css": "9ba43f0f01fc2a67d1ed1600683ca69d105a8586175ee4c3887d5008f63fb16c",
-    "listener/src/tg_triage/admin_static/app.js": "b991cf008d25054a7ecccb732e67873d92560885def944db336d64daa6ffa432",
-    "listener/src/tg_triage/admin_static/index.html": "02aa19c1706e6006ddb7401aecacde85f76e381efcf7e0753250ee204f9b524e",
+    "listener/src/tg_triage/admin_static/app.css": "e3bb8c294d735960a3a2bbdd6be9160dbe3e568936d276d5af5da734c087c029",
+    "listener/src/tg_triage/admin_static/app.js": "5694d505b3f1478273108ef20f1627fd2ec4e7cf205b5be374af8c18c83cc579",
+    "listener/src/tg_triage/admin_static/index.html": "8a3d408b3fba34730e5a92ea4bcfcd3b9c79b37ec918891621e70c5cd9cb3c33",
     "listener/src/tg_triage/analysis_choices.py": "596f09a18aef815a1ec8e8a8af79535d55a32ddbe9bd6bffea3b0cbde0aadda1",
     "listener/src/tg_triage/analysis_task.py": "f91cf1e28732c6a585eca133000065bb9c21fecb50354046ea02c791ed3def3c",
     "listener/src/tg_triage/app_server_quota.py": "2554f71e892df1d68bf7696fcdc78b7ce1072f5291ac810bc46fa6fbeebd7e51",
-    "listener/src/tg_triage/assistant.py": "dcc42f39fefe0cafc511965f3819facbe3e9f2fc3e02ce5fb181d05e3871660d",
-    "listener/src/tg_triage/assistant_app_server.py": "bc046f2e6c3014b5ddc9bb214a7117f700cc4da9fc229542104bb7756067d3ea",
+    "listener/src/tg_triage/assistant.py": "b40127c0da89b761a1e7734746f26a9be1a185e997ab66e03f371f7806aa3ede",
+    "listener/src/tg_triage/assistant_app_server.py": "d93657f1bfffdd2cd25bb4ba5f3fa07ae2b50e5cf79464dd8278b8de459a5c48",
     "listener/src/tg_triage/assistant_contract.py": "79e82eba2429b24b2a007888ab60ba2e7f62368587f92707bb1a224f4dd0663f",
     "listener/src/tg_triage/assistant_core.py": "a912c5a63c4f5b3e45afd0e9e3379241d2731b3778470c9e4db99858b4684969",
     "listener/src/tg_triage/assistant_errors.py": "3e0f18bc83d6136cf3ec9700fbfd1ac56854b72577c41317c19929e97d6eefd3",
-    "listener/src/tg_triage/assistant_extractor.py": "4692c9c523a21c3b794a788cb3c051df0da031e2d4b7bb7432d25cf5283f3589",
+    "listener/src/tg_triage/assistant_extractor.py": "597bcc80bf2ba71ce3389177decc711c2f3c26b407f6c091490b95874b03190a",
     "listener/src/tg_triage/assistant_github.py": "9f1e25a83d12229360d6cd5e8f6c7ad50d8647df83367dc21416de7a9972ec35",
     "listener/src/tg_triage/assistant_local.py": "22f26dd82957fac5caa664138ea8d8ad137e0ec5d7f953321b63c0e28cb285ca",
     "listener/src/tg_triage/assistant_loop.py": "8225f43afb9213cf9bf330d3cea56dc14b11478424acd29ddb77b2e70a213f1e",
@@ -4942,7 +4984,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/offline_snapshot.py": "07589cfcb814048842bce602aeb5d1bd5e48705bd8ad1bafa0c79fb653b2909e",
     "listener/src/tg_triage/pacing.py": "148d4c11cf025a4714a5bd5f3eaf0910f08eecdabe1398758ae87fb378811d01",
     "listener/src/tg_triage/pipeline.py": "c7f364aceaf77cb4fc32482ef55e12c561370a2ad760e2ffb05dfbeb86cd003b",
-    "listener/src/tg_triage/pricing_catalog.py": "a094c7877893551476a45aa1cf727ffc3a7c42be913e00bf21f412bb4e7f4132",
+    "listener/src/tg_triage/pricing_catalog.py": "c93dd59002edf8c229fcb02ab520ca77302c7b897e297943a09d62f572d5f502",
     "listener/src/tg_triage/project_ipc.py": "bc9d0f8bee03a9e34a491183b79ac808efaee968c0e475fdb66966f304f674d3",
     "listener/src/tg_triage/project_router.py": "f64b6e4f228d9ee9d088877dd3e9064f8180222efc3201486875d18cdf8e7dfd",
     "listener/src/tg_triage/project_worker.py": "f2e06a1a901d011b9124ab8c5f629bb1f81a1a6f6042d3c928afd30ef6c699b4",
@@ -4975,8 +5017,8 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/secret_notices.py": "fd729f9bf079836ac86ee128d0924701cc539577a2afee0943b6dc7ac93e7e6d",
     "listener/src/tg_triage/secret_rotation.py": "ef4635f59121c84295c8d183fa844d41c936be0b315354262a4c9f845f84f04d",
     "listener/src/tg_triage/secret_verify.py": "a930be942d2253674133f764f947d231dcdd0a4188e150eafda92e0d9e917b5c",
-    "listener/src/tg_triage/secretd.py": "0c61073a0d52465fedf329e48431e5736703c96c331fd3aaf28d2fc3ee906dfc",
-    "listener/src/tg_triage/secrets_store.py": "8d84d12d8da2aa8eecc1fced70f8c86f49d314f42af43407dd154bd56566cfd8",
+    "listener/src/tg_triage/secretd.py": "1b341fc2c8f14adf808b53836fb3a1f864595a61f01962eb92da057db343ee60",
+    "listener/src/tg_triage/secrets_store.py": "b30bccc8db38637f0c89d8c57e281da7d013454862746b89d37206f9e1a5eca0",
     "listener/src/tg_triage/store.py": "ce9a228232a30262c6af3351ee2cad35dfa0112e973d11173162ee7280de1547",
     "listener/src/tg_triage/telegram_io.py": "68d4319cf8408cdb749e8d62c06f313e38ddd5646b7ae2879aa50c98c09a8821",
     "listener/src/tg_triage/thinking.py": "2b6b77fc94412144a68f7410b9ff594818d34dc0d6f3720ae93dede7970aa418",
@@ -4986,9 +5028,10 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/topic_store.py": "495bd90150783df45463d86a66dd32927e69fec001f7406808f8496f2466f672",
     "listener/src/tg_triage/trace.py": "3b4c55d7664a8024359c3a35113841c7af76e7770a1823dfe3843d3ea01d2ba0",
     "listener/src/tg_triage/usage.py": "50acbdb041162d6b7d9150e84efdcfc383649a57742bef736c742a514bf2071f",
+    "listener/src/tg_triage/vendor_chat.py": "908a8cc8e90e8e5b33c4b1c1f73b6c437c705ffd0f9f17fb12d24ba94307e352",
     "listener/src/tg_triage/vendor_connect.py": "617ea5acb874a924013f66ad23e42189aa3d03d7c5580c5db5108664df43575f",
-    "listener/src/tg_triage/workflow_model_smoke.py": "63553e0f48e100cd5de360312b07170b015d6d4d3e6ed804f2762aeb6deec601",
-    "listener/src/tg_triage/workflow_models.py": "3051fb32407fb634fe8760c8aeb11512b6683a6c977ba1a36af1051cf9ec1da9",
+    "listener/src/tg_triage/workflow_model_smoke.py": "38d58827a1e2340760d9be7c555c1966ca4d010fde3c5d2b496555bf9d1d68be",
+    "listener/src/tg_triage/workflow_models.py": "bc71485a972b247b810424aba72ff47e55d8196e73767eb64c4255050127b4ff",
     "listener/templates/delivery/replies.md": "f1ecb27c3596fa38682c9eaec98e267cc56ba75b5939c6590c8abcc60cac804d",
     "listener/templates/github-ticket/_common.md": "14be08601a1ef8cb0dce40bab5e54e317376cbbe56c8c9d41c1bc8d57e8e9716",
     "listener/templates/github-ticket/bug.md": "d517980a99b5ecfacf8de9e14d444f728b279d8841f699b767562f2579c2113c",
@@ -5002,7 +5045,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/tests/fixtures/github_projects_schema.json": "cffb8201874afbe5107f3e7b65f39ff486727ffd44eca9e786162c43cd698497",
     "listener/tests/test_admin_decide.py": "f5b8d32e046242551251260545e76d8b87d2049521d3c5a76ef9a5d8802584c5",
     "listener/tests/test_admin_service.py": "9ab2c0d1dd88f44e0be5ba8855de1ccb639d3385f7887b0e65fdaa77af3f032b",
-    "listener/tests/test_admin_static.py": "feecac84953859e87c5227089e675843658b447b0b2db33a61f79d321a34482a",
+    "listener/tests/test_admin_static.py": "7fb9f6b97b9400afb0500ba9335759b6dbd0a2425e3e61c0b2cdd12f40110181",
     "listener/tests/test_assistant_contract.py": "370d8adda39967bef2a23d7dc05d81c015e9fb9c6e890dce705e3710a8b64e10",
     "listener/tests/test_assistant_decide_turn.py": "8feb73cb777593fb957078f3b0fbcf59bebf2050dd5a32d0c069559bbe9a0e76",
     "listener/tests/test_assistant_pack_format.py": "cbd5169b2b3a0ff201d1f60f8bd9e042e7ad5502fcd3e54d0fd41e903dd2769c",
@@ -5092,7 +5135,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/rules/readiness.md": "ed17d39ed8b7d21f3fd0a652dbd74d82a3d38757503f1501be75b60b6ef06e8c",
     "listener/rules/examples.md": "29a7645b677ad3ca80e55f9df9ea1013cf6ecf94da1be5a00edff2706d1ecaee"
   },
-  "runtime_fingerprint": "ae4724378e0afd4ee040f83b93796bd5344be3fe607f9f3f56897e1964902183"
+  "runtime_fingerprint": "7f0dbaa9848cb8a5d35e02080ea281ce9fe779c399aaec0515025a266d77c700"
 }
 ```
 
@@ -5135,6 +5178,7 @@ flowchart TD
 
 | Version | Ngày giờ (Asia/Saigon) | Tác giả | Thay đổi |
 |---|---|---|---|
+| v1.18.84 | 2026-12-25 10:25 | Claude Code / AlexChu | GĐ1: khi Codex hết hạn mức, Owner chọn được model của mọi vendor đã kết nối cho tin chữ và tin có ảnh, không chỉ DeepSeek; nội dung tin và ảnh được gửi tới đúng vendor đó. Vendor không trả lời được thì ca chờ, không thử vendor khác. Phần dự phòng và Agent Microbig dùng chung một bộ chọn model có tìm kiếm theo vendor. Model chính của Assistant và Nexora không đổi. Owner yêu cầu ngày 25/12/2026. |
 | v1.18.83 | 2026-12-25 00:38 | Claude Code / AlexChu | Microbig: Owner tự kết nối, kết nối lại và gỡ vendor trên Admin, theo luồng của Orca: Claude, Antigravity, hoặc một trong 280 nhà cung cấp khác bằng khóa API. Kết nối xong là chọn được model, không còn chờ người quản trị máy chủ hay lượt chạy thử; Owner dùng Kiểm tra khả dụng trước khi lưu. GĐ1 và Nexora không đổi. Owner yêu cầu ngày 25/12/2026. |
 | v1.18.82 | 2026-12-24 19:03 | Claude Code / AlexChu | Microbig: Owner chọn được model của vendor khác Codex (Claude, Antigravity, CLI bất kỳ) cho GĐ2 và GĐ3 sau khi người quản trị máy chủ nạp và chạy thử đạt. Nội dung ticket, ảnh và mã nguồn Microbig được gửi tới vendor được chọn. Không tự chuyển vendor. GĐ1 và Nexora không đổi. Owner yêu cầu ngày 24/12/2026. |
 | v1.18.81 | 2026-12-24 17:58 | Claude Code / AlexChu | Microbig: khi Codex hết hạn mức, GĐ2 tự chờ và chạy lại khi có hạn mức hoặc khi Owner đổi tài khoản; không tính là lượt hỏng của ticket, Admin nêu lý do chờ. GĐ1, GĐ3 và Nexora không đổi. Owner yêu cầu ngày 24/12/2026. |

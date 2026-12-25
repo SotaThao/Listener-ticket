@@ -15,8 +15,8 @@ owner: AlexChu
 - **Branch Name**: `feature/noissue_microbig-delivery`
 - **File Naming Convention**: `microbig-delivery-noissue_<type>_<yymmdd>_v<major>.<month>.<day>.md`
 - **Created Date**: 2026-12-23 17:45
-- **Last Updated**: 2026-12-24 13:32 (giờ Việt Nam)
-- **Current Version**: v1.0.23
+- **Last Updated**: 2026-12-25 11:20 (giờ Việt Nam)
+- **Current Version**: v1.0.25
 - **Author**: Claude Code (executor, harness AlexChu)
 - **Status**: Owner AlexChu duyệt bộ P0, TG-35, khung câu và mặc định giữ đối soát lúc 18:11 ngày 23/12/2026 (giờ Việt Nam). Ca sản phẩm đã chạy bằng test cô lập và trình duyệt trên máy Windows; coordinator kiểm độc lập trên Windows và máy ảo Linux; kết quả từng ca nằm trong báo cáo bằng chứng ngoài Git. P6.3 chưa được coordinator xác nhận trên bản chốt; trên máy chủ mới chạy thử một ticket, không ghi ra ngoài
 - **Nguồn đã chốt**: [Master](../00-master/microbig-delivery-noissue_master_261223_v1.0.0.md), [Product](../01-product/microbig-delivery-noissue_product_261223_v1.0.0.md), [Engineering](../02-engineering/microbig-delivery-noissue_engineering_261223_v1.0.0.md), [Design System](../01-product/design-system/select-box/microbig-delivery-noissue_product_261223_v1.0.0.md)
@@ -215,6 +215,9 @@ Test: `test_delivery_loop.py`, `test_agent_progress.py`, `test_delivery_units.py
 | AL18 | P0 | Kết nối trên Admin bằng đường dẫn (Antigravity, Claude): sai mật khẩu, mã sai, tải lại trang, hủy, hai tab, quá giờ, CLI không đưa ra đường dẫn | Sai mật khẩu thì không chạy gì; mã sai nêu rõ và làm lại được; tải lại vẫn thấy đúng bước; hủy không đổi gì; mỗi bước chỉ nhận một câu trả lời |
 | AL19 | P0 | Kết nối bằng khóa với nhà cung cấp trong danh sách; Kiểm tra khả dụng đạt và hỏng; gỡ vendor đang được chọn; 390px | Model hiện theo từng vendor; hỏng thì nêu đúng lý do, không hiện lời của CLI; không gỡ được vendor đang chọn; không tràn ngang |
 | AL20 | P0 | Đường dẫn, mã, khóa và tài khoản trong nhật ký và trả lời của Admin; dịch vụ khác gọi socket | Không có khóa hay mã; tài khoản đã che; chỉ đường dẫn tới đúng trang của vendor; dịch vụ khác bị từ chối |
+| AL21 | P0 | Bộ chọn model ở thẻ dự phòng và thẻ Agent Microbig: nhiều vendor, tìm kiếm, mức suy luận, model đã mất, bàn phím; 390px và 1440px | Thấy model của mọi vendor đã kết nối; chỉ mức model hỗ trợ; model đã mất ghi "(không khả dụng)" và không lưu được; menu không bị cắt, không tràn ngang |
+| AL22 | P0 | GĐ1 khi Codex hết hạn mức: tin chữ, tin có ảnh, tin trả lời; vendor hết hạn mức, sai khóa, quá giờ; Codex còn hạn mức hoặc lỗi khác; thiếu quyền gửi dữ liệu | Đúng vendor và mức đã chọn trả lời; vendor hỏng thì ca chờ, không sang vendor khác; Codex không hết hạn mức hoặc thiếu quyền thì vendor không nhận gì |
+| AL23 | P0 | Kiểm tra khả dụng ở thẻ dự phòng: vendor đạt, vendor đoán màu ảnh, sai khóa; dịch vụ khác gọi socket; nội dung tin bảo CLI chạy lệnh hoặc đọc tệp | Chỉ vendor đạt mới lưu được, hỏng thì cấu hình cũ giữ nguyên; dịch vụ khác bị từ chối; lệnh không chạy; không còn tệp của tin sau lượt |
 
 **Cài thật trên máy chủ** (24/12/2026 12:35, Owner yêu cầu): bản ghép từ `main`, nhánh này và mã đang chạy trên máy chủ. Trước khi cài: 4.915 test, 32 bỏ qua, 0 lỗi trong môi trường mới; diễn tập lỗi ở từng bước đều trở về như cũ (dịch vụ giả). Sau khi cài: GĐ1, Admin, vòng GĐ2 và GĐ3 của Microbig chạy, không khởi động lại bất thường; GĐ2 của Nexora không bị khởi động lại; bộ luật và gói Assistant của GĐ1 không đổi. **Lỗi tìm thấy sau khi bật**: vòng GĐ2 làm lại ticket cũ và thay kết quả trên #23; đã dừng trong 3 phút, đánh dấu 20 ticket cũ và sửa `install-microbig.sh`. Token GitHub kiểm đạt lúc 12:57, bộ chạy GĐ3 chạy mỗi phút không lỗi. Ticket mới đầu tiên #43: lượt 1 không ra kế hoạch hợp lệ khi tin bổ sung tới giữa chừng, lượt 2 đăng kết quả kèm 3 ảnh. **Thiếu sót tìm thấy**: Agent chỉ nhận ý GĐ1 tóm lại, không thấy nguyên văn và liên kết trong tin gốc, nên đã hỏi lại liên kết khách đã gửi. Đã sửa: runner 19/19 ca đạt trên Linux; đọc thử #43, #39, #24 ra đúng nguyên văn và liên kết. Chưa có: PR, CI, triển khai, phản hồi Telegram và rollback thật.
 
@@ -229,6 +232,10 @@ Chưa chạy: dịch vụ dưới systemd, PR, CI, tải ảnh lên GitHub, tri�
 Tối 24/12, Owner thử đăng nhập Antigravity thật bằng script ba lần, chưa lần nào xong: 22:30 Google từ chối mã đã dán; 22:35 đăng nhập trên màn hình máy chủ nhưng CLI vẫn chưa nhận, script khi đó chỉ giữ một trong hai tệp token; 22:47 trang Google đã mở nhưng lượt dừng trước khi đăng nhập xong. Việc kết nối vì vậy chuyển lên Admin.
 
 **Kết nối vendor trên Admin** (25/12/2026, trên máy chủ, chương trình thật, dịch vụ của hãng là bản giả, không đăng nhập thật): AL18–AL20 đạt bằng thao tác bấm trên trình duyệt, gồm Antigravity, Claude, DeepSeek và OpenRouter bằng khóa, và màn 390px. Trong hộp cát thật, Antigravity và Claude đều đưa ra đường dẫn đăng nhập. Với Antigravity, **Kiểm tra khả dụng** dừng ở mã `picture` vì dịch vụ giả không có công cụ trình duyệt; tài khoản thật chưa kiểm. OpenCode 2.6.7: khóa sai, hết hạn mức hoặc hẹn quá lâu báo lại trong khoảng 3 giây; lỗi 429 và 503 lặp lại thì dừng sau 44 đến 46 giây. Trên giao diện Admin v2, lượt đầu tìm thấy một lỗi: máy chủ từ chối gỡ quá nhanh thì trang không hiện lý do; đã sửa và có test riêng. Trên bản `main` mới nhất cùng thay đổi này, toàn bộ 200 mô-đun đạt: 4.949 test Python (29 bỏ qua) và 32 test Node; gói cài đạt 23 ca diễn tập. Owner cài lên máy chủ lúc 08:54 ngày 25/12: tệp đã cài khớp gói, GĐ1 và GĐ2 của Nexora không bị khởi động lại, danh sách model không đổi. Với đúng giới hạn của `microbig-vendors.service`, Antigravity và Claude đưa ra đường dẫn đăng nhập sau 3 và 17 giây, rồi được hủy. Chưa chạy: tài khoản Antigravity, khóa Claude và khóa nhà cung cấp thật; một lượt kết nối bấm từ Admin thật; giờ có lại hạn mức thật.
+
+**Vendor trả lời thay Codex cho GĐ1** (25/12/2026, trên máy chủ, chương trình thật, dịch vụ của hãng là bản giả, không đăng nhập, không tốn hạn mức): AL21–AL23 đạt. AL21 chạy trên trình duyệt ở 390px và 1440px, giao diện Liquid Glass. Antigravity 1.6.4, Claude Code 2.1.358 và OpenCode 2.6.7 trong hộp cát thật: trả lời tin chữ và hai ảnh trong 1 đến 3 giây; khi model đòi chạy lệnh hoặc đọc tệp ngoài ảnh được giao thì CLI từ chối; bên gọi rời đi thì CLI dừng; không còn tệp nào sau lượt. Hết hạn mức: Claude và OpenCode báo sau 2 đến 3 giây; Antigravity tự chờ cho tới hết giờ của câu hỏi nên ca được xếp chờ như lỗi tạm thời. Socket chạy đúng dưới systemd thật của một tài khoản thường. Lượt đầu tìm thấy hai lỗi, đã sửa: hai test Node dùng chung một vendor giả nên ghi đè nhau; trang Chi phí ghi model có tên `qwen` hoặc `llama` của vendor là chạy trên máy, 0 đồng. Toàn bộ 202 mô-đun đạt: 4.972 test Python (29 bỏ qua) và 34 test Node; test về giá được thêm sau đó và chạy riêng cùng các mô-đun liên quan; gói cài đạt 29 ca diễn tập với dịch vụ giả. Chưa chạy: khóa Claude và khóa nhà cung cấp thật qua đường này.
+
+**Cài và chạy thật** (25/12/2026): cài lúc 11:12. Hai lần chạy gói lúc 11:03 tự dừng trước khi đổi tệp, vì gói so cả dòng nhật ký có giờ mà `check-config` in kèm; đã sửa để chỉ so phần cấu hình. 11:16 Owner bấm “Kiểm tra khả dụng”: ba lượt gọi Antigravity bằng tài khoản thật xong trong 8 đến 11 giây, không lỗi. 11:17 Codex hết hạn mức, bot gọi Antigravity cho một tin thật: bốn bước, 69 giây, ra quyết định mở ticket, ticket được tạo lúc 11:18. Nexora và NailHub không khởi động lại.
 
 ## 5. Ô chọn và combobox toàn Admin (hồi quy sau triển khai)
 
@@ -331,7 +338,7 @@ K2 **chưa được xác nhận**: phần executor còn TC61, TC63, TC65 dựa v
 
 - [ ] 66/66 ca TC có kết quả ghi lại (K1); P0, P1 đạt 100% (K2)
 - [ ] K3–K9 đạt
-- [ ] AG01–AG10, AL01–AL20, UI01–UI08, SEL01–SEL17, REG01–REG08 đạt; SEL18 ghi rõ nền tảng chưa thử
+- [ ] AG01–AG10, AL01–AL23, UI01–UI08, SEL01–SEL17, REG01–REG08 đạt; SEL18 ghi rõ nền tảng chưa thử
 - [ ] Review độc lập và diễn tập lùi (TC65) xong
 - [ ] Test hồi quy GĐ3 nằm trong PR; ảnh, video, log, dữ liệu để ngoài Git
 
@@ -358,6 +365,8 @@ Bảng đếm phần executor, không cộng phần coordinator:
 
 | Version | Date | Time (HH:mm) | Author | Description | Reviewed By | Status |
 |---|---|---|---|---|---|---|
+| v1.0.25 | 2026-12-25 | 11:20 | Claude Code | Kết quả cài trên máy chủ và lượt dự phòng thật đầu tiên qua Antigravity. | @AlexChu (tự cài và bấm kiểm tra) | Review |
+| v1.0.24 | 2026-12-25 | 10:25 | Claude Code | Thêm AL21–AL23 cho bộ chọn model và phần dự phòng của GĐ1 qua vendor đã kết nối, cùng kết quả chạy trên máy chủ với dịch vụ giả. | @AlexChu (“hiện tại phần dự phòng chỉ chọn được DEEPSEEK trong khi đó còn có các provider khác được connect như antigravity”, “giống như solution của ORCA”) | Review |
 | v1.0.23 | 2026-12-25 | 00:30 | Claude Code | Thêm AL18–AL20 cho việc kết nối vendor trên Admin và kết quả chạy trên máy chủ với dịch vụ giả. AL16: thay ca “chạy thử hỏng” bằng “không lấy được danh sách model”, vì kết nối không còn lượt chạy thử; phần thử thật nằm ở AL13 và AL19. | @AlexChu (“thực hiện như Orca để đơn giản hóa”, “không giới hạn claude, codex, antigravity”, “test trên thao tác thực tế khi admin cần connect với vendor”) | Review |
 | v1.0.22 | 2026-12-24 | 22:17 | Claude Code | Ghi kết quả cài phần nạp vendor lên máy chủ. Không đổi mã ca hay tiêu chí. | @AlexChu (nhập `sudo` để cài) | Review |
 | v1.0.21 | 2026-12-24 | 19:03 | Claude Code | Thêm AL15–AL17 cho vendor khác Codex và kết quả chạy trên máy chủ với API giả. Node 32/32 trên Linux, Admin 22, danh sách model 16: đạt. Không đổi mã ca hay tiêu chí cũ. | @AlexChu (“từ branch này tách nhánh để tôi có thể nạp thêm vendor ví dụ như Antigravity hoặc claude hoặc bất kỳ 1 vendo nào”) | Review |

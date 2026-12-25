@@ -147,6 +147,24 @@ ASK_FLOW = r"""
   } catch (error) { document.title = "ASK_FAIL " + error.message; }
 })();
 """
+# What the Owner sees and does in a model picker. Every flow that contains PICKER gets this.
+PICKER = r"""
+  const $ = id => document.getElementById(id), rows = id => [...$(id + "-list").querySelectorAll("[role=option]")];
+  const read = node => [...node.querySelectorAll("strong, small, .model-name")].map(part => part.textContent).join(" | "), shown = id => read($(id));
+  const all = id => { $(id).click(); $(id + "-pop").querySelector(".model-vendor").click(); };
+  const shut = id => [...$(id + "-pop").querySelectorAll("button")].at(-1).click();
+  const offered = id => { all(id); fits(id); const text = rows(id).map(read).join(" / "); shut(id); return text; };
+  const pick = (id, name) => { all(id); rows(id).find(row => row.querySelector(".model-name").textContent === name).click(); };
+  const slide = (id, step) => { const input = $(id + "-effort"); input.value = step; input.dispatchEvent(new Event("input", { bubbles: true })); };
+  const fits = id => {
+    for (const move of document.getAnimations()) try { move.finish(); } catch { /* one that never ends */ }
+    const box = $(id + "-pop").getBoundingClientRect(), top = document.elementFromPoint(box.left + box.width / 2, box.bottom - 12);
+    expect(document.documentElement.scrollWidth <= innerWidth && box.left >= 0 && box.right <= innerWidth, id + " width " + box.right);
+    expect($(id + "-pop").contains(top), id + " is covered by " + (top?.className || top?.tagName));
+    const small = [...$(id + "-pop").querySelectorAll("button, input, [role=option]")].filter(n => n.getClientRects().length && n.getBoundingClientRect().height < 43.5);
+    expect(!small.length, id + " touch target " + small.map(n => n.className));
+  };
+"""
 # The models of Microbig: Codex without a prefix, every other vendor by name. The server gets the ids unchanged.
 MODELS_HTTP = r"""
 const sent = [];
@@ -171,23 +189,94 @@ MODELS_FLOW = r"""
     throw new Error("timeout " + what);
   };
   const expect = (value, what) => { if (!value) throw new Error(what); };
-  const $ = id => document.getElementById(id), labels = id => [...$(id).options].map(o => o.text).join("|");
-  const choose = (id, value) => { $(id).value = value; $(id).dispatchEvent(new Event("change", { bubbles: true })); };
+PICKER
   try {
-    await until(() => $("mb-analysis").options.length, "models");
-    expect(labels("mb-analysis") === "gpt-6.3-astra|Claude · claude-opus-5-6", labels("mb-analysis"));
-    expect(labels("mb-execution") === "Qwen · qwen4-coder (không khả dụng)|gpt-6.3-astra|Claude · claude-opus-5-6", labels("mb-execution"));
+    await until(() => shown("mb-analysis") === "gpt-6.3-astra | Codex · high", "models");
+    expect(shown("mb-execution") === "qwen4-coder (không khả dụng) | Qwen · medium", shown("mb-execution"));
+    expect(offered("mb-analysis") === "gpt-6.3-astra | Codex / claude-opus-5-6 | Claude", offered("mb-analysis"));
+    expect(offered("mb-execution") === "qwen4-coder (không khả dụng) | Qwen / gpt-6.3-astra | Codex / claude-opus-5-6 | Claude", offered("mb-execution"));
     expect($("mb-execution-current").textContent === "Qwen · qwen4-coder · medium", "current");
-    choose("mb-analysis", "claude:claude-opus-5-6"); choose("mb-execution", "claude:claude-opus-5-6");
+    $("mb-execution").click();
+    expect([...$("mb-execution-pop").querySelectorAll(".model-vendor")].map(b => b.title || b.textContent).join() === "Tất cả,Qwen,Codex,Claude", "one button per vendor");
+    rows("mb-execution")[0].click();
+    expect(shown("mb-execution").startsWith("qwen4-coder") && $("mb-save").disabled, "a model that is gone cannot be chosen");
+    const search = $("mb-execution-pop").querySelector("input");
+    const key = (node, name) => node.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true }));
+    search.value = "OPUS cláude"; search.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(rows("mb-execution").map(read).join() === "claude-opus-5-6 | Claude", "search goes through every vendor");
+    fits("mb-execution"); key(search, "Enter");
+    expect(shown("mb-execution") === "claude-opus-5-6 | Claude · low" && !$("mb-execution-pop").hidden, shown("mb-execution"));
+    key(search, "Escape");
+    expect($("mb-execution-pop").hidden && document.activeElement === $("mb-execution"), "closed with the keyboard");
+    pick("mb-analysis", "claude-opus-5-6");
+    expect($("mb-analysis-pop").querySelector("output").textContent === "high", "the effort stays when the new model has it");
+    document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    expect($("mb-analysis-pop").hidden, "closed by a press elsewhere");
     $("mb-password").value = "x"; $("mb-save").click();
     await until(() => $("mb-analysis-current").textContent === "Claude · claude-opus-5-6 · high", "saved");
-    expect([...$("mb-analysis").querySelectorAll("optgroup")].map(g => g.label).join() === "Codex,Claude", "one group per vendor");
     const told = $("mb-check-result").textContent;
     expect(told === "Kiểm tra chưa thành công: Claude · claude-opus-5-6 đăng nhập hoặc khóa không được nhận, hãy kết nối lại.", told);
     expect(sent.length === 1 && JSON.stringify(sent[0].selected) === JSON.stringify({ analysis: one("claude:claude-opus-5-6", "high"), execution: one("claude:claude-opus-5-6", "low") }), "ids");
     expect(document.documentElement.scrollWidth <= innerWidth, "width");
     document.title = "MODELS_PASS";
   } catch (error) { document.title = "MODELS_FAIL " + error.message; }
+})();
+"""
+# Codex ran out of quota: the Owner may name any connected provider, for messages and for pictures on their own.
+LIMITS_HTTP = r"""
+sessionStorage.clear();
+const lmName = "assistant-limits", lmFlash = { connection: "deepseek", model: "deepseek-flash", effort: null };
+wfStates[lmName] = { pair: { primary: lmFlash, fallback: null }, ref: "3".repeat(64), staged: false,
+  allowed: { primary: ["deepseek", "vendor"], fallback: PICTURES ? ["deepseek", "vendor"] : [] } };
+wfHoldCheck = false;
+const lmModels = { configured: true, catalog: "c".repeat(64), revision: "r".repeat(64), previous: null, check: null, csrf_token: "b".repeat(64),
+  options: { "gpt-6.3-astra": ["low", "high"], "antigravity:gemini-4-neon": ["low", "medium", "high"], "claude:claude-opus-5-6": ["low", "high"] },
+  selected: { analysis: { model: "gpt-6.3-astra", effort: "high" }, execution: { model: "gpt-6.3-astra", effort: "high" } } };
+const lmFetch = window.fetch;
+window.fetch = async (path, options = {}) => path === "/api/agent-reports/models" ? new Response(JSON.stringify(lmModels)) : lmFetch(path, options);
+"""
+LIMITS_FLOW = r"""
+(async () => {
+  const until = async (check, what) => {
+    for (let i = 0; i < 200; i++) { const value = check(); if (value) return value; await new Promise(r => setTimeout(r, 25)); }
+    throw new Error("timeout " + what);
+  };
+  const expect = (value, what) => { if (!value) throw new Error(what); };
+PICKER
+  const text = "assistant-limits-primary", picture = "assistant-limits-fallback", result = () => $(lmName + "-result").textContent;
+  const used = () => [...$("secret-card-" + lmName).querySelectorAll(".secret-details dd")].map(n => n.textContent).join(" / ");
+  const told = () => JSON.parse(wfPosts.at(-1).body.value);
+  try {
+    await until(() => $(text) && !$(text).disabled && shown(text) === "DeepSeek Flash | DeepSeek · khóa của bot", "card");
+    await until(() => $("mb-analysis") && shown("mb-analysis").startsWith("gpt"), "models");
+    if (!PICTURES) {
+      expect($(picture).disabled && shown(picture) === "Chờ App Server" && used() === "DeepSeek Flash / Chờ · cấu hình chưa cho phép", used());
+      $(picture).click(); expect($(picture + "-pop").hidden, "stays closed");
+      document.title = "LIMITS_PASS"; return;
+    }
+    expect(used() === "DeepSeek Flash / Chờ App Server", used());
+    expect(offered(text) === "Chờ App Server / DeepSeek Flash | DeepSeek · khóa của bot / gemini-4-neon | Antigravity / claude-opus-5-6 | Claude", offered(text));
+    expect(offered(picture).startsWith("Chờ App Server / DeepSeek Flash Vision | DeepSeek"), offered(picture));
+    pick(picture, "gemini-4-neon"); expect(shown(picture) === "gemini-4-neon | Antigravity · medium", shown(picture));
+    slide(picture, 2); expect(shown(picture) === "gemini-4-neon | Antigravity · high", shown(picture)); shut(picture);
+    expect(document.activeElement === $(picture), "focus returns");
+    pick(text, "claude-opus-5-6"); shut(text);
+    $(lmName + "-check").click();
+    await until(() => result() === "Đã chạy thử thành công. Chưa lưu lựa chọn.", "checked");
+    const chosen = { primary: { connection: "vendor", model: "claude:claude-opus-5-6", effort: "low" }, fallback: { connection: "vendor", model: "antigravity:gemini-4-neon", effort: "high" } };
+    expect(JSON.stringify(told()) === JSON.stringify(chosen) && !("confirm_password" in wfPosts.at(-1).body), JSON.stringify(told()));
+    expect(used() === "DeepSeek Flash / Chờ App Server", "a check saves nothing");
+    wfFailure = "picture_not_seen"; $(lmName + "-check").click();
+    await until(() => result().includes("không nhìn thấy ảnh mẫu"), "picture"); wfFailure = null;
+    $(lmName + "-password").value = "x"; $(lmName + "-submit").click();
+    await until(() => result() === "Đã lưu. Áp dụng từ lượt phân loại kế tiếp.", "saved");
+    expect(used() === "Claude · claude-opus-5-6 · low / Antigravity · gemini-4-neon · high", used());
+    pick(text, "Chờ App Server"); expect($(text + "-pop").hidden && shown(text) === "Chờ App Server", "waiting is a choice");
+    $(lmName + "-password").value = "x"; $(lmName + "-submit").click();
+    await until(() => told().primary === null, "one slot waits"); expect(JSON.stringify(told().fallback) === JSON.stringify(chosen.fallback), "the other slot stays");
+    expect(document.documentElement.scrollWidth <= innerWidth, "width");
+    document.title = "LIMITS_PASS";
+  } catch (error) { document.title = "LIMITS_FAIL " + error.message; }
 })();
 """
 # Connecting a vendor the way Orca connects an account: open the link, paste the code, done. Any other provider: a key.
@@ -474,7 +563,23 @@ class AdminStaticTests(unittest.TestCase):
     def test_other_vendors_can_be_chosen_by_name_in_browser(self):
         for viewport in (390, 1440):
             with self.subTest(viewport=viewport):
-                self.assertEqual(self.headless_title(viewport, MODELS_HTTP, MODELS_FLOW), "MODELS_PASS")
+                self.assertEqual(self.headless_title(viewport, MODELS_HTTP, MODELS_FLOW.replace("PICKER", PICKER)), "MODELS_PASS")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
+                         "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
+    def test_the_fallback_offers_every_connected_provider_in_browser(self):
+        for viewport, pictures in ((390, True), (1440, True), (1440, False)):
+            with self.subTest(viewport=viewport, pictures=pictures):
+                mock = (CODEX_HTTP + CODEX_MODEL_HTTP + "const wfLegacyFound = false, PICTURES = " + str(pictures).lower() + ";"
+                        + WORKFLOW_HTTP + LIMITS_HTTP)
+                self.assertEqual(self.headless_title(viewport, mock, LIMITS_FLOW.replace("PICKER", PICKER)), "LIMITS_PASS")
+
+    def test_provider_marks_are_drawn_from_the_page_itself(self):
+        page = self.read("index.html")
+        marks = re.search(r'<template id="vendor-icons">(.*?)</template>', page, re.S)[1]
+        names = re.findall(r'<svg data-vendor="([a-z]+)"', marks)
+        self.assertEqual(len(names), len(set(names)))
+        self.assertLessEqual({"openai", "claude", "antigravity", "deepseek", "openrouter"}, set(names))
 
     @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
                          "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
@@ -1276,7 +1381,7 @@ window.fetch = async (path, options = {}) => {
     if (++wfLegacyPolls < 2) return reply(200, { job: wfLegacyPending });
     return reply(200, { job: { ...publicJob(wfLegacy, "done", "model_staged", "verified"), stored: true } });
   }
-  const route = /^\/api\/secrets\/(assistant-models|code-repro-models)(?:\/(check|rollback))?$/.exec(path);
+  const route = /^\/api\/secrets\/(assistant-models|assistant-limits|code-repro-models)(?:\/(check|rollback))?$/.exec(path);
   if (route) {
     const [, name, action = "set"] = route;
     const post = { name, action, id: options.headers["Idempotency-Key"], body: JSON.parse(options.body) };

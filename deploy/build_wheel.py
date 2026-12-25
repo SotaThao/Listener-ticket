@@ -46,6 +46,8 @@ OPTIONAL_TEST_ROOT_FILES = {
         'systemd/microbig-tmpfiles.conf',
         'systemd/microbig-vendors.service',
         'systemd/microbig-vendors.socket',
+        'systemd/tg-vendor-chat.socket',
+        'systemd/tg-vendor-chat@.service',
         'systemd/tg-delivery-tmpfiles.conf',
         'systemd/tg-gd2-codex-auth.service',
         'systemd/tg-gd2-github-proxy.service',

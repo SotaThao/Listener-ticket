@@ -11,7 +11,7 @@ umask 022
 [ $# -ge 1 ] && [ $# -le 3 ] || { echo "Dùng: add-vendor.sh TÊN [MÔ_TẢ.json [THƯ_MỤC_CHƯƠNG_TRÌNH]] | remove TÊN" >&2; exit 1; }
 here=$(cd "$(dirname "$(realpath "$0")")" && pwd)
 root=/data/agent-vendors; data=/data/agentfleet/microbig; work=$data/work/vendor-login; tmp=$root/.new/.tmp
-settings=/var/lib/microbig-review/decisions/microbig-models.json; catalog=/run/microbig-models/catalog.json
+settings=/var/lib/microbig-review/decisions/microbig-models.json; fallback=/etc/tg-triage/secrets/assistant-limits; catalog=/run/microbig-models/catalog.json
 die() { echo "$*" >&2; exit 10; } # 10 tells vendor_connect.py that the last line is meant for the person
 [ "$(id -u)" = 0 ] || die "Cần chạy bằng sudo"
 action=load; [ "$1" != remove ] || { action=remove; shift; }
@@ -29,6 +29,8 @@ if [ $action = remove ]; then
   [ -e "$live" ] || die "Chưa kết nối $label"
   ! jq -e --arg v "$name:" '[.selected[].model | startswith($v)] | any' "$settings" >/dev/null 2>&1 \
     || die "Agent Microbig đang dùng model của $label, hãy chọn model khác trước"
+  ! jq -e --arg v "$name:" '[.[]?.model // "" | startswith($v)] | any' "$fallback" >/dev/null 2>&1 \
+    || die "Phần Dự phòng khi App Server hết hạn mức đang dùng model của $label, hãy chọn model khác trước"
   rm -rf "$live" "$new"
   systemctl start microbig-models.service || true
   echo "Đã gỡ $label."

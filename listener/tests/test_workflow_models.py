@@ -248,6 +248,48 @@ class WorkflowAdminTests(SecretFixture):
         self.submit(name, None, dict(flash, model="invalid"), expected=400)
         self.assertIsNone(self.store.active_assistant_choice())
 
+    def test_a_connected_provider_is_checked_saved_and_used_in_either_slot(self):
+        probe = self.flash_setup()
+        ask = self.enterContext(patch.object(secretd.workflow_smoke, "vendor_probe", return_value=None))
+        name, flash = models.LIMITS, models.flash()
+        neon = choice("antigravity:gemini-4-neon", models.VENDOR, "medium")
+        longest = choice("openrouter:" + "a" * 90, models.VENDOR, "high")
+        self.assertEqual(self.summary()["workflow_models"][name]["allowed"], dict.fromkeys(models.SLOTS, ["deepseek", "vendor"]))
+        for primary, fallback, asked, flash_asked in (
+                (neon, neon, [(neon, True)], 0), (neon, None, [(neon, False)], 0), (flash, neon, [(neon, True)], 1),
+                (longest, longest, [(longest, True)], 0), (neon, longest, [(neon, False), (longest, True)], 0)):
+            with self.subTest(primary=primary, fallback=fallback):
+                ask.reset_mock(), probe.reset_mock()
+                self.submit(name, primary, fallback)
+                self.assertEqual([(call.args[0], call.kwargs["pictures"]) for call in ask.call_args_list], asked)
+                self.assertEqual(probe.call_count, flash_asked)
+                pair = dict(primary=primary, fallback=fallback)
+                self.assertEqual(models.active_limits(self.config_value, self.store), pair)
+                self.assertEqual(self.summary()["workflow_models"][name]["pair"], pair)
+                self.assertEqual(json.loads(self.store.path(name).read_bytes()), pair)  # add-vendor.sh reads it before removing one
+
+    def test_a_provider_that_fails_the_check_changes_nothing(self):
+        from dataclasses import replace
+        self.flash_setup()
+        ask = self.enterContext(patch.object(secretd.workflow_smoke, "vendor_probe", return_value="picture_not_seen"))
+        name, neon = models.LIMITS, choice("antigravity:gemini-4-neon", models.VENDOR, "medium")
+        job = self.submit(name, None, neon)["job"]
+        self.assertEqual((job["check"], job["failed_probe"]), ("picture_not_seen", dict(slot="fallback", connection="vendor")))
+        self.assertFalse(self.store.path(name).exists())
+        self.config_value = replace(self.config_value, model=replace(self.config_value.model, cloud_image_consent=False))
+        self.assertEqual(self.summary()["workflow_models"][name]["allowed"], dict(primary=["deepseek", "vendor"], fallback=[]))
+        self.assertEqual(self.submit(name, None, neon)["job"]["check"], "connection_unavailable")
+        self.assertEqual(ask.call_count, 1)
+
+    def test_other_cards_and_other_names_do_not_take_a_provider(self):
+        self.flash_setup()
+        neon = choice("antigravity:gemini-4-neon", models.VENDOR, "medium")
+        for name, wrong in ((models.ASSISTANT, neon), (models.REPRO, neon), (models.LIMITS, dict(neon, effort=None)),
+                            (models.LIMITS, dict(neon, model="gpt-6.3-astra")), (models.LIMITS, dict(neon, connection="app_server")),
+                            (models.LIMITS, dict(neon, model="../x:y"))):
+            with self.subTest(name=name, wrong=wrong):
+                self.submit(name, wrong, wrong, expected=400)
+
     def test_flash_disabled_by_consent_or_failed_probe(self):
         from dataclasses import replace
         probe = self.flash_setup()

@@ -21,7 +21,7 @@ export function isQuotaError(text) {
 }
 
 /** ... and for a key or a sign-in the service does not take. */
-export const isLoginError = text => /\b401\b|unauthori[sz]ed|authenticat|invalid.{0,20}(?:api.?key|token|credential)|incorrect api key|not (?:logged|signed) in|\/login\b/i.test(text || '')
+export const isLoginError = text => /\b401\b|unauthori[sz]ed|authenticat|invalid.{0,20}(?:api.?key|token|credential)|incorrect api key|api.?key not valid|not (?:logged|signed) in|\/login\b/i.test(text || '')
 
 /** When the quota is back, in ms. Codex: "try again at 9:05 PM" is today, "at Dec 25th, 2026 3:05 PM" is later. Antigravity: "Resets in 5h10m26s". */
 export function quotaReset(text, now = new Date()) {

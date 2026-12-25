@@ -10,6 +10,7 @@
 | **Khác v2.0.0** | Thêm 5 bậc vật liệu kính, viền sáng (specular), tile KPI nổi, pill đang chọn, màu hệ thống Apple đã hiệu chỉnh tương phản, thang bo góc mới, chuyển động chỉ dùng `transform`/`opacity`, và fallback cho giảm trong suốt, tăng tương phản, giảm chuyển động |
 | **Bản chỉnh 2026-12-25** | Owner duyệt **phương án A — Pure Liquid Glass Rim**: nút, chip và tile bỏ hẳn viền xám, thay bằng viền khúc xạ `--rim-liquid`; nút thành viên thuốc. Quy tắc ở mục 2.4, 5, 6 và 10 |
 | **Select và dropdown 2026-12-25** | Owner yêu cầu đồng bộ ô chọn và menu xổ. Mọi `<select>`, combobox model và bộ chọn dự án giờ là **một họ**: cùng ô đóng, cùng menu mở. Quy tắc ở mục 10.1, giá trị ở mục 12 của `tokens.css` |
+| **Bộ chọn model 2026-12-25** | Owner yêu cầu chọn được model của mọi vendor đã kết nối, theo cách của Orca. Thẻ dự phòng và thẻ Agent Microbig dùng `createModelPicker`, thành viên thứ tư của họ ô chọn (mục 10.1) |
 | **Giữ nguyên từ v2.0.0** | Workspace phẳng full-width, kiến trúc sidebar, 4 bậc responsive, container query, zero-build, CSP nghiêm ngặt |
 
 **Nhãn nguồn gốc** dùng trong tài liệu và token: `Platform convention` (theo thông lệ nền tảng Apple), `Project decision` (dự án tự chọn), `Assumption` (chưa kiểm chứng). Giá trị không gắn nhãn là `Project decision`. Không có giá trị nào ở đây được ghi là `Apple official`.
@@ -252,11 +253,11 @@ Ba điều kiện đầu được xử lý chủ yếu bằng cách **đổi gi�
 
 Một họ duy nhất cho mọi chỗ "bấm để chọn". Không component nào được có kiểu riêng.
 
-| Phần | `<select>` | Combobox model | Bộ chọn dự án |
-|---|---|---|---|
-| Ô đóng | `.control > select` | `.control > input[role="combobox"]` | `.switcher-trigger` |
-| Menu mở | `select::picker(select)` | `.codex-model-options` | `.switcher-popover` |
-| Mục | `option` | `[role="option"]` | `.switcher-opt` |
+| Phần | `<select>` | Combobox model | Bộ chọn dự án | Bộ chọn model |
+|---|---|---|---|---|
+| Ô đóng | `.control > select` | `.control > input[role="combobox"]` | `.switcher-trigger` | `.switcher-trigger.model-trigger` |
+| Menu mở | `select::picker(select)` | `.codex-model-options` | `.switcher-popover` | `.switcher-popover.model-pop` |
+| Mục | `option` | `[role="option"]` | `.switcher-opt` | `.switcher-opt.model-option` |
 
 **Ô đóng**
 
@@ -274,7 +275,16 @@ Một họ duy nhất cho mọi chỗ "bấm để chọn". Không component nà
 - Tên nhóm (`optgroup`): chữ `--t-xs` đậm 600, màu `--fg-muted`, thẳng hàng với chữ của mục.
 - Menu của `<select>` mở xuống dưới. Không đủ chỗ thì mở lên trên. Cả hai phía đều chật thì co lại và cuộn. Menu cách mép phải màn hình ít nhất 8px.
 
-**Giữ nguyên hành vi gốc:** `appearance: base-select` chỉ đổi cách vẽ. ID, `value`, sự kiện `change`, bàn phím và trình đọc màn hình vẫn là của `<select>` gốc. Không thay `<select>` bằng danh sách tự viết.
+**Giữ nguyên hành vi gốc:** `appearance: base-select` chỉ đổi cách vẽ. ID, `value`, sự kiện `change`, bàn phím và trình đọc màn hình vẫn là của `<select>` gốc. Không thay `<select>` bằng danh sách tự viết. Ngoại lệ duy nhất là bộ chọn model, theo yêu cầu của Owner ngày 2026-12-25.
+
+**Bộ chọn model** (`createModelPicker`)
+
+- Dùng khi danh sách gồm model của nhiều vendor. Thứ tự trong menu: ô tìm ở trên, cột biểu tượng vendor bên trái, danh sách bên phải, thanh trượt mức suy luận và nút **Xong** ở dưới cùng. Chiều cao cố định để không gì nhảy dưới con trỏ.
+- Ô đóng hiện biểu tượng vendor, tên model, rồi vendor và mức. Dấu tích ở danh sách nghĩa là "đang chọn", như cả họ.
+- Tìm theo tên model hoặc vendor, không phân biệt dấu. Tìm kiếm luôn quét mọi vendor. Danh sách vẽ tối đa 100 model và ghi rõ tổng số.
+- Thanh trượt chỉ có các mức model hỗ trợ và ẩn khi chỉ có một mức. Model đã mất vẫn hiện tên, kèm "(không khả dụng)", và không lưu được.
+- Bàn phím: mũi tên để đi, Enter để chọn, Escape để đóng và trả focus về ô. Trên màn cảm ứng, ô tìm không tự nhận focus để bàn phím không che danh sách.
+- Biểu tượng là SVG nằm sẵn trong `index.html` (`#vendor-icons`), một màu theo chữ, lấy từ `@lobehub/icons-static-svg` 1.107.0, giấy phép MIT. Vendor không có biểu tượng thì hiện chữ cái đầu.
 
 ---
 

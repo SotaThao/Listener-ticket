@@ -1,21 +1,26 @@
 """Resolve existing connections and verify staged model selections with synthetic text."""
 
+import base64
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from functools import partial
 import hashlib
 from pathlib import Path
-from secrets import token_hex
+from secrets import SystemRandom, token_hex
+import struct
 import threading
 import time
+import zlib
 
-from . import assistant, assistant_app_server, assistant_contract, codex_app_server, router_transport
+from . import assistant, assistant_app_server, assistant_contract, codex_app_server, router_transport, vendor_chat
 from . import workflow_models as models
 from .app_server_quota import AppServerQuota
 from .codex_app_relay import EFFORT_VALUES
 from .codex_model import effective_model
 from .config import CodeReproAppServerConfig, ConfigError, assistant_models
 from .evidence_format import EvidenceContractError, validate_result
+from .microbig_models import VENDORS, catalog
 from .models import IncomingMessage
 from .router_transport import RouterError
 from .secret_ipc import RemoteError, decode_object
@@ -124,6 +129,9 @@ def profile(workflow, choice, config, store):
     if connection == "app_server":
         return (repro, settings.app_server, scope,
                 file_revision(repro.socket), file_revision(repro.workspace))
+    if connection == models.VENDOR:
+        return (models.limit_options(config), scope, file_revision(vendor_chat.SOCKET),
+                file_revision(VENDORS / choice["model"].split(":")[0] / "vendor.json"))
     if connection == "router":
         return (settings.router_base_url, settings.models if workflow == models.ASSISTANT else config.code_repro.models,
                 settings.turn_deadline_s, config.code_repro.model_call_timeout_s, scope,
@@ -135,8 +143,10 @@ def profile(workflow, choice, config, store):
 def unavailable(workflow, choice, config):
     """Check current configuration without reading credentials or contacting a provider."""
     connection, model, effort = (choice[key] for key in ("connection", "model", "effort"))
-    if workflow == models.LIMITS and (choice != models.flash() or not models.limit_options(config)["primary"]):
+    if workflow == models.LIMITS and connection not in models.limit_options(config)["primary"]:
         return "connection_unavailable"
+    if connection == models.VENDOR:
+        return None if effort in catalog()[0].get(model, ()) else "model_refused"
     is_repro = workflow == models.REPRO
     app = config.code_repro.app_server
     efforts = app.efforts if is_repro else EFFORT_VALUES
@@ -386,6 +396,58 @@ def probe(workflow, choice, config, store):
         payload = {"url": deepseek.base_url, "max_output": deepseek.max_output}
     payload.update(model=model, contracts=selected_contracts, timeout=timeout)
     return isolated_workflow_verify(connection, key, payload), None
+
+
+_COLORS = {"red": (214, 40, 40), "green": (30, 150, 70), "blue": (35, 80, 210), "yellow": (240, 200, 20)}
+
+
+def _picture(color, side=96):
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    rows = (b"\0" + bytes(_COLORS[color]) * side) * side
+    png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", side, side, 8, 2, 0, 0, 0))
+           + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+    return "data:image/png;base64," + base64.b64encode(png).decode("ascii")
+
+
+def vendor_probe(choice, config, *, pictures):
+    """Ask a connected provider the way a turn does: same socket, same adapter, made-up text and made-up pictures."""
+    if failure := unavailable(models.LIMITS, choice, config):
+        return failure
+    model, cancel = choice["model"], threading.Event()
+
+    def ask(messages, schema, contract, images=0):
+        with assistant_app_server.bind_decide_chat(
+                vendor_chat.SOCKET, workspace="/", model=model, link_timeout_s=vendor_chat.CALL_S, max_images=images,
+                quota=AppServerQuota(), cancel=cancel, connect=vendor_chat.connect, facts_schema=schema,
+                upcoming=contract == "decide_upcoming", effort=choice["effort"]) as chat:
+            return chat(model, messages, tools=[], tool_choice="none", timeout=vendor_chat.CALL_S)
+
+    def check(contract):
+        if contract == "pictures":
+            # Two colours in their order cannot be guessed, and the order is what a turn relies on.
+            colors = SystemRandom().sample(sorted(_COLORS), 2)
+            color = {"type": "string", "enum": sorted(_COLORS)}
+            schema = {"type": "object", "properties": {"first": color, "second": color}, "required": ["first", "second"]}
+            content = [{"type": "text", "text": "Which colour fills each picture? Return first and second."},
+                       *({"type": "image_url", "image_url": {"url": _picture(name)}} for name in colors)]
+            reply = ask([{"role": "system", "content": "Look at the pictures."}, {"role": "user", "content": content}],
+                        schema, contract, 2)
+            seen = decode_object(reply.content.encode("utf-8"))
+            return None if seen == dict(zip(("first", "second"), colors)) else "picture_not_seen"
+        messages, schema, snapshot = _assistant_fixture(contract)
+        reply = ask(messages, schema if snapshot is not None else None, contract)
+        return _assistant_reply(reply, model, contract, snapshot)
+
+    def timed(contract):
+        started = time.monotonic()
+        failure = _run(lambda: check(contract), vendor_chat.CALL_S)
+        # The provider's process stops by itself a little before the host would.
+        return "timeout" if failure == "network" and time.monotonic() - started > vendor_chat.CALL_S - 10 else failure
+
+    wanted = (*contracts(models.LIMITS, config, models.VENDOR), *(("pictures",) if pictures else ()))
+    with ThreadPoolExecutor(len(wanted)) as pool:
+        return next((failure for failure in pool.map(timed, wanted) if failure), None)
 
 
 def provider_check(connection, key, settings):

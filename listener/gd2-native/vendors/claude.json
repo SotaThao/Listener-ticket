@@ -16,6 +16,17 @@
     "--tools", "Bash,Read,Edit,Write",
     "--disable-slash-commands", "--no-session-persistence", "--dangerously-skip-permissions"
   ],
+  "chat": {
+    "command": [
+      "env", "DISABLE_UPDATES=1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "ENABLE_CLAUDEAI_MCP_SERVERS=false",
+      "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1", "CLAUDE_CODE_MAX_RETRIES=2", "{program}/claude", "-p", "--input-format", "stream-json",
+      "--output-format", "stream-json", "--verbose", "--model", "{model}", "--effort", "{effort}", "--strict-mcp-config", "--setting-sources", "",
+      "--settings", "{\"showThinkingSummaries\":true}", "--tools", "", "--system-prompt", "Follow the instructions of the message.",
+      "--disable-slash-commands", "--no-session-persistence"
+    ],
+    "stdin": {"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "{prompt}"}]}},
+    "pictures": "blocks"
+  },
   "output": "claude",
   "models": {
     "claude-opus-5-6": ["low", "medium", "high"],

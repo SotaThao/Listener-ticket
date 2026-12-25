@@ -210,6 +210,10 @@ _INFRA_KINDS = ('transient', 'invalid_endpoint', 'rate_limited', 'auth', 'unsupp
                 'gate_busy')
 
 
+# What may answer while Codex has no quota left: DeepSeek, or a provider connected on Admin (`vendor`).
+_FALLBACKS = ('deepseek', 'vendor')
+
+
 def _link_not_at_fault(error, kind):
     """A failure that says nothing about the link's health: the breaker must not count it.
 
@@ -292,7 +296,8 @@ def run_turn(*, sources_payload: list[dict], images: Mapping[str, str] | None,
     # A vision link is admitted only by the extractor after checking consent,
     # source completeness, byte limits and the audited quota selection.
     vision = (quota_fallback and images and images_carry_data
-              and deepseek_link is not None and deepseek_link.model == 'deepseek-flash')
+              and deepseek_link is not None
+              and (deepseek_link.name == 'vendor' or deepseek_link.model == 'deepseek-flash'))
     if ((deciding or topic_refs or vision) and deepseek_link is not None and decide_deepseek is not None
             and (vision or not (images or images_carry_data))):
         links = (*links, deepseek_link)
@@ -360,7 +365,7 @@ def run_turn(*, sources_payload: list[dict], images: Mapping[str, str] | None,
         return finish('ok')
 
     for index, link in enumerate(links):
-        limited = quota_fallback and link.name == 'deepseek'
+        limited = quota_fallback and link.name in _FALLBACKS
         if limited and index and (result.error_class != 'rate_limited' or received_reply):
             continue  # Never replay partial responses, refusals or unrelated failures on another provider.
         if clock() >= deadline:
@@ -381,13 +386,13 @@ def run_turn(*, sources_payload: list[dict], images: Mapping[str, str] | None,
         if deciding:
             repair_used = False
             rejected = invalid = None  # rejections belong to the provider whose answer the repair could fix
-        max_link_time = {'app_server': 180, 'gemini': 75, 'gpt': 65, 'deepseek': 40}[link.name]
+        max_link_time = {'app_server': 180, 'gemini': 75, 'gpt': 65, 'deepseek': 40, 'vendor': 180}[link.name]
         link_end = min(deadline, clock() + min(link.timeout_s, max_link_time))
-        send = decide_deepseek if link.name == 'deepseek' else chat
+        send = decide_deepseek if link.name in _FALLBACKS else chat
         # At most eight tool steps, one answer and one repair, across a link.
-        topic_fallback = (topic_refs or vision) and not deciding and link.name == 'deepseek'
+        topic_fallback = (topic_refs or vision) and not deciding and link.name in _FALLBACKS
         for _ in range(1 if topic_fallback else max_rounds):
-            timeout = min(60, link_end - clock(), deadline - clock())
+            timeout = min(120 if link.name == 'vendor' else 60, link_end - clock(), deadline - clock())
             if timeout <= 0:
                 budget_failure(breaker)
                 break
@@ -453,7 +458,7 @@ def run_turn(*, sources_payload: list[dict], images: Mapping[str, str] | None,
                         budget_failure(breaker, error_kind)
                         break
                     failure(error_kind)
-                    if link.name in ('app_server', 'deepseek') and error_kind in _INFRA_KINDS:
+                    if link.name in ('app_server', *_FALLBACKS) and error_kind in _INFRA_KINDS:
                         infra = True  # The latest provider could not answer, including after a repair or fallback.
                     if _link_not_at_fault(error, error_kind):
                         cancel = getattr(breaker, 'cancel_probe', None)

@@ -3892,13 +3892,6 @@ main {
   font-weight: 700;
 }
 
-.mb-fields {
-  display: grid;
-  gap: var(--sp-2) var(--sp-3);
-  grid-template-columns: minmax(0, 1.75fr) minmax(0, 1fr);
-  align-items: end;
-}
-
 .mb-models label {
   min-width: 0;
   display: grid;
@@ -5077,14 +5070,6 @@ body.is-login::before {
   #secrets-dashboard .codex-model-selects { grid-template-columns: minmax(0, 1fr); }
 }
 
-.mb-slot { container-type: inline-size; }
-.mb-fields {
-  grid-template-columns: minmax(0, 1.35fr) minmax(15rem, 1fr);
-  align-items: start;
-}
-@container (max-width: 32rem) {
-  .mb-fields { grid-template-columns: minmax(0, 1fr); }
-}
 .mb-models label {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -5478,6 +5463,88 @@ body.is-login::before {
   color: var(--fg);
   overflow-wrap: anywhere;
 }
+/* Model picker: a trigger and a menu of the family above. Inside the menu: search, one button per provider,
+   the models, the effort. The height stays the same whatever is listed, so nothing jumps under the pointer. */
+.model-picker { position: relative; display: grid; gap: 6px; min-width: 0; }
+.model-caption { font-size: var(--t-xs); font-weight: 600; color: var(--fg-muted); }
+.model-trigger { justify-content: flex-start; gap: var(--sp-3); min-height: 52px; }
+.model-trigger:disabled { opacity: 0.72; background: var(--muted); box-shadow: none; color: var(--fg-muted); cursor: not-allowed; }
+.model-trigger-text { flex: 1 1 auto; display: grid; min-width: 0; line-height: 1.35; overflow-wrap: anywhere; }
+.model-trigger-text strong { font-weight: 600; }
+.model-trigger-text small { font-size: var(--t-xs); font-weight: 500; color: var(--fg-muted); }
+.model-icon { flex: none; display: inline-grid; place-items: center; width: 20px; height: 20px; font-size: var(--t-xs); font-weight: 700; }
+
+/* An open picker lies over the cards that follow it, whatever stacking context the browser gives them */
+:is(.card, .mb-slot):has(.model-trigger[aria-expanded="true"]) { position: relative; z-index: 3; }
+.model-pop {
+  display: grid;
+  grid-template: auto min(18.25rem, 50vh) auto / auto minmax(0, 1fr);
+  gap: var(--sp-2);
+  max-width: 34rem;
+  scroll-margin-block: 76px var(--sp-4);
+  container-type: inline-size;
+}
+.model-pop[hidden] { display: none; }
+#secrets-dashboard .model-pop:focus { outline: none; }
+.model-pop .switcher-search { grid-column: 1 / -1; min-height: 44px; margin: 0; font-family: inherit; }
+.model-rail {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-inline-end: var(--sp-2);
+  overflow-y: auto;
+  scrollbar-width: none;
+  border-inline-end: 1px solid var(--border);
+}
+.model-vendor {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--option-radius);
+  background: transparent;
+  color: var(--fg-muted);
+  font-family: inherit;
+  font-size: 0.7rem;
+  font-weight: 600;
+  line-height: 1.2;
+  cursor: pointer;
+}
+.model-vendor:hover { background: var(--option-hover); color: var(--fg); }
+.model-vendor[aria-pressed="true"] { background: var(--option-selected); color: var(--fg); }
+#secrets-dashboard .model-vendor:focus-visible { outline-offset: -2px; }
+.model-models { display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 4px; min-width: 0; }
+.model-models .model-count { margin: 0; padding: 2px 12px; font-size: var(--t-xs); color: var(--fg-muted); }
+.model-list { max-height: none; }
+.model-option { justify-content: flex-start; min-block-size: 44px; }
+.model-option .model-name { flex: 1 1 auto; min-width: 0; }
+/* The row under the arrow keys has the hover pill, the model in use the blue one with its tick */
+.model-option[data-active]:not([aria-selected="true"])::before { opacity: 1; }
+.model-option[aria-disabled="true"] { color: var(--fg-subtle); cursor: not-allowed; }
+.model-foot {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--sp-3);
+  padding-top: var(--sp-2);
+  border-top: 1px solid var(--border);
+}
+.model-foot .action-btn { min-height: 44px; }
+.model-effort { flex: 1 1 auto; display: grid; grid-template-columns: auto minmax(0, 1fr) 4.5rem; align-items: center; gap: var(--sp-3); min-width: 0; padding-inline-start: 12px; }
+.model-effort[hidden] { display: none; }
+.mb-models .model-effort label,
+.model-effort label { display: block; font-size: var(--t-xs); font-weight: 600; color: var(--fg-muted); }
+.model-effort input { width: 100%; min-width: 0; height: 44px; margin: 0; accent-color: var(--ring); cursor: pointer; }
+.model-effort output { font-size: var(--t-sm); font-weight: 600; }
+@container (max-width: 24rem) {
+  .model-effort { grid-template-columns: minmax(0, 1fr) auto; gap: 0 var(--sp-2); }
+  .model-effort input { grid-column: 1 / -1; grid-row: 2; }
+}
+
 /* Forced colors: hand the native select back to the system and give our own menus a real border */
 @media (forced-colors: active) {
   .switcher-chevron {

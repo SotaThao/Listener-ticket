@@ -2983,7 +2983,7 @@
   const stagedCodeReproName = "code-repro-models";
   const limitName = "assistant-limits";
   const workflowNames = { "assistant-models": "Assistant", [limitName]: "Dự phòng khi App Server hết hạn mức", [stagedCodeReproName]: "Code Repro" };
-  const connectionNames = { app_server: "Codex App Server", deepseek: "DeepSeek", router: "Router" };
+  const connectionNames = { app_server: "Codex App Server", deepseek: "DeepSeek", router: "Router", vendor: "Hãng đã kết nối" };
   const workflowPickers = new Map();
   const primarySecretNames = ["gh-token", codexName, "admin-password", "telegram-session"];
   let codexModelPicker = null;
@@ -3976,28 +3976,40 @@
     const limitModels = { primary: "DeepSeek Flash", fallback: "DeepSeek Flash Vision" };
     const waitText = "Chờ App Server";
     if (limits) {
-      part("applies").textContent = "Áp dụng từ lượt phân loại kế tiếp. Tin có ảnh phải có đủ ảnh, tối đa 4. Nếu thiếu ảnh, Assistant sẽ chờ.";
-      part("note").textContent = "Khi hết hạn mức, Assistant có thể gửi nội dung tin và ảnh đến DeepSeek theo quyền đã cấp. Cả hai dùng deepseek-flash. Chạy thử chỉ kiểm tra kết nối bằng chữ mẫu.";
+      part("applies").textContent = "Áp dụng từ lượt phân loại kế tiếp. Tin có ảnh phải có đủ ảnh, tối đa 4. Nếu thiếu ảnh hoặc hãng đã chọn không trả lời được, Assistant sẽ chờ.";
+      part("note").textContent = "Khi Codex hết hạn mức, Assistant gửi nội dung tin và ảnh đến đúng hãng bạn chọn ở đây. Muốn có thêm hãng, hãy kết nối ở mục Kết nối vendor. Kiểm tra khả dụng dùng chữ và ảnh mẫu, có thể tốn hạn mức của hãng đó. DeepSeek dùng khóa của bot chỉ được thử bằng chữ.";
       part("confirm-text").textContent = "Quay về cách xử lý trước khi hết hạn mức?";
     }
 
+    // The bot's own DeepSeek key, then every model of a provider connected on this page. Codex is what ran out.
     function makeLimit(key) {
-      const field = element("select", "field");
-      const id = name + "-" + key;
-      field.setAttribute("aria-describedby", name + "-note " + name + "-applies");
-      selectors.append(labelField(id, limitLabels[key], field, "codex-select"));
-      field.addEventListener("change", () => { setStatus(result, ""); controls(); });
+      const picker = createModelPicker(name + "-" + key, limitLabels[key], { empty: waitText,
+        describedBy: name + "-note " + name + "-applies", onChange: () => { setStatus(result, ""); controls(); } });
+      selectors.append(picker.root);
       function update(value) {
-        const enabled = status?.allowed[key] === true;
-        field.replaceChildren(option("", waitText), option("deepseek-flash", limitModels[key]));
-        field.options[1].disabled = !enabled;
-        field.value = enabled && value ? "deepseek-flash" : "";
-        field.disabled = !enabled;
+        const allowed = status?.allowed[key] ?? [];
+        const own = { key: "deepseek-flash", vendor: "deepseek", name: limitModels[key], note: "DeepSeek · khóa của bot", efforts: [] };
+        picker.update([...(allowed.includes("deepseek") ? [own] : []),
+          ...(allowed.includes("vendor") ? modelEntries().filter(entry => entry.vendor !== "codex") : [])],
+        { key: value?.model ?? "", effort: value?.effort ?? null }, Boolean(modelState));
+        picker.disabled = !allowed.length;
       }
       return {
-        update, validate: () => true,
-        current: () => field.value ? { connection: "deepseek", model: field.value, effort: null } : null
+        update, validate: picker.valid, close: picker.close,
+        current() {
+          const { key: model, effort } = picker.value;
+          return model ? { connection: model.includes(":") ? "vendor" : "deepseek", model, effort } : null;
+        }
       };
+    }
+
+    function paintLimits() {
+      summaryHeading.textContent = "Đang áp dụng";
+      detailRows(summary, Object.entries(limitLabels).map(([key, label]) => {
+        const choice = status?.pair[key];
+        return [label, !status ? "Chưa đọc được cấu hình" : !status.allowed[key].length ? "Chờ · cấu hình chưa cho phép"
+          : !choice ? waitText : choice.connection === "vendor" ? describeModel(choice) : limitModels[key]];
+      }));
     }
 
     function makeSlot(key, label) {
@@ -4097,6 +4109,7 @@
     function controls() {
       const disabled = !ready || busy || !progress.hidden;
       fields.disabled = disabled;
+      if (limits && disabled) [primary, fallback].forEach(slot => slot.close());
       const validPrimary = primary.validate();
       const validFallback = fallback.validate();
       check.disabled = submit.disabled = disabled || confirmationRef !== null || !validPrimary || !validFallback;
@@ -4126,12 +4139,8 @@
         summaryHeading.textContent = next?.app_server_live ? "Cấu hình đang áp dụng" : "Cấu hình dự kiến";
         primary.update(draft?.primary ?? next?.pair.primary);
         fallback.update(draft ? draft.fallback : next?.pair.fallback);
-        if (limits) {
-          summaryHeading.textContent = "Đang áp dụng";
-          detailRows(summary, Object.entries(limitLabels).map(([key, label]) => [label,
-            !next ? "Chưa đọc được cấu hình" : !next.allowed[key] ? "Chờ · cấu hình chưa cho phép"
-              : next.pair[key] ? limitModels[key] : waitText]));
-        } else detailRows(summary, [
+        if (limits) paintLimits();
+        else detailRows(summary, [
           ["Trạng thái", !next ? "Chưa đọc được cấu hình" : next.app_server_live ? "Đang áp dụng từ Admin"
             : next.staged ? "Đã lưu cấu hình dự kiến" : "Từ cấu hình hiện hành"],
           ...(assistant && next?.effective_app_server
@@ -4142,6 +4151,14 @@
       }
       controls();
       if (restoreFocus) (rollback.matches(":enabled") ? rollback : block).focus({ preventScroll: true });
+    }
+
+    /** Another card read new models or names of providers. What is being chosen here stays. */
+    function modelsChanged() {
+      if (status) paintLimits();
+      primary.update(primary.current());
+      fallback.update(fallback.current());
+      controls();
     }
 
     function closeConfirmation() {
@@ -4241,7 +4258,7 @@
       }
     }
 
-    return { block, update, close, showProgress, showResult };
+    return { block, update, close, modelsChanged, showProgress, showResult };
   }
 
   function refreshSecrets() {
@@ -4752,6 +4769,7 @@
     adapter_unavailable: "Kết nối này chưa hỗ trợ yêu cầu của luồng. Cấu hình đã lưu được giữ nguyên.",
     effort_unsupported: "Kết nối không hỗ trợ mức suy luận đã chọn cho luồng này.",
     tool_round_failed: "Model chưa hoàn tất lượt gọi công cụ thử của Code Repro.",
+    picture_not_seen: "Model trả lời được nhưng không nhìn thấy ảnh mẫu. Hãy chọn model đọc được ảnh.",
     contract_mismatch: "Kết quả chạy thử sai định dạng của luồng."
   };
 
@@ -4769,7 +4787,7 @@
     if (change !== codexModelChange) return;
     const check = job?.check;
     const failedProbe = job?.failed_probe;
-    const slot = change.name === limitName ? "Dự phòng DeepSeek"
+    const slot = change.name === limitName ? "Dự phòng"
       : failedProbe?.slot === "primary" ? "Model chính" : "Model dự phòng";
     const connection = connectionNames[failedProbe?.connection];
     const probeMessage = workflowCheckErrors[check];
@@ -5673,6 +5691,298 @@
   const agentNotes = new Map();
   const agentTyping = () => $("agent-confirm")?.value || $("agent-answer") && $("agent-answer") === document.activeElement;
 
+  // One way to choose a model: search on top, one button per provider, its models, the effort at the bottom.
+  const vendorIcons = { codex: "openai", anthropic: "claude", google: "gemini", alibaba: "qwen" };
+  const pickerRows = 100;
+
+  function vendorLabel(name) {
+    if (name === "codex") return "Codex";
+    return vendorState?.vendors.find(vendor => vendor.name === name)?.label
+      ?? vendorState?.providers.find(([id]) => id === name)?.[1]
+      ?? name.replace(/(^|-)(\w)/g, (_, dash, first) => (dash && " ") + first.toUpperCase());
+  }
+
+  function vendorIcon(name) {
+    const base = name.split("-")[0];
+    const drawn = $("vendor-icons").content.querySelector(`[data-vendor="${vendorIcons[base] ?? base}"]`);
+    const icon = element("span", "model-icon", drawn ? null : vendorLabel(name).slice(0, 1).toUpperCase());
+    if (drawn) icon.append(drawn.cloneNode(true));
+    icon.setAttribute("aria-hidden", "true");
+    return icon;
+  }
+
+  /** What a picker offers for one id of the server: "claude:claude-opus-5-6" belongs to Claude, a bare name to Codex. */
+  function modelEntry(id, efforts) {
+    const end = id.indexOf(":");
+    return { key: id, vendor: end < 1 ? "codex" : id.slice(0, end), name: id.slice(end + 1), efforts };
+  }
+
+  /** `empty` names the choice of no model. The value is {key, effort}; an entry without efforts has effort null. */
+  function createModelPicker(id, label, { empty = "", describedBy = "", onChange }) {
+    const root = element("div", "model-picker");
+    const caption = element("span", "model-caption", label);
+    const trigger = element("button", "switcher-trigger model-trigger");
+    const chevron = $("project-switcher-btn").querySelector(".switcher-chevron").cloneNode(true);
+    const pop = element("div", "switcher-popover model-pop");
+    const search = element("input", "switcher-search");
+    const rail = element("div", "model-rail");
+    const count = element("p", "model-count");
+    const list = element("div", "switcher-list model-list");
+    const foot = element("div", "model-foot");
+    const effortRow = element("div", "model-effort");
+    const effortLabel = element("label", null, "Mức suy luận");
+    const effort = element("input");
+    const level = element("output");
+    const done = element("button", "action-btn", "Xong");
+    let entries = [], shown = [], value = { key: "", effort: null }, vendor = "", at = 0;
+
+    const attributes = (node, values) => Object.entries(values).forEach(([name, text]) => node.setAttribute(name, text));
+    caption.id = id + "-label";
+    trigger.id = id;
+    trigger.type = done.type = "button";
+    attributes(trigger, { "aria-haspopup": "dialog", "aria-expanded": "false", "aria-controls": id + "-pop",
+      "aria-labelledby": caption.id + " " + id, ...(describedBy && { "aria-describedby": describedBy }) });
+    pop.id = id + "-pop";
+    pop.hidden = true;
+    pop.tabIndex = -1;
+    attributes(pop, { role: "dialog", "aria-labelledby": caption.id });
+    list.id = id + "-list";
+    attributes(list, { role: "listbox", "aria-label": "Danh sách model" });
+    search.type = "search";
+    search.placeholder = "Tìm model hoặc hãng…";
+    search.autocomplete = "off";
+    search.spellcheck = false;
+    attributes(search, { role: "combobox", "aria-label": "Tìm model hoặc hãng", "aria-autocomplete": "list",
+      "aria-expanded": "true", "aria-controls": list.id });
+    attributes(rail, { role: "toolbar", "aria-orientation": "vertical", "aria-label": "Hãng" });
+    count.setAttribute("role", "status");
+    effort.type = "range";
+    effort.id = id + "-effort";
+    effort.min = 0;
+    effort.step = 1;
+    effortLabel.htmlFor = level.htmlFor = effort.id;
+    effortRow.append(effortLabel, effort, level);
+    foot.append(effortRow, done);
+    const models = element("div", "model-models");
+    models.append(count, list);
+    pop.append(search, rail, models, foot);
+    root.append(caption, trigger, pop);
+
+    const find = key => entries.find(entry => entry.key === key);
+    const lost = " (không khả dụng)";
+
+    function paintTrigger() {
+      const entry = find(value.key);
+      const text = element("span", "model-trigger-text");
+      text.append(element("strong", null, entry ? entry.name + (entry.missing ? lost : "") : empty || "Chọn model"));
+      const known = !entry || entry.missing || !entry.efforts.length || entry.efforts.includes(value.effort);
+      const note = entry && join(entry.note ?? vendorLabel(entry.vendor), value.effort && value.effort + (known ? "" : lost));
+      if (note) text.append(element("small", null, note));
+      trigger.replaceChildren(...(entry ? [vendorIcon(entry.vendor)] : []), text, chevron);
+    }
+
+    function paintRail() {
+      const vendors = [...new Set(entries.map(entry => entry.vendor))];
+      if (!vendors.includes(vendor)) vendor = "";
+      const signature = JSON.stringify(vendors.map(name => [name, vendorLabel(name)]));
+      if (rail.dataset.vendors !== signature) {
+        rail.dataset.vendors = signature;
+        rail.replaceChildren(...["", ...vendors].map(name => {
+          const button = element("button", "model-vendor", name ? null : "Tất cả");
+          button.type = "button";
+          button.value = name;
+          if (name) {
+            button.title = vendorLabel(name);
+            button.setAttribute("aria-label", button.title);
+            button.append(vendorIcon(name));
+          }
+          return button;
+        }));
+      }
+      // A search looks through every provider.
+      const current = search.value.trim() ? "" : vendor;
+      for (const button of rail.children) {
+        button.setAttribute("aria-pressed", String(button.value === current));
+        button.tabIndex = button.value === current ? 0 : -1;
+      }
+    }
+
+    function mark() {
+      Array.from(list.querySelectorAll("[role=option]")).forEach((row, index) => {
+        row.setAttribute("aria-selected", String(shown[index].key === value.key));
+        row.toggleAttribute("data-active", index === at);
+      });
+      if (shown[at]) search.setAttribute("aria-activedescendant", list.id + "-" + at);
+      else search.removeAttribute("aria-activedescendant");
+    }
+
+    function paintList() {
+      const words = normalizeSearch(search.value).split(/\s+/).filter(Boolean);
+      const found = entries.filter(entry => {
+        const text = normalizeSearch([entry.name, vendorLabel(entry.vendor), entry.note, entry.key].join(" "));
+        return words.length ? words.every(word => text.includes(word)) : !vendor || entry.vendor === vendor;
+      });
+      const chosen = found.findIndex(entry => entry.key === value.key);
+      if (chosen >= pickerRows) found.unshift(...found.splice(chosen, 1));
+      shown = [...(empty && !words.length ? [{ key: "", name: empty, efforts: [] }] : []), ...found.slice(0, pickerRows)];
+      at = Math.max(0, shown.findIndex(entry => entry.key === value.key));
+      setText(count, join(words.length ? "Kết quả tìm" : vendor ? vendorLabel(vendor) : "Tất cả hãng",
+        found.length > pickerRows ? pickerRows + " trong " + found.length + " model, gõ để tìm thêm" : found.length + " model"));
+      list.replaceChildren(...shown.map((entry, index) => {
+        const row = element("div", "switcher-opt model-option");
+        row.id = list.id + "-" + index;
+        row.setAttribute("role", "option");
+        if (entry.missing) row.setAttribute("aria-disabled", "true");
+        if (entry.vendor) row.append(vendorIcon(entry.vendor));
+        row.append(element("span", "model-name", entry.name + (entry.missing ? lost : "")));
+        if (entry.vendor && (entry.note || !vendor || words.length)) {
+          row.append(element("small", "switcher-opt-sub", entry.note ?? vendorLabel(entry.vendor)));
+        }
+        return row;
+      }));
+      if (!shown.length) list.append(element("p", "switcher-empty", "Không tìm thấy model phù hợp."));
+      mark();
+    }
+
+    function paintEffort() {
+      const levels = find(value.key)?.efforts ?? [];
+      effortRow.hidden = levels.length < 2;
+      effort.max = Math.max(1, levels.length - 1);
+      effort.value = Math.max(0, levels.indexOf(value.effort));
+      level.textContent = value.effort ?? "";
+      effort.setAttribute("aria-valuetext", value.effort ?? "");
+    }
+
+    function reveal() {
+      list.querySelector("[data-active]")?.scrollIntoView({ block: "nearest" });
+    }
+
+    function outside(event) {
+      if (!root.contains(event.target)) close();
+    }
+
+    function open() {
+      vendor = find(value.key)?.vendor ?? "";
+      search.value = "";
+      pop.hidden = false;
+      trigger.setAttribute("aria-expanded", "true");
+      document.addEventListener("pointerdown", outside, true);
+      paintRail();
+      paintList();
+      paintEffort();
+      reveal();
+      pop.scrollIntoView({ block: "nearest" });
+      // On a phone the keyboard would cover the list. It opens when the search is touched.
+      (matchMedia("(pointer: coarse)").matches ? pop : search).focus({ preventScroll: true });
+    }
+
+    function close(back = false) {
+      if (pop.hidden) return;
+      pop.hidden = true;
+      trigger.setAttribute("aria-expanded", "false");
+      document.removeEventListener("pointerdown", outside, true);
+      if (back) trigger.focus({ preventScroll: true });
+    }
+
+    function choose(entry) {
+      if (!entry || entry.missing) return;
+      const old = value.effort, levels = entry.efforts;
+      value = { key: entry.key, effort: !levels.length ? null : levels.includes(old) ? old
+        : !old && levels.includes("medium") ? "medium" : levels[0] };
+      at = shown.indexOf(entry);
+      mark();
+      paintTrigger();
+      paintEffort();
+      onChange();
+      if (levels.length < 2) close(true);
+      else pop.scrollIntoView({ block: "nearest" });
+    }
+
+    trigger.addEventListener("click", () => pop.hidden ? open() : close(true));
+    done.addEventListener("click", () => close(true));
+    search.addEventListener("input", () => { paintRail(); paintList(); reveal(); });
+    list.addEventListener("click", event => {
+      const row = event.target.closest("[role=option]");
+      if (row) choose(shown[Array.from(list.children).indexOf(row)]);
+    });
+    rail.addEventListener("click", event => {
+      const button = event.target.closest("button");
+      if (!button) return;
+      vendor = button.value;
+      search.value = "";
+      paintRail();
+      paintList();
+      list.scrollTop = 0;
+    });
+    rail.addEventListener("keydown", event => {
+      const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+      if (!step) return;
+      event.preventDefault();
+      const buttons = Array.from(rail.children);
+      const next = buttons[(buttons.indexOf(document.activeElement) + step + buttons.length) % buttons.length];
+      next.click();
+      next.focus();
+    });
+    search.addEventListener("keydown", event => {
+      const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+      if (step && shown.length) {
+        event.preventDefault();
+        at = (at + step + shown.length) % shown.length;
+        mark();
+        reveal();
+      } else if (event.key === "Enter") choose(shown[at]);
+    });
+    const slide = () => {
+      const chosen = find(value.key)?.efforts[effort.value];
+      if (!chosen || chosen === value.effort) return;
+      value = { ...value, effort: chosen };
+      paintTrigger();
+      paintEffort();
+      onChange();
+    };
+    effort.addEventListener("input", slide);
+    // A click on the level the slider already stands on fires no input event.
+    effort.addEventListener("click", slide);
+    pop.addEventListener("keydown", event => {
+      // The picker sits inside a form with a password: Enter must not send it.
+      if (event.key === "Enter" && event.target.tagName === "INPUT") event.preventDefault();
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      close(true);
+    });
+    root.addEventListener("focusout", event => {
+      if (event.relatedTarget && !root.contains(event.relatedTarget)) close();
+    });
+
+    paintTrigger();
+    return {
+      root, close,
+      get value() { return value; },
+      /** `complete` is false while the list of the server is still on its way: a saved model is then not called missing. */
+      update(next, chosen, complete = true) {
+        value = chosen;
+        const vendors = next.map(entry => entry.vendor);
+        next = next.toSorted((a, b) => vendors.indexOf(a.vendor) - vendors.indexOf(b.vendor));
+        entries = !chosen.key || next.some(entry => entry.key === chosen.key) ? next
+          : [{ ...modelEntry(chosen.key, chosen.effort ? [chosen.effort] : []), missing: complete }, ...next];
+        paintTrigger();
+        if (pop.hidden) return;
+        paintRail();
+        paintList();
+        paintEffort();
+      },
+      valid() {
+        const entry = find(value.key);
+        return entry ? !entry.missing && (!entry.efforts.length || entry.efforts.includes(value.effort)) : Boolean(empty);
+      },
+      set disabled(off) {
+        trigger.disabled = off;
+        if (off) close();
+      }
+    };
+  }
+
   // Microbig has a separate settings file. Never submit these controls to the shared secrets helper.
   const modelPanel = $("secret-card-microbig-models");
   const modelPath = "/api/agent-reports/models";
@@ -5687,21 +5997,24 @@
     modelState = null;
     modelPanel.hidden = true;
     savingModels = false;
+    for (const key of stages) modelPickers[key].close();
     setStatus($("mb-feedback"), "");
+    workflowPickers.get(limitName)?.modelsChanged();
   }
 
   function selectedModels() {
-    return Object.fromEntries(stages.map(key => [key, {
-      model: $("mb-" + key).value, effort: $("mb-" + key + "-effort").value
-    }]));
+    return Object.fromEntries(stages.map(key => {
+      const { key: model, effort } = modelPickers[key].value;
+      return [key, { model, effort }];
+    }));
   }
 
-  const vendorName = id => id.includes(":") ? id.split(":")[0].replace(/(^|-)(\w)/g, (_, dash, first) => (dash && " ") + first.toUpperCase()) : "Codex";
+  const modelEntries = () => Object.entries(modelState?.options ?? {}).map(([id, efforts]) => modelEntry(id, efforts));
 
   // "claude:claude-opus-5-6" is a model of another vendor. A name without a vendor is Codex's.
   function modelName(id) {
-    const end = id.indexOf(":");
-    return end < 1 ? id : vendorName(id) + " · " + id.slice(end + 1);
+    const { vendor, name } = modelEntry(id);
+    return vendor === "codex" ? name : vendorLabel(vendor) + " · " + name;
   }
 
   function describeModel(choice) {
@@ -5721,7 +6034,7 @@
       && s.options[pair[key].model].includes(pair[key].effort));
     const valid = s && supported(selected);
     const checking = ["pending", "running"].includes(s?.check?.state);
-    for (const input of modelPanel.querySelectorAll("select")) input.disabled = savingModels || !s?.catalog;
+    for (const key of stages) modelPickers[key].disabled = savingModels || !s?.catalog;
     modelPassword.disabled = savingModels || !s?.catalog;
     $("mb-check").disabled = savingModels || !valid || checking;
     $("mb-save").disabled = savingModels || !valid || stages.every(key =>
@@ -5730,32 +6043,6 @@
     const previous = s?.previous;
     setStatus($("mb-previous"), previous ? "Khôi phục về cấu hình trước · Phân tích " +
       describeModel(previous.analysis) + " · Thực thi " + describeModel(previous.execution) : "");
-  }
-
-  function fillChoices(input, choices, current) {
-    const entries = choices.map(value => new Option(modelName(value), value));
-    if (current && !choices.includes(current)) {
-      const unavailable = new Option(modelName(current) + " (không khả dụng)", current);
-      unavailable.disabled = true;
-      entries.unshift(unavailable);
-    }
-    const groups = new Map();
-    if (choices.some(value => value.includes(":"))) {
-      for (const entry of entries) {
-        const name = vendorName(entry.value);
-        if (!groups.has(name)) groups.set(name, Object.assign(element("optgroup"), { label: name }));
-        groups.get(name).append(entry);
-      }
-    }
-    input.replaceChildren(...(groups.size ? groups.values() : entries));
-    if (current) input.value = current;
-  }
-
-  function fillEfforts(key, current) {
-    const model = $("mb-" + key).value;
-    const options = modelState.options;
-    const choices = Object.hasOwn(options, model) ? options[model] : [];
-    fillChoices($("mb-" + key + "-effort"), choices, current);
   }
 
   function showModelCheck(check) {
@@ -5795,11 +6082,11 @@
         for (const key of stages) {
           const choice = draft && data.check && stages.every(k =>
             describeModel(data.check.selected[k]) === describeModel(draft[k])) ? draft[key] : data.selected[key];
-          fillChoices($("mb-" + key), models, choice.model);
-          fillEfforts(key, choice.effort);
+          modelPickers[key].update(modelEntries(), { key: choice.model, effort: choice.effort });
           $("mb-" + key + "-current").textContent = describeModel(data.selected[key]);
         }
         modelHint(polling ? "Danh sách hoặc cấu hình đã thay đổi. Đã tải lại." : message);
+        workflowPickers.get(limitName)?.modelsChanged();
       }
       showModelCheck(data.check);
       savingModels = false;
@@ -5862,19 +6149,11 @@
   }
 
   for (const id of ["project-credential", "project-ops", "batch-scope", "vendors-provider"]) wrapControl($(id));
-  for (const key of stages) {
-    wrapControl($("mb-" + key));
-    wrapControl($("mb-" + key + "-effort"));
-  }
-  for (const key of stages) {
-    const effort = $("mb-" + key + "-effort");
-    $("mb-" + key).addEventListener("change", () => {
-      const selected = modelState.options[$("mb-" + key).value];
-      fillEfforts(key, selected.includes(effort.value) ? effort.value : selected[0]);
-      updateModelActions();
-    });
-    effort.addEventListener("change", updateModelActions);
-  }
+  const modelPickers = Object.fromEntries(stages.map(key => {
+    const picker = createModelPicker("mb-" + key, "Model và mức suy luận", { onChange: updateModelActions });
+    $("mb-" + key + "-slot").append(picker.root);
+    return [key, picker];
+  }));
   for (const action of ["check", "save", "restore"]) {
     $("mb-" + action).addEventListener("click", () => changeModels(action));
   }
@@ -6054,6 +6333,12 @@
     const choices = JSON.stringify(providers);
     if (choices !== vendorChoices) {
       vendorChoices = choices;
+      // The names of the providers arrive with this list, the models may already be on the page.
+      if (modelState) for (const key of stages) {
+        modelPickers[key].update(modelEntries(), modelPickers[key].value);
+        $("mb-" + key + "-current").textContent = describeModel(modelState.selected[key]);
+      }
+      workflowPickers.get(limitName)?.modelsChanged();
       const input = $("vendors-provider"), chosen = input.value;
       // providers.json starts with the ones most people have.
       const group = (label, rows) => {
