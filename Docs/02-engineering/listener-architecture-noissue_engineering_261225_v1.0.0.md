@@ -152,6 +152,30 @@ Sáu mục trong menu là một trang `#secrets`, lọc theo nhóm. Khi bấm l�
 4. **Một câu đã sai.** Trang ghi đăng nhập vendor "chỉ Agent Microbig dùng", nhưng từ PR #102 phần Dự phòng của GĐ1 cũng dùng được.
 5. **Tổng quan mới có năm ô:** GitHub, tài khoản Codex, Code Repro, mật khẩu Admin, phiên Telegram. Chưa có dự án, vendor và Agent Microbig.
 
+### Admin: liên kết giữa các trang
+
+Khảo sát ngày 25/12/2026 bằng cách bấm trên giao diện thật: chạy `admin.py` ở commit `7c669d2` với dữ liệu mẫu, mở bằng Edge ở bề ngang 1440 và 390 px. Không đăng nhập vào bản đang chạy trên `gw-01`.
+
+| Đang xem | Có địa chỉ riêng | Tải lại trang thì | Đi tiếp được tới |
+|---|---|---|---|
+| Một batch | Không | Về batch đầu danh sách | Lượt, ticket GitHub |
+| Một lượt | Có, `#run-<số>` | Giữ đúng lượt, mất bộ lọc | Ticket GitHub |
+| Chi phí | Chỉ có trang | Về 7 ngày, tất cả giai đoạn | Lượt, ticket GitHub |
+| Một báo cáo Agent, một khu vực GĐ3 | Không | Về khu Tổng quan | Ticket GitHub |
+| Một mục cài đặt | Có, `#secrets/<mục>` | Giữ đúng mục | Tài khoản Codex, từ thẻ vendor |
+| Dự án đang xem | Không | Về "Tất cả dự án" | Batch, qua nút Theo dõi |
+
+**Đang tốt.** Cả mười mục menu mở đúng trang và sáng đúng mục. Link sâu vẫn giữ sau khi đăng nhập. Nút lùi và tiến chạy đúng giữa batch, lượt và chi phí. Lượt không tồn tại có báo rõ. Không có lỗi JavaScript trong lúc bấm.
+
+**Điểm lệch, nặng trước**
+
+1. **Chi phí không theo dự án đang chọn.** Chọn Microbig, trang vẫn hiện nhãn "Microbig" nhưng số tiền và bảng ticket là của mọi dự án. Trong mẫu thử, menu đếm 8 lượt, còn trang Chi phí cộng 16 lượt.
+2. **Báo cáo Agent không có địa chỉ.** Không gửi được link "duyệt ticket này". Mở một ticket rồi bấm lùi thì rời luôn trang Báo cáo Agent thay vì về danh sách. Điều này dễ gặp nhất trên điện thoại.
+3. **Các trang nối nhau bằng GitHub.** Batch, lượt, chi phí và báo cáo cùng nói về một ticket, nhưng không trang nào mở thẳng báo cáo Agent của ticket đó, và báo cáo không dẫn về batch hay lượt.
+4. **Trang cài đặt mở ra ở giữa.** Các mục dùng chung một vùng cuộn. Cuộn xuống ở Tổng quan rồi bấm AI & Model thì tiêu đề nằm ngoài màn hình.
+5. **Địa chỉ sai không báo gì.** `#secrets/foo` hay `#agent-reports/47` đều hiện trang batch, còn thanh địa chỉ giữ nguyên.
+6. **Lệch nhỏ.** Menu ghi "Tổng quan", trang ghi "Key & cấu hình". Tab trình duyệt luôn là "Listener Admin". Link ticket mở tab mới ở Chi phí và Báo cáo, nhưng thay luôn trang Admin ở batch và lượt.
+
 ## 6. Quy mô mã
 
 | Phần | Số đo |
@@ -178,6 +202,8 @@ Xếp theo thứ tự nên làm. Việc 2 quan trọng nhất; việc 1 nhỏ v�
 | 7 | Hiện đúng model của GĐ2 Nexora | Nhỏ | Ngay, làm được độc lập |
 | 8 | Một lịch sử cho cả bốn đường ghi của Admin | Vừa | Sau việc 7 |
 | 9 | Hiện đủ token GitHub ở trang Key | Nhỏ | Cùng việc 8 |
+| 10 | Sửa Chi phí theo dự án và các lỗi điều hướng nhỏ | Nhỏ | Ngay, làm được độc lập |
+| 11 | Mỗi batch, báo cáo và bộ lọc có địa chỉ riêng, nối chéo theo ticket | Vừa | Sau việc 10 |
 
 ### 7.1 Đưa unit thiếu vào repo
 
@@ -243,10 +269,22 @@ Xếp theo thứ tự nên làm. Việc 2 quan trọng nhất; việc 1 nhỏ v�
 - **Đề xuất.** Liệt kê cả token dự án và token giao hàng ở Key & Secrets: có hay chưa, thay lần cuối, ngày hết hạn. Chỉ xem, chưa cần chuyển nơi lưu.
 - **Lợi ích.** Khi thay token Microbig, Owner thấy ngay còn nơi nào giữ token cũ.
 
+### 7.10 Sửa Chi phí theo dự án và các lỗi điều hướng nhỏ
+
+- **Hiện trạng.** Xem điểm lệch 1, 4, 5 và 6 ở [phần liên kết](#admin-liên-kết-giữa-các-trang).
+- **Đề xuất.** `/api/costs` nhận thêm nhóm chat để lọc GĐ1, và repo của ticket để lọc GĐ2. Trước khi có bộ lọc, ẩn nhãn dự án ở trang Chi phí. Đổi mục thì cuộn về đầu, trừ khi mở đúng một thẻ. Địa chỉ lạ thì báo và sửa lại thanh địa chỉ. Tên menu, tiêu đề trang và tab trình duyệt dùng chung một nguồn. Link ticket luôn mở tab mới.
+
+### 7.11 Địa chỉ riêng và nối chéo theo ticket
+
+- **Đề xuất.** Thêm `#batch-<mã>` và `#agent-reports/<khu vực>/<số ticket>`. Dự án và bộ lọc nằm trong địa chỉ, ví dụ `#costs?project=…&days=30`. Các link cũ vẫn chạy.
+- **Nối chéo.** Ở batch, lượt và chi phí, ticket Microbig có thêm link "Báo cáo Agent". Báo cáo có link về batch và lượt đã tạo ticket.
+- **Lợi ích.** Thông báo Telegram có thể dẫn Owner tới đúng ticket cần duyệt.
+
 ## 8. Chưa xác minh
 
 - `gd2-runner.mjs` trên `gw-01` khác bản trong `main`. Chưa rà phần khác nhau ngoài đoạn chọn model.
 - Tính năng Code Repro của bot đang bật hay tắt trên `gw-01`.
 - Trạng thái dịch vụ, unit thật và cấu hình đang dùng trên `gw-01`, gồm chế độ `propose` hay `decide` và các cổng của GĐ3.
 - Test Node của `listener/gd2-native` chưa chạy trong lượt này. Bộ test Python (4.973 test), kiểm chính sách và kiểm rule pack đã chạy tại `7c669d2`, đều đạt.
+- Liên kết giao diện mới thử với dữ liệu mẫu. Với dữ liệu thật, số lượng và tình huống hiếm có thể khác.
 - Con số 1.766 dòng ở mục 7.4 tính bằng phân tích import, nên cần rà lại trước khi xóa.
