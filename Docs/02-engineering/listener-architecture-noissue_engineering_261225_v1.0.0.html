@@ -114,6 +114,7 @@ td code{white-space:nowrap}
 .row span.v{border-color:var(--good);color:var(--good);background:transparent}
 .blocks{display:flex;gap:5px;height:74px}
 .blocks span{flex:1;display:grid;place-items:center;text-align:center;font-size:13px;line-height:1.3;border-radius:6px;background:var(--soft);border:1px solid var(--line);padding:4px}
+.lanes{display:grid;grid-template-columns:repeat(2,1fr);gap:12px;margin:14px 0}.lanes .box{margin:0}@media(max-width:760px){.lanes{grid-template-columns:1fr}}
 .prop ul{margin:0 0 12px;padding-left:20px;max-width:76ch}
 .prop li{margin-bottom:5px}
 footer{padding:14px 0 60px}
@@ -130,7 +131,7 @@ footer{padding:14px 0 60px}
 <header>
   <h1>Kiến trúc hiện tại của Listener-ticket và đề xuất</h1>
   <p>Hệ thống biến tin nhắn trong nhóm Telegram thành GitHub issue, cho Agent kiểm chứng issue đó. Với Microbig, nó đi tiếp tới bản sửa đã lên website.</p>
-  <p class="meta">Khảo sát <code>main</code> tại <code>a012d63</code>, 25/12/2026. Chỉ đọc repo, không truy cập máy chủ gw-01. Đề xuất 6 cập nhật theo <code>7c669d2</code> cùng ngày.</p>
+  <p class="meta">Khảo sát <code>main</code> tại <code>a012d63</code>, 25/12/2026. Chỉ đọc repo; riêng phần Admin có đối chiếu với gw-01. Đề xuất 6 cập nhật theo <code>7c669d2</code> cùng ngày.</p>
   <div class="stages">
     <div class="g1"><b>GĐ1 · Ghi ticket</b><p>Đọc tin, phân loại, tạo hoặc bổ sung issue. Dùng cho mọi dự án.</p></div>
     <div class="g2"><b>GĐ2 · Tái hiện</b><p>Agent mở website thật, chụp ảnh, tìm nguyên nhân, cập nhật issue. Có ở Nexora và Microbig.</p></div>
@@ -139,7 +140,7 @@ footer{padding:14px 0 60px}
 </header>
 
 <nav aria-label="Mục lục"><div>
-  <a href="#duong-di">Đường đi</a><a href="#tien-trinh">Tiến trình</a><a href="#gd1">Bên trong GĐ1</a><a href="#agent">Agent và model</a><a href="#de-xuat">Đề xuất</a><a href="#chua-ro">Chưa xác minh</a>
+  <a href="#duong-di">Đường đi</a><a href="#tien-trinh">Tiến trình</a><a href="#gd1">Bên trong GĐ1</a><a href="#agent">Agent và model</a><a href="#cai-dat">Admin</a><a href="#de-xuat">Đề xuất</a><a href="#chua-ro">Chưa xác minh</a>
 </div></nav>
 
 <main>
@@ -202,6 +203,32 @@ footer{padding:14px 0 60px}
   <p>Khác biệt ở dòng cuối là lý do của <a href="#p2">đề xuất 2</a>.</p>
 </section>
 
+<section id="cai-dat">
+  <h2>Admin: nhóm trang Tài nguyên &amp; Cài đặt</h2>
+  <p>Menu có sáu mục, nhưng khi bấm lưu, thay đổi đi theo một trong bốn đường khác nhau. Khung nét đứt là đường không để lại dấu trong Lịch sử thay đổi.</p>
+  <div class="lanes"><div class="box shut"><b>1. secretd</b><div class="chips"><span>Key &amp; Secrets</span><span>Tài khoản Codex</span><span>Model: Assistant</span><span>Model: Dự phòng</span><span>Model: Code Repro</span></div><p class="cap">Ai ghi: tiến trình root<br>Lưu ở: <code>/etc/tg-triage/secrets/</code></p><p class="cap">Lịch sử: <b style="color:var(--good)">có, kèm thông báo Telegram</b></p></div><div class="box open"><b>2. Listener</b><div class="chips"><span>Dự án</span></div><p class="cap">Ai ghi: bot, nên bot dừng thì không sửa được<br>Lưu ở: <code>project-routes.json</code></p><p class="cap">Lịch sử: <b style="color:var(--bad)">không có</b></p></div><div class="box open"><b>3. Admin tự ghi</b><div class="chips"><span>Model: Agent Microbig</span></div><p class="cap">Ai ghi: trang Admin<br>Lưu ở: <code>microbig-models.json</code></p><p class="cap">Lịch sử: <b style="color:var(--bad)">không có, chỉ giữ một bản trước</b></p></div><div class="box open"><b>4. microbig-vendors</b><div class="chips"><span>Model: Kết nối vendor</span></div><p class="cap">Ai ghi: tiến trình root, chạy khi được gọi<br>Lưu ở: <code>/data/agent-vendors/</code></p><p class="cap">Lịch sử: <b style="color:var(--bad)">không có, chỉ có trong journal máy chủ</b></p></div></div>
+  <p>Hai mục còn lại chỉ để xem: Tổng quan và Lịch sử thay đổi.</p>
+  <h3>Mỗi lựa chọn model áp dụng cho đâu</h3>
+  <div class="scroll"><table>
+    <thead><tr><th>Thẻ trên trang AI &amp; Model</th><th>GĐ1</th><th>GĐ2 Nexora</th><th>GĐ2 và GĐ3 Microbig</th></tr></thead>
+    <tbody>
+      <tr><th>Assistant</th><td>Có</td><td><b style="color:var(--bad)">Có, trang không ghi</b></td><td>Không</td></tr>
+      <tr><th>Dự phòng khi hết hạn mức</th><td>Có</td><td><b style="color:var(--bad)">Không</b>, luôn chuyển sang DeepSeek</td><td>Không, GĐ2 chờ</td></tr>
+      <tr><th>Agent Microbig</th><td>Không</td><td>Không</td><td>Có</td></tr>
+      <tr><th>Code Repro</th><td>Chỉ tính năng Code Repro của bot</td><td>Không, trừ worker cũ</td><td>Không</td></tr>
+    </tbody>
+  </table></div>
+  <h3>Năm điểm lệch</h3>
+  <ul>
+    <li><b>Model của Nexora bị ẩn.</b> Đổi model Assistant cũng đổi model GĐ2 Nexora. Dù bạn chọn “Chờ App Server”, khi Codex lỗi GĐ2 Nexora vẫn gửi ticket sang DeepSeek. Bản đang chạy trên gw-01 cũng vậy.</li>
+    <li><b>Lịch sử thiếu ba trong bốn đường.</b> Chuyển dự án sang Ghi ticket thật, đổi model Microbig, kết nối và gỡ vendor đều không hiện. Trang chỉ cho xem 10 dòng mới nhất.</li>
+    <li><b>Token GitHub nằm ngoài trang Key.</b> Token riêng của dự án và token giao hàng không hiện ở đó, nên không ai được nhắc khi sắp hết hạn.</li>
+    <li><b>Một câu đã sai.</b> Trang ghi đăng nhập vendor “chỉ Agent Microbig dùng”, nhưng phần Dự phòng của GĐ1 cũng dùng được.</li>
+    <li><b>Tổng quan mới có năm ô.</b> Chưa có dự án, vendor và Agent Microbig.</li>
+  </ul>
+  <p>Nên giữ: Admin không có Internet, không tự ghi được key, và luôn hỏi lại mật khẩu khi lưu. Cách sửa nằm ở <a href="#p7">đề xuất 7, 8 và 9</a>.</p>
+</section>
+
 <section id="de-xuat">
   <h2>Đề xuất, theo thứ tự nên làm</h2>
   <p>Việc 2 quan trọng nhất. Việc 1 nhỏ và mở đường cho nó.</p>
@@ -212,6 +239,9 @@ footer{padding:14px 0 60px}
     <a href="#p4"><span>4</span><span>Gỡ GĐ2 Python cũ</span><span>Vừa</span><span>Sau khi có việc 3</span></a>
     <a href="#p5"><span>5</span><span>Gom cấu hình Microbig về một file dự án</span><span>Vừa</span><span>Khi dự án khác cần GĐ3</span></a>
     <a href="#p6"><span>6</span><span>Chia nhỏ <code>rules_intake.py</code></span><span>Lớn</span><span><b style="color:var(--good)">Đã xong</b>, PR #105</span></a>
+    <a href="#p7"><span>7</span><span>Hiện đúng model của GĐ2 Nexora</span><span>Nhỏ</span><span>Ngay, làm được độc lập</span></a>
+    <a href="#p8"><span>8</span><span>Một lịch sử cho cả bốn đường ghi của Admin</span><span>Vừa</span><span>Sau việc 7</span></a>
+    <a href="#p9"><span>9</span><span>Hiện đủ token GitHub ở trang Key</span><span>Nhỏ</span><span>Cùng việc 8</span></a>
   </div>
 
   <article class="prop" id="p1">
@@ -297,11 +327,45 @@ footer{padding:14px 0 60px}
     </div>
     <ul><li>Còn lại: hàm <code>_process_batch_inner</code> dài 648 dòng được chuyển nguyên. Chia nhỏ hàm này là sửa logic, nên làm riêng.</li></ul>
   </article>
+
+  <article class="prop" id="p7">
+    <h3>7. Hiện đúng model của GĐ2 Nexora</h3>
+    <p>Trang AI &amp; Model chưa cho biết lựa chọn nào điều khiển Nexora.</p>
+    <div class="ba">
+      <div><h4>Bây giờ</h4><div class="row"><span>Assistant</span>→<span class="">GĐ1</span></div><div class="row"><span>Assistant</span>→<span class="x">GĐ2 Nexora, không ghi trên trang</span></div><div class="row"><span>Codex hết hạn mức</span>→<span class="x">DeepSeek, bất kể lựa chọn</span></div></div>
+      <i aria-hidden="true">→</i>
+      <div><h4>Sau khi sửa</h4><div class="row"><span>Assistant</span>→<span class="v">ghi rõ: GĐ1 và GĐ2 Nexora</span></div><div class="row"><span>Codex hết hạn mức</span>→<span class="v">theo đúng lựa chọn của bạn</span></div></div>
+    </div>
+    <ul><li><b>Cần bạn quyết:</b> khi Codex hết hạn mức, GĐ2 Nexora nên chờ hay chuyển sang DeepSeek?</li></ul>
+  </article>
+
+  <article class="prop" id="p8">
+    <h3>8. Một lịch sử cho cả bốn đường ghi</h3>
+    <p>Trang Lịch sử chỉ thấy những gì đi qua <code>secretd</code>.</p>
+    <div class="ba">
+      <div><h4>Bây giờ</h4><div class="row"><span>Key, tài khoản, model GĐ1</span>→<span class="v">Lịch sử</span></div><div class="row"><span>Dự án, Microbig, vendor</span>→<span class="x">không có</span></div></div>
+      <i aria-hidden="true">→</i>
+      <div><h4>Sau khi sửa</h4><div class="row"><span>Cả bốn đường</span>→<span class="v">Lịch sử, lọc theo mục</span></div></div>
+    </div>
+    <ul><li>Ghi lúc nào, mục nào, đổi từ đâu sang đâu. Không ghi giá trị key.</li><li>Làm phần Dự án trước, vì chuyển sang Ghi ticket thật có tác động lớn nhất.</li></ul>
+  </article>
+
+  <article class="prop" id="p9">
+    <h3>9. Hiện đủ token GitHub ở trang Key</h3>
+    <p>Thay token Microbig hiện phải nhớ nhiều nơi, mà trang Key không liệt kê.</p>
+    <div class="ba">
+      <div><h4>Bây giờ</h4><div class="row"><span>Token của bot</span>→<span class="v">Key &amp; Secrets</span></div><div class="row"><span>Token dự án, token giao hàng</span>→<span class="x">không hiện</span></div></div>
+      <i aria-hidden="true">→</i>
+      <div><h4>Sau khi sửa</h4><div class="row"><span>Mọi token GitHub</span>→<span class="v">Key &amp; Secrets, chỉ xem</span></div></div>
+    </div>
+    <ul><li>Hiện có hay chưa, thay lần cuối và ngày hết hạn. Chưa cần chuyển nơi lưu.</li></ul>
+  </article>
 </section>
 
 <section id="chua-ro">
   <h2>Chưa xác minh</h2>
   <ul>
+    <li>Chương trình GĐ2 Nexora trên gw-01 khác bản trong <code>main</code>. Mới so đoạn chọn model.</li>
     <li>Dịch vụ nào đang chạy, unit thật và cấu hình đang dùng trên gw-01.</li>
     <li>Test Node của vòng Agent chưa chạy. Bộ test Python (4.973 test), kiểm chính sách và kiểm rule pack đều đạt tại <code>7c669d2</code>.</li>
     <li>Con số 1.766 dòng ở đề xuất 4 tính từ phân tích import, cần rà lại trước khi xóa.</li>

@@ -9,9 +9,9 @@ owner: AlexChu
 
 # Kiến trúc hiện tại của Listener-ticket và đề xuất
 
-Khảo sát trên `main` tại commit `a012d63` (25/12/2026). Mục 6 và 7.6 đã cập nhật theo commit `7c669d2` cùng ngày, sau khi tách `rules_intake.py`. Bản có hình, bấm được: [listener-architecture-noissue_engineering_261225_v1.0.0.html](listener-architecture-noissue_engineering_261225_v1.0.0.html).
+Khảo sát trên `main` tại commit `a012d63` (25/12/2026). Phần Admin ở mục 5 được phân tích thêm cùng ngày. Mục 6 và 7.6 đã cập nhật theo commit `7c669d2` cùng ngày, sau khi tách `rules_intake.py`. Bản có hình, bấm được: [listener-architecture-noissue_engineering_261225_v1.0.0.html](listener-architecture-noissue_engineering_261225_v1.0.0.html).
 
-Khảo sát chỉ đọc mã, tài liệu và unit trong repo. Không truy cập máy chủ `gw-01`, không chạy bộ test đầy đủ.
+Khảo sát chỉ đọc mã, tài liệu và unit trong repo. Riêng phần Admin có đối chiếu đoạn chọn model của GĐ2 Nexora với bản đang chạy trên `gw-01`.
 
 ## 1. Tóm tắt
 
@@ -118,6 +118,40 @@ Microbig chọn được model của Codex, Claude, Antigravity hoặc một tro
 | Agent thấy key và phiên Telegram | Không có gì trong repo chặn | Không |
 | Thư mục được ghi | Theo quyền của `tglistener` | Chỉ thư mục việc đang làm |
 
+### Admin: nhóm trang Tài nguyên & Cài đặt
+
+Sáu mục trong menu là một trang `#secrets`, lọc theo nhóm. Khi bấm lưu, thay đổi đi theo một trong bốn đường, mỗi đường có người ghi và nơi lưu riêng.
+
+| Đường ghi | Mục trên trang | Ai ghi | Nơi lưu | Vào Lịch sử thay đổi |
+|---|---|---|---|---|
+| 1. `secretd` | Key & Secrets, Tài khoản Codex, và ba thẻ ở AI & Model: Assistant, Dự phòng, Code Repro | Tiến trình root | `/etc/tg-triage/secrets/`; đăng nhập Codex ở `/var/lib/tg-triage-codex` | Có, kèm thông báo Telegram |
+| 2. Listener | Dự án | Bot, qua `projects.sock`. Bot dừng thì không sửa được | `…/tg/project-routes.json` | Không |
+| 3. Admin tự ghi | AI & Model: Agent Microbig | Trang Admin | `/var/lib/microbig-review/decisions/microbig-models.json` | Không, chỉ giữ một bản trước |
+| 4. `microbig-vendors` | AI & Model: Kết nối vendor | Tiến trình root, chạy khi được gọi | `/data/agent-vendors/` | Không, chỉ có trong journal của máy chủ |
+
+**Điểm tốt nên giữ**
+
+- Admin không có Internet và không tự ghi được key. Lưu thay đổi phải nhập lại mật khẩu.
+- Key và model được kiểm tra trước khi ghi, ghi lỗi thì trả bản cũ.
+- Không gỡ được vendor khi phần Dự phòng hoặc Agent Microbig còn dùng nó.
+
+**Mỗi lựa chọn model áp dụng cho đâu**
+
+| Thẻ trên trang | GĐ1 | GĐ2 Nexora | GĐ2 và GĐ3 Microbig |
+|---|---|---|---|
+| Assistant | Có | **Có, trang không ghi** | Không |
+| Dự phòng khi App Server hết hạn mức | Có | **Không** | Không |
+| Agent Microbig | Không | Không | Có |
+| Code Repro | Chỉ tính năng Code Repro của bot | Không, trừ worker Python cũ | Không |
+
+**Điểm lệch**
+
+1. **Model của Nexora bị ẩn.** `gd2-runner.mjs` đọc `assistant-models`, nên đổi model Assistant cũng đổi model GĐ2 Nexora. Phần Dự phòng thì nó không đọc: dù Owner chọn "Chờ App Server", mọi lỗi Codex vẫn chuyển ticket sang DeepSeek. Bản đang chạy trên `gw-01` cũng vậy (kiểm 25/12/2026).
+2. **Lịch sử thiếu ba trong bốn đường.** Chuyển dự án sang Ghi ticket thật, đổi token dự án, đổi model Microbig, kết nối và gỡ vendor đều không hiện. Trang chỉ cho xem 10 dòng mới nhất. Cột "Người thay" là mã phiên đăng nhập, vì cả hệ thống dùng chung một mật khẩu.
+3. **Token GitHub nằm ngoài trang Key.** Token riêng của dự án ở `project-routes.json`, token giao hàng ở `/etc/tg-delivery/github-token`. Cả hai không hiện ở Key & Secrets, nên không ai được nhắc khi sắp hết hạn.
+4. **Một câu đã sai.** Trang ghi đăng nhập vendor "chỉ Agent Microbig dùng", nhưng từ PR #102 phần Dự phòng của GĐ1 cũng dùng được.
+5. **Tổng quan mới có năm ô:** GitHub, tài khoản Codex, Code Repro, mật khẩu Admin, phiên Telegram. Chưa có dự án, vendor và Agent Microbig.
+
 ## 6. Quy mô mã
 
 | Phần | Số đo |
@@ -141,6 +175,9 @@ Xếp theo thứ tự nên làm. Việc 2 quan trọng nhất; việc 1 nhỏ v�
 | 4 | Gỡ GĐ2 Python cũ | Vừa | Sau khi có việc 3 |
 | 5 | Gom cấu hình Microbig về một file dự án | Vừa | Khi có dự án thứ hai cần GĐ3 |
 | 6 | Chia nhỏ `rules_intake.py` | Lớn | **Đã xong** 25/12/2026, PR #105 |
+| 7 | Hiện đúng model của GĐ2 Nexora | Nhỏ | Ngay, làm được độc lập |
+| 8 | Một lịch sử cho cả bốn đường ghi của Admin | Vừa | Sau việc 7 |
+| 9 | Hiện đủ token GitHub ở trang Key | Nhỏ | Cùng việc 8 |
 
 ### 7.1 Đưa unit thiếu vào repo
 
@@ -190,8 +227,26 @@ Xếp theo thứ tự nên làm. Việc 2 quan trọng nhất; việc 1 nhỏ v�
 
 - **Còn lại.** `_process_batch_inner` (648 dòng) được chuyển nguyên, chưa chia nhỏ. Chia hàm này là sửa logic, nên làm riêng khi có việc cần sửa ở đó.
 
+### 7.7 Hiện đúng model của GĐ2 Nexora
+
+- **Hiện trạng.** Xem điểm lệch 1 và 4 ở [mục 5](#admin-nhóm-trang-tài-nguyên--cài-đặt).
+- **Đề xuất.** Ghi rõ trên thẻ Assistant là áp dụng cho GĐ1 và GĐ2 Nexora, sửa câu về vendor. Cho `gd2-runner.mjs` chờ khi hết hạn mức như Microbig, hoặc đọc đúng lựa chọn Dự phòng.
+- **Cần Owner quyết.** Khi Codex hết hạn mức, GĐ2 Nexora nên chờ hay chuyển sang DeepSeek.
+
+### 7.8 Một lịch sử cho cả bốn đường ghi
+
+- **Đề xuất.** Đường 2, 3 và 4 ghi thêm một dòng cho mỗi thay đổi: lúc nào, mục nào, từ đâu sang đâu, kết quả. Không ghi giá trị key. Trang Lịch sử gộp các nguồn, có lọc theo mục và xem trang cũ hơn.
+- **Làm trước.** Dự án, vì chuyển sang Ghi ticket thật có tác động lớn nhất.
+
+### 7.9 Hiện đủ token GitHub ở trang Key
+
+- **Đề xuất.** Liệt kê cả token dự án và token giao hàng ở Key & Secrets: có hay chưa, thay lần cuối, ngày hết hạn. Chỉ xem, chưa cần chuyển nơi lưu.
+- **Lợi ích.** Khi thay token Microbig, Owner thấy ngay còn nơi nào giữ token cũ.
+
 ## 8. Chưa xác minh
 
+- `gd2-runner.mjs` trên `gw-01` khác bản trong `main`. Chưa rà phần khác nhau ngoài đoạn chọn model.
+- Tính năng Code Repro của bot đang bật hay tắt trên `gw-01`.
 - Trạng thái dịch vụ, unit thật và cấu hình đang dùng trên `gw-01`, gồm chế độ `propose` hay `decide` và các cổng của GĐ3.
 - Test Node của `listener/gd2-native` chưa chạy trong lượt này. Bộ test Python (4.973 test), kiểm chính sách và kiểm rule pack đã chạy tại `7c669d2`, đều đạt.
 - Con số 1.766 dòng ở mục 7.4 tính bằng phân tích import, nên cần rà lại trước khi xóa.
