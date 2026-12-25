@@ -85,6 +85,46 @@ class DecisionTests(unittest.TestCase):
         self.assertEqual(self.post(),401)
         self.assertEqual(list(self.inbox.iterdir()),[])
 
+    def test_one_password_counts_for_the_ticket_steps_of_this_session_only(self):
+        def ask(body, headers=None, cookie=None, path=None):
+            status, _, raw = self.http.request(path or self.detail+"/decision", method="POST", cookie=cookie or self.cookie,
+                                               body=body, headers=headers or self.headers)
+            return status, json.loads(raw or b"{}").get("error")
+        left = lambda cookie=None: json.loads(self.http.request("/api/agent-reports", cookie=cookie or self.cookie)[2])["confirm_seconds"]
+        silent = {key: value for key, value in self.choice.items() if key != "confirm_password"}
+        old = dict(silent, revision="0"*64)  # the password is looked at first, then the report: 409 means that it counted
+        again = (401, "reauth_required")
+        self.assertEqual((ask(silent), left()), (again, 0))
+        self.assertEqual(ask(dict(self.choice, confirm_password="wrong")), (401, "reauth_failed"))
+        self.assertEqual(ask(silent), again)
+        self.assertEqual(ask(dict(self.choice, revision="0"*64)), (409, "report_changed"))
+        self.assertEqual((ask(old), left()), ((409, "report_changed"), admin.CONFIRM_SECONDS))
+        # Not without the token of the page, not in another session, not from another address, not for the models.
+        self.assertEqual(ask(old, {"Origin": self.headers["Origin"], "X-CSRF-Token": "0"*64})[0], 403)
+        other = self.http.cookie()
+        token = json.loads(self.http.request("/api/agent-reports", cookie=other)[2])["csrf_token"]
+        self.assertEqual((ask(old, dict(self.headers, **{"X-CSRF-Token": token}), other), left(other)), (again, 0))
+        sessions, sid = self.http.server.sessions, self.cookie.partition("=")[2]
+        self.assertEqual(ask(dict(old, action="check", selected={}, catalog="0"*64), path="/api/agent-reports/models"), (400, "bad_request"))
+        # Using it does not make it longer.
+        self.http.now += admin.CONFIRM_SECONDS - 1
+        self.assertEqual((ask(old), left()), ((409, "report_changed"), 1))
+        self.http.now += 1
+        self.assertEqual((ask(silent), left()), (again, 0))
+        self.assertEqual(ask(dict(self.choice, revision="0"*64))[0], 409)
+        self.assertEqual((sessions.confirm_left(sid, "127.0.0.2"), ask(old)), (0, again))
+        # The Owner locks it again, and only the page of the Owner can.
+        self.assertEqual(ask(dict(self.choice, revision="0"*64))[0], 409)
+        end = "/api/agent-reports/confirm-end"
+        self.assertEqual(ask({}, dict(self.headers, Origin="http://example.test"), path=end)[0], 403)
+        self.assertEqual(ask(old)[0], 409)
+        self.assertEqual((ask({}, path=end), ask(silent)), ((204, None), again))
+        self.assertEqual(list(self.inbox.iterdir()), [])
+        self.assertEqual(ask(dict(self.choice, revision="0"*64))[0], 409)
+        self.assertEqual(ask(silent), (202, None))
+        sessions.logout(sid)
+        self.assertEqual(sessions.confirmed, {})
+
     def test_dual_approval_and_decline_are_exclusive(self):
         with ThreadPoolExecutor(2) as pool:
             responses = list(pool.map(self.post,[self.choice,dict(self.choice,action="reject")]))

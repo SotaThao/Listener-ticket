@@ -102,6 +102,25 @@ class AdminApi(unittest.TestCase):
         self.assertEqual(status, 429, result)
         self.assertEqual(commands(), before)
 
+    def test_switches_ask_for_the_password_every_time_and_a_ticket_does_not(self):
+        self.env.new_ticket(101)
+        headers = self.session()
+        def silent(*what):
+            return self.post(self.env.body(*what), headers)
+        stop = ("stop_ticket", 101)
+        self.assertEqual(silent(*stop), (401, {"error": "reauth_required"}))
+        switch = ("set_policy", None, dict(key="auto_send", value=True))
+        self.assertEqual(silent(*switch), (400, {"error": "bad_request"}))
+        # The password of a switch is for that switch.
+        self.assertEqual(self.post(dict(self.env.body(*switch), confirm_password=PASSWORD), headers)[0], 202)
+        self.assertEqual(silent(*stop), (401, {"error": "reauth_required"}))
+        self.env.cycle()
+        self.assertEqual(self.post(dict(self.env.body(*stop), confirm_password=PASSWORD), headers)[0], 202)
+        self.assertEqual(silent("emergency_stop")[0], 202)
+        self.env.cycle()
+        for bad in (switch, ("resume",), ("set_policy", 101, switch[2])):
+            self.assertEqual(silent(*bad)[0], 400, bad)
+
     def test_accepted_command_records_the_session_actor(self):
         headers = self.session()
         status, result = self.post(self.body(), headers)

@@ -21,6 +21,7 @@ import warnings
 from collections import deque
 from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
+from functools import partial
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
@@ -59,6 +60,7 @@ GD2_PROGRESS_DIR = Path(os.environ.get("GD2_PROGRESS_DIR", "/var/lib/tg-gd2/prog
 COST_RECENT_LIMIT = 100
 COST_RECENT_MAX = 300
 SECRET_BODY_SECONDS = 5
+CONFIRM_SECONDS = 1800
 SECRET_PREFIX = "/api/secrets/"
 CODEX_AUTH = CODEX_NAME
 SECRET_ERRORS = {
@@ -200,6 +202,7 @@ class _Sessions:
         self.lifetime = lifetime
         self.clock = clock
         self.sessions = {}
+        self.confirmed = {}
         self.failures = {}
         self.recent_failures = deque(maxlen=GLOBAL_FAILURE_LIMIT)
         self.lock = threading.Lock()
@@ -213,6 +216,7 @@ class _Sessions:
             with self.lock:
                 now = self.clock()
                 self.sessions = {sid: entry for sid, entry in self.sessions.items() if entry[0] > now}
+                self.confirmed = {sid: entry for sid, entry in self.confirmed.items() if sid in self.sessions}
                 sid = secrets.token_hex(32)
                 self.sessions[sid] = (now + self.lifetime, secrets.token_hex(32),
                                       "admin-ui." + secrets.token_hex(6))
@@ -221,6 +225,32 @@ class _Sessions:
     def reauthenticate(self, password, source):
         with self.login_lock:
             return self._verify_password(password, source)
+
+    def confirm(self, sid, password, source):
+        """For the steps of a ticket. The right password counts CONFIRM_SECONDS for this session and address, from when
+        it was typed; None asks whether one still does. Keys, accounts, models and switches use reauthenticate."""
+        if password is None:
+            return self.confirm_left(sid, source) > 0, 0
+        correct, retry = self.reauthenticate(password, source)
+        if correct:
+            with self.lock:
+                if sid in self.sessions:
+                    self.confirmed[sid] = (self.clock() + CONFIRM_SECONDS, source)
+        return correct, retry
+
+    def confirm_left(self, sid, source):
+        with self.lock:
+            until, address = self.confirmed.get(sid, (0, None))
+            left = until - self.clock()
+            # More than the whole time means that the clock was set back.
+            if sid in self.sessions and address == source and 0 < left <= CONFIRM_SECONDS:
+                return math.ceil(left)
+            self.confirmed.pop(sid, None)
+            return 0
+
+    def confirm_end(self, sid):
+        with self.lock:
+            self.confirmed.pop(sid, None)
 
     def _verify_password(self, password, source):
         """Caller holds login_lock for the shared counter and serialized scrypt."""
@@ -257,6 +287,7 @@ class _Sessions:
             expiry, csrf, actor = entry
             if expiry <= self.clock():
                 del self.sessions[sid]
+                self.confirmed.pop(sid, None)
                 return None
             return csrf, actor
 
@@ -266,6 +297,7 @@ class _Sessions:
     def logout(self, sid):
         with self.lock:
             self.sessions.pop(sid, None)
+            self.confirmed.pop(sid, None)
 
 
 @contextmanager
@@ -2343,6 +2375,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._agent_decision(int(match[1]))
         elif self.path == "/api/agent-reports/order":
             self._agent_order()
+        elif self.path == "/api/agent-reports/confirm-end":
+            self._confirm_end()
         elif self.path == "/api/agent-reports/models":
             self._agent_decision(None)
         elif self.path == "/api/agent-reports/vendors":
@@ -2385,7 +2419,7 @@ class _Handler(BaseHTTPRequestHandler):
                 args = self._read_secret_body(16384)
                 if args is None:
                     return
-                fields = {"revision", "action", "confirm_password"}
+                fields = {"revision", "action"}
                 if number is None:
                     fields.update(("selected", "catalog"))
                 # Sent only by a page that told the Owner this approval also covers the pull request and the reply.
@@ -2394,16 +2428,15 @@ class _Handler(BaseHTTPRequestHandler):
                 if (note is not None) != (args.get("action") == "answer") or note is not None and (
                         not isinstance(note, str) or not 0 < len(note.strip()) <= 2000):
                     raise ValueError()
+                password = args.pop("confirm_password", None)
                 if args.keys() != fields or type(deliver) is not bool or deliver and args["action"] != "approve":
                     raise ValueError()
                 action, revision = args["action"], args["revision"]
-                password = args.pop("confirm_password")
                 actions = ("check", "save", "restore") if number is None else ("approve", "reject", "refresh", "answer")
                 if (action not in actions or not isinstance(revision, str)
-                        or not _REPORT_ID.fullmatch(revision) or not isinstance(password, str)
-                        or not 0 < len(password.encode()) <= MAX_CONFIRM_BYTES):
+                        or not _REPORT_ID.fullmatch(revision)):
                     raise ValueError()
-                correct, retry = self.server.sessions.reauthenticate(password.encode(), self.client_address[0])
+                correct, retry, problem = self._confirmed(sid, password, number is not None)
                 del password
             except (secret_ipc.RemoteError, ValueError, TypeError):
                 self._json(400, {"error": "bad_request"})
@@ -2413,7 +2446,7 @@ class _Handler(BaseHTTPRequestHandler):
             elif retry:
                 self._json(429, {"error": "locked", "retry_after": retry}, retry_after=retry)
             elif not correct:
-                self._json(401, {"error": "reauth_failed"})
+                self._json(401, {"error": problem})
             elif number is None:
                 try:
                     if not _models_enabled(_REPORTS):
@@ -2443,6 +2476,24 @@ class _Handler(BaseHTTPRequestHandler):
                     self._json(202, result)
         finally:
             self.server.project_posts.release()
+
+    def _confirmed(self, sid, password, ticket):
+        """(correct, retry, error). A step of one ticket may leave the password out while an earlier one still counts."""
+        if password is None and ticket:
+            return *self.server.sessions.confirm(sid, None, self.client_address[0]), "reauth_required"
+        if not isinstance(password, str) or not 0 < len(password.encode()) <= MAX_CONFIRM_BYTES:
+            raise ValueError()
+        # Whatever it was typed for: only ticket steps make use of it, and only they start the time.
+        check = partial(self.server.sessions.confirm, sid) if ticket else self.server.sessions.reauthenticate
+        return *check(password.encode(), self.client_address[0]), "reauth_failed"
+
+    def _confirm_end(self):
+        """The Owner leaves the desk: the next step asks for the password again."""
+        self.close_connection = True
+        sid, _ = self._change_allowed()
+        if sid is not None:
+            self.server.sessions.confirm_end(sid)
+            self._respond(204)
 
     def _agent_order(self):
         """Moving a waiting ticket up or down starts, approves and sends nothing, and can be undone: the session is enough."""
@@ -2534,12 +2585,12 @@ class _Handler(BaseHTTPRequestHandler):
                 args = self._read_secret_body(8192)
                 if args is None:
                     return
-                if args.keys() != {"action", "ticket", "revision", "payload", "confirm_password"}:
+                password = args.pop("confirm_password", None)
+                if args.keys() != {"action", "ticket", "revision", "payload"}:
                     raise ValueError()
-                password = args.pop("confirm_password")
-                if not isinstance(password, str) or not 0 < len(password.encode()) <= MAX_CONFIRM_BYTES:
-                    raise ValueError()
-                correct, retry = self.server.sessions.reauthenticate(password.encode(), self.client_address[0])
+                # Switches and resuming reach every ticket, so they always ask. Stopping only takes rights away.
+                correct, retry, problem = self._confirmed(
+                    sid, password, type(args["ticket"]) is int or args["action"] == "emergency_stop")
                 del password
             except (secret_ipc.RemoteError, ValueError, TypeError):
                 self._json(400, {"error": "bad_request"})
@@ -2549,7 +2600,7 @@ class _Handler(BaseHTTPRequestHandler):
             elif retry:
                 self._json(429, {"error": "locked", "retry_after": retry}, retry_after=retry)
             elif not correct:
-                self._json(401, {"error": "reauth_failed"})
+                self._json(401, {"error": problem})
             elif self.server.delivery is None:
                 self._json(409, {"error": "disabled"})
             else:
@@ -2966,6 +3017,8 @@ class _Handler(BaseHTTPRequestHandler):
                         self._json(401, {"error": "unauthorized"})
                         return
                     result["csrf_token"] = context[0]
+                    if "order" in result:
+                        result["confirm_seconds"] = self.server.sessions.confirm_left(self._sid(), self.client_address[0])
                 self._json(200, result)
             return
         if path == "/api/me":

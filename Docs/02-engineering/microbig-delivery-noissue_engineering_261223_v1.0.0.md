@@ -15,8 +15,8 @@ owner: AlexChu
 - **Branch Name**: `feature/noissue_microbig-delivery`
 - **File Naming Convention**: `microbig-delivery-noissue_<type>_<yymmdd>_v<major>.<month>.<day>.md`
 - **Created Date**: 2026-12-23 17:43
-- **Last Updated**: 2026-12-25 21:00 (giờ Việt Nam)
-- **Current Version**: v1.0.27
+- **Last Updated**: 2026-12-25 22:30 (giờ Việt Nam)
+- **Current Version**: v1.0.28
 - **Author**: Claude Code (executor, harness AlexChu)
 - **Status**: Owner AlexChu duyệt bộ P0, TG-35, khung câu và mặc định giữ đối soát lúc 18:11 ngày 23/12/2026 (giờ Việt Nam). Mã đã viết theo tài liệu, chờ kiểm độc lập P6.3; đã cài trên máy chủ ngày 24/12/2026, cổng ghi GitHub mở từ 24/12/2026 12:57, cổng merge đóng
 - **Mã nền**: `0a379aa3349ae90808e45d4f8d35c3171759a012`
@@ -831,17 +831,20 @@ OpenCode tự thử lại không giới hạn, nên runner dừng nó ở lần 
 | `GET /api/agent-reports/{n}/before.png`, `after.png`, `live.png` | Ảnh PNG | Tên việc lấy từ báo cáo và phải đúng số ticket |
 | `POST /api/agent-reports/{n}/decision` (đang có) | Thêm `delivery: bool` trong kết quả khi yêu cầu có `delivery` | Khóa tùy chọn `delivery: true` chỉ đi với `approve`, chỉ trang đã nêu phạm vi GĐ3 mới gửi. Không có khóa: như trước |
 | `GET /api/agent-reports` (đang có) | Thêm `order`, `csrf_token` khi Admin ghi được `decisions/`; thêm `line: {stage, running}` cho ticket mà GĐ2 hoặc GĐ3 đang có việc | `stage`: `gd2`, `gd3`. `running` lấy từ tiến trình GĐ2 hoặc tệp `.started` của GĐ3 |
+| `POST /api/agent-reports/confirm-end` | `204` | Kết thúc ngay thời gian dùng lại mật khẩu của phiên này. Kiểm phiên, Origin, CSRF; không có body |
 | `POST /api/agent-reports/order` | `{order}` | Body đúng `order` và `seen` (thứ tự trang đang thấy), mỗi danh sách tối đa 100 số khác nhau, ticket phải có báo cáo. Kiểm phiên, Origin, CSRF; **không cần mật khẩu** vì không cấp quyền, không khởi chạy và hoàn tác được. `409 order_changed` khi `seen` không còn đúng |
 | `GET /api/agent-reports/vendors` | `{configured, vendors, providers, job, csrf_token}` | `configured:false` khi chưa cài phần kết nối. `job` là lượt đang chạy hoặc vừa xong; trang hỏi lại 1,5 giây một lần khi lượt còn chạy |
 | `POST /api/agent-reports/vendors` | `202` và cùng nội dung | `action`: `connect` (`vendor`, `way`, `key`) và `remove` (`vendor`) cần `confirm_password`; `answer` (`job`, `turn`, `text`) và `cancel` (`job`) chỉ có tác dụng với lượt đang chạy nên không cần. Phiên, Origin và CSRF kiểm như mọi lệnh. Lỗi riêng: `400 bad_format`, `409 busy`, `job_expired`, `job_not_found`, `503 helper_unavailable` |
 | `POST /api/delivery/commands` | `202 {accepted, command_id, revocation, inflight}` (`revocation`: `confirmed`, `pending`, hoặc `null` với lệnh cấp quyền) | Body tối đa 8192 byte |
 
-Body POST đúng 5 trường: `action`, `ticket` (số hoặc `null`), `revision`, `payload`, `confirm_password`. Kiểm theo thứ tự như `_agent_decision`: phiên, Origin, CSRF, semaphore `delivery_posts` (2), đọc body, xác thực lại (dùng chung bộ đếm khóa tạm), phiên còn hiệu lực, cờ, độ mới của view, `revision`, `action` có trong `actions[]`, schema `payload`. Sau đó mới thu hồi (mục 5.3) và ghi lệnh.
+**Xác nhận dùng lại.** `_Sessions.confirm` giữ trong RAM, theo phiên và địa chỉ IP, giờ hết hạn = lúc nhập đúng + `CONFIRM_SECONDS` (1800). Dùng không làm kéo dài. Không có token mới ở trình duyệt: cookie phiên `HttpOnly`, Origin và `X-CSRF-Token` vẫn kiểm ở từng lệnh. Chỉ hai nơi dùng: `/decision` của một ticket và `/api/delivery/commands` có `ticket` là số hoặc là `emergency_stop`; ở đó được bỏ `confirm_password`. `set_policy`, `resume`, model, key, tài khoản, hãng AI, dự án gọi `reauthenticate`: thiếu mật khẩu là `400`, nhập đúng không mở thời gian này. Mất khi hết giờ, đăng xuất, hết phiên, khởi động lại Admin, hoặc yêu cầu tới từ IP khác. `GET /api/agent-reports` trả `confirm_seconds` (số giây còn lại) để trang biết khi nào hiện ô mật khẩu; máy chủ vẫn là nơi quyết định.
+
+Body POST đúng 4 trường: `action`, `ticket` (số hoặc `null`), `revision`, `payload`, cùng `confirm_password` khi cần. Kiểm theo thứ tự như `_agent_decision`: phiên, Origin, CSRF, semaphore `delivery_posts` (2), đọc body, xác thực lại (dùng chung bộ đếm khóa tạm), phiên còn hiệu lực, cờ, độ mới của view, `revision`, `action` có trong `actions[]`, schema `payload`. Sau đó mới thu hồi (mục 5.3) và ghi lệnh.
 
 | HTTP | `error` | Khi |
 |---|---|---|
 | 400 | `bad_request` | Thiếu, thừa trường hoặc sai kiểu |
-| 401 | `unauthorized`, `reauth_failed` | Hết phiên; sai mật khẩu |
+| 401 | `unauthorized`, `reauth_failed`, `reauth_required` | Hết phiên; sai mật khẩu; không gửi mật khẩu và không còn lần xác nhận nào có hiệu lực |
 | 403 | `csrf` | Origin hoặc token sai |
 | 404 | `not_found` | Ticket không có, hoặc view thuộc CSDL đã mất |
 | 409 | `revision_changed`, `not_allowed`, `disabled`, `stopped`, `stale`, `gate_closed` | Đối tượng đổi, lệnh không hợp trạng thái, GĐ3 tắt, đang dừng, heartbeat quá 180 giây, cổng phát hành đóng |
@@ -1068,6 +1071,7 @@ Các điểm dưới đây làm rõ hoặc khác bản thiết kế đã duyệt
 
 | Version | Date | Time (HH:mm) | Author | Description | Reviewed By | Status |
 |---|---|---|---|---|---|---|
+| v1.0.28 | 2026-12-25 | 22:30 | Claude Code | Mục 7: xác nhận dùng lại 30 phút cho các bước của ticket (`_Sessions.confirm`, `confirm_seconds`, `POST /api/agent-reports/confirm-end`, lỗi `reauth_required`). | @AlexChu (“cần phải có token time để quản lý phiên”) | Review |
 | v1.0.27 | 2026-12-25 | 21:00 | Claude Code | Mục 6.10 và 7: Owner xếp thứ tự Agent nhận việc của Microbig (`queue-order.json`, `POST /api/agent-reports/order`). | @AlexChu (“triển khai kéo thả”) | Review |
 | v1.0.26 | 2026-12-25 | 17:50 | Claude Code | Tài khoản Codex và các hãng khác nằm chung một danh sách ở trang AI & Provider; đổi tên trong mục Kết nối trên Admin. Mục 6.10: mức đã dùng của tài khoản Codex (`codex_quota.py`, `tg-codex-quota`) và của các hãng khác (`vendor_quota.py`, `tg-vendor-quota`). | @AlexChu (“gom phần tài khoản CODEX vào AI & Provider”, “tham khảo bố cục của Orca”, “bổ sung thêm phần theo dõi Quota”, “các provider khác cũng cập nhật quota”, “đã có nút cập nhật thủ công chưa?”) | Review |
 | v1.0.25 | 2026-12-25 | 17:10 | Claude Code | Mục 6.10: kho model chung cho mọi ô, vendor làm model chính hoặc dự phòng cho GĐ1, GĐ2 Nexora và Code Repro; DeepSeek bằng khóa của bot (`bot`, `bot-key`, `microbig-bot-key.path`); tùy chọn `--pass`, `--see` của hộp cát; bước cài cho Nexora. | @AlexChu (“không setup đc vendor đã connect”, “cần thống nhất kho chung của AI & Provider”) | Review |

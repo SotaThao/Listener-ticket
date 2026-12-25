@@ -191,6 +191,7 @@
       </div>
       <div class="delivery-phase">
         <span id="delivery-phase" class="delivery-tag" role="status"></span>
+        <button type="button" class="action-btn" id="confirm-lock" hidden></button>
         <button type="button" class="action-btn delivery-stop delivery-danger" id="delivery-stop">Dừng khẩn cấp</button>
       </div>
     </div>
@@ -769,8 +770,13 @@
     <form id="delivery-confirm-form" method="dialog" autocomplete="off">
       <h2 id="delivery-confirm-title" tabindex="-1"></h2>
       <div id="delivery-confirm-body"></div>
-      <label for="delivery-confirm-password">Mật khẩu Admin</label>
-      <input id="delivery-confirm-password" class="field" type="password" autocomplete="current-password" maxlength="1024" required>
+      <div id="delivery-confirm-ask" class="delivery-field">
+        <label for="delivery-confirm-password">Mật khẩu Admin</label>
+        <input id="delivery-confirm-password" class="field" type="password" autocomplete="current-password" maxlength="1024"
+               aria-describedby="delivery-confirm-hint" required>
+        <p id="delivery-confirm-hint" class="agent-note"></p>
+      </div>
+      <p id="delivery-confirm-kept" class="agent-note confirm-kept" hidden></p>
       <p id="delivery-confirm-error" class="delivery-error" role="alert" hidden></p>
       <div class="delivery-actions">
         <button type="button" class="action-btn" id="delivery-cancel">Hủy</button>

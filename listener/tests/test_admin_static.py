@@ -6,6 +6,8 @@ import unittest
 from html.parser import HTMLParser
 from pathlib import Path
 
+from tg_triage import admin
+
 
 STATIC_DIR = Path(__file__).resolve().parents[1] / "src" / "tg_triage" / "admin_static"
 
@@ -400,6 +402,98 @@ DRAG_FLOW = r"""
     await until(() => location.hash === "#agent-reports/69", "opens");
     document.title = "DRAG_PASS";
   } catch (error) { document.title = "DRAG_FAIL " + error.message; }
+})();
+"""
+# One password carries the steps of many tickets for a while; the switches ask every time.
+CONFIRM_HTTP = r"""
+Object.assign(reports.find(item => item.number === 64), { answerable: false });
+reports.push(gd1(73, "Sửa giờ mở cửa", "awaiting-approval", 2, { plan: { ...report.plan, questions: [] }, actions: ["approve", "reject"], csrf_token: "b".repeat(64) }));
+let left = 0; const asks = [], keptFetch = window.fetch;
+window.fetch = async (path, options = {}) => {
+  const reply = (status, data) => new Response(status === 204 ? null : JSON.stringify(data), { status });
+  if (path === "/api/agent-reports/confirm-end") { left = 0; return reply(204); }
+  if (options.method === "POST" && /\/(decision|commands)$/.test(path)) {
+    const body = JSON.parse(options.body), number = Number(/(\d+)\/decision/.exec(path)?.[1]);
+    asks.push([number || body.ticket, body.action, body.confirm_password]);
+    if ("confirm_password" in body) {
+      if (body.confirm_password !== "right") return reply(401, { error: "reauth_failed" });
+      left = 1800;
+    } else if (!left) return reply(401, { error: "reauth_required" });
+    if (number) Object.assign(reports.find(item => item.number === number), { state: body.action === "approve" ? "queued" : "refreshing", actions: [], answerable: false });
+    return reply(202, { accepted: true, revocation: null, inflight: [] });
+  }
+  const response = await keptFetch(path, options);
+  return path === "/api/agent-reports" ? reply(200, { ...await response.json(), confirm_seconds: left }) : response;
+};
+"""
+CONFIRM_FLOW = r"""
+(async () => {
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const until = async (check, what) => {
+    for (let i = 0; i < 160; i++) { const value = check(); if (value) return value; await sleep(25); }
+    throw new Error("timeout " + (typeof what === "function" ? what() : what));
+  };
+  const expect = (value, what) => { if (!value) throw new Error(what); };
+  const $ = id => document.getElementById(id), seen = node => Boolean(node?.getClientRects().length);
+  const dialog = $("delivery-confirm"), field = $("delivery-confirm-password"), lock = $("confirm-lock"), told = () => JSON.stringify(asks);
+  const byText = text => [...document.querySelectorAll("#agent-dashboard button")].find(b => b.textContent === text && seen(b));
+  const go = hash => { location.hash = hash; dispatchEvent(new HashChangeEvent("hashchange")); };
+  const menu = (number, text) => {
+    const button = document.querySelector(`[data-key="more-${number}"]`); button.click();
+    [...button.nextElementSibling.children].find(b => b.textContent === text).click();
+  };
+  const ok = async password => { if (password) field.value = password; $("delivery-ok").click(); await sleep(150); if (!dialog.open) dialog.dispatchEvent(new Event("close")); };
+  const cancel = () => { $("delivery-cancel").click(); dialog.dispatchEvent(new Event("close")); };
+  addEventListener("close", event => { if (event.isTrusted) event.stopImmediatePropagation(); }, true);
+  try {
+    go("#agent-reports");
+    await until(() => document.querySelector('[data-key="more-64"]'), "board");
+    expect(!seen(lock), "nothing to lock yet");
+    menu(64, "Duyệt, cho Agent sửa"); await until(() => dialog.open, "first dialog");
+    expect(seen(field) && dialog.textContent.includes("Nhập một lần, dùng cho mọi ticket trong 30 phút."), dialog.textContent);
+    await ok(); expect(dialog.open && !asks.length, "a password is needed");
+    await ok("right");
+    await until(() => !dialog.open && seen(lock), () => "approved " + told());
+    expect(/^Khóa duyệt · \d\d:\d\d$/.test(lock.textContent), lock.textContent);
+    expect(document.documentElement.scrollWidth <= innerWidth && (innerWidth >= 768 || lock.getBoundingClientRect().height >= 43.5), "the button fits");
+    // Another ticket, another stage: still a dialog, no password.
+    menu(72, "Merge vào main"); await until(() => dialog.open, "merge dialog");
+    expect(!seen(field) && /Không cần nhập lại mật khẩu đến \d\d:\d\d\./.test($("delivery-confirm-kept").textContent) && document.activeElement !== $("delivery-ok"), "kept " + dialog.textContent);
+    expect(asks.length === 1, "opening it sends nothing");
+    await ok(); await until(() => !dialog.open, () => "merged " + told());
+    // On the page of a ticket the decision opens the same dialog, never at one press.
+    go("#agent-reports/73");
+    (await until(() => byText("Duyệt và thực thi"), "ticket 73")).click();
+    await until(() => dialog.open, "dialog on the ticket");
+    expect(!seen($("agent-confirm")) && seen($("agent-confirm-kept")) && asks.length === 2 && $("delivery-confirm-title").textContent === "Duyệt đề xuất · #73", told());
+    await ok(); await until(() => !byText("Duyệt và thực thi") && $("delivery-card").textContent.includes("Đã duyệt #73"), () => "said so " + $("delivery-card").textContent);
+    go("#agent-reports/47");
+    await until(() => $("agent-answer"), "ticket 47");
+    byText("Duyệt mẫu cho cả 27 sản phẩm").click(); byText("Gửi cho GĐ2").click();
+    await until(() => !$("agent-answer"), () => "answered " + told());
+    expect(told() === '[[64,"approve","right"],[72,"merge",null],[73,"approve",null],[47,"answer",null]]', told());
+    // A switch reaches every ticket.
+    if (innerWidth < 768) { $("delivery-area").value = "config"; $("delivery-area").dispatchEvent(new Event("change", { bubbles: true })); }
+    else $("delivery-tab-config").click();
+    (await until(() => document.querySelector('[data-key^="switch-"]:not(:disabled)'), "switches")).click();
+    await until(() => dialog.open, "switch dialog");
+    expect(seen(field) && dialog.textContent.includes("luôn hỏi mật khẩu"), "a switch asks " + dialog.textContent);
+    cancel();
+    // The time ran out on the server: the same dialog asks, nothing is lost.
+    if (innerWidth < 768) { $("delivery-area").value = "overview"; $("delivery-area").dispatchEvent(new Event("change", { bubbles: true })); } else $("delivery-tab-overview").click();
+    await until(() => document.querySelector('[data-key="more-73"], [data-key="card-73"]') && seen(lock), "board again");
+    $("delivery-stop").click(); await until(() => dialog.open, "stop dialog");
+    expect(!seen(field), "stopping is quick");
+    left = 0; await ok();
+    expect(dialog.open && seen(field) && document.activeElement === field && dialog.textContent.includes("Đã hết thời gian dùng lại mật khẩu"), "asks again " + dialog.textContent);
+    await ok("right"); await until(() => !dialog.open && seen(lock), () => "stopped " + told());
+    // Leaving the desk.
+    lock.click(); await until(() => !seen(lock), "locked");
+    expect($("delivery-view").textContent.includes("Đã khóa. Lần duyệt sau sẽ hỏi mật khẩu."), "said it is locked");
+    $("delivery-stop").click(); await until(() => dialog.open, "stop dialog again");
+    expect(seen(field) && !field.value, "asks after the lock");
+    document.title = "CONFIRM_PASS";
+  } catch (error) { document.title = "CONFIRM_FAIL " + error.message; }
 })();
 """
 # The list of batches: what was said, what came of it, by day, with search and filters.
@@ -1041,6 +1135,16 @@ class AdminStaticTests(unittest.TestCase):
         for viewport in (390, 1024, 1440):
             with self.subTest(viewport=viewport):
                 self.assertEqual(self.headless_title(viewport, ANSWER_HTTP + BOARD_HTTP + DRAG_HTTP, DRAG_FLOW, "batches"), "DRAG_PASS")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
+                         "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
+    def test_one_password_carries_the_steps_of_many_tickets_in_browser(self):
+        for viewport in (390, 1440):
+            with self.subTest(viewport=viewport):
+                self.assertEqual(self.headless_title(viewport, ANSWER_HTTP + BOARD_HTTP + DRAG_HTTP + CONFIRM_HTTP, CONFIRM_FLOW, "batches"), "CONFIRM_PASS")
+
+    def test_the_page_names_the_time_the_server_keeps(self):
+        self.assertIn(f"trong {admin.CONFIRM_SECONDS // 60} phút.", self.read("app.js"))
 
     @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
                          "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")

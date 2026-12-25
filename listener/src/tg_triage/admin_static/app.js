@@ -2557,7 +2557,7 @@
       if (secretPost) {
         const rejected = await response.clone().json().catch(() => null);
         if (current !== session) return null;
-        if (rejected?.error === "reauth_failed") return response;
+        if (["reauth_failed", "reauth_required"].includes(rejected?.error)) return response;
       }
       showLogin(active ? "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại." : "");
       return null;
@@ -6658,8 +6658,13 @@
       answer = field.answer;
       block.append(...field.nodes);
     }
-    const label = element("label", "", "Mật khẩu Admin");
+    const ask = element("div", "delivery-field"), label = element("label", "", "Mật khẩu Admin");
+    const hint = element("p", "agent-note"), kept = element("p", "agent-note confirm-kept");
     const password = element("input");
+    ask.id = "agent-confirm-ask";
+    hint.id = "agent-confirm-hint";
+    kept.id = "agent-confirm-kept";
+    password.setAttribute("aria-describedby", hint.id);
     password.id = "agent-confirm";
     password.type = "password";
     password.autocomplete = "current-password";
@@ -6670,7 +6675,8 @@
     const status = element("p", "agent-note");
     status.setAttribute("role", "status");
     status.hidden = true;
-    block.append(label, password, controls, status);
+    ask.append(label, password, hint);
+    block.append(ask, kept, controls, status);
     let pending = false;
     const buttons = [];
     for (const action of actions) {
@@ -6690,8 +6696,12 @@
           answer.focus();
           return;
         }
-        if (!password.reportValidity()) return;
+        // Without a password to type, a decision still takes a second, deliberate step.
+        if (password.disabled && action !== "answer") return openDeliveryDialog(decisionSpec(action, item));
+        if (!password.disabled && !password.reportValidity()) return;
+        const typed = password.disabled ? undefined : password.value;
         pending = true;
+        password.dataset.sending = "1";
         buttons.forEach(b => { b.disabled = true; });
         password.disabled = true;
         status.className = "agent-note";
@@ -6699,7 +6709,7 @@
         try {
           const response = request("/api/agent-reports/" + item.number + "/decision", {
             method: "POST", headers: { "Content-Type": "application/json", "X-CSRF-Token": item.csrf_token },
-            body: JSON.stringify({ action, revision: item.revision, confirm_password: password.value,
+            body: JSON.stringify({ action, revision: item.revision, confirm_password: typed,
               ...(action === "answer" ? { note } : {}), ...(carries && action === "approve" ? { delivery: true } : {}) })
           });
           password.value = "";
@@ -6716,8 +6726,9 @@
             return;
           }
           const problem = reply;
+          if (problem.error === "reauth_required") confirmUntil = 0;
           const errors = {
-            reauth_failed: "Mật khẩu Admin không đúng. Vui lòng nhập lại.",
+            reauth_failed: "Mật khẩu Admin không đúng. Vui lòng nhập lại.", reauth_required: confirmAgain,
             locked: "Tạm khóa xác nhận. Vui lòng thử lại sau " + (problem.retry_after || 60) + " giây.",
             csrf: "Phiên đã thay đổi. Vui lòng tải lại trang.",
             busy: "Admin đang bận. Vui lòng thử lại."
@@ -6731,6 +6742,8 @@
           pending = false;
           password.value = "";
           password.disabled = false;
+          delete password.dataset.sending;
+          paintConfirm();
           buttons.forEach(b => { b.disabled = false; });
           if (block.isConnected && status.className === "agent-error") password.focus();
         }
@@ -6800,6 +6813,56 @@
   let agentFromBoard = false;
   let agentOrder = null; // the tickets the Owner moved up; null while the order cannot be changed
   let agentToken = "";
+
+  // --- One password for the steps of many tickets. The server keeps the time; the page only knows when to ask again. ---
+  let confirmUntil = 0;
+  let confirmTimer;
+  const confirmKept = () => Date.now() < confirmUntil;
+  const confirmAgain = "Đã hết thời gian dùng lại mật khẩu. Nhập mật khẩu để tiếp tục.";
+
+  function setConfirm(seconds) {
+    // A few seconds early: the page asks before the server has to refuse.
+    const until = seconds > 5 ? Date.now() + (seconds - 5) * 1000 : 0;
+    if (!until || Math.abs(until - confirmUntil) > 3000) confirmUntil = until;
+    clearTimeout(confirmTimer);
+    if (confirmUntil) confirmTimer = setTimeout(() => setConfirm(0), confirmUntil - Date.now());
+    paintConfirm();
+  }
+
+  /** The password field, or the words that it is not needed. A half-typed password is never taken away. */
+  function paintAsk(id, reusable) {
+    const ask = $(id + "-ask"), input = ask?.querySelector("input");
+    if (!input || input.dataset.sending) return;
+    const kept = reusable && confirmKept() && !input.value;
+    ask.hidden = input.disabled = kept;
+    setText($(id + "-hint"), reusable ? "Nhập một lần, dùng cho mọi ticket trong 30 phút." : "Bước này ảnh hưởng mọi ticket nên luôn hỏi mật khẩu.");
+    $(id + "-kept").hidden = !kept;
+    setText($(id + "-kept"), "Không cần nhập lại mật khẩu đến " + clockFormat.format(confirmUntil) + ".");
+  }
+
+  function paintConfirm() {
+    const lock = $("confirm-lock"), clock = clockFormat.format(confirmUntil);
+    if (!confirmKept() && document.activeElement === lock) $("delivery-stop").focus({ preventScroll: true });
+    lock.hidden = !confirmKept();
+    setText(lock, "Khóa duyệt · " + clock);
+    lock.title = "Không hỏi lại mật khẩu đến " + clock + ". Bấm để khóa ngay.";
+    paintAsk("delivery-confirm", !deliverySpec || deliverySpec.ticket !== null || deliverySpec.action === "emergency_stop");
+    paintAsk("agent-confirm", true);
+  }
+
+  $("confirm-lock").addEventListener("click", async () => {
+    let done = false;
+    try {
+      const response = await request("/api/agent-reports/confirm-end", { method: "POST", headers: { "X-CSRF-Token": agentToken } });
+      if (!response) return;
+      done = response.ok;
+    } catch { /* told below */ }
+    if (done) setConfirm(0);
+    deliveryToast = done ? "Đã khóa. Lần duyệt sau sẽ hỏi mật khẩu." : "Chưa khóa được. Hãy thử lại hoặc đăng xuất.";
+    boardUndo = null;
+    renderDelivery();
+    void refreshAgentReports();
+  });
 
   function stopAgentReports() {
     agentWanted = null;
@@ -7037,6 +7100,7 @@
     agentBody.replaceChildren(top, element("p", "agent-note", meta.filter(Boolean).join(" · ")), flow,
       showProgress(agentProgress, item.number, item.progress), content);
     agentDetailKey = key;
+    paintConfirm();
   }
 
   async function refreshAgentReports() {
@@ -7049,8 +7113,9 @@
     try {
       const result = await request("/api/agent-reports");
       if (!result?.ok) throw new Error();
-      const { items, configured, chat_id: chat = null, order = null, csrf_token: token = "" } = await result.json();
+      const { items, configured, chat_id: chat = null, order = null, csrf_token: token = "", confirm_seconds: kept = 0 } = await result.json();
       if (!fresh()) return;
+      setConfirm(kept);
       if (!boardSaving) agentOrder = order; // a reading that began before the change would bring the old one
       agentToken = token;
       agentChat = chat;
@@ -7122,7 +7187,7 @@
 
   // --- GĐ3 Microbig -------------------------------------------------------------
   // The server decides what is allowed; this block shows it, locks what cannot be
-  // used right now and asks for the Admin password before every command.
+  // used right now and confirms every command, with the Admin password unless it was typed a short while ago.
   const deliveryBar = $("delivery-bar");
   const deliveryNotice = $("delivery-notice");
   const deliveryView = $("delivery-view");
@@ -8616,12 +8681,12 @@
       : [deliveryToastNode(), detailHead(ticket), element("p", "agent-note", modeText(ticket)), ...stepNodes(ticket),
         nextCard(ticket, deliveryArea), followed(ticket) ? showProgress(deliveryProgress, ticket.number, true) : null,
         ...(deliveryArea === "pr" ? prArea(ticket) : replyArea(ticket)), ticketHistory(ticket)]);
-    deliveryCard.hidden = !(deliveryArea === "ticket" && ticket);
-    redraw(deliveryCard, deliveryCard.hidden ? []
-      : [detailHead(ticket), element("p", "agent-note", modeText(ticket)), ...stepNodes(ticket), nextCard(ticket, "ticket")]);
+    deliveryCard.hidden = !(deliveryArea === "ticket" && (ticket || deliveryToast));
+    redraw(deliveryCard, deliveryCard.hidden ? [] : !ticket ? [deliveryToastNode()]
+      : [deliveryToastNode(), detailHead(ticket), element("p", "agent-note", modeText(ticket)), ...stepNodes(ticket), nextCard(ticket, "ticket")]);
     if (deliveryFocus) {
       const host = detailed ? deliveryDetail : deliveryArea !== "ticket" ? deliveryView
-        : deliveryCard.hidden ? agentBody : deliveryCard;
+        : deliveryCard.hidden || !ticket ? agentBody : deliveryCard;
       const title = host.querySelector("h2");
       if (title && (!detailed || ticket)) {
         deliveryFocus = false;
@@ -8748,6 +8813,7 @@
     deliveryPassword.value = "";
     deliveryPassword.removeAttribute("aria-invalid");
     setStatus($("delivery-confirm-error"), "");
+    paintConfirm();
     deliveryDialog.showModal();
     deliveryDialog.scrollTop = 0;
     $("delivery-confirm-title").focus({ preventScroll: true });
@@ -9017,15 +9083,16 @@
     };
     const blocked = spec.guard?.();
     if (blocked) return refuse(blocked + " Chưa ghi nhận gì.");
+    const typed = deliveryPassword.disabled ? undefined : deliveryPassword.value;
     const command = { action: spec.action, ticket: spec.ticket, revision: spec.revision, payload: spec.payload() };
     deliverySending = true;
     ok.disabled = $("delivery-cancel").disabled = true;
     ok.textContent = "Đang xác nhận…";
     setStatus(error, "");
     try {
-      const pending = spec.send ? spec.send(deliveryPassword.value) : request("/api/delivery/commands", { method: "POST",
+      const pending = spec.send ? spec.send(typed) : request("/api/delivery/commands", { method: "POST",
         headers: { "Content-Type": "application/json", "X-CSRF-Token": delivery.csrf_token },
-        body: JSON.stringify({ ...command, confirm_password: deliveryPassword.value }) });
+        body: JSON.stringify({ ...command, confirm_password: typed }) });
       deliveryPassword.value = "";
       const response = await pending;
       if (!response || deliverySpec !== spec) return;
@@ -9046,11 +9113,13 @@
         void refreshAgentReports();
         return;
       }
-      if (reply.error === "reauth_failed") {
+      if (reply.error === "reauth_failed" || reply.error === "reauth_required") {
+        const late = reply.error === "reauth_required";
         ok.disabled = false;
         ok.textContent = spec.ok;
-        deliveryPassword.setAttribute("aria-invalid", "true");
-        setStatus(error, "Mật khẩu Admin không đúng. Vui lòng nhập lại.");
+        if (late) setConfirm(0);
+        else deliveryPassword.setAttribute("aria-invalid", "true");
+        setStatus(error, late ? confirmAgain : "Mật khẩu Admin không đúng. Vui lòng nhập lại.");
         deliveryPassword.focus();
         error.scrollIntoView({ block: "nearest" });
         return;
@@ -9078,6 +9147,7 @@
     deliveryHistory = [];
     deliveryFailed = false;
     deliveryToast = "";
+    setConfirm(0);
     renderDelivery();
   }
 
