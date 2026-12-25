@@ -15,8 +15,8 @@ owner: AlexChu
 - **Branch Name**: `feature/noissue_microbig-delivery`
 - **File Naming Convention**: `microbig-delivery-noissue_<type>_<yymmdd>_v<major>.<month>.<day>.md`
 - **Created Date**: 2026-12-23 15:45
-- **Last Updated**: 2026-12-24 03:11 (giờ Việt Nam)
-- **Current Version**: v1.0.9
+- **Last Updated**: 2026-12-25 21:00 (giờ Việt Nam)
+- **Current Version**: v1.0.10
 - **Author**: Claude Code (executor, harness AlexChu)
 - **Status**: Đã duyệt. Owner AlexChu duyệt bộ P0, TG-35, khung câu và mặc định giữ đối soát lúc 18:11 ngày 23/12/2026 (giờ Việt Nam); mã đã viết trong nhánh, chưa phát hành, GĐ3 chưa bật
 - **Approved By**: @AlexChu (2026-12-23 16:36) cho wireframe Stage 1, Q1–Q6 và bấm cả hàng; (17:28) cho giao diện màu Stage 2 và hình mẫu ô chọn toàn Admin
@@ -82,7 +82,7 @@ owner: AlexChu
 
 | Khu vực | Trả lời câu hỏi | Nội dung | Thao tác chính |
 |---|---|---|---|
-| **Tổng quan** | Hôm nay cần làm gì, có gì bất thường | "Cần bạn làm" (chỉ việc làm được lúc này), cảnh báo Admin, chế độ cho ticket mới, lối sang báo cáo ngoài GĐ3 | Mở đúng khu và đúng ticket |
+| **Bảng ticket** (trước 25/12/2026 là Tổng quan) | Ai đang giữ từng ticket, việc nào chờ bạn | Bảng bốn cột: Cần bạn, Đang phân tích và sửa, PR và triển khai, Xong. Có cả ticket GĐ3 và báo cáo ngoài GĐ3. Dưới bảng là cảnh báo Admin (lên đầu trang khi có) và chế độ cho ticket mới | Mở đúng khu và đúng ticket |
 | **Xử lý ticket** | Agent định sửa gì, đã sửa gì | **Toàn bộ báo cáo Agent**, gồm ticket GĐ3 và báo cáo ngoài GĐ3: đề xuất, bản vá, nhật ký công cụ | Thao tác sẵn có; duyệt bản vá, yêu cầu làm lại, từ chối (GĐ3) |
 | **PR & triển khai** | PR có merge được không, đã lên trang thật chưa | PR, đích `main`, head, điều kiện merge, 5 bằng chứng triển khai | Tạo hoặc liên kết PR, merge, duyệt lại head mới, đọc lại, ghi đối soát |
 | **Phản hồi Telegram** | Sẽ trả lời ai, bằng câu nào, đã gửi chưa | Tin gốc, nháp, điều kiện gửi, biên nhận của riêng ticket | Duyệt và gửi, sửa nháp, bỏ qua, đánh dấu đã tự trả lời, đối soát |
@@ -260,7 +260,13 @@ flowchart TD
 | Tab / Shift+Tab | Đi theo thứ tự: chế độ xem, khu vực, Dừng khẩn cấp, danh sách, chi tiết. Viền tiêu điểm luôn thấy được. |
 | Mũi tên trái, phải; Home; End trên hàng khu vực | Chuyển khu và giữ tiêu điểm trên tab (desktop, tablet) |
 | Enter / Space trên một ticket | Mở chi tiết. Điện thoại đưa tiêu điểm vào tiêu đề ticket |
-| Bấm, chạm, Enter hoặc Space trên một hàng ở Tổng quan | Cả hàng là một nút duy nhất (kể cả hàng trong "Xem thêm" và hàng cảnh báo), tên nút nêu mục đích và số ticket nếu có. Mở đúng khu và đúng ticket, mỗi lần kích hoạt đúng một lần. Hàng không kích hoạt duyệt, PR, merge, gửi hay công tắc |
+| Bấm, chạm, Enter hoặc Space trên một thẻ ở Bảng ticket | Cả hàng là một nút duy nhất (kể cả hàng trong "Xem thêm" và hàng cảnh báo), tên nút nêu mục đích và số ticket nếu có. Mở đúng khu và đúng ticket, mỗi lần kích hoạt đúng một lần. Hàng không kích hoạt duyệt, PR, merge, gửi hay công tắc |
+| Nút "‹ Bảng ticket" (ticket mở từ bảng) hoặc nút Back của trình duyệt | Về bảng, tiêu điểm ở đúng thẻ vừa mở |
+| Kéo thẻ sang cột khác (chuột: kéo ngay; cảm ứng: giữ 0,3 giây rồi kéo) | Từng cột nói trước thả vào đó là làm gì; bước chưa làm được thì nói lý do; cột không có bước nào thì mờ đi. Thả chỉ **mở hộp xác nhận** của bước đó, có đề xuất hoặc thông tin PR để đọc và ô mật khẩu. Thẻ đứng ở cột mới với nhãn "Chờ bạn xác nhận"; Hủy thì về chỗ cũ. Khi các cột không nằm cạnh nhau, các bước hiện thành thanh ở đáy màn hình |
+| Kéo thẻ lên hoặc xuống trong hàng chờ | Đổi thứ tự Agent nhận việc, lưu ngay, có nút Hoàn tác. Không cần mật khẩu vì không duyệt, không khởi chạy và không gửi gì. Việc đang chạy không bị ngắt. Ticket mới vào cuối hàng |
+| Esc, thả ra ngoài, hoặc chạm rồi trượt ngay | Không có gì thay đổi; trượt ngay là cuộn trang |
+| Nút "⋯" trên thẻ | Cùng các bước và các lệnh xếp hàng như khi kéo, dùng được bằng bàn phím và trình đọc màn hình |
+| Địa chỉ `#agent-reports/N` | Mở thẳng ticket N ở đúng khu. Không có ticket đó thì về bảng và báo không tìm thấy. Không bao giờ hiện ticket khác thay thế |
 | Nút "Danh sách ticket" (điện thoại) | Quay lại, tiêu điểm về đúng ticket vừa mở |
 | Hộp xác nhận GĐ3 mở hoặc mở lại | Hộp mở từ đầu nội dung, tiêu điểm ở tiêu đề hộp để đọc ngữ cảnh trước. Không ô nào nhận tiêu điểm nên bàn phím ảo không bật lúc mở |
 | Tab / Shift+Tab trong hộp | Từ tiêu đề, Tab tới điều khiển đầu tiên (ô nhập hoặc mật khẩu), rồi Hủy, nút xác nhận và quay vòng; Shift+Tab đi ngược. Tiêu điểm không ra ngoài hộp |
@@ -323,9 +329,9 @@ flowchart TB
     D3 --> D4["Lịch sử của ticket (thu gọn)"]
 ```
 
-Tổng quan và Cấu hình & lịch sử không có danh sách ticket.
+Bảng ticket và Cấu hình & lịch sử không có danh sách ticket ở bên trái.
 
-- **Tổng quan** trải hết chiều rộng khả dụng của cửa sổ dưới thanh điều hướng, lề trái và phải 16px (điện thoại 12px). Từ 1024px chia hai cột bằng nhau: việc cần làm, và cảnh báo cùng chế độ. Hẹp hơn thì xếp một cột. Các trạng thái của Tổng quan (tắt, chưa có ticket, đang tải, lỗi, hết phiên) dùng cùng chiều rộng.
+- **Bảng ticket** trải hết chiều rộng khả dụng của cửa sổ dưới thanh điều hướng, lề trái và phải 16px (điện thoại 12px). Bảng có bốn cột khi khung rộng hơn 1020px, hai cột khi hẹp hơn, một cột từ 560px trở xuống. Cột Cần bạn luôn đứng đầu: lỗi trước, rồi tới việc chờ lâu nhất. Trong cột Đang phân tích và sửa, việc đang chạy đứng trên, rồi tới hàng Chờ phân tích và hàng Chờ sửa mã theo đúng thứ tự Agent sẽ nhận. Các trạng thái của Bảng ticket (tắt, chưa có ticket, đang tải, lỗi, hết phiên) dùng cùng chiều rộng.
 - **Cấu hình & lịch sử** giữ một cột tối đa 1120px, canh giữa.
 
 ### 9.2 Responsive
@@ -354,7 +360,7 @@ Số đo sản phẩm là **K1–K9** trong [Master](../00-master/microbig-deliv
 
 | Mã | Điều kiện | Ngưỡng |
 |---|---|---|
-| UX1 | Số lần bấm từ Tổng quan tới ticket cần làm | 1 |
+| UX1 | Số lần bấm từ Bảng ticket tới ticket cần làm | 1 |
 | UX2 | Nút chính trong thẻ Việc tiếp theo | tối đa 1 |
 | UX3 | Cuộn ngang cả trang ở 390×844, 768×1024, 1024×768, 1440×900, 1920×1080 | 0 |
 | UX4 | Vùng bấm của nút, hộp chọn, công tắc | cao từ 44px |
@@ -366,10 +372,10 @@ Số đo sản phẩm là **K1–K9** trong [Master](../00-master/microbig-deliv
 | UX10 | Báo cáo Agent cũ mở được, duyệt được, tải được bản vá khi GĐ3 tắt, dừng, chưa có ticket | 100% |
 | UX11 | Ủy quyền đang chờ còn chạy sau khi tắt công tắc hoặc bật lại | 0 |
 | UX12 | Nháp hoặc tin gốc của ticket này hiện ở ticket khác | 0 |
-| UX13 | Tổng quan và các trạng thái của nó: khoảng cách từ nội dung tới mép trái, mép phải vùng hiển thị (`clientWidth`) ở 390, 768, 1024, 1440, 1920px | 16px (điện thoại 12px), sai số ≤0,5px |
-| UX14 | Số cột của Tổng quan | 2 từ 1024px, 1 khi hẹp hơn; khoảng cách 12px |
+| UX13 | Bảng ticket và các trạng thái của nó: khoảng cách từ nội dung tới mép trái, mép phải vùng hiển thị (`clientWidth`) ở 390, 768, 1024, 1440, 1920px | 16px (điện thoại 12px), sai số ≤0,5px |
+| UX14 | Số cột của Bảng ticket | 4 khi khung rộng hơn 1020px, 2 khi hẹp hơn, 1 từ 560px; khoảng cách 12px |
 | UX15 | Bề rộng khung Cấu hình & lịch sử | không đổi: tối đa 1120px, canh giữa |
-| UX16 | Hàng ticket và hàng cảnh báo ở Tổng quan | cả hàng là một nút, một điểm Tab, tên có số ticket và mục đích, không lồng control |
+| UX16 | Thẻ ticket và hàng cảnh báo ở Bảng ticket | cả thẻ hoặc hàng là một nút, một điểm Tab, tên có số ticket và mục đích, không lồng control |
 | UX17 | Một lần bấm, chạm, Enter hoặc Space trên hàng; nhấn đúp | đúng 1 lần điều hướng tới đúng ticket, đúng khu; 0 thao tác ghi, 0 hộp xác nhận |
 | UX18 | Hàng khi trỏ, nhấn, focus bàn phím | nhìn khác trạng thái thường |
 | UX19 | Ô chọn | một kiểu chung, một mũi tên trong khung, chữ không chồng mũi tên, cao từ 44px, chữ từ 16px |
@@ -506,6 +512,7 @@ Câu mẫu ở Q5 vẫn chỉ minh họa; mẫu chính thức phải ghi vào Bu
 
 | Version | Date | Time (HH:mm) | Author | Description | Reviewed By | Status |
 |---|---|---|---|---|---|---|
+| v1.0.10 | 2026-12-25 | 21:00 | Claude Code | Tổng quan thành Bảng ticket bốn cột (mục 5.2, 9.1), địa chỉ riêng cho từng ticket, số việc chờ bạn trên menu; kéo thả để chuyển bước và xếp hàng chờ. | @AlexChu (“cải thiện các màn hình khác ưu tiên UX dễ sử dụng”, “triển khai kéo thả”) | Review |
 | v1.0.9 | 2026-12-24 | 03:11 | Claude Code | Tiến trình GĐ3 trên Admin như GĐ2 (mục 5.9), kiểm website thật trước khi trả lời, ảnh trước và sau. | @AlexChu (luồng) | Review |
 | v1.0.8 | 2026-12-24 | 02:00 | Claude Code | Luồng một lần cho phép: mục 5.4, 5.8, 6.1. Bố cục, giao diện màu và ô chọn đã duyệt không đổi. | @AlexChu (luồng) | Review |
 | v1.0.7 | 2026-12-23 | 19:35 | Claude Code | Ghi nhận duyệt toàn bộ P0 lúc 18:11 và giao P1–P6. Không đổi giao diện đã duyệt. | @AlexChu (P0) | Approved |

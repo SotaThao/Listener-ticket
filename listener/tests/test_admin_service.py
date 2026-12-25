@@ -191,6 +191,9 @@ class AdminServiceTests(unittest.TestCase):
         listing = json.loads(self.request("/api/batches", cookie=cookie)[2])
         self.assertEqual(["a/b", "newer"], [row["batch_id"] for row in listing["batches"]])
         self.assertEqual(2, listing["batches"][0]["message_count"])
+        first_row, second_row = listing["batches"]
+        self.assertEqual(("Sender", "<script>alert('hello')</script>", {"created": 1, "queued": 1}, [42]), tuple(first_row[key] for key in ("sender", "preview", "results", "tickets")))
+        self.assertEqual((None, "", {}, []), tuple(second_row[key] for key in ("sender", "preview", "results", "tickets")))
         detail = json.loads(self.request("/api/batches/a%2Fb", cookie=cookie)[2])
         self.assertEqual([[], []], [row["run_ids"] for row in detail["messages"]])
         self.assertEqual(before, self.db.total_changes)

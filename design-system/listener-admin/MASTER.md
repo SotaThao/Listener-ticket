@@ -13,6 +13,7 @@
 | **Bộ chọn model 2026-12-25** | Owner yêu cầu chọn được model của mọi vendor đã kết nối, theo cách của Orca. Mọi ô chọn model dùng `createModelPicker`, thành viên thứ ba của họ ô chọn (mục 10.1) |
 | **Danh sách hãng AI 2026-12-25** | Owner yêu cầu theo bố cục của Orca. Mỗi hãng một `.provider-row`: tên, trạng thái, thao tác; tài khoản Codex là các dòng con cùng cột. Mỗi dòng có tối đa một nút chính, phần còn lại nằm trong `⋯` (`rowActions`). Form mở ngay trong dòng của nó. Mức đã dùng là `<progress>` dưới pill trạng thái (`quotaLines`): xanh, cam từ 80%, đỏ từ 95%, luôn kèm số. Hãng có nhiều nhóm model thì mỗi nhóm một tên nhỏ phía trên; hãng tính tiền thì hiện một dòng số dư; hãng không cho đọc thì nói rõ. Đầu danh sách có giờ đọc gần nhất và nút `Cập nhật quota`; đang đọc thì nút dùng `aria-disabled` để giữ focus |
 | **Bảng model 2026-12-25** | Owner báo mỗi nơi một kiểu cài đặt, khó dùng. Bốn thẻ model gộp thành **một bảng**, cùng `createModelPicker`, một thanh lưu, một hộp nhập mật khẩu (mục 10.2). Combobox model `.codex-model-*` đã bỏ |
+| **Bảng ticket và danh sách batch 2026-12-25** | Owner yêu cầu dễ dùng hơn, tham khảo Kanban, GitHub, Slack, Trello. `Báo cáo Agent` mở bằng bảng bốn cột theo **người đang giữ việc** (`.board`), cột `Cần bạn` đứng đầu. `Theo dõi batch` là danh sách kiểu Slack: nhóm, giờ, câu đầu, kết quả, chia theo ngày. Kéo thẻ sang cột khác mở hộp xác nhận của bước đó, kéo trong hàng chờ đổi thứ tự Agent nhận việc |
 | **Giữ nguyên từ v2.0.0** | Workspace phẳng full-width, kiến trúc sidebar, 4 bậc responsive, container query, zero-build, CSP nghiêm ngặt |
 
 **Nhãn nguồn gốc** dùng trong tài liệu và token: `Platform convention` (theo thông lệ nền tảng Apple), `Project decision` (dự án tự chọn), `Assumption` (chưa kiểm chứng). Giá trị không gắn nhãn là `Project decision`. Không có giá trị nào ở đây được ghi là `Apple official`.
@@ -202,9 +203,9 @@ Ba điều kiện đầu được xử lý chủ yếu bằng cách **đổi gi�
 
 - **Single Source of Truth Sidebar (`#app-sidebar`):**
   1. **Project Context Switcher (`#project-switcher`):** 1 bộ chọn dự án duy nhất dạng Searchable Combobox Popover (scale 1–30+ dự án), áp dụng chung cho `Theo dõi batch` và `Nhật ký lượt`; khi đang lọc 1 dự án, Topbar hiện 1 pill trạng thái gọn `#project-scope-pill` có nút `×` để gỡ lọc.
-  2. **Nhóm Giám sát:** `Theo dõi batch` (`#batches`), `Nhật ký lượt` (`#runs`), `Chi phí` (`#costs`), `Báo cáo Agent` (`#agent-reports`).
+  2. **Nhóm Giám sát:** `Theo dõi batch` (`#batches`), `Nhật ký lượt` (`#runs`), `Chi phí` (`#costs`), `Báo cáo Agent` (`#agent-reports`, từng ticket `#agent-reports/N`). `Báo cáo Agent` có số ticket đang chờ Owner ở mọi trang (`.nav-count[data-tone="need"]`, đọc lại mỗi 60 giây). Trang này chỉ có ticket của một nhóm: chọn dự án khác thì hiện dải thông báo, không ẩn ticket.
   3. **Nhóm Tài nguyên & Cài đặt:** `Tổng quan` (`#secrets` — giữ đủ DOM tương thích deep-link `#secret-card-*` & test E2E), `Dự án` (`#secrets/projects` — tự nạp dự án + nút tắt `Theo dõi`), `AI & Provider` (`#secrets/models` — gồm bảng `Model cho từng việc`, rồi danh sách `Hãng AI & tài khoản`; địa chỉ cũ `#secrets/accounts` mở trang này ở dòng Codex), `Key & Secrets` (`#secrets/keys`), `Lịch sử thay đổi` (`#secrets/history`).
-  4. **Sidebar Footer:** Trạng thái Bot (`#sidebar-bot-state`) + nút chuyển Sáng/Tối (`#theme-toggle`).
+  4. **Sidebar Footer:** Trạng thái Bot (`#sidebar-bot-state`) + nút chuyển Sáng/Tối (`#theme-toggle`) + nút `Đăng xuất` (`#logout`).
 - **Global Slim Alert Strip (`#expiry-banner`):** full-bleed sát dưới Topbar (`display: block`), link `Xem Key & cấu hình` luôn nối đuôi inline ngay sau text ở mọi viewport.
 - **Dedicated Runs Filter Bar (`#filters`):** sub-toolbar riêng ngay dưới Topbar/Alert, chỉ hiện ở `#runs`.
 
@@ -247,7 +248,10 @@ Ba điều kiện đầu được xử lý chủ yếu bằng cách **đổi gi�
 | **Ô chọn, combobox, menu xổ** | Xem mục 10.1 |
 | **Dialog, drawer, login** | Dialog và drawer `--glass-popover`, login `--glass-pane`; cùng `--blur-popover` + `--sheen-overlay` + `--rim-glass` + `--shadow-overlay`. Dialog phải có `background-color` thật để đo tương phản |
 | **Pill trạng thái** `.badge`, `.batch-pill`, `.gd2-pill`, `.delivery-tag`, `.cost-pill` | Nền và viền theo `--*-bg`, `--*-bd`; chữ `--*-fg`; `--rim-pill`; luôn có chữ |
-| **Card trạng thái** `.delivery-next`, `.delivery-todo`, `.delivery-alerts` | Viền theo `--*-bd`; sắc `--*-bg` mờ dần từ mép trên. `todo` và `alerts` chỉ có sắc khi danh sách có mục thật. Chữ hoặc số đếm luôn nêu trạng thái |
+| **Card trạng thái** `.delivery-next`, `.delivery-alerts` | Viền theo `--*-bd`; sắc `--*-bg` mờ dần từ mép trên. `.delivery-alerts` chỉ gắn khi có cảnh báo thật. Chữ hoặc số đếm luôn nêu trạng thái |
+| **Bảng ticket** `.board`, `.board-column`, `.board-card` | Cột là giếng `--well`, thẻ là `--glass-card` + `--rim`, cả thẻ là một nút. Thẻ có số ticket, pill trạng thái, tên, việc cần làm (chỉ ở cột `Cần bạn`), bước và thời gian chờ. Cột `Cần bạn` có viền `--warn-bd`, có sắc khi có thẻ. Cột `Xong` hiện 8 thẻ mới nhất, còn lại nằm trong `Xem thêm`. Container query: 4, 2, 1 cột |
+| **Kéo thẻ** `.board-ghost`, `.board-drop`, `.board-dock` | Pointer Events, không dùng thư viện. Thẻ đang kéo ở lớp trên cùng (`popover`), nghiêng 1,5 độ; chỗ cũ là ô nét đứt `--accent`. Cột nhận được phủ `.board-drop` nét đứt, nhãn dính ở đầu cột nói việc sẽ làm; `data-state="no"` nêu lý do; cột không có bước thì mờ 45%. Các cột không cạnh nhau: thêm thanh `.board-dock` ở đáy. Thẻ lướt tới chỗ mới 220ms; `prefers-reduced-motion` thì không có chuyển động. Mọi việc kéo được đều có trong nút `⋯` của thẻ. Vị trí đặt bằng CSSOM, không có `style=""` trong HTML |
+| **Dòng batch** `.batch-item` | Tên nhóm và giờ; câu đầu tối đa hai dòng; pill kết quả, số tin, nhãn dự án. Tiêu đề ngày `.batch-day`. Ô tìm và ba chip lọc phía trên chỉ lọc danh sách |
 | **Nhãn dự án** `.proj-tag` | `inline-block`, một dòng, tên dài kết thúc bằng dấu `…` |
 | **Bảng** | Đầu bảng là giếng lõm; ngăn hàng bằng hairline; hàng đang rê dùng `--hover` |
 

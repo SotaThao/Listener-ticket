@@ -5,7 +5,7 @@ import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isLoginError, splitModel } from './codex-agent.mjs'
 import { createProgressTracker } from './gd2-runner.mjs'
-import { changedFiles, commitBaseline, dependencies, exportTree, projectToken, Refused, REPO, syncMirror, treeOf, writeFiles } from './microbig-workspace.mjs'
+import { changedFiles, commitBaseline, dependencies, exportTree, inOrder, projectToken, Refused, REPO, syncMirror, treeOf, writeFiles } from './microbig-workspace.mjs'
 import { uploadEvidenceImages } from './publish.mjs'
 import { holdsSecret, runAgent } from './vendor-agent.mjs'
 
@@ -321,9 +321,14 @@ export async function processProbe(job, cfg, overrides = {}) {
 /** One pass over the jobs of the Listener. A job is started once: a crash is reported, never repeated. */
 export async function sweepJobs(cfg, overrides, wanted = () => true) {
   let ran = 0
-  for (const name of existsSync(cfg.jobs) ? readdirSync(cfg.jobs).sort() : []) {
+  const tried = new Set()
+  const list = () => inOrder(dirname(cfg.jobs), (existsSync(cfg.jobs) ? readdirSync(cfg.jobs).sort() : [])
+    .filter(name => name.endsWith('.json') && JOB.test(name.slice(0, -5)) && !tried.has(name)), name => Number(name.split('-')[0]))
+  for (let names = list(); names.length;) {
+    const name = names.shift()
+    tried.add(name)
     const id = name.replace(/\.json$/, '')
-    if (!name.endsWith('.json') || !JOB.test(id) || !wanted(id.split('-')[1]) || existsSync(join(cfg.jobs, id + '.result'))) continue
+    if (!wanted(id.split('-')[1]) || existsSync(join(cfg.jobs, id + '.result'))) continue
     const base = { schema: 1, id, number: Number(id.split('-')[0]), kind: id.split('-')[1], state: 'failed', reason: '' }
     const result = join(cfg.jobs, id + '.result')
     const started = join(cfg.jobs, id + '.started')
@@ -340,6 +345,7 @@ export async function sweepJobs(cfg, overrides, wanted = () => true) {
       writeJson(result, { ...base, code: 'job' })
     }
     ran += 1
+    names = list() // the Owner may have moved another ticket up while this one ran
   }
   return ran
 }

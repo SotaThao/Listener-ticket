@@ -141,6 +141,17 @@ export async function dependencies({ cache, dir, install }) {
   cpSync(join(ready, 'node_modules'), join(dir, 'node_modules'), { recursive: true, verbatimSymlinks: true })
 }
 
+/** The line of the Agent: what the Owner moved up on Admin first, then the oldest ticket. */
+export function inOrder(state, items, numberOf) {
+  let order = []
+  try {
+    const given = JSON.parse(readFileSync(join(state, 'decisions', 'queue-order.json'), 'utf8')).order
+    if (Array.isArray(given)) order = given
+  } catch { /* no order yet, or one that cannot be read: the work goes on, oldest first */ }
+  const place = item => { const at = order.indexOf(numberOf(item)); return at < 0 ? order.length : at }
+  return [...items].sort((a, b) => place(a) - place(b) || numberOf(a) - numberOf(b))
+}
+
 export function writeFiles(dir, files) {
   for (const [path, text] of Object.entries(files)) {
     mkdirSync(dirname(join(dir, path)), { recursive: true })

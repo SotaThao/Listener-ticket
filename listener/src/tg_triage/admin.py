@@ -885,7 +885,32 @@ def _batches(db):
         ORDER BY b.started_at DESC,b.batch_id DESC"""
     batches = [dict(row) for row in db.execute(by_activity, (1,))]
     batches.extend(dict(row) for row in db.execute(by_activity + " LIMIT ?", (0, PAGE_SIZE)))
+    _batch_results(db, batches)
     return {"batches": batches}
+
+
+def _batch_results(db, batches):
+    """What the list says about each batch: its first text, and what became of its messages."""
+    found = {}
+    for batch in batches:
+        found[batch["batch_id"]] = batch
+        batch.update(sender=None, preview="", results={}, tickets=[])
+    if not found or not _columns(db, "messages"):
+        return
+    # Driven from the members of these batches: every message is one lookup by its key.
+    for row in db.execute(f"""SELECT b.batch_id,m.sender_name,SUBSTR(m.text,1,200) AS text,m.decision,m.issue_url
+            FROM collection_batches b
+            CROSS JOIN collection_batch_messages bm ON bm.batch_id=b.batch_id
+            CROSS JOIN messages m ON m.chat_id=b.chat_id AND m.message_id=bm.message_id
+            WHERE b.batch_id IN ({",".join("?" * len(found))}) ORDER BY b.batch_id,bm.ordinal""", tuple(found)):
+        batch, text = found[row["batch_id"]], " ".join((row["text"] or "").split())
+        if text and not batch["preview"]:
+            batch.update(sender=row["sender_name"], preview=text)
+        if row["decision"]:
+            batch["results"][row["decision"]] = batch["results"].get(row["decision"], 0) + 1
+        ticket = re.search(r"/issues/([1-9][0-9]{0,9})$", row["issue_url"] or "")
+        if ticket and int(ticket[1]) not in batch["tickets"]:
+            batch["tickets"].append(int(ticket[1]))
 
 
 def _batch_detail(db, batch_id):
@@ -1948,6 +1973,48 @@ def _report_file(directory, name, limit):
         return stream.read(limit)
 
 
+_ORDER_LOCK = threading.Lock()  # The sole writer is this server.
+
+
+def _queue_order(directory):
+    """The tickets the Owner moved up, first one first. Whoever is not named comes after them, oldest first."""
+    try:
+        order = json.loads(_report_file(directory / "decisions", "queue-order.json", 4096))["order"]
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return []
+    return order if type(order) is list and all(type(number) is int for number in order) else []
+
+
+def _save_queue_order(directory, order, seen, actor, now):
+    """Only which ticket the Agent takes first. It allows nothing: every step still waits for its own approval."""
+    start = json.loads(_report_file(directory, "start.json", 4096))
+    if not _decision_enabled(directory, start):
+        raise FileExistsError("reports are read-only")
+    if any(number <= start["floor"] or not (directory / f"issue-{number}.json").is_file() for number in order):
+        raise ValueError("unknown ticket")
+    with _ORDER_LOCK:
+        if _queue_order(directory) != seen:
+            raise FileExistsError("another page changed the order")
+        microbig_models._publish(directory / "decisions" / "queue-order.json", dict(order=order, actor=actor, at=int(now)))
+
+
+def _agent_line(directory, number, data, state):
+    """Which Agent this ticket waits for and whether its turn has come, or None when no Agent has work on it."""
+    if state in ("new", "refreshing") or state == "waiting-gd2" and data.get("gd2_state") != "failed":
+        status, finished = "", 0
+        with suppress(OSError, ValueError, KeyError, TypeError, RecursionError):
+            progress = json.loads(_report_file(directory / "progress" / "gd2", f"ticket-{number}.json", _PROGRESS_LIMIT))
+            status, finished = progress["status"], _count(progress.get("finished_at"))
+        if state != "refreshing" and status in ("published", "done") and finished >= _count(data.get("seen")):
+            return None  # done, and shown to the Owner within a minute
+        return dict(stage="gd2", running=status in ("running", "publishing"))
+    if state in ("queued", "executing"):
+        job = data.get("job") if state == "executing" else None
+        started = type(job) is str and _JOB.fullmatch(job) and (directory / "jobs" / (job + ".started")).exists()
+        return dict(stage="gd3", running=bool(started))
+    return None
+
+
 def _report(directory, number, full, enabled=False):
     raw = _report_file(directory, f"issue-{number}.json", 131072)
     data = json.loads(raw)
@@ -1986,7 +2053,8 @@ def _report(directory, number, full, enabled=False):
     if stages:
         view.update(progress=stages, native=True)
     if not full:
-        return view
+        line = _agent_line(directory, number, data, view["state"])
+        return dict(view, line=line) if line else view
     view.update(main=sha(data.get("main")), gd2_sha=sha(data.get("gd2_sha")),
                 model=text(data.get("model"), 100), effort=text(data.get("effort"), 12),
                 issue_url=f"https://github.com/{_REPORT_REPO}/issues/{number}", tools=[],
@@ -2130,7 +2198,8 @@ def _agent_reports(directory, path):
                 items.append(_report(directory, number, False, enabled))
             except (OSError, ValueError, KeyError, TypeError, RecursionError):
                 items.append(dict(number=number, state="invalid", title=""))
-        return {"configured": True, "items": items}
+        return {"configured": True, "chat_id": start["group"], "items": items,
+                **({"order": _queue_order(directory)} if enabled else {})}
     number = int(match[1])
     if number <= start["floor"]:
         return None
@@ -2272,6 +2341,8 @@ class _Handler(BaseHTTPRequestHandler):
                 self._respond(204, cookie="la_sid=; Max-Age=0; HttpOnly; SameSite=Strict; Path=/")
         elif match := re.fullmatch(r"/api/agent-reports/([1-9][0-9]{0,9})/decision", self.path):
             self._agent_decision(int(match[1]))
+        elif self.path == "/api/agent-reports/order":
+            self._agent_order()
         elif self.path == "/api/agent-reports/models":
             self._agent_decision(None)
         elif self.path == "/api/agent-reports/vendors":
@@ -2372,6 +2443,30 @@ class _Handler(BaseHTTPRequestHandler):
                     self._json(202, result)
         finally:
             self.server.project_posts.release()
+
+    def _agent_order(self):
+        """Moving a waiting ticket up or down starts, approves and sends nothing, and can be undone: the session is enough."""
+        self.close_connection = True
+        sid, actor = self._change_allowed()
+        if sid is None:
+            return
+        try:
+            args = self._read_secret_body(4096)
+            if args is None:
+                return
+            if args.keys() != {"order", "seen"} or not all(
+                    type(value) is list and len(value) <= 100 and len(set(value)) == len(value)
+                    and all(type(number) is int and 0 < number <= 9999999999 for number in value) for value in args.values()):
+                raise ValueError()
+            _save_queue_order(_REPORTS, args["order"], args["seen"], actor, self.server.clock())
+        except (FileNotFoundError, FileExistsError):
+            self._json(409, {"error": "order_changed"})
+        except (secret_ipc.RemoteError, ValueError, TypeError):
+            self._json(400, {"error": "bad_request"})
+        except (OSError, KeyError, RecursionError):
+            self._unavailable()
+        else:
+            self._json(200, {"order": args["order"]})
 
     def _vendor_change(self):
         """Connecting and removing a vendor need the password again. Answers to its sign-in belong to that one run."""
@@ -2865,7 +2960,7 @@ class _Handler(BaseHTTPRequestHandler):
                 else:
                     self._respond(200, result, "image/png")
             else:
-                if result.get("actions") or result.get("answerable"):
+                if result.get("actions") or result.get("answerable") or "order" in result:
                     context = self.server.sessions.context(self._sid())
                     if context is None:
                         self._json(401, {"error": "unauthorized"})

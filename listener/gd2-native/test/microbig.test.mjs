@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { quotaReset, runCodexAgent } from '../codex-agent.mjs'
 import { describe, test } from 'node:test'
 import { sweepOnce } from '../gd2-runner.mjs'
@@ -153,6 +153,33 @@ using('a job runs once, whatever happens', async f => {
   await sweepJobs(f.cfg, fakes(f, { agent: () => assert.fail('must not run') }))
   assert.deepEqual([crashed, stopped, forged].map(key => read(key).code), ['interrupted', 'cancelled', 'job'])
   assert.deepEqual(readdirSync(join(f.cfg.data, 'work', crashed)), ['logs'])
+})
+
+using('the Agents take the tickets in the order of the Owner, then the oldest', async f => {
+  const state = dirname(f.cfg.jobs), sort = order => place(state, { 'decisions/queue-order.json': typeof order === 'string' ? order : JSON.stringify({ order }) })
+  const key = (n, kind = 'fix') => `${n}-${kind}-0123456789abcdef`
+  const add = n => writeFileSync(join(f.cfg.jobs, key(n) + '.json'), JSON.stringify(job(f.main, { id: key(n), number: n })))
+  const ran = []
+  const works = meanwhile => fakes(f, { agent: async o => { const n = Number(o.ticketDir.match(/(\d+)-fix/)[1]); ran.push(n); meanwhile?.(n); throw new Error('stop') } })
+  for (const n of [99, 100, 101, 102]) add(n)
+  // 102 is moved up while 101 runs, and 98 arrives: both count for the next pick.
+  sort([101])
+  assert.equal(await sweepJobs(f.cfg, works(n => { if (n === 101) { sort([102, 101]); add(98) } })), 5)
+  assert.deepEqual(ran, [101, 102, 98, 99, 100])
+
+  for (const [kind, n] of [['bug', 100], ['bug', 99], ['task', 98], ['feedback', 97]]) {
+    place(join(f.cfg.tickets, `${kind}/ticket-${n}`), { 'TASK.md': `# PersonalProjectJob/microbig · ${kind} · #${n} · v1\n\n<!-- ${'a'.repeat(64)} -->\n` })
+  }
+  const base = options({ MICROBIG_DATA: f.cfg.data, MICROBIG_ROUTES: f.cfg.routes, MICROBIG_STATE: state })
+  const look = async meanwhile => {
+    const seen = []
+    await sweepOnce({ ...base, ticketsRoot: f.cfg.tickets, stateFile: join(f.root, `${Math.random()}.json`), usageFile: join(f.root, 'u.jsonl'), progressDir: join(f.root, 'gd2'),
+      beforeTicket: ({ task }) => { seen.push(task.issueNumber); meanwhile?.(task.issueNumber); throw new Error('stop') } })
+    return seen
+  }
+  sort([99])
+  assert.deepEqual(await look(n => { if (n === 99) sort([100, 98]) }), [99, 100, 98, 97], 'each ticket once')
+  for (const broken of ['{', '[]', '{"order":7}']) { sort(broken); assert.deepEqual(await look(), [97, 98, 99, 100], broken) }
 })
 
 using('stopping the ticket stops the Agent', async f => {

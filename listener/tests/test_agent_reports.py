@@ -176,6 +176,7 @@ class ReportApiTests(unittest.TestCase):
         self.save("issue-32.json",dict(d,number=32))
         status,_,body=self.http.request(self.api,cookie=self.cookie)
         self.assertEqual([item["number"] for item in json.loads(body)["items"]],[34])
+        self.assertEqual(json.loads(body)["chat_id"],worker.GROUP)
         status,_,body=self.http.request(self.api+"/34",cookie=self.cookie)
         self.assertEqual(status,200)
         self.assertNotIn(b"MUST_NOT_RETURN",body)

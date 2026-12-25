@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { sweepOnce } from './gd2-runner.mjs'
 import { holdsSecret, runAgent, vendorsFolder } from './vendor-agent.mjs'
-import { exportTree, projectToken, Refused, REPO, syncMirror } from './microbig-workspace.mjs'
+import { exportTree, inOrder, projectToken, Refused, REPO, syncMirror } from './microbig-workspace.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const strings = (value, max) => Array.isArray(value) && value.length <= max
@@ -116,6 +116,7 @@ export function options(env = process.env) {
     account: () => [login, models, vendorsFolder(env)].map(file => {
       try { return statSync(file, { throwIfNoEntry: false })?.mtimeMs } catch { return undefined }
     }).join(),
+    order: tickets => inOrder(answered, tickets, item => item.task.issueNumber),
     // A new answer makes it a new piece of work, also after the last allowed attempt.
     revise({ task }) {
       const items = ownerAnswers(answered, task.issueNumber)
