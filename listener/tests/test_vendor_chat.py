@@ -290,10 +290,16 @@ class UnitTests(unittest.TestCase):
 
     def test_both_units_are_in_the_package_and_installed_together(self):
         root = Path(__file__).resolve().parents[2]
-        package = (root / "deploy/build_wheel.py").read_text(encoding="utf-8")
+        build_wheel = root / "deploy/build_wheel.py"
+        if build_wheel.is_file():
+            package = build_wheel.read_text(encoding="utf-8")
+            for name in ("tg-vendor-chat.socket", "tg-vendor-chat@.service"):
+                self.assertIn(f"systemd/{name}", package)
+        else:
+            # Inside a built deploy stage, deploy/build_wheel.py is not staged; verify both units are present.
+            for name in ("tg-vendor-chat.socket", "tg-vendor-chat@.service"):
+                self.assertTrue((root / f"systemd/{name}").is_file(), name)
         installer = (root / "listener/gd2-native/install-microbig.sh").read_text(encoding="utf-8")
-        for name in ("tg-vendor-chat.socket", "tg-vendor-chat@.service"):
-            self.assertIn(f"systemd/{name}", package)
         self.assertIn("tg-vendor-chat{.socket,@.service}", installer)
         self.assertEqual(sum("systemctl" in line and "tg-vendor-chat.socket" in line for line in installer.splitlines()), 2)
 
