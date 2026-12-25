@@ -5721,7 +5721,8 @@
   function createModelPicker(id, label, { empty = "", describedBy = "", onChange }) {
     const root = element("div", "model-picker");
     const caption = element("span", "model-caption", label);
-    const trigger = element("button", "model-trigger");
+    const trigger = element("button", "switcher-trigger model-trigger");
+    const chevron = $("project-switcher-btn").querySelector(".switcher-chevron").cloneNode(true);
     const pop = element("div", "switcher-popover model-pop");
     const search = element("input", "switcher-search");
     const rail = element("div", "model-rail");
@@ -5777,7 +5778,7 @@
       const known = !entry || entry.missing || !entry.efforts.length || entry.efforts.includes(value.effort);
       const note = entry && join(entry.note ?? vendorLabel(entry.vendor), value.effort && value.effort + (known ? "" : lost));
       if (note) text.append(element("small", null, note));
-      trigger.replaceChildren(...(entry ? [vendorIcon(entry.vendor)] : []), text);
+      trigger.replaceChildren(...(entry ? [vendorIcon(entry.vendor)] : []), text, chevron);
     }
 
     function paintRail() {
