@@ -159,11 +159,14 @@ PICKER = r"""
   const fits = id => {
     for (const move of document.getAnimations()) try { move.finish(); } catch { /* one that never ends */ }
     const box = $(id + "-pop").getBoundingClientRect(), top = document.elementFromPoint(box.left + box.width / 2, box.bottom - 12);
-    expect(document.documentElement.scrollWidth <= innerWidth && box.left >= 0 && box.right <= innerWidth, id + " width " + box.right);
+    expect(document.documentElement.scrollWidth <= innerWidth && box.left >= 0 && box.right <= innerWidth && box.width >= 280, id + " width " + box.left + " to " + box.right);
     expect($(id + "-pop").contains(top), id + " is covered by " + (top?.className || top?.tagName));
     const small = [...$(id + "-pop").querySelectorAll("button, input, [role=option]")].filter(n => n.getClientRects().length && n.getBoundingClientRect().height < 43.5);
     expect(!small.length, id + " touch target " + small.map(n => n.className));
   };
+  const bar = () => $("models-bar").hidden ? "" : $("models-bar-text").textContent;
+  const confirm = password => { $("models-password").value = password; $("models-confirm-ok").click(); };
+  const save = password => { $("models-save").click(); confirm(password); };
 """
 # The models of Microbig: Codex without a prefix, every other vendor by name. The server gets the ids unchanged.
 MODELS_HTTP = r"""
@@ -176,6 +179,7 @@ window.fetch = async (path, options = {}) => {
   if (path === "/api/me") return reply(200, {});
   if (path !== "/api/agent-reports/models") return reply(404, {});
   if (options.method !== "POST") return reply(200, state);
+  if (JSON.parse(options.body).confirm_password === "sai") return reply(401, { error: "reauth_failed" });
   sent.push(JSON.parse(options.body));
   Object.assign(state, { previous: state.selected, selected: sent[0].selected, revision: "s".repeat(64),
     check: { state: "failed", selected: sent[0].selected, at: 1798095000, problem: "login", model: "claude:claude-opus-5-6" } });
@@ -195,11 +199,11 @@ PICKER
     expect(shown("mb-execution") === "qwen4-coder (không khả dụng) | Qwen · medium", shown("mb-execution"));
     expect(offered("mb-analysis") === "gpt-6.3-astra | Codex / claude-opus-5-6 | Claude", offered("mb-analysis"));
     expect(offered("mb-execution") === "qwen4-coder (không khả dụng) | Qwen / gpt-6.3-astra | Codex / claude-opus-5-6 | Claude", offered("mb-execution"));
-    expect($("mb-execution-current").textContent === "Qwen · qwen4-coder · medium", "current");
+    expect(!bar() && $("mb-check").disabled, "a quiet board has nothing to save, and a model that is gone cannot be tried");
     $("mb-execution").click();
     expect([...$("mb-execution-pop").querySelectorAll(".model-vendor")].map(b => b.title || b.textContent).join() === "Tất cả,Qwen,Codex,Claude", "one button per vendor");
     rows("mb-execution")[0].click();
-    expect(shown("mb-execution").startsWith("qwen4-coder") && $("mb-save").disabled, "a model that is gone cannot be chosen");
+    expect(shown("mb-execution").startsWith("qwen4-coder") && !bar(), "a model that is gone cannot be chosen");
     const search = $("mb-execution-pop").querySelector("input");
     const key = (node, name) => node.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true }));
     search.value = "OPUS cláude"; search.dispatchEvent(new Event("input", { bubbles: true }));
@@ -212,11 +216,15 @@ PICKER
     expect($("mb-analysis-pop").querySelector("output").textContent === "high", "the effort stays when the new model has it");
     document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
     expect($("mb-analysis-pop").hidden, "closed by a press elsewhere");
-    $("mb-password").value = "x"; $("mb-save").click();
-    await until(() => $("mb-analysis-current").textContent === "Claude · claude-opus-5-6 · high", "saved");
-    const told = $("mb-check-result").textContent;
-    expect(told === "Kiểm tra chưa thành công: Claude · claude-opus-5-6 đăng nhập hoặc khóa không được nhận, hãy kết nối lại.", told);
-    expect(sent.length === 1 && JSON.stringify(sent[0].selected) === JSON.stringify({ analysis: one("claude:claude-opus-5-6", "high"), execution: one("claude:claude-opus-5-6", "low") }), "ids");
+    expect(bar() === "2 thay đổi chưa lưu" && $("mb-execution").closest(".model-slot").innerText.includes("Đang dùng: Qwen · qwen4-coder · medium"), bar());
+    save("sai"); await until(() => $("models-confirm-error").textContent === "Sai mật khẩu Admin.", "wrong password");
+    expect($("models-confirm").open && !$("models-password").value && shown("mb-analysis") === "claude-opus-5-6 | Claude · high" && sent.length === 0, "nothing is lost");
+    confirm("x"); await until(() => bar() === "Đã lưu xong Agent Microbig.", "saved " + bar());
+    expect(!$("models-confirm").open && $("models-save").hidden, "nothing left to save");
+    const told = $("mb-result").textContent;
+    expect(told === "Chạy thử chưa thành công: Claude · claude-opus-5-6 đăng nhập hoặc khóa không được nhận, hãy kết nối lại.", told);
+    expect(sent.map(body => body.action).join() === "save,check" && sent[1].revision === state.revision, "tried after it is saved");
+    expect(JSON.stringify(sent[0].selected) === JSON.stringify({ analysis: one("claude:claude-opus-5-6", "high"), execution: one("claude:claude-opus-5-6", "low") }), "ids");
     expect(document.documentElement.scrollWidth <= innerWidth, "width");
     document.title = "MODELS_PASS";
   } catch (error) { document.title = "MODELS_FAIL " + error.message; }
@@ -244,35 +252,33 @@ LIMITS_FLOW = r"""
   const expect = (value, what) => { if (!value) throw new Error(what); };
 PICKER
   const text = "assistant-limits-primary", picture = "assistant-limits-fallback", result = () => $(lmName + "-result").textContent;
-  const used = () => [...$("secret-card-" + lmName).querySelectorAll(".secret-details dd")].map(n => n.textContent).join(" / ");
   const told = () => JSON.parse(wfPosts.at(-1).body.value);
   try {
     await until(() => $(text) && !$(text).disabled && shown(text) === "DeepSeek Flash | DeepSeek · khóa của bot", "card");
     await until(() => $("mb-analysis") && shown("mb-analysis").startsWith("gpt"), "models");
     if (!PICTURES) {
-      expect($(picture).disabled && shown(picture) === "Chờ App Server" && used() === "DeepSeek Flash / Chờ · cấu hình chưa cho phép", used());
+      expect($(picture).disabled && shown(picture) === "Chờ Codex" && $(picture).closest(".model-slot").innerText.includes("Cấu hình máy chủ chưa cho phép"), "says why");
       $(picture).click(); expect($(picture + "-pop").hidden, "stays closed");
       document.title = "LIMITS_PASS"; return;
     }
-    expect(used() === "DeepSeek Flash / Chờ App Server", used());
-    expect(offered(text) === "Chờ App Server / DeepSeek Flash | DeepSeek · khóa của bot / gemini-4-neon | Antigravity / claude-opus-5-6 | Claude", offered(text));
-    expect(offered(picture).startsWith("Chờ App Server / DeepSeek Flash Vision | DeepSeek"), offered(picture));
+    expect(offered(text) === "Chờ Codex / DeepSeek Flash | DeepSeek · khóa của bot / gemini-4-neon | Antigravity / claude-opus-5-6 | Claude", offered(text));
+    expect(offered(picture).startsWith("Chờ Codex / DeepSeek Flash Vision | DeepSeek"), offered(picture));
     pick(picture, "gemini-4-neon"); expect(shown(picture) === "gemini-4-neon | Antigravity · medium", shown(picture));
     slide(picture, 2); expect(shown(picture) === "gemini-4-neon | Antigravity · high", shown(picture)); shut(picture);
     expect(document.activeElement === $(picture), "focus returns");
     pick(text, "claude-opus-5-6"); shut(text);
     $(lmName + "-check").click();
-    await until(() => result() === "Đã chạy thử thành công. Chưa lưu lựa chọn.", "checked");
+    await until(() => result() === "Chạy thử thành công. Chưa lưu.", "checked");
     const chosen = { primary: { connection: "vendor", model: "claude:claude-opus-5-6", effort: "low" }, fallback: { connection: "vendor", model: "antigravity:gemini-4-neon", effort: "high" } };
     expect(JSON.stringify(told()) === JSON.stringify(chosen) && !("confirm_password" in wfPosts.at(-1).body), JSON.stringify(told()));
-    expect(used() === "DeepSeek Flash / Chờ App Server", "a check saves nothing");
+    expect(bar() === "2 thay đổi chưa lưu", "a check saves nothing");
     wfFailure = "picture_not_seen"; $(lmName + "-check").click();
     await until(() => result().includes("không nhìn thấy ảnh mẫu"), "picture"); wfFailure = null;
-    $(lmName + "-password").value = "x"; $(lmName + "-submit").click();
-    await until(() => result() === "Đã lưu. Áp dụng từ lượt phân loại kế tiếp.", "saved");
-    expect(used() === "Claude · claude-opus-5-6 · low / Antigravity · gemini-4-neon · high", used());
-    pick(text, "Chờ App Server"); expect($(text + "-pop").hidden && shown(text) === "Chờ App Server", "waiting is a choice");
-    $(lmName + "-password").value = "x"; $(lmName + "-submit").click();
+    save("x");
+    await until(() => result() === "Đã lưu. Áp dụng từ lượt kế tiếp.", "saved");
+    await until(() => bar() === "Đã lưu xong Khi Codex hết hạn mức.", bar());
+    pick(text, "Chờ Codex"); expect($(text + "-pop").hidden && shown(text) === "Chờ Codex", "waiting is a choice");
+    save("x");
     await until(() => told().primary === null, "one slot waits"); expect(JSON.stringify(told().fallback) === JSON.stringify(chosen.fallback), "the other slot stays");
     expect(document.documentElement.scrollWidth <= innerWidth, "width");
     document.title = "LIMITS_PASS";
@@ -492,7 +498,7 @@ class AdminStaticTests(unittest.TestCase):
     def test_secret_form_markup_has_no_plaintext_named_input_or_inline_script(self):
         markup = Markup(self.read("index.html"))
         ids = {attrs["id"]: (tag, attrs) for tag, attrs in markup.elements if "id" in attrs}
-        for ident in ("secret-value", "secret-confirm", "codex-model-password"):
+        for ident in ("secret-value", "secret-confirm", "models-password"):
             with self.subTest(field=ident):
                 tag, attrs = ids[ident]
                 self.assertEqual(tag, "input")
@@ -611,7 +617,7 @@ class AdminStaticTests(unittest.TestCase):
         for viewport in (390, 1200):
             with self.subTest(viewport=viewport):
                 self.assertEqual(self.headless_title(viewport, CODEX_HTTP + CODEX_MODEL_HTTP,
-                                                     CODEX_FLOW + CODEX_MODEL_FLOW), "CODEX_UI_PASS")
+                                                     CODEX_FLOW + CODEX_MODEL_FLOW.replace("PICKER", PICKER)), "CODEX_UI_PASS")
 
     @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
                          "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
@@ -621,7 +627,7 @@ class AdminStaticTests(unittest.TestCase):
                 with self.subTest(viewport=viewport, legacy_job_found=legacy_job_found):
                     fixture = "const wfLegacyFound = " + str(legacy_job_found).lower() + ";"
                     mock = CODEX_HTTP + CODEX_MODEL_HTTP + fixture + WORKFLOW_HTTP
-                    self.assertEqual(self.headless_title(viewport, mock, WORKFLOW_FLOW), "WORKFLOW_UI_PASS")
+                    self.assertEqual(self.headless_title(viewport, mock, WORKFLOW_FLOW.replace("PICKER", PICKER)), "WORKFLOW_UI_PASS")
 
     @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
                          "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
@@ -1412,126 +1418,104 @@ window.fetch = async (path, options = {}) => {
 
 
 WORKFLOW_FLOW = r"""
-const wf = (name, part) => document.getElementById(name + "-" + part);
-const assertFlow = (ok, message) => { if (!ok) throw new Error(message); };
-async function untilWorkflow(predicate, message) {
-  for (let i = 0; i < 150; i++) {
-    if (predicate()) return;
-    await new Promise(resolve => setTimeout(resolve, 30));
-  }
-  throw new Error(message);
-}
-function setField(name, part, value, event = "change") {
-  const field = wf(name, part);
-  field.value = value;
-  field.dispatchEvent(new Event(event, { bubbles: true }));
-}
-function submitWorkflow(name, action) {
-  wf(name, "password").value = action === "check" ? "" : sentinelPassword;
-  wf(name, action).click();
-}
-async function workflowsUI() {
-  await untilWorkflow(() => wf(wfAssistant, "primary") && wf("codex-model", "current")?.textContent === defaultModel,
-    "Assistant and active Code Repro forms");
-  // Design System Select v1.0.0: the pair sits side by side, and stacks on a narrow screen.
-  const aligned = (model, effort) => {
-    const a = model.getBoundingClientRect(), b = effort.getBoundingClientRect();
-    if (!a.width || !b.width) return false;
-    return innerWidth < 600 ? b.top >= a.bottom && Math.abs(a.left - b.left) < 2
-      : Math.abs(a.top - b.top) < 2 && a.right <= b.left;
+(async () => {
+  const until = async (check, what) => {
+    for (let i = 0; i < 200; i++) { const value = check(); if (value) return value; await new Promise(r => setTimeout(r, 30)); }
+    throw new Error("timeout " + what);
   };
-  assertFlow(!wf(wfAssistant, "fallback").value && wf(wfAssistant, "fallback-effort").disabled,
-    "optional fallback defaults to empty");
-  assertFlow(aligned(wf(wfAssistant, "primary"), wf(wfAssistant, "primary-effort"))
-    && aligned(wf(wfAssistant, "fallback"), wf(wfAssistant, "fallback-effort")),
-    "model and effort are paired for both Assistant slots");
-  assertFlow(document.querySelectorAll("#assistant-models-fallback").length === 1, "one Assistant fallback input");
-  assertFlow(!wf(wfRepro, "title") && !wf("codex-model", "form").hidden
-    && document.querySelectorAll("#secrets-code-repro section").length === 1,
-    "Code Repro must show only the active picker, even with a staged selection");
-  const legacyResult = wfLegacyFound ? "Đã chạy thử và lưu cấu hình dự kiến" : "Xem các thao tác đã lưu trong Lịch sử";
-  await untilWorkflow(() => document.getElementById("secret-resume").textContent.includes(legacyResult),
-    "legacy Code Repro job result");
-  assertFlow(!sessionStorage.getItem("listener-admin.secret-job") && !wf("codex-model", "fields").disabled
-    && wfPosts.length === 0, "legacy job blocked the live picker or was resent");
-  const alias = "cx/Exact.Custom";
-  setField(wfAssistant, "primary", "manual");
-  setField(wfAssistant, "primary-connection", "router");
-  setField(wfAssistant, "primary-id", alias, "input");
-  setField(wfAssistant, "fallback", "app_server gpt-fixture");
-  setField(wfAssistant, "fallback-effort", "high");
-  assertFlow(wf(wfAssistant, "primary-effort").disabled && !wf(wfAssistant, "fallback-effort").disabled,
-    "effort must be available only for the selected supported connection");
-  submitWorkflow(wfAssistant, "check");
-  await untilWorkflow(() => wfPosts.length === 1, "pending check");
-  const stored = sessionStorage.getItem("listener-admin.codex-choice-job");
-  const retry = JSON.parse(stored);
-  assertFlow(retry.id === wfPosts[0].id && retry.name === wfAssistant && retry.action === "check"
-    && (crypto.subtle ? /^[a-f0-9]{64}$/.test(retry.digest) : retry.digest === null), "check retry metadata");
-  assertFlow(!stored.includes(alias) && !stored.includes("gpt-fixture") && !stored.includes(sentinelPassword)
-    && !Object.hasOwn(retry, "target"), "check draft or password was persisted");
-  wfHoldCheck = false;
-  await untilWorkflow(() => wf(wfAssistant, "result").textContent.includes("Chưa lưu"), "check result");
-  assertFlow(wfStates[wfAssistant].pair.primary.model === wfInitial.model, "check persisted");
-  const body = wfPosts[0].body;
-  const pair = JSON.parse(body.value);
-  assertFlow(pair.primary.model === alias && pair.primary.effort === null
-    && pair.fallback.connection === "app_server" && pair.fallback.effort === "high"
-    && wfPosts[0].action === "check" && Object.keys(body).length === 2
-    && !Object.hasOwn(body, "confirm_password"), "check payload");
-  setField(wfAssistant, "fallback", "deepseek deepseek-fixture");
-  assertFlow(wf(wfAssistant, "fallback-effort").disabled
-    && wf(wfAssistant, "fallback-effort").selectedOptions[0].textContent === "Theo kết nối", "DeepSeek effort is connection-controlled");
-  wfFailure = "auth";
-  submitWorkflow(wfAssistant, "submit");
-  await untilWorkflow(() => wf(wfAssistant, "result").textContent.includes("Model dự phòng · DeepSeek")
-    && wf(wfAssistant, "result").textContent.includes("từ chối xác thực"), "slot-specific save failure");
-  assertFlow(wfStates[wfAssistant].pair.primary.model === wfInitial.model, "failed save persisted");
-  wfFailure = null;
-  setField(wfAssistant, "fallback", "");
-  submitWorkflow(wfAssistant, "submit");
-  await untilWorkflow(() => wf(wfAssistant, "result").textContent.includes("lưu cấu hình dự kiến"), "saved status");
-  const summary = wf(wfAssistant, "title").closest("section").querySelector(".codex-model-summary h4");
-  assertFlow(summary.textContent === "Cấu hình dự kiến"
-    && wf(wfAssistant, "note").textContent.includes("Socket của Listener chưa được kiểm tra"), "staged status and relay scope");
-  assertFlow(wfStates[wfAssistant].pair.primary.model === alias && wfStates[wfAssistant].pair.fallback === null
-    && !wf(wfRepro, "title") && wf("codex-model", "current").textContent === defaultModel
-    && wf("codex-model", "effort").value === "", "isolated save");
+  const expect = (value, what) => { if (!value) throw new Error(what); };
+PICKER
+  const main = "assistant-models-primary", spare = "assistant-models-fallback", repro = "codex-model-primary";
+  const result = name => $(name + "-result").textContent, told = at => JSON.parse(wfPosts.at(at).body.value);
+  const typeIn = (id, text, label) => {
+    all(id); const search = $(id + "-pop").querySelector("input");
+    search.value = text; search.dispatchEvent(new Event("input", { bubbles: true }));
+    const row = rows(id).find(item => read(item) === label); expect(row, "typed id " + rows(id).map(read).join(" / ")); row.click();
+  };
+  try {
+    await until(() => $(main) && !$(main).disabled && shown(repro).startsWith(defaultModel), "board");
+    expect(document.querySelectorAll("#models-units .model-unit").length === 4 && !document.getElementById("code-repro-models-title"),
+      "one row per job, and none for the staged Code Repro");
+    const kept = wfLegacyFound ? "Đã chạy thử và lưu cấu hình dự kiến" : "Xem các thao tác đã lưu trong Lịch sử";
+    await until(() => $("secret-resume").textContent.includes(kept), "legacy Code Repro job result");
+    expect(!sessionStorage.getItem("listener-admin.secret-job") && !$(repro).disabled && wfPosts.length === 0, "legacy job blocked the board or was sent again");
+    expect(shown(main) === "gpt-fixture | Codex · Mặc định" && shown(spare) === "DeepSeek Flash (mặc định)", shown(main) + " / " + shown(spare));
+    expect(offered(spare) === "DeepSeek Flash (mặc định) / deepseek-fixture | DeepSeek", offered(spare));
 
-  // The draft is valid, so Enter would submit Save if the password still acted like a Save field.
-  setField(wfAssistant, "primary", "router cx/catalog");
-  wf(wfAssistant, "rollback").click();
-  const password = wf(wfAssistant, "password");
-  password.value = sentinelPassword;
-  const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
-  password.dispatchEvent(enter);
-  wf(wfAssistant, "form").requestSubmit();
-  wf(wfAssistant, "check").click();
-  assertFlow(enter.defaultPrevented && wf(wfAssistant, "submit").disabled && wf(wfAssistant, "check").disabled
-    && wfPosts.length === 3 && !wf(wfAssistant, "confirm").hidden, "rollback Enter or Check submitted a draft");
+    // An id typed by hand goes to the connection that can take it.
+    const alias = "cx/Exact.Custom";
+    typeIn(main, alias, "Dùng ID “" + alias + "” | Router");
+    pick(spare, "deepseek-fixture");
+    expect(bar() === "2 thay đổi chưa lưu", bar());
+    $("assistant-models-check").click();
+    await until(() => wfPosts.length === 1, "pending check");
+    const stored = sessionStorage.getItem("listener-admin.codex-choice-job"), retry = JSON.parse(stored);
+    expect(retry.id === wfPosts[0].id && retry.name === wfAssistant && retry.action === "check"
+      && (crypto.subtle ? /^[a-f0-9]{64}$/.test(retry.digest) : retry.digest === null), "check retry metadata");
+    expect(!stored.includes(alias) && !stored.includes("deepseek-fixture") && !Object.hasOwn(retry, "target"), "a draft was persisted");
+    expect($("models-save").hidden && bar() === "Đang chạy thử Assistant và GĐ2 Nexora…", bar());
+    wfHoldCheck = false;
+    await until(() => result(wfAssistant) === "Chạy thử thành công. Chưa lưu.", "check result");
+    expect(told(0).primary.connection === "router" && told(0).primary.model === alias && told(0).primary.effort === null
+      && told(0).fallback.connection === "deepseek" && Object.keys(wfPosts[0].body).length === 2 && !Object.hasOwn(wfPosts[0].body, "confirm_password"), "check payload");
+    expect(wfStates[wfAssistant].pair.primary.model === wfInitial.model, "check persisted");
 
-  wfPreviousRef = "7".repeat(64);
-  document.dispatchEvent(new Event("visibilitychange"));
-  await untilWorkflow(() => wf(wfAssistant, "confirm").hidden, "refresh did not dismiss stale rollback");
-  assertFlow(password.value === "" && document.activeElement === wf(wfAssistant, "rollback")
-    && wf(wfAssistant, "primary").value === "router cx/catalog" && wfPosts.length === 3,
-    "stale rollback reused credentials, lost the draft, or posted");
-  wf(wfAssistant, "rollback").click();
-  submitWorkflow(wfAssistant, "confirm-rollback");
-  await untilWorkflow(() => wf(wfAssistant, "result").textContent.includes("Đã quay về"), "rollback result");
-  assertFlow(wfPosts[3].action === "rollback" && wfPosts[3].body.prev_ref === wfPreviousRef
-    && !Object.hasOwn(wfPosts[3].body, "value"), "rollback posted an unconfirmed revision");
-  assertFlow(document.documentElement.scrollWidth <= document.documentElement.clientWidth, "horizontal overflow");
-  document.title = "WORKFLOW_UI_PASS";
-}
-workflowsUI().catch(error => { document.title = "FAIL: " + error.message; });
+    // Two jobs, one password. The first is refused by its test: it keeps its choice, the second is saved.
+    pick(repro, otherModel); shut(repro);
+    wfFailure = "auth";
+    $("models-save").click();
+    expect($("models-confirm").open && $("models-confirm-list").children.length === 3
+      && $("models-confirm-list").innerText.includes("Codex · " + defaultModel + " · Mặc định (low) → Codex · " + otherModel + " · Mặc định (low)"), $("models-confirm-list").innerText);
+    modelExperiment.complete = true;
+    confirm(sentinelPassword);
+    await until(() => bar() === "Đã lưu 1 nhóm. 1 nhóm chưa lưu được. Xem lý do ở từng nhóm.", bar());
+    expect(!$("models-confirm").open && !$("models-password").value, "the password is gone with the dialog");
+    expect(result(wfAssistant).includes("GĐ2 Nexora khi Codex lỗi · DeepSeek") && result(wfAssistant).includes("từ chối xác thực"), result(wfAssistant));
+    expect(shown(main).startsWith(alias) && !$("models-save").hidden && !$("models-save").disabled, "the refused choice is still there to save");
+    expect(modelExperiment.posts.length === 1 && modelExperiment.status.effective === otherModel, "the other job was saved");
+    wfFailure = null;
+
+    // Unsaved choices survive a refresh and a visit to another page. The key form names itself when it is in the way.
+    $("secrets-refresh-btn").click(); location.hash = "#costs";
+    await until(() => $("secrets-dashboard").hidden, "left"); location.hash = "#secrets/models";
+    await until(() => !$("secrets-dashboard").hidden && bar() === "2 thay đổi chưa lưu", "back " + bar());
+    expect(shown(main).startsWith(alias) && shown(spare).startsWith("deepseek-fixture"), "the draft stays");
+    location.hash = "#secrets/keys";
+    const key = await until(() => document.querySelector('[data-secret-name="gh-token"][data-secret-action="set"]:enabled'), "key button");
+    key.click(); await until(() => bar().includes("Form thay key đang mở ở Key & Secrets"), bar());
+    expect($("models-save").disabled && !$(main).disabled, "choosing goes on, saving waits");
+    $("secret-close").click(); await until(() => bar() === "2 thay đổi chưa lưu", bar());
+
+    save(sentinelPassword);
+    await until(() => result(wfAssistant).includes("Assistant vẫn dùng App Server"), "saved, but not in use yet: " + result(wfAssistant));
+    expect(wfStates[wfAssistant].pair.primary.model === alias && wfStates[wfAssistant].pair.fallback.model === "deepseek-fixture", "saved pair");
+
+    // Going back asks first, and sends the version that was on the screen.
+    pick(main, "cx/catalog");
+    $("assistant-models-rollback").click();
+    expect($("models-confirm").open && $("models-confirm-title").textContent.startsWith("Quay về lần lưu trước"), "asks");
+    $("models-confirm-cancel").click(); const before = wfPosts.length;
+    expect(!$("models-confirm").open && shown(main).startsWith("cx/catalog") && wfPosts.length === before, "cancel keeps the draft");
+    $("assistant-models-rollback").click(); confirm(sentinelPassword);
+    await until(() => result(wfAssistant) === "Đã quay về lựa chọn trước.", "rollback " + result(wfAssistant));
+    expect(wfPosts.at(-1).action === "rollback" && wfPosts.at(-1).body.prev_ref === wfPreviousRef && !Object.hasOwn(wfPosts.at(-1).body, "value"), "rollback payload");
+    expect(shown(main) === "gpt-fixture | Codex · Mặc định", shown(main));
+    pick(main, "cx/catalog"); $("models-discard").click();
+    expect(!bar() && shown(main).startsWith("gpt-fixture"), "discard");
+    expect(document.documentElement.scrollWidth <= document.documentElement.clientWidth, "horizontal overflow");
+    document.title = "WORKFLOW_UI_PASS";
+  } catch (error) { document.title = "FAIL: " + error.message; }
+})();
 """
 
 
 CODEX_MODEL_FLOW = r"""
 async function testCodexModel() {
-  const item = name => byId("codex-model-" + name);
-  const text = name => item(name).textContent;
+  const expect = must;
+PICKER
+  const main = "codex-model-primary", spare = "codex-model-fallback", model = modelExperiment, status = model.status;
+  const result = () => $("codex-model-result").textContent, warning = () => $("codex-model-warning").textContent;
+  const sent = () => model.posts.at(-1);
   async function refresh() {
     byId("batch-view-link").click();
     await until(() => byId("secrets-dashboard").hidden, "left Secrets view");
@@ -1539,280 +1523,89 @@ async function testCodexModel() {
     await until(() => !byId("secrets-dashboard").hidden, "returned to Secrets view");
     await wait(60);
   }
-  const choose = (field, value) => {
-    item(field).value = value;
-    item(field).dispatchEvent(new Event("change", { bubbles: true }));
-  };
-  const selectModel = label => {
-    if (item("options").hidden) item("toggle").click();
-    const option = Array.from(item("options").children).find(entry => entry.textContent === label);
-    must(option && item("select").getAttribute("aria-expanded") === "true", "missing model option " + label);
-    option.click();
-    must(item("options").hidden, "model option keeps menu open");
-  };
-  const keyModel = key => item("select").dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
-  const submit = (password = sentinelPassword) => {
-    item("password").value = password;
-    item("submit").click();
-  };
-  const model = modelExperiment;
-  model.enabled = true;
-  experiment.configured = true;
-  experiment.helper = true;
+  const type = (id, text) => { all(id); const input = $(id + "-pop").querySelector("input"); input.value = text; input.dispatchEvent(new Event("input", { bubbles: true })); return rows(id).map(read); };
+  const saved = async what => { await until(() => bar() === "Đã lưu xong Code Repro.", what + ": " + bar() + " / " + result()); };
+  model.enabled = experiment.configured = experiment.helper = true;
   await refresh();
-  must(item("form").closest("section").id === "secret-card-codex-model" && !item("form").hidden
-    && item("submit").disabled && item("rollback").disabled, "separate picker and unchanged default");
-  must(item("effort").options[0].textContent === "Theo cấu hình — low"
-    && text("effort-current") === "low · Mặc định cấu hình" && item("effort").value === "", "TOML default");
-  choose("effort", "high");
-  must(!item("submit").disabled && !item("effort-note").hidden && text("effort-note").includes("55 giây"), "effort-only change");
-  item("submit").click();
-  must(!model.posts.length, "model set without a password");
-  submit("wrong");
-  await until(() => text("result") === "Sai mật khẩu Admin.", "reauth response");
-  model.locked = true;
-  submit();
-  await until(() => text("result").includes("Xác thực tạm khóa."), "lockout response");
-  model.locked = false;
-  model.appServerBusy = true;
-  submit();
-  await until(() => text("result").includes("Bot đang xử lý ca Code Repro"), "active app server refusal");
-  must(item("progress").hidden && !item("password").value && !model.polls, "busy refusal started a job");
-  model.appServerBusy = false;
-  model.lost = true;
-  submit();
-  await until(() => text("result").includes("Chưa tìm thấy thao tác"), "lost ack");
-  const lost = model.posts.at(-1);
-  selectModel(otherModel);
-  model.lost = false;
-  submit();
-  const post = model.posts.at(-1);
-  must(post.id !== lost.id && post.body.value === otherModel + " high" && !("effort" in post.body)
-    && post.csrf === "a".repeat(64), "retry matched a different pair or sent invalid schema");
-  must(!item("progress").hidden && text("progress-text").includes(otherModel + " · high") &&
-    item("select").matches(":disabled") && item("effort").matches(":disabled") && !item("password").value, "busy");
-  await until(() => model.polls > 0, "status was not polled");
-  model.check = "model_refused";
-  model.complete = true;
-  await until(() => text("result").includes("Tài khoản không dùng được model hoặc mức suy luận"), "model refusal");
-  must(text("current") === defaultModel && document.activeElement === item("password"), "failure changed pair or lost focus");
-  model.check = "timeout";
-  submit();
-  await until(() => text("result").includes("Chạy thử quá thời gian"), "timeout");
-  model.check = null;
-  submit();
-  await until(() => text("result").includes("Đã lưu " + otherModel + " · high"), "saved pair");
-  must(text("current") === otherModel && text("effort-current") === "high · Chọn trên Admin"
-    && text("previous") === defaultModel + " · theo cấu hình" && item("submit").disabled, "saved pair metadata");
+  must(shown(main) === defaultModel + " | Codex · Mặc định (low)" && !bar() && $("codex-model-rollback").hidden, "unchanged default " + shown(main));
+  must($(spare).disabled && $(spare).closest(".model-slot").innerText.includes("chưa hỗ trợ dự phòng"), "the old helper does not support a fallback");
 
-  model.status.previous_effort = "medium";
-  await refresh();
-  const beforeRollback = model.posts.length;
-  item("rollback").click();
-  must(!item("confirm").hidden && text("confirm-text").includes(defaultModel + " · medium")
-    && document.activeElement === item("cancel-rollback"), "rollback confirmation");
-  item("cancel-rollback").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-  must(item("confirm").hidden && document.activeElement === item("rollback") && model.posts.length === beforeRollback, "rollback Escape");
-  item("rollback").click();
-  item("password").value = sentinelPassword;
-  item("confirm-rollback").click();
-  const rollback = model.posts.at(-1);
-  must(rollback.action === "rollback" && rollback.body.prev_ref === previousModelRef &&
-    !Object.hasOwn(rollback.body, "value") && !Object.hasOwn(rollback.body, "effort"), "rollback payload");
-  await until(() => text("current") === defaultModel && text("effort-current") === "medium · Chọn trên Admin", "rollback pair");
+  // The level alone is a change. Refusals keep the dialog or the choice.
+  $(main).click(); slide(main, 3); shut(main);
+  must(shown(main) === defaultModel + " | Codex · high" && bar() === "1 thay đổi chưa lưu", bar());
+  $("models-save").click(); $("models-confirm-ok").click();
+  must(!model.posts.length, "sent without a password");
+  confirm("wrong");
+  await until(() => $("models-confirm-error").textContent === "Sai mật khẩu Admin.", "reauth response");
+  model.locked = true; confirm(sentinelPassword);
+  await until(() => $("models-confirm-error").textContent.startsWith("Xác thực tạm khóa. Thử lại sau"), "lockout response");
+  must($("models-confirm").open && document.activeElement === $("models-password") && !$("models-password").value, "stays open for another try");
+  model.locked = false; model.appServerBusy = true; confirm(sentinelPassword);
+  await until(() => result().includes("Bot đang xử lý ca Code Repro"), "active app server refusal");
+  must(!$("models-confirm").open && !model.polls && shown(main).endsWith("high"), "busy refusal started a job or lost the choice");
+  model.appServerBusy = false; model.lost = true; save(sentinelPassword);
+  await until(() => result().includes("Chưa tìm thấy thao tác"), "lost ack");
+  const lost = sent();
+  model.lost = false; save(sentinelPassword);
+  must(sent().id === lost.id && sent().body.value === lost.body.value, "the same change goes out under the same id");
+  await until(() => model.polls > 0 && $(main).disabled && !$("models-confirm").open, "busy");
+  model.check = "model_refused"; model.complete = true;
+  await until(() => result().includes("Tài khoản không dùng được model hoặc mức suy luận"), "model refusal");
+  must(status.effective_effort === "low" && shown(main).endsWith("high") && !$("models-save").hidden, "failure changed the pair or lost the choice");
+  model.check = null; pick(main, otherModel); shut(main); save(sentinelPassword);
+  must(sent().id !== lost.id && sent().body.value === otherModel + " high" && sent().csrf === "a".repeat(64), "another change has its own id");
+  await saved("saved pair");
+  must(result().includes("Đã lưu " + otherModel + " · high") && shown(main) === otherModel + " | Codex · high", result());
 
-  Object.assign(model.status, { selected_state: "not_allowed", selected: "retired-model", selected_effort: null,
-    previous: "retired-model", previous_effort: null, effective_effort: "low" });
+  status.previous_effort = "medium"; await refresh();
+  $("codex-model-rollback").click();
+  must($("models-confirm-list").innerText.includes(defaultModel + " · medium"), "rollback names what comes back");
+  confirm(sentinelPassword);
+  must(sent().action === "rollback" && sent().body.prev_ref === previousModelRef && !Object.hasOwn(sent().body, "value"), "rollback payload");
+  await until(() => shown(main) === defaultModel + " | Codex · medium", "rollback pair");
+
+  // A saved choice the server no longer takes is named, and any choice repairs it.
+  Object.assign(status, { selected_state: "not_allowed", selected: "retired-model", selected_effort: null, previous: "retired-model", previous_effort: null, effective_effort: "low" });
   await refresh();
-  must(!item("warning").hidden && !item("effort").hasAttribute("data-warning") && item("rollback").disabled,
-    "model removed from allowlist");
-  Object.assign(model.status, { allowed: [defaultModel], efforts: [], default_effort: null, effective_effort: null,
-    selected_state: "effort_not_allowed", selected: defaultModel, selected_effort: "high" });
-  await refresh();
-  must(item("select").matches(":disabled") && item("effort").matches(":disabled")
-    && item("effort").hasAttribute("data-warning") && !item("submit").disabled, "repair with both selects locked");
-  submit();
-  await until(() => item("warning").hidden && item("write").hidden, "default reset");
-  must(model.posts.at(-1).body.value === defaultModel && !item("form").hidden, "model-default form");
-  Object.assign(model.status, { efforts: ["low", "medium"], default_effort: "low", effective_effort: "low" });
-  await refresh();
-  must(item("select").matches(":disabled") && item("effort").matches(":enabled"), "effort-only picker");
-  choose("effort", "medium");
-  must(!item("submit").disabled, "only-effort save");
-  must(item("check").hidden, "legacy helper exposes model check");
-  Object.assign(model.status, { custom_supported: true, previous_custom: false });
-  await refresh();
-  const input = item("select");
-  must(input.getAttribute("role") === "combobox" && !input.readOnly
-    && item("form").querySelectorAll('input[type="text"]:enabled').length === 1, "one editable primary field");
-  input.focus();
-  keyModel("ArrowDown");
-  must(input.getAttribute("aria-activedescendant") === item("options").firstElementChild.id, "keyboard highlight");
-  keyModel("Escape");
-  must(item("options").hidden && !input.hasAttribute("aria-activedescendant"), "Escape closes model options");
-  const fillCustom = value => {
-    input.value = value;
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-  };
-  fillCustom("invalid/id");
-  must(item("check").disabled && item("submit").disabled && input.hasAttribute("aria-invalid"),
-    "invalid custom ID should not be sent");
-  fillCustom("model.preview ");
-  must(item("check").disabled && item("submit").disabled, "custom ID with surrounding spaces");
-  fillCustom("model.preview");
-  must(item("options").children.length === 1 && text("options") === "Thêm “model.preview”",
-    "custom ID can be added directly in the menu");
+  must(warning().includes("đang dùng mặc định " + defaultModel) && $("codex-model-rollback").hidden && !bar(), "model removed from allowlist " + warning());
+  pick(main, defaultModel); shut(main); save(sentinelPassword); await saved("repaired");
+  must(!warning() && sent().body.value === defaultModel, "repair " + sent().body.value);
+
+  // Ids typed by hand.
+  must(!type(main, "model.preview").length, "an old helper takes no typed id"); shut(main);
+  Object.assign(status, { custom_supported: true, previous_custom: false }); await refresh();
+  must(!type(main, "invalid/id").length, "invalid id"); shut(main);
+  must(type(main, "model.preview ").join() === "Dùng ID “model.preview” | Codex", rows(main).map(read).join());
   must(document.documentElement.scrollWidth <= document.documentElement.clientWidth, "open model menu overflow");
-  const beforeAdd = model.posts.length;
-  input.setSelectionRange(3, 6, "backward");
-  keyModel("ArrowDown");
-  const activeChoice = input.getAttribute("aria-activedescendant");
-  await refreshModelStatus();
-  must(input.selectionStart === 3 && input.selectionEnd === 6 && input.selectionDirection === "backward",
-    "status refresh moved the model text selection");
-  must(activeChoice && input.getAttribute("aria-activedescendant") === activeChoice,
-    "status refresh dropped the keyboard highlight");
-  keyModel("Enter");
-  must(item("options").hidden && input.value === "model.preview" && model.posts.length === beforeAdd,
-    "adding a model only changes the draft");
-  choose("effort", "medium");
-  const testModel = () => {
-    item("password").value = "";
-    item("check").click();
-  };
-  model.check = "model_refused";
-  testModel();
-  await until(() => text("result").includes("Tài khoản không dùng được model hoặc mức suy luận"), "custom refusal");
-  const customCheck = model.posts.at(-1);
-  must(customCheck.action === "check" && customCheck.body.value === "custom/model.preview medium"
-    && !Object.hasOwn(customCheck.body, "confirm_password"),
-    "availability request includes model and effort without a password");
-  model.check = null;
-  testModel();
-  await until(() => text("result").includes("model.preview · medium") && text("result").includes("Chưa lưu"),
-    "custom success");
-  must(text("current") === defaultModel && input.value === "model.preview" && !item("submit").disabled,
-    "check changed effective settings or lost the draft");
-  must(document.documentElement.scrollWidth <= document.documentElement.clientWidth, "custom picker overflow");
-  submit();
-  await until(() => text("result").includes("Đã lưu model.preview · medium"), "save custom");
-  must(model.posts.at(-1).action === "set" && text("current") === "model.preview"
-    && input.value === "model.preview", "hydrate custom selection");
-  model.status.allowed.push("model.preview");
-  await refresh();
-  must(input.value === "model.preview" && item("submit").disabled, "custom mode survives preset list refresh");
-  item("toggle").click();
-  must(text("options").includes("model.preview (tùy chỉnh)"), "saved custom entry in the dropdown");
-  selectModel("model.preview");
-  must(!item("submit").disabled, "same ID preset selection can be saved");
-  submit();
-  await until(() => model.status.selected_custom === false && item("submit").disabled, "save same ID as preset");
-  must(model.posts.at(-1).body.value === "model.preview medium" && !item("rollback").disabled, "persist preset mode");
-  fillCustom("model.preview");
-  selectModel("Dùng ID tùy chỉnh “model.preview”");
-  must(!item("submit").disabled, "same ID can switch back to custom mode");
-  fillCustom("x".repeat(128));
-  must(document.documentElement.scrollWidth <= document.documentElement.clientWidth, "long custom option overflow");
-  item("password").focus();
-  must(item("options").hidden, "leaving the model field closes the menu");
+  const input = $(main + "-pop").querySelector("input");
+  input.setSelectionRange(3, 6, "backward"); await refreshModelStatus();
+  must(input.selectionStart === 3 && input.selectionEnd === 6 && !$(main + "-pop").hidden, "a status refresh moved the caret or closed the menu");
+  rows(main)[0].click(); slide(main, 2); shut(main);
+  must(shown(main) === "model.preview | Codex · medium", shown(main));
+  await refreshModelStatus(); must(shown(main) === "model.preview | Codex · medium" && bar() === "1 thay đổi chưa lưu", "refresh lost a typed id");
+  $("codex-model-check").click();
+  await until(() => result().includes("model.preview · medium") && result().includes("Chưa lưu"), "custom success");
+  must(sent().action === "check" && sent().body.value === "custom/model.preview medium" && !Object.hasOwn(sent().body, "confirm_password"), "check payload");
+  await until(() => !$("models-save").hidden, "check over"); save(sentinelPassword); await saved("save custom");
+  await refresh(); must(shown(main) === "model.preview | Codex · medium" && !bar(), "a saved typed id is not missing: " + shown(main));
+  type(main, "x".repeat(128)); must(document.documentElement.scrollWidth <= document.documentElement.clientWidth, "long id overflow"); shut(main);
 
-  must(item("fallback-row").hidden, "the old helper does not support a fallback");
-  model.status.allowed.push(otherModel);
-  Object.assign(model.status, { fallback_model: null, previous_fallback_model: null,
-    efforts: ["low", "medium", "high"] });
-  await refresh();
-  const fillFallback = value => {
-    item("fallback").value = value;
-    item("fallback").dispatchEvent(new Event("input", { bubbles: true }));
-  };
-  const fallbackInput = item("fallback");
-  const fallbackMenu = item("fallback-options");
-  const fallbackToggle = item("fallback-toggle");
-  const keyFallback = key => fallbackInput.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
-  const optionFallback = label => Array.from(fallbackMenu.children).find(option => option.textContent === label);
-  must(!item("fallback-row").hidden && text("fallback-current") === "Để trống"
-    && fallbackInput.getAttribute("role") === "combobox" && !fallbackInput.list
-    && fallbackMenu.getAttribute("role") === "listbox", "fallback uses the shared combobox");
-  fallbackToggle.click();
-  must(!fallbackMenu.hidden && fallbackInput.getAttribute("aria-expanded") === "true"
-    && fallbackToggle.getAttribute("aria-expanded") === "true" && optionFallback("Để trống")
-    && optionFallback(otherModel) && !optionFallback("model.preview"),
-    "opening the blank fallback shows choices except the active primary model");
-  const bounds = fallbackMenu.getBoundingClientRect();
-  must(bounds.width > 0 && bounds.top >= fallbackInput.getBoundingClientRect().bottom
-    && bounds.right <= document.documentElement.clientWidth, "fallback menu is visible below the input");
-  keyFallback("ArrowDown");
-  must(fallbackInput.getAttribute("aria-activedescendant") === optionFallback("Để trống").id, "fallback arrow focus");
-  keyFallback("Escape");
-  must(fallbackMenu.hidden && !fallbackInput.hasAttribute("aria-activedescendant"), "fallback Escape");
+  // The fallback.
+  Object.assign(status, { allowed: [defaultModel, otherModel], fallback_model: null, previous_fallback_model: null }); await refresh();
+  must(!$(spare).disabled && shown(spare) === "Không có dự phòng", "fallback");
+  type(spare, "model.preview"); rows(spare)[0].click(); shut(spare);
+  must($("models-save").disabled && bar().includes("dự phòng phải khác model chính"), "a duplicate fallback may not be saved");
+  pick(spare, otherModel); slide(spare, 3); shut(spare); save(sentinelPassword); await saved("fallback save");
+  must(sent().body.value === "custom/model.preview medium | " + otherModel + " high" && shown(spare) === otherModel + " | Codex · high", sent().body.value);
+  pick(spare, "Không có dự phòng"); save(sentinelPassword);
+  await until(() => status.fallback_model === null, "clear fallback");
+  must(sent().body.value === "custom/model.preview medium | ~", "clear fallback explicitly");
+  await saved("cleared");
 
-  fillFallback("backup.custom");
-  must(optionFallback("Thêm “backup.custom”") && !fallbackMenu.hidden, "custom fallback option");
-  keyFallback("ArrowUp");
-  fallbackInput.setSelectionRange(2, 5, "backward");
-  const activeFallback = fallbackInput.getAttribute("aria-activedescendant");
-  await refreshModelStatus();
-  must(activeFallback && fallbackInput.getAttribute("aria-activedescendant") === activeFallback
-    && fallbackInput.selectionStart === 2 && fallbackInput.selectionEnd === 5
-    && fallbackInput.selectionDirection === "backward", "fallback focus and caret survive status refresh");
-  keyFallback("Enter");
-  must(fallbackMenu.hidden && fallbackInput.value === "backup.custom", "keyboard adds a custom backup");
-  fillFallback("model.preview");
-  must(item("check").disabled && item("submit").disabled && item("fallback").hasAttribute("aria-invalid"),
-    "a duplicate fallback may not be checked or saved");
-  fillFallback("invalid/id");
-  must(item("check").disabled && item("submit").disabled, "invalid custom fallback");
-  if (!fallbackMenu.hidden) keyFallback("Escape");
-  fallbackToggle.click();
-  optionFallback(otherModel).click();
-  must(fallbackMenu.hidden && fallbackInput.value === otherModel, "pointer chooses a configured backup");
-  choose("fallback-effort", "high");
-  const main = item("select").getBoundingClientRect(), mainEffort = item("effort").getBoundingClientRect();
-  const backup = item("fallback").getBoundingClientRect(),
-    backupEffort = item("fallback-effort").getBoundingClientRect();
-  const paired = (a, b) => innerWidth < 600 ? b.top >= a.bottom && Math.abs(a.left - b.left) < 2
-    : Math.abs(a.top - b.top) < 2 && a.right <= b.left;
-  must(paired(main, mainEffort) && paired(backup, backupEffort) && backup.top >= mainEffort.bottom,
-    "primary and fallback effort fields sit with their own model rows");
-  testModel();
-  await until(() => text("result").includes("dự phòng " + otherModel) && text("result").includes("Chưa lưu"),
-    "fallback check result");
-  must(model.posts.at(-1).body.value === "model.preview medium | " + otherModel + " high"
-    && !Object.hasOwn(model.posts.at(-1).body, "confirm_password")
-    && model.status.fallback_model === null, "check the pair without saving it");
-  submit();
-  await until(() => text("fallback-current") === otherModel + " · high"
-    && item("fallback-effort").value === "high" && item("submit").disabled, "fallback save");
-  fallbackToggle.click();
-  optionFallback("Để trống").click();
-  must(item("fallback-effort").disabled && fallbackInput.value === "", "blank option clears the backup draft");
-  submit();
-  await until(() => text("fallback-current") === "Để trống" && item("submit").disabled, "clear fallback");
-  must(model.posts.at(-1).body.value === "model.preview medium | ~", "clear fallback explicitly");
-  item("rollback").click();
-  must(text("confirm-text").includes("dự phòng " + otherModel), "rollback describes the restored fallback");
-  item("password").value = sentinelPassword;
-  item("confirm-rollback").click();
-  await until(() => text("fallback-current") === otherModel + " · high"
-    && item("fallback-effort").value === "high", "fallback rollback");
-  must(document.documentElement.scrollWidth <= document.documentElement.clientWidth, "fallback picker overflow");
-
-  Object.assign(model.status, { fallback_model: null, fallback_effort: null, selected_state: "effort_not_allowed",
-    effective: defaultModel, effective_effort: "low" });
-  await refresh();
-  must(!item("submit").disabled && item("submit").textContent.includes("mặc định"),
-    "an unusable saved fallback allows resetting to default");
-  testModel();
-  await until(() => text("result").includes("Chưa lưu"), "default check with unusable stored fallback");
-  must(model.posts.at(-1).body.value === defaultModel + " | ~", "clear an unusable original fallback explicitly");
-
-  Object.assign(model.status, { transport: "router" });
-  await refresh();
-  must(item("form").hidden && text("note").includes("Bot đang dùng router"), "router write surfaces");
-  model.enabled = false;
-  experiment.helper = false;
-  await refresh();
-  must(item("form").hidden && text("note").includes("Dịch vụ ghi key chưa sẵn sàng"), "helper unavailable");
+  status.transport = "router"; await refresh();
+  must($(main).disabled && $("codex-model-check").disabled && warning().includes("Bot đang dùng router"), "router");
+  model.enabled = false; experiment.helper = false; await refresh();
+  must($(main).disabled && warning(), "helper unavailable");
   must(document.documentElement.scrollWidth <= document.documentElement.clientWidth, "horizontal overflow");
 }
 """

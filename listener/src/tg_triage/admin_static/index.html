@@ -588,12 +588,19 @@
         <p id="project-status" role="status" tabindex="-1" hidden></p>
       </section>
       <div id="secrets-models-group" class="secrets-models-group" data-resource-group="models">
+        <section id="models-board" class="secrets-section" aria-labelledby="models-title">
+          <div class="secret-panel-heading">
+            <h3 id="models-title" tabindex="-1">Model cho từng việc</h3>
+            <button id="models-more" type="button" class="action-btn">Kết nối thêm hãng</button>
+          </div>
+          <div id="models-units" class="card models-units"></div>
+        </section>
         <section id="secret-card-vendors" class="secrets-section profiles" tabindex="-1" aria-labelledby="vendors-title" hidden>
           <div class="secret-panel-heading">
-            <h3 id="vendors-title">Kết nối vendor</h3>
+            <h3 id="vendors-title">Kết nối hãng AI</h3>
             <span id="vendors-count" class="badge"></span>
           </div>
-          <p class="batch-note">Thêm model của hãng khác cho Agent Microbig. Đăng nhập nằm trên máy chủ, chỉ Agent Microbig dùng.</p>
+          <p class="batch-note">Hãng đã kết nối dùng được ở Agent Microbig và ở mục Khi Codex hết hạn mức. Đăng nhập nằm trên máy chủ.</p>
           <div class="card">
             <ul id="vendors-list" class="vendors-list">
               <li>
@@ -652,42 +659,11 @@
             </div>
           </div>
         </section>
-        <section id="secret-card-microbig-models" class="card mb-models" tabindex="-1"
-                 aria-labelledby="mb-title" hidden>
-        <h3 id="mb-title">Agent Microbig <span>GĐ2 và GĐ3</span></h3>
-        <div class="c">
-          <div class="mb-intro">
-            <p>Chỉ áp dụng cho Microbig. Model có tên vendor đứng trước dùng đăng nhập riêng của vendor đó trên máy chủ. Các model còn lại dùng tài khoản Codex hiện tại của Listener.</p>
-            <span id="mb-catalog"></span>
-          </div>
-          <div class="mb-slots">
-            <section class="mb-slot">
-              <h4>Agent phân tích</h4>
-              <div id="mb-analysis-slot"></div>
-              <p class="batch-note">Đang dùng <strong id="mb-analysis-current"></strong></p>
-            </section>
-            <section class="mb-slot">
-              <h4>Agent thực thi</h4>
-              <div id="mb-execution-slot"></div>
-              <p class="batch-note">Đang dùng <strong id="mb-execution-current"></strong></p>
-            </section>
-          </div>
-          <p class="batch-note">Kiểm tra dùng dữ liệu mẫu và có thể tốn hạn mức. Nhập lại mật khẩu Admin để xác nhận thao tác.</p>
-          <div class="mb-controls">
-            <label>Mật khẩu Admin<input id="mb-password" class="field" type="password" autocomplete="current-password"
-              placeholder="Xác nhận thao tác" required></label>
-            <button id="mb-check" type="button" class="action-btn">Kiểm tra khả dụng</button>
-            <button id="mb-save" type="button" class="action-btn secret-primary">Lưu cấu hình</button>
-            <button id="mb-restore" type="button" class="action-btn">Khôi phục</button>
-          </div>
-          <p id="mb-previous" class="batch-note" hidden></p>
-          <p id="mb-feedback" role="status" hidden></p>
-          <p id="mb-check-result" role="status" hidden></p>
-          <p class="batch-note mb-tips">Áp dụng từ lần phân tích tiếp theo. Đề xuất đã tạo giữ nguyên model của cả hai bước.</p>
+        <div id="models-bar" class="models-bar" role="group" aria-label="Thay đổi model" tabindex="-1" hidden>
+          <p id="models-bar-text" role="status"></p>
+          <button id="models-discard" type="button" class="action-btn">Bỏ thay đổi</button>
+          <button id="models-save" type="button" class="action-btn secret-primary">Lưu thay đổi</button>
         </div>
-      </section>
-        <div id="secrets-workflow-models"></div>
-        <div id="secrets-code-repro"></div>
       </div>
       <section class="secrets-section" data-resource-group="keys" aria-labelledby="secrets-keys-title">
         <h3 id="secrets-keys-title">Key &amp; tài khoản</h3>
@@ -758,116 +734,6 @@
     </div>
   </div>
 
-  <template id="codex-model-template">
-    <section id="secret-card-codex-model" class="card codex-model-block" aria-labelledby="codex-model-title" tabindex="-1">
-      <h3 id="codex-model-title">Code Repro (App Server)</h3>
-      <div class="c codex-model-layout">
-        <div class="codex-model-summary">
-          <h4>Đang dùng</h4>
-          <dl class="secret-details">
-            <dt>Model chính</dt><dd><code id="codex-model-current"></code></dd>
-            <dt id="codex-model-fallback-term" hidden>Model dự phòng</dt>
-            <dd id="codex-model-fallback-current" hidden></dd>
-            <dt>Mức suy luận</dt><dd id="codex-model-effort-current"></dd>
-            <dt>Nguồn</dt><dd id="codex-model-source"></dd>
-            <dt>Đổi lần cuối</dt><dd id="codex-model-updated"></dd>
-            <dt>Lựa chọn trước</dt><dd id="codex-model-previous"></dd>
-          </dl>
-          <p id="codex-model-warning" class="secret-result" data-tone="warning" hidden></p>
-        </div>
-        <div class="codex-model-controls">
-          <h4>Đổi lựa chọn</h4>
-          <p id="codex-model-note" class="batch-note" hidden></p>
-          <form id="codex-model-form" method="post" autocomplete="off" hidden>
-            <fieldset id="codex-model-fields" class="secret-fields">
-              <div class="codex-model-selects">
-                <div>
-                  <label id="codex-model-label" for="codex-model-select">Model chính</label>
-                  <div class="codex-model-combobox control">
-                    <input id="codex-model-select" class="field" type="text" role="combobox"
-                           autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="128"
-                           aria-expanded="false" aria-autocomplete="list" aria-controls="codex-model-options"
-                           aria-describedby="codex-model-note codex-model-error" required>
-                    <button id="codex-model-toggle" class="codex-model-toggle" type="button" tabindex="-1"
-                            aria-label="Danh sách model chính" aria-controls="codex-model-options" aria-expanded="false"></button>
-                    <ul id="codex-model-options" class="codex-model-options" role="listbox"
-                        aria-labelledby="codex-model-label" hidden></ul>
-                  </div>
-                  <p id="codex-model-error" class="secret-result" data-tone="danger" aria-live="polite" hidden></p>
-                </div>
-                <div>
-                  <label for="codex-model-effort">Mức suy luận</label>
-                  <div class="codex-select control">
-                    <select id="codex-model-effort" class="field"
-                            aria-describedby="codex-model-note codex-model-effort-note"></select>
-                  </div>
-                  <p id="codex-model-effort-note" class="batch-note" hidden>Mức cao chạy lâu hơn và tốn hạn mức ChatGPT nhiều hơn. Mỗi lượt vẫn dừng ở 55 giây.</p>
-                </div>
-              </div>
-              <div class="codex-model-selects" id="codex-model-fallback-row" hidden>
-                <div>
-                  <label id="codex-model-fallback-label" for="codex-model-fallback">Model dự phòng</label>
-                  <div class="codex-model-combobox control">
-                    <input id="codex-model-fallback" class="field" type="text" role="combobox"
-                           placeholder="Để trống" autocomplete="off" autocapitalize="none" spellcheck="false"
-                           maxlength="128" aria-expanded="false" aria-autocomplete="list"
-                           aria-controls="codex-model-fallback-options"
-                           aria-describedby="codex-model-fallback-note codex-model-fallback-error">
-                    <button id="codex-model-fallback-toggle" class="codex-model-toggle" type="button" tabindex="-1"
-                            aria-label="Danh sách model dự phòng" aria-controls="codex-model-fallback-options"
-                            aria-expanded="false"></button>
-                    <ul id="codex-model-fallback-options" class="codex-model-options" role="listbox"
-                        aria-labelledby="codex-model-fallback-label" hidden></ul>
-                  </div>
-                  <p id="codex-model-fallback-note" class="batch-note">Dùng khi Model chính không khả dụng.</p>
-                  <p id="codex-model-fallback-error" class="secret-result" data-tone="danger" aria-live="polite" hidden></p>
-                </div>
-                <div>
-                  <label for="codex-model-fallback-effort">Mức suy luận</label>
-                  <div class="codex-select control">
-                    <select id="codex-model-fallback-effort" class="field"
-                            aria-describedby="codex-model-fallback-note"></select>
-                  </div>
-                </div>
-              </div>
-              <div id="codex-model-write" class="secret-fields">
-                <div id="codex-model-password-slot">
-                  <div id="codex-model-password-field">
-                    <label for="codex-model-password">Nhập lại mật khẩu Admin</label>
-                    <input id="codex-model-password" class="field" type="password" autocomplete="off" maxlength="1024" required>
-                  </div>
-                </div>
-                <div class="secret-actions">
-                  <button id="codex-model-check" type="button" class="action-btn" hidden>Kiểm tra khả dụng</button>
-                  <button id="codex-model-submit" type="submit" class="action-btn secret-primary">Chạy thử và lưu</button>
-                  <button id="codex-model-rollback" type="button" class="action-btn"
-                        aria-expanded="false" aria-controls="codex-model-confirm">Quay về lựa chọn trước</button>
-                </div>
-                <div id="codex-model-confirm" class="secret-result secret-fields" data-tone="warning"
-                        role="dialog" aria-labelledby="codex-model-confirm-text" hidden>
-                  <p id="codex-model-confirm-text"></p>
-                  <div class="secret-actions">
-                    <button id="codex-model-confirm-rollback" type="button" class="action-btn secret-primary">Xác nhận quay về</button>
-                    <button id="codex-model-cancel-rollback" type="button" class="action-btn">Hủy</button>
-                  </div>
-                </div>
-              </div>
-            </fieldset>
-          </form>
-          <div>
-            <div class="codex-model-feedback" role="status" aria-live="polite" aria-atomic="true">
-              <ol id="codex-model-progress" class="secret-progress" aria-label="Tiến độ đổi lựa chọn" hidden>
-                <li id="codex-model-progress-text" aria-current="step"></li>
-              </ol>
-              <p id="codex-model-result" class="secret-result" hidden></p>
-            </div>
-            <p id="codex-model-applies" class="batch-note" hidden>Áp dụng từ ca Code Repro kế tiếp — không cần khởi động lại bot</p>
-          </div>
-        </div>
-      </div>
-    </section>
-  </template>
-
   <!-- Provider marks: @lobehub/icons-static-svg 1.107.0, MIT. -->
   <template id="vendor-icons">
     <svg data-vendor="openai" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd"><path d="M9.205 8.658v-2.26c0-.19.072-.333.238-.428l4.543-2.616c.619-.357 1.356-.523 2.117-.523 2.854 0 4.662 2.212 4.662 4.566 0 .167 0 .357-.024.547l-4.71-2.759a.797.797 0 00-.856 0l-5.97 3.473zm10.609 8.8V12.06c0-.333-.143-.57-.429-.737l-5.97-3.473 1.95-1.118a.433.433 0 01.476 0l4.543 2.617c1.309.76 2.189 2.378 2.189 3.948 0 1.808-1.07 3.473-2.76 4.163zM7.802 12.703l-1.95-1.142c-.167-.095-.239-.238-.239-.428V5.899c0-2.545 1.95-4.472 4.591-4.472 1 0 1.927.333 2.712.928L8.23 5.067c-.285.166-.428.404-.428.737v6.898zM12 15.128l-2.795-1.57v-3.33L12 8.658l2.795 1.57v3.33L12 15.128zm1.796 7.23c-1 0-1.927-.332-2.712-.927l4.686-2.712c.285-.166.428-.404.428-.737v-6.898l1.974 1.142c.167.095.238.238.238.428v5.233c0 2.545-1.974 4.472-4.614 4.472zm-5.637-5.303l-4.544-2.617c-1.308-.761-2.188-2.378-2.188-3.948A4.482 4.482 0 014.21 6.327v5.423c0 .333.143.571.428.738l5.947 3.449-1.95 1.118a.432.432 0 01-.476 0zm-.262 3.9c-2.688 0-4.662-2.021-4.662-4.519 0-.19.024-.38.047-.57l4.686 2.71c.286.167.571.167.856 0l5.97-3.448v2.26c0 .19-.07.333-.237.428l-4.543 2.616c-.619.357-1.356.523-2.117.523zm5.899 2.83a5.947 5.947 0 005.827-4.756C22.287 18.339 24 15.84 24 13.296c0-1.665-.713-3.282-1.998-4.448.119-.5.19-.999.19-1.498 0-3.401-2.759-5.947-5.946-5.947-.642 0-1.26.095-1.88.31A5.962 5.962 0 0010.205 0a5.947 5.947 0 00-5.827 4.757C1.713 5.447 0 7.945 0 10.49c0 1.666.713 3.283 1.998 4.448-.119.5-.19 1-.19 1.499 0 3.401 2.759 5.946 5.946 5.946.642 0 1.26-.095 1.88-.309a5.96 5.96 0 004.162 1.713z"/></svg>
@@ -898,6 +764,22 @@
       <div class="delivery-actions">
         <button type="button" class="action-btn" id="delivery-cancel">Hủy</button>
         <button type="submit" class="action-btn delivery-primary" id="delivery-ok">Xác nhận</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="models-confirm" class="delivery-confirm" aria-labelledby="models-confirm-title">
+    <form id="models-confirm-form" method="dialog" autocomplete="off">
+      <h2 id="models-confirm-title"></h2>
+      <ul id="models-confirm-list" class="models-changes"></ul>
+      <p id="models-confirm-note" class="batch-note"></p>
+      <label for="models-password">Mật khẩu Admin</label>
+      <input id="models-password" class="field" type="password" autocomplete="off" maxlength="1024" required
+             aria-describedby="models-confirm-error">
+      <p id="models-confirm-error" class="delivery-error" role="alert" hidden></p>
+      <div class="delivery-actions">
+        <button type="button" class="action-btn" id="models-confirm-cancel">Hủy</button>
+        <button type="submit" class="action-btn delivery-primary" id="models-confirm-ok">Lưu</button>
       </div>
     </form>
   </dialog>

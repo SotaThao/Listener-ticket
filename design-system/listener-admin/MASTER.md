@@ -9,8 +9,9 @@
 | **Chế độ `apple-hig`** | `web_apple_inspired`: web lấy cảm hứng từ Apple, **không phải** component native của iOS hay macOS, và không làm giống giao diện hệ thống đến mức gây nhầm là sản phẩm của Apple |
 | **Khác v2.0.0** | Thêm 5 bậc vật liệu kính, viền sáng (specular), tile KPI nổi, pill đang chọn, màu hệ thống Apple đã hiệu chỉnh tương phản, thang bo góc mới, chuyển động chỉ dùng `transform`/`opacity`, và fallback cho giảm trong suốt, tăng tương phản, giảm chuyển động |
 | **Bản chỉnh 2026-12-25** | Owner duyệt **phương án A — Pure Liquid Glass Rim**: nút, chip và tile bỏ hẳn viền xám, thay bằng viền khúc xạ `--rim-liquid`; nút thành viên thuốc. Quy tắc ở mục 2.4, 5, 6 và 10 |
-| **Select và dropdown 2026-12-25** | Owner yêu cầu đồng bộ ô chọn và menu xổ. Mọi `<select>`, combobox model và bộ chọn dự án giờ là **một họ**: cùng ô đóng, cùng menu mở. Quy tắc ở mục 10.1, giá trị ở mục 12 của `tokens.css` |
-| **Bộ chọn model 2026-12-25** | Owner yêu cầu chọn được model của mọi vendor đã kết nối, theo cách của Orca. Thẻ dự phòng và thẻ Agent Microbig dùng `createModelPicker`, thành viên thứ tư của họ ô chọn (mục 10.1) |
+| **Select và dropdown 2026-12-25** | Owner yêu cầu đồng bộ ô chọn và menu xổ. Mọi `<select>`, bộ chọn model và bộ chọn dự án giờ là **một họ**: cùng ô đóng, cùng menu mở. Quy tắc ở mục 10.1, giá trị ở mục 12 của `tokens.css` |
+| **Bộ chọn model 2026-12-25** | Owner yêu cầu chọn được model của mọi vendor đã kết nối, theo cách của Orca. Mọi ô chọn model dùng `createModelPicker`, thành viên thứ ba của họ ô chọn (mục 10.1) |
+| **Bảng model 2026-12-25** | Owner báo mỗi nơi một kiểu cài đặt, khó dùng. Bốn thẻ model gộp thành **một bảng**, cùng `createModelPicker`, một thanh lưu, một hộp nhập mật khẩu (mục 10.2). Combobox model `.codex-model-*` đã bỏ |
 | **Giữ nguyên từ v2.0.0** | Workspace phẳng full-width, kiến trúc sidebar, 4 bậc responsive, container query, zero-build, CSP nghiêm ngặt |
 
 **Nhãn nguồn gốc** dùng trong tài liệu và token: `Platform convention` (theo thông lệ nền tảng Apple), `Project decision` (dự án tự chọn), `Assumption` (chưa kiểm chứng). Giá trị không gắn nhãn là `Project decision`. Không có giá trị nào ở đây được ghi là `Apple official`.
@@ -201,7 +202,7 @@ Ba điều kiện đầu được xử lý chủ yếu bằng cách **đổi gi�
 - **Single Source of Truth Sidebar (`#app-sidebar`):**
   1. **Project Context Switcher (`#project-switcher`):** 1 bộ chọn dự án duy nhất dạng Searchable Combobox Popover (scale 1–30+ dự án), áp dụng chung cho `Theo dõi batch` và `Nhật ký lượt`; khi đang lọc 1 dự án, Topbar hiện 1 pill trạng thái gọn `#project-scope-pill` có nút `×` để gỡ lọc.
   2. **Nhóm Giám sát:** `Theo dõi batch` (`#batches`), `Nhật ký lượt` (`#runs`), `Chi phí` (`#costs`), `Báo cáo Agent` (`#agent-reports`).
-  3. **Nhóm Tài nguyên & Cài đặt:** `Tổng quan` (`#secrets` — giữ đủ DOM tương thích deep-link `#secret-card-*` & test E2E), `Dự án` (`#secrets/projects` — tự nạp dự án + nút tắt `Theo dõi`), `Tài khoản Codex` (`#secrets/accounts`), `AI & Model` (`#secrets/models` — gồm thẻ `Kết nối vendor` ngay trên `Agent Microbig`), `Key & Secrets` (`#secrets/keys`), `Lịch sử thay đổi` (`#secrets/history`).
+  3. **Nhóm Tài nguyên & Cài đặt:** `Tổng quan` (`#secrets` — giữ đủ DOM tương thích deep-link `#secret-card-*` & test E2E), `Dự án` (`#secrets/projects` — tự nạp dự án + nút tắt `Theo dõi`), `Tài khoản Codex` (`#secrets/accounts`), `AI & Model` (`#secrets/models` — gồm bảng `Model cho từng việc`, rồi `Kết nối hãng AI`), `Key & Secrets` (`#secrets/keys`), `Lịch sử thay đổi` (`#secrets/history`).
   4. **Sidebar Footer:** Trạng thái Bot (`#sidebar-bot-state`) + nút chuyển Sáng/Tối (`#theme-toggle`).
 - **Global Slim Alert Strip (`#expiry-banner`):** full-bleed sát dưới Topbar (`display: block`), link `Xem Key & cấu hình` luôn nối đuôi inline ngay sau text ở mọi viewport.
 - **Dedicated Runs Filter Bar (`#filters`):** sub-toolbar riêng ngay dưới Topbar/Alert, chỉ hiện ở `#runs`.
@@ -253,11 +254,11 @@ Ba điều kiện đầu được xử lý chủ yếu bằng cách **đổi gi�
 
 Một họ duy nhất cho mọi chỗ "bấm để chọn". Không component nào được có kiểu riêng.
 
-| Phần | `<select>` | Combobox model | Bộ chọn dự án | Bộ chọn model |
-|---|---|---|---|---|
-| Ô đóng | `.control > select` | `.control > input[role="combobox"]` | `.switcher-trigger` | `.switcher-trigger.model-trigger` |
-| Menu mở | `select::picker(select)` | `.codex-model-options` | `.switcher-popover` | `.switcher-popover.model-pop` |
-| Mục | `option` | `[role="option"]` | `.switcher-opt` | `.switcher-opt.model-option` |
+| Phần | `<select>` | Bộ chọn dự án | Bộ chọn model |
+|---|---|---|---|
+| Ô đóng | `.control > select` | `.switcher-trigger` | `.switcher-trigger.model-trigger` |
+| Menu mở | `select::picker(select)` | `.switcher-popover` | `.switcher-popover.model-pop` |
+| Mục | `option` | `.switcher-opt` | `.switcher-opt.model-option` |
 
 **Ô đóng**
 
@@ -271,7 +272,7 @@ Một họ duy nhất cho mọi chỗ "bấm để chọn". Không component nà
 - `border: 0`, bo `--menu-radius` (16px), padding `--menu-pad` (6px), cách ô `--menu-gap` (6px), cao tối đa `--menu-max` (20rem) rồi cuộn. Mép và bóng: `--menu-shadow`. Nền có `--sheen-overlay` và `--blur-popover`.
 - Chỉ **độ đặc của nền** khác nhau, vì lý do kỹ thuật ở mục 2.2: menu của `<select>` dùng `--glass-popover`, hai menu nằm trong pane dùng `--glass-menu`.
 - Mục: cao tối thiểu `--option-min` (36px, thành 44px trên điện thoại và màn cảm ứng), padding `--option-pad` (8px 12px), bo `--option-radius` (10px), cách nhau 2px. Rê chuột: viên xám `--option-hover`. Đang chọn: viên xanh `--option-selected`, chữ đậm 600 và dấu tích `--accent` ở cuối hàng.
-- **Dấu tích nghĩa là "đang dùng".** Trong combobox model, `aria-selected` chỉ đánh dấu hàng mà phím mũi tên đang đứng, nên hàng đó có viên xanh nhưng **không** có dấu tích.
+- **Dấu tích nghĩa là "đang chọn".** Trong bộ chọn model, hàng mà phím mũi tên đang đứng có viên xám, chỉ hàng đang chọn có viên xanh và dấu tích.
 - Tên nhóm (`optgroup`): chữ `--t-xs` đậm 600, màu `--fg-muted`, thẳng hàng với chữ của mục.
 - Menu của `<select>` mở xuống dưới. Không đủ chỗ thì mở lên trên. Cả hai phía đều chật thì co lại và cuộn. Menu cách mép phải màn hình ít nhất 8px.
 
@@ -279,12 +280,25 @@ Một họ duy nhất cho mọi chỗ "bấm để chọn". Không component nà
 
 **Bộ chọn model** (`createModelPicker`)
 
-- Dùng khi danh sách gồm model của nhiều vendor. Thứ tự trong menu: ô tìm ở trên, cột biểu tượng vendor bên trái, danh sách bên phải, thanh trượt mức suy luận và nút **Xong** ở dưới cùng. Chiều cao cố định để không gì nhảy dưới con trỏ.
+- Dùng cho **mọi** ô chọn model, kể cả khi chỉ có một vendor. Không làm ô chọn model kiểu khác. Thứ tự trong menu: ô tìm ở trên, cột biểu tượng vendor bên trái, danh sách bên phải, thanh trượt mức suy luận và nút **Xong** ở dưới cùng. Chiều cao cố định để không gì nhảy dưới con trỏ.
 - Ô đóng hiện biểu tượng vendor, tên model, rồi vendor và mức. Dấu tích ở danh sách nghĩa là "đang chọn", như cả họ.
 - Tìm theo tên model hoặc vendor, không phân biệt dấu. Tìm kiếm luôn quét mọi vendor. Danh sách vẽ tối đa 100 model và ghi rõ tổng số.
 - Thanh trượt chỉ có các mức model hỗ trợ và ẩn khi chỉ có một mức. Model đã mất vẫn hiện tên, kèm "(không khả dụng)", và không lưu được.
+- Luồng nhận ID tùy chỉnh thì gõ thẳng vào ô tìm: hàng **Dùng ID “…”** hiện khi ID hợp lệ.
+- Từ 768px, menu rộng 30rem; ô bên phải mở sang trái. Dưới 768px, menu rộng bằng ô.
 - Bàn phím: mũi tên để đi, Enter để chọn, Escape để đóng và trả focus về ô. Trên màn cảm ứng, ô tìm không tự nhận focus để bàn phím không che danh sách.
 - Biểu tượng là SVG nằm sẵn trong `index.html` (`#vendor-icons`), một màu theo chữ, lấy từ `@lobehub/icons-static-svg` 1.107.0, giấy phép MIT. Vendor không có biểu tượng thì hiện chữ cái đầu.
+
+### 10.2 Bảng model
+
+Mọi model của bot và Agent nằm trong một bảng (`#models-board`, `createModelUnit`). Mỗi việc là một hàng, mỗi hàng hai ô chọn. Thêm việc mới thì thêm một hàng, không thêm thẻ hay form riêng.
+
+- **Hàng:** tên việc, giai đoạn, một câu mô tả ở bên trái; hai ô chọn ở bên phải; dưới là kết quả, **Chạy thử** và **Quay về lần lưu trước**. Dưới 1024px, mô tả nằm trên hai ô. Dưới 768px, hai ô xếp dọc.
+- **Thay đổi chưa lưu:** hàng có vạch `--accent` ở mép trái, ô đã đổi ghi "Đang dùng: …". Không đổi gì thì không có dấu hiệu nào.
+- **Thanh lưu** (`.models-bar`): dính đáy, chỉ hiện khi có thay đổi, đang chạy hoặc vừa xong. Ghi số thay đổi, và lý do khi chưa lưu được. Thông báo thành công tự ẩn sau 8 giây.
+- **Hộp xác nhận** (`#models-confirm`): liệt kê từng thay đổi "cũ → mới", một ô mật khẩu cho tất cả. Sai mật khẩu thì hộp và lựa chọn còn nguyên.
+- **Lưu lần lượt từng hàng.** Hàng hỏng giữ lựa chọn và nêu lý do tại chỗ, hàng khác vẫn lưu.
+- Lựa chọn chưa lưu còn nguyên khi bấm **Làm mới** hoặc sang trang khác. Mật khẩu thì không được giữ. Đăng xuất hoặc tải lại trang thì bỏ cả hai.
 
 ---
 
@@ -315,6 +329,5 @@ Một họ duy nhất cho mọi chỗ "bấm để chọn". Không component nà
 - `Assumption`: các điểm của macOS 27 ở mục 2.5 lấy từ trang giới thiệu của Apple và báo công nghệ, chưa so trên máy Mac thật.
 - Trên card gần trắng ở light, nút thường và ô chọn chỉ tách khỏi nền nhờ mép sáng và bóng nhạt, đúng như mockup được duyệt. Chữ nút luôn đạt mục 3; mép nút không đạt 3:1 và WCAG không bắt buộc khi nút đã có chữ.
 - Nút xác nhận trong hộp GĐ3 luôn là nút chính màu xanh, kể cả khi thao tác nguy hiểm như `Dừng ngay`. Muốn đổi sang đỏ thì `app.js` phải gắn class theo loại thao tác.
-- Menu model chưa đánh dấu được model **đang dùng** khi vừa mở, vì `app.js` không ghi thông tin đó vào danh sách. Muốn có dấu tích như `<select>` thì phải sửa `app.js`.
 - Bản Chromium 158 và Edge 159 đã vẽ menu kính cho `<select>`. `Assumption`: Safari 27.2 cũng vậy; bản WebKit 27.2 trên Windows vẽ đúng hình dạng nhưng không vẽ blur ở bất kỳ đâu, nên chưa kết luận được cho máy Mac.
 - Chưa kiểm trên Safari iOS thật và chưa thử với VoiceOver. Hai mục này cần thiết bị thật trước khi coi là đạt.
