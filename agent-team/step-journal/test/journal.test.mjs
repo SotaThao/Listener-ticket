@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path'
 import { describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { parseNote, readFields, STEP } from '../note.mjs'
+import { holdsSecret } from '../secret.mjs'
 import { answer, init, open, push, status } from '../store.mjs'
 
 const CLI = join(dirname(fileURLToPath(import.meta.url)), '..', 'journal.mjs')
@@ -248,4 +249,25 @@ describe('step journal', { concurrency: 6 }, () => {
 test('a heading inside a section stays part of it', () => {
   const { title, parts } = parseNote('---\nx: 1\n---\n' + note('Bước 3: Tên thật', { 'Đã thử': 'a\n## Cách 1\nb' }), STEP)
   assert.deepEqual([title, parts['Đã thử']], ['Tên thật', 'a\n## Cách 1\nb'])
+})
+
+test('a real key of this machine is found even when it has no known shape', t => {
+  const folder = mkdtempSync(join(tmpdir(), 'keys-'))
+  t.after(() => { delete process.env.AGENT_TEAM_VENDORS; rmSync(folder, { recursive: true, force: true }) })
+  mkdirSync(join(folder, 'vendor', 'login'), { recursive: true })
+  writeFileSync(join(folder, 'vendor', 'login', 'env'), 'VENDOR_KEY=plain-words-as-a-key\n')
+  assert.equal(holdsSecret('dùng plain-words-as-a-key để gọi'), false)
+  process.env.AGENT_TEAM_VENDORS = folder
+  assert.equal(holdsSecret('dùng plain-words-as-a-key để gọi'), true)
+  assert.equal(holdsSecret('một câu bình thường'), false)
+})
+
+test('the five-bot system imports nothing from tg-triage', () => {
+  const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
+  const files = readdirSync(root, { recursive: true }).filter(name => name.endsWith('.mjs'))
+  assert.ok(files.length > 4)
+  for (const name of files) {
+    const from = [...readFileSync(join(root, name), 'utf8').matchAll(/^import .* from '(\.[^']*)'/gm)].map(match => join(root, dirname(name), match[1]))
+    for (const path of from) assert.ok(path.startsWith(root), `${name} dùng ${path}`)
+  }
 })

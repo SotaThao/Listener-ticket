@@ -17,10 +17,10 @@ owner: AlexChu
 
 | Phần | Nội dung | Trạng thái |
 |---|---|---|
-| A | Chương trình `listener/step-journal`: lưu bước, làm tiếp, kết luận, đẩy GitHub | Xong, chờ review |
-| B | Nối vào bộ chạy GĐ3: bỏ giới hạn thời gian, giữ code khi bị ngắt, chạy tiếp thay vì báo `interrupted`, Admin hiện trạng thái theo hoạt động của agent | Chưa làm, mục 8 |
+| A | Chương trình `agent-team/step-journal`: lưu bước, làm tiếp, kết luận, đẩy GitHub | Xong, chờ review |
+| B | Nối vào bot DEV và QA & Release của hệ năm bot (#119): không giới hạn thời gian, giữ code khi bị ngắt, chạy tiếp từ bước gần nhất, trang quản trị hiện trạng thái theo hoạt động của agent | Chưa làm, mục 8 |
 
-Phần A không đổi hành vi của GĐ1, GĐ2 hay GĐ3. Không có dịch vụ nào gọi nó.
+Mã nằm trong `agent-team/`, không dùng mã của `listener/` và không đổi tg-triage hiện tại. Chưa có dịch vụ nào gọi nó. PR vào `staging`.
 
 ## 2. Các thành phần
 
@@ -107,11 +107,11 @@ Lệnh `ssh` trong `--client` cần `BatchMode=yes`, `ConnectTimeout` và `Serve
 | Thiếu mục, thiếu tên bước | Có | — |
 | Patch hỏng hoặc trên 10 MB | — | Có |
 
-**Giới hạn:** bộ lọc dựa trên dạng chữ nên không bắt được mọi bí mật và không nhận ra tên người. Bí mật đã lên GitHub thì phải đổi khóa trước, rồi mới dọn lịch sử.
+**Giới hạn:** ngoài các khóa thật khai báo qua `AGENT_TEAM_VENDORS`, bộ lọc dựa trên dạng chữ nên không bắt được mọi bí mật và không nhận ra tên người. Bí mật đã lên GitHub thì phải đổi khóa trước, rồi mới dọn lịch sử.
 
 ## 7. Kiểm thử
 
-`node --test listener/step-journal/test/journal.test.mjs`, cũng chạy trong `listener/tests/test_step_journal.py`.
+`node --test agent-team/step-journal/test/journal.test.mjs`.
 
 | Tiêu chí của #116 | Ca kiểm |
 |---|---|
@@ -127,16 +127,19 @@ Lệnh `ssh` trong `--client` cần `BatchMode=yes`, `ConnectTimeout` và `Serve
 
 ## 8. Phần B
 
-- [ ] Bỏ `MINUTES` và `timeoutMs` cho việc sửa, sửa theo CI và kiểm website trong `microbig-gd3.mjs`; bỏ mốc hết hạn tương ứng phía Listener.
-- [ ] Giữ giới hạn cho lệnh hạ tầng: tải mã nguồn, cài thư viện, chạy thử model.
-- [ ] Việc bị ngắt: chạy tiếp từ bước gần nhất thay vì ghi `interrupted` và xóa code.
-- [ ] Agent lặp một lệnh hoặc lỗi ba lần mà không có thay đổi mới: báo Owner, không tự dừng.
-- [ ] Admin hiện: đang làm, chờ trả lời, dừng, đã thoát; kèm bước và hoạt động gần nhất.
+Làm trong hệ năm bot (#119), không sửa bộ chạy GĐ3 của tg-triage hiện tại.
 
-GĐ3 chạy agent trong hộp cát không thấy khóa nào. Ở đó agent chỉ viết tệp nhật ký; bộ chạy ở ngoài hộp cát kiểm và lưu thay. Bộ chạy không chạy Git trên thư mục agent đã ghi, nên cần cách lấy bản lưu khác với `snapshot.mjs`, dựa trên `changedFiles`.
+- [ ] Bot DEV và QA không có giới hạn thời gian làm việc. Lệnh hạ tầng vẫn có giới hạn: tải mã nguồn, cài thư viện, chạy thử model.
+- [ ] Việc bị ngắt: giữ code và chạy tiếp từ bước gần nhất.
+- [ ] Mỗi bước ghi thêm vai của bot. QA chỉ đọc được suy nghĩ của DEV sau khi đã kết luận.
+- [ ] Agent lặp một lệnh hoặc lỗi ba lần mà không có thay đổi mới: báo Owner, không tự dừng.
+- [ ] Trang quản trị hiện: đang làm, chờ trả lời, dừng, đã thoát; kèm bước và hoạt động gần nhất.
+
+Nếu agent chạy trong hộp cát không thấy khóa nào, agent chỉ viết tệp nhật ký; chương trình ở ngoài hộp cát kiểm và lưu thay.
 
 ## Changelog
 
 | Version | Ngày | Thay đổi |
 |---|---|---|
 | v1.0.0 | 2026-12-25 | Bản đầu, phần A |
+| v1.0.1 | 2026-12-26 | Chuyển mã sang `agent-team/`, bỏ phụ thuộc vào tg-triage, đặt `AGENT_TEAM_VENDORS` để so với khóa thật trên máy; phần B nối vào bot DEV và QA thay cho GĐ3 |

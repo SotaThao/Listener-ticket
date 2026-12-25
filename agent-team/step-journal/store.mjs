@@ -6,8 +6,8 @@ import { createHash, randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { holdsSecret } from '../gd2-native/vendor-agent.mjs'
 import { FINAL, format, parseNote, readFields, Refused, STEP } from './note.mjs'
+import { holdsSecret } from './secret.mjs'
 
 const MAIN = 'refs/heads/main', REMOTE = 'refs/remotes/origin/main'
 const PATCH_LIMIT = 10 << 20
@@ -63,7 +63,7 @@ export const configOf = home => JSON.parse(readFileSync(join(home, 'config.json'
 
 /** Notes go to GitHub and stay in its history, so this runs before anything is written. */
 function clean(where, text, personal = true) {
-  if (holdsSecret(text) || /-----BEGIN [A-Z ]*PRIVATE KEY|\bAKIA[0-9A-Z]{16}\b|\bxox[abprs]-[\w-]{10,}/.test(text)) throw new Refused('secret', `${where} có khóa hoặc token. Bỏ đi rồi lưu lại.`)
+  if (holdsSecret(text)) throw new Refused('secret', `${where} có khóa hoặc token. Bỏ đi rồi lưu lại.`)
   if (!personal) return
   if (/(?:password|passwd|mật khẩu|api[_ -]?key|secret|token)\s*[:=]\s*["'`]?[^\s"'`]{8,}/i.test(text)) throw new Refused('secret', `${where} có vẻ chứa mật khẩu. Bỏ đi rồi lưu lại.`)
   if (/(?<![\d.])(?:\+?84|0)[ .-]?[35789](?:[ .-]?\d){8}(?![\d.])/.test(text)) throw new Refused('personal', `${where} có số điện thoại. Thay bằng mô tả rồi lưu lại.`)
