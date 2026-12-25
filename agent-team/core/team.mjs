@@ -73,6 +73,7 @@ export function openTeam(path) {
   const shown = ({ khoa, da_doc, bo_sung, ...ticket }) => ({ ...ticket, ten_trang_thai: STATES[ticket.trang_thai].ten })
   const set = (id, change) => {
     const names = Object.keys(change)
+    if (!names.length) return
     run(`UPDATE ticket SET ${names.map(name => name + ' = ?').join(', ')} WHERE id = ?`,
       ...names.map(name => JSON_FIELDS.includes(name) ? JSON.stringify(change[name]) : change[name]), id)
   }
@@ -135,14 +136,14 @@ export function openTeam(path) {
 
     /** The next ticket for this bot, or null. A worker does one at a time: the one it has not finished comes first.
      *  DEV fixes on a machine: with `may` it gets the tickets sent there, without it the ones that need a proposal. */
-    claim(by, name, { may } = {}) {
+    claim(by, name, { may, du_an } = {}) {
       worker(name)
       const states = Object.keys(STATES).filter(state => STATES[state].lam === by && (by !== 'dev' || (state === 'dang-lam') === Boolean(may)))
       if (!states.length) throw new Refused('role', `${ROLES[by] || by} không có hàng chờ.`)
       return together(() => {
         if (stopped(by)) return null
-        const inStates = `trang_thai IN (${states.map(() => '?').join()})` + (may ? ' AND may = ?' : '')
-        const given = [...states, ...(may ? [may] : [])]
+        const inStates = `trang_thai IN (${states.map(() => '?').join()})` + (may ? ' AND may = ?' : '') + (du_an ? ' AND du_an = ?' : '')
+        const given = [...states, ...(may ? [may] : []), ...(du_an ? [du_an] : [])]
         const found = one(`SELECT id FROM ticket WHERE nguoi_giu = ? AND ${inStates}`, name, ...given)
           || all(`SELECT id FROM ticket WHERE nguoi_giu IS NULL AND ${inStates} ORDER BY uu_tien, vao`, ...given)
             .find(({ id }) => { const t = row(id); return t.trang_thai !== 'san-sang' || !blockedBy(t) })
@@ -159,6 +160,16 @@ export function openTeam(path) {
         const ticket = holding(claim)
         set(ticket.id, { da_doc: ticket.bo_sung })
         return { ...shown(ticket), lich_su: team.history(ticket.id) }
+      })
+    },
+
+    /** Still the one that works on it? Asked again and again while an Agent runs, so the Owner can stop it. */
+    holds: ({ id, key }) => { try { return Boolean(holding({ id, key })) } catch { return false } },
+
+    /** Something the Owner should hear that changes nothing on the ticket. Said once until it has been sent. */
+    notice(id, loai, noi_dung) {
+      together(() => {
+        if (!one("SELECT 1 FROM tin WHERE ticket = ? AND den = 'owner' AND loai = ? AND noi_dung = ? AND trang_thai <> 'da-gui'", row(id).id, loai, noi_dung)) tell(id, 'owner', loai, noi_dung)
       })
     },
 
@@ -181,10 +192,12 @@ export function openTeam(path) {
       return ticket.trang_thai === 'cho-merge' && ticket.uy_quyen === 1 && !stopped('giao')
     },
 
-    /** Something happened. The bot that took the ticket shows its key; the others only have to be the right one. */
-    event(by, id, event, data = {}, key) {
+    /** Something happened. The bot that took the ticket shows its key; the others only have to be the right one.
+     *  `seen`: the newest entry of the history the Owner was looking at. A page that is behind must not decide on what it does not show. */
+    event(by, id, event, data = {}, key, seen) {
       return together(() => {
         const ticket = row(id)
+        if (seen !== undefined && seen !== one('SELECT max(id) id FROM su_kien WHERE ticket = ?', id).id) throw new Refused('behind', 'Ticket vừa thay đổi. Tải lại và xem bản mới rồi mới quyết định.')
         if (key !== undefined) holding({ id, key }) // an old key is "stale", also when the state has moved on
         const { change, claimed } = next(ticket, by, event, data)
         if (claimed) {

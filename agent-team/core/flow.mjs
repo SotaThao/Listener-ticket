@@ -48,7 +48,8 @@ const BACK = ['dang-lam-ro', 'dang-tai-hien', 'dang-de-xuat', 'san-sang']
 const back = { by: 'owner', need: { den: oneOf(...BACK) }, go(t, d) {
   if (d.den !== 'san-sang') return { trang_thai: d.den }
   if (!t.duyet) throw new Refused('not_approved', 'Chưa có đề xuất được duyệt nên chưa thể giao làm.')
-  return { trang_thai: 'san-sang', vong_sua: 0, chuyen: 0 } // the Owner grants another try
+  // The Owner grants another try. What was merged stays merged: the next fix is a new one, with a PR of its own.
+  return { trang_thai: 'san-sang', vong_sua: 0, chuyen: 0, ...(t.commit_merge ? { pr: null, commit_merge: null, uy_quyen: 0 } : {}) }
 } }
 
 const EVENTS = {
@@ -65,7 +66,7 @@ const EVENTS = {
   'dang-de-xuat': {
     // A new proposal is a new scope: the approval and the permission to merge of the old one are gone (MM-41).
     'de-xuat': { by: 'dev', need: { nguyen_nhan: text, cach_sua: text, tep: files },
-      go: (t, d) => ({ trang_thai: 'cho-duyet', de_xuat: { nguyen_nhan: d.nguyen_nhan, cach_sua: d.cach_sua, tep: d.tep }, duyet: 0, uy_quyen: 0 }) },
+      go: (t, d) => ({ trang_thai: 'cho-duyet', de_xuat: { nguyen_nhan: d.nguyen_nhan, cach_sua: d.cach_sua, tep: d.tep, ...(d.ke_hoach ? { ke_hoach: d.ke_hoach } : {}) }, duyet: 0, uy_quyen: 0 }) },
     'hoi-owner': ask('dev'),
   },
   'cho-duyet': {
@@ -75,6 +76,7 @@ const EVENTS = {
   'san-sang': { 'giao-may': { by: 'dieu-phoi', need: { may: text, model: text }, go: (t, d) => ({ trang_thai: 'dang-lam', may: d.may, model: d.model }) },
     'hoi-owner': ask('dieu-phoi') },
   'dang-lam': {
+    'bat-dau': { by: 'dev', need: { duyet: number, main: text }, go: () => ({}) }, // which approval, on which version of main
     'tra-ban-sua': { by: 'dev', need: { ban_sua: text }, go: (t, d) => ({ trang_thai: 'dang-kiem', ban_sua: d.ban_sua }) },
     'hoi-owner': ask('dev'),
     'mat-may': { by: 'dieu-phoi', need: { ly_do: text }, go: t => ({ trang_thai: t.chuyen < MOVES ? 'dang-chuyen' : 'cho-owner' }) },

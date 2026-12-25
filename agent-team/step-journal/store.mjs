@@ -153,7 +153,7 @@ function summary(project, lease, steps, state) {
 }
 
 /** Coordinator only: hand a ticket to an Agent. Whoever had it before can no longer save. */
-export async function open(home, { ticket, title, year, base, machine, agent, model }) {
+export async function open(home, { ticket, title, year, base, machine, agent, model, startOver = false }) {
   ticketNumber(ticket)
   for (const [name, value] of Object.entries({ title, machine, agent, model })) {
     if (typeof value !== 'string' || !value.trim() || value.length > 200 || /[\0-\x1f]/.test(value)) throw new Refused('open', `Thiếu hoặc sai: ${name}.`)
@@ -165,7 +165,8 @@ export async function open(home, { ticket, title, year, base, machine, agent, mo
   const last = steps.at(-1), before = await leaseOf(home, ticket)
   base = String(base || last?.phien_ban_goc || '')
   if (!SHA.test(base)) throw new Refused('base', 'Cần mã commit đầy đủ của phiên bản gốc.')
-  if (last && base !== last.phien_ban_goc) throw new Refused('base', `Các bước trước dựa trên ${last.phien_ban_goc}. Làm tiếp phải dùng đúng phiên bản đó.`)
+  // `startOver`: the Owner approved another proposal, so the work begins again on the newest main. The old steps stay readable.
+  if (last && base !== last.phien_ban_goc && !startOver) throw new Refused('base', `Các bước trước dựa trên ${last.phien_ban_goc}. Làm tiếp phải dùng đúng phiên bản đó.`)
   const token = randomBytes(32).toString('hex')
   const luot = Math.max(before?.luot || 0, last?.luot || 0) + 1
   const lease = { ticket, luot, key: sha256(token), title: title.trim(), folder: folder || `${year}/ticket-${ticket}`, base, may: machine, agent, model }
@@ -208,7 +209,7 @@ async function put(home, request) {
     const buoc = (last?.buoc || 0) + 1, files = {}
     let name = 'không' // the code is the base again
     if (patch.length) {
-      if (last?.cay === cay) name = last.patch
+      if (last?.cay === cay && last.phien_ban_goc === lease.base) name = last.patch
       else files[`${lease.folder}/${name = `buoc-${two(buoc)}.patch`}`] = patch
     }
     const text = format({ du_an: project, ticket: lease.ticket, buoc, luot: lease.luot, may: lease.may, agent: lease.agent, model: lease.model, trang_thai,

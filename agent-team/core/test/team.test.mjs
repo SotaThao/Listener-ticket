@@ -194,6 +194,15 @@ test('the Owner stops a ticket: the work on it is refused, and it can come back'
   assert.equal(team.event('owner', id, 'tra-loi', { den: 'san-sang' }).trang_thai, 'san-sang')
 })
 
+test('a page that is behind cannot approve a proposal it does not show', t => {
+  const { team, does, toApproval } = given(t)
+  const id = toApproval(), seen = team.history(id).at(-1).id
+  team.event('owner', id, 'tra-lai', { ly_do: 'nhỏ hơn' }, undefined, seen)
+  does('dev', 'de-xuat', { ...PLAN, tep: ['src/khac.tsx'] })
+  assert.throws(() => team.event('owner', id, 'duyet', {}, undefined, seen), refused('behind'))
+  assert.equal(team.event('owner', id, 'duyet', {}, undefined, team.history(id).at(-1).id).trang_thai, 'san-sang')
+})
+
 test('two tickets with a common file do not run together, the next free one goes first', t => {
   const { team, does, toWork, toApproval } = given(t)
   const first = toWork({ ...PLAN, tep: ['src/a.tsx'] })
@@ -323,12 +332,12 @@ test('many processes at once: no ticket is given twice', async t => {
 
 test('every state can be reached and can be left', () => {
   const ticket = { nguon: 'telegram:1', duyet: 1, uy_quyen: 1, vong_sua: 0, chuyen: 0, pr: null }
-  const data = { cau_hoi: 'x', ly_do: 'x', noi_dung: 'x', cach_tai_hien: 'x', bang_chung: 'x', ban_sua: 'x', may: 'x', model: 'x', pr: 1, commit: 'x', boi: 'owner', den: 'san-sang', ...CLEAR, ...PLAN }
-  const events = ['hoi-khach', 'hoi-owner', 'ro-loi', 'ro-viec', 'khach-tra-loi', 'tai-hien-duoc', 'khong-tai-hien', 'de-xuat', 'duyet', 'tra-lai', 'giao-may', 'tra-ban-sua', 'mat-may',
+  const data = { duyet: 1, main: 'x', cau_hoi: 'x', ly_do: 'x', noi_dung: 'x', cach_tai_hien: 'x', bang_chung: 'x', ban_sua: 'x', may: 'x', model: 'x', pr: 1, commit: 'x', boi: 'owner', den: 'san-sang', ...CLEAR, ...PLAN }
+  const events = ['hoi-khach', 'hoi-owner', 'ro-loi', 'ro-viec', 'khach-tra-loi', 'tai-hien-duoc', 'khong-tai-hien', 'de-xuat', 'duyet', 'tra-lai', 'giao-may', 'bat-dau', 'tra-ban-sua', 'mat-may',
     'nghiem-thu-dat', 'khong-dat', 'da-tao-pr', 'ci-loi', 'da-merge', 'kiem-dat', 'kiem-khong-dat', 'tra-loi', 'dung']
   const reached = new Set(['dang-lam-ro']), left = new Set()
   for (const state of reached) for (const by of Object.keys(ROLES)) for (const event of events) {
-    try { reached.add(next({ ...ticket, trang_thai: state }, by, event, data).change.trang_thai); left.add(state) } catch (error) { if (!error.code) throw error }
+    try { const { trang_thai } = next({ ...ticket, trang_thai: state }, by, event, data).change; if (trang_thai) { reached.add(trang_thai); left.add(state) } } catch (error) { if (!error.code) throw error }
   }
   assert.deepEqual([...reached].sort(), Object.keys(STATES).sort())
   assert.deepEqual(Object.keys(STATES).filter(state => !left.has(state)), ['hoan-thanh'])
