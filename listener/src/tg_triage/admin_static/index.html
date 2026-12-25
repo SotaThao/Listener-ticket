@@ -171,6 +171,7 @@
       </section>
 
   <main id="agent-dashboard" hidden>
+    <p id="stages-off" class="stages-off" role="status" hidden><span id="stages-off-text"></span> <a href="#secrets/projects">Mở Dự án</a></p>
     <div id="delivery-bar" class="delivery-bar" hidden>
       <div id="delivery-tabs" class="delivery-tabs" role="tablist" aria-label="Khu vực Báo cáo Agent">
         <button type="button" role="tab" id="delivery-tab-overview" aria-selected="false" tabindex="-1">Bảng ticket</button>
@@ -494,7 +495,7 @@
             <form id="project-form" class="secret-editor" hidden method="post" autocomplete="off">
               <div class="secret-panel-heading">
                 <h4 id="project-heading" tabindex="-1">Thêm dự án</h4>
-                <span id="project-ai" class="batch-note">Dùng tài khoản và model AI hiện tại</span>
+                <span id="project-ai" class="batch-note">Dùng model chung ở AI &amp; Provider</span>
               </div>
               <div id="project-repo-fields">
                 <div class="project-pair">
@@ -816,6 +817,21 @@
       <div class="delivery-actions">
         <button type="button" class="action-btn" id="models-confirm-cancel">Hủy</button>
         <button type="submit" class="action-btn delivery-primary" id="models-confirm-ok">Lưu</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="stages-confirm" class="delivery-confirm" aria-labelledby="stages-confirm-title" aria-describedby="stages-confirm-note">
+    <form id="stages-confirm-form" method="dialog" autocomplete="off">
+      <h2 id="stages-confirm-title"></h2>
+      <p id="stages-confirm-note"></p>
+      <label for="stages-password">Mật khẩu Admin</label>
+      <input id="stages-password" class="field" type="password" autocomplete="off" maxlength="1024" required
+             aria-describedby="stages-confirm-error">
+      <p id="stages-confirm-error" class="delivery-error" role="alert" hidden></p>
+      <div class="delivery-actions">
+        <button type="button" class="action-btn" id="stages-confirm-cancel">Hủy</button>
+        <button type="submit" class="action-btn delivery-primary" id="stages-confirm-ok">Lưu</button>
       </div>
     </form>
   </dialog>

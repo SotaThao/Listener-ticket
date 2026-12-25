@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { dirname, join } from 'node:path'
 import { quotaReset, runCodexAgent } from '../codex-agent.mjs'
 import { describe, test } from 'node:test'
-import { sweepOnce } from '../gd2-runner.mjs'
+import { options as nexora, sweepOnce } from '../gd2-runner.mjs'
 import { options, originalMessages, readPlan, refreshSource } from '../microbig-gd2.mjs'
 import { pastUsage, processJob, processProbe, sweepJobs } from '../microbig-gd3.mjs'
 import { projectToken } from '../microbig-workspace.mjs'
-import { agent, DONE, fakes, fixture, git, job, place, png } from './support.mjs'
+import { agent, DONE, fakes, fixture, git, job, MAIN, place, png } from './support.mjs'
 
 describe('microbig', { concurrency: 6 }, () => {
 const using = (name, body) => test(name, async () => { const f = fixture(); try { await body(f) } finally { f.close() } })
@@ -245,6 +245,13 @@ using('a model check uses each model once and wants a real command', async f => 
     [fails({ reason: 'Claude: Invalid API key · Fix external API key' }), 'login'], [fails({ reason: 'Claude: model not found' }), 'x']]) {
     assert.deepEqual(await say(agent), ['failed', code, 'claude:claude-opus-5-6', ''])
   }
+  // A model without quota does not hide what the one behind it says.
+  const pair = { ...spec, choices: [{ model: 'm1', effort: 'high' }, { model: 'claude:o', effort: 'low' }] }
+  const empty = next => async o => { if (o.model === 'm1') throw Object.assign(new Error('rate_limited'), { quota: true }); await next(o) }
+  for (const [next, code, model] of [[picture, 'quota', 'm1'], [works, 'picture', 'claude:o']]) {
+    const out = await processProbe(pair, f.cfg, { agent: empty(next) })
+    assert.deepEqual([out.state, out.code, out.model], ['failed', code, model])
+  }
   // It has its own queue, so a long fix does not hold it up.
   writeFileSync(join(f.cfg.jobs, spec.id + '.json'), JSON.stringify(spec))
   assert.equal(await sweepJobs(f.cfg, { agent: works }, kind => kind !== 'probe'), 0)
@@ -415,5 +422,110 @@ using('the source follows main and old copies go away', async f => {
   assert.notEqual(next, f.main)
   assert.equal(readFileSync(join(at.sources, 'current/src/b.tsx'), 'utf8'), 'mới\n')
   assert.deepEqual(readdirSync(at.sources).sort(), [next, 'current'].sort())
+})
+
+const choice = (model, effort = 'low') => ({ model, effort })
+const decide = (state, name, value) => place(state, { ['decisions/' + name]: typeof value === 'string' ? value : JSON.stringify(value) })
+
+using('GĐ3 gives the ticket to the second model, on a clean copy', async f => {
+  const state = dirname(f.cfg.jobs), cfg = { ...f.cfg, usage: join(state, 'gd3-usage.jsonl'), models: join(state, 'decisions/microbig-models.json') }
+  const chosen = execution_fallback => decide(state, 'microbig-models.json', { selected: { analysis: choice('m'), execution: choice('m'), analysis_fallback: null, execution_fallback } })
+  const asked = [], good = agent()
+  const work = failure => fakes(f, { agent: async o => {
+    asked.push([o.model, o.effort])
+    if (o.model !== 'm') { assert.ok(!existsSync(join(o.ticketDir, 'RESULT.json')) && readFileSync(join(o.ticketDir, 'repo/src/b.tsx'), 'utf8') === MAIN['src/b.tsx']); return good(o) }
+    o.onProgress({ usage: { tokens_in: 7 } })
+    place(o.ticketDir, { 'repo/src/b.tsx': 'half', 'RESULT.json': '{}' })
+    throw Object.assign(new Error('rate_limited'), { quota: true }, failure)
+  } })
+  const lines = () => readFileSync(cfg.usage, 'utf8').trim().split('\n').map(JSON.parse).map(l => [l.provider, l.model, l.state, l.tokens_in])
+  chosen(choice('kia:n'))
+  assert.equal((await processJob(job(f.main), cfg, work())).state, 'done')
+  assert.deepEqual(asked, [['m', 'high'], ['kia:n', 'low']])
+  assert.deepEqual(lines(), [['codex', 'm', 'failed', 7], ['kia', 'n', 'done', 5]])
+  const shown = JSON.parse(readFileSync(join(cfg.progressDir, 'ticket-101.json'), 'utf8'))
+  assert.ok(shown.recent_steps.some(s => s.action === 'fallback' && s.detail === 'Codex hết hạn mức → chuyển sang n'))
+  // None chosen, one of the same provider, work that took all its time, or no saved choice at all: the first answer stands.
+  for (const [spare, failure] of [[null], [choice('m2')], [choice('kia:n'), { message: 'codex_timeout', quota: false }]]) {
+    chosen(spare); asked.length = 0
+    assert.equal((await processJob(job(f.main), cfg, work(failure))).state, 'failed')
+    assert.equal(asked.length, 1)
+  }
+  decide(state, 'microbig-models.json', { selected: { analysis: choice('m'), execution: choice('m') } })
+  assert.equal((await processJob(job(f.main), cfg, work())).state, 'failed')
+})
+
+using('a stage that is switched off starts nothing new', async f => {
+  const state = dirname(f.cfg.jobs), cfg = { ...f.cfg, switches: join(state, 'decisions/stage-switches.json') }
+  const id = '101-fix-0123456789abcdef', file = join(cfg.jobs, id + '.json'), live = '102-live-0123456789abcdef'
+  writeFileSync(file, JSON.stringify(job(f.main)))
+  writeFileSync(join(cfg.jobs, live + '.json'), JSON.stringify(job(f.main, { id: live, number: 102, kind: 'live' })))
+  utimesSync(file, 1000, 1000)
+  decide(state, 'stage-switches.json', { off: { 1498903305: ['gd3'], legacy: ['gd2'] } })
+  assert.equal(await sweepJobs(cfg, fakes(f)), 1, 'what has begun is brought to its end')
+  assert.ok(!existsSync(join(cfg.jobs, id + '.started')) && statSync(file).mtimeMs > 1e6, 'waiting does not use up its time')
+  decide(state, 'stage-switches.json', '{')
+  assert.equal(await sweepJobs(cfg, fakes(f)), 0, 'a switch that cannot be read may be off')
+  decide(state, 'stage-switches.json', { off: { 1498903305: ['gd2'] } })
+  assert.equal(await sweepJobs(cfg, fakes(f)), 1)
+
+  place(join(f.cfg.tickets, 'bug/ticket-101'), { 'TASK.md': `# PersonalProjectJob/microbig · bug · #101 · v1\n\n<!-- ${'a'.repeat(64)} -->\n` })
+  const microbig = options({ MICROBIG_DATA: f.cfg.data, MICROBIG_ROUTES: f.cfg.routes, MICROBIG_STATE: state }), first = nexora({ GD2_SETTINGS: join(state, 'decisions') })
+  const look = async base => {
+    let seen = 0
+    await sweepOnce({ ...base, ticketsRoot: f.cfg.tickets, stateFile: join(f.root, `${Math.random()}.json`), usageFile: join(f.root, 'u.jsonl'), progressDir: join(f.root, 'gd2'),
+      beforeTicket: () => { seen++; throw new Error('stop') } })
+    return seen
+  }
+  assert.deepEqual([await look(microbig), await look(first)], [0, 1])
+  decide(state, 'stage-switches.json', { off: { legacy: ['gd2'] } })
+  assert.deepEqual([await look(microbig), await look(first)], [1, 0])
+  rmSync(join(state, 'decisions/stage-switches.json'))
+  assert.deepEqual([await look(microbig), await look(first)], [1, 1])
+})
+
+using('both projects take the common models once they are saved', async f => {
+  const state = join(f.root, 'state'), secrets = join(f.root, 'secrets'), own = { primary: { connection: 'app_server', model: 'cu', effort: 'medium' }, fallback: null }
+  place(secrets, { 'assistant-models': JSON.stringify(own) })
+  const first = nexora({ GD2_SETTINGS: join(state, 'decisions'), GD2_SECRETS_DIR: secrets })
+  const microbig = options({ MICROBIG_DATA: f.cfg.data, MICROBIG_ROUTES: f.cfg.routes, MICROBIG_STATE: state })
+  const save = more => decide(state, 'microbig-models.json', { selected: { analysis: choice('m', 'high'), execution: choice('x'), ...more } })
+  save({})
+  assert.deepEqual(first.routing(), own, 'nothing changes before the first save')
+  assert.deepEqual(microbig.routing(), { primary: { connection: 'app_server', ...choice('m', 'high') }, fallback: null, shared: true })
+  save({ analysis_fallback: choice('kia:n'), execution_fallback: null })
+  const waits = first.account()
+  assert.deepEqual(first.routing(), { primary: { connection: 'app_server', ...choice('m', 'high') }, fallback: { connection: 'vendor', ...choice('kia:n') }, shared: true })
+  assert.deepEqual(microbig.routing().fallback, { connection: 'app_server', ...choice('kia:n') })
+  utimesSync(join(state, 'decisions/microbig-models.json'), 1000, 1000)
+  assert.notEqual(first.account(), waits, 'another model ends a wait for quota')
+})
+
+using('GĐ2 waits only when neither model has quota', async f => {
+  const ticket = join(f.cfg.tickets, 'bug/ticket-101'), stateFile = join(f.root, 's.json'), asked = []
+  place(ticket, { 'TASK.md': `# PersonalProjectJob/microbig · bug · #101 · v1\n\n<!-- ${'a'.repeat(64)} -->\n` })
+  const none = (provider, resetAt) => Object.assign(new Error('rate_limited'), { quota: true, provider, resetAt })
+  const now = Date.now(), late = now + 9e6, soon = now + 7e6
+  const go = async (second, fallback = { connection: 'app_server', ...choice('kia:n') }) => {
+    rmSync(stateFile, { force: true }); asked.length = 0
+    await sweepOnce({ ticketsRoot: f.cfg.tickets, stateFile, usageFile: join(f.root, 'u.jsonl'), progressDir: join(f.root, 'gd2'), skipPublish: true, agentMd: join(f.root, 'A.md'),
+      routing: { primary: { connection: 'app_server', ...choice('m') }, fallback, shared: true },
+      agent: async o => {
+        asked.push(o.model)
+        if (o.model === 'm') { place(o.ticketDir, { 'RESULT.md': 'dở' }); throw none('codex', late) }
+        assert.ok(!existsSync(join(o.ticketDir, 'RESULT.md')))
+        if (second) throw second
+        place(o.ticketDir, { 'RESULT.md': RESULT }); return { provider: 'kia', model: 'n' }
+      } })
+    const s = JSON.parse(readFileSync(stateFile, 'utf8'))
+    return [Object.keys(s.done).length, Object.keys(s.failed).length, s.quota?.provider, s.quota?.resetAt]
+  }
+  writeFileSync(join(f.root, 'A.md'), 'Vai trò')
+  assert.deepEqual([await go(), asked], [[1, 0, undefined, undefined], ['m', 'kia:n']])
+  assert.deepEqual(await go(none('kia', soon)), [0, 0, 'kia', soon], 'whichever is back first')
+  assert.deepEqual(await go(none('kia', null)), [0, 0, 'codex', late])
+  assert.deepEqual(await go(Object.assign(new Error('x'), { reason: 'Kia: Invalid API key' })), [0, 0, 'codex', late])
+  assert.deepEqual(await go(new Error('kia_timeout')), [0, 1, undefined, undefined], 'it had its try')
+  assert.deepEqual([await go(null, null), asked], [[0, 0, 'codex', late], ['m']])
 })
 })

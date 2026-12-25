@@ -1,12 +1,13 @@
 // GĐ3 for Microbig. The Agent works alone in a private copy; this file prepares the copy and judges what it left.
 import { spawn } from 'node:child_process'
-import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { isLoginError, splitModel } from './codex-agent.mjs'
+import { isLoginError, splitModel, vendorName } from './codex-agent.mjs'
 import { createProgressTracker, recordUsage } from './gd2-runner.mjs'
-import { changedFiles, commitBaseline, dependencies, exportTree, inOrder, projectToken, Refused, REPO, syncMirror, treeOf, writeFiles } from './microbig-workspace.mjs'
+import { changedFiles, commitBaseline, dependencies, exportTree, inOrder, projectToken, Refused, REPO, PROJECT_ID, syncMirror, treeOf, writeFiles } from './microbig-workspace.mjs'
 import { uploadEvidenceImages } from './publish.mjs'
+import { helps, MODELS, stageModels, stageOn, SWITCHES } from './stage-settings.mjs'
 import { holdsSecret, runAgent } from './vendor-agent.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -22,6 +23,8 @@ const TWICE = 'test:unit'
 const failedTests = tail => [...new Set([...tail.matchAll(/^\s*(?:✖|not ok \d+ -)\s+(.+?)(?:\s+\([\d.]+ms\))?\s*$/gm)].map(m => m[1]))]
   .filter(name => name !== 'failing tests:').slice(0, 3)
 const MINUTES = { fix: 45, repair: 30, live: 10 }
+// The second model has to end before review.py gives the job up, with time left for the checks.
+const LATEST = { fix: 75, repair: 55, live: 22 }
 const SITE = 'https://microbig-prototype.pages.dev/'
 
 function config(env = process.env) {
@@ -30,6 +33,8 @@ function config(env = process.env) {
     jobs: join(state, 'jobs'),
     progressDir: join(state, 'progress', 'gd3'),
     usage: join(state, 'gd3-usage.jsonl'),
+    models: env.MICROBIG_MODELS || join(state, 'decisions', MODELS),
+    switches: join(state, 'decisions', SWITCHES),
     data: env.MICROBIG_DATA || '/data/agentfleet/microbig',
     tickets: env.GD2_TICKETS_ROOT || '',
     routes: env.MICROBIG_ROUTES || '/var/lib/agentfleet/tg/project-routes.json',
@@ -180,11 +185,11 @@ function tidy(work) {
 }
 
 /** One line for each session that used a model, for the costs on Admin. A fix that was refused had its price too. */
-function writeUsage(cfg, job, state, usage, startedAt, endedAt) {
+function writeUsage(cfg, job, state, usage, startedAt, endedAt, model = job.model) {
   if (!cfg.usage || !(usage?.tokens_in || usage?.tokens_out)) return
   recordUsage({
     ts: Math.round(endedAt / 1000), stage: 'gd3', phase: 'gd3_' + job.kind, ticket_key: job.id, ticket_ref: `${REPO}#${job.number}`,
-    intent: job.kind, ...splitModel(job.model), latency_ms: Math.max(0, Math.round(endedAt - startedAt)), model_calls: usage.model_calls || 0,
+    intent: job.kind, ...splitModel(model), latency_ms: Math.max(0, Math.round(endedAt - startedAt)), model_calls: usage.model_calls || 0,
     tokens_in: usage.tokens_in || 0, cache_hit_tokens: usage.cache_hit_tokens || 0, tokens_out: usage.tokens_out || 0,
     reasoning_tokens: usage.reasoning_tokens || 0, published: false, state,
   }, cfg.usage)
@@ -222,6 +227,7 @@ export async function processJob(job, cfg, overrides = {}) {
   rmSync(work, { recursive: true, force: true })
   mkdirSync(join(work, 'logs'), { recursive: true })
   const began = Date.now()
+  let model = job.model, since = began
   let used // the last count the Agent gave, also when it was stopped before its end
   const progress = createProgressTracker({ key: job.id, ticketDir: work, task }, began, cfg.progressDir, 'Chuẩn bị mã nguồn main và môi trường')
   progress.setStage('prepare', 'prepare', job.kind === 'live' ? 'Chuẩn bị kiểm tra website thật' : 'Chuẩn bị mã nguồn main và môi trường', splitModel(job.model))
@@ -230,16 +236,37 @@ export async function processJob(job, cfg, overrides = {}) {
   const watch = setInterval(() => { if (existsSync(cancel)) abort.abort() }, 3000)
   const guard = () => { if (existsSync(cancel)) throw new Refused('cancelled') }
   try {
-    const source = await prepare(job, work, cfg, deps)
+    let source = await prepare(job, work, cfg, deps)
     guard()
-    const run = await deps.agent({
-      ticketDir: work, prompt: prompt(job, work), model: job.model, effort: job.effort, storageState: null, staffSession: null,
-      codexBin: cfg.sandbox, timeoutMs: MINUTES[job.kind] * 60000, signal: abort.signal,
+    const ask = (choice, minutes) => deps.agent({
+      ticketDir: work, prompt: prompt(job, work), model: choice.model, effort: choice.effort, storageState: null, staffSession: null,
+      codexBin: cfg.sandbox, timeoutMs: minutes * 60000, signal: abort.signal,
       onProgress: event => {
         if (event.usage) used = event.usage
         progress.onAgentProgress({ ...event, stage: agentStage(job.kind, work) })
       },
     })
+    let run
+    try {
+      run = await ask(job, MINUTES[job.kind])
+    } catch (error) {
+      const spare = cfg.models ? stageModels(cfg.models, 'execution').fallback : null
+      const minutes = Math.min(MINUTES[job.kind], LATEST[job.kind] - (Date.now() - began) / 60000)
+      // Work that took all its time is too big, whoever does it.
+      if (!helps(spare, job.model) || abort.signal.aborted || /_timeout$/.test(error.message) || minutes < MINUTES.live) throw error
+      const next = splitModel(spare.model), name = vendorName(splitModel(job.model).provider)
+      console.error(`[gd3-microbig] ${job.id}: ${name} failed (${error.message}), falling back to ${spare.model}`)
+      writeUsage(cfg, job, 'failed', used, began, Date.now())
+      used = undefined
+      model = spare.model
+      since = Date.now()
+      progress.setStage('prepare', 'fallback', `${name} ${error.quota ? 'hết hạn mức' : 'lỗi'} → chuyển sang ${next.model}`, next)
+      // It starts from a clean copy: what the first model left half done is nobody's work.
+      for (const file of readdirSync(work)) if (file !== 'logs') rmSync(join(work, file), { recursive: true, force: true })
+      source = await prepare(job, work, cfg, deps)
+      guard()
+      run = await ask(spare, minutes)
+    }
     if (run.usage) used = run.usage
     guard()
     const result = readResult(work, job.kind)
@@ -308,7 +335,7 @@ export async function processJob(job, cfg, overrides = {}) {
   } finally {
     clearInterval(watch)
     tidy(work)
-    writeUsage(cfg, job, out.state, used, began, Date.now())
+    writeUsage(cfg, job, out.state, used, since, Date.now(), model)
   }
   return out
 }
@@ -324,22 +351,29 @@ export async function processProbe(job, cfg, overrides = {}) {
   const abort = new AbortController()
   const watch = setInterval(() => { if (existsSync(join(cfg.jobs, job.id + '.cancel'))) abort.abort() }, 1000)
   const work = join(cfg.data, 'work', job.id)
-  let tried
+  let tried, empty
   try {
-    if (!Array.isArray(job.choices) || !job.choices.length || job.choices.length > 2) throw new Refused('job')
+    if (!Array.isArray(job.choices) || !job.choices.length || job.choices.length > 4) throw new Refused('job')
     for (const { model, effort } of job.choices) {
       const other = splitModel(model).provider !== 'codex'
       tried = model
       rmSync(work, { recursive: true, force: true })
       mkdirSync(join(work, 'evidence'), { recursive: true })
-      await agent({ ticketDir: work, model, effort, codexBin: cfg.sandbox, timeoutMs: other ? 180000 : 120000, signal: abort.signal,
-        prompt: other ? 'This is a check of your tools. Do exactly these two steps, then stop:\n1. Run one shell command that writes the word OK to RESULT.txt in the current folder.\n'
+      try {
+        await agent({ ticketDir: work, model, effort, codexBin: cfg.sandbox, timeoutMs: other ? 180000 : 120000, signal: abort.signal, prompt: other ? 'This is a check of your tools. Do exactly these two steps, then stop:\n1. Run one shell command that writes the word OK to RESULT.txt in the current folder.\n'
           + `2. With the Playwright browser tools open ${SITE} and save a screenshot as evidence/page.png.`
           : 'Availability check only. Run one shell command that writes the word OK to RESULT.txt in the current folder, then stop.' })
+      } catch (error) {
+        // Without quota it is still worth knowing whether the model behind it works.
+        if (!error.quota) throw error
+        empty ||= { error, model }
+        continue
+      }
       const file = join(work, 'RESULT.txt'), picture = join(work, 'evidence/page.png')
       if (!existsSync(file) || readFileSync(file, 'utf8').trim() !== 'OK') throw new Refused('result', model)
       if (other && !(existsSync(picture) && statSync(picture).size > 1000)) throw new Refused('picture', model)
     }
+    if (empty) { tried = empty.model; throw empty.error }
     out.state = 'done'
   } catch (error) {
     out.code = abort.signal.aborted ? 'cancelled' : error.quota ? 'quota' : /_timeout$/.test(error.message) ? 'timeout'
@@ -369,6 +403,8 @@ export async function sweepJobs(cfg, overrides, wanted = () => true) {
     const started = join(cfg.jobs, id + '.started')
     if (existsSync(started)) { tidy(join(cfg.data, 'work', id)); writeJson(result, { ...base, code: 'interrupted' }); continue }
     if (existsSync(join(cfg.jobs, id + '.cancel'))) { writeJson(result, { ...base, code: 'cancelled' }); continue }
+    // Switched off for this project: a new fix waits, and its time to start does not run out. What has begun is brought to its end.
+    if (base.kind === 'fix' && cfg.switches && !stageOn(cfg.switches, PROJECT_ID, 'gd3')) { utimesSync(join(cfg.jobs, name), new Date(), new Date()); continue }
     writeFileSync(started, '', { mode: 0o600 })
     console.log(`[gd3-microbig] ${id}`)
     try {

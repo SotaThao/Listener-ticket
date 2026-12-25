@@ -90,8 +90,10 @@ Mỗi dự án thêm vào có repo, hàng đợi và CSDL riêng, nhưng dùng c
 | Nơi dùng | Hành vi |
 |---|---|
 | GĐ1 | Hết hạn mức thì chuyển sang lựa chọn dự phòng trên Admin: một hãng khác hãng chính |
-| GĐ2 Nexora | Mọi lỗi của model chính đều chuyển sang model dự phòng trên Admin, mặc định DeepSeek Flash |
-| GĐ2 và GĐ3 Microbig | Không dự phòng. Hết hạn mức thì GĐ2 chờ và tự chạy lại, không trừ lượt |
+| GĐ2, mọi dự án | Mọi lỗi của model chính đều chuyển sang model dự phòng trên Admin. Cả hai hết hạn mức thì chờ và tự chạy lại, không trừ lượt |
+| GĐ3 | Lỗi hoặc hết hạn mức thì model dự phòng làm lại trên bản mã sạch. Hết giờ thì dừng |
+
+GĐ2 và GĐ3 dùng một bộ model cho mọi dự án. Bật, tắt từng giai đoạn theo dự án nằm ở menu **Dự án**. GĐ2 của Nexora chuyển sang bộ chung khi Owner lưu bộ này lần đầu.
 
 Mọi giai đoạn chọn được model của Codex, Claude, Antigravity hoặc một trong 280 nhà cung cấp trong danh mục, kết nối bằng khóa API.
 
