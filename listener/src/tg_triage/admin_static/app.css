@@ -3407,6 +3407,7 @@ main {
 
 #secrets-dashboard #project-body {
   margin-top: var(--sp-3);
+  padding: var(--sp-4);
 }
 
 #project-rows > div {
@@ -3430,6 +3431,36 @@ main {
 #project-rows strong {
   font-size: var(--t-md);
 }
+
+/* The switches of one project: the same three stages in every row, so they can be compared down the page. */
+.project-stages {
+  flex: 1 0 100%;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--sp-2) var(--sp-3);
+}
+.stage { display: flex; flex-direction: column; justify-content: center; min-height: 44px; min-width: 0; }
+.stage small { display: block; font-size: var(--t-sm); color: var(--fg-muted); }
+.stage-switch { flex-direction: row; align-items: center; justify-content: flex-start; gap: var(--sp-2); cursor: pointer; }
+#project-panel .stage-switch input {
+  flex: none;
+  appearance: none;
+  width: 44px;
+  height: 26px;
+  margin: 0;
+  border: 1px solid var(--control-border, var(--fg-muted));
+  border-radius: 13px;
+  background: radial-gradient(circle at 12px 50%, var(--fg-muted) 8px, transparent 8.5px);
+  cursor: pointer;
+}
+#project-panel .stage-switch input:checked {
+  border-color: var(--ring);
+  background: radial-gradient(circle at 30px 50%, #fff 8px, transparent 8.5px), var(--ring);
+}
+@media (forced-colors: active) { #project-panel .stage-switch input { appearance: auto; width: 20px; height: 20px; } }
+#agent-dashboard .stages-off { grid-column: 1 / -1; padding: var(--sp-1) var(--sp-4); font-size: var(--t-sm); color: var(--warn-fg); }
+#agent-dashboard .stages-off[hidden] { display: none; }
+@media (max-width: 767px) { .project-stages { grid-template-columns: minmax(0, 1fr); } }
 
 #project-panel .badge[data-tone="shadow"] {
   background: var(--run-bg);
@@ -5406,6 +5437,9 @@ body.is-login::before {
 .model-unit .model-warning { margin-top: var(--sp-2); font-size: var(--t-sm); color: var(--warn-fg); }
 .model-unit-slots { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-3); align-items: start; min-width: 0; }
 .model-slot { display: grid; gap: var(--sp-1); min-width: 0; }
+.model-joined { display: grid; gap: var(--sp-3); min-width: 0; }
+.model-joined[hidden] { display: none; }
+.model-link { display: inline-flex; align-items: center; min-height: 44px; font-size: var(--t-sm); }
 .model-unit-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--sp-2); min-width: 0; }
 .model-unit-foot .action-btn { min-height: 44px; }
 .model-result { flex: 1 1 14rem; min-width: 0; font-size: var(--t-sm); color: var(--fg-muted); overflow-wrap: anywhere; }
@@ -5443,7 +5477,7 @@ body.is-login::before {
 /* Wider than its button, and the right one opens to the left. It needs a width of its own: a size container has none. */
 @media (min-width: 768px) {
   .model-slot .model-pop { inset-inline: 0 auto; width: 30rem; }
-  .model-slot:last-child .model-pop { inset-inline: auto 0; }
+  .model-slot:nth-child(even) .model-pop, .model-joined .model-pop { inset-inline: auto 0; }
 }
 @media (max-width: 1023px) {
   .model-unit { grid-template-columns: minmax(0, 1fr); gap: var(--sp-3); }

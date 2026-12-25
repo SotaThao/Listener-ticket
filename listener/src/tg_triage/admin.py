@@ -1844,6 +1844,7 @@ def _public_workflow_models(value):
 LOG = logging.getLogger(__name__)
 _REPORTS = Path("/var/lib/microbig-review")
 _REPORT_REPO = "PersonalProjectJob/microbig"
+_REPORT_REPO_ID = 1498903305
 _REPORT_STATES = frozenset(("waiting-model", "model-blocked", "waiting-gd2", "gd2-unclear", "running", "awaiting-approval", "retry", "held", "closed", "needs-human",
                             "new", "executing", "rejected", "stale", "execution-failed", "review-ready"))
 
@@ -1967,6 +1968,14 @@ def _queue_order(directory):
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return []
     return order if type(order) is list and all(type(number) is int for number in order) else []
+
+
+def _stages_off(directory):
+    """The stages that start nothing new for this project. The Agents take a file they cannot read for off as well."""
+    try:
+        return [stage for stage, on in microbig_models.switches(directory)[str(_REPORT_REPO_ID)].items() if not on]
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return ["gd2", "gd3"]
 
 
 def _save_queue_order(directory, order, seen, actor, now):
@@ -2183,7 +2192,8 @@ def _agent_reports(directory, path):
             except (OSError, ValueError, KeyError, TypeError, RecursionError):
                 items.append(dict(number=number, state="invalid", title=""))
         return {"configured": True, "chat_id": start["group"], "items": items,
-                **({"order": _queue_order(directory)} if enabled else {})}
+                **({"order": _queue_order(directory)} if enabled else {}),
+                **({"off": off} if enabled and (off := _stages_off(directory)) else {})}
     number = int(match[1])
     if number <= start["floor"]:
         return None
@@ -2331,6 +2341,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._confirm_end()
         elif self.path == "/api/agent-reports/models":
             self._agent_decision(None)
+        elif self.path == "/api/agent-reports/stages":
+            self._stage_switch()
         elif self.path == "/api/agent-reports/vendors":
             self._vendor_change()
         elif self.path == "/api/quota":
@@ -2470,6 +2482,41 @@ class _Handler(BaseHTTPRequestHandler):
             self._unavailable()
         else:
             self._json(200, {"order": args["order"]})
+
+    def _stage_switch(self):
+        """Whether a stage starts new work for a project. It concerns every ticket, so it always asks for the password."""
+        self.close_connection = True
+        sid, actor = self._change_allowed()
+        if sid is None:
+            return
+        if not self.server.project_posts.acquire(blocking=False):
+            self._json(429, {"error": "busy"}, retry_after=1)
+            return
+        try:
+            args = self._read_secret_body(4096)
+            if args is None:
+                return
+            password = args.pop("confirm_password", None)
+            if args.keys() != {"project", "stage", "on"}:
+                raise ValueError()
+            correct, retry, problem = self._confirmed(sid, password, False)
+            del password
+            if not self.server.sessions.valid(sid):
+                self._json(401, {"error": "unauthorized"})
+            elif retry:
+                self._json(429, {"error": "locked", "retry_after": retry}, retry_after=retry)
+            elif not correct:
+                self._json(401, {"error": problem})
+            elif not _models_enabled(_REPORTS):
+                self._json(409, {"error": "settings_changed"})
+            else:
+                self._json(200, {"projects": microbig_models.switch(_REPORTS, args["project"], args["stage"], args["on"], actor)})
+        except (secret_ipc.RemoteError, ValueError, TypeError):
+            self._json(400, {"error": "bad_request"})
+        except (OSError, KeyError, AttributeError, RecursionError):
+            self._unavailable()
+        finally:
+            self.server.project_posts.release()
 
     def _vendor_change(self):
         """Connecting and removing a vendor need the password again. Answers to its sign-in belong to that one run."""
@@ -2926,6 +2973,18 @@ class _Handler(BaseHTTPRequestHandler):
                 self._unavailable()
             else:
                 self._json(200, dict(result, configured=True, csrf_token=context[0]))
+            return
+        if self.path == "/api/agent-reports/stages":
+            context = self.server.sessions.context(self._sid())
+            if context is None:
+                self._json(401, {"error": "unauthorized"})
+                return
+            try:
+                result = {"projects": microbig_models.switches(_REPORTS)} if _models_enabled(_REPORTS) else {}
+            except (OSError, KeyError, ValueError, TypeError, AttributeError, RecursionError):
+                self._unavailable()
+            else:
+                self._json(200, dict(result, configured=bool(result), csrf_token=context[0]))
             return
         if self.path == "/api/agent-reports/vendors":
             context = self.server.sessions.context(self._sid())

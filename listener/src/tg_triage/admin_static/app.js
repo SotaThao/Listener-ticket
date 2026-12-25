@@ -2649,7 +2649,9 @@
     editingProject = null;
     if (reset) {
       projectRequest?.abort();
-      projectRequest = projectData = null;
+      projectRequest = projectData = stageState = null;
+      stageRequest++;
+      if (stagesDialog.open) stagesDialog.close();
       $("project-panel").inert = false;
       $("project-rows").replaceChildren();
       $("project-body").hidden = true;
@@ -2699,6 +2701,102 @@
     return button;
   }
 
+  // Which stage starts new work for a project. The models are the same for all of them, see AI & Provider.
+  const stagesPath = "/api/agent-reports/stages", stagesDialog = $("stages-confirm"), stagesPassword = $("stages-password");
+  const stageNames = { gd2: "GĐ2 · Phân tích", gd3: "GĐ3 · Sửa lỗi" };
+  let stageState = null, stageAsked = null, stageRequest = 0;
+
+  function paintStages(line, project, name, intake) {
+    const state = stageState?.projects?.[project];
+    const first = element("div", "stage");
+    first.append(element("span", null, "GĐ1 · Đọc tin"), element("small", null, intake));
+    line.replaceChildren(first, ...Object.entries(stageNames).map(([stage, label]) => {
+      if (typeof state?.[stage] !== "boolean") {
+        const item = element("div", "stage");
+        item.append(element("span", null, label), element("small", null, !stageState ? "Đang đọc…" : stageState.failed ? "Chưa đọc được" : "Chưa có cho dự án này"));
+        return item;
+      }
+      const item = element("label", "stage stage-switch"), input = element("input"), text = element("span", null, label);
+      input.type = "checkbox";
+      input.setAttribute("role", "switch");
+      input.setAttribute("aria-label", label + " cho " + name);
+      input.checked = state[stage];
+      input.id = "stage-" + project + "-" + stage;
+      text.append(element("small", null, state[stage] ? "Đang bật" : "Đang tắt"));
+      // The switch only moves once the server has taken the change.
+      input.addEventListener("click", event => { event.preventDefault(); askStage(project, stage, name, !state[stage]); });
+      item.append(input, text);
+      return item;
+    }));
+  }
+
+  function paintAllStages() {
+    for (const line of $("project-rows").querySelectorAll(".project-stages")) paintStages(line, line.dataset.project, line.dataset.name, line.dataset.intake);
+  }
+
+  async function loadStages() {
+    const seq = ++stageRequest;
+    let next = { failed: true };
+    try {
+      const response = await request(stagesPath);
+      if (!response || seq !== stageRequest) return;
+      if (response.ok) next = await response.json();
+    } catch { /* shown in each row */ }
+    if (seq !== stageRequest) return;
+    stageState = next;
+    paintAllStages();
+  }
+
+  function askStage(project, stage, name, on) {
+    if (stagesDialog.open) return;
+    stageAsked = { project, stage, on, name };
+    setText($("stages-confirm-title"), (on ? "Bật " : "Tắt ") + stageNames[stage] + " cho " + name);
+    setText($("stages-confirm-note"), on ? "Ticket đang chờ sẽ được chạy ngay theo thứ tự, bằng model chung ở AI & Provider."
+      : stage === "gd2" ? "Không phân tích thêm ticket nào của dự án này. Ticket đang phân tích vẫn làm xong, ticket mới chờ đến khi bạn bật lại."
+        : "Không bắt đầu sửa thêm ticket nào của dự án này. Ticket đang sửa hoặc đang chờ triển khai vẫn làm xong, ticket đã duyệt chờ đến khi bạn bật lại.");
+    setText($("stages-confirm-ok"), on ? "Bật" : "Tắt");
+    setStatus($("stages-confirm-error"), "");
+    stagesPassword.value = "";
+    $("stages-confirm-ok").disabled = false;
+    stagesDialog.showModal();
+    stagesPassword.focus();
+  }
+
+  $("stages-confirm-cancel").addEventListener("click", () => stagesDialog.close());
+  stagesDialog.addEventListener("close", () => { stagesPassword.value = ""; stageAsked = null; });
+  $("stages-confirm-form").addEventListener("submit", async event => {
+    event.preventDefault();
+    const asked = stageAsked, ok = $("stages-confirm-ok");
+    if (!asked || ok.disabled) return;
+    const { project, stage, on, name } = asked;
+    const body = JSON.stringify({ project, stage, on, confirm_password: stagesPassword.value });
+    ok.disabled = true;
+    stagesPassword.value = "";
+    let message = "Chưa rõ kết quả. Đóng hộp rồi tải lại danh sách dự án.";
+    try {
+      const response = await request(stagesPath, { method: "POST",
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": stageState?.csrf_token ?? "" }, body });
+      if (!response || stageAsked !== asked) return;
+      const reply = await response.json();
+      if (stageAsked !== asked) return;
+      if (response.ok) {
+        stageRequest++;
+        stageState = { ...stageState, projects: reply.projects };
+        stagesDialog.close();
+        paintAllStages();
+        projectStatus((on ? "Đã bật " : "Đã tắt ") + stageNames[stage] + " cho " + name + ".", "ok");
+        $("stage-" + project + "-" + stage)?.focus({ preventScroll: true });
+        return;
+      }
+      message = { reauth_failed: "Sai mật khẩu Admin.", locked: "Xác thực tạm khóa. Thử lại sau " + (reply.retry_after || 60) + " giây.",
+        busy: "Admin đang bận. Vui lòng thử lại." }[reply.error] ?? "Chưa đổi được. Hãy tải lại trang rồi thử lại.";
+    } catch { /* the message above */ }
+    if (stageAsked !== asked) return;
+    ok.disabled = false;
+    setStatus($("stages-confirm-error"), message);
+    stagesPassword.focus();
+  });
+
   function renderProjects(data) {
     closeProject();
     projectData = data;
@@ -2717,11 +2815,20 @@
       rows.append(line);
       return line;
     }
+    function stagesOf(line, project, name, intake) {
+      const part = element("div", "project-stages");
+      part.setAttribute("role", "group");
+      part.setAttribute("aria-label", "Giai đoạn của " + name);
+      Object.assign(part.dataset, { project, name, intake });
+      paintStages(part, project, name, intake);
+      line.append(part);
+    }
     const scope = data.wildcard ? "Tất cả nhóm" : data.legacy_groups.join(", ");
     const legacy = row("Dự án hiện tại", [data.legacy_repo || "Chưa cấu hình repo", scope, "Chỉ xem"].join(" · "),
       data.live_allowed ? "Đang chạy" : "Chạy thử", "ok");
     legacy.append(projectButton("Theo dõi", () => monitorProject("legacy")));
     if (data.wildcard) legacy.append(projectButton("Xác nhận nhóm cũ", () => editProject()));
+    stagesOf(legacy, "legacy", "Dự án hiện tại", data.live_allowed ? "Đang chạy" : "Chạy thử");
     for (const item of data.projects) {
       const shadow = item.mode === "shadow";
       const state = item.mode === "paused" ? "Tạm dừng" : !item.running ? "Cần kiểm tra"
@@ -2732,7 +2839,9 @@
       if (shadow) line.append(projectButton("Xem bản nháp", () => showDrafts(item)));
       line.append(projectButton("Theo dõi", () => monitorProject(String(item.id))));
       line.append(projectButton("Cấu hình", () => editProject(item)));
+      stagesOf(line, String(item.id), item.name, state);
     }
+    void loadStages();
   }
 
   async function showDrafts(item) {
@@ -5431,6 +5540,7 @@
   const microbigName = "microbig-models";
   const modelPath = "/api/agent-reports/models";
   const stages = ["analysis", "execution"];
+  const spares = ["analysis_fallback", "execution_fallback"];
   const modelsDialog = $("models-confirm");
   const modelsPassword = $("models-password");
   const modelUnits = new Map();
@@ -5452,7 +5562,9 @@
   /** `read` turns the answer of the server into {saved, ready, …}; `write` turns the choices into what it accepts. */
   function createModelUnit(spec) {
     const { name, prefix = name, title } = spec;
-    const block = element("section", "model-unit");
+    // A unit that joins another shows its choices and results in that row, but is still saved on its own.
+    const host = spec.joins ? modelUnits.get(spec.joins) : null;
+    const block = element(host ? "div" : "section", host ? "model-joined" : "model-unit");
     const about = element("div", "model-unit-about");
     const heading = element("h4", null, title);
     const note = element("p", "batch-note", spec.about);
@@ -5461,7 +5573,7 @@
     const foot = element("div", "model-unit-foot");
     const result = element("p", "model-result");
     const check = element("button", "action-btn", "Chạy thử");
-    const rollback = element("button", "action-btn", "Quay về lần lưu trước");
+    const rollback = element("button", "action-btn", spec.back ?? "Quay về lần lưu trước");
     const pickers = {}, was = {};
     let settle = null;
     block.id = "secret-card-" + name;
@@ -5473,14 +5585,16 @@
     result.id = prefix + "-result";
     check.id = prefix + "-check";
     rollback.id = prefix + "-rollback";
-    block.setAttribute("aria-labelledby", heading.id);
+    if (!host) block.setAttribute("aria-labelledby", heading.id);
     result.setAttribute("role", "status");
     check.type = rollback.type = "button";
     check.setAttribute("aria-label", "Chạy thử " + title);
-    rollback.setAttribute("aria-label", "Quay về lần lưu trước của " + title);
+    rollback.setAttribute("aria-label", rollback.textContent + " của " + title);
     heading.append(" ", element("span", null, spec.scope));
 
     const unit = { ...spec, block, ready: false, running: false, saved: null, ref: null, previousRef: null, status: null };
+    const group = unit.group = host?.group ?? [];
+    group.push(unit);
     const keys = Object.keys(spec.slots);
     const pick = read => Object.fromEntries(keys.map(key => [key, read(key)]));
     const same = (a, b) => a?.key === b?.key && (a?.effort ?? null) === (b?.effort ?? null);
@@ -5490,20 +5604,34 @@
       const field = element("div", "model-slot");
       pickers[key] = createModelPicker(slot.id, slot.label, { empty: slot.empty, custom: slot.custom,
         entryOf: id => unit.entryOf ? unit.entryOf(id) : modelEntry(id),
-        describedBy: note.id, onChange() { show("", ""); modelsNotice = null; paintModels(); } });
+        describedBy: host?.noteId ?? note.id, onChange() { show("", ""); modelsNotice = null; paintModels(); } });
       was[key] = element("p", "model-was");
       was[key].hidden = true;
       field.append(pickers[key].root, was[key]);
-      slots.append(field);
+      (host ? block : slots).append(field);
     }
-    about.append(heading, note, warning);
-    foot.append(result, check, rollback);
-    block.append(about, slots, foot);
-    $("models-units").append(block);
+    if (host) {
+      host.about.append(warning);
+      host.slotsRow.append(block);
+      host.foot.prepend(result);
+      host.foot.append(rollback);
+    } else {
+      about.append(heading, note);
+      if (spec.link) {
+        const link = element("a", "model-link", spec.link[0]);
+        link.href = spec.link[1];
+        about.append(link);
+      }
+      about.append(warning);
+      foot.append(result, check, rollback);
+      block.append(about, slots, foot);
+      $("models-units").append(block);
+      Object.assign(unit, { about, foot, slotsRow: slots, noteId: note.id });
+    }
 
     function show(tone, text) {
       result.dataset.tone = tone;
-      setStatus(result, text);
+      setStatus(result, text && group.length > 1 ? spec.short + ": " + text : text);
     }
 
     function fill(values) {
@@ -5543,8 +5671,7 @@
     unit.paint = () => {
       const blocked = Boolean(modelsBlocked());
       const chosen = unit.values();
-      const changed = unit.changes().length > 0;
-      block.toggleAttribute("data-changed", changed);
+      if (!host) block.toggleAttribute("data-changed", group.some(one => one.changes().length));
       setStatus(warning, unit.warning ?? "");
       for (const key of keys) {
         const off = unit.off?.(key) ?? "";
@@ -5552,7 +5679,8 @@
         setStatus(was[key], off || (unit.saved && unit.ready && !same(chosen[key], unit.saved[key])
           ? "Đang dùng: " + (pickers[key].describe(unit.saved[key]) || "chưa rõ") : ""));
       }
-      check.disabled = !unit.ready || blocked || Boolean(unit.problem()) || Boolean(unit.idle?.());
+      check.disabled = !unit.ready || blocked || group.some(one => one.saved && (!one.ready || one.problem())) || group.every(one => one.idle?.());
+      unit.painted?.(blocked);
       rollback.hidden = !unit.previousRef;
       rollback.disabled = !unit.ready || blocked;
     };
@@ -5576,7 +5704,7 @@
 
     check.addEventListener("click", () => {
       if (name === microbigName) openModelsDialog("check", [unit]);
-      else void runModels("check", [unit], "");
+      else void runModels("check", group.filter(one => one.ready && !one.idle?.()), "");
     });
     rollback.addEventListener("click", () => openModelsDialog("rollback", [unit]));
     modelUnits.set(name, unit);
@@ -5612,7 +5740,7 @@
     const saving = action === "set", own = units.some(unit => unit.name === microbigName);
     modelsPending = { action, units, refs: new Map(units.map(unit => [unit, unit.previousRef])) };
     setText($("models-confirm-title"), saving ? "Lưu thay đổi model" : (action === "check" ? "Chạy thử " : "Quay về lần lưu trước · ") + units[0].title);
-    $("models-confirm-list").replaceChildren(...units.flatMap(unit => saving ? unit.changes()
+    $("models-confirm-list").replaceChildren(...units.flatMap(unit => saving ? [...unit.changes(), ...(unit.extra?.() ?? [])]
       : [{ label: unit.title, to: action === "check" ? Object.keys(unit.slots).map(key => unit.describe(key)).join(" / ")
         : unit.previousLabel || "Cặp model của lần lưu trước" }]).map(({ label, from, to }) => {
       const row = element("li");
@@ -5625,7 +5753,7 @@
     setText($("models-confirm-note"), action === "rollback" ? "Quay về ngay, không chạy thử lại."
       : action === "check" ? "Chạy thử dùng dữ liệu mẫu và có thể tốn hạn mức. Cấu hình đang dùng giữ nguyên."
       : (units.some(unit => unit.name !== microbigName) ? "Model của Listener được chạy thử trước, không đạt thì giữ cấu hình cũ. " : "")
-        + (own ? "Model Microbig được lưu ngay rồi chạy thử sau. " : "") + "Chạy thử có thể tốn hạn mức.");
+        + (own ? "Model GĐ2 và GĐ3 được lưu ngay rồi chạy thử sau. " : "") + "Chạy thử có thể tốn hạn mức.");
     setText($("models-confirm-ok"), saving ? "Chạy thử và lưu" : action === "check" ? "Chạy thử" : "Quay về");
     modelsPassword.value = "";
     modelsSending(false);
@@ -5755,9 +5883,17 @@
       picture: "chạy được lệnh nhưng chưa chụp được ảnh trang web" };
     const problem = problems[check.problem];
     const tone = { ok: "success", failed: "danger", expired: "warning" }[check.state] ?? "busy";
-    const saved = stages.every(key => describeModel(check.selected[key]) === describeModel(modelState.selected[key]));
-    return [tone, problem ? "Chạy thử chưa thành công: " + (check.model ? modelName(check.model) + " " : "") + problem + "."
-      : states[check.state] + (saved ? "." : " · Phân tích " + describeModel(check.selected.analysis) + " · Sửa lỗi " + describeModel(check.selected.execution) + ".")];
+    const tried = describeStages(check.selected);
+    // Without quota the trial goes on with the others, so this problem alone means that they work.
+    const rest = check.problem === "quota" && new Set(Object.values(check.selected).filter(Boolean).map(choice => choice.model)).size > 1
+      ? ". Model còn lại chạy được" : "";
+    return [tone, problem ? "Chạy thử chưa thành công: " + (check.model ? modelName(check.model) + " " : "") + problem + rest + "."
+      : states[check.state] + (tried === describeStages(modelState.selected) ? "." : " · " + tried + ".")];
+  }
+
+  function describeStages(pair) {
+    return stages.map((key, index) => ["Phân tích ", "Sửa lỗi "][index] + describeModel(pair[key])
+      + (pair[spares[index]] ? ", dự phòng " + describeModel(pair[spares[index]]) : "")).join(" · ");
   }
 
   /** The models of the connected providers are also offered by the units of the bot. */
@@ -5833,30 +5969,22 @@
   }
 
   const flashModel = "deepseek-flash";
-  const isFlash = choice => choice?.connection === "deepseek" && choice.model === flashModel;
 
   /** All Codex models share one quota, so one of them cannot help when another has none left. */
   function codexTwice() {
     const { primary } = modelUnits.get("assistant-models").values(), limits = modelUnits.get(limitName).values();
     return primary.key.startsWith("app_server ") && Object.values(limits).some(({ key }) => key && key !== flashModel && !key.includes(":"))
-      ? "Model chính của Assistant đang là Codex, nên mục Khi model chính hết hạn mức cần model của hãng khác." : "";
+      ? "Model đọc tin đang là Codex, nên dự phòng cần model của hãng khác." : "";
   }
 
   // Every picker below offers the same pool: Codex and all connected providers, as the server lists them.
   // The bot's own DeepSeek key is offered as a connection of its own only until DeepSeek is connected too.
   createModelUnit({
-    name: "assistant-models", title: "Assistant và GĐ2 Nexora", scope: "GĐ1 · GĐ2", send: sendSecretModel,
-    about: "Đọc tin nhắn, viết ticket và phân tích ticket Nexora. Nội dung tin, ticket, ảnh và mã nguồn Nexora được gửi tới hãng bạn chọn. Áp dụng từ lượt kế tiếp.",
-    slots: {
-      primary: { id: "assistant-models-primary", label: "Model chính", custom: text => assistantCustom(text, ["app_server"]) },
-      fallback: { id: "assistant-models-fallback", label: "GĐ2 Nexora khi model chính lỗi", empty: "DeepSeek Flash (mặc định)",
-        custom: text => text === flashModel ? [] : assistantCustom(text, ["app_server", "deepseek"]) }
-    },
+    name: "assistant-models", title: "Đọc tin và viết ticket", scope: "GĐ1", short: "Model chính", back: "Quay về model chính cũ", send: sendSecretModel,
+    about: "Nội dung tin và ảnh được gửi tới hãng bạn chọn. Model chính hết hạn mức thì chuyển sang dự phòng, tin có ảnh gửi tối đa 4 ảnh. Dự phòng không trả lời được thì chờ model chính.",
+    slots: { primary: { id: "assistant-models-primary", label: "Model chính", custom: text => assistantCustom(text, ["app_server"]) } },
     complete: vendorsRead,
-    conflict() {
-      const { primary, fallback } = this.values();
-      return primary.key === fallback.key ? "GĐ2 Nexora: model dự phòng phải khác model chính." : codexTwice();
-    },
+    conflict: codexTwice,
     entryOf(key) {
       const [connection, model] = key.split(" ");
       return assistantEntry(connection, model, this.catalog?.[connection]?.efforts);
@@ -5865,8 +5993,7 @@
       const kept = this.saved[key].key;
       const bot = Object.entries(this.catalog ?? {}).flatMap(([connection, { models, efforts }]) =>
         models.map(model => assistantEntry(connection, model, efforts)))
-        .filter(entry => entry.vendor === "codex" || entry.key === kept
-          || key === "fallback" && entry.vendor === "deepseek" && entry.name !== flashModel && !isConnected("deepseek"));
+        .filter(entry => entry.vendor === "codex" || entry.key === kept);
       const pool = modelEntries().map(entry => assistantEntry(entry.vendor === "codex" ? "app_server" : "vendor", entry.key, entry.efforts));
       return [...bot, ...pool.filter(entry => !bot.some(({ key: id }) => id === entry.key))];
     },
@@ -5877,17 +6004,18 @@
         effort: status.connections?.[choice.connection]?.efforts.length ? choice.effort ?? "" : choice.effort };
       const live = status.effective_app_server;
       return { status, catalog: status.connections, ready: payload.helper.write_ready, ref: status.ref,
-        previousRef: payload.previous?.[this.name]?.ref ?? null, saved: { primary: value(status.pair.primary), fallback: value(isFlash(status.pair.fallback) ? null : status.pair.fallback) },
+        previousRef: payload.previous?.[this.name]?.ref ?? null, saved: { primary: value(status.pair.primary) },
         warning: !payload.helper.write_ready ? codexModelErrors.write_not_ready
           : live && JSON.stringify(live) !== JSON.stringify(status.pair.primary)
             ? "Assistant vẫn đang dùng " + join(modelName(live.model), live.effort) + ". Hãy chọn lại model chính để đổi." : "" };
     },
-    write: values => JSON.stringify(Object.fromEntries(Object.entries(values).map(([key, { key: chosen, effort }]) => {
-      const [connection, model] = chosen.split(" ");
-      // No choice and the bot's own Flash are the same model: what was saved is sent again as it was.
-      const flash = key === "fallback" && isFlash(modelUnits.get("assistant-models").status.pair.fallback);
-      return [key, chosen ? { connection, model, effort: effort || null } : flash ? { connection: "deepseek", model: flashModel, effort: null } : null];
-    })))
+    write({ primary }) {
+      const [connection, model] = primary.key.split(" ");
+      // The second model saved here belongs to GĐ2. It is kept as it was until GĐ2 has models of its own for every project.
+      const old = modelState?.shared ? null : this.status.pair.fallback;
+      return JSON.stringify({ primary: { connection, model, effort: primary.effort || null },
+        fallback: old?.connection === connection && old.model === model ? null : old });
+    }
   });
 
   function assistantCustom(text, connections) {
@@ -5897,11 +6025,10 @@
 
   const ownFlash = { primary: "DeepSeek Flash", fallback: "DeepSeek Flash Vision" };
   createModelUnit({
-    name: limitName, title: "Khi model chính hết hạn mức", scope: "GĐ1", send: sendSecretModel,
-    about: "Assistant gửi tin và ảnh tới hãng bạn chọn ở đây. Hãng đó không trả lời được thì Assistant chờ model chính. Tin có ảnh chỉ gửi khi đủ ảnh, tối đa 4.",
+    name: limitName, title: "Dự phòng khi đọc tin", joins: "assistant-models", short: "Dự phòng", back: "Quay về dự phòng cũ", send: sendSecretModel,
     slots: {
-      primary: { id: limitName + "-primary", label: "Tin chỉ có chữ", empty: "Chờ model chính" },
-      fallback: { id: limitName + "-fallback", label: "Tin có ảnh", empty: "Chờ model chính" }
+      primary: { id: limitName + "-primary", label: "Dự phòng cho tin chỉ có chữ", empty: "Chờ model chính" },
+      fallback: { id: limitName + "-fallback", label: "Dự phòng cho tin có ảnh", empty: "Chờ model chính" }
     },
     complete: () => Boolean(modelState),
     conflict: codexTwice,
@@ -5926,11 +6053,11 @@
   });
 
   createModelUnit({
-    name: codexModelName, title: "Code Repro", scope: "GĐ1", send: sendSecretModel,
-    about: "Đọc mã nguồn để tìm bước tái hiện lỗi. Mức cao chạy lâu và tốn hạn mức hơn, mỗi lượt của Codex dừng ở 55 giây. Hãng bạn chọn nhận nội dung ticket, ảnh và đoạn mã liên quan. Model dự phòng khác hãng cũng chạy khi model chính hết hạn mức. Áp dụng từ ca kế tiếp.",
+    name: codexModelName, title: "Tìm bước tái hiện lỗi", scope: "GĐ1 · Code Repro", send: sendSecretModel,
+    about: "Nội dung ticket, ảnh và đoạn mã liên quan được gửi tới hãng bạn chọn. Mỗi lượt của Codex dừng ở 55 giây. Dự phòng khác hãng chạy cả khi model chính hết hạn mức.",
     slots: {
       primary: { id: codexModelName + "-primary", label: "Model chính", custom: text => reproCustom(text) },
-      fallback: { id: codexModelName + "-fallback", label: "Khi model chính không dùng được", empty: "Không có dự phòng", custom: text => reproCustom(text) }
+      fallback: { id: codexModelName + "-fallback", label: "Dự phòng", empty: "Không có dự phòng", custom: text => reproCustom(text) }
     },
     complete: vendorsRead,
     entryOf(key) {
@@ -5946,7 +6073,7 @@
     off(key) { return key === "fallback" && this.status && !Object.hasOwn(this.status, "fallback_model") ? "Dịch vụ ghi key bản này chưa hỗ trợ dự phòng." : ""; },
     conflict() {
       const { primary, fallback } = this.values();
-      return fallback.key && fallback.key === primary.key ? "Code Repro: model dự phòng phải khác model chính." : "";
+      return fallback.key && fallback.key === primary.key ? "Tìm bước tái hiện lỗi: dự phòng phải khác model chính." : "";
     },
     read(payload) {
       const status = payload.codex_model;
@@ -5982,22 +6109,47 @@
     return unit.status?.custom_supported && codexModelIdPattern.test(text) && !text.includes(":") ? [unit.entryOf(text)] : [];
   }
 
-  createModelUnit({
-    name: microbigName, prefix: "mb", title: "Agent Microbig", scope: "GĐ2 · GĐ3", send: sendMicrobig,
-    about: "Phân tích ticket Microbig rồi sửa lỗi sau khi bạn duyệt. Áp dụng từ lần phân tích tiếp theo, đề xuất đã tạo giữ model cũ.",
-    slots: { analysis: { id: "mb-analysis", label: "Phân tích (GĐ2)" }, execution: { id: "mb-execution", label: "Sửa lỗi (GĐ3)" } },
+  const stagesUnit = createModelUnit({
+    name: microbigName, prefix: "mb", title: "Phân tích và sửa lỗi", scope: "GĐ2 · GĐ3", send: sendMicrobig,
+    about: "Dùng chung cho mọi dự án. Nội dung ticket, ảnh và mã nguồn được gửi tới hãng bạn chọn. Model chính lỗi hoặc hết hạn mức thì chuyển sang dự phòng. Đề xuất đã tạo giữ model sửa lỗi cũ.",
+    link: ["Bật hoặc tắt GĐ2, GĐ3 cho từng dự án", "#secrets/projects"],
+    slots: {
+      analysis: { id: "mb-analysis", label: "GĐ2 · Phân tích" },
+      analysis_fallback: { id: "mb-analysis-fallback", label: "Dự phòng cho GĐ2", empty: "Không có, chờ hạn mức" },
+      execution: { id: "mb-execution", label: "GĐ3 · Sửa lỗi" },
+      execution_fallback: { id: "mb-execution-fallback", label: "Dự phòng cho GĐ3", empty: "Không có dự phòng" }
+    },
     entries: modelEntries,
+    conflict() {
+      const values = this.values(), vendor = key => modelEntry(values[key].key).vendor;
+      const same = stages.findIndex((key, index) => values[spares[index]].key && vendor(key) === vendor(spares[index]));
+      return same < 0 ? "" : ["GĐ2", "GĐ3"][same] + ": dự phòng cần model của hãng khác, vì model cùng hãng chung hạn mức.";
+    },
     idle: () => ["pending", "running"].includes(modelState?.check?.state),
     read(data) {
       if (!data) return null;
-      const value = pair => Object.fromEntries(stages.map(key => [key, { key: pair[key].model, effort: pair[key].effort }]));
-      const usable = data.previous && stages.every(key => data.options[data.previous[key].model]?.includes(data.previous[key].effort));
+      const value = pair => Object.fromEntries([...stages, ...spares].map(key => [key, { key: pair[key]?.model ?? "", effort: pair[key]?.effort ?? null }]));
+      const usable = data.previous && Object.values(data.previous).every(choice => !choice || data.options[choice.model]?.includes(choice.effort));
       return { ready: Boolean(data.catalog), saved: value(data.selected), previousRef: usable ? data.revision : null,
-        previousLabel: usable && "Phân tích " + describeModel(data.previous.analysis) + " · Sửa lỗi " + describeModel(data.previous.execution),
-        warning: data.catalog ? "" : "Chưa có danh sách model. Hệ thống sẽ tự đọc lại." };
+        previousLabel: usable && describeStages(data.previous),
+        warning: !data.catalog ? "Chưa có danh sách model. Hệ thống sẽ tự đọc lại."
+          : data.shared ? "" : "Chưa dùng chung: GĐ2 của Dự án hiện tại vẫn theo cấu hình cũ, đi cùng model đọc tin. Chọn dự phòng rồi lưu một lần để áp dụng cho mọi dự án." };
     },
-    write: values => Object.fromEntries(stages.map(key => [key, { model: values[key].key, effort: values[key].effort }]))
+    extra: () => modelState?.shared ? [] : [{ label: "GĐ2 của Dự án hiện tại", from: "Cấu hình cũ", to: "Dùng chung dòng này" }],
+    painted(blocked) {
+      if (!this.adopt) return;
+      this.adopt.hidden = !modelState || modelState.shared;
+      this.adopt.disabled = !this.ready || blocked || Boolean(this.problem());
+    },
+    write: values => Object.fromEntries([...stages, ...spares].map(key => [key,
+      values[key].key ? { model: values[key].key, effort: values[key].effort } : null]))
   });
+  stagesUnit.adopt = element("button", "action-btn", "Dùng chung cho mọi dự án");
+  stagesUnit.adopt.id = "mb-adopt";
+  stagesUnit.adopt.type = "button";
+  stagesUnit.adopt.hidden = true;
+  stagesUnit.adopt.addEventListener("click", () => openModelsDialog("set", [stagesUnit]));
+  stagesUnit.foot.append(stagesUnit.adopt);
 
   $("models-save").addEventListener("click", () => openModelsDialog("set", [...modelUnits.values()].filter(unit => unit.changes().length)));
   $("models-discard").addEventListener("click", () => {
@@ -6857,6 +7009,7 @@
   let agentFromBoard = false;
   let agentOrder = null; // the tickets the Owner moved up; null while the order cannot be changed
   let agentToken = "";
+  let agentOff = []; // the stages that start nothing new
 
   // --- One password for the steps of many tickets. The server keeps the time; the page only knows when to ask again. ---
   let confirmUntil = 0;
@@ -7157,8 +7310,13 @@
     try {
       const result = await request("/api/agent-reports");
       if (!result?.ok) throw new Error();
-      const { items, configured, chat_id: chat = null, order = null, csrf_token: token = "", confirm_seconds: kept = 0 } = await result.json();
+      const { items, configured, chat_id: chat = null, order = null, csrf_token: token = "", confirm_seconds: kept = 0, off = [] } = await result.json();
       if (!fresh()) return;
+      agentOff = off;
+      renderDeliveryBar();
+      const names = off.map(stage => stageNames[stage]).filter(Boolean);
+      $("stages-off").hidden = !names.length;
+      setText($("stages-off-text"), names.join(" và ") + " đang tắt cho Microbig, ticket mới chờ đến khi bạn bật lại.");
       setConfirm(kept);
       if (!boardSaving) agentOrder = order; // a reading that began before the change would bring the old one
       agentToken = token;
@@ -8568,8 +8726,8 @@
     const phase = $("delivery-phase");
     const unknown = !policy;
     setText(phase, unknown ? "GĐ3: chưa đọc được trạng thái" : !policy.enabled ? "GĐ3: đang tắt"
-      : policy.stopped ? "GĐ3: đang dừng khẩn cấp" : "GĐ3: đang bật");
-    phase.dataset.tone = unknown || !policy.enabled ? "idle" : policy.stopped ? "danger" : "ok";
+      : policy.stopped ? "GĐ3: đang dừng khẩn cấp" : agentOff.includes("gd3") ? "GĐ3: không nhận việc mới" : "GĐ3: đang bật");
+    phase.dataset.tone = unknown || !policy.enabled ? "idle" : policy.stopped ? "danger" : agentOff.includes("gd3") ? "idle" : "ok";
     const stop = $("delivery-stop");
     const resume = Boolean(policy?.stopped);
     setText(stop, resume ? "Tiếp tục GĐ3" : "Dừng khẩn cấp");
