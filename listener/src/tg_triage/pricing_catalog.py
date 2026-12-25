@@ -132,7 +132,8 @@ def normalize_model(model, provider=None):
     for canonical in sorted(_BY_CANONICAL, key=len, reverse=True):
         if canonical != "ollama-local" and raw.startswith(canonical):
             return canonical
-    if any(token in raw for token in ("qwen", "llama", "mistral", "gemma", "phi")):
+    # A provider connected on Admin may serve the same names, at a price that is not known here.
+    if prov in ("", "ollama") and any(token in raw for token in ("qwen", "llama", "mistral", "gemma", "phi")):
         return "ollama-local"
     return None
 

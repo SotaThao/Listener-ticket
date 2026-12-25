@@ -15,8 +15,8 @@ owner: AlexChu
 - **Branch Name**: `feature/noissue_microbig-delivery`
 - **File Naming Convention**: `microbig-delivery-noissue_<type>_<yymmdd>_v<major>.<month>.<day>.md`
 - **Created Date**: 2026-12-23 17:43
-- **Last Updated**: 2026-12-24 13:32 (giờ Việt Nam)
-- **Current Version**: v1.0.22
+- **Last Updated**: 2026-12-25 10:25 (giờ Việt Nam)
+- **Current Version**: v1.0.23
 - **Author**: Claude Code (executor, harness AlexChu)
 - **Status**: Owner AlexChu duyệt bộ P0, TG-35, khung câu và mặc định giữ đối soát lúc 18:11 ngày 23/12/2026 (giờ Việt Nam). Mã đã viết theo tài liệu, chờ kiểm độc lập P6.3; đã cài trên máy chủ ngày 24/12/2026, cổng ghi GitHub mở từ 24/12/2026 12:57, cổng merge đóng
 - **Mã nền**: `0a379aa3349ae90808e45d4f8d35c3171759a012`
@@ -734,7 +734,7 @@ Root cũng chạy được script trong terminal:
 |---|---|
 | `add-vendor.sh TÊN` | Như Admin, với vendor có mô tả trong `vendors/` hoặc nhà cung cấp có trong `providers.json` |
 | `add-vendor.sh TÊN MÔ_TẢ.json [THƯ_MỤC]` | CLI bất kỳ, từ mô tả tự viết; thêm thư mục khi chương trình không tải về được. Sau đó vendor có hàng riêng trên Admin |
-| `add-vendor.sh remove TÊN` | Gỡ; từ chối khi Admin còn chọn model của vendor đó |
+| `add-vendor.sh remove TÊN` | Gỡ; từ chối khi Agent Microbig hoặc phần dự phòng của GĐ1 còn chọn model của vendor đó |
 
 Mã thoát 10 nghĩa là dòng cuối dành cho người dùng, Admin hiện nguyên dòng đó.
 
@@ -745,6 +745,7 @@ Mã thoát 10 nghĩa là dòng cuối dành cho người dùng, Admin hiện ngu
 | `login` | `keys`: biến môi trường nhận khóa và phần đầu của khóa. Hoặc `command`: lệnh đăng nhập, kèm `host` (tên miền của trang đăng nhập), `terminal` (CLI cần màn hình terminal), và `keep` (mọi tệp CLI cần để nhận ra đăng nhập, kể cả tệp rỗng) hoặc `token` (biến môi trường và mẫu của khóa CLI in ra). `hint`: câu hướng dẫn |
 | `command`, `stdin`, `files` | Cách gọi CLI, nội dung đưa vào, tệp cấu hình đặt trong thư mục home của phiên. Chỗ thay: `{program}`, `{provider}`, `{model}`, `{effort}`, `{variant}` (`#medium`, rỗng khi model không có mức), `{prompt}`, `{work}`; máy chủ MCP theo dạng `{mcp}`, `{servers}` hoặc `{local}` (OpenCode) |
 | `output` | `claude` (Claude Code, Qwen Code), `antigravity`, `opencode`, `codex`, hoặc `text` cho CLI khác. Với `text`, Admin chỉ thấy đang chạy và kết quả, không thấy từng bước |
+| `chat` | Cách gọi CLI khi chỉ cần một câu trả lời, không có công cụ: `command`, `stdin`, `files` như trên, và `pictures`: `blocks` (ảnh nằm trong tin nhắn), `files` (tham số `--file`) hoặc `read` (CLI tự mở từng ảnh). Không có `chat` thì GĐ1 không gọi được vendor đó |
 | `models`, `list` hoặc `catalog` | Model kèm mức `low`, `medium`, `high`, để trống khi model không có mức; lệnh hỏi CLI danh sách model của tài khoản; hoặc danh mục công khai theo dạng của OpenCode, chỉ lấy model gọi được công cụ và xem được ảnh |
 
 Ví dụ một địa chỉ chuẩn OpenAI không có trong danh sách, chạy qua Qwen Code:
@@ -761,7 +762,18 @@ Ví dụ một địa chỉ chuẩn OpenAI không có trong danh sách, chạy q
 }
 ```
 
-Tên model gồm chữ, số và `. _ - : / @ ~`, tối đa 90 ký tự. Nên giới hạn số lần CLI tự thử lại: Qwen Code để mặc định thì sau 9 phút vẫn chưa báo hết hạn mức. Hệ thống không tự chuyển vendor; đề xuất đã lập giữ model của nó. Phần này chỉ dành cho Microbig, GĐ2 của Nexora chạy bản riêng.
+Tên model gồm chữ, số và `. _ - : / @ ~`, tối đa 90 ký tự. Nên giới hạn số lần CLI tự thử lại: Qwen Code để mặc định thì sau 9 phút vẫn chưa báo hết hạn mức. Hệ thống không tự chuyển vendor; đề xuất đã lập giữ model của nó. GĐ2 của Nexora chạy bản riêng, không dùng vendor.
+
+**Trả lời thay Codex cho GĐ1.** Khi App Server hết hạn mức, bot gọi vendor Owner đã chọn ở thẻ **Dự phòng khi App Server hết hạn mức** qua `/run/tg-vendor-chat/chat.sock`. systemd mở một tiến trình `vendor-chat.mjs` cho mỗi câu hỏi (`tg-vendor-chat.socket`, `tg-vendor-chat@.service`) dưới tài khoản dịch vụ của vòng Agent, không đọc được dữ liệu của bot. Chỉ bot và `tg-triage-secretd` mở được socket.
+
+| Phía | Việc |
+|---|---|
+| `vendor_chat.py` (GĐ1) | Đứng vào chỗ kết nối App Server trong `bind_decide_chat`, nên lời dẫn, vòng công cụ của Listener, giới hạn và bộ kiểm giữ nguyên. CLI không bị ép theo schema, nên schema đi kèm câu hỏi và Listener kiểm kết quả |
+| `vendor-chat.mjs` | Nhận một dòng JSON (`model`, `effort`, `prompt`, `images`, `seconds`), gọi CLI trong hộp cát theo `chat`, trả một dòng `text`, `thinking`, `usage` hoặc `error` (`rate_limited`, `auth`, `unsupported`, `transient`). Bên gọi rời đi thì CLI dừng. Thư mục tạm bị xóa sau mỗi câu |
+
+Mỗi model vendor có bộ ngắt mạch riêng và không tính vào hạn mức chung với Code Repro. Một câu tối đa 120 giây, một lượt tối đa 180 giây. Lựa chọn nằm ở `assistant-limits`: `connection` là `vendor`, `model` dạng `vendor:model`, `effort` bắt buộc. Tệp này chỉ GĐ1 đọc. Model chính của Assistant nằm ở `assistant-models`, tệp mà GĐ2 của Nexora cũng đọc, nên thẻ đó chưa nhận vendor.
+
+**Kiểm tra khả dụng** của thẻ dự phòng hỏi vendor qua đúng đường này: hợp đồng quyết định, dữ kiện nhóm và, với ô tin có ảnh, màu của hai ảnh ngẫu nhiên theo thứ tự. Các câu chạy cùng lúc; hỏng câu nào thì không lưu.
 
 `providers.json` giữ một mô tả chung cho OpenCode và danh sách `"mã": ["tên", "BIẾN_KHÓA"]`, 20 nhà cung cấp hay dùng đứng đầu. Có trong danh sách khi chỉ cần một khóa và có ít nhất một model gọi được công cụ, xem được ảnh. Anthropic đã có hàng Claude; nơi cần nhiều thông tin như Amazon Bedrock hay Azure chưa nối được bằng cách này. Khi nâng OpenCode, lập lại `providers` từ `catalog` bằng `jq -f`:
 
@@ -1024,6 +1036,7 @@ Các điểm dưới đây làm rõ hoặc khác bản thiết kế đã duyệt
 
 | Version | Date | Time (HH:mm) | Author | Description | Reviewed By | Status |
 |---|---|---|---|---|---|---|
+| v1.0.23 | 2026-12-25 | 10:25 | Claude Code | Mục 6.10: GĐ1 gọi vendor đã kết nối khi Codex hết hạn mức (`vendor_chat.py`, `vendor-chat.mjs`, `tg-vendor-chat.socket`), trường `chat` của mô tả vendor. | @AlexChu (“hiện tại phần dự phòng chỉ chọn được DEEPSEEK trong khi đó còn có các provider khác được connect như antigravity”, “giống như solution của ORCA”) | Review |
 | v1.0.22 | 2026-12-25 | 00:30 | Claude Code | Mục 6.10: kết nối vendor trên Admin theo luồng của Orca (`vendor_connect.py`), thêm 280 nhà cung cấp qua OpenCode, bỏ lượt chạy thử khi kết nối; **Kiểm tra khả dụng** thử cả trình duyệt và nêu lý do hỏng. Mục 7: API kết nối. | @AlexChu (“thực hiện như Orca để đơn giản hóa”, “không giới hạn claude, codex, antigravity”) | Review |
 | v1.0.21 | 2026-12-24 | 19:03 | Claude Code | Mục 6.10: nạp thêm vendor Agent (Claude, Antigravity, CLI bất kỳ) cho GĐ2 và GĐ3 của Microbig; hộp cát, giới hạn và chờ hạn mức áp dụng cho mọi vendor. | @AlexChu (“từ branch này tách nhánh để tôi có thể nạp thêm vendor ví dụ như Antigravity hoặc claude hoặc bất kỳ 1 vendo nào”) | Review |
 | v1.0.20 | 2026-12-24 | 17:58 | Claude Code | Mục 6.10: GĐ2 tự chờ khi hết hạn mức Codex, không trừ lượt, chạy lại khi có hạn mức hoặc khi đổi tài khoản. | @AlexChu (“ok sửa để GĐ2 tự chờ khi hết hạn mức”) | Review |

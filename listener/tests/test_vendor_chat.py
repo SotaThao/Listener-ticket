@@ -13,7 +13,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from tg_triage import vendor_chat, workflow_model_smoke as smoke, workflow_models as models
+from tg_triage import pricing_catalog, vendor_chat, workflow_model_smoke as smoke, workflow_models as models
 from tg_triage.app_server_quota import COOLDOWN_S
 from tg_triage.assistant_app_server import bind_decide_chat
 from tg_triage.codex_app_server import _STEP_SCHEMA
@@ -296,6 +296,11 @@ class UnitTests(unittest.TestCase):
             self.assertIn(f"systemd/{name}", package)
         self.assertIn("tg-vendor-chat{.socket,@.service}", installer)
         self.assertEqual(sum("systemctl" in line and "tg-vendor-chat.socket" in line for line in installer.splitlines()), 2)
+
+    def test_the_cost_page_never_calls_a_provider_free_because_of_a_name(self):
+        for provider, model, mode in (("openrouter", "openrouter:qwen/qwen3-coder", "unknown"), ("groq", "groq:llama-4", "unknown"),
+                                      ("antigravity", "antigravity:gemini-4-neon", "unknown"), ("ollama", "qwen3:8b", "local"), (None, "qwen3:8b", "local")):
+            self.assertEqual(pricing_catalog.estimate_cost(provider, model, 1000, 100)["billing_mode"], mode, model)
 
 
 if __name__ == "__main__":
