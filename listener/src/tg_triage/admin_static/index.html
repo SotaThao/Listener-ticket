@@ -6,6 +6,7 @@
   <meta name="color-scheme" content="light dark">
   <title>Listener Admin</title>
   <link rel="stylesheet" href="/static/app.css">
+  <script defer src="/static/team.js"></script>
   <script defer src="/static/app.js"></script>
 </head>
 <body>
@@ -58,6 +59,11 @@
             <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.75" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="8" width="16" height="12" rx="2"/><path d="M12 4v4"/><path d="M9 14h.01"/><path d="M15 14h.01"/></svg>
             <span>Báo cáo Agent</span>
             <span id="nav-agent-count" class="nav-count" data-tone="need" hidden></span>
+          </a>
+          <a id="team-view-link" href="#agent-team" hidden>
+            <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.75" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><circle cx="5" cy="5" r="2"/><circle cx="19" cy="5" r="2"/><circle cx="5" cy="19" r="2"/><circle cx="19" cy="19" r="2"/><path d="M6.5 6.5l3.4 3.4"/><path d="M17.5 6.5l-3.4 3.4"/><path d="M6.5 17.5l3.4-3.4"/><path d="M17.5 17.5l-3.4-3.4"/></svg>
+            <span>Năm bot</span>
+            <span id="nav-team-count" class="nav-count" data-tone="need" hidden></span>
           </a>
         </div>
         <div class="nav-group">
@@ -216,6 +222,19 @@
       <div id="delivery-card" hidden></div>
       <div id="agent-body"></div>
       <div id="delivery-detail" hidden></div>
+    </section>
+  </main>
+
+  <main id="team-dashboard" hidden>
+    <aside class="agent-sidebar" aria-labelledby="team-title">
+      <h2 id="team-title">Năm bot</h2>
+      <p id="team-status" role="status" class="agent-note"></p>
+      <button id="team-overview" type="button" class="action-btn">Tổng quan các bot</button>
+      <ol id="team-list"></ol>
+    </aside>
+    <section class="agent-detail" aria-label="Chi tiết">
+      <button id="team-back" type="button" class="action-btn">Danh sách ticket</button>
+      <div id="team-body"></div>
     </section>
   </main>
 

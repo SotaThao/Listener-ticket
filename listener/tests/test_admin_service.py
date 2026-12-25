@@ -482,7 +482,7 @@ class AdminServiceTests(unittest.TestCase):
         package = self.root / "tg_triage"
         static = package / "admin_static"
         static.mkdir(parents=True)
-        routes = {"/": "index.html", "/static/app.css": "app.css", "/static/app.js": "app.js"}
+        routes = {"/": "index.html", "/static/app.css": "app.css", "/static/app.js": "app.js", "/static/team.js": "team.js"}
         with patch.object(admin.resources, "files", return_value=package):
             self.assertEqual(self.request("/")[0], 404)
             for path, filename in routes.items():

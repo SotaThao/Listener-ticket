@@ -1,0 +1,52 @@
+#!/usr/bin/env node
+// What the Admin page may ask and do, one request for each start:  node owner.mjs <data file>  with JSON on stdin.
+// Admin has already checked who it is and the password. Only what an Owner decides is possible here, nothing of a bot.
+import { existsSync, readFileSync } from 'node:fs'
+import { Refused } from '../step-journal/note.mjs'
+import { ROLES, STATES } from './flow.mjs'
+import { EVERYTHING, openTeam } from './team.mjs'
+
+const EVENTS = ['duyet', 'tra-lai', 'tra-loi', 'uu-tien', 'uy-quyen', 'thu-hoi', 'dung']
+const brief = ({ id, du_an, so, tieu_de, trang_thai, ten_trang_thai, uu_tien, may, pr, nguoi_giu, uy_quyen }) => ({ id, du_an, so, tieu_de, trang_thai, ten_trang_thai, uu_tien, may, pr, nguoi_giu, uy_quyen: uy_quyen === 1 })
+
+const ASKS = {
+  view(team) {
+    const all = team.list(), open = all.filter(ticket => !STATES[ticket.trang_thai].het)
+    return { bot: Object.entries(team.queues()).map(([ma, queue]) => ({ ma, ten: ROLES[ma], ...queue })), tam_dung: team.stops(), dung_het: team.stops().some(stop => stop.bot === EVERYTHING),
+      ticket: [...open, ...all.filter(ticket => STATES[ticket.trang_thai].het).sort((a, b) => b.vao - a.vao).slice(0, 50)].map(brief),
+      may: team.machines(), kenh: team.channels(), khong_ro: team.unclear() }
+  },
+  ticket(team, { id }) {
+    const ticket = team.get(id), history = team.history(id)
+    return { ticket, lich_su: history.slice(-200).map(event => ({ ...event, ten_vai: ROLES[event.vai], ten_den: STATES[event.den].ten })), da_xem: history.at(-1).id, tin: team.messagesOf(id).length }
+  },
+  do(team, { action, id, data = {}, seen, actor }) {
+    if (typeof data !== 'object' || data === null) throw new Refused('data', 'Dữ liệu không hợp lệ.')
+    if (EVENTS.includes(action)) {
+      if (!Number.isInteger(seen)) throw new Refused('data', 'Thiếu phiên bản đang xem.')
+      team.event('owner', id, action, { ...data, nguoi: String(actor || '') }, undefined, seen)
+    } else if (action === 'tam-dung' || action === 'chay-lai') team.setStopped('owner', data.bot, action === 'tam-dung')
+    else if (action === 'kenh') team.setChannel('owner', data)
+    else if (action === 'may-nghi') team.restMachine('owner', data.may, data.nghi)
+    else if (action === 'tin') team.settleMessage('owner', data.tin, data.da_toi === true)
+    else if (action === 'tao') return { id: team.create('owner', data).id }
+    else throw new Refused('data', 'Không có thao tác này.')
+    return {}
+  },
+}
+
+const [file] = process.argv.slice(2)
+let answer, team
+try {
+  if (!file || !existsSync(file)) throw new Refused('missing', 'Chưa có dữ liệu của hệ năm bot.') // openTeam would make an empty one
+  const ask = JSON.parse(readFileSync(0, 'utf8'))
+  if (!Object.hasOwn(ASKS, ask.op)) throw new Refused('data', 'Không có yêu cầu này.')
+  team = openTeam(file)
+  answer = { ok: true, ...ASKS[ask.op](team, ask) }
+} catch (error) {
+  if (!(error instanceof Refused)) console.error(error.stack)
+  answer = error instanceof Refused ? { ok: false, code: error.code, message: error.message } : { ok: false, code: 'failed', message: 'Không đọc được dữ liệu của hệ năm bot.' }
+} finally {
+  team?.close()
+}
+process.stdout.write(JSON.stringify(answer))

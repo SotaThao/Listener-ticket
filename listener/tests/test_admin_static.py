@@ -80,6 +80,75 @@ RESULT_FLOW = r"""
 """
 
 
+# The page of the five bots: what waits for the Owner, one decision, a refusal in the server's own words, and no page without that system.
+TEAM_HTTP = r"""
+const sent = [], stamp = "2026-12-26T01:00:00Z";
+const one = { id: 1, du_an: "demo", so: 7, tieu_de: "Ảnh <b>méo</b>", trang_thai: "cho-duyet", ten_trang_thai: "Chờ duyệt", uu_tien: 2, may: null, pr: null, nguoi_giu: null, uy_quyen: 0 };
+const other = { ...one, id: 2, so: 6, tieu_de: "Đổi màu", trang_thai: "dang-lam", ten_trang_thai: "Đang làm" };
+const event = (id, vai, su_kien, tu, den, du_lieu = {}) => ({ id, luc: stamp, vai, ten_vai: vai, su_kien, tu, den, luot: 1, du_lieu });
+const past = [event(1, "listener", "tao", null, "dang-lam-ro"), event(2, "ba", "ro-viec", "dang-lam-ro", "dang-de-xuat"), event(3, "dev", "de-xuat", "dang-de-xuat", "cho-duyet")];
+window.fetch = async (path, options = {}) => {
+  const reply = (status, data) => new Response(JSON.stringify(data), { status }), common = { configured: MODE !== "none", csrf_token: "b".repeat(64), confirm_seconds: 0 };
+  if (path === "/api/me") return reply(200, {});
+  if (path === "/api/agent-team") return reply(200, MODE === "none" ? { configured: false } : { ...common, ok: true, dung_het: false, tam_dung: [], ticket: [other, one], kenh: [], khong_ro: [],
+    may: [{ ten: "Máy A", luc: 1, nghi: false, noi: false, on_dinh: false, dang_lam: null }], bot: [{ ma: "dev", ten: "DEV", cho: 0, dang_lam: 1, tin_cho_gui: 0, tam_dung: false }] });
+  if (path === "/api/agent-team/tickets/1") return reply(200, { ...common, ok: true, lich_su: past, da_xem: past.at(-1).id, tin: 0, tien_do: null, ticket: { ...one, noi_dung: "Ảnh bị méo", nguon: "owner", do_kho: "de", duyet: 0,
+    tieu_chi: ["Đúng tỷ lệ"], de_xuat: { nguyen_nhan: "a", cach_sua: "b", tep: ["src/a.tsx"] }, model: null, commit_merge: null } });
+  if (path === "/api/agent-team/commands") {
+    sent.push(JSON.parse(options.body));
+    if (sent.length === 1) return reply(409, { error: "refused", message: "Ticket vừa thay đổi." });
+    Object.assign(one, { trang_thai: "san-sang", ten_trang_thai: "Sẵn sàng" });
+    past.push(event(4, "owner", "duyet", "cho-duyet", "san-sang"));
+    return reply(202, { accepted: true });
+  }
+  return reply(404, {});
+};
+"""
+TEAM_FLOW = r"""
+(async () => {
+  const until = async (check, what) => {
+    for (let i = 0; i < 200; i++) { const value = check(); if (value) return value; await new Promise(r => setTimeout(r, 25)); }
+    throw new Error("timeout " + what);
+  };
+  const expect = (value, what) => { if (!value) throw new Error(what); };
+  const $ = id => document.getElementById(id), seen = node => Boolean(node?.getClientRects().length);
+  const go = hash => { location.hash = hash; dispatchEvent(new HashChangeEvent("hashchange")); };
+  const press = key => document.querySelector('#team-body [data-key="' + key + '"]').click();
+  const confirm = async () => { $("delivery-confirm-password").value = "secret"; $("delivery-confirm-form").requestSubmit(); };
+  addEventListener("close", event => { if (event.isTrusted) event.stopImmediatePropagation(); }, true); // it would come seconds late
+  try {
+    if (MODE === "none") {
+      await until(() => $("team-status").textContent.includes("chưa được cài"), "answer");
+      expect($("team-view-link").hidden, "no link without the five bots");
+      document.title = "TEAM_PASS";
+      return;
+    }
+    await until(() => !$("team-view-link").hidden && $("nav-team-count").textContent === "1", "one ticket waits for the Owner");
+    go("#agent-team");
+    await until(() => $("team-list").children.length === 2, "list");
+    expect($("team-list").textContent.indexOf("#7") < $("team-list").textContent.indexOf("#6"), "what waits for the Owner comes first");
+    $("team-overview").click();
+    await until(() => seen($("team-body")) && $("team-body").textContent.includes("Mất kết nối"), "overview");
+    $("team-list").querySelector("button").click();
+    dispatchEvent(new HashChangeEvent("hashchange"));
+    await until(() => $("team-body").querySelector("h2")?.textContent === "#7 Ảnh <b>méo</b>", "the title is text, not markup");
+    expect($("team-body").querySelectorAll(".gd2-step").length === 8, "a task has no step to reproduce a bug");
+    expect(document.documentElement.scrollWidth <= innerWidth, "nothing is wider than the page");
+    press("team-duyet");
+    expect($("delivery-confirm-body").textContent.includes("src/a.tsx"), "the files are named before the approval");
+    await confirm();
+    await until(() => $("delivery-confirm-error").textContent === "Ticket vừa thay đổi.", "the refusal in its own words");
+    $("delivery-cancel").click();
+    $("delivery-confirm").dispatchEvent(new Event("close"));
+    press("team-duyet");
+    await confirm();
+    await until(() => $("team-body").textContent.includes("Sẵn sàng"), "approved");
+    expect(JSON.stringify(sent[1]) === JSON.stringify({ action: "duyet", id: 1, seen: 3, data: {}, confirm_password: "secret" }), "what was sent " + JSON.stringify(sent[1]));
+    expect(!document.querySelector('#team-body [data-key="team-duyet"]'), "it cannot be approved twice");
+    document.title = "TEAM_PASS";
+  } catch (error) { document.title = "TEAM_FAIL " + error.message; }
+})();
+"""
 # One ticket on which GĐ2 asks the Owner. Everything the page reads is made up here.
 ANSWER_HTTP = r"""
 const sent = [];
@@ -1151,7 +1220,7 @@ class AdminStaticTests(unittest.TestCase):
         self.assertEqual(markup.inline_content, [])
         self.assertEqual(
             [attrs.get("src") for tag, attrs in markup.elements if tag == "script"],
-            ["/static/app.js"],
+            ["/static/team.js", "/static/app.js"],
         )
         self.assertEqual(
             [attrs.get("href") for tag, attrs in markup.elements
@@ -1261,12 +1330,12 @@ class AdminStaticTests(unittest.TestCase):
         self.assertTrue(executable.is_file(), "TG_TRIAGE_TEST_HEADLESS must point to an installed executable")
         markup = self.read("index.html").replace(
             '<link rel="stylesheet" href="/static/app.css">', "<style>" + self.read("app.css") + "</style>"
-        ).replace('<script defer src="/static/app.js"></script>', "")
+        ).replace('<script defer src="/static/app.js"></script>', "").replace('<script defer src="/static/team.js"></script>', "")
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             fixture = root / "fixture.html"
             fixture.write_text(markup.replace("</body>", "".join(
-                "<script>" + script + "</script>" for script in (mock, self.read("app.js"), flow)
+                "<script>" + script + "</script>" for script in (mock, self.read("team.js"), self.read("app.js"), flow)
             ) + "</body>"), encoding="utf-8")
             result = subprocess.run([
                 str(executable), "--headless", "--disable-background-networking",
@@ -1291,6 +1360,13 @@ class AdminStaticTests(unittest.TestCase):
         for viewport in (390, 1440):
             with self.subTest(viewport=viewport):
                 self.assertEqual(self.headless_title(viewport, MOCK_HTTP, DELIVERY_FIELD_FLOW), "DELIVERY_FIELD_PASS")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
+                         "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
+    def test_the_owner_decides_on_the_page_of_the_five_bots_in_browser(self):
+        for viewport, mode in ((390, "on"), (1440, "on"), (1440, "none")):
+            with self.subTest(viewport=viewport, mode=mode):
+                self.assertEqual(self.headless_title(viewport, f'const MODE = "{mode}";' + TEAM_HTTP, TEAM_FLOW, "agent-team" if mode == "none" else "batches"), "TEAM_PASS")
 
     @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
                          "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
