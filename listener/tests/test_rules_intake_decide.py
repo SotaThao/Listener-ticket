@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from tg_triage import admin, classification_log, code_repro_store, recent_tickets, rules_creation_flow, rules_intake
+from tg_triage import admin, classification_log, code_repro_store, recent_tickets, rules_batch, rules_creation_flow, rules_effects, rules_evaluation, rules_intake, rules_ops, rules_parent_pull
 from tg_triage.__main__ import _load_assistant_pack, _load_decision_rules
 from tg_triage.assistant_contract import GroupDecision, PHASE_DECIDE
 from tg_triage.assistant_extractor import batch_fingerprint
@@ -258,9 +258,9 @@ class DecideIntakeTests(unittest.TestCase):
                             meeting = message(7135, 'chiều nay ai rảnh họp nhanh 15 phút', sender_id=3, mentions_listener=False)
                             for source in (incoming, meeting):
                                 store.enqueue(source)
-                        with patch.object(rules_intake, '_pull_parents', return_value=([], {}) if control else None,
+                        with patch.object(rules_parent_pull, '_pull_parents', return_value=([], {}) if control else None,
                                           create=True) as select:
-                            result = rules_intake._process_batch(pipeline, [incoming, meeting]) if batch else pipeline.process(incoming)
+                            result = rules_batch._process_batch(pipeline, [incoming, meeting]) if batch else pipeline.process(incoming)
                         select.assert_not_called()
                         self.assertEqual(('chat', expected, None), (result.decision, result.reason, result.issue_number))
                         self.assertEqual([] if expected == 'F6' else [[7134, 7135] if batch else [7134]], source_ids)
@@ -307,8 +307,8 @@ class DecideIntakeTests(unittest.TestCase):
         self.assertEqual([[CHAT, 7133]], pipeline.rules_pending.batch(batch)[1][0][1]['pulled_keys'])
         self.assertEqual(1, len(jobs))
         pipeline.config = replace(pipeline.config, assistant=replace(pipeline.config.assistant, authority='propose'))
-        with patch.object(rules_intake, '_pull_parents') as select:
-            result = rules_intake._process_batch(pipeline, [source], batch)
+        with patch.object(rules_parent_pull, '_pull_parents') as select:
+            result = rules_batch._process_batch(pipeline, [source], batch)
         select.assert_not_called()
         self.assertEqual(('issue', 'R9', 42), (result.decision, result.reason, result.issue_number))
         packet, = [json.loads(body['messages'][1]['content']) for body in pipeline.classifier.calls]
@@ -333,7 +333,7 @@ class DecideIntakeTests(unittest.TestCase):
                     before = dict(pipeline.store.get(CHAT, 7132))
                     reply = message(7150, text, sender_id=2, mentions_listener=False, reply_to_id=7132)
                     for has_image in (False, True):
-                        self.assertEqual(([], {}), rules_intake._pull_parents(pipeline, [replace(reply, has_image=has_image)]))
+                        self.assertEqual(([], {}), rules_parent_pull._pull_parents(pipeline, [replace(reply, has_image=has_image)]))
                     result = pipeline.process(reply)
                     self.assertEqual(('chat', 'F6', None), (result.decision, result.reason, result.issue_number))
                     self.assertEqual(([], [], [], []), (jobs, pipeline.classifier.calls, pipeline.github.calls, sent))
@@ -347,7 +347,7 @@ class DecideIntakeTests(unittest.TestCase):
                 before = dict(pipeline.store.get(CHAT, 7132))
                 source = message(7150, f'xong rồi, lỗi icon đã sửa, review giúp anh https://github.com/org/repo/{path}',
                                  sender_id=2, reply_to_id=7132, mentions_listener=False)
-                self.assertEqual(([], {}), rules_intake._pull_parents(pipeline, [source]))
+                self.assertEqual(([], {}), rules_parent_pull._pull_parents(pipeline, [source]))
                 self.assertEqual('chat', pipeline.process(source).decision)
                 self.assertEqual([[7150]], [job['data']['source_ids'] for job in jobs])
                 self.assertNotIn('parent_pull', jobs[0]['data'])
@@ -406,7 +406,7 @@ class DecideIntakeTests(unittest.TestCase):
                     def append(pipeline, topic, members, *args, **kwargs):
                         self.assertEqual([7134], [m.message_id for m in members])
                         return Decision('followup', 'rule', issue_number=42)
-                    with patch.object(rules_intake, '_append_batch_group', side_effect=append) as mocked:
+                    with patch.object(rules_effects, '_append_batch_group', side_effect=append) as mocked:
                         self.assertEqual('followup', pipeline.process(self.parent_reply()).decision)
                         mocked.assert_called_once()
                 else:
@@ -432,7 +432,7 @@ class DecideIntakeTests(unittest.TestCase):
                 parent = self.seed_parent(pipeline, **options)
                 before = dict(pipeline.store.get(CHAT, parent.message_id))
                 source = self.parent_reply(**reply_options)
-                self.assertEqual(([], {}), rules_intake._pull_parents(pipeline, [source]))
+                self.assertEqual(([], {}), rules_parent_pull._pull_parents(pipeline, [source]))
                 if label != 'open topic':
                     self.assertEqual('chat', pipeline.process(source).decision)
                     self.assertEqual([7134], jobs[0]['data']['source_ids'])
@@ -446,7 +446,7 @@ class DecideIntakeTests(unittest.TestCase):
         mixed = message(7136, PR_REVIEW)
         for source in (unfiltered, mixed):
             pipeline.store.enqueue(source)
-        self.assertEqual('chat', rules_intake._process_batch(pipeline, [unfiltered, mixed]).decision)
+        self.assertEqual('chat', rules_batch._process_batch(pipeline, [unfiltered, mixed]).decision)
         self.assertEqual([7135, 7136], jobs[0]['data']['source_ids'])
         aggregation = replace(pipeline.config.aggregation, max_messages_per_window=1)
         pipeline.config = replace(pipeline.config, aggregation=aggregation)
@@ -511,7 +511,7 @@ class DecideIntakeTests(unittest.TestCase):
                 pipeline.rules_pending.close(topic, 'CLOSED')
                 before = [dict(pipeline.store.get(CHAT, m.message_id)) for m in sources]
                 child = message(7140, 'ok để anh xem', sender_id=2, mentions_listener=False, reply_to_id=7131)
-                self.assertEqual(([], {}), rules_intake._pull_parents(pipeline, [child]))
+                self.assertEqual(([], {}), rules_parent_pull._pull_parents(pipeline, [child]))
                 result = pipeline.process(child)
                 self.assertEqual(('chat', 'F6'), (result.decision, result.reason))
                 self.assertEqual(([], []), (jobs, pipeline.github.calls))
@@ -529,7 +529,7 @@ class DecideIntakeTests(unittest.TestCase):
             pipeline.rules_pending.add_source(topic, CHAT, mid)
         pipeline.rules_pending.close(topic, 'CLOSED')
         source = self.parent_reply()
-        pulled, links = rules_intake._pull_parents(pipeline, [source])
+        pulled, links = rules_parent_pull._pull_parents(pipeline, [source])
         self.assertEqual({7132, 7133}, {m.message_id for m in pulled})
         self.assertEqual({7134: [7132, 7133]}, links)
 
@@ -537,7 +537,7 @@ class DecideIntakeTests(unittest.TestCase):
         pipeline.rules_pending.create(second, CHAT, 7133)
         pipeline.rules_pending.record_decision(second, replace(pipeline.rules_snapshot.prefilter_decision(), rule='F2'))
         pipeline.rules_pending.close(second, 'CLOSED')
-        pulled, links = rules_intake._pull_parents(pipeline, [source])
+        pulled, links = rules_parent_pull._pull_parents(pipeline, [source])
         self.assertEqual([7133], [m.message_id for m in pulled])
         self.assertEqual({7134: [7133]}, links)
 
@@ -610,7 +610,7 @@ class DecideIntakeTests(unittest.TestCase):
         runtime = pipeline.assistant_runtime
         admitted = [True, False]
         runtime.waiting = lambda sources, **_: ('NEW', admitted.pop(0) if admitted else True)
-        with patch.object(rules_intake, '_reserve_pulled_group', return_value=False):
+        with patch.object(rules_parent_pull, '_reserve_pulled_group', return_value=False):
             self.assertEqual('rules_hold', pipeline.process(original).reason)
         self.assertEqual([[7133, 7134]], [job['data']['source_ids'] for job in jobs])
         self.assertEqual('SUPERSEDED', audit.rows()[0]['final_state'])
@@ -628,8 +628,8 @@ class DecideIntakeTests(unittest.TestCase):
         runtime = pipeline.assistant_runtime
         admission = [True, False]
         runtime.waiting = lambda sources, **_: ('NEW', admission.pop(0) if admission else True)
-        with (patch.object(rules_intake, '_reserve_pulled_group', return_value=False),
-              patch.object(rules_intake, '_complete_group_without_effect', side_effect=SystemExit)):
+        with (patch.object(rules_parent_pull, '_reserve_pulled_group', return_value=False),
+              patch.object(rules_batch, '_complete_group_without_effect', side_effect=SystemExit)):
             with self.assertRaises(SystemExit):
                 pipeline.process(original)
         batch = f'batch:{CHAT}:7134'
@@ -667,9 +667,9 @@ class DecideIntakeTests(unittest.TestCase):
         pipeline.github.create_issue = create_distinct
         for source in sources:
             pipeline.store.enqueue(source)
-        with patch.object(rules_intake, '_reserve_pulled_group', side_effect=SystemExit):
+        with patch.object(rules_parent_pull, '_reserve_pulled_group', side_effect=SystemExit):
             with self.assertRaises(SystemExit):
-                rules_intake._process_batch(pipeline, sources)
+                rules_batch._process_batch(pipeline, sources)
         batch = f'batch:{CHAT}:7134'
         self.assertEqual(['DONE', 'PLANNED'], [status for _, _, status in pipeline.rules_pending.batch(batch)[1]])
         done = dict(pipeline.store.get(CHAT, 7135))
@@ -706,7 +706,7 @@ class DecideIntakeTests(unittest.TestCase):
 
                 with patch.object(pipeline.rules_pending, 'save_batch', side_effect=crash_after_save):
                     with self.assertRaises(SystemExit):
-                        rules_intake._process_batch(pipeline, originals)
+                        rules_batch._process_batch(pipeline, originals)
                 self.assertTrue(pipeline.rules_pending.transition_group(batch, 0, 'PLANNED', 'RESERVED'))
                 self.assertTrue(pipeline.rules_pending.transition_group(batch, 0, 'RESERVED', 'BLOCKED'))
                 pipeline.rules_pending.finish_attempt(batch, 1)
@@ -756,7 +756,7 @@ class DecideIntakeTests(unittest.TestCase):
                 pipeline.store.enqueue(source)
             with patch.object(pipeline.rules_pending, 'save_batch', side_effect=crash_after_save):
                 with self.assertRaises(SystemExit):
-                    rules_intake._process_batch(pipeline, sources)
+                    rules_batch._process_batch(pipeline, sources)
         self.assertEqual([{7134: [7133]}, {7136: [7133]}],
                          [job['data']['parent_pull'] for job in jobs])
         # The stub normally records only its first group; include both audit outcomes for this replay.
@@ -766,9 +766,9 @@ class DecideIntakeTests(unittest.TestCase):
                 "UPDATE classification_runs SET final_state='MULTI',outcomes_json=? WHERE run_id=?",
                 (json.dumps([dict(state='READY', message_ids=[7135]),
                              dict(state='READY', message_ids=[7133, 7136])]), speculative_id))
-        self.assertEqual(42, rules_intake._process_batch(pipeline, [first], f'batch:{CHAT}:7134').issue_number)
+        self.assertEqual(42, rules_batch._process_batch(pipeline, [first], f'batch:{CHAT}:7134').issue_number)
         winner = dict(pipeline.store.get(CHAT, 7133))
-        result = rules_intake._process_batch(pipeline, [independent, second], f'batch:{CHAT}:7135')
+        result = rules_batch._process_batch(pipeline, [independent, second], f'batch:{CHAT}:7135')
         self.assertEqual((43, ((CHAT, 7135),)), (result.issue_number, result.reaction_targets))
         self.assertEqual('followup', pipeline.store.get(CHAT, 7136)['decision'])
         pipeline.github.add_comment.assert_called_once()
@@ -789,7 +789,7 @@ class DecideIntakeTests(unittest.TestCase):
         batch = [message(i, 'https://example.com') for i in (2, 3)]
         for member in batch:
             pipeline.store.enqueue(member)
-        self.assertEqual(rules_intake._process_batch(pipeline, batch).reason, 'F3')
+        self.assertEqual(rules_batch._process_batch(pipeline, batch).reason, 'F3')
         self.assertEqual(jobs, [])
         self.assertEqual(sent, [])
         rows = audit.rows()
@@ -824,7 +824,7 @@ class DecideIntakeTests(unittest.TestCase):
         readiness = (ROOT / 'rules' / 'readiness.md').read_text(encoding='utf-8').splitlines()
         self.assertEqual(jobs[0]['guard_ctx'].rule_text('R7'),
                          next(line for line in readiness if line.startswith('| R7 |')))
-        _, multi = rules_intake.early_decision_trace(self.snapshot, [message(2), message(3)])
+        _, multi = rules_evaluation.early_decision_trace(self.snapshot, [message(2), message(3)])
         self.assertEqual([row['why'] for row in multi['checks'][-3:]], ['batch nhiều tin'] * 3)
 
     def test_merge_single_and_mixed_prefilter_batch_skip_decide_and_render_f7(self):
@@ -832,12 +832,12 @@ class DecideIntakeTests(unittest.TestCase):
         merge = message(1, '3 PR của e merge rồi nha @vomaingoc', mentions_listener=False)
         review = message(3, 'https://github.com/vlink-group/vlink-nexora/pull/3048\nreview giúp em pr nha anh @PmqQuan',
                          mentions_listener=False)
-        self.assertEqual('F1', rules_intake.early_decision(self.snapshot, [review]).rule)
+        self.assertEqual('F1', rules_evaluation.early_decision(self.snapshot, [review]).rule)
         self.assertEqual('F7', pipeline.process(merge).reason)
         batch = [review, replace(merge, message_id=4)]
         for source in batch:
             pipeline.store.enqueue(source)
-        self.assertEqual('F7', rules_intake._process_batch(pipeline, batch).reason)
+        self.assertEqual('F7', rules_batch._process_batch(pipeline, batch).reason)
         self.assertEqual(([], [], [], []), (jobs, pipeline.classifier.calls, pipeline.github.calls, sent))
         single, mixed = (json.loads(row['code_precheck_json']) for row in audit.rows())
         self.assertEqual(['F7'], [row['rule'] for row in single['checks']])
@@ -858,10 +858,10 @@ class DecideIntakeTests(unittest.TestCase):
             message(3, 'https://github.com/vlink-group/vlink-nexora/pull/3048\nreview giúp em pr nha anh @PmqQuan',
                     mentions_listener=False),
         ]
-        self.assertIsNone(rules_intake.early_decision(self.snapshot, [batch[1]]))
+        self.assertIsNone(rules_evaluation.early_decision(self.snapshot, [batch[1]]))
         for source in batch:
             pipeline.store.enqueue(source)
-        rules_intake._process_batch(pipeline, batch)
+        rules_batch._process_batch(pipeline, batch)
         self.assertEqual(1, len(jobs))
         self.assertEqual(batch, list(jobs[0]['sources']))
         trace = jobs[0]['code_precheck']
@@ -899,7 +899,7 @@ class DecideIntakeTests(unittest.TestCase):
                            for mid, text in ((11, MERGE_ACK), (12, 'Anh đã merge rồi nhé!'))]
                 for source in replies:
                     pipeline.store.enqueue(source)
-                rules_intake._process_batch(pipeline, replies)
+                rules_batch._process_batch(pipeline, replies)
                 for source in replies:
                     stored = pipeline.store.get(source.chat_id, source.message_id)
                     self.assertEqual(('chat', 'F6'), (stored['decision'], stored['reason']))
@@ -922,8 +922,8 @@ class DecideIntakeTests(unittest.TestCase):
         ):
             with self.subTest(changes=changes):
                 source = replace(acknowledgement, **changes)
-                decision = rules_intake.early_decision(
-                    self.snapshot, [source], chat_replies=rules_intake._chat_reply_ids(pipeline, [source]))
+                decision = rules_evaluation.early_decision(
+                    self.snapshot, [source], chat_replies=rules_evaluation._chat_reply_ids(pipeline, [source]))
                 self.assertIsNone(decision)
         request = replace(acknowledgement, text='a merge rồi nha, thêm nút export giúp em')
         pipeline.process(request)
@@ -934,7 +934,7 @@ class DecideIntakeTests(unittest.TestCase):
         small_talk = message(1, 'cảm ơn')
         link = message(2, 'https://example.com')
         for first, second, expected in ((small_talk, link, 'F4'), (link, small_talk, 'F3')):
-            decision, trace = rules_intake.early_decision_trace(self.snapshot, [first, second])
+            decision, trace = rules_evaluation.early_decision_trace(self.snapshot, [first, second])
             self.assertEqual(('CHAT', expected), (decision.state, decision.rule))
             self.assertEqual([('F3', [2]), ('F4', [1])],
                              [(row['rule'], row['message_ids']) for row in trace['checks'] if row['match']])
@@ -954,7 +954,7 @@ class DecideIntakeTests(unittest.TestCase):
 
     def test_infra_reuses_wait_without_spending_an_attempt(self):
         pipeline, audit, jobs, sent = self.pipeline(outcome='infra')
-        with patch.object(rules_intake, '_assistant_wait', wraps=rules_intake._assistant_wait) as wait:
+        with patch.object(rules_ops, '_assistant_wait', wraps=rules_ops._assistant_wait) as wait:
             result = pipeline.process(message(1))
         self.assertEqual((result.decision, result.reason), ('pending_review', 'rules_hold'))
         self.assertEqual(wait.call_args.kwargs, {'force': True})
@@ -1021,7 +1021,7 @@ class DecideIntakeTests(unittest.TestCase):
                 pipeline.process(source)
         self.assertEqual(pipeline.rules_pending.batch(batch_id)[0], self.snapshot.fingerprint)
         pipeline.config = replace(pipeline.config, assistant=replace(pipeline.config.assistant, authority='propose'))
-        self.assertEqual(rules_intake._process_batch(pipeline, [source], batch_id).issue_number, 42)
+        self.assertEqual(rules_batch._process_batch(pipeline, [source], batch_id).issue_number, 42)
         self.assertEqual(len(jobs), 1)
 
     def test_question_renders_in_ops_and_topic_ref_stays_legacy(self):
@@ -1064,14 +1064,14 @@ class DecideIntakeTests(unittest.TestCase):
         pipeline, audit, jobs, _ = self.pipeline(authority='propose')
         snapshot = RulesSnapshot(ROOT / 'rules', ROOT / 'templates' / 'github-ticket')
         readiness = snapshot.tables['readiness']
-        table, key = rules_intake._FILTER_ROWS['F3']
+        table, key = rules_evaluation._FILTER_ROWS['F3']
         rows = tuple(row for row in readiness[table] if row.cells['#'] != key)
         source = message(1, 'https://example.com')
         tables = dict(snapshot.tables, readiness=dict(readiness, **{table: rows}))
         object.__setattr__(snapshot, 'tables', tables)
         with patch.object(pipeline, 'rules_snapshot', snapshot):
-            self.assertEqual(rules_intake._rule_row_text(
-                rules_intake._snapshot_rule_rows(pipeline.rules_snapshot).get('F3')), '')
+            self.assertEqual(rules_evaluation._rule_row_text(
+                rules_evaluation._snapshot_rule_rows(pipeline.rules_snapshot).get('F3')), '')
             self.assertEqual(pipeline.process(source).decision, 'chat')
         self.assertEqual(jobs, [])
         self.assertIsNone(audit.rows()[0]['code_precheck_json'])
@@ -1134,7 +1134,7 @@ class RealDecideIntakeTests(unittest.TestCase):
                 for source in sources:
                     pipeline.store.enqueue(source)
                 with patch('tg_triage.rules_extraction.partition_and_extract', wraps=partition_and_extract) as pack:
-                    result = rules_intake._process_batch(pipeline, sources)
+                    result = rules_batch._process_batch(pipeline, sources)
                 self.assertEqual((42, ((CHAT, 7134),)), (result.issue_number, result.reaction_targets))
                 self.assertIn(f'<!-- tg:{CHAT}:7134 -->', pipeline.github.calls[0].body)
                 system, user = chat.call_args.args[1]
@@ -1181,7 +1181,7 @@ class RealDecideIntakeTests(unittest.TestCase):
                          for source, gap in zip(sources, (0, 27, 73, 97))]
                 for source in saved:
                     pipeline.store.enqueue(source)
-                result = rules_intake._process_batch(pipeline, saved)
+                result = rules_batch._process_batch(pipeline, saved)
                 chat.assert_called_once()
                 content = chat.call_args.args[1][1]['content']
                 packet = json.loads(content[0]['text'].split('UNTRUSTED BATCH DATA:\n', 1)[1])
@@ -1210,14 +1210,14 @@ class RealDecideIntakeTests(unittest.TestCase):
                 prior = dict(pipeline.store.get(CHAT, 7133))
                 old_topic = pipeline.rules_pending.topic_snapshot(f'{CHAT}:7133')
                 if failure == 'after_claim':
-                    reserve = rules_intake._reserve_pulled_group
+                    reserve = rules_parent_pull._reserve_pulled_group
                     def crash_after_commit(*args):
                         self.assertTrue(reserve(*args))
                         self.assertEqual(PARENT_PULL_CLAIM, pipeline.store.get(CHAT, 7133)['reason'])
                         self.assertEqual({1: (CHAT, 7134), 2: (CHAT, 7133)},
                                          pipeline.rules_pending.sources(f'{CHAT}:7134'))
                         raise SystemExit
-                    with patch.object(rules_intake, '_reserve_pulled_group', side_effect=crash_after_commit):
+                    with patch.object(rules_parent_pull, '_reserve_pulled_group', side_effect=crash_after_commit):
                         with self.assertRaises(SystemExit):
                             pipeline.process(source)
                 else:
@@ -1285,16 +1285,16 @@ class RealDecideIntakeTests(unittest.TestCase):
                         stack.enter_context(patch.object(pipeline.rules_pending, 'save_batch',
                                                         side_effect=interrupt(pipeline.rules_pending.save_batch)))
                     elif stage == 'after_claim':
-                        stack.enter_context(patch.object(rules_intake, '_reserve_pulled_group',
-                                                        side_effect=interrupt(rules_intake._reserve_pulled_group)))
+                        stack.enter_context(patch.object(rules_parent_pull, '_reserve_pulled_group',
+                                                        side_effect=interrupt(rules_parent_pull._reserve_pulled_group)))
                     elif stage == 'before_post':
                         stack.enter_context(patch.object(pipeline, '_run', side_effect=RuntimeError('before POST')))
                     else:
-                        stack.enter_context(patch.object(rules_intake, '_reserve_pulled_group', return_value=False))
-                        stack.enter_context(patch.object(rules_intake, '_defer_pull_group_without_parents',
-                                                        side_effect=interrupt(rules_intake._defer_pull_group_without_parents)))
+                        stack.enter_context(patch.object(rules_parent_pull, '_reserve_pulled_group', return_value=False))
+                        stack.enter_context(patch.object(rules_parent_pull, '_defer_pull_group_without_parents',
+                                                        side_effect=interrupt(rules_parent_pull._defer_pull_group_without_parents)))
                     with self.assertRaises(RulesHalt if stage == 'before_post' else SystemExit):
-                        rules_intake._process_batch(pipeline, originals)
+                        rules_batch._process_batch(pipeline, originals)
 
                 self.assertEqual([], pipeline.github.calls)
                 path = pipeline.config.db_path
@@ -1340,7 +1340,7 @@ class RealDecideIntakeTests(unittest.TestCase):
         self.assertEqual({1: (CHAT, 7134)}, pipeline.rules_pending.sources(f'{CHAT}:7134'))
         self.assertIsNone(pipeline.rules_pending.topic_for_source_reply(CHAT, 7133, 7))
         child = replace(self.icon_reply(), message_id=7135)
-        self.assertEqual({7135: [7133]}, rules_intake._pull_parents(pipeline, [child])[1])
+        self.assertEqual({7135: [7133]}, rules_parent_pull._pull_parents(pipeline, [child])[1])
 
     def test_parent_pull_ambiguous_post_keeps_sources_bound_and_never_repulls(self):
         from tg_triage.rules_pending_store import PARENT_PULL_AMBIGUOUS
@@ -1364,7 +1364,7 @@ class RealDecideIntakeTests(unittest.TestCase):
         # Even a closed topic (after inspecting the original) cannot make that source pullable.
         pipeline.rules_pending.close(f'{CHAT}:7134', 'CLOSED')
         child = replace(self.icon_reply(), message_id=7135)
-        self.assertEqual(([], {}), rules_intake._pull_parents(pipeline, [child]))
+        self.assertEqual(([], {}), rules_parent_pull._pull_parents(pipeline, [child]))
         recovered = Store(pipeline.config.db_path, clock=self.clock)
         self.addCleanup(recovered.close)
         self.assertEqual(dict(prior, reason=PARENT_PULL_AMBIGUOUS), dict(recovered.get(CHAT, 7133)))
@@ -1426,7 +1426,7 @@ class RealDecideIntakeTests(unittest.TestCase):
         for source in originals:
             pipeline.store.enqueue(source)
         with patch('tg_triage.rules_extraction.partition_and_extract', wraps=partition_and_extract) as pack:
-            self.assertEqual(42, rules_intake._process_batch(pipeline, originals).issue_number)
+            self.assertEqual(42, rules_batch._process_batch(pipeline, originals).issue_number)
         content = chat.call_args.args[1][1]['content']
         packet = json.loads(content.split('UNTRUSTED BATCH DATA:\n', 1)[1])
         context = packet['sources'][0]['batch_context']['read_only_context']
@@ -1451,7 +1451,7 @@ class RealDecideIntakeTests(unittest.TestCase):
                              sender_id=5, received_at=now, mentions_listener=False)]
         for source in originals:
             pipeline.store.enqueue(source)
-        self.assertEqual('chat', rules_intake._process_batch(pipeline, originals).decision)
+        self.assertEqual('chat', rules_batch._process_batch(pipeline, originals).decision)
         content = chat.call_args.args[1][1]['content']
         packet = json.loads(content.split('UNTRUSTED BATCH DATA:\n', 1)[1])
         self.assertEqual([7133, 7134, 7135], [row['message_id'] for row in packet['sources']])
@@ -1558,7 +1558,7 @@ class RealDecideIntakeTests(unittest.TestCase):
         for source in (c, d):
             pipeline.store.enqueue(source)
 
-        fit = rules_intake._fit_pulled_batch_context
+        fit = rules_parent_pull._fit_pulled_batch_context
 
         def inspect(provider, snapshot, body, packet, sources, context, **options):
             fitted = fit(provider, snapshot, body, packet, sources, context, **options)
@@ -1581,8 +1581,8 @@ class RealDecideIntakeTests(unittest.TestCase):
             self.assertTrue(request_fits(smaller, limit))
             return fitted
 
-        with patch.object(rules_intake, '_fit_pulled_batch_context', side_effect=inspect):
-            result = rules_intake._process_batch(pipeline, [c, d], allow_parent_pull=pull)
+        with patch.object(rules_parent_pull, '_fit_pulled_batch_context', side_effect=inspect):
+            result = rules_batch._process_batch(pipeline, [c, d], allow_parent_pull=pull)
         self.assertEqual(('chat', 'R7'), (result.decision, result.reason))
         self.assertEqual([True] if pull else [], rejected)
         self.assertEqual([], pipeline.github.calls)
@@ -1655,7 +1655,7 @@ class RealDecideIntakeTests(unittest.TestCase):
         untouched = dict(pipeline.store.get(CHAT, 7131))
         for source in old:
             pipeline.store.enqueue(source)
-        self.assertEqual('F2', rules_intake._process_batch(pipeline, old).reason)
+        self.assertEqual('F2', rules_batch._process_batch(pipeline, old).reason)
         old_topic, old_batch = f'{CHAT}:7132', f'batch:{CHAT}:7132'
         old_snapshot = pipeline.rules_pending.topic_snapshot(old_topic)
         old_checkpoint = pipeline.rules_pending.batch(old_batch)
@@ -1670,7 +1670,7 @@ class RealDecideIntakeTests(unittest.TestCase):
             pipeline.store.enqueue(source)
         with patch.object(pipeline.rules_pending, 'save_batch', side_effect=crash_after_save):
             with self.assertRaises(SystemExit):
-                rules_intake._process_batch(pipeline, sources)
+                rules_batch._process_batch(pipeline, sources)
         self.assertEqual(original_rows, [dict(pipeline.store.get(CHAT, mid)) for mid in (7132, 7133)])
         self.assertEqual([], pipeline.github.calls)
         saved_id = f'batch:{CHAT}:7134'
@@ -1751,7 +1751,7 @@ class RealDecideIntakeTests(unittest.TestCase):
                          message(7140, 'Lỗi vẫn còn trên menu trang khách', sender_id=2, received_at=now)]
             for source in originals:
                 pipeline.store.enqueue(source)
-            rules_intake._process_batch(pipeline, originals, allow_parent_pull=pull)
+            rules_batch._process_batch(pipeline, originals, allow_parent_pull=pull)
             chat.assert_called_once()
             packet = self.packet(chat.call_args)
             self.assertEqual(ids, [row['message_id'] for row in packet['sources']])
@@ -1823,7 +1823,7 @@ class RealDecideIntakeTests(unittest.TestCase):
         pipeline.rules_pending = RulesPendingStore(pipeline.store)
         self.assertEqual('DONE', pipeline.rules_pending.batch(f'batch:{topic}')[1][0][2])
         self.assertEqual('CLOSED', pipeline.rules_pending.topic_snapshot(topic)['status'])
-        rules_intake._process_batch(pipeline, [source], f'batch:{topic}')
+        rules_batch._process_batch(pipeline, [source], f'batch:{topic}')
         pipeline.github.add_comment.assert_called_once()
         self.sent.assert_called_once()
 
@@ -1890,7 +1890,7 @@ class RealDecideIntakeTests(unittest.TestCase):
             self.assertEqual(outcome['execution']['status'], 'appended')
             self.assertIn('Same inbox', outcome['reasoning_summary'])
             self.assertNotIn('source_excerpt', outcome['recent_ticket_candidates'][0])
-        rules_intake._process_batch(pipeline, [source], f'batch:{CHAT}:3')
+        rules_batch._process_batch(pipeline, [source], f'batch:{CHAT}:3')
         self.assertEqual(chat.call_count, 3)
         self.assertEqual(pipeline.github.add_comment.call_count, 2)
         self.assertEqual(len(uploader.uploads), 2)
@@ -2063,7 +2063,7 @@ class RealDecideIntakeTests(unittest.TestCase):
         pipeline.rules_pending = RulesPendingStore(pipeline.store)
         self.assertEqual(pipeline.rules_pending.batch(batch_id)[1][0][2], 'DONE')
         self.assertEqual(pipeline.rules_pending.topic_snapshot(topic)['status'], 'CLOSED')
-        rules_intake._process_batch(pipeline, [source], batch_id)
+        rules_batch._process_batch(pipeline, [source], batch_id)
         pipeline.github.add_comment.assert_called_once()
         self.assertEqual(chat.call_count, 2)
         self.assertEqual(self.sent.call_count, 2)
@@ -2144,7 +2144,7 @@ class RealDecideIntakeTests(unittest.TestCase):
                                  received_at=anchor - timedelta(minutes=9, seconds=55))]
                 for source in group:
                     pipeline.store.enqueue(source)
-                rules_intake._process_batch(pipeline, group)
+                rules_batch._process_batch(pipeline, group)
                 current = message(4, 'Lỗi hộp thư vẫn tiếp tục', received_at=anchor)
                 self.assertEqual(pipeline.process(current).decision, 'followup')
                 [candidate] = self.packet(chat.call_args)['sources'][0]['batch_context']['decision_context'][
@@ -2180,7 +2180,7 @@ class RealDecideIntakeTests(unittest.TestCase):
                  message(4, 'Có thêm lỗi giảm giá khi áp hai mã', received_at=self.clock())]
         for source in batch:
             pipeline.store.enqueue(source)
-        rules_intake._process_batch(pipeline, batch)
+        rules_batch._process_batch(pipeline, batch)
         self.assertEqual([call.args[0] for call in pipeline.github.add_comment.call_args_list], [42, 43])
         self.assertNotIn('Related to #43', pipeline.github.add_comment.call_args_list[0].args[1])
         context = self.packet(chat.call_args)['sources'][0]['batch_context']['decision_context']
@@ -2283,7 +2283,7 @@ class RealDecideIntakeTests(unittest.TestCase):
                 sources = [message(1, 'co ai xem giup cai nay khong'), message(2, 'POS kẹt giấy')]
                 for source in sources:
                     pipeline.store.enqueue(source)
-                result = rules_intake._process_batch(pipeline, sources)
+                result = rules_batch._process_batch(pipeline, sources)
                 row, = self.rows(pipeline)
                 self.assertEqual((result.reason, row['final_state'], row['decision_rule']),
                                  ('guard_provenance', 'HOLD', 'guard_provenance'))
@@ -2325,7 +2325,7 @@ class RealDecideIntakeTests(unittest.TestCase):
         self.assertEqual(result.reason, 'semantic_status')
         batch_id = f'batch:{CHAT}:1'
         self.assertEqual(pipeline.rules_pending.batch(batch_id)[1][0][2], 'DONE')
-        rules_intake._process_batch(pipeline, [source], batch_id)
+        rules_batch._process_batch(pipeline, [source], batch_id)
         self.sent.assert_called_once()
         self.assertEqual(self.sent.call_args.args[:2], (OPS, None))
         self.assertEqual(pipeline.github.calls, [])
@@ -2337,14 +2337,14 @@ class RealDecideIntakeTests(unittest.TestCase):
         sources = [message(1, 'Trạng thái ticket POS'), message(2, 'Cần biết tiến độ')]
         for source in sources:
             pipeline.store.enqueue(source)
-        result = rules_intake._process_batch(pipeline, sources)
+        result = rules_batch._process_batch(pipeline, sources)
         batch_id = f'batch:{CHAT}:1'
         self.assertEqual(result.reason, 'guard_rules_authority_changed')
         self.assertEqual(pipeline.rules_pending.batch(batch_id)[1][0][2], 'BLOCKED')
         self.assertEqual(pipeline.rules_pending.topic_snapshot(batch_id)['status'], 'ESCALATED')
         row, = self.rows(pipeline)
         self.assertEqual((row['final_state'], row['decision_rule']), ('HOLD', result.reason))
-        rules_intake._process_batch(pipeline, sources, batch_id)
+        rules_batch._process_batch(pipeline, sources, batch_id)
         self.sent.assert_called_once()
         self.assertEqual(self.sent.call_args.args[:2], (OPS, None))
         self.assertEqual(pipeline.github.calls, [])
@@ -2463,7 +2463,7 @@ class RealDecideIntakeTests(unittest.TestCase):
         sources = [message(mid, 'POS không giữ ảnh', has_image=True) for mid in (1, 2)]
         for source in sources:
             pipeline.store.enqueue(source)
-        result = rules_intake._process_batch(pipeline, sources)
+        result = rules_batch._process_batch(pipeline, sources)
         self.assertEqual(result.reason, 'rules_request_too_large')
         row, = self.rows(pipeline)
         self.assertEqual((row['error_class'], row['model_calls']), ('too_large', 0))
@@ -2484,7 +2484,7 @@ class RealDecideIntakeTests(unittest.TestCase):
                            document_name='pos.txt', document_mime='text/plain')]
         for source in sources:
             pipeline.store.enqueue(source)
-        self.assertEqual(rules_intake._process_batch(pipeline, sources).decision, 'chat')
+        self.assertEqual(rules_batch._process_batch(pipeline, sources).decision, 'chat')
         self.assertEqual(chat.call_count, 1)
         for call in chat.call_args_list:
             content = call.args[1][1]['content']

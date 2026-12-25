@@ -266,7 +266,7 @@ class ScenarioPlanTests(unittest.TestCase):
             ctx.inspect_case()
 
     def test_tc27_parked_ready_plan_precedes_repro_result(self):
-        from tg_triage import rules_intake
+        from tg_triage import rules_batch
         from .test_code_repro_mcp_e2e import OPS_CHAT_ID, ReadyProvider
 
         store = fixtures.Store(":memory:")
@@ -284,7 +284,7 @@ class ScenarioPlanTests(unittest.TestCase):
         source = fixtures.message(42, text="POS kẹt giấy, fixture@example.invalid", sender_id=12)
         self.assertTrue(store.start_classifying(source))
         with self._before_route(True) as drafts:
-            self.assertEqual(rules_intake._process_batch(pipeline, [source]).reason, "rules_repro_parked")
+            self.assertEqual(rules_batch._process_batch(pipeline, [source]).reason, "rules_repro_parked")
         github.create_issue.assert_not_called()
         topic, plan = self._one(store.connection)
         self._same_draft(drafts, plan)
@@ -404,7 +404,7 @@ class ScenarioPlanTests(unittest.TestCase):
         self.assertNotIn(contact, _fact("work", "thêm bộ lọc ngày " + contact, ["source"])["text"])
 
     def test_tc28_batch_keeps_objectives_and_image_sources_separate(self):
-        from tg_triage import rules_intake
+        from tg_triage import rules_batch
         from tg_triage.scenario_plans import _ref
 
         store = fixtures.Store(":memory:")
@@ -443,7 +443,7 @@ class ScenarioPlanTests(unittest.TestCase):
                     fixtures.message(61, text="gán lại function này")]
         for message in messages:
             self.assertTrue(store.start_classifying(message))
-        result = rules_intake._process_batch(pipeline, messages)
+        result = rules_batch._process_batch(pipeline, messages)
         plans = [json.loads(row[0]) for row in store.connection.execute("SELECT payload FROM rules_scenario_plans")]
         self.assertEqual(len(plans), 3, result.reason)
         by_intent = {p["intent"]: p for p in plans}

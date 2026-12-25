@@ -84,7 +84,7 @@ def review(provider,snapshot,groups,sources,context,documents,images,view):
     """One critic for the complete proposal set; failed coverage holds the batch."""
     from .thinking import CURRENT
     from .document_reader import request_fits,proof
-    from .rules_intake import _source_evidence_id
+    from .rules_evaluation import _source_evidence_id
     proposals=[dict(group_index=i,message_ids=sorted(ids),task=facts.get('task')) for i,(ids,facts) in enumerate(groups)
                if snapshot.extensions.route(facts.get('intent',{}).get('value'))=='ANALYZE']
     if not proposals:return {}
@@ -161,7 +161,7 @@ def load(connection,plan,fingerprint):
 
 def validate(pipeline,plan,origin=None):
     """Reload all saved evidence without model regeneration; hashes are consistency checks."""
-    from .rules_intake import _source_evidence_id
+    from .rules_evaluation import _source_evidence_id
     from .store import _to_message
     from . import document_reader
     try:
@@ -215,7 +215,7 @@ def metadata_valid(pipeline,plan,origin=None):
 
 
 def source_bindings_valid(connection,receipt):
-    from .rules_intake import _source_evidence_id
+    from .rules_evaluation import _source_evidence_id
     from .store import _to_message
     for bindings in (receipt['sources'],receipt['context']):
         for mid,sha in bindings.items():

@@ -602,7 +602,7 @@ class Pipeline:
         except Exception as error:
             from .attachments import AttachmentAmbiguous
             if isinstance(error,AttachmentAmbiguous):
-                from .rules_intake import attachment_halt_warning
+                from .rules_ops import attachment_halt_warning
                 attachment_halt_warning(self,messages)
                 raise
             from .rules_pending_store import RulesHalt

@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from tg_triage import config as config_module, rules_intake
+from tg_triage import config as config_module, rules_batch, rules_ops, rules_replies
 from tg_triage.__main__ import _load_decision_rules
 from tg_triage.assistant import TurnResult
 from tg_triage.assistant_extractor import AssistantExtractor, batch_fingerprint
@@ -66,9 +66,9 @@ class AssistantRound3Tests(unittest.TestCase):
             for source in sources: pipeline.store.enqueue(source)
             topic = 'batch:' + str(sources[0].chat_id) + ':41'
             attempts = []
-            with patch('tg_triage.rules_intake._send_ops', return_value=True) as notice, patch(
-                    'tg_triage.rules_intake._escalate', wraps=rules_intake._escalate) as escalate:
-                result = rules_intake._process_batch(pipeline, sources)
+            with patch('tg_triage.rules_ops._send_ops', return_value=True) as notice, patch(
+                    'tg_triage.rules_ops._escalate', wraps=rules_ops._escalate) as escalate:
+                result = rules_batch._process_batch(pipeline, sources)
                 self.assertEqual(result.reason, 'rules_reply_partition_conflict')
                 for index in range(5):
                     if index: pipeline.close_due_cases()
@@ -104,9 +104,9 @@ class AssistantRound3Tests(unittest.TestCase):
             pipeline.store.enqueue(source)
             topic = str(source.chat_id) + ':42'
             attempts = []
-            with patch('tg_triage.rules_intake._send_ops', return_value=True) as notice, patch(
-                    'tg_triage.rules_intake._escalate', wraps=rules_intake._escalate) as escalate:
-                rules_intake._process_source_reply(pipeline, source)
+            with patch('tg_triage.rules_ops._send_ops', return_value=True) as notice, patch(
+                    'tg_triage.rules_ops._escalate', wraps=rules_ops._escalate) as escalate:
+                rules_replies._process_source_reply(pipeline, source)
                 for index in range(5):
                     if index:
                         self.clock.advance(120 if index == 1 else 600)

@@ -1,7 +1,7 @@
 import unittest
 import json
 
-from tg_triage.rules_intake import early_decision, evaluate_batch
+from tg_triage.rules_evaluation import early_decision, evaluate_batch
 from tests.helpers import message
 from tests.test_rules_bootstrap import RulesBootstrapTests
 from types import SimpleNamespace
@@ -860,7 +860,7 @@ class RulesIntakeFactsTests(RulesBootstrapTests):
                 pipeline,store,comments=self._lifecycle_confirmation_pipeline()
                 pipeline.bug_live=object()
                 from tg_triage.models import Decision
-                with patch('tg_triage.rules_intake._append_batch_group',
+                with patch('tg_triage.rules_effects._append_batch_group',
                            return_value=Decision('pending_review','rule',case_key='t',reason=reason)):
                     answer,result=self._answer_lifecycle(pipeline)
                 self.assertEqual((result.decision,result.reason),('pending_review',reason))
@@ -872,7 +872,7 @@ class RulesIntakeFactsTests(RulesBootstrapTests):
         from tg_triage.models import Decision
         pipeline,store,comments=self._lifecycle_confirmation_pipeline()
         pipeline.bug_live=object()
-        with patch('tg_triage.rules_intake._append_batch_group',
+        with patch('tg_triage.rules_effects._append_batch_group',
                    return_value=Decision('pending_review','rule',case_key='t',reason='lifecycle_lookup_failed')):
             with self.assertRaises(RulesHalt): self._answer_lifecycle(pipeline)
 
@@ -880,7 +880,7 @@ class RulesIntakeFactsTests(RulesBootstrapTests):
         from tg_triage.models import Decision
         pipeline,store,comments=self._lifecycle_confirmation_pipeline()
         self.assertIsNone(getattr(pipeline,'bug_live',None))
-        with patch('tg_triage.rules_intake._append_batch_group',
+        with patch('tg_triage.rules_effects._append_batch_group',
                    return_value=Decision('pending_review','rule',case_key='t',reason='bug_scope')):
             with self.assertRaises(RulesHalt): self._answer_lifecycle(pipeline)
         self.assertEqual('reserved',store.connection.execute('SELECT status FROM rules_lifecycle_answers').fetchone()[0])
@@ -982,7 +982,7 @@ class RulesIntakeFactsTests(RulesBootstrapTests):
         pipeline=Pipeline(settings,store,SimpleNamespace(),rules_snapshot=snapshot,notice_sender=lambda *a: 123)
         source=message(41,text='lỗi'); store.enqueue(source); topic=f'{source.chat_id}:41'
         pipeline.rules_pending.create(topic,source.chat_id,source.message_id)
-        from tg_triage.rules_intake import _send_ops
+        from tg_triage.rules_ops import _send_ops
         with patch.object(pipeline.rules_pending,'finish_notice',return_value=False):
             with self.assertRaisesRegex(RulesHalt,'notice outcome'): _send_ops(pipeline,source,topic,'question','cần thêm')
         self.assertEqual(store.connection.execute('SELECT status FROM rules_notices').fetchone()[0],'reserved')
@@ -1293,7 +1293,7 @@ class RulesIntakeFactsTests(RulesBootstrapTests):
         self.assertTrue(pending.accept_ops_message(answer,7))
         self.assertEqual(pending.topic_snapshot(topic),expected)
         self.assertTrue(pending.is_bound_ops_reply(answer.chat_id,answer.message_id))
-        from tg_triage.rules_intake import _process_ops_reply
+        from tg_triage.rules_replies import _process_ops_reply
         result=_process_ops_reply(pipeline,answer)
         self.assertEqual(result.reason,'rules_reply_deferred_during_effect')
         self.assertEqual(store.get(answer.chat_id,answer.message_id)['decision'],'pending_review')
@@ -1444,7 +1444,7 @@ class RulesIntakeFactsTests(RulesBootstrapTests):
         github=GitHub(); sent=[]
         pipeline=Pipeline(settings,store,Provider(),github,rules_snapshot=snapshot,notice_sender=lambda *a:sent.append(a) or 900+len(sent))
         pipeline.process(message(42,text='POS kẹt giấy'))
-        with patch('tg_triage.rules_intake._send_ops',return_value=False):
+        with patch('tg_triage.rules_ops._send_ops',return_value=False):
             with self.assertRaises(RulesHalt): pipeline.process(message(43,text='vẫn lỗi',reply_to_id=42))
         self.assertEqual(1,len(github.comments))
         with self.assertRaises(RulesHalt): pipeline.close_due_cases()
@@ -1627,7 +1627,7 @@ class RulesPrefilterTests(RulesBootstrapTests):
 
     def test_batch_of_review_requests_settles_chat_f1_without_model(self):
         import json
-        from tg_triage.rules_intake import _process_batch
+        from tg_triage.rules_batch import _process_batch
         from tg_triage.decision_rules import RulesSnapshot
         from pathlib import Path
         root=Path(__file__).resolve().parents[1]
@@ -1709,7 +1709,7 @@ class RulesPrefilterTests(RulesBootstrapTests):
         self.assertEqual(('READY','R9'),tuple(row)[:2])
 
     def test_reply_or_attachment_is_out_of_prefilter_scope(self):
-        from tg_triage.rules_intake import _local_rule
+        from tg_triage.rules_evaluation import _local_rule
         snapshot=self.snapshot()
         self.assertEqual('F1', _local_rule(snapshot, [message(42,text=self.REVIEW)]))
         self.assertIsNone(_local_rule(snapshot, [message(42,text=self.REVIEW,reply_to_id=7)]))
@@ -1726,7 +1726,7 @@ class RulesPrefilterTests(RulesBootstrapTests):
                 self.assertEqual(('CHAT', 'F7', 'prefilter'), tuple(row))
 
     def test_merge_prefilter_scope_and_tokens(self):
-        from tg_triage.rules_intake import _local_rule
+        from tg_triage.rules_evaluation import _local_rule
         snapshot = self.snapshot()
         for text, extra in (
             ('merge', {'reply_to_id': 7}), ('/task merge', {}),
@@ -1742,7 +1742,7 @@ class RulesPrefilterTests(RulesBootstrapTests):
                 self.assertEqual('F7', _local_rule(snapshot, [message(42, text)]))
 
     def test_batch_all_reviews_skip_model_and_mixed_group_keeps_model(self):
-        from tg_triage.rules_intake import evaluate_batch
+        from tg_triage.rules_evaluation import evaluate_batch
         snapshot=self.snapshot()
         class Provider:
             settings=SimpleNamespace(model='test'); think=False; supports_vision=False
@@ -1783,7 +1783,7 @@ class RulesTeamRequestTests(RulesBootstrapTests):
             'object':{'value':'sidebar','source_ids':intent_ids},'work':{'value':'chỉnh sửa sidebar','source_ids':work_ids}}}]})
 
     def batch(self, sources, raw):
-        from tg_triage.rules_intake import _process_batch
+        from tg_triage.rules_batch import _process_batch
         class Provider:
             settings=SimpleNamespace(model='test'); think=False; supports_vision=False; calls=0
             def _ask(self,body,parse,attempts): Provider.calls+=1; return parse(raw)
@@ -1909,7 +1909,7 @@ class RulesTeamRequestTests(RulesBootstrapTests):
 
     def test_pending_answer_merge_never_applies_team_request(self):
         # Review B1: an answer merged into a NEED_INFO topic keeps the open question's topic.
-        from tg_triage.rules_intake import evaluate_batch
+        from tg_triage.rules_evaluation import evaluate_batch
         class Provider:
             settings=SimpleNamespace(model='test'); think=False; supports_vision=False
             # Model cites only the tagged answer: a fresh topic would be F2, so R10 proves the merge guard.
@@ -1942,7 +1942,7 @@ class RulesTeamRequestTests(RulesBootstrapTests):
                 self.assertEqual(('READY','R10'),tuple(row)[:2])
 
     def test_code_fact_scope(self):
-        from tg_triage.rules_intake import code_facts
+        from tg_triage.rules_evaluation import code_facts
         p=self.PLAIN
         self.assertEqual(frozenset({42}),code_facts([message(41,text='làm sidebar',**p),message(42,text='@devmember02 nhận nha',**p)]).team_mention_ids)
         self.assertEqual(frozenset(),code_facts([message(41,text=self.ASSIGN,**p),message(42,text='tạo ticket',mentions_listener=True)]).team_mention_ids)
@@ -1995,7 +1995,7 @@ class RulesLinkOnlyTests(RulesBootstrapTests):
         self.assertEqual(('READY','R10'),tuple(row)[:2])
 
     def test_scope_excludes_reply_attachment_and_command(self):
-        from tg_triage.rules_intake import _local_rule
+        from tg_triage.rules_evaluation import _local_rule
         snapshot=self.snapshot()
         self.assertEqual('F3',_local_rule(snapshot,[message(42,text=self.LINK)]))
         self.assertIsNone(_local_rule(snapshot,[message(42,text=self.LINK,reply_to_id=7)]))
@@ -2008,7 +2008,7 @@ class RulesLinkOnlyTests(RulesBootstrapTests):
         self.assertIsNone(_local_rule(snapshot,[]))
 
     def test_batch_all_links_skip_model_and_mixed_batch_keeps_model(self):
-        from tg_triage.rules_intake import evaluate_batch
+        from tg_triage.rules_evaluation import evaluate_batch
         snapshot=self.snapshot()
         class Provider:
             settings=SimpleNamespace(model='test'); think=False; supports_vision=False
@@ -2026,7 +2026,7 @@ class RulesLinkOnlyTests(RulesBootstrapTests):
         self.assertEqual({41:('CHAT','F3'),42:('READY','R9')},{m.message_id:(d.state,d.rule) for ms,d in groups for m in ms})
 
     def test_pending_answer_merge_is_never_short_circuited(self):
-        from tg_triage.rules_intake import early_decision
+        from tg_triage.rules_evaluation import early_decision
         self.assertIsNone(early_decision(self.snapshot(),[message(42,text=self.LINK)],prefilter=False))
 
 
@@ -2053,7 +2053,7 @@ class RulesChatOnlyTests(RulesBootstrapTests):
                 self.assertEqual(1,provider.calls)
 
     def test_scope_excludes_reply_forward_attachment_and_command(self):
-        from tg_triage.rules_intake import _local_rule
+        from tg_triage.rules_evaluation import _local_rule
         snapshot=self.snapshot()
         self.assertEqual('F4',_local_rule(snapshot,[message(42,text='ok anh')]))
         self.assertIsNone(_local_rule(snapshot,[message(42,text='ok anh',reply_to_id=7)]))
@@ -2063,7 +2063,7 @@ class RulesChatOnlyTests(RulesBootstrapTests):
         self.assertIsNone(_local_rule(snapshot,[message(42,text='   ')]))
 
     def test_batch_all_small_talk_skips_model_and_mixed_batch_keeps_model(self):
-        from tg_triage.rules_intake import evaluate_batch
+        from tg_triage.rules_evaluation import evaluate_batch
         snapshot=self.snapshot()
         class Provider:
             settings=SimpleNamespace(model='test'); think=False; supports_vision=False
@@ -2081,7 +2081,7 @@ class RulesChatOnlyTests(RulesBootstrapTests):
         self.assertEqual({41:('CHAT','F4'),42:('READY','R9')},{m.message_id:(d.state,d.rule) for ms,d in groups for m in ms})
 
     def test_pending_answer_merge_is_never_short_circuited(self):
-        from tg_triage.rules_intake import early_decision, evaluate_batch
+        from tg_triage.rules_evaluation import early_decision, evaluate_batch
         self.assertIsNone(early_decision(self.snapshot(),[message(42,text='ok anh')],prefilter=False))
         class Provider:
             settings=SimpleNamespace(model='test'); think=False; supports_vision=False; calls=0
@@ -2093,7 +2093,7 @@ class RulesChatOnlyTests(RulesBootstrapTests):
         self.assertEqual([('CHAT','R7')],[(d.state,d.rule) for _,d in groups])
 
     def test_status_question_is_never_small_talk(self):
-        from tg_triage.rules_intake import _local_rule
+        from tg_triage.rules_evaluation import _local_rule
         for text in ('xong rồi à anh?','ok?','rồi à？'):
             with self.subTest(text=text): self.assertIsNone(_local_rule(self.snapshot(),[message(42,text=text)]))
 
@@ -2229,7 +2229,7 @@ class RulesBanterTests(RulesBootstrapTests):
                 self.assertEqual(1, provider.calls)
 
     def test_scope_excludes_reply_forward_attachment_and_command(self):
-        from tg_triage.rules_intake import _local_rule
+        from tg_triage.rules_evaluation import _local_rule
         snapshot = self.snapshot()
         history = self.history()
         def at(text='haha xem live nè', **extra): return message(42, text=text, mentions_listener=False, sender_id=105, **extra)
@@ -2364,7 +2364,7 @@ class RulesReplyChatAndImageSplitTests(RulesBootstrapTests):
                 self.assertEqual(1, provider.calls)
 
     def test_reply_chat_never_applies_to_a_non_reply(self):
-        from tg_triage.rules_intake import _local_rule
+        from tg_triage.rules_evaluation import _local_rule
         snapshot = self.snapshot()
         self.assertEqual('F6', _local_rule(snapshot, [message(42, text=self.REPLY, reply_to_id=10, mentions_listener=False)], (), frozenset({42})))
         self.assertIsNone(_local_rule(snapshot, [message(42, text=self.REPLY, mentions_listener=False)], (), frozenset({42})))
@@ -2376,7 +2376,7 @@ class RulesReplyChatAndImageSplitTests(RulesBootstrapTests):
                 '"observed":{"value":"Connection timed out","source_ids":[41]}}}]}')
 
     def test_ticket_121_shape_splits_the_foreign_image_and_settles_the_reply_as_chat(self):
-        from tg_triage.rules_intake import evaluate_batch
+        from tg_triage.rules_evaluation import evaluate_batch
         class Provider:
             settings = SimpleNamespace(model='test'); think = False; supports_vision = False
             def __init__(self, raw): self.raw = raw; self.calls = 0
@@ -2395,7 +2395,7 @@ class RulesReplyChatAndImageSplitTests(RulesBootstrapTests):
         self.assertNotIn('observed', by_id[42].present)
 
     def test_same_sender_or_reply_link_keeps_the_group(self):
-        from tg_triage.rules_intake import _split_foreign_images
+        from tg_triage.rules_evaluation import _split_foreign_images
         image = message(41, text='', has_image=True, sender_id=201)
         facts = {'observed': {'value': 'timeout', 'source_ids': [41]}}
         text_same = message(42, text='xem giúp em', sender_id=201)
@@ -2405,7 +2405,7 @@ class RulesReplyChatAndImageSplitTests(RulesBootstrapTests):
             self.assertEqual((((41, 42), facts),), groups)
 
     def test_split_drops_only_facts_that_cite_the_image_and_keeps_the_rest(self):
-        from tg_triage.rules_intake import _split_foreign_images
+        from tg_triage.rules_evaluation import _split_foreign_images
         image = message(41, text='', has_image=True, sender_id=201)
         other = message(42, text='nói qua v3', sender_id=202)
         facts = {'intent': {'value': 'task', 'source_ids': [42]}, 'observed': {'value': 'timeout', 'source_ids': [41]},
@@ -2414,7 +2414,7 @@ class RulesReplyChatAndImageSplitTests(RulesBootstrapTests):
         self.assertEqual((((42,), {'intent': facts['intent']}), ((41,), {})), groups)
 
     def test_two_foreign_bare_images_both_split_and_a_task_fact_is_never_split(self):
-        from tg_triage.rules_intake import _split_foreign_images
+        from tg_triage.rules_evaluation import _split_foreign_images
         one = message(41, text='', has_image=True, sender_id=201)
         two = message(42, text='', has_image=True, sender_id=202)
         self.assertEqual((((41,), {}), ((42,), {})), _split_foreign_images((((41, 42), {}),), [one, two]))

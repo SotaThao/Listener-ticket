@@ -163,7 +163,7 @@ def candidate_order(row):
 
 
 def _upcoming_candidates(store, bounds):
-    from .rules_intake import _ready_summary
+    from .rules_effects import _ready_summary
 
     connection = store.connection
     if not creation.table_exists(connection):
@@ -200,7 +200,8 @@ def _get_intent(connection, intent_id):
 
 
 def _exact_creation_sources(store, intent, plan, bounds, *, complete):
-    from .rules_intake import _ops_notice_identity, _source_evidence_id
+    from .rules_ops import _ops_notice_identity
+    from .rules_evaluation import _source_evidence_id
 
     connection = store.connection
     topic = intent['topic_id']
@@ -247,7 +248,7 @@ def _exact_creation_sources(store, intent, plan, bounds, *, complete):
 
 
 def _intent_binding(store, intent, bounds, *, complete=False):
-    from .rules_intake import _ops_notice_identity
+    from .rules_ops import _ops_notice_identity
     from .rules_pending_store import _creation_effect_proof
 
     if intent is None or intent['source_chat_id'] != bounds['chat_id'] or intent['repo'].casefold() != bounds['repo'].casefold():

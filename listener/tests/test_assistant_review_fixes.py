@@ -15,7 +15,7 @@ from tg_triage.assistant_extractor import AssistantExtractor, batch_fingerprint,
 from tg_triage.config import AssistantConfig, ConfigError, load_config
 from tg_triage.pipeline import Pipeline
 from tg_triage.router_transport import RouterError
-from tg_triage.rules_intake import _evaluate_batch, evaluate_batch
+from tg_triage.rules_evaluation import _evaluate_batch, evaluate_batch
 from tg_triage.store import Store
 from tg_triage.thinking import decision_turn
 from tests.helpers import write_test_config
@@ -53,7 +53,7 @@ class AssistantReviewFixTests(unittest.TestCase):
                 pipeline, runtime = self.pipeline('live', chat)
                 fallback = Mock(side_effect=AssertionError('images must not reach DeepSeek'))
                 with patch.object(runtime, '_deepseek', return_value=fallback), patch(
-                        'tg_triage.rules_intake._escalate', side_effect=AssertionError('infra escalation')):
+                        'tg_triage.rules_ops._escalate', side_effect=AssertionError('infra escalation')):
                     result = pipeline.process(source)
                     self.assertEqual(result.reason, 'rules_hold')
                     for delay in (20, 120, 600):
@@ -74,7 +74,7 @@ class AssistantReviewFixTests(unittest.TestCase):
         pipeline, runtime = self.pipeline('shadow', Mock(side_effect=ConnectionError()))
         fallback = Mock(side_effect=AssertionError('image fallback'))
         with patch.object(runtime, '_deepseek', return_value=fallback), patch(
-                'tg_triage.rules_intake._escalate', side_effect=AssertionError('infra escalation')):
+                'tg_triage.rules_ops._escalate', side_effect=AssertionError('infra escalation')):
             pipeline.process(source)
             runtime.drain(); runtime._worker.join(timeout=5)
             self.assertFalse(runtime._worker.is_alive())

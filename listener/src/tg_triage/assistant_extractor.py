@@ -1427,7 +1427,7 @@ class AssistantExtractor:
             self._turn_lock.release()
 
     def _evaluate_proposal(self, job, result, decision_kwargs):
-        from .rules_intake import _evaluate_batch
+        from .rules_evaluation import _evaluate_batch
 
         groups = job['parse'](json.dumps(result.proposal)) if result.proposal else None
         outcomes = None

@@ -14,7 +14,7 @@ from tg_triage.decision_rules import RulesSnapshot
 from tg_triage.pipeline import Pipeline
 from tg_triage.store import Store
 from tg_triage.thinking import CURRENT, Turn
-from tg_triage.rules_intake import evaluate_batch
+from tg_triage.rules_evaluation import evaluate_batch
 from tg_triage import rules_analysis
 from tests.helpers import config,message,FakeHTTP,FakeGitHub,PNG
 from tests import test_rules_extensions as fixtures
@@ -271,7 +271,7 @@ class RulesAnalysisTests(unittest.TestCase):
         from tg_triage.rules_pending_store import RulesPendingStore
         from tg_triage.rules_intake import sweep
         p,http,sent=self.pipeline([generated(),verdict()])
-        with patch('tg_triage.rules_intake._read_only_result',side_effect=RuntimeError('checkpoint crash')):
+        with patch('tg_triage.rules_ops._read_only_result',side_effect=RuntimeError('checkpoint crash')):
             with self.assertRaises(RuntimeError):p.process(message(42,text=TEXT))
         self.assertEqual([],sent);self.assertEqual(2,len(http.calls))
         p.rules_pending=RulesPendingStore(self.store)
@@ -284,7 +284,7 @@ class RulesAnalysisTests(unittest.TestCase):
         from tg_triage.rules_intake import sweep
         from tg_triage.rules_pending_store import RulesPendingStore
         p,http,sent=self.pipeline([generated(),verdict()])
-        with patch('tg_triage.rules_intake._read_only_result',side_effect=RuntimeError('before send')):
+        with patch('tg_triage.rules_ops._read_only_result',side_effect=RuntimeError('before send')):
             with self.assertRaises(RuntimeError):p.process(message(42,text=TEXT))
         p.rules_pending=RulesPendingStore(self.store)
         row=self.store.connection.execute('SELECT batch_id,ordinal,plan FROM rules_batch_groups').fetchone();plan=json.loads(row[2])
@@ -334,7 +334,7 @@ class RulesAnalysisTests(unittest.TestCase):
         pixels={42:(PNG,'proof.png')};downloader=FakeDownloader(pixels)
         p,http,sent=self.pipeline([generated(),verdict(mode='pixels',quote='')],downloader=downloader)
         source=message(42,text=TEXT,reply_to_id=10,has_image=True)
-        with patch('tg_triage.rules_intake._read_only_result',side_effect=RuntimeError('before send')):
+        with patch('tg_triage.rules_ops._read_only_result',side_effect=RuntimeError('before send')):
             with self.assertRaises(RuntimeError):p.process(source)
         p.rules_pending=RulesPendingStore(self.store)
         p.attachments.downloader=FakeDownloader({42:(PNG+b'changed','proof.png')})
@@ -463,7 +463,7 @@ class RulesAnalysisTests(unittest.TestCase):
 
 
     def test_actual_multi_group_receipt_copy_cannot_authorize_other_partition(self):
-        from tg_triage.rules_intake import _process_batch
+        from tg_triage.rules_batch import _process_batch
         sources=[message(42,text=TEXT),message(43,text=TEXT)]
         p,http,sent=self.pipeline([generated((42,43)),verdict((42,43))])
         for source in sources:self.store.enqueue(source)
@@ -483,7 +483,7 @@ class RulesAnalysisTests(unittest.TestCase):
         from tg_triage.rules_intake import sweep
         previous=self.store;path=self.directory/'analysis-restart.sqlite3';self.store=Store(path)
         p,http,sent=self.pipeline([generated(),verdict()])
-        with patch('tg_triage.rules_intake._read_only_result',side_effect=RuntimeError('pre-notice crash')):
+        with patch('tg_triage.rules_ops._read_only_result',side_effect=RuntimeError('pre-notice crash')):
             with self.assertRaises(RuntimeError):p.process(message(42,text=TEXT))
         self.store.close();check_before_recovery(path)
         self.store=Store(path);self.addCleanup(self.store.close)
@@ -525,7 +525,7 @@ class RulesAnalysisTests(unittest.TestCase):
         return p,http,sent,sources,downloader,doc
 
     def test_grouped_text_image_document_multi_sender_uses_one_canonical_anchor(self):
-        from tg_triage.rules_intake import _process_batch
+        from tg_triage.rules_batch import _process_batch
         p,http,sent,sources,_,doc=self.mixed_fixture(reverse=True)
         def send(chat,mid,body):
             self.assertFalse(self.store.connection.in_transaction)
@@ -547,7 +547,8 @@ class RulesAnalysisTests(unittest.TestCase):
         self.assertEqual([base64.b64encode(PNG).decode()],first['images'])
 
     def test_grouped_unknown_send_keeps_every_member_pending_and_cannot_reclassify_sibling(self):
-        from tg_triage.rules_intake import _process_batch,sweep
+        from tg_triage.rules_batch import _process_batch
+        from tg_triage.rules_intake import sweep
         from tg_triage.rules_pending_store import RulesHalt,_recoverable_batch_groups
         p,http,sent,sources,_,_=self.mixed_fixture()
         attempts=[];p.notice_sender=lambda *args:attempts.append(args) or None
@@ -559,7 +560,8 @@ class RulesAnalysisTests(unittest.TestCase):
         self.assertEqual([],p.github.calls)
 
     def test_grouped_second_member_persistence_failure_rolls_back_completion_and_sent_checkpoint(self):
-        from tg_triage.rules_intake import _process_batch,sweep
+        from tg_triage.rules_batch import _process_batch
+        from tg_triage.rules_intake import sweep
         from tg_triage.rules_pending_store import RulesHalt,_recoverable_batch_groups,RulesPendingStore
         p,http,sent,sources,_,_=self.mixed_fixture()
         with self.store.connection:
@@ -579,7 +581,8 @@ class RulesAnalysisTests(unittest.TestCase):
         self.assertEqual(1,len(sent));self.assertEqual(2,len(http.calls))
 
     def test_grouped_sent_before_batch_checkpoint_recovers_all_members_without_send(self):
-        from tg_triage.rules_intake import _process_batch,sweep
+        from tg_triage.rules_batch import _process_batch
+        from tg_triage.rules_intake import sweep
         from tg_triage.rules_pending_store import RulesPendingStore
         p,http,sent,sources,_,_=self.mixed_fixture(reverse=True)
         transition=p.rules_pending.transition_group
@@ -595,7 +598,8 @@ class RulesAnalysisTests(unittest.TestCase):
         self.assertEqual(1,len(sent));self.assertEqual(2,len(http.calls))
 
     def test_grouped_exact_sent_receipt_can_settle_pending_members_without_resend(self):
-        from tg_triage.rules_intake import _process_batch,sweep
+        from tg_triage.rules_batch import _process_batch
+        from tg_triage.rules_intake import sweep
         from tg_triage.rules_pending_store import RulesPendingStore
         p,http,sent,sources,_,_=self.mixed_fixture()
         transition=p.rules_pending.transition_group
@@ -611,7 +615,8 @@ class RulesAnalysisTests(unittest.TestCase):
         self.assertEqual(1,len(sent));self.assertEqual(2,len(http.calls))
 
     def test_grouped_source_pixel_document_or_member_receipt_change_holds_on_resume(self):
-        from tg_triage.rules_intake import _process_batch,sweep
+        from tg_triage.rules_batch import _process_batch
+        from tg_triage.rules_intake import sweep
         from tg_triage.rules_pending_store import RulesPendingStore
         from tests.helpers import FakeDownloader
         previous=self.store
@@ -619,7 +624,7 @@ class RulesAnalysisTests(unittest.TestCase):
             with self.subTest(change=change):
                 self.store=Store(':memory:');self.addCleanup(self.store.close)
                 p,http,sent,sources,downloader,doc=self.mixed_fixture(reverse=True)
-                with patch('tg_triage.rules_intake._read_only_result',side_effect=RuntimeError('pre-notice crash')):
+                with patch('tg_triage.rules_ops._read_only_result',side_effect=RuntimeError('pre-notice crash')):
                     with self.assertRaises(RuntimeError):_process_batch(p,sources)
                 p.rules_pending=RulesPendingStore(self.store)
                 if change=='source':
@@ -634,11 +639,12 @@ class RulesAnalysisTests(unittest.TestCase):
         self.store=previous
 
     def test_grouped_analysis_sqlite_restart_reuses_receipt_without_model_or_send_duplication(self):
-        from tg_triage.rules_intake import _process_batch,sweep
+        from tg_triage.rules_batch import _process_batch
+        from tg_triage.rules_intake import sweep
         from tg_triage.rules_pending_store import check_before_recovery
         previous=self.store;path=self.directory/'mixed-restart.sqlite3';self.store=Store(path)
         p,http,sent,sources,downloader,_=self.mixed_fixture(reverse=True)
-        with patch('tg_triage.rules_intake._read_only_result',side_effect=RuntimeError('pre-notice crash')):
+        with patch('tg_triage.rules_ops._read_only_result',side_effect=RuntimeError('pre-notice crash')):
             with self.assertRaises(RuntimeError):_process_batch(p,sources)
         self.store.close();check_before_recovery(path)
         self.store=Store(path);self.addCleanup(self.store.close)
@@ -656,14 +662,15 @@ class RulesAnalysisTests(unittest.TestCase):
 
 
     def test_literal_new_task_cannot_downgrade_by_stripping_both_host_fields(self):
-        from tg_triage.rules_intake import sweep,_task_grounded
+        from tg_triage.rules_intake import sweep
+        from tg_triage.rules_evaluation import _task_grounded
         from tg_triage.rules_pending_store import RulesPendingStore
         task=dict(title='Kiểm tra lỗi',work='Phân tích yêu cầu',acceptance=['Nêu vấn đề'])
         text='. '.join([task['title'],task['work'],*task['acceptance']])
         source=message(42,text=text)
         self.assertTrue(_task_grounded(task,[source]))
         p,http,sent=self.pipeline([generated(task=task),verdict(quote=text)])
-        with patch('tg_triage.rules_intake._read_only_result',side_effect=RuntimeError('before send')):
+        with patch('tg_triage.rules_ops._read_only_result',side_effect=RuntimeError('before send')):
             with self.assertRaises(RuntimeError):p.process(source)
         p.rules_pending=RulesPendingStore(self.store)
         plan=json.loads(self.store.connection.execute('SELECT plan FROM rules_batch_groups').fetchone()[0])

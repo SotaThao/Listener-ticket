@@ -453,7 +453,7 @@ def clarification_hint(groups, batch):
 
 def grounded_bug(groups, batch, hint, snapshot):
     """Require adjacent verbatim spans from the original report, then run its actual readiness rules."""
-    from .rules_intake import code_facts
+    from .rules_evaluation import code_facts
 
     if len(groups) != 1:
         return False

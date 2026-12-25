@@ -108,7 +108,7 @@ class CreationCompactionTests(TestCase):
         self.assertEqual(issue.title, "[bug] @\u200badmin #\u200b123: lỗi")
 
     def test_create_single_hands_the_issue_renderer_plain_facts(self):
-        from tg_triage import rules_intake
+        from tg_triage import rules_effects, rules_ops
         from tg_triage.models import Decision as Outcome
         source = message(42)
         decision = Decision("READY", "bug", "I2", "R9", present={
@@ -119,8 +119,8 @@ class CreationCompactionTests(TestCase):
         pipeline = Mock()
         pipeline.store.autonomy_case.return_value = ("case", "group", [source])
         pipeline._run.side_effect = lambda plan, case: plans.append(plan) or Outcome("pending_review", "rule")
-        with patch.object(rules_intake, "_send_ops"):
-            rules_intake._create_single(pipeline, source, "topic", decision)
+        with patch.object(rules_ops, "_send_ops"):
+            rules_effects._create_single(pipeline, source, "topic", decision)
         [plan] = plans
         self.assertEqual(plan.classification.summary, "POS > Thẻ quà tặng: kẹt giấy")
         self.assertEqual(plan.details["actual"], "kẹt giấy")

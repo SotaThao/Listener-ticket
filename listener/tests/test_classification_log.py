@@ -17,7 +17,9 @@ from tg_triage.config import AssistantConfig, ConfigError
 from tg_triage.decision_rules import RulesSnapshot
 from tg_triage.legacy_preflight import REGISTRY, inspect
 from tg_triage.pipeline import Pipeline
-from tg_triage.rules_intake import evaluate_batch, _process_batch, sweep
+from tg_triage.rules_evaluation import evaluate_batch
+from tg_triage.rules_batch import _process_batch
+from tg_triage.rules_intake import sweep
 from tg_triage.rules_pending_store import RulesPendingStore, check_before_recovery
 from tg_triage.store import Store
 from tg_triage.thinking import CURRENT, Turn
@@ -367,7 +369,7 @@ class ClassificationLogTests(fallback.ProviderBase):
             self.assertEqual(self.evaluate(object(), [message(42, '/question sao?')]), expected)
         self.assertEqual(self.store.model_usage_since(0), before_usage)
         log.init_store(real)
-        with self.turn(), patch('tg_triage.rules_intake._evaluate_batch', side_effect=RuntimeError('body')):
+        with self.turn(), patch('tg_triage.rules_evaluation._evaluate_batch', side_effect=RuntimeError('body')):
             with self.assertRaisesRegex(RuntimeError, 'body'):
                 evaluate_batch(self.snapshot, object(), [message(42)])
         # A failing classification INSERT must not affect real provider accounting.
@@ -391,7 +393,7 @@ class ClassificationLogTests(fallback.ProviderBase):
                 self.assertTrue(store.connection.in_transaction)
                 statements = []
                 store.connection.set_trace_callback(statements.append)
-                with self.turn(store), patch('tg_triage.rules_intake._evaluate_batch', return_value=expected):
+                with self.turn(store), patch('tg_triage.rules_evaluation._evaluate_batch', return_value=expected):
                     actual = evaluate_batch(self.snapshot, object(), [message(42, '/question sao?')])
                 self.assertIs(actual, expected)
                 self.assertEqual(self.runs(store), [])
@@ -454,7 +456,7 @@ class ClassificationLogTests(fallback.ProviderBase):
         self.store.enqueue(message(42))
         self.store.connection.execute("UPDATE messages SET sender_name='PRIVATE-caller'")
         failure = RuntimeError('PRIVATE-body-error')
-        with self.turn(), patch('tg_triage.rules_intake._evaluate_batch', side_effect=failure):
+        with self.turn(), patch('tg_triage.rules_evaluation._evaluate_batch', side_effect=failure):
             with self.assertRaises(RuntimeError) as raised:
                 evaluate_batch(self.snapshot, object(), [message(42)])
         self.assertIs(raised.exception, failure)
