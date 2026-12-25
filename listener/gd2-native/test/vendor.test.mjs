@@ -1,6 +1,7 @@
 // The Agent CLIs beside Codex. The events are the ones the real CLIs wrote on the server against a local API.
 import assert from 'node:assert/strict'
 import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { connect, createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { after, describe, test } from 'node:test'
@@ -10,6 +11,7 @@ import { sweepOnce } from '../gd2-runner.mjs'
 import { holdsSecret, options } from '../microbig-gd2.mjs'
 import { processJob } from '../microbig-gd3.mjs'
 import { reader, runAgent } from '../vendor-agent.mjs'
+import { answer, failure, serve } from '../vendor-chat.mjs'
 import { agent, fakes, fixture, job, place } from './support.mjs'
 
 const vendors = process.env.MICROBIG_VENDORS = mkdtempSync(join(tmpdir(), 'vendors-'))
@@ -154,6 +156,61 @@ using('what went wrong is said in the words of the vendor', async f => {
     ['rate_limited', undefined, true, 'cho-lau'])
   assert.ok(Date.now() - start < 15000, 'a CLI that would only wait is stopped')
   assert.deepEqual(await run('trang', `${line(call('t', 'Bash', { command: 'curl' }))}; ${line(back('t', 'HTTP 429 quota exceeded', true))}; exit 1`), ['trang_exit_1', 'trang_exit_1', false, 'trang'], 'a page may print the same words')
+})
+
+// One answer for GĐ1, see vendor-chat.mjs. The words of a person must not reach a tool, and nothing of them may stay.
+const ask = (f, more) => answer({ model: 'noi:m', effort: 'low', prompt: 'Phân loại "tin" {này}', ...more }, { data: f.root, sandbox: sandbox(f), signal: new AbortController().signal })
+const picture = `data:image/png;base64,${Buffer.from('ảnh').toString('base64')}`
+
+using('GĐ1 gets one whole answer, the pictures go the way the vendor takes them', async f => {
+  const long = 'x'.repeat(9000), said = [line(claude('assistant', { type: 'thinking', thinking: 'Nghĩ' })), line(claude('assistant', { type: 'text', text: long })), line({ type: 'result', usage: { input_tokens: 7, output_tokens: 3 } })].join('; ')
+  const args = () => readFileSync(join(f.root, 'args'), 'utf8').split('\0').slice(0, -1)
+  const chat = (pictures, more) => ({ command: ['{program}/cli', 'chat', '{model}', '{effort}'], stdin: { hỏi: '{prompt}' }, ...(pictures && { pictures }), ...more })
+  const script = `cat > '${f.root}/in.txt'; for a; do case "$a" in *.png) cat "$a" > '${f.root}/seen.txt';; esac; done; ${said}`
+  load('noi', script, { chat: chat('files', { files: { '.noi.json': '{}' } }) })
+  const out = await ask(f, { images: [picture] })
+  assert.deepEqual([out.text, out.thinking, out.usage.tokens_in, out.usage.tokens_out], [long, 'Nghĩ', 7, 3], 'not the shortened words of the Admin page')
+  assert.deepEqual([args().slice(0, 8).join(' '), args()[8]], [`--vendor noi --put .noi.json {} -- ${join(vendors, 'noi', 'program/cli')} chat`, 'm'])
+  assert.match(args().slice(-2).join(' '), /^--file .+\/work\/chat-\w+\/picture-1\.png$/)
+  assert.equal(readFileSync(join(f.root, 'seen.txt'), 'utf8'), 'ảnh')
+  assert.deepEqual(JSON.parse(readFileSync(join(f.root, 'in.txt'), 'utf8')), { hỏi: 'Phân loại "tin" {này}' })
+  load('noi', script, { chat: chat('read') })
+  await ask(f, { images: [picture, picture] })
+  assert.match(JSON.parse(readFileSync(join(f.root, 'in.txt'), 'utf8')).hỏi, /read_file[^\n]*\n\S+picture-1\.png\n\S+picture-2\.png$/)
+  load('noi', script, { chat: chat('blocks', { stdin: { message: { content: [{ type: 'text', text: '{prompt}' }] } } }) })
+  await ask(f, { images: [picture] })
+  assert.deepEqual(JSON.parse(readFileSync(join(f.root, 'in.txt'), 'utf8')).message.content.map(part => [part.type, part.source?.media_type]), [['image', 'image/png'], ['text', undefined]])
+  assert.deepEqual(readdirSync(join(f.root, 'work')), [], 'no folder is left')
+})
+
+using('GĐ1 is told what it can act on, and a client that leaves stops the vendor', async f => {
+  const reason = async (script, more, asked) => {
+    if (script !== null) load('noi', script, { chat: { command: ['{program}/cli'] }, ...more })
+    return ask(f, asked).then(() => null, error => failure(error).error)
+  }
+  assert.equal(await reason(line({ type: 'result', is_error: true, result: "You've hit your weekly limit" })), 'rate_limited')
+  assert.equal(await reason(line({ type: 'result', is_error: true, result: 'Invalid API key' })), 'auth')
+  assert.equal(await reason('exit 3'), 'transient')
+  assert.equal(await reason(line({ type: 'result' })), 'transient', 'no words at all')
+  for (const asked of [{ model: 'noi:khac' }, { effort: 'high' }, { images: ['https://x.test/a.png'] }, { images: ['data:text/html;base64,AAAA'] }]) assert.equal(await reason('exit 0', {}, asked), 'unsupported')
+  assert.equal(await reason('exit 0', { chat: undefined }), 'unsupported', 'a CLI without a way to answer without tools is not used')
+  load('noi', `echo $$ > '${f.root}/pid'; exec sleep 30`, { chat: { command: ['{program}/cli'] } })
+  const door = createServer({ allowHalfOpen: true }, socket => serve(socket, { data: f.root, sandbox: sandbox(f) })), path = join(f.root, 'chat.sock')
+  await new Promise(done => door.listen(path, done))
+  try {
+    const client = connect(path)
+    client.write(JSON.stringify({ model: 'noi:m', effort: 'low', prompt: 'x', seconds: 30 }) + '\n')
+    const until = async check => { for (let i = 0; i < 200; i++) { if (check()) return true; await new Promise(r => setTimeout(r, 25)) } return false }
+    assert.ok(await until(() => existsSync(join(f.root, 'pid')) && readFileSync(join(f.root, 'pid'), 'utf8').trim()), 'started')
+    const pid = Number(readFileSync(join(f.root, 'pid'), 'utf8')), alive = () => { try { process.kill(pid, 0); return true } catch { return false } }
+    client.destroy()
+    assert.ok(await until(() => !alive() && !readdirSync(join(f.root, 'work')).length), 'stopped and cleaned')
+    const other = connect(path), words = []
+    other.on('data', part => words.push(part))
+    other.write('không phải JSON\n')
+    await new Promise(done => other.on('close', done))
+    assert.deepEqual(JSON.parse(Buffer.concat(words)), { error: 'transient' })
+  } finally { door.close() }
 })
 
 const PLAN = { status: 'ready', summary: 's', findings: [], proposed: [], checks: [], questions: [] }

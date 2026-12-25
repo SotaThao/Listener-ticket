@@ -6,7 +6,7 @@ Description=Telegram Triage: one answer of a connected vendor
 ListenStream=/run/tg-vendor-chat/chat.sock
 Accept=yes
 SocketUser=root
-# Only tg-triage.service has this group, see tg-triage-codex-app.socket. tg-triage-secretd.service tries a model as root.
+# tg-triage.service gets this group from tg-triage.service.d/codex-app.conf. tg-triage-secretd.service tries a model as root.
 SocketGroup=tgcodex
 SocketMode=0660
 # One turn of the bot, and the three questions of a check in Admin.
