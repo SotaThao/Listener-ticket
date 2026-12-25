@@ -1,0 +1,19 @@
+[Unit]
+Description=Microbig vendors: hand on the bot's new DeepSeek key
+
+[Service]
+# Leave User= unset: the key is read as root and written as tglistener, see `bot-key` in add-vendor.sh.
+Type=oneshot
+ExecStart=/opt/agentfleet/gd2/microbig/add-vendor.sh bot-key
+# A connection that is being made holds the lock. It ends within minutes.
+TimeoutStartSec=30min
+LimitCORE=0
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+ReadWritePaths=/data/agent-vendors
+InaccessiblePaths=-/var/lib/microbig-delivery -/run/tg-triage-secretd -/var/lib/tg-triage-secretd -/var/lib/tg-triage-codex -/var/lib/agentfleet/tg/gateway.session

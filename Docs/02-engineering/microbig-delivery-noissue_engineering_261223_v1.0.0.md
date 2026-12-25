@@ -16,7 +16,7 @@ owner: AlexChu
 - **File Naming Convention**: `microbig-delivery-noissue_<type>_<yymmdd>_v<major>.<month>.<day>.md`
 - **Created Date**: 2026-12-23 17:43
 - **Last Updated**: 2026-12-25 10:25 (giờ Việt Nam)
-- **Current Version**: v1.0.24
+- **Current Version**: v1.0.25
 - **Author**: Claude Code (executor, harness AlexChu)
 - **Status**: Owner AlexChu duyệt bộ P0, TG-35, khung câu và mặc định giữ đối soát lúc 18:11 ngày 23/12/2026 (giờ Việt Nam). Mã đã viết theo tài liệu, chờ kiểm độc lập P6.3; đã cài trên máy chủ ngày 24/12/2026, cổng ghi GitHub mở từ 24/12/2026 12:57, cổng merge đóng
 - **Mã nền**: `0a379aa3349ae90808e45d4f8d35c3171759a012`
@@ -734,7 +734,8 @@ Root cũng chạy được script trong terminal:
 |---|---|
 | `add-vendor.sh TÊN` | Như Admin, với vendor có mô tả trong `vendors/` hoặc nhà cung cấp có trong `providers.json` |
 | `add-vendor.sh TÊN MÔ_TẢ.json [THƯ_MỤC]` | CLI bất kỳ, từ mô tả tự viết; thêm thư mục khi chương trình không tải về được. Sau đó vendor có hàng riêng trên Admin |
-| `add-vendor.sh remove TÊN` | Gỡ; từ chối khi Agent Microbig hoặc phần dự phòng của GĐ1 còn chọn model của vendor đó |
+| `add-vendor.sh bot-key` | Chép khóa DeepSeek mới của bot sang kết nối DeepSeek, chỉ khi kết nối đó dùng khóa của bot. `microbig-bot-key.path` tự gọi khi khóa đổi |
+| `add-vendor.sh remove TÊN` | Gỡ; từ chối khi Agent Microbig, phần dự phòng của GĐ1, GĐ2 Nexora hoặc Code Repro còn chọn model của vendor đó |
 
 Mã thoát 10 nghĩa là dòng cuối dành cho người dùng, Admin hiện nguyên dòng đó.
 
@@ -762,20 +763,32 @@ Ví dụ một địa chỉ chuẩn OpenAI không có trong danh sách, chạy q
 }
 ```
 
-Tên model gồm chữ, số và `. _ - : / @ ~`, tối đa 90 ký tự. Nên giới hạn số lần CLI tự thử lại: Qwen Code để mặc định thì sau 9 phút vẫn chưa báo hết hạn mức. Hệ thống không tự chuyển vendor; đề xuất đã lập giữ model của nó. GĐ2 của Nexora chạy bản riêng, không dùng vendor.
+Tên model gồm chữ, số và `. _ - : / @ ~`, tối đa 90 ký tự. Nên giới hạn số lần CLI tự thử lại: Qwen Code để mặc định thì sau 9 phút vẫn chưa báo hết hạn mức. Hệ thống không tự chuyển vendor; đề xuất đã lập giữ model của nó. GĐ2 của Nexora chạy bản riêng, xem bên dưới.
 
-**Trả lời thay Codex cho GĐ1.** Khi App Server hết hạn mức, bot gọi vendor Owner đã chọn ở thẻ **Dự phòng khi App Server hết hạn mức** qua `/run/tg-vendor-chat/chat.sock`. systemd mở một tiến trình `vendor-chat.mjs` cho mỗi câu hỏi (`tg-vendor-chat.socket`, `tg-vendor-chat@.service`) dưới tài khoản dịch vụ của vòng Agent, không đọc được dữ liệu của bot. Chỉ bot và `tg-triage-secretd` mở được socket.
+**DeepSeek bằng khóa của bot.** Hàng DeepSeek trên Admin có thêm cách `bot` khi `/etc/tg-triage/secrets/model-key.json` có `scope` bắt đầu bằng `deepseek|https://api.deepseek.com`. Admin không đọc khóa: `add-vendor.sh` chạy bằng root, nhận câu trả lời `bot`, chép khóa vào `login/env` và đặt dấu `login/bot`. Kết nối bằng khóa khác thì dấu này mất và `bot-key` không đụng tới. Danh mục công khai hiện cho `deepseek-flash`; model chỉ đọc chữ không được liệt kê.
+
+**Vendor cho GĐ1.** Khi model chính là vendor, hoặc khi model chính hết hạn mức và Owner đã chọn vendor ở mục **Khi model chính hết hạn mức**, bot gọi vendor đó qua `/run/tg-vendor-chat/chat.sock`. systemd mở một tiến trình `vendor-chat.mjs` cho mỗi câu hỏi (`tg-vendor-chat.socket`, `tg-vendor-chat@.service`) dưới tài khoản dịch vụ của vòng Agent, không đọc được dữ liệu của bot. Chỉ bot và `tg-triage-secretd` mở được socket.
 
 | Phía | Việc |
 |---|---|
 | `vendor_chat.py` (GĐ1) | Đứng vào chỗ kết nối App Server trong `bind_decide_chat`, nên lời dẫn, vòng công cụ của Listener, giới hạn và bộ kiểm giữ nguyên. CLI không bị ép theo schema, nên schema đi kèm câu hỏi và Listener kiểm kết quả |
 | `vendor-chat.mjs` | Nhận một dòng JSON (`model`, `effort`, `prompt`, `images`, `seconds`), gọi CLI trong hộp cát theo `chat`, trả một dòng `text`, `thinking`, `usage` hoặc `error` (`rate_limited`, `auth`, `unsupported`, `transient`). Bên gọi rời đi thì CLI dừng. Thư mục tạm bị xóa sau mỗi câu |
 
-Mỗi model vendor có bộ ngắt mạch riêng và không tính vào hạn mức chung với Code Repro. Một câu tối đa 120 giây, một lượt tối đa 180 giây. Lựa chọn nằm ở `assistant-limits`: `connection` là `vendor`, `model` dạng `vendor:model`, `effort` bắt buộc. Tệp này chỉ GĐ1 đọc. Model chính của Assistant nằm ở `assistant-models`, tệp mà GĐ2 của Nexora cũng đọc, nên thẻ đó chưa nhận vendor.
+Mỗi model vendor có bộ ngắt mạch riêng và không tính vào hạn mức chung với Code Repro. Một câu tối đa 120 giây, một lượt tối đa 180 giây. Lựa chọn nằm ở `assistant-limits`: `connection` là `vendor`, `model` dạng `vendor:model`, `effort` bắt buộc. `app_server` cũng được nhận, và chỉ được gọi khi model chính là vendor. Tệp này chỉ GĐ1 đọc. Model chính nằm ở `assistant-models.primary`, có hiệu lực sau khi thử và ghi nhật ký như model Codex (`ANSWERS_CHAT`). Khi model chính là vendor, GĐ1 không giữ chỗ trên hạn mức Codex; hạn mức của vendor đó nghỉ riêng trong `_vendor_quotas`.
+
+**Vendor cho Code Repro.** `codex-model` nhận `vendor:model mức` ở cả hai bên dấu `|`. `repro_app_server.py` chỉ mở kết nối của model nào khi cần tới nó (`_ByModel`): Codex qua App Server, vendor qua `vendor_chat.connect`. Model chính báo `rate_limited` hoặc `auth`, hay vendor báo thêm `invalid_endpoint` hoặc `unsupported`, thì ca chuyển sang model dự phòng. Mỗi lượt của vendor tối đa 120 giây, mỗi ca 300 giây. `vendor_quota(model)` cho từng model nghỉ 15 phút sau các lỗi đó. `RouteReader.next_taker` cho biết ai sẽ nhận ca kế tiếp, nên hàng đợi chỉ chờ khi không ai nhận được. `model_usage` ghi tên vendor.
+
+**Vendor cho GĐ2 Nexora.** `assistant-models` nhận `connection: vendor` ở cả hai ô. `gd2-runner.mjs` chạy ô `primary`, lỗi thì chạy ô `fallback`; hai ô trùng model hoặc ô đầu đã là Flash thì không chạy lại. Worker Python cũ (`gd2_cases.py`) từ chối model chính của vendor. Với vendor, runner gọi `runAgent` trong `microbig-sandbox.sh` với hai tùy chọn mới: `--pass TỆP ĐƯỜNG_DẪN` chép phiên đăng nhập QA vào thư mục riêng trong hộp cát qua bộ mô tả tệp, không qua tham số tiến trình; `--see ĐƯỜNG_DẪN` cho đọc mã nguồn, CodeGraph và skill. `GD2_VENDOR_SEES` và `GD2_VENDOR_SANDBOX` đổi được hai mặc định này. Trước khi đăng, `RESULT.md` có khóa hoặc token thì bị từ chối.
+
+`vendor_tool_probe` thử vendor ở cả hai ô: một lượt gọi công cụ và một kết luận, qua đúng `chat.sock`. Lượt thử không mở trình duyệt.
+
+**Cài cho Nexora.** `agentfleet_deploy.py` không cài `/opt/agentfleet/gd2/native`. Chép `AGENT.md`, `gd2-runner.mjs`, `codex-agent.mjs`, `flash-agent.mjs`, `mcp-client.mjs`, `publish.mjs`, `vendor-agent.mjs` (0644) và `microbig-sandbox.sh` (0755), giữ bản cũ, rồi khởi động lại `tg-gd2-native.service`. `/opt/agentfleet/gd2/microbig` cũng cần bản mới của `vendor-agent.mjs`, `microbig-gd2.mjs`, `microbig-gd3.mjs`, `microbig-sandbox.sh`, `gd2-runner.mjs` và `add-vendor.sh`. Cài hai thư mục này trước gói Listener: runner cũ gặp lựa chọn vendor sẽ gửi tên model đó tới DeepSeek và hỏng. Chép thêm `microbig-bot-key.path` và `microbig-bot-key.service` vào `/etc/systemd/system` rồi bật unit `.path`. Sau khi cài, Owner kết nối DeepSeek một lần trong Admin.
 
 **Bảng model của Admin.** `createModelUnit` trong `app.js` vẽ bốn hàng cùng kiểu. Mỗi hàng vẫn gửi tới nơi cũ: `assistant-models`, `assistant-limits`, `codex-model` qua dịch vụ ghi key, còn Microbig qua `/api/agent-reports/models`. Trang gửi lần lượt và đợi kết quả từng hàng, vì dịch vụ ghi key chỉ nhận một việc một lúc. Mật khẩu nằm trong bộ nhớ trang tới khi lượt lưu kết thúc. Microbig lưu xong thì trang gửi tiếp `check` với `revision` mới.
 
-**Chạy thử** ở hàng **Khi Codex hết hạn mức** hỏi vendor qua đúng đường này: hợp đồng quyết định, dữ kiện nhóm và, với ô tin có ảnh, màu của hai ảnh ngẫu nhiên theo thứ tự. Các câu chạy cùng lúc; hỏng câu nào thì không lưu.
+**Kho chung.** `modelEntries()` là một danh sách duy nhất, lấy từ danh mục của `microbig-models.service`, cho mọi ô. Kết nối `deepseek` trực tiếp của bot chỉ còn hiện ở các ô dự phòng khi DeepSeek chưa được kết nối, hoặc ở ô đang lưu nó. Router chỉ hiện nếu đang được lưu. Trang chặn hai trường hợp: hai ô của một việc trùng model, và Codex dự phòng cho Codex khi hết hạn mức.
+
+**Chạy thử** ở hàng **Khi model chính hết hạn mức** hỏi vendor qua đúng đường này: hợp đồng quyết định, dữ kiện nhóm và, với ô tin có ảnh, màu của hai ảnh ngẫu nhiên theo thứ tự. Các câu chạy cùng lúc; hỏng câu nào thì không lưu.
 
 `providers.json` giữ một mô tả chung cho OpenCode và danh sách `"mã": ["tên", "BIẾN_KHÓA"]`, 20 nhà cung cấp hay dùng đứng đầu. Có trong danh sách khi chỉ cần một khóa và có ít nhất một model gọi được công cụ, xem được ảnh. Anthropic đã có hàng Claude; nơi cần nhiều thông tin như Amazon Bedrock hay Azure chưa nối được bằng cách này. Khi nâng OpenCode, lập lại `providers` từ `catalog` bằng `jq -f`:
 
@@ -1038,6 +1051,7 @@ Các điểm dưới đây làm rõ hoặc khác bản thiết kế đã duyệt
 
 | Version | Date | Time (HH:mm) | Author | Description | Reviewed By | Status |
 |---|---|---|---|---|---|---|
+| v1.0.25 | 2026-12-25 | 17:10 | Claude Code | Mục 6.10: kho model chung cho mọi ô, vendor làm model chính hoặc dự phòng cho GĐ1, GĐ2 Nexora và Code Repro; DeepSeek bằng khóa của bot (`bot`, `bot-key`, `microbig-bot-key.path`); tùy chọn `--pass`, `--see` của hộp cát; bước cài cho Nexora. | @AlexChu (“không setup đc vendor đã connect”, “cần thống nhất kho chung của AI & Provider”) | Review |
 | v1.0.24 | 2026-12-25 | 15:00 | Claude Code | Mục 6.10: model của Microbig là một hàng trong bảng model chung của Admin; lưu xong tự gửi `check`. API `/api/agent-reports/models` không đổi. | @AlexChu (“hiện tại mỗi nơi có 1 setup riêng rất khó sử dụng”) | Review |
 | v1.0.23 | 2026-12-25 | 10:25 | Claude Code | Mục 6.10: GĐ1 gọi vendor đã kết nối khi Codex hết hạn mức (`vendor_chat.py`, `vendor-chat.mjs`, `tg-vendor-chat.socket`), trường `chat` của mô tả vendor. | @AlexChu (“hiện tại phần dự phòng chỉ chọn được DEEPSEEK trong khi đó còn có các provider khác được connect như antigravity”, “giống như solution của ORCA”) | Review |
 | v1.0.22 | 2026-12-25 | 00:30 | Claude Code | Mục 6.10: kết nối vendor trên Admin theo luồng của Orca (`vendor_connect.py`), thêm 280 nhà cung cấp qua OpenCode, bỏ lượt chạy thử khi kết nối; **Kiểm tra khả dụng** thử cả trình duyệt và nêu lý do hỏng. Mục 7: API kết nối. | @AlexChu (“thực hiện như Orca để đơn giản hóa”, “không giới hạn claude, codex, antigravity”) | Review |

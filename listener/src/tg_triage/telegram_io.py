@@ -1025,24 +1025,28 @@ def _make_repro_worker(config, pipeline, client, loop, on_terminal, arbiter, git
                 raise ToolUnavailable('Repro ticket unavailable') from None
 
     if config.code_repro.transport == "app_server":
-        from .repro_app_server import bind_app_server_turn
+        from .repro_app_server import RouteReader, bind_app_server_turn
 
         turn = bind_app_server_turn(config, pipeline.store)
+        routes = RouteReader(config)
     else:
-        turn = partial(run_turn, chat=bind_repro_chat(config, arbiter, pipeline.store))
+        turn, routes = partial(run_turn, chat=bind_repro_chat(config, arbiter, pipeline.store)), None
     return ReproWorker(config, pipeline.store, run_turn=turn,
                        knowledge_loader=load_knowledge, git=shutil.which("git") or "", git_home=git_home,
                        on_terminal=on_terminal, image_loader=image_loader, ticket_loader=ticket_loader,
-                       start_gate=_repro_start_gate(getattr(pipeline, "assistant_runtime", None)),
-                       admit_gate=_repro_admit_gate(getattr(pipeline, "assistant_runtime", None)))
+                       start_gate=_repro_start_gate(getattr(pipeline, "assistant_runtime", None), routes=routes),
+                       admit_gate=_repro_admit_gate(getattr(pipeline, "assistant_runtime", None), routes=routes))
 
 
-def _repro_start_gate(assistant_runtime, quota=None, clock=time.monotonic):
+def _repro_start_gate(assistant_runtime, quota=None, clock=time.monotonic, *, routes=None):
     """Whether Code Repro may start a case on the shared ChatGPT quota (the `app_server` transport only).
 
     Classification has priority: no new case while a message waits on the App Server or while a usage
     limit cools down. The waiting set is pruned first, so a message that finished or expired (24 h) while
-    nobody looked cannot hold the priority."""
+    nobody looked cannot hold the priority.
+
+    A connected provider (`routes`, a `RouteReader`) does not touch that quota: a case it answers starts at any time,
+    and one it only backs up starts during the cooldown."""
     from .app_server_quota import QUOTA
 
     shared = quota or getattr(assistant_runtime, "quota", None) or QUOTA
@@ -1050,12 +1054,14 @@ def _repro_start_gate(assistant_runtime, quota=None, clock=time.monotonic):
     def may_start():
         if assistant_runtime is not None:
             assistant_runtime.prune_pending()
-        return shared.repro_may_start(clock())
+        now = clock()
+        taker = "codex" if routes is None else routes.next_taker(now, shared.blocked(now))
+        return taker is not None and (taker != "codex" or shared.repro_may_start(now))
 
     return may_start
 
 
-def _repro_admit_gate(assistant_runtime, quota=None, clock=time.monotonic):
+def _repro_admit_gate(assistant_runtime, quota=None, clock=time.monotonic, *, routes=None):
     """The pure in-transaction admission of Code Repro: one atomic read of the shared quota, nothing else.
 
     No pruning and no other lock here (it runs while the claim transaction is open); the pre-check
@@ -1063,7 +1069,13 @@ def _repro_admit_gate(assistant_runtime, quota=None, clock=time.monotonic):
     from .app_server_quota import QUOTA
 
     shared = quota or getattr(assistant_runtime, "quota", None) or QUOTA
-    return lambda: shared.admit_repro(clock())
+
+    def admit():
+        now = clock()
+        taker = "codex" if routes is None else routes.taker
+        return taker == "vendor" or taker == "backup" and shared.blocked(now) or shared.admit_repro(now)
+
+    return admit
 
 
 async def _supervise_repro(repro, stop):

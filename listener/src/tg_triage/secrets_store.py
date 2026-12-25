@@ -21,8 +21,8 @@ from pathlib import Path, PurePosixPath
 from typing import Callable
 from uuid import uuid4
 
-from .codex_app_relay import EFFORT_VALUES, MODEL_PATTERN, MODEL_RE
-from .codex_model import CODEX_MODEL_NAME, CUSTOM_MODEL_PREFIX, format_route, parse_route
+from .codex_app_relay import EFFORT_VALUES, MODEL_PATTERN
+from .codex_model import CODEX_MODEL_NAME, CUSTOM_MODEL_PREFIX, format_route, is_model, parse_route
 from . import workflow_models
 
 
@@ -1241,7 +1241,7 @@ class SecretsStore:
                         workflow_models.pair(workflow_models.encode(record[slot]), name=name)
                         continue
                     choice = workflow_models.selection(record[slot])
-                    if choice is not None and choice["connection"] != "app_server":
+                    if choice is not None and choice["connection"] not in workflow_models.ANSWERS_CHAT:
                         raise ValueError()
             return state
         except (ValueError, TypeError, RecursionError):
@@ -1528,7 +1528,7 @@ def audit_metadata(line):
 
 
 def _audit_model_field(name, model, effort=None):
-    if name != CODEX_MODEL_NAME or not isinstance(model, str) or not MODEL_RE.fullmatch(model):
+    if name != CODEX_MODEL_NAME or not is_model(model):
         return {}
     fields = {"model": model}
     if effort in EFFORT_VALUES:

@@ -6,19 +6,24 @@ account, no network. The classification around it is the real one, on the fixtur
 from dataclasses import replace
 import json
 from pathlib import Path
+import re
 import socket
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from tg_triage import pricing_catalog, vendor_chat, workflow_model_smoke as smoke, workflow_models as models
-from tg_triage.app_server_quota import COOLDOWN_S
+from tg_triage.app_server_quota import COOLDOWN_S, AppServerQuota
 from tg_triage.assistant_app_server import bind_decide_chat
+from tg_triage.code_repro_turn import TurnOutcome
 from tg_triage.codex_app_server import _STEP_SCHEMA
-from tg_triage.config import AssistantAppServerConfig
+from tg_triage.config import AssistantAppServerConfig, CodeReproAppServerConfig
+from tg_triage.repro_app_server import bind_app_server_turn
 from tg_triage.router_transport import RouterError
+from tg_triage.secrets_store import SecretPaths
 from tests import test_assistant_app_server_wiring as wiring
 from tests.test_app_server_smoke_decide import decision
 from tests.test_delivery_units import SYSTEMD, settings
@@ -70,6 +75,60 @@ class Provider:
                     self.left.set()
             elif reply is not None:
                 connection.sendall(json.dumps(reply).encode() + b"\n")
+
+
+@linux
+class ToolProbeTests(unittest.TestCase):
+    """What a provider shows before it may stand in for Codex in Code Repro and in the GĐ2 of Nexora."""
+
+    def probe(self, *replies, model=OPUS["model"]):
+        self.enterContext(patch.object(smoke, "catalog", return_value=({OPUS["model"]: ["high"]}, "a" * 64)))
+        self.provider = Provider(self, *replies)
+        return smoke.vendor_tool_probe(model, "high")
+
+    @staticmethod
+    def concludes(ask):
+        question = re.search(r"Can you verify the fictitious case [0-9a-f]{16}\?", ask["prompt"])[0]
+        return said({"contract": "code_repro/v1", "platform": "app", "platform_reason": "", "modules": [], "searched_scope": "modules",
+                     "conclusion": "need_info", "confidence": "low", "flow": [], "cause": "", "change_points": [], "impact": "",
+                     "excerpts": [], "questions": [question], "needs_runtime_check": False})
+
+    def test_one_tool_round_and_a_conclusion_are_asked_for(self):
+        step = said({"calls": [{"name": "get_messages", "arguments": {"ids": [1]}}], "result_json": None})
+        verdict = self.probe(step, self.concludes)
+        self.assertEqual((verdict, len(self.provider.asked)), (None, 2), self.provider.asked[-1]["prompt"][-3000:])
+        self.assertEqual({(ask["model"], ask["effort"]) for ask in self.provider.asked}, {(OPUS["model"], "high")})
+
+    def test_a_provider_that_cannot_do_it_is_refused(self):
+        self.assertEqual(self.probe(said({"calls": [], "result_json": {"a": 1}})), "tool_round_failed")
+        self.assertEqual(self.probe({"error": "rate_limited"}), "rate_limited")
+        self.assertEqual(self.probe({"error": "auth"}), "auth")
+        self.assertEqual(self.probe({"text": ""}, model="claude:gone"), "model_refused")
+        self.assertEqual(self.provider.asked, [])
+
+
+    def test_a_case_of_code_repro_is_answered_while_codex_has_no_quota(self):
+        app = CodeReproAppServerConfig(model="gpt-fixture", models=("gpt-fixture",), max_images=2)
+        config = SimpleNamespace(code_repro=SimpleNamespace(app_server=app), source_path=None, secrets=SecretPaths(Path("."), Path("audit")))
+        quota, seen = AppServerQuota(), []
+        quota.note_limited(0.0)
+        self.enterContext(patch("tg_triage.repro_app_server.SecretsStore.read", return_value="gpt-fixture | " + OPUS["model"] + " high"))
+        self.provider = Provider(self, said({"calls": [{"name": "get_messages", "arguments": {"ids": [1]}}]}))
+
+        def run_turn(case, tools, *, models, chat, cancel, **_):
+            reply = chat(models[0], [{"role": "user", "content": "Ca thử"}], tools=[smoke._TOOL], tool_choice="auto", timeout=120, cancel=cancel)
+            seen.append((models, reply.tool_calls[0].name, chat.measure(models[0], [], [], "auto") > 0))
+            return TurnOutcome("ok")
+
+        def connect(*_, **__):
+            self.fail("Codex has no quota left")
+
+        store = Mock()
+        turn = bind_app_server_turn(config, store, connect=connect, run_turn=run_turn, quota=quota, clock=lambda: 1.0)
+        turn(None, None, knowledge=None, models=(), timeout_s=120, stall_rounds=6, cancel=threading.Event())
+        self.assertEqual(seen, [((OPUS["model"],), "get_messages", True)])
+        self.assertGreater(self.provider.asked[0]["seconds"], 100)  # not the 55 seconds of a Codex turn
+        self.assertEqual(store.record_model_usage.call_args.args[1:5], ("claude", OPUS["model"], "repro", "ok"))
 
 
 @linux
@@ -224,6 +283,64 @@ class FallbackTests(wiring.Base):
         runtime.config = replace(runtime.config, model=replace(runtime.config.model, cloud_consent=True, cloud_image_consent=False))
         self.assertEqual(self.decide(runtime, self.job(43, image=True))[2], "infra")
         self.assertEqual(self.provider.asked, [])
+
+
+@linux
+class FirstTests(FallbackTests):
+    """The Owner made a connected provider the first model of the Assistant."""
+    CODEX = dict(connection="app_server", model="gpt-6.3-astra", effort="high")
+
+    def use(self, *replies, first=NEON, **options):
+        runtime = super().use(*replies, **options)
+        runtime.secrets_store = SimpleNamespace(active_assistant_choice=lambda: first)
+        return runtime
+
+    def test_it_answers_text_and_pictures_and_codex_is_left_alone(self):
+        self.limited()  # Codex has nothing left, and that does not matter here
+        runtime = self.use(self.answer(), self.answer(43), text=None, pictures=None)
+        self.assertEqual(self.decide(runtime, self.job())[2], "done")
+        self.assertEqual(self.decide(runtime, self.job(43, image=True))[2], "done")
+        self.assertEqual([(ask["model"], ask["effort"], len(ask["images"])) for ask in self.provider.asked],
+                         [(NEON["model"], "medium", 0), (NEON["model"], "medium", 1)])
+        self.assertEqual((self.codex.calls, self.quota.decide_waiting), ([], False))
+        row = self.rows()[0]
+        self.assertEqual((row["provider"], row["model"], row["effort"], row["fallback"]), ("antigravity", NEON["model"], "medium", 0))
+
+    def test_codex_answers_while_it_has_no_quota(self):
+        runtime = self.use({"error": "rate_limited"}, self.answer(44), text=self.CODEX, codex=[wiring.reply(), wiring.reply(43)])
+        for mid in (42, 43):
+            self.assertEqual(self.decide(runtime, self.job(mid))[2], "done")
+        self.assertEqual((len(self.provider.asked), [call[0] for call in self.codex.calls]), (1, [self.CODEX["model"]] * 2))
+        self.assertEqual(self.codex.binds[0][1]["effort"], "high")
+        row = self.rows()[0]
+        self.assertEqual((row["provider"], row["model"], row["effort"], row["fallback"]), ("app_server", self.CODEX["model"], "high", 1))
+        self.clock.advance(COOLDOWN_S + 1)
+        self.assertEqual(self.decide(runtime, self.job(44))[2], "done")
+        self.assertEqual(len(self.provider.asked), 2, "it is asked again after its own cooldown")
+
+    def test_another_provider_answers_while_it_has_no_quota(self):
+        runtime = self.use({"error": "rate_limited"}, self.answer(), text=OPUS)
+        self.assertEqual(self.decide(runtime, self.job())[2], "done")
+        self.assertEqual([ask["model"] for ask in self.provider.asked], [NEON["model"], OPUS["model"]])
+        self.assertEqual((self.rows()[0]["provider"], self.rows()[0]["effort"]), ("claude", "high"))
+
+    def test_waiting_for_it_never_holds_code_repro_back(self):
+        for told in ("rate_limited", "auth", "transient"):
+            with self.subTest(told=told):
+                self.setUp()
+                runtime = self.use({"error": told}, text=None if told == "rate_limited" else OPUS)
+                self.assertEqual(self.decide(runtime, self.job())[2], "infra")
+                self.assertEqual((len(self.provider.asked), self.quota.decide_waiting, self.quota.blocked(self.clock())), (1, False, False))
+
+    def test_codex_never_helps_codex(self):
+        runtime = self.use(self.answer(), first=self.CODEX, text=dict(self.CODEX, model="gpt-6-luna"), codex=[RouterError("rate_limited")])
+        self.assertEqual(self.decide(runtime, self.job())[2], "infra")
+        self.assertEqual((len(self.codex.calls), self.provider.asked), (1, []))
+
+
+# What the first model does is told above; these are about Codex being it.
+for _name in [name for name in dir(FallbackTests) if name.startswith("test_") and name not in vars(FirstTests)]:
+    setattr(FirstTests, _name, None)
 
 
 @linux

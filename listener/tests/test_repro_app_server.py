@@ -18,15 +18,17 @@ from tg_triage.codex_app_relay import GATE_ERROR_CODE, GATE_WAIT_S
 from tg_triage.codex_app_server import _INITIALIZE_S, _handshake, _rpc_error, connect_app_server_chat
 from tg_triage.codex_model import CODEX_MODEL_NAME
 from tg_triage.config import CodeReproAppServerConfig, CodeReproConfig, load_config
-from tg_triage.repro_app_server import bind_app_server_turn
+from tg_triage.repro_app_server import RouteReader, bind_app_server_turn
 from tg_triage.router_transport import RouterError, RouterReply
 from tg_triage.secrets_store import DEFAULT_DIR, SecretPaths
 from tg_triage.store import Store
+from tg_triage.telegram_io import _repro_admit_gate, _repro_start_gate
 from tests.helpers import EXAMPLE, config
 from tests.test_codex_app_server import FakeAppServer as Server, conclusion
 
 MODEL = "fixture-app-model"
 OTHER_MODEL = "fixture-app-model-2"
+VENDOR_MODEL = "antigravity:gemini-4-neon"
 ROUTER_MODELS = ("cx/gpt-6.1-sol", "ag/gemini-3.8-flash-medium")
 COUNTER_KEYS = {"model_calls", "tool_calls", "compactions", "files_read", "lines_read"}
 APP = CodeReproAppServerConfig(socket="/run/fixture/app.sock", workspace="/var/lib/fixture-workspace",
@@ -213,6 +215,122 @@ class AppServerTurnTests(unittest.TestCase):
                 self.assertEqual([req["effort"] for req in stub.sent("turn/start")], ["high", "low"] if retry else ["high"])
         self.assertEqual([(row[1], row[-1]) for row in self.usage()],
                          [(MODEL, "high"), (OTHER_MODEL, "low"), (MODEL, "high"), (MODEL, "high"), (MODEL, "high")])
+
+    def with_vendor(self, connect, provider, *, calls=1, route=f"{MODEL} high | {VENDOR_MODEL} low", quota=None):
+        """One case with a model of a connected provider, through the real request loop."""
+        quota = quota or AppServerQuota()
+        self.enterContext(patch("tg_triage.repro_app_server._VENDOR_QUOTAS", {VENDOR_MODEL: quota}))
+        self.enterContext(patch("tg_triage.repro_app_server.SecretsStore.read", return_value=route))
+        opened = self.enterContext(patch("tg_triage.repro_app_server._vendor_chat", return_value=provider))
+        answers, disabled = [], set()
+
+        def run_turn(case, tools, *, models, chat, **kwargs):
+            conversation = SimpleNamespace(counters={"model_calls": 0}, request=lambda *a: [])
+            preferred = 0
+            try:
+                for _ in range(calls):
+                    result, preferred, attempt = code_repro_turn._request(
+                        conversation, models, disabled, preferred, (), "none", None, 5, self.cancel, chat)
+                    answers.append((models[preferred], attempt["provider"], attempt["effort"]))
+            except code_repro_turn._Stop as error:
+                return TurnOutcome(str(error))
+            return TurnOutcome("ok")
+
+        return self.call(self.turn(connect, run_turn)).outcome, answers, opened, quota
+
+    def test_a_connected_provider_takes_over_when_codex_has_no_quota_or_login(self):
+        unavailable = RouterError("unsupported")
+        unavailable.model_unavailable = True
+        taken = (VENDOR_MODEL, "antigravity", "low")
+        for error in (RouterError("rate_limited"), RouterError("auth"), unavailable):
+            for during in ("handshake", "turn"):
+                if error is unavailable and during == "handshake":
+                    continue
+                with self.subTest(kind=error.kind, during=during):
+                    self.quota, before = AppServerQuota(), len(self.usage())
+                    connect = FakeConnect(enter_error=error) if during == "handshake" else FakeConnect(FakeChat(error=error))
+                    provider = FakeChat()
+                    outcome, answers, opened, _ = self.with_vendor(connect, provider, calls=2)
+                    self.assertEqual(("ok", [taken, taken]), (outcome, answers))
+                    opened.assert_called_once()
+                    self.assertNotIn("backup", connect.calls[0][1])  # the App Server never hears of it
+                    self.assertEqual([("app_server", MODEL, "repro", error.kind), *[("antigravity", VENDOR_MODEL, "repro", "ok")] * 2],
+                                     [row[:4] for row in self.usage()[before:]])
+                    self.assertEqual(error.kind == "rate_limited", self.quota.blocked(self.now))
+
+    def test_a_connected_provider_is_not_used_for_other_failures(self):
+        for connect in (FakeConnect(FakeChat(error=RouterError("unsupported"))), FakeConnect(FakeChat(error=RouterError("invalid_endpoint"))),
+                        FakeConnect(enter_error=RouterError("schema"))):
+            with self.subTest(error=connect.enter_error or connect.chat.error):
+                outcome, answers, opened, _ = self.with_vendor(connect, FakeChat())
+                self.assertEqual(("router_failure", []), (outcome, answers))
+                opened.assert_not_called()
+
+    def test_without_quota_the_case_goes_straight_to_the_connected_provider(self):
+        self.quota.note_limited(self.now)
+        connect = FakeConnect()
+        outcome, answers, _, own = self.with_vendor(connect, FakeChat())
+        self.assertEqual(("ok", 1, [], False), (outcome, len(answers), connect.calls, own.blocked(self.now)))
+        failed, answers, _, own = self.with_vendor(connect, FakeChat(error=RouterError("auth")))
+        self.assertEqual(("router_failure", [], True), (failed, answers, own.blocked(self.now)))
+
+    def test_a_connected_provider_comes_first_and_codex_takes_over(self):
+        first, both = f"{VENDOR_MODEL} low", f"{VENDOR_MODEL} low | {OTHER_MODEL} high"
+        self.quota.note_limited(self.now)  # Codex is not needed
+        connect = FakeConnect()
+        self.assertEqual(("ok", [(VENDOR_MODEL, "antigravity", "low")]), self.with_vendor(connect, FakeChat(), route=first)[:2])
+        self.assertEqual([], connect.calls)
+        for kind in ("rate_limited", "auth", "invalid_endpoint", "unsupported"):
+            with self.subTest(kind=kind):
+                self.quota, connect = AppServerQuota(), FakeConnect()
+                outcome, answers, opened, own = self.with_vendor(connect, FakeChat(error=RouterError(kind)), route=both, calls=2)
+                self.assertEqual(("ok", [(OTHER_MODEL, "codex_app_server", "high")] * 2), (outcome, answers))
+                self.assertEqual([(OTHER_MODEL, "high")], [(options["model"], options["effort"]) for _, options in connect.calls])
+                self.assertEqual((True, False), (own.blocked(self.now), self.quota.blocked(self.now)))
+                # The next case does not ask the provider again.
+                self.assertEqual("ok", self.with_vendor(connect, FakeChat(error=AssertionError()), route=both, quota=own)[0])
+        connect = FakeConnect()
+        self.assertEqual("router_failure", self.with_vendor(connect, FakeChat(error=RouterError("transient")), route=both)[0])
+        self.assertEqual([], connect.calls)  # another failure stays with the first model
+
+    def test_the_gates_know_who_would_answer_when_a_provider_comes_first(self):
+        own = AppServerQuota()
+        self.enterContext(patch("tg_triage.repro_app_server._VENDOR_QUOTAS", {VENDOR_MODEL: own}))
+        read = self.enterContext(patch("tg_triage.repro_app_server.SecretsStore.read", return_value=f"{VENDOR_MODEL} low"))
+        routes, clock = RouteReader(self.settings), lambda: self.now
+        start = _repro_start_gate(None, self.quota, clock, routes=routes)
+        admit = _repro_admit_gate(None, self.quota, clock, routes=routes)
+        self.quota.set_decide_waiting(True)
+        self.assertEqual((True, True), (start(), admit()))  # it takes nothing from classification
+        own.note_limited(self.now)
+        self.assertFalse(start())
+        read.return_value = f"{VENDOR_MODEL} low | {MODEL}"
+        self.assertEqual((False, False), (start(), admit()))  # Codex would answer, and classification waits for it
+        self.quota.set_decide_waiting(False)
+        self.assertEqual((True, True), (start(), admit()))
+        self.quota.note_limited(self.now)
+        self.assertEqual((False, False), (start(), admit()))
+
+    def test_the_gates_let_a_case_start_in_the_cooldown_only_for_a_connected_provider(self):
+        own = AppServerQuota()
+        self.enterContext(patch("tg_triage.repro_app_server._VENDOR_QUOTAS", {VENDOR_MODEL: own}))
+        read = self.enterContext(patch("tg_triage.repro_app_server.SecretsStore.read", return_value=f"{MODEL} | {VENDOR_MODEL} low"))
+        routes, clock = RouteReader(self.settings), lambda: self.now
+        start = _repro_start_gate(None, self.quota, clock, routes=routes)
+        admit = _repro_admit_gate(None, self.quota, clock, routes=routes)
+        self.assertEqual((True, True), (start(), admit()))
+        self.quota.set_decide_waiting(True)
+        self.assertEqual((False, False), (start(), admit()))  # classification still goes first
+        self.quota.set_decide_waiting(False)
+        self.quota.note_limited(self.now)
+        self.assertEqual((True, True), (start(), admit()))
+        own.note_limited(self.now)  # the provider has nothing left either
+        self.assertEqual((False, False), (start(), admit()))
+        self.now += 901
+        self.quota.note_limited(self.now)
+        self.assertTrue(start())
+        read.return_value = f"{MODEL} | {OTHER_MODEL} low"
+        self.assertEqual((False, False), (start(), admit()))
 
     def test_each_case_reads_the_current_choice_and_records_the_resolved_pair(self):
         connect, seen = FakeConnect(), []

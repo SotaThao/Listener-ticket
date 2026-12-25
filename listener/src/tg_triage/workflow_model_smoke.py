@@ -450,6 +450,21 @@ def vendor_probe(choice, config, *, pictures):
         return next((failure for failure in pool.map(timed, wanted) if failure), None)
 
 
+def vendor_tool_probe(model, effort):
+    """One tool round and one conclusion of a connected provider, as a case of Code Repro has them."""
+    if effort not in catalog()[0].get(model, ()):
+        return "model_refused"
+    cancel, started = threading.Event(), time.monotonic()
+
+    def check():
+        with vendor_chat.connect(vendor_chat.SOCKET, cancel, None) as (client, _):
+            chat = codex_app_server._Chat(client, "/", model, started + vendor_chat.LINK_S, max_turns=4, max_images=0,
+                                          effort=effort, turn_s=vendor_chat.CALL_S)
+            return repro_check(chat, model, timeout=vendor_chat.LINK_S, cancel=cancel)
+
+    return _run(check, vendor_chat.LINK_S)
+
+
 def provider_check(connection, key, settings):
     """Only called by the credential probe child after dropping privileges."""
     model, url, timeout = (settings[field] for field in ("model", "url", "timeout"))

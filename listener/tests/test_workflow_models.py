@@ -254,7 +254,7 @@ class WorkflowAdminTests(SecretFixture):
         name, flash = models.LIMITS, models.flash()
         neon = choice("antigravity:gemini-4-neon", models.VENDOR, "medium")
         longest = choice("openrouter:" + "a" * 90, models.VENDOR, "high")
-        self.assertEqual(self.summary()["workflow_models"][name]["allowed"], dict.fromkeys(models.SLOTS, ["deepseek", "vendor"]))
+        self.assertEqual(self.summary()["workflow_models"][name]["allowed"], dict.fromkeys(models.SLOTS, ["deepseek", "app_server", "vendor"]))
         for primary, fallback, asked, flash_asked in (
                 (neon, neon, [(neon, True)], 0), (neon, None, [(neon, False)], 0), (flash, neon, [(neon, True)], 1),
                 (longest, longest, [(longest, True)], 0), (neon, longest, [(neon, False), (longest, True)], 0)):
@@ -277,14 +277,66 @@ class WorkflowAdminTests(SecretFixture):
         self.assertEqual((job["check"], job["failed_probe"]), ("picture_not_seen", dict(slot="fallback", connection="vendor")))
         self.assertFalse(self.store.path(name).exists())
         self.config_value = replace(self.config_value, model=replace(self.config_value.model, cloud_image_consent=False))
-        self.assertEqual(self.summary()["workflow_models"][name]["allowed"], dict(primary=["deepseek", "vendor"], fallback=[]))
+        self.assertEqual(self.summary()["workflow_models"][name]["allowed"], dict(primary=["deepseek", "app_server", "vendor"], fallback=[]))
         self.assertEqual(self.submit(name, None, neon)["job"]["check"], "connection_unavailable")
         self.assertEqual(ask.call_count, 1)
+
+    def test_a_connected_provider_may_stand_in_for_codex_in_the_gd2_of_nexora(self):
+        self.flash_setup()
+        ask = self.enterContext(patch.object(secretd.workflow_smoke, "vendor_tool_probe", return_value="tool_round_failed"))
+        name, neon = models.ASSISTANT, choice("antigravity:gemini-4-neon", models.VENDOR, "medium")
+        job = self.submit(name, choice(), neon)["job"]
+        self.assertEqual((job["check"], job["failed_probe"]), ("tool_round_failed", dict(slot="fallback", connection="vendor")))
+        self.assertFalse(self.store.path(name).exists())
+        ask.return_value = None
+        self.assertTrue(self.submit(name, choice(), neon)["job"]["stored"])
+        ask.assert_called_with(neon["model"], "medium")
+        pair = dict(primary=choice(), fallback=neon)
+        self.assertEqual(self.summary()["workflow_models"][name]["pair"], pair)
+        self.assertEqual(json.loads(self.store.path(name).read_bytes()), pair)  # gd2-runner.mjs and add-vendor.sh read it
+        self.submit(name, choice(), None)
+        # Going back asks the provider again: it may have been removed or signed out since.
+        catalog = self.enterContext(patch.object(secretd.workflow_smoke, "catalog", return_value=({}, "")))
+        self.submit(name, None, action="rollback", expected=409)
+        catalog.return_value = ({neon["model"]: ["medium"]}, "a" * 64)
+        ask.return_value = "auth"
+        self.assertFalse(self.submit(name, None, action="rollback")["job"]["stored"])
+        ask.return_value = None
+        self.assertTrue(self.submit(name, None, action="rollback")["job"]["stored"])
+        self.assertEqual(self.store.workflow_pair(name), pair)
+
+    def test_a_connected_provider_may_be_the_first_model_of_the_assistant(self):
+        self.flash_setup()
+        tools = self.enterContext(patch.object(secretd.workflow_smoke, "vendor_tool_probe", return_value=None))
+        reads = self.enterContext(patch.object(secretd.workflow_smoke, "vendor_probe", return_value="picture_not_seen"))
+        name, neon, codex = models.ASSISTANT, choice("deepseek:deepseek-flash", models.VENDOR, "high"), choice("gpt-6.3-astra", "app_server", "high")
+        job = self.submit(name, neon, codex)["job"]
+        self.assertEqual((job["check"], job["failed_probe"]), ("picture_not_seen", dict(slot="primary", connection="vendor")))
+        self.assertIsNone(self.store.active_assistant_choice())
+        reads.return_value = None
+        self.assertTrue(self.submit(name, neon, codex)["job"]["stored"])
+        tools.assert_called_with(neon["model"], "high")  # GĐ2
+        self.assertTrue(reads.call_args.kwargs["pictures"])  # GĐ1
+        self.assertEqual(self.store.active_assistant_choice(), neon)
+        row = self.summary()["workflow_models"][name]
+        self.assertEqual((row["app_server_live"], row["effective_app_server"], row["pair"]), (True, neon, dict(primary=neon, fallback=codex)))
+        self.assertTrue(self.submit(name, codex, None)["job"]["stored"])
+        self.assertEqual(self.store.active_assistant_choice(), codex)
+        self.enterContext(patch.object(secretd.workflow_smoke, "catalog", return_value=({neon["model"]: ["high"]}, "a" * 64)))
+        self.assertTrue(self.submit(name, None, action="rollback")["job"]["stored"])
+        self.assertEqual(self.store.active_assistant_choice(), neon)
+
+    def test_codex_may_help_a_provider_without_quota(self):
+        self.flash_setup()
+        name, codex = models.LIMITS, choice("gpt-6.3-astra", "app_server", "medium")
+        self.assertTrue(self.submit(name, codex, codex)["job"]["stored"])
+        self.assertEqual(models.active_limits(self.config_value, self.store), dict(primary=codex, fallback=codex))
 
     def test_other_cards_and_other_names_do_not_take_a_provider(self):
         self.flash_setup()
         neon = choice("antigravity:gemini-4-neon", models.VENDOR, "medium")
-        for name, wrong in ((models.ASSISTANT, neon), (models.REPRO, neon), (models.LIMITS, dict(neon, effort=None)),
+        for name, wrong in ((models.ASSISTANT, dict(neon, effort=None)), (models.ASSISTANT, dict(neon, connection="app_server")),
+                            (models.REPRO, neon), (models.LIMITS, dict(neon, effort=None)),
                             (models.LIMITS, dict(neon, model="gpt-6.3-astra")), (models.LIMITS, dict(neon, connection="app_server")),
                             (models.LIMITS, dict(neon, model="../x:y"))):
             with self.subTest(name=name, wrong=wrong):

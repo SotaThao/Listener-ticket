@@ -44,6 +44,8 @@ OPTIONAL_TEST_ROOT_FILES = {
         'systemd/microbig-review.service.d/delivery.conf',
         'systemd/microbig-review.service.d/native.conf',
         'systemd/microbig-tmpfiles.conf',
+        'systemd/microbig-bot-key.path',
+        'systemd/microbig-bot-key.service',
         'systemd/microbig-vendors.service',
         'systemd/microbig-vendors.socket',
         'systemd/tg-vendor-chat.socket',

@@ -1,10 +1,10 @@
-// Other Agent CLIs for Microbig's GĐ2 and GĐ3, beside Codex. Each vendor is one folder, made by add-vendor.sh:
+// Other Agent CLIs beside Codex: for Microbig's GĐ2 and GĐ3, and for Nexora's GĐ2 when Codex fails. Each vendor is one folder, made by add-vendor.sh:
 //   vendor.json  how to call the CLI, what its events look like, its models and their efforts
 //   program/     the CLI                     login/  its key or login files, read only by microbig-sandbox.sh
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DEFAULT_BROWSERS, DEFAULT_NODE, listTelegramImages, runCli, runCodexAgent, splitModel, vendorName } from './codex-agent.mjs'
-import { buildMcpArgs } from './mcp-client.mjs'
+import { buildMcpArgs, prepareStorageState } from './mcp-client.mjs'
 
 export const vendorsFolder = (env = process.env) => env.MICROBIG_VENDORS || '/data/agent-vendors'
 
@@ -13,6 +13,9 @@ export function vendorKeys(folder = vendorsFolder()) {
   const files = existsSync(folder) ? readdirSync(folder).map(name => join(folder, name, 'login', 'env')).filter(existsSync) : []
   return files.flatMap(file => readFileSync(file, 'utf8').split('\n')).map(line => line.slice(line.indexOf('=') + 1).trim()).filter(key => key.length >= 12)
 }
+
+const SECRET = /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|sk-[A-Za-z0-9_-]{20,}|AIza[\w-]{35}|ya29\.[\w-]{20,}|1\/\/0[\w-]{30,}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{5,})|\b\d{8,10}:[A-Za-z0-9_-]{30,}\b/
+export const holdsSecret = text => SECRET.test(text) || vendorKeys().some(key => text.includes(key))
 
 const started = item => ({ type: 'item.started', item })
 const completed = item => ({ type: 'item.completed', item })
@@ -97,9 +100,9 @@ function opencode() {
     }
     if (type === 'tool_use') {
       const { status, input = {}, output = '', error: wrong, metadata, time } = part.state
-      const [, tool] = /^playwright_(.+)$/.exec(part.tool) || []
+      const [, server, tool] = /^(playwright(?:_staff)?)_(.+)$/.exec(part.tool) || []
       const item = { id: part.id, ...(part.tool === 'shell' ? { type: 'command_execution', command: input.command }
-        : tool ? { type: 'mcp_tool_call', server: 'playwright', tool, arguments: input } : { type: part.tool, arguments: input }) }
+        : tool ? { type: 'mcp_tool_call', server, tool, arguments: input } : { type: part.tool, arguments: input }) }
       const code = Number(metadata?.metadata?.exit || 0)
       return [started({ ...item, started_at: time?.start }), ended(item, wrong?.replace(/^### Error\n/, '') || output, status !== 'completed' || code !== 0, code)]
     }
@@ -142,7 +145,12 @@ export function chatOf(provider, vendor) {
   return providers[provider] && vendor.output === description.output ? description.chat : vendor.chat
 }
 
-/** Run the Agent of the chosen model. It takes what runCodexAgent takes and answers the same way. */
+const HOME = '/home/agent' // in the sandbox
+
+/**
+ * Run the Agent of the chosen model. It takes what runCodexAgent takes and answers the same way. A vendor sees only
+ * its ticket folder, so the browser sessions are handed over as files and `see` names what else it may read.
+ */
 export async function runAgent(options) {
   const { provider, model } = splitModel(options.model)
   if (provider === 'codex') return runCodexAgent(options)
@@ -150,19 +158,31 @@ export async function runAgent(options) {
   // These CLIs are told to approve everything, so they start inside the sandbox or not at all.
   const sandbox = options.codexBin || process.env.GD2_CODEX_BIN
   if (!sandbox) throw new Error('no_sandbox')
-  const { ticketDir, effort, timeoutMs = 900000, onProgress, signal } = options
+  const { ticketDir, effort, storageState, staffSession, proxyServer, see = [], env, timeoutMs = 900000, onProgress, signal } = options
   const pictures = listTelegramImages(ticketDir)
-  const browser = { command: DEFAULT_NODE, args: buildMcpArgs({ outputDir: join(ticketDir, 'evidence') }), env: { PLAYWRIGHT_BROWSERS_PATH: DEFAULT_BROWSERS } }
-  const servers = { playwright: browser }
+  const owner = prepareStorageState(storageState), staff = prepareStorageState(staffSession, 'staff')
+  const passed = []
+  const browser = (session, name) => {
+    if (session.path) passed.push('--pass', name, session.path)
+    return { command: DEFAULT_NODE, env: { PLAYWRIGHT_BROWSERS_PATH: DEFAULT_BROWSERS },
+      args: buildMcpArgs({ storageState: session.path && `${HOME}/${name}`, outputDir: join(ticketDir, 'evidence'), proxyServer }) }
+  }
+  const servers = { playwright: browser(owner, 'owner-session.json'), ...(staff.path ? { playwright_staff: browser(staff, 'staff-session.json') } : {}) }
   const known = {
     provider, model, effort, work: ticketDir, program: join(vendorsFolder(), provider, 'program'),
     variant: vendor.models?.[model]?.length ? '#' + effort : '', // a model without efforts refuses one
-    local: JSON.stringify({ playwright: { type: 'local', command: [browser.command, ...browser.args], environment: browser.env, codemode: false } }),
+    local: JSON.stringify(Object.fromEntries(Object.entries(servers).map(([name, { command, args, env: environment }]) =>
+      [name, { type: 'local', command: [command, ...args], environment, codemode: false }]))),
     prompt: options.prompt + (pictures.length ? `\n\nẢnh người phản ánh gửi, mở xem trước khi làm:\n${pictures.join('\n')}` : ''),
     servers: JSON.stringify(servers), mcp: JSON.stringify({ mcpServers: servers }),
   }
   const files = Object.entries(vendor.files || {}).flatMap(([path, text]) => ['--put', path, fill(text, known)])
   const input = fill(vendor.stdin ?? '{prompt}', known)
-  return runCli({ bin: sandbox, args: ['--vendor', provider, ...files, '--', ...fill(vendor.command, known)],
-    input: typeof input === 'string' ? input : JSON.stringify(input) + '\n', ticketDir, provider, model, timeoutMs, onProgress, signal, translate: reader(vendor.output) })
+  try {
+    return await runCli({ bin: sandbox, args: ['--vendor', provider, ...files, ...passed, ...see.flatMap(path => ['--see', path]), '--', ...fill(vendor.command, known)],
+      input: typeof input === 'string' ? input : JSON.stringify(input) + '\n', env, ticketDir, provider, model, timeoutMs, onProgress, signal, translate: reader(vendor.output) })
+  } finally {
+    owner.cleanup()
+    staff.cleanup()
+  }
 }

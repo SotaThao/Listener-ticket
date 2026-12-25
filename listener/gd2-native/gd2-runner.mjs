@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { parseCodexLog, runCodexAgent, splitModel, vendorName } from './codex-agent.mjs'
 import { runFlashAgent } from './flash-agent.mjs'
 import { parseTaskMd, publishTicketResult } from './publish.mjs'
+import { holdsSecret, runAgent } from './vendor-agent.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const TICKETS_ROOT = process.env.GD2_TICKETS_ROOT || '/data/agentfleet/gd2'
@@ -14,6 +15,10 @@ const SECRETS_DIR = process.env.GD2_SECRETS_DIR || '/etc/tg-triage/secrets'
 const AGENT_MD = process.env.GD2_AGENT_MD || join(HERE, 'AGENT.md')
 const OWNER_SESSION = process.env.GD2_OWNER_SESSION || '/run/tg-gd2/native-owner.json'
 const STAFF_SESSION = process.env.GD2_STAFF_SESSION || '/run/tg-gd2/native-staff.json'
+// What AGENT.md sends the Agent to. In the sandbox of a connected vendor nothing else of this machine is there.
+const VENDOR_SEES = (process.env.GD2_VENDOR_SEES
+  || '/data/repos/vlink-nexora:/data/repos/vlink-nexora-fe:/var/lib/tg-triage-codegraph:/opt/agentfleet/gd2-case-toolbox/skills').split(':')
+const VENDOR_SANDBOX = process.env.GD2_VENDOR_SANDBOX || join(HERE, 'microbig-sandbox.sh')
 const POLL_MS = Number(process.env.GD2_POLL_MS || 5000)
 const MAX_ATTEMPTS = Number(process.env.GD2_MAX_ATTEMPTS || 2)
 const RETRY_BACKOFF_MS = Number(process.env.GD2_RETRY_BACKOFF_MS || 60000)
@@ -272,58 +277,70 @@ export async function processTicket(item, opts = {}) {
   const progress = createProgressTracker(item, startedAt, opts.progressDir || PROGRESS_DIR)
   let runResult
   try {
-    const primaryConn = routing.primary?.connection
-    if (primaryConn === 'app_server' && !opts.forceFlash) {
-      const chosen = routing.primary?.model || 'gpt-6.3-astra'
-      const { provider, model } = splitModel(chosen)
-      progress.setStage('codex', `start_${provider}`, `Khởi chạy ${model}`, { provider, model })
-      try {
-        runResult = await (opts.agent || runCodexAgent)({
-          ticketDir,
-          prompt,
-          model: chosen,
-          effort: routing.primary?.effort || 'medium',
-          storageState: ownerSession,
-          staffSession,
-          proxyServer,
-          codexBin: opts.codexBin,
-          codexHome: opts.codexHome,
-          onProgress: ev => progress.onAgentProgress(ev),
-        })
-      } catch (err) {
-        // The fallback agent runs its tools in this process, outside any sandbox.
-        if (opts.noFallback) throw err
-        const tailLines = err.output ? String(err.output).split('\n').map(l => l.trim()).filter(Boolean).slice(-2).join(' | ') : ''
-        const detail = tailLines ? ` :: ${tailLines.slice(0, 220)}` : ''
-        console.error(`[gd2-native] Codex failed (${err.message}${detail}), falling back to DeepSeek Flash`)
-        const flashModel = routing.fallback?.model || 'deepseek-flash'
-        progress.setStage('fallback_flash', 'fallback', `Codex lỗi (${err.message}) → chuyển sang ${flashModel}`, { provider: 'deepseek', model: flashModel })
-        runResult = await runFlashAgent({
-          ticketDir,
-          prompt,
-          apiBase: opts.flashApiBase || process.env.GD2_FLASH_API_BASE || 'https://api.deepseek.com/v1',
-          apiKey: opts.flashApiKey ?? readDeepSeekKey(opts.secretsDir || SECRETS_DIR),
-          model: flashModel,
-          ownerSession,
-          staffSession,
-          proxyServer,
-          onProgress: ev => progress.onAgentProgress(ev),
-        })
-      }
-    } else {
-      const flashModel = routing.primary?.model || routing.fallback?.model || 'deepseek-flash'
-      progress.setStage('flash', 'start_flash', `Khởi chạy ${flashModel}`, { provider: 'deepseek', model: flashModel })
-      runResult = await runFlashAgent({
+    const flash = choice => {
+      const model = choice?.model || 'deepseek-flash'
+      return { provider: 'deepseek', model, stage: 'flash', run: () => runFlashAgent({
         ticketDir,
         prompt,
         apiBase: opts.flashApiBase || process.env.GD2_FLASH_API_BASE || 'https://api.deepseek.com/v1',
         apiKey: opts.flashApiKey ?? readDeepSeekKey(opts.secretsDir || SECRETS_DIR),
-        model: flashModel,
+        model,
         ownerSession,
         staffSession,
         proxyServer,
         onProgress: ev => progress.onAgentProgress(ev),
+      }) }
+    }
+    const codex = choice => {
+      const chosen = choice.model || 'gpt-6.3-astra'
+      return { ...splitModel(chosen), stage: 'codex', run: () => (opts.agent || runCodexAgent)({
+        ticketDir,
+        prompt,
+        model: chosen,
+        effort: choice.effort || 'medium',
+        storageState: ownerSession,
+        staffSession,
+        proxyServer,
+        codexBin: opts.codexBin,
+        codexHome: opts.codexHome,
+        onProgress: ev => progress.onAgentProgress(ev),
+      }) }
+    }
+    const vendor = choice => ({ ...splitModel(choice.model), stage: 'vendor', run: async () => {
+      const root = opts.ticketsRoot || TICKETS_ROOT
+      const done = await runAgent({
+        ticketDir,
+        prompt,
+        model: choice.model,
+        effort: choice.effort,
+        storageState: ownerSession,
+        staffSession,
+        proxyServer,
+        see: VENDOR_SEES,
+        codexBin: opts.vendorSandbox || VENDOR_SANDBOX,
+        // The sandbox only takes a ticket folder below this root, and shows no other ticket.
+        env: { GD2_TICKETS_ROOT: root, MICROBIG_DATA: root },
+        onProgress: ev => progress.onAgentProgress(ev),
       })
+      const result = join(ticketDir, 'RESULT.md')
+      if (existsSync(result) && holdsSecret(readFileSync(result, 'utf8'))) throw new Error('RESULT.md có khóa hoặc token nên không đăng')
+      return done
+    } })
+    // Both slots take any choice of Admin. DeepSeek Flash with the bot's own key runs its tools in this process, outside any sandbox.
+    const use = choice => (choice?.connection === 'app_server' ? codex : choice?.connection === 'vendor' ? vendor : flash)(choice)
+    const first = opts.forceFlash ? flash(routing.primary || routing.fallback) : use(routing.primary || routing.fallback)
+    progress.setStage(first.stage, `start_${first.stage === 'flash' ? 'flash' : first.provider}`, `Khởi chạy ${first.model}`, { provider: first.provider, model: first.model })
+    try {
+      runResult = await first.run()
+    } catch (err) {
+      const next = use(routing.fallback)
+      if (opts.noFallback || first.stage === 'flash' || (next.provider === first.provider && next.model === first.model)) throw err
+      const tailLines = err.output ? String(err.output).split('\n').map(l => l.trim()).filter(Boolean).slice(-2).join(' | ') : ''
+      const detail = tailLines ? ` :: ${tailLines.slice(0, 220)}` : ''
+      const name = vendorName(first.provider)
+      console.error(`[gd2-native] ${name} failed (${err.message}${detail}), falling back to ${next.provider}:${next.model}`)
+      progress.setStage(`fallback_${next.stage}`, 'fallback', `${name} lỗi (${err.message}) → chuyển sang ${next.model}`, { provider: next.provider, model: next.model })
+      runResult = await next.run()
     }
 
     if (opts.checkResult) await opts.checkResult(item)

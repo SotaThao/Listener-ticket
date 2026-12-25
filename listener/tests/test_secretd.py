@@ -19,7 +19,7 @@ from uuid import uuid4
 
 from tg_triage import __main__ as cli
 from tg_triage import secret_ipc as wire, secret_notices, secret_rotation as rotate, secret_verify as probe
-from tg_triage import secretd, secrets_store
+from tg_triage import admin, secretd, secrets_store
 from tg_triage.config import ConfigError, load_secrets_setup
 from tests.test_secrets_cli import unit
 from tests.test_secrets_store import SecretFixture
@@ -685,6 +685,47 @@ class CodexModelDaemonTests(SecretFixture):
         self.assertFalse(self.store.path(self.NAME).exists())
         self.assertEqual(self.store.history(), [])
         self.assertEqual(self.daemon.handle("status", {})["codex_model"]["effective"], self.DEFAULT)
+
+    def test_a_connected_provider_as_backup_is_tried_by_its_own_probe(self):
+        choice, name = f"{self.OTHER} high | antigravity:gemini-4-neon low", "antigravity:gemini-4-neon"
+        catalog = self.enterContext(patch("tg_triage.microbig_models.catalog", return_value=({name: ["low"]}, "a" * 64)))
+        probe = self.enterContext(patch("tg_triage.workflow_model_smoke.vendor_tool_probe", return_value="tool_round_failed"))
+        self.smoke.return_value = b'{"ok":true}'
+        failed = self.done("set", self.set_form(value=choice))
+        self.assertEqual((failed["stored"], failed["check"], failed["failed_slot"]), (False, "invalid_reply", "fallback"))
+        probe.assert_called_once_with(name, "low")
+        self.assertEqual(self.smoke.call_count, 1)  # Codex is only asked for its own model
+        probe.return_value = None
+        self.efforts = ("high",)  # the levels of Codex say nothing about a provider
+        self.assertTrue(self.done("set", self.set_form(value=choice))["stored"])
+        status = self.daemon.handle("status", {})["codex_model"]
+        self.assertEqual((status["selected_state"], status["fallback_model"], status["fallback_effort"]), ("ok", name, "low"))
+        self.assertTrue(self.done("set", self.set_form(value=f"{self.OTHER} high | ~"))["stored"])
+        catalog.return_value = ({}, "")  # removed since
+        with self.assertRaisesRegex(wire.RemoteError, "^previous_invalid$"):
+            self.daemon.handle("rollback", self.rollback_form())
+        with self.assertRaisesRegex(wire.RemoteError, "^model_changed$"):
+            self.daemon.handle("set", self.set_form(value=choice))
+
+    def test_a_connected_provider_as_first_model_never_asks_codex(self):
+        name = "deepseek:deepseek-flash"
+        self.enterContext(patch("tg_triage.microbig_models.catalog", return_value=({name: ["low", "high"]}, "a" * 64)))
+        probe = self.enterContext(patch("tg_triage.workflow_model_smoke.vendor_tool_probe", return_value="auth"))
+        self.smoke.return_value = b'{"ok":true}'
+        failed = self.done("set", self.set_form(value=name + " high"))
+        self.assertEqual((failed["stored"], failed["check"], failed.get("failed_slot")), (False, "auth", None))
+        probe.return_value = None
+        self.assertTrue(self.done("set", self.set_form(value=name + " high"))["stored"])
+        self.assertEqual((self.smoke.call_count, probe.call_count), (0, 2))
+        self.assertTrue(self.done("set", self.set_form(value=f"{name} low | {self.OTHER} high"))["stored"])
+        self.assertEqual(self.smoke.call_count, 1)  # the backup is Codex's
+        status = self.daemon.handle("status", {})["codex_model"]
+        self.assertEqual((status["selected_state"], status["effective"], status["effective_effort"], status["fallback_model"], status["previous"]),
+                         ("ok", name, "low", self.OTHER, name))
+        self.assertEqual(admin._public_codex_model(status)["effective"], name)
+        self.assertEqual([row.get("model") for row in self.store.history()], [name] * 3)  # the refused one too
+        with self.assertRaisesRegex(wire.RemoteError, "^model_changed$"):
+            self.daemon.handle("set", self.set_form(value=name + " medium | ~"))  # a level it does not have
 
     def test_backup_is_checked_before_write_and_restored_with_primary(self):
         backup = "model.backup"

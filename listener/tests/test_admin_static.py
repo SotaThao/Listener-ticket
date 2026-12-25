@@ -235,7 +235,7 @@ LIMITS_HTTP = r"""
 sessionStorage.clear();
 const lmName = "assistant-limits", lmFlash = { connection: "deepseek", model: "deepseek-flash", effort: null };
 wfStates[lmName] = { pair: { primary: lmFlash, fallback: null }, ref: "3".repeat(64), staged: false,
-  allowed: { primary: ["deepseek", "vendor"], fallback: PICTURES ? ["deepseek", "vendor"] : [] } };
+  allowed: { primary: ["deepseek", "app_server", "vendor"], fallback: PICTURES ? ["deepseek", "app_server", "vendor"] : [] } };
 wfHoldCheck = false;
 const lmModels = { configured: true, catalog: "c".repeat(64), revision: "r".repeat(64), previous: null, check: null, csrf_token: "b".repeat(64),
   options: { "gpt-6.3-astra": ["low", "high"], "antigravity:gemini-4-neon": ["low", "medium", "high"], "claude:claude-opus-5-6": ["low", "high"] },
@@ -257,13 +257,15 @@ PICKER
     await until(() => $(text) && !$(text).disabled && shown(text) === "DeepSeek Flash | DeepSeek · khóa của bot", "card");
     await until(() => $("mb-analysis") && shown("mb-analysis").startsWith("gpt"), "models");
     if (!PICTURES) {
-      expect($(picture).disabled && shown(picture) === "Chờ Codex" && $(picture).closest(".model-slot").innerText.includes("Cấu hình máy chủ chưa cho phép"), "says why");
+      expect($(picture).disabled && shown(picture) === "Chờ model chính" && $(picture).closest(".model-slot").innerText.includes("Cấu hình máy chủ chưa cho phép"), "says why");
       $(picture).click(); expect($(picture + "-pop").hidden, "stays closed");
       document.title = "LIMITS_PASS"; return;
     }
-    expect(offered(text) === "Chờ Codex / DeepSeek Flash | DeepSeek · khóa của bot / gemini-4-neon | Antigravity / claude-opus-5-6 | Claude", offered(text));
-    expect(offered(picture).startsWith("Chờ Codex / DeepSeek Flash Vision | DeepSeek"), offered(picture));
-    pick(picture, "gemini-4-neon"); expect(shown(picture) === "gemini-4-neon | Antigravity · medium", shown(picture));
+    expect(offered(text) === "Chờ model chính / DeepSeek Flash | DeepSeek · khóa của bot / gpt-6.3-astra | Codex / gemini-4-neon | Antigravity / claude-opus-5-6 | Claude", offered(text));
+    expect(offered(picture).startsWith("Chờ model chính / DeepSeek Flash Vision | DeepSeek"), offered(picture));
+    pick(picture, "gpt-6.3-astra"); shut(picture);
+    expect($("models-save").disabled && bar().includes("cần model của hãng khác"), "Codex cannot help Codex " + bar());
+    pick(picture, "gemini-4-neon"); expect(shown(picture) === "gemini-4-neon | Antigravity · low", shown(picture));
     slide(picture, 2); expect(shown(picture) === "gemini-4-neon | Antigravity · high", shown(picture)); shut(picture);
     expect(document.activeElement === $(picture), "focus returns");
     pick(text, "claude-opus-5-6"); shut(text);
@@ -276,8 +278,8 @@ PICKER
     await until(() => result().includes("không nhìn thấy ảnh mẫu"), "picture"); wfFailure = null;
     save("x");
     await until(() => result() === "Đã lưu. Áp dụng từ lượt kế tiếp.", "saved");
-    await until(() => bar() === "Đã lưu xong Khi Codex hết hạn mức.", bar());
-    pick(text, "Chờ Codex"); expect($(text + "-pop").hidden && shown(text) === "Chờ Codex", "waiting is a choice");
+    await until(() => bar() === "Đã lưu xong Khi model chính hết hạn mức.", bar());
+    pick(text, "Chờ model chính"); expect($(text + "-pop").hidden && shown(text) === "Chờ model chính", "waiting is a choice");
     save("x");
     await until(() => told().primary === null, "one slot waits"); expect(JSON.stringify(told().fallback) === JSON.stringify(chosen.fallback), "the other slot stays");
     expect(document.documentElement.scrollWidth <= innerWidth, "width");
@@ -285,11 +287,87 @@ PICKER
   } catch (error) { document.title = "LIMITS_FAIL " + error.message; }
 })();
 """
+# One pool: Codex and every provider connected on the page, DeepSeek too, can be chosen in every slot of every job.
+SPARE_HTTP = r"""
+wfStates[wfAssistant].pair = { primary: wfInitial, fallback: lmFlash };
+wfConnections.deepseek.models = ["deepseek-flash"];
+Object.assign(modelExperiment.status, { fallback_model: null, fallback_effort: null, previous_fallback_model: null, previous_fallback_effort: null, custom_supported: true, selected_custom: false, previous_custom: false });
+"""
+SPARE_FLOW = r"""
+(async () => {
+  const until = async (check, what) => {
+    for (let i = 0; i < 200; i++) { const value = check(); if (value) return value; await new Promise(r => setTimeout(r, 25)); }
+    throw new Error("timeout " + what);
+  };
+  const expect = (value, what) => { if (!value) throw new Error(what); };
+PICKER
+  const gd2 = "assistant-models-fallback", repro = "codex-model-fallback", vendors = " / gemini-4-neon | Antigravity / claude-opus-5-6 | Claude", own = "gpt-fixture | Codex / gpt-catalog | Codex";
+  const result = name => $(name + "-result").textContent, sent = () => modelExperiment.posts.at(-1).body.value;
+  try {
+    await until(() => $(gd2) && !$(gd2).disabled && shown("mb-analysis").startsWith("gpt"), "board");
+    expect(shown(gd2) === "DeepSeek Flash (mặc định)" && !bar(), shown(gd2));
+    const main = "assistant-models-primary", codeMain = "codex-model-primary", astra = " / gpt-6.3-astra | Codex";
+    expect(offered(gd2) === "DeepSeek Flash (mặc định) / " + own + astra + vendors, offered(gd2));
+    expect(offered(main) === own + astra + vendors, offered(main));
+    expect(offered(repro) === ["Không có dự phòng", defaultModel + " | Codex", otherModel + " | Codex"].join(" / ") + astra + vendors, offered(repro));
+    expect(offered(codeMain) === [defaultModel + " | Codex", otherModel + " | Codex"].join(" / ") + astra + vendors, offered(codeMain));
+    pick(gd2, "gpt-fixture"); shut(gd2); expect(bar().includes("phải khác model chính"), "not twice the same " + bar()); $("models-discard").click();
+    pick(main, "gpt-6.3-astra"); shut(main); $("assistant-models-check").click(); wfHoldCheck = false;
+    await until(() => result(wfAssistant).startsWith("Chạy thử thành công"), "check");
+    expect(JSON.stringify(JSON.parse(wfPosts.at(-1).body.value).fallback) === JSON.stringify(lmFlash), "what was saved is sent as it was");
+    $("models-discard").click();
+
+    pick(gd2, "gemini-4-neon"); slide(gd2, 2); shut(gd2);
+    pick(repro, "claude-opus-5-6"); shut(repro);
+    expect(shown(gd2) === "gemini-4-neon | Antigravity · high" && shown(repro) === "claude-opus-5-6 | Claude · low", shown(gd2) + " / " + shown(repro));
+    modelExperiment.complete = true; modelExperiment.check = "auth"; $("codex-model-check").click();
+    await until(() => result("codex-model").includes("chạy thử") || result("codex-model").includes("xác thực"), "refused");
+    modelExperiment.check = null; $("codex-model-check").click();
+    await until(() => result("codex-model").includes("dùng được. Chưa lưu."), result("codex-model"));
+    expect(result("codex-model").includes("dự phòng Claude · claude-opus-5-6 · low") && sent() === defaultModel + " | claude:claude-opus-5-6 low", sent());
+    save(sentinelPassword);
+    await until(() => bar().startsWith("Đã lưu xong"), bar());
+    expect(JSON.stringify(JSON.parse(wfPosts.at(-1).body.value).fallback) === JSON.stringify({ connection: "vendor", model: "antigravity:gemini-4-neon", effort: "high" }), wfPosts.at(-1).body.value);
+    $("secrets-refresh-btn").click(); await new Promise(r => setTimeout(r, 200));
+    expect(shown(gd2) === "gemini-4-neon | Antigravity · high" && shown(repro) === "claude-opus-5-6 | Claude · low" && !bar().includes("chưa lưu"), "saved " + shown(gd2) + " / " + shown(repro));
+
+    // Removed on the server: the choice is named as gone, and another one repairs it.
+    delete lmModels.options["antigravity:gemini-4-neon"]; delete lmModels.options["claude:claude-opus-5-6"];
+    location.hash = "#costs"; await until(() => $("secrets-dashboard").hidden, "left"); location.hash = "#secrets/models";
+    await until(() => shown(gd2).includes("không khả dụng") && shown(repro).includes("không khả dụng"), "gone " + shown(gd2) + " / " + shown(repro));
+    pick(gd2, "DeepSeek Flash (mặc định)"); pick(repro, "Không có dự phòng");
+    expect(!$("models-save").disabled && document.documentElement.scrollWidth <= innerWidth, "repair");
+    save(sentinelPassword); await until(() => bar().startsWith("Đã lưu xong"), "repaired " + bar());
+
+    // DeepSeek is connected with the bot's key: the same entry in every slot, as a first model too.
+    Object.assign(lmModels.options, { "deepseek:deepseek-flash": ["low", "high"], "antigravity:gemini-4-neon": ["low", "medium", "high"] });
+    location.hash = "#costs"; await until(() => $("secrets-dashboard").hidden, "left again"); location.hash = "#secrets/models";
+    await until(() => $("mb-analysis").getClientRects().length && offered("mb-analysis").includes("deepseek-flash"), "read again");
+    for (const id of [main, gd2, lmName + "-primary", lmName + "-fallback", codeMain, repro, "mb-analysis", "mb-execution"])
+      for (const name of ["gpt-6.3-astra | Codex", "deepseek-flash | DeepSeek", "gemini-4-neon | Antigravity"])
+        expect(offered(id).split(" / ").filter(row => row === name).length === 1, id + " has no " + name + ": " + offered(id));
+    expect(!offered(lmName + "-fallback").includes("khóa của bot") && offered(lmName + "-primary").includes("khóa của bot"), "the bot's own connection stays only where it is saved");
+    pick(main, "deepseek-flash"); slide(main, 1); shut(main);
+    pick(lmName + "-primary", "gpt-6.3-astra"); shut(lmName + "-primary");
+    pick(codeMain, "gemini-4-neon"); shut(codeMain); pick(repro, "gpt-6.3-astra"); shut(repro);
+    expect(bar() === "4 thay đổi chưa lưu" && !$("models-save").disabled, "Codex can help another provider " + bar());
+    save(sentinelPassword); await until(() => bar().startsWith("Đã lưu xong"), bar());
+    const told = name => JSON.parse(wfPosts.findLast(post => post.name === name).body.value).primary;
+    expect(JSON.stringify(told(wfAssistant)) === JSON.stringify({ connection: "vendor", model: "deepseek:deepseek-flash", effort: "high" }), JSON.stringify(told(wfAssistant)));
+    expect(JSON.stringify(told(lmName)) === JSON.stringify({ connection: "app_server", model: "gpt-6.3-astra", effort: "low" }), JSON.stringify(told(lmName)));
+    expect(sent() === "antigravity:gemini-4-neon medium | gpt-6.3-astra", sent());
+    pick(main, "gpt-fixture"); shut(main);
+    expect($("models-save").disabled && bar().includes("cần model của hãng khác"), "going back to Codex asks for another helper " + bar());
+    $("models-discard").click();
+    document.title = "SPARE_PASS";
+  } catch (error) { document.title = "SPARE_FAIL " + error.message; }
+})();
+"""
 # Connecting a vendor the way Orca connects an account: open the link, paste the code, done. Any other provider: a key.
 VENDORS_HTTP = r"""
 const sent = [], link = "https://claude.ai/oauth/authorize?I" + "a".repeat(200);
 const vendor = (name, label, ways, connected = false) => ({ name, label, ways, connected, models: connected ? 3 : 0, prefixes: ways.includes("key") ? ["sk-ant-oat", "sk-ant-api"] : [], hint: null });
-const state = { configured: true, csrf_token: "b".repeat(64), job: null, vendors: [vendor("antigravity", "Antigravity", ["link"]), vendor("claude", "Claude", ["link", "key"])],
+const state = { configured: true, csrf_token: "b".repeat(64), job: null, vendors: [vendor("antigravity", "Antigravity", ["link"]), vendor("claude", "Claude", ["link", "key"]), { ...vendor("deepseek", "DeepSeek", ["bot", "key"]), prefixes: [""] }],
   providers: [["openrouter", "OpenRouter"], ["xai", "SpaceXSI"], ...Array.from({ length: 30 }, (_, n) => ["hang-" + n, "Hãng " + n])] };
 const job = (phase, fields) => Object.assign(state, { job: { id: "1", vendor: "claude", label: "Claude", turn: 0, account: null, phase, ...fields } });
 window.fetch = async (path, options = {}) => {
@@ -305,7 +383,7 @@ window.fetch = async (path, options = {}) => {
   else if (body.action === "remove") job("failed", { id: "2", message: "Agent Microbig đang dùng model của Claude." });
   else if (body.way === "link") job("waiting", { url: link, code: null, seconds: 590 });
   else job("starting", { vendor: body.vendor, label: "SpaceXSI", percent: 43 });
-  if (body.action === "answer") state.vendors = [state.vendors[0], vendor("claude", "Claude", ["link", "key"], true)];
+  if (body.action === "answer") state.vendors = [state.vendors[0], vendor("claude", "Claude", ["link", "key"], true), state.vendors[2]];
   return reply(202, state);
 };
 """
@@ -323,6 +401,10 @@ VENDORS_FLOW = r"""
   try {
     await until(() => row("claude"), "rows"); narrow("rows");
     expect(!seen("vendors-tools") && $("vendors-count").textContent === "Chỉ có Codex", "nothing is open");
+    press("deepseek", "Kết nối");
+    expect($("vendors-ways").innerText.includes("Dùng khóa DeepSeek của bot") && $("vendors-ways").querySelector("[value=bot]").checked && !seen("vendors-key-field"), "the key of the bot needs no typing");
+    confirm("x"); await until(() => sent.length === 1, "bot"); expect(JSON.stringify(sent.shift()) === '{"action":"connect","vendor":"deepseek","confirm_password":"x","way":"bot","key":""}', "bot way");
+    job("done", { vendor: "deepseek", label: "DeepSeek", message: "Đã kết nối DeepSeek." }); await until(() => $("vendors-message").textContent === "Đã kết nối DeepSeek.", "bot done");
     press("claude", "Kết nối");
     expect(row("claude").contains($("vendors-form")) && !seen("vendors-key-field") && document.activeElement === $("vendors-password"), "in its own row");
     confirm("sai"); await until(() => $("vendors-message").textContent === "Mật khẩu Admin chưa đúng.", "password"); expect(seen("vendors-form"), "still open");
@@ -579,6 +661,14 @@ class AdminStaticTests(unittest.TestCase):
                 mock = (CODEX_HTTP + CODEX_MODEL_HTTP + "const wfLegacyFound = false, PICTURES = " + str(pictures).lower() + ";"
                         + WORKFLOW_HTTP + LIMITS_HTTP)
                 self.assertEqual(self.headless_title(viewport, mock, LIMITS_FLOW.replace("PICKER", PICKER)), "LIMITS_PASS")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
+                         "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
+    def test_connected_providers_can_stand_in_for_codex_in_browser(self):
+        mock = (CODEX_HTTP + CODEX_MODEL_HTTP + "const wfLegacyFound = false, PICTURES = true;" + WORKFLOW_HTTP + LIMITS_HTTP + SPARE_HTTP)
+        for viewport in (390, 1440):
+            with self.subTest(viewport=viewport):
+                self.assertEqual(self.headless_title(viewport, mock, SPARE_FLOW.replace("PICKER", PICKER)), "SPARE_PASS")
 
     def test_provider_marks_are_drawn_from_the_page_itself(self):
         page = self.read("index.html")
@@ -1353,7 +1443,7 @@ experiment.configured = true;
 experiment.helper = true;
 const wfAssistant = "assistant-models", wfRepro = "code-repro-models";
 const wfInitial = { connection: "app_server", model: "gpt-fixture", effort: null };
-const wfConnections = { app_server: { models: ["gpt-fixture"], efforts: ["low", "medium", "high"] },
+const wfConnections = { app_server: { models: ["gpt-fixture", "gpt-catalog"], efforts: ["low", "medium", "high"] },
   deepseek: { models: ["deepseek-fixture"], efforts: [] }, router: { models: ["cx/catalog"], efforts: [] } };
 const wfStates = Object.fromEntries([wfAssistant, wfRepro].map(name => [name, {
   pair: { primary: wfInitial, fallback: null }, ref: "3".repeat(64), connections: wfConnections, staged: false
@@ -1440,11 +1530,12 @@ PICKER
     await until(() => $("secret-resume").textContent.includes(kept), "legacy Code Repro job result");
     expect(!sessionStorage.getItem("listener-admin.secret-job") && !$(repro).disabled && wfPosts.length === 0, "legacy job blocked the board or was sent again");
     expect(shown(main) === "gpt-fixture | Codex · Mặc định" && shown(spare) === "DeepSeek Flash (mặc định)", shown(main) + " / " + shown(spare));
-    expect(offered(spare) === "DeepSeek Flash (mặc định) / deepseek-fixture | DeepSeek", offered(spare));
+    expect(offered(spare) === "DeepSeek Flash (mặc định) / gpt-fixture | Codex / gpt-catalog | Codex / deepseek-fixture | DeepSeek", offered(spare));
+    expect(offered(main) === "gpt-fixture | Codex / gpt-catalog | Codex", offered(main));
 
     // An id typed by hand goes to the connection that can take it.
-    const alias = "cx/Exact.Custom";
-    typeIn(main, alias, "Dùng ID “" + alias + "” | Router");
+    const alias = "gpt-Exact.Custom";
+    typeIn(main, alias, "Dùng ID “" + alias + "” | Codex"); shut(main);
     pick(spare, "deepseek-fixture");
     expect(bar() === "2 thay đổi chưa lưu", bar());
     $("assistant-models-check").click();
@@ -1456,7 +1547,7 @@ PICKER
     expect($("models-save").hidden && bar() === "Đang chạy thử Assistant và GĐ2 Nexora…", bar());
     wfHoldCheck = false;
     await until(() => result(wfAssistant) === "Chạy thử thành công. Chưa lưu.", "check result");
-    expect(told(0).primary.connection === "router" && told(0).primary.model === alias && told(0).primary.effort === null
+    expect(told(0).primary.connection === "app_server" && told(0).primary.model === alias && told(0).primary.effort === null
       && told(0).fallback.connection === "deepseek" && Object.keys(wfPosts[0].body).length === 2 && !Object.hasOwn(wfPosts[0].body, "confirm_password"), "check payload");
     expect(wfStates[wfAssistant].pair.primary.model === wfInitial.model, "check persisted");
 
@@ -1470,7 +1561,7 @@ PICKER
     confirm(sentinelPassword);
     await until(() => bar() === "Đã lưu 1 nhóm. 1 nhóm chưa lưu được. Xem lý do ở từng nhóm.", bar());
     expect(!$("models-confirm").open && !$("models-password").value, "the password is gone with the dialog");
-    expect(result(wfAssistant).includes("GĐ2 Nexora khi Codex lỗi · DeepSeek") && result(wfAssistant).includes("từ chối xác thực"), result(wfAssistant));
+    expect(result(wfAssistant).includes("GĐ2 Nexora khi model chính lỗi · DeepSeek") && result(wfAssistant).includes("từ chối xác thực"), result(wfAssistant));
     expect(shown(main).startsWith(alias) && !$("models-save").hidden && !$("models-save").disabled, "the refused choice is still there to save");
     expect(modelExperiment.posts.length === 1 && modelExperiment.status.effective === otherModel, "the other job was saved");
     wfFailure = null;
@@ -1487,20 +1578,20 @@ PICKER
     $("secret-close").click(); await until(() => bar() === "2 thay đổi chưa lưu", bar());
 
     save(sentinelPassword);
-    await until(() => result(wfAssistant).includes("Assistant vẫn dùng App Server"), "saved, but not in use yet: " + result(wfAssistant));
+    await until(() => result(wfAssistant).includes("Assistant vẫn dùng model như trước"), "saved, but not in use yet: " + result(wfAssistant));
     expect(wfStates[wfAssistant].pair.primary.model === alias && wfStates[wfAssistant].pair.fallback.model === "deepseek-fixture", "saved pair");
 
     // Going back asks first, and sends the version that was on the screen.
-    pick(main, "cx/catalog");
+    pick(main, "gpt-catalog"); shut(main);
     $("assistant-models-rollback").click();
     expect($("models-confirm").open && $("models-confirm-title").textContent.startsWith("Quay về lần lưu trước"), "asks");
     $("models-confirm-cancel").click(); const before = wfPosts.length;
-    expect(!$("models-confirm").open && shown(main).startsWith("cx/catalog") && wfPosts.length === before, "cancel keeps the draft");
+    expect(!$("models-confirm").open && shown(main).startsWith("gpt-catalog") && wfPosts.length === before, "cancel keeps the draft");
     $("assistant-models-rollback").click(); confirm(sentinelPassword);
     await until(() => result(wfAssistant) === "Đã quay về lựa chọn trước.", "rollback " + result(wfAssistant));
     expect(wfPosts.at(-1).action === "rollback" && wfPosts.at(-1).body.prev_ref === wfPreviousRef && !Object.hasOwn(wfPosts.at(-1).body, "value"), "rollback payload");
     expect(shown(main) === "gpt-fixture | Codex · Mặc định", shown(main));
-    pick(main, "cx/catalog"); $("models-discard").click();
+    pick(main, "gpt-catalog"); shut(main); $("models-discard").click();
     expect(!bar() && shown(main).startsWith("gpt-fixture"), "discard");
     expect(document.documentElement.scrollWidth <= document.documentElement.clientWidth, "horizontal overflow");
     document.title = "WORKFLOW_UI_PASS";

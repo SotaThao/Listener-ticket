@@ -1,8 +1,10 @@
 #!/bin/bash
-# Everything the Microbig Agent starts runs in here: its CLI, its shell, the browser, npm and the checks.
+# Everything the Microbig Agent starts runs in here: its CLI, its shell, the browser, npm and the checks. Nexora's GĐ2
+# runs the Agent of another vendor in here too, when Codex fails.
 # It sees its own work folder, the read-only source, the tools and the network. It sees no token, no Listener
 # data and no other ticket. Codex is called with its own arguments; `--run DIR cmd...` runs one command instead;
-# `--vendor NAME [--put FILE TEXT]... -- cmd...` runs the CLI of another vendor, see vendor-agent.mjs;
+# `--vendor NAME [--put FILE TEXT | --pass FILE PATH | --see PATH]... -- cmd...` runs the CLI of another vendor, see
+# vendor-agent.mjs: FILE is made in its home from a text or a copy, and PATH of --see is there to read;
 # `--vendor NAME --login -- cmd...` lets that CLI sign in and keep its login, see add-vendor.sh.
 set -euo pipefail
 
@@ -49,8 +51,13 @@ if [[ ${1:-} == --vendor ]]; then
   if [[ $1 == --login ]]; then
     exec /usr/bin/bwrap "${args[@]}" --bind "$vendor/login/home" "$home" --chdir "$work" -- "${@:3}"
   fi
-  while [[ $1 == --put ]]; do
-    exec {fd}< <(printf %s "$3"); args+=(--perms 0600 --file "$fd" "$home/$2"); shift 3
+  while [[ $1 != -- ]]; do
+    case $1 in
+    --put) exec {fd}< <(printf %s "$3"); args+=(--perms 0600 --file "$fd" "$home/$2"); shift 3 ;;
+    --pass) exec {fd}< "$3"; args+=(--perms 0600 --file "$fd" "$home/$2"); shift 3 ;;
+    --see) args+=(--ro-bind-try "$2" "$2"); shift 2 ;;
+    *) echo "sandbox: option not allowed" >&2; exit 64 ;;
+    esac
   done
   while IFS= read -r -d '' file; do
     exec {fd}< "$vendor/login/home/$file"; args+=(--perms 0600 --file "$fd" "$home/$file")

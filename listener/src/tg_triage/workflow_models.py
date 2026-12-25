@@ -13,10 +13,11 @@ FLASH = "deepseek-flash"
 WORKFLOWS = (ASSISTANT, REPRO, LIMITS)
 LIVE = (ASSISTANT, LIMITS)
 CONNECTIONS = ("app_server", "deepseek", "router")
-# A provider connected on Admin, with models named `vendor:model`. Only LIMITS takes it: the other files are also read
-# by services that know the three connections above.
+# A provider connected on Admin, with models named `vendor:model`. ASSISTANT and LIMITS take it in every slot.
 VENDOR = "vendor"
 PROVIDERS = (*CONNECTIONS, VENDOR)
+# What GĐ1 itself can run on. The older two connections are only kept for a choice saved long ago.
+ANSWERS_CHAT = ("app_server", VENDOR)
 SLOTS = ("primary", "fallback")
 PROBE_CONTRACTS = (
     ("repro",), ("topic_facts",), ("facts", "topic_facts"),
@@ -34,6 +35,7 @@ PROBE_FAILURES = frozenset((
 def model_id(connection, value):
     pattern = {"router": ROUTER_MODEL_RE, VENDOR: VENDOR_MODEL_RE}.get(connection, MODEL_RE)
     if (not isinstance(value, str) or len(value) > 128 or not pattern.fullmatch(value)
+            or connection == "app_server" and ":" in value
             or any(part in {".", ".."} for part in value.split("/"))):
         raise ValueError("invalid model ID")
     return value
@@ -65,9 +67,9 @@ def pair(value, *, empty_primary=False, name=None):
     result = {slot: selection(parsed[slot]) for slot in SLOTS}
     chosen = [item for item in result.values() if item is not None]
     if name == LIMITS:
-        if any(item != flash() and item["connection"] != VENDOR for item in chosen):
+        if any(item != flash() and item["connection"] not in ANSWERS_CHAT for item in chosen):
             raise ValueError("invalid quota fallback")
-    elif any(item["connection"] == VENDOR for item in chosen):
+    elif name != ASSISTANT and any(item["connection"] == VENDOR for item in chosen):
         raise ValueError("provider not supported here")
     elif result["primary"] is None and not empty_primary:
         raise ValueError("missing primary")
@@ -85,7 +87,7 @@ def flash():
 def limit_options(config):
     """The connections each slot may use. Primary and fallback encode text and image turns independently."""
     model = config.model
-    offered = [*(["deepseek"] if model.provider == "deepseek" and model.name == FLASH else []), VENDOR]
+    offered = [*(["deepseek"] if model.provider == "deepseek" and model.name == FLASH else []), *ANSWERS_CHAT]
     text = offered if model.cloud_consent else []
     return {"primary": text, "fallback": text if model.cloud_image_consent else []}
 

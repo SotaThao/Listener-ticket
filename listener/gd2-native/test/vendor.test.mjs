@@ -8,9 +8,9 @@ import { after, describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { createCodexTraceParser, isLoginError, isQuotaError, quotaReset, splitModel } from '../codex-agent.mjs'
 import { sweepOnce } from '../gd2-runner.mjs'
-import { holdsSecret, options } from '../microbig-gd2.mjs'
+import { options } from '../microbig-gd2.mjs'
 import { processJob } from '../microbig-gd3.mjs'
-import { reader, runAgent } from '../vendor-agent.mjs'
+import { holdsSecret, reader, runAgent } from '../vendor-agent.mjs'
 import { answer, failure, serve } from '../vendor-chat.mjs'
 import { agent, fakes, fixture, job, place } from './support.mjs'
 
@@ -59,6 +59,7 @@ test('every CLI shows the same steps on Admin', () => {
     code_('text', { text: 'Xong' }), code_('step_finish', { reason: 'stop', tokens: { input: 30, output: 40, cache: { read: 600 } } })]), { failure: '', resetAt: null, usage, steps: seen })
   assert.deepEqual(steps('opencode', [used('c3', 'playwright_browser_click', { target: 'e9' }, { status: 'error', error: '### Error\nError: Ref e9 not found' })]).steps,
     [['tool', 'playwright.browser_click', 'failed', '{"target":"e9"}', 'Error: Ref e9 not found']])
+  assert.equal(steps('opencode', [used('c4', 'playwright_staff_browser_navigate', page, { output: browser })]).steps[0][1], 'playwright_staff.browser_navigate')
   const refused = steps('antigravity', [agy(8, 'ACTIVE', 'call_mcp_tool', { ServerName: 'playwright', ToolName: 'browser_click', Arguments: {} }),
     agy(8, 'ERROR', 'call_mcp_tool', { ServerName: 'playwright', ToolName: 'browser_click', Arguments: {} }, { error: { type: 'TOOL_ERROR', message: 'invalid arguments' } })])
   assert.deepEqual(refused.steps.map(s => [s[1], s[2], s[4]]), [['playwright.browser_click', 'failed', 'invalid arguments']], 'a step that failed is not still running')
@@ -236,6 +237,46 @@ using('GĐ2 waits for the quota of the chosen vendor and goes on when it is load
   utimesSync(vendors, 2000, 2000)
   assert.equal(await sweepOnce(opts), 1)
   assert.deepEqual([started.length, shown()[0], shown()[1]], [2, 'done', 'cho'])
+})
+
+using('the GĐ2 of Nexora gives the ticket to the chosen vendor when Codex fails', async f => {
+  const ticket = join(f.cfg.tickets, 'bug/ticket-7'), at = name => join(f.root, name), state = JSON.stringify({ origins: [{ origin: 'https://x.test', localStorage: [] }] })
+  place(ticket, { 'TASK.md': `# vlink/nexora · bug · #7 · v1\n\n<!-- ${'b'.repeat(64)} -->\n` })
+  place(f.root, { 'owner.json': state, 'staff.json': state, 'AGENT.md': 'Vai trò' })
+  const opts = { ticketsRoot: f.cfg.tickets, stateFile: at('s.json'), usageFile: at('u.jsonl'), progressDir: at('gd2'), agentMd: at('AGENT.md'), skipPublish: true, maxAttempts: 1,
+    ownerSession: at('owner.json'), staffSession: at('staff.json'), proxyServer: 'http://127.0.0.1:9', vendorSandbox: sandbox(f), agent: async () => { throw new Error('rate_limited') },
+    routing: { primary: { connection: 'app_server', model: 'gpt-6.3-astra', effort: 'medium' }, fallback: { connection: 'vendor', model: 'the:m', effort: 'low' } } }
+  const works = text => `cat > /dev/null; echo "$MICROBIG_DATA $GD2_TICKETS_ROOT" > '${at('env')}'; printf '### 1. Tóm tắt\\n${text}\\n' > RESULT.md; ${line({ type: 'result', usage: { output_tokens: 3 } })}`
+  load('the', works('xong'), { files: { 'mcp.json': '{mcp}', 'local.json': '{local}' } })
+  assert.equal(await sweepOnce(opts), 1)
+  const shown = () => { const p = JSON.parse(readFileSync(at('gd2/ticket-7.json'), 'utf8')); return [p.status, p.provider, p.model, p.error] }
+  assert.deepEqual(shown(), ['done', 'the', 'm', null])
+  const args = readFileSync(at('args'), 'utf8').split('\0'), after = (flag, name) => args[args.findIndex((a, i) => a === flag && args[i + 1] === name) + 2]
+  const servers = JSON.parse(after('--put', 'mcp.json')).mcpServers, local = JSON.parse(after('--put', 'local.json'))
+  assert.deepEqual([Object.keys(servers), Object.keys(local)], [['playwright', 'playwright_staff'], ['playwright', 'playwright_staff']])
+  for (const [server, file] of [['playwright', 'owner-session.json'], ['playwright_staff', 'staff-session.json']]) {
+    assert.equal(servers[server].args[servers[server].args.indexOf('--storage-state') + 1], '/home/agent/' + file)
+    assert.ok(servers[server].args.includes('http://127.0.0.1:9') && local[server].command.includes('/home/agent/' + file))
+  }
+  assert.equal(after('--pass', 'owner-session.json'), at('owner.json'))
+  assert.ok(!existsSync(after('--pass', 'staff-session.json')), 'the prepared copy is gone')
+  assert.deepEqual(args.flatMap((a, i) => a === '--see' ? [args[i + 1]] : []), ['/data/repos/vlink-nexora', '/data/repos/vlink-nexora-fe', '/var/lib/tg-triage-codegraph', '/opt/agentfleet/gd2-case-toolbox/skills'])
+  assert.equal(readFileSync(at('env'), 'utf8').trim(), `${f.cfg.tickets} ${f.cfg.tickets}`)
+  // A vendor may also come first, with Codex or another vendor behind it.
+  const first = { connection: 'vendor', model: 'the:m', effort: 'low' }, codex = { connection: 'app_server', model: 'gpt-6.3-astra', effort: 'high' }, asked = []
+  const agent = async o => { asked.push([o.model, o.effort]); writeFileSync(join(o.ticketDir, 'RESULT.md'), '### 1. Tóm tắt\nxong\n'); return { provider: 'codex', model: o.model } }
+  const again = async routing => { rmSync(at('s.json')); const n = await sweepOnce({ ...opts, agent, routing }); return [n, ...shown().slice(0, 3)] }
+  assert.deepEqual([await again({ primary: first, fallback: codex }), asked], [[1, 'done', 'the', 'm'], []])
+  load('the', 'cat > /dev/null; exit 3')
+  assert.deepEqual([await again({ primary: first, fallback: codex }), asked], [[1, 'done', 'codex', 'gpt-6.3-astra'], [['gpt-6.3-astra', 'high']]])
+  load('kia', works('xong'))
+  assert.deepEqual(await again({ primary: first, fallback: { ...first, model: 'kia:n' } }), [1, 'done', 'kia', 'n'])
+  assert.deepEqual((await again({ primary: first, fallback: first })).slice(0, 2), [0, 'failed'])
+  // Its key may not reach GitHub.
+  load('the', works('khoa-rieng-the'))
+  rmSync(at('s.json'))
+  assert.equal(await sweepOnce(opts), 0)
+  assert.deepEqual([shown()[0], shown()[3]], ['failed', 'RESULT.md có khóa hoặc token nên không đăng'])
 })
 
 using('GĐ3 gives the job to the vendor of its proposal and names it on Admin', async f => {
