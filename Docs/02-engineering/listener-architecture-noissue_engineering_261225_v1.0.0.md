@@ -169,12 +169,40 @@ Khảo sát ngày 25/12/2026 bằng cách bấm trên giao diện thật: chạy
 
 **Điểm lệch, nặng trước**
 
-1. **Chi phí không theo dự án đang chọn.** Chọn Microbig, trang vẫn hiện nhãn "Microbig" nhưng số tiền và bảng ticket là của mọi dự án. Trong mẫu thử, menu đếm 8 lượt, còn trang Chi phí cộng 16 lượt.
+1. **Chi phí không theo dự án đang chọn.** Chọn Microbig, trang vẫn hiện nhãn "Microbig" nhưng số tiền và bảng ticket là của mọi dự án. Trong mẫu thử, menu đếm 8 lượt, còn trang Chi phí cộng 16 lượt. Báo cáo Agent cũng vậy: chọn Nexora vẫn thấy ticket Microbig dưới nhãn dự án Nexora.
 2. **Báo cáo Agent không có địa chỉ.** Không gửi được link "duyệt ticket này". Mở một ticket rồi bấm lùi thì rời luôn trang Báo cáo Agent thay vì về danh sách. Điều này dễ gặp nhất trên điện thoại.
 3. **Các trang nối nhau bằng GitHub.** Batch, lượt, chi phí và báo cáo cùng nói về một ticket, nhưng không trang nào mở thẳng báo cáo Agent của ticket đó, và báo cáo không dẫn về batch hay lượt.
 4. **Trang cài đặt mở ra ở giữa.** Các mục dùng chung một vùng cuộn. Cuộn xuống ở Tổng quan rồi bấm AI & Model thì tiêu đề nằm ngoài màn hình.
 5. **Địa chỉ sai không báo gì.** `#secrets/foo` hay `#agent-reports/47` đều hiện trang batch, còn thanh địa chỉ giữ nguyên.
 6. **Lệch nhỏ.** Menu ghi "Tổng quan", trang ghi "Key & cấu hình". Tab trình duyệt luôn là "Listener Admin". Link ticket mở tab mới ở Chi phí và Báo cáo, nhưng thay luôn trang Admin ở batch và lượt.
+
+### Admin: trải nghiệm sử dụng
+
+Cũng thử trên bản dựng với dữ liệu mẫu (30 batch, 90 lượt, 6 báo cáo): đi theo việc thật và đo mười trang ở máy tính, điện thoại, giao diện sáng và tối.
+
+| Việc của Owner | Kết quả thử | Đánh giá |
+|---|---|---|
+| Biết có ticket đang chờ mình | Đăng nhập xong vào trang batch. Menu Báo cáo Agent không có số đếm, màn hình không nhắc gì | Yếu |
+| Trả lời một ticket | Ba lần bấm tới ô trả lời, có câu soạn sẵn. Chữ đang gõ còn nguyên khi tự làm mới, đổi trang, hết phiên | Tốt |
+| Tìm batch bị lỗi | Mỗi dòng chỉ có tên nhóm, mã và số tin. Không có giờ, kết quả, nội dung, bộ lọc hay ô tìm | Yếu |
+| Đổi model | Trang có bốn ô mật khẩu và mười nút kiểm tra, lưu, quay về. Rời trang thì mất lựa chọn, không báo | Yếu |
+| Xem chi phí trên điện thoại | Dài 19 màn hình, vì 90 lượt xếp thành thẻ | Yếu |
+| Dừng khẩn cấp | Luôn hiện ở Báo cáo Agent, nói rõ hậu quả, cần mật khẩu | Tốt |
+| Mất kết nối | Báo rõ và giữ dữ liệu cũ. Ô "Bot: Đang chạy" vẫn xanh | Khá |
+
+**Số đo**
+
+- Tương phản chữ đạt chuẩn AA ở phần nhìn thấy đầu tiên của cả mười trang, sáng và tối. Bộ đo đã được thử với chữ cố tình làm mờ.
+- Không trang nào tràn ngang ở 390 px. Mọi nút và ô nhập đều có tên cho trình đọc màn hình, viền focus luôn hiện.
+- Link trong bảng Chi phí chỉ cao 16 px, khó bấm trên điện thoại. Các nút khác trên điện thoại hầu hết cao từ 44 px.
+- Dùng bàn phím phải bấm Tab 14 đến 15 lần mới vào nội dung, chưa có link bỏ qua menu.
+
+**Điểm nhỏ**
+
+- Không có nút Đăng xuất, dù máy chủ đã có `/api/logout`. Phiên mặc định kéo dài 12 giờ.
+- Số cạnh "Nhật ký lượt" là số lượt đã tải, tối đa 50 ở trang đầu, không phải tổng.
+- Ô "Cảnh báo Admin" tô đỏ cả khi bằng 0.
+- READY, NEED_INFO và HOLD để nguyên tiếng Anh, trong khi phần còn lại là tiếng Việt.
 
 ## 6. Quy mô mã
 
@@ -204,6 +232,8 @@ Xếp theo thứ tự nên làm. Việc 2 quan trọng nhất; việc 1 nhỏ v�
 | 9 | Hiện đủ token GitHub ở trang Key | Nhỏ | Cùng việc 8 |
 | 10 | Sửa Chi phí theo dự án và các lỗi điều hướng nhỏ | Nhỏ | Ngay, làm được độc lập |
 | 11 | Mỗi batch, báo cáo và bộ lọc có địa chỉ riêng, nối chéo theo ticket | Vừa | Sau việc 10 |
+| 12 | Đưa việc cần Owner làm lên trước | Vừa | Cùng việc 10 |
+| 13 | Một cách lưu cho mọi cài đặt | Vừa | Sau việc 12 |
 
 ### 7.1 Đưa unit thiếu vào repo
 
@@ -280,11 +310,22 @@ Xếp theo thứ tự nên làm. Việc 2 quan trọng nhất; việc 1 nhỏ v�
 - **Nối chéo.** Ở batch, lượt và chi phí, ticket Microbig có thêm link "Báo cáo Agent". Báo cáo có link về batch và lượt đã tạo ticket.
 - **Lợi ích.** Thông báo Telegram có thể dẫn Owner tới đúng ticket cần duyệt.
 
+### 7.12 Đưa việc cần Owner làm lên trước
+
+- **Hiện trạng.** Xem [phần trải nghiệm](#admin-trải-nghiệm-sử-dụng).
+- **Đề xuất.** Menu Báo cáo Agent có số ticket đang chờ Owner. Dòng batch hiện giờ, câu đầu của tin và kết quả nặng nhất, ví dụ Lỗi hoặc Cần người xử lý. Thêm bộ lọc "Cần xem". Trạng thái dùng chữ tiếng Việt, giữ mã gốc trong chi tiết.
+- **Điện thoại.** Bảng lượt ở Chi phí chỉ hiện 10 dòng, có nút xem thêm. Link trong bảng cao tối thiểu 24 px.
+
+### 7.13 Một cách lưu cho mọi cài đặt
+
+- **Đề xuất.** Bỏ các ô mật khẩu nằm sẵn. Mọi nút lưu mở cùng một hộp xác nhận như phần GĐ3: đổi từ đâu sang đâu, áp dụng cho đâu, rồi nhập mật khẩu. Dùng một tên nút là "Kiểm tra và lưu". Rời trang khi chưa lưu thì giữ lại lựa chọn và báo.
+- **Kèm theo.** Thêm nút Đăng xuất và link bỏ qua menu.
+
 ## 8. Chưa xác minh
 
 - `gd2-runner.mjs` trên `gw-01` khác bản trong `main`. Chưa rà phần khác nhau ngoài đoạn chọn model.
 - Tính năng Code Repro của bot đang bật hay tắt trên `gw-01`.
 - Trạng thái dịch vụ, unit thật và cấu hình đang dùng trên `gw-01`, gồm chế độ `propose` hay `decide` và các cổng của GĐ3.
 - Test Node của `listener/gd2-native` chưa chạy trong lượt này. Bộ test Python (4.973 test), kiểm chính sách và kiểm rule pack đã chạy tại `7c669d2`, đều đạt.
-- Liên kết giao diện mới thử với dữ liệu mẫu. Với dữ liệu thật, số lượng và tình huống hiếm có thể khác.
+- Liên kết và trải nghiệm giao diện mới thử với dữ liệu mẫu, chưa quan sát Owner dùng thật. Với dữ liệu thật, số lượng và tình huống hiếm có thể khác.
 - Con số 1.766 dòng ở mục 7.4 tính bằng phân tích import, nên cần rà lại trước khi xóa.

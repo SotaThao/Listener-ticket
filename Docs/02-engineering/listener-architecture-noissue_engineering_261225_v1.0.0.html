@@ -140,7 +140,7 @@ footer{padding:14px 0 60px}
 </header>
 
 <nav aria-label="Mục lục"><div>
-  <a href="#duong-di">Đường đi</a><a href="#tien-trinh">Tiến trình</a><a href="#gd1">Bên trong GĐ1</a><a href="#agent">Agent và model</a><a href="#cai-dat">Admin</a><a href="#lien-ket">Liên kết UI</a><a href="#de-xuat">Đề xuất</a><a href="#chua-ro">Chưa xác minh</a>
+  <a href="#duong-di">Đường đi</a><a href="#tien-trinh">Tiến trình</a><a href="#gd1">Bên trong GĐ1</a><a href="#agent">Agent và model</a><a href="#cai-dat">Admin</a><a href="#lien-ket">Liên kết UI</a><a href="#ux">Trải nghiệm</a><a href="#de-xuat">Đề xuất</a><a href="#chua-ro">Chưa xác minh</a>
 </div></nav>
 
 <main>
@@ -242,7 +242,7 @@ footer{padding:14px 0 60px}
   </div>
   <h3>Sáu điểm lệch, nặng trước</h3>
   <ul>
-    <li><b>Chi phí không theo dự án đang chọn.</b> Chọn Microbig, trang vẫn hiện nhãn “Microbig” nhưng tiền và ticket là của mọi dự án. Trong mẫu thử, menu đếm 8 lượt, còn trang này cộng 16.</li>
+    <li><b>Chi phí không theo dự án đang chọn.</b> Chọn Microbig, trang vẫn hiện nhãn “Microbig” nhưng tiền và ticket là của mọi dự án. Trong mẫu thử, menu đếm 8 lượt, còn trang này cộng 16. Báo cáo Agent cũng vậy: chọn Nexora vẫn thấy ticket Microbig.</li>
     <li><b>Báo cáo Agent không có địa chỉ.</b> Không gửi được link “duyệt ticket này”. Mở ticket rồi bấm lùi thì rời luôn trang, dễ gặp nhất trên điện thoại.</li>
     <li><b>Các trang nối nhau bằng GitHub.</b> Batch, lượt và chi phí không mở thẳng được báo cáo Agent của cùng ticket, và báo cáo không dẫn ngược lại.</li>
     <li><b>Trang cài đặt mở ra ở giữa.</b> Cuộn xuống ở Tổng quan rồi bấm AI &amp; Model thì tiêu đề nằm ngoài màn hình.</li>
@@ -250,6 +250,24 @@ footer{padding:14px 0 60px}
     <li><b>Lệch nhỏ.</b> Menu ghi “Tổng quan”, trang ghi “Key &amp; cấu hình”. Tab trình duyệt luôn là “Listener Admin”. Link ticket lúc mở tab mới, lúc thay luôn trang Admin.</li>
   </ul>
   <p>Đang tốt: cả mười mục menu mở đúng trang, link sâu vẫn giữ sau khi đăng nhập, lùi và tiến chạy đúng giữa batch, lượt và chi phí. Cách sửa nằm ở <a href="#p10">đề xuất 10 và 11</a>.</p>
+</section>
+
+<section id="ux">
+  <h2>Admin: dùng thật thì thế nào</h2>
+  <p>Tôi đi theo bảy việc thường ngày trên bản dựng với dữ liệu mẫu.</p>
+  <div class="scroll"><table>
+    <thead><tr><th>Việc của bạn</th><th>Kết quả thử</th><th>Đánh giá</th></tr></thead>
+    <tbody>
+      <tr><th>Biết có ticket đang chờ</th><td>Vào thẳng trang batch, menu không đếm, không có lời nhắc</td><td><b style="color:var(--bad)">Yếu</b></td></tr>
+      <tr><th>Tìm batch bị lỗi</th><td>Mỗi dòng chỉ có tên nhóm, mã và số tin. Không có bộ lọc hay ô tìm</td><td><b style="color:var(--bad)">Yếu</b></td></tr>
+      <tr><th>Đổi model</th><td>Bốn ô mật khẩu, mười nút. Rời trang thì mất lựa chọn, không báo</td><td><b style="color:var(--bad)">Yếu</b></td></tr>
+      <tr><th>Xem chi phí trên điện thoại</th><td>Dài 19 màn hình, link chỉ cao 16 px</td><td><b style="color:var(--bad)">Yếu</b></td></tr>
+      <tr><th>Trả lời một ticket</th><td>Ba lần bấm, có câu soạn sẵn. Chữ đang gõ còn nguyên cả khi hết phiên</td><td><b style="color:var(--good)">Tốt</b></td></tr>
+      <tr><th>Dừng khẩn cấp</th><td>Luôn hiện ở Báo cáo Agent, nói rõ hậu quả</td><td><b style="color:var(--good)">Tốt</b></td></tr>
+      <tr><th>Mất kết nối</th><td>Báo rõ, giữ dữ liệu cũ. Riêng ô “Bot: Đang chạy” vẫn xanh</td><td>Khá</td></tr>
+    </tbody>
+  </table></div>
+  <p>Nền tảng tốt: chữ đủ tương phản ở cả giao diện sáng và tối, không tràn ngang trên điện thoại, viền focus luôn hiện. Còn thiếu nút Đăng xuất và link bỏ qua menu cho người dùng bàn phím. Cách sửa nằm ở <a href="#p12">đề xuất 12 và 13</a>.</p>
 </section>
 
 <section id="de-xuat">
@@ -267,6 +285,8 @@ footer{padding:14px 0 60px}
     <a href="#p9"><span>9</span><span>Hiện đủ token GitHub ở trang Key</span><span>Nhỏ</span><span>Cùng việc 8</span></a>
     <a href="#p10"><span>10</span><span>Sửa Chi phí theo dự án và lỗi điều hướng nhỏ</span><span>Nhỏ</span><span>Ngay, làm được độc lập</span></a>
     <a href="#p11"><span>11</span><span>Địa chỉ riêng và nối chéo theo ticket</span><span>Vừa</span><span>Sau việc 10</span></a>
+    <a href="#p12"><span>12</span><span>Đưa việc cần bạn làm lên trước</span><span>Vừa</span><span>Cùng việc 10</span></a>
+    <a href="#p13"><span>13</span><span>Một cách lưu cho mọi cài đặt</span><span>Vừa</span><span>Sau việc 12</span></a>
   </div>
 
   <article class="prop" id="p1">
@@ -407,6 +427,28 @@ footer{padding:14px 0 60px}
     </div>
     <ul><li>Dự án và bộ lọc nằm trong địa chỉ, nên tải lại không mất. Các link cũ vẫn chạy.</li></ul>
   </article>
+
+  <article class="prop" id="p12">
+    <h3>12. Đưa việc cần bạn làm lên trước</h3>
+    <p>Mở Admin là phải thấy ngay còn việc gì chờ mình.</p>
+    <div class="ba">
+      <div><h4>Bây giờ</h4><div class="row"><span class="x">Báo cáo Agent</span></div><div class="row"><span class="x">Microbig-DEV · #00019f3ac1d2 · Đã xử lý · 3 tin</span></div></div>
+      <i aria-hidden="true">→</i>
+      <div><h4>Sau khi sửa</h4><div class="row"><span class="v">Báo cáo Agent · 2 việc chờ bạn</span></div><div class="row"><span class="v">13:22 · “Ảnh sản phẩm bị vỡ…” · Lỗi xử lý</span></div></div>
+    </div>
+    <ul><li>Thêm bộ lọc “Cần xem” cho batch. Trạng thái dùng chữ tiếng Việt.</li><li>Trên điện thoại, bảng lượt ở Chi phí chỉ hiện 10 dòng, có nút xem thêm.</li></ul>
+  </article>
+
+  <article class="prop" id="p13">
+    <h3>13. Một cách lưu cho mọi cài đặt</h3>
+    <p>Phần GĐ3 đã có hộp xác nhận tốt. Các trang cài đặt nên dùng chung hộp đó.</p>
+    <div class="ba">
+      <div><h4>Bây giờ</h4><div class="row"><span>AI &amp; Model</span>→<span class="x">4 ô mật khẩu nằm sẵn</span></div><div class="row"><span>Rời trang</span>→<span class="x">mất lựa chọn, không báo</span></div></div>
+      <i aria-hidden="true">→</i>
+      <div><h4>Sau khi sửa</h4><div class="row"><span>Kiểm tra và lưu</span>→<span class="v">một hộp: đổi gì, áp dụng đâu, mật khẩu</span></div><div class="row"><span>Rời trang</span>→<span class="v">giữ lại và báo chưa lưu</span></div></div>
+    </div>
+    <ul><li>Làm cùng lúc: nút Đăng xuất và link bỏ qua menu.</li></ul>
+  </article>
 </section>
 
 <section id="chua-ro">
@@ -415,7 +457,7 @@ footer{padding:14px 0 60px}
     <li>Chương trình GĐ2 Nexora trên gw-01 khác bản trong <code>main</code>. Mới so đoạn chọn model.</li>
     <li>Dịch vụ nào đang chạy, unit thật và cấu hình đang dùng trên gw-01.</li>
     <li>Test Node của vòng Agent chưa chạy. Bộ test Python (4.973 test), kiểm chính sách và kiểm rule pack đều đạt tại <code>7c669d2</code>.</li>
-    <li>Liên kết giao diện mới thử với dữ liệu mẫu, chưa thử trên bản đang chạy.</li>
+    <li>Liên kết và trải nghiệm giao diện mới thử với dữ liệu mẫu, chưa thử trên bản đang chạy.</li>
     <li>Con số 1.766 dòng ở đề xuất 4 tính từ phân tích import, cần rà lại trước khi xóa.</li>
   </ul>
 </section>
