@@ -343,11 +343,29 @@
           <button type="button" class="chip" data-cost-stage="all" aria-pressed="true">Tất cả</button>
           <button type="button" class="chip" data-cost-stage="gd1" aria-pressed="false">GĐ1</button>
           <button type="button" class="chip" data-cost-stage="gd2" aria-pressed="false">GĐ2</button>
+          <button type="button" class="chip" data-cost-stage="gd3" aria-pressed="false">GĐ3</button>
         </div>
       </div>
       <section id="costs-kpis" class="costs-kpis" aria-label="Tổng quan chi phí"></section>
+      <section id="costs-project-card" class="card costs-card" aria-labelledby="costs-project-title" hidden>
+        <h3 id="costs-project-title">Tổng chi phí theo Dự án</h3>
+        <div class="costs-table-wrap">
+          <table class="costs-table">
+            <thead><tr>
+              <th scope="col">Dự án</th>
+              <th scope="col" class="num-col">Số lượt</th>
+              <th scope="col" class="num-col">GĐ1 ($)</th>
+              <th scope="col" class="num-col">GĐ2 ($)</th>
+              <th scope="col" class="num-col">GĐ3 ($)</th>
+              <th scope="col" class="num-col">Tổng ($)</th>
+              <th scope="col" class="num-col">Tỷ trọng</th>
+            </tr></thead>
+            <tbody id="costs-project-rows"></tbody>
+          </table>
+        </div>
+      </section>
       <section class="card costs-card" aria-labelledby="costs-stage-title">
-        <h3 id="costs-stage-title">Tổng chi phí theo Giai đoạn (GĐ1 + GĐ2)</h3>
+        <h3 id="costs-stage-title">Tổng chi phí theo Giai đoạn</h3>
         <div class="costs-table-wrap">
           <table class="costs-table" id="costs-stage-table">
             <thead><tr>
@@ -381,15 +399,16 @@
         </div>
       </section>
       <section class="card costs-card" aria-labelledby="costs-ticket-title">
-        <h3 id="costs-ticket-title">Tổng chi phí theo Ticket (GĐ1 + GĐ2) <small id="costs-ticket-summary" class="costs-card-sub"></small></h3>
+        <h3 id="costs-ticket-title">Tổng chi phí theo Ticket <small id="costs-ticket-summary" class="costs-card-sub"></small></h3>
         <div class="costs-table-wrap">
           <table class="costs-table" id="costs-ticket-table">
             <thead><tr>
               <th scope="col">Ticket</th>
               <th scope="col" class="num-col">GĐ1 (lượt · $)</th>
               <th scope="col" class="num-col">GĐ2 (lượt · $)</th>
+              <th scope="col" class="num-col">GĐ3 (lượt · $)</th>
               <th scope="col" class="num-col">Tổng token (In / Cache / Out)</th>
-              <th scope="col" class="num-col">Tổng 2 giai đoạn ($)</th>
+              <th scope="col" class="num-col">Tổng ($)</th>
             </tr></thead>
             <tbody id="costs-ticket-rows"></tbody>
           </table>
@@ -434,7 +453,7 @@
           DeepSeek tự áp hệ số Off-Peak 0.5× ngoài khung Peak (T2–T6 01:00–04:00 &amp; 06:00–10:00 UTC);
           Google Gemini cộng reasoning token vào giá Output;
           OpenAI qua Codex App Server (OAuth) được đánh nhãn <strong>Quy đổi API</strong> để phân biệt với chi phí API trả trực tiếp;
-          Ollama local tính $0. Các lượt GĐ2 mới sẽ tự động ghi nhận vào danh sách sau khi chạy.
+          Ollama local tính $0. Mỗi lượt GĐ2 và GĐ3 được ghi vào danh sách khi chạy xong, kể cả lượt GĐ3 không đạt.
         </p>
       </details>
     </div>

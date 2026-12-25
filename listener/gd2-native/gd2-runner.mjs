@@ -46,7 +46,7 @@ function saveState(state, stateFile = STATE_FILE) {
   renameSync(tmp, stateFile)
 }
 
-function recordUsage(entry, usageFile = USAGE_FILE) {
+export function recordUsage(entry, usageFile = USAGE_FILE) {
   try {
     mkdirSync(dirname(usageFile), { recursive: true })
     appendFileSync(usageFile, JSON.stringify(entry) + '\n', { mode: 0o640 })

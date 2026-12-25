@@ -6,7 +6,7 @@ import { quotaReset, runCodexAgent } from '../codex-agent.mjs'
 import { describe, test } from 'node:test'
 import { sweepOnce } from '../gd2-runner.mjs'
 import { options, originalMessages, readPlan, refreshSource } from '../microbig-gd2.mjs'
-import { processJob, processProbe, sweepJobs } from '../microbig-gd3.mjs'
+import { pastUsage, processJob, processProbe, sweepJobs } from '../microbig-gd3.mjs'
 import { projectToken } from '../microbig-workspace.mjs'
 import { agent, DONE, fakes, fixture, git, job, place, png } from './support.mjs'
 
@@ -135,6 +135,31 @@ using('the live check brings a verdict and a picture', async f => {
   for (const status of ['fixed', 'still', 'unsure']) assert.deepEqual((await run(f, { agent: look(status) }, live)).result, { status, note: 'Đã thấy' })
   const blind = await run(f, { agent: async o => { place(o.ticketDir, { 'RESULT.json': '{"status":"fixed"}' }); return {} } }, live)
   assert.equal(blind.code, 'evidence', 'fixed without a picture is not believed')
+})
+
+using('every session of GĐ3 leaves its tokens for the costs, a refused one too', async f => {
+  const lines = file => readFileSync(file, 'utf8').trim().split('\n').map(JSON.parse)
+  f.cfg.usage = join(f.root, 'state', 'gd3-usage.jsonl')
+  const tokens = { model_calls: 1, tokens_in: 900, cache_hit_tokens: 600, tokens_out: 70, reasoning_tokens: 20 }
+  const works = after => async o => { await agent()(o); o.onProgress({ stage: 'codex', action: 'turn_completed', usage: tokens }); return after() }
+  await run(f, { agent: works(() => ({ usage: tokens })) }, { model: 'google:gemini-4-neon' })
+  await run(f, { agent: works(() => { throw new Error('codex_timeout') }) })
+  await run(f, { agent: async () => { throw new Error('codex_exit_1') } })
+  const [good, bad, ...none] = lines(f.cfg.usage)
+  assert.deepEqual([good.phase, good.provider, good.model, good.ticket_ref, good.tokens_in, good.cache_hit_tokens, good.tokens_out, good.state],
+    ['gd3_fix', 'google', 'gemini-4-neon', 'PersonalProjectJob/microbig#101', 900, 600, 70, 'done'])
+  assert.deepEqual([bad.provider, bad.model, bad.tokens_in, bad.state, none], ['codex', 'm', 900, 'failed', []], 'a session without tokens is no line')
+
+  rmSync(f.cfg.usage)
+  const id = '101-fix-0123456789abcdef'
+  place(f.cfg.jobs, { [id + '.json']: JSON.stringify(job(f.main)), [id + '.started']: '', [id + '.result']: JSON.stringify({ state: 'done', usage: tokens }),
+    '102-fix-0123456789abcdef.result': JSON.stringify({ state: 'done', usage: tokens }), '103-fix-0123456789abcdef.result': 'not json' })
+  utimesSync(join(f.cfg.jobs, id + '.started'), 1000, 1000)
+  utimesSync(join(f.cfg.jobs, id + '.result'), 1600, 1600)
+  pastUsage(f.cfg)
+  pastUsage(f.cfg)
+  const past = lines(f.cfg.usage)
+  assert.deepEqual(past.map(line => [line.ticket_key, line.ts, line.latency_ms, line.tokens_in]), [[id, 1600, 600000, 900]], 'once, and only what is known')
 })
 
 using('a job runs once, whatever happens', async f => {

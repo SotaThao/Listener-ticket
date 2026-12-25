@@ -258,6 +258,123 @@ BOARD_FLOW = r"""
   } catch (error) { document.title = "BOARD_FAIL " + error.message; }
 })();
 """
+# Every project on one page: the runs, batches and costs of all of them, one filter, and numbers that repeat between projects.
+OVERVIEW_HTTP = r"""
+const shop = 1498903305, base = 709_538 * 1e9, overviewFetch = window.fetch, called = [];
+let missing = [];
+class OverviewSource extends EventTarget { constructor() { super(); window.liveSource = this;
+  setTimeout(() => this.dispatchEvent(new MessageEvent("hello", { data: JSON.stringify({ server_time: now }) })), 5); } close() {} }
+OverviewSource.CLOSED = 2; window.EventSource = OverviewSource;
+const inShop = { project: shop, project_name: "Microbig" };
+const oneRun = (id, minutes, more = {}) => ({ run_id: id, latest_run_id: id, round_count: 1, message_count: 2, image_count: 0, chat_id: -7, chat_label: "Nexora QA",
+  created_at: now - minutes * 60, updated_at: now - minutes * 60, final_state: "READY", phase: "assistant_decide", activity_label: "GĐ1 · Phân loại (Trợ lý)",
+  provider: "codex", model: "gpt-6.3-astra", model_calls: 2, tool_calls: 0, latency_ms: 4200, tokens_in: 900, tokens_out: 80,
+  cost_estimate: { cost_usd: 0.0104, billing_mode: "oauth_equivalent", billing_label: "Quy đổi API" }, ...more });
+const shopRun = (number, minutes, more = {}) => oneRun(base + number, minutes, { ...inShop, chat_id: -1005964032909, chat_label: "Microbig-DEV", ...more });
+const allRuns = [oneRun(812, 3), shopRun(41, 6, { ticket_ref: "https://github.com/PersonalProjectJob/microbig/issues/90" }), oneRun(811, 9, { final_state: "HOLD" }), shopRun(40, 15)];
+const allBatches = [["m-1", 0.1, "Khách báo không in được bill"], ["n-1", 0.4, "Đổi giờ mở cửa ngày lễ"], ["m-2", 30, "Ảnh menu bị lệch trên iPhone"]].map(([batch_id, hours, preview]) => ({
+  batch_id, chat_id: -7, chat_label: "Nexora QA", ...(batch_id[0] === "m" ? { ...inShop, chat_id: -1005964032909, chat_label: "Microbig-DEV" } : {}),
+  started_at: now - hours * 3600, status: "finished", message_count: 2, sender: "Khách A", preview, results: { issue: 2 }, tickets: [90] }));
+const usage = (turns, input, usd, more = {}) => ({ turns, model_turns: turns, zero_token_turns: 0, tokens_in: input, cache_hit_tokens: input / 2, tokens_out: input / 20,
+  reasoning_tokens: 0, cost_usd: usd, api_cost_usd: 0, oauth_equivalent_usd: usd, cache_hit_rate: 50, avg_cost_usd: usd / turns, ...more });
+const costsOf = (project, stage) => {
+  const rows = [["legacy", "gd1", 320, 4.2e6, 9.8], ["legacy", "gd2", 21, 9.1e6, 22.4], [String(shop), "gd1", 64, 8e5, 1.9], [String(shop), "gd2", 9, 5.2e6, 13.1],
+    [String(shop), "gd3", 7, 8.4e6, 19.6]].filter(row => (!project || row[0] === project) && (stage === "all" || row[1] === stage));
+  const sum = (some, at) => some.reduce((total, row) => total + row[at], 0), of = some => usage(sum(some, 2), sum(some, 3), sum(some, 4));
+  const names = { gd1: "GĐ1 · Phân loại & Tiếp nhận", gd2: "GĐ2 · Tái hiện QA", gd3: "GĐ3 · Sửa mã & kiểm tra" };
+  const group = at => [...new Set(rows.map(row => row[at]))].map(key => [key, rows.filter(row => row[at] === key)]);
+  const total = of(rows), who = id => id === "legacy" ? { project: null, project_name: "Dự án hiện tại" } : inShop;
+  const ticket = (id, label, costs) => ({ ...who(id), ticket_key: id + label, ticket_label: label, ticket_url: "https://github.com/own/repo/issues/" + label.slice(1), latest_ts: now - 900,
+    latest_run_id: id === "legacy" ? 812 : base + 41, total_turns: 3, total_tokens_in: 2.1e6, total_cache_hit_tokens: 1e6, total_tokens_out: 4e4,
+    total_cost_usd: costs.reduce((a, b) => a + b), ...Object.fromEntries(costs.flatMap((usd, i) => [["gd" + (i + 1) + "_turns", usd ? 1 : 0], ["gd" + (i + 1) + "_cost_usd", usd]])) });
+  const tickets = [ticket(String(shop), "#90", [0.03, 1.42, 2.88]), ticket("legacy", "#90", [0.05, 0.97, 0])].filter(row => !project || String(row.project ?? "legacy") === project);
+  return { missing, summary: { ...total, stage, total_cost_usd: total.cost_usd, total_turns: total.turns, unknown_model_turns: 0, avg_cost_per_model_turn: total.avg_cost_usd },
+    by_stage: group(1).map(([key, some]) => ({ ...of(some), stage: key, stage_label: names[key] })),
+    by_project: group(0).map(([key, some]) => ({ ...of(some), ...who(key), repo: key === "legacy" ? "own/nexora" : "PersonalProjectJob/microbig",
+      ...Object.fromEntries(["gd1", "gd2", "gd3"].map(name => [name + "_cost_usd", sum(some.filter(row => row[1] === name), 4)])) })),
+    by_activity: group(1).map(([key, some]) => ({ ...of(some), activity_key: key, activity_label: names[key], stage: key })), by_ticket: tickets,
+    ticket_totals: { ticket_count: tickets.length, total_cost_usd: 5.35, avg_cost_per_ticket: 2.67 }, by_model: [],
+    recent_turns: [{ ...inShop, id: "gd3:1", run_id: null, ts: now - 900, stage: "gd3", activity_label: "GĐ3 · Sửa mã", provider: "codex", model: "gpt-6.3-astra", model_calls: 1,
+      latency_ms: 900000, final_state: "FAILED", ticket_ref: "PersonalProjectJob/microbig#90", tokens_in: 9e5, cache_hit_tokens: 6e5, tokens_out: 2e4, cost_usd: 2.88,
+      billing_mode: "oauth_equivalent", billing_label: "Quy đổi API" }] };
+};
+window.fetch = async (path, options = {}) => {
+  const reply = (status, data) => new Response(JSON.stringify(data), { status }), url = new URL(path, "http://admin.test"), query = url.searchParams;
+  called.push(path);
+  const chosen = row => !query.get("project") || String(row.project ?? "legacy") === query.get("project");
+  const note = missing.length ? { missing } : {}, there = row => !missing.includes(row.project_name) && chosen(row);
+  if (url.pathname === "/api/runs") return reply(200, { runs: allRuns.filter(there), next_before: null, ...note });
+  const one = /^\/api\/runs\/(\d+)$/.exec(url.pathname);
+  if (one) return reply(200, { run: allRuns.find(run => run.run_id === Number(one[1])), inputs: [], steps: [] });
+  if (url.pathname === "/api/batches") return reply(200, { batches: allBatches.filter(there), ...note });
+  if (url.pathname.startsWith("/api/batches/")) return reply(200, { batch: allBatches.find(row => row.batch_id === url.pathname.split("/").pop()), messages: [],
+    cost_summary: { runs_count: 2, gd1_runs: 2, gd1_cost_usd: 0.03, gd1_tokens_in: 900, gd1_tokens_out: 80, gd2_tickets: ["#90"], gd2_cost_usd: 1.42, gd2_tokens_in: 6e5, gd2_tokens_out: 9e3,
+      gd3_tickets: ["#90"], gd3_cost_usd: 2.88, gd3_tokens_in: 9e5, gd3_tokens_out: 2e4, total_cost_usd: 4.33, total_tokens_in: 1500900, total_tokens_out: 29080, cache_hit_rate: 52, tokens_in: 1500900, tokens_out: 29080 } });
+  if (url.pathname === "/api/costs") return reply(200, costsOf(query.get("project"), query.get("stage")));
+  return overviewFetch(path, options);
+};
+"""
+OVERVIEW_FLOW = r"""
+(async () => {
+  const until = async (check, what) => {
+    for (let i = 0; i < 200; i++) { const value = check(); if (value) return value; await new Promise(r => setTimeout(r, 25)); }
+    throw new Error("timeout " + what);
+  };
+  const expect = (value, what) => { if (!value) throw new Error(what); };
+  const $ = id => document.getElementById(id), seen = node => Boolean(node?.getClientRects().length);
+  const go = hash => { location.hash = hash; dispatchEvent(new HashChangeEvent("hashchange")); };
+  const runs = () => [...document.querySelectorAll("#runs-list button")].map(node => node.querySelector(".title").textContent + " " + node.querySelector(".proj-tag").textContent).join("|");
+  const batches = () => [...document.querySelectorAll("#batches-list .batch-item")].map(node => node.title.slice(7)).join();
+  const costs = () => [...$("costs-stage-rows").rows].map(row => row.cells[0].textContent.slice(0, 3)).join();
+  const choose = name => { $("project-switcher-btn").click();
+    [...document.querySelectorAll("#project-switcher-list [data-project-id]")].find(node => node.textContent.includes(name)).click(); };
+  try {
+    await until(() => batches() === "m-1,n-1,m-2", "batches of both projects " + batches());
+    expect([...document.querySelectorAll("#batches-list .proj-tag")].map(node => node.textContent).join() === "Microbig,Dự án hiện tại,Microbig", "names on the batches");
+    await until(() => $("batch-kpis").textContent.includes("GĐ1 + GĐ2 + GĐ3 (#90)"), "three stages of a batch");
+    choose("Microbig");
+    await until(() => batches() === "m-1,m-2", "one project " + batches());
+    // The same choice holds on the next page, and the server does the filtering there.
+    go("#runs");
+    await until(() => runs() === "#41 · Microbig-DEV Microbig|#40 · Microbig-DEV Microbig", "runs of one project " + runs());
+    expect(called.some(path => path.startsWith("/api/runs?") && path.includes("project=" + shop)), "asked for the project");
+    choose("Tất cả");
+    await until(() => runs().split("|").map(text => text.split(" ")[0]).join() === "#812,#41,#811,#40", "by time, not by number " + runs());
+    const live = shopRun(42, 0, { created_at: now + 1, updated_at: now + 1 });
+    allRuns.unshift(live);
+    liveSource.dispatchEvent(new MessageEvent("run.created", { data: JSON.stringify(live) }));
+    await until(() => runs().startsWith("#42 · Microbig-DEV Microbig|#812"), "a new run of the project " + runs());
+    document.querySelectorAll("#runs-list button")[2].click();
+    await until(() => $("run-title").textContent === "Lượt #41" && location.hash === "#run-" + (base + 41), "short number, whole address " + location.hash);
+    // Costs: three stages, a table of the projects, and a project chosen from it.
+    go("#costs");
+    await until(() => costs() === "GĐ1,GĐ2,GĐ3", "stages " + costs());
+    expect(seen($("costs-project-card")) && $("costs-project-rows").rows.length === 2, "table of the projects");
+    expect($("costs-ticket-rows").textContent.includes("#90 Microbig") && $("costs-ticket-rows").rows[0].cells.length === 6, $("costs-ticket-rows").textContent);
+    expect($("costs-turns-rows").textContent.includes("GĐ3 · Sửa mã Microbig"), $("costs-turns-rows").textContent);
+    expect(document.documentElement.scrollWidth <= innerWidth, "width " + document.documentElement.scrollWidth);
+    const small = innerWidth < 768 ? [...document.querySelectorAll("#costs-dashboard :is(button, input, select)")].filter(node => seen(node) && node.getBoundingClientRect().height < 43.5) : [];
+    expect(!small.length, "touch target " + small.map(node => node.textContent));
+    document.querySelector('[data-cost-stage="gd3"]').click();
+    await until(() => costs() === "GĐ3", "only GĐ3 " + costs());
+    document.querySelector('[data-cost-stage="all"]').click();
+    await until(() => costs() === "GĐ1,GĐ2,GĐ3", "all stages again");
+    [...$("costs-project-rows").querySelectorAll("button")].find(node => node.textContent === "Dự án hiện tại").click();
+    await until(() => costs() === "GĐ1,GĐ2" && $("costs-status").textContent.includes("Dự án hiện tại"), "one project " + $("costs-status").textContent);
+    expect($("costs-project-card").hidden && seen($("project-scope-pill")), "the filter shows on top");
+    $("project-scope-clear").click();
+    await until(() => costs() === "GĐ1,GĐ2,GĐ3", "every project again");
+    // A database that is busy: its rows stay and the page says what is missing.
+    missing = ["Microbig"];
+    $("costs-refresh").click();
+    await until(() => $("costs-status").textContent.includes("Chưa đọc được dữ liệu của Microbig."), "missing in the costs");
+    go("#batches");
+    await until(() => $("batches-status").textContent.includes("Chưa đọc được dữ liệu của Microbig."), "missing in the batches");
+    expect(batches() === "m-1,n-1,m-2", "rows kept " + batches());
+    document.title = "OVERVIEW_PASS";
+  } catch (error) { document.title = "OVERVIEW_FAIL " + error.message; }
+})();
+"""
 # Dragging a card: what a drop does is said beforehand, nothing happens without the password, and the line of the Agent can be sorted.
 DRAG_HTTP = r"""
 reports.push(gd1(69, "Đổi giờ mở cửa", "waiting-gd2", 4, { gd2_state: "pending", line: { stage: "gd2", running: false } }),
@@ -1107,6 +1224,13 @@ class AdminStaticTests(unittest.TestCase):
         for viewport in (390, 1440):
             with self.subTest(viewport=viewport):
                 self.assertEqual(self.headless_title(viewport, MOCK_HTTP, DELIVERY_FIELD_FLOW), "DELIVERY_FIELD_PASS")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
+                         "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
+    def test_every_project_is_on_the_overview_pages_in_browser(self):
+        for viewport in (390, 1440):
+            with self.subTest(viewport=viewport):
+                self.assertEqual(self.headless_title(viewport, ANSWER_HTTP + BOARD_HTTP + OVERVIEW_HTTP, OVERVIEW_FLOW, "batches"), "OVERVIEW_PASS")
 
     @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
                          "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")

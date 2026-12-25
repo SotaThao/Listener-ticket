@@ -4,7 +4,7 @@ import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync,
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isLoginError, splitModel } from './codex-agent.mjs'
-import { createProgressTracker } from './gd2-runner.mjs'
+import { createProgressTracker, recordUsage } from './gd2-runner.mjs'
 import { changedFiles, commitBaseline, dependencies, exportTree, inOrder, projectToken, Refused, REPO, syncMirror, treeOf, writeFiles } from './microbig-workspace.mjs'
 import { uploadEvidenceImages } from './publish.mjs'
 import { holdsSecret, runAgent } from './vendor-agent.mjs'
@@ -29,6 +29,7 @@ function config(env = process.env) {
   return {
     jobs: join(state, 'jobs'),
     progressDir: join(state, 'progress', 'gd3'),
+    usage: join(state, 'gd3-usage.jsonl'),
     data: env.MICROBIG_DATA || '/data/agentfleet/microbig',
     tickets: env.GD2_TICKETS_ROOT || '',
     routes: env.MICROBIG_ROUTES || '/var/lib/agentfleet/tg/project-routes.json',
@@ -178,6 +179,33 @@ function tidy(work) {
   for (const name of readdirSync(work)) if (!['logs', 'RESULT.json'].includes(name)) rmSync(join(work, name), { recursive: true, force: true })
 }
 
+/** One line for each session that used a model, for the costs on Admin. A fix that was refused had its price too. */
+function writeUsage(cfg, job, state, usage, startedAt, endedAt) {
+  if (!cfg.usage || !(usage?.tokens_in || usage?.tokens_out)) return
+  recordUsage({
+    ts: Math.round(endedAt / 1000), stage: 'gd3', phase: 'gd3_' + job.kind, ticket_key: job.id, ticket_ref: `${REPO}#${job.number}`,
+    intent: job.kind, ...splitModel(job.model), latency_ms: Math.max(0, Math.round(endedAt - startedAt)), model_calls: usage.model_calls || 0,
+    tokens_in: usage.tokens_in || 0, cache_hit_tokens: usage.cache_hit_tokens || 0, tokens_out: usage.tokens_out || 0,
+    reasoning_tokens: usage.reasoning_tokens || 0, published: false, state,
+  }, cfg.usage)
+}
+
+/** The first start with this log: take over what the kept results still say about earlier fixes. */
+export function pastUsage(cfg) {
+  if (existsSync(cfg.usage) || !existsSync(cfg.jobs)) return
+  const past = []
+  for (const name of readdirSync(cfg.jobs)) {
+    const id = name.replace(/\.result$/, '')
+    if (id === name || !JOB.test(id)) continue
+    try {
+      const at = ending => statSync(join(cfg.jobs, id + ending)).mtimeMs
+      const { state, usage } = readJson(join(cfg.jobs, name))
+      past.push([at('.result'), readJson(join(cfg.jobs, id + '.json')), state, usage, at('.started')])
+    } catch {} // a job without its order or its start says nothing about the model
+  }
+  for (const [ended, job, state, usage, started] of past.sort((a, b) => a[0] - b[0])) writeUsage(cfg, job, state, usage, started, ended)
+}
+
 export async function processJob(job, cfg, overrides = {}) {
   const deps = {
     agent: runAgent,
@@ -193,7 +221,9 @@ export async function processJob(job, cfg, overrides = {}) {
   const task = { repo: REPO, issueNumber: job.number, intent: job.kind, revision: 1 }
   rmSync(work, { recursive: true, force: true })
   mkdirSync(join(work, 'logs'), { recursive: true })
-  const progress = createProgressTracker({ key: job.id, ticketDir: work, task }, Date.now(), cfg.progressDir, 'Chuẩn bị mã nguồn main và môi trường')
+  const began = Date.now()
+  let used // the last count the Agent gave, also when it was stopped before its end
+  const progress = createProgressTracker({ key: job.id, ticketDir: work, task }, began, cfg.progressDir, 'Chuẩn bị mã nguồn main và môi trường')
   progress.setStage('prepare', 'prepare', job.kind === 'live' ? 'Chuẩn bị kiểm tra website thật' : 'Chuẩn bị mã nguồn main và môi trường', splitModel(job.model))
   const abort = new AbortController()
   const cancel = join(cfg.jobs, job.id + '.cancel')
@@ -205,8 +235,12 @@ export async function processJob(job, cfg, overrides = {}) {
     const run = await deps.agent({
       ticketDir: work, prompt: prompt(job, work), model: job.model, effort: job.effort, storageState: null, staffSession: null,
       codexBin: cfg.sandbox, timeoutMs: MINUTES[job.kind] * 60000, signal: abort.signal,
-      onProgress: event => progress.onAgentProgress({ ...event, stage: agentStage(job.kind, work) }),
+      onProgress: event => {
+        if (event.usage) used = event.usage
+        progress.onAgentProgress({ ...event, stage: agentStage(job.kind, work) })
+      },
     })
+    if (run.usage) used = run.usage
     guard()
     const result = readResult(work, job.kind)
     const pictures = join(work, 'evidence')
@@ -274,6 +308,7 @@ export async function processJob(job, cfg, overrides = {}) {
   } finally {
     clearInterval(watch)
     tidy(work)
+    writeUsage(cfg, job, out.state, used, began, Date.now())
   }
   return out
 }
@@ -372,6 +407,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     }
   }
   forget(cfg)
+  pastUsage(cfg)
   // The Owner waits for a model check on Admin; a fix can take most of an hour.
   await Promise.all([loop(kind => kind === 'probe'), loop(kind => kind !== 'probe')])
 }

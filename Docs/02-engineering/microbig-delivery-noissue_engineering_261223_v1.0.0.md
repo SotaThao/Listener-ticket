@@ -15,8 +15,8 @@ owner: AlexChu
 - **Branch Name**: `feature/noissue_microbig-delivery`
 - **File Naming Convention**: `microbig-delivery-noissue_<type>_<yymmdd>_v<major>.<month>.<day>.md`
 - **Created Date**: 2026-12-23 17:43
-- **Last Updated**: 2026-12-25 22:30 (giờ Việt Nam)
-- **Current Version**: v1.0.28
+- **Last Updated**: 2026-12-25 23:20 (giờ Việt Nam)
+- **Current Version**: v1.0.29
 - **Author**: Claude Code (executor, harness AlexChu)
 - **Status**: Owner AlexChu duyệt bộ P0, TG-35, khung câu và mặc định giữ đối soát lúc 18:11 ngày 23/12/2026 (giờ Việt Nam). Mã đã viết theo tài liệu, chờ kiểm độc lập P6.3; đã cài trên máy chủ ngày 24/12/2026, cổng ghi GitHub mở từ 24/12/2026 12:57, cổng merge đóng
 - **Mã nền**: `0a379aa3349ae90808e45d4f8d35c3171759a012`
@@ -673,6 +673,10 @@ Agent không giữ token GitHub, không gọi GitHub để ghi và không gửi 
 
 **Giao việc GĐ3.** `review.py` ghi `jobs/{n}-{fix|repair|live}-{16 hex}.json` sau khi đã ghi tên việc vào báo cáo. `microbig-gd3.mjs` tạo `.started`, chạy đúng một lần, ghi `.result` và ảnh. Dừng ticket, dừng khẩn cấp hoặc tắt GĐ3 thì tạo `.cancel` và phiên bị cắt trong vài giây. Dịch vụ chết giữa chừng: `interrupted`, không chạy lại.
 
+**Token của GĐ3.** Mỗi phiên có số token thêm một dòng vào `/var/lib/microbig-review/gd3-usage.jsonl` (cùng dạng với `gd2-usage.jsonl`, `phase` là `gd3_fix`, `gd3_repair` hoặc `gd3_live`, `state` là kết quả), kể cả khi bản sửa bị từ chối. Lần khởi động đầu tiên chưa có tệp này thì lấy lại số liệu từ các `.result` còn giữ (30 ngày; chỉ phiên đạt có token). Lần thử model không ghi.
+
+**Admin đọc nhiều dự án.** `admin_sources.py` lấy danh sách dự án từ `project-routes.json` và đọc CSDL của từng dự án ở chế độ chỉ đọc. Số lượt công khai là `mã dự án × 10^9 + run_id`, luồng chính giữ nguyên số cũ. Trang sau (`before`) và `Last-Event-ID` ghi vị trí riêng trong từng CSDL, dạng `120,48213:7`. CSDL dự án bận hoặc hỏng thì tên dự án nằm trong `missing`; CSDL chính bận thì trả `503` như trước. `?project=` nhận `legacy` hoặc ID repo.
+
 | Việc | Agent phải để lại | Hệ thống kiểm trước khi nhận |
 |---|---|---|
 | `fix` (45 phút) | `RESULT.json`, `before.png`, `after.png`, mã đã sửa | Ảnh PNG hợp lệ, cùng bề ngang và khác nhau; chỉ tệp đã duyệt cộng test mới `tests-unit/*.test.mjs`, tối đa 8; không liên kết, không bí mật; lint, typecheck, test, build đạt và không làm đổi mã |
@@ -1071,6 +1075,7 @@ Các điểm dưới đây làm rõ hoặc khác bản thiết kế đã duyệt
 
 | Version | Date | Time (HH:mm) | Author | Description | Reviewed By | Status |
 |---|---|---|---|---|---|---|
+| v1.0.29 | 2026-12-25 | 23:20 | Claude Code | GĐ3 ghi token từng phiên vào `gd3-usage.jsonl`; Admin gộp batch, lượt và chi phí của mọi dự án. | @AlexChu (“Cần đồng bộ dữ liệu tính năng cho các dự án để tôi có thể overview”) | Review |
 | v1.0.28 | 2026-12-25 | 22:30 | Claude Code | Mục 7: xác nhận dùng lại 30 phút cho các bước của ticket (`_Sessions.confirm`, `confirm_seconds`, `POST /api/agent-reports/confirm-end`, lỗi `reauth_required`). | @AlexChu (“cần phải có token time để quản lý phiên”) | Review |
 | v1.0.27 | 2026-12-25 | 21:00 | Claude Code | Mục 6.10 và 7: Owner xếp thứ tự Agent nhận việc của Microbig (`queue-order.json`, `POST /api/agent-reports/order`). | @AlexChu (“triển khai kéo thả”) | Review |
 | v1.0.26 | 2026-12-25 | 17:50 | Claude Code | Tài khoản Codex và các hãng khác nằm chung một danh sách ở trang AI & Provider; đổi tên trong mục Kết nối trên Admin. Mục 6.10: mức đã dùng của tài khoản Codex (`codex_quota.py`, `tg-codex-quota`) và của các hãng khác (`vendor_quota.py`, `tg-vendor-quota`). | @AlexChu (“gom phần tài khoản CODEX vào AI & Provider”, “tham khảo bố cục của Orca”, “bổ sung thêm phần theo dõi Quota”, “các provider khác cũng cập nhật quota”, “đã có nút cập nhật thủ công chưa?”) | Review |
