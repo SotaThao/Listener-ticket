@@ -53,7 +53,7 @@ Hệ thống chỉ coi là đã triển khai khi đủ năm bằng chứng: comm
 | `tg-triage-admin` | `tglistener` | Trang Admin, chỉ mở qua loopback hoặc Tailscale | Không |
 | `tg-triage-secretd` | root | Nơi duy nhất Admin nhờ để đổi key | Dịch vụ cần kiểm key |
 | `tg-triage-codex-app@` | `codexapp` | Chuyển tiếp câu hỏi của GĐ1 tới Codex App Server, có lọc | Codex |
-| `tg-vendor-chat@` | `tglistener` | Hỏi vendor khác khi Codex hết hạn mức | Vendor đã kết nối |
+| `tg-vendor-chat@` | `tglistener` | Hỏi vendor đã chọn cho GĐ1 và Code Repro, làm model chính hoặc dự phòng | Vendor đã kết nối |
 | `tg-gd2-native` | `tglistener` | GĐ2 của Nexora | GitHub, website Nexora, model |
 | `microbig-gd2` | `tglistener` | GĐ2 của Microbig, trong hộp cát | GitHub, website Microbig, model |
 | `microbig-review` | `tglistener` | Ghép kết quả GĐ2, quyết định của Owner và việc giao cho GĐ3. Chạy theo timer | GitHub, chỉ đọc |
@@ -85,15 +85,15 @@ Các tiến trình trao đổi qua tệp, SQLite và socket cục bộ. Không c
 
 Mỗi dự án thêm vào có repo, hàng đợi và CSDL riêng, nhưng dùng chung một phiên Telegram.
 
-### Khi Codex không trả lời được
+### Khi model chính không trả lời được
 
 | Nơi dùng | Hành vi |
 |---|---|
-| GĐ1 | Chuyển sang lựa chọn dự phòng trên Admin: DeepSeek hoặc một vendor đã kết nối |
-| GĐ2 Nexora | Mọi lỗi Codex đều chuyển sang DeepSeek Flash |
+| GĐ1 | Hết hạn mức thì chuyển sang lựa chọn dự phòng trên Admin: một hãng khác hãng chính |
+| GĐ2 Nexora | Mọi lỗi của model chính đều chuyển sang model dự phòng trên Admin, mặc định DeepSeek Flash |
 | GĐ2 và GĐ3 Microbig | Không dự phòng. Hết hạn mức thì GĐ2 chờ và tự chạy lại, không trừ lượt |
 
-Microbig chọn được model của Codex, Claude, Antigravity hoặc một trong 280 nhà cung cấp trong danh mục, kết nối bằng khóa API.
+Mọi giai đoạn chọn được model của Codex, Claude, Antigravity hoặc một trong 280 nhà cung cấp trong danh mục, kết nối bằng khóa API.
 
 ## 5. Dữ liệu và quyền
 

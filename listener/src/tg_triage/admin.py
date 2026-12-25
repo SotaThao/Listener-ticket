@@ -31,7 +31,7 @@ from . import microbig_models
 from . import classification_log, codex_accounts, pricing_catalog, secret_ipc, vendor_connect, workflow_models as workflows
 from .assistant_contract import PHASE_DECIDE
 from .codex_app_relay import EFFORT_VALUES
-from .codex_model import CLEAR_BACKUP, CODEX_MODEL_NAME, MODEL_CHECK_FAILURES, format_route, parse_route
+from .codex_model import CLEAR_BACKUP, CODEX_MODEL_NAME, MODEL_CHECK_FAILURES, format_route, is_model, is_vendor, parse_route
 from .code_redact import redact_text
 from .code_repro_trace import PHASE_CODE_REPRO, parse_turn_key
 from .config import MODEL_RE, ConfigError, SUPPORTED_PROVIDERS, _validate_admin_secret_stat
@@ -1621,7 +1621,7 @@ def _public_history(entries):
             "result": _enum(entry["result"], secret_ipc.OUTCOMES),
         }
         model = entry.get("model")
-        if name == CODEX_MODEL_NAME and isinstance(model, str) and MODEL_RE.fullmatch(model):
+        if name == CODEX_MODEL_NAME and is_model(model):
             public["model"] = model
             if entry.get("effort") in EFFORT_VALUES:
                 public["effort"] = entry["effort"]
@@ -1670,7 +1670,7 @@ def _public_codex_effort(value, status):
     if (default is not None and default not in efforts
             or (selected is not None and status["selected"] is None)
             or (previous is not None and status["previous"] is None)
-            or (active and selected is not None and selected not in efforts)
+            or (active and selected is not None and selected not in efforts and not is_vendor(status["selected"]))
             or effective != (selected if active and selected is not None else default)):
         raise ValueError()
     return fields
@@ -1679,6 +1679,11 @@ def _public_codex_effort(value, status):
 def _public_codex_model(value):
     def model_id(model):
         if not isinstance(model, str) or not MODEL_RE.fullmatch(model):
+            raise ValueError()
+        return model
+
+    def chosen(model):
+        if not is_model(model):
             raise ValueError()
         return model
 
@@ -1691,11 +1696,11 @@ def _public_codex_model(value):
         if transport == "router" and default == "":
             # The App Server default may be unset when only the router is configured.
             default = None
-            effective = None if effective == "" else model_id(effective)
+            effective = None if effective == "" else chosen(effective)
             if allowed == [""]:
                 allowed = []
         else:
-            default, effective = model_id(default), model_id(effective)
+            default, effective = model_id(default), chosen(effective)
         allowed = [model_id(model) for model in allowed]
         selected, previous = value["selected"], value["previous"]
         custom_supported = _bool(value.get("custom_supported", False))
@@ -1703,7 +1708,7 @@ def _public_codex_model(value):
         if selected_custom and selected is None:
             raise ValueError()
         if effective != default and effective not in allowed and not (
-                selected_custom and value["selected_state"] == "ok" and effective == selected):
+                (selected_custom or is_vendor(selected)) and value["selected_state"] == "ok" and effective == selected):
             raise ValueError()
         has_effort = any(key in value for key in CODEX_EFFORT_FIELDS)
         states = ("none", "ok", "not_allowed", "bad_format", "unreadable")
@@ -1711,10 +1716,10 @@ def _public_codex_model(value):
             states += ("effort_not_allowed",)
         status = {
             "transport": transport, "default": default, "allowed": allowed, "effective": effective,
-            "selected": None if selected is None else model_id(selected),
+            "selected": None if selected is None else chosen(selected),
             "selected_state": _enum(value["selected_state"], states),
             "updated_at": _stamp(value["updated_at"]),
-            "previous": None if previous is None else model_id(previous),
+            "previous": None if previous is None else chosen(previous),
         }
         if has_effort:
             status.update(_public_codex_effort(value, status))
@@ -1724,7 +1729,7 @@ def _public_codex_model(value):
         if "fallback_model" in value:
             fallback, previous_fallback = (value[key] for key in ("fallback_model", "previous_fallback_model"))
             for candidate, primary in ((fallback, effective), (previous_fallback, previous)):
-                if candidate is not None and (model_id(candidate) == primary or primary is None):
+                if candidate is not None and (chosen(candidate) == primary or primary is None):
                     raise ValueError()
             if fallback is not None and status["selected_state"] != "ok":
                 raise ValueError()
@@ -1734,7 +1739,8 @@ def _public_codex_model(value):
                 if effort is not None and (candidate is None or not has_effort):
                     raise ValueError()
                 status[field] = None if effort is None else _enum(effort, EFFORT_VALUES)
-            if status["fallback_effort"] is not None and status["fallback_effort"] not in status["efforts"]:
+            if (status["fallback_effort"] is not None and not is_vendor(fallback)
+                    and status["fallback_effort"] not in status["efforts"]):
                 raise ValueError()
         return status
     except (KeyError, OverflowError, TypeError, ValueError):

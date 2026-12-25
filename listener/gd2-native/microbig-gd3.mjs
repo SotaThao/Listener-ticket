@@ -5,10 +5,9 @@ import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isLoginError, splitModel } from './codex-agent.mjs'
 import { createProgressTracker } from './gd2-runner.mjs'
-import { holdsSecret } from './microbig-gd2.mjs'
 import { changedFiles, commitBaseline, dependencies, exportTree, projectToken, Refused, REPO, syncMirror, treeOf, writeFiles } from './microbig-workspace.mjs'
 import { uploadEvidenceImages } from './publish.mjs'
-import { runAgent } from './vendor-agent.mjs'
+import { holdsSecret, runAgent } from './vendor-agent.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const JOB = /^(\d{1,10})-(fix|repair|live|probe)-[0-9a-f]{16}$/

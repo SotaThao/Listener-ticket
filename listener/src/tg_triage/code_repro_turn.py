@@ -320,8 +320,8 @@ def _limits(chat):
 
 def _request(conversation, models, disabled, preferred, schemas, choice, note, timeout, cancel, chat,
              trace=NULL_TRACE):
-    provider = getattr(type(chat), "trace_provider", "router")
     effort_for_model = getattr(type(chat), "effort_for_model", None)
+    provider_for_model = getattr(type(chat), "provider_for_model", None)
     model_only = getattr(type(chat), "fallback_on_model_unavailable", False)
     for index in (*range(preferred, len(models)), *range(preferred)):
         model = models[index]
@@ -330,6 +330,7 @@ def _request(conversation, models, disabled, preferred, schemas, choice, note, t
         if model_only and index != preferred and models[preferred] not in disabled:
             break
         effort = effort_for_model(chat, model) if effort_for_model else getattr(chat, "trace_effort", None)
+        provider = provider_for_model(chat, model) if provider_for_model else getattr(type(chat), "trace_provider", "router")
         cap, measure = _limits(chat)
         retried, squeezed = False, False
         while True:
@@ -350,8 +351,9 @@ def _request(conversation, models, disabled, preferred, schemas, choice, note, t
                     raise _Stop("cancelled") from None
                 if error.kind in ("schema", "truncated"):
                     raise EvidenceContractError("invalid_reply") from None
-                if error.kind in ("auth", "invalid_endpoint", "unsupported"):
-                    if not model_only or getattr(error, "model_unavailable", False):
+                unavailable = getattr(error, "model_unavailable", False)
+                if unavailable or error.kind in ("auth", "invalid_endpoint", "unsupported"):
+                    if not model_only or unavailable:
                         disabled.add(model)
                     break
                 if error.kind == "too_large" and not squeezed and conversation.history:

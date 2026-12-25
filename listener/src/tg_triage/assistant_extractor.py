@@ -7,7 +7,9 @@ in memory (lost on restart). The worker has no GitHub/Telegram writing interface
 Links (Owner 08/12/2026: classification no longer calls 9router): ``app_server`` (the Codex App Server,
 through ``assistant_app_server.bind_decide_chat``) then ``deepseek`` (text only, needs
 ``model.cloud_consent``). A connected provider the Owner chose for the time Codex has no quota left (``vendor``, see
-``vendor_chat``) takes the place of ``deepseek``, only for that time. Every variant uses ``app_server`` as its primary link when it has consent: the
+``vendor_chat``) takes the place of ``deepseek``, only for that time. The Owner can also make such a provider the
+primary link (``_primary``): it then runs the same turn in the place of ``app_server``, with a quota of its own, and a
+Codex model may be what answers when that quota is used up. Every variant uses its primary link when it has consent: the
 decide turn with the decide/v1 conclusion, the propose, shadow and topic_ref turns with the grouped-facts
 conclusion (``facts_schema``), which needs a configured model or an activated Admin choice. Without a
 model those three variants use only the consented DeepSeek fallback. Nothing reaches a router (an injected
@@ -265,6 +267,7 @@ class AssistantExtractor:
         self._app_running = set()  # fingerprints whose classification turn is running on the App Server
         self._why_open = {}  # link -> the failure kind that opened its breaker
         self._cap_until = {}  # link -> monotonic second its daily cap lifts
+        self._vendor_quotas = {}  # model of a connected provider that is the primary link -> its own cooldown
         self._pending_lock = threading.Lock()
         self._legacy_links()  # an injected transport brings its two links' breakers from the start
 
@@ -284,14 +287,16 @@ class AssistantExtractor:
         model = self.config.model
         return model.provider == 'deepseek' and bool(model.cloud_consent)
 
-    def _quota_route(self, images):
-        """The selection that may answer when the App Server cannot, or None."""
+    def _quota_route(self, images, primary):
+        """The selection that may answer when the primary link has no quota left, or None."""
         model = self.config.model
         if model.cloud_consent:
             choice = workflow_models.active_limits(self.config, self.secrets_store)["fallback" if images else "primary"]
-            if choice is not None and choice['connection'] == workflow_models.VENDOR:
-                # Every model has its own breaker, so a new choice does not wait for the last one.
-                self.breakers.setdefault(choice['model'], CircuitBreaker(choice['model'], clock=self.clock))
+            if choice is not None and choice['connection'] in workflow_models.ANSWERS_CHAT:
+                # The same model has no quota either, and all Codex models share one.
+                if (choice['model'] == primary['model'] or choice['connection'] == 'app_server' == primary['connection']):
+                    return None
+                self._know(choice)
                 return choice
             if model.name == workflow_models.FLASH:
                 return choice if self._deepseek_allowed() else None
@@ -315,8 +320,13 @@ class AssistantExtractor:
             return nullcontext(self.chat)
         return assistant_app_server.bind_decide_chat(*args, **options)
 
-    def _app_selection(self):
-        """Read the verified pair once for each turn. Legacy staged pairs never change routing."""
+    def _know(self, choice):
+        if choice['connection'] == workflow_models.VENDOR:
+            # Every model has its own breaker, so a new choice does not wait for the last one.
+            self.breakers.setdefault(choice['model'], CircuitBreaker(choice['model'], clock=self.clock))
+
+    def _primary(self):
+        """Read the verified first choice once for each turn. Legacy staged pairs never change routing."""
         if self.secrets_store is not None:
             from .secrets_store import SecretError
             try:
@@ -325,51 +335,65 @@ class AssistantExtractor:
                 pass
             else:
                 if choice is not None:
-                    return choice["model"], choice["effort"]
-        return self.app.model, None
+                    self._know(choice)
+                    return choice
+        return dict(connection='app_server', model=self.app.model, effort=None)
+
+    @staticmethod
+    def _link_name(choice):
+        """The key of a link in `breakers` and `_cap_until`."""
+        return choice['model'] if choice['connection'] == workflow_models.VENDOR else choice['connection']
+
+    def _quota_of(self, choice):
+        if choice['connection'] == workflow_models.VENDOR:
+            return self._vendor_quotas.setdefault(choice['model'], AppServerQuota())
+        return self.quota
 
     def _app_usable(self, images, *, deciding, model=None):
-        """The App Server needs consent and an explicit model for grouped-facts turns."""
+        """The primary link needs consent and an explicit model for grouped-facts turns."""
         if model is None:
-            model, _ = self._app_selection()
+            model = self._primary()['model']
         return self._app_consent(images) and (deciding or bool(model))
 
     def _eligible(self, sources, *, grouped_image=False):
         """Links this batch may use, by consent and by variant; an empty result means it cannot be served."""
         images = grouped_image or any(m.has_image for m in sources)
         decides = self._decides(sources[0].chat_id if sources else None)
-        app = self._app_usable(images, deciding=decides and not grouped_image)
+        primary = self._primary()
+        first = self._link_name(primary)
+        app = self._app_usable(images, deciding=decides and not grouped_image, model=primary['model'])
         names = []
         if app:
-            names.append('app_server')
+            names.append(first)
         if not decides and not app:
             names.extend(self._legacy_links())
-        route = self._quota_route(images) if not images or decides and app else None
-        vendor = route is not None and route['connection'] == workflow_models.VENDOR
-        if route is not None and (decides or not vendor):
+        route = self._quota_route(images, primary) if not images or decides and app else None
+        chosen = route is not None and route['connection'] != 'deepseek'
+        if route is not None and (decides or not chosen):
             # An open breaker or a local daily cap is not a shared quota event.
-            # Flash cannot wake this wait unless the App Server could itself run
-            # or a genuine shared cooldown permits fallback.
-            quota_only = vendor or self.config.model.name == workflow_models.FLASH and decides
+            # Flash cannot wake this wait unless the primary link could itself run
+            # or a genuine cooldown of its quota permits fallback.
+            quota_only = chosen or self.config.model.name == workflow_models.FLASH and decides
             if not quota_only or (self.cap.has_room() and (
-                    not self._down('app_server') or self.quota.blocked(self.clock()))):
-                names.append(route['model'] if vendor else 'deepseek')
+                    not self._down(first) or self._quota_of(primary).blocked(self.clock()))):
+                names.append(self._link_name(route))
         return tuple(names)
 
     def _routes_down(self, fp, sources, status):
         names = self._eligible(sources, grouped_image=self._live_waiting.get(fp, False))
         if any(not self._down(name) for name in names):
             return False
-        if status == 'WAIT_INFRA' and 'app_server' in names and self.quota.blocked(self.clock()):
+        if status == 'WAIT_INFRA' and names[:1] == ('app_server',) and self.quota.blocked(self.clock()):
             # Keep priority over Code Repro while this batch needs the shared quota.
             self._note_app_wait(fp, any(m.has_image for m in sources), True)
         return True
 
     def _down(self, name):
-        """The link cannot be tried now: breaker open, its daily cap spent, or (App Server) the shared quota cooling."""
+        """The link cannot be tried now: breaker open, its daily cap spent, or its quota cooling."""
         if self.breakers[name].state == 'open' or self.clock() < self._cap_until.get(name, 0):
             return True
-        return name == 'app_server' and self.quota.blocked(self.clock())
+        quota = self.quota if name == 'app_server' else self._vendor_quotas.get(name)
+        return quota is not None and quota.blocked(self.clock())
 
     # --- classification priority on the shared quota (Q2) ----------------------------------------
 
@@ -420,7 +444,8 @@ class AssistantExtractor:
         if not items:
             return
         with self._queue_lock:
-            own = self._own_fault_breaker()
+            # A message that now waits for a provider has no claim on the quota of Codex.
+            own = self._own_fault_breaker() or self._primary()['connection'] == workflow_models.VENDOR
             stale = [fp for fp, images in items
                      if own or self.attempts.status(fp) not in ('WAIT_INFRA', 'IN_FLIGHT')
                      or not self._app_consent(images)]
@@ -701,9 +726,10 @@ class AssistantExtractor:
         with self._queue_lock:
             if self._closing or self.clock() < self._blocked_until:
                 return
-            # Check the grouped-facts App Server link and its existing fallbacks before queueing a turn.
-            app = self._app_usable(False, deciding=False)
-            active = (*(('app_server',) if app else self._legacy_links()),
+            # Check the grouped-facts primary link and its existing fallbacks before queueing a turn.
+            primary = self._primary()
+            app = self._app_usable(False, deciding=False, model=primary['model'])
+            active = (*((self._link_name(primary),) if app else self._legacy_links()),
                       *(('deepseek',) if self._deepseek_allowed() else ()))
             if all(self._down(name) for name in active):
                 self._outage = True
@@ -761,13 +787,13 @@ class AssistantExtractor:
         except Exception as error:
             LOG.warning('Assistant usage record failed exception=%s', type(error).__name__)
 
-    def _acquire(self, link='legacy'):
+    def _acquire(self, link='legacy', cap=None):
         if not (link == 'app_server' and self.pace_app_server is not None) and not self.limiter.try_acquire():
             self._budget_reason = 'rate_limited'
             self._blocked_until = max(self._blocked_until, self.clock() + 20)
             self._budget_blocked = True
             raise router_transport.RouterError('rate_limited')
-        cap = self.cap if link == 'app_server' else self.deepseek_cap
+        cap = cap or (self.cap if link == 'app_server' else self.deepseek_cap)
         # Provider caps are charged at the transport's send boundary. The legacy injected
         # path treats invocation as the send.
         if not (cap.try_acquire() if link == 'legacy' else cap.has_room()):
@@ -982,7 +1008,8 @@ class AssistantExtractor:
                 max_rule_lookups=self.settings.max_rule_lookups if deciding and self.core_pack is not None else None,
                 clock=self.clock, wall_clock=self.wall_clock)
             usage = {'calls': 0}
-            app_model, app_effort = self._app_selection()
+            primary = self._primary()
+            app_model, primary_vendor = primary['model'], primary['connection'] == workflow_models.VENDOR
             call_timing = None
 
             def start_call(timeout):
@@ -1055,7 +1082,7 @@ class AssistantExtractor:
 
             role = 'decide' if deciding else 'propose'
 
-            def app_server_chat(stack, facts_schema=None):
+            def app_server_chat(stack, choice, facts_schema=None):
                 """One decide turn's App Server chat: local admission, then the bound connection.
 
                 Oversize or unusable images are refused before the limiter, the cap and any connection, so a
@@ -1063,11 +1090,11 @@ class AssistantExtractor:
                 app, host = self.app, self.config.code_repro.app_server
                 bound = broken = None
                 extra = {} if facts_schema is None else {'facts_schema': facts_schema}
-                if app_effort is not None:
-                    extra['effort'] = app_effort
+                if choice['effort'] is not None:
+                    extra['effort'] = choice['effort']
                 try:
                     bound = stack.enter_context(self._open_chat(
-                        host.socket, workspace=host.workspace, model=app_model,
+                        host.socket, workspace=host.workspace, model=choice['model'],
                         link_timeout_s=app.link_timeout_s, max_images=app.max_images,
                         upcoming=bool(deciding and guard_ctx.upcoming_enabled), quota=self.quota,
                         cancel=self._cancel, quota_clock=self.clock, **extra))
@@ -1075,6 +1102,9 @@ class AssistantExtractor:
                     broken = error
 
                 def chat(model, messages, **kw):
+                    if self._budget_blocked and choice is not primary:
+                        # A local limiter can also raise rate_limited before a turn is sent.
+                        raise router_transport.RouterError('rate_limited')
                     if self._closing:
                         raise ConnectionError('Assistant is stopping')
                     if broken is not None:
@@ -1120,7 +1150,7 @@ class AssistantExtractor:
                     except router_transport.RouterError as error:
                         outcome = _usage_outcome(error)
                         counts = getattr(error, 'usage', None)
-                        if error.kind == 'rate_limited' or getattr(error, 'gate_busy', False):
+                        if choice is primary and (error.kind == 'rate_limited' or getattr(error, 'gate_busy', False)):
                             waits.add('quota')  # the shared quota or the session gate, not the link's own fault
                         raise
                     finally:
@@ -1190,11 +1220,13 @@ class AssistantExtractor:
 
             def connected_vendor(stack, choice, facts_schema=None):
                 """The same turn as on the App Server, answered by a connected provider. Its limits never touch the
-                quota shared with Code Repro."""
+                quota shared with Code Repro. As the primary link it counts against the cap of that link."""
+                cap = self.cap if choice is primary else self.deepseek_cap
                 bound = stack.enter_context(self._open_chat(
                     vendor_chat.SOCKET, workspace='/', model=choice['model'], link_timeout_s=vendor_chat.LINK_S,
                     max_images=self.app.max_images, upcoming=bool(deciding and guard_ctx.upcoming_enabled),
-                    quota=AppServerQuota(), cancel=self._cancel, quota_clock=self.clock, connect=vendor_chat.connect,
+                    quota=self._quota_of(choice) if choice is primary else AppServerQuota(),
+                    cancel=self._cancel, quota_clock=self.clock, connect=vendor_chat.connect,
                     effort=choice['effort'], **({} if facts_schema is None else {'facts_schema': facts_schema})))
 
                 def chat(model, messages, **kw):
@@ -1204,7 +1236,7 @@ class AssistantExtractor:
                     if self._closing:
                         raise ConnectionError('Assistant is stopping')
                     call_deadline = min(deadline, self.clock() + kw['timeout'])
-                    self._acquire(model)
+                    self._acquire(model, cap)
                     arbiter = self.repro_arbiter
                     with arbiter.foreground(shared_router=False) if arbiter is not None else nullcontext():
                         timeout = call_deadline - self.clock()
@@ -1216,7 +1248,7 @@ class AssistantExtractor:
                             nonlocal started
                             if started is None:
                                 started = self.clock()
-                                self.deepseek_cap.try_acquire()
+                                cap.try_acquire()
                                 start_call(timeout)
 
                         bound.on_turn_sent = sent
@@ -1285,20 +1317,22 @@ class AssistantExtractor:
             waits = set()  # 'quota' when this turn waited on the shared quota or the session gate
             app_blocked = None
             app_eligible = self._app_usable(bool(required), deciding=deciding, model=app_model)
+            primary_link = assistant.Link(primary['connection'], app_model,
+                                          vendor_chat.LINK_S if primary_vendor else self.app.link_timeout_s)
             if app_eligible:
                 if over_cap:
                     # Reject locally even during a shared cooldown. Never forward a partial case.
-                    links = [assistant.Link('app_server', app_model, self.app.link_timeout_s)]
+                    links = [primary_link]
                 elif unavailable:
                     app_blocked = 'images'  # some of the case's images are missing: never send a part of them
-                elif self.clock() < self._cap_until.get('app_server', 0):
+                elif self.clock() < self._cap_until.get(self._link_name(primary), 0):
                     app_blocked = 'cap'  # this link's own daily cap is spent
-                elif self.quota.blocked(self.clock()):
-                    app_blocked = 'quota'  # the shared quota is cooling down: do not even try the link
-                    waits.add('quota')
+                elif self._quota_of(primary).blocked(self.clock()):
+                    app_blocked = 'quota'  # its quota is cooling down: do not even try the link
+                    if not primary_vendor:
+                        waits.add('quota')
                 else:
-                    links = [assistant.Link('app_server', app_model,
-                                            self.app.link_timeout_s)]
+                    links = [primary_link]
             elif deciding:
                 app_blocked = 'consent'
             images_fit = not over_cap and (not images or assistant_app_server.pixels_fit(
@@ -1311,25 +1345,26 @@ class AssistantExtractor:
                         and all(self._decides(m.chat_id) for m in sources)
                         and all(self._decides(chat_id) for _, chat_id, _ in job.get('source_keys', ())))
             facts_schema = None if deciding else assistant._schema(assistant._snapshot())
-            route, vendor = None, None
+            route = None
             if (deciding or topic_refs or followup) and not incomplete and images_fit:
-                route = self._quota_route(bool(required))
+                route = self._quota_route(bool(required), primary)
             if route is not None:
-                vendor = route if route['connection'] == workflow_models.VENDOR else None
-                limited = vendor is not None or flash and (deciding or followup)
+                chosen = route['connection'] != 'deepseek'
+                limited = chosen or flash and (deciding or followup)
                 if ((not required or limited and (deciding or followup))
                         and (not limited or self.cap.has_room() and (links or app_blocked == 'quota'))):
                     decide_kwargs.update(
-                        deepseek_link=assistant.Link('vendor', vendor['model'], vendor_chat.LINK_S) if vendor
-                        else assistant.Link('deepseek', self.config.model.name, self.settings.deepseek_timeout_s),
+                        deepseek_link=assistant.Link(route['connection'], route['model'], {
+                            'vendor': vendor_chat.LINK_S, 'app_server': self.app.link_timeout_s}.get(
+                                route['connection'], self.settings.deepseek_timeout_s)),
                         decide_deepseek=packed_deepseek, quota_fallback=limited)
             if not deciding and not app_eligible and not app_model and self._legacy_links():
                 links = [assistant.Link(n, m, t) for n, m, t in zip(('gemini', 'gpt'), self.settings.models,
                              (self.settings.gemini_timeout_s, self.settings.gpt_timeout_s))]
                 if topic_refs:
                     links.reverse()
-            app_link = bool(links) and links[0].name == 'app_server'
-            claim = app_link and self.settings.mode == 'live'
+            app_link = bool(links) and links[0] is primary_link
+            claim = app_link and not primary_vendor and self.settings.mode == 'live'
             with ExitStack() as stack:
                 if claim:
                     self._begin_run(fp)  # Q2: Code Repro does not start a case while this turn runs
@@ -1338,14 +1373,15 @@ class AssistantExtractor:
                     raise router_transport.RouterError('too_large')
 
                 if app_link:
-                    chat = app_server_chat(stack, facts_schema) if images_fit else refuse_images
+                    ask = connected_vendor if primary_vendor else app_server_chat
+                    chat = ask(stack, primary, facts_schema) if images_fit else refuse_images
                 else:
                     chat = injected_chat if links else no_chat
                 breakers = {n: _BreakerView(self, b) for n, b in self.breakers.items()}
-                if vendor and 'deepseek_link' in decide_kwargs:
-                    decide_kwargs['decide_deepseek'] = connected_vendor(stack, vendor, facts_schema)
-                    breakers['vendor'] = breakers[vendor['model']]
-                plain = None if deciding or topic_refs or required else self._quota_route(False)
+                if 'deepseek_link' in decide_kwargs and route['connection'] != 'deepseek':
+                    ask = app_server_chat if route['connection'] == 'app_server' else connected_vendor
+                    decide_kwargs['decide_deepseek'] = ask(stack, route, facts_schema)
+                plain = None if deciding or topic_refs or required else self._quota_route(False, primary)
                 result = assistant.run_turn(sources_payload=payload, images=images, pack_text=self.pack_text,
                     links=links, chat=chat, toolbox=toolbox, breakers=breakers,
                     redact=redact_data, deepseek=(None if plain is None or plain['connection'] != 'deepseek'
@@ -1391,10 +1427,12 @@ class AssistantExtractor:
                     template += '.md'
             else:
                 states, template, projected = self._evaluate_proposal(job, result, decision_kwargs)
+            answered = next((row for row in (primary, route) if row and result.link in workflow_models.ANSWERS_CHAT
+                             and row['model'] == result.model), None)
             values = dict(provider={'deepseek': 'deepseek', 'app_server': 'app_server', 'gemini': '9router', 'gpt': '9router',
-                                    'vendor': vendor and vendor['model'].split(':')[0]}.get(result.link),
+                                    'vendor': (result.model or '').split(':')[0]}.get(result.link),
                 model=result.model or (self.config.model.name if result.link == 'deepseek' else None),
-                effort={'app_server': app_effort, 'vendor': vendor and vendor['effort']}.get(result.link),
+                effort=answered and answered['effort'],
                 model_calls=result.model_calls, tokens_in=result.prompt_tokens + usage.get('prompt_tokens', 0),
                 tokens_out=result.completion_tokens + usage.get('completion_tokens', 0),
                 cache_hit_tokens=result.cached_tokens + usage.get('cache_hit_tokens', 0),

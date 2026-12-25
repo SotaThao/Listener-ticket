@@ -2,7 +2,7 @@ import unittest
 from dataclasses import replace
 from unittest.mock import Mock
 
-from tg_triage.codex_model import CODEX_MODEL_NAME, EffectiveModel, effective_model, format_choice, parse_choice
+from tg_triage.codex_model import CODEX_MODEL_NAME, EffectiveModel, effective_model, format_choice, format_route, parse_choice, parse_route
 from tg_triage.config import CodeReproAppServerConfig
 from tg_triage.secrets_store import SecretError
 
@@ -56,6 +56,30 @@ class EffectiveModelTests(unittest.TestCase):
         self.assertEqual(EffectiveModel("default", "config", "not_allowed", "removed",
                                         "low", "config", "low"),
                          self.resolve("removed low", app=app))
+
+    def test_the_backup_may_be_a_model_of_a_connected_provider(self):
+        text = "other high | antigravity:gemini-4-neon medium"
+        self.assertEqual(("other", "high", False, "antigravity:gemini-4-neon", "medium"), parse_route(text))
+        self.assertEqual(text, format_route(*parse_route(text)))
+        # The levels of the configuration are those of Codex.
+        chosen = self.resolve(text, app=replace(self.app, efforts=("high",)))
+        self.assertEqual(("ok", "antigravity:gemini-4-neon", "medium"), (chosen.state, chosen.backup, chosen.backup_effort))
+        for bad in ("other | antigravity:gemini-4-neon", "other | antigravity:gemini-4-neon max", "other | :x low", "other | Agy:x low"):
+            with self.subTest(bad=bad):
+                self.assertEqual("bad_format", self.resolve(bad).state)
+
+    def test_the_first_model_may_be_one_of_a_connected_provider(self):
+        app = replace(self.app, efforts=("low",))  # the models and levels of the configuration are those of Codex
+        for text, backup in (("antigravity:gemini-4-neon high", (None, None)), ("deepseek:deepseek-flash high | other low", ("other", "low")),
+                             ("deepseek:deepseek-flash high | antigravity:gemini-4-neon high", ("antigravity:gemini-4-neon", "high"))):
+            with self.subTest(text=text):
+                self.assertEqual(text, format_route(*parse_route(text)))
+                chosen = self.resolve(text, app=app)
+                self.assertEqual(("ok", text.split(" ")[0], "high", "admin", *backup),
+                                 (chosen.state, chosen.model, chosen.effort, chosen.effort_source, chosen.backup, chosen.backup_effort))
+        for bad in ("antigravity:gemini-4-neon", "custom/antigravity:gemini-4-neon high", "a:b high | a:b low"):
+            with self.subTest(bad=bad):
+                self.assertEqual("bad_format", self.resolve(bad).state)
 
     def test_bad_format_uses_default(self):
         expected = EffectiveModel("default", "config", "bad_format", None, None, "model_default", None)

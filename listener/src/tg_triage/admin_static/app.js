@@ -3059,10 +3059,16 @@
     const plain = choice.startsWith(customModelPrefix) ? choice.slice(customModelPrefix.length) : choice;
     const [selection, backup] = plain.split(" | ");
     const [model, effort] = selection.split(" ");
-    const label = codexPairLabel(model, effort || (defaultEffort ? "theo cấu hình" : null));
+    const label = codexPairLabel(model && modelName(model), effort || (defaultEffort ? "theo cấu hình" : null));
     if (!backup || backup === "~") return label;
     const [backupModel, backupEffort] = backup.split(" ");
-    return label + " · dự phòng " + codexPairLabel(backupModel, backupEffort);
+    return label + " · dự phòng " + codexPairLabel(modelName(backupModel), backupEffort);
+  }
+
+  /** One of the two models belongs to a connected provider, not to Codex. Without `slot` either may. */
+  function outsideCodex(target, slot) {
+    const [primary, fallback] = (target ?? "").split(" | ").map(choice => choice.includes(":"));
+    return Boolean(slot ? { primary, fallback }[slot] : primary || fallback);
   }
 
   function codexEffortSource(model) {
@@ -3919,7 +3925,7 @@
     connection_unavailable: "Kết nối hoặc thông tin xác thực chưa khả dụng. Cấu hình đã lưu được giữ nguyên.",
     adapter_unavailable: "Kết nối này chưa hỗ trợ yêu cầu của luồng. Cấu hình đã lưu được giữ nguyên.",
     effort_unsupported: "Kết nối không hỗ trợ mức suy luận đã chọn cho luồng này.",
-    tool_round_failed: "Model chưa hoàn tất lượt gọi công cụ thử của Code Repro.",
+    tool_round_failed: "Model chưa hoàn tất lượt gọi công cụ thử.",
     picture_not_seen: "Model trả lời được nhưng không nhìn thấy ảnh mẫu. Hãy chọn model đọc được ảnh.",
     contract_mismatch: "Kết quả chạy thử sai định dạng của luồng."
   };
@@ -3952,7 +3958,7 @@
     const live = change.name !== "assistant-models" || secretsData?.workflow_models?.[change.name]?.app_server_live;
     const message = saved ? (change.action === "rollback" ? "Đã quay về lựa chọn trước."
       : change.name === stagedCodeReproName ? "Đã chạy thử và lưu cấu hình dự kiến."
-      : live ? "Đã lưu. Áp dụng từ lượt kế tiếp." : "Đã lưu. Assistant vẫn dùng App Server như trước.")
+      : live ? "Đã lưu. Áp dụng từ lượt kế tiếp." : "Đã lưu. Assistant vẫn dùng model như trước.")
       : verified ? "Chạy thử thành công." + (unsaved ? " Chưa lưu." : "") : failure + retryText;
     showModelResult(saved || verified ? "success" : "danger", message, change.action, code);
     codexModelChange = null;
@@ -3978,7 +3984,7 @@
     const unsaved = modelUnits.get(codexModelName).changes().length > 0;
     if (verified) {
       const target = codexTargetLabel(change.target, change.defaultEffort);
-      showModelResult("success", (target || "Model") + " dùng được với tài khoản Codex hiện tại." + (unsaved ? " Chưa lưu." : ""), "check", code);
+      showModelResult("success", (target || "Model") + (outsideCodex(change.target) ? " dùng được." : " dùng được với tài khoản Codex hiện tại.") + (unsaved ? " Chưa lưu." : ""), "check", code);
     } else if (success) {
       // E3 does not return a target in job status. A different tab's selection may already be active.
       const target = codexTargetLabel(change.target, change.defaultEffort);
@@ -3987,8 +3993,9 @@
       showModelResult("success", message, change.action, code);
     } else {
       const check = job?.check;
-      const message = code === "verify_failed" && Object.hasOwn(codexModelCheckErrors, check)
-        ? codexModelCheckErrors[check]
+      const errors = outsideCodex(change.target, job?.failed_slot ?? "primary") ? workflowCheckErrors : codexModelCheckErrors;
+      const message = code === "verify_failed" && Object.hasOwn(errors, check)
+        ? errors[check] + (errors === workflowCheckErrors ? " Đã giữ lựa chọn cũ." : "")
         : Object.hasOwn(codexModelErrors, code) ? codexModelErrors[code]
         : code !== "verify_failed" && Object.hasOwn(secretErrors, code) ? secretErrors[code]
         : "Chưa đổi được lựa chọn. Đã giữ lựa chọn cũ.";
@@ -5226,7 +5233,7 @@
     }
 
     function fill(values) {
-      for (const key of keys) pickers[key].update(unit.entries(key), values[key], unit.complete?.() ?? true);
+      for (const key of keys) pickers[key].update(unit.entries(key), values[key], unit.complete?.(values[key].key) ?? true);
     }
 
     unit.values = () => pick(key => pickers[key].value);
@@ -5479,6 +5486,11 @@
       : states[check.state] + (saved ? "." : " · Phân tích " + describeModel(check.selected.analysis) + " · Sửa lỗi " + describeModel(check.selected.execution) + ".")];
   }
 
+  /** The models of the connected providers are also offered by the units of the bot. */
+  function refillVendors() {
+    for (const unit of modelUnits.values()) if (unit.name !== microbigName) unit.refill();
+  }
+
   async function loadMicrobigModels() {
     const seq = ++modelRequest;
     clearTimeout(modelTimer);
@@ -5494,13 +5506,13 @@
       if (!data.configured) {
         modelState = null;
         unit.block.hidden = true;
-        modelUnits.get(limitName).refill();
+        refillVendors();
         return;
       }
       modelState = data;
       unit.update(data);
       if (data.check) unit.show(...microbigCheck(data.check));
-      modelUnits.get(limitName).refill();
+      refillVendors();
       wait = ["pending", "running"].includes(data.check?.state) ? 5000 : 60000;
     } catch {
       if (!fresh()) return;
@@ -5534,22 +5546,42 @@
     paintModels();
   }
 
+  const isConnected = vendor => modelEntries().some(entry => entry.vendor === vendor);
+  const vendorsRead = key => Boolean(modelState) || !key.includes(":");
   const connectionVendors = { app_server: "codex", deepseek: "deepseek", router: "router" };
   const defaultLevel = "Mặc định";
 
-  /** A model of the Assistant: "app_server gpt-6.3-astra". */
+  /** A model of the Assistant: "app_server gpt-6.3-astra", or "vendor claude:claude-opus-5-6". */
   function assistantEntry(connection, model, efforts) {
+    if (connection === "vendor") return { ...modelEntry(model, efforts ?? null), key: "vendor " + model };
     return { key: connection + " " + model, vendor: connectionVendors[connection], name: model, base: defaultLevel,
       efforts: efforts?.length ? ["", ...efforts] : [] };
   }
 
+  const flashModel = "deepseek-flash";
+  const isFlash = choice => choice?.connection === "deepseek" && choice.model === flashModel;
+
+  /** All Codex models share one quota, so one of them cannot help when another has none left. */
+  function codexTwice() {
+    const { primary } = modelUnits.get("assistant-models").values(), limits = modelUnits.get(limitName).values();
+    return primary.key.startsWith("app_server ") && Object.values(limits).some(({ key }) => key && key !== flashModel && !key.includes(":"))
+      ? "Model chính của Assistant đang là Codex, nên mục Khi model chính hết hạn mức cần model của hãng khác." : "";
+  }
+
+  // Every picker below offers the same pool: Codex and all connected providers, as the server lists them.
+  // The bot's own DeepSeek key is offered as a connection of its own only until DeepSeek is connected too.
   createModelUnit({
     name: "assistant-models", title: "Assistant và GĐ2 Nexora", scope: "GĐ1 · GĐ2", send: sendSecretModel,
-    about: "Đọc tin nhắn, viết ticket và phân tích ticket Nexora. Áp dụng từ lượt kế tiếp.",
+    about: "Đọc tin nhắn, viết ticket và phân tích ticket Nexora. Nội dung tin, ticket, ảnh và mã nguồn Nexora được gửi tới hãng bạn chọn. Áp dụng từ lượt kế tiếp.",
     slots: {
-      primary: { id: "assistant-models-primary", label: "Model chính", custom: text => assistantCustom(text, Object.keys(connectionVendors)) },
-      fallback: { id: "assistant-models-fallback", label: "GĐ2 Nexora khi Codex lỗi", empty: "DeepSeek Flash (mặc định)",
-        custom: text => assistantCustom(text, ["deepseek"]) }
+      primary: { id: "assistant-models-primary", label: "Model chính", custom: text => assistantCustom(text, ["app_server"]) },
+      fallback: { id: "assistant-models-fallback", label: "GĐ2 Nexora khi model chính lỗi", empty: "DeepSeek Flash (mặc định)",
+        custom: text => text === flashModel ? [] : assistantCustom(text, ["app_server", "deepseek"]) }
+    },
+    complete: vendorsRead,
+    conflict() {
+      const { primary, fallback } = this.values();
+      return primary.key === fallback.key ? "GĐ2 Nexora: model dự phòng phải khác model chính." : codexTwice();
     },
     entryOf(key) {
       const [connection, model] = key.split(" ");
@@ -5557,9 +5589,12 @@
     },
     entries(key) {
       const kept = this.saved[key].key;
-      return Object.entries(this.catalog ?? {}).flatMap(([connection, { models, efforts }]) =>
+      const bot = Object.entries(this.catalog ?? {}).flatMap(([connection, { models, efforts }]) =>
         models.map(model => assistantEntry(connection, model, efforts)))
-        .filter(entry => key === "primary" || entry.vendor === "deepseek" || entry.key === kept);
+        .filter(entry => entry.vendor === "codex" || entry.key === kept
+          || key === "fallback" && entry.vendor === "deepseek" && entry.name !== flashModel && !isConnected("deepseek"));
+      const pool = modelEntries().map(entry => assistantEntry(entry.vendor === "codex" ? "app_server" : "vendor", entry.key, entry.efforts));
+      return [...bot, ...pool.filter(entry => !bot.some(({ key: id }) => id === entry.key))];
     },
     read(payload) {
       const status = payload.workflow_models?.[this.name];
@@ -5568,39 +5603,40 @@
         effort: status.connections?.[choice.connection]?.efforts.length ? choice.effort ?? "" : choice.effort };
       const live = status.effective_app_server;
       return { status, catalog: status.connections, ready: payload.helper.write_ready, ref: status.ref,
-        previousRef: payload.previous?.[this.name]?.ref ?? null, saved: { primary: value(status.pair.primary), fallback: value(status.pair.fallback) },
+        previousRef: payload.previous?.[this.name]?.ref ?? null, saved: { primary: value(status.pair.primary), fallback: value(isFlash(status.pair.fallback) ? null : status.pair.fallback) },
         warning: !payload.helper.write_ready ? codexModelErrors.write_not_ready
           : live && JSON.stringify(live) !== JSON.stringify(status.pair.primary)
-            ? "Assistant vẫn đang dùng " + join(live.model, live.effort) + ". Assistant chỉ đổi khi chọn model của Codex App Server." : "" };
+            ? "Assistant vẫn đang dùng " + join(modelName(live.model), live.effort) + ". Hãy chọn lại model chính để đổi." : "" };
     },
     write: values => JSON.stringify(Object.fromEntries(Object.entries(values).map(([key, { key: chosen, effort }]) => {
       const [connection, model] = chosen.split(" ");
-      return [key, chosen ? { connection, model, effort: effort || null } : null];
+      // No choice and the bot's own Flash are the same model: what was saved is sent again as it was.
+      const flash = key === "fallback" && isFlash(modelUnits.get("assistant-models").status.pair.fallback);
+      return [key, chosen ? { connection, model, effort: effort || null } : flash ? { connection: "deepseek", model: flashModel, effort: null } : null];
     })))
   });
 
   function assistantCustom(text, connections) {
-    const router = /^(ag|cx)\/[A-Za-z0-9_.-]+$/.test(text) && !text.toLowerCase().startsWith("ag/claude-")
-      && text.length <= 128 && !["ag/.", "ag/..", "cx/.", "cx/.."].includes(text);
-    return connections.filter(name => name === "router" ? router : codexModelIdPattern.test(text) && ![".", ".."].includes(text))
-      .map(name => assistantEntry(name, text, modelUnits.get("assistant-models").catalog?.[name]?.efforts));
+    if (!codexModelIdPattern.test(text) || text.includes(":") || [".", ".."].includes(text)) return [];
+    return connections.map(name => assistantEntry(name, text, modelUnits.get("assistant-models").catalog?.[name]?.efforts));
   }
 
   const ownFlash = { primary: "DeepSeek Flash", fallback: "DeepSeek Flash Vision" };
-  // The bot's own DeepSeek key, then every model of a provider connected on this page. Codex is what ran out.
   createModelUnit({
-    name: limitName, title: "Khi Codex hết hạn mức", scope: "GĐ1", send: sendSecretModel,
-    about: "Assistant gửi tin và ảnh tới hãng bạn chọn ở đây. Hãng đó không trả lời được thì Assistant chờ Codex. Tin có ảnh chỉ gửi khi đủ ảnh, tối đa 4.",
+    name: limitName, title: "Khi model chính hết hạn mức", scope: "GĐ1", send: sendSecretModel,
+    about: "Assistant gửi tin và ảnh tới hãng bạn chọn ở đây. Hãng đó không trả lời được thì Assistant chờ model chính. Tin có ảnh chỉ gửi khi đủ ảnh, tối đa 4.",
     slots: {
-      primary: { id: limitName + "-primary", label: "Tin chỉ có chữ", empty: "Chờ Codex" },
-      fallback: { id: limitName + "-fallback", label: "Tin có ảnh", empty: "Chờ Codex" }
+      primary: { id: limitName + "-primary", label: "Tin chỉ có chữ", empty: "Chờ model chính" },
+      fallback: { id: limitName + "-fallback", label: "Tin có ảnh", empty: "Chờ model chính" }
     },
     complete: () => Boolean(modelState),
+    conflict: codexTwice,
     entryOf: key => modelEntry(key, null),
     entries(key) {
       const allowed = this.status.allowed[key];
-      return [...(allowed.includes("deepseek") ? [{ key: "deepseek-flash", vendor: "deepseek", name: ownFlash[key], note: "DeepSeek · khóa của bot", efforts: [] }] : []),
-        ...(allowed.includes("vendor") ? modelEntries().filter(entry => entry.vendor !== "codex") : [])];
+      const flash = allowed.includes("deepseek") && (!isConnected("deepseek") || this.saved[key].key === flashModel);
+      return [...(flash ? [{ key: flashModel, vendor: "deepseek", name: ownFlash[key], note: "DeepSeek · khóa của bot", efforts: [] }] : []),
+        ...modelEntries().filter(entry => allowed.includes(entry.vendor === "codex" ? "app_server" : "vendor"))];
     },
     off(key) { return this.status && !this.status.allowed[key].length ? "Cấu hình máy chủ chưa cho phép gửi nội dung này ra ngoài." : ""; },
     idle() { return Object.values(this.values()).every(value => !value.key); },
@@ -5612,21 +5648,27 @@
         warning: payload.helper.write_ready ? "" : codexModelErrors.write_not_ready };
     },
     write: values => JSON.stringify(Object.fromEntries(Object.entries(values).map(([key, { key: model, effort }]) =>
-      [key, model ? { connection: model.includes(":") ? "vendor" : "deepseek", model, effort } : null])))
+      [key, model ? { connection: model.includes(":") ? "vendor" : model === flashModel ? "deepseek" : "app_server", model, effort } : null])))
   });
 
   createModelUnit({
     name: codexModelName, title: "Code Repro", scope: "GĐ1", send: sendSecretModel,
-    about: "Đọc mã nguồn để tìm bước tái hiện lỗi. Mức cao chạy lâu và tốn hạn mức hơn, mỗi lượt dừng ở 55 giây. Áp dụng từ ca kế tiếp.",
+    about: "Đọc mã nguồn để tìm bước tái hiện lỗi. Mức cao chạy lâu và tốn hạn mức hơn, mỗi lượt của Codex dừng ở 55 giây. Hãng bạn chọn nhận nội dung ticket, ảnh và đoạn mã liên quan. Model dự phòng khác hãng cũng chạy khi model chính hết hạn mức. Áp dụng từ ca kế tiếp.",
     slots: {
       primary: { id: codexModelName + "-primary", label: "Model chính", custom: text => reproCustom(text) },
       fallback: { id: codexModelName + "-fallback", label: "Khi model chính không dùng được", empty: "Không có dự phòng", custom: text => reproCustom(text) }
     },
+    complete: vendorsRead,
     entryOf(key) {
+      if (key.includes(":")) return modelEntry(key, null);
       const level = this.status?.default_effort;
       return { key, vendor: "codex", name: key, efforts: ["", ...(this.status?.efforts ?? [])], base: defaultLevel + (level ? " (" + level + ")" : "") };
     },
-    entries(key) { return this.status.allowed.map(id => this.entryOf(id)); },
+    entries() {
+      const { allowed, custom_supported: open } = this.status;
+      return [...allowed.map(id => this.entryOf(id)), ...modelEntries().filter(entry => entry.vendor !== "codex" || open && !allowed.includes(entry.key))
+        .map(entry => entry.vendor === "codex" ? this.entryOf(entry.key) : entry)];
+    },
     off(key) { return key === "fallback" && this.status && !Object.hasOwn(this.status, "fallback_model") ? "Dịch vụ ghi key bản này chưa hỗ trợ dự phòng." : ""; },
     conflict() {
       const { primary, fallback } = this.values();
@@ -5638,8 +5680,10 @@
       const lost = ["not_allowed", "effort_not_allowed", "bad_format", "unreadable"].includes(status.selected_state);
       const router = status.transport === "router", source = codexEffortSource(status);
       const previous = payload.previous?.[codexModelName];
-      const allowed = [status.previous, status.previous_effort].filter(Boolean).length && (status.previous_custom || status.allowed.includes(status.previous))
-        && ![status.previous_effort, status.previous_fallback_effort].some(level => level && !status.efforts?.includes(level));
+      const outside = id => Boolean(id?.includes(":"));
+      const allowed = status.previous && (status.previous_custom || outside(status.previous) || status.allowed.includes(status.previous))
+        && ![[status.previous, status.previous_effort], [status.previous_fallback_model, status.previous_fallback_effort]]
+          .some(([id, level]) => level && !outside(id) && !status.efforts?.includes(level));
       this.status = status;
       const target = codexChoice(status.previous, status.previous_effort, status.previous_fallback_model, status.previous_fallback_effort);
       return { status, ready: !router && source !== null && payload.helper.write_ready, ref: null,
@@ -5654,14 +5698,14 @@
           : lost ? "Lựa chọn đã lưu không còn dùng được. Bot đang dùng mặc định " + codexPairLabel(status.default, status.default_effort) + ". Hãy chọn lại." : "" };
     },
     write({ primary, fallback }) {
-      return (this.status.allowed.includes(primary.key) ? "" : customModelPrefix) + codexChoice(primary.key, primary.effort,
+      return (this.status.allowed.includes(primary.key) || primary.key.includes(":") ? "" : customModelPrefix) + codexChoice(primary.key, primary.effort,
         fallback.key || (Object.hasOwn(this.status, "fallback_model") ? "~" : ""), fallback.key ? fallback.effort : "");
     }
   });
 
   function reproCustom(text) {
     const unit = modelUnits.get(codexModelName);
-    return unit.status?.custom_supported && codexModelIdPattern.test(text) ? [unit.entryOf(text)] : [];
+    return unit.status?.custom_supported && codexModelIdPattern.test(text) && !text.includes(":") ? [unit.entryOf(text)] : [];
   }
 
   createModelUnit({
@@ -5765,10 +5809,10 @@
     vendorForm = { action, vendor, trigger };
     const connect = action === "connect";
     setText($("vendors-hint"), connect
-      ? "Khi Agent dùng model của " + vendor.label + ", nội dung ticket, ảnh và mã nguồn Microbig được gửi tới hãng này."
+      ? "Khi Agent dùng model của " + vendor.label + ", nội dung ticket, ảnh và mã nguồn liên quan được gửi tới hãng này."
       : "Xóa chương trình và đăng nhập của " + vendor.label + " khỏi máy chủ.");
     setText($("vendors-submit"), connect ? "Kết nối" : "Gỡ");
-    const names = { link: "Đăng nhập trên trang của " + vendor.label, key: "Dán khóa API" };
+    const names = { link: "Đăng nhập trên trang của " + vendor.label, key: "Dán khóa API", bot: "Dùng khóa " + vendor.label + " của bot" };
     const ways = $("vendors-ways");
     ways.hidden = !connect || vendor.ways.length < 2;
     ways.replaceChildren(ways.firstElementChild, ...(ways.hidden ? [] : vendor.ways).map((way, index) => {

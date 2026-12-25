@@ -1,0 +1,10 @@
+# The bot's own DeepSeek key may also be the login of the vendor DeepSeek. A new key in Key & Secrets reaches it too.
+[Unit]
+Description=Microbig vendors: watch the bot's DeepSeek key
+
+[Path]
+PathChanged=/etc/tg-triage/secrets/model-key.json
+Unit=microbig-bot-key.service
+
+[Install]
+WantedBy=multi-user.target

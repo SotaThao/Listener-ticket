@@ -5,15 +5,28 @@
 #                                           providers.json, which OpenCode calls with one key
 #   add-vendor.sh NAME FILE.json [FOLDER]   any other CLI: its description, and its program when it is not downloaded
 #   add-vendor.sh remove NAME
+#   add-vendor.sh bot-key                   the bot got a new DeepSeek key: hand it on, see microbig-bot-key.path
 # Admin offers a vendor once it is signed in and its models are known. Nothing changes before that.
 set -euo pipefail
 umask 022
 [ $# -ge 1 ] && [ $# -le 3 ] || { echo "Dùng: add-vendor.sh TÊN [MÔ_TẢ.json [THƯ_MỤC_CHƯƠNG_TRÌNH]] | remove TÊN" >&2; exit 1; }
 here=$(cd "$(dirname "$(realpath "$0")")" && pwd)
 root=/data/agent-vendors; data=/data/agentfleet/microbig; work=$data/work/vendor-login; tmp=$root/.new/.tmp
-settings=/var/lib/microbig-review/decisions/microbig-models.json; fallback=/etc/tg-triage/secrets/assistant-limits; catalog=/run/microbig-models/catalog.json
+settings=/var/lib/microbig-review/decisions/microbig-models.json; chosen=/etc/tg-triage/secrets; catalog=/run/microbig-models/catalog.json
 die() { echo "$*" >&2; exit 10; } # 10 tells vendor_connect.py that the last line is meant for the person
 [ "$(id -u)" = 0 ] || die "Cần chạy bằng sudo"
+# The key the bot itself calls DeepSeek with. Its scope says whose key it is: the bot may use another provider.
+bot_key() { jq -er 'select(.scope | startswith("deepseek|https://api.deepseek.com")) | .key | select(test("^[!-~]+$"))' "$chosen/model-key.json" 2>/dev/null; }
+if [ "$1" = bot-key ]; then
+  exec {lock}< "$here/add-vendor.sh"; flock $lock # after a connection that is being made, which may use the old key
+  login=$root/deepseek/login
+  [ -e "$login/bot" ] || exit 0 # not connected, or with a key of its own
+  key=$(bot_key) || die "Bot không còn khóa DeepSeek, DeepSeek giữ khóa cũ"
+  # A run that starts now reads the old file or the new one, never half of it.
+  printf 'DEEPSEEK_API_KEY=%s\n' "$key" | runuser -u tglistener -- bash -c 'umask 077; cd "$0" && cat > env.new && mv env.new env' "$login"
+  echo "Đã chuyển khóa mới của bot cho DeepSeek."
+  exit
+fi
 action=load; [ "$1" != remove ] || { action=remove; shift; }
 name=${1:-}; label=${name^}
 [[ $name =~ ^[a-z][a-z0-9-]{0,30}$ && $name != codex ]] || die "Tên vendor chỉ gồm chữ thường, số và dấu gạch, khác codex"
@@ -29,8 +42,11 @@ if [ $action = remove ]; then
   [ -e "$live" ] || die "Chưa kết nối $label"
   ! jq -e --arg v "$name:" '[.selected[].model | startswith($v)] | any' "$settings" >/dev/null 2>&1 \
     || die "Agent Microbig đang dùng model của $label, hãy chọn model khác trước"
-  ! jq -e --arg v "$name:" '[.[]?.model // "" | startswith($v)] | any' "$fallback" >/dev/null 2>&1 \
-    || die "Phần Dự phòng khi App Server hết hạn mức đang dùng model của $label, hãy chọn model khác trước"
+  uses() { jq -e --arg v "$name:" '[.[]?.model // "" | startswith($v)] | any' "$chosen/$1" >/dev/null 2>&1; }
+  ! uses assistant-limits || die "Mục Khi model chính hết hạn mức đang dùng model của $label, hãy chọn model khác trước"
+  ! uses assistant-models || die "Assistant hoặc GĐ2 Nexora đang dùng model của $label, hãy chọn model khác trước"
+  ! grep -qE "(^|\| )$name:" "$chosen/codex-model" 2>/dev/null \
+    || die "Code Repro đang dùng model của $label, hãy chọn model khác trước"
   rm -rf "$live" "$new"
   systemctl start microbig-models.service || true
   echo "Đã gỡ $label."
@@ -115,12 +131,17 @@ signed_in() { # with a key, or with every file the CLI needs; some of those are 
 }
 keys=$(get .login.keys); by_link=$(get .login.command); old=; ! signed_in || old=1
 if [ -n "$keys$by_link" ]; then
-  # One line decides: a key, `m` for a new sign-in, or nothing to keep the login there is.
+  # One line decides: a key, `m` for a new sign-in, `bot` for the bot's own key, or nothing to keep the login there is.
   [ -z "$(get .login.hint)" ] || get .login.hint
-  ask=${keys:+"Dán khóa của $label, khóa không hiện ra. "}${by_link:+"Gõ m để đăng nhập trên trang của $label. "}${old:+"Bỏ trống để giữ đăng nhập cũ. "}
+  shared=; [ "$name" != deepseek ] || shared=$(bot_key) || true
+  ask=${keys:+"Dán khóa của $label, khóa không hiện ra. "}${by_link:+"Gõ m để đăng nhập trên trang của $label. "}${shared:+"Gõ bot để dùng khóa $label của bot. "}${old:+"Bỏ trống để giữ đăng nhập cũ. "}
   read -rsp "${ask}Rồi Enter: " answer || true; echo
   if [ -z "$answer$old" ]; then [ -n "$by_link" ] || die "Chưa có khóa"; answer=m; fi
-  [ -z "$answer" ] || { signing=1; in_login 'rm -rf env home'; }
+  [ -z "$answer" ] || { signing=1; in_login 'rm -rf env home bot'; }
+  if [ "$answer" = bot ]; then
+    [ -n "$shared" ] || die "Bot chưa có khóa $label"
+    answer=$shared; in_login 'touch bot'
+  fi
   if [ "$answer" = m ] && [ -n "$by_link" ]; then
     mapfile -t command < <(words .login.command)
     # Some CLIs draw their sign-in on a terminal. A wide one keeps links and keys on one line.
@@ -147,7 +168,7 @@ if [ -n "$keys$by_link" ]; then
     [ -n "$variable" ] || die "Khóa không đúng dạng${keys:+, phải bắt đầu bằng: $(jq -r '.login.keys | map(.) | join(" hoặc ")' "$file")}"
     printf '%s=%s\n' "$variable" "$answer" | in_login 'umask 077; cat > env'
   fi
-  unset answer
+  unset answer shared
 fi
 
 models=$(jq -c '.models // {}' "$file")
@@ -176,4 +197,4 @@ rm -rf "$root/.old"; mkdir "$root/.old"
 mv "$new" "$live"; signing=; rm -rf "$root/.old"
 systemctl start microbig-models.service || true
 jq -e --arg v "$name:" '.options | keys | any(startswith($v))' "$catalog" >/dev/null || die "Đã kết nối $label nhưng Admin chưa nhận danh sách model"
-echo "Đã kết nối $label. Chọn model ở phần Agent Microbig trên Admin, kiểm tra rồi lưu."
+echo "Đã kết nối $label. Chọn model ở trang AI & Model trên Admin, chạy thử rồi lưu."

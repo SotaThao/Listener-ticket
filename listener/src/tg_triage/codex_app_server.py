@@ -590,7 +590,8 @@ class _Chat:
     max_request_bytes = _PACKET_LIMIT - _LEAD_RESERVE
 
     def __init__(self, client, workspace, model, deadline, *, max_turns, max_images, effort=None,
-                 require_model_match=False, backup=None, backup_effort=None):
+                 require_model_match=False, backup=None, backup_effort=None, turn_s=_TURN_TIMEOUT_S):
+        self._turn_s = turn_s
         self._client = client
         self._workspace = workspace
         self._model = model
@@ -606,10 +607,10 @@ class _Chat:
 
     def _plan(self, messages, tools, tool_choice):
         """One builder for the text packet: measure and the real send cannot drift apart."""
-        # A turn may take up to _TURN_TIMEOUT_S, so when the case has less time left than that the
+        # A turn may take up to `turn_s`, so when the case has less time left than that the
         # turn is the concluding one, the same as with tool_choice="none".
         concluding = (tool_choice == "none" or self._turns + 1 >= self._finalize_at
-                      or self._deadline - time.monotonic() < _TURN_TIMEOUT_S)
+                      or self._deadline - time.monotonic() < self._turn_s)
         # With no image allowed there is nothing for get_image to fetch, so it is not offered.
         allowed = _TOOLS if self._max_images else _TOOLS - {"get_image"}
         safe_tools = [] if concluding else [tool for tool in tools if tool["function"]["name"] in allowed]
@@ -635,7 +636,7 @@ class _Chat:
                 or self._turns >= self._max_turns):
             raise RouterError("unsupported")
         started = time.monotonic()
-        deadline = min(self._deadline, started + min(timeout, _TURN_TIMEOUT_S))
+        deadline = min(self._deadline, started + min(timeout, self._turn_s))
         if deadline <= started:
             raise RouterError("transient")
         concluding, safe_tools, packet, images = self._plan(messages, tools, tool_choice)

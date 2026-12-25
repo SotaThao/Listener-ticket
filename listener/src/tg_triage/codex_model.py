@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from .codex_app_relay import EFFORT_VALUES, MODEL_RE
+from .microbig_models import VENDOR_MODEL_RE
 
 
 CODEX_MODEL_NAME = "codex-model"
@@ -12,12 +13,21 @@ CLEAR_BACKUP = " | ~"  # IPC-only marker. In storage, no separator means no back
 MODEL_CHECK_FAILURES = frozenset(("auth", "network", "timeout", "model_refused", "rate_limited", "invalid_reply"))
 
 
+def is_vendor(model: str | None) -> bool:
+    """A model of a provider connected on Admin is named `vendor:model`."""
+    return model is not None and ":" in model
+
+
+def is_model(model) -> bool:
+    return isinstance(model, str) and bool((VENDOR_MODEL_RE if is_vendor(model) else MODEL_RE).fullmatch(model))
+
+
 def parse_choice(text: str) -> tuple[str, str | None]:
-    """Parse a choice with or without its one optional LF delimiter."""
+    """Parse a choice with or without its one optional LF delimiter. A provider's model always names its effort."""
     if not isinstance(text, str):
         raise ValueError("bad_format")
     model, separator, effort = text.removesuffix("\n").partition(" ")
-    if not MODEL_RE.fullmatch(model) or (separator and effort not in EFFORT_VALUES):
+    if not is_model(model) or (separator or is_vendor(model)) and effort not in EFFORT_VALUES:
         raise ValueError("bad_format")
     return model, effort if separator else None
 
@@ -26,6 +36,8 @@ def parse_selection(text: str) -> tuple[str, str | None, bool]:
     """Keep custom selections distinct from presets later removed from configuration."""
     custom = isinstance(text, str) and text.startswith(CUSTOM_MODEL_PREFIX)
     model, effort = parse_choice(text.removeprefix(CUSTOM_MODEL_PREFIX) if custom else text)
+    if custom and is_vendor(model):
+        raise ValueError("bad_format")  # the list of the connected providers decides, not the configured one
     return model, effort, custom
 
 
@@ -108,9 +120,10 @@ def effective_model(app_config, store) -> EffectiveModel:
         selected, selected_effort, custom, backup, backup_effort = parse_route(value)
     except ValueError:
         return fallback("bad_format")
-    if any(level is not None and level not in app_config.efforts for level in (selected_effort, backup_effort)):
+    levels = (level for model, level in ((selected, selected_effort), (backup, backup_effort)) if not is_vendor(model))
+    if any(level is not None and level not in app_config.efforts for level in levels):
         return fallback("effort_not_allowed", selected, selected_effort, custom)
-    if not custom and selected not in app_config.models:
+    if not custom and not is_vendor(selected) and selected not in app_config.models:
         return fallback("not_allowed", selected, selected_effort)
     if selected_effort is None:
         return EffectiveModel(selected, "admin", "ok", selected, default_effort, effort_source,

@@ -16,7 +16,7 @@ owner: AlexChu
 - **File Naming Convention**: `microbig-delivery-noissue_<type>_<yymmdd>_v<major>.<month>.<day>.md`
 - **Created Date**: 2026-12-23 17:45
 - **Last Updated**: 2026-12-25 11:20 (giờ Việt Nam)
-- **Current Version**: v1.0.26
+- **Current Version**: v1.0.27
 - **Author**: Claude Code (executor, harness AlexChu)
 - **Status**: Owner AlexChu duyệt bộ P0, TG-35, khung câu và mặc định giữ đối soát lúc 18:11 ngày 23/12/2026 (giờ Việt Nam). Ca sản phẩm đã chạy bằng test cô lập và trình duyệt trên máy Windows; coordinator kiểm độc lập trên Windows và máy ảo Linux; kết quả từng ca nằm trong báo cáo bằng chứng ngoài Git. P6.3 chưa được coordinator xác nhận trên bản chốt; trên máy chủ mới chạy thử một ticket, không ghi ra ngoài
 - **Nguồn đã chốt**: [Master](../00-master/microbig-delivery-noissue_master_261223_v1.0.0.md), [Product](../01-product/microbig-delivery-noissue_product_261223_v1.0.0.md), [Engineering](../02-engineering/microbig-delivery-noissue_engineering_261223_v1.0.0.md), [Design System](../01-product/design-system/select-box/microbig-delivery-noissue_product_261223_v1.0.0.md)
@@ -217,8 +217,13 @@ Test: `test_delivery_loop.py`, `test_agent_progress.py`, `test_delivery_units.py
 | AL20 | P0 | Đường dẫn, mã, khóa và tài khoản trong nhật ký và trả lời của Admin; dịch vụ khác gọi socket | Không có khóa hay mã; tài khoản đã che; chỉ đường dẫn tới đúng trang của vendor; dịch vụ khác bị từ chối |
 | AL21 | P0 | Bộ chọn model ở thẻ dự phòng và thẻ Agent Microbig: nhiều vendor, tìm kiếm, mức suy luận, model đã mất, bàn phím; 390px và 1440px | Thấy model của mọi vendor đã kết nối; chỉ mức model hỗ trợ; model đã mất ghi "(không khả dụng)" và không lưu được; menu không bị cắt, không tràn ngang |
 | AL22 | P0 | GĐ1 khi Codex hết hạn mức: tin chữ, tin có ảnh, tin trả lời; vendor hết hạn mức, sai khóa, quá giờ; Codex còn hạn mức hoặc lỗi khác; thiếu quyền gửi dữ liệu | Đúng vendor và mức đã chọn trả lời; vendor hỏng thì ca chờ, không sang vendor khác; Codex không hết hạn mức hoặc thiếu quyền thì vendor không nhận gì |
-| AL23 | P0 | Chạy thử ở hàng Khi Codex hết hạn mức: vendor đạt, vendor đoán màu ảnh, sai khóa; dịch vụ khác gọi socket; nội dung tin bảo CLI chạy lệnh hoặc đọc tệp | Chỉ vendor đạt mới lưu được, hỏng thì cấu hình cũ giữ nguyên; dịch vụ khác bị từ chối; lệnh không chạy; không còn tệp của tin sau lượt |
+| AL23 | P0 | Chạy thử ở hàng Khi model chính hết hạn mức: vendor đạt, vendor đoán màu ảnh, sai khóa; dịch vụ khác gọi socket; nội dung tin bảo CLI chạy lệnh hoặc đọc tệp | Chỉ vendor đạt mới lưu được, hỏng thì cấu hình cũ giữ nguyên; dịch vụ khác bị từ chối; lệnh không chạy; không còn tệp của tin sau lượt |
 | AL24 | P0 | Bảng model: đổi model ở hai việc rồi lưu một lần; sai mật khẩu; một việc chạy thử không đạt; bấm Làm mới và sang trang khác khi chưa lưu; 390px và 1440px | Một lần nhập mật khẩu cho cả hai; sai mật khẩu không mất lựa chọn; việc hỏng giữ cấu hình cũ, việc kia vẫn lưu; lựa chọn chưa lưu còn nguyên; danh sách model nằm trong màn hình |
+| AL25 | P0 | Kho chung: mọi ô chính và dự phòng của Assistant, Khi model chính hết hạn mức, GĐ2 Nexora, Code Repro, Agent Microbig; chạy thử, lưu, quay về; vendor bị gỡ; Codex dự phòng cho Codex; 390px và 1440px | Ô nào cũng có Codex, DeepSeek và mọi vendor đã kết nối, mỗi model một lần; chạy thử hỏng thì giữ cấu hình cũ; vendor đang dùng không gỡ được; hai lựa chọn không giúp được nhau thì không lưu được và nói lý do |
+| AL26 | P0 | Code Repro, Codex chính và vendor chính: model chính hết hạn mức lúc bắt tay, giữa ca và trước khi nhận ca; sai đăng nhập; lỗi khác; cả hai hết hạn mức; có tin chờ phân loại | Model dự phòng trả lời ca ở ba trường hợp đầu; lỗi khác không chuyển; cả hai hết hạn mức thì ca mới chờ; phân loại vẫn đi trước ca dùng Codex |
+| AL27 | P0 | GĐ2 Nexora: vendor là model chính, và vendor làm thay khi model chính lỗi, trong hộp cát; phiên Owner và Staff; ticket khác; tệp ngoài danh sách; báo cáo chứa khóa | Agent đọc được mã nguồn và phiên, không ghi được mã nguồn, không thấy ticket khác hay thư mục khóa của Listener; phiên không nằm trong tham số tiến trình; báo cáo có khóa không được đăng |
+| AL28 | P0 | GĐ1 với vendor là model chính: tin chữ, tin có ảnh; hết hạn mức; Codex là dự phòng; Code Repro chạy cùng lúc | Vendor trả lời, Codex không bị gọi và không bị giữ chỗ; hết hạn mức thì sang đúng lựa chọn dự phòng |
+| AL29 | P0 | DeepSeek bằng khóa của bot: kết nối, đổi khóa bot, bot dùng nhà cung cấp khác, kết nối lại bằng khóa riêng, gỡ khi đang dùng | Khóa mới tới DeepSeek; khóa riêng không bị ghi đè; bot không có khóa DeepSeek thì báo rõ; đang dùng thì không gỡ được; khóa không hiện trên trang và không vào nhật ký |
 
 **Cài thật trên máy chủ** (24/12/2026 12:35, Owner yêu cầu): bản ghép từ `main`, nhánh này và mã đang chạy trên máy chủ. Trước khi cài: 4.915 test, 32 bỏ qua, 0 lỗi trong môi trường mới; diễn tập lỗi ở từng bước đều trở về như cũ (dịch vụ giả). Sau khi cài: GĐ1, Admin, vòng GĐ2 và GĐ3 của Microbig chạy, không khởi động lại bất thường; GĐ2 của Nexora không bị khởi động lại; bộ luật và gói Assistant của GĐ1 không đổi. **Lỗi tìm thấy sau khi bật**: vòng GĐ2 làm lại ticket cũ và thay kết quả trên #23; đã dừng trong 3 phút, đánh dấu 20 ticket cũ và sửa `install-microbig.sh`. Token GitHub kiểm đạt lúc 12:57, bộ chạy GĐ3 chạy mỗi phút không lỗi. Ticket mới đầu tiên #43: lượt 1 không ra kế hoạch hợp lệ khi tin bổ sung tới giữa chừng, lượt 2 đăng kết quả kèm 3 ảnh. **Thiếu sót tìm thấy**: Agent chỉ nhận ý GĐ1 tóm lại, không thấy nguyên văn và liên kết trong tin gốc, nên đã hỏi lại liên kết khách đã gửi. Đã sửa: runner 19/19 ca đạt trên Linux; đọc thử #43, #39, #24 ra đúng nguyên văn và liên kết. Chưa có: PR, CI, triển khai, phản hồi Telegram và rollback thật.
 
@@ -339,7 +344,7 @@ K2 **chưa được xác nhận**: phần executor còn TC61, TC63, TC65 dựa v
 
 - [ ] 66/66 ca TC có kết quả ghi lại (K1); P0, P1 đạt 100% (K2)
 - [ ] K3–K9 đạt
-- [ ] AG01–AG10, AL01–AL24, UI01–UI08, SEL01–SEL17, REG01–REG08 đạt; SEL18 ghi rõ nền tảng chưa thử
+- [ ] AG01–AG10, AL01–AL29, UI01–UI08, SEL01–SEL17, REG01–REG08 đạt; SEL18 ghi rõ nền tảng chưa thử
 - [ ] Review độc lập và diễn tập lùi (TC65) xong
 - [ ] Test hồi quy GĐ3 nằm trong PR; ảnh, video, log, dữ liệu để ngoài Git
 
@@ -366,6 +371,7 @@ Bảng đếm phần executor, không cộng phần coordinator:
 
 | Version | Date | Time (HH:mm) | Author | Description | Reviewed By | Status |
 |---|---|---|---|---|---|---|
+| v1.0.27 | 2026-12-25 | 17:10 | Claude Code | Thêm AL25–AL29 cho kho model chung và DeepSeek bằng khóa của bot. Đã chạy trên máy chủ với vendor giả và khóa giả; chưa chạy với Antigravity và DeepSeek thật. | @AlexChu (“không setup đc vendor đã connect”, “cần thống nhất kho chung của AI & Provider”) | Review |
 | v1.0.26 | 2026-12-25 | 15:00 | Claude Code | Thêm AL24 cho bảng model chung của Admin. Đã chạy trên trình duyệt với dữ liệu mẫu, chưa chạy trên máy chủ. | @AlexChu (“cần cấu trúc và cải thiện UX khi admin setup”) | Review |
 | v1.0.25 | 2026-12-25 | 11:20 | Claude Code | Kết quả cài trên máy chủ và lượt dự phòng thật đầu tiên qua Antigravity. | @AlexChu (tự cài và bấm kiểm tra) | Review |
 | v1.0.24 | 2026-12-25 | 10:25 | Claude Code | Thêm AL21–AL23 cho bộ chọn model và phần dự phòng của GĐ1 qua vendor đã kết nối, cùng kết quả chạy trên máy chủ với dịch vụ giả. | @AlexChu (“hiện tại phần dự phòng chỉ chọn được DEEPSEEK trong khi đó còn có các provider khác được connect như antigravity”, “giống như solution của ORCA”) | Review |

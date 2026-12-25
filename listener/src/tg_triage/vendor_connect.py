@@ -24,6 +24,7 @@ from .secret_ipc import ADMIN_GROUP, Peer, RemoteError, harden_process, peer_cre
 SOCKET = Path("/run/microbig-vendors/vendors.sock")
 LOADER = Path("/opt/agentfleet/gd2/microbig/add-vendor.sh")
 VENDORS = Path("/data/agent-vendors")
+BOT_KEY = Path("/etc/tg-triage/secrets/model-key.json")
 IDLE, OPEN, SIGN_IN, QUIET, KILL = 60, 60, 600, 2, 15  # seconds
 OUTPUT, REPLY = 256 * 1024, 128 * 1024
 
@@ -99,8 +100,14 @@ def _row(name, about, loaded=None):
                 ways=[way for way, there in (("link", login.get("command")), ("key", keys)) if there] or ["none"])
 
 
+def _bot_has_key():
+    """The bot may already call DeepSeek with a key of its own. add-vendor.sh reads it, this helper only looks whose it is."""
+    return str((_read(BOT_KEY) or {}).get("scope", "")).startswith("deepseek|https://api.deepseek.com")
+
+
 def listing():
-    """`vendors` have a description of their own or are connected. `providers` need nothing but a key, see providers.json."""
+    """`vendors` have a description of their own, are connected, or can be with a key the bot has. `providers` need
+    nothing but a key, see providers.json."""
     names = {file.stem for file in LOADER.parent.glob("vendors/*.json")} | {file.parent.name for file in VENDORS.glob("*/vendor.json")}
     rows = []
     for name in sorted(names):
@@ -110,6 +117,14 @@ def listing():
         except (AttributeError, TypeError):
             pass  # One broken description must not hide the other vendors.
     providers = (_read(LOADER.parent / "providers.json") or {}).get("providers", {})
+    if "deepseek" in providers and _bot_has_key():
+        row = next((row for row in rows if row["name"] == "deepseek"), None)
+        if row is None and "deepseek" not in names:
+            names.add("deepseek")
+            row = _row("deepseek", dict(label=providers["deepseek"][0], login=dict(keys=dict(key=""))))
+            rows.append(row)
+        if row is not None:
+            row["ways"] = ["bot", *row["ways"]]
     return dict(vendors=rows, providers=[[name, label] for name, (label, _) in providers.items() if name not in names])
 
 
@@ -272,7 +287,7 @@ class Helper:
         if op == "remove":
             self.job = Job(known, ["remove", vendor], step="remove")
         else:
-            self.job = Job(known, [vendor], "m" if way == "link" else key)
+            self.job = Job(known, [vendor], {"link": "m", "bot": "bot"}.get(way, key))
 
 
 def _answer(helper, conn, permit):

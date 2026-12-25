@@ -193,8 +193,8 @@ footer{padding:14px 0 60px}
   <div class="scroll"><table>
     <thead><tr><th></th><th>GĐ1</th><th>GĐ2 Nexora</th><th>GĐ2 và GĐ3 Microbig</th></tr></thead>
     <tbody>
-      <tr><th>Model chính</th><td>Codex</td><td>Codex</td><td>Codex hoặc vendor chọn trên Admin</td></tr>
-      <tr><th>Khi Codex không trả lời được</th><td>DeepSeek hoặc vendor đã kết nối</td><td>Chuyển sang DeepSeek Flash</td><td>Không dự phòng. Hết hạn mức thì GĐ2 chờ rồi tự chạy lại</td></tr>
+      <tr><th>Model chính</th><td colspan="3">Codex hoặc hãng đã kết nối, chọn trên Admin từ một kho chung</td></tr>
+      <tr><th>Khi model chính không trả lời được</th><td>Hết hạn mức thì sang hãng dự phòng</td><td>Sang model dự phòng, mặc định DeepSeek Flash</td><td>Không dự phòng. Hết hạn mức thì GĐ2 chờ rồi tự chạy lại</td></tr>
       <tr><th>Quyền của model</th><td>Chỉ tra cứu, chỉ đọc</td><td>Chạy lệnh shell và trình duyệt</td><td>Chạy lệnh shell và trình duyệt</td></tr>
       <tr><th>Hộp cát</th><td>Không cần, model không chạy lệnh</td><td><b style="color:var(--bad)">Không có</b></td><td><b style="color:var(--good)">Có</b>, chỉ thấy việc đang làm</td></tr>
     </tbody>
@@ -354,7 +354,7 @@ const PROC=[
  {c:'g1',n:'Listener',u:'tg-triage, tài khoản tglistener',d:'Giữ phiên Telegram duy nhất. Mọi dự án và cả câu trả lời của GĐ3 đều đi qua đây.',e:{tg:'đọc, gửi',gh:'ghi issue',ai:'hỏi'},s:{db:'ghi',dbp:'ghi',tk:'ghi',dl:'đọc phép gửi, ghi biên nhận',sec:'đọc'}},
  {c:'g1',n:'Admin',u:'tg-triage-admin, tài khoản tglistener',d:'Trang quản trị, chỉ mở qua loopback hoặc Tailscale. Admin không tự ghi key mà nhờ tiến trình đổi key.',e:{},s:{db:'đọc',dbp:'đọc',tk:'đọc',rv:'ghi quyết định',dl:'ghi lệnh'}},
  {c:'g1',n:'Đổi key',u:'tg-triage-secretd, tài khoản root',d:'Nhận yêu cầu từ Admin qua socket cục bộ, kiểm key, lưu bản cũ để quay lại.',e:{gh:'kiểm key'},s:{sec:'ghi',log:'ghi'}},
- {c:'g1',n:'Cầu nối model',u:'tg-triage-codex-app@ và tg-vendor-chat@',d:'Mở theo từng câu hỏi của GĐ1. Codex trước, vendor dự phòng khi hết hạn mức.',e:{ai:'hỏi'},s:{log:'đọc'}},
+ {c:'g1',n:'Cầu nối model',u:'tg-triage-codex-app@ và tg-vendor-chat@',d:'Mở theo từng câu hỏi của GĐ1. Model chính trước, hãng dự phòng khi hết hạn mức.',e:{ai:'hỏi'},s:{log:'đọc'}},
  {c:'g2',n:'GĐ2 Nexora',u:'tg-gd2-native, tài khoản tglistener',d:'Vòng Agent bằng Node. Chưa có hộp cát, xem đề xuất 2.',e:{gh:'sửa issue',nx:'mở trình duyệt',ai:'chạy Agent'},s:{tk:'đọc, ghi',sec:'đọc',log:'đọc',src:'đọc'}},
  {c:'g2',n:'GĐ2 Microbig',u:'microbig-gd2, tài khoản tglistener',d:'Cùng bộ khung với Nexora, nhưng Agent chạy trong hộp cát và kết quả phải qua kiểm trước khi đăng.',e:{gh:'kéo mã, sửa issue',mb:'mở trình duyệt',ai:'chạy Agent'},s:{tk:'đọc, ghi',rv:'ghi tiến trình',log:'đọc'}},
  {c:'g3',n:'Điều phối Microbig',u:'microbig-review, chạy theo timer',d:'Ghép kết quả GĐ2 với quyết định của Owner, giao việc cho Agent sửa và kiểm bản vá trả về.',e:{gh:'chỉ đọc'},s:{dbp:'đọc',tk:'đọc',rv:'ghi',dl:'đọc quyền'}},

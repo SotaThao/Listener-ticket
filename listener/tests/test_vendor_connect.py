@@ -65,7 +65,7 @@ class HelperTests(unittest.TestCase):
             (code / "vendors" / f"{name}.json").write_text(json.dumps(value))
         (code / "vendors" / "Sai Ten.json").write_text("{}")
         (code / "providers.json").write_text(json.dumps(dict(providers=PROVIDERS)))
-        for name, value in dict(LOADER=code / "add-vendor.sh", VENDORS=self.loaded, SOCKET=self.root / "vendors.sock", QUIET=0.4).items():
+        for name, value in dict(LOADER=code / "add-vendor.sh", VENDORS=self.loaded, SOCKET=self.root / "vendors.sock", BOT_KEY=self.root / "model-key.json", QUIET=0.4).items():
             self.enterContext(patch.object(vendor, name, value))
         self.enterContext(patch.object(vendor, "peer_credentials", lambda conn: (1, 0, 0)))
         self.log = open(self.root / "log", "w+")
@@ -191,6 +191,26 @@ class HelperTests(unittest.TestCase):
         self.connect("openrouter", "key", KEY + "-hong")
         self.assertEqual(self.until("failed")["message"], "Máy chủ chưa kết nối được OpenRouter. Hãy thử lại sau.")
         self.assertIn("code=7 error: …", self.private())
+
+    def test_deepseek_can_use_the_key_the_bot_already_has(self):
+        self.serve()
+        rows = lambda: {row["name"]: (row["label"], row["ways"], row["connected"]) for row in self.call("status")["vendors"]}
+        self.assertNotIn("deepseek", rows())
+        self.refused("bad_request", "connect", vendor="deepseek", way="bot", key="", actor=ACTOR)
+        vendor.BOT_KEY.write_text(json.dumps(dict(scope="openrouter|https://openrouter.ai", key=KEY)))
+        self.assertNotIn("deepseek", rows())  # whose key it is counts
+        vendor.BOT_KEY.write_text(json.dumps(dict(scope="deepseek|https://api.deepseek.com/v1", key=KEY)))
+        self.assertEqual(rows()["deepseek"], ("DeepSeek", ["bot", "key"], False))
+        self.assertNotIn("deepseek", dict(self.call("status")["providers"]))
+        self.refused("bad_request", "connect", vendor="deepseek", way="bot", key=KEY, actor=ACTOR)
+        self.refused("bad_request", "connect", vendor="thu", way="bot", key="", actor=ACTOR)
+        self.connect("deepseek", "bot")
+        self.until("done")
+        self.assertEqual(self.out.read_text().splitlines(), ["bot"])  # the loader reads the key itself
+        (self.loaded / "deepseek").mkdir()
+        (self.loaded / "deepseek" / "vendor.json").write_text(json.dumps({"label": "DeepSeek", "login": {"keys": {"K": ""}}, "models": {"x": ["low"]}}))
+        self.assertEqual(rows()["deepseek"], ("DeepSeek", ["bot", "key"], True))
+        self.private()
 
     def test_device_code(self):
         self.serve()

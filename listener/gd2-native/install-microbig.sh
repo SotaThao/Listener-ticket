@@ -98,7 +98,7 @@ install)
   rm -rf "$code.old"; [ ! -e "$code" ] || mv "$code" "$code.old"; mv "$code.new" "$code"
   install -m 0644 "$src/systemd/microbig-tmpfiles.conf" /etc/tmpfiles.d/microbig-agent.conf
   systemd-tmpfiles --create /etc/tmpfiles.d/microbig-agent.conf
-  install -m 0644 "$src"/systemd/{microbig-{gd2.service,gd3.service,vendors.service,vendors.socket},tg-vendor-chat{.socket,@.service}} "$units"
+  install -m 0644 "$src"/systemd/{microbig-{gd2.service,gd3.service,vendors.service,vendors.socket,bot-key.path,bot-key.service},tg-vendor-chat{.socket,@.service}} "$units"
   systemctl daemon-reload
   self_test
   echo "Đã cài, chưa bật."
@@ -129,7 +129,7 @@ enable)
   runuser -u tglistener -- env $(sed -n 's/^Environment=\(GD2_\(TICKETS_ROOT\|STATE_FILE\)=.*\)/\1/p' "$units/microbig-gd2.service") \
     /opt/agentfleet/gd2/node "$code/gd2-runner.mjs" --seed-existing
   install -d -o tglistener -g tglistener -m 0700 "$state/jobs"
-  systemctl enable --now microbig-gd2.service microbig-gd3.service microbig-vendors.socket tg-vendor-chat.socket
+  systemctl enable --now microbig-gd2.service microbig-gd3.service microbig-vendors.socket microbig-bot-key.path tg-vendor-chat.socket
   sleep 5
   systemctl is-active --quiet microbig-gd2.service
   systemctl is-active --quiet microbig-gd3.service
@@ -140,7 +140,7 @@ enable)
 rollback)
   [ -e "$before/review.py" ] || die "Không có bản cũ để quay lại"
   pause_review || die "Dịch vụ duyệt đang chạy, hãy thử lại sau"
-  systemctl disable --now microbig-gd2.service microbig-gd3.service microbig-vendors.socket microbig-vendors.service tg-vendor-chat.socket 2>/dev/null || true
+  systemctl disable --now microbig-gd2.service microbig-gd3.service microbig-vendors.socket microbig-vendors.service microbig-bot-key.path tg-vendor-chat.socket 2>/dev/null || true
   cp -a "$before/review.py" "$review.new"; mv "$review.new" "$review"
   # Both old services see the old package, so a newer one can stay installed for everything else.
   bind="BindReadOnlyPaths=$before/tg_triage:$(package)"

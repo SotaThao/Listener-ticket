@@ -330,7 +330,8 @@ def _loop(worker, session, binding, case, options, check, checkpoint, capture, f
     app = cfg.code_repro.app_server
     _require(cfg.code_repro.transport == "app_server", "invalid_guidance")
     choice = codex_model.effective_model(app, SecretsStore(cfg.secrets))
-    _require(choice.state in ("ok", "none") and choice.model, "invalid_model")
+    # This worker only knows the App Server. Its successor in gd2-native runs every provider.
+    _require(choice.state in ("ok", "none") and choice.model and not codex_model.is_vendor(choice.model), "invalid_model")
     check()
     _require(folder is not None, "folder_mismatch")
     docs, images = gd2_intake.read_ticket(folder, cfg.gh_repo, case)

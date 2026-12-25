@@ -19,11 +19,11 @@ import time
 from uuid import uuid4
 
 from .codex_auth import DEFAULT_STATE, CodexAuth, CodexState
-from . import codex_accounts
+from . import codex_accounts, microbig_models
 from .codex_app_relay import EFFORT_VALUES
-from .codex_model import CLEAR_BACKUP, CODEX_MODEL_NAME, MODEL_CHECK_FAILURES, effective_model, format_route, parse_route
+from .codex_model import CLEAR_BACKUP, CODEX_MODEL_NAME, MODEL_CHECK_FAILURES, effective_model, format_route, is_model, is_vendor, parse_route
 from .codex_model_smoke import locked_profile_revision, run_child as run_model_child, verify_model
-from .config import MODEL_RE, ConfigError, load_secrets_setup, secret_model_status
+from .config import ConfigError, load_secrets_setup, secret_model_status
 from .secret_ipc import (ADMIN_GROUP, DEFAULT_SOCKET, MAX_CODEX_FRAME, Peer, RemoteError, VERSION, WRITE_NAMES,
                          PROFILE_ACTIONS, PROFILE_RESULTS, WRITE_OPS, decode_request, harden_process, read_cgroup, read_frame,
                          send_frame, valid_id, validate_args)
@@ -42,6 +42,9 @@ _JOB_TTL = 7 * 86400
 _QUOTA_WINDOW = 3600
 _QUOTA_LIMIT = 10
 _CONNECTIONS = 8
+# The board of the Codex model knows fewer reasons than the probe of a connected provider.
+_VENDOR_CHECKS = {"contract_mismatch": "invalid_reply", "tool_round_failed": "invalid_reply",
+                  "connection_unavailable": "network"}
 _RECOVERY_CODES = ("rollback_failed", "recovery_required")
 LOG = logging.getLogger(__name__)
 
@@ -139,7 +142,7 @@ class Jobs:
 
     def admit(self, job_id, name, action, actor, intent, fd, checked, *, model=None, effort=None):
         if name == CODEX_MODEL_NAME:
-            if not isinstance(model, str) or not MODEL_RE.fullmatch(model):
+            if not is_model(model):
                 raise ValueError("invalid public job model")
             if effort is not None and (not isinstance(effort, str) or effort not in EFFORT_VALUES):
                 raise ValueError("invalid public job effort")
@@ -340,7 +343,7 @@ class SecretDaemon:
             raise RemoteError("idempotency_conflict")
         return {"job": self.jobs.public(row)}
 
-    def _guard(self, action, args, config, *, choice=None, custom=False, backup_effort=None,
+    def _guard(self, action, args, config, *, choice=None, custom=False, backup=None, backup_effort=None,
                before_restart=False, admission=False):
         name = args["name"]
         if name == CODEX_NAME and self.codex is None:
@@ -386,14 +389,16 @@ class SecretDaemon:
                     raise RemoteError("model_changed")
                 if action == "rollback":
                     try:
-                        model, effort, custom, _, backup_effort = self.store.previous_route()
+                        model, effort, custom, backup, backup_effort = self.store.previous_route()
                         choice = (model, effort)
                     except SecretError:
                         raise RemoteError("previous_invalid") from None
                 model, effort = choice
-                if ((not custom and model not in repro.app_server.models)
-                        or any(level is not None and level not in repro.app_server.efforts
-                               for level in (effort, backup_effort))):
+                offered = microbig_models.catalog()[0]
+                if (not custom and not is_vendor(model) and model not in repro.app_server.models
+                        or any(level not in offered.get(name, ()) if is_vendor(name)
+                               else level is not None and level not in repro.app_server.efforts
+                               for name, level in ((model, effort), (backup, backup_effort)))):
                     raise RemoteError("previous_invalid" if action == "rollback" else "model_changed")
                 return choice
         if args["restart"]:
@@ -496,6 +501,7 @@ class SecretDaemon:
                         raise RemoteError("model_changed")
                 guarded = self._guard(action, params, config, choice=selection[:2] if selection else None,
                                       custom=bool(selection and selection[2]),
+                                      backup=selection[3] if selection else None,
                                       backup_effort=selection[4] if selection else None, admission=True)
                 model, effort = guarded if is_model else (None, None)
                 if selection is not None:
@@ -540,10 +546,16 @@ class SecretDaemon:
                         raise OSError("cannot persist the credential write boundary") from None
                     LOG.warning("Secret job progress unavailable")
 
+            def try_model(chosen, level):
+                if is_vendor(chosen):
+                    found = workflow_smoke.vendor_tool_probe(chosen, level)
+                    return _VENDOR_CHECKS.get(found, found)
+                return verify_model(chosen, level, self.model_runner)
+
             def verify_models():
-                check = verify_model(model, smoke_effort, self.model_runner)
+                check = try_model(model, smoke_effort)
                 if check is None and backup is not None:
-                    check = verify_model(backup, backup_effort, self.model_runner)
+                    check = try_model(backup, backup_effort)
                     if check is not None:
                         return f"fallback:{check}"
                 return check
@@ -577,7 +589,7 @@ class SecretDaemon:
                     if inherits_effort and current.code_repro.app_server.effort != smoke_effort:
                         raise RemoteError("model_changed")
                 return self._guard(action, params, current, choice=(model, effort), custom=custom,
-                                   backup_effort=backup_effort, **options)
+                                   backup=backup, backup_effort=backup_effort, **options)
 
             try:
                 if name in workflows.WORKFLOWS:
@@ -643,7 +655,9 @@ class SecretDaemon:
                 pair = self.store.workflow_pair(name, previous=True)
                 effective = self.store.previous_assistant_choice()
                 selections = [("primary", effective)] if effective is not None else []
-            elif pair["primary"]["connection"] == "app_server":
+                if pair["fallback"] and pair["fallback"]["connection"] == workflows.VENDOR:
+                    selections.append(("fallback", pair["fallback"]))  # it may have been removed since
+            elif pair["primary"]["connection"] in workflows.ANSWERS_CHAT:
                 effective = pair["primary"]
             else:
                 effective = self.store.active_assistant_choice()
@@ -658,7 +672,12 @@ class SecretDaemon:
         def probe():
             progress("verifying")
             for slot, choice in selections:
-                if choice["connection"] == workflows.VENDOR:
+                if choice["connection"] == workflows.VENDOR and name == workflows.ASSISTANT:
+                    # GĐ2 works with tools, so this is what its model has to show. The primary also reads messages.
+                    check, revision = workflow_smoke.vendor_tool_probe(choice["model"], choice["effort"]), None
+                    if check is None and slot == "primary":
+                        check = workflow_smoke.vendor_probe(choice, config, pictures=config.model.cloud_image_consent)
+                elif choice["connection"] == workflows.VENDOR:
                     check, revision = workflow_smoke.vendor_probe(choice, config, pictures=pair["fallback"] == choice), None
                 else:
                     check, revision = workflow_smoke.probe(name, choice, config, self.store)
