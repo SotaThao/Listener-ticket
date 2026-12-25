@@ -159,6 +159,7 @@ using('what went wrong is said in the words of the vendor', async f => {
 })
 
 // One answer for GĐ1, see vendor-chat.mjs. The words of a person must not reach a tool, and nothing of them may stay.
+// The tests run side by side in one folder of vendors, so each has a vendor of its own.
 const ask = (f, more) => answer({ model: 'noi:m', effort: 'low', prompt: 'Phân loại "tin" {này}', ...more }, { data: f.root, sandbox: sandbox(f), signal: new AbortController().signal })
 const picture = `data:image/png;base64,${Buffer.from('ảnh').toString('base64')}`
 
@@ -185,21 +186,21 @@ using('GĐ1 gets one whole answer, the pictures go the way the vendor takes them
 
 using('GĐ1 is told what it can act on, and a client that leaves stops the vendor', async f => {
   const reason = async (script, more, asked) => {
-    if (script !== null) load('noi', script, { chat: { command: ['{program}/cli'] }, ...more })
-    return ask(f, asked).then(() => null, error => failure(error).error)
+    if (script !== null) load('bao', script, { chat: { command: ['{program}/cli'] }, ...more })
+    return ask(f, { model: 'bao:m', ...asked }).then(() => null, error => failure(error).error)
   }
   assert.equal(await reason(line({ type: 'result', is_error: true, result: "You've hit your weekly limit" })), 'rate_limited')
   assert.equal(await reason(line({ type: 'result', is_error: true, result: 'Invalid API key' })), 'auth')
   assert.equal(await reason('exit 3'), 'transient')
   assert.equal(await reason(line({ type: 'result' })), 'transient', 'no words at all')
-  for (const asked of [{ model: 'noi:khac' }, { effort: 'high' }, { images: ['https://x.test/a.png'] }, { images: ['data:text/html;base64,AAAA'] }]) assert.equal(await reason('exit 0', {}, asked), 'unsupported')
+  for (const asked of [{ model: 'bao:khac' }, { effort: 'high' }, { images: ['https://x.test/a.png'] }, { images: ['data:text/html;base64,AAAA'] }]) assert.equal(await reason('exit 0', {}, asked), 'unsupported')
   assert.equal(await reason('exit 0', { chat: undefined }), 'unsupported', 'a CLI without a way to answer without tools is not used')
-  load('noi', `echo $$ > '${f.root}/pid'; exec sleep 30`, { chat: { command: ['{program}/cli'] } })
+  load('bao', `echo $$ > '${f.root}/pid'; exec sleep 30`, { chat: { command: ['{program}/cli'] } })
   const door = createServer({ allowHalfOpen: true }, socket => serve(socket, { data: f.root, sandbox: sandbox(f) })), path = join(f.root, 'chat.sock')
   await new Promise(done => door.listen(path, done))
   try {
     const client = connect(path)
-    client.write(JSON.stringify({ model: 'noi:m', effort: 'low', prompt: 'x', seconds: 30 }) + '\n')
+    client.write(JSON.stringify({ model: 'bao:m', effort: 'low', prompt: 'x', seconds: 30 }) + '\n')
     const until = async check => { for (let i = 0; i < 200; i++) { if (check()) return true; await new Promise(r => setTimeout(r, 25)) } return false }
     assert.ok(await until(() => existsSync(join(f.root, 'pid')) && readFileSync(join(f.root, 'pid'), 'utf8').trim()), 'started')
     const pid = Number(readFileSync(join(f.root, 'pid'), 'utf8')), alive = () => { try { process.kill(pid, 0); return true } catch { return false } }
