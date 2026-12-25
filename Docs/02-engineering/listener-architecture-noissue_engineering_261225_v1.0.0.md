@@ -9,7 +9,7 @@ owner: AlexChu
 
 # Kiến trúc hiện tại của Listener-ticket và đề xuất
 
-Khảo sát trên `main` tại commit `a012d63` (25/12/2026). Bản có hình, bấm được: [listener-architecture-noissue_engineering_261225_v1.0.0.html](listener-architecture-noissue_engineering_261225_v1.0.0.html).
+Khảo sát trên `main` tại commit `a012d63` (25/12/2026). Mục 6 và 7.6 đã cập nhật theo commit `7c669d2` cùng ngày, sau khi tách `rules_intake.py`. Bản có hình, bấm được: [listener-architecture-noissue_engineering_261225_v1.0.0.html](listener-architecture-noissue_engineering_261225_v1.0.0.html).
 
 Khảo sát chỉ đọc mã, tài liệu và unit trong repo. Không truy cập máy chủ `gw-01`, không chạy bộ test đầy đủ.
 
@@ -122,12 +122,12 @@ Microbig chọn được model của Codex, Claude, Antigravity hoặc một tro
 
 | Phần | Số đo |
 |---|---|
-| Gói Python `tg_triage` | 148 module, 68.656 dòng |
+| Gói Python `tg_triage` | 155 module, 68.696 dòng |
 | Vòng Agent Node (`listener/gd2-native`) | 2.855 dòng `.mjs`, chưa tính test |
 | Test Python | 204 file trong `listener/tests` |
-| File lớn nhất | `admin_static/app.js` 9.316 dòng, `rules_intake.py` 4.114, `admin.py` 3.057 |
-| Hàm dài nhất | `_process_batch_inner` trong `rules_intake.py`, 648 dòng |
-| Vòng phụ thuộc | 90 module nằm trong một vòng nếu tính cả import đặt trong hàm; không có vòng ở cấp đầu file |
+| File lớn nhất | `admin_static/app.js` 9.316 dòng, `admin.py` 3.057, `rules_pending_store.py` 2.692 |
+| Hàm dài nhất | `_process_batch_inner` trong `rules_batch.py`, 648 dòng |
+| Vòng phụ thuộc | 97 module nằm trong một vòng nếu tính cả import đặt trong hàm. Ở cấp đầu file chỉ có một vòng: `rules_effects` với `rules_lifecycle` |
 
 ## 7. Đề xuất
 
@@ -140,7 +140,7 @@ Xếp theo thứ tự nên làm. Việc 2 quan trọng nhất; việc 1 nhỏ v�
 | 3 | Chạy kiểm tự động trên mỗi PR | Vừa | Tiếp theo |
 | 4 | Gỡ GĐ2 Python cũ | Vừa | Sau khi có việc 3 |
 | 5 | Gom cấu hình Microbig về một file dự án | Vừa | Khi có dự án thứ hai cần GĐ3 |
-| 6 | Chia nhỏ `rules_intake.py` | Lớn | Làm dần, mỗi lần sửa tới |
+| 6 | Chia nhỏ `rules_intake.py` | Lớn | **Đã xong** 25/12/2026, PR #105 |
 
 ### 7.1 Đưa unit thiếu vào repo
 
@@ -175,11 +175,23 @@ Xếp theo thứ tự nên làm. Việc 2 quan trọng nhất; việc 1 nhỏ v�
 
 ### 7.6 Chia nhỏ `rules_intake.py`
 
-- **Hiện trạng.** File 4.114 dòng gộp lọc trước, đánh giá, vòng đời ticket, kéo tin cha và ghi issue. Đây cũng là một trong các file Python được sửa nhiều nhất từ 01/12.
-- **Đề xuất.** Tách dần theo năm phần đó, mỗi lần một phần, chỉ khi có việc cần sửa ở đấy. Không viết lại một lượt.
+**Đã xong** trong PR #105. File 4.114 dòng được tách thành 7 module, `rules_intake.py` còn 311 dòng. Chỉ chuyển chỗ, không đổi hành vi.
+
+| Module | Dòng | Việc |
+|---|---|---|
+| `rules_evaluation` | 419 | Lọc trước, đánh giá tin |
+| `rules_ops` | 267 | Thông báo và câu hỏi ở nhóm xử lý |
+| `rules_lifecycle` | 763 | Ticket liên quan, tái diễn, reply vào ticket cũ |
+| `rules_parent_pull` | 387 | Kéo tin gốc vào nhóm |
+| `rules_effects` | 341 | Tạo ticket, nối bình luận |
+| `rules_batch` | 946 | Xử lý một nhóm tin |
+| `rules_replies` | 718 | Tin đơn, reply, bổ sung |
+| `rules_intake` | 311 | `process`, `sweep` và phần chạy lại |
+
+- **Còn lại.** `_process_batch_inner` (648 dòng) được chuyển nguyên, chưa chia nhỏ. Chia hàm này là sửa logic, nên làm riêng khi có việc cần sửa ở đó.
 
 ## 8. Chưa xác minh
 
 - Trạng thái dịch vụ, unit thật và cấu hình đang dùng trên `gw-01`, gồm chế độ `propose` hay `decide` và các cổng của GĐ3.
-- Bộ test đầy đủ chưa chạy trong lượt này. Hai lệnh đã chạy và đạt: kiểm chính sách (35 luật, 237 file) và kiểm rule pack.
+- Test Node của `listener/gd2-native` chưa chạy trong lượt này. Bộ test Python (4.973 test), kiểm chính sách và kiểm rule pack đã chạy tại `7c669d2`, đều đạt.
 - Con số 1.766 dòng ở mục 7.4 tính bằng phân tích import, nên cần rà lại trước khi xóa.
