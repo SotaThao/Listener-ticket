@@ -413,10 +413,14 @@ export async function sweepOnce(opts = {}) {
   const maxAttempts = opts.maxAttempts ?? MAX_ATTEMPTS
   const retryBackoffMs = opts.retryBackoffMs ?? RETRY_BACKOFF_MS
   const state = loadState(stateFile)
-  const tickets = discoverTickets(opts.ticketsRoot || TICKETS_ROOT)
+  const list = () => { const found = discoverTickets(opts.ticketsRoot || TICKETS_ROOT); return opts.order ? opts.order(found) : found }
+  const tried = new Set()
+  let tickets = list()
   const account = () => opts.account?.() ?? ''
   let processed = 0
-  for (const item of tickets) {
+  while (tickets.length) {
+    const item = tickets.shift()
+    tried.add(item.key)
     if (opts.revise) {
       try { opts.revise(item) } catch (err) { console.error(`[gd2-native] Skipped ${item.key}: ${err.message}`); continue }
     }
@@ -466,6 +470,8 @@ export async function sweepOnce(opts = {}) {
       saveState(state, stateFile)
       console.error(`[gd2-native] Error ${item.key} (attempt ${attempts}/${maxAttempts}): ${err.message}`)
     }
+    // A ticket takes minutes. Whoever was moved up meanwhile is next, not whoever stood there before.
+    if (opts.order) tickets = list().filter(next => !tried.has(next.key))
   }
   return processed
 }

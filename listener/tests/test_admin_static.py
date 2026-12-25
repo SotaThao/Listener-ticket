@@ -147,6 +147,301 @@ ASK_FLOW = r"""
   } catch (error) { document.title = "ASK_FAIL " + error.message; }
 })();
 """
+# The tickets of the board, one or two for each column, on top of the ticket that waits for an answer (#47).
+BOARD_HTTP = r"""
+const now = Date.now() / 1000, iso = hours => new Date((now - hours * 3600) * 1000).toISOString();
+const gd3 = (number, title, state, step, hours, more = {}) => ({ ...ticket, number, title, state, step, updated_at: iso(hours), actions: [], ...more });
+const gd1 = (number, title, state, hours, more = {}) => ({ number, title, state, seen: now - hours * 3600, native: true, progress: [],
+  tools: [], attempts: 1, revision: rev, actions: [], ...more });
+const tickets = [ticket, gd3(61, "Nút gửi bị che trên iPhone", "reply_wait", 7, 30), gd3(62, "Báo cáo ngày thiếu cột giảm giá", "merging", 4, 1),
+  gd3(63, "Đổi màu nút đặt bàn", "replied", 7, 50), gd3(64, "Chọn máy POS khi bán gift card", "tracking", 2, 2),
+  gd3(68, "Bản vá chưa có báo cáo", "patch_pending", 3, 0.5)];
+const reports = [report, gd1(64, "Chọn máy POS khi bán gift card", "awaiting-approval", 3, { plan: { ...report.plan, questions: [] } }), gd1(65, "Tổng tiền không khớp trong bảng lương của thợ", "running", 0.2),
+  gd1(66, "Ticket đã đóng trên GitHub", "closed", 90), gd1(67, "Danh mục cần chọn theo từng sản phẩm", "execution-failed", 5)];
+const boardFetch = window.fetch, asked = [], batchRows = () => {
+  const row = (batch_id, hours, preview, results, tickets, status = "finished", chat_id = -1005964032909) => ({ batch_id, chat_id, chat_label: chat_id === -7 ? "NailHub Dev" : "Microbig-DEV",
+    started_at: now - hours * 3600, status, message_count: 2, sender: "Khách A", preview, results, tickets });
+  return [row("run-1", 0.01, "Đang gõ tin mới", { queued: 2 }, [], "collecting"), row("a-2", 0.02, "Giá gift card nên gắn với từng danh mục, không gõ tay", { issue: 2 }, [64]),
+    row("a-3", 26, "Không mở được trang lịch hẹn", { error: 1, chat: 1 }, []), row("a-4", 27, "Cảm ơn cả nhóm", { chat: 2 }, [], "finished", -7),
+    row("a-5", 200, "Chưa rõ màn hình nào bị lỗi", { needs_human: 2 }, [])];
+};
+window.fetch = async (path, options = {}) => {
+  const reply = (status, data) => new Response(status === 204 ? null : JSON.stringify(data), { status });
+  asked.push((options.method || "GET") + " " + path);
+  if (path === "/api/agent-reports") return reply(200, { configured: true, chat_id: -1005964032909, items: reports });
+  if (path === "/api/batches") return reply(200, { batches: batchRows() });
+  if (path === "/api/logout") return reply(204);
+  if (path === "/api/delivery") {
+    const data = await (await boardFetch(path, options)).json();
+    data.overview.tickets = tickets;
+    return reply(200, data);
+  }
+  const one = /^\/api\/(agent-reports|delivery\/tickets)\/(\d+)$/.exec(path);
+  if (one && one[2] !== "47") {
+    const found = (one[1] === "agent-reports" ? reports : tickets).find(item => item.number === Number(one[2]));
+    return found ? reply(200, found) : reply(404, {});
+  }
+  return boardFetch(path, options);
+};
+"""
+# The board of tickets: who holds each one, a card opens its step, and Back returns to the card.
+BOARD_FLOW = r"""
+(async () => {
+  const until = async (check, what) => {
+    for (let i = 0; i < 200; i++) { const value = check(); if (value) return value; await new Promise(r => setTimeout(r, 25)); }
+    throw new Error("timeout " + what);
+  };
+  const expect = (value, what) => { if (!value) throw new Error(what); };
+  const $ = id => document.getElementById(id), seen = node => Boolean(node?.getClientRects().length);
+  const column = place => document.querySelector(`.board-column[data-place="${place}"]`);
+  const numbers = place => [...column(place).querySelectorAll(".board-card b")].map(node => node.textContent).join();
+  const card = number => document.querySelector(`[data-key="card-${number}"]`);
+  const go = hash => { location.hash = hash; dispatchEvent(new HashChangeEvent("hashchange")); };
+  const fits = what => {
+    expect(document.documentElement.scrollWidth <= innerWidth, what + " width " + document.documentElement.scrollWidth);
+    const small = innerWidth < 768 ? [...document.querySelectorAll("main:not([hidden]) :is(button, input, select)")]
+      .filter(node => seen(node) && node.getBoundingClientRect().height < 43.5) : [];
+    expect(!small.length, what + " touch target " + small.map(node => node.id || node.className));
+  };
+  try {
+    // The menu says it before that page is opened.
+    await until(() => $("nav-agent-count").textContent === "5", "menu count " + $("nav-agent-count").textContent);
+    expect($("agent-view-link").getAttribute("aria-label") === "Báo cáo Agent, 5 ticket cần bạn", "menu name");
+    go("#agent-reports");
+    await until(() => card(47), "board");
+    expect(numbers("mine").split(",").slice(-3).join() === "#61,#64,#68" && numbers("mine").includes("#47") && numbers("mine").includes("#67"), "mine " + numbers("mine"));
+    expect(numbers("work") === "#65" && numbers("ship") === "#62" && numbers("done") === "#63,#66", ["work", "ship", "done"].map(numbers).join(" / "));
+    expect(card(64).textContent.includes("Đọc đề xuất rồi duyệt") && card(64).textContent.includes("chờ 2 giờ") && card(64).textContent.includes("Bước 2/7"), card(64).textContent);
+    expect(card(62).textContent.includes("1 giờ trước") && !card(62).querySelector(".board-hint"), card(62).textContent);
+    const tops = new Set([...document.querySelectorAll(".board-column")].map(node => Math.round(node.getBoundingClientRect().top)));
+    expect(tops.size === (innerWidth < 768 ? 4 : innerWidth < 1200 ? 2 : 1), "columns in " + tops.size + " rows");
+    fits("board");
+    // A card opens its ticket in the area of its step, with an address of its own.
+    card(61).click();
+    await until(() => seen($("delivery-detail")) && $("delivery-detail").textContent.includes("Nút gửi bị che"), "ticket 61");
+    expect(location.hash === "#agent-reports/61" && $("delivery-tab-reply").getAttribute("aria-selected") === "true", location.hash);
+    expect(seen($("agent-back")) && $("agent-back").textContent === "‹ Bảng ticket", "way back");
+    fits("ticket");
+    $("agent-back").click();
+    await until(() => card(61), "board again");
+    expect(document.activeElement === card(61) && location.hash === "#agent-reports", "focus returns to the card, " + location.hash);
+    // The Back button of the browser does the same.
+    card(65).click();
+    await until(() => location.hash === "#agent-reports/65" && $("agent-body").textContent.includes("Tổng tiền"), "ticket 65");
+    history.back();
+    await until(() => card(65), "back");
+    // A ticket without a report is itself, not the first report of the list.
+    go("#agent-reports/68");
+    await until(() => $("agent-body").textContent === "Ticket này chưa có báo cáo Agent." && $("delivery-card").textContent.includes("#68"), "ticket 68");
+    expect(location.hash === "#agent-reports/68" && $("delivery-card").textContent.includes("Xem thay đổi rồi duyệt bản vá"), location.hash);
+    // An address opens the ticket at once; one that is not there says so on the board.
+    go("#agent-reports/62");
+    await until(() => seen($("delivery-detail")) && $("delivery-detail").textContent.includes("thiếu cột giảm giá"), "address");
+    go("#agent-reports/999");
+    await until(() => card(47) && $("delivery-view").textContent.includes("Không tìm thấy ticket #999"), "unknown ticket");
+    expect(location.hash === "#agent-reports", "address of the board");
+    // Another project chosen: the tickets stay, and the page says whose they are.
+    expect(!seen($("agent-scope")), "no notice for all projects");
+    $("project-switcher-btn").click();
+    [...document.querySelectorAll("#project-switcher-list [data-project-id]")].find(b => b.textContent.includes("NailHub")).click();
+    await until(() => seen($("agent-scope")), "scope notice");
+    expect(card(47) && $("agent-scope").textContent.includes("Trang này chỉ có ticket của Microbig-DEV."), $("agent-scope").textContent);
+    fits("scope");
+    $("agent-scope-clear").click();
+    expect(!seen($("agent-scope")), "notice gone");
+    $("logout").click();
+    await until(() => seen($("login-form")), "login");
+    expect(asked.includes("POST /api/logout") && $("nav-agent-count").hidden && !seen($("logout")), "logged out");
+    document.title = "BOARD_PASS";
+  } catch (error) { document.title = "BOARD_FAIL " + error.message; }
+})();
+"""
+# Dragging a card: what a drop does is said beforehand, nothing happens without the password, and the line of the Agent can be sorted.
+DRAG_HTTP = r"""
+reports.push(gd1(69, "Đổi giờ mở cửa", "waiting-gd2", 4, { gd2_state: "pending", line: { stage: "gd2", running: false } }),
+  gd1(70, "Ảnh bìa bị mờ", "waiting-gd2", 3, { gd2_state: "pending", line: { stage: "gd2", running: false } }),
+  gd1(71, "Thêm nút gọi", "waiting-gd2", 2, { gd2_state: "pending", line: { stage: "gd2", running: false } }));
+reports.find(item => item.number === 65).line = { stage: "gd2", running: true };
+Object.assign(reports.find(item => item.number === 64), { actions: ["approve", "reject"], answerable: true, csrf_token: "b".repeat(64) });
+tickets.push({ ...tickets.find(item => item.number === 62), number: 72, title: "Chờ bạn merge", state: "merge_wait", actions: ["merge", "stop_ticket"], updated_at: iso(3),
+  pr: [{ number: 12, url: "#", state: "open", head_sha: "d".repeat(40), base_sha: "e".repeat(40), merge_sha: null, tickets: [{ number: 72, revision: 1 }], differs: [] }] });
+let order = [], refuse = 0; const posted = [], dragFetch = window.fetch;
+window.fetch = async (path, options = {}) => {
+  const reply = (status, data) => new Response(JSON.stringify(data), { status });
+  if (options.method === "POST" && path !== "/api/logout") posted.push([path, JSON.parse(options.body)]);
+  if (path === "/api/agent-reports/order") {
+    if (refuse) return reply(refuse, { error: "order_changed" });
+    order = JSON.parse(options.body).order;
+    return reply(200, { order });
+  }
+  if (path === "/api/agent-reports/64/decision") {
+    if (posted.at(-1)[1].confirm_password !== "right") return reply(401, { error: "reauth_failed" });
+    Object.assign(reports.find(item => item.number === 64), { state: "queued", actions: [], answerable: false, line: { stage: "gd3", running: false } });
+    return reply(202, { accepted: true });
+  }
+  const response = await dragFetch(path, options);
+  return path === "/api/agent-reports" ? reply(200, { ...await response.json(), order, csrf_token: "b".repeat(64) }) : response;
+};
+"""
+DRAG_FLOW = r"""
+(async () => {
+  // Virtual time draws no frames: animations are finished by hand, and a dialog says itself that it was closed.
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const until = async (check, what) => {
+    for (let i = 0; i < 160; i++) { const value = check(); if (value) return value; await sleep(25); }
+    throw new Error("timeout " + (typeof what === "function" ? what() : what));
+  };
+  const expect = (value, what) => { if (!value) throw new Error(what); };
+  const $ = id => document.getElementById(id), card = number => document.querySelector(`#delivery-view [data-key="card-${number}"]`);
+  const column = place => document.querySelector(`.board-column[data-place="${place}"]`);
+  const line = () => [...document.querySelectorAll(".board-line")].map(list => [...list.querySelectorAll(".board-card b")].map(b => b.textContent).join()).join(" / ");
+  const middle = node => { const box = node.getBoundingClientRect(); return [box.left + box.width / 2, box.top + Math.min(box.height / 2, 60)]; };
+  const kind = innerWidth < 768 ? "touch" : "mouse";
+  const fire = (type, node, [x, y], more = {}) => node.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, pointerId: 5,
+    pointerType: kind, isPrimary: true, button: 0, ...more }));
+  const lift = async number => {
+    card(number).scrollIntoView({ block: "center" });
+    const at = middle(card(number));
+    fire("pointerdown", card(number), at);
+    if (kind === "touch") await sleep(350);
+    else fire("pointermove", document.body, [at[0] + 9, at[1] + 2]);
+    expect(document.querySelector(".board-ghost") && document.querySelector(".is-dragging"), "lifted " + number);
+    document.getAnimations().forEach(one => one.finish());
+    return at;
+  };
+  const target = place => document.querySelector(".board-dock") ? [...document.querySelectorAll(".board-dock > .board-drop")].find(node =>
+    node.textContent.includes(column(place).querySelector("h3").firstChild.textContent.trim()) || node.dataset.state === "no") : column(place).querySelector(".board-drop");
+  const drop = at => { fire("pointermove", document.body, at); fire("pointerup", document.body, at); };
+  const clean = what => expect(!document.querySelector(".board-ghost, .board-dock, .board-drop, .is-dragging, [data-lifted], [data-dim]"), "left behind after " + what);
+  const dialog = $("delivery-confirm"), cancel = () => { $("delivery-cancel").click(); dialog.dispatchEvent(new Event("close")); };
+  addEventListener("close", event => { if (event.isTrusted) event.stopImmediatePropagation(); }, true); // it would come seconds late
+  try {
+    location.hash = "#agent-reports"; dispatchEvent(new HashChangeEvent("hashchange"));
+    await until(() => card(64) && line(), "board");
+    expect(line() === "#69,#70,#71" && column("work").textContent.includes("Việc kế tiếp"), "line " + line());
+    // The columns say what a drop does.
+    await lift(64);
+    expect(target("work").textContent.includes("Duyệt, cho Agent sửa") && target("done").textContent.includes("Từ chối đề xuất"), "words");
+    expect("dim" in column("ship").dataset && !column("ship").querySelector(".board-drop"), "no step to that column");
+    expect(Boolean(document.querySelector(".board-dock")) === innerWidth < 1200, "bar at the bottom");
+    if (innerWidth < 1200) expect(document.querySelector(".board-dock").getBoundingClientRect().bottom <= innerHeight + 1, "bar in view");
+    // Escape, a drop elsewhere and a short touch change nothing.
+    dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    clean("escape");
+    await lift(64); drop([2, 2]); clean("outside");
+    await sleep(300);
+    expect(!dialog.open && !posted.length && column("mine").contains(card(64)) && location.hash === "#agent-reports", "nothing happened");
+    // A drop asks, with the proposal at hand; Cancel puts the card back.
+    await lift(64); let to = middle(target("work"));
+    fire("pointermove", document.body, to);
+    expect("over" in target("work").dataset, "target marked");
+    drop(to); clean("drop");
+    await until(() => dialog.open, "dialog");
+    expect(column("work").contains(card(64)) && card(64).textContent.includes("Chờ bạn xác nhận"), "card waits in its new column");
+    expect($("delivery-confirm-title").textContent === "Duyệt đề xuất · #64" && dialog.textContent.includes("Giữ khung 4:3.") && dialog.textContent.includes("Agent sẽ làm"), dialog.textContent);
+    expect(dialog.getBoundingClientRect().width <= innerWidth && !posted.length, "nothing sent yet");
+    cancel();
+    await until(() => !dialog.open && column("mine").contains(card(64)), () => "back " + [dialog.open, card(64)?.textContent, document.activeElement.outerHTML.slice(0, 80), $("delivery-view").textContent.slice(0, 200)]);
+    await until(() => document.activeElement === card(64), "focus back");
+    // The right password carries it out.
+    await lift(64); drop(middle(target("work")));
+    await until(() => dialog.open, "dialog again");
+    const send = async password => { $("delivery-confirm-password").value = password; $("delivery-ok").click(); await sleep(150); if (!dialog.open) dialog.dispatchEvent(new Event("close")); };
+    await send("wrong");
+    expect(dialog.open && dialog.textContent.includes("Mật khẩu Admin không đúng"), "wrong password");
+    await send("right");
+    await until(() => !dialog.open && line() === "#69,#70,#71 / #64", () => "approved " + [line(), dialog.open, card(64)?.textContent, JSON.stringify(posted), dialog.textContent.slice(-120)]);
+    const [path, body] = posted.at(-1);
+    expect(path === "/api/agent-reports/64/decision" && body.action === "approve" && body.revision === rev && !("note" in body), JSON.stringify(body));
+    expect($("delivery-view").textContent.includes("Đã duyệt #64"), "said so");
+    // A command of GĐ3 takes the same way; what is not possible now says why.
+    await lift(72); drop(middle(target("ship")));
+    await until(() => dialog.open, "merge dialog");
+    expect($("delivery-confirm-title").textContent === "Merge vào main · #72" && dialog.textContent.includes("Squash vào main"), dialog.textContent);
+    cancel();
+    await until(() => !dialog.open, "closed");
+    // The line of the Agent: up by hand, back with Undo, by keyboard in the menu.
+    posted.length = 0;
+    await lift(71);
+    const first = middle(card(69));
+    fire("pointermove", document.body, [first[0], first[1]]); await sleep(200);
+    drop([middle(card(69))[0], card(69).getBoundingClientRect().top - 30]);
+    await until(() => line() === "#71,#69,#70 / #64", () => "sorted " + line()); clean("sorting");
+    expect(JSON.stringify(posted[0]) === JSON.stringify(["/api/agent-reports/order", { order: [71, 69, 70, 64], seen: [] }]), JSON.stringify(posted));
+    expect($("delivery-view").textContent.includes("#71 là việc kế tiếp của Agent."), "toast");
+    await sleep(20);
+    [...document.querySelectorAll("#delivery-view button")].find(b => b.textContent === "Hoàn tác").click();
+    await until(() => line() === "#69,#70,#71 / #64" && posted.length === 2, () => "undone " + line() + JSON.stringify(posted) + $("delivery-view").textContent.slice(0, 90));
+    expect(JSON.stringify(posted[1][1]) === JSON.stringify({ order: [], seen: [71, 69, 70, 64] }), JSON.stringify(posted[1]));
+    const menu = number => document.querySelector(`[data-key="more-${number}"]`);
+    menu(70).click();
+    const entry = [...menu(70).nextElementSibling.children].find(b => b.textContent === "Lên một bậc");
+    expect(document.activeElement.closest(".row-menu") && entry && !entry.disabled, "menu");
+    entry.click();
+    await until(() => line() === "#70,#69,#71 / #64", () => "menu sorts " + line());
+    expect(document.activeElement === menu(70), "focus stays with the card");
+    // Another page was faster: the board shows the order of the server again.
+    refuse = 409; order = [71];
+    menu(71).click(); [...menu(71).nextElementSibling.children].find(b => b.textContent === "Lên một bậc").click();
+    await until(() => $("delivery-view").textContent.includes("Hàng chờ vừa đổi ở nơi khác") && line() === "#71,#69,#70 / #64", () => "refused " + line());
+    // The step is in the menu too.
+    menu(72).click(); [...menu(72).nextElementSibling.children].find(b => b.textContent === "Merge vào main").click();
+    await until(() => dialog.open, "dialog from the menu");
+    cancel();
+    await until(() => !dialog.open, "closed again");
+    if (kind === "touch") {
+      const at = middle(card(69));
+      fire("pointerdown", card(69), at); fire("pointermove", document.body, [at[0], at[1] - 30]); await sleep(400);
+      expect(!document.querySelector(".board-ghost"), "a finger that moves at once scrolls");
+      fire("pointerup", document.body, at);
+    }
+    // A plain press still opens the ticket.
+    fire("pointerdown", card(69), middle(card(69))); fire("pointerup", document.body, middle(card(69))); await sleep(20); card(69).click();
+    await until(() => location.hash === "#agent-reports/69", "opens");
+    document.title = "DRAG_PASS";
+  } catch (error) { document.title = "DRAG_FAIL " + error.message; }
+})();
+"""
+# The list of batches: what was said, what came of it, by day, with search and filters.
+BATCHES_FLOW = r"""
+(async () => {
+  const until = async (check, what) => {
+    for (let i = 0; i < 200; i++) { const value = check(); if (value) return value; await new Promise(r => setTimeout(r, 25)); }
+    throw new Error("timeout " + what);
+  };
+  const expect = (value, what) => { if (!value) throw new Error(what); };
+  const $ = id => document.getElementById(id), rows = () => [...$("batches-list").querySelectorAll(".batch-item")];
+  const chip = key => document.querySelector(`[data-batch-filter="${key}"]`);
+  const type = text => { $("batch-search").value = text; $("batch-search").dispatchEvent(new Event("input", { bubbles: true })); };
+  const tags = () => rows().map(row => row.querySelector(".delivery-tag").textContent).join();
+  try {
+    await until(() => rows().length === 5, "rows " + rows().length);
+    const days = [...document.querySelectorAll(".batch-day")].map(node => node.textContent);
+    expect(days[0] === "Đang xử lý" && days.length >= 4 && new Set(days).size === days.length, "days " + days);
+    expect(tags() === "Đang gom,Đã tạo #64,Lỗi xử lý,Bỏ qua,Cần người xử lý", tags());
+    expect(rows()[1].textContent.includes("Khách A · Giá gift card") && /\d\d:\d\d/.test(rows()[1].querySelector("time").textContent), rows()[1].textContent);
+    expect(chip("look").textContent === "Cần xem (2)" && chip("").getAttribute("aria-pressed") === "true", chip("look").textContent);
+    chip("look").click();
+    expect(tags() === "Lỗi xử lý,Cần người xử lý" && chip("look").getAttribute("aria-pressed") === "true", tags());
+    chip("ticket").click();
+    expect(tags() === "Đã tạo #64", tags());
+    chip("").click();
+    type("lich hen"); expect(rows().length === 1 && tags() === "Lỗi xử lý", "search without marks " + tags());
+    type("#64"); expect(tags() === "Đã tạo #64", "search by ticket " + tags());
+    type("khong co gi"); expect(!rows().length && $("batches-none").textContent === "Không có batch nào khớp.", "nothing found");
+    type(""); expect(rows().length === 5 && !$("batches-none").textContent, "all again");
+    expect(document.documentElement.scrollWidth <= innerWidth, "width");
+    if (innerWidth < 768) {
+      for (const node of [$("batch-search"), chip("look"), rows()[0]]) {
+        expect(node.getBoundingClientRect().height >= 43.5, "a phone starts with the list, touch target " + node.className + node.getBoundingClientRect().height);
+      }
+      rows()[1].click();
+      expect(!$("batches-list").getClientRects().length && $("batch-detail").getClientRects().length, "a press opens the batch");
+    }
+    document.title = "BATCHES_PASS";
+  } catch (error) { document.title = "BATCHES_FAIL " + error.message; }
+})();
+"""
 # What the Owner sees and does in a model picker. Every flow that contains PICKER gets this.
 PICKER = r"""
   const $ = id => document.getElementById(id), rows = id => [...$(id + "-list").querySelectorAll("[role=option]")];
@@ -533,9 +828,8 @@ ANSWER_FLOW = r"""
   const byText = text => [...document.querySelectorAll("button")].find(b => b.textContent === text && b.getClientRects().length);
   try {
     location.hash = "#agent-reports"; dispatchEvent(new HashChangeEvent("hashchange"));
-    const open = innerWidth < 768 ? "Mở Xử lý ticket" : "Xử lý ticket";
-    (await until(() => byText(open), "area")).click();
-    if (innerWidth < 768) (await until(() => [...document.querySelectorAll("#agent-list button[data-issue]")].find(b => b.getClientRects().length), "list")).click();
+    if (innerWidth < 768) (await until(() => document.querySelector('[data-key="card-47"]'), "card")).click();
+    else (await until(() => byText("Xử lý ticket"), "area")).click();
     const jump = await until(() => byText("Trả lời GĐ2"), "jump");
     const answer = () => document.getElementById("agent-answer");
     jump.click();
@@ -733,6 +1027,27 @@ class AdminStaticTests(unittest.TestCase):
         for mode in ("idle", "failed", "quota"):
             with self.subTest(mode=mode):
                 self.assertEqual(self.headless_title(1440, ANSWER_HTTP, f'const MODE = "{mode}";' + ASK_FLOW), "ASK_PASS")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
+                         "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
+    def test_the_board_shows_who_holds_each_ticket_in_browser(self):
+        for viewport in (390, 1024, 1440):
+            with self.subTest(viewport=viewport):
+                self.assertEqual(self.headless_title(viewport, ANSWER_HTTP + BOARD_HTTP, BOARD_FLOW, "batches"), "BOARD_PASS")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
+                         "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
+    def test_a_card_is_dragged_to_its_next_step_or_up_the_line_in_browser(self):
+        for viewport in (390, 1024, 1440):
+            with self.subTest(viewport=viewport):
+                self.assertEqual(self.headless_title(viewport, ANSWER_HTTP + BOARD_HTTP + DRAG_HTTP, DRAG_FLOW, "batches"), "DRAG_PASS")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
+                         "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
+    def test_the_batch_list_says_what_came_of_each_batch_in_browser(self):
+        for viewport in (390, 1440):
+            with self.subTest(viewport=viewport):
+                self.assertEqual(self.headless_title(viewport, ANSWER_HTTP + BOARD_HTTP, BATCHES_FLOW, "batches"), "BATCHES_PASS")
 
     @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
                          "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")

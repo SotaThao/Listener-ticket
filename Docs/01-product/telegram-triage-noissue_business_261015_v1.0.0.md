@@ -1,6 +1,6 @@
 # Telegram triage — nguồn quy tắc nghiệp vụ duy nhất
 
-**Version**: v1.18.89 · **Updated**: 2026-12-25 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
+**Version**: v1.18.90 · **Updated**: 2026-12-25 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
 
 **Status**: Nguồn nghiệp vụ của code THINKING trong PR #43 theo yêu cầu user. Bản chuẩn hóa trước đó đối chiếu THINKPAD với baseline `9746ef2`; implementation mới thêm controller, journal SQLite và prompt gọn. Kết quả review/test/installed/deploy do controller báo bằng evidence riêng, không suy từ hash tài liệu. Không replay các tin cũ. Chỉ tạo ticket thật trong kiểm thử khi user đã yêu cầu rõ, như luồng đọc hai file và tạo ticket; không tự tạo việc giả.
 
@@ -648,7 +648,7 @@ GĐ3 Microbig dùng token GitHub riêng, chỉ cho repo `PersonalProjectJob/micr
 
 ### TG-32 — Quota, dry-run và dữ liệu
 
-Trong Listener Admin, **Theo dõi batch** hiện các tin mà Listener đang gom theo từng chat, từ khi Listener chạy phiên bản hỗ trợ ghi batch. Chọn batch để đọc giờ nhận, người gửi, nội dung và trạng thái của từng tin. Chọn một tin để xem các lượt có tin đó làm đầu vào. Năm phần của mỗi lượt gồm Code lọc trước, Đầu vào, Thinking & công cụ, Đầu ra của trợ lý và Code quyết định. Hai tin dùng chung lượt sẽ cùng dẫn tới nhật ký đó. Khi batch đang gom hoặc lượt chưa ghi kết quả, màn hình hiển thị trạng thái tương ứng. Các lượt đã ghi trước khi có lịch sử batch vẫn tra được trong **Nhật ký lượt**.
+Trong Listener Admin, **Theo dõi batch** hiện các tin mà Listener đang gom theo từng chat, từ khi Listener chạy phiên bản hỗ trợ ghi batch. Mỗi dòng cho biết nhóm, giờ, câu đầu tiên và kết quả (ticket nào, bỏ qua, lỗi, cần người xử lý); danh sách chia theo ngày, tìm và lọc được. Chọn batch để đọc giờ nhận, người gửi, nội dung và trạng thái của từng tin. Chọn một tin để xem các lượt có tin đó làm đầu vào. Năm phần của mỗi lượt gồm Code lọc trước, Đầu vào, Thinking & công cụ, Đầu ra của trợ lý và Code quyết định. Hai tin dùng chung lượt sẽ cùng dẫn tới nhật ký đó. Khi batch đang gom hoặc lượt chưa ghi kết quả, màn hình hiển thị trạng thái tương ứng. Các lượt đã ghi trước khi có lịch sử batch vẫn tra được trong **Nhật ký lượt**.
 
 Quota issue tính create attempts kể cả sibling/unknown outcome; comment không tính issue quota. Upload quota riêng. Dry-run không GitHub write/upload/text notice, có thể download/validate và reaction TG-13. SQLite giữ text/context gốc được bảo vệ; logs/usage không giữ content. Usage giữ 90 ngày; test regression không phải accuracy AI hay SLA.
 
@@ -4907,11 +4907,11 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/pyproject.toml": "4f90accea359a9e13ff4cc11539042925635192699d61f8bfc451fe1c034ced6",
     "listener/src/tg_triage/__init__.py": "a0d704101dd43989f394a4c0ca7d54624c9e13eec981f932e47b3b0106cff595",
     "listener/src/tg_triage/__main__.py": "5e4919626e118d28e6357bb0968fd4d2963fa3c9009ff01a6f045088c2182b3f",
-    "listener/src/tg_triage/admin.py": "bf88d03e887c4c38140ac2a4557d8db4c16a8338506600c30dab1c4ac82991b4",
+    "listener/src/tg_triage/admin.py": "4a8ccec42e55b94ee72f7353be5e5b0de01f8a62c0bd751a4968746efba7b7a2",
     "listener/src/tg_triage/admin_journey.py": "d6b60bb241a86abe8b315caa0e8a99bb0df04f1b62556a06c50977f71344784c",
-    "listener/src/tg_triage/admin_static/app.css": "9175f02f480168090057f381b23e589a9118177e38627b49525716313e34daa8",
-    "listener/src/tg_triage/admin_static/app.js": "000d9b643a2de0a5564f202f3a8726ff6d653a1bb0a9aaec76333965aa986fc5",
-    "listener/src/tg_triage/admin_static/index.html": "bcba8deb9669816530c16fe0b1a53f66c82e5a422dc43ca0cdbed5acb658fa4e",
+    "listener/src/tg_triage/admin_static/app.css": "4cb692290367561415cddea99a2588e5a00ee24aa0a02617258b94da233a635b",
+    "listener/src/tg_triage/admin_static/app.js": "0bcf0947b3abb3b8e1de2f92ba9f4a63068a0bc5ccdb90a336819f85dbef52f9",
+    "listener/src/tg_triage/admin_static/index.html": "7cec2ef5f6c87bba7426da1b020bc162f0e248d74f1feb8ab96688e7a9b59f35",
     "listener/src/tg_triage/analysis_choices.py": "596f09a18aef815a1ec8e8a8af79535d55a32ddbe9bd6bffea3b0cbde0aadda1",
     "listener/src/tg_triage/analysis_task.py": "f91cf1e28732c6a585eca133000065bb9c21fecb50354046ea02c791ed3def3c",
     "listener/src/tg_triage/app_server_quota.py": "2554f71e892df1d68bf7696fcdc78b7ce1072f5291ac810bc46fa6fbeebd7e51",
@@ -5078,8 +5078,8 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/templates/github-ticket/task.md": "c141ad2e985e28a85944e67ecec7b19746ae8b75ffcedfa1cf53217e5e4db056",
     "listener/tests/fixtures/github_projects_schema.json": "cffb8201874afbe5107f3e7b65f39ff486727ffd44eca9e786162c43cd698497",
     "listener/tests/test_admin_decide.py": "f5b8d32e046242551251260545e76d8b87d2049521d3c5a76ef9a5d8802584c5",
-    "listener/tests/test_admin_service.py": "9ab2c0d1dd88f44e0be5ba8855de1ccb639d3385f7887b0e65fdaa77af3f032b",
-    "listener/tests/test_admin_static.py": "a5c589f347e802f67c034f4bf80036752321f916c4f16f7e0ffa5d79d78f31fc",
+    "listener/tests/test_admin_service.py": "f2db2b5123d440199ec3f6d932b0592646a3d5e5d8551d1dddbeecfd83e1cc91",
+    "listener/tests/test_admin_static.py": "9346ba99722d10e2bcdea85afb12d63de788b5407d3da48e7298afa130ba451b",
     "listener/tests/test_assistant_contract.py": "370d8adda39967bef2a23d7dc05d81c015e9fb9c6e890dce705e3710a8b64e10",
     "listener/tests/test_assistant_decide_turn.py": "f248acd02f66817f6f3dc48ba4ff4cf435444b6e8f6a8f1b85dd6bb5ad34da96",
     "listener/tests/test_assistant_pack_format.py": "cbd5169b2b3a0ff201d1f60f8bd9e042e7ad5502fcd3e54d0fd41e903dd2769c",
@@ -5166,10 +5166,10 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/rules/questions.md": "7b1e1bd94b12184fa1c210d0033c1eb744dcf34114a759c5873b82fd0738e38a",
     "listener/rules/lifecycle.md": "6a20e1a60247ed43909cb1374825f50f094b5db7be0f65d57ce428ae7706a154",
     "listener/rules/analysis-status.md": "7ed57f1a5cbba92ada10934a857b20874209b3a7cf453cfe824acb47cad75485",
-    "listener/rules/readiness.md": "ed17d39ed8b7d21f3fd0a652dbd74d82a3d38757503f1501be75b60b6ef06e8c",
-    "listener/rules/examples.md": "29a7645b677ad3ca80e55f9df9ea1013cf6ecf94da1be5a00edff2706d1ecaee"
+    "listener/rules/readiness.md": "717e8ab6d1e9265d0db2d3a0b7b2b8350e29ac25da8948eaae4d01f7473a86e2",
+    "listener/rules/examples.md": "f4a32173fb1b2e7f67ea3212e4ea69435eb3046b7662297f0e9df9ef8470f082"
   },
-  "runtime_fingerprint": "f45a0d4819472854099ca03ee1880cf07407ccc6def1f91994ff7815e5855770"
+  "runtime_fingerprint": "db3f9c268c3af16843db44dd6e60def78769c15d6de52a61f5c399e4765e9215"
 }
 ```
 
@@ -5212,6 +5212,7 @@ flowchart TD
 
 | Version | Ngày giờ (Asia/Saigon) | Tác giả | Thay đổi |
 |---|---|---|---|
+| v1.18.90 | 2026-12-25 21:00 | Claude Code / AlexChu | Admin: Báo cáo Agent mở bằng bảng ticket theo người giữ việc, kéo thả để chuyển bước và xếp hàng chờ của Agent Microbig, danh sách batch có nội dung và kết quả. Quy tắc không đổi. |
 | v1.18.89 | 2026-12-25 18:45 | Claude Code / AlexChu | Sửa cách đọc quota Antigravity theo câu trả lời thật trên gw-01. Quy tắc không đổi. |
 | v1.18.88 | 2026-12-25 17:50 | Claude Code / AlexChu | Admin: phần Tài khoản Codex chuyển vào trang AI & Model, trang đổi tên thành AI & Provider; menu bớt một mục. Codex và các hãng khác nằm chung một danh sách theo bố cục của Orca: mỗi hãng một dòng, Codex mở ra từng tài khoản, thao tác ít dùng nằm trong nút “⋯”. Đường dẫn cũ `#secrets/accounts` vẫn mở đúng phần này. Thao tác tài khoản và quyền không đổi. Thêm mức đã dùng của từng tài khoản Codex theo từng hạn mức (tuần, 5 giờ), đọc mỗi 5 phút; Antigravity, DeepSeek, Moonshot AI và OpenRouter cũng hiện mức đã dùng hoặc số dư; có nút **Cập nhật quota** để đọc ngay. Sửa lỗi hiếm: gỡ hoặc kết nối một hãng bị từ chối quá nhanh thì trang không nêu được lý do. Owner yêu cầu ngày 25/12/2026. |
 | v1.18.87 | 2026-12-25 17:10 | Claude Code / AlexChu | Một kho model chung cho cả Admin: mọi ô của Assistant, GĐ2 Nexora, Khi model chính hết hạn mức, Code Repro và Agent Microbig, cả chính lẫn dự phòng, chọn được Codex và mọi hãng đã kết nối. DeepSeek vào kho này và kết nối được bằng khóa của bot. Nội dung tin, ticket, ảnh và mã nguồn liên quan được gửi tới đúng hãng Owner chọn. Code Repro đổi sang hãng dự phòng khi hãng chính hết hạn mức. Lựa chọn đã lưu không đổi. Owner yêu cầu ngày 25/12/2026. |

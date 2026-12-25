@@ -70,6 +70,67 @@ class ProgressApiTests(reports.ReportApiTests):
             self.raw("jobs/" + JOB + suffix, b"{}")
             self.assertEqual([self.get()["gd3"][k] for k in ("status", "error")], ["failed", reason])
 
+    def line(self):
+        return self.get("")["items"][0].get("line")
+
+    def test_the_list_says_for_which_agent_a_ticket_waits(self):
+        waits = dict(stage="gd2", running=False)
+        self.report("waiting-gd2", gd2_state="pending", seen=100)
+        self.assertEqual(self.line(), waits)
+        for status, expected in (("running", dict(waits, running=True)), ("publishing", dict(waits, running=True)), ("queued", waits),
+                                 ("failed", waits), ("published", None)):
+            self.save("progress/gd2/ticket-34.json", progress(status=status, finished_at=150))
+            self.assertEqual(self.line(), expected, status)
+        # A new answer of the Owner: what the Agent finished before that says nothing about its turn.
+        self.report("waiting-gd2", gd2_state="pending", seen=200)
+        self.assertEqual(self.line(), waits)
+        self.raw("progress/gd2/ticket-34.json", b"{")
+        self.assertEqual(self.line(), waits)
+        self.report("waiting-gd2", gd2_state="failed")
+        self.assertIsNone(self.line())
+        self.report(job=JOB)
+        self.assertEqual(self.line(), dict(stage="gd3", running=False))
+        self.raw("jobs/" + JOB + ".started", b"")
+        self.assertEqual(self.line(), dict(stage="gd3", running=True))
+        self.report("rejected")
+        self.assertIsNone(self.line())
+        self.assertNotIn("line", self.get("/34"))
+
+    def test_the_owner_sorts_the_line_without_the_password_but_only_from_this_page(self):
+        self.report("waiting-gd2", gd2_state="pending")
+        self.save("issue-35.json", dict(number=35, state="waiting-gd2"))
+        self.assertNotIn("order", self.get(""), "no decisions folder, nothing to change")
+        (self.root / "decisions").mkdir(mode=0o700)
+        shown = self.get("")
+        self.assertEqual(shown["order"], [])
+        good = {"Origin": "http://127.0.0.1:" + str(self.http.server.server_address[1]), "X-CSRF-Token": shown["csrf_token"]}
+
+        def post(body, headers=good, cookie=self.cookie):
+            status, _, answer = self.http.request(self.api + "/order", method="POST", cookie=cookie, body=body, headers=headers)
+            return status, json.loads(answer).get("error")
+
+        move = dict(order=[35, 34], seen=[])
+        self.assertEqual(post(move, cookie=""), (401, "unauthorized"))
+        self.assertEqual(post(move, headers=dict(good, Origin="http://evil.example")), (403, "csrf"))
+        self.assertEqual(post(move, headers=dict(good, **{"X-CSRF-Token": "0" * 64})), (403, "csrf"))
+        for bad in (dict(order=[35]), dict(move, extra=1), dict(move, order=[35, 35]), dict(move, order=["35"]), dict(move, order=[True]),
+                    dict(move, order=[[35]]), dict(move, order={"35": 1}), dict(move, order=[-1]), dict(move, order=[36]), dict(move, order=[32]),
+                    dict(move, order=list(range(34, 135)))):
+            self.assertEqual(post(bad), (400, "bad_request"), bad)
+        self.assertEqual(self.get("")["order"], [])
+        self.assertEqual(post(move), (200, None))
+        self.assertEqual(self.get("")["order"], [35, 34])
+        saved = self.root / "decisions" / "queue-order.json"
+        self.assertEqual(json.loads(saved.read_bytes())["order"], [35, 34])
+        # Another page still shows the earlier order.
+        self.assertEqual(post(dict(order=[34], seen=[])), (409, "order_changed"))
+        self.assertEqual(post(dict(order=[], seen=[35, 34])), (200, None))
+        # A damaged file is no order, and can be replaced.
+        self.raw("decisions/queue-order.json", b"[")
+        self.assertEqual(self.get("")["order"], [])
+        self.assertEqual(post(move), (200, None))
+        self.assertEqual([p.name for p in (self.root / "decisions").iterdir()], ["queue-order.json"])
+
     def test_waiting_for_quota_is_shown_with_its_reason(self):
         self.report("waiting-gd2", gd2_state="quota")
         self.save("progress/gd2/ticket-34.json", progress(status="queued", last_detail="Hết hạn mức Codex, dùng lại được từ 21:05 ngày 24/12."))

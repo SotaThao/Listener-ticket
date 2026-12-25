@@ -15,8 +15,8 @@ owner: AlexChu
 - **Branch Name**: `feature/noissue_microbig-delivery`
 - **File Naming Convention**: `microbig-delivery-noissue_<type>_<yymmdd>_v<major>.<month>.<day>.md`
 - **Created Date**: 2026-12-23 17:43
-- **Last Updated**: 2026-12-25 10:25 (giờ Việt Nam)
-- **Current Version**: v1.0.26
+- **Last Updated**: 2026-12-25 21:00 (giờ Việt Nam)
+- **Current Version**: v1.0.27
 - **Author**: Claude Code (executor, harness AlexChu)
 - **Status**: Owner AlexChu duyệt bộ P0, TG-35, khung câu và mặc định giữ đối soát lúc 18:11 ngày 23/12/2026 (giờ Việt Nam). Mã đã viết theo tài liệu, chờ kiểm độc lập P6.3; đã cài trên máy chủ ngày 24/12/2026, cổng ghi GitHub mở từ 24/12/2026 12:57, cổng merge đóng
 - **Mã nền**: `0a379aa3349ae90808e45d4f8d35c3171759a012`
@@ -681,6 +681,8 @@ Agent không giữ token GitHub, không gọi GitHub để ghi và không gửi 
 
 `review.py` đối chiếu lại kết quả với `main` thật trước khi tạo bản vá; bản sửa thêm ký tự ẩn hoặc đảo chiều chữ thì không nhận. Agent xin thêm tệp (`needs_scope`) thì thành đề xuất mới, cần duyệt lại.
 
+**Thứ tự nhận việc.** `decisions/queue-order.json` (`{order, actor, at}`) là các ticket Owner đã xếp trên Bảng ticket. GĐ2 và GĐ3 của Microbig nhận ticket có tên trong đó trước, theo đúng thứ tự, rồi tới số ticket nhỏ nhất. Sau mỗi việc chúng đọc lại, nên ticket vừa được đưa lên là việc kế tiếp; việc đang chạy không bị ngắt. Tệp không có hoặc hỏng thì chạy theo số ticket. Trước 25/12/2026 GĐ2 làm hết `bug` rồi mới tới `task` và `feedback`; nay chỉ theo thứ tự trên. Runner GĐ2 của Nexora không đổi.
+
 **Kiểm website thật.** Khi ticket đủ điều kiện trả lời, worker ghi `fixes/live-{n}.json` một lần cho mỗi bản cuối. Kết quả nằm trong bảng `live_checks`. Không phải `fixed` thì cảnh báo `live_check` và chờ Owner. Quá 30 phút chưa bắt đầu hoặc quá 3 giờ đang chạy thì tính là không kiểm được.
 
 **Kiểm tra model.** `review.py` giao việc `0-probe-{16 hex}`, không gọi App Server, vì App Server và vòng Agent chạy hai phiên bản CLI khác nhau. Runner thử từng lựa chọn bằng đúng CLI, đăng nhập và hộp cát của việc thật: Agent phải chạy được một lệnh ghi tệp. Việc này có hàng đợi riêng nên không chờ một lượt sửa đang chạy. Owner đổi yêu cầu hoặc quá 10 phút thì tạo `.cancel`.
@@ -828,6 +830,8 @@ OpenCode tự thử lại không giới hạn, nên runner dừng nó ở lần 
 | `GET /api/agent-reports/{n}/progress` | `{number, state, gd2, gd3}` | Đọc tối đa 4 MB mỗi tệp, 150 bước; chỉ trả trường đã chọn, cắt độ dài, lọc bí mật. Tệp hỏng trả `null`, không làm hỏng báo cáo. `running` mà việc đã có kết quả hoặc đã hủy thì trả `failed` |
 | `GET /api/agent-reports/{n}/before.png`, `after.png`, `live.png` | Ảnh PNG | Tên việc lấy từ báo cáo và phải đúng số ticket |
 | `POST /api/agent-reports/{n}/decision` (đang có) | Thêm `delivery: bool` trong kết quả khi yêu cầu có `delivery` | Khóa tùy chọn `delivery: true` chỉ đi với `approve`, chỉ trang đã nêu phạm vi GĐ3 mới gửi. Không có khóa: như trước |
+| `GET /api/agent-reports` (đang có) | Thêm `order`, `csrf_token` khi Admin ghi được `decisions/`; thêm `line: {stage, running}` cho ticket mà GĐ2 hoặc GĐ3 đang có việc | `stage`: `gd2`, `gd3`. `running` lấy từ tiến trình GĐ2 hoặc tệp `.started` của GĐ3 |
+| `POST /api/agent-reports/order` | `{order}` | Body đúng `order` và `seen` (thứ tự trang đang thấy), mỗi danh sách tối đa 100 số khác nhau, ticket phải có báo cáo. Kiểm phiên, Origin, CSRF; **không cần mật khẩu** vì không cấp quyền, không khởi chạy và hoàn tác được. `409 order_changed` khi `seen` không còn đúng |
 | `GET /api/agent-reports/vendors` | `{configured, vendors, providers, job, csrf_token}` | `configured:false` khi chưa cài phần kết nối. `job` là lượt đang chạy hoặc vừa xong; trang hỏi lại 1,5 giây một lần khi lượt còn chạy |
 | `POST /api/agent-reports/vendors` | `202` và cùng nội dung | `action`: `connect` (`vendor`, `way`, `key`) và `remove` (`vendor`) cần `confirm_password`; `answer` (`job`, `turn`, `text`) và `cancel` (`job`) chỉ có tác dụng với lượt đang chạy nên không cần. Phiên, Origin và CSRF kiểm như mọi lệnh. Lỗi riêng: `400 bad_format`, `409 busy`, `job_expired`, `job_not_found`, `503 helper_unavailable` |
 | `POST /api/delivery/commands` | `202 {accepted, command_id, revocation, inflight}` (`revocation`: `confirmed`, `pending`, hoặc `null` với lệnh cấp quyền) | Body tối đa 8192 byte |
@@ -1064,6 +1068,7 @@ Các điểm dưới đây làm rõ hoặc khác bản thiết kế đã duyệt
 
 | Version | Date | Time (HH:mm) | Author | Description | Reviewed By | Status |
 |---|---|---|---|---|---|---|
+| v1.0.27 | 2026-12-25 | 21:00 | Claude Code | Mục 6.10 và 7: Owner xếp thứ tự Agent nhận việc của Microbig (`queue-order.json`, `POST /api/agent-reports/order`). | @AlexChu (“triển khai kéo thả”) | Review |
 | v1.0.26 | 2026-12-25 | 17:50 | Claude Code | Tài khoản Codex và các hãng khác nằm chung một danh sách ở trang AI & Provider; đổi tên trong mục Kết nối trên Admin. Mục 6.10: mức đã dùng của tài khoản Codex (`codex_quota.py`, `tg-codex-quota`) và của các hãng khác (`vendor_quota.py`, `tg-vendor-quota`). | @AlexChu (“gom phần tài khoản CODEX vào AI & Provider”, “tham khảo bố cục của Orca”, “bổ sung thêm phần theo dõi Quota”, “các provider khác cũng cập nhật quota”, “đã có nút cập nhật thủ công chưa?”) | Review |
 | v1.0.25 | 2026-12-25 | 17:10 | Claude Code | Mục 6.10: kho model chung cho mọi ô, vendor làm model chính hoặc dự phòng cho GĐ1, GĐ2 Nexora và Code Repro; DeepSeek bằng khóa của bot (`bot`, `bot-key`, `microbig-bot-key.path`); tùy chọn `--pass`, `--see` của hộp cát; bước cài cho Nexora. | @AlexChu (“không setup đc vendor đã connect”, “cần thống nhất kho chung của AI & Provider”) | Review |
 | v1.0.24 | 2026-12-25 | 15:00 | Claude Code | Mục 6.10: model của Microbig là một hàng trong bảng model chung của Admin; lưu xong tự gửi `check`. API `/api/agent-reports/models` không đổi. | @AlexChu (“hiện tại mỗi nơi có 1 setup riêng rất khó sử dụng”) | Review |

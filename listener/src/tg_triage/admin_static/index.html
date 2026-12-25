@@ -57,6 +57,7 @@
           <a id="agent-view-link" href="#agent-reports">
             <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.75" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="8" width="16" height="12" rx="2"/><path d="M12 4v4"/><path d="M9 14h.01"/><path d="M15 14h.01"/></svg>
             <span>Báo cáo Agent</span>
+            <span id="nav-agent-count" class="nav-count" data-tone="need" hidden></span>
           </a>
         </div>
         <div class="nav-group">
@@ -93,6 +94,10 @@
           <svg id="theme-sun" width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.75" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="M4.93 4.93l1.41 1.41"/><path d="M17.66 17.66l1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="M6.34 17.66l-1.41 1.41"/><path d="M19.07 4.93l-1.41 1.41"/></svg>
           <svg id="theme-moon" width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.75" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
           <span id="theme-label">Giao diện: Sáng</span>
+        </button>
+        <button id="logout" type="button" class="action-btn theme-btn" hidden>
+          <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.75" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h3"/><path d="M16 8l4 4-4 4"/><path d="M20 12H9"/></svg>
+          <span>Đăng xuất</span>
         </button>
       </div>
     </aside>
@@ -168,7 +173,7 @@
   <main id="agent-dashboard" hidden>
     <div id="delivery-bar" class="delivery-bar" hidden>
       <div id="delivery-tabs" class="delivery-tabs" role="tablist" aria-label="Khu vực Báo cáo Agent">
-        <button type="button" role="tab" id="delivery-tab-overview" aria-selected="false" tabindex="-1">Tổng quan</button>
+        <button type="button" role="tab" id="delivery-tab-overview" aria-selected="false" tabindex="-1">Bảng ticket</button>
         <button type="button" role="tab" id="delivery-tab-ticket" aria-selected="false" tabindex="-1">Xử lý ticket</button>
         <button type="button" role="tab" id="delivery-tab-pr" aria-selected="false" tabindex="-1">PR &amp; triển khai</button>
         <button type="button" role="tab" id="delivery-tab-reply" aria-selected="false" tabindex="-1">Phản hồi Telegram</button>
@@ -177,7 +182,7 @@
       <div class="delivery-area">
         <label for="delivery-area">Khu vực</label>
         <select id="delivery-area" class="field">
-            <option value="overview">Tổng quan</option>
+            <option value="overview">Bảng ticket</option>
             <option value="ticket">Xử lý ticket</option>
             <option value="pr">PR &amp; triển khai</option>
             <option value="reply">Phản hồi Telegram</option>
@@ -188,6 +193,10 @@
         <span id="delivery-phase" class="delivery-tag" role="status"></span>
         <button type="button" class="action-btn delivery-stop delivery-danger" id="delivery-stop">Dừng khẩn cấp</button>
       </div>
+    </div>
+    <div id="agent-scope" class="delivery-notice" data-tone="idle" hidden>
+      <p id="agent-scope-text"></p>
+      <button id="agent-scope-clear" type="button" class="action-btn">Xem tất cả dự án</button>
     </div>
     <div id="delivery-notice" role="status" hidden></div>
     <section id="delivery-view" class="delivery-view" aria-label="Khu vực GĐ3" hidden></section>
@@ -212,6 +221,15 @@
     <aside class="batch-sidebar" aria-labelledby="batches-title">
       <h2 id="batches-title" tabindex="-1">Danh sách batch</h2>
       <p id="batches-status" class="batch-note" role="status">Đang tải danh sách batch…</p>
+      <div id="batch-tools" class="batch-tools" hidden>
+        <input id="batch-search" class="field" type="search" placeholder="Tìm nội dung, nhóm, #ticket" aria-label="Tìm trong danh sách batch" autocomplete="off">
+        <div class="batch-filters" role="group" aria-label="Lọc batch">
+          <button type="button" class="chip" data-batch-filter="" aria-pressed="true">Tất cả</button>
+          <button type="button" class="chip" data-batch-filter="look" aria-pressed="false">Cần xem</button>
+          <button type="button" class="chip" data-batch-filter="ticket" aria-pressed="false">Có ticket</button>
+        </div>
+      </div>
+      <p id="batches-none" class="batch-note" role="status" hidden></p>
       <ol id="batches-list" class="batch-list"></ol>
     </aside>
     <section id="batch-detail" class="batch-detail" aria-labelledby="batch-title">
