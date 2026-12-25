@@ -1,54 +1,197 @@
-# Design System Master — Listener Admin (v2.0.0)
+# Design System Master — Listener Admin (v2.1.0)
 
 > **Source of Truth** cho toàn bộ giao diện **Listener Admin** (`listener/src/tg_triage/admin_static/`).
-> Mọi thay đổi UI sau này phải đọc và cập nhật đồng bộ tài liệu này + [tokens.css](tokens.css) trước khi triển khai.
+> Mọi thay đổi UI phải sửa [tokens.css](tokens.css) và tài liệu này trước, rồi mới sửa `app.css` (quy trình ở mục 12).
+
+| | |
+|---|---|
+| **Ngôn ngữ thị giác** | Apple Glassmorphism / Liquid Glass |
+| **Chế độ `apple-hig`** | `web_apple_inspired`: web lấy cảm hứng từ Apple, **không phải** component native của iOS hay macOS, và không làm giống giao diện hệ thống đến mức gây nhầm là sản phẩm của Apple |
+| **Khác v2.0.0** | Thêm 5 bậc vật liệu kính, viền sáng (specular), tile KPI nổi, pill đang chọn, màu hệ thống Apple đã hiệu chỉnh tương phản, thang bo góc mới, chuyển động chỉ dùng `transform`/`opacity`, và fallback cho giảm trong suốt, tăng tương phản, giảm chuyển động |
+| **Bản chỉnh 2026-12-25** | Owner duyệt **phương án A — Pure Liquid Glass Rim**: nút, chip và tile bỏ hẳn viền xám, thay bằng viền khúc xạ `--rim-liquid`; nút thành viên thuốc. Quy tắc ở mục 2.4, 5, 6 và 10 |
+| **Giữ nguyên từ v2.0.0** | Workspace phẳng full-width, kiến trúc sidebar, 4 bậc responsive, container query, zero-build, CSP nghiêm ngặt |
+
+**Nhãn nguồn gốc** dùng trong tài liệu và token: `Platform convention` (theo thông lệ nền tảng Apple), `Project decision` (dự án tự chọn), `Assumption` (chưa kiểm chứng). Giá trị không gắn nhãn là `Project decision`. Không có giá trị nào ở đây được ghi là `Apple official`.
 
 ---
 
 ## 1. Kiến trúc thẩm mỹ & định hướng
 
-- **Tham khảo nền tảng:** Orca Workspace Shell + shadcn/ui component primitives + `ui-ux-pro-max` (`Minimalism & Swiss Style` + `Real-Time / Operations` + `Glassmorphism`).
-- **Chế độ màu:** **Light mặc định** (`:root`), chuyển đổi **Dark mode** (`:root[data-theme="dark"]`), lưu tuỳ chọn tại `localStorage["listener-admin.theme"]`.
-- **Nguyên tắc bề mặt (Full-Width Flat Frosted Glass + Soft Morphism):**
-  - Toàn bộ vùng nội dung (Detail Inspector lẫn Tài nguyên & Cài đặt) **trải full-width theo thiết bị**, không bó `max-width` thừa lề trống.
-  - Bề mặt nội dung chính dùng **Flat Frosted Glass** (`--glass-pane`, `--blur-pane`, phân tách bằng đường kẻ mảnh `1px solid var(--border)`), đồng nhất liền mạch với cột danh sách bên trái — **không bọc nội dung thành floating card/tab lơ lửng**.
-  - **Elevated Glass + Shadow (`--shadow-overlay`)** chỉ dùng cho lớp nổi: `Project Switcher Popover`, `Filter Dialog`, `Mobile Sidebar Drawer`, và `Login Auth Card`.
-  - **Soft Morphism Inset Wells (`--well`, `--well-shadow`)** dùng cho ô nhập liệu, hộp mã thiết bị và khối code/diff.
+- **Tham khảo nền tảng:** Orca Workspace Shell, component primitives kiểu shadcn/ui, và chất liệu kính của macOS Sequoia / iOS 26, cộng các tinh chỉnh của macOS 27 (mục 2.5).
+- **Chế độ màu:** **Light mặc định** (`:root`), chuyển sang **Dark** bằng `:root[data-theme="dark"]`, lưu lựa chọn tại `localStorage["listener-admin.theme"]`.
+- **Bốn loại bề mặt, mỗi loại một việc:**
+
+| Loại | Dùng cho | Cách dựng |
+|---|---|---|
+| **Pane phẳng full-width** | Sidebar, Topbar, cột danh sách, Detail Inspector, Lượt, Chi phí, Báo cáo Agent, Tài nguyên | Vật liệu kính + blur, ngăn cách bằng hairline `--border`. **Không** đổ bóng, **không** bọc nội dung thành card lơ lửng |
+| **Lớp nổi (Elevated Liquid Glass)** | `Project Switcher Popover`, menu chọn model, `Filter Dialog`, hộp xác nhận GĐ3, Sidebar Drawer, `Login Auth Card` | **Một** hairline `--border-glass` + `--rim-glass` + lớp sáng `--sheen-*` + `--shadow-overlay` |
+| **Điều khiển và tile kính lỏng (Liquid Rim)** | Nút, chip lọc, nút toolbar, bộ chọn dự án, tile KPI/tài nguyên, mục đang chọn | **Không viền.** Mép là `--rim-liquid` vẽ trên `::after`; thân dùng `--btn-*`, `--glass-tile` hoặc `--glass-pill`; độ nổi là `--shadow-liquid` (tile: `--rim-glass` + `--shadow-tile`) |
+| **Giếng lõm (Recessed Soft Glass Well)** | Ô nhập, ô tìm kiếm, mã thiết bị, khối code/diff, form chỉnh sửa, đầu bảng | `--well` / `--code-bg` + `--well-shadow`. Ô nhập dùng `--well-field`, sáng hơn, để không bị nhầm là đang khoá |
+
+- **Full-width là bắt buộc:** pane nội dung luôn rộng 100% phần còn lại. Không thêm `max-width` để lại lề trống hai bên. Chỉ được giới hạn độ dài dòng của một đoạn văn (`80ch`, `110ch`) hoặc độ rộng của một ô nhập đơn lẻ.
 
 ---
 
-## 2. Hệ màu & Độ tương phản (WCAG AA ≥ 4.5:1)
+## 2. Vật liệu kính
 
-Token đầy đủ nằm tại [tokens.css](tokens.css) (đồng bộ 1:1 với `listener/src/tg_triage/admin_static/app.css`):
+### 2.1 Năm bậc vật liệu
 
-| Vai trò | Light Default | Dark Mode | Tỷ lệ tương phản |
-|---|---|---|---|
-| Canvas nền | `#eef2f9` + ambient mesh | `#070912` + obsidian mesh | — |
-| Mặt kính nội dung (`--glass-pane`) | `rgba(255, 255, 255, 0.80)` + `blur(18px)` | `rgba(15, 19, 30, 0.80)` + `blur(20px)` | — |
-| Mặt kính Sidebar (`--glass-sidebar`) | `rgba(255, 255, 255, 0.66)` + `blur(22px)` | `rgba(11, 14, 24, 0.76)` + `blur(22px)` | — |
-| Chữ chính (`--fg`) | `#0f172a` | `#f8fafc` | ≥ 16:1 |
-| Chữ phụ (`--fg-muted`) | `#475569` | `#94a3b8` | ≥ 6.4:1 |
-| Accent / Focus Ring (`--accent`) | `#4f46e5` | `#818cf8` | ≥ 4.5:1 |
-| Primary Button | Gradient `#1e293b → #0f172a` / chữ `#f8fafc` | Gradient `#f8fafc → #e2e8f0` / chữ `#0f172a` | ≥ 12:1 |
-| Status Pills (`ok`/`warn`/`info`/`hold`/`err`/`chat`) | Nền mềm 11–13% + viền 26–32% + chữ đậm | Nền mềm 16–18% + viền 32–34% + chữ sáng | ≥ 4.5:1 |
+| Token | Light | Dark | Blur đi kèm | Vai trò dùng nó |
+|---|---|---|---|---|
+| `--glass-ultra-thin` | trắng 36% | trắng xanh 4,5% | `blur(10px) saturate(180%)` | `--glass-card`: card nằm trong pane. Blur của bậc này dùng cho lớp phủ nền (`--blur-scrim`) |
+| `--glass-thin` | trắng 48% | obsidian 52% | `blur(20px) saturate(185%)` | `--glass-list`: cột danh sách |
+| `--glass-regular` | trắng 64% | obsidian 66% | `blur(28px) saturate(190%)` | `--glass-pane`: pane nội dung chính và thẻ đăng nhập |
+| `--glass-thick` | trắng 88% | obsidian 90% | `blur(40px) saturate(210%)` | `--glass-popover`: dialog, drawer; làm nền cho dải cảnh báo có sắc cam hoặc đỏ |
+| `--glass-chrome` | ngọc trai 56% | obsidian 58% | `blur(32px) saturate(200%)` | `--glass-sidebar`, `--glass-topbar`: thanh điều hướng, thanh lọc |
+| `--glass-menu` | trắng 98% | obsidian 98% | dùng `--blur-popover` | Menu mở **bên trong** một pane đã có blur: bộ chọn dự án, menu chọn model |
+
+Component **chỉ gọi token vai trò** (`--glass-pane`, `--blur-pane`…). Theme chỉ đổi token vật liệu, nên một thay đổi ở bậc vật liệu tự áp dụng cho mọi nơi.
+
+### 2.2 Quy tắc blur
+
+1. Chỉ đặt `backdrop-filter` ở **lớp ngoài cùng** của một vùng: sidebar, topbar, cột danh sách, pane, popover, dialog, lớp phủ. Card, tile, pill và giếng nằm trong pane **không** có blur riêng. Lý do: trình duyệt chỉ lấy nền đến tổ tiên gần nhất có `backdrop-filter`, nên blur lồng nhau tốn GPU mà không thấy khác.
+2. Luôn viết đủ cặp `backdrop-filter` và `-webkit-backdrop-filter`, cùng giá trị `var(--blur-*)`.
+3. Card chứa menu xổ xuống **không** được có `backdrop-filter`, `filter` hay `transform` còn hiệu lực sau khi animation kết thúc. Các thuộc tính này tạo stacking context và làm menu bị card kế tiếp che.
+4. Blur lồng nhau không làm mờ được chữ nằm dưới menu, nên menu trong pane phải dùng `--glass-menu`. Không dùng `--glass-thick` ở đó.
+5. Trong suốt không được là dấu hiệu duy nhất để tách lớp. Mỗi lớp luôn có thêm hairline, viền sáng hoặc bóng.
+6. Nút kính lỏng cũng theo quy tắc 1. Mockup được duyệt có `backdrop-filter` riêng trên nút, nhưng trong app nút luôn nằm trong pane đã blur, nên bỏ đi và giữ đúng phần thân, viền và bóng.
+
+### 2.3 Nền wallpaper
+
+`--canvas-mesh` nằm trên một lớp `position: fixed` riêng (`body::before`), để nền đứng yên khi cuộn và không phải vẽ lại.
+
+- **Light:** nền ngọc trai, ánh xanh trời, tím lavender, xanh mint và hồng nhạt.
+- **Dark:** nền obsidian, ánh sapphire, indigo, teal và tím.
+- **Màn đăng nhập** thêm `--canvas-glow`: ánh sáng gom sau thẻ, vì đó là thẻ kính duy nhất chỉ có wallpaper phía dưới. Trên điện thoại, lớp này được vẽ rộng 220% để không bị kéo thành vệt dọc.
+- Mỗi quầng sáng có 5 điểm dừng giảm dần, để không thấy đỉnh nhọn hay mép cắt.
+
+### 2.4 Ánh sáng ở mép và độ cao
+
+| Token | Tác dụng |
+|---|---|
+| `--border` | Hairline ngăn cách pane và hàng: `rgba(60, 60, 67, 0.12)` light, `rgba(235, 235, 245, 0.14)` dark (`Platform convention`) |
+| `--border-glass`, `--border-specular` | Hairline duy nhất của lớp nổi, và vệt sáng mép trên của kính. Khi giảm trong suốt hoặc tăng tương phản, `--border-glass` cũng là màu viền đặc của nút và tile |
+| `--rim-liquid` | **Viền khúc xạ** 1px, gradient chéo 142°: sáng ở góc trên trái, gần tắt ở giữa, sáng lại ở góc dưới phải. Thay cho mọi viền xám của nút, chip và tile |
+| `--rim-primary` | Cùng viền đó cho nút xanh, vệt trắng nhẹ hơn |
+| `--rim-mask` | Mặt nạ giữ lại đúng 1px ở mép (`mask-composite: exclude`, kèm `-webkit-mask-composite: xor`) |
+| `--edge-depth` | Điểm mờ nhất trên viền khúc xạ: 5% ở light, 4% ở dark. **Không còn** là đường viền ngoài |
+| `--rim` / `--rim-glass` / `--rim-pill` | Vệt sáng cho bề mặt phẳng / mép vát bên trong cho lớp nổi và tile / vệt nhẹ cho pill trạng thái |
+| `--shadow-liquid`, `-hover`, `-ok`; `--shadow-primary`, `-hover` | Mặt khum bên trong (sáng trên, sáng dưới, ánh mềm) + **một** bóng lông rất nhạt. Nút xanh thêm quầng xanh nhẹ |
+| `--sheen-tile`, `--sheen-overlay`, `--sheen-head`, `--sheen-hover` | Lớp sáng bên trong tile, lớp nổi, đầu card, và khi rê chuột |
+| `--shadow-liquid` → `--shadow-tile` → `--shadow-float` → `--shadow-overlay` | Bóng môi trường tăng dần theo độ cao. Pane phẳng và card trong pane không dùng |
+
+**Cách dựng viền kính lỏng (bắt buộc cho mọi điều khiển nổi mới):**
+
+1. `border: 0` và `position: relative`. Thêm selector vào nhóm `::after` dùng chung trong `app.css`, không viết lại gradient hay mặt nạ ở từng component.
+2. `::after` chỉ dành cho viền. `::before` đã dùng cho ánh sáng khi rê chuột (nút, tile) và vạch đánh dấu (mục đang chọn).
+3. **Không chồng viền:** không đặt `border` xám, `box-shadow: 0 0 0 …` hay bóng đậm lên cùng một nút. Ba lớp đó chồng nhau là lý do bản đầu của v2.1.0 trông nặng.
+4. Card trong danh sách Agent vẫn có hairline khi nghỉ, nên viền kính của nó đặt `inset: -1px` để trùng lên hairline.
+
+### 2.5 Đối chiếu với macOS 27 (kiểm ngày 2026-12-25)
+
+Ghi chú 27.3 của Apple không nêu thay đổi Liquid Glass nào; phần chỉnh giao diện thuộc macOS 27 nói chung. Bảng này là `Project decision` lấy theo hướng đó, không phải bản sao giao diện hệ thống.
+
+| macOS 27 | Listener Admin v2.1.0 |
+|---|---|
+| Sidebar sát mép cửa sổ | Có. Dưới `1200px` là drawer |
+| Thanh công cụ thống nhất, có nền | Có: `--glass-topbar` + hairline |
+| Kính dễ đọc hơn | Có: ngưỡng tương phản ở mục 3, menu dùng `--glass-menu` |
+| Viền tối hơn và vệt sáng rõ hơn | Chỉ giữ vệt sáng. **Owner chọn bỏ viền tối** (2026-12-25) vì làm nút trông nặng; người cần viền rõ bật tăng tương phản |
+| Icon sidebar có màu | Có: icon dùng `--accent` |
+| Thanh trượt chỉnh độ trong của kính | **Chưa có.** Cần thêm điều khiển trong `index.html` và `app.js`. Hiện chỉ theo cài đặt giảm trong suốt của hệ điều hành |
+
+**Khác Apple HIG có chủ ý:** HIG khuyên không dùng Liquid Glass ở lớp nội dung. Dự án vẫn dùng kính cho pane và tile KPI theo yêu cầu của bản nâng cấp này. Để giữ dễ đọc, lớp nội dung dùng bậc kính dày hơn, card không có blur riêng và chữ luôn đạt mục 3.
 
 ---
 
-## 3. Typography & Iconography
+## 3. Màu & tương phản (WCAG AA)
 
-- **Quy tắc chữ thường vs code (Bắt buộc):**
-  - Toàn bộ chữ giao diện, tiêu đề, metadata, nhãn `Phạm vi`, thời gian, người gửi, nội dung tin nhắn và mô tả trace **dùng `--font-sans` (`font-feature-settings: "tnum" 1`)** — không ép sang font code/monospace.
-  - `--font-mono` **chỉ dùng** cho nội dung thực sự là mã/token: `<pre>`, `.agent-diff`, `#profiles-code`, lệnh CLI trong `<code>`, email/ID kỹ thuật trong `<code>`.
-- **Thang chữ:** `12px (--t-xs)` · `14px (--t-sm)` · `16px (--t-md)` · `18px (--t-lg)` · `20px (--t-xl)`.
-- **Iconography:** **100% SVG inline outline** (`16×16px`, `stroke-width="1.75"`, `stroke="currentColor"`), tuyệt đối không dùng emoji làm icon điều hướng/nút; icon trang trí cạnh chữ gắn `aria-hidden="true"`, nút chỉ có icon phải có `aria-label`.
+Ngưỡng của dự án (`Project decision`, theo WCAG AA): **chữ ≥ 4.5:1**, **vòng focus, viền ô nhập và hình trạng thái ≥ 3:1**. Tỷ lệ dưới đây là **giá trị thấp nhất** trên mọi lớp bề mặt mà component thật sự dùng, lấy tại điểm xấu nhất của nền wallpaper sau khi áp `saturate()` của vật liệu.
+
+| Vai trò | Light | Thấp nhất | Dark | Thấp nhất |
+|---|---|---|---|---|
+| Chữ chính `--fg` | `#1d1d1f` | 11.0:1 | `#f5f5f7` | 6.1:1 |
+| Chữ phụ `--fg-muted` | `#484b55` | 5.7:1 | `#b6bbca` | 4.7:1 |
+| Accent và link `--accent`, `--link` | `#0055b3` | 4.7:1 | `#8ac9ff` | 4.6:1 |
+| Chữ trên nút chính `--btn-primary-fg` | `#ffffff` trên xanh kính `rgba(0, 104, 224, 0.93)` → `rgba(0, 92, 206, 0.94)` | 4.6:1 | `#ffffff` trên `rgba(14, 116, 230, 0.92)` → `rgba(8, 100, 208, 0.94)` | 4.8:1 |
+| Nút xanh lá `--btn-ok-fg` | `#145a28` | 5.4:1 | `#86efac` | 4.6:1 |
+| Nút cam (cần đăng nhập lại) `--warn-fg` | `#8a3e00` | 4.8:1 | `#ffc266` | 4.5:1 |
+| Nút đỏ `--btn-danger-fg`; khi rê chuột `--err-fg` | `#b42318`; `#a20011` | 5.2:1 | `#ffa39c`; `#ffa39c` | 4.6:1 |
+| Pill thành công `--ok-fg` | `#17612b` | 5.6:1 | `#6fe38f` | 4.6:1 |
+| Pill cần chú ý `--warn-fg` | `#8a3e00` | 5.6:1 | `#ffc266` | 4.7:1 |
+| Pill lỗi `--err-fg` | `#a20011` | 6.1:1 | `#ffa39c` | 4.5:1 |
+| Pill tạm giữ `--hold-fg` | `#713790` | 5.9:1 | `#e0b3ff` | 4.6:1 |
+| Pill đang chạy `--run-fg` | `#004e9f` | 6.0:1 | `#93ccff` | 4.6:1 |
+| Pill trung tính `--chat-fg` | `#3f424b` | 7.5:1 | `#d3d7e2` | 5.2:1 |
+| Vòng focus `--ring` | `#0071e3` | 3.2:1 | `#409cff` | 4.9:1 |
+| Viền ô nhập `--control-border` | xám 62% | 3.0:1 | trắng 46% | 3.5:1 |
+
+- **Màu hệ thống gốc và màu chữ là hai nhóm token khác nhau.** `--sys-blue` (`#007aff` / `#0a84ff`), `--sys-green` (`#248a3d` / `#30d158`), `--sys-orange` (`#b25000` / `#ff9f0a`), `--sys-red` (`#d70015` / `#ff453a`), `--sys-purple` (`#8944ab` / `#bf5af2`) là `Platform convention`, chỉ dùng cho chấm, vòng, mảng màu và sắc nền. `#007aff` trên nền trắng chỉ đạt khoảng 4.0:1 và `#248a3d` khoảng 4.4:1, nên **không dùng trực tiếp làm chữ nhỏ**. Chữ dùng `--accent`, `--link` và `--*-fg` đã hiệu chỉnh.
+- **Hình trạng thái đặc** (chấm bước, thanh tiến độ) dùng `--s-ready`, `--s-need`, `--s-hold`, `--s-esc`, `--s-run`, `--s-chat`. Chữ hoặc số nằm trên đó luôn dùng `--on-status`, vì dark mode cần chữ tối trên màu sáng.
+- **Sắc nền trạng thái ở light** (`--*-bg`) đã pha sẵn với trắng, alpha khoảng 80%, để pill không bị đục khi nằm trên nền xanh, tím hay mint. Dark giữ màu hệ thống với alpha thấp.
+- **Màu nút chính khác mockup có chủ ý:** xanh `rgba(10, 132, 255, 0.88)` → `rgba(0, 113, 227, 0.94)` trong mockup chỉ cho chữ trắng 3.1–4.3:1. Token dùng xanh sâu hơn một chút để đạt 4.5:1 ở mọi điểm của gradient.
+- **Viền pill trạng thái** (`--*-bd`) giảm còn khoảng 20% ở light và 25–30% ở dark, để pill không nặng hơn nút. Khi giảm trong suốt hoặc tăng tương phản, viền này đậm trở lại.
+- **Không truyền trạng thái chỉ bằng màu.** Pill luôn có chữ. Mục đang chọn có thêm mặt kính nổi và vạch đánh dấu. Bước tiến trình có số và nhãn.
 
 ---
 
-## 4. Kiến trúc Điều hướng & Quản lý Tài nguyên
+## 4. Typography & Iconography
+
+- **Quy tắc chữ thường và code (Owner bắt buộc):**
+  - Mọi chữ giao diện dùng `--font-sans`: tiêu đề, metadata, nhãn `Phạm vi`, thời gian, tên người gửi, nội dung tin nhắn, email, số token, chi phí, tên tệp trong danh sách và tóm tắt trace. **Không ép sang font code.**
+  - `--font-mono` **chỉ dùng** cho `<pre>`, `.agent-diff`, `#profiles-code` và lệnh hoặc token kỹ thuật trong `<code>`.
+  - Số thẳng cột nhờ `font-variant-numeric: tabular-nums` trên `body`, không nhờ font mono. Khi cần đổi cỡ hay độ đậm, viết `font-size` và `font-weight` riêng. Viết tắt `font:` sẽ xoá mất `tabular-nums`.
+- **Font stack:** `-apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Inter", "Segoe UI Variable Text", system-ui, sans-serif`. Không tải font từ ngoài. Máy không phải Apple dùng font hệ thống của máy đó.
+- **Thang chữ (rem):** `--t-2xs` 11 · `--t-xs` 12 · `--t-sm` 14 · `--t-md` 16 · `--t-lg` 18 · `--t-xl` 20 · `--t-2xl` 24 · `--t-display` 22–30 co giãn. Không có chữ nào dưới 11px.
+- **Tracking:** tiêu đề dùng `--track-display` (`-0.015em`). Nhãn viết hoa dùng `--track-caps` (`0.04em`).
+- **Icon:** 100% SVG inline outline (`16×16px`, `stroke-width="1.75"`, `stroke="currentColor"`). Không dùng emoji làm icon. Icon trang trí có `aria-hidden="true"`; nút chỉ có icon phải có `aria-label`.
+
+---
+
+## 5. Hình học
+
+- **Bo góc:** `--r-xs` 6 (code, ô nhỏ) · `--r-sm` 10 (ô nhập, mục menu, mục sidebar) · `--r-md` 14 (giếng lớn, hộp lồng trong card, menu chọn model, bộ chọn dự án) · `--r-lg` 18 (card, tile, popover) · `--r-xl` 22 (dialog, login, drawer) · `--r-pill` 999 (nút, chip, pill, chấm).
+- **Đồng tâm:** góc trong = góc ngoài − padding. Ví dụ popover 18 với padding 8 thì mục bên trong bo 10.
+- **Nút là viên thuốc (Owner duyệt 2026-12-25):** nút hành động, nút toolbar, chip lọc và mục đang chọn trong nhóm phân đoạn dùng `--r-pill`. Card, tile, ô nhập, pane, dialog và menu giữ góc vuông mềm. Ngoại lệ: nút chứa câu dài xuống dòng (`.agent-picks`) dùng `--r-md`, bộ chọn dự án hai dòng dùng `--r-md`.
+- **Phân biệt nút với pill trạng thái** khi cả hai đều là viên thuốc: nút cao từ `36px`, có mép kính, bóng và chữ 14px; pill thấp hơn, chữ 12px, có viền sắc nhạt và không có bóng.
+- **Khoảng cách:** nhịp 4/8px: `--sp-1` 4 · `--sp-2` 8 · `--sp-3` 12 · `--sp-4` 16 · `--sp-5` 24 · `--sp-6` 32.
+- **Vùng chạm:** ≥ `44px` ở `< 768px` và trên mọi thiết bị cảm ứng (`@media (pointer: coarse)`). Với chuột, nút cao tối thiểu `36px`.
+- **Chiều cao màn hình:** viết `100vh` rồi `100dvh` trong cùng một rule. Không đặt chiều cao cố định cho khung chứa chữ.
+- **Safe area:** shell, topbar, drawer, dialog và đáy pane trên điện thoại đều tôn trọng `env(safe-area-inset-*)`.
+
+---
+
+## 6. Motion
+
+- **Chỉ animate `transform` và `opacity`.** Đổi màu nền, viền và chữ là tức thì. Bóng và mặt khum khi rê chuột nằm sẵn trên `::before` và chỉ đổi `opacity`.
+- **Đường cong và thời lượng:** `--ease-spring: cubic-bezier(0.22, 1, 0.36, 1)`; `--dur-fast` 120ms (nhấn, hover) · `--dur-base` 200ms (popover, vạch chọn) · `--dur-slow` 320ms (drawer, dialog).
+- **Nút và chip kính lỏng:** nhấc `--lift-liquid` (`-0.5px`) khi rê chuột, co `--press-liquid` (`scale(0.97)`) khi nhấn, `--dur-liquid` 220ms với `--ease-spring`. Nút đang khoá không nhúc nhích.
+- **Tương tác nhỏ khác:** tile tài nguyên nâng 2px và sáng lên khi rê chuột; tile, hàng danh sách và bộ chọn dự án co `scale(0.985)` khi nhấn, vì bề mặt rộng mà co 3% thì giật; popover và dialog bung từ `scale(0.985)`; drawer trượt bằng `translateX`.
+- Hiệu ứng rê chuột nằm trong `@media (hover: hover)`. Toàn bộ chuyển động nằm trong `@media (prefers-reduced-motion: no-preference)`.
+- Animation vào màn hình dùng `backwards`, không dùng `both`/`forwards`, để không giữ lại stacking context (mục 2.2).
+- Logic trạng thái không phụ thuộc `animationend` hay `transitionend`.
+
+---
+
+## 7. Fallback bắt buộc
+
+| Điều kiện | Hành vi |
+|---|---|
+| `prefers-reduced-transparency: reduce` | Mọi vật liệu thành màu đặc, tắt blur, tắt lớp sáng và bóng khum, nền canvas một màu. `--rim-liquid` thành **viền đặc** `--border-glass`, viền pill đậm hơn |
+| `prefers-contrast: more` | Kính gần như đặc, chữ và màu trạng thái đậm hơn (dark: sáng hơn), viền pill và ô nhập đậm, link luôn gạch chân. `--rim-liquid` và `--rim-primary` thành **viền đặc** 66–68%; mục đang chọn có viền `--active-border` |
+| `prefers-reduced-motion: reduce` | Bỏ trượt, nâng, co giãn, nhịp đập và sọc chạy. Popover, dialog và drawer chỉ còn mờ dần 120ms |
+| `forced-colors: active` | Gradient và bóng bị trình duyệt bỏ, nên nút, chip và tile có lại `border: 1px solid ButtonBorder`. Trả ô chọn về giao diện hệ thống; mục đang chọn có viền `Highlight`; chấm và thanh tiến độ vẫn thấy được |
+| Trình duyệt không hỗ trợ `backdrop-filter` | Pane dùng bậc kính dày hơn qua `@supports not`, chữ vẫn đọc được |
+
+Ba điều kiện đầu được xử lý chủ yếu bằng cách **đổi giá trị token**, nên component mới tự có fallback nếu chỉ dùng token.
+
+---
+
+## 8. Kiến trúc Điều hướng & Quản lý Tài nguyên
 
 - **Single Source of Truth Sidebar (`#app-sidebar`):**
   1. **Project Context Switcher (`#project-switcher`):** 1 bộ chọn dự án duy nhất dạng Searchable Combobox Popover (scale 1–30+ dự án), áp dụng chung cho `Theo dõi batch` và `Nhật ký lượt`; khi đang lọc 1 dự án, Topbar hiện 1 pill trạng thái gọn `#project-scope-pill` có nút `×` để gỡ lọc.
-  2. **Nhóm Giám sát:** `Theo dõi batch` (`#batches`), `Nhật ký lượt` (`#runs`), `Báo cáo Agent` (`#agent-reports`).
+  2. **Nhóm Giám sát:** `Theo dõi batch` (`#batches`), `Nhật ký lượt` (`#runs`), `Chi phí` (`#costs`), `Báo cáo Agent` (`#agent-reports`).
   3. **Nhóm Tài nguyên & Cài đặt:** `Tổng quan` (`#secrets` — giữ đủ DOM tương thích deep-link `#secret-card-*` & test E2E), `Dự án` (`#secrets/projects` — tự nạp dự án + nút tắt `Theo dõi`), `Tài khoản Codex` (`#secrets/accounts`), `AI & Model` (`#secrets/models`), `Key & Secrets` (`#secrets/keys`), `Lịch sử thay đổi` (`#secrets/history`).
   4. **Sidebar Footer:** Trạng thái Bot (`#sidebar-bot-state`) + nút chuyển Sáng/Tối (`#theme-toggle`).
 - **Global Slim Alert Strip (`#expiry-banner`):** full-bleed sát dưới Topbar (`display: block`), link `Xem Key & cấu hình` luôn nối đuôi inline ngay sau text ở mọi viewport.
@@ -56,21 +199,73 @@ Token đầy đủ nằm tại [tokens.css](tokens.css) (đồng bộ 1:1 với 
 
 ---
 
-## 5. Responsive Matrix (4 Bậc + Container Queries)
+## 9. Responsive Matrix (4 Bậc + Container Queries)
 
 | Bậc thiết bị | Breakpoint | Sidebar | Master-Detail | Tài nguyên & Bảng |
 |---|---|---|---|---|
-| **Desktop / MBP 13"** | `>= 1200px` (`1200–1320px`: `216px`; `> 1320px`: `228px`) | Cố định + nút thu gọn (`body.sidebar-collapsed`) | Master `264–304px` + Flat Detail full phần còn lại | 5 KPI 1 hàng · 2 cột Key/Model · Bảng 5 cột |
-| **iPad Landscape / Cửa sổ hẹp** | `1024px – 1199px` | Slide-over Drawer (`body.sidebar-open` + blur scrim) | Master `268px` + Flat Detail full phần còn lại | 5 KPI 1 hàng · 2 cột Key/Model · Bảng 5 cột |
-| **iPad Portrait / Narrow** | `768px – 1023px` | Slide-over Drawer | Master `256px` + Flat Detail (tự xếp dòng qua `@container`) | KPI lưới 3+2 · `AI & Model` xếp dọc · Bảng 5 cột |
-| **Phone** | `< 768px` | Slide-over Drawer | Chuyển 2 màn hình List ⇄ Detail (`100%` width) | Tiêu đề + nút `Làm mới` cùng hàng 1 · KPI 2 cột (thẻ lẻ full hàng) · Bảng → Card rows (`display: block`) |
+| **Desktop / MBP 13"** | `>= 1200px` (`1200–1320px`: `216px`; `> 1320px`: `228px`) | Cố định + nút thu gọn (`body.sidebar-collapsed`) | Master `256–340px` + Flat Detail full phần còn lại | 5 KPI 1 hàng · 2 cột Key/Model · Bảng 5 cột |
+| **iPad Landscape / Cửa sổ hẹp** | `1024px – 1199px` | Drawer kính nổi (`body.sidebar-open` + lớp phủ blur) | Master `256–340px` + Flat Detail full phần còn lại | 5 KPI 1 hàng · 2 cột Key/Model · Bảng 5 cột |
+| **iPad Portrait / Narrow** | `768px – 1023px` | Drawer kính nổi | Master `232–286px` + Flat Detail (tự xếp dòng qua `@container`) | KPI tài nguyên và chi phí 2 cột · `AI & Model` xếp dọc · Bảng 5 cột |
+| **Phone** | `< 768px` | Drawer kính nổi | Chuyển 2 màn hình List ⇄ Detail (`100%` width) | Tiêu đề + nút `Làm mới` cùng hàng 1 · KPI tài nguyên 2 cột (thẻ lẻ full hàng) · Bảng lịch sử và tài khoản → Card rows (`display: block`) |
 
-- **CSS Container Query (`container-type: inline-size; container-name: detail`):** đặt trên `.batch-detail`, `.detail`, `.agent-detail` — khi cột chi tiết `< 560px`, mỗi hàng tin nhắn tự chuyển sang layout 2 hàng (Hàng 1: Giờ + Trạng thái; Hàng 2: Người gửi + Nội dung full-width), ngăn tuyệt đối lỗi badge đè chữ hoặc bóp text.
-- **Touch & Safe-Area:** touch target ≥ `44px` trên form & mobile/tablet (`@media (pointer: coarse)`), `scroll-margin-top: 72px` cho anchor, tôn trọng `env(safe-area-inset-*)`.
+- **CSS Container Query (`container-type: inline-size; container-name: detail`):** đặt trên `.batch-detail`, `.detail`, `.agent-detail` — khi cột chi tiết `≤ 560px`, mỗi hàng tin nhắn tự chuyển sang layout 2 hàng (Hàng 1: Giờ + Trạng thái; Hàng 2: Người gửi + Nội dung full-width), ngăn lỗi badge đè chữ hoặc bóp text.
+- **Bảng chi phí** cuộn ngang trong chính khung của bảng (`.costs-table-wrap`), không làm trang bị tràn ngang.
+- **Cỡ chữ 150–200%:** sidebar tính theo `rem` (tối đa 22% cửa sổ) nên nhãn không bị cụt; tile tài nguyên giảm còn 2 hoặc 1 cột để tên và badge không đè nhau. Ở cỡ chữ thường các rule này không kích hoạt.
+- Breakpoint là `Project decision`, không phải breakpoint chính thức của Apple.
 
 ---
 
-## 6. Motion & Security Invariants
+## 10. Quy tắc component
 
-- **Motion:** Chỉ animate `transform` / `opacity` (`glassReveal`, `panelExpand`, `livePulse`, `stepGlow`, `scale(0.985)` press), bọc trọn trong `@media (prefers-reduced-motion: no-preference)`. Không phụ thuộc `animationend` cho logic state.
-- **Zero-Build & Strict CSP:** Chỉ 3 file tĩnh trong `listener/src/tg_triage/admin_static/` (`index.html`, `app.css`, `app.js`); không inline `<style>` / `style=""` / `<script>` / `on*` / URL `http(s)://` / `innerHTML` / `<textarea>`; giữ selector `.action-btn.secret-primary {` (không dùng bare `.secret-primary {`) và giữ `#secret-panel` `position: static` inline trong card.
+| Component | Quy tắc |
+|---|---|
+| **Nút thường** `.action-btn` | Viên thuốc, `border: 0`, thân `--btn-bg` (trắng 36% light, 8,5% dark), mép `--rim-liquid`, `--shadow-liquid`. Rê chuột: `--btn-hover` (54%, 15%) + `--shadow-liquid-hover` nằm **dưới** chữ |
+| **Nút toolbar, chip lọc, link ticket** `.icon-btn`, `.theme-btn`, `.chip`, `.gd2-ticket-btn` | Cùng công thức với nút thường. Chip đang bật: nền `--active-bg`, chữ `--accent`, viền sắc xanh `--active-border` |
+| **Nút kích hoạt** `[data-operation="use"]` | Sắc xanh lá `--btn-ok-bg`, chữ `--btn-ok-fg`, `--shadow-liquid-ok` |
+| **Nút cần chú ý** `[data-tone="warn"]` | Sắc cam `--btn-warn-bg`, chữ `--warn-fg`: đăng nhập đã hết hạn |
+| **Nút chính** `.action-btn.secret-primary`, `.delivery-primary`, `.agent-primary`, nút đăng nhập, `#project-add` | Xanh kính `--btn-primary-grad`, chữ trắng, mép `--rim-primary`, quầng `--shadow-primary`. Mỗi vùng tối đa một nút chính. `+ Thêm dự án` là nút chính theo mockup được duyệt |
+| **Nút nguy hiểm** `.delivery-danger`, `[data-operation="remove"]` | Thân kính nhạt `--btn-danger-bg`, chữ đỏ `--btn-danger-fg`. Rê chuột mới lên sắc đỏ `--btn-danger-hover`. Luôn đi qua bước xác nhận |
+| **Focus** | Ô nhập: viền 1px `--ring` đạt ≥ 3:1, cộng quầng `--focus-halo` mờ 22–28% (Owner yêu cầu nhẹ hơn, 2026-12-25). Nút, chip và mục điều hướng không có viền, nên **chính viền kính `::after` đổi thành `--ring` đặc**, cùng quầng đó. Link, hàng và nút nền xanh giữ vòng `--ring` 2px cách mép 2px, chỉ hiện khi dùng bàn phím. Khi bật tăng tương phản, quầng thành màu đặc |
+| **Icon điều hướng** | Luôn có màu `--accent`. Trạng thái đang chọn nằm ở pill, vạch và độ đậm chữ, không nằm ở màu icon |
+| **Mục điều hướng, mục danh sách đang chọn** | Mặt kính `--glass-pill` + `--rim-liquid` + `--shadow-liquid` + vạch đánh dấu `--accent` ở mép trái. Hàng trải hết bề ngang (`.row`) dùng nền `--active-bg` + vạch trái |
+| **Nhóm phân đoạn** `.costs-filter-group`, `.delivery-tabs` | Giếng lõm bo tròn, mục đang chọn là viên kính `--glass-pill` với `--rim-liquid` |
+| **Tile tài nguyên** `.secret-tile` | `--glass-tile` + `--sheen-tile`, không viền, mép `--rim-liquid`, `--shadow-tile`. Là link nên có hover và nhấn |
+| **Tile chi phí** `.cost-kpi` | Cùng mặt kính với tile tài nguyên, **không** có hover vì không bấm được |
+| **Card trong pane** `.card`, `.journey-card`, `.agent-block`, `.costs-card` | `--glass-card` + hairline + `--rim`. Không đổ bóng |
+| **Ô nhập, ô chọn** `.field`, `.control` | Giếng `--well-field`, viền `--control-border` ≥ 3:1, focus: viền 1px `--ring` + quầng mờ `--focus-halo` 3px sát viền. Ô tích và nút radio gốc dùng `accent-color: var(--ring)` |
+| **Popover, dialog, drawer, login** | Dialog và drawer `--glass-popover`, menu trong pane `--glass-menu`, login `--glass-pane`; cùng `--blur-popover` + `--sheen-overlay` + `--rim-glass` + `--shadow-overlay`. Dialog phải có `background-color` thật để đo tương phản |
+| **Pill trạng thái** `.badge`, `.batch-pill`, `.gd2-pill`, `.delivery-tag`, `.cost-pill` | Nền và viền theo `--*-bg`, `--*-bd`; chữ `--*-fg`; `--rim-pill`; luôn có chữ |
+| **Card trạng thái** `.delivery-next`, `.delivery-todo`, `.delivery-alerts` | Viền theo `--*-bd`; sắc `--*-bg` mờ dần từ mép trên. `todo` và `alerts` chỉ có sắc khi danh sách có mục thật. Chữ hoặc số đếm luôn nêu trạng thái |
+| **Nhãn dự án** `.proj-tag` | `inline-block`, một dòng, tên dài kết thúc bằng dấu `…` |
+| **Bảng** | Đầu bảng là giếng lõm; ngăn hàng bằng hairline; hàng đang rê dùng `--hover` |
+
+---
+
+## 11. Bất biến bảo mật & test
+
+- **Zero-Build & Strict CSP:** chỉ 3 file tĩnh trong `listener/src/tg_triage/admin_static/` (`index.html`, `app.css`, `app.js`); không inline `<style>` / `style=""` / `<script>` / `on*` / URL `http(s)://` / `innerHTML` / `<textarea>` trong HTML.
+- Giữ selector `.action-btn.secret-primary {` (không dùng bare `.secret-primary {`).
+- Giữ `#secret-panel` `position: static` inline trong card.
+- Giữ nguyên mọi ID, nhãn và hành vi `@container detail (max-width: 560px)`.
+
+---
+
+## 12. Quy trình thay đổi
+
+1. Sửa [tokens.css](tokens.css), rồi cập nhật bảng ở mục 2, 3 và 10 nếu giá trị hoặc quy tắc đổi.
+2. Chép nguyên khối từ `TOKENS START` đến `TOKENS END` sang đầu `app.css`. Hai khối phải **giống nhau từng ký tự**. Không chỉnh giá trị token riêng trong `app.css`.
+3. Sửa component trong `app.css`, chỉ gọi token. Không viết thẳng mã màu mới vào component.
+4. Cập nhật SHA-256 của file đã đổi trong `Docs/01-product/telegram-triage-noissue_business_261015_v1.0.0.md`, rồi chạy `python scripts/check-telegram-triage-policy.py` cho đến khi `PASS`.
+5. Chạy `listener/tests/test_admin_static.py`, cả phần cần trình duyệt (`TG_TRIAGE_TEST_HEADLESS`).
+6. Mở trang thật ở 375, 768, 1024 và 1440px, Light và Dark: không tràn ngang, không lỗi console, chữ đọc được.
+
+---
+
+## 13. Giả định còn mở
+
+- `Assumption`: giá trị màu hệ thống ở mục 3 lấy theo yêu cầu của bản nâng cấp này, chưa đối chiếu lại với trang Apple HIG hiện hành.
+- `Assumption`: người dùng Admin chạy trình duyệt evergreen có `:has()`, container query và `dvh` (đã là yêu cầu từ v2.0.0).
+- `Assumption`: các điểm của macOS 27 ở mục 2.5 lấy từ trang giới thiệu của Apple và báo công nghệ, chưa so trên máy Mac thật.
+- Trên card gần trắng ở light, nút thường chỉ tách khỏi nền nhờ mép sáng và bóng nhạt, đúng như mockup được duyệt. Chữ nút luôn đạt mục 3; mép nút không đạt 3:1 và WCAG không bắt buộc khi nút đã có chữ.
+- Nút xác nhận trong hộp GĐ3 luôn là nút chính màu xanh, kể cả khi thao tác nguy hiểm như `Dừng ngay`. Muốn đổi sang đỏ thì `app.js` phải gắn class theo loại thao tác.
+- Chưa kiểm trên Safari iOS thật và chưa thử với VoiceOver. Hai mục này cần thiết bị thật trước khi coi là đạt.
