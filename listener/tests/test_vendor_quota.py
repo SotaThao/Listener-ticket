@@ -12,14 +12,14 @@ from tg_triage import vendor_quota as quota
 
 ROOT = Path(__file__).resolve().parents[2]
 NOW = 1_798_000_000
-# The fields of `antigravity usage --json` 1.6.4, read from the types in the program.
-USAGE = dict(description="d", groups=[
-    dict(name="Gemini models", buckets=[
-        dict(id="gemini-weekly", name="Weekly limit", window="weekly", remaining_fraction=0.86, reset_time="2026-12-27T03:00:00Z"),
-        dict(id="gemini-5h", name="Five-hour limit", window="5h", remaining_fraction=1)]),
-    dict(name="Claude and GPT models", buckets=[
-        dict(name="Weekly limit", remaining_fraction=0, reset_time="later"), dict(name="Requests", remaining_amount="120"),
-        dict(name="Off", disabled=True, remaining_fraction=0.5), dict(name="Unknown")])])
+# The answer of `antigravity usage --json` 1.6.4 on gw-01 on 2026-12-25, with other numbers. The last three limits are only in its types.
+USAGE = dict(conversation_id="", status="SUCCESS", response="text", duration_seconds=0, num_turns=0, usage=dict(total_tokens=0), command=dict(name="usage", data=dict(description="d", groups=[
+    dict(name="Gemini Models", description="d", buckets=[
+        dict(id="gemini-weekly", name="Weekly Limit Remaining", description="d", window="weekly", remaining_fraction=0.8651105189323425, reset_time="2026-12-27T03:00:00Z"),
+        dict(id="gemini-5h", name="Five Hour Limit Remaining", window="5h", remaining_fraction=1)]),
+    dict(name="Claude and GPT models", description="d", buckets=[
+        dict(id="3p-weekly", name="Weekly Limit Remaining", window="weekly", remaining_fraction=0, reset_time="later"), dict(name="Requests", remaining_amount="120"),
+        dict(name="Off", disabled=True, remaining_fraction=0.5), dict(name="Unknown")])])))
 
 
 def shown(windows):
@@ -28,11 +28,10 @@ def shown(windows):
 
 class AnswerTests(unittest.TestCase):
     def test_antigravity_groups(self):
-        for data in (USAGE, dict(quota=USAGE)):
-            windows, money = quota._antigravity(data)
-            self.assertIsNone(money)
-            self.assertEqual(shown(windows), [("Gemini", 10080, 14, 1798340400, None), ("Gemini", 300, 0, None, None),
-                                              ("Claude and GPT", 10080, 100, None, None), ("Claude and GPT", None, None, None, "120")])
+        windows, money = quota._antigravity(USAGE)
+        self.assertIsNone(money)
+        self.assertEqual(shown(windows), [("Gemini", 10080, 14, 1798340400, None), ("Gemini", 300, 0, None, None),
+                                          ("Claude and GPT", 10080, 100, None, None), ("Claude and GPT", None, None, None, "120")])
 
     def test_names_of_a_limit(self):
         for text, minutes in (("WEEKLY", 10080), ("5h", 300), ("5-hour limit", 300), ("five hour", 300), ("daily", 1440), ("monthly", 43200), ("credits", None), ("0h", None)):

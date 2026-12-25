@@ -1,6 +1,6 @@
 # Telegram triage — nguồn quy tắc nghiệp vụ duy nhất
 
-**Version**: v1.18.88 · **Updated**: 2026-12-25 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
+**Version**: v1.18.89 · **Updated**: 2026-12-25 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
 
 **Status**: Nguồn nghiệp vụ của code THINKING trong PR #43 theo yêu cầu user. Bản chuẩn hóa trước đó đối chiếu THINKPAD với baseline `9746ef2`; implementation mới thêm controller, journal SQLite và prompt gọn. Kết quả review/test/installed/deploy do controller báo bằng evidence riêng, không suy từ hash tài liệu. Không replay các tin cũ. Chỉ tạo ticket thật trong kiểm thử khi user đã yêu cầu rõ, như luồng đọc hai file và tạo ticket; không tự tạo việc giả.
 
@@ -5063,7 +5063,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/usage.py": "50acbdb041162d6b7d9150e84efdcfc383649a57742bef736c742a514bf2071f",
     "listener/src/tg_triage/vendor_chat.py": "908a8cc8e90e8e5b33c4b1c1f73b6c437c705ffd0f9f17fb12d24ba94307e352",
     "listener/src/tg_triage/vendor_connect.py": "d2ed69275264f36eef5f545f0892ac2e030e918465d07f6139407172af3866e3",
-    "listener/src/tg_triage/vendor_quota.py": "6c6485d45aa5d87d1bfda06a9697a2b17437ec980e51153ac2c18679ba5ce84b",
+    "listener/src/tg_triage/vendor_quota.py": "960698fa56ecd48511118a42f4b3a009ca6ee5db05a87545ac0412b18c89f101",
     "listener/src/tg_triage/workflow_model_smoke.py": "ee90463e16a0017ae60d3e8c9ce617a9e2cbc649f84720121ecc57d3e08de57b",
     "listener/src/tg_triage/workflow_models.py": "484e9a8cd1c76764cb988e308bf336c25c66122100117c34290a708aa0b65eb3",
     "listener/templates/delivery/replies.md": "f1ecb27c3596fa38682c9eaec98e267cc56ba75b5939c6590c8abcc60cac804d",
@@ -5169,7 +5169,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/rules/readiness.md": "ed17d39ed8b7d21f3fd0a652dbd74d82a3d38757503f1501be75b60b6ef06e8c",
     "listener/rules/examples.md": "29a7645b677ad3ca80e55f9df9ea1013cf6ecf94da1be5a00edff2706d1ecaee"
   },
-  "runtime_fingerprint": "7711eae77dabbd997314fbc36c00a86ed5f3ebcb13d3211a83f919dec780a419"
+  "runtime_fingerprint": "f45a0d4819472854099ca03ee1880cf07407ccc6def1f91994ff7815e5855770"
 }
 ```
 
@@ -5212,6 +5212,7 @@ flowchart TD
 
 | Version | Ngày giờ (Asia/Saigon) | Tác giả | Thay đổi |
 |---|---|---|---|
+| v1.18.89 | 2026-12-25 18:45 | Claude Code / AlexChu | Sửa cách đọc quota Antigravity theo câu trả lời thật trên gw-01. Quy tắc không đổi. |
 | v1.18.88 | 2026-12-25 17:50 | Claude Code / AlexChu | Admin: phần Tài khoản Codex chuyển vào trang AI & Model, trang đổi tên thành AI & Provider; menu bớt một mục. Codex và các hãng khác nằm chung một danh sách theo bố cục của Orca: mỗi hãng một dòng, Codex mở ra từng tài khoản, thao tác ít dùng nằm trong nút “⋯”. Đường dẫn cũ `#secrets/accounts` vẫn mở đúng phần này. Thao tác tài khoản và quyền không đổi. Thêm mức đã dùng của từng tài khoản Codex theo từng hạn mức (tuần, 5 giờ), đọc mỗi 5 phút; Antigravity, DeepSeek, Moonshot AI và OpenRouter cũng hiện mức đã dùng hoặc số dư; có nút **Cập nhật quota** để đọc ngay. Sửa lỗi hiếm: gỡ hoặc kết nối một hãng bị từ chối quá nhanh thì trang không nêu được lý do. Owner yêu cầu ngày 25/12/2026. |
 | v1.18.87 | 2026-12-25 17:10 | Claude Code / AlexChu | Một kho model chung cho cả Admin: mọi ô của Assistant, GĐ2 Nexora, Khi model chính hết hạn mức, Code Repro và Agent Microbig, cả chính lẫn dự phòng, chọn được Codex và mọi hãng đã kết nối. DeepSeek vào kho này và kết nối được bằng khóa của bot. Nội dung tin, ticket, ảnh và mã nguồn liên quan được gửi tới đúng hãng Owner chọn. Code Repro đổi sang hãng dự phòng khi hãng chính hết hạn mức. Lựa chọn đã lưu không đổi. Owner yêu cầu ngày 25/12/2026. |
 | v1.18.86 | 2026-12-25 15:00 | Claude Code / AlexChu | Admin: gộp bốn chỗ chọn model (Assistant và GĐ2 Nexora, Khi Codex hết hạn mức, Code Repro, Agent Microbig) vào một bảng, cùng một kiểu chọn, lưu một lần với một lần nhập mật khẩu. Nhóm lưu hỏng giữ lựa chọn và không chặn nhóm khác. Lưu model Agent Microbig xong thì tự chạy thử. Máy chủ, file cấu hình và nơi dữ liệu được gửi tới không đổi. Owner yêu cầu ngày 25/12/2026. |

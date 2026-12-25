@@ -16,7 +16,7 @@ owner: AlexChu
 - **File Naming Convention**: `microbig-delivery-noissue_<type>_<yymmdd>_v<major>.<month>.<day>.md`
 - **Created Date**: 2026-12-23 17:45
 - **Last Updated**: 2026-12-25 11:20 (giờ Việt Nam)
-- **Current Version**: v1.0.28
+- **Current Version**: v1.0.29
 - **Author**: Claude Code (executor, harness AlexChu)
 - **Status**: Owner AlexChu duyệt bộ P0, TG-35, khung câu và mặc định giữ đối soát lúc 18:11 ngày 23/12/2026 (giờ Việt Nam). Ca sản phẩm đã chạy bằng test cô lập và trình duyệt trên máy Windows; coordinator kiểm độc lập trên Windows và máy ảo Linux; kết quả từng ca nằm trong báo cáo bằng chứng ngoài Git. P6.3 chưa được coordinator xác nhận trên bản chốt; trên máy chủ mới chạy thử một ticket, không ghi ra ngoài
 - **Nguồn đã chốt**: [Master](../00-master/microbig-delivery-noissue_master_261223_v1.0.0.md), [Product](../01-product/microbig-delivery-noissue_product_261223_v1.0.0.md), [Engineering](../02-engineering/microbig-delivery-noissue_engineering_261223_v1.0.0.md), [Design System](../01-product/design-system/select-box/microbig-delivery-noissue_product_261223_v1.0.0.md)
@@ -375,6 +375,7 @@ Bảng đếm phần executor, không cộng phần coordinator:
 
 | Version | Date | Time (HH:mm) | Author | Description | Reviewed By | Status |
 |---|---|---|---|---|---|---|
+| v1.0.29 | 2026-12-25 | 18:45 | Claude Code | AL31 và AL33 đạt trên gw-01 với tài khoản thật. AL32: Antigravity trả lời khác dạng dự kiến, đã sửa theo câu trả lời thật; DeepSeek, Moonshot AI, OpenRouter chưa có tài khoản để thử. | @AlexChu (“commit, tạo PR, merge vào main và cài lên gw-01”) | Review |
 | v1.0.28 | 2026-12-25 | 17:50 | Claude Code | Thêm AL30 cho trang AI & Provider AL31 cho mức đã dùng của Codex, AL32 cho các hãng khác, AL33 cho nút Cập nhật quota. Đã chạy trên trình duyệt với dữ liệu mẫu và App Server giả; ba địa chỉ thật từ chối khóa giả đúng như chờ đợi, CLI Antigravity thật báo cần đăng nhập; chưa chạy với tài khoản thật. | @AlexChu (“gom phần tài khoản CODEX vào AI & Provider”, “tham khảo bố cục của Orca”, “bổ sung thêm phần theo dõi Quota”, “các provider khác cũng cập nhật quota”, “đã có nút cập nhật thủ công chưa?”) | Review |
 | v1.0.27 | 2026-12-25 | 17:10 | Claude Code | Thêm AL25–AL29 cho kho model chung và DeepSeek bằng khóa của bot. Đã chạy trên máy chủ với vendor giả và khóa giả; chưa chạy với Antigravity và DeepSeek thật. | @AlexChu (“không setup đc vendor đã connect”, “cần thống nhất kho chung của AI & Provider”) | Review |
 | v1.0.26 | 2026-12-25 | 15:00 | Claude Code | Thêm AL24 cho bảng model chung của Admin. Đã chạy trên trình duyệt với dữ liệu mẫu, chưa chạy trên máy chủ. | @AlexChu (“cần cấu trúc và cải thiện UX khi admin setup”) | Review |
