@@ -15,8 +15,8 @@ owner: AlexChu
 - **Branch Name**: `feature/noissue_microbig-delivery`
 - **File Naming Convention**: `microbig-delivery-noissue_<type>_<yymmdd>_v<major>.<month>.<day>.md`
 - **Created Date**: 2026-12-23 17:45
-- **Last Updated**: 2026-12-26 00:45 (giờ Việt Nam)
-- **Current Version**: v1.0.33
+- **Last Updated**: 2026-12-26 01:05 (giờ Việt Nam)
+- **Current Version**: v1.0.34
 - **Author**: Claude Code (executor, harness AlexChu)
 - **Status**: Owner AlexChu duyệt bộ P0, TG-35, khung câu và mặc định giữ đối soát lúc 18:11 ngày 23/12/2026 (giờ Việt Nam). Ca sản phẩm đã chạy bằng test cô lập và trình duyệt trên máy Windows; coordinator kiểm độc lập trên Windows và máy ảo Linux; kết quả từng ca nằm trong báo cáo bằng chứng ngoài Git. P6.3 chưa được coordinator xác nhận trên bản chốt; trên máy chủ mới chạy thử một ticket, không ghi ra ngoài
 - **Nguồn đã chốt**: [Master](../00-master/microbig-delivery-noissue_master_261223_v1.0.0.md), [Product](../01-product/microbig-delivery-noissue_product_261223_v1.0.0.md), [Engineering](../02-engineering/microbig-delivery-noissue_engineering_261223_v1.0.0.md), [Design System](../01-product/design-system/select-box/microbig-delivery-noissue_product_261223_v1.0.0.md)
@@ -237,6 +237,7 @@ Test: `test_delivery_loop.py`, `test_agent_progress.py`, `test_delivery_units.py
 | AL40 | P0 | Bộ model chung: tệp cũ chưa có ô dự phòng, lưu lần đầu, quay về, để trống dự phòng, dự phòng cùng hãng, vendor đang ở ô dự phòng bị gỡ; 390 và 1440px | Chưa lưu lần nào thì GĐ2 Nexora giữ cấu hình cũ; lưu xong thì mọi dự án dùng một bộ; cùng hãng bị chặn ở trang và máy chủ; vendor đang dùng không gỡ được |
 | AL41 | P0 | Model chính của GĐ2, GĐ3 lỗi, hết hạn mức, hết giờ, bị hủy; model dự phòng lỗi, hết hạn mức, lỗi đăng nhập; còn ít thời gian; thử model khi model đầu hết hạn mức | Model dự phòng làm lại từ đầu, không dùng tệp dở; cả hai hết hạn mức thì GĐ2 chờ, không mất lượt; GĐ3 hết giờ hoặc bị hủy thì không chuyển; token ghi đúng model; các model còn lại vẫn được thử |
 | AL42 | P0 | Công tắc giai đoạn của từng dự án: tắt, bật lại, tắt lúc đang chạy, tệp thiếu hoặc hỏng, sai mật khẩu, sai CSRF, dự án hoặc giai đoạn lạ; 390 và 1440px | Việc đang chạy làm xong, việc mới chờ và tự chạy khi bật lại, dự án khác không bị ảnh hưởng; việc sửa đang chờ không bị tính quá hạn; tệp hỏng thì không việc mới nào bắt đầu; luôn hỏi mật khẩu; Báo cáo Agent nêu giai đoạn đang tắt |
+| AL43 | P0 | Chạy thử và lưu khi chỉ đổi model chính, chỉ đổi dự phòng, chỉ đổi mức suy luận, bỏ dự phòng, không đổi gì, bản đang lưu hỏng, model giữ nguyên đang hết hạn mức; cả ba hàng; 390 và 1440px | Chỉ ô vừa đổi được thử và được nêu tên trong thông báo; không đổi gì hoặc không đọc được bản đang lưu thì thử tất cả; model giữ nguyên bị lỗi không chặn việc lưu ô kia |
 
 **Cài thật trên máy chủ** (24/12/2026 12:35, Owner yêu cầu): bản ghép từ `main`, nhánh này và mã đang chạy trên máy chủ. Trước khi cài: 4.915 test, 32 bỏ qua, 0 lỗi trong môi trường mới; diễn tập lỗi ở từng bước đều trở về như cũ (dịch vụ giả). Sau khi cài: GĐ1, Admin, vòng GĐ2 và GĐ3 của Microbig chạy, không khởi động lại bất thường; GĐ2 của Nexora không bị khởi động lại; bộ luật và gói Assistant của GĐ1 không đổi. **Lỗi tìm thấy sau khi bật**: vòng GĐ2 làm lại ticket cũ và thay kết quả trên #23; đã dừng trong 3 phút, đánh dấu 20 ticket cũ và sửa `install-microbig.sh`. Token GitHub kiểm đạt lúc 12:57, bộ chạy GĐ3 chạy mỗi phút không lỗi. Ticket mới đầu tiên #43: lượt 1 không ra kế hoạch hợp lệ khi tin bổ sung tới giữa chừng, lượt 2 đăng kết quả kèm 3 ảnh. **Thiếu sót tìm thấy**: Agent chỉ nhận ý GĐ1 tóm lại, không thấy nguyên văn và liên kết trong tin gốc, nên đã hỏi lại liên kết khách đã gửi. Đã sửa: runner 19/19 ca đạt trên Linux; đọc thử #43, #39, #24 ra đúng nguyên văn và liên kết. Chưa có: PR, CI, triển khai, phản hồi Telegram và rollback thật.
 
@@ -357,7 +358,7 @@ K2 **chưa được xác nhận**: phần executor còn TC61, TC63, TC65 dựa v
 
 - [ ] 66/66 ca TC có kết quả ghi lại (K1); P0, P1 đạt 100% (K2)
 - [ ] K3–K9 đạt
-- [ ] AG01–AG10, AL01–AL42, UI01–UI08, SEL01–SEL17, REG01–REG08 đạt; SEL18 ghi rõ nền tảng chưa thử
+- [ ] AG01–AG10, AL01–AL43, UI01–UI08, SEL01–SEL17, REG01–REG08 đạt; SEL18 ghi rõ nền tảng chưa thử
 - [ ] Review độc lập và diễn tập lùi (TC65) xong
 - [ ] Test hồi quy GĐ3 nằm trong PR; ảnh, video, log, dữ liệu để ngoài Git
 
@@ -384,6 +385,7 @@ Bảng đếm phần executor, không cộng phần coordinator:
 
 | Version | Date | Time (HH:mm) | Author | Description | Reviewed By | Status |
 |---|---|---|---|---|---|---|
+| v1.0.34 | 2026-12-26 | 01:05 | Claude Code | Thêm AL43: chỉ chạy thử ô vừa đổi. Đã chạy trên gw-01 với model giả. | @AlexChu (“lưu bên nào thì chỉ chạy test bên đó, không chạy cả 2”) | Review |
 | v1.0.33 | 2026-12-26 | 00:45 | Claude Code | Thêm AL40–AL42 cho bộ model chung của GĐ2 và GĐ3, model dự phòng và công tắc giai đoạn; AL21, AL25 theo bảng mới. Đã chạy trên gw-01 với Agent giả và dữ liệu mẫu; chưa chạy với ticket thật. | @AlexChu (“gom 2 phần đó thành 1 không phân chia dự án. chỉ là cờ bật tắt apply theo giai đoạn của dự án trong menu DỰ ÁN”) | Review |
 | v1.0.32 | 2026-12-25 | 23:20 | Claude Code | Thêm AL39 cho trang tổng quan của mọi dự án và chi phí GĐ3. Đã chạy trên gw-01 với dữ liệu mẫu; chưa chạy với dữ liệu thật. | @AlexChu (“Cần đồng bộ dữ liệu tính năng cho các dự án”) | Review |
 | v1.0.31 | 2026-12-25 | 22:30 | Claude Code | Thêm AL38 cho xác nhận dùng lại 30 phút. Đã chạy trên gw-01 với dữ liệu mẫu; chưa chạy với ticket thật. | @AlexChu (“tránh nhập lại liên tục cải thiện UX”) | Review |

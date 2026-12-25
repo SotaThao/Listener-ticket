@@ -15,8 +15,8 @@ owner: AlexChu
 - **Branch Name**: `feature/noissue_microbig-delivery`
 - **File Naming Convention**: `microbig-delivery-noissue_<type>_<yymmdd>_v<major>.<month>.<day>.md`
 - **Created Date**: 2026-12-23 17:43
-- **Last Updated**: 2026-12-26 00:45 (giờ Việt Nam)
-- **Current Version**: v1.0.30
+- **Last Updated**: 2026-12-26 01:05 (giờ Việt Nam)
+- **Current Version**: v1.0.31
 - **Author**: Claude Code (executor, harness AlexChu)
 - **Status**: Owner AlexChu duyệt bộ P0, TG-35, khung câu và mặc định giữ đối soát lúc 18:11 ngày 23/12/2026 (giờ Việt Nam). Mã đã viết theo tài liệu, chờ kiểm độc lập P6.3; đã cài trên máy chủ ngày 24/12/2026, cổng ghi GitHub mở từ 24/12/2026 12:57, cổng merge đóng
 - **Mã nền**: `0a379aa3349ae90808e45d4f8d35c3171759a012`
@@ -809,6 +809,8 @@ Mỗi model vendor có bộ ngắt mạch riêng và không tính vào hạn m�
 
 **Bảng model của Admin.** `createModelUnit` trong `app.js` vẽ ba hàng theo việc: đọc tin và viết ticket, tìm bước tái hiện lỗi, phân tích và sửa lỗi. Mỗi phần vẫn gửi tới nơi cũ: `assistant-models` cùng `assistant-limits` (hàng đầu), `codex-model` qua dịch vụ ghi key, còn model của GĐ2 và GĐ3 qua `/api/agent-reports/models`. Khi bộ chung chưa được lưu lần nào, hàng cuối có nút **Dùng chung cho mọi dự án**. Trang gửi lần lượt và đợi kết quả từng hàng, vì dịch vụ ghi key chỉ nhận một việc một lúc. Mật khẩu nằm trong bộ nhớ trang tới khi lượt lưu kết thúc. Hàng cuối lưu xong thì trang gửi tiếp `check` với `revision` mới.
 
+**Chỉ thử ô vừa đổi.** Dịch vụ ghi key tự so lựa chọn mới với bản đang lưu, không tin trang: `_untried` cho `assistant-models` và `assistant-limits`, `in_use` trong `_run` cho `codex-model`. Giống hệt bản đang lưu thì thử tất cả; không đọc được bản đang lưu cũng thử tất cả. Model chính của Assistant chỉ được bỏ qua khi trùng `active_assistant_choice()`, vì cặp lưu dự kiến chưa từng chạy. Ô tin có ảnh vừa đổi luôn được thử với ảnh, kể cả khi trùng model của ô tin chữ. Quay về của Assistant theo cùng quy tắc. Với GĐ2 và GĐ3, trang gửi `check` kèm `only` (danh sách ô, chỉ ô có model); `microbig_models.change` kiểm, `check_by_job` chỉ giao các ô đó; thiếu `only` thì thử cả bốn. Bỏ ô dự phòng thì lưu ngay, không thử.
+
 **Kho chung.** `modelEntries()` là một danh sách duy nhất, lấy từ danh mục của `microbig-models.service`, cho mọi ô. Kết nối `deepseek` trực tiếp của bot chỉ còn hiện ở các ô dự phòng khi DeepSeek chưa được kết nối, hoặc ở ô đang lưu nó. Router chỉ hiện nếu đang được lưu. Trang chặn hai trường hợp: hai ô của một việc trùng model, và Codex dự phòng cho Codex khi hết hạn mức.
 
 **Chạy thử** ô dự phòng của GĐ1 hỏi vendor qua đúng đường này: hợp đồng quyết định, dữ kiện nhóm và, với ô tin có ảnh, màu của hai ảnh ngẫu nhiên theo thứ tự. Các câu chạy cùng lúc; hỏng câu nào thì không lưu.
@@ -1081,6 +1083,7 @@ Các điểm dưới đây làm rõ hoặc khác bản thiết kế đã duyệt
 
 | Version | Date | Time (HH:mm) | Author | Description | Reviewed By | Status |
 |---|---|---|---|---|---|---|
+| v1.0.31 | 2026-12-26 | 01:05 | Claude Code | Mục 6.10: chỉ chạy thử ô vừa đổi (`secretd._untried`, `in_use`, trường `only` của lần thử GĐ2, GĐ3). | @AlexChu (“lưu bên nào thì chỉ chạy test bên đó, không chạy cả 2”) | Review |
 | v1.0.30 | 2026-12-26 | 00:45 | Claude Code | Mục 6.10 và 7: bộ model chung của GĐ2 và GĐ3 cho mọi dự án, model dự phòng, công tắc giai đoạn theo dự án (`stage-settings.mjs`, `stage-switches.json`, `/api/agent-reports/stages`). | @AlexChu (“gom 2 phần đó thành 1 không phân chia dự án. chỉ là cờ bật tắt apply theo giai đoạn của dự án trong menu DỰ ÁN”) | Review |
 | v1.0.29 | 2026-12-25 | 23:20 | Claude Code | GĐ3 ghi token từng phiên vào `gd3-usage.jsonl`; Admin gộp batch, lượt và chi phí của mọi dự án. | @AlexChu (“Cần đồng bộ dữ liệu tính năng cho các dự án để tôi có thể overview”) | Review |
 | v1.0.28 | 2026-12-25 | 22:30 | Claude Code | Mục 7: xác nhận dùng lại 30 phút cho các bước của ticket (`_Sessions.confirm`, `confirm_seconds`, `POST /api/agent-reports/confirm-end`, lỗi `reauth_required`). | @AlexChu (“cần phải có token time để quản lý phiên”) | Review |

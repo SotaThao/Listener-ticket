@@ -227,7 +227,7 @@ def _check_status(root, job, version, now):
         state = result["state"]
     if state in ("running", "pending") and not 0 <= now - job["at"] < CHECK_TTL:
         state = "expired"
-    status = dict(state=state, selected=selected, at=job["at"])
+    status = dict(state=state, selected=selected, at=job["at"], **({"only": job["only"]} if "only" in job else {}))
     if state == "failed" and result.get("problem") in PROBLEMS:
         status.update(problem=result["problem"], model=next((v["model"] for v in selected.values() if v and v["model"] == result.get("model")), None))
     return status
@@ -248,7 +248,9 @@ class Conflict(Exception):
 def change(root, args, actor):
     """Serialize compare-and-replace across all Admin tabs. No session data enters the settings file."""
     action = args.get("action")
-    if action not in ("check", "save", "restore") or args.keys() != {"revision", "action", "catalog", "selected"}:
+    only = args.get("only")
+    if (action not in ("check", "save", "restore")
+            or args.keys() - ({"only"} if action == "check" else set()) != {"revision", "action", "catalog", "selected"}):
         raise ValueError("invalid action")
     with _WRITE_LOCK:
         data = settings(root)
@@ -256,12 +258,16 @@ def change(root, args, actor):
         if not options or version != args["catalog"] or args["revision"] != _digest(data):
             raise Conflict()
         selected = validate(args["selected"], options)
+        if "only" in args and (type(only) is not list or not only or len(set(map(str, only))) != len(only)
+                               or any(type(slot) is not str or not selected.get(slot) for slot in only)):
+            raise ValueError("invalid slots")
         now = int(time.time())
         if action == "check":
             prior = _check_status(root, data["check"], version, now)
             if prior and (prior["state"] in ("pending", "running") or now - prior["at"] < 30):
                 raise Conflict()
-            data["check"] = dict(selected=selected, at=now, catalog=version, id=secrets.token_hex(16))
+            data["check"] = dict(selected=selected, at=now, catalog=version, id=secrets.token_hex(16),
+                                 **({"only": only} if only else {}))
         else:
             if selected == data["selected"] or (action == "restore" and selected != data["previous"]):
                 raise Conflict()
@@ -299,7 +305,7 @@ def check_by_job(root, start, poll, stop):
     if state == "pending":
         choices = validate(job["selected"], options)
         start(dict(id=job["id"], state="running"), receipt,
-              [dict(v) for v in dict.fromkeys(tuple(v.items()) for v in choices.values() if v)])
+              [dict(v) for v in dict.fromkeys(tuple(v.items()) for slot, v in choices.items() if v and slot in job.get("only", SLOTS))])
 
 
 def _switched_off(root):

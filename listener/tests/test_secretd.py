@@ -707,6 +707,34 @@ class CodexModelDaemonTests(SecretFixture):
         with self.assertRaisesRegex(wire.RemoteError, "^model_changed$"):
             self.daemon.handle("set", self.set_form(value=choice))
 
+    def test_only_the_side_that_changed_is_tried(self):
+        neon, claude = "antigravity:gemini-4-neon", "claude:claude-opus-5-6"
+        self.enterContext(patch("tg_triage.microbig_models.catalog", return_value=({neon: ["low"], claude: ["low"]}, "a" * 64)))
+        probe = self.enterContext(patch("tg_triage.workflow_model_smoke.vendor_tool_probe", return_value=None))
+        self.smoke.return_value = b'{"ok":true}'
+        self.default_effort = "medium"
+
+        def tried(action, value):
+            self.smoke.reset_mock(); probe.reset_mock()
+            self.assertIn(self.done(action, self.set_form(value=value))["result"]["code"], ("saved_next_start", "model_verified"))
+            return self.smoke.call_count, probe.call_count
+
+        # Nothing was ever saved: Code Repro runs with the model of the config, and that one is not new.
+        self.assertEqual(tried("check", f"{self.DEFAULT} medium | {neon} low"), (0, 1))
+        self.assertEqual(tried("set", f"{self.DEFAULT} | {neon} low"), (0, 1))
+        self.assertEqual(tried("set", f"{self.DEFAULT} | {claude} low"), (0, 1))
+        self.assertEqual(tried("set", f"{self.OTHER} | {claude} low"), (1, 0))
+        self.assertEqual(tried("set", f"{self.OTHER} high | {claude} low"), (1, 0))  # another level is another choice
+        self.assertEqual(tried("check", f"{self.OTHER} high | {claude} low"), (1, 1))  # nothing new: the Owner asks about both
+        self.assertEqual(tried("set", f"{self.DEFAULT} | {neon} low"), (1, 1))
+        self.assertEqual(tried("set", f"{self.DEFAULT} | ~"), (0, 0))
+        # A model in use that no longer answers does not stand in the way of another fallback.
+        self.smoke.return_value = b'{"ok":false,"check":"model_refused"}'
+        self.assertEqual(tried("set", f"{self.DEFAULT} | {neon} low"), (0, 1))
+        self.store.path(self.NAME).write_bytes(b"?? broken\n")
+        self.smoke.return_value = b'{"ok":true}'
+        self.assertEqual(tried("set", f"{self.DEFAULT} | {neon} low"), (1, 1))  # what cannot be read proves nothing
+
     def test_a_connected_provider_as_first_model_never_asks_codex(self):
         name = "deepseek:deepseek-flash"
         self.enterContext(patch("tg_triage.microbig_models.catalog", return_value=({name: ["low", "high"]}, "a" * 64)))

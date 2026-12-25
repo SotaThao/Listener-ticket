@@ -213,6 +213,19 @@ class ModelTests(unittest.TestCase):
         self.assertEqual(len(self.app.runner.jobs("probe")), 1)
         self.assertEqual(self.get()["selected"], models.defaults())
 
+    def test_a_trial_may_be_about_some_slots_only(self):
+        model = next(name for name in OPTIONS if name != "gpt-6.3-astra" and ":" not in name)
+        chosen = {**models.defaults(), **SPARES, "execution": dict(model=model, effort=OPTIONS[model][0])}
+        for wrong in ([], ["execution", "execution"], ["other"], "execution", [["execution"]], ["analysis_fallback"], None):
+            with self.subTest(only=wrong):
+                self.assertEqual(self.submit("check", chosen, extra=dict(only=wrong)), 400)
+        self.assertEqual(self.submit("save", chosen, extra=dict(only=["execution"])), 400)
+        self.assertEqual(self.submit("check", chosen, extra=dict(only=["execution"])), 202)
+        self.assertEqual(worker.tick(), "idle")
+        job, = self.app.runner.jobs("probe")
+        self.assertEqual(job["choices"], [chosen["execution"]])
+        self.assertEqual((self.get()["check"]["only"], self.get()["check"]["selected"]), (["execution"], chosen))
+
     def test_failed_probe_does_not_leak_or_change_selection(self):
         self.assertEqual(self.submit("check"),202)
         self.assertEqual(worker.tick(),"idle")

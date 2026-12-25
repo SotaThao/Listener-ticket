@@ -552,9 +552,23 @@ class SecretDaemon:
                     return _VENDOR_CHECKS.get(found, found)
                 return verify_model(chosen, level, self.model_runner)
 
+            def in_use():
+                """What Code Repro runs with now, or nothing when that cannot be read."""
+                app = config.code_repro.app_server
+                try:
+                    saved = self.store.read(CODEX_MODEL_NAME, required=False)
+                    route = (app.model, None, False, None, None) if saved is None else parse_route(saved)
+                except (SecretError, ValueError):
+                    return None, None
+                return (route[0], route[1] or app.effort, route[2]), route[3:]
+
             def verify_models():
-                check = try_model(model, smoke_effort)
-                if check is None and backup is not None:
+                chosen, second = (model, smoke_effort, custom), (backup, backup_effort)
+                old, old_second = in_use()
+                # Only what is new costs a trial. When nothing is, the Owner asks about both.
+                everything = (chosen, second) == (old, old_second)
+                check = try_model(model, smoke_effort) if everything or chosen != old else None
+                if check is None and backup is not None and (everything or second != old_second):
                     check = try_model(backup, backup_effort)
                     if check is not None:
                         return f"fallback:{check}"
@@ -634,6 +648,21 @@ class SecretDaemon:
                 except (OSError, SecretError, sqlite3.Error):
                     LOG.warning("Secret job still awaiting reconciliation")
 
+    def _untried(self, name, pair, selections, config):
+        """Only what is new costs a trial. When nothing is, the Owner asks about all of it."""
+        try:
+            saved = self.store.workflow_pair(name)
+        except SecretError as error:
+            if error.kind != "missing":
+                return selections
+            saved = workflow_smoke.baseline(name, config, self.store)
+        if pair == saved:
+            return selections
+        if name == workflows.ASSISTANT:
+            # A primary that was saved before it could be used has never answered.
+            saved = dict(saved, primary=self.store.active_assistant_choice())
+        return [(slot, choice) for slot, choice in selections if choice != saved[slot]]
+
     def _run_workflow(self, fd, key, action, params, actor, value, config, progress):
         name = params["name"]
         assistant_write = name in workflows.LIVE and action != "check"
@@ -648,8 +677,6 @@ class SecretDaemon:
             for slot, choice in selections:
                 if choice["connection"] not in allowed[slot]:
                     return rotation.Outcome("verify_failed", check=f"{slot}:{choice['connection']}:connection_unavailable")
-            # The same model in both slots is one provider, credential and adapter: one check.
-            selections = [row for index, row in enumerate(selections) if row[1] not in [choice for _, choice in selections[:index]]]
         elif assistant_write:
             if action == "rollback":
                 pair = self.store.workflow_pair(name, previous=True)
@@ -661,6 +688,10 @@ class SecretDaemon:
                 effective = pair["primary"]
             else:
                 effective = self.store.active_assistant_choice()
+        selections = self._untried(name, pair, selections, config)
+        if name == workflows.LIMITS:
+            # The same model in both slots is one provider, credential and adapter: one check.
+            selections = [row for index, row in enumerate(selections) if row[1] not in [choice for _, choice in selections[:index]]]
 
         def profiles(settings):
             return [workflow_smoke.profile(name, choice, settings, self.store) for _, choice in selections]

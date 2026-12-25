@@ -691,6 +691,7 @@ window.fetch = async (path, options = {}) => {
   sent.push(JSON.parse(options.body));
   Object.assign(state, { previous: state.selected, selected: sent[0].selected, shared: true, revision: "s".repeat(64),
     check: { state: "failed", selected: sent[0].selected, at: 1798095000, problem: "login", model: "claude:claude-opus-5-6" } });
+  if (sent.length > 2) state.check = { state: "ok", selected: sent.at(-1).selected, only: sent.at(-1).only, at: 1798095000 };
   return reply(202, { accepted: true });
 };
 """
@@ -739,6 +740,11 @@ PICKER
     const told = $("mb-result").textContent;
     expect(told === "Chạy thử chưa thành công: Claude · claude-opus-5-6 đăng nhập hoặc khóa không được nhận, hãy kết nối lại.", told);
     expect(sent.map(body => body.action).join() === "save,check" && sent[1].revision === state.revision, "tried after it is saved");
+    expect(!sent[0].only && sent[1].only.join() === "analysis,analysis_fallback,execution", "a slot without a model is not tried " + sent[1].only);
+    slide(spare, 0); shut(spare); expect(shown(spare).endsWith("low"), shown(spare)); $("mb-check").click();
+    expect($("models-confirm-list").innerText.includes("gpt-6.3-astra · low") && !$("models-confirm-list").innerText.includes("claude"), "names what is tried " + $("models-confirm-list").innerText);
+    confirm("x"); await until(() => sent.length === 3 && $("mb-result").textContent.startsWith("Chạy thử thành công"), "tried one");
+    expect(sent[2].only.join() === "analysis_fallback" && $("mb-result").textContent === "Chạy thử thành công · Dự phòng cho GĐ2 gpt-6.3-astra · low.", $("mb-result").textContent);
     expect(JSON.stringify(sent[0].selected) === JSON.stringify({ analysis: one("claude:claude-opus-5-6", "high"), execution: one("claude:claude-opus-5-6", "low"),
       analysis_fallback: one("gpt-6.3-astra", "high"), execution_fallback: null }), JSON.stringify(sent[0].selected));
     expect($("mb-adopt").hidden && !$("mb-warning").textContent.includes("Chưa dùng chung") && shown(last) === "Không có dự phòng", "common now");
@@ -843,7 +849,7 @@ PICKER
     pick(text, "claude-opus-5-6"); shut(text);
     $("assistant-models-check").click();
     await until(() => result() === "Chạy thử thành công. Chưa lưu.", "checked");
-    expect($("assistant-models-result").textContent === "Model chính: Chạy thử thành công." && document.querySelector("#models-units .model-unit").contains($(text)), "one row, one button for both");
+    expect(!$("assistant-models-result").textContent && !wfPosts.some(post => post.name === wfAssistant) && document.querySelector("#models-units .model-unit").contains($(text)), "one row, one button for both");
     const chosen = { primary: { connection: "vendor", model: "claude:claude-opus-5-6", effort: "low" }, fallback: { connection: "vendor", model: "antigravity:gemini-4-neon", effort: "high" } };
     expect(JSON.stringify(told()) === JSON.stringify(chosen) && !("confirm_password" in wfPosts.at(-1).body), JSON.stringify(told()));
     expect(bar() === "2 thay đổi chưa lưu", "a check saves nothing");
@@ -852,6 +858,10 @@ PICKER
     save("x");
     await until(() => result() === "Đã lưu. Áp dụng từ lượt kế tiếp.", "saved");
     await until(() => bar() === "Đã lưu xong Dự phòng khi đọc tin.", bar());
+    const before = wfPosts.length; pick(picture, "claude-opus-5-6"); shut(picture); $("assistant-models-check").click();
+    await until(() => result() === "Dự phòng cho tin có ảnh Claude · claude-opus-5-6 · high dùng được. Chưa lưu.", "only the changed one");
+    expect(wfPosts.length === before + 1 && wfPosts.at(-1).name === lmName, "the first model has not changed, so it is not tried again");
+    pick(picture, "gemini-4-neon"); slide(picture, 2); shut(picture); expect(!bar().includes("chưa lưu"), "back " + bar());
     pick(text, "Chờ model chính"); expect($(text + "-pop").hidden && shown(text) === "Chờ model chính", "waiting is a choice");
     save("x");
     await until(() => told().primary === null, "one slot waits"); expect(JSON.stringify(told().fallback) === JSON.stringify(chosen.fallback), "the other slot stays");
@@ -885,7 +895,8 @@ PICKER
     expect(offered(codeMain) === [defaultModel + " | Codex", otherModel + " | Codex"].join(" / ") + astra + vendors, offered(codeMain));
     pick(main, "gpt-6.3-astra"); shut(main); $("assistant-models-check").click(); wfHoldCheck = false;
     const second = () => JSON.stringify(JSON.parse(wfPosts.findLast(post => post.name === wfAssistant).body.value).fallback);
-    await until(() => result(lmName).includes("Chạy thử thành công"), "check");
+    await until(() => result("assistant-models").includes("Chạy thử thành công"), "check");
+    expect(!wfPosts.some(post => post.name === lmName), "the fallback for reading was not touched");
     expect(second() === JSON.stringify(lmFlash), "GĐ2 still uses what was saved here");
     lmModels.shared = true; location.hash = "#costs"; await until(() => $("secrets-dashboard").hidden, "away"); location.hash = "#secrets/models";
     await until(() => !$("secrets-dashboard").hidden && $("mb-adopt").hidden, "common"); $("assistant-models-check").click();
@@ -898,7 +909,7 @@ PICKER
     await until(() => result("codex-model").includes("chạy thử") || result("codex-model").includes("xác thực"), "refused");
     modelExperiment.check = null; $("codex-model-check").click();
     await until(() => result("codex-model").includes("dùng được. Chưa lưu."), result("codex-model"));
-    expect(result("codex-model").includes("dự phòng Claude · claude-opus-5-6 · low") && sent() === defaultModel + " | claude:claude-opus-5-6 low", sent());
+    expect(result("codex-model") === "Dự phòng Claude · claude-opus-5-6 · low dùng được. Chưa lưu." && sent() === defaultModel + " | claude:claude-opus-5-6 low", sent());
     save(sentinelPassword);
     await until(() => bar().startsWith("Đã lưu xong"), bar());
     $("secrets-refresh-btn").click(); await new Promise(r => setTimeout(r, 200));

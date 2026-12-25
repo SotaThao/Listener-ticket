@@ -2386,6 +2386,8 @@ class _Handler(BaseHTTPRequestHandler):
                 fields = {"revision", "action"}
                 if number is None:
                     fields.update(("selected", "catalog"))
+                    if "only" in args:  # the slots a trial is about; checked with the selection
+                        fields.add("only")
                 # Sent only by a page that told the Owner this approval also covers the pull request and the reply.
                 deliver = number is not None and args.pop("delivery", False)
                 note = args.pop("note", None) if number is not None else None
