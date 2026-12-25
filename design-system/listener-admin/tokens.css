@@ -1,132 +1,560 @@
 /* ==========================================================================
-   Listener Admin Design System — Canonical Design Tokens (v2.0.0)
-   Source of Truth synchronized 1:1 with:
-   listener/src/tg_triage/admin_static/app.css
-   Theme: Light Default (:root) + Dark Obsidian (:root[data-theme="dark"])
-   Style: Full-Width Flat Frosted Glassmorphism + Soft Morphism (Orca + shadcn)
+   Listener Admin Design System — Canonical Design Tokens (v2.1.0)
+   Apple Glassmorphism / Liquid Glass · apple-hig mode: web_apple_inspired
+
+   Single source of truth. Everything between TOKENS START and TOKENS END is copied
+   byte for byte into listener/src/tg_triage/admin_static/app.css. Edit it here first.
+
+   Provenance: values are a Project decision unless a line is tagged
+   [Platform convention] or [Assumption]. Nothing here is a native Apple component.
+   Contrast floor: 4.5:1 for text, 3:1 for focus rings, field borders and status shapes,
+   measured on the worst point of the canvas mesh in both themes.
    ========================================================================== */
 
+/* TOKENS START v2.1.0 */
 :root {
   color-scheme: light;
 
-  /* Ambient Mesh Canvas */
-  --bg: #eef2f9;
+  /* 1. System hues: raw color for rings, dots, tints and solid fills. Text uses the
+     calibrated tokens in sections 6 to 8. [Platform convention] */
+  --sys-blue: #007aff;
+  --sys-green: #248a3d;
+  --sys-orange: #b25000;
+  --sys-red: #d70015;
+  --sys-purple: #8944ab;
+
+  /* 2. Wallpaper: pearl base with sky, lavender, mint and blush light for the glass to refract */
+  --bg: #eaf0fb;
   --canvas-mesh:
-    radial-gradient(62% 54% at 12% 8%, rgba(99, 102, 241, 0.09) 0%, transparent 62%),
-    radial-gradient(52% 48% at 88% 12%, rgba(56, 189, 248, 0.09) 0%, transparent 60%),
-    radial-gradient(58% 52% at 62% 94%, rgba(16, 185, 129, 0.07) 0%, transparent 62%),
-    #eef2f9;
+    radial-gradient(62% 58% at 4% 0%, rgba(84, 172, 255, 0.58) 0%, rgba(84, 172, 255, 0.51) 18%, rgba(84, 172, 255, 0.32) 40%, rgba(84, 172, 255, 0.12) 64%, rgba(84, 172, 255, 0) 90%),
+    radial-gradient(56% 58% at 98% 2%, rgba(178, 146, 255, 0.52) 0%, rgba(178, 146, 255, 0.46) 18%, rgba(178, 146, 255, 0.29) 40%, rgba(178, 146, 255, 0.11) 64%, rgba(178, 146, 255, 0) 90%),
+    radial-gradient(60% 62% at 90% 100%, rgba(104, 226, 198, 0.50) 0%, rgba(104, 226, 198, 0.44) 18%, rgba(104, 226, 198, 0.28) 40%, rgba(104, 226, 198, 0.10) 64%, rgba(104, 226, 198, 0) 90%),
+    radial-gradient(54% 54% at 24% 106%, rgba(255, 178, 214, 0.42) 0%, rgba(255, 178, 214, 0.37) 18%, rgba(255, 178, 214, 0.24) 40%, rgba(255, 178, 214, 0.09) 64%, rgba(255, 178, 214, 0) 90%),
+    linear-gradient(180deg, #f3f7ff 0%, #e9eefa 100%);
+  /* Extra light behind the login card, the only pane with nothing but wallpaper under it */
+  --canvas-glow:
+    radial-gradient(32% 42% at 31% 28%, rgba(84, 172, 255, 0.62) 0%, rgba(84, 172, 255, 0.55) 18%, rgba(84, 172, 255, 0.35) 40%, rgba(84, 172, 255, 0.13) 64%, rgba(84, 172, 255, 0) 90%),
+    radial-gradient(32% 42% at 70% 26%, rgba(178, 146, 255, 0.60) 0%, rgba(178, 146, 255, 0.53) 18%, rgba(178, 146, 255, 0.34) 40%, rgba(178, 146, 255, 0.13) 64%, rgba(178, 146, 255, 0) 90%),
+    radial-gradient(32% 42% at 70% 74%, rgba(104, 226, 198, 0.60) 0%, rgba(104, 226, 198, 0.53) 18%, rgba(104, 226, 198, 0.34) 40%, rgba(104, 226, 198, 0.13) 64%, rgba(104, 226, 198, 0) 90%),
+    radial-gradient(32% 42% at 31% 76%, rgba(255, 178, 214, 0.60) 0%, rgba(255, 178, 214, 0.53) 18%, rgba(255, 178, 214, 0.34) 40%, rgba(255, 178, 214, 0.13) 64%, rgba(255, 178, 214, 0) 90%);
 
-  /* Flat Frosted Glass & Recessed Soft-Morphism Surfaces */
-  --glass-pane: rgba(255, 255, 255, 0.80);
-  --glass-sidebar: rgba(255, 255, 255, 0.66);
-  --glass-topbar: rgba(255, 255, 255, 0.78);
-  --glass-popover: rgba(255, 255, 255, 0.94);
-  --card: var(--glass-pane);
-  --well: rgba(241, 245, 249, 0.80);
-  --well-strong: rgba(226, 232, 240, 0.74);
-  --muted: rgba(241, 245, 249, 0.84);
-  --hover: rgba(15, 23, 42, 0.045);
-  --active-bg: rgba(79, 70, 229, 0.09);
-  --active-border: rgba(79, 70, 229, 0.28);
+  /* 3. Materials, from most to least translucent. Chrome is for navigation bars. Menu is for popovers that open
+     inside a blurred pane: a nested backdrop blur does not soften what lies under them, so they are denser. */
+  --glass-ultra-thin: rgba(255, 255, 255, 0.36);
+  --glass-thin: rgba(255, 255, 255, 0.48);
+  --glass-regular: rgba(255, 255, 255, 0.64);
+  --glass-thick: rgba(255, 255, 255, 0.88);
+  --glass-menu: rgba(255, 255, 255, 0.98);
+  --glass-chrome: rgba(247, 249, 254, 0.56);
+  --blur-ultra-thin: blur(10px) saturate(180%);
+  --blur-thin: blur(20px) saturate(185%);
+  --blur-regular: blur(28px) saturate(190%);
+  --blur-thick: blur(40px) saturate(210%);
+  --blur-chrome: blur(32px) saturate(200%);
 
-  --blur-pane: blur(18px) saturate(165%);
-  --blur-sidebar: blur(22px) saturate(180%);
-  --blur-popover: blur(24px) saturate(185%);
+  /* Roles: components use these names, themes only change the materials above */
+  --glass-sidebar: var(--glass-chrome);
+  --blur-sidebar: var(--blur-chrome);
+  --glass-topbar: var(--glass-chrome);
+  --blur-topbar: var(--blur-chrome);
+  --glass-list: var(--glass-thin);
+  --blur-list: var(--blur-thin);
+  --glass-pane: var(--glass-regular);
+  --blur-pane: var(--blur-regular);
+  --glass-card: var(--glass-ultra-thin);
+  --glass-popover: var(--glass-thick);
+  --blur-popover: var(--blur-thick);
+  --blur-scrim: var(--blur-ultra-thin);
 
-  /* Borders, Specular Rim & Overlay Shadow */
-  --border: rgba(15, 23, 42, 0.09);
-  --border-strong: rgba(15, 23, 42, 0.16);
-  --rim: inset 0 1px 0 rgba(255, 255, 255, 0.92);
-  --well-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.06), 0 1px 0 rgba(255, 255, 255, 0.85);
-  --shadow-overlay:
-    0 20px 48px -14px rgba(15, 23, 42, 0.16),
-    0 4px 14px -2px rgba(15, 23, 42, 0.08),
-    inset 0 1px 0 rgba(255, 255, 255, 0.96);
+  /* Elevated tiles, active pills and recessed wells. They sit on a blurred pane, so no blur of their own. */
+  --glass-tile: rgba(255, 255, 255, 0.40);
+  --glass-pill: rgba(255, 255, 255, 0.86);
+  --well: rgba(84, 100, 146, 0.085);
+  --well-field: rgba(255, 255, 255, 0.60);
+  --well-strong: rgba(84, 100, 146, 0.20);
+  --muted: rgba(84, 100, 146, 0.12);
+  --hover: rgba(60, 60, 67, 0.055);
+  --active-bg: rgba(0, 122, 255, 0.11);
+  --active-border: rgba(0, 122, 255, 0.34);
 
-  /* Ink (WCAG AA >= 6.8:1) */
-  --fg: #0f172a;
-  --fg-muted: #475569;
-  --fg-subtle: #64748b;
-  --on-light: #0f172a;
-  --on-dark: #f8fafc;
+  /* 4. Edge light: hairlines [Platform convention] for panes and floating layers; raised controls and tiles have
+     no outline, their edge is --rim-liquid: a 1px diagonal ring that refracts light, drawn on ::after through
+     --rim-mask. --edge-depth is its faintest stop */
+  --border: rgba(60, 60, 67, 0.12);
+  --border-strong: rgba(60, 60, 67, 0.24);
+  --border-glass: rgba(60, 60, 67, 0.15);
+  --border-specular: rgba(255, 255, 255, 1);
+  --edge-depth: rgba(15, 23, 42, 0.05);
+  --rim: inset 0 1px 0 var(--border-specular);
+  --rim-glass:
+    inset 0 1px 0 var(--border-specular),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.50),
+    inset 0 0 14px rgba(255, 255, 255, 0.46);
+  --rim-pill: inset 0 1px 0 rgba(255, 255, 255, 0.60);
+  --rim-liquid: linear-gradient(142deg, rgba(255, 255, 255, 0.98) 0%, rgba(255, 255, 255, 0.30) 34%, var(--edge-depth) 54%, rgba(255, 255, 255, 0.80) 100%);
+  --rim-primary: linear-gradient(142deg, rgba(255, 255, 255, 0.72) 0%, rgba(255, 255, 255, 0.14) 40%, rgba(255, 255, 255, 0.42) 100%);
+  --rim-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  --sheen-tile:
+    radial-gradient(120% 90% at 0% 0%, rgba(255, 255, 255, 0.90) 0%, transparent 60%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.46) 0%, rgba(255, 255, 255, 0.06) 100%);
+  --sheen-overlay: linear-gradient(180deg, rgba(255, 255, 255, 0.74) 0%, rgba(255, 255, 255, 0) 38%);
+  --sheen-head: linear-gradient(180deg, rgba(255, 255, 255, 0.62) 0%, rgba(255, 255, 255, 0.20) 100%);
+  --sheen-hover: linear-gradient(135deg, rgba(255, 255, 255, 0.95) 0%, rgba(255, 255, 255, 0.10) 46%, rgba(255, 255, 255, 0.60) 100%);
 
-  /* Accent & Controls */
-  --accent: #4f46e5;
-  --accent-soft: rgba(79, 70, 229, 0.10);
-  --link: #2563eb;
-  --ring: #4f46e5;
-  --btn-bg: rgba(255, 255, 255, 0.84);
-  --btn-hover: rgba(255, 255, 255, 0.98);
-  --btn-primary-solid: #0f172a;
-  --btn-primary-grad: linear-gradient(180deg, #1e293b 0%, #0f172a 100%);
-  --btn-primary-hover: linear-gradient(180deg, #334155 0%, #1e293b 100%);
-  --btn-primary-fg: #f8fafc;
+  /* 5. Elevation: ambient optical shadows for floating layers and raised glass. A liquid shadow is an inner meniscus
+     (top light, bottom light, soft inner glow) plus one feather lift, never a gray outline */
+  --shadow-liquid: inset 0 1.25px 1px rgba(255, 255, 255, 0.94), inset 0 -1.25px 2px rgba(255, 255, 255, 0.42), inset 0 0 10px rgba(255, 255, 255, 0.24), 0 3px 12px -4px rgba(15, 23, 42, 0.10);
+  --shadow-liquid-hover: inset 0 1.5px 1.5px rgba(255, 255, 255, 1), inset 0 -1.5px 3px rgba(255, 255, 255, 0.56), inset 0 0 14px rgba(255, 255, 255, 0.36), 0 6px 18px -6px rgba(15, 23, 42, 0.14);
+  --shadow-liquid-ok: inset 0 1.25px 1px rgba(255, 255, 255, 0.88), inset 0 -1.25px 2px rgba(52, 199, 89, 0.22), 0 3px 12px -4px rgba(20, 90, 40, 0.12);
+  --shadow-primary: inset 0 1.25px 1px rgba(255, 255, 255, 0.52), inset 0 -1px 2px rgba(0, 50, 130, 0.25), 0 6px 18px -6px rgba(0, 113, 227, 0.42);
+  --shadow-primary-hover: inset 0 1.5px 1.5px rgba(255, 255, 255, 0.40), 0 8px 22px -6px rgba(0, 113, 227, 0.40);
+  --shadow-tile: 0 6px 20px -8px rgba(15, 23, 42, 0.13);
+  --shadow-float: 0 2px 6px rgba(28, 40, 74, 0.08), 0 20px 36px -16px rgba(28, 40, 74, 0.34);
+  --shadow-overlay: 0 2px 8px rgba(28, 40, 74, 0.08), 0 28px 64px -18px rgba(28, 40, 74, 0.36);
+  --well-shadow: inset 0 1px 2px rgba(28, 40, 74, 0.10), 0 1px 0 rgba(255, 255, 255, 0.70);
+  --backdrop-scrim: rgba(24, 30, 48, 0.30);
 
-  /* Semantic Status Pills */
-  --ok-bg: rgba(16, 185, 129, 0.12);
-  --ok-bd: rgba(16, 185, 129, 0.30);
-  --ok-fg: #047857;
-  --warn-bg: rgba(245, 158, 11, 0.13);
-  --warn-bd: rgba(217, 119, 6, 0.32);
-  --warn-fg: #92400e;
-  --hold-bg: rgba(139, 92, 246, 0.12);
-  --hold-bd: rgba(124, 58, 237, 0.28);
-  --hold-fg: #5b21b6;
-  --chat-bg: rgba(100, 116, 139, 0.11);
-  --chat-bd: rgba(100, 116, 139, 0.26);
-  --chat-fg: #334155;
-  --err-bg: rgba(239, 68, 68, 0.11);
-  --err-bd: rgba(220, 38, 38, 0.28);
-  --err-fg: #b91c1c;
-  --run-bg: rgba(59, 130, 246, 0.12);
-  --run-bd: rgba(37, 99, 235, 0.28);
-  --run-fg: #1d4ed8;
+  /* 6. Ink. Primary ink [Platform convention]; the two lower levels are calibrated */
+  --fg: #1d1d1f;
+  --fg-muted: #484b55;
+  --fg-subtle: #5a5d68;
 
-  /* Typography */
-  --font-sans: "Inter", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "SF Pro Text", Roboto, "Noto Sans", sans-serif;
-  --font-mono: ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, "Noto Sans Mono", monospace;
+  /* 7. Accent and controls */
+  --accent: #0055b3;
+  --accent-soft: rgba(0, 122, 255, 0.12);
+  --link: #0055b3;
+  --ring: #0071e3;
+  --focus-halo: rgba(0, 113, 227, 0.22);
+  --selection: rgba(0, 122, 255, 0.24);
+  --control-border: rgba(60, 60, 67, 0.62);
+  --control-end: 2.75rem;
+  --btn-bg: rgba(255, 255, 255, 0.36);
+  --btn-hover: rgba(255, 255, 255, 0.54);
+  --btn-ok-bg: rgba(52, 199, 89, 0.16);
+  --btn-ok-hover: rgba(52, 199, 89, 0.24);
+  --btn-ok-fg: #145a28;
+  --btn-warn-bg: rgba(255, 149, 0, 0.18);
+  --btn-warn-hover: rgba(255, 149, 0, 0.26);
+  --btn-danger-bg: rgba(255, 255, 255, 0.24);
+  --btn-danger-hover: rgba(255, 59, 48, 0.14);
+  --btn-danger-fg: #b42318;
+  --btn-primary-grad: linear-gradient(180deg, rgba(0, 104, 224, 0.93) 0%, rgba(0, 92, 206, 0.94) 100%);
+  --btn-primary-hover: linear-gradient(180deg, rgba(0, 96, 212, 0.96) 0%, rgba(0, 84, 190, 0.97) 100%);
+  --btn-primary-fg: #ffffff;
+  --code-bg: rgba(84, 100, 146, 0.095);
+  --code-fg: #26262b;
+
+  /* 8. Status: -bg and -bd tint the glass pill, -fg is its text, --s-* is a solid shape that carries --on-status.
+     Light tints are pre-mixed with white, so a pill stays clean over any wallpaper color */
+  --on-status: #ffffff;
+  --dot-live: var(--sys-green);
+  --s-ready: #1e7d36;
+  --ok-bg: rgba(212, 244, 220, 0.78);
+  --ok-bd: rgba(36, 138, 61, 0.20);
+  --ok-fg: #17612b;
+  --s-need: var(--sys-orange);
+  --warn-bg: rgba(255, 234, 206, 0.80);
+  --warn-bd: rgba(178, 80, 0, 0.21);
+  --warn-fg: #8a3e00;
+  --s-hold: var(--sys-purple);
+  --hold-bg: rgba(240, 224, 250, 0.80);
+  --hold-bd: rgba(137, 68, 171, 0.19);
+  --hold-fg: #713790;
+  --s-chat: #62656f;
+  --chat-bg: rgba(228, 232, 241, 0.80);
+  --chat-bd: rgba(60, 60, 67, 0.13);
+  --chat-fg: #3f424b;
+  --s-esc: var(--sys-red);
+  --err-bg: rgba(255, 224, 222, 0.80);
+  --err-bd: rgba(215, 0, 21, 0.19);
+  --err-fg: #a20011;
+  --s-run: #0071e3;
+  --run-bg: rgba(212, 232, 255, 0.80);
+  --run-bd: rgba(0, 122, 255, 0.21);
+  --run-fg: #004e9f;
+
+  /* 9. Typography: sans for every UI word, mono for real code only */
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Inter", "Segoe UI Variable Text", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, "Noto Sans Mono", monospace;
+  --t-2xs: 0.6875rem;
   --t-xs: 0.75rem;
   --t-sm: 0.875rem;
   --t-md: 1rem;
   --t-lg: 1.125rem;
   --t-xl: 1.25rem;
+  --t-2xl: 1.5rem;
+  --t-display: clamp(1.375rem, 1.1rem + 1vw, 1.875rem);
+  --track-display: -0.015em;
+  --track-caps: 0.04em;
 
-  /* Spacing & Radii (8px rhythm) */
+  /* 10. Space and continuous radii */
   --sp-1: 4px;
   --sp-2: 8px;
   --sp-3: 12px;
   --sp-4: 16px;
   --sp-5: 24px;
   --sp-6: 32px;
-  --r-sm: 6px;
-  --r: 8px;
-  --r-md: 10px;
-  --r-lg: 14px;
-  --header-h: 46px;
+  --r-xs: 6px;
+  --r-sm: 10px;
+  --r-md: 14px;
+  --r-lg: 18px;
+  --r-xl: 22px;
+  --r-pill: 999px;
+  --header-h: 52px;
+
+  /* 11. Motion: transform and opacity only. Rows and tiles use --press-scale, capsule controls the liquid set */
+  --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --dur-fast: 120ms;
+  --dur-base: 200ms;
+  --dur-slow: 320ms;
+  --press-scale: 0.985;
+  --dur-liquid: 220ms;
+  --lift-liquid: -0.5px;
+  --press-liquid: 0.97;
+
+  /* 12. Select and dropdown family. Every closed trigger (native select, model combobox, project switcher) and every
+     open menu (native picker, model list, project list) reads these. --menu-rim is a diagonal specular rim made of two
+     inset highlights plus one glass hairline. --menu-solid is for browsers that draw the native list themselves */
+  --select-radius: 12px;
+  --select-fill: var(--sheen-tile), var(--glass-tile);
+  --select-hover: var(--sheen-tile), var(--btn-hover);
+  --menu-gap: 6px;
+  --menu-pad: 6px;
+  --menu-radius: 16px;
+  --menu-max: 20rem;
+  --menu-solid: #ffffff;
+  --menu-rim: inset 1px 1px 0 rgba(255, 255, 255, 1), inset -1px -1px 0 rgba(255, 255, 255, 0.72), inset 0 0 14px rgba(255, 255, 255, 0.46), 0 0 0 1px var(--border-glass);
+  --menu-shadow: var(--menu-rim), var(--shadow-overlay);
+  --option-min: 36px;
+  --option-pad: 8px 12px;
+  --option-radius: calc(var(--menu-radius) - var(--menu-pad));
+  --option-hover: rgba(60, 60, 67, 0.075);
+  --option-selected: rgba(0, 122, 255, 0.13);
 }
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --bg: #070912;
+
+  /* 1. System hues [Platform convention] */
+  --sys-blue: #0a84ff;
+  --sys-green: #30d158;
+  --sys-orange: #ff9f0a;
+  --sys-red: #ff453a;
+  --sys-purple: #bf5af2;
+
+  /* 2. Wallpaper: obsidian base with sapphire, indigo, teal and violet light */
+  --bg: #05070f;
   --canvas-mesh:
-    radial-gradient(60% 52% at 14% 10%, rgba(99, 102, 241, 0.16) 0%, transparent 62%),
-    radial-gradient(50% 48% at 86% 14%, rgba(16, 185, 129, 0.09) 0%, transparent 58%),
-    radial-gradient(56% 50% at 54% 94%, rgba(139, 92, 246, 0.12) 0%, transparent 64%),
-    #070912;
-  --glass-pane: rgba(15, 19, 30, 0.80);
-  --glass-sidebar: rgba(11, 14, 24, 0.76);
-  --glass-topbar: rgba(13, 17, 28, 0.82);
-  --glass-popover: rgba(15, 20, 34, 0.96);
-  --well: rgba(8, 11, 20, 0.74);
-  --border: rgba(255, 255, 255, 0.09);
-  --border-strong: rgba(255, 255, 255, 0.16);
-  --fg: #f8fafc;
-  --fg-muted: #94a3b8;
-  --fg-subtle: #64748b;
-  --accent: #818cf8;
-  --link: #60a5fa;
-  --ring: #818cf8;
-  --btn-primary-solid: #f1f5f9;
-  --btn-primary-fg: #0f172a;
+    radial-gradient(64% 60% at 6% 0%, rgba(10, 100, 255, 0.46) 0%, rgba(10, 100, 255, 0.40) 18%, rgba(10, 100, 255, 0.26) 40%, rgba(10, 100, 255, 0.10) 64%, rgba(10, 100, 255, 0) 90%),
+    radial-gradient(58% 60% at 98% 4%, rgba(98, 72, 240, 0.44) 0%, rgba(98, 72, 240, 0.39) 18%, rgba(98, 72, 240, 0.25) 40%, rgba(98, 72, 240, 0.09) 64%, rgba(98, 72, 240, 0) 90%),
+    radial-gradient(60% 60% at 88% 102%, rgba(0, 172, 180, 0.32) 0%, rgba(0, 172, 180, 0.28) 18%, rgba(0, 172, 180, 0.18) 40%, rgba(0, 172, 180, 0.07) 64%, rgba(0, 172, 180, 0) 90%),
+    radial-gradient(54% 54% at 22% 106%, rgba(130, 54, 200, 0.32) 0%, rgba(130, 54, 200, 0.28) 18%, rgba(130, 54, 200, 0.18) 40%, rgba(130, 54, 200, 0.07) 64%, rgba(130, 54, 200, 0) 90%),
+    linear-gradient(180deg, #080b16 0%, #05070f 100%);
+  --canvas-glow:
+    radial-gradient(32% 42% at 31% 28%, rgba(10, 100, 255, 0.50) 0%, rgba(10, 100, 255, 0.44) 18%, rgba(10, 100, 255, 0.28) 40%, rgba(10, 100, 255, 0.10) 64%, rgba(10, 100, 255, 0) 90%),
+    radial-gradient(32% 42% at 70% 26%, rgba(98, 72, 240, 0.50) 0%, rgba(98, 72, 240, 0.44) 18%, rgba(98, 72, 240, 0.28) 40%, rgba(98, 72, 240, 0.10) 64%, rgba(98, 72, 240, 0) 90%),
+    radial-gradient(32% 42% at 70% 74%, rgba(0, 172, 180, 0.40) 0%, rgba(0, 172, 180, 0.35) 18%, rgba(0, 172, 180, 0.22) 40%, rgba(0, 172, 180, 0.08) 64%, rgba(0, 172, 180, 0) 90%),
+    radial-gradient(32% 42% at 31% 76%, rgba(130, 54, 200, 0.42) 0%, rgba(130, 54, 200, 0.37) 18%, rgba(130, 54, 200, 0.24) 40%, rgba(130, 54, 200, 0.09) 64%, rgba(130, 54, 200, 0) 90%);
+
+  /* 3. Materials */
+  --glass-ultra-thin: rgba(235, 240, 255, 0.045);
+  --glass-thin: rgba(18, 22, 36, 0.52);
+  --glass-regular: rgba(15, 18, 30, 0.66);
+  --glass-thick: rgba(27, 31, 46, 0.90);
+  --glass-menu: rgba(27, 31, 46, 0.98);
+  --glass-chrome: rgba(12, 15, 26, 0.58);
+  --glass-tile: rgba(235, 240, 255, 0.06);
+  --glass-pill: rgba(235, 240, 255, 0.13);
+  --well: rgba(3, 5, 12, 0.40);
+  --well-field: rgba(3, 5, 12, 0.46);
+  --well-strong: rgba(235, 235, 245, 0.18);
+  --muted: rgba(118, 118, 128, 0.22);
+  --hover: rgba(235, 235, 245, 0.07);
+  --active-bg: rgba(10, 132, 255, 0.20);
+  --active-border: rgba(64, 156, 255, 0.46);
+
+  /* 4. Edge light */
+  --border: rgba(235, 235, 245, 0.14);
+  --border-strong: rgba(235, 235, 245, 0.26);
+  --border-glass: rgba(235, 235, 245, 0.17);
+  --border-specular: rgba(255, 255, 255, 0.34);
+  --edge-depth: rgba(255, 255, 255, 0.04);
+  --rim: inset 0 1px 0 rgba(255, 255, 255, 0.09);
+  --rim-glass:
+    inset 0 1px 0 var(--border-specular),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.045),
+    inset 0 0 18px rgba(255, 255, 255, 0.045);
+  --rim-pill: inset 0 1px 0 rgba(255, 255, 255, 0.13);
+  --rim-liquid: linear-gradient(142deg, rgba(255, 255, 255, 0.46) 0%, rgba(255, 255, 255, 0.08) 38%, var(--edge-depth) 60%, rgba(255, 255, 255, 0.28) 100%);
+  --sheen-tile:
+    radial-gradient(120% 90% at 0% 0%, rgba(255, 255, 255, 0.11) 0%, transparent 60%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.05) 0%, rgba(255, 255, 255, 0) 100%);
+  --sheen-overlay: linear-gradient(180deg, rgba(255, 255, 255, 0.075) 0%, rgba(255, 255, 255, 0) 38%);
+  --sheen-head: linear-gradient(180deg, rgba(255, 255, 255, 0.075) 0%, rgba(255, 255, 255, 0.02) 100%);
+  --sheen-hover: linear-gradient(135deg, rgba(255, 255, 255, 0.15) 0%, rgba(255, 255, 255, 0.02) 46%, rgba(255, 255, 255, 0.08) 100%);
+
+  /* 5. Elevation */
+  --shadow-liquid: inset 0 1px 1px rgba(255, 255, 255, 0.34), inset 0 -1px 2px rgba(255, 255, 255, 0.10), inset 0 0 10px rgba(255, 255, 255, 0.05), 0 4px 16px -6px rgba(0, 0, 0, 0.42);
+  --shadow-liquid-hover: inset 0 1px 1.5px rgba(255, 255, 255, 0.30), inset 0 0 14px rgba(255, 255, 255, 0.06), 0 8px 22px -8px rgba(0, 0, 0, 0.46);
+  --shadow-liquid-ok: inset 0 1px 1px rgba(255, 255, 255, 0.30), inset 0 -1px 2px rgba(48, 209, 88, 0.24), 0 4px 16px -6px rgba(0, 0, 0, 0.42);
+  --shadow-primary: inset 0 1px 1px rgba(255, 255, 255, 0.42), inset 0 -1px 2px rgba(0, 30, 90, 0.30), 0 6px 20px -6px rgba(10, 132, 255, 0.40);
+  --shadow-primary-hover: inset 0 1.5px 1.5px rgba(255, 255, 255, 0.30), 0 8px 24px -6px rgba(10, 132, 255, 0.40);
+  --shadow-tile: 0 8px 24px -10px rgba(0, 0, 0, 0.50);
+  --shadow-float: 0 2px 6px rgba(0, 0, 0, 0.42), 0 22px 40px -16px rgba(0, 0, 0, 0.86);
+  --shadow-overlay: 0 2px 10px rgba(0, 0, 0, 0.46), 0 32px 72px -18px rgba(0, 0, 0, 0.84);
+  --well-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.50), 0 1px 0 rgba(255, 255, 255, 0.05);
+  --backdrop-scrim: rgba(2, 3, 8, 0.58);
+
+  /* 6. Ink */
+  --fg: #f5f5f7;
+  --fg-muted: #b6bbca;
+  --fg-subtle: #979daf;
+
+  /* 7. Accent and controls */
+  --accent: #8ac9ff;
+  --accent-soft: rgba(10, 132, 255, 0.18);
+  --link: #8ac9ff;
+  --ring: #409cff;
+  --focus-halo: rgba(64, 156, 255, 0.28);
+  --selection: rgba(10, 132, 255, 0.46);
+  --control-border: rgba(235, 235, 245, 0.46);
+  --btn-bg: rgba(255, 255, 255, 0.085);
+  --btn-hover: rgba(255, 255, 255, 0.15);
+  --btn-ok-bg: rgba(48, 209, 88, 0.17);
+  --btn-ok-hover: rgba(48, 209, 88, 0.25);
+  --btn-ok-fg: #86efac;
+  --btn-warn-bg: rgba(255, 159, 10, 0.17);
+  --btn-warn-hover: rgba(255, 159, 10, 0.23);
+  --btn-danger-bg: rgba(255, 255, 255, 0.05);
+  --btn-danger-hover: rgba(255, 69, 58, 0.20);
+  --btn-danger-fg: #ffa39c;
+  --btn-primary-grad: linear-gradient(180deg, rgba(14, 116, 230, 0.92) 0%, rgba(8, 100, 208, 0.94) 100%);
+  --btn-primary-hover: linear-gradient(180deg, rgba(14, 108, 216, 0.96) 0%, rgba(8, 92, 194, 0.97) 100%);
+  --code-bg: rgba(2, 4, 10, 0.52);
+  --code-fg: #e4e8f3;
+
+  /* 8. Status */
+  --on-status: #05070f;
+  --s-ready: var(--sys-green);
+  --ok-bg: rgba(48, 209, 88, 0.17);
+  --ok-bd: rgba(48, 209, 88, 0.25);
+  --ok-fg: #6fe38f;
+  --warn-bg: rgba(255, 159, 10, 0.17);
+  --warn-bd: rgba(255, 159, 10, 0.26);
+  --warn-fg: #ffc266;
+  --hold-bg: rgba(191, 90, 242, 0.20);
+  --hold-bd: rgba(191, 90, 242, 0.32);
+  --hold-fg: #e0b3ff;
+  --s-chat: #a3a8b8;
+  --chat-bg: rgba(152, 152, 157, 0.20);
+  --chat-bd: rgba(235, 235, 245, 0.15);
+  --chat-fg: #d3d7e2;
+  --err-bg: rgba(255, 69, 58, 0.18);
+  --err-bd: rgba(255, 69, 58, 0.30);
+  --err-fg: #ffa39c;
+  --s-run: var(--sys-blue);
+  --run-bg: rgba(10, 132, 255, 0.21);
+  --run-bd: rgba(64, 156, 255, 0.30);
+  --run-fg: #93ccff;
+
+  /* 12. Select and dropdown family */
+  --select-hover: var(--sheen-overlay), rgba(235, 240, 255, 0.095);
+  --menu-solid: #1c2130;
+  --menu-rim: inset 1px 1px 0 rgba(255, 255, 255, 0.24), inset -1px -1px 0 rgba(255, 255, 255, 0.10), inset 0 0 18px rgba(255, 255, 255, 0.045), 0 0 0 1px var(--border-glass);
+  --option-hover: rgba(235, 235, 245, 0.09);
+  --option-selected: rgba(10, 132, 255, 0.24);
 }
+
+/* No backdrop-filter: nothing softens the content under a floating layer, so the glass gets denser */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  :root {
+    --glass-chrome: rgba(247, 249, 254, 0.94);
+    --glass-thick: rgba(255, 255, 255, 0.98);
+  }
+
+  :root[data-theme="dark"] {
+    --glass-chrome: rgba(12, 15, 26, 0.94);
+    --glass-thick: rgba(27, 31, 46, 0.98);
+  }
+}
+
+/* Reduced transparency: solid surfaces, no blur, no sheen, plain canvas */
+@media (prefers-reduced-transparency: reduce) {
+  :root,
+  :root[data-theme="dark"] {
+    --canvas-mesh: linear-gradient(var(--bg), var(--bg));
+    --canvas-glow: none;
+    --blur-ultra-thin: none;
+    --blur-thin: none;
+    --blur-regular: none;
+    --blur-thick: none;
+    --blur-chrome: none;
+    --sheen-tile: none;
+    --sheen-overlay: none;
+    --sheen-head: none;
+    --sheen-hover: none;
+    --rim-liquid: linear-gradient(var(--border-glass), var(--border-glass));
+    --rim-primary: linear-gradient(var(--border-glass), var(--border-glass));
+    --shadow-liquid: none;
+    --shadow-liquid-hover: none;
+    --shadow-liquid-ok: none;
+    --shadow-primary: none;
+    --shadow-primary-hover: none;
+  }
+
+  :root {
+    --glass-ultra-thin: #fafbfd;
+    --glass-thin: #f6f8fc;
+    --glass-regular: #ffffff;
+    --glass-thick: #ffffff;
+    --glass-menu: #ffffff;
+    --glass-chrome: #f0f3f9;
+    --glass-tile: #ffffff;
+    --glass-pill: #ffffff;
+    --well: #eceff5;
+    --well-field: #ffffff;
+    --well-strong: #d5dae4;
+    --muted: #e6e9f0;
+    --btn-bg: #ffffff;
+    --btn-hover: #eef2f9;
+    --btn-ok-bg: #dff5e5;
+    --btn-ok-hover: #cdeed6;
+    --btn-warn-bg: #ffefdb;
+    --btn-warn-hover: #ffe5c4;
+    --btn-danger-bg: #ffffff;
+    --btn-danger-hover: #ffe6e4;
+    --btn-primary-grad: linear-gradient(180deg, #0071e3 0%, #005fc4 100%);
+    --btn-primary-hover: linear-gradient(180deg, #0066cc 0%, #0055b0 100%);
+    --ok-bd: rgba(36, 138, 61, 0.46);
+    --warn-bd: rgba(178, 80, 0, 0.46);
+    --hold-bd: rgba(137, 68, 171, 0.44);
+    --chat-bd: rgba(60, 60, 67, 0.34);
+    --err-bd: rgba(215, 0, 21, 0.44);
+    --run-bd: rgba(0, 122, 255, 0.46);
+    --code-bg: #eceff5;
+    --border: #d4d8e1;
+    --border-strong: #b6bcc9;
+    --border-glass: #c3c9d5;
+    --backdrop-scrim: rgba(24, 30, 48, 0.55);
+  }
+
+  :root[data-theme="dark"] {
+    --glass-ultra-thin: #181c29;
+    --glass-thin: #10131e;
+    --glass-regular: #131723;
+    --glass-thick: #1c2130;
+    --glass-menu: #1c2130;
+    --glass-chrome: #0d101a;
+    --glass-tile: #1b2030;
+    --glass-pill: #2b3246;
+    --well: #0b0e17;
+    --well-field: #080b13;
+    --well-strong: #343b4f;
+    --muted: #222737;
+    --btn-bg: #232939;
+    --btn-hover: #2e3549;
+    --btn-ok-bg: #173425;
+    --btn-ok-hover: #1c4430;
+    --btn-warn-bg: #3a2c17;
+    --btn-warn-hover: #4a3719;
+    --btn-danger-bg: #232939;
+    --btn-danger-hover: #46242a;
+    --btn-primary-grad: linear-gradient(180deg, #1272e0 0%, #0a5fc4 100%);
+    --btn-primary-hover: linear-gradient(180deg, #0f69d0 0%, #0a57b4 100%);
+    --ok-bd: rgba(48, 209, 88, 0.48);
+    --warn-bd: rgba(255, 159, 10, 0.50);
+    --hold-bd: rgba(191, 90, 242, 0.54);
+    --chat-bd: rgba(235, 235, 245, 0.34);
+    --err-bd: rgba(255, 69, 58, 0.54);
+    --run-bd: rgba(64, 156, 255, 0.54);
+    --code-bg: #0a0d15;
+    --border: #2f3546;
+    --border-strong: #4a5267;
+    --border-glass: #3a4155;
+    --backdrop-scrim: rgba(2, 3, 8, 0.78);
+  }
+}
+
+/* Increased contrast: stronger edges, darker or lighter ink, denser glass */
+@media (prefers-contrast: more) {
+  :root,
+  :root[data-theme="dark"] {
+    --rim-liquid: linear-gradient(var(--border-glass), var(--border-glass));
+    --rim-primary: linear-gradient(var(--border-glass), var(--border-glass));
+  }
+
+  :root {
+    --glass-ultra-thin: rgba(255, 255, 255, 0.70);
+    --glass-thin: rgba(255, 255, 255, 0.90);
+    --glass-regular: rgba(255, 255, 255, 0.95);
+    --glass-thick: rgba(255, 255, 255, 0.99);
+    --glass-chrome: rgba(250, 251, 254, 0.94);
+    --glass-tile: rgba(255, 255, 255, 0.90);
+    --border: rgba(29, 29, 31, 0.50);
+    --border-strong: rgba(29, 29, 31, 0.78);
+    --border-glass: rgba(29, 29, 31, 0.66);
+    --control-border: rgba(29, 29, 31, 0.90);
+    --btn-bg: rgba(255, 255, 255, 0.90);
+    --btn-hover: #ffffff;
+    --btn-ok-fg: #0d4a1f;
+    --btn-danger-fg: #8c000e;
+    --active-border: #004a9c;
+    --ring: #0040a0;
+    --focus-halo: #0040a0;
+    --fg: #000000;
+    --fg-muted: #2b2d34;
+    --fg-subtle: #3a3d46;
+    --accent: #00438a;
+    --link: #00438a;
+    --ok-bd: #17612b;
+    --ok-fg: #0d4a1f;
+    --warn-bd: #8a3e00;
+    --warn-fg: #6b2f00;
+    --hold-bd: #713790;
+    --hold-fg: #57236f;
+    --chat-bd: #3f424b;
+    --chat-fg: #25272d;
+    --err-bd: #b00012;
+    --err-fg: #8c000e;
+    --run-bd: #0053ad;
+    --run-fg: #003f85;
+  }
+
+  :root[data-theme="dark"] {
+    --glass-ultra-thin: rgba(235, 240, 255, 0.05);
+    --glass-thin: rgba(8, 10, 18, 0.90);
+    --glass-regular: rgba(6, 8, 15, 0.95);
+    --glass-thick: rgba(14, 17, 28, 0.99);
+    --glass-chrome: rgba(4, 6, 12, 0.94);
+    --glass-tile: rgba(235, 240, 255, 0.08);
+    --border: rgba(245, 245, 247, 0.52);
+    --border-strong: rgba(245, 245, 247, 0.80);
+    --border-glass: rgba(245, 245, 247, 0.68);
+    --control-border: rgba(245, 245, 247, 0.92);
+    --btn-bg: rgba(255, 255, 255, 0.085);
+    --btn-hover: rgba(255, 255, 255, 0.15);
+    --btn-ok-fg: #a6f3ba;
+    --btn-danger-fg: #ffd0cc;
+    --active-border: #9fd0ff;
+    --ring: #9fd0ff;
+    --focus-halo: #9fd0ff;
+    --fg: #ffffff;
+    --fg-muted: #dfe2ea;
+    --fg-subtle: #c9cdd8;
+    --accent: #a8d5ff;
+    --link: #a8d5ff;
+    --ok-bd: #6fe38f;
+    --ok-fg: #a6f3ba;
+    --warn-bd: #ffc266;
+    --warn-fg: #ffdca6;
+    --hold-bd: #e0b3ff;
+    --hold-fg: #efd8ff;
+    --chat-bd: #d3d7e2;
+    --chat-fg: #f0f2f7;
+    --err-bd: #ffa39c;
+    --err-fg: #ffd0cc;
+    --run-bd: #93ccff;
+    --run-fg: #bfe0ff;
+  }
+}
+/* TOKENS END v2.1.0 */
