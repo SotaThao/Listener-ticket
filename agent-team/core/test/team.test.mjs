@@ -123,7 +123,7 @@ test('the program merges only with the permission of the Owner for this very tic
   const early = toApproval({ ...PLAN, tep: ['src/khac.tsx'] })
   assert.throws(() => team.event('owner', early, 'uy-quyen'), refused('not_approved'))
   const id = toMerge()
-  const merge = () => team.event('giao', id, 'da-merge', { commit: 'abc', boi: 'chuong-trinh' })
+  const merge = () => team.event('giao', id, 'bat-dau-merge', { head: 'abc' })
   assert.equal(team.mayMerge(id), false)
   assert.throws(merge, refused('not_authorized'))
   team.event('owner', id, 'uy-quyen')
@@ -133,8 +133,12 @@ test('the program merges only with the permission of the Owner for this very tic
   team.event('owner', id, 'uy-quyen')
   team.setStopped('owner', 'tat-ca', true)
   assert.equal(team.mayMerge(id), false)
+  assert.throws(merge, refused('stopped'))
   team.setStopped('owner', 'tat-ca', false)
-  assert.equal(merge().trang_thai, 'da-trien-khai')
+  assert.equal(merge().trang_thai, 'cho-merge')
+  // It is merged now. That is a fact, also when the Owner has just taken the permission back.
+  team.event('owner', id, 'thu-hoi')
+  assert.equal(team.event('giao', id, 'da-merge', { commit: 'abc', boi: 'chuong-trinh' }).trang_thai, 'da-trien-khai')
   // A new proposal takes the old approval and permission with it.
   team.event('owner', early, 'duyet')
   team.event('owner', early, 'uy-quyen')
@@ -332,9 +336,9 @@ test('many processes at once: no ticket is given twice', async t => {
 
 test('every state can be reached and can be left', () => {
   const ticket = { nguon: 'telegram:1', duyet: 1, uy_quyen: 1, vong_sua: 0, chuyen: 0, pr: null }
-  const data = { duyet: 1, main: 'x', cau_hoi: 'x', ly_do: 'x', noi_dung: 'x', cach_tai_hien: 'x', bang_chung: 'x', ban_sua: 'x', may: 'x', model: 'x', pr: 1, commit: 'x', boi: 'owner', den: 'san-sang', ...CLEAR, ...PLAN }
+  const data = { duyet: 1, main: 'x', cau_hoi: 'x', ly_do: 'x', noi_dung: 'x', cach_tai_hien: 'x', bang_chung: 'x', ban_sua: 'x', may: 'x', model: 'x', pr: 1, commit: 'x', head: 'x', boi: 'owner', den: 'san-sang', ...CLEAR, ...PLAN }
   const events = ['hoi-khach', 'hoi-owner', 'ro-loi', 'ro-viec', 'khach-tra-loi', 'tai-hien-duoc', 'khong-tai-hien', 'de-xuat', 'duyet', 'tra-lai', 'giao-may', 'bat-dau', 'tra-ban-sua', 'mat-may',
-    'nghiem-thu-dat', 'khong-dat', 'da-tao-pr', 'ci-loi', 'da-merge', 'kiem-dat', 'kiem-khong-dat', 'tra-loi', 'dung']
+    'nghiem-thu-dat', 'khong-dat', 'da-tao-pr', 'ci-loi', 'bat-dau-merge', 'da-merge', 'merge-loi', 'kiem-dat', 'kiem-khong-dat', 'tra-loi', 'dung']
   const reached = new Set(['dang-lam-ro']), left = new Set()
   for (const state of reached) for (const by of Object.keys(ROLES)) for (const event of events) {
     try { const { trang_thai } = next({ ...ticket, trang_thai: state }, by, event, data).change; if (trang_thai) { reached.add(trang_thai); left.add(state) } } catch (error) { if (!error.code) throw error }
@@ -350,4 +354,72 @@ test('status shows the queues and one ticket', async t => {
   assert.match((await status(file)).out, /BA: 1 chờ, 0 đang làm/)
   assert.match((await status(file, String(id))).out, /Listener: tao {2}mới → dang-lam-ro/)
   assert.deepEqual([(await status(file, '99')).code, (await status(join(file, 'x'))).code], [1, 1])
+})
+
+test('a merge that went wrong: the Owner decides, and the next fix gets a PR of its own', t => {
+  const { team, toMerge } = given(t), id = toMerge()
+  assert.equal(team.event('giao', id, 'merge-loi', { commit: 'abc', ly_do: 'Chưa lên trang thật' }).trang_thai, 'cho-owner')
+  const back = team.event('owner', id, 'tra-loi', { den: 'san-sang' })
+  assert.deepEqual([back.pr, back.commit_merge, back.uy_quyen], [null, null, 0])
+})
+
+const channel = (team, ma, more) => team.setChannel('owner', { ma, du_an: 'demo', ...more })
+const message = (kenh, ma, more) => ({ kenh, ma, nguoi: '7', noi_dung: 'Ảnh méo', ...more })
+
+test('only assigned channels and people who may ask are kept, each message once, with the place to go on from', t => {
+  const { team } = given(t)
+  assert.throws(() => team.setChannel('listener', { ma: 'tg:1', du_an: 'demo' }), refused('role'))
+  assert.throws(() => channel(team, 'khong-co-id'), refused('data'))
+  channel(team, 'tg:1'); channel(team, 'tg:2', { nguoi_gui: ['7'] }); channel(team, 'tg:3', { bat: false })
+  const sent = [message('tg:1', '1'), message('tg:2', '1'), message('tg:2', '2', { nguoi: '8' }), message('tg:3', '1'), message('tg:4', '1'), message('khac:1', '1')]
+  assert.equal(team.received('tg', sent, '10'), 2)
+  assert.equal(team.received('tg', sent, '11'), 0)
+  assert.equal(team.cursor('tg'), '11')
+  assert.deepEqual(team.channels().map(({ ma, tin_cho }) => [ma, tin_cho]), [['tg:1', 1], ['tg:2', 1], ['tg:3', 0]])
+  assert.throws(() => channel(team, 'tg:1', { du_an: 'khac' }), refused('busy'))
+})
+
+test('a connection that fails is reported once until it has worked again', t => {
+  const { team } = given(t)
+  const told = () => { const m = team.takeMessage('dieu-phoi', 'dp'); if (m) team.messageSent('dp', m.id, 'x'); return m?.noi_dung }
+  team.connectionFailed('tg', '401'); team.connectionFailed('tg', '401')
+  assert.deepEqual([told(), told()], ['tg: 401', undefined])
+  team.received('tg', [], '1')
+  team.connectionFailed('tg', '500')
+  assert.equal(told(), 'tg: 500')
+})
+
+test('a channel that is off keeps its messages back and nobody else waits for it', t => {
+  const { team, add } = given(t)
+  channel(team, 'tg:1', { bat: false }); channel(team, 'tg:2')
+  for (const nguon of ['tg:1/5', 'tg:2/5']) {
+    const { id } = add({ nguon })
+    const ba = team.claim('ba', 'ba-' + id)
+    team.event('ba', id, 'hoi-khach', { cau_hoi: nguon }, ba.key)
+  }
+  const first = team.takeMessage('listener', 'l')
+  assert.equal(first.noi_dung, 'tg:2/5')
+  team.messageNotSent('l', first.id)
+  assert.equal(team.takeMessage('listener', 'l').id, first.id, 'it was not sent, so it may be sent again')
+  team.messageSent('l', first.id, 'tg:2/77')
+  assert.equal(team.ticketAt('tg:2', '77').nguon, 'tg:2/5', 'an answer to our question finds its ticket')
+  assert.equal(team.takeMessage('listener', 'l'), null)
+  channel(team, 'tg:1', { bat: true })
+  const second = team.takeMessage('listener', 'l')
+  team.messageNotSent('l', second.id, true)
+  const own = []
+  for (let m; (m = team.takeMessage('dieu-phoi', 'dp')); team.messageSent('dp', m.id, 'x')) own.push([m.loai, m.noi_dung])
+  assert.deepEqual(own.at(-1), ['chuyen-khach', 'tg:1/5'])
+})
+
+test('a machine is lost after 60 silent seconds, and gets work again when it has stayed for ten minutes', t => {
+  const { team } = given(t), at = now => { const { noi, on_dinh } = team.machines(now)[0]; return [noi, on_dinh] }
+  const start = 1e12
+  team.beat('A', start)
+  assert.deepEqual([at(start + 60000), at(start + 60001)], [[true, true], [false, false]])
+  for (let now = start + 100000; now <= start + 700000; now += 50000) team.beat('A', now)
+  assert.deepEqual([at(start + 690000), at(start + 700000)], [[true, false], [true, true]])
+  team.restMachine('owner', 'A', true)
+  assert.equal(team.machines(start)[0].nghi, true)
+  assert.throws(() => team.restMachine('ba', 'A', true), refused('role'))
 })

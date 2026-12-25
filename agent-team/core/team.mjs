@@ -27,15 +27,23 @@ CREATE INDEX su_kien_ticket ON su_kien (ticket, id);
 CREATE TRIGGER su_kien_giu BEFORE UPDATE ON su_kien BEGIN SELECT RAISE(ABORT, 'su_kien chi ghi them'); END;
 CREATE TRIGGER su_kien_con BEFORE DELETE ON su_kien BEGIN SELECT RAISE(ABORT, 'su_kien chi ghi them'); END;
 CREATE TABLE tin (
-  id INTEGER PRIMARY KEY AUTOINCREMENT, ticket INTEGER NOT NULL REFERENCES ticket, den TEXT NOT NULL, loai TEXT NOT NULL,
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ticket INTEGER REFERENCES ticket, den TEXT NOT NULL, loai TEXT NOT NULL,
   noi_dung TEXT NOT NULL, trang_thai TEXT NOT NULL DEFAULT 'cho', nguoi_giu TEXT, bien_nhan TEXT
 ) STRICT;
-CREATE TABLE tam_dung (bot TEXT PRIMARY KEY) STRICT;
+CREATE TABLE tam_dung (bot TEXT PRIMARY KEY, luc TEXT NOT NULL) STRICT;
+CREATE TABLE ket_noi (ten TEXT PRIMARY KEY, con_tro TEXT, loi TEXT) STRICT;
+CREATE TABLE kenh (ma TEXT PRIMARY KEY, du_an TEXT NOT NULL, chi_doc INTEGER NOT NULL, bat INTEGER NOT NULL, nguoi_gui TEXT) STRICT;
+CREATE TABLE tin_den (
+  thu_tu INTEGER PRIMARY KEY AUTOINCREMENT, kenh TEXT NOT NULL REFERENCES kenh, ma TEXT NOT NULL, nguoi TEXT NOT NULL, noi_dung TEXT NOT NULL,
+  tra_loi TEXT, anh TEXT NOT NULL, trang_thai TEXT NOT NULL DEFAULT 'moi', nhom TEXT, tieu_de TEXT, ticket INTEGER REFERENCES ticket, UNIQUE (kenh, ma)
+) STRICT;
+CREATE TABLE may (ten TEXT PRIMARY KEY, luc INTEGER NOT NULL, tu INTEGER NOT NULL, nghi INTEGER NOT NULL DEFAULT 0) STRICT;
 PRAGMA user_version = 1;`
 
 const JSON_FIELDS = ['tieu_chi', 'de_xuat']
 const SENDER = { khach: 'listener', owner: 'dieu-phoi' }
 export const EVERYTHING = 'tat-ca'
+const LOST = 60000, STEADY = 600000 // MM-19: silent for this long is disconnected; EC-21: back for this long before it gets work again
 const sha256 = data => createHash('sha256').update(data).digest('hex')
 const said = value => typeof value === 'string' && value.trim() !== ''
 
@@ -80,6 +88,7 @@ export function openTeam(path) {
   const log = (ticket, vai, event, from, to, data) => Number(run('INSERT INTO su_kien (ticket, luc, vai, su_kien, tu, den, luot, du_lieu) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
     ticket.id, new Date().toISOString(), vai, event, from, to, ticket.luot, JSON.stringify(data ?? {})).lastInsertRowid)
   const tell = (id, den, loai, noi_dung = '') => run('INSERT INTO tin (ticket, den, loai, noi_dung) VALUES (?, ?, ?, ?)', id, den, loai, noi_dung)
+  const channelOf = ticket => ticket.nguon.slice(0, Math.max(0, ticket.nguon.lastIndexOf('/')))
   const stopped = bot => Boolean(one('SELECT 1 FROM tam_dung WHERE bot IN (?, ?)', bot, EVERYTHING))
   const worker = name => { if (!said(name)) throw new Refused('worker', 'Thiếu tên của tiến trình nhận việc.') }
 
@@ -169,7 +178,8 @@ export function openTeam(path) {
     /** Something the Owner should hear that changes nothing on the ticket. Said once until it has been sent. */
     notice(id, loai, noi_dung) {
       together(() => {
-        if (!one("SELECT 1 FROM tin WHERE ticket = ? AND den = 'owner' AND loai = ? AND noi_dung = ? AND trang_thai <> 'da-gui'", row(id).id, loai, noi_dung)) tell(id, 'owner', loai, noi_dung)
+        if (id !== null) row(id)
+        if (!one("SELECT 1 FROM tin WHERE ticket IS ? AND den = 'owner' AND loai = ? AND noi_dung = ? AND trang_thai <> 'da-gui'", id, loai, noi_dung)) tell(id, 'owner', loai, noi_dung)
       })
     },
 
@@ -204,6 +214,7 @@ export function openTeam(path) {
           holding({ id, key })
           if (BEFORE_APPROVAL.includes(ticket.trang_thai) && ticket.bo_sung > ticket.da_doc) throw new Refused('changed', 'Khách vừa bổ sung thông tin. Đọc lại ticket rồi mới chuyển tiếp.') // EC-69
         }
+        if (event === 'bat-dau-merge' && stopped(by)) throw new Refused('stopped', 'Owner đã tạm dừng. Không merge.')
         if (event === 'giao-may') {
           const other = blockedBy(ticket)
           if (other) throw new Refused('files', `Tệp ${other.tep} đang được sửa ở ticket #${other.so}.`)
@@ -234,12 +245,18 @@ export function openTeam(path) {
           tell(lost.ticket, 'owner', 'khong-ro-da-gui', `Tin ${lost.id}: ${lost.noi_dung}`)
         }
         if (den === 'khach' && stopped(by)) return null // the Owner still hears everything
-        const found = one("SELECT * FROM tin WHERE den = ? AND (trang_thai = 'cho' OR trang_thai = 'dang-gui' AND nguoi_giu = ?) ORDER BY id LIMIT 1", den, name)
+        // A channel that is switched off keeps its messages, and the other channels do not wait for it (MM-101).
+        const found = all("SELECT * FROM tin WHERE den = ? AND (trang_thai = 'cho' OR trang_thai = 'dang-gui' AND nguoi_giu = ?) ORDER BY id", den, name)
+          .find(message => den === 'owner' || one('SELECT bat FROM kenh WHERE ma = ?', channelOf(row(message.ticket)))?.bat !== 0)
         if (!found) return null
         run("UPDATE tin SET trang_thai = 'dang-gui', nguoi_giu = ? WHERE id = ?", name, found.id)
-        const ticket = row(found.ticket)
-        return { id: found.id, loai: found.loai, noi_dung: found.noi_dung, ticket: { id: ticket.id, du_an: ticket.du_an, so: ticket.so, tieu_de: ticket.tieu_de, nguon: ticket.nguon } }
+        const ticket = found.ticket && row(found.ticket)
+        return { id: found.id, loai: found.loai, noi_dung: found.noi_dung, ticket: ticket && { id: ticket.id, du_an: ticket.du_an, so: ticket.so, tieu_de: ticket.tieu_de, nguon: ticket.nguon } }
       })
+    },
+    /** It was not sent, for sure. It waits for the next try, or goes to the Owner who can pass it on (MM-100). */
+    messageNotSent(name, id, toOwner = false) {
+      if (!run(`UPDATE tin SET trang_thai = 'cho', nguoi_giu = NULL${toOwner ? ", den = 'owner', loai = 'chuyen-khach'" : ''} WHERE id = ? AND nguoi_giu = ? AND trang_thai = 'dang-gui'`, id, name).changes) throw new Refused('stale', 'Tin này không còn do tiến trình này gửi.')
     },
     messageSent(name, id, bien_nhan) {
       if (!said(bien_nhan)) throw new Refused('data', 'Thiếu biên nhận của tin đã gửi.')
@@ -255,8 +272,77 @@ export function openTeam(path) {
     setStopped(by, bot, on) {
       if (by !== 'owner') throw new Refused('role', 'Chỉ Owner được tạm dừng hoặc cho chạy lại.')
       if (bot !== EVERYTHING && (!Object.hasOwn(ROLES, bot) || bot === 'owner')) throw new Refused('data', 'Không có bot này.')
-      run(on ? 'INSERT OR IGNORE INTO tam_dung (bot) VALUES (?)' : 'DELETE FROM tam_dung WHERE bot = ?', bot)
+      if (on) run('INSERT OR IGNORE INTO tam_dung (bot, luc) VALUES (?, ?)', bot, new Date().toISOString())
+      else run('DELETE FROM tam_dung WHERE bot = ?', bot)
     },
+    stopped,
+    stops: () => all('SELECT bot, luc FROM tam_dung ORDER BY luc'),
+
+    /** A channel the Owner assigned to a project. `ma` is the connection and the place in it, "ten:id". `nguoi_gui`: who may ask, null for all. */
+    setChannel(by, { ma, du_an, chi_doc = false, bat = true, nguoi_gui = null }) {
+      if (by !== 'owner') throw new Refused('role', 'Chỉ Owner được gán kênh.') // MM-99
+      if (!/^[a-z0-9-]+:[^/\s]+$/.test(ma || '') || !said(du_an) || !(nguoi_gui === null || Array.isArray(nguoi_gui) && nguoi_gui.every(said))) throw new Refused('data', 'Kênh cần mã dạng "ket-noi:id", dự án, và danh sách người gửi hợp lệ.')
+      together(() => {
+        const known = one('SELECT du_an FROM kenh WHERE ma = ?', ma)
+        if (known && known.du_an !== du_an && one("SELECT 1 FROM tin_den WHERE kenh = ? AND trang_thai IN ('moi', 'tao')", ma)) throw new Refused('busy', 'Kênh còn tin chưa xử lý xong nên chưa đổi dự án được.')
+        run('INSERT INTO kenh (ma, du_an, chi_doc, bat, nguoi_gui) VALUES (?, ?, ?, ?, ?) ON CONFLICT (ma) DO UPDATE SET du_an = excluded.du_an, chi_doc = excluded.chi_doc, bat = excluded.bat, nguoi_gui = excluded.nguoi_gui',
+          ma, du_an, Number(Boolean(chi_doc)), Number(Boolean(bat)), nguoi_gui && JSON.stringify(nguoi_gui))
+      })
+    },
+    channels: () => all(`SELECT kenh.*, ket_noi.loi, (SELECT count(*) FROM tin_den WHERE kenh = kenh.ma AND tin_den.trang_thai IN ('moi', 'tao')) tin_cho
+      FROM kenh LEFT JOIN ket_noi ON ket_noi.ten = substr(kenh.ma, 1, instr(kenh.ma, ':') - 1) ORDER BY kenh.ma`).map(({ nguoi_gui, chi_doc, bat, ...channel }) => ({ ...channel, chi_doc: chi_doc === 1, bat: bat === 1, nguoi_gui: JSON.parse(nguoi_gui) })),
+
+    cursor: connection => one('SELECT con_tro FROM ket_noi WHERE ten = ?', connection)?.con_tro ?? null,
+    /** What a connection brought. Kept together with the place to go on from, so nothing is lost or taken twice.
+     *  Only from channels that are assigned and on, and from people who may ask (EC-62). */
+    received(connection, messages, con_tro) {
+      return together(() => {
+        let kept = 0
+        for (const { kenh, ma, nguoi, noi_dung, tra_loi = null, anh = [] } of messages) {
+          const channel = one('SELECT * FROM kenh WHERE ma = ? AND bat = 1', kenh)
+          if (!kenh.startsWith(connection + ':') || !channel || (channel.nguoi_gui && !JSON.parse(channel.nguoi_gui).includes(nguoi))) continue
+          kept += Number(run('INSERT OR IGNORE INTO tin_den (kenh, ma, nguoi, noi_dung, tra_loi, anh) VALUES (?, ?, ?, ?, ?, ?)', kenh, ma, nguoi, noi_dung, tra_loi, JSON.stringify(anh)).changes)
+        }
+        run('INSERT INTO ket_noi (ten, con_tro) VALUES (?, ?) ON CONFLICT (ten) DO UPDATE SET con_tro = excluded.con_tro, loi = NULL', connection, con_tro)
+        return kept
+      })
+    },
+    /** A connection does not work. The Owner hears it once, until it has worked again (MM-101). */
+    connectionFailed(connection, loi) {
+      together(() => {
+        if (one('SELECT loi FROM ket_noi WHERE ten = ?', connection)?.loi) return
+        run('INSERT INTO ket_noi (ten, loi) VALUES (?, ?) ON CONFLICT (ten) DO UPDATE SET loi = excluded.loi', connection, loi)
+        tell(null, 'owner', 'kenh-loi', `${connection}: ${loi}`)
+      })
+    },
+    connectionWorks: connection => run('UPDATE ket_noi SET loi = NULL WHERE ten = ? AND loi IS NOT NULL', connection),
+    /** Messages of a channel: 'moi' is not sorted yet, 'tao' becomes a ticket together with the others of its group. */
+    incoming: (kenh, state) => all('SELECT * FROM tin_den WHERE kenh = ? AND trang_thai = ? ORDER BY thu_tu', kenh, state).map(({ anh, ...message }) => ({ ...message, anh: JSON.parse(anh) })),
+    messagesOf: ticket => all('SELECT * FROM tin_den WHERE ticket = ? ORDER BY thu_tu', ticket).map(({ anh, ...message }) => ({ ...message, anh: JSON.parse(anh) })),
+    sort(kenh, ma, trang_thai, { nhom = null, tieu_de = null, ticket = null } = {}) {
+      if (!['tao', 'xong', 'bo-qua', 'hoi-owner'].includes(trang_thai)) throw new Refused('data', 'Trạng thái tin không hợp lệ.')
+      run('UPDATE tin_den SET trang_thai = ?, nhom = ?, tieu_de = ?, ticket = ? WHERE kenh = ? AND ma = ?', trang_thai, nhom, tieu_de, ticket, kenh, ma)
+    },
+    /** The ticket a message belongs to: one the customer sent, or one we sent. */
+    ticketAt(kenh, ma) {
+      const found = one('SELECT ticket FROM tin_den WHERE kenh = ? AND ma = ? AND ticket IS NOT NULL', kenh, ma) || one("SELECT ticket FROM tin WHERE den = 'khach' AND bien_nhan = ?", `${kenh}/${ma}`)
+      return found ? shown(row(found.ticket)) : null
+    },
+
+    /** A machine says that it is there. */
+    beat(ten, now = Date.now()) {
+      worker(ten)
+      run('INSERT INTO may (ten, luc, tu) VALUES (?, ?, 0) ON CONFLICT (ten) DO UPDATE SET tu = CASE WHEN excluded.luc - luc > ? THEN excluded.luc ELSE tu END, luc = excluded.luc', ten, now, LOST)
+    },
+    machines: (now = Date.now()) => all('SELECT * FROM may ORDER BY tu, ten').map(({ ten, luc, tu, nghi }) => ({ ten, luc, nghi: nghi === 1, noi: now - luc <= LOST, on_dinh: now - luc <= LOST && now - tu >= STEADY,
+      dang_lam: one("SELECT so FROM ticket WHERE may = ? AND trang_thai = 'dang-lam'", ten)?.so ?? null })),
+    /** Maintenance: it finishes what it has and gets nothing new. */
+    restMachine(by, ten, on) {
+      if (by !== 'owner') throw new Refused('role', 'Chỉ Owner được cho máy nghỉ.')
+      if (!run('UPDATE may SET nghi = ? WHERE ten = ?', Number(Boolean(on)), ten).changes) throw new Refused('data', 'Không có máy này.')
+    },
+    /** Messages the Owner has to look up on the channel, see settleMessage. */
+    unclear: () => all("SELECT id, ticket, noi_dung FROM tin WHERE trang_thai = 'khong-ro' ORDER BY id"),
 
     get: id => shown(row(id)),
     history: id => all('SELECT * FROM su_kien WHERE ticket = ? ORDER BY id', id).map(({ du_lieu, ...event }) => ({ ...event, du_lieu: JSON.parse(du_lieu) })),

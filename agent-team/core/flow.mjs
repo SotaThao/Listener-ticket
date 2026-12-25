@@ -44,6 +44,8 @@ const clear = trang_thai => ({ by: 'ba', need: { tieu_chi: texts, uu_tien: oneOf
   go: (t, d) => ({ trang_thai, tieu_chi: d.tieu_chi, do_kho: d.do_kho, ...(t.uu_tien_owner ? {} : { uu_tien: d.uu_tien }) }) })
 /** One repair for each ticket, shared by the acceptance and CI (MM-105). */
 const repair = by => ({ by, need: { ly_do: text }, go: t => t.vong_sua < REPAIRS ? { trang_thai: 'dang-lam', vong_sua: t.vong_sua + 1 } : { trang_thai: 'cho-owner' } })
+/** Merged, but not the way it should be: the deployment failed, or a newer fix was still on its way. */
+const badMerge = { by: 'giao', need: { commit: text, ly_do: text }, go: (t, d) => ({ trang_thai: 'cho-owner', commit_merge: d.commit }) }
 const BACK = ['dang-lam-ro', 'dang-tai-hien', 'dang-de-xuat', 'san-sang']
 const back = { by: 'owner', need: { den: oneOf(...BACK) }, go(t, d) {
   if (d.den !== 'san-sang') return { trang_thai: d.den }
@@ -57,7 +59,8 @@ const EVENTS = {
     if (t.nguon === 'owner') throw new Refused('no_customer', 'Ticket do Owner giao, không có khách để hỏi. Dùng hoi-owner.')
     return { trang_thai: 'cho-khach' }
   } }, 'hoi-owner': ask('ba'), 'ro-loi': clear('dang-tai-hien'), 'ro-viec': clear('dang-de-xuat') },
-  'cho-khach': { 'khach-tra-loi': { by: 'listener', need: { noi_dung: text }, go: to('dang-lam-ro') } },
+  // The Owner may answer for a customer who cannot be reached on the channel.
+  'cho-khach': { 'khach-tra-loi': { by: 'listener', need: { noi_dung: text }, go: to('dang-lam-ro') }, 'tra-loi': back },
   'dang-tai-hien': {
     'tai-hien-duoc': { by: 'qa', need: { cach_tai_hien: text }, go: to('dang-de-xuat') },
     'khong-tai-hien': { by: 'qa', need: { ly_do: text }, go: to('dang-lam-ro') },
@@ -87,11 +90,16 @@ const EVENTS = {
   'dang-giao': { 'da-tao-pr': { by: 'giao', need: { pr: number }, go(t, d) {
     if (t.pr && t.pr !== d.pr) throw new Refused('second_pr', `Ticket đã có PR #${t.pr}. Sửa tiếp trên PR đó.`) // MM-15
     return { trang_thai: 'cho-merge', pr: d.pr }
-  } }, 'khong-dat': repair('giao'), 'hoi-owner': ask('giao') },
-  'cho-merge': { 'ci-loi': repair('giao'), 'da-merge': { by: 'giao', need: { commit: text, boi: oneOf('owner', 'chuong-trinh') }, go(t, d) {
-    if (d.boi === 'chuong-trinh' && !t.uy_quyen) throw new Refused('not_authorized', 'Ticket chưa được Owner ủy quyền merge.')
-    return { trang_thai: 'da-trien-khai', commit_merge: d.commit }
-  } } },
+  } }, 'khong-dat': repair('giao'), 'hoi-owner': ask('giao'), 'merge-loi': badMerge },
+  'cho-merge': { 'ci-loi': repair('giao'), 'hoi-owner': ask('giao'),
+    // Said right before the merge. It is refused in the same moment the Owner has taken the permission back.
+    'bat-dau-merge': { by: 'giao', need: { head: text }, go(t) {
+      if (!t.uy_quyen) throw new Refused('not_authorized', 'Ticket chưa được Owner ủy quyền merge.')
+      return {}
+    } },
+    // Merged and live. This has happened on GitHub, whoever did it, so nothing here may refuse it.
+    'da-merge': { by: 'giao', need: { commit: text, boi: oneOf('owner', 'chuong-trinh') }, go: (t, d) => ({ trang_thai: 'da-trien-khai', commit_merge: d.commit }) },
+    'merge-loi': badMerge },
   'da-trien-khai': { 'kiem-dat': { by: 'qa', need: { bang_chung: text }, go: to('hoan-thanh') }, 'kiem-khong-dat': { by: 'qa', need: { ly_do: text }, go: to('cho-owner') } },
   'cho-owner': { 'tra-loi': back },
   'hoan-thanh': {},

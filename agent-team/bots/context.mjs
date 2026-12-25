@@ -1,7 +1,7 @@
 // What the bots of one project share. Everything that runs an Agent, prepares the source or judges a fix comes from
 // listener/gd2-native, read only: this system adds the roles, the queue and the journal around it.
 import { createHash, randomBytes } from 'node:crypto'
-import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { splitModel } from '../../listener/gd2-native/codex-agent.mjs'
@@ -13,19 +13,20 @@ import { uploadEvidenceImages } from '../../listener/gd2-native/publish.mjs'
 import { stageModels } from '../../listener/gd2-native/stage-settings.mjs'
 import { holdsSecret, runAgent } from '../../listener/gd2-native/vendor-agent.mjs'
 import { Refused } from '../step-journal/note.mjs'
+import { askGitHub } from './github.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const GUIDES = join(HERE, '..', '..', 'listener', 'gd2-native')
 export const FOREVER = 2 ** 31 - 1 // the longest a timer of Node can wait: work has no time limit (MM-26)
 
 /** `home` belongs to this system alone. The settings of the Owner (models) are read where Admin keeps them. */
-export function context({ home, team, project = 'microbig', models, routes, sandbox = '', deps = {} }) {
+export function context({ home, team, project = 'microbig', models, routes, sandbox = '', quota = {}, deps = {} }) {
   const cfg = { jobs: join(home, 'jobs'), progressDir: join(home, 'progress', 'dev'), usage: join(home, 'usage.jsonl'), data: join(home, 'data'), tickets: join(home, 'tickets'), routes, sandbox }
   for (const dir of [cfg.jobs, cfg.data, cfg.tickets, join(home, 'fixes'), join(home, 'evidence')]) mkdirSync(dir, { recursive: true, mode: 0o700 })
   return {
-    home, team, project, models, cfg, repo: REPO, journal: join(home, 'journal'), mirror: join(cfg.data, 'main.git'), sources: join(cfg.data, 'source'),
+    home, team, project, models, quota, cfg, repo: REPO, journal: join(home, 'journal'), mirror: join(cfg.data, 'main.git'), sources: join(cfg.data, 'source'),
     deps: {
-      agent: runAgent, sync: syncMirror, token: () => projectToken(routes), refresh: refreshSource, upload: uploadEvidenceImages,
+      agent: runAgent, sync: syncMirror, token: () => projectToken(routes), refresh: refreshSource, upload: uploadEvidenceImages, github: askGitHub,
       run: (work, cwd, command, extra) => sandboxed(sandbox, work, cwd, command, extra),
       install: (work, folder, must) => must(folder, ['npm', 'ci', '--no-audit', '--no-fund'], 15), ...deps,
     },
@@ -81,6 +82,12 @@ export async function ticketFolder(ctx, ticket) {
   put('request.md', [`# ${ticket.tieu_de}`, ...(ticket.tieu_chi ? ['## Tiêu chí nghiệm thu', ticket.tieu_chi.map(line => '- ' + line).join('\n')] : []),
     ...of('khong-tai-hien').slice(-1).map(event => '## Lần tái hiện trước không thành\n' + event.du_lieu.ly_do)].join('\n\n'))
   put('owner.md', of('tra-loi', 'tra-lai', 'duyet').map(event => event.du_lieu.noi_dung || event.du_lieu.ly_do).filter(Boolean).map((text, i) => `### Lần ${i + 1}\n${text}`).join('\n\n'))
+  // The pictures of the customer, where the guides look for them.
+  const pictures = join(given, 'telegram')
+  rmSync(pictures, { recursive: true, force: true })
+  for (const { anh } of ctx.team.messagesOf(ticket.id)) for (const file of anh) {
+    if (existsSync(join(ctx.home, 'anh', file))) { mkdirSync(pictures, { recursive: true }); copyFileSync(join(ctx.home, 'anh', file), join(pictures, file)) }
+  }
   writeFileSync(join(dir, 'TASK.md'), `# ${ctx.repo}#${ticket.so}: ${ticket.tieu_de}\n`)
   return dir
 }

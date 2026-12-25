@@ -25,10 +25,11 @@ export async function setup(t, agents = {}, more = {}) {
     repair: ({ ticketDir: d }) => place(d, { 'repo/src/a.tsx': 'const a = 11;\nconst b = 2;\n', 'journal/buoc-02.md': note('Sửa lại'), 'RESULT.json': json(DONE) }),
     accept: ({ ticketDir: d }) => place(d, { 'evidence/check.png': png(3), 'NGHIEM-THU.json': json({ status: 'pass', note: 'Đúng', criteria: [{ ok: true, seen: 'Ảnh đúng tỷ lệ' }] }) }),
     live: ({ ticketDir: d }) => place(d, { 'evidence/live.png': png(4), 'RESULT.json': json({ status: 'fixed', note: 'Đã hết lỗi' }) }),
+    ba: ({ ticketDir: d }) => place(d, { 'LAM-RO.json': json({ status: 'bug', summary: 'Ảnh méo', criteria: CLEAR.tieu_chi, priority: 2, difficulty: 'vua', questions: [] }) }),
     ...agents,
   }
   const kind = prompt => prompt.includes('QA, bước tái hiện') ? 'reproduce' : prompt.includes('DEV, bước đề xuất') ? 'propose' : prompt.includes('Hướng dẫn nghiệm thu bản sửa') ? 'accept'
-    : prompt.includes('Hãy kiểm tra website thật') ? 'live' : prompt.includes('Hãy sửa theo CI') ? 'repair' : prompt.includes('vai BA') ? 'ba' : 'fix'
+    : prompt.includes('Hãy kiểm tra website thật') ? 'live' : prompt.includes('Hãy sửa theo CI') ? 'repair' : prompt.includes('Hướng dẫn làm rõ ticket') ? 'ba' : prompt.includes('Hướng dẫn phân loại tin') ? 'sort' : 'fix'
   const deps = fakes(f, { agent: async options => {
     const name = kind(options.prompt)
     calls.push({ name, ...options })
@@ -58,6 +59,19 @@ export async function setup(t, agents = {}, more = {}) {
       return id
     },
     dev: () => team.claim('dev', 'dev-A', { may: 'A' }),
+    /** Up to the point where the program delivers. */
+    async toDeliver() {
+      const { fix } = await import('../dev.mjs'), { accept } = await import('../qa.mjs'), id = s.toFix()
+      await fix(ctx, s.dev())
+      await accept(ctx, team.claim('qa', 'qa'))
+      return id
+    },
+    /** What the Owner has been told, in order. */
+    told() {
+      const list = []
+      for (let m; (m = team.takeMessage('dieu-phoi', 'dp')); team.messageSent('dp', m.id, 'x')) list.push([m.loai, m.noi_dung])
+      return list
+    },
   }
   return s
 }

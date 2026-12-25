@@ -23,10 +23,11 @@ export async function reproduce(ctx, claim) {
 
 /** A private copy of the source with the fix in it, made by GĐ3 as for a repair. `agent` works in it; with `check` the
  *  checks of the project run as well. Returns what processJob found, only when the copy still holds exactly the fix. */
-export async function inCopy(ctx, ticket, fix, bot, { agent, check }) {
+export async function inCopy(ctx, ticket, fix, bot, { agent, check, signal }) {
   const { ke_hoach: plan, tep: scope } = ticket.de_xuat
   const job = { schema: 1, id: newId(ticket, 'repair'), number: ticket.so, kind: 'repair', main: fix.main, title: ticket.tieu_de, scope, plan: { ...plan, tieu_chi: ticket.tieu_chi },
     files: fix.files, ci: {}, model: 'checks', effort: '' }
+  signal?.addEventListener('abort', () => writeFileSync(join(ctx.cfg.jobs, job.id + '.cancel'), ''), { once: true })
   const isCheck = command => CHECKS.some(([, known]) => known.join() === command.join())
   const out = await processJob(job, { ...ctx.cfg, progressDir: join(ctx.home, 'progress', bot), usage: null }, { ...ctx.deps,
     agent: async options => {
@@ -43,7 +44,7 @@ export async function inCopy(ctx, ticket, fix, bot, { agent, check }) {
 export async function accept(ctx, claim) {
   const { ticket } = claim, fix = loadFix(ctx, ticket), { model, effort } = modelFor(ctx, 'analysis'), began = Date.now()
   let verdict, trouble, usage
-  const out = await whileHeld(ctx, claim, signal => inCopy(ctx, ticket, fix, 'qa', { agent: async options => {
+  const out = await whileHeld(ctx, claim, signal => inCopy(ctx, ticket, fix, 'qa', { signal, agent: async options => {
     const dir = options.ticketDir, given = join(dir, 'context')
     rmSync(join(given, 'CI.json'), { force: true })
     for (const name of ['before.png', 'after.png']) {
