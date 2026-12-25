@@ -140,7 +140,7 @@ footer{padding:14px 0 60px}
 </header>
 
 <nav aria-label="Mục lục"><div>
-  <a href="#duong-di">Đường đi</a><a href="#tien-trinh">Tiến trình</a><a href="#gd1">Bên trong GĐ1</a><a href="#agent">Agent và model</a><a href="#cai-dat">Admin</a><a href="#menu">Menu cài đặt</a><a href="#lien-ket">Liên kết UI</a><a href="#ux">Trải nghiệm</a><a href="#de-xuat">Đề xuất</a><a href="#chua-ro">Chưa xác minh</a>
+  <a href="#duong-di">Đường đi</a><a href="#tien-trinh">Tiến trình</a><a href="#gd1">Bên trong GĐ1</a><a href="#agent">Agent và model</a><a href="#cai-dat">Admin</a><a href="#menu">Menu cài đặt</a><a href="#lien-ket">Liên kết UI</a><a href="#ux">Trải nghiệm</a><a href="#thao-tac">Thao tác cài đặt</a><a href="#de-xuat">Đề xuất</a><a href="#chua-ro">Chưa xác minh</a>
 </div></nav>
 
 <main>
@@ -294,6 +294,30 @@ footer{padding:14px 0 60px}
   <p>Nền tảng tốt: chữ đủ tương phản ở cả giao diện sáng và tối, không tràn ngang trên điện thoại, viền focus luôn hiện. Còn thiếu nút Đăng xuất và link bỏ qua menu cho người dùng bàn phím. Cách sửa nằm ở <a href="#p12">đề xuất 12 và 13</a>.</p>
 </section>
 
+<section id="thao-tac">
+  <h2>Trang cài đặt: vướng ở thao tác nào</h2>
+  <p>Tôi làm các thao tác chính ở sáu trang, gồm cả nhập sai mật khẩu, lỗi và lúc đang chờ. Có sáu lỗi nên sửa, xếp theo mức ảnh hưởng.</p>
+  <div class="scroll"><table>
+    <thead><tr><th>Bạn làm</th><th>Bây giờ</th><th>Nên là</th></tr></thead>
+    <tbody>
+      <tr><th>Dán key mới, gõ sai mật khẩu</th><td><b style="color:var(--bad)">Mất key vừa dán</b></td><td>Giữ key, chỉ xóa ô mật khẩu</td></tr>
+      <tr><th>Mở form Thay key, sang trang Tài khoản Codex</th><td><b style="color:var(--bad)">Mọi nút bị khóa, không nói lý do</b></td><td>Chỉ khóa khi có thao tác đang chạy, ghi rõ lý do</td></tr>
+      <tr><th>Đang điền form dự án, bấm Làm mới</th><td><b style="color:var(--bad)">Mất cả form, không hỏi</b></td><td>Cập nhật danh sách, giữ form</td></tr>
+      <tr><th>Bấm Cấu hình ở Microbig</th><td><b style="color:var(--bad)">Form hiện dưới dự án cuối danh sách</b></td><td>Mở ngay dưới dòng Microbig</td></tr>
+      <tr><th>Kết nối vendor trên điện thoại</th><td><b style="color:var(--bad)">Nút “Mở trang đăng nhập” bị thanh đầu trang che</b></td><td>Chừa khoảng trống khi tự cuộn</td></tr>
+      <tr><th>Thêm tài khoản Codex, gõ sai mật khẩu</th><td><b style="color:var(--bad)">Form đóng, mất tên vừa gõ</b></td><td>Giữ form và tên</td></tr>
+    </tbody>
+  </table></div>
+  <h3>Phần đang làm tốt</h3>
+  <ul>
+    <li>Rời trang khi đang thay key hoặc đang chờ mã thiết bị, quay lại vẫn theo dõi tiếp được.</li>
+    <li>Form dự án, form vendor và lựa chọn model còn nguyên khi gõ sai mật khẩu.</li>
+    <li>Lỗi đọc repo và key hỏng đều được báo rõ, ngay trong form.</li>
+    <li>Bốn trang thử trên điện thoại không tràn ngang.</li>
+  </ul>
+  <p>Cách sửa nằm ở <a href="#p15">đề xuất 15</a>. Kết quả từng trang và các điểm nhỏ nằm trong bản Markdown.</p>
+</section>
+
 <section id="de-xuat">
   <h2>Đề xuất, theo thứ tự nên làm</h2>
   <p>Việc 2 quan trọng nhất. Việc 1 nhỏ và mở đường cho nó.</p>
@@ -312,6 +336,7 @@ footer{padding:14px 0 60px}
     <a href="#p12"><span>12</span><span>Đưa việc cần bạn làm lên trước</span><span>Vừa</span><span>Cùng việc 10</span></a>
     <a href="#p13"><span>13</span><span>Một cách lưu cho mọi cài đặt</span><span>Vừa</span><span>Sau việc 12</span></a>
     <a href="#p14"><span>14</span><span>Xếp lại menu Tài nguyên &amp; Cài đặt</span><span>Vừa</span><span>Trước việc 13, cùng việc 7</span></a>
+    <a href="#p15"><span>15</span><span>Sửa sáu lỗi thao tác ở trang cài đặt</span><span>Nhỏ</span><span>Ngay, làm được độc lập</span></a>
   </div>
 
   <article class="prop" id="p1">
@@ -491,6 +516,17 @@ footer{padding:14px 0 60px}
     </table></div>
     <ul><li>Công tắc GĐ3 vẫn ở Báo cáo Agent, cạnh nút Dừng khẩn cấp. Trang Dự án chỉ hiện trạng thái và dẫn tới đó.</li><li>Ẩn nhãn dự án ở trang cài đặt, thay bằng dòng “Áp dụng cho” trên từng thẻ.</li></ul>
   </article>
+
+  <article class="prop" id="p15">
+    <h3>15. Sửa sáu lỗi thao tác ở trang cài đặt</h3>
+    <p>Việc nhỏ, không cần chờ đề xuất 13 hay 14.</p>
+    <div class="ba">
+      <div><h4>Bây giờ</h4><div class="row"><span>Sai mật khẩu</span>→<span class="x">mất key, mất tên tài khoản</span></div><div class="row"><span>Form key đang mở</span>→<span class="x">khóa trang khác</span></div><div class="row"><span>Làm mới</span>→<span class="x">xóa form dự án</span></div></div>
+      <i aria-hidden="true">→</i>
+      <div><h4>Sau khi sửa</h4><div class="row"><span>Sai mật khẩu</span>→<span class="v">chỉ nhập lại mật khẩu</span></div><div class="row"><span>Form key đang mở</span>→<span class="v">trang khác dùng bình thường</span></div><div class="row"><span>Làm mới</span>→<span class="v">giữ form đang điền</span></div></div>
+    </div>
+    <ul><li>Key vẫn bị xóa khỏi trang khi lưu xong, đóng form hoặc rời trang.</li><li>Form dự án mở ngay dưới dòng đang sửa. Nút xác nhận Gỡ dùng màu đỏ.</li></ul>
+  </article>
 </section>
 
 <section id="chua-ro">
@@ -499,7 +535,7 @@ footer{padding:14px 0 60px}
     <li>Chương trình GĐ2 Nexora trên gw-01 khác bản trong <code>main</code>. Mới so đoạn chọn model.</li>
     <li>Dịch vụ nào đang chạy, unit thật và cấu hình đang dùng trên gw-01.</li>
     <li>Test Node của vòng Agent chưa chạy. Bộ test Python (4.973 test), kiểm chính sách và kiểm rule pack đều đạt tại <code>7c669d2</code>.</li>
-    <li>Liên kết và trải nghiệm giao diện mới thử với dữ liệu mẫu, chưa thử trên bản đang chạy.</li>
+    <li>Liên kết và trải nghiệm giao diện mới thử với dữ liệu mẫu, chưa thử trên bản đang chạy. Lỗi và thời gian chờ thật từ GitHub, OpenAI hay Telegram cũng chưa thử.</li>
     <li>Con số 1.766 dòng ở đề xuất 4 tính từ phân tích import, cần rà lại trước khi xóa.</li>
   </ul>
 </section>

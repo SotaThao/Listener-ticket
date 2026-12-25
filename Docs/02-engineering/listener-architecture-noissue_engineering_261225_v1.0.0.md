@@ -244,6 +244,38 @@ Cũng thử trên bản dựng với dữ liệu mẫu (30 batch, 90 lượt, 6 
 | Hàm dài nhất | `_process_batch_inner` trong `rules_batch.py`, 648 dòng |
 | Vòng phụ thuộc | 97 module nằm trong một vòng nếu tính cả import đặt trong hàm. Ở cấp đầu file chỉ có một vòng: `rules_effects` với `rules_lifecycle` |
 
+### Admin: từng thao tác trong Tài nguyên & Cài đặt
+
+Làm các thao tác chính trên giao diện thật của `7c669d2`, phần cài đặt trả lời bằng dữ liệu giả lập, gồm cả nhập sai mật khẩu, lỗi và lúc đang chờ. Chưa thử hết: chuyển và đăng nhập lại tài khoản, khôi phục key và model, bật ghi ticket thật. Dự án, Tài khoản Codex, Key và AI & Model được thử thêm ở khổ điện thoại 390 px.
+
+| Trang | Làm tốt | Vướng |
+|---|---|---|
+| Tổng quan | Ô "Sắp hết hạn" đổi màu, bấm vào tới đúng thẻ key | Dải cảnh báo mở Tổng quan, không mở key |
+| Dự án | Sai mật khẩu vẫn giữ cả form. Lỗi repo nói rõ nguyên nhân | Bấm Làm mới thì mất form. Form sửa nằm dưới dự án khác |
+| Tài khoản Codex | Rời trang lúc chờ mã thiết bị, quay lại vẫn còn mã | Sai mật khẩu thì form đóng, mất tên vừa gõ |
+| AI & Model | Sai mật khẩu vẫn giữ lựa chọn và form vendor | Bị khóa khi form key đang mở. Trên điện thoại, nút đăng nhập vendor bị che |
+| Key & Secrets | Báo từng bước. Rời trang lúc đang thay, quay lại vẫn theo dõi được | Sai mật khẩu thì mất key vừa dán |
+| Lịch sử thay đổi | Kết quả viết bằng câu dễ hiểu | Không cho biết đổi sang tài khoản hay model nào |
+
+**Lỗi nên sửa, xếp theo mức ảnh hưởng**
+
+1. **Sai mật khẩu thì mất key vừa dán.** Trang xóa ô key trước khi gửi, nên phải đi lấy lại key từ GitHub. Có thể đây là chủ ý để key không nằm lại trên trang. Ngày hết hạn thì vẫn còn.
+2. **Form key đang mở làm khóa trang khác.** Mở "Thay key" rồi sang Tài khoản Codex: mọi nút bị khóa, không có lời giải thích. Ở AI & Model, thẻ Assistant cũng khóa mà không nói lý do; chỉ thẻ Code Repro ở cuối trang ghi "Đang có thao tác khác trong Key & cấu hình", dù chưa có thao tác nào chạy.
+3. **Làm mới xóa form dự án đang điền.** Không hỏi lại. Sang trang ngoài nhóm cài đặt cũng mất. Đổi qua lại giữa các mục cài đặt thì không mất.
+4. **Form sửa dự án nằm sai chỗ.** Bấm Cấu hình ở Microbig, form hiện dưới dự án cuối danh sách. Trong mẫu thử nó nằm ngay dưới "Shop A", dễ sửa nhầm.
+5. **Nút đăng nhập vendor bị che trên điện thoại.** Sau khi nhập mật khẩu, trang tự cuộn làm nút "Mở trang đăng nhập" nằm dưới thanh đầu trang. Người dùng chỉ thấy ô dán mã.
+6. **Sai mật khẩu ở Tài khoản Codex thì form đóng.** Phải bấm Thêm tài khoản và gõ lại tên.
+
+**Điểm nhỏ**
+
+- Dự án đã ghi ticket thật, chỉ sửa tên thì nút lưu vẫn là "Bật ghi ticket thật".
+- Nút xác nhận Gỡ tài khoản có màu xanh như nút Thêm, trong khi nút Gỡ trong bảng màu đỏ.
+- Sai mật khẩu có bốn câu báo khác nhau trong nhóm trang này và Báo cáo Agent.
+- Thẻ Assistant dùng từ nội bộ như "relay riêng", "hồ sơ OAuth", "Socket của Listener".
+- Khi đang thay key, trang Chi phí không cho biết bot sắp khởi động lại.
+
+Trên điện thoại, bốn trang được thử không tràn ngang. Phép đo nút nhỏ không thấy nút nào dưới 44 px ở form dự án, form key và AI & Model.
+
 ## 7. Đề xuất
 
 Xếp theo thứ tự nên làm. Việc 2 quan trọng nhất; việc 1 nhỏ và mở đường cho nó.
@@ -264,6 +296,7 @@ Xếp theo thứ tự nên làm. Việc 2 quan trọng nhất; việc 1 nhỏ v�
 | 12 | Đưa việc cần Owner làm lên trước | Vừa | Cùng việc 10 |
 | 13 | Một cách lưu cho mọi cài đặt | Vừa | Sau việc 12 |
 | 14 | Xếp lại menu Tài nguyên & Cài đặt | Vừa | Trước việc 13, cùng việc 7 |
+| 15 | Sửa sáu lỗi thao tác ở trang cài đặt | Nhỏ | Ngay, làm được độc lập |
 
 ### 7.1 Đưa unit thiếu vào repo
 
@@ -368,11 +401,22 @@ Vẫn sáu mục, đổi tên bốn mục và chuyển một thẻ.
 - **Nhãn dự án.** Ẩn ở các trang cài đặt, thay bằng dòng "Áp dụng cho" trên từng thẻ.
 - **Cần lưu ý khi làm.** `design-system/listener-admin/MASTER.md` mục 8 đang quy định Tổng quan giữ đủ thẻ để link `#secret-card-*` và test chạy được. Phải sửa quy định đó trước, rồi cho link cũ mở đúng mục mới. Địa chỉ `#secrets/accounts` và các địa chỉ khác giữ nguyên.
 
+### 7.15 Sửa sáu lỗi thao tác ở trang cài đặt
+
+Làm được ngay, không cần chờ việc 13 hay 14.
+
+- **Key.** Chỉ xóa ô key khi máy chủ đã nhận. Sai mật khẩu thì giữ key, xóa ô mật khẩu. Key vẫn bị xóa khi đóng form hoặc rời trang.
+- **Khóa chéo.** Chỉ khóa trang khác khi có thao tác đang chạy thật, không khóa vì một form đang mở. Khi khóa thì ghi lý do ở đầu trang, kèm link tới thao tác đó.
+- **Làm mới.** Cập nhật danh sách dự án nhưng giữ form đang điền. Rời nhóm cài đặt khi form có thay đổi thì hỏi lại.
+- **Form dự án.** Mở ngay dưới dòng của dự án đang sửa. Dự án đã ghi thật thì nút là "Lưu thay đổi".
+- **Vendor trên điện thoại.** Chừa khoảng trống bằng thanh đầu trang khi tự cuộn tới nút.
+- **Tài khoản Codex.** Giữ form và tên khi sai mật khẩu. Nút xác nhận Gỡ dùng màu đỏ.
+
 ## 8. Chưa xác minh
 
 - `gd2-runner.mjs` trên `gw-01` khác bản trong `main`. Chưa rà phần khác nhau ngoài đoạn chọn model.
 - Tính năng Code Repro của bot đang bật hay tắt trên `gw-01`.
 - Trạng thái dịch vụ, unit thật và cấu hình đang dùng trên `gw-01`, gồm chế độ `propose` hay `decide` và các cổng của GĐ3.
 - Test Node của `listener/gd2-native` chưa chạy trong lượt này. Bộ test Python (4.973 test), kiểm chính sách và kiểm rule pack đã chạy tại `7c669d2`, đều đạt.
-- Liên kết và trải nghiệm giao diện mới thử với dữ liệu mẫu, chưa quan sát Owner dùng thật. Với dữ liệu thật, số lượng và tình huống hiếm có thể khác.
+- Liên kết và trải nghiệm giao diện mới thử với dữ liệu mẫu, chưa quan sát Owner dùng thật. Phần trả lời của dịch vụ ghi key, vendor và dự án là giả lập, nên thời gian chờ và lỗi thật từ GitHub, OpenAI hay Telegram chưa được thử. Với dữ liệu thật, số lượng và tình huống hiếm có thể khác.
 - Con số 1.766 dòng ở mục 7.4 tính bằng phân tích import, nên cần rà lại trước khi xóa.
