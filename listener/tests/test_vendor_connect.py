@@ -283,7 +283,8 @@ class HelperTests(unittest.TestCase):
 class ProviderTests(unittest.TestCase):
     def test_the_installed_list_fits_one_reply(self):
         code = Path(__file__).resolve().parents[1] / "gd2-native"
-        with patch.object(vendor, "LOADER", code / "add-vendor.sh"), patch.object(vendor, "VENDORS", Path("/khong-co")):
+        with patch.object(vendor, "LOADER", code / "add-vendor.sh"), patch.object(vendor, "VENDORS", Path("/khong-co")), \
+                patch.object(vendor, "BOT_KEY", Path("/khong-co")):  # the deploy tool runs this as root, which can read the real one
             listed = vendor.listing()
         self.assertEqual([(row["label"], row["ways"]) for row in listed["vendors"]], [("Antigravity", ["link"]), ("Claude", ["link", "key"])])
         self.assertGreater(len(listed["providers"]), 250)
