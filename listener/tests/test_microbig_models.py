@@ -18,6 +18,9 @@ PATH = "/api/agent-reports/models"
 OPTIONS = {"gpt-6.3-astra": ["low", "high"], "gpt-6.2-sol": ["medium"]}
 PAIR = dict(analysis=dict(model="gpt-6.2-sol", effort="medium"),
             execution=dict(model="gpt-6.3-astra", effort="low"))
+SPARES = dict(analysis_fallback=None, execution_fallback=None)
+OTHER = dict(model="kia:n", effort="high")
+STAGES = "/api/agent-reports/stages"
 
 
 class CatalogTests(unittest.TestCase):
@@ -141,6 +144,8 @@ class ModelTests(unittest.TestCase):
 
     def submit(self, action="save", pair=PAIR, view=None, extra=None, **kwargs):
         data = view or self.view
+        if action == "save" and type(pair) is dict:
+            pair = {**SPARES, **pair}
         body = dict(action=action, selected=pair, catalog=data["catalog"],
                     revision=data["revision"], confirm_password=service.PASSWORD)
         body.update(extra or {})
@@ -172,8 +177,9 @@ class ModelTests(unittest.TestCase):
             results = list(pool.map(lambda _: self.submit(), range(2)))
         self.assertEqual(sorted(results), [200,409])
         saved = self.get()
-        self.assertEqual(saved["selected"], PAIR)
+        self.assertEqual(saved["selected"], {**PAIR, **SPARES})
         self.assertEqual(saved["previous"], models.defaults())
+        self.assertEqual((self.view["shared"], saved["shared"]), (False, True))
         self.assertNotIn(service.PASSWORD, self.file.read_text())
         self.assertNotIn(self.view["csrf_token"], self.file.read_text())
         self.assertEqual(self.submit("restore", models.defaults(), saved),200)
@@ -283,3 +289,63 @@ class ModelTests(unittest.TestCase):
         self.assertEqual(detail["actions"], ["refresh","reject"])
         self.assertEqual(self.app.post(dict(self.app.choice,revision=detail["revision"])),409)
         self.assertEqual(self.app.runner.jobs(), [])
+
+    def test_the_model_behind_is_of_another_provider_and_no_part_of_a_proposal(self):
+        self.catalog.return_value = (dict(OPTIONS, **{"kia:n": ["high"], "kia:m": ["low"]}), "c"*64)
+        for bad in (dict(PAIR, analysis_fallback=dict(model="gpt-6.3-astra", effort="low")), dict(PAIR, execution_fallback=dict(OTHER, effort="max")),
+                    dict(PAIR, analysis=OTHER, analysis_fallback=dict(model="kia:m", effort="low")), dict(PAIR, analysis=None)):
+            with self.subTest(bad):
+                self.assertEqual(self.submit(pair=bad), 400)
+        # A page from before the common models does not know them, so it cannot save them away.
+        self.assertEqual(self.submit(extra=dict(selected=PAIR)), 409)
+        chosen = {**PAIR, **SPARES, "analysis_fallback": OTHER, "execution_fallback": OTHER}
+        self.assertEqual(self.submit(pair=chosen), 200)
+        self.assertEqual(self.get()["selected"], chosen)
+        self.app.dest.unlink()
+        self.assertEqual(worker.tick(), "awaiting-approval")
+        detail = self.app.get()
+        self.assertEqual((detail["models"], detail["actions"]), (PAIR, ["approve", "reject"]))
+        self.assertEqual(self.app.post(dict(self.app.choice, revision=detail["revision"])), 202)
+        self.assertEqual(self.app.run_agent(), "review-ready")
+        self.assertEqual(self.submit("check", chosen, self.get()), 202)
+        for _ in range(3):
+            worker.tick()
+        job, = self.app.runner.jobs("probe")
+        self.assertEqual(job["choices"], [PAIR["analysis"], PAIR["execution"], OTHER], "each model once")
+
+    def stages(self):
+        return json.loads(self.app.http.request(STAGES, cookie=self.app.cookie)[2])
+
+    def switch(self, project="1498903305", stage="gd3", on=False, password=service.PASSWORD, **kwargs):
+        body = dict(project=project, stage=stage, on=on, confirm_password=password)
+        return self.app.post(body={k: v for k, v in body.items() if v is not None}, path=STAGES, **kwargs)
+
+    def test_a_stage_is_switched_for_one_project(self):
+        everything = {"legacy": {"gd2": True}, "1498903305": {"gd2": True, "gd3": True}}
+        self.assertEqual(self.app.http.request(STAGES)[0], 401)
+        self.assertEqual(self.stages(), dict(configured=True, projects=everything, csrf_token=self.view["csrf_token"]))
+        file = self.root / "decisions" / models.SWITCHES
+        for expected, args in ((401, dict(cookie="")), (403, dict(headers={})), (401, dict(password="wrong")), (400, dict(password=None)),
+                               (400, dict(project="legacy")), (400, dict(project="7")), (400, dict(stage="gd1")), (400, dict(on=0)), (400, dict(project=[]))):
+            with self.subTest(args):
+                self.assertEqual(self.switch(**args), expected)
+        # The password of a ticket step does not carry over to a whole project.
+        self.assertEqual(self.app.post(), 202)
+        self.assertEqual(self.switch(password=None), 400)
+        self.assertFalse(file.exists())
+        reports_of = lambda: json.loads(self.app.http.request("/api/agent-reports", cookie=self.app.cookie)[2]).get("off")
+        self.assertIsNone(reports_of())
+        self.assertEqual(self.switch(), 200)
+        self.assertEqual(self.switch("legacy", "gd2"), 200)
+        self.assertEqual(json.loads(file.read_text())["off"], {"legacy": ["gd2"], "1498903305": ["gd3"]})
+        self.assertEqual(self.stages()["projects"], {"legacy": {"gd2": False}, "1498903305": {"gd2": True, "gd3": False}})
+        self.assertEqual(reports_of(), ["gd3"])
+        self.assertNotIn(service.PASSWORD, file.read_text())
+        self.assertEqual(self.switch(on=True), 200)
+        self.assertEqual(json.loads(file.read_text())["off"], {"legacy": ["gd2"]})
+        file.write_text("{")
+        self.assertEqual(self.app.http.request(STAGES, cookie=self.app.cookie)[0], 503)
+        self.assertEqual(reports_of(), ["gd2", "gd3"])
+        worker.save(self.root / "start.json", dict(reports.BASE, generation="other"))
+        self.assertEqual(self.stages()["configured"], False)
+        self.assertEqual(self.switch(), 409)

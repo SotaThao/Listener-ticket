@@ -540,7 +540,7 @@ window.fetch = async (path, options = {}) => {
     return reply(202, { accepted: true, revocation: null, inflight: [] });
   }
   const response = await keptFetch(path, options);
-  return path === "/api/agent-reports" ? reply(200, { ...await response.json(), confirm_seconds: left }) : response;
+  return path === "/api/agent-reports" ? reply(200, { ...await response.json(), confirm_seconds: left, off: ["gd3"] }) : response;
 };
 """
 CONFIRM_FLOW = r"""
@@ -566,6 +566,8 @@ CONFIRM_FLOW = r"""
     go("#agent-reports");
     await until(() => document.querySelector('[data-key="more-64"]'), "board");
     expect(!seen(lock), "nothing to lock yet");
+    await until(() => $("delivery-phase").textContent === "GĐ3: không nhận việc mới", () => "stage off " + $("delivery-phase").textContent);
+    expect(seen($("stages-off")) && $("stages-off").textContent.startsWith("GĐ3 · Sửa lỗi đang tắt cho Microbig"), $("stages-off").textContent);
     menu(64, "Duyệt, cho Agent sửa"); await until(() => dialog.open, "first dialog");
     expect(seen(field) && dialog.textContent.includes("Nhập một lần, dùng cho mọi ticket trong 30 phút."), dialog.textContent);
     await ok(); expect(dialog.open && !asks.length, "a password is needed");
@@ -679,7 +681,7 @@ MODELS_HTTP = r"""
 const sent = [];
 const one = (model, effort) => ({ model, effort });
 const state = { configured: true, options: { "gpt-6.3-astra": ["low", "high"], "claude:claude-opus-5-6": ["low", "high"] }, catalog: "c".repeat(64), revision: "r".repeat(64),
-  selected: { analysis: one("gpt-6.3-astra", "high"), execution: one("qwen:qwen4-coder", "medium") }, previous: null, check: null, csrf_token: "b".repeat(64) };
+  selected: { analysis: one("gpt-6.3-astra", "high"), execution: one("qwen:qwen4-coder", "medium") }, previous: null, check: null, shared: false, csrf_token: "b".repeat(64) };
 window.fetch = async (path, options = {}) => {
   const reply = (status, data) => new Response(JSON.stringify(data), { status });
   if (path === "/api/me") return reply(200, {});
@@ -687,7 +689,7 @@ window.fetch = async (path, options = {}) => {
   if (options.method !== "POST") return reply(200, state);
   if (JSON.parse(options.body).confirm_password === "sai") return reply(401, { error: "reauth_failed" });
   sent.push(JSON.parse(options.body));
-  Object.assign(state, { previous: state.selected, selected: sent[0].selected, revision: "s".repeat(64),
+  Object.assign(state, { previous: state.selected, selected: sent[0].selected, shared: true, revision: "s".repeat(64),
     check: { state: "failed", selected: sent[0].selected, at: 1798095000, problem: "login", model: "claude:claude-opus-5-6" } });
   return reply(202, { accepted: true });
 };
@@ -705,6 +707,9 @@ PICKER
     expect(shown("mb-execution") === "qwen4-coder (không khả dụng) | Qwen · medium", shown("mb-execution"));
     expect(offered("mb-analysis") === "gpt-6.3-astra | Codex / claude-opus-5-6 | Claude", offered("mb-analysis"));
     expect(offered("mb-execution") === "qwen4-coder (không khả dụng) | Qwen / gpt-6.3-astra | Codex / claude-opus-5-6 | Claude", offered("mb-execution"));
+    const spare = "mb-analysis-fallback", last = "mb-execution-fallback";
+    expect(shown(spare) === "Không có, chờ hạn mức" && offered(spare) === "Không có, chờ hạn mức / gpt-6.3-astra | Codex / claude-opus-5-6 | Claude", offered(spare));
+    expect($("mb-warning").textContent.includes("Chưa dùng chung") && !$("mb-adopt").hidden && $("mb-adopt").disabled, "one save makes it common");
     expect(!bar() && $("mb-check").disabled, "a quiet board has nothing to save, and a model that is gone cannot be tried");
     $("mb-execution").click();
     expect([...$("mb-execution-pop").querySelectorAll(".model-vendor")].map(b => b.title || b.textContent).join() === "Tất cả,Qwen,Codex,Claude", "one button per vendor");
@@ -723,17 +728,78 @@ PICKER
     document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
     expect($("mb-analysis-pop").hidden, "closed by a press elsewhere");
     expect(bar() === "2 thay đổi chưa lưu" && $("mb-execution").closest(".model-slot").innerText.includes("Đang dùng: Qwen · qwen4-coder · medium"), bar());
+    pick(spare, "claude-opus-5-6"); shut(spare);
+    expect($("models-save").disabled && bar().includes("GĐ2: dự phòng cần model của hãng khác"), "one quota for both " + bar());
+    pick(spare, "gpt-6.3-astra"); slide(spare, 1); shut(spare);
     save("sai"); await until(() => $("models-confirm-error").textContent === "Sai mật khẩu Admin.", "wrong password");
+    expect($("models-confirm-list").innerText.includes("Cấu hình cũ → Dùng chung dòng này"), "says what else changes");
     expect($("models-confirm").open && !$("models-password").value && shown("mb-analysis") === "claude-opus-5-6 | Claude · high" && sent.length === 0, "nothing is lost");
-    confirm("x"); await until(() => bar() === "Đã lưu xong Agent Microbig.", "saved " + bar());
+    confirm("x"); await until(() => bar() === "Đã lưu xong Phân tích và sửa lỗi.", "saved " + bar());
     expect(!$("models-confirm").open && $("models-save").hidden, "nothing left to save");
     const told = $("mb-result").textContent;
     expect(told === "Chạy thử chưa thành công: Claude · claude-opus-5-6 đăng nhập hoặc khóa không được nhận, hãy kết nối lại.", told);
     expect(sent.map(body => body.action).join() === "save,check" && sent[1].revision === state.revision, "tried after it is saved");
-    expect(JSON.stringify(sent[0].selected) === JSON.stringify({ analysis: one("claude:claude-opus-5-6", "high"), execution: one("claude:claude-opus-5-6", "low") }), "ids");
+    expect(JSON.stringify(sent[0].selected) === JSON.stringify({ analysis: one("claude:claude-opus-5-6", "high"), execution: one("claude:claude-opus-5-6", "low"),
+      analysis_fallback: one("gpt-6.3-astra", "high"), execution_fallback: null }), JSON.stringify(sent[0].selected));
+    expect($("mb-adopt").hidden && !$("mb-warning").textContent.includes("Chưa dùng chung") && shown(last) === "Không có dự phòng", "common now");
     expect(document.documentElement.scrollWidth <= innerWidth, "width");
     document.title = "MODELS_PASS";
   } catch (error) { document.title = "MODELS_FAIL " + error.message; }
+})();
+"""
+# Each project of the menu shows its three stages. A switch asks for the password and moves only when the server took it.
+STAGES_HTTP = r"""
+const stagePosts = [];
+let stageProjects = { legacy: { gd2: true }, 7: { gd2: true, gd3: false } };
+const stageList = { revision: "r", legacy_repo: "vlink/nexora", legacy_groups: [-1], wildcard: false, live_allowed: true, projects: [
+  { id: 7, repo: "o/microbig", name: "Microbig", groups: [-2], titles: { "-2": "Microbig-DEV" }, mode: "live", running: true, custom: true, ops_chat_id: null, ops_title: "" },
+  { id: 8, repo: "o/moi", name: "Dự án mới", groups: [-3], titles: { "-3": "Moi" }, mode: "shadow", running: true, custom: false, ops_chat_id: null, ops_title: "" }] };
+const stageFetch = window.fetch;
+window.fetch = async (path, options = {}) => {
+  const reply = (status, data) => new Response(JSON.stringify(data), { status });
+  if (path === "/api/secrets/projects/list") return reply(200, stageList);
+  if (path !== "/api/agent-reports/stages") return stageFetch(path, options);
+  if (options.method !== "POST") return reply(200, { configured: true, projects: stageProjects, csrf_token: "b".repeat(64) });
+  const { confirm_password: password, ...body } = JSON.parse(options.body);
+  stagePosts.push({ ...body, csrf: options.headers["X-CSRF-Token"] });
+  if (password !== "x") return reply(401, { error: "reauth_failed" });
+  stageProjects = { ...stageProjects, [body.project]: { ...stageProjects[body.project], [body.stage]: body.on } };
+  return reply(200, { projects: stageProjects });
+};
+"""
+STAGES_FLOW = r"""
+(async () => {
+  const $ = id => document.getElementById(id);
+  const until = async (check, what) => {
+    for (let i = 0; i < 200; i++) { const value = check(); if (value) return value; await new Promise(r => setTimeout(r, 25)); }
+    throw new Error("timeout " + what);
+  };
+  const expect = (value, what) => { if (!value) throw new Error(what); };
+  const line = id => document.querySelector(`.project-stages[data-project="${id}"]`);
+  const read = id => [...line(id).children].map(item => item.innerText.replace(/\s+/g, " ").trim()).join(" / ");
+  const send = password => { $("stages-password").value = password; $("stages-confirm-ok").click(); };
+  try {
+    await until(() => $("stage-7-gd2"), "switches");
+    expect(read("legacy") === "GĐ1 · Đọc tin Đang chạy / GĐ2 · Phân tích Đang bật / GĐ3 · Sửa lỗi Chưa có cho dự án này", read("legacy"));
+    expect(read(7) === "GĐ1 · Đọc tin Ghi ticket thật / GĐ2 · Phân tích Đang bật / GĐ3 · Sửa lỗi Đang tắt", read(7));
+    expect(read(8) === "GĐ1 · Đọc tin Thử nghiệm / GĐ2 · Phân tích Chưa có cho dự án này / GĐ3 · Sửa lỗi Chưa có cho dự án này", read(8));
+    expect($("stage-7-gd2").checked && !$("stage-7-gd3").checked && $("stage-7-gd2").getAttribute("aria-label") === "GĐ2 · Phân tích cho Microbig", "says which one");
+    for (const input of document.querySelectorAll(".stage-switch")) expect(input.getBoundingClientRect().height >= 43.5, "touch target");
+    $("stage-7-gd2").click();
+    expect($("stages-confirm").open && $("stage-7-gd2").checked && document.activeElement === $("stages-password"), "asks first");
+    expect($("stages-confirm-title").textContent === "Tắt GĐ2 · Phân tích cho Microbig" && $("stages-confirm-note").textContent.includes("vẫn làm xong"), $("stages-confirm-title").textContent);
+    $("stages-confirm-ok").click(); expect(!stagePosts.length, "not without a password");
+    send("sai"); await until(() => $("stages-confirm-error").textContent === "Sai mật khẩu Admin.", "refused");
+    expect($("stages-confirm").open && !$("stages-password").value && $("stage-7-gd2").checked, "nothing moved");
+    send("x"); await until(() => !$("stages-confirm").open && !$("stage-7-gd2").checked, "off");
+    expect(JSON.stringify(stagePosts.at(-1)) === JSON.stringify({ project: "7", stage: "gd2", on: false, csrf: "b".repeat(64) }), JSON.stringify(stagePosts.at(-1)));
+    expect(document.activeElement === $("stage-7-gd2") && $("project-status").textContent === "Đã tắt GĐ2 · Phân tích cho Microbig.", $("project-status").textContent);
+    expect($("stage-legacy-gd2").checked, "the other project goes on");
+    $("stage-7-gd3").click(); expect($("stages-confirm-ok").textContent === "Bật", "on"); $("stages-confirm-cancel").click();
+    expect(!$("stages-confirm").open && !$("stage-7-gd3").checked && stagePosts.length === 2, "cancel");
+    expect(document.documentElement.scrollWidth <= innerWidth, "width");
+    document.title = "STAGES_PASS";
+  } catch (error) { document.title = "STAGES_FAIL " + error.message; }
 })();
 """
 # Codex ran out of quota: the Owner may name any connected provider, for messages and for pictures on their own.
@@ -757,7 +823,7 @@ LIMITS_FLOW = r"""
   };
   const expect = (value, what) => { if (!value) throw new Error(what); };
 PICKER
-  const text = "assistant-limits-primary", picture = "assistant-limits-fallback", result = () => $(lmName + "-result").textContent;
+  const text = "assistant-limits-primary", picture = "assistant-limits-fallback", result = () => $(lmName + "-result").textContent.replace("Dự phòng: ", "");
   const told = () => JSON.parse(wfPosts.at(-1).body.value);
   try {
     await until(() => $(text) && !$(text).disabled && shown(text) === "DeepSeek Flash | DeepSeek · khóa của bot", "card");
@@ -775,16 +841,17 @@ PICKER
     slide(picture, 2); expect(shown(picture) === "gemini-4-neon | Antigravity · high", shown(picture)); shut(picture);
     expect(document.activeElement === $(picture), "focus returns");
     pick(text, "claude-opus-5-6"); shut(text);
-    $(lmName + "-check").click();
+    $("assistant-models-check").click();
     await until(() => result() === "Chạy thử thành công. Chưa lưu.", "checked");
+    expect($("assistant-models-result").textContent === "Model chính: Chạy thử thành công." && document.querySelector("#models-units .model-unit").contains($(text)), "one row, one button for both");
     const chosen = { primary: { connection: "vendor", model: "claude:claude-opus-5-6", effort: "low" }, fallback: { connection: "vendor", model: "antigravity:gemini-4-neon", effort: "high" } };
     expect(JSON.stringify(told()) === JSON.stringify(chosen) && !("confirm_password" in wfPosts.at(-1).body), JSON.stringify(told()));
     expect(bar() === "2 thay đổi chưa lưu", "a check saves nothing");
-    wfFailure = "picture_not_seen"; $(lmName + "-check").click();
+    wfFailure = "picture_not_seen"; $("assistant-models-check").click();
     await until(() => result().includes("không nhìn thấy ảnh mẫu"), "picture"); wfFailure = null;
     save("x");
     await until(() => result() === "Đã lưu. Áp dụng từ lượt kế tiếp.", "saved");
-    await until(() => bar() === "Đã lưu xong Khi model chính hết hạn mức.", bar());
+    await until(() => bar() === "Đã lưu xong Dự phòng khi đọc tin.", bar());
     pick(text, "Chờ model chính"); expect($(text + "-pop").hidden && shown(text) === "Chờ model chính", "waiting is a choice");
     save("x");
     await until(() => told().primary === null, "one slot waits"); expect(JSON.stringify(told().fallback) === JSON.stringify(chosen.fallback), "the other slot stays");
@@ -807,25 +874,26 @@ SPARE_FLOW = r"""
   };
   const expect = (value, what) => { if (!value) throw new Error(what); };
 PICKER
-  const gd2 = "assistant-models-fallback", repro = "codex-model-fallback", vendors = " / gemini-4-neon | Antigravity / claude-opus-5-6 | Claude", own = "gpt-fixture | Codex / gpt-catalog | Codex";
+  const repro = "codex-model-fallback", vendors = " / gemini-4-neon | Antigravity / claude-opus-5-6 | Claude", own = "gpt-fixture | Codex / gpt-catalog | Codex";
   const result = name => $(name + "-result").textContent, sent = () => modelExperiment.posts.at(-1).body.value;
   try {
-    await until(() => $(gd2) && !$(gd2).disabled && shown("mb-analysis").startsWith("gpt"), "board");
-    expect(shown(gd2) === "DeepSeek Flash (mặc định)" && !bar(), shown(gd2));
+    await until(() => $(repro) && !$(repro).disabled && shown("mb-analysis").startsWith("gpt"), "board");
+    expect(!$("assistant-models-fallback") && !bar(), "GĐ2 has its own row");
     const main = "assistant-models-primary", codeMain = "codex-model-primary", astra = " / gpt-6.3-astra | Codex";
-    expect(offered(gd2) === "DeepSeek Flash (mặc định) / " + own + astra + vendors, offered(gd2));
     expect(offered(main) === own + astra + vendors, offered(main));
     expect(offered(repro) === ["Không có dự phòng", defaultModel + " | Codex", otherModel + " | Codex"].join(" / ") + astra + vendors, offered(repro));
     expect(offered(codeMain) === [defaultModel + " | Codex", otherModel + " | Codex"].join(" / ") + astra + vendors, offered(codeMain));
-    pick(gd2, "gpt-fixture"); shut(gd2); expect(bar().includes("phải khác model chính"), "not twice the same " + bar()); $("models-discard").click();
     pick(main, "gpt-6.3-astra"); shut(main); $("assistant-models-check").click(); wfHoldCheck = false;
-    await until(() => result(wfAssistant).startsWith("Chạy thử thành công"), "check");
-    expect(JSON.stringify(JSON.parse(wfPosts.at(-1).body.value).fallback) === JSON.stringify(lmFlash), "what was saved is sent as it was");
+    const second = () => JSON.stringify(JSON.parse(wfPosts.findLast(post => post.name === wfAssistant).body.value).fallback);
+    await until(() => result(lmName).includes("Chạy thử thành công"), "check");
+    expect(second() === JSON.stringify(lmFlash), "GĐ2 still uses what was saved here");
+    lmModels.shared = true; location.hash = "#costs"; await until(() => $("secrets-dashboard").hidden, "away"); location.hash = "#secrets/models";
+    await until(() => !$("secrets-dashboard").hidden && $("mb-adopt").hidden, "common"); $("assistant-models-check").click();
+    await until(() => second() === "null", "GĐ2 has models of its own"); await until(() => !$("models-discard").hidden, "done");
     $("models-discard").click();
 
-    pick(gd2, "gemini-4-neon"); slide(gd2, 2); shut(gd2);
     pick(repro, "claude-opus-5-6"); shut(repro);
-    expect(shown(gd2) === "gemini-4-neon | Antigravity · high" && shown(repro) === "claude-opus-5-6 | Claude · low", shown(gd2) + " / " + shown(repro));
+    expect(shown(repro) === "claude-opus-5-6 | Claude · low", shown(repro));
     modelExperiment.complete = true; modelExperiment.check = "auth"; $("codex-model-check").click();
     await until(() => result("codex-model").includes("chạy thử") || result("codex-model").includes("xác thực"), "refused");
     modelExperiment.check = null; $("codex-model-check").click();
@@ -833,15 +901,14 @@ PICKER
     expect(result("codex-model").includes("dự phòng Claude · claude-opus-5-6 · low") && sent() === defaultModel + " | claude:claude-opus-5-6 low", sent());
     save(sentinelPassword);
     await until(() => bar().startsWith("Đã lưu xong"), bar());
-    expect(JSON.stringify(JSON.parse(wfPosts.at(-1).body.value).fallback) === JSON.stringify({ connection: "vendor", model: "antigravity:gemini-4-neon", effort: "high" }), wfPosts.at(-1).body.value);
     $("secrets-refresh-btn").click(); await new Promise(r => setTimeout(r, 200));
-    expect(shown(gd2) === "gemini-4-neon | Antigravity · high" && shown(repro) === "claude-opus-5-6 | Claude · low" && !bar().includes("chưa lưu"), "saved " + shown(gd2) + " / " + shown(repro));
+    expect(shown(repro) === "claude-opus-5-6 | Claude · low" && !bar().includes("chưa lưu"), "saved " + shown(repro));
 
     // Removed on the server: the choice is named as gone, and another one repairs it.
     delete lmModels.options["antigravity:gemini-4-neon"]; delete lmModels.options["claude:claude-opus-5-6"];
     location.hash = "#costs"; await until(() => $("secrets-dashboard").hidden, "left"); location.hash = "#secrets/models";
-    await until(() => shown(gd2).includes("không khả dụng") && shown(repro).includes("không khả dụng"), "gone " + shown(gd2) + " / " + shown(repro));
-    pick(gd2, "DeepSeek Flash (mặc định)"); pick(repro, "Không có dự phòng");
+    await until(() => shown(repro).includes("không khả dụng"), "gone " + shown(repro));
+    pick(repro, "Không có dự phòng");
     expect(!$("models-save").disabled && document.documentElement.scrollWidth <= innerWidth, "repair");
     save(sentinelPassword); await until(() => bar().startsWith("Đã lưu xong"), "repaired " + bar());
 
@@ -849,7 +916,7 @@ PICKER
     Object.assign(lmModels.options, { "deepseek:deepseek-flash": ["low", "high"], "antigravity:gemini-4-neon": ["low", "medium", "high"] });
     location.hash = "#costs"; await until(() => $("secrets-dashboard").hidden, "left again"); location.hash = "#secrets/models";
     await until(() => $("mb-analysis").getClientRects().length && offered("mb-analysis").includes("deepseek-flash"), "read again");
-    for (const id of [main, gd2, lmName + "-primary", lmName + "-fallback", codeMain, repro, "mb-analysis", "mb-execution"])
+    for (const id of [main, lmName + "-primary", lmName + "-fallback", codeMain, repro, "mb-analysis", "mb-analysis-fallback", "mb-execution", "mb-execution-fallback"])
       for (const name of ["gpt-6.3-astra | Codex", "deepseek-flash | DeepSeek", "gemini-4-neon | Antigravity"])
         expect(offered(id).split(" / ").filter(row => row === name).length === 1, id + " has no " + name + ": " + offered(id));
     expect(!offered(lmName + "-fallback").includes("khóa của bot") && offered(lmName + "-primary").includes("khóa của bot"), "the bot's own connection stays only where it is saved");
@@ -1308,6 +1375,13 @@ class AdminStaticTests(unittest.TestCase):
         for viewport in (390, 1440):
             with self.subTest(viewport=viewport):
                 self.assertEqual(self.headless_title(viewport, mock, AI_PAGE_FLOW, "secrets/accounts"), "AI_PAGE_PASS")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
+                         "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
+    def test_each_project_has_a_switch_for_its_stages_in_browser(self):
+        for viewport in (390, 1440):
+            with self.subTest(viewport=viewport):
+                self.assertEqual(self.headless_title(viewport, CODEX_HTTP + STAGES_HTTP, STAGES_FLOW, "secrets/projects"), "STAGES_PASS")
 
     def test_provider_marks_are_drawn_from_the_page_itself(self):
         page = self.read("index.html")
@@ -2153,8 +2227,8 @@ WORKFLOW_FLOW = r"""
   };
   const expect = (value, what) => { if (!value) throw new Error(what); };
 PICKER
-  const main = "assistant-models-primary", spare = "assistant-models-fallback", repro = "codex-model-primary";
-  const result = name => $(name + "-result").textContent, told = at => JSON.parse(wfPosts.at(at).body.value);
+  const main = "assistant-models-primary", repro = "codex-model-primary";
+  const result = name => $(name + "-result").textContent.replace("Model chính: ", ""), told = at => JSON.parse(wfPosts.at(at).body.value);
   const typeIn = (id, text, label) => {
     all(id); const search = $(id + "-pop").querySelector("input");
     search.value = text; search.dispatchEvent(new Event("input", { bubbles: true }));
@@ -2162,44 +2236,42 @@ PICKER
   };
   try {
     await until(() => $(main) && !$(main).disabled && shown(repro).startsWith(defaultModel), "board");
-    expect(document.querySelectorAll("#models-units .model-unit").length === 4 && !document.getElementById("code-repro-models-title"),
+    expect(document.querySelectorAll("#models-units .model-unit").length === 3 && !document.getElementById("code-repro-models-title"),
       "one row per job, and none for the staged Code Repro");
     const kept = wfLegacyFound ? "Đã chạy thử và lưu cấu hình dự kiến" : "Xem các thao tác đã lưu trong Lịch sử";
     await until(() => $("secret-resume").textContent.includes(kept), "legacy Code Repro job result");
     expect(!sessionStorage.getItem("listener-admin.secret-job") && !$(repro).disabled && wfPosts.length === 0, "legacy job blocked the board or was sent again");
-    expect(shown(main) === "gpt-fixture | Codex · Mặc định" && shown(spare) === "DeepSeek Flash (mặc định)", shown(main) + " / " + shown(spare));
-    expect(offered(spare) === "DeepSeek Flash (mặc định) / gpt-fixture | Codex / gpt-catalog | Codex / deepseek-fixture | DeepSeek", offered(spare));
+    expect(shown(main) === "gpt-fixture | Codex · Mặc định", shown(main));
     expect(offered(main) === "gpt-fixture | Codex / gpt-catalog | Codex", offered(main));
 
     // An id typed by hand goes to the connection that can take it.
     const alias = "gpt-Exact.Custom";
     typeIn(main, alias, "Dùng ID “" + alias + "” | Codex"); shut(main);
-    pick(spare, "deepseek-fixture");
-    expect(bar() === "2 thay đổi chưa lưu", bar());
+    expect(bar() === "1 thay đổi chưa lưu", bar());
     $("assistant-models-check").click();
     await until(() => wfPosts.length === 1, "pending check");
     const stored = sessionStorage.getItem("listener-admin.codex-choice-job"), retry = JSON.parse(stored);
     expect(retry.id === wfPosts[0].id && retry.name === wfAssistant && retry.action === "check"
       && (crypto.subtle ? /^[a-f0-9]{64}$/.test(retry.digest) : retry.digest === null), "check retry metadata");
-    expect(!stored.includes(alias) && !stored.includes("deepseek-fixture") && !Object.hasOwn(retry, "target"), "a draft was persisted");
-    expect($("models-save").hidden && bar() === "Đang chạy thử Assistant và GĐ2 Nexora…", bar());
+    expect(!stored.includes(alias) && !Object.hasOwn(retry, "target"), "a draft was persisted");
+    expect($("models-save").hidden && bar() === "Đang chạy thử Đọc tin và viết ticket…", bar());
     wfHoldCheck = false;
     await until(() => result(wfAssistant) === "Chạy thử thành công. Chưa lưu.", "check result");
     expect(told(0).primary.connection === "app_server" && told(0).primary.model === alias && told(0).primary.effort === null
-      && told(0).fallback.connection === "deepseek" && Object.keys(wfPosts[0].body).length === 2 && !Object.hasOwn(wfPosts[0].body, "confirm_password"), "check payload");
+      && told(0).fallback === null && Object.keys(wfPosts[0].body).length === 2 && !Object.hasOwn(wfPosts[0].body, "confirm_password"), "check payload");
     expect(wfStates[wfAssistant].pair.primary.model === wfInitial.model, "check persisted");
 
     // Two jobs, one password. The first is refused by its test: it keeps its choice, the second is saved.
     pick(repro, otherModel); shut(repro);
     wfFailure = "auth";
     $("models-save").click();
-    expect($("models-confirm").open && $("models-confirm-list").children.length === 3
+    expect($("models-confirm").open && $("models-confirm-list").children.length === 2
       && $("models-confirm-list").innerText.includes("Codex · " + defaultModel + " · Mặc định (low) → Codex · " + otherModel + " · Mặc định (low)"), $("models-confirm-list").innerText);
     modelExperiment.complete = true;
     confirm(sentinelPassword);
     await until(() => bar() === "Đã lưu 1 nhóm. 1 nhóm chưa lưu được. Xem lý do ở từng nhóm.", bar());
     expect(!$("models-confirm").open && !$("models-password").value, "the password is gone with the dialog");
-    expect(result(wfAssistant).includes("GĐ2 Nexora khi model chính lỗi · DeepSeek") && result(wfAssistant).includes("từ chối xác thực"), result(wfAssistant));
+    expect(result(wfAssistant).includes("Model dự phòng · DeepSeek") && result(wfAssistant).includes("từ chối xác thực"), result(wfAssistant));
     expect(shown(main).startsWith(alias) && !$("models-save").hidden && !$("models-save").disabled, "the refused choice is still there to save");
     expect(modelExperiment.posts.length === 1 && modelExperiment.status.effective === otherModel, "the other job was saved");
     wfFailure = null;
@@ -2207,17 +2279,17 @@ PICKER
     // Unsaved choices survive a refresh and a visit to another page. The key form names itself when it is in the way.
     $("secrets-refresh-btn").click(); location.hash = "#costs";
     await until(() => $("secrets-dashboard").hidden, "left"); location.hash = "#secrets/models";
-    await until(() => !$("secrets-dashboard").hidden && bar() === "2 thay đổi chưa lưu", "back " + bar());
-    expect(shown(main).startsWith(alias) && shown(spare).startsWith("deepseek-fixture"), "the draft stays");
+    await until(() => !$("secrets-dashboard").hidden && bar() === "1 thay đổi chưa lưu", "back " + bar());
+    expect(shown(main).startsWith(alias), "the draft stays");
     location.hash = "#secrets/keys";
     const key = await until(() => document.querySelector('[data-secret-name="gh-token"][data-secret-action="set"]:enabled'), "key button");
     key.click(); await until(() => bar().includes("Form thay key đang mở ở Key & Secrets"), bar());
     expect($("models-save").disabled && !$(main).disabled, "choosing goes on, saving waits");
-    $("secret-close").click(); await until(() => bar() === "2 thay đổi chưa lưu", bar());
+    $("secret-close").click(); await until(() => bar() === "1 thay đổi chưa lưu", bar());
 
     save(sentinelPassword);
     await until(() => result(wfAssistant).includes("Assistant vẫn dùng model như trước"), "saved, but not in use yet: " + result(wfAssistant));
-    expect(wfStates[wfAssistant].pair.primary.model === alias && wfStates[wfAssistant].pair.fallback.model === "deepseek-fixture", "saved pair");
+    expect(wfStates[wfAssistant].pair.primary.model === alias, "saved pair");
 
     // Going back asks first, and sends the version that was on the screen.
     pick(main, "gpt-catalog"); shut(main);
@@ -2253,7 +2325,7 @@ PICKER
     await wait(60);
   }
   const type = (id, text) => { all(id); const input = $(id + "-pop").querySelector("input"); input.value = text; input.dispatchEvent(new Event("input", { bubbles: true })); return rows(id).map(read); };
-  const saved = async what => { await until(() => bar() === "Đã lưu xong Code Repro.", what + ": " + bar() + " / " + result()); };
+  const saved = async what => { await until(() => bar() === "Đã lưu xong Tìm bước tái hiện lỗi.", what + ": " + bar() + " / " + result()); };
   model.enabled = experiment.configured = experiment.helper = true;
   await refresh();
   must(shown(main) === defaultModel + " | Codex · Mặc định (low)" && !bar() && $("codex-model-rollback").hidden, "unchanged default " + shown(main));

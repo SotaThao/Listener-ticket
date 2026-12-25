@@ -1,6 +1,6 @@
 # Telegram triage — nguồn quy tắc nghiệp vụ duy nhất
 
-**Version**: v1.18.92 · **Updated**: 2026-12-25 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
+**Version**: v1.18.93 · **Updated**: 2026-12-26 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
 
 **Status**: Nguồn nghiệp vụ của code THINKING trong PR #43 theo yêu cầu user. Bản chuẩn hóa trước đó đối chiếu THINKPAD với baseline `9746ef2`; implementation mới thêm controller, journal SQLite và prompt gọn. Kết quả review/test/installed/deploy do controller báo bằng evidence riêng, không suy từ hash tài liệu. Không replay các tin cũ. Chỉ tạo ticket thật trong kiểm thử khi user đã yêu cầu rõ, như luồng đọc hai file và tạo ticket; không tự tạo việc giả.
 
@@ -433,23 +433,26 @@ Khi **Ghi ticket thật**, GĐ1 lưu kế hoạch kiểm tra cho đúng dự án
 
 Dịch vụ kiểm tra hàng đợi mỗi phút, lần lượt xử lý từng ticket. Báo cáo GĐ2 là đề xuất để Owner duyệt; không có lượt phân tích thứ hai và ticket đợi tới khi GĐ2 xong. Admin hiển thị trạng thái, phiên bản mã, nhận định, cách kiểm thử, tiến trình và ảnh. Khi chưa được duyệt, việc dừng ở **Chờ duyệt**.
 
-**Bảng model.** Trang **AI & Provider** gồm hai phần: **Model cho từng việc** và **Hãng AI & tài khoản**. Phần đầu gom model của bốn việc vào một bảng: **Assistant và GĐ2 Nexora**, **Khi model chính hết hạn mức**, **Code Repro**, **Agent Microbig**. Mọi ô chọn từ cùng một kho gồm model Codex và model của mọi hãng đã kết nối, kể cả DeepSeek. Owner đổi bao nhiêu ô cũng được, bấm **Lưu thay đổi**, xem lại danh sách cũ → mới rồi nhập mật khẩu Admin một lần. Hệ thống lưu lần lượt từng việc. Việc nào chạy thử không đạt thì giữ cấu hình cũ và nêu lý do, việc khác vẫn được lưu. Sai mật khẩu hoặc bị khóa thì dừng lại.
+**Bảng model.** Trang **AI & Provider** gồm hai phần: **Model cho từng việc** và **Hãng AI & tài khoản**. Phần đầu là một bảng xếp theo việc, model chính bên trái, dự phòng bên phải: **Đọc tin và viết ticket** (GĐ1), **Tìm bước tái hiện lỗi** (Code Repro), **Phân tích và sửa lỗi** (GĐ2 và GĐ3). Bảng dùng chung cho mọi dự án; dự án nào chạy giai đoạn nào thì bật, tắt ở menu **Dự án**. Mọi ô chọn từ cùng một kho gồm model Codex và model của mọi hãng đã kết nối, kể cả DeepSeek. Owner đổi bao nhiêu ô cũng được, bấm **Lưu thay đổi**, xem lại danh sách cũ → mới rồi nhập mật khẩu Admin một lần. Hệ thống lưu lần lượt từng việc. Việc nào chạy thử không đạt thì giữ cấu hình cũ và nêu lý do, việc khác vẫn được lưu. Sai mật khẩu hoặc bị khóa thì dừng lại.
 
-**Model Agent Microbig.** Trong **AI & Provider**, Owner chọn riêng model và mức suy luận cho phân tích và thực thi. Cả hai mặc định dùng `gpt-6.3-astra` ở mức `high`. Danh sách gồm model hiện trên tài khoản Codex đang dùng và model của các vendor đã kết nối, ở các mức Listener hỗ trợ. Tác vụ đọc danh sách từ bộ nhớ đệm của App Server khi đổi tài khoản và theo lịch. Nếu danh sách chưa sẵn sàng, Admin tạm khóa thay đổi. Các bước này giữ nguyên cấu hình của Assistant, GĐ1, GĐ2 và Nexora.
+**Model của GĐ2 và GĐ3.** Owner chọn model và mức suy luận cho phân tích (GĐ2) và sửa lỗi (GĐ3), mỗi giai đoạn thêm một model dự phòng tùy chọn. Lựa chọn áp dụng cho mọi dự án có giai đoạn đó. Hai model chính mặc định dùng `gpt-6.3-astra` ở mức `high`. Danh sách gồm model hiện trên tài khoản Codex đang dùng và model của các vendor đã kết nối, ở các mức Listener hỗ trợ. Tác vụ đọc danh sách từ bộ nhớ đệm của App Server khi đổi tài khoản và theo lịch. Nếu danh sách chưa sẵn sàng, Admin tạm khóa thay đổi. Dự phòng phải thuộc hãng khác model chính, vì các model cùng hãng dùng chung hạn mức và đăng nhập. Tới khi Owner lưu bộ chung lần đầu, GĐ2 của Nexora vẫn theo cấu hình cũ của Assistant.
+
+**Bật, tắt giai đoạn theo dự án.** Trong menu **Dự án**, mỗi dự án có công tắc GĐ2 và GĐ3; dự án chưa có chương trình cho giai đoạn nào thì ghi **Chưa có cho dự án này**. Mặc định mọi giai đoạn đều bật. Đổi công tắc cần mật khẩu Admin. Tắt chỉ chặn việc mới: ticket đang chạy được làm xong, ticket mới chờ và tự chạy khi bật lại. Tắt GĐ3 không dừng lượt sửa CI, kiểm tra website của việc đã duyệt. Trang **Báo cáo Agent** nêu giai đoạn nào đang tắt cho dự án nào. GĐ1 không có công tắc ở đây; chế độ nhận tin vẫn đổi trong phần cấu hình của dự án.
 
 **Kết nối vendor.** Trong **AI & Provider**, mục **Hãng AI & tài khoản**, mỗi hãng một dòng; dòng Codex mở ra danh sách tài khoản. Tại đây Owner tự kết nối vendor khác Codex: đăng nhập Claude hoặc Antigravity trên trang của hãng rồi dán mã, hoặc chọn một nhà cung cấp khác (DeepSeek, OpenRouter, Google, OpenAI và các nơi có trong danh sách) rồi dán khóa API. Kết nối, kết nối lại và gỡ cần nhập lại mật khẩu Admin. Kết nối xong, model của vendor có ngay trong danh sách; Owner nên **Chạy thử** trước khi lưu. Vendor đang được chọn ở bất kỳ ô nào thì không gỡ được. Đăng nhập nằm trên máy chủ, Admin không hiện lại khóa. DeepSeek có hàng riêng và kết nối được bằng **khóa DeepSeek của bot**, không phải dán lại; khi Owner đổi khóa đó trong Key & Secrets, kết nối này nhận khóa mới.
 
-Khi Owner chọn model của vendor nào, nội dung ticket, ảnh và mã nguồn của dự án đó được gửi tới vendor ấy; nhà cung cấp trung gian như OpenRouter chuyển tiếp tới hãng làm ra model. Agent Microbig không tự chuyển vendor, kể cả khi hết hạn mức. Nên dùng tài khoản hoặc khóa riêng có giới hạn chi tiêu. GĐ1 chỉ gọi đúng các hãng Owner đã chọn: hãng của model chính, và khi hãng đó hết hạn mức thì hãng ở ô dự phòng.
+Khi Owner chọn model của vendor nào, nội dung ticket, ảnh và mã nguồn của dự án đó được gửi tới vendor ấy; nhà cung cấp trung gian như OpenRouter chuyển tiếp tới hãng làm ra model. GĐ2 và GĐ3 chỉ chuyển sang hãng ở ô dự phòng mà Owner đã chọn; để trống thì không chuyển. Nên dùng tài khoản hoặc khóa riêng có giới hạn chi tiêu. GĐ1 chỉ gọi đúng các hãng Owner đã chọn: hãng của model chính, và khi hãng đó hết hạn mức thì hãng ở ô dự phòng.
 
-**Kho model chung.** Theo yêu cầu của Owner ngày 25/12/2026, mọi ô của bốn việc, cả model chính lẫn dự phòng, chọn được mọi model Codex và mọi model của hãng đã kết nối. Model chính và dự phòng của cùng một việc phải khác nhau.
+**Kho model chung.** Theo yêu cầu của Owner ngày 25/12/2026, mọi ô của bảng, cả model chính lẫn dự phòng, chọn được mọi model Codex và mọi model của hãng đã kết nối. Model chính và dự phòng của cùng một việc phải khác nhau.
 
 - **GĐ1:** model chính trả lời mọi tin. Hết hạn mức thì tới lựa chọn của mục **Khi model chính hết hạn mức**. Lỗi khác thì ca chờ, không đổi hãng.
 
-- **GĐ2 Nexora:** dùng model chính của Assistant. Khi phiên đó lỗi vì bất kỳ lý do gì, model ở ô **GĐ2 Nexora khi model chính lỗi** làm lại ticket từ đầu. Agent của vendor chạy trong hộp cát, thấy thư mục của ticket đó, mã nguồn và tài liệu Nexora ở chế độ chỉ đọc, cùng phiên đăng nhập QA Owner và Staff. Báo cáo có khóa hoặc token thì không được đăng. Vendor hết hạn mức mà không có model khác nhận thì ticket chờ và tự chạy lại. Để trống ô dự phòng thì dùng DeepSeek Flash như trước.
+- **GĐ2 của mọi dự án:** khi phiên của model chính lỗi vì bất kỳ lý do gì, model dự phòng làm lại ticket từ đầu. Cả hai hết hạn mức thì ticket chờ, không mất lượt. Với Nexora, Agent của vendor chạy trong hộp cát, thấy thư mục của ticket đó, mã nguồn và tài liệu Nexora ở chế độ chỉ đọc, cùng phiên đăng nhập QA Owner và Staff. Báo cáo có khóa hoặc token thì không được đăng. Khi đã lưu bộ chung mà để trống ô dự phòng thì ticket chờ hạn mức; DeepSeek Flash không còn là mặc định.
+- **GĐ3:** model dự phòng nhận việc khi model chính lỗi hoặc hết hạn mức, trên bản mã sạch và trong thời gian còn lại của việc. Hết giờ hoặc Owner hủy thì không chuyển. Token ghi riêng cho từng model.
 - **Code Repro:** khi hai ô thuộc hai hãng khác nhau, model dự phòng nhận ca lúc model chính hết hạn mức, bị từ chối đăng nhập hoặc không có. Ca mới không phải chờ hết thời gian nghỉ của model chính. Ca chạy bằng Codex vẫn nhường tin đang chờ phân loại. Cả hai hết hạn mức thì ca mới chờ.
 - **Chạy thử** bắt vendor gọi một công cụ rồi kết luận bằng dữ liệu giả. Không đạt thì giữ cấu hình cũ.
 
-Với Agent Microbig, Owner nhập lại mật khẩu Admin khi **Chạy thử**, **Lưu thay đổi** hoặc **Quay về lần lưu trước**. Lưu xong, hệ thống tự chạy thử bằng cùng lần nhập đó; chạy thử không đạt thì báo lý do, lựa chọn đã lưu vẫn giữ. Kiểm tra dùng dữ liệu mẫu, có thể tốn hạn mức và giữ nguyên cấu hình. Phép kiểm tra chạy bằng chính vòng Agent của GĐ2 và GĐ3, không qua App Server, và không phải chờ lượt sửa đang chạy. Nếu hai bước trùng lựa chọn, hệ thống kiểm tra một lần. Lưu hoặc khôi phục áp dụng cho đề xuất mới, không cần khởi động lại dịch vụ. Mỗi báo cáo giữ hai lựa chọn từ lúc có đề xuất tới khi sửa xong. Báo cáo cũ giữ mặc định. **Báo cáo Agent** phân biệt lựa chọn dự kiến và model đã chạy. Nếu tài khoản không dùng được model đã lưu, lượt sửa dừng, nêu lý do và cho phép Owner yêu cầu phân tích lại.
+Với model của GĐ2 và GĐ3, Owner nhập lại mật khẩu Admin khi **Chạy thử**, **Lưu thay đổi** hoặc **Quay về lần lưu trước**. Lưu xong, hệ thống tự chạy thử bằng cùng lần nhập đó; chạy thử không đạt thì báo lý do, lựa chọn đã lưu vẫn giữ. Kiểm tra dùng dữ liệu mẫu, có thể tốn hạn mức và giữ nguyên cấu hình. Phép kiểm tra chạy bằng chính vòng Agent của GĐ2 và GĐ3, không qua App Server, và không phải chờ lượt sửa đang chạy. Kiểm tra gồm cả model dự phòng; các ô trùng lựa chọn được kiểm tra một lần. Lưu hoặc khôi phục áp dụng cho đề xuất mới, không cần khởi động lại dịch vụ. Mỗi báo cáo Microbig giữ hai model chính từ lúc có đề xuất tới khi sửa xong; model dự phòng lấy theo lựa chọn hiện tại lúc cần tới. Báo cáo cũ giữ mặc định. **Báo cáo Agent** phân biệt lựa chọn dự kiến và model đã chạy. Nếu tài khoản không dùng được model đã lưu và không có dự phòng, lượt sửa dừng, nêu lý do và cho phép Owner yêu cầu phân tích lại.
 
 **Quyết định của Owner.** Trong **Báo cáo Agent**, Owner kiểm tra đề xuất và các tệp liên quan rồi xác nhận **Từ chối** hoặc **Duyệt và thực thi** bằng mật khẩu Admin. Nhập một lần dùng cho các bước của mọi ticket trong 30 phút, trong thời gian đó mỗi lần duyệt vẫn có hộp xác nhận; nút **Khóa duyệt** kết thúc sớm. Công tắc GĐ3, key, tài khoản, model và dự án luôn hỏi mật khẩu. Từ chối kết thúc lượt. Mỗi quyết định chỉ áp dụng một lần cho đúng phiên bản đã xem. Báo cáo cũ thiếu dấu đối chiếu nội dung hoặc ảnh cần **Phân tích lại** trước khi duyệt. Phân tích lại luôn tạo lượt cần duyệt mới.
 
@@ -4909,12 +4912,12 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/pyproject.toml": "4f90accea359a9e13ff4cc11539042925635192699d61f8bfc451fe1c034ced6",
     "listener/src/tg_triage/__init__.py": "a0d704101dd43989f394a4c0ca7d54624c9e13eec981f932e47b3b0106cff595",
     "listener/src/tg_triage/__main__.py": "5e4919626e118d28e6357bb0968fd4d2963fa3c9009ff01a6f045088c2182b3f",
-    "listener/src/tg_triage/admin.py": "79889c489b814424b665ee08282f17d8c236552f0bf2f9d751dbbee856b66386",
+    "listener/src/tg_triage/admin.py": "5dd843bd48cdcf14b3287c74f8ce76bb8d956c7fd37ef44d2a75485b4959ea11",
     "listener/src/tg_triage/admin_journey.py": "d6b60bb241a86abe8b315caa0e8a99bb0df04f1b62556a06c50977f71344784c",
     "listener/src/tg_triage/admin_sources.py": "348f9c1189c05c9e9c09845fa8eacf430be591038767c9adcd6e845c352ba82c",
-    "listener/src/tg_triage/admin_static/app.css": "b53dd8a2b58114b39cef7b23b47de64b321f44e8a290dbe7775a5fb1a660512a",
-    "listener/src/tg_triage/admin_static/app.js": "8aa2b77b68c1bdc30efded8c962fc7412266698e8e7dccaf05cc3a4a5808f07e",
-    "listener/src/tg_triage/admin_static/index.html": "2d875ccb3f262ac9b1d25dee55e73479f50a42759c64aa828474bdc807d4ab04",
+    "listener/src/tg_triage/admin_static/app.css": "e00d33713f7114ba9c83f23b850d3b7d0a62e6b264d4e38b0a2d2c9d3edbdf6d",
+    "listener/src/tg_triage/admin_static/app.js": "e2850fb5cd3d5a92cd0b89e78a52b2799bc39ca656df4763f8f1b59ee47fdb4d",
+    "listener/src/tg_triage/admin_static/index.html": "340e20dd98f395b80b17651876993aa97c62ce05108a9936d8a1316831486204",
     "listener/src/tg_triage/analysis_choices.py": "596f09a18aef815a1ec8e8a8af79535d55a32ddbe9bd6bffea3b0cbde0aadda1",
     "listener/src/tg_triage/analysis_task.py": "f91cf1e28732c6a585eca133000065bb9c21fecb50354046ea02c791ed3def3c",
     "listener/src/tg_triage/app_server_quota.py": "2554f71e892df1d68bf7696fcdc78b7ce1072f5291ac810bc46fa6fbeebd7e51",
@@ -5008,7 +5011,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/legacy_preflight.py": "69223cb9c84b1e43594cfb5032f3a57ef379953534ae33f054f3feed2ff67b99",
     "listener/src/tg_triage/legacy_reconciliation.py": "e7eb60f2790be98f676d363431e70a4db8bf83924de86b89384fa7efb0fa7f89",
     "listener/src/tg_triage/lifecycle.py": "0c06d3a4360364b28a1be851bc7ff88080293486c3a7d6d8e276286eede84155",
-    "listener/src/tg_triage/microbig_models.py": "743e604f42e68995e94e2ec3c1586399cff7d5476cb49b49659b6a9e08188583",
+    "listener/src/tg_triage/microbig_models.py": "a386f85241180ee076b57f39ac89eb837545f68302a3190106bf54e654f52d5e",
     "listener/src/tg_triage/models.py": "4f5eccde0c4b989e7ae8fac637a3a1ee29c38b523c6b289c32a592b6dd672f79",
     "listener/src/tg_triage/offline_snapshot.py": "07589cfcb814048842bce602aeb5d1bd5e48705bd8ad1bafa0c79fb653b2909e",
     "listener/src/tg_triage/pacing.py": "148d4c11cf025a4714a5bd5f3eaf0910f08eecdabe1398758ae87fb378811d01",
@@ -5082,7 +5085,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/tests/fixtures/github_projects_schema.json": "cffb8201874afbe5107f3e7b65f39ff486727ffd44eca9e786162c43cd698497",
     "listener/tests/test_admin_decide.py": "f5b8d32e046242551251260545e76d8b87d2049521d3c5a76ef9a5d8802584c5",
     "listener/tests/test_admin_service.py": "f2db2b5123d440199ec3f6d932b0592646a3d5e5d8551d1dddbeecfd83e1cc91",
-    "listener/tests/test_admin_static.py": "6ce60fe709beea22c5817ef489aafb9363c7f9ee04a1e51d24e895cf415aa37b",
+    "listener/tests/test_admin_static.py": "c5d7da9244c32498b0c64873469ede97d53364f042b51e0d12642ca8fe7f7904",
     "listener/tests/test_assistant_contract.py": "370d8adda39967bef2a23d7dc05d81c015e9fb9c6e890dce705e3710a8b64e10",
     "listener/tests/test_assistant_decide_turn.py": "f248acd02f66817f6f3dc48ba4ff4cf435444b6e8f6a8f1b85dd6bb5ad34da96",
     "listener/tests/test_assistant_pack_format.py": "cbd5169b2b3a0ff201d1f60f8bd9e042e7ad5502fcd3e54d0fd41e903dd2769c",
@@ -5172,7 +5175,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/rules/readiness.md": "ed17d39ed8b7d21f3fd0a652dbd74d82a3d38757503f1501be75b60b6ef06e8c",
     "listener/rules/examples.md": "29a7645b677ad3ca80e55f9df9ea1013cf6ecf94da1be5a00edff2706d1ecaee"
   },
-  "runtime_fingerprint": "0edd021902182c88a74da92fa8746e69855dbad741ddbe66f1b9bbbf1d4b006d"
+  "runtime_fingerprint": "36009d89f0d6130a1bcf1f01094171bc6adf370d565b7e12273fdea307627916"
 }
 ```
 
@@ -5215,6 +5218,7 @@ flowchart TD
 
 | Version | Ngày giờ (Asia/Saigon) | Tác giả | Thay đổi |
 |---|---|---|---|
+| v1.18.93 | 2026-12-26 00:45 | Claude Code / AlexChu | Admin: GĐ2 và GĐ3 dùng một bộ model chung cho mọi dự án, có model dự phòng cho từng giai đoạn; menu Dự án có công tắc bật, tắt GĐ2 và GĐ3 theo dự án. Quy tắc xử lý tin của GĐ1 không đổi. Owner yêu cầu ngày 26/12/2026. |
 | v1.18.92 | 2026-12-25 23:20 | Claude Code / AlexChu | Admin: Theo dõi batch, Nhật ký lượt và Chi phí gộp dữ liệu của mọi dự án, lọc chung bằng một bộ chọn dự án; Chi phí có thêm GĐ3 và bảng theo dự án. Phiên GĐ3 ghi lại token, kể cả phiên không đạt. Quy tắc xử lý tin không đổi. Owner yêu cầu ngày 25/12/2026. |
 | v1.18.91 | 2026-12-25 22:30 | Claude Code / AlexChu | Admin: mật khẩu nhập cho một ticket dùng tiếp được 30 phút cho các bước của ticket khác, có nút Khóa duyệt. Công tắc, key, tài khoản, model và dự án vẫn hỏi mỗi lần. Trả lại hai hash trong `changed_rule_hashes` mà v1.18.90 đã ghi đè nhầm; tệp quy tắc không đổi. Owner yêu cầu ngày 25/12/2026. |
 | v1.18.90 | 2026-12-25 21:00 | Claude Code / AlexChu | Admin: Báo cáo Agent mở bằng bảng ticket theo người giữ việc, kéo thả để chuyển bước và xếp hàng chờ của Agent Microbig, danh sách batch có nội dung và kết quả. Quy tắc không đổi. |

@@ -1,4 +1,7 @@
-"""Model choices for Microbig only. Admin publishes selections, the worker owns probe results."""
+"""The common models of GD2 and GD3, and which stage runs for which project.
+
+Admin publishes both, the worker owns probe results. They live beside the reports of Microbig, whose Agents came first.
+"""
 
 import hashlib
 import json
@@ -15,11 +18,17 @@ from .codex_app_relay import EFFORT_VALUES, MODEL_RE, active_home
 
 DEFAULT = ("gpt-6.3-astra", "high")
 STAGES = ("analysis", "execution")
+# The model behind each one, or None. Settings saved before every project shared them have no such fields.
+SPARES = tuple(stage + "_fallback" for stage in STAGES)
+SLOTS = STAGES + SPARES
 CATALOG = Path("/run/microbig-models/catalog.json")
 HOME = Path("/var/lib/tg-triage-codex")
 VENDORS = Path("/data/agent-vendors")
 SETTINGS = "microbig-models.json"
 RESULT = "model-check.json"
+SWITCHES = "stage-switches.json"
+# The stages that can be switched off, for every project that has a program for them. "legacy" is the first project.
+SWITCHED = {"legacy": ("gd2",), "1498903305": ("gd2", "gd3")}
 CHECK_TTL = 600
 # `vendor:model`. Routers name their models `maker/model`, which the relay of the other workflows does not take.
 VENDOR_MODEL_RE = re.compile(r"[a-z][a-z0-9-]{0,30}:[A-Za-z0-9._:/@~-]{1,90}")
@@ -161,21 +170,32 @@ def catalog():
         return {}, ""
 
 
+def _vendor(model):
+    return model.partition(":")[0] if ":" in model else "codex"
+
+
 def validate(pair, options=None):
-    if type(pair) is not dict or pair.keys() != set(STAGES):
+    if type(pair) is not dict or pair.keys() not in (set(STAGES), set(SLOTS)):
         raise ValueError("invalid stages")
-    for item in pair.values():
+    for key, item in pair.items():
+        if item is None and key in SPARES:
+            continue
         if (type(item) is not dict or item.keys() != {"model", "effort"}
                 or not _valid(item["model"])
                 or item["effort"] not in EFFORT_VALUES
                 or options is not None and item["effort"] not in options.get(item["model"], ())):
             raise ValueError("invalid model selection")
+    for stage, spare in zip(STAGES, SPARES):
+        # Models of one provider share its quota and login, so one of them cannot stand in for another.
+        if pair.get(spare) and _vendor(pair[spare]["model"]) == _vendor(pair[stage]["model"]):
+            raise ValueError("fallback of the same provider")
     return pair
 
 
 def pinned(doc):
     # Legacy proposals predate the split. They could only run on DEFAULT, even after a settings change.
-    pair = validate(doc["models"]) if "models" in doc else defaults()
+    # The model behind them is not part of a proposal: it is whichever the Owner has chosen when it is needed.
+    pair = {key: validate(doc["models"])[key] for key in STAGES} if "models" in doc else defaults()
     if pair["analysis"] != dict(model=doc.get("model"), effort=doc.get("effort")):
         raise ValueError("inconsistent proposal")
     return pair
@@ -209,7 +229,7 @@ def _check_status(root, job, version, now):
         state = "expired"
     status = dict(state=state, selected=selected, at=job["at"])
     if state == "failed" and result.get("problem") in PROBLEMS:
-        status.update(problem=result["problem"], model=next((v["model"] for v in selected.values() if v["model"] == result.get("model")), None))
+        status.update(problem=result["problem"], model=next((v["model"] for v in selected.values() if v and v["model"] == result.get("model")), None))
     return status
 
 
@@ -217,6 +237,7 @@ def view(root):
     data = settings(root)
     options, version = catalog()
     return dict(options=options, catalog=version, selected=data["selected"], previous=data["previous"],
+                shared=data["selected"].keys() == set(SLOTS),
                 revision=_digest(data), check=_check_status(root, data["check"], version, time.time()))
 
 
@@ -243,6 +264,8 @@ def change(root, args, actor):
             data["check"] = dict(selected=selected, at=now, catalog=version, id=secrets.token_hex(16))
         else:
             if selected == data["selected"] or (action == "restore" and selected != data["previous"]):
+                raise Conflict()
+            if action == "save" and selected.keys() != set(SLOTS):
                 raise Conflict()
             data.update(previous=data["selected"], selected=selected, check=None)
         data.update(actor=actor, action=action, at=now, operation=secrets.token_hex(16))
@@ -276,7 +299,34 @@ def check_by_job(root, start, poll, stop):
     if state == "pending":
         choices = validate(job["selected"], options)
         start(dict(id=job["id"], state="running"), receipt,
-              [dict(v) for v in dict.fromkeys(tuple(v.items()) for v in choices.values())])
+              [dict(v) for v in dict.fromkeys(tuple(v.items()) for v in choices.values() if v)])
+
+
+def _switched_off(root):
+    try:
+        off = _read(root / "decisions" / SWITCHES)["off"]
+    except FileNotFoundError:
+        return {}
+    if type(off) is not dict or any(type(stages) is not list for stages in off.values()):
+        raise ValueError("invalid stage switches")
+    return off
+
+
+def switches(root):
+    off = _switched_off(root)
+    return {project: {stage: stage not in off.get(project, ()) for stage in stages} for project, stages in SWITCHED.items()}
+
+
+def switch(root, project, stage, on, actor):
+    """The Agents look at this file before each ticket. What has already begun is brought to its end."""
+    if type(on) is not bool or type(project) is not str or stage not in SWITCHED.get(project, ()):
+        raise ValueError("unknown stage")
+    with _WRITE_LOCK:
+        state = switches(root)
+        state[project][stage] = on
+        off = {name: [key for key, value in stages.items() if not value] for name, stages in state.items()}
+        _publish(root / "decisions" / SWITCHES, dict(off={k: v for k, v in off.items() if v}, actor=actor, at=int(time.time())))
+    return state
 
 
 if __name__ == "__main__":

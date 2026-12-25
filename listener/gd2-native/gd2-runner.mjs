@@ -1,10 +1,11 @@
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { parseCodexLog, runCodexAgent, splitModel, vendorName } from './codex-agent.mjs'
+import { isLoginError, parseCodexLog, runCodexAgent, splitModel, vendorName } from './codex-agent.mjs'
 import { runFlashAgent } from './flash-agent.mjs'
 import { parseTaskMd, publishTicketResult } from './publish.mjs'
-import { holdsSecret, runAgent } from './vendor-agent.mjs'
+import { MODELS, SETTINGS, stageModels, stageOn, SWITCHES } from './stage-settings.mjs'
+import { holdsSecret, runAgent, vendorsFolder } from './vendor-agent.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const TICKETS_ROOT = process.env.GD2_TICKETS_ROOT || '/data/agentfleet/gd2'
@@ -63,6 +64,26 @@ function readModelRouting(secretsDir = SECRETS_DIR) {
   return {
     primary: { connection: 'app_server', model: 'gpt-6.3-astra', effort: 'medium' },
     fallback: { connection: 'deepseek', model: 'deepseek-flash', effort: null },
+  }
+}
+
+const modified = files => files.map(file => {
+  try { return statSync(file, { throwIfNoEntry: false })?.mtimeMs } catch { return undefined }
+}).join()
+
+/** The GĐ2 of the first project. Its models and its switch are the ones of every project. */
+export function options(env = process.env) {
+  const settings = env.GD2_SETTINGS || SETTINGS, models = join(settings, MODELS)
+  const secrets = env.GD2_SECRETS_DIR || SECRETS_DIR
+  const connection = choice => choice && { connection: choice.model.includes(':') ? 'vendor' : 'app_server', ...choice }
+  return {
+    enabled: () => stageOn(join(settings, SWITCHES), 'legacy', 'gd2'),
+    // Until the common models are saved once, this project keeps the ones of the Assistant.
+    routing: () => {
+      const { primary, fallback, shared } = stageModels(models, 'analysis')
+      return shared ? { primary: connection(primary), fallback: connection(fallback), shared } : readModelRouting(secrets)
+    },
+    account: () => modified([env.CODEX_LOGIN || '/run/tg-gd2-codex/auth.json', models, join(secrets, 'assistant-models'), vendorsFolder(env)]),
   }
 }
 
@@ -333,14 +354,23 @@ export async function processTicket(item, opts = {}) {
     try {
       runResult = await first.run()
     } catch (err) {
-      const next = use(routing.fallback)
-      if (opts.noFallback || first.stage === 'flash' || (next.provider === first.provider && next.model === first.model)) throw err
+      // Common models without a second one: the ticket waits or fails. Only the old setting had Flash as its default.
+      const next = routing.shared && !routing.fallback ? null : use(routing.fallback)
+      if (!next || first.stage === 'flash' || (next.provider === first.provider && next.model === first.model)) throw err
       const tailLines = err.output ? String(err.output).split('\n').map(l => l.trim()).filter(Boolean).slice(-2).join(' | ') : ''
       const detail = tailLines ? ` :: ${tailLines.slice(0, 220)}` : ''
       const name = vendorName(first.provider)
       console.error(`[gd2-native] ${name} failed (${err.message}${detail}), falling back to ${next.provider}:${next.model}`)
       progress.setStage(`fallback_${next.stage}`, 'fallback', `${name} lỗi (${err.message}) → chuyển sang ${next.model}`, { provider: next.provider, model: next.model })
-      runResult = await next.run()
+      // What the first model left half done must not pass for the work of the second.
+      for (const file of ['PLAN.json', 'RESULT.md']) rmSync(join(ticketDir, file), { force: true })
+      try {
+        runResult = await next.run()
+      } catch (second) {
+        // Neither can work now. That is not the ticket's fault, so it waits for whichever is back first.
+        if (!err.quota || !(second.quota || isLoginError(second.reason || second.message))) throw second
+        throw second.quota && second.resetAt && !(err.resetAt <= second.resetAt && err.resetAt) ? second : err
+      }
     }
 
     if (opts.checkResult) await opts.checkResult(item)
@@ -418,7 +448,7 @@ export async function sweepOnce(opts = {}) {
   let tickets = list()
   const account = () => opts.account?.() ?? ''
   let processed = 0
-  while (tickets.length) {
+  while (tickets.length && (opts.enabled?.() ?? true)) {
     const item = tickets.shift()
     tried.add(item.key)
     if (opts.revise) {
@@ -541,13 +571,14 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     console.log(`[gd2-native] Seeded ${tickets.length} existing tickets into ${STATE_FILE}`)
     process.exit(0)
   }
+  const opts = options()
   if (process.argv.includes('--once')) {
-    await sweepOnce()
+    await sweepOnce(opts)
     process.exit(0)
   }
   console.log(`[gd2-native] Python-free GD2 runner started (root=${TICKETS_ROOT}, poll=${POLL_MS}ms)`)
   for (;;) {
-    await sweepOnce()
+    await sweepOnce(opts)
     await new Promise(r => setTimeout(r, POLL_MS))
   }
 }

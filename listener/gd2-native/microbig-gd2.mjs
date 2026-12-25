@@ -4,8 +4,9 @@ import { createHash } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { sweepOnce } from './gd2-runner.mjs'
+import { helps, MODELS, stageModels, stageOn, SWITCHES } from './stage-settings.mjs'
 import { holdsSecret, runAgent, vendorsFolder } from './vendor-agent.mjs'
-import { exportTree, inOrder, projectToken, Refused, REPO, syncMirror } from './microbig-workspace.mjs'
+import { exportTree, inOrder, projectToken, Refused, REPO, PROJECT_ID, syncMirror } from './microbig-workspace.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const strings = (value, max) => Array.isArray(value) && value.length <= max
@@ -67,17 +68,6 @@ export function ownerAnswers(state, number) {
   }
 }
 
-export function selection(file, stage) {
-  const fallback = { model: 'gpt-6.3-astra', effort: 'high' }
-  try {
-    const choice = JSON.parse(readFileSync(file, 'utf8')).selected?.[stage]
-    return choice?.model && choice?.effort ? choice : fallback
-  } catch (error) {
-    if (error.code === 'ENOENT') return fallback
-    throw error
-  }
-}
-
 /** Keep one read-only copy of main for the Agent; `current` always points to a complete one. */
 export async function refreshSource({ mirror, sources, token, remote }) {
   const sha = await syncMirror({ mirror, token, remote })
@@ -101,17 +91,22 @@ export function options(env = process.env) {
   const routes = env.MICROBIG_ROUTES || '/var/lib/agentfleet/tg/project-routes.json'
   const token = () => projectToken(routes)
   const answered = env.MICROBIG_STATE || '/var/lib/microbig-review'
-  const models = env.MICROBIG_MODELS || '/var/lib/microbig-review/decisions/microbig-models.json'
+  const models = env.MICROBIG_MODELS || join(answered, 'decisions', MODELS)
   const login = env.CODEX_LOGIN || '/run/tg-gd2-codex/auth.json'
   return {
     agentMd: join(HERE, 'MICROBIG-GD2.md'),
     agent: runAgent,
-    noFallback: true,
+    enabled: () => stageOn(join(answered, 'decisions', SWITCHES), PROJECT_ID, 'gd2'),
     ownerSession: false,
     staffSession: false,
     evidenceNote: 'ticket',
     ghToken: token,
-    routing: () => ({ primary: { connection: 'app_server', ...selection(models, 'analysis') } }),
+    // `agent` above runs every provider inside the sandbox, the second model too. `shared`: without one there is none.
+    routing: () => {
+      const { primary, fallback } = stageModels(models, 'analysis')
+      return { primary: { connection: 'app_server', ...primary }, shared: true,
+        fallback: helps(fallback, primary.model) ? { connection: 'app_server', ...fallback } : null }
+    },
     // One of these changes when the Owner picks another account or model, or loads a vendor. That ends a wait for quota at once.
     account: () => [login, models, vendorsFolder(env)].map(file => {
       try { return statSync(file, { throwIfNoEntry: false })?.mtimeMs } catch { return undefined }

@@ -44,11 +44,13 @@ idle
 
 if [ $action = remove ]; then
   [ -e "$live" ] || die "Chưa kết nối $label"
-  ! jq -e --arg v "$name:" '[.selected[].model | startswith($v)] | any' "$settings" >/dev/null 2>&1 \
-    || die "Agent Microbig đang dùng model của $label, hãy chọn model khác trước"
-  uses() { jq -e --arg v "$name:" '[.[]?.model // "" | startswith($v)] | any' "$chosen/$1" >/dev/null 2>&1; }
-  ! uses assistant-limits || die "Mục Khi model chính hết hạn mức đang dùng model của $label, hãy chọn model khác trước"
-  ! uses assistant-models || die "Assistant hoặc GĐ2 Nexora đang dùng model của $label, hãy chọn model khác trước"
+  uses() { jq -e --arg v "$name:" "[$2 | .model? // \"\" | startswith(\$v)] | any" "$1" >/dev/null 2>&1; }
+  ! uses "$settings" '.selected[]?' || die "GĐ2 hoặc GĐ3 đang dùng model của $label, hãy chọn model khác trước"
+  ! uses "$chosen/assistant-limits" '.[]?' || die "Phần dự phòng khi đọc tin đang dùng model của $label, hãy chọn model khác trước"
+  ! uses "$chosen/assistant-models" '.primary?' || die "Phần đọc tin đang dùng model của $label, hãy chọn model khác trước"
+  # The second model of the Assistant only counts until GĐ2 has common models.
+  jq -e '.selected | has("analysis_fallback")' "$settings" >/dev/null 2>&1 || ! uses "$chosen/assistant-models" '.fallback?' \
+    || die "GĐ2 đang dùng model của $label làm dự phòng, hãy chọn model khác trước"
   ! grep -qE "(^|\| )$name:" "$chosen/codex-model" 2>/dev/null \
     || die "Code Repro đang dùng model của $label, hãy chọn model khác trước"
   rm -rf "$live" "$new"
