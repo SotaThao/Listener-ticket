@@ -108,12 +108,12 @@ class TicketTemplatesTests(unittest.TestCase):
 
     def test_recent_ticket_question_renders_only_validated_issue_numbers(self):
         from types import SimpleNamespace
-        from tg_triage.rules_intake import _question
+        from tg_triage.rules_ops import _question
         from tg_triage.rules_pending_store import RulesHalt
 
         pipeline = SimpleNamespace(config=config('live'))
         decision = SimpleNamespace(questions=('question.recent_ticket',), asked_fields=())
-        with patch('tg_triage.rules_intake._send_ops') as send:
+        with patch('tg_triage.rules_ops._send_ops') as send:
             _question(pipeline, None, 'topic', decision, candidate_numbers=[42, 17])
             self.assertIn('#42, #17', send.call_args.args[4])
             send.reset_mock()

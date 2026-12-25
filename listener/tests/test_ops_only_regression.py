@@ -111,7 +111,7 @@ class OpsOnlyRegressionTests(unittest.TestCase):
 
     def test_ops_notice_collision_remains_ambiguous_and_blocks_resend(self):
         from tg_triage.rules_pending_store import RulesHalt
-        from tg_triage.rules_intake import _send_ops
+        from tg_triage.rules_ops import _send_ops
         root=Path(__file__).resolve().parents[1]
         snapshot=RulesSnapshot(root/'rules',root/'templates'/'github-ticket',extensions=True)
         store=Store(':memory:'); self.addCleanup(store.close)
@@ -129,7 +129,7 @@ class OpsOnlyRegressionTests(unittest.TestCase):
         self.assertEqual(len(sent),1)
 
     def test_readonly_notice_is_not_resent_after_restart(self):
-        from tg_triage.rules_intake import _read_only_result
+        from tg_triage.rules_ops import _read_only_result
         root=Path(__file__).resolve().parents[1]
         snapshot=RulesSnapshot(root/'rules',root/'templates'/'github-ticket',extensions=True)
         with TemporaryDirectory() as directory:
@@ -219,7 +219,7 @@ class OpsOnlyRegressionTests(unittest.TestCase):
         self.assertEqual(local_binding_blockers(store.connection),[])
 
     def test_analysis_receipt_is_keyed_to_ops_and_does_not_resend(self):
-        from tg_triage.rules_intake import _read_only_result
+        from tg_triage.rules_ops import _read_only_result
         root = Path(__file__).resolve().parents[1]
         snapshot = RulesSnapshot(root / 'rules', root / 'templates' / 'github-ticket', extensions=True)
         store = Store(':memory:'); self.addCleanup(store.close)

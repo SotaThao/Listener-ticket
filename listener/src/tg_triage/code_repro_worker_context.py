@@ -174,7 +174,7 @@ def _check_followup(connection, job, keys):
 
 def copy_case(connection, config, job, *, allow_images=False):
     """Copy one claim's actual source messages while its SQLite transaction is held."""
-    from .rules_intake import _source_evidence_id
+    from .rules_evaluation import _source_evidence_id
 
     try:
         keys = _source_keys(json.loads(job["source_refs"]))

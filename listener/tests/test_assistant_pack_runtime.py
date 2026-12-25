@@ -14,7 +14,7 @@ from unittest.mock import AsyncMock, patch
 from tg_triage import assistant_pack, classification_log
 from tg_triage.__main__ import _load_assistant_pack, _load_decision_rules, main
 from tg_triage.pipeline import Pipeline
-from tg_triage.rules_intake import evaluate_batch
+from tg_triage.rules_evaluation import evaluate_batch
 from tg_triage.store import Store
 from tg_triage.thinking import CURRENT, Turn
 from tests.helpers import config, message

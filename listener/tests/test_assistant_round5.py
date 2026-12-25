@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from tg_triage import assistant, rules_intake
+from tg_triage import assistant, rules_ops
 from tg_triage.__main__ import _load_decision_rules
 from tg_triage.assistant_extractor import AssistantExtractor, batch_fingerprint, LIVE_GRANT_LEASE_S
 from tg_triage.assistant_loop import AttemptTracker
@@ -122,9 +122,9 @@ class AssistantRound5Tests(unittest.TestCase):
                 self.assertEqual(runtime.attempts.status(fp), 'WAIT_INFRA')
                 self.assertEqual(store.connection.execute('SELECT attempts FROM rules_topics WHERE topic_id=?', (topic,)).fetchone()[0], 0)
                 clock.advance(86400)
-                with patch.object(rules_intake, '_send_ops', return_value=True) as notice, patch.object(
-                        rules_intake, '_escalate', wraps=rules_intake._escalate) as escalate:
-                    rules_intake._assistant_wait(pipeline, [source], topic)
+                with patch.object(rules_ops, '_send_ops', return_value=True) as notice, patch.object(
+                        rules_ops, '_escalate', wraps=rules_ops._escalate) as escalate:
+                    rules_ops._assistant_wait(pipeline, [source], topic)
                 self.assertEqual(runtime.attempts.status(fp), 'ESCALATED')
                 self.assertEqual(store.connection.execute('SELECT status FROM rules_topics WHERE topic_id=?', (topic,)).fetchone()[0], 'ESCALATED')
                 escalate.assert_called_once(); notice.assert_called_once()

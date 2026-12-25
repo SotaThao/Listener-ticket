@@ -228,7 +228,7 @@ def _unposted_upcoming_replay(connection, batch_id, ordinal, topic, keys, plan, 
     from contextlib import nullcontext
     from types import SimpleNamespace
     from .recent_tickets import upcoming_replay_target
-    from .rules_intake import _source_evidence_id
+    from .rules_evaluation import _source_evidence_id
     from .store import _to_message
 
     if (ordinal!=0 or not keys or plan.get('upcoming_replay') is not True or plan.get('pending_topic')
@@ -565,7 +565,7 @@ def _recoverable_batch_groups(connection, *, parent_claims=None, intent_checkpoi
                 if any(key[0]!=keys[0][0] for key in keys): raise ValueError()
                 import sqlite3
                 from .store import _to_message
-                from .rules_intake import _source_evidence_id
+                from .rules_evaluation import _source_evidence_id
                 old_factory=connection.row_factory
                 try:
                     connection.row_factory=sqlite3.Row
@@ -608,7 +608,7 @@ def _recoverable_batch_groups(connection, *, parent_claims=None, intent_checkpoi
                         if (row['decision']!=expected_decision or row['issue_number']!=target_number or row['issue_url']!=target_url
                                 or row['reason']!='lifecycle_related_episode' or not historical and not row['github_called_at']): raise ValueError()
                     current=connection.execute('SELECT status FROM rules_topics WHERE topic_id=?',(topic,)).fetchone()
-                    from .rules_intake import _ops_notice_identity
+                    from .rules_ops import _ops_notice_identity
                     if (episode[0]=='done' and episode[5]==plan['targets'][0]['number']
                             and episode[2]==f'https://github.com/{episode[4]}/issues/{episode[1]}'
                             and answer and tuple(answer)==('done','recurrence',anchor.message_id)
@@ -638,7 +638,7 @@ def _recoverable_batch_groups(connection, *, parent_claims=None, intent_checkpoi
                 finally:
                     connection.row_factory=old_factory
                 from .store import _to_message
-                from .rules_intake import _source_evidence_id
+                from .rules_evaluation import _source_evidence_id
                 evidence_ok=bool(evidence_row and (plan.get('lifecycle_sources') or {}).get(str(question_key[1]),plan.get('lifecycle_source_evidence'))==_source_evidence_id(_to_message(evidence_row)))
                 parent=target['reply_to_id']; root_id=target.get('target_source_id',parent)
                 if parent>=target['reply_message_id']: raise ValueError()
@@ -652,10 +652,10 @@ def _recoverable_batch_groups(connection, *, parent_claims=None, intent_checkpoi
                 root_ok=bool(root and q and root[0]==target.get('recurrence_origin_number',q[0])
                     and root[1]==f'https://github.com/{q[1]}/issues/{root[0]}')
                 if root_ok and target.get('recurrence_origin_number'):
-                    from .rules_intake import _stored_recurrence_lineage
+                    from .rules_lifecycle import _stored_recurrence_lineage
                     chain=_stored_recurrence_lineage(connection,target['chat_id'],q[1],root[0])
                     root_ok=any(edge=={'number':q[0],'source_id':target.get('recurrence_parent_source_id')} for edge in chain)
-                from .rules_intake import _ops_notice_identity
+                from .rules_ops import _ops_notice_identity
                 if (q and notice and batch and current and current[0]=='OPEN' and source and evidence_ok and
                         q[0]==target['number'] and q[3]==plan.get('lifecycle_question') and q[4]==batch[0] and
                         q[5]==plan.get('lifecycle_evidence_answer') and q[6]==plan.get('lifecycle_recurrence_answer') and
@@ -687,7 +687,7 @@ def _recoverable_batch_groups(connection, *, parent_claims=None, intent_checkpoi
                     from .rules_analysis import source_bindings_valid,member_states_valid
                     content_ok=content_ok and receipt is not None and source_bindings_valid(connection,receipt) and member_states_valid(connection,plan,topic)
                     finished=content_ok
-                from .rules_intake import _ops_notice_identity
+                from .rules_ops import _ops_notice_identity
                 if finished and notice and proof and proof[0]==state and proof[1]==expected and content_ok and notice[0]=='sent' and _ops_notice_identity(connection,notice[3],notice[1]):
                     current=connection.execute('SELECT status FROM rules_topics WHERE topic_id=?',(topic,)).fetchone()
                     if not current or current[0] not in ('OPEN','CLOSED'): raise ValueError()
@@ -1812,7 +1812,7 @@ class RulesPendingStore:
     def _save_upcoming_handoff(self, connection, batch_id, ordinal, intent, plan, receipts):
         from .classification_log import record_recent_append_outcome
         from .recent_tickets import upcoming_still_proven
-        from .rules_intake import _source_evidence_id
+        from .rules_evaluation import _source_evidence_id
         from .store import _to_message
 
         targets = plan.get('targets', ())
@@ -1848,7 +1848,7 @@ class RulesPendingStore:
     def save_replay_append(self, batch_id, fingerprint, plan, receipts):
         """Make one proven replay group durable before acknowledging its original bundle."""
         from .recent_tickets import upcoming_replay_target
-        from .rules_intake import _source_evidence_id
+        from .rules_evaluation import _source_evidence_id
         from .store import _to_message
 
         keys = [tuple(key) for key in plan.get('source_keys', ())]
@@ -2334,7 +2334,7 @@ class RulesPendingStore:
             return binding
 
     def _sent_question(self, ops_chat_id, notice_id):
-        from .rules_intake import _ops_notice_identity
+        from .rules_ops import _ops_notice_identity
 
         if not _ops_notice_identity(self.store.connection, ops_chat_id, notice_id):
             return None
@@ -2563,7 +2563,7 @@ def _lifecycle_relation_blockers(connection,tables,*,full_scan=False):
                     notice=connection.execute("SELECT kind,status,notice_id,ops_chat_id FROM rules_notices WHERE topic_id=? AND kind='question' AND status='sent'",(topic,)).fetchone()
                     from .ticket_status import sent_notice_identity
                     if notice:
-                        from .rules_intake import _ops_notice_identity
+                        from .rules_ops import _ops_notice_identity
                         if not _ops_notice_identity(connection,notice[3],notice[2]):raise ValueError()
                         notice_chat=notice[3]
                     else:

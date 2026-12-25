@@ -25,7 +25,7 @@ p8 = import_module('eval-assistant-p8')
 from tg_triage import assistant_app_server, codex_app_server
 from tg_triage.models import IncomingMessage
 from tg_triage.router_transport import RouterError
-from tg_triage.rules_intake import early_decision_trace
+from tg_triage.rules_evaluation import early_decision_trace
 from tg_triage.store import Store
 
 

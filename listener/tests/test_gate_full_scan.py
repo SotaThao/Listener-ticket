@@ -391,7 +391,7 @@ class GateFullScanTests(unittest.TestCase):
 
     def populate_analysis_reviews(self, count, *, padded=False):
         from tg_triage.rules_analysis import VERSION, digest, init_store
-        from tg_triage.rules_intake import _source_evidence_id
+        from tg_triage.rules_evaluation import _source_evidence_id
         from tg_triage.store import _to_message
         store = Store(self.db)
         chat = message().chat_id

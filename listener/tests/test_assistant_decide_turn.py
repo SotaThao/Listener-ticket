@@ -182,7 +182,7 @@ class AssistantDecideTurnTests(unittest.TestCase):
         chat = Mock(side_effect=[malformed, reply(), reply(43, cache=9)])
         runtime = self.runtime(chat)
         first = self.job()
-        with patch('tg_triage.rules_intake._evaluate_batch', side_effect=AssertionError('propose path')):
+        with patch('tg_triage.rules_evaluation._evaluate_batch', side_effect=AssertionError('propose path')):
             groups, run_id, outcome = runtime.decide(first)
             _, second_run, second_outcome = runtime.decide(self.job(43, thread=run_id))
         self.assertEqual((outcome, second_outcome, groups[0].run_id), ('done', 'done', run_id))

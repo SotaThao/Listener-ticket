@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
-from tg_triage import code_catalog, evidence_format, rules_intake
+from tg_triage import code_catalog, evidence_format, rules_batch
 from tg_triage.code_repro import ReproWorker
 from tg_triage.code_sync_status import SyncStatusError
 from tg_triage.pipeline import Pipeline
@@ -53,7 +53,7 @@ class WorkerTests(TestCase):
                                  rules_snapshot=snapshot, notice_sender=self.sender)
         source = message(42, text="POS kẹt giấy, fixture@example.invalid", sender_id=12)
         self.assertTrue(self.store.start_classifying(source))
-        self.assertEqual(rules_intake._process_batch(self.pipeline, [source]).reason, "rules_repro_parked")
+        self.assertEqual(rules_batch._process_batch(self.pipeline, [source]).reason, "rules_repro_parked")
         self.bundle = SimpleNamespace(sha="a" * 40, mode="pack", catalog_repo_sha="c" * 40,
                                       guidance="Approved fixture", catalog=code_catalog.load(live=False))
         self.loader = Mock(return_value=self.bundle)

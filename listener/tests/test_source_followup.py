@@ -7,7 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from tg_triage import rules_intake
+from tg_triage import rules_batch, rules_effects, rules_evaluation, rules_ops, rules_replies
 from tg_triage.decision_rules import RulesSnapshot
 from tg_triage.pipeline import Pipeline
 from tg_triage.rules_pending_store import check_connection_before_recovery
@@ -436,7 +436,7 @@ class SourceFollowupTests(unittest.TestCase):
                         other = self.source(env, 99)
                         env.store.enqueue(other)
                         env.pending.create('other', other.chat_id, other.message_id)
-                        env.pending.record_decision('other', env.pipeline.rules_snapshot.evaluate({}, rules_intake.code_facts([other])))
+                        env.pending.record_decision('other', env.pipeline.rules_snapshot.evaluate({}, rules_evaluation.code_facts([other])))
                 env.provider.before_answer = race
                 env.provider.responses.extend(['bug', 'unknown'])
                 env.pipeline.process(self.source(env, 43))
@@ -618,7 +618,7 @@ class SourceFollowupTests(unittest.TestCase):
                 env=self.make_pipeline(path=path,extensions=True)
                 _,topic=self.seed(env); incoming=self.source(env,43,text='POS ket giay')
                 env.provider.responses.append(response)
-                with patch.object(rules_intake,'_complete_source_followup',side_effect=Died()):
+                with patch.object(rules_replies,'_complete_source_followup',side_effect=Died()):
                     with self.assertRaises(Died): env.pipeline.process(incoming)
                 self.assertEqual(len(env.pending.sources(topic)),2)
                 check_connection_before_recovery(env.store.connection)
@@ -817,7 +817,7 @@ class SourceFollowupTests(unittest.TestCase):
                 path=Path(temp.name)/'store.db'
                 env=self.make_pipeline(path=path,extensions=True); self.seed(env)
                 env.provider.responses.append('bug')
-                with patch.object(rules_intake,'_create_single',side_effect=Died()):
+                with patch.object(rules_effects,'_create_single',side_effect=Died()):
                     with self.assertRaises(Died): env.pipeline.process(self.source(env,43,text='POS ket giay'))
                 check_connection_before_recovery(env.store.connection)
                 env.store.close(); resumed=self.make_pipeline(path=path,extensions=True)
@@ -844,15 +844,15 @@ class SourceFollowupTests(unittest.TestCase):
         env.provider.responses.append(None)
         env.pipeline.process(self.source(env,44,sender_id=11))
         env.provider.responses.append('bug')
-        with patch.object(rules_intake,'_complete_source_followup',side_effect=Died()):
+        with patch.object(rules_replies,'_complete_source_followup',side_effect=Died()):
             with self.assertRaises(Died): env.pipeline.process(self.source(env,43,text='POS ket giay'))
         order=[]
-        expire=env.pending.expire_due; complete=rules_intake._complete_source_followup
+        expire=env.pending.expire_due; complete=rules_replies._complete_source_followup
         def expiry(*args): order.append('expiry'); return expire(*args)
         def replay(*args,**kwargs): order.append('replay'); raise RuntimeError('transient fake failure')
         env.provider.before_answer=lambda ids: order.append('hold')
         env.provider.responses.append(None)
-        with patch.object(env.pending,'expire_due',side_effect=expiry), patch.object(rules_intake,'_complete_source_followup',side_effect=replay):
+        with patch.object(env.pending,'expire_due',side_effect=expiry), patch.object(rules_replies,'_complete_source_followup',side_effect=replay):
             with self.assertLogs('tg_triage.rules_intake',level='ERROR'):
                 results=env.pipeline.close_due_cases()
         self.assertEqual(order,['expiry','hold','replay'])
@@ -872,7 +872,7 @@ class SourceFollowupTests(unittest.TestCase):
         env=self.make_pipeline(path=path,extensions=True)
         _,topic=self.seed(env); before=self.old_bytes(env,topic)
         env.provider.responses.append('split')
-        with patch.object(rules_intake,'_process_batch',side_effect=Died()):
+        with patch.object(rules_batch,'_process_batch',side_effect=Died()):
             with self.assertRaises(Died): env.pipeline.process(self.source(env,43))
         self.assertEqual(self.old_bytes(env,topic),before)
         check_connection_before_recovery(env.store.connection)
@@ -889,7 +889,7 @@ class SourceFollowupTests(unittest.TestCase):
         class Died(BaseException): pass
         env=self.make_pipeline(extensions=True); _,topic=self.seed(env)
         incoming=self.source(env,43,text='POS ket giay'); env.provider.responses.append('bug')
-        with patch.object(rules_intake,'_complete_source_followup',side_effect=Died()):
+        with patch.object(rules_replies,'_complete_source_followup',side_effect=Died()):
             with self.assertRaises(Died): env.pipeline.process(incoming)
         with env.store.connection:
             if change=='fingerprint':
@@ -926,7 +926,7 @@ class SourceFollowupTests(unittest.TestCase):
         env=self.make_pipeline(path=path,extensions=extensions,vision=image,files=files)
         _,topic=self.seed_image(env) if image else self.seed(env)
         env.provider.responses.append('bug')
-        with patch.object(rules_intake,'_create_single',side_effect=Died()):
+        with patch.object(rules_effects,'_create_single',side_effect=Died()):
             with self.assertRaises(Died): env.pipeline.process(self.source(env,43,text='POS ket giay'))
         self.assertEqual(env.github.calls,[])
         env.store.close(); check_before_recovery(path)
@@ -940,7 +940,7 @@ class SourceFollowupTests(unittest.TestCase):
         try:
             # Also cover the unrelated message being dequeued first.
             order=queued[-len(extras):]+queued[:-len(extras)] if extras else queued
-            with patch.object(rules_intake,'_process_batch',wraps=rules_intake._process_batch) as batch:
+            with patch.object(rules_batch,'_process_batch',wraps=rules_batch._process_batch) as batch:
                 for member in order: _process_message(resumed.pipeline,member)
             self.assertEqual(batch.call_count,int(bool(extras)))
             if extras: self.assertEqual([m.message_id for m in batch.call_args.args[1]],list(extras))
@@ -994,7 +994,7 @@ class SourceFollowupTests(unittest.TestCase):
                         # Bypass only the new lookup for the control; both use the real HEAD batch path.
                         lookup=env.pending.source_followup_for_member
                         with patch.object(env.pending,'source_followup_for_member',side_effect=(lambda m: None) if control else lookup):
-                            with patch.object(rules_intake,'_process_batch',wraps=rules_intake._process_batch) as batch:
+                            with patch.object(rules_batch,'_process_batch',wraps=rules_batch._process_batch) as batch:
                                 result=env.pipeline.process(sources[0])
                         self.assertEqual(batch.call_count,1)
                         self.assertEqual(batch.call_args.args[1],sources)
@@ -1009,11 +1009,11 @@ class SourceFollowupTests(unittest.TestCase):
         path=Path(temp.name)/'store.db'
         env=self.make_pipeline(path=path,extensions=True); self.seed(env)
         env.provider.responses.append('bug')
-        with patch.object(rules_intake,'_create_single',side_effect=Died()):
+        with patch.object(rules_effects,'_create_single',side_effect=Died()):
             with self.assertRaises(Died): env.pipeline.process(self.source(env,43,text='POS ket giay'))
         env.store.close(); check_before_recovery(path)
         again=self.make_pipeline(path=path,extensions=True)
-        with patch.object(rules_intake,'_create_single',side_effect=Died()):
+        with patch.object(rules_effects,'_create_single',side_effect=Died()):
             with self.assertRaises(Died): again.pipeline.process(again.store.queued_messages()[0])
         again.store.close()
         with self.assertRaisesRegex(RulesHalt,'attempt limit'): check_before_recovery(path)
@@ -1033,7 +1033,7 @@ class SourceFollowupTests(unittest.TestCase):
         class Died(BaseException): pass
         env=self.make_pipeline(path=path,extensions=True); _,topic=self.seed(env)
         incoming=self.source(env,43,text='POS ket giay'); env.provider.responses.append('bug')
-        with patch.object(rules_intake,'_complete_source_followup',side_effect=Died()):
+        with patch.object(rules_replies,'_complete_source_followup',side_effect=Died()):
             with self.assertRaises(Died): env.pipeline.process(incoming)
         return env,topic,incoming
 
@@ -1045,12 +1045,12 @@ class SourceFollowupTests(unittest.TestCase):
         path=Path(temp.name)/'store.db'
         env=self.make_pipeline(path=path,extensions=True); self.seed(env)
         incoming=self.source(env,43,text='POS ket giay'); env.provider.responses.append('bug')
-        resume=rules_intake._resume_source; attempts=[]
+        resume=rules_ops._resume_source; attempts=[]
         def once(*args):
             attempts.append(1)
             if len(attempts)==1: raise sqlite3.OperationalError('database is locked')
             return resume(*args)
-        with patch.object(rules_intake,'_resume_source',side_effect=once):
+        with patch.object(rules_ops,'_resume_source',side_effect=once):
             with self.assertRaisesRegex(RulesHalt,'source-followup completion failed'):
                 _process_message(env.pipeline,incoming)
         self.assertTrue(env.pending.unresolved_ambiguity())

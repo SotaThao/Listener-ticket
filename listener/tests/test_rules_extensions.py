@@ -132,7 +132,7 @@ class ExtensionRulesTests(unittest.TestCase):
 
     def test_status_reply_and_batch_read_each_exact_target_without_github(self):
         from tg_triage.pipeline import Pipeline
-        from tg_triage.rules_intake import _process_batch
+        from tg_triage.rules_batch import _process_batch
         from tg_triage.store import Store
         from tests.helpers import config, message
         for name in ('states', 'facts', 'readiness', 'questions', 'channels', 'examples'):
@@ -270,7 +270,7 @@ class ExtensionRulesTests(unittest.TestCase):
         self.assertIn('Lỗi này chưa từng hết.',comments[0][1])
         self.assertIsNone(pipeline.process(reply)); self.assertEqual(1,len(comments))
         self.assertEqual([],github.calls)
-        from tg_triage.rules_intake import _direct_closed_evidence
+        from tg_triage.rules_evaluation import _direct_closed_evidence
         self.assertFalse(_direct_closed_evidence(snapshot,[replace(reply,is_forward=True)]))
         self.assertFalse(_direct_closed_evidence(snapshot,[replace(reply,text='Họ nói: Lỗi này chưa từng hết.')]))
         # A positive POST result without a durable CAS must halt, and the
@@ -290,7 +290,7 @@ class ExtensionRulesTests(unittest.TestCase):
 
     def test_comment_confirmation_requires_persisted_cas(self):
         from unittest.mock import patch
-        from tg_triage.rules_intake import _finish_comment_proven
+        from tg_triage.rules_effects import _finish_comment_proven
         from tg_triage.rules_pending_store import RulesPendingStore, RulesHalt
         from tg_triage.store import Store
         store=Store(':memory:'); self.addCleanup(store.close)
@@ -303,7 +303,7 @@ class ExtensionRulesTests(unittest.TestCase):
 
     def test_future_direct_parent_cannot_authorize_lifecycle(self):
         from tg_triage.pipeline import Pipeline
-        from tg_triage.rules_intake import _resolve_reply_target
+        from tg_triage.rules_lifecycle import _resolve_reply_target
         from tg_triage.store import Store
         from tests.helpers import config, message, FakeGitHub
         store=Store(':memory:'); self.addCleanup(store.close)
@@ -381,7 +381,7 @@ class ExtensionRulesTests(unittest.TestCase):
                 if failure=='mapping':
                     with store.connection:
                         store.connection.execute("CREATE TRIGGER ignore_mapping BEFORE UPDATE OF issue_number ON messages WHEN NEW.message_id=42 BEGIN SELECT RAISE(IGNORE); END")
-                with patch('tg_triage.rules_intake._send_ops',return_value=False if failure=='notice' else True):
+                with patch('tg_triage.rules_ops._send_ops',return_value=False if failure=='notice' else True):
                     with self.assertRaises(RulesHalt): ops_reply(pipeline,message(100,text='A',reply_to_id=99))
                 self.assertEqual(1,len(comments))
                 self.assertNotEqual('done',store.connection.execute('SELECT status FROM rules_lifecycle_answers').fetchone()[0])
@@ -433,7 +433,7 @@ class ExtensionRulesTests(unittest.TestCase):
 
     def test_unresolved_lifecycle_replies_never_enter_generic_routing(self):
         from tg_triage.pipeline import Pipeline
-        from tg_triage.rules_intake import _process_batch
+        from tg_triage.rules_batch import _process_batch
         from tg_triage.store import Store
         from tests.helpers import config, message, FakeGitHub
         for name in ('states','facts','readiness','questions','channels','examples'):
@@ -826,7 +826,7 @@ class ExtensionRulesTests(unittest.TestCase):
 
     def test_status_batch_does_not_absorb_independent_new_issue(self):
         from tg_triage.pipeline import Pipeline
-        from tg_triage.rules_intake import _process_batch
+        from tg_triage.rules_batch import _process_batch
         from tg_triage.store import Store
         from tests.helpers import config, message, FakeGitHub
         for name in ('states', 'facts', 'readiness', 'questions', 'channels', 'examples'):
@@ -857,7 +857,7 @@ class ExtensionRulesTests(unittest.TestCase):
     def test_status_sent_before_checkpoint_is_not_sent_again_after_restart(self):
         from unittest.mock import patch
         from tg_triage.pipeline import Pipeline
-        from tg_triage.rules_intake import _process_batch
+        from tg_triage.rules_batch import _process_batch
         from tg_triage.rules_pending_store import RulesPendingStore, check_before_recovery
         from tg_triage.store import Store
         from tests.helpers import config, message
@@ -1131,7 +1131,7 @@ class ExtensionRulesTests(unittest.TestCase):
         self.assertEqual(github.calls,[])
 
     def test_closed_evidence_claim_cannot_override_visible_recurrence(self):
-        from tg_triage.rules_intake import evaluate_batch
+        from tg_triage.rules_evaluation import evaluate_batch
         from tests.helpers import message
         for name in ('states','facts','readiness','questions','channels','examples'):
             (self.directory/(name+'.md')).write_text((ROOT/(name+'.md')).read_text(encoding='utf8'),encoding='utf8')
@@ -1146,7 +1146,7 @@ class ExtensionRulesTests(unittest.TestCase):
         self.assertNotEqual(result[0][1].state,'APPEND_CLOSED')
 
     def test_analysis_task_fabricated_from_unrelated_text_is_not_returned(self):
-        from tg_triage.rules_intake import evaluate_batch
+        from tg_triage.rules_evaluation import evaluate_batch
         from tests.helpers import message
         for name in ('states','facts','readiness','questions','channels','examples'):
             (self.directory/(name+'.md')).write_text((ROOT/(name+'.md')).read_text(encoding='utf8'),encoding='utf8')
@@ -1165,7 +1165,7 @@ class ExtensionRulesTests(unittest.TestCase):
         self.assertIsNone(result)
 
     def test_excerpt_cannot_drop_speaker_or_change_case(self):
-        from tg_triage.rules_intake import _task_grounded
+        from tg_triage.rules_evaluation import _task_grounded
         from tests.helpers import message
         task={'title':'đã duyệt','work':'Kiểm tra lỗi','acceptance':['Báo kết quả']}
         self.assertFalse(_task_grounded(task,[message(42,text='Bạn đã duyệt. Kiểm tra lỗi. Báo kết quả')]))
@@ -1259,7 +1259,7 @@ class ExtensionRulesTests(unittest.TestCase):
             telegram=replace(base.telegram,ops_chat_id=-1009876543210))
         github=FakeGitHub(); github.lifecycle_snapshot=lambda number:{'number':number,'repo':'sandbox/triage','state':'open','observed_at':'now','updated_at':'version-1'}
         pipeline=Pipeline(settings,store,Provider(),github,rules_snapshot=snapshot)
-        with patch('tg_triage.rules_intake._append_batch_group',return_value=Decision('pending_review','rule',reason='lifecycle_lookup_failed')):
+        with patch('tg_triage.rules_effects._append_batch_group',return_value=Decision('pending_review','rule',reason='lifecycle_lookup_failed')):
             result=pipeline.process(message(42,text='vẫn lỗi',reply_to_id=10))
         self.assertEqual(result.decision,'pending_review')
         self.assertEqual(store.connection.execute('SELECT status FROM rules_batch_groups').fetchone()[0],'BLOCKED')
@@ -1368,7 +1368,7 @@ class ExtensionRulesTests(unittest.TestCase):
 
     def test_cached_closed_append_from_old_model_label_cannot_write(self):
         from tg_triage.pipeline import Pipeline
-        from tg_triage.rules_intake import _process_batch
+        from tg_triage.rules_batch import _process_batch
         from tg_triage.store import Store
         from tests.helpers import config, message, FakeGitHub
         for name in ('states','facts','readiness','questions','channels','examples'):
@@ -1535,7 +1535,7 @@ class ExtensionRulesTests(unittest.TestCase):
         from tg_triage.rules_pending_store import _recoverable_batch_groups
         from tests.helpers import message
         store,provider,gh,sent,p=self.direct_recurrence_fixture()
-        with patch('tg_triage.rules_intake._direct_related_episode',side_effect=RuntimeError('crash before reservation')):
+        with patch('tg_triage.rules_lifecycle._direct_related_episode',side_effect=RuntimeError('crash before reservation')):
             with self.assertRaises(RuntimeError): p.process(message(42,text='POS worked yesterday; failed today',reply_to_id=10))
         self.assertEqual('PLANNED',_recoverable_batch_groups(store.connection)[0][2])
         self.assertEqual([],gh.calls)
@@ -1569,7 +1569,7 @@ class ExtensionRulesTests(unittest.TestCase):
         for change in ('open','quote','source'):
             with self.subTest(change=change):
                 store,provider,gh,sent,p=self.direct_recurrence_fixture()
-                with patch('tg_triage.rules_intake._direct_related_episode',side_effect=RuntimeError('crash')):
+                with patch('tg_triage.rules_lifecycle._direct_related_episode',side_effect=RuntimeError('crash')):
                     with self.assertRaises(RuntimeError): p.process(message(42,text='POS worked yesterday; failed today',reply_to_id=10))
                 from tg_triage.rules_pending_store import RulesPendingStore
                 p.rules_pending=RulesPendingStore(store)
@@ -1692,7 +1692,7 @@ class ExtensionRulesTests(unittest.TestCase):
         store,provider,gh,sent,p=self.direct_recurrence_fixture()
         self.seed_legacy_episode(store)
         provider.changes={'knownworking_source_ids':[42]}
-        with patch('tg_triage.rules_intake._direct_related_episode',side_effect=RuntimeError('crash before boundary check')):
+        with patch('tg_triage.rules_lifecycle._direct_related_episode',side_effect=RuntimeError('crash before boundary check')):
             with self.assertRaises(RuntimeError): p.process(message(60,text='POS failed today',reply_to_id=42))
         p.rules_pending=RulesPendingStore(store)
         with store.connection:
@@ -1734,7 +1734,7 @@ class ExtensionRulesTests(unittest.TestCase):
         return store,provider,gh,sent,p,members,downloader,uploader,png
 
     def run_recurrence_batch(self,p,members):
-        from tg_triage.rules_intake import _process_batch
+        from tg_triage.rules_batch import _process_batch
         for member in members: p.store.start_classifying(member)
         return _process_batch(p,members)
 
@@ -1786,7 +1786,7 @@ class ExtensionRulesTests(unittest.TestCase):
         for changed in ('document','pixel'):
             with self.subTest(changed=changed):
                 store,provider,gh,sent,p,members,downloader,uploader,png=self.recurrence_batch_fixture(documents=True)
-                with patch('tg_triage.rules_intake._direct_related_episode',side_effect=RuntimeError('before related reservation')):
+                with patch('tg_triage.rules_lifecycle._direct_related_episode',side_effect=RuntimeError('before related reservation')):
                     with self.assertRaises(RuntimeError): self.run_recurrence_batch(p,members)
                 p.rules_pending=RulesPendingStore(store)
                 if changed=='document': downloader.files[45]=(b'changed document','failure.txt')
@@ -2202,7 +2202,7 @@ class ExtensionRulesTests(unittest.TestCase):
         from tg_triage.rules_intake import sweep
         temp=tempfile.TemporaryDirectory();self.addCleanup(temp.cleanup);path=str(Path(temp.name)/'state.sqlite')
         store,provider,gh,sent,p,members,downloader,uploader,png=self.recurrence_batch_fixture(path=path,documents=True)
-        with patch('tg_triage.rules_intake._direct_related_episode',side_effect=RuntimeError('crash before related reservation')):
+        with patch('tg_triage.rules_lifecycle._direct_related_episode',side_effect=RuntimeError('crash before related reservation')):
             with self.assertRaises(RuntimeError):self.run_recurrence_batch(p,members)
         p.rules_pending=RulesPendingStore(store);calls=len(provider.bodies)
         upload=uploader.upload

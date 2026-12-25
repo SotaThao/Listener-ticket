@@ -8,7 +8,7 @@ from unittest.mock import patch
 from tg_triage.pacing import RELEASED_SOURCES
 from tg_triage.pipeline import Pipeline
 from tg_triage.rules_extraction import partition_and_extract, split_and_extract
-from tg_triage.rules_intake import evaluate_batch
+from tg_triage.rules_evaluation import evaluate_batch
 from tg_triage.store import Store
 from tg_triage.thinking import (CLOUD_REQUEST_BUDGET_BYTES, CURRENT, LOCAL_REQUEST_BUDGET_BYTES, RULES_MAX_PARTS,
                                 Turn, request_text_bytes)

@@ -15,7 +15,7 @@ from tg_triage.config import AssistantConfig, ConfigError, load_config
 from tg_triage.pipeline import Pipeline
 from tg_triage.router_transport import RouterError, RouterReply, ToolCall
 from tg_triage.rules_extraction import split_and_extract
-from tg_triage.rules_intake import _evaluate_batch
+from tg_triage.rules_evaluation import _evaluate_batch
 from tg_triage.secrets_store import SecretPaths
 from tg_triage.store import Store
 from tests.helpers import write_test_config
@@ -968,7 +968,7 @@ class TopicRefHotfixTests(unittest.TestCase):
         return pipeline, writer, source, answer
 
     def test_topic_refs_scope_message_tool_and_done_reuses_the_assistant_proposal(self):
-        from tg_triage import rules_intake
+        from tg_triage import rules_intake, rules_replies
         pipeline, _, source, answer = self.ops_answer()
         reads = (ToolCall('read', 'get_messages', '{"ids":[1,2,42]}'),)
         chat = Mock(side_effect=[reply(calls=reads), reply(proposal((1, 2)))])
@@ -982,7 +982,7 @@ class TopicRefHotfixTests(unittest.TestCase):
         self.assertEqual(rules_intake.sweep(pipeline), [])  # The claim failure released to WAITING.
         topic = f'{source.chat_id}:{source.message_id}'
         asked = json.loads(pipeline.rules_pending.topic_snapshot(topic)['asked'])
-        result = rules_intake._process_existing_topic(pipeline, answer, topic, asked, is_ops=True)
+        result = rules_replies._process_existing_topic(pipeline, answer, topic, asked, is_ops=True)
         self.assertEqual((result.decision, result.issue_number), ('issue', 42))
         self.assertEqual(chat.call_count, 2)
         self.assertEqual(len(runtime._topic_proposals), 1)
