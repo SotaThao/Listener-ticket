@@ -18,13 +18,13 @@ export async function assign(ctx, claim) {
   if (quota?.used >= FULL && !(asked && asked.id > approved.id && asked.du_lieu.quota === model)) {
     return say('hoi-owner', { quota: model, cau_hoi: `Tài khoản của ${model.split('@')[0]} đã dùng ${quota.used}%${quota.resets ? `, làm mới lúc ${when(quota.resets)}` : ''}. Vẫn giao, chờ, hay đổi model? Vẫn giao thì có thể hết giữa chừng.` })
   }
-  const machine = team.machines().find(machine => machine.on_dinh && !machine.nghi && machine.dang_lam === null && (!moving || machine.ten !== ticket.may))
+  const machine = team.machines().find(machine => machine.on_dinh && !machine.nghi && machine.dang_lam === null) // the lost one too, once it has stayed long enough
   if (!machine) {
     team.release(claim)
     team.notice(ticket.id, 'cho-may', 'Chưa có máy nào rảnh và đang kết nối.')
     throw Object.assign(new Error('chưa có máy'), { again: true, released: true })
   }
-  return say('giao-may', { may: machine.ten, model, ...(moving ? { ly_do: `${ticket.may} mất kết nối, chuyển sang ${machine.ten}.` } : {}) })
+  return say('giao-may', { may: machine.ten, model, ...(moving ? { ly_do: machine.ten === ticket.may ? `${ticket.may} đã kết nối lại và ổn định, làm tiếp ở đó.` : `${ticket.may} mất kết nối, chuyển sang ${machine.ten}.` } : {}) })
 }
 
 /** MM-19 to MM-21: a machine that is silent loses its ticket, unless all of them are, because then the network is the reason. */

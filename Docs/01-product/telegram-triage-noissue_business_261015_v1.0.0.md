@@ -1,6 +1,6 @@
 # Telegram triage — nguồn quy tắc nghiệp vụ duy nhất
 
-**Version**: v1.18.93 · **Updated**: 2026-12-26 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
+**Version**: v1.18.94 · **Updated**: 2026-12-26 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
 
 **Status**: Nguồn nghiệp vụ của code THINKING trong PR #43 theo yêu cầu user. Bản chuẩn hóa trước đó đối chiếu THINKPAD với baseline `9746ef2`; implementation mới thêm controller, journal SQLite và prompt gọn. Kết quả review/test/installed/deploy do controller báo bằng evidence riêng, không suy từ hash tài liệu. Không replay các tin cũ. Chỉ tạo ticket thật trong kiểm thử khi user đã yêu cầu rõ, như luồng đọc hai file và tạo ticket; không tự tạo việc giả.
 
@@ -438,6 +438,8 @@ Dịch vụ kiểm tra hàng đợi mỗi phút, lần lượt xử lý từng t
 **Model của GĐ2 và GĐ3.** Owner chọn model và mức suy luận cho phân tích (GĐ2) và sửa lỗi (GĐ3), mỗi giai đoạn thêm một model dự phòng tùy chọn. Lựa chọn áp dụng cho mọi dự án có giai đoạn đó. Hai model chính mặc định dùng `gpt-6.3-astra` ở mức `high`. Danh sách gồm model hiện trên tài khoản Codex đang dùng và model của các vendor đã kết nối, ở các mức Listener hỗ trợ. Tác vụ đọc danh sách từ bộ nhớ đệm của App Server khi đổi tài khoản và theo lịch. Nếu danh sách chưa sẵn sàng, Admin tạm khóa thay đổi. Dự phòng phải thuộc hãng khác model chính, vì các model cùng hãng dùng chung hạn mức và đăng nhập. Tới khi Owner lưu bộ chung lần đầu, GĐ2 của Nexora vẫn theo cấu hình cũ của Assistant.
 
 **Bật, tắt giai đoạn theo dự án.** Trong menu **Dự án**, mỗi dự án có công tắc GĐ2 và GĐ3; dự án chưa có chương trình cho giai đoạn nào thì ghi **Chưa có cho dự án này**. Mặc định mọi giai đoạn đều bật. Đổi công tắc cần mật khẩu Admin. Tắt chỉ chặn việc mới: ticket đang chạy được làm xong, ticket mới chờ và tự chạy khi bật lại. Tắt GĐ3 không dừng lượt sửa CI, kiểm tra website của việc đã duyệt. Trang **Báo cáo Agent** nêu giai đoạn nào đang tắt cho dự án nào. GĐ1 không có công tắc ở đây; chế độ nhận tin vẫn đổi trong phần cấu hình của dự án.
+
+**Trang Năm bot.** Admin có thêm một trang cho hệ năm bot của `agent-team/` (ticket #119). Trang chỉ hiện khi dịch vụ Admin được đặt `AGENT_TEAM_FILE`; không đặt thì Admin giữ nguyên. Hệ năm bot có dữ liệu riêng: trang này không đọc và không ghi dữ liệu của tg-triage, không đổi quy tắc TG nào. Mỗi quyết định cần phiên đăng nhập, CSRF và mật khẩu Admin; ủy quyền merge, cho bot chạy lại và gán kênh luôn hỏi mật khẩu. Quy tắc nằm trong `Docs/02-engineering/agent-team-119_engineering_261226_v1.0.0.md`.
 
 **Kết nối vendor.** Trong **AI & Provider**, mục **Hãng AI & tài khoản**, mỗi hãng một dòng; dòng Codex mở ra danh sách tài khoản. Tại đây Owner tự kết nối vendor khác Codex: đăng nhập Claude hoặc Antigravity trên trang của hãng rồi dán mã, hoặc chọn một nhà cung cấp khác (DeepSeek, OpenRouter, Google, OpenAI và các nơi có trong danh sách) rồi dán khóa API. Kết nối, kết nối lại và gỡ cần nhập lại mật khẩu Admin. Kết nối xong, model của vendor có ngay trong danh sách; Owner nên **Chạy thử** trước khi lưu. Vendor đang được chọn ở bất kỳ ô nào thì không gỡ được. Đăng nhập nằm trên máy chủ, Admin không hiện lại khóa. DeepSeek có hàng riêng và kết nối được bằng **khóa DeepSeek của bot**, không phải dán lại; khi Owner đổi khóa đó trong Key & Secrets, kết nối này nhận khóa mới.
 
@@ -4909,15 +4911,17 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/prompts/followup.md": "136e9d24a0df2a50f7161db9176cb1fcf2e7d568973112548a799ff6697e40e3",
     "listener/prompts/thinking-topics.md": "f3295f8cdf8d3707d8844ffe61c2eeca0efc1763a0f9879c86b375c1a8b15a58",
     "listener/prompts/topics.md": "99dca8ee4272cca18bb283d489b709542661694639aad6ec720d63c7a2b47dc8",
-    "listener/pyproject.toml": "4f90accea359a9e13ff4cc11539042925635192699d61f8bfc451fe1c034ced6",
+    "listener/pyproject.toml": "201e9f4609107a099c4ba54e706e0297467fefe936a6b7ca0f0fe00704cd67b6",
     "listener/src/tg_triage/__init__.py": "a0d704101dd43989f394a4c0ca7d54624c9e13eec981f932e47b3b0106cff595",
     "listener/src/tg_triage/__main__.py": "5e4919626e118d28e6357bb0968fd4d2963fa3c9009ff01a6f045088c2182b3f",
-    "listener/src/tg_triage/admin.py": "5dd843bd48cdcf14b3287c74f8ce76bb8d956c7fd37ef44d2a75485b4959ea11",
+    "listener/src/tg_triage/admin.py": "abcf549af1c39d7101f8c7369c0ddf634c9e27b9edf60fdcd13aa22f6c860e0a",
     "listener/src/tg_triage/admin_journey.py": "d6b60bb241a86abe8b315caa0e8a99bb0df04f1b62556a06c50977f71344784c",
     "listener/src/tg_triage/admin_sources.py": "348f9c1189c05c9e9c09845fa8eacf430be591038767c9adcd6e845c352ba82c",
-    "listener/src/tg_triage/admin_static/app.css": "e00d33713f7114ba9c83f23b850d3b7d0a62e6b264d4e38b0a2d2c9d3edbdf6d",
-    "listener/src/tg_triage/admin_static/app.js": "e2850fb5cd3d5a92cd0b89e78a52b2799bc39ca656df4763f8f1b59ee47fdb4d",
-    "listener/src/tg_triage/admin_static/index.html": "340e20dd98f395b80b17651876993aa97c62ce05108a9936d8a1316831486204",
+    "listener/src/tg_triage/admin_static/app.css": "97c7e6956a70db632d5a546bd15fa5b9a462c02ff98f434dac031b572e320f75",
+    "listener/src/tg_triage/admin_static/app.js": "e767c9b25bf4a46f5bb7a1df79c88f7ad921c5eec252af95fece0bb5e86ceef3",
+    "listener/src/tg_triage/admin_static/index.html": "1448e2e36bc7d4ea680a3e804c8a762cdce38cb6ba01e3d57a951d2db1544047",
+    "listener/src/tg_triage/admin_static/team.js": "49f9e10c1ac7166560cf793e42d048ba041fb6c3372fe5f12a767f9e96c1bdf4",
+    "listener/src/tg_triage/agent_team_admin.py": "172ef7ade059e67daa5942cdc1b5b9055dbe027775ce0c8bc25a01a292dae998",
     "listener/src/tg_triage/analysis_choices.py": "596f09a18aef815a1ec8e8a8af79535d55a32ddbe9bd6bffea3b0cbde0aadda1",
     "listener/src/tg_triage/analysis_task.py": "f91cf1e28732c6a585eca133000065bb9c21fecb50354046ea02c791ed3def3c",
     "listener/src/tg_triage/app_server_quota.py": "2554f71e892df1d68bf7696fcdc78b7ce1072f5291ac810bc46fa6fbeebd7e51",
@@ -5084,8 +5088,8 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/templates/github-ticket/task.md": "c141ad2e985e28a85944e67ecec7b19746ae8b75ffcedfa1cf53217e5e4db056",
     "listener/tests/fixtures/github_projects_schema.json": "cffb8201874afbe5107f3e7b65f39ff486727ffd44eca9e786162c43cd698497",
     "listener/tests/test_admin_decide.py": "f5b8d32e046242551251260545e76d8b87d2049521d3c5a76ef9a5d8802584c5",
-    "listener/tests/test_admin_service.py": "f2db2b5123d440199ec3f6d932b0592646a3d5e5d8551d1dddbeecfd83e1cc91",
-    "listener/tests/test_admin_static.py": "c5d7da9244c32498b0c64873469ede97d53364f042b51e0d12642ca8fe7f7904",
+    "listener/tests/test_admin_service.py": "c5776591a4e83496c571763c98f186484d859e1aa0c4f496f6c92f8a2270a17c",
+    "listener/tests/test_admin_static.py": "59b650124a19d8dfa68c394671afdeb05061c0a2f83f5bf0964ffc20708d50b3",
     "listener/tests/test_assistant_contract.py": "370d8adda39967bef2a23d7dc05d81c015e9fb9c6e890dce705e3710a8b64e10",
     "listener/tests/test_assistant_decide_turn.py": "f248acd02f66817f6f3dc48ba4ff4cf435444b6e8f6a8f1b85dd6bb5ad34da96",
     "listener/tests/test_assistant_pack_format.py": "cbd5169b2b3a0ff201d1f60f8bd9e042e7ad5502fcd3e54d0fd41e903dd2769c",
@@ -5175,7 +5179,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/rules/readiness.md": "ed17d39ed8b7d21f3fd0a652dbd74d82a3d38757503f1501be75b60b6ef06e8c",
     "listener/rules/examples.md": "29a7645b677ad3ca80e55f9df9ea1013cf6ecf94da1be5a00edff2706d1ecaee"
   },
-  "runtime_fingerprint": "36009d89f0d6130a1bcf1f01094171bc6adf370d565b7e12273fdea307627916"
+  "runtime_fingerprint": "fe5228540164fbd2435989b565521fd985ef2c1c1cfe26a465d6925b31bbfbbc"
 }
 ```
 
@@ -5218,6 +5222,7 @@ flowchart TD
 
 | Version | Ngày giờ (Asia/Saigon) | Tác giả | Thay đổi |
 |---|---|---|---|
+| v1.18.94 | 2026-12-26 01:56 | Claude Code / AlexChu | Admin: thêm trang Năm bot cho hệ `agent-team` (#119), tắt khi không đặt `AGENT_TEAM_FILE`. Không đổi quy tắc TG nào. Mã băm cập nhật theo lần rà của agent, chờ Owner review trên PR #121 |
 | v1.18.93 | 2026-12-26 00:45 | Claude Code / AlexChu | Admin: GĐ2 và GĐ3 dùng một bộ model chung cho mọi dự án, có model dự phòng cho từng giai đoạn; menu Dự án có công tắc bật, tắt GĐ2 và GĐ3 theo dự án. Quy tắc xử lý tin của GĐ1 không đổi. Owner yêu cầu ngày 26/12/2026. |
 | v1.18.92 | 2026-12-25 23:20 | Claude Code / AlexChu | Admin: Theo dõi batch, Nhật ký lượt và Chi phí gộp dữ liệu của mọi dự án, lọc chung bằng một bộ chọn dự án; Chi phí có thêm GĐ3 và bảng theo dự án. Phiên GĐ3 ghi lại token, kể cả phiên không đạt. Quy tắc xử lý tin không đổi. Owner yêu cầu ngày 25/12/2026. |
 | v1.18.91 | 2026-12-25 22:30 | Claude Code / AlexChu | Admin: mật khẩu nhập cho một ticket dùng tiếp được 30 phút cho các bước của ticket khác, có nút Khóa duyệt. Công tắc, key, tài khoản, model và dự án vẫn hỏi mỗi lần. Trả lại hai hash trong `changed_rule_hashes` mà v1.18.90 đã ghi đè nhầm; tệp quy tắc không đổi. Owner yêu cầu ngày 25/12/2026. |

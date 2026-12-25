@@ -92,6 +92,25 @@ test('what the AI says is only taken when it fits; after three times the Owner r
   }
 })
 
+test('without quota the messages wait, and are not given to the Owner as unclear', async t => {
+  const s = await listening(t, () => { throw Object.assign(new Error('rate_limited'), { quota: true }) })
+  s.says('1', 'Ảnh bị méo')
+  for (let i = 0; i < 4; i++) await assert.rejects(s.round(), error => error.quota)
+  assert.deepEqual([s.team.incoming('tg:1', 'moi').length, s.told()], [1, []])
+})
+
+test('an answer to a ticket that is over becomes something new', async t => {
+  let first = '1'
+  const s = await listening(t, options => sorted({ tin: [first], loai: 'moi', tieu_de: 'Lại méo' })(options))
+  s.says('1', 'Ảnh bị méo')
+  await s.round()
+  s.team.event('owner', s.team.list()[0].id, 'dung', { ly_do: 'x' })
+  first = '2'
+  s.says('2', 'Vẫn méo', { tra_loi: '1' })
+  await s.round()
+  assert.deepEqual(s.team.list().map(ticket => ticket.nguon).sort(), ['tg:1/1', 'tg:1/2'])
+})
+
 test('sending: the result, a read-only channel, a refusal, and an answer that got lost', async t => {
   const s = await listening(t, sorted({ tin: ['1'], loai: 'moi', tieu_de: 'A' }))
   s.says('1', 'x')
@@ -108,12 +127,12 @@ test('sending: the result, a read-only channel, a refusal, and an answer that go
   assert.equal(s.team.unclear().length, 1)
   back(); ask('ba')
   await assert.rejects(send(async () => { throw Object.assign(new Error('403'), { sent: false, never: true }) }))
+  back(); ask('khóa ghp_' + 'a1B2'.repeat(9))
+  await send(async () => assert.fail('a key')) // on a channel that may be answered
   s.team.setChannel('owner', { ma: 'tg:1', du_an: 'demo', chi_doc: true })
   back(); ask('bốn')
   await send(async () => assert.fail('read only'))
-  back(); ask('khóa ghp_' + 'a1B2'.repeat(9))
-  await send(async () => assert.fail('a key'))
-  assert.deepEqual(s.told().map(([kind, text]) => [kind, text.slice(0, 20)]), [['khong-ro-da-gui', `Tin 2: hai`], ['chuyen-khach', 'ba'], ['chuyen-khach', 'bốn'], ['chuyen-khach', 'khóa ghp_a1B2a1B2a1B2'.slice(0, 20)]])
+  assert.deepEqual(s.told().map(([kind, text]) => [kind, text.slice(0, 20)]), [['khong-ro-da-gui', `Tin 2: hai`], ['chuyen-khach', 'ba'], ['chuyen-khach', 'khóa ghp_a1B2a1B2a1B2'.slice(0, 20)], ['chuyen-khach', 'bốn']])
 })
 
 test('a connection that fails is told once, and nothing is taken from it', async t => {
@@ -194,6 +213,14 @@ test('from 95 percent the Owner decides once for this approval', async t => {
   assert.match(s.team.history(s.id).at(-1).du_lieu.cau_hoi, /đã dùng 95%, làm mới lúc/)
   s.team.event('owner', s.id, 'tra-loi', { den: 'san-sang' })
   assert.equal((await assign(s.ctx, s.take())).trang_thai, 'dang-lam')
+  // A new approval is a new decision.
+  const again = await ready(t, 95), { team } = again
+  again.team.beat('A')
+  await assign(again.ctx, again.take())
+  team.event('owner', again.id, 'tra-loi', { den: 'dang-de-xuat' })
+  team.event('dev', again.id, 'de-xuat', { nguyen_nhan: 'x', cach_sua: 'y', tep: ['src/a.tsx'] }, team.claim('dev', 'dev').key)
+  team.event('owner', again.id, 'duyet')
+  assert.equal((await assign(again.ctx, again.take())).trang_thai, 'cho-owner')
   const other = await ready(t, 99)
   other.team.beat('A')
   await assign(other.ctx, other.take())
@@ -233,6 +260,16 @@ test('a silent machine loses its ticket to another one, but not when all are sil
   lookAtMachines(s.ctx)
   assert.equal(s.state(), 'dang-lam')
   assert.ok(s.told().some(([kind, text]) => kind === 'mat-may' && text === 'A mất kết nối.'))
+})
+
+test('a lost machine that is back for good may get its ticket again when there is no other', async t => {
+  const s = await ready(t), now = Date.now()
+  s.team.beat('A', now - 900000)
+  s.team.event('dieu-phoi', s.id, 'giao-may', { may: 'A', model: 'm@high' }, s.take().key)
+  s.team.event('dieu-phoi', s.id, 'mat-may', { ly_do: 'A mất kết nối.' })
+  for (let at = now - 650000; at <= now; at += 50000) s.team.beat('A', at)
+  assert.equal((await assign(s.ctx, s.take())).may, 'A')
+  assert.match(s.team.history(s.id).at(-1).du_lieu.ly_do, /đã kết nối lại/)
 })
 
 test('the Owner gets every message until there is a receipt', async t => {

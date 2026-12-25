@@ -61,7 +61,7 @@ def exactly(github, number, files):
 
 
 def check_files(files, scope, at_main):
-    if not scope or not flow.within(files, scope):
+    if not flow.within(files, scope):
         raise Refused("scope")
     for path, text in files.items():
         known = at_main.get(path)
@@ -165,7 +165,7 @@ def merge(github, ask):
     return look(github, ask)
 
 
-# What people write in a chat and code_redact does not know: "mật khẩu: Hunter2xyz!".
+# The way people write it in a chat, on top of what code_redact knows.
 SPOKEN = re.compile(r"(?i)(?<!\w)((?:mật\s*khẩu|mat\s*khau|mk|pass(?:word|wd|code)?|pwd|pin|otp|token|secret|api[ _-]?key|khóa)"
                     r"\s*(?:(?:mới|của\s+\w+)\s*)?(?::|=|\blà\b|\bis\b)\s*)(\S+)")
 

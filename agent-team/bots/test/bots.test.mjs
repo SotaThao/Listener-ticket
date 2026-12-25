@@ -136,6 +136,7 @@ test('QA accepts only with every criterion, a picture, and untouched code', asyn
   const bad = [
     ({ ticketDir: d }) => place(d, { 'evidence/check.png': png(3), 'NGHIEM-THU.json': json({ ...pass, criteria: [] }) }),
     ({ ticketDir: d }) => place(d, { 'NGHIEM-THU.json': json(pass) }),
+    ({ ticketDir: d }) => place(d, { 'evidence/check.png': 'not a picture', 'NGHIEM-THU.json': json(pass) }),
     ({ ticketDir: d }) => place(d, { 'evidence/check.png': png(3), 'NGHIEM-THU.json': json(pass), 'repo/src/a.tsx': 'const a = 12;\n' }),
     () => {},
   ]
@@ -205,6 +206,14 @@ test('the Owner stops the ticket: the Agent is stopped and nothing is handed ove
   assert.deepEqual([stopped, s.team.get(id).trang_thai], [true, 'da-dung'])
 })
 
+test('a proposal with a key in it is not kept', async t => {
+  const s = await setup(t, { propose: ({ ticketDir: d }) => place(d, { 'PLAN.json': json({ ...PLAN, summary: 'Dùng ghp_' + 'a1B2'.repeat(9) }) }) })
+  const { id } = s.add(), ba = s.team.claim('ba', 'ba')
+  s.team.event('ba', id, 'ro-viec', CLEAR, ba.key)
+  await assert.rejects(propose(s.ctx, s.team.claim('dev', 'dev')), code('secret'))
+  assert.equal(s.team.get(id).trang_thai, 'dang-de-xuat')
+})
+
 test('no quota is not a failure of the ticket', async t => {
   const s = await setup(t, { fix: () => { throw Object.assign(new Error('rate_limited'), { quota: true }) } }), id = s.toFix()
   await assert.rejects(fix(s.ctx, s.dev()), error => error.quota === true)
@@ -225,6 +234,7 @@ test('a new approval starts again on the newest main, the old steps can still be
   git(s.remote, 'commit', '-qam', 'more')
   const saved = loadFix(s.ctx, await fix(s.ctx, s.dev()))
   assert.equal(saved.main, git(s.remote, 'rev-parse', 'HEAD').trim())
+  assert.equal(s.calls.at(-1).name, 'fix', 'a new fix, not a repair of the old one')
   assert.ok(s.calls.at(-1).prompt.includes('KHÔNG phải code của các bước này'))
 })
 })
