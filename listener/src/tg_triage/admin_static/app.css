@@ -2985,16 +2985,6 @@ main {
   margin: 0;
 }
 
-#secrets-workflow-models {
-  display: grid;
-  gap: var(--sp-4);
-  min-width: 0;
-}
-
-#secrets-workflow-models:empty {
-  display: none;
-}
-
 #secrets-dashboard .secrets-content [id^="secret-card-"] {
   scroll-margin-block-start: var(--sp-4);
 }
@@ -3590,119 +3580,6 @@ main {
   display: none;
 }
 
-/* Codex / Workflow Model Picker (Same-Row Model + Effort at BOTH 390px & 1200px) */
-#secrets-dashboard .codex-model-layout,
-#secrets-dashboard .codex-model-summary,
-#secrets-dashboard .codex-model-controls,
-#secrets-dashboard .codex-model-selects {
-  display: grid;
-  gap: var(--sp-3);
-  align-content: start;
-  min-width: 0;
-}
-
-#secrets-dashboard .codex-model-block h4,
-#secrets-dashboard .codex-model-block .secret-details,
-#secrets-dashboard .codex-model-block .secret-result {
-  margin: 0;
-}
-
-#secrets-dashboard .codex-model-block h4 {
-  font-size: var(--t-sm);
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: var(--track-caps);
-  color: var(--fg-muted);
-}
-
-#secrets-dashboard .codex-model-block .field {
-  min-height: 44px;
-  border: 1px solid var(--control-border);
-  border-radius: var(--r-sm);
-  background-color: var(--well-field);
-  color: var(--fg);
-  padding: var(--sp-2) var(--sp-3);
-  font-size: var(--t-md);
-}
-
-#secrets-dashboard .codex-model-toggle {
-  position: absolute;
-  inset: 0 0 0 auto;
-  inline-size: var(--control-end);
-  border: 0;
-  border-radius: var(--select-radius);
-  display: grid;
-  place-items: center;
-  padding: 0;
-  background: transparent;
-  cursor: pointer;
-}
-
-#secrets-dashboard .codex-model-toggle:disabled {
-  cursor: not-allowed;
-}
-
-/* A card with an open menu rises above the next card, whatever stacking context the browser gives it */
-#secrets-dashboard .card:has(.codex-model-options:not([hidden])) {
-  position: relative;
-  z-index: 3;
-}
-
-#secrets-dashboard .codex-model-options {
-  z-index: 30;
-  max-block-size: var(--menu-max);
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  margin: 0;
-  list-style: none;
-}
-
-#secrets-dashboard .codex-model-block .field:hover:not(:disabled, [data-warning], [aria-invalid="true"]) {
-  border-color: var(--accent);
-}
-
-/* Keep Model + Effort aligned on the same horizontal row at 390px and 1200px */
-#secrets-dashboard .codex-model-selects {
-  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
-  column-gap: var(--sp-2);
-  align-items: start;
-}
-
-#secrets-dashboard .codex-model-selects > div {
-  min-width: 0;
-}
-
-#secrets-dashboard .codex-model-selects > div > label {
-  display: block;
-  font-size: var(--t-xs);
-  font-weight: 600;
-  color: var(--fg-muted);
-  line-height: 1.4;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-#secrets-dashboard #codex-model-effort-note {
-  margin-block-start: var(--sp-2);
-}
-
-#secrets-dashboard #codex-model-password-slot:empty {
-  display: none;
-}
-
-#secrets-dashboard #codex-model-password-field {
-  max-inline-size: 20rem;
-}
-
-#secrets-dashboard #codex-model-confirm-text {
-  margin: 0;
-}
-
-#secrets-dashboard .codex-model-feedback:has(> :not([hidden])) + #codex-model-applies {
-  margin-block-start: var(--sp-3);
-}
-
 /* Vendors of the Microbig Agent (rows; the sign-in opens inside the row of its vendor) */
 .vendors-list {
   list-style: none;
@@ -3849,111 +3726,6 @@ main {
   #vendors-link .action-btn {
     flex: 1 1 auto;
   }
-}
-
-/* Microbig Models Card (Model + Effort stay on same horizontal row at 390px & 1200px) */
-.mb-models .c {
-  display: grid;
-  gap: 18px;
-  overflow-wrap: anywhere;
-}
-
-.mb-models h3 {
-  justify-content: space-between;
-  flex-wrap: wrap;
-}
-
-.mb-models h3 span {
-  color: var(--fg-muted);
-  font-weight: 500;
-  font-size: var(--t-xs);
-}
-
-.mb-slots {
-  display: grid;
-  gap: var(--sp-4);
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-
-.mb-slot {
-  display: grid;
-  gap: var(--sp-3);
-  min-width: 0;
-  background: var(--well);
-  padding: var(--sp-4);
-  border: 1px solid var(--border);
-  box-shadow: var(--well-shadow);
-  border-radius: var(--r-md);
-}
-
-.mb-slot h4 {
-  margin: 0;
-  font-size: var(--t-md);
-  font-weight: 700;
-}
-
-.mb-models label {
-  min-width: 0;
-  display: grid;
-  gap: 5px;
-  font-size: var(--t-xs);
-  font-weight: 600;
-  color: var(--fg-muted);
-}
-
-.mb-models .field {
-  min-height: 44px;
-  width: 100%;
-  min-width: 0;
-  font-size: var(--t-md);
-}
-
-#secrets-dashboard .mb-models .batch-note {
-  max-inline-size: none;
-}
-
-.mb-models .batch-note strong {
-  font-weight: 600;
-  color: var(--fg);
-}
-
-.mb-controls {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: end;
-  gap: var(--sp-3);
-}
-
-.mb-controls label {
-  flex: 1 1 200px;
-  max-width: 380px;
-}
-
-.mb-controls button {
-  min-height: 44px;
-}
-
-.mb-models p {
-  margin: 0;
-}
-
-.mb-intro {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  align-items: center;
-  gap: var(--sp-2);
-}
-
-#mb-catalog {
-  color: var(--ok-fg);
-  font-size: var(--t-sm);
-  font-weight: 600;
-}
-
-.mb-tips {
-  border-top: 1px solid var(--border);
-  padding-top: 14px;
 }
 
 /* Shared Secret Form Fields, Progress & Results */
@@ -4275,20 +4047,6 @@ body.is-login::before {
   #secrets-dashboard .secrets-list {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-
-  #secrets-dashboard #codex-model-password-slot {
-    inline-size: min(20rem, calc((100% - var(--sp-2)) / 2));
-  }
-
-  #secrets-dashboard .codex-model-layout {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 2.25fr);
-    gap: var(--sp-5);
-  }
-
-  #secrets-dashboard .codex-model-controls {
-    border-inline-start: 1px solid var(--border);
-    padding-inline-start: var(--sp-5);
-  }
 }
 
 /* Tier 2: Tablet Landscape / Narrow Desktop (< 1200px) — Slide-over Drawer */
@@ -4491,19 +4249,6 @@ body.is-login::before {
   #profiles-table .action-btn {
     padding: 0 var(--sp-2);
     font-size: var(--t-sm);
-  }
-
-  .mb-slots {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .mb-controls label {
-    flex-basis: 100%;
-    max-width: none;
-  }
-
-  .mb-controls button {
-    flex: 1 1 auto;
   }
 }
 
@@ -4716,10 +4461,6 @@ body.is-login::before {
     padding-inline: var(--sp-3);
   }
 
-  #secrets-dashboard #codex-model-password-field {
-    max-inline-size: none;
-  }
-
   /* Secret History Table MUST be display: block with card rows on < 768px */
   #secrets-dashboard .secret-history table,
   #secrets-dashboard .secret-history tbody,
@@ -4804,20 +4545,6 @@ body.is-login::before {
   .journey-card summary small {
     display: block;
     margin-left: 18px;
-  }
-}
-
-@media (max-width: 470px) {
-  .mb-controls button {
-    width: 100%;
-  }
-
-  .mb-slot {
-    padding: var(--sp-3);
-  }
-
-  .mb-controls {
-    gap: var(--sp-2);
   }
 }
 
@@ -4925,14 +4652,12 @@ body.is-login::before {
   }
 
   #project-switcher-pop:not([hidden]),
-  .switcher-popover:not([hidden]),
-  #secrets-dashboard .codex-model-options:not([hidden]) {
+  .switcher-popover:not([hidden]) {
     transform-origin: 50% 0;
     animation: panelExpand var(--dur-base) var(--ease-spring) backwards;
   }
 
-  .switcher-opt::before,
-  #secrets-dashboard .codex-model-options [role="option"]::before {
+  .switcher-opt::before {
     transition: opacity var(--dur-fast) linear;
   }
 
@@ -5030,7 +4755,6 @@ body.is-login::before {
 @media (prefers-reduced-motion: reduce) {
   #project-switcher-pop:not([hidden]),
   .switcher-popover:not([hidden]),
-  #secrets-dashboard .codex-model-options:not([hidden]),
   .login-view:not([hidden]),
   .filter-dialog[open],
   .delivery-confirm[open],
@@ -5059,23 +4783,6 @@ body.is-login::before {
 .batch-scope-control { width: min(100%, 22rem); }
 .batch-scope .control-full { flex: 1 0 100%; }
 .journey-filters .control { margin-block: 4px 8px; }
-
-#secrets-dashboard .codex-model-controls { container-type: inline-size; }
-#secrets-dashboard .codex-model-selects {
-  grid-template-columns: minmax(0, 1.35fr) minmax(15rem, 1fr);
-  column-gap: var(--sp-2);
-  align-items: start;
-}
-@container (max-width: 32rem) {
-  #secrets-dashboard .codex-model-selects { grid-template-columns: minmax(0, 1fr); }
-}
-
-.mb-models label {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 6px;
-  align-content: start;
-}
 
 /* ==========================================================================
    Select and Dropdown Family
@@ -5135,8 +4842,7 @@ body.is-login::before {
 }
 
 /* One chevron for the whole family; the project switcher sizes its icon to match */
-.control:has(> select)::after,
-#secrets-dashboard .codex-model-toggle::after {
+.control:has(> select)::after {
   content: "";
   width: 7px;
   height: 7px;
@@ -5183,8 +4889,7 @@ body.is-login::before {
 /* Menus that open inside a pane. The pane is already blurred and a nested blur softens nothing under them,
    so they use the denser --glass-menu; the native picker below uses --glass-popover. All the rest is shared. */
 #project-switcher-pop,
-.switcher-popover,
-#secrets-dashboard .codex-model-options {
+.switcher-popover {
   position: absolute;
   inset: calc(100% + var(--menu-gap)) 0 auto;
   padding: var(--menu-pad);
@@ -5198,13 +4903,12 @@ body.is-login::before {
   color: var(--fg);
 }
 
-:is(.switcher-list, #secrets-dashboard .codex-model-options) {
+.switcher-list {
   scrollbar-width: thin;
   scrollbar-color: var(--border-strong) transparent;
 }
 
-.switcher-opt,
-#secrets-dashboard .codex-model-options [role="option"] {
+.switcher-opt {
   position: relative;
   isolation: isolate;
   display: flex;
@@ -5226,14 +4930,12 @@ body.is-login::before {
   cursor: pointer;
 }
 
-.switcher-opt + .switcher-opt,
-#secrets-dashboard .codex-model-options [role="option"] + [role="option"] {
+.switcher-opt + .switcher-opt {
   margin-block-start: 2px;
 }
 
 /* Hover pill: it is always there and only its opacity changes. The chosen row keeps its own blue pill */
-.switcher-opt::before,
-#secrets-dashboard .codex-model-options [role="option"]::before {
+.switcher-opt::before {
   content: "";
   position: absolute;
   inset: 0;
@@ -5243,8 +4945,7 @@ body.is-login::before {
   opacity: 0;
 }
 
-.switcher-opt:not([aria-selected="true"]):is(:hover, :focus-visible)::before,
-#secrets-dashboard .codex-model-options [role="option"]:not([aria-selected="true"]):hover::before {
+.switcher-opt:not([aria-selected="true"]):is(:hover, :focus-visible)::before {
   opacity: 1;
 }
 
@@ -5254,8 +4955,7 @@ body.is-login::before {
   border-radius: var(--option-radius);
 }
 
-.switcher-opt[aria-selected="true"],
-#secrets-dashboard .codex-model-options [aria-selected="true"] {
+.switcher-opt[aria-selected="true"] {
   background: var(--option-selected);
   font-weight: 600;
 }
@@ -5441,7 +5141,6 @@ body.is-login::before {
 
 @media (max-width: 767px), (pointer: coarse) {
   .switcher-opt,
-  #secrets-dashboard .codex-model-options [role="option"],
   select option {
     min-block-size: 44px;
   }
@@ -5449,7 +5148,6 @@ body.is-login::before {
 
 @media (prefers-contrast: more) {
   .switcher-opt[aria-selected="true"],
-  #secrets-dashboard .codex-model-options [aria-selected="true"],
   select option:checked {
     box-shadow: inset 0 0 0 1px var(--active-border);
   }
@@ -5467,6 +5165,7 @@ body.is-login::before {
    the models, the effort. The height stays the same whatever is listed, so nothing jumps under the pointer. */
 .model-picker { position: relative; display: grid; gap: 6px; min-width: 0; }
 .model-caption { font-size: var(--t-xs); font-weight: 600; color: var(--fg-muted); }
+.model-was { margin: 0; font-size: var(--t-xs); color: var(--fg-muted); overflow-wrap: anywhere; }
 .model-trigger { justify-content: flex-start; gap: var(--sp-3); min-height: 52px; }
 .model-trigger:disabled { opacity: 0.72; background: var(--muted); box-shadow: none; color: var(--fg-muted); cursor: not-allowed; }
 .model-trigger-text { flex: 1 1 auto; display: grid; min-width: 0; line-height: 1.35; overflow-wrap: anywhere; }
@@ -5475,7 +5174,7 @@ body.is-login::before {
 .model-icon { flex: none; display: inline-grid; place-items: center; width: 20px; height: 20px; font-size: var(--t-xs); font-weight: 700; }
 
 /* An open picker lies over the cards that follow it, whatever stacking context the browser gives them */
-:is(.card, .mb-slot):has(.model-trigger[aria-expanded="true"]) { position: relative; z-index: 3; }
+.card:has(.model-trigger[aria-expanded="true"]) { position: relative; z-index: 3; }
 .model-pop {
   display: grid;
   grid-template: auto min(18.25rem, 50vh) auto / auto minmax(0, 1fr);
@@ -5534,15 +5233,81 @@ body.is-login::before {
   border-top: 1px solid var(--border);
 }
 .model-foot .action-btn { min-height: 44px; }
-.model-effort { flex: 1 1 auto; display: grid; grid-template-columns: auto minmax(0, 1fr) 4.5rem; align-items: center; gap: var(--sp-3); min-width: 0; padding-inline-start: 12px; }
+.model-effort { flex: 1 1 auto; display: grid; grid-template-columns: auto minmax(0, 1fr) 6.5rem; align-items: center; gap: var(--sp-3); min-width: 0; padding-inline-start: 12px; }
 .model-effort[hidden] { display: none; }
-.mb-models .model-effort label,
 .model-effort label { display: block; font-size: var(--t-xs); font-weight: 600; color: var(--fg-muted); }
 .model-effort input { width: 100%; min-width: 0; height: 44px; margin: 0; accent-color: var(--ring); cursor: pointer; }
 .model-effort output { font-size: var(--t-sm); font-weight: 600; }
 @container (max-width: 24rem) {
   .model-effort { grid-template-columns: minmax(0, 1fr) auto; gap: 0 var(--sp-2); }
   .model-effort input { grid-column: 1 / -1; grid-row: 2; }
+}
+
+/* The board of every model: what it is for on the left, its two choices on the right. Only a changed choice
+   says what is in use, so a quiet board means nothing is waiting to be saved. */
+.models-units { padding: 0; }
+.model-unit {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2.2fr);
+  gap: var(--sp-2) var(--sp-5);
+  padding: var(--sp-4);
+  scroll-margin-block: 76px var(--sp-4);
+}
+.model-unit + .model-unit { border-top: 1px solid var(--border); }
+.model-unit[data-changed] { box-shadow: inset 3px 0 0 var(--accent); }
+.model-unit h4 { margin: 0 0 var(--sp-1); font-size: var(--t-md); font-weight: 700; }
+.model-unit h4 span { margin-inline-start: var(--sp-1); font-size: var(--t-xs); font-weight: 500; color: var(--fg-muted); white-space: nowrap; }
+.model-unit p { margin: 0; }
+.model-unit-about { grid-row: 1 / span 2; min-width: 0; }
+.model-unit .model-warning { margin-top: var(--sp-2); font-size: var(--t-sm); color: var(--warn-fg); }
+.model-unit-slots { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-3); align-items: start; min-width: 0; }
+.model-slot { display: grid; gap: var(--sp-1); min-width: 0; }
+.model-unit-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--sp-2); min-width: 0; }
+.model-unit-foot .action-btn { min-height: 44px; }
+.model-result { flex: 1 1 14rem; min-width: 0; font-size: var(--t-sm); color: var(--fg-muted); overflow-wrap: anywhere; }
+.model-result[data-tone="success"], .models-bar[data-tone="ok"] p { color: var(--ok-fg); }
+.model-result[data-tone="danger"], .models-bar[data-tone="danger"] p { color: var(--err-fg); }
+.model-result[data-tone="warning"], .models-bar[data-tone="warning"] p { color: var(--warn-fg); }
+.models-bar {
+  position: sticky;
+  bottom: var(--sp-3);
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3) var(--sp-2) var(--sp-4);
+  border-radius: var(--r-lg);
+  background: var(--glass-popover);
+  -webkit-backdrop-filter: var(--blur-popover);
+  backdrop-filter: var(--blur-popover);
+  box-shadow: var(--shadow-overlay);
+}
+.models-bar[hidden] { display: none; }
+#secrets-dashboard .models-bar:focus { outline: none; }
+.models-bar p { flex: 1 1 14rem; margin: 0; min-height: 44px; display: flex; align-items: center; font-weight: 600; overflow-wrap: anywhere; }
+.models-bar .action-btn { min-height: 44px; }
+.models-changes { display: grid; gap: var(--sp-3); margin: 0; padding: 0; list-style: none; }
+.models-changes strong { font-size: var(--t-sm); }
+.models-changes p { font-size: var(--t-sm); color: var(--fg-muted); }
+.models-changes b { font-weight: 600; color: var(--fg); }
+/* Focus moves here by itself while a vendor signs in. It must not stop under the top bar. */
+.vendors-tools :is(a, button, input) { scroll-margin-block: 76px var(--sp-5); }
+
+/* Wider than its button, and the right one opens to the left. It needs a width of its own: a size container has none. */
+@media (min-width: 768px) {
+  .model-slot .model-pop { inset-inline: 0 auto; width: 30rem; }
+  .model-slot:last-child .model-pop { inset-inline: auto 0; }
+}
+@media (max-width: 1023px) {
+  .model-unit { grid-template-columns: minmax(0, 1fr); gap: var(--sp-3); }
+  .model-unit-about { grid-row: auto; }
+}
+@media (max-width: 767px) {
+  .model-unit-slots { grid-template-columns: minmax(0, 1fr); }
+  .models-bar { padding: var(--sp-2) var(--sp-3) var(--sp-3); }
+  .models-bar p { flex-basis: 100%; min-height: 0; }
+  .models-bar .action-btn { flex: 1 1 0; }
 }
 
 /* Forced colors: hand the native select back to the system and give our own menus a real border */
@@ -5572,8 +5337,7 @@ body.is-login::before {
   }
 
   #project-switcher-pop,
-  .switcher-popover,
-  #secrets-dashboard .codex-model-options {
+  .switcher-popover {
     border: 1px solid ButtonBorder;
   }
 }
@@ -6468,7 +6232,6 @@ a.delivery-link { display: inline-flex; align-items: center; justify-content: ce
   .chip[aria-pressed="true"],
   .icon-btn[aria-pressed="true"],
   .switcher-opt[aria-selected="true"],
-  .codex-model-options [aria-selected="true"],
   #agent-list button[aria-current="true"] {
     outline: 2px solid Highlight;
     outline-offset: -2px;

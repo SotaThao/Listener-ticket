@@ -16,7 +16,7 @@ owner: AlexChu
 - **File Naming Convention**: `microbig-delivery-noissue_<type>_<yymmdd>_v<major>.<month>.<day>.md`
 - **Created Date**: 2026-12-23 17:43
 - **Last Updated**: 2026-12-25 10:25 (giờ Việt Nam)
-- **Current Version**: v1.0.23
+- **Current Version**: v1.0.24
 - **Author**: Claude Code (executor, harness AlexChu)
 - **Status**: Owner AlexChu duyệt bộ P0, TG-35, khung câu và mặc định giữ đối soát lúc 18:11 ngày 23/12/2026 (giờ Việt Nam). Mã đã viết theo tài liệu, chờ kiểm độc lập P6.3; đã cài trên máy chủ ngày 24/12/2026, cổng ghi GitHub mở từ 24/12/2026 12:57, cổng merge đóng
 - **Mã nền**: `0a379aa3349ae90808e45d4f8d35c3171759a012`
@@ -773,7 +773,9 @@ Tên model gồm chữ, số và `. _ - : / @ ~`, tối đa 90 ký tự. Nên gi
 
 Mỗi model vendor có bộ ngắt mạch riêng và không tính vào hạn mức chung với Code Repro. Một câu tối đa 120 giây, một lượt tối đa 180 giây. Lựa chọn nằm ở `assistant-limits`: `connection` là `vendor`, `model` dạng `vendor:model`, `effort` bắt buộc. Tệp này chỉ GĐ1 đọc. Model chính của Assistant nằm ở `assistant-models`, tệp mà GĐ2 của Nexora cũng đọc, nên thẻ đó chưa nhận vendor.
 
-**Kiểm tra khả dụng** của thẻ dự phòng hỏi vendor qua đúng đường này: hợp đồng quyết định, dữ kiện nhóm và, với ô tin có ảnh, màu của hai ảnh ngẫu nhiên theo thứ tự. Các câu chạy cùng lúc; hỏng câu nào thì không lưu.
+**Bảng model của Admin.** `createModelUnit` trong `app.js` vẽ bốn hàng cùng kiểu. Mỗi hàng vẫn gửi tới nơi cũ: `assistant-models`, `assistant-limits`, `codex-model` qua dịch vụ ghi key, còn Microbig qua `/api/agent-reports/models`. Trang gửi lần lượt và đợi kết quả từng hàng, vì dịch vụ ghi key chỉ nhận một việc một lúc. Mật khẩu nằm trong bộ nhớ trang tới khi lượt lưu kết thúc. Microbig lưu xong thì trang gửi tiếp `check` với `revision` mới.
+
+**Chạy thử** ở hàng **Khi Codex hết hạn mức** hỏi vendor qua đúng đường này: hợp đồng quyết định, dữ kiện nhóm và, với ô tin có ảnh, màu của hai ảnh ngẫu nhiên theo thứ tự. Các câu chạy cùng lúc; hỏng câu nào thì không lưu.
 
 `providers.json` giữ một mô tả chung cho OpenCode và danh sách `"mã": ["tên", "BIẾN_KHÓA"]`, 20 nhà cung cấp hay dùng đứng đầu. Có trong danh sách khi chỉ cần một khóa và có ít nhất một model gọi được công cụ, xem được ảnh. Anthropic đã có hàng Claude; nơi cần nhiều thông tin như Amazon Bedrock hay Azure chưa nối được bằng cách này. Khi nâng OpenCode, lập lại `providers` từ `catalog` bằng `jq -f`:
 
@@ -1036,6 +1038,7 @@ Các điểm dưới đây làm rõ hoặc khác bản thiết kế đã duyệt
 
 | Version | Date | Time (HH:mm) | Author | Description | Reviewed By | Status |
 |---|---|---|---|---|---|---|
+| v1.0.24 | 2026-12-25 | 15:00 | Claude Code | Mục 6.10: model của Microbig là một hàng trong bảng model chung của Admin; lưu xong tự gửi `check`. API `/api/agent-reports/models` không đổi. | @AlexChu (“hiện tại mỗi nơi có 1 setup riêng rất khó sử dụng”) | Review |
 | v1.0.23 | 2026-12-25 | 10:25 | Claude Code | Mục 6.10: GĐ1 gọi vendor đã kết nối khi Codex hết hạn mức (`vendor_chat.py`, `vendor-chat.mjs`, `tg-vendor-chat.socket`), trường `chat` của mô tả vendor. | @AlexChu (“hiện tại phần dự phòng chỉ chọn được DEEPSEEK trong khi đó còn có các provider khác được connect như antigravity”, “giống như solution của ORCA”) | Review |
 | v1.0.22 | 2026-12-25 | 00:30 | Claude Code | Mục 6.10: kết nối vendor trên Admin theo luồng của Orca (`vendor_connect.py`), thêm 280 nhà cung cấp qua OpenCode, bỏ lượt chạy thử khi kết nối; **Kiểm tra khả dụng** thử cả trình duyệt và nêu lý do hỏng. Mục 7: API kết nối. | @AlexChu (“thực hiện như Orca để đơn giản hóa”, “không giới hạn claude, codex, antigravity”) | Review |
 | v1.0.21 | 2026-12-24 | 19:03 | Claude Code | Mục 6.10: nạp thêm vendor Agent (Claude, Antigravity, CLI bất kỳ) cho GĐ2 và GĐ3 của Microbig; hộp cát, giới hạn và chờ hạn mức áp dụng cho mọi vendor. | @AlexChu (“từ branch này tách nhánh để tôi có thể nạp thêm vendor ví dụ như Antigravity hoặc claude hoặc bất kỳ 1 vendo nào”) | Review |
