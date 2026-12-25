@@ -1,0 +1,344 @@
+// A real SQLite file and real processes. No network and no Agent.
+import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { test } from 'node:test'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { next, ROLES, STATES } from '../flow.mjs'
+import { openTeam } from '../team.mjs'
+
+const CORE = join(dirname(fileURLToPath(import.meta.url)), '..')
+const CLEAR = { tieu_chi: ['Ảnh giữ đúng tỷ lệ'], uu_tien: 2, do_kho: 'vua' }
+const PLAN = { nguyen_nhan: 'Sai số', cach_sua: 'Đổi số', tep: ['src/a.tsx'] }
+const refused = code => error => error.code === code || assert.fail(`${error.code}: ${error.message}`)
+
+function given(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'team-test-')), file = join(dir, 'team.sqlite')
+  const team = openTeam(file)
+  t.after(() => { team.close(); rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }) })
+  let so = 100
+  const f = {
+    team, file,
+    add: (more = {}) => team.create('listener', { du_an: 'demo', so: ++so, tieu_de: 'Ảnh méo', noi_dung: 'Ảnh bị méo', nguon: `telegram:nhom:${so}`, ...more }),
+    /** The bot takes its next ticket and says one thing about it. */
+    does(bot, event, data, options) {
+      const claim = team.claim(bot, bot + '-1', options)
+      assert.ok(claim, `${bot} không có việc`)
+      return team.event(bot, claim.id, event, data, claim.key)
+    },
+    toApproval(plan = PLAN, more) {
+      const { id } = f.add(more)
+      f.does('ba', 'ro-viec', CLEAR)
+      f.does('dev', 'de-xuat', plan)
+      return id
+    },
+    toWork(plan, may = 'máy A') {
+      const id = f.toApproval(plan)
+      team.event('owner', id, 'duyet')
+      f.does('dieu-phoi', 'giao-may', { may, model: 'm1' })
+      return id
+    },
+    toMerge(plan) {
+      const id = f.toWork(plan)
+      f.does('dev', 'tra-ban-sua', { ban_sua: 'cay-1' }, { may: 'máy A' })
+      f.does('qa', 'nghiem-thu-dat', { bang_chung: 'ảnh' })
+      f.does('giao', 'da-tao-pr', { pr: 7 })
+      return id
+    },
+    messages(bot) {
+      const kinds = []
+      for (let m; (m = team.takeMessage(bot, 'gửi')); kinds.push(m.loai)) team.messageSent('gửi', m.id, 'biên nhận')
+      return kinds
+    },
+  }
+  return f
+}
+
+test('one ticket goes through the five bots, from the message to the answer', t => {
+  const { team, add, does, messages } = given(t)
+  const { id } = add()
+  does('ba', 'hoi-khach', { cau_hoi: 'Ảnh nào?' })
+  assert.equal(team.claim('ba', 'ba-1'), null)
+  assert.deepEqual(messages('listener'), ['hoi'])
+  team.event('listener', id, 'khach-tra-loi', { noi_dung: 'Ảnh bìa' })
+  does('ba', 'ro-loi', CLEAR)
+  does('qa', 'tai-hien-duoc', { cach_tai_hien: 'Mở trang bìa' })
+  does('dev', 'de-xuat', PLAN)
+  assert.equal(team.claim('dieu-phoi', 'dp-1'), null, 'chưa duyệt thì không giao máy')
+  team.event('owner', id, 'duyet')
+  does('dieu-phoi', 'giao-may', { may: 'máy A', model: 'm1' })
+  does('dev', 'tra-ban-sua', { ban_sua: 'cay-1' }, { may: 'máy A' })
+  does('qa', 'nghiem-thu-dat', { bang_chung: 'ảnh trước và sau' })
+  does('giao', 'da-tao-pr', { pr: 7 })
+  team.event('giao', id, 'da-merge', { commit: 'abc', boi: 'owner' })
+  assert.equal(does('qa', 'kiem-dat', { bang_chung: 'trang thật' }).trang_thai, 'hoan-thanh')
+  assert.deepEqual(messages('listener'), ['ket-qua'])
+  assert.deepEqual(messages('dieu-phoi'), ['can-duyet', 'cho-merge', 'xong'])
+  const history = team.history(id)
+  assert.equal(history.length, 13)
+  for (let i = 1; i < history.length; i++) assert.equal(history[i].tu, history[i - 1].den)
+})
+
+test('a bot that stands still holds up nobody else', t => {
+  const { team, add, does, toApproval } = given(t)
+  const waiting = toApproval()
+  team.setStopped('owner', 'ba', true)
+  add(); add() // Listener goes on taking messages
+  assert.equal(team.claim('ba', 'ba-1'), null)
+  assert.equal(team.queues().ba.cho, 2)
+  team.event('owner', waiting, 'duyet')
+  does('dieu-phoi', 'giao-may', { may: 'máy A', model: 'm1' })
+  team.setStopped('owner', 'ba', false)
+  assert.ok(team.claim('ba', 'ba-1'))
+})
+
+test('BA works on another ticket while a customer is asked', t => {
+  const { team, add, does } = given(t)
+  const first = add(), second = add()
+  does('ba', 'hoi-khach', { cau_hoi: 'Ảnh nào?' })
+  assert.equal(team.claim('ba', 'ba-1').id, second.id)
+  assert.equal(team.get(first.id).trang_thai, 'cho-khach')
+})
+
+test('each role may only do its own part', t => {
+  const { team, add, toApproval, toMerge } = given(t)
+  assert.throws(() => team.create('ba', {}), refused('role'))
+  assert.throws(() => add({ nguon: 'owner' }), refused('role'))
+  const id = toApproval()
+  for (const by of Object.keys(ROLES).filter(by => by !== 'owner')) {
+    for (const event of ['duyet', 'uu-tien', 'uy-quyen', 'dung']) assert.throws(() => team.event(by, id, event, { uu_tien: 1, ly_do: 'x' }), refused('role'))
+    assert.throws(() => team.setStopped(by, 'ba', true), refused('role'))
+  }
+  team.event('owner', id, 'dung', { ly_do: 'nhường chỗ' })
+  // The AI of QA accepts, but only the program may say that a PR exists or was merged.
+  const merging = toMerge()
+  assert.throws(() => team.event('qa', merging, 'da-merge', { commit: 'abc', boi: 'owner' }), refused('role'))
+  assert.throws(() => team.claim('owner', 'x'), refused('role'))
+})
+
+test('the program merges only with the permission of the Owner for this very ticket', t => {
+  const { team, does, toApproval, toMerge } = given(t)
+  const early = toApproval({ ...PLAN, tep: ['src/khac.tsx'] })
+  assert.throws(() => team.event('owner', early, 'uy-quyen'), refused('not_approved'))
+  const id = toMerge()
+  const merge = () => team.event('giao', id, 'da-merge', { commit: 'abc', boi: 'chuong-trinh' })
+  assert.equal(team.mayMerge(id), false)
+  assert.throws(merge, refused('not_authorized'))
+  team.event('owner', id, 'uy-quyen')
+  assert.equal(team.mayMerge(id), true)
+  team.event('listener', id, 'bo-sung', { noi_dung: 'Đổi cả màu nữa' }) // the scope may have changed
+  assert.equal(team.mayMerge(id), false)
+  team.event('owner', id, 'uy-quyen')
+  team.setStopped('owner', 'tat-ca', true)
+  assert.equal(team.mayMerge(id), false)
+  team.setStopped('owner', 'tat-ca', false)
+  assert.equal(merge().trang_thai, 'da-trien-khai')
+  // A new proposal takes the old approval and permission with it.
+  team.event('owner', early, 'duyet')
+  team.event('owner', early, 'uy-quyen')
+  does('dieu-phoi', 'hoi-owner', { cau_hoi: 'Làm khác được không?' })
+  team.event('owner', early, 'tra-loi', { den: 'dang-de-xuat' })
+  const again = does('dev', 'de-xuat', PLAN)
+  assert.deepEqual([again.duyet, again.uy_quyen], [0, 0])
+})
+
+test('one repair for each ticket, shared by the acceptance and CI', t => {
+  const { team, does, toMerge } = given(t)
+  const id = toMerge()
+  assert.equal(team.event('giao', id, 'ci-loi', { ly_do: 'build đỏ' }).trang_thai, 'dang-lam')
+  does('dev', 'tra-ban-sua', { ban_sua: 'cay-2' }, { may: 'máy A' })
+  assert.equal(does('qa', 'khong-dat', { ly_do: 'vẫn méo' }).trang_thai, 'cho-owner')
+  team.event('owner', id, 'tra-loi', { den: 'san-sang' }) // the Owner grants another try
+  does('dieu-phoi', 'giao-may', { may: 'máy A', model: 'm1' })
+  does('dev', 'tra-ban-sua', { ban_sua: 'cay-3' }, { may: 'máy A' })
+  does('qa', 'nghiem-thu-dat', { bang_chung: 'ảnh' })
+  const claim = team.claim('giao', 'giao-1')
+  assert.throws(() => team.event('giao', id, 'da-tao-pr', { pr: 8 }, claim.key), refused('second_pr'))
+  assert.equal(team.event('giao', id, 'da-tao-pr', { pr: 7 }, claim.key).trang_thai, 'cho-merge')
+})
+
+test('a lost machine: at most two moves, and the old machine is not listened to', t => {
+  const { team, does, toWork } = given(t)
+  const id = toWork()
+  const old = team.claim('dev', 'dev-A', { may: 'máy A' })
+  for (const may of ['máy B', 'máy C']) {
+    team.event('dieu-phoi', id, 'mat-may', { ly_do: 'mất kết nối' })
+    does('dieu-phoi', 'giao-may', { may, model: 'm1', ly_do: 'máy trước mất kết nối' })
+  }
+  assert.throws(() => team.event('dev', id, 'tra-ban-sua', { ban_sua: 'cũ' }, old.key), refused('stale'))
+  assert.equal(team.claim('dev', 'dev-A', { may: 'máy A' }), null)
+  assert.equal(team.claim('dev', 'dev-C', { may: 'máy C' }).id, id)
+  assert.equal(team.event('dieu-phoi', id, 'mat-may', { ly_do: 'mất kết nối' }).trang_thai, 'cho-owner')
+})
+
+test('a bot that starts again goes on with its ticket, its old process is refused', t => {
+  const { team, add } = given(t)
+  const { id } = add(); add()
+  const before = team.claim('ba', 'ba-1'), after = team.claim('ba', 'ba-1')
+  assert.deepEqual([before.id, after.id, after.ticket.luot], [id, id, 2])
+  assert.throws(() => team.event('ba', id, 'ro-viec', CLEAR, before.key), refused('stale'))
+  assert.throws(() => team.event('ba', id, 'ro-viec', CLEAR), refused('stale'))
+  assert.throws(() => team.check('ba', before), refused('stale'))
+  assert.equal(team.event('ba', id, 'ro-viec', CLEAR, after.key).trang_thai, 'dang-de-xuat')
+  assert.throws(() => team.event('ba', id, 'ro-viec', CLEAR, after.key), refused('stale'))
+})
+
+test('the Owner stops a ticket: the work on it is refused, and it can come back', t => {
+  const { team, toWork } = given(t)
+  const id = toWork(), claim = team.claim('dev', 'dev-A', { may: 'máy A' })
+  team.event('owner', id, 'dung', { ly_do: 'không cần nữa' })
+  assert.throws(() => team.event('dev', id, 'tra-ban-sua', { ban_sua: 'x' }, claim.key), refused('stale'))
+  assert.throws(() => team.event('listener', id, 'bo-sung', { noi_dung: 'x' }), refused('state'))
+  assert.equal(team.event('owner', id, 'tra-loi', { den: 'san-sang' }).trang_thai, 'san-sang')
+})
+
+test('two tickets with a common file do not run together, the next free one goes first', t => {
+  const { team, does, toWork, toApproval } = given(t)
+  const first = toWork({ ...PLAN, tep: ['src/a.tsx'] })
+  const same = toApproval({ ...PLAN, tep: ['.\\SRC\\A.tsx', 'src/b.tsx'] }), other = toApproval({ ...PLAN, tep: ['src/c.tsx'] })
+  team.event('owner', same, 'duyet')
+  team.event('owner', other, 'duyet')
+  assert.throws(() => does('dieu-phoi', 'giao-may', { may: 'máy A', model: 'm1' }), refused('machine')) // one ticket for each machine
+  assert.equal(does('dieu-phoi', 'giao-may', { may: 'máy B', model: 'm1' }).id, other)
+  assert.equal(team.claim('dieu-phoi', 'dp-1'), null)
+  team.event('owner', first, 'dung', { ly_do: 'x' })
+  assert.equal(team.claim('dieu-phoi', 'dp-1').id, same)
+})
+
+test('two coordinators with a common file: the second one is refused and can go on with another ticket', t => {
+  const { team, toApproval } = given(t)
+  const ids = ['src/a.tsx', 'src/a.tsx', 'src/c.tsx'].map(path => toApproval({ ...PLAN, tep: [path] }))
+  for (const id of ids) team.event('owner', id, 'duyet')
+  const one = team.claim('dieu-phoi', 'dp-1'), two = team.claim('dieu-phoi', 'dp-2')
+  assert.deepEqual([one.id, two.id], ids.slice(0, 2))
+  team.event('dieu-phoi', one.id, 'giao-may', { may: 'máy A', model: 'm1' }, one.key)
+  assert.throws(() => team.event('dieu-phoi', two.id, 'giao-may', { may: 'máy B', model: 'm1' }, two.key), refused('files'))
+  team.release(two)
+  assert.throws(() => team.release(two), refused('stale'))
+  assert.equal(team.claim('dieu-phoi', 'dp-2').id, ids[2])
+})
+
+test('the priority of the Owner decides, then who came first', t => {
+  const { team, add, does } = given(t)
+  const ids = [add().id, add().id, add().id]
+  team.event('owner', ids[2], 'uu-tien', { uu_tien: 1 })
+  assert.deepEqual(team.list('dang-lam-ro').map(ticket => ticket.id), [ids[2], ids[0], ids[1]])
+  assert.equal(does('ba', 'ro-viec', { ...CLEAR, uu_tien: 3 }).uu_tien, 1, 'BA không đổi được mức Owner đã đặt')
+})
+
+test('the same message makes one ticket', t => {
+  const { team, add } = given(t)
+  const first = add({ nguon: 'email:abc' }), again = add({ nguon: 'email:abc' })
+  assert.deepEqual([again.id, again.da_co, team.list().length], [first.id, true, 1])
+  assert.throws(() => add({ so: first.so }), refused('exists'))
+})
+
+test('what the customer adds has to be read before the ticket goes on', t => {
+  const { team, add } = given(t)
+  const { id } = add(), claim = team.claim('ba', 'ba-1')
+  team.event('listener', id, 'bo-sung', { noi_dung: 'Chỉ trên điện thoại' })
+  assert.throws(() => team.event('ba', id, 'ro-viec', CLEAR, claim.key), refused('changed'))
+  assert.equal(team.read(claim).lich_su.at(-1).du_lieu.noi_dung, 'Chỉ trên điện thoại')
+  assert.equal(team.event('ba', id, 'ro-viec', CLEAR, claim.key).trang_thai, 'dang-de-xuat')
+})
+
+test('a restart never sends a customer the same message twice, and never loses one for the Owner', t => {
+  const { team, add, does } = given(t)
+  add()
+  does('ba', 'hoi-khach', { cau_hoi: 'Ảnh nào?' })
+  const sending = team.takeMessage('listener', 'gửi')
+  assert.equal(team.takeMessage('listener', 'gửi'), null)
+  assert.throws(() => team.messageSent('gửi', sending.id, 'muộn'), refused('stale'))
+  const notice = team.takeMessage('dieu-phoi', 'báo')
+  assert.equal(notice.loai, 'khong-ro-da-gui')
+  assert.equal(team.takeMessage('dieu-phoi', 'báo').id, notice.id)
+  assert.throws(() => team.settleMessage('listener', sending.id, false), refused('role'))
+  team.settleMessage('owner', sending.id, false)
+  assert.equal(team.takeMessage('listener', 'gửi').id, sending.id)
+})
+
+test('stop everything: no work, no PR, nothing to customers, but the Owner hears it', t => {
+  const { team, add, does, toWork } = given(t)
+  toWork()
+  does('dev', 'tra-ban-sua', { ban_sua: 'cay-1' }, { may: 'máy A' })
+  does('qa', 'nghiem-thu-dat', { bang_chung: 'ảnh' })
+  const claim = team.claim('giao', 'giao-1')
+  add()
+  does('ba', 'hoi-khach', { cau_hoi: 'Ảnh nào?' })
+  team.setStopped('owner', 'tat-ca', true)
+  assert.throws(() => team.check('giao', claim), refused('stopped'))
+  for (const bot of ['ba', 'qa', 'giao', 'dieu-phoi']) assert.equal(team.claim(bot, 'mới'), null)
+  assert.equal(team.takeMessage('listener', 'gửi'), null)
+  assert.equal(team.takeMessage('dieu-phoi', 'báo').loai, 'can-duyet')
+  assert.ok(add().id, 'vẫn nhận tin')
+})
+
+test('work that comes from the Owner has no customer to ask or to answer', t => {
+  const { team, does, messages } = given(t)
+  const { id } = team.create('owner', { du_an: 'demo', so: 1, tieu_de: 'Thêm trang', noi_dung: 'Trang mới' })
+  assert.throws(() => does('ba', 'hoi-khach', { cau_hoi: 'x' }), refused('no_customer'))
+  assert.equal(does('ba', 'hoi-owner', { cau_hoi: 'Trang nào?' }).trang_thai, 'cho-owner')
+  assert.throws(() => team.event('owner', id, 'tra-loi', { den: 'san-sang' }), refused('not_approved'))
+  assert.throws(() => team.event('owner', id, 'tra-loi', { den: 'hoan-thanh' }), refused('data'))
+  assert.equal(team.event('owner', id, 'tra-loi', { den: 'dang-lam-ro', noi_dung: 'Trang chủ' }).trang_thai, 'dang-lam-ro')
+  assert.deepEqual(messages('listener'), [])
+})
+
+test('files outside the repository and empty answers are refused', () => {
+  const ticket = { trang_thai: 'dang-de-xuat' }
+  for (const tep of [[], ['/etc/passwd'], ['C:\\a'], ['../a'], ['src/*'], ['src/'], [''], 'src/a']) assert.throws(() => next(ticket, 'dev', 'de-xuat', { ...PLAN, tep }), refused('data'))
+  assert.throws(() => next(ticket, 'dev', 'de-xuat', { ...PLAN, nguyen_nhan: ' ' }), refused('data'))
+  assert.throws(() => next(ticket, 'dev', 'constructor', {}), refused('state'))
+  assert.throws(() => next(ticket, 'dev', 'de-xuat', null), refused('data'))
+})
+
+test('a refused event leaves nothing behind, and the history cannot be rewritten', async t => {
+  const { team, file, add } = given(t)
+  const { id } = add(), before = [team.get(id), team.history(id)]
+  assert.throws(() => team.event('owner', id, 'duyet'), refused('state'))
+  assert.deepEqual([team.get(id), team.history(id)], before)
+  const { DatabaseSync } = await import('node:sqlite')
+  const db = new DatabaseSync(file)
+  try {
+    assert.throws(() => db.exec("UPDATE su_kien SET vai = 'owner'"), /chi ghi them/)
+    assert.throws(() => db.exec('DELETE FROM su_kien'), /chi ghi them/)
+  } finally { db.close() }
+})
+
+test('many processes at once: no ticket is given twice', async t => {
+  const { team, file, add } = given(t)
+  for (let i = 0; i < 30; i++) add()
+  const script = `import { openTeam } from ${JSON.stringify(pathToFileURL(join(CORE, 'team.mjs')).href)}
+    const team = openTeam(process.argv[1]), done = []
+    for (let c; (c = team.claim('ba', process.argv[2])); done.push(c.id)) team.event('ba', c.id, 'ro-viec', ${JSON.stringify(CLEAR)}, c.key)
+    team.close(); console.log(JSON.stringify(done))`
+  const runs = await Promise.all([1, 2, 3, 4, 5].map(n => new Promise((resolve, reject) =>
+    execFile(process.execPath, ['--no-warnings', '--input-type=module', '-e', script, file, 'ba-' + n], (error, out) => error ? reject(error) : resolve(JSON.parse(out))))))
+  assert.equal(runs.flat().length, 30)
+  assert.equal(new Set(runs.flat()).size, 30)
+  assert.equal(team.list('dang-de-xuat').length, 30)
+})
+
+test('every state can be reached and can be left', () => {
+  const ticket = { nguon: 'telegram:1', duyet: 1, uy_quyen: 1, vong_sua: 0, chuyen: 0, pr: null }
+  const data = { cau_hoi: 'x', ly_do: 'x', noi_dung: 'x', cach_tai_hien: 'x', bang_chung: 'x', ban_sua: 'x', may: 'x', model: 'x', pr: 1, commit: 'x', boi: 'owner', den: 'san-sang', ...CLEAR, ...PLAN }
+  const events = ['hoi-khach', 'hoi-owner', 'ro-loi', 'ro-viec', 'khach-tra-loi', 'tai-hien-duoc', 'khong-tai-hien', 'de-xuat', 'duyet', 'tra-lai', 'giao-may', 'tra-ban-sua', 'mat-may',
+    'nghiem-thu-dat', 'khong-dat', 'da-tao-pr', 'ci-loi', 'da-merge', 'kiem-dat', 'kiem-khong-dat', 'tra-loi', 'dung']
+  const reached = new Set(['dang-lam-ro']), left = new Set()
+  for (const state of reached) for (const by of Object.keys(ROLES)) for (const event of events) {
+    try { reached.add(next({ ...ticket, trang_thai: state }, by, event, data).change.trang_thai); left.add(state) } catch (error) { if (!error.code) throw error }
+  }
+  assert.deepEqual([...reached].sort(), Object.keys(STATES).sort())
+  assert.deepEqual(Object.keys(STATES).filter(state => !left.has(state)), ['hoan-thanh'])
+})
+
+test('status shows the queues and one ticket', async t => {
+  const { file, add } = given(t)
+  const { id } = add()
+  const status = (...args) => new Promise(done => execFile(process.execPath, ['--no-warnings', join(CORE, 'status.mjs'), ...args], (error, out, err) => done({ code: error?.code ?? 0, out, err })))
+  assert.match((await status(file)).out, /BA: 1 chờ, 0 đang làm/)
+  assert.match((await status(file, String(id))).out, /Listener: tao {2}mới → dang-lam-ro/)
+  assert.deepEqual([(await status(file, '99')).code, (await status(join(file, 'x'))).code], [1, 1])
+})
