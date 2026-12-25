@@ -1,0 +1,380 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kiến trúc Listener-ticket và đề xuất</title>
+<style>
+:root{
+  color-scheme:light dark;
+  --bg:#fff;--soft:#f3f5f7;--ink:#1b2430;--dim:#5a6675;--line:#d3dae1;
+  --human:#3d4a5c;--g1:#0b7468;--g2:#4b46a8;--g3:#a84f08;--bad:#b3261e;--good:#1d7a3e;
+  --tint:12%;
+}
+@media (prefers-color-scheme:dark){:root{
+  --bg:#12171d;--soft:#1b222a;--ink:#e6ebf0;--dim:#a0acb9;--line:#33404c;
+  --human:#a9b7c8;--g1:#4fc3b3;--g2:#a5a0f5;--g3:#f0a35e;--bad:#ff8a80;--good:#74cf92;
+  --tint:18%;
+}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "Segoe UI",system-ui,-apple-system,Roboto,sans-serif}
+main,header,nav>div{max-width:1140px;margin:0 auto;padding:0 24px}
+header{padding-top:40px;padding-bottom:20px}
+h1{font-size:32px;line-height:1.25;margin:0 0 10px;letter-spacing:-.01em;text-wrap:balance}
+h2{font-size:24px;line-height:1.3;margin:0 0 8px}
+h3{font-size:18px;line-height:1.4;margin:0 0 6px}
+p{margin:0 0 12px;max-width:72ch}
+.meta{color:var(--dim);font-size:14px}
+code{font:.9em Consolas,"Cascadia Mono",monospace;background:var(--soft);padding:1px 5px;border-radius:4px;overflow-wrap:anywhere}
+nav{position:sticky;top:0;z-index:2;background:var(--bg);border-block:1px solid var(--line)}
+nav>div{display:flex;gap:22px;overflow-x:auto}
+nav a{color:var(--dim);text-decoration:none;padding:11px 0;font-size:14px;white-space:nowrap}
+nav a:hover{color:var(--ink);text-decoration:underline}
+section{padding:38px 0 8px;scroll-margin-top:40px}
+a{color:var(--g2)}
+:focus-visible{outline:3px solid var(--g2);outline-offset:2px;border-radius:4px}
+.human{--c:var(--human)}.g1{--c:var(--g1)}.g2{--c:var(--g2)}.g3{--c:var(--g3)}
+
+/* ba giai đoạn */
+.stages{display:grid;grid-template-columns:repeat(3,1fr);gap:28px;margin:22px 0 0}
+.stages div{border-top:4px solid var(--c);padding-top:12px}
+.stages b{color:var(--c)}
+.stages p{font-size:15px;margin:4px 0 0}
+
+/* nút chọn */
+.switch{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden;margin:6px 0 14px}
+.switch button{font:inherit;font-size:15px;padding:8px 18px;border:0;background:var(--bg);color:var(--ink);cursor:pointer}
+.switch button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+
+/* sơ đồ làn */
+.scroll{overflow-x:auto}
+#flow{display:block;width:100%;min-width:940px;height:auto}
+#flow .lane{fill:var(--soft)}
+#flow .lane.alt{fill:var(--bg)}
+#flow .name{font-size:14px;font-weight:600;fill:var(--c)}
+#flow .node{cursor:pointer;outline:none}
+#flow .node rect{fill:color-mix(in srgb,var(--c) var(--tint),var(--bg));stroke:var(--c);stroke-width:1.3}
+#flow .node text{font-size:13px;fill:var(--ink);text-anchor:middle}
+#flow .node .no{font-size:11.5px;fill:var(--c);font-weight:600}
+#flow .node.on rect,#flow .node:focus-visible rect{stroke-width:3.2}
+#flow .edge{fill:none;stroke:var(--dim);stroke-width:1.5}
+#flow .back{stroke-dasharray:4 4}
+#flow .note{font-size:12px;fill:var(--dim);text-anchor:middle}
+#flow .off{opacity:.2}
+.detail{border-left:4px solid var(--c,var(--line));padding:4px 0 4px 18px;margin:16px 0 0;min-height:118px}
+.detail p{margin-bottom:6px}
+
+/* bản đồ tiến trình */
+.map{display:grid;grid-template-columns:1fr 1.45fr 1.35fr;gap:26px;margin-top:18px}
+.map h3{font-size:15px;color:var(--dim);font-weight:600}
+.map ul{list-style:none;margin:0;padding:0;display:grid;gap:7px}
+.item{display:flex;justify-content:space-between;gap:10px;align-items:baseline;width:100%;text-align:left;font:inherit;font-size:15px;line-height:1.4;
+  color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:7px;padding:8px 11px}
+button.item{cursor:pointer;border-left:5px solid var(--c)}
+button.item:hover{background:var(--soft)}
+button.item[aria-pressed=true]{background:color-mix(in srgb,var(--c) var(--tint),var(--bg));border-color:var(--c)}
+.item small{font-size:13px;color:var(--dim);text-align:right}
+.item.hit{border-color:var(--ink)}
+.item.hit small{color:var(--ink);font-weight:600}
+.item.miss{opacity:.4}
+
+table{border-collapse:collapse;width:100%;font-size:15px;margin:14px 0 18px}
+th,td{text-align:left;vertical-align:top;padding:9px 14px 9px 0;border-bottom:1px solid var(--line)}
+th{font-size:14px;color:var(--dim);font-weight:600}
+td code{white-space:nowrap}
+.steps{counter-reset:s;list-style:none;margin:18px 0;padding:0;display:grid;grid-template-columns:repeat(5,1fr);gap:18px}
+.steps li{counter-increment:s;font-size:15px;line-height:1.5;border-top:2px solid var(--g1);padding-top:9px}
+.steps b{display:block}
+.steps b::before{content:counter(s) ". ";color:var(--g1)}
+
+/* đề xuất */
+.order{display:grid;gap:0;margin:18px 0 6px}
+.order a{display:grid;grid-template-columns:30px 1fr 70px 250px;gap:12px;padding:10px 0;border-bottom:1px solid var(--line);color:inherit;text-decoration:none}
+.order a:hover span:nth-child(2){text-decoration:underline}
+.order span:first-child{font-weight:600}
+.order span:nth-child(n+3){color:var(--dim);font-size:15px}
+.order .top span:nth-child(2){font-weight:600}
+.prop{padding:30px 0 6px;scroll-margin-top:44px}
+.prop+.prop{border-top:1px solid var(--line)}
+.ba{display:grid;grid-template-columns:1fr 34px 1fr;margin:14px 0 16px;align-items:stretch}
+.ba>div{border:1px solid var(--line);border-radius:9px;padding:14px 16px}
+.ba>i{align-self:center;justify-self:center;font-style:normal;font-size:22px;color:var(--dim)}
+.ba h4{margin:0 0 10px;font-size:14px;color:var(--dim);font-weight:600}
+.box{border:2px solid var(--dim);border-radius:8px;padding:10px 12px;margin-bottom:10px}
+.box.open{border-style:dashed;border-color:var(--bad)}
+.box.shut{border-color:var(--good)}
+.box>b{display:block;font-size:14px;margin-bottom:7px}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chips span,.row span{font-size:14px;line-height:1.35;border:1px solid var(--line);border-radius:6px;padding:4px 9px;background:var(--soft)}
+.chips .x{border-color:var(--bad);color:var(--bad);background:transparent}
+.chips .v{border-color:var(--good);color:var(--good);background:transparent}
+.cap{font-size:14px;color:var(--dim);margin:8px 0 0}
+.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px}
+.row span.x{border-color:var(--bad);color:var(--bad);background:transparent;border-style:dashed}
+.row span.v{border-color:var(--good);color:var(--good);background:transparent}
+.blocks{display:flex;gap:5px;height:74px}
+.blocks span{flex:1;display:grid;place-items:center;text-align:center;font-size:13px;line-height:1.3;border-radius:6px;background:var(--soft);border:1px solid var(--line);padding:4px}
+.prop ul{margin:0 0 12px;padding-left:20px;max-width:76ch}
+.prop li{margin-bottom:5px}
+footer{padding:14px 0 60px}
+@media (max-width:820px){
+  .stages,.map,.steps{grid-template-columns:1fr}
+  .ba{grid-template-columns:1fr}.ba>i{transform:rotate(90deg);padding:4px}
+  .order a{grid-template-columns:26px 1fr 50px}.order a span:last-child{grid-column:2/-1}
+  h1{font-size:26px}
+}
+@media print{nav{position:static}.switch{display:none}}
+</style>
+</head>
+<body>
+<header>
+  <h1>Kiến trúc hiện tại của Listener-ticket và đề xuất</h1>
+  <p>Hệ thống biến tin nhắn trong nhóm Telegram thành GitHub issue, cho Agent kiểm chứng issue đó. Với Microbig, nó đi tiếp tới bản sửa đã lên website.</p>
+  <p class="meta">Khảo sát <code>main</code> tại <code>a012d63</code>, 25/12/2026. Chỉ đọc repo, không truy cập máy chủ gw-01.</p>
+  <div class="stages">
+    <div class="g1"><b>GĐ1 · Ghi ticket</b><p>Đọc tin, phân loại, tạo hoặc bổ sung issue. Dùng cho mọi dự án.</p></div>
+    <div class="g2"><b>GĐ2 · Tái hiện</b><p>Agent mở website thật, chụp ảnh, tìm nguyên nhân, cập nhật issue. Có ở Nexora và Microbig.</p></div>
+    <div class="g3"><b>GĐ3 · Sửa và giao</b><p>Agent sửa mã, hệ thống tạo PR, xác minh bản đã lên, trả lời tin gốc. Chỉ có ở Microbig.</p></div>
+  </div>
+</header>
+
+<nav aria-label="Mục lục"><div>
+  <a href="#duong-di">Đường đi</a><a href="#tien-trinh">Tiến trình</a><a href="#gd1">Bên trong GĐ1</a><a href="#agent">Agent và model</a><a href="#de-xuat">Đề xuất</a><a href="#chua-ro">Chưa xác minh</a>
+</div></nav>
+
+<main>
+<section id="duong-di">
+  <h2>Một yêu cầu đi qua những đâu</h2>
+  <p>Chọn dự án để thấy khác biệt. Bấm từng bước để xem chi tiết.</p>
+  <div class="switch" role="group" aria-label="Dự án">
+    <button type="button" data-p="microbig" aria-pressed="true">Microbig</button>
+    <button type="button" data-p="nexora" aria-pressed="false">Nexora</button>
+  </div>
+  <div class="scroll"><svg id="flow" viewBox="0 0 1180 404" role="group" aria-label="Sơ đồ mười bước từ tin nhắn tới câu trả lời"></svg></div>
+  <div class="detail" id="stepDetail" aria-live="polite"></div>
+</section>
+
+<section id="tien-trinh">
+  <h2>Mỗi tiến trình chạm vào đâu</h2>
+  <p>Bấm một tiến trình ở cột giữa. Hai cột bên sẽ sáng lên những nơi nó đọc hoặc ghi.</p>
+  <div class="map">
+    <div><h3>Bên ngoài</h3><ul id="ext"></ul></div>
+    <div><h3>Tiến trình trên máy chủ</h3><ul id="proc"></ul></div>
+    <div><h3>Dữ liệu trên máy chủ</h3><ul id="data"></ul></div>
+  </div>
+  <div class="detail" id="procDetail" aria-live="polite" style="min-height:92px"></div>
+</section>
+
+<section id="gd1">
+  <h2>Bên trong GĐ1: từ tin nhắn tới quyết định</h2>
+  <ol class="steps">
+    <li><b>Gom tin</b>Chờ nhóm ngừng nhắn 60 giây, tối đa 120 giây (theo cấu hình mẫu).</li>
+    <li><b>Lọc bằng mã</b>Loại tin xã giao, tin chỉ có link, nhờ review PR và tin đùa.</li>
+    <li><b>Hỏi model</b>Model trích dữ kiện, hoặc đề xuất quyết định nếu bật chế độ <code>decide</code>.</li>
+    <li><b>Mã kiểm lại</b>Áp bảng luật trong <code>listener/rules</code>, kiểm bằng chứng và quyền.</li>
+    <li><b>Ghi và báo</b>Tạo issue, gửi link vào nhóm xử lý, tạo thư mục ticket cho GĐ2.</li>
+  </ol>
+  <div class="scroll"><table>
+    <thead><tr><th>Kết quả</th><th>Nghĩa</th><th>Bot làm gì</th></tr></thead>
+    <tbody>
+      <tr><td><code>READY</code></td><td>Việc đủ rõ</td><td>Tạo issue</td></tr>
+      <tr><td><code>APPEND</code></td><td>Reply vào ticket đang mở</td><td>Bổ sung vào ticket đó</td></tr>
+      <tr><td><code>NEED_INFO</code></td><td>Là việc nhưng thiếu thông tin</td><td>Hỏi trong nhóm xử lý</td></tr>
+      <tr><td><code>MEDIA_ONLY</code></td><td>Chỉ có ảnh hoặc tệp</td><td>Im lặng, chờ thêm chữ</td></tr>
+      <tr><td><code>CHAT</code></td><td>Không phải việc</td><td>Bỏ qua</td></tr>
+      <tr><td><code>HOLD</code></td><td>Model lỗi hoặc hết hạn mức</td><td>Giữ lại, thử lại tối đa 3 lần rồi báo Owner</td></tr>
+    </tbody>
+  </table></div>
+  <p>GĐ1 chỉ thả reaction trong nhóm nguồn. Mọi tin chữ của nó đi vào nhóm xử lý.</p>
+</section>
+
+<section id="agent">
+  <h2>Agent và model: hai dự án đang chạy khác nhau</h2>
+  <div class="scroll"><table>
+    <thead><tr><th></th><th>GĐ1</th><th>GĐ2 Nexora</th><th>GĐ2 và GĐ3 Microbig</th></tr></thead>
+    <tbody>
+      <tr><th>Model chính</th><td>Codex</td><td>Codex</td><td>Codex hoặc vendor chọn trên Admin</td></tr>
+      <tr><th>Khi Codex không trả lời được</th><td>DeepSeek hoặc vendor đã kết nối</td><td>Chuyển sang DeepSeek Flash</td><td>Không dự phòng. Hết hạn mức thì GĐ2 chờ rồi tự chạy lại</td></tr>
+      <tr><th>Quyền của model</th><td>Chỉ tra cứu, chỉ đọc</td><td>Chạy lệnh shell và trình duyệt</td><td>Chạy lệnh shell và trình duyệt</td></tr>
+      <tr><th>Hộp cát</th><td>Không cần, model không chạy lệnh</td><td><b style="color:var(--bad)">Không có</b></td><td><b style="color:var(--good)">Có</b>, chỉ thấy việc đang làm</td></tr>
+    </tbody>
+  </table></div>
+  <p>Khác biệt ở dòng cuối là lý do của <a href="#p2">đề xuất 2</a>.</p>
+</section>
+
+<section id="de-xuat">
+  <h2>Đề xuất, theo thứ tự nên làm</h2>
+  <p>Việc 2 quan trọng nhất. Việc 1 nhỏ và mở đường cho nó.</p>
+  <div class="order">
+    <a href="#p1"><span>1</span><span>Đưa unit thiếu vào repo, gom cách cài</span><span>Nhỏ</span><span>Ngay</span></a>
+    <a href="#p2" class="top"><span>2</span><span>Cho GĐ2 Nexora chạy trong hộp cát</span><span>Vừa</span><span>Ngay sau việc 1</span></a>
+    <a href="#p3"><span>3</span><span>Chạy kiểm tự động trên mỗi PR</span><span>Vừa</span><span>Tiếp theo</span></a>
+    <a href="#p4"><span>4</span><span>Gỡ GĐ2 Python cũ</span><span>Vừa</span><span>Sau khi có việc 3</span></a>
+    <a href="#p5"><span>5</span><span>Gom cấu hình Microbig về một file dự án</span><span>Vừa</span><span>Khi dự án khác cần GĐ3</span></a>
+    <a href="#p6"><span>6</span><span>Chia nhỏ <code>rules_intake.py</code></span><span>Lớn</span><span>Làm dần, mỗi lần sửa tới</span></a>
+  </div>
+
+  <article class="prop" id="p1">
+    <h3>1. Đưa unit thiếu vào repo, gom cách cài</h3>
+    <p>Dựng lại máy chủ từ <code>main</code> sẽ thiếu GĐ2 của Nexora, vì file dịch vụ gốc chỉ nằm trên nhánh của PR #79 và #81.</p>
+    <div class="ba">
+      <div><h4>Bây giờ</h4>
+        <div class="row"><span>Gói Python: Listener, Admin, giao hàng</span>→<span>agentfleet_deploy.py</span></div>
+        <div class="row"><span>GĐ2, GĐ3 Microbig</span>→<span>install-microbig.sh</span></div>
+        <div class="row"><span>GĐ2 Nexora</span>→<span class="x">không có script, thiếu unit gốc</span></div>
+      </div><i aria-hidden="true">→</i>
+      <div><h4>Sau khi sửa</h4>
+        <div class="row"><span>Mọi thành phần</span>→<span class="v">một bảng kê: file, nơi cài, mã băm</span></div>
+        <div class="row"><span>Máy chủ</span>→<span class="v">một lệnh chỉ đọc để so với bảng kê</span></div>
+      </div>
+    </div>
+    <ul><li>Lấy unit đang chạy trên gw-01, không lấy bản cũ trên nhánh.</li>
+    <li>Làm kèm: README còn ghi PR #5 và #6 chưa merge, trong khi cả hai đã vào <code>main</code>.</li></ul>
+  </article>
+
+  <article class="prop" id="p2">
+    <h3>2. Cho GĐ2 Nexora chạy trong hộp cát</h3>
+    <p>Nội dung ticket đến từ Telegram. Một tin có chỉ dẫn độc hại có thể khiến Agent chạy lệnh dưới đúng tài khoản của Listener.</p>
+    <div class="ba">
+      <div><h4>Bây giờ (theo mã trong repo)</h4>
+        <div class="box open"><b>Agent thấy được</b><div class="chips"><span>Ticket đang làm</span><span>Mã Nexora</span><span>Phiên QA Nexora</span><span class="x">Key GitHub</span><span class="x">Phiên Telegram</span><span class="x">Ticket khác</span></div></div>
+        <p class="cap">Không có gì trong repo chặn ba mục màu đỏ.</p>
+      </div><i aria-hidden="true">→</i>
+      <div><h4>Sau khi sửa</h4>
+        <div class="box shut"><b>Trong hộp cát</b><div class="chips"><span>Ticket đang làm</span><span>Mã Nexora, chỉ đọc</span><span>Phiên QA Nexora</span></div></div>
+        <div class="chips"><span class="v">Ngoài hộp: key GitHub</span><span class="v">phiên Telegram</span><span class="v">ticket khác</span></div>
+      </div>
+    </div>
+    <ul><li>Codex được gọi với cờ bỏ hộp cát tại <code>codex-agent.mjs:491</code>. DeepSeek chạy <code>/bin/bash</code> ngay trong tiến trình runner tại <code>flash-agent.mjs:100</code>.</li>
+    <li>Dùng lại cách của <code>microbig-sandbox.sh</code>, thêm phần cho Nexora vì script đang viết riêng cho Microbig.</li>
+    <li>Đưa DeepSeek vào cùng hộp cát, hoặc bỏ dự phòng và chờ hạn mức như Microbig.</li>
+    <li>Kiểm trước unit thật trên gw-01, phòng khi máy chủ có giới hạn không nằm trong repo.</li></ul>
+  </article>
+
+  <article class="prop" id="p3">
+    <h3>3. Chạy kiểm tự động trên mỗi PR</h3>
+    <p>Repo có 204 file test Python nhưng không có workflow nào. Việc kiểm dựa vào người hoặc Agent nhớ chạy.</p>
+    <div class="ba">
+      <div><h4>Bây giờ</h4><div class="row"><span>PR</span>→<span class="x">tự nhớ chạy test</span>→<span>merge</span></div></div>
+      <i aria-hidden="true">→</i>
+      <div><h4>Sau khi sửa</h4><div class="row"><span>PR</span>→<span class="v">chính sách, rule pack, test Node, test Python</span>→<span>merge</span></div></div>
+    </div>
+    <ul><li>Bắt đầu bằng kiểm chính sách, rule pack và test Node.</li>
+    <li>Test Python cần gói <code>agentfleet-common</code> ở repo khác, nên CI phải được cấp gói này.</li></ul>
+  </article>
+
+  <article class="prop" id="p4">
+    <h3>4. Gỡ GĐ2 Python cũ</h3>
+    <p>Vòng Node đã thay worker Python, nhưng mã, unit và script cấp quyền của vòng cũ vẫn còn.</p>
+    <div class="ba">
+      <div><h4>Bây giờ</h4>
+        <div class="row"><span>Vòng Node</span>đang dùng</div>
+        <div class="row"><span class="x">Worker Python: 6 module, 1.766 dòng</span>không còn là luồng chính</div>
+      </div><i aria-hidden="true">→</i>
+      <div><h4>Sau khi sửa</h4><div class="row"><span class="v">Chỉ còn vòng Node</span></div></div>
+    </div>
+    <ul><li>Chưa xóa thẳng được: <code>gd2_intake.py:103</code> trong Listener vẫn dùng một hàm của <code>gd2_worker</code>. Chuyển hàm đó ra trước.</li>
+    <li><b>Cần bạn quyết:</b> có giữ worker cũ của Nexora làm đường lùi không?</li></ul>
+  </article>
+
+  <article class="prop" id="p5">
+    <h3>5. Gom cấu hình Microbig về một file dự án</h3>
+    <p>GĐ3 chỉ biết Microbig, vì ID repo được ghi cứng ở nhiều nơi. Chưa cần sửa khi chưa có dự án thứ hai.</p>
+    <div class="ba">
+      <div><h4>Bây giờ</h4><div class="chips"><span>admin.py</span><span>delivery_flow.py</span><span>review.py</span><span>microbig-workspace.mjs</span><span>nhiều unit systemd</span></div><p class="cap">Mỗi nơi tự ghi ID của Microbig.</p></div>
+      <i aria-hidden="true">→</i>
+      <div><h4>Sau khi sửa</h4><div class="chips"><span class="v">Một file: repo, nhóm, workflow, website, phạm vi được sửa</span></div><p class="cap">Thêm dự án là thêm file, không sửa mã.</p></div>
+    </div>
+  </article>
+
+  <article class="prop" id="p6">
+    <h3>6. Chia nhỏ <code>rules_intake.py</code></h3>
+    <p>File này dài 4.114 dòng, có hàm dài 648 dòng, và thuộc nhóm file Python được sửa nhiều nhất từ 01/12.</p>
+    <div class="ba">
+      <div><h4>Bây giờ</h4><div class="blocks"><span>rules_intake.py<br>4.114 dòng</span></div></div>
+      <i aria-hidden="true">→</i>
+      <div><h4>Sau khi sửa</h4><div class="blocks"><span>Lọc trước</span><span>Đánh giá</span><span>Vòng đời</span><span>Kéo tin cha</span><span>Ghi issue</span></div></div>
+    </div>
+    <ul><li>Tách từng phần khi có việc cần sửa ở đó. Không viết lại một lượt.</li></ul>
+  </article>
+</section>
+
+<section id="chua-ro">
+  <h2>Chưa xác minh</h2>
+  <ul>
+    <li>Dịch vụ nào đang chạy, unit thật và cấu hình đang dùng trên gw-01.</li>
+    <li>Bộ test đầy đủ chưa chạy. Kiểm chính sách và kiểm rule pack đã chạy, đều đạt.</li>
+    <li>Con số 1.766 dòng ở đề xuất 4 tính từ phân tích import, cần rà lại trước khi xóa.</li>
+  </ul>
+</section>
+<footer class="meta">Bảng đầy đủ về tiến trình, dữ liệu và token nằm trong <a href="listener-architecture-noissue_engineering_261225_v1.0.0.md">bản Markdown</a>.</footer>
+</main>
+
+<script>
+const STEPS=[
+ {l:0,c:'human',t:['Nhắn trong','nhóm'],h:'Người báo việc nhắn trong nhóm',d:'Tin có thể gồm chữ, ảnh, tài liệu hoặc Reply vào tin cũ. Không cần tag bot.',r:'Telegram'},
+ {l:1,c:'g1',t:['Đọc và','phân loại'],h:'Listener đọc và phân loại',d:'Gom các tin liên quan, lọc bằng mã, hỏi model, rồi mã kiểm lại trước khi quyết định.',r:'tg-triage.service'},
+ {l:1,c:'g1',t:['Tạo issue'],h:'Listener tạo issue',d:'Giữ chỗ trong CSDL trước khi gọi GitHub. Kết quả chưa rõ thì dừng để đối soát, không tạo lại. Xong thì tạo thư mục ticket cho GĐ2.',r:'tg-triage.service'},
+ {l:2,c:'g2',t:['Tái hiện,','chụp ảnh'],h:'Agent tái hiện trên website thật',d:'Agent đọc mã, mở website bằng trình duyệt và chụp ảnh. Kết quả thay phần nháp trong chính issue đó. Với Microbig, Agent còn nêu những tệp cần sửa, tối đa 6 tệp.',r:{microbig:'microbig-gd2.service',nexora:'tg-gd2-native.service'}},
+ {l:0,c:'human',t:['Owner','duyệt'],h:'Owner duyệt trên Admin',d:'Một lần duyệt cho phép sửa, tạo PR, sửa theo CI và trả lời tin gốc của đúng đề xuất đó. Đề xuất đổi thì phải duyệt lại.',r:'tg-triage-admin.service'},
+ {l:3,c:'g3',t:['Agent sửa','và kiểm'],h:'Agent sửa và chứng minh',d:'Agent phải thấy lỗi trước rồi mới sửa, trong đúng phạm vi đã duyệt. Hệ thống tự chạy lại lint, typecheck, test và build.',r:'microbig-gd3.service'},
+ {l:3,c:'g3',t:['Tạo PR,','chờ CI'],h:'Hệ thống tạo PR vào main',d:'Tiến trình giao hàng giữ token và không gọi AI. CI lỗi thì Agent sửa tiếp trên cùng PR, tối đa 2 lượt, sau đó báo Owner.',r:'tg-triage-delivery.service'},
+ {l:0,c:'human',t:['Owner','merge'],h:'Owner merge PR',d:'Tự merge có sẵn nhưng mặc định tắt. Người khác đẩy commit vào PR thì lần duyệt cũ hết hiệu lực.',r:'GitHub hoặc Admin'},
+ {l:3,c:'g3',t:['Xác minh','bản đã lên'],h:'Xác minh bản đã lên website',d:'Cần đủ năm bằng chứng: commit trên main, đúng lượt workflow, job kiểm đạt, triển khai và smoke đạt, phiên bản website khớp. Sau đó Agent mở lại website thật để xem lỗi đã hết chưa.',r:'tg-triage-delivery.service, microbig-gd3.service'},
+ {l:3,c:'g3',t:['Trả lời','tin gốc'],h:'Trả lời người báo việc',d:'Tối đa một câu cho mỗi ticket, đúng tin và đúng nhóm. Tiến trình giao hàng cấp phép, Listener gửi bằng phiên Telegram đang có.',r:'tg-triage-delivery.service, tg-triage.service'}
+];
+const LANES=[['Người','human'],['GĐ1','g1'],['GĐ2','g2'],['GĐ3','g3']];
+const $=id=>document.getElementById(id);
+const X=i=>84+i*109.5, Y=l=>8+l*92, W=94, H=60;
+let project='microbig', step=3;
+function drawFlow(){
+  const off=i=>project==='nexora'&&i>3;
+  let s='<defs><marker id="a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L8 4L0 8z" fill="var(--dim)"/></marker></defs>';
+  LANES.forEach(([n,c],l)=>{s+=`<g class="${c}"><rect class="lane ${l%2?'alt':''}" x="0" y="${Y(l)}" width="1180" height="92"/><text class="name" x="16" y="${Y(l)+51}">${n}</text></g>`});
+  STEPS.forEach((n,i)=>{ if(!i)return; const p=STEPS[i-1],x1=X(i-1)+W,x2=X(i),y1=Y(p.l)+46,y2=Y(n.l)+46,m=(x1+x2)/2-2;
+    s+=`<path class="edge ${off(i)?'off':''}" marker-end="url(#a)" d="M${x1} ${y1}${y1===y2?'':`H${m}V${y2}`}H${x2}"/>`});
+  const yb=Y(3)+76, x6=X(5)+W/2, x7=X(6)+W/2;
+  s+=`<g class="${off(6)?'off':''}"><path class="edge back" marker-end="url(#a)" d="M${x7} ${yb}V${yb+9}H${x6}V${yb+2}"/><text class="note" x="${(x6+x7)/2}" y="${yb+24}">CI lỗi: tối đa 2 lượt</text></g>`;
+  STEPS.forEach((n,i)=>{const x=X(i),y=Y(n.l)+16,two=n.t.length>1;
+    s+=`<g class="node ${n.c} ${off(i)?'off':''} ${i===step?'on':''}" data-i="${i}" ${off(i)?'aria-hidden="true"':`tabindex="0" role="button" aria-pressed="${i===step}" aria-label="Bước ${i+1}: ${n.h}"`}><rect x="${x}" y="${y}" width="${W}" height="${H}" rx="7"/><text class="no" x="${x+W/2}" y="${y+15}">${i+1}</text>${n.t.map((t,k)=>`<text x="${x+W/2}" y="${y+(two?31:38)+k*16}">${t}</text>`).join('')}</g>`});
+  $('flow').innerHTML=s;
+  const n=STEPS[step], run=typeof n.r==='string'?n.r:n.r[project];
+  $('stepDetail').className='detail '+n.c;
+  $('stepDetail').innerHTML=`<h3>${step+1}. ${n.h}</h3><p>${n.d}</p><p class="meta">Nơi chạy: ${run}</p>`+(project==='nexora'&&step===3?'<p><b>Nexora dừng ở đây.</b> Repo này chưa có bước sửa mã và trả lời tự động cho Nexora.</p>':'');
+}
+function pick(i,focus){ if(project==='nexora'&&i>3)return; step=i; drawFlow(); if(focus)$('flow').querySelector(`[data-i="${i}"]`).focus() }
+$('flow').addEventListener('click',e=>{const g=e.target.closest('.node'); if(g)pick(+g.dataset.i)});
+$('flow').addEventListener('keydown',e=>{const g=e.target.closest('.node'); if(g&&(e.key==='Enter'||e.key===' ')){e.preventDefault();pick(+g.dataset.i,true)}});
+document.querySelectorAll('.switch button').forEach(b=>b.onclick=()=>{project=b.dataset.p;if(project==='nexora'&&step>3)step=3;
+  document.querySelectorAll('.switch button').forEach(x=>x.setAttribute('aria-pressed',x===b));drawFlow()});
+
+const EXT={tg:'Telegram',gh:'GitHub',nx:'Website Nexora',mb:'Website Microbig',ai:'Codex và model khác'};
+const DATA={db:'CSDL chính',dbp:'CSDL riêng từng dự án',tk:'Thư mục ticket',rv:'Báo cáo và việc của Microbig',dl:'Hồ sơ giao hàng GĐ3',sec:'Kho key',log:'Đăng nhập Codex và vendor',src:'Mã nguồn Nexora'};
+const PROC=[
+ {c:'g1',n:'Listener',u:'tg-triage, tài khoản tglistener',d:'Giữ phiên Telegram duy nhất. Mọi dự án và cả câu trả lời của GĐ3 đều đi qua đây.',e:{tg:'đọc, gửi',gh:'ghi issue',ai:'hỏi'},s:{db:'ghi',dbp:'ghi',tk:'ghi',dl:'đọc phép gửi, ghi biên nhận',sec:'đọc'}},
+ {c:'g1',n:'Admin',u:'tg-triage-admin, tài khoản tglistener',d:'Trang quản trị, chỉ mở qua loopback hoặc Tailscale. Admin không tự ghi key mà nhờ tiến trình đổi key.',e:{},s:{db:'đọc',dbp:'đọc',tk:'đọc',rv:'ghi quyết định',dl:'ghi lệnh'}},
+ {c:'g1',n:'Đổi key',u:'tg-triage-secretd, tài khoản root',d:'Nhận yêu cầu từ Admin qua socket cục bộ, kiểm key, lưu bản cũ để quay lại.',e:{gh:'kiểm key'},s:{sec:'ghi',log:'ghi'}},
+ {c:'g1',n:'Cầu nối model',u:'tg-triage-codex-app@ và tg-vendor-chat@',d:'Mở theo từng câu hỏi của GĐ1. Codex trước, vendor dự phòng khi hết hạn mức.',e:{ai:'hỏi'},s:{log:'đọc'}},
+ {c:'g2',n:'GĐ2 Nexora',u:'tg-gd2-native, tài khoản tglistener',d:'Vòng Agent bằng Node. Chưa có hộp cát, xem đề xuất 2.',e:{gh:'sửa issue',nx:'mở trình duyệt',ai:'chạy Agent'},s:{tk:'đọc, ghi',sec:'đọc',log:'đọc',src:'đọc'}},
+ {c:'g2',n:'GĐ2 Microbig',u:'microbig-gd2, tài khoản tglistener',d:'Cùng bộ khung với Nexora, nhưng Agent chạy trong hộp cát và kết quả phải qua kiểm trước khi đăng.',e:{gh:'kéo mã, sửa issue',mb:'mở trình duyệt',ai:'chạy Agent'},s:{tk:'đọc, ghi',rv:'ghi tiến trình',log:'đọc'}},
+ {c:'g3',n:'Điều phối Microbig',u:'microbig-review, chạy theo timer',d:'Ghép kết quả GĐ2 với quyết định của Owner, giao việc cho Agent sửa và kiểm bản vá trả về.',e:{gh:'chỉ đọc'},s:{dbp:'đọc',tk:'đọc',rv:'ghi',dl:'đọc quyền'}},
+ {c:'g3',n:'Agent sửa mã',u:'microbig-gd3, tài khoản tglistener',d:'Sửa trên bản sao riêng trong hộp cát. Agent không giữ token.',e:{gh:'kéo mã, tải ảnh',mb:'mở trình duyệt',ai:'chạy Agent'},s:{tk:'đọc',rv:'ghi kết quả',log:'đọc'}},
+ {c:'g3',n:'Chép dữ kiện',u:'tg-triage-delivery-intake, mỗi phút',d:'Không có mạng. Chỉ chép phần GĐ3 cần, để tiến trình giao hàng không phải mở CSDL của GĐ1.',e:{},s:{dbp:'đọc',rv:'đọc',dl:'ghi'}},
+ {c:'g3',n:'Giao hàng',u:'tg-triage-delivery, tài khoản riêng tgdelivery',d:'Commit, tạo PR, merge và xác minh bản đã lên. Có token riêng, không gọi AI, không thấy dữ liệu Listener.',e:{gh:'ghi PR, đọc Actions',mb:'đọc phiên bản'},s:{dl:'ghi'}},
+ {c:'human',n:'Đồng bộ mã Nexora',u:'tg-triage-code-sync và tg-triage-codegraph-index',d:'Kéo mã mới mỗi 8 giờ và dựng chỉ mục để tra cứu.',e:{gh:'kéo mã'},s:{src:'ghi'}}
+];
+let proc=0;
+function drawMap(){
+  const p=PROC[proc], side=(all,hit)=>Object.entries(all).map(([k,n])=>`<li><div class="item ${hit[k]?'hit':'miss'}"><span>${n}</span><small>${hit[k]||''}</small></div></li>`).join('');
+  $('ext').innerHTML=side(EXT,p.e); $('data').innerHTML=side(DATA,p.s);
+  document.querySelectorAll('#proc button').forEach((b,i)=>b.setAttribute('aria-pressed',i===proc));
+  $('procDetail').className='detail '+p.c;
+  $('procDetail').innerHTML=`<h3>${p.n}</h3><p>${p.d}</p><p class="meta">${p.u}</p>`;
+}
+const TAG={g1:'GĐ1',g2:'GĐ2',g3:'GĐ3',human:'Phụ trợ'};
+$('proc').innerHTML=PROC.map((p,i)=>`<li><button type="button" class="item ${p.c}" data-i="${i}"><span>${p.n}</span><small>${TAG[p.c]}</small></button></li>`).join('');
+$('proc').addEventListener('click',e=>{const b=e.target.closest('button'); if(b){proc=+b.dataset.i;drawMap()}});
+drawFlow(); drawMap();
+</script>
+</body>
+</html>
