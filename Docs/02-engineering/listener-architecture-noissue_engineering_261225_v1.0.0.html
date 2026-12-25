@@ -140,7 +140,7 @@ footer{padding:14px 0 60px}
 </header>
 
 <nav aria-label="Mục lục"><div>
-  <a href="#duong-di">Đường đi</a><a href="#tien-trinh">Tiến trình</a><a href="#gd1">Bên trong GĐ1</a><a href="#agent">Agent và model</a><a href="#cai-dat">Admin</a><a href="#lien-ket">Liên kết UI</a><a href="#ux">Trải nghiệm</a><a href="#de-xuat">Đề xuất</a><a href="#chua-ro">Chưa xác minh</a>
+  <a href="#duong-di">Đường đi</a><a href="#tien-trinh">Tiến trình</a><a href="#gd1">Bên trong GĐ1</a><a href="#agent">Agent và model</a><a href="#cai-dat">Admin</a><a href="#menu">Menu cài đặt</a><a href="#lien-ket">Liên kết UI</a><a href="#ux">Trải nghiệm</a><a href="#de-xuat">Đề xuất</a><a href="#chua-ro">Chưa xác minh</a>
 </div></nav>
 
 <main>
@@ -229,6 +229,30 @@ footer{padding:14px 0 60px}
   <p>Nên giữ: Admin không có Internet, không tự ghi được key, và luôn hỏi lại mật khẩu khi lưu. Cách sửa nằm ở <a href="#p7">đề xuất 7, 8 và 9</a>.</p>
 </section>
 
+<section id="menu">
+  <h2>Admin: menu cài đặt chia đã hợp lý chưa</h2>
+  <p>Chưa. Menu chia theo loại kỹ thuật, còn bạn nghĩ theo việc, nên một việc thường nằm ở nhiều nơi.</p>
+  <div class="scroll"><table>
+    <thead><tr><th>Việc của bạn</th><th>Phải vào</th></tr></thead>
+    <tbody>
+      <tr><th>Thêm đăng nhập AI</th><td>Codex ở <b>Tài khoản Codex</b>; Claude, Antigravity ở <b>AI &amp; Model</b></td></tr>
+      <tr><th>Đổi AI cho Microbig</th><td><b>AI &amp; Model</b> và <b>Tài khoản Codex</b></td></tr>
+      <tr><th>Thay token GitHub của Microbig</th><td><b>Dự án</b> và <b style="color:var(--bad)">máy chủ</b>, không phải Key &amp; Secrets</td></tr>
+      <tr><th>Bật, tắt GĐ3 hay tự merge</th><td><b style="color:var(--bad)">Không có trong nhóm này</b>, nằm ở Báo cáo Agent</td></tr>
+      <tr><th>Xem ai đã đổi gì</th><td><b>Lịch sử thay đổi</b> và lịch sử riêng của GĐ3</td></tr>
+    </tbody>
+  </table></div>
+  <h3>Điểm cần sửa</h3>
+  <ul>
+    <li><b>Tổng quan không phải tổng quan.</b> Sau năm ô tình trạng là toàn bộ thẻ của năm mục kia, dài 7,4 màn hình trên điện thoại.</li>
+    <li><b>AI &amp; Model lẫn hai việc:</b> kết nối hãng, và chọn nơi nào dùng model nào.</li>
+    <li><b>Cảnh báo dẫn sai chỗ.</b> Dải “key sắp hết hạn” mở Tổng quan, không mở đúng key cần thay.</li>
+    <li><b>Nhãn dự án không có tác dụng ở đây.</b> Chọn Microbig thì nhãn vẫn hiện, nhưng key và tài khoản Codex áp dụng cho cả hệ thống.</li>
+    <li><b>Tên chồng nhau.</b> Hai trang “Tổng quan”; ba tên “Key &amp; cấu hình”, “Key &amp; Secrets”, “Key &amp; tài khoản”.</li>
+  </ul>
+  <p>Mục Dự án là rõ nhất và nên giữ. Menu đề xuất nằm ở <a href="#p14">đề xuất 14</a>.</p>
+</section>
+
 <section id="lien-ket">
   <h2>Admin: các trang nối với nhau ra sao</h2>
   <p>Tôi bấm thử từng liên kết trên giao diện thật, dùng dữ liệu mẫu. Khung nét đứt là nơi không có địa chỉ riêng: tải lại trang hoặc gửi link đều mất chỗ đang xem.</p>
@@ -287,6 +311,7 @@ footer{padding:14px 0 60px}
     <a href="#p11"><span>11</span><span>Địa chỉ riêng và nối chéo theo ticket</span><span>Vừa</span><span>Sau việc 10</span></a>
     <a href="#p12"><span>12</span><span>Đưa việc cần bạn làm lên trước</span><span>Vừa</span><span>Cùng việc 10</span></a>
     <a href="#p13"><span>13</span><span>Một cách lưu cho mọi cài đặt</span><span>Vừa</span><span>Sau việc 12</span></a>
+    <a href="#p14"><span>14</span><span>Xếp lại menu Tài nguyên &amp; Cài đặt</span><span>Vừa</span><span>Trước việc 13, cùng việc 7</span></a>
   </div>
 
   <article class="prop" id="p1">
@@ -448,6 +473,23 @@ footer{padding:14px 0 60px}
       <div><h4>Sau khi sửa</h4><div class="row"><span>Kiểm tra và lưu</span>→<span class="v">một hộp: đổi gì, áp dụng đâu, mật khẩu</span></div><div class="row"><span>Rời trang</span>→<span class="v">giữ lại và báo chưa lưu</span></div></div>
     </div>
     <ul><li>Làm cùng lúc: nút Đăng xuất và link bỏ qua menu.</li></ul>
+  </article>
+
+  <article class="prop" id="p14">
+    <h3>14. Xếp lại menu Tài nguyên &amp; Cài đặt</h3>
+    <p>Vẫn sáu mục, đổi tên bốn mục và chuyển một thẻ. Địa chỉ cũ vẫn chạy.</p>
+    <div class="scroll"><table>
+      <thead><tr><th>Bây giờ</th><th>Đề xuất</th><th>Thay đổi</th></tr></thead>
+      <tbody>
+        <tr><th>Tổng quan</th><td><b style="color:var(--good)">Tình trạng</b></td><td>Chỉ còn các ô, việc cần xử lý lên đầu. Bấm ô nào mở đúng mục đó</td></tr>
+        <tr><th>Dự án</th><td>Dự án</td><td>Hiện thêm model đang dùng và trạng thái GĐ3</td></tr>
+        <tr><th>Tài khoản Codex</th><td><b style="color:var(--good)">Kết nối AI</b></td><td>Nhận thêm thẻ Kết nối vendor: mọi đăng nhập AI ở một nơi</td></tr>
+        <tr><th>AI &amp; Model</th><td><b style="color:var(--good)">Model</b></td><td>Chỉ chọn model, xếp theo GĐ1, GĐ2 Nexora, GĐ2 và GĐ3 Microbig</td></tr>
+        <tr><th>Key &amp; Secrets</th><td><b style="color:var(--good)">Key hệ thống</b></td><td>Thêm token dự án và token giao hàng, chỉ xem</td></tr>
+        <tr><th>Lịch sử thay đổi</th><td>Lịch sử thay đổi</td><td>Gộp mọi nguồn, kể cả GĐ3</td></tr>
+      </tbody>
+    </table></div>
+    <ul><li>Công tắc GĐ3 vẫn ở Báo cáo Agent, cạnh nút Dừng khẩn cấp. Trang Dự án chỉ hiện trạng thái và dẫn tới đó.</li><li>Ẩn nhãn dự án ở trang cài đặt, thay bằng dòng “Áp dụng cho” trên từng thẻ.</li></ul>
   </article>
 </section>
 

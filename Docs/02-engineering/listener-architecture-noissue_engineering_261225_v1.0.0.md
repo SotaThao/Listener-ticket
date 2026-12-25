@@ -152,6 +152,35 @@ Sáu mục trong menu là một trang `#secrets`, lọc theo nhóm. Khi bấm l�
 4. **Một câu đã sai.** Trang ghi đăng nhập vendor "chỉ Agent Microbig dùng", nhưng từ PR #102 phần Dự phòng của GĐ1 cũng dùng được.
 5. **Tổng quan mới có năm ô:** GitHub, tài khoản Codex, Code Repro, mật khẩu Admin, phiên Telegram. Chưa có dự án, vendor và Agent Microbig.
 
+### Admin: cách chia menu Tài nguyên & Cài đặt
+
+Menu đang chia theo loại kỹ thuật (tài khoản, model, key). Owner lại nghĩ theo việc, nên một việc thường nằm ở nhiều nơi.
+
+| Việc của Owner | Phải vào |
+|---|---|
+| Thêm đăng nhập AI | Codex: "Tài khoản Codex". Claude, Antigravity và hãng khác: "AI & Model" |
+| Đổi AI cho Microbig | "AI & Model" cho model và vendor, "Tài khoản Codex" cho đăng nhập Codex |
+| Thay token GitHub của Microbig | "Dự án" cho token riêng, và máy chủ cho token giao hàng. "Key & Secrets" chỉ có token của bot |
+| Bật, tắt GĐ3 hay tự merge | Không có trong nhóm này. Nằm ở Báo cáo Agent, khu "Cấu hình & lịch sử" |
+| Xem ai đã đổi gì | "Lịch sử thay đổi" và lịch sử riêng của GĐ3 |
+
+**Từng mục**
+
+| Mục | Đang chứa | Nhận xét |
+|---|---|---|
+| Tổng quan | Năm ô tình trạng, rồi **toàn bộ thẻ của năm mục kia** | Trùng lặp. Dài 3,9 màn hình trên máy tính, 7,4 trên điện thoại |
+| Dự án | Repo, nhóm Telegram, nhóm Ops, token riêng, chế độ | Rõ nhất. Chưa cho biết dự án dùng model nào và GĐ3 đang bật hay tắt |
+| Tài khoản Codex | Đăng nhập Codex, dùng chung cho mọi giai đoạn | Cùng loại với vendor nhưng tách trang |
+| AI & Model | Đăng nhập vendor và bốn nhóm chọn model | Lẫn hai việc: kết nối hãng, và chọn ai dùng model nào |
+| Key & Secrets | GitHub, mật khẩu Admin, phiên Telegram; các key còn lại nằm trong mục thu gọn "Key khác" | Mật khẩu và phiên Telegram chỉ xem, đổi bằng lệnh trên máy chủ |
+| Lịch sử thay đổi | 10 dòng mới nhất từ `secretd` | Thiếu ba đường ghi còn lại và GĐ3 |
+
+**Ba điểm dễ gây nhầm**
+
+1. **Cảnh báo dẫn sai chỗ.** Dải "key sắp hết hạn" mở Tổng quan, không mở đúng key cần thay.
+2. **Nhãn dự án không có tác dụng ở đây.** Chọn Microbig thì nhãn vẫn hiện trên các trang cài đặt, nhưng tài khoản Codex, key và model GĐ1 áp dụng cho cả hệ thống.
+3. **Tên chồng nhau.** Có hai trang "Tổng quan" (ở đây và ở Báo cáo Agent). "Key & cấu hình", "Key & Secrets" và "Key & tài khoản" cùng xuất hiện trong một nhóm.
+
 ### Admin: liên kết giữa các trang
 
 Khảo sát ngày 25/12/2026 bằng cách bấm trên giao diện thật: chạy `admin.py` ở commit `7c669d2` với dữ liệu mẫu, mở bằng Edge ở bề ngang 1440 và 390 px. Không đăng nhập vào bản đang chạy trên `gw-01`.
@@ -234,6 +263,7 @@ Xếp theo thứ tự nên làm. Việc 2 quan trọng nhất; việc 1 nhỏ v�
 | 11 | Mỗi batch, báo cáo và bộ lọc có địa chỉ riêng, nối chéo theo ticket | Vừa | Sau việc 10 |
 | 12 | Đưa việc cần Owner làm lên trước | Vừa | Cùng việc 10 |
 | 13 | Một cách lưu cho mọi cài đặt | Vừa | Sau việc 12 |
+| 14 | Xếp lại menu Tài nguyên & Cài đặt | Vừa | Trước việc 13, cùng việc 7 |
 
 ### 7.1 Đưa unit thiếu vào repo
 
@@ -320,6 +350,23 @@ Xếp theo thứ tự nên làm. Việc 2 quan trọng nhất; việc 1 nhỏ v�
 
 - **Đề xuất.** Bỏ các ô mật khẩu nằm sẵn. Mọi nút lưu mở cùng một hộp xác nhận như phần GĐ3: đổi từ đâu sang đâu, áp dụng cho đâu, rồi nhập mật khẩu. Dùng một tên nút là "Kiểm tra và lưu". Rời trang khi chưa lưu thì giữ lại lựa chọn và báo.
 - **Kèm theo.** Thêm nút Đăng xuất và link bỏ qua menu.
+
+### 7.14 Xếp lại menu Tài nguyên & Cài đặt
+
+Vẫn sáu mục, đổi tên bốn mục và chuyển một thẻ.
+
+| Bây giờ | Đề xuất | Thay đổi |
+|---|---|---|
+| Tổng quan | **Tình trạng** | Chỉ còn các ô tình trạng, ô cần xử lý lên đầu. Thêm ô dự án, vendor, GĐ3. Bấm ô nào mở đúng mục đó |
+| Dự án | **Dự án** | Mỗi dự án hiện thêm model đang dùng và trạng thái GĐ3, có link tới chỗ đổi |
+| Tài khoản Codex | **Kết nối AI** | Nhận thêm thẻ Kết nối vendor. Mọi đăng nhập AI ở một nơi |
+| AI & Model | **Model** | Chỉ còn chọn model, xếp theo nơi dùng: GĐ1, GĐ2 Nexora, GĐ2 và GĐ3 Microbig |
+| Key & Secrets | **Key hệ thống** | Thêm token dự án và token giao hàng, chỉ xem (việc 9) |
+| Lịch sử thay đổi | **Lịch sử thay đổi** | Gộp mọi nguồn, kể cả GĐ3 (việc 8) |
+
+- **Giữ nguyên.** Công tắc GĐ3 vẫn ở Báo cáo Agent, cạnh nút Dừng khẩn cấp. Trang Dự án chỉ hiện trạng thái và dẫn tới đó.
+- **Nhãn dự án.** Ẩn ở các trang cài đặt, thay bằng dòng "Áp dụng cho" trên từng thẻ.
+- **Cần lưu ý khi làm.** `design-system/listener-admin/MASTER.md` mục 8 đang quy định Tổng quan giữ đủ thẻ để link `#secret-card-*` và test chạy được. Phải sửa quy định đó trước, rồi cho link cũ mở đúng mục mới. Địa chỉ `#secrets/accounts` và các địa chỉ khác giữ nguyên.
 
 ## 8. Chưa xác minh
 
