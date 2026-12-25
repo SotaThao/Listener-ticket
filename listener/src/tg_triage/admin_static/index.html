@@ -588,6 +588,70 @@
         <p id="project-status" role="status" tabindex="-1" hidden></p>
       </section>
       <div id="secrets-models-group" class="secrets-models-group" data-resource-group="models">
+        <section id="secret-card-vendors" class="secrets-section profiles" tabindex="-1" aria-labelledby="vendors-title" hidden>
+          <div class="secret-panel-heading">
+            <h3 id="vendors-title">Kết nối vendor</h3>
+            <span id="vendors-count" class="badge"></span>
+          </div>
+          <p class="batch-note">Thêm model của hãng khác cho Agent Microbig. Đăng nhập nằm trên máy chủ, chỉ Agent Microbig dùng.</p>
+          <div class="card">
+            <ul id="vendors-list" class="vendors-list">
+              <li>
+                <strong>Codex</strong>
+                <p class="batch-note">Dùng tài khoản Codex của Listener.</p>
+                <div class="profiles-actions"><a class="action-btn" href="#secrets/accounts">Tài khoản Codex</a></div>
+              </li>
+              <li id="vendors-other">
+                <label for="vendors-provider"><strong>Nhà cung cấp khác</strong></label>
+                <div><select id="vendors-provider" class="field"></select></div>
+                <div class="profiles-actions"><button id="vendors-add" class="action-btn" type="button">Kết nối</button></div>
+              </li>
+            </ul>
+            <div id="vendors-tools" class="vendors-tools" hidden>
+              <form id="vendors-form" class="vendors-part" autocomplete="off" aria-describedby="vendors-hint" hidden>
+                <p id="vendors-hint"></p>
+                <fieldset id="vendors-ways" class="vendors-ways"><legend>Cách đăng nhập</legend></fieldset>
+                <div class="profiles-fields">
+                  <div id="vendors-key-field">
+                    <label for="vendors-key">Khóa API</label>
+                    <input id="vendors-key" class="field" type="password" maxlength="4096" spellcheck="false"
+                           autocapitalize="none" autocomplete="off" aria-describedby="vendors-key-hint">
+                  </div>
+                  <div>
+                    <label for="vendors-password">Mật khẩu Admin</label>
+                    <input id="vendors-password" class="field" type="password" required autocomplete="off">
+                  </div>
+                  <div class="profiles-actions">
+                    <button id="vendors-submit" class="action-btn secret-primary" type="submit"></button>
+                    <button id="vendors-close" class="action-btn" type="button">Đóng</button>
+                  </div>
+                </div>
+                <p id="vendors-key-hint" class="batch-note" hidden></p>
+              </form>
+              <div id="vendors-job" class="vendors-part" role="group" hidden>
+                <div class="vendors-line">
+                  <p id="vendors-progress" role="status"></p>
+                  <button id="vendors-cancel" type="button" class="action-btn">Hủy</button>
+                </div>
+                <div id="vendors-link" class="vendors-line" hidden>
+                  <code id="vendors-url"></code>
+                  <button id="vendors-copy" type="button" class="action-btn">Sao chép</button>
+                  <a id="vendors-open" class="action-btn secret-primary" target="_blank" rel="noopener noreferrer">Mở trang đăng nhập</a>
+                </div>
+                <p id="vendors-device" hidden>Nhập mã này trên trang vừa mở: <strong id="vendors-device-code"></strong></p>
+                <form id="vendors-answer" class="vendors-part" autocomplete="off" hidden>
+                  <label for="vendors-code">Đăng nhập xong, trang hiện một mã. Dán mã vào đây.</label>
+                  <div class="vendors-line">
+                    <input id="vendors-code" class="field" required maxlength="4096" spellcheck="false" autocapitalize="none" autocomplete="off">
+                    <button id="vendors-continue" type="submit" class="action-btn secret-primary">Tiếp tục</button>
+                  </div>
+                </form>
+                <div id="vendors-options" class="profiles-actions" hidden></div>
+              </div>
+              <p id="vendors-message" role="status" hidden></p>
+            </div>
+          </div>
+        </section>
         <section id="secret-card-microbig-models" class="card mb-models" tabindex="-1"
                  aria-labelledby="mb-title" hidden>
         <h3 id="mb-title">Agent Microbig <span>GĐ2 và GĐ3</span></h3>

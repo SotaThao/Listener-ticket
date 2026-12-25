@@ -3842,6 +3842,154 @@ main {
   margin-block-start: var(--sp-3);
 }
 
+/* Vendors of the Microbig Agent (rows; the sign-in opens inside the row of its vendor) */
+.vendors-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.vendors-list li {
+  display: grid;
+  grid-template-columns: minmax(8rem, 12rem) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--sp-2) var(--sp-4);
+  padding: var(--sp-3) var(--sp-4);
+}
+
+.vendors-list li + li {
+  border-top: 1px solid var(--border);
+}
+
+.vendors-list strong {
+  font-size: var(--t-md);
+}
+
+.vendors-list .batch-note {
+  margin: 0;
+}
+
+.vendors-list .control {
+  max-width: 420px;
+}
+
+.vendors-tools {
+  grid-column: 1 / -1;
+  min-width: 0;
+  padding: var(--sp-2) 0;
+}
+
+.vendors-tools p {
+  margin: 0;
+}
+
+.vendors-part {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--sp-3);
+  font-size: var(--t-md);
+}
+
+.vendors-ways {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--sp-5);
+}
+
+.vendors-ways legend {
+  padding: 0;
+  color: var(--fg-muted);
+}
+
+.vendors-ways label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-height: 44px;
+  cursor: pointer;
+}
+
+.vendors-ways input {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--link);
+}
+
+.vendors-line {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.vendors-line > p,
+.vendors-line > .field,
+#vendors-url {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.vendors-line .action-btn {
+  flex: none;
+}
+
+#vendors-url {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-muted);
+}
+
+#vendors-device-code {
+  font: 700 var(--t-xl)/1.2 var(--font-mono);
+  letter-spacing: .09em;
+  user-select: all;
+}
+
+#vendors-message {
+  color: var(--fg-muted);
+}
+
+#vendors-message[data-tone="danger"] {
+  color: var(--err-fg);
+}
+
+#vendors-message[data-tone="ok"] {
+  color: var(--ok-fg);
+}
+
+@media (max-width: 767px) {
+  .vendors-list li {
+    grid-template-columns: minmax(0, 1fr);
+    padding: var(--sp-3);
+  }
+
+  .vendors-list .control {
+    max-width: none;
+  }
+
+  .vendors-list li > .profiles-actions .action-btn,
+  #vendors-form .action-btn {
+    flex: 1 1 auto;
+  }
+
+  #vendors-link {
+    flex-wrap: wrap;
+  }
+
+  #vendors-url {
+    flex-basis: 100%;
+  }
+
+  #vendors-link .action-btn {
+    flex: 1 1 auto;
+  }
+}
+
 /* Microbig Models Card (Model + Effort stay on same horizontal row at 390px & 1200px) */
 .mb-models .c {
   display: grid;

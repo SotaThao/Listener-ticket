@@ -1,0 +1,22 @@
+# Runs add-vendor.sh for Admin, see vendor_connect.py. A request starts it; it leaves a minute after the last one.
+[Unit]
+Description=Microbig vendors: connect another Agent CLI
+After=network-online.target
+
+[Service]
+# Leave User= unset, as in tg-triage-secretd.service: the loader installs programs as root, signs in as tglistener and
+# asks a CLI for its models in a service of its own.
+ExecStart=/opt/agentfleet/listener/.venv/bin/python -I -B -m tg_triage.vendor_connect
+TimeoutStopSec=30
+MemoryMax=2G
+TasksMax=300
+LimitCORE=0
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+# The sign-in runs in the Agent's own sandbox, so the same settings stay out as in microbig-gd2.service.
+ReadWritePaths=/data/agent-vendors /data/agentfleet/microbig/work
+InaccessiblePaths=-/var/lib/microbig-delivery -/run/tg-triage-secretd -/var/lib/tg-triage-secretd -/var/lib/tg-triage-codex -/var/lib/agentfleet/tg/gateway.session

@@ -1,9 +1,8 @@
 // Other Agent CLIs for Microbig's GĐ2 and GĐ3, beside Codex. Each vendor is one folder, made by add-vendor.sh:
 //   vendor.json  how to call the CLI, what its events look like, its models and their efforts
 //   program/     the CLI                     login/  its key or login files, read only by microbig-sandbox.sh
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { DEFAULT_BROWSERS, DEFAULT_NODE, listTelegramImages, runCli, runCodexAgent, splitModel, vendorName } from './codex-agent.mjs'
 import { buildMcpArgs } from './mcp-client.mjs'
 
@@ -83,8 +82,36 @@ function antigravity() {
   }
 }
 
+/** OpenCode `run --format json`: a tool is told once, when it is done, and the tokens after every answer of the model. */
+function opencode() {
+  const sum = [0, 0, 0, 0]
+  return ({ type, part = {}, error = {}, attempt, nextRetryAt }) => {
+    if (type === 'text') return said('agent_message', part.text)
+    if (type === 'reasoning') return said('reasoning', part.text)
+    // It would try again without end, and wait a quarter of an hour when the service says so.
+    const long = type === 'retry' && nextRetryAt - Date.now() > 120000
+    if (type === 'error' || long || type === 'retry' && attempt >= 8) {
+      const kind = /quota|rate-limit/.test(error.type) ? 'Rate limit: ' : /auth/.test(error.type) ? 'Unauthorized: ' : ''
+      const message = kind + (error.message || error.type || 'error')
+      return [{ type: 'turn.failed', stop: true, error: { message, reset_at: long ? nextRetryAt : null } }]
+    }
+    if (type === 'tool_use') {
+      const { status, input = {}, output = '', error: wrong, metadata, time } = part.state
+      const [, tool] = /^playwright_(.+)$/.exec(part.tool) || []
+      const item = { id: part.id, ...(part.tool === 'shell' ? { type: 'command_execution', command: input.command }
+        : tool ? { type: 'mcp_tool_call', server: 'playwright', tool, arguments: input } : { type: part.tool, arguments: input }) }
+      const code = Number(metadata?.metadata?.exit || 0)
+      return [started({ ...item, started_at: time?.start }), ended(item, wrong?.replace(/^### Error\n/, '') || output, status !== 'completed' || code !== 0, code)]
+    }
+    if (type !== 'step_finish') return []
+    const { input = 0, output = 0, reasoning = 0, cache = {} } = part.tokens || {}
+    for (const [index, count] of [input, cache.read || 0, output + reasoning, reasoning].entries()) sum[index] += count
+    return part.reason === 'tool-calls' ? [] : finished(...sum, false)
+  }
+}
+
 // `text` is any other CLI: Admin shows that it runs and what it leaves, not its steps.
-const OUTPUTS = { claude, antigravity, codex: () => event => [event], text: () => () => [] }
+const OUTPUTS = { claude, antigravity, opencode, codex: () => event => [event], text: () => () => [] }
 
 /** Reads the events of one run, line by line, as Codex events. */
 export function reader(output) {
@@ -116,9 +143,12 @@ export async function runAgent(options) {
   if (!sandbox) throw new Error('no_sandbox')
   const { ticketDir, effort, timeoutMs = 900000, onProgress, signal } = options
   const pictures = listTelegramImages(ticketDir)
-  const servers = { playwright: { command: DEFAULT_NODE, args: buildMcpArgs({ outputDir: join(ticketDir, 'evidence') }), env: { PLAYWRIGHT_BROWSERS_PATH: DEFAULT_BROWSERS } } }
+  const browser = { command: DEFAULT_NODE, args: buildMcpArgs({ outputDir: join(ticketDir, 'evidence') }), env: { PLAYWRIGHT_BROWSERS_PATH: DEFAULT_BROWSERS } }
+  const servers = { playwright: browser }
   const known = {
-    model, effort, work: ticketDir, program: join(vendorsFolder(), provider, 'program'),
+    provider, model, effort, work: ticketDir, program: join(vendorsFolder(), provider, 'program'),
+    variant: vendor.models?.[model]?.length ? '#' + effort : '', // a model without efforts refuses one
+    local: JSON.stringify({ playwright: { type: 'local', command: [browser.command, ...browser.args], environment: browser.env, codemode: false } }),
     prompt: options.prompt + (pictures.length ? `\n\nẢnh người phản ánh gửi, mở xem trước khi làm:\n${pictures.join('\n')}` : ''),
     servers: JSON.stringify(servers), mcp: JSON.stringify({ mcpServers: servers }),
   }
@@ -126,30 +156,4 @@ export async function runAgent(options) {
   const input = fill(vendor.stdin ?? '{prompt}', known)
   return runCli({ bin: sandbox, args: ['--vendor', provider, ...files, '--', ...fill(vendor.command, known)],
     input: typeof input === 'string' ? input : JSON.stringify(input) + '\n', ticketDir, provider, model, timeoutMs, onProgress, signal, translate: reader(vendor.output) })
-}
-
-/** One real run before a vendor is offered on Admin: its login, a command, the browser and a picture. */
-async function tryOut(provider, dir) {
-  const { models, trial } = describe(provider)
-  const model = models[trial] ? trial : Object.keys(models)[0]
-  rmSync(dir, { recursive: true, force: true })
-  mkdirSync(join(dir, 'evidence'), { recursive: true })
-  try {
-    await runAgent({ ticketDir: dir, model: `${provider}:${model}`, effort: ['low', 'medium', 'high'].find(effort => models[model].includes(effort)), timeoutMs: 240000,
-      prompt: 'This is a check of your tools. Do exactly these two steps, then stop:\n1. Run one shell command that writes the word OK to RESULT.txt in the current folder.\n'
-        + '2. With the Playwright browser tools open https://microbig-prototype.pages.dev/ and save a screenshot as evidence/page.png.' })
-    const wrote = existsSync(join(dir, 'RESULT.txt')) && readFileSync(join(dir, 'RESULT.txt'), 'utf8').trim() === 'OK'
-    const picture = readdirSync(join(dir, 'evidence')).some(name => name.endsWith('.png') && statSync(join(dir, 'evidence', name)).size > 1000)
-    if (!wrote || !picture) throw new Error(wrote ? 'Agent chạy được lệnh nhưng chưa chụp được ảnh trang web' : 'Agent chưa chạy được lệnh')
-    console.log(`Chạy thử đạt: ${vendorName(provider)} · ${model} chạy được lệnh, trình duyệt và ảnh.`)
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-}
-
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
-  await tryOut(process.argv[2], process.argv[3]).catch(error => {
-    console.error('Chạy thử chưa đạt: ' + (error.quota ? 'tài khoản đang hết hạn mức' : error.message))
-    process.exitCode = 1
-  })
 }

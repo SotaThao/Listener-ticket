@@ -2919,7 +2919,7 @@
       selection.addRange(range);
     }
     button.textContent = copied ? "Đã chép" : "Chép thủ công";
-    const label = button.id === "profiles-copy" ? "mã" : "lệnh";
+    const label = { "profiles-copy": "mã", "vendors-copy": "đường dẫn" }[button.id] || "lệnh";
     setText($("copy-status"), copied ? "Đã sao chép " + label + "." : "Đã chọn " + label + " để sao chép thủ công.");
   }
 
@@ -5696,10 +5696,12 @@
     }]));
   }
 
+  const vendorName = id => id.includes(":") ? id.split(":")[0].replace(/(^|-)(\w)/g, (_, dash, first) => (dash && " ") + first.toUpperCase()) : "Codex";
+
   // "claude:claude-opus-5-6" is a model of another vendor. A name without a vendor is Codex's.
   function modelName(id) {
     const end = id.indexOf(":");
-    return end < 1 ? id : id[0].toUpperCase() + id.slice(1, end) + " · " + id.slice(end + 1);
+    return end < 1 ? id : vendorName(id) + " · " + id.slice(end + 1);
   }
 
   function describeModel(choice) {
@@ -5737,7 +5739,15 @@
       unavailable.disabled = true;
       entries.unshift(unavailable);
     }
-    input.replaceChildren(...entries);
+    const groups = new Map();
+    if (choices.some(value => value.includes(":"))) {
+      for (const entry of entries) {
+        const name = vendorName(entry.value);
+        if (!groups.has(name)) groups.set(name, Object.assign(element("optgroup"), { label: name }));
+        groups.get(name).append(entry);
+      }
+    }
+    input.replaceChildren(...(groups.size ? groups.values() : entries));
     if (current) input.value = current;
   }
 
@@ -5752,10 +5762,14 @@
     const states = { pending: "Chờ worker rảnh để kiểm tra", running: "Đang kiểm tra",
       ok: "Kiểm tra thành công", failed: "Kiểm tra chưa thành công. Vui lòng thử lại sau",
       expired: "Kết quả đã hết hạn. Hãy kiểm tra lại" };
+    const problems = { quota: "tài khoản đang hết hạn mức", login: "đăng nhập hoặc khóa không được nhận, hãy kết nối lại",
+      timeout: "chưa làm xong trong thời gian kiểm tra", result: "trả lời được nhưng chưa chạy được lệnh",
+      picture: "chạy được lệnh nhưng chưa chụp được ảnh trang web" };
     const node = $("mb-check-result");
     node.classList.toggle("agent-error", ["failed", "expired"].includes(check?.state));
-    setStatus(node, check ? states[check.state] + " · Phân tích " + describeModel(check.selected.analysis)
-      + " · Thực thi " + describeModel(check.selected.execution) : "");
+    const problem = problems[check?.problem];
+    setStatus(node, !check ? "" : problem ? "Kiểm tra chưa thành công: " + (check.model ? modelName(check.model) + " " : "") + problem + "."
+      : states[check.state] + " · Phân tích " + describeModel(check.selected.analysis) + " · Thực thi " + describeModel(check.selected.execution));
   }
 
   async function loadMicrobigModels(message = "", polling = false, draft = null) {
@@ -5847,7 +5861,7 @@
     }
   }
 
-  for (const id of ["project-credential", "project-ops", "batch-scope"]) wrapControl($(id));
+  for (const id of ["project-credential", "project-ops", "batch-scope", "vendors-provider"]) wrapControl($(id));
   for (const key of stages) {
     wrapControl($("mb-" + key));
     wrapControl($("mb-" + key + "-effort"));
@@ -5865,6 +5879,289 @@
     $("mb-" + action).addEventListener("click", () => changeModels(action));
   }
 
+  // Other Agent CLIs for Microbig. The server signs in; this page opens the link, takes the code and shows where it stands.
+  const vendorPanel = $("secret-card-vendors");
+  const vendorPath = "/api/agent-reports/vendors";
+  const vendorTools = $("vendors-tools");
+  const vendorEnded = job => !job || ["done", "failed", "cancelled"].includes(job.phase);
+  let vendorState = null, vendorForm = null, vendorTimer = null, vendorRequest = 0, vendorRows = "", vendorShown = "", vendorChoices = "";
+
+  /** The block opens in the row of its vendor. A provider without a row of its own uses the one with the list. */
+  function placeVendorTools(name) {
+    const row = $("vendors-list").querySelector(`[data-vendor="${name}"]`) || $("vendors-other");
+    if (vendorTools.parentElement !== row) row.append(vendorTools);
+  }
+
+  function vendorMessage(text, tone = "") {
+    $("vendors-message").dataset.tone = tone;
+    setStatus($("vendors-message"), text);
+    vendorTools.hidden = !text && $("vendors-form").hidden && $("vendors-job").hidden;
+  }
+
+  function closeVendor(restore = false) {
+    const trigger = vendorForm?.trigger;
+    vendorForm = null;
+    $("vendors-form").reset();
+    $("vendors-form").hidden = true;
+    vendorMessage("");
+    if (restore) trigger.focus();
+  }
+
+  function clearVendorLink() {
+    $("vendors-code").value = "";
+    $("vendors-open").removeAttribute("href");
+    setText($("vendors-url"), "");
+    setText($("vendors-copy"), "Sao chép");
+  }
+
+  function stopVendors() {
+    vendorRequest++;
+    clearTimeout(vendorTimer);
+    vendorState = null;
+    vendorShown = "";
+    clearVendorLink();
+    $("vendors-job").hidden = true;
+    closeVendor();
+    vendorPanel.hidden = true;
+  }
+
+  function showVendorWay() {
+    const { action, vendor } = vendorForm;
+    const key = action === "connect" && ($("vendors-form").elements.way?.value || vendor.ways[0]) === "key";
+    const prefixes = vendor.prefixes.filter(Boolean);
+    $("vendors-key-field").hidden = $("vendors-key").disabled = !key;
+    $("vendors-key").required = key;
+    setStatus($("vendors-key-hint"), key ? [vendor.hint, prefixes.length && "Khóa bắt đầu bằng " + prefixes.join(" hoặc ") + "."].filter(Boolean).join(" ") : "");
+  }
+
+  function openVendor(action, vendor, trigger) {
+    closeVendor();
+    vendorForm = { action, vendor, trigger };
+    const connect = action === "connect";
+    setText($("vendors-hint"), connect
+      ? "Khi Agent dùng model của " + vendor.label + ", nội dung ticket, ảnh và mã nguồn Microbig được gửi tới hãng này."
+      : "Xóa chương trình và đăng nhập của " + vendor.label + " khỏi máy chủ.");
+    setText($("vendors-submit"), connect ? "Kết nối" : "Gỡ");
+    const names = { link: "Đăng nhập trên trang của " + vendor.label, key: "Dán khóa API" };
+    const ways = $("vendors-ways");
+    ways.hidden = !connect || vendor.ways.length < 2;
+    ways.replaceChildren(ways.firstElementChild, ...(ways.hidden ? [] : vendor.ways).map((way, index) => {
+      const label = element("label");
+      const input = element("input");
+      Object.assign(input, { type: "radio", name: "way", value: way, checked: !index });
+      label.append(input, names[way]);
+      return label;
+    }));
+    placeVendorTools(vendor.name);
+    $("vendors-form").setAttribute("aria-label", (connect ? "Kết nối " : "Gỡ ") + vendor.label);
+    $("vendors-form").hidden = vendorTools.hidden = false;
+    showVendorWay();
+    (connect && vendor.ways[0] === "key" ? $("vendors-key") : $("vendors-password")).focus();
+  }
+
+  function renderVendorJob(job) {
+    const running = !vendorEnded(job);
+    const phase = running ? job.phase : "";
+    if (running) {
+      setText($("vendors-progress"), {
+        starting: job.percent == null ? "Đang chuẩn bị đăng nhập " + job.label + "…" : "Máy chủ đang tải chương trình của " + job.label + "… " + job.percent + "%",
+        waiting: "Đang chờ bạn đăng nhập " + job.label + ". Còn " + Math.ceil(job.seconds / 60) + " phút.",
+        choosing: job.label + " hỏi: " + job.question,
+        checking: "Đang kiểm tra đăng nhập " + job.label + "…", removing: "Đang gỡ " + job.label + "…", stopping: "Đang dừng…"
+      }[phase]);
+    }
+    const signature = JSON.stringify(job && [job.id, job.phase, job.turn, job.url]);
+    if (signature === vendorShown) return;
+    const here = document.activeElement === document.body || vendorTools.contains(document.activeElement);
+    const first = !vendorShown;
+    vendorShown = signature;
+    clearVendorLink();
+    $("vendors-job").hidden = !running;
+    if (!running) {
+      if (!job) vendorMessage("");
+      if (!job || vendorForm) return;
+      placeVendorTools(job.vendor);
+      vendorMessage(job.phase === "cancelled" ? "Đã hủy. Chưa có gì thay đổi."
+        : (job.phase === "done" && job.account ? "Tài khoản " + job.account + ". " : "") + job.message, { done: "ok", failed: "danger" }[job.phase]);
+      if (job.phase === "done" && !first) loadMicrobigModels();
+      return;
+    }
+    closeVendor();
+    placeVendorTools(job.vendor);
+    $("vendors-job").setAttribute("aria-label", "Kết nối " + job.label);
+    // The helper only passes on links to the sign-in site of the vendor.
+    const link = phase === "waiting" && new URL(job.url).protocol === "https:";
+    $("vendors-link").hidden = !link;
+    if (link) {
+      $("vendors-open").href = job.url;
+      setText($("vendors-url"), job.url);
+    }
+    $("vendors-device").hidden = !job.code;
+    setText($("vendors-device-code"), job.code || "");
+    $("vendors-answer").hidden = !link || Boolean(job.code);
+    $("vendors-options").hidden = phase !== "choosing";
+    $("vendors-options").replaceChildren(...(job.choices || []).map(choice => {
+      const button = element("button", "action-btn", choice.label);
+      button.type = "button";
+      button.addEventListener("click", () => answerVendor(choice.value));
+      return button;
+    }));
+    $("vendors-cancel").hidden = phase === "removing";
+    $("vendors-cancel").disabled = phase === "stopping";
+    vendorTools.hidden = false;
+    if (here) (link ? $("vendors-open") : $("vendors-options").firstElementChild || $("vendors-cancel")).focus();
+  }
+
+  function drawVendorRows(vendors, working) {
+    const rows = vendors.map(vendor => {
+      const row = element("li");
+      row.dataset.vendor = vendor.name;
+      const busy = vendor.name === working;
+      const badge = element("span", "badge", busy ? "Đang kết nối" : vendor.connected ? "Đã kết nối · " + vendor.models + " model" : "Chưa kết nối");
+      badge.dataset.tone = busy ? "warn" : vendor.connected ? "ok" : "";
+      const state = element("div");
+      state.append(badge);
+      const actions = element("div", "profiles-actions");
+      for (const [action, text] of [["connect", vendor.connected ? "Kết nối lại" : "Kết nối"], ["remove", "Gỡ"]]) {
+        if (busy || action === "remove" && !vendor.connected) continue;
+        const button = element("button", "action-btn", text);
+        button.type = "button";
+        button.dataset.operation = action;
+        button.disabled = Boolean(working);
+        button.setAttribute("aria-label", text + " " + vendor.label);
+        button.addEventListener("click", () => openVendor(action, vendor, button));
+        actions.append(button);
+      }
+      row.append(element("strong", null, vendor.label), state, actions);
+      return row;
+    });
+    const list = $("vendors-list");
+    list.after(vendorTools); // it stays while the rows are new
+    list.querySelectorAll("[data-vendor]").forEach(row => row.remove());
+    $("vendors-other").before(...rows);
+    if (vendorForm) closeVendor();
+    placeVendorTools(vendorState.job?.vendor);
+  }
+
+  function renderVendors(data) {
+    vendorState = data;
+    const { vendors, providers, job } = data;
+    const working = vendorEnded(job) ? "" : job.vendor;
+    const connected = vendors.filter(vendor => vendor.connected).length;
+    vendorPanel.hidden = false;
+    setText($("vendors-count"), connected ? connected + " vendor đã kết nối" : "Chỉ có Codex");
+    $("vendors-count").dataset.tone = connected ? "ok" : "";
+    const choices = JSON.stringify(providers);
+    if (choices !== vendorChoices) {
+      vendorChoices = choices;
+      const input = $("vendors-provider"), chosen = input.value;
+      // providers.json starts with the ones most people have.
+      const group = (label, rows) => {
+        const node = element("optgroup");
+        node.label = label;
+        node.append(...rows.map(([id, name]) => new Option(name.toLowerCase().replace(/[^a-z0-9]/g, "").includes(id.replace(/[^a-z0-9]/g, "")) ? name : name + " (" + id + ")", id)));
+        return node;
+      };
+      input.replaceChildren(new Option("Chọn nhà cung cấp", ""), group("Hay dùng", providers.slice(0, 20)), group("Tất cả", providers.slice(20)));
+      if (providers.some(([id]) => id === chosen)) input.value = chosen;
+    }
+    $("vendors-provider").disabled = Boolean(working);
+    $("vendors-add").disabled = Boolean(working) || !$("vendors-provider").value;
+    const signature = JSON.stringify([vendors, working]);
+    if (signature !== vendorRows) {
+      vendorRows = signature;
+      drawVendorRows(vendors, working);
+    }
+    renderVendorJob(job);
+  }
+
+  async function loadVendors() {
+    const seq = ++vendorRequest;
+    clearTimeout(vendorTimer);
+    const fresh = () => seq === vendorRequest && active && view === "secrets";
+    let wait = 0;
+    try {
+      const response = await request(vendorPath);
+      if (!response || !fresh()) return;
+      const data = await response.json();
+      if (!fresh()) return;
+      if (!response.ok) throw new Error();
+      if (!data.configured) { stopVendors(); return; }
+      renderVendors(data);
+      if (!vendorEnded(data.job)) wait = 1500;
+    } catch {
+      if (!fresh()) return;
+      vendorPanel.hidden = false;
+      vendorMessage("Chưa hỏi được máy chủ về các vendor. Hệ thống sẽ tự thử lại.", "danger");
+      wait = 5000;
+    }
+    if (wait) vendorTimer = setTimeout(loadVendors, wait);
+  }
+
+  async function sendVendor(body, control) {
+    const seq = ++vendorRequest;
+    clearTimeout(vendorTimer);
+    control.disabled = true;
+    let failure = "Chưa gửi được yêu cầu. Vui lòng thử lại.";
+    try {
+      const response = await request(vendorPath, { method: "POST",
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": vendorState.csrf_token }, body: JSON.stringify(body) });
+      body = null;
+      if (!response || seq !== vendorRequest) return;
+      const reply = await response.json();
+      if (seq !== vendorRequest) return;
+      if (response.ok) {
+        failure = "";
+        closeVendor(); // a refusal may be back before the first reading, and an open form would hide it
+      } else failure = { reauth_failed: "Mật khẩu Admin chưa đúng.", locked: "Đã nhập sai mật khẩu nhiều lần. Vui lòng thử lại sau.",
+        busy: "Đang kết nối một vendor khác. Hãy đợi xong rồi thử lại.", bad_format: "Nội dung vừa nhập không đúng dạng.",
+        job_expired: "Bước này đã qua, đang tải lại.", job_not_found: "Phiên đăng nhập đã kết thúc, đang tải lại." }[reply.error] || failure;
+    } catch {
+      // The next reading shows whether the server received it.
+    } finally {
+      control.disabled = false;
+    }
+    if (seq !== vendorRequest) return;
+    await loadVendors();
+    if (failure) vendorMessage(failure, "danger");
+  }
+
+  function submitVendor(event) {
+    event.preventDefault();
+    if (!vendorForm) return;
+    const { action, vendor } = vendorForm;
+    const way = $("vendors-form").elements.way?.value || vendor.ways[0];
+    const body = { action, vendor: vendor.name, confirm_password: $("vendors-password").value,
+      ...(action === "connect" ? { way, key: way === "key" ? $("vendors-key").value : "" } : {}) };
+    $("vendors-password").value = "";
+    vendorMessage("");
+    void sendVendor(body, $("vendors-submit"));
+  }
+
+  function answerVendor(text) {
+    const { id, turn } = vendorState.job;
+    $("vendors-code").value = "";
+    void sendVendor({ action: "answer", job: id, turn, text }, $("vendors-continue"));
+  }
+
+  $("vendors-form").addEventListener("submit", submitVendor);
+  $("vendors-form").addEventListener("change", event => { if (event.target.name === "way") showVendorWay(); });
+  $("vendors-form").addEventListener("keydown", event => { if (event.key === "Escape") closeVendor(true); });
+  $("vendors-close").addEventListener("click", () => closeVendor(true));
+  $("vendors-provider").addEventListener("change", () => {
+    if (vendorForm?.trigger === $("vendors-add")) closeVendor();
+    $("vendors-add").disabled = !$("vendors-provider").value;
+  });
+  $("vendors-add").addEventListener("click", () => {
+    const [name, label] = vendorState.providers.find(([id]) => id === $("vendors-provider").value);
+    openVendor("connect", { name, label, ways: ["key"], prefixes: [] }, $("vendors-add"));
+  });
+  $("vendors-copy").addEventListener("click", () => void copySecretText($("vendors-link"), $("vendors-url"), $("vendors-copy")));
+  $("vendors-answer").addEventListener("submit", event => {
+    event.preventDefault();
+    answerVendor($("vendors-code").value);
+  });
+  $("vendors-cancel").addEventListener("click", () => sendVendor({ action: "cancel", job: vendorState.job.id }, $("vendors-cancel")));
 
   // With GĐ3 on, one approval also covers the pull request and the reply (Business TG-17, TG-35).
   const agentCarries = item => Boolean(delivery && !delivery.stale)
@@ -8269,6 +8566,7 @@
     document.body.classList.toggle("show-batch-list", batchListOnPhone);
     if (view !== "secrets") {
       stopMicrobigModels();
+      stopVendors();
       closeProject(true);
       stopSecretPolling();
       clearDevice();
@@ -8303,6 +8601,7 @@
       stopBatchUpdates();
       stopRunUpdates();
       loadMicrobigModels();
+      loadVendors();
       if (resourceTab === "projects" && !projectData && !projectRequest && secretsData?.csrf_token) {
         void loadProjects(false);
       }
@@ -8378,6 +8677,7 @@
     secretsSnapshot = null;
     secretsData = null;
     stopMicrobigModels();
+    stopVendors();
     closeProject(true);
     profileSnapshot = null;
     profileJob = null;

@@ -1,6 +1,6 @@
 # Telegram triage — nguồn quy tắc nghiệp vụ duy nhất
 
-**Version**: v1.18.81 · **Updated**: 2026-12-24 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
+**Version**: v1.18.83 · **Updated**: 2026-12-25 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
 
 **Status**: Nguồn nghiệp vụ của code THINKING trong PR #43 theo yêu cầu user. Bản chuẩn hóa trước đó đối chiếu THINKPAD với baseline `9746ef2`; implementation mới thêm controller, journal SQLite và prompt gọn. Kết quả review/test/installed/deploy do controller báo bằng evidence riêng, không suy từ hash tài liệu. Không replay các tin cũ. Chỉ tạo ticket thật trong kiểm thử khi user đã yêu cầu rõ, như luồng đọc hai file và tạo ticket; không tự tạo việc giả.
 
@@ -433,7 +433,11 @@ Khi **Ghi ticket thật**, GĐ1 lưu kế hoạch kiểm tra cho đúng dự án
 
 Dịch vụ kiểm tra hàng đợi mỗi phút, lần lượt xử lý từng ticket. Báo cáo GĐ2 là đề xuất để Owner duyệt; không có lượt phân tích thứ hai và ticket đợi tới khi GĐ2 xong. Admin hiển thị trạng thái, phiên bản mã, nhận định, cách kiểm thử, tiến trình và ảnh. Khi chưa được duyệt, việc dừng ở **Chờ duyệt**.
 
-**Model Agent Microbig.** Trong **Key & cấu hình**, Owner chọn riêng model và mức suy luận cho phân tích và thực thi. Cả hai mặc định dùng `gpt-6.3-astra` ở mức `high`. Danh sách chỉ gồm model hiện trên tài khoản Codex đang dùng và mức Listener hỗ trợ. Tác vụ đọc danh sách từ bộ nhớ đệm của App Server khi đổi tài khoản và theo lịch. Nếu danh sách chưa sẵn sàng, Admin tạm khóa thay đổi. Các bước này giữ nguyên cấu hình của Assistant, GĐ1, GĐ2 và Nexora.
+**Model Agent Microbig.** Trong **Key & cấu hình**, Owner chọn riêng model và mức suy luận cho phân tích và thực thi. Cả hai mặc định dùng `gpt-6.3-astra` ở mức `high`. Danh sách gồm model hiện trên tài khoản Codex đang dùng và model của các vendor đã kết nối, ở các mức Listener hỗ trợ. Tác vụ đọc danh sách từ bộ nhớ đệm của App Server khi đổi tài khoản và theo lịch. Nếu danh sách chưa sẵn sàng, Admin tạm khóa thay đổi. Các bước này giữ nguyên cấu hình của Assistant, GĐ1, GĐ2 và Nexora.
+
+**Kết nối vendor.** Trong **Key & cấu hình**, Owner tự kết nối vendor khác Codex: đăng nhập Claude hoặc Antigravity trên trang của hãng rồi dán mã, hoặc chọn một nhà cung cấp khác (DeepSeek, OpenRouter, Google, OpenAI và các nơi có trong danh sách) rồi dán khóa API. Kết nối, kết nối lại và gỡ cần nhập lại mật khẩu Admin. Kết nối xong, model của vendor có ngay trong danh sách; Owner nên **Kiểm tra khả dụng** trước khi lưu. Vendor đang được chọn thì không gỡ được. Đăng nhập nằm trên máy chủ, chỉ Agent Microbig dùng, Admin không hiện lại khóa.
+
+Khi Owner chọn model của vendor nào, nội dung ticket, ảnh và mã nguồn Microbig được gửi tới vendor đó; nhà cung cấp trung gian như OpenRouter chuyển tiếp tới hãng làm ra model. Hệ thống không tự chuyển vendor, kể cả khi hết hạn mức. Nên dùng tài khoản hoặc khóa riêng có giới hạn chi tiêu. Phần này chỉ áp dụng cho Microbig.
 
 Owner nhập lại mật khẩu Admin khi **Kiểm tra khả dụng**, **Lưu cấu hình** hoặc **Khôi phục**. Kiểm tra dùng dữ liệu mẫu, có thể tốn hạn mức và giữ nguyên cấu hình. Phép kiểm tra chạy bằng chính vòng Agent của GĐ2 và GĐ3, không qua App Server, và không phải chờ lượt sửa đang chạy. Nếu hai bước trùng lựa chọn, hệ thống kiểm tra một lần. Lưu hoặc khôi phục áp dụng cho đề xuất mới, không cần khởi động lại dịch vụ. Mỗi báo cáo giữ hai lựa chọn từ lúc có đề xuất tới khi sửa xong. Báo cáo cũ giữ mặc định. **Báo cáo Agent** phân biệt lựa chọn dự kiến và model đã chạy. Nếu tài khoản không dùng được model đã lưu, lượt sửa dừng, nêu lý do và cho phép Owner yêu cầu phân tích lại.
 
@@ -665,7 +669,7 @@ Khi kiểm giao diện, Assistant (Astra và Flash) thao tác tự do qua Playwr
 Chọn hướng dẫn theo phân hệ. Khi đọc mã gặp lỗi tạm thời hoặc không tìm thấy kết quả, có thể đổi truy vấn, kiểm giao diện theo quyền hoặc dừng ở mức chưa xác minh.
 <!-- /gd2-business -->
 
-**Dự án Telegram có repo riêng.** GĐ2 chỉ có cho Microbig và chạy bằng vòng Agent ở TG-17: tệp vai trò, DOCS và mã của Microbig, trình duyệt mở website Microbig. Mỗi lần kích hoạt có dữ liệu riêng. Không đọc thư mục ticket, tài liệu sản phẩm hoặc cấu hình chụp màn hình của Nexora cho dự án khác, không dùng phiên QA của Nexora. Dự án khác chỉ có GĐ1 cho đến khi Owner duyệt GĐ2 riêng. Worker GĐ2 cũ theo dự án (`gd2-worker --project-id`) đã gỡ khỏi mã nguồn. Khi tài khoản Codex hết hạn mức, GĐ2 của Microbig tự chờ rồi chạy lại, không tính là lượt hỏng của ticket.
+**Dự án Telegram có repo riêng.** GĐ2 chỉ có cho Microbig và chạy bằng vòng Agent ở TG-17: tệp vai trò, DOCS và mã của Microbig, trình duyệt mở website Microbig. Mỗi lần kích hoạt có dữ liệu riêng. Không đọc thư mục ticket, tài liệu sản phẩm hoặc cấu hình chụp màn hình của Nexora cho dự án khác, không dùng phiên QA của Nexora. Dự án khác chỉ có GĐ1 cho đến khi Owner duyệt GĐ2 riêng. Worker GĐ2 cũ theo dự án (`gd2-worker --project-id`) đã gỡ khỏi mã nguồn. Khi tài khoản của model đang chọn hết hạn mức, GĐ2 của Microbig tự chờ rồi chạy lại, không tính là lượt hỏng của ticket.
 
 Khi bật Assistant qua App Server, dùng cùng cơ chế bàn giao yêu cầu, ảnh, phân tích và kết quả theo phiên bản. Kho riêng nằm dưới `/data/agentfleet/gd2/projects/<ID-repo>/<lần-kích-hoạt>/`. Chỉ bật lưu ảnh khi đã cấu hình mốc bàn giao và cấp thư mục dự án riêng. Áp dụng cùng thời hạn dọn ảnh với luồng chính. Khi có bổ sung, chỉ giữ ảnh của lượt mới. Không đăng tệp Telegram gốc lên GitHub.
 
@@ -2466,6 +2470,18 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
         {
           "path": "listener/src/tg_triage/microbig_models.py",
           "symbol": "check_by_job"
+        },
+        {
+          "path": "listener/src/tg_triage/vendor_connect.py",
+          "symbol": "Job"
+        },
+        {
+          "path": "listener/src/tg_triage/vendor_connect.py",
+          "symbol": "Helper.handle"
+        },
+        {
+          "path": "listener/src/tg_triage/admin.py",
+          "symbol": "_Handler._vendor_change"
         }
       ],
       "tests": [
@@ -2512,6 +2528,18 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
         {
           "path": "listener/tests/test_microbig_models.py",
           "symbol": "ModelTests.test_auth_scope_and_input"
+        },
+        {
+          "path": "listener/tests/test_vendor_connect.py",
+          "symbol": "HelperTests.test_open_the_link_paste_the_code_done"
+        },
+        {
+          "path": "listener/tests/test_vendor_connect.py",
+          "symbol": "HelperTests.test_only_admin_may_call_and_it_leaves_when_idle"
+        },
+        {
+          "path": "listener/tests/test_vendor_connect.py",
+          "symbol": "AdminTests.test_connecting_needs_this_page_and_the_password"
         },
         {
           "path": "listener/tests/test_microbig_models.py",
@@ -4812,11 +4840,11 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/pyproject.toml": "4f90accea359a9e13ff4cc11539042925635192699d61f8bfc451fe1c034ced6",
     "listener/src/tg_triage/__init__.py": "a0d704101dd43989f394a4c0ca7d54624c9e13eec981f932e47b3b0106cff595",
     "listener/src/tg_triage/__main__.py": "5e4919626e118d28e6357bb0968fd4d2963fa3c9009ff01a6f045088c2182b3f",
-    "listener/src/tg_triage/admin.py": "0cb00f87006990746d75ec4e8f50b83eb5a284114fc87c3909ade4e2fbce8d19",
+    "listener/src/tg_triage/admin.py": "b083e2f99abccae57998a549ff24051634417b6f8e86815b6a3eea08a7f87cf4",
     "listener/src/tg_triage/admin_journey.py": "d6b60bb241a86abe8b315caa0e8a99bb0df04f1b62556a06c50977f71344784c",
-    "listener/src/tg_triage/admin_static/app.css": "912e458309a13aab0bc4a0c744040abf04fdfade07869c330b78c1f45d1e35be",
-    "listener/src/tg_triage/admin_static/app.js": "dc1daffdc963d6430fadb4f45a84e8d4a1b68ba1b00c3d7251931a13f9b0f9e8",
-    "listener/src/tg_triage/admin_static/index.html": "841f7ea65dab7b07b24428f80715270c67cf42c11e947b14875af2d31184c34d",
+    "listener/src/tg_triage/admin_static/app.css": "34f1e8d74390c54b9f97979fb0148e67cbaf76e5b7fb0888ee4df1a57858060f",
+    "listener/src/tg_triage/admin_static/app.js": "b991cf008d25054a7ecccb732e67873d92560885def944db336d64daa6ffa432",
+    "listener/src/tg_triage/admin_static/index.html": "02aa19c1706e6006ddb7401aecacde85f76e381efcf7e0753250ee204f9b524e",
     "listener/src/tg_triage/analysis_choices.py": "596f09a18aef815a1ec8e8a8af79535d55a32ddbe9bd6bffea3b0cbde0aadda1",
     "listener/src/tg_triage/analysis_task.py": "f91cf1e28732c6a585eca133000065bb9c21fecb50354046ea02c791ed3def3c",
     "listener/src/tg_triage/app_server_quota.py": "2554f71e892df1d68bf7696fcdc78b7ce1072f5291ac810bc46fa6fbeebd7e51",
@@ -4909,7 +4937,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/legacy_preflight.py": "69223cb9c84b1e43594cfb5032f3a57ef379953534ae33f054f3feed2ff67b99",
     "listener/src/tg_triage/legacy_reconciliation.py": "e7eb60f2790be98f676d363431e70a4db8bf83924de86b89384fa7efb0fa7f89",
     "listener/src/tg_triage/lifecycle.py": "0c06d3a4360364b28a1be851bc7ff88080293486c3a7d6d8e276286eede84155",
-    "listener/src/tg_triage/microbig_models.py": "656e8c026df9c3a3217be577c71a02b275e20386093dc4cec21513b7e7db96a0",
+    "listener/src/tg_triage/microbig_models.py": "743e604f42e68995e94e2ec3c1586399cff7d5476cb49b49659b6a9e08188583",
     "listener/src/tg_triage/models.py": "4f5eccde0c4b989e7ae8fac637a3a1ee29c38b523c6b289c32a592b6dd672f79",
     "listener/src/tg_triage/offline_snapshot.py": "07589cfcb814048842bce602aeb5d1bd5e48705bd8ad1bafa0c79fb653b2909e",
     "listener/src/tg_triage/pacing.py": "148d4c11cf025a4714a5bd5f3eaf0910f08eecdabe1398758ae87fb378811d01",
@@ -4958,6 +4986,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/topic_store.py": "495bd90150783df45463d86a66dd32927e69fec001f7406808f8496f2466f672",
     "listener/src/tg_triage/trace.py": "3b4c55d7664a8024359c3a35113841c7af76e7770a1823dfe3843d3ea01d2ba0",
     "listener/src/tg_triage/usage.py": "50acbdb041162d6b7d9150e84efdcfc383649a57742bef736c742a514bf2071f",
+    "listener/src/tg_triage/vendor_connect.py": "617ea5acb874a924013f66ad23e42189aa3d03d7c5580c5db5108664df43575f",
     "listener/src/tg_triage/workflow_model_smoke.py": "63553e0f48e100cd5de360312b07170b015d6d4d3e6ed804f2762aeb6deec601",
     "listener/src/tg_triage/workflow_models.py": "3051fb32407fb634fe8760c8aeb11512b6683a6c977ba1a36af1051cf9ec1da9",
     "listener/templates/delivery/replies.md": "f1ecb27c3596fa38682c9eaec98e267cc56ba75b5939c6590c8abcc60cac804d",
@@ -4973,7 +5002,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/tests/fixtures/github_projects_schema.json": "cffb8201874afbe5107f3e7b65f39ff486727ffd44eca9e786162c43cd698497",
     "listener/tests/test_admin_decide.py": "f5b8d32e046242551251260545e76d8b87d2049521d3c5a76ef9a5d8802584c5",
     "listener/tests/test_admin_service.py": "9ab2c0d1dd88f44e0be5ba8855de1ccb639d3385f7887b0e65fdaa77af3f032b",
-    "listener/tests/test_admin_static.py": "31709c0fb659e84112e4d3137aa64dab014d4b89ae377e9f0fe309b4eedaef9e",
+    "listener/tests/test_admin_static.py": "feecac84953859e87c5227089e675843658b447b0b2db33a61f79d321a34482a",
     "listener/tests/test_assistant_contract.py": "370d8adda39967bef2a23d7dc05d81c015e9fb9c6e890dce705e3710a8b64e10",
     "listener/tests/test_assistant_decide_turn.py": "8feb73cb777593fb957078f3b0fbcf59bebf2050dd5a32d0c069559bbe9a0e76",
     "listener/tests/test_assistant_pack_format.py": "cbd5169b2b3a0ff201d1f60f8bd9e042e7ad5502fcd3e54d0fd41e903dd2769c",
@@ -5063,7 +5092,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/rules/readiness.md": "ed17d39ed8b7d21f3fd0a652dbd74d82a3d38757503f1501be75b60b6ef06e8c",
     "listener/rules/examples.md": "29a7645b677ad3ca80e55f9df9ea1013cf6ecf94da1be5a00edff2706d1ecaee"
   },
-  "runtime_fingerprint": "a412ff1ac93a2c29c05d7ce15f110f3da11861fd8dbf044ad6c790ed2eb7ea77"
+  "runtime_fingerprint": "2b8e62405d8c1db8cbfcb1979c76c6a1d9a3cc2feccedcb8dc3a876ac4fd20ab"
 }
 ```
 
@@ -5106,6 +5135,8 @@ flowchart TD
 
 | Version | Ngày giờ (Asia/Saigon) | Tác giả | Thay đổi |
 |---|---|---|---|
+| v1.18.83 | 2026-12-25 00:38 | Claude Code / AlexChu | Microbig: Owner tự kết nối, kết nối lại và gỡ vendor trên Admin, theo luồng của Orca: Claude, Antigravity, hoặc một trong 280 nhà cung cấp khác bằng khóa API. Kết nối xong là chọn được model, không còn chờ người quản trị máy chủ hay lượt chạy thử; Owner dùng Kiểm tra khả dụng trước khi lưu. GĐ1 và Nexora không đổi. Owner yêu cầu ngày 25/12/2026. |
+| v1.18.82 | 2026-12-24 19:03 | Claude Code / AlexChu | Microbig: Owner chọn được model của vendor khác Codex (Claude, Antigravity, CLI bất kỳ) cho GĐ2 và GĐ3 sau khi người quản trị máy chủ nạp và chạy thử đạt. Nội dung ticket, ảnh và mã nguồn Microbig được gửi tới vendor được chọn. Không tự chuyển vendor. GĐ1 và Nexora không đổi. Owner yêu cầu ngày 24/12/2026. |
 | v1.18.81 | 2026-12-24 17:58 | Claude Code / AlexChu | Microbig: khi Codex hết hạn mức, GĐ2 tự chờ và chạy lại khi có hạn mức hoặc khi Owner đổi tài khoản; không tính là lượt hỏng của ticket, Admin nêu lý do chờ. GĐ1, GĐ3 và Nexora không đổi. Owner yêu cầu ngày 24/12/2026. |
 | v1.18.80 | 2026-12-24 15:17 | Claude Code / AlexChu | Microbig: PR merge bằng nút Merge pull request hoặc Squash đều được GĐ3 theo tiếp tới triển khai và trả lời. GĐ2 được kết luận “chưa cần sửa mã” và đưa sẵn câu trả lời để Owner chọn; Admin luôn nêu việc tiếp theo khi GĐ2 hỏi hoặc dừng. GĐ1 và Nexora không đổi. Owner yêu cầu ngày 24/12/2026. |
 | v1.18.79 | 2026-12-24 14:21 | Claude Code / AlexChu | Microbig: Owner trả lời hoặc chỉ dẫn GĐ2 ngay trên Admin khi GĐ2 cần thêm thông tin, dừng vì lỗi, đang chờ duyệt hoặc GĐ3 dừng. GĐ2 chạy lại với câu trả lời đó và đề xuất mới phải duyệt lại. Câu trả lời không gửi lên Telegram. GĐ1 và Nexora không đổi. Owner yêu cầu ngày 24/12/2026. |

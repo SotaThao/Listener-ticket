@@ -2,7 +2,12 @@
   "version": "2.1.358",
   "download": "https://downloads.claude.ai/claude-code-releases/2.1.358/linux-x64/claude",
   "checksum": "sha256:b4867406bbf4053e627d466a46dde08b509962e4f0cd240deefc08ed440617d5",
-  "login": {"hint": "Trên máy có trình duyệt chạy `claude setup-token` rồi chép mã nhận được. Hoặc tạo khóa API tại platform.claude.com.", "keys": {"CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat", "ANTHROPIC_API_KEY": "sk-ant-api"}},
+  "login": {
+    "command": ["env", "DISABLE_UPDATES=1", "{program}/claude", "setup-token"], "terminal": true, "host": "claude.ai",
+    "token": {"CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat[A-Za-z0-9_-]{40,}"},
+    "keys": {"CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat", "ANTHROPIC_API_KEY": "sk-ant-api"},
+    "hint": "Khóa API tạo tại platform.claude.com, trả tiền theo lượng dùng."
+  },
   "command": [
     "env", "DISABLE_UPDATES=1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "ENABLE_CLAUDEAI_MCP_SERVERS=false",
     "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1", "CLAUDE_CODE_MAX_RETRIES=2", "{program}/claude", "-p",
@@ -12,7 +17,6 @@
     "--disable-slash-commands", "--no-session-persistence", "--dangerously-skip-permissions"
   ],
   "output": "claude",
-  "trial": "claude-haiku-5-5",
   "models": {
     "claude-opus-5-6": ["low", "medium", "high"],
     "claude-sonnet-5-6": ["low", "medium", "high"],
