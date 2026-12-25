@@ -15,8 +15,8 @@ owner: AlexChu
 - **Branch Name**: `feature/noissue_microbig-delivery`
 - **File Naming Convention**: `microbig-delivery-noissue_<type>_<yymmdd>_v<major>.<month>.<day>.md`
 - **Created Date**: 2026-12-23 15:45
-- **Last Updated**: 2026-12-25 21:00 (giờ Việt Nam)
-- **Current Version**: v1.0.10
+- **Last Updated**: 2026-12-25 22:30 (giờ Việt Nam)
+- **Current Version**: v1.0.11
 - **Author**: Claude Code (executor, harness AlexChu)
 - **Status**: Đã duyệt. Owner AlexChu duyệt bộ P0, TG-35, khung câu và mặc định giữ đối soát lúc 18:11 ngày 23/12/2026 (giờ Việt Nam); mã đã viết trong nhánh, chưa phát hành, GĐ3 chưa bật
 - **Approved By**: @AlexChu (2026-12-23 16:36) cho wireframe Stage 1, Q1–Q6 và bấm cả hàng; (17:28) cho giao diện màu Stage 2 và hình mẫu ô chọn toàn Admin
@@ -262,7 +262,7 @@ flowchart TD
 | Enter / Space trên một ticket | Mở chi tiết. Điện thoại đưa tiêu điểm vào tiêu đề ticket |
 | Bấm, chạm, Enter hoặc Space trên một thẻ ở Bảng ticket | Cả hàng là một nút duy nhất (kể cả hàng trong "Xem thêm" và hàng cảnh báo), tên nút nêu mục đích và số ticket nếu có. Mở đúng khu và đúng ticket, mỗi lần kích hoạt đúng một lần. Hàng không kích hoạt duyệt, PR, merge, gửi hay công tắc |
 | Nút "‹ Bảng ticket" (ticket mở từ bảng) hoặc nút Back của trình duyệt | Về bảng, tiêu điểm ở đúng thẻ vừa mở |
-| Kéo thẻ sang cột khác (chuột: kéo ngay; cảm ứng: giữ 0,3 giây rồi kéo) | Từng cột nói trước thả vào đó là làm gì; bước chưa làm được thì nói lý do; cột không có bước nào thì mờ đi. Thả chỉ **mở hộp xác nhận** của bước đó, có đề xuất hoặc thông tin PR để đọc và ô mật khẩu. Thẻ đứng ở cột mới với nhãn "Chờ bạn xác nhận"; Hủy thì về chỗ cũ. Khi các cột không nằm cạnh nhau, các bước hiện thành thanh ở đáy màn hình |
+| Kéo thẻ sang cột khác (chuột: kéo ngay; cảm ứng: giữ 0,3 giây rồi kéo) | Từng cột nói trước thả vào đó là làm gì; bước chưa làm được thì nói lý do; cột không có bước nào thì mờ đi. Thả chỉ **mở hộp xác nhận** của bước đó, có đề xuất hoặc thông tin PR để đọc và ô mật khẩu khi cần nhập. Thẻ đứng ở cột mới với nhãn "Chờ bạn xác nhận"; Hủy thì về chỗ cũ. Khi các cột không nằm cạnh nhau, các bước hiện thành thanh ở đáy màn hình |
 | Kéo thẻ lên hoặc xuống trong hàng chờ | Đổi thứ tự Agent nhận việc, lưu ngay, có nút Hoàn tác. Không cần mật khẩu vì không duyệt, không khởi chạy và không gửi gì. Việc đang chạy không bị ngắt. Ticket mới vào cuối hàng |
 | Esc, thả ra ngoài, hoặc chạm rồi trượt ngay | Không có gì thay đổi; trượt ngay là cuộn trang |
 | Nút "⋯" trên thẻ | Cùng các bước và các lệnh xếp hàng như khi kéo, dùng được bằng bàn phím và trình đọc màn hình |
@@ -273,7 +273,7 @@ flowchart TD
 | Hộp dài, màn hẹp hoặc thấp | Cuộn trong hộp đọc được toàn bộ. Ô đang dùng cùng viền tiêu điểm được kéo vào trọn trong hộp; khi sai mật khẩu, lỗi cũng được kéo vào |
 | Bị từ chối trong lúc xác nhận | Hộp cuộn tới lý do ở cuối, tiêu điểm vào nút Hủy |
 | Esc | Đóng hộp, không ghi gì, tiêu điểm về nút đã mở hộp. Đang gửi xác nhận thì Esc không đóng |
-| Thao tác sẵn có | Tab vào ô mật khẩu rồi tới các nút, như hiện nay |
+| Thao tác sẵn có | Tab vào ô mật khẩu rồi tới các nút. Còn trong 30 phút thì không có ô mật khẩu; bấm nút sẽ mở hộp xác nhận |
 
 Lưu ý khi làm thật: không đặt `scroll-padding` trên hộp cuộn. Ở bản màu, Chromium đã cuộn giữa lúc chạm vào ô, làm chữ gõ không vào ô. Kéo ô vào vùng nhìn thấy sau khi ô đã nhận tiêu điểm.
 
@@ -281,7 +281,10 @@ Trạng thái và thông báo có chữ, không chỉ màu hoặc ký hiệu. Th
 
 ### 7.2 Xác thực và phòng nhấn đúp
 
-- Mọi thao tác đổi trạng thái đều nhập lại mật khẩu Admin: thao tác sẵn có nhập tại chỗ, thao tác GĐ3 trong hộp xác nhận nêu đúng ticket, PR, head hoặc revision.
+- Mọi bước của ticket đều phải xác nhận. Lần đầu nhập mật khẩu Admin; sau đó **trong 30 phút không hỏi lại**, tính từ lúc nhập và không tự kéo dài. Áp dụng cho duyệt, từ chối, phân tích lại, trả lời GĐ2, mọi lệnh GĐ3 của một ticket (kể cả merge và gửi phản hồi) và dừng khẩn cấp.
+- Không còn ô mật khẩu thì vẫn có hộp xác nhận nêu đúng ticket, PR, head hoặc revision; không việc duyệt nào chạy chỉ bằng một lần bấm. Riêng câu trả lời cho GĐ2 gửi thẳng, vì Owner vừa tự viết nội dung.
+- Luôn hỏi mật khẩu: bật hoặc tắt công tắc GĐ3, tiếp tục sau dừng khẩn cấp, đổi key, tài khoản, model, hãng AI và dự án. Mật khẩu nhập ở đó không mở 30 phút cho ticket.
+- Trang ghi rõ giờ hết hạn. Nút **Khóa duyệt · giờ hết hạn** ở đầu trang kết thúc ngay; đăng xuất cũng vậy. Hết giờ khi hộp đang mở thì ô mật khẩu hiện lại trong chính hộp đó, nội dung đã nhập giữ nguyên.
 - Đang gửi xác nhận thì nút bị khóa. Nhấn đúp chỉ tạo **một** yêu cầu.
 - Sau khi ghi nhận, ticket chuyển "Đang chờ hệ thống" và ẩn nút. Máy chủ phải tự chặn trùng.
 - Sai mật khẩu: xóa ô, giữ nguyên màn, báo lỗi. Các lỗi khóa tạm, CSRF, máy chủ bận giữ cách báo hiện có.
@@ -489,7 +492,7 @@ Các hành vi sau vẫn là yêu cầu, nhưng chưa có màn riêng; Engineerin
 |---|---|---|
 | Q1 | Tắt công tắc thì việc đang chờ xử lý thế nào? | Như mục 5.6: thu hồi ngay, chuyển thủ công, không chạy bù; yêu cầu đã rời máy chỉ đối soát |
 | Q2 | Sau đối soát "Không thấy", có cho gửi lại không? | **Không cho gửi lại** nếu chỉ có "Không thấy" |
-| Q3 | Dừng khẩn cấp có nhập mật khẩu không? | **Giữ xác thực lại** như bản vẽ |
+| Q3 | Dừng khẩn cấp có nhập mật khẩu không? | **Giữ xác thực lại** như bản vẽ. Từ 25/12/2026: không hỏi lại mật khẩu trong 30 phút sau lần nhập cho một ticket (mục 7.2) |
 | Q4 | Điện thoại chọn khu vực bằng gì? | **Hộp chọn** |
 | Q5 | Câu phản hồi viết thế nào? | Viết cụ thể theo từng ticket. Ví dụ: "Đã cập nhật phần hiển thị ảnh sản phẩm trên điện thoại và kiểm tra trên website. Bạn xem lại giúp mình nhé." Chỉ là mẫu minh họa; mẫu chính thức ghi vào Business DOCS trước P4 |
 | Q6 | Khi GĐ3 tắt hoặc dừng, có cho sửa nháp, bỏ qua, đánh dấu đã tự trả lời không? | Không; chỉ xem, đọc lại và đối soát. Bật lại rồi mới ghi |
@@ -512,6 +515,7 @@ Câu mẫu ở Q5 vẫn chỉ minh họa; mẫu chính thức phải ghi vào Bu
 
 | Version | Date | Time (HH:mm) | Author | Description | Reviewed By | Status |
 |---|---|---|---|---|---|---|
+| v1.0.11 | 2026-12-25 | 22:30 | Claude Code | Mục 7.2: nhập mật khẩu một lần, dùng cho các bước của mọi ticket trong 30 phút; nút Khóa duyệt; công tắc vẫn hỏi mỗi lần. Q3 đổi theo. | @AlexChu (“cần phải có token time để quản lý phiên tránh nhập lại liên tục”) | Review |
 | v1.0.10 | 2026-12-25 | 21:00 | Claude Code | Tổng quan thành Bảng ticket bốn cột (mục 5.2, 9.1), địa chỉ riêng cho từng ticket, số việc chờ bạn trên menu; kéo thả để chuyển bước và xếp hàng chờ. | @AlexChu (“cải thiện các màn hình khác ưu tiên UX dễ sử dụng”, “triển khai kéo thả”) | Review |
 | v1.0.9 | 2026-12-24 | 03:11 | Claude Code | Tiến trình GĐ3 trên Admin như GĐ2 (mục 5.9), kiểm website thật trước khi trả lời, ảnh trước và sau. | @AlexChu (luồng) | Review |
 | v1.0.8 | 2026-12-24 | 02:00 | Claude Code | Luồng một lần cho phép: mục 5.4, 5.8, 6.1. Bố cục, giao diện màu và ô chọn đã duyệt không đổi. | @AlexChu (luồng) | Review |

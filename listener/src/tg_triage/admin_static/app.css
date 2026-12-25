@@ -5954,6 +5954,7 @@ body.is-login::before {
   resize: vertical;
   line-height: 1.6;
 }
+.confirm-kept::before { content: "✓ "; color: var(--ok-fg); font-weight: 700; }
 .agent-approval textarea:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 .agent-picks { display: grid; gap: var(--sp-2); }
 .agent-picks .action-btn { height: auto; padding: 13px 15px; border-radius: var(--r-md); white-space: normal; text-align: left; line-height: 1.5; font-size: var(--t-sm); }
@@ -6358,6 +6359,7 @@ a.delivery-link { display: inline-flex; align-items: center; justify-content: ce
   .delivery-tabs { display: none; }
   .delivery-area { display: grid; gap: 2px; width: 100%; font-weight: 600; }
   .delivery-phase { width: 100%; justify-content: space-between; margin: 0; }
+  #confirm-lock { order: 1; margin-inline-start: auto; } /* the red button stays where it was */
   #agent-dashboard button { min-height: 44px; }
   .delivery-view { padding: var(--sp-3) var(--sp-3) 48px; }
   .delivery-notice { padding: var(--sp-2) var(--sp-3); }

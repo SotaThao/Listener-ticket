@@ -1,6 +1,6 @@
 # Telegram triage — nguồn quy tắc nghiệp vụ duy nhất
 
-**Version**: v1.18.90 · **Updated**: 2026-12-25 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
+**Version**: v1.18.91 · **Updated**: 2026-12-25 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
 
 **Status**: Nguồn nghiệp vụ của code THINKING trong PR #43 theo yêu cầu user. Bản chuẩn hóa trước đó đối chiếu THINKPAD với baseline `9746ef2`; implementation mới thêm controller, journal SQLite và prompt gọn. Kết quả review/test/installed/deploy do controller báo bằng evidence riêng, không suy từ hash tài liệu. Không replay các tin cũ. Chỉ tạo ticket thật trong kiểm thử khi user đã yêu cầu rõ, như luồng đọc hai file và tạo ticket; không tự tạo việc giả.
 
@@ -451,7 +451,7 @@ Khi Owner chọn model của vendor nào, nội dung ticket, ảnh và mã ngu�
 
 Với Agent Microbig, Owner nhập lại mật khẩu Admin khi **Chạy thử**, **Lưu thay đổi** hoặc **Quay về lần lưu trước**. Lưu xong, hệ thống tự chạy thử bằng cùng lần nhập đó; chạy thử không đạt thì báo lý do, lựa chọn đã lưu vẫn giữ. Kiểm tra dùng dữ liệu mẫu, có thể tốn hạn mức và giữ nguyên cấu hình. Phép kiểm tra chạy bằng chính vòng Agent của GĐ2 và GĐ3, không qua App Server, và không phải chờ lượt sửa đang chạy. Nếu hai bước trùng lựa chọn, hệ thống kiểm tra một lần. Lưu hoặc khôi phục áp dụng cho đề xuất mới, không cần khởi động lại dịch vụ. Mỗi báo cáo giữ hai lựa chọn từ lúc có đề xuất tới khi sửa xong. Báo cáo cũ giữ mặc định. **Báo cáo Agent** phân biệt lựa chọn dự kiến và model đã chạy. Nếu tài khoản không dùng được model đã lưu, lượt sửa dừng, nêu lý do và cho phép Owner yêu cầu phân tích lại.
 
-**Quyết định của Owner.** Trong **Báo cáo Agent**, Owner kiểm tra đề xuất và các tệp liên quan rồi nhập lại mật khẩu Admin để **Từ chối** hoặc **Duyệt và thực thi**. Từ chối kết thúc lượt. Mỗi quyết định chỉ áp dụng một lần cho đúng phiên bản đã xem. Báo cáo cũ thiếu dấu đối chiếu nội dung hoặc ảnh cần **Phân tích lại** trước khi duyệt. Phân tích lại luôn tạo lượt cần duyệt mới.
+**Quyết định của Owner.** Trong **Báo cáo Agent**, Owner kiểm tra đề xuất và các tệp liên quan rồi xác nhận **Từ chối** hoặc **Duyệt và thực thi** bằng mật khẩu Admin. Nhập một lần dùng cho các bước của mọi ticket trong 30 phút, trong thời gian đó mỗi lần duyệt vẫn có hộp xác nhận; nút **Khóa duyệt** kết thúc sớm. Công tắc GĐ3, key, tài khoản, model và dự án luôn hỏi mật khẩu. Từ chối kết thúc lượt. Mỗi quyết định chỉ áp dụng một lần cho đúng phiên bản đã xem. Báo cáo cũ thiếu dấu đối chiếu nội dung hoặc ảnh cần **Phân tích lại** trước khi duyệt. Phân tích lại luôn tạo lượt cần duyệt mới.
 
 **Kiểm trước và sau khi Agent sửa.** Trước khi giao việc và trước khi nhận kết quả, dịch vụ kiểm tra lại nguồn GĐ1, nhóm, quyền xử lý, trạng thái và nội dung ticket. Kết quả được đối chiếu với `main` thật, áp dụng thử bằng Git và so sánh với nội dung cần sửa. Nếu thông tin đã thay đổi, lượt chạy bị gián đoạn hoặc kiểm tra thất bại, hệ thống dừng và yêu cầu phân tích lại. Khi thành công, Owner xem ảnh trước, ảnh sau, thay đổi và tải bản vá ở **Chờ kiểm tra**. Dịch vụ không ghi GitHub, gửi Telegram hoặc triển khai website. Khi dự án đổi phiên dữ liệu hoặc nhóm, cần kiểm tra lại liên kết trên máy chủ trước khi tiếp tục.
 
@@ -4907,11 +4907,11 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/pyproject.toml": "4f90accea359a9e13ff4cc11539042925635192699d61f8bfc451fe1c034ced6",
     "listener/src/tg_triage/__init__.py": "a0d704101dd43989f394a4c0ca7d54624c9e13eec981f932e47b3b0106cff595",
     "listener/src/tg_triage/__main__.py": "5e4919626e118d28e6357bb0968fd4d2963fa3c9009ff01a6f045088c2182b3f",
-    "listener/src/tg_triage/admin.py": "4a8ccec42e55b94ee72f7353be5e5b0de01f8a62c0bd751a4968746efba7b7a2",
+    "listener/src/tg_triage/admin.py": "ce23130709a64943940a61afd93b6c91cfa2e3d73905bf3a0dc72e22be2f49fa",
     "listener/src/tg_triage/admin_journey.py": "d6b60bb241a86abe8b315caa0e8a99bb0df04f1b62556a06c50977f71344784c",
-    "listener/src/tg_triage/admin_static/app.css": "4cb692290367561415cddea99a2588e5a00ee24aa0a02617258b94da233a635b",
-    "listener/src/tg_triage/admin_static/app.js": "0bcf0947b3abb3b8e1de2f92ba9f4a63068a0bc5ccdb90a336819f85dbef52f9",
-    "listener/src/tg_triage/admin_static/index.html": "7cec2ef5f6c87bba7426da1b020bc162f0e248d74f1feb8ab96688e7a9b59f35",
+    "listener/src/tg_triage/admin_static/app.css": "9ac555ac045eef41307981e48905b2a62a0eb6565d0702115bd10f8a7c2dac34",
+    "listener/src/tg_triage/admin_static/app.js": "b5bdfa4f08723b24949f2db30ec8faee9fe5787c974d991b724ecd414521cff6",
+    "listener/src/tg_triage/admin_static/index.html": "db13ce7c8b4570e3997efdf6843c6ffdf58e94706671f6b0bdeab6364d7392bd",
     "listener/src/tg_triage/analysis_choices.py": "596f09a18aef815a1ec8e8a8af79535d55a32ddbe9bd6bffea3b0cbde0aadda1",
     "listener/src/tg_triage/analysis_task.py": "f91cf1e28732c6a585eca133000065bb9c21fecb50354046ea02c791ed3def3c",
     "listener/src/tg_triage/app_server_quota.py": "2554f71e892df1d68bf7696fcdc78b7ce1072f5291ac810bc46fa6fbeebd7e51",
@@ -5079,7 +5079,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/tests/fixtures/github_projects_schema.json": "cffb8201874afbe5107f3e7b65f39ff486727ffd44eca9e786162c43cd698497",
     "listener/tests/test_admin_decide.py": "f5b8d32e046242551251260545e76d8b87d2049521d3c5a76ef9a5d8802584c5",
     "listener/tests/test_admin_service.py": "f2db2b5123d440199ec3f6d932b0592646a3d5e5d8551d1dddbeecfd83e1cc91",
-    "listener/tests/test_admin_static.py": "9346ba99722d10e2bcdea85afb12d63de788b5407d3da48e7298afa130ba451b",
+    "listener/tests/test_admin_static.py": "2d873859655738c63dbd4273baa7d026d4dc2695a31168cb167a2463189c32da",
     "listener/tests/test_assistant_contract.py": "370d8adda39967bef2a23d7dc05d81c015e9fb9c6e890dce705e3710a8b64e10",
     "listener/tests/test_assistant_decide_turn.py": "f248acd02f66817f6f3dc48ba4ff4cf435444b6e8f6a8f1b85dd6bb5ad34da96",
     "listener/tests/test_assistant_pack_format.py": "cbd5169b2b3a0ff201d1f60f8bd9e042e7ad5502fcd3e54d0fd41e903dd2769c",
@@ -5166,10 +5166,10 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/rules/questions.md": "7b1e1bd94b12184fa1c210d0033c1eb744dcf34114a759c5873b82fd0738e38a",
     "listener/rules/lifecycle.md": "6a20e1a60247ed43909cb1374825f50f094b5db7be0f65d57ce428ae7706a154",
     "listener/rules/analysis-status.md": "7ed57f1a5cbba92ada10934a857b20874209b3a7cf453cfe824acb47cad75485",
-    "listener/rules/readiness.md": "717e8ab6d1e9265d0db2d3a0b7b2b8350e29ac25da8948eaae4d01f7473a86e2",
-    "listener/rules/examples.md": "f4a32173fb1b2e7f67ea3212e4ea69435eb3046b7662297f0e9df9ef8470f082"
+    "listener/rules/readiness.md": "ed17d39ed8b7d21f3fd0a652dbd74d82a3d38757503f1501be75b60b6ef06e8c",
+    "listener/rules/examples.md": "29a7645b677ad3ca80e55f9df9ea1013cf6ecf94da1be5a00edff2706d1ecaee"
   },
-  "runtime_fingerprint": "db3f9c268c3af16843db44dd6e60def78769c15d6de52a61f5c399e4765e9215"
+  "runtime_fingerprint": "db0f554ec037657f604f7c580b8b4e0a92f27c12aa449423135cf2b7f0b35992"
 }
 ```
 
@@ -5212,6 +5212,7 @@ flowchart TD
 
 | Version | Ngày giờ (Asia/Saigon) | Tác giả | Thay đổi |
 |---|---|---|---|
+| v1.18.91 | 2026-12-25 22:30 | Claude Code / AlexChu | Admin: mật khẩu nhập cho một ticket dùng tiếp được 30 phút cho các bước của ticket khác, có nút Khóa duyệt. Công tắc, key, tài khoản, model và dự án vẫn hỏi mỗi lần. Trả lại hai hash trong `changed_rule_hashes` mà v1.18.90 đã ghi đè nhầm; tệp quy tắc không đổi. Owner yêu cầu ngày 25/12/2026. |
 | v1.18.90 | 2026-12-25 21:00 | Claude Code / AlexChu | Admin: Báo cáo Agent mở bằng bảng ticket theo người giữ việc, kéo thả để chuyển bước và xếp hàng chờ của Agent Microbig, danh sách batch có nội dung và kết quả. Quy tắc không đổi. |
 | v1.18.89 | 2026-12-25 18:45 | Claude Code / AlexChu | Sửa cách đọc quota Antigravity theo câu trả lời thật trên gw-01. Quy tắc không đổi. |
 | v1.18.88 | 2026-12-25 17:50 | Claude Code / AlexChu | Admin: phần Tài khoản Codex chuyển vào trang AI & Model, trang đổi tên thành AI & Provider; menu bớt một mục. Codex và các hãng khác nằm chung một danh sách theo bố cục của Orca: mỗi hãng một dòng, Codex mở ra từng tài khoản, thao tác ít dùng nằm trong nút “⋯”. Đường dẫn cũ `#secrets/accounts` vẫn mở đúng phần này. Thao tác tài khoản và quyền không đổi. Thêm mức đã dùng của từng tài khoản Codex theo từng hạn mức (tuần, 5 giờ), đọc mỗi 5 phút; Antigravity, DeepSeek, Moonshot AI và OpenRouter cũng hiện mức đã dùng hoặc số dư; có nút **Cập nhật quota** để đọc ngay. Sửa lỗi hiếm: gỡ hoặc kết nối một hãng bị từ chối quá nhanh thì trang không nêu được lý do. Owner yêu cầu ngày 25/12/2026. |
