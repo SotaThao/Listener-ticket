@@ -309,7 +309,7 @@ async function runTicket(item, opts, { signal, guard }) {
   // Other projects check the ticket and prepare its source here.
   if (opts.beforeTicket) await opts.beforeTicket(item, signal)
   guard()
-  const prompt = buildPrompt(ticketDir, task, opts.agentMd || AGENT_MD)
+  const prompt = buildPrompt(ticketDir, task, opts.agentMd || AGENT_MD) + (item.extraPrompt || '')
   const routing = (typeof opts.routing === 'function' ? opts.routing() : opts.routing) || readModelRouting(opts.secretsDir || SECRETS_DIR)
   const ownerSession = opts.ownerSession ?? (existsSync(OWNER_SESSION) ? OWNER_SESSION : null)
   const staffSession = opts.staffSession ?? (existsSync(STAFF_SESSION) ? STAFF_SESSION : null)
@@ -407,6 +407,7 @@ async function runTicket(item, opts, { signal, guard }) {
       progress.setStage('publish', 'publish_github', 'Tải ảnh evidence và cập nhật GitHub Issue', { status: 'publishing' })
       pub = await publishTicketResult({
         signal, guard,
+        receipt: Boolean(item.extraPrompt),
         ticketDir,
         task,
         ghToken: (typeof opts.ghToken === 'function' ? opts.ghToken() : opts.ghToken) ?? readGhToken(opts.secretsDir || SECRETS_DIR),
@@ -608,6 +609,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     process.exit(0)
   }
   const opts = options()
+  if (process.env.NEXORA_PLAN === '1') Object.assign(opts, (await import('./nexora.mjs')).planHooks())
   if (process.argv.includes('--once')) {
     await sweepOnce(opts)
     process.exit(0)

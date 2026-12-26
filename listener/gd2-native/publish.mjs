@@ -242,6 +242,7 @@ export async function publishTicketResult({
   githubSession = DEFAULT_GH_SESSION,
   provider = 'unknown',
   force = false,
+  receipt = false,
   evidenceNote = ticketDir,
   signal, guard,
 }) {
@@ -300,6 +301,7 @@ export async function publishTicketResult({
   }
   return {
     published: true,
+    ...(receipt ? { body_sha: createHash('sha256').update(nextBody).digest('hex') } : {}),
     issueNumber: task.issueNumber,
     revSha: task.revSha,
     screenshots: pngs.length,
