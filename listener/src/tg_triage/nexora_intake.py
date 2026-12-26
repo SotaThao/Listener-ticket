@@ -22,9 +22,13 @@ ENTRY_KEYS = "schema project_id number generation issue_id ticket_digest gd1_cre
 REPORT_KEYS = "state revision decision scope bases patches title reply agent".split()
 
 
+class Hold(ValueError):
+    """Only messages written by the worker may be shown in Admin."""
+
+
 def require(ok, reason="Thiếu dữ kiện bàn giao"):
     if not ok:
-        raise ValueError(reason)
+        raise Hold(reason)
 
 
 def read_profile(path=PROFILE):
