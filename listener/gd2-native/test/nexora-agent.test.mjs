@@ -263,3 +263,63 @@ test('a before-build cache is never reused by independent checks',async t=>{
   assert.equal(installs,2)
   assert.equal(reused,false)
 })
+
+function advance(f, path, text, detached = false) {
+  const cwd = join(f.root,'fe')
+  const git = (...args)=>execFileSync('/usr/bin/git',args,{cwd}).toString().trim()
+  put(join(cwd,path),text)
+  git('add','.')
+  const parent = detached ? [] : ['-p',f.job.bases.fe]
+  const tip = git('-c','user.name=test','-c','user.email=test@localhost','commit-tree',git('write-tree'),...parent,'-m','next')
+  git('update-ref','refs/remotes/origin/master',tip)
+  return tip
+}
+
+test('R1: GĐ2 keeps the analysis parent only across descendant tips preserving every approved blob', async t=>{
+  const {planHooks,REPOS} = await import('../nexora.mjs')
+  for (const variant of ['unrelated','edited','rewritten']) {
+    const f = setup(t)
+    const {root,job,deps} = f
+    const tips = {...job.bases}
+    const hooks = planHooks(root,()=>({...tips}),()=>true,deps.mirror)
+    save(join(root,'start.json'),{repo:REPOS.be.id,project_id:'legacy',generation:'a'.repeat(32),groups:[-10],floor:4,enabled_at:1})
+    const ticketDir = join(root,'ticket')
+    put(join(ticketDir,'TASK.md'),'x')
+    const item = {ticketDir,task:{repo:REPOS.be.name,issueNumber:5,revSha:'9'.repeat(64)}}
+    await hooks.beforeTicket(item)
+    tips.fe = advance(f,variant==='edited'?FE:'private.txt','new',variant==='rewritten')
+    put(join(ticketDir,'RESULT.md'),'report')
+    save(join(ticketDir,'PLAN.json'),job.plan)
+    await hooks.checkResult(item)
+    const meta = join(ticketDir,'plan-meta.json')
+    assert.equal(existsSync(meta),variant==='unrelated',variant)
+    if (variant==='edited') assert.equal(item.planProblem,'Tệp đã duyệt vừa đổi trên master, cần phân tích lại')
+    if (existsSync(meta)) assert.deepEqual(JSON.parse(readFileSync(meta)).bases,job.bases)
+  }
+})
+
+test('R1: a busy master does not change the parent or the clean check tree', async t=>{
+  const f = setup(t)
+  advance(f,'private.txt','new')
+  await sweep(f.deps)
+  assert.ok(existsSync(join(f.jobs,f.id+'.result')))
+  assert.equal(f.answer().state,'done')
+  assert.notEqual(f.job.bases.fe,execFileSync('git',['--git-dir',f.deps.mirror('fe'),'rev-parse','origin/master']).toString().trim())
+})
+
+test('R1: edits to an approved file before or during the run prevent release',async t=>{
+  for (const when of ['before','during','rewrite']) {
+    const f = setup(t)
+    if (when==='before') advance(f,FE,'changed')
+    if (when==='rewrite') advance(f,'private.txt','another root',true)
+    const observe = f.deps.observe
+    f.deps.observe = async (...args)=>{
+      if (when==='during' && args[2]==='after') advance(f,FE,'changed')
+      return observe(...args)
+    }
+    const out = await execute(f.job,f.deps)
+    assert.equal(out.state,'failed',when)
+    if (when!=='rewrite') assert.equal(out.reason,'Tệp đã duyệt vừa đổi trên master, cần phân tích lại')
+    assert.equal(out.files,undefined)
+  }
+})

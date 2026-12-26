@@ -41,19 +41,33 @@ export function allowed(repo, path) {
 }
 
 export const mirror = repo => '/data/repos/' + REPOS[repo].name.split('/')[1] + '/.git'
-const git = (repo, ...args) => execFileSync('/usr/bin/git', ['--git-dir', mirror(repo), ...args],
-  { env: { GIT_CONFIG_GLOBAL:'/dev/null', GIT_CONFIG_NOSYSTEM:'1' }, stdio:['ignore','pipe','ignore'], timeout:10000 })
-export function master(repo) {
-  const value = git(repo, 'rev-parse', '--verify', 'refs/remotes/origin/master^{commit}').toString().trim()
+const git = (source, ...args) => execFileSync('/usr/bin/git', ['--git-dir', source, '--literal-pathspecs', ...args],
+  { env: { GIT_CONFIG_GLOBAL:'/dev/null', GIT_CONFIG_NOSYSTEM:'1',GIT_NO_REPLACE_OBJECTS:'1',GIT_NO_LAZY_FETCH:'1' },
+    stdio:['ignore','pipe','ignore'], timeout:10000 })
+export function master(repo, source = mirror(repo)) {
+  const value = git(source, 'rev-parse', '--verify', 'refs/remotes/origin/master^{commit}').toString().trim()
   need(/^[0-9a-f]{40}$/.test(value), 'base')
   return value
 }
+
+// R1 compares the original blobs, not the worktree or the set of commits touching each path.
+export function checkBase(source,base,tip,paths) {
+  need(/^[a-f0-9]{40}$/.test(base) && /^[a-f0-9]{40}$/.test(tip),'base')
+  if (tip===base) return
+  try {
+    git(source,'merge-base','--is-ancestor',base,tip)
+    if (paths.length) git(source,'diff','--quiet','--no-ext-diff','--no-textconv','--no-renames',base,tip,'--',...paths)
+  } catch (err) {
+    if (err.status===1) throw new Refused('base','Tệp đã duyệt vừa đổi trên master, cần phân tích lại')
+    throw new Refused('sync','Bản master chưa đồng bộ')
+  }
+}
 export function original(repo, base, path) {
   need(allowed(repo,path) && /^[a-f0-9]{40}$/.test(base))
-  const entry = git(repo, '--literal-pathspecs','ls-tree','-l',base,'--',path).toString()
+  const entry = git(mirror(repo),'ls-tree','-l',base,'--',path).toString()
   const match = /^100644 blob ([a-f0-9]{40})\s+(\d+)\t/.exec(entry)
   need(match && Number(match[2]) <= 120000, 'scope')
-  const text = new TextDecoder('utf-8', { fatal:true, ignoreBOM:true }).decode(git(repo,'cat-file','blob',match[1]))
+  const text = new TextDecoder('utf-8', { fatal:true, ignoreBOM:true }).decode(git(mirror(repo),'cat-file','blob',match[1]))
   need(!text.includes('\0') && !secret(text),'secret')
   return text
 }
@@ -75,7 +89,7 @@ const instructions = '\nNgoài RESULT.md, ghi PLAN.json riêng, không đăng, k
   + 'Chỉ chọn tối đa 6 tệp có thật trong fe/src hoặc be/backend, không sửa cấu trúc dữ liệu. Trong checks nêu đường dẫn trang, vai, chữ sai và chữ đúng cần đối chiếu. Tối đa 12 câu mỗi mục, 1200 ký tự mỗi câu, 4 lựa chọn. Còn câu hỏi thì dùng unclear.\n'
 
 export function planHooks(state = STATE, tips = () => ({ be:master('be'), fe:master('fe') }),
-  exists = (bases,f) => original(f.repo,bases[f.repo],f.path) !== undefined) {
+  exists = (bases,f) => original(f.repo,bases[f.repo],f.path) !== undefined, source = mirror) {
   function eligible({task}) {
     try {
       const mark = JSON.parse(read(join(state,'start.json')))
@@ -120,11 +134,15 @@ export function planHooks(state = STATE, tips = () => ({ be:master('be'), fe:mas
         need(item.taskSha===sha(read(join(ticketDir,'TASK.md'),4096)),'task')
         const raw = read(file)
         if (secret(raw)) { rmSync(file); return }
-        readPlan(ticketDir,{raw, validate: plan => validate(plan, f => exists(bases,f))})
+        const plan = readPlan(ticketDir,{raw, validate: plan => validate(plan, f => exists(bases,f))})
         const after = tips()
-        need(bases && ['be','fe'].every(repo => bases[repo] === after[repo]),'base')
+        for (const repo of ['be','fe']) checkBase(source(repo),bases[repo],after[repo],
+          plan.findings.filter(f=>f.repo===repo).map(f=>f.path))
         save(meta,{rev_sha:task.revSha,result_sha:sha(result),plan_sha:sha(raw),bases})
-      } catch { /* A plan is optional for publication. Only a fresh receipt opens approval. */ }
+      } catch (error) {
+        // Do not expose arbitrary model errors in the report.
+        if (error instanceof Refused && error.code==='base') item.planProblem = error.detail
+      }
     },
   }
 }

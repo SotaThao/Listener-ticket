@@ -35,6 +35,11 @@ DENIED = re.compile(r"(?:^|/)(?:migrations?|[^/]*ModelSnapshot|sql|docker\w*|dep
 ERRORS = (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError, GitHubError,
           gate.LockBusy, subprocess.SubprocessError)
 CHECKS = {"fe":["install","typecheck","test","lint:tokens","build:staging"], "be":["restore","build"]}
+BASE_CHANGED = "Tệp đã duyệt vừa đổi trên master, cần phân tích lại"
+
+
+class ChangedBase(ValueError):
+    pass
 
 
 def need(value, reason="Thiếu dữ liệu kiểm chứng"):
@@ -128,6 +133,28 @@ class Review:
         info = self.gh[repo.key].get("")
         need(info["id"] == repo.id and info["full_name"] == repo.name and info["archived"] is False, "Sai kho mã")
 
+    def mirror(self, key):
+        return Path("/data/repos") / P.repository(key).name.split("/")[1] / ".git"
+
+    def check_base(self, key, base, paths):
+        ref = self.gh[key].get("/git/ref/heads/master")["object"]
+        tip = ref["sha"]
+        need(SHA.fullmatch(base) and ref["type"] == "commit" and SHA.fullmatch(tip))
+        if base == tip:
+            return
+        # R1 allows unrelated pushes. Diff exact paths at both ends, including names with brackets.
+        commands = [["merge-base","--is-ancestor",base,tip]]
+        if paths:
+            commands.append(["diff","--quiet","--no-ext-diff","--no-textconv","--no-renames",base,tip,"--",*paths])
+        for args in commands:
+            code = subprocess.run(["/usr/bin/git","--git-dir",self.mirror(key),"--literal-pathspecs",*args],
+                                  env={"GIT_CONFIG_NOSYSTEM":"1","GIT_CONFIG_GLOBAL":os.devnull,
+                                       "GIT_NO_REPLACE_OBJECTS":"1","GIT_NO_LAZY_FETCH":"1"},
+                                  stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=10).returncode
+            if code == 1:
+                raise ChangedBase(BASE_CHANGED)
+            need(code == 0,"Bản master chưa đồng bộ")
+
     def mark(self, config):
         m = load(self.start,4096)
         need(set(m) == {"project_id","repo","generation","groups","floor","enabled_at"}
@@ -203,6 +230,8 @@ class Review:
              and issue["body"].count("<!-- gd2-native-rev:") == 1
              and f"<!-- gd2-native-result:start -->\n<!-- gd2-native-rev:{rev} -->\n" in issue["body"]
              and issue["body"].count("<!-- gd2-native-result:end -->") == 1, "Thiếu biên nhận đăng báo cáo")
+        if progress.get("plan_problem") == BASE_CHANGED:
+            raise ChangedBase(BASE_CHANGED)
         raw = files.read_bytes(folder/"plan-meta.json",4096,mode=0o600)
         meta = json.loads(raw)
         plan = files.read_bytes(folder/"PLAN.json",65536,mode=0o644)
@@ -215,8 +244,7 @@ class Review:
         for repo in P.repositories:
             base = meta["bases"][repo.key]
             self.identity(repo)
-            ref = self.gh[repo.key].get("/git/ref/heads/master")["object"]
-            need(SHA.fullmatch(base) and ref["type"] == "commit" and ref["sha"] == base, "Bản master đã đổi")
+            self.check_base(repo.key,base,scope.get(repo.key,[]))
             for path in scope.get(repo.key,[]):
                 self.original(repo.key,base,path)
         doc.update(plan=value,bases=meta["bases"],rev_sha=rev,plan_meta_sha=files.digest(raw),state="awaiting-approval")
@@ -296,6 +324,8 @@ class Review:
                              proposed=[],options=[]))
         try:
             self.proposal(doc,issue)
+        except ChangedBase:
+            doc["plan"]["questions"] = [BASE_CHANGED]
         except ERRORS:
             pass
         if old.get("state") == "executing":
@@ -307,8 +337,10 @@ class Review:
                     need(req == load(self.jobs/(key+".permit")))
                     need((self.jobs/(key+".started")).exists() or self.clock()-req["at"] <= 900)
                 self.end_fix(old,dest)
-            except ERRORS:
+            except ERRORS as error:
                 self.stop(key)
+                if isinstance(error,ChangedBase) or doc["plan"]["questions"] == [BASE_CHANGED]:
+                    old["plan"]["questions"] = [BASE_CHANGED]
                 save(dest,dict(old,state="stale"))
             return
         if old != doc:
@@ -395,8 +427,9 @@ class Review:
         if answer is None:
             return
         if answer["state"] != "done":
-            note = "Cần duyệt lại phạm vi tệp." if answer["code"] == "needs_scope" else "Chưa kiểm được bản sửa."
-            save(dest,dict(doc,state="stale" if answer["code"] == "needs_scope" else "execution-failed",
+            note = {"base":BASE_CHANGED,"needs_scope":"Cần duyệt lại phạm vi tệp."}.get(
+                answer["code"],"Chưa kiểm được bản sửa.")
+            save(dest,dict(doc,state="stale" if answer["code"] in ("base","needs_scope") else "execution-failed",
                            plan=dict(doc["plan"],questions=[note])))
             return
         scope, result = scope_of(doc["plan"]), answer["result"]
@@ -428,6 +461,8 @@ class Review:
             doc["reply"] = review.reply_text(result["reply"])
         except ValueError:
             pass
+        for repo, paths in scope.items():
+            self.check_base(repo,doc["bases"][repo],paths)
         with gate.lock(self.paths):
             need(self.request("execute",n,doc["decision"]["revision"]) == load(self.jobs/(key+".permit")))
             for repo, data in raw.items():

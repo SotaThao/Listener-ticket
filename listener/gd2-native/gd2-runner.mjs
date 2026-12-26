@@ -452,6 +452,7 @@ async function runTicket(item, opts, { signal, guard }) {
       ...(finalTrace ? { trace_steps: finalTrace } : {}),
       usage,
       publish: pub,
+      ...(item.planProblem ? {plan_problem:item.planProblem} : {}),
       verdict,
       result_summary: summary,
       last_action: 'done',

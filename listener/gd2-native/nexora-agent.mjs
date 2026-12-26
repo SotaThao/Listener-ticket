@@ -12,7 +12,7 @@ import { createProgressTracker, recordUsage, watchCancellation } from './gd2-run
 import { exportTree, inOrder, Refused, ticketCancelled, treeOf, writeFiles } from './microbig-workspace.mjs'
 import { helps, MODELS, SETTINGS, stageModels } from './stage-settings.mjs'
 import { runAgent } from './vendor-agent.mjs'
-import { allowed, exact, mirror, need, read, REPOS, save, secret, sha, STATE, validate, WORK } from './nexora.mjs'
+import { allowed, checkBase, exact, master, mirror, need, read, REPOS, save, secret, sha, STATE, validate, WORK } from './nexora.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const run = promisify(execFile)
@@ -75,14 +75,14 @@ function validateJob(job) {
     && selected.flatMap(([,paths])=>paths).length===job.plan.findings.length,'scope')
 }
 
-async function synchronized(source,base) {
-  const {stdout} = await run('/usr/bin/git',['--git-dir',source,'rev-parse','--verify','refs/remotes/origin/master^{commit}'],
-    {env:{GIT_CONFIG_GLOBAL:'/dev/null',GIT_CONFIG_NOSYSTEM:'1'},timeout:10000})
-  return stdout.trim()===base
+function current(job,deps) {
+  for (const [repo,paths] of Object.entries(job.scope)) {
+    const source = deps.mirror(repo)
+    checkBase(source,job.bases[repo],master(repo,source),paths)
+  }
 }
 
 async function snapshot(repo,base,dir,source) {
-  need(await synchronized(source,base),'base','Bản master chưa đồng bộ')
   return checkout(source,base,join(dir,repo))
 }
 
@@ -244,6 +244,7 @@ function evidence(ctx, name, observation, expected) {
 
 async function fix(ctx) {
   const {job,deps,work} = ctx
+  current(job,deps)
   const agent = join(work,'agent'), dir = join(work,'repo')
   const originals = {}, trees = {}
   for (const [repo,paths] of Object.entries(job.scope)) {
@@ -267,6 +268,7 @@ async function fix(ctx) {
   const before = await deps.observe(dir,example,'before',ctx)
   const prev = evidence(ctx,'before.png',before,'still')
   remove(dir)
+  current(job,deps)
   const result = await model(agent,'fix',ctx)
   if (result.status==='needs_scope') throw new Refused('needs_scope','Cần duyệt lại phạm vi tệp')
   need(result.status==='fixed' && result.page===example.page && !secret(JSON.stringify(result)),'result')
@@ -281,6 +283,7 @@ async function fix(ctx) {
   const after = await deps.observe(dir,example,'after',ctx)
   const next = evidence(ctx,'after.png',after,'fixed')
   need(prev!==next && before.png.subarray(16,24).equals(after.png.subarray(16,24)),'evidence')
+  current(job,deps)
   save(join(deps.jobs,job.id+'.case'),example)
   return {result,files,checks,evidence:{'before.png':prev,'after.png':next}}
 }
@@ -370,9 +373,11 @@ export async function sweep(deps) {
       need(job.id===id && !cancelled(deps,base) && deps.permit(id),'cancelled')
       validateJob(job)
       if (kind==='fix') {
-        const synced = await Promise.all(Object.keys(job.scope).map(repo=>
-          synchronized(deps.mirror(repo),job.bases[repo]).catch(()=>false)))
-        if (synced.includes(false)) continue
+        try { current(job,deps) } catch (error) {
+          if (error.code!=='base') continue
+          save(file+'.result',failure(base,error.code,error.detail))
+          return
+        }
       }
       writeFileSync(file+'.started','',{flag:'wx',mode:0o600})
       answer = await execute(job,deps)

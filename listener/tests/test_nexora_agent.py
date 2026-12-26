@@ -111,6 +111,66 @@ class Review(unittest.TestCase):
             self.app.tick(dict(CONFIG,groups=[-12]),{5:ROW})
         self.assertFalse(self.dest.exists())
 
+    def history(self):
+        repo = self.root/"mirror"
+        repo.mkdir()
+        def git(*args):
+            return subprocess.check_output(["git","-c","user.name=test","-c","user.email=test@localhost",
+                                            *args],cwd=repo,text=True).strip()
+        git("init","-q")
+        def commit(path,text,parents=()):
+            put(repo/path,text)
+            git("add",".")
+            return git("commit-tree",git("write-tree"),*parents,"-m","snapshot")
+        base = commit("src/x.ts",b"const x = 1;\n")
+        self.app.mirror = lambda repo_key: repo/".git"
+        meta = load_json(self.ticket/"plan-meta.json")
+        meta["bases"]["fe"] = self.tips["fe"] = base
+        put(self.ticket/"plan-meta.json",meta)
+        return base,commit
+
+    def test_r1_unrelated_master_pushes_keep_approval_and_patch_parent(self):
+        base, commit = self.history()
+        doc = self.tick()
+        self.tips["fe"] = commit("src/other.ts",b"new",["-p",base])
+        self.assertEqual(self.tick(),doc)
+        result = self.run_fix()
+        self.assertEqual(result["state"],"review-ready")
+        self.assertEqual(result["patches"]["fe"]["base_sha"],base)
+
+    def test_r1_changed_during_analysis_is_explained_even_without_a_receipt_for_the_plan(self):
+        (self.ticket/"plan-meta.json").unlink()
+        reason = "Tệp đã duyệt vừa đổi trên master, cần phân tích lại"
+        put(self.ticket/"logs/progress.json",dict(self.progress,plan_problem=reason))
+        self.assertIn(reason,self.tick()["plan"]["questions"])
+
+    def test_r1_recheck_after_patch_verification_precedes_publication(self):
+        base, commit = self.history()
+        tip = commit("src/x.ts",b"changed",["-p",base])
+        def late(answer):
+            original = self.app.original
+            def read_original(*args):
+                if original.call_count >= 1:
+                    self.tips["fe"] = tip
+                return original(*args)
+            original.reset_mock()
+            self.app.original = read_original
+        result = self.run_fix(late)
+        self.assertEqual(result["state"],"stale")
+        self.assertFalse(list(self.state.glob("*.patch")))
+
+    def test_r1_changed_file_after_start_and_rewritten_history_close_approval(self):
+        base, commit = self.history()
+        self.tips["fe"] = commit("src/other.ts",b"new")
+        self.assertNotEqual(self.tick()["state"],"awaiting-approval")
+        self.tips["fe"] = base
+        def during(answer):
+            self.tips["fe"] = commit("src/x.ts",b"changed",["-p",base])
+        result = self.run_fix(during)
+        self.assertNotEqual(result["state"],"review-ready")
+        self.assertIn("Tệp đã duyệt vừa đổi trên master, cần phân tích lại",result["plan"]["questions"])
+        self.assertFalse(list(self.state.glob("*.patch")))
+
     def test_native_progress_may_be_group_readable_but_never_group_writable(self):
         progress = self.ticket/"logs/progress.json"
         progress.chmod(0o640)
