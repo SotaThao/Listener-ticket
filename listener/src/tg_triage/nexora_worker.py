@@ -169,10 +169,12 @@ class Worker:
     def tick(self):
         self.s.run("UPDATE operations SET status='unknown' WHERE status='reserved'")
         # A crash can separate the committed result from its receipt for Admin.
-        for op in self.s.all("SELECT claim,status,finished_at FROM operations WHERE finished_at IS NOT NULL"):
+        # An interrupted PR creation is no longer in flight. Cancel checks the branch itself.
+        for op in self.s.all("SELECT claim,status,finished_at FROM operations WHERE finished_at IS NOT NULL "
+                             "OR (kind='create_pr' AND status='unknown')"):
             path = self.paths.claims / f"{op['claim']}.result.json"
             if not path.exists():
-                files.write_json(path, dict(schema=1, status=op["status"], at=int(_timestamp(op["finished_at"]))))
+                files.write_json(path, dict(schema=1, status=op["status"], at=int(_timestamp(op["finished_at"]) or self.now())))
         self.sync()
         self.commands()
         self.sync()
@@ -454,6 +456,10 @@ class Worker:
                 continue
             item = report["patches"][key]
             patch = files.read_bytes(self.paths.inbox / f"issue-{n}-{key}-{item['patch_sha']}.patch", 65536)
+            # A lost master PR response can be recovered after the team merged it.
+            # Every new write still checks the base in precheck below.
+            if not any(r["repo"] == key for r in self.s.links(n)):
+                git.usable_base(self.github[key], item, git.ref(self.github[key], "master"))
             prepared[key] = git.prepare(self.github[key], repo, item, report, patch)
         for key, tree in prepared.items():
             hub, item = self.github[key], report["patches"][key]
@@ -496,12 +502,12 @@ class Worker:
                 require(len(matches) <= 1, UNKNOWN)
                 if matches:
                     p = matches[0]
-                    require(p["head"]["sha"] == head and p["state"] == "open", CHANGED)
+                    require(p["head"]["sha"] == head, CHANGED)
                 number = post("create_pr", "/pulls", dict(title=title, body=body, head=branch, base=target, draft=True),
                               target=target, observed=matches[0]["number"] if matches else None)
                 row = dict(github_number=number, branch=branch, target=target, head_sha=head)
                 pr = git.pull(hub, P.repository(key), row)
-                require(pr["state"] == "open", CHANGED)
+                require(pr["state"] == "open" or pr["merged"] is True, CHANGED)
                 if not any(r["repo"] == key and r["target"] == target for r in self.s.links(n)):
                     self.s.link(n, key, target, number, branch, head, git.sha(pr["base"]["sha"]), item["changed"])
 
@@ -537,8 +543,29 @@ class Worker:
         require(not gate.unfinished_claims(self.paths, ticket=n)
                 and not self.s.one("SELECT 1 FROM operations WHERE ticket=? AND status IN ('unknown','reserved') "
                                    "AND kind='merge'", n), UNKNOWN)
-        for row in self.s.links(n):
-            require(self.github[row["repo"]].get(f"/pulls/{row['github_number']}")["merged"] is False, CHANGED)
+        pulls = {(r["repo"], r["github_number"]): r for r in self.s.links(n)}
+        # A PR can be merged before its creation response reaches us. Look up every branch we published.
+        for op in self.s.all("SELECT op_key,result FROM operations WHERE ticket=? AND kind='create_ref' AND status='done'", n):
+            key = op["op_key"].split(":")[3]
+            branch = json.loads(op["result"]).removeprefix("refs/heads/")
+            owner = P.repository(key).name.split("/")[0]
+            for pr in self.github[key].pages(f"/pulls?state=all&head={owner}:{branch}"):
+                require(pr["head"]["ref"] == branch and positive(pr["number"]), UNKNOWN)
+                pulls.setdefault((key, pr["number"]), None)
+        merged = []
+        for (key, number), row in pulls.items():
+            pr = self.github[key].get(f"/pulls/{number}")
+            require(pr["number"] == number and type(pr["merged"]) is bool, UNKNOWN)
+            if pr["merged"]:
+                version = git.sha(pr["merge_commit_sha"])
+                if row:
+                    self.s.cell(row, state="merged", merge_sha=version, merged_at=pr["merged_at"], can_merge=0, reason=None)
+                else:
+                    self.s.audit("worker", "merged_before_cancel", ticket=n, detail=[key, number, version])
+                merged.append(f"{key.upper()} #{number}")
+        if merged:
+            self.s.move(n, "cancelled", reason=f"Đã hủy xử lý. PR {', '.join(merged)} đã gộp, nhóm cần xử lý.")
+            return
         if issue["state"] != "closed":
             info = git.repository(hub, P.repository("be"))
             if info["permissions"]["push"] is not True or "repo" not in hub.scopes:

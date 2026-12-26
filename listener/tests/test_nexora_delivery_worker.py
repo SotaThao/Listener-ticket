@@ -162,6 +162,7 @@ class Scenario(Setup):
         super().setUp()
         self.gh = {repo: Hub(repo, self.clock) for repo in ('be', 'fe')}
         self.be, self.fe = self.gh.values()
+        self.env.admin.profile = P
         self.gates = dict(allowed_issues=[N], github_write=True, merge_staging=True, merge_master=True,
                           telegram_send=True)
         gate.write_ledger(self.paths, gate.new_ledger(self.clock()))
@@ -270,6 +271,90 @@ class Worker(Scenario):
         self.tick()
         self.assertEqual(len(self.fe.writes('^/pulls$')), 2)
         self.assertEqual(len(self.view['prs']), 2)
+
+    def test_lost_pr_response_then_team_merge_recovers_the_pair(self):
+        self.fe.fail('POST', '^/pulls$', applied=True)
+        self.drafts()
+        self.fe.merge()
+        self.tick()
+        self.assertEqual(len(self.view['prs']), 2)
+        self.assertEqual(self.view['prs'][0]['state'], 'merge_unknown')
+        self.assertEqual(self.view['prs'][0]['actions'], ['approve_external'])
+        self.approve()
+        self.assertEqual(self.view['prs'][0]['merge_sha'], self.fe.refs['staging'])
+        self.assertEqual(len(self.fe.writes('^/pulls$')), 2)
+
+    def test_merged_master_is_recovered_even_after_the_base_changes(self):
+        original = self.fe.post
+        def lose_master(path, data):
+            if path == '/pulls' and data['base'] == 'master':
+                self.fe.fail('POST', '^/pulls$', applied=True)
+            return original(path, data)
+        with patch.object(self.fe, 'post', lose_master):
+            self.drafts()
+        self.fe.merge(43)
+        self.tick()
+        self.assertEqual(len(self.view['prs']), 2)
+        self.assertEqual(self.view['prs'][1]['state'], 'merge_unknown')
+        self.assertEqual(self.view['prs'][1]['actions'], [])
+        self.assertEqual(len(self.fe.writes('^/pulls$')), 2)
+
+    def test_lost_pr_response_then_closed_unmerged_stays_held(self):
+        self.fe.fail('POST', '^/pulls$', applied=True)
+        self.drafts()
+        self.fe.pulls[42].update(state='closed')
+        self.tick()
+        self.assertEqual(self.view['state'], 'hold')
+        self.assertEqual(len(self.fe.writes('^/pulls$')), 1)
+
+    def test_cancel_discovers_merged_pr_without_link_after_response_loss(self):
+        self.fe.fail('POST', '^/pulls$', applied=True)
+        self.drafts()
+        self.assertFalse(self.view['prs'])
+        self.fe.merge()
+        self.assertIsNone(self.env.admin.stop_for_cancel(N, 'admin'))
+        self.tick()
+        self.assertFalse(self.be.writes())
+        self.assertEqual(self.view['state'], 'cancelled')
+        self.assertIn('FE #42', self.view['reason'])
+        self.assertIn('nhóm', self.view['reason'])
+        self.assertFalse(list(self.paths.outbox.iterdir()))
+
+    def test_cancel_after_unobserved_create_pr_can_close_the_issue(self):
+        self.fe.fail('POST', '^/pulls$')
+        self.drafts()
+        self.assertIsNone(self.env.admin.stop_for_cancel(N, 'admin'))
+        self.tick()
+        self.assertEqual(self.view['state'], 'cancelled')
+        self.assertEqual(self.be.writes(), [('PATCH', '/issues/101')])
+
+    def test_crash_before_create_pr_response_does_not_block_cancellation_forever(self):
+        self.propose()
+        original = self.fe.post
+        def interrupt(path, data):
+            if path == '/pulls':
+                raise KeyboardInterrupt
+            return original(path, data)
+        with patch.object(self.fe, 'post', interrupt), self.assertRaises(KeyboardInterrupt):
+            self.tick()
+        self.tick()
+        self.assertIsNone(self.env.admin.stop_for_cancel(N, 'admin'))
+        self.tick()
+        self.assertEqual(self.view['state'], 'cancelled')
+        self.assertEqual(self.be.writes(), [('PATCH', '/issues/101')])
+
+    def test_cancel_racing_a_linked_merge_records_it_and_stops(self):
+        self.drafts()
+        version = self.fe.merge()
+        self.assertIsNone(self.env.admin.stop_for_cancel(N, 'admin'))
+        self.tick()
+        self.tick()
+        self.assertEqual(self.view['state'], 'cancelled')
+        self.assertEqual(self.view['prs'][0]['merge_sha'], version)
+        self.assertIn('FE #42', self.view['reason'])
+        self.assertFalse(self.view['actions'])
+        self.assertFalse(self.be.writes())
+        self.assertFalse(list(self.paths.outbox.iterdir()))
 
     def test_unknown_ref_never_reissued(self):
         self.fe.fail('POST', '/git/refs')

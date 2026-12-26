@@ -133,7 +133,6 @@ def prepare(hub, repo, item, report, patch):
     info = repository(hub, repo)
     require(info["delete_branch_on_merge"] is False, "Cần giữ nhánh sau khi gộp thử")
     base = item["base_sha"]
-    usable_base(hub, item, ref(hub, "master"))
     tree, _ = commit(hub, base)
     originals = entries(hub, tree, item["changed"])
     with tempfile.TemporaryDirectory(prefix="nx-patch-") as tmp:
