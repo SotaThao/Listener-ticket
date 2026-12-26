@@ -6804,7 +6804,7 @@
     }
     const shots = [["before", "Trước khi sửa"], ["after", "Sau khi sửa"]].filter(([name]) => work.images.includes(name));
     if (shots.length) nodes.push(element("h3", "", "Ảnh cùng một tình huống" + (work.page ? " · " + work.page : "")), jobImages(item, shots));
-    if (work.reproduced === false) nodes.push(element("p", "agent-note", "Chưa tái hiện được tại máy, sẽ kiểm trên trang thử."));
+    if (work.reproduced === false) nodes.push(element("p", "agent-note", join("Chưa tái hiện được tại máy, sẽ kiểm trên trang thử", work.reason)));
     if (work.steps.length) {
       const steps = element("ol", "agent-steps");
       steps.append(...work.steps.map(step => element("li", "", step)));

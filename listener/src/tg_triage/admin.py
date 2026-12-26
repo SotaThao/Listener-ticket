@@ -2456,6 +2456,7 @@ def _agent_work(directory, number, data, nx=None):
                     and (directory / "jobs" / f"{job}-{name}.png").is_file()])
         if nx:
             view["agent"]["reproduced"] = agent.get("reproduced") is not False
+            view["agent"]["reason"] = _bounded(agent.get("reason"), 400)
         with suppress(OSError, ValueError, TypeError, AttributeError):
             live = json.loads(_report_file(directory, f"live-{number}.json", 16384))
             if nx:

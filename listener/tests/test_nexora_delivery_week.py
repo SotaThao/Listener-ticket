@@ -1,13 +1,16 @@
 """Two tickets wait for the team while other people keep merging into both branches. Admin gives every command."""
 from dataclasses import replace
+import os
+from unittest.mock import Mock
 
 from tests.test_nexora_delivery_intake import GROUP, SHA, REV, checks
 from tests.test_nexora_delivery_send import Sender
-from tg_triage import delivery_files as files, nexora_intake as intake
+from tg_triage import delivery_files as files, microbig_models, nexora_intake as intake
 from tg_triage.delivery_admin import DeliveryAdmin
 from tg_triage.delivery_profiles import NEXORA, PROFILES
 from tg_triage.delivery_worker import issue_digest
 from tg_triage.nexora_flow import CELL_KEYS
+from tools.microbig_review import nexora_review
 
 PATHS = {101: 'src/demo.ts', 102: 'src/second.ts'}
 
@@ -26,6 +29,12 @@ class BusyWeek(Sender):
         self.admin = DeliveryAdmin(self.paths, decisions=self.decisions, clock=self.clock, telegram_send=True,
                                    profile=replace(PROFILES[NEXORA], reports=self.env.review))
         self.given = []
+        # The report side of the Agent is the real one. Only GitHub, the models and the builds are played.
+        self.jobs = self.env.review / 'jobs'
+        self.jobs.mkdir(mode=0o700, exist_ok=True)
+        self.env.write(self.decisions / 'gd3-enabled.json', dict(on=True, actor='admin-ui.' + 'a' * 12, at=int(self.clock())))
+        self.review = nexora_review.Review(self.env.review, None, self.paths, None, None, self.clock)
+        self.review.original, self.review.check_base = Mock(return_value='old\n'), Mock()
 
     def ticket(self, n):
         self.env.gd1_ticket(n)
@@ -38,18 +47,13 @@ class BusyWeek(Sender):
         self.be.issues[n] = dict(self.be.issue, number=n, id=n, created_at=self.clock.iso(),
                                  body=f'<!-- tg:{GROUP}:{n * 10} -->\nLỗi', html_url=f'{intake.WEB}/issues/{n}')
 
-    def write_report(self, n, revision=None):
-        path = PATHS[n]
-        patch = f'--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-old\n+new\n'.encode()
-        data = dict(project_id='legacy', number=n, issue_id=n, chat_id=GROUP, message=n * 10, title='Bộ lọc',
-                    ticket_digest=issue_digest(self.be.issues[n]), state='review-ready' if revision else 'awaiting-approval',
-                    rev_sha=REV, plan_meta_sha=REV, models={}, bases={'fe': SHA},
-                    plan=dict(status='ready', findings=[dict(repo='fe', path=path, observation='Lỗi')]))
-        if revision:
-            self.env.write(self.env.review / f'issue-{n}-fe.patch', patch)
-            data.update(decision=dict(action='approve', revision=revision), reply='bộ lọc', agent={},
-                        patches={'fe': dict(changed=[path], base_sha=SHA, patch_sha=files.digest(patch), checks=checks('fe'))})
-        self.env.write(self.env.review / f'issue-{n}.json', data)
+    def write_report(self, n):
+        plan = dict(status='ready', summary='Lỗi', findings=[dict(repo='fe', path=PATHS[n], observation='Lỗi')],
+                    proposed=['Sửa'], checks=['Mở lại trang'], questions=[], options=[])
+        nexora_review.save(self.env.review / f'issue-{n}.json', dict(
+            project_id='legacy', number=n, issue_id=n, chat_id=GROUP, message=n * 10, title='Bộ lọc',
+            ticket_digest=issue_digest(self.be.issues[n]), state='awaiting-approval', rev_sha=REV, plan_meta_sha=REV,
+            models=microbig_models.defaults(), bases={'fe': SHA}, plan=plan))
 
     def state(self, n):
         path = self.paths.tickets / f'{n}.json'
@@ -82,22 +86,43 @@ class BusyWeek(Sender):
                 self.order(n, 'approve_external', **{k: pr[k] for k in CELL_KEYS if k in pr}, staging_release_id=release)
 
     def agent(self, n):
-        if (self.paths.fixes / f'execute-{n}.json').exists():
-            self.write_report(n, self.revision[n])
-        for kind in ('check', 'live'):
-            path = self.paths.fixes / f'{kind}-{n}.json'
-            request = files.read_json(path) if path.exists() else None
-            if not request or request['request_id'] in self.answered:
-                continue
-            self.answered.add(request['request_id'])
-            if kind == 'check':
-                result = dict(request, state='done', checks=checks('fe'), reason='')
+        for path in self.jobs.glob(f'{n}-*.json'):
+            if not path.with_suffix('.result').exists() and not path.with_suffix('.cancel').exists():
+                self.work(n, files.read_json(path))
+        dest = self.env.review / f'issue-{n}.json'
+        doc = nexora_review.load(dest)
+        try:
+            if doc['state'] == 'awaiting-approval':
+                self.review.begin(doc, dest, self.revision.get(n))
+            elif doc['state'] == 'executing':
+                self.review.end_fix(doc, dest)
             else:
-                result = {k: request[k] for k in ('schema', 'number', 'request_id', 'env', 'release_id')}
-                # The Agent has no way to look at the real site for the second ticket.
-                blind = n == 102 and request['env'] == 'master'
-                result.update(state='done', verdict='unsure' if blind else 'fixed', note='Đã kiểm', evidence={'result': 'đạt'}, at=int(self.clock()))
-            self.env.write(self.env.review / f'{kind}-{n}.json', result)
+                for kind in ('check', 'live'):
+                    self.review.followup(kind, doc, dest)
+        except nexora_review.ERRORS:
+            pass  # like the review service, which looks again in the next minute
+
+    def work(self, n, job):
+        """What the Agent leaves behind for one job."""
+        base = self.jobs / job['id']
+        nexora_review.authorized(self.paths, self.env.review, job['id'], self.clock)
+        self.env.write(base.with_suffix('.started'), {})
+        os.utime(base.with_suffix('.started'), (self.clock(),) * 2)
+        picture = b'\x89PNG\r\n\x1a\n' + bytes(2000)
+        answer = dict(schema=1, id=job['id'], kind=job['kind'], number=n, state='done', code='', reason='', result={})
+        if job['kind'] == 'fix':
+            answer.update(files={'fe': {PATHS[n]: 'new\n'}}, checks={'fe': checks('fe')}, evidence={},
+                          unproved='Chưa có phiên đăng nhập cho vai này.', result=dict(
+                              status='fixed', reason='', paths=[], cause='Sai', change='Sửa', page='/', steps=['Mở'], reply='bộ lọc'))
+        elif job['kind'] == 'check':
+            answer.update(checks={'fe': checks('fe')})
+        elif n == 102 and job['live']['env'] == 'master':
+            # The Agent has no way to look at the real site for the second ticket.
+            answer.update(result=dict(status='unsure', note='Hết phiên đăng nhập'))
+        else:
+            self.env.write(self.jobs / f"{job['id']}-live.png", picture)
+            answer.update(result=dict(status='fixed', note='Đã kiểm'), evidence={'live.png': files.digest(picture)})
+        self.env.write(base.with_suffix('.result'), answer)
 
     def test_both_tickets_end_in_one_reply(self):
         self.enable()
