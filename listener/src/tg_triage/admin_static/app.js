@@ -338,18 +338,18 @@
     document.querySelector('meta[name="color-scheme"]')?.setAttribute("content", currentTheme);
     const label = isDark ? "Giao diện: Tối" : "Giao diện: Sáng";
     const toggle = $("theme-toggle");
-    if (toggle) toggle.setAttribute("aria-pressed", String(isDark));
+    if (toggle) {
+      toggle.title = isDark ? "Chuyển sang giao diện sáng" : "Chuyển sang giao diện tối";
+      toggle.setAttribute("aria-label", toggle.title);
+    }
     const loginToggle = $("login-theme-toggle");
     if (loginToggle) {
       loginToggle.setAttribute("aria-pressed", String(isDark));
       setText(loginToggle, label);
     }
-    const sun = $("theme-sun");
-    if (sun) sun.hidden = isDark;
-    const moon = $("theme-moon");
-    if (moon) moon.hidden = !isDark;
-    const themeLabel = $("theme-label");
-    if (themeLabel) setText(themeLabel, label);
+    // The icon is the theme in use. An SVG has no .hidden property, only the attribute.
+    $("theme-sun")?.toggleAttribute("hidden", isDark);
+    $("theme-moon")?.toggleAttribute("hidden", !isDark);
     writeStorage(themeStorageKey, currentTheme);
   }
 
@@ -3164,15 +3164,19 @@
       transitioning: "Đang chuyển trạng thái", unknown: "Chưa xác nhận"
     };
     const indicator = $("secret-bot-state");
-    const botText = "Bot: " + join(botLabel[bot.state], bot.state === "running" ? "PID " + bot.pid : null);
+    const botText = "Bot: " + join(botLabel[bot.state], bot.state === "running" ? "mã tiến trình (PID) " + bot.pid : null);
     indicator.dataset.state = bot.state;
     setText(indicator, botText);
     const sidebarBotState = $("sidebar-bot-state");
     if (sidebarBotState) {
       sidebarBotState.dataset.state = bot.state;
-      setText(sidebarBotState, botText);
+      setText(sidebarBotState, { running: "Bot đang chạy", stopped: "Bot đang dừng",
+        transitioning: "Bot đang chuyển" }[bot.state] || "Bot chưa rõ");
       const pill = sidebarBotState.closest(".sidebar-bot-pill");
-      if (pill) pill.dataset.state = bot.state;
+      if (pill) {
+        pill.dataset.state = bot.state;
+        pill.title = botText + (bot.state === "running" ? ". Số này đổi mỗi khi bot khởi động lại." : "");
+      }
     }
     const sidebarBotDot = $("sidebar-bot-dot");
     if (sidebarBotDot) sidebarBotDot.dataset.state = bot.state;
@@ -9662,9 +9666,12 @@
     const sidebarBotState = $("sidebar-bot-state");
     if (sidebarBotState) {
       delete sidebarBotState.dataset.state;
-      setText(sidebarBotState, "Bot: Chưa xác nhận");
+      setText(sidebarBotState, "Bot chưa rõ");
       const pill = sidebarBotState.closest(".sidebar-bot-pill");
-      if (pill) delete pill.dataset.state;
+      if (pill) {
+        delete pill.dataset.state;
+        pill.removeAttribute("title");
+      }
     }
     const sidebarBotDot = $("sidebar-bot-dot");
     if (sidebarBotDot) delete sidebarBotDot.dataset.state;
@@ -9928,12 +9935,13 @@
   });
   $("logout").addEventListener("click", async () => {
     $("logout").disabled = true;
+    setStatus($("logout-error"), "");
     try {
       const response = await request("/api/logout", { method: "POST" });
       if (response?.ok) showLogin("Bạn đã đăng xuất.");
       else if (response) throw new Error();
     } catch {
-      setText($("logout").lastElementChild, "Chưa đăng xuất được. Thử lại");
+      setStatus($("logout-error"), "Chưa đăng xuất được. Thử lại.");
     } finally {
       $("logout").disabled = false;
     }

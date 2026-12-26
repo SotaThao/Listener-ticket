@@ -858,7 +858,8 @@ body.is-login .app-main {
   padding-top: var(--sp-3);
   border-top: 1px solid var(--border);
   display: flex;
-  flex-direction: column;
+  flex-wrap: wrap;
+  align-items: center;
   gap: var(--sp-2);
 }
 
@@ -993,11 +994,13 @@ body.is-login .app-main {
 
 /* Sidebar Bot Status Pill */
 .sidebar-bot-pill {
+  flex: 1 1 0;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: var(--sp-2);
-  min-height: 36px;
-  padding: 6px 12px;
+  min-height: 34px;
+  padding: 5px 12px;
   border-radius: var(--r-pill);
   background: var(--well);
   border: 1px solid var(--border);
@@ -1052,11 +1055,14 @@ body.is-login .app-main {
   background: var(--s-esc);
 }
 
-.sidebar-footer .theme-btn {
-  width: 100%;
-  justify-content: flex-start;
-  min-height: 38px;
-  padding: 6px 13px;
+.sidebar-footer .icon-btn {
+  flex: none;
+}
+
+#logout-error {
+  flex: 1 0 100%;
+  margin: 0;
+  color: var(--err-fg);
   font-size: var(--t-xs);
 }
 
@@ -1409,9 +1415,8 @@ header h1 {
   box-shadow: none;
 }
 
-/* Icon & Theme Toggle Buttons */
+/* Icon buttons and the theme button of the sign-in card */
 .icon-btn,
-.theme-btn,
 .login-theme-btn {
   position: relative;
   display: inline-flex;
@@ -1432,7 +1437,6 @@ header h1 {
 }
 
 .icon-btn:hover,
-.theme-btn:hover,
 .login-theme-btn:hover {
   background: var(--btn-hover);
   color: var(--fg);
@@ -4446,8 +4450,27 @@ body.is-login::before {
     gap: var(--sp-2);
   }
 
+  /* The theme button keeps its corner when the live state wraps to a second row */
+  .app-topbar {
+    padding-inline-end: calc(var(--sp-3) + 48px);
+  }
+
+  .topbar-right {
+    gap: 4px;
+  }
+
+  /* While live the clock says nothing more; without it the bar stays on one row */
+  .live[data-status="live"] small {
+    display: none;
+  }
+
+  #theme-toggle {
+    position: absolute;
+    top: max(8px, env(safe-area-inset-top));
+    inset-inline-end: var(--sp-3);
+  }
+
   .icon-btn,
-  .theme-btn,
   .login-theme-btn,
   .chip,
   .action-btn,
@@ -4458,7 +4481,6 @@ body.is-login::before {
   }
 
   .icon-btn,
-  .theme-btn,
   .login-theme-btn {
     min-width: 44px;
   }
@@ -6442,7 +6464,6 @@ a.delivery-link { display: inline-flex; align-items: center; justify-content: ce
 /* Fingers need 44px on every tablet and touch laptop, not only on phones */
 @media (pointer: coarse) {
   .icon-btn,
-  .theme-btn,
   .login-theme-btn,
   .chip,
   .gd2-filter-chip,

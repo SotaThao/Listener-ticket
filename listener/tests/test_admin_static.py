@@ -1507,6 +1507,10 @@ class AdminStaticTests(unittest.TestCase):
         }.items():
             with self.subTest(ident=ident):
                 self.assertEqual(ids[ident][0], tag)
+        # Icon-only buttons: the name is in the label, and a failed sign-out has its own line.
+        self.assertEqual(ids["logout"][1].get("aria-label"), "Đăng xuất")
+        self.assertTrue(ids["theme-toggle"][1].get("aria-label"))
+        self.assertIn("logout-error", ids)
         self.assertEqual(ids["res-projects-link"][1].get("href"), "#secrets/projects")
         self.assertNotIn("res-accounts-link", ids)  # the Codex accounts are on the page of the models
         self.assertEqual(ids["res-models-link"][1].get("href"), "#secrets/models")
@@ -2634,10 +2638,19 @@ async function until(expect, why) {
   await until(() => document.querySelector('[data-secret-action="set"]'), "v2 initial render");
   // Light default -> toggle to Dark -> back to Light
   must((document.documentElement.dataset.theme || "light") === "light", "default theme must be light");
-  byId("theme-toggle").click();
+  const toggle = byId("theme-toggle"), icons = () => ["theme-sun", "theme-moon"]
+    .filter(id => getComputedStyle(byId(id)).display !== "none").join();
+  must(toggle.closest(".app-topbar") && toggle.getClientRects().length, "theme button not visible in the top bar");
+  must(innerWidth - toggle.getBoundingClientRect().right < 40, "theme button not at the right edge");
+  must(icons() === "theme-sun" && toggle.title === "Chuyển sang giao diện tối", "light icon: " + icons());
+  toggle.click();
   must(document.documentElement.dataset.theme === "dark", "theme toggle did not switch to dark");
-  byId("theme-toggle").click();
+  must(icons() === "theme-moon" && toggle.getAttribute("aria-label") === "Chuyển sang giao diện sáng", "dark icon: " + icons());
+  toggle.click();
   must(document.documentElement.dataset.theme === "light", "theme toggle did not switch back to light");
+  // The bot's state is short in the sidebar; the process number is in the hint and on the page of the keys.
+  must(/^Bot (đang|chưa)/.test(byId("sidebar-bot-state").textContent) && !byId("sidebar-bot-state").textContent.includes("PID"),
+    "sidebar bot state: " + byId("sidebar-bot-state").textContent);
 
   // Resource sub-view routing (#secrets/keys, #secrets/history, #secrets/models, #secrets)
   for (const [linkId, expectedTab] of [

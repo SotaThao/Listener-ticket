@@ -88,17 +88,12 @@
       <div class="sidebar-footer">
         <div class="sidebar-bot-pill">
           <span id="sidebar-bot-dot" class="bot-dot" aria-hidden="true"></span>
-          <span id="sidebar-bot-state">Bot: Chưa xác nhận</span>
+          <span id="sidebar-bot-state">Bot chưa rõ</span>
         </div>
-        <button id="theme-toggle" type="button" class="action-btn theme-btn" aria-pressed="false">
-          <svg id="theme-sun" width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.75" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="M4.93 4.93l1.41 1.41"/><path d="M17.66 17.66l1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="M6.34 17.66l-1.41 1.41"/><path d="M19.07 4.93l-1.41 1.41"/></svg>
-          <svg id="theme-moon" width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.75" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
-          <span id="theme-label">Giao diện: Sáng</span>
-        </button>
-        <button id="logout" type="button" class="action-btn theme-btn" hidden>
+        <button id="logout" type="button" class="icon-btn" aria-label="Đăng xuất" title="Đăng xuất" hidden>
           <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.75" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h3"/><path d="M16 8l4 4-4 4"/><path d="M20 12H9"/></svg>
-          <span>Đăng xuất</span>
         </button>
+        <p id="logout-error" role="status" hidden></p>
       </div>
     </aside>
 
@@ -126,6 +121,10 @@
               <g id="pause-icon"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></g>
               <path id="resume-icon" d="M8 5v14l12-7z" hidden/>
             </svg>
+          </button>
+          <button id="theme-toggle" type="button" class="icon-btn" aria-label="Chuyển sang giao diện tối" title="Chuyển sang giao diện tối">
+            <svg id="theme-sun" width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.75" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="M4.93 4.93l1.41 1.41"/><path d="M17.66 17.66l1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="M6.34 17.66l-1.41 1.41"/><path d="M19.07 4.93l-1.41 1.41"/></svg>
+            <svg id="theme-moon" width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.75" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
           </button>
         </div>
       </header>
