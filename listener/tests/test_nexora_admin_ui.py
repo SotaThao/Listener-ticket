@@ -99,6 +99,103 @@ class Board(unittest.TestCase):
         expect(!$("agent-body").textContent.includes("Giữ bộ lọc"),"mixed detail");
         """)
 
+    def test_selection_locks_to_one_project_until_empty(self):
+        self.check(r"""
+        await until(()=>card("legacy-69") && card("1498903305-69"),"both queues");
+        const nxCard=()=>card("legacy-69"), other=()=>card("1498903305-69");
+        find('[data-key="board-select"]').click();
+        expect(!nxCard().disabled && !other().disabled,"both projects available");
+        nxCard().click();
+        expect(other().disabled && !card("legacy-70").disabled,"only Nexora available");
+        other().click();
+        expect(nxCard().getAttribute("aria-pressed")==="true" && !other().matches('[aria-pressed="true"]'),"mixed selection");
+        nxCard().click();
+        expect(!other().disabled && !find('[data-key="board-actions"]'),"empty selection");
+        other().click();
+        expect(nxCard().disabled && other().getAttribute("aria-pressed")==="true","only Microbig available");
+        expect(!posted.length,"selection wrote a command");
+        """, 390)
+
+    def test_nexora_group_commands_use_their_own_feed(self):
+        self.check(r"""
+        await until(()=>card("legacy-73"),"release cards");
+        for(const t of nxTickets.slice(1,3)) t.actions.push("recheck");
+        const headers=[], fetchBefore=window.fetch;
+        window.fetch=(path,opt={})=>{
+          if(opt.method==="POST") headers.push(opt.headers["X-CSRF-Token"]);
+          return fetchBefore(path,opt);
+        };
+        refresh();
+        await until(()=>find('[data-key="more-legacy-73"]')?.nextElementSibling.textContent.includes("Thử lại"),"Nexora actions");
+        find('[data-key="board-select"]').click();
+        card("legacy-72").click();card("legacy-73").click();
+        find('[data-key="board-actions"]').click();
+        const menu=find(".board-menu[open]");
+        expect(!menu.querySelector('[data-operation="review_release"],[data-operation="merge"],[data-operation="approve_external"]'),"individual PR only");
+        menu.querySelector('[data-operation="recheck"]').click();
+        const dialog=$("delivery-confirm");
+        await until(()=>dialog.open,"group preview");
+        expect(dialog.querySelectorAll(".board-review").length===2 && $("delivery-confirm-title").textContent==="Thử lại · 2 thẻ","group wording");
+        expect([72,73].every(n=>traffic.includes("/api/delivery/tickets/"+n+"?project=legacy")) && !posted.length,"project previews");
+        $("delivery-ok").click();
+        await until(()=>posted.length===2 && !dialog.open,"group sent");
+        expect(posted.every(([path,b],i)=>path==="/api/delivery/commands" && b.action==="recheck" &&
+          b.ticket===72+i && b.project==="legacy" && b.revision===4 && headers[i]===rev),"wrong command or token");
+        expect(card("legacy-72").textContent.includes("Đang ghi lệnh") &&
+          !card("1498903305-72").textContent.includes("Đang ghi lệnh"),"pending crossed projects");
+        """)
+
+    def test_nexora_group_reviews_each_draft_even_when_the_board_omits_messages(self):
+        self.check(r"""
+        await until(()=>card("legacy-77"),"board");
+        nxGates.telegram_send=true;
+        const details=new Map(), before=window.fetch;
+        for(const n of [76,77]){
+          const t=nxTickets.find(row=>row.number===n);
+          Object.assign(t,{state:"reply_wait",actions:["approve_send"],live:{staging:passed,master:passed},
+            prs:[pr("fe","staging","verified"),pr("fe","master","verified")],receipt:null,reply:undefined,title:"Phản hồi "+n});
+          t.gates.telegram_send=true;
+          details.set("/api/delivery/tickets/"+n+"?project=legacy",{...t,
+            source:{chat_id:-1001,message_id:1000+n,source_sha:rev},
+            reply:{draft_revision:n,text:"Đã sửa lỗi "+n,draft_sha:rev,source_sha:rev}});
+        }
+        window.fetch=async(path,opt)=>details.has(path)?new Response(JSON.stringify(details.get(path))):before(path,opt);
+        refresh();await until(()=>card("legacy-77").textContent.includes("Phản hồi 77"),"new summaries");
+        find('[data-key="board-select"]').click();
+        card("legacy-76").click();card("legacy-77").click();
+        find('[data-key="board-actions"]').click();
+        find('.board-menu[open] [data-operation="approve_send"]').click();
+        const dialog=$("delivery-confirm");
+        await until(()=>dialog.open,"draft review");
+        expect([76,77].every(n=>dialog.textContent.includes("Đã sửa lỗi "+n)) && !posted.length,"preview each reply");
+        $("delivery-ok").click();
+        await until(()=>!dialog.open || $("delivery-confirm-error").textContent,"reply result");
+        expect(posted.length===2 && posted.every(([,b],i)=>b.action==="approve_send" &&
+          b.ticket===76+i && b.payload.draft_revision===b.ticket),"draft binding "+$("delivery-confirm-error").textContent);
+        """)
+
+    def test_nexora_group_order_and_undo_leave_microbig_alone(self):
+        self.check(r"""
+        await until(()=>card("legacy-69"),"queues");
+        nxReports.push(nxReport(71,"Giữ ngày đã chọn","waiting-gd2",{line:{stage:"gd2",running:false}}));
+        nxOrder=[71,69,70];refresh();
+        const line=id=>[...card(id+"-69").closest(".board-line").querySelectorAll(".board-card b")].map(b=>b.textContent).join();
+        await until(()=>card("legacy-71") && line("legacy")==="#71,#69,#70","Nexora line");
+        const other=line("1498903305");
+        find('[data-key="board-select"]').click();
+        card("legacy-70").click();card("legacy-71").click();
+        find('[data-key="board-actions"]').click();
+        find('.board-menu[open] [data-operation="first"]').click();
+        const undo=await until(()=>find('[data-key="board-undo"]'),"saved");
+        expect(line("legacy")==="#71,#70,#69" && line("1498903305")===other,"queue order");
+        expect(posted.length===1 && posted[0][0]==="/api/agent-reports/order" &&
+          posted[0][1].seen.join()==="71,69,70" && posted[0][1].order.join()==="71,70,69","one ordered block");
+        undo.click();
+        await until(()=>posted.length===2 && line("legacy")==="#71,#69,#70","restored");
+        expect(posted[1][1].seen.join()==="71,70,69" && posted[1][1].order.join()==="71,69,70" &&
+          line("1498903305")===other,"undo changed another queue");
+        """)
+
     def test_drag_order_and_confirm_have_a_project(self):
         prefix = ui.DRAG_FLOW.split("    expect(line()")[0].replace("card-1498903305-", "card-legacy-").replace("card(64)", "card(47)")
         flow = prefix + r"""

@@ -15,8 +15,8 @@ owner: AlexChu
 - **Branch Name**: `feature/noissue_microbig-delivery`
 - **File Naming Convention**: `microbig-delivery-noissue_<type>_<yymmdd>_v<major>.<month>.<day>.md`
 - **Created Date**: 2026-12-23 17:43
-- **Last Updated**: 2026-12-26 09:27 (giờ Việt Nam)
-- **Current Version**: v1.0.32
+- **Last Updated**: 2026-12-26 18:54 (giờ Việt Nam)
+- **Current Version**: v1.0.33
 - **Author**: Claude Code (executor, harness AlexChu)
 - **Status**: Owner AlexChu duyệt bộ P0, TG-35, khung câu và mặc định giữ đối soát lúc 18:11 ngày 23/12/2026 (giờ Việt Nam). Mã đã viết theo tài liệu, chờ kiểm độc lập P6.3; đã cài trên máy chủ ngày 24/12/2026, cổng ghi GitHub mở từ 24/12/2026 12:57, cổng merge đóng
 - **Mã nền**: `0a379aa3349ae90808e45d4f8d35c3171759a012`
@@ -864,6 +864,10 @@ OpenCode tự thử lại không giới hạn, nên runner dừng nó ở lần 
 
 **Bảng ticket.** Danh sách GĐ3 trả thêm `cancel_reason` và `open_pr`. Bảng ghép các nguồn Microbig theo số ticket, ưu tiên `cancelling` và `cancelled` ở **Đã hủy**. **Đã xác nhận** giữ `queued` và hàng GĐ3 chưa có `.started`. Một đích thả tương ứng đúng một lệnh. Cột xác nhận chạy `approve` hoặc bước duyệt đang chờ trong `approve_patch`, `create_pr`, `approve_head`, `merge`, `approve_send`. Các bước `refresh`, `answer`, `rework` thuộc **Đang phân tích và sửa**. Giữ đích cũ của **PR và triển khai** và **Xong**. Menu lấy cùng danh sách, bỏ lệnh trùng rồi thêm phần xếp hàng. Lấy lại chi tiết trước khi mở hộp xác nhận. Không tự đổi lệnh nếu báo cáo vừa đổi.
 
+**Nhóm thẻ.** `boardSelection` chứa khóa theo dự án và số ticket. `boardGroup` lấy giao các cặp thao tác và cột đích. Một thẻ bị khóa thì cả nhóm bị khóa ở bước đó. Nếu thẻ rời bảng hoặc mất hết khả năng thao tác, bỏ lựa chọn và báo cho Owner. Chỉ xếp nhóm khi mọi thẻ cùng một hàng chờ. `placeInLine` giữ thứ tự tương đối và vị trí của các ticket ngoài hàng, gửi một yêu cầu `order` kèm `seen`.
+
+Đọc lại đúng dự án và số của từng thẻ trước khi mở một hộp xác nhận. Kiểm tra cả nhóm trước lần ghi đầu tiên, chặn PR trùng khi duyệt head hoặc merge. Gửi lần lượt qua API từng ticket với CSRF, dữ liệu và phiên bản tương ứng. Hủy vẫn theo ticket. Chỉ gửi mật khẩu đã nhập cùng lệnh đầu, các lệnh sau dùng phiên xác nhận của máy chủ. Kiểm tra lại từng bước trước khi gửi. Nếu có lỗi, dừng tại thẻ đó, nêu những lệnh đã được chấp nhận và không tự gửi lại.
+
 Sáu cột dùng một hàng CSS Grid với `scroll-snap` ngang và vùng cuộn dọc từng cột. Khung hẹp cho mỗi cột 86% bề rộng. Dải trạng thái dùng `width: fit-content` và `max-width: 100%`, hỗ trợ phím mũi tên, Home, End và `aria-current`. Khi vẽ lại giữ vị trí của dải, bảng và từng danh sách. Hộp thoại menu nằm trên lớp trên cùng để thoát vùng cuộn. Chỉ hiện thanh đích thả nếu có đích khả dụng bị khuất, cuộn ngang khi kéo chuột sát mép.
 
 **Xác nhận dùng lại.** `_Sessions.confirm` giữ trong RAM, theo phiên và địa chỉ IP, giờ hết hạn = lúc nhập đúng + `CONFIRM_SECONDS` (1800). Dùng không làm kéo dài. Không có token mới ở trình duyệt: cookie phiên `HttpOnly`, Origin và `X-CSRF-Token` vẫn kiểm ở từng lệnh. Chỉ hai nơi dùng: `/decision` của một ticket và `/api/delivery/commands` có `ticket` là số hoặc là `emergency_stop`; ở đó được bỏ `confirm_password`. `set_policy`, `resume`, model, key, tài khoản, hãng AI, dự án gọi `reauthenticate`: thiếu mật khẩu là `400`, nhập đúng không mở thời gian này. Mất khi hết giờ, đăng xuất, hết phiên, khởi động lại Admin, hoặc yêu cầu tới từ IP khác. `GET /api/agent-reports` trả `confirm_seconds` (số giây còn lại) để trang biết khi nào hiện ô mật khẩu; máy chủ vẫn là nơi quyết định.
@@ -1100,6 +1104,7 @@ Các điểm dưới đây làm rõ hoặc khác bản thiết kế đã duyệt
 
 | Version | Date | Time (HH:mm) | Author | Description | Reviewed By | Status |
 |---|---|---|---|---|---|---|
+| v1.0.33 | 2026-12-26 | 18:54 | Codex / AlexChu | Ghi rõ cách lấy thao tác chung, xác nhận từng ticket trong nhóm và chèn nhiều thẻ vào hàng chờ bằng một lần lưu. | Chờ duyệt | Review |
 | v1.0.32 | 2026-12-26 | 09:27 | Codex / AlexChu | Mục 6.10 và 7 bổ sung quyền dừng theo ticket, kiểm đúng issue trước khi đóng, ưu tiên hủy khi có tranh chấp và bảng sáu cột lọc theo dự án. | Chờ coordinator | Review |
 | v1.0.31 | 2026-12-26 | 01:05 | Claude Code | Mục 6.10: chỉ chạy thử ô vừa đổi (`secretd._untried`, `in_use`, trường `only` của lần thử GĐ2, GĐ3). | @AlexChu (“lưu bên nào thì chỉ chạy test bên đó, không chạy cả 2”) | Review |
 | v1.0.30 | 2026-12-26 | 00:45 | Claude Code | Mục 6.10 và 7: bộ model chung của GĐ2 và GĐ3 cho mọi dự án, model dự phòng, công tắc giai đoạn theo dự án (`stage-settings.mjs`, `stage-switches.json`, `/api/agent-reports/stages`). | @AlexChu (“gom 2 phần đó thành 1 không phân chia dự án. chỉ là cờ bật tắt apply theo giai đoạn của dự án trong menu DỰ ÁN”) | Review |
