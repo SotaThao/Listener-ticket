@@ -1,6 +1,6 @@
 # Telegram triage — nguồn quy tắc nghiệp vụ duy nhất
 
-**Version**: v1.18.96 · **Updated**: 2026-12-26 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
+**Version**: v1.18.97 · **Updated**: 2026-12-26 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
 
 **Status**: Nguồn nghiệp vụ của code THINKING trong PR #43 theo yêu cầu user. Bản chuẩn hóa trước đó đối chiếu THINKPAD với baseline `9746ef2`; implementation mới thêm controller, journal SQLite và prompt gọn. Kết quả review/test/installed/deploy do controller báo bằng evidence riêng, không suy từ hash tài liệu. Không replay các tin cũ. Chỉ tạo ticket thật trong kiểm thử khi user đã yêu cầu rõ, như luồng đọc hai file và tạo ticket; không tự tạo việc giả.
 
@@ -455,6 +455,8 @@ Khi Owner chọn model của vendor nào, nội dung ticket, ảnh và mã ngu�
 Với model của GĐ2 và GĐ3, Owner nhập lại mật khẩu Admin khi **Chạy thử**, **Lưu thay đổi** hoặc **Quay về lần lưu trước**. Lưu xong, hệ thống tự chạy thử bằng cùng lần nhập đó; chạy thử không đạt thì báo lý do, lựa chọn đã lưu vẫn giữ. Kiểm tra dùng dữ liệu mẫu, có thể tốn hạn mức và giữ nguyên cấu hình. Phép kiểm tra chạy bằng chính vòng Agent của GĐ2 và GĐ3, không qua App Server, và không phải chờ lượt sửa đang chạy. Sau khi lưu, kiểm tra chỉ gồm ô vừa đổi, cả ô dự phòng; các ô trùng lựa chọn được kiểm tra một lần. Lưu hoặc khôi phục áp dụng cho đề xuất mới, không cần khởi động lại dịch vụ. Mỗi báo cáo Microbig giữ hai model chính từ lúc có đề xuất tới khi sửa xong; model dự phòng lấy theo lựa chọn hiện tại lúc cần tới. Báo cáo cũ giữ mặc định. **Báo cáo Agent** phân biệt lựa chọn dự kiến và model đã chạy. Nếu tài khoản không dùng được model đã lưu và không có dự phòng, lượt sửa dừng, nêu lý do và cho phép Owner yêu cầu phân tích lại.
 
 **Quyết định của Owner.** Trong **Báo cáo Agent**, Owner kiểm tra đề xuất và các tệp liên quan rồi xác nhận **Từ chối** hoặc **Duyệt và thực thi** bằng mật khẩu Admin. Nhập một lần dùng cho các bước của mọi ticket trong 30 phút, trong thời gian đó mỗi lần duyệt vẫn có hộp xác nhận; nút **Khóa duyệt** kết thúc sớm. Công tắc GĐ3, key, tài khoản, model và dự án luôn hỏi mật khẩu. Từ chối kết thúc lượt và giữ issue mở. Quyết định về đề xuất chỉ áp dụng một lần cho đúng phiên bản đã xem. Báo cáo cũ thiếu dấu đối chiếu nội dung hoặc ảnh cần **Phân tích lại** trước khi duyệt. Phân tích lại luôn tạo lượt cần duyệt mới.
+
+**Chọn nhiều thẻ.** Trên Bảng ticket, Owner dùng **Chọn nhiều**, chọn các thẻ rồi kéo một thẻ đã chọn hoặc mở **Thao tác**. Nhóm chỉ đi cùng nhau khi mọi thẻ có chung bước xử lý. Owner xem lại từng ticket trong một hộp xác nhận. Lệnh đã ghi nhận vẫn có hiệu lực nếu lệnh sau gặp lỗi. Bảng báo thẻ gặp lỗi và dừng gửi các lệnh còn lại. Xếp nhiều thẻ trong cùng hàng chờ giữ thứ tự của chúng và lưu cả nhóm một lần.
 
 **Bảng ticket Microbig.** Các cột lần lượt là **Cần bạn · Đã xác nhận · Đang phân tích và sửa · PR và triển khai · Xong · Đã hủy**. Thả thẻ vào **Đã xác nhận** để duyệt và làm tiếp đúng bước ghi trên đích thả. Đề xuất đã duyệt chờ sửa mã ở đây đến khi Agent bắt đầu. Trên điện thoại, vuốt ngang qua từng cột, cuộn dọc riêng và dùng **⋯ → Chuyển trạng thái** để làm cùng việc như kéo thẻ.
 
@@ -4919,8 +4921,8 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/admin.py": "2a61784b9dfb2e86a1a64d61835ee7c9413eba7972f68c1435aba20e55582ede",
     "listener/src/tg_triage/admin_journey.py": "d6b60bb241a86abe8b315caa0e8a99bb0df04f1b62556a06c50977f71344784c",
     "listener/src/tg_triage/admin_sources.py": "fb0bbad9e8c8f6f6c6bf8db912b70fe7baffbc7b2f74e86af49cdccd15a6b9c7",
-    "listener/src/tg_triage/admin_static/app.css": "755c79241bc707988da5f51f3749876deeca118d942a16870797d1b3a8ed0988",
-    "listener/src/tg_triage/admin_static/app.js": "e460f51e7fd8aff9a5b8ba67001dcc014b0387143b814965209b03aacc4cdebb",
+    "listener/src/tg_triage/admin_static/app.css": "c8e36a8a535985460ff8b6690f4fcda08d2f8c6950d026b526b74673750a00bb",
+    "listener/src/tg_triage/admin_static/app.js": "3012be85d40dfe2238d506a2afb84f5cc07c65a382be942f0df63bf59ae07d88",
     "listener/src/tg_triage/admin_static/index.html": "da2b69c525f7da953bbdfd777cf3881cc4eeed6c22a0f85dbec78c158e690943",
     "listener/src/tg_triage/analysis_choices.py": "596f09a18aef815a1ec8e8a8af79535d55a32ddbe9bd6bffea3b0cbde0aadda1",
     "listener/src/tg_triage/analysis_task.py": "f91cf1e28732c6a585eca133000065bb9c21fecb50354046ea02c791ed3def3c",
@@ -5089,7 +5091,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/tests/fixtures/github_projects_schema.json": "cffb8201874afbe5107f3e7b65f39ff486727ffd44eca9e786162c43cd698497",
     "listener/tests/test_admin_decide.py": "f5b8d32e046242551251260545e76d8b87d2049521d3c5a76ef9a5d8802584c5",
     "listener/tests/test_admin_service.py": "1cf25af251245cb8b2ffafd706efff0ba87e871f1b9169861f6cff3ff576d634",
-    "listener/tests/test_admin_static.py": "e4dc136b5dd9486ac322bd588ba400a26389740471aa518615319e54ce9782ee",
+    "listener/tests/test_admin_static.py": "0e6fa20489c60808b64bb1db7d3178034a63670f66a90ad9e069df8ef4aac7ad",
     "listener/tests/test_assistant_contract.py": "370d8adda39967bef2a23d7dc05d81c015e9fb9c6e890dce705e3710a8b64e10",
     "listener/tests/test_assistant_decide_turn.py": "f248acd02f66817f6f3dc48ba4ff4cf435444b6e8f6a8f1b85dd6bb5ad34da96",
     "listener/tests/test_assistant_pack_format.py": "cbd5169b2b3a0ff201d1f60f8bd9e042e7ad5502fcd3e54d0fd41e903dd2769c",
@@ -5179,7 +5181,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/rules/readiness.md": "ed17d39ed8b7d21f3fd0a652dbd74d82a3d38757503f1501be75b60b6ef06e8c",
     "listener/rules/examples.md": "29a7645b677ad3ca80e55f9df9ea1013cf6ecf94da1be5a00edff2706d1ecaee"
   },
-  "runtime_fingerprint": "2e3feba176a69b01f5f9e0ce0c223b5661c168365e200719e296b0098252a3c9"
+  "runtime_fingerprint": "49947fc4220e53e9f3559c527b0a9183c8c735b8f515bd77236459e100239975"
 }
 ```
 
@@ -5222,6 +5224,7 @@ flowchart TD
 
 | Version | Ngày giờ (Asia/Saigon) | Tác giả | Thay đổi |
 |---|---|---|---|
+| v1.18.97 | 2026-12-26 18:54 | Codex / AlexChu | Owner yêu cầu chọn nhiều thẻ để kéo thả. Thêm menu thao tác nhóm, xác nhận chung với kết quả từng ticket và xếp nhiều thẻ trong một hàng chờ. Giữ quyền theo dự án và từng bước duyệt. Ở Nhật ký lượt, phản hồi về muộn khi đang tạm dừng sẽ chờ đến lúc tiếp tục cập nhật. |
 | v1.18.96 | 2026-12-26 09:27 | Codex / AlexChu | Admin có thêm Đã xác nhận và Đã hủy, dải trạng thái gọn, cuộn bảng theo cột và menu chuyển trạng thái. Có thể xem chung hoặc chuyển theo từng dự án. Thẻ của dự án gốc chỉ mở tiến trình GĐ2. Hủy dừng Agent và đóng issue Microbig sau khi kiểm đúng nguồn. Giữ lịch sử và PR đang mở. Quy tắc xử lý tin GĐ1 không đổi. Owner yêu cầu ngày 26/12/2026. |
 | v1.18.95 | 2026-12-26 08:20 | Claude Code / AlexChu | Admin: nút đổi giao diện sáng, tối thành icon ở góc phải đầu trang; cuối thanh bên còn một hàng gồm trạng thái bot và nút icon Đăng xuất. Quy tắc xử lý tin không đổi. Owner yêu cầu ngày 26/12/2026. |
 | v1.18.94 | 2026-12-26 01:05 | Claude Code / AlexChu | Admin: chạy thử và lưu model chỉ thử ô vừa đổi; không đổi ô nào mà bấm Chạy thử thì thử tất cả. Quy tắc xử lý tin không đổi. Owner yêu cầu ngày 26/12/2026. |

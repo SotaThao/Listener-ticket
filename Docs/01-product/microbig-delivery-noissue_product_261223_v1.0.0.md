@@ -15,8 +15,8 @@ owner: AlexChu
 - **Branch Name**: `feature/noissue_microbig-delivery`
 - **File Naming Convention**: `microbig-delivery-noissue_<type>_<yymmdd>_v<major>.<month>.<day>.md`
 - **Created Date**: 2026-12-23 15:45
-- **Last Updated**: 2026-12-26 09:27 (giờ Việt Nam)
-- **Current Version**: v1.0.12
+- **Last Updated**: 2026-12-26 18:54 (giờ Việt Nam)
+- **Current Version**: v1.0.13
 - **Author**: Claude Code (executor, harness AlexChu)
 - **Status**: Đã duyệt. Owner AlexChu duyệt bộ P0, TG-35, khung câu và mặc định giữ đối soát lúc 18:11 ngày 23/12/2026 (giờ Việt Nam); mã đã viết trong nhánh, chưa phát hành, GĐ3 chưa bật
 - **Approved By**: @AlexChu (2026-12-23 16:36) cho wireframe Stage 1, Q1–Q6 và bấm cả hàng; (17:28) cho giao diện màu Stage 2 và hình mẫu ô chọn toàn Admin
@@ -275,9 +275,12 @@ flowchart TD
 | Tab / Shift+Tab | Đi theo thứ tự: chế độ xem, khu vực, Dừng khẩn cấp, danh sách, chi tiết. Viền tiêu điểm luôn thấy được. |
 | Mũi tên trái, phải; Home; End trên hàng khu vực | Chuyển khu và giữ tiêu điểm trên tab (desktop, tablet) |
 | Enter / Space trên một ticket | Mở chi tiết. Điện thoại đưa tiêu điểm vào tiêu đề ticket |
-| Bấm, chạm, Enter hoặc Space trên một thẻ ở Bảng ticket | Nút mở ticket chiếm thân thẻ, tách khỏi nút "⋯". Tên nút nêu mục đích và số ticket nếu có. Mở đúng khu và đúng ticket, mỗi lần kích hoạt đúng một lần. Hàng không kích hoạt duyệt, PR, merge, gửi hay công tắc |
+| Bấm, chạm, Enter hoặc Space trên một thẻ ngoài chế độ chọn nhiều | Nút mở ticket chiếm thân thẻ, tách khỏi nút "⋯". Tên nút nêu mục đích và số ticket nếu có. Mở đúng khu và đúng ticket, mỗi lần kích hoạt đúng một lần. Hàng không kích hoạt duyệt, PR, merge, gửi hay công tắc |
 | Nút "‹ Bảng ticket" (ticket mở từ bảng) hoặc nút Back của trình duyệt | Về bảng, tiêu điểm ở đúng thẻ vừa mở |
 | Kéo thẻ sang cột khác (chuột: kéo ngay; cảm ứng: giữ 0,3 giây rồi kéo) | Từng cột nói trước thả vào đó là làm gì; bước chưa làm được thì nói lý do; cột không có bước nào thì mờ đi. Thả chỉ **mở hộp xác nhận** của bước đó, có đề xuất hoặc thông tin PR để đọc và ô mật khẩu khi cần nhập. Thẻ đứng ở cột mới với nhãn "Chờ bạn xác nhận"; Hủy thì về chỗ cũ. Khi có đích khuất, thanh ở đáy chỉ hiện các đích thả được. Kéo chuột sát mép để cuộn ngang |
+| **Chọn nhiều** hoặc Ctrl/Cmd + bấm thẻ | Bấm từng thẻ để chọn hoặc bỏ chọn. Kéo một thẻ đã chọn để di chuyển cả nhóm hoặc dùng **Thao tác** kèm số lượng. Thẻ chỉ xem không chọn được. Đổi dự án hoặc ra khỏi bảng sẽ bỏ lựa chọn |
+| Chuyển trạng thái cho nhóm | Mỗi thẻ phải có cùng thao tác tới cùng cột. Nếu có nhiều thao tác chung, chọn rõ một thao tác. Đọc từng đề xuất, PR hoặc lời nhắn trong một hộp xác nhận. Đóng hộp trước khi xác nhận sẽ trả tất cả thẻ về chỗ cũ. Sau khi xác nhận, hệ thống ghi từng lệnh theo danh sách. Nếu một lệnh bị từ chối hoặc chưa rõ kết quả, bảng nêu thẻ bị dừng và những thẻ đã ghi nhận. Các thẻ sau chưa được gửi |
+| Xếp một nhóm trong cùng hàng chờ | Giữ thứ tự các thẻ trong hàng trước khi kéo, kể cả khi chọn cách quãng hoặc chọn từ dưới lên. Thả tại vạch chỉ vị trí hoặc dùng menu. Lưu thứ tự một lần cho cả nhóm |
 | Kéo thẻ lên hoặc xuống trong hàng chờ | Đổi thứ tự Agent nhận việc, lưu ngay, có nút Hoàn tác. Không cần mật khẩu vì không duyệt, không khởi chạy và không gửi gì. Việc đang chạy không bị ngắt. Ticket mới vào cuối hàng |
 | Esc, thả ra ngoài, hoặc chạm rồi trượt ngay | Giữ rồi nhả tại chỗ không chuyển bước. Vuốt ngang để đổi cột, vuốt dọc để xem các thẻ của cột |
 | Nút "⋯" trên thẻ | **Chuyển trạng thái** liệt kê tên cột và việc sẽ làm, mỗi việc một lần. Lệnh bị khóa kèm lý do. Tiếp theo là **Thứ tự trong hàng chờ** nếu xếp được. Trên điện thoại, menu mở sát đáy, vùng chạm tối thiểu 44px. Esc hoặc chạm ra ngoài đóng và trả tiêu điểm về "⋯" |
@@ -395,7 +398,7 @@ Số đo sản phẩm là **K1–K9** trong [Master](../00-master/microbig-deliv
 | UX13 | Khung chứa các cột của bảng ticket, đo khoảng cách từ nội dung tới mép trái, mép phải vùng hiển thị (`clientWidth`) ở 390, 768, 1024, 1440, 1920px | 16px (điện thoại 12px), sai số ≤0,5px |
 | UX14 | Số cột của Bảng ticket | 6 cột cùng hàng, cách nhau 12px. Ở 320 và 390px, vuốt một lần tới được cột kế và trang không tràn ngang |
 | UX15 | Bề rộng khung Cấu hình & lịch sử | không đổi: tối đa 1120px, canh giữa |
-| UX16 | Thẻ ticket và hàng cảnh báo ở Bảng ticket | Thân thẻ mở đúng ticket. Nút "⋯" là điểm Tab riêng. Mọi bước kéo được đều chọn được ở đây (WCAG 2.5.7, G219) |
+| UX16 | Thẻ ticket và hàng cảnh báo ở Bảng ticket | Thân thẻ mở đúng ticket hoặc bật và tắt lựa chọn khi đang chọn nhiều. Mọi bước kéo đều có trong menu **⋯** của từng thẻ hoặc menu **Thao tác** của nhóm, với điểm Tab riêng (WCAG 2.5.7, G219) |
 | UX17 | Một lần bấm, chạm, Enter hoặc Space trên hàng; nhấn đúp | đúng 1 lần điều hướng tới đúng ticket, đúng khu; 0 thao tác ghi, 0 hộp xác nhận |
 | UX18 | Hàng khi trỏ, nhấn, focus bàn phím | nhìn khác trạng thái thường |
 | UX19 | Ô chọn | một kiểu chung, một mũi tên trong khung, chữ không chồng mũi tên, cao từ 44px, chữ từ 16px |
@@ -532,6 +535,7 @@ Câu mẫu ở Q5 vẫn chỉ minh họa; mẫu chính thức phải ghi vào Bu
 
 | Version | Date | Time (HH:mm) | Author | Description | Reviewed By | Status |
 |---|---|---|---|---|---|---|
+| v1.0.13 | 2026-12-26 | 18:54 | Codex / AlexChu | Thêm chọn nhiều thẻ, kéo nhóm, xác nhận chung và cách đọc kết quả khi một ticket bị từ chối. | Chờ duyệt | Review |
 | v1.0.12 | 2026-12-26 | 09:27 | Codex / AlexChu | Mục 5.2, 5.4, 7 và 9 mô tả lọc theo dự án, dải trạng thái gọn, sáu cột, duyệt bước đang chờ, hủy ticket và chuyển trạng thái trên điện thoại. Cập nhật UX13, UX14 và UX16. | Chờ coordinator | Review |
 | v1.0.11 | 2026-12-25 | 22:30 | Claude Code | Mục 7.2: nhập mật khẩu một lần, dùng cho các bước của mọi ticket trong 30 phút; nút Khóa duyệt; công tắc vẫn hỏi mỗi lần. Q3 đổi theo. | @AlexChu (“cần phải có token time để quản lý phiên tránh nhập lại liên tục”) | Review |
 | v1.0.10 | 2026-12-25 | 21:00 | Claude Code | Tổng quan thành Bảng ticket bốn cột (mục 5.2, 9.1), địa chỉ riêng cho từng ticket, số việc chờ bạn trên menu; kéo thả để chuyển bước và xếp hàng chờ. | @AlexChu (“cải thiện các màn hình khác ưu tiên UX dễ sử dụng”, “triển khai kéo thả”) | Review |

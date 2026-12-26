@@ -5845,6 +5845,13 @@ body.is-login::before {
 .delivery-view { container: board / inline-size; }
 .board-wrap { min-width: 0; margin-block-end: var(--sp-4); }
 .board-limits { flex-basis: 100%; }
+.board-tools { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2) var(--sp-3); margin-block: var(--sp-2); }
+.board-tools .agent-note { flex: 1 1 10rem; min-width: 0; overflow-wrap: anywhere; }
+.board-tools .board-touch-hint { flex-basis: 4rem; }
+.board-tools .action-btn, .delivery-confirm .action-btn { max-width: 100%; white-space: normal; }
+.board-tools .profiles-actions { min-width: 0; max-width: 100%; }
+.board-review { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-2); border-block-start: 1px solid var(--border); padding-block-start: var(--sp-3); }
+.board-review .board-plan { margin: 0; }
 .board-warnings { margin-block: var(--sp-2); flex-wrap: wrap; max-height: 25vh; overflow-y: auto; }
 .board-warnings .delivery-link { padding-block: var(--sp-2); }
 .board-status {
@@ -5918,6 +5925,20 @@ body.is-login::before {
   cursor: pointer;
 }
 #agent-dashboard .board-card:hover, #agent-dashboard .board-card:focus-visible { background: var(--hover); border-color: var(--accent); }
+#agent-dashboard .board-card[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.board-card[aria-pressed] .agent-line b { display: inline-flex; align-items: center; gap: var(--sp-2); }
+.board-card[aria-pressed] .agent-line b::before {
+  content: "";
+  display: grid;
+  place-items: center;
+  width: 1.2rem;
+  height: 1.2rem;
+  line-height: 1;
+  border: 1px solid var(--fg-muted);
+  border-radius: var(--r-sm);
+}
+.board-card[aria-pressed="true"] .agent-line b::before { content: "✓"; color: var(--bg); background: var(--accent); border-color: var(--accent); }
+#agent-dashboard .board-card:disabled { color: var(--fg-muted); cursor: not-allowed; }
 .board-card > strong { font-weight: 600; line-height: 1.4; }
 .board-card .delivery-tag { font-size: var(--t-xs); }
 .board-hint { color: var(--link); font-weight: 600; }
@@ -5946,7 +5967,7 @@ body.is-login::before {
 @container board (max-width: 36rem) {
   .board { grid-auto-columns: 86%; height: clamp(38dvh, 100dvh - 22rem, 70dvh); }
   .board-status .chip { max-width: 100%; white-space: normal; }
-  #agent-dashboard :is(.board-status .chip, .board-menu .switcher-opt) { min-height: 44px; }
+  #agent-dashboard :is(.board-status .chip, .board-menu .switcher-opt, .board-tools .action-btn) { min-height: 44px; }
   .row-more .board-menu {
     inset: auto 0 0;
     width: 100%;
@@ -5969,6 +5990,18 @@ body.is-login::before {
 .board-column[data-dim] { opacity: .45; }
 .board-item[data-lifted] > * { visibility: hidden; }
 .board-item[data-lifted] { border: 2px dashed var(--accent); border-radius: var(--r-md); background: var(--accent-soft); }
+.board-item[data-insert]::before { content: ""; position: absolute; inset-inline: 0; top: -5px; border-top: 3px solid var(--accent); }
+.board-item[data-insert="after"]::before { top: auto; bottom: -5px; }
+.board-drag-count {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-end: 0;
+  padding: var(--sp-1) var(--sp-3);
+  background: var(--accent);
+  color: var(--bg);
+  border-radius: var(--r-xl);
+  box-shadow: var(--shadow-tile);
+}
 .board-drop {
   display: grid;
   align-content: start;
@@ -5994,6 +6027,7 @@ body.is-login::before {
 #agent-dashboard .board-ghost > .board-card { background: var(--glass-menu); border-color: var(--accent); box-shadow: var(--shadow-overlay); cursor: grabbing; }
 .board-ghost[data-over="no"] { opacity: .7; }
 .board-ghost[data-docked] { opacity: 0; }
+.board-ghost[data-inserting] > .board-card { visibility: hidden; }
 .board-dock > .board-drop[data-over]:not([data-state="no"]) { background: var(--accent); }
 .board-dock > .board-drop[data-over]:not([data-state="no"]) :is(strong, span) { color: var(--bg); }
 .board-dock {
@@ -6018,7 +6052,9 @@ body.is-login::before {
 }
 @media (forced-colors: active) {
   .board-menu, .board-card, .board-drop { border: 1px solid ButtonBorder; }
-  .board-status .chip[aria-current="true"], .board-drop[data-over] { outline: 2px solid Highlight; outline-offset: -3px; }
+  .board-status .chip[aria-current="true"], .board-drop[data-over], .board-card[aria-pressed="true"] { outline: 2px solid Highlight; outline-offset: -3px; }
+  .board-item[data-insert]::before { border-color: Highlight; }
+  .board-drag-count { border: 1px solid ButtonBorder; }
 }
 @media (prefers-reduced-motion: no-preference) {
   .board-ghost > .board-card { animation: board-lift 140ms ease-out both; }
