@@ -493,6 +493,40 @@ class Issue(Case):
                     self.assertIn("rồi báo lại.", field)
         self.assertEqual("Đồng ý không? Có/không? C# và #42", github_cli.clean("Đồng ý không? Có/không? C# và #42"))
 
+    def test_a_quote_or_a_bare_query_does_not_end_what_is_removed(self):
+        for link in ("https://example.org/p?name=O'Neil&client=PrivateA", 'example.org/p?q="a"&client=PrivateA', "https://example.org/p?q=<b>&client=PrivateA",
+                     "https://example.org/p?q=`x`&client=PrivateA", "?client=PrivateA&order=PrivateB", "#token=PrivateA"):
+            with self.subTest(link=link):
+                self.assertNotIn("Private", github_cli.clean(f"Xem {link} rồi báo lại."))
+                self.assertIn("rồi báo lại.", github_cli.clean(f"Xem {link} rồi báo lại."))
+        self.assertEqual("'https://example.org/p', nhé", github_cli.clean("'https://example.org/p?a=1', nhé"))
+
+    def test_a_page_that_is_too_large_is_read_in_smaller_parts(self):
+        self.github.fail("POST", "/issues", applied=True)
+        self.assertEqual("error", self.put("Ảnh bị méo")["status"])
+        for number in range(2, 121):
+            self.github.add_issue(number, "Khác", "Không có dấu")
+        get, sizes = self.github.get, []
+
+        def limited(path):
+            if path.startswith("/issues?"):
+                sizes.append(size := int(path.split("per_page=")[1].split("&")[0]))
+                if size > 10:
+                    raise GitHubError(0)
+            return get(path)
+        self.github.get = limited
+        self.assertEqual({"status": "done", "number": 1}, self.put("Ảnh bị méo"))
+        self.assertEqual({100, 10}, set(sizes))
+        self.assertEqual(1, len(self.github.writes("/issues")))
+
+    def test_an_answer_that_is_no_list_is_not_the_last_page(self):
+        get = self.github.get
+        for wrong in ({}, "", None):
+            with self.subTest(wrong=wrong):
+                self.github.get = lambda path: wrong if path.startswith("/issues?") else get(path)
+                self.assertEqual("error", self.put("Ảnh bị méo")["status"])
+                self.assertEqual([], self.github.writes("/issues"))
+
     def test_found_however_many_issues_came_after_it(self):
         for later in (99, 100, 250):  # the last of the first page, the first of the second, and further down
             with self.subTest(later=later):

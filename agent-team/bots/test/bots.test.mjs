@@ -11,7 +11,7 @@ import { assign } from '../coordinator.mjs'
 import { openTeam } from '../../core/team.mjs'
 import { readProject } from '../../core/projects.mjs'
 import { fix, propose } from '../dev.mjs'
-import { accept, inCopy, live, reproduce } from '../qa.mjs'
+import { accept, inCopy, live, reproduce, verifyAcceptance } from '../qa.mjs'
 import { deliver, watch } from '../release.mjs'
 import { CHECKS } from '../../../listener/gd2-native/microbig-gd3.mjs'
 import { PROJECT_ID, REPO } from '../../../listener/gd2-native/microbig-workspace.mjs'
@@ -447,6 +447,76 @@ test('a new approval starts again on the newest main, the old steps can still be
   assert.ok(s.calls.at(-1).prompt.includes('KHÔNG phải code của các bước này'))
 })
 
+test('a start written down by an older program does not bring back the steps of an earlier approval', async t => {
+  const s = await setup(t), id = s.toFix(), { ctx, team } = s
+  await fix(ctx, s.dev())
+  team.event('qa', id, 'hoi-owner', { cau_hoi: 'Đổi phạm vi?' }, team.claim('qa', 'qa').key)
+  team.event('owner', id, 'tra-loi', { den: 'dang-de-xuat' })
+  team.event('dev', id, 'de-xuat', { main: s.main, nguyen_nhan: 'x', cach_sua: 'x', tep: ['src/b.tsx'], ke_hoach: PLAN }, team.claim('dev', 'dev').key)
+  team.event('owner', id, 'duyet')
+  const duyet = team.history(id).at(-1).id
+  s.assign(id)
+  const claim = s.dev()
+  team.event('dev', id, 'bat-dau', { duyet, main: s.main }, claim.key) // without `buoc`
+  let source
+  ctx.deps.agent = async ({ ticketDir: dir }) => {
+    source = readFileSync(join(dir, 'repo/src/a.tsx'), 'utf8').split('\n')[0]
+    place(dir, { 'repo/src/b.tsx': 'const c = 9;\n', 'evidence/before.png': png(3), 'evidence/after.png': png(4), 'RESULT.json': json(DONE) })
+  }
+  assert.equal((await fix(ctx, claim)).trang_thai, 'dang-kiem')
+  assert.equal(source, 'const a = 1;')
+})
+
+for (const stop of ['ticket', 'everything', 'nothing']) test('pictures of DEV go to GitHub only while it may work: stopped ' + stop, async t => {
+  const uploads = [], s = await setup(t), id = s.toFix(), { ctx, team } = s, { run } = ctx.deps
+  ctx.deps.upload = async ({ pngs }) => { uploads.push(pngs); return [] }
+  ctx.deps.run = async (...args) => {
+    if (stop === 'ticket' && team.get(id).trang_thai === 'dang-lam') team.event('owner', id, 'dung', { ly_do: 'Dừng' })
+    if (stop === 'everything') team.setStopped('owner', 'tat-ca', true)
+    return run(...args)
+  }
+  if (stop === 'ticket') await assert.rejects(fix(ctx, s.dev()), code('stale'))
+  else assert.equal((await fix(ctx, s.dev())).trang_thai, 'dang-kiem')
+  assert.equal(uploads.length, stop === 'nothing' ? 1 : 0)
+})
+
+test('DEV cannot hand over a picture nobody can open', async t => {
+  const s = await setup(t, { fix: ({ ticketDir: d }) => place(d, { 'evidence/before.png': png(1), 'evidence/after.png': Buffer.concat([png().subarray(0, 33), Buffer.alloc(4000)]),
+    'repo/src/a.tsx': 'const a = 10;\nconst b = 2;\n', 'RESULT.json': json(DONE) }) })
+  const id = s.toFix()
+  await fix(s.ctx, s.dev())
+  assert.deepEqual([s.team.get(id).trang_thai, s.team.get(id).ban_sua], ['cho-owner', null])
+  assert.match(s.team.history(id).at(-1).du_lieu.cau_hoi, /after\.png không đọc được/)
+})
+
+test('a repair keeps the page of the fix when it names none that can be opened', async t => {
+  const s = await setup(t, { repair: ({ ticketDir: d }) => place(d, { 'repo/src/a.tsx': 'const a = 11;\nconst b = 2;\n', 'RESULT.json': json({ ...DONE, page: 'Trang ảnh' }) }) })
+  s.toFix()
+  const { page } = loadFix(s.ctx, await fix(s.ctx, s.dev())).result
+  s.team.event('qa', 1, 'khong-dat', { ly_do: 'Méo', cach_thu: ['Mở'], criteria: [{ id: 'TC-1', ok: false, seen: 'Méo' }] }, s.team.claim('qa', 'qa').key)
+  const after = loadFix(s.ctx, await fix(s.ctx, s.dev()))
+  assert.match(page, /^\//)
+  assert.equal(after.result.page, page)
+  assert.match(after.files['src/a.tsx'], /11/)
+})
+
+test('a QA that lost its turn cannot replace the picture of the accepted verdict', async t => {
+  const s = await setup(t), id = s.toFix(), { ctx, team } = s
+  await fix(ctx, s.dev())
+  const { agent } = ctx.deps, { holds } = team, old = team.claim('qa', 'qa')
+  team.holds = claim => claim === old || holds(claim) // it ends before the next look at whether it still has its turn
+  let shade = 3
+  ctx.deps.agent = async options => {
+    await agent(options)
+    const mine = shade++
+    place(options.ticketDir, { 'evidence/check.png': png(mine) })
+    if (mine === 3) await accept(ctx, team.claim('qa', 'qa')) // started again under the same name, and finished first
+  }
+  await assert.rejects(accept(ctx, old))
+  assert.equal(team.get(id).trang_thai, 'dang-giao')
+  assert.equal(verifyAcceptance(ctx, team.get(id)), true)
+})
+
 test('a new approval on the same main cannot restore old steps or pictures, even after a restart', async t => {
   const s = await setup(t), id = s.toFix(), { ctx, team } = s
   const first = loadFix(ctx, await fix(ctx, s.dev()))
@@ -536,8 +606,9 @@ test('a failed QA observation needs steps before any repair, including a contrad
 test('QA binds the exact check image to the accepted fix and detects replacement or loss', async t => {
   const s = await setup(t), id = await s.toDeliver(), { team, ctx } = s
   const ticket = team.get(id), data = team.history(id).at(-1).du_lieu
-  const name = loadFix(ctx, ticket).id + '-check.png', file = join(ctx.cfg.jobs, name)
-  assert.deepEqual([data.ban_sua, data.anh, data.sha256], [ticket.ban_sua, name, createHash('sha256').update(png(3)).digest('hex')])
+  const digest = createHash('sha256').update(png(3)).digest('hex')
+  const name = `${loadFix(ctx, ticket).id}-check-${digest.slice(0, 16)}.png`, file = join(ctx.cfg.jobs, name)
+  assert.deepEqual([data.ban_sua, data.anh, data.sha256], [ticket.ban_sua, name, digest])
   const { verifyAcceptance } = await import('../qa.mjs')
   assert.equal(verifyAcceptance(ctx, ticket), true)
   assert.equal(verifyAcceptance(ctx, { ...ticket, ban_sua: ticket.ban_sua + '0' }), false)

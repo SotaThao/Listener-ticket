@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path'
 import { validateResult } from '../core/contracts.mjs'
 import { Refused as InvalidAnswer } from '../step-journal/note.mjs'
 import { answerOf, brief, FOREVER, reportOf } from './context.mjs'
+import { readablePng } from './png.mjs'
 import { commitBaseline, createProgressTracker, exportTree, holdsSecret, pngSize, readResult, Refused, splitModel, treeOf, writeFiles } from './tg-triage.mjs'
 
 const JOB = /^\d{1,10}-(?:fix|repair|live)-[0-9a-f]{16}$/
@@ -124,9 +125,9 @@ async function runChecks(ctx, work, repo, progress, signal) {
 
 /**
  * `job`: { id, number, kind, title, main, scope, plan, model, effort, files?, ci?, source?, page?, ... }. `agent` takes what
- * runAgent takes. `check: false` leaves the commands of the project out. Never throws for work that went wrong: `state` says it.
+ * runAgent takes. `check: false` leaves the commands of the project out. `mayUpload` is asked right before pictures go to GitHub. Never throws for work that went wrong: `state` says it.
  */
-export async function runJob(ctx, job, { bot, agent = ctx.deps.agent, check = true, signal = new AbortController().signal }) {
+export async function runJob(ctx, job, { bot, agent = ctx.deps.agent, check = true, mayUpload = () => true, signal = new AbortController().signal }) {
   const { cfg, project } = ctx, work = join(cfg.data, 'work', job.id), out = { id: job.id, state: 'failed', code: '', reason: '' }
   const task = { repo: project.repo, issueNumber: job.number, intent: job.kind, revision: 1 }, guard = () => { if (signal.aborted) throw new Refused('cancelled') }
   rmSync(work, { recursive: true, force: true })
@@ -169,6 +170,8 @@ export async function runJob(ctx, job, { bot, agent = ctx.deps.agent, check = tr
       if (Object.values(files).some(holdsSecret)) throw new Refused('secret')
       const names = job.kind === 'fix' ? ['before.png', 'after.png'] : ['after.png'].filter(name => existsSync(join(pictures, name)))
       const sizes = names.map(name => pngSize(join(pictures, name)))
+      const broken = names.find((name, i) => !readablePng(sizes[i].data))
+      if (broken) throw new Refused('evidence', broken + ' không đọc được')
       if (job.kind === 'fix') {
         if (sizes[0].width !== sizes[1].width) throw new Refused('evidence', 'hai ảnh khác kích thước khung')
         if (sizes[0].data.equals(sizes[1].data)) throw new Refused('evidence', 'ảnh trước và sau giống hệt nhau')
@@ -178,7 +181,7 @@ export async function runJob(ctx, job, { bot, agent = ctx.deps.agent, check = tr
       if (JSON.stringify(changedFiles(source.repo, source.tree, job.scope, project.tep)) !== JSON.stringify(files)) throw new Refused('changed_by_checks')
       keep(names)
       let uploaded = []
-      if (bot === 'dev' && names.length) {
+      if (bot === 'dev' && names.length && mayUpload()) {
         progress.setStage('check', 'upload_evidence', 'Tải ảnh trước và sau lên GitHub')
         try { uploaded = await ctx.deps.upload({ ticketDir: work, task, pngs: names }) } catch (error) { console.error(`[${bot}] ${project.ma}#${job.number}: chưa tải được ảnh: ${error.message}`) }
       }

@@ -330,16 +330,16 @@ def merge(github, ask):
 # The way people write it in a chat, on top of what code_redact knows.
 SPOKEN = re.compile(r"(?i)(?<!\w)((?:mật\s*khẩu|mat\s*khau|mk|pass(?:word|wd|code)?|pwd|pin|otp|token|secret|api[ _-]?key|khóa)"
                     r"\s*(?:(?:mới|của\s+\w+)\s*)?(?::|=|\blà\b|\bis\b)\s*)(\S+[^\n,;]*)")  # it may have spaces in it
-LINK = re.compile(r"""[^\s<>"'\x60]+""")
+LINK = re.compile(r"\S+")  # up to the next space: a quote or a bracket inside a value must not end it
 
 
 def without_parameters(match):
     # Bare hosts and relative paths are common in chat. A sentence ending in "?" is not a URL.
     value = match[0]
     base, marker, rest = re.split(r"([?#])", value, maxsplit=1) if "?" in value or "#" in value else (value, "", "")
-    if not rest or not ("/" in base or "." in base or marker == "?" and "=" in rest and base):
+    if not rest or not ("/" in base or "." in base or re.match(r"[^\s=&?#]+=", rest)):
         return value
-    return base + rest[len(rest.rstrip(".,;:!)]}")):]
+    return base + rest[len(rest.rstrip(".,;:!)]}>\"'`")):]
 
 
 def clean(text):
@@ -355,11 +355,25 @@ def public_text(text, limit=4000):
     return "\n".join(lines)[:limit]
 
 
+def issues_page(github, page, size=100):
+    """One page of issues, whoever wrote them. When it is too large to be read, the same range in smaller pages."""
+    try:
+        items = github.get(f"/issues?state=all&sort=created&direction=desc&per_page={size}&page={page}")
+    except GitHubError as error:
+        if error.status or size == 1:
+            raise
+        size //= 10
+        return [item for part in range(10) for item in issues_page(github, (page - 1) * 10 + part + 1, size)]
+    if not isinstance(items, list):  # not an empty page: nobody knows what is on it
+        raise GitHubError(0)
+    return items
+
+
 def issue(github, ask):
     """The issue for a group of messages. Its mark says which one, so asking again finds it instead of making another."""
     found = marked("tin", ask["source"])
     for page in itertools.count(1):  # to the very end: a page that cannot be read raises, and nothing is made
-        items = github.get(f"/issues?state=all&sort=created&direction=desc&per_page=100&page={page}")
+        items = issues_page(github, page)
         for item in items:
             if found in (item.get("body") or "") and "pull_request" not in item:
                 return {"status": "done", "number": item["number"]}

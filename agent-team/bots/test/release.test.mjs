@@ -235,6 +235,73 @@ test('one merge at a time, also when another one is still being deployed', async
   assert.equal(s.ops().filter(op => op === 'merge').length, 1)
 })
 
+for (const [why, first, then, blocks] of [
+  ['stopped by the Owner while it is being deployed', merged, merged, true],
+  ['whose deployment failed', { ...merged, deployed: 'unverified', proofs: { version: 'fail' } }, { ...merged, deployed: 'unverified', proofs: { version: 'fail' } }, true],
+  ['whose merge nobody can confirm', { status: 'error', code: 'github_422' }, { status: 'error', code: 'github_422' }, true],
+  ['that was closed', { status: 'closed', head: 'h1' }, { status: 'closed', head: 'h1' }, false],
+  ['that is live by now', merged, { ...merged, deployed: 'verified' }, false],
+]) test('the next merge ' + (blocks ? 'waits for' : 'does not wait for') + ' a pull request ' + why, async t => {
+  let answer = first
+  const merges = [], looks = [], s = await setup(t, {}, { github: async ({ op, pr }) => {
+    if (op === 'merge') merges.push(pr)
+    if (pr === 111) { looks.push(op); return answer }
+    return op === 'look' ? { ...ready, reasons: waiting ? ['ci_running'] : [] } : merged
+  } })
+  let waiting = true
+  const id = queued(s, 11, { pr: 111 }), next = queued(s, 12, { pr: 112 })
+  for (let i = 0; i < 3; i++) await watch(s.ctx)
+  if (first === merged) s.team.event('owner', id, 'dung', { ly_do: 'Dừng' })
+  assert.notEqual(s.team.get(id).trang_thai, 'cho-merge')
+  waiting = false
+  answer = then
+  await watch(s.ctx)
+  await watch(s.ctx)
+  assert.equal(merges.length > 0, !blocks)
+  if (why === 'whose deployment failed') {
+    s.team.event('owner', id, 'tra-loi', { den: 'san-sang', noi_dung: 'Làm lại' })
+    await watch(s.ctx)
+    assert.deepEqual(merges, [112], 'the Owner has decided')
+  }
+  if (!blocks) {
+    const before = looks.length
+    await watch(s.ctx)
+    assert.equal(looks.length, before, 'a settled one is not asked again')
+  }
+  assert.equal(s.team.get(next).trang_thai, 'cho-merge')
+})
+
+for (const reasons of [['behind_main'], []]) test('the program neither updates nor merges a pull request without its evidence: ' + (reasons[0] || 'ready'), async t => {
+  const ops = [], s = await setup(t, {}, { github: async ({ op }) => { ops.push(op); return op === 'look' ? { ...ready, reasons } : merged } })
+  const id = queued(s, 11, { pr: 111 }), { anh } = s.team.history(id).findLast(e => e.su_kien === 'nghiem-thu-dat').du_lieu
+  writeFileSync(join(s.ctx.cfg.jobs, anh), png(9))
+  await watch(s.ctx)
+  assert.deepEqual([ops, s.team.get(id).trang_thai, s.team.get(id).vong_sua, s.team.get(id).pr], [['look'], 'dang-kiem', 0, 111])
+})
+
+for (const old of [{ ...ready, reasons: ['ci_failed'] }, { ...merged, commit: 'old', deployed: 'verified' }]) test('what was seen of an older fix is not said of the new one: ' + old.status, async t => {
+  const s = await setup(t, {}, { github: async ({ op, pr }) => {
+    if (pr === 112) again()
+    return op === 'look' && pr === 111 ? old : ready
+  } })
+  const id = queued(s, 11, { pr: 111 }), { ban_sua } = s.team.get(id)
+  queued(s, 12, { pr: 112 })
+  let done = false
+  function again() { // while the second pull request is looked at, the first one gets a new fix
+    if (done) return
+    done = true
+    const { team } = s, proof = team.history(id).findLast(e => e.su_kien === 'nghiem-thu-dat').du_lieu
+    team.event('owner', id, 'dung', { ly_do: 'Sửa lại' })
+    team.event('owner', id, 'tra-loi', { den: 'san-sang', noi_dung: 'Làm lại' })
+    s.assign(id)
+    team.event('dev', id, 'tra-ban-sua', { thay_doi: 'x', cac_buoc: ['x'], checks: ['TC-1: x'], ban_sua }, s.dev().key)
+    team.event('qa', id, 'nghiem-thu-dat', proof, team.claim('qa', 'qa').key)
+    team.event('giao', id, 'da-tao-pr', { pr: 111 }, team.claim('giao', 'giao').key)
+  }
+  await watch(s.ctx)
+  assert.deepEqual([s.team.get(id).trang_thai, s.team.get(id).vong_sua, s.team.history(id).at(-1).su_kien], ['cho-merge', 0, 'da-tao-pr'])
+})
+
 test('GitHub does not answer: everything stays as it is', async t => {
   const s = await released(t, { look: { status: 'error', code: 'github_0' } }, true)
   await watch(s.ctx)

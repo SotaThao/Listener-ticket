@@ -30,17 +30,21 @@ async function everyChannel(ctx, body) {
 
 /** One look at one connection. A connection that does not work holds up no other (MM-101). */
 export async function receive(ctx, name, connection, signal) {
-  const created = []
+  const created = [], saved = ctx.team.cursor(name, { withRetry: true })
+  let routing
   try {
-    const channels = new Map(assigned(ctx, name).map(channel => [channel.ma, channel]))
-    const saved = ctx.team.cursor(name, { withRetry: true })
-    const original = (kenh, ma) => saved.retry?.projects[`${kenh}/${ma}`] ?? channels.get(kenh)?.du_an
+    // The connection waits for messages. A channel switched on meanwhile counts at once, one that moved keeps its project.
+    const before = new Map(assigned(ctx, name).map(channel => [channel.ma, channel.du_an]))
+    const now = kenh => ctx.team.channels().find(channel => channel.ma === kenh)
+    const kept = (kenh, ma) => saved.retry?.projects[`${kenh}/${ma}`]
+    const original = (kenh, ma) => kept(kenh, ma) ?? before.get(kenh) ?? now(kenh)?.du_an
     const wanted = (kenh, nguoi, ma) => {
-      const channel = channels.get(kenh)
-      return Boolean(channel && original(kenh, ma) && (nguoi === undefined || !channel.nguoi_gui || channel.nguoi_gui.includes(nguoi)))
+      const channel = now(kenh)
+      return Boolean(channel && (channel.bat || kept(kenh, ma)) && original(kenh, ma) && (nguoi === undefined || !channel.nguoi_gui || channel.nguoi_gui.includes(nguoi)))
     }
     const { messages, cursor, pending, attempts } = await connection.receive(saved.cursor, { wanted, signal, attempts: saved.retry?.attempts })
-    const accepted = messages.filter(m => wanted(m.kenh, m.nguoi, m.ma)).map(m => ({ ...m, du_an: original(m.kenh, m.ma), anh: [] }))
+    const accepted = messages.filter(m => wanted(m.kenh, m.nguoi, m.ma)).map(m => ({ ...m, du_an: original(m.kenh, m.ma), da_nhan: Boolean(kept(m.kenh, m.ma)), anh: [] }))
+    routing = { attempts: saved.retry?.attempts, projects: { ...saved.retry?.projects, ...Object.fromEntries([...messages, ...pending || []].map(({ kenh, ma, nguoi }) => [`${kenh}/${ma}`, wanted(kenh, nguoi, ma) && original(kenh, ma)])) } }
     // Only retain routing decisions, never the pictures or text of a batch that Telegram will deliver again.
     let retry = cursor === saved.cursor ? saved.retry : undefined
     if (pending) retry = { attempts, projects: Object.fromEntries(pending.map(({ kenh, ma, nguoi }) => [`${kenh}/${ma}`, wanted(kenh, nguoi, ma) && original(kenh, ma)])) }
@@ -61,6 +65,8 @@ export async function receive(ctx, name, connection, signal) {
     return ctx.team.received(name, accepted, cursor, { savePicture, retry })
   } catch (error) {
     for (const file of created) rmSync(file, { force: true })
+    // The batch comes again. Remember whose it was, or a channel moved meanwhile would take it to another repository.
+    if (routing) try { ctx.team.keepRouting(name, saved.cursor, routing) } catch { /* the store does not answer at all */ }
     if (signal?.aborted) return 0
     ctx.team.connectionFailed(name, error.message)
     throw Object.assign(new Error(`${name}: ${error.message}`), { again: true })
@@ -147,8 +153,8 @@ async function sortChannel(ctx, channel, signal) {
       failed.delete(key)
       groups = [{ loai: 'khong-ro', members: messages }] // the Owner reads them instead
     }
-    // The Owner may have queued a matching issue on another channel while the classifier was working.
-    if (!ready().length) return busy
+    // Meanwhile the Owner may have queued a matching issue on another channel, or switched this one off. Then sort them again later.
+    if (!ready().length || !assigned(ctx).some(c => c.ma === channel.ma)) return busy
     for (const { loai, members, ticket, title, luu_y } of groups) {
       if (loai === 'bo-sung' && add(ctx, team.get(ticket.id), members, luu_y)) continue
       const group = members.map(message => message.ma)
@@ -171,8 +177,14 @@ async function makeChannel(ctx, channel) {
         continue
       }
       if (status !== 'done') throw new Error(`GitHub không nhận ticket: ${code}`)
-      const ticket = ctx.team.create('listener', { du_an: channel.du_an, so: number, tieu_de: messages[0].tieu_de, noi_dung: texts.filter(text => text.trim()).join('\n\n') || '(chỉ có ảnh)',
-        nguon: source, luu_y: messages[0].luu_y }, messages.map(message => message.ma))
+      let ticket
+      try { ticket = ctx.team.create('listener', { du_an: channel.du_an, so: number, tieu_de: messages[0].tieu_de, noi_dung: texts.filter(text => text.trim()).join('\n\n') || '(chỉ có ảnh)',
+        nguon: source, luu_y: messages[0].luu_y }, messages.map(message => message.ma)) } catch (error) {
+        if (error.code !== 'exists') throw error
+        // Trying again finds the same issue. Do not let it hold up the other messages of the project.
+        askOwner(ctx.team, channel.ma, messages, messages[0].luu_y, `Issue #${number} đã thuộc một ticket khác trong hàng chờ.`)
+        continue
+      }
       await ticketFolder(ctx, ticket)
     }
     return groups.size > 0

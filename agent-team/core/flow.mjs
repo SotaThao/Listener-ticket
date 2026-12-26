@@ -100,7 +100,7 @@ const EVENTS = {
     if (t.pr && t.pr !== d.pr) throw new Refused('second_pr', `Ticket đã có PR #${t.pr}. Sửa tiếp trên PR đó.`) // MM-15
     return { trang_thai: 'cho-merge', pr: d.pr }
   } }, ...on(C.checks, repair), 'hoi-owner': ask('giao'), 'merge-loi': badMerge },
-  'cho-merge': { ...on(C.ci, repair), 'hoi-owner': ask('giao'),
+  'cho-merge': { ...on(C.ci, repair), ...on(C.missingProof, to('dang-kiem')), 'hoi-owner': ask('giao'),
     // Said right before the merge. It is refused in the same moment the Owner has taken the permission back.
     'bat-dau-merge': { by: 'giao', need: { head: text }, go(t) {
       if (!t.uy_quyen) throw new Refused('not_authorized', 'Ticket chưa được Owner ủy quyền merge.')

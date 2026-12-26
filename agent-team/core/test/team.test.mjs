@@ -428,7 +428,52 @@ test('a restart never sends a customer the same message twice, and never loses o
   assert.equal(team.takeMessage('dieu-phoi', 'báo').id, notice.id)
   assert.throws(() => team.settleMessage('listener', sending.id, false), refused('role'))
   team.settleMessage('owner', sending.id, false)
-  assert.equal(team.takeMessage('listener', 'gửi').id, sending.id)
+  const again = team.takeMessage('listener', 'gửi')
+  assert.deepEqual({ ...again, id: 0 }, { ...sending, id: 0 })
+  // The second try gets lost too. A page still open on the first one must not decide about it.
+  assert.equal(team.takeMessage('listener', 'gửi'), null)
+  assert.throws(() => team.settleMessage('owner', sending.id, false), refused('state'))
+  assert.deepEqual(team.unclear().map(m => m.id), [again.id])
+  team.settleMessage('owner', again.id, true)
+  assert.equal(team.takeMessage('listener', 'gửi'), null)
+})
+
+test('a request to forward a question is dropped after a stop, even if the report was cut off while sending it', t => {
+  const { team, add, does } = given(t), { id } = add()
+  does('ba', 'hoi-khach', { cau_hoi: 'Khung nào?' })
+  team.messageNotSent('l', team.takeMessage('listener', 'l').id, true)
+  assert.equal(team.takeMessage('dieu-phoi', 'báo').loai, 'chuyen-khach')
+  team.event('owner', id, 'dung', { ly_do: 'Thôi' })
+  assert.equal(team.takeMessage('dieu-phoi', 'báo'), null)
+})
+
+test('the same notice is said once for each time a ticket enters a state', t => {
+  const { team, add } = given(t), { id } = add()
+  const told = () => { const m = team.takeMessage('dieu-phoi', 'báo'); if (m) team.messageSent('báo', m.id, 'x'); return m?.loai }
+  for (let i = 0; i < 3; i++) team.notice(id, 'cho-may', 'Chưa có máy.')
+  assert.deepEqual([told(), told()], ['cho-may', undefined])
+  team.notice(id, 'cho-may', 'Chưa có máy.')
+  assert.equal(told(), undefined, 'the bots look again every minute')
+  team.event('owner', id, 'dung', { ly_do: 'Đợi' })
+  team.event('owner', id, 'tra-loi', { den: 'dang-lam-ro' })
+  team.notice(id, 'cho-may', 'Chưa có máy.')
+  assert.equal(told(), 'cho-may')
+})
+
+test('an issue the Owner entered by its number takes over the messages it was made of', t => {
+  const { team } = given(t), record = { du_an: 'demo', so: 17, tieu_de: 'Ảnh', noi_dung: 'Ảnh méo', nguon: 'tg:1/1' }
+  team.setChannel('owner', { ma: 'tg:1', du_an: 'demo' })
+  for (const [so, end] of [[17, false], [18, true]]) {
+    const ma = String(so), nguon = 'tg:1/' + ma, { id } = team.create('owner', { ...record, so })
+    if (end) team.event('owner', id, 'dung', { ly_do: 'Thôi' })
+    team.received('tg', [{ kenh: 'tg:1', ma, nguoi: '7', noi_dung: 'Ảnh méo' }], ma)
+    team.sort('tg:1', ma, 'tao', { nhom: ma, tieu_de: 'Ảnh' })
+    assert.equal(team.create('listener', { ...record, so, nguon }, [ma]).id, id)
+    assert.deepEqual([team.incoming('tg:1', 'tao').length, team.messagesOf(id).length, team.get(id).nguon], [0, 1, nguon])
+    assert.equal(team.history(id).at(-1).su_kien, end ? 'dung' : 'bo-sung')
+    assert.equal(team.ticketAt('tg:1', ma).id, id)
+  }
+  assert.throws(() => team.create('listener', { ...record, nguon: 'tg:1/99' }, ['99']), refused('exists'))
 })
 
 test('stop everything: no work, no PR, nothing to customers, but the Owner hears it', t => {

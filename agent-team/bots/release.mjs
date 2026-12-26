@@ -85,11 +85,39 @@ export async function deliver(ctx, claim) {
   if (out.code === 'checks') return say('khong-dat', { ly_do: out.reason })
   if (out.state !== 'done') throw new Refused('copy', `Chưa kiểm lại được bản sửa: ${out.code} ${out.reason}`)
   ctx.team.check('giao', claim)
+  if (!verifyAcceptance(ctx, ticket)) return say('thieu-bang-chung', { ly_do: 'Ảnh nghiệm thu đã đổi trong lúc kiểm lại bản sửa.' })
   return say(...await bring(ctx, ticket, { ...fix, checks: out.checks }))
 }
 
 const WAIT = ['ci_missing', 'ci_running', 'ci_changed', 'main_unknown', 'mergeable_unknown']
 const WHY = { changes_requested: 'có người yêu cầu sửa', draft: 'PR đang là bản nháp', not_mergeable: 'GitHub chưa cho merge', other_check: 'một kiểm tra khác chưa đạt', behind_main: 'main vừa đổi' }
+
+// A look that found nothing on its way online is not repeated for the same stop of a ticket.
+const settled = new Map()
+
+/** A merge can still be going online, or have failed to, after its ticket went to the Owner or was stopped. The next one waits
+ *  for it. Once the Owner has decided about a deployment that failed, it holds up nobody any more. */
+async function leftDeploying(ctx, project) {
+  let found = false
+  for (const ticket of ctx.team.list().filter(t => t.du_an === project && ['cho-owner', 'da-dung'].includes(t.trang_thai) && t.pr && t.duyet && t.ban_sua)) {
+    const key = `${ctx.home} ${ticket.id}`, asked = ticket.trang_thai === 'cho-owner'
+    if (settled.get(key) === ticket.vao) continue
+    const history = ctx.team.history(ticket.id)
+    if (history.findLastIndex(e => e.su_kien === 'da-merge') > history.findLastIndex(e => e.su_kien === 'da-tao-pr')) continue
+    try {
+      const order = request(ctx, ticket, loadFix(ctx, ticket), history)
+      const seen = await github(ctx, { op: 'look', ...order, report: { ...order.report, luu_y: [] } }, ticket) // only reads
+      if (seen.status === 'refused') found ||= asked
+      else if (seen.status === 'merged' && seen.deployed !== 'verified' && (asked || seen.deployed === 'waiting')) found = true
+      else settled.set(key, ticket.vao)
+    } catch (error) {
+      if (!error.again && !(error instanceof Refused)) throw error
+      if (error.again || asked) found = true
+      console.error(`[giao] ${ticket.du_an}#${ticket.so}: ${error.message}`)
+    }
+  }
+  return found
+}
 
 /** One look at every pull request that is open, project by project: one that cannot be reached holds up no other. */
 export async function watch(ctx) {
@@ -102,7 +130,7 @@ export async function watch(ctx) {
 /** Merging one puts a new version of the project online, so the next waits for it. */
 async function watchProject(ctx, tickets) {
   const waiting = [], { team } = ctx
-  let deploying = false
+  let deploying = tickets.some(ticket => ticket.uy_quyen) && await leftDeploying(ctx, ctx.project.ma)
   for (const ticket of tickets) {
     try {
       const fix = loadFix(ctx, ticket), seen = await github(ctx, { op: 'look', ...request(ctx, ticket, fix) }, ticket)
@@ -131,6 +159,8 @@ async function watchProject(ctx, tickets) {
 /** Returns true when this pull request is being deployed now. */
 async function decide(ctx, ticket, fix, seen, deploying) {
   const { team } = ctx, say = sender(ctx, ticket, 'giao')
+  // What QA judged by has to be there for everything the program does by itself, not only for the first pull request.
+  const unproven = () => !verifyAcceptance(ctx, team.get(ticket.id)) && say('thieu-bang-chung', { ly_do: 'Ảnh nghiệm thu bị thiếu hoặc không còn khớp với kết luận.' })
   if (seen.status === 'main_changed') return void say(...changedMain(seen.files))
   if (seen.status === 'refused') return void say('hoi-owner', { cau_hoi: `PR #${ticket.pr}: ${REFUSED[seen.code] || seen.code}.` })
   if (seen.status === 'merged') {
@@ -152,6 +182,7 @@ async function decide(ctx, ticket, fix, seen, deploying) {
   if (reasons.includes('other_content')) return void say('hoi-owner', { cau_hoi: `PR #${ticket.pr} có nội dung khác bản đã nghiệm thu.`, la: seen.head })
   if (seen.conflict || (ticket.uy_quyen && reasons.includes('behind_main'))) {
     if (!seen.conflict && deploying) return // it would only have to be brought up to date again
+    if (unproven()) return
     const [event, data] = await bring(ctx, ticket, fix)
     if (event !== 'da-tao-pr') say(event, data)
     return
@@ -162,7 +193,7 @@ async function decide(ctx, ticket, fix, seen, deploying) {
   }
   if (!ticket.uy_quyen || reasons.some(reason => WAIT.includes(reason))) return
   if (reasons.length) return void team.notice(ticket.id, 'cho-merge', `PR #${ticket.pr} chưa tự merge được: ${reasons.map(reason => WHY[reason] || reason).join(', ')}.`)
-  if (deploying || !team.mayMerge(ticket.id)) return
+  if (deploying || !team.mayMerge(ticket.id) || unproven()) return
   say('bat-dau-merge', { head: seen.head })
   const done = await github(ctx, { op: 'merge', ...request(ctx, ticket, fix), head: seen.head }, ticket)
   if (done.status === 'refused') say('hoi-owner', { cau_hoi: `PR #${ticket.pr}: ${REFUSED[done.code] || done.code}.` })

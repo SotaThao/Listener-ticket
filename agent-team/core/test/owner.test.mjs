@@ -154,7 +154,8 @@ test('bots, channels, machines and unclear messages are changed from the page', 
     assert.equal(team.unclear()[0].id, lost.id)
   }
   assert.equal(act('tin', { tin: lost.id, da_toi: false }).ok, true)
-  assert.equal(team.takeMessage('listener', 'gửi').id, lost.id)
+  assert.equal(team.takeMessage('listener', 'gửi').noi_dung, lost.noi_dung)
+  assert.equal(act('tin', { tin: lost.id, da_toi: false }).code, 'state')
 })
 
 test('a wrong path makes no empty system, and bad input is an answer, not a crash', t => {
@@ -225,6 +226,17 @@ test('the Owner places messages Listener could not, and names a message that did
   team.takeMessage('listener', 'gui') // the same sender again: it was cut off before the receipt
   assert.equal(act('tin', { tin: team.unclear()[0].id, da_toi: true, ma_tin: '91' }).ok, true)
   assert.equal(team.ticketAt(kenh, '91').id, id)
+})
+
+test('a ticket with hundreds of long answers can still be opened and decided on', t => {
+  const { team, ask, id } = given(t), text = 'ỗ'.repeat(100000)
+  for (let i = 0; i < 40; i++) team.event('listener', id, 'bo-sung', { noi_dung: text })
+  const page = ask({ op: 'ticket', id })
+  assert.equal(page.ok, true)
+  assert.ok(Buffer.byteLength(JSON.stringify(page)) < 1 << 20)
+  assert.ok(page.lich_su.at(-1).du_lieu.noi_dung.endsWith('…'))
+  assert.equal(team.history(id).at(-1).du_lieu.noi_dung, text)
+  assert.equal(page.da_xem, team.history(id).at(-1).id)
 })
 
 test('Admin distinguishes individual messages and skips only the selected conversation', t => {

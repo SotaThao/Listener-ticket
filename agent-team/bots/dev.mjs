@@ -73,7 +73,9 @@ export async function fix(ctx, claim) {
     lease = await open(ctx.journal, { ...order, base, startOver: true })
   }
   // The journal numbers steps across approvals, even when both proposals use exactly the same commit.
-  const start = begun ? begun.du_lieu.buoc ?? 0 : lease.buoc_moi_nhat
+  // An older program did not write down where it began: after a second approval nobody knows whose code those steps hold.
+  const first = history.find(event => event.su_kien === 'duyet').id === approval
+  const start = begun ? begun.du_lieu.buoc ?? (first ? 0 : lease.buoc_moi_nhat) : lease.buoc_moi_nhat
   if (!begun) say('bat-dau', { duyet: approval, main: lease.base, buoc: start })
   let why = '', steps = lease.buoc_moi_nhat
   for (const failures = new Map(); ;) {
@@ -82,13 +84,14 @@ export async function fix(ctx, claim) {
     const before = steps, began = Date.now()
     // A repair begins with the code that was sent back, unless this repair has saved steps of its own.
     const agent = journaled(ctx, lease, { approval, why, goOn: saved => saved.buoc > Math.max(start, earlier?.buoc ?? 0), onSaved: number => { steps = number } })
-    const out = await whileHeld(ctx, claim, signal => runJob(ctx, job, { bot: 'dev', signal, agent: options => agent({ ...options, agent: ctx.deps.agent }) }))
+    const out = await whileHeld(ctx, claim, signal => runJob(ctx, job, { bot: 'dev', signal, mayUpload: () => team.holds(claim) && !team.stopped('dev'), agent: options => agent({ ...options, agent: ctx.deps.agent }) }))
     spend(ctx, ticket, 'dev', model, out.usage, began, out.state)
     if (!team.holds(claim)) throw new Refused('stale', 'Ticket đã bị dừng hoặc giao cho lượt khác.')
     if (out.invalidNotes) throw out.invalidNotes
     if (out.state === 'done') {
       // No new picture means the page looks as before (DEV-SUA.md). A new one replaces the old one, also when its upload failed.
       const seen = out.evidence.includes('after.png'), { 'after.png': old, ...kept } = earlier?.images || {}
+      if (!/^\/[^\s\\]*$/.test(out.result.page || '')) delete out.result.page // a repair need not name the page again; words are no address
       const saved = { id: job.id, number: ticket.so, approval, main: lease.base, files: out.files, checks: out.checks, evidence: out.evidence,
         images: { ...kept, ...(old && !seen ? { 'after.png': old } : {}), ...out.images }, result: earlier ? { ...earlier.result, ...Object.fromEntries(Object.entries(out.result).filter(([, value]) => value?.length)) } : out.result,
         pictures: earlier?.pictures || job.id, after: seen ? job.id : earlier?.after ?? earlier?.pictures, buoc: steps }

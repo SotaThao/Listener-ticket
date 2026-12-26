@@ -15,11 +15,15 @@ const EVENTS = ['duyet', 'tra-lai', 'tra-loi', 'uu-tien', 'uy-quyen', 'thu-hoi',
 const known = ma => readProject(dirname(file), String(ma ?? ''))
 const brief = ({ id, du_an, so, tieu_de, trang_thai, ten_trang_thai, uu_tien, may, pr, nguoi_giu, uy_quyen, nguon }) => ({ id, du_an, so, tieu_de, trang_thai, ten_trang_thai, uu_tien, may, pr, nguoi_giu, uy_quyen: uy_quyen === 1, khach: nguon !== 'owner' })
 
+/** The history on the page is for looking back. Long texts in it must not keep the whole ticket from being shown. */
+const clipped = value => typeof value === 'string' ? value.length > 2000 ? value.slice(0, 2000) + '…' : value
+  : Array.isArray(value) ? value.map(clipped) : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([name, item]) => [name, clipped(item)])) : value
+
 const ASKS = {
   view(team) {
     const all = team.list(), open = all.filter(ticket => !STATES[ticket.trang_thai].het)
     const groups = team.reviewGroups(10, 320)
-    const nhom_cho = groups.map(({ du_an, kenh, nhom, chi_tiet }) => ({ du_an, kenh, nhom, chi_tiet,
+    const nhom_cho = groups.map(({ du_an, du_an_cu, kenh, nhom, chi_tiet }) => ({ du_an, du_an_cu, kenh, nhom, chi_tiet,
       tin: chi_tiet.map(m => m.ma), anh: chi_tiet.reduce((sum, m) => sum + m.anh, 0), noi_dung: chi_tiet.find(m => m.noi_dung.trim())?.noi_dung || '' }))
     return { bot: Object.entries(team.queues()).map(([ma, queue]) => ({ ma, ten: ROLES[ma], ...queue })), tam_dung: team.stops(), dung_het: team.stops().some(stop => stop.bot === EVERYTHING),
       ticket: [...open, ...all.filter(ticket => STATES[ticket.trang_thai].het).sort((a, b) => b.vao - a.vao).slice(0, 50)].map(brief),
@@ -31,7 +35,7 @@ const ASKS = {
     // Admin already displays the proposed change. Add the notes only to this view, never to the approved plan.
     ticket.luu_y = notesOf(history)
     if (ticket.de_xuat && ticket.luu_y.length) ticket.de_xuat.cach_sua += '\n\n' + noteText(ticket.luu_y)
-    return { ticket, lich_su: history.slice(-200).map(event => ({ ...event, ten_vai: ROLES[event.vai], ten_den: STATES[event.den].ten })), da_xem: history.at(-1).id, tin }
+    return { ticket, lich_su: history.slice(-200).map(event => ({ ...event, du_lieu: clipped(event.du_lieu), ten_vai: ROLES[event.vai], ten_den: STATES[event.den].ten })), da_xem: history.at(-1).id, tin }
   },
   do(team, { action, id, data = {}, seen, actor }) {
     if (typeof data !== 'object' || data === null) throw new Refused('data', 'Dữ liệu không hợp lệ.')

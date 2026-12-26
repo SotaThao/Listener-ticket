@@ -4920,7 +4920,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/admin_static/app.css": "58a9d96148f96e4d045fe4d8cb73b5ba9dd17c92dde8baef68261d775972725b",
     "listener/src/tg_triage/admin_static/app.js": "e767c9b25bf4a46f5bb7a1df79c88f7ad921c5eec252af95fece0bb5e86ceef3",
     "listener/src/tg_triage/admin_static/index.html": "1448e2e36bc7d4ea680a3e804c8a762cdce38cb6ba01e3d57a951d2db1544047",
-    "listener/src/tg_triage/admin_static/team.js": "ec48e9aac21260d1be84a86292108e617dd57726555677493416f784e3763052",
+    "listener/src/tg_triage/admin_static/team.js": "56b42bb6bad36b140483168e26408a875b9f868ee5a745cf73a5a09f39c5e079",
     "listener/src/tg_triage/agent_team_admin.py": "eb309ac2f7044ed511710f5a3f9df878b7b646dd7ac4a5f41b5b4463cba7263a",
     "listener/src/tg_triage/analysis_choices.py": "596f09a18aef815a1ec8e8a8af79535d55a32ddbe9bd6bffea3b0cbde0aadda1",
     "listener/src/tg_triage/analysis_task.py": "f91cf1e28732c6a585eca133000065bb9c21fecb50354046ea02c791ed3def3c",
@@ -5089,7 +5089,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/tests/fixtures/github_projects_schema.json": "cffb8201874afbe5107f3e7b65f39ff486727ffd44eca9e786162c43cd698497",
     "listener/tests/test_admin_decide.py": "f5b8d32e046242551251260545e76d8b87d2049521d3c5a76ef9a5d8802584c5",
     "listener/tests/test_admin_service.py": "c5776591a4e83496c571763c98f186484d859e1aa0c4f496f6c92f8a2270a17c",
-    "listener/tests/test_admin_static.py": "b009295c96038285aea2d6956a8f13b7746491257099612f2779ab839e665f62",
+    "listener/tests/test_admin_static.py": "4aedcbaf86230b8463b0b7b4b54391ff978ed15513cc36eb48e04e366d51ac76",
     "listener/tests/test_assistant_contract.py": "370d8adda39967bef2a23d7dc05d81c015e9fb9c6e890dce705e3710a8b64e10",
     "listener/tests/test_assistant_decide_turn.py": "f248acd02f66817f6f3dc48ba4ff4cf435444b6e8f6a8f1b85dd6bb5ad34da96",
     "listener/tests/test_assistant_pack_format.py": "cbd5169b2b3a0ff201d1f60f8bd9e042e7ad5502fcd3e54d0fd41e903dd2769c",
@@ -5179,7 +5179,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/rules/readiness.md": "ed17d39ed8b7d21f3fd0a652dbd74d82a3d38757503f1501be75b60b6ef06e8c",
     "listener/rules/examples.md": "29a7645b677ad3ca80e55f9df9ea1013cf6ecf94da1be5a00edff2706d1ecaee"
   },
-  "runtime_fingerprint": "53ae26642ff0bfe14f731f0c35ea191ee8844a568aae0479fb318a06b7b0219f"
+  "runtime_fingerprint": "b245e78cffedae8c6893a378928fa021c7f7cb210d14ec0263851ba709218441"
 }
 ```
 

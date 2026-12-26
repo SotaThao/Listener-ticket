@@ -175,6 +175,16 @@ TEAM_FLOW = r"""
       expect(first.checkValidity(), "any selection is enough");
       expect(!seen($("delivery-field-title")), "skip needs no title");
     }, "skip selected message", { kenh: "tg:1", nhom: "8", tin: ["9"], bo_qua: true });
+    Object.assign(groups[0], { du_an: "kho", du_an_cu: "demo" }); // the channel was given to another project after the message came
+    dispatchEvent(new HashChangeEvent("hashchange"));
+    await until(() => $("team-body").textContent.includes("kho · tg:1"), "the group under the new project");
+    await placing("team-nhom-tg:1/8", () => {
+      const select = $("delivery-field-target");
+      expect($("delivery-confirm-body").textContent.includes("Lúc nhận tin, kênh thuộc Dự án thử. Ticket mới sẽ vào kho."), "both projects are named");
+      expect([...select.options].map(option => option.text).join("|").includes("Dự án thử #7"), "tickets of the project at that time can still be chosen");
+      select.value = "1";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    }, "a ticket of the project at that time", { kenh: "tg:1", nhom: "8", tin: ["8", "9"], ticket: 1 });
     const checkMessage = (node, source) => expect(["#7", "Ảnh nào?", source].every(text => node.textContent.includes(text)), "missing context " + source);
     for (const m of lost) checkMessage(document.querySelector('[data-key="team-tin-' + m.id + 'true"]').closest("li"), m.nguon);
     await placing("team-tin-4true", () => { checkMessage($("delivery-confirm-body"), "tg:1/5"); $("delivery-field-receipt").value = "91"; }, "the code of a message that arrived", { tin: 4, da_toi: true, ma_tin: "91" });

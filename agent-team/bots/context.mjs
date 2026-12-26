@@ -143,7 +143,8 @@ function writeContext(ctx, ticket, history, sources, given) {
 
 /** Refresh after the event as well: there may be no further Agent (waiting for approval, PR or end of ticket). */
 export const sender = (ctx, claim, by, luu_y) => (event, data, taken) => {
-  const ticket = ctx.team.event(by, claim.id, event, luu_y === undefined ? data : { ...data, luu_y }, claim.key, undefined, taken)
+  const ticket = ctx.team.event(by, claim.id, event, luu_y === undefined ? data : { ...data, luu_y }, claim.key, undefined, taken,
+    claim.key || by === 'listener' ? undefined : claim.vao) // without a key: only about the state that was looked at
   if (event !== 'bat-dau') refreshHandoff(ctx, ticket)
   return ticket
 }

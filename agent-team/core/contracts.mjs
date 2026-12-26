@@ -19,7 +19,8 @@ const request = {
 }
 
 export const criterionId = index => 'TC-' + (index + 1)
-export const checkImage = reference => reference.split('@')[0] + '-check.png'
+/** The digest is part of the name: a QA that lost its turn writes a file of its own, never over the accepted one. */
+export const checkImage = (reference, sha256) => reference.split('@')[0] + '-check' + (sha256 ? '-' + sha256.slice(0, 16) : '') + '.png'
 export const criterionLines = ticket => ticket.tieu_chi.map((line, i) => criterionId(i) + ': ' + line)
 // PLAN.json already uses strings. A check covers only the ID at its start, never an ID in its description.
 const checks = { ...field('danh sách “TC-n: nội dung”', value => list(value, said)),
@@ -72,7 +73,7 @@ export const CONTRACTS = {
     'Có bản sửa sau khi duyệt.', 'Mã tham chiếu bản sửa.', 'Kiểm toàn vẹn và tự nghiệm thu từng tiêu chí trên bản sao.'),
   accepted: handoff('qa', 'giao', 'nghiem-thu-dat', { bang_chung: text, criteria: verdict(true),
     ban_sua: field('bản sửa đang kiểm', (value, data, ticket) => said(value) && (!ticket.ban_sua || value === ticket.ban_sua)),
-    anh: field('ảnh nghiệm thu của bản sửa', (value, data) => file(value) && said(data.ban_sua) && value === checkImage(data.ban_sua)),
+    anh: field('ảnh nghiệm thu của bản sửa', (value, data) => file(value) && said(data.ban_sua) && [checkImage(data.ban_sua), checkImage(data.ban_sua, String(data.sha256 || ''))].includes(value)),
     sha256: field('mã băm ảnh', value => said(value) && /^[a-f0-9]{64}$/.test(value)) },
     'QA xác nhận mọi tiêu chí và có ảnh.', 'Kết luận và bằng chứng QA.', 'Kiểm đúng bản sửa, chạy lại lệnh dự án trước khi tạo PR.'),
   missingProof: handoff('giao', 'qa', 'thieu-bang-chung', { ly_do: text },

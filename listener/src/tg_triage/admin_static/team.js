@@ -149,13 +149,13 @@ window.agentTeam = parts => {
     const select = element("select");
     select.name = "target";
     select.append(new Option("Tạo ticket mới", ""));
-    for (const item of data.ticket) if (item.khach && item.du_an === group.du_an && !["hoan-thanh", "da-dung"].includes(item.trang_thai)) select.append(new Option("#" + item.so + " " + item.tieu_de, item.id));
+    for (const item of data.ticket) if (item.khach && [group.du_an, group.du_an_cu].includes(item.du_an) && !["hoan-thanh", "da-dung"].includes(item.trang_thai)) select.append(new Option((group.du_an_cu ? projectName(item.du_an) + " " : "") + "#" + item.so + " " + item.tieu_de, item.id));
     select.append(new Option("Bỏ qua tin trò chuyện", "bo-qua"));
     const title = dialogField("Tiêu đề ticket mới", textInput("title", "", true)), input = title.querySelector("input");
     input.maxLength = 100;
     select.addEventListener("change", () => { title.hidden = Boolean(select.value); input.required = !select.value; });
     queueMicrotask(() => wrapControl(select));
-    return { action: "nhom", title: "Xử lý tin chưa rõ", ok: "Lưu", body: [line(projectName(group.du_an) + " · " + group.kenh), choices, dialogField("Cách xử lý", select), title],
+    return { action: "nhom", title: "Xử lý tin chưa rõ", ok: "Lưu", body: [line(projectName(group.du_an) + " · " + group.kenh), group.du_an_cu && line("Lúc nhận tin, kênh thuộc " + projectName(group.du_an_cu) + ". Ticket mới sẽ vào " + projectName(group.du_an) + "."), choices, dialogField("Cách xử lý", select), title],
       payload: () => ({ kenh: group.kenh, nhom: group.nhom, tin: selected(),
         ...(select.value === "bo-qua" ? { bo_qua: true } : select.value ? { ticket: Number(select.value) } : { tieu_de: input.value.trim() }) }) };
   }
