@@ -47,7 +47,7 @@ for(const t of nxTickets.slice(1)){
     agent:{cause:"Giá trị mặc định ghi đè lựa chọn.",change:"Đã đọc lại lựa chọn.",steps:[],images:[],checks:[]},
     bases:Object.fromEntries(repos.map(r=>[r,"b".repeat(40)])),patches:Object.fromEntries(parts.map(([r,p])=>[r,patch(r,p)]))}));
 }
-const nxGates={github_write:true,telegram_send:false};
+const nxGates={github_write:true,telegram_send:false}, nxPolicy={enabled:true,stopped:false,revision:3,auto_send:false};
 let nxOrder=[], waitReport=false, finishRead, nxError=false;
 window.fetch=async(path,opt={})=>{
   const json=(data,status=200)=>new Response(JSON.stringify(data),{status});
@@ -62,9 +62,9 @@ window.fetch=async(path,opt={})=>{
   traffic.push(path);
   if(base==="/api/agent-reports")return nxError?json({},503):json({...mainProject,items:nxReports,order:nxOrder,csrf_token:rev,confirm_seconds:1200});
   if(base==="/api/delivery")return json({...mainProject,configured:true,stale:false,csrf_token:rev,overview:{tickets:nxTickets,
-    policy:{enabled:true,stopped:false,revision:3,auto_send:false},heartbeat_at:now,gates:nxGates,
+    policy:nxPolicy,heartbeat_at:now,gates:nxGates,
     actions:["set_policy","emergency_stop"]}});
-  if(base==="/api/delivery/history")return json({rows:[]});
+  if(base==="/api/delivery/history")return json({rows:[{ticket:73,action:"approve_external",at:now-120,actor:"Admin"}]});
   if(base.endsWith("/progress"))return json({...mainProject,number:47,gd2:{status:"done"},gd3:null});
   if(waitReport && base.endsWith("/agent-reports/47"))await new Promise(r=>{finishRead=r});
   const item=(base.startsWith("/api/delivery/")?nxTickets:nxReports).find(t=>t.number===n);
@@ -196,6 +196,53 @@ class Board(unittest.TestCase):
         expect(!find('[data-key="action-approve_send"]:enabled'),"unverified reply");
         expect(!posted.length,"unexpected write");
         """)
+
+    def test_switch_from_a_ticket_stays_with_the_same_project(self):
+        self.check(r"""
+        await until(()=>card("legacy-72"),"one repo");
+        nxPolicy.enabled=false;
+        card("legacy-72").click();await until(()=>find(".release-panel"),"ticket");
+        $("delivery-tab-config").click();
+        await until(()=>traffic.includes("/api/delivery/history?project=legacy"),"scoped history");
+        const input=find('[data-key="switch-enabled"]');
+        expect(input && !input.checked && !input.disabled,"switch closed");
+        expect(!find('[data-key="switch-auto_merge"], [data-key="switch-ops_alert"]'),"unavailable options");
+        expect($("delivery-view").textContent.includes("Nexora") && $("delivery-view").textContent.includes("Cho nhóm gộp"),"history");
+        input.click();
+        expect(visible($("delivery-confirm-password")) && $("delivery-confirm").textContent.includes("Nexora"),"new password");
+        $("delivery-confirm-password").value="right";$("delivery-ok").click();
+        await until(()=>posted.length,"policy");
+        expect(posted[0][1].action==="set_policy" && posted[0][1].payload.value===true,"wrong policy");
+        """)
+
+    def test_emergency_stop_is_addressed_to_the_selected_project(self):
+        self.check(r"""
+        await until(()=>card("legacy-74"),"board");pick("legacy");
+        await until(()=>$("board-project").value==="legacy" && visible($("delivery-stop")),"stop");
+        $("delivery-stop").click();
+        expect($("delivery-confirm").textContent.includes("Nexora") && !visible($("delivery-confirm-password")),"scope");
+        $("delivery-ok").click();await until(()=>posted.length,"emergency stop");
+        expect(posted[0][1].action==="emergency_stop" && posted[0][1].ticket===null,"wrong scope");
+        """,390)
+
+    def test_project_settings_offer_only_installed_stages(self):
+        mock = ui.CODEX_HTTP + ui.STAGES_HTTP + r"""
+        stageProjects.legacy.gd3=false;
+        const current=window.fetch;
+        window.fetch=(path,options)=>path!=="/api/projects"?current(path,options):Promise.resolve(new Response(JSON.stringify({
+          complete:true,projects:[{project_id:"legacy",project_name:"Nexora",stages:["gd1","gd2","gd3"],owner_decisions:true},
+          {project_id:"7",project_name:"Microbig",stages:["gd1","gd2","gd3"],owner_decisions:true}]})));
+        """
+        ui.AdminStaticTests.assert_settings_flow(self, mock, r"""
+        await until(()=>$("stage-legacy-gd3"),"stage");
+        expect(!$("stage-legacy-gd3").checked,"not opt in");
+        $("stage-legacy-gd3").click();
+        expect($("stages-confirm-title").textContent.includes("Nexora"),"stage project");
+        $("stages-confirm-ok").click();expect(!stagePosts.length,"password needed");
+        $("stages-password").value="x";$("stages-confirm-ok").click();
+        await until(()=>$("stage-legacy-gd3").checked,"on");
+        expect(stagePosts[0].project==="legacy" && stagePosts[0].stage==="gd3" && !$("stage-7-gd3").checked,"wrong switch");
+        ""","secrets/projects")
 
     def test_each_approval_needs_both_drafts_and_the_exact_permission(self):
         self.check(r"""

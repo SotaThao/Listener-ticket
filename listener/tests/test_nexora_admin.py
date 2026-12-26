@@ -274,6 +274,83 @@ class Projects(unittest.TestCase):
         self.assertEqual((after["disable"], after["stop"]), (1, 1))
         self.assertEqual(gate.read_ledger(self.env.paths), before)
 
+    def test_stage_has_its_own_password_and_explicit_opt_in_file(self):
+        common = self.env.review / "decisions"
+        common.chmod(0o700)
+        path = self.api + "/stages"
+        local = self.decisions / "gd3-enabled.json"
+        old = common / models.SWITCHES
+        password = dict(confirm_password=http.PASSWORD)
+        self.assertNotIn("gd3", self.get(path)["projects"][NEXORA])
+        self.change(path, 400, stage="gd3", on=True, **password)
+        self.assertFalse(local.exists())
+        self.install()
+        self.assertEqual(self.get(path)["projects"][NEXORA], {"gd2": True, "gd3": False})
+        self.assertEqual(self.get(self.api + "?project=legacy")["off"], ["gd3"])
+        self.change(self.detail + "/decision", 202, action="reject",
+                    revision=self.get(self.detail + "?project=legacy")["revision"], **password)
+        self.change(path, 400, stage="gd3", on=True)
+        self.change(path, 400, stage="gd3", on=1, **password)
+        self.assertFalse(local.exists())
+        self.assertTrue(self.change(path, 200, stage="gd3", on=True, **password)["projects"][NEXORA]["gd3"])
+        self.assertFalse(old.exists())
+        record = json.loads(local.read_bytes())
+        self.assertEqual(set(record), {"on", "actor", "at"})
+        self.assertIs(record["on"], True)
+        self.assertRegex(record["actor"], r"^admin-ui\.[a-f0-9]{12}$")
+        self.assertEqual(local.stat().st_mode & 0o777, 0o600)
+        self.assertNotIn("off", self.get(self.api + "?project=legacy"))
+        self.change(path, 200, project=MICROBIG, stage="gd3", on=False, **password)
+        self.assertEqual(self.get(self.api)["off"], ["gd3"])
+        self.assertNotIn("off", self.get(self.api + "?project=legacy"))
+        self.change(path, 200, stage="gd2", on=False, **password)
+        self.assertEqual(self.get(self.api + "?project=legacy")["off"], ["gd2"])
+        before = old.read_bytes()
+        self.change(path, 200, stage="gd3", on=False, **password)
+        self.assertEqual(old.read_bytes(), before)
+        self.assertEqual(self.get(self.api + "?project=legacy")["off"], ["gd2","gd3"])
+        self.assertFalse(json.loads(local.read_bytes())["on"])
+        self.assertIsNone(gate.read_ledger(self.paths))
+
+    def test_unsafe_or_malformed_enablement_is_off(self):
+        self.install()
+        (self.env.review / "decisions").chmod(0o700)
+        path = self.api + "/stages"
+        local = self.decisions / "gd3-enabled.json"
+        valid = dict(on=True, actor="admin-ui."+"b"*12, at=100)
+        for bad in (b"{", b'{"on":true}', dict(valid,on=1),dict(valid,at=True),dict(valid,at=2**50),
+                    dict(valid,actor=""),dict(valid,extra=True)):
+            self.env.write(local,bad)
+            self.assertIs(self.get(path)["projects"][NEXORA]["gd3"], False)
+        self.env.write(local,valid)
+        local.chmod(0o644)
+        self.assertFalse(self.get(path)["projects"][NEXORA]["gd3"])
+        local.unlink()
+        target = self.root / "unrelated"
+        self.env.write(target, valid)
+        local.symlink_to(target)
+        self.assertFalse(self.get(path)["projects"][NEXORA]["gd3"])
+        self.change(path,400,stage="gd3",on=True,confirm_password=http.PASSWORD)
+        self.assertTrue(local.is_symlink())
+
+    def test_progress_reads_the_main_analysis_and_the_local_fix_only(self):
+        self.install()
+        gd2, gd3 = self.root / "gd2-main", self.root / "progress/gd3"
+        gd2.mkdir()
+        gd3.mkdir(parents=True)
+        repo = self.nx.repository("be").name
+        session = dict(ticket_ref=repo+"#101", issue_number=101, status="running", usage={}, trace_steps=[],
+                       ticket_key="101-fix-"+"a"*16)
+        for folder,stage in ((gd2,"reproduce"),(gd3,"fix")):
+            files.write_json(folder / "ticket-101.json", dict(session,stage=stage))
+        with patch.object(admin,"GD2_PROGRESS_DIR",gd2):
+            self.assertEqual(self.get(self.detail+"?project=legacy")["progress"],["gd2","gd3"])
+            data = self.get(self.detail+"/progress?project=legacy")
+            self.assertEqual(data["gd2"]["stage"],"reproduce")
+            self.assertEqual(data["gd3"]["stage"],"fix")
+            files.write_json(gd2 / "ticket-101.json", dict(session,ticket_ref="other/project#101"))
+            self.assertIsNone(self.get(self.detail+"/progress?project=legacy")["gd2"])
+
     def test_only_start_with_the_install_flag_and_matching_repository(self):
         cfg = SimpleNamespace(delivery_enabled=True, delivery_nexora_telegram_send=False)
         with patch.object(DeliveryAdmin, "start") as start:
@@ -370,3 +447,40 @@ class Projects(unittest.TestCase):
         self.change(self.detail + "/decision", 503, action="approve", revision=files.digest(
             (self.root / "issue-101.json").read_bytes()), confirm_password=http.PASSWORD)
         self.assertFalse(list(self.decisions.iterdir()))
+
+class Overview(unittest.TestCase):
+    def test_usage_project_and_batch_include_the_new_stage_after_installation(self):
+        from tests import test_admin_projects as projects
+        app = projects.AdminProjectTests("run")
+        app.setUp()
+        self.addCleanup(app.doCleanups)
+        nx = replace(PROFILES[NEXORA], reports=app.root / "nx-review")
+        nx.reports.mkdir()
+        self.enterContext(patch.dict(PROFILES,{NEXORA:nx}))
+        repo = nx.repository("be").name
+        self.enterContext(patch.dict(os.environ, GH_REPO=repo))
+        app.usage(app.nexora_usage,ticket_ref=repo+"#12")
+        app.usage(app.agents / "gd3-usage.jsonl",ticket_ref=projects.REPO+"#12",phase="gd3_fix")
+        for phase in ("gd3_fix","gd3_live"):
+            app.usage(nx.reports / "gd3-usage.jsonl",ticket_ref=repo+"#12",phase=phase)
+        self.assertEqual(app.read("/api/costs?project=legacy&stage=gd3")["by_stage"],[])
+        self.assertNotIn("release_repos",app.read("/api/projects")["projects"][0])
+        app.server.nexora = object()
+        source = app.read("/api/projects")["projects"][0]
+        self.assertEqual(source["stages"],["gd1","gd2","gd3"])
+        self.assertTrue(source["owner_decisions"])
+        self.assertEqual(set(source["release_repos"]),{"be","fe"})
+        costs = app.read("/api/costs?project=legacy")
+        self.assertEqual([(r["stage"],r["turns"]) for r in costs["by_stage"]],[("gd1",0),("gd2",1),("gd3",2)])
+        self.assertEqual(costs["by_ticket"][0]["gd3_turns"],2)
+        self.assertAlmostEqual(costs["by_project"][0]["gd3_cost_usd"],.024)
+        self.assertEqual(app.read("/api/costs?stage=gd3")["summary"]["total_turns"],3)
+        projects.init_store(app.db,recover_pending=False)
+        chat = projects.service.CHAT
+        app.db.execute("INSERT INTO collection_batches VALUES ('batch',?,'test',?,'finished')",(chat,app.now-20))
+        app.db.execute("INSERT INTO collection_batch_messages VALUES ('batch',9132,0)")
+        app.db.execute("INSERT INTO messages VALUES (?,9132,'2025-01-01T01:00:00+01:00','','Lỗi','issue',?,'test')",
+                       (chat,f"https://github.com/{repo}/issues/12"))
+        batch = app.read("/api/batches/batch")["cost_summary"]
+        self.assertEqual(batch["gd3_tickets"],["#12"])
+        self.assertAlmostEqual(batch["gd3_cost_usd"],.024)

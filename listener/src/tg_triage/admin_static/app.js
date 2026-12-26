@@ -8437,7 +8437,7 @@
   ]);
 
   function historyText(row) {
-    const word = historyWords.get(row.action) || row.action;
+    const word = staged(ownerId()) && mergeLabels[row.action] || historyWords.get(row.action) || row.action;
     const move = row.after ? " · " + (deliveryStates.get(row.after)?.[2] || row.after) : "";
     let detail = row.detail || "";
     try {
@@ -9281,6 +9281,13 @@
     const about = element("p", "agent-note", matchMedia("(pointer: coarse), (max-width: 767px)").matches
       ? "Dùng ⋯ hoặc giữ thẻ để chuyển bước." : "Dùng ⋯ hoặc kéo thẻ để chuyển trạng thái và xếp lại hàng chờ.");
     if (!overview || !hasDelivery()) return [head, about, boardNode(cards)];
+    if (staged(ownerId())) {
+      const mode = deliveryCardBlock("Giao hàng · " + reportName(), pairs([
+        ["Nhận việc", overview.policy.stopped ? "Dừng khẩn cấp" : overview.policy.enabled ? "Đang bật" : "Đang tắt"],
+        ["Gộp PR", "Bạn duyệt từng kho, thử trước, thật sau"],
+        ["Trả lời", overview.gates?.telegram_send ? "Sau khi kiểm tra đạt bản thật" : "Chưa mở quyền gửi Telegram"]]));
+      return [head, about, boardNode(cards), mode];
+    }
     const alerts = element("section", "delivery-card");
     alerts.setAttribute("aria-label", "Cảnh báo Admin");
     const alertList = element("ul", "delivery-list-rows");
@@ -9318,7 +9325,9 @@
     if (shipFor()?.stale) why = " Dữ liệu cũ: làm mới rồi mới đổi.";
     else if (!on && policy.stopped) why = " Đang dừng khẩn cấp.";
     else if (!on && child && !policy.enabled) why = " Bật GĐ3 trước.";
-    else if (!on && !child && !deliveryOverview().route_live) why = " Listener chưa chạy live.";
+    else if (staged(ownerId())) {
+      if (!deliveryOverview().actions?.includes("set_policy")) why = " Chưa có quyền đổi công tắc.";
+    } else if (!on && !child && !deliveryOverview().route_live) why = " Listener chưa chạy live.";
     const row = element("label", "delivery-switch");
     const input = element("input");
     input.type = "checkbox";
@@ -9338,7 +9347,9 @@
 
   function configNodes() {
     const policy = element("section", "delivery-card");
-    policy.append(element("h3", "", "Chính sách GĐ3 · " + reportName()), ...deliverySwitches.map(switchRow));
+    const switches = staged(ownerId()) ? [["enabled", "Bật giao hàng",
+      "Chỉ nhận ticket mới sau khi bật. Tắt sẽ thu hồi quyền đã cấp và dừng việc đang chạy."]] : deliverySwitches;
+    policy.append(element("h3", "", "Chính sách GĐ3 · " + reportName()), ...switches.map(switchRow));
     if (deliveryPending.has(ticketKey(ownerId(), "policy"))) {
       policy.append(element("p", "delivery-why", "Đang chờ worker: " + deliveryPending.get(ticketKey(ownerId(), "policy")).label));
     }
@@ -9437,7 +9448,8 @@
     }
     if (hasDelivery() && policy) {
       if (!policy.enabled && deliveryArea !== "config") {
-        add("idle", "GĐ3 đang tắt.", "Không tạo PR, không merge, không gửi. Duyệt đề xuất, xem và tải bản vá vẫn dùng được.",
+        add("idle", "GĐ3 đang tắt.", staged(ownerId()) ? "Chưa giao việc, tạo PR hoặc gửi tin. Bạn vẫn xem được báo cáo."
+          : "Không tạo PR, không merge, không gửi. Duyệt đề xuất, xem và tải bản vá vẫn dùng được.",
           areaButton("config", "Mở cấu hình GĐ3"));
       }
       if (policy.stopped) add("danger", "Đã dừng khẩn cấp.",
@@ -9557,6 +9569,10 @@
   function setDeliveryArea(area, number, id = defaultOwnerId(), fromAddress = false) {
     rememberBoard();
     const previous = selectedKey();
+    if (area === "config") {
+      deliveryHistory = [];
+      if (feeds.size > 1 && canDecide(ticketProject)) selectProject(ticketProject, { reload: false });
+    }
     if (!number && ["ticket", "pr", "reply"].includes(area)) {
       const candidates = boardCards().filter(row => area === "ticket" ||
         canDecide(row.project_id) && deliveryTickets(row.project_id).some(t => t.number === row.number));
@@ -9831,21 +9847,25 @@
   }
 
   function openSwitch(key, value) {
-    const policy = deliveryPolicy();
+    const id = ownerId(), policy = deliveryPolicy(id);
     const names = { enabled: "GĐ3", auto_merge: "tự merge", auto_send: "tự gửi phản hồi", ops_alert: "cảnh báo Ops" };
     // Counted by the worker: a manual approval survives turning an automatic switch off.
     const waiting = deliveryOverview()?.revocable?.[key] || 0;
-    const body = value
+    const body = staged(id) ? [element("p", "", value
+      ? "Chỉ nhận ticket mới kể từ khi bật. Agent cần bạn duyệt đề xuất, rồi duyệt từng PR thử và thật."
+      : "Thu hồi quyền, dừng việc đang chạy và chặn lệnh chưa phát. Yêu cầu đã gửi sẽ được đối soát.")] : value
       ? [element("p", "", "Chỉ áp dụng cho ticket nhận sau khi bật. Không chạy bù cho ticket đang có."),
         key === "enabled" ? element("p", "", "Ticket nào bạn bấm Duyệt và thực thi thì Agent sửa mã, tạo PR và tự trả lời tin gốc "
           + "khi triển khai xong. Tự merge vẫn tắt, bạn là người merge.") : null]
       : [element("p", "", "Thu hồi ngay " + waiting + " ủy quyền đang chờ và chuyển về thủ công."),
         element("p", "", "Yêu cầu đã rời máy chỉ được đối soát. Bật lại không chạy bù.")];
-    openDeliveryDialog({ title: (value ? "Bật " : "Tắt ") + names[key], ok: value ? "Bật" : "Tắt", action: "set_policy",
+    const label = staged(id) ? "giao hàng · " + reportName(id) : names[key];
+    openDeliveryDialog({ project: id, title: (value ? "Bật " : "Tắt ") + label, ok: value ? "Bật" : "Tắt", action: "set_policy",
       ticket: null, revision: policy.revision, body, payload: () => ({ key, value }),
       guard: () => {
-        const current = deliveryPolicy();
-        if (shipFor()?.stale) return "Dữ liệu cũ: làm mới được rồi mới thao tác.";
+        const current = deliveryPolicy(id);
+        if (id !== ownerId() || !current || current.revision !== policy.revision) return "Cấu hình đã đổi. Hãy xem lại.";
+        if (shipFor(id)?.stale) return "Dữ liệu cũ: làm mới được rồi mới thao tác.";
         if (!value) return "";
         if (current.stopped) return "Đang dừng khẩn cấp.";
         return key !== "enabled" && !current.enabled ? "GĐ3 đang tắt." : "";
@@ -9853,13 +9873,15 @@
   }
 
   function openStop() {
-    const policy = deliveryPolicy();
+    const id = ownerId(), policy = deliveryPolicy(id);
     const resume = Boolean(policy?.stopped);
-    openDeliveryDialog({ title: resume ? "Tiếp tục GĐ3" : "Dừng khẩn cấp GĐ3", ok: resume ? "Tiếp tục" : "Dừng ngay",
+    const title = (resume ? "Tiếp tục GĐ3" : "Dừng khẩn cấp GĐ3") + (feeds.size > 1 ? " · " + reportName(id) : "");
+    openDeliveryDialog({ project: id, title, ok: resume ? "Tiếp tục" : "Dừng ngay",
       action: resume ? "resume" : "emergency_stop", ticket: null, revision: policy?.revision ?? 0, payload: () => ({}),
       body: [element("p", "", resume ? "Hệ thống đối soát thao tác dở trước khi làm tiếp. Không tự chạy lại thao tác cũ."
         : "Chặn mọi thao tác GĐ3 mới và thu hồi ủy quyền đang xếp hàng. Yêu cầu đã gửi vẫn được đọc kết quả.")],
-      guard: () => resume && shipFor()?.stale ? "Dữ liệu cũ: làm mới được rồi mới tiếp tục." : "" });
+      guard: () => id !== ownerId() ? "Dự án đã đổi. Hãy xem lại."
+        : resume && shipFor(id)?.stale ? "Dữ liệu cũ: làm mới được rồi mới tiếp tục." : "" });
   }
 
   function acceptedText(spec, reply) {

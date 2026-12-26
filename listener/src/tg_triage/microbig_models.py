@@ -15,6 +15,7 @@ import threading
 import time
 
 from .codex_app_relay import EFFORT_VALUES, MODEL_RE, active_home
+from .delivery_profiles import MICROBIG, NEXORA
 
 DEFAULT = ("gpt-6.3-astra", "high")
 STAGES = ("analysis", "execution")
@@ -28,7 +29,7 @@ SETTINGS = "microbig-models.json"
 RESULT = "model-check.json"
 SWITCHES = "stage-switches.json"
 # The stages that can be switched off, for every project that has a program for them. "legacy" is the first project.
-SWITCHED = {"legacy": ("gd2",), "1498903305": ("gd2", "gd3")}
+SWITCHED = {NEXORA: ("gd2",), MICROBIG: ("gd2", "gd3")}
 CHECK_TTL = 600
 CHECK_INTERVAL = 30
 # `vendor:model`. Routers name their models `maker/model`, which the relay of the other workflows does not take.
@@ -334,21 +335,46 @@ def _switched_off(root):
     return off
 
 
-def switches(root):
-    off = _switched_off(root)
-    return {project: {stage: stage not in off.get(project, ()) for stage in stages} for project, stages in SWITCHED.items()}
+def _fixes_on(reports):
+    # Unlike the older stage file, a lost or malformed opt-in must never start work.
+    try:
+        value = _read(reports / "decisions/gd3-enabled.json", limit=4096)
+        return (set(value) == {"on", "actor", "at"} and value["on"] is True
+                and bool(re.fullmatch(r"admin-ui\.[a-f0-9]{12}", value["actor"]))
+                and type(value["at"]) is int and 0 < value["at"] <= time.time())
+    except (OSError, ValueError, TypeError, RecursionError):
+        return False
 
 
-def switch(root, project, stage, on, actor):
-    """The Agents look at this file before each ticket. What has already begun is brought to its end."""
-    if type(on) is not bool or type(project) is not str or stage not in SWITCHED.get(project, ()):
+def switches(root, nexora=None):
+    state = {}
+    if root is not None:
+        off = _switched_off(root)
+        state = {project: {stage: stage not in off.get(project, ()) for stage in stages}
+                 for project, stages in SWITCHED.items()}
+    if nexora is not None:
+        state.setdefault(NEXORA, {})["gd3"] = _fixes_on(nexora)
+    return state
+
+
+def switch(root, project, stage, on, actor, nexora=None):
+    """Only new fixes take this choice into account. Leave work already under way alone."""
+    if type(on) is not bool or type(project) is not str:
         raise ValueError("unknown stage")
     with _WRITE_LOCK:
-        state = switches(root)
-        state[project][stage] = on
-        off = {name: [key for key, value in stages.items() if not value] for name, stages in state.items()}
-        _publish(root / "decisions" / SWITCHES, dict(off={k: v for k, v in off.items() if v}, actor=actor, at=int(time.time())))
-    return state
+        if project == NEXORA and stage == "gd3" and nexora is not None:
+            path = nexora / "decisions/gd3-enabled.json"
+            if path.is_symlink() or path.parent.is_symlink() or nexora.is_symlink():
+                raise ValueError("unsafe switch path")
+            _publish(path, dict(on=on, actor=actor, at=int(time.time())))
+        else:
+            if root is None or stage not in SWITCHED.get(project, ()):
+                raise ValueError("unknown stage")
+            state = switches(root)
+            state[project][stage] = on
+            off = {name: [key for key, value in stages.items() if not value] for name, stages in state.items()}
+            _publish(root / "decisions" / SWITCHES, dict(off={k: v for k, v in off.items() if v}, actor=actor, at=int(time.time())))
+        return switches(root, nexora)
 
 
 if __name__ == "__main__":

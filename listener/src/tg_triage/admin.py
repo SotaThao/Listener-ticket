@@ -1231,6 +1231,8 @@ def _batch_detail(db, batch_id, source=MAIN, found=()):
 def _agent_logs(source):
     if source.project is None:
         yield "gd2", GD2_USAGE_PATH
+        if source.agents:
+            yield "gd3", source.agents / "gd3-usage.jsonl"
     elif source.agents:
         for stage in ("gd2", "gd3"):
             yield stage, source.agents / f"{stage}-usage.jsonl"
@@ -2165,10 +2167,11 @@ def _queue_order(directory):
     return order if type(order) is list and all(type(number) is int for number in order) else []
 
 
-def _stages_off(directory):
+def _stages_off(directory, nx=None):
     """The stages that start nothing new for this project. The Agents take a file they cannot read for off as well."""
     try:
-        return [stage for stage, on in microbig_models.switches(directory)[str(_REPORT_REPO_ID)].items() if not on]
+        state = microbig_models.switches(_REPORTS, directory)[nx.project] if nx else microbig_models.switches(directory)[MICROBIG]
+        return [stage for stage, on in state.items() if not on]
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return ["gd2", "gd3"]
 
@@ -2189,12 +2192,29 @@ def _save_queue_order(directory, order, seen, actor, now, nx=None):
         microbig_models._publish(directory / "decisions" / "queue-order.json", dict(order=order, actor=actor, at=int(now)))
 
 
-def _agent_line(directory, number, data, state):
+def _progress_path(directory, number, stage, nx):
+    folder = GD2_PROGRESS_DIR if nx and stage == "gd2" else directory / "progress" / stage
+    return folder / f"ticket-{number}.json"
+
+
+def _progress_record(directory, number, stage, nx):
+    path = _progress_path(directory, number, stage, nx)
+    if nx:
+        # Both native trackers publish 0640 snapshots. Only the issue repository owns ticket numbers.
+        from .delivery_files import read_bytes
+        data = json.loads(read_bytes(path, _PROGRESS_LIMIT))
+        if data["issue_number"] != number or data["ticket_ref"].casefold() != f"{nx.repository('be').name}#{number}":
+            raise ValueError("wrong progress source")
+        return data
+    return json.loads(_report_file(path.parent, path.name, _PROGRESS_LIMIT))
+
+
+def _agent_line(directory, number, data, state, nx=None):
     """Which Agent this ticket waits for and whether its turn has come, or None when no Agent has work on it."""
     if state in ("new", "refreshing") or state == "waiting-gd2" and data.get("gd2_state") != "failed":
         status, finished = "", 0
         with suppress(OSError, ValueError, KeyError, TypeError, RecursionError):
-            progress = json.loads(_report_file(directory / "progress" / "gd2", f"ticket-{number}.json", _PROGRESS_LIMIT))
+            progress = _progress_record(directory, number, "gd2", nx)
             status, finished = progress["status"], _count(progress.get("finished_at"))
         if state != "refreshing" and status in ("published", "done") and finished >= _count(data.get("seen")):
             return None  # done, and shown to the Owner within a minute
@@ -2253,11 +2273,11 @@ def _report(directory, number, full, enabled=False, nx=None, groups=()):
                              "answer": "refreshing"}[decision["action"]]
             view["decided_at"] = integer(decision["at"])
             view["updated_at"] = max(view["updated_at"], view["decided_at"])
-    stages = [stage for stage in ("gd2", "gd3") if (directory / "progress" / stage / f"ticket-{number}.json").is_file()]
+    stages = [stage for stage in ("gd2", "gd3") if _progress_path(directory, number, stage, nx).is_file()]
     if stages:
         view.update(progress=stages, native=True)
     if not full:
-        line = _agent_line(directory, number, data, view["state"])
+        line = _agent_line(directory, number, data, view["state"], nx)
         return dict(view, line=line) if line else view
     repo = nx.repository("be").name if nx else _REPORT_REPO
     view.update(main=sha(data.get("main")), gd2_sha=sha(data.get("gd2_sha")),
@@ -2364,10 +2384,10 @@ def _progress_cost(view):
                                          ts=view.get("updated_at") or view.get("started_at"))
 
 
-def _agent_progress(directory, number, stage):
+def _agent_progress(directory, number, stage, nx=None):
     """What the Agent of one stage is doing, in the shape GĐ2 already writes. None when there is nothing to show."""
     try:
-        data = json.loads(_report_file(directory / "progress" / stage, f"ticket-{number}.json", _PROGRESS_LIMIT))
+        data = _progress_record(directory, number, stage, nx)
         if data["issue_number"] != number or data["status"] not in ("running", "publishing", "published", "done", "failed", "queued"):
             return None
         usage = data["usage"]
@@ -2462,7 +2482,7 @@ def _agent_reports(directory, path, *, summary=False, nx=None, repo=None, env=No
                 items.append(dict(number=number, state="invalid", title=""))
         return {"configured": True, **({} if nx else {"chat_id": start["group"]}), "items": items, "total": len(numbers),
                 **({"order": _queue_order(directory)} if enabled else {}),
-                **({"off": off} if enabled and (off := _stages_off(directory)) else {})}
+                **({"off": off} if enabled and (off := _stages_off(directory, nx)) else {})}
     number = int(match[1])
     if number <= start["floor"]:
         return None
@@ -2471,7 +2491,7 @@ def _agent_reports(directory, path, *, summary=False, nx=None, repo=None, env=No
         return item
     if match[2] == "/progress":
         return dict(number=number, state=item["state"],
-                    **{stage: _agent_progress(directory, number, stage) for stage in ("gd2", "gd3")})
+                    **{stage: _agent_progress(directory, number, stage, nx) for stage in ("gd2", "gd3")})
     if match[2][1:-4] in _JOB_IMAGES:
         return _job_image(directory, number, match[2][1:-4], env, nx)
     if match[2] == "/changes.patch":
@@ -2801,6 +2821,18 @@ class _Handler(BaseHTTPRequestHandler):
         else:
             self._json(200, {"order": args["order"]})
 
+    def _stage_roots(self):
+        common = _REPORTS if _models_enabled(_REPORTS) else None
+        main = self._sources()[0][0].agents if self.server.nexora else None
+        if main:
+            nx = profile(NEXORA)
+            try:
+                if not _decision_enabled(main, _review_start(main, nx), nx):
+                    main = None
+            except (OSError, ValueError, TypeError, KeyError, RecursionError):
+                main = None
+        return common, main
+
     def _stage_switch(self):
         """Whether a stage starts new work for a project. It concerns every ticket, so it always asks for the password."""
         self.close_connection = True
@@ -2825,10 +2857,12 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json(429, {"error": "locked", "retry_after": retry}, retry_after=retry)
             elif not correct:
                 self._json(401, {"error": problem})
-            elif not _models_enabled(_REPORTS):
-                self._json(409, {"error": "settings_changed"})
             else:
-                self._json(200, {"projects": microbig_models.switch(_REPORTS, args["project"], args["stage"], args["on"], actor)})
+                common, main = self._stage_roots()
+                if not common and not main:
+                    self._json(409, {"error": "settings_changed"})
+                    return
+                self._json(200, {"projects": microbig_models.switch(common, args["project"], args["stage"], args["on"], actor, main)})
         except (secret_ipc.RemoteError, ValueError, TypeError):
             self._json(400, {"error": "bad_request"})
         except (OSError, KeyError, AttributeError, RecursionError):
@@ -3327,7 +3361,8 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json(401, {"error": "unauthorized"})
                 return
             try:
-                result = {"projects": microbig_models.switches(_REPORTS)} if _models_enabled(_REPORTS) else {}
+                state = microbig_models.switches(*self._stage_roots())
+                result = {"projects": state} if state else {}
             except (OSError, KeyError, ValueError, TypeError, AttributeError, RecursionError):
                 self._unavailable()
             else:
