@@ -1,7 +1,7 @@
 """What the programs of the five bots do on GitHub. One request as JSON on stdin, one answer as JSON on stdout.
 
 The client, the reading of a pull request and the five proofs of a deployment are those of GĐ3 in tg_triage, used as they
-are. New here: a request says how things should be and may be repeated. After an answer that got lost the next request
+are. A request names its project, see `use`. New here: a request says how things should be and may be repeated. After an answer that got lost the next request
 looks at GitHub first, so there is nothing to remember and nothing is made twice.
 """
 import base64
@@ -17,7 +17,16 @@ from tg_triage.delivery_worker import Refused, Worker
 from tg_triage.issue_format import _quote, redact, redact_public_ticket_text, sanitize
 
 LABEL = "source:agent-team"
-OWNER = flow.REPO.split("/")[0]
+
+
+def use(project):
+    """GĐ3 keeps the facts of its one project in constants. A process here serves one request, so they are set once, to the
+    project of that request. Returns what the client needs."""
+    flow.REPO = project["repo"]
+    flow.NEW_TEST = re.compile(project["kiem_thu_moi"])
+    flow.WORKFLOW_ID, flow.WORKFLOW_PATH, flow.JOB_NAME = project["workflow_id"], project["workflow"], project["job"]
+    flow.STEP_DEPLOY, flow.STEP_SMOKE = project["buoc_dua_len"], project["buoc_kiem"]
+    return dict(api="https://api.github.com/repos/" + flow.REPO, version_url=project["phien_ban"])
 
 
 class Reader:
@@ -112,7 +121,7 @@ def deliver(github, ask):
             github.post("/git/refs", {"ref": "refs/heads/" + branch, "sha": commit})
         head = commit
     if pull is None:
-        found = [item for item in github.pages(f"/pulls?state=open&base=main&head={OWNER}:{branch}")
+        found = [item for item in github.pages(f"/pulls?state=open&base=main&head={flow.REPO.split('/')[0]}:{branch}")
                  if (item["head"].get("repo") or {}).get("full_name") == flow.REPO]
         pull = found[0] if found else None
     text = {"title": f"{branch}: {flow.quoted(ask['title'])}"[:200], "body": flow.pr_body(number, ask["report"])}
@@ -192,7 +201,7 @@ ASKS = {"deliver": deliver, "look": look, "merge": merge, "issue": issue}
 
 def answer(ask, github=None):
     try:
-        return ASKS[ask["op"]](github or GitHub(ask["token"]), ask)
+        return ASKS[ask["op"]](github or GitHub(ask["token"], **use(ask["project"])), ask)
     except GitHubError as error:
         return {"status": "error", "code": f"github_{error.status}"}
     except Refused as error:

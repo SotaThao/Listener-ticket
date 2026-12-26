@@ -5,6 +5,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { Refused } from '../step-journal/note.mjs'
 import { BEFORE_APPROVAL, HOLDS_FILES, next, ROLES, sharedFile, STATES } from './flow.mjs'
+import { isCode } from './projects.mjs'
 
 const SCHEMA = `
 CREATE TABLE ticket (
@@ -130,7 +131,7 @@ export function openTeam(path) {
     create(by, { du_an, so, tieu_de, noi_dung, nguon }) {
       if (!['listener', 'owner'].includes(by)) throw new Refused('role', `${ROLES[by] || by} không được tạo ticket.`)
       if (by === 'owner') nguon = 'owner'
-      if (![du_an, tieu_de, noi_dung, nguon].every(said) || !Number.isInteger(so) || so < 1) throw new Refused('data', 'Ticket cần dự án, số, tiêu đề, nội dung và nguồn.')
+      if (!isCode(du_an) || ![tieu_de, noi_dung, nguon].every(said) || !Number.isInteger(so) || so < 1) throw new Refused('data', 'Ticket cần dự án, số, tiêu đề, nội dung và nguồn.')
       if (by === 'listener' && nguon === 'owner') throw new Refused('role', 'Tin trên kênh không được tính là việc Owner giao.') // MM-103
       return together(() => {
         const known = by === 'listener' && one('SELECT ticket FROM nguon WHERE ma = ?', nguon)
@@ -145,14 +146,14 @@ export function openTeam(path) {
 
     /** The next ticket for this bot, or null. A worker does one at a time: the one it has not finished comes first.
      *  DEV fixes on a machine: with `may` it gets the tickets sent there, without it the ones that need a proposal. */
-    claim(by, name, { may, du_an } = {}) {
+    claim(by, name, { may } = {}) {
       worker(name)
       const states = Object.keys(STATES).filter(state => STATES[state].lam === by && (by !== 'dev' || (state === 'dang-lam') === Boolean(may)))
       if (!states.length) throw new Refused('role', `${ROLES[by] || by} không có hàng chờ.`)
       return together(() => {
         if (stopped(by)) return null
-        const inStates = `trang_thai IN (${states.map(() => '?').join()})` + (may ? ' AND may = ?' : '') + (du_an ? ' AND du_an = ?' : '')
-        const given = [...states, ...(may ? [may] : []), ...(du_an ? [du_an] : [])]
+        const inStates = `trang_thai IN (${states.map(() => '?').join()})` + (may ? ' AND may = ?' : '')
+        const given = [...states, ...(may ? [may] : [])]
         const found = one(`SELECT id FROM ticket WHERE nguoi_giu = ? AND ${inStates}`, name, ...given)
           || all(`SELECT id FROM ticket WHERE nguoi_giu IS NULL AND ${inStates} ORDER BY uu_tien, vao`, ...given)
             .find(({ id }) => { const t = row(id); return t.trang_thai !== 'san-sang' || !blockedBy(t) })
@@ -281,7 +282,7 @@ export function openTeam(path) {
     /** A channel the Owner assigned to a project. `ma` is the connection and the place in it, "ten:id". `nguoi_gui`: who may ask, null for all. */
     setChannel(by, { ma, du_an, chi_doc = false, bat = true, nguoi_gui = null }) {
       if (by !== 'owner') throw new Refused('role', 'Chỉ Owner được gán kênh.') // MM-99
-      if (!/^[a-z0-9-]+:[^/\s]+$/.test(ma || '') || !said(du_an) || !(nguoi_gui === null || Array.isArray(nguoi_gui) && nguoi_gui.every(said))) throw new Refused('data', 'Kênh cần mã dạng "ket-noi:id", dự án, và danh sách người gửi hợp lệ.')
+      if (!/^[a-z0-9-]+:[^/\s]+$/.test(ma || '') || !isCode(du_an) || !(nguoi_gui === null || Array.isArray(nguoi_gui) && nguoi_gui.every(said))) throw new Refused('data', 'Kênh cần mã dạng "ket-noi:id", dự án, và danh sách người gửi hợp lệ.')
       together(() => {
         const known = one('SELECT du_an FROM kenh WHERE ma = ?', ma)
         if (known && known.du_an !== du_an && one("SELECT 1 FROM tin_den WHERE kenh = ? AND trang_thai IN ('moi', 'tao')", ma)) throw new Refused('busy', 'Kênh còn tin chưa xử lý xong nên chưa đổi dự án được.')
@@ -335,7 +336,7 @@ export function openTeam(path) {
       run('INSERT INTO may (ten, luc, tu) VALUES (?, ?, 0) ON CONFLICT (ten) DO UPDATE SET tu = CASE WHEN excluded.luc - luc > ? THEN excluded.luc ELSE tu END, luc = excluded.luc', ten, now, LOST)
     },
     machines: (now = Date.now()) => all('SELECT * FROM may ORDER BY tu, ten').map(({ ten, luc, tu, nghi }) => ({ ten, luc, nghi: nghi === 1, noi: now - luc <= LOST, on_dinh: now - luc <= LOST && now - tu >= STEADY,
-      dang_lam: one("SELECT so FROM ticket WHERE may = ? AND trang_thai = 'dang-lam'", ten)?.so ?? null })),
+      dang_lam: null, du_an: null, ...one("SELECT so dang_lam, du_an FROM ticket WHERE may = ? AND trang_thai = 'dang-lam'", ten) })),
     /** Maintenance: it finishes what it has and gets nothing new. */
     restMachine(by, ten, on) {
       if (by !== 'owner') throw new Refused('role', 'Chỉ Owner được cho máy nghỉ.')

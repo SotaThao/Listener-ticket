@@ -1,42 +1,47 @@
-// What the bots of one project share. Everything that runs an Agent, prepares the source or judges a fix comes from
-// listener/gd2-native, read only: this system adds the roles, the queue and the journal around it.
+// What the bots share. A bot is a role and serves every project; `of` gives it what belongs to the project of its ticket.
 import { createHash, randomBytes } from 'node:crypto'
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { splitModel } from '../../listener/gd2-native/codex-agent.mjs'
-import { createProgressTracker, recordUsage } from '../../listener/gd2-native/gd2-runner.mjs'
-import { refreshSource } from '../../listener/gd2-native/microbig-gd2.mjs'
-import { sandboxed } from '../../listener/gd2-native/microbig-gd3.mjs'
-import { projectToken, REPO, syncMirror } from '../../listener/gd2-native/microbig-workspace.mjs'
-import { uploadEvidenceImages } from '../../listener/gd2-native/publish.mjs'
-import { stageModels } from '../../listener/gd2-native/stage-settings.mjs'
-import { holdsSecret, runAgent } from '../../listener/gd2-native/vendor-agent.mjs'
+import { readProject } from '../core/projects.mjs'
 import { Refused } from '../step-journal/note.mjs'
 import { askGitHub } from './github.mjs'
+import { createProgressTracker, exportTree, holdsSecret, recordUsage, runAgent, sandboxed, splitModel, stageModels, syncMirror, tokenOf, uploadEvidenceImages } from './tg-triage.mjs'
 
-const HERE = dirname(fileURLToPath(import.meta.url))
-const GUIDES = join(HERE, '..', '..', 'listener', 'gd2-native')
+const ROLES = join(dirname(fileURLToPath(import.meta.url)), '..', 'roles')
 export const FOREVER = 2 ** 31 - 1 // the longest a timer of Node can wait: work has no time limit (MM-26)
 
-/** What microbig-sandbox.sh has to know: the folders of this system, never those of tg-triage. */
-export const sandboxEnv = ({ cfg }) => ({ MICROBIG_DATA: cfg.data, GD2_TICKETS_ROOT: cfg.tickets, GD2_CODEX_BIN: cfg.sandbox })
-
-/** `home` belongs to this system alone. The settings of the Owner (models) are read where Admin keeps them. */
-export function context({ home, team, project = 'microbig', models, routes, sandbox = '', quota = {}, deps = {} }) {
-  const cfg = { jobs: join(home, 'jobs'), progressDir: join(home, 'progress', 'dev'), usage: join(home, 'usage.jsonl'), data: join(home, 'data'), tickets: join(home, 'tickets'), routes, sandbox }
-  for (const dir of [cfg.jobs, cfg.data, cfg.tickets, join(home, 'fixes'), join(home, 'evidence')]) mkdirSync(dir, { recursive: true, mode: 0o700 })
-  return {
-    home, team, project, models, quota, cfg, repo: REPO, journal: join(home, 'journal'), mirror: join(cfg.data, 'main.git'), sources: join(cfg.data, 'source'),
+/** `home` belongs to this system alone. The settings of the Owner (models) are read where Admin keeps them.
+ *  `journals`: where the journal of each project is pushed to, by its code. */
+export function context({ home, team, models, routes, sandbox = '', quota = {}, journals = {}, deps = {} }) {
+  const cfg = { jobs: join(home, 'jobs'), usage: join(home, 'usage.jsonl'), data: join(home, 'data'), tickets: join(home, 'tickets'), routes, sandbox }
+  for (const dir of [cfg.jobs, join(cfg.data, 'work'), cfg.tickets, join(home, 'fixes')]) mkdirSync(dir, { recursive: true, mode: 0o700 })
+  const shared = {
+    home, team, models, quota, cfg,
     deps: {
-      agent: runAgent, sync: syncMirror, token: () => projectToken(routes), refresh: refreshSource, upload: uploadEvidenceImages, github: askGitHub,
+      agent: runAgent, sync: syncMirror, token: project => tokenOf(routes, project), upload: uploadEvidenceImages, github: askGitHub,
       run: (work, cwd, command, extra) => sandboxed(sandbox, work, cwd, command, extra),
-      install: (work, folder, must) => must(folder, ['npm', 'ci', '--no-audit', '--no-fund'], 15), ...deps,
+      install: (work, folder, install) => install(), ...deps,
     },
   }
+  /** The same bot for one project. The profile is read again each time: projects may be added and changed while the bots run. */
+  shared.of = ma => {
+    const project = readProject(home, ma), folder = join(home, 'projects', ma), mirror = join(folder, 'main.git')
+    mkdirSync(folder, { recursive: true, mode: 0o700 })
+    const ctx = { ...shared, project, repo: project.repo, mirror, journal: join(folder, 'journal'), evidence: join(folder, 'evidence'), journalAt: journals[ma], progress: bot => join(folder, 'progress', bot) }
+    ctx.token = () => ctx.deps.token(project)
+    /** Bring our copy of the source to the newest main and return its commit. */
+    ctx.sync = () => ctx.deps.sync({ mirror, token: ctx.token(), remote: project.remote })
+    return ctx
+  }
+  return shared
 }
 
-export const guide = name => readFileSync(join(existsSync(join(HERE, name)) ? HERE : GUIDES, name), 'utf8')
+export const guide = name => readFileSync(join(ROLES, name), 'utf8')
+/** What an Agent is told: its role, then the project, then the ticket. Only the middle part differs between projects. */
+export const brief = (ctx, guides, dir, ticket, ...more) => [...guides.map(guide), `\n---\n# Dự án: ${ctx.project.ten}`, `- **Kho mã:** \`${ctx.repo}\``, `- **Website đang chạy:** ${ctx.project.trang_that}`, '', ctx.project.mo_ta,
+  '\n---\n# Việc hiện tại', `- **Thư mục:** \`${dir}\``, `- **Ticket:** \`${ctx.repo}#${ticket.so}\` · ${ticket.tieu_de}`,
+  ...['request.md', 'messages.md', 'owner.md'].map(name => { const data = left(join(dir, 'context'), name); return data ? `\n## context/${name}\n${data}` : '' }), ...more].join('\n')
 export const newId = (ticket, kind) => `${ticket.so}-${kind}-${randomBytes(8).toString('hex')}`
 /** The model the Owner picked on Admin for this kind of work: 'analysis' or 'execution'. */
 export const modelFor = (ctx, stage) => stageModels(ctx.models, stage).primary
@@ -76,7 +81,7 @@ export function loadFix(ctx, ticket) {
 
 /** The folder of a ticket as the guides describe it. Rebuilt from the queue every time, so it always says what is known now. */
 export async function ticketFolder(ctx, ticket) {
-  const dir = join(ctx.cfg.tickets, 'bug', 'ticket-' + ticket.so), given = join(dir, 'context')
+  const dir = join(ctx.cfg.tickets, ctx.project.ma, 'ticket-' + ticket.so), given = join(dir, 'context')
   mkdirSync(given, { recursive: true })
   mkdirSync(join(dir, 'evidence'), { recursive: true })
   const history = ctx.team.history(ticket.id), of = (...names) => history.filter(event => names.includes(event.su_kien))
@@ -86,7 +91,7 @@ export async function ticketFolder(ctx, ticket) {
     ...of('khong-tai-hien').slice(-1).map(event => '## Lần tái hiện trước không thành\n' + event.du_lieu.ly_do)].join('\n\n'))
   put('owner.md', of('tra-loi', 'tra-lai', 'duyet').map(event => event.du_lieu.noi_dung || event.du_lieu.ly_do).filter(Boolean).map((text, i) => `### Lần ${i + 1}\n${text}`).join('\n\n'))
   // The pictures of the customer, where the guides look for them.
-  const pictures = join(given, 'telegram')
+  const pictures = join(given, 'anh')
   rmSync(pictures, { recursive: true, force: true })
   for (const { anh } of ctx.team.messagesOf(ticket.id)) for (const file of anh) {
     if (existsSync(join(ctx.home, 'anh', file))) { mkdirSync(pictures, { recursive: true }); copyFileSync(join(ctx.home, 'anh', file), join(pictures, file)) }
@@ -115,18 +120,19 @@ export function spend(ctx, ticket, bot, model, usage, began, state) {
 }
 
 /** One Agent session in the folder of a ticket: no code to change, an answer to leave. */
-export async function session(ctx, claim, { bot, order, guides, results, source = true }) {
+export async function session(ctx, claim, { bot, order, guides, results }) {
   const { ticket } = claim, dir = await ticketFolder(ctx, ticket), began = Date.now()
   for (const name of results) rmSync(join(dir, name), { recursive: true, force: true })
-  if (source) await ctx.deps.refresh({ mirror: ctx.mirror, sources: ctx.sources, token: ctx.deps.token(), remote: ctx.remote })
+  const copy = join(dir, 'nguon') // of its own, so nothing it does there reaches anybody else
+  rmSync(copy, { recursive: true, force: true })
+  await exportTree(ctx.mirror, await ctx.sync(), copy)
   const { model, effort } = modelFor(ctx, 'analysis')
-  const progress = createProgressTracker({ key: String(ticket.id), ticketDir: dir, task: { repo: ctx.repo, issueNumber: ticket.so, intent: bot } }, began, join(ctx.home, 'progress', bot), 'Chuẩn bị')
-  const text = name => { const data = left(join(dir, 'context'), name); return data ? `\n## context/${name}\n${data}` : '' }
+  const progress = createProgressTracker({ key: String(ticket.id), ticketDir: dir, task: { repo: ctx.repo, issueNumber: ticket.so, intent: bot } }, began, ctx.progress(bot), 'Chuẩn bị')
   let usage, state = 'failed'
   try {
     const run = await whileHeld(ctx, claim, signal => ctx.deps.agent({
       ticketDir: dir, model, effort, storageState: null, staffSession: null, codexBin: ctx.cfg.sandbox, timeoutMs: FOREVER, signal,
-      prompt: [...guides.map(guide), '\n---\n# Việc hiện tại', `- **Thư mục:** \`${dir}\``, `- **Ticket:** \`${ctx.repo}#${ticket.so}\``, text('request.md'), text('messages.md'), text('owner.md'), '\n' + order].join('\n'),
+      prompt: brief(ctx, guides, dir, ticket, '\n' + order),
       onProgress: event => { if (event.usage) usage = event.usage; progress.onAgentProgress({ ...event, stage: bot }) },
     }))
     usage = run?.usage || usage
@@ -137,6 +143,7 @@ export async function session(ctx, claim, { bot, order, guides, results, source 
     progress.finish('failed', { error: error.reason || error.message })
     throw error
   } finally {
+    rmSync(copy, { recursive: true, force: true })
     spend(ctx, ticket, bot, model, usage, began, state)
   }
 }

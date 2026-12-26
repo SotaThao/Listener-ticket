@@ -2,11 +2,15 @@
 // What the Admin page may ask and do, one request for each start:  node owner.mjs <data file>  with JSON on stdin.
 // Admin has already checked who it is and the password. Only what an Owner decides is possible here, nothing of a bot.
 import { existsSync, readFileSync } from 'node:fs'
+import { dirname } from 'node:path'
 import { Refused } from '../step-journal/note.mjs'
 import { ROLES, STATES } from './flow.mjs'
+import { listProjects, readProject } from './projects.mjs'
 import { EVERYTHING, openTeam } from './team.mjs'
 
 const EVENTS = ['duyet', 'tra-lai', 'tra-loi', 'uu-tien', 'uy-quyen', 'thu-hoi', 'dung']
+/** Work is only taken for a project we know: the bots could do nothing with the rest. */
+const known = ma => readProject(dirname(file), String(ma ?? ''))
 const brief = ({ id, du_an, so, tieu_de, trang_thai, ten_trang_thai, uu_tien, may, pr, nguoi_giu, uy_quyen }) => ({ id, du_an, so, tieu_de, trang_thai, ten_trang_thai, uu_tien, may, pr, nguoi_giu, uy_quyen: uy_quyen === 1 })
 
 const ASKS = {
@@ -14,7 +18,7 @@ const ASKS = {
     const all = team.list(), open = all.filter(ticket => !STATES[ticket.trang_thai].het)
     return { bot: Object.entries(team.queues()).map(([ma, queue]) => ({ ma, ten: ROLES[ma], ...queue })), tam_dung: team.stops(), dung_het: team.stops().some(stop => stop.bot === EVERYTHING),
       ticket: [...open, ...all.filter(ticket => STATES[ticket.trang_thai].het).sort((a, b) => b.vao - a.vao).slice(0, 50)].map(brief),
-      may: team.machines(), kenh: team.channels(), khong_ro: team.unclear() }
+      may: team.machines(), kenh: team.channels(), khong_ro: team.unclear(), du_an: listProjects(dirname(file)) }
   },
   ticket(team, { id }) {
     const ticket = team.get(id), history = team.history(id)
@@ -26,10 +30,10 @@ const ASKS = {
       if (!Number.isInteger(seen)) throw new Refused('data', 'Thiếu phiên bản đang xem.')
       team.event('owner', id, action, { ...data, nguoi: String(actor || '') }, undefined, seen)
     } else if (action === 'tam-dung' || action === 'chay-lai') team.setStopped('owner', data.bot, action === 'tam-dung')
-    else if (action === 'kenh') team.setChannel('owner', data)
+    else if (action === 'kenh') { if (data.bat !== false) known(data.du_an); team.setChannel('owner', data) }
     else if (action === 'may-nghi') team.restMachine('owner', data.may, data.nghi)
     else if (action === 'tin') team.settleMessage('owner', data.tin, data.da_toi === true)
-    else if (action === 'tao') return { id: team.create('owner', data).id }
+    else if (action === 'tao') { known(data.du_an); return { id: team.create('owner', data).id } }
     else throw new Refused('data', 'Không có thao tác này.')
     return {}
   },

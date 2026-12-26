@@ -1,7 +1,7 @@
 // Listener with its Telegram connection, BA, Điều phối and the run loop. Fake Telegram, fake AI, real queue.
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -40,7 +40,7 @@ test('messages become one ticket with their pictures, chatter does not', async t
   await s.round()
   const [ticket, ...others] = s.team.list()
   assert.deepEqual([ticket.so, ticket.tieu_de, ticket.noi_dung, ticket.nguon, ticket.trang_thai, others.length], [301, 'Ảnh méo', 'Ảnh bị méo', 'tg:1/1', 'dang-lam-ro', 0])
-  assert.equal(readdirSync(join(await ticketFolder(s.ctx, ticket), 'context/telegram')).length, 1)
+  assert.equal(readdirSync(join(await ticketFolder(s.ctx, ticket), 'context/anh')).length, 1)
   await s.round()
   assert.deepEqual([s.team.list().length, s.issues.size, s.calls.length], [1, 1, 1], 'nothing new, no AI')
 })
@@ -277,7 +277,7 @@ test('the Owner gets every message until there is a receipt', async t => {
   await assert.rejects(report(s.ctx, 'dp', async () => { throw new Error('mất mạng') }), error => error.again)
   const got = []
   while (await report(s.ctx, 'dp', async text => { got.push(text); return '1' }));
-  assert.deepEqual(got, ['#101 Ảnh méo\nCó đề xuất cần duyệt.'])
+  assert.deepEqual(got, ['[demo] #101 Ảnh méo\nCó đề xuất cần duyệt.'])
 })
 
 test('one round of a bot: errors, quota, a stopped ticket', async t => {
@@ -298,11 +298,10 @@ test('one round of a bot: errors, quota, a stopped ticket', async t => {
 
 test('the program starts with real settings and keeps running', async t => {
   const s = await setup(t), file = join(s.root, 'settings.json')
-  writeFileSync(file, json({ home: s.ctx.home, du_an: 'demo', models: 'x', routes: 'x', sandbox: '' }))
+  writeFileSync(file, json({ home: s.ctx.home, models: 'x', routes: 'x', sandbox: '' }))
   const run = (...args) => new Promise(done => { const child = execFile(process.execPath, ['--no-warnings', fileURLToPath(new URL('../run.mjs', import.meta.url)), ...args], { timeout: 4000 }, (error, out, err) => done({ killed: child.killed, err })) })
   const results = await Promise.all([['ba'], ['qa'], ['giao'], ['dieu-phoi'], ['listener'], ['dev'], ['dev', 'A']].map(args => run(file, ...args)))
   for (const { killed, err } of results) assert.deepEqual([killed, err], [true, ''])
   assert.ok(s.team.machines()[0].noi)
-  assert.ok(existsSync(join(s.ctx.journal, 'journal.git')))
 })
 })

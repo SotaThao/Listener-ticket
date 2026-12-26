@@ -22,6 +22,7 @@ window.agentTeam = parts => {
 
   const chosen = () => Number(/^#agent-team\/([1-9]\d{0,9})$/.exec(location.hash)?.[1]) || null;
   const when = iso => new Date(iso).toLocaleString("vi-VN", { hour: "2-digit", minute: "2-digit", day: "2-digit", month: "2-digit" });
+  const projectName = ma => data.du_an.find(project => project.ma === ma)?.ten || ma;
   const quote = text => element("p", "delivery-quote team-said", text);
   const bullets = lines => { const list = element("ul", "team-bullets"); list.append(...lines.map(line => element("li", "", line))); return list; };
 
@@ -83,7 +84,7 @@ window.agentTeam = parts => {
     const buttons = element("div", "delivery-actions");
     buttons.append(...actions(t));
     const question = stopped || t.trang_thai === "cho-khach" ? came?.du_lieu.cau_hoi || came?.du_lieu.ly_do : "";
-    const nodes = [head, deliveryCardBlock("Hiện tại", pairs([["Trạng thái", deliveryTag(t.ten_trang_thai, tones[t.trang_thai] || "run")], ["Ưu tiên", t.uu_tien], ["Độ khó", { de: "Dễ", vua: "Vừa", kho: "Khó" }[t.do_kho] || "Chưa rõ"],
+    const nodes = [head, deliveryCardBlock("Hiện tại", pairs([["Dự án", projectName(t.du_an)], ["Trạng thái", deliveryTag(t.ten_trang_thai, tones[t.trang_thai] || "run")], ["Ưu tiên", t.uu_tien], ["Độ khó", { de: "Dễ", vua: "Vừa", kho: "Khó" }[t.do_kho] || "Chưa rõ"],
       ["Nguồn", t.nguon === "owner" ? "Owner giao" : t.nguon], ...(t.may ? [["Máy", t.may], ["Model", t.model]] : []), ...(t.pr ? [["PR", "#" + t.pr]] : []), ["Tự merge", t.uy_quyen ? "Đã ủy quyền" : "Chưa ủy quyền"]]),
     question && quote(question), buttons.childElementCount ? buttons : null)];
     if (t.de_xuat) nodes.push(deliveryCardBlock("Đề xuất", element("p", "team-said", t.de_xuat.nguyen_nhan), element("p", "team-said", t.de_xuat.cach_sua), element("p", "agent-note", "Tệp được sửa"), bullets(t.de_xuat.tep)));
@@ -113,11 +114,17 @@ window.agentTeam = parts => {
     const check = (name, label, on) => { const wrap = element("label", "agent-note"), box = element("input"); box.type = "checkbox"; box.id = "delivery-field-" + name; box.checked = on; wrap.append(box, " " + label); return wrap; };
     const id = textInput("channel", channel?.ma, true);
     id.readOnly = Boolean(channel);
+    const project = element("select"), known = data.du_an.filter(item => !item.loi);
+    project.name = "project";
+    for (const item of known) project.append(new Option(item.ten, item.ma));
+    if (channel && !known.some(item => item.ma === channel.du_an)) project.prepend(new Option(projectName(channel.du_an), channel.du_an));
+    if (channel) project.value = channel.du_an;
+    queueMicrotask(() => wrapControl(project));
     return { action: "kenh", title: channel ? "Sửa kênh" : "Gán kênh", ok: "Lưu kênh",
-      body: [line("Listener chỉ đọc kênh đã gán. Mỗi kênh chỉ để một hệ thống xử lý."), dialogField("Mã kênh, dạng ket-noi:id", id), dialogField("Dự án", textInput("project", channel?.du_an || "microbig", true)),
+      body: [line("Listener chỉ đọc kênh đã gán. Mỗi kênh chỉ để một hệ thống xử lý."), dialogField("Mã kênh, dạng ket-noi:id", id), dialogField("Dự án", project),
         dialogField("Mã người được gửi yêu cầu, cách nhau bằng dấu phẩy (bỏ trống là mọi người)", textInput("people", channel?.nguoi_gui?.join(", "), false)), check("readonly", "Chỉ đọc, không trả lời trên kênh", channel?.chi_doc ?? false), check("on", "Đang bật", channel?.bat ?? true)],
       payload: () => { const people = fieldValue("people").split(",").map(text => text.trim()).filter(Boolean);
-        return { ma: fieldValue("channel").trim(), du_an: fieldValue("project").trim(), nguoi_gui: people.length ? people : null, chi_doc: $("delivery-field-readonly").checked, bat: $("delivery-field-on").checked }; } };
+        return { ma: fieldValue("channel").trim(), du_an: fieldValue("project"), nguoi_gui: people.length ? people : null, chi_doc: $("delivery-field-readonly").checked, bat: $("delivery-field-on").checked }; } };
   }
 
   function overviewNodes() {
@@ -127,13 +134,14 @@ window.agentTeam = parts => {
       bot.tam_dung && deliveryTag("Tạm dừng", "hold"), data.dung_het ? null : pause(bot.ma, bot.ten, bot.tam_dung)]), pause("tat-ca", "tất cả bot", data.dung_het, true))];
     if (data.khong_ro.length) nodes.push(deliveryCardBlock("Không rõ đã gửi tới khách chưa", line("Mở kênh để xem, rồi chọn."), rows(data.khong_ro, message => [nameOf(message.noi_dung),
       ...[["Đã tới", true], ["Chưa tới, gửi lại", false]].map(([label, arrived]) => deliveryButton(label, "", () => decide({ id: null, action: "tin", title: label, ok: label, body: [quote(message.noi_dung)], payload: () => ({ tin: message.id, da_toi: arrived }) }), "team-tin-" + message.id + arrived))])));
-    nodes.push(deliveryCardBlock("Máy trạm", data.may.length ? rows(data.may, machine => [nameOf(machine.ten, machine.dang_lam ? "Đang làm #" + machine.dang_lam : "Rảnh"),
+    nodes.push(deliveryCardBlock("Máy trạm", data.may.length ? rows(data.may, machine => [nameOf(machine.ten, machine.dang_lam ? "Đang làm " + projectName(machine.du_an) + " #" + machine.dang_lam : "Rảnh"),
       deliveryTag(!machine.noi ? "Mất kết nối" : machine.nghi ? "Đang nghỉ" : machine.on_dinh ? "Sẵn sàng" : "Vừa kết nối lại", !machine.noi ? "danger" : machine.nghi || !machine.on_dinh ? "hold" : "ok"),
       deliveryButton(machine.nghi ? "Cho nhận việc" : "Cho nghỉ", "", () => decide({ id: null, action: "may-nghi", title: (machine.nghi ? "Cho nhận việc: " : "Cho nghỉ: ") + machine.ten, ok: machine.nghi ? "Cho nhận việc" : "Cho nghỉ",
         body: [line(machine.nghi ? "Máy được giao việc trở lại." : "Máy làm xong việc đang có rồi không nhận việc mới.")], payload: () => ({ may: machine.ten, nghi: !machine.nghi }) }), "team-may-" + machine.ten)]) : line("Chưa có máy nào kết nối.")));
-    nodes.push(deliveryCardBlock("Kênh của Listener", data.kenh.length ? rows(data.kenh, channel => [nameOf(channel.ma, [channel.du_an, channel.chi_doc ? "chỉ đọc" : "được trả lời", channel.nguoi_gui ? channel.nguoi_gui.length + " người được gửi" : "mọi người được gửi", channel.tin_cho ? channel.tin_cho + " tin chờ xử lý" : "", channel.loi].filter(Boolean).join(" · ")),
+    nodes.push(deliveryCardBlock("Kênh của Listener", data.kenh.length ? rows(data.kenh, channel => [nameOf(channel.ma, [projectName(channel.du_an), channel.chi_doc ? "chỉ đọc" : "được trả lời", channel.nguoi_gui ? channel.nguoi_gui.length + " người được gửi" : "mọi người được gửi", channel.tin_cho ? channel.tin_cho + " tin chờ xử lý" : "", channel.loi].filter(Boolean).join(" · ")),
       deliveryTag(channel.loi ? "Lỗi kết nối" : channel.bat ? "Đang bật" : "Đã tắt", channel.loi ? "danger" : channel.bat ? "ok" : "hold"), deliveryButton("Sửa", "", () => decide({ id: null, ...channelSpec(channel) }), "team-kenh-" + channel.ma)]) : line("Chưa gán kênh nào."),
     deliveryButton("Gán kênh", "", () => decide({ id: null, ...channelSpec(null) }), "team-kenh")));
+    nodes.push(deliveryCardBlock("Dự án", rows(data.du_an, project => [nameOf(project.ten, project.loi || project.repo), project.loi && deliveryTag("Hồ sơ lỗi", "danger")])));
     return nodes;
   }
 
@@ -146,14 +154,14 @@ window.agentTeam = parts => {
     setText(count, String(need));
     if (!shown) return;
     setStatus($("team-status"), data.ticket.length ? need ? need + " ticket cần bạn quyết định" : "Không có việc nào chờ bạn" : "Chưa có ticket nào");
-    const key = JSON.stringify([data.ticket, id]), sorted = [...data.ticket.filter(mine), ...data.ticket.filter(item => !mine(item))]; // what waits for the Owner comes first
+    const key = JSON.stringify([data.ticket, data.du_an, id]), sorted = [...data.ticket.filter(mine), ...data.ticket.filter(item => !mine(item))]; // what waits for the Owner comes first
     if (key !== listKey) {
       listKey = key;
       reconcileRows(list, sorted, item => String(item.id), (node, item) => {
         const button = element("button"), foot = element("span", "team-line");
         button.type = "button";
         if (item.id === id) button.setAttribute("aria-current", "true");
-        foot.append(deliveryTag(item.ten_trang_thai, tones[item.trang_thai] || "run"), element("span", "agent-note", "Ưu tiên " + item.uu_tien));
+        foot.append(deliveryTag(item.ten_trang_thai, tones[item.trang_thai] || "run"), element("span", "agent-note", projectName(item.du_an) + " · Ưu tiên " + item.uu_tien));
         button.append(element("strong", "", "#" + item.so + " " + item.tieu_de), foot);
         button.addEventListener("click", () => { location.hash = "#agent-team/" + item.id; });
         const focused = node.contains(document.activeElement);

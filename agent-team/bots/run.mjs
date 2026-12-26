@@ -2,19 +2,20 @@
 // Runs one bot:  node run.mjs <settings.json> <listener|ba|dev|qa|giao|dieu-phoi> [machine]
 // `dev` with a machine fixes what was given to that machine, without one it writes the proposals. Every bot is a process of
 // its own, so one that stands still holds up nobody else (MM-96). Stopping it is always safe: it goes on where it was.
+// A bot serves every project: which one it works for is written on the ticket it takes.
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { openTeam } from '../core/team.mjs'
-import { init } from '../step-journal/store.mjs'
 import { clarify } from './ba.mjs'
 import { telegramBot } from './channels/telegram-bot.mjs'
-import { context, sandboxEnv } from './context.mjs'
+import { context } from './context.mjs'
 import { assign, lookAtMachines, report } from './coordinator.mjs'
 import { fix, propose } from './dev.mjs'
 import { makeTickets, receive, sendOne, sortMessages } from './listener.mjs'
 import { accept, live, reproduce } from './qa.mjs'
 import { deliver, watch } from './release.mjs'
+import { sandboxEnv } from './tg-triage.mjs'
 
 const WORK = { 'dang-lam-ro': clarify, 'dang-tai-hien': reproduce, 'dang-de-xuat': propose, 'san-sang': assign, 'dang-chuyen': assign, 'dang-lam': fix, 'dang-kiem': accept, 'dang-giao': deliver, 'da-trien-khai': live }
 const TRIES = 3 // MM-77: the same ticket failing again and again goes to the Owner
@@ -23,16 +24,16 @@ const KINDS = { 'telegram-bot': telegramBot }
 
 /** One ticket of this bot. Returns how long to wait before the next: 0 when there may be more to do. */
 export async function turn(ctx, by, name, { may, failures = new Map(), work = WORK } = {}) {
-  const { team } = ctx, claim = team.claim(by, name, { may, du_an: ctx.project })
+  const { team } = ctx, claim = team.claim(by, name, { may })
   if (!claim) return PAUSE
   const { ticket } = claim, key = `${ticket.id} ${ticket.trang_thai}`
   try {
-    await work[ticket.trang_thai](ctx, claim)
+    await work[ticket.trang_thai](ctx.of(ticket.du_an), claim)
     failures.delete(key)
     return 0
   } catch (error) {
     if (['stale', 'changed'].includes(error.code)) return 0 // stopped by the Owner, or the customer wrote more: look at it as it is now
-    console.error(`[${name}] #${ticket.so} ${ticket.trang_thai}: ${error.message}`)
+    console.error(`[${name}] ${ticket.du_an}#${ticket.so} ${ticket.trang_thai}: ${error.message}`)
     if (error.quota) {
       if (team.holds(claim)) team.release(claim)
       team.notice(ticket.id, 'het-quota', 'Việc dừng lại ở bước gần nhất và tự làm tiếp khi có hạn mức mới.') // EC-13
@@ -62,9 +63,8 @@ async function main() {
     process.exit(1)
   }
   const settings = JSON.parse(readFileSync(file, 'utf8')), team = openTeam(join(settings.home, 'team.sqlite'))
-  const ctx = context({ home: settings.home, team, project: settings.du_an, models: settings.models, routes: settings.routes, sandbox: settings.sandbox, quota: settings.quota })
+  const ctx = context({ home: settings.home, team, models: settings.models, routes: settings.routes, sandbox: settings.sandbox, quota: settings.quota, journals: settings.nhat_ky })
   Object.assign(process.env, sandboxEnv(ctx))
-  if (bot === 'dev' && may && !existsSync(join(ctx.journal, 'journal.git'))) await init({ home: ctx.journal, project: settings.du_an, remote: settings.nhat_ky })
   const stop = new AbortController(), name = may ? `${bot}-${may}` : bot
   for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => process.exit(0)) // what was saved is saved; the next start takes the ticket back
   /** Do `body` for ever. It says how long to wait. An error of one round is written down and does not end the bot. */

@@ -1,7 +1,7 @@
 // The program behind the Admin page, started the way Admin starts it.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
@@ -60,12 +60,20 @@ test('only what an Owner decides is possible from the page', t => {
 })
 
 test('bots, channels, machines and unclear messages are changed from the page', t => {
-  const { team, act, says } = given(t)
+  const { dir, team, ask, act, says } = given(t)
   assert.equal(act('tam-dung', { bot: 'giao' }).ok, true)
   assert.equal(team.stopped('giao'), true)
   assert.equal(act('chay-lai', { bot: 'giao' }).ok, true)
   assert.equal(team.stopped('giao'), false)
   assert.equal(act('tam-dung', { bot: 'owner' }).code, 'data')
+  const kenh = { ma: 'telegram:nhom', du_an: 'demo', chi_doc: true, bat: true, nguoi_gui: ['7'] }, shipped = fileURLToPath(new URL('../../projects/', import.meta.url))
+  assert.equal(act('kenh', kenh).code, 'project', 'nobody could work on it')
+  assert.equal(act('tao', { du_an: 'demo', so: 8, tieu_de: 'x', noi_dung: 'x' }).code, 'project')
+  mkdirSync(join(dir, 'projects'))
+  for (const ending of ['.json', '.md']) cpSync(join(shipped, 'microbig' + ending), join(dir, 'projects', 'demo' + ending))
+  assert.equal(act('tao', { du_an: 'demo', so: 8, tieu_de: 'x', noi_dung: 'x' }).ok, true)
+  writeFileSync(join(dir, 'projects', 'hong.json'), '{')
+  assert.deepEqual(ask({ op: 'view' }).du_an.map(({ ma, loi }) => [ma, Boolean(loi)]), [['demo', false], ['hong', true], ['microbig', false]])
   assert.equal(act('kenh', { ma: 'telegram:nhom', du_an: 'demo', chi_doc: true, bat: true, nguoi_gui: ['7'] }).ok, true)
   assert.deepEqual([team.channels()[0].chi_doc, team.channels()[0].nguoi_gui], [true, ['7']])
   assert.equal(act('may-nghi', { may: 'máy lạ', nghi: true }).code, 'data')

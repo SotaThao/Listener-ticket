@@ -1,18 +1,18 @@
 // The program half of QA & Release: no AI, and the only bot that writes code to GitHub. It checks the accepted fix once
 // more, keeps one pull request for each ticket, watches it, and merges only what the Owner allowed for that ticket.
-import { holdsSecret } from '../../listener/gd2-native/vendor-agent.mjs'
 import { Refused } from '../step-journal/note.mjs'
 import { loadFix, whileHeld } from './context.mjs'
 import { inCopy } from './qa.mjs'
+import { holdsSecret } from './tg-triage.mjs'
 
 /** Asks GitHub. No answer is not a failure of the ticket: the same request can be made again later. */
 export async function github(ctx, request) {
-  const answer = await ctx.deps.github(request, ctx.deps.token())
+  const answer = await ctx.deps.github({ ...request, project: ctx.project.github }, ctx.token()), name = 'github ' + ctx.project.ma
   if (answer.status === 'error') {
-    if (['github_401', 'github_403', 'github_404'].includes(answer.code)) ctx.team.connectionFailed('github', `${answer.code.slice(7)}. Kiểm tra khóa GitHub và quyền của khóa.`)
+    if (['github_401', 'github_403', 'github_404'].includes(answer.code)) ctx.team.connectionFailed(name, `${answer.code.slice(7)}. Kiểm tra khóa GitHub và quyền của khóa.`)
     throw Object.assign(new Error('GitHub: ' + answer.code), { again: true })
   }
-  ctx.team.connectionWorks('github')
+  ctx.team.connectionWorks(name)
   return answer
 }
 
@@ -48,12 +48,19 @@ export async function deliver(ctx, claim) {
 const WAIT = ['ci_missing', 'ci_running', 'ci_changed', 'main_unknown', 'mergeable_unknown']
 const WHY = { changes_requested: 'có người yêu cầu sửa', draft: 'PR đang là bản nháp', not_mergeable: 'GitHub chưa cho merge', other_check: 'một kiểm tra khác chưa đạt', behind_main: 'main vừa đổi' }
 
-/** One look at every pull request that is open. Merging one puts a new version online, so the next waits for it. */
+/** One look at every pull request that is open, project by project: one that cannot be reached holds up no other. */
 export async function watch(ctx) {
+  if (ctx.team.stopped('giao')) return
+  for (const [ma, tickets] of Map.groupBy(ctx.team.list('cho-merge'), ticket => ticket.du_an)) {
+    try { await watchProject(ctx.of(ma), tickets) } catch (error) { console.error(`[giao] ${ma}: ${error.message}`) }
+  }
+}
+
+/** Merging one puts a new version of the project online, so the next waits for it. */
+async function watchProject(ctx, tickets) {
   const waiting = [], { team } = ctx
-  if (team.stopped('giao')) return
   let deploying = false
-  for (const ticket of team.list('cho-merge').filter(ticket => ticket.du_an === ctx.project)) {
+  for (const ticket of tickets) {
     try {
       const fix = loadFix(ctx, ticket), seen = await github(ctx, { op: 'look', ...request(ctx, ticket, fix) })
       deploying ||= seen.status === 'merged' && seen.deployed === 'waiting'
@@ -61,7 +68,7 @@ export async function watch(ctx) {
     } catch (error) {
       if (error instanceof Refused) team.notice(ticket.id, 'cho-merge', error.message)
       else if (!error.again) throw error
-      console.error(`[giao] #${ticket.so}: ${error.message}`)
+      console.error(`[giao] ${ticket.du_an}#${ticket.so}: ${error.message}`)
     }
   }
   for (const { ticket, fix, seen } of waiting) {
@@ -70,7 +77,7 @@ export async function watch(ctx) {
     } catch (error) {
       // The ticket moved on while GitHub was asked, or GitHub did not answer. The next look starts from what is true then.
       if (!error.again && !(error instanceof Refused)) throw error
-      console.error(`[giao] #${ticket.so}: ${error.message}`)
+      console.error(`[giao] ${ticket.du_an}#${ticket.so}: ${error.message}`)
     }
   }
 }

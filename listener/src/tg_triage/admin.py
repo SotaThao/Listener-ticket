@@ -2671,7 +2671,7 @@ class _Handler(BaseHTTPRequestHandler):
                 return
             if match[1]:
                 # What the bots write while they work has the shape of GĐ2 and GĐ3, so it is read the same way.
-                works = [_agent_progress(team.home, answer["ticket"]["so"], bot) for bot in ("ba", "qa", "dev", "giao")]
+                works = [_agent_progress(team.home / "projects" / answer["ticket"]["du_an"], answer["ticket"]["so"], bot) for bot in ("ba", "qa", "dev", "giao")]
                 answer["tien_do"] = max(filter(None, works), key=lambda work: work["updated_at"] or 0, default=None)
             self._json(200, dict(answer, configured=True, csrf_token=context[0],
                                  confirm_seconds=self.server.sessions.confirm_left(self._sid(), self.client_address[0])))

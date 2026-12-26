@@ -138,7 +138,7 @@ class AgentTeamAdminTests(unittest.TestCase):
             says('ba', 'ro-viec', { tieu_chi: ['Nút xanh'], uu_tien: 2, do_kho: 'de' })
             says('dev', 'de-xuat', { nguyen_nhan: 'a', cach_sua: 'b', tep: ['a.css'] }); team.close()
             """, PROGRAM.with_name("team.mjs").as_uri(), os.fspath(file)], check=True, capture_output=True)
-        progress = self.root / "progress" / "dev"
+        progress = self.root / "projects" / "demo" / "progress" / "dev"
         progress.mkdir(parents=True)
         (progress / "ticket-7.json").write_text(json.dumps({"issue_number": 7, "ticket_key": "1", "status": "done", "updated_at": 5, "model": "m", "usage": {}, "trace_steps": []}), encoding="utf-8")
         self.serve(agent_team_admin.configured({"AGENT_TEAM_FILE": os.fspath(file), "AGENT_TEAM_PROGRAM": os.fspath(PROGRAM), "AGENT_TEAM_NODE": NODE}))

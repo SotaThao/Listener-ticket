@@ -2,13 +2,14 @@
 // It never gets the journal of DEV before it has judged (MM-75), only the approved plan, the fix and its pictures.
 import { copyFileSync, existsSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { CHECKS, pngSize, processJob } from '../../listener/gd2-native/microbig-gd3.mjs'
 import { Refused } from '../step-journal/note.mjs'
-import { answerOf, FOREVER, guide, left, loadFix, modelFor, newId, session, spend, whileHeld, wordList, words } from './context.mjs'
+import { answerOf, brief, left, loadFix, modelFor, newId, session, spend, whileHeld, wordList, words } from './context.mjs'
+import { runJob } from './job.mjs'
+import { pngSize } from './tg-triage.mjs'
 
 export async function reproduce(ctx, claim) {
   const { ticket } = claim
-  const dir = await session(ctx, claim, { bot: 'qa', guides: ['MICROBIG-GD2.md', 'QA-TAI-HIEN.md'], results: ['RESULT.md', 'PLAN.json', 'TAI-HIEN.json', 'evidence'],
+  const dir = await session(ctx, claim, { bot: 'qa', guides: ['QA-TAI-HIEN.md'], results: ['RESULT.md', 'PLAN.json', 'TAI-HIEN.json', 'evidence'],
     order: 'Hãy tái hiện và ghi `RESULT.md`, `TAI-HIEN.json` theo vai QA.' })
   const found = answerOf(dir, 'TAI-HIEN.json'), summary = words(found.summary), steps = wordList(found.steps)
   const say = (event, data) => ctx.team.event('qa', ticket.id, event, data, claim.key)
@@ -21,22 +22,18 @@ export async function reproduce(ctx, claim) {
   throw new Refused('result', 'TAI-HIEN.json có status không hợp lệ.')
 }
 
-/** A private copy of the source with the fix in it, made by GĐ3 as for a repair. `agent` works in it; with `check` the
- *  checks of the project run as well. Returns what processJob found, only when the copy still holds exactly the fix. */
-export async function inCopy(ctx, ticket, fix, bot, { agent, check, signal }) {
+/** A private copy of the source with the fix in it, made as for a repair. `agent` works in it; with `check` the
+ *  checks of the project run as well. Returns what runJob found, only when the copy still holds exactly the fix. */
+export async function inCopy(ctx, ticket, fix, bot, { agent, check = false, signal }) {
   const { ke_hoach: plan, tep: scope } = ticket.de_xuat
-  const job = { schema: 1, id: newId(ticket, 'repair'), number: ticket.so, kind: 'repair', main: fix.main, title: ticket.tieu_de, scope, plan: { ...plan, tieu_chi: ticket.tieu_chi },
+  const job = { id: newId(ticket, 'repair'), number: ticket.so, kind: 'repair', main: fix.main, title: ticket.tieu_de, scope, plan: { ...plan, tieu_chi: ticket.tieu_chi },
     files: fix.files, ci: {}, model: 'checks', effort: '' }
-  signal?.addEventListener('abort', () => writeFileSync(join(ctx.cfg.jobs, job.id + '.cancel'), ''), { once: true })
-  const isCheck = command => CHECKS.some(([, known]) => known.join() === command.join())
-  const out = await processJob(job, { ...ctx.cfg, progressDir: join(ctx.home, 'progress', bot), usage: null }, { ...ctx.deps,
-    agent: async options => {
+  const out = await runJob(ctx, job, { bot, check, signal, agent: async options => {
       const usage = await agent?.(options)
       rmSync(join(options.ticketDir, 'RESULT.json'), { recursive: true, force: true })
       writeFileSync(join(options.ticketDir, 'RESULT.json'), JSON.stringify({ status: 'fixed' }))
       return { usage }
-    },
-    run: (work, cwd, command, extra) => !check && isCheck(command) ? { code: 0, tail: '' } : ctx.deps.run(work, cwd, command, extra) })
+    } })
   if (out.state === 'done' && JSON.stringify(Object.entries(out.files).sort()) !== JSON.stringify(Object.entries(fix.files).sort())) return { ...out, state: 'failed', code: 'changed', reason: 'Bản sao đã bị sửa trong lúc kiểm.' }
   return out
 }
@@ -53,9 +50,8 @@ export async function accept(ctx, claim) {
     }
     writeFileSync(join(given, 'BAN-SUA.json'), JSON.stringify({ tep: Object.keys(fix.files), page: fix.result.page, steps: fix.result.steps, change: fix.result.change }, null, 2))
     try {
-      const run = await ctx.deps.agent({ ...options, model, effort, timeoutMs: FOREVER, signal: AbortSignal.any([options.signal, signal]),
-        prompt: [guide('QA-NGHIEM-THU.md'), '\n---\n# Việc hiện tại', `- **Thư mục:** \`${dir}\``, `- **Ticket:** \`${ctx.repo}#${ticket.so}\` · ${ticket.tieu_de}`, '\n## Tiêu chí nghiệm thu',
-          ...ticket.tieu_chi.map((line, i) => `${i + 1}. ${line}`), '\nHãy nghiệm thu và ghi `NGHIEM-THU.json`.'].join('\n') })
+      const run = await ctx.deps.agent({ ...options, model, effort,
+        prompt: brief(ctx, ['QA-NGHIEM-THU.md'], dir, ticket, '\n## Tiêu chí nghiệm thu', ...ticket.tieu_chi.map((line, i) => `${i + 1}. ${line}`), '\nHãy nghiệm thu và ghi `NGHIEM-THU.json`.') })
       usage = run?.usage
       const said = answerOf(dir, 'NGHIEM-THU.json')
       const each = Array.isArray(said.criteria) ? said.criteria.map(item => ({ dat: item?.ok === true, thay: words(item?.seen, 600) })) : []
@@ -79,12 +75,12 @@ export async function accept(ctx, claim) {
   return verdict.status === 'fail' ? say('khong-dat', { ly_do: lines }) : say('hoi-owner', { cau_hoi: 'QA chưa đủ căn cứ để kết luận: ' + verdict.note })
 }
 
-/** The site after the merge, with GĐ3's own live check. */
+/** The site after the merge. */
 export async function live(ctx, claim) {
-  const { ticket } = claim, fix = loadFix(ctx, ticket), { model, effort } = modelFor(ctx, 'analysis')
-  const job = { schema: 1, id: newId(ticket, 'live'), number: ticket.so, kind: 'live', model, effort, source: fix.pictures, ...Object.fromEntries(['page', 'steps', 'change', 'cause'].map(name => [name, fix.result[name]])) }
-  const out = await whileHeld(ctx, claim, signal => processJob(job, { ...ctx.cfg, progressDir: join(ctx.home, 'progress', 'qa') }, { ...ctx.deps,
-    agent: options => ctx.deps.agent({ ...options, timeoutMs: FOREVER, signal: AbortSignal.any([options.signal, signal]) }) }))
+  const { ticket } = claim, fix = loadFix(ctx, ticket), { model, effort } = modelFor(ctx, 'analysis'), began = Date.now()
+  const job = { id: newId(ticket, 'live'), number: ticket.so, title: ticket.tieu_de, kind: 'live', model, effort, source: fix.pictures, ...Object.fromEntries(['page', 'steps', 'change', 'cause'].map(name => [name, fix.result[name]])) }
+  const out = await whileHeld(ctx, claim, signal => runJob(ctx, job, { bot: 'qa', signal }))
+  spend(ctx, ticket, 'qa', model, out.usage, began, out.state)
   if (/rate_limited|quota/.test(out.code)) throw Object.assign(new Error('rate_limited'), { quota: true })
   if (out.state !== 'done') throw new Refused('live', `Chưa kiểm được trang thật: ${out.code} ${out.reason}`)
   const say = (event, data) => ctx.team.event('qa', ticket.id, event, data, claim.key)

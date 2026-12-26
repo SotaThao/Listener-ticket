@@ -21,6 +21,7 @@ test('an accepted fix is checked again on a clean copy and becomes a pull reques
   assert.deepEqual([s.state(), s.team.get(s.id).pr], ['cho-merge', 9])
   assert.equal(s.commands.filter(command => command === 'npm run build').length, 2, 'once for DEV, once here')
   const [request] = s.asked
+  assert.deepEqual([request.project.repo, request.project.phien_ban], ['To-Chuc/demo', 'https://demo.example/version.txt'])
   assert.deepEqual([request.number, request.files, request.scope, request.main, request.report.changed], [101, { 'src/a.tsx': 'const a = 10;\nconst b = 2;\n' }, ['src/a.tsx'], s.main, ['src/a.tsx']])
 })
 
@@ -54,7 +55,7 @@ test('what GitHub refuses goes to the Owner, a lost answer is asked again', asyn
   const s = await setup(t, {}, { github: async () => ({ status: 'error', code: 'github_401' }) }), id = await s.toDeliver()
   await assert.rejects(deliver(s.ctx, s.team.claim('giao', 'giao')), error => error.again === true)
   assert.equal(s.team.get(id).trang_thai, 'dang-giao')
-  assert.match(s.told().at(-1)[1], /github: 401/)
+  assert.match(s.told().at(-1)[1], /github demo: 401/)
 })
 
 test('after the Owner has heard of a foreign commit the next fix may go on top of it', async t => {

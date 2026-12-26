@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { Refused } from '../step-journal/note.mjs'
 import { putBack, takeFrom } from '../step-journal/snapshot.mjs'
 import { answer } from '../step-journal/store.mjs'
-import { FOREVER, guide, left } from './context.mjs'
+import { guide, left } from './context.mjs'
 
 const NOTE = /^buoc-(\d{1,3})\.md$/
 const pictures = dir => existsSync(dir) ? readdirSync(dir).filter(name => /^[\w.-]+\.png$/.test(name) && lstatSync(join(dir, name)).isFile()) : []
@@ -24,7 +24,7 @@ export async function ask(ctx, lease, request) {
  */
 export function journaled(ctx, lease, { goOn = () => true, why = '', every = 1000, onSaved = () => {} } = {}) {
   return async options => {
-    const dir = options.ticketDir, repo = join(dir, 'repo'), box = join(dir, 'journal'), kept = join(ctx.home, 'evidence', 'ticket-' + lease.ticket)
+    const dir = options.ticketDir, repo = join(dir, 'repo'), box = join(dir, 'journal'), kept = join(ctx.evidence, 'ticket-' + lease.ticket)
     mkdirSync(box, { recursive: true })
     const saved = await ask(ctx, lease, { op: 'get' })
     let before = ''
@@ -62,7 +62,7 @@ export function journaled(ctx, lease, { goOn = () => true, why = '', every = 100
     }).catch(error => { lost = error })
     const watch = setInterval(save, every)
     try {
-      return await options.agent({ ...options, agent: undefined, timeoutMs: FOREVER,
+      return await options.agent({ ...options, agent: undefined,
         prompt: [options.prompt, guide('NHAT-KY.md').replaceAll('{thu_muc}', box), before, why && `\n## Lần trước chưa được nhận\n${why}\nSửa đúng điều này rồi ghi lại kết quả.`].filter(Boolean).join('\n') })
     } finally {
       clearInterval(watch)

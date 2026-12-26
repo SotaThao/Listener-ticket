@@ -90,7 +90,7 @@ const past = [event(1, "listener", "tao", null, "dang-lam-ro"), event(2, "ba", "
 window.fetch = async (path, options = {}) => {
   const reply = (status, data) => new Response(JSON.stringify(data), { status }), common = { configured: MODE !== "none", csrf_token: "b".repeat(64), confirm_seconds: 0 };
   if (path === "/api/me") return reply(200, {});
-  if (path === "/api/agent-team") return reply(200, MODE === "none" ? { configured: false } : { ...common, ok: true, dung_het: false, tam_dung: [], ticket: [other, one], kenh: [], khong_ro: [],
+  if (path === "/api/agent-team") return reply(200, MODE === "none" ? { configured: false } : { ...common, ok: true, dung_het: false, tam_dung: [], ticket: [other, one], kenh: [], khong_ro: [], du_an: [{ ma: "demo", ten: "Dự án thử", repo: "To-Chuc/demo" }, { ma: "kho", ten: "kho", loi: "thiếu repo" }],
     may: [{ ten: "Máy A", luc: 1, nghi: false, noi: false, on_dinh: false, dang_lam: null }], bot: [{ ma: "dev", ten: "DEV", cho: 0, dang_lam: 1, tin_cho_gui: 0, tam_dung: false }] });
   if (path === "/api/agent-team/tickets/1") return reply(200, { ...common, ok: true, lich_su: past, da_xem: past.at(-1).id, tin: 0, tien_do: null, ticket: { ...one, noi_dung: "Ảnh bị méo", nguon: "owner", do_kho: "de", duyet: 0,
     tieu_chi: ["Đúng tỷ lệ"], de_xuat: { nguyen_nhan: "a", cach_sua: "b", tep: ["src/a.tsx"] }, model: null, commit_merge: null } });
@@ -129,6 +129,11 @@ TEAM_FLOW = r"""
     expect($("team-list").textContent.indexOf("#7") < $("team-list").textContent.indexOf("#6"), "what waits for the Owner comes first");
     $("team-overview").click();
     await until(() => seen($("team-body")) && $("team-body").textContent.includes("Mất kết nối"), "overview");
+    expect($("team-list").textContent.includes("Dự án thử · Ưu tiên 2") && $("team-body").textContent.includes("Hồ sơ lỗi"), "the project of a ticket, and a profile that is wrong");
+    press("team-kenh");
+    expect([...$("delivery-field-project").options].map(option => option.value).join() === "demo", "only a project we know can be chosen");
+    $("delivery-cancel").click();
+    $("delivery-confirm").dispatchEvent(new Event("close"));
     $("team-list").querySelector("button").click();
     dispatchEvent(new HashChangeEvent("hashchange"));
     await until(() => $("team-body").querySelector("h2")?.textContent === "#7 Ảnh <b>méo</b>", "the title is text, not markup");

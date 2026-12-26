@@ -22,16 +22,22 @@ owner: AlexChu
 | 3 | Listener với bộ nối Telegram Bot, và BA | Xong |
 | 4 | Điều phối (máy, quota) và trang **Năm bot** trong Admin | Xong |
 
+Hệ này tách hai thứ:
+
+- **Vai** (`roles/`, `bots/`): cách làm việc của từng bot. Không tệp nào ở đây nhắc tên một dự án; có test chặn việc đó.
+- **Dự án** (`projects/<mã>.json` và `<mã>.md`): kho mã, website, tệp được sửa, lệnh kiểm tra, cách triển khai, và điều agent cần biết về dự án.
+
+Một bộ bot phục vụ mọi dự án. Ticket mang mã dự án từ lúc giao việc: Owner chọn khi giao, hoặc lấy theo kênh đã gán. Bot nhận ticket nào thì đọc hồ sơ dự án của ticket đó. Dự án chưa có hồ sơ thì không giao việc và không gán kênh được.
+
 Hệ này nằm trong `agent-team/`, có dữ liệu và tiến trình riêng. Nó gọi lại mã có sẵn của `listener/` mà không sửa. Ngoại lệ duy nhất là Admin: thêm một trang, và trang đó không hiện nếu không đặt `AGENT_TEAM_FILE`. Cần Node 22.13 trở lên, không cài thêm gói nào.
 
 ## 2. Dùng lại và viết mới
 
 | Việc | Dùng lại từ `listener/` | Viết mới, vì chưa có |
 |---|---|---|
-| Chạy agent, đổi vendor, sandbox | `gd2-native/vendor-agent.mjs`, `microbig-gd3.mjs` | Không có |
-| Phân tích, tái hiện | Hướng dẫn và cách đọc `PLAN.json` của GĐ2 | Hướng dẫn riêng cho vai QA và vai DEV |
-| Sửa, chạy build và test | `processJob` của GĐ3 | Làm tiếp từ bước đang dở, nhật ký từng bước |
-| Kiểm trang thật sau merge | Bước kiểm trang thật của GĐ3 | Không có |
+| Chạy agent, đổi vendor, sandbox | `vendor-agent.mjs`, `sandboxed` của GĐ3 | Không có |
+| Phân tích, tái hiện | Cách đọc `PLAN.json` của GĐ2 | Hướng dẫn theo vai trong `roles/` |
+| Sửa, kiểm tra, kiểm trang thật | Bản sao mã nguồn, cách đọc kết quả và ảnh của GĐ3 | `bots/job.mjs`: GĐ3 viết cứng kho mã, lệnh và tệp của một dự án, nên phần đó viết lại theo hồ sơ dự án. Thêm nhật ký từng bước |
 | Đọc PR, CI, bằng chứng triển khai | `delivery_worker.py`, `delivery_flow.py`, `delivery_github.py` | `bots/github_cli.py`: đưa bản sửa lên và merge theo kiểu hỏi lại được |
 | Che bí mật trong issue | `issue_format.py`, `code_redact.py` | Thêm mẫu cho cách viết bằng lời |
 | Model, quota | Bảng model và tệp quota của Admin | Đọc quota để hỏi Owner từ 95% |
@@ -53,12 +59,15 @@ Chỉ dùng lại phần đọc GitHub. Phần ghi của GĐ3 không dùng lại
 
 | Tệp | Việc |
 |---|---|
+| `roles/*.md` | Hướng dẫn cho AI theo vai: `LISTENER`, `BA`, `QA-TAI-HIEN`, `DEV-DE-XUAT`, `DEV-SUA`, `QA-NGHIEM-THU`, `QA-TRANG-THAT`, `NHAT-KY` |
+| `projects/<mã>.json`, `.md`, `core/projects.mjs` | Hồ sơ dự án, và nơi đọc, kiểm hồ sơ |
+| `bots/tg-triage.mjs` | Cửa duy nhất gọi mã Node của tg-triage. Một số tệp bên đó mang tên dự án đầu tiên; không đổi tên vì bản đang chạy dùng chúng (MM-108) |
 | `core/flow.mjs`, `core/team.mjs` | Bảng trạng thái, và nơi lưu (một tệp SQLite) |
 | `core/owner.mjs` | Những gì Admin được hỏi và Owner được quyết |
 | `core/status.mjs` | Lệnh chỉ đọc: xem hàng chờ hoặc lịch sử một ticket |
 | `bots/run.mjs` | Chạy một bot. Mỗi bot là một tiến trình riêng |
 | `bots/listener.mjs`, `channels/telegram-bot.mjs`, `ba.mjs` | Nhận tin, tạo ticket, gửi tin; làm rõ yêu cầu |
-| `bots/dev.mjs`, `qa.mjs`, `journaled.mjs` | Đề xuất, sửa, tái hiện, nghiệm thu; nhật ký từng bước |
+| `bots/dev.mjs`, `qa.mjs`, `job.mjs`, `journaled.mjs` | Đề xuất, sửa, tái hiện, nghiệm thu; làm trong bản sao riêng; nhật ký từng bước |
 | `bots/release.mjs`, `github.mjs`, `github_cli.py` | Phần chương trình của QA & Release |
 | `bots/coordinator.mjs`, `quota.mjs` | Giao máy, chuyển máy, báo Owner |
 
@@ -113,13 +122,30 @@ node agent-team/bots/run.mjs <cài đặt.json> dev <tên máy>
 
 ```json
 {
-  "home": "<thư mục riêng>", "du_an": "microbig",
-  "models": "<tệp model của Admin>", "routes": "<tệp khóa của hệ này>", "sandbox": "<đường dẫn microbig-sandbox.sh>",
-  "quota": { "codex": "<tệp>", "vendors": "<tệp>" }, "nhat_ky": "<địa chỉ repo nhật ký>",
+  "home": "<thư mục riêng>",
+  "models": "<tệp model của Admin>", "routes": "<tệp khóa của hệ này>", "sandbox": "<đường dẫn script sandbox của tg-triage>",
+  "quota": { "codex": "<tệp>", "vendors": "<tệp>" }, "nhat_ky": { "<mã dự án>": "<địa chỉ repo nhật ký>" },
   "ket_noi": { "tg-thu": { "loai": "telegram-bot", "khoa": "<tệp chứa token>" } },
   "bao_cao": { "ket_noi": "tg-thu", "den": "<mã chat của Owner>" }
 }
 ```
+
+### Thêm một dự án
+
+1. Tạo `<mã>.json` và `<mã>.md` theo mẫu `projects/microbig.*`. Đặt trong `agent-team/projects/`, hoặc trong `<home>/projects/` nếu không muốn công khai. Trùng mã thì bản trong `home` được dùng.
+2. Thêm khóa GitHub của dự án vào tệp `routes`: `{ "id": <ma_repo>, "repo": "<repo>", "mode": "live", "token": "…" }`.
+3. Thêm địa chỉ repo nhật ký vào `nhat_ky`, rồi chạy lại bot DEV. Hai bước đầu không cần chạy lại bot nào.
+4. Gán kênh cho dự án trong Admin.
+
+| Trong `<mã>.json` | Ý nghĩa |
+|---|---|
+| `ten`, `repo`, `ma_repo`, `trang_that` | Tên, kho GitHub và mã số của kho, website đang chạy |
+| `tep` | Mẫu đường dẫn: `duoc_sua`, `khong_tu_sua`, `kiem_thu_moi`, `bo_qua`, `tu_sinh` |
+| `cai_dat`, `chuan_bi` | Cách cài thư viện và lệnh chuẩn bị. Bỏ trống nếu không cần |
+| `kiem_tra` | Lệnh phải đạt trước khi tạo PR. `chay_lai`: cho chạy lại một lần |
+| `phat_hanh` | Workflow, job, hai bước triển khai và tệp phiên bản dùng làm bằng chứng đã lên trang thật |
+
+Trong `home`, mỗi dự án có `projects/<mã>/` riêng cho bản sao mã nguồn, nhật ký, tiến độ và ảnh. Hai dự án có cùng số ticket không lẫn nhau.
 
 `run.mjs` tự báo cho sandbox thư mục dữ liệu và ticket của hệ này. Những thứ sau vẫn lấy theo mặc định của tg-triage, đổi bằng biến môi trường: Codex và phiên đăng nhập (`MICROBIG_CODEX`, `CODEX_LOGIN`), vendor khác (`MICROBIG_VENDORS`), phiên tải ảnh bằng chứng (`GD2_GITHUB_SESSION`), Node và trình duyệt (`GD2_NODE`, `PLAYWRIGHT_BROWSERS_PATH`), Python (`AGENT_TEAM_PYTHON`).
 
@@ -127,6 +153,8 @@ Admin cần `AGENT_TEAM_FILE` (tệp `team.sqlite` trong `home`), và `AGENT_TEA
 
 ## 6. Giới hạn
 
+- **Loại dự án:** hồ sơ hiện hợp với dự án có website, nhánh chính tên `main`, và triển khai bằng GitHub Actions có tệp phiên bản. Dự án không có website, ví dụ thư viện hay app di động, cần thêm mã. Sandbox chỉ có sẵn Node, trình duyệt và công cụ hệ thống; ngôn ngữ khác phải cài thêm.
+- **Chuyển ticket sang dự án khác** chưa có. Giao nhầm thì dừng ticket và giao lại.
 - **Quyền vào tệp dữ liệu.** Lõi chặn sai vai nhưng không xác thực người gọi. Ai ghi được tệp dữ liệu thì làm được mọi việc, nên agent không được có quyền vào đó. Admin chạy bằng tài khoản `tglistener`, vì vậy khi cài cần quyết định tài khoản và quyền của `home`.
 - **Máy trạm ở xa chưa chạy được.** DEV phải chạy trên máy giữ tệp dữ liệu. Nối qua Orca hoặc SSH chưa viết.
 - **Báo cáo cho Owner** gửi qua một kết nối bot, chưa qua tài khoản Telegram của trợ lý.
@@ -145,6 +173,8 @@ cd listener && python -m unittest tests.test_agent_team_admin tests.test_admin_s
 
 Dữ liệu SQLite, kho Git và tiến trình là thật; AI, GitHub và Telegram là giả. Đã cố tình làm hỏng 42 chỗ trong mã phần 2 đến 4. Lần đầu test bắt được 31 chỗ. Trong 11 chỗ còn lại, chín chỗ đã bổ sung test, một chỗ là điều kiện thừa đã bỏ, một chỗ có hai lớp kiểm khác chặn (quyền merge). Trang Admin đã bấm thử bằng Edge ở cỡ máy tính và điện thoại, nền sáng và nền tối.
 
+Dự án thứ hai được thử bằng một kho giả có thư mục, lệnh và cách đặt kiểm thử khác hẳn, chạy chung bot và trùng số ticket với dự án thứ nhất. Hồ sơ Microbig được so với các hằng số trong mã tg-triage.
+
 **Chưa kiểm:** Linux, macOS, mất điện giữa lúc ghi, agent thật, GitHub thật, Telegram thật, nhiều máy.
 
 ## Changelog
@@ -154,3 +184,4 @@ Dữ liệu SQLite, kho Git và tiến trình là thật; AI, GitHub và Telegra
 | v1.0.0 | 2026-12-26 | Bản đầu, phần 1 |
 | v1.1.0 | 2026-12-26 | Phần 2 đến 4: các bot, GitHub, Listener, Điều phối, trang Năm bot; bảng dùng lại và kết quả rà mã Python |
 | v1.1.1 | 2026-12-26 | Listener phân loại tin trong thư mục mà sandbox cho phép; `run.mjs` báo thư mục của hệ này cho sandbox |
+| v1.2.0 | 2026-12-26 | Tách vai khỏi dự án: `roles/`, `projects/`, `bots/job.mjs`, `bots/tg-triage.mjs`; một bộ bot cho mọi dự án; Admin hiện và chọn dự án |

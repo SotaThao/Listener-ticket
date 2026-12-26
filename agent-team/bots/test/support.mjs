@@ -1,12 +1,12 @@
 // The small repository and the fakes of GĐ3's own tests, with a queue and a journal of this system around them.
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { DONE, fakes, fixture, place, png } from '../../../listener/gd2-native/test/support.mjs'
 import { openTeam } from '../../core/team.mjs'
 import { STEP } from '../../step-journal/note.mjs'
-import { init } from '../../step-journal/store.mjs'
-import { context, sandboxEnv } from '../context.mjs'
+import { context } from '../context.mjs'
+import { sandboxEnv } from '../tg-triage.mjs'
 
 export { DONE, place, png }
 export const note = (title, more = '') => `# ${title}\n${more}\n` + STEP.map(h => `\n## ${h}\n\nNội dung ${h}\n`).join('')
@@ -15,7 +15,13 @@ export const CLEAR = { tieu_chi: ['Ảnh giữ đúng tỷ lệ'], uu_tien: 2, d
 const json = value => JSON.stringify(value)
 export const wait = ms => new Promise(done => setTimeout(done, ms))
 
-/** The folders microbig-sandbox.sh lets an Agent work in, see `allowed` there. */
+/** A project for the tests: the rules of a real one, and nothing else of it. `change` may alter them. */
+export function addProject(home, ma, change = {}, about = 'Dự án để thử.') {
+  const real = JSON.parse(readFileSync(new URL('../../projects/microbig.json', import.meta.url), 'utf8')), site = `https://${ma}.example/`
+  place(join(home, 'projects'), { [ma + '.md']: about, [ma + '.json']: json({ ...real, ten: 'Dự án ' + ma, repo: 'To-Chuc/' + ma, ma_repo: 1, trang_that: site, phat_hanh: { ...real.phat_hanh, phien_ban: site + 'version.txt' }, ...change }) })
+}
+
+/** The folders the sandbox script lets an Agent work in, see `allowed` there. */
 export const opens = ({ MICROBIG_DATA, GD2_TICKETS_ROOT }, dir) => {
   const under = root => relative(root, dir).replaceAll('\\', '/')
   return /^work\/[^/.]/.test(under(MICROBIG_DATA)) || /^[^/.][^/]*\/ticket-./.test(under(GD2_TICKETS_ROOT))
@@ -36,17 +42,17 @@ export async function setup(t, agents = {}, more = {}) {
     ...agents,
   }
   const kind = prompt => prompt.includes('QA, bước tái hiện') ? 'reproduce' : prompt.includes('DEV, bước đề xuất') ? 'propose' : prompt.includes('Hướng dẫn nghiệm thu bản sửa') ? 'accept'
-    : prompt.includes('Hãy kiểm tra website thật') ? 'live' : prompt.includes('Hãy sửa theo CI') ? 'repair' : prompt.includes('Hướng dẫn làm rõ ticket') ? 'ba' : prompt.includes('Hướng dẫn phân loại tin') ? 'sort' : 'fix'
+    : prompt.includes('Hãy kiểm tra website thật') ? 'live' : prompt.includes('Hãy sửa lại theo') ? 'repair' : prompt.includes('Hướng dẫn làm rõ ticket') ? 'ba' : prompt.includes('Hướng dẫn phân loại tin') ? 'sort' : 'fix'
   const deps = fakes(f, { agent: async options => {
     const name = kind(options.prompt)
     calls.push({ name, ...options })
     assert.ok(opens(sandboxEnv(ctx), options.ticketDir), 'the sandbox refuses ' + options.ticketDir)
     await good[name](options)
     return { usage: { tokens_in: 5, tokens_out: 1 } }
-  }, refresh: async ({ mirror }) => deps.sync({ mirror }), ...more })
+  }, ...more })
   const team = openTeam(file)
-  const ctx = context({ home, team, project: 'demo', models: join(home, 'models.json'), routes: f.cfg.routes, deps })
-  await init({ home: ctx.journal, project: 'demo' })
+  addProject(home, 'demo')
+  const ctx = context({ home, team, models: join(home, 'models.json'), routes: f.cfg.routes, deps }).of('demo')
   t.after(async () => { team.close(); await wait(100); rmSync(f.root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }) })
   let so = 100
   const s = {

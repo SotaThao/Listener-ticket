@@ -4,8 +4,11 @@ import { existsSync, readFileSync, readdirSync, symlinkSync, writeFileSync } fro
 import { join } from 'node:path'
 import { describe, test } from 'node:test'
 import { loadFix } from '../context.mjs'
-import { EDITABLE, fix, GUARDED, propose } from '../dev.mjs'
+import { readProject } from '../../core/projects.mjs'
+import { fix, propose } from '../dev.mjs'
 import { accept, inCopy, live, reproduce } from '../qa.mjs'
+import { CHECKS } from '../../../listener/gd2-native/microbig-gd3.mjs'
+import { PROJECT_ID, REPO } from '../../../listener/gd2-native/microbig-workspace.mjs'
 import { CLEAR, DONE, note, place, PLAN, png, setup, wait } from './support.mjs'
 
 const json = value => JSON.stringify(value)
@@ -19,7 +22,7 @@ test('QA reproduces, DEV proposes from its report, DEV fixes, QA accepts and loo
   assert.equal((await reproduce(ctx, team.claim('qa', 'qa'))).trang_thai, 'dang-de-xuat')
   const proposed = await propose(ctx, team.claim('dev', 'dev'))
   assert.deepEqual([proposed.trang_thai, proposed.de_xuat.tep, proposed.de_xuat.ke_hoach.checks], ['cho-duyet', ['src/a.tsx'], ['Ảnh đúng']])
-  assert.ok(existsSync(join(ctx.cfg.tickets, 'bug/ticket-101/RESULT.md')), 'DEV reads what QA left')
+  assert.ok(existsSync(join(ctx.cfg.tickets, 'demo/ticket-101/RESULT.md')), 'DEV reads what QA left')
   team.event('owner', id, 'duyet')
   s.assign(id)
   const fixed = await fix(ctx, s.dev())
@@ -120,15 +123,20 @@ test('a proposal outside the source, on guarded files or without an answer goes 
     s.team.event('ba', id, 'ro-viec', CLEAR, ba.key)
     assert.equal((await propose(s.ctx, s.team.claim('dev', 'dev'))).trang_thai, 'cho-owner')
   }
-  assert.ok(EDITABLE.test('src/app/[[...slug]]/page.tsx') && !EDITABLE.test('../src/a.tsx') && !EDITABLE.test('.github/workflows/x.yml') && GUARDED.test('scripts/content-x.mjs'))
+  const { duoc_sua, khong_tu_sua } = readProject('', 'microbig').tep
+  assert.ok(duoc_sua.test('src/app/[[...slug]]/page.tsx') && !duoc_sua.test('../src/a.tsx') && !duoc_sua.test('.github/workflows/x.yml') && khong_tu_sua.test('scripts/content-x.mjs'))
 })
 
-test('the rules on files are the ones review.py uses', () => {
+test('the profile of Microbig says what tg-triage has in its code', () => {
   const python = readFileSync(new URL('../../../listener/tools/microbig_review/review.py', import.meta.url), 'utf8')
   const pattern = name => [...new RegExp(`^${name} = re\\.compile\\(([\\s\\S]*?)\\)$`, 'm').exec(python)[1].matchAll(/r'(.*?)'/g)].map(m => m[1]).join('')
-  const plain = source => source.replaceAll('\\/', '/').replaceAll('\\[', '[')
-  assert.equal(plain(EDITABLE.source), plain(`^(?:${pattern('EDITABLE')})$`))
-  assert.equal(plain(GUARDED.source), plain(`^${pattern('GUARDED')}$`))
+  const plain = source => source.replaceAll('\\/', '/').replaceAll('\\[', '['), { tep, repo, ma_repo, trang_that, kiem_tra } = readProject('', 'microbig')
+  for (const [ours, theirs] of [[tep.duoc_sua, 'EDITABLE'], [tep.khong_tu_sua, 'GUARDED'], [tep.kiem_thu_moi, 'NEW_TEST']]) assert.equal(plain(ours.source), plain(`^(?:${pattern(theirs)})$`))
+  assert.deepEqual([repo, ma_repo], [REPO, PROJECT_ID])
+  assert.deepEqual(kiem_tra.map(({ ten, lenh }) => [ten, lenh]), CHECKS)
+  assert.ok(readFileSync(new URL('../../../listener/gd2-native/microbig-gd3.mjs', import.meta.url), 'utf8').includes(`const SITE = '${trang_that}'`))
+  const ignored = /^const IGNORED = \/\^\(\?:\\\.git\|(.*)\)\$\/$/m.exec(readFileSync(new URL('../../../listener/gd2-native/microbig-workspace.mjs', import.meta.url), 'utf8'))[1]
+  assert.equal(plain(tep.bo_qua.source), plain(`^(?:${ignored})$`))
 })
 
 test('QA accepts only with every criterion, a picture, and untouched code', async t => {

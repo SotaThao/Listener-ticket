@@ -1,7 +1,7 @@
 // How much of its limit the account behind a model has used. Read from the files the quota readers of tg-triage publish:
 // this program asks no provider and sees no login.
 import { readFileSync } from 'node:fs'
-import { splitModel } from '../../listener/gd2-native/codex-agent.mjs'
+import { splitModel } from './tg-triage.mjs'
 
 const FILES = { codex: '/run/tg-codex-quota/quota.json', vendors: '/run/tg-vendor-quota/quota.json' }
 const FRESH = 1800 // MM-56: older than half an hour is not known

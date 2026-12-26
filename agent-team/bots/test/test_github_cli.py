@@ -1,16 +1,18 @@
 """github_cli.py against the fake GitHub of the GĐ3 tests.  python -m unittest discover -s agent-team/bots/test"""
 import base64
+import json
 from pathlib import Path
 import re
 import sys
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(ROOT / "listener/src"), str(ROOT / "listener/tests"), str(ROOT / "agent-team/bots")]
 
 from delivery_support import FILE_A, FILE_B, Clock, FakeGitHub  # noqa: E402
 import github_cli  # noqa: E402
-from tg_triage import delivery_flow as flow  # noqa: E402
+from tg_triage import delivery_flow as flow, delivery_github  # noqa: E402
 from tg_triage.delivery_github import GitHubError  # noqa: E402
 
 FIXED = "const a = 10;\nconst b = 2;\n"
@@ -240,6 +242,41 @@ class Issue(Case):
     def test_a_message_that_imitates_the_mark(self):
         self.put("x " + github_cli.marked("tin", "tg:-100/6"))
         self.assertEqual(2, self.put("thật", source="tg:-100/6")["number"])
+
+
+class Project(unittest.TestCase):
+    """The project of a request decides where it goes. GĐ3's constants are put back afterwards."""
+    NAMES = ("REPO", "NEW_TEST", "WORKFLOW_ID", "WORKFLOW_PATH", "JOB_NAME", "STEP_DEPLOY", "STEP_SMOKE")
+
+    def setUp(self):
+        for name in self.NAMES:
+            self.addCleanup(setattr, flow, name, getattr(flow, name))
+
+    def test_the_profile_of_microbig_is_what_gd3_has(self):
+        before = {name: getattr(flow, name) for name in self.NAMES}
+        given = json.loads((ROOT / "agent-team/projects/microbig.json").read_text(encoding="utf-8"))
+        client = github_cli.use(dict(given["phat_hanh"], repo=given["repo"], kiem_thu_moi=given["tep"]["kiem_thu_moi"]))
+        self.assertEqual(before, {name: getattr(flow, name) for name in self.NAMES})
+        self.assertEqual(client, dict(api=delivery_github.API, version_url=flow.VERSION_URL))
+
+    def test_another_project(self):
+        other = dict(repo="To-Chuc/kho", kiem_thu_moi=r"spec/\w+\.py", workflow_id=5, workflow=".github/workflows/x.yml", job="J",
+                     buoc_dua_len="A", buoc_kiem="B", phien_ban="https://kho.example/version.txt")
+        seen = []
+
+        class Client:
+            def __init__(self, token, api, version_url):
+                seen.append((token, api, version_url))
+
+            def get(self, path):
+                raise GitHubError(404)
+        with mock.patch.object(github_cli, "GitHub", Client):
+            answer = github_cli.answer(dict(op="look", pr=1, token="t", project=other))
+            self.assertEqual("KeyError", github_cli.answer(dict(op="look", pr=1, token="t"))["code"])  # never a project by chance
+        self.assertEqual({"status": "error", "code": "github_404"}, answer)
+        self.assertEqual([("t", "https://api.github.com/repos/To-Chuc/kho", "https://kho.example/version.txt")], seen)
+        self.assertTrue(flow.within(["app/a.py", "spec/new.py"], ["app/a.py"]))
+        self.assertFalse(flow.within(["app/a.py", "tests-unit/x.test.mjs"], ["app/a.py"]))
 
 
 class Answers(Case):

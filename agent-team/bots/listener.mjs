@@ -3,19 +3,30 @@
 import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { holdsSecret } from '../../listener/gd2-native/vendor-agent.mjs'
 import { STATES } from '../core/flow.mjs'
 import { Refused } from '../step-journal/note.mjs'
 import { answerOf, FOREVER, guide, modelFor, spend, words } from './context.mjs'
 import { github } from './release.mjs'
+import { holdsSecret } from './tg-triage.mjs'
 
 const RESULT = 'Phản ánh của bạn đã được xử lý xong và đã cập nhật trên trang. Cảm ơn bạn đã báo. Nếu vẫn thấy chưa đúng, bạn trả lời ngay tin này giúp mình nhé.'
-const ours = (ctx, connection) => ctx.team.channels().filter(channel => channel.du_an === ctx.project && channel.bat && (!connection || channel.ma.startsWith(connection + ':')))
+const assigned = (ctx, connection) => ctx.team.channels().filter(channel => channel.bat && (!connection || channel.ma.startsWith(connection + ':')))
+/** Do `body` for every channel, with the project it was assigned to. One that fails holds up no other (MM-101); it is said at the end. */
+async function everyChannel(ctx, body) {
+  let trouble
+  for (const channel of assigned(ctx)) {
+    try { await body(ctx.of(channel.du_an), channel) } catch (error) {
+      if (error.quota) throw error // the same for all of them
+      trouble ??= error
+    }
+  }
+  if (trouble) throw trouble
+}
 
 /** One look at one connection. A connection that does not work holds up no other (MM-101). */
 export async function receive(ctx, name, connection, signal) {
   try {
-    const channels = new Set(ours(ctx, name).map(channel => channel.ma))
+    const channels = new Set(assigned(ctx, name).map(channel => channel.ma))
     const { messages, cursor } = await connection.receive(ctx.team.cursor(name), { wanted: kenh => channels.has(kenh), signal })
     const folder = join(ctx.home, 'anh')
     for (const message of messages) {
@@ -76,17 +87,17 @@ async function askAgent(ctx, channel, messages, open, signal) {
 }
 
 /** Decide for every new message where it goes. The decision is kept before anything is made of it. */
-export async function sortMessages(ctx, signal) {
-  const { team } = ctx
+export async function sortMessages(all, signal) {
+  const { team } = all
   let busy = false
-  for (const channel of ours(ctx)) {
+  await everyChannel(all, async (ctx, channel) => {
     // An answer to a message we know needs no AI.
     for (const message of team.incoming(channel.ma, 'moi').filter(message => message.tra_loi)) {
       const ticket = team.ticketAt(channel.ma, message.tra_loi)
       if (ticket) busy = add(ctx, ticket, [message]) || busy
     }
     const messages = team.incoming(channel.ma, 'moi').slice(0, 30)
-    if (!messages.length) continue
+    if (!messages.length) return
     busy = true
     const open = team.list().filter(ticket => ticket.nguon.startsWith(channel.ma + '/') && !STATES[ticket.trang_thai].het)
     let groups
@@ -109,24 +120,24 @@ export async function sortMessages(ctx, signal) {
         for (const message of members) team.sort(channel.ma, message.ma, 'hoi-owner')
       }
     }
-  }
+  })
   return busy
 }
 
 /** The groups that were decided become tickets: first on GitHub, then in the queue of BA. Both may be repeated. */
-export async function makeTickets(ctx) {
+export async function makeTickets(all) {
   let made = false
-  for (const channel of ours(ctx)) {
+  await everyChannel(all, async (ctx, channel) => {
     const groups = Map.groupBy(ctx.team.incoming(channel.ma, 'tao'), message => message.nhom)
     for (const [first, messages] of groups) {
       const source = `${channel.ma}/${first}`, texts = messages.map(message => message.noi_dung), pictures = messages.flatMap(message => message.anh).length
       const { status, code, number } = await github(ctx, { op: 'issue', source, title: messages[0].tieu_de, messages: texts, pictures })
       if (status !== 'done') throw new Error(`GitHub không nhận ticket: ${code}`)
-      const ticket = ctx.team.create('listener', { du_an: ctx.project, so: number, tieu_de: messages[0].tieu_de, noi_dung: texts.filter(text => text.trim()).join('\n\n') || '(chỉ có ảnh)', nguon: source })
+      const ticket = ctx.team.create('listener', { du_an: channel.du_an, so: number, tieu_de: messages[0].tieu_de, noi_dung: texts.filter(text => text.trim()).join('\n\n') || '(chỉ có ảnh)', nguon: source })
       for (const message of messages) ctx.team.sort(channel.ma, message.ma, 'xong', { ticket: ticket.id })
       made = true
     }
-  }
+  })
   return made
 }
 

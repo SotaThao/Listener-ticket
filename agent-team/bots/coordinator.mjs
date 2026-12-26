@@ -47,7 +47,7 @@ const TEXT = {
 export async function report(ctx, name, send) {
   const message = ctx.team.takeMessage('dieu-phoi', name)
   if (!message) return false
-  const { ticket } = message, head = ticket ? `#${ticket.so} ${ticket.tieu_de}` : ctx.project
+  const { ticket } = message, head = ticket ? `[${ticket.du_an}] #${ticket.so} ${ticket.tieu_de}` : 'Hệ năm bot'
   try {
     ctx.team.messageSent(name, message.id, await send([head, TEXT[message.loai] || message.loai, message.noi_dung].filter(Boolean).join('\n')))
   } catch (error) { throw Object.assign(error, { again: true }) }
