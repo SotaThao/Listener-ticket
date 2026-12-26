@@ -63,6 +63,11 @@ class Preflight(Scenario):
             self.assertNotEqual(main(['delivery-worker','--project','legacy']),0)
             run.assert_not_called()
 
+    def test_default_project_may_not_open_nexora_root(self):
+        with patch('tg_triage.delivery_worker.Worker') as microbig:
+            self.assertNotEqual(main(['delivery-worker','--root',str(P.delivery)]),0)
+            microbig.assert_not_called()
+
     def test_units_isolate_writer_and_inbox(self):
         units = Path(__file__).resolve().parents[2]/'systemd'
         worker = (units/'tg-triage-delivery-nexora.service').read_text()

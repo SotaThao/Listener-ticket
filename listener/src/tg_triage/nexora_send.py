@@ -53,8 +53,18 @@ class NexoraSender(Sender):
         if not row or any(row[k]!=source[k] for k in ("message_id","chat_id","text","received_at")):
             raise Refusal("source_changed")
         self._release(p)
+        if set(item["report"]["patches"]) != set(p["versions"]):
+            raise Refusal("version_changed")
         if p["kind"]=="send":
             view = files.read_json(self.paths.tickets / f"{n}.json")
+            live = view["live"]["master"]
+            deployed = {r["repo"]:r for r in view["prs"] if r["target"]=="master"}
+            if (set(deployed)!=set(p["versions"]) or live["release_id"]!=p["release_id"]
+                    or live["verdict"]!="fixed" or any(
+                        r["state"]!="verified" or r["proofs"]["image"]!="master-"+p["versions"][key]
+                        or r["proofs"]["served"]!=("rollout" if key=="be" else "page_time")
+                        for key,r in deployed.items())):
+                raise Refusal("version_changed")
             reply = view["reply"]
             if (view["store_id"]!=p["store_id"] or view["state"]!="reply_queued"
                     or reply["revision"]!=p["draft_revision"] or reply["draft_sha"]!=p["draft_sha"]

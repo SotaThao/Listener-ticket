@@ -120,6 +120,73 @@ class Sender(Release):
         self.deliver()
         self.assertEqual(len(self.telegram.sent),1)
 
+    def test_verify_required_before_send_and_proofs_cover_every_repo(self):
+        self.ready()
+        path = self.paths.view / 'releases/101.json'
+        view = files.read_json(path)
+        permit_path = next(p for p in self.paths.outbox.iterdir() if files.read_json(p)['kind']=='send')
+        permit = files.read_json(permit_path)
+        for source, value in [(permit_path,permit),(path,view)]:
+            files.write_json(source,dict(value,versions={'be':'b'*40}))
+        self.deliver()
+        self.assertFalse(self.telegram.sent)
+
+    def test_sent_ticket_keeps_receipt_even_if_version_changes(self):
+        self.ready()
+        self.deliver()
+        self.fe.refs['master']=self.fe.pulls[43]['base']['sha']
+        self.tick()
+        self.assertEqual(self.view['state'],'replied')
+        self.assertIn('đối soát',self.view['reason'])
+        self.assertEqual(self.view['receipt']['message_id'],7001)
+        self.tick()
+        self.deliver()
+        self.assertEqual(len(self.telegram.sent),1)
+
+    def test_sender_off_until_reapproval_even_if_open_during_verification(self):
+        self.gates['telegram_send'] = False
+        self.stage()
+        self.approve(target='master')
+        self.fe.merge(43)
+        self.built(self.fe,'master')
+        self.samples()
+        self.live_result()
+        self.deliver()
+        self.gates['telegram_send'] = True
+        self.tick()
+        self.deliver()
+        self.assertFalse(self.telegram.sent)
+
+    def test_changing_draft_before_merge_requires_original_frame(self):
+        self.drafts()
+        draft = self.view['reply']
+        gate.revoke(self.paths,'reply',N,dict(actor='admin'),lambda *a:None)
+        text = files.frames()['completion'].replace('{mô tả}','bộ lọc')
+        self.command('edit_draft',draft_revision=draft['revision'],text=text)
+        self.tick()
+        self.assertEqual(self.view['reply']['text'],text)
+        self.assertEqual(self.view['reply']['origin'],'owner')
+
+    def test_missing_description_still_offers_edit(self):
+        self.propose()
+        self.report(revision=self.rev, digest=self.digest)
+        import json
+        report_file = self.env.review / 'issue-101.json'
+        data = json.loads(report_file.read_bytes())
+        data.pop('reply')
+        self.env.write(report_file,data)
+        self.tick()
+        for target, number in [('staging',42), ('master',43)]:
+            self.approve(target=target)
+            self.fe.merge(number)
+            self.built(self.fe,target)
+            self.samples()
+            self.live_result()
+        self.deliver()
+        self.tick()
+        self.assertIn('edit_draft',self.view['actions'])
+        self.assertFalse(self.telegram.sent)
+
     def test_invalid_description(self):
         self.drafts()
         reply = self.view['reply']
@@ -138,3 +205,25 @@ class Config(unittest.TestCase):
         with patch('tg_triage.delivery_send.Sender.__init__', side_effect=AssertionError) as init:
             self.assertIsNone(delivery_send.start(None,cfg,profile=NEXORA))
             init.assert_not_called()
+
+
+class IndependentTasks(unittest.IsolatedAsyncioTestCase):
+    async def test_nexora_start_error_does_not_cancel_microbig(self):
+        from dataclasses import replace
+        from tests.test_round3_settings import config as base
+        from tests.test_delivery_service import Listener
+        from unittest.mock import Mock
+        active = Mock()
+        def start(client,cfg,**options):
+            if options.get('profile')==NEXORA:
+                raise OSError('closed')
+            return active,asyncio.create_task(asyncio.sleep(60))
+        harness = Listener()
+        try:
+            with patch('tests.test_round3_settings.config',return_value=replace(base(),delivery_nexora_enabled=True)):
+                started,alive = await harness.run_listener(enabled=True,start=start)
+            self.assertTrue(alive)
+            self.assertEqual(started.call_count,2)
+            active.close.assert_called_once()
+        finally:
+            harness.doCleanups()

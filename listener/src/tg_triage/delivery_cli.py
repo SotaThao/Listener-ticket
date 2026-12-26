@@ -8,7 +8,7 @@ from . import delivery_files as files
 from . import delivery_flow as flow
 from . import delivery_gate as gate
 from .delivery_github import GitHub, GitHubError
-from .delivery_profiles import MICROBIG, NEXORA
+from .delivery_profiles import MICROBIG, NEXORA, profile
 
 UNITS = ("tg-triage-delivery-intake.service", "tg-triage-delivery-intake.timer",
          "tg-triage-delivery.service", "tg-triage-delivery.timer", "tg-triage-delivery.path")
@@ -56,10 +56,25 @@ def _token(path):
     return value if value and not any(c.isspace() for c in value) else None
 
 
+def _overlaps_nexora(args):
+    other = profile(NEXORA)
+    for key in ("root", "review_state", "routes", "gates", "token_file"):
+        value = getattr(args, key, None)
+        if value is not None:
+            path = Path(value).resolve()
+            if any(path == p or path in p.parents or p in path.parents for p in
+                   (other.delivery, other.reports, other.config, other.work)):
+                return True
+    return False
+
+
 def run_worker(args):
     if getattr(args, "project", MICROBIG) == NEXORA:
         from . import nexora_cli
         return nexora_cli.run(args)
+    if _overlaps_nexora(args):
+        print("Sai đường dẫn dự án")
+        return 1
     from .delivery_worker import GATES_PATH, Worker, read_gates
 
     paths = files.Paths(args.root or files.ROOT)
@@ -75,6 +90,9 @@ def run_intake(args):
     if getattr(args, "project", MICROBIG) == NEXORA:
         from . import nexora_cli
         return nexora_cli.run(args)
+    if _overlaps_nexora(args):
+        print("Sai đường dẫn dự án")
+        return 1
     from . import delivery_intake as intake
 
     options = {}
@@ -205,6 +223,9 @@ def run_preflight(args):
     if getattr(args, "project", MICROBIG) == NEXORA:
         from . import nexora_cli
         return nexora_cli.run(args)
+    if _overlaps_nexora(args):
+        print("Sai đường dẫn dự án")
+        return 1
     from .delivery_worker import GATES_PATH, read_gates
 
     token = _token(args.token_file)

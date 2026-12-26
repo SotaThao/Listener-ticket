@@ -152,7 +152,7 @@ class Worker:
         policy = self.effective()
         if policy["enabled"] and not policy["stopped"]:
             for n in self.gates()["allowed_issues"]:
-                if not positive(n):
+                if not positive(n) or (self.s.ticket(n) or {}).get("state") in ("replied","reply_unknown","cancelled"):
                     continue
                 try:
                     self.advance(n)
@@ -162,6 +162,7 @@ class Worker:
                         state = next((p["state"] for p in self.s.links(n) if p["state"] in
                                       ("deploy_wait","deploy_unverified","merge_unknown")), "hold")
                         self.s.move(n, state, reason=reason(error))
+                        self.settle_reply(n,None)
                         (self.paths.view / "releases" / f"{n}.json").unlink(missing_ok=True)
         self.views()
         for permit in self.outgoing:
@@ -754,6 +755,8 @@ class Worker:
             tickets.append(summary)
             files.write_json(self.paths.tickets / f"{n}.json",dict(schema=1,store_id=self.store_id,**summary,
                              gates=gates,prs=prs,live=self.live(n),reply=draft,
+                             receipt=self.s.one("SELECT status,code,message_id,origin,at FROM sends WHERE ticket=?",n),
+                             permitted=bool(self.s.approval(n,"execute")),
                              cancel_reason="Cần đối soát" if blocked else None, report=json.loads(t["report"]),
                              source=dict(chat_id=t["chat_id"],message_id=t["message_id"],source_sha=t["source_sha"])))
         files.write_json(self.paths.view / "overview.json",dict(schema=1,project_id=NEXORA,store_id=self.store_id,
@@ -794,15 +797,12 @@ class Worker:
         require(value["id"]==key and value["at"]<=self.clock())
         return value
 
-    def reply(self,n,rows,vector):
-        rid,versions = proof.release(self.s,rows,"master")
-        live = self.live(n)["master"]
-        require(live["verdict"]=="fixed" and live["release_id"]==rid,CHANGED)
+    def settle_reply(self,n,rid):
         previous = self.s.one("SELECT * FROM sends WHERE ticket=?",n)
         if previous and previous["status"]!="not_sent":
             receipt = self.receipt(previous["outbox_id"])
             if not receipt and self.clock()-previous["at"]<=90:
-                return
+                return True
             status = receipt["status"] if receipt else "unknown"
             if status=="sent" and (receipt["draft_sha"]!=previous["draft_sha"]
                                    or receipt["source_sha"]!=previous["source_sha"]
@@ -813,10 +813,22 @@ class Worker:
             if status=="sent":
                 self.s.move(n,"replied",reason=None if receipt["code"]=="ok" and previous["release_id"]==rid
                             else "Đã gửi, cần đối soát")
-                return
+                return True
             if status!="not_sent" or receipt["code"]=="duplicate":
                 self.s.move(n,"reply_unknown",reason="Chưa rõ kết quả gửi, cần đối soát")
-                return
+                return True
+        return False
+
+    def reply(self,n,rows,vector):
+        rid,versions = proof.release(self.s,rows,"master")
+        live = self.live(n)["master"]
+        require(live["verdict"]=="fixed" and live["release_id"]==rid,CHANGED)
+        if self.settle_reply(n,rid):
+            return
+        previous = self.s.one("SELECT * FROM sends WHERE ticket=?",n)
+        if self.gates()["telegram_send"] is not True:
+            self.s.void_approvals(n,"reply")
+            self.s.update_ticket(n,content_changed=1,bump=False)
         t,draft = self.s.ticket(n),self.s.draft(n)
         vector["tickets"][str(n)]["reply"] = draft["reply_seq"]
         require(not gate.check(self.paths,vector),REVOKED)
@@ -837,10 +849,9 @@ class Worker:
         origin = "owner" if approval else "auto"
         if kind=="send":
             if needs_description(self.frame,draft["text"]) or check_text(self.frame,draft["text"]):
-                raise Hold("Cần duyệt mô tả trước khi gửi")
+                self.s.move(n,"reply_wait",reason="Cần duyệt mô tả trước khi gửi")
+                return
             if not self.gates()["telegram_send"]:
-                self.s.void_approvals(n,"reply")
-                self.s.update_ticket(n,content_changed=1,bump=False)
                 return
             if approval:
                 require(approval["binding_sha"]==rid and json.loads(approval["vector"])==vector
