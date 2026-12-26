@@ -108,7 +108,7 @@ Sau khi kiểm, chương trình ngoài hộp cát ghi `plan-meta.json {rev_sha,r
 4. **Sau sửa.** Áp bản vá lên bản sạch và lặp cùng bước. FE cần ảnh trước và sau cùng trang, vai, kích thước, khác đúng chỗ. BE cần cùng đầu vào, kết quả trước sai, sau đúng. Lưu riêng bằng chứng đã che dữ liệu, không tự tải lên GitHub.
 5. **Phạm vi.** Chỉ sửa tệp UTF-8 có sẵn, tối đa 120.000 byte/tệp và 65.536 byte bản vá/kho. Sau khi kiểm cây thật, cho FE `src/` với `ts,tsx,js,jsx,css,scss`, BE `backend/` với `cs`. Cấm thêm, xóa, đổi tên, quyền, liên kết, đường dẫn thoát thư mục, ký tự ẩn và bí mật. Ưu tiên cấm `Migrations/` mọi cấp, `*ModelSnapshot.cs`, mã tự chạy EF hoặc đổi lược đồ, SQL, `.github/`, CI, `.env*`, `appsettings*`, Docker, triển khai, hạ tầng, khai báo và khóa thư viện. Không tạo kiểm thử BE. Agent, báo cáo và bên ghi đều kiểm. `needs_scope` (cần thêm tệp) buộc duyệt lại.
 6. **Kiểm độc lập trên bản sạch.** FE dùng Node 24, pnpm 10, `pnpm install --frozen-lockfile`, `pnpm typecheck`, `CI=true pnpm test` (Vitest chạy một lượt), `pnpm lint:tokens`, `pnpm build:staging`. BE dùng .NET 8, `dotnet restore backend/Nexora.sln`, `dotnet build backend/Nexora.sln --no-restore`. Ghi **Không có bộ kiểm thử BE**. Cần mã thoát 0, mã nguồn không đổi. Một kho lỗi giữ cả phiếu trước PR. Không chạy vòng sửa CI của Microbig.
-   - **So với mã gốc.** Ngày 26/12 `master` của FE có 14 lỗi `tsc` và quy trình của nhóm không chạy bước này. Chạy `typecheck` và `test` trên mã gốc trước, bản sửa chỉ bị chặn khi có lỗi mới. Số lỗi có sẵn ghi ở `checks[].known`. Cây gộp thử so với đầu nhánh đích.
+   - **So với mã gốc.** Ngày 26/12 `master` của FE có 14 lỗi `tsc` và quy trình của nhóm không chạy bước này. Chạy `typecheck` và `test` trên mã gốc trước, bản sửa chỉ bị chặn khi có lỗi mới. Số lỗi có sẵn ghi ở `checks[].known`. Lỗi không đọc được tên thì không tính là có sẵn. Cây gộp thử mang lỗi của cả nhánh đích lẫn `master`, nên so với cả hai cha của lần gộp; BE không cần chạy trước.
    - **`lint:tokens`** cần một lần ghi mã để so. Chương trình ghi thư mục `src` của mã gốc vào một kho Git tạm ngay trong bản sao.
    - **Sửa lại một lần.** Bản sửa gây lỗi mới thì Agent nhận danh sách lỗi và được sửa tiếp đúng một lượt.
 7. **Tài nguyên.** Máy có 12 lõi, 14 GB RAM, `/data` trống 326 GB. Chạy tuần tự một việc nặng, tối đa 4 lõi, 6 GB RAM kể cả tiến trình con. Bản làm việc nằm trên đĩa `/data`, khoảng 2 GB mỗi việc, xóa khi xong và khi dịch vụ khởi động. Chờ nếu Microbig đang dựng, RAM trống dưới 6 GB hay đĩa còn dưới 40 GB. Sửa 45 phút, kiểm 30 phút, tổng kể cả dự phòng 90 phút, báo cáo ngắt ở 100 phút. Kiểm trang 10 phút mỗi môi trường. Hết giờ hoặc bộ nhớ thì dọn, ghi lỗi, không chạy lại việc đã có `.started`.
@@ -159,9 +159,12 @@ Từ 21 đến 26/12, `staging` nhận 40 (BE) và 46 (FE) lần gộp, `master`
 6. **Kết quả đã đạt** vẫn đứng khi có bản mới, miễn các tệp đã duyệt chưa đổi. Nếu đổi thì chứng minh và kiểm trang lại trên bản mới.
 7. **Không có ngõ cụt.** Mỗi trạng thái là kết thúc, chờ một việc có thật, hoặc có nút cho chủ dự án.
 8. **Nhóm gộp khi chưa duyệt.** Giữ lại và hỏi chủ dự án. Xác nhận xong thì chạy tiếp từ bước triển khai.
-9. **Tái hiện tại máy là nên có, không bắt buộc.** GĐ2 đã tái hiện trên trang. Không dựng lại được thì vẫn sửa, phải qua đủ các lệnh kiểm và ghi rõ **Chưa tái hiện được tại máy**. Trang thử là nơi chứng minh.
+9. **Tái hiện tại máy là nên có, không bắt buộc.** GĐ2 đã tái hiện trên trang. Không dựng lại được thì vẫn sửa, phải qua đủ các lệnh kiểm và ghi rõ **Chưa tái hiện được tại máy**. Trang thử là nơi chứng minh. Lỗi không hiện trên trang nào (chỉ ở máy chủ) hoặc không xem được bản đã sửa cũng đi tiếp như vậy, khi đó chủ dự án tự kiểm. Lỗi vẫn còn sau khi sửa thì dừng.
 10. **Chủ dự án tự xác nhận.** Khi Agent không kiểm được trang hoặc báo còn lỗi, chủ dự án có thể tự kiểm rồi xác nhận hết lỗi cho đúng bản đó. Lịch sử ghi rõ ai xác nhận. Trang thật cần nhập lại mật khẩu.
 11. **Đọc GitHub.** `base.sha` của PR không đi theo nhánh đích và `mergeable` thường trống trong lúc GitHub đang tính, nên lấy nền từ cha của lần gộp thử. Mỗi lượt chỉ tính lại PR khi nhánh đích đổi, để không chạm hạn mức 5.000 lượt đọc mỗi giờ.
+12. **Gián đoạn ngắn không hủy việc.** GitHub lỗi, khóa đang bận hoặc bản đồng bộ `master` chậm thì giữ nguyên và đọc lại lượt sau. Chỉ thay đổi thật (phiếu, tệp đã duyệt, quyền) mới dừng Agent.
+13. **Agent không sửa được.** Lần giao việc được thu lại, phiếu về bước theo dõi với nút **Phân tích lại** và **Trả lời**. Mỗi lần phân tích lại cho một báo cáo mới, kể cả khi vẫn chưa rõ, nên luôn yêu cầu lại được.
+14. **Trang không đọc được dữ liệu** (hết phiên, bị từ chối, máy chủ lỗi) không bao giờ được tính là đã hết lỗi.
 
 ## 6. Chứng minh bản chạy và kiểm trang
 
@@ -305,3 +308,5 @@ B ghép và chạy `node --test` tại `listener/gd2-native`, `python -m unittes
 26/12/2026 17:10 (giờ Việt Nam) · v1.0.0 · Bản thiết kế đầu tiên, chia ba gói triển khai. Sau khi đối chiếu GitHub và trang thật: đổi cách chứng minh bản chạy, chấp nhận thay đổi có sẵn của `master` đi kèm vào `staging`, tách bộ điều phối Nexora khỏi Microbig.
 
 26/12/2026 18:40 · v1.0.0 · Dựng thử thật cả hai kho trên gw-01: thêm bước tải thư viện, so lỗi với mã gốc, đổi giới hạn bộ nhớ và nơi làm việc.
+
+26/12/2026 21:00 · v1.0.0 · Sau hai lượt rà soát: thêm §5.3 mục 12 đến 14, so cây gộp với cả hai cha, phiếu không kiểm được trên trang vẫn đi tiếp.

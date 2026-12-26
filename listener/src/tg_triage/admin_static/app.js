@@ -8330,7 +8330,7 @@
     const merged = ticket.state === "cancelled" && ticket.reason && ticket.reason !== "Đã hủy" ? element("p", "delivery-why", ticket.reason) : null;
     if (!ticket.prs.length && ticket.state === "cancelled") return merged && deliveryCardBlock("PR và triển khai", merged);
     if (!ticket.prs.length && ticket.state === "tracking") {
-      if (agentItem?.approved_revision && !ticket.permitted) {
+      if (agentItem?.approved_revision && !ticket.permitted && !ticket.paused) {
         return deliveryCardBlock("Chưa giao việc", element("p", "agent-note", "Đã duyệt đề xuất. Cần đối chiếu lại trước khi giao việc."),
           ticket.actions?.includes("execute") ? actionNode("execute", ticket, true) : null);
       }
@@ -8643,6 +8643,7 @@
       if (!moves.some(move => move.action === action)) moves.push({ action, to, why, word: boardWord(action, id),
         fresh: action === "confirm_live" && liveAsked(ticket) === "master" });
     };
+    const resumeTo = () => stateInfo(ticket).area === "ticket" ? "work" : "ship";
     if (report && reportStates.has(report.state) && (!ticket || ticket.state === "tracking" && !ticket.paused)) {
       const blocked = sourceErrors.has(feedError("reports", id)) ? "Cần làm mới báo cáo Agent." : "";
       for (const action of report.actions || []) {
@@ -8653,9 +8654,9 @@
     if (ticket && staged(id)) {
       // The board opens the ticket. Only a cell can authorize its particular repository and target.
       if (releaseCells(ticket)?.some(cell => releaseActions(ticket, cell).length)) add("review_release");
-      if (report?.approved_revision && agentCarries(report) && deliveryPolicy(id)?.enabled && !deliveryPolicy(id).stopped) add("execute");
+      if (report?.approved_revision && !ticket.paused && agentCarries(report) && deliveryPolicy(id)?.enabled && !deliveryPolicy(id).stopped) add("execute");
       for (const action of ["approve_send", "confirm_live", "recheck", "stop_ticket", "resume_ticket"]) {
-        if (ticket.actions?.includes(action)) add(action, boardSteps.get(action), deliveryLock(action, ticket, detail));
+        if (ticket.actions?.includes(action)) add(action, action === "resume_ticket" ? resumeTo() : boardSteps.get(action), deliveryLock(action, ticket, detail));
       }
     } else if (ticket && supportsStage(id, "gd3")) {
       let [, , primary, secondary = [], more = []] = deliveryNext.get(ticket.state) || [];
@@ -8664,7 +8665,7 @@
       if (!ticket.paused && ticket.ops?.some(op => op.kind === "deploy")) secondary = [...secondary, "reconcile"];
       for (const action of [primary, ...secondary, ...more]) {
         if (!action || !deliveryOffered(action, ticket)) continue;
-        const to = action === "resume_ticket" ? (stateInfo(ticket).area === "ticket" ? "work" : "ship") : boardSteps.get(action);
+        const to = action === "resume_ticket" ? resumeTo() : boardSteps.get(action);
         add(action, to, deliveryLock(action, ticket));
       }
     }

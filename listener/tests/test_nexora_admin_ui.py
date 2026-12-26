@@ -302,6 +302,29 @@ class Board(unittest.TestCase):
         expect(posted[0][1].action==="execute" && posted[0][1].payload.report_revision===rev,"binding");
         """)
 
+    def test_ticket_paused_before_the_agent_took_it_can_go_on(self):
+        self.check(r"""
+        await until(()=>card("legacy-47"),"own report");
+        const agent=nxReports[0],ticket=nxTickets[0];
+        Object.assign(agent,{state:"queued",actions:[],approved_revision:rev});
+        Object.assign(ticket,{paused:true,permitted:false,actions:["resume_ticket"]});refresh();
+        await until(()=>find('[data-key="more-legacy-47"]')?.nextElementSibling.querySelector('[data-operation="resume_ticket"]'),"resume on the board");
+        expect(!find('[data-key="more-legacy-47"]').nextElementSibling.querySelector('[data-operation="execute"]'),"paused work handed over");
+        card("legacy-47").click();
+        await until(()=>$("delivery-card").querySelector('[data-key="action-resume_ticket"]'),"resume in the ticket");
+        expect($("delivery-card").textContent.includes("Đã tạm dừng") && !$("delivery-card").querySelector('[data-key="action-execute"]'),"paused panel");
+        """)
+
+    def test_failed_repair_offers_another_analysis(self):
+        self.check(r"""
+        await until(()=>card("legacy-47"),"own report");
+        const agent=nxReports[0],ticket=nxTickets[0];
+        Object.assign(agent,{state:"execution-failed",actions:["refresh"],answerable:true});
+        Object.assign(ticket,{permitted:false,actions:["stop_ticket"]});refresh();
+        await until(()=>find('[data-key="more-legacy-47"]')?.nextElementSibling.querySelector('[data-operation="refresh"]'),"refresh on the board");
+        expect(find('[data-key="more-legacy-47"]').nextElementSibling.querySelector('[data-operation="answer"]'),"answer on the board");
+        """)
+
     def test_incomplete_proofs_bad_links_and_receipts_close_the_step(self):
         self.check(r"""
         await until(()=>card("legacy-72"),"one repo");
