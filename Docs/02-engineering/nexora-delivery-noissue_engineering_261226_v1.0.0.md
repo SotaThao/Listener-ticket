@@ -142,6 +142,18 @@ Thêm `ready` (bỏ nháp) và `close_issue` (đóng phiếu) vào `operations.k
 - Mất nhánh sau gộp thử thì nhóm khôi phục đúng SHA và đối soát liên kết. Gộp một phần thì giữ lịch sử, kiểm lại ô còn thiếu, chưa gửi tin.
 - Trước gộp có thể dừng và để nhóm đóng nháp. Sau gộp dừng phần chưa phát. Nhóm tạo PR đảo thay đổi từng đích, FE trước BE nếu phụ thuộc, kiểm lại triển khai. Không tự đảo mã, xóa nhánh hay đặt lại lịch sử.
 
+### 5.3 Nhánh đích đổi liên tục
+
+Từ 21 đến 26/12, `staging` nhận 40 (BE) và 46 (FE) lần gộp, `master` nhận 15 và 27. Các quy tắc dưới đây thay phần tương ứng ở §3, §5.2 và §6.1.
+
+1. **Bản gốc.** Giữ SHA `master` lúc GĐ2 phân tích. Vẫn dùng được khi nó nằm trong lịch sử `master` và các tệp đã duyệt chưa đổi. Tệp đã đổi thì phân tích lại.
+2. **Duyệt cho nhóm gộp** gắn với kho, đích, số PR, SHA nguồn và bản thử đã đạt. Đích có thêm thay đổi không làm mất duyệt. Xung đột hoặc nguồn đổi thì mất. Listener tự gộp vẫn cần khớp đúng SHA nguồn, SHA đích, cây đã kiểm, trong 15 phút.
+3. **Lượt triển khai** chỉ dành cho Listener tự gộp. Phiếu chờ nhóm gộp không chặn phiếu khác.
+4. **Đọc lại lần gộp.** Nhận khi có đúng SHA nguồn, nằm trong lịch sử nhánh đích và các tệp đã duyệt còn đúng. Chưa khớp thì đọc lại ở lượt sau.
+5. **Bằng chứng.** Mọi lần dựng đạt có chứa lần gộp đều chứng minh được, nên lần dựng bị thiếu hoặc bị hủy sẽ được lần dựng kế tiếp bù. Không ghim mã băm quy trình. Tên quy trình, công việc và bước đọc trực tiếp từ lần chạy.
+6. **Kết quả đã đạt** vẫn đứng khi có bản mới, miễn các tệp đã duyệt chưa đổi. Nếu đổi thì chứng minh và kiểm trang lại trên bản mới.
+7. **Không có ngõ cụt.** Mỗi trạng thái là kết thúc, chờ một việc có thật, hoặc có nút cho chủ dự án.
+
 ## 6. Chứng minh bản chạy và kiểm trang
 
 ### 6.1 Bằng chứng cho từng ô
