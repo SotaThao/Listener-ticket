@@ -34,10 +34,11 @@ def reason(error):
 
 def run(paths, github, *, gates, clock=time.time, monotonic=time.monotonic, profile_path=PROFILE):
     require(paths.root.resolve() != files.ROOT.resolve())
+    site = read_profile(profile_path)
     lock = paths.db / "worker.lock"
     lock.touch(mode=0o600, exist_ok=True)
     with gate.file_lock(lock):
-        worker = Worker(paths, github, gates, clock, monotonic, profile_path)
+        worker = Worker(paths, github, gates, clock, monotonic, profile_path, site)
         try:
             worker.tick()
         finally:
@@ -45,10 +46,10 @@ def run(paths, github, *, gates, clock=time.time, monotonic=time.monotonic, prof
 
 
 class Worker:
-    def __init__(self, paths, github, gates, clock, monotonic, profile_path):
+    def __init__(self, paths, github, gates, clock, monotonic, profile_path, site):
         self.paths, self.github, self.gates = paths, github, gates
         self.clock, self.monotonic, self.profile_path = clock, monotonic, profile_path
-        self.site = read_profile(profile_path)
+        self.site = site
         self.s = Store(paths.db / "delivery.sqlite3", clock=clock)
         self.store_id = self.s.policy()["store_id"]
         self.actions, self.pending, self.outgoing = {}, {}, []
@@ -179,6 +180,10 @@ class Worker:
                 require(validate_command(P, a, n, payload) and c["command_id"] == key
                         and isinstance(c["actor"],str) and len(c["actor"]) <= 64 and type(c["revision"]) is int
                         and type(c["at"]) is int)
+                snapshot = c["ledger"]
+                require(gate.valid_vector(snapshot) and set(snapshot["tickets"]) == ({str(n)} if n else set())
+                        and all(type(snapshot[k]) is int for k in gate.COUNTERS)
+                        and (not n or type(snapshot["tickets"][str(n)]["reply"]) is int), REVOKED)
                 if not narrowing(a,payload):
                     require(c["store"] == self.store_id and 0 <= self.clock()-c["at"] <= 900
                             and c["revision"] == (self.s.ticket(n) if n else self.s.policy())["revision"], CHANGED)

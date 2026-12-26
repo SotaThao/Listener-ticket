@@ -440,3 +440,33 @@ class Worker(Scenario):
         self.gates['workflow_blob']['fe']['staging']='1'*40
         self.tick()
         self.assertFalse(self.fe.writes())
+
+    def test_profile_missing_never_creates_runtime_state(self):
+        self.profile.unlink()
+        with self.assertRaises(OSError):
+            worker.run(self.paths,self.gh,gates=lambda:self.gates,clock=self.clock,monotonic=self.clock,
+                       profile_path=self.profile)
+        self.assertEqual(list(self.paths.db.iterdir()),[])
+        self.assertFalse(self.fe.calls + self.be.calls)
+
+    def test_unrecognised_command_field_rejected(self):
+        self.fe.right = True
+        self.drafts()
+        p = self.view['prs'][0]
+        self.command('merge',**{k:p[k] for k in CELL_KEYS if k!='staging_release_id'}, staging_release_id=None)
+        path = next(path for path in self.paths.commands.iterdir() if files.read_json(path)['action']=='merge')
+        c = files.read_json(path)
+        del c['ledger']['tickets'][str(N)]['ticket']
+        files.write_json(path,c)
+        self.tick()
+        self.assertFalse(self.fe.writes('graphql|merge'))
+
+    def test_ready_failed_never_retried(self):
+        self.fe.right = True
+        self.drafts()
+        with patch.object(self.fe,'ready',side_effect=GitHubError(403,applied_possible=False)) as ready:
+            self.approve('merge')
+            self.tick()
+            self.assertEqual(ready.call_count,1)
+        self.assertFalse(self.fe.writes('merge'))
+        self.assertNotEqual(self.view['state'],'merging')

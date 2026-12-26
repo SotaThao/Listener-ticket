@@ -16,7 +16,15 @@ from .nexora_flow import positive
 P = profile(NEXORA)
 WEB = "https://github.com/" + P.repository("be").name
 PROFILE = P.config / "profile.json"
-CHECKS = {"be": ("restore", "build"), "fe": ("install", "typecheck", "test", "lint:tokens", "build:staging")}
+CHECK_NAMES = {
+    "be": {"restore": ("restore", "dotnet restore", "dotnet restore backend/Nexora.sln"),
+           "build": ("build", "dotnet build", "dotnet build backend/Nexora.sln --no-restore")},
+    "fe": {"install": ("install", "pnpm install", "pnpm install --frozen-lockfile"),
+           "typecheck": ("typecheck", "pnpm typecheck"),
+           "test": ("test", "pnpm test", "CI=true pnpm test"),
+           "lint:tokens": ("lint:tokens", "pnpm lint:tokens"),
+           "build:staging": ("build:staging", "pnpm build:staging")},
+}
 ROUTE_KEYS = "schema project_id live groups ops_group generation agent_floor at".split()
 ENTRY_KEYS = "schema project_id number generation issue_id ticket_digest gd1_created_at source followups_open report at".split()
 REPORT_KEYS = "state revision decision scope bases patches title reply agent".split()
@@ -81,12 +89,12 @@ def allowed(repo, path):
 
 
 def checked(repo, items):
-    if not isinstance(items, list) or len(items) != len(CHECKS[repo]):
+    if not isinstance(items, list) or len(items) != len(CHECK_NAMES[repo]):
         return False
-    for item, name in zip(items, CHECKS[repo]):
+    for item, name in zip(items, CHECK_NAMES[repo]):
         if (not isinstance(item, dict) or set(item) != {"name", "ok", "seconds"} or item["ok"] is not True
                 or type(item["seconds"]) not in (int, float) or not 0 <= item["seconds"] <= 5400
-                or item["name"] not in (name, "pnpm " + name, "dotnet " + name)):
+                or item["name"] not in CHECK_NAMES[repo][name]):
             return False
     return True
 
@@ -130,7 +138,7 @@ def _report(folder, paths, n, source):
             scope = report["scope"].setdefault(repo, [])
             if path not in scope:
                 scope.append(path)
-        require(set(report["scope"]) <= set(report["bases"]) <= set(CHECKS))
+        require(set(report["scope"]) <= set(report["bases"]) <= set(CHECK_NAMES))
     if report["state"] == "review-ready":
         require(report["decision"] and set(data["patches"]) == set(report["scope"]))
         for repo, item in data["patches"].items():

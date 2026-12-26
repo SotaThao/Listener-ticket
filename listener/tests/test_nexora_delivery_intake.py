@@ -98,6 +98,7 @@ class Intake(Setup):
         for path in ('src/test.js', 'src/foo/index.tsx'):
             self.assertTrue(intake.allowed('fe', path))
         self.assertFalse(intake.checked('fe', checks('fe')[:-1]))
+        self.assertFalse(intake.checked('be', [dict(c,name='pnpm '+c['name']) for c in checks('be')]))
         self.assertFalse(intake.checked('be', [dict(c, ok=False) for c in checks('be')]))
 
     def test_no_other_profile_or_pre_activation_source(self):
