@@ -23,7 +23,12 @@ _STATE_KEYS = ("schema", "store_id", "ledger_id", "generation", "enabled", "enab
                "ops_alert", "ops_off")
 _MARKER_KEYS = ("schema", "marker_id", "counter", "ticket", "command")
 BLOCK_ALL = {"marker_id": None, "counter": "all", "ticket": None, "command": None}
-_local = threading.Lock()
+_local = {}
+
+
+def _local_lock(paths):
+    # A slow revocation in one project must not delay the other project's stop.
+    return _local.setdefault(paths.gate_lock.resolve(), threading.Lock())
 
 
 class LockBusy(RuntimeError):
@@ -298,7 +303,7 @@ def revoke(paths, counter, number, command, on_applied, *, timeout=2.0, now=None
     inflight lists claims without a result; under the lock it is complete.
     """
     scope = number if counter in TICKET_COUNTERS else None
-    with _local:
+    with _local_lock(paths):
         try:
             with lock(paths, timeout):
                 ledger = apply_pending(paths, on_applied, now=now)
@@ -322,7 +327,7 @@ def revoke(paths, counter, number, command, on_applied, *, timeout=2.0, now=None
 
 def snapshot_for_grant(paths, on_applied, actor, *, timeout=2.0, now=None):
     """The ledger a granting command is accepted against; applies markers first."""
-    with _local, lock(paths, timeout):
+    with _local_lock(paths), lock(paths, timeout):
         return apply_pending(paths, on_applied, now=now)
 
 
@@ -331,7 +336,7 @@ def settle(paths, on_applied, *, timeout=0.2, now=None):
     if not markers(paths):
         return True
     try:
-        with _local, lock(paths, timeout):
+        with _local_lock(paths), lock(paths, timeout):
             apply_pending(paths, on_applied, now=now)
     except (LockBusy, OSError):
         return False

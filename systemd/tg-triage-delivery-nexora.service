@@ -1,0 +1,39 @@
+[Unit]
+Description=GĐ3 Nexora delivery pass (the only GitHub writer)
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/var/lib/nexora-delivery/gate.lock
+
+ConditionPathExists=/etc/tg-delivery-nexora/profile.json
+
+[Service]
+Type=oneshot
+User=nxdelivery
+Group=nxdelivery
+SupplementaryGroups=nxdelivery-rw
+LoadCredential=nexora-github-token:/etc/tg-delivery-nexora/github-token
+ExecStart=/opt/agentfleet/listener/.venv/bin/python -I -B -m tg_triage delivery-worker --project legacy
+TimeoutStartSec=180
+UMask=0077
+Nice=10
+MemoryMax=200M
+TasksMax=16
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+# Private and link-local ranges are refused. Loopback stays for the local DNS stub; if the host
+# resolver sits on a private address, allow that one address with IPAddressAllow=.
+IPAddressDeny=10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 fc00::/7 fe80::/10
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+LimitCORE=0
+ReadWritePaths=/var/lib/nexora-delivery/db /var/lib/nexora-delivery/policy /var/lib/nexora-delivery/view /var/lib/nexora-delivery/outbox /var/lib/nexora-delivery/claims /var/lib/nexora-delivery/fixes
+InaccessiblePaths=-/var/lib/agentfleet -/etc/agentfleet -/etc/tg-triage -/var/lib/nexora-review -/etc/tg-gd2 -/var/lib/tg-gd2 -/run/agentfleet -/run/tg-triage-secretd -/var/lib/tg-triage-secretd -/var/lib/tg-triage-codex -/var/lib/microbig-review -/var/lib/microbig-delivery -/etc/tg-delivery -/data/agentfleet

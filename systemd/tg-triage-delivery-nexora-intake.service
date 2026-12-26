@@ -1,0 +1,37 @@
+[Unit]
+Description=Copy read-only Nexora facts for GĐ3
+After=tg-triage.service
+ConditionPathExists=/var/lib/nexora-review/start.json
+
+ConditionPathExists=/etc/tg-delivery-nexora/profile.json
+
+[Service]
+Type=oneshot
+User=tglistener
+Group=tglistener
+SupplementaryGroups=nxdelivery-rw
+ExecStart=/opt/agentfleet/listener/.venv/bin/python -I -B -m tg_triage delivery-intake --project legacy
+TimeoutStartSec=60
+UMask=0077
+Nice=10
+MemoryMax=200M
+TasksMax=8
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+LimitCORE=0
+TemporaryFileSystem=/var/lib/agentfleet:ro
+BindReadOnlyPaths=/var/lib/agentfleet/tg/triage.sqlite3 -/var/lib/agentfleet/tg/triage.sqlite3-shm -/var/lib/agentfleet/tg/triage.sqlite3-wal -/var/lib/agentfleet/tg/project-routes.json
+ReadWritePaths=/var/lib/nexora-delivery/inbox
+InaccessiblePaths=-/etc/agentfleet -/etc/tg-gd2 -/var/lib/tg-gd2 -/run/agentfleet -/run/tg-triage-secretd -/var/lib/tg-triage-secretd -/var/lib/tg-triage-codex -/var/lib/nexora-delivery/db -/var/lib/nexora-delivery/commands -/etc/tg-delivery-nexora/github-token -/var/lib/microbig-review -/var/lib/microbig-delivery -/etc/tg-delivery -/data/agentfleet

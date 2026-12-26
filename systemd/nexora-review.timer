@@ -1,0 +1,12 @@
+[Unit]
+Description=Read fresh Nexora reports once a minute
+ConditionPathExists=/var/lib/nexora-review/start.json
+
+[Timer]
+OnBootSec=75s
+OnUnitInactiveSec=60s
+AccuracySec=5s
+Unit=nexora-review.service
+
+[Install]
+WantedBy=timers.target

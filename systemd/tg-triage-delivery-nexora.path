@@ -1,0 +1,9 @@
+[Unit]
+Description=Run the GĐ3 delivery pass when the Admin records a command
+
+[Path]
+PathChanged=/var/lib/nexora-delivery/commands
+Unit=tg-triage-delivery-nexora.service
+
+[Install]
+WantedBy=multi-user.target

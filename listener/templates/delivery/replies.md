@@ -1,6 +1,6 @@
-# Khung phản hồi GĐ3 Microbig (TG-35)
+# Khung phản hồi GĐ3 Microbig và Nexora (TG-35)
 
-Mỗi khối dưới đây là một câu cố định. Chỉ phần trong ngoặc nhọn được thay.
+Hai dự án dùng chung câu hoàn thành. Chỉ Microbig dùng câu cảnh báo vận hành. Mỗi khối dưới đây là một câu cố định. Chỉ phần trong ngoặc nhọn được thay.
 
 ## completion
 

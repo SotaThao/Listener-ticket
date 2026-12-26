@@ -17,6 +17,7 @@ from . import delivery_files as files
 from . import delivery_flow as flow
 from . import delivery_gate as gate
 from .delivery_github import read_version
+from .delivery_profiles import MICROBIG, NEXORA, profile as lookup
 from .delivery_intake import LEGACY_ROOT, read_route
 
 LOG = logging.getLogger(__name__)
@@ -75,6 +76,18 @@ class Refusal(Exception):
 
 
 class Sender:
+    permit_keys = _PERMIT_KEYS
+
+    def identity(self, permit):
+        return permit["generation"], permit["ticket"]
+
+    async def _version(self, permit):
+        version = await self._disk(self.version_reader)
+        if version is None:
+            raise Refusal("transport")
+        if version != permit["final_sha"]:
+            raise Refusal("version_changed")
+
     def __init__(self, client, *, paths, journal, routes=LEGACY_ROOT / "project-routes.json",
                  send_enabled=False, version_reader=read_version, clock=time.time, monotonic=time.monotonic):
         self.client = client
@@ -88,6 +101,7 @@ class Sender:
         self.frames = files.frames()
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="tg-delivery")
         self.db = None
+        self.spacing = asyncio.Lock()
         self.last_send = None
         self.paused_until = 0.0
 
@@ -126,7 +140,7 @@ class Sender:
                     or (self.paths.receipts / f"{outbox_id}.claim.json").exists()):
                 continue
             try:
-                permit = files.read_json(self.paths.outbox / name, 16384, keys=_PERMIT_KEYS)
+                permit = files.read_json(self.paths.outbox / name, 16384, keys=self.permit_keys)
                 if (permit["id"] != outbox_id or permit["kind"] not in ("verify", "send", "ops")
                         or type(permit["ticket"]) is not int or type(permit["chat_id"]) is not int
                         or type(permit["expires_at"]) is not int or type(permit["inbox_at"]) is not int
@@ -167,7 +181,7 @@ class Sender:
         self._check_route(permit)
         if permit["kind"] == "send":
             row = self.db.execute("SELECT status FROM sends WHERE generation=? AND ticket=?",
-                                  (permit["generation"], permit["ticket"])).fetchone()
+                                  self.identity(permit)).fetchone()
             if row and row[0] != "not_sent":
                 raise Refusal("duplicate")
 
@@ -209,11 +223,11 @@ class Sender:
                     self.db.execute("BEGIN IMMEDIATE")
                     try:
                         row = self.db.execute("SELECT status FROM sends WHERE generation=? AND ticket=?",
-                                              (permit["generation"], permit["ticket"])).fetchone()
+                                              self.identity(permit)).fetchone()
                         if row and row[0] != "not_sent":
                             raise Refusal("duplicate")
                         self.db.execute("INSERT OR REPLACE INTO sends VALUES(?,?,?,?,?,'reserved',NULL,?)",
-                                        (permit["generation"], permit["ticket"], permit["id"],
+                                        (*self.identity(permit), permit["id"],
                                          permit["draft_sha"], permit["source_sha"], stamp))
                         self.db.execute("COMMIT")
                     except BaseException:
@@ -286,11 +300,7 @@ class Sender:
                     raise Refusal("topic_changed")
                 if source_sha != permit["source_sha"]:
                     raise Refusal("source_changed")
-                version = await self._disk(self.version_reader)
-                if version is None:
-                    raise Refusal("transport")
-                if version != permit["final_sha"]:
-                    raise Refusal("version_changed")
+                await self._version(permit)
             else:
                 entity = await asyncio.wait_for(self.client.get_entity(permit["chat_id"]), READ_TIMEOUT)
                 if not is_group(entity):
@@ -347,7 +357,12 @@ class Sender:
                 continue
             if self.last_send is not None and self.monotonic() - self.last_send < SEND_SPACING:
                 continue
-            await self._deliver(permit)
+            if self.spacing.locked() or self.monotonic() < getattr(self.spacing, "next_send", 0):
+                continue
+            async with self.spacing:
+                await self._deliver(permit)
+                if self.last_send is not None:
+                    self.spacing.next_send = max(self.paused_until, self.last_send + SEND_SPACING)
 
     async def run(self):
         while True:
@@ -372,9 +387,18 @@ class Sender:
         self.executor.shutdown(wait=False, cancel_futures=True)
 
 
-def start(client, config):
+def start(client, config, *, profile=MICROBIG):
     """Create the Listener task, or None when GĐ3 cannot start. Never raises."""
     try:
+        selected = lookup(getattr(profile, "project", profile))
+        if selected.project == NEXORA:
+            if getattr(config, "delivery_nexora_enabled", False) is not True:
+                return None
+            from .nexora_send import NexoraSender
+            sender = NexoraSender(client, paths=files.Paths(selected.delivery), source_db=Path(config.db_path),
+                                  journal=Path(config.db_path).parent / "nexora-delivery-send.sqlite3",
+                                  send_enabled=config.delivery_nexora_telegram_send)
+            return sender, asyncio.get_running_loop().create_task(sender.run())
         data = Path(config.db_path).parent
         sender = Sender(client, paths=files.Paths(), journal=data / "delivery-send.sqlite3",
                         routes=data / "project-routes.json", send_enabled=config.delivery_telegram_send)

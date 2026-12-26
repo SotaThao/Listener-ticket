@@ -1,0 +1,36 @@
+[Unit]
+Description=Nexora GD3 private Agent
+After=network-online.target tg-gd2-codex-auth.service
+ConditionPathExists=/var/lib/nexora-review/start.json
+ConditionPathIsDirectory=/var/lib/nexora-review/jobs
+
+[Service]
+User=tglistener
+Group=tglistener
+SupplementaryGroups=codexapp nxdelivery-rw
+UMask=0077
+Environment=NODE_ENV=production
+Environment=PLAYWRIGHT_BROWSERS_PATH=/opt/agentfleet/gd2/browsers
+LoadCredential=github-read:/etc/tg-delivery-nexora/github-read
+ExecStart=/usr/bin/flock -n /var/lib/nexora-review/agent.lock /opt/nexora-tools/bin/node /opt/agentfleet/gd2/nexora/nexora-agent.mjs
+Restart=on-failure
+RestartSec=30
+TimeoutStopSec=30
+Nice=15
+MemoryMax=6G
+MemorySwapMax=0
+CPUQuota=400%
+TasksMax=1000
+LimitCORE=0
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+ReadWritePaths=/var/lib/nexora-review /data/agentfleet/nexora
+InaccessiblePaths=-/var/lib/microbig-delivery -/data/agentfleet/microbig -/var/lib/agentfleet -/etc/tg-triage -/run/tg-triage-secretd -/var/lib/tg-triage-secretd -/var/lib/tg-triage-codex -/var/lib/tg-gd2 -/data/agentfleet/gd2 -/etc/tg-delivery-nexora/github-read
+
+[Install]
+WantedBy=multi-user.target

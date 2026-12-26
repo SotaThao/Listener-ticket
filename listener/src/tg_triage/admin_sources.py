@@ -6,6 +6,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from .delivery_profiles import NEXORA, profile
 from .projects import _check_state
 
 # Every database counts its runs from 1. The public number of a project's run also says which database it is in,
@@ -34,7 +35,11 @@ class Source:
         return ("gd1", "gd2") if self.project is None else ("gd1",)
 
     def catalogue_entry(self):
-        return dict(self.identity(), repo=self.repo, stages=self.stages, owner_decisions=self.agents is not None)
+        entry = dict(self.identity(), repo=self.repo, stages=self.stages, owner_decisions=self.agents is not None)
+        if self.project is None and self.agents:
+            entry["release_repos"] = {r.key: r.name for r in profile(NEXORA).repositories}
+            entry["release_sites"] = dict(profile(NEXORA).repository("fe").sites)
+        return entry
 
     def public(self, run_id):
         return run_id if run_id is None else self.slot * RUN_BASE + run_id
@@ -51,7 +56,8 @@ def sources(db_path, agents=None):
     repo = os.environ.get("GH_REPO", "").strip()
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
         repo = ""
-    main = Source(db_path, name=repo.rsplit("/", 1)[-1] or MAIN_NAME, repo=repo)
+    reports = (agents or {}).get(NEXORA) if repo.casefold() == profile(NEXORA).repository("be").name else None
+    main = Source(db_path, name=repo.rsplit("/", 1)[-1] or MAIN_NAME, repo=repo, agents=reports)
     root = Path(db_path).parent
     try:
         with (root / "project-routes.json").open("rb") as stream:

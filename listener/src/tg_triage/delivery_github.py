@@ -50,6 +50,16 @@ class GitHub:
         self.api = api
         self.version_url = version_url
         self.timeout = timeout
+        self.scopes = set()
+
+    def ready(self, node_id):
+        query = ("mutation($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id}) "
+                 "{ pullRequest { id isDraft } } }")
+        value, _ = self._call("POST", "https://api.github.com/graphql",
+                              dict(query=query, variables=dict(id=node_id)))
+        if value.get("errors"):
+            raise GitHubError()
+        return value["data"]["markPullRequestReadyForReview"]["pullRequest"]
 
     def _call(self, method, url, body=None):
         headers = {"Authorization": "Bearer " + self._token, "Accept": "application/vnd.github+json",
@@ -63,6 +73,8 @@ class GitHub:
             with _opener().open(request, timeout=self.timeout) as stream:
                 raw = stream.read(MAX_BYTES + 1)
                 link = stream.headers.get("Link", "")
+                if url == self.api:
+                    self.scopes = {s.strip() for s in stream.headers.get("X-OAuth-Scopes", "").split(",")}
             if len(raw) > MAX_BYTES:
                 raise GitHubError(0)
             return json.loads(raw) if raw else None, link

@@ -501,10 +501,10 @@
     const entries = [...(switcherProjectData?.projects || [])];
     if (!switcherProjectData?.complete) {
       const previous = new Map([["legacy", boardSource?.main || "Dự án chính"],
-        ...(reportSource || delivery ? [[reportProjectId(), reportSource?.project_name || "Microbig"]] : []), ...seenProjects]);
+        ...(feed(defaultOwnerId()) ? [[defaultOwnerId(), feed(defaultOwnerId()).reports?.project_name || "Microbig"]] : []), ...seenProjects]);
       for (const [id, name] of previous) {
         if (entries.some(item => item.project_id === id)) continue;
-        const owner = id === reportProjectId();
+        const owner = id === defaultOwnerId();
         entries.push({ guessed: true, project_id: id, project_name: name || boardSource?.main || "Dự án chính", repo: "",
           stages: id === "legacy" ? ["gd1", "gd2"] : owner || !boardSource ? ["gd1", "gd2", "gd3"] : ["gd1"],
           owner_decisions: owner });
@@ -6422,8 +6422,8 @@
   $("vendors-cancel").addEventListener("click", () => sendVendor({ action: "cancel", job: vendorState.job.id }, $("vendors-cancel")));
 
   // With GĐ3 on, one approval also covers the pull request and the reply (Business TG-17, TG-35).
-  const agentCarries = item => Boolean(delivery && !delivery.stale)
-    && deliveryTickets().some(t => t.number === item.number && t.actions.includes("execute"));
+  const agentCarries = item => Boolean(shipFor(item.project_id) && !shipFor(item.project_id).stale)
+    && deliveryTickets(item.project_id).some(t => t.number === item.number && t.actions?.includes("execute"));
 
   // --- live progress of the Agent, the same view GĐ2 has ---------------------------
   const agentPhases = ["Chuẩn bị", "Tái hiện lỗi", "Sửa mã", "Kiểm chứng", "PR & CI", "Merge", "Triển khai",
@@ -6448,6 +6448,7 @@
   function agentStep(progress, state, ticket) {
     const where = ticket?.state || "";
     if (where === "skipped") return [agentPhases.length - 1, "skipped"];
+    if (where === "replied" && staged(ticket.project_id) && !replyReceipt(ticket)) return [8, "failed"];
     if (["replied", "self_replied"].includes(where)) return [agentPhases.length, "done"];
     const info = ticket && stateInfo(ticket);
     const how = info?.tone === "danger" ? "failed" : info?.tone === "hold" ? "hold" : info?.who === "owner" ? "wait" : "active";
@@ -6457,7 +6458,9 @@
       if (ticket.reason === "agent_checking" || live === "requested") return [7, "active"];
       return ticket.agent && live && live !== "fixed" ? [7, "failed"] : [8, how];
     }
-    if (where.startsWith("deploy")) return [6, how];
+    if (where.startsWith("live_")) return [7, how];
+    if (where === "external_wait") return [5, how];
+    if (where.startsWith("deploy") || where === "merged") return [6, how];
     if (where.startsWith("merg")) return [5, how];
     if (/^(pr_|ci_|patch_|approval_)/.test(where)) return [4, how];
     const index = { prepare: 0, reproduce: 1, fix: 2, prove: 3, check: 3, done: 4 }[progress?.stage] ?? 0;
@@ -6600,7 +6603,8 @@
   function progressNodes(panel, stage, progress) {
     const running = runningStates.has(progress.status);
     const head = element("div", "gd2-progress-head");
-    const work = stage === "gd2" ? "GĐ2" : { repair: "Sửa lỗi CI", live: "Kiểm website thật" }[progress.intent] || "GĐ3";
+    const work = stage === "gd2" ? "GĐ2" : { repair: "Sửa lỗi CI",
+      live: staged(panel.dataset.project) ? "Kiểm tra trang" : "Kiểm website thật" }[progress.intent] || "GĐ3";
     const { label, tone } = sessionInfo(progress, stage);
     const pill = deliveryTag(label.startsWith(work) ? label : work + " · " + label, tone);
     head.append(pill, element("strong", "gd2-current-step", join(
@@ -6637,13 +6641,13 @@
 
   function paintProgress(panel, data) {
     const owner = canDecide(data.project_id);
-    const ticket = owner && [deliveryTicket, ...deliveryTickets()].find(item => item?.number === data.number);
+    const ticket = owner && [deliveryTicket, ...deliveryTickets(data.project_id)].find(item => item?.number === data.number && item.project_id === data.project_id);
     panel.querySelector(".progress-error")?.remove();
     panel.readAt = Date.now() / 1000;
     const sessions = [data.gd2, data.gd3];
     panel.nextPoll = sessions.some(item => runningStates.has(item?.status)) ? Date.now() + 2000
       : sessions.some(item => item?.status === "queued") ? Date.now() + 5000 : null;
-    const key = JSON.stringify([data, ticket?.state, ticket?.reason, ticket?.paused, ticket?.live]);
+    const key = JSON.stringify([data, ticket?.state, ticket?.reason, ticket?.paused, ticket?.live, ticket?.receipt]);
     for (const node of panel.querySelectorAll("[data-elapsed]")) {
       if (data[node.dataset.elapsed]) setText(node, progressElapsed(data[node.dataset.elapsed]));
     }
@@ -6654,7 +6658,8 @@
     const focused = panel.contains(active) ? active.dataset.key || active.closest("details[data-key]")?.dataset.key : null;
     const fixing = data.gd3 || ["queued", "executing", "execution-failed", "review-ready"].includes(data.state);
     const nodes = [element("h3", "", "Tiến trình")];
-    if (fixing) nodes.push(renderStepper(agentPhases, agentStep(data.gd3, data.state, ticket)));
+    const phases = staged(data.project_id) ? [...agentPhases.slice(0, 4), "PR nháp", "Gộp PR", ...agentPhases.slice(6)] : agentPhases;
+    if (fixing) nodes.push(renderStepper(phases, agentStep(data.gd3, data.state, ticket)));
     else if (data.gd2) nodes.push(renderStepper(owner ? analysisPhases : analysisPhases.slice(0, -1), analysisStep(data.gd2, data.state, owner)));
     else nodes.push(element("p", "agent-note", "Chưa có tiến trình GĐ2."));
     if (data.gd3) nodes.push(...progressNodes(panel, "gd3", data.gd3));
@@ -6703,9 +6708,9 @@
 
   async function readTicketProgress(id, number) {
     if (canDecide(id)) {
-      const result = await ticketSource("/api/agent-reports/" + number + "/progress");
+      const result = await ticketSource(scopedPath("/api/agent-reports/" + number + "/progress", id));
       const data = result.data;
-      if (!result.missing) return data?.number === number && (!data.project_id || data.project_id === id)
+      if (!result.missing) return data?.number === number && (data.project_id ?? defaultOwnerId()) === id
         ? { ...data, project_id: id } : { failed: true };
     }
     return readGd2Progress(id, number);
@@ -6749,7 +6754,7 @@
     }, Math.max(0, due - Date.now()));
   }
 
-  async function pollProgress(panel = deliveryInDetail() ? deliveryProgress : agentProgress, reads = new Map()) {
+  async function pollProgress(panel = deliveryDetail.hidden ? agentProgress : deliveryProgress, reads = new Map()) {
     if (!active || document.hidden || !panel.isConnected || panel.closest("[hidden]")) return;
     const { project, issue, key } = panel.dataset;
     const generation = progressRequest, token = {};
@@ -6769,7 +6774,7 @@
       if (!data.gd2 && !data.gd3) panel.nextPoll = Date.now() + 5000;
       if (panel === agentProgress && key === selectedKey()) {
         if (data.state && agentItem?.state !== data.state && !agentTyping()) void refreshAgentReports();
-        else if (project !== reportProjectId() && data.gd2) {
+        else if (!canDecide(project) && data.gd2) {
           const { label, tone } = sessionInfo(data.gd2);
           agentBody.querySelector(".agent-line .delivery-tag")?.replaceWith(deliveryTag(label, tone));
         }
@@ -6783,7 +6788,7 @@
     for (const [name, title] of names) {
       const figure = element("figure"), link = element("a"), image = element("img");
       image.alt = title;
-      image.src = "/api/agent-reports/" + item.number + "/" + name + ".png";
+      image.src = reportPath(item, "/" + name + ".png", name === "live" && item.live_image ? { env: item.live_image } : {});
       image.addEventListener("error", () => link.replaceWith(element("p", "agent-error", "Không tải được ảnh.")), { once: true });
       link.href = image.src;
       link.target = "_blank";
@@ -6796,6 +6801,10 @@
   }
 
   /** What the Agent did, in its own words, with the pictures and the checks the system ran. */
+  function checkTime(check) {
+    return number(check.seconds) + " giây" + (check.known ? " · " + number(check.known) + " lỗi có sẵn trên mã gốc, bản sửa không thêm lỗi" : "");
+  }
+
   function agentWork(item) {
     const work = item.agent;
     const nodes = [];
@@ -6804,6 +6813,7 @@
     }
     const shots = [["before", "Trước khi sửa"], ["after", "Sau khi sửa"]].filter(([name]) => work.images.includes(name));
     if (shots.length) nodes.push(element("h3", "", "Ảnh cùng một tình huống" + (work.page ? " · " + work.page : "")), jobImages(item, shots));
+    if (work.reproduced === false) nodes.push(element("p", "agent-note", join("Chưa tái hiện được tại máy, sẽ kiểm trên trang thử", work.reason)));
     if (work.steps.length) {
       const steps = element("ol", "agent-steps");
       steps.append(...work.steps.map(step => element("li", "", step)));
@@ -6811,8 +6821,9 @@
     }
     if (work.checks.length) {
       nodes.push(element("h3", "", "Kiểm thử hệ thống đã chạy"),
-        checkList(work.checks.map(check => [check.ok ? "pass" : "fail", check.name, number(check.seconds) + " giây"])));
+        checkList(work.checks.map(check => [check.ok ? "pass" : "fail", check.name, checkTime(check)])));
     }
+    if (item.live_image) nodes.push(jobImages(item, [["live", item.live_image === "master" ? "Trang thật" : "Trang thử"]]));
     if (item.live) {
       const words = { fixed: "Agent đã mở lại website thật: lỗi đã hết.", still: "Agent mở lại website thật: lỗi vẫn còn.",
         unsure: "Agent mở lại website thật nhưng chưa đủ căn cứ kết luận." };
@@ -6825,7 +6836,15 @@
   }
 
   /** What an approval of this proposal allows, in the words the Owner agrees to. */
+  function findingPath(finding, item) {
+    const prefix = finding.repo ? finding.repo.toUpperCase() + " · master @ " + short(item.bases?.[finding.repo]) + " · " : "";
+    return prefix + "`" + finding.path + "`";
+  }
+
   function approvalText(item) {
+    if (item.bases) return agentCarries(item)
+      ? "Agent sửa và kiểm tra trên bản sao riêng, mở PR nháp vào staging và master. Bạn duyệt riêng từng PR. Chỉ trả lời Telegram khi bản thật đã chạy đúng và hết lỗi."
+      : "Chưa giao việc. Cần cấp quyền GĐ3 cho đúng đề xuất trước khi Agent sửa mã.";
     return !agentCarries(item)
       ? "Agent chỉ sửa các tệp đã nêu trên bản sao riêng và kiểm tra bản vá. Website và GitHub giữ nguyên."
       : item.native
@@ -6845,8 +6864,8 @@
     answer.rows = onlyAnswer ? 5 : 3;
     answer.maxLength = 2000;
     answer.placeholder = onlyAnswer ? "Ví dụ: Duyệt mẫu hiện tại cho cả 27 sản phẩm. Design giao ảnh tách nền." : "Ví dụ: Giữ nguyên tiêu đề, chỉ đổi màu nút.";
-    answer.value = agentNotes.get(reportKey(item.number)) || "";
-    answer.addEventListener("input", () => agentNotes.set(reportKey(item.number), answer.value));
+    answer.value = agentNotes.get(reportKey(item)) || "";
+    answer.addEventListener("input", () => agentNotes.set(reportKey(item), answer.value));
     const nodes = [title, answer];
     const ready = [...(item.plan?.options || []), ...(!onlyAnswer ? [] : item.gd2_state === "failed"
       ? ["Phân tích lại theo các chỉ dẫn trước của tôi."]
@@ -6861,7 +6880,7 @@
         pick.addEventListener("click", () => {
           const now = answer.value.trim();
           if (!now.split("\n").includes(choice)) answer.value = (now ? now + "\n" : "") + choice;
-          agentNotes.set(reportKey(item.number), answer.value);
+          agentNotes.set(reportKey(item), answer.value);
           answer.focus();
         });
         picks.append(pick);
@@ -6874,8 +6893,8 @@
   const answerNote = "Câu trả lời vào thẳng hồ sơ của Agent, không gửi lên Telegram. GĐ2 chạy lại sau khoảng một phút, rồi đề xuất mới chờ bạn duyệt.";
 
   function reportDecisions(item) {
-    const ticket = ownerSelected() && deliveryTicket?.number === item.number ? deliveryTicket
-      : deliveryTickets().find(row => row.number === item.number);
+    const ticket = ownerSelected() && selectedKey() === reportKey(item) && deliveryTicket?.number === item.number ? deliveryTicket
+      : deliveryTickets(item.project_id).find(row => row.number === item.number);
     return ticketActions(ticket, item).filter(move => reportSteps.has(move.action) && !move.why).map(move => move.action);
   }
 
@@ -6923,7 +6942,7 @@
       buttons.push(button);
       controls.append(button);
       button.addEventListener("click", async () => {
-        if (pending || !block.isConnected || reportKey(item.number) !== selectedKey()) return;
+        if (pending || !block.isConnected || reportKey(item) !== selectedKey()) return;
         if (!agentItem || agentItem.revision !== item.revision || agentItem.state !== item.state
             || !reportDecisions(agentItem).includes(action) || action === "approve" && carries !== agentCarries(agentItem)) {
           status.className = "agent-error";
@@ -6951,7 +6970,7 @@
         try {
           const response = request("/api/agent-reports/" + item.number + "/decision", {
             method: "POST", headers: { "Content-Type": "application/json", "X-CSRF-Token": item.csrf_token },
-            body: JSON.stringify({ action, revision: item.revision, confirm_password: typed,
+            body: JSON.stringify({ ...projectBody(item.project_id), action, revision: item.revision, confirm_password: typed,
               ...(action === "answer" ? { note } : {}), ...(carries && action === "approve" ? { delivery: true } : {}) })
           });
           password.value = "";
@@ -6959,9 +6978,9 @@
           if (!result || !block.isConnected) return;
           const reply = await result.json();
           if (reply.accepted === true && result.ok || result.status === 409) {
-            setStatus(status, result.ok ? (reply.delivery === false
+            setStatus(status, result.ok ? (reply.delivery === false && item.bases ? "Đã duyệt. Chưa giao việc. Cần kiểm tra lại quyền GĐ3." : reply.delivery === false
               ? "Đã ghi nhận quyết định. GĐ3 chưa nhận được quyền, bạn sẽ cần duyệt bản vá." : "Đã ghi nhận quyết định.") : "Báo cáo đã thay đổi. Đang tải lại…");
-            if (result.ok) agentNotes.delete(reportKey(item.number));
+            if (result.ok) agentNotes.delete(reportKey(item));
             answer?.blur();
             agentDetailKey = "";
             await refreshAgentReports();
@@ -6996,7 +7015,7 @@
 
   function executionResult(item) {
     const notes = new Map([
-      ["queued", "Đã duyệt. Agent sẽ thực thi khi có lượt trống."],
+      ["queued", item.bases && !deliveryTicket?.permitted ? "Đã duyệt. Chưa giao việc." : "Đã duyệt. Agent sẽ thực thi khi có lượt trống."],
       ["refreshing", "Đang đợi phân tích lại. Đề xuất mới sẽ cần bạn duyệt."],
       ["executing", "Agent đang sửa và kiểm tra trên bản sao riêng."],
       ["rejected", "Đã từ chối. Agent không sửa mã."],
@@ -7014,17 +7033,32 @@
     if (item.decided_at) {
       const when = dateTime(item.decided_at);
       const verb = item.state === "rejected" ? "Đã từ chối" : item.state === "refreshing" ? "Đã yêu cầu" : "Đã duyệt";
-      block.append(element("p", "agent-note", verb + " lúc " + when + " · main @ " + item.main.slice(0, 8)));
+      block.append(element("p", "agent-note", verb + " lúc " + when + (item.main ? " · main @ " + short(item.main) : "")));
     }
     if (ready) {
       if (item.agent) block.append(...agentWork(item), element("h3", "", "Thay đổi"));
+      if (item.patches) {
+        for (const [repo, part] of Object.entries(item.patches)) {
+          const download = element("a", "delivery-link", "Tải bản vá " + repo.toUpperCase());
+          download.href = reportPath(item, "/changes.patch", { repo });
+          const diff = element("pre", "agent-diff", part.patch);
+          diff.tabIndex = 0;
+          diff.setAttribute("aria-label", download.textContent);
+          block.append(element("h3", "", repo.toUpperCase() + " · " + part.changed.join(", ")));
+          for (const check of part.checks) block.append(element("p", check.ok ? "agent-ok" : "agent-error",
+            check.name + " · " + (check.ok ? "Đạt" : "Chưa đạt") + " · " + checkTime(check)));
+          if (repo === "be") block.append(element("p", "agent-note", "Không có bộ kiểm thử BE."));
+          block.append(diff, download);
+        }
+        return block;
+      }
       block.append(element("p", "agent-ok", "Bản vá đã áp dụng đúng trên bản sao riêng (" + item.changed.length + " tệp)."));
       const diff = element("pre", "agent-diff", item.patch);
       diff.tabIndex = 0;
       diff.setAttribute("aria-label", "Thay đổi trong bản vá");
       const download = element("a", "", "Tải bản vá");
       download.href = "/api/agent-reports/" + item.number + "/changes.patch";
-      download.download = reportKey(item.number) + ".patch";
+      download.download = reportKey(item) + ".patch";
       block.append(diff, download, element("p", "agent-note", item.agent ? "Website đã được chạy thử trên bản sao riêng với bản sửa này." :
         "Chưa chạy thử website, đẩy mã hay triển khai. Hãy kiểm tra thay đổi trước khi sử dụng."));
     } else {
@@ -7046,14 +7080,27 @@
     ["model-blocked", ["Model không khả dụng", "danger"]], ["gd2-unclear", ["Cần bổ sung thông tin", "need"]],
     ["needs-human", ["Cần bổ sung thông tin", "need"]], ["invalid", ["Không đọc được báo cáo", "danger"]]
   ]);
-  let reportSource = null;
-  // Old servers only identified the repository in the board response.
-  const reportProjectId = () => String(boardSource?.report_project ?? reportSource?.project_id ?? delivery?.project_id ?? 1498903305);
-  const reportProject = () => projectById(reportProjectId());
-  const reportName = () => reportProject()?.project_name || reportSource?.project_name || "dự án xử lý ticket";
+  // Bare URLs always refer to the original owner, regardless of the current filter.
+  const feeds = new Map();
+  const defaultOwnerId = () => String(boardSource?.report_project ?? 1498903305);
+  const ownerId = () => canDecide(ticketScope()) ? ticketScope() : defaultOwnerId();
+  const feed = (id = ownerId()) => feeds.get(id);
+  const reportsFor = id => feed(id)?.reports?.items || [];
+  const shipFor = id => feed(id)?.delivery;
+  const reportProject = () => projectById(ownerId());
+  const reportName = (id = ownerId()) => projectById(id)?.project_name || feed(id)?.reports?.project_name || "dự án xử lý ticket";
   const ticketKey = (id, number) => id + "-" + number;
-  const reportKey = number => ticketKey(reportProjectId(), number);
-  const canDecide = id => id === reportProjectId() && Boolean(projectById(id)?.owner_decisions);
+  const reportKey = item => ticketKey(item.project_id ?? defaultOwnerId(), item.number);
+  const canDecide = id => Boolean(projectById(id)?.owner_decisions);
+  const staged = id => Boolean(projectById(id)?.release_repos);
+  const projectBody = id => id === defaultOwnerId() ? {} : { project: id };
+  const scopedPath = (path, id, fields = {}) => {
+    const query = new URLSearchParams({ ...projectBody(id), ...fields }).toString();
+    return path + (query ? "?" + query : "");
+  };
+  const reportPath = (item, suffix, fields) => scopedPath("/api/agent-reports/" + item.number + suffix,
+    item.project_id ?? defaultOwnerId(), fields);
+  const feedError = (name, id) => id === defaultOwnerId() ? name : name + ":" + id;
   const inScope = id => activeProjectId === "all" || activeProjectId === id;
   let ticketProject = null;
   const selectedKey = () => ticketProject && agentNumber ? ticketKey(ticketProject, agentNumber) : null;
@@ -7067,9 +7114,7 @@
   let agentDetailKey = "";
   let agentItem = null;
   let agentWanted = null; // the ticket an address asks for, until it is known in which area it is
-  let agentOrder = null; // the tickets the Owner moved up; null while the order cannot be changed
   let agentToken = "";
-  let agentOff = []; // the stages that start nothing new
 
   // --- One password for the steps of many tickets. The server keeps the time; the page only knows when to ask again. ---
   let confirmUntil = 0;
@@ -7103,7 +7148,8 @@
     lock.hidden = !confirmKept();
     setText(lock, "Khóa duyệt · " + clock);
     lock.title = "Không hỏi lại mật khẩu đến " + clock + ". Bấm để khóa ngay.";
-    paintAsk("delivery-confirm", !deliverySpec || deliverySpec.ticket !== null || deliverySpec.action === "emergency_stop");
+    paintAsk("delivery-confirm", !deliverySpec?.fresh && (!deliverySpec || deliverySpec.ticket !== null || deliverySpec.action === "emergency_stop"));
+    if (deliverySpec?.fresh) setText($("delivery-confirm-hint"), "Việc trên trang thật luôn cần nhập lại mật khẩu.");
     paintAsk("agent-confirm", true);
   }
 
@@ -7199,8 +7245,7 @@
   }
 
   const ticketScope = () => ticketProject || activeProjectId;
-  const hasDelivery = () => Boolean(delivery && (ticketScope() === "all" || canDecide(ticketScope()))
-    && supportsStage(reportProjectId(), "gd3"));
+  const hasDelivery = () => Boolean(shipFor() && !readOnlyScope() && supportsStage(ownerId(), "gd3"));
   const readOnlyScope = () => ticketScope() !== "all" && !canDecide(ticketScope());
 
   let ticketReads = new AbortController();
@@ -7228,7 +7273,7 @@
 
   function sourceTimeKey(name) {
     const scope = name.endsWith("Detail") ? selectedKey()
-      : name === "board" ? projectId(boardSource?.items[0] || {}) : reportProjectId();
+      : name === "board" ? projectId(boardSource?.items[0] || {}) : defaultOwnerId();
     return name + ":" + scope;
   }
 
@@ -7241,8 +7286,9 @@
   }
 
   async function readTicketSources(fresh, onPage, signal = ticketReads.signal) {
-    const [reports, board, ship] = await Promise.all([ticketSource("/api/agent-reports", signal),
-      ticketSource("/api/gd2/progress?board=1", signal), ticketSource("/api/delivery", signal)]);
+    const read = id => Promise.all(["/api/agent-reports", "/api/delivery"].map(path => ticketSource(scopedPath(path, id), signal)));
+    const [original, board] = await Promise.all([read(defaultOwnerId()), ticketSource("/api/gd2/progress?board=1", signal),
+      switcherProjectRequest?.promise]);
     if (!fresh()) return;
     const validBoard = Array.isArray(board.data?.projects) && Array.isArray(board.data.items);
     if (validBoard) {
@@ -7254,29 +7300,38 @@
       setBoardSource(data);
     }
     sourceState("board", validBoard && !board.data.records_incomplete);
-    const owner = String(boardSource?.report_project ?? reports.data?.project_id ?? ship.data?.project_id ?? reportProjectId());
-    const belongs = row => row && (!row.project_id || row.project_id === owner);
-    if (sourceState("reports", belongs(reports.data) && Array.isArray(reports.data.items) && reports.data.items.every(belongs))) {
-      reportSource = reports.data;
-      const { items, order = null, csrf_token: token = "", confirm_seconds: kept = 0, off = [] } = reportSource;
-      deliveryReports = items;
-      if (onPage) {
-        agentOff = off;
-        if (!boardSaving) agentOrder = order;
-        agentToken = token;
-        setConfirm(kept);
-      }
-    } else {
-      agentToken = "";
-      agentOrder = null;
-    }
-    const overview = ship.data?.overview;
-    if (sourceState("delivery", typeof ship.data?.configured === "boolean" && belongs(ship.data)
-        && (!overview || Array.isArray(overview.tickets) && overview.tickets.every(belongs)))) {
-      delivery = ship.data.configured ? ship.data : null;
-      settlePending();
-    } else if (delivery) delivery = { ...delivery, stale: true };
-    if ((reportSource || delivery) && !projectById(reportProjectId())) rebuildProjectCatalog();
+    const primary = defaultOwnerId();
+    const owners = [primary, ...projectCatalog.filter(p => p.owner_decisions && p.id !== primary).map(p => p.id)];
+    const sources = await Promise.all(owners.map(id => id === primary ? original : read(id)));
+    if (!fresh()) return;
+    for (const id of feeds.keys()) if (!owners.includes(id)) feeds.delete(id);
+    let kept = 0;
+    if (onPage) agentToken = "";
+    sources.forEach(([reports, ship], index) => {
+      const id = owners[index], state = feed(id) || {};
+      feeds.set(id, state);
+      const belongs = row => row && (row.project_id === id || !row.project_id && id === primary);
+      const scoped = row => ({ ...row, project_id: id });
+      if (sourceState(feedError("reports", id), belongs(reports.data) && Array.isArray(reports.data.items)
+          && reports.data.items.every(belongs))) {
+        state.reports = { ...reports.data, items: reports.data.items.map(scoped) };
+        if (onPage) {
+          if (!state.saving) state.order = reports.data.order ?? null;
+          agentToken ||= reports.data.csrf_token || "";
+          kept = Math.max(kept, reports.data.confirm_seconds || 0);
+        }
+      } else state.order = null;
+      const overview = ship.data?.overview;
+      if (sourceState(feedError("delivery", id), typeof ship.data?.configured === "boolean"
+          && (!ship.data.configured || belongs(ship.data))
+          && (!overview || Array.isArray(overview.tickets) && overview.tickets.every(belongs)))) {
+        state.delivery = ship.data.configured ? ship.data : null;
+        if (overview) overview.tickets = overview.tickets.map(scoped);
+      } else if (state.delivery) state.delivery = { ...state.delivery, stale: true };
+    });
+    if (onPage) setConfirm(kept);
+    settlePending();
+    if (!projectById(primary)) rebuildProjectCatalog();
     paintTicketCount();
   }
 
@@ -7287,7 +7342,7 @@
     if (outside) setText($("agent-scope-text"), supportsStage(id, "gd2")
       ? name + " · Chỉ xem GĐ2. Dự án này không có GĐ3, duyệt hoặc hủy ticket."
       : name + " · Chưa có báo cáo Agent cho dự án này.");
-    const names = agentOff.map(stage => stageNames[stage]).filter(Boolean);
+    const names = (feed()?.reports?.off || []).map(stage => stageNames[stage]).filter(Boolean);
     $("stages-off").hidden = outside || !names.length;
     setText($("stages-off-text"), names.join(" và ") + " đang tắt cho " + reportName() + ", ticket mới chờ đến khi bạn bật lại.");
     setText($("agent-project"), activeProjectId === "all" ? "Tất cả dự án" : name);
@@ -7318,7 +7373,7 @@
       setDeliveryArea("overview", null, null, true);
       return;
     }
-    const id = match[1] || reportProjectId();
+    const id = match[1] || defaultOwnerId();
     if (!inScope(id)) selectProject("all", { reload: false });
     setDeliveryArea("ticket", number, id, true);
     // The original single-number link belongs to the repository with Owner decisions.
@@ -7386,6 +7441,7 @@
     if (agentDetailKey === key) return;
     const top = ticketHeading(ticketProject, item.number, item.title, reportInfo(item), item.issue_url);
     const meta = [reportName(), item.main && "main @ " + item.main.slice(0, 8)];
+    if (item.chat_id) meta.push("Nhóm " + item.chat_id);
     if (item.models) {
       meta.push((item.analysis_verified ? "Đã phân tích " : "Phân tích ") + describeModel(item.models.analysis),
         (item.execution_verified ? "Đã thực thi " : "Thực thi dự kiến ") + describeModel(item.models.execution));
@@ -7405,7 +7461,7 @@
       }
       if (plan.findings.length) summary.append(element("h3", "", "Tệp liên quan"));
       for (const finding of plan.findings) {
-        summary.append(richText("p", "", "`" + finding.path + "`"), richText("p", "agent-note", finding.observation));
+        summary.append(richText("p", "", findingPath(finding, item)), richText("p", "agent-note", finding.observation));
       }
       if (plan.questions.length) summary.append(element("h3", "", "Cần xác nhận"),
         ...richLines(plan.questions));
@@ -7421,7 +7477,8 @@
         ["waiting-model", "Kiểm tra model của " + reportName() + " trong AI & Provider. Agent sẽ tiếp tục khi cả hai lựa chọn khả dụng."],
         ["model-blocked", "Model đã chọn không khả dụng. Chọn lại trong AI & Provider rồi yêu cầu phân tích lại."],
         ["needs-human", "Cần người xử lý bổ sung thông tin."], ["closed", "Ticket đã đóng. Agent không tiếp tục xử lý."],
-        ["cancelling", "Đang chờ GitHub xác nhận đóng issue. Hệ thống sẽ thử lại nếu cần."],
+        ["cancelling", staged(item.project_id) ? "Đã nhận yêu cầu hủy, Agent không làm tiếp. Nếu chưa có PR nào được gộp, hệ thống sẽ đóng issue trên GitHub."
+          : "Đang chờ GitHub xác nhận đóng issue. Hệ thống sẽ thử lại nếu cần."],
         ["cancelled", "Issue trên GitHub đã đóng. Tin nhắn GĐ1 và lịch sử vẫn được giữ."]
       ]);
       left.append(element("p", "agent-note", notes.get(item.state) || "Chưa có đề xuất."));
@@ -7453,7 +7510,7 @@
         const block = agentBlock("Phác thảo giao diện", []);
         const image = element("img");
         image.alt = plan.screen;
-        image.src = "/api/agent-reports/" + item.number + "/preview.png";
+        image.src = reportPath(item, "/preview.png");
         image.addEventListener("error", () => image.replaceWith(element("p", "agent-error", "Không tải được ảnh.")), { once: true });
         const open = element("a", "", "Xem ảnh lớn");
         open.href = image.src;
@@ -7526,14 +7583,14 @@
     const id = ticketProject, number = agentNumber;
     if (!number) return;
     if (!canDecide(id)) return readProgressOnly(fresh, id, number);
-    const [report, ship] = await Promise.all([ticketSource("/api/agent-reports/" + number),
-      hasDelivery() ? ticketSource("/api/delivery/tickets/" + number) : { missing: true }]);
+    const [report, ship] = await Promise.all([ticketSource(scopedPath("/api/agent-reports/" + number, id)),
+      hasDelivery() ? ticketSource(scopedPath("/api/delivery/tickets/" + number, id)) : { missing: true }]);
     if (!fresh()) return;
-    const valid = row => row?.number === number && (!row.project_id || row.project_id === id);
-    const item = valid(report.data) ? report.data : null;
-    deliveryTicket = valid(ship.data) ? ship.data : null;
+    const valid = row => row?.number === number && (row.project_id === id || !row.project_id && id === defaultOwnerId());
+    const item = valid(report.data) ? { ...report.data, project_id: id } : null;
+    deliveryTicket = valid(ship.data) ? { ...ship.data, project_id: id } : null;
     const badReport = !item && !report.missing;
-    const badShip = !deliveryTicket && (!ship.missing || deliveryTickets().some(t => t.number === number));
+    const badShip = !deliveryTicket && (!ship.missing || deliveryTickets(id).some(t => t.number === number));
     sourceState("shipDetail", !badShip, Boolean(deliveryTicket));
     sourceState("reportDetail", !badReport, Boolean(item));
     if (!item && !deliveryTicket) {
@@ -7561,10 +7618,10 @@
     try {
       await readTicketSources(fresh, true);
       if (!fresh()) return;
-      if (agentWanted?.legacyAddress) ticketProject = reportProjectId();
+      if (agentWanted?.legacyAddress) ticketProject = defaultOwnerId();
       if (agentNumber && agentWanted) history.replaceState(history.state, "", ticketHref(ticketProject, agentNumber));
       if (deliveryArea === "config" && hasDelivery()) {
-        const log = await ticketSource("/api/delivery/history");
+        const log = await ticketSource(scopedPath("/api/delivery/history", ownerId()));
         if (!fresh()) return;
         if (sourceState("history", Array.isArray(log.data?.rows))) deliveryHistory = log.data.rows;
       }
@@ -7583,7 +7640,7 @@
     const button = event.target.closest("button[data-key]");
     const card = button && boardCards().find(row => row.key === button.dataset.key);
     if (!card) return;
-    const area = deliveryInDetail() && canDecide(card.project_id) && deliveryTickets().some(t => t.number === card.number)
+    const area = deliveryInDetail() && canDecide(card.project_id) && deliveryTickets(card.project_id).some(t => t.number === card.number)
       ? deliveryArea : card.area;
     setDeliveryArea(area, card.number, card.project_id);
   });
@@ -7687,12 +7744,13 @@
     ["rejected", ["Đã từ chối bản vá", "Không tạo PR. Lịch sử được giữ.", null, [], []]]
   ]);
   const deliveryLabels = new Map([
-    ["approve_patch", "Duyệt bản vá"], ["rework", "Yêu cầu làm lại"], ["reject_patch", "Từ chối"],
+    ["execute", "Giao việc đã duyệt"], ["approve_patch", "Duyệt bản vá"], ["rework", "Yêu cầu làm lại"], ["reject_patch", "Từ chối"],
     ["create_pr", "Tạo PR"], ["link_pr", "Liên kết PR có sẵn"], ["recheck", "Đọc lại bằng chứng"],
     ["reconcile", "Ghi đối soát"], ["approve_head", "Duyệt lại head mới"], ["merge", "Merge vào main"],
     ["approve_send", "Duyệt và gửi"], ["edit_draft", "Sửa nháp"], ["skip", "Bỏ qua"],
     ["self_replied", "Đã tự trả lời…"], ["verify_source", "Kiểm tra lại tin gốc"], ["stop_ticket", "Dừng ticket này"],
-    ["resume_ticket", "Tiếp tục ticket"], ["open_pr", "Mở PR trên GitHub"]
+    ["resume_ticket", "Tiếp tục ticket"], ["open_pr", "Mở PR trên GitHub"],
+    ["confirm_live", "Tôi đã kiểm, hết lỗi"]
   ]);
   const deliveryPassive = new Set(["recheck", "reconcile"]);
   // Before the reply stage the next-action card sits in another area, so the draft card offers editing.
@@ -7770,12 +7828,10 @@
   const deliveryProofs = [["on_main", "1 · Commit merge nằm trên main"], ["run", "2 · Workflow Prototype CI and deploy"],
     ["job", "3 · Job Verify prototype"], ["pages_smoke", "4 · Triển khai Pages và smoke"],
     ["version", "5 · prototype-version.txt đúng SHA"]];
-  let delivery = null;
   let deliveryArea = null;
   let deliveryTicket = null;
   let deliveryHistory = [];
   let deliveryToast = "";
-  let deliveryReports = [];
   let deliveryKey = "";
   let deliveryFocus = false;
   let deliveryRowAt = -1000;
@@ -7787,9 +7843,9 @@
   let deliveryOpenerKey = "";
   const deliveryPending = new Map();
 
-  const deliveryOverview = () => delivery?.overview ?? null;
-  const deliveryPolicy = () => deliveryOverview()?.policy ?? null;
-  const deliveryTickets = () => deliveryOverview()?.tickets ?? [];
+  const deliveryOverview = id => shipFor(id)?.overview ?? null;
+  const deliveryPolicy = id => deliveryOverview(id)?.policy ?? null;
+  const deliveryTickets = id => deliveryOverview(id)?.tickets ?? [];
   const deliveryInDetail = () => deliveryArea === "pr" || deliveryArea === "reply";
   const short = value => typeof value === "string" ? value.slice(0, 8) : "—";
 
@@ -7801,13 +7857,38 @@
 
   const cancelling = state => state === "cancelling" || state === "cancelled";
 
-  function stateInfo(ticket, report = deliveryReports.find(item => item.number === ticket.number)) {
-    const state = cancelling(report?.state) ? report.state : ticket.state;
+  function stateInfo(ticket, report = reportsFor(ticket.project_id).find(item => item.number === ticket.number)) {
+    const state = cancelling(report?.state) && ticket.state !== "cancelled" ? report.state : ticket.state;
     if (cancelling(state)) return { area: "ticket", who: state === "cancelled" ? "done" : "sys", ...reportInfo({ state }) };
     const [area, who, label, tone] = deliveryStates.get(state) || ["ticket", "sys", "Chưa xác định", "idle"];
     const info = { area, who, label, tone };
     if (ticket.paused) return { ...info, label: "Đã tạm dừng", tone: "hold", who: "owner" };
+    if (staged(ticket.project_id) && state !== "tracking") {
+      if (state === "replied") return replyReceipt(ticket) ? { ...info, label: "Đã trả lời" }
+        : { ...info, label: "Thiếu biên nhận trả lời", tone: "danger", who: "sys" };
+      if (state === "external_wait") return { area: "pr", label: "Chờ nhóm gộp trên GitHub", tone: "hold", who: "sys" };
+      if (state === "hold") return { area: "pr", label: ticket.reason || "Cần kiểm tra", tone: "danger",
+        who: ticket.actions?.includes("recheck") ? "owner" : "sys" };
+      if (state === "pr_pending") return { ...info, label: "Đang chuẩn bị PR", tone: "run", who: "sys" };
+      if (state === "live_wait") return { area: "pr", label: ticket.reason || "Đang kiểm tra trang", tone: "run", who: "sys" };
+      if (state === "live_hold") return { area: "pr", label: ticket.reason || "Kiểm tra chưa đạt", tone: "danger",
+        who: ticket.actions?.includes("confirm_live") ? "owner" : "sys" };
+      if (state === "merge_wait") return { ...info, label: "Chờ duyệt gộp PR" };
+      if (state === "merge_unknown") return ticket.actions?.includes("approve_external")
+        ? { ...info, label: "Nhóm đã gộp, cần bạn xác nhận", tone: "need" }
+        : { ...info, label: "Chưa rõ kết quả gộp", who: ticket.actions?.includes("recheck") ? "owner" : "sys" };
+      if (["merged", "deploy_wait"].includes(state) && releaseCells(ticket)?.some(p => p.merge_sha && !p.run_id)) {
+        return { area: "pr", who: "sys", label: noRun, tone: "hold" };
+      }
+      if (state === "merged") return { area: "pr", who: "sys", label: "Đã gộp · Chờ triển khai", tone: "run" };
+      if (Object.values(ticket.live || {}).some(v => v && ["still", "unsure"].includes(v.verdict))) {
+        return { ...info, label: "Kiểm tra chưa đạt", tone: "danger", who: "sys" };
+      }
+    }
     if (state === "tracking" && report) {
+      if (staged(ticket.project_id) && report.approved_revision && ticket.actions?.includes("execute")) {
+        return { ...info, label: ticket.prs?.length ? "Đã dừng, cần giao lại" : "Chưa giao việc", tone: "need", who: "owner" };
+      }
       const done = ["closed", "rejected"].includes(report.state);
       return { ...info, ...reportInfo(report), who: done ? "done" : report.actions?.length || report.answerable ? "owner" : "sys" };
     }
@@ -7817,7 +7898,7 @@
     if (ticket.state === "reply_wait" && ticket.reason === "agent_checking") {
       return { ...info, who: "sys", label: "Đang kiểm tra website thật", tone: "run" };
     }
-    const alert = (deliveryOverview()?.alerts || []).find(a => a.ticket === ticket.number
+    const alert = (deliveryOverview(ticket.project_id)?.alerts || []).find(a => a.ticket === ticket.number
       && (a.kind === "no_run" || a.kind === "slow_run"));
     if (alert && ticket.state === "deploy_wait") {
       return { ...info, who: "owner", tone: "danger", label: alert.kind === "no_run" ? "Chưa thấy lượt triển khai" : "Triển khai quá lâu" };
@@ -7825,9 +7906,11 @@
     return info;
   }
 
-  function nextDecision(actions, info) {
+  function nextDecision(actions, info, ticket) {
     if (info.who && info.who !== "owner") return null;
-    return actions.find(move => !move.why && !["stop_ticket", "cancel", "open_pr", "recheck", "verify_source"].includes(move.action));
+    const retry = staged(ticket?.project_id) && ["hold", "merge_unknown", "deploy_unverified"].includes(ticket.state);
+    return actions.find(move => !move.why && (retry && move.action === "recheck"
+      || !["stop_ticket", "cancel", "open_pr", "recheck", "verify_source"].includes(move.action)));
   }
 
   function deliveryCardBlock(title, ...nodes) {
@@ -7871,14 +7954,31 @@
   }
 
   // Why a command cannot be used right now; an empty string when it can.
-  function deliveryLock(action, ticket) {
+  function deliveryLock(action, ticket, detail = ticket === deliveryTicket) {
     if (action === "open_pr") return "";
-    const policy = deliveryPolicy();
+    const policy = deliveryPolicy(ticket.project_id);
     if (!policy) return "Chưa đọc được trạng thái worker GĐ3.";
-    if (delivery.stale) return "Dữ liệu cũ: làm mới được rồi mới thao tác.";
+    if (shipFor(ticket.project_id).stale) return "Dữ liệu cũ: làm mới được rồi mới thao tác.";
     if (!deliveryPassive.has(action)) {
       if (!policy.enabled) return "GĐ3 đang tắt. Chỉ xem, đọc lại và đối soát.";
       if (policy.stopped) return "Đang dừng khẩn cấp. Chỉ xem, đọc lại và đối soát.";
+    }
+    if (staged(ticket.project_id)) {
+      if (action === "execute") {
+        if (ticket.permitted !== false || !agentItem?.approved_revision
+            || agentItem.approved_revision !== (ticket.report?.decision || ticket.report?.revision)
+            || !agentItem.plan || !agentCarries(agentItem)) return "Chưa đối chiếu được đề xuất đã duyệt.";
+      }
+      if (action === "confirm_live" && !liveAsked(ticket)) return "Chưa có lần kiểm trang nào cần bạn xác nhận.";
+      if (action === "edit_draft" && !Number.isInteger(ticket.reply?.draft_revision)) return "Thiếu mã bản nháp.";
+      if (action === "approve_send") {
+        if (ticket.gates?.telegram_send !== true || deliveryOverview(ticket.project_id)?.gates?.telegram_send !== true) return "Chưa mở quyền gửi Telegram.";
+        if (!livePassed(ticket, "master")) return "Chưa kiểm tra đạt bản thật.";
+        // The board omits messages. Validate each full preview, even when its summary is checked again.
+        if ((detail || ticket.source) && (!ticket.source || !ticket.reply?.text || !ticket.source.message_id || !ticket.source.chat_id
+            || !Number.isInteger(ticket.reply.draft_revision) || !/^[a-f0-9]{64}$/.test(ticket.reply.draft_sha)
+            || !/^[a-f0-9]{64}$/.test(ticket.source.source_sha) || ticket.reply.source_sha !== ticket.source.source_sha)) return "Thiếu tin gốc hoặc bản nháp.";
+      }
     }
     if (ticket.actions?.includes(action)) return "";
     if (action === "approve_send") {
@@ -7900,6 +8000,14 @@
 
   const openPulls = ticket => ticket.pr.filter(pull => !pull.merge_sha && pull.state === "open");
 
+  function actionLabel(action, ticket) {
+    if (staged(ticket.project_id)) {
+      if (action === "recheck") return "Thử lại";
+      if (action === "execute" && ticket.prs?.length) return "Giao lại việc";
+    }
+    return action === "recheck" && ticket.state === "pr_blocked" ? "Đọc lại PR" : deliveryLabels.get(action);
+  }
+
   function actionNode(action, ticket, primary) {
     if (action === "open_pr") {
       const pull = openPulls(ticket)[0];
@@ -7909,7 +8017,7 @@
       link.rel = "noopener noreferrer";
       return link;
     }
-    const label = action === "recheck" && ticket.state === "pr_blocked" ? "Đọc lại PR" : deliveryLabels.get(action);
+    const label = actionLabel(action, ticket);
     const danger = action === "reject_patch" || action === "skip";
     const button = deliveryButton(label, primary ? "delivery-primary" : danger ? "delivery-danger" : "",
       () => openTicketAction(action, ticket.number), "action-" + action);
@@ -7925,20 +8033,20 @@
   }
 
   function nextCard(ticket, area) {
-    const report = agentItem?.number === ticket.number && ownerSelected() ? agentItem : deliveryReports.find(row => row.number === ticket.number);
+    const report = agentItem?.number === ticket.number && ownerSelected() ? agentItem : reportsFor(ticket.project_id).find(row => row.number === ticket.number);
     const info = stateInfo(ticket, report);
     const choices = ticketActions(ticket, report);
     const can = action => choices.some(move => move.action === action && !move.why);
     const card = element("section", "delivery-card delivery-next");
     card.setAttribute("aria-label", "Việc tiếp theo");
-    if (cancelling(ticket.state) || deliveryReports.some(row => row.number === ticket.number && cancelling(row.state))) {
+    if (cancelling(ticket.state) || reportsFor(ticket.project_id).some(row => row.number === ticket.number && cancelling(row.state))) {
       card.append(element("h3", "", info.label), element("p", "", "Ticket không nhận thêm công việc. Lịch sử được giữ."));
       return card;
     }
-    if (deliveryPending.has(reportKey(ticket.number))) {
+    if (deliveryPending.has(reportKey(ticket))) {
       card.dataset.who = "sys";
       card.append(element("p", "delivery-kicker", "ĐANG CHỜ HỆ THỐNG"),
-        element("h3", "", deliveryPending.get(reportKey(ticket.number)).label),
+        element("h3", "", deliveryPending.get(reportKey(ticket)).label),
         element("p", "", "Không cần bấm lại. Trạng thái tự cập nhật khi worker trả kết quả."));
       return card;
     }
@@ -8046,7 +8154,7 @@
 
   // The live panel already shows every step of these tickets.
   const followed = ticket => Boolean((agentItem?.number === ticket.number ? agentItem :
-    deliveryReports.find(item => item.number === ticket.number))?.progress?.length);
+    reportsFor(ticket.project_id).find(item => item.number === ticket.number))?.progress?.length);
 
   function stepNodes(ticket) {
     if (followed(ticket)) return [];
@@ -8059,11 +8167,216 @@
   }
 
   function detailHead(ticket) {
-    return ticketHeading(reportProjectId(), ticket.number, ticket.title, stateInfo(ticket, agentItem || undefined), ticket.issue_url || agentItem?.issue_url);
+    return ticketHeading(ticket.project_id, ticket.number, ticket.title, stateInfo(ticket, agentItem || undefined), ticket.issue_url || agentItem?.issue_url);
   }
 
   const modeText = ticket => reportName() + " · GĐ3 · merge "
     + (ticket.auto.merge ? "được ủy quyền" : "thủ công") + ", " + (ticket.auto.send ? "tự gửi" : "duyệt phản hồi");
+
+  const environments = { staging: "Thử", master: "Thật" };
+  const mergeLabels = { approve_external: "Cho nhóm gộp trên GitHub", merge: "Gộp bằng Listener" };
+  const mergeLabel = (cell, action) => cell.state === "merge_unknown" ? "Xác nhận lần gộp này" : mergeLabels[action];
+  const noRun = "Đã gộp · Chưa thấy lần dựng";
+  const siteOf = (ticket, target) => projectById(ticket.project_id)?.release_sites?.[target];
+  // The site the Agent could not clear, for this very release. Only then does the word of the Owner count.
+  const liveAsked = ticket => ticket.state === "live_hold" && Object.keys(environments).find(target =>
+    ["still", "unsure", "failed"].includes(ticket.live?.[target]?.verdict) && /^[a-f0-9]{64}$/.test(ticket.live[target].release_id));
+  const replyReceipt = ticket => ticket.receipt?.status === "sent" && Number.isSafeInteger(ticket.receipt.message_id)
+    && ticket.receipt.message_id > 0 ? ticket.receipt.message_id : null;
+  const releaseRepo = (ticket, cell) => projectById(ticket.project_id)?.release_repos?.[cell.repo];
+  function releaseCells(ticket) {
+    return Array.isArray(ticket?.prs) && ticket.prs.every(cell => cell && typeof cell.repo === "string"
+      && Object.hasOwn(environments, cell.target) && releaseRepo(ticket, cell)) ? ticket.prs : null;
+  }
+
+  function pullUrl(ticket, cell) {
+    const url = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/([1-9]\d*)$/i.exec(cell.url);
+    return url && url[1].toLowerCase() === releaseRepo(ticket, cell) && Number(url[2]) === cell.pr ? cell.url : "";
+  }
+
+  function proofText(cell) {
+    const { run, build_job, deploy_job, served } = cell.proofs || {};
+    if (!cell.merge_sha || !cell.run_id || !cell.attempt || run?.id !== cell.run_id || run.attempt !== cell.attempt
+        || !build_job?.id || !deploy_job?.id) return "";
+    if (served === "rollout") return "Máy chủ đã chạy bản mới. Kiểm tra sức khỏe đạt.";
+    if (served === "page_time") return "Ba lần đọc giờ cập nhật trang đều khớp thời gian dựng.";
+    return "";
+  }
+
+  function livePassed(ticket, target) {
+    const live = ticket.live?.[target];
+    const cells = releaseCells(ticket)?.filter(cell => cell.target === target);
+    return live?.verdict === "fixed" && /^[a-f0-9]{64}$/.test(live.release_id)
+      && cells?.length && cells.every(cell => cell.state === "verified" && proofText(cell));
+  }
+
+  const carriedText = cell => "Mang theo " + cell.carried + " thay đổi đã có trên master";
+  const mergeStates = {
+    draft: ["Bản nháp", "idle"], merge_wait: ["Chờ duyệt", "need"], merging: ["Đang gộp", "run"],
+    external_wait: ["Chờ nhóm gộp", "hold"], merged: ["Đã gộp", "run"], deploy_wait: ["Chờ triển khai", "hold"],
+    verified: ["Đã chạy đúng bản", "ok"], deploy_unverified: ["Chưa xác minh bản chạy", "danger"],
+    merge_unknown: ["Chưa rõ kết quả gộp", "danger"], approval_void: ["Cần duyệt lại", "danger"]
+  };
+
+  function releaseLock(ticket, cell) {
+    const policy = deliveryPolicy(ticket.project_id);
+    if (reportsFor(ticket.project_id).some(r => r.number === ticket.number && cancelling(r.state))) return "Đã yêu cầu hủy ticket.";
+    if (!policy?.enabled || policy.stopped || shipFor(ticket.project_id)?.stale) return "GĐ3 đang tắt, tạm dừng hoặc thiếu dữ liệu mới.";
+    if (deliveryPending.has(reportKey(ticket))) return "Đang chờ ghi nhận lệnh.";
+    const cells = releaseCells(ticket);
+    if (!cells || cells.some(p => !pullUrl(ticket, p)
+        || cells.filter(other => other.repo === p.repo && other.pr === p.pr).length !== 1
+        || Object.keys(environments).some(target => cells.filter(other => other.repo === p.repo && other.target === target).length !== 1))) {
+      return "Chưa đủ PR thử và thật của từng kho.";
+    }
+    if (ticket.paused || !["merge_wait", "merge_unknown"].includes(ticket.state) || cell.state !== ticket.state || cell.merge_sha) {
+      return "Chưa đến lượt gộp PR này.";
+    }
+    if (cell.target === "master" && !livePassed(ticket, "staging")) return "Chưa kiểm tra đạt bản thử.";
+    if (cell.target === "staging" && cell.state === "merge_wait" && !(Number.isInteger(cell.carried) && cell.carried >= 0)) return "Chưa rõ số thay đổi đi kèm.";
+    if (!pullUrl(ticket, cell) || !Number.isInteger(cell.pr) || cell.pr < 1 || !Object.hasOwn(environments, cell.target)
+        || ![cell.head_sha, cell.base_sha, cell.tree_sha].every(v => /^[a-f0-9]{40}$/.test(v))) return "Thiếu mã PR hoặc mã nguồn đã kiểm.";
+    return "";
+  }
+
+  function releaseActions(ticket, cell) {
+    if (!["merge_wait", "merge_unknown"].includes(cell.state) || releaseLock(ticket, cell)) return [];
+    return Object.keys(mergeLabels).filter(action => ticket.actions?.includes(action) && cell.actions?.includes(action)
+      && (action === "approve_external" || cell.state === "merge_wait") && (action !== "merge" || cell.can_merge === true && [ticket.gates, deliveryOverview(ticket.project_id)?.gates]
+        .every(gates => gates?.github_write === true && gates["merge_" + cell.target] === true)));
+  }
+
+  function confirmMerge(ticket, cell, action) {
+    const { repo, target, pr, head_sha, base_sha, tree_sha } = cell;
+    const payload = { repo, target, pr, head_sha, base_sha, tree_sha,
+      staging_release_id: target === "master" ? ticket.live.staging.release_id : null };
+    const label = mergeLabel(cell, action), team = action === "approve_external", done = cell.state === "merge_unknown";
+    openDeliveryDialog({ project: ticket.project_id, ticket: ticket.number, revision: ticket.revision,
+      action, title: label + " · " + repo.toUpperCase() + " #" + pr, ok: label, fresh: target === "master",
+      payload: () => payload, body: [
+        element("p", "", join(reportName(ticket.project_id), "Ticket #" + ticket.number, ticket.title)),
+        pairs([["Đích", environments[target] + " · " + target], ["Nguồn", short(head_sha)],
+          ...(team ? [] : [["Nền", short(base_sha)], ["Cây đã kiểm", short(tree_sha)]])]),
+        target === "staging" && !done ? element("p", "delivery-why", carriedText(cell)) : null,
+        element("p", "", done ? "Nhóm đã gộp PR này trước khi bạn duyệt. Xác nhận để Listener theo dõi lần dựng và kiểm trang."
+          : "PR không chạy CI. " + (team ? "Nhóm bỏ nháp và gộp đúng PR này. Nhánh đích có thêm thay đổi khác thì lượt duyệt vẫn còn hiệu lực."
+            : "Listener sẽ bỏ nháp và gộp PR này."))],
+      guard: () => {
+        const current = deliveryTicket, next = current?.prs?.find(p => p.repo === repo && p.pr === pr);
+        if (selectedKey() !== reportKey(ticket) || current?.revision !== ticket.revision || !next
+            || next.target !== target || next.state !== cell.state || next.head_sha !== head_sha
+            || !team && (next.base_sha !== base_sha || next.tree_sha !== tree_sha || next.carried !== cell.carried) || !releaseActions(current, next).includes(action)
+            || target === "master" && current.live.staging.release_id !== payload.staging_release_id) return "PR đã đổi. Hãy kiểm tra lại.";
+        return "";
+      } });
+  }
+
+  function releaseCell(ticket, cell) {
+    const box = element("section", "release-cell");
+    const name = cell.repo.toUpperCase();
+    const top = element("div", "agent-line");
+    if (pullUrl(ticket, cell)) {
+      const link = element("a", "delivery-link", name + " · PR #" + cell.pr);
+      link.href = cell.url;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      top.append(link);
+    } else top.append(element("b", "", name + " · Thiếu PR"));
+    const missing = cell.merge_sha && !cell.run_id && ["merged", "deploy_wait"].includes(cell.state);
+    const asked = cell.state === "merge_unknown" && cell.actions?.includes("approve_external");
+    const proof = cell.state === "verified" && proofText(cell);
+    const status = missing ? [noRun, "hold"] : asked ? ["Nhóm đã gộp", "need"]
+      : cell.state === "verified" && !proof ? mergeStates.deploy_unverified : mergeStates[cell.state] || ["Chưa rõ trạng thái", "danger"];
+    top.append(deliveryTag(...status));
+    box.append(top);
+    const line = (value, cls = "agent-note") => box.append(element("p", cls, value));
+    line(cell.merge_sha ? "Bản gộp " + short(cell.merge_sha) : "Nguồn " + short(cell.head_sha) + " · Nền " + short(cell.base_sha));
+    if (cell.run_id) line("Lần dựng #" + cell.run_id + " · Lượt " + (cell.attempt || "chưa rõ"));
+    if (cell.state === "verified") {
+      line(proof || "Thiếu bằng chứng bản đang chạy.", proof ? "agent-ok" : "delivery-why");
+    }
+    const actions = releaseActions(ticket, cell);
+    if (cell.state === "merge_wait" || asked) {
+      const lock = releaseLock(ticket, cell);
+      if (lock) line(lock, "delivery-why");
+      else if (cell.target === "staging" && !asked) line(carriedText(cell), "delivery-why");
+      if (!asked && !actions.includes("merge") && !cell.reason && !lock) line("Listener chưa có quyền gộp.");
+    }
+    const reason = cell.target === "staging" && cell.state === "merge_wait"
+      ? cell.reason?.split(" · ").filter(text => text !== carriedText(cell)).join(" · ") : cell.reason;
+    if (missing) line("Lần dựng kế tiếp của nhóm sẽ mang theo bản này. Bạn chưa cần làm gì.");
+    else if (reason) line(reasonText(reason));
+    else if (cell.state === "draft") line(cell.target === "master" && ticket.live?.staging?.verdict !== "fixed"
+      ? "Chờ kiểm tra đạt bản thử." : "Chờ bước trước hoàn tất.");
+    else if (cell.state === "external_wait") line("Nhóm gộp trên GitHub. Listener sẽ đọc lại kết quả.");
+    actions.forEach((action, i) => box.append(deliveryButton(mergeLabel(cell, action), i ? "" : "delivery-primary",
+      () => confirmMerge(ticket, cell, action), [action, cell.target, cell.repo].join("-"))));
+    return box;
+  }
+
+  function siteLink(ticket, target) {
+    const url = siteOf(ticket, target);
+    if (!url) return element("span", "delivery-why", "Chưa có địa chỉ trang.");
+    const link = element("a", "action-btn delivery-link", "Mở trang " + environments[target].toLowerCase());
+    link.href = url;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    return link;
+  }
+
+  function releasePanel(ticket) {
+    if (!releaseCells(ticket)) return deliveryCardBlock("PR và triển khai", element("p", "delivery-why", "Thiếu dữ liệu PR. Hãy tải lại."));
+    // A PR the team had merged before the cancel stays merged. The reason names it.
+    const merged = ticket.state === "cancelled" && ticket.reason && ticket.reason !== "Đã hủy" ? element("p", "delivery-why", ticket.reason) : null;
+    if (!ticket.prs.length && ticket.state === "cancelled") return merged && deliveryCardBlock("PR và triển khai", merged);
+    if (!ticket.prs.length && ticket.state === "tracking") {
+      if (agentItem?.approved_revision && !ticket.permitted && !ticket.paused) {
+        return deliveryCardBlock("Chưa giao việc", element("p", "agent-note", "Đã duyệt đề xuất. Cần đối chiếu lại trước khi giao việc."),
+          ticket.actions?.includes("execute") ? actionNode("execute", ticket, true) : null);
+      }
+      const pause = ticket.paused ? "resume_ticket" : "stop_ticket";
+      return ticket.actions?.includes(pause) && (ticket.paused || ticket.permitted)
+        ? deliveryCardBlock(ticket.paused ? "Đã tạm dừng" : "Đã giao việc", actionNode(pause, ticket, false)) : null;
+    }
+    const panel = deliveryCardBlock("PR và triển khai", element("p", "agent-note", "PR không chạy CI. Hệ thống dựng sau khi gộp."));
+    panel.classList.add("release-panel");
+    if (merged) panel.append(merged);
+    const repos = Object.keys(projectById(ticket.project_id)?.release_repos || {}).filter(key => ticket.prs.some(p => p.repo === key));
+    if (!repos.length) panel.append(element("p", "agent-note", ticket.reason || "Chưa có PR."));
+    for (const [target, title] of Object.entries(environments)) {
+      if (!repos.length) break;
+      const row = element("section", "release-row"), grid = element("div", "release-cells");
+      const live = ticket.live?.[target], parts = repos.map(key => ticket.prs.find(p => p.repo === key && p.target === target));
+      row.append(element("h4", "", title + " · " + target));
+      if (parts.some(p => p?.merge_sha) && parts.some(p => !p?.merge_sha)) {
+        row.append(element("p", "delivery-why", "Đã gộp một phần · Còn " + repos.filter((_, i) => !parts[i]?.merge_sha).join(", ").toUpperCase()));
+      }
+      parts.forEach((part, i) => grid.append(part ? releaseCell(ticket, part) : element("p", "delivery-why", repos[i].toUpperCase() + " · Chưa có PR")));
+      row.append(grid);
+      if (live) {
+        const verified = livePassed(ticket, target);
+        const verdict = { fixed: "Đã hết lỗi", still: "Vẫn còn lỗi", unsure: "Agent chưa kết luận được",
+          failed: "Agent chưa kiểm được", requested: "Agent đang kiểm" }[live.verdict] || "Chưa có kết quả";
+        row.append(element("p", verified ? "agent-ok" : "delivery-why", join("Kiểm tra trang " + title.toLowerCase(),
+          !verified && live.verdict === "fixed" ? "Thiếu bằng chứng bản đang chạy" : verdict, live.note)));
+        if (ticket.actions?.includes("confirm_live") && liveAsked(ticket) === target) {
+          const actions = element("div", "delivery-actions");
+          actions.append(siteLink(ticket, target), actionNode("confirm_live", ticket, true));
+          row.append(actions);
+        }
+      }
+      panel.append(row);
+    }
+    if (ticket.reason && repos.length && ticket.reason !== stateInfo(ticket).label) panel.append(element("p", "agent-note", ticket.reason));
+    if (ticket.reply?.text || ticket.draft?.text) panel.append(element("p", "delivery-quote", ticket.reply?.text || ticket.draft.text));
+    if (ticket.state === "replied" && replyReceipt(ticket)) panel.append(element("p", "agent-ok", "Đã trả lời · Tin #" + replyReceipt(ticket)));
+    const actions = element("div", "delivery-actions");
+    for (const action of ["execute", "approve_send", "edit_draft", "recheck", "stop_ticket", "resume_ticket"]) {
+      if (ticket.actions?.includes(action)) actions.append(actionNode(action, ticket, ["execute", "approve_send"].includes(action)));
+    }
+    if (actions.childElementCount) panel.append(actions);
+    return panel;
+  }
 
   function proofCard(pull, proofs) {
     if (!proofs) {
@@ -8197,7 +8510,7 @@
   ]);
 
   function historyText(row) {
-    const word = historyWords.get(row.action) || row.action;
+    const word = staged(ownerId()) && mergeLabels[row.action] || historyWords.get(row.action) || row.action;
     const move = row.after ? " · " + (deliveryStates.get(row.after)?.[2] || row.after) : "";
     let detail = row.detail || "";
     try {
@@ -8238,21 +8551,21 @@
   };
 
   function reportCard(report, ticket) {
-    const id = reportProjectId(), number = ticket?.number ?? report.number;
+    const id = (ticket || report).project_id, number = ticket?.number ?? report.number;
     const status = ticket ? stateInfo(ticket, report) : { area: "ticket", ...reportInfo(report) };
     const cancelled = cancelling(report?.state) || cancelling(ticket?.state);
-    const pending = deliveryPending.has(reportKey(number));
+    const pending = deliveryPending.has(ticketKey(id, number));
     const actions = ticketActions(ticket, report);
-    const first = nextDecision(actions, status);
+    const first = nextDecision(actions, status, ticket);
     const mine = Boolean(first);
     const followsReport = !ticket || ticket.state === "tracking" && !ticket.paused;
     const closed = status.who === "done" || followsReport && ["closed", "rejected"].includes(report?.state);
     const confirm = report?.state === "queued" || report?.line?.stage === "gd3" && !report.line.running;
     const place = cancelled ? "cancel" : mine ? "mine" : closed ? "done" : followsReport && confirm ? "confirm"
       : status.area !== "ticket" || followsReport && report?.state === "review-ready" ? "ship" : "work";
-    return { ...status, number, project_id: id, key: reportKey(number), title: ticket?.title || report?.title || "Ticket #" + number,
+    return { ...status, number, project_id: id, key: ticketKey(id, number), title: ticket?.title || report?.title || "Ticket #" + number,
       at: ticketTime(ticket?.updated_at) || ticketTime(report?.updated_at || report?.seen), place, mine, actions,
-      hint: first ? boardWords.get(first.action) || deliveryLabels.get(first.action) : "",
+      hint: first ? first.word || deliveryLabels.get(first.action) : "",
       step: ticket?.step, line: followsReport && ["work", "confirm"].includes(place) ? report?.line : null,
       ...(pending && !cancelled ? { label: "Đang ghi lệnh của bạn", tone: "run" } : {}) };
   }
@@ -8267,10 +8580,11 @@
         at: ticketTime(row.updated_at), title: row.title || "Ticket #" + row.number, detail: row.last_detail,
         place: ["published", "done"].includes(row.status) ? "done" : "work", actions: [], mine: false });
     }
-    if (inScope(reportProjectId())) {
-      const reports = new Map(deliveryReports.map(item => [reportKey(item.number), item]));
-      for (const ticket of deliveryTickets()) {
-        const key = reportKey(ticket.number);
+    for (const id of feeds.keys()) {
+      if (!inScope(id)) continue;
+      const reports = new Map(reportsFor(id).map(item => [reportKey(item), item]));
+      for (const ticket of deliveryTickets(id)) {
+        const key = reportKey(ticket);
         rows.set(key, reportCard(reports.get(key), ticket));
         reports.delete(key);
       }
@@ -8284,24 +8598,27 @@
   }
 
   /** The cards of one Agent in the order it takes them: the running one, then the line. */
-  function boardLine(cards, stage) {
+  function boardLine(cards, stage, id) {
+    const agentOrder = feed(id)?.order;
     const at = card => { const index = (agentOrder || []).indexOf(card.number); return index < 0 ? Infinity : index; };
-    return cards.filter(card => card.line?.stage === stage && !card.line.running)
+    return cards.filter(card => card.project_id === id && card.line?.stage === stage && !card.line.running)
       .sort((a, b) => (at(a) === at(b) ? 0 : at(a) - at(b)) || a.number - b.number);
   }
 
   // What a drop in a column does. A step that needs more than one answer, like a reconciliation, stays on the ticket.
-  const boardSteps = new Map([["approve_patch", "ship"], ["create_pr", "ship"], ["merge", "ship"], ["approve_head", "ship"], ["recheck", "ship"],
+  const boardSteps = new Map([["approve_patch", "ship"], ["create_pr", "ship"], ["merge", "ship"], ["approve_head", "ship"], ["recheck", "ship"], ["confirm_live", "ship"],
     ["verify_source", "ship"], ["rework", "work"], ["approve_send", "done"], ["skip", "done"], ["reject_patch", "done"], ["stop_ticket", "mine"]]);
-  const boardWords = new Map([["approve_patch", "Duyệt bản vá"], ["create_pr", "Tạo PR"], ["merge", "Merge vào main"], ["approve_head", "Duyệt lại head mới"],
+  const boardWords = new Map([["review_release", "Xem và duyệt từng PR"], ["approve_patch", "Duyệt bản vá"], ["create_pr", "Tạo PR"], ["merge", "Merge vào main"], ["approve_head", "Duyệt lại head mới"],
     ["recheck", "Đọc lại bằng chứng"], ["verify_source", "Kiểm tra lại tin gốc"], ["rework", "Yêu cầu làm lại"], ["approve_send", "Duyệt và gửi phản hồi"],
     ["skip", "Bỏ qua phản hồi"], ["reject_patch", "Từ chối bản vá"], ["stop_ticket", "Dừng ticket này"], ["resume_ticket", "Cho chạy tiếp"],
     ["approve", "Duyệt, cho Agent sửa"], ["reject", "Từ chối đề xuất"], ["refresh", "Phân tích lại"], ["answer", "Trả lời để GĐ2 làm tiếp"],
-    ["cancel", "Hủy ticket và đóng issue"]]);
+    ["cancel", "Hủy ticket và đóng issue"], ["confirm_live", "Tự xác nhận trang đã hết lỗi"], ["execute", "Giao việc đã duyệt"]]);
+  const boardWord = (action, id) => action === "recheck" && staged(id) ? "Thử lại" : boardWords.get(action);
   const reportSteps = new Map([["approve", "confirm"], ["answer", "work"], ["refresh", "work"], ["reject", "done"]]);
 
   function cancelLock(ticket, report) {
-    const state = ticket?.state;
+    const state = ticket?.state, id = (ticket || report)?.project_id;
+    if (releaseCells(ticket)?.some(p => p.merge_sha || ["merged", "deploy_wait", "verified"].includes(p.state))) return "PR đã gộp.";
     if (ticket?.cancel_reason === "finished" || ["closed", "rejected"].includes(report?.state) && !report.can_cancel
         || ["replied", "self_replied", "skipped", "rejected"].includes(state)) return "Ticket đã kết thúc.";
     if (["pr_creating", "pr_unknown"].includes(state)) return "Chưa rõ kết quả tạo PR.";
@@ -8309,37 +8626,46 @@
     if (["reply_queued", "reply_unknown"].includes(state)) return "Phản hồi đang chờ gửi hoặc chưa rõ kết quả.";
     if (ticket?.cancel_reason === "merged" || /^(deploy_|content_|reply_)/.test(state)) return "PR đã merge.";
     if (ticket?.cancel_reason) return "Còn thao tác chưa rõ kết quả.";
-    if (sourceErrors.has("delivery")) return "Chưa đọc được trạng thái GĐ3.";
-    if (delivery?.stale) return "Cần cập nhật trạng thái GĐ3 trước.";
-    if (sourceErrors.has("reports") || !report?.can_cancel) return "Chưa ghi được quyết định hủy.";
+    if (sourceErrors.has(feedError("delivery", id))) return "Chưa đọc được trạng thái GĐ3.";
+    if (shipFor(id)?.stale) return "Cần cập nhật trạng thái GĐ3 trước.";
+    if (sourceErrors.has(feedError("reports", id)) || !report?.can_cancel) return "Chưa ghi được quyết định hủy.";
     return "";
   }
 
   // The server grants each action separately. A queue order is never a permission to decide.
-  function ticketActions(ticket, report) {
-    const id = ticket?.project_id || report?.project_id || reportProjectId();
+  function ticketActions(ticket, report, detail) {
+    const id = ticket?.project_id || report?.project_id || defaultOwnerId();
     if (!canDecide(id) || cancelling(ticket?.state) || cancelling(report?.state)) return [];
     const moves = [];
     const number = ticket?.number ?? report?.number;
-    if (deliveryPending.has(reportKey(number))) return moves;
+    if (deliveryPending.has(ticketKey(id, number))) return moves;
     const add = (action, to, why = "") => {
-      if (!moves.some(move => move.action === action)) moves.push({ action, to, why });
+      if (!moves.some(move => move.action === action)) moves.push({ action, to, why, word: boardWord(action, id),
+        fresh: action === "confirm_live" && liveAsked(ticket) === "master" });
     };
+    const resumeTo = () => stateInfo(ticket).area === "ticket" ? "work" : "ship";
     if (report && reportStates.has(report.state) && (!ticket || ticket.state === "tracking" && !ticket.paused)) {
-      const blocked = sourceErrors.has("reports") ? "Cần làm mới báo cáo Agent." : "";
+      const blocked = sourceErrors.has(feedError("reports", id)) ? "Cần làm mới báo cáo Agent." : "";
       for (const action of report.actions || []) {
         if (reportSteps.has(action)) add(action, reportSteps.get(action), blocked);
       }
       if (report.answerable) add("answer", "work", blocked);
     }
-    if (ticket && supportsStage(id, "gd3")) {
+    if (ticket && staged(id)) {
+      // The board opens the ticket. Only a cell can authorize its particular repository and target.
+      if (releaseCells(ticket)?.some(cell => releaseActions(ticket, cell).length)) add("review_release");
+      if (report?.approved_revision && !ticket.paused && agentCarries(report) && deliveryPolicy(id)?.enabled && !deliveryPolicy(id).stopped) add("execute");
+      for (const action of ["approve_send", "confirm_live", "recheck", "stop_ticket", "resume_ticket"]) {
+        if (ticket.actions?.includes(action)) add(action, action === "resume_ticket" ? resumeTo() : boardSteps.get(action), deliveryLock(action, ticket, detail));
+      }
+    } else if (ticket && supportsStage(id, "gd3")) {
       let [, , primary, secondary = [], more = []] = deliveryNext.get(ticket.state) || [];
       if (ticket.paused) [primary, secondary, more] = ["resume_ticket", [], []];
       else if (ticket.reason === "agent_fixing" && ticket.state === "pr_blocked") [primary, secondary, more] = [null, ["recheck"], ["stop_ticket"]];
       if (!ticket.paused && ticket.ops?.some(op => op.kind === "deploy")) secondary = [...secondary, "reconcile"];
       for (const action of [primary, ...secondary, ...more]) {
         if (!action || !deliveryOffered(action, ticket)) continue;
-        const to = action === "resume_ticket" ? (stateInfo(ticket).area === "ticket" ? "work" : "ship") : boardSteps.get(action);
+        const to = action === "resume_ticket" ? resumeTo() : boardSteps.get(action);
         add(action, to, deliveryLock(action, ticket));
       }
     }
@@ -8354,31 +8680,31 @@
   let boardSelection = null; // Project-qualified keys. An empty set means the Owner is picking cards.
   let boardAsk = null; // {keys, to}: dropped, and not confirmed yet
   let boardUndo = null;
-  let boardSaving = 0;
   let boardDrag = null;
 
   function boardPickable(card, cards) {
     if (!canDecide(card.project_id)) return false;
     return boardMoves(card).some(move => !move.why)
-      || agentOrder && card.line && !card.line.running
-        && cards.some(other => other !== card && other.line?.stage === card.line.stage && !other.line.running);
+      || feed(card.project_id)?.order && card.line && !card.line.running
+        && cards.some(other => other !== card && other.project_id === card.project_id && other.line?.stage === card.line.stage && !other.line.running);
   }
 
   // A column alone is not a decision. For instance, sending a reply and rejecting a patch both lead to Done.
   function boardGroup(cards, keys) {
     const picked = cards.filter(card => keys.has(card.key));
-    if (!picked.length || picked.length !== keys.size || picked.some(card => !boardPickable(card, cards))) return null;
+    const id = picked[0]?.project_id;
+    if (!picked.length || picked.length !== keys.size || picked.some(card => card.project_id !== id || !boardPickable(card, cards))) return null;
     const moves = [];
-    for (const { action, to } of boardMoves(picked[0])) {
+    for (const { action, to, word } of boardMoves(picked[0])) {
       const same = picked.map(card => boardMoves(card).find(move => move.action === action && move.to === to));
-      if (!same.every(Boolean)) continue;
+      if (!same.every(Boolean) || picked.length > 1 && same.some(move => move.fresh)) continue;
       const locked = same.findIndex(move => move.why);
       const why = locked < 0 ? "" : (picked.length > 1 ? "#" + picked[locked].number + " · " : "") + same[locked].why;
-      moves.push({ action, to, why });
+      moves.push({ action, to, why, word });
     }
     const stage = picked[0].line?.stage;
-    const line = stage && agentOrder && picked.every(card => card.line?.stage === stage && !card.line.running)
-      ? boardLine(cards, stage) : [];
+    const line = stage && feed(id)?.order && picked.every(card => card.line?.stage === stage && !card.line.running)
+      ? boardLine(cards, stage, id) : [];
     return { picked, moves, line, sorted: line.length > picked.length };
   }
 
@@ -8435,7 +8761,8 @@
     deliveryToast = "";
     boardUndo = null;
     renderDelivery();
-    const mine = () => boardAsk === ask && active && view === "agents" && deliveryArea === "overview";
+    const id = group.picked[0].project_id;
+    const mine = () => boardAsk === ask && inScope(id) && active && view === "agents" && deliveryArea === "overview";
     const opener = () => deliveryView.querySelector('[data-key="card-' + keys[0] + '"]');
     const fail = message => {
       if (!mine()) return;
@@ -8445,25 +8772,27 @@
       opener()?.focus({ preventScroll: true });
     };
     const decision = decisionLabels.has(action), steps = [];
-    for (const { number, key, project_id } of picked) {
+    for (const { number, key } of picked) {
       try {
-        const { data: item } = await ticketSource((decision ? "/api/agent-reports/" : "/api/delivery/tickets/") + number);
+        const path = (decision ? "/api/agent-reports/" : "/api/delivery/tickets/") + number;
+        const { data: item } = await ticketSource(scopedPath(path, id));
         if (!mine()) return;
-        if (!item || item.number !== number || key !== reportKey(number) || !canDecide(project_id)
-            || item.project_id && item.project_id !== project_id) throw new Error();
-        const ticket = () => deliveryTickets().find(row => row.number === number);
-        const report = () => deliveryReports.find(row => row.number === number);
-        const allowed = ticketActions(decision ? ticket() : item, decision ? item : report())
+        if (!item || item.number !== number || key !== reportKey(item) || !canDecide(id)) throw new Error();
+        item.project_id = id;
+        const ticket = () => deliveryTickets(id).find(row => row.number === number);
+        const report = () => reportsFor(id).find(row => row.number === number);
+        const allowed = ticketActions(decision ? ticket() : item, decision ? item : report(), !decision)
           .find(move => move.action === action && move.to === to);
         if (!allowed || allowed.why) return fail("#" + number + " · " + (allowed?.why || "Ticket đã đổi. Hãy xem lại.") + " Chưa ghi nhận gì.");
         const step = decision ? decisionSpec(action, item) : ticketSpec(action, item);
+        if (picked.length > 1 && step.fresh) return fail("Ticket đã đổi. Hãy xem lại các thẻ.");
         const guard = step.guard;
         step.guard = () => {
-          if (!mine() || key !== reportKey(number) || !ticketActions(ticket(), report())
+          if (!mine() || !ticketActions(ticket(), report())
               .some(move => move.action === action && move.to === to && !move.why)) return "Không thể chuyển ticket này nữa.";
           if (decision) return guard();
           if (ticket()?.revision !== step.revision) return "Ticket đã đổi. Đóng hộp và xem lại.";
-          return deliveryLock(action, item) || step.blocked || "";
+          return deliveryLock(action, item, true) || step.blocked || "";
         };
         steps.push(step);
       } catch {
@@ -8479,10 +8808,10 @@
     for (const step of steps) {
       const section = element("section", "board-review");
       section.setAttribute("aria-label", step.title);
-      section.append(...step.body);
+      section.append(...step.body.filter(Boolean));
       body.push(section);
     }
-    openDeliveryDialog({ steps, title: boardWords.get(action) + " · " + count, ok: steps[0].ok + " · " + count, action, body });
+    openDeliveryDialog({ project: id, steps, title: boardWord(action, id) + " · " + count, ok: steps[0].ok + " · " + count, action, body });
   }
 
   /** The dialog of a decision about a proposal: what the Agent found, what it will do, what this allows. */
@@ -8490,20 +8819,22 @@
     const number = item.number, plan = item.plan, intro = element("p");
     intro.append(element("b", "", "Ticket #" + number), document.createTextNode(item.title ? " · " + item.title : ""));
     const titles = { approve: "Duyệt đề xuất", reject: "Từ chối đề xuất", refresh: "Phân tích lại", answer: "Trả lời GĐ2" };
-    const spec = { title: titles[action] + " · #" + number, ok: decisionLabels.get(action), action, ticket: number, revision: 0, body: [intro], payload: () => ({}) };
+    const spec = { project: item.project_id, title: titles[action] + " · #" + number, ok: decisionLabels.get(action), action, ticket: number, revision: 0, body: [intro], payload: () => ({}) };
     if (action === "cancel") {
-      const current = () => deliveryTickets().find(ticket => ticket.number === number);
+      const current = () => deliveryTickets(item.project_id).find(ticket => ticket.number === number);
       spec.title = "Hủy ticket #" + number + "?";
-      spec.body.push(element("p", "", "Agent sẽ ngừng xử lý và đóng issue trên GitHub. Tin nhắn GĐ1 và lịch sử vẫn được giữ."),
+      spec.body.push(element("p", "", staged(item.project_id)
+        ? "Ngừng xử lý ticket. Nếu Listener thiếu quyền, nhóm cần đóng phiếu trên GitHub. Chỉ khi GitHub xác nhận đã đóng mới tính là đã hủy."
+        : "Agent sẽ ngừng xử lý và đóng issue trên GitHub. Tin nhắn GĐ1 và lịch sử vẫn được giữ."),
         element("p", "agent-note", current()?.open_pr ? "PR đang mở sẽ được giữ nguyên và không được merge."
           : "Nếu có PR đang mở, PR vẫn mở và không được merge."));
-      spec.guard = () => cancelLock(current(), deliveryReports.find(row => row.number === number));
+      spec.guard = () => cancelLock(current(), reportsFor(item.project_id).find(row => row.number === number));
       spec.send = password => request("/api/agent-reports/" + number + "/decision", { method: "POST",
         headers: { "Content-Type": "application/json", "X-CSRF-Token": item.csrf_token },
-        body: JSON.stringify({ action, confirm_password: password }) });
+        body: JSON.stringify({ ...projectBody(item.project_id), action, confirm_password: password }) });
       spec.accepted = () => {
-        deliveryPending.delete(reportKey(number));
-        deliveryReports = [...deliveryReports.filter(row => row.number !== number), { number, title: item.title, seen: item.seen, state: "cancelling" }];
+        deliveryPending.delete(reportKey(item));
+        feed(item.project_id).reports.items = [...reportsFor(item.project_id).filter(row => row.number !== number), { project_id: item.project_id, number, title: item.title, seen: item.seen, state: "cancelling" }];
         return "Đang hủy #" + number + ". Chờ GitHub xác nhận đóng issue.";
       };
       return spec;
@@ -8519,7 +8850,14 @@
         if (plan.questions.length) box.append(element("h3", "", "GĐ2 cần bạn trả lời"), ...richLines(plan.questions));
       } else {
         if (plan.proposed.length) box.append(element("h3", "", "Agent sẽ làm"), ...richLines(plan.proposed, true));
-        if (plan.findings.length) box.append(element("h3", "", "Tệp sẽ sửa"), ...richLines(plan.findings.map(found => "`" + found.path + "`")));
+        if (plan.findings.length) box.append(element("h3", "", "Tệp sẽ sửa"), ...richLines(plan.findings.map(found => findingPath(found, item))));
+      }
+      if (item.bases) {
+        box.prepend(element("p", "agent-note", join(reportName(item.project_id), "Nhóm " + item.chat_id,
+          item.models && "Phân tích " + describeModel(item.models.analysis),
+          item.models && "Sửa mã " + describeModel(item.models.execution))));
+        for (const finding of plan.findings) box.append(element("p", "agent-note", finding.observation));
+        box.append(element("h3", "", "Cách kiểm thử"), ...richLines(plan.checks));
       }
       spec.body.push(box);
     } else if (item.note) spec.body.push(element("p", "agent-quote", item.note));
@@ -8536,7 +8874,7 @@
     spec.body.push(element("p", "agent-note", action === "approve" ? approvalText(item) : action === "answer" ? answerNote
       : action === "reject" ? "Agent không sửa mã cho đề xuất này. Lịch sử được giữ." : "Agent phân tích lại từ đầu. Đề xuất mới sẽ cần bạn duyệt."));
     spec.guard = () => {
-      const now = selectedKey() === reportKey(number) ? agentItem : deliveryReports.find(row => row.number === number);
+      const now = selectedKey() === reportKey(item) ? agentItem : reportsFor(item.project_id).find(row => row.number === number);
       if (!now || now.state !== item.state || now.revision && now.revision !== item.revision || !reportDecisions(now).includes(action)
           || action === "approve" && carries !== agentCarries(item)) return "Báo cáo đã đổi. Đóng hộp và xem lại.";
       return answer && !answer.value.trim() ? "Hãy ghi câu trả lời." : "";
@@ -8544,14 +8882,15 @@
     spec.payload = () => answer ? { note: answer.value.trim() } : {};
     spec.send = (password, payload) => request("/api/agent-reports/" + number + "/decision", { method: "POST",
       headers: { "Content-Type": "application/json", "X-CSRF-Token": item.csrf_token },
-      body: JSON.stringify({ action, revision: item.revision, confirm_password: password, ...payload, ...(carries ? { delivery: true } : {}) }) });
+      body: JSON.stringify({ ...projectBody(item.project_id), action, revision: item.revision, confirm_password: password, ...payload, ...(carries ? { delivery: true } : {}) }) });
     spec.accepted = reply => {
-      if (answer) agentNotes.delete(reportKey(number));
+      if (answer) agentNotes.delete(reportKey(item));
       // Shown at once; the next reading brings what the server made of it.
       const line = action === "approve" ? { stage: "gd3", running: false } : action === "reject" ? null : { stage: "gd2", running: false };
-      deliveryReports = deliveryReports.map(row => row.number !== number ? row
+      feed(item.project_id).reports.items = reportsFor(item.project_id).map(row => row.number !== number ? row
         : { ...row, actions: [], answerable: false, idle: false, line,
           state: { approve: "queued", reject: "rejected", refresh: "refreshing", answer: "refreshing" }[action] });
+      if (item.bases && action === "approve" && (!carries || reply.delivery === false)) return "Đã duyệt #" + number + ". Chưa giao việc. Cần kiểm tra lại quyền GĐ3.";
       if (reply.delivery === false) return "Đã duyệt #" + number + ". GĐ3 chưa nhận được quyền, bạn sẽ cần duyệt bản vá.";
       return { approve: "Đã duyệt #" + number + ". Agent sẽ sửa khi tới lượt.", reject: "Đã từ chối đề xuất #" + number + ".",
         refresh: "GĐ2 sẽ phân tích lại #" + number + ".", answer: "Đã gửi câu trả lời. GĐ2 làm tiếp #" + number + " sau khoảng một phút." }[action];
@@ -8560,34 +8899,33 @@
   }
 
   /** Saves the order of the lines. The board shows it at once and takes it back when the server refuses. */
-  async function saveBoardOrder(numbers, text, undo = true) {
-    const before = agentOrder;
-    const id = reportProjectId();
-    const mine = { order: numbers, seen: before };
+  async function saveBoardOrder(id, numbers, text, undo = true) {
+    const state = feed(id), before = state?.order;
+    const mine = { ...projectBody(id), order: numbers, seen: before };
     if (!canDecide(id) || !inScope(id) || !before || JSON.stringify(numbers) === JSON.stringify(before)) return;
-    agentOrder = numbers;
+    state.order = numbers;
     const saving = deliveryToast = text ? { tone: "run", text: "Đang lưu thứ tự…" } : null;
     boardUndo = null;
     deliveryKey = "";
     renderDelivery();
     let problem = "Chưa rõ đã lưu thứ tự hay chưa. Đang đọc lại.";
-    boardSaving++;
+    state.saving = true;
     try {
       const response = await request("/api/agent-reports/order", { method: "POST",
-        headers: { "Content-Type": "application/json", "X-CSRF-Token": agentToken }, body: JSON.stringify(mine) });
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": state.reports.csrf_token }, body: JSON.stringify(mine) });
       if (!response) return;
       if (response.ok) {
         if (saving && deliveryToast === saving) {
           deliveryToast = { tone: "ok", text };
-          boardUndo = undo ? () => saveBoardOrder(before, "Đã trả lại thứ tự cũ.", false) : null;
+          boardUndo = undo ? () => saveBoardOrder(id, before, "Đã trả lại thứ tự cũ.", false) : null;
           renderDelivery();
         }
         return void refreshAgentReports();
       }
       problem = response.status === 409 ? "Hàng chờ vừa đổi ở nơi khác. Đang đọc lại, hãy xếp lại nếu cần." : "Không lưu được thứ tự. Đã trả lại như cũ.";
-    } catch { /* told below */ } finally { boardSaving--; }
-    if (id !== reportProjectId() || !inScope(id) || view !== "agents") return;
-    if (agentOrder === numbers) agentOrder = before;
+    } catch { /* told below */ } finally { state.saving = false; }
+    if (state.order === numbers) state.order = before;
+    if (!inScope(id) || view !== "agents" || deliveryToast !== saving) return;
     deliveryToast = { tone: "danger", text: problem };
     boardUndo = null;
     deliveryKey = "";
@@ -8598,8 +8936,9 @@
   /** Insert a block in queue order, regardless of which card was picked first. */
   function placeInLine(picked, index, visible) {
     const cards = boardCards(), stage = picked[0].line?.stage;
-    if (!stage || !agentOrder || !canDecide(picked[0].project_id)) return;
-    const lines = { gd2: boardLine(cards, "gd2"), gd3: boardLine(cards, "gd3") };
+    const project = picked[0].project_id, agentOrder = feed(project)?.order;
+    if (!stage || !agentOrder || !canDecide(project)) return;
+    const lines = { gd2: boardLine(cards, "gd2", project), gd3: boardLine(cards, "gd3", project) };
     if (visible.join() !== lines[stage].map(card => card.key).join()) {
       deliveryToast = { tone: "need", text: "Hàng chờ vừa thay đổi. Hãy chọn lại vị trí." };
       boardUndo = null;
@@ -8621,7 +8960,7 @@
     for (const id of otherNumbers) if (!agentOrder.includes(id)) order.push(id);
     const partial = agentOrder.some(id => !queued.has(id) && !otherNumbers.has(id));
     boardSelection = null;
-    void saveBoardOrder(order, partial ? "" : block.length > 1 ? "Đã xếp " + block.length + " thẻ từ vị trí " + (index + 1) + " trong hàng chờ."
+    void saveBoardOrder(project, order, partial ? "" : block.length > 1 ? "Đã xếp " + block.length + " thẻ từ vị trí " + (index + 1) + " trong hàng chờ."
       : index ? "#" + block[0] + " xếp thứ " + (index + 1) + " trong hàng chờ." : "#" + block[0] + " là việc kế tiếp của Agent.");
   }
 
@@ -8630,7 +8969,7 @@
     for (const move of moves) {
       const { action, why, to } = move;
       actions.push({ operation: action, group: "Chuyển trạng thái",
-        text: (picked.every(row => row.place === to) ? "" : columnTitle(to) + " · ") + boardWords.get(action) + (why ? " · " + why : ""),
+        text: (picked.every(row => row.place === to) ? "" : columnTitle(to) + " · ") + move.word + (why ? " · " + why : ""),
         disabled: Boolean(why), run: () => void askBoardMove(picked, move) });
     }
     if (sorted) {
@@ -8671,7 +9010,7 @@
       : deliverySteps[step - 1] || ""), ticketStamp(card));
     button.append(foot);
     const moves = boardMoves(card), sorted = index >= 0 && line.length > 1;
-    const eligible = sorted || moves.some(move => !move.why);
+    const eligible = (!group || group.picked[0].project_id === card.project_id) && (sorted || moves.some(move => !move.why));
     button.addEventListener("click", event => {
       if (boardSelection || event.ctrlKey || event.metaKey) return eligible && pickBoardCard(key);
       deliveryRowAt = event.timeStamp;
@@ -8753,12 +9092,12 @@
   let boardPress = null;
   const inside = (box, x, y) => x >= box.left && x <= box.right && y >= box.top && y <= box.bottom;
 
-  function dropNode(tag, { action, to, why, choices }, where) {
+  function dropNode(tag, { word, to, why, choices }, where) {
     const node = element(tag, "board-drop"), label = element("div");
     node.dataset.place = to;
     node.dataset.state = why ? "no" : "ok";
-    label.append(element("strong", "", choices ? "Chọn thao tác" : boardWords.get(action)),
-      element("span", "", choices ? choices.map(choice => boardWords.get(choice.action)).join(" / ") : why || where));
+    label.append(element("strong", "", choices ? "Chọn thao tác" : word),
+      element("span", "", choices ? choices.map(choice => choice.word).join(" / ") : why || where));
     node.append(label);
     return node;
   }
@@ -8997,7 +9336,7 @@
       wrap.append(notice);
     }
     const unavailable = activeProjectId !== "all" && !supportsStage(activeProjectId, "gd2");
-    const incomplete = sourceErrors.has("board") || !readOnlyScope() && (sourceErrors.has("reports") || sourceErrors.has("delivery"));
+    const incomplete = sourceErrors.has("board") || !readOnlyScope() && [...feeds.keys()].some(id => inScope(id) && (sourceErrors.has(feedError("reports", id)) || sourceErrors.has(feedError("delivery", id))));
     if (!cards.length && !incomplete) wrap.append(element("p", "agent-note", "Chưa có ticket trong dự án này."));
     strip.setAttribute("aria-label", "Trạng thái ticket");
     board.dataset.project = activeProjectId;
@@ -9042,13 +9381,15 @@
       column.append(countHeading(title, unused ? "" : count), stack);
       if (!rows.length) stack.append(element("p", "agent-note", unused ? "Không áp dụng" : incomplete ? "Chưa đọc đủ dữ liệu." : empty));
       const stage = place === "work" ? "gd2" : place === "confirm" ? "gd3" : null;
-      const waiting = stage && agentOrder && canDecide(reportProjectId()) ? boardLine(rows, stage) : [];
-      for (const card of waiting) rows.splice(rows.indexOf(card), 1);
+      const queues = stage ? [...feeds.keys()].filter(id => canDecide(id) && feed(id).order)
+        .map(id => boardLine(rows, stage, id)).filter(line => line.length) : [];
+      for (const card of queues.flat()) rows.splice(rows.indexOf(card), 1);
       const most = place === "done" ? boardDone : rows.length;
       list.append(...rows.slice(0, most).map(card => boardCard(card, group)));
       if (rows.length) stack.append(list);
-      if (waiting.length) {
-        const name = stage === "gd3" ? "Chờ sửa mã" : "Chờ phân tích";
+      for (const waiting of queues) {
+        const name = (stage === "gd3" ? "Chờ sửa mã" : "Chờ phân tích")
+          + (queues.length > 1 ? " · " + reportName(waiting[0].project_id) : "");
         const line = element("ul", "board-cards board-line");
         line.setAttribute("aria-label", name + ", việc làm trước ở trên");
         line.append(...waiting.map((card, index) => boardCard(card, group, index, waiting)));
@@ -9139,16 +9480,17 @@
       if (total > shown) notes.push(name + " · Đang hiện " + number(shown) + "/" + number(total));
     };
     if (boardSource && inScope(projectId(boardSource.items[0] || {}))) add(boardSource.main, boardSource.items.length, boardSource.total);
-    if (inScope(reportProjectId())) {
-      add("Báo cáo Agent · " + reportName(), deliveryReports.length, reportSource?.total);
-      if (deliveryTickets().length >= 200) notes.push("GĐ3 · " + reportName() + " · Nguồn chỉ hiển thị tối đa 200 ticket.");
+    for (const id of feeds.keys()) {
+      if (!inScope(id)) continue;
+      add("Báo cáo Agent · " + reportName(id), reportsFor(id).length, feed(id).reports?.total);
+      if (deliveryTickets(id).length >= 200) notes.push("GĐ3 · " + reportName(id) + " · Nguồn chỉ hiển thị tối đa 200 ticket.");
     }
     return notes.join(" · ");
   }
 
   function overviewNodes(cards, group) {
-    const overview = deliveryOverview();
-    const tickets = deliveryTickets();
+    const overview = deliveryOverview(ownerId());
+    const tickets = deliveryTickets(ownerId());
     const head = element("div", "agent-line board-heading");
     const link = element("a", "delivery-link", "Quản lý dự án");
     link.href = "#secrets/projects";
@@ -9164,10 +9506,17 @@
     if (readOnlyScope()) return [head, boardNode(cards, group)];
     const about = boardControls(cards, group);
     if (!overview || !hasDelivery()) return [head, about, boardNode(cards, group)];
+    if (staged(ownerId())) {
+      const mode = deliveryCardBlock("Giao hàng · " + reportName(), pairs([
+        ["Nhận việc", overview.policy.stopped ? "Dừng khẩn cấp" : overview.policy.enabled ? "Đang bật" : "Đang tắt"],
+        ["Gộp PR", "Bạn duyệt từng kho, thử trước, thật sau"],
+        ["Trả lời", overview.gates?.telegram_send ? "Sau khi kiểm tra đạt bản thật" : "Chưa mở quyền gửi Telegram"]]));
+      return [head, about, boardNode(cards, group), mode];
+    }
     const alerts = element("section", "delivery-card");
     alerts.setAttribute("aria-label", "Cảnh báo Admin");
     const alertList = element("ul", "delivery-list-rows");
-    for (const alert of overview.alerts) {
+    for (const alert of overview.alerts || []) {
       if (alert.ticket === null) {
         alertList.append(element("li", "", deliveryAlerts.get(alert.kind) + " · " + stamp(alert.first_at)));
         continue;
@@ -9198,15 +9547,17 @@
     const child = key !== "enabled";
     const on = Boolean(policy[key]);
     let why = "";
-    if (delivery.stale) why = " Dữ liệu cũ: làm mới rồi mới đổi.";
+    if (shipFor()?.stale) why = " Dữ liệu cũ: làm mới rồi mới đổi.";
     else if (!on && policy.stopped) why = " Đang dừng khẩn cấp.";
     else if (!on && child && !policy.enabled) why = " Bật GĐ3 trước.";
-    else if (!on && !child && !deliveryOverview().route_live) why = " Listener chưa chạy live.";
+    else if (staged(ownerId())) {
+      if (!deliveryOverview().actions?.includes("set_policy")) why = " Chưa có quyền đổi công tắc.";
+    } else if (!on && !child && !deliveryOverview().route_live) why = " Listener chưa chạy live.";
     const row = element("label", "delivery-switch");
     const input = element("input");
     input.type = "checkbox";
     input.checked = on;
-    input.disabled = Boolean(why) || deliveryPending.has("policy");
+    input.disabled = Boolean(why) || deliveryPending.has(ticketKey(ownerId(), "policy"));
     input.dataset.key = "switch-" + key;
     input.addEventListener("change", () => {
       const value = input.checked;
@@ -9221,9 +9572,11 @@
 
   function configNodes() {
     const policy = element("section", "delivery-card");
-    policy.append(element("h3", "", "Chính sách GĐ3 · " + reportName()), ...deliverySwitches.map(switchRow));
-    if (deliveryPending.has("policy")) {
-      policy.append(element("p", "delivery-why", "Đang chờ worker: " + deliveryPending.get("policy").label));
+    const switches = staged(ownerId()) ? [["enabled", "Bật giao hàng",
+      "Chỉ nhận ticket mới sau khi bật. Tắt sẽ thu hồi quyền đã cấp và dừng việc đang chạy."]] : deliverySwitches;
+    policy.append(element("h3", "", "Chính sách GĐ3 · " + reportName()), ...switches.map(switchRow));
+    if (deliveryPending.has(ticketKey(ownerId(), "policy"))) {
+      policy.append(element("p", "delivery-why", "Đang chờ worker: " + deliveryPending.get(ticketKey(ownerId(), "policy")).label));
     }
     const history = element("section", "delivery-card");
     history.append(element("h3", "", "Lịch sử thao tác"));
@@ -9264,7 +9617,7 @@
   }
 
   function renderDeliveryBar() {
-    const policy = deliveryPolicy();
+    const policy = deliveryPolicy(), agentOff = feed()?.reports?.off || [];
     const phase = $("delivery-phase");
     const unknown = !policy;
     phase.hidden = !hasDelivery();
@@ -9278,7 +9631,7 @@
     stop.classList.toggle("delivery-primary", resume);
     stop.classList.toggle("delivery-danger", !resume);
     // Stopping stays possible with an old view; resuming does not.
-    stop.disabled = resume ? delivery.stale : Boolean(policy) && !policy.enabled && !delivery.stale;
+    stop.disabled = resume ? shipFor()?.stale : Boolean(policy) && !policy.enabled && !shipFor()?.stale;
     for (const [area] of deliveryAreas) {
       const tab = $("delivery-tab-" + area);
       const selected = area === deliveryArea;
@@ -9307,26 +9660,29 @@
     const names = { reports: "báo cáo Agent", board: "tiến trình GĐ2", delivery: "trạng thái GĐ3",
       history: "lịch sử GĐ3", reportDetail: "báo cáo của ticket", shipDetail: "chi tiết GĐ3 của ticket" };
     for (const [key] of sourceErrors) {
+      const [name, project = defaultOwnerId()] = key.split(":");
+      if (["delivery", "reports"].includes(name) && ticketScope() !== "all" && project !== ticketScope()) continue;
       const at = sourceTimes.get(sourceTimeKey(key));
-      add("danger", "Không tải được " + names[key] + ".", at ? "Lần đọc thành công gần nhất " + dateTime(at) + "." : "", refresh());
+      add("danger", "Không tải được " + names[name] + (feeds.size > 1 ? " · " + reportName(project) : "") + ".", at ? "Lần đọc thành công gần nhất " + dateTime(at) + "." : "", refresh());
     }
     if (boardSource?.complete === false) add("need", "Chưa đọc đủ danh sách dự án.", "", refresh());
-    if (hasDelivery() && delivery.stale && !sourceErrors.has("delivery")) add("need", overview ? "Dữ liệu cũ (" + time(overview.heartbeat_at) + ")." : "Chưa có trạng thái GĐ3.",
+    if (hasDelivery() && shipFor()?.stale && !sourceErrors.has(feedError("delivery", ownerId()))) add("need", overview ? "Dữ liệu cũ (" + time(overview.heartbeat_at) + ")." : "Chưa có trạng thái GĐ3.",
       "Các thao tác GĐ3 đang khóa, trừ dừng khẩn cấp.", refresh());
-    if (!delivery && !sourceErrors.has("delivery") && !readOnlyScope() && supportsStage(reportProjectId(), "gd3")) {
+    if (!shipFor() && !sourceErrors.has(feedError("delivery", ownerId())) && !readOnlyScope() && supportsStage(ownerId(), "gd3")) {
       add("idle", "GĐ3 · " + reportName(), "Chưa cấu hình dịch vụ. Các báo cáo hiện có vẫn xem được.");
     }
     if (hasDelivery() && policy) {
       if (!policy.enabled && deliveryArea !== "config") {
-        add("idle", "GĐ3 đang tắt.", "Không tạo PR, không merge, không gửi. Duyệt đề xuất, xem và tải bản vá vẫn dùng được.",
+        add("idle", "GĐ3 đang tắt.", staged(ownerId()) ? "Chưa giao việc, tạo PR hoặc gửi tin. Bạn vẫn xem được báo cáo."
+          : "Không tạo PR, không merge, không gửi. Duyệt đề xuất, xem và tải bản vá vẫn dùng được.",
           areaButton("config", "Mở cấu hình GĐ3"));
       }
       if (policy.stopped) add("danger", "Đã dừng khẩn cấp.",
         "Không có thao tác GĐ3 mới, kể cả việc đang xếp hàng. Yêu cầu đã gửi ra ngoài vẫn được đọc kết quả và đối soát.");
-      if (policy.enabled && overview.capabilities.github_denied) {
+      if (policy.enabled && overview.capabilities?.github_denied) {
         add("need", "Thiếu quyền GitHub.", "Không tạo được PR và không merge được. Vẫn xem được trạng thái.");
       }
-      if (policy.enabled && !overview.capabilities.github_write) {
+      if (policy.enabled && !(overview.capabilities || overview.gates)?.github_write) {
         add("need", "Chưa được ghi GitHub.", "Không tạo được PR và không merge được. Vẫn xem được trạng thái.");
       }
     }
@@ -9373,8 +9729,8 @@
       boardSelection = null;
       deliveryToast = { tone: "need", text: "Một thẻ đã thay đổi. Hãy chọn lại nhóm." };
     }
-    const key = JSON.stringify([delivery?.stale, overview, deliveryArea, selectedKey(), ticket, deliveryReports, activeProjectId, boardSource,
-      deliveryHistory, [...sourceErrors], deliveryToast, [...deliveryPending], boardSelection && [...boardSelection], boardAsk, agentOrder, Boolean(boardUndo), agentItem, reportSource?.total]);
+    const key = JSON.stringify([[...feeds], deliveryArea, selectedKey(), ticket, activeProjectId, boardSource,
+      deliveryHistory, [...sourceErrors], deliveryToast, [...deliveryPending], boardSelection && [...boardSelection], boardAsk, Boolean(boardUndo), agentItem]);
     main.classList.add("delivery-on");
     deliveryBar.hidden = deliveryNotice.hidden = false;
     deliveryView.dataset.area = deliveryArea;
@@ -9397,7 +9753,8 @@
     main.classList.toggle("delivery-wide", Boolean(wide));
     deliveryView.hidden = !wide;
     withBoardMotion(() => redraw(deliveryView, wide ? [deliveryToastNode(), ...wide] : []));
-    const detailed = !wide && deliveryInDetail();
+    const release = ticket && staged(ticket.project_id);
+    const detailed = !wide && deliveryInDetail() && !release;
     main.classList.toggle("delivery-detailed", detailed);
     deliveryDetail.hidden = !detailed;
     agentList.hidden = false;
@@ -9406,11 +9763,12 @@
       : [deliveryToastNode(), detailHead(ticket), element("p", "agent-note", modeText(ticket)), ...stepNodes(ticket),
         nextCard(ticket, deliveryArea), followed(ticket) ? showProgress(deliveryProgress, ticket.number, true) : null,
         ...(deliveryArea === "pr" ? prArea(ticket) : replyArea(ticket)), ticketHistory(ticket)]);
-    deliveryCard.hidden = !(deliveryArea === "ticket" && (ticket || deliveryToast));
+    deliveryCard.hidden = wide || !(deliveryArea === "ticket" && (ticket || deliveryToast) || release);
     redraw(deliveryCard, deliveryCard.hidden ? [] : !ticket ? [deliveryToastNode()]
+      : release ? [deliveryToastNode(), detailHead(ticket), releasePanel(ticket), ticket.history?.length ? ticketHistory(ticket) : null]
       : [deliveryToastNode(), detailHead(ticket), element("p", "agent-note", modeText(ticket)), ...stepNodes(ticket), nextCard(ticket, "ticket")]);
     if (deliveryFocus) {
-      const host = detailed ? deliveryDetail : deliveryArea !== "ticket" ? deliveryView : !ticket ? agentBody : deliveryCard;
+      const host = detailed ? deliveryDetail : wide ? deliveryView : !ticket ? agentBody : deliveryCard;
       const title = host.querySelector("h2");
       if (title) {
         deliveryFocus = false;
@@ -9434,17 +9792,21 @@
 
   function settlePending() {
     for (const [target, sent] of deliveryPending) {
-      const view = target === "policy" ? deliveryPolicy() : deliveryTickets().find(t => reportKey(t.number) === target);
+      const view = target === ticketKey(sent.project, "policy") ? deliveryPolicy(sent.project) : deliveryTickets(sent.project).find(t => reportKey(t) === target);
       if (!view || view.revision !== sent.revision) deliveryPending.delete(target);
     }
   }
 
-  function setDeliveryArea(area, number, id = reportProjectId(), fromAddress = false) {
+  function setDeliveryArea(area, number, id = defaultOwnerId(), fromAddress = false) {
     rememberBoard();
     const previous = selectedKey();
+    if (area === "config") {
+      deliveryHistory = [];
+      if (feeds.size > 1 && canDecide(ticketProject)) selectProject(ticketProject, { reload: false });
+    }
     if (!number && ["ticket", "pr", "reply"].includes(area)) {
       const candidates = boardCards().filter(row => area === "ticket" ||
-        canDecide(row.project_id) && deliveryTickets().some(t => t.number === row.number));
+        canDecide(row.project_id) && deliveryTickets(row.project_id).some(t => t.number === row.number));
       const first = candidates.find(row => row.key === previous) || candidates.find(row => row.mine && row.area === area)
         || candidates.find(row => row.area === area) || candidates[0];
       number = first?.number ?? null;
@@ -9476,12 +9838,13 @@
       agentBody.replaceChildren(element("p", "agent-note", "Đang tải ticket…"));
       stopTicketReads();
     }
-    if (boardSource || reportSource || delivery) renderDelivery();
+    if (boardSource || feeds.size) renderDelivery();
     void refreshAgentReports();
   }
 
   // --- confirmation dialog -------------------------------------------------------
   function openDeliveryDialog(spec) {
+    spec.project ??= ownerId();
     deliverySpec = spec;
     deliverySending = false;
     // WebKit does not focus a button on a mouse click, so the pressed control is remembered itself.
@@ -9545,13 +9908,18 @@
   function ticketSpec(action, ticket) {
     const number = ticket.number;
     const report = ticket.report;
-    const label = action === "recheck" && ticket.state === "pr_blocked" ? "Đọc lại PR" : deliveryLabels.get(action).replace("…", "");
+    const draft = ticket.reply || ticket.draft;
+    const label = actionLabel(action, ticket).replace("…", "");
     const intro = element("p");
     intro.append(element("b", "", "Ticket #" + number), document.createTextNode(ticket.title ? " · " + ticket.title : ""));
-    const spec = { title: label + " · #" + number, ok: label, action, ticket: number, revision: ticket.revision,
+    const spec = { project: ticket.project_id, title: label + " · #" + number, ok: label, action, ticket: number, revision: ticket.revision,
       body: [intro], payload: () => ({}) };
     const note = text => spec.body.push(element("p", "", text));
-    if (action === "approve_patch") {
+    if (action === "execute") {
+      const revision = agentItem.approved_revision;
+      spec.body = decisionSpec("approve", agentItem).body;
+      spec.payload = () => ({ report_revision: revision });
+    } else if (action === "approve_patch") {
       spec.payload = () => ({ report_revision: report.revision, patch_sha: report.patch_sha, main: report.main });
       note((report.changed?.length || 0) + " tệp · main @ " + short(report.main) + " · bản vá " + short(report.patch_sha));
       const patch = element("pre", "agent-diff", ticket.patch || "Chưa đọc được bản vá.");
@@ -9600,22 +9968,33 @@
         return { pr: pull.number, head_sha: pull.head_sha, base_sha: pull.base_sha,
           tickets: pull.tickets.map(t => ({ number: t.number, revision: t.revision })) };
       };
+    } else if (action === "confirm_live") {
+      const env = liveAsked(ticket), live = ticket.live[env], link = siteLink(ticket, env);
+      spec.fresh = env === "master";
+      spec.payload = () => ({ env, release_id: live.release_id });
+      note("Agent chưa xác nhận được trang " + environments[env].toLowerCase() + (live.note ? ": " + live.note : "."));
+      spec.body.push(link);
+      if (agentItem?.plan?.checks.length) spec.body.push(element("p", "", "Hãy tự kiểm:"), ...richLines(agentItem.plan.checks, true));
+      note(env === "master" ? "Xác nhận xong, hệ thống chuyển sang bước trả lời Telegram." : "Xác nhận xong, hệ thống mở bước gộp vào master.");
+    } else if (action === "recheck" && staged(ticket.project_id)) {
+      if (ticket.reason) note("Đang dừng vì: " + ticket.reason);
+      note("Hệ thống làm lại bước vừa dừng. Việc đã tới GitHub thì chỉ đọc kết quả, không làm hai lần.");
     } else if (action === "recheck") note("Chỉ đọc lại GitHub và website. Không ghi gì ra ngoài.");
     else if (action === "reconcile") reconcileSpec(spec, ticket);
     else if (action === "edit_draft") {
       note("Chỉ sửa phần mô tả, giữ nguyên câu khung. Lưu nháp không gửi tin.");
-      spec.body.push(dialogField("Nội dung nháp của ticket #" + number, textArea("draft", ticket.draft?.text, 400, true)));
-      spec.payload = () => ({ draft_revision: ticket.draft.revision, text: fieldValue("draft") });
+      spec.body.push(dialogField("Nội dung nháp của ticket #" + number, textArea("draft", draft?.text, 400, true)));
+      spec.payload = () => ({ draft_revision: draft.draft_revision ?? draft.revision, text: fieldValue("draft") });
       spec.ok = "Lưu nháp";
     } else if (action === "approve_send") {
       spec.title = "Gửi một phản hồi vào tin gốc · #" + number;
       spec.ok = "Gửi phản hồi";
       spec.body.push(pairs([["Nhóm", sourceName(ticket.source)], ["Topic", ticket.source.topic_id || "Không dùng topic cho tin gốc"],
         ["Trả lời tin", ticket.source.message_id]]),
-      element("p", "agent-note", "Tin gốc"), element("p", "delivery-quote", ticket.source.text),
-      element("p", "agent-note", "Nội dung được duyệt (nháp r" + ticket.draft.revision + ")"),
-      element("p", "delivery-quote", ticket.draft.text), element("p", "", "Mỗi ticket chỉ có một phản hồi."));
-      spec.payload = () => ({ draft_revision: ticket.draft.revision, draft_sha: ticket.draft.draft_sha,
+      ticket.source.text ? element("p", "agent-note", "Tin gốc") : null, ticket.source.text ? element("p", "delivery-quote", ticket.source.text) : null,
+      element("p", "agent-note", "Nội dung được duyệt (nháp r" + (draft.draft_revision ?? draft.revision) + ")"),
+      element("p", "delivery-quote", draft.text), element("p", "", "Mỗi ticket chỉ có một phản hồi."));
+      spec.payload = () => ({ draft_revision: draft.draft_revision ?? draft.revision, draft_sha: draft.draft_sha,
         source_sha: ticket.source.source_sha });
     } else if (action === "skip") {
       note("Ticket này sẽ không được trả lời tự động.");
@@ -9692,7 +10071,8 @@
   }
 
   function openTicketAction(action, number) {
-    const currentTicket = () => selectedKey() === reportKey(number) && canDecide(reportProjectId())
+    const id = deliveryTicket?.project_id;
+    const currentTicket = () => selectedKey() === ticketKey(id, number) && canDecide(id)
       && deliveryTicket?.number === number ? deliveryTicket : null;
     const ticket = currentTicket();
     if (!ticket || deliveryDialog.open) return;
@@ -9705,7 +10085,7 @@
     const spec = ticketSpec(action, ticket);
     spec.guard = () => {
       const current = currentTicket();
-      const summary = deliveryTickets().find(t => t.number === number);
+      const summary = deliveryTickets(id).find(t => t.number === number);
       if (!current) return "Không còn thấy ticket này.";
       if (current.revision !== spec.revision || summary && summary.revision !== spec.revision) return "Ticket đã đổi. Đóng hộp và xem lại.";
       return deliveryLock(action, current) || spec.blocked || "";
@@ -9714,21 +10094,25 @@
   }
 
   function openSwitch(key, value) {
-    const policy = deliveryPolicy();
+    const id = ownerId(), policy = deliveryPolicy(id);
     const names = { enabled: "GĐ3", auto_merge: "tự merge", auto_send: "tự gửi phản hồi", ops_alert: "cảnh báo Ops" };
     // Counted by the worker: a manual approval survives turning an automatic switch off.
     const waiting = deliveryOverview()?.revocable?.[key] || 0;
-    const body = value
+    const body = staged(id) ? [element("p", "", value
+      ? "Chỉ nhận ticket mới kể từ khi bật. Agent cần bạn duyệt đề xuất, rồi duyệt từng PR thử và thật."
+      : "Thu hồi quyền, dừng việc đang chạy và chặn lệnh chưa phát. Yêu cầu đã gửi sẽ được đối soát.")] : value
       ? [element("p", "", "Chỉ áp dụng cho ticket nhận sau khi bật. Không chạy bù cho ticket đang có."),
         key === "enabled" ? element("p", "", "Ticket nào bạn bấm Duyệt và thực thi thì Agent sửa mã, tạo PR và tự trả lời tin gốc "
           + "khi triển khai xong. Tự merge vẫn tắt, bạn là người merge.") : null]
       : [element("p", "", "Thu hồi ngay " + waiting + " ủy quyền đang chờ và chuyển về thủ công."),
         element("p", "", "Yêu cầu đã rời máy chỉ được đối soát. Bật lại không chạy bù.")];
-    openDeliveryDialog({ title: (value ? "Bật " : "Tắt ") + names[key], ok: value ? "Bật" : "Tắt", action: "set_policy",
+    const label = staged(id) ? "giao hàng · " + reportName(id) : names[key];
+    openDeliveryDialog({ project: id, title: (value ? "Bật " : "Tắt ") + label, ok: value ? "Bật" : "Tắt", action: "set_policy",
       ticket: null, revision: policy.revision, body, payload: () => ({ key, value }),
       guard: () => {
-        const current = deliveryPolicy();
-        if (delivery.stale) return "Dữ liệu cũ: làm mới được rồi mới thao tác.";
+        const current = deliveryPolicy(id);
+        if (id !== ownerId() || !current || current.revision !== policy.revision) return "Cấu hình đã đổi. Hãy xem lại.";
+        if (shipFor(id)?.stale) return "Dữ liệu cũ: làm mới được rồi mới thao tác.";
         if (!value) return "";
         if (current.stopped) return "Đang dừng khẩn cấp.";
         return key !== "enabled" && !current.enabled ? "GĐ3 đang tắt." : "";
@@ -9736,13 +10120,15 @@
   }
 
   function openStop() {
-    const policy = deliveryPolicy();
+    const id = ownerId(), policy = deliveryPolicy(id);
     const resume = Boolean(policy?.stopped);
-    openDeliveryDialog({ title: resume ? "Tiếp tục GĐ3" : "Dừng khẩn cấp GĐ3", ok: resume ? "Tiếp tục" : "Dừng ngay",
+    const title = (resume ? "Tiếp tục GĐ3" : "Dừng khẩn cấp GĐ3") + (feeds.size > 1 ? " · " + reportName(id) : "");
+    openDeliveryDialog({ project: id, title, ok: resume ? "Tiếp tục" : "Dừng ngay",
       action: resume ? "resume" : "emergency_stop", ticket: null, revision: policy?.revision ?? 0, payload: () => ({}),
       body: [element("p", "", resume ? "Hệ thống đối soát thao tác dở trước khi làm tiếp. Không tự chạy lại thao tác cũ."
         : "Chặn mọi thao tác GĐ3 mới và thu hồi ủy quyền đang xếp hàng. Yêu cầu đã gửi vẫn được đọc kết quả.")],
-      guard: () => resume && delivery.stale ? "Dữ liệu cũ: làm mới được rồi mới tiếp tục." : "" });
+      guard: () => id !== ownerId() ? "Dự án đã đổi. Hãy xem lại."
+        : resume && shipFor(id)?.stale ? "Dữ liệu cũ: làm mới được rồi mới tiếp tục." : "" });
   }
 
   function acceptedText(spec, reply) {
@@ -9782,7 +10168,7 @@
         if (pulls.has(payload.pr)) return refuse("PR #" + payload.pr + " trùng trong nhóm. Chỉ chọn một thẻ cho mỗi PR. Chưa ghi nhận gì.");
         pulls.add(payload.pr);
       }
-      commands.push({ action: step.action, ticket: step.ticket, revision: step.revision, payload });
+      commands.push({ ...projectBody(step.project), action: step.action, ticket: step.ticket, revision: step.revision, payload });
     }
     const fields = spec.steps ? $("delivery-confirm-body").querySelectorAll(":is(button, input, textarea, select):enabled") : [];
     const sending = busy => {
@@ -9817,7 +10203,7 @@
         ok.textContent = spec.steps ? "Đang xác nhận " + (index + 1) + "/" + steps.length + "…" : "Đang xác nhận…";
         const typed = index || deliveryPassword.disabled ? undefined : deliveryPassword.value;
         const pending = step.send ? step.send(typed, commands[index].payload) : request("/api/delivery/commands", { method: "POST",
-          headers: { "Content-Type": "application/json", "X-CSRF-Token": delivery.csrf_token },
+          headers: { "Content-Type": "application/json", "X-CSRF-Token": shipFor(step.project).csrf_token },
           body: JSON.stringify({ ...commands[index], confirm_password: typed }) });
         deliveryPassword.value = "";
         const response = await pending;
@@ -9846,7 +10232,7 @@
         if (reply.delivery === false || reply.revocation === "pending" || reply.inflight?.length) warnings.push(text);
         // A stop must never look finished while revocation is unconfirmed.
         if (!step.send && step.action !== "emergency_stop" && reply.revocation !== "pending") {
-          deliveryPending.set(step.ticket == null ? "policy" : reportKey(step.ticket), { revision: step.revision, label: step.title });
+          deliveryPending.set(ticketKey(step.project, step.ticket ?? "policy"), { project: step.project, revision: step.revision, label: step.title });
         }
       }
     } catch {
@@ -9868,7 +10254,7 @@
     deliveryPassword.value = "";
     if (deliveryDialog.open) deliveryDialog.close();
     // Keep the three summaries for the project filter and the navigation count until logout.
-    deliveryTicket = boardSelection = boardAsk = boardUndo = agentOrder = boardPosition = null;
+    deliveryTicket = boardSelection = boardAsk = boardUndo = boardPosition = null;
     agentToken = "";
     deliveryHistory = [];
     deliveryArea = null;
@@ -10153,9 +10539,8 @@
     costsDays = 7;
     costsStage = "all";
     document.title = "Listener Admin";
-    deliveryArea = ticketProject = reportSource = delivery = null;
-    deliveryReports = [];
-    agentOff = [];
+    deliveryArea = ticketProject = null;
+    feeds.clear();
     sourceErrors.clear();
     sourceTimes.clear();
     for (const panel of [agentProgress, deliveryProgress]) {
