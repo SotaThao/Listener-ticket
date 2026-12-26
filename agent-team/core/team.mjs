@@ -44,21 +44,25 @@ PRAGMA user_version = 1;`
 
 const JSON_FIELDS = ['tieu_chi', 'de_xuat']
 const SENDER = { khach: 'listener', owner: 'dieu-phoi' }
+const RESULT = 'Phản ánh của bạn đã được xử lý xong và đã cập nhật trên trang. Cảm ơn bạn đã báo. Nếu vẫn thấy chưa đúng, bạn trả lời ngay tin này giúp mình nhé.'
+// Earlier queues left the reply empty until Listener sent it, including results forwarded to the Owner.
+const messageText = ({ loai, noi_dung }) => !noi_dung && ['ket-qua', 'chuyen-khach'].includes(loai) ? RESULT : noi_dung
 export const EVERYTHING = 'tat-ca'
 const LOST = 60000, STEADY = 600000 // MM-19: silent for this long is disconnected; EC-21: back for this long before it gets work again
 const sha256 = data => createHash('sha256').update(data).digest('hex')
 const said = value => typeof value === 'string' && value.trim() !== ''
 
-export function openTeam(path) {
-  const db = new DatabaseSync(path)
-  db.exec('PRAGMA busy_timeout = 10000; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON')
+export function openTeam(path, { readOnly = false } = {}) {
+  const db = new DatabaseSync(path, { readOnly })
+  db.exec('PRAGMA busy_timeout = 10000')
+  if (!readOnly) db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON')
 
   const all = (sql, ...given) => db.prepare(sql).all(...given)
   const one = (sql, ...given) => db.prepare(sql).get(...given)
   const run = (sql, ...given) => db.prepare(sql).run(...given)
   /** All or nothing, and one writer at a time over every process. */
-  function together(body) {
-    db.exec('BEGIN IMMEDIATE')
+  function together(body, start = 'BEGIN IMMEDIATE') {
+    db.exec(start)
     try {
       const result = body()
       db.exec('COMMIT')
@@ -68,7 +72,13 @@ export function openTeam(path) {
       throw error
     }
   }
-  together(() => {
+  if (readOnly) {
+    const { user_version: version } = one('PRAGMA user_version')
+    if (version < 1 || version > 3) {
+      db.close()
+      throw new Error(`Không đọc được hàng chờ phiên bản ${version}. Chọn tệp đã khởi tạo và dùng chương trình cùng phiên bản.`)
+    }
+  } else together(() => {
     const { user_version: version } = one('PRAGMA user_version')
     if (version === 0) db.exec(SCHEMA)
     // Sorting and creating the ticket can be different runs. Keep the notes with the pending group.
@@ -82,7 +92,8 @@ export function openTeam(path) {
         UPDATE tin SET nguon = (SELECT nguon FROM ticket WHERE id = tin.ticket) WHERE den = 'khach' OR loai = 'chuyen-khach';
         UPDATE tin SET hoi = (SELECT vao FROM ticket WHERE id = tin.ticket AND trang_thai = 'cho-khach')
           WHERE loai IN ('hoi', 'chuyen-khach') AND id IN (SELECT max(id) FROM tin WHERE loai IN ('hoi', 'chuyen-khach') GROUP BY ticket);
-        UPDATE tin SET trang_thai = 'huy' WHERE loai = 'hoi' AND trang_thai = 'cho' AND hoi IS NULL;`)
+        UPDATE tin SET trang_thai = 'huy' WHERE hoi IS NULL AND trang_thai = 'cho'
+          AND (loai = 'hoi' OR (loai = 'chuyen-khach' AND noi_dung <> ''));`)
       db.exec('PRAGMA user_version = 3;')
     }
   })
@@ -117,7 +128,8 @@ export function openTeam(path) {
 
   /** The files of a ticket that is being worked on, when they are also files of this one. */
   function blockedBy(ticket) {
-    for (const other of all(`SELECT id, so, de_xuat FROM ticket WHERE du_an = ? AND id <> ? AND de_xuat IS NOT NULL AND trang_thai IN (${HOLDS_FILES.map(() => '?').join()})`,
+    for (const other of all(`SELECT id, so, de_xuat FROM ticket WHERE du_an = ? AND id <> ? AND de_xuat IS NOT NULL
+      AND (trang_thai IN (${HOLDS_FILES.map(() => '?').join()}) OR (trang_thai = 'san-sang' AND vong_sua > 0))`,
       ticket.du_an, ticket.id, ...HOLDS_FILES)) {
       const path = sharedFile(ticket.de_xuat.tep, JSON.parse(other.de_xuat).tep)
       if (path) return { so: other.so, tep: path }
@@ -136,7 +148,7 @@ export function openTeam(path) {
       }
       for (const source of sources.values()) {
         if (ticket.trang_thai === 'cho-khach') tell(ticket.id, 'khach', 'hoi', data.cau_hoi, source, ticket.vao)
-        else tell(ticket.id, 'khach', 'ket-qua', '', source)
+        else tell(ticket.id, 'khach', 'ket-qua', RESULT, source)
       }
     }
     if (ticket.trang_thai === 'cho-duyet') tell(ticket.id, 'owner', 'can-duyet', noteText(notesOf(team.history(ticket.id))))
@@ -156,28 +168,37 @@ export function openTeam(path) {
     close: () => db.close(),
 
     /** A ticket that exists on GitHub enters the queue of BA. `nguon`: 'owner', or the channel and message it came from. */
-    create(by, { du_an, so, tieu_de, noi_dung, nguon, luu_y }) {
+    create(by, { du_an, so, tieu_de, noi_dung, nguon, luu_y }, taken = []) {
       if (!['listener', 'owner'].includes(by)) throw new Refused('role', `${ROLES[by] || by} không được tạo ticket.`)
       if (by === 'owner') nguon = 'owner'
       validate(CONTRACTS.intake.need, CONTRACTS.intake.event, { du_an, so, tieu_de, noi_dung, nguon, luu_y })
       if (by === 'listener' && nguon === 'owner') throw new Refused('role', 'Tin trên kênh không được tính là việc Owner giao.') // MM-103
       return together(() => {
-        const project = by === 'listener' && projectOf(channelOf({ nguon }))
+        const kenh = channelOf({ nguon }), project = by === 'listener' && projectOf(kenh)
         if (project && project !== du_an) throw wrongProject()
         const known = by === 'listener' && one('SELECT ticket FROM nguon WHERE ma = ?', nguon)
         if (known && row(known.ticket).du_an !== du_an) throw wrongProject()
-        if (known) return { ...shown(row(known.ticket)), da_co: true }
-        if (one('SELECT 1 FROM ticket WHERE du_an = ? AND so = ?', du_an, so)) throw new Refused('exists', `Ticket #${so} đã có trong hàng chờ.`)
-        const id = Number(run("INSERT INTO ticket (du_an, so, tieu_de, noi_dung, nguon, trang_thai) VALUES (?, ?, ?, ?, ?, 'dang-lam-ro')", du_an, so, tieu_de, noi_dung, nguon).lastInsertRowid)
-        if (by === 'listener') run('INSERT INTO nguon (ma, ticket) VALUES (?, ?)', nguon, id)
-        set(id, { vao: log(row(id), by, 'tao', null, 'dang-lam-ro', { nguon, luu_y }) })
-        return shown(row(id))
+        let id = known?.ticket
+        if (!known) {
+          if (one('SELECT 1 FROM ticket WHERE du_an = ? AND so = ?', du_an, so)) throw new Refused('exists', `Ticket #${so} đã có trong hàng chờ.`)
+          id = Number(run("INSERT INTO ticket (du_an, so, tieu_de, noi_dung, nguon, trang_thai) VALUES (?, ?, ?, ?, ?, 'dang-lam-ro')", du_an, so, tieu_de, noi_dung, nguon).lastInsertRowid)
+          if (by === 'listener') run('INSERT INTO nguon (ma, ticket) VALUES (?, ?)', nguon, id)
+          set(id, { vao: log(row(id), by, 'tao', null, 'dang-lam-ro', { nguon, luu_y }) })
+        }
+        // BA must see the entire group on its first read. A retry also completes a partial creation by an older Listener.
+        if (taken.length) {
+          if (project !== du_an) throw wrongProject()
+          const attached = all(`UPDATE tin_den SET trang_thai = 'xong', ticket = ?, nhom = NULL, tieu_de = NULL, luu_y = NULL
+            WHERE kenh = ? AND nhom = ? AND trang_thai = 'tao' AND ticket IS NULL RETURNING ma`, id, kenh, nguon.slice(kenh.length + 1))
+          if (attached.length !== taken.length || attached.some(({ ma }) => !taken.includes(ma))) throw new Refused('state', 'Nhóm tin vừa thay đổi.')
+        }
+        return { ...shown(row(id)), ...(known && { da_co: true }) }
       })
     },
 
     /** The next ticket for this bot, or null. A worker does one at a time: the one it has not finished comes first.
      *  DEV fixes on a machine: with `may` it gets the tickets sent there, without it the ones that need a proposal. */
-    claim(by, name, { may } = {}) {
+    claim(by, name, { may, skipProjects } = {}) {
       worker(name)
       const states = Object.keys(STATES).filter(state => STATES[state].lam === by && (by !== 'dev' || (state === 'dang-lam') === Boolean(may)))
       if (!states.length) throw new Refused('role', `${ROLES[by] || by} không có hàng chờ.`)
@@ -187,7 +208,7 @@ export function openTeam(path) {
         const given = [...states, ...(may ? [may] : [])]
         const found = one(`SELECT id FROM ticket WHERE nguoi_giu = ? AND ${inStates}`, name, ...given)
           || all(`SELECT id FROM ticket WHERE nguoi_giu IS NULL AND ${inStates} ORDER BY uu_tien, vao`, ...given)
-            .find(({ id }) => { const t = row(id); return t.trang_thai !== 'san-sang' || !blockedBy(t) })
+            .find(({ id }) => { const t = row(id); return !skipProjects?.has(t.du_an) && (t.trang_thai !== 'san-sang' || !blockedBy(t)) })
         if (!found) return null
         const key = randomBytes(24).toString('base64url'), ticket = row(found.id)
         set(ticket.id, { nguoi_giu: name, khoa: sha256(key), luot: ticket.luot + 1, da_doc: ticket.bo_sung })
@@ -251,8 +272,13 @@ export function openTeam(path) {
         if (event === 'giao-may') {
           const other = blockedBy(ticket)
           if (other) throw new Refused('files', `Tệp ${other.tep} đang được sửa ở ticket #${other.so}.`)
-          const busy = one("SELECT so FROM ticket WHERE may = ? AND trang_thai = 'dang-lam' AND id <> ?", data.may, id)
-          if (busy) throw new Refused('machine', `${data.may} đang làm ticket #${busy.so}.`) // MM-10
+        }
+        if (change.trang_thai === 'dang-lam') {
+          const may = change.may ?? ticket.may
+          const busy = one("SELECT so FROM ticket WHERE may = ? AND trang_thai = 'dang-lam' AND id <> ?", may, id)
+          if (busy && event === 'giao-may') throw new Refused('machine', `${may} đang làm ticket #${busy.so}.`)
+          // During QA or CI the machine may have taken another ticket. Keep the repair and its files in the queue.
+          if (busy) Object.assign(change, { trang_thai: 'san-sang', may: null })
         }
         const den = change.trang_thai || ticket.trang_thai
         if (isPeerReturn(event) && den === 'cho-owner') {
@@ -265,7 +291,7 @@ export function openTeam(path) {
         set(id, change)
         if (ticket.trang_thai === 'cho-khach' && change.trang_thai) {
           run(`UPDATE tin SET trang_thai = 'huy' WHERE ticket = ? AND trang_thai = 'cho'
-            AND (loai = 'hoi' OR (loai = 'chuyen-khach' AND hoi = ? AND ? = 'owner'))`, id, ticket.vao, by)
+            AND (loai = 'hoi' OR (loai = 'chuyen-khach' AND hoi = ?))`, id, ticket.vao)
         }
         for (const { kenh, ma, trang_thai = 'moi', nhom = null } of taken) {
           if (ticket.du_an !== projectOf(kenh)) throw wrongProject()
@@ -274,7 +300,7 @@ export function openTeam(path) {
         }
         const after = row(id)
         if (change.trang_thai) announce(after, data)
-        else if (event === 'bo-sung' && ticket.duyet) tell(id, 'owner', 'khach-bo-sung', data.noi_dung)
+        if (ticket.duyet && ['bo-sung', 'khach-tra-loi'].includes(event)) tell(id, 'owner', 'khach-bo-sung', data.noi_dung)
         return shown(after)
       })
     },
@@ -286,9 +312,9 @@ export function openTeam(path) {
       const den = Object.keys(SENDER).find(to => SENDER[to] === by)
       if (!den) throw new Refused('role', `${ROLES[by] || by} không gửi tin.`)
       return together(() => {
-        if (den === 'khach') for (const lost of all("SELECT id, ticket, noi_dung FROM tin WHERE den = 'khach' AND trang_thai = 'dang-gui' AND nguoi_giu = ?", name)) {
+        if (den === 'khach') for (const lost of all("SELECT id, ticket, loai, noi_dung FROM tin WHERE den = 'khach' AND trang_thai = 'dang-gui' AND nguoi_giu = ?", name)) {
           run("UPDATE tin SET trang_thai = 'khong-ro' WHERE id = ?", lost.id)
-          tell(lost.ticket, 'owner', 'khong-ro-da-gui', `Tin ${lost.id}: ${lost.noi_dung}`)
+          tell(lost.ticket, 'owner', 'khong-ro-da-gui', `Tin ${lost.id}: ${messageText(lost)}`)
         }
         if (den === 'khach' && stopped(by)) return null // the Owner still hears everything
         // A channel that is switched off keeps its messages, and the other channels do not wait for it (MM-101).
@@ -300,7 +326,7 @@ export function openTeam(path) {
         if (!found) return null
         run("UPDATE tin SET trang_thai = 'dang-gui', nguoi_giu = ? WHERE id = ?", name, found.id)
         const ticket = found.ticket && row(found.ticket)
-        return { id: found.id, loai: found.loai, noi_dung: found.noi_dung, ticket: ticket && { id: ticket.id, du_an: ticket.du_an, so: ticket.so, tieu_de: ticket.tieu_de, nguon: found.nguon ?? ticket.nguon } }
+        return { id: found.id, loai: found.loai, noi_dung: messageText(found), ticket: ticket && { id: ticket.id, du_an: ticket.du_an, so: ticket.so, tieu_de: ticket.tieu_de, nguon: found.nguon ?? ticket.nguon } }
       })
     },
     /** It was not sent, for sure. It waits for the next try, or goes to the Owner who can pass it on (MM-100). */
@@ -318,6 +344,7 @@ export function openTeam(path) {
     /** The Owner looked at the channel: the message is not there, or it is. */
     settleMessage(by, id, arrived, ma) {
       if (by !== 'owner') throw new Refused('role', 'Chỉ Owner xác nhận tin chưa rõ đã gửi hay chưa.')
+      if (typeof arrived !== 'boolean') throw new Refused('data', 'Cần xác nhận tin đã tới hay chưa.')
       together(() => {
         const lost = one("SELECT nguon FROM tin WHERE id = ? AND trang_thai = 'khong-ro'", id)
         if (!lost) throw new Refused('state', 'Tin này không ở trạng thái chưa rõ.')
@@ -364,18 +391,32 @@ export function openTeam(path) {
     channels: () => all(`SELECT kenh.*, ket_noi.loi, (SELECT count(*) FROM tin_den WHERE kenh = kenh.ma AND tin_den.trang_thai IN ('moi', 'tao', 'hoi-owner')) tin_cho
       FROM kenh LEFT JOIN ket_noi ON ket_noi.ten = substr(kenh.ma, 1, instr(kenh.ma, ':') - 1) ORDER BY kenh.ma`).map(({ nguoi_gui, chi_doc, bat, ...channel }) => ({ ...channel, chi_doc: chi_doc === 1, bat: bat === 1, nguoi_gui: JSON.parse(nguoi_gui) })),
 
-    cursor: connection => one('SELECT con_tro FROM ket_noi WHERE ten = ?', connection)?.con_tro ?? null,
+    cursor(connection, { withRetry = false } = {}) {
+      const value = one('SELECT con_tro FROM ket_noi WHERE ten = ?', connection)?.con_tro ?? null
+      const saved = value?.startsWith('{"cursor":') ? JSON.parse(value) : { cursor: value }
+      return withRetry ? saved : saved.cursor
+    },
     /** What a connection brought. Kept together with the place to go on from, so nothing is lost or taken twice.
      *  Only from channels that are assigned and on, and from people who may ask (EC-62). */
-    received(connection, messages, con_tro) {
+    received(connection, messages, con_tro, { savePicture, retry } = {}) {
       return together(() => {
         let kept = 0
-        for (const { kenh, ma, nguoi, noi_dung, tra_loi = null, anh = [] } of messages) {
+        for (const { kenh, ma, nguoi, noi_dung, tra_loi = null, anh = [], pictures, du_an } of messages) {
           const channel = one('SELECT * FROM kenh WHERE ma = ? AND bat = 1', kenh)
           if (!kenh.startsWith(connection + ':') || !channel || (channel.nguoi_gui && !JSON.parse(channel.nguoi_gui).includes(nguoi))) continue
-          kept += Number(run('INSERT OR IGNORE INTO tin_den (kenh, ma, nguoi, noi_dung, tra_loi, anh) VALUES (?, ?, ?, ?, ?, ?)', kenh, ma, nguoi, noi_dung, tra_loi, JSON.stringify(anh)).changes)
+          if (!run('INSERT OR IGNORE INTO tin_den (kenh, ma, nguoi, noi_dung, tra_loi, anh) VALUES (?, ?, ?, ?, ?, ?)', kenh, ma, nguoi, noi_dung, tra_loi, JSON.stringify(anh)).changes) continue
+          kept++
+          // Check both the sender and duplicates before writing any file.
+          if (pictures?.length && savePicture) run('UPDATE tin_den SET anh = ? WHERE kenh = ? AND ma = ?', JSON.stringify(pictures.map(savePicture)), kenh, ma)
+          if (du_an && du_an !== channel.du_an) {
+            const why = `Kênh đã chuyển từ dự án ${du_an} sang ${channel.du_an} trong lúc nhận tin.`
+            run("UPDATE tin_den SET trang_thai = 'hoi-owner', nhom = ma, luu_y = ? WHERE kenh = ? AND ma = ?", JSON.stringify([why]), kenh, ma)
+            tell(null, 'owner', 'tin-khong-ro', `${kenh}/${ma}: ${why} Vui lòng kiểm tra trước khi chọn ticket.`)
+          }
         }
-        run('INSERT INTO ket_noi (ten, con_tro) VALUES (?, ?) ON CONFLICT (ten) DO UPDATE SET con_tro = excluded.con_tro, loi = NULL', connection, con_tro)
+        // Only a partial batch needs more than the offset. Commit both together so a restart keeps the original assignments.
+        const saved = retry ? JSON.stringify({ cursor: con_tro, retry }) : con_tro
+        run('INSERT INTO ket_noi (ten, con_tro) VALUES (?, ?) ON CONFLICT (ten) DO UPDATE SET con_tro = excluded.con_tro, loi = NULL', connection, saved)
         return kept
       })
     },
@@ -389,18 +430,28 @@ export function openTeam(path) {
     },
     connectionWorks: connection => run('UPDATE ket_noi SET loi = NULL WHERE ten = ? AND loi IS NOT NULL', connection),
     /** Messages of a channel: 'moi' is not sorted yet, 'tao' becomes a ticket together with the others of its group. */
-    incoming: (kenh, state) => all('SELECT * FROM tin_den WHERE kenh = ? AND trang_thai = ? ORDER BY thu_tu', kenh, state)
-      .map(({ anh, luu_y, ...message }) => ({ ...message, anh: JSON.parse(anh), ...(luu_y && { luu_y: JSON.parse(luu_y) }) })),
+    incoming(kenh, state, { waitForIssuesOf } = {}) {
+      // Until GitHub replies, the classifier cannot see this project's pending tickets. A channel that is off makes none.
+      if (waitForIssuesOf && one("SELECT 1 FROM tin_den t JOIN kenh k ON k.ma = t.kenh WHERE k.du_an = ? AND k.bat = 1 AND t.trang_thai = 'tao'", waitForIssuesOf)) return []
+      return all('SELECT * FROM tin_den WHERE kenh = ? AND trang_thai = ? ORDER BY thu_tu', kenh, state)
+        .map(({ anh, luu_y, ...message }) => ({ ...message, anh: JSON.parse(anh), ...(luu_y && { luu_y: JSON.parse(luu_y) }) }))
+    },
     messagesOf: ticket => all('SELECT * FROM tin_den WHERE ticket = ? ORDER BY thu_tu', ticket).map(({ anh, ...message }) => ({ ...message, anh: JSON.parse(anh) })),
     /** `ma`: one message, or a whole group. A group is decided at once: half of one would become a ticket of its own. */
-    sort(kenh, ma, trang_thai, { nhom = null, tieu_de = null, ticket = null, luu_y, bao, from } = {}) {
+    sort(kenh, ma, trang_thai, { nhom = null, tieu_de = null, ticket = null, luu_y, bao, from, fromGroup = null } = {}) {
       if (!['tao', 'xong', 'bo-qua', 'hoi-owner'].includes(trang_thai)) throw new Refused('data', 'Trạng thái tin không hợp lệ.')
       validateNotes(luu_y)
       together(() => {
         if (ticket !== null && row(ticket).du_an !== projectOf(kenh)) throw wrongProject()
         for (const code of [ma].flat()) {
-          if (!run(`UPDATE tin_den SET trang_thai = ?, nhom = ?, tieu_de = ?, ticket = ?, luu_y = ? WHERE kenh = ? AND ma = ?${from ? ' AND trang_thai = ?' : ''}`,
-            trang_thai, nhom, tieu_de, ticket, luu_y?.length ? JSON.stringify(luu_y) : null, kenh, code, ...(from ? [from] : [])).changes) throw new Refused('state', 'Tin đã được xử lý.')
+          if (!run(`UPDATE tin_den SET trang_thai = ?, nhom = ?, tieu_de = ?, ticket = ?, luu_y = ? WHERE kenh = ? AND ma = ?
+            AND (? IS NULL OR coalesce(nhom, ma) = ?)${from ? ' AND trang_thai = ?' : ''}`,
+            trang_thai, nhom, tieu_de, ticket, luu_y?.length ? JSON.stringify(luu_y) : null, kenh, code, fromGroup, fromGroup, ...(from ? [from] : [])).changes) throw new Refused('state', 'Tin đã được xử lý.')
+        }
+        // A refused issue can come back to the Owner. Keep its source distinct from the unselected messages.
+        if (fromGroup && fromGroup === nhom) {
+          const rest = one("SELECT ma FROM tin_den WHERE kenh = ? AND nhom = ? AND trang_thai = 'hoi-owner' ORDER BY thu_tu LIMIT 1", kenh, nhom)
+          if (rest) run("UPDATE tin_den SET nhom = ? WHERE kenh = ? AND nhom = ? AND trang_thai = 'hoi-owner'", rest.ma, kenh, nhom)
         }
         if (bao) tell(null, 'owner', 'tin-khong-ro', bao)
       })
@@ -410,16 +461,21 @@ export function openTeam(path) {
       sum(json_array_length(t.anh)) anh, group_concat(t.noi_dung, char(10) ORDER BY t.thu_tu) noi_dung
       FROM tin_den t JOIN kenh k ON k.ma = t.kenh WHERE t.trang_thai = 'hoi-owner'
       GROUP BY t.kenh, coalesce(t.nhom, t.ma) ORDER BY min(t.thu_tu)`).map(group => ({ ...group, tin: JSON.parse(group.tin) })),
-    /** Owner routing is a choice between an existing customer ticket and the normal issue queue. */
-    resolveGroup(by, { kenh, nhom, ticket, tieu_de }) {
+    /** Only the selected messages leave the group, in the order in which they arrived. */
+    resolveGroup(by, { kenh, nhom, tin, ticket, tieu_de, bo_qua }) {
       if (by !== 'owner') throw new Refused('role', 'Chỉ Owner được chọn ticket cho nhóm tin.')
-      if (!said(kenh) || !said(nhom) || (ticket !== undefined) === (tieu_de !== undefined)) throw new Refused('data', 'Chọn ticket hoặc nhập tiêu đề mới.')
-      const messages = team.incoming(kenh, 'hoi-owner').filter(m => (m.nhom ?? m.ma) === nhom)
-      if (!messages.length) throw new Refused('state', 'Nhóm tin này không còn chờ xử lý.')
+      if (!said(kenh) || !said(nhom) || (bo_qua !== undefined && bo_qua !== true) || [ticket, tieu_de, bo_qua].filter(v => v !== undefined).length !== 1) {
+        throw new Refused('data', 'Chọn một cách xử lý: gắn vào ticket, tạo mới hoặc bỏ qua.')
+      }
+      if (tin !== undefined && (!Array.isArray(tin) || !tin.length || !tin.every(said) || new Set(tin).size !== tin.length)) throw new Refused('data', 'Chọn các mã tin khác nhau trong nhóm.')
+      const messages = team.incoming(kenh, 'hoi-owner').filter(m => (m.nhom ?? m.ma) === nhom && (!tin || tin.includes(m.ma)))
+      if (!messages.length || (tin && messages.length !== tin.length)) throw new Refused('state', 'Tin không thuộc nhóm này hoặc đã được xử lý.')
       const { luu_y } = messages[0]
+      const codes = messages.map(m => m.ma), source = { from: 'hoi-owner', fromGroup: nhom }
+      if (bo_qua) return team.sort(kenh, codes, 'bo-qua', source)
       if (ticket === undefined) {
         if (!said(tieu_de) || tieu_de.trim().length > 100) throw new Refused('data', 'Nhập tiêu đề từ 1 đến 100 ký tự.')
-        return team.sort(kenh, messages.map(m => m.ma), 'tao', { nhom, tieu_de: tieu_de.trim(), luu_y, from: 'hoi-owner' })
+        return team.sort(kenh, codes, 'tao', { ...source, nhom: codes[0], tieu_de: tieu_de.trim(), luu_y })
       }
       if (!Number.isInteger(ticket)) throw new Refused('data', 'Chọn ticket đang mở.')
       const current = row(ticket)
@@ -448,8 +504,24 @@ export function openTeam(path) {
       if (!run('UPDATE may SET nghi = ? WHERE ten = ?', Number(Boolean(on)), ten).changes) throw new Refused('data', 'Không có máy này.')
     },
     /** Messages the Owner has to look up on the channel, see settleMessage. */
-    unclear: () => all("SELECT id, ticket, noi_dung, nguon FROM tin WHERE trang_thai = 'khong-ro' ORDER BY id"),
+    unclear: () => all(`SELECT m.id, m.ticket, t.du_an, t.so, m.loai, m.noi_dung, m.nguon
+      FROM tin m JOIN ticket t ON t.id = m.ticket WHERE m.trang_thai = 'khong-ro' ORDER BY m.id`)
+      .map(message => ({ ...message, noi_dung: messageText(message) })),
 
+    // Count every group, but fetch and clip the text only for the first page. The original messages stay intact.
+    reviewGroups: (limit, chars) => all(`WITH page AS (
+      SELECT kenh, coalesce(nhom, ma) nhom, min(thu_tu) pos, count(*) OVER () total, json_group_array(thu_tu) ids
+      FROM tin_den WHERE trang_thai = 'hoi-owner' GROUP BY kenh, coalesce(nhom, ma) ORDER BY pos LIMIT ?
+    ) SELECT k.du_an, p.kenh, p.nhom, p.total, json_group_array(json_object('ma', m.ma, 'anh', json_array_length(m.anh),
+      'noi_dung', CASE WHEN length(m.noi_dung) > ? THEN substr(m.noi_dung, 1, ?) || '…' ELSE m.noi_dung END) ORDER BY m.thu_tu) chi_tiet
+      FROM page p JOIN kenh k ON k.ma = p.kenh JOIN json_each(p.ids) i JOIN tin_den m ON m.thu_tu = i.value
+      GROUP BY p.pos ORDER BY p.pos`, limit, chars, chars).map(group => ({ ...group, chi_tiet: JSON.parse(group.chi_tiet) })),
+
+    // Keep the version of a decision with exactly the data shown, without blocking a writer in WAL mode.
+    snapshot: id => together(() => {
+      const ticket = team.get(id), history = team.history(id), messages = team.messagesOf(id)
+      return { ticket, history, messages, tin: messages.length }
+    }, 'BEGIN'),
     get: id => shown(row(id)),
     history: id => all('SELECT * FROM su_kien WHERE ticket = ? ORDER BY id', id).map(({ du_lieu, ...event }) => ({ ...event, du_lieu: JSON.parse(du_lieu) })),
     list: state => all('SELECT id FROM ticket' + (state ? ' WHERE trang_thai = ?' : '') + ' ORDER BY uu_tien, vao', ...(state ? [state] : [])).map(({ id }) => shown(row(id))),

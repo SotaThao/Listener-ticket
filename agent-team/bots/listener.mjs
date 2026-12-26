@@ -1,7 +1,7 @@
 // Listener: takes what arrives on the assigned channels, makes tickets of it, and is the only one that writes to customers.
 // An AI only sorts the messages. What it may choose from, and everything that follows, is decided here.
 import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { validateNotes } from '../core/contracts.mjs'
 import { STATES } from '../core/flow.mjs'
@@ -10,12 +10,15 @@ import { answerOf, FOREVER, modelFor, roleGuide, sender, spend, ticketFolder, wo
 import { github } from './release.mjs'
 import { holdsSecret } from './tg-triage.mjs'
 
-const RESULT = 'Phản ánh của bạn đã được xử lý xong và đã cập nhật trên trang. Cảm ơn bạn đã báo. Nếu vẫn thấy chưa đúng, bạn trả lời ngay tin này giúp mình nhé.'
 const assigned = (ctx, connection) => ctx.team.channels().filter(channel => channel.bat && (!connection || channel.ma.startsWith(connection + ':')))
 /** Do `body` for every channel, with the project it was assigned to. One that fails holds up no other (MM-101); it is said at the end. */
 async function everyChannel(ctx, body) {
   let busy = false, trouble
-  for (const channel of assigned(ctx)) {
+  for (const { ma } of assigned(ctx)) {
+    if (ctx.team.stopped('listener')) break
+    // Another channel may have been reassigned while we waited for AI or GitHub.
+    const channel = assigned(ctx).find(c => c.ma === ma)
+    if (!channel) continue
     try { busy = await body(ctx.of(channel.du_an), channel) || busy } catch (error) {
       if (error.quota) throw error // the same for all of them
       trouble ??= error
@@ -27,21 +30,37 @@ async function everyChannel(ctx, body) {
 
 /** One look at one connection. A connection that does not work holds up no other (MM-101). */
 export async function receive(ctx, name, connection, signal) {
+  const created = []
   try {
-    const channels = new Set(assigned(ctx, name).map(channel => channel.ma))
-    const { messages, cursor } = await connection.receive(ctx.team.cursor(name), { wanted: kenh => channels.has(kenh), signal })
-    const folder = join(ctx.home, 'anh')
-    for (const message of messages) {
-      message.anh = (message.pictures || []).map(data => {
-        const file = createHash('sha256').update(data).digest('hex').slice(0, 32) + (data[0] === 0x89 ? '.png' : data[0] === 0xff ? '.jpg' : '.webp')
-        mkdirSync(folder, { recursive: true, mode: 0o700 })
-        writeFileSync(join(folder, file + '.tmp'), data, { mode: 0o600 })
-        renameSync(join(folder, file + '.tmp'), join(folder, file))
-        return file
-      })
+    const channels = new Map(assigned(ctx, name).map(channel => [channel.ma, channel]))
+    const saved = ctx.team.cursor(name, { withRetry: true })
+    const original = (kenh, ma) => saved.retry?.projects[`${kenh}/${ma}`] ?? channels.get(kenh)?.du_an
+    const wanted = (kenh, nguoi, ma) => {
+      const channel = channels.get(kenh)
+      return Boolean(channel && original(kenh, ma) && (nguoi === undefined || !channel.nguoi_gui || channel.nguoi_gui.includes(nguoi)))
     }
-    return ctx.team.received(name, messages, cursor)
+    const { messages, cursor, pending, attempts } = await connection.receive(saved.cursor, { wanted, signal, attempts: saved.retry?.attempts })
+    const accepted = messages.filter(m => wanted(m.kenh, m.nguoi, m.ma)).map(m => ({ ...m, du_an: original(m.kenh, m.ma), anh: [] }))
+    // Only retain routing decisions, never the pictures or text of a batch that Telegram will deliver again.
+    let retry = cursor === saved.cursor ? saved.retry : undefined
+    if (pending) retry = { attempts, projects: Object.fromEntries(pending.map(({ kenh, ma, nguoi }) => [`${kenh}/${ma}`, wanted(kenh, nguoi, ma) && original(kenh, ma)])) }
+    const folder = join(ctx.home, 'anh')
+    function savePicture(data) {
+      const file = createHash('sha256').update(data).digest('hex').slice(0, 32) + (data[0] === 0x89 ? '.png' : data[0] === 0xff ? '.jpg' : '.webp')
+      const path = join(folder, file)
+      if (!existsSync(path)) {
+        mkdirSync(folder, { recursive: true, mode: 0o700 })
+        try {
+          writeFileSync(path + '.tmp', data, { mode: 0o600 })
+          renameSync(path + '.tmp', path)
+          created.push(path)
+        } finally { rmSync(path + '.tmp', { force: true }) }
+      }
+      return file
+    }
+    return ctx.team.received(name, accepted, cursor, { savePicture, retry })
   } catch (error) {
+    for (const file of created) rmSync(file, { force: true })
     if (signal?.aborted) return 0
     ctx.team.connectionFailed(name, error.message)
     throw Object.assign(new Error(`${name}: ${error.message}`), { again: true })
@@ -99,24 +118,37 @@ async function sortChannel(ctx, channel, signal) {
     const { team } = ctx
     let busy = false
     // An answer to a message we know needs no AI.
+    const pending = new Map(team.incoming(channel.ma, 'tao').map(m => [m.ma, m]))
     for (const message of team.incoming(channel.ma, 'moi').filter(message => message.tra_loi)) {
+      const parent = pending.get(message.tra_loi)
+      if (parent) {
+        const { nhom, tieu_de, luu_y } = parent
+        team.sort(channel.ma, message.ma, 'tao', { nhom, tieu_de, luu_y, from: 'moi' })
+        pending.set(message.ma, parent)
+        busy = true
+        continue
+      }
       const ticket = team.ticketAt(channel.ma, message.tra_loi)
       if (ticket) busy = add(ctx, ticket, [message]) || busy
     }
-    const messages = team.incoming(channel.ma, 'moi').slice(0, 30)
+    const ready = () => team.incoming(channel.ma, 'moi', { waitForIssuesOf: channel.du_an })
+    const messages = ready().slice(0, 30)
     if (!messages.length) return busy
     const open = team.list().filter(ticket => ticket.du_an === channel.du_an && ticket.nguon !== 'owner' && !STATES[ticket.trang_thai].het)
     let groups
+    const key = ctx.home + '/' + channel.ma
     try {
       groups = await askAgent(ctx, channel, messages, open, signal)
-      failed.delete(channel.ma)
+      failed.delete(key)
     } catch (error) {
       if (error.quota || signal?.aborted) throw error
-      failed.set(channel.ma, (failed.get(channel.ma) || 0) + 1)
-      if (failed.get(channel.ma) < TRIES) throw error
-      failed.delete(channel.ma)
+      failed.set(key, (failed.get(key) || 0) + 1)
+      if (failed.get(key) < TRIES) throw error
+      failed.delete(key)
       groups = [{ loai: 'khong-ro', members: messages }] // the Owner reads them instead
     }
+    // The Owner may have queued a matching issue on another channel while the classifier was working.
+    if (!ready().length) return busy
     for (const { loai, members, ticket, title, luu_y } of groups) {
       if (loai === 'bo-sung' && add(ctx, team.get(ticket.id), members, luu_y)) continue
       const group = members.map(message => message.ma)
@@ -132,14 +164,15 @@ async function makeChannel(ctx, channel) {
     const groups = Map.groupBy(ctx.team.incoming(channel.ma, 'tao'), message => message.nhom)
     for (const [first, messages] of groups) {
       const source = `${channel.ma}/${first}`, texts = messages.map(message => message.noi_dung), pictures = messages.flatMap(message => message.anh).length
+      if (ctx.team.stopped('listener') || !assigned(ctx).some(c => c.ma === channel.ma && c.du_an === channel.du_an)) return false
       const { status, code, number } = await github(ctx, { op: 'issue', source, title: messages[0].tieu_de, messages: texts, pictures })
       if (status === 'refused' && code === 'github_422') {
         askOwner(ctx.team, channel.ma, messages, messages[0].luu_y, 'GitHub từ chối tạo ticket 3 lần (422).')
         continue
       }
       if (status !== 'done') throw new Error(`GitHub không nhận ticket: ${code}`)
-      const ticket = ctx.team.create('listener', { du_an: channel.du_an, so: number, tieu_de: messages[0].tieu_de, noi_dung: texts.filter(text => text.trim()).join('\n\n') || '(chỉ có ảnh)', nguon: source, luu_y: messages[0].luu_y })
-      ctx.team.sort(channel.ma, messages.map(message => message.ma), 'xong', { ticket: ticket.id, from: 'tao' })
+      const ticket = ctx.team.create('listener', { du_an: channel.du_an, so: number, tieu_de: messages[0].tieu_de, noi_dung: texts.filter(text => text.trim()).join('\n\n') || '(chỉ có ảnh)',
+        nguon: source, luu_y: messages[0].luu_y }, messages.map(message => message.ma))
       await ticketFolder(ctx, ticket)
     }
     return groups.size > 0
@@ -167,7 +200,7 @@ export async function sendOne(ctx, name, connections) {
   const { team } = ctx, message = team.takeMessage('listener', name)
   if (!message) return false
   const at = message.ticket.nguon.lastIndexOf('/'), kenh = message.ticket.nguon.slice(0, at), channel = team.channels().find(channel => channel.ma === kenh)
-  const connection = connections[kenh.split(':')[0]], text = message.loai === 'hoi' ? message.noi_dung : RESULT
+  const connection = connections[kenh.split(':')[0]], text = message.noi_dung
   if (!channel || channel.du_an !== message.ticket.du_an || channel.chi_doc || !connection || holdsSecret(text)) { team.messageNotSent(name, message.id, true); return true }
   try {
     team.messageSent(name, message.id, `${kenh}/${await connection.send(kenh.slice(kenh.indexOf(':') + 1), text, message.ticket.nguon.slice(at + 1))}`)

@@ -2,6 +2,7 @@
 // Read only: node status.mjs <data file>            the queues and the tickets
 //            node status.mjs <data file> <id>       everything that happened to one ticket
 import { existsSync } from 'node:fs'
+import { pathToFileURL } from 'node:url'
 import { ROLES } from './flow.mjs'
 import { openTeam } from './team.mjs'
 
@@ -10,8 +11,12 @@ if (!file || !existsSync(file)) {
   console.error('Cách dùng: node status.mjs <tệp dữ liệu> [mã ticket]')
   process.exit(1)
 }
-const team = openTeam(file)
+let team
 try {
+  // SQLite may create sidecars even in read-only mode. A closed queue needs none, a live one needs its WAL.
+  const wal = existsSync(file + '-wal')
+  if (wal && !existsSync(file + '-shm')) throw new Error('Hàng chờ thiếu tệp -shm. Hãy đóng các bot rồi xem lại cùng tệp dữ liệu gốc.')
+  team = openTeam(wal ? file : pathToFileURL(file).href + '?immutable=1', { readOnly: true })
   if (id) {
     const ticket = team.get(Number(id))
     console.log(`#${ticket.so} ${ticket.tieu_de} — ${ticket.ten_trang_thai}`)
@@ -24,5 +29,5 @@ try {
   console.error(error.message)
   process.exitCode = 1
 } finally {
-  team.close()
+  team?.close()
 }

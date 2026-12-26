@@ -37,10 +37,11 @@ export function readProject(home, ma) {
   need(Array.isArray(chuan_bi) && chuan_bi.every(command), 'chuan_bi')
   need(Array.isArray(kiem_tra) && kiem_tra.length > 0 && kiem_tra.every(check => said(check?.ten) && command(check.lenh)), 'kiem_tra')
   need(Number.isInteger(phat_hanh?.workflow_id) && ['workflow', 'job', 'buoc_dua_len', 'buoc_kiem'].every(name => said(phat_hanh[name])) && site(phat_hanh.phien_ban), 'phat_hanh')
+  need(phat_hanh.repo === undefined || phat_hanh.repo === repo, 'phat_hanh.repo khác repo của dự án')
   const about = join(folder, ma + '.md')
   need(existsSync(about), `tệp ${ma}.md`)
   return { ma, ten, repo, ma_repo, trang_that, tep: patterns, cai_dat, chuan_bi, kiem_tra, mo_ta: readFileSync(about, 'utf8').trim(), remote: `https://github.com/${repo}.git`,
-    github: { repo, kiem_thu_moi: tep.kiem_thu_moi ?? '(?!)', ...phat_hanh } }
+    github: { ...phat_hanh, repo, kiem_thu_moi: tep.kiem_thu_moi ?? '(?!)' } }
 }
 
 /** All of them for the Admin page. One with a mistake is shown with it and hides no other. */

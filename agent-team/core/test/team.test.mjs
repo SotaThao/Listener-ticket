@@ -1,12 +1,13 @@
 // A real SQLite file and real processes. No network and no Agent.
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { assign, report } from '../../bots/coordinator.mjs'
 import { next, ROLES, STATES } from '../flow.mjs'
 import { openTeam } from '../team.mjs'
 
@@ -213,6 +214,37 @@ test('new criteria end the approval and the permission to merge, the same criter
   }
 })
 
+test('a customer reply after approval revokes automatic merge even with unchanged criteria', t => {
+  const { team, toApproval, does, messages } = given(t), id = toApproval()
+  team.event('owner', id, 'duyet')
+  team.event('owner', id, 'uy-quyen')
+  does('dieu-phoi', 'hoi-owner', { cau_hoi: 'Hỏi thêm?' })
+  team.event('owner', id, 'tra-loi', { den: 'dang-lam-ro' })
+  does('ba', 'hoi-khach', { cau_hoi: 'Khung nào?' })
+  messages('dieu-phoi')
+  team.event('listener', id, 'khach-tra-loi', { noi_dung: 'Chỉ máy tính' })
+  does('ba', 'ro-viec', CLEAR)
+  does('dev', 'hoi-owner', { cau_hoi: 'Dùng đề xuất cũ?' })
+  const ready = team.event('owner', id, 'tra-loi', { den: 'san-sang' })
+  assert.deepEqual([ready.duyet, ready.uy_quyen], [1, 0])
+  const notice = team.takeMessage('dieu-phoi', 'dp')
+  assert.deepEqual([notice.loai, notice.noi_dung], ['khach-bo-sung', 'Chỉ máy tính'])
+})
+
+test('the Owner must send a ticket without criteria to BA first', t => {
+  const { team, add, does } = given(t), { id } = add()
+  does('ba', 'hoi-khach', { cau_hoi: 'Ảnh nào?' })
+  const history = team.history(id)
+  for (const den of ['dang-de-xuat', 'dang-tai-hien']) {
+    assert.throws(() => team.event('owner', id, 'tra-loi', { den, noi_dung: 'Ảnh bìa' }), /tiêu chí/)
+    assert.deepEqual(team.history(id), history)
+  }
+  assert.equal(team.queues().listener.tin_cho_gui, 1)
+  team.event('owner', id, 'tra-loi', { den: 'dang-lam-ro', noi_dung: 'Ảnh bìa' })
+  does('ba', 'ro-viec', CLEAR)
+  assert.equal(does('dev', 'de-xuat', PLAN).trang_thai, 'cho-duyet')
+})
+
 test('a group of messages is decided at once, and an answer is used only once', t => {
   const { team, does, add } = given(t)
   team.setChannel('owner', { ma: 'tg:1', du_an: 'demo' })
@@ -247,6 +279,36 @@ test('one repair for each ticket, shared by the acceptance and CI', t => {
   assert.equal(team.event('giao', id, 'da-tao-pr', { pr: 7 }, claim.key).trang_thai, 'cho-merge')
 })
 
+for (const from of ['qa', 'giao', 'ci']) test('a repair from ' + from + ' waits when the machine has taken other work', t => {
+  const { team, does, toWork, toApproval } = given(t), may = 'máy A'
+  const fix = { checks, thay_doi: 'Giữ tỷ lệ', cac_buoc: ['Mở ảnh'], ban_sua: 'cay-1' }
+  const reject = { cach_thu: ['Xem ảnh'], criteria: [{ id: 'TC-1', ok: false, seen: 'méo' }], ly_do: 'vẫn méo' }
+  team.beat(may)
+  const first = toWork()
+  does('dev', 'tra-ban-sua', fix, { may })
+  if (from !== 'qa') does('qa', 'nghiem-thu-dat', { criteria, ban_sua: 'cay-1', anh: 'cay-1-check.png', sha256: 'b'.repeat(64), bang_chung: 'ảnh' })
+  if (from === 'ci') does('giao', 'da-tao-pr', { pr: 7 })
+  const other = toWork({ ...PLAN, tep: ['src/b.tsx'] }), active = team.claim('dev', 'dev-A', { may })
+  const same = toApproval()
+  team.event('owner', same, 'duyet')
+  const back = from === 'ci' ? team.event('giao', first, 'ci-loi', { ly_do: 'build' }) : does(from, 'khong-dat', reject)
+  assert.deepEqual(team.list('dang-lam').map(t => t.id), [other])
+  assert.equal(team.claim('dev', 'dev-A2', { may }), null)
+  assert.ok(team.holds(active))
+  assert.equal(team.machines()[0].dang_lam, team.get(other).so)
+  assert.equal(back.trang_thai, 'san-sang')
+  const claim = team.claim('dieu-phoi', 'dp')
+  assert.equal(claim.id, first, 'the repair still holds its files')
+  assert.throws(() => team.event('dieu-phoi', first, 'giao-may', { may, model: 'm1' }, claim.key), refused('machine'))
+  const free = from === 'ci' ? may : 'máy B'
+  if (free === may) team.event('dev', other, 'tra-ban-sua', fix, active.key)
+  const assigned = team.event('dieu-phoi', first, 'giao-may', { may: free, model: 'm1' }, claim.key)
+  assert.deepEqual([assigned.vong_sua, assigned.chuyen, assigned.pr], [1, 0, from === 'ci' ? 7 : null])
+  assert.equal(does('dev', 'tra-ban-sua', { ...fix, ban_sua: 'cay-2' }, { may: free }).id, first)
+  if (free === may) team.event('owner', other, 'dung', { ly_do: 'Hủy' })
+  assert.equal(does('qa', 'khong-dat', reject).trang_thai, 'cho-owner')
+})
+
 test('a lost machine: at most two moves, and the old machine is not listened to', t => {
   const { team, does, toWork } = given(t)
   const id = toWork()
@@ -271,6 +333,19 @@ test('a bot that starts again goes on with its ticket, its old process is refuse
   assert.throws(() => team.check('ba', before), refused('stale'))
   assert.equal(team.event('ba', id, 'ro-viec', CLEAR, after.key).trang_thai, 'dang-de-xuat')
   assert.throws(() => team.event('ba', id, 'ro-viec', CLEAR, after.key), refused('stale'))
+})
+
+test('a deferred project yields to a different project without losing a current claim', t => {
+  const { team, add } = given(t), first = add(), second = add({ du_an: 'other' })
+  const take = (...skip) => team.claim('ba', 'worker', { skipProjects: new Set(skip) })
+  const claimed = take('demo')
+  assert.equal(claimed.id, second.id)
+  const resumed = take('other')
+  assert.equal(resumed.id, second.id)
+  assert.equal(team.holds(claimed), false)
+  team.release(resumed)
+  assert.equal(take('demo', 'other'), null)
+  assert.equal(take().id, first.id)
 })
 
 test('the Owner stops a ticket: the work on it is refused, and it can come back', t => {
@@ -403,6 +478,15 @@ test('a refused event leaves nothing behind, and the history cannot be rewritten
   } finally { db.close() }
 })
 
+function legacy(file, version) {
+  const db = new DatabaseSync(file)
+  try {
+    db.exec('ALTER TABLE tin DROP COLUMN hoi; ALTER TABLE tin DROP COLUMN nguon;')
+    if (version === 1) db.exec('ALTER TABLE tin_den DROP COLUMN luu_y;')
+    db.exec('PRAGMA user_version = ' + version)
+  } finally { db.close() }
+}
+
 test('a v1 queue retains pending messages and ticket history when opened with notes support', t => {
   const dir = mkdtempSync(join(tmpdir(), 'team-v1-')), file = join(dir, 'team.sqlite')
   t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }))
@@ -413,8 +497,7 @@ test('a v1 queue retains pending messages and ticket history when opened with no
   const { id } = before.create('owner', { du_an: 'demo', so: 2, tieu_de: 'Ảnh', noi_dung: 'Ảnh nhỏ' })
   const history = before.history(id)
   before.close()
-  const old = new DatabaseSync(file)
-  try { old.exec('ALTER TABLE tin_den DROP COLUMN luu_y; PRAGMA user_version = 1;') } finally { old.close() }
+  legacy(file, 1)
   const migrated = openTeam(file)
   assert.deepEqual(migrated.history(id), history)
   assert.equal(migrated.incoming('tg:1', 'tao')[0].tieu_de, 'Tin cũ')
@@ -451,13 +534,29 @@ test('every state can be reached and can be left', () => {
   assert.deepEqual(Object.keys(STATES).filter(state => !left.has(state)), ['hoan-thanh'])
 })
 
+const status = (...args) => new Promise(done => execFile(process.execPath, ['--no-warnings', join(CORE, 'status.mjs'), ...args], (error, out, err) => done({ code: error?.code ?? 0, out, err })))
+
 test('status shows the queues and one ticket', async t => {
   const { file, add } = given(t)
   const { id } = add()
-  const status = (...args) => new Promise(done => execFile(process.execPath, ['--no-warnings', join(CORE, 'status.mjs'), ...args], (error, out, err) => done({ code: error?.code ?? 0, out, err })))
   assert.match((await status(file)).out, /BA: 1 chờ, 0 đang làm/)
   assert.match((await status(file, String(id))).out, /Listener: tao {2}mới → dang-lam-ro/)
   assert.deepEqual([(await status(file, '99')).code, (await status(join(file, 'x'))).code], [1, 1])
+})
+
+for (const version of [1, 2, 3]) test('status leaves a closed v' + version + ' queue and its directory unchanged', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'status-')), file = join(dir, 'hàng chờ #1.sqlite')
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }))
+  const team = openTeam(file)
+  const { id } = team.create('owner', { du_an: 'demo', so: 1, tieu_de: 'Ảnh', noi_dung: 'Ảnh nhỏ' })
+  team.close()
+  if (version < 3) legacy(file, version)
+  const before = readFileSync(file)
+  assert.match((await status(file)).out, /BA: 1 chờ/)
+  assert.match((await status(file, String(id))).out, /Owner: tao/)
+  assert.equal((await status(join(dir, 'khac.sqlite'))).code, 1)
+  assert.deepEqual(readdirSync(dir), ['hàng chờ #1.sqlite'])
+  assert.ok(before.equals(readFileSync(file)), 'status must not upgrade the queue')
 })
 
 test('a merge that went wrong: the Owner decides, and the next fix gets a PR of its own', t => {
@@ -465,6 +564,38 @@ test('a merge that went wrong: the Owner decides, and the next fix gets a PR of 
   assert.equal(team.event('giao', id, 'merge-loi', { commit: 'abc', ly_do: 'Chưa lên trang thật' }).trang_thai, 'cho-owner')
   const back = team.event('owner', id, 'tra-loi', { den: 'san-sang' })
   assert.deepEqual([back.pr, back.commit_merge, back.uy_quyen], [null, null, 0])
+})
+
+for (const event of ['merge-loi', 'da-merge']) test('assignment after ' + event + ' cannot resume a pre-merge main', async t => {
+  const { team, toMerge, does, file } = given(t), id = toMerge(), home = dirname(file)
+  const ctx = { team, home, models: join(home, 'models.json'), quota: { codex: join(home, 'quota.json') } }
+  team.event('giao', id, event, { commit: 'abc', ly_do: 'Chưa lên trang', boi: 'owner' })
+  if (event === 'da-merge') does('qa', 'kiem-khong-dat', { ly_do: 'Trang chưa mở', chua_ket_luan: true })
+  team.event('owner', id, 'tra-loi', { den: 'san-sang' })
+  team.beat('A')
+  await assign(ctx, team.claim('dieu-phoi', 'dp'))
+  const history = team.history(id)
+  assert.equal(history.at(-1).du_lieu.main, undefined)
+  const duyet = history.findLast(e => e.su_kien === event).id
+  does('dev', 'bat-dau', { main: 'mới', duyet }, { may: 'A' })
+  team.event('dieu-phoi', id, 'mat-may', { ly_do: 'Đứt kết nối' })
+  await assign(ctx, team.claim('dieu-phoi', 'dp'))
+  assert.equal(team.history(id).at(-1).du_lieu.main, 'mới')
+})
+
+test('a new proposal after a failed live check can use a new PR', t => {
+  const { team, toMerge, does } = given(t), id = toMerge()
+  team.event('owner', id, 'uy-quyen')
+  team.event('giao', id, 'da-merge', { commit: 'abc', boi: 'chuong-trinh' })
+  does('qa', 'kiem-khong-dat', { ly_do: 'Chưa đúng', criteria: [{ id: 'TC-1', ok: false, seen: 'méo' }] })
+  team.event('owner', id, 'tra-loi', { den: 'dang-de-xuat', noi_dung: 'Đề xuất lại' })
+  does('dev', 'de-xuat', { ...PLAN, main: 'b'.repeat(40) })
+  const ready = team.event('owner', id, 'duyet')
+  assert.deepEqual([ready.pr, ready.commit_merge, ready.uy_quyen], [null, null, 0])
+  does('dieu-phoi', 'giao-may', { may: 'máy A', model: 'm1' })
+  does('dev', 'tra-ban-sua', { checks, thay_doi: 'Giữ tỷ lệ', cac_buoc: ['Mở ảnh'], ban_sua: 'cay-2' }, { may: 'máy A' })
+  does('qa', 'nghiem-thu-dat', { criteria, ban_sua: 'cay-2', anh: 'cay-2-check.png', sha256: 'b'.repeat(64), bang_chung: 'ảnh' })
+  assert.equal(does('giao', 'da-tao-pr', { pr: 8 }).pr, 8)
 })
 
 const channel = (team, ma, more) => team.setChannel('owner', { ma, du_an: 'demo', ...more })
@@ -477,17 +608,9 @@ test('opening a v2 queue preserves the current question and drops superseded one
   does('ba', 'hoi-khach', { cau_hoi: 'Ảnh nào?' })
   team.event('owner', id, 'tra-loi', { den: 'dang-lam-ro', noi_dung: 'Ảnh thứ nhất' })
   does('ba', 'hoi-khach', { cau_hoi: 'Ảnh nào?' })
+  legacy(file, 2)
   const old = new DatabaseSync(file)
-  try {
-    old.exec(`CREATE TABLE tin_v2 (
-      id INTEGER PRIMARY KEY AUTOINCREMENT, ticket INTEGER REFERENCES ticket, den TEXT NOT NULL, loai TEXT NOT NULL,
-      noi_dung TEXT NOT NULL, trang_thai TEXT NOT NULL DEFAULT 'cho', nguoi_giu TEXT, bien_nhan TEXT
-    ) STRICT;
-    INSERT INTO tin_v2 (id, ticket, den, loai, noi_dung) SELECT id, ticket, den, loai, noi_dung FROM tin;
-    DROP TABLE tin;
-    ALTER TABLE tin_v2 RENAME TO tin;
-    PRAGMA user_version = 2;`)
-  } finally { old.close() }
+  try { old.exec("UPDATE tin SET trang_thai = 'cho'") } finally { old.close() }
   const reopened = openTeam(file)
   try {
     const next = reopened.takeMessage('listener', 'l')
@@ -495,6 +618,28 @@ test('opening a v2 queue preserves the current question and drops superseded one
     reopened.messageSent('l', next.id, 'tg:1/99')
     assert.equal(reopened.takeMessage('listener', 'l'), null)
     assert.equal(reopened.ticketAt('tg:1', '99').id, id)
+  } finally { reopened.close() }
+})
+
+for (const version of [1, 2]) test('v' + version + ' migration cancels only obsolete requests to forward a question', t => {
+  const { team, add, does, file } = given(t)
+  channel(team, 'tg:1', { chi_doc: true })
+  for (const ma of ['1', '2']) {
+    const { id } = add({ nguon: 'tg:1/' + ma })
+    does('ba', 'hoi-khach', { cau_hoi: 'Ảnh ' + ma + '?' })
+    team.messageNotSent('l', team.takeMessage('listener', 'l').id, true)
+    if (ma === '1') team.event('owner', id, 'dung', { ly_do: 'Khách rút yêu cầu' })
+  }
+  legacy(file, version)
+  // The old queue did not cancel a forwarded question when the ticket stopped.
+  const old = new DatabaseSync(file)
+  try { old.exec("UPDATE tin SET trang_thai = 'cho'") } finally { old.close() }
+  const reopened = openTeam(file)
+  try {
+    const current = reopened.takeMessage('dieu-phoi', 'dp')
+    assert.deepEqual([current.noi_dung, current.ticket.nguon], ['Ảnh 2?', 'tg:1/2'])
+    reopened.messageSent('dp', current.id, 'x')
+    assert.equal(reopened.takeMessage('dieu-phoi', 'dp'), null)
   } finally { reopened.close() }
 })
 
@@ -572,6 +717,38 @@ test('an Owner decision cancels a pending request to forward a question on a rea
   assert.equal(team.takeMessage('dieu-phoi', 'dp'), null)
 })
 
+test('a customer reply also cancels a pending request to forward the question', t => {
+  const { team, add, does } = given(t)
+  channel(team, 'tg:1', { chi_doc: true })
+  channel(team, 'tg:2')
+  const { id } = add({ nguon: 'tg:1/1' })
+  team.received('tg', [message('tg:2', '8')], '8')
+  team.sort('tg:2', '8', 'xong', { ticket: id })
+  does('ba', 'hoi-khach', { cau_hoi: 'Máy nào?' })
+  team.messageNotSent('l', team.takeMessage('listener', 'l').id, true)
+  team.messageSent('l', team.takeMessage('listener', 'l').id, 'tg:2/9')
+  team.event('listener', id, 'khach-tra-loi', { noi_dung: 'Máy bảng' })
+  assert.equal(team.takeMessage('dieu-phoi', 'dp'), null)
+})
+
+test('a result forwarded by the Owner names the original message and includes the reply', async t => {
+  const { team, toMerge, does, messages } = given(t), id = toMerge()
+  channel(team, 'tg:2', { chi_doc: true })
+  team.received('tg', [message('tg:2', '82')], '82')
+  team.sort('tg:2', '82', 'xong', { ticket: id })
+  team.event('giao', id, 'da-merge', { commit: 'abc', boi: 'owner' })
+  does('qa', 'kiem-dat', { bang_chung: 'trang thật', criteria })
+  messages('dieu-phoi')
+  team.messageSent('l', team.takeMessage('listener', 'l').id, 'đã tới')
+  const forward = team.takeMessage('listener', 'l')
+  team.messageNotSent('l', forward.id, true)
+  const sent = []
+  await report({ team }, 'dp', async text => { sent.push(text); return 'đã tới' })
+  assert.match(sent[0], /tg:2\/82/)
+  assert.match(forward.noi_dung, /đã được xử lý xong/)
+  assert.ok(sent[0].endsWith(forward.noi_dung))
+})
+
 test('a lost receipt keeps a channel assigned until the Owner settles the message', t => {
   const { team, add, does } = given(t)
   channel(team, 'tg:1')
@@ -600,6 +777,10 @@ test('the Owner supplies a lost receipt only on its original channel and cannot 
   const lost = team.takeMessage('listener', 'l')
   assert.equal(team.takeMessage('listener', 'l'), null)
   assert.throws(() => team.settleMessage('ba', lost.id, true, '91'), refused('role'))
+  for (const value of [undefined, null, 0, 1, 'false', {}]) {
+    assert.throws(() => team.settleMessage('owner', lost.id, value), refused('data'))
+    assert.equal(team.unclear()[0].id, lost.id)
+  }
   for (const ma of [' ', 'tg:2/91', '90']) assert.throws(() => team.settleMessage('owner', lost.id, true, ma), refused('data'))
   team.settleMessage('owner', lost.id, true, '91')
   assert.equal(team.ticketAt('tg:1', '90').id, first.id)

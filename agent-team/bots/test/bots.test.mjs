@@ -5,7 +5,7 @@ import { existsSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSy
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { describe, test } from 'node:test'
-import { left, context, loadFix, sender } from '../context.mjs'
+import { left, context, loadFix, refreshHandoff, sender } from '../context.mjs'
 import { clarify } from '../ba.mjs'
 import { assign } from '../coordinator.mjs'
 import { openTeam } from '../../core/team.mjs'
@@ -447,6 +447,53 @@ test('a new approval starts again on the newest main, the old steps can still be
   assert.ok(s.calls.at(-1).prompt.includes('KHÔNG phải code của các bước này'))
 })
 
+test('a new approval on the same main cannot restore old steps or pictures, even after a restart', async t => {
+  const s = await setup(t), id = s.toFix(), { ctx, team } = s
+  const first = loadFix(ctx, await fix(ctx, s.dev()))
+  assert.equal(first.buoc, 1)
+  team.event('qa', id, 'hoi-owner', { cau_hoi: 'Đổi phạm vi?' }, team.claim('qa', 'qa').key)
+  team.event('owner', id, 'tra-loi', { den: 'dang-de-xuat' })
+  team.event('dev', id, 'de-xuat', { main: s.main, nguyen_nhan: 'Sai chiều cao', cach_sua: 'Đổi chiều cao', tep: ['src/b.tsx'], ke_hoach: PLAN }, team.claim('dev', 'dev').key)
+  team.event('owner', id, 'duyet')
+  s.assign(id)
+  const starts = []
+  ctx.deps.agent = async ({ ticketDir: dir, prompt }) => {
+    const source = path => readFileSync(join(dir, 'repo', path), 'utf8').split('\n')[0]
+    starts.push([source('src/a.tsx'), source('src/b.tsx'), readdirSync(join(dir, 'evidence')), prompt.includes('đã là code của bước gần nhất')])
+    if (starts.length === 1) { s.dev(); return } // a restart before this approval saved a step
+    if (starts.length === 2) {
+      place(dir, { 'repo/src/b.tsx': 'const c = 9;\n', 'journal/buoc-02.md': note('Đã đổi chiều cao'), 'evidence/before.png': png(3) })
+      return
+    }
+    place(dir, { 'evidence/after.png': png(4), 'RESULT.json': json(DONE) })
+  }
+  await assert.rejects(fix(ctx, s.dev()), code('stale'))
+  const result = await fix(ctx, s.dev())
+  assert.deepEqual(starts, [
+    ['const a = 1;', 'const c = 3;', [], false],
+    ['const a = 1;', 'const c = 3;', [], false],
+    ['const a = 1;', 'const c = 9;', ['before.png'], true],
+  ])
+  assert.equal(result.trang_thai, 'dang-kiem')
+  assert.deepEqual(loadFix(ctx, result).files, { 'src/b.tsx': 'const c = 9;\n' })
+})
+
+test('after a failed deployment of a merged PR, DEV works from the new main without the previous fix', async t => {
+  const { git } = await import('../../../listener/gd2-native/test/support.mjs')
+  const s = await setup(t), id = await s.toDeliver(), { ctx, team } = s
+  team.event('giao', id, 'da-tao-pr', { pr: 7 }, team.claim('giao', 'giao').key)
+  place(s.remote, { 'src/a.tsx': 'const a = 20;\nconst b = 2;\n' })
+  git(s.remote, 'commit', '-qam', 'merged')
+  const main = git(s.remote, 'rev-parse', 'HEAD').trim()
+  team.event('giao', id, 'merge-loi', { commit: main, ly_do: 'Chưa lên trang thật' })
+  const merged = team.history(id).at(-1)
+  team.event('owner', id, 'tra-loi', { den: 'san-sang', noi_dung: 'Làm tiếp' })
+  s.assign(id)
+  const result = loadFix(ctx, await fix(ctx, s.dev()))
+  assert.deepEqual([result.main, result.approval, s.calls.at(-1).name], [main, merged.id, 'fix'])
+  assert.equal(team.history(id).findLast(e => e.su_kien === 'bat-dau').du_lieu.main, main)
+})
+
 test('BA must describe the work and DEV must report the actual change before uploading', async t => {
   const work = { status: 'work', summary: 'Thêm ảnh', criteria: CLEAR.tieu_chi, priority: 2, difficulty: 'de' }
   let uploads = 0
@@ -524,6 +571,21 @@ test('the proposal keeps the actual source SHA and a changed approved file stops
   assert.match(team.history(id).at(-1).du_lieu.cau_hoi, /src\/a\.tsx/)
   assert.deepEqual(s.calls.map(c => c.name), ['propose'])
   assert.equal(team.history(id).some(e => e.su_kien === 'bat-dau'), false)
+})
+
+test('an old ticket reference never gives stale handoff documents the latest event ID', async t => {
+  const s = await setup(t), { ctx, team } = s, old = s.add()
+  const other = openTeam(join(ctx.home, 'team.sqlite'))
+  try {
+    other.event('ba', old.id, 'ro-viec', CLEAR, other.claim('ba', 'ba').key)
+    refreshHandoff(ctx, old)
+    refreshHandoff(ctx, other.get(old.id))
+    context({ home: ctx.home, team: other })
+    const dir = join(ctx.cfg.tickets, 'demo/ticket-101/context')
+    assert.equal(readFileSync(join(dir, '.su-kien'), 'utf8'), String(team.history(old.id).at(-1).id))
+    assert.match(readFileSync(join(dir, 'ban-giao/so-ban-giao.md'), 'utf8').split('\n')[2], /Đang đề xuất.*DEV/)
+    assert.match(readFileSync(join(dir, 'request.md'), 'utf8'), /TC-1: Ảnh giữ đúng tỷ lệ/)
+  } finally { other.close() }
 })
 
 test('on restart, a failed proposal export is repaired even while waiting for approval', async t => {

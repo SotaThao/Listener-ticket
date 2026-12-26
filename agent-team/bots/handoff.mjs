@@ -50,7 +50,10 @@ export function handoffDocs(ticket, history, { cho } = {}) {
   }
   const ba = latest('ba', 'ro-loi', 'ro-viec'), toBA = latest('dev', 'tra-ba')
   const repro = latest('qa', 'tai-hien-duoc', 'khong-tai-hien'), toQA = latest('dev', 'tra-qa')
-  const plan = latest('dev', 'de-xuat'), decision = latest('owner', 'tra-lai', 'duyet')
+  // BA may confirm the same criteria after approval. Keep that proposal without reviving an older fix or verdict.
+  const approved = ticket.duyet ? history.findLast(e => e.su_kien === 'duyet') : null
+  const plan = latest('dev', 'de-xuat') ?? (approved && (history.findLast(e => e.su_kien === 'de-xuat' && e.id < approved.id)?.du_lieu ?? ticket.de_xuat))
+  const decision = latest('owner', 'tra-lai', 'duyet') ?? approved?.du_lieu
   const fix = latest('dev', 'tra-ban-sua'), verdict = latest('qa', 'nghiem-thu-dat', 'khong-dat')
   const returned = latest('giao', 'thieu-bang-chung')
   const pr = latest('giao', 'da-tao-pr'), delivery = latest('giao', 'khong-dat', 'ci-loi', 'da-merge', 'merge-loi')

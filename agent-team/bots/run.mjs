@@ -23,23 +23,30 @@ const PAUSE = 5000, LATER = 60000
 const KINDS = { 'telegram-bot': telegramBot }
 
 /** One ticket of this bot. Returns how long to wait before the next: 0 when there may be more to do. */
-export async function turn(ctx, by, name, { may, failures = new Map(), work = WORK } = {}) {
-  const { team } = ctx, claim = team.claim(by, name, { may })
-  if (!claim) return PAUSE
+export async function turn(ctx, by, name, { may, failures = new Map(), work = WORK, skipProjects } = {}) {
+  const { team } = ctx, claim = team.claim(by, name, { may, skipProjects })
+  if (!claim) return skipProjects?.size ? LATER : PAUSE
   const { ticket } = claim, key = `${ticket.id} ${ticket.trang_thai}`
   try {
     await work[ticket.trang_thai](ctx.of(ticket.du_an), claim)
     failures.delete(key)
     return 0
   } catch (error) {
-    if (['stale', 'changed'].includes(error.code)) return 0 // stopped by the Owner, or the customer wrote more: look at it as it is now
+    if (['stale', 'changed', 'stopped'].includes(error.code)) return 0 // stopped by the Owner, or the customer wrote more: look at it as it is now
     console.error(`[${name}] ${ticket.du_an}#${ticket.so} ${ticket.trang_thai}: ${error.message}`)
     if (error.quota) {
       if (team.holds(claim)) team.release(claim)
       team.notice(ticket.id, 'het-quota', 'Việc dừng lại ở bước gần nhất và tự làm tiếp khi có hạn mức mới.') // EC-13
       return LATER
     }
-    if (error.again) return LATER
+    if (error.again) {
+      if (by !== 'giao') return LATER
+      // Keep the failed ticket in its place. Try each other project before sleeping or retrying this one.
+      if (team.holds(claim)) team.release(claim)
+      skipProjects ??= new Set()
+      skipProjects.add(ticket.du_an)
+      return turn(ctx, by, name, { may, failures, work, skipProjects })
+    }
     const count = (failures.get(key) || 0) + 1
     failures.set(key, count)
     if (count < TRIES) return PAUSE

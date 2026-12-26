@@ -30,6 +30,8 @@ class AgentTeam:
         env = {"PATH": os.environ.get("PATH", os.defpath), "LANG": "C.UTF-8", "NODE_NO_WARNINGS": "1"}
         if os.name == "nt":
             env["SystemRoot"] = os.environ["SystemRoot"]
+            # SQLite may need temporary files to sort a large queue.
+            env.update({key: os.environ[key] for key in ("TEMP", "TMP") if key in os.environ})
         try:
             done = subprocess.run([self.node, os.fspath(self.program), os.fspath(self.file)], input=json.dumps(request).encode(),
                                   capture_output=True, timeout=20, env=env)

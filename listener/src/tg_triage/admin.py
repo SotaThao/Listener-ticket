@@ -2629,6 +2629,8 @@ class _Handler(BaseHTTPRequestHandler):
                 password = args.pop("confirm_password", None)
                 if args.keys() != {"action", "id", "seen", "data"} or type(args["action"]) is not str:
                     raise ValueError()
+                if args["action"] == "tin" and (type(args["data"]) is not dict or type(args["data"].get("da_toi")) is not bool):
+                    raise ValueError()
                 correct, retry, problem = self._confirmed(sid, password, args["action"] not in agent_team_admin.ALWAYS_ASK)
                 del password
             except (secret_ipc.RemoteError, ValueError, TypeError):

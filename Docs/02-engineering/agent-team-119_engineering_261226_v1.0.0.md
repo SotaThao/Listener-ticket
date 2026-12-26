@@ -1,7 +1,7 @@
 ---
 type: doc
 title: "Engineering #119 · Hệ thống năm bot"
-version: "1.4.0"
+version: "1.5.0"
 status: draft
 area: platform
 created: 2026-12-26
@@ -11,7 +11,7 @@ owner: AlexChu
 # Engineering #119 · Hệ thống năm bot
 
 - **Ticket:** #119 · **Nhánh tích hợp:** `staging`
-- **Phiên bản** v1.4.0 · **Harness** AlexChu · **Thực hiện** Claude Code và Codex
+- **Phiên bản** v1.5.0 · **Harness** AlexChu · **Thực hiện** Claude Code và Codex
 - Năm phần đã có kiểm thử cục bộ với AI, GitHub và Telegram giả lập. Chưa cài lên máy vận hành.
 
 ## 1. Phạm vi
@@ -68,7 +68,7 @@ Chỉ dùng lại phần đọc GitHub. Phần ghi của GĐ3 không dùng lại
 | `core/flow.mjs`, `core/team.mjs` | Trạng thái, quyền, hạn mức trả lại và lịch sử trong SQLite |
 | `bots/context.mjs`, `bots/handoff.mjs` | Dựng thư mục ticket, tài liệu bàn giao và nội dung gửi từng vai từ hàng chờ |
 | `core/owner.mjs` | Những gì Admin được hỏi và Owner được quyết |
-| `core/status.mjs` | Lệnh chỉ đọc: xem hàng chờ hoặc lịch sử một ticket |
+| `core/status.mjs` | Lệnh chỉ đọc: xem hàng chờ hoặc lịch sử một ticket. Không nâng cấp hàng chờ cũ |
 | `bots/run.mjs` | Chạy một bot. Mỗi bot là một tiến trình riêng |
 | `bots/listener.mjs`, `channels/telegram-bot.mjs`, `ba.mjs` | Nhận tin, tạo ticket, gửi tin; làm rõ yêu cầu |
 | `bots/dev.mjs`, `qa.mjs`, `job.mjs`, `journaled.mjs` | Đề xuất, sửa, tái hiện, nghiệm thu; làm trong bản sao riêng; nhật ký từng bước |
@@ -80,20 +80,20 @@ Chỉ dùng lại phần đọc GitHub. Phần ghi của GĐ3 không dùng lại
 | Trạng thái | Bot nhận việc | Sự kiện → trạng thái kế |
 |---|---|---|
 | `dang-lam-ro` | BA | `hoi-khach` → `cho-khach`; `ro-loi` → `dang-tai-hien`; `ro-viec` → `dang-de-xuat` |
-| `cho-khach` | — | Listener: `khach-tra-loi` → `dang-lam-ro`; Owner trả lời thay: `tra-loi` |
+| `cho-khach` | — | Listener: `khach-tra-loi` → `dang-lam-ro`, thu hồi quyền tự merge; Owner trả lời thay: `tra-loi` |
 | `dang-tai-hien` | QA | `tai-hien-duoc` → `dang-de-xuat`; `khong-tai-hien` → `dang-lam-ro` |
 | `dang-de-xuat` | DEV | `tra-ba` → `dang-lam-ro`, `tra-qa` → `dang-tai-hien`, hết lượt → `cho-owner`, `de-xuat` → `cho-duyet` |
 | `cho-duyet` | — | Owner: `duyet` → `san-sang`; `tra-lai` → `dang-de-xuat` |
 | `san-sang` | Điều phối | `giao-may` → `dang-lam` |
 | `dang-lam` | DEV trên máy được giao | `tra-ban-sua` → `dang-kiem`; Điều phối: `mat-may` → `dang-chuyen` |
 | `dang-chuyen` | Điều phối | `giao-may` → `dang-lam` |
-| `dang-kiem` | QA, phần AI | `nghiem-thu-dat` → `dang-giao`; `khong-dat` → `dang-lam` |
+| `dang-kiem` | QA, phần AI | `nghiem-thu-dat` → `dang-giao`; `khong-dat` → `dang-lam`, hoặc `san-sang` nếu máy đang làm ticket khác |
 | `dang-giao` | QA & Release, phần chương trình | `da-tao-pr` → `cho-merge`; `khong-dat` → `dang-lam` |
 | `cho-merge` | — | Chương trình: `bat-dau-merge` (giữ nguyên trạng thái, cần ủy quyền); `da-merge` → `da-trien-khai`; `ci-loi` → `dang-lam`; `merge-loi` → `cho-owner` |
 | `da-trien-khai` | QA | `kiem-dat` → `hoan-thanh`; `kiem-khong-dat` → `cho-owner` |
 | `cho-owner`, `da-dung` | — | Owner: `tra-loi`, chọn nơi ticket quay về |
 
-`dang-giao` cũng hiện là "Đang kiểm". Nó tách riêng để AI báo đạt vẫn chưa đủ tạo PR. `da-dung` là trạng thái khi Owner dừng ticket. Mọi bot đang giữ ticket đều có `hoi-owner` → `cho-owner`, trừ lúc kiểm bản đã triển khai.
+`dang-giao` cũng hiện là "Đang kiểm". Nó tách riêng để AI báo đạt vẫn chưa đủ tạo PR. `da-dung` là trạng thái khi Owner dừng ticket. Bản sửa bị trả khi máy đang bận thì ticket chờ ở `san-sang` và vẫn giữ các tệp của nó. Mọi bot đang giữ ticket đều có `hoi-owner` → `cho-owner`, trừ lúc kiểm bản đã triển khai.
 
 ### 3.1. Hợp đồng bàn giao
 
@@ -133,7 +133,7 @@ Trong `NGHIEM-THU.json` và kết luận kiểm trang thật, `criteria` có đ�
 
 ### 3.2. Tài liệu từng ticket
 
-`ticketFolder` dựng lại `<home>/tickets/<mã>/ticket-<số>/context/ban-giao/` từ lịch sử, kể cả khi bot khởi động lại. Sau khi bot giao việc, chương trình cập nhật tài liệu cả khi phải chờ Owner hoặc đã kết thúc. Cả thư mục `context/` được dựng ở chỗ tạm rồi mới thay bản cũ. Lỗi xuất tệp được ghi lại, không làm lặp sự kiện đã lưu, và được dựng lại khi bot khởi động hoặc khi mở ticket trên Admin. Trước khi gọi AI, chương trình phải dựng được tài liệu. Thư mục làm việc riêng của DEV và QA nhận bản sao.
+`ticketFolder` dựng lại `<home>/tickets/<mã>/ticket-<số>/context/ban-giao/` từ lịch sử, kể cả khi bot khởi động lại. Sau khi bot giao việc, chương trình cập nhật tài liệu cả khi phải chờ Owner hoặc đã kết thúc. Cả thư mục `context/` được dựng ở chỗ tạm rồi mới thay bản cũ. Lỗi xuất tệp được ghi lại, không làm lặp sự kiện đã lưu, và được dựng lại khi bot khởi động hoặc khi mở ticket trên Admin. Ticket, lịch sử và tin nhắn được đọc trong một giao dịch, nên tài liệu không trộn hai thời điểm. Trước khi gọi AI, chương trình phải dựng được tài liệu. Thư mục làm việc riêng của DEV và QA nhận bản sao.
 
 | Tệp | Khi có dữ liệu |
 |---|---|
@@ -144,7 +144,7 @@ Trong `NGHIEM-THU.json` và kết luận kiểm trang thật, `criteria` có đ�
 | `ban-sua.md` | Tham chiếu bản sửa, thay đổi, các bước và kết quả do DEV báo |
 | `nghiem-thu.md` | Quan sát của QA, kết quả giao và kiểm trang sau triển khai |
 
-Chỉ tạo tệp khi có dữ liệu. Bản sửa mới loại bỏ kết luận cũ khỏi bộ tài liệu hiện hành, sổ vẫn giữ lịch sử. Theo MM-75, trước khi QA kết luận, `handoffDocs` nhận `cho: 'qa'`, đánh dấu bản sửa là lời DEV chưa kiểm. Bản sao của QA chỉ lấy các trường kế hoạch cần thiết và không có nhật ký suy nghĩ của DEV.
+Chỉ tạo tệp khi có dữ liệu. Bản sửa mới loại bỏ kết luận cũ khỏi bộ tài liệu hiện hành, sổ vẫn giữ lịch sử. Đề xuất Owner đã duyệt được giữ lại cho đến khi có đề xuất mới. Theo MM-75, trước khi QA kết luận, `handoffDocs` nhận `cho: 'qa'`, đánh dấu bản sửa là lời DEV chưa kiểm. Bản sao của QA chỉ lấy các trường kế hoạch cần thiết và không có nhật ký suy nghĩ của DEV.
 
 Khi nhận việc bị trả, BA hoặc QA đọc `context/cau-hoi.md`. Tệp này hết hiệu lực khi chuyển bước. `context/luu-y.md` gom lưu ý từ các lượt bàn giao theo thứ tự và bỏ câu trùng. Owner thấy lưu ý trong thông báo duyệt và phần cách sửa trên Admin. Chương trình chỉ thêm vào bản hiển thị, giữ nguyên đề xuất gốc. Listener không đưa lưu ý vào issue hoặc tin trả khách.
 
@@ -160,23 +160,30 @@ Trước khi ghi vào `tin_den` hoặc lịch sử, chương trình gọi `holds
 - **Một vòng sửa**, dùng chung cho nghiệm thu và CI. Hết vòng thì hỏi Owner. Owner cho làm tiếp thì tính lại từ đầu.
 - **Chuyển máy tối đa hai lần.** Mỗi máy một ticket.
 - **Trùng tệp:** ticket có tệp đang được sửa ở ticket khác thì được bỏ qua, ticket kế tiếp chạy trước.
-- **Tự merge** chỉ khi Owner ủy quyền đúng ticket đó. Đề xuất mới hoặc khách bổ sung thông tin thì ủy quyền hết hiệu lực.
-- **Một PR** cho mỗi ticket, kể cả khi sửa lại.
-- **Cùng một tin** chỉ tạo một ticket. Cùng việc từ hai kênh của một dự án thì gom vào một ticket và trả lời ở cả hai kênh. Không chắc thì Owner chọn trên Admin.
-- **Kênh còn ticket mở hoặc tin chờ** thì chưa đổi dự án được.
-- **Owner trả lời thay khách** hoặc dừng ticket thì câu hỏi đang chờ gửi bị hủy.
+- **Tự merge** chỉ khi Owner ủy quyền đúng ticket đó. Đề xuất mới, khách trả lời hoặc bổ sung thông tin thì ủy quyền hết hiệu lực, và Owner được báo.
+- **Một PR** cho mỗi ticket, kể cả khi sửa lại. Khi cập nhật, tiêu đề và ghi chú người duyệt tự viết được giữ nguyên.
+- **Cùng một tin** chỉ tạo một ticket. Cùng việc từ hai kênh của một dự án thì gom vào một ticket và trả lời ở cả hai kênh. Không chắc thì Owner chọn trên Admin. Dự án còn issue đang tạo dở thì tin mới chờ, để cùng một việc không thành hai ticket.
+- **Kênh còn ticket mở hoặc tin chờ** thì chưa đổi dự án được. Tin giữ dự án lúc nhận; nếu kênh đã đổi dự án thì Owner quyết.
+- **Owner trả lời thay khách** hoặc dừng ticket thì câu hỏi và yêu cầu chuyển hộ đang chờ bị hủy.
 - **PR bị thêm tệp rồi merge tay:** chương trình so nội dung đã merge với bản đã nghiệm thu, lệch thì báo Owner.
 - **GitHub từ chối cùng một yêu cầu ba lần liên tiếp (422)** thì chuyển Owner, việc sau chạy tiếp. Lỗi tạm thời vẫn thử lại.
 - **Khách bổ sung khi chưa duyệt:** bot đang giữ phải đọc lại rồi mới chuyển tiếp được.
 - **Tin cho khách:** nếu chương trình tắt lúc đang gửi thì không tự gửi lại mà hỏi Owner. Tin cho Owner thì gửi lại đến khi có biên nhận.
 - **Lịch sử** chỉ ghi thêm, không sửa và không xóa.
 - **AI không giữ khóa GitHub.** Chỉ phần chương trình ghi lên GitHub, sau khi tự chạy lại build và test trên bản sao sạch.
+- **Hỏi lại hàng chờ trước mỗi lần ghi GitHub.** Owner vừa dừng ticket, hoặc lượt đã đổi chủ, thì không ghi nữa.
 - **Ghi GitHub lặp lại được.** Mất phản hồi thì lần sau nhìn GitHub trước, nên không tạo hai PR hay hai issue. Không bao giờ ép đẩy nhánh.
-- **Merge lần lượt.** PR trước lên trang thật rồi mới merge PR sau. `main` đổi thì cập nhật nhánh và chờ CI chạy lại.
-- **`main` đã đổi đúng tệp đang sửa** thì hỏi Owner, không ghi đè.
+- **Merge lần lượt.** PR trước lên trang thật rồi mới merge PR sau. Chưa rõ PR trước đã merge hay chưa thì tính là đang triển khai. `main` đổi thì cập nhật nhánh và chờ CI chạy lại.
+- **`main` đã đổi đúng tệp đang sửa** thì hỏi Owner, không ghi đè. Kiểm khi DEV bắt đầu, khi giao và ngay trước khi merge.
+- **Quyền thực thi của tệp** được so trước khi merge.
+- **Một dự án lỗi GitHub** không giữ việc giao của dự án khác.
+- **Bước đã lưu và ảnh** gắn với từng lần duyệt. Đề xuất mới không dùng lại mã hay ảnh của lần trước. Merge lỗi rồi làm tiếp thì bắt đầu từ `main` mới.
+- **Ảnh bằng chứng** phải là PNG đọc được, không chỉ đúng tên tệp.
+- **Owner duyệt đúng bản đang xem.** Đề xuất đã đổi sau khi mở trang thì phải xem lại.
+- **Địa chỉ web trong issue** bị bỏ phần tham số, kể cả địa chỉ thiếu `https://`.
 - **Quota từ 95%** thì hỏi Owner trước khi giao, một lần cho mỗi lần duyệt.
 - **Mất kết nối 60 giây** thì chuyển máy, trừ khi mọi máy đều mất kết nối. Máy quay lại phải ổn định 10 phút mới được nhận việc.
-- **Listener:** AI chỉ phân loại tin. Phân loại sai ba lần thì Owner đọc trực tiếp.
+- **Listener:** AI chỉ phân loại tin. Phân loại sai ba lần thì Owner đọc trực tiếp, chọn từng tin để tạo ticket, gắn vào ticket có sẵn hoặc bỏ qua. Ảnh tải lỗi được thử ba lần. Ảnh chỉ được lưu khi người gửi nằm trong danh sách được nhận.
 
 ## 5. Chạy
 
@@ -212,7 +219,7 @@ node agent-team/bots/run.mjs <cài đặt.json> dev <tên máy>
 | `tep` | Mẫu đường dẫn: `duoc_sua`, `khong_tu_sua`, `kiem_thu_moi`, `bo_qua`, `tu_sinh` |
 | `cai_dat`, `chuan_bi` | Cách cài thư viện và lệnh chuẩn bị. Bỏ trống nếu không cần |
 | `kiem_tra` | Lệnh phải đạt trước khi tạo PR. `chay_lai`: cho chạy lại một lần |
-| `phat_hanh` | Workflow, job, hai bước triển khai và tệp phiên bản dùng làm bằng chứng đã lên trang thật |
+| `phat_hanh` | Workflow, job, hai bước triển khai và tệp phiên bản dùng làm bằng chứng đã lên trang thật. `repo` khác kho của dự án thì hồ sơ bị từ chối |
 
 Trong `home`, mỗi dự án có `projects/<mã>/` riêng cho bản sao mã nguồn, nhật ký, tiến độ và ảnh. Hai dự án có cùng số ticket không lẫn nhau.
 
@@ -245,13 +252,13 @@ $env:TG_TRIAGE_TEST_HEADLESS = '<Chromium>'
 python -B -m unittest tests.test_agent_team_admin tests.test_admin_static
 ```
 
-### Kiểm thử v1.4.0
+### Kiểm thử v1.5.0
 
 | Bộ kiểm thử trên Windows | Đạt | Trượt | Bỏ qua |
 |---|---:|---:|---:|
-| Node, gồm lõi, bot và nhật ký từng bước | 171 | 0 | 1 |
-| Python, phần giao GitHub giả lập | 34 | 0 | 0 |
-| Admin, gồm Chromium ngoại tuyến | 43 | 0 | 0 |
+| Node, gồm lõi, bot và nhật ký từng bước | 223 | 0 | 1 |
+| Python, phần giao GitHub giả lập | 48 | 0 | 0 |
+| Admin, gồm Chromium ngoại tuyến | 45 | 0 | 0 |
 
 Bài bỏ qua kiểm quyền tệp của chủ sở hữu trên hệ POSIX.
 
@@ -285,6 +292,22 @@ Một agent không tham gia viết đã đọc toàn bộ thay đổi và dựng
 - Trước khi tạo issue, tìm qua mọi trang, cả issue đã đóng. Trang nào không đọc được thì thử lại sau, không tạo issue.
 - Các lỗi còn lại của Listener, GitHub, hợp đồng và tài liệu, theo quy tắc ở mục 3.1, 3.2 và 4.
 
+### Kiểm tra chéo bằng Codex (v1.5.0)
+
+Một phiên Codex độc lập đọc bản v1.4.0 và viết mã dựng lại lỗi. Kết quả là 32 lỗi: 9 lỗi chặn merge, 22 lỗi nên sửa và 1 lỗi nhỏ. Cả 32 đã sửa. Quy tắc mới nằm ở mục 3 và 4. Chín lỗi chặn merge:
+
+| Mã | Lỗi ở v1.4.0 | Nay |
+|---|---|---|
+| C01 | Khách trả lời sau khi duyệt mà quyền tự merge vẫn còn | Thu hồi quyền và báo Owner |
+| C02 | Tự merge đè tệp mà `main` đã đổi sau khi duyệt | Kiểm lại ngay trước merge, có đổi thì hỏi Owner |
+| C03 | Vẫn ghi GitHub sau khi Owner dừng ticket | Hỏi lại hàng chờ trước mỗi lần ghi |
+| C04 | Merge PR sau khi chưa rõ PR trước đã lên trang thật chưa | Tính là đang triển khai, dự án đó chờ |
+| C05 | Tạo issue lỗi một lần thì cùng phản ánh thành hai ticket | Tin mới chờ và nhập vào nhóm đang tạo |
+| C06 | Tin nhận ở dự án cũ lên kho của dự án mới | Tin giữ dự án lúc nhận |
+| C07 | Lệnh xem trạng thái tự nâng cấp hàng chờ | Mở chỉ đọc |
+| C08 | Tham số riêng tư trong địa chỉ web hiện ở issue | Bỏ tham số ở tiêu đề và nội dung |
+| C09 | Owner có thể duyệt đề xuất khác với bản đang hiện | Đọc trong một giao dịch và so phiên bản khi duyệt |
+
 **Giới hạn đã biết:**
 
 - Admin hiện số ảnh và mã tin của tin chưa rõ, chưa hiện ảnh. Owner mở kênh để xem.
@@ -308,3 +331,4 @@ Một agent không tham gia viết đã đọc toàn bộ thay đổi và dựng
 | v1.3.0 | 2026-12-26 | Hợp đồng bàn giao, mã tiêu chí, trả lại BA và QA, lưu ý, tài liệu trên từng ticket, quy tắc chung của nhóm và kiểm thử liên vai |
 | v1.3.1 | 2026-12-26 | Sửa lỗi từ lượt rà chéo độc lập, thêm mục "DEV sẽ kiểm" trên Admin và danh sách lỗi đã biết |
 | v1.4.0 | 2026-12-26 | Sửa các lỗi còn lại từ lượt rà chéo: hợp đồng đủ trường, ảnh nghiệm thu có mã băm, gom việc từ nhiều kênh, SQLite phiên bản 3, xử lý tin chưa rõ trên Admin |
+| v1.5.0 | 2026-12-26 | Sửa 32 lỗi từ lượt kiểm tra chéo bằng Codex; chọn từng tin và bỏ qua tin trò chuyện trên Admin |

@@ -45,13 +45,9 @@ export async function fix(ctx, claim) {
   const { ticket } = claim, { team } = ctx
   await ticketFolder(ctx, ticket) // what the Owner and the customer have said since
   // A merge ends the work on an approval: what comes after it starts from the new main.
-  const history = team.history(ticket.id), approved = history.findLast(event => ['duyet', 'da-merge'].includes(event.su_kien))
+  const history = team.history(ticket.id), approved = history.findLast(event => ['duyet', 'da-merge', 'merge-loi'].includes(event.su_kien))
   const approval = approved.id, { main, ke_hoach: plan, tep: scope } = ticket.de_xuat
   const say = sender(ctx, claim, 'dev')
-  let earlier = null
-  try { earlier = loadFix(ctx, ticket) } catch { /* the first fix */ }
-  if (earlier?.approval !== approval) earlier = null // of a proposal that no longer counts
-  const reason = earlier ? sentBack(ctx, ticket) : ''
   const [model, effort] = ticket.model.split('@')
   const newest = await ctx.sync()
   const begun = history.findLast(event => event.su_kien === 'bat-dau' && event.du_lieu.duyet === approval)
@@ -65,6 +61,10 @@ export async function fix(ctx, claim) {
   const order = { ticket: ticket.so, title: ticket.tieu_de, machine: ticket.may, agent: 'DEV', model: ticket.model }
   // Resume on the original version even if the machine stopped before saving its first step.
   const base = begun?.du_lieu.main || newest
+  let earlier = null
+  try { earlier = loadFix(ctx, ticket) } catch { /* the first fix */ }
+  if (earlier?.approval !== approval || earlier.main !== base) earlier = null
+  const reason = earlier ? sentBack(ctx, ticket) : ''
   let lease
   try {
     lease = await open(ctx.journal, { ...order, base, startOver: !begun })
@@ -72,14 +72,16 @@ export async function fix(ctx, claim) {
     if (error.code !== 'base') throw error
     lease = await open(ctx.journal, { ...order, base, startOver: true })
   }
-  if (!begun) say('bat-dau', { duyet: approval, main: lease.base })
+  // The journal numbers steps across approvals, even when both proposals use exactly the same commit.
+  const start = begun ? begun.du_lieu.buoc ?? 0 : lease.buoc_moi_nhat
+  if (!begun) say('bat-dau', { duyet: approval, main: lease.base, buoc: start })
   let why = '', steps = lease.buoc_moi_nhat
   for (const failures = new Map(); ;) {
     const job = { id: newId(ticket, earlier ? 'repair' : 'fix'), number: ticket.so, kind: earlier ? 'repair' : 'fix', main: lease.base, title: ticket.tieu_de, scope,
       plan: { ...plan, tieu_chi: ticket.tieu_chi }, model, effort, ...(earlier ? { files: earlier.files, ci: { ly_do: reason } } : {}) }
     const before = steps, began = Date.now()
     // A repair begins with the code that was sent back, unless this repair has saved steps of its own.
-    const agent = journaled(ctx, lease, { why, goOn: saved => saved.buoc > (earlier?.buoc ?? 0), onSaved: number => { steps = number } })
+    const agent = journaled(ctx, lease, { approval, why, goOn: saved => saved.buoc > Math.max(start, earlier?.buoc ?? 0), onSaved: number => { steps = number } })
     const out = await whileHeld(ctx, claim, signal => runJob(ctx, job, { bot: 'dev', signal, agent: options => agent({ ...options, agent: ctx.deps.agent }) }))
     spend(ctx, ticket, 'dev', model, out.usage, began, out.state)
     if (!team.holds(claim)) throw new Refused('stale', 'Ticket đã bị dừng hoặc giao cho lượt khác.')

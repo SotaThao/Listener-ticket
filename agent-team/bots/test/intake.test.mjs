@@ -1,13 +1,15 @@
 // Listener with its Telegram connection, BA, Điều phối and the run loop. Fake Telegram, fake AI, real queue.
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { openTeam } from '../../core/team.mjs'
 import { telegramBot } from '../channels/telegram-bot.mjs'
 import { clarify } from '../ba.mjs'
-import { guide, ticketFolder } from '../context.mjs'
+import { context, guide, ticketFolder } from '../context.mjs'
 import { assign, lookAtMachines, report } from '../coordinator.mjs'
 import { makeTickets, receive, sendOne, sortAndMake, sortMessages } from '../listener.mjs'
 import { quotaOf } from '../quota.mjs'
@@ -162,6 +164,156 @@ test('two channels in one round see the same project, share one ticket and get a
   assert.equal(team.ticketAt('tg:2', '21'), null)
 })
 
+test('a pending issue delays AI only in its project, even across a restart', async t => {
+  let fail = true
+  const s = await listening(t, options => {
+    const { tin_moi, ticket_dang_mo } = JSON.parse(readFileSync(join(options.ticketDir, 'TIN.json')))
+    const tin = tin_moi.map(m => m.ma)
+    sorted(ticket_dang_mo.length ? { tin, loai: 'bo-sung', ticket: ticket_dang_mo[0].ticket } : { tin, loai: 'moi', tieu_de: 'Ảnh méo' })(options)
+  }, { github: request => fail && request.source === 'tg:1/10' && { status: 'error', code: 'github_503' } })
+  const { ctx, team } = s
+  addProject(ctx.home, 'khac')
+  team.setChannel('owner', { ma: 'tg:2', du_an: 'demo' })
+  team.setChannel('owner', { ma: 'tg:3', du_an: 'khac' })
+  s.says('10', 'Ảnh bị méo')
+  s.says('20', 'Ảnh bị méo', { kenh: 'tg:2' })
+  s.says('30', 'Ảnh bị méo', { kenh: 'tg:3' })
+  await receive(ctx, 'tg', s.connection)
+  await assert.rejects(sortAndMake(ctx), /503/)
+  assert.deepEqual([...s.issues.keys()], ['tg:3/30'])
+  assert.deepEqual(team.incoming('tg:2', 'moi').map(m => m.ma), ['20'])
+  const reopened = openTeam(join(ctx.home, 'team.sqlite'))
+  try {
+    const again = context({ home: ctx.home, team: reopened, models: ctx.models, deps: ctx.deps })
+    s.says('11', 'Trang đầu', { tra_loi: '10' })
+    s.says('12', 'Đây', { tra_loi: '11', pictures: [png()] })
+    s.says('13', 'Cùng lỗi')
+    await receive(again, 'tg', s.connection)
+    await assert.rejects(sortAndMake(again), /503/)
+    assert.deepEqual(reopened.incoming('tg:1', 'tao').map(m => [m.ma, m.nhom]), [['10', '10'], ['11', '10'], ['12', '10']])
+    assert.equal(s.calls.length, 2)
+    fail = false
+    await sortAndMake(again)
+    await sortAndMake(again)
+    assert.deepEqual([...s.issues.keys()], ['tg:3/30', 'tg:1/10'])
+    assert.deepEqual(s.issues.get('tg:1/10').messages, ['Ảnh bị méo', 'Trang đầu', 'Đây'])
+    assert.equal(s.issues.get('tg:1/10').pictures, 1)
+    const ticket = reopened.ticketAt('tg:1', '10')
+    assert.equal(reopened.messagesOf(ticket.id).length, 5)
+    assert.equal(reopened.ticketAt('tg:2', '20').id, ticket.id)
+  } finally { reopened.close() }
+})
+
+test('a group the Owner sends for creation during AI sorting also blocks a duplicate', async t => {
+  const s = await listening(t, options => {
+    const { ticket_dang_mo: open } = JSON.parse(readFileSync(join(options.ticketDir, 'TIN.json')))
+    if (!open.length) s.team.resolveGroup('owner', { kenh: 'tg:2', nhom: '2', tieu_de: 'Ảnh' })
+    sorted(open.length ? { tin: ['1'], loai: 'bo-sung', ticket: open[0].ticket } : { tin: ['1'], loai: 'moi', tieu_de: 'Ảnh' })(options)
+  })
+  s.team.setChannel('owner', { ma: 'tg:2', du_an: 'demo' })
+  s.says('1', 'Ảnh méo'); s.says('2', 'Ảnh méo', { kenh: 'tg:2' })
+  await receive(s.ctx, 'tg', s.connection)
+  s.team.sort('tg:2', '2', 'hoi-owner', { nhom: '2' })
+  await sortAndMake(s.ctx)
+  await sortAndMake(s.ctx)
+  assert.deepEqual([...s.issues.keys()], ['tg:2/2'])
+  assert.equal(s.team.messagesOf(s.team.list()[0].id).length, 2)
+})
+
+test('a channel switched off with a pending issue does not hold up the others of its project', async t => {
+  const s = await listening(t, options => {
+    const { tin_moi } = JSON.parse(readFileSync(join(options.ticketDir, 'TIN.json')))
+    sorted({ tin: tin_moi.map(m => m.ma), loai: 'moi', tieu_de: 'Ảnh méo' })(options)
+  }, { github: request => request.source === 'tg:1/10' && { status: 'error', code: 'github_503' } })
+  const { ctx, team } = s
+  s.says('10', 'Ảnh bị méo')
+  await receive(ctx, 'tg', s.connection)
+  await assert.rejects(sortAndMake(ctx), /503/)
+  team.setChannel('owner', { ma: 'tg:2', du_an: 'demo' })
+  team.setChannel('owner', { ma: 'tg:1', du_an: 'demo', bat: false })
+  s.says('20', 'Không vào được trang', { kenh: 'tg:2' })
+  await receive(ctx, 'tg', s.connection)
+  await sortAndMake(ctx)
+  assert.deepEqual([...s.issues.keys()], ['tg:2/20'])
+  assert.equal(team.incoming('tg:1', 'tao').length, 1)
+})
+
+test('a reply to a pending issue joins that group without asking AI again', async t => {
+  const s = await listening(t, sorted({ tin: ['1', '2'], loai: 'moi', tieu_de: 'Ảnh', luu_y: ['Xem cả ảnh'] }))
+  s.says('1', 'Ảnh bị méo'); s.says('2', 'Ở trang đầu')
+  await receive(s.ctx, 'tg', s.connection)
+  await sortMessages(s.ctx)
+  s.says('3', 'Trên điện thoại', { tra_loi: '2' })
+  await receive(s.ctx, 'tg', s.connection)
+  await sortAndMake(s.ctx)
+  assert.equal(s.calls.length, 1)
+  assert.deepEqual([...s.issues.keys()], ['tg:1/1'])
+  assert.deepEqual(s.team.messagesOf(s.team.list()[0].id).map(m => m.ma), ['1', '2', '3'])
+  assert.deepEqual(s.team.history(s.team.list()[0].id)[0].du_lieu.luu_y, ['Xem cả ảnh'])
+})
+
+test('a project change during receive keeps the message for the Owner and advances the cursor once', async t => {
+  const s = await listening(t, sorted({ tin: ['1'], loai: 'moi', tieu_de: 'Ảnh' }))
+  const { ctx, team } = s
+  addProject(ctx.home, 'khac')
+  const message = { kenh: 'tg:1', ma: '1', nguoi: '7', noi_dung: 'Ảnh dự án cũ', pictures: [png()] }
+  const connection = { receive: async () => {
+    team.setChannel('owner', { ma: 'tg:1', du_an: 'khac' })
+    return { messages: [message], cursor: '2' }
+  } }
+  assert.equal(await receive(ctx, 'tg', connection), 1)
+  assert.equal(await receive(ctx, 'tg', connection), 0)
+  await sortAndMake(ctx)
+  assert.deepEqual([team.cursor('tg'), s.issues.size, s.calls.length], ['2', 0, 0])
+  const [waiting] = team.incoming('tg:1', 'hoi-owner')
+  assert.deepEqual([waiting.noi_dung, waiting.anh.length], [message.noi_dung, 1])
+  assert.deepEqual(team.pendingGroups().map(g => g.tin), [['1']])
+  const notices = s.told()
+  assert.equal(notices.length, 1)
+  assert.match(notices[0][1], /demo.*khac/)
+})
+
+test('a channel reassigned while another is being sorted never sends the new text to the old repository', async t => {
+  const s = await listening(t, options => {
+    const { tin_moi: [{ ma }] } = JSON.parse(readFileSync(join(options.ticketDir, 'TIN.json')))
+    if (ma === '1') {
+      s.team.setChannel('owner', { ma: 'tg:2', du_an: 'khac' })
+      s.team.received('tg', [{ kenh: 'tg:2', ma: '2', nguoi: '7', noi_dung: 'Dự án mới' }], '3')
+    }
+    sorted(ma === '1' ? { tin: [ma], loai: 'bo-qua' } : { tin: [ma], loai: 'moi', tieu_de: 'Mới' })(options)
+  })
+  addProject(s.ctx.home, 'khac')
+  s.team.setChannel('owner', { ma: 'tg:2', du_an: 'demo' })
+  s.says('1', 'Cảm ơn')
+  await receive(s.ctx, 'tg', s.connection)
+  await sortAndMake(s.ctx)
+  await sortAndMake(s.ctx)
+  assert.deepEqual([...s.issues.values()].map(r => [r.project.repo, r.messages]), [['To-Chuc/khac', ['Dự án mới']]])
+  assert.deepEqual(s.team.list().map(t => t.du_an), ['khac'])
+})
+
+test('an Owner pause during sorting or a channel switched off between issues stops the next write', async t => {
+  const channel = bat => s.team.setChannel('owner', { ma: 'tg:1', du_an: 'demo', bat })
+  const s = await listening(t, options => {
+    s.team.setStopped('owner', 'tat-ca', true)
+    sorted(...['1', '2'].map(ma => ({ tin: [ma], loai: 'moi', tieu_de: 'Lỗi ' + ma })))(options)
+  }, { github: () => { channel(false) } })
+  s.says('1', 'Lỗi 1'); s.says('2', 'Lỗi 2')
+  await receive(s.ctx, 'tg', s.connection)
+  await sortAndMake(s.ctx)
+  assert.equal(s.issues.size, 0)
+  s.team.setStopped('owner', 'tat-ca', false)
+  s.team.setStopped('owner', 'listener', true)
+  await makeTickets(s.ctx)
+  assert.equal(s.issues.size, 0)
+  s.team.setStopped('owner', 'listener', false)
+  await makeTickets(s.ctx)
+  assert.deepEqual([...s.issues.keys()], ['tg:1/1'])
+  channel(true)
+  await makeTickets(s.ctx)
+  assert.deepEqual([...s.issues.keys()], ['tg:1/1', 'tg:1/2'])
+})
+
 test('an uncertain match stays with the Owner and a question never crosses projects after reassignment', async t => {
   const candidates = {}
   const s = await listening(t, options => {
@@ -237,6 +389,44 @@ test('unclear groups with only pictures keep their IDs and counts until the Owne
   assert.equal(team.channels()[0].tin_cho, 0)
 })
 
+test('the Owner can split a failed classification into separate issues, an addition and discarded chatter', async t => {
+  const s = await listening(t, () => { throw new Error('Dịch vụ gián đoạn') })
+  const { team, ctx } = s, kenh = 'tg:1'
+  for (const ma of ['1', '2', '3', '4', '5']) s.says(ma, 'Tin ' + ma)
+  await receive(ctx, 'tg', s.connection)
+  await assert.rejects(sortMessages(ctx)); await assert.rejects(sortMessages(ctx)); await sortMessages(ctx)
+  const choose = data => team.resolveGroup('owner', { kenh, nhom: team.pendingGroups()[0].nhom, ...data })
+  choose({ tin: ['3', '1'], tieu_de: 'Ảnh' })
+  assert.deepEqual(team.pendingGroups().map(g => g.tin), [['2', '4', '5']])
+  choose({ tin: ['2'], tieu_de: 'Nút' })
+  choose({ tin: ['4'], bo_qua: true })
+  await makeTickets(ctx)
+  assert.deepEqual(team.list().map(t => [t.nguon, t.noi_dung]), [['tg:1/1', 'Tin 1\n\nTin 3'], ['tg:1/2', 'Tin 2']])
+  const { id } = team.ticketAt(kenh, '1')
+  choose({ ticket: id, tin: ['5'] })
+  assert.deepEqual(team.messagesOf(id).map(m => m.ma), ['1', '3', '5'])
+  assert.deepEqual(team.incoming(kenh, 'bo-qua').map(m => m.ma), ['4'])
+  assert.deepEqual(team.pendingGroups(), [])
+})
+
+test('a bad Owner selection cannot consume any message or reach into another group', async t => {
+  const s = await listening(t, sorted({ tin: ['1', '2'], loai: 'khong-ro' }, { tin: ['3'], loai: 'khong-ro' }))
+  for (const ma of ['1', '2', '3']) s.says(ma, 'Tin ' + ma)
+  await s.round()
+  const { team } = s, original = team.pendingGroups()
+  const choose = data => team.resolveGroup('owner', { kenh: 'tg:1', nhom: '1', ...data })
+  for (const data of [{}, { bo_qua: false }, { bo_qua: 'true' }, { bo_qua: true, tieu_de: 'Ảnh' }, { ticket: 1, bo_qua: true },
+    ...[[], ['1', '1'], ['1', '3'], ['1', '9'], [1], '1', null].map(tin => ({ tin, tieu_de: 'Ảnh' }))]) {
+    assert.throws(() => choose(data), error => ['data', 'state'].includes(error.code))
+    assert.deepEqual(team.pendingGroups(), original)
+  }
+  choose({ tin: ['2'], bo_qua: true })
+  assert.throws(() => choose({ tin: ['1', '2'], tieu_de: 'Ảnh' }), { code: 'state' })
+  assert.deepEqual(team.pendingGroups().map(g => g.tin), [['1'], ['3']])
+  choose({ bo_qua: true })
+  assert.deepEqual(team.pendingGroups().map(g => g.tin), [['3']])
+})
+
 test('a temporary refusal on one channel lets another send before retrying and preserves order within the channel', async t => {
   const { ctx, team } = await listening(t, () => {})
   team.setChannel('owner', { ma: 'tg:2', du_an: 'demo' })
@@ -286,13 +476,36 @@ test('it stops anywhere and goes on without a second ticket', async t => {
   assert.deepEqual([s.team.list().length, s.issues.size], [1, 1])
 })
 
-test('a channel that cannot be sorted does not keep back a ticket that was decided', async t => {
+test('BA never sees a ticket without its original messages and pictures, even if attaching them fails', async t => {
+  const s = await listening(t, sorted({ tin: ['1', '2'], loai: 'moi', tieu_de: 'Ảnh' }))
+  s.says('1', 'Ảnh méo'); s.says('2', '', { pictures: [png(2)] })
+  const { team, ctx } = s
+  await receive(ctx, 'tg', s.connection)
+  await sortMessages(ctx)
+  const db = new DatabaseSync(join(ctx.home, 'team.sqlite'))
+  try {
+    db.exec("CREATE TRIGGER stop_attach BEFORE UPDATE OF ticket ON tin_den WHEN NEW.ma = '2' AND NEW.ticket IS NOT NULL BEGIN SELECT RAISE(ABORT, 'stop_attach'); END")
+    await assert.rejects(makeTickets(ctx), /stop_attach/)
+    assert.equal(team.claim('ba', 'ba'), null)
+    assert.deepEqual(team.incoming('tg:1', 'tao').map(m => m.ma), ['1', '2'])
+    db.exec('DROP TRIGGER stop_attach')
+  } finally { db.close() }
+  await makeTickets(ctx)
+  const claim = team.claim('ba', 'ba')
+  assert.deepEqual(team.messagesOf(claim.id).map(m => [m.ma, m.anh.length]), [['1', 0], ['2', 1]])
+  assert.deepEqual(team.history(claim.id).map(e => e.su_kien), ['tao'])
+  assert.equal(s.issues.size, 1)
+})
+
+test('a pending decision is made before asking AI to sort the next message on that channel', async t => {
   const s = await listening(t, () => { throw new Error('AI hỏng') })
   s.says('1', 'Ảnh méo'); s.says('2', 'Tin mới')
   await receive(s.ctx, 'tg', s.connection)
   s.team.sort('tg:1', '1', 'tao', { nhom: '1', tieu_de: 'A' })
-  await assert.rejects(sortAndMake(s.ctx), /AI hỏng/)
+  await sortAndMake(s.ctx)
   assert.equal(s.team.list().length, 1)
+  assert.equal(s.calls.length, 0)
+  await assert.rejects(sortAndMake(s.ctx), /AI hỏng/)
 })
 
 test('Listener rejects the whole grouping before saving any note with a key, then retries cleanly', async t => {
@@ -402,13 +615,131 @@ test('sending: the result, a read-only channel, a refusal, and an answer that go
   s.team.setChannel('owner', { ma: 'tg:1', du_an: 'demo', chi_doc: true })
   back(); ask('bốn')
   await send(async () => assert.fail('read only'))
-  assert.deepEqual(s.told().map(([kind, text]) => [kind, text.slice(0, 20)]), [['khong-ro-da-gui', `Tin 2: hai`], ['chuyen-khach', 'ba'], ['chuyen-khach', 'khóa ghp_a1B2a1B2a1B2'.slice(0, 20)], ['chuyen-khach', 'bốn']])
+  assert.deepEqual(s.told(), [['khong-ro-da-gui', 'Tin 2: hai'], ['chuyen-khach', 'bốn']])
 })
 
 test('a connection that fails is told once, and nothing is taken from it', async t => {
   const s = await listening(t, () => {})
   for (let i = 0; i < 2; i++) await assert.rejects(receive(s.ctx, 'tg', { receive: async () => { throw new Error('401') } }), error => error.again)
   assert.deepEqual(s.told(), [['kenh-loi', 'tg: 401']])
+})
+
+test('only accepted messages leave pictures, including duplicate deliveries and a changed sender list', async t => {
+  const s = await listening(t, () => {}), { ctx, team } = s
+  const folder = join(ctx.home, 'anh'), files = () => existsSync(folder) ? readdirSync(folder) : []
+  const allow = nguoi_gui => team.setChannel('owner', { ma: 'tg:1', du_an: 'demo', nguoi_gui })
+  allow(['7'])
+  s.says('1', '', { nguoi: '8', pictures: [png(1)] })
+  s.says('2', '', { pictures: [png(2)] })
+  s.says('2', '', { pictures: [png(3)] })
+  assert.equal(await receive(ctx, 'tg', s.connection), 1)
+  const [message] = team.incoming('tg:1', 'moi')
+  assert.deepEqual(files(), message.anh)
+  assert.deepEqual(readFileSync(join(folder, message.anh[0])), png(2))
+  const during = { receive: async () => {
+    allow(['8'])
+    return { messages: ['7', '8'].map(nguoi => ({ kenh: 'tg:1', ma: nguoi, nguoi, noi_dung: '', pictures: [png(+nguoi)] })), cursor: '9' }
+  } }
+  assert.equal(await receive(ctx, 'tg', during), 0)
+  assert.deepEqual(files(), message.anh)
+  assert.equal(team.cursor('tg'), '9')
+})
+
+test('a failed receive removes only its new pictures and preserves a shared one', async t => {
+  const s = await listening(t, () => {}), { team, ctx } = s
+  s.says('1', '', { pictures: [png(1)] })
+  await receive(ctx, 'tg', s.connection)
+  const kept = team.incoming('tg:1', 'moi')[0].anh
+  s.says('2', '', { pictures: [png(1), png(2)] })
+  const db = new DatabaseSync(join(ctx.home, 'team.sqlite'))
+  try {
+    db.exec("CREATE TRIGGER stop_receive BEFORE UPDATE OF con_tro ON ket_noi BEGIN SELECT RAISE(ABORT, 'stop_receive'); END")
+    await assert.rejects(receive(ctx, 'tg', s.connection), /stop_receive/)
+    assert.deepEqual(readdirSync(join(ctx.home, 'anh')), kept)
+    assert.equal(team.cursor('tg'), '1')
+    assert.equal(team.incoming('tg:1', 'moi').length, 1)
+  } finally { db.close() }
+})
+
+const telegramUpdate = (id, data, from = 7) => ({ update_id: id, message: { message_id: id * 10, chat: { id: 1 }, from: { id: from }, ...data } })
+const telegramAnswer = result => ({ status: 200, json: async () => ({ ok: true, result }) })
+
+test('Telegram retries a temporary photo failure from that update and skips forbidden senders before download', async t => {
+  const s = await listening(t, () => {}), { team, ctx } = s
+  team.setChannel('owner', { ma: 'tg:1', du_an: 'demo', nguoi_gui: ['7'] })
+  const offsets = [], files = [], updates = [telegramUpdate(1, { text: 'Lỗi' }), telegramUpdate(2, { photo: [{ file_id: 'other' }] }, 8),
+    telegramUpdate(3, { photo: [{ file_id: 'wanted' }] }), telegramUpdate(4, { text: 'Thêm tin' })]
+  const bot = telegramBot('tg', { token: '' }, { fetch: async (url, { body }) => {
+    if (url.endsWith('/getUpdates')) {
+      const { offset = 0 } = JSON.parse(body)
+      offsets.push(offset)
+      return telegramAnswer(updates.filter(u => u.update_id >= offset))
+    }
+    if (url.endsWith('/getFile')) {
+      files.push(JSON.parse(body).file_id)
+      if (files.length === 1) return { status: 503, json: async () => ({ ok: false }) }
+      return telegramAnswer({ file_path: 'photos/a.jpg' })
+    }
+    return { ok: true, arrayBuffer: async () => new Uint8Array([0xff, 1]).buffer }
+  } })
+  assert.equal(await receive(ctx, 'tg', bot), 1)
+  assert.deepEqual([files, team.cursor('tg')], [['wanted'], '3'])
+  const reopened = openTeam(join(ctx.home, 'team.sqlite'))
+  try {
+    assert.equal(await receive({ ...ctx, team: reopened }, 'tg', bot), 2)
+    assert.deepEqual([offsets, files, reopened.cursor('tg')], [[0, 3], ['wanted', 'wanted'], '5'])
+    assert.deepEqual(reopened.incoming('tg:1', 'moi').map(m => [m.ma, m.anh.length, m.noi_dung]), [['10', 0, 'Lỗi'], ['30', 1, ''], ['40', 0, 'Thêm tin']])
+  } finally { reopened.close() }
+})
+
+test('Telegram keeps the original projects for a batch retried after reassignment and restart', async t => {
+  const { ctx, team } = await listening(t, () => {})
+  const updates = [telegramUpdate(1, { photo: [{ file_id: 'photo' }] }), telegramUpdate(2, { text: 'Tin của dự án cũ' })]
+  let first = true
+  const bot = () => telegramBot('tg', { token: '' }, { fetch: async url => {
+    if (url.endsWith('/getUpdates')) return telegramAnswer(updates)
+    if (first) { first = false; return { status: 503, json: async () => ({ ok: false }) } }
+    if (url.endsWith('/getFile')) return telegramAnswer({ file_path: 'photos/a.jpg' })
+    return { ok: true, arrayBuffer: async () => new Uint8Array([0xff, 1]).buffer }
+  } })
+  await receive(ctx, 'tg', bot())
+  assert.equal(team.cursor('tg'), '1')
+  team.setChannel('owner', { ma: 'tg:1', du_an: 'khac' })
+  updates.push(telegramUpdate(3, { text: 'Tin của dự án mới' }))
+  const reopened = openTeam(join(ctx.home, 'team.sqlite'))
+  try {
+    await receive({ ...ctx, team: reopened }, 'tg', bot())
+    assert.deepEqual(reopened.incoming('tg:1', 'hoi-owner').map(m => [m.ma, m.anh.length]), [['10', 1], ['20', 0]])
+    assert.deepEqual(reopened.incoming('tg:1', 'moi').map(m => m.ma), ['30'])
+    assert.equal(reopened.cursor('tg'), '4')
+  } finally { reopened.close() }
+})
+
+test('Telegram marks a permanent or repeatedly unavailable photo as missing and continues', async t => {
+  const { ctx, team } = await listening(t, () => {})
+  const updates = [telegramUpdate(3, { caption: 'Ảnh nhỏ', photo: [{ file_id: 'gone' }] }),
+    telegramUpdate(4, { document: { mime_type: 'image/png', file_id: 'later' } }), telegramUpdate(5, { text: 'Tin sau' })]
+  const files = []
+  const bot = () => telegramBot('tg', { token: 'hidden' }, { fetch: async (url, { body }) => {
+    if (url.endsWith('/getUpdates')) return telegramAnswer(updates.filter(u => u.update_id >= (JSON.parse(body).offset ?? 0)))
+    if (url.endsWith('/getFile')) {
+      const { file_id } = JSON.parse(body)
+      files.push(file_id)
+      if (file_id === 'gone') return { status: 400, json: async () => ({ ok: false }) }
+      return telegramAnswer({ file_path: 'photos/b.png' })
+    }
+    throw new Error('mạng lỗi: ' + url)
+  } })
+  for (const cursor of ['4', '4', '6']) {
+    await receive(ctx, 'tg', bot()) // a restarted connector must not reset the retry budget
+    assert.equal(team.cursor('tg'), cursor)
+  }
+  const messages = team.incoming('tg:1', 'moi')
+  assert.deepEqual(files, ['gone', 'later', 'later', 'later'])
+  assert.deepEqual(messages.map(m => m.ma), ['30', '40', '50'])
+  assert.match(messages[0].noi_dung, /Ảnh nhỏ[\s\S]*thiếu ảnh/i)
+  assert.match(messages[1].noi_dung, /thiếu ảnh/i)
+  assert.doesNotMatch(json(messages), /hidden/)
 })
 
 test('Telegram: messages, pictures, replies, and never the token in an error', async () => {

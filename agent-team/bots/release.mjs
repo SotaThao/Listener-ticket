@@ -1,5 +1,6 @@
 // The program half of QA & Release: no AI, and the only bot that writes code to GitHub. It checks the accepted fix once
 // more, keeps one pull request for each ticket, watches it, and merges only what the Owner allowed for that ticket.
+import { join } from 'node:path'
 import { Refused } from '../step-journal/note.mjs'
 import { notesOf } from '../core/contracts.mjs'
 import { loadFix, sender, whileHeld } from './context.mjs'
@@ -9,9 +10,33 @@ import { holdsSecret } from './tg-triage.mjs'
 // Delivery, PR watching and issue creation run in separate loops. Count only consecutive rejections of the same request.
 const rejected = new Map()
 
+const stale = () => new Refused('stale', 'Hàng chờ vừa thay đổi. Dừng ghi lên GitHub.')
+
+/** Recheck here and let the client check the same turn again before each write, without passing the claim key. */
+function guardFor({ home, team, project }, request, ticket) {
+  const issue = request.op === 'issue', guard = { file: join(home, 'team.sqlite'), project: project.ma }
+  if (team.stopped(issue ? 'listener' : 'giao')) throw new Refused('stopped', 'Owner đã tạm dừng. Không ghi lên GitHub.')
+  if (issue) {
+    const channel = request.source.slice(0, request.source.lastIndexOf('/'))
+    if (!team.channels().some(c => c.ma === channel && c.bat && c.du_an === project.ma)) throw stale()
+    return guard
+  }
+  // A caller delivering by number can only refer to a claimed ticket of this project.
+  if (!ticket && request.op === 'deliver') ticket = team.list('dang-giao').find(t => t.du_an === project.ma && t.so === request.number && t.nguoi_giu)
+  if (!ticket) throw stale()
+  const current = team.get(ticket.id)
+  if (current.du_an !== project.ma || current.so !== request.number || !current.duyet || current.pr !== (request.pr ?? null) ||
+    (current.trang_thai === 'dang-giao' && !current.nguoi_giu) ||
+    current.trang_thai !== ticket.trang_thai || current.vao !== ticket.vao || current.luot !== ticket.luot ||
+    current.uy_quyen !== ticket.uy_quyen || (request.op === 'merge' && !team.mayMerge(ticket.id))) throw stale()
+  return { ...guard, id: ticket.id, state: ticket.trang_thai, vao: ticket.vao, luot: ticket.luot, authorized: ticket.uy_quyen }
+}
+
 /** Asks GitHub. No answer is not a failure of the ticket: the same request can be made again later. */
-export async function github(ctx, request) {
-  const answer = await ctx.deps.github({ ...request, project: ctx.project.github }, ctx.token()), name = 'github ' + ctx.project.ma
+export async function github(ctx, request, ticket) {
+  const token = ctx.token(), guard = guardFor(ctx, request, ticket)
+  const answer = await ctx.deps.github({ ...request, project: ctx.project.github, guard }, token), name = 'github ' + ctx.project.ma
+  if (answer.status === 'stale') throw stale()
   const key = JSON.stringify([ctx.home, ctx.project.ma, request.op, request.source ?? request.number, request.pr, request.head])
   if (answer.status === 'error' && answer.code === 'github_422') {
     const count = (rejected.get(key) || 0) + 1
@@ -37,13 +62,14 @@ const request = (ctx, ticket, fix, history = ctx.team.history(ticket.id)) => ({
 })
 const REFUSED = { scope: 'có tệp ngoài phạm vi đã duyệt', path: 'có tệp không được tự sửa', secret: 'có khóa hoặc token',
   github_422: 'GitHub từ chối yêu cầu 3 lần (422)' }
+const changedMain = files => ['hoi-owner', { cau_hoi: `main đã đổi tệp ${files.join(', ')} sau khi duyệt. Bản sửa này không dùng được nữa, cần đề xuất lại.`, den: 'dang-de-xuat' }]
 
 /** Bring the branch and the pull request to the accepted fix. Returns what to say about the ticket: [event, data]. */
 async function bring(ctx, ticket, fix) {
-  const answer = await github(ctx, { op: 'deliver', ...request(ctx, ticket, fix) })
+  const answer = await github(ctx, { op: 'deliver', ...request(ctx, ticket, fix) }, ticket)
   if (answer.status === 'done') return ['da-tao-pr', { pr: answer.pr, head: answer.head }]
   if (answer.status === 'merged') return ['merge-loi', { commit: answer.commit, ly_do: `PR #${ticket.pr} đã được merge trước khi bản sửa mới lên tới đó.` }]
-  if (answer.status === 'main_changed') return ['hoi-owner', { cau_hoi: `main đã đổi tệp ${answer.files.join(', ')} sau khi duyệt. Bản sửa này không dùng được nữa, cần đề xuất lại.`, den: 'dang-de-xuat' }]
+  if (answer.status === 'main_changed') return changedMain(answer.files)
   if (answer.status === 'foreign') return ['hoi-owner', { cau_hoi: `Nhánh của ticket có commit không phải của hệ thống (${answer.head.slice(0, 7)}). Cho làm tiếp thì bản sửa được đặt lên trên commit đó.`, la: answer.head }]
   return ['hoi-owner', { cau_hoi: `Không đưa được bản sửa lên GitHub: ${REFUSED[answer.code] || answer.code}.` }]
 }
@@ -79,10 +105,12 @@ async function watchProject(ctx, tickets) {
   let deploying = false
   for (const ticket of tickets) {
     try {
-      const fix = loadFix(ctx, ticket), seen = await github(ctx, { op: 'look', ...request(ctx, ticket, fix) })
-      deploying ||= seen.status === 'merged' && seen.deployed === 'waiting'
+      const fix = loadFix(ctx, ticket), seen = await github(ctx, { op: 'look', ...request(ctx, ticket, fix) }, ticket)
+      deploying ||= !['open', 'closed', 'main_changed'].includes(seen.status) && !(seen.status === 'merged' && seen.deployed === 'verified')
       waiting.push({ ticket, fix, seen })
     } catch (error) {
+      deploying = true // An unreadable PR might already be deploying. Other projects have their own round.
+      if (error instanceof Refused && ['stale', 'stopped'].includes(error.code)) continue
       if (error instanceof Refused) team.notice(ticket.id, 'cho-merge', error.message)
       else if (!error.again) throw error
       console.error(`[giao] ${ticket.du_an}#${ticket.so}: ${error.message}`)
@@ -93,6 +121,7 @@ async function watchProject(ctx, tickets) {
       deploying = await decide(ctx, ticket, fix, seen, deploying) || deploying
     } catch (error) {
       // The ticket moved on while GitHub was asked, or GitHub did not answer. The next look starts from what is true then.
+      deploying = true
       if (!error.again && !(error instanceof Refused)) throw error
       console.error(`[giao] ${ticket.du_an}#${ticket.so}: ${error.message}`)
     }
@@ -102,6 +131,7 @@ async function watchProject(ctx, tickets) {
 /** Returns true when this pull request is being deployed now. */
 async function decide(ctx, ticket, fix, seen, deploying) {
   const { team } = ctx, say = sender(ctx, ticket, 'giao')
+  if (seen.status === 'main_changed') return void say(...changedMain(seen.files))
   if (seen.status === 'refused') return void say('hoi-owner', { cau_hoi: `PR #${ticket.pr}: ${REFUSED[seen.code] || seen.code}.` })
   if (seen.status === 'merged') {
     if (seen.reasons?.includes('other_content')) {
@@ -134,7 +164,8 @@ async function decide(ctx, ticket, fix, seen, deploying) {
   if (reasons.length) return void team.notice(ticket.id, 'cho-merge', `PR #${ticket.pr} chưa tự merge được: ${reasons.map(reason => WHY[reason] || reason).join(', ')}.`)
   if (deploying || !team.mayMerge(ticket.id)) return
   say('bat-dau-merge', { head: seen.head })
-  const done = await github(ctx, { op: 'merge', ...request(ctx, ticket, fix), head: seen.head })
+  const done = await github(ctx, { op: 'merge', ...request(ctx, ticket, fix), head: seen.head }, ticket)
   if (done.status === 'refused') say('hoi-owner', { cau_hoi: `PR #${ticket.pr}: ${REFUSED[done.code] || done.code}.` })
-  return done.status === 'merged'
+  if (done.status === 'main_changed') say(...changedMain(done.files))
+  return true // Even a lost merge receipt must not let a second merge start this round.
 }

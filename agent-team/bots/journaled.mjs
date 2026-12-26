@@ -22,9 +22,10 @@ export async function ask(ctx, lease, request) {
  * `goOn(saved)`: whether the code of the last step is where this Agent starts. `why`: what was wrong with the last try.
  * Returns an Agent that takes what runAgent takes.
  */
-export function journaled(ctx, lease, { goOn = () => true, why = '', every = 1000, onSaved = () => {} } = {}) {
+export function journaled(ctx, lease, { approval, goOn = () => true, why = '', every = 1000, onSaved = () => {} } = {}) {
   return async options => {
-    const dir = options.ticketDir, repo = join(dir, 'repo'), box = join(dir, 'journal'), kept = join(ctx.evidence, 'ticket-' + lease.ticket)
+    const dir = options.ticketDir, repo = join(dir, 'repo'), box = join(dir, 'journal')
+    const kept = join(ctx.evidence, 'ticket-' + lease.ticket, 'duyet-' + approval)
     mkdirSync(box, { recursive: true })
     const saved = await ask(ctx, lease, { op: 'get' })
     let before = ''

@@ -87,6 +87,25 @@ test('DEV questions reach BA or QA, then stay only in the ledger once answered',
   assert.match(files['tai-hien.md'], /Chọn ảnh bìa/)
 })
 
+test('returning to BA with unchanged criteria keeps the proposal the Owner still approves', t => {
+  const { say, send, docs } = given(t)
+  say('ba', 'ro-viec', clear)
+  say('dev', 'de-xuat', { ...plan, luu_y: ['Thử màn hẹp'] })
+  send('owner', 'duyet', { noi_dung: 'Dùng tỷ lệ gốc' })
+  say('dieu-phoi', 'hoi-owner', { cau_hoi: 'Cần hỏi lại BA?' })
+  send('owner', 'tra-loi', { den: 'dang-lam-ro', noi_dung: 'Xác nhận phạm vi' })
+  say('ba', 'ro-viec', { ...clear, tom_tat: 'Sửa ảnh đầu trang' })
+  say('dev', 'hoi-owner', { cau_hoi: 'Dùng đề xuất đã duyệt?' })
+  const ticket = send('owner', 'tra-loi', { den: 'san-sang', noi_dung: 'Tiếp tục' })
+  assert.equal(ticket.duyet, 1)
+  assert.match(docs()['yeu-cau.md'], /Sửa ảnh đầu trang/)
+  assert.match(docs()['de-xuat.md'], /Giữ tỷ lệ[\s\S]*src\/photo\.css[\s\S]*Dùng tỷ lệ gốc[\s\S]*Thử màn hẹp/)
+  say('dieu-phoi', 'hoi-owner', { cau_hoi: 'Có tiêu chí mới?' })
+  send('owner', 'tra-loi', { den: 'dang-lam-ro' })
+  say('ba', 'ro-viec', { ...clear, tieu_chi: ['Giữ màu gốc'] })
+  assert.equal(docs()['de-xuat.md'], undefined)
+})
+
 test('a failed delivery check preserves QA evidence and a second failure goes to Owner', t => {
   const { say, send, docs, approve } = given(t)
   say('ba', 'ro-viec', clear)

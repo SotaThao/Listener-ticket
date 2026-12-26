@@ -5,7 +5,8 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, write
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { readProject } from '../projects.mjs'
 import { openTeam } from '../team.mjs'
 
 const PROGRAM = join(dirname(fileURLToPath(import.meta.url)), '..', 'owner.mjs')
@@ -63,6 +64,58 @@ test('the Owner decides on what was on the screen, and the history says who', t 
   assert.equal(f.decide('duyet').code, 'state', 'duyệt lần hai')
 })
 
+test('a concurrent proposal cannot advance the version or message count of the proposal on screen', t => {
+  const f = given(t), kenh = 'telegram:nhom'
+  toApproval(f)
+  f.team.setChannel('owner', { ma: kenh, du_an: 'demo' })
+  f.team.received('telegram', [{ kenh, ma: '9', nguoi: '7', noi_dung: 'Đổi màu' }], '9')
+  const previous = f.team.history(f.id).at(-1)
+  // Schedule a second connection between the two reads, keeping all SQL and the Admin program real.
+  const script = `import { DatabaseSync } from 'node:sqlite'
+    import { openTeam } from '${new URL('../team.mjs', import.meta.url).href}'
+    const writer = openTeam(process.argv[2]), id = ${f.id}, prepare = DatabaseSync.prototype.prepare
+    DatabaseSync.prototype.prepare = function(sql, ...args) {
+      if (sql.startsWith('SELECT * FROM su_kien WHERE ticket')) {
+        DatabaseSync.prototype.prepare = prepare
+        writer.event('owner', id, 'tra-lai', { ly_do: 'Đổi tệp' })
+        writer.event('dev', id, 'de-xuat', { ...writer.get(id).de_xuat, tep: ['b.tsx'] }, writer.claim('dev', 'd').key)
+        writer.event('listener', id, 'bo-sung', { noi_dung: 'Đổi màu' }, undefined, undefined, writer.incoming('${kenh}', 'moi'))
+      }
+      return prepare.call(this, sql, ...args)
+    }
+    await import(process.argv[1])
+    writer.close()`
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', script, pathToFileURL(PROGRAM).href, join(f.dir, 'team.sqlite')],
+    { input: JSON.stringify({ op: 'ticket', id: f.id }), encoding: 'utf8' })
+  assert.equal(child.status, 0, child.stderr)
+  const one = JSON.parse(child.stdout)
+  assert.equal(one.ok, true, child.stderr)
+  assert.deepEqual(f.team.get(f.id).de_xuat.tep, ['b.tsx'])
+  assert.deepEqual([one.ticket.de_xuat.tep, one.da_xem, one.lich_su.at(-1).id, one.tin], [['a.tsx'], previous.id, previous.id, 0])
+  assert.equal(f.decide('duyet', {}, one.da_xem).code, 'behind')
+  const fresh = f.ask({ op: 'ticket', id: f.id })
+  assert.deepEqual([fresh.ticket.de_xuat.tep, fresh.tin], [['b.tsx'], 1])
+  assert.equal(f.decide('duyet', {}, fresh.da_xem).ok, true)
+})
+
+test('a release profile cannot direct GitHub to a different repository than Admin', t => {
+  const { dir, ask } = given(t), folder = join(dir, 'projects')
+  mkdirSync(folder)
+  const profile = JSON.parse(readFileSync(new URL('../../projects/microbig.json', import.meta.url)))
+  profile.repo = 'local/demo'
+  writeFileSync(join(folder, 'demo.md'), 'Demo')
+  const save = repo => {
+    profile.phat_hanh.repo = repo
+    writeFileSync(join(folder, 'demo.json'), JSON.stringify(profile))
+  }
+  save('local/old')
+  assert.throws(() => readProject(dir, 'demo'), /phat_hanh\.repo/)
+  assert.match(ask({ op: 'view' }).du_an.find(p => p.ma === 'demo').loi, /phat_hanh\.repo/)
+  save('local/demo')
+  const project = readProject(dir, 'demo')
+  assert.equal(project.github.repo, project.repo)
+})
+
 test('only what an Owner decides is possible from the page', t => {
   const f = given(t)
   for (const event of ['ro-viec', 'nghiem-thu-dat', 'da-merge', 'bat-dau-merge', 'bo-sung', 'toString', '__proto__']) assert.equal(f.decide(event, { noi_dung: 'x' }).code, 'data', event)
@@ -96,7 +149,11 @@ test('bots, channels, machines and unclear messages are changed from the page', 
   team.takeMessage('listener', 'gửi')
   team.takeMessage('listener', 'gửi') // started again while it was sending
   const [lost] = team.unclear()
-  assert.equal(act('tin', { tin: lost.id }).ok, true) // not said that it arrived: it is sent again
+  for (const da_toi of [undefined, null, 0, 'false']) {
+    assert.equal(act('tin', { tin: lost.id, da_toi }).code, 'data')
+    assert.equal(team.unclear()[0].id, lost.id)
+  }
+  assert.equal(act('tin', { tin: lost.id, da_toi: false }).ok, true)
   assert.equal(team.takeMessage('listener', 'gửi').id, lost.id)
 })
 
@@ -168,4 +225,22 @@ test('the Owner places messages Listener could not, and names a message that did
   team.takeMessage('listener', 'gui') // the same sender again: it was cut off before the receipt
   assert.equal(act('tin', { tin: team.unclear()[0].id, da_toi: true, ma_tin: '91' }).ok, true)
   assert.equal(team.ticketAt(kenh, '91').id, id)
+})
+
+test('Admin distinguishes individual messages and skips only the selected conversation', t => {
+  const { team, ask, act, id } = given(t), kenh = 'telegram:nhom', nhom = '11'
+  team.setChannel('owner', { ma: kenh, du_an: 'demo' })
+  const tin = ['11', '12', '13']
+  team.received('telegram', tin.map(ma => ({ kenh, ma, nguoi: '7', noi_dung: 'Tin ' + ma, anh: ma === '12' ? ['a.png'] : [] })), '13')
+  team.sort(kenh, tin, 'hoi-owner', { nhom })
+  const view = () => ask({ op: 'view' }).nhom_cho
+  assert.deepEqual(view()[0].chi_tiet.map(m => [m.ma, m.noi_dung, m.anh]), [['11', 'Tin 11', 0], ['12', 'Tin 12', 1], ['13', 'Tin 13', 0]])
+  assert.equal(act('nhom', { kenh, nhom, tin: ['12'], bo_qua: true }).ok, true)
+  assert.deepEqual(view()[0].tin, ['11', '13'])
+  assert.equal(act('nhom', { kenh, nhom, tin: ['11'], ticket: id }).ok, true)
+  assert.equal(act('nhom', { kenh, nhom, tin: ['13'], tieu_de: 'Việc khác' }).ok, true)
+  assert.deepEqual(view(), [])
+  assert.deepEqual(team.messagesOf(id).map(m => m.ma), ['11'])
+  assert.deepEqual(team.incoming(kenh, 'tao').map(m => m.ma), ['13'])
+  assert.deepEqual(team.incoming(kenh, 'bo-qua').map(m => m.ma), ['12'])
 })

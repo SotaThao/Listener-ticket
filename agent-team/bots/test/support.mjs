@@ -2,13 +2,33 @@
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
-import { DONE as FIXED, fakes, fixture, place, png } from '../../../listener/gd2-native/test/support.mjs'
+import { crc32, deflateSync } from 'node:zlib'
+import { DONE as FIXED, fakes, fixture, place } from '../../../listener/gd2-native/test/support.mjs'
 import { openTeam } from '../../core/team.mjs'
 import { STEP } from '../../step-journal/note.mjs'
 import { context, guide } from '../context.mjs'
 import { sandboxEnv } from '../tg-triage.mjs'
 
-export { place, png }
+export { place }
+
+/** A decodable grayscale screenshot. Each scanline starts with filter 0. */
+export function png(shade = 1, width = 1440, height = 1080) {
+  const chunk = (type, bytes) => {
+    const data = Buffer.alloc(bytes.length + 12)
+    data.writeUInt32BE(bytes.length)
+    data.write(type, 4)
+    bytes.copy(data, 8)
+    data.writeUInt32BE(crc32(data.subarray(4, -4)), data.length - 4)
+    return data
+  }
+  const header = Buffer.alloc(13), pixels = Buffer.alloc((width + 1) * height, shade)
+  header.writeUInt32BE(width)
+  header.writeUInt32BE(height, 4)
+  header[8] = 8
+  for (let i = 0; i < pixels.length; i += width + 1) pixels[i] = 0
+  return Buffer.concat([Buffer.from('\x89PNG\r\n\x1a\n', 'latin1'), chunk('IHDR', header),
+    chunk('IDAT', deflateSync(pixels, { level: 1 })), chunk('IEND', Buffer.alloc(0))])
+}
 export const DONE = { ...FIXED, checks: ['TC-1: Ảnh sau giữ đúng tỷ lệ'] }
 export const note = (title, more = '') => `# ${title}\n${more}\n` + STEP.map(h => `\n## ${h}\n\nNội dung ${h}\n`).join('')
 export const PLAN = { status: 'ready', summary: 'Sai số', findings: [{ path: 'src/a.tsx', observation: 'Số sai' }], proposed: ['Đổi số'], checks: ['TC-1: Ảnh đúng'], questions: [], options: [] }

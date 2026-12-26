@@ -51,15 +51,17 @@ const askPeer = (contract, destination) => on(contract, (ticket, data, history) 
 const repair = t => t.vong_sua < REPAIRS ? { trang_thai: 'dang-lam', vong_sua: t.vong_sua + 1 } : { trang_thai: 'cho-owner' }
 /** Merged, but not the way it should be: the deployment failed, or a newer fix was still on its way. */
 const badMerge = { by: 'giao', need: { commit: text, ly_do: text }, go: (t, d) => ({ trang_thai: 'cho-owner', commit_merge: d.commit }) }
+// After a merge, both a fresh approval and another try on the old plan need a PR of their own.
+const ready = t => ({ trang_thai: 'san-sang', duyet: 1, vong_sua: 0, chuyen: 0, ...(t.commit_merge ? { pr: null, commit_merge: null, uy_quyen: 0 } : {}) })
 const BACK = ['dang-lam-ro', 'dang-tai-hien', 'dang-de-xuat', 'san-sang']
 const back = { by: 'owner', need: { den: oneOf(...BACK) }, go(t, d, history) {
   // An empty answer would only start the same question again (MM-118).
   const asked = history.findLast(e => e.su_kien === 'hoi-owner' || e.su_kien === 'tra-loi')
   if (asked?.su_kien === 'hoi-owner' && isPeerReturn(asked.du_lieu?.tra) && !text.valid(d.noi_dung)) throw new Refused('data', 'Cần trả lời câu hỏi của DEV trước khi chuyển việc.')
+  if (['dang-tai-hien', 'dang-de-xuat'].includes(d.den) && !t.tieu_chi?.length) throw new Refused('data', 'Cần BA làm rõ tiêu chí nghiệm thu trước khi chuyển QA hoặc DEV.')
   if (d.den !== 'san-sang') return { trang_thai: d.den }
   if (!t.duyet) throw new Refused('not_approved', 'Chưa có đề xuất được duyệt nên chưa thể giao làm.')
-  // The Owner grants another try. What was merged stays merged: the next fix is a new one, with a PR of its own.
-  return { trang_thai: 'san-sang', vong_sua: 0, chuyen: 0, ...(t.commit_merge ? { pr: null, commit_merge: null, uy_quyen: 0 } : {}) }
+  return ready(t)
 } }
 
 const EVENTS = {
@@ -68,7 +70,7 @@ const EVENTS = {
     return { trang_thai: 'cho-khach' }
   }), 'hoi-owner': ask('ba'), ...on(C.bug, clear('dang-tai-hien')), ...on(C.work, clear('dang-de-xuat')) },
   // The Owner may answer for a customer who cannot be reached on the channel.
-  'cho-khach': { ...on(C.reply, to('dang-lam-ro')), 'tra-loi': back },
+  'cho-khach': { ...on(C.reply, () => ({ trang_thai: 'dang-lam-ro', uy_quyen: 0 })), 'tra-loi': back },
   'dang-tai-hien': {
     ...on(C.reproduced, to('dang-de-xuat')),
     ...on(C.missing, to('dang-lam-ro')),
@@ -81,7 +83,7 @@ const EVENTS = {
     'hoi-owner': ask('dev'),
   },
   'cho-duyet': {
-    duyet: { by: 'owner', go: () => ({ trang_thai: 'san-sang', duyet: 1, vong_sua: 0, chuyen: 0 }) },
+    duyet: { by: 'owner', go: ready },
     'tra-lai': { by: 'owner', need: { ly_do: text }, go: to('dang-de-xuat') },
   },
   'san-sang': { ...on(C.assign, (t, d) => ({ trang_thai: 'dang-lam', may: d.may, model: d.model })),

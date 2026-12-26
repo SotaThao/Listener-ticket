@@ -24,8 +24,10 @@ export async function assign(ctx, claim) {
     team.notice(ticket.id, 'cho-may', 'Chưa có máy nào rảnh và đang kết nối.')
     throw Object.assign(new Error('chưa có máy'), { again: true, released: true })
   }
-  const begun = history.findLast(event => event.su_kien === 'bat-dau' && event.du_lieu.duyet === approved.id)
-  const main = begun?.du_lieu.main || ticket.de_xuat.main
+  // After a merge DEV synchronizes main before recording the new starting point.
+  const latest = history.findLast(event => ['duyet', 'da-merge', 'merge-loi'].includes(event.su_kien))
+  const begun = history.findLast(event => event.su_kien === 'bat-dau' && event.du_lieu.duyet === latest.id)
+  const main = begun?.du_lieu.main || (latest.su_kien === 'duyet' ? ticket.de_xuat.main : undefined)
   return say('giao-may', { may: machine.ten, model, main, ...(moving ? { ly_do: machine.ten === ticket.may ? `${ticket.may} đã kết nối lại và ổn định, làm tiếp ở đó.` : `${ticket.may} mất kết nối, chuyển sang ${machine.ten}.` } : {}) })
 }
 
@@ -51,7 +53,8 @@ export async function report(ctx, name, send) {
   if (!message) return false
   const { ticket } = message, head = ticket ? `[${ticket.du_an}] #${ticket.so} ${ticket.tieu_de}` : 'Hệ năm bot'
   try {
-    ctx.team.messageSent(name, message.id, await send([head, TEXT[message.loai] || message.loai, message.noi_dung].filter(Boolean).join('\n')))
+    const source = message.loai === 'chuyen-khach' && ticket?.nguon
+    ctx.team.messageSent(name, message.id, await send([head, TEXT[message.loai] || message.loai, source, message.noi_dung].filter(Boolean).join('\n')))
   } catch (error) { throw Object.assign(error, { again: true }) }
   return true
 }

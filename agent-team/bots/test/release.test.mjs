@@ -1,13 +1,17 @@
 // The program half of QA & Release: what it decides from what GitHub says. The Python side has its own tests.
 import assert from 'node:assert/strict'
-import { rmSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, test } from 'node:test'
+import { crc32 } from 'node:zlib'
+import { saveFix } from '../context.mjs'
+import { fix } from '../dev.mjs'
 import { askGitHub } from '../github.mjs'
-import { accept } from '../qa.mjs'
-import { deliver, watch } from '../release.mjs'
+import { accept, live, verifyAcceptance } from '../qa.mjs'
+import { deliver, github, watch } from '../release.mjs'
 import { turn } from '../run.mjs'
-import { setup } from './support.mjs'
+import { addProject, CLEAR, place, PLAN, png, setup } from './support.mjs'
 
 /** `says`: the answers of GitHub by op, for every ticket alike or as a function of the request. */
 async function released(t, says = {}, permit = false) {
@@ -18,6 +22,29 @@ async function released(t, says = {}, permit = false) {
   if (permit) s.team.event('owner', id, 'uy-quyen')
   return { ...s, id, asked, answers, state: () => s.team.get(id).trang_thai, ops: () => asked.map(request => request.op), last: () => s.team.history(id).at(-1) }
 }
+
+/** Start at the queue boundary, with a saved fix and an acceptance for these exact bytes. */
+function queued(s, so, { du_an = 'demo', pr, image = png(3) } = {}) {
+  const { team, ctx, main } = s, path = so % 2 ? 'src/a.tsx' : 'src/b.tsx'
+  const { id } = team.create('owner', { du_an, so, tieu_de: 'Ảnh méo', noi_dung: 'Ảnh bị méo' })
+  const say = (by, event, data) => team.event(by, id, event, data, team.claim(by, by).key)
+  say('ba', 'ro-viec', CLEAR)
+  say('dev', 'de-xuat', { main, nguyen_nhan: 'Sai tỷ lệ', cach_sua: 'Giữ tỷ lệ', tep: [path], ke_hoach: PLAN })
+  team.event('owner', id, 'duyet')
+  s.assign(id)
+  team.event('owner', id, 'uy-quyen')
+  const ref = so + '-fix-0000000000000000', anh = ref + '-check.png'
+  const ban_sua = saveFix(ctx, { id: ref, main, files: { [path]: 'const c = 4;\n' }, checks: [], images: {}, result: { cause: 'Ảnh', change: 'Đổi tỷ lệ' } })
+  team.event('dev', id, 'tra-ban-sua', { thay_doi: 'Giữ tỷ lệ', cac_buoc: ['Mở ảnh'], checks: ['TC-1: Đã kiểm'], ban_sua }, s.dev().key)
+  writeFileSync(join(ctx.cfg.jobs, anh), image)
+  say('qa', 'nghiem-thu-dat', { ban_sua, anh, sha256: createHash('sha256').update(image).digest('hex'),
+    criteria: [{ id: 'TC-1', ok: true, seen: 'Đạt' }], bang_chung: 'Ảnh' })
+  if (pr) say('giao', 'da-tao-pr', { pr })
+  return id
+}
+
+const ready = { status: 'open', head: 'h1', reasons: [] }
+const merged = { status: 'merged', head: 'h1', commit: 'c1', deployed: 'waiting' }
 
 describe('release', { concurrency: 4 }, () => {
 test('an unexpected manual merge goes to the Owner with the actual commit, even when deployment succeeded', async t => {
@@ -200,13 +227,7 @@ test('main moved: brought up to date only for a merge of its own, or when there 
 
 test('one merge at a time, also when another one is still being deployed', async t => {
   const s = await released(t, {}, true)
-  const other = s.team.create('listener', { du_an: 'demo', so: 200, tieu_de: 'x', noi_dung: 'x', nguon: 'tg:1/200' }).id
-  s.team.event('ba', other, 'ro-viec', { tom_tat: 'Giữ tỷ lệ', pham_vi: 'Ảnh bìa', tieu_chi: ['x'], uu_tien: 2, do_kho: 'de' }, s.team.claim('ba', 'ba').key)
-  s.team.event('dev', other, 'de-xuat', { main: s.main, nguyen_nhan: 'x', cach_sua: 'x', tep: ['src/b.tsx'], ke_hoach: { checks: ['TC-1: Kiểm tra'] } }, s.team.claim('dev', 'dev').key)
-  s.team.event('owner', other, 'duyet'); s.assign(other); s.team.event('owner', other, 'uy-quyen')
-  s.team.event('dev', other, 'tra-ban-sua', { thay_doi: 'Giữ tỷ lệ', cac_buoc: ['Mở ảnh'], checks: ['TC-1: Đã kiểm'], ban_sua: s.team.get(s.id).ban_sua }, s.dev().key)
-  s.team.event('qa', other, 'nghiem-thu-dat', { ban_sua: s.team.get(s.id).ban_sua, anh: s.team.get(s.id).ban_sua.split('@')[0] + '-check.png', sha256: 'b'.repeat(64), criteria: [{ id: 'TC-1', ok: true, seen: 'Đạt' }], bang_chung: 'x' }, s.team.claim('qa', 'qa').key)
-  s.team.event('giao', other, 'da-tao-pr', { pr: 10 }, s.team.claim('giao', 'giao').key)
+  queued(s, 200, { pr: 10 })
   await watch(s.ctx)
   assert.equal(s.ops().filter(op => op === 'merge').length, 1)
   s.answers.look = request => request.pr === 9 ? { status: 'merged', head: 'h1', commit: 'c1', deployed: 'waiting' } : { status: 'open', head: 'h1', reasons: [] }
@@ -224,6 +245,138 @@ test('GitHub does not answer: everything stays as it is', async t => {
   s.answers.look = { status: 'merged', head: 'h1', commit: 'c1', deployed: 'verified' }
   await watch(s.ctx)
   assert.deepEqual(s.last().du_lieu, { commit: 'c1', boi: 'chuong-trinh' })
+})
+
+for (const when of ['look', 'merge']) test('a changed approved file at ' + when + ' goes straight to the Owner', async t => {
+  const ops = [], s = await setup(t, {}, { github: async ({ op }) => {
+    ops.push(op)
+    return op === when ? { status: 'main_changed', files: ['src/a.tsx'] } : ready
+  } })
+  const id = queued(s, 11, { pr: 111 })
+  await watch(s.ctx)
+  assert.deepEqual(ops, when === 'look' ? ['look'] : ['look', 'merge'])
+  assert.equal(s.team.get(id).trang_thai, 'cho-owner')
+  const { cau_hoi, den } = s.team.history(id).at(-1).du_lieu
+  assert.match(cau_hoi, /main đã đổi tệp src\/a\.tsx/)
+  assert.equal(den, 'dang-de-xuat')
+})
+
+for (const stop of ['ticket', 'role', 'revoke', 'customer']) test('recheck before updating a branch after ' + stop, async t => {
+  const ops = [], s = await setup(t, {}, { github: async ({ op }) => {
+    ops.push(op)
+    if (op !== 'look') return { status: 'done', pr: 111 }
+    if (stop === 'ticket') s.team.event('owner', id, 'dung', { ly_do: 'Đợi' })
+    if (stop === 'role') s.team.setStopped('owner', 'giao', true)
+    if (stop === 'revoke') s.team.event('owner', id, 'thu-hoi')
+    if (stop === 'customer') s.team.event('listener', id, 'bo-sung', { noi_dung: 'Thêm ảnh' })
+    return { ...ready, reasons: ['behind_main'] }
+  } })
+  const id = queued(s, 11, { pr: 111 })
+  await watch(s.ctx)
+  assert.deepEqual(ops, ['look'])
+  assert.equal(s.team.get(id).trang_thai, stop === 'ticket' ? 'da-dung' : 'cho-merge')
+})
+
+test('withdrawal after the merge announcement stops the actual request', async t => {
+  const ops = [], s = await setup(t, {}, { github: async ({ op }) => { ops.push(op); return op === 'look' ? ready : merged } })
+  const id = queued(s, 11, { pr: 111 }), event = s.team.event
+  s.team.event = (...args) => {
+    const after = event(...args)
+    if (args[2] === 'bat-dau-merge') event('owner', id, 'thu-hoi')
+    return after
+  }
+  await watch(s.ctx)
+  assert.deepEqual(ops, ['look'])
+  assert.equal(s.team.get(id).trang_thai, 'cho-merge')
+})
+
+test('the common GitHub call checks Listener and its channel before opening an issue', async t => {
+  const ops = [], s = await setup(t, {}, { github: async ({ op }) => { ops.push(op); return { status: 'done', number: 21 } } })
+  s.team.setChannel('owner', { ma: 'tg:1', du_an: 'demo' })
+  const issue = () => github(s.ctx, { op: 'issue', source: 'tg:1/4', title: 'Ảnh', messages: ['Ảnh'] })
+  s.team.setStopped('owner', 'tat-ca', true)
+  await assert.rejects(issue(), { code: 'stopped' })
+  s.team.setStopped('owner', 'tat-ca', false)
+  s.team.setChannel('owner', { ma: 'tg:1', du_an: 'khac' })
+  await assert.rejects(issue(), { code: 'stale' })
+  assert.deepEqual(ops, [])
+})
+
+for (const lost of ['look', 'merge']) test('an unknown ' + lost + ' blocks only its project until the next look', async t => {
+  let offline = true
+  const merges = [], s = await setup(t, {}, { github: async ({ op, pr }) => {
+    if (op === 'merge') merges.push(pr)
+    if (pr === 111 && op === lost && offline) return { status: 'error', code: 'github_503' }
+    if (pr === 111 && !offline) return { ...merged, deployed: 'verified' }
+    return op === 'look' ? ready : merged
+  } })
+  addProject(s.ctx.home, 'khac')
+  queued(s, 11, { pr: 111 })
+  queued(s, 12, { pr: 112 })
+  queued(s, 13, { du_an: 'khac', pr: 113 })
+  await watch(s.ctx)
+  assert.deepEqual(merges, lost === 'look' ? [113] : [111, 113])
+  offline = false
+  await watch(s.ctx)
+  assert.equal(merges.filter(pr => pr === 112).length, 1)
+})
+
+test('a GitHub outage yields to another project and retries the same delivery afterwards', async t => {
+  let offline = true
+  const ops = [], s = await setup(t, {}, { github: async ({ number }) => {
+    ops.push(number)
+    return number === 11 && offline ? { status: 'error', code: 'github_401' } : { status: 'done', pr: number + 100, head: 'h1' }
+  } })
+  addProject(s.ctx.home, 'khac')
+  const first = queued(s, 11), other = queued(s, 12, { du_an: 'khac' }), failures = new Map()
+  const run = () => turn(s.ctx, 'giao', 'giao', { failures })
+  for (let i = 0; i < 3 && s.team.get(other).trang_thai === 'dang-giao'; i++) assert.equal(await run(), 0)
+  assert.deepEqual([ops, s.team.get(other).trang_thai], [[11, 12], 'cho-merge'])
+  assert.deepEqual([s.team.get(first).trang_thai, s.team.get(first).nguoi_giu, failures.size], ['dang-giao', null, 0])
+  assert.equal(await run(), 60000, 'only the unreachable project remains')
+  offline = false
+  await run()
+  assert.deepEqual([ops, s.team.get(first).trang_thai], [[11, 12, 11, 11], 'cho-merge'])
+})
+
+test('QA refuses an image with only a PNG header even if every criterion passed', async t => {
+  const s = await setup(t, { accept: ({ ticketDir }) => place(ticketDir, {
+    'evidence/check.png': Buffer.concat([png().subarray(0, 33), Buffer.alloc(4000)]),
+    'NGHIEM-THU.json': JSON.stringify({ status: 'pass', note: 'Ảnh', criteria: [{ id: 'TC-1', ok: true, seen: 'Đúng' }] }),
+  }) })
+  const id = s.toFix()
+  await fix(s.ctx, s.dev())
+  await assert.rejects(accept(s.ctx, s.team.claim('qa', 'qa')), { code: 'evidence' })
+  assert.equal(s.team.get(id).trang_thai, 'dang-kiem')
+})
+
+test('matching hashes cannot make a corrupt PNG deliverable', async t => {
+  const ops = [], s = await setup(t, {}, { github: async ({ op }) => { ops.push(op); return { status: 'done', pr: 9, head: 'h1' } } })
+  const good = png(), badCrc = Buffer.from(good), broken = Buffer.from(good), wrongSize = Buffer.from(good)
+  badCrc[badCrc.length - 1] ^= 1
+  broken[41] ^= 1 // break the compressed stream and repair its CRC
+  broken.writeUInt32BE(crc32(broken.subarray(37, -16)), broken.length - 16)
+  wrongSize.writeUInt32BE(1000, 16)
+  wrongSize.writeUInt32BE(crc32(wrongSize.subarray(12, 29)), 29)
+  for (const [i, image] of [badCrc, broken, wrongSize, good.subarray(0, -12), Buffer.concat([good.subarray(0, 33), Buffer.alloc(4000)])].entries()) {
+    const id = queued(s, 51 + i, { image })
+    assert.equal(verifyAcceptance(s.ctx, s.team.get(id)), false, 'image ' + i)
+    await deliver(s.ctx, s.team.claim('giao', 'giao'))
+    assert.deepEqual([s.team.get(id).trang_thai, s.team.get(id).vong_sua], ['dang-kiem', 0])
+    s.team.event('owner', id, 'dung', { ly_do: 'Đã thử' })
+  }
+  assert.deepEqual(ops, [])
+})
+
+test('a truncated live screenshot cannot confirm deployment', async t => {
+  const s = await setup(t, { live: ({ ticketDir }) => place(ticketDir, {
+    'evidence/live.png': png().subarray(0, -12),
+    'RESULT.json': JSON.stringify({ status: 'fixed', note: 'Ảnh', criteria: [{ id: 'TC-1', ok: true, seen: 'Đúng' }] }),
+  }) })
+  const id = queued(s, 11, { pr: 111 })
+  s.team.event('giao', id, 'da-merge', { commit: 'c1', boi: 'owner' })
+  await assert.rejects(live(s.ctx, s.team.claim('qa', 'qa')), { code: 'evidence' })
+  assert.equal(s.team.get(id).trang_thai, 'da-trien-khai')
 })
 
 test('the real program starts, and answers also when it is asked nonsense', async () => {

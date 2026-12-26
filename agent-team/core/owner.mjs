@@ -18,17 +18,20 @@ const brief = ({ id, du_an, so, tieu_de, trang_thai, ten_trang_thai, uu_tien, ma
 const ASKS = {
   view(team) {
     const all = team.list(), open = all.filter(ticket => !STATES[ticket.trang_thai].het)
+    const groups = team.reviewGroups(10, 320)
+    const nhom_cho = groups.map(({ du_an, kenh, nhom, chi_tiet }) => ({ du_an, kenh, nhom, chi_tiet,
+      tin: chi_tiet.map(m => m.ma), anh: chi_tiet.reduce((sum, m) => sum + m.anh, 0), noi_dung: chi_tiet.find(m => m.noi_dung.trim())?.noi_dung || '' }))
     return { bot: Object.entries(team.queues()).map(([ma, queue]) => ({ ma, ten: ROLES[ma], ...queue })), tam_dung: team.stops(), dung_het: team.stops().some(stop => stop.bot === EVERYTHING),
       ticket: [...open, ...all.filter(ticket => STATES[ticket.trang_thai].het).sort((a, b) => b.vao - a.vao).slice(0, 50)].map(brief),
-      may: team.machines(), kenh: team.channels(), khong_ro: team.unclear(), nhom_cho: team.pendingGroups(), du_an: listProjects(dirname(file)) }
+      may: team.machines(), kenh: team.channels(), khong_ro: team.unclear(), nhom_cho, nhom_con_lai: (groups[0]?.total || 0) - groups.length, du_an: listProjects(dirname(file)) }
   },
   ticket(team, { id }) {
-    const ticket = team.get(id), history = team.history(id)
+    const { ticket, history, tin } = team.snapshot(id)
     refreshHandoff({ home: dirname(file), team }, ticket)
     // Admin already displays the proposed change. Add the notes only to this view, never to the approved plan.
     ticket.luu_y = notesOf(history)
     if (ticket.de_xuat && ticket.luu_y.length) ticket.de_xuat.cach_sua += '\n\n' + noteText(ticket.luu_y)
-    return { ticket, lich_su: history.slice(-200).map(event => ({ ...event, ten_vai: ROLES[event.vai], ten_den: STATES[event.den].ten })), da_xem: history.at(-1).id, tin: team.messagesOf(id).length }
+    return { ticket, lich_su: history.slice(-200).map(event => ({ ...event, ten_vai: ROLES[event.vai], ten_den: STATES[event.den].ten })), da_xem: history.at(-1).id, tin }
   },
   do(team, { action, id, data = {}, seen, actor }) {
     if (typeof data !== 'object' || data === null) throw new Refused('data', 'Dữ liệu không hợp lệ.')
@@ -39,7 +42,7 @@ const ASKS = {
     } else if (action === 'tam-dung' || action === 'chay-lai') team.setStopped('owner', data.bot, action === 'tam-dung')
     else if (action === 'kenh') { if (data.bat !== false) known(data.du_an); team.setChannel('owner', data) }
     else if (action === 'may-nghi') team.restMachine('owner', data.may, data.nghi)
-    else if (action === 'tin') team.settleMessage('owner', data.tin, data.da_toi === true, data.ma_tin)
+    else if (action === 'tin') team.settleMessage('owner', data.tin, data.da_toi, data.ma_tin)
     else if (action === 'nhom') {
       const ticket = team.resolveGroup('owner', data)
       if (ticket) refreshHandoff({ home: dirname(file), team }, ticket)

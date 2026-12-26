@@ -3,7 +3,9 @@ import base64
 import json
 from pathlib import Path
 import re
+import sqlite3
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -38,7 +40,10 @@ class GitHub(FakeGitHub):
             self._enter("GET", path)
             asked = dict(part.split("=") for part in path.partition("?")[2].split("&"))
             size, page = int(asked["per_page"]), int(asked.get("page", 1))
-            return [self.issues[number] for number in sorted(self.issues, reverse=True)][(page - 1) * size:page * size]
+            items = [self.issues[number] for number in sorted(self.issues, reverse=True)]
+            if "labels" in asked:
+                items = [item for item in items if any(label["name"] == asked["labels"] for label in item["labels"])]
+            return items[(page - 1) * size:page * size]
         value = super().get(path) if not path.startswith("/contents/") or not path.endswith("ref=main") else None
         if match := re.fullmatch(r"/git/commits/([0-9a-f]{40})", path):
             value["message"] = self.commits[match[1]].get("message", "")
@@ -80,6 +85,17 @@ class Case(unittest.TestCase):
         done = self.do("deliver")
         self.github.ci(done["pr"])
         return dict(pr=done["pr"], head=done["head"])
+
+    def executable(self, commit):
+        tree = self.github.commits[commit]["tree"]
+        get = self.github.get
+
+        def changed(path):
+            answer = get(path)
+            if path == f"/git/trees/{tree}?recursive=1":
+                next(item for item in answer["tree"] if item["path"] == FILE_A)["mode"] = "100755"
+            return answer
+        self.github.get = changed
 
 
 class Deliver(Case):
@@ -132,7 +148,7 @@ class Deliver(Case):
         with mock.patch.object(self.github, "patch", wraps=self.github.patch) as patched:
             self.assertEqual(done, self.do("deliver", pr=done["pr"]))
             self.assertNotIn(token, str(patched.call_args_list))
-        self.assertTrue(self.github.pulls[done["pr"]]["body"].endswith("### Lưu ý\n- " + hidden))
+        self.assertTrue(self.github.pulls[done["pr"]]["body"].endswith("### Lưu ý\n- " + hidden + "\n\n<!-- /agent-team:notes -->"))
 
     def test_nothing_private_in_the_title_the_commit_or_the_text(self):
         token = "ghp_" + "a1B2" * 9
@@ -194,6 +210,28 @@ class Deliver(Case):
         self.assertEqual({"status": "main_changed", "files": [FILE_A]}, self.do("deliver"))
         self.assertEqual([], self.github.writes())
 
+    def test_main_changed_only_the_mode_of_the_approved_file(self):
+        self.executable(self.github.push_main({FILE_B: b"elsewhere\n"}))
+        self.assertEqual({"status": "main_changed", "files": [FILE_A]}, self.do("deliver"))
+        self.assertEqual([], self.github.writes())
+
+    def test_refresh_keeps_the_reviewers_title_and_notes_and_updates_the_fix(self):
+        ready = self.ready()
+        pull = self.github.pulls[ready["pr"]]
+        title, note = "Giữ tiêu đề", "\n\n### Ý kiến\nKhông đổi phần này."
+        pull.update(title=title, body=pull["body"] + note)
+        self.github.push_main({FILE_B: b"elsewhere\n"})
+        self.ask["report"]["agent"]["change"] = "Giữ tỷ lệ ở khung nhỏ"
+        self.ask["report"]["luu_y"] = ["Đã thử lại"]
+        self.assertEqual("done", self.do("deliver", pr=ready["pr"])["status"])
+        self.assertEqual(title, pull["title"])
+        for text in (note, "Giữ tỷ lệ ở khung nhỏ", "Đã thử lại"):
+            self.assertEqual(1, pull["body"].count(text))
+        self.assertNotIn("Đổi số", pull["body"])
+        writes = self.github.writes()
+        self.do("deliver", pr=ready["pr"])
+        self.assertEqual(writes, self.github.writes())
+
     def test_a_commit_of_somebody_else_is_not_covered_without_asking(self):
         done = self.do("deliver")
         entries = {**self.github.files_at(BRANCH), FILE_B: self.github.blob(b"by hand\n")}
@@ -218,6 +256,75 @@ class Deliver(Case):
 
 
 class LookAndMerge(Case):
+    def test_synced_pr_cannot_overwrite_a_change_to_the_approved_file(self):
+        ready = self.ready()
+        main = self.github.push_main({FILE_A: b"changed on main\n"})
+        entries = {**self.github.files_at(main), FILE_A: self.github.blob(FIXED.encode())}
+        ready["head"] = self.github.refs[BRANCH] = self.github.commit(self.github.tree(entries), [ready["head"], main])
+        self.github.pulls[ready["pr"]]["base"]["sha"] = main
+        self.github.catch_up(BRANCH)
+        self.github.ci(ready["pr"])
+        self.ask["report"]["luu_y"] = ["Không ghi vào PR này"]
+        writes = self.github.writes()
+        for op in ("look", "merge"):
+            with self.subTest(op=op):
+                seen = self.do(op, **ready)
+                self.assertEqual(("main_changed", [FILE_A]), (seen["status"], seen.get("files")))
+        self.assertEqual(writes, self.github.writes())
+        self.assertEqual(main, self.github.refs["main"])
+
+    def test_a_different_executable_bit_blocks_the_merge_before_it_happens(self):
+        ready = self.ready()
+        self.executable(ready["head"])
+        seen, done = self.do("look", **ready), self.do("merge", **ready)
+        self.assertIn("other_content", seen["reasons"])
+        self.assertEqual("open", done["status"])
+        self.assertEqual([], self.github.writes("/merge"))
+
+    def test_main_moves_during_the_last_checks_before_the_merge(self):
+        ready = self.ready()
+        pages = self.github.pages
+
+        def move_main(path, *args, **kwargs):
+            if path.endswith("/files"):
+                self.github.push_main({FILE_A: b"new version\n"})
+            return pages(path, *args, **kwargs)
+
+        self.github.pages = move_main
+        seen = self.do("merge", **ready)
+        self.assertEqual("main_changed", seen["status"])
+        self.assertEqual([], self.github.writes("/merge"))
+
+    def test_a_reviewers_list_is_not_the_bots_list_even_on_a_legacy_pr(self):
+        for legacy in (False, True):
+            with self.subTest(legacy=legacy):
+                self.setUp()
+                ready = self.ready()
+                pull = self.github.pulls[ready["pr"]]
+                if legacy:
+                    pull["body"] = flow.pr_body(7, self.ask["report"])
+                reviewer = "\n\n### Lưu ý\n- Hỏi đội vận hành trước."
+                pull["body"] += reviewer
+                self.ask["report"]["luu_y"] = ["Màn hình nhỏ"]
+                self.do("look", **ready)
+                self.ask["report"]["luu_y"].append("Màn hình rộng")
+                self.do("look", **ready)
+                self.do("deliver", pr=ready["pr"])
+                for text in (reviewer, "Màn hình nhỏ", "Màn hình rộng", "Refs #7"):
+                    self.assertEqual(1, pull["body"].count(text), text)
+                self.assertIn("<!-- agent-team:", pull["body"])
+
+    def test_existing_notes_of_a_legacy_pr_are_not_duplicated(self):
+        ready = self.ready()
+        pull = self.github.pulls[ready["pr"]]
+        pull["body"] = flow.pr_body(7, self.ask["report"]) + "\n\n### Lưu ý\n- Ghi chú cũ\n\n### Ý kiến\nGiữ lại."
+        self.ask["report"]["luu_y"] = ["Ghi chú cũ", "Ghi chú mới"]
+        self.do("look", **ready)
+        self.do("look", **ready)
+        for text in ("Ghi chú cũ", "Ghi chú mới", "Giữ lại.", "<!-- agent-team:"):
+            self.assertIn(text, pull["body"])
+        self.assertEqual(1, pull["body"].count("Ghi chú cũ"))
+
     def test_an_extra_file_in_a_manual_merge_is_not_the_accepted_fix_even_when_live(self):
         for method in ("squash", "merge"):
             with self.subTest(method):
@@ -361,6 +468,31 @@ class Issue(Case):
         self.assertEqual({"status": "done", "number": 2}, self.put("Khác", source="tg:-100/6"))
         self.assertEqual(2, len(self.github.issues))
 
+    def test_retry_finds_the_source_mark_even_if_the_label_was_removed(self):
+        self.github.fail("POST", "/issues", applied=True)
+        self.assertEqual("error", self.put("Ảnh méo")["status"])
+        self.github.issues[1].update(labels=[], state="closed")
+        self.github.add_issue(2, body=self.github.issues[1]["body"])
+        self.github.issues[2]["pull_request"] = {}
+        self.assertEqual({"status": "done", "number": 1}, self.put("Ảnh méo"))
+        self.assertEqual([("POST", "/issues")], self.github.writes("/issues"))
+
+    def test_issue_and_pr_remove_private_link_suffixes_but_keep_ordinary_questions(self):
+        for link in ("www.example.org/p", "example.org/p", "EXAMPLE.org:8443", "//example.org/p",
+                     "/don-hang", "./don-hang", "../don-hang", "orders/view", "page.html", "https://example.org/p"):
+            with self.subTest(link=link):
+                self.setUp()
+                text = f"Đúng chưa? ({link}?client=PrivateA&value=B#PrivateB), xem {link}#PrivateC rồi báo lại."
+                self.put(text, title=text)
+                self.ask["report"]["agent"]["cause"] = text
+                done = self.do("deliver", title=text)
+                issue, pull = self.github.issues[1], self.github.pulls[done["pr"]]
+                for field in (issue["title"], issue["body"], pull["title"], pull["body"], self.github.commits[done["head"]]["message"]):
+                    self.assertNotIn("Private", field)
+                    self.assertIn("Đúng chưa?", field)
+                    self.assertIn("rồi báo lại.", field)
+        self.assertEqual("Đồng ý không? Có/không? C# và #42", github_cli.clean("Đồng ý không? Có/không? C# và #42"))
+
     def test_found_however_many_issues_came_after_it(self):
         for later in (99, 100, 250):  # the last of the first page, the first of the second, and further down
             with self.subTest(later=later):
@@ -399,6 +531,98 @@ class Issue(Case):
     def test_a_message_that_imitates_the_mark(self):
         self.put("x " + github_cli.marked("tin", "tg:-100/6"))
         self.assertEqual(2, self.put("thật", source="tg:-100/6")["number"])
+
+
+class QueueChecks(Case):
+    """Pause after a read or even between two writes of the same command."""
+
+    def setUp(self):
+        super().setUp()
+        with tempfile.NamedTemporaryFile(suffix=".sqlite", delete=False) as file:
+            path = Path(file.name)
+        self.addCleanup(path.unlink)
+        self.queue = sqlite3.connect(path, isolation_level=None)
+        self.addCleanup(self.queue.close)
+        self.queue.executescript("""
+            CREATE TABLE tam_dung(bot);
+            CREATE TABLE ticket(id, du_an, so, trang_thai, vao, luot, nguoi_giu, duyet, uy_quyen, pr);
+            INSERT INTO ticket VALUES(1, 'demo', 7, 'dang-giao', 12, 3, 'giao', 1, 1, NULL);
+            CREATE TABLE kenh(ma, du_an, bat);
+            INSERT INTO kenh VALUES('tg:1', 'demo', 1);
+            CREATE TABLE tin_den(kenh, ma, nhom, trang_thai);
+            INSERT INTO tin_den VALUES('tg:1', '2', '2', 'tao');
+        """)
+        self.guard = dict(file=str(path), project="demo", id=1, state="dang-giao", vao=12, luot=3, authorized=1)
+
+    def test_current_delivery_and_authorized_merge_can_write(self):
+        done = self.do("deliver", guard=self.guard)
+        self.assertEqual("done", done["status"])
+        self.queue.execute("UPDATE ticket SET trang_thai = 'cho-merge', pr = ?, nguoi_giu = NULL", (done["pr"],))
+        self.guard.update(state="cho-merge")
+        self.github.ci(done["pr"])
+        seen = self.do("merge", guard=self.guard, pr=done["pr"], head=done["head"])
+        self.assertEqual("merged", seen["status"])
+
+    def test_pause_between_writes_stops_the_branch_or_the_pr(self):
+        for previous in ("/git/blobs", "/git/commits", "/git/refs"):
+            with self.subTest(previous=previous):
+                self.queue.execute("DELETE FROM tam_dung")
+                self.github = GitHub(Clock())
+                post = self.github.post
+
+                def pause(path, body):
+                    value = post(path, body)
+                    if path == previous:
+                        self.queue.execute("INSERT INTO tam_dung VALUES('giao')")
+                    return value
+                self.github.post = pause
+                self.assertEqual("stale", self.do("deliver", guard=self.guard)["status"])
+                self.assertEqual(("POST", previous), self.github.writes()[-1])
+                self.assertFalse(self.github.pulls)
+
+    def test_changed_claim_or_unclaimed_delivery_cannot_write(self):
+        for change in ("luot = 4", "nguoi_giu = NULL"):
+            with self.subTest(change=change):
+                self.queue.execute("UPDATE ticket SET luot = 3, nguoi_giu = 'giao'")
+                self.queue.execute("UPDATE ticket SET " + change)
+                self.assertEqual("stale", self.do("deliver", guard=self.guard)["status"])
+                self.assertEqual([], self.github.writes())
+
+    def test_revoke_while_checking_the_head_prevents_a_merge_and_a_notes_patch(self):
+        ready = self.ready()
+        self.queue.execute("UPDATE ticket SET trang_thai = 'cho-merge', pr = ?, nguoi_giu = NULL", (ready["pr"],))
+        self.guard.update(state="cho-merge")
+        pages = self.github.pages
+
+        def revoke(path, *args, **kwargs):
+            value = pages(path, *args, **kwargs)
+            if path.endswith("/files"):
+                self.queue.execute("UPDATE ticket SET uy_quyen = 0")
+            return value
+        self.github.pages = revoke
+        writes = self.github.writes()
+        for op in ("merge", "look"):
+            with self.subTest(op=op):
+                self.queue.execute("UPDATE ticket SET uy_quyen = 1")
+                if op == "look":
+                    self.ask["report"]["luu_y"] = ["Đã kiểm lại"]
+                self.assertEqual("stale", self.do(op, guard=self.guard, **ready)["status"])
+                self.assertEqual(writes, self.github.writes())
+
+    def test_pause_during_issue_search_prevents_the_post_until_resumed(self):
+        get = self.github.get
+
+        def pause(path):
+            items = get(path)
+            self.queue.execute("INSERT INTO tam_dung VALUES('tat-ca')")
+            return items
+        self.github.get = pause
+        ask = dict(source="tg:1/2", messages=["Ảnh méo"], guard=self.guard)
+        self.assertEqual("stale", self.do("issue", **ask)["status"])
+        self.assertEqual([], self.github.writes())
+        self.github.get = get
+        self.queue.execute("DELETE FROM tam_dung")
+        self.assertEqual({"status": "done", "number": 1}, self.do("issue", **ask))
 
 
 class Project(unittest.TestCase):

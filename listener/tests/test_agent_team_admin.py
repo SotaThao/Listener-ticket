@@ -110,6 +110,8 @@ class AgentTeamAdminTests(unittest.TestCase):
         for more in ({"op": "view"}, {"actor": "other"}, {"action": 1}):
             self.assertEqual(self.command(headers, password=PASSWORD, **more)[0], 400, more)
         self.assertEqual(self.request(PATH, {"action": "duyet", "confirm_password": PASSWORD}, headers)[0], 400)
+        for data in ({"tin": 4}, {"tin": 4, "da_toi": 0}, {"tin": 4, "da_toi": "false"}, None):
+            self.assertEqual(self.command(headers, "tin", PASSWORD, data=data)[0], 400, data)
         self.assertEqual(team.asked, [])
 
     def test_a_refusal_keeps_its_words_and_a_dead_program_is_unavailable(self):
@@ -128,20 +130,69 @@ class AgentTeamAdminTests(unittest.TestCase):
         with self.assertLogs("tg_triage.agent_team_admin", "WARNING"), self.assertRaises(agent_team_admin.Unavailable):
             broken.ask(op="view")
 
-    @unittest.skipUnless(READY, "needs Node with node:sqlite")
-    def test_a_ticket_is_approved_through_the_real_program(self):
+    def queue(self, script):
         file = self.root / "team.sqlite"
         subprocess.run([NODE, "--input-type=module", "-e", """
             const { openTeam } = await import(process.argv[1]); const team = openTeam(process.argv[2])
+            """ + script + "\nteam.close()", PROGRAM.with_name("team.mjs").as_uri(), os.fspath(file)], check=True, capture_output=True)
+        return agent_team_admin.configured({"AGENT_TEAM_FILE": os.fspath(file), "AGENT_TEAM_PROGRAM": os.fspath(PROGRAM), "AGENT_TEAM_NODE": NODE})
+
+    @unittest.skipUnless(READY, "needs Node with node:sqlite")
+    def test_missing_receipts_identify_the_ticket_and_reply_even_for_old_results(self):
+        team = self.serve(self.queue("""
+            const { DatabaseSync } = await import('node:sqlite')
+            const { id } = team.create('listener', { du_an: 'demo', so: 81, tieu_de: 'Ảnh', noi_dung: 'Ảnh méo', nguon: 'tg:1/81' })
+            const db = new DatabaseSync(process.argv[2])
+            for (const source of ['tg:1/81', 'tg:2/22']) {
+              db.prepare("INSERT INTO tin(ticket,den,loai,noi_dung,nguon,trang_thai) VALUES (?, 'khach', 'ket-qua', '', ?, 'khong-ro')").run(id, source)
+            }
+            db.close()
+            """))
+        headers = self.session()
+        pending = self.request("/api/agent-team", headers=headers)[1]["khong_ro"]
+        self.assertEqual([(m["du_an"], m["so"], m["nguon"]) for m in pending], [("demo", 81, "tg:1/81"), ("demo", 81, "tg:2/22")])
+        self.assertTrue(all("đã được xử lý xong" in m["noi_dung"] for m in pending))
+        self.assertEqual(self.command(headers, "tin", PASSWORD, id=None, seen=None, data={"tin": pending[0]["id"]})[0], 400)
+        self.assertEqual(team.ask(op="view")["khong_ro"], pending)
+        self.assertEqual(self.command(headers, "tin", PASSWORD, id=None, seen=None, data={"tin": pending[0]["id"], "da_toi": False})[0], 202)
+        self.assertEqual(team.ask(op="view")["khong_ro"], pending[1:])
+
+    @unittest.skipUnless(READY, "needs Node with node:sqlite")
+    def test_the_overview_remains_available_with_a_backlog_of_long_messages(self):
+        team = self.serve(self.queue("""
+            const kenh = 'tg:1'
+            team.setChannel('owner', { ma: kenh, du_an: 'demo' })
+            const many = Array.from({ length: 1050 }, (_, i) => ({ kenh, ma: String(i + 1), nguoi: '7', noi_dung: 'ỗ'.repeat(4000) }))
+            team.received('tg', many, '1051')
+            for (let i = 0; i < many.length; i += 30) team.sort(kenh, many.slice(i, i + 30).map(m => m.ma), 'hoi-owner', { nhom: many[i].ma })
+            """))
+        headers = self.session()
+        status, page, _ = self.request("/api/agent-team", headers=headers)
+        self.assertEqual(status, 200)
+        self.assertLess(len(json.dumps(page, ensure_ascii=False).encode()), agent_team_admin.LIMIT)
+        self.assertGreater(page["nhom_con_lai"], 0)
+        self.assertEqual(len(page["nhom_cho"]) + page["nhom_con_lai"], 35)
+        group = page["nhom_cho"][0]
+        self.assertEqual((group["nhom"], len(group["tin"])), ("1", 30))
+        self.assertTrue(group["chi_tiet"][0]["noi_dung"].endswith("…"))
+        self.assertEqual(self.command(headers, "nhom", PASSWORD, id=None, seen=None,
+                                      data={"kenh": "tg:1", "nhom": "1", "bo_qua": True})[0], 202)
+        after = team.ask(op="view")
+        self.assertEqual(after["nhom_cho"][0]["nhom"], "31")
+        self.assertEqual(after["nhom_con_lai"], page["nhom_con_lai"] - 1)
+
+    @unittest.skipUnless(READY, "needs Node with node:sqlite")
+    def test_a_ticket_is_approved_through_the_real_program(self):
+        team = self.queue("""
             const { id } = team.create('owner', { du_an: 'demo', so: 7, tieu_de: 'Đổi màu', noi_dung: 'Đổi màu nút' })
             const says = (bot, event, data) => { const claim = team.claim(bot, 'x'); team.event(bot, id, event, data, claim.key) }
             says('ba', 'ro-viec', { tom_tat: 'Đổi màu nút', pham_vi: 'Nút mua', tieu_chi: ['Nút xanh'], uu_tien: 2, do_kho: 'de' })
-            says('dev', 'de-xuat', { main: 'a'.repeat(40), nguyen_nhan: 'a', cach_sua: 'b', tep: ['a.css'], ke_hoach: { checks: ['TC-1: Nút xanh'] } }); team.close()
-            """, PROGRAM.with_name("team.mjs").as_uri(), os.fspath(file)], check=True, capture_output=True)
+            says('dev', 'de-xuat', { main: 'a'.repeat(40), nguyen_nhan: 'a', cach_sua: 'b', tep: ['a.css'], ke_hoach: { checks: ['TC-1: Nút xanh'] } })
+            """)
         progress = self.root / "projects" / "demo" / "progress" / "dev"
         progress.mkdir(parents=True)
         (progress / "ticket-7.json").write_text(json.dumps({"issue_number": 7, "ticket_key": "1", "status": "done", "updated_at": 5, "model": "m", "usage": {}, "trace_steps": []}), encoding="utf-8")
-        self.serve(agent_team_admin.configured({"AGENT_TEAM_FILE": os.fspath(file), "AGENT_TEAM_PROGRAM": os.fspath(PROGRAM), "AGENT_TEAM_NODE": NODE}))
+        self.serve(team)
         headers = self.session()
         self.assertEqual(self.request("/api/agent-team", headers=headers)[1]["ticket"][0]["trang_thai"], "cho-duyet")
         seen = self.request("/api/agent-team/tickets/1", headers=headers)[1]

@@ -3,12 +3,12 @@
 import { createHash } from 'node:crypto'
 import { copyFileSync, existsSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { crc32, inflateSync } from 'node:zlib'
 import { checkImage, CONTRACTS, criterionId, criterionLines, validate } from '../core/contracts.mjs'
 import { Refused } from '../step-journal/note.mjs'
 import { answerOf, brief, keepReport, left, loadFix, modelFor, newId, sender, session, spend, ticketFolder, whileHeld, wordList, words } from './context.mjs'
 import { runJob } from './job.mjs'
 import { displayLine } from './handoff.mjs'
-import { pngSize } from './tg-triage.mjs'
 
 const observations = items => Array.isArray(items) ? items.map(item => ({ id: item?.id, ok: item?.ok, seen: words(item?.seen, 600) })) : []
 function evidence(ticket, note, criteria) {
@@ -50,6 +50,54 @@ export async function inCopy(ctx, ticket, fix, bot, { agent, check = false, sign
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex')
 
+/** A digest can match even when the file contains nothing but a plausible PNG header. */
+function readablePng(data) {
+  if (!data || data.length < 1000 || data.toString('latin1', 0, 8) !== '\x89PNG\r\n\x1a\n') return false
+  const width = data.readUInt32BE(16), height = data.readUInt32BE(20), depth = data[24], color = data[25]
+  const depths = { 0: [1, 2, 4, 8, 16], 2: [8, 16], 3: [1, 2, 4, 8], 4: [8, 16], 6: [8, 16] }
+  if (width < 200 || height < 200 || !depths[color]?.includes(depth) || data[26] || data[27] || data[28] > 1) return false
+  const parts = []
+  let palette = false, previous = ''
+  for (let at = 8; at + 12 <= data.length;) {
+    const size = data.readUInt32BE(at), type = data.toString('latin1', at + 4, at + 8), end = at + 8 + size
+    if (end + 4 > data.length || crc32(data.subarray(at + 4, end)) !== data.readUInt32BE(end)) return false
+    if (at === 8) {
+      if (type !== 'IHDR' || size !== 13) return false
+    } else if (type === 'PLTE') {
+      if (palette || parts.length || color === 0 || color === 4 || !size || size % 3 || size > 768 || (color === 3 && size > 3 * 2 ** depth)) return false
+      palette = true
+    } else if (type === 'IDAT') {
+      if ((parts.length && previous !== 'IDAT') || (color === 3 && !palette)) return false
+      parts.push(data.subarray(at + 8, end))
+    } else if (type === 'IEND') {
+      if (size || end + 4 !== data.length || !parts.length) return false
+    } else if (!/^[a-z][a-zA-Z][A-Z][a-zA-Z]$/.test(type)) return false // unknown critical chunk
+    previous = type
+    at = end + 4
+  }
+  if (previous !== 'IEND') return false
+  // Adam7 images have seven passes. Each row of each pass starts with a filter byte.
+  const bits = depth * [1, 0, 3, 1, 2, 0, 4][color]
+  const passes = data[28] ? [[0, 0, 8, 8], [4, 0, 8, 8], [0, 4, 4, 8], [2, 0, 4, 4], [0, 2, 2, 4], [1, 0, 2, 2], [0, 1, 1, 2]] : [[0, 0, 1, 1]]
+  const rows = passes.map(([x, y, dx, dy]) => [1 + Math.ceil(Math.ceil((width - x) / dx) * bits / 8), Math.ceil((height - y) / dy)])
+  const expected = rows.reduce((total, [stride, count]) => total + stride * count, 0)
+  if (expected > 128 << 20) return false // bound expansion even if the header itself is corrupt
+  const compressed = Buffer.concat(parts)
+  try {
+    const { buffer, engine } = inflateSync(compressed, { info: true, maxOutputLength: expected })
+    if (engine.bytesWritten !== compressed.length || buffer.length !== expected) return false
+    let offset = 0
+    for (const [stride, count] of rows) for (let i = 0; i < count; i++, offset += stride) if (buffer[offset] > 4) return false
+    return true
+  } catch { return false }
+}
+
+function screenshot(dir, name) {
+  const data = left(dir, name, 8 << 20)
+  if (!readablePng(data)) throw new Refused('evidence', 'Thiếu ảnh hoặc không đọc được ảnh PNG: ' + name)
+  return data
+}
+
 /** Before delivery, check the latest verdict for this fix. A v2 verdict predating hashes has no digest to compare. */
 export function verifyAcceptance(ctx, ticket) {
   const last = ctx.team.history(ticket.id).findLast(e => ['tra-ban-sua', 'nghiem-thu-dat', 'thieu-bang-chung', 'khong-dat'].includes(e.su_kien))
@@ -58,8 +106,7 @@ export function verifyAcceptance(ctx, ticket) {
   if (proof.sha256 === undefined) return true
   if (!ticket.ban_sua || proof.ban_sua !== ticket.ban_sua || proof.anh !== checkImage(ticket.ban_sua) || /[/\\]/.test(proof.anh)) return false
   try {
-    const data = left(ctx.cfg.jobs, proof.anh, 8 << 20)
-    return data !== null && sha256(data) === proof.sha256
+    return sha256(screenshot(ctx.cfg.jobs, proof.anh)) === proof.sha256
   } catch { return false }
 }
 
@@ -87,7 +134,7 @@ export async function accept(ctx, claim) {
       verdict = { status, note: words(said.note), criteria, luu_y: said.luu_y }
       if (status === 'pass') {
         validate({ criteria: CONTRACTS.accepted.need.criteria }, 'NGHIEM-THU.json', verdict, ticket)
-        verdict.image = pngSize(join(dir, 'evidence', 'check.png')).data
+        verdict.image = screenshot(join(dir, 'evidence'), 'check.png')
       } else if (status === 'fail') {
         verdict.cach_thu = Array.isArray(said.steps) && said.steps.map(step => words(step))
         validate(CONTRACTS.rejected.need, 'NGHIEM-THU.json', { ...verdict, ly_do: verdict.note }, ticket)
@@ -119,6 +166,7 @@ export async function live(ctx, claim) {
   if (out.state !== 'done') throw new Refused('live', `Chưa kiểm được trang thật: ${out.code} ${out.reason}`)
   const say = sender(ctx, claim, 'qa', out.luu_y)
   const { status, note } = out.result, anh = job.id + '-live.png'
+  screenshot(ctx.cfg.jobs, anh)
   if (status === 'unsure') return say('kiem-khong-dat', { ly_do: 'Chưa đủ căn cứ trên trang thật. ' + note, chua_ket_luan: true, anh })
   const criteria = observations(out.result.criteria), lines = evidence(ticket, note, criteria)
   if (status === 'fixed') return say('kiem-dat', { bang_chung: lines, criteria, anh })

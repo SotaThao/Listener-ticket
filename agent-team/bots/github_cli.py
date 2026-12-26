@@ -5,10 +5,13 @@ are. A request names its project, see `use`. New here: a request says how things
 looks at GitHub first, so there is nothing to remember and nothing is made twice.
 """
 import base64
+from contextlib import closing
 import hashlib
 import itertools
 import json
+from pathlib import Path
 import re
+import sqlite3
 import sys
 
 from tg_triage import delivery_flow as flow
@@ -18,6 +21,50 @@ from tg_triage.delivery_worker import Refused, Worker
 from tg_triage.issue_format import _quote, redact, redact_public_ticket_text, sanitize
 
 LABEL = "source:agent-team"
+
+
+class Stale(Exception):
+    """The Owner stopped this operation or the queue moved on while GitHub was being read."""
+
+
+def may_write(ask):
+    # One read-only snapshot per write. Never hold a database transaction across a network request.
+    guard = ask["guard"]
+    with closing(sqlite3.connect(Path(guard["file"]).resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        if ask["op"] == "issue":
+            channel, group = ask["source"].rsplit("/", 1)
+            return db.execute("""
+                SELECT 1 FROM kenh k JOIN tin_den t ON k.ma = t.kenh
+                WHERE k.ma = ? AND k.du_an = ? AND k.bat = 1 AND t.nhom = ? AND t.trang_thai = 'tao'
+                AND NOT EXISTS (SELECT 1 FROM tam_dung WHERE bot IN ('listener', 'tat-ca'))
+            """, (channel, guard["project"], group)).fetchone()
+        state = guard["state"]
+        if state == "dang-giao" and ask["op"] != "deliver" or ask["op"] == "merge" and not guard["authorized"]:
+            return False
+        return db.execute("""
+            SELECT 1 FROM ticket WHERE id = ? AND du_an = ? AND so = ? AND trang_thai = ? AND vao = ? AND luot = ?
+            AND duyet = 1 AND uy_quyen = ? AND pr IS ?
+            AND (trang_thai = 'cho-merge' OR (trang_thai = 'dang-giao' AND nguoi_giu IS NOT NULL))
+            AND NOT EXISTS (SELECT 1 FROM tam_dung WHERE bot IN ('giao', 'tat-ca'))
+        """, (guard["id"], guard["project"], ask["number"], state, guard["vao"], guard["luot"],
+              guard["authorized"], ask.get("pr"))).fetchone()
+
+
+class CheckedGitHub:
+    """One command can write several times, including a PATCH during 'look'."""
+    def __init__(self, client, ask):
+        self.client, self.ask = client, ask
+
+    def __getattr__(self, name):
+        method = getattr(self.client, name)
+        if name not in ("post", "patch", "put"):
+            return method
+
+        def write(path, body):
+            if not may_write(self.ask):
+                raise Stale
+            return method(path, body)
+        return write
 
 
 def use(project):
@@ -60,8 +107,21 @@ def mark(number):
     return f"Agent-Team: #{number}"
 
 
-def shas(files):
-    return {path: item["sha"] for path, item in files.items()}
+def contents(tree):
+    # A blob hash alone does not say whether the file is executable.
+    return {path: (item["sha"], item["mode"]) for path, item in tree.items()}
+
+
+def accepted(base, files):
+    return {path: (blob_sha(text), base.get(path, {}).get("mode", "100644")) for path, text in files.items()}
+
+
+def changed_on_main(read, ask, main, base):
+    if main == ask["main"]:
+        return []
+    reviewed = contents(read._main_tree(ask["main"])[1])
+    current = contents(base)
+    return sorted(path for path in ask["files"] if current.get(path) != reviewed.get(path))
 
 
 def exactly(github, number, files):
@@ -84,8 +144,7 @@ def merged_exactly(github, pull, files):
     read = Reader(github)
     before = read._main_tree(parents[0]["sha"])[1]
     after = read._main_tree(commit)[1]
-    wanted = {**shas(before), **{path: blob_sha(text) for path, text in files.items()}}
-    return shas(after) == wanted and all(item["mode"] == before.get(path, {}).get("mode", "100644") for path, item in after.items())
+    return contents(after) == {**contents(before), **accepted(before, files)}
 
 
 def check_files(files, scope, at_main):
@@ -109,7 +168,28 @@ def public_notes(notes):
         public = public[:30] + [f"Còn {len(public) - 30} lưu ý, xem trong Admin."]
     if len(safe) != len(notes):
         public.append("Có lưu ý đã bị ẩn vì có thể chứa khóa hoặc token.")
-    return "\n\n### Lưu ý\n" + "\n".join("- " + text for text in public) if public else ""
+    return "### Lưu ý\n" + "\n".join("- " + text for text in public) if public else ""
+
+
+def section(body, kind, text):
+    """Only replace an intact block we wrote. Even edits inside the markers belong to the reviewer."""
+    end = f"<!-- /agent-team:{kind} -->"
+    block = f"{marked(kind, text)}\n\n{text}\n\n{end}" if text else ""
+    pattern = rf"(<!-- agent-team:{kind}:[0-9a-f]{{64}} -->)\r?\n\r?\n(.*?)\r?\n\r?\n{end}"
+    for match in re.finditer(pattern, body, re.S):
+        old = match[2].replace("\r\n", "\n")
+        if match[1] == marked(kind, old):
+            return body if old == text else body[:match.start()] + block + body[match.end():]
+    if not text:
+        return body
+    # Legacy PRs have no markers. Adopt only an exact report or the known prefix of our notes after the patch hash.
+    if kind == "report" and text in body:
+        return body.replace(text, block, 1)
+    if kind == "notes":
+        legacy = re.search(r"Patch SHA256: [0-9a-f]{64}\n\n(### Lưu ý(?:\n- [^\n]*)+)", body)
+        if legacy and (legacy[1] == text or text.startswith(legacy[1] + "\n")):
+            return body[:legacy.start(1)] + block + body[legacy.end(1):]
+    return body + ("\n\n" if body else "") + block
 
 
 def deliver(github, ask):
@@ -120,17 +200,16 @@ def deliver(github, ask):
     if agent := report.get("agent"):
         report["agent"] = {**agent, "cause": public_text(agent["cause"]), "change": public_text(agent["change"]),
                            "checks": [{**check, "name": public_text(check["name"], 200)} for check in agent["checks"]]}
-    body, title = flow.pr_body(number, report) + public_notes(notes), flow.quoted(public_text(ask["title"], 200))
+    body, title = flow.pr_body(number, report), flow.quoted(public_text(ask["title"], 200))
     pull = github.get(f"/pulls/{ask['pr']}") if ask.get("pr") else None
     if pull and pull.get("merged"):
         return {"status": "merged", "commit": pull["merge_commit_sha"]}
     main = read._head_of_main()
     tree, at_main = read._main_tree(main)
-    check_files(files, ask["scope"], at_main)
-    reviewed = shas(read._main_tree(ask["main"])[1])
-    moved = sorted(path for path in files if shas(at_main).get(path) != reviewed.get(path))
+    moved = changed_on_main(read, ask, main, at_main)
     if moved:
         return {"status": "main_changed", "files": moved}
+    check_files(files, ask["scope"], at_main)
     branch = branch_of(number)
     try:
         head = github.get("/git/ref/heads/" + branch)["object"]["sha"]
@@ -139,8 +218,8 @@ def deliver(github, ask):
             raise
         head = None
     newest = bool(head) and github.get(f"/compare/{main}...{head}").get("behind_by") == 0
-    wanted = {**shas(at_main), **{path: blob_sha(text) for path, text in files.items()}}
-    if not newest or shas(read._main_tree(head)[1]) != wanted:
+    wanted = {**contents(at_main), **accepted(at_main, files)}
+    if not newest or contents(read._main_tree(head)[1]) != wanted:
         if head and mark(number) not in github.get("/git/commits/" + head).get("message", "") and head != ask.get("over"):
             return {"status": "foreign", "head": head}
         entries = [{"path": path, "mode": at_main.get(path, {}).get("mode", "100644"), "type": "blob", "sha": github.post(
@@ -161,11 +240,22 @@ def deliver(github, ask):
         found = [item for item in github.pages(f"/pulls?state=all&base=main&head={flow.REPO.split('/')[0]}:{branch}")
                  if (item["head"].get("repo") or {}).get("full_name") == flow.REPO and not (item.get("merged_at") or item.get("merged"))]
         pull = next((item for item in found if item.get("state") == "open"), found[0] if found else None)
-    text = {"title": f"{branch}: {title}"[:200], "body": body}
+    if pull:
+        # Refresh after the branch writes: a reviewer may have edited the PR in the meantime.
+        pull = github.get(f"/pulls/{pull['number']}")
+        if pull.get("merged"):
+            return {"status": "merged", "commit": pull["merge_commit_sha"]}
+    original = (pull or {}).get("body") or ""
+    updated = section(section(original, "notes", public_notes(notes)), "report", body) if original else section(
+        section("", "report", body), "notes", public_notes(notes))
     if pull is None:
-        pull = github.post("/pulls", {**text, "head": branch, "base": "main"})
-    elif pull.get("state") != "open" or any(pull.get(name) != value for name, value in text.items()):
-        github.patch(f"/pulls/{pull['number']}", {**text, "state": "open"})
+        pull = github.post("/pulls", {"title": f"{branch}: {title}"[:200], "body": updated, "head": branch, "base": "main"})
+    else:
+        changes = {"body": updated} if updated != original else {}
+        if pull.get("state") != "open":
+            changes["state"] = "open"
+        if changes:
+            github.patch(f"/pulls/{pull['number']}", changes)
     return {"status": "done", "pr": pull["number"], "head": head}
 
 
@@ -190,21 +280,34 @@ def look(github, ask):
         return {"status": "merged", "commit": commit, "head": head, "deployed": flow.proof_status(proofs), "proofs": proofs}
     if pull.get("state") != "open":
         return {"status": "closed", "head": head}
-    reasons, run, _ = Reader(github)._pull_facts(pull)
+    read = Reader(github)
+    reasons, run, main = read._pull_facts(pull)
+    if main:
+        base = read._main_tree(main)[1]
+        moved = changed_on_main(read, ask, main, base)
+        if moved:
+            return {"status": "main_changed", "files": moved, "reasons": ["main_changed"], "head": head}
     if pull.get("mergeable") is None:  # GitHub is still working it out
         reasons = ["mergeable_unknown" if reason == "not_mergeable" else reason for reason in reasons]
     elif pull.get("mergeable_state") == "unstable":
         reasons.append("other_check")  # one that GĐ3 does not know
-    if not exactly(github, ask["pr"], ask["files"]):
+    matches = exactly(github, ask["pr"], ask["files"])
+    if main and matches:
+        actual = contents(read._main_tree(head)[1])
+        matches = all(actual.get(path) == state for path, state in accepted(base, ask["files"]).items())
+    if not matches:
         reasons.append("other_content")
     elif notes := public_notes(ask["report"].get("luu_y", [])):
         # Only replace our list. Preserve the checks recorded at delivery and any edits by the reviewer.
         body = pull.get("body") or ""
-        section = re.search(r"\n\n### Lưu ý(?:\n- [^\n]*)+", body)
-        updated = body[:section.start()] + notes + body[section.end():] if section else body + notes
+        updated = section(body, "notes", notes)
         if updated != body:
-            github.patch(f"/pulls/{ask['pr']}", {"body": updated})
-    answer = {"status": "open", "head": head, "reasons": reasons, "conflict": pull.get("mergeable") is False
+            latest = github.get(f"/pulls/{ask['pr']}")
+            body = latest.get("body") or ""
+            updated = section(body, "notes", notes)
+            if latest.get("state") == "open" and updated != body:
+                github.patch(f"/pulls/{ask['pr']}", {"body": updated})
+    answer = {"status": "open", "head": head, "main": main, "reasons": reasons, "conflict": pull.get("mergeable") is False
               and pull.get("mergeable_state") == "dirty"}
     if set(reasons) & flow.CI_FAILURES:
         job, step = flow.failed_step(github.pages(f"/actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs", key="jobs"))
@@ -217,6 +320,9 @@ def merge(github, ask):
     seen = look(github, ask)
     if seen["status"] != "open" or seen["reasons"] or seen["head"] != ask["head"]:
         return seen
+    # GitHub pins only the PR head in the merge request. Do not use a stale comparison after reading files and CI.
+    if Reader(github)._head_of_main() != seen["main"]:
+        return look(github, ask)
     github.put(f"/pulls/{ask['pr']}/merge", {"sha": ask["head"], "merge_method": "squash"})
     return look(github, ask)
 
@@ -224,16 +330,28 @@ def merge(github, ask):
 # The way people write it in a chat, on top of what code_redact knows.
 SPOKEN = re.compile(r"(?i)(?<!\w)((?:mật\s*khẩu|mat\s*khau|mk|pass(?:word|wd|code)?|pwd|pin|otp|token|secret|api[ _-]?key|khóa)"
                     r"\s*(?:(?:mới|của\s+\w+)\s*)?(?::|=|\blà\b|\bis\b)\s*)(\S+[^\n,;]*)")  # it may have spaces in it
-BARE_LINK = re.compile(r"(?i)(?<!\w)(?:www\.|ftp://)\S+")
+LINK = re.compile(r"""[^\s<>"'\x60]+""")
+
+
+def without_parameters(match):
+    # Bare hosts and relative paths are common in chat. A sentence ending in "?" is not a URL.
+    value = match[0]
+    base, marker, rest = re.split(r"([?#])", value, maxsplit=1) if "?" in value or "#" in value else (value, "", "")
+    if not rest or not ("/" in base or "." in base or marker == "?" and "=" in rest and base):
+        return value
+    return base + rest[len(rest.rstrip(".,;:!)]}")):]
 
 
 def clean(text):
-    return redact(redact_public_ticket_text(SPOKEN.sub(lambda match: match[1] + REDACTED, text)))
+    text = LINK.sub(without_parameters, text)
+    text = redact(redact_public_ticket_text(SPOKEN.sub(lambda match: match[1] + REDACTED, text)))
+    text = re.sub(r"(?i)(?<!\w)ftp://\S+", "[liên kết đã ẩn]", text)
+    return re.sub(r"(?i)(?<!\w)www(?=\.)", lambda match: match[0] + "\u200b", text)
 
 
 def public_text(text, limit=4000):
     """What an Agent or a person wrote, for a pull request that everybody may read. A line that may hold a key is left out."""
-    lines = ["[đã ẩn]" if contains_secret(line) else BARE_LINK.sub("", clean(line)) for line in str(text).splitlines()]
+    lines = ["[đã ẩn]" if contains_secret(line) else clean(line) for line in str(text).splitlines()]
     return "\n".join(lines)[:limit]
 
 
@@ -241,7 +359,7 @@ def issue(github, ask):
     """The issue for a group of messages. Its mark says which one, so asking again finds it instead of making another."""
     found = marked("tin", ask["source"])
     for page in itertools.count(1):  # to the very end: a page that cannot be read raises, and nothing is made
-        items = github.get(f"/issues?state=all&labels={LABEL}&sort=created&direction=desc&per_page=100&page={page}")
+        items = github.get(f"/issues?state=all&sort=created&direction=desc&per_page=100&page={page}")
         for item in items:
             if found in (item.get("body") or "") and "pull_request" not in item:
                 return {"status": "done", "number": item["number"]}
@@ -265,7 +383,13 @@ ASKS = {"deliver": deliver, "look": look, "merge": merge, "issue": issue}
 
 def answer(ask, github=None):
     try:
-        return ASKS[ask["op"]](github or GitHub(ask["token"], **use(ask["project"])), ask)
+        operation = ASKS[ask["op"]]
+        client = github or GitHub(ask["token"], **use(ask["project"]))
+        if github is None or "guard" in ask:
+            client = CheckedGitHub(client, ask)
+        return operation(client, ask)
+    except Stale:
+        return {"status": "stale"}
     except GitHubError as error:
         return {"status": "error", "code": f"github_{error.status}"}
     except Refused as error:

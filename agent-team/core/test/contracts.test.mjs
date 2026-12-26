@@ -132,7 +132,7 @@ test('a blank Owner answer in the old history cannot replenish a peer return', (
 })
 
 test('the queue itself refuses a blank answer to a repeated peer return', () => {
-  const ticket = { trang_thai: 'cho-owner' }, history = [{ vai: 'dev', su_kien: 'hoi-owner', du_lieu: { tra: 'tra-ba' } }]
+  const ticket = { trang_thai: 'cho-owner', tieu_chi: fields.tieu_chi }, history = [{ vai: 'dev', su_kien: 'hoi-owner', du_lieu: { tra: 'tra-ba' } }]
   const answer = (noi_dung, past = history) => next(ticket, 'owner', 'tra-loi', { den: 'dang-de-xuat', noi_dung }, past).change.trang_thai
   assert.throws(() => answer('  '), /Cần trả lời/)
   assert.equal(answer('Khung 390 px'), 'dang-de-xuat')

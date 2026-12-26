@@ -88,17 +88,20 @@ export function loadFix(ctx, ticket) {
 const folderOf = (ctx, ticket) => join(ctx.cfg?.tickets ?? join(ctx.home, 'tickets'), ticket.du_an, 'ticket-' + ticket.so)
 
 /** Stage the whole context before replacing the previous set. The last exported event is local to that set. */
-function writeHandoff(ctx, ticket, force = false) {
+function writeHandoff(ctx, { id }, force = false) {
+  // The caller may have read the ticket before another bot finished. Export one SQLite snapshot, including its pictures.
+  const { ticket, history, messages } = ctx.team.snapshot(id)
   const dir = folderOf(ctx, ticket), current = join(dir, 'context')
   const existing = lstatSync(current, { throwIfNoEntry: false })
   if (existing && !existing.isDirectory()) throw new Refused('context', 'Thư mục context không hợp lệ.')
-  const history = ctx.team.history(ticket.id), version = String(history.at(-1).id)
+  const version = String(history.at(-1).id)
   if (!force && left(current, '.su-kien')?.toString() === version) return
   mkdirSync(dir, { recursive: true })
   const next = mkdtempSync(join(dir, '.context-')), previous = next + '.cu'
   try {
-    writeContext(ctx, ticket, history, next)
+    writeContext(ctx, ticket, history, messages, next)
     writeFileSync(join(next, '.su-kien'), version, { mode: 0o600 })
+    if (Number(left(current, '.su-kien')) > Number(version)) return
     if (existing) renameSync(current, previous)
     try { renameSync(next, current) } catch (error) {
       if (existing) renameSync(previous, current)
@@ -114,7 +117,7 @@ export function refreshHandoff(ctx, ticket) {
   catch (error) { console.error(`${ticket.du_an}#${ticket.so} chưa ghi được tài liệu bàn giao: ${error.message}`) }
 }
 
-function writeContext(ctx, ticket, history, given) {
+function writeContext(ctx, ticket, history, sources, given) {
   const dir = join(given, 'ban-giao')
   const cho = ['dang-tai-hien', 'dang-kiem'].includes(ticket.trang_thai) ? 'qa' : undefined
   const docs = handoffDocs(ticket, history, { cho })
@@ -133,7 +136,7 @@ function writeContext(ctx, ticket, history, given) {
   put('owner.md', of('tra-loi', 'tra-lai', 'duyet').map(event => event.du_lieu.noi_dung || event.du_lieu.ly_do).filter(Boolean).map((text, i) => `### Lần ${i + 1}\n${displayText(text)}`).join('\n\n'))
   // The pictures of the customer, where the guides look for them.
   const pictures = join(given, 'anh')
-  for (const { anh } of ctx.team.messagesOf(ticket.id)) for (const file of anh) {
+  for (const { anh } of sources) for (const file of anh) {
     if (existsSync(join(ctx.home, 'anh', file))) { mkdirSync(pictures, { recursive: true }); copyFileSync(join(ctx.home, 'anh', file), join(pictures, file)) }
   }
 }
