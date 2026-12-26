@@ -135,8 +135,8 @@ class AgentTeamAdminTests(unittest.TestCase):
             const { openTeam } = await import(process.argv[1]); const team = openTeam(process.argv[2])
             const { id } = team.create('owner', { du_an: 'demo', so: 7, tieu_de: 'Đổi màu', noi_dung: 'Đổi màu nút' })
             const says = (bot, event, data) => { const claim = team.claim(bot, 'x'); team.event(bot, id, event, data, claim.key) }
-            says('ba', 'ro-viec', { tieu_chi: ['Nút xanh'], uu_tien: 2, do_kho: 'de' })
-            says('dev', 'de-xuat', { nguyen_nhan: 'a', cach_sua: 'b', tep: ['a.css'], ke_hoach: { checks: ['TC-1: Nút xanh'] } }); team.close()
+            says('ba', 'ro-viec', { tom_tat: 'Đổi màu nút', pham_vi: 'Nút mua', tieu_chi: ['Nút xanh'], uu_tien: 2, do_kho: 'de' })
+            says('dev', 'de-xuat', { main: 'a'.repeat(40), nguyen_nhan: 'a', cach_sua: 'b', tep: ['a.css'], ke_hoach: { checks: ['TC-1: Nút xanh'] } }); team.close()
             """, PROGRAM.with_name("team.mjs").as_uri(), os.fspath(file)], check=True, capture_output=True)
         progress = self.root / "projects" / "demo" / "progress" / "dev"
         progress.mkdir(parents=True)

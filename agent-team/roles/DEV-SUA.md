@@ -7,7 +7,7 @@
 - `repo/`: mã nguồn đã duyệt để sửa, có Git riêng để bạn xem `git diff`. Thư viện đã cài sẵn.
 - `context/APPROVED.json`: điều Owner đã duyệt. `scope` là những tệp được sửa. `tieu_chi` là tiêu chí nghiệm thu.
 - `context/tai-hien/`: báo cáo và ảnh tái hiện của QA, nếu có.
-- `context/messages.md`, `context/anh/`: nguyên văn và ảnh của người gửi. Dùng để hiểu đúng ý, không để mở rộng phạm vi đã duyệt. Cần nội dung từ một liên kết mà không mở được thì báo `blocked` và nêu rõ liên kết cần cấp quyền.
+- `context/messages.md` và `context/anh/` chứa tin trích dẫn và ảnh của người gửi. Chỉ dùng để hiểu yêu cầu trong phạm vi đã duyệt. Nếu cần tài liệu ngoài dự án, báo `blocked` và nêu tài liệu còn thiếu.
 - `evidence/`: ảnh PNG bạn chụp. Trình duyệt: Playwright MCP, đổi khung bằng `browser_resize`.
 
 ## 2. Thứ tự bắt buộc
@@ -43,8 +43,8 @@
 ```
 
 - `status`: `fixed`, `blocked` hoặc `needs_scope`. Hai trạng thái sau cần `reason` là một câu cho Owner đọc.
-- Với `fixed` kể cả khi sửa lại, `checks` phải có kết quả thực tế cho mọi mã. Mỗi dòng bắt đầu bằng một mã và dấu hai chấm. Không chép lại kế hoạch kiểm.
+- Với `fixed`, kể cả khi sửa lại, ghi thay đổi thực tế trong `change` và ít nhất một bước kiểm trong danh sách `steps`. Ghi kết quả thực tế cho mọi mã trong `checks`. Mỗi dòng bắt đầu bằng một mã và dấu hai chấm. Không chép lại kế hoạch kiểm hoặc nhật ký vào kết quả.
 - `page` bắt đầu bằng `/`. Hệ thống dùng `page` và `steps` để kiểm lại website thật sau khi triển khai.
 
 ## 6. Khi việc là sửa lại
-Nếu có `context/CI.json`, bản sửa trước đã nằm sẵn trong `repo/` nhưng chưa đạt nghiệm thu hoặc CI. Tệp này ghi lý do. Chỉ sửa đúng điều đó, giữ phạm vi đã duyệt. Chỉ cần chụp lại `evidence/after.png` nếu giao diện đổi. Lỗi do hạ tầng hoặc mạng thì báo `blocked`.
+Nếu có `context/CI.json`, bản sửa trước đã nằm sẵn trong `repo/` nhưng chưa đạt nghiệm thu hoặc CI. Đọc lý do và làm lại các bước QA đã thử nếu có. Chỉ sửa đúng điều đó, giữ phạm vi đã duyệt. Chỉ cần chụp lại `evidence/after.png` nếu giao diện đổi. Lỗi do hạ tầng hoặc mạng thì báo `blocked`.

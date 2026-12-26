@@ -3,12 +3,24 @@
 import { Refused } from '../step-journal/note.mjs'
 import { notesOf } from '../core/contracts.mjs'
 import { loadFix, sender, whileHeld } from './context.mjs'
-import { inCopy } from './qa.mjs'
+import { inCopy, verifyAcceptance } from './qa.mjs'
 import { holdsSecret } from './tg-triage.mjs'
+
+// Delivery, PR watching and issue creation run in separate loops. Count only consecutive rejections of the same request.
+const rejected = new Map()
 
 /** Asks GitHub. No answer is not a failure of the ticket: the same request can be made again later. */
 export async function github(ctx, request) {
   const answer = await ctx.deps.github({ ...request, project: ctx.project.github }, ctx.token()), name = 'github ' + ctx.project.ma
+  const key = JSON.stringify([ctx.home, ctx.project.ma, request.op, request.source ?? request.number, request.pr, request.head])
+  if (answer.status === 'error' && answer.code === 'github_422') {
+    const count = (rejected.get(key) || 0) + 1
+    if (count >= 3) {
+      rejected.delete(key)
+      return { status: 'refused', code: answer.code }
+    }
+    rejected.set(key, count)
+  } else rejected.delete(key)
   if (answer.status === 'error') {
     if (['github_401', 'github_403', 'github_404'].includes(answer.code)) ctx.team.connectionFailed(name, `${answer.code.slice(7)}. Kiểm tra khóa GitHub và quyền của khóa.`)
     throw Object.assign(new Error('GitHub: ' + answer.code), { again: true })
@@ -23,7 +35,8 @@ const request = (ctx, ticket, fix, history = ctx.team.history(ticket.id)) => ({
   report: { changed: Object.keys(fix.files), patch_sha: ticket.ban_sua.split('@')[1], luu_y: notesOf(history),
     agent: { cause: fix.result.cause, change: fix.result.change, images: fix.images, checks: fix.checks } },
 })
-const REFUSED = { scope: 'có tệp ngoài phạm vi đã duyệt', path: 'có tệp không được tự sửa', secret: 'có khóa hoặc token' }
+const REFUSED = { scope: 'có tệp ngoài phạm vi đã duyệt', path: 'có tệp không được tự sửa', secret: 'có khóa hoặc token',
+  github_422: 'GitHub từ chối yêu cầu 3 lần (422)' }
 
 /** Bring the branch and the pull request to the accepted fix. Returns what to say about the ticket: [event, data]. */
 async function bring(ctx, ticket, fix) {
@@ -39,6 +52,8 @@ async function bring(ctx, ticket, fix) {
 export async function deliver(ctx, claim) {
   const { ticket } = claim, fix = loadFix(ctx, ticket)
   const say = sender(ctx, claim, 'giao')
+  // Without the picture QA judged by there is no acceptance to deliver. DEV loses no repair for it.
+  if (!verifyAcceptance(ctx, ticket)) return say('thieu-bang-chung', { ly_do: 'Ảnh nghiệm thu bị thiếu hoặc không còn khớp với kết luận.' })
   const out = await whileHeld(ctx, claim, signal => inCopy(ctx, ticket, fix, 'giao', { check: true, signal }))
   if (!ctx.team.holds(claim)) throw new Refused('stale', 'Ticket đã bị dừng hoặc giao cho lượt khác.')
   if (out.code === 'checks') return say('khong-dat', { ly_do: out.reason })
@@ -87,7 +102,12 @@ async function watchProject(ctx, tickets) {
 /** Returns true when this pull request is being deployed now. */
 async function decide(ctx, ticket, fix, seen, deploying) {
   const { team } = ctx, say = sender(ctx, ticket, 'giao')
+  if (seen.status === 'refused') return void say('hoi-owner', { cau_hoi: `PR #${ticket.pr}: ${REFUSED[seen.code] || seen.code}.` })
   if (seen.status === 'merged') {
+    if (seen.reasons?.includes('other_content')) {
+      say('merge-loi', { commit: seen.commit, ly_do: `PR #${ticket.pr} đã merge nhưng nội dung khác bản đã nghiệm thu.` })
+      return false
+    }
     if (seen.deployed === 'waiting') return true
     if (seen.deployed !== 'verified') {
       say('merge-loi', { commit: seen.commit, ly_do: `PR #${ticket.pr} đã merge nhưng chưa lên trang thật: ${Object.keys(seen.proofs).filter(name => seen.proofs[name] === 'fail').join(', ')}.` })
@@ -115,5 +135,6 @@ async function decide(ctx, ticket, fix, seen, deploying) {
   if (deploying || !team.mayMerge(ticket.id)) return
   say('bat-dau-merge', { head: seen.head })
   const done = await github(ctx, { op: 'merge', ...request(ctx, ticket, fix), head: seen.head })
+  if (done.status === 'refused') say('hoi-owner', { cau_hoi: `PR #${ticket.pr}: ${REFUSED[done.code] || done.code}.` })
   return done.status === 'merged'
 }

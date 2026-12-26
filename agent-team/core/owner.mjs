@@ -3,6 +3,7 @@
 // Admin has already checked who it is and the password. Only what an Owner decides is possible here, nothing of a bot.
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname } from 'node:path'
+import { refreshHandoff } from '../bots/context.mjs'
 import { Refused } from '../step-journal/note.mjs'
 import { notesOf, noteText } from './contracts.mjs'
 import { ROLES, STATES } from './flow.mjs'
@@ -12,17 +13,18 @@ import { EVERYTHING, openTeam } from './team.mjs'
 const EVENTS = ['duyet', 'tra-lai', 'tra-loi', 'uu-tien', 'uy-quyen', 'thu-hoi', 'dung']
 /** Work is only taken for a project we know: the bots could do nothing with the rest. */
 const known = ma => readProject(dirname(file), String(ma ?? ''))
-const brief = ({ id, du_an, so, tieu_de, trang_thai, ten_trang_thai, uu_tien, may, pr, nguoi_giu, uy_quyen }) => ({ id, du_an, so, tieu_de, trang_thai, ten_trang_thai, uu_tien, may, pr, nguoi_giu, uy_quyen: uy_quyen === 1 })
+const brief = ({ id, du_an, so, tieu_de, trang_thai, ten_trang_thai, uu_tien, may, pr, nguoi_giu, uy_quyen, nguon }) => ({ id, du_an, so, tieu_de, trang_thai, ten_trang_thai, uu_tien, may, pr, nguoi_giu, uy_quyen: uy_quyen === 1, khach: nguon !== 'owner' })
 
 const ASKS = {
   view(team) {
     const all = team.list(), open = all.filter(ticket => !STATES[ticket.trang_thai].het)
     return { bot: Object.entries(team.queues()).map(([ma, queue]) => ({ ma, ten: ROLES[ma], ...queue })), tam_dung: team.stops(), dung_het: team.stops().some(stop => stop.bot === EVERYTHING),
       ticket: [...open, ...all.filter(ticket => STATES[ticket.trang_thai].het).sort((a, b) => b.vao - a.vao).slice(0, 50)].map(brief),
-      may: team.machines(), kenh: team.channels(), khong_ro: team.unclear(), du_an: listProjects(dirname(file)) }
+      may: team.machines(), kenh: team.channels(), khong_ro: team.unclear(), nhom_cho: team.pendingGroups(), du_an: listProjects(dirname(file)) }
   },
   ticket(team, { id }) {
     const ticket = team.get(id), history = team.history(id)
+    refreshHandoff({ home: dirname(file), team }, ticket)
     // Admin already displays the proposed change. Add the notes only to this view, never to the approved plan.
     ticket.luu_y = notesOf(history)
     if (ticket.de_xuat && ticket.luu_y.length) ticket.de_xuat.cach_sua += '\n\n' + noteText(ticket.luu_y)
@@ -32,11 +34,16 @@ const ASKS = {
     if (typeof data !== 'object' || data === null) throw new Refused('data', 'Dữ liệu không hợp lệ.')
     if (EVENTS.includes(action)) {
       if (!Number.isInteger(seen)) throw new Refused('data', 'Thiếu phiên bản đang xem.')
-      team.event('owner', id, action, { ...data, nguoi: String(actor || '') }, undefined, seen)
+      const ticket = team.event('owner', id, action, { ...data, nguoi: String(actor || '') }, undefined, seen)
+      refreshHandoff({ home: dirname(file), team }, ticket)
     } else if (action === 'tam-dung' || action === 'chay-lai') team.setStopped('owner', data.bot, action === 'tam-dung')
     else if (action === 'kenh') { if (data.bat !== false) known(data.du_an); team.setChannel('owner', data) }
     else if (action === 'may-nghi') team.restMachine('owner', data.may, data.nghi)
-    else if (action === 'tin') team.settleMessage('owner', data.tin, data.da_toi === true)
+    else if (action === 'tin') team.settleMessage('owner', data.tin, data.da_toi === true, data.ma_tin)
+    else if (action === 'nhom') {
+      const ticket = team.resolveGroup('owner', data)
+      if (ticket) refreshHandoff({ home: dirname(file), team }, ticket)
+    }
     else if (action === 'tao') { known(data.du_an); return { id: team.create('owner', data).id } }
     else throw new Refused('data', 'Không có thao tác này.')
     return {}

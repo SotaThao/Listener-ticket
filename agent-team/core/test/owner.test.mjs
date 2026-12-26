@@ -1,7 +1,7 @@
 // The program behind the Admin page, started the way Admin starts it.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
@@ -20,8 +20,8 @@ function given(t) {
   return { dir, team, id, says, ask, act, decide: (action, data = {}, seen = team.history(id).at(-1).id) => act(action, data, { id, seen }) }
 }
 const toApproval = ({ says }) => {
-  says('ba', 'ro-viec', { tieu_chi: ['Đúng tỷ lệ'], uu_tien: 2, do_kho: 'de' })
-  says('dev', 'de-xuat', { ke_hoach: { checks: ['TC-1: Ảnh đúng tỷ lệ'] }, nguyen_nhan: 'Sai số', cach_sua: 'Đổi số', tep: ['a.tsx'] })
+  says('ba', 'ro-viec', { tom_tat: 'Giữ tỷ lệ', pham_vi: 'Ảnh bìa', tieu_chi: ['Đúng tỷ lệ'], uu_tien: 2, do_kho: 'de' })
+  says('dev', 'de-xuat', { main: 'a'.repeat(40), ke_hoach: { checks: ['TC-1: Ảnh đúng tỷ lệ'] }, nguyen_nhan: 'Sai số', cach_sua: 'Đổi số', tep: ['a.tsx'] })
 }
 
 test('the page shows every ticket, bot, channel and machine, and no key of a bot', t => {
@@ -40,8 +40,8 @@ test('the page shows every ticket, bot, channel and machine, and no key of a bot
 
 test('Admin and the approval notice show collected notes once without changing what DEV proposed', t => {
   const { id, team, says, ask } = given(t)
-  says('ba', 'ro-viec', { tieu_chi: ['Đúng tỷ lệ'], uu_tien: 2, do_kho: 'de', luu_y: ['Màn hẹp'] })
-  says('dev', 'de-xuat', { ke_hoach: { checks: ['TC-1: Xem ảnh'] }, nguyen_nhan: 'Sai số', cach_sua: 'Đổi số', tep: ['a.tsx'], luu_y: ['Màn hẹp', 'Ảnh cũ'] })
+  says('ba', 'ro-viec', { tom_tat: 'Giữ tỷ lệ', pham_vi: 'Ảnh bìa', tieu_chi: ['Đúng tỷ lệ'], uu_tien: 2, do_kho: 'de', luu_y: ['Màn hẹp'] })
+  says('dev', 'de-xuat', { main: 'a'.repeat(40), ke_hoach: { checks: ['TC-1: Xem ảnh'] }, nguyen_nhan: 'Sai số', cach_sua: 'Đổi số', tep: ['a.tsx'], luu_y: ['Màn hẹp', 'Ảnh cũ'] })
   const { ticket } = ask({ op: 'ticket', id })
   const text = 'Lưu ý\n- Màn hẹp\n- Ảnh cũ'
   assert.deepEqual(ticket.luu_y, ['Màn hẹp', 'Ảnh cũ'])
@@ -105,4 +105,67 @@ test('a wrong path makes no empty system, and bad input is an answer, not a cras
   assert.equal(ask({ op: 'view' }, wrong).code, 'missing')
   assert.equal(existsSync(wrong), false)
   assert.deepEqual([ask('{').ok, ask('null').ok, ask({ op: 'ticket', id: 99 }).code, ask({ op: 'ticket', id: 'x' }).ok], [false, false, 'ticket', false])
+})
+
+test('a repeated return needs an actual Owner answer, even after an unrelated update', t => {
+  const { id, team, says, decide } = given(t)
+  for (let i = 0; i < 2; i++) {
+    says('ba', 'ro-viec', { tom_tat: 'Giữ tỷ lệ', pham_vi: 'Ảnh bìa', tieu_chi: ['Ảnh đẹp'], uu_tien: 2, do_kho: 'de' })
+    says('dev', 'tra-ba', { ly_do: 'Thiếu tỷ lệ', cau_hoi: 'Dùng tỷ lệ nào?' })
+  }
+  assert.equal(decide('uu-tien', { uu_tien: 1 }).ok, true)
+  const history = team.history(id)
+  for (const noi_dung of [undefined, ' ', 1]) {
+    const reply = decide('tra-loi', { den: 'dang-de-xuat', noi_dung })
+    assert.equal(reply.code, 'data')
+    assert.deepEqual(team.history(id), history)
+  }
+  assert.equal(decide('tra-loi', { den: 'dang-de-xuat', noi_dung: 'Theo ảnh gốc' }).ok, true)
+  assert.equal(says('dev', 'tra-ba', { ly_do: 'Thiếu ảnh', cau_hoi: 'Dùng ảnh nào?' }).trang_thai, 'dang-lam-ro')
+})
+
+test('stopping in Admin immediately updates the ledger, notes and pending question', t => {
+  const { dir, says, decide } = given(t)
+  const context = join(dir, 'tickets/demo/ticket-5/context')
+  mkdirSync(context, { recursive: true })
+  writeFileSync(join(context, 'cau-hoi.md'), 'Câu cũ')
+  says('ba', 'hoi-owner', { cau_hoi: 'Cần ảnh nào?', luu_y: ['Cần ảnh gốc'] })
+  assert.equal(decide('dung', { ly_do: 'Khách đã rút yêu cầu' }).ok, true)
+  assert.match(readFileSync(join(context, 'ban-giao/so-ban-giao.md'), 'utf8'), /dung.*Đã dừng.*Khách đã rút yêu cầu/)
+  assert.match(readFileSync(join(context, 'luu-y.md'), 'utf8'), /Cần ảnh gốc/)
+  assert.equal(existsSync(join(context, 'cau-hoi.md')), false)
+})
+
+test('a later Admin read repairs a failed export without repeating the decision', t => {
+  const f = given(t), path = join(f.dir, 'tickets')
+  toApproval(f)
+  writeFileSync(path, 'Không phải thư mục')
+  assert.equal(f.decide('duyet').ok, true)
+  const before = f.team.history(f.id)
+  rmSync(path)
+  assert.equal(f.ask({ op: 'ticket', id: f.id }).ok, true)
+  assert.match(readFileSync(join(path, 'demo/ticket-5/context/ban-giao/de-xuat.md'), 'utf8'), /Đổi số/)
+  assert.deepEqual(f.team.history(f.id), before)
+})
+
+test('the Owner places messages Listener could not, and names a message that did arrive', t => {
+  const { team, id, act, ask } = given(t), kenh = 'telegram:nhom'
+  team.setChannel('owner', { ma: kenh, du_an: 'demo' })
+  const add = ma => { team.received('telegram', [{ kenh, ma, nguoi: 'khach', luc: 1, noi_dung: '', anh: ['a' + ma + '.png'] }], ma); team.sort(kenh, ma, 'hoi-owner', { nhom: ma }) }
+  add('8')
+  add('9')
+  const view = ask({ op: 'view' })
+  assert.deepEqual(view.nhom_cho.map(group => [group.nhom, group.anh]), [['8', 1], ['9', 1]])
+  assert.equal(view.ticket[0].khach, true)
+  assert.equal(act('nhom', { kenh, nhom: '8', tieu_de: ' ' }).code, 'data')
+  assert.equal(act('nhom', { kenh, nhom: '8', tieu_de: 'Ảnh mờ' }).ok, true)
+  assert.equal(act('nhom', { kenh, nhom: '9', ticket: id }).ok, true)
+  assert.equal(act('nhom', { kenh, nhom: '9', ticket: id }).code, 'state')
+  assert.deepEqual([ask({ op: 'view' }).nhom_cho, team.incoming(kenh, 'tao').map(m => m.tieu_de), team.history(id).at(-1).su_kien], [[], ['Ảnh mờ'], 'bo-sung'])
+  const claim = team.claim('ba', 'ba-1')
+  team.event('ba', id, 'hoi-khach', { cau_hoi: 'Ảnh nào?' }, claim.key)
+  team.takeMessage('listener', 'gui')
+  team.takeMessage('listener', 'gui') // the same sender again: it was cut off before the receipt
+  assert.equal(act('tin', { tin: team.unclear()[0].id, da_toi: true, ma_tin: '91' }).ok, true)
+  assert.equal(team.ticketAt(kenh, '91').id, id)
 })

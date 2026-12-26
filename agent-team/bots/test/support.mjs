@@ -12,7 +12,7 @@ export { place, png }
 export const DONE = { ...FIXED, checks: ['TC-1: Ảnh sau giữ đúng tỷ lệ'] }
 export const note = (title, more = '') => `# ${title}\n${more}\n` + STEP.map(h => `\n## ${h}\n\nNội dung ${h}\n`).join('')
 export const PLAN = { status: 'ready', summary: 'Sai số', findings: [{ path: 'src/a.tsx', observation: 'Số sai' }], proposed: ['Đổi số'], checks: ['TC-1: Ảnh đúng'], questions: [], options: [] }
-export const CLEAR = { tieu_chi: ['Ảnh giữ đúng tỷ lệ'], uu_tien: 2, do_kho: 'vua' }
+export const CLEAR = { tom_tat: 'Giữ tỷ lệ ảnh', hien_tuong: 'Ảnh méo', mong_doi: 'Ảnh đúng tỷ lệ', pham_vi: 'Ảnh bìa', tieu_chi: ['Ảnh giữ đúng tỷ lệ'], uu_tien: 2, do_kho: 'vua' }
 const json = value => JSON.stringify(value)
 export const wait = ms => new Promise(done => setTimeout(done, ms))
 
@@ -39,7 +39,7 @@ export async function setup(t, agents = {}, more = {}) {
     repair: ({ ticketDir: d }) => place(d, { 'repo/src/a.tsx': 'const a = 11;\nconst b = 2;\n', 'journal/buoc-02.md': note('Sửa lại'), 'RESULT.json': json(DONE) }),
     accept: ({ ticketDir: d }) => place(d, { 'evidence/check.png': png(3), 'NGHIEM-THU.json': json({ status: 'pass', note: 'Đúng', criteria: [{ id: 'TC-1', ok: true, seen: 'Ảnh đúng tỷ lệ' }] }) }),
     live: ({ ticketDir: d }) => place(d, { 'evidence/live.png': png(4), 'RESULT.json': json({ status: 'fixed', note: 'Đã hết lỗi', criteria: [{ id: 'TC-1', ok: true, seen: 'Ảnh đúng tỷ lệ' }] }) }),
-    ba: ({ ticketDir: d }) => place(d, { 'LAM-RO.json': json({ status: 'bug', summary: 'Ảnh méo', criteria: CLEAR.tieu_chi, priority: 2, difficulty: 'vua', questions: [] }) }),
+    ba: ({ ticketDir: d }) => place(d, { 'LAM-RO.json': json({ status: 'bug', summary: 'Ảnh méo', observed: CLEAR.hien_tuong, expected: CLEAR.mong_doi, criteria: CLEAR.tieu_chi, priority: 2, difficulty: 'vua', questions: [] }) }),
     ...agents,
   }
   const kind = prompt => prompt.includes('QA, bước tái hiện') ? 'reproduce' : prompt.includes('DEV, bước đề xuất') ? 'propose' : prompt.includes('Hướng dẫn nghiệm thu bản sửa') ? 'accept'
@@ -66,13 +66,13 @@ export async function setup(t, agents = {}, more = {}) {
       const { id } = s.add(), ba = team.claim('ba', 'ba')
       team.event('ba', id, 'ro-viec', CLEAR, ba.key)
       const dev = team.claim('dev', 'dev')
-      team.event('dev', id, 'de-xuat', { nguyen_nhan: 'Sai số', cach_sua: 'Đổi số', tep: ['src/a.tsx'], ke_hoach: PLAN }, dev.key)
+      team.event('dev', id, 'de-xuat', { main: f.main, nguyen_nhan: 'Sai số', cach_sua: 'Đổi số', tep: ['src/a.tsx'], ke_hoach: PLAN }, dev.key)
       team.event('owner', id, 'duyet')
       return s.assign(id)
     },
     assign(id) {
       const dp = team.claim('dieu-phoi', 'dp')
-      team.event('dieu-phoi', id, 'giao-may', { may: 'A', model: 'm@high' }, dp.key)
+      team.event('dieu-phoi', id, 'giao-may', { main: f.main, may: 'A', model: 'm@high' }, dp.key)
       return id
     },
     dev: () => team.claim('dev', 'dev-A', { may: 'A' }),

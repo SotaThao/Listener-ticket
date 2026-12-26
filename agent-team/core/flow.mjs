@@ -1,7 +1,7 @@
 // The life of a ticket: who may say what in which state, and where the ticket goes next. No clock and no storage here.
 // Business rules: section 6.1 and MM-91..MM-110 of the multi-machine agent team document.
 import { Refused } from '../step-journal/note.mjs'
-import { CONTRACTS as C, number, oneOf, text, validate } from './contracts.mjs'
+import { CONTRACTS as C, isPeerReturn, number, oneOf, text, validate } from './contracts.mjs'
 
 export const ROLES = {
   listener: 'Listener', ba: 'BA', dev: 'DEV',
@@ -44,7 +44,7 @@ const askPeer = (contract, destination) => on(contract, (ticket, data, history) 
   if (contract === C.toQA && history.findLast(e => [C.bug.event, C.work.event].includes(e.su_kien))?.su_kien !== C.bug.event) {
     throw new Refused('not_bug', 'Chỉ ticket lỗi mới được trả QA để tái hiện.')
   }
-  const last = history.findLast(e => e.su_kien === contract.event || (e.vai === 'owner' && e.su_kien === 'tra-loi'))
+  const last = history.findLast(e => e.su_kien === contract.event || (e.vai === 'owner' && e.su_kien === 'tra-loi' && text.valid(e.du_lieu?.noi_dung)))
   return { trang_thai: last?.su_kien === contract.event ? 'cho-owner' : destination }
 })
 /** One repair for each ticket, shared by the acceptance and CI (MM-105). */
@@ -52,7 +52,10 @@ const repair = t => t.vong_sua < REPAIRS ? { trang_thai: 'dang-lam', vong_sua: t
 /** Merged, but not the way it should be: the deployment failed, or a newer fix was still on its way. */
 const badMerge = { by: 'giao', need: { commit: text, ly_do: text }, go: (t, d) => ({ trang_thai: 'cho-owner', commit_merge: d.commit }) }
 const BACK = ['dang-lam-ro', 'dang-tai-hien', 'dang-de-xuat', 'san-sang']
-const back = { by: 'owner', need: { den: oneOf(...BACK) }, go(t, d) {
+const back = { by: 'owner', need: { den: oneOf(...BACK) }, go(t, d, history) {
+  // An empty answer would only start the same question again (MM-118).
+  const asked = history.findLast(e => e.su_kien === 'hoi-owner' || e.su_kien === 'tra-loi')
+  if (asked?.su_kien === 'hoi-owner' && isPeerReturn(asked.du_lieu?.tra) && !text.valid(d.noi_dung)) throw new Refused('data', 'Cần trả lời câu hỏi của DEV trước khi chuyển việc.')
   if (d.den !== 'san-sang') return { trang_thai: d.den }
   if (!t.duyet) throw new Refused('not_approved', 'Chưa có đề xuất được duyệt nên chưa thể giao làm.')
   // The Owner grants another try. What was merged stays merged: the next fix is a new one, with a PR of its own.
@@ -74,7 +77,7 @@ const EVENTS = {
   'dang-de-xuat': {
     ...askPeer(C.toBA, 'dang-lam-ro'), ...askPeer(C.toQA, 'dang-tai-hien'),
     // A new proposal is a new scope: the approval and the permission to merge of the old one are gone (MM-41).
-    ...on(C.proposal, (t, d) => ({ trang_thai: 'cho-duyet', de_xuat: { nguyen_nhan: d.nguyen_nhan, cach_sua: d.cach_sua, tep: d.tep, ke_hoach: d.ke_hoach }, duyet: 0, uy_quyen: 0 })),
+    ...on(C.proposal, (t, d) => ({ trang_thai: 'cho-duyet', de_xuat: { main: d.main, nguyen_nhan: d.nguyen_nhan, cach_sua: d.cach_sua, tep: d.tep, ke_hoach: d.ke_hoach }, duyet: 0, uy_quyen: 0 })),
     'hoi-owner': ask('dev'),
   },
   'cho-duyet': {
@@ -91,7 +94,7 @@ const EVENTS = {
   },
   'dang-chuyen': { ...on(C.reassign, (t, d) => ({ trang_thai: 'dang-lam', may: d.may, model: d.model, chuyen: t.chuyen + 1 })), 'hoi-owner': ask('dieu-phoi') },
   'dang-kiem': { ...on(C.accepted, to('dang-giao')), ...on(C.rejected, repair), 'hoi-owner': ask('qa') },
-  'dang-giao': { 'da-tao-pr': { by: 'giao', need: { pr: number }, go(t, d) {
+  'dang-giao': { ...on(C.missingProof, to('dang-kiem')), 'da-tao-pr': { by: 'giao', need: { pr: number }, go(t, d) {
     if (t.pr && t.pr !== d.pr) throw new Refused('second_pr', `Ticket đã có PR #${t.pr}. Sửa tiếp trên PR đó.`) // MM-15
     return { trang_thai: 'cho-merge', pr: d.pr }
   } }, ...on(C.checks, repair), 'hoi-owner': ask('giao'), 'merge-loi': badMerge },

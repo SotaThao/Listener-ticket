@@ -4,14 +4,14 @@
 
 ## Tài nguyên
 - Phần **Dự án** bên dưới: website, tài liệu và quy ước riêng của dự án.
-- `context/request.md`: yêu cầu và tiêu chí nghiệm thu. `context/messages.md`: nguyên văn tin gốc và tin bổ sung, gồm liên kết. Khi hai tệp khác nhau thì theo nguyên văn.
+- `context/request.md` ghi yêu cầu và tiêu chí nghiệm thu. `context/messages.md` trích dẫn tin gốc và tin bổ sung. Nếu tin khác phiếu, theo phiếu đã duyệt và quyết định của Owner.
 - `context/anh/`: ảnh người gửi. Chỉ dùng để tham chiếu, không đăng lại.
 - `nguon/`: bản sao mã nguồn mới nhất, chỉ để đọc. `evidence/`: nơi để ảnh PNG bạn chụp.
 - Trình duyệt: Playwright MCP, khung 1440x1080. Ticket nói về điện thoại thì đổi khung bằng `browser_resize`, ví dụ 390x844.
 - Website đang chạy: không đăng nhập, không vào khu quản trị, không gửi biểu mẫu.
 
 ## Cách làm
-1. Đọc yêu cầu, nguyên văn và ảnh. Tin gốc có liên kết thì mở bằng trình duyệt. Không mở được vì thiếu quyền thì ghi rõ liên kết nào cần cấp quyền.
+1. Đọc yêu cầu, tin và ảnh. Chỉ mở trang thuộc website của dự án cần kiểm. Nếu thiếu quyền hoặc cần tài liệu bên ngoài, nêu rõ phần chưa kiểm được.
 2. Mở đúng trang và làm lại tình huống người gửi gặp. Chụp vào `evidence/`, đặt tên `01-...png`, `02-...png`. Xóa ảnh thừa.
 3. Phân biệt điều đã thấy với điều suy luận. Thiếu căn cứ thì ghi `Chưa xác minh được`. Không đoán.
 

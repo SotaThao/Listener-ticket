@@ -82,20 +82,23 @@ RESULT_FLOW = r"""
 
 # The page of the five bots: what waits for the Owner, one decision, a refusal in the server's own words, and no page without that system.
 TEAM_HTTP = r"""
-const sent = [], stamp = "2026-12-26T01:00:00Z";
-const one = { id: 1, du_an: "demo", so: 7, tieu_de: "Ảnh <b>méo</b>", trang_thai: "cho-duyet", ten_trang_thai: "Chờ duyệt", uu_tien: 2, may: null, pr: null, nguoi_giu: null, uy_quyen: 0 };
+const sent = [], stamp = "2026-12-26T01:00:00Z", groups = [{ du_an: "demo", kenh: "tg:1", nhom: "8", tin: ["8", "9"], anh: 2, noi_dung: "\n" }];
+const placed = [];
+const one = { id: 1, du_an: "demo", so: 7, tieu_de: "Ảnh <b>méo</b>", trang_thai: "cho-duyet", ten_trang_thai: "Chờ duyệt", uu_tien: 2, may: null, pr: null, nguoi_giu: null, uy_quyen: 0, khach: true };
 const other = { ...one, id: 2, so: 6, tieu_de: "Đổi màu", trang_thai: "dang-lam", ten_trang_thai: "Đang làm" };
 const event = (id, vai, su_kien, tu, den, du_lieu = {}) => ({ id, luc: stamp, vai, ten_vai: vai, su_kien, tu, den, luot: 1, du_lieu });
 const past = [event(1, "listener", "tao", null, "dang-lam-ro"), event(2, "ba", "ro-viec", "dang-lam-ro", "dang-de-xuat"), event(3, "dev", "de-xuat", "dang-de-xuat", "cho-duyet")];
 window.fetch = async (path, options = {}) => {
   const reply = (status, data) => new Response(JSON.stringify(data), { status }), common = { configured: MODE !== "none", csrf_token: "b".repeat(64), confirm_seconds: 0 };
   if (path === "/api/me") return reply(200, {});
-  if (path === "/api/agent-team") return reply(200, MODE === "none" ? { configured: false } : { ...common, ok: true, dung_het: false, tam_dung: [], ticket: [other, one], kenh: [], khong_ro: [], du_an: [{ ma: "demo", ten: "Dự án thử", repo: "To-Chuc/demo" }, { ma: "kho", ten: "kho", loi: "thiếu repo" }],
+  if (path === "/api/agent-team") return reply(200, MODE === "none" ? { configured: false } : { ...common, ok: true, dung_het: false, tam_dung: [], ticket: [other, one], kenh: [], khong_ro: [{ id: 4, ticket: 1, noi_dung: "Ảnh nào?", nguon: "tg:1/5" }], nhom_cho: groups, du_an: [{ ma: "demo", ten: "Dự án thử", repo: "To-Chuc/demo" }, { ma: "kho", ten: "kho", loi: "thiếu repo" }],
     may: [{ ten: "Máy A", luc: 1, nghi: false, noi: false, on_dinh: false, dang_lam: null }], bot: [{ ma: "dev", ten: "DEV", cho: 0, dang_lam: 1, tin_cho_gui: 0, tam_dung: false }] });
   if (path === "/api/agent-team/tickets/1") return reply(200, { ...common, ok: true, lich_su: past, da_xem: past.at(-1).id, tin: 0, tien_do: null, ticket: { ...one, noi_dung: "Ảnh bị méo", nguon: "owner", do_kho: "de", duyet: 0,
     tieu_chi: ["Đúng tỷ lệ"], de_xuat: { nguyen_nhan: "a", cach_sua: "b", tep: ["src/a.tsx"], ke_hoach: { checks: ["TC-1: Đo khung ảnh"] } }, model: null, commit_merge: null } });
   if (path === "/api/agent-team/commands") {
-    sent.push(JSON.parse(options.body));
+    const command = JSON.parse(options.body);
+    if (["nhom", "tin"].includes(command.action)) { placed.push(command); return reply(202, { accepted: true }); }
+    sent.push(command);
     if (sent.length === 1) return reply(409, { error: "refused", message: "Ticket vừa thay đổi." });
     Object.assign(one, { trang_thai: "san-sang", ten_trang_thai: "Sẵn sàng" });
     past.push(event(4, "owner", "duyet", "cho-duyet", "san-sang"));
@@ -123,7 +126,7 @@ TEAM_FLOW = r"""
       document.title = "TEAM_PASS";
       return;
     }
-    await until(() => !$("team-view-link").hidden && $("nav-team-count").textContent === "1", "one ticket waits for the Owner");
+    await until(() => !$("team-view-link").hidden && $("nav-team-count").textContent === "2", "one ticket and one group of messages wait for the Owner");
     go("#agent-team");
     await until(() => $("team-list").children.length === 2, "list");
     expect($("team-list").textContent.indexOf("#7") < $("team-list").textContent.indexOf("#6"), "what waits for the Owner comes first");
@@ -134,6 +137,25 @@ TEAM_FLOW = r"""
     expect([...$("delivery-field-project").options].map(option => option.value).join() === "demo", "only a project we know can be chosen");
     $("delivery-cancel").click();
     $("delivery-confirm").dispatchEvent(new Event("close"));
+    const placing = async (key, fill, what, wanted) => {
+      press(key);
+      fill();
+      await confirm();
+      const got = await until(() => placed.shift(), what);
+      expect(JSON.stringify(got.data) === JSON.stringify(wanted), what + " " + JSON.stringify(got));
+      await until(() => !$("delivery-confirm").open, what + " closed");
+      $("delivery-confirm").dispatchEvent(new Event("close"));
+    };
+    expect($("team-body").textContent.includes("Chỉ có ảnh") && $("team-body").textContent.includes("tin 8, 9 · 2 ảnh"), "pictures without words are shown with their codes");
+    await placing("team-nhom-tg:1/8", () => { $("delivery-field-title").value = "Ảnh mờ"; }, "a new ticket", { kenh: "tg:1", nhom: "8", tieu_de: "Ảnh mờ" });
+    await placing("team-nhom-tg:1/8", () => {
+      const select = $("delivery-field-target");
+      expect([...select.options].map(option => option.value).join() === ",2,1", "the open tickets of the project");
+      select.value = "1";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+      expect(!seen($("delivery-field-title")), "no title for a ticket that is there");
+    }, "a ticket that is open", { kenh: "tg:1", nhom: "8", ticket: 1 });
+    await placing("team-tin-4true", () => { $("delivery-field-receipt").value = "91"; }, "the code of a message that arrived", { tin: 4, da_toi: true, ma_tin: "91" });
     $("team-list").querySelector("button").click();
     dispatchEvent(new HashChangeEvent("hashchange"));
     await until(() => $("team-body").querySelector("h2")?.textContent === "#7 Ảnh <b>méo</b>", "the title is text, not markup");

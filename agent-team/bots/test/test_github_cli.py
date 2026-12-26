@@ -218,6 +218,62 @@ class Deliver(Case):
 
 
 class LookAndMerge(Case):
+    def test_an_extra_file_in_a_manual_merge_is_not_the_accepted_fix_even_when_live(self):
+        for method in ("squash", "merge"):
+            with self.subTest(method):
+                self.setUp()
+                ready = self.ready()
+                entries = {**self.github.files_at(BRANCH), FILE_B: self.github.blob(b"by hand\n")}
+                self.github.refs[BRANCH] = self.github.commit(self.github.tree(entries), [ready["head"]])
+                self.github.catch_up(BRANCH)
+                commit = self.github.merge(ready["pr"], method)
+                self.github.deploy(commit)
+                seen = self.do("look", pr=ready["pr"])
+                self.assertEqual(("merged", commit, "unverified"), (seen["status"], seen["commit"], seen["deployed"]))
+                self.assertIn("other_content", seen["reasons"])
+
+    def test_verify_the_merged_tree_even_when_the_pull_request_files_still_match(self):
+        ready = self.ready()
+        self.github.push_main({FILE_B: b"unrelated\n"})
+        commit = self.github.merge(ready["pr"], "merge")
+        self.github.deploy(commit)
+        self.assertEqual("verified", self.do("look", pr=ready["pr"])["deployed"])
+        entries = {**self.github.files_at(commit), FILE_A: self.github.blob(b"manual conflict resolution\n")}
+        self.github.commits[commit]["tree"] = self.github.tree(entries)
+        seen = self.do("look", pr=ready["pr"])
+        self.assertEqual("unverified", seen["deployed"])
+        self.assertIn("other_content", seen["reasons"])
+
+    def test_late_notes_only_patch_the_open_description_once_and_use_the_public_filter(self):
+        self.ask["report"]["luu_y"] = ["Lưu ý cũ"]
+        ready = self.ready()
+        pull = self.github.pulls[ready["pr"]]
+        pull["body"] = "Ghi chú của người duyệt\n" + pull["body"] + "\n\n### Ý kiến\nCần giữ nguyên."
+        pull["title"] = "Tiêu đề do người duyệt sửa"
+        head = self.github.refs[BRANCH]
+        token = "ghp_" + "a1B2" * 9
+        self.ask["report"]["luu_y"] += ["Ảnh trên máy bảng", "Gọi 0912 345 678", "Mật khẩu là sen trắng",
+                                         "Xem www.example.org @ai #3", "Bỏ cả câu " + token]
+        with mock.patch.object(self.github, "patch", wraps=self.github.patch) as patch:
+            for _ in range(2):
+                self.assertEqual("open", self.do("look", pr=ready["pr"])["status"])
+            self.assertIn("Ảnh trên máy bảng", pull["body"])
+            self.assertEqual(1, pull["body"].count("Lưu ý cũ"))
+            self.assertEqual(1, pull["body"].count("### Lưu ý"))
+            self.assertIn("đã bị ẩn", pull["body"])
+            self.assertTrue(pull["body"].startswith("Ghi chú của người duyệt"))
+            self.assertTrue(pull["body"].endswith("### Ý kiến\nCần giữ nguyên."))
+            for private in ("0912", "sen trắng", "www.", "@ai", "#3", token, "Bỏ cả câu"):
+                self.assertNotIn(private, pull["body"])
+            patch.assert_called_once_with(f"/pulls/{ready['pr']}", {"body": pull["body"]})
+            self.assertEqual(head, self.github.refs[BRANCH])
+            self.ask["report"]["luu_y"].append("Sau khi đóng")
+            pull["state"] = "closed"
+            self.assertEqual("closed", self.do("look", pr=ready["pr"])["status"])
+            self.github.merge(ready["pr"])
+            self.assertEqual("merged", self.do("look", pr=ready["pr"])["status"])
+            self.assertEqual(1, patch.call_count)
+
     def test_waits_then_ready(self):
         done = self.do("deliver")
         self.assertEqual(["ci_missing"], self.do("look", pr=done["pr"])["reasons"])

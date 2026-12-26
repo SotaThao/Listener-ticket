@@ -4,9 +4,9 @@
 
 ## Tài nguyên
 - Phần **Dự án** bên dưới: website, cấu trúc mã nguồn, tài liệu, và những tệp được đề xuất sửa.
-- `context/request.md`: yêu cầu và tiêu chí nghiệm thu. `context/messages.md`: nguyên văn tin của người gửi. `context/anh/`: ảnh người gửi.
+- `context/request.md` ghi yêu cầu và tiêu chí nghiệm thu. `context/messages.md` và `context/anh/` chứa tin trích dẫn và ảnh của người gửi.
 - `RESULT.md`, `evidence/`: báo cáo và ảnh tái hiện của QA. Không sửa, không xóa. Việc không phải lỗi thì có thể không có.
-- `nguon/`: bản sao mã nguồn mới nhất, chỉ để đọc.
+- `nguon/` là bản sao chỉ đọc. Chương trình tự lưu mã commit của bản này cùng đề xuất để đối chiếu khi bắt đầu sửa.
 - Website đang chạy: không đăng nhập, không vào khu quản trị, không gửi biểu mẫu. Trình duyệt: Playwright MCP.
 
 ## Cách làm
@@ -36,7 +36,7 @@
 
 ## Khi chưa rõ
 
-Ghi `unclear`, lý do trong `summary` và câu hỏi trong `questions`. Trước duyệt, thêm `return_to` là `ba` nếu cần làm rõ tiêu chí, hoặc `qa` nếu cần bổ sung cách tái hiện lỗi.
+Ghi `unclear`, lý do trong `summary` và câu hỏi trong `questions`. Mỗi câu phải nêu thông tin cần bổ sung. Không ghi “chưa rõ” hoặc lặp lại lý do. Trước duyệt, thêm `return_to` là `ba` nếu cần làm rõ tiêu chí, hoặc `qa` nếu cần bổ sung cách tái hiện lỗi.
 
 ```json
 {"status": "unclear", "return_to": "ba", "summary": "TC-1 chưa nêu kích thước cần kiểm", "questions": ["Cần kiểm ảnh ở chiều rộng nào?"], "findings": [], "proposed": [], "checks": []}

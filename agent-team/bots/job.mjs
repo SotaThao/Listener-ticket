@@ -155,6 +155,7 @@ export async function runJob(ctx, job, { bot, agent = ctx.deps.agent, check = tr
     if (bot === 'dev') {
       result.checks = answer.checks
       validateResult(result, job.plan)
+      if (result.steps.length !== answer.steps.length) throw new InvalidAnswer('data', 'steps phải gồm 1 đến 12 bước có nội dung.')
     }
     const keep = names => { for (const name of names) copyFileSync(join(pictures, name), join(cfg.jobs, `${job.id}-${name}`)) }
     if (job.kind === 'live') {

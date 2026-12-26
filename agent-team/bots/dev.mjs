@@ -9,8 +9,7 @@ import { journaled } from './journaled.mjs'
 import { holdsSecret, readPlan, treeOf } from './tg-triage.mjs'
 
 export async function propose(ctx, claim) {
-  const { ticket } = claim
-  const dir = await session(ctx, claim, { bot: 'dev', guides: ['DEV-DE-XUAT.md'], results: ['PLAN.json'],
+  const { dir, main } = await session(ctx, claim, { bot: 'dev', guides: ['DEV-DE-XUAT.md'], results: ['PLAN.json'],
     order: 'Hãy tìm nguyên nhân, đề xuất cách sửa và ghi `PLAN.json` theo vai DEV.' })
   const { luu_y, ...plan } = readPlan(dir)
   if (holdsSecret(JSON.stringify({ ...plan, luu_y }))) throw new Refused('secret', 'Đề xuất có khóa hoặc token.')
@@ -21,16 +20,16 @@ export async function propose(ctx, claim) {
   }
   const paths = [...new Set(plan.findings.map(finding => finding.path))]
   if (plan.status !== 'ready' || !paths.length) return say('hoi-owner', { cau_hoi: [plan.summary, ...plan.questions].join('\n'), goi_y: plan.options || [] })
-  const files = await treeOf(ctx.mirror, 'refs/heads/main')
+  const files = await treeOf(ctx.mirror, main)
   const { duoc_sua, khong_tu_sua } = ctx.project.tep, wrong = paths.filter(path => !files.has(path) || !duoc_sua.test(path) || khong_tu_sua.test(path))
   if (wrong.length) return say('hoi-owner', { cau_hoi: `${plan.summary}\nCần sửa tệp không có trong mã nguồn hoặc không được tự sửa: ${wrong.join(', ')}` })
-  return say('de-xuat', { nguyen_nhan: plan.summary, cach_sua: plan.proposed.join('\n'), tep: paths, ke_hoach: plan })
+  return say('de-xuat', { main, nguyen_nhan: plan.summary, cach_sua: plan.proposed.join('\n'), tep: paths, ke_hoach: plan })
 }
 
 /** What sent the ticket back to DEV since the last fix, or ''. */
 function sentBack(ctx, ticket) {
   const last = ctx.team.history(ticket.id).filter(event => ['khong-dat', 'ci-loi', 'tra-ban-sua', 'duyet'].includes(event.su_kien)).at(-1)
-  return ['khong-dat', 'ci-loi'].includes(last?.su_kien) ? last.du_lieu.ly_do : ''
+  return ['khong-dat', 'ci-loi'].includes(last?.su_kien) ? [last.du_lieu.ly_do, ...last.du_lieu.cach_thu || []].join('\n') : ''
 }
 
 /** Every project has a journal of its own (MM-78), made for its first ticket. It is there completely or not at all. */
@@ -46,7 +45,8 @@ export async function fix(ctx, claim) {
   const { ticket } = claim, { team } = ctx
   await ticketFolder(ctx, ticket) // what the Owner and the customer have said since
   // A merge ends the work on an approval: what comes after it starts from the new main.
-  const approval = team.history(ticket.id).findLast(event => ['duyet', 'da-merge'].includes(event.su_kien)).id
+  const history = team.history(ticket.id), approved = history.findLast(event => ['duyet', 'da-merge'].includes(event.su_kien))
+  const approval = approved.id, { main, ke_hoach: plan, tep: scope } = ticket.de_xuat
   const say = sender(ctx, claim, 'dev')
   let earlier = null
   try { earlier = loadFix(ctx, ticket) } catch { /* the first fix */ }
@@ -54,19 +54,25 @@ export async function fix(ctx, claim) {
   const reason = earlier ? sentBack(ctx, ticket) : ''
   const [model, effort] = ticket.model.split('@')
   const newest = await ctx.sync()
+  const begun = history.findLast(event => event.su_kien === 'bat-dau' && event.du_lieu.duyet === approval)
+  // Only a fresh start compares the proposed files. Old v2 proposals have no main to compare.
+  if (!begun && approved.su_kien === 'duyet' && main && main !== newest) {
+    const [before, after] = await Promise.all([treeOf(ctx.mirror, main), treeOf(ctx.mirror, newest)])
+    const changed = scope.filter(path => !before.has(path) || before.get(path).sha !== after.get(path)?.sha || before.get(path).mode !== after.get(path)?.mode)
+    if (changed.length) return say('hoi-owner', { cau_hoi: `main đã đổi tệp ${changed.join(', ')} từ lúc đề xuất. Cần đề xuất lại.`, den: 'dang-de-xuat' })
+  }
   await journalOf(ctx)
   const order = { ticket: ticket.so, title: ticket.tieu_de, machine: ticket.may, agent: 'DEV', model: ticket.model }
-  // The same approval goes on where it stopped, on the version it began with. A new one starts from the newest main.
-  const begun = team.history(ticket.id).some(event => event.su_kien === 'bat-dau' && event.du_lieu.duyet === approval)
+  // Resume on the original version even if the machine stopped before saving its first step.
+  const base = begun?.du_lieu.main || newest
   let lease
   try {
-    lease = await open(ctx.journal, { ...order, base: begun ? undefined : newest, startOver: !begun })
+    lease = await open(ctx.journal, { ...order, base, startOver: !begun })
   } catch (error) {
     if (error.code !== 'base') throw error
-    lease = await open(ctx.journal, { ...order, base: newest, startOver: true })
+    lease = await open(ctx.journal, { ...order, base, startOver: true })
   }
   if (!begun) say('bat-dau', { duyet: approval, main: lease.base })
-  const { ke_hoach: plan, tep: scope } = ticket.de_xuat
   let why = '', steps = lease.buoc_moi_nhat
   for (const failures = new Map(); ;) {
     const job = { id: newId(ticket, earlier ? 'repair' : 'fix'), number: ticket.so, kind: earlier ? 'repair' : 'fix', main: lease.base, title: ticket.tieu_de, scope,
@@ -84,7 +90,7 @@ export async function fix(ctx, claim) {
       const saved = { id: job.id, number: ticket.so, approval, main: lease.base, files: out.files, checks: out.checks, evidence: out.evidence,
         images: { ...kept, ...(old && !seen ? { 'after.png': old } : {}), ...out.images }, result: earlier ? { ...earlier.result, ...Object.fromEntries(Object.entries(out.result).filter(([, value]) => value?.length)) } : out.result,
         pictures: earlier?.pictures || job.id, after: seen ? job.id : earlier?.after ?? earlier?.pictures, buoc: steps }
-      return say('tra-ban-sua', { ban_sua: saveFix(ctx, saved), checks: out.result.checks, luu_y: out.luu_y })
+      return say('tra-ban-sua', { ban_sua: saveFix(ctx, saved), thay_doi: out.result.change, cac_buoc: out.result.steps, checks: out.result.checks, luu_y: out.luu_y })
     }
     if (out.state === 'stopped') return say('hoi-owner', { cau_hoi: out.reason + (out.paths?.length ? `\nTệp cần thêm: ${out.paths.join(', ')}` : ''), luu_y: out.luu_y })
     if (/rate_limited|quota/.test(out.code)) throw Object.assign(new Error('rate_limited'), { quota: true })

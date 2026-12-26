@@ -72,6 +72,22 @@ def exactly(github, number, files):
     return {item["filename"]: item.get("sha") for item in listed} == {path: blob_sha(text) for path, text in files.items()}
 
 
+def merged_exactly(github, pull, files):
+    """A manual merge can change both the PR and the result of resolving a conflict on main."""
+    if not exactly(github, pull["number"], files):
+        return False
+    commit = pull["merge_commit_sha"]
+    parents = github.get("/git/commits/" + commit)["parents"]
+    if not parents or len(parents) > 2 or len(parents) == 2 and parents[1]["sha"] != pull["head"]["sha"]:
+        return False
+    # Only the changes relative to the first parent belong to this merge. Other work on main stays as it was.
+    read = Reader(github)
+    before = read._main_tree(parents[0]["sha"])[1]
+    after = read._main_tree(commit)[1]
+    wanted = {**shas(before), **{path: blob_sha(text) for path, text in files.items()}}
+    return shas(after) == wanted and all(item["mode"] == before.get(path, {}).get("mode", "100644") for path, item in after.items())
+
+
 def check_files(files, scope, at_main):
     if not flow.within(files, scope):
         raise Refused("scope")
@@ -85,6 +101,17 @@ def check_files(files, scope, at_main):
             raise Refused("secret")
 
 
+def public_notes(notes):
+    # A stricter filter or a note in an older ticket must not prevent delivery forever.
+    safe = [line for line in notes if not contains_secret(line)]
+    public = [text for line in safe if (text := flow.quoted(public_text(line, 600)))]
+    if len(public) > 30:
+        public = public[:30] + [f"Còn {len(public) - 30} lưu ý, xem trong Admin."]
+    if len(safe) != len(notes):
+        public.append("Có lưu ý đã bị ẩn vì có thể chứa khóa hoặc token.")
+    return "\n\n### Lưu ý\n" + "\n".join("- " + text for text in public) if public else ""
+
+
 def deliver(github, ask):
     """The branch of the ticket is main plus the accepted files, and one open pull request brings it to main."""
     number, files, read = ask["number"], ask["files"], Reader(github)
@@ -93,16 +120,7 @@ def deliver(github, ask):
     if agent := report.get("agent"):
         report["agent"] = {**agent, "cause": public_text(agent["cause"]), "change": public_text(agent["change"]),
                            "checks": [{**check, "name": public_text(check["name"], 200)} for check in agent["checks"]]}
-    body, title = flow.pr_body(number, report), flow.quoted(public_text(ask["title"], 200))
-    # A stricter filter or a note in an older ticket must not prevent delivery forever.
-    safe = [line for line in notes if not contains_secret(line)]
-    public = [text for line in safe if (text := flow.quoted(public_text(line, 600)))]
-    if len(public) > 30:
-        public = public[:30] + [f"Còn {len(public) - 30} lưu ý, xem trong Admin."]
-    if len(safe) != len(notes):
-        public.append("Có lưu ý đã bị ẩn vì có thể chứa khóa hoặc token.")
-    if public:
-        body += "\n\n### Lưu ý\n" + "\n".join("- " + text for text in public)
+    body, title = flow.pr_body(number, report) + public_notes(notes), flow.quoted(public_text(ask["title"], 200))
     pull = github.get(f"/pulls/{ask['pr']}") if ask.get("pr") else None
     if pull and pull.get("merged"):
         return {"status": "merged", "commit": pull["merge_commit_sha"]}
@@ -159,6 +177,9 @@ def look(github, ask):
     head = pull["head"]["sha"]
     if pull.get("merged"):
         commit = pull["merge_commit_sha"]
+        if not merged_exactly(github, pull, ask["files"]):
+            return {"status": "merged", "commit": commit, "head": head, "deployed": "unverified",
+                    "reasons": ["other_content"], "proofs": {"content": "fail"}}
         # The workflow that deployed must be the one that was there when the change was approved.
         pinned = github.get(f"/contents/{flow.WORKFLOW_PATH}?ref={ask['main']}").get("sha")
         proofs = Reader(github, pinned)._evidence(commit)[0]
@@ -176,6 +197,13 @@ def look(github, ask):
         reasons.append("other_check")  # one that GĐ3 does not know
     if not exactly(github, ask["pr"], ask["files"]):
         reasons.append("other_content")
+    elif notes := public_notes(ask["report"].get("luu_y", [])):
+        # Only replace our list. Preserve the checks recorded at delivery and any edits by the reviewer.
+        body = pull.get("body") or ""
+        section = re.search(r"\n\n### Lưu ý(?:\n- [^\n]*)+", body)
+        updated = body[:section.start()] + notes + body[section.end():] if section else body + notes
+        if updated != body:
+            github.patch(f"/pulls/{ask['pr']}", {"body": updated})
     answer = {"status": "open", "head": head, "reasons": reasons, "conflict": pull.get("mergeable") is False
               and pull.get("mergeable_state") == "dirty"}
     if set(reasons) & flow.CI_FAILURES:

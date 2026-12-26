@@ -13,7 +13,7 @@ import { makeTickets, receive, sendOne, sortAndMake, sortMessages } from '../lis
 import { quotaOf } from '../quota.mjs'
 import { watch } from '../release.mjs'
 import { turn } from '../run.mjs'
-import { CLEAR, PLAN, note, place, png, setup } from './support.mjs'
+import { addProject, CLEAR, PLAN, note, place, png, setup } from './support.mjs'
 
 const json = value => JSON.stringify(value)
 const sorted = (...viec) => ({ ticketDir: d }) => place(d, { 'PHAN-LOAI.json': json({ viec }) })
@@ -112,6 +112,160 @@ test('messages become one ticket with their pictures, chatter does not', async t
   assert.equal(readdirSync(join(await ticketFolder(s.ctx, ticket), 'context/anh')).length, 1)
   await s.round()
   assert.deepEqual([s.team.list().length, s.issues.size, s.calls.length], [1, 1, 1], 'nothing new, no AI')
+})
+
+test('two channels in one round see the same project, share one ticket and get answers on both original messages', async t => {
+  const seen = []
+  const s = await listening(t, options => {
+    const { tin_moi, ticket_dang_mo } = JSON.parse(readFileSync(join(options.ticketDir, 'TIN.json')))
+    seen.push(ticket_dang_mo.map(ticket => ticket.ticket))
+    const tin = tin_moi.map(message => message.ma)
+    sorted(ticket_dang_mo.length ? { tin, loai: 'bo-sung', ticket: 301 } : { tin, loai: 'moi', tieu_de: 'Ảnh méo' })(options)
+  })
+  const { team, ctx } = s
+  team.setChannel('owner', { ma: 'tg:2', du_an: 'demo' })
+  team.create('listener', { du_an: 'khac', so: 301, nguon: 'tg:3/11', tieu_de: 'Dự án khác', noi_dung: 'Khác' })
+  s.says('11', 'Ảnh bị méo')
+  s.says('21', 'Ảnh bị méo', { kenh: 'tg:2' })
+  await receive(ctx, 'tg', s.connection)
+  await sortAndMake(ctx)
+  assert.deepEqual(seen, [[], [301]])
+  assert.equal(s.issues.size, 1)
+  const { id } = team.ticketAt('tg:1', '11')
+  assert.equal(team.ticketAt('tg:2', '21').id, id)
+  assert.throws(() => team.setChannel('owner', { ma: 'tg:2', du_an: 'khac' }), { code: 'busy' })
+  const claim = team.claim('ba', 'other')
+  assert.equal(claim.ticket.du_an, 'khac')
+  team.event('ba', id, 'hoi-khach', { cau_hoi: 'Máy nào?' }, team.claim('ba', 'ba').key)
+  while (await sendOne(ctx, 'l', { tg: s.connection }));
+  assert.deepEqual(s.sent, [['1', 'Máy nào?', '11'], ['2', 'Máy nào?', '21']])
+  s.says('22', 'Máy bảng', { kenh: 'tg:2', tra_loi: '902' })
+  await s.round()
+  assert.equal(team.history(id).at(-1).su_kien, 'khach-tra-loi')
+  assert.equal(seen.length, 2, 'the reply is routed by receipt')
+  const step = (by, event, data, may) => team.event(by, id, event, data, team.claim(by, by, { may }).key)
+  step('ba', 'ro-viec', CLEAR)
+  step('dev', 'de-xuat', { main: s.main, ke_hoach: PLAN, nguyen_nhan: 'x', cach_sua: 'x', tep: ['src/a.tsx'] })
+  team.event('owner', id, 'duyet')
+  step('dieu-phoi', 'giao-may', { may: 'A', model: 'm' })
+  step('dev', 'tra-ban-sua', { thay_doi: 'Giữ tỷ lệ', cac_buoc: ['Mở ảnh'], checks: PLAN.checks, ban_sua: 'bản sửa' }, 'A')
+  const passed = { ban_sua: 'bản sửa', anh: 'bản sửa-check.png', sha256: 'b'.repeat(64), criteria: [{ id: 'TC-1', ok: true, seen: 'Ảnh đúng' }], bang_chung: 'ảnh' }
+  step('qa', 'nghiem-thu-dat', passed)
+  step('giao', 'da-tao-pr', { pr: 7 })
+  team.event('giao', id, 'da-merge', { commit: 'abc', boi: 'owner' })
+  step('qa', 'kiem-dat', passed)
+  const move = () => team.setChannel('owner', { ma: 'tg:2', du_an: 'khac' })
+  assert.throws(move, { code: 'busy' }, 'the result still waits')
+  while (await sendOne(ctx, 'l', { tg: s.connection }));
+  assert.deepEqual(s.sent.slice(2).map(([where, text, to]) => [where, text.includes('xử lý xong'), to]), [['1', true, '11'], ['2', true, '21']])
+  move()
+  assert.equal(team.ticketAt('tg:2', '21'), null)
+})
+
+test('an uncertain match stays with the Owner and a question never crosses projects after reassignment', async t => {
+  const candidates = {}
+  const s = await listening(t, options => {
+    const { tin_moi: [{ ma }], ticket_dang_mo } = JSON.parse(readFileSync(join(options.ticketDir, 'TIN.json')))
+    candidates[ma] = ticket_dang_mo
+    sorted({ tin: [ma], loai: 'khong-ro', ticket: 7 })(options)
+  })
+  const { team } = s
+  addProject(s.ctx.home, 'khac')
+  const old = team.create('listener', { du_an: 'demo', so: 7, nguon: 'tg:1/1', tieu_de: 'Cũ', noi_dung: 'Lỗi cũ' })
+  team.event('owner', old.id, 'dung', { ly_do: 'Ngừng' })
+  team.setChannel('owner', { ma: 'tg:1', du_an: 'khac' })
+  team.event('owner', old.id, 'tra-loi', { den: 'dang-lam-ro', noi_dung: 'Hỏi lại' })
+  team.event('ba', old.id, 'hoi-khach', { cau_hoi: 'Việc cũ?' }, team.claim('ba', 'ba').key)
+  await sendOne(s.ctx, 'l', { tg: s.connection })
+  assert.deepEqual(s.sent, [])
+  assert.equal(s.told().at(-1)[0], 'chuyen-khach')
+  team.setChannel('owner', { ma: 'tg:2', du_an: 'demo' })
+  s.says('3', 'Có thể là lỗi cũ', { kenh: 'tg:2' })
+  s.says('4', 'Cũng vậy')
+  await receive(s.ctx, 'tg', s.connection)
+  await sortAndMake(s.ctx)
+  assert.deepEqual(candidates['3'].map(t => t.ticket), [7])
+  assert.deepEqual(candidates['4'], [], 'even the question of a reopened ticket belongs only to the previous project')
+  assert.equal(team.incoming('tg:2', 'hoi-owner').length, 1)
+  assert.equal(team.get(old.id).trang_thai, 'cho-khach')
+  assert.equal(s.issues.size, 0)
+})
+
+test('the customer replies to a question confirmed by the Owner without asking AI again', async t => {
+  const s = await listening(t, sorted({ tin: ['1'], loai: 'moi', tieu_de: 'Ảnh méo' }))
+  s.says('1', 'Ảnh bị méo')
+  await s.round()
+  const { team } = s, [{ id }] = team.list()
+  team.event('ba', id, 'hoi-khach', { cau_hoi: 'Máy nào?' }, team.claim('ba', 'ba').key)
+  const out = team.takeMessage('listener', 'l')
+  assert.equal(team.takeMessage('listener', 'l'), null)
+  team.settleMessage('owner', out.id, true, '90')
+  s.says('2', 'Máy bảng', { tra_loi: '90' })
+  await s.round()
+  assert.deepEqual([team.history(id).at(-1).su_kien, s.calls.length, s.issues.size], ['khach-tra-loi', 1, 1])
+})
+
+test('unclear groups with only pictures keep their IDs and counts until the Owner routes each whole group once', async t => {
+  const s = await listening(t, sorted({ tin: ['11', '12'], loai: 'khong-ro' }, { tin: ['13'], loai: 'khong-ro' }))
+  for (const ma of ['11', '12', '13']) s.says(ma, '', { pictures: [png(Number(ma))] })
+  await s.round()
+  const { team } = s
+  const notices = s.told()
+  assert.equal(notices.length, 2)
+  assert.match(notices[0][1], /tg:1.*11.*12.*2 ảnh/)
+  assert.match(notices[1][1], /tg:1.*13.*1 ảnh/)
+  assert.equal(team.channels()[0].tin_cho, 3)
+  assert.deepEqual(team.pendingGroups().map(({ du_an, kenh, nhom, tin, anh }) => [du_an, kenh, nhom, tin, anh]), [
+    ['demo', 'tg:1', '11', ['11', '12'], 2], ['demo', 'tg:1', '13', ['13'], 1],
+  ])
+  const first = { kenh: 'tg:1', nhom: '11', tieu_de: 'Ảnh méo' }
+  assert.throws(() => team.resolveGroup('listener', first), { code: 'role' })
+  assert.throws(() => team.resolveGroup('owner', { ...first, tieu_de: ' ' }), { code: 'data' })
+  team.resolveGroup('owner', first)
+  assert.throws(() => team.resolveGroup('owner', first), { code: 'state' })
+  await makeTickets(s.ctx)
+  const [{ id }] = team.list()
+  assert.equal(s.issues.get('tg:1/11').pictures, 2)
+  const another = team.create('listener', { du_an: 'khac', so: 301, nguon: 'tg:2/5', tieu_de: 'Tấm ảnh', noi_dung: 'Khác' })
+  const attach = ticket => team.resolveGroup('owner', { kenh: 'tg:1', nhom: '13', ticket })
+  assert.throws(() => attach(another.id), { code: 'project' })
+  attach(id)
+  assert.throws(() => attach(id), { code: 'state' })
+  assert.deepEqual(team.messagesOf(id).map(m => m.ma), ['11', '12', '13'])
+  assert.equal(team.history(id).at(-1).su_kien, 'bo-sung')
+  assert.deepEqual(team.pendingGroups(), [])
+  assert.equal(team.channels()[0].tin_cho, 0)
+})
+
+test('a temporary refusal on one channel lets another send before retrying and preserves order within the channel', async t => {
+  const { ctx, team } = await listening(t, () => {})
+  team.setChannel('owner', { ma: 'tg:2', du_an: 'demo' })
+  for (const [so, nguon] of [[1, 'tg:1/11'], [2, 'tg:1/12'], [3, 'tg:2/21']]) {
+    const { id } = team.create('listener', { du_an: 'demo', so, nguon, tieu_de: 'Ảnh', noi_dung: 'Ảnh' })
+    team.event('ba', id, 'hoi-khach', { cau_hoi: 'Ảnh nào?' }, team.claim('ba', 'ba').key)
+  }
+  const sent = []
+  const connections = { tg: { send: async (where, text, to) => {
+    sent.push(to)
+    if (sent.length === 1) throw Object.assign(new Error('429'), { sent: false })
+    return '90' + sent.length
+  } } }
+  await assert.rejects(sendOne(ctx, 'l', connections), error => error.message === '429' && error.more === true)
+  while (await sendOne(ctx, 'l', connections));
+  assert.deepEqual(sent, ['11', '21', '11', '12'])
+})
+
+test('a rejected issue goes to the Owner after repeated 422 and the next group is processed', async t => {
+  const s = await listening(t, sorted({ tin: ['1'], loai: 'moi', tieu_de: 'Ảnh' }, { tin: ['2'], loai: 'moi', tieu_de: 'Nút' }),
+    { github: request => request.source === 'tg:1/1' && { status: 'error', code: 'github_422' } })
+  s.says('1', 'Ảnh bị méo')
+  s.says('2', 'Nút nhỏ')
+  await assert.rejects(s.round(), /422/)
+  await assert.rejects(makeTickets(s.ctx), /422/)
+  await makeTickets(s.ctx)
+  assert.deepEqual(s.team.list().map(t => t.nguon), ['tg:1/2'])
+  assert.deepEqual(s.team.incoming('tg:1', 'hoi-owner').map(m => m.ma), ['1'])
+  assert.match(s.told().at(-1)[1], /422/)
 })
 
 test('it stops anywhere and goes on without a second ticket', async t => {
@@ -280,7 +434,7 @@ test('Telegram: messages, pictures, replies, and never the token in an error', a
 
 test('BA: clear, a question for the customer, a question for the Owner', async t => {
   const says = value => ({ ticketDir: d }) => place(d, { 'LAM-RO.json': json(value) })
-  const full = { summary: 'Ảnh méo', criteria: CLEAR.tieu_chi, priority: 1, difficulty: 'de', questions: ['Trang nào?'] }
+  const full = { summary: 'Ảnh méo', observed: CLEAR.hien_tuong, expected: CLEAR.mong_doi, scope: CLEAR.pham_vi, criteria: CLEAR.tieu_chi, priority: 1, difficulty: 'de', questions: ['Trang nào?'] }
   for (const [value, state] of [[{ ...full, status: 'bug' }, 'dang-tai-hien'], [{ ...full, status: 'work' }, 'dang-de-xuat'], [{ ...full, status: 'ask' }, 'cho-khach'], [{ ...full, status: 'owner' }, 'cho-owner']]) {
     const s = await setup(t, { ba: says(value) })
     s.add()
@@ -300,7 +454,7 @@ test('BA: clear, a question for the customer, a question for the Owner', async t
 async function ready(t, quota) {
   const s = await setup(t), { id } = s.add(), { team } = s
   team.event('ba', id, 'ro-viec', CLEAR, team.claim('ba', 'ba').key)
-  team.event('dev', id, 'de-xuat', { ke_hoach: PLAN, nguyen_nhan: 'x', cach_sua: 'x', tep: ['src/a.tsx'] }, team.claim('dev', 'dev').key)
+  team.event('dev', id, 'de-xuat', { main: s.main, ke_hoach: PLAN, nguyen_nhan: 'x', cach_sua: 'x', tep: ['src/a.tsx'] }, team.claim('dev', 'dev').key)
   team.event('owner', id, 'duyet')
   const file = join(s.root, 'quota.json')
   s.ctx.quota = { codex: file }
@@ -334,7 +488,7 @@ test('from 95 percent the Owner decides once for this approval', async t => {
   again.team.beat('A')
   await assign(again.ctx, again.take())
   team.event('owner', again.id, 'tra-loi', { den: 'dang-de-xuat' })
-  team.event('dev', again.id, 'de-xuat', { ke_hoach: PLAN, nguyen_nhan: 'x', cach_sua: 'y', tep: ['src/a.tsx'] }, team.claim('dev', 'dev').key)
+  team.event('dev', again.id, 'de-xuat', { main: again.main, ke_hoach: PLAN, nguyen_nhan: 'x', cach_sua: 'y', tep: ['src/a.tsx'] }, team.claim('dev', 'dev').key)
   team.event('owner', again.id, 'duyet')
   assert.equal((await assign(again.ctx, again.take())).trang_thai, 'cho-owner')
   const other = await ready(t, 99)

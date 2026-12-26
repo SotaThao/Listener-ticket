@@ -24,7 +24,9 @@ export async function assign(ctx, claim) {
     team.notice(ticket.id, 'cho-may', 'Chưa có máy nào rảnh và đang kết nối.')
     throw Object.assign(new Error('chưa có máy'), { again: true, released: true })
   }
-  return say('giao-may', { may: machine.ten, model, ...(moving ? { ly_do: machine.ten === ticket.may ? `${ticket.may} đã kết nối lại và ổn định, làm tiếp ở đó.` : `${ticket.may} mất kết nối, chuyển sang ${machine.ten}.` } : {}) })
+  const begun = history.findLast(event => event.su_kien === 'bat-dau' && event.du_lieu.duyet === approved.id)
+  const main = begun?.du_lieu.main || ticket.de_xuat.main
+  return say('giao-may', { may: machine.ten, model, main, ...(moving ? { ly_do: machine.ten === ticket.may ? `${ticket.may} đã kết nối lại và ổn định, làm tiếp ở đó.` : `${ticket.may} mất kết nối, chuyển sang ${machine.ten}.` } : {}) })
 }
 
 /** MM-19 to MM-21: a machine that is silent loses its ticket, unless all of them are, because then the network is the reason. */

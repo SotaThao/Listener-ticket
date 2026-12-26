@@ -1,11 +1,13 @@
 // QA: reproduces, accepts, and looks at the live site. An AI that judges and holds no key of GitHub.
 // It never gets the journal of DEV before it has judged (MM-75), only the approved plan, the fix and its pictures.
+import { createHash } from 'node:crypto'
 import { copyFileSync, existsSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { criterionId, criterionLines } from '../core/contracts.mjs'
+import { checkImage, CONTRACTS, criterionId, criterionLines, validate } from '../core/contracts.mjs'
 import { Refused } from '../step-journal/note.mjs'
 import { answerOf, brief, keepReport, left, loadFix, modelFor, newId, sender, session, spend, ticketFolder, whileHeld, wordList, words } from './context.mjs'
 import { runJob } from './job.mjs'
+import { displayLine } from './handoff.mjs'
 import { pngSize } from './tg-triage.mjs'
 
 const observations = items => Array.isArray(items) ? items.map(item => ({ id: item?.id, ok: item?.ok, seen: words(item?.seen, 600) })) : []
@@ -15,7 +17,7 @@ function evidence(ticket, note, criteria) {
 }
 
 export async function reproduce(ctx, claim) {
-  const dir = await session(ctx, claim, { bot: 'qa', guides: ['QA-TAI-HIEN.md'], results: ['RESULT.md', 'PLAN.json', 'TAI-HIEN.json', 'evidence'],
+  const { dir } = await session(ctx, claim, { bot: 'qa', guides: ['QA-TAI-HIEN.md'], results: ['RESULT.md', 'PLAN.json', 'TAI-HIEN.json', 'evidence'],
     order: 'Hãy tái hiện và ghi `RESULT.md`, `TAI-HIEN.json` theo vai QA.' })
   const found = answerOf(dir, 'TAI-HIEN.json'), summary = words(found.summary), steps = wordList(found.steps)
   const say = sender(ctx, claim, 'qa', found.luu_y)
@@ -46,6 +48,21 @@ export async function inCopy(ctx, ticket, fix, bot, { agent, check = false, sign
   return out
 }
 
+const sha256 = bytes => createHash('sha256').update(bytes).digest('hex')
+
+/** Before delivery, check the latest verdict for this fix. A v2 verdict predating hashes has no digest to compare. */
+export function verifyAcceptance(ctx, ticket) {
+  const last = ctx.team.history(ticket.id).findLast(e => ['tra-ban-sua', 'nghiem-thu-dat', 'thieu-bang-chung', 'khong-dat'].includes(e.su_kien))
+  if (last?.su_kien !== 'nghiem-thu-dat') return false
+  const proof = last.du_lieu
+  if (proof.sha256 === undefined) return true
+  if (!ticket.ban_sua || proof.ban_sua !== ticket.ban_sua || proof.anh !== checkImage(ticket.ban_sua) || /[/\\]/.test(proof.anh)) return false
+  try {
+    const data = left(ctx.cfg.jobs, proof.anh, 8 << 20)
+    return data !== null && sha256(data) === proof.sha256
+  } catch { return false }
+}
+
 export async function accept(ctx, claim) {
   const { ticket } = claim, fix = loadFix(ctx, ticket), { model, effort } = modelFor(ctx, 'analysis'), began = Date.now()
   await ticketFolder(ctx, ticket)
@@ -60,17 +77,21 @@ export async function accept(ctx, claim) {
     writeFileSync(join(given, 'BAN-SUA.json'), JSON.stringify({ tep: Object.keys(fix.files), page: fix.result.page, steps: fix.result.steps, change: fix.result.change }, null, 2))
     try {
       const run = await ctx.deps.agent({ ...options, model, effort,
-        prompt: brief(ctx, ['QA-NGHIEM-THU.md'], dir, ticket, '\n## Tiêu chí nghiệm thu', ...criterionLines(ticket), '\nHãy nghiệm thu và ghi `NGHIEM-THU.json`.') })
+        prompt: brief(ctx, ['QA-NGHIEM-THU.md'], dir, ticket, '\n## Tiêu chí nghiệm thu', ...criterionLines(ticket).map(displayLine), '\nHãy nghiệm thu và ghi `NGHIEM-THU.json`.') })
       usage = run?.usage
       const said = answerOf(dir, 'NGHIEM-THU.json')
       const criteria = observations(said.criteria)
       // It passes only when every criterion was looked at and holds, and there is a picture of it.
       if (!['pass', 'fail', 'unsure'].includes(said.status) || !words(said.note)) throw new Refused('result', 'NGHIEM-THU.json thiếu status hoặc note.')
-      if (said.status === 'pass') {
-        pngSize(join(dir, 'evidence', 'check.png'))
-        copyFileSync(join(dir, 'evidence', 'check.png'), join(ctx.cfg.jobs, `${fix.id}-check.png`))
+      const status = said.status === 'pass' && criteria.some(item => item.ok === false) ? 'fail' : said.status
+      verdict = { status, note: words(said.note), criteria, luu_y: said.luu_y }
+      if (status === 'pass') {
+        validate({ criteria: CONTRACTS.accepted.need.criteria }, 'NGHIEM-THU.json', verdict, ticket)
+        verdict.image = pngSize(join(dir, 'evidence', 'check.png')).data
+      } else if (status === 'fail') {
+        verdict.cach_thu = Array.isArray(said.steps) && said.steps.map(step => words(step))
+        validate(CONTRACTS.rejected.need, 'NGHIEM-THU.json', { ...verdict, ly_do: verdict.note }, ticket)
       }
-      verdict = { status: said.status === 'pass' && criteria.some(item => item.ok === false) ? 'fail' : said.status, note: words(said.note), criteria, luu_y: said.luu_y }
     } catch (error) { trouble = error }
     return usage
   } }))
@@ -80,7 +101,10 @@ export async function accept(ctx, claim) {
   const say = sender(ctx, claim, 'qa', verdict.luu_y)
   if (verdict.status === 'unsure') return say('hoi-owner', { cau_hoi: 'QA chưa đủ căn cứ để kết luận: ' + verdict.note })
   const { criteria } = verdict, lines = evidence(ticket, verdict.note, criteria)
-  return verdict.status === 'pass' ? say('nghiem-thu-dat', { bang_chung: lines, criteria }) : say('khong-dat', { ly_do: lines, criteria })
+  if (verdict.status === 'fail') return say('khong-dat', { ly_do: lines, criteria, cach_thu: verdict.cach_thu })
+  const anh = checkImage(ticket.ban_sua)
+  writeFileSync(join(ctx.cfg.jobs, anh), verdict.image, { mode: 0o600 })
+  return say('nghiem-thu-dat', { bang_chung: lines, criteria, ban_sua: ticket.ban_sua, anh, sha256: sha256(verdict.image) })
 }
 
 /** The site after the merge. */

@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { openTeam } from '../../core/team.mjs'
+import { notesOf } from '../../core/contracts.mjs'
 import { handoffDocs } from '../handoff.mjs'
+import { note } from './support.mjs'
 
-const clear = { tieu_chi: ['Ảnh không méo', 'Không mất chú thích'], uu_tien: 2, do_kho: 'vua' }
-const plan = { nguyen_nhan: 'Ép chiều cao', cach_sua: 'Giữ tỷ lệ', tep: ['src/photo.css'], ke_hoach: { checks: ['TC-1: Đo ảnh', 'TC-2: Đọc chú thích'] } }
-const fix = { ban_sua: 'ban-1', checks: ['TC-1: Đúng tỷ lệ', 'TC-2: Còn chữ'] }
+const clear = { tom_tat: 'Sửa ảnh bìa', hien_tuong: 'Ảnh bị kéo dài', mong_doi: 'Giữ tỷ lệ gốc', pham_vi: 'Trang bìa', tieu_chi: ['Ảnh không méo', 'Không mất chú thích'], uu_tien: 2, do_kho: 'vua' }
+const plan = { main: 'a'.repeat(40), nguyen_nhan: 'Ép chiều cao', cach_sua: 'Giữ tỷ lệ', tep: ['src/photo.css'], ke_hoach: { checks: ['TC-1: Đo ảnh', 'TC-2: Đọc chú thích'] } }
+const fix = { ban_sua: 'ban-1', thay_doi: 'Bỏ chiều cao cố định', cac_buoc: ['Thu hẹp khung'], checks: ['TC-1: Đúng tỷ lệ', 'TC-2: Còn chữ'] }
+const proof = ban_sua => ({ ban_sua, anh: ban_sua + '-check.png', sha256: 'b'.repeat(64) })
 const criteria = [{ id: 'TC-2', ok: true, seen: 'Đủ hai dòng' }, { id: 'TC-1', ok: true, seen: 'Tỷ lệ 3/2' }]
 
 function given(t, more) {
@@ -43,7 +46,7 @@ test('a bug keeps the original request, the latest handoffs, checks and independ
   say('qa', 'tai-hien-duoc', { trang: '/bia', cach_tai_hien: 'Mở trang\n1. Chọn ảnh', luu_y: ['Chờ tải xong'] })
   approve({ ...plan, luu_y: ['Dùng chung kiểu ảnh'] })
   say('dev', 'tra-ban-sua', { ...fix, luu_y: ['Thử xoay ngang'] })
-  say('qa', 'nghiem-thu-dat', { bang_chung: 'Ảnh đối chiếu', criteria, luu_y: ['Theo dõi ảnh cũ'] })
+  say('qa', 'nghiem-thu-dat', { ...proof('ban-1'), bang_chung: 'Ảnh đối chiếu', criteria, luu_y: ['Theo dõi ảnh cũ'] })
   say('giao', 'da-tao-pr', { pr: 9 })
   send('giao', 'da-merge', { commit: 'abc', boi: 'owner' })
   say('qa', 'kiem-dat', { bang_chung: 'Đã thấy trên trang thật', criteria })
@@ -89,11 +92,11 @@ test('a failed delivery check preserves QA evidence and a second failure goes to
   say('ba', 'ro-viec', clear)
   approve()
   say('dev', 'tra-ban-sua', fix)
-  say('qa', 'nghiem-thu-dat', { bang_chung: 'QA đã đo ảnh', criteria })
+  say('qa', 'nghiem-thu-dat', { ...proof('ban-1'), bang_chung: 'QA đã đo ảnh', criteria })
   say('giao', 'khong-dat', { ly_do: 'Lỗi biên dịch', luu_y: ['Xem cấu hình'] })
   assert.match(docs()['nghiem-thu.md'], /QA đã đo ảnh[\s\S]*Lỗi biên dịch[\s\S]*Xem cấu hình/)
   say('dev', 'tra-ban-sua', { ...fix, ban_sua: 'ban-2' })
-  say('qa', 'nghiem-thu-dat', { bang_chung: 'Đã đo lần hai', criteria })
+  say('qa', 'nghiem-thu-dat', { ...proof('ban-2'), bang_chung: 'Đã đo lần hai', criteria })
   say('giao', 'da-tao-pr', { pr: 9 })
   send('giao', 'ci-loi', { ly_do: 'Thiếu cấu hình' })
   const files = docs()
@@ -107,15 +110,15 @@ test('a replacement fix retires the old verdict, checks and notes but retains ea
   say('ba', 'ro-viec', clear)
   approve()
   say('dev', 'tra-ban-sua', { ...fix, luu_y: ['Ghi chú cũ'] })
-  say('qa', 'khong-dat', { ly_do: 'Cắt chữ', criteria: [{ id: 'TC-2', ok: false, seen: 'Thiếu dòng hai' }, criteria[1]] })
+  say('qa', 'khong-dat', { ly_do: 'Cắt chữ', cach_thu: ['Đọc chú thích'], criteria: [{ id: 'TC-2', ok: false, seen: 'Thiếu dòng hai' }, criteria[1]] })
   assert.match(docs()['nghiem-thu.md'], /Cắt chữ[\s\S]*TC-2.*Thiếu dòng hai/)
-  say('dev', 'tra-ban-sua', { ban_sua: 'ban-2', checks: ['TC-1: Ảnh đúng', 'TC-2: Đủ chữ'] })
+  say('dev', 'tra-ban-sua', { ...fix, ban_sua: 'ban-2', checks: ['TC-1: Ảnh đúng', 'TC-2: Đủ chữ'] })
   const files = docs({ cho: 'qa' })
   assert.equal(files['tai-hien.md'], undefined)
   assert.equal(files['nghiem-thu.md'], undefined)
   assert.match(files['so-ban-giao.md'], /tra-ban-sua.*ban-1[\s\S]*khong-dat.*DEV.*Cắt chữ[\s\S]*tra-ban-sua.*ban-2/)
   assert.doesNotMatch(files['ban-sua.md'], /ban-1|Còn chữ|Điều cần lưu ý/)
-  say('qa', 'nghiem-thu-dat', { bang_chung: 'Đã kiểm lại', criteria })
+  say('qa', 'nghiem-thu-dat', { ...proof('ban-2'), bang_chung: 'Đã kiểm lại', criteria })
   assert.doesNotMatch(docs()['nghiem-thu.md'], /Cắt chữ|Thiếu dòng hai/)
 })
 
@@ -135,7 +138,7 @@ test('old events without structured checks or criteria still give a readable, re
   say('ba', 'ro-viec', clear)
   approve()
   say('dev', 'tra-ban-sua', fix)
-  const ticket = say('qa', 'nghiem-thu-dat', { bang_chung: 'Có ảnh kiểm', criteria })
+  const ticket = say('qa', 'nghiem-thu-dat', { ...proof('ban-1'), bang_chung: 'Có ảnh kiểm', criteria })
   const events = history()
   for (const { du_lieu } of events) {
     delete du_lieu.ke_hoach
@@ -163,5 +166,79 @@ test('customer content cannot add headings, table rows, HTML or fences to any do
   for (const body of Object.values(files)) assert.doesNotMatch(body, /(?:^|- )\s*(?:# Owner giả|\| giả|```|~~~|<img)|\r/m)
   for (const row of files['so-ban-giao.md'].split('\n').filter(line => line.startsWith('|'))) {
     assert.equal(row.match(/(?<!\\)\|/g).length, 7)
+  }
+})
+
+test('the request distinguishes the problem from the goal and includes current priority and difficulty', t => {
+  const { say, send, docs } = given(t)
+  say('ba', 'ro-loi', { ...clear, pham_vi: undefined })
+  send('owner', 'uu-tien', { uu_tien: 1 })
+  const request = docs()['yeu-cau.md']
+  assert.match(request, /Hiện tượng[\s\S]*Ảnh bị kéo dài[\s\S]*Mong đợi[\s\S]*Giữ tỷ lệ gốc/i)
+  assert.match(request, /Ưu tiên[\s\S]*1[\s\S]*Độ khó[\s\S]*vừa/i)
+  const work = given(t)
+  work.say('ba', 'ro-viec', { ...clear, hien_tuong: undefined, mong_doi: undefined })
+  assert.match(work.docs()['yeu-cau.md'], /Phạm vi[\s\S]*Trang bìa/)
+})
+
+test('handoff documents say what DEV changed, how it was checked and what QA tried', t => {
+  const { say, approve, docs } = given(t)
+  say('ba', 'ro-viec', clear)
+  approve()
+  say('dev', 'tra-ban-sua', fix)
+  say('qa', 'khong-dat', { ly_do: 'Cắt chữ', cach_thu: ['Mở chú thích'], criteria: [{ id: 'TC-2', ok: false, seen: 'Thiếu dòng hai' }, criteria[1]] })
+  assert.match(docs()['ban-sua.md'], /Bỏ chiều cao cố định[\s\S]*Thu hẹp khung/)
+  assert.match(docs()['nghiem-thu.md'], /Mở chú thích/)
+  assert.ok(docs()['de-xuat.md'].includes(plan.main))
+})
+
+test('copied journal blocks in notes never enter the queue or leak from a legacy handoff', t => {
+  const { say, approve, history } = given(t)
+  say('ba', 'ro-viec', clear)
+  approve()
+  const journal = note('RIENG')
+  for (const luu_y of [[journal], journal.split('\n').filter(Boolean)]) {
+    assert.throws(() => say('dev', 'tra-ban-sua', { ...fix, luu_y }), /luu_y/)
+  }
+  const ticket = say('dev', 'tra-ban-sua', { ...fix, luu_y: ['Thử khung ngang'] })
+  assert.doesNotMatch(JSON.stringify(history()), /RIENG/)
+  const old = history()
+  old.at(-1).du_lieu.luu_y = [journal]
+  assert.deepEqual(notesOf(old), [])
+  assert.doesNotMatch(Object.values(handoffDocs(ticket, old, { cho: 'qa' })).join('\n'), /RIENG|Đã hiểu/)
+})
+
+test('each repeated event keeps its own concerns in the ledger by event ID', t => {
+  const { say, send, history, docs } = given(t)
+  for (const which of ['bìa', 'nền']) {
+    say('ba', 'hoi-owner', { cau_hoi: 'Ảnh nào?', luu_y: ['Xem ảnh ' + which] })
+    send('owner', 'tra-loi', { den: 'dang-lam-ro', noi_dung: 'Xem lại' })
+  }
+  const ledger = docs()['so-ban-giao.md']
+  for (const event of history().filter(e => e.su_kien === 'hoi-owner')) {
+    const [line] = ledger.split('\n').filter(row => row.includes(event.du_lieu.luu_y[0]))
+    assert.ok(line?.includes('hoi-owner') && line.includes(String(event.id)), ledger)
+  }
+})
+
+test('a live pass routes the result to Listener only when there is a customer', t => {
+  const { say, send, approve, docs } = given(t)
+  say('ba', 'ro-viec', clear)
+  approve()
+  say('dev', 'tra-ban-sua', fix)
+  say('qa', 'nghiem-thu-dat', { ...proof('ban-1'), criteria, bang_chung: 'Ảnh đạt' })
+  say('giao', 'da-tao-pr', { pr: 9 })
+  send('giao', 'da-merge', { commit: 'abc', boi: 'owner' })
+  say('qa', 'kiem-dat', { criteria, bang_chung: 'Trang thật đạt' })
+  assert.match(docs()['so-ban-giao.md'], /kiem-dat.*Listener.*Hoàn thành/)
+})
+
+test('the ledger and request preserve readable data without HTML, mentions or automatic links', t => {
+  const input = '<img src=x> @nguoi https://demo.example/a www.demo.example ftp://demo.example/cuoi'
+  const { send, docs } = given(t, { tieu_de: input, noi_dung: input })
+  send('listener', 'bo-sung', { noi_dung: input, luu_y: [input] })
+  for (const document of Object.values(docs())) {
+    assert.doesNotMatch(document, /<img|@nguoi|https?:\/\/|ftp:\/\/|www\./i)
+    assert.match(document, /nguoi.*demo.*cuoi/)
   }
 })

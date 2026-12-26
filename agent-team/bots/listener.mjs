@@ -14,14 +14,15 @@ const RESULT = 'Phản ánh của bạn đã được xử lý xong và đã c�
 const assigned = (ctx, connection) => ctx.team.channels().filter(channel => channel.bat && (!connection || channel.ma.startsWith(connection + ':')))
 /** Do `body` for every channel, with the project it was assigned to. One that fails holds up no other (MM-101); it is said at the end. */
 async function everyChannel(ctx, body) {
-  let trouble
+  let busy = false, trouble
   for (const channel of assigned(ctx)) {
-    try { await body(ctx.of(channel.du_an), channel) } catch (error) {
+    try { busy = await body(ctx.of(channel.du_an), channel) || busy } catch (error) {
       if (error.quota) throw error // the same for all of them
       trouble ??= error
     }
   }
   if (trouble) throw trouble
+  return busy
 }
 
 /** One look at one connection. A connection that does not work holds up no other (MM-101). */
@@ -86,20 +87,25 @@ async function askAgent(ctx, channel, messages, open, signal) {
   }
 }
 
+function askOwner(team, kenh, members, luu_y, reason = '') {
+  const group = members.map(message => message.ma), pictures = members.flatMap(message => message.anh).length
+  const detail = pictures || reason ? `Tin ${group.join(', ')} · ${pictures} ảnh. ${reason}` : ''
+  const text = members.map(message => message.noi_dung).join('\n').slice(0, 1000)
+  team.sort(kenh, group, 'hoi-owner', { nhom: group[0], luu_y, from: members[0].trang_thai, bao: `${kenh}: ${[detail.trim(), text.trim()].filter(Boolean).join('\n')}` })
+}
+
 /** Decide for every new message where it goes. The decision is kept before anything is made of it. */
-export async function sortMessages(all, signal) {
-  const { team } = all
-  let busy = false
-  await everyChannel(all, async (ctx, channel) => {
+async function sortChannel(ctx, channel, signal) {
+    const { team } = ctx
+    let busy = false
     // An answer to a message we know needs no AI.
     for (const message of team.incoming(channel.ma, 'moi').filter(message => message.tra_loi)) {
       const ticket = team.ticketAt(channel.ma, message.tra_loi)
       if (ticket) busy = add(ctx, ticket, [message]) || busy
     }
     const messages = team.incoming(channel.ma, 'moi').slice(0, 30)
-    if (!messages.length) return
-    busy = true
-    const open = team.list().filter(ticket => ticket.nguon.startsWith(channel.ma + '/') && !STATES[ticket.trang_thai].het)
+    if (!messages.length) return busy
+    const open = team.list().filter(ticket => ticket.du_an === channel.du_an && ticket.nguon !== 'owner' && !STATES[ticket.trang_thai].het)
     let groups
     try {
       groups = await askAgent(ctx, channel, messages, open, signal)
@@ -114,42 +120,46 @@ export async function sortMessages(all, signal) {
     for (const { loai, members, ticket, title, luu_y } of groups) {
       if (loai === 'bo-sung' && add(ctx, team.get(ticket.id), members, luu_y)) continue
       const group = members.map(message => message.ma)
-      if (loai === 'moi') team.sort(channel.ma, group, 'tao', { nhom: group[0], tieu_de: title, luu_y })
-      else if (loai === 'bo-qua') team.sort(channel.ma, group, 'bo-qua')
-      else {
-        team.notice(null, 'tin-khong-ro', `${channel.ma}: ${members.map(message => message.noi_dung).join('\n').slice(0, 1000)}`)
-        team.sort(channel.ma, group, 'hoi-owner')
-      }
+      if (loai === 'moi') team.sort(channel.ma, group, 'tao', { nhom: group[0], tieu_de: title, luu_y, from: 'moi' })
+      else if (loai === 'bo-qua') team.sort(channel.ma, group, 'bo-qua', { from: 'moi' })
+      else askOwner(team, channel.ma, members, luu_y)
     }
-  })
-  return busy
+    return true
 }
 
 /** The groups that were decided become tickets: first on GitHub, then in the queue of BA. Both may be repeated. */
-export async function makeTickets(all) {
-  let made = false
-  await everyChannel(all, async (ctx, channel) => {
+async function makeChannel(ctx, channel) {
     const groups = Map.groupBy(ctx.team.incoming(channel.ma, 'tao'), message => message.nhom)
     for (const [first, messages] of groups) {
       const source = `${channel.ma}/${first}`, texts = messages.map(message => message.noi_dung), pictures = messages.flatMap(message => message.anh).length
       const { status, code, number } = await github(ctx, { op: 'issue', source, title: messages[0].tieu_de, messages: texts, pictures })
+      if (status === 'refused' && code === 'github_422') {
+        askOwner(ctx.team, channel.ma, messages, messages[0].luu_y, 'GitHub từ chối tạo ticket 3 lần (422).')
+        continue
+      }
       if (status !== 'done') throw new Error(`GitHub không nhận ticket: ${code}`)
       const ticket = ctx.team.create('listener', { du_an: channel.du_an, so: number, tieu_de: messages[0].tieu_de, noi_dung: texts.filter(text => text.trim()).join('\n\n') || '(chỉ có ảnh)', nguon: source, luu_y: messages[0].luu_y })
-      ctx.team.sort(channel.ma, messages.map(message => message.ma), 'xong', { ticket: ticket.id })
+      ctx.team.sort(channel.ma, messages.map(message => message.ma), 'xong', { ticket: ticket.id, from: 'tao' })
       await ticketFolder(ctx, ticket)
-      made = true
     }
-  })
-  return made
+    return groups.size > 0
 }
 
-/** One round. A channel that cannot be sorted keeps back no ticket that was already decided (MM-101). */
+export const sortMessages = (all, signal) => everyChannel(all, (ctx, channel) => sortChannel(ctx, channel, signal))
+export const makeTickets = all => everyChannel(all, makeChannel)
+
+/** Make the tickets before sorting the next channel, so it can see them even in the same round (EC-60). */
 export async function sortAndMake(all, signal) {
-  let sorted = false, trouble
-  try { sorted = await sortMessages(all, signal) } catch (error) { trouble = error }
-  const made = await makeTickets(all)
-  if (trouble) throw trouble
-  return made || sorted
+  let quota
+  const busy = await everyChannel(all, async (ctx, channel) => {
+    let sorted, made
+    try { if (!quota) sorted = await sortChannel(ctx, channel, signal) }
+    catch (error) { if (!error.quota) throw error; quota = error }
+    finally { made = await makeChannel(ctx, channel) } // a sort failure must not hold up a previous decision (MM-101)
+    return made || sorted
+  })
+  if (quota) throw quota
+  return busy
 }
 
 /** One message to a customer. What cannot be sent there goes to the Owner (MM-100). */
@@ -158,13 +168,13 @@ export async function sendOne(ctx, name, connections) {
   if (!message) return false
   const at = message.ticket.nguon.lastIndexOf('/'), kenh = message.ticket.nguon.slice(0, at), channel = team.channels().find(channel => channel.ma === kenh)
   const connection = connections[kenh.split(':')[0]], text = message.loai === 'hoi' ? message.noi_dung : RESULT
-  if (!channel || channel.chi_doc || !connection || holdsSecret(text)) { team.messageNotSent(name, message.id, true); return true }
+  if (!channel || channel.du_an !== message.ticket.du_an || channel.chi_doc || !connection || holdsSecret(text)) { team.messageNotSent(name, message.id, true); return true }
   try {
     team.messageSent(name, message.id, `${kenh}/${await connection.send(kenh.slice(kenh.indexOf(':') + 1), text, message.ticket.nguon.slice(at + 1))}`)
   } catch (error) {
     // Refused for sure: it waits. Otherwise it stays "being sent", and the next look asks the Owner whether it is there (MM-25).
-    if (error.sent === false) team.messageNotSent(name, message.id, Boolean(error.never))
-    throw Object.assign(error, { again: true })
+    const more = error.sent === false && team.messageNotSent(name, message.id, Boolean(error.never))
+    throw Object.assign(error, { again: true, more })
   }
   return true
 }

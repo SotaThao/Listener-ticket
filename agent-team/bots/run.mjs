@@ -75,7 +75,7 @@ async function main() {
   const loop = async body => {
     for (;;) {
       let pause
-      try { pause = await body() } catch (error) { console.error(`[${name}] ${error.message}`); pause = LATER }
+      try { pause = await body() } catch (error) { console.error(`[${name}] ${error.message}`); pause = error.more ? 0 : LATER }
       if (pause) await new Promise(done => setTimeout(done, pause))
     }
   }
