@@ -341,6 +341,22 @@ class Review(unittest.TestCase):
         put(self.jobs/(job+".result"),answer)
         return self.tick()
 
+    def test_known_faults_of_the_source_travel_with_the_patch_and_a_reason_reaches_the_owner(self):
+        doc = self.run_fix(lambda a: a["checks"]["fe"][1].update(known=14))
+        self.assertEqual((doc["state"],doc["patches"]["fe"]["checks"][1]["known"]),("review-ready",14))
+
+    def test_the_reason_of_a_failed_check_reaches_the_owner(self):
+        for reason, shown in (("fe · typecheck thêm lỗi: src/x.ts TS2322","TS2322"),("ghp_"+"x"*36,"Chưa kiểm được")):
+            with self.subTest(shown):
+                self.setUp()
+                def fail(a):
+                    for k in ("files","checks","evidence"):
+                        del a[k]
+                    a.update(state="failed",code="checks",reason=reason,result=None)
+                doc = self.run_fix(fail)
+                self.assertEqual(doc["state"],"execution-failed")
+                self.assertIn(shown,doc["plan"]["questions"][0])
+
     def test_only_verified_patch_reaches_review(self):
         doc = self.run_fix()
         self.assertEqual(doc["state"],"review-ready",doc)

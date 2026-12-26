@@ -116,7 +116,7 @@ done
 install -m 0644 "$src/systemd/tg-gd2-native.service.d/nexora.conf" "$tmp/nexora.conf"
 
 idle
-for dir in "$review" "$review/decisions" "$review/answers" "$review/progress" "$review/progress/gd3" "$work" "$work/work"; do
+for dir in "$review" "$review/decisions" "$review/answers" "$review/progress" "$review/progress/gd3" "$work" "$work/work" "$work/cache" "$work/cache/pnpm" "$work/cache/nuget"; do
   folder "$dir" tglistener 700
 done
 folder "$units/tg-gd2-native.service.d" root 755

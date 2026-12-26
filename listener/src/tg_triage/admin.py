@@ -2422,7 +2422,9 @@ def _job_image(directory, number, name, env=None, nx=None):
         return None
     source = data if name == "live" else data.get("agent") or {}
     evidence = source.get("evidence") or {} if nx else None
-    job = (evidence.get("job") if name == "live" and nx else source.get("job")) or data.get("job")
+    job = source.get("job")
+    if nx:
+        job = (evidence.get("job") if name == "live" else job) or data.get("job")
     if nx and (not isinstance(evidence, dict) or not evidence.get(name+".png")
                or not isinstance(job, str) or job.split("-")[1:2] != ["live" if name == "live" else "fix"]):
         return None
@@ -2435,7 +2437,8 @@ def _job_image(directory, number, name, env=None, nx=None):
 
 
 def _checks(items):
-    return [dict(name=_bounded(c["name"], 40), ok=c["ok"] is True, seconds=_count(c["seconds"]))
+    return [dict(name=_bounded(c["name"], 40), ok=c["ok"] is True, seconds=_count(c["seconds"]),
+                 **({"known": _count(c["known"])} if "known" in c else {}))
             for c in items[:8]]
 
 
@@ -2447,7 +2450,8 @@ def _agent_work(directory, number, data, nx=None):
     agent = data.get("agent")
     if data["state"] == "review-ready" and type(agent) is dict:
         view["native"] = True
-        job = agent.get("job") or data.get("job") or ""
+        job = agent.get("job") or nx and data.get("job")
+        job = job if type(job) is str else ""
         view["agent"] = dict(
             {key: _bounded(agent.get(key), 1200) for key in ("cause", "change", "page")},
             steps=[_bounded(step, 400) for step in agent["steps"][:12]],

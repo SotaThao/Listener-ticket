@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { available, execute, sweep, CHECKS, modelHost } from '../nexora-agent.mjs'
+import { available, execute, sweep, CHECKS, faults, relayHost } from '../nexora-agent.mjs'
 import { save } from '../nexora.mjs'
 
 const BE = 'backend/src/X.cs', FE = 'src/x.ts'
@@ -27,6 +27,7 @@ function setup(t) {
     const cwd = join(root,repo)
     put(join(cwd,path),first)
     put(join(cwd,'private.txt'),'private')
+    if (repo==='fe') put(join(cwd,'package.json'),'{}')
     const git = (...args) => execFileSync('/usr/bin/git',args,{cwd}).toString().trim()
     git('init','-q')
     git('add','.')
@@ -46,11 +47,12 @@ function setup(t) {
   const deps = {
     root,jobs,work:join(root,'work'),mirror,permit:()=>true,ready:()=>true,
     models:join(root,'models.json'),
+    packages:async (dir,repo) => { calls.push('packages '+repo); return {code:0,out:''} },
     build:async (dir,cmd) => {
       calls.push(cmd.join(' '))
-      assert.equal(existsSync(join(dir,'.git')),false)
+      assert.equal(existsSync(join(dir,'.git')),dir.endsWith('fe'))
       assert.equal(readFileSync(join(dir,'private.txt'),'utf8'),'private')
-      return 0
+      return {code:0,out:''}
     },
     observe:async (dir,example,stage) => {
       assert.deepEqual(example,scenario)
@@ -126,11 +128,11 @@ test('wrong base, failed command, a fix that shows no change, identical evidence
   for (const failure of ['base','build','mutate','same','after','cancel','timeout']) {
     const {job,deps,calls,jobs} = setup(t)
     if (failure==='base') job.bases.be = '0'.repeat(40)
-    if (failure==='build') deps.build = async () => 2
-    if (failure==='mutate') deps.build = async dir => { put(join(dir,'private.txt'),'change'); return 0 }
+    if (failure==='build') deps.build = async () => ({code:2,out:''})
+    if (failure==='mutate') deps.build = async dir => { put(join(dir,'private.txt'),'change'); return {code:0,out:''} }
     if (failure==='same') deps.observe = async (_,__,stage) => ({status:stage==='before'?'still':'fixed',png:png(1)})
     if (failure==='after') deps.observe = async (_,__,stage) => stage==='before' ? {status:'still',png:png(1)} : {status:'unsure',note:'x'}
-    if (failure==='cancel') deps.build = async () => { put(join(jobs,job.id+'.cancel'),''); return 0 }
+    if (failure==='cancel') deps.build = async () => { put(join(jobs,job.id+'.cancel'),''); return {code:0,out:''} }
     if (failure==='timeout') job.at -= 7300
     const out = await execute(job,deps)
     assert.notEqual(out.state,'done',failure)
@@ -175,8 +177,8 @@ test('one shot queue waits on resources and does not rerun interrupted jobs',asy
   assert.equal(answer().code,'interrupted')
   assert.deepEqual(calls,[])
   const gb = 2**30
-  assert.equal(available(8*gb,40*gb,false),true)
-  for (const args of [[7*gb,40*gb,false],[8*gb,39*gb,false],[8*gb,40*gb,true]]) assert.equal(available(...args),false)
+  assert.equal(available(6*gb,40*gb,false),true)
+  for (const args of [[5*gb,40*gb,false],[6*gb,39*gb,false],[6*gb,40*gb,true]]) assert.equal(available(...args),false)
 })
 
 test('permission checked on entry and return and all models restricted to allowlisted TLS',async t => {
@@ -185,9 +187,11 @@ test('permission checked on entry and return and all models restricted to allowl
   await sweep(deps)
   assert.equal(answer().state,'failed')
   assert.equal(answer().files,undefined)
-  assert.ok(modelHost('chatgpt.com:443','codex'))
+  assert.ok(relayHost('chatgpt.com:443','codex'))
   for (const h of ['chatgpt.com:80','evil.chatgpt.com:443','chatgpt.com@localhost:443','127.0.0.1:443','github.com:443'])
-    assert.equal(modelHost(h,'codex'),false)
+    assert.equal(relayHost(h,'codex'),false)
+  assert.ok(relayHost('api.nuget.org:443','be'))
+  assert.equal(relayHost('api.nuget.org:443','fe'),false)
 })
 
 test('check verifies the requested merge tree and never calls a model',async t => {
@@ -199,10 +203,10 @@ test('check verifies the requested merge tree and never calls a model',async t =
   job.live = {repo:'fe',tree_sha:tree,base_sha:job.bases.fe,head_sha:'b'.repeat(40),target:'staging'}
   deps.merge = async () => ({mirror:git,tree})
   assert.equal((await execute(job,deps)).state,'done')
-  assert.equal(calls.length,CHECKS.fe.length)
+  assert.equal(calls.length,2*CHECKS.fe.length+1)
   job.live.tree_sha = 'a'.repeat(40)
   assert.notEqual((await execute(job,deps)).state,'done')
-  assert.equal(calls.length,CHECKS.fe.length)
+  assert.equal(calls.length,2*CHECKS.fe.length+1)
 })
 
 test('fallback starts from the original and has to reproduce again', async t => {
@@ -246,7 +250,7 @@ test('sandbox refuses foreign roots and never gives a build a model login or hos
   assert.match(body,/--ro-bind "\$work\/repo"/)
   assert.throws(()=>execFileSync('bash',[script.pathname,'--build','/tmp','node','--version'],{stdio:'ignore'}))
   const unit = readFileSync(new URL('../../../systemd/nexora-gd3.service',import.meta.url),'utf8')
-  for (const s of ['MemoryMax=6G','CPUQuota=400%','size=20G','/usr/bin/flock','ConditionPathIsDirectory=/var/lib/nexora-review/jobs'])
+  for (const s of ['MemoryMax=6G','CPUQuota=400%','ReadWritePaths=/var/lib/nexora-review /data/agentfleet/nexora','/usr/bin/flock','ConditionPathIsDirectory=/var/lib/nexora-review/jobs'])
     assert.ok(unit.includes(s),s)
   assert.doesNotMatch(unit,/github-token|GH_TOKEN/)
 })
@@ -281,22 +285,48 @@ test('waiting for the exact master tip does not burn the one start mark',async t
   assert.equal(existsSync(join(jobs,job.id+'.result')),false)
 })
 
-test('a before-build cache is never reused by independent checks',async t=>{
-  const {deps,job} = setup(t)
-  const cache = join(deps.work,job.id,'cache-fe','marker')
+test('packages are loaded for the clean source only, builds see them read-only and the base of the style check is the source',async t=>{
+  const {deps,job,calls} = setup(t)
   const build = deps.build
-  let installs = 0, reused = false
+  const changed = []
   deps.build = async (dir,cmd)=>{
-    if (cmd[1]==='install') {
-      installs++
-      reused = existsSync(cache)
-      put(cache,'generated')
-    }
+    if (cmd[1]==='lint:tokens') changed.push(execFileSync('/usr/bin/git',['diff','--name-only','HEAD'],{cwd:dir}).toString().trim())
     return build(dir,cmd)
   }
   assert.equal((await execute(job,deps)).state,'done')
-  assert.equal(installs,2)
-  assert.equal(reused,false)
+  assert.deepEqual(calls.filter(x=>x.startsWith('packages')),['packages be','packages fe'])
+  assert.ok(calls.indexOf('packages fe')<calls.indexOf('fix'))
+  assert.deepEqual(changed,[FE])
+  const body = readFileSync(new URL('../nexora-agent.sh',import.meta.url),'utf8')
+  assert.match(body,/--overlay-src "\$cache\/\$store" --tmp-overlay/)
+  assert.equal(body.match(/--bind "\$cache/g).length,1)
+  deps.packages = async ()=>({code:1,out:''})
+  const failed = setup(t)
+  failed.deps.packages = deps.packages
+  assert.match((await execute(failed.job,failed.deps)).reason,/thư viện/)
+})
+
+test('faults the source already had do not stop a fix, new ones go back to the Agent once', async t=>{
+  const tsc = (...names) => ({code:names.length?2:0,out:'> tsc --noEmit\n'+names.map((n,i)=>`src/${n}(${i+3},7): error TS2322: Type x.\n  detail\n`).join('')})
+  assert.deepEqual(faults('typecheck',tsc('a.tsx','b.ts').out),['src/a.tsx TS2322: Type x.','src/b.ts TS2322: Type x.'])
+  assert.deepEqual(faults('test','\x1b[31m FAIL \x1b[39m src/a.test.ts > sum > adds\n⎯⎯ Unhandled Rejection ⎯⎯\n'),['src/a.test.ts > sum > adds','Unhandled Rejection'])
+  assert.deepEqual(faults('build:staging','x(1,2): error TS1: y'),[])
+  for (const [runs,state,known] of [[[tsc('a.tsx'),tsc('a.tsx')],'done',1],[[tsc('a.tsx'),tsc()],'done'],[[tsc('a.tsx'),tsc('a.tsx','a.tsx'),tsc('a.tsx')],'done',1],
+    [[tsc(),tsc('n.ts'),tsc('n.ts')],'failed'],[[tsc('a.tsx'),{...tsc('a.tsx'),code:134}],'failed'],[[{code:1,out:'crash'}],'failed']]) {
+    const {job,deps,calls} = setup(t)
+    const {build,ask} = deps
+    let n = 0
+    const hints = []
+    deps.build = async (dir,cmd) => { await build(dir,cmd); return cmd[1]==='typecheck' ? runs[n++] : {code:0,out:''} }
+    deps.ask = async (dir,phase,ctx) => { if (phase==='fix') hints.push(ctx.hint); return ask(dir,phase,ctx) }
+    const out = await execute(job,deps)
+    assert.equal(out.state,state,JSON.stringify(out))
+    assert.equal(n,runs.length)
+    if (state==='done') assert.equal(out.checks.fe.find(c=>c.name==='typecheck').known,known)
+    if (runs.length===3) assert.match(hints[1],/src\/(a.tsx|n.ts) TS2322/)
+    if (runs[2]?.code && state==='failed') assert.match(out.reason,/thêm lỗi: src\/n.ts/)
+    if (runs.length===1) assert.match(out.reason,/mã gốc/)
+  }
 })
 
 function advance(f, path, text, detached = false) {

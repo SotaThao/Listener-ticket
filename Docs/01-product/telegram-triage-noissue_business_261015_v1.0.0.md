@@ -468,6 +468,10 @@ Với model của GĐ2 và GĐ3, Owner nhập lại mật khẩu Admin khi **Ch�
 
 **Tiếp nối GĐ3 cho Microbig.** GĐ3 đưa một bản vá đã qua **Chờ kiểm tra** tới PR, CI, merge, xác minh triển khai và một phản hồi theo TG-35. Mọi lớp đều tắt khi cài: cờ cấu hình, công tắc **Bật GĐ3**, cổng ghi GitHub, cổng merge và cổng gửi Telegram. Chỉ nhận ticket Microbig-DEV tạo sau thời điểm Owner bật, đúng ID repo, nhóm và phiên dữ liệu; không chạy bù. GĐ3 chạy bằng tiến trình và dữ liệu riêng với quyền ghi riêng. Chỉ tiến trình giao hàng của GĐ3 tạo nhánh, PR và merge. Dịch vụ kiểm báo cáo dùng quyền sẵn có của dự án để đóng issue khi Owner xác nhận hủy. Quyền của tiến trình giao hàng không đổi. Khi ticket thuộc GĐ3 và trang đã nêu phạm vi, **Duyệt và thực thi** là lần cho phép duy nhất cho đúng đề xuất đó: Agent sửa các tệp đã nêu, tiến trình giao hàng commit và tạo PR vào `main`; CI lỗi thì Agent sửa tiếp trong đúng các tệp đó, commit nối tiếp vào cùng PR, tối đa 2 lượt, sau đó giữ và báo Owner. Owner merge; triển khai đủ bằng chứng thì trả lời theo TG-35. Bước tự động bị từ chối thì dừng và chờ Owner, không tự thử lại. Dừng ticket, dừng khẩn cấp hoặc tắt GĐ3 thu hồi lần cho phép. Không có lần cho phép này thì duyệt bản vá là lần duyệt riêng, sau duyệt đề xuất. Merge mặc định thủ công; tự merge chỉ áp dụng cho ticket nhận sau khi Owner bật. Khi tắt, dừng khẩn cấp, thiếu quyền, thiếu cấu hình hoặc lỗi, GĐ3 không ghi ra ngoài, còn GĐ1, GĐ2, Nexora và Báo cáo Agent hiện có giữ nguyên. Duyệt, lệnh và yêu cầu làm lại chỉ có hiệu lực với đúng bộ dữ liệu GĐ3 đã tạo ra chúng; mất hoặc khởi tạo lại dữ liệu thì không dùng lại lệnh cũ, Owner phải bật và duyệt lại. Không xác định được đúng một PR do GĐ3 đã tạo, hoặc PR đó đã được liên kết cho ticket khác, thì giữ ticket để Owner liên kết đúng PR; không tạo thêm PR và không đổi quyền, liên kết hay phê duyệt đã ghi. Thiết kế: [Engineering GĐ3](../02-engineering/microbig-delivery-noissue_engineering_261223_v1.0.0.md).
 
+**GĐ3 cho Nexora.** Owner chốt ngày 26/12/2026; mọi cổng tắt khi cài. Phiếu nằm ở kho máy chủ, bản sửa có thể ở kho máy chủ, kho giao diện hoặc cả hai. Chỉ nhận phiếu tạo sau khi bật. **Duyệt và thực thi** cho phép Agent sửa đúng các tệp đã nêu và mở hai PR nháp từ cùng một nhánh, một vào `staging`, một vào `master`; lần duyệt này chưa cho gộp. Owner duyệt từng PR: bản thử trước, bản thật sau, máy chủ trước giao diện. Nhóm Nexora gộp trên GitHub, hoặc Listener gộp khi có đủ quyền và cổng đã mở. Bot không xin vượt quy tắc bảo vệ nhánh. Duyệt gộp vào `master` luôn hỏi mật khẩu Admin.
+
+Agent nên tái hiện lỗi tại máy trước khi sửa. Không tái hiện được thì vẫn sửa, trang phiếu ghi rõ **Chưa tái hiện được tại máy** kèm lý do, và trang thử là nơi chứng minh. Bản sửa phải qua cài đặt, kiểm kiểu, kiểm thử, kiểm màu và dựng; lỗi có sẵn trên mã gốc được đếm và nêu ra, bản sửa không được thêm lỗi mới. Không sửa cấu trúc dữ liệu, cấu hình, thư viện hay phần triển khai. Agent kiểm lại trang thử và trang thật bằng thao tác chỉ đọc. Agent không kiểm được hoặc báo còn lỗi thì Owner tự kiểm và xác nhận cho đúng bản đang chạy; lịch sử ghi người xác nhận, trang thật cần mật khẩu. Thiết kế: [Engineering GĐ3 Nexora](../02-engineering/nexora-delivery-noissue_engineering_261226_v1.0.0.md).
+
 Trước model và trước resume write, issue URL gốc phải canonical khớp repo cấu hình và issue number lưu tin cậy. Thiếu/mismatch thì hỏi Owner, không write/đoán link. Chấp nhận khác hoa thường cùng repo; query/URL giả không hợp lệ.
 
 ### TG-18 — Bổ sung và intent
@@ -652,6 +656,8 @@ Trong TG-34, công cụ áp deny list và che secret khi đọc source. Issue v�
 Template là nội dung tin cậy được phát hành, không phải kênh chứa nội dung do user hay model cung cấp; các giá trị vẫn phải qua các biện pháp bảo vệ của code.
 
 GĐ3 Microbig dùng token GitHub riêng, chỉ cho repo `PersonalProjectJob/microbig`, để tạo nhánh, PR và merge sau khi qua đủ cổng ở TG-17. Token không cấp quyền Workflows, Administration hay Secrets và chỉ tiến trình giao hàng đọc được. Tiêu đề và mô tả PR do code dựng, đã che nội dung riêng tư. Phản hồi ra nhóm nguồn theo TG-35.
+
+GĐ3 Nexora dùng token GitHub riêng, chỉ cho hai kho `vlink-group/vlink-nexora` và `vlink-group/vlink-nexora-fe`, với cùng giới hạn. Chương trình lấy mã và xem phiếu dùng token chỉ đọc riêng. Agent không thấy token nào.
 
 ### TG-32 — Quota, dry-run và dữ liệu
 
@@ -861,7 +867,7 @@ Owner AlexChu duyệt ngày 23/12/2026 lúc 18:11 (giờ Việt Nam) cùng khung
 4. Câu theo khung; phần mô tả do Agent soạn lúc sửa mã hoặc do Owner viết, Owner xem và sửa được trước khi gửi. Mô tả của Agent sai quy tắc thì bỏ và chờ Owner viết. Không nêu tên người, liên kết, mã, đường dẫn. Bot xưng "Em", gọi "Anh/Chị" cho mọi người nhận. Đây là ngoại lệ so với TG-28: không tra bio và không cá nhân hóa lúc gửi, để gửi đúng nội dung đã duyệt.
 5. Không chắc thì giữ, không gửi. Gửi chưa rõ kết quả thì không gửi lại. Lỗi nội bộ không vào nhóm nguồn; cảnh báo, nếu Owner bật, chỉ tới nhóm Ops của dự án.
 
-**Riêng Nexora**, cần duyệt từng PR, kiểm bản thử rồi kiểm bản thật. Nếu sửa cả hai kho, máy chủ phải chạy đúng bản trước khi gộp giao diện ở từng môi trường. Chỉ gửi khi mọi kho đã sửa đang chạy đúng bản thật và Agent xác nhận hết lỗi. Thiếu lần dựng, bản chạy thay đổi hoặc còn tin bổ sung chưa xử lý thì giữ lại. Nếu cổng gửi đã đóng, khi mở lại cần duyệt tin mới. Tắt cảnh báo nhóm vận hành. Tắt rồi bật lại vẫn chỉ trả lời một lần cho cùng phiếu.
+**Riêng Nexora**, cần duyệt từng PR, kiểm bản thử rồi kiểm bản thật. Nếu sửa cả hai kho, máy chủ phải chạy đúng bản trước khi gộp giao diện ở từng môi trường. Chỉ gửi khi mọi kho đã sửa đang chạy đúng bản thật và Agent hoặc Owner đã xác nhận hết lỗi trên bản đó. Thiếu lần dựng, bản chạy thay đổi hoặc còn tin bổ sung chưa xử lý thì giữ lại. Nếu cổng gửi đã đóng, khi mở lại cần duyệt tin mới. Tắt cảnh báo nhóm vận hành. Tắt rồi bật lại vẫn chỉ trả lời một lần cho cùng phiếu.
 
 ```mermaid
 flowchart TD
@@ -2531,6 +2537,30 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
         {
           "path": "listener/src/tg_triage/admin.py",
           "symbol": "_Handler._vendor_change"
+        },
+        {
+          "path": "listener/src/tg_triage/nexora_flow.py",
+          "symbol": "validate_command"
+        },
+        {
+          "path": "listener/src/tg_triage/nexora_flow.py",
+          "symbol": "next_step"
+        },
+        {
+          "path": "listener/src/tg_triage/nexora_worker.py",
+          "symbol": "Worker.create"
+        },
+        {
+          "path": "listener/src/tg_triage/nexora_worker.py",
+          "symbol": "Worker.merge"
+        },
+        {
+          "path": "listener/src/tg_triage/nexora_worker.py",
+          "symbol": "Worker.deploy"
+        },
+        {
+          "path": "listener/src/tg_triage/nexora_proof.py",
+          "symbol": "observe"
         }
       ],
       "tests": [
@@ -2693,6 +2723,26 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
         {
           "path": "listener/tests/test_delivery_units.py",
           "symbol": "DeliveryUnitTests.test_installing_the_loops_does_not_switch_them_on"
+        },
+        {
+          "path": "listener/tests/test_nexora_agent.py",
+          "symbol": "Review.test_known_faults_of_the_source_travel_with_the_patch_and_a_reason_reaches_the_owner"
+        },
+        {
+          "path": "listener/tests/test_nexora_delivery_worker.py",
+          "symbol": "Worker.test_two_repos_same_pr_numbers_and_order"
+        },
+        {
+          "path": "listener/tests/test_nexora_delivery_worker.py",
+          "symbol": "Worker.test_no_right_never_attempts_ready_or_merge"
+        },
+        {
+          "path": "listener/tests/test_nexora_delivery_proof.py",
+          "symbol": "Proof.test_owner_may_confirm_what_the_agent_could_not_see"
+        },
+        {
+          "path": "listener/tests/test_nexora_delivery_week.py",
+          "symbol": "BusyWeek.test_both_tickets_end_in_one_reply"
         }
       ]
     },
@@ -3980,6 +4030,14 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
         {
           "path": "listener/src/tg_triage/delivery_github.py",
           "symbol": "GitHub._url"
+        },
+        {
+          "path": "listener/src/tg_triage/nexora_worker.py",
+          "symbol": "Worker.reserve"
+        },
+        {
+          "path": "listener/src/tg_triage/nexora_worker.py",
+          "symbol": "Worker.write"
         }
       ],
       "tests": [
@@ -4082,6 +4140,14 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
         {
           "path": "listener/tests/test_delivery_telegram.py",
           "symbol": "Telegram.test_tc54_only_the_approved_frame_is_accepted"
+        },
+        {
+          "path": "listener/tests/test_nexora_delivery_cli.py",
+          "symbol": "Preflight.test_no_writes_all_four_rights"
+        },
+        {
+          "path": "listener/tests/test_nexora_delivery_worker.py",
+          "symbol": "Worker.test_gates_and_scope"
         }
       ]
     },
@@ -4867,6 +4933,18 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
         {
           "path": "listener/src/tg_triage/delivery_worker.py",
           "symbol": "Worker._live_result"
+        },
+        {
+          "path": "listener/src/tg_triage/nexora_worker.py",
+          "symbol": "Worker.release"
+        },
+        {
+          "path": "listener/src/tg_triage/nexora_worker.py",
+          "symbol": "Worker.reply"
+        },
+        {
+          "path": "listener/src/tg_triage/nexora_send.py",
+          "symbol": "NexoraSender._blocked"
         }
       ],
       "tests": [
@@ -4905,6 +4983,18 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
         {
           "path": "listener/tests/test_delivery_loop.py",
           "symbol": "Fixing.test_no_answer_about_the_page"
+        },
+        {
+          "path": "listener/tests/test_nexora_delivery_send.py",
+          "symbol": "Sender.test_single_reply_and_duplicate_across_activation"
+        },
+        {
+          "path": "listener/tests/test_nexora_delivery_send.py",
+          "symbol": "Sender.test_release_reverted"
+        },
+        {
+          "path": "listener/tests/test_nexora_delivery_send.py",
+          "symbol": "Sender.test_source_moved"
         }
       ],
       "prompts": []
@@ -4929,11 +5019,11 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/pyproject.toml": "4f90accea359a9e13ff4cc11539042925635192699d61f8bfc451fe1c034ced6",
     "listener/src/tg_triage/__init__.py": "a0d704101dd43989f394a4c0ca7d54624c9e13eec981f932e47b3b0106cff595",
     "listener/src/tg_triage/__main__.py": "5e4919626e118d28e6357bb0968fd4d2963fa3c9009ff01a6f045088c2182b3f",
-    "listener/src/tg_triage/admin.py": "2a61784b9dfb2e86a1a64d61835ee7c9413eba7972f68c1435aba20e55582ede",
+    "listener/src/tg_triage/admin.py": "1b7282d359c660b41c2bf637f74a625f866f467bf1537f5cb4c89c9276e94ae4",
     "listener/src/tg_triage/admin_journey.py": "d6b60bb241a86abe8b315caa0e8a99bb0df04f1b62556a06c50977f71344784c",
-    "listener/src/tg_triage/admin_sources.py": "fb0bbad9e8c8f6f6c6bf8db912b70fe7baffbc7b2f74e86af49cdccd15a6b9c7",
-    "listener/src/tg_triage/admin_static/app.css": "755c79241bc707988da5f51f3749876deeca118d942a16870797d1b3a8ed0988",
-    "listener/src/tg_triage/admin_static/app.js": "e460f51e7fd8aff9a5b8ba67001dcc014b0387143b814965209b03aacc4cdebb",
+    "listener/src/tg_triage/admin_sources.py": "a5fd3879bff345768b3dddf42599f3eccf7de6c96e74dcf9df2e53539217fc50",
+    "listener/src/tg_triage/admin_static/app.css": "9c3fbf7e0cafa17f92757c835f22cf4a6f9a8c6dbbbd51b7dfec00167c617337",
+    "listener/src/tg_triage/admin_static/app.js": "3086bf4ce06153ca07d258a89efe5cd06e419e0e4354f491dd64594a802e3436",
     "listener/src/tg_triage/admin_static/index.html": "da2b69c525f7da953bbdfd777cf3881cc4eeed6c22a0f85dbec78c158e690943",
     "listener/src/tg_triage/analysis_choices.py": "596f09a18aef815a1ec8e8a8af79535d55a32ddbe9bd6bffea3b0cbde0aadda1",
     "listener/src/tg_triage/analysis_task.py": "f91cf1e28732c6a585eca133000065bb9c21fecb50354046ea02c791ed3def3c",
@@ -4982,17 +5072,18 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/codex_model_smoke.py": "c9f05e9655ef740d14418ba6c8925362177f2f372bfd0561df574c2d4b5239fb",
     "listener/src/tg_triage/codex_quota.py": "b5511fe31a10193611f891ab117ba696d2a4faf5871f2ec6f44a26f7e6b4c5d7",
     "listener/src/tg_triage/collection_log.py": "b83ae339a193e7401e65932c3aa18b290a167d403fa925b8e4410fe467385b3c",
-    "listener/src/tg_triage/config.py": "052c6bb6507e28ba25f12071c548134de708272346976060456382ad49c19504",
+    "listener/src/tg_triage/config.py": "027077ca00acf1ea5689e0d1f82740480f6ccf711af865be4f43f974a48cfe7e",
     "listener/src/tg_triage/decision_rules.py": "f132ebba7da5fbc9455ba961c72e95938601549345480db8e2b880cc86e26b45",
-    "listener/src/tg_triage/delivery_admin.py": "921ab3e8b27d3102b9be9afeb5197d1188405678219746e11a162e84cbafa797",
-    "listener/src/tg_triage/delivery_cli.py": "f91d5de439dd6e6f1200e9912d8100b8869ff7a7c02abbbb20ab636d8aca6daa",
+    "listener/src/tg_triage/delivery_admin.py": "2d918423e5eb5e4dce05be61eaeb4c011863437fc0cb9b1751718d8b8ecd3cc0",
+    "listener/src/tg_triage/delivery_cli.py": "7620c5dc5209732416e17947f15bc625b70337d5703d2037cbe531d5b7f0805a",
     "listener/src/tg_triage/delivery_files.py": "b6b4405d4f09cbb41f3b1c9f3d12e2ab5b51f92bc4404f702134c0ecd57e5478",
     "listener/src/tg_triage/delivery_flow.py": "44fd2f2ab43da4e33c1da79a104b26014e6b22c58bd6c49d71b122a75a4b336a",
-    "listener/src/tg_triage/delivery_gate.py": "7302606e7c9cb1bb28ce2bb67ab3a30515edcf8680bda03c321e5b2f51dea5aa",
-    "listener/src/tg_triage/delivery_github.py": "8add403e8d522b4bee241f40f8f46571e8bbc28ac89fd7e960f3314e3f1b07fd",
+    "listener/src/tg_triage/delivery_gate.py": "c81a68440ce560de0dd7ca05b63c9a6806c9c950ef7ea980a9c38eb76fd22233",
+    "listener/src/tg_triage/delivery_github.py": "2369320906f5727f67ef064d4985ea59e53f6aeabbc816907befaa9c3aeda1cb",
     "listener/src/tg_triage/delivery_intake.py": "b5f4b4e2ff1bde40cb7578bb21f6c6d324c4664a87eb95dc8e2f4562054ebe79",
-    "listener/src/tg_triage/delivery_send.py": "e727e1eb823f9333a17024cb1abbddb9a096eb6b16aef2614383ffd2f72af2a2",
-    "listener/src/tg_triage/delivery_store.py": "62892bfead89d0008c46f32f7bbc7099c61c721c4e7dac7faee379ca34dcae09",
+    "listener/src/tg_triage/delivery_profiles.py": "859fc164c8030aab4cd0dd77a82baffd2d92da22b29ea05ade453f310b9c926c",
+    "listener/src/tg_triage/delivery_send.py": "35771acf00a4facc792aadab230221be210e2aa9921aa20daa08b51a0766bb68",
+    "listener/src/tg_triage/delivery_store.py": "62fb320ef59885a028ffb53af6d08f44fdefa0fd94f8febd41944ce832f5615f",
     "listener/src/tg_triage/delivery_worker.py": "81b644f3bfc01167067f5f68ebca52ed8b891798d2cfb30639f58e5d2eb5ee20",
     "listener/src/tg_triage/document_processing.py": "c2ee264bacb8145116156305cfafef22472ec72f0ad9a4bbb309153c76599abe",
     "listener/src/tg_triage/document_reader.py": "e24ccde2c8402ff6e62292f0eb0241a9baa3df3b2a4dffef0f465d253eecd3c8",
@@ -5028,8 +5119,16 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/legacy_preflight.py": "69223cb9c84b1e43594cfb5032f3a57ef379953534ae33f054f3feed2ff67b99",
     "listener/src/tg_triage/legacy_reconciliation.py": "e7eb60f2790be98f676d363431e70a4db8bf83924de86b89384fa7efb0fa7f89",
     "listener/src/tg_triage/lifecycle.py": "0c06d3a4360364b28a1be851bc7ff88080293486c3a7d6d8e276286eede84155",
-    "listener/src/tg_triage/microbig_models.py": "e84626a231f75530cfdf2564d11c901d0881471bb2d506d254b2fd13d5cdb3de",
+    "listener/src/tg_triage/microbig_models.py": "dde570c0101fd6603d715c3eb1d099c5188203ea4782cd78b5e2b971b7b9ff5b",
     "listener/src/tg_triage/models.py": "4f5eccde0c4b989e7ae8fac637a3a1ee29c38b523c6b289c32a592b6dd672f79",
+    "listener/src/tg_triage/nexora_cli.py": "1602d42790e5c9abe20c92567ce88baf100bbe33d3e2ed02607820008f827717",
+    "listener/src/tg_triage/nexora_flow.py": "197c5fb8e92dc3546c041ae06b279bbe3536b3c86e1aa8e36b5b592a2fbb15b1",
+    "listener/src/tg_triage/nexora_git.py": "e6c7029d1f107135b3e7ee6b6f4ed73bfab916c6047232b56964a9bbe2aa4a92",
+    "listener/src/tg_triage/nexora_intake.py": "5519ce41260576b16bce60b33f586c30ec02cdd2e77bfe636d5fa66710596129",
+    "listener/src/tg_triage/nexora_proof.py": "5e666fc1eaa91840070d4f3b9d7539d845ab26c05232ad35a58c2ed160d16f94",
+    "listener/src/tg_triage/nexora_send.py": "72224e3d0a1b9d27b67c7789964bed1a09fa698f955595522fee88274362921c",
+    "listener/src/tg_triage/nexora_store.py": "7894a990af3f41bbfca83ab68619f724cde18b1be9e7f07dfc58ae01ddaef55c",
+    "listener/src/tg_triage/nexora_worker.py": "a7de227b6fc90f506e2793f22972498427b0aa4c4c4d40bd49b1426f729d056e",
     "listener/src/tg_triage/offline_snapshot.py": "07589cfcb814048842bce602aeb5d1bd5e48705bd8ad1bafa0c79fb653b2909e",
     "listener/src/tg_triage/pacing.py": "148d4c11cf025a4714a5bd5f3eaf0910f08eecdabe1398758ae87fb378811d01",
     "listener/src/tg_triage/pipeline.py": "29da284aa981aa2a7e3ee8779a53957089e31ac9192cbe648a06e91e947c8633",
@@ -5076,7 +5175,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/secretd.py": "6f0b3306666d9872fb4aff9ffc5387bdf147691f321f6745aeb7dcdadbe16191",
     "listener/src/tg_triage/secrets_store.py": "315eb5d077abf38d2df7ab2b8b3d8e5a539e3aa2305d96c4db31a60aa0bb61f5",
     "listener/src/tg_triage/store.py": "ce9a228232a30262c6af3351ee2cad35dfa0112e973d11173162ee7280de1547",
-    "listener/src/tg_triage/telegram_io.py": "e96c86dc2979af9e1237d21a690b71867a74eb0062d818343ef072b40c75d93e",
+    "listener/src/tg_triage/telegram_io.py": "e0bc39946e0b1ed33ab8f47d84f76eafb34cd045565ada0ed23d52ca06e18918",
     "listener/src/tg_triage/thinking.py": "2b6b77fc94412144a68f7410b9ff594818d34dc0d6f3720ae93dede7970aa418",
     "listener/src/tg_triage/thinking_transport.py": "265710b6c25984f992b020ff25db4c5208f9829fb21f126ed27f650607f1ef98",
     "listener/src/tg_triage/ticket_status.py": "6ca9ee02dcfd523df6e778247e4ed1bdac82ccc9233c9aacf0dad7cdcfe2d4bb",
@@ -5089,7 +5188,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/vendor_quota.py": "960698fa56ecd48511118a42f4b3a009ca6ee5db05a87545ac0412b18c89f101",
     "listener/src/tg_triage/workflow_model_smoke.py": "ee90463e16a0017ae60d3e8c9ce617a9e2cbc649f84720121ecc57d3e08de57b",
     "listener/src/tg_triage/workflow_models.py": "484e9a8cd1c76764cb988e308bf336c25c66122100117c34290a708aa0b65eb3",
-    "listener/templates/delivery/replies.md": "f1ecb27c3596fa38682c9eaec98e267cc56ba75b5939c6590c8abcc60cac804d",
+    "listener/templates/delivery/replies.md": "266a6c333e51f1f27aca32eec17f878bd4f3235777e959ed949ccddf08fd0925",
     "listener/templates/github-ticket/_common.md": "14be08601a1ef8cb0dce40bab5e54e317376cbbe56c8c9d41c1bc8d57e8e9716",
     "listener/templates/github-ticket/bug.md": "d517980a99b5ecfacf8de9e14d444f728b279d8841f699b767562f2579c2113c",
     "listener/templates/github-ticket/comments.md": "3a358d5d6ee36d1bcc810fadb03208c2f9cffbd9a672ccdb5348761fa43f8a27",
@@ -5192,7 +5291,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/rules/readiness.md": "ed17d39ed8b7d21f3fd0a652dbd74d82a3d38757503f1501be75b60b6ef06e8c",
     "listener/rules/examples.md": "29a7645b677ad3ca80e55f9df9ea1013cf6ecf94da1be5a00edff2706d1ecaee"
   },
-  "runtime_fingerprint": "2e3feba176a69b01f5f9e0ce0c223b5661c168365e200719e296b0098252a3c9"
+  "runtime_fingerprint": "de369c191df85c76e66ceed06bfc74a12238b200959fa1c8c84a68dcd0f76afa"
 }
 ```
 
@@ -5235,6 +5334,7 @@ flowchart TD
 
 | Version | Ngày giờ (Asia/Saigon) | Tác giả | Thay đổi |
 |---|---|---|---|
+| v1.18.97 | 2026-12-26 18:40 | Claude Code / AlexChu | TG-17, TG-31, TG-35: GĐ3 cho Nexora, gồm hai kho, hai PR nháp vào `staging` và `master`, duyệt từng PR, kiểm trang thử và trang thật, một phản hồi. Mọi cổng tắt khi cài, Microbig không đổi. Owner chốt ngày 26/12/2026. |
 | v1.18.96 | 2026-12-26 09:27 | Codex / AlexChu | Admin có thêm Đã xác nhận và Đã hủy, dải trạng thái gọn, cuộn bảng theo cột và menu chuyển trạng thái. Có thể xem chung hoặc chuyển theo từng dự án. Thẻ của dự án gốc chỉ mở tiến trình GĐ2. Hủy dừng Agent và đóng issue Microbig sau khi kiểm đúng nguồn. Giữ lịch sử và PR đang mở. Quy tắc xử lý tin GĐ1 không đổi. Owner yêu cầu ngày 26/12/2026. |
 | v1.18.95 | 2026-12-26 08:20 | Claude Code / AlexChu | Admin: nút đổi giao diện sáng, tối thành icon ở góc phải đầu trang; cuối thanh bên còn một hàng gồm trạng thái bot và nút icon Đăng xuất. Quy tắc xử lý tin không đổi. Owner yêu cầu ngày 26/12/2026. |
 | v1.18.94 | 2026-12-26 01:05 | Claude Code / AlexChu | Admin: chạy thử và lưu model chỉ thử ô vừa đổi; không đổi ô nào mà bấm Chạy thử thì thử tất cả. Quy tắc xử lý tin không đổi. Owner yêu cầu ngày 26/12/2026. |

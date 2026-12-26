@@ -88,13 +88,19 @@ def allowed(repo, path):
                    for p in parts)
 
 
+def known(item):
+    """Faults the source had before the fix. Only these two programs can tell old ones from new."""
+    return "known" not in item or (item["name"] in ("typecheck", "pnpm typecheck", "test", "pnpm test")
+                                   and type(item["known"]) is int and 0 < item["known"] <= 100000)
+
+
 def checked(repo, items):
     if not isinstance(items, list) or len(items) != len(CHECK_NAMES[repo]):
         return False
     for item, name in zip(items, CHECK_NAMES[repo]):
-        if (not isinstance(item, dict) or set(item) != {"name", "ok", "seconds"} or item["ok"] is not True
+        if (not isinstance(item, dict) or set(item)-{"known"} != {"name", "ok", "seconds"} or item["ok"] is not True
                 or type(item["seconds"]) not in (int, float) or not 0 <= item["seconds"] <= 5400
-                or item["name"] not in CHECK_NAMES[repo][name]):
+                or item["name"] not in CHECK_NAMES[repo][name] or not known(item)):
             return False
     return True
 

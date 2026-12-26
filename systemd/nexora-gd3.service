@@ -29,8 +29,7 @@ ProtectSystem=strict
 ProtectHome=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes
-TemporaryFileSystem=/data/agentfleet/nexora/work:size=20G,mode=1777,nosuid,nodev
-ReadWritePaths=/var/lib/nexora-review
+ReadWritePaths=/var/lib/nexora-review /data/agentfleet/nexora
 InaccessiblePaths=-/var/lib/microbig-delivery -/data/agentfleet/microbig -/var/lib/agentfleet -/etc/tg-triage -/run/tg-triage-secretd -/var/lib/tg-triage-secretd -/var/lib/tg-triage-codex -/var/lib/tg-gd2 -/data/agentfleet/gd2 -/etc/tg-delivery-nexora/github-read
 
 [Install]

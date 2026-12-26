@@ -4,18 +4,27 @@ set -euo pipefail
 umask 077
 root=/data/agentfleet/nexora/work
 tools=/opt/nexora-tools
+cache=/data/agentfleet/nexora/cache
 home=/home/agent
+# .NET looks up the home of the user by its number, not by HOME.
+exec {user}< <(echo "agent:x:$(id -u):$(id -g)::$home:/usr/sbin/nologin")
 valid() { [[ $1 =~ ^$root/[1-9][0-9]{0,9}-(fix|live|check)-[a-f0-9]{16}/$2$ && $(realpath -e -- "$1") == "$1" ]]; }
 args=(--unshare-all --die-with-parent --new-session --cap-drop ALL --clearenv
   --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64
   --dev /dev --proc /proc --tmpfs /tmp --tmpfs "$home" --dir /run
-  --ro-bind "$tools" "$tools" --setenv LANG C.UTF-8 --setenv HOME "$home"
+  --ro-bind "$tools" "$tools" --ro-bind-data "$user" /etc/passwd --setenv LANG C.UTF-8 --setenv HOME "$home"
   --setenv PATH "$tools/bin:/usr/bin:/bin")
-for p in /etc/ssl /etc/hosts /etc/passwd /etc/group /etc/ld.so.cache /etc/alternatives /etc/fonts; do
+for p in /etc/ssl /etc/hosts /etc/group /etc/ld.so.cache /etc/alternatives /etc/fonts; do
   args+=(--ro-bind-try "$p" "$p")
 done
 
-if [[ $1 == --build || $1 == --serve ]]; then
+# Programs without proxy support of their own reach the relay of the parent through this port.
+relay=(/bin/bash -ec '
+  socat TCP-LISTEN:8181,bind=127.0.0.1,reuseaddr,fork UNIX-CONNECT:/run/model &
+  exec "$@"' --)
+proxy=(--setenv HTTPS_PROXY http://127.0.0.1:8181 --setenv https_proxy http://127.0.0.1:8181 --setenv NODE_USE_ENV_PROXY 1)
+
+if [[ $1 == --fetch || $1 == --build || $1 == --serve ]]; then
   phase=$1; dir=$2; shift 2
   valid "$dir" 'repo/(be|fe)' || exit 64
   job=${dir%/repo/*}
@@ -35,24 +44,22 @@ if [[ $1 == --build || $1 == --serve ]]; then
         socat UNIX-LISTEN:/run/api/read.sock,fork TCP:127.0.0.1:5088 &
         exec dotnet bin/Debug/net8.0/Nexora.Web.dll'
   fi
-  cache=$job/cache-${dir##*/}
-  if [[ ! -e $cache ]]; then
-    mkdir "$cache"
-    if [[ $dir == */fe ]]; then cp -a /opt/nexora-cache/pnpm "$cache/pnpm"
-    else cp -a /opt/nexora-cache/nuget "$cache/nuget"; fi
-    chmod -R u+rwX "$cache"
-  fi
-  exec /usr/bin/bwrap "${args[@]}" --bind "$dir" "$dir" --bind "$cache" /cache \
-    --setenv NUGET_PACKAGES /cache/nuget --setenv npm_config_offline true \
-    --setenv npm_config_store_dir /cache/pnpm --setenv npm_config_package_import_method copy \
+  if [[ $dir == */fe ]]; then store=pnpm; load=(pnpm fetch --frozen-lockfile)
+  else store=nuget; load=(dotnet restore backend/Nexora.sln); fi
+  args+=(--bind "$dir" "$dir" --setenv NUGET_PACKAGES /cache/nuget --setenv npm_config_store_dir /cache/pnpm
+    --setenv npm_config_package_import_method copy)
+  # Only this phase may add packages, and it reaches nothing but the package hosts. Builds see them read-only.
+  [[ $phase != --fetch ]] || exec /usr/bin/bwrap "${args[@]}" --bind "$cache/$store" "/cache/$store" \
+    --ro-bind "$job/packages.sock" /run/model "${proxy[@]}" -- "${relay[@]}" "${load[@]}"
+  exec /usr/bin/bwrap "${args[@]}" --overlay-src "$cache/$store" --tmp-overlay "/cache/$store" \
+    --setenv npm_config_offline true --setenv NODE_OPTIONS --max-old-space-size=4096 --setenv TOKEN_BASE_REF HEAD \
     --setenv VITE_API_BASE_URL https://staging-api.nexoratouch.com -- "$@"
 fi
 
 work=$GD2_TICKET_DIR
 valid "$work" agent || exit 64
 args+=(--bind "$work" "$work" --ro-bind "$work/logs" "$work/logs" --chdir "$work"
-  --ro-bind "${work%/agent}/model.sock" /run/model --setenv HTTPS_PROXY http://127.0.0.1:8181
-  --setenv https_proxy http://127.0.0.1:8181 --setenv NODE_USE_ENV_PROXY 1)
+  --ro-bind "${work%/agent}/model.sock" /run/model "${proxy[@]}")
 if [[ -d $work/repo && ! -e $work/CASE.json ]]; then
   args+=(--ro-bind "$work/repo" "$work/repo")
 fi
@@ -84,6 +91,4 @@ else
     --ro-bind /run/tg-gd2-codex/auth.json "$home/.codex/auth.json")
   set -- "$codex/node_modules/@openai/codex/bin/codex.js" "$@"
 fi
-exec /usr/bin/bwrap "${args[@]}" -- /bin/bash -ec '
-  socat TCP-LISTEN:8181,bind=127.0.0.1,reuseaddr,fork UNIX-CONNECT:/run/model &
-  exec "$@"' -- "$@"
+exec /usr/bin/bwrap "${args[@]}" -- "${relay[@]}" "$@"

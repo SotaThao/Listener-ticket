@@ -100,6 +100,12 @@ class Intake(Setup):
         self.assertFalse(intake.checked('fe', checks('fe')[:-1]))
         self.assertFalse(intake.checked('be', [dict(c, name='pnpm ' + c['name']) for c in checks('be')]))
         self.assertFalse(intake.checked('be', [dict(c, ok=False) for c in checks('be')]))
+        # Faults the source already had are passed on, by the two programs that can tell them apart.
+        with_known = lambda name, known: [dict(c, known=known) if c['name'] == name else c for c in checks('fe')]
+        self.assertTrue(intake.checked('fe', with_known('typecheck', 14)))
+        self.assertFalse(intake.checked('fe', with_known('typecheck', 0)))
+        self.assertFalse(intake.checked('fe', with_known('typecheck', True)))
+        self.assertFalse(intake.checked('fe', with_known('install', 2)))
 
     def test_no_other_profile_or_pre_activation_source(self):
         self.source()

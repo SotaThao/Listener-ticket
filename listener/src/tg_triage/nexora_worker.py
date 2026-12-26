@@ -505,7 +505,8 @@ class Worker:
             if (value.get("request_id") == request["request_id"] and value["number"] == n
                     and all(value[k] == request[k] for k in identity)):
                 if value["state"] != "done" or not checked(row["repo"], value["checks"]):
-                    raise Stuck("Kiểm cây gộp thử không đạt")
+                    reason = value.get("reason")
+                    raise Stuck("Kiểm cây gộp thử không đạt" + (": " + reason if isinstance(reason, str) and reason else ""))
                 if exact or not row["can_merge"]:
                     return exact
             elif self.now()-request["at"] <= AGENT_WAIT:

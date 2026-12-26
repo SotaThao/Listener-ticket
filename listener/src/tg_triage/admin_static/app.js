@@ -6796,6 +6796,10 @@
   }
 
   /** What the Agent did, in its own words, with the pictures and the checks the system ran. */
+  function checkTime(check) {
+    return number(check.seconds) + " giây" + (check.known ? " · " + number(check.known) + " lỗi có sẵn trên mã gốc, bản sửa không thêm lỗi" : "");
+  }
+
   function agentWork(item) {
     const work = item.agent;
     const nodes = [];
@@ -6812,7 +6816,7 @@
     }
     if (work.checks.length) {
       nodes.push(element("h3", "", "Kiểm thử hệ thống đã chạy"),
-        checkList(work.checks.map(check => [check.ok ? "pass" : "fail", check.name, number(check.seconds) + " giây"])));
+        checkList(work.checks.map(check => [check.ok ? "pass" : "fail", check.name, checkTime(check)])));
     }
     if (item.live_image) nodes.push(jobImages(item, [["live", item.live_image === "master" ? "Trang thật" : "Trang thử"]]));
     if (item.live) {
@@ -7037,7 +7041,7 @@
           diff.setAttribute("aria-label", download.textContent);
           block.append(element("h3", "", repo.toUpperCase() + " · " + part.changed.join(", ")));
           for (const check of part.checks) block.append(element("p", check.ok ? "agent-ok" : "agent-error",
-            check.name + " · " + (check.ok ? "Đạt" : "Chưa đạt") + " · " + check.seconds + " giây"));
+            check.name + " · " + (check.ok ? "Đạt" : "Chưa đạt") + " · " + checkTime(check)));
           if (repo === "be") block.append(element("p", "agent-note", "Không có bộ kiểm thử BE."));
           block.append(diff, download);
         }

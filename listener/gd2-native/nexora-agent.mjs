@@ -32,15 +32,20 @@ const endpoints = {
   claude:['api.anthropic.com','platform.claude.com'],
   antigravity:['cloudcode-pa.googleapis.com','daily-cloudcode-pa.googleapis.com','oauth2.googleapis.com'],
 }
-export const modelHost = (target,provider) => endpoints[provider]?.some(name => target === name+':443') === true
+// Package files come from the team: the Agent may not edit them. GitHub sends downloads on to its own store.
+Object.assign(endpoints,{
+  fe:['registry.npmjs.org'],
+  be:['api.nuget.org','nuget.pkg.github.com','nugetregistryv2prod.blob.core.windows.net'],
+})
+export const relayHost = (target,name) => endpoints[name]?.some(host => target === host+':443') === true
 
-// Each model gets a fresh socket. No DNS, generic proxy or Listener socket inside its network namespace.
-async function withRelay(path, provider, action) {
+// Each model or download gets a fresh socket. No DNS, generic proxy or Listener socket inside its network namespace.
+async function withRelay(path, provider, action, refused = new Set()) {
   const sockets = new Set()
   const server = createServer((_,res) => res.writeHead(403).end())
   server.on('connection', s => { sockets.add(s); s.once('close',()=>sockets.delete(s)) })
   server.on('connect',(req,client,head) => {
-    if (!modelHost(req.url,provider)) return client.destroy()
+    if (!relayHost(req.url,provider)) { refused.add(req.url); return client.destroy() }
     const upstream = connect(443,req.url.split(':')[0],()=>{
       client.write('HTTP/1.1 200 OK\r\n\r\n')
       if (head.length) upstream.write(head)
@@ -54,7 +59,7 @@ async function withRelay(path, provider, action) {
   finally { for (const socket of sockets) socket.destroy(); server.close() }
 }
 
-export const available = (mem, disk, busy) => mem >= 8*GiB && disk >= 40*GiB && busy === false
+export const available = (mem, disk, busy) => mem >= 6*GiB && disk >= 40*GiB && busy === false
 function ready() {
   const mem = Number(/^MemAvailable:\s+(\d+)/m.exec(readFileSync('/proc/meminfo','utf8'))?.[1])*1024
   const {bavail,bsize} = statfsSync(WORK)
@@ -92,6 +97,12 @@ async function checkout(source,commit,dir) {
   const tree = await treeOf(source,commit)
   for (const [path,file] of tree) need(['100644','100755'].includes(file.mode) && !path.split('/').includes('.git'),'tree')
   await exportTree(source,commit,dir)
+  // The style check of the frontend compares with a commit. In a check job nothing has changed since, so it compares equal.
+  if (existsSync(join(dir,'package.json'))) {
+    const env = {PATH:'/usr/bin:/bin',GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'/dev/null'}
+    for (const args of [['init','-q'],['add','-f','src'],['-c','user.name=base','-c','user.email=base@localhost','commit','-qm','base']])
+      await run('/usr/bin/git',args,{cwd:dir,env,timeout:120000})
+  }
   return tree
 }
 
@@ -147,6 +158,17 @@ function edits(folder, originals) {
   return files
 }
 
+// The branches of the team carry type errors of their own, and their pipeline does not look. A fix may not add any.
+const FAULT = {
+  typecheck:/^(\S+?)\(\d+,\d+\): error (TS\d+: .*)$/gm,
+  test:/^ *(?:FAIL +(.+?)|⎯+ (Unhandled \w+).*)$/gm,
+}
+export function faults(name,out) {
+  const plain = out.replace(/\x1b\[[\d;]*m/g,'')
+  return FAULT[name] ? [...plain.matchAll(FAULT[name])].map(m=>m.slice(1).filter(Boolean).join(' ').slice(0,300)) : []
+}
+
+/** What the source itself already fails is kept in `known`; afterwards only something new counts. */
 async function check(dir, trees, changes, ctx, before=false) {
   const checks = {}
   const until = Math.min(ctx.deadline,Date.now()+1800000)
@@ -154,19 +176,33 @@ async function check(dir, trees, changes, ctx, before=false) {
     if (!trees[repo]) continue
     const cwd = join(dir,repo)
     checks[repo] = []
+    if (before || ctx.job.kind==='check') {
+      ctx.guard()
+      ctx.stage('check',repo+' · Tải thư viện')
+      const {code,refused} = await ctx.deps.packages(cwd,repo,AbortSignal.any([ctx.signal,AbortSignal.timeout(600000)]))
+      ctx.guard()
+      need(code===0,'packages','Không tải được thư viện của '+repo.toUpperCase()+(refused?.length?', kho gói chưa được phép: '+refused.join(', '):''))
+    }
     for (const [name,...cmd] of CHECKS[repo]) {
-      if (before && repo==='fe' && !['install','build:staging'].includes(name)) continue
+      if (before && name==='lint:tokens') continue
       const start = Date.now()
       ctx.guard()
       need(until>start,'timeout')
       ctx.stage('check',repo+' · '+name)
-      const code = await ctx.deps.build(cwd,cmd,AbortSignal.any([ctx.signal,AbortSignal.timeout(until-start)]))
+      const {code,out} = await ctx.deps.build(cwd,cmd,AbortSignal.any([ctx.signal,AbortSignal.timeout(until-start)]))
       ctx.guard()
-      need(code===0 && Date.now()<=until,'checks',repo+' · '+name+' không đạt')
-      checks[repo].push({name,ok:true,seconds:Math.round((Date.now()-start)/1000)})
+      const found = code===0 ? [] : faults(name,out)
+      const old = [...ctx.known[name] || []]
+      const fresh = before ? [] : found.filter(x=>{ const i = old.indexOf(x); if (i>=0) old.splice(i,1); return i<0 })
+      // Programs that crash or run out of memory end above 2 and may have shown only a part of their faults.
+      if (Date.now()>until || code!==0 && (code>2 || !found.length || fresh.length)) {
+        ctx.fresh = fresh
+        throw new Refused('checks',repo+' · '+name+(before?' không đạt ngay trên mã gốc':fresh.length?' thêm lỗi: '+fresh[0].slice(0,200):' không đạt'))
+      }
+      if (before) ctx.known[name] = found
+      checks[repo].push({name,ok:true,seconds:Math.round((Date.now()-start)/1000),...(found.length?{known:found.length}:{})})
     }
     verify(cwd,trees[repo],changes[repo])
-    remove(join(ctx.work,'cache-'+repo))
   }
   if (trees.be) ctx.stage('check','Không có bộ kiểm thử BE')
   return checks
@@ -188,7 +224,7 @@ async function merge(req,work,signal) {
   await git(['init','-q','--bare',dest])
   Object.assign(env,{GIT_CONFIG_COUNT:'1',GIT_CONFIG_KEY_0:'http.https://github.com/.extraheader',
     GIT_CONFIG_VALUE_0:'Authorization: Basic '+Buffer.from('x-access-token:'+token).toString('base64')})
-  await git(['--git-dir',dest,'-c','http.followRedirects=false','fetch','--quiet','--depth=1','--no-tags',
+  await git(['--git-dir',dest,'-c','http.followRedirects=false','fetch','--quiet','--depth=2','--no-tags',
     'https://github.com/'+repo.name+'.git','refs/pull/'+prs[0].number+'/merge'])
   const headers = (await git(['--git-dir',dest,'cat-file','commit','FETCH_HEAD'])).split('\n\n')[0]
   const parents = [...headers.matchAll(/^parent ([a-f0-9]{40})$/gm)].map(m=>m[1])
@@ -286,17 +322,26 @@ async function fix(ctx) {
   ctx.hint = shown ? 'Đã tái hiện được lỗi tại máy.' : 'Chưa tái hiện được tại máy: '+before.note
   remove(dir)
   current(job,deps)
-  const result = await model(agent,'fix',ctx)
-  if (result.status==='needs_scope') throw new Refused('needs_scope','Cần duyệt lại phạm vi tệp')
-  result.page = example.steps[0].path
-  need(result.status==='fixed' && !secret(JSON.stringify(result)),'result')
-  const files = edits(join(agent,'repo'),originals)
-  need(Object.keys(files).length===Object.keys(job.scope).length,'scope')
-  for (const repo of Object.keys(files)) {
-    await snapshot(repo,job.bases[repo],dir,deps.mirror(repo))
-    writeFiles(join(dir,repo),files[repo])
+  let result, files, checks
+  for (let again=true; !checks; again=false) {
+    result = await model(agent,'fix',ctx)
+    if (result.status==='needs_scope') throw new Refused('needs_scope','Cần duyệt lại phạm vi tệp')
+    result.page = example.steps[0].path
+    need(result.status==='fixed' && !secret(JSON.stringify(result)),'result')
+    files = edits(join(agent,'repo'),originals)
+    need(Object.keys(files).length===Object.keys(job.scope).length,'scope')
+    remove(dir)
+    for (const repo of Object.keys(files)) {
+      await snapshot(repo,job.bases[repo],dir,deps.mirror(repo))
+      writeFiles(join(dir,repo),files[repo])
+    }
+    // The Agent cannot run the checks itself, so it gets to see what its change broke, once.
+    try { checks = await check(dir,trees,files,ctx) } catch (error) {
+      if (!again || !ctx.fresh?.length || secret(ctx.fresh.join('\n'))) throw error
+      ctx.hint = 'Bản sửa trước vẫn nằm trong repo nhưng làm hỏng phần khác. Sửa tiếp để hết các lỗi này:\n'+ctx.fresh.slice(0,20).join('\n')
+      ctx.fresh = null
+    }
   }
-  const checks = await check(dir,trees,files,ctx)
   ctx.guard()
   let proof = {evidence:{},unproved:before.note}
   if (shown) {
@@ -341,7 +386,7 @@ export async function execute(job,deps) {
       last = Date.now()
       return !deps.permit(job.id)
     })
-    const ctx = {job,deps,work,progress,deadline,modelTime:2700000,choice:job,...watch,
+    const ctx = {job,deps,work,progress,deadline,modelTime:2700000,choice:job,known:{},...watch,
       stage:(name,text)=>progress.setStage(name,name,text,splitModel(job.model))}
     watch.guard()
     let answer
@@ -350,6 +395,9 @@ export async function execute(job,deps) {
       const src = await deps.merge(job.live,work,watch.signal)
       need(SHA.test(expected) && src.tree===expected && Object.hasOwn(job.scope,repo),'merge')
       const dir = join(work,'repo')
+      const base = await checkout(src.mirror,job.live.base_sha,join(dir,repo))
+      await check(dir,{[repo]:base},{},ctx,true)
+      remove(dir)
       const tree = await checkout(src.mirror,src.tree,join(dir,repo))
       answer = {result:{},checks:await check(dir,{[repo]:tree},{},ctx)}
     } else {
@@ -359,7 +407,7 @@ export async function execute(job,deps) {
         watch.guard()
         const spare = ctx.modelError && stageModels(deps.models,'execution').fallback
         if (!helps(spare,job.model) || ctx.modelTime<=0) throw error
-        for (const name of ['repo','agent','cache-fe','cache-be']) remove(join(work,name))
+        for (const name of ['repo','agent']) remove(join(work,name))
         ctx.choice = spare
         answer = await attempt()
       }
@@ -423,16 +471,26 @@ export async function sweep(deps) {
   }
 }
 
+const sandbox = (args,signal) => run(join(HERE,'nexora-agent.sh'),args,{env:{PATH:'/usr/bin:/bin'},signal,maxBuffer:32<<20})
+  .then(r=>({code:0,out:r.stdout+r.stderr}),e=>({code:Number.isInteger(e.code)?e.code:255,out:(e.stdout||'')+(e.stderr||'')}))
+export const programs = {
+  build:(dir,cmd,signal)=>sandbox(['--build',dir,...cmd],signal),
+  packages:async (dir,repo,signal)=>{
+    const refused = new Set()
+    const done = await withRelay(join(dir,'../../packages.sock'),repo,()=>sandbox(['--fetch',dir],signal),refused)
+    return {...done,refused:[...refused].filter(host=>/^[a-z0-9.-]{1,100}:\d{1,5}$/.test(host)).slice(0,3)}
+  },
+}
+
 if (process.argv[1]===fileURLToPath(import.meta.url)) {
   const browser = await import('./nexora-browser.mjs')
   const deps = {root:STATE,jobs:join(STATE,'jobs'),work:join(WORK,'work'),models:join(SETTINGS,MODELS),
     ready,mirror,ask,merge,observe:browser.observe,live:browser.live,
     permit:id=>spawnSync('/opt/agentfleet/listener/.venv/bin/python',['-I','-B',join(HERE,'nexora_review.py'),'permit',id],
       {stdio:'ignore',timeout:5000}).status===0,
-    build:async (dir,cmd,signal)=>{
-      return run(join(HERE,'nexora-agent.sh'),['--build',dir,...cmd],
-        {env:{PATH:'/usr/bin:/bin'},signal,maxBuffer:4<<20}).then(()=>0,()=>1)
-    }}
+    ...programs}
+  // The lock of the service makes this the only process here, so whatever is left belongs to a job that was cut off.
+  for (const name of readdirSync(deps.work)) if (JOB.test(name)) remove(join(deps.work,name))
   for (;;) {
     await sweep(deps)
     await new Promise(resolve=>setTimeout(resolve,5000))

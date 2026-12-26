@@ -17,6 +17,7 @@ from tg_triage.code_redact import contains_secret, is_denied
 from tg_triage.config import load_database_path
 from tg_triage.delivery_github import GitHub, GitHubError
 from tg_triage.delivery_profiles import NEXORA, MICROBIG, profile
+from tg_triage.nexora_intake import known
 
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -424,8 +425,9 @@ class Review:
 
     def checks(self, answer, repo):
         checks = answer["checks"][repo]
-        need([x["name"] for x in checks] == CHECKS[repo] and all(set(x) == {"name","ok","seconds"}
-             and x["ok"] is True and type(x["seconds"]) is int and 0 <= x["seconds"] <= 1800 for x in checks))
+        need([x["name"] for x in checks] == CHECKS[repo] and all(set(x)-{"known"} == {"name","ok","seconds"}
+             and x["ok"] is True and type(x["seconds"]) is int and 0 <= x["seconds"] <= 1800
+             and known(x) for x in checks))
         return checks
 
     def end_fix(self, doc, dest):
@@ -435,7 +437,8 @@ class Review:
             return
         if answer["state"] != "done":
             note = {"base":BASE_CHANGED,"needs_scope":"Cần duyệt lại phạm vi tệp."}.get(
-                answer["code"],"Chưa kiểm được bản sửa.")
+                answer["code"],answer["reason"] if sentence(answer["reason"]) and not contains_secret(answer["reason"])
+                               else "Chưa kiểm được bản sửa.")
             save(dest,dict(doc,state="stale" if answer["code"] in ("base","needs_scope") else "execution-failed",
                            plan=dict(doc["plan"],questions=[note])))
             return
