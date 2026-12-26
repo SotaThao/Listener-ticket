@@ -215,3 +215,25 @@ test('sandbox refuses foreign roots and never gives a build a model login or hos
     assert.ok(unit.includes(s),s)
   assert.doesNotMatch(unit,/github-token|GH_TOKEN/)
 })
+
+test('installer stages pinned tools, rolls back on errors and never activates a project',()=>{
+  const script = new URL('../install-nexora.sh',import.meta.url)
+  const source = readFileSync(script,'utf8')
+  execFileSync('bash',['-n',script.pathname])
+  assert.match(source,/trap rollback EXIT/)
+  assert.match(source,/sha512sum --check/)
+  assert.match(source,/sha256sum --check/)
+  assert.match(source,/^dotnet=8\.0\.\d+$/m)
+  assert.match(source,/^pnpm=10\.\d+\.\d+$/m)
+  assert.match(source,/^node=24\.\d+\.\d+$/m)
+  assert.doesNotMatch(source,/systemctl (enable|start|restart)|mkdir.*\/jobs|\sNEXORA_PLAN=1/)
+  assert.equal((source.match(/^(\w+)_hash=[a-f0-9]{128}$/gm)||[]).length,2)
+  for (const name of ['nexora-review.service','nexora-review.timer','tg-gd2-native.service.d/nexora.conf']) {
+    const unit = readFileSync(new URL('../../../systemd/'+name,import.meta.url),'utf8')
+    assert.doesNotMatch(unit,/NEXORA_PLAN=1|github-token|GH_TOKEN/)
+    if (name==='nexora-review.service') {
+      assert.match(unit,/ConditionPathExists=\/var\/lib\/nexora-review\/start.json/)
+      assert.match(unit,/LoadCredential=github-read:/)
+    }
+  }
+})
