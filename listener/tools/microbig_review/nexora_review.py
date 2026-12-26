@@ -35,6 +35,9 @@ DENIED = re.compile(r"(?:^|/)(?:migrations?|[^/]*ModelSnapshot|sql|docker\w*|dep
 ERRORS = (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError, GitHubError,
           gate.LockBusy, subprocess.SubprocessError)
 CHECKS = {"fe":["install","typecheck","test","lint:tokens","build:staging"], "be":["restore","build"]}
+WAIT = 7200  # one job runs at a time, so a job may stand behind a repair before its own time starts
+LIMITS = {"fix":6000,"check":2100,"live":900}
+UNUSABLE = "Agent không trả kết quả dùng được"
 BASE_CHANGED = "Tệp đã duyệt vừa đổi trên master, cần phân tích lại"
 
 
@@ -42,7 +45,10 @@ class ChangedBase(ValueError):
     pass
 
 
-def need(value, reason="Thiếu dữ liệu kiểm chứng"):
+MISSING = "Thiếu dữ liệu kiểm chứng"
+
+
+def need(value, reason=MISSING):
     if not value:
         raise ValueError(reason)
 
@@ -335,7 +341,7 @@ class Review:
                 with gate.lock(self.paths):
                     req = self.request("execute",n,old["decision"]["revision"])
                     need(req == load(self.jobs/(key+".permit")))
-                    need((self.jobs/(key+".started")).exists() or self.clock()-req["at"] <= 900)
+                    need((self.jobs/(key+".started")).exists() or self.clock()-req["at"] <= WAIT)
                 self.end_fix(old,dest)
             except ERRORS as error:
                 self.stop(key)
@@ -394,15 +400,16 @@ class Review:
     def result(self, key, kind, n):
         need(re.fullmatch(f"{n}-{kind}-[a-f0-9]{{16}}",key))
         job = load(self.jobs/(key+".json"))
-        path = self.jobs/(key+".result")
+        path, started = self.jobs/(key+".result"), self.jobs/(key+".started")
+        since, limit = (started.stat().st_mtime,LIMITS[kind]) if started.exists() else (job["at"],WAIT)
         need(not (self.jobs/(key+".cancel")).exists() and job["id"] == key and job["number"] == n
-             and job["kind"] == kind and 0 <= self.clock()-job["at"] <= {"fix":6000,"check":2100,"live":600}[kind])
+             and job["kind"] == kind and -1 <= self.clock()-since <= limit, "Agent không trả kết quả kịp giờ")
         if not path.exists():
             return None
-        files.read_bytes(self.jobs/(key+".started"),256,mode=0o600)
+        files.read_bytes(started,256,mode=0o600)
         answer = load(path,2 << 20)
         required = {"schema","id","kind","number","state","code","reason","result"}
-        need(required <= set(answer) <= required | {"files","checks","evidence"} and answer["schema"] == 1
+        need(required <= set(answer) <= required | {"files","checks","evidence","unproved"} and answer["schema"] == 1
              and answer["id"] == key and answer["number"] == n and answer["kind"] == kind)
         return answer
 
@@ -438,7 +445,10 @@ class Review:
              and type(result["steps"]) is list and 1 <= len(result["steps"]) <= 12 and all(map(sentence,result["steps"]))
              and not contains_secret(json.dumps(result,ensure_ascii=False))
              and set(answer["files"]) == set(answer["checks"]) == set(scope))
-        evidence = self.evidence(answer,["before.png","after.png"])
+        # GĐ2 has seen the fault on the site. Where it cannot be shown here, the staging site is where the fix is proved.
+        unproved = answer.get("unproved")
+        need("unproved" not in answer or sentence(unproved) and not contains_secret(unproved))
+        evidence = self.evidence(answer,["before.png","after.png"] if unproved is None else [])
         patches, raw = {}, {}
         for repo, paths in scope.items():
             changed = answer["files"][repo]
@@ -457,6 +467,8 @@ class Review:
                                  checks=self.checks(answer,repo))
         agent = {k:result[k] for k in ("cause","change","page","steps")}
         agent["evidence"] = evidence
+        if unproved is not None:
+            agent.update(reproduced=False,reason=unproved[:400])
         try:
             doc["reply"] = review.reply_text(result["reply"])
         except ValueError:
@@ -500,27 +512,41 @@ class Review:
                 if out.exists() and load(out)["request_id"] == req["request_id"]:
                     return
                 need(req == load(self.jobs/(key+".permit")))
+        except gate.LockBusy:
+            return
+        except ERRORS:
+            if key and not (self.jobs/(key+".result")).exists():
+                self.stop(key)
+            return
+        # From here on the request stands, so it always gets an answer: package B waits for one.
+        try:
             answer = self.result(key,kind,n)
             if answer is None:
                 return
-            ok = answer["state"] == "done"
-            if kind == "live":
-                result = answer["result"] if ok else dict(status="unsure",note="Chưa kiểm được trang.")
-                need(result["status"] in ("fixed","still","unsure") and sentence(result["note"])
-                     and not contains_secret(result["note"]))
-                evidence = {} if result["status"] == "unsure" else self.evidence(answer,["live.png"])
-                response = dict(schema=1,number=n,request_id=req["request_id"],env=req["env"],release_id=req["release_id"],
-                                state="done" if ok else "failed",verdict=result["status"],note=result["note"][:400],
-                                evidence=dict(evidence,job=key),at=int(self.clock()))
-            else:
-                response = dict(req,state="done" if ok else "failed",checks=self.checks(answer,req["repo"]) if ok else [],
-                                reason="" if ok else "Kiểm tra bản gộp không đạt.")
+            response = self.answer(kind,doc,req,key,answer)
+        except ERRORS as error:
+            self.stop(key)
+            reason = str(error) if type(error) is ValueError and str(error) != MISSING and sentence(str(error)) else UNUSABLE
+            response = self.answer(kind,doc,req,key,dict(state="failed",reason=reason))
+        try:
             with gate.lock(self.paths):
                 need(self.request(kind,n,revision) == req)
                 save(out,response)
         except ERRORS:
-            if key and not (self.jobs/(key+".result")).exists():
-                self.stop(key)
+            pass
+
+    def answer(self, kind, doc, req, key, answer):
+        ok = answer["state"] == "done"
+        need(ok or sentence(answer["reason"]))
+        if kind == "check":
+            return dict(req,state="done" if ok else "failed",checks=self.checks(answer,req["repo"]) if ok else [],
+                        reason="" if ok else answer["reason"][:400])
+        result = answer["result"] if ok else dict(status="unsure",note=answer["reason"])
+        need(result["status"] in ("fixed","still","unsure") and sentence(result["note"]) and not contains_secret(result["note"]))
+        evidence = {} if result["status"] == "unsure" else self.evidence(answer,["live.png"])
+        return dict(schema=1,number=doc["number"],request_id=req["request_id"],env=req["env"],release_id=req["release_id"],
+                    state="done" if ok else "failed",verdict=result["status"],note=result["note"][:400],
+                    evidence=dict(evidence,job=key),at=int(self.clock()))
 
 
 def authorized(paths, state, key, clock=time.time):
@@ -540,7 +566,7 @@ def authorized(paths, state, key, clock=time.time):
         req = app.request("execute" if kind == "fix" else kind,n,job["report_revision"])
         need(req == load(app.jobs/(key+".permit")))
         if kind == "fix":
-            need((app.jobs/(key+".started")).exists() or clock()-req["at"] <= 900)
+            need((app.jobs/(key+".started")).exists() or clock()-req["at"] <= WAIT)
             need(report["state"] == "executing" and report.pop("job") == key
                  and report.pop("decision") == dict(action="approve",revision=job["report_revision"]))
             report["state"] = "awaiting-approval"

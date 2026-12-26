@@ -8,7 +8,7 @@ import { available, execute, sweep, CHECKS, modelHost } from '../nexora-agent.mj
 import { save } from '../nexora.mjs'
 
 const BE = 'backend/src/X.cs', FE = 'src/x.ts'
-const scenario = {page:'/login',role:'public',selector:'h1',wrong:'Cũ',expected:'Mới',scroll:0}
+const scenario = {role:'public',steps:[{do:'open',path:'/login'}],expect:{what:'text',at:{role:'heading'},right:'Mới',wrong:'Cũ'}}
 const first = 'const x = 1;\n', last = 'const x = 2;\n'
 const png = x => Buffer.concat([Buffer.from('89504e470d0a1a0a0000000d494844520000050000000320','hex'),Buffer.alloc(2000,x)])
 function put(path,data) {
@@ -65,7 +65,7 @@ function setup(t) {
       assert.equal(existsSync(join(dir,'repo/fe/private.txt')),false)
       if (phase==='case') return scenario
       for (const [repo,[path]] of Object.entries(scope)) put(join(dir,'repo',repo,path),last)
-      return {status:'fixed',reason:'',paths:[],cause:'Sai nhãn',change:'Sửa nhãn',page:'/login',steps:['Mở trang'],reply:'Đã sửa nhãn'}
+      return {status:'fixed',reason:'',paths:[],cause:'Sai nhãn',change:'Sửa nhãn',steps:['Mở trang'],reply:'Đã sửa nhãn'}
     },
   }
   const answer = () => JSON.parse(readFileSync(join(jobs,id+'.result')))
@@ -86,21 +86,56 @@ test('exact snapshots, trusted reproduction before editing, clean independent bu
   assert.equal(existsSync(join(deps.work,job.id)),false)
 })
 
-test('wrong base, missing reproduction, failed command, identical evidence and mutation are closed',async t => {
-  for (const failure of ['base','evidence','build','mutate','same','wrong','cancel','timeout']) {
+test('a fault that does not show here is fixed all the same, with the reason and without pictures', async t => {
+  for (const [observe,reason] of [[async ()=>({status:'unsure',note:'Chưa có phiên đăng nhập cho vai này.'}),/phiên/],
+    [async ()=>({status:'fixed',png:png(1)}),/không hiện lỗi/],[async ()=>{ throw new Error('x') },/Không chạy được/],[async ()=>null,/Không chạy được/]]) {
+    const {job,deps,calls,jobs} = setup(t)
+    deps.observe = observe
+    const out = await execute(job,deps)
+    assert.equal(out.state,'done',JSON.stringify(out))
+    assert.match(out.unproved,reason)
+    assert.deepEqual(out.evidence,{})
+    assert.equal(out.checks.fe.length,5)
+    assert.ok(calls.includes('fix'))
+    assert.deepEqual(JSON.parse(readFileSync(join(jobs,job.id+'.case'))),scenario)
+  }
+})
+
+test('a case in the wrong form is asked for once more', async t => {
+  for (const [bad,state] of [[1,'done'],[2,'failed']]) {
+    const {job,deps} = setup(t)
+    const ask = deps.ask
+    let asked = 0
+    deps.ask = async (dir,phase,ctx) => {
+      if (phase!=='case') return ask(dir,phase,ctx)
+      if (asked++) assert.match(ctx.hint,/sai mẫu/)
+      return asked<=bad ? {...scenario,steps:[]} : scenario
+    }
+    assert.equal((await execute(job,deps)).state,state)
+    assert.equal(asked,2)
+  }
+})
+
+test('waiting behind a repair does not use up the time of a job', async t => {
+  const {job,deps} = setup(t)
+  job.at -= 6900
+  assert.equal((await execute(job,deps)).state,'done')
+})
+
+test('wrong base, failed command, a fix that shows no change, identical evidence and mutation are closed',async t => {
+  for (const failure of ['base','build','mutate','same','after','cancel','timeout']) {
     const {job,deps,calls,jobs} = setup(t)
     if (failure==='base') job.bases.be = '0'.repeat(40)
-    if (failure==='evidence') deps.observe = async () => null
     if (failure==='build') deps.build = async () => 2
     if (failure==='mutate') deps.build = async dir => { put(join(dir,'private.txt'),'change'); return 0 }
     if (failure==='same') deps.observe = async (_,__,stage) => ({status:stage==='before'?'still':'fixed',png:png(1)})
-    if (failure==='wrong') deps.observe = async () => ({status:'fixed',png:png(1)})
+    if (failure==='after') deps.observe = async (_,__,stage) => stage==='before' ? {status:'still',png:png(1)} : {status:'unsure',note:'x'}
     if (failure==='cancel') deps.build = async () => { put(join(jobs,job.id+'.cancel'),''); return 0 }
-    if (failure==='timeout') job.at -= 5500
+    if (failure==='timeout') job.at -= 7300
     const out = await execute(job,deps)
     assert.notEqual(out.state,'done',failure)
     assert.equal(out.files,undefined)
-    if (failure!=='same') assert.equal(calls.includes('fix'),false,failure)
+    if (!['same','after'].includes(failure)) assert.equal(calls.includes('fix'),false,failure)
   }
 })
 

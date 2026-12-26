@@ -1,5 +1,6 @@
 """The two handoffs around an untrusted Agent, without any external service."""
 import json
+import os
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -182,7 +183,7 @@ class Review(unittest.TestCase):
         self.tick()
         self.grant(self.approve())
         key = self.tick()["job"]
-        self.now += 901
+        self.now += 7201
         self.assertNotEqual(self.tick()["state"],"executing")
         self.assertTrue((self.jobs/(key+".cancel")).is_file())
 
@@ -313,12 +314,17 @@ class Review(unittest.TestCase):
             conn.commit()
             self.assertEqual(nx.source_rows(CONFIG,db,4),{})
 
+    def begin(self, job, at=None):
+        path = self.jobs/(job+".started")
+        put(path,b"")
+        os.utime(path,(at or self.now,)*2)
+
     def run_fix(self, bad=None):
         self.tick()
         revision = self.approve()
         self.grant(revision)
         job = self.tick()["job"]
-        put(self.jobs/(job+".started"),b"")
+        self.begin(job)
         result = dict(status="fixed",reason="",paths=[],cause="Sai giá trị",change="Sửa bộ lọc",
                       page="/",steps=["Tải lại"],reply="Đã sửa bộ lọc")
         evidence = {}
@@ -342,6 +348,79 @@ class Review(unittest.TestCase):
         self.assertEqual(doc["patches"]["fe"]["patch_sha"],files.digest(patch))
         self.assertIn(b"+const x = 2;",patch)
         self.assertEqual(self.tick(),doc)
+
+    def test_a_fix_without_reproduction_says_so_and_carries_no_pictures(self):
+        def unproved(answer):
+            answer.update(unproved="Chưa có phiên đăng nhập cho vai này.",evidence={})
+        doc = self.run_fix(unproved)
+        self.assertEqual(doc["state"],"review-ready")
+        self.assertEqual((doc["agent"]["reproduced"],doc["agent"]["evidence"]),(False,{}))
+        self.assertIn("phiên",doc["agent"]["reason"])
+        for change in (dict(unproved="",evidence={}),dict(unproved="x"),dict(evidence={})):
+            with self.subTest(change=change):
+                self.setUp()
+                self.assertNotEqual(self.run_fix(lambda answer:answer.update(change))["state"],"review-ready")
+
+    def test_a_queued_job_may_wait_and_its_time_counts_from_the_start(self):
+        def late(answer):
+            self.now += 5000
+            self.begin(answer["id"])
+            self.now += 5900
+        self.assertEqual(self.run_fix(late)["state"],"review-ready")
+
+    def test_a_finished_report_stays_the_same_whatever_the_team_does(self):
+        self.run_fix()
+        raw = self.dest.read_bytes()
+        self.tips["fe"] = "9"*40
+        for change in (dict(state="closed"),dict(title="Khác",labels=[]),dict(body="đã sửa tay"),dict(user=dict(id=1))):
+            self.issue.update(change)
+            self.tick()
+            self.assertEqual(self.dest.read_bytes(),raw)
+        self.gh["be"].get.side_effect = ValueError
+        self.tick()
+        self.assertEqual(self.dest.read_bytes(),raw)
+
+    def ask(self, kind, request_id):
+        req = dict(self.granted,request_id=request_id,at=self.now)
+        if kind == "live":
+            req.update(report_revision=files.digest(self.dest.read_bytes()),release_id="e"*64,env="staging",versions={"fe":"7"*40})
+        else:
+            del req["report_revision"]
+            req.update(repo="fe",target="master",head_sha="9"*40,base_sha="2"*40,tree_sha="3"*40)
+        put(self.paths.fixes/f"{kind}-5.json",req)
+        self.tick()
+        return load_json(self.jobs/f"5-{kind}.active")["job"]
+
+    def test_every_standing_request_gets_an_answer(self):
+        self.run_fix()
+        failed = lambda job, kind: put(self.jobs/(job+".result"),dict(schema=1,id=job,kind=kind,number=5,state="failed",
+                                                                       code="checks",reason="fe · test không đạt",result=None))
+        def lost(job, kind):
+            self.begin(job)
+            self.now += 2200
+        def never(job, kind):
+            self.now += 7201
+        def broken(job, kind):
+            self.begin(job)
+            put(self.jobs/(job+".result"),b"{}")
+        def cancelled(job, kind):
+            self.app.stop(job)
+        def refused(job, kind):
+            self.begin(job)
+            failed(job,kind)
+        for i, (kind, happens, words) in enumerate((k, h, w) for k in ("live","check") for h, w in (
+                (lost,"kịp giờ"),(never,"kịp giờ"),(broken,"không trả"),(cancelled,"không trả"),(refused,"fe · test"))):
+            with self.subTest(kind=kind,happens=happens.__name__):
+                job = self.ask(kind,f"{i:032x}")
+                self.tick()
+                out = self.state/f"{kind}-5.json"
+                self.assertFalse(out.exists() and load_json(out)["request_id"] == f"{i:032x}")
+                happens(job,kind)
+                self.tick()
+                answer = load_json(out)
+                self.assertEqual((answer["request_id"],answer["state"]),(f"{i:032x}","failed"))
+                self.assertIn(words,(answer["note"] if kind == "live" else answer["reason"]).replace("Agent không trả","không trả"))
+                self.assertNotEqual(self.ask(kind,f"{i+100:032x}"),job)
 
     def test_missing_check_or_changed_path_never_reaches_patch(self):
         for change in (lambda a:a["checks"]["fe"].pop(),lambda a:a["files"]["fe"].update({"src/y.ts":"x"}),
@@ -383,7 +462,7 @@ class Review(unittest.TestCase):
             self.tick()
             job, = self.jobs.glob(f"5-{kind}-*.json")
             self.assertEqual(load_json(job)["live"],req)
-            put(job.with_suffix(".started"),b"")
+            self.begin(job.stem)
             answer = dict(schema=1,id=job.stem,kind=kind,number=5,state="done",code="",reason="",result={})
             if kind == "check":
                 answer.update(checks={"fe":load_json(self.dest)["patches"]["fe"]["checks"]})
