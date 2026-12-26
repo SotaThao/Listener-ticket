@@ -237,3 +237,29 @@ test('installer stages pinned tools, rolls back on errors and never activates a 
     }
   }
 })
+
+test('waiting for the exact master tip does not burn the one start mark',async t=>{
+  const {deps,job,jobs} = setup(t)
+  save(join(jobs,job.id+'.json'),{...job,bases:{...job.bases,fe:'0'.repeat(40)}})
+  await sweep(deps)
+  assert.equal(existsSync(join(jobs,job.id+'.started')),false)
+  assert.equal(existsSync(join(jobs,job.id+'.result')),false)
+})
+
+test('a before-build cache is never reused by independent checks',async t=>{
+  const {deps,job} = setup(t)
+  const cache = join(deps.work,job.id,'cache-fe','marker')
+  const build = deps.build
+  let installs = 0, reused = false
+  deps.build = async (dir,cmd)=>{
+    if (cmd[1]==='install') {
+      installs++
+      reused = existsSync(cache)
+      put(cache,'generated')
+    }
+    return build(dir,cmd)
+  }
+  assert.equal((await execute(job,deps)).state,'done')
+  assert.equal(installs,2)
+  assert.equal(reused,false)
+})

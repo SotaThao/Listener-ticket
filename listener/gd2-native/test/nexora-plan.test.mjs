@@ -113,3 +113,43 @@ test('published bytes are bound to the receipt, never mint one for an already pr
   assert.equal((await publish()).body_sha,undefined)
   assert.equal(writes,1)
 })
+
+test('native fallback cannot inherit a checked plan or suppress a good report',async t=>{
+  const {processTicket} = await import('../gd2-runner.mjs')
+  const {dir,write,item,hooks,meta} = setup(t)
+  const requests = []
+  t.mock.method(globalThis,'fetch',async (_,options)=>{
+    requests.push(options.method || 'GET')
+    return {ok:true,json:async()=>({body:'<!-- tg:-10:7 -->\n'})}
+  })
+  item.key='bug/ticket-5'
+  item.task.intent='bug'
+  item.task.revision=1
+  const run = await processTicket(item,{...hooks,ghToken:'fake',progressDir:join(dir,'progress'),usageFile:join(dir,'usage'),
+    routing:{shared:true,primary:{connection:'app_server',model:'first'},fallback:{connection:'app_server',model:'second'}},
+    agent:async ({model,prompt})=>{
+      assert.match(prompt,/PLAN\.json/)
+      if (model==='first') {
+        write('RESULT.md','old')
+        write('PLAN.json',plan)
+        write('plan-meta.json',{old:true})
+        throw new Error('quota')
+      }
+      assert.equal(meta(),false)
+      assert.equal(existsSync(join(dir,'PLAN.json')),false)
+      assert.equal(existsSync(join(dir,'RESULT.md')),false)
+      write('RESULT.md','report')
+      return {model,provider:'codex',usage:{}}
+    }})
+  assert.equal(run.publish.published,true)
+  assert.equal(run.publish.task_sha,sha('task'))
+  assert.deepEqual(requests,['GET','PATCH'])
+  assert.equal(meta(),false)
+})
+
+test('malformed start markers cannot broaden the eligible ticket set',async t=>{
+  const {hooks,item,write} = setup(t)
+  write('start.json',{repo:REPOS.be.id,project_id:'legacy',floor:1})
+  await hooks.beforeTicket(item)
+  assert.equal(item.extraPrompt,undefined)
+})

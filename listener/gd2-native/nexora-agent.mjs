@@ -75,10 +75,14 @@ function validateJob(job) {
     && selected.flatMap(([,paths])=>paths).length===job.plan.findings.length,'scope')
 }
 
-async function snapshot(repo,base,dir,source) {
+async function synchronized(source,base) {
   const {stdout} = await run('/usr/bin/git',['--git-dir',source,'rev-parse','--verify','refs/remotes/origin/master^{commit}'],
     {env:{GIT_CONFIG_GLOBAL:'/dev/null',GIT_CONFIG_NOSYSTEM:'1'},timeout:10000})
-  need(stdout.trim()===base,'base','Bản master chưa đồng bộ')
+  return stdout.trim()===base
+}
+
+async function snapshot(repo,base,dir,source) {
+  need(await synchronized(source,base),'base','Bản master chưa đồng bộ')
   return checkout(source,base,join(dir,repo))
 }
 
@@ -160,6 +164,7 @@ async function check(dir, trees, changes, ctx, before=false) {
       checks[repo].push({name,ok:true,seconds:Math.round((Date.now()-start)/1000)})
     }
     verify(cwd,trees[repo],changes[repo])
+    remove(join(ctx.work,'cache-'+repo))
   }
   if (trees.be) ctx.stage('check','Không có bộ kiểm thử BE')
   return checks
@@ -319,7 +324,7 @@ export async function execute(job,deps) {
         watch.guard()
         const spare = ctx.modelError && stageModels(deps.models,'execution').fallback
         if (!helps(spare,job.model) || ctx.modelTime<=0) throw error
-        for (const name of ['repo','agent']) remove(join(work,name))
+        for (const name of ['repo','agent','cache-fe','cache-be']) remove(join(work,name))
         ctx.choice = spare
         answer = await attempt()
       }
@@ -364,6 +369,11 @@ export async function sweep(deps) {
       const job = json(file+'.json')
       need(job.id===id && !cancelled(deps,base) && deps.permit(id),'cancelled')
       validateJob(job)
+      if (kind==='fix') {
+        const synced = await Promise.all(Object.keys(job.scope).map(repo=>
+          synchronized(deps.mirror(repo),job.bases[repo]).catch(()=>false)))
+        if (synced.includes(false)) continue
+      }
       writeFileSync(file+'.started','',{flag:'wx',mode:0o600})
       answer = await execute(job,deps)
       if (cancelled(deps,base) || !deps.permit(id)) answer = failure(base,'cancelled','Quyền đã bị thu hồi')

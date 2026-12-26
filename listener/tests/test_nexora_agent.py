@@ -111,6 +111,21 @@ class Review(unittest.TestCase):
             self.app.tick(dict(CONFIG,groups=[-12]),{5:ROW})
         self.assertFalse(self.dest.exists())
 
+    def test_native_progress_may_be_group_readable_but_never_group_writable(self):
+        progress = self.ticket/"logs/progress.json"
+        progress.chmod(0o640)
+        self.assertEqual(self.tick()["state"],"awaiting-approval")
+        progress.chmod(0o660)
+        self.assertNotEqual(self.tick()["state"],"awaiting-approval")
+
+    def test_a_queued_but_expired_grant_cannot_start(self):
+        self.tick()
+        self.grant(self.approve())
+        key = self.tick()["job"]
+        self.now += 901
+        self.assertNotEqual(self.tick()["state"],"executing")
+        self.assertTrue((self.jobs/(key+".cancel")).is_file())
+
     def test_receipt_bound_to_exact_bytes_answers_and_bases(self):
         self.assertEqual(self.tick()["state"],"awaiting-approval")
         for path, bad in [
@@ -190,10 +205,10 @@ class Review(unittest.TestCase):
         self.grant(self.approve())
         job = self.tick()["job"]
         path = self.jobs/(job+".json")
-        nx.authorized(self.paths,self.state,job)
+        nx.authorized(self.paths,self.state,job,self.app.clock)
         put(path,dict(load_json(path),scope={"fe":["src/new.ts"]}))
         with self.assertRaises(ValueError):
-            nx.authorized(self.paths,self.state,job)
+            nx.authorized(self.paths,self.state,job,self.app.clock)
 
     def test_scope_failure_requires_another_analysis(self):
         def stop(answer):

@@ -194,7 +194,7 @@ class Review:
         if answer["items"] or answer.get("refresh"):
             values = json.dumps([answer.get("refresh",""),answer["items"]], ensure_ascii=False, separators=(",",":"))
             rev = files.digest(rev+values)
-        progress = load(folder/"logs/progress.json",2 << 20)
+        progress = json.loads(files.read_bytes(folder/"logs/progress.json",2 << 20,mode=0o640))
         pub = progress["publish"]
         need(header and pub["task_sha"] == files.digest(task) and progress["revision"] == int(header[1]) and progress["issue_number"] == n
              and progress["ticket_ref"] == f"{BE.name}#{n}" and progress.get("answers",0) == len(answer["items"])
@@ -303,7 +303,9 @@ class Review:
             try:
                 need({**doc,"state":"executing","job":key,"decision":old["decision"]} == old)
                 with gate.lock(self.paths):
-                    need(self.request("execute",n,old["decision"]["revision"]) == load(self.jobs/(key+".permit")))
+                    req = self.request("execute",n,old["decision"]["revision"])
+                    need(req == load(self.jobs/(key+".permit")))
+                    need((self.jobs/(key+".started")).exists() or self.clock()-req["at"] <= 900)
                 self.end_fix(old,dest)
             except ERRORS:
                 self.stop(key)
@@ -486,11 +488,11 @@ class Review:
                 self.stop(key)
 
 
-def authorized(paths, state, key):
+def authorized(paths, state, key, clock=time.time):
     match = re.fullmatch(r"([1-9]\d*)-(fix|live|check)-[a-f0-9]{16}",key)
     need(match)
     n, kind = int(match[1]), match[2]
-    app = Review(state,None,paths,None,None)
+    app = Review(state,None,paths,None,None,clock)
     with gate.lock(paths):
         job = load(app.jobs/(key+".json"))
         raw = files.read_bytes(state/f"issue-{n}.json",131072,mode=0o600)
@@ -503,6 +505,7 @@ def authorized(paths, state, key):
         req = app.request("execute" if kind == "fix" else kind,n,job["report_revision"])
         need(req == load(app.jobs/(key+".permit")))
         if kind == "fix":
+            need((app.jobs/(key+".started")).exists() or clock()-req["at"] <= 900)
             need(report["state"] == "executing" and report.pop("job") == key
                  and report.pop("decision") == dict(action="approve",revision=job["report_revision"]))
             report["state"] = "awaiting-approval"

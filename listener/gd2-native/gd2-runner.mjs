@@ -389,6 +389,7 @@ async function runTicket(item, opts, { signal, guard }) {
       progress.setStage(`fallback_${next.stage}`, 'fallback', `${name} lỗi (${err.message}) → chuyển sang ${next.model}`, { provider: next.provider, model: next.model })
       // What the first model left half done must not pass for the work of the second.
       for (const file of ['PLAN.json', 'RESULT.md']) rmSync(join(ticketDir, file), { force: true })
+      if (item.taskSha) rmSync(join(ticketDir, 'plan-meta.json'), { force: true })
       try {
         guard()
         runResult = await next.run()

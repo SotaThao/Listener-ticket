@@ -79,8 +79,12 @@ export function planHooks(state = STATE, tips = () => ({ be:master('be'), fe:mas
   function eligible({task}) {
     try {
       const mark = JSON.parse(read(join(state,'start.json')))
-      return mark.project_id === 'legacy' && mark.repo === REPOS.be.id && Number.isSafeInteger(mark.floor)
-        && mark.floor >= 0 && task.repo === REPOS.be.name && task.issueNumber > mark.floor
+      return exact(mark,'project_id repo generation groups floor enabled_at') && mark.project_id === 'legacy'
+        && mark.repo === REPOS.be.id && Number.isSafeInteger(mark.floor) && mark.floor > 0
+        && Number.isSafeInteger(mark.enabled_at) && mark.enabled_at>0 && mark.enabled_at*1000<=Date.now()
+        && /^[a-f0-9]{32}$/.test(mark.generation) && Array.isArray(mark.groups) && mark.groups.length>0
+        && mark.groups.every(g=>Number.isSafeInteger(g) && g<0)
+        && task.repo === REPOS.be.name && task.issueNumber > mark.floor
     } catch { return false }
   }
   return {
