@@ -79,5 +79,6 @@ class Store(BaseStore):
                 self.run("UPDATE prs SET " + ",".join(k + "=?" for k in changes) + " WHERE number=?",
                          *changes.values(), row["number"])
                 self.audit("worker", "pr", ticket=ticket, pr=row["number"], detail=changes)
-                self.update_ticket(ticket)
+                # A moved target branch changes nothing the Owner decides on; what binds it is in the command itself.
+                self.update_ticket(ticket, bump=not changes.keys() <= {"base_sha", "tree_sha", "head_tree", "carried"})
             row.update(changes)

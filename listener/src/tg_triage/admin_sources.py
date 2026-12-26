@@ -38,6 +38,7 @@ class Source:
         entry = dict(self.identity(), repo=self.repo, stages=self.stages, owner_decisions=self.agents is not None)
         if self.project is None and self.agents:
             entry["release_repos"] = {r.key: r.name for r in profile(NEXORA).repositories}
+            entry["release_sites"] = dict(profile(NEXORA).repository("fe").sites)
         return entry
 
     def public(self, run_id):

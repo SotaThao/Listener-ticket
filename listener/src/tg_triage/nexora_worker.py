@@ -60,7 +60,7 @@ class Worker:
         self.site = site
         self.s = Store(paths.db / "delivery.sqlite3", clock=clock)
         self.store_id = self.s.policy()["store_id"]
-        self.actions, self.pending, self.outgoing, self.tips = {}, {}, [], {}
+        self.actions, self.pending, self.outgoing, self.tips, self.steps = {}, {}, [], {}, {}
         self.frame = files.frames()["completion"]
 
     def now(self):
@@ -584,6 +584,7 @@ class Worker:
             if self.release(n, rows, step[1], vector):
                 self.inspect(n, report, vector)
             return
+        self.steps[n] = step
         row, = [r for r in rows if (r["repo"], r["target"]) == step]
         command, pr = self.pending.get(n), pulls[step]
         if row["state"] == "merge_unknown":
@@ -847,8 +848,8 @@ class Worker:
                 cell = {k:row[k] for k in ("repo", "target", "head_sha", "base_sha", "tree_sha", "state", "reason",
                                             "merge_sha", "carried")}
                 cell.update(pr=number, url=f"https://github.com/{repo.name}/pull/{number}", can_merge=bool(row["can_merge"]),
-                            actions=[a for a in actions if a in MERGES] if row["state"] == "merge_wait"
-                            or row["reason"] == UNAPPROVED else [],
+                            actions=[a for a in actions if a in MERGES]
+                            if self.steps.get(n) == (row["repo"], row["target"]) else [],
                             run_id=None, attempt=None, proofs={})
                 dep = self.s.one("SELECT * FROM deployments WHERE pr=? ORDER BY rowid DESC", row["number"])
                 if dep:

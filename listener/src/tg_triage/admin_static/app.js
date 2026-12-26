@@ -6804,6 +6804,7 @@
     }
     const shots = [["before", "Trước khi sửa"], ["after", "Sau khi sửa"]].filter(([name]) => work.images.includes(name));
     if (shots.length) nodes.push(element("h3", "", "Ảnh cùng một tình huống" + (work.page ? " · " + work.page : "")), jobImages(item, shots));
+    if (work.reproduced === false) nodes.push(element("p", "agent-note", "Chưa tái hiện được tại máy, sẽ kiểm trên trang thử."));
     if (work.steps.length) {
       const steps = element("ol", "agent-steps");
       steps.append(...work.steps.map(step => element("li", "", step)));
@@ -7139,7 +7140,7 @@
     setText(lock, "Khóa duyệt · " + clock);
     lock.title = "Không hỏi lại mật khẩu đến " + clock + ". Bấm để khóa ngay.";
     paintAsk("delivery-confirm", !deliverySpec?.fresh && (!deliverySpec || deliverySpec.ticket !== null || deliverySpec.action === "emergency_stop"));
-    if (deliverySpec?.fresh) setText($("delivery-confirm-hint"), "Mỗi PR vào master cần nhập lại mật khẩu.");
+    if (deliverySpec?.fresh) setText($("delivery-confirm-hint"), "Việc trên trang thật luôn cần nhập lại mật khẩu.");
     paintAsk("agent-confirm", true);
   }
 
@@ -7738,7 +7739,8 @@
     ["reconcile", "Ghi đối soát"], ["approve_head", "Duyệt lại head mới"], ["merge", "Merge vào main"],
     ["approve_send", "Duyệt và gửi"], ["edit_draft", "Sửa nháp"], ["skip", "Bỏ qua"],
     ["self_replied", "Đã tự trả lời…"], ["verify_source", "Kiểm tra lại tin gốc"], ["stop_ticket", "Dừng ticket này"],
-    ["resume_ticket", "Tiếp tục ticket"], ["open_pr", "Mở PR trên GitHub"]
+    ["resume_ticket", "Tiếp tục ticket"], ["open_pr", "Mở PR trên GitHub"],
+    ["confirm_live", "Tôi đã kiểm, hết lỗi"]
   ]);
   const deliveryPassive = new Set(["recheck", "reconcile"]);
   // Before the reply stage the next-action card sits in another area, so the draft card offers editing.
@@ -7855,13 +7857,18 @@
       if (state === "replied") return replyReceipt(ticket) ? { ...info, label: "Đã trả lời" }
         : { ...info, label: "Thiếu biên nhận trả lời", tone: "danger", who: "sys" };
       if (state === "external_wait") return { area: "pr", label: "Chờ nhóm gộp trên GitHub", tone: "hold", who: "sys" };
-      if (state === "hold") return { area: "pr", label: ticket.reason || "Cần kiểm tra", tone: "danger", who: "sys" };
+      if (state === "hold") return { area: "pr", label: ticket.reason || "Cần kiểm tra", tone: "danger",
+        who: ticket.actions?.includes("recheck") ? "owner" : "sys" };
       if (state === "pr_pending") return { ...info, label: "Đang chuẩn bị PR", tone: "run", who: "sys" };
       if (state === "live_wait") return { area: "pr", label: ticket.reason || "Đang kiểm tra trang", tone: "run", who: "sys" };
-      if (state === "live_hold") return { area: "pr", label: "Kiểm tra chưa đạt", tone: "danger", who: "sys" };
+      if (state === "live_hold") return { area: "pr", label: ticket.reason || "Kiểm tra chưa đạt", tone: "danger",
+        who: ticket.actions?.includes("confirm_live") ? "owner" : "sys" };
       if (state === "merge_wait") return { ...info, label: "Chờ duyệt gộp PR" };
-      if (["merged", "deploy_wait", "deploy_unverified"].includes(state) && releaseCells(ticket)?.some(p => p.merge_sha && !p.run_id)) {
-        return { area: "pr", who: "sys", label: "Đã gộp · Chưa thấy lần dựng", tone: "danger" };
+      if (state === "merge_unknown") return ticket.actions?.includes("approve_external")
+        ? { ...info, label: "Nhóm đã gộp, cần bạn xác nhận", tone: "need" }
+        : { ...info, label: "Chưa rõ kết quả gộp", who: ticket.actions?.includes("recheck") ? "owner" : "sys" };
+      if (["merged", "deploy_wait"].includes(state) && releaseCells(ticket)?.some(p => p.merge_sha && !p.run_id)) {
+        return { area: "pr", who: "sys", label: noRun, tone: "hold" };
       }
       if (state === "merged") return { area: "pr", who: "sys", label: "Đã gộp · Chờ triển khai", tone: "run" };
       if (Object.values(ticket.live || {}).some(v => v && ["still", "unsure"].includes(v.verdict))) {
@@ -7869,8 +7876,8 @@
       }
     }
     if (state === "tracking" && report) {
-      if (staged(ticket.project_id) && report.state === "queued" && ticket.actions?.includes("execute")) {
-        return { ...info, label: "Chưa giao việc", tone: "need", who: "owner" };
+      if (staged(ticket.project_id) && report.approved_revision && ticket.actions?.includes("execute")) {
+        return { ...info, label: ticket.prs?.length ? "Đã dừng, cần giao lại" : "Chưa giao việc", tone: "need", who: "owner" };
       }
       const done = ["closed", "rejected"].includes(report.state);
       return { ...info, ...reportInfo(report), who: done ? "done" : report.actions?.length || report.answerable ? "owner" : "sys" };
@@ -7889,9 +7896,11 @@
     return info;
   }
 
-  function nextDecision(actions, info) {
+  function nextDecision(actions, info, ticket) {
     if (info.who && info.who !== "owner") return null;
-    return actions.find(move => !move.why && !["stop_ticket", "cancel", "open_pr", "recheck", "verify_source"].includes(move.action));
+    const retry = staged(ticket?.project_id) && ["hold", "merge_unknown", "deploy_unverified"].includes(ticket.state);
+    return actions.find(move => !move.why && (retry && move.action === "recheck"
+      || !["stop_ticket", "cancel", "open_pr", "recheck", "verify_source"].includes(move.action)));
   }
 
   function deliveryCardBlock(title, ...nodes) {
@@ -7946,9 +7955,11 @@
     }
     if (staged(ticket.project_id)) {
       if (action === "execute") {
-        if (ticket.permitted !== false || !agentItem?.approved_revision || agentItem.approved_revision !== ticket.report?.revision
+        if (ticket.permitted !== false || !agentItem?.approved_revision
+            || agentItem.approved_revision !== (ticket.report?.decision || ticket.report?.revision)
             || !agentItem.plan || !agentCarries(agentItem)) return "Chưa đối chiếu được đề xuất đã duyệt.";
       }
+      if (action === "confirm_live" && !liveAsked(ticket)) return "Chưa có lần kiểm trang nào cần bạn xác nhận.";
       if (action === "edit_draft" && !Number.isInteger(ticket.reply?.draft_revision)) return "Thiếu mã bản nháp.";
       if (action === "approve_send") {
         if (ticket.gates?.telegram_send !== true || deliveryOverview(ticket.project_id)?.gates?.telegram_send !== true) return "Chưa mở quyền gửi Telegram.";
@@ -7978,6 +7989,14 @@
 
   const openPulls = ticket => ticket.pr.filter(pull => !pull.merge_sha && pull.state === "open");
 
+  function actionLabel(action, ticket) {
+    if (staged(ticket.project_id)) {
+      if (action === "recheck") return "Thử lại";
+      if (action === "execute" && ticket.prs?.length) return "Giao lại việc";
+    }
+    return action === "recheck" && ticket.state === "pr_blocked" ? "Đọc lại PR" : deliveryLabels.get(action);
+  }
+
   function actionNode(action, ticket, primary) {
     if (action === "open_pr") {
       const pull = openPulls(ticket)[0];
@@ -7987,7 +8006,7 @@
       link.rel = "noopener noreferrer";
       return link;
     }
-    const label = action === "recheck" && ticket.state === "pr_blocked" ? "Đọc lại PR" : deliveryLabels.get(action);
+    const label = actionLabel(action, ticket);
     const danger = action === "reject_patch" || action === "skip";
     const button = deliveryButton(label, primary ? "delivery-primary" : danger ? "delivery-danger" : "",
       () => openTicketAction(action, ticket.number), "action-" + action);
@@ -8145,6 +8164,12 @@
 
   const environments = { staging: "Thử", master: "Thật" };
   const mergeLabels = { approve_external: "Cho nhóm gộp trên GitHub", merge: "Gộp bằng Listener" };
+  const mergeLabel = (cell, action) => cell.state === "merge_unknown" ? "Xác nhận lần gộp này" : mergeLabels[action];
+  const noRun = "Đã gộp · Chưa thấy lần dựng";
+  const siteOf = (ticket, target) => projectById(ticket.project_id)?.release_sites?.[target];
+  // The site the Agent could not clear, for this very release. Only then does the word of the Owner count.
+  const liveAsked = ticket => ticket.state === "live_hold" && Object.keys(environments).find(target =>
+    ["still", "unsure", "failed"].includes(ticket.live?.[target]?.verdict) && /^[a-f0-9]{64}$/.test(ticket.live[target].release_id));
   const replyReceipt = ticket => ticket.receipt?.status === "sent" && Number.isSafeInteger(ticket.receipt.message_id)
     && ticket.receipt.message_id > 0 ? ticket.receipt.message_id : null;
   const releaseRepo = (ticket, cell) => projectById(ticket.project_id)?.release_repos?.[cell.repo];
@@ -8193,18 +8218,20 @@
         || Object.keys(environments).some(target => cells.filter(other => other.repo === p.repo && other.target === target).length !== 1))) {
       return "Chưa đủ PR thử và thật của từng kho.";
     }
-    if (ticket.paused || ticket.state !== "merge_wait" || cell.merge_sha) return "Chưa đến lượt gộp PR này.";
+    if (ticket.paused || !["merge_wait", "merge_unknown"].includes(ticket.state) || cell.state !== ticket.state || cell.merge_sha) {
+      return "Chưa đến lượt gộp PR này.";
+    }
     if (cell.target === "master" && !livePassed(ticket, "staging")) return "Chưa kiểm tra đạt bản thử.";
-    if (cell.target === "staging" && !(Number.isInteger(cell.carried) && cell.carried >= 0)) return "Chưa rõ số thay đổi đi kèm.";
+    if (cell.target === "staging" && cell.state === "merge_wait" && !(Number.isInteger(cell.carried) && cell.carried >= 0)) return "Chưa rõ số thay đổi đi kèm.";
     if (!pullUrl(ticket, cell) || !Number.isInteger(cell.pr) || cell.pr < 1 || !Object.hasOwn(environments, cell.target)
         || ![cell.head_sha, cell.base_sha, cell.tree_sha].every(v => /^[a-f0-9]{40}$/.test(v))) return "Thiếu mã PR hoặc mã nguồn đã kiểm.";
     return "";
   }
 
   function releaseActions(ticket, cell) {
-    if (cell.state !== "merge_wait" || releaseLock(ticket, cell)) return [];
+    if (!["merge_wait", "merge_unknown"].includes(cell.state) || releaseLock(ticket, cell)) return [];
     return Object.keys(mergeLabels).filter(action => ticket.actions?.includes(action) && cell.actions?.includes(action)
-      && (action !== "merge" || cell.can_merge === true && [ticket.gates, deliveryOverview(ticket.project_id)?.gates]
+      && (action === "approve_external" || cell.state === "merge_wait") && (action !== "merge" || cell.can_merge === true && [ticket.gates, deliveryOverview(ticket.project_id)?.gates]
         .every(gates => gates?.github_write === true && gates["merge_" + cell.target] === true)));
   }
 
@@ -8212,20 +8239,22 @@
     const { repo, target, pr, head_sha, base_sha, tree_sha } = cell;
     const payload = { repo, target, pr, head_sha, base_sha, tree_sha,
       staging_release_id: target === "master" ? ticket.live.staging.release_id : null };
-    const label = mergeLabels[action];
+    const label = mergeLabel(cell, action), team = action === "approve_external", done = cell.state === "merge_unknown";
     openDeliveryDialog({ project: ticket.project_id, ticket: ticket.number, revision: ticket.revision,
       action, title: label + " · " + repo.toUpperCase() + " #" + pr, ok: label, fresh: target === "master",
       payload: () => payload, body: [
         element("p", "", join(reportName(ticket.project_id), "Ticket #" + ticket.number, ticket.title)),
-        pairs([["Đích", environments[target] + " · " + target], ["Nguồn", short(head_sha)], ["Nền", short(base_sha)], ["Cây đã kiểm", short(tree_sha)]]),
-        target === "staging" ? element("p", "delivery-why", carriedText(cell)) : null,
-        element("p", "", "PR không chạy CI. " + (action === "merge" ? "Listener sẽ bỏ nháp và gộp PR này."
-          : "Nhóm bỏ nháp và gộp đúng PR này. Listener chỉ đọc lại kết quả."))],
+        pairs([["Đích", environments[target] + " · " + target], ["Nguồn", short(head_sha)],
+          ...(team ? [] : [["Nền", short(base_sha)], ["Cây đã kiểm", short(tree_sha)]])]),
+        target === "staging" && !done ? element("p", "delivery-why", carriedText(cell)) : null,
+        element("p", "", done ? "Nhóm đã gộp PR này trước khi bạn duyệt. Xác nhận để Listener theo dõi lần dựng và kiểm trang."
+          : "PR không chạy CI. " + (team ? "Nhóm bỏ nháp và gộp đúng PR này. Nhánh đích có thêm thay đổi khác thì lượt duyệt vẫn còn hiệu lực."
+            : "Listener sẽ bỏ nháp và gộp PR này."))],
       guard: () => {
         const current = deliveryTicket, next = current?.prs?.find(p => p.repo === repo && p.pr === pr);
         if (selectedKey() !== reportKey(ticket) || current?.revision !== ticket.revision || !next
-            || next.target !== target || next.head_sha !== head_sha || next.base_sha !== base_sha || next.tree_sha !== tree_sha
-            || next.carried !== cell.carried || !releaseActions(current, next).includes(action)
+            || next.target !== target || next.state !== cell.state || next.head_sha !== head_sha
+            || !team && (next.base_sha !== base_sha || next.tree_sha !== tree_sha || next.carried !== cell.carried) || !releaseActions(current, next).includes(action)
             || target === "master" && current.live.staging.release_id !== payload.staging_release_id) return "PR đã đổi. Hãy kiểm tra lại.";
         return "";
       } });
@@ -8242,9 +8271,10 @@
       link.rel = "noopener noreferrer";
       top.append(link);
     } else top.append(element("b", "", name + " · Thiếu PR"));
-    const missing = cell.merge_sha && !cell.run_id;
+    const missing = cell.merge_sha && !cell.run_id && ["merged", "deploy_wait"].includes(cell.state);
+    const asked = cell.state === "merge_unknown" && cell.actions?.includes("approve_external");
     const proof = cell.state === "verified" && proofText(cell);
-    const status = missing ? ["Đã gộp · Chưa thấy lần dựng", "danger"]
+    const status = missing ? [noRun, "hold"] : asked ? ["Nhóm đã gộp", "need"]
       : cell.state === "verified" && !proof ? mergeStates.deploy_unverified : mergeStates[cell.state] || ["Chưa rõ trạng thái", "danger"];
     top.append(deliveryTag(...status));
     box.append(top);
@@ -8255,28 +8285,39 @@
       line(proof || "Thiếu bằng chứng bản đang chạy.", proof ? "agent-ok" : "delivery-why");
     }
     const actions = releaseActions(ticket, cell);
-    if (cell.state === "merge_wait") {
+    if (cell.state === "merge_wait" || asked) {
       const lock = releaseLock(ticket, cell);
       if (lock) line(lock, "delivery-why");
-      else if (cell.target === "staging") line(carriedText(cell), "delivery-why");
-      if (!actions.includes("merge") && !cell.reason && !lock) line("Listener chưa có quyền gộp.");
+      else if (cell.target === "staging" && !asked) line(carriedText(cell), "delivery-why");
+      if (!asked && !actions.includes("merge") && !cell.reason && !lock) line("Listener chưa có quyền gộp.");
     }
     const reason = cell.target === "staging" && cell.state === "merge_wait"
       ? cell.reason?.split(" · ").filter(text => text !== carriedText(cell)).join(" · ") : cell.reason;
-    if (reason) line(reasonText(reason));
+    if (missing) line("Lần dựng kế tiếp của nhóm sẽ mang theo bản này. Bạn chưa cần làm gì.");
+    else if (reason) line(reasonText(reason));
     else if (cell.state === "draft") line(cell.target === "master" && ticket.live?.staging?.verdict !== "fixed"
       ? "Chờ kiểm tra đạt bản thử." : "Chờ bước trước hoàn tất.");
     else if (cell.state === "external_wait") line("Nhóm gộp trên GitHub. Listener sẽ đọc lại kết quả.");
-    actions.forEach((action, i) => box.append(deliveryButton(mergeLabels[action], i ? "" : "delivery-primary",
+    actions.forEach((action, i) => box.append(deliveryButton(mergeLabel(cell, action), i ? "" : "delivery-primary",
       () => confirmMerge(ticket, cell, action), [action, cell.target, cell.repo].join("-"))));
     return box;
+  }
+
+  function siteLink(ticket, target) {
+    const url = siteOf(ticket, target);
+    if (!url) return element("span", "delivery-why", "Chưa có địa chỉ trang.");
+    const link = element("a", "action-btn delivery-link", "Mở trang " + environments[target].toLowerCase());
+    link.href = url;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    return link;
   }
 
   function releasePanel(ticket) {
     if (!releaseCells(ticket)) return deliveryCardBlock("PR và triển khai", element("p", "delivery-why", "Thiếu dữ liệu PR. Hãy tải lại."));
     if (!ticket.prs.length && ticket.state === "cancelled") return null;
     if (!ticket.prs.length && ticket.state === "tracking") {
-      if (agentItem?.state === "queued" && !ticket.permitted) {
+      if (agentItem?.approved_revision && !ticket.permitted) {
         return deliveryCardBlock("Chưa giao việc", element("p", "agent-note", "Đã duyệt đề xuất. Cần đối chiếu lại trước khi giao việc."),
           ticket.actions?.includes("execute") ? actionNode("execute", ticket, true) : null);
       }
@@ -8300,9 +8341,15 @@
       row.append(grid);
       if (live) {
         const verified = livePassed(ticket, target);
-        const verdict = {fixed:"Đã hết lỗi", still:"Vẫn còn lỗi", unsure:"Chưa rõ kết quả"}[live.verdict] || "Chưa có kết quả";
+        const verdict = { fixed: "Đã hết lỗi", still: "Vẫn còn lỗi", unsure: "Agent chưa kết luận được",
+          failed: "Agent chưa kiểm được", requested: "Agent đang kiểm" }[live.verdict] || "Chưa có kết quả";
         row.append(element("p", verified ? "agent-ok" : "delivery-why", join("Kiểm tra trang " + title.toLowerCase(),
           !verified && live.verdict === "fixed" ? "Thiếu bằng chứng bản đang chạy" : verdict, live.note)));
+        if (ticket.actions?.includes("confirm_live") && liveAsked(ticket) === target) {
+          const actions = element("div", "delivery-actions");
+          actions.append(siteLink(ticket, target), actionNode("confirm_live", ticket, true));
+          row.append(actions);
+        }
       }
       panel.append(row);
     }
@@ -8310,8 +8357,8 @@
     if (ticket.reply?.text || ticket.draft?.text) panel.append(element("p", "delivery-quote", ticket.reply?.text || ticket.draft.text));
     if (ticket.state === "replied" && replyReceipt(ticket)) panel.append(element("p", "agent-ok", "Đã trả lời · Tin #" + replyReceipt(ticket)));
     const actions = element("div", "delivery-actions");
-    for (const action of ["approve_send", "edit_draft", "recheck", "stop_ticket", "resume_ticket"]) {
-      if (ticket.actions?.includes(action)) actions.append(actionNode(action, ticket, action === "approve_send"));
+    for (const action of ["execute", "approve_send", "edit_draft", "recheck", "stop_ticket", "resume_ticket"]) {
+      if (ticket.actions?.includes(action)) actions.append(actionNode(action, ticket, ["execute", "approve_send"].includes(action)));
     }
     if (actions.childElementCount) panel.append(actions);
     return panel;
@@ -8495,7 +8542,7 @@
     const cancelled = cancelling(report?.state) || cancelling(ticket?.state);
     const pending = deliveryPending.has(ticketKey(id, number));
     const actions = ticketActions(ticket, report);
-    const first = nextDecision(actions, status);
+    const first = nextDecision(actions, status, ticket);
     const mine = Boolean(first);
     const followsReport = !ticket || ticket.state === "tracking" && !ticket.paused;
     const closed = status.who === "done" || followsReport && ["closed", "rejected"].includes(report?.state);
@@ -8504,7 +8551,7 @@
       : status.area !== "ticket" || followsReport && report?.state === "review-ready" ? "ship" : "work";
     return { ...status, number, project_id: id, key: ticketKey(id, number), title: ticket?.title || report?.title || "Ticket #" + number,
       at: ticketTime(ticket?.updated_at) || ticketTime(report?.updated_at || report?.seen), place, mine, actions,
-      hint: first ? boardWords.get(first.action) || deliveryLabels.get(first.action) : "",
+      hint: first ? first.word || deliveryLabels.get(first.action) : "",
       step: ticket?.step, line: followsReport && ["work", "confirm"].includes(place) ? report?.line : null,
       ...(pending && !cancelled ? { label: "Đang ghi lệnh của bạn", tone: "run" } : {}) };
   }
@@ -8543,13 +8590,14 @@
   }
 
   // What a drop in a column does. A step that needs more than one answer, like a reconciliation, stays on the ticket.
-  const boardSteps = new Map([["approve_patch", "ship"], ["create_pr", "ship"], ["merge", "ship"], ["approve_head", "ship"], ["recheck", "ship"],
+  const boardSteps = new Map([["approve_patch", "ship"], ["create_pr", "ship"], ["merge", "ship"], ["approve_head", "ship"], ["recheck", "ship"], ["confirm_live", "ship"],
     ["verify_source", "ship"], ["rework", "work"], ["approve_send", "done"], ["skip", "done"], ["reject_patch", "done"], ["stop_ticket", "mine"]]);
   const boardWords = new Map([["review_release", "Xem và duyệt từng PR"], ["approve_patch", "Duyệt bản vá"], ["create_pr", "Tạo PR"], ["merge", "Merge vào main"], ["approve_head", "Duyệt lại head mới"],
     ["recheck", "Đọc lại bằng chứng"], ["verify_source", "Kiểm tra lại tin gốc"], ["rework", "Yêu cầu làm lại"], ["approve_send", "Duyệt và gửi phản hồi"],
     ["skip", "Bỏ qua phản hồi"], ["reject_patch", "Từ chối bản vá"], ["stop_ticket", "Dừng ticket này"], ["resume_ticket", "Cho chạy tiếp"],
     ["approve", "Duyệt, cho Agent sửa"], ["reject", "Từ chối đề xuất"], ["refresh", "Phân tích lại"], ["answer", "Trả lời để GĐ2 làm tiếp"],
-    ["cancel", "Hủy ticket và đóng issue"]]);
+    ["cancel", "Hủy ticket và đóng issue"], ["confirm_live", "Tự xác nhận trang đã hết lỗi"], ["execute", "Giao việc đã duyệt"]]);
+  const boardWord = (action, id) => action === "recheck" && staged(id) ? "Thử lại" : boardWords.get(action);
   const reportSteps = new Map([["approve", "confirm"], ["answer", "work"], ["refresh", "work"], ["reject", "done"]]);
 
   function cancelLock(ticket, report) {
@@ -8576,7 +8624,7 @@
     const number = ticket?.number ?? report?.number;
     if (deliveryPending.has(ticketKey(id, number))) return moves;
     const add = (action, to, why = "") => {
-      if (!moves.some(move => move.action === action)) moves.push({ action, to, why });
+      if (!moves.some(move => move.action === action)) moves.push({ action, to, why, word: boardWord(action, id) });
     };
     if (report && reportStates.has(report.state) && (!ticket || ticket.state === "tracking" && !ticket.paused)) {
       const blocked = sourceErrors.has(feedError("reports", id)) ? "Cần làm mới báo cáo Agent." : "";
@@ -8589,7 +8637,7 @@
       // The board opens the ticket. Only a cell can authorize its particular repository and target.
       if (releaseCells(ticket)?.some(cell => releaseActions(ticket, cell).length)) add("review_release");
       if (report?.approved_revision && agentCarries(report) && deliveryPolicy(id)?.enabled && !deliveryPolicy(id).stopped) add("execute");
-      for (const action of ["approve_send", "recheck", "stop_ticket", "resume_ticket"]) {
+      for (const action of ["approve_send", "confirm_live", "recheck", "stop_ticket", "resume_ticket"]) {
         if (ticket.actions?.includes(action)) add(action, boardSteps.get(action), deliveryLock(action, ticket));
       }
     } else if (ticket && supportsStage(id, "gd3")) {
@@ -8828,9 +8876,9 @@
     if (locked) button.append(element("span", "board-lock", "Không thể hủy. " + locked));
     const actions = [];
     for (const move of moves) {
-      const { action, why, to } = move;
+      const { action, why, to, word } = move;
       actions.push({ operation: action, group: "Chuyển trạng thái",
-        text: (to === card.place ? "" : columnTitle(to) + " · ") + boardWords.get(action) + (why ? " · " + why : ""),
+        text: (to === card.place ? "" : columnTitle(to) + " · ") + word + (why ? " · " + why : ""),
         disabled: Boolean(why), run: () => void askBoardMove(card, move) });
     }
     if (sorted) {
@@ -8906,12 +8954,12 @@
   let boardPress = null;
   const inside = (box, x, y) => x >= box.left && x <= box.right && y >= box.top && y <= box.bottom;
 
-  function dropNode(tag, { action, to, why, choices }, where) {
+  function dropNode(tag, { word, to, why, choices }, where) {
     const node = element(tag, "board-drop"), label = element("div");
     node.dataset.place = to;
     node.dataset.state = why ? "no" : "ok";
-    label.append(element("strong", "", choices ? "Chọn thao tác" : boardWords.get(action)),
-      element("span", "", choices ? choices.map(choice => boardWords.get(choice.action)).join(" / ") : why || where));
+    label.append(element("strong", "", choices ? "Chọn thao tác" : word),
+      element("span", "", choices ? choices.map(choice => choice.word).join(" / ") : why || where));
     node.append(label);
     return node;
   }
@@ -9693,7 +9741,7 @@
     const number = ticket.number;
     const report = ticket.report;
     const draft = ticket.reply || ticket.draft;
-    const label = action === "recheck" && ticket.state === "pr_blocked" ? "Đọc lại PR" : deliveryLabels.get(action).replace("…", "");
+    const label = actionLabel(action, ticket).replace("…", "");
     const intro = element("p");
     intro.append(element("b", "", "Ticket #" + number), document.createTextNode(ticket.title ? " · " + ticket.title : ""));
     const spec = { project: ticket.project_id, title: label + " · #" + number, ok: label, action, ticket: number, revision: ticket.revision,
@@ -9752,6 +9800,17 @@
         return { pr: pull.number, head_sha: pull.head_sha, base_sha: pull.base_sha,
           tickets: pull.tickets.map(t => ({ number: t.number, revision: t.revision })) };
       };
+    } else if (action === "confirm_live") {
+      const env = liveAsked(ticket), live = ticket.live[env], link = siteLink(ticket, env);
+      spec.fresh = env === "master";
+      spec.payload = () => ({ env, release_id: live.release_id });
+      note("Agent chưa xác nhận được trang " + environments[env].toLowerCase() + (live.note ? ": " + live.note : "."));
+      spec.body.push(link);
+      if (agentItem?.plan?.checks.length) spec.body.push(element("p", "", "Hãy tự kiểm:"), ...richLines(agentItem.plan.checks, true));
+      note(env === "master" ? "Xác nhận xong, hệ thống chuyển sang bước trả lời Telegram." : "Xác nhận xong, hệ thống mở bước gộp vào master.");
+    } else if (action === "recheck" && staged(ticket.project_id)) {
+      if (ticket.reason) note("Đang dừng vì: " + ticket.reason);
+      note("Hệ thống làm lại bước vừa dừng. Việc đã tới GitHub thì chỉ đọc kết quả, không làm hai lần.");
     } else if (action === "recheck") note("Chỉ đọc lại GitHub và website. Không ghi gì ra ngoài.");
     else if (action === "reconcile") reconcileSpec(spec, ticket);
     else if (action === "edit_draft") {

@@ -6,7 +6,8 @@ from tests import test_admin_static as ui
 
 HTTP = ui.TICKET_HTTP + r"""
 const previous = window.fetch, nx = { ...mainProject, repo:"vlink-group/vlink-nexora", owner_decisions:true,
-  stages:["gd1","gd2","gd3"], release_repos:{be:"vlink-group/vlink-nexora",fe:"vlink-group/vlink-nexora-fe"} };
+  stages:["gd1","gd2","gd3"], release_repos:{be:"vlink-group/vlink-nexora",fe:"vlink-group/vlink-nexora-fe"},
+  release_sites:{staging:"https://staging-web.nexoratouch.com",master:"https://nexoratouch.com"} };
 const nxReport = (n, title, state, more={}) => gd1(n, title, state, 1, {...mainProject, csrf_token:rev, can_cancel:true, ...more});
 const nxReports = [nxReport(47, "Giữ bộ lọc sau khi tải lại", "awaiting-approval", { actions:["approve","reject"],
   bases:{fe:"d".repeat(40)}, chat_id:-1001, models:{analysis:{model:"gpt-5.4",effort:"high"},
@@ -148,6 +149,60 @@ class Board(unittest.TestCase):
         go("legacy/76");await until(()=>find(".release-panel")?.textContent.includes("Số chỗ vẫn chưa đổi."),"failed live");
         go("legacy/77");await until(()=>find(".release-panel")?.textContent.includes("860"),"receipt");
         expect(!posted.length,"unexpected write");
+        """)
+
+    def test_team_merge_before_the_approval_is_confirmed_not_offered(self):
+        self.check(r"""
+        await until(()=>card("legacy-72"),"one repo");
+        const t=nxTickets[1], c=t.prs[0];
+        t.state=c.state="merge_unknown";c.actions=t.actions=["approve_external"];c.reason="Nhóm đã gộp khi chưa duyệt, cần bạn xác nhận";
+        refresh();await until(()=>card("legacy-72").textContent.includes("cần bạn xác nhận"),"board");
+        card("legacy-72").click();
+        const ok=await until(()=>find(".release-cell .delivery-primary"),"confirm merge");
+        expect(ok.textContent==="Xác nhận lần gộp này" && !find(".release-panel").textContent.includes("Cho nhóm gộp"),"label");
+        ok.click();c.base_sha="9".repeat(40);
+        $("delivery-ok").click();await until(()=>posted.length,"sent");
+        expect(posted[0][1].action==="approve_external" && posted[0][1].payload.repo==="fe","binding");
+        """)
+
+    def test_owner_checks_the_site_when_the_agent_cannot(self):
+        for width in (390, 1440):
+            with self.subTest(width=width):
+                self.check(r"""
+                await until(()=>card("legacy-77"),"master check");
+                const t=nxTickets.at(-1);
+                Object.assign(t,{state:"live_hold",receipt:null,reason:"Agent không tự kiểm được",actions:["recheck","confirm_live"]});
+                t.live={staging:passed,master:{...passed,verdict:"unsure",note:"Hết phiên đăng nhập."}};
+                refresh();await until(()=>card("legacy-77").textContent.includes("Tự xác nhận"),"needs the Owner");
+                card("legacy-77").click();
+                const ok=await until(()=>find('[data-key="action-confirm_live"]'),"confirm");
+                expect(document.querySelectorAll('[data-key="action-confirm_live"]').length===1,"one button");
+                expect(find('[data-key="action-recheck"]').textContent==="Thử lại","retry");
+                ok.click();
+                const text=$("delivery-confirm").textContent;
+                expect(text.includes("Hết phiên đăng nhập.") && text.includes("Mở lại và đối chiếu."),"what to check");
+                expect($("delivery-confirm").querySelector("a").href==="https://nexoratouch.com/","site");
+                expect(visible($("delivery-confirm-password")),"master reused password");
+                $("delivery-confirm-password").value="right";$("delivery-ok").click();
+                await until(()=>posted.length,"sent");
+                const p=posted[0][1].payload;
+                expect(posted[0][1].action==="confirm_live" && p.env==="master" && p.release_id===passed.release_id,"binding");
+                """, width)
+
+    def test_stopped_ticket_with_pull_requests_is_handed_over_again(self):
+        self.check(r"""
+        await until(()=>card("legacy-72"),"one repo");
+        Object.assign(nxTickets[1],{state:"tracking",reason:"Đã dừng, cần giao lại",actions:["execute","stop_ticket"],permitted:false,
+          report:{revision:"9".repeat(64),decision:rev}});
+        const item=nxReports.find(r=>r.number===72);item.approved_revision=rev;item.agent.reproduced=false;
+        refresh();await until(()=>card("legacy-72").textContent.includes("cần giao lại"),"board");
+        card("legacy-72").click();
+        const again=await until(()=>find('[data-key="action-execute"]'),"hand over");
+        expect(again.textContent==="Giao lại việc" && !again.disabled,"label");
+        await until(()=>$("agent-body").textContent.includes("Chưa tái hiện được tại máy"),"not reproduced");
+        again.click();await until(()=>$("delivery-confirm").open,"dialog");
+        $("delivery-ok").click();await until(()=>posted.length,"sent");
+        expect(posted[0][1].action==="execute" && posted[0][1].payload.report_revision===rev,"binding");
         """)
 
     def test_incomplete_proofs_bad_links_and_receipts_close_the_step(self):

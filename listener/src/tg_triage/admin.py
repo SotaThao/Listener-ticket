@@ -2275,6 +2275,11 @@ def _report(directory, number, full, enabled=False, nx=None, groups=()):
                 view["approved_revision"] = revision
             view["decided_at"] = integer(decision["at"])
             view["updated_at"] = max(view["updated_at"], view["decided_at"])
+    elif nx and enabled and view["state"] in ("executing", "review-ready"):
+        # A stopped ticket is handed over again under the approval this work was done with.
+        approved = data.get("decision") or {}
+        if approved.get("action") == "approve" and re.fullmatch("[0-9a-f]{64}", str(approved.get("revision"))):
+            view["approved_revision"] = approved["revision"]
     stages = [stage for stage in ("gd2", "gd3") if _progress_path(directory, number, stage, nx).is_file()]
     if stages:
         view.update(progress=stages, native=True)
@@ -2449,6 +2454,8 @@ def _agent_work(directory, number, data, nx=None):
             checks=_checks(agent.get("checks", [])),
             images=[name for name in ("before", "after") if _JOB.fullmatch(job) and job.startswith(f"{number}-")
                     and (directory / "jobs" / f"{job}-{name}.png").is_file()])
+        if nx:
+            view["agent"]["reproduced"] = agent.get("reproduced") is not False
         with suppress(OSError, ValueError, TypeError, AttributeError):
             live = json.loads(_report_file(directory, f"live-{number}.json", 16384))
             if nx:
@@ -2950,9 +2957,12 @@ class _Handler(BaseHTTPRequestHandler):
                         self._json(409, {"error": "revision_changed"})
                         return
                     remember = target != "master"
-                    if not remember and password is None:
-                        self._json(401, {"error": "reauth_required"})
-                        return
+                elif nx and args["action"] == "confirm_live":
+                    # The word of the Owner about the real site opens the reply, so it is asked like a merge.
+                    remember = isinstance(args["payload"], dict) and args["payload"].get("env") == "staging"
+                if not remember and nx and args["ticket"] is not None and password is None:
+                    self._json(401, {"error": "reauth_required"})
+                    return
                 correct, retry, problem = self._confirmed(sid, password, remember)
                 del password
             except (secret_ipc.RemoteError, ValueError, TypeError):

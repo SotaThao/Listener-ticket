@@ -168,9 +168,61 @@ class Projects(unittest.TestCase):
                 body = dict(self.body(head_sha="a"*40), confirm_password=http.PASSWORD)
                 self.assertEqual(self.post(body, self.headers)[0], 409)
         self.publish()
-        for payload in (dict(staging_release_id="d"*64), dict(base_sha="d"*40), dict(tree_sha="a"*40)):
-            self.assertEqual(self.post(dict(self.body(**payload), confirm_password=http.PASSWORD), self.headers)[0], 409)
+        for action, payload in (("approve_external", dict(staging_release_id="d"*64)), ("merge", dict(base_sha="d"*40)),
+                                ("merge", dict(tree_sha="a"*40))):
+            self.assertEqual(self.post(dict(self.body(action, **payload), confirm_password=http.PASSWORD), self.headers)[0], 409)
         self.assertFalse(list(self.paths.commands.iterdir()))
+        # The team merges into a branch that others move: the approval outlives a new base.
+        moved = self.body(base_sha="d"*40, tree_sha="a"*40)
+        self.assertEqual(self.post(dict(moved, confirm_password=http.PASSWORD), self.headers)[0], 202)
+
+    def test_owner_confirms_a_merge_the_team_made_before_the_approval(self):
+        self.install()
+        self.ticket.update(state="merge_unknown", actions=["approve_external"])
+        for state, action, status in (("merge_wait", "approve_external", 409), ("merge_unknown", "merge", 409),
+                                      ("merge_unknown", "approve_external", 202)):
+            self.cell.update(state=state, actions=["approve_external", "merge"])
+            self.publish()
+            self.assertEqual(self.post(dict(self.body(action), confirm_password=http.PASSWORD), self.headers)[0], status)
+
+    def test_owner_confirms_the_site_for_one_release_and_master_asks_again(self):
+        self.install()
+        live = self.ticket["live"]
+        live["staging"]["verdict"] = "unsure"
+        self.ticket.update(state="live_hold", actions=["recheck", "confirm_live"])
+        def send(env, release="f"*64, password=http.PASSWORD):
+            self.publish()
+            return self.post(dict(project=NEXORA, ticket=101, revision=2, action="confirm_live",
+                                  payload=dict(env=env, release_id=release),
+                                  **(dict(confirm_password=password) if password else {})), self.headers)[0]
+        self.assertEqual(send("staging", "e"*64), 409)
+        self.assertEqual(send("master"), 409)
+        for verdict in ("fixed", "requested"):
+            with patch.dict(live["staging"], verdict=verdict):
+                self.assertEqual(send("staging"), 409)
+        with patch.dict(self.ticket, state="merge_wait"):
+            self.assertEqual(send("staging"), 409)
+        self.assertFalse(list(self.paths.commands.iterdir()))
+        self.assertEqual(send("staging"), 202)
+        live.update(staging=dict(release_id="f"*64, verdict="fixed"), master=dict(release_id="d"*64, verdict="still"))
+        self.assertEqual(send("master", "d"*64, None), 401)
+        self.assertEqual(send("master", "d"*64), 202)
+        self.assertEqual(send("master", "d"*64, None), 401)
+
+    def test_a_stopped_ticket_is_handed_over_again_under_its_old_approval(self):
+        self.install()
+        revision = self.ticket["report"]["revision"]
+        self.save(f"decisions/101-{revision}.json", dict(number=101, action="approve", revision=revision))
+        body = dict(project=NEXORA, ticket=101, revision=2, action="execute", confirm_password=http.PASSWORD,
+                    payload=dict(report_revision=revision))
+        for decision, status in ((dict(action="approve", revision="0"*64), 409), (dict(action="reject", revision=revision), 409),
+                                 (dict(action="approve", revision=revision), 202)):
+            self.save("issue-101.json", dict(self.report, state="executing", decision=dict(decision, at=1)))
+            self.ticket.update(state="tracking", actions=["execute"], permitted=False,
+                               report=dict(revision="9"*64, decision=revision))
+            self.publish()
+            self.assertEqual(self.post(body, self.headers)[0], status)
+        self.assertEqual(self.get(self.detail + "?project=legacy")["approved_revision"], revision)
 
     def test_listener_merge_requires_operator_and_cell_rights(self):
         self.install()

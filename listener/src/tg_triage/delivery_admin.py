@@ -155,12 +155,19 @@ class DeliveryAdmin:
         if action in ("merge", "approve_external"):
             target = payload["target"]
             matches = [p for p in ticket["prs"] if p["repo"] == payload["repo"] and p["target"] == target]
-            if (len(matches) != 1 or ticket["state"] != "merge_wait" or matches[0]["state"] != "merge_wait"
+            # The team merges into a branch that others move too: only the Listener's own merge binds base and tree.
+            # The team may also have merged before the approval; then the Owner confirms that merge.
+            team = action == "approve_external"
+            states = ("merge_wait", "merge_unknown") if team else ("merge_wait",)
+            if (len(matches) != 1 or ticket["state"] not in states or matches[0]["state"] != ticket["state"]
                     or matches[0].get("merge_sha") or action not in matches[0]["actions"]
-                    or any(matches[0][k] != payload[k] for k in ("pr", "head_sha", "base_sha", "tree_sha"))):
+                    or any(matches[0][k] != payload[k] for k in ("pr", "head_sha")
+                           + (() if team else ("base_sha", "tree_sha")))):
                 raise Rejected(409, "revision_changed")
             cell = matches[0]
-            if target == "staging":
+            if target == "staging" and ticket["state"] == "merge_unknown":
+                pass
+            elif target == "staging":
                 if type(cell.get("carried")) is not int or cell["carried"] < 0:
                     raise Rejected(409, "not_allowed")
             else:
@@ -171,6 +178,11 @@ class DeliveryAdmin:
                     view.get("gates", {}).get(key) is not True for view in (ticket, overview)
                     for key in ("github_write", "merge_" + target))):
                 raise Rejected(409, "gate_closed")
+        elif action == "confirm_live":
+            live = ticket["live"].get(payload["env"], {})
+            if (ticket["state"] != "live_hold" or live.get("release_id") != payload["release_id"]
+                    or live.get("verdict") not in ("still", "unsure", "failed")):
+                raise Rejected(409, "revision_changed")
         elif action == "execute":
             report = ticket["report"]
             revision = payload["report_revision"]
@@ -182,7 +194,9 @@ class DeliveryAdmin:
                 current = files.read_bytes(self.profile.reports / f"issue-{number}.json", 131072, mode=0o600)
             except FileNotFoundError:
                 raise Rejected(409, "not_allowed") from None
-            if files.digest(current) != revision:
+            # After the approval the Agent goes on writing this report, and it names the approval it works under.
+            later = json.loads(current).get("decision") or {}
+            if files.digest(current) != revision and (later.get("action"), later.get("revision")) != ("approve", revision):
                 raise Rejected(409, "revision_changed")
             if (not decision or decision.get("number") != number or decision.get("revision") != revision
                     or decision.get("action") != "approve"):
@@ -289,7 +303,7 @@ class DeliveryAdmin:
 
     def _command(self, body, actor, for_cancel):
         action, number, revision, payload = (body.get(name) for name in FIELDS)
-        cell_action = self.profile and action in ("merge", "approve_external")
+        cell_action = self.profile and action in ("merge", "approve_external", "confirm_live")
         if (set(body) != set(FIELDS) or not isinstance(action, str) or not isinstance(payload, dict)
                 or (not cell_action and not valid_payload(action, payload))
                 or (self.profile and action == "set_policy" and payload["key"] not in ("enabled", "auto_send"))
