@@ -7,7 +7,7 @@ import subprocess
 import time
 
 from . import delivery_files as files, delivery_gate as gate, nexora_git as git, nexora_proof as proof
-from .delivery_flow import SHA256
+from .delivery_flow import SHA256, PLACEHOLDER, check_text, needs_description
 from .delivery_github import GitHubError
 from .delivery_profiles import NEXORA, TARGETS
 from .delivery_worker import _COMMAND_KEYS, _timestamp, issue_digest, narrowing
@@ -51,7 +51,7 @@ class Worker:
         self.site = read_profile(profile_path)
         self.s = Store(paths.db / "delivery.sqlite3", clock=clock)
         self.store_id = self.s.policy()["store_id"]
-        self.actions, self.pending = {}, {}
+        self.actions, self.pending, self.outgoing = {}, {}, []
         self.frame = files.frames()["completion"]
 
     def now(self):
@@ -164,6 +164,8 @@ class Worker:
                         self.s.move(n, state, reason=reason(error))
                         (self.paths.view / "releases" / f"{n}.json").unlink(missing_ok=True)
         self.views()
+        for permit in self.outgoing:
+            files.write_json(self.paths.outbox / (permit["id"]+".json"),permit,exclusive=True)
 
     def commands(self):
         for name in files.names(self.paths.commands):
@@ -303,6 +305,11 @@ class Worker:
             self.s.update_ticket(n,report=json.dumps(report),patch_sha=report["revision"])
             self.s.move(n,"pr_pending")
         require(self.s.ticket(n)["patch_sha"] == report["revision"], CHANGED)
+        if not self.s.draft(n):
+            text = self.frame.replace(PLACEHOLDER, report["reply"] or "")
+            if check_text(self.frame,text) or needs_description(self.frame,text):
+                text = self.frame
+            self.draft(n,text,"template" if text == self.frame else "agent")
         if len(self.s.links(n)) < len(report["patches"])*2:
             self.create(n, report, vector, prefix)
         self.inspect(n,report,vector)
@@ -697,7 +704,15 @@ class Worker:
         tickets = []
         for t in self.s.tickets():
             n = t["number"]
-            actions = self.actions.get(n,[])
+            actions = list(self.actions.get(n,[]))
+            draft = self.s.draft(n)
+            if draft:
+                draft.update(source_sha=t["source_sha"],draft_revision=draft["revision"])
+            if policy["enabled"] and not policy["stopped"] and not gate.cancelled(self.paths,n):
+                if draft and t["state"] in ("pr_pending","merge_wait","reply_wait","external_wait"):
+                    actions.append("edit_draft")
+                if t["state"] not in ("replied","reply_unknown"):
+                    actions.append("resume_ticket" if t["paused"] else "stop_ticket")
             prs = []
             for row in self.s.links(n):
                 number = row["github_number"]
@@ -717,7 +732,7 @@ class Worker:
                            actions=actions,paused=bool(t["paused"]),title=json.loads(t["report"])["title"])
             tickets.append(summary)
             files.write_json(self.paths.tickets / f"{n}.json",dict(schema=1,store_id=self.store_id,**summary,
-                             gates=gates,prs=prs,live=self.live(n),reply=self.s.draft(n),
+                             gates=gates,prs=prs,live=self.live(n),reply=draft,
                              cancel_reason="Cần đối soát" if blocked else None, report=json.loads(t["report"]),
                              source=dict(chat_id=t["chat_id"],message_id=t["message_id"],source_sha=t["source_sha"])))
         files.write_json(self.paths.view / "overview.json",dict(schema=1,project_id=NEXORA,store_id=self.store_id,
@@ -725,3 +740,109 @@ class Worker:
                          actions=["set_policy","resume" if policy["stopped"] else "emergency_stop"]))
         history = self.s.all("SELECT at,actor,action,ticket,before,after,detail FROM audit ORDER BY id DESC LIMIT 200")
         files.write_json(self.paths.view / "history.json",dict(schema=1,rows=history))
+
+    def draft(self,n,text,origin):
+        last = self.s.draft(n)
+        seq = gate.ticket_counter(gate.read_ledger(self.paths),n,"reply")
+        self.s.insert("drafts",ticket=n,revision=last["revision"]+1 if last else 1,text=text,
+                      draft_sha=files.digest(text),origin=origin,reply_seq=seq,at=self.s.now())
+        self.s.update_ticket(n)
+
+    def reply_command(self,c):
+        n,p = c["ticket"],c["payload"]
+        draft,ticket = self.s.draft(n),self.s.ticket(n)
+        require(draft and draft["revision"]==p["draft_revision"],CHANGED)
+        if c["action"]=="edit_draft":
+            require(ticket["state"] in ("pr_pending","merge_wait","reply_wait","external_wait")
+                    and not check_text(self.frame,p["text"]),CHANGED)
+            self.s.void_approvals(n,"reply")
+            self.draft(n,p["text"],"owner")
+            return
+        release = self.s.one("SELECT * FROM releases WHERE ticket=?",n)
+        vector = gate.vector(c["ledger"],[n],reply=draft["reply_seq"])
+        require(ticket["state"]=="reply_wait" and release and draft["draft_sha"]==p["draft_sha"]
+                and ticket["source_sha"]==p["source_sha"] and not gate.check(self.paths,vector)
+                and self.gates()["telegram_send"] is True,CHANGED)
+        self.grant(c,"reply",release["release_id"],vector)
+
+    def receipt(self,key):
+        path = self.paths.receipts / (key+".json")
+        if not path.exists():
+            return None
+        value = files.read_json(path,4096,keys="schema id status code message_id topic_id source_sha draft_sha at".split())
+        require(value["id"]==key and value["at"]<=self.clock())
+        return value
+
+    def reply(self,n,rows,vector):
+        rid,versions = proof.release(self.s,rows,"master")
+        live = self.live(n)["master"]
+        require(live["verdict"]=="fixed" and live["release_id"]==rid,CHANGED)
+        previous = self.s.one("SELECT * FROM sends WHERE ticket=?",n)
+        if previous and previous["status"]!="not_sent":
+            receipt = self.receipt(previous["outbox_id"])
+            if not receipt and self.clock()-previous["at"]<=90:
+                return
+            status = receipt["status"] if receipt else "unknown"
+            if status=="sent" and (receipt["draft_sha"]!=previous["draft_sha"]
+                                   or receipt["source_sha"]!=previous["source_sha"]
+                                   or not positive(receipt["message_id"])):
+                status = "unknown"
+            self.s.run("UPDATE sends SET status=?,code=?,message_id=? WHERE ticket=?",status,
+                       receipt["code"] if receipt else "timeout",receipt["message_id"] if receipt else None,n)
+            if status=="sent":
+                self.s.move(n,"replied",reason=None if receipt["code"]=="ok" and previous["release_id"]==rid
+                            else "Đã gửi, cần đối soát")
+                return
+            if status!="not_sent" or receipt["code"]=="duplicate":
+                self.s.move(n,"reply_unknown",reason="Chưa rõ kết quả gửi, cần đối soát")
+                return
+        t,draft = self.s.ticket(n),self.s.draft(n)
+        vector["tickets"][str(n)]["reply"] = draft["reply_seq"]
+        require(not gate.check(self.paths,vector),REVOKED)
+        self.s.replace("releases",ticket=n,release_id=rid,versions=json.dumps(versions),checked_at=self.now())
+        directory = self.paths.view / "releases"
+        directory.mkdir(mode=0o750,exist_ok=True)
+        files.write_json(directory / f"{n}.json",dict(schema=1,issue_id=t["issue_id"],release_id=rid,versions=versions,
+                         verdict="fixed",vector=vector,at=self.now()))
+        self.s.move(n,"reply_wait")
+        if not t["source_sha"] and t["verify_id"]:
+            receipt = self.receipt(t["verify_id"])
+            if not receipt:
+                raise Hold("Đang chờ xác nhận tin gốc")
+            require(receipt["status"]=="verified" and SHA256.fullmatch(receipt["source_sha"]),"Chưa xác nhận tin gốc")
+            t = self.s.update_ticket(n,source_sha=receipt["source_sha"],topic_id=receipt["topic_id"])
+        kind = "send" if t["source_sha"] else "verify"
+        approval = self.s.approval(n,"reply")
+        origin = "owner" if approval else "auto"
+        if kind=="send":
+            if needs_description(self.frame,draft["text"]) or check_text(self.frame,draft["text"]):
+                raise Hold("Cần duyệt mô tả trước khi gửi")
+            if not self.gates()["telegram_send"]:
+                self.s.void_approvals(n,"reply")
+                self.s.update_ticket(n,content_changed=1,bump=False)
+                return
+            if approval:
+                require(approval["binding_sha"]==rid and json.loads(approval["vector"])==vector
+                        and 0 <= self.clock()-approval["at"]<=900,REVOKED)
+            elif previous or t["content_changed"]:
+                self.actions[n] = ["approve_send"]
+                return
+        permit_id = secrets.token_hex(16)
+        with gate.lock(self.paths), self.s.tx():
+            item = self.entry(n)
+            require(not gate.check(self.paths,vector) and item["report"]["revision"]==t["patch_sha"],REVOKED)
+            permit = dict(schema=1,id=permit_id,kind=kind,ticket=n,store_id=self.store_id,generation=item["generation"],
+                          chat_id=t["chat_id"],message_id=t["message_id"],topic_id=t["topic_id"],text=draft["text"],
+                          draft_revision=draft["revision"],draft_sha=draft["draft_sha"],source_sha=t["source_sha"],
+                          issue_id=t["issue_id"],release_id=rid,versions=versions,origin=origin,
+                          approval_id=approval["id"] if approval else None,inbox_at=item["at"],vector=vector,
+                          created_at=self.now(),expires_at=self.now()+60)
+            if kind=="verify":
+                self.s.update_ticket(n,verify_id=permit_id)
+            else:
+                self.s.replace("sends",ticket=n,outbox_id=permit_id,draft_revision=draft["revision"],
+                               draft_sha=draft["draft_sha"],source_sha=t["source_sha"],release_id=rid,
+                               origin=origin,status="permitted",at=self.now())
+                self.s.void_approvals(n,"reply",status="used")
+                self.s.move(n,"reply_queued")
+            self.outgoing.append(permit)

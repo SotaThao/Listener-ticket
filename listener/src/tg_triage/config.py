@@ -287,6 +287,8 @@ class AdminConfig:
     telegram_session_path: str = ""
     delivery_enabled: bool = False
     delivery_telegram_send: bool = False
+    delivery_nexora_enabled: bool = False
+    delivery_nexora_telegram_send: bool = False
 
     @property
     def address(self):
@@ -328,6 +330,8 @@ class Config:
     source_path: Path | None = field(default=None, repr=False, compare=False)
     delivery_enabled: bool = False
     delivery_telegram_send: bool = False
+    delivery_nexora_enabled: bool = False
+    delivery_nexora_telegram_send: bool = False
 
     def redacted(self) -> dict:
         result = asdict(self)
@@ -335,6 +339,9 @@ class Config:
         result.pop("required_secrets")
         result.pop("source_path")
         result.pop("gd2_raw")
+        if not self.delivery_nexora_enabled:
+            result.pop("delivery_nexora_enabled")
+            result.pop("delivery_nexora_telegram_send")
         if not self.delivery_enabled:
             result.pop("delivery_telegram_send")
         result["secrets"] = {"dir": str(self.secrets.dir), "audit_log": str(self.secrets.audit_log)}
@@ -565,15 +572,16 @@ def _parse_admin_config(data, paths, required):
 
 def _parse_delivery(data):
     """GĐ3 is off unless the operator says otherwise; both switches default closed."""
-    table = _optional_table(data, "delivery")
-    if set(table) - {"enabled", "telegram_send"}:
-        raise ConfigError("delivery: unknown configuration key")
     result = {}
-    for name in ("enabled", "telegram_send"):
-        value = table.get(name, False)
-        if type(value) is not bool:
-            raise ConfigError(f"delivery.{name}: expected boolean")
-        result["delivery_" + name] = value
+    for section in ("delivery","delivery_nexora"):
+        table = _optional_table(data, section)
+        if set(table) - {"enabled", "telegram_send"}:
+            raise ConfigError(f"{section}: unknown configuration key")
+        for name in ("enabled", "telegram_send"):
+            value = table.get(name, False)
+            if type(value) is not bool:
+                raise ConfigError(f"{section}.{name}: expected boolean")
+            result[section + "_" + name] = value
     return result
 
 

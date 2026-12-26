@@ -851,15 +851,28 @@ Tái hiện lại chỉ được xếp sau APPEND có comment nghiệp vụ, map
 
 Projects là tác vụ phụ khi board được bật và issue đã chốt. Kết luận “Khớp code” hoặc “Đã định vị” với độ tin cậy trung bình trở lên dùng Todo; trường hợp còn lại dùng Define. Khi bổ sung, chỉ cân nhắc Define → Todo nếu có điểm mới và biên nhận còn khớp giá trị Define do bot đặt. Bot đọc lại Status ngay trước ghi và đọc lại sau ghi, giữ giá trị đã có của người xử lý và không thử lại mutation chưa rõ. Phạm vi canary là SotaThao #1 private và cần Owner duyệt riêng. P3/P4 chưa có GO cho Code Repro; cấu hình mặc định tắt. Dry-run Code Repro dùng dữ liệu riêng, không ghi GitHub, gửi notice hay đồng bộ Git. P3 đặt `source_reactions=false` để cả reaction bằng 0. Xem [QA P3](../03-qa/code-repro-noissue_qa_261205_v1.0.0.md).
 
-### TG-35 — Phản hồi hoàn thành GĐ3 Microbig
+### TG-35 — Phản hồi hoàn thành GĐ3 Microbig và Nexora
 
 Owner AlexChu duyệt ngày 23/12/2026 lúc 18:11 (giờ Việt Nam) cùng khung câu. Cổng gửi mặc định tắt; chưa được bật trên máy thật.
 
-1. Chỉ nhóm nguồn Microbig-DEV, repo ID 1498903305, ticket nhận sau khi bật. Đây là ngoại lệ duy nhất với quy tắc nhóm nguồn chỉ nhận reaction; `rules/channels.md` và mọi tin khác của bot giữ nguyên.
+1. Microbig chỉ trả lời nhóm nguồn Microbig-DEV cho phiếu kho 1498903305 nhận sau khi bật. Nexora chỉ trả lời nhóm nguồn đã xác nhận cho phiếu kho 1251871588 nhận sau khi bật cả báo cáo và giao hàng. Loại trừ nhóm vận hành và nhóm đã chuyển dự án. Ngoài hai trường hợp này, quy tắc nhóm nguồn chỉ nhận biểu cảm giữ nguyên.
 2. Chỉ gửi khi mọi PR của ticket đã đủ bằng chứng triển khai, trang đang ở đúng bản cuối, tin gốc còn nguyên và đúng topic. Trang đã sang phiên bản khác thì giữ để đối soát, không gửi.
 3. Tối đa một phản hồi hoàn thành mỗi ticket, reply đúng tin gốc. Ticket Owner đã cho phép Agent xử lý (TG-17) thì tự gửi khi đủ điều kiện ở điều 2; nếu bản sửa do vòng Agent mới làm, Agent phải mở lại website thật và thấy lỗi đã hết thì mới tự gửi, còn lại thì giữ và báo Owner; ticket khác thì Owner duyệt từng tin, trừ khi Owner bật tự gửi. Mọi trường hợp tự gửi đều cần có mô tả trước khi ticket đủ điều kiện.
 4. Câu theo khung; phần mô tả do Agent soạn lúc sửa mã hoặc do Owner viết, Owner xem và sửa được trước khi gửi. Mô tả của Agent sai quy tắc thì bỏ và chờ Owner viết. Không nêu tên người, liên kết, mã, đường dẫn. Bot xưng "Em", gọi "Anh/Chị" cho mọi người nhận. Đây là ngoại lệ so với TG-28: không tra bio và không cá nhân hóa lúc gửi, để gửi đúng nội dung đã duyệt.
 5. Không chắc thì giữ, không gửi. Gửi chưa rõ kết quả thì không gửi lại. Lỗi nội bộ không vào nhóm nguồn; cảnh báo, nếu Owner bật, chỉ tới nhóm Ops của dự án.
+
+**Riêng Nexora**, cần duyệt từng PR, kiểm bản thử rồi kiểm bản thật. Nếu sửa cả hai kho, máy chủ phải chạy đúng bản trước khi gộp giao diện ở từng môi trường. Chỉ gửi khi mọi kho đã sửa đang chạy đúng bản thật và Agent xác nhận hết lỗi. Thiếu lần dựng, bản chạy thay đổi hoặc còn tin bổ sung chưa xử lý thì giữ lại. Nếu cổng gửi đã đóng, khi mở lại cần duyệt tin mới. Tắt cảnh báo nhóm vận hành. Tắt rồi bật lại vẫn chỉ trả lời một lần cho cùng phiếu.
+
+```mermaid
+flowchart TD
+    A([Đã kiểm bản thử]) --> B{Đủ bản thật?}
+    B -- Chưa --> C[Giữ để kiểm tra]
+    B -- Đủ --> D{Đã xác nhận hết lỗi?}
+    D -- Chưa --> C
+    D -- Rồi --> E{Đúng nguồn và còn quyền?}
+    E -- Không --> C
+    E -- Có --> F([Trả lời một lần])
+```
 
 Khung: `Em đã cập nhật {mô tả} và kiểm tra trên website. Anh/Chị xem lại giúp Em nhé.`
 

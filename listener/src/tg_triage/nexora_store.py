@@ -15,7 +15,7 @@ CREATE TABLE tickets(number INTEGER PRIMARY KEY, activation_id INTEGER NOT NULL 
  issue_id INTEGER NOT NULL UNIQUE, chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL, topic_id INTEGER,
  source_sha TEXT, verify_id TEXT, state TEXT NOT NULL, paused INTEGER DEFAULT 0, reason TEXT,
  ticket_digest TEXT NOT NULL, report TEXT NOT NULL, report_revision TEXT, patch_sha TEXT,
- revision INTEGER DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+ content_changed INTEGER DEFAULT 0, revision INTEGER DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
  UNIQUE(chat_id,message_id));
 CREATE TABLE prs(number INTEGER PRIMARY KEY, repo TEXT NOT NULL CHECK(repo IN ('be','fe')),
  github_number INTEGER NOT NULL, target TEXT NOT NULL CHECK(target IN ('staging','master')),
