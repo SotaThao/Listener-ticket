@@ -81,7 +81,7 @@ class Worker:
                 and type(route["at"]) is int and 0 <= self.clock() - route["at"] <= 180, STALE)
         return route
 
-    def entry(self, n):
+    def entry(self, n, *, refresh=False):
         route, policy = self.route(), self.s.policy()
         active = self.s.one("SELECT * FROM activations WHERE disabled_at IS NULL")
         require(active and active["generation"] == route["generation"] and n > max(active["floor"], route["agent_floor"])
@@ -97,7 +97,7 @@ class Worker:
         old = self.s.ticket(n)
         if old:
             require(old["activation_id"] == active["id"] and old["issue_id"] == item["issue_id"]
-                    and (old["ticket_digest"] == item["ticket_digest"] or self.s.links(n))
+                    and (refresh or old["ticket_digest"] == item["ticket_digest"] or self.s.links(n))
                     and old["chat_id"] == src["chat_id"] and old["message_id"] == src["message_id"], CHANGED)
         return item
 
@@ -307,7 +307,7 @@ class Worker:
                       command_id=c["command_id"], actor=c["actor"], status="active", at=c["at"])
 
     def advance(self, n):
-        item = self.entry(n)
+        item = self.entry(n, refresh=True)
         report, src = item["report"], item["source"]
         cancelled = gate.cancelled(self.paths, n)
         issue, prefix = self.issue(item, cancelled)
@@ -319,6 +319,12 @@ class Worker:
                           report=json.dumps(report), report_revision=report["decision"] or report["revision"],
                           state="tracking", created_at=self.s.now(), updated_at=self.s.now())
             ticket = self.s.ticket(n)
+        elif ticket["ticket_digest"] != item["ticket_digest"] and not self.s.links(n):
+            # issue() has checked the new report against GitHub. No old approval covers the follow-up.
+            with self.s.tx():
+                self.void(n)
+                ticket = self.s.update_ticket(n, ticket_digest=item["ticket_digest"], patch_sha=None,
+                                              report=json.dumps(report), report_revision=report["decision"] or report["revision"])
         if cancelled:
             return self.cancel(n, issue)
         if ticket["paused"]:
@@ -358,7 +364,7 @@ class Worker:
             self.s.update_ticket(n, report=json.dumps(report), patch_sha=report["revision"])
             self.s.move(n, "pr_pending")
         require(self.s.ticket(n)["patch_sha"] == report["revision"], CHANGED)
-        if not self.s.draft(n):
+        if not ticket["patch_sha"] or not self.s.draft(n):
             text = self.frame.replace(PLACEHOLDER, report["reply"] or "")
             if check_text(self.frame, text) or needs_description(self.frame, text):
                 text = self.frame

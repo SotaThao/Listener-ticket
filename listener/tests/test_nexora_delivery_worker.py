@@ -342,6 +342,38 @@ class Worker(Scenario):
         self.tick()
         self.assertIsNone(self.view)
 
+    def test_followup_replaces_unlinked_snapshot_and_needs_new_approval(self):
+        self.propose()
+        self.be.issue['body'] += '\nBổ sung thông tin'
+        self.tick()  # The report still describes the old issue.
+        self.assertFalse(self.fe.writes())
+        digest = issue_digest(self.be.issue)
+        rev = self.report(state='awaiting-approval', digest=digest)
+        self.tick()
+        self.assertFalse(self.view['permitted'])
+        self.assertFalse((self.paths.fixes / 'execute-101.json').exists())
+        self.assertIn('execute', self.view['actions'])
+        self.assertEqual(self.view['report']['revision'], rev)
+        self.assertFalse(self.fe.writes())
+        self.command('execute', report_revision=rev)
+        self.tick()
+        self.report(revision=rev, digest=digest)
+        self.tick()
+        self.assertEqual(len(self.view['prs']), 2)
+
+    def test_followup_before_approval_replaces_the_initial_report(self):
+        self.enable()
+        self.source()
+        self.be.issue.update(created_at=self.clock.iso())
+        self.be.issues[N] = self.be.issue
+        self.report(state='awaiting-approval', digest=issue_digest(self.be.issue))
+        self.tick()
+        self.be.issue['title'] = 'Bổ sung'
+        rev = self.report(state='awaiting-approval', digest=issue_digest(self.be.issue))
+        self.tick()
+        self.assertIn('execute', self.view['actions'])
+        self.assertEqual(self.view['report']['revision'], rev)
+
     def test_changed_ticket_or_late_command(self):
         self.propose()
         self.be.issue['title'] = 'Thay đổi'
