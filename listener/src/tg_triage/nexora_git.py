@@ -105,7 +105,7 @@ def usable_base(hub, item, tip):
     require(same_files(hub, base, tip, item["changed"]), "Tệp đã duyệt vừa đổi trên master, cần phân tích lại")
 
 
-def entries(hub, tree, paths):
+def entries(hub, tree, paths, *, missing_ok=False):
     result, seen = {}, {}
     for path in paths:
         current = tree
@@ -115,7 +115,10 @@ def entries(hub, tree, paths):
                 data = hub.get("/git/trees/" + sha(current))
                 require(data["truncated"] is False, "Danh sách tệp bị cắt")
                 seen[current] = data["tree"]
-            item, = [entry for entry in seen[current] if entry["path"] == part]
+            matches = [entry for entry in seen[current] if entry["path"] == part]
+            if missing_ok and not matches:
+                break
+            item, = matches
             current = sha(item["sha"])
             if index < len(parts)-1:
                 require(item["type"] == "tree" and item["mode"] == "040000", "Thư mục không hợp lệ")
@@ -212,4 +215,12 @@ def merged(hub, row, pr, item, tip):
         found = entries(hub, tree, item["changed"])
         known = [commit(hub, head)[0], *([row["tree_sha"]] if row["tree_sha"] else [])]
         require(any(entries(hub, t, item["changed"]) == found for t in known), "Tệp sau khi gộp khác bản đã duyệt")
+    else:
+        # A busy target may contribute its own edits, but a merge must not silently keep the old file.
+        paths = item["changed"]
+        before = entries(hub, commit(hub, parents[0])[0], paths, missing_ok=True)
+        found = entries(hub, tree, paths, missing_ok=True)
+        approved = entries(hub, commit(hub, head)[0], paths)
+        require(all(found.get(p) != before.get(p) or found.get(p) == approved[p] for p in paths),
+                "Lần gộp đã bỏ thay đổi trong tệp đã duyệt")
     return version, parents[0], tree

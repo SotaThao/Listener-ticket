@@ -344,6 +344,24 @@ class Worker(Scenario):
         self.tick()
         self.assertFalse(any(p['actions'] for p in self.view['prs']))
 
+    def test_two_parent_merge_must_not_drop_the_approved_change(self):
+        self.drafts()
+        self.approve()
+        old_tree = self.fe.commits[self.fe.refs['staging']]['tree']
+        self.fe.merge(tree=old_tree)
+        self.tick()
+        self.assertEqual(self.view['prs'][0]['state'], 'merge_unknown')
+        self.assertIsNone(self.view['prs'][0]['merge_sha'])
+
+    def test_two_parent_merge_can_keep_other_edits_in_the_same_file(self):
+        self.drafts()
+        self.approve()
+        self.fe.push('staging', approved=b'old and other work\n')
+        combined = self.fe.tree({self.fe.path: self.fe.blob(b'new and other work\n')})
+        version = self.fe.merge(tree=combined)
+        self.tick()
+        self.assertEqual(self.view['prs'][0]['merge_sha'], version)
+
     def test_squash_must_carry_the_approved_files(self):
         self.drafts()
         self.approve()
