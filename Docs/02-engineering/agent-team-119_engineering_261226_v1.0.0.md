@@ -241,7 +241,7 @@ python -B -m unittest tests.test_agent_team_admin tests.test_admin_static
 | Bộ kiểm thử trên Windows | Đạt | Trượt | Bỏ qua |
 |---|---:|---:|---:|
 | Node, gồm lõi, bot và nhật ký từng bước | 130 | 0 | 1 |
-| Python, phần giao GitHub giả lập | 29 | 0 | 0 |
+| Python, phần giao GitHub giả lập | 31 | 0 | 0 |
 | Admin, gồm Chromium ngoại tuyến | 43 | 0 | 0 |
 
 Bài bỏ qua kiểm quyền tệp của chủ sở hữu trên hệ POSIX.
@@ -271,11 +271,12 @@ Một agent không tham gia viết đã đọc toàn bộ thay đổi và dựng
 - Báo cáo tái hiện trống bị từ chối. Thiếu bằng chứng thì báo đúng chỗ, ví dụ `criteria.TC-2.seen`.
 - Tiêu đề, commit, nguyên nhân và thay đổi trên PR đi qua cùng bộ lọc với issue. Ẩn cả mật khẩu có khoảng trắng, số điện thoại và liên kết `www`.
 - PR đã đóng sau khi mất phản hồi được dùng lại, không tạo PR thứ hai. Tệp đổi tên bị tính là khác nội dung. Nội dung PR và issue có giới hạn kích thước.
+- Trước khi tạo issue, tìm qua mọi trang, cả issue đã đóng. Trang nào không đọc được thì thử lại sau, không tạo issue.
 
 **Đã biết, chưa sửa:**
 
 - Listener: đổi kênh sang dự án khác khi còn ticket mở; hai kênh cùng dự án báo cùng việc; câu hỏi cũ vẫn gửi sau khi Owner đã trả lời thay; tin chỉ có ảnh mà không rõ ý chưa có chỗ xử lý trên Admin; một kênh bị từ chối tạm thời giữ các kênh khác khi gửi; chưa nhập được mã tin khi xác nhận tin đã tới.
-- GitHub: tìm issue cũ chỉ xem 100 issue mới nhất; PR bị thêm tệp rồi merge tay chưa được báo; lỗi 422 lặp lại chưa chuyển Owner; lưu ý thêm lúc chờ merge chưa vào mô tả PR.
+- GitHub: PR bị thêm tệp rồi merge tay chưa được báo; lỗi 422 lặp lại chưa chuyển Owner; lưu ý thêm lúc chờ merge chưa vào mô tả PR.
 - Hợp đồng: BA chưa phải ghi hiện tượng và kết quả mong đợi thành mục riêng; bản sửa chưa bắt buộc nêu thay đổi và các bước; QA báo không đạt chưa phải nêu cách thử; câu hỏi chung chung vẫn tính một lượt trả; Owner có thể trả lời trống; chưa kiểm lại ảnh nghiệm thu trước khi tạo PR; chưa đối chiếu phiên bản `main` lúc đề xuất với lúc DEV bắt đầu.
 - DOCS: sổ chưa gắn lưu ý với từng lượt; sau khi ghi lỗi thì chỉ dựng lại ở lần mở ticket kế tiếp. DEV tự chép nhật ký vào lưu ý thì QA vẫn đọc được. Nội dung khách trong prompt chưa có nhãn tách biệt rõ.
 

@@ -6,6 +6,7 @@ looks at GitHub first, so there is nothing to remember and nothing is made twice
 """
 import base64
 import hashlib
+import itertools
 import json
 import re
 import sys
@@ -211,9 +212,13 @@ def public_text(text, limit=4000):
 def issue(github, ask):
     """The issue for a group of messages. Its mark says which one, so asking again finds it instead of making another."""
     found = marked("tin", ask["source"])
-    for item in github.get(f"/issues?state=all&labels={LABEL}&sort=created&direction=desc&per_page=100"):
-        if found in (item.get("body") or "") and "pull_request" not in item:
-            return {"status": "done", "number": item["number"]}
+    for page in itertools.count(1):  # to the very end: a page that cannot be read raises, and nothing is made
+        items = github.get(f"/issues?state=all&labels={LABEL}&sort=created&direction=desc&per_page=100&page={page}")
+        for item in items:
+            if found in (item.get("body") or "") and "pull_request" not in item:
+                return {"status": "done", "number": item["number"]}
+        if not items:
+            break
     title = redact(sanitize(clean(ask["title"]), inline=True, escape_html=False))[:200] or "Yêu cầu chưa có tiêu đề"
     quotes, size, texts = [], 0, [text for text in ask["messages"] if text.strip()]
     for text in texts:  # GitHub refuses a body of more than 65536 characters, and would refuse it for ever

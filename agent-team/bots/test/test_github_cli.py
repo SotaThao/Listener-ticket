@@ -36,7 +36,9 @@ class GitHub(FakeGitHub):
     def get(self, path):
         if path.startswith("/issues?"):
             self._enter("GET", path)
-            return list(self.issues.values())
+            asked = dict(part.split("=") for part in path.partition("?")[2].split("&"))
+            size, page = int(asked["per_page"]), int(asked.get("page", 1))
+            return [self.issues[number] for number in sorted(self.issues, reverse=True)][(page - 1) * size:page * size]
         value = super().get(path) if not path.startswith("/contents/") or not path.endswith("ref=main") else None
         if match := re.fullmatch(r"/git/commits/([0-9a-f]{40})", path):
             value["message"] = self.commits[match[1]].get("message", "")
@@ -302,6 +304,32 @@ class Issue(Case):
         self.assertEqual({"status": "done", "number": 1}, self.put("Ảnh bị méo"))
         self.assertEqual({"status": "done", "number": 2}, self.put("Khác", source="tg:-100/6"))
         self.assertEqual(2, len(self.github.issues))
+
+    def test_found_however_many_issues_came_after_it(self):
+        for later in (99, 100, 250):  # the last of the first page, the first of the second, and further down
+            with self.subTest(later=later):
+                self.setUp()
+                self.github.fail("POST", "/issues", applied=True)
+                self.assertEqual("error", self.put("Ảnh bị méo")["status"])
+                self.github.issues[1]["state"] = "closed"
+                for number in range(2, later + 2):
+                    self.github.add_issue(number, "Khác", "Không có dấu", labels=[github_cli.LABEL])
+                self.assertEqual({"status": "done", "number": 1}, self.put("Ảnh bị méo"))
+                self.assertEqual(later + 1, len(self.github.issues))
+
+    def test_no_new_issue_when_a_later_page_cannot_be_read(self):
+        self.put("Ảnh bị méo")
+        for number in range(2, 102):
+            self.github.add_issue(number, "Khác", "Không có dấu", labels=[github_cli.LABEL])
+        get = self.github.get
+
+        def broken(path):
+            if path.endswith("&page=2"):
+                raise github_cli.GitHubError(502)
+            return get(path)
+        self.github.get = broken
+        self.assertEqual("error", self.put("Ảnh bị méo")["status"])
+        self.assertEqual(101, len(self.github.issues))
 
     def test_what_people_write_cannot_act_on_github_or_show_a_secret(self):
         said = ["mật khẩu: Hunter2xyz! nhé", "password: S3cret-pass", "mật khẩu của admin là Abc@12345", "gọi 0901234567 hoặc an@example.com",
