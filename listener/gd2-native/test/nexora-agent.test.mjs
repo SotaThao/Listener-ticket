@@ -118,6 +118,25 @@ test('a case in the wrong form is asked for once more', async t => {
   }
 })
 
+test('a fix that leaves the fault on the page is tried once more, with a true reason', async t => {
+  for (const [left,state] of [[1,'done'],[2,'failed']]) {
+    const {job,deps} = setup(t)
+    const {observe,ask} = deps
+    const hints = []
+    let seen = 0
+    deps.observe = async (dir,example,stage) => {
+      const page = await observe(dir,example,stage)
+      return stage==='after' && seen++<left ? {...page,status:'still'} : page
+    }
+    deps.ask = async (dir,phase,ctx) => { if (phase==='fix') hints.push(ctx.hint); return ask(dir,phase,ctx) }
+    const out = await execute(job,deps)
+    assert.equal(out.state,state,JSON.stringify(out))
+    assert.equal(hints.length,2)
+    assert.match(hints[1],/vẫn hiện đúng lỗi/)
+    if (state==='failed') assert.match(out.reason,/lỗi vẫn hiện/)
+  }
+})
+
 test('waiting behind a repair does not use up the time of a job', async t => {
   const {job,deps} = setup(t)
   job.at -= 6900

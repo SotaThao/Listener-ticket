@@ -281,7 +281,7 @@ async function model(dir,phase,ctx) {
 function evidence(ctx, name, observation, expected) {
   const data = observation?.png
   need(observation?.status===expected && Buffer.isBuffer(data) && data.length>=1000 && data.length<=8<<20
-    && data.subarray(0,8).toString('hex')==='89504e470d0a1a0a','evidence','Không thể tái hiện tại máy')
+    && data.subarray(0,8).toString('hex')==='89504e470d0a1a0a','evidence','Chưa kiểm được trang chạy tại máy')
   save(join(ctx.deps.jobs,ctx.job.id+'-'+name),data)
   return sha(data)
 }
@@ -322,8 +322,8 @@ async function fix(ctx) {
   ctx.hint = shown ? 'Đã tái hiện được lỗi tại máy.' : 'Chưa tái hiện được tại máy: '+before.note
   remove(dir)
   current(job,deps)
-  let result, files, checks
-  for (let again=true; !checks; again=false) {
+  let result, files, checks, after
+  for (let again=true;; again=false) {
     result = await model(agent,'fix',ctx)
     if (result.status==='needs_scope') throw new Refused('needs_scope','Cần duyệt lại phạm vi tệp')
     result.page = example.steps[0].path
@@ -340,13 +340,19 @@ async function fix(ctx) {
       if (!again || !ctx.fresh?.length || secret(ctx.fresh.join('\n'))) throw error
       ctx.hint = 'Bản sửa trước vẫn nằm trong repo nhưng làm hỏng phần khác. Sửa tiếp để hết các lỗi này:\n'+ctx.fresh.slice(0,20).join('\n')
       ctx.fresh = null
+      continue
     }
+    if (!shown) break
+    ctx.guard()
+    after = await look(ctx,dir,example,'after')
+    if (after.status==='unsure') after = await look(ctx,dir,example,'after')
+    if (after.status!=='still') break
+    need(again,'evidence','Đã sửa nhưng lỗi vẫn hiện trên bản chạy tại máy')
+    ctx.hint = 'Bản sửa trước vẫn nằm trong repo nhưng trang chạy tại máy vẫn hiện đúng lỗi đó. Tìm lại nguyên nhân rồi sửa tiếp.'
   }
   ctx.guard()
   let proof = {evidence:{},unproved:before.note}
   if (shown) {
-    let after = await look(ctx,dir,example,'after')
-    if (after.status==='unsure') after = await look(ctx,dir,example,'after')
     const next = evidence(ctx,'after.png',after,'fixed')
     need(prev!==next,'evidence')
     proof = {evidence:{'before.png':prev,'after.png':next}}
