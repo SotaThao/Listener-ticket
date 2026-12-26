@@ -4916,12 +4916,12 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/pyproject.toml": "4f90accea359a9e13ff4cc11539042925635192699d61f8bfc451fe1c034ced6",
     "listener/src/tg_triage/__init__.py": "a0d704101dd43989f394a4c0ca7d54624c9e13eec981f932e47b3b0106cff595",
     "listener/src/tg_triage/__main__.py": "5e4919626e118d28e6357bb0968fd4d2963fa3c9009ff01a6f045088c2182b3f",
-    "listener/src/tg_triage/admin.py": "5e4bc4988c1564d33c2574244bfe531358fbe893e1d6451620efce85964a1bc7",
+    "listener/src/tg_triage/admin.py": "2a61784b9dfb2e86a1a64d61835ee7c9413eba7972f68c1435aba20e55582ede",
     "listener/src/tg_triage/admin_journey.py": "d6b60bb241a86abe8b315caa0e8a99bb0df04f1b62556a06c50977f71344784c",
-    "listener/src/tg_triage/admin_sources.py": "348f9c1189c05c9e9c09845fa8eacf430be591038767c9adcd6e845c352ba82c",
-    "listener/src/tg_triage/admin_static/app.css": "95f90bed34828c0f00da90361a6218b3613a1e7de912475768edce4fc615af3f",
-    "listener/src/tg_triage/admin_static/app.js": "4f1b9d004783d90fa313bba71fa63636fcd324b70309b0d5b8be272a8631a5f5",
-    "listener/src/tg_triage/admin_static/index.html": "868f4738744ffd8af5d3bc4206b93136d0067eb79558315ba64a0a862ac06f33",
+    "listener/src/tg_triage/admin_sources.py": "fb0bbad9e8c8f6f6c6bf8db912b70fe7baffbc7b2f74e86af49cdccd15a6b9c7",
+    "listener/src/tg_triage/admin_static/app.css": "755c79241bc707988da5f51f3749876deeca118d942a16870797d1b3a8ed0988",
+    "listener/src/tg_triage/admin_static/app.js": "e460f51e7fd8aff9a5b8ba67001dcc014b0387143b814965209b03aacc4cdebb",
+    "listener/src/tg_triage/admin_static/index.html": "da2b69c525f7da953bbdfd777cf3881cc4eeed6c22a0f85dbec78c158e690943",
     "listener/src/tg_triage/analysis_choices.py": "596f09a18aef815a1ec8e8a8af79535d55a32ddbe9bd6bffea3b0cbde0aadda1",
     "listener/src/tg_triage/analysis_task.py": "f91cf1e28732c6a585eca133000065bb9c21fecb50354046ea02c791ed3def3c",
     "listener/src/tg_triage/app_server_quota.py": "2554f71e892df1d68bf7696fcdc78b7ce1072f5291ac810bc46fa6fbeebd7e51",
@@ -5015,7 +5015,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/legacy_preflight.py": "69223cb9c84b1e43594cfb5032f3a57ef379953534ae33f054f3feed2ff67b99",
     "listener/src/tg_triage/legacy_reconciliation.py": "e7eb60f2790be98f676d363431e70a4db8bf83924de86b89384fa7efb0fa7f89",
     "listener/src/tg_triage/lifecycle.py": "0c06d3a4360364b28a1be851bc7ff88080293486c3a7d6d8e276286eede84155",
-    "listener/src/tg_triage/microbig_models.py": "c40a9bae7e19b2d6769fc126b437a3f151aeb8e72c12ceddd6200fea68b6c2a0",
+    "listener/src/tg_triage/microbig_models.py": "e84626a231f75530cfdf2564d11c901d0881471bb2d506d254b2fd13d5cdb3de",
     "listener/src/tg_triage/models.py": "4f5eccde0c4b989e7ae8fac637a3a1ee29c38b523c6b289c32a592b6dd672f79",
     "listener/src/tg_triage/offline_snapshot.py": "07589cfcb814048842bce602aeb5d1bd5e48705bd8ad1bafa0c79fb653b2909e",
     "listener/src/tg_triage/pacing.py": "148d4c11cf025a4714a5bd5f3eaf0910f08eecdabe1398758ae87fb378811d01",
@@ -5088,8 +5088,8 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/templates/github-ticket/task.md": "c141ad2e985e28a85944e67ecec7b19746ae8b75ffcedfa1cf53217e5e4db056",
     "listener/tests/fixtures/github_projects_schema.json": "cffb8201874afbe5107f3e7b65f39ff486727ffd44eca9e786162c43cd698497",
     "listener/tests/test_admin_decide.py": "f5b8d32e046242551251260545e76d8b87d2049521d3c5a76ef9a5d8802584c5",
-    "listener/tests/test_admin_service.py": "f2db2b5123d440199ec3f6d932b0592646a3d5e5d8551d1dddbeecfd83e1cc91",
-    "listener/tests/test_admin_static.py": "4e2b32919ee2c3c4167aac478aab7c1613093eaf34b5f4cd99aea104dd2408e8",
+    "listener/tests/test_admin_service.py": "1cf25af251245cb8b2ffafd706efff0ba87e871f1b9169861f6cff3ff576d634",
+    "listener/tests/test_admin_static.py": "e4dc136b5dd9486ac322bd588ba400a26389740471aa518615319e54ce9782ee",
     "listener/tests/test_assistant_contract.py": "370d8adda39967bef2a23d7dc05d81c015e9fb9c6e890dce705e3710a8b64e10",
     "listener/tests/test_assistant_decide_turn.py": "f248acd02f66817f6f3dc48ba4ff4cf435444b6e8f6a8f1b85dd6bb5ad34da96",
     "listener/tests/test_assistant_pack_format.py": "cbd5169b2b3a0ff201d1f60f8bd9e042e7ad5502fcd3e54d0fd41e903dd2769c",
@@ -5179,7 +5179,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/rules/readiness.md": "ed17d39ed8b7d21f3fd0a652dbd74d82a3d38757503f1501be75b60b6ef06e8c",
     "listener/rules/examples.md": "29a7645b677ad3ca80e55f9df9ea1013cf6ecf94da1be5a00edff2706d1ecaee"
   },
-  "runtime_fingerprint": "f26f49b85bee76224c94323dad5788575ec03626a027fcb72e13956bdbfce046"
+  "runtime_fingerprint": "2e3feba176a69b01f5f9e0ce0c223b5661c168365e200719e296b0098252a3c9"
 }
 ```
 

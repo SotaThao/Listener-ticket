@@ -30,6 +30,7 @@ SWITCHES = "stage-switches.json"
 # The stages that can be switched off, for every project that has a program for them. "legacy" is the first project.
 SWITCHED = {"legacy": ("gd2",), "1498903305": ("gd2", "gd3")}
 CHECK_TTL = 600
+CHECK_INTERVAL = 30
 # `vendor:model`. Routers name their models `maker/model`, which the relay of the other workflows does not take.
 VENDOR_MODEL_RE = re.compile(r"[a-z][a-z0-9-]{0,30}:[A-Za-z0-9._:/@~-]{1,90}")
 MOST = 2000  # one router alone offers hundreds
@@ -228,6 +229,9 @@ def _check_status(root, job, version, now):
     if state in ("running", "pending") and not 0 <= now - job["at"] < CHECK_TTL:
         state = "expired"
     status = dict(state=state, selected=selected, at=job["at"], **({"only": job["only"]} if "only" in job else {}))
+    retry_after = job["at"] + CHECK_INTERVAL - int(now)
+    if state not in ("pending", "running") and retry_after > 0:
+        status["retry_after"] = retry_after
     if state == "failed" and result.get("problem") in PROBLEMS:
         status.update(problem=result["problem"], model=next((v["model"] for v in selected.values() if v and v["model"] == result.get("model")), None))
     return status
@@ -243,6 +247,16 @@ def view(root):
 
 class Conflict(Exception):
     pass
+
+
+class CheckRunning(Conflict):
+    pass
+
+
+class CheckCooldown(Conflict):
+    def __init__(self, retry_after):
+        super().__init__(retry_after)
+        self.retry_after = retry_after
 
 
 def change(root, args, actor):
@@ -264,8 +278,10 @@ def change(root, args, actor):
         now = int(time.time())
         if action == "check":
             prior = _check_status(root, data["check"], version, now)
-            if prior and (prior["state"] in ("pending", "running") or now - prior["at"] < 30):
-                raise Conflict()
+            if prior and prior["state"] in ("pending", "running"):
+                raise CheckRunning()
+            if prior and "retry_after" in prior:
+                raise CheckCooldown(prior["retry_after"])
             data["check"] = dict(selected=selected, at=now, catalog=version, id=secrets.token_hex(16),
                                  **({"only": only} if only else {}))
         else:

@@ -317,7 +317,7 @@ def _read_database(path, timeout=0):
 
 @contextmanager
 def _read_databases(found):
-    """[(source, database)] and the names of the projects that cannot be read now. The main one has to open."""
+    """Return readable databases and unavailable GĐ1 sources."""
     with ExitStack() as stack:
         databases, missing = [], []
         for source in found[1:]:
@@ -328,9 +328,20 @@ def _read_databases(found):
                 if _columns(db, "classification_runs"):  # this read also takes the lock the page needs
                     databases.append((source, db))
             except (OSError, sqlite3.Error):
-                missing.append(source.name)
+                missing.append(dict(source.identity(), stage="gd1"))
         # Last, so that a slow project never makes the Listener wait to write.
-        yield [(found[0], stack.enter_context(_read_database(found[0].db_path))), *databases], missing
+        main = found[0]
+        try:
+            db = stack.enter_context(_read_database(main.db_path))
+            _columns(db, "classification_runs")
+            databases.insert(0, (main, db))
+        except (OSError, sqlite3.Error):
+            if not databases:
+                raise
+            # Runs before handover remain in this database even after their group moves.
+            history_for = [source.identity()["project_id"] for source in found[1:] if source.chats]
+            missing.append(dict(main.identity(), stage="gd1", history_for=history_for))
+        yield databases, missing
 
 
 def _parse_json(value, *, invalid=None):
@@ -479,6 +490,7 @@ def _summary(db, run, now, *, ids=None, messages=None):
         activity_key=activity_key,
         activity_label=activity_label,
         cost_estimate=_run_cost(run),
+        has_error=run["error_class"] is not None or run["error"] is not None,
         in_progress=(run["phase"].startswith("assistant_") and run["provider"] is None
                      and run["model_calls"] == 0 and run["error_class"] == "infra"
                      and now - 600 <= run["created_at"] <= now) or _repro_running(db, run),
@@ -518,11 +530,13 @@ def _thread_summary(db, latest, now, key):
             f"FROM classification_runs WHERE {members}", (thread_id,)
         ).fetchall()
         estimates = [_run_cost(r) for r in round_rows]
-        known = [e["cost_usd"] for e in estimates if e["cost_usd"] is not None]
+        known = [e["cost_usd"] for e in estimates if e["cost_usd"] is not None and e["billing_mode"] != "zero"]
+        unknown = sum(e["cost_usd"] is None for e in estimates)
         modes = {e["billing_mode"] for e in estimates if e["billing_mode"] != "zero"}
         result["cost_estimate"] = {
             **result["cost_estimate"],
-            "cost_usd": round(sum(known), 8) if known else None,
+            "cost_usd": round(sum(known), 8) if known or not unknown else None,
+            "unknown_model_turns": unknown,
             "billing_mode": next(iter(modes)) if len(modes) == 1 else ("mixed" if modes else "zero"),
             "billing_label": (
                 pricing_catalog.BILLING_LABELS.get(next(iter(modes)), "Hỗn hợp")
@@ -541,14 +555,43 @@ def _thread_summary(db, latest, now, key):
     return result
 
 
+_UNRESOLVED = (None, "Chưa xác định ticket", None)
+
+
+def _project_ticket(project, ref, url=None, *, transferred=False):
+    """A transferred group's bare number could refer to either repository."""
+    key, label, link = pricing_catalog.normalize_ticket_ref(ref)
+    if url and not link:
+        url_key, url_label, url_link = pricing_catalog.normalize_ticket_ref(url)
+        if url_link and (not label or label == url_label):
+            key, label, link = url_key, url_label, url_link
+    repo = project.repo
+    if link and repo and key != repo.lower() + label:
+        return _UNRESOLVED
+    if transferred and (not repo or not link):
+        return _UNRESOLVED
+    if repo and key and re.fullmatch(r"#[1-9]\d*", key):
+        return repo.lower() + key, label, f"https://github.com/{repo}/issues/{key[1:]}"
+    return key, label, link
+
+
 def _in_project(run, source, found):
     """Public numbers and the project of a run. The runs of the main Listener stay as they are."""
     for key in ("run_id", "latest_run_id", "replaced_thread_id"):
         if key in run:
             run[key] = source.public(run[key])
     project = admin_sources.owner(found, source, run["chat_id"])
+    run.update(project.identity())
+    if project is not source:
+        run["source_project_id"] = source.identity()["project_id"]
     if project.project is not None:
-        run.update(project=project.project, project_name=project.name)
+        run["project"] = project.project
+    if "ticket_ref" in run:
+        ticket = _project_ticket(project, run["ticket_ref"], run["ticket_url"], transferred=project is not source)
+        if ticket == _UNRESOLVED:
+            run.update(ticket_unresolved=True, ticket_url=None)
+        elif ticket[2]:
+            run["ticket_url"] = ticket[2]
     return run
 
 
@@ -558,7 +601,7 @@ def _project_filter(params, found):
     if not wanted:
         return None
     if wanted == "legacy":
-        return MAIN
+        return found[0]
     number = _bounded_int(wanted)
     chosen = next((source for source in found if source.project == number), None)
     if chosen is None:
@@ -750,23 +793,24 @@ def _gd2_ticket_progress(ticket_dir, key, done_map, failed_map):
                 except OSError:
                     pass
         fail_info = failed_map.get(key)
-        is_done = key in done_map
-        if is_done:
-            status, stage = "published" if uploaded_file.exists() or result_file.exists() else "done", "done"
-            last_action, last_detail = "done", "Đã hoàn tất & đăng kết quả lên GitHub"
-        elif fail_info:
+        # Completion clears the failure in the runner. A previous revision can still be in done.
+        if isinstance(fail_info, dict):
             status, stage = "failed", "failed"
+            latest_mtime = max(latest_mtime, int(_timestamp(fail_info.get("failedAt")) or 0))
             last_action, last_detail = "error", str(fail_info.get("lastError") or "Lỗi GĐ2")
+        elif key in done_map:
+            status, stage = "done", "done"
+            last_action, last_detail = "done", "Đã xong phiên phân tích. Chưa có thông tin đăng kết quả."
         elif logs_dir.exists() and (flash_log.exists() or codex_log.exists() or evidence_count > 0):
             status, stage = "running", "agent"
-            last_action, last_detail = "running", f"Đang kiểm chứng ({evidence_count} ảnh evidence)"
+            last_action, last_detail = "running", f"Đang kiểm chứng ({evidence_count} ảnh minh chứng)"
         else:
-            status, stage = "queued", "queued"
-            last_action, last_detail = "queued", "Đang chờ worker GĐ2 tiếp nhận"
+            status, stage = "unknown", "unknown"
+            last_action, last_detail = "unknown", "Chưa xác minh"
         turns = 0
         provider = None
         model = None
-        fallback_usage = {"model_calls": 0, "tokens_in": 0, "cache_hit_tokens": 0, "tokens_out": 0, "reasoning_tokens": 0}
+        fallback_usage = {}
         if flash_log.exists():
             try:
                 ft = flash_log.read_text(encoding="utf-8", errors="replace")
@@ -806,77 +850,93 @@ def _gd2_ticket_progress(ticket_dir, key, done_map, failed_map):
             "error": fail_info.get("lastError") if isinstance(fail_info, dict) else None,
         }
     else:
-        record = dict(record)
-        record["evidence_count"] = max(int(record.get("evidence_count") or 0), evidence_count)
-
-    _, label, url = pricing_catalog.normalize_ticket_ref(record.get("ticket_ref") or "")
-    record["ticket_label"] = label or (f"#{record['issue_number']}" if record.get("issue_number") else key)
-    record["ticket_url"] = url
-    usage = record.get("usage") if isinstance(record.get("usage"), dict) else {}
-    record["cost_estimate"] = pricing_catalog.estimate_cost(
-        record.get("provider"),
-        record.get("model"),
-        usage.get("tokens_in") or 0,
-        usage.get("tokens_out") or 0,
-        cache_hit=usage.get("cache_hit_tokens") or 0,
-        reasoning_tokens=usage.get("reasoning_tokens") or 0,
-        ts=record.get("updated_at") or record.get("started_at"),
-    )
-    return record
+        record["evidence_count"] = max(_count(record.get("evidence_count")), evidence_count)
+    return _gd2_enrich_record(record, key)
 
 
 def _gd2_enrich_record(record, key=""):
-    record = dict(record)
-    _, label, url = pricing_catalog.normalize_ticket_ref(record.get("ticket_ref") or "")
-    issue_num = record.get("issue_number")
-    if issue_num is None and label and label.startswith("#") and label[1:].isdigit():
-        issue_num = int(label[1:])
-        record["issue_number"] = issue_num
-    record["ticket_label"] = label or (f"#{issue_num}" if issue_num else key)
-    record["ticket_url"] = record.get("ticket_url") or url
-    usage = record.get("usage") if isinstance(record.get("usage"), dict) else {}
-    record["cost_estimate"] = pricing_catalog.estimate_cost(
-        record.get("provider"),
-        record.get("model"),
-        usage.get("tokens_in") or 0,
-        usage.get("tokens_out") or 0,
-        cache_hit=usage.get("cache_hit_tokens") or 0,
-        reasoning_tokens=usage.get("reasoning_tokens") or 0,
-        ts=record.get("updated_at") or record.get("started_at"),
-    )
-    return record
+    """Old files can contain private job fields. Return only the same bounded data as a live session."""
+    record = dict(record, **{key: int(record[key]) for key in ("started_at", "updated_at", "finished_at")
+                             if type(record.get(key)) is float and math.isfinite(record[key])})
+    view = _progress_fields(record)
+    ref = _bounded(record.get("ticket_ref"), 300)
+    canonical, label, url = pricing_catalog.normalize_ticket_ref(ref)
+    if not url:
+        canonical, _, url = pricing_catalog.normalize_ticket_ref(_bounded(record.get("ticket_url"), 300))
+    number = _count(record.get("issue_number"))
+    if not number and label and re.fullmatch(r"#[1-9][0-9]{0,9}", label):
+        number = int(label[1:])
+    if url and not url.endswith(f"/{number}"):
+        url = None
+    view.update(issue_number=number or None, ticket_label=f"#{number}" if number else "", ticket_url=url,
+                ticket_ref=canonical if url else f"#{number}" if number else "", revision=_count(record.get("revision")))
+    trace = record.get("trace_steps")
+    recent = record.get("recent_steps")
+    view["trace_steps"] = [_progress_step(s) for s in trace[-150:] if isinstance(s, dict)] if isinstance(trace, list) else []
+    view["recent_steps"] = [dict(ts=_count(s.get("ts")), turn=_count(s.get("turn")), action=_bounded(s.get("action"), 100),
+                                 detail=_bounded(s.get("detail"), 200))
+                            for s in recent[-25:] if isinstance(s, dict)] if isinstance(recent, list) else []
+    publish = record.get("publish")
+    view["publish"] = None
+    if isinstance(publish, dict) and (publish.get("skipped") is True or publish.get("published") is True
+                                      or _count(publish.get("commentId")) or view["status"] == "published"):
+        view["publish"] = dict(skipped=publish.get("skipped") is True,
+                               **{k: _count(publish[k]) for k in ("commentId", "uploadedImages") if k in publish})
+    usage = record.get("usage")
+    view["usage"] = {k: _count(usage[k]) for k in (*_TOKENS, "model_calls")
+                     if isinstance(usage, dict) and type(usage.get(k)) is int and usage[k] >= 0}
+    view["cost_estimate"] = _progress_cost(view)
+    return view
 
 
 def _agent_progress_index(source):
     """What GĐ2 did, by ticket number. The numbers mean nothing outside the repository of the source."""
     if source.project is None:
-        return _gd2_progress_index()[0]
+        return _gd2_progress_index(usage_path=GD2_USAGE_PATH, source=source)[0]
     if source.agents is None:
         return {}
-    return _gd2_progress_index(None, None, source.agents / "progress" / "gd2", source.agents / "gd2-usage.jsonl")[0]
+    return _gd2_progress_index(None, None, source.agents / "progress" / "gd2",
+                               source.agents / "gd2-usage.jsonl", source=source)[0]
 
 
 def _gd2_progress_index(root=GD2_TICKETS_ROOT, state_path=GD2_STATE_PATH, progress_dir=GD2_PROGRESS_DIR,
-                        usage_path=GD2_USAGE_PATH):
+                        usage_path=GD2_USAGE_PATH, *, source=MAIN, missing=None):
     by_issue = {}
     items = []
+
+    def remember(record):
+        number = record.get("issue_number")
+        if _project_ticket(source, record.get("ticket_ref"), record.get("ticket_url")) == _UNRESOLVED:
+            return
+        if number is None:
+            items.append(record)
+        elif type(number) is int and number > 0:
+            previous = by_issue.get(number)
+            if previous is None or (record.get("updated_at") or 0) > (previous.get("updated_at") or 0):
+                by_issue[number] = record
+
     # 1. Primary source: /var/lib/tg-gd2/progress/*.json (accessible inside Admin's systemd sandbox)
-    if progress_dir and progress_dir.exists():
+    if progress_dir:
         try:
-            files = sorted(progress_dir.glob("*.json"))
+            files = sorted(path for path in progress_dir.iterdir() if path.suffix == ".json")
+        except FileNotFoundError:
+            files = []  # No sessions yet.
         except OSError:
             files = []
+            if missing is not None:
+                missing.append(dict(source.identity(), stage="gd2"))
         for pfile in files:
             try:
                 loaded = json.loads(pfile.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                continue
-            if not isinstance(loaded, dict):
-                continue
-            rec = _gd2_enrich_record(loaded, pfile.stem)
-            if rec.get("issue_number") is not None:
-                by_issue[int(rec["issue_number"])] = rec
-            items.append(rec)
+                if not isinstance(loaded, dict):
+                    raise ValueError()
+                record = _gd2_enrich_record(loaded, pfile.stem)
+                if missing is not None and (not record["issue_number"] or not record["status"]):
+                    raise ValueError()
+                remember(record)
+            except (OSError, ValueError, RecursionError):
+                if missing is not None:
+                    missing.append(dict(source.identity(), stage="gd2"))
 
     # 2. Secondary fallback: scan GD2_TICKETS_ROOT when accessible (non-sandboxed or dev environments)
     if root and root.exists():
@@ -892,37 +952,42 @@ def _gd2_progress_index(root=GD2_TICKETS_ROOT, state_path=GD2_STATE_PATH, progre
             for tdir in entries:
                 if not tdir.is_dir() or not (tdir / "TASK.md").exists():
                     continue
-                rec = _gd2_ticket_progress(tdir, f"{kind}/{tdir.name}", done_map, failed_map)
-                issue_num = rec.get("issue_number")
-                if issue_num is not None and int(issue_num) in by_issue:
-                    continue
-                items.append(rec)
-                if issue_num is not None:
-                    by_issue[int(issue_num)] = rec
+                remember(_gd2_ticket_progress(tdir, f"{kind}/{tdir.name}", done_map, failed_map))
 
-    # 3. Tertiary fallback: usage.jsonl entries not already represented
-    for rec in _load_usage(usage_path, None):
-        _, label, url = pricing_catalog.normalize_ticket_ref(rec.get("ticket_ref") or "")
+    # A retry supersedes the previous attempt. On equal timestamps the last line wins.
+    usage_rows = _load_usage(usage_path, None, project=source, missing=missing, optional=True)
+    for rec in reversed(usage_rows):
+        _, label, _ = _project_ticket(source, rec.get("ticket_ref"))
         if not label or not label.startswith("#") or not label[1:].isdigit():
             continue
         issue_num = int(label[1:])
-        if issue_num in by_issue:
+        known = by_issue.get(issue_num)
+        if known and not known.get("updated_at"):
+            known["updated_at"] = rec["ts"]  # an old file without a time still holds the steps of the session
+        if known and known["updated_at"] >= rec["ts"]:
             continue
+        state = rec["final_state"].lower()
+        detail = {
+            "published": "Đã đăng kết quả lên GitHub", "done": "Đã hoàn tất",
+            "failed": "Thất bại", "queued": "Trong hàng đợi", "running": "Đang chạy",
+        }
+        if state not in detail:
+            state = "unknown"
         synth = _gd2_enrich_record({
             "ticket_key": rec.get("ticket_ref") or label,
             "ticket_ref": rec.get("ticket_ref"),
             "issue_number": issue_num,
             "intent": rec.get("decision_rule"),
-            "status": "published" if rec.get("final_state") == "PUBLISHED" else "done",
-            "stage": "done",
+            "status": state,
+            "stage": "done" if state == "published" else state,
             "provider": rec.get("provider"),
             "model": rec.get("model"),
             "started_at": int(rec["ts"] - (rec.get("latency_ms") or 0) / 1000.0) if rec.get("ts") else None,
-            "updated_at": int(rec["ts"]) if rec.get("ts") else None,
-            "finished_at": int(rec["ts"]) if rec.get("ts") else None,
+            "updated_at": int(rec["ts"]),
+            "finished_at": int(rec["ts"]) if state in ("published", "done", "failed") else None,
             "turn": rec.get("model_calls") or 0,
-            "last_action": "done",
-            "last_detail": "Đã hoàn tất & đăng kết quả lên GitHub",
+            "last_action": state,
+            "last_detail": detail.get(state, "Chưa xác minh"),
             "evidence_count": 0,
             "recent_steps": [],
             "usage": {
@@ -937,43 +1002,70 @@ def _gd2_progress_index(root=GD2_TICKETS_ROOT, state_path=GD2_STATE_PATH, progre
             "result_summary": None,
             "error": None,
         }, label)
-        by_issue[issue_num] = synth
-        items.append(synth)
+        synth["updated_at"] = rec["ts"]  # the exact time decides between two sessions of one second
+        remember(synth)
 
+    for record in by_issue.values():
+        if isinstance(record.get("updated_at"), float):
+            record["updated_at"] = int(record["updated_at"])
+    items.extend(by_issue.values())
     items.sort(key=lambda r: (r.get("status") not in ("running", "publishing", "queued"), -(r.get("updated_at") or 0)))
     return by_issue, items
 
 
+def _ticket_project(source):
+    return source.identity() if source.project is None else dict(source.identity(), project=source.project)
+
+
+def _ticket_titles(source, numbers):
+    """A group may have changed hands. Only the GitHub issue in this repository proves the title."""
+    titles = {}
+    if numbers and source.db_path and source.repo:
+        with suppress(sqlite3.Error, OSError), _read_database(source.db_path) as db:
+            slots = ",".join("?" for _ in numbers)
+            for row in db.execute(f"SELECT issue_number, issue_url, title FROM messages WHERE issue_number IN ({slots}) "
+                                  "AND title IS NOT NULL ORDER BY processed_at DESC", numbers):
+                number = row["issue_number"]
+                url = f"https://github.com/{source.repo}/issues/{number}"
+                if (row["issue_url"] or "").casefold() == url.casefold() and row["title"]:
+                    titles.setdefault(number, _bounded(row["title"], 180))
+    return titles
+
+
 def _board_progress(sources, items):
-    """The main Listener has GĐ2 only. Never match these issue numbers to Microbig decisions."""
-    name = sources[0].repo.rsplit("/", 1)[-1] or sources[0].name
-    projects = [dict(project=s.project, project_name=s.name) for s in sources if s.project is not None]
-    rows = []
-    seen = set()
+    """Read-only ticket summaries. Count distinct tickets before limiting the visible rows."""
+    main = _ticket_project(sources[0])
+    projects = [_ticket_project(s) for s in sources if s.project is not None]
+    unique = {}
     for item in items:
         number = item.get("issue_number")
-        if type(number) is not int or number <= 0 or number in seen:
-            continue
-        seen.add(number)
-        title = item.get("verdict") or item.get("result_summary") or item.get("last_detail")
-        rows.append(dict(number=number, status=item.get("status"), title=_bounded(title, 180),
-                         updated_at=_count(item.get("updated_at"))))
-        if len(rows) == 50:
-            break
-    return dict(projects=projects, main=name, report_project=_REPORT_REPO_ID, items=rows)
+        if type(number) is int and 0 < number <= 9999999999:
+            unique.setdefault(number, item)
+    numbers = list(unique)[:50]
+    titles = _ticket_titles(sources[0], numbers)
+    rows = []
+    for number in numbers:
+        item = unique[number]
+        rows.append(dict(main, number=number, status=item.get("status"), title=titles.get(number, f"Ticket #{number}"),
+                         last_action=_bounded(item.get("last_action"), 100), last_detail=_bounded(item.get("last_detail"), 180),
+                         stage=_bounded(item.get("stage"), 24), updated_at=_count(item.get("updated_at"))))
+    return dict(projects=projects, main=main["project_name"], report_project=_REPORT_REPO_ID, items=rows, total=len(unique))
 
 
-def _gd2_progress_for_ref(ref, source=MAIN):
+def _gd2_progress_for_ref(ref, source, progress):
     if not ref:
         return None
     _, label, _ = pricing_catalog.normalize_ticket_ref(ref)
     if not label or not label.startswith("#") or not label[1:].isdigit():
         return None
     issue_num = int(label[1:])
-    return _agent_progress_index(source).get(issue_num)
+    if source not in progress:
+        progress[source] = _agent_progress_index(source)
+    item = progress[source].get(issue_num)
+    return dict(item, **source.identity()) if item else None
 
 
-def _round_detail(db, row, now, *, messages=None, source=MAIN):
+def _round_detail(db, row, now, *, messages=None):
     ids = _list_json(row["message_ids"])
     if messages is None:
         messages = _messages(db, row, ids, include_text=True)
@@ -988,13 +1080,10 @@ def _round_detail(db, row, now, *, messages=None, source=MAIN):
     if _columns(db, "classification_run_sources"):
         from .admin_journey import journey
         run["journey"] = journey(db, row)
-    gd2_ref = run.get("ticket_ref") or run.get("ticket_url")
-    if gd2_ref:
-        run["gd2_progress"] = _gd2_progress_for_ref(gd2_ref, source)
     return run, messages, row["proposal_json"], row["outcomes_json"], _step_rows(db, row["run_id"])
 
 
-def _detail(db, run_id, now, source=MAIN):
+def _detail(db, run_id, now):
     key = _thread_key(_columns(db, "classification_runs"))
     rows = db.execute(
         f"SELECT *, COUNT(*) OVER() AS total_rounds FROM classification_runs "
@@ -1002,7 +1091,7 @@ def _detail(db, run_id, now, source=MAIN):
         (_thread_root(db, run_id, key), THREAD_ROUND_LIMIT),
     ).fetchall()
     if rows:
-        return ([_round_detail(db, row, now, source=source) for row in reversed(rows)],
+        return ([_round_detail(db, row, now) for row in reversed(rows)],
                 rows[0]["total_rounds"] - len(rows))
     return None
 
@@ -1012,7 +1101,7 @@ _BATCH_SUMMARY = """SELECT b.batch_id,b.chat_id,b.chat_label,b.started_at,b.stat
     FROM collection_batches b"""
 
 
-def _batches(db):
+def _batches(db, source=MAIN, projects=()):
     if not _columns(db, "collection_batches"):
         return {"batches": []}
     by_activity = _BATCH_SUMMARY + """
@@ -1020,19 +1109,20 @@ def _batches(db):
         ORDER BY b.started_at DESC,b.batch_id DESC"""
     batches = [dict(row) for row in db.execute(by_activity, (1,))]
     batches.extend(dict(row) for row in db.execute(by_activity + " LIMIT ?", (0, PAGE_SIZE)))
-    _batch_results(db, batches)
+    _batch_results(db, batches, source, projects)
     return {"batches": batches}
 
 
 def _all_batches(found, databases):
     """The batches of every project: the open ones first, then the newest."""
-    batches = [_in_project(batch, source, found) for source, db in databases for batch in _batches(db)["batches"]]
+    batches = [_in_project(batch, source, found) for source, db in databases
+               for batch in _batches(db, source, found)["batches"]]
     batches.sort(key=lambda batch: (batch["status"] in ("collecting", "queued", "processing"), batch["started_at"]),
                  reverse=True)
     return {"batches": batches}
 
 
-def _batch_results(db, batches):
+def _batch_results(db, batches, source, projects):
     """What the list says about each batch: its first text, and what became of its messages."""
     found = {}
     for batch in batches:
@@ -1051,18 +1141,21 @@ def _batch_results(db, batches):
             batch.update(sender=row["sender_name"], preview=text)
         if row["decision"]:
             batch["results"][row["decision"]] = batch["results"].get(row["decision"], 0) + 1
-        ticket = re.search(r"/issues/([1-9][0-9]{0,9})$", row["issue_url"] or "")
+        project = admin_sources.owner(projects, source, batch["chat_id"])
+        _, _, link = _project_ticket(project, row["issue_url"], transferred=project is not source)
+        ticket = re.search(r"/issues/([1-9][0-9]{0,9})$", link or "")
         if ticket and int(ticket[1]) not in batch["tickets"]:
             batch["tickets"].append(int(ticket[1]))
 
 
-def _batch_detail(db, batch_id, source=MAIN):
+def _batch_detail(db, batch_id, source=MAIN, found=()):
     if not batch_id or len(batch_id) > 128 or not _columns(db, "collection_batches"):
         return None
     batch = db.execute(_BATCH_SUMMARY + " WHERE b.batch_id=?", (batch_id,)).fetchone()
     if batch is None:
         return None
     chat_id = batch["chat_id"]
+    project = admin_sources.owner(found, source, chat_id)
     rows = db.execute("""SELECT bm.message_id,m.received_at,m.sender_name,m.text,m.decision,m.issue_url
         FROM collection_batch_messages bm
         LEFT JOIN messages m ON m.chat_id=? AND m.message_id=bm.message_id
@@ -1071,9 +1164,10 @@ def _batch_detail(db, batch_id, source=MAIN):
     batch_ticket_refs = []
     for row in rows:
         message = dict(row, run_ids=[])
-        issue_url = message.pop("issue_url", None)
-        if issue_url:
-            batch_ticket_refs.append(issue_url)
+        ticket = _project_ticket(project, message.pop("issue_url"), transferred=project is not source)
+        if ticket[2]:
+            message["issue_url"] = ticket[2]
+            batch_ticket_refs.append(ticket[2])
         message["received_at"] = _timestamp(message["received_at"])
         messages[row["message_id"]] = message
     batch_run_ids = set()
@@ -1087,121 +1181,95 @@ def _batch_detail(db, batch_id, source=MAIN):
         for row in links:
             messages[row["message_id"]]["run_ids"].append(row["run_id"])
             batch_run_ids.add(row["run_id"])
-    cost_summary = {
-        "cost_usd": 0.0, "tokens_in": 0, "tokens_out": 0, "cache_hit_tokens": 0,
-        "runs_count": len(batch_run_ids), "billing_mode": "zero",
-        "billing_label": pricing_catalog.BILLING_LABELS["zero"],
-        "gd1_cost_usd": 0.0, "gd1_runs": 0, "gd1_tokens_in": 0, "gd1_cache_hit_tokens": 0, "gd1_tokens_out": 0,
-        "gd2_cost_usd": 0.0, "gd2_tickets": [], "gd2_tokens_in": 0, "gd2_cache_hit_tokens": 0, "gd2_tokens_out": 0,
-        "gd3_cost_usd": 0.0, "gd3_tickets": [], "gd3_tokens_in": 0, "gd3_cache_hit_tokens": 0, "gd3_tokens_out": 0,
-        "total_cost_usd": 0.0, "total_tokens_in": 0, "total_cache_hit_tokens": 0, "total_tokens_out": 0,
-        "cache_hit_rate": 0.0,
-    }
+    # The batch owns its GĐ1 runs. Agent retries belong to their tickets, often shared by several batches.
+    batch_cost = _tally()
     modes = set()
     if batch_run_ids:
         placeholders = ",".join("?" for _ in batch_run_ids)
-        run_rows = db.execute(
+        for row in db.execute(
             f"SELECT provider, model, tokens_in, tokens_out, cache_hit_tokens, reasoning_tokens, created_at, ticket_ref "
-            f"FROM classification_runs WHERE run_id IN ({placeholders})",
-            tuple(batch_run_ids),
-        ).fetchall()
-        gd1_cost = 0.0
-        for r in run_rows:
-            if r["ticket_ref"]:
-                batch_ticket_refs.append(r["ticket_ref"])
-            est = _run_cost(r)
-            if est["cost_usd"] is not None:
-                gd1_cost += est["cost_usd"]
+            f"FROM classification_runs WHERE run_id IN ({placeholders})", tuple(batch_run_ids),
+        ):
+            ticket = _project_ticket(project, row["ticket_ref"], transferred=project is not source)
+            if ticket[0]:
+                batch_ticket_refs.append(ticket[0])
+            est = _run_cost(row)
+            _count_turn(batch_cost, {name: int(row[name] or 0) for name in _TOKENS}, est)
             if est["billing_mode"] != "zero":
                 modes.add(est["billing_mode"])
-                cost_summary["gd1_runs"] += 1
-            cost_summary["gd1_tokens_in"] += int(r["tokens_in"] or 0)
-            cost_summary["gd1_tokens_out"] += int(r["tokens_out"] or 0)
-            cost_summary["gd1_cache_hit_tokens"] += int(r["cache_hit_tokens"] or 0)
-        cost_summary["gd1_cost_usd"] = round(gd1_cost, 8)
+    _close_tally(batch_cost)
+    mode = next(iter(modes)) if len(modes) == 1 else ("mixed" if modes else "zero")
+    cost_summary = dict(batch_cost, runs_count=batch_cost["turns"], gd1_runs=batch_cost["model_turns"],
+                        billing_mode=mode, billing_label=pricing_catalog.BILLING_LABELS.get(mode, "Nhiều nền tảng"))
+    for name in ("cost_usd", "unknown_model_turns", *_TOKENS):
+        cost_summary["gd1_" + name] = cost_summary["total_" + name] = batch_cost[name]
 
-    gd2_issues = []
-    seen_issues = set()
-    for ref in batch_ticket_refs:
-        _, label, _ = pricing_catalog.normalize_ticket_ref(ref)
-        if label and label.startswith("#") and label[1:].isdigit():
-            num = int(label[1:])
-            if num not in seen_issues:
-                seen_issues.add(num)
-                gd2_issues.append(num)
-    if gd2_issues:
-        by_issue = _agent_progress_index(source)
-        gd2_cost = 0.0
-        for num in gd2_issues:
-            prog = by_issue.get(num)
-            if not prog:
-                continue
-            cost_summary["gd2_tickets"].append(f"#{num}")
-            usage = prog.get("usage") if isinstance(prog.get("usage"), dict) else {}
-            cost_summary["gd2_tokens_in"] += int(usage.get("tokens_in") or 0)
-            cost_summary["gd2_cache_hit_tokens"] += int(usage.get("cache_hit_tokens") or 0)
-            cost_summary["gd2_tokens_out"] += int(usage.get("tokens_out") or 0)
-            est = prog.get("cost_estimate") if isinstance(prog.get("cost_estimate"), dict) else {}
-            if est.get("cost_usd") is not None:
-                gd2_cost += float(est["cost_usd"])
-            if est.get("billing_mode") and est["billing_mode"] != "zero":
-                modes.add(est["billing_mode"])
-        cost_summary["gd2_cost_usd"] = round(gd2_cost, 8)
-        for turn in _load_usage(source.agents / "gd3-usage.jsonl", None, "gd3") if source.agents else ():
-            label = pricing_catalog.normalize_ticket_ref(turn["ticket_ref"])[1]
-            if label not in {f"#{num}" for num in gd2_issues}:
-                continue
-            if label not in cost_summary["gd3_tickets"]:
-                cost_summary["gd3_tickets"].append(label)
-            for name in ("tokens_in", "cache_hit_tokens", "tokens_out"):
-                cost_summary["gd3_" + name] += turn[name]
-            est = _turn_cost(turn)
-            cost_summary["gd3_cost_usd"] = round(cost_summary["gd3_cost_usd"] + (est["cost_usd"] or 0), 8)
-            if est["billing_mode"] != "zero":
-                modes.add(est["billing_mode"])
-
-    cost_summary["total_cost_usd"] = round(sum(cost_summary[f"gd{n}_cost_usd"] for n in (1, 2, 3)), 8)
-    for name in ("tokens_in", "cache_hit_tokens", "tokens_out"):
-        cost_summary["total_" + name] = sum(cost_summary[f"gd{n}_{name}"] for n in (1, 2, 3))
-    cost_summary["cache_hit_rate"] = round(
-        (cost_summary["total_cache_hit_tokens"] / cost_summary["total_tokens_in"]) * 100.0, 1
-    ) if cost_summary["total_tokens_in"] > 0 else 0.0
-    cost_summary["cost_usd"] = cost_summary["total_cost_usd"]
-    cost_summary["tokens_in"] = cost_summary["total_tokens_in"]
-    cost_summary["cache_hit_tokens"] = cost_summary["total_cache_hit_tokens"]
-    cost_summary["tokens_out"] = cost_summary["total_tokens_out"]
-    if len(modes) == 1:
-        mode = next(iter(modes))
-        cost_summary["billing_mode"] = mode
-        cost_summary["billing_label"] = pricing_catalog.BILLING_LABELS.get(mode, mode)
-    elif modes:
-        cost_summary["billing_mode"] = "mixed"
-        cost_summary["billing_label"] = "Nhiều nền tảng"
+    keys = {_project_ticket(project, ref)[0] for ref in batch_ticket_refs}
+    keys.discard(None)
+    logs = dict(_agent_logs(project))
+    cost_summary["missing_sources"] = []
+    for stage in ("gd2", "gd3"):
+        agent_cost = _tally()
+        labels = []
+        if keys and stage in logs:
+            for turn in _load_usage(logs[stage], None, stage, project, cost_summary["missing_sources"]):
+                key, label, _ = _project_ticket(project, turn["ticket_ref"])
+                if key not in keys:
+                    continue
+                if label not in labels:
+                    labels.append(label)
+                _count_turn(agent_cost, turn, _turn_cost(turn))
+        agent_cost["partial"] = stage not in logs or any(item["stage"] == stage for item in cost_summary["missing_sources"])
+        _close_tally(agent_cost)
+        cost_summary[stage + "_tickets"] = labels
+        for name in ("cost_usd", "turns", "unknown_model_turns", *_TOKENS):
+            cost_summary[f"{stage}_{name}"] = agent_cost[name]
     return {"batch": dict(batch), "messages": list(messages.values()), "cost_summary": cost_summary}
 
 
-def _load_usage(path, cutoff, stage="gd2"):
-    """The sessions an Agent loop wrote down, one JSON line each."""
+def _agent_logs(source):
+    if source.project is None:
+        yield "gd2", GD2_USAGE_PATH
+    elif source.agents:
+        for stage in ("gd2", "gd3"):
+            yield stage, source.agents / f"{stage}-usage.jsonl"
+
+
+def _load_usage(path, cutoff, stage="gd2", project=None, missing=None, *, optional=False):
+    """Keep readable sessions, signalling an incomplete log once per project and stage."""
     records = []
-    if not path or not path.exists():
+    incomplete = False
+    if not path:
         return records
     try:
-        with path.open("r", encoding="utf-8", errors="replace") as stream:
+        with path.open("rb") as stream:
             for line in stream:
-                line = line.strip()
-                if not line:
+                if not line.strip():
                     continue
                 try:
                     entry = json.loads(line)
-                except ValueError:
+                    if not isinstance(entry, dict):
+                        raise ValueError()
+                    ts = _timestamp(entry.get("ts"))
+                    if ts is None or not math.isfinite(ts):
+                        raise ValueError()
+                    if cutoff is not None and ts < cutoff:
+                        continue
+                    if any(entry.get(key) is not None and not isinstance(entry[key], str)
+                           for key in ("provider", "model", "ticket_ref", "ticket_key", "phase")):
+                        raise ValueError()
+                    counts = {key: int(entry.get(key) or 0) for key in ("model_calls", *_TOKENS)}
+                    latency = entry.get("latency_ms")
+                    if latency is not None:
+                        latency = int(latency)
+                except (ValueError, TypeError, OverflowError, RecursionError):
+                    incomplete = True
                     continue
-                if not isinstance(entry, dict):
-                    continue
-                ts = _timestamp(entry.get("ts"))
-                if ts is None:
-                    continue
-                if cutoff is not None and ts < cutoff:
-                    continue
+                state = str(entry.get("state") or "").upper()
+                if state != "FAILED" and entry.get("published") is True:
+                    state = "PUBLISHED"
+                elif not state and entry.get("published") is False:
+                    state = "DONE"  # The GĐ2 runner writes this after completing without publishing.
                 records.append({
                     "id": f"{stage}:{entry.get('ticket_key') or entry.get('ticket_ref') or int(ts)}:{int(ts)}",
                     "run_id": None,
@@ -1210,18 +1278,16 @@ def _load_usage(path, cutoff, stage="gd2"):
                     "phase": entry.get("phase") or ("gd2_qa" if stage == "gd2" else "gd3_fix"),
                     "provider": entry.get("provider"),
                     "model": entry.get("model"),
-                    "model_calls": int(entry.get("model_calls") or 0),
-                    "latency_ms": entry.get("latency_ms"),
-                    "final_state": "PUBLISHED" if entry.get("published") else str(entry.get("state") or "done").upper(),
+                    **counts,
+                    "latency_ms": latency,
+                    "final_state": state or "UNKNOWN",
                     "decision_rule": entry.get("intent"),
                     "ticket_ref": entry.get("ticket_ref") or entry.get("ticket_key"),
-                    "tokens_in": int(entry.get("tokens_in") or 0),
-                    "cache_hit_tokens": int(entry.get("cache_hit_tokens") or 0),
-                    "tokens_out": int(entry.get("tokens_out") or 0),
-                    "reasoning_tokens": int(entry.get("reasoning_tokens") or 0),
                 })
-    except OSError:
-        return []
+    except OSError as error:
+        incomplete = not (optional and isinstance(error, FileNotFoundError))
+    if incomplete and missing is not None:
+        missing.append(dict(project.identity(), stage=stage))
     return records
 
 
@@ -1236,7 +1302,7 @@ _TOKENS = ("tokens_in", "cache_hit_tokens", "tokens_out", "reasoning_tokens")
 
 
 def _tally(**names):
-    return dict(names, turns=0, model_turns=0, zero_token_turns=0, **dict.fromkeys(_TOKENS, 0),
+    return dict(names, turns=0, model_turns=0, unknown_model_turns=0, zero_token_turns=0, **dict.fromkeys(_TOKENS, 0),
                 **dict.fromkeys(_COSTS, 0.0))
 
 
@@ -1245,7 +1311,9 @@ def _count_turn(row, turn, est):
     row["zero_token_turns" if est["billing_mode"] == "zero" else "model_turns"] += 1
     for name in _TOKENS:
         row[name] += turn[name]
-    if est["cost_usd"] is not None:
+    if est["cost_usd"] is None:
+        row["unknown_model_turns"] += 1
+    else:
         row["cost_usd"] += est["cost_usd"]
         kind = {"api": "api_cost_usd", "oauth_equivalent": "oauth_equivalent_usd"}.get(est["billing_mode"])
         if kind:
@@ -1256,20 +1324,54 @@ def _close_tally(row):
     for name in _COSTS:
         row[name] = round(row[name], 6)
     row["cache_hit_rate"] = round(row["cache_hit_tokens"] / row["tokens_in"] * 100.0, 1) if row["tokens_in"] else 0.0
-    row["avg_cost_usd"] = round(row["cost_usd"] / row["model_turns"], 6) if row["model_turns"] else 0.0
+    priced = row["model_turns"] - row["unknown_model_turns"]
+    row["avg_cost_usd"] = round(row["cost_usd"] / priced, 6) if priced else None
+    if (row["unknown_model_turns"] and not priced) or (row.get("partial") and not row["turns"]):
+        row.update(dict.fromkeys(_COSTS))
     return row
 
 
+def _count_stage(row, stage, est):
+    for field, delta in (("cost_usd", est["cost_usd"] or 0),
+                         ("unknown_model_turns", est["cost_usd"] is None),
+                         ("model_turns", est["billing_mode"] != "zero")):
+        name = f"{stage}_{field}"
+        row[name] = row.get(name, 0) + delta
+
+
+def _close_stages(row, stages, supported):
+    for stage in stages:
+        unknown = row.setdefault(stage + "_unknown_model_turns", 0)
+        priced = row.setdefault(stage + "_model_turns", 0) - unknown
+        name = stage + "_cost_usd"
+        if ((stage != "total" and stage not in supported) or (unknown and not priced)
+                or (stage in row.get("missing_stages", ()) and name not in row)):
+            row[name] = None
+        else:
+            row[name] = round(row.get(name, 0.0), 6)
+
+
+def _known_sum(rows, field):
+    known = [row[field] for row in rows if row[field] is not None]
+    return round(sum(known), 6) if known or not rows else None
+
+
 def _source_turns(source, db, found, cutoff, stages):
-    """Every session of one database, and of the Agents of its project, that used or could have used a model."""
+    """The GĐ1 sessions in this database, including those of a transferred group."""
     turns = []
     if "gd1" in stages and _columns(db, "classification_runs"):
         where = " WHERE created_at >= ?" if cutoff is not None else ""
         for row in db.execute(
             "SELECT run_id, created_at, phase, mode, provider, model, model_calls, latency_ms, chat_id, "
+            "id_space, message_ids, "
             "final_state, decision_rule, ticket_ref, tokens_in, cache_hit_tokens, tokens_out, reasoning_tokens "
             f"FROM classification_runs{where}", (cutoff,) if cutoff is not None else ()):
             run_id = source.public(row["run_id"])
+            project = admin_sources.owner(found, source, row["chat_id"])
+            url = None
+            if project is not source and not pricing_catalog.normalize_ticket_ref(row["ticket_ref"])[2]:
+                messages = _messages(db, row, _list_json(row["message_ids"]))
+                url = next((m["issue_url"] for m in messages if _https_url(m["issue_url"])), None)
             turns.append({
                 "id": f"gd1:{run_id}",
                 "run_id": run_id,
@@ -1278,29 +1380,17 @@ def _source_turns(source, db, found, cutoff, stages):
                 **{name: row[name] for name in ("phase", "provider", "model", "latency_ms", "final_state",
                                                 "decision_rule", "ticket_ref")},
                 **{name: int(row[name] or 0) for name in ("model_calls", *_TOKENS)},
-                "project": admin_sources.owner(found, source, row["chat_id"]).project,
-                "repo": source.repo,
+                "project": project.project,
+                "ticket": _project_ticket(project, row["ticket_ref"], url, transferred=project is not source),
             })
-    if source.project is None:
-        logs = (("gd2", GD2_USAGE_PATH),)
-    else:
-        logs = tuple((stage, source.agents / f"{stage}-usage.jsonl") for stage in ("gd2", "gd3") if source.agents)
-    for stage, path in logs:
-        if stage in stages:
-            turns += [dict(turn, project=source.project, repo=source.repo) for turn in _load_usage(path, cutoff, stage)]
     return turns
 
 
-def _ticket_of(turn):
-    """A bare "#12" means another ticket in every project."""
-    key, label, url = pricing_catalog.normalize_ticket_ref(turn["ticket_ref"])
-    repo = turn["repo"]
-    if key is not None and re.fullmatch(r"#\d+", key) and repo:
-        return repo.lower() + key, label, f"https://github.com/{repo}/issues/{key[1:]}"
-    return key, label, url
+def _missing_data(sources):
+    return {"missing": list(dict.fromkeys(item["project_name"] for item in sources)), "missing_sources": sources}
 
 
-def _costs(found, databases, query, now):
+def _costs(found, databases, query, now, missing=()):
     params = parse_qs(query, keep_blank_values=True, max_num_fields=16)
     days = _bounded_int(params.get("days", ["7"])[0], minimum=0, maximum=3650)
     stage_filter = params.get("stage", ["all"])[0].strip().lower()
@@ -1311,13 +1401,27 @@ def _costs(found, databases, query, now):
     cutoff = None if days == 0 else now - days * 86400
     project = _project_filter(params, found)
     projects = {source.project: source for source in found}
+    selected = [project] if project else found
+    stages = tuple(stage for stage in stages if any(stage in s.stages for s in selected))
+
+    def affects(item, owner):
+        key = owner.identity()["project_id"]
+        return item.get("project_id") == key or key in item.get("history_for", ())
+
+    unavailable = [item for item in missing if not item.get("stage") or
+                   (item["stage"] in stages and (not project or affects(item, project)))]
 
     turns = [turn for source, db in databases for turn in _source_turns(source, db, found, cutoff, stages)
              if project is None or turn["project"] == project.project]
+    # Agent journals can still be read when the project's GĐ1 database is busy.
+    for source in selected:
+        for stage, path in _agent_logs(source):
+            if stage in stages:
+                turns += [dict(turn, project=source.project, ticket=_project_ticket(source, turn["ticket_ref"]))
+                          for turn in _load_usage(path, cutoff, stage, source, unavailable)]
     turns.sort(key=lambda turn: (turn["ts"], turn["run_id"] or 0), reverse=True)
 
     total = _tally()
-    unknown = 0
     by_stage = {stage: _tally(stage=stage, stage_label=pricing_catalog.STAGE_LABELS[stage]) for stage in stages}
     by_project, by_activity, by_model, by_ticket = {}, {}, {}, {}
     recent_turns = []
@@ -1325,21 +1429,21 @@ def _costs(found, databases, query, now):
         stage, act_key, act_label = pricing_catalog.activity_info(turn["phase"], turn["stage"])
         est = _turn_cost(turn)
         cost, mode = est["cost_usd"], est["billing_mode"]
-        unknown += mode == "unknown"
-        t_key, t_label, t_url = _ticket_of(turn)
-        place = dict(project=turn["project"], project_name=projects[turn["project"]].name)
+        t_key, t_label, t_url = turn["ticket"]
+        place = dict(projects[turn["project"]].identity(), project=turn["project"])
 
         prow = by_project.setdefault(turn["project"], _tally(
-            **place, repo=projects[turn["project"]].repo, **{name + "_cost_usd": 0.0 for name in pricing_catalog.STAGE_LABELS}))
-        prow[stage + "_cost_usd"] += cost or 0
+            **place, repo=projects[turn["project"]].repo))
+        _count_stage(prow, stage, est)
         act = by_activity.setdefault(act_key, _tally(activity_key=act_key, activity_label=act_label, stage=stage))
         for row in (total, by_stage[stage], prow, act):
             _count_turn(row, turn, est)
 
-        if t_key is not None:
-            trow = by_ticket.get(t_key)
+        if t_label:
+            ticket_id = (turn["project"], t_key)
+            trow = by_ticket.get(ticket_id)
             if trow is None:
-                trow = by_ticket[t_key] = {
+                trow = by_ticket[ticket_id] = {
                     "ticket_key": t_key, "ticket_label": t_label, "ticket_url": t_url, **place,
                     "latest_ts": turn["ts"], "latest_run_id": None,
                     **{f"{name}_{field}": 0 for name in pricing_catalog.STAGE_LABELS
@@ -1355,7 +1459,7 @@ def _costs(found, databases, query, now):
                 trow[prefix + "_turns"] += 1
                 trow[prefix + "_tokens_in"] += turn["tokens_in"]
                 trow[prefix + "_tokens_out"] += turn["tokens_out"]
-                trow[prefix + "_cost_usd"] += cost or 0
+                _count_stage(trow, prefix, est)
             trow["total_cache_hit_tokens"] += turn["cache_hit_tokens"]
             if mode in ("api", "oauth_equivalent"):
                 trow["api_cost_usd" if mode == "api" else "oauth_equivalent_usd"] += cost or 0
@@ -1382,6 +1486,7 @@ def _costs(found, databases, query, now):
                                                  "final_state", "decision_rule", "ticket_ref", *_TOKENS)},
                 **place,
                 "stage": stage,
+                "ticket_label": t_label, "ticket_url": t_url,
                 "activity_key": act_key,
                 "activity_label": act_label,
                 "pricing_model": est["pricing_model"],
@@ -1393,19 +1498,33 @@ def _costs(found, databases, query, now):
             })
 
     def by_cost(rows):
-        return sorted(map(_close_tally, rows.values()), key=lambda row: (row["cost_usd"], row["turns"]), reverse=True)
+        return sorted(map(_close_tally, rows.values()), key=lambda row: (row["cost_usd"] or 0, row["turns"]), reverse=True)
 
+    total["partial"] = bool(unavailable)
     _close_tally(total)
+    for row in by_stage.values():
+        row["partial"] = any(item.get("stage") == row["stage"] for item in unavailable)
+    for source in selected:
+        gaps = list(dict.fromkeys(item["stage"] for item in unavailable if affects(item, source)))
+        if gaps:
+            row = by_project.setdefault(source.project, _tally(**source.identity(), project=source.project, repo=source.repo))
+            row.update(missing_stages=gaps, partial=True)
     for row in by_project.values():
-        row.update({name: round(row[name], 6) for name in row if re.fullmatch(r"gd\d_cost_usd", name)})
+        _close_stages(row, pricing_catalog.STAGE_LABELS, projects[row["project"]].stages)
     ticket_rows = sorted(by_ticket.values(), key=lambda row: (row["latest_ts"], row["total_cost_usd"]), reverse=True)
     for row in ticket_rows:
-        row.update({name: round(row[name], 6) for name in row if name.endswith("_usd")})
-    ticket_cost = sum(row["total_cost_usd"] for row in ticket_rows)
+        _close_stages(row, (*pricing_catalog.STAGE_LABELS, "total"), projects[row["project"]].stages)
+        row["unknown_model_turns"] = row["total_unknown_model_turns"]
+        for field in ("api_cost_usd", "oauth_equivalent_usd"):
+            row[field] = round(row[field], 6) if row["total_cost_usd"] is not None else None
+    linked = [row for row in ticket_rows if row["ticket_key"] is not None]
+    ticket_cost = _known_sum(linked, "total_cost_usd")
     return {
+        **_missing_data(unavailable),
         "summary": {
-            "days": days, "stage": stage_filter, "total_cost_usd": total["cost_usd"], "total_turns": total["turns"],
-            "unknown_model_turns": unknown, "avg_cost_per_model_turn": total["avg_cost_usd"],
+            "days": days, "stage": stage_filter, "partial": total["partial"],
+            "total_cost_usd": total["cost_usd"], "total_turns": total["turns"],
+            "unknown_model_turns": total["unknown_model_turns"], "avg_cost_per_model_turn": total["avg_cost_usd"],
             **{name: total[name] for name in ("api_cost_usd", "oauth_equivalent_usd", "model_turns", "zero_token_turns",
                                               "cache_hit_rate", *_TOKENS)},
         },
@@ -1414,11 +1533,12 @@ def _costs(found, databases, query, now):
         "by_activity": by_cost(by_activity),
         "by_ticket": ticket_rows[:100],
         "ticket_totals": {
-            "ticket_count": len(ticket_rows),
-            **{name + "_cost_usd": round(sum(row[name + "_cost_usd"] for row in ticket_rows), 6)
-               for name in pricing_catalog.STAGE_LABELS},
-            "total_cost_usd": round(ticket_cost, 6),
-            "avg_cost_per_ticket": round(ticket_cost / len(ticket_rows), 6) if ticket_rows else 0.0,
+            "ticket_count": len(linked),
+            "unknown_model_turns": sum(row["unknown_model_turns"] for row in linked),
+            **{name + "_cost_usd": _known_sum(linked, name + "_cost_usd") for name in pricing_catalog.STAGE_LABELS},
+            "total_cost_usd": ticket_cost,
+            "avg_cost_per_ticket": round(ticket_cost / len(linked), 6)
+            if linked and not unavailable and not any(row["unknown_model_turns"] for row in linked) else None,
         },
         "by_model": by_cost(by_model),
         "recent_turns": recent_turns,
@@ -1426,7 +1546,7 @@ def _costs(found, databases, query, now):
     }
 
 
-def _exact_round(db, run_id, now, source=MAIN):
+def _exact_round(db, run_id, now):
     columns = _columns(db, "classification_runs")
     if not columns:
         return None
@@ -1440,7 +1560,7 @@ def _exact_round(db, run_id, now, source=MAIN):
         (thread, run_id),
     ).fetchone()[0]
     inputs = _indexed_messages(db, row)
-    return {**_format_round(_round_detail(db, row, now, messages=inputs or None, source=source)), "round_index": round_index}
+    return {**_format_round(_round_detail(db, row, now, messages=inputs or None)), "round_index": round_index}
 
 
 def _format_round(detail):
@@ -1512,9 +1632,10 @@ def _format_detail(detail):
 def _recent_signatures(db, cursor, now):
     key = _thread_key(_columns(db, "classification_runs"))
     return {
-        row["run_id"]: tuple(row[field] for field in (*UPDATE_FIELDS, "thread_id"))
+        row["run_id"]: tuple(row[field] for field in (*UPDATE_FIELDS, "has_error", "thread_id"))
         for row in db.execute(
-            f"SELECT run_id, {', '.join(UPDATE_FIELDS)}, {key} AS thread_id FROM classification_runs "
+            f"SELECT run_id, {', '.join(UPDATE_FIELDS)}, error IS NOT NULL AS has_error, {key} AS thread_id "
+            "FROM classification_runs "
             "WHERE created_at >= ? AND run_id <= ?",
             (now - UPDATE_WINDOW, cursor),
         )
@@ -2059,6 +2180,7 @@ def _report(directory, number, full, enabled=False):
     view = dict(number=number, state=data["state"], title=text(data.get("title"), 240),
                 seen=integer(data.get("seen")), started=integer(data.get("started")),
                 completed=integer(data.get("completed")), gd2_state=text(data.get("gd2_state"), 20))
+    view["updated_at"] = max(view["seen"], view["started"], view["completed"], integer(data.get("updated_at")))
     if data["state"] == "gd2-unclear" and data["plan"].get("idle") is True:
         view["idle"] = True
     folder = directory / "decisions"
@@ -2082,6 +2204,7 @@ def _report(directory, number, full, enabled=False):
             view["state"] = {"approve": "queued", "reject": "rejected", "refresh": "refreshing",
                              "answer": "refreshing"}[decision["action"]]
             view["decided_at"] = integer(decision["at"])
+            view["updated_at"] = max(view["updated_at"], view["decided_at"])
     stages = [stage for stage in ("gd2", "gd3") if (directory / "progress" / stage / f"ticket-{number}.json").is_file()]
     if stages:
         view.update(progress=stages, native=True)
@@ -2153,6 +2276,26 @@ def _progress_step(step):
     return view
 
 
+def _progress_fields(data):
+    view = {key: _bounded(data.get(key), limit) for key, limit in
+            (("status", 16), ("stage", 24), ("intent", 16), ("provider", 24), ("model", 100), ("last_action", 100),
+             ("last_detail", 200), ("verdict", 200), ("result_summary", 2000), ("error", 600))}
+    view.update({key: _count(data.get(key)) for key in
+                 ("started_at", "updated_at", "finished_at", "turn", "tool_calls_count", "thinking_count", "evidence_count")
+                 if data.get(key) is not None})
+    return view
+
+
+def _progress_cost(view):
+    usage = view["usage"]
+    if not all(key in usage for key in ("tokens_in", "tokens_out")):
+        return None
+    return pricing_catalog.estimate_cost(view["provider"], view["model"], usage["tokens_in"], usage["tokens_out"],
+                                         cache_hit=usage.get("cache_hit_tokens", 0),
+                                         reasoning_tokens=usage.get("reasoning_tokens", 0),
+                                         ts=view.get("updated_at") or view.get("started_at"))
+
+
 def _agent_progress(directory, number, stage):
     """What the Agent of one stage is doing, in the shape GĐ2 already writes. None when there is nothing to show."""
     try:
@@ -2160,13 +2303,11 @@ def _agent_progress(directory, number, stage):
         if data["issue_number"] != number or data["status"] not in ("running", "publishing", "published", "done", "failed", "queued"):
             return None
         usage = data["usage"]
-        view = {key: _bounded(data.get(key), limit) for key, limit in
-                (("status", 16), ("stage", 24), ("intent", 16), ("provider", 24), ("model", 100), ("last_action", 100),
-                 ("last_detail", 200), ("verdict", 200), ("result_summary", 2000), ("error", 600))}
-        view.update({key: _count(data.get(key)) for key in
-                     ("started_at", "updated_at", "finished_at", "turn", "tool_calls_count", "thinking_count", "evidence_count")},
-                    usage={key: _count(usage.get(key)) for key in ("tokens_in", "tokens_out")},
+        view = _progress_fields(data)
+        view.update(usage={key: _count(usage.get(key)) for key in _TOKENS if type(usage.get(key)) is int},
                     trace_steps=[_progress_step(step) for step in data["trace_steps"][-150:]])
+        view["cost_estimate"] = _progress_cost(view)
+        view["usage"] = {key: value for key, value in view["usage"].items() if key in ("tokens_in", "tokens_out")}
         job = data["ticket_key"]
         if stage == "gd3" and view["status"] == "running" and _JOB.fullmatch(job):
             # The runner writes its last progress before the answer: "running" next to an answer means it died.
@@ -2232,7 +2373,7 @@ def _agent_reports(directory, path, *, summary=False):
                 items.append(_report(directory, number, False, enabled))
             except (OSError, ValueError, KeyError, TypeError, RecursionError):
                 items.append(dict(number=number, state="invalid", title=""))
-        return {"configured": True, "chat_id": start["group"], "items": items,
+        return {"configured": True, "chat_id": start["group"], "items": items, "total": len(numbers),
                 **({"order": _queue_order(directory)} if enabled else {}),
                 **({"off": off} if enabled and (off := _stages_off(directory)) else {})}
     number = int(match[1])
@@ -2464,6 +2605,11 @@ class _Handler(BaseHTTPRequestHandler):
                     if not _models_enabled(_REPORTS):
                         raise microbig_models.Conflict()
                     microbig_models.change(_REPORTS, args, actor)
+                except microbig_models.CheckCooldown as exc:
+                    self._json(429, {"error": "check_cooldown", "retry_after": exc.retry_after},
+                               retry_after=exc.retry_after)
+                except microbig_models.CheckRunning:
+                    self._json(409, {"error": "check_running"})
                 except microbig_models.Conflict:
                     self._json(409, {"error": "settings_changed"})
                 except ValueError:
@@ -2658,6 +2804,12 @@ class _Handler(BaseHTTPRequestHandler):
         finally:
             self.server.delivery_posts.release()
 
+    def _report_project(self):
+        found, _ = self._sources()
+        source = next((s for s in found if s.project == _REPORT_REPO_ID), None)
+        return _ticket_project(source) if source else dict(project=_REPORT_REPO_ID, project_id=str(_REPORT_REPO_ID),
+                                                           project_name=_REPORT_REPO.rsplit("/", 1)[-1])
+
     def _delivery_get(self, path):
         context = self.server.sessions.context(self._sid())
         if context is None:
@@ -2669,7 +2821,11 @@ class _Handler(BaseHTTPRequestHandler):
                 # Flag off: nothing of GĐ3 is read from disk.
                 self._json(200, {"configured": False})
             else:
-                self._json(200, dict(delivery.overview(), csrf_token=context[0]))
+                result = delivery.overview()
+                project = self._report_project()
+                for ticket in (result.get("overview") or {}).get("tickets", []):
+                    ticket.update(project)
+                self._json(200, dict(result, **project, csrf_token=context[0]))
             return
         result = None
         if delivery is not None:
@@ -2677,6 +2833,8 @@ class _Handler(BaseHTTPRequestHandler):
                 result = delivery.history()
             elif match := re.fullmatch(r"/api/delivery/tickets/([1-9][0-9]{0,9})", path):
                 result = delivery.ticket(int(match[1]))
+                if result is not None:
+                    result = dict(result, **self._report_project(), issue_url=f"https://github.com/{_REPORT_REPO}/issues/{match[1]}")
         if result is None:
             self._json(404, {"error": "not_found"})
         else:
@@ -3073,6 +3231,10 @@ class _Handler(BaseHTTPRequestHandler):
                 else:
                     self._respond(200, result, "image/png")
             else:
+                project = self._report_project()
+                result.update(project)
+                for item in result.get("items", []):
+                    item.update(project)
                 if result.get("actions") or result.get("answerable") or result.get("can_cancel") or "order" in result:
                     context = self.server.sessions.context(self._sid())
                     if context is None:
@@ -3095,11 +3257,14 @@ class _Handler(BaseHTTPRequestHandler):
         if path == "/api/stream":
             self._stream()
             return
+        if path == "/api/projects":
+            found, complete = self._sources()
+            self._json(200, {"projects": [source.catalogue_entry() for source in found], "complete": complete})
+            return
         if path == "/api/costs":
             try:
                 with self._databases() as (found, databases, missing):
-                    value = _costs(found, databases, self.path.partition("?")[2], self.server.clock())
-                    value["missing"] = missing
+                    value = _costs(found, databases, self.path.partition("?")[2], self.server.clock(), missing)
             except ValueError:
                 self._json(400, {"error": "bad_request"})
             except sqlite3.Error:
@@ -3108,16 +3273,24 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json(200, value)
             return
         if path == "/api/gd2/progress":
-            _, items = _gd2_progress_index()
+            found, complete = self._sources()
             if self.path == "/api/gd2/progress?board=1":
-                found, complete = self._sources()
-                self._json(200, dict(_board_progress(found, items), complete=complete))
+                # A writer may still be finishing a record. Confirm the failure before warning the Owner.
+                for _ in range(2):
+                    missing = []
+                    _, items = _gd2_progress_index(usage_path=GD2_USAGE_PATH, source=found[0], missing=missing)
+                    if not missing:
+                        break
+                self._json(200, dict(_board_progress(found, items), complete=complete, records_incomplete=bool(missing)))
                 return
-            self._json(200, {"items": items[:50], "server_time": self.server.clock()})
+            _, items = _gd2_progress_index(usage_path=GD2_USAGE_PATH, source=found[0])
+            project = _ticket_project(found[0])
+            self._json(200, {"items": [dict(item, **project) for item in items[:50]], "total": len(items),
+                             "server_time": self.server.clock()})
             return
         if path.startswith("/api/gd2/progress/"):
             ident = path.removeprefix("/api/gd2/progress/")
-            if not (ident.isascii() and ident.isdecimal()):
+            if not re.fullmatch(r"[1-9][0-9]{0,9}", ident):
                 self._json(404, {"error": "not_found"})
                 return
             try:
@@ -3126,8 +3299,13 @@ class _Handler(BaseHTTPRequestHandler):
             except ValueError:
                 self._json(404, {"error": "not_found"})
                 return
+            if source.project is None:
+                source = found[0]
             item = _agent_progress_index(source).get(int(ident))
-            self._json(200, {"progress": item, "server_time": self.server.clock()})
+            project = _ticket_project(source)
+            title = _ticket_titles(source, [int(ident)]).get(int(ident)) if item else None
+            self._json(200, dict(project, title=title, progress=dict(item, **project) if item else None,
+                                 server_time=self.server.clock()))
             return
         route, _, identifier = path.removeprefix("/api/").partition("/")
         if not path.startswith("/api/") or route not in ("runs", "batches", "rounds"):
@@ -3140,7 +3318,7 @@ class _Handler(BaseHTTPRequestHandler):
                     value = _all_batches(found, databases) if route == "batches" else _all_runs(
                         found, databases, self.path.partition("?")[2], now)
                     if missing:
-                        value["missing"] = missing
+                        value.update(_missing_data(missing))
             elif route == "batches":
                 value = self._batch(unquote(identifier))
             elif identifier.isascii() and identifier.isdecimal():
@@ -3166,7 +3344,7 @@ class _Handler(BaseHTTPRequestHandler):
     def _databases(self):
         found, complete = self._sources()
         with _read_databases(found) as (databases, missing):
-            yield found, databases, missing + ([] if complete else ["các dự án khác"])
+            yield found, databases, missing + ([] if complete else [{"project_name": "các dự án khác"}])
 
     def _run(self, public_id, now, exact):
         """One run with all its rounds, or only the round of that number."""
@@ -3177,28 +3355,38 @@ class _Handler(BaseHTTPRequestHandler):
             return None
         with _read_database(source.db_path) as db:
             if exact:
-                value = _exact_round(db, run_id, now, source)
+                value = _exact_round(db, run_id, now)
             else:
-                detail = _detail(db, run_id, now, source)
+                detail = _detail(db, run_id, now)
                 value = _format_detail(detail) if detail is not None else None
-        for entry in [value, *value.get("rounds", ())] if value else ():
-            # The last round and the run itself are one object: number it once.
-            if entry["run"]["run_id"] < RUN_BASE:
-                _in_project(entry["run"], source, found)
+        progress = {}  # One reading per project for every round in the response.
+        for entry in value.get("rounds", [value]) if value else ():
+            run = _in_project(entry["run"], source, found)
+            ref = run.get("ticket_url") or run.get("ticket_ref")
+            if ref and not run.get("ticket_unresolved"):
+                project = admin_sources.owner(found, source, run["chat_id"])
+                run["gd2_progress"] = _gd2_progress_for_ref(ref, project, progress)
         return value
 
     def _batch(self, batch_id):
         found, _ = self._sources()
+        unreadable = None
         for source in found:
             if source.slot and not source.db_path.exists():
                 continue
-            with _read_database(source.db_path) as db:
-                value = _batch_detail(db, batch_id, source)
+            try:
+                with _read_database(source.db_path) as db:
+                    value = _batch_detail(db, batch_id, source, found)
+            except sqlite3.Error as exc:
+                unreadable = exc
+                continue
             if value is not None:
                 _in_project(value["batch"], source, found)
                 for message in value["messages"]:
                     message["run_ids"] = [source.public(run_id) for run_id in message["run_ids"]]
                 return value
+        if unreadable:
+            raise unreadable  # the batch may be in that source
         return None
 
     def _event(self, name, value, cursor):
@@ -3241,7 +3429,7 @@ class _Handler(BaseHTTPRequestHandler):
                     known[source.slot] = _recent_signatures(db, cursors[source.slot], now)
 
         try:
-            with self._databases() as (_, databases, _):
+            with self._databases() as (_, databases, missing):
                 follow(databases)
         except sqlite3.Error:
             self._unavailable()
@@ -3249,7 +3437,8 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
-        self._event("hello", {"server_time": now}, admin_sources.cursor_text(cursors))
+        self._event("hello", {"server_time": now, **(_missing_data(missing) if missing else {})},
+                    admin_sources.cursor_text(cursors))
         next_ping = time.monotonic() + PING_SECONDS
         while self.server.sessions.valid(sid):
             remaining = deadline - time.monotonic()
@@ -3264,7 +3453,7 @@ class _Handler(BaseHTTPRequestHandler):
             now = self.server.clock()
             polled = []
             try:
-                with self._databases() as (found, databases, _):
+                with self._databases() as (found, databases, unavailable):
                     follow(databases)  # a project that was connected or came back while this page was open
                     for source, db in databases:
                         events, signatures = self._poll(db, cursors[source.slot], known[source.slot], now)
@@ -3272,6 +3461,9 @@ class _Handler(BaseHTTPRequestHandler):
             except sqlite3.Error:
                 # Headers are already sent. Reconnect with Last-Event-ID.
                 return
+            if unavailable != missing:
+                missing = unavailable
+                self._event("sources", _missing_data(missing), admin_sources.cursor_text(cursors))
             for source, events, signatures in polled:
                 for event, summary, event_cursor in events:
                     if time.monotonic() >= deadline or not self.server.sessions.valid(sid):

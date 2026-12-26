@@ -11,7 +11,7 @@ from .projects import _check_state
 # Every database counts its runs from 1. The public number of a project's run also says which database it is in,
 # and the runs of the main Listener keep the numbers they always had. It stays an exact number in JavaScript.
 RUN_BASE = 10**9
-MAIN_NAME = "Dự án hiện tại"
+MAIN_NAME = "Dự án chính"
 
 
 @dataclass(frozen=True)
@@ -23,6 +23,18 @@ class Source:
     repo: str = ""
     chats: frozenset = frozenset()
     agents: Path | None = None  # what the GĐ2 and GĐ3 loops of this project leave behind
+
+    def identity(self):
+        return {"project_id": "legacy" if self.project is None else str(self.project), "project_name": self.name}
+
+    @property
+    def stages(self):
+        if self.agents:
+            return ("gd1", "gd2", "gd3")
+        return ("gd1", "gd2") if self.project is None else ("gd1",)
+
+    def catalogue_entry(self):
+        return dict(self.identity(), repo=self.repo, stages=self.stages, owner_decisions=self.agents is not None)
 
     def public(self, run_id):
         return run_id if run_id is None else self.slot * RUN_BASE + run_id
@@ -36,7 +48,10 @@ def sources(db_path, agents=None):
 
     `agents` maps the activation of a project to the folder of its Agent loops.
     """
-    main = Source(db_path, repo=os.environ.get("GH_REPO", "").strip())
+    repo = os.environ.get("GH_REPO", "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
+        repo = ""
+    main = Source(db_path, name=repo.rsplit("/", 1)[-1] or MAIN_NAME, repo=repo)
     root = Path(db_path).parent
     try:
         with (root / "project-routes.json").open("rb") as stream:

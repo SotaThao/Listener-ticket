@@ -213,6 +213,36 @@ class ModelTests(unittest.TestCase):
         self.assertEqual(len(self.app.runner.jobs("probe")), 1)
         self.assertEqual(self.get()["selected"], models.defaults())
 
+    def test_running_trial_and_cooldown_are_distinct_from_stale_settings(self):
+        def request(view):
+            body = dict(action="check", selected=PAIR, revision=view["revision"],
+                        catalog=view["catalog"], confirm_password=service.PASSWORD)
+            status, headers, raw = self.app.http.request(PATH, method="POST", cookie=self.app.cookie,
+                                                         headers=self.app.headers, body=body)
+            return status, headers, json.loads(raw)
+
+        self.assertEqual(self.submit("check"), 202)
+        pending = self.get()
+        self.assertEqual(request(self.view)[2], {"error": "settings_changed"})
+        self.assertEqual(request(pending)[2], {"error": "check_running"})
+        self.assertNotIn("retry_after", pending["check"])
+        self.assertEqual(worker.tick(), "idle")
+        job, = self.app.runner.jobs("probe")
+        agent_answer(self.app.root, job)
+        self.assertEqual(worker.tick(), "idle")
+        at = pending["check"]["at"]
+        with patch.object(models.time, "time", return_value=at + 11):
+            completed = self.get()
+            self.assertEqual(completed["check"]["state"], "ok")
+            self.assertEqual(completed["check"]["retry_after"], 19)
+            status, headers, body = request(completed)
+            self.assertEqual((status, body), (429, {"error": "check_cooldown", "retry_after": 19}))
+            self.assertEqual(headers["Retry-After"], "19")
+            self.assertEqual(self.get()["revision"], completed["revision"])
+        with patch.object(models.time, "time", return_value=at + 30):
+            self.assertNotIn("retry_after", self.get()["check"])
+            self.assertEqual(request(completed)[0], 202)
+
     def test_a_trial_may_be_about_some_slots_only(self):
         model = next(name for name in OPTIONS if name != "gpt-6.3-astra" and ":" not in name)
         chosen = {**models.defaults(), **SPARES, "execution": dict(model=model, effort=OPTIONS[model][0])}

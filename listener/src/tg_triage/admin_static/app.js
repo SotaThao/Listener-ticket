@@ -34,35 +34,36 @@
     },
     history: {
       title: "Lịch sử thay đổi",
-      subtitle: "Nhật ký kiểm toán các thao tác thay key, đổi tài khoản và cập nhật cấu hình."
+      subtitle: "Xem ai đã thay đổi key, tài khoản Codex và model GĐ1."
     }
   };
   let currentTheme = "light";
   let sidebarCollapsed = false;
   let resourceTab = "all";
+  const monitorKey = "listener-admin.monitor";
   let activeProjectId = "all";
   let switcherProjectData = null;
   let switcherProjectRequest = null;
-  const knownChats = new Map();
   let projectCatalog = [];
   let boardSource = null;
   const timeFormat = new Intl.DateTimeFormat("vi-VN", {
     hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23"
   });
-  const dateTimeFormat = new Intl.DateTimeFormat("vi-VN", {
-    day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23"
-  });
+  const clockFormat = new Intl.DateTimeFormat("vi-VN", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+  const dayFormat = new Intl.DateTimeFormat("vi-VN", { day: "2-digit", month: "2-digit", year: "numeric" });
   const numberFormat = new Intl.NumberFormat("vi-VN");
   const decimalFormat = new Intl.NumberFormat("vi-VN", {
     minimumFractionDigits: 1, maximumFractionDigits: 1
   });
-  const badgeClasses = new Map([
-    ["READY", "READY"], ["APPEND", "APPEND"], ["NEED_INFO", "NEED"],
-    ["HOLD", "HOLD"], ["CHAT", "CHAT"], ["ESCALATED", "ESC"], ["SUPERSEDED", "CHAT"],
-    ["CODE_REPRO", "CHAT"]
+  const runLabels = new Map([
+    ["READY", ["Tạo ticket", "ok"]], ["APPEND", ["Bổ sung ticket", "ok"]], ["NEED_INFO", ["Cần bổ sung", "need"]],
+    ["HOLD", ["Tạm giữ", "hold"]], ["CHAT", ["Bỏ qua", "idle"]], ["ESCALATED", ["Cần kiểm tra", "danger"]],
+    ["SUPERSEDED", ["Đã thay thế", "idle"]], ["CODE_REPRO", ["Tái hiện trên mã nguồn", "idle"]],
+    ["MEDIA_ONLY", ["Chờ mô tả", "hold"]], ["RELATED", ["Có liên quan", "hold"]],
+    ["APPEND_CLOSED", ["Ticket đã đóng", "hold"]], ["MULTI", ["Nhiều nhóm tin", "idle"]]
   ]);
   const actions = new Map([
-    ["READY", "Tạo ticket mới, trả lời đúng tin gốc"],
+    ["READY", "Sẵn sàng tạo ticket"],
     ["APPEND", "Bổ sung vào ticket hiện có"],
     ["NEED_INFO", "Hỏi thêm thông tin"],
     ["MEDIA_ONLY", "Chờ mô tả cho ảnh"],
@@ -102,6 +103,8 @@
   let batchConnected = false;
   let batchUnavailable = false;
   let batchLastUpdate = null;
+  let batchSources = null;
+  let runSources = null;
 
   const filters = { state: "", model: "", chat: "" };
   const runs = new Map();
@@ -118,6 +121,7 @@
   let filterKey = "";
   let follow = true;
   let paused = false;
+  let pausedAt = null;
   let stream = null;
   let streamTimer;
   let sessionCheck = null;
@@ -143,16 +147,23 @@
   let costsStage = "all";
   let costsRequest = null;
   let costsData = null;
-  let gd2PollTimer = null;
-  const gd2ActiveStatuses = new Set(["queued", "running", "publishing"]);
-  const gd2StatusLabels = new Map([
-    ["queued", "Chờ GĐ2 nhận"],
-    ["running", "Đang chạy QA"],
-    ["publishing", "Đang đăng GitHub"],
-    ["published", "Đã đăng GitHub"],
-    ["done", "Hoàn tất"],
-    ["failed", "Lỗi GĐ2"],
+  const sessionStates = new Map([
+    ["queued", ["Chờ phân tích", "hold"]], ["running", ["Đang phân tích", "run"]],
+    ["publishing", ["Đang ghi kết quả lên GitHub", "run"]], ["published", ["Đã đăng kết quả lên GitHub", "ok"]],
+    ["done", ["Đã xong phiên phân tích", "ok"]], ["failed", ["GĐ2 gặp lỗi", "danger"]]
   ]);
+
+  function sessionInfo(progress, stage = "gd2") {
+    const { status, last_action: action, error } = progress;
+    if (status === "queued" && action === "quota") return { label: "Chờ hạn mức", tone: "hold" };
+    if (status === "failed" && (error === "cancelled" || action === "cancelled")) return { label: "Đã hủy", tone: "idle" };
+    if (status === "running" && (progress.stage === "reproduce" || /^browser_/.test(action))) {
+      return { label: "Đang tái hiện lỗi", tone: "run" };
+    }
+    const [label, tone] = sessionStates.get(status) || ["Chưa xác minh", "idle"];
+    const fixing = { queued: "Đã duyệt, chờ sửa mã", running: "Đang sửa mã", done: "Đã xong phiên sửa mã", failed: "GĐ3 gặp lỗi" };
+    return { label: stage === "gd3" && Object.hasOwn(fixing, status) ? fixing[status] : label, tone };
+  }
   const secretIdKey = "listener-admin.secret-job";
   const codexTargetKey = "listener-admin.codex-choice-job";
   const secretIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -225,16 +236,74 @@
     node.hidden = !message;
   }
 
+  function statusBadge(text, tone = "idle") {
+    const tag = element("span", "badge delivery-tag", text);
+    tag.dataset.tone = tone;
+    return tag;
+  }
+
+  function actionButton(label, className, run, key) {
+    const button = element("button", "action-btn" + (className ? " " + className : ""), label);
+    button.type = "button";
+    if (key) button.dataset.key = key;
+    button.addEventListener("click", run);
+    return button;
+  }
+
+  const deliveryButton = actionButton;
+  const projectButton = (label, run) => actionButton(label, "", run);
+  const deliveryTag = statusBadge;
+
+  function emptyState(title, text, ...actions) {
+    const box = element("div", "delivery-empty");
+    box.append(element("h2", "", title), element("p", "agent-note", text));
+    if (actions.length) {
+      const row = element("div", "delivery-actions");
+      row.append(...actions);
+      box.append(row);
+    }
+    return box;
+  }
+
+  const deliveryEmpty = emptyState;
+
+  function showNotice(node, { tone, text, action }) {
+    tone = { busy: "run", success: "ok", error: "danger", warning: "need", warn: "need", neutral: "idle" }[tone] || tone || "idle";
+    node.dataset.tone = tone;
+    node.setAttribute("role", tone === "danger" ? "alert" : "status");
+    setStatus(node, text);
+    if (action && text) node.append(action);
+    return node;
+  }
+
   function setText(node, value) {
     if (node.textContent !== value) node.textContent = value;
   }
 
-  function time(seconds) {
-    return Number.isFinite(seconds) ? timeFormat.format(seconds * 1000) : "—";
+  function dateValue(value) {
+    if (typeof value === "string" && value.trim()) return Date.parse(/^\d{4}-\d{2}-\d{2}$/.test(value) ? value + "T00:00" : value);
+    return Number.isFinite(value) ? new Date(value * 1000).getTime() : NaN;
   }
 
-  const clockFormat = new Intl.DateTimeFormat("vi-VN", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
-  const clock = seconds => Number.isFinite(seconds) ? clockFormat.format(seconds * 1000) : "—";
+  function dateTime(value, { timeOnly = false, dateOnly = false, seconds = false } = {}) {
+    const ms = dateValue(value);
+    if (!Number.isFinite(ms)) return "—";
+    if (dateOnly) return dayFormat.format(ms);
+    const hour = (seconds ? timeFormat : clockFormat).format(ms);
+    return timeOnly ? hour : dayFormat.format(ms) + " " + hour;
+  }
+
+  const time = value => dateTime(value, { timeOnly: true, seconds: true });
+  const clock = value => dateTime(value, { timeOnly: true });
+  const stamp = dateTime;
+  const secretDate = dateTime;
+  const codexStamp = dateTime;
+
+  function ago(value) {
+    const minutes = Math.floor((Date.now() - dateValue(value)) / 60000);
+    if (!Number.isFinite(minutes)) return "—";
+    return minutes < 1 ? "vừa xong" : minutes < 60 ? minutes + " phút" : minutes < 1440 ? Math.floor(minutes / 60) + " giờ" : Math.floor(minutes / 1440) + " ngày";
+  }
 
   function number(value) {
     return Number.isFinite(value) ? numberFormat.format(value) : "—";
@@ -244,34 +313,27 @@
     return Number.isFinite(ms) ? decimalFormat.format(ms / 1000) + " s" : "";
   }
 
-  function dateTime(seconds) {
-    return Number.isFinite(seconds) ? dateTimeFormat.format(seconds * 1000) : "—";
-  }
-
   function formatUsd(amount, mode = null) {
-    if (amount == null || !Number.isFinite(amount)) return mode === "unknown" ? "Chưa rõ giá" : "";
+    if (!Number.isFinite(amount)) return "—";
     if (mode === "local") return "$0 (local)";
     if (amount === 0) return "$0";
+    if (amount < 0) return "−" + formatUsd(-amount);
     if (amount < 0.0001) return "<$0.0001";
-    if (amount < 1) return "$" + amount.toFixed(4);
-    return "$" + amount.toFixed(2);
+    return "$" + amount.toFixed(amount < 1 ? 4 : 2);
   }
 
   function formatCostShort(est) {
-    if (!est || typeof est !== "object") return "";
-    if (est.billing_mode === "zero") return "$0";
-    if (est.billing_mode === "local") return "$0 (local)";
-    if (est.cost_usd == null) return "";
-    const base = "~" + formatUsd(est.cost_usd, est.billing_mode);
-    if (est.billing_mode === "oauth_equivalent") return base + " (quy đổi API)";
-    return base;
+    if (!Number.isFinite(est?.cost_usd)) return "—";
+    if (est.billing_mode === "zero" || est.billing_mode === "local") return formatUsd(0, est.billing_mode);
+    const base = "~" + formatUsd(est.cost_usd);
+    return est.billing_mode === "oauth_equivalent" ? base + " (quy đổi API)" : base;
   }
 
   function formatCompactTokens(value) {
-    if (!Number.isFinite(value)) return "0";
+    if (!Number.isFinite(value)) return "—";
     if (value >= 1_000_000) return (value / 1_000_000).toFixed(2) + "M";
     if (value >= 10_000) return (value / 1_000).toFixed(1) + "K";
-    return numberFormat.format(value);
+    return number(value);
   }
 
   function join(...parts) {
@@ -279,13 +341,12 @@
   }
 
   function badge(run) {
-    const color = run.in_progress ? "RUN" : badgeClasses.get(run.final_state);
-    return element("span", color ? "badge " + color : "badge",
-      run.in_progress ? "ĐANG CHẠY" : run.final_state || "—");
+    return run.in_progress ? statusBadge("Đang chạy", "run")
+      : statusBadge(...(runLabels.get(run.final_state) ?? [run.final_state || "—", "idle"]));
   }
 
   function chatLabel(run) {
-    return run.chat_label || (run.chat_id == null ? "Chat —" : "Chat " + run.chat_id);
+    return run.chat_label || (run.chat_id == null ? "Nhóm —" : "Nhóm " + run.chat_id);
   }
 
   const batchCode = batch => /^[a-f0-9]{32}$/i.test(batch.batch_id) ? batch.batch_id.slice(0, 8) : batch.batch_id;
@@ -295,7 +356,8 @@
 
   function formatTime(node, seconds) {
     setText(node, time(seconds));
-    if (Number.isFinite(seconds)) node.dateTime = new Date(seconds * 1000).toISOString();
+    const ms = dateValue(seconds);
+    if (Number.isFinite(ms)) node.dateTime = new Date(ms).toISOString();
     else node.removeAttribute("datetime");
   }
 
@@ -395,161 +457,89 @@
     return String(value || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
   }
 
-  function rememberChat(chatId, label) {
-    if (chatId == null) return;
-    const id = Number(chatId);
-    if (!Number.isFinite(id)) return;
-    const next = label || ("Chat " + id);
-    const prev = knownChats.get(id);
-    if (!prev || (prev === "Chat " + id && label)) {
-      knownChats.set(id, next);
-      if (!switcherProjectData) rebuildProjectCatalog();
-    }
-  }
+  const seenProjects = new Map(); // Rows from older servers without /api/projects.
+  const projectId = row => String(row.project_id ?? row.project ?? "legacy");
+  const projectById = id => projectCatalog.find(item => item.id === String(id)) || null;
+  const activeProject = () => projectById(activeProjectId) || projectById("all");
+  const projectName = row => projectById(projectId(row))?.project_name || row.project_name || "Dự án chính";
+  function ticketHref(projectId, number) { return "#agent-reports/" + encodeURIComponent(projectId) + "/" + number; }
+  const matchesProject = row => activeProjectId === "all" || projectId(row) === activeProjectId;
 
-  function activeProject() {
-    return projectCatalog.find(item => item.id === activeProjectId) || projectCatalog[0] || null;
+  function supportsStage(id, stage) {
+    const project = projectById(id);
+    return !project || project.stages.includes(stage);
   }
-
-  // The server names the project of every run, batch and cost. What has none belongs to the main Listener.
-  const mainProject = "Dự án hiện tại";
-  const seenProjects = new Map();
 
   function rememberProject(row) {
-    if (row.project == null || seenProjects.has(String(row.project))) return;
-    seenProjects.set(String(row.project), row.project_name);
-    if (!switcherProjectData) rebuildProjectCatalog();
+    if (switcherProjectData?.complete || seenProjects.has(projectId(row))) return;
+    seenProjects.set(projectId(row), row.project_name);
+    rebuildProjectCatalog();
   }
 
-  function matchesProject(row) {
-    if (activeProjectId === "all") return true;
-    if (activeProjectId.startsWith("chat:")) return "chat:" + row.chat_id === activeProjectId;
-    return String(row.project ?? "legacy") === activeProjectId;
-  }
-
-  const projectName = row => row.project_name || (seenProjects.size || switcherProjectData ? mainProject : "");
-
-  /** The chosen project as the server knows it. Before the list of projects is loaded only a chat can be chosen. */
   function projectQuery(query) {
-    if (activeProjectId.startsWith("chat:")) query.set("chat", activeProjectId.slice(5));
-    else if (activeProjectId !== "all") query.set("project", activeProjectId);
+    if (activeProjectId !== "all") query.set("project", activeProjectId);
     return query;
   }
 
-  const missingNote = data => data?.missing?.length ? "Chưa đọc được dữ liệu của " + data.missing.join(", ") + "." : "";
+  function missingNote(data) {
+    // A project's earlier GĐ1 history can still live in the main database.
+    const sources = data?.missing_sources?.filter(row => !row.project_id || matchesProject(row)
+      || row.history_for?.includes(activeProjectId));
+    const names = sources ? sources.map(row => join(row.project_name, row.stage ? "GĐ" + row.stage.at(-1) : "")) : data?.missing;
+    return names?.length ? "Chưa đọc được dữ liệu của " + names.join(", ") + "." : "";
+  }
+
+  function sourceMissing(data, row) {
+    return data?.missing_sources?.some(item => item.project_id === (row.source_project_id ?? projectId(row)))
+      ?? data?.missing?.includes(row.project_name);
+  }
 
   // Each project counts its runs from 1. The address keeps the whole number, the page shows the short one.
   const runNumber = id => "#" + id % 1_000_000_000;
 
   function rebuildProjectCatalog() {
-    const next = [{
-      id: "all",
-      name: "Tất cả dự án",
-      sub: "Tất cả nhóm đang theo dõi",
-      groups: null,
-      groupSet: null,
-      excludeGroups: null,
-      badge: "",
-      tone: "",
-      searchText: normalizeSearch("Tất cả dự án all")
-    }];
-    if (switcherProjectData) {
-      const data = switcherProjectData;
-      const namedGroups = new Set((data.projects || []).flatMap(item => (item.groups || []).map(Number).filter(Number.isFinite)));
-      const legacyGroups = (data.legacy_groups || []).map(Number).filter(Number.isFinite);
-      next.push({
-        id: "legacy",
-        name: boardSource?.main || mainProject,
-        repo: data.legacy_repo || "",
-        sub: join(data.legacy_repo || "Luồng mặc định",
-          data.wildcard ? "Tất cả nhóm còn lại" : number(legacyGroups.length) + " nhóm"),
-        groups: data.wildcard ? null : legacyGroups,
-        groupSet: data.wildcard ? null : new Set(legacyGroups),
-        excludeGroups: data.wildcard ? namedGroups : null,
-        badge: data.live_allowed ? "Đang chạy" : "Chạy thử",
-        tone: "ok",
-        searchText: normalizeSearch([mainProject, boardSource?.main, data.legacy_repo, ...legacyGroups.map(String)].join(" "))
-      });
-      for (const item of data.projects || []) {
-        const groups = (item.groups || []).map(Number).filter(Number.isFinite);
-        const titles = (item.groups || []).map(id => item.titles?.[id]).filter(Boolean);
-        const shadow = item.mode === "shadow";
-        const state = item.mode === "paused" ? "Tạm dừng" : !item.running ? "Cần kiểm tra"
-          : shadow ? "Thử nghiệm" : "Ghi ticket thật";
-        next.push({
-          id: String(item.id),
-          name: item.name,
-          repo: item.repo || "",
-          mode: item.mode,
-          sub: join(item.repo, groups.length ? number(groups.length) + " nhóm" : "Chưa gán nhóm"),
-          groups,
-          groupSet: new Set(groups),
-          excludeGroups: null,
-          badge: state,
-          tone: !item.running ? "warn" : shadow ? "shadow" : "ok",
-          searchText: normalizeSearch([item.name, item.repo, state, ...titles, ...groups.map(String)].join(" "))
-        });
-      }
-    } else if ((seenProjects.size || boardSource) && !activeProjectId.startsWith("chat:")) {
-      // The rows on the page already say which projects there are, also while the bot is not running.
-      for (const [id, name] of [["legacy", boardSource?.main || mainProject], ...seenProjects]) {
-        next.push({ id, name, sub: "", groups: null, groupSet: null, excludeGroups: null, badge: "", tone: "",
-          searchText: normalizeSearch(name) });
-      }
-    } else {
-      for (const [cid, label] of knownChats) {
-        next.push({
-          id: "chat:" + cid,
-          name: label,
-          sub: "Chat " + cid,
-          groups: [cid],
-          groupSet: new Set([cid]),
-          excludeGroups: null,
-          badge: "",
-          tone: "",
-          searchText: normalizeSearch(label + " " + cid)
-        });
+    const entries = [...(switcherProjectData?.projects || [])];
+    if (!switcherProjectData?.complete) {
+      const previous = new Map([["legacy", boardSource?.main || "Dự án chính"],
+        ...(reportSource || delivery ? [[reportProjectId(), reportSource?.project_name || "Microbig"]] : []), ...seenProjects]);
+      for (const [id, name] of previous) {
+        if (entries.some(item => item.project_id === id)) continue;
+        const owner = id === reportProjectId();
+        entries.push({ guessed: true, project_id: id, project_name: name || boardSource?.main || "Dự án chính", repo: "",
+          stages: id === "legacy" ? ["gd1", "gd2"] : owner || !boardSource ? ["gd1", "gd2", "gd3"] : ["gd1"],
+          owner_decisions: owner });
       }
     }
-    projectCatalog = next;
-    const before = activeProjectId;
-    if (activeProjectId.startsWith("chat:") && switcherProjectData) {
-      const cid = Number(activeProjectId.slice(5));
-      const matched = projectCatalog.find(item => item.id !== "all" && item.id !== "legacy" && item.groupSet?.has(cid))
-        || projectCatalog.find(item => item.id === "legacy" && (item.excludeGroups ? !item.excludeGroups.has(cid) : item.groupSet?.has(cid)));
-      activeProjectId = matched ? matched.id : "all";
-    } else if (activeProjectId !== "all" && !projectCatalog.some(item => item.id === activeProjectId)) {
-      activeProjectId = "all";
-    }
-    if (view === "costs" && before !== activeProjectId) refreshCosts();
+    const all = { project_id: "all", project_name: "Tất cả dự án", stages: [...new Set(entries.flatMap(item => item.stages))] };
+    if (!switcherProjectData && !boardSource) all.stages = ["gd1", "gd2", "gd3"];
+    projectCatalog = [all, ...entries].map(item => ({
+      ...item, id: item.project_id, name: item.project_name,
+      sub: item === all ? "Tất cả nhóm đang theo dõi" : item.repo || item.stages.map(stage => "GĐ" + stage.at(-1)).join(" · "),
+      searchText: normalizeSearch(join(item.project_name, item.repo))
+    }));
+    if (!projectById(activeProjectId) && switcherProjectData?.complete) selectProject("all");
     updateProjectSwitcherUI();
     if (isProjectSwitcherOpen()) renderProjectSwitcherOptions();
   }
 
-  function setSwitcherProjectData(data) {
-    switcherProjectData = data;
-    rebuildProjectCatalog();
-    if (view === "batches") applyProjectFilterToBatches(false);
-    else if (view === "runs") renderList();
-    else if (view === "agents") {
-      renderAgentScope();
-      renderDelivery();
-      paintTicketCount();
-    }
+  // Settings may change the list. Always re-read the same public catalogue.
+  function setSwitcherProjectData() {
+    void loadProjectsForSwitcher();
   }
 
   function updateProjectSwitcherUI() {
     const proj = activeProject() || { id: "all", name: "Tất cả dự án", sub: "Tất cả nhóm đang theo dõi" };
     const label = $("project-switcher-label");
+    if (active && view && label?.textContent !== proj.name) syncTopbar();
     if (label) setText(label, proj.name);
     const sub = $("project-switcher-sub");
-    if (sub) setText(sub, proj.sub || "Tất cả nhóm đang theo dõi");
+    if (sub) setText(sub, proj.sub);
     const pill = $("project-scope-pill");
     if (pill) pill.hidden = !active || proj.id === "all";
     const pillName = $("project-scope-name");
     if (pillName) setText(pillName, proj.id === "all" ? "" : proj.name);
     const picker = $("board-project");
-    const choices = projectCatalog.map(item => [item.id, item.id === "all" ? "Tất cả" : item.name]);
+    const choices = projectCatalog.map(item => [item.id, item.name]);
     const key = JSON.stringify(choices);
     if (picker.dataset.choices !== key) {
       picker.replaceChildren(...choices.map(([id, name]) => new Option(name, id)));
@@ -576,22 +566,31 @@
       btn.setAttribute("role", "option");
       btn.setAttribute("aria-selected", String(item.id === activeProjectId));
       btn.dataset.projectId = item.id;
-      btn.title = join(item.name, item.sub, item.badge);
+      btn.title = join(item.name, item.sub);
       btn.append(element("span", "switcher-opt-name", item.name));
-      const detailText = item.id === "all" ? "" : (item.badge || item.sub);
+      const detailText = item.id === "all" ? "" : item.sub;
       if (detailText) btn.append(element("small", "switcher-opt-sub", detailText));
       btn.addEventListener("click", () => {
         selectProject(item.id);
         closeProjectSwitcher(true);
-        if (narrowNav.matches && (view === "batches" || view === "runs")) closeSidebarDrawer();
+        if (narrowNav.matches) {
+          closeSidebarDrawer();
+          $("sidebar-toggle").focus({ preventScroll: true });
+        }
       });
       return btn;
     });
     if (!nodes.length) {
       nodes.push(element("p", "switcher-empty batch-note", "Không tìm thấy dự án phù hợp."));
     }
-    if (switcherProjectRequest && !switcherProjectData) {
-      nodes.push(element("p", "switcher-empty batch-note", "Đang tải danh sách dự án…"));
+    if (!switcherProjectData?.complete) {
+      if (switcherProjectRequest) nodes.push(element("p", "switcher-empty batch-note", "Đang tải danh sách dự án…"));
+      else {
+        const retry = element("button", "text-button", "Chưa đọc đủ dự án. Tải lại");
+        retry.type = "button";
+        retry.addEventListener("click", loadProjectsForSwitcher);
+        nodes.push(retry);
+      }
     }
     container.replaceChildren(...nodes);
   }
@@ -606,18 +605,7 @@
     btn.setAttribute("aria-expanded", "true");
     renderProjectSwitcherOptions();
     search?.focus({ preventScroll: true });
-    if (!switcherProjectData && !projectData && !projectRequest && !switcherProjectRequest) {
-      if (secretsData?.csrf_token) {
-        void loadProjectsForSwitcher();
-      } else if (secretsRequest) {
-        secretsRequest.then(() => {
-          if (isProjectSwitcherOpen() && !switcherProjectData && !projectData
-              && !projectRequest && !switcherProjectRequest && secretsData?.csrf_token) {
-            void loadProjectsForSwitcher();
-          }
-        });
-      }
-    }
+    if (!switcherProjectData?.complete) void loadProjectsForSwitcher();
   }
 
   function closeProjectSwitcher(restoreFocus = false) {
@@ -629,49 +617,109 @@
     if (restoreFocus) btn?.focus({ preventScroll: true });
   }
 
-  async function loadProjectsForSwitcher() {
-    if (switcherProjectData || projectData || projectRequest || switcherProjectRequest || !secretsData?.csrf_token) {
-      return null;
-    }
-    const currentSession = session;
-    const controller = new AbortController();
-    switcherProjectRequest = controller;
+  function loadProjectsForSwitcher() {
+    if (!active) return null;
+    if (switcherProjectRequest) return switcherProjectRequest.promise;
+    const pending = switcherProjectRequest = { controller: new AbortController() };
     if (isProjectSwitcherOpen()) renderProjectSwitcherOptions();
+    pending.promise = readProjectCatalogue(pending);
+    return pending.promise;
+  }
+
+  async function readProjectCatalogue(pending) {
+    const currentSession = session;
+    const { controller } = pending;
     try {
-      const response = await request("/api/secrets/projects/list", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-CSRF-Token": secretsData.csrf_token },
-        body: "{}",
+      const response = await request("/api/projects", {
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)])
       });
-      if (!response || currentSession !== session || switcherProjectRequest !== controller) return null;
+      if (!response || currentSession !== session || switcherProjectRequest !== pending) return null;
       if (!response.ok) return null;
       const data = await response.json();
-      if (currentSession !== session || switcherProjectRequest !== controller) return null;
-      setSwitcherProjectData(data);
+      if (currentSession !== session || switcherProjectRequest !== pending) return null;
+      if (!Array.isArray(data.projects)) return null;
+      switcherProjectData = data;
+      rebuildProjectCatalog();
+      if (view === "batches") renderBatches();
+      if (view === "runs") renderList();
+      if (view === "costs") syncCostFilters();
       return data;
     } catch {
       return null;
     } finally {
-      if (switcherProjectRequest === controller) {
+      if (switcherProjectRequest === pending) {
         switcherProjectRequest = null;
         if (isProjectSwitcherOpen()) renderProjectSwitcherOptions();
       }
     }
   }
 
+  function saveMonitorFilters() {
+    try {
+      sessionStorage.setItem(monitorKey, JSON.stringify({ project: activeProjectId, days: costsDays, stage: costsStage }));
+    } catch { /* Filtering still works when storage is disabled. */ }
+  }
+
+  function savedMonitorFilters() {
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(monitorKey));
+      if (!saved || typeof saved.project !== "string") return null;
+      return { project: saved.project, days: [0, 1, 7, 30].includes(saved.days) ? saved.days : 7,
+        stage: costStages.includes(saved.stage) ? saved.stage : "all" };
+    } catch {
+      return null;
+    }
+  }
+
   function selectProject(id, { reload = true } = {}) {
-    activeProjectId = projectCatalog.some(item => item.id === id) ? id : "all";
+    const previous = activeProjectId;
+    activeProjectId = projectById(id)?.id || "all";
+    if (activeProjectId !== previous) {
+      paused = false;
+      pausedAt = null;
+      pending.clear();
+      pendingCount = 0;
+      renderLive();
+      scheduleProgressPoll();
+      syncCostFilters();
+      saveMonitorFilters();
+      if (selectedId !== null && (!runs.has(selectedId) || !matchesProject(runs.get(selectedId)))) {
+        clearRunSelection();
+      }
+      runs.clear();
+      nextBefore = null;
+      pageRequest = null;
+      renderList();
+      if (batchData && !matchesProject(batchData.batch)) clearSelectedBatch();
+      if (view !== "batches") renderBatches();
+      if (view !== "agents") {
+        if (activeProjectId === "all" || activeProject()?.owner_decisions) void watchTickets();
+      }
+      paintTicketCount();
+    }
     updateProjectSwitcherUI();
     if (isProjectSwitcherOpen()) renderProjectSwitcherOptions();
-    if (!reload) return;
-    if (view === "batches") applyProjectFilterToBatches(true);
-    else if (view === "runs") changeFilters();
+    if (!reload || activeProjectId === previous && (view === "runs" || view === "batches")) return;
+    if (view === "batches") {
+      stopBatchUpdates();
+      applyProjectFilterToBatches();
+      refreshBatches();
+    } else if (view === "runs") changeFilters();
     else if (view === "costs") refreshCosts();
     else if (view === "agents") changeBoardProject();
   }
 
-  function monitorProject(id) {
+  let monitorRequest = 0;
+  async function monitorProject(id) {
+    const attempt = ++monitorRequest, current = session;
+    const listed = () => switcherProjectData?.projects.some(row => row.project_id === id);
+    if (!listed()) await loadProjectsForSwitcher();
+    if (attempt !== monitorRequest || current !== session || view !== "secrets") return;
+    if (!listed()) {
+      showNotice($("project-status"), { tone: "danger", text: "Chưa đọc được dự án này trong danh sách theo dõi.",
+        action: actionButton("Thử lại", "", () => monitorProject(id)) });
+      return;
+    }
     selectProject(id, { reload: false });
     if (location.hash !== "#batches") location.hash = "#batches";
     else syncView();
@@ -692,21 +740,20 @@
     setStatus($("batch-detail-status"), "");
   }
 
-  function applyProjectFilterToBatches(triggerFetch = false) {
+  function applyProjectFilterToBatches() {
     const visible = visibleBatchesList();
     if (!visible.length) {
       clearSelectedBatch();
       renderBatches();
     } else if (batchId === null || !visible.some(b => b.batch_id === batchId)) {
       selectBatch(visible[0].batch_id);
-      if (triggerFetch) refreshBatches({ cancel: true, manual: true });
     } else {
       renderBatches();
     }
-    setStatus($("batches-status"), visible.length ? ""
+    setStatus($("batches-status"), missingNote(batchSources) || (visible.length ? ""
       : batches.size && activeProjectId !== "all" ? "Không có batch nào thuộc dự án đang chọn."
-      : "Chưa có batch nào được ghi lại.");
-    $("batch-empty").hidden = Boolean(visible.length || batchId !== null);
+      : "Chưa có batch nào được ghi lại."));
+    $("batch-empty").hidden = Boolean(missingNote(batchSources) || visible.length || batchId !== null);
   }
 
   // What a batch came to, the thing that needs a look first.
@@ -738,6 +785,7 @@
 
   /** "Hôm nay", "Hôm qua" or the date. */
   function dayName(seconds) {
+    if (!Number.isFinite(seconds)) return "Chưa rõ ngày";
     const day = new Date(seconds * 1000), today = new Date();
     if (Number.isNaN(day.getTime())) return "Chưa rõ ngày";
     const ago = Math.round((new Date(today).setHours(0, 0, 0, 0) - day.setHours(0, 0, 0, 0)) / 86400000);
@@ -764,8 +812,9 @@
     }
     const navBatchCount = $("nav-batch-count");
     if (navBatchCount) {
-      navBatchCount.hidden = !visible.length;
-      setText(navBatchCount, visible.length ? number(visible.length) : "");
+      navBatchCount.hidden = !listed.length;
+      navBatchCount.title = number(listed.length) + " batch đã tải, khớp bộ lọc";
+      setText(navBatchCount, listed.length ? number(listed.length) : "");
     }
     reconcileRows($("batches-list"), entries, batch => batch.group ? "group:" + batch.group : batch.batch_id, (row, batch, id) => {
       if (batch.group) {
@@ -800,7 +849,7 @@
       setText(preview, batch.preview ? join(batch.sender, batch.preview) : "Không có văn bản");
       setText(tag, outcome);
       tag.dataset.tone = tone;
-      setText(count, number(batch.message_count) + " tin");
+      setText(count, join(number(batch.message_count) + " tin", sourceMissing(batchSources, batch) ? "Dữ liệu cũ" : ""));
     });
   }
 
@@ -825,7 +874,7 @@
   function renderBatchDetail() {
     const { batch, messages } = batchData;
     const title = batchLabel(batch);
-    setText($("batch-crumb"), "Theo dõi batch / " + chatLabel(batch));
+    setText($("batch-crumb"), join("Batch tin nhắn", projectName(batch), chatLabel(batch)));
     setText($("batch-title"), title);
     $("batch-title").title = "Batch #" + batch.batch_id;
     setText($("batch-badge"), batchState(batch));
@@ -833,13 +882,13 @@
     const costSum = batchData.cost_summary;
     const batchCostText = costSum && costSum.runs_count
       ? join(
-          formatCostShort(costSum),
+          turnPrice(costSum),
           costSum.tokens_in || costSum.tokens_out
             ? formatCompactTokens(costSum.tokens_in) + " → " + formatCompactTokens(costSum.tokens_out) + " tok"
             : ""
         )
       : "";
-    setText($("batch-meta"), join(chatLabel(batch), "Bắt đầu " + time(batch.started_at), number(batch.message_count) + " tin", batchCostText));
+    setText($("batch-meta"), join(chatLabel(batch), "Bắt đầu " + dateTime(batch.started_at), number(batch.message_count) + " tin", batchCostText));
     setText($("batch-messages-title"), "Tin trong batch (" + number(messages.length) + ")");
     reconcileRows($("batch-messages"), messages, message => String(message.message_id), (row, message, id) => {
       if (!row.firstChild) {
@@ -859,6 +908,11 @@
       setText(body.firstChild, join(message.sender_name || "Không rõ người gửi", "#" + id));
       setText(body.lastChild, message.text || "Không có văn bản");
       setText(status.firstChild, messageState(message, batch));
+      if (row.dataset.issue !== (message.issue_url || "")) {
+        row.dataset.issue = message.issue_url || "";
+        row.querySelector(".ticket-links")?.remove();
+        if (message.issue_url) row.append(ticketLink(batch, message.issue_url));
+      }
     });
     const picker = $("batch-scope");
     const choices = [
@@ -874,64 +928,48 @@
     renderBatchTrace();
   }
 
+  function priceLabel(amount, unknown = 0, mode, partial = false) {
+    if (!Number.isFinite(amount)) return unknown ? "Chưa có giá" : "—";
+    const price = formatUsd(amount, mode);
+    return join(unknown || partial ? "Tạm tính " + price : price, unknown ? number(unknown) + " lượt chưa có giá" : "");
+  }
+
+  function turnPrice(estimate) {
+    if (!estimate) return "";
+    if (estimate.unknown_model_turns || estimate.billing_mode === "unknown") {
+      return priceLabel(estimate.cost_usd, estimate.unknown_model_turns || 1);
+    }
+    return formatCostShort(estimate);
+  }
+
   function renderBatchKpis(costSum) {
     const host = $("batch-kpis");
     if (!host) return;
-    if (!costSum || !costSum.runs_count && !costSum.gd2_tickets?.length && !costSum.gd3_tickets?.length) {
+    if (!costSum || !costSum.runs_count && !costSum.gd2_tickets?.length && !costSum.gd3_tickets?.length && !missingNote(costSum)) {
       host.hidden = true;
       host.replaceChildren();
       return;
     }
-    const gd2Tickets = Array.isArray(costSum.gd2_tickets) ? costSum.gd2_tickets : [];
-    const gd3Tickets = Array.isArray(costSum.gd3_tickets) ? costSum.gd3_tickets : [];
-    const agentTickets = [...new Set([...gd2Tickets, ...gd3Tickets])];
-    const totalTokens = (costSum.total_tokens_in || 0) + (costSum.total_tokens_out || 0);
-    const cards = [
-      {
-        label: "Tổng chi phí batch",
-        value: formatUsd(costSum.total_cost_usd, costSum.billing_mode) || "$0",
-        sub: join(costSum.billing_label, agentTickets.length
-          ? ["GĐ1", gd2Tickets.length && "GĐ2", gd3Tickets.length && "GĐ3"].filter(Boolean).join(" + ") + " (" + agentTickets.join(", ") + ")"
-          : "Chỉ GĐ1"),
-      },
-      {
-        label: "GĐ1 · Phân loại",
-        value: formatUsd(costSum.gd1_cost_usd) || "$0",
-        sub: join(
-          costSum.gd1_runs ? number(costSum.gd1_runs) + " lượt AI" : "0 token (code lọc)",
-          costSum.gd1_tokens_in || costSum.gd1_tokens_out
-            ? formatCompactTokens(costSum.gd1_tokens_in) + " → " + formatCompactTokens(costSum.gd1_tokens_out) + " tok"
-            : ""
-        ),
-      },
-      {
-        label: "GĐ2 · Tái hiện QA",
-        value: gd2Tickets.length ? (formatUsd(costSum.gd2_cost_usd) || "$0") : "—",
-        sub: gd2Tickets.length
-          ? join(
-              "Ticket " + gd2Tickets.join(", "),
-              costSum.gd2_tokens_in || costSum.gd2_tokens_out
-                ? formatCompactTokens(costSum.gd2_tokens_in) + " → " + formatCompactTokens(costSum.gd2_tokens_out) + " tok"
-                : "Chưa ghi token"
-            )
-          : "Không phát sinh GĐ2",
-      },
-      ...(gd3Tickets.length ? [{
-        label: "GĐ3 · Sửa mã & kiểm tra",
-        value: formatUsd(costSum.gd3_cost_usd) || "$0",
-        sub: join("Ticket " + gd3Tickets.join(", "),
-          formatCompactTokens(costSum.gd3_tokens_in) + " → " + formatCompactTokens(costSum.gd3_tokens_out) + " tok"),
-      }] : []),
-      {
-        label: "Tổng token & Cache",
-        value: formatCompactTokens(totalTokens),
-        sub: totalTokens
-          ? "In " + formatCompactTokens(costSum.total_tokens_in || 0)
-            + " · Cache " + decimalFormat.format(costSum.cache_hit_rate || 0) + "%"
-            + " · Out " + formatCompactTokens(costSum.total_tokens_out || 0)
-          : "0 token",
-      },
-    ];
+    const cards = [{
+      label: "Chi phí batch · GĐ1",
+      value: costSum.runs_count ? priceLabel(costSum.gd1_cost_usd, costSum.unknown_model_turns) : "—",
+      sub: join(number(costSum.gd1_runs) + " lượt gọi model", costSum.billing_label),
+    }, {
+      label: "Token của batch · GĐ1",
+      value: formatCompactTokens(costSum.gd1_tokens_in + costSum.gd1_tokens_out),
+      sub: join("Vào " + formatCompactTokens(costSum.gd1_tokens_in), "Ra " + formatCompactTokens(costSum.gd1_tokens_out),
+        "Cache " + decimalFormat.format(costSum.cache_hit_rate) + "%"),
+    }];
+    for (const stage of ["gd2", "gd3"]) {
+      const labels = costSum[stage + "_tickets"];
+      if (!labels?.length || !supportsStage(projectId(batchData.batch), stage)) continue;
+      const turns = costSum[stage + "_turns"];
+      cards.push({
+        label: "Chi phí ticket liên quan · GĐ" + stage.at(-1),
+        value: priceLabel(costSum[stage + "_cost_usd"], costSum[stage + "_unknown_model_turns"]),
+        sub: join(labels.join(", "), turns ? number(turns) + " lượt" : "", "Toàn bộ lịch sử"),
+      });
+    }
     host.replaceChildren(...cards.map(k => {
       const card = element("article", "cost-kpi");
       card.append(
@@ -941,6 +979,7 @@
       );
       return card;
     }));
+    if (missingNote(costSum)) host.append(element("p", "batch-note", "Chi phí ticket tạm tính. " + missingNote(costSum)));
     host.hidden = false;
   }
 
@@ -1037,9 +1076,9 @@
         : isFinal
           ? "Kết quả cuối · Lượt " + runNumber(id)
           : "Bước trung gian · Lượt " + runNumber(id);
-      const metaText = join(time(run.created_at), run.activity_label, number(run.message_count) + " tin",
+      const metaText = join(dateTime(run.created_at), run.activity_label, number(run.message_count) + " tin",
         run.model || run.provider, number(run.model_calls) + " lần gọi", duration(run.latency_ms),
-        formatCostShort(run.cost_estimate));
+        turnPrice(run.cost_estimate));
       const entry = renderRound(round.result, 0, { batch: true, scope: messageId, chatId: batchData.batch.chat_id, showGd2: isFinal });
 
       if (hasMultiple && !isFinal) {
@@ -1123,13 +1162,14 @@
     if (signal.aborted) return;
     if (!payload) throw new Error();
     // A project that is busy for a moment keeps what the page already shows of it.
-    const kept = [...batches.values()].filter(batch => payload.missing?.includes(batch.project_name));
+    batchSources = { missing: payload.missing, missing_sources: payload.missing_sources };
+    const fresh = new Set(payload.batches.map(batch => batch.batch_id));
+    const kept = [...batches.values()].filter(batch => !fresh.has(batch.batch_id) && sourceMissing(batchSources, batch));
     batches.clear();
     for (const batch of [...payload.batches, ...kept].sort((a, b) =>
       batchIsOpen(b) - batchIsOpen(a) || b.started_at - a.started_at)) {
       batches.set(batch.batch_id, batch);
       rememberProject(batch);
-      rememberChat(batch.chat_id, batch.chat_label);
     }
     const visible = visibleBatchesList();
     if (!visible.length) {
@@ -1143,13 +1183,17 @@
     setStatus($("batches-status"), missingNote(payload) || (visible.length ? ""
       : batches.size && activeProjectId !== "all" ? "Không có batch nào thuộc dự án đang chọn."
       : "Chưa có batch nào được ghi lại."));
-    $("batch-empty").hidden = Boolean(visible.length || batchId !== null);
+    $("batch-empty").hidden = Boolean(missingNote(payload) || visible.length || batchId !== null);
   }
 
   async function updateBatchDetail(signal) {
     const id = batchId;
     if (id === null) return;
     const summary = batches.get(id);
+    if (summary && sourceMissing(batchSources, summary)) {
+      setStatus($("batch-detail-status"), join(batchData ? "Dữ liệu cũ" : "", missingNote(batchSources)));
+      return;
+    }
     // A closed batch may receive run links or message outcomes after its collector work ends.
     const recentlyRead = Date.now() - batchDetailUpdated < savedTraceRefreshDelay;
     if (recentlyRead && batchData && !batchIsOpen(batchData.batch) && (!summary || (
@@ -1161,7 +1205,7 @@
     }
     const payload = await fetchBatchJson("/api/batches/" + encodeURIComponent(id), signal);
     if (signal.aborted || id !== batchId) return;
-    if (!payload) {
+    if (!payload || !matchesProject(payload.batch) || (summary && projectId(summary) !== projectId(payload.batch))) {
       batchData = null;
       $("batch-content").hidden = true;
       setStatus($("batch-detail-status"), "Không tìm thấy batch này.");
@@ -1195,7 +1239,7 @@
       try {
         const result = await fetchBatchJson("/api/rounds/" + id, signal);
         if (signal.aborted) return;
-        if (result && result.run.run_id !== id) throw new Error();
+        if (result && (result.run.run_id !== id || projectId(result.run) !== projectId(batch))) throw new Error();
         const previous = batchRoundCache.get(id);
         const signature = JSON.stringify(result);
         const revision = signature === previous?.signature ? previous.revision : (previous?.revision ?? 0) + 1;
@@ -1276,18 +1320,32 @@
     return details;
   }
 
-  function ticketLink(url, label) {
-    try {
-      const target = new URL(url);
-      if (target.protocol === "https:" && !target.username && !target.password) {
-        const link = element("a", "", label || target.href);
-        link.href = target.href;
-        return link;
+  function ticketLink(row, url, label) {
+    const links = element("span", "ticket-links");
+    const ref = String(url || label || "").trim();
+    const match = /^(?:https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/|([\w.-]+\/[\w.-]+)?#)([1-9]\d{0,9})(?:[/?#].*)?$/i.exec(ref);
+    const project = projectById(projectId(row));
+    const repo = match?.[1] || match?.[2] || project?.repo;
+    if (row.ticket_unresolved || (match && project?.repo && repo.toLowerCase() !== project.repo.toLowerCase())) {
+      links.textContent = "Chưa xác định ticket";
+    } else if (!match) {
+      links.textContent = label || "—";
+    } else {
+      const issue = match[3];
+      const admin = element("a", "", "#" + issue);
+      admin.href = ticketHref(projectId(row), issue);
+      admin.setAttribute("aria-label", "Mở ticket #" + issue + " của " + projectName(row) + " trong Admin");
+      links.append(admin);
+      if (match[1]) {
+        const github = element("a", "", "GitHub");
+        github.href = ref;
+        github.target = "_blank";
+        github.rel = "noopener noreferrer";
+        github.setAttribute("aria-label", "Mở ticket #" + issue + " của " + projectName(row) + " trên GitHub");
+        links.append(" ", github);
       }
-    } catch {
-      // Some historical runs have a ticket reference without a URL.
     }
-    return element("span", "", label || "—");
+    return links;
   }
 
   function renderInputs(panel, inputs, run, { batch, scope, chatId }) {
@@ -1303,7 +1361,7 @@
       const body = element("div");
       if (input.text) body.append(codeBlock(input.text, "Nội dung " + reference, { prose: true }));
       else body.append(element("span", "sub", "Không có văn bản"));
-      if (input.issue_url) body.append(ticketLink(input.issue_url, "Ticket của tin nhắn"));
+      if (input.issue_url) body.append(ticketLink(run, input.issue_url));
       item.append(element("span", "who", sender), body);
       return item;
     });
@@ -1350,7 +1408,7 @@
           step.reasoning_tokens == null ? "" : "suy luận " + number(step.reasoning_tokens) + " token",
           step.prompt_tokens == null ? "" : number(step.prompt_tokens) + " → " + number(step.completion_tokens) + " token",
           step.cached_tokens ? "cache " + number(step.cached_tokens) : "",
-          formatCostShort(step.cost_estimate),
+          turnPrice(step.cost_estimate),
           step.timeout_s == null ? "" : "giới hạn " + number(step.timeout_s) + " s",
           step.finish_reason, step.error_class, step.schema_error_kind)
         : join(duration(step.latency_ms), step.result_bytes == null ? "" : number(step.result_bytes) + " B", step.error);
@@ -1426,12 +1484,7 @@
 
   function proposalStateBadge(state) {
     const code = String(state || "HOLD").toUpperCase();
-    const cls = code === "READY" || code === "APPEND" ? code
-      : code === "NEED_INFO" ? "NEED"
-      : code === "HOLD" || code === "RELATED" || code === "APPEND_CLOSED" ? "HOLD"
-      : code === "CHAT" ? "CHAT"
-      : "ESC";
-    return element("span", "badge " + cls, code);
+    return statusBadge(...(runLabels.get(code) ?? [code, "danger"]));
   }
 
   function renderDecideProposal(parsed) {
@@ -1652,8 +1705,9 @@
     const fields = [
       ["Trạng thái", badge(run)], ["Luật", run.rule_display || legacyRuleLabel(run.decision_rule, matching?.rule_text)],
       ["Template", run.template], ["Hành động", action],
-      ["Ticket", ticketLink(run.ticket_url, run.ticket_ref)], ["Lượt thử", run.attempt_no]
+      ["Ticket", ticketLink(run, run.ticket_url, run.ticket_ref)], ["Lượt thử", run.attempt_no]
     ];
+    if (run.final_state) fields.push(["Mã trạng thái", run.final_state]);
     if (run.error_class) fields.push(["Lỗi", run.error_class]);
     if (run.retry_at != null) fields.push(["Thử lại lúc", time(run.retry_at)]);
     if (run.circuit_state) fields.push(["Circuit", run.circuit_state]);
@@ -1731,7 +1785,7 @@
     const pre = data.precheck == null ? "Chưa có dữ liệu" : data.precheck ? "Code xử lý" : "Chuyển trợ lý";
     const proposed = (data.proposal || []).map(label).join(", ")
       || (data.precheck && run.model_calls === 0 ? "Không gọi trợ lý" : "Chưa có dữ liệu");
-    const decision = phrase(data.decision, data.topics?.length === 1 && label(data.topics[0].intent));
+    const decision = phrase(actions.get(data.decision) || data.decision, data.topics?.length === 1 && label(data.topics[0].intent));
     for (const [title, value] of [["Code lọc trước", pre], ["Trợ lý đề xuất", proposed],
                                  ["Code quyết định", decision || "Chưa ghi nhận"]]) {
       const tile = element("div");
@@ -1758,22 +1812,17 @@
       else if (receipt.phase === "planned") wait = "Chưa đủ điều kiện gửi. Cần kiểm tra phiên và đích.";
     }
     const ready = allVersions.filter(v => v.route).length;
-    const gd2 = run.gd2_progress;
-    const gd2Summary = gd2
-      ? join(
-          gd2StatusLabels.get(gd2.status) || gd2.status,
-          gd2.verdict,
-          gd2.turn ? "vòng " + number(gd2.turn) : "",
-          gd2.last_action && gd2.status === "running" ? gd2.last_action : "",
-          gd2.evidence_count ? number(gd2.evidence_count) + " ảnh" : ""
-        )
-      : (wait || (ready ? ready + " phiên bản có kết quả" : "Chưa có kết quả đã xác minh"));
+    const fallback = !supportsStage(projectId(run), "gd2") ? "Không áp dụng"
+      : wait || (ready ? ready + " phiên bản có kết quả" : "Chưa có kết quả đã xác minh");
+    const gd2Summary = progressSummary(run.gd2_progress, fallback);
     for (const line of [
-      phrase(time(run.created_at), "GĐ1", pre),
+      phrase(dateTime(run.created_at), "GĐ1", pre),
       phrase("Trợ lý", proposed),
       phrase("Code", decision, allVersions.length && allVersions.length + " phiên bản"),
       phrase("GĐ2", gd2Summary)
     ]) timeline.append(element("li", "", line));
+    timeline.lastElementChild.dataset.gd2Fallback = fallback;
+    if (run.gd2_progress) timeline.lastElementChild.dataset.tone = sessionInfo(run.gd2_progress).tone;
     if (wait) timeline.lastElementChild.setAttribute("role", "status");
     card.append(heading, values, timeline);
 
@@ -1806,7 +1855,7 @@
     const count = element("small", "journey-count");
     count.setAttribute("role", "status");
     if (groups.length) card.append(filters, count);
-    else if (!wait && !gd2) card.append(element("p", "", "Chưa xác minh được mục tiêu từ nguồn của lượt này."));
+    else if (!wait && !run.gd2_progress) card.append(element("p", "", "Chưa xác minh được mục tiêu từ nguồn của lượt này."));
     const entries = [];
     groups.forEach(({ topic, title, rows }, i) => {
       const subject = "Chủ đề " + topic.index;
@@ -1901,75 +1950,18 @@
     return card;
   }
 
+  function progressSummary(gd2, fallback) {
+    return gd2 ? join(sessionInfo(gd2).label, gd2.verdict,
+      gd2.turn ? "vòng " + number(gd2.turn) : "", gd2.status === "running" ? gd2.last_detail : "",
+      gd2.evidence_count ? number(gd2.evidence_count) + " ảnh" : "") : fallback;
+  }
+
   function gd2IssueNumber(run) {
+    if (run.ticket_unresolved) return null;
     if (run.gd2_progress?.issue_number) return run.gd2_progress.issue_number;
     const ref = run.ticket_ref || run.ticket_url || "";
     const match = /(?:issues\/|#)(\d+)$/.exec(String(ref).trim());
     return match ? Number(match[1]) : null;
-  }
-
-  function gd2StageMetrics(progress) {
-    const status = progress?.status || "queued";
-    const action = String(progress?.last_action || "").toLowerCase();
-    const evidence = Number(progress?.evidence_count || 0);
-    const turn = Number(progress?.turn || 0);
-    // 5-stage index: 0=GĐ1 Tiếp nhận, 1=Tạo Ticket, 2=GĐ2 Phân tích, 3=Tái hiện QA, 4=Đăng GitHub
-    let activeIdx = 2;
-    let pct = 28;
-    if (status === "published" || status === "done") {
-      activeIdx = 5;
-      pct = 100;
-    } else if (status === "publishing" || progress?.stage === "publish") {
-      activeIdx = 4;
-      pct = 88;
-    } else if (status === "running") {
-      const inBrowser = evidence > 0 || action.startsWith("browser_") || action === "write_result" || action === "wrapup";
-      activeIdx = inBrowser ? 3 : 2;
-      pct = inBrowser
-        ? Math.min(82, 56 + evidence * 4 + Math.min(14, Math.floor(turn / 8)))
-        : Math.min(54, 34 + Math.min(18, turn * 2));
-    } else if (status === "failed") {
-      activeIdx = progress?.stage === "publish" ? 4 : (evidence > 0 ? 3 : 2);
-      pct = activeIdx === 4 ? 85 : activeIdx === 3 ? 65 : 40;
-    } else {
-      activeIdx = 2;
-      pct = 24;
-    }
-    return { status, activeIdx, pct };
-  }
-
-  function renderGd2Stepper(progress) {
-    const { status, activeIdx, pct } = gd2StageMetrics(progress);
-    const isRunning = gd2ActiveStatuses.has(status);
-    const isFailed = status === "failed";
-    const labels = ["GĐ1 Phân loại", "Tạo Ticket", "GĐ2 Phân tích", "Tái hiện QA", "Đăng GitHub"];
-    const wrap = element("div", "gd2-visual");
-
-    const stepper = element("ol", "gd2-stepper");
-    labels.forEach((label, idx) => {
-      let state = "pending";
-      if (idx < activeIdx) state = "done";
-      else if (idx === activeIdx) state = isFailed ? "failed" : "active";
-      const li = element("li", "gd2-step");
-      li.dataset.state = state;
-      const dot = element("span", "gd2-step-dot", state === "done" ? "✓" : state === "failed" ? "!" : String(idx + 1));
-      li.append(dot, element("span", "gd2-step-label", label));
-      stepper.append(li);
-    });
-
-    const track = element("div", "gd2-bar-track");
-    track.setAttribute("role", "progressbar");
-    track.setAttribute("aria-valuemin", "0");
-    track.setAttribute("aria-valuemax", "100");
-    track.setAttribute("aria-valuenow", String(pct));
-    const bucket = pct >= 100 ? 100 : Math.max(20, Math.min(90, Math.round(pct / 10) * 10));
-    const fill = element("div", "gd2-bar-fill");
-    fill.dataset.state = isFailed ? "failed" : isRunning ? "active" : "done";
-    fill.dataset.pct = String(bucket);
-    track.append(fill);
-
-    wrap.append(stepper, track);
-    return wrap;
   }
 
   function appendInlineMarkdown(parent, text) {
@@ -2004,399 +1996,43 @@
     if (last < text.length) parent.append(document.createTextNode(text.slice(last)));
   }
 
-  function clipSentence(text, max = 450) {
-    const clean = String(text || "").trim();
-    if (clean.length <= max) return clean;
-    const cut = clean.slice(0, max);
-    const sent = Math.max(cut.lastIndexOf(". "), cut.lastIndexOf("! "), cut.lastIndexOf("? "));
-    if (sent >= Math.floor(max * 0.35)) return cut.slice(0, sent + 1).trim();
-    const semi = cut.lastIndexOf("; ");
-    if (semi >= Math.floor(max * 0.35)) return cut.slice(0, semi).trim() + ".";
-    const space = cut.lastIndexOf(" ");
-    return (space > 40 ? cut.slice(0, space) : cut).replace(/[,;:\-–—]+$/, "").trim() + "…";
+  function githubIssue(id, number, url) {
+    const match = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/([1-9]\d*)$/.exec(url || "");
+    const repo = projectById(id)?.repo;
+    return match && Number(match[2]) === number && (!repo || match[1].toLowerCase() === repo.toLowerCase());
   }
 
-  function renderGd2Summary(summaryText, verdict) {
-    const lines = [];
-    for (const rawLine of String(summaryText || "").split(/\r?\n/)) {
-      const line = rawLine.trim();
-      if (!line) continue;
-      if (/^#{1,6}\s/.test(line) || /^[-*•]?\s*\*?\*?2\.\s*Lỗi/i.test(line)) break;
-      if (verdict && /^[-*•]?\s*\*?\*?Trạng thái GĐ2\s*:?/i.test(line)) continue;
-      lines.push(line);
-      if (lines.length >= 2) break;
+  function renderGd2Progress(container, run, showGd2 = true) {
+    const card = container.closest(".gd2-progress-card");
+    const issue = gd2IssueNumber(run), id = projectId(run);
+    const url = run.ticket_url || run.gd2_progress?.ticket_url;
+    const repo = projectById(id)?.repo;
+    // A transferred chat can still have old issues in a different repository.
+    const mismatch = [run.ticket_url, run.ticket_ref, run.gd2_progress?.ticket_url].some(value => {
+      const ref = /^(?:https:\/\/github\.com\/)?([\w.-]+\/[\w.-]+)(?:\/issues\/|#)(\d+)$/.exec(value || "");
+      return ref && (Number(ref[2]) !== issue || repo && ref[1].toLowerCase() !== repo.toLowerCase());
+    });
+    const visible = showGd2 && issue && !mismatch && (!projectById(id) || supportsStage(id, "gd2"));
+    if (card) card.hidden = !visible;
+    if (!visible) return;
+    const panel = showProgress(progressPanel(), issue, true, id);
+    const links = element("div", "gd2-feedback-head");
+    const ticket = element("a", "gd2-ticket-btn", "Ticket #" + issue);
+    ticket.href = ticketHref(id, issue);
+    links.append(ticket);
+    if (githubIssue(id, issue, url)) {
+      const github = element("a", "gd2-ticket-btn", "GitHub");
+      github.href = url;
+      github.target = "_blank";
+      github.rel = "noopener noreferrer";
+      links.append(github);
     }
-    if (!lines.length) return null;
-    const ul = element("ul", "gd2-summary-list");
-    for (const raw of lines) {
-      const cleaned = raw.replace(/^[-*•]\s+/, "");
-      const li = element("li");
-      const kv = /^\*\*([^*]+?)\*\*\s*:?\s*(.+)$/.exec(cleaned);
-      if (kv) {
-        const label = kv[1].replace(/:$/, "").trim();
-        li.append(element("span", "gd2-summary-key", label + ": "));
-        appendInlineMarkdown(li, clipSentence(kv[2].trim(), 450));
-      } else {
-        appendInlineMarkdown(li, clipSentence(cleaned, 450));
-      }
-      ul.append(li);
-    }
-    return ul;
-  }
-
-  function renderGd2Trace(panel, progress, isRunning, status, prevOpenKeys) {
-    const traceSteps = Array.isArray(progress.trace_steps) ? progress.trace_steps : [];
-    if (!traceSteps.length) return null;
-
-    const byRound = new Map();
-    let totalTools = 0;
-    let totalThinking = 0;
-    for (const s of traceSteps) {
-      const r = Number(s.round) || 1;
-      if (!byRound.has(r)) byRound.set(r, []);
-      byRound.get(r).push(s);
-      if (s.kind === "tool") totalTools += 1;
-      else if (s.kind === "thinking" || s.kind === "message") totalThinking += 1;
-    }
-    const roundNums = [...byRound.keys()].sort((a, b) => a - b);
-    const activeFilter = panel.dataset.gd2Filter || "all";
-
-    const section = element("div", "gd2-trace");
-    const head = element("div", "gd2-trace-head");
-    const title = element("strong", "",
-      "Chi tiết các vòng xử lý (" + number(roundNums.length) + " vòng · "
-      + number(totalTools) + " công cụ · " + number(totalThinking) + " thinking)");
-    const filterGroup = element("div", "gd2-trace-filters");
-    const filterDefs = [
-      ["all", "Tất cả (" + number(traceSteps.length) + ")"],
-      ["tool", "Công cụ (" + number(totalTools) + ")"],
-      ["thinking", "Thinking (" + number(totalThinking) + ")"],
-    ];
-    const filterButtons = [];
-    const roundNodes = [];
-
-    function applyFilter(mode, userTriggered = false) {
-      panel.dataset.gd2Filter = mode;
-      for (const { btn, key } of filterButtons) {
-        btn.setAttribute("aria-pressed", String(key === mode));
-      }
-      for (const { det, items } of roundNodes) {
-        let visibleCount = 0;
-        for (const { li, kind } of items) {
-          const show = mode === "all"
-            || (mode === "tool" && kind === "tool")
-            || (mode === "thinking" && (kind === "thinking" || kind === "message"));
-          li.hidden = !show;
-          if (show) visibleCount += 1;
-        }
-        det.hidden = visibleCount === 0;
-        if (userTriggered && mode !== "all" && visibleCount > 0) det.open = true;
-      }
-    }
-
-    for (const [key, label] of filterDefs) {
-      const btn = element("button", "chip gd2-filter-chip", label);
-      btn.type = "button";
-      btn.setAttribute("aria-pressed", String(key === activeFilter));
-      btn.addEventListener("click", () => applyFilter(key, true));
-      filterButtons.push({ btn, key });
-      filterGroup.append(btn);
-    }
-    head.append(title, filterGroup);
-    section.append(head);
-
-    const lastRound = roundNums.at(-1);
-    for (const r of roundNums) {
-      const rSteps = byRound.get(r);
-      const rTools = rSteps.filter(s => s.kind === "tool");
-      const rThink = rSteps.filter(s => s.kind === "thinking" || s.kind === "message");
-      const rFails = rTools.filter(s => s.status === "failed");
-      const rKey = "gd2-round-" + r;
-
-      const det = element("details", "gd2-round");
-      det.dataset.key = rKey;
-      if (prevOpenKeys.has(rKey)) {
-        det.open = prevOpenKeys.get(rKey);
-      } else {
-        det.open = (isRunning || status === "failed") ? r === lastRound : roundNums.length === 1;
-      }
-
-      const sum = element("summary");
-      const sumTitle = element("span", "gd2-round-title", "Vòng " + number(r));
-      const metaParts = [];
-      if (rThink.length) {
-        const isOnlyConclusion = rThink.every(s => s.kind === "message");
-        metaParts.push(isOnlyConclusion ? "Kết luận" : number(rThink.length) + " thinking");
-      }
-      if (rTools.length) metaParts.push(number(rTools.length) + " công cụ");
-      if (rFails.length) metaParts.push(number(rFails.length) + " lỗi");
-      const meta = element("span", "gd2-round-meta" + (rFails.length ? " has-error" : ""), metaParts.join(" · "));
-
-      const previewSource = rThink[0]?.summary || rTools[0]?.tool + (rTools[0]?.summary ? ": " + rTools[0].summary : "");
-      const preview = element("span", "gd2-round-preview", previewSource || "");
-      sum.append(sumTitle, meta, preview);
-      det.append(sum);
-
-      const ol = element("ol", "steps gd2-round-steps");
-      const itemRefs = [];
-      for (const step of rSteps) {
-        const isTool = step.kind === "tool";
-        const isMsg = step.kind === "message";
-        const cls = isTool
-          ? (step.status === "failed" ? "step tool tool-fail" : step.status === "running" ? "step tool tool-run" : "step tool")
-          : (isMsg ? "step msg-step" : "step think");
-        const li = element("li", cls);
-        const kindLabel = isTool
-          ? "Công cụ"
-          : (isMsg ? "Kết luận" : (step.subtype === "reasoning" ? "Suy luận" : "Thinking"));
-        const lblText = isTool
-          ? (step.tool || "tool")
-          : (isMsg ? "Tổng kết phiên" : "Kế hoạch & suy luận");
-        const metaText = isTool
-          ? join(
-              step.status === "running" ? "đang chạy…" : "",
-              duration(step.duration_ms),
-              step.exit_code != null ? "exit " + step.exit_code : "",
-              step.error,
-              step.ts ? time(step.ts) : ""
-            )
-          : join(step.ts ? time(step.ts) : "");
-
-        li.append(
-          element("span", "kind", kindLabel),
-          element("span", "lbl", lblText),
-          metaText ? element("span", "sub", " " + metaText) : ""
-        );
-
-        if (isTool) {
-          if (step.summary) li.append(element("div", "gd2-step-summary", step.summary));
-          if (step.args != null && (typeof step.args !== "object" || Object.keys(step.args).length > 0)) {
-            const argsKey = "gd2-step-" + step.seq + "-args";
-            const argsNode = codeBlock(step.args, "Tham số", { json: typeof step.args !== "string", collapsed: true });
-            if (argsNode.tagName === "DETAILS") {
-              argsNode.dataset.key = argsKey;
-              if (prevOpenKeys.has(argsKey)) argsNode.open = prevOpenKeys.get(argsKey);
-            }
-            li.append(argsNode);
-          }
-          if (step.result) {
-            const resKey = "gd2-step-" + step.seq + "-res";
-            const resNode = codeBlock(step.result, "Kết quả", { collapsed: true });
-            if (resNode.tagName === "DETAILS") {
-              resNode.dataset.key = resKey;
-              if (prevOpenKeys.has(resKey)) resNode.open = prevOpenKeys.get(resKey);
-            }
-            li.append(resNode);
-          }
-        } else if (step.text) {
-          const textNode = codeBlock(step.text, isMsg ? "Nội dung kết luận" : "Nội dung thinking", {
-            prose: true,
-            collapsed: step.text.length > 700,
-          });
-          if (textNode.tagName === "DETAILS") {
-            const txtKey = "gd2-step-" + step.seq + "-text";
-            textNode.dataset.key = txtKey;
-            if (prevOpenKeys.has(txtKey)) textNode.open = prevOpenKeys.get(txtKey);
-          } else {
-            textNode.classList.add("gd2-step-prose");
-          }
-          li.append(textNode);
-        }
-        ol.append(li);
-        itemRefs.push({ li, kind: step.kind });
-      }
-      det.append(ol);
-      section.append(det);
-      roundNodes.push({ det, items: itemRefs });
-    }
-
-    applyFilter(activeFilter);
-    return section;
-  }
-
-  function paintGd2Panel(panel, progress, issueNum, fallbackTicketUrl = null) {
-    const prevOpenKeys = new Map();
-    for (const det of panel.querySelectorAll("details[data-key]")) {
-      const rawKey = det.dataset.key;
-      prevOpenKeys.set(rawKey, det.open);
-      const stripped = rawKey.replace(/^\d+-/, "");
-      if (stripped !== rawKey) prevOpenKeys.set(stripped, det.open);
-    }
-
-    const status = progress?.status || "queued";
-    const isRunning = gd2ActiveStatuses.has(status);
-    const head = element("div", "gd2-progress-head");
-    const pill = element("span", "gd2-pill");
-    pill.dataset.status = status;
-    if (isRunning) pill.append(element("span", "gd2-pulse-dot"));
-    pill.append(gd2StatusLabels.get(status) || status);
-
-    if (!progress) {
-      head.append(pill, element("strong", "gd2-current-step",
-        issueNum ? "Ticket #" + issueNum + " đang chờ worker GĐ2 nhận việc…" : "Đang chờ GĐ2…"));
-      panel.replaceChildren(head, renderGd2Stepper(null));
-      return;
-    }
-
-    const traceSteps = Array.isArray(progress.trace_steps) ? progress.trace_steps : [];
-    const roundCount = traceSteps.length
-      ? Math.max(...traceSteps.map(s => Number(s.round) || 1))
-      : Number(progress.turn || 0);
-    const toolCount = progress.tool_calls_count != null
-      ? Number(progress.tool_calls_count)
-      : traceSteps.filter(s => s.kind === "tool").length;
-
-    const stepText = join(
-      roundCount ? (isRunning ? "Vòng " + number(roundCount) : number(roundCount) + " vòng") : "",
-      toolCount ? number(toolCount) + " công cụ" : "",
-      isRunning && progress.last_action && progress.last_action !== "done" ? progress.last_action : "",
-      progress.verdict || (isRunning ? progress.last_detail : "")
-    );
-    head.append(pill, element("strong", "gd2-current-step", stepText || "Đang xử lý…"));
-
-    const elapsedS = progress.started_at
-      ? Math.max(0, Math.round(((progress.finished_at || (Date.now() / 1000)) - progress.started_at)))
-      : null;
-    const usage = progress.usage || {};
-    const stats = element("dl", "kv gd2-kv");
-    const pairs = [
-      ["Model", join(progress.provider, progress.model) || "Chưa gán"],
-      ["Ảnh evidence", number(progress.evidence_count || 0) + " ảnh"],
-      ["Thời gian", join(
-        elapsedS != null ? number(elapsedS) + " s" : "",
-        progress.updated_at ? "cập nhật " + time(progress.updated_at) : ""
-      ) || "—"],
-      ["Token & chi phí", join(
-        usage.tokens_in || usage.tokens_out
-          ? formatCompactTokens(usage.tokens_in || 0) + " → " + formatCompactTokens(usage.tokens_out || 0) + " tok"
-          : "0 tok",
-        formatCostShort(progress.cost_estimate)
-      )],
-    ];
-    for (const [k, v] of pairs) {
-      stats.append(element("dt", "", k), element("dd", "", v));
-    }
-
-    const children = [head, renderGd2Stepper(progress), stats];
-
-    if (progress.error) {
-      const errBox = element("div", "gd2-feedback-banner");
-      errBox.dataset.tone = "error";
-      errBox.append(
-        element("strong", "", "Phát hiện lỗi GĐ2 ngay lập tức"),
-        element("p", "", progress.error)
-      );
-      children.push(errBox);
-    } else if (progress.result_summary || progress.verdict) {
-      const okBox = element("div", "gd2-feedback-banner");
-      okBox.dataset.tone = /không tái hiện|chưa xác minh/i.test(progress.verdict || "") ? "warn" : "ok";
-      const boxHead = element("div", "gd2-feedback-head");
-      boxHead.append(element("strong", "", join("Kết quả GĐ2", progress.verdict)));
-      const ticketUrl = progress.ticket_url || fallbackTicketUrl;
-      if (/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/issues\/\d+$/.test(ticketUrl)) {
-        const ghLink = element("a", "gd2-ticket-btn", "Xem chi tiết trên Ticket " + (progress.ticket_label || (issueNum ? "#" + issueNum : "")) + " ↗");
-        ghLink.href = ticketUrl;
-        ghLink.target = "_blank";
-        ghLink.rel = "noopener noreferrer";
-        boxHead.append(ghLink);
-      }
-      okBox.append(boxHead);
-      if (progress.result_summary) {
-        const formatted = renderGd2Summary(progress.result_summary, progress.verdict);
-        if (formatted) okBox.append(formatted);
-      }
-      children.push(okBox);
-    }
-
-    if (progress.publish && !progress.publish.skipped) {
-      const pub = progress.publish;
-      const pubNote = join(
-        pub.commentId ? "Comment #" + pub.commentId : "Đã cập nhật Issue",
-        pub.uploadedImages != null ? number(pub.uploadedImages) + " ảnh inline" : ""
-      );
-      children.push(element("p", "batch-note", "Xuất bản GitHub: " + pubNote));
-    }
-
-    const richTrace = renderGd2Trace(panel, progress, isRunning, status, prevOpenKeys);
-    if (richTrace) {
-      children.push(richTrace);
-    } else {
-      const steps = Array.isArray(progress.recent_steps) ? progress.recent_steps : [];
-      if (steps.length) {
-        const box = element("details");
-        box.dataset.key = "gd2-legacy-steps";
-        box.open = prevOpenKeys.has("gd2-legacy-steps") ? prevOpenKeys.get("gd2-legacy-steps") : (isRunning || status === "failed");
-        box.append(element("summary", "", "Nhật ký thao tác GĐ2 (" + number(steps.length) + " bước)"));
-        const ol = element("ol", "gd2-steps-list");
-        for (const s of [...steps].reverse()) {
-          const li = element("li");
-          li.append(
-            element("span", "cost-mono", time(s.ts)),
-            " ",
-            element("strong", "", join(s.turn ? "Vòng " + s.turn : "", s.action)),
-            s.detail ? " — " + s.detail : ""
-          );
-          ol.append(li);
-        }
-        box.append(ol);
-        children.push(box);
-      }
-    }
-    panel.replaceChildren(...children);
-  }
-
-  function scheduleGd2Poll() {
-    clearTimeout(gd2PollTimer);
-    gd2PollTimer = null;
-    if (!active || (view !== "runs" && view !== "batches")) return;
-    const panels = [...document.querySelectorAll("[data-gd2-issue][data-gd2-active='true']")]
-      .filter(node => !node.closest("[hidden]"));
-    if (!panels.length) return;
-    gd2PollTimer = setTimeout(async () => {
-      gd2PollTimer = null;
-      const seen = new Map();
-      for (const panel of panels) {
-        if (!panel.isConnected || panel.closest("[hidden]")) continue;
-        // The same number is another ticket in another project.
-        const number = panel.dataset.gd2Issue;
-        const issue = number + (panel.dataset.gd2Project ? "?project=" + panel.dataset.gd2Project : "");
-        if (!seen.has(issue)) {
-          try {
-            const resp = await request("/api/gd2/progress/" + issue);
-            if (resp && resp.ok) {
-              const payload = await resp.json();
-              seen.set(issue, payload.progress || null);
-            }
-          } catch {}
-        }
-        if (seen.has(issue)) {
-          const prog = seen.get(issue);
-          panel.dataset.gd2Active = String(!prog || gd2ActiveStatuses.has(prog.status));
-          paintGd2Panel(panel, prog, Number(number), panel.dataset.gd2Url || null);
-        }
-      }
-      scheduleGd2Poll();
-    }, 2000);
-  }
-
-  function renderGd2Progress(panel, run, showGd2 = true) {
-    const card = panel.closest(".gd2-progress-card");
-    const issueNum = gd2IssueNumber(run);
-    if (!showGd2 || (!run.gd2_progress && issueNum == null)) {
-      if (card) card.hidden = true;
-      return;
-    }
-    if (card) card.hidden = false;
-    const ticketUrl = run.gd2_progress?.ticket_url || run.ticket_url
-      || (/^https?:\/\//.test(String(run.ticket_ref || "")) ? run.ticket_ref : null);
-    if (issueNum != null) {
-      panel.dataset.gd2Issue = String(issueNum);
-      if (run.project != null) panel.dataset.gd2Project = String(run.project);
-      panel.dataset.gd2Active = String(!run.gd2_progress || gd2ActiveStatuses.has(run.gd2_progress.status));
-      if (ticketUrl) panel.dataset.gd2Url = ticketUrl;
-    }
-    paintGd2Panel(panel, run.gd2_progress || null, issueNum, ticketUrl);
-    queueMicrotask(scheduleGd2Poll);
+    container.replaceChildren(links, panel);
+    if (run.gd2_progress) paintProgress(panel, { project_id: id, number: issue, gd2: run.gd2_progress });
+    queueMicrotask(() => {
+      if (!run.gd2_progress || canDecide(id)) void pollProgress(panel);
+      else scheduleProgressPoll();
+    });
   }
 
   function renderRound({ run, inputs, steps, round_index }, index, { batch = false, scope = null, chatId = null, showGd2 = true } = {}) {
@@ -2407,8 +2043,8 @@
     round.querySelector(".round-title").textContent = join(
       "Vòng " + roundNumber,
       run.activity_label,
-      time(run.created_at),
-      formatCostShort(run.cost_estimate)
+      dateTime(run.created_at),
+      turnPrice(run.cost_estimate)
     );
     renderPrecheck(panel("precheck"), run);
     renderInputs(panel("inputs"), inputs, run, { batch, scope, chatId });
@@ -2417,9 +2053,7 @@
     renderProposal(panel("proposal"), orderedSteps, run);
     renderDecision(panel("decision"), run);
     renderGd2Progress(panel("gd2"), run, showGd2);
-    for (const disclosure of round.querySelectorAll("details")) {
-      disclosure.dataset.key = run.run_id + "-" + keyForDisclosure(disclosure);
-    }
+    round.dataset.runId = run.run_id;
     if (batch || index) {
       round.removeAttribute("id");
       for (const node of round.querySelectorAll("[id]")) node.removeAttribute("id");
@@ -2434,7 +2068,7 @@
       ? keyForDisclosure(focused.parentElement) : null;
     $("run-badge").replaceChildren(badge(run));
     const when = element("li");
-    when.append(element("b", "", time(run.created_at)), " · " + join(chatLabel(run), projectName(run)));
+    when.append(element("b", "", dateTime(run.created_at)), " · " + join(chatLabel(run), projectName(run)));
     const calls = element("li");
     calls.append(number(run.model_calls) + " lần gọi");
     if (duration(run.latency_ms)) calls.append(" · ", element("b", "", duration(run.latency_ms)));
@@ -2450,15 +2084,15 @@
       )));
     }
     const detailRounds = rounds || [{ run, inputs, steps }];
-    const totalRoundCost = detailRounds.reduce((acc, item) => acc + (item.run.cost_estimate?.cost_usd || 0), 0);
-    const anyCost = detailRounds.some(item => item.run.cost_estimate);
-    if (anyCost) {
+    const estimates = detailRounds.map(item => item.run.cost_estimate).filter(Boolean);
+    if (estimates.length) {
       const latestEst = run.cost_estimate || {};
       const costItem = element("li");
       const label = detailRounds.length > 1 ? "Tổng chi phí " + detailRounds.length + " vòng: " : "Chi phí ước tính: ";
-      const shownCost = detailRounds.length > 1
-        ? (totalRoundCost > 0 ? "~" + formatUsd(totalRoundCost) : "$0")
-        : (formatCostShort(latestEst) || "$0");
+      const known = estimates.filter(est => est.cost_usd != null && est.billing_mode !== "zero");
+      const unknown = estimates.filter(est => est.cost_usd == null).length;
+      const total = known.length || !unknown ? known.reduce((sum, est) => sum + est.cost_usd, 0) : null;
+      const shownCost = detailRounds.length > 1 ? priceLabel(total, unknown) : turnPrice(latestEst);
       costItem.append(label, element("b", "", shownCost));
       if (detailRounds.length === 1 && latestEst.peak === false) costItem.append(" · Off-Peak 0.5×");
       $("run-meta").append(costItem);
@@ -2479,12 +2113,14 @@
   }
 
   function keyForDisclosure(disclosure) {
-    return disclosure.dataset.key || disclosure.firstChild.textContent;
+    const runId = disclosure.closest(".round")?.dataset.runId;
+    const key = disclosure.dataset.key || disclosure.firstChild.textContent;
+    return runId ? runId + "-" + key : key;
   }
 
   function matchesFilters(run) {
     const stateMatches = filters.state === "hold-errors"
-      ? run.final_state === "HOLD" || Boolean(run.error_class)
+      ? run.final_state === "HOLD" || (run.has_error ?? Boolean(run.error_class))
       : !filters.state || run.final_state === filters.state;
     return stateMatches
       && (!filters.model || String(run.model ?? "").toLowerCase().includes(filters.model.toLowerCase()))
@@ -2497,6 +2133,7 @@
     const navRunCount = $("nav-run-count");
     if (navRunCount) {
       navRunCount.hidden = !sorted.length;
+      navRunCount.title = number(sorted.length) + " lượt đã tải, khớp bộ lọc";
       setText(navRunCount, sorted.length ? number(sorted.length) : "");
     }
     for (const [id, row] of rows) {
@@ -2520,7 +2157,8 @@
       const button = item.firstElementChild;
       button.setAttribute("aria-current", String(id === selectedId));
       const updated = run.updated_at ?? run.created_at;
-      const when = element("time", "", time(updated));
+      const when = element("time", "", dayName(updated) === "Hôm nay" ? time(updated) : dateTime(updated));
+      when.title = dateTime(updated);
       if (Number.isFinite(updated)) when.dateTime = new Date(updated * 1000).toISOString();
       const titleNode = element("span", "title");
       titleNode.append(runNumber(id) + " · " + chatLabel(run));
@@ -2528,10 +2166,12 @@
       const sub = element("span", "sub");
       if (projName) sub.append(element("span", "proj-tag", projName), " ");
       sub.append(join(
+          sourceMissing(runSources, run) ? "Dữ liệu cũ" : "",
           run.activity_label || run.decided_by, number(run.round_count) + " vòng", number(run.message_count) + " tin",
           run.template, run.model || run.provider,
           run.tool_calls == null ? "" : number(run.tool_calls) + " công cụ",
-          duration(run.latency_ms), formatCostShort(run.cost_estimate), run.ticket_ref, run.error_class,
+          duration(run.latency_ms), turnPrice(run.cost_estimate),
+          run.ticket_unresolved ? "Chưa xác định ticket" : run.ticket_ref, run.error_class,
           run.fallback_reason ? "fallback: " + run.fallback_reason : ""
         ));
       button.replaceChildren(badge(run), titleNode, when, sub);
@@ -2602,6 +2242,29 @@
   // Load routes on demand. Refreshing the secrets panel never resets an edited project.
   const projectForm = $("project-form");
   let projectData = null;
+  let settingsCatalogue = [];
+
+  function settingsProject(id) {
+    const entry = projectById(id);
+    return entry && !entry.guessed ? entry : settingsCatalogue.find(row => row.project_id === id);
+  }
+
+  function mainSettingsName() {
+    return settingsProject("legacy")?.project_name || (projectData ?? switcherProjectData)?.legacy_repo?.split("/").pop() || "Dự án chính";
+  }
+
+  // The shared catalogue may still be loading. Older servers only have the settings list.
+  async function readSettingsCatalogue(signal) {
+    if (settingsProject("legacy")) return [];
+    try {
+      const response = await request("/api/projects", { signal });
+      if (response?.ok) {
+        const { projects } = await response.json();
+        if (Array.isArray(projects)) return projects;
+      }
+    } catch { /* the list below also works on its own */ }
+    return [];
+  }
   let editingProject = null;
   let projectRequest = null;
   let projectGroups = [];
@@ -2609,8 +2272,8 @@
     invalid_repo: "Nhập owner/repo hoặc đường dẫn repo trên github.com.",
     invalid_name: "Nhập tên dự án từ 1 đến 80 ký tự.",
     invalid_groups: "Chọn ít nhất một nhóm hợp lệ. Nếu đã quét từ lâu, hãy quét lại.",
-    group_taken: "Nhóm đã được dùng, có việc cần giữ hoặc là nhóm cuối của luồng cũ. Hãy quét lại và chọn nhóm khác.",
-    confirm_transfer: "Hãy quét lại và xác nhận đúng các nhóm cần chuyển từ luồng cũ.",
+    group_taken: "Nhóm đã được dùng, có việc cần giữ hoặc là nhóm cuối của dự án chính. Hãy quét lại và chọn nhóm khác.",
+    confirm_transfer: "Hãy quét lại và xác nhận đúng các nhóm cần chuyển từ dự án chính.",
     repo_taken: "Repo đã có trong danh sách. Mở cấu hình dự án đó để thêm nhóm.",
     missing_token: "Chưa có token hợp lệ. Hãy nhập token riêng cho dự án.",
     repo_access: "Không đọc được repo hoặc Issues. Kiểm tra tên repo và quyền của token.",
@@ -2630,8 +2293,7 @@
 
   function projectStatus(message, tone = "") {
     const status = $("project-status");
-    status.dataset.tone = tone;
-    setStatus(status, message);
+    showNotice(status, { tone, text: message });
     if (tone === "error") status.focus();
   }
 
@@ -2651,6 +2313,7 @@
     if (reset) {
       projectRequest?.abort();
       projectRequest = projectData = stageState = null;
+      settingsCatalogue = [];
       stageRequest++;
       if (stagesDialog.open) stagesDialog.close();
       $("project-panel").inert = false;
@@ -2679,10 +2342,16 @@
       const data = await response.json();
       if (projectRequest !== controller) return null;
       if (!response.ok) throw new Error(data.error);
+      if (["list", "save", "freeze"].includes(op)) {
+        const entries = await readSettingsCatalogue(AbortSignal.any([controller.signal, AbortSignal.timeout(4000)]));
+        if (projectRequest !== controller) return null;
+        settingsCatalogue = entries;
+      }
       projectStatus("");
       return data;
     } catch (error) {
       if (projectRequest === controller) {
+        if (op === "list") markRead("projects", false);
         $("project-panel").inert = false;
         projectStatus(projectErrors[error.message] || "Chưa xác nhận được kết quả. Tải lại danh sách dự án.", "error");
       }
@@ -2695,13 +2364,6 @@
     }
   }
 
-  function projectButton(text, action) {
-    const button = element("button", "action-btn", text);
-    button.type = "button";
-    button.addEventListener("click", action);
-    return button;
-  }
-
   // Which stage starts new work for a project. The models are the same for all of them, see AI & Provider.
   const stagesPath = "/api/agent-reports/stages", stagesDialog = $("stages-confirm"), stagesPassword = $("stages-password");
   const stageNames = { gd2: "GĐ2 · Phân tích", gd3: "GĐ3 · Sửa lỗi" };
@@ -2709,12 +2371,18 @@
 
   function paintStages(line, project, name, intake) {
     const state = stageState?.projects?.[project];
+    const available = settingsProject(project)?.stages;
     const first = element("div", "stage");
     first.append(element("span", null, "GĐ1 · Đọc tin"), element("small", null, intake));
     line.replaceChildren(first, ...Object.entries(stageNames).map(([stage, label]) => {
-      if (typeof state?.[stage] !== "boolean") {
+      const missing = Array.isArray(available) && !available.includes(stage);
+      if (missing || stageState?.configured === false || typeof state?.[stage] !== "boolean") {
         const item = element("div", "stage");
-        item.append(element("span", null, label), element("small", null, !stageState ? "Đang đọc…" : stageState.failed ? "Chưa đọc được" : "Chưa có cho dự án này"));
+        const status = missing ? "Dự án này không có " + label.split(" ")[0]
+          : !stageState ? "Đang đọc…" : stageState.failed ? "Chưa đọc được"
+          : stageState.configured === false ? "Dịch vụ chưa cấu hình"
+          : available ? "Chưa có công tắc" : "Chưa có cho dự án này";
+        item.append(element("span", null, label), element("small", null, status));
         return item;
       }
       const item = element("label", "stage stage-switch"), input = element("input"), text = element("span", null, label);
@@ -2737,14 +2405,18 @@
 
   async function loadStages() {
     const seq = ++stageRequest;
+    setStatus($("stages-status"), "");
     let next = { failed: true };
     try {
-      const response = await request(stagesPath);
+      const response = await request(stagesPath, { signal: AbortSignal.timeout(8000) });
       if (!response || seq !== stageRequest) return;
       if (response.ok) next = await response.json();
     } catch { /* shown in each row */ }
     if (seq !== stageRequest) return;
     stageState = next;
+    markRead("stages", !next.failed);
+    if (next.failed) showNotice($("stages-status"), { tone: "danger", text: "Chưa đọc được trạng thái các giai đoạn. ",
+      action: actionButton("Thử lại", "", loadStages) });
     paintAllStages();
   }
 
@@ -2752,7 +2424,9 @@
     if (stagesDialog.open) return;
     stageAsked = { project, stage, on, name };
     setText($("stages-confirm-title"), (on ? "Bật " : "Tắt ") + stageNames[stage] + " cho " + name);
-    setText($("stages-confirm-note"), on ? "Ticket đang chờ sẽ được chạy ngay theo thứ tự, bằng model chung ở AI & Provider."
+    setText($("stages-confirm-note"), on ? stage === "gd2"
+      ? "Cho phép phân tích các ticket đang chờ khi Agent sẵn sàng."
+      : "Cho phép bắt đầu sửa các ticket đã duyệt khi Agent sẵn sàng."
       : stage === "gd2" ? "Không phân tích thêm ticket nào của dự án này. Ticket đang phân tích vẫn làm xong, ticket mới chờ đến khi bạn bật lại."
         : "Không bắt đầu sửa thêm ticket nào của dự án này. Ticket đang sửa hoặc đang chờ triển khai vẫn làm xong, ticket đã duyệt chờ đến khi bạn bật lại.");
     setText($("stages-confirm-ok"), on ? "Bật" : "Tắt");
@@ -2783,6 +2457,7 @@
       if (response.ok) {
         stageRequest++;
         stageState = { ...stageState, projects: reply.projects };
+        markRead("stages");
         stagesDialog.close();
         paintAllStages();
         projectStatus((on ? "Đã bật " : "Đã tắt ") + stageNames[stage] + " cho " + name + ".", "ok");
@@ -2798,49 +2473,53 @@
     stagesPassword.focus();
   });
 
+  function runBadge(item) {
+    return statusBadge(...(item.mode === "paused" ? ["Tạm dừng", "hold"] : item.running === true ? ["Đang chạy", "ok"]
+      : item.running === false ? ["Cần kiểm tra", "need"] : ["Chưa rõ trạng thái chạy", "idle"]));
+  }
+
+  // The main project runs inside the bot itself, the others have a process of their own.
+  function mainRunBadge() {
+    const tag = runBadge({ running: { running: true, stopped: false }[secretsData?.bot?.state] });
+    tag.id = "project-main-state";
+    return tag;
+  }
+
   function renderProjects(data) {
     closeProject();
     projectData = data;
+    markRead("projects");
     setSwitcherProjectData(data);
     $("project-body").hidden = false;
-    setText($("project-refresh"), "Tải lại");
+    setText($("project-refresh"), "Làm mới danh sách");
     const rows = $("project-rows");
     rows.replaceChildren();
-    function row(name, summary, state, tone) {
-      const line = element("div");
-      const info = element("div");
-      info.append(element("strong", null, name), element("div", "batch-note", summary));
-      const badge = element("span", "badge", state);
-      badge.dataset.tone = tone;
-      line.append(info, badge);
-      rows.append(line);
-      return line;
-    }
-    function stagesOf(line, project, name, intake) {
+    const main = { id: "legacy", name: mainSettingsName(), repo: data.legacy_repo, groups: data.legacy_groups,
+      mode: data.live_allowed === true ? "live" : data.live_allowed === false ? "shadow" : null, wildcard: data.wildcard };
+    const entries = [main, ...data.projects.map(item => ({ ...item, editable: true }))];
+    for (const item of entries) {
+      const project = String(item.id), entry = settingsProject(project);
+      const name = entry?.project_name || item.name;
+      const scope = item.wildcard ? "Tất cả nhóm" : item.groups.map(id => item.titles?.[id] || "Nhóm " + id).join(", ");
+      const repo = entry?.repo || item.repo || "Chưa cấu hình kho mã";
+      const ops = item.ops_chat_id ? join(item.ops_title || "Nhóm vận hành", String(item.ops_chat_id)) : "";
+      const rights = item.editable ? "" : item.wildcard ? "Có thể xác nhận phạm vi nhóm" : "Chỉ xem cấu hình nhóm và kho mã";
+      const decisions = entry?.owner_decisions === false ? "Không có bước duyệt ticket" : "";
+      const intake = { live: "Ghi ticket thật", shadow: "Thử nghiệm", paused: "Tạm dừng" }[item.mode] || "Chưa rõ chế độ";
+      const line = element("div"), info = element("div");
+      info.append(element("strong", null, name), element("div", "batch-note", join(repo, scope, ops, rights, decisions)));
+      line.append(info, item === main ? mainRunBadge() : runBadge(item));
+      if (item.editable && item.mode === "shadow") line.append(projectButton("Xem bản nháp", () => showDrafts(item)));
+      line.append(projectButton("Theo dõi", () => monitorProject(project)));
+      if (item.editable) line.append(projectButton("Cấu hình", () => editProject(item)));
+      if (item.wildcard) line.append(projectButton("Xác nhận phạm vi nhóm", () => editProject()));
       const part = element("div", "project-stages");
       part.setAttribute("role", "group");
       part.setAttribute("aria-label", "Giai đoạn của " + name);
       Object.assign(part.dataset, { project, name, intake });
       paintStages(part, project, name, intake);
       line.append(part);
-    }
-    const scope = data.wildcard ? "Tất cả nhóm" : data.legacy_groups.join(", ");
-    const legacy = row("Dự án hiện tại", [data.legacy_repo || "Chưa cấu hình repo", scope, "Chỉ xem"].join(" · "),
-      data.live_allowed ? "Đang chạy" : "Chạy thử", "ok");
-    legacy.append(projectButton("Theo dõi", () => monitorProject("legacy")));
-    if (data.wildcard) legacy.append(projectButton("Xác nhận nhóm cũ", () => editProject()));
-    stagesOf(legacy, "legacy", "Dự án hiện tại", data.live_allowed ? "Đang chạy" : "Chạy thử");
-    for (const item of data.projects) {
-      const shadow = item.mode === "shadow";
-      const state = item.mode === "paused" ? "Tạm dừng" : !item.running ? "Cần kiểm tra"
-        : shadow ? "Thử nghiệm" : "Ghi ticket thật";
-      const ops = item.ops_chat_id ? item.ops_title + " (" + item.ops_chat_id + ")" : "Ops hiện tại";
-      const line = row(item.name, [item.repo, item.groups.map(id => item.titles[id]).join(", "), ops].join(" · "),
-        state, !item.running ? "warn" : shadow ? "shadow" : "ok");
-      if (shadow) line.append(projectButton("Xem bản nháp", () => showDrafts(item)));
-      line.append(projectButton("Theo dõi", () => monitorProject(String(item.id))));
-      line.append(projectButton("Cấu hình", () => editProject(item)));
-      stagesOf(line, String(item.id), item.name, state);
+      rows.append(line);
     }
     void loadStages();
   }
@@ -2856,7 +2535,7 @@
       const summary = element("div");
       summary.append(element("strong", null, draft.title),
         element("p", null, draft.summary), element("p", "batch-note",
-          item.titles[draft.chat_id] + " · Tin " + draft.message_id + " · " + draft.processed_at));
+          item.titles[draft.chat_id] + " · Tin " + draft.message_id + " · " + dateTime(draft.processed_at)));
       panel.append(summary);
     }
     panel.append(projectButton("Đóng", () => closeProject()));
@@ -2898,7 +2577,7 @@
     const unavailable = group => used.has(group.id) || (group.locked && !canTransfer(group));
     for (const group of sorted) {
       if (freeze || unavailable(group)) continue;
-      ops.add(new Option(group.title + " (" + group.id + ")" + (canTransfer(group) ? " · Chuyển từ luồng cũ" : ""),
+      ops.add(new Option(group.title + " (" + group.id + ")" + (canTransfer(group) ? " · Chuyển từ dự án chính" : ""),
         String(group.id)));
     }
     if (selectedOps) ops.value = String(selectedOps);
@@ -2927,11 +2606,10 @@
       check.checked = freeze ? true : assigned.has(group.id) || (!check.disabled && chosen.has(group.id));
       label.append(check, element("strong", null, group.title), element("span", "batch-note", String(group.id)));
       const hint = assigned.has(group.id) ? "Đã liên kết" : isOps ? "Nhóm Ops"
-        : used.has(group.id) ? "Đã có dự án" : canTransfer(group) ? "Chuyển từ luồng cũ"
+        : used.has(group.id) ? "Đã có dự án" : canTransfer(group) ? "Chuyển từ dự án chính"
           : group.locked ? "Luồng cũ" : matches(group.title) ? "Tên khớp với repo" : "";
       if (hint) {
-        const badge = element("span", "badge", hint);
-        if (!check.disabled) badge.dataset.tone = "shadow";
+        const badge = statusBadge(hint, check.disabled ? "idle" : "run");
         label.append(badge);
       }
       list.append(label);
@@ -2967,7 +2645,7 @@
     $("project-confirm-transfer").required = !!moved.length;
     $("project-confirm-transfer").checked = false;
     setText($("project-transfer-label"), "Tôi xác nhận chuyển " + moved.join(", ") + " từ " +
-      projectData.legacy_repo + " sang " + repo + ". Lịch sử xử lý vẫn ở luồng cũ.");
+      mainSettingsName() + " sang " + repo + ". Lịch sử xử lý của nhóm sẽ hiển thị trong dự án nhận nhóm.");
     $("project-warning").hidden = !live.checked;
     $("project-confirm-live").required = live.checked;
     $("project-confirm-live").checked = false;
@@ -2987,11 +2665,11 @@
     const freeze = projectData.wildcard;
     projectForm.hidden = false;
     projectStatus("");
-    setText($("project-heading"), freeze ? "Xác nhận phạm vi luồng cũ" : item ? "Cấu hình " + item.name : "Thêm dự án");
+    setText($("project-heading"), freeze ? "Xác nhận phạm vi nhóm của " + mainSettingsName() : item ? "Cấu hình " + item.name : "Thêm dự án");
     for (const id of ["project-repo-fields", "project-ai", "project-settings"]) $(id).hidden = freeze;
     setText($("project-guide"), freeze
       ? "Listener đang nghe tất cả nhóm. Quét và giữ các nhóm đang chạy trước khi mời Listener vào nhóm mới. Sau khi lưu, các nhóm chưa gán sẽ được bỏ qua. Nhóm đã có lịch sử luôn được giữ."
-      : "Tên nhóm chỉ dùng để gợi ý. Chọn nhóm theo ID. Nếu chuyển nhóm từ luồng cũ, bạn cần xác nhận trước khi lưu.");
+      : "Tên nhóm chỉ dùng để gợi ý. Chọn nhóm theo ID. Nếu chuyển nhóm từ dự án chính, bạn cần xác nhận trước khi lưu.");
     $("project-repo").readOnly = !!item;
     $("project-repo").value = item?.repo || "";
     $("project-name").value = item?.name || "";
@@ -3081,13 +2759,19 @@
     const result = await projectCall(freeze ? "freeze" : "save", args);
     if (result) {
       renderProjects(result);
-      projectStatus(freeze ? "Đã giữ phạm vi nhóm cũ. Có thể thêm dự án mới." : "Đã lưu cấu hình dự án.", "ok");
+      projectStatus(freeze ? "Đã lưu phạm vi nhóm. Có thể thêm dự án mới." : "Đã lưu cấu hình dự án.", "ok");
       $("project-status").focus();
     }
   });
 
   function secretBadge(item) {
-    const badge = element("span", "badge secret-state", item.status);
+    const state = item.expiry_state === "expired" || item.expiry_state === "expiring" ? item.expiry_state : item.state;
+    const tone = state === "ok" ? "ok" : ["expiring", "missing"].includes(state) ? "need"
+      : ["expired", "bad_mode", "bad_owner", "bad_format"].includes(state) ? "danger" : "idle";
+    const text = state === "expired" ? "Cần thay" : state === "missing" ? "Chưa cấu hình"
+      : state === "expiring" && item.status === "OK" ? "Sắp hết hạn" : item.status === "OK" ? "Đã cấu hình" : item.status || "Chưa xác nhận";
+    const badge = statusBadge(text, tone);
+    badge.classList.add("secret-state");
     badge.dataset.state = item.state;
     return badge;
   }
@@ -3150,6 +2834,40 @@
   };
   const migrateAuditCommand = "sudo tg-triage secrets migrate-audit";
 
+  const resourceReads = new Map();
+  const resourceLabels = { keys: "Key và tài khoản", models: "Model GĐ2, GĐ3", vendors: "Hãng AI",
+    projects: "Dự án", stages: "Giai đoạn", history: "Lịch sử" };
+
+  function markRead(source, ok = true) {
+    resourceReads.set(source, { ok, at: ok ? Date.now() : resourceReads.get(source)?.at });
+    paintReadTimes();
+  }
+
+  function paintReadTimes() {
+    const target = $("secrets-updated");
+    const sources = { models: ["keys", "models", "vendors"], projects: ["projects", "stages"], history: ["history"], keys: ["keys"] };
+    const names = sources[resourceTab] ?? Object.keys(resourceLabels).filter(name => resourceReads.has(name));
+    target.replaceChildren(...names.map(source => {
+      const read = resourceReads.get(source);
+      const label = source === "keys" && resourceTab === "models" ? "GĐ1 và tài khoản" : resourceLabels[source];
+      const item = element("span", null, label + " ");
+      item.dataset.source = source;
+      if (!read) item.append("đang đọc…");
+      else if (!read.ok) {
+        item.dataset.tone = "danger";
+        item.append("chưa đọc được" + (read.at ? ", lần cuối " : ""));
+      }
+      if (read?.at) {
+        if (read.ok) item.append("đã đọc lúc ");
+        const stamp = element("time", null, time(read.at / 1000));
+        stamp.dateTime = new Date(read.at).toISOString();
+        item.append(stamp);
+      }
+      return item;
+    }));
+    target.hidden = !names.length;
+  }
+
   function renderSecrets(payload) {
     const expired = payload.secrets.filter(item => item.expiry_state === "expired").length;
     const expiring = payload.secrets.filter(item => item.expiry_state === "expiring").length;
@@ -3167,6 +2885,7 @@
     const indicator = $("secret-bot-state");
     const botText = "Bot: " + join(botLabel[bot.state], bot.state === "running" ? "mã tiến trình (PID) " + bot.pid : null);
     indicator.dataset.state = bot.state;
+    indicator.dataset.tone = { running: "ok", stopped: "need", transitioning: "run" }[bot.state] || "idle";
     setText(indicator, botText);
     const sidebarBotState = $("sidebar-bot-state");
     if (sidebarBotState) {
@@ -3181,15 +2900,12 @@
     }
     const sidebarBotDot = $("sidebar-bot-dot");
     if (sidebarBotDot) sidebarBotDot.dataset.state = bot.state;
-    const now = new Date();
-    const updated = $("secrets-updated");
-    updated.dateTime = now.toISOString();
-    setStatus(updated, "Cập nhật lúc " + now.toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" }));
+    $("project-main-state")?.replaceWith(mainRunBadge());
     let status = "";
     if (!payload.helper.available) status = "Dịch vụ ghi key chưa chạy trên server. Có thể dùng lệnh CLI.";
     else if (!payload.helper.write_ready) status = auditWriteBlockMessages[payload.helper.write_block_reason]
       || "Chưa thể ghi key. Kiểm tra trạng thái trên server.";
-    setStatus($("secrets-status"), status);
+    showNotice($("secrets-status"), { tone: "need", text: status });
     if (secretEditor?.botRef && !secretPendingId && bot.state !== "running" && !$("secret-form").hidden) {
       hideSecretRestart(bot.state);
     }
@@ -3215,14 +2931,6 @@
   const codexBodyLimit = 64 * 1024;
   const codexValueLimit = 60000;
 
-  function codexStamp(stamp) {
-    const date = new Date(stamp);
-    if (!Number.isFinite(date.getTime())) return null;
-    const pad = value => String(value).padStart(2, "0");
-    return pad(date.getDate()) + "/" + pad(date.getMonth() + 1) + "/" + date.getFullYear() + " "
-      + pad(date.getHours()) + ":" + pad(date.getMinutes());
-  }
-
   function detailRows(list, rows) {
     list.replaceChildren(...rows.flatMap(([label, value]) => [
       element("dt", null, label), element("dd", null, value || "—")
@@ -3241,7 +2949,7 @@
       account.hidden = !hasAccount;
       if (hasAccount) detailRows(account, [
         ["Tài khoản", info.account], ["Gói", codexPlan(info)],
-        ["Verify lúc", info.verified_at && codexStamp(info.verified_at)],
+        ["Xác minh", codexStamp(info.verified_at)],
         ["Bản trước", info.previous_available ? "Có" : "Chưa có"]
       ]);
       setStatus($("secret-codex-unavailable"), !info ? "Chưa đọc được trạng thái tài khoản Codex."
@@ -3322,15 +3030,15 @@
       if (!tile) {
         tile = element("a", "secret-tile");
         tile.href = "#secret-card-" + id;
-        tile.append(element("strong", null, label), element("span", "batch-note"), element("span", "badge secret-state"));
+        tile.append(element("strong", null, label), element("span", "batch-note"));
         overview.append(tile);
       }
       tile.hidden = !item;
       const [, description, badge] = tile.children;
       setText(description, value || "—");
-      badge.dataset.state = item?.state ?? "missing";
-      setText(badge, item?.state === "missing" ? "Chưa cấu hình"
-        : item?.expiry_state === "expired" ? "Cần thay" : item?.status ?? "Chưa xác nhận");
+      const next = secretBadge(item ?? {});
+      if (badge) badge.replaceWith(next);
+      else tile.append(next);
     }
   }
 
@@ -3421,13 +3129,15 @@
     return host;
   }
 
-  /** One line for each limit of an account, or what is left of its money. The reset time is on the page once little is left. */
+  /** Show the reset time on the page as well as the amount used, including on touch screens. */
   function quotaLines(quota, problem) {
     if (!quota) return [];
     const { windows, money, state } = quota;
     if (money) {
-      const line = element("small", null, (money.kind === "spent" ? "Đã tiêu tháng này " : "Số dư ") + money.amount + " " + money.currency);
-      if (money.kind === "balance" && Number(money.amount) <= 0) line.dataset.tone = "danger";
+      const amount = money.amount == null || !String(money.amount).trim() ? NaN : Number(money.amount);
+      const value = money.currency === "USD" ? formatUsd(amount) : Number.isFinite(amount) ? money.amount + " " + money.currency : "—";
+      const line = element("small", null, (money.kind === "spent" ? "Đã tiêu tháng này " : "Số dư ") + value);
+      if (money.kind === "balance" && amount <= 0) line.dataset.tone = "danger";
       return [line];
     }
     if (!windows.length) {
@@ -3448,10 +3158,8 @@
         line.dataset.tone = used >= 95 ? "danger" : used >= 80 ? "warn" : "";
         line.append(bar);
       }
-      line.append(element("span", null, used != null ? "đã dùng " + used + "%" : "còn " + left));
-      const reset = resets && "Làm mới lúc " + codexStamp(resets * 1000);
-      if (reset) line.title = reset;
-      if (reset && used >= 80) nodes.push(element("small", null, reset));
+      line.append(element("span", null, used != null ? "đã dùng " + used + "%" : left == null ? "—" : "còn " + left));
+      if (resets) nodes.push(element("small", null, "Đặt lại lúc " + dateTime(resets)));
       return nodes;
     });
   }
@@ -3465,22 +3173,21 @@
   // Two services read the limits by themselves every five minutes. The button only makes them start now.
   let quotaWaiting = false;
 
-  function paintQuotaRead(message) {
-    const times = Object.values(secretsData?.quota_read ?? {});
-    $("quota-ask").hidden = !times.length;
-    if (!times.length || quotaWaiting && !message) return;
-    const text = message || "Quota đọc lúc " + codexStamp(Math.min(...times) * 1000);
-    if ($("quota-read").textContent !== text) $("quota-read").textContent = text;
+  function paintQuotaRead() {
+    const times = secretsData?.quota_read;
+    $("quota-ask").hidden = !times || !Object.keys(times).length;
+    setText($("quota-read"), times ? join("Đã đọc hạn mức", "Codex " + dateTime(times.codex), "Các hãng khác " + dateTime(times.vendors)) : "");
   }
 
   $("quota-refresh").addEventListener("click", async () => {
     if (quotaWaiting) return;
-    const current = session, button = $("quota-refresh"), failed = "Chưa gửi được yêu cầu. Vui lòng thử lại.";
+    const current = session, button = $("quota-refresh"), status = $("quota-status");
+    const sources = Object.keys(secretsData?.quota_read ?? {});
+    const failed = "Chưa gửi được yêu cầu. Vui lòng thử lại.";
     let message = failed;
     quotaWaiting = true;
     button.setAttribute("aria-disabled", "true"); // a disabled button would lose the focus
-    $("quota-read").setAttribute("aria-live", "polite");
-    paintQuotaRead("Đang đọc quota…");
+    showNotice(status, { tone: "run", text: "Đang đọc hạn mức…" });
     try {
       const response = await request("/api/quota", { method: "POST", headers: { "X-CSRF-Token": secretsData.csrf_token }, signal: AbortSignal.timeout(8000) });
       if (response?.ok) {
@@ -3490,7 +3197,7 @@
         for (const end = Date.now() + 120000; Date.now() < end && current === session;) {
           await new Promise(resolve => setTimeout(resolve, 2000));
           const read = (await refreshSecrets())?.quota_read;
-          if (read && Object.values(read).every(time => time >= asked)) { message = ""; break; }
+          if (read && sources.length && sources.every(source => read[source] >= asked)) { message = ""; break; }
         }
       }
     } catch {
@@ -3498,8 +3205,7 @@
     } finally {
       quotaWaiting = false;
       button.removeAttribute("aria-disabled");
-      if (current === session) paintQuotaRead(message);
-      setTimeout(() => $("quota-read").setAttribute("aria-live", "off"), 1000);
+      if (current === session) showNotice(status, { tone: message === failed ? "danger" : "need", text: message });
     }
   });
 
@@ -3521,8 +3227,7 @@
   }
 
   function profileMessage(text, tone = "") {
-    $("profiles-message").dataset.tone = tone;
-    setStatus($("profiles-message"), text);
+    showNotice($("profiles-message"), { tone, text });
   }
 
   function clearDevice() {
@@ -3581,7 +3286,7 @@
       $("profiles-rows").before($("profiles-tools"));
       $("profiles-rows").replaceChildren();
       setText($("profiles-current"), "Chưa đọc được tài khoản");
-      $("profiles-current").dataset.tone = "warn";
+      $("profiles-current").dataset.tone = "need";
       $("profiles-quota").replaceChildren();
       setText($("profiles-count"), "");
       profileSnapshot = null;
@@ -3598,7 +3303,7 @@
     profileSnapshot = signature;
     $("profiles-quota").replaceChildren(...quotaLines(data.accounts.find(item => item.alias === data.active)?.quota, "Bấm Kiểm tra để đọc mức đã dùng"));
     setText($("profiles-current"), data.active ? "Đang dùng: " + data.active : "Chưa chọn tài khoản");
-    $("profiles-current").dataset.tone = data.active ? "ok" : "warn";
+    $("profiles-current").dataset.tone = data.active ? "ok" : "need";
     setText($("profiles-count"), data.accounts.length + " tài khoản");
     const rows = data.accounts.map(item => {
       const current = item.alias === data.active;
@@ -3617,8 +3322,7 @@
       const label = expired ? "Cần đăng nhập lại" : item.check === "network" ? "Lỗi kết nối"
         : item.check === "timeout" ? "Quá thời gian" : item.check && item.check !== "verified" ? "Cần kiểm tra"
         : current ? "Đang dùng" : item.check === "verified" ? "Đã xác minh" : "Chưa kiểm tra";
-      const badge = element("span", "badge", label);
-      badge.dataset.tone = item.check && item.check !== "verified" ? "warn" : current ? "ok" : "";
+      const badge = statusBadge(label, expired || (item.check && item.check !== "verified") ? "need" : current || item.check === "verified" ? "ok" : "idle");
       const status = element("div");
       status.append(badge);
       const quota = element("div", "quota");
@@ -3747,7 +3451,7 @@
       return;
     }
     const signature = JSON.stringify([payload.secrets, payload.helper, payload.previous, payload.codex,
-      payload.telegram_session, busy, payload.codex_accounts?.managed, payload.codex_accounts === null]);
+      payload.telegram_session, busy, payload.codex_accounts?.managed, Boolean(payload.codex_accounts?.accounts?.length), payload.codex_accounts === null]);
     if (signature === secretsSnapshot) return;
     secretsSnapshot = signature;
     const focusedElement = document.activeElement;
@@ -3775,7 +3479,7 @@
         ["Bắt buộc", item.required ? "Có" : "Không"],
         ["Thay lần cuối", secretDate(item.updated_at)],
         ["Người thay", item.updated_by],
-        ["Hết hạn", item.expires_at],
+        ["Hết hạn", dateTime(item.expires_at, { dateOnly: true })],
       ]);
       content.append(element("code", null, item.name), metadata);
       const codexItem = item.name === codexName;
@@ -3785,6 +3489,11 @@
         const unavailable = element("p", "batch-note");
         unavailable.id = "secret-codex-unavailable";
         content.append(account, unavailable);
+        if (payload.codex_accounts?.accounts?.length && !payload.codex_accounts.managed) {
+          const link = element("a", "model-link", "Quản lý tài khoản Codex tại AI & Provider");
+          link.href = "#secrets/accounts";
+          content.append(link);
+        }
       }
       const needsKey = item.state === "missing" || item.expiry_state === "expired" || (codexItem && !payload.codex?.configured);
       const previous = payload.previous[item.name];
@@ -3847,10 +3556,18 @@
         if (secretsRequest !== refresh) return null;
         secretsData = payload;
         renderSecrets(payload);
+        markRead("keys");
         if (view === "secrets") resumeSecretTracking(payload.active_job);
         return payload;
       } catch {
-        if (secretsRequest === refresh) setStatus($("secrets-status"), "Không đọc được trạng thái key. Đang thử lại…");
+        if (secretsRequest === refresh) {
+          markRead("keys", false);
+          for (const unit of modelUnits.values()) {
+            if (unit.name !== microbigName && unit.saved) unit.update(null);
+          }
+          paintModels();
+          showNotice($("secrets-status"), { tone: "danger", text: "Không đọc được key, tài khoản và model GĐ1. Đang thử lại…" });
+        }
         return null;
       } finally {
         if (secretsRequest === refresh) {
@@ -3861,14 +3578,6 @@
     })();
     secretsRequest = refresh;
     return refresh;
-  }
-
-  function secretDate(stamp) {
-    if (!stamp) return null;
-    const date = new Date(stamp);
-    return Number.isFinite(date.getTime()) ? date.toLocaleString("vi-VN", {
-      day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit"
-    }) : null;
   }
 
   function secretActionFocus(name, action) {
@@ -4080,8 +3789,7 @@
   function secretFeedback(state, tone, message, command = null) {
     const result = $("secret-result");
     result.dataset.state = state;
-    result.dataset.tone = tone;
-    setStatus(result, message);
+    showNotice(result, { tone, text: message });
     $("secret-recovery-command").replaceChildren(...(command ? [secretCommand(command)] : []));
   }
 
@@ -4641,10 +4349,10 @@
     ...profileSuccess,
     model_staged: "Đã lưu cấu hình dự kiến",
     ok_restarted: "Đã lưu, bot chạy lại", saved_next_start: "Đã lưu, hiệu lực lần tới",
-    restart_failed_rolled_back: "Đã quay về key cũ", rollback_failed: "Rollback hỏng",
-    recovery_required: "Cần kiểm tra trên server", restart_interrupted: "Restart bị ngắt",
-    rollback_restart_failed: "Bot chưa chạy lại khoẻ", interrupted_no_change: "Bị ngắt trước khi ghi",
-    bot_state_changed: "Bot đổi trạng thái", bad_format: "Sai định dạng", verify_failed: "Verify thất bại",
+    restart_failed_rolled_back: "Đã quay về key cũ", rollback_failed: "Khôi phục thất bại",
+    recovery_required: "Cần kiểm tra trên máy chủ", restart_interrupted: "Khởi động lại bị ngắt",
+    rollback_restart_failed: "Bot chưa hoạt động bình thường", interrupted_no_change: "Bị ngắt trước khi ghi",
+    bot_state_changed: "Bot đổi trạng thái", bad_format: "Sai định dạng", verify_failed: "Xác minh thất bại",
     config_invalid_rolled_back: "Cấu hình lỗi, đã khôi phục", write_failed_rolled_back: "Ghi lỗi, đã khôi phục",
     previous_invalid: "Bản trước không dùng được, giữ hiện tại",
     code_repro_busy: "Bot đang có phiên Codex App Server chạy — thử lại sau ít phút. Chưa thay đổi gì."
@@ -4663,17 +4371,17 @@
       const labels = ["Thời điểm", "Thao tác", "Mục", "Người thay", "Kết quả"];
       const rows = entries.map(entry => {
         const row = element("tr");
-        const action = { set: "Thay key", rollback: "Quay về", migrate: "Chuyển key" };
+        const model = entry.name === codexModelName || Object.hasOwn(workflowNames, entry.name);
+        const account = entry.name === codexName || Object.hasOwn(profileSuccess, entry.result);
+        const action = { set: model ? "Lưu model" : account ? "Đổi tài khoản Codex" : "Thay key",
+          rollback: "Khôi phục", migrate: "Chuyển key", check: "Chạy thử" };
         const outcome = entry.name === codexName && entry.result === "saved_next_start" ? "Đã lưu, áp dụng ở kết nối kế tiếp"
           : entry.name === limitName && entry.result === "model_staged" ? "Đã lưu lựa chọn dự phòng"
           : entry.name === "assistant-models" && entry.result === "model_staged" ? "Đã lưu lựa chọn model"
           : Object.hasOwn(secretHistoryLabels, entry.result) ? secretHistoryLabels[entry.result] : "Cần đối soát";
-        const workflow = workflowNames[entry.name];
-        const name = workflow ? "Model " + workflow
-          : entry.name === codexModelName ? join(entry.name, entry.model, entry.effort) : entry.name;
-        const cells = [secretDate(entry.ts), Object.hasOwn(profileSuccess, entry.result) ? "Tài khoản Codex"
-          : workflow && entry.action === "set" ? "Lưu model" : action[entry.action],
-          name, entry.actor, outcome];
+        const name = model ? join(modelUnits.get(entry.name)?.title || "Tìm bước tái hiện lỗi", entry.model, entry.effort)
+          : account ? "Tài khoản Codex" : secretsData?.secrets.find(item => item.name === entry.name)?.description || entry.name;
+        const cells = [secretDate(entry.ts), action[entry.action] || (account ? "Quản lý tài khoản" : "—"), name, entry.actor, outcome];
         row.append(...cells.map((value, index) => {
           const cell = element("td", null, value || "—");
           cell.dataset.label = labels[index];
@@ -4681,16 +4389,24 @@
         }));
         return row;
       });
+      markRead("history");
       $("secret-history-rows").replaceChildren(...rows);
       $("secret-history-table").hidden = !rows.length;
-      setStatus($("secret-history-status"), rows.length ? "" : "Chưa có lần thay key nào.");
+      setStatus($("secret-history-status"), rows.length ? "" : "Chưa ghi nhận thay đổi nào trong phạm vi này.");
     } catch {
       if (secretHistoryRequest === run && view === "secrets") {
+        markRead("history", false);
         setStatus($("secret-history-status"), "Chưa đọc được lịch sử. Thử lại khi dịch vụ sẵn sàng.");
       }
     } finally {
       if (secretHistoryRequest === run) secretHistoryRequest = null;
     }
+  }
+
+  function clearRunSelection() {
+    if (hashId() !== null) history.replaceState(null, "", "#runs");
+    updatePhoneView();
+    selectRun(null);
   }
 
   async function selectRun(id, refresh = false) {
@@ -4716,7 +4432,13 @@
       }
       if (!response.ok) throw new Error();
       const payload = await response.json();
-      if (ticket === detailRequest) renderDetail(payload);
+      if (ticket !== detailRequest) return;
+      if (!matchesProject(payload.run)) {
+        clearRunSelection();
+        setStatus($("detail-status"), "Lượt này thuộc dự án khác.");
+        return;
+      }
+      renderDetail(payload);
     } catch {
       if (ticket === detailRequest) setStatus($("detail-status"), "Không tải được chi tiết lượt.");
     }
@@ -4753,16 +4475,16 @@
     try {
       const page = await fetchPage(before);
       if (!page || pageRequest !== job) return;
+      runSources = { missing: page.missing, missing_sources: page.missing_sources };
       if (reconcile) {
         const freshIds = new Set(page.runs.map(run => run.run_id));
         const last = page.next_before == null ? null : page.runs.at(-1);
         for (const [id, run] of runs) {
-          if ((!last || newestFirst(run, last) <= 0) && !page.missing?.includes(run.project_name) && !freshIds.has(id) && !job.changes.has(id)) runs.delete(id);
+          if ((!last || newestFirst(run, last) <= 0) && !sourceMissing(runSources, run) && !freshIds.has(id) && !job.changes.has(id)) runs.delete(id);
         }
       }
       for (const run of page.runs) {
         rememberProject(run);
-        rememberChat(run.chat_id, run.chat_label);
         const updated = job.changes.get(run.run_id);
         if (!job.changes.has(run.run_id)) {
           if (matchesProject(run)) runs.set(run.run_id, run);
@@ -4794,6 +4516,9 @@
   }
 
   function changeFilters() {
+    pending.clear();
+    pendingCount = 0;
+    renderLive();
     runs.clear();
     nextBefore = null;
     $("load-more").hidden = true;
@@ -4808,14 +4533,15 @@
     const updated = batchView ? batchLastUpdate : lastUpdate;
     status.dataset.status = paused ? "paused" : online ? "live" : "offline";
     setText($("connection-label"), paused
-      ? batchView ? "Tạm dừng" : join("Tạm dừng (" + number(pendingCount) + ")", connected ? "" : "Mất kết nối")
-      : online ? "Realtime" : batchView && batchUnavailable ? "Mất kết nối · Đang thử lại"
+      ? join("Tạm dừng lúc " + time(pausedAt), pendingCount ? number(pendingCount) + " cập nhật" : "",
+        !batchView && !connected ? "Mất kết nối" : "")
+      : online ? "Trực tiếp" : batchView && batchUnavailable ? "Mất kết nối · Đang thử lại"
       : !batchView && everConnected ? "Đang kết nối lại" : "Đang kết nối");
     $("last-update").hidden = updated === null;
     formatTime($("update-time"), updated);
     const button = $("pause-button");
     button.setAttribute("aria-pressed", String(paused));
-    button.setAttribute("aria-label", paused ? "Tiếp tục cập nhật realtime" : "Tạm dừng cập nhật realtime");
+    button.setAttribute("aria-label", paused ? "Tiếp tục cập nhật trực tiếp" : "Tạm dừng cập nhật trực tiếp");
     button.title = paused ? "Tiếp tục" : "Tạm dừng";
     $("pause-icon").toggleAttribute("hidden", paused);
     $("resume-icon").toggleAttribute("hidden", !paused);
@@ -4827,7 +4553,6 @@
     const oldest = nextBefore === null ? null : [...runs.values()].sort(newestFirst).at(-1);
     for (const { run, created } of changes) {
       rememberProject(run);
-      rememberChat(run.chat_id, run.chat_label);
       const id = run.run_id;
       if (run.replaced_thread_id != null) {
         runs.delete(run.replaced_thread_id);
@@ -4844,7 +4569,7 @@
       if (id === selectedId) selectedChanged = true;
     }
     renderList();
-    if (!pageRequest) setStatus($("list-status"), runs.size ? "" : "Không có lượt phù hợp.");
+    if (!pageRequest) setStatus($("list-status"), missingNote(runSources) || (runs.size ? "" : "Không có lượt phù hợp."));
     if (follow && createdId !== null && latestId() === createdId && selectedId !== createdId) showRun(createdId);
     else if (selectedChanged) selectRun(selectedId, true);
     lastUpdate = Date.now() / 1000;
@@ -4858,6 +4583,7 @@
       return;
     }
     if (!Number.isSafeInteger(run?.run_id)) return;
+    if (!matchesFilters(run) && !runs.has(run.run_id) && !pending.has(run.run_id) && !runs.has(run.replaced_thread_id)) return;
     const created = event.type === "run.created";
     if (paused) {
       const earlier = pending.get(run.run_id);
@@ -4883,17 +4609,27 @@
       if (source !== stream) return;
       connected = true;
       everConnected = true;
-      if (!paused && lastUpdate === null) {
-        try {
-          lastUpdate = JSON.parse(event.data).server_time ?? null;
-        } catch {
-          lastUpdate = null;
-        }
+      try {
+        const hello = JSON.parse(event.data);
+        if (!paused && lastUpdate === null) lastUpdate = hello.server_time ?? null;
+        if (hello.missing) runSources = hello;
+      } catch {
+        lastUpdate = null;
       }
       // Refresh the first page after opening or reconnecting the stream.
       needsSnapshot = true;
       reconcileSnapshot();
       renderLive();
+    });
+    source.addEventListener("sources", event => {
+      if (source !== stream) return;
+      if (!paused) {
+        try { runSources = JSON.parse(event.data); } catch { return; }
+        setStatus($("list-status"), missingNote(runSources));
+        renderList();
+      }
+      needsSnapshot = true;
+      reconcileSnapshot();
     });
     for (const type of ["run.created", "run.updated"]) {
       source.addEventListener(type, event => {
@@ -4941,8 +4677,38 @@
     return span;
   }
 
+  const costStages = ["gd1", "gd2", "gd3"];
+
+  function syncCostFilters() {
+    if (costsStage !== "all" && !supportsStage(activeProjectId, costsStage)) costsStage = "all";
+    for (const item of document.querySelectorAll("[data-cost-stage]")) {
+      const stage = item.dataset.costStage;
+      item.hidden = stage !== "all" && !supportsStage(activeProjectId, stage);
+      item.setAttribute("aria-pressed", String(stage === costsStage));
+    }
+    for (const item of document.querySelectorAll("[data-cost-days]")) {
+      item.setAttribute("aria-pressed", String(Number(item.dataset.costDays) === costsDays));
+    }
+    for (const item of document.querySelectorAll("[data-cost-column]")) {
+      item.hidden = !supportsStage(activeProjectId, item.dataset.costColumn);
+    }
+    const absent = costStages.filter(stage => !supportsStage(activeProjectId, stage));
+    setStatus($("costs-stages-note"), absent.length
+      ? activeProject().name + " không có " + absent.map(stage => "GĐ" + stage.at(-1)).join(", ") + "." : "");
+  }
+
+  function stageCostCell(row, stage, ticket = false) {
+    const cell = element("td", "num-col");
+    const turns = row[stage + "_turns"];
+    cell.hidden = !supportsStage(activeProjectId, stage);
+    if (!supportsStage(projectId(row), stage)) cell.textContent = "Không áp dụng";
+    else if ((ticket && !turns) || (costsStage !== "all" && stage !== costsStage)) cell.textContent = "—";
+    else cell.textContent = (ticket ? number(turns) + " lượt · " : "") +
+      priceLabel(row[stage + "_cost_usd"], row[stage + "_unknown_model_turns"], null, row.missing_stages?.includes(stage));
+    return cell;
+  }
+
   function renderCosts(data) {
-    costsData = data;
     data.by_project?.forEach(rememberProject);
     const {
       summary,
@@ -4954,9 +4720,10 @@
       by_model: models = [],
       recent_turns: turns = [],
     } = data;
+    const partial = Boolean(missingNote(data) || summary.unknown_model_turns);
     const periodLabel = costsDays === 0 ? "toàn bộ lịch sử" : costsDays === 1 ? "24 giờ qua" : costsDays + " ngày qua";
     setStatus($("costs-status"), join(
-      "Phạm vi: " + periodLabel,
+      partial ? "Tạm tính" : "", periodLabel,
       activeProjectId === "all" ? "mọi dự án" : activeProject()?.name,
       number(summary.total_turns) + " lượt (" + number(summary.model_turns) + " gọi model, " + number(summary.zero_token_turns) + " lọc 0 token)",
       summary.unknown_model_turns ? number(summary.unknown_model_turns) + " lượt chưa có bảng giá" : "",
@@ -4965,10 +4732,10 @@
 
     const kpis = [
       {
-        label: "Tổng chi phí ước tính",
-        value: formatUsd(summary.total_cost_usd) || "$0",
+        label: partial ? "Chi phí tạm tính" : "Tổng chi phí ước tính",
+        value: summary.unknown_model_turns && summary.total_cost_usd == null ? "Chưa có giá" : priceLabel(summary.total_cost_usd),
         sub: join(
-          "API trực tiếp: " + (formatUsd(summary.api_cost_usd) || "$0"),
+          "API trực tiếp " + priceLabel(summary.api_cost_usd),
           summary.oauth_equivalent_usd > 0 ? "Quy đổi OAuth: " + formatUsd(summary.oauth_equivalent_usd) : ""
         ),
       },
@@ -4988,8 +4755,8 @@
       },
       {
         label: "Chi phí TB / lượt gọi model",
-        value: formatUsd(summary.avg_cost_per_model_turn) || "$0",
-        sub: number(summary.model_turns) + " lượt gọi model",
+        value: priceLabel(summary.avg_cost_per_model_turn, summary.unknown_model_turns && summary.avg_cost_per_model_turn == null),
+        sub: number(summary.model_turns - (summary.unknown_model_turns || 0)) + "/" + number(summary.model_turns) + " lượt có giá",
       },
     ];
     $("costs-kpis").replaceChildren(...kpis.map(k => {
@@ -4998,36 +4765,38 @@
       return card;
     }));
 
-    const cost = (turns, usd) => turns || usd ? formatUsd(usd) || "$0" : "—";
-    $("costs-project-card").hidden = projects.length < 2;
+    $("costs-project-card").hidden = projects.length < 2 && !missingNote(data);
     $("costs-project-rows").replaceChildren(...projects.map(row => {
       const tr = element("tr");
       const nameCell = element("td");
-      const choose = element("button", "text-button", row.project_name);
+      const choose = element("button", "text-button", projectName(row));
       choose.type = "button";
-      choose.title = "Chỉ xem chi phí của " + row.project_name;
+      choose.title = "Chỉ xem chi phí của " + projectName(row);
       choose.addEventListener("click", () => {
-        selectProject(String(row.project ?? "legacy"));
+        selectProject(projectId(row));
         $("costs-title").focus();
       });
       nameCell.append(choose);
       if (row.repo) nameCell.append(element("div", "batch-note", row.repo));
+      if (row.missing_stages?.length) nameCell.append(element("div", "batch-note",
+        "Thiếu " + row.missing_stages.map(stage => "GĐ" + stage.at(-1)).join(", ")));
       const totalCell = element("td", "num-col");
-      totalCell.append(element("strong", "", formatUsd(row.cost_usd) || "$0"));
+      totalCell.append(element("strong", "", priceLabel(row.cost_usd, row.unknown_model_turns, null, row.partial)));
       const share = summary.total_cost_usd > 0 ? row.cost_usd / summary.total_cost_usd * 100 : 0;
-      tr.append(nameCell, element("td", "num-col", number(row.turns) + " (" + number(row.model_turns) + " AI)"),
-        ...["gd1", "gd2", "gd3"].map(stage => element("td", "num-col", cost(0, row[stage + "_cost_usd"]))),
-        totalCell, element("td", "num-col", decimalFormat.format(share) + "%"));
+      tr.append(nameCell, element("td", "num-col", row.partial && !row.turns ? "—"
+        : number(row.turns) + " (" + number(row.model_turns) + " AI)"),
+        ...costStages.map(stage => stageCostCell(row, stage)),
+        totalCell, element("td", "num-col", partial || !summary.total_cost_usd ? "—" : decimalFormat.format(share) + "%"));
       return tr;
     }));
 
     const stageBody = $("costs-stage-rows");
     const stageFoot = $("costs-stage-foot");
-    stageBody.replaceChildren(...stages.map(row => {
+    stageBody.replaceChildren(...stages.filter(row => supportsStage(activeProjectId, row.stage)).map(row => {
       const tr = element("tr");
       const nameCell = element("td");
       nameCell.append(element("strong", "", row.stage_label));
-      const turnsCell = element("td", "num-col",
+      const turnsCell = element("td", "num-col", row.partial && !row.turns ? "—" :
         row.zero_token_turns
           ? number(row.turns) + " (" + number(row.model_turns) + " AI · " + number(row.zero_token_turns) + " code)"
           : number(row.turns));
@@ -5035,25 +4804,25 @@
         formatCompactTokens(row.tokens_in) + (row.cache_hit_tokens ? " / " + formatCompactTokens(row.cache_hit_tokens) : ""));
       const outCell = element("td", "num-col cost-mono",
         formatCompactTokens(row.tokens_out) + (row.reasoning_tokens ? " (+" + formatCompactTokens(row.reasoning_tokens) + ")" : ""));
-      const apiCell = element("td", "num-col", formatUsd(row.api_cost_usd) || "$0");
-      const oauthCell = element("td", "num-col", formatUsd(row.oauth_equivalent_usd) || "$0");
+      const apiCell = element("td", "num-col", priceLabel(row.api_cost_usd));
+      const oauthCell = element("td", "num-col", priceLabel(row.oauth_equivalent_usd));
       const totalCell = element("td", "num-col");
-      totalCell.append(element("strong", "", formatUsd(row.cost_usd) || "$0"));
+      totalCell.append(element("strong", "", priceLabel(row.cost_usd, row.unknown_model_turns, null, row.partial)));
       tr.append(nameCell, turnsCell, inCell, outCell, apiCell, oauthCell, totalCell);
       return tr;
     }));
     const footRow = element("tr", "costs-total-row");
     const footLabel = element("td");
-    footLabel.append(element("strong", "", costsStage === "all" ? "Tổng cả 3 giai đoạn" : "Tổng phạm vi đang lọc"));
+    footLabel.append(element("strong", "", partial ? "Tạm tính" : "Tổng phạm vi đang lọc"));
     const footTurns = element("td", "num-col", number(summary.total_turns) + " (" + number(summary.model_turns) + " AI)");
     const footIn = element("td", "num-col cost-mono",
       formatCompactTokens(summary.tokens_in) + (summary.cache_hit_tokens ? " / " + formatCompactTokens(summary.cache_hit_tokens) : ""));
     const footOut = element("td", "num-col cost-mono",
       formatCompactTokens(summary.tokens_out) + (summary.reasoning_tokens ? " (+" + formatCompactTokens(summary.reasoning_tokens) + ")" : ""));
-    const footApi = element("td", "num-col", formatUsd(summary.api_cost_usd) || "$0");
-    const footOauth = element("td", "num-col", formatUsd(summary.oauth_equivalent_usd) || "$0");
+    const footApi = element("td", "num-col", priceLabel(summary.api_cost_usd));
+    const footOauth = element("td", "num-col", priceLabel(summary.oauth_equivalent_usd));
     const footTotal = element("td", "num-col");
-    footTotal.append(element("strong", "", formatUsd(summary.total_cost_usd) || "$0"));
+    footTotal.append(element("strong", "", priceLabel(summary.total_cost_usd, summary.unknown_model_turns)));
     footRow.append(footLabel, footTurns, footIn, footOut, footApi, footOauth, footTotal);
     stageFoot.replaceChildren(footRow);
 
@@ -5081,11 +4850,11 @@
         const outCell = element("td", "num-col",
           formatCompactTokens(row.tokens_out) + (row.reasoning_tokens ? " (+" + formatCompactTokens(row.reasoning_tokens) + " reas)" : ""));
         outCell.dataset.label = "Token Out";
-        const avgCell = element("td", "num-col", formatUsd(row.avg_cost_usd) || "$0");
+        const avgCell = element("td", "num-col", priceLabel(row.avg_cost_usd, row.unknown_model_turns && row.avg_cost_usd == null));
         avgCell.dataset.label = "TB / lượt gọi";
         const totalCell = element("td", "num-col");
         totalCell.dataset.label = "Ước tính ($)";
-        totalCell.append(element("strong", "", formatUsd(row.cost_usd) || "$0"));
+        totalCell.append(element("strong", "", priceLabel(row.cost_usd, row.unknown_model_turns)));
         tr.append(nameCell, turnsCell, inCell, outCell, avgCell, totalCell);
         return tr;
       }));
@@ -5095,8 +4864,9 @@
     if (ticketTotals && ticketTotals.ticket_count) {
       setText(ticketSummaryEl, join(
         number(ticketTotals.ticket_count) + " ticket",
-        "Tổng " + (formatUsd(ticketTotals.total_cost_usd) || "$0"),
-        "TB " + (formatUsd(ticketTotals.avg_cost_per_ticket) || "$0") + "/ticket"
+        (ticketTotals.unknown_model_turns ? "" : partial ? "Tạm tính " : "Tổng ")
+          + priceLabel(ticketTotals.total_cost_usd, ticketTotals.unknown_model_turns),
+        ticketTotals.avg_cost_per_ticket == null ? "" : "TB " + formatUsd(ticketTotals.avg_cost_per_ticket) + "/ticket"
       ));
     } else {
       setText(ticketSummaryEl, "");
@@ -5112,15 +4882,7 @@
       ticketBody.replaceChildren(...tickets.map(row => {
         const tr = element("tr");
         const tCell = element("td");
-        if (row.ticket_url) {
-          const gh = element("a", "", row.ticket_label);
-          gh.href = row.ticket_url;
-          gh.target = "_blank";
-          gh.rel = "noopener noreferrer";
-          tCell.append(gh);
-        } else {
-          tCell.append(element("strong", "", row.ticket_label));
-        }
+        tCell.append(ticketLink(row, row.ticket_url, row.ticket_label));
         if (projectName(row)) tCell.append(" ", element("span", "proj-tag", projectName(row)));
         const subBits = element("div", "batch-note");
         subBits.append(dateTime(row.latest_ts));
@@ -5131,12 +4893,11 @@
           subBits.append(runLink);
         }
         tCell.append(subBits);
-        const stageCells = ["gd1", "gd2", "gd3"].map(stage => element("td", "num-col", row[stage + "_turns"]
-          ? number(row[stage + "_turns"]) + " lượt · " + (formatUsd(row[stage + "_cost_usd"]) || "$0") : "—"));
+        const stageCells = costStages.map(stage => stageCostCell(row, stage, true));
         const tokCell = element("td", "num-col cost-mono",
           formatCompactTokens(row.total_tokens_in) + " / " + formatCompactTokens(row.total_cache_hit_tokens) + " / " + formatCompactTokens(row.total_tokens_out));
         const sumCell = element("td", "num-col");
-        sumCell.append(element("strong", "", formatUsd(row.total_cost_usd) || "$0"));
+        sumCell.append(element("strong", "", priceLabel(row.total_cost_usd, row.unknown_model_turns)));
         tr.append(tCell, ...stageCells, tokCell, sumCell);
         return tr;
       }));
@@ -5172,7 +4933,7 @@
         tokCell.dataset.label = "Token (Cache %)";
         const costCell = element("td", "num-col");
         costCell.dataset.label = "Ước tính ($)";
-        costCell.append(element("strong", "", formatUsd(row.cost_usd, row.billing_mode) || "$0"));
+        costCell.append(element("strong", "", priceLabel(row.cost_usd, row.unknown_model_turns || row.billing_mode === "unknown", row.billing_mode)));
         tr.append(modelCell, modeCell, rateCell, turnsCell, tokCell, costCell);
         return tr;
       }));
@@ -5207,7 +4968,16 @@
           element("code", "", row.model || "Code (0 token)"),
           element("div", "batch-note", join(row.platform_label || row.provider, row.peak === true ? "Peak" : row.peak === false ? "Off-Peak 0.5×" : ""))
         );
-        const resCell = element("td", "", join(row.final_state, row.decision_rule, row.ticket_ref));
+        const resCell = element("td");
+        if (row.stage === "gd1") resCell.append(badge(row));
+        else {
+          const state = String(row.final_state || "").toLowerCase();
+          resCell.append(sessionInfo({ status: state }, row.stage).label);
+        }
+        resCell.title = join(row.final_state, row.decision_rule);
+        if (row.ticket_label || row.ticket_ref) {
+          resCell.append(" ", ticketLink(row, row.ticket_url, row.ticket_label || row.ticket_ref));
+        }
         resCell.dataset.label = "Kết quả / Ticket";
         const tokCell = element("td", "num-col cost-mono",
           row.tokens_in || row.tokens_out
@@ -5217,7 +4987,7 @@
         const costCell = element("td", "num-col");
         costCell.dataset.label = "Ước tính ($)";
         costCell.append(
-          element("strong", "", formatUsd(row.cost_usd, row.billing_mode) || "$0"),
+          element("strong", "", priceLabel(row.cost_usd, row.unknown_model_turns || row.billing_mode === "unknown", row.billing_mode)),
           " ",
           costPill(row.billing_mode, row.billing_label)
         );
@@ -5229,12 +4999,20 @@
 
   async function refreshCosts() {
     if (!active) return;
+    syncCostFilters();
     costsRequest?.abort();
     const controller = new AbortController();
     costsRequest = controller;
+    const scope = projectQuery(new URLSearchParams({ days: costsDays, stage: costsStage })).toString();
+    if (costsData?.scope !== scope) {
+      costsData = null;
+      for (const section of costsDashboard.querySelectorAll("section")) section.hidden = true;
+      for (const table of costsDashboard.querySelectorAll("#costs-kpis, tbody, tfoot, #costs-ticket-summary")) table.replaceChildren();
+    }
+    costsDashboard.setAttribute("aria-busy", "true");
     setStatus($("costs-status"), "Đang tải thống kê chi phí…");
     try {
-      const response = await request("/api/costs?" + projectQuery(new URLSearchParams({ days: costsDays, stage: costsStage })), {
+      const response = await request("/api/costs?" + scope, {
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]),
       });
       if (!response || controller.signal.aborted) return;
@@ -5242,10 +5020,18 @@
       const data = await response.json();
       if (controller.signal.aborted) return;
       renderCosts(data);
+      for (const section of costsDashboard.querySelectorAll("section:not(#costs-project-card)")) section.hidden = false;
+      costsData = { scope, note: $("costs-status").textContent, at: dateTime(Date.now() / 1000) };
     } catch {
-      if (!controller.signal.aborted) setStatus($("costs-status"), "Không tải được dữ liệu chi phí. Nhấn Làm mới để thử lại.");
+      if (!controller.signal.aborted) setStatus($("costs-status"), join(
+        costsData ? "Dữ liệu cũ (" + costsData.at + ") · " + costsData.note : "",
+        "Không tải được dữ liệu chi phí. Nhấn Làm mới để thử lại."
+      ));
     } finally {
-      if (costsRequest === controller) costsRequest = null;
+      if (costsRequest === controller) {
+        costsRequest = null;
+        costsDashboard.removeAttribute("aria-busy");
+      }
     }
   }
 
@@ -5576,8 +5362,20 @@
   const modelsDialog = $("models-confirm");
   const modelsPassword = $("models-password");
   const modelUnits = new Map();
-  let modelState = null, modelTimer = null, modelRequest = 0;
+  let modelState = null, modelTimer = null, modelRequest = 0, modelPosting = 0;
   let modelRun = null, modelsPending = null, modelsNotice = null;
+  let trialUntil = 0, trialTimer;
+  const trialWait = () => Math.max(0, Math.ceil((trialUntil - Date.now()) / 1000));
+
+  function setTrialWait(seconds) {
+    clearTimeout(trialTimer);
+    trialUntil = Number.isFinite(seconds) && seconds > 0 ? Date.now() + seconds * 1000 : 0;
+    const tick = () => {
+      stagesUnit.paint();
+      if (trialWait()) trialTimer = setTimeout(tick, 1000);
+    };
+    tick();
+  }
 
   const modelEntries = () => Object.entries(modelState?.options ?? {}).map(([id, efforts]) => modelEntry(id, efforts));
 
@@ -5662,8 +5460,7 @@
     }
 
     function show(tone, text) {
-      result.dataset.tone = tone;
-      setStatus(result, text && group.length > 1 ? spec.short + ": " + text : text);
+      showNotice(result, { tone, text: text && group.length > 1 ? spec.short + ": " + text : text });
     }
 
     function fill(values) {
@@ -5671,9 +5468,10 @@
     }
 
     unit.values = () => pick(key => pickers[key].value);
-    unit.changes = () => !unit.saved || !unit.ready ? [] : keys.filter(key => !same(pickers[key].value, unit.saved[key]))
+    unit.changes = () => !unit.saved ? [] : keys.filter(key => !same(pickers[key].value, unit.saved[key]))
       .map(key => ({ label: title + " · " + spec.slots[key].label, from: pickers[key].describe(unit.saved[key]), to: pickers[key].describe() }));
-    unit.problem = () => !keys.every(key => pickers[key].valid()) ? "Hãy chọn lại model ở " + title + "." : unit.conflict?.() ?? "";
+    unit.problem = () => !unit.ready ? "Hãy làm mới để kiểm tra cấu hình trước khi lưu."
+      : !keys.every(key => pickers[key].valid()) ? "Hãy chọn lại model ở " + title + "." : unit.conflict?.() ?? "";
     unit.describe = key => pickers[key].describe();
     /** The slots a trial is about: those that differ from what is saved, or all of them when none does. */
     unit.tried = () => {
@@ -5695,10 +5493,11 @@
     };
 
     unit.update = data => {
-      const next = unit.read(data);
+      const next = data && unit.read(data);
       const before = unit.saved, draft = unit.changes().length ? unit.values() : null;
       block.hidden = false;
-      Object.assign(unit, { ready: false, warning: "Chưa đọc được cấu hình. Hệ thống sẽ tự đọc lại." }, next);
+      Object.assign(unit, { ready: false, warning: draft ? "Chưa đọc được cấu hình. Lựa chọn chưa lưu vẫn được giữ. Hãy làm mới để thử lại."
+        : "Chưa đọc được cấu hình. Hệ thống sẽ tự đọc lại." }, next);
       if (next) {
         const kept = draft && keys.every(key => same(before[key], unit.saved[key]));
         const applied = draft && keys.every(key => same(draft[key], unit.saved[key]));
@@ -5713,9 +5512,10 @@
       const chosen = unit.values();
       if (!host) block.toggleAttribute("data-changed", group.some(one => one.changes().length));
       setStatus(warning, unit.warning ?? "");
+      const waiting = modelRun && modelRun.units.indexOf(unit) >= modelRun.at;
       for (const key of keys) {
         const off = unit.off?.(key) ?? "";
-        pickers[key].disabled = !unit.ready || unit.running || Boolean(off);
+        pickers[key].disabled = !unit.ready || unit.running || waiting || Boolean(off);
         setStatus(was[key], off || (unit.saved && unit.ready && !same(chosen[key], unit.saved[key])
           ? "Đang dùng: " + (pickers[key].describe(unit.saved[key]) || "chưa rõ") : ""));
       }
@@ -5743,11 +5543,8 @@
     unit.wait = send => new Promise(resolve => { settle = resolve; send(); });
 
     check.addEventListener("click", () => {
-      if (name === microbigName) openModelsDialog("check", [unit]);
-      else {
-        const usable = group.filter(one => one.ready && !one.idle?.()), changed = usable.filter(one => one.changes().length);
-        void runModels("check", changed.length ? changed : usable, "");
-      }
+      const usable = group.filter(one => one.ready && !one.idle?.()), changed = usable.filter(one => one.changes().length);
+      openModelsDialog("check", changed.length ? changed : usable);
     });
     rollback.addEventListener("click", () => openModelsDialog("rollback", [unit]));
     modelUnits.set(name, unit);
@@ -5770,22 +5567,37 @@
     const bar = $("models-bar");
     const { action, at, units } = modelRun ?? {};
     bar.hidden = !modelRun && !count && !modelsNotice;
-    bar.dataset.tone = modelRun ? "" : modelsNotice?.tone ?? (problem ? "warning" : "");
-    setText($("models-bar-text"), modelRun ? (action === "check" ? "Đang chạy thử " : action === "rollback" ? "Đang quay về · " : "Đang chạy thử và lưu ")
+    bar.dataset.tone = modelRun ? "" : modelsNotice?.tone ?? (problem ? "need" : "");
+    setText($("models-bar-text"), modelRun ? (action === "check" ? "Đang chạy thử " : action === "rollback" ? "Đang quay về · " : units[at].name === microbigName ? "Đang lưu " : "Đang chạy thử trước khi lưu ")
         + (units.length > 1 ? at + 1 + "/" + units.length + " · " : "") + units[at].title + "…"
-      : modelsNotice?.text ?? join(count + " thay đổi chưa lưu", problem));
+      : modelsNotice?.text ?? join(count + " thay đổi chưa lưu trong " + changed.length + " nhóm", problem));
     $("models-discard").hidden = $("models-save").hidden = Boolean(modelRun) || !count;
     $("models-save").disabled = Boolean(problem);
   }
 
+  // A refresh may change a revision or the effective choice while a previous group is saving.
+  function modelSnapshot(unit) {
+    const values = unit.values();
+    return JSON.stringify([values, unit.saved, unit.write(values), unit.ref, unit.previousRef,
+      unit.previousTarget, unit.status?.default_effort, unit.status?.updated_at,
+      unit.name === microbigName && [modelState?.revision, modelState?.catalog, modelState?.shared]]);
+  }
+
   function openModelsDialog(action, units) {
-    if (modelsBlocked() || modelsDialog.open) return;
+    if (!units.length || modelsBlocked() || modelsDialog.open) return;
     const saving = action === "set", own = units.some(unit => unit.name === microbigName);
-    modelsPending = { action, units, refs: new Map(units.map(unit => [unit, unit.previousRef])) };
-    setText($("models-confirm-title"), saving ? "Lưu thay đổi model" : (action === "check" ? "Chạy thử " : "Quay về lần lưu trước · ") + units[0].title);
-    $("models-confirm-list").replaceChildren(...units.flatMap(unit => saving ? [...unit.changes(), ...(unit.extra?.() ?? [])]
-      : [{ label: unit.title, to: action === "check" ? unit.tried().map(key => unit.describe(key)).join(" / ")
-        : unit.previousLabel || "Cặp model của lần lưu trước" }]).map(({ label, from, to }) => {
+    const trial = action === "check", passwordRequired = !trial || own;
+    modelsPending = { action, units, passwordRequired, confirmed: new Map(units.map(unit => [unit, modelSnapshot(unit)])) };
+    const title = units.length > 1 ? units.length + " nhóm model" : units[0].title;
+    setText($("models-confirm-title"), saving ? "Lưu thay đổi model" : trial ? "Chạy thử " + title : "Quay về lần lưu trước");
+    const changes = units.flatMap(unit => {
+      if (saving) return [...unit.changes(), ...(unit.extra?.() ?? [])];
+      if (!trial) return [{ label: unit.title, to: unit.previousLabel || "Cặp model của lần lưu trước" }];
+      const tried = unit.tried();
+      const keys = tried.length ? tried : Object.keys(unit.slots).filter(key => unit.values()[key].key);
+      return keys.map(key => ({ label: unit.title + " · " + unit.slots[key].label, to: unit.describe(key) }));
+    });
+    $("models-confirm-list").replaceChildren(...changes.map(({ label, from, to }) => {
       const row = element("li");
       const line = element("p");
       row.append(element("strong", null, label), line);
@@ -5793,19 +5605,26 @@
       line.append(element("b", null, to));
       return row;
     }));
-    setText($("models-confirm-note"), action === "rollback" ? "Quay về ngay, không chạy thử lại."
-      : action === "check" ? "Chạy thử dùng dữ liệu mẫu và có thể tốn hạn mức. Cấu hình đang dùng giữ nguyên."
-      : (units.some(unit => unit.name !== microbigName) ? "Model của Listener được chạy thử trước, không đạt thì giữ cấu hình cũ. " : "")
-        + (own ? "Model GĐ2 và GĐ3 được lưu ngay rồi chạy thử sau. " : "") + "Chỉ chạy thử ô bạn vừa đổi, có thể tốn hạn mức.");
-    setText($("models-confirm-ok"), saving ? "Chạy thử và lưu" : action === "check" ? "Chạy thử" : "Quay về");
+    const before = units.some(unit => unit.name !== microbigName);
+    const after = own && stagesUnit.changes().length && stagesUnit.tried().length;
+    setText($("models-confirm-note"), action === "rollback" ? "Quay về ngay, không chạy thử lại." + (units[0].restoreNote?.() ?? "")
+      : trial ? "Chạy thử dùng dữ liệu mẫu và có thể tốn hạn mức. Cấu hình đang dùng giữ nguyên."
+        + (passwordRequired ? "" : " Lần thử này không cần nhập lại mật khẩu.")
+      : (before ? "GĐ1 chạy thử trước khi lưu. Nếu thử không đạt, nhóm đó giữ cấu hình cũ. " : "")
+        + (after ? "GĐ2 và GĐ3 lưu trước, sau đó chạy thử model vừa chọn. Nếu thử không đạt, lựa chọn mới vẫn có hiệu lực. "
+          : own ? "GĐ2 và GĐ3 không có model mới cần chạy thử. " : "")
+        + (before || after ? "Chạy thử có thể tốn hạn mức." : ""));
+    setText($("models-confirm-ok"), saving ? "Lưu thay đổi" : trial ? "Chạy thử" : "Quay về");
+    $("models-password-label").hidden = modelsPassword.hidden = $("models-password-note").hidden = !passwordRequired;
     modelsPassword.value = "";
     modelsSending(false);
     modelsDialog.showModal();
-    modelsPassword.focus();
+    (passwordRequired ? modelsPassword : $("models-confirm-ok")).focus();
   }
 
   function modelsSending(sending, error = "") {
-    $("models-confirm-ok").disabled = modelsPassword.disabled = sending;
+    $("models-confirm-ok").disabled = sending;
+    modelsPassword.disabled = sending || !modelsPending?.passwordRequired;
     setText($("models-confirm-cancel"), sending ? "Đóng" : "Hủy");
     setStatus($("models-confirm-error"), error);
     modelsPassword.toggleAttribute("aria-invalid", Boolean(error));
@@ -5820,37 +5639,52 @@
   }
 
   /** Changes go one after another, as the server takes one at a time. One that fails keeps its choice on the board. */
-  async function runModels(action, units, password, refs = null) {
+  async function runModels(action, units, password, confirmed) {
     if (modelsBlocked()) return;
     const run = modelRun = { action, units, at: 0, password };
     const verb = { set: "lưu", check: "chạy thử", rollback: "quay về" }[action];
     const stop = ["reauth_failed", "locked", "rate_limited", "csrf", "unknown", "helper_unavailable", "write_not_ready", "left"];
-    let done = 0, last = null;
+    let done = 0, last = null, unconfirmed = 0;
     modelsNotice = null;
     for (; run.at < units.length; run.at++) {
       const unit = units[run.at];
+      if (!unit.ready || (action !== "rollback" && unit.problem()) || confirmed.get(unit) !== modelSnapshot(unit)) {
+        unit.show("warning", "Chưa gửi. Cấu hình hoặc lựa chọn đã thay đổi. Hãy kiểm tra rồi xác nhận lại.");
+        last = { ok: false, code: "changed" };
+        continue;
+      }
       unit.running = true;
       paintModels();
-      last = await unit.send(unit, action, run.password, refs?.get(unit));
+      last = await unit.send(unit, action, run.password, unit.previousRef);
       if (modelRun !== run) return;
       unit.running = false;
       if (last.ok) done++;
-      else if (stop.includes(last.code)) break;
+      else if (stop.includes(last.code)) {
+        if (last.code === "unknown") unconfirmed++;
+        for (const skipped of units.slice(run.at + 1)) skipped.show("warning", "Chưa gửi vì nhóm trước chưa hoàn tất. Hãy kiểm tra rồi thử lại.");
+        break;
+      }
     }
     run.password = "";
     modelRun = null;
-    if (modelsDialog.open && !last.ok && ["reauth_failed", "locked"].includes(last.code)) {
-      units[0].show("", "");
+    if (modelsDialog.open && run.at === 0 && !last.ok && ["reauth_failed", "locked"].includes(last.code)) {
       modelsSending(false, last.message);
       modelsPassword.value = "";
       modelsPassword.focus();
     } else {
       closeModelsDialog();
       const left = units.length - done;
-      modelsNotice = { tone: left ? "danger" : "ok", text: left
-        ? (done ? "Đã " + verb + " " + done + " nhóm. " : "") + left + " nhóm chưa " + verb + " được. Xem lý do ở từng nhóm."
-        : "Đã " + verb + " xong " + units.map(unit => unit.title).join(", ") + "." };
-      if (action === "check") modelsNotice = null;
+      const skipped = Math.max(0, units.length - run.at - 1);
+      const failed = left - skipped - unconfirmed;
+      const summary = [
+        done && "Đã " + verb + " " + done + " nhóm.",
+        failed && failed + " nhóm chưa " + verb + " được.",
+        unconfirmed && unconfirmed + " nhóm chưa rõ kết quả.",
+        skipped && skipped + " nhóm chưa gửi."
+      ].filter(Boolean).join(" ");
+      modelsNotice = { tone: left ? "danger" : last.warning ? "need" : "ok", text: left ? summary + " Xem lý do ở từng nhóm."
+        : "Đã " + verb + " xong " + units.map(unit => unit.title).join(", ") + "." + (last.warning ? " " + last.warning : "") };
+      if (action === "check" && !skipped) modelsNotice = null;
       const notice = modelsNotice;
       if (!left) setTimeout(() => { if (modelsNotice === notice) { modelsNotice = null; paintModels(); } }, 8000);
     }
@@ -5882,7 +5716,7 @@
 
   // Microbig has a separate settings file. Never submit its choices to the shared secrets helper.
   async function postMicrobig(action, password, selected, only) {
-    const seq = ++modelRequest;
+    const seq = modelPosting = ++modelRequest;
     clearTimeout(modelTimer);
     try {
       const response = await request(modelPath, { method: "POST",
@@ -5892,30 +5726,71 @@
       const reply = await response.json();
       if (seq !== modelRequest) return { ok: false, code: "left" };
       if (response.ok && reply.accepted) return { ok: true };
+      if (reply.error === "check_cooldown") return { ok: false, code: reply.error, retryAfter: reply.retry_after,
+        message: "Hai lượt chạy thử phải cách nhau ít nhất 30 giây." };
+      if (reply.error === "check_running") return { ok: false, code: reply.error,
+        message: "Một lượt chạy thử khác chưa xong. Hãy đợi kết quả trước khi thử lại." };
       const retry = Number.isFinite(reply.retry_after) ? " Thử lại sau " + time(Date.now() / 1000 + reply.retry_after) + "." : "";
-      return response.status === 409 ? { ok: false, code: "changed", message: "Cấu hình đã thay đổi hoặc đang có lượt chạy thử khác. Đã tải lại." }
+      return response.status === 409 ? { ok: false, code: "changed", message: "Cấu hình đã thay đổi. Hãy xem lại lựa chọn trước khi gửi." }
         : { ok: false, code: reply.error ?? "", message: reply.error === "locked" ? codexModelErrors.locked + retry
           : response.status === 401 ? secretErrors.reauth_failed
           : response.status === 429 ? "Quá nhiều yêu cầu. Thử lại sau ít phút." : "Máy chủ chưa nhận lựa chọn này. Hãy tải lại rồi thử lại." };
     } catch {
       return { ok: false, code: "unknown", message: "Chưa xác nhận được kết quả. Hãy xem lại lựa chọn đang dùng trước khi thử tiếp." };
+    } finally {
+      if (seq === modelPosting) modelPosting = 0;
     }
   }
 
-  async function sendMicrobig(unit, action, password) {
+  async function sendMicrobig(unit, action, password, previousRef) {
+    const run = modelRun;
+    if (action === "rollback" && previousRef !== modelState?.revision) {
+      const message = "Cấu hình đã thay đổi. Hãy xem lại lần lưu trước rồi xác nhận lại.";
+      unit.show("danger", message);
+      return { ok: false, code: "changed", message };
+    }
     const selected = action === "rollback" ? modelState.previous : unit.write(unit.values());
     const tried = unit.changes().length ? unit.tried() : null;
     unit.show("busy", action === "check" ? "Đang gửi yêu cầu chạy thử…" : "Đang lưu…");
     const outcome = await postMicrobig({ set: "save", rollback: "restore", check: "check" }[action], password, selected, action === "check" && tried?.length ? tried : null);
     if (outcome.code === "left") return outcome;
-    if (outcome.ok) closeModelsDialog();
-    unit.show(outcome.ok ? "success" : "danger", outcome.message ?? (action === "check" ? "" : "Đã lưu. Áp dụng từ lần phân tích tiếp theo."));
-    await loadMicrobigModels();
-    if (action === "set" && outcome.ok && modelState && tried?.length) {
-      const trial = await postMicrobig("check", password, selected, tried);
-      if (trial.code === "left") return trial;
-      if (!trial.ok) unit.show("warning", "Đã lưu. Chưa chạy thử được, hãy bấm Chạy thử sau ít phút.");
+    if (!outcome.ok) {
       await loadMicrobigModels();
+      if (run !== modelRun) return { ok: false, code: "left" };
+      if (outcome.retryAfter) setTrialWait(outcome.retryAfter);
+      unit.show("danger", outcome.message);
+      return outcome;
+    }
+    closeModelsDialog();
+    unit.savedCheckAt = null;
+    unit.show("busy", action === "check" ? "Đã gửi yêu cầu chạy thử." : action === "rollback" ? "Đã khôi phục." : "Đã lưu.");
+    await loadMicrobigModels();
+    if (run !== modelRun) return { ok: false, code: "left" };
+    if (action === "check") return outcome;
+    if (action === "rollback" || !tried?.length) {
+      unit.show("success", action === "rollback" ? "Đã khôi phục, không chạy thử lại." : "Đã lưu. Không có model mới cần chạy thử.");
+      return outcome;
+    }
+    // Only try the selection that was just saved, with the new revision from a successful read.
+    if (!unit.ready || !Object.entries(selected).every(([key, choice]) =>
+      modelState?.selected[key]?.model === choice?.model && modelState?.selected[key]?.effort === choice?.effort)) {
+      outcome.warning = "Chưa xác nhận lại được lựa chọn vừa lưu nên chưa chạy thử.";
+      unit.show("warning", "Đã lưu. " + outcome.warning);
+      return outcome;
+    }
+    unit.show("busy", "Đã lưu. Đang gửi yêu cầu chạy thử…");
+    const trial = await postMicrobig("check", password, selected, tried);
+    if (trial.code === "left") return trial;
+    await loadMicrobigModels();
+    if (run !== modelRun) return { ok: false, code: "left" };
+    if (trial.retryAfter) setTrialWait(trial.retryAfter);
+    if (!trial.ok || !unit.ready || !modelState?.check) {
+      outcome.warning = trial.ok ? "Chưa đọc được kết quả chạy thử." : "Chưa chạy thử được. " + trial.message;
+      unit.show("warning", "Đã lưu. " + outcome.warning);
+    } else {
+      unit.savedCheckAt = modelState.check.at;
+      unit.show(...microbigCheck(modelState.check));
+      if (modelState.check.state !== "ok") outcome.warning = "Xem kết quả chạy thử trong nhóm.";
     }
     return outcome;
   }
@@ -5932,8 +5807,9 @@
     // Without quota the trial goes on with the others, so this problem alone means that they work.
     const rest = check.problem === "quota" && new Set((check.only ?? Object.keys(check.selected)).map(key => check.selected[key]).filter(Boolean).map(choice => choice.model)).size > 1
       ? ". Model còn lại chạy được" : "";
-    return [tone, problem ? "Chạy thử chưa thành công: " + (check.model ? modelName(check.model) + " " : "") + problem + rest + "."
-      : states[check.state] + (tried === describeStages(modelState.selected) ? "." : " · " + tried + ".")];
+    const message = problem ? "Chạy thử chưa thành công: " + (check.model ? modelName(check.model) + " " : "") + problem + rest + "."
+      : states[check.state] + (tried === describeStages(modelState.selected) ? "." : " · " + tried + ".");
+    return [tone, (stagesUnit.savedCheckAt === check.at ? "Đã lưu. " : "") + message];
   }
 
   function describeStages(pair) {
@@ -5947,30 +5823,46 @@
   }
 
   async function loadMicrobigModels() {
+    if (modelPosting === modelRequest && modelPosting) return;
     const seq = ++modelRequest;
     clearTimeout(modelTimer);
     const fresh = () => seq === modelRequest && active && view === "secrets";
     const unit = modelUnits.get(microbigName);
     let wait = 30000;
     try {
-      const response = await request(modelPath);
+      const response = await request(modelPath, { signal: AbortSignal.timeout(8000) });
       if (!response || !fresh()) return;
       const data = await response.json();
       if (!fresh()) return;
       if (!response.ok) throw new Error();
+      markRead("models");
+      setStatus($("models-unavailable"), data.configured ? "" : "Chưa cấu hình dịch vụ model GĐ2 và GĐ3.");
       if (!data.configured) {
         modelState = null;
-        unit.block.hidden = true;
+        unit.ready = false;
+        unit.block.hidden = !unit.changes().length;
+        unit.warning = "Chưa cấu hình nhóm này. Lựa chọn chưa lưu vẫn được giữ.";
+        paintModels();
         refillVendors();
         return;
       }
+      if (resourceTab !== "projects" && !settingsProject("legacy") && (data.previous || !data.shared)) {
+        const catalogue = await readSettingsCatalogue(AbortSignal.timeout(4000));
+        if (!fresh()) return;
+        settingsCatalogue = catalogue;
+      }
+      const changedCheck = modelState?.check?.at !== data.check?.at || modelState?.check?.state !== data.check?.state;
       modelState = data;
       unit.update(data);
-      if (data.check) unit.show(...microbigCheck(data.check));
+      setTrialWait(data.check?.retry_after);
+      if (data.check && (changedCheck || unit.running)) unit.show(...microbigCheck(data.check));
+      else if (changedCheck && !unit.running) unit.show("", "");
       refillVendors();
       wait = ["pending", "running"].includes(data.check?.state) ? 5000 : 60000;
     } catch {
       if (!fresh()) return;
+      markRead("models", false);
+      setStatus($("models-unavailable"), "");
       unit.update(null);
     }
     paintModels();
@@ -5980,6 +5872,8 @@
   /** The unsaved choices stay while the Owner looks at another page. The password never does. */
   function leaveModels() {
     modelRequest++;
+    clearTimeout(trialTimer);
+    trialUntil = 0;
     clearTimeout(modelTimer);
     if (modelRun) modelRun.password = "";
     modelRun = modelsNotice = null;
@@ -5993,6 +5887,7 @@
   function forgetModels() {
     leaveModels();
     modelState = null;
+    setStatus($("models-unavailable"), "");
     for (const unit of modelUnits.values()) {
       Object.assign(unit, { saved: null, ready: false, running: false, ref: null, previousRef: null, status: null });
       unit.show("", "");
@@ -6170,7 +6065,7 @@
       const same = stages.findIndex((key, index) => values[spares[index]].key && vendor(key) === vendor(spares[index]));
       return same < 0 ? "" : ["GĐ2", "GĐ3"][same] + ": dự phòng cần model của hãng khác, vì model cùng hãng chung hạn mức.";
     },
-    idle: () => ["pending", "running"].includes(modelState?.check?.state),
+    idle: () => trialWait() > 0 || ["pending", "running"].includes(modelState?.check?.state),
     read(data) {
       if (!data) return null;
       const value = pair => Object.fromEntries([...stages, ...spares].map(key => [key, { key: pair[key]?.model ?? "", effort: pair[key]?.effort ?? null }]));
@@ -6178,11 +6073,24 @@
       return { ready: Boolean(data.catalog), saved: value(data.selected), previousRef: usable ? data.revision : null,
         previousLabel: usable && describeStages(data.previous),
         warning: !data.catalog ? "Chưa có danh sách model. Hệ thống sẽ tự đọc lại."
-          : data.shared ? "" : "Chưa dùng chung: GĐ2 của Dự án hiện tại vẫn theo cấu hình cũ, đi cùng model đọc tin. Chọn dự phòng rồi lưu một lần để áp dụng cho mọi dự án." };
+          : data.shared ? "" : "Chưa dùng chung. GĐ2 của " + mainSettingsName() + " vẫn theo model đọc tin. Lưu nhóm này để áp dụng cho mọi dự án." };
     },
-    extra: () => modelState?.shared ? [] : [{ label: "GĐ2 của Dự án hiện tại", from: "Cấu hình cũ", to: "Dùng chung dòng này" }],
+    restoreNote() {
+      const { shared, previous, selected } = modelState;
+      const common = spares.every(key => Object.hasOwn(previous, key));
+      const scope = shared === common ? "" : common ? " GĐ2 của " + mainSettingsName() + " sẽ dùng chung model với các dự án khác."
+        : " GĐ2 của " + mainSettingsName() + " sẽ thôi dùng chung và quay về model đọc tin.";
+      const lost = spares.filter(key => selected[key] && !previous[key])
+        .map(key => "model dự phòng của " + (key === "analysis_fallback" ? "GĐ2" : "GĐ3") + " (" + describeModel(selected[key]) + ")");
+      return scope + (lost.length ? " Sẽ bỏ " + lost.join(" và ") + "." : "");
+    },
+    extra: () => modelState?.shared ? [] : [{ label: "GĐ2 của " + mainSettingsName(), from: "Cấu hình cũ", to: "Dùng chung dòng này" }],
     painted(blocked) {
       if (!this.adopt) return;
+      const wait = trialWait(), button = $("mb-check");
+      const label = wait ? "Chạy thử sau " + wait + " giây" : "Chạy thử";
+      setText(button, label);
+      button.setAttribute("aria-label", label + " · " + this.title);
       this.adopt.hidden = !modelState || modelState.shared;
       this.adopt.disabled = !this.ready || blocked || Boolean(this.problem());
     },
@@ -6211,10 +6119,11 @@
   $("models-confirm-form").addEventListener("submit", event => {
     event.preventDefault();
     if (!modelsPending || modelRun) return;
-    const { action, units, refs } = modelsPending;
-    const password = modelsPassword.value;
+    const { action, units, confirmed } = modelsPending;
+    const password = modelsPending.passwordRequired ? modelsPassword.value : "";
+    modelsPassword.value = "";
     modelsSending(true);
-    void runModels(action, units, password, refs);
+    void runModels(action, units, password, confirmed);
   });
   $("models-confirm-cancel").addEventListener("click", closeModelsDialog);
   modelsDialog.addEventListener("close", () => { if (!modelsDialog.open) closeModelsDialog(); });
@@ -6225,7 +6134,7 @@
   const vendorPath = "/api/agent-reports/vendors";
   const vendorTools = $("vendors-tools");
   const vendorEnded = job => !job || ["done", "failed", "cancelled"].includes(job.phase);
-  let vendorState = null, vendorsOpen = false, vendorForm = null, vendorTimer = null, vendorRequest = 0, vendorRows = "", vendorShown = "", vendorChoices = "";
+  let vendorState = null, vendorsOpen = false, vendorForm = null, vendorTimer = null, vendorRequest = 0, vendorPosting = 0, vendorRows = "", vendorShown = "", vendorChoices = "";
 
   /** The block opens in the row of its vendor. A provider without a row of its own uses the one with the list. */
   function placeVendorTools(name) {
@@ -6234,8 +6143,7 @@
   }
 
   function vendorMessage(text, tone = "") {
-    $("vendors-message").dataset.tone = tone;
-    setStatus($("vendors-message"), text);
+    showNotice($("vendors-message"), { tone, text });
     vendorTools.hidden = !text && $("vendors-form").hidden && $("vendors-job").hidden;
   }
 
@@ -6359,8 +6267,8 @@
       const row = element("li", "provider-row");
       row.dataset.vendor = vendor.name;
       const busy = vendor.name === working;
-      const badge = element("span", "badge", busy ? "Đang kết nối" : vendor.connected ? "Đã kết nối" : "Chưa kết nối");
-      badge.dataset.tone = busy ? "warn" : vendor.connected ? "ok" : "";
+      const badge = statusBadge(busy ? "Đang kết nối" : vendor.connected ? "Đã kết nối" : "Chưa kết nối",
+        busy ? "run" : vendor.connected ? "ok" : "idle");
       const state = element("div");
       state.append(badge, element("div", "quota"));
       const who = element("div", "provider-who");
@@ -6415,16 +6323,19 @@
   }
 
   async function loadVendors() {
+    if (vendorPosting === vendorRequest && vendorPosting) return;
     const seq = ++vendorRequest;
     clearTimeout(vendorTimer);
     const fresh = () => seq === vendorRequest && active && view === "secrets";
     let wait = 0;
     try {
-      const response = await request(vendorPath);
+      const response = await request(vendorPath, { signal: AbortSignal.timeout(8000) });
       if (!response || !fresh()) return;
       const data = await response.json();
       if (!fresh()) return;
       if (!response.ok) throw new Error();
+      if (resourceReads.get("vendors")?.ok === false) vendorMessage("");
+      markRead("vendors");
       if (!data.configured) { stopVendors(); return; }
       renderVendors(data);
       if (!vendorEnded(data.job)) wait = 1500;
@@ -6432,14 +6343,15 @@
       if (!fresh()) return;
       vendorsOpen = true;
       showProviders();
-      vendorMessage("Chưa hỏi được máy chủ về các vendor. Hệ thống sẽ tự thử lại.", "danger");
+      markRead("vendors", false);
+      vendorMessage("Chưa đọc được danh sách hãng AI. Hệ thống sẽ tự thử lại.", "danger");
       wait = 5000;
     }
     if (wait) vendorTimer = setTimeout(loadVendors, wait);
   }
 
   async function sendVendor(body, control) {
-    const seq = ++vendorRequest;
+    const seq = vendorPosting = ++vendorRequest;
     clearTimeout(vendorTimer);
     control.disabled = true;
     let failure = "Chưa gửi được yêu cầu. Vui lòng thử lại.";
@@ -6459,6 +6371,7 @@
     } catch {
       // The next reading shows whether the server received it.
     } finally {
+      if (seq === vendorPosting) vendorPosting = 0;
       control.disabled = false;
     }
     if (seq !== vendorRequest) return;
@@ -6512,8 +6425,6 @@
     "Kiểm website", "Trả lời"];
   const analysisPhases = ["Tạo ticket", "Phân tích", "Tái hiện lỗi", "Ghi ticket", "Bạn duyệt"];
   const runningStates = new Set(["running", "publishing"]);
-  const progressWords = new Map([["running", "Đang chạy"], ["publishing", "Đang ghi ticket"], ["published", "Hoàn tất"],
-    ["done", "Hoàn tất"], ["failed", "Đã dừng"], ["queued", "Đang chờ"]]);
   const agentReasons = new Map([
     ["blocked", "Agent dừng và cần bạn quyết định."], ["needs_scope", "Cách sửa cần rộng hơn phạm vi đã duyệt."],
     ["scope", "Agent sửa ngoài phạm vi đã duyệt nên hệ thống không nhận."], ["no_change", "Agent không để lại thay đổi nào."],
@@ -6531,12 +6442,14 @@
   // Where the ticket is: [step, how it stands]. GĐ3's own state decides once there is a patch.
   function agentStep(progress, state, ticket) {
     const where = ticket?.state || "";
-    if (["replied", "self_replied", "skipped"].includes(where)) return [agentPhases.length, "done"];
-    const how = ticket && !ticket.paused && stateInfo(ticket).tone === "danger" ? "failed"
-      : ticket && stateInfo(ticket).who === "owner" ? "wait" : "active";
+    if (where === "skipped") return [agentPhases.length - 1, "skipped"];
+    if (["replied", "self_replied"].includes(where)) return [agentPhases.length, "done"];
+    const info = ticket && stateInfo(ticket);
+    const how = info?.tone === "danger" ? "failed" : info?.tone === "hold" ? "hold" : info?.who === "owner" ? "wait" : "active";
     if (where.startsWith("reply") || where === "content_wait") {
       const live = ticket.live?.status;
-      if (where === "content_wait" || ticket.reason === "agent_checking" || live === "requested") return [7, "active"];
+      if (where === "content_wait") return [6, "hold"];
+      if (ticket.reason === "agent_checking" || live === "requested") return [7, "active"];
       return ticket.agent && live && live !== "fixed" ? [7, "failed"] : [8, how];
     }
     if (where.startsWith("deploy")) return [6, how];
@@ -6544,16 +6457,21 @@
     if (/^(pr_|ci_|patch_|approval_)/.test(where)) return [4, how];
     const index = { prepare: 0, reproduce: 1, fix: 2, prove: 3, check: 3, done: 4 }[progress?.stage] ?? 0;
     const stopped = progress?.status === "failed" || ["execution-failed", "stale"].includes(state) || where === "rejected";
-    return [index, stopped ? "failed" : "active"];
+    return [index, stopped ? "failed" : !progress || progress.status === "queued" ? "hold"
+      : ["done", "published"].includes(progress.status) ? "wait" : "active"];
   }
 
-  function analysisStep(progress, state, idle) {
-    const done = ["published", "done"].includes(progress?.status);
-    if (done) return state === "awaiting-approval" || idle ? [4, "wait"] : state === "gd2-unclear" ? [4, "failed"]
-      : ["waiting-gd2", "waiting-model", "running"].includes(state) ? [4, "active"] : [5, "done"];
-    const index = progress?.status === "publishing" || progress?.stage === "publish" ? 3
-      : progress?.evidence_count > 0 || /^browser_|^write_result$|^wrapup$/.test(progress?.last_action || "") ? 2 : 1;
-    return [index, { failed: "failed", queued: "wait" }[progress?.status] || "active"];
+  function analysisStep(progress, state, owner) {
+    if (progress.publish?.skipped) return [3, "skipped"];
+    if (["published", "done"].includes(progress.status)) {
+      if (progress.status === "done" && !progress.publish) return [3, "pending"];
+      if (!owner) return [4, "done"];
+      if (["awaiting-approval", "gd2-unclear", "needs-human"].includes(state)) return [4, "wait"];
+      return ["queued", "executing", "review-ready", "rejected"].includes(state) ? [5, "done"] : [4, "pending"];
+    }
+    const index = progress.status === "publishing" || progress.stage === "publish" ? 3
+      : progress.stage === "reproduce" || progress.evidence_count > 0 || /^browser_|^write_result$|^wrapup$/.test(progress.last_action || "") ? 2 : 1;
+    return [index, { failed: "failed", queued: "hold", running: "active", publishing: "active" }[progress.status] || "pending"];
   }
 
   function renderStepper(labels, [current, how]) {
@@ -6566,22 +6484,13 @@
       const item = element("li", "gd2-step");
       item.dataset.state = state;
       if (index === current) item.setAttribute("aria-current", "step");
-      const dot = element("span", "gd2-step-dot", state === "done" ? "✓" : state === "failed" ? "!" : String(index + 1));
+      const dot = element("span", "gd2-step-dot", state === "done" ? "✓" : state === "skipped" ? "–" : state === "failed" ? "!" : String(index + 1));
       item.append(dot, element("span", "gd2-step-label", label));
       stepper.append(item);
     });
-    const percent = Math.min(100, Math.round((current + (how === "done" ? 0 : .5)) / labels.length * 10) * 10);
-    const track = element("div", "gd2-bar-track");
-    track.setAttribute("role", "progressbar");
-    track.setAttribute("aria-label", "Tiến độ");
-    track.setAttribute("aria-valuemin", "0");
-    track.setAttribute("aria-valuemax", "100");
-    track.setAttribute("aria-valuenow", String(percent));
-    const fill = element("div", "gd2-bar-fill");
-    fill.dataset.state = how;
-    fill.dataset.pct = String(percent);
-    track.append(fill);
-    wrap.append(stepper, track);
+    const step = Math.min(current + 1, labels.length);
+    const description = "Bước " + step + "/" + labels.length + " · " + (how === "skipped" ? "Đã bỏ qua " : "") + labels[step - 1];
+    wrap.append(element("strong", "gd2-current-step", description), stepper);
     return wrap;
   }
 
@@ -6589,10 +6498,10 @@
     const tool = step.kind === "tool", message = step.kind === "message";
     const item = element("li", tool ? "step tool" + (step.status === "failed" ? " tool-fail" : step.status === "running" ? " tool-run" : "")
       : message ? "step msg-step" : "step think");
-    item.dataset.kind = tool ? "tool" : "thinking";
+    item.dataset.kind = tool ? "tool" : message ? "message" : "thinking";
     const meta = join(tool && step.status === "running" ? "đang chạy…" : "", tool && step.duration_ms ? duration(step.duration_ms) : "",
       tool && step.exit_code != null ? "exit " + step.exit_code : "", tool ? step.error : "", step.ts ? time(step.ts) : "");
-    item.append(element("span", "kind", tool ? "Công cụ" : message ? "Kết luận" : step.subtype === "reasoning" ? "Suy luận" : "Thinking"),
+    item.append(element("span", "kind", tool ? "Công cụ" : message ? "Kết luận" : "Suy luận"),
       element("span", "lbl", tool ? step.tool || "tool" : message ? "Tổng kết phiên" : "Kế hoạch & suy luận"),
       element("span", "sub", " " + meta));
     const part = (name, value, label, options) => {
@@ -6606,25 +6515,30 @@
       if (step.args) part("args", step.args, "Tham số", { collapsed: true });
       if (step.result) part("result", step.result, "Kết quả", { collapsed: true });
     } else if (step.text) {
-      part("text", step.text, message ? "Nội dung kết luận" : "Nội dung thinking", { prose: true, collapsed: step.text.length > 700 });
+      part("text", step.text, message ? "Nội dung kết luận" : "Nội dung suy luận", { prose: true, collapsed: step.text.length > 700 });
     }
     return item;
   }
 
   function renderTrace(panel, progress, stage) {
-    const steps = progress.trace_steps;
+    const steps = progress.trace_steps?.length ? progress.trace_steps : (progress.recent_steps || []).map((step, index) => ({
+      kind: "tool", seq: index + 1, round: step.turn, ts: step.ts, tool: step.action === "quota" ? "Chờ hạn mức" : step.action,
+      summary: step.detail
+    }));
     if (!steps.length) return null;
     const rounds = new Map();
     for (const step of steps) rounds.set(step.round || 1, [...(rounds.get(step.round || 1) || []), step]);
     const tools = steps.filter(step => step.kind === "tool").length;
+    const messages = steps.filter(step => step.kind === "message").length;
+    const thoughts = steps.length - tools - messages;
     const section = element("div", "gd2-trace");
     const head = element("div", "gd2-trace-head");
     const filters = element("div", "gd2-trace-filters");
     head.append(element("strong", "", "Chi tiết các vòng xử lý (" + number(rounds.size) + " vòng · " + number(tools) + " công cụ · "
-      + number(steps.length - tools) + " thinking)"), filters);
+      + number(thoughts) + " suy luận · " + number(messages) + " kết luận)"), filters);
     section.append(head);
     const apply = (mode, opened) => {
-      panel.dataset.filter = mode;
+      panel.filters.set(stage, mode);
       for (const button of filters.children) button.setAttribute("aria-pressed", String(button.dataset.mode === mode));
       for (const round of section.querySelectorAll(".gd2-round")) {
         let shown = 0;
@@ -6636,7 +6550,7 @@
         if (opened && mode !== "all" && shown) round.open = true;
       }
     };
-    for (const [mode, label, count] of [["all", "Tất cả", steps.length], ["tool", "Công cụ", tools], ["thinking", "Thinking", steps.length - tools]]) {
+    for (const [mode, label, count] of [["all", "Tất cả", steps.length], ["tool", "Công cụ", tools], ["thinking", "Suy luận", thoughts], ["message", "Kết luận", messages]]) {
       const button = element("button", "chip gd2-filter-chip", label + " (" + number(count) + ")");
       button.type = "button";
       button.dataset.mode = mode;
@@ -6648,70 +6562,83 @@
     for (const [index, items] of [...rounds].sort((a, b) => a[0] - b[0])) {
       const used = items.filter(step => step.kind === "tool");
       const failed = used.filter(step => step.status === "failed").length;
-      const thinking = items.filter(step => step.kind !== "tool");
+      const thinking = items.filter(step => step.kind !== "tool" && step.kind !== "message");
+      const conclusions = items.filter(step => step.kind === "message");
       const round = element("details", "gd2-round");
       round.dataset.key = stage + "-round-" + index;
       round.open = rounds.size === 1 || index === last && !["published", "done"].includes(progress.status);
       const summary = element("summary");
       summary.append(element("span", "gd2-round-title", "Vòng " + number(index)),
         element("span", "gd2-round-meta" + (failed ? " has-error" : ""), join(
-          thinking.length ? thinking.every(step => step.kind === "message") ? "Kết luận" : number(thinking.length) + " thinking" : "",
+          thinking.length ? number(thinking.length) + " suy luận" : "", conclusions.length ? "Kết luận" : "",
           used.length ? number(used.length) + " công cụ" : "", failed ? number(failed) + " lỗi" : "")),
-        element("span", "gd2-round-preview", thinking[0]?.summary || join(used[0]?.tool, used[0]?.summary)));
+        element("span", "gd2-round-preview", thinking[0]?.summary || conclusions[0]?.summary || join(used[0]?.tool, used[0]?.summary)));
       const list = element("ol", "steps gd2-round-steps");
       list.append(...items.map(step => traceStep(step, stage)));
       round.append(summary, list);
       section.append(round);
     }
-    apply(panel.dataset.filter || "all", false);
+    panel.filters ||= new Map();
+    apply(panel.filters.get(stage) || "all", false);
     return section;
   }
 
   const progressElapsed = progress => {
-    const end = runningStates.has(progress.status) || !progress.finished_at ? Date.now() / 1000 : progress.finished_at;
-    const quiet = Date.now() / 1000 - progress.updated_at;
-    const minutes = Math.max(0, Math.round((end - progress.started_at) / 6) / 10);
-    return join(number(minutes) + " phút", "cập nhật " + time(progress.updated_at),
-      runningStates.has(progress.status) && quiet > 1200 ? "không có tin mới " + number(Math.round(quiet / 60)) + " phút" : "");
+    const running = runningStates.has(progress.status);
+    const end = running ? Date.now() / 1000 : progress.finished_at;
+    const quiet = progress.updated_at ? Date.now() / 1000 - progress.updated_at : 0;
+    const minutes = progress.started_at && end ? Math.max(0, Math.round((end - progress.started_at) / 6) / 10) : null;
+    return join(minutes == null ? "" : number(minutes) + " phút", progress.updated_at ? "cập nhật " + dateTime(progress.updated_at) : "",
+      running && quiet > 1200 ? "không có tin mới " + number(Math.round(quiet / 60)) + " phút" : "") || "—";
   };
 
   function progressNodes(panel, stage, progress) {
     const running = runningStates.has(progress.status);
     const head = element("div", "gd2-progress-head");
-    const pill = element("span", "gd2-pill");
-    pill.dataset.status = progress.status;
-    if (running) pill.append(element("span", "gd2-pulse-dot"));
     const work = stage === "gd2" ? "GĐ2" : { repair: "Sửa lỗi CI", live: "Kiểm website thật" }[progress.intent] || "GĐ3";
-    pill.append(work + " · " + (progressWords.get(progress.status) || progress.status));
+    const { label, tone } = sessionInfo(progress, stage);
+    const pill = deliveryTag(label.startsWith(work) ? label : work + " · " + label, tone);
     head.append(pill, element("strong", "gd2-current-step", join(
       progress.turn ? number(progress.turn) + " vòng" : "", progress.tool_calls_count ? number(progress.tool_calls_count) + " công cụ" : "",
-      running ? progress.last_detail || progress.last_action : progress.verdict)));
+      running ? progress.last_detail : progress.verdict)));
     const kv = element("dl", "kv gd2-kv");
     const elapsed = element("dd", "", progressElapsed(progress));
     elapsed.dataset.elapsed = stage;
-    const tokens = value => value >= 1e6 ? (value / 1e6).toFixed(2) + "M" : value >= 1e4 ? (value / 1e3).toFixed(1) + "K" : number(value);
-    for (const [name, value] of [["Model", join(progress.provider, progress.model) || "Chưa gán"],
-      ["Ảnh evidence", number(progress.evidence_count) + " ảnh"], ["Thời gian", elapsed],
-      ["Token", tokens(progress.usage.tokens_in) + " → " + tokens(progress.usage.tokens_out)]]) {
+    const usage = progress.usage || {};
+    const tokenText = usage.tokens_in == null && usage.tokens_out == null ? "—" : formatCompactTokens(usage.tokens_in) + " → " + formatCompactTokens(usage.tokens_out);
+    for (const [name, value] of [["Model", join(progress.provider, progress.model) || "—"],
+      ["Ảnh minh chứng", progress.evidence_count == null ? "—" : number(progress.evidence_count) + " ảnh"], ["Thời gian", elapsed],
+      ["Token", tokenText], ["Chi phí ước tính", formatCostShort(progress.cost_estimate)]]) {
       kv.append(element("dt", "", name), value instanceof Node ? value : element("dd", "", value));
     }
     const nodes = [head, kv], waits = progress.status === "queued";
-    if (progress.error || progress.result_summary || waits) {
+    const failed = progress.status === "failed" || progress.error;
+    if (failed || progress.result_summary || waits) {
       const banner = element("div", "gd2-feedback-banner");
-      banner.dataset.tone = progress.error ? "error"
-        : waits || /không tái hiện|chưa|vẫn còn/i.test(progress.verdict) ? "warn" : "ok";
-      banner.append(element("strong", "", progress.error ? "Lý do dừng" : waits ? "Lý do chờ" : "Kết quả " + work),
-        progress.error || waits ? element("p", "gd2-summary", progress.error ? reasonText(progress.error) : progress.last_detail)
+      banner.dataset.tone = failed ? "error" : tone !== "ok" || /không tái hiện|chưa|vẫn còn/i.test(progress.verdict) ? "warn" : "ok";
+      banner.append(element("strong", "", failed ? "Lý do dừng" : waits ? "Lý do chờ" : "Kết quả " + work),
+        failed || waits ? element("p", "gd2-summary", progress.error ? reasonText(progress.error) : progress.last_detail || label)
           : resultSummary(progress.result_summary));
-      nodes.push(banner);
+      if (failed || waits) nodes.splice(1, 0, banner);
+      else nodes.push(banner);
     }
+    const pub = progress.publish;
+    if (pub) nodes.push(element("p", "batch-note", join(pub.skipped ? "Đã bỏ qua đăng GitHub"
+      : pub.commentId ? "Bình luận GitHub #" + pub.commentId : "Đã cập nhật GitHub",
+      pub.uploadedImages == null ? "" : number(pub.uploadedImages) + " ảnh")));
     nodes.push(renderTrace(panel, progress, stage));
     return nodes.filter(Boolean);
   }
 
   function paintProgress(panel, data) {
-    const ticket = [deliveryTicket, ...deliveryTickets()].find(item => item?.number === data.number);
-    const key = JSON.stringify([data, ticket?.state, ticket?.reason, ticket?.paused, ticket?.live, deliveryReports.find(r => r.number === data.number)?.state]);
+    const owner = canDecide(data.project_id);
+    const ticket = owner && [deliveryTicket, ...deliveryTickets()].find(item => item?.number === data.number);
+    panel.querySelector(".progress-error")?.remove();
+    panel.readAt = Date.now() / 1000;
+    const sessions = [data.gd2, data.gd3];
+    panel.nextPoll = sessions.some(item => runningStates.has(item?.status)) ? Date.now() + 2000
+      : sessions.some(item => item?.status === "queued") ? Date.now() + 5000 : null;
+    const key = JSON.stringify([data, ticket?.state, ticket?.reason, ticket?.paused, ticket?.live]);
     for (const node of panel.querySelectorAll("[data-elapsed]")) {
       if (data[node.dataset.elapsed]) setText(node, progressElapsed(data[node.dataset.elapsed]));
     }
@@ -6721,9 +6648,10 @@
     const active = document.activeElement;
     const focused = panel.contains(active) ? active.dataset.key || active.closest("details[data-key]")?.dataset.key : null;
     const fixing = data.gd3 || ["queued", "executing", "execution-failed", "review-ready"].includes(data.state);
-    const nodes = [element("h3", "", "Tiến trình"),
-      fixing ? renderStepper(agentPhases, agentStep(data.gd3, data.state, ticket))
-        : renderStepper(analysisPhases, analysisStep(data.gd2, data.state, deliveryReports.find(r => r.number === data.number)?.idle))];
+    const nodes = [element("h3", "", "Tiến trình")];
+    if (fixing) nodes.push(renderStepper(agentPhases, agentStep(data.gd3, data.state, ticket)));
+    else if (data.gd2) nodes.push(renderStepper(owner ? analysisPhases : analysisPhases.slice(0, -1), analysisStep(data.gd2, data.state, owner)));
+    else nodes.push(element("p", "agent-note", "Chưa có tiến trình GĐ2."));
     if (data.gd3) nodes.push(...progressNodes(panel, "gd3", data.gd3));
     else if (fixing) nodes.push(element("p", "agent-note", "Agent sẽ bắt đầu khi có lượt trống."));
     if (data.gd2 && fixing) {
@@ -6753,9 +6681,14 @@
   let progressTimer;
   let progressRequest = 0;
 
-  function showProgress(panel, issue, followed) {
-    if (panel.dataset.issue !== String(issue)) {
+  function showProgress(panel, issue, followed, id = ticketProject) {
+    const key = ticketKey(id, issue);
+    if (panel.dataset.key !== key) {
+      panel.dataset.project = id;
       panel.dataset.issue = String(issue);
+      panel.dataset.key = key;
+      panel.filters = new Map();
+      panel.readAt = panel.nextPoll = null;
       panel.progressKey = "";
       panel.replaceChildren(element("p", "agent-note", "Đang tải tiến trình…"));
     }
@@ -6763,30 +6696,81 @@
     return panel;
   }
 
-  async function pollProgress() {
-    clearTimeout(progressTimer);
-    const id = ++progressRequest;
-    const panel = delivery && deliveryInDetail() ? deliveryProgress : agentProgress;
-    const issue = panel.dataset.issue;
-    if (!active || view !== "agents" || document.hidden || panel.hidden || !panel.isConnected) return;
-    let wait = 5000;
-    try {
-      const response = await request("/api/agent-reports/" + issue + "/progress");
-      if (id !== progressRequest || !response) return;
-      if (!response.ok) throw new Error();
-      const data = await response.json();
-      if (id !== progressRequest || panel.dataset.issue !== issue) return;
-      paintProgress(panel, data);
-      wait = [data.gd2, data.gd3].some(item => runningStates.has(item?.status)) ? 2000 : 0;
-      // The report moved on: load it now, unless a password is being typed.
-      if (panel === agentProgress && agentItem?.number === data.number && agentItem.state !== data.state && !agentTyping()) {
-        void refreshAgentReports();
-        return;
-      }
-    } catch {
-      // The next round reads it again; the page keeps what it last knew.
+  async function readTicketProgress(id, number) {
+    if (canDecide(id)) {
+      const result = await ticketSource("/api/agent-reports/" + number + "/progress");
+      const data = result.data;
+      if (!result.missing) return data?.number === number && (!data.project_id || data.project_id === id)
+        ? { ...data, project_id: id } : { failed: true };
     }
-    if (id === progressRequest && wait) progressTimer = setTimeout(pollProgress, wait);
+    return readGd2Progress(id, number);
+  }
+
+  async function readGd2Progress(id, number) {
+    // A run can have a GĐ2 session before its Agent report exists.
+    const result = await ticketSource("/api/gd2/progress/" + number + "?project=" + encodeURIComponent(id));
+    const data = result.data;
+    if (result.missing || result.failed) return result;
+    if (!data || data.progress === undefined || data.project_id && data.project_id !== id || data.progress && (data.progress.issue_number !== number
+        || data.progress.project_id && data.progress.project_id !== id)) return { failed: true };
+    return { project_id: id, number, title: data.title, gd2: data.progress };
+  }
+
+  const journeyLine = panel => panel.closest(".round")?.querySelector("[data-gd2-fallback]"); // the same news, above
+
+  function progressError(panel) {
+    panel.querySelector(".progress-error")?.remove();
+    const box = ticketProblem("Không tải được tiến trình." + (panel.readAt ? " Lần đọc gần nhất " + dateTime(panel.readAt) + "." : ""),
+      () => pollProgress(panel));
+    box.classList.add("progress-error");
+    if (panel.readAt) panel.prepend(box);
+    else panel.replaceChildren(box);
+    panel.nextPoll = Date.now() + 5000;
+    const summary = journeyLine(panel);
+    if (summary && !panel.readAt) setText(summary, "GĐ2 · Không tải được tiến trình.");
+  }
+
+  function scheduleProgressPoll() {
+    clearTimeout(progressTimer);
+    if (!active || paused || document.hidden) return;
+    const panels = [...document.querySelectorAll(".gd2-panel[data-issue]")].filter(panel => panel.nextPoll && !panel.closest("[hidden]"));
+    if (!panels.length) return;
+    const due = Math.min(...panels.map(panel => panel.nextPoll));
+    progressTimer = setTimeout(() => {
+      const reads = new Map();
+      for (const panel of panels) {
+        if (panel.nextPoll && panel.nextPoll <= Date.now() + 100) void pollProgress(panel, reads);
+      }
+    }, Math.max(0, due - Date.now()));
+  }
+
+  async function pollProgress(panel = deliveryInDetail() ? deliveryProgress : agentProgress, reads = new Map()) {
+    if (!active || document.hidden || !panel.isConnected || panel.closest("[hidden]")) return;
+    const { project, issue, key } = panel.dataset;
+    const generation = progressRequest, token = {};
+    panel.reading = token;
+    panel.nextPoll = null;
+    if (!reads.has(key)) reads.set(key, readTicketProgress(project, Number(issue)));
+    const data = await reads.get(key);
+    if (!active || progressRequest !== generation || panel.dataset.key !== key || panel.reading !== token || !panel.isConnected) return;
+    if (data.failed || data.missing) progressError(panel);
+    else {
+      paintProgress(panel, data);
+      const summary = journeyLine(panel);
+      if (summary) {
+        setText(summary, join("GĐ2", progressSummary(data.gd2, summary.dataset.gd2Fallback)));
+        if (data.gd2) summary.dataset.tone = sessionInfo(data.gd2).tone;
+      }
+      if (!data.gd2 && !data.gd3) panel.nextPoll = Date.now() + 5000;
+      if (panel === agentProgress && key === selectedKey()) {
+        if (data.state && agentItem?.state !== data.state && !agentTyping()) void refreshAgentReports();
+        else if (project !== reportProjectId() && data.gd2) {
+          const { label, tone } = sessionInfo(data.gd2);
+          agentBody.querySelector(".agent-line .delivery-tag")?.replaceWith(deliveryTag(label, tone));
+        }
+      }
+    }
+    scheduleProgressPoll();
   }
 
   function jobImages(item, names) {
@@ -6856,8 +6840,8 @@
     answer.rows = onlyAnswer ? 5 : 3;
     answer.maxLength = 2000;
     answer.placeholder = onlyAnswer ? "Ví dụ: Duyệt mẫu hiện tại cho cả 27 sản phẩm. Design giao ảnh tách nền." : "Ví dụ: Giữ nguyên tiêu đề, chỉ đổi màu nút.";
-    answer.value = agentNotes.get(item.number) || "";
-    answer.addEventListener("input", () => agentNotes.set(item.number, answer.value));
+    answer.value = agentNotes.get(reportKey(item.number)) || "";
+    answer.addEventListener("input", () => agentNotes.set(reportKey(item.number), answer.value));
     const nodes = [title, answer];
     const ready = [...(item.plan?.options || []), ...(!onlyAnswer ? [] : item.gd2_state === "failed"
       ? ["Phân tích lại theo các chỉ dẫn trước của tôi."]
@@ -6872,7 +6856,7 @@
         pick.addEventListener("click", () => {
           const now = answer.value.trim();
           if (!now.split("\n").includes(choice)) answer.value = (now ? now + "\n" : "") + choice;
-          agentNotes.set(item.number, answer.value);
+          agentNotes.set(reportKey(item.number), answer.value);
           answer.focus();
         });
         picks.append(pick);
@@ -6884,17 +6868,23 @@
 
   const answerNote = "Câu trả lời vào thẳng hồ sơ của Agent, không gửi lên Telegram. GĐ2 chạy lại sau khoảng một phút, rồi đề xuất mới chờ bạn duyệt.";
 
+  function reportDecisions(item) {
+    const ticket = ownerSelected() && deliveryTicket?.number === item.number ? deliveryTicket
+      : deliveryTickets().find(row => row.number === item.number);
+    return ticketActions(ticket, item).filter(move => reportSteps.has(move.action) && !move.why).map(move => move.action);
+  }
+
   function agentDecision(item) {
-    const canApprove = item.actions.includes("approve");
+    const actions = reportDecisions(item);
+    const canApprove = actions.includes("approve");
     const carries = canApprove && agentCarries(item);
-    const onlyAnswer = !item.actions.length;
-    const actions = item.answerable ? [...item.actions, "answer"] : item.actions;
+    const onlyAnswer = actions.length === 1 && actions[0] === "answer";
     const block = agentBlock((canApprove ? "Duyệt đề xuất #" : onlyAnswer ? "Trả lời GĐ2 #" : "Cập nhật đề xuất #") + item.number, []);
     block.classList.add("agent-approval");
     block.append(element("p", "agent-note", onlyAnswer ? answerNote : canApprove ? approvalText(item)
       : "Cần phân tích lại trước khi duyệt. Agent sẽ dừng ở đề xuất mới."));
     let answer = null;
-    if (item.answerable) {
+    if (actions.includes("answer")) {
       const field = answerField(item, onlyAnswer, "agent-answer");
       answer = field.answer;
       block.append(...field.nodes);
@@ -6928,7 +6918,13 @@
       buttons.push(button);
       controls.append(button);
       button.addEventListener("click", async () => {
-        if (pending || !block.isConnected || item.number !== agentNumber) return;
+        if (pending || !block.isConnected || reportKey(item.number) !== selectedKey()) return;
+        if (!agentItem || agentItem.revision !== item.revision || agentItem.state !== item.state
+            || !reportDecisions(agentItem).includes(action) || action === "approve" && carries !== agentCarries(agentItem)) {
+          status.className = "agent-error";
+          setStatus(status, "Báo cáo đã đổi. Hãy làm mới trước khi xác nhận.");
+          return;
+        }
         const note = answer?.value.trim() || "";
         if (action === "answer" ? !note : note) {
           status.className = "agent-error";
@@ -6960,7 +6956,7 @@
           if (reply.accepted === true && result.ok || result.status === 409) {
             setStatus(status, result.ok ? (reply.delivery === false
               ? "Đã ghi nhận quyết định. GĐ3 chưa nhận được quyền, bạn sẽ cần duyệt bản vá." : "Đã ghi nhận quyết định.") : "Báo cáo đã thay đổi. Đang tải lại…");
-            if (result.ok) agentNotes.delete(item.number);
+            if (result.ok) agentNotes.delete(reportKey(item.number));
             answer?.blur();
             agentDetailKey = "";
             await refreshAgentReports();
@@ -7011,7 +7007,7 @@
     if (!ready && !notes.has(item.state)) return null;
     const block = agentBlock(ready ? item.agent ? "Bản sửa của Agent" : "Bản sửa chờ kiểm tra" : "Kết quả xử lý", []);
     if (item.decided_at) {
-      const when = new Date(item.decided_at * 1000).toLocaleString("vi-VN");
+      const when = dateTime(item.decided_at);
       const verb = item.state === "rejected" ? "Đã từ chối" : item.state === "refreshing" ? "Đã yêu cầu" : "Đã duyệt";
       block.append(element("p", "agent-note", verb + " lúc " + when + " · main @ " + item.main.slice(0, 8)));
     }
@@ -7023,7 +7019,7 @@
       diff.setAttribute("aria-label", "Thay đổi trong bản vá");
       const download = element("a", "", "Tải bản vá");
       download.href = "/api/agent-reports/" + item.number + "/changes.patch";
-      download.download = "microbig-" + item.number + ".patch";
+      download.download = reportKey(item.number) + ".patch";
       block.append(diff, download, element("p", "agent-note", item.agent ? "Website đã được chạy thử trên bản sao riêng với bản sửa này." :
         "Chưa chạy thử website, đẩy mã hay triển khai. Hãy kiểm tra thay đổi trước khi sử dụng."));
     } else {
@@ -7033,26 +7029,39 @@
     return block;
   }
 
-  const agentLabels = new Map([
-    ["new", "Chờ phân tích"], ["queued", "Đã duyệt"], ["executing", "Đang thực thi"],
-    ["cancelling", "Đang hủy"], ["cancelled", "Đã hủy"],
-    ["review-ready", "Chờ kiểm tra"], ["rejected", "Đã từ chối"], ["stale", "Đề xuất đã cũ"],
-    ["execution-failed", "Cần kiểm tra"], ["refreshing", "Chờ phân tích lại"],
-    ["waiting-gd2", "Đợi GĐ2"], ["running", "Đang phân tích"], ["retry", "Đợi thử lại"],
-    ["awaiting-approval", "Chờ duyệt"], ["closed", "Ticket đã đóng"], ["held", "Cần kiểm tra"],
-    ["waiting-model", "Chờ chọn model"], ["model-blocked", "Cần chọn lại model"],
-    ["gd2-unclear", "GĐ2 cần thêm thông tin"],
-    ["needs-human", "Cần bổ sung"], ["invalid", "Không đọc được báo cáo"]
+  const reportStates = new Map([
+    ["new", ["Chờ phân tích", "hold"]], ["queued", ["Đã duyệt, chờ sửa mã", "hold"]], ["executing", ["Đang sửa mã", "run"]],
+    ["cancelling", ["Đang hủy", "hold"]], ["cancelled", ["Đã hủy", "idle"]],
+    ["review-ready", ["Chờ kiểm tra bản vá", "need"]], ["rejected", ["Đã từ chối đề xuất", "idle"]],
+    ["stale", ["Đề xuất đã cũ", "danger"]], ["execution-failed", ["Agent gặp lỗi", "danger"]],
+    ["refreshing", ["Chờ phân tích lại", "hold"]], ["waiting-gd2", ["Chờ phân tích", "hold"]],
+    ["running", ["Đang phân tích", "run"]], ["retry", ["Chờ thử lại", "hold"]],
+    ["awaiting-approval", ["Chờ duyệt đề xuất", "need"]], ["closed", ["Ticket đã đóng", "idle"]],
+    ["held", ["Tạm dừng để kiểm tra", "danger"]], ["waiting-model", ["Cần chọn model", "need"]],
+    ["model-blocked", ["Model không khả dụng", "danger"]], ["gd2-unclear", ["Cần bổ sung thông tin", "need"]],
+    ["needs-human", ["Cần bổ sung thông tin", "need"]], ["invalid", ["Không đọc được báo cáo", "danger"]]
   ]);
+  let reportSource = null;
+  // Old servers only identified the repository in the board response.
+  const reportProjectId = () => String(boardSource?.report_project ?? reportSource?.project_id ?? delivery?.project_id ?? 1498903305);
+  const reportProject = () => projectById(reportProjectId());
+  const reportName = () => reportProject()?.project_name || reportSource?.project_name || "dự án xử lý ticket";
+  const ticketKey = (id, number) => id + "-" + number;
+  const reportKey = number => ticketKey(reportProjectId(), number);
+  const canDecide = id => id === reportProjectId() && Boolean(projectById(id)?.owner_decisions);
+  const inScope = id => activeProjectId === "all" || activeProjectId === id;
+  let ticketProject = null;
+  const selectedKey = () => ticketProject && agentNumber ? ticketKey(ticketProject, agentNumber) : null;
+  const ownerSelected = () => canDecide(ticketProject);
+  const sourceErrors = new Map();
+  const sourceTimes = new Map();
   let agentNumber = null;
   let agentRequest = 0;
   let agentTimer;
   let agentListKey = "";
   let agentDetailKey = "";
   let agentItem = null;
-  let agentChat = null;
   let agentWanted = null; // the ticket an address asks for, until it is known in which area it is
-  let agentFromBoard = false;
   let agentOrder = null; // the tickets the Owner moved up; null while the order cannot be changed
   let agentToken = "";
   let agentOff = []; // the stages that start nothing new
@@ -7080,11 +7089,11 @@
     ask.hidden = input.disabled = kept;
     setText($(id + "-hint"), reusable ? "Nhập một lần, dùng cho mọi ticket trong 30 phút." : "Bước này ảnh hưởng mọi ticket nên luôn hỏi mật khẩu.");
     $(id + "-kept").hidden = !kept;
-    setText($(id + "-kept"), "Không cần nhập lại mật khẩu đến " + clockFormat.format(confirmUntil) + ".");
+    setText($(id + "-kept"), "Không cần nhập lại mật khẩu đến " + dateTime(confirmUntil / 1000, { timeOnly: true }) + ".");
   }
 
   function paintConfirm() {
-    const lock = $("confirm-lock"), clock = clockFormat.format(confirmUntil);
+    const lock = $("confirm-lock"), clock = dateTime(confirmUntil / 1000, { timeOnly: true });
     if (!confirmKept() && document.activeElement === lock) $("delivery-stop").focus({ preventScroll: true });
     lock.hidden = !confirmKept();
     setText(lock, "Khóa duyệt · " + clock);
@@ -7101,18 +7110,19 @@
       done = response.ok;
     } catch { /* told below */ }
     if (done) setConfirm(0);
-    deliveryToast = done ? "Đã khóa. Lần duyệt sau sẽ hỏi mật khẩu." : "Chưa khóa được. Hãy thử lại hoặc đăng xuất.";
+    deliveryToast = done ? { tone: "ok", text: "Đã khóa. Lần duyệt sau sẽ hỏi mật khẩu." }
+      : { tone: "danger", text: "Chưa khóa được. Hãy thử lại hoặc đăng xuất." };
     boardUndo = null;
     renderDelivery();
     void refreshAgentReports();
   });
 
   function stopAgentReports() {
-    $("board-progress").close();
+    agentItem = ticketProject = null;
+    for (const key of ["reportDetail", "shipDetail", "history"]) sourceErrors.delete(key);
     agentWanted = null;
     clearTimeout(agentTimer);
-    clearTimeout(progressTimer);
-    progressRequest++;
+    stopTicketReads();
     agentRequest++;
     agentDashboard.hidden = true;
     agentDashboard.classList.remove("show-agent");
@@ -7124,126 +7134,190 @@
     closeDelivery();
   }
 
-  function reportState(value, item) {
-    // The new loop has proved its own fix; what is left happens on the pull request.
-    if (value === "review-ready" && item?.native) return element("span", "agent-ok", "Đã sửa xong");
-    if (value === "waiting-gd2" && item?.gd2_state === "failed") return element("span", "agent-error", "GĐ2 đã dừng");
-    if (value === "waiting-gd2" && item?.gd2_state === "quota") return element("span", "agent-wait", "Chờ hạn mức");
-    if (value === "gd2-unclear" && item?.idle) return element("span", "agent-wait", "Chưa cần sửa mã");
-    const tone = ["invalid", "held", "execution-failed", "stale", "gd2-unclear"].includes(value) ? "agent-error"
-      : value === "review-ready" ? "agent-ok" : "agent-wait";
-    return element("span", tone, agentLabels.get(value) || "Chưa xác định");
-  }
-
-  // With GĐ3 on, the same list is grouped by who holds the work; otherwise it is unchanged.
-  function reportGroups(items) {
-    const tickets = new Map(deliveryTickets().map(ticket => [ticket.number, ticket]));
-    if (!tickets.size) return null;
-    const groups = [["Cần bạn làm ở khu này", []], ["Ticket GĐ3 khác", []], ["Báo cáo Agent ngoài GĐ3", []]];
-    for (const item of items) {
-      const ticket = tickets.get(item.number);
-      const index = !ticket ? 2 : actionable(ticket) && stateInfo(ticket).area === "ticket" ? 0 : 1;
-      groups[index][1].push(item);
+  function reportInfo(item) {
+    const state = item.state;
+    if (state === "waiting-gd2") {
+      const status = item.gd2_state;
+      if (status === "quota") return sessionInfo({ status: "queued", last_action: "quota" });
+      if (sessionStates.has(status)) return sessionInfo({ status });
     }
-    return groups.filter(group => group[1].length);
+    if (state === "gd2-unclear" && item.idle) return { label: "Chưa cần sửa mã", tone: "idle" };
+    if (state === "review-ready" && item.native) return { label: "Đã có bản sửa", tone: "ok" };
+    if (state === "awaiting-approval" && item.actions?.includes("refresh") && !item.actions.includes("approve")) {
+      return { label: "Cần phân tích lại", tone: "need" };
+    }
+    const queued = item.line?.stage === "gd3" && !item.line.running && !cancelling(state);
+    const [label, tone] = reportStates.get(queued ? "queued" : state) || ["Chưa xác định", "idle"];
+    return { label, tone };
   }
 
-  function renderReports(items) {
-    const groups = reportGroups(items);
-    const key = JSON.stringify(groups ? [items, groups.map(g => [g[0], g[1].map(item => item.number)])] : items);
-    if (agentListKey !== key) {
-      agentListKey = key;
-      const selected = agentList.contains(document.activeElement) ? document.activeElement.dataset.issue : null;
-      agentList.replaceChildren();
-      const headings = new Map((groups || []).map(([title, rows]) => [rows[0].number, title + " (" + rows.length + ")"]));
-      for (const item of groups ? groups.flatMap(group => group[1]) : items) {
-        if (headings.has(item.number)) {
-          const heading = element("li", "delivery-group");
-          heading.append(element("h3", "", headings.get(item.number)));
-          agentList.append(heading);
-        }
+  function reportState(value, item) {
+    const { label, tone } = reportInfo({ ...item, state: value });
+    return deliveryTag(label, tone);
+  }
+
+  function ticketStamp(card) {
+    const since = card.at ? ago(card.at) : "";
+    const stamp = element("span", "agent-note", since ? since === "vừa xong" ? since : since + " trước" : "—");
+    stamp.title = card.at ? "Cập nhật " + dateTime(card.at) : "Chưa có giờ cập nhật";
+    return stamp;
+  }
+
+  function renderReports(cards) {
+    const key = JSON.stringify([cards, activeProjectId, selectedKey()]);
+    if (agentListKey === key) return;
+    agentListKey = key;
+    const nodes = [];
+    for (const [title, mine] of [["Cần bạn", true], ["Ticket khác", false]]) {
+      const rows = cards.filter(card => card.mine === mine).sort(ticketOrder);
+      if (!rows.length) continue;
+      const heading = element("li", "delivery-group");
+      heading.append(element("h3", "", title + " (" + rows.length + ")"));
+      nodes.push(heading);
+      for (const card of rows) {
         const button = element("button");
         button.type = "button";
-        button.dataset.issue = String(item.number);
+        button.dataset.key = card.key;
+        button.setAttribute("aria-current", String(card.key === selectedKey()));
         const top = element("span", "agent-line");
-        top.append(element("b", "", "#" + item.number), reportState(item.state, item));
-        button.append(top);
-        if (item.title) button.append(element("strong", "", item.title));
-        if (item.seen) button.append(element("span", "agent-note", new Date(item.seen * 1000).toLocaleString("vi-VN")));
-        const li = element("li");
-        li.append(button);
-        agentList.append(li);
-        if (button.dataset.issue === selected) button.focus({ preventScroll: true });
+        top.append(element("b", "", "#" + card.number), deliveryTag(card.label, card.tone));
+        if (activeProjectId === "all") button.append(element("span", "agent-note", projectName(card)));
+        button.append(top, element("strong", "", card.title));
+        if (card.hint) button.append(element("span", "board-hint", card.hint));
+        button.append(ticketStamp(card));
+        const row = element("li");
+        row.append(button);
+        nodes.push(row);
       }
     }
-    for (const button of agentList.querySelectorAll("button")) {
-      button.setAttribute("aria-current", String(Number(button.dataset.issue) === agentNumber));
-    }
+    redraw(agentList, nodes);
   }
 
-  // GĐ3 and Owner decisions belong to one repository, even when two projects have the same issue number.
-  function otherProject() {
-    if (activeProjectId === "all") return false;
-    if (activeProjectId === "legacy") return true;
-    if (boardSource && !activeProjectId.startsWith("chat:")) return activeProjectId !== String(boardSource.report_project);
-    return !activeProject()?.groupSet?.has(agentChat);
+  const ticketScope = () => ticketProject || activeProjectId;
+  const hasDelivery = () => Boolean(delivery && (ticketScope() === "all" || canDecide(ticketScope()))
+    && supportsStage(reportProjectId(), "gd3"));
+  const readOnlyScope = () => ticketScope() !== "all" && !canDecide(ticketScope());
+
+  let ticketReads = new AbortController();
+  function stopTicketReads() {
+    ticketReads.abort();
+    ticketReads = new AbortController();
+    clearTimeout(progressTimer);
+    progressRequest++;
   }
 
-  async function readBoardSource() {
+  async function ticketSource(path, signal = ticketReads.signal) {
     try {
-      const response = await request("/api/gd2/progress?board=1");
-      const data = response?.ok ? await response.json() : null;
-      if (Array.isArray(data?.projects) && Array.isArray(data.items)) return data;
-    } catch { /* a missing GĐ2 feed must not hide the Microbig board */ }
-    return null;
+      const result = await request(path, { signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]) });
+      if (result?.status === 404) return { missing: true };
+      if (result?.ok) return { data: await result.json() };
+    } catch { /* The other sources are independent. */ }
+    return { failed: true };
   }
 
   function setBoardSource(data) {
-    if (!data) return;
     boardSource = data;
-    for (const row of data.projects) seenProjects.set(String(row.project), row.project_name);
+    for (const row of data.projects) seenProjects.set(projectId(row), row.project_name);
     rebuildProjectCatalog();
   }
 
-  function renderAgentScope() {
-    const outside = otherProject();
-    agentDashboard.toggleAttribute("data-other-project", outside);
-    $("agent-scope").hidden = !outside;
-    if (outside) setText($("agent-scope-text"), activeProjectId === "legacy"
-      ? !boardSource ? "Chưa tải được tiến trình GĐ2." : "Chỉ xem tiến trình GĐ2 của " + boardSource.main + "."
-      : boardSource?.complete === false ? "Chưa đọc đủ danh sách dự án."
-      : "Chưa có báo cáo Agent cho " + (activeProject()?.name || "dự án này") + ".");
+  function sourceTimeKey(name) {
+    const scope = name.endsWith("Detail") ? selectedKey()
+      : name === "board" ? projectId(boardSource?.items[0] || {}) : reportProjectId();
+    return name + ":" + scope;
   }
 
-  function changeBoardProject() {
-    renderAgentScope();
-    boardAsk = boardUndo = null;
-    deliveryKey = deliveryToast = "";
-    if (otherProject() && deliveryArea !== "overview") setDeliveryArea("overview", null);
-    else renderDelivery();
+  function sourceState(name, ok, read = true) {
+    if (ok) {
+      sourceErrors.delete(name);
+      if (read) sourceTimes.set(sourceTimeKey(name), Date.now() / 1000);
+    } else sourceErrors.set(name, true);
+    return ok;
+  }
+
+  async function readTicketSources(fresh, onPage, signal = ticketReads.signal) {
+    const [reports, board, ship] = await Promise.all([ticketSource("/api/agent-reports", signal),
+      ticketSource("/api/gd2/progress?board=1", signal), ticketSource("/api/delivery", signal)]);
+    if (!fresh()) return;
+    const validBoard = Array.isArray(board.data?.projects) && Array.isArray(board.data.items);
+    if (validBoard) {
+      const data = board.data;
+      if (data.records_incomplete && boardSource) {
+        const freshKeys = new Set(data.items.map(row => ticketKey(projectId(row), row.number)));
+        data.items.push(...boardSource.items.filter(row => !freshKeys.has(ticketKey(projectId(row), row.number))));
+      }
+      setBoardSource(data);
+    }
+    sourceState("board", validBoard && !board.data.records_incomplete);
+    const owner = String(boardSource?.report_project ?? reports.data?.project_id ?? ship.data?.project_id ?? reportProjectId());
+    const belongs = row => row && (!row.project_id || row.project_id === owner);
+    if (sourceState("reports", belongs(reports.data) && Array.isArray(reports.data.items) && reports.data.items.every(belongs))) {
+      reportSource = reports.data;
+      const { items, order = null, csrf_token: token = "", confirm_seconds: kept = 0, off = [] } = reportSource;
+      deliveryReports = items;
+      if (onPage) {
+        agentOff = off;
+        if (!boardSaving) agentOrder = order;
+        agentToken = token;
+        setConfirm(kept);
+      }
+    } else {
+      agentToken = "";
+      agentOrder = null;
+    }
+    const overview = ship.data?.overview;
+    if (sourceState("delivery", typeof ship.data?.configured === "boolean" && belongs(ship.data)
+        && (!overview || Array.isArray(overview.tickets) && overview.tickets.every(belongs)))) {
+      delivery = ship.data.configured ? ship.data : null;
+      settlePending();
+    } else if (delivery) delivery = { ...delivery, stale: true };
+    if ((reportSource || delivery) && !projectById(reportProjectId())) rebuildProjectCatalog();
     paintTicketCount();
   }
 
-  $("board-project").addEventListener("change", event => selectProject(event.target.value));
-
-  $("agent-scope-clear").addEventListener("click", () => {
-    selectProject("all");
-    agentDashboard.querySelector("h2")?.focus();
-  });
-
-  // Every ticket has an address, so a link opens it and the Back button returns to the board.
-  function agentAddress(number) {
-    const hash = "#agent-reports" + (number ? "/" + number : "");
-    if (location.hash !== hash) history.pushState(null, "", hash);
+  function renderAgentScope() {
+    const id = ticketScope(), outside = readOnlyScope();
+    const name = projectById(id)?.project_name || "Dự án này";
+    $("agent-scope").hidden = !outside;
+    if (outside) setText($("agent-scope-text"), supportsStage(id, "gd2")
+      ? name + " · Chỉ xem GĐ2. Dự án này không có GĐ3, duyệt hoặc hủy ticket."
+      : name + " · Chưa có báo cáo Agent cho dự án này.");
+    const names = agentOff.map(stage => stageNames[stage]).filter(Boolean);
+    $("stages-off").hidden = outside || !names.length;
+    setText($("stages-off-text"), names.join(" và ") + " đang tắt cho " + reportName() + ", ticket mới chờ đến khi bạn bật lại.");
+    setText($("agent-project"), activeProjectId === "all" ? "Tất cả dự án" : name);
   }
 
-  function openAgentAddress(number) {
-    if (number) {
-      agentWanted = agentNumber = number;
-      agentDetailKey = "";
-      void refreshAgentReports();
-    } else if (delivery) setDeliveryArea("overview", null);
-    else agentDashboard.classList.remove("show-agent");
+  function changeBoardProject() {
+    boardAsk = boardUndo = null;
+    deliveryKey = deliveryToast = "";
+    if (deliveryArea !== "overview") setDeliveryArea("overview", null);
+    else renderDelivery();
+  }
+
+  $("board-project").addEventListener("change", event => selectProject(event.target.value));
+  $("agent-scope-clear").addEventListener("click", () => {
+    selectProject("all");
+    $("board-project").focus();
+  });
+
+  function openAgentAddress(match) {
+    const number = Number(match[2]) || null;
+    if (!number) {
+      const origin = history.state?.ticketBoard;
+      if (origin) {
+        selectProject(origin.project, { reload: false });
+        boardPosition = origin.position;
+        boardCardLeft = origin.key;
+      }
+      setDeliveryArea("overview", null, null, true);
+      return;
+    }
+    const id = match[1] || reportProjectId();
+    if (!inScope(id)) selectProject("all", { reload: false });
+    setDeliveryArea("ticket", number, id, true);
+    // The original single-number link belongs to the repository with Owner decisions.
+    agentWanted = { legacyAddress: !match[1] };
   }
 
   // The Agent writes Markdown. It is drawn with DOM nodes only, never as HTML.
@@ -7284,20 +7358,29 @@
     return block;
   }
 
+  function ticketHeading(id, number, title, status, url) {
+    const top = element("div", "agent-line");
+    const heading = element("h2", "", "#" + number + (title && title !== "Ticket #" + number ? " · " + title : ""));
+    heading.tabIndex = -1;
+    top.append(heading);
+    if (status) top.append(deliveryTag(status.label, status.tone));
+    if (githubIssue(id, number, url)) {
+      const link = element("a", "delivery-link", "GitHub");
+      link.href = url;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      top.append(link);
+    }
+    return top;
+  }
+
   function renderAgentReport(item) {
     // What the approval covers is part of the page: it changes when GĐ3 loads or its switches move.
-    const key = JSON.stringify([item, Boolean(item.actions?.includes("approve")) && agentCarries(item)]);
+    const key = JSON.stringify([item, selectedKey(), Boolean(deliveryTicket), reportDecisions(item), agentCarries(item)]);
     agentItem = item;
     if (agentDetailKey === key) return;
-    const top = element("div", "agent-line");
-    const heading = element("h2", "", "#" + item.number + (item.title ? " · " + item.title : ""));
-    heading.tabIndex = -1;
-    const link = element("a", "", "Mở ticket GitHub");
-    link.href = item.issue_url;
-    link.target = "_blank";
-    link.rel = "noopener noreferrer";
-    top.append(heading, link);
-    const meta = ["PersonalProjectJob/microbig", item.main && "main @ " + item.main.slice(0, 8)];
+    const top = ticketHeading(ticketProject, item.number, item.title, reportInfo(item), item.issue_url);
+    const meta = [reportName(), item.main && "main @ " + item.main.slice(0, 8)];
     if (item.models) {
       meta.push((item.analysis_verified ? "Đã phân tích " : "Phân tích ") + describeModel(item.models.analysis),
         (item.execution_verified ? "Đã thực thi " : "Thực thi dự kiến ") + describeModel(item.models.execution));
@@ -7305,13 +7388,6 @@
       meta.push(item.model, item.effort);
     }
     const ready = Boolean(item.gd2_sha);
-    const stage = item.gd2_state === "failed" ? "Gặp lỗi" : item.state === "waiting-gd2" ? "Đang đợi" : item.gd2_state === "skipped" ? "Đã bỏ qua"
-      : ready ? "Đã phân tích" : "Chưa có kết quả";
-    const flow = element("div", "agent-step");
-    const status = reportState(item.state, item);
-    flow.append(element("strong", "agent-ok", "GĐ1 · Đã tạo ticket"),
-      element("strong", ready ? "agent-ok" : "", "GĐ2 · " + stage),
-      element("strong", status.className, "Agent · " + status.textContent));
     const content = element("div", item.plan?.ui ? "agent-grid" : "");
     const left = element("div");
     content.append(left);
@@ -7331,12 +7407,13 @@
       left.append(summary);
     } else {
       const notes = new Map([
-        ["waiting-gd2", item.gd2_state === "failed" ? "GĐ2 đã dừng và không tự chạy lại. Ghi chỉ dẫn bên dưới để GĐ2 làm lại."
+        ["waiting-gd2", item.gd2_state === "failed" ? "GĐ2 đã dừng và không tự chạy lại."
+          + (reportDecisions(item).includes("answer") ? " Ghi chỉ dẫn bên dưới để GĐ2 làm lại." : "")
           : item.gd2_state === "quota" ? "Agent hết hạn mức nên GĐ2 chưa phân tích được ticket này." : item.native ? "Chờ GĐ2 tái hiện lỗi và ghi đề xuất vào ticket."
           : "Chờ kết quả GĐ2 tối đa 5 phút trước khi phân tích trên main."],
         ["running", "Agent đang kiểm tra ticket và mã nguồn."],
         ["retry", "Hệ thống sẽ thử lại khi có thể."], ["held", "Đã tạm dừng sau nhiều lần thử. Cần kiểm tra nhật ký dịch vụ."],
-        ["waiting-model", "Kiểm tra model Microbig trong AI & Provider. Agent sẽ tiếp tục khi cả hai lựa chọn khả dụng."],
+        ["waiting-model", "Kiểm tra model của " + reportName() + " trong AI & Provider. Agent sẽ tiếp tục khi cả hai lựa chọn khả dụng."],
         ["model-blocked", "Model đã chọn không khả dụng. Chọn lại trong AI & Provider rồi yêu cầu phân tích lại."],
         ["needs-human", "Cần người xử lý bổ sung thông tin."], ["closed", "Ticket đã đóng. Agent không tiếp tục xử lý."],
         ["cancelling", "Đang chờ GitHub xác nhận đóng issue. Hệ thống sẽ thử lại nếu cần."],
@@ -7346,7 +7423,7 @@
     }
     const execution = executionResult(item);
     if (execution) left.append(execution);
-    if ((item.actions?.length || item.answerable) && item.csrf_token) left.append(agentDecision(item));
+    if (item.csrf_token && reportDecisions(item).length) left.append(agentDecision(item));
     const attempt = item.attempts > 1 ? " · lần " + item.attempts : "";
     const log = agentBlock("Nhật ký gọi công cụ" + attempt, []);
     log.hidden = Boolean(item.native) && !item.tools.length;
@@ -7381,10 +7458,94 @@
         content.append(block);
       }
     }
-    agentBody.replaceChildren(top, element("p", "agent-note", meta.filter(Boolean).join(" · ")), flow,
-      showProgress(agentProgress, item.number, item.progress), content);
+    agentBody.replaceChildren(...(deliveryTicket ? [] : [top]), element("p", "agent-note", meta.filter(Boolean).join(" · ")),
+      showProgress(agentProgress, item.number, item.progress?.length), content);
     agentDetailKey = key;
     paintConfirm();
+  }
+
+  function ticketProblem(text, retry) {
+    const box = element("div", "delivery-notice");
+    box.dataset.tone = "danger";
+    box.setAttribute("role", "alert");
+    box.append(element("p", "", text));
+    if (retry) box.append(deliveryButton("Thử lại", "", retry, "retry-ticket"));
+    return box;
+  }
+
+  function showTicketProblem(message, retry = true) {
+    agentDetailKey = "";
+    agentItem = null;
+    agentBody.replaceChildren(ticketHeading(ticketProject, agentNumber), ticketProblem(message, retry ? refreshAgentReports : null));
+  }
+
+  async function readProgressOnly(fresh, id, number) {
+    if (agentItem) {
+      agentItem = null;
+      agentDetailKey = "";
+      agentBody.replaceChildren(ticketHeading(id, number), showProgress(agentProgress, number, true));
+    }
+    const card = boardCards().find(row => row.key === selectedKey());
+    if (!supportsStage(id, "gd2")) {
+      showTicketProblem("Dự án này chưa có GĐ2.", false);
+      return;
+    }
+    // A slower poll must not replace this newer read of the same ticket.
+    const token = {};
+    agentProgress.reading = token;
+    agentProgress.nextPoll = null;
+    const data = await readGd2Progress(id, number);
+    if (!fresh() || agentProgress.reading !== token) return;
+    if (data.failed) {
+      if (agentProgress.isConnected && agentProgress.dataset.key === selectedKey()) progressError(agentProgress);
+      else showTicketProblem("Không tải được tiến trình GĐ2 của ticket #" + number + ".");
+    } else if (!data.gd2) {
+      if (data.missing || canDecide(id)) showTicketProblem("Không tìm thấy ticket #" + number + ".", false);
+      else {
+        agentDetailKey = "";
+        agentBody.replaceChildren(ticketHeading(id, number, data.title || card?.title),
+          element("p", "agent-note", "Chưa có tiến trình GĐ2 cho ticket #" + number + "."));
+      }
+    } else {
+      const key = JSON.stringify([selectedKey(), data.title, card?.title, data.gd2.status, data.gd2.last_action, data.gd2.ticket_url]);
+      if (agentDetailKey !== key) {
+        agentDetailKey = key;
+        agentBody.replaceChildren(ticketHeading(id, number, data.title || card?.title, sessionInfo(data.gd2), data.gd2.ticket_url),
+          element("p", "agent-note", projectName({ project_id: id })), showProgress(agentProgress, number, true));
+      }
+      paintProgress(agentProgress, data);
+    }
+  }
+
+  async function readSelectedTicket(fresh) {
+    const id = ticketProject, number = agentNumber;
+    if (!number) return;
+    if (!canDecide(id)) return readProgressOnly(fresh, id, number);
+    const [report, ship] = await Promise.all([ticketSource("/api/agent-reports/" + number),
+      hasDelivery() ? ticketSource("/api/delivery/tickets/" + number) : { missing: true }]);
+    if (!fresh()) return;
+    const valid = row => row?.number === number && (!row.project_id || row.project_id === id);
+    const item = valid(report.data) ? report.data : null;
+    deliveryTicket = valid(ship.data) ? ship.data : null;
+    const badReport = !item && !report.missing;
+    const badShip = !deliveryTicket && (!ship.missing || deliveryTickets().some(t => t.number === number));
+    sourceState("shipDetail", !badShip, Boolean(deliveryTicket));
+    sourceState("reportDetail", !badReport, Boolean(item));
+    if (!item && !deliveryTicket) {
+      deliveryArea = "ticket";
+      const failed = [badReport && "báo cáo Agent", badShip && "GĐ3"].filter(Boolean);
+      if (failed.length) showTicketProblem("Không tải được " + failed.join(" và ") + " của ticket #" + number + ".");
+      else return readProgressOnly(fresh, id, number);
+      return;
+    }
+    if (agentWanted) deliveryArea = deliveryTicket ? stateInfo(deliveryTicket, item).area : "ticket";
+    if (!deliveryTicket) deliveryArea = "ticket";
+    agentItem = item;
+    if (item && !agentTyping()) renderAgentReport(item);
+    else if (!item) {
+      agentDetailKey = "";
+      agentBody.replaceChildren(...(badReport ? [] : [element("p", "agent-note", "Ticket này chưa có báo cáo Agent.")]));
+    }
   }
 
   async function refreshAgentReports() {
@@ -7392,91 +7553,42 @@
     if (!active || view !== "agents" || document.hidden) return;
     const id = ++agentRequest;
     const fresh = () => active && view === "agents" && id === agentRequest;
-    const status = $("agent-status");
-    if (!agentListKey) setText(status, "Đang tải báo cáo…");
     try {
-      const [result, source] = await Promise.all([request("/api/agent-reports"),
-        !deliveryArea || deliveryArea === "overview" ? readBoardSource() : null]);
-      if (!result?.ok) throw new Error();
-      const { items, configured, chat_id: chat = null, order = null, csrf_token: token = "", confirm_seconds: kept = 0, off = [] } = await result.json();
+      await readTicketSources(fresh, true);
       if (!fresh()) return;
-      agentOff = off;
-      renderDeliveryBar();
-      const names = off.map(stage => stageNames[stage]).filter(Boolean);
-      $("stages-off").hidden = !names.length;
-      setText($("stages-off-text"), names.join(" và ") + " đang tắt cho Microbig, ticket mới chờ đến khi bạn bật lại.");
-      setConfirm(kept);
-      if (!boardSaving) agentOrder = order; // a reading that began before the change would bring the old one
-      agentToken = token;
-      agentChat = chat;
-      setBoardSource(source);
-      renderAgentScope();
-      // A ticket of GĐ3 may have no report yet. It is never swapped for another one behind its own address.
-      const alone = !items.some(item => item.number === agentNumber)
-        && (agentWanted !== null || deliveryArea === "ticket" && deliveryTickets().some(t => t.number === agentNumber));
-      if (!alone && !items.some(item => item.number === agentNumber)) {
-        agentNumber = items[0]?.number ?? null;
-        if (/\/\d+$/.test(location.hash) && deliveryArea === "ticket") {
-          history.replaceState(null, "", "#agent-reports" + (agentNumber ? "/" + agentNumber : ""));
-        }
+      if (agentWanted?.legacyAddress) ticketProject = reportProjectId();
+      if (agentNumber && agentWanted) history.replaceState(history.state, "", ticketHref(ticketProject, agentNumber));
+      if (deliveryArea === "config" && hasDelivery()) {
+        const log = await ticketSource("/api/delivery/history");
+        if (!fresh()) return;
+        if (sourceState("history", Array.isArray(log.data?.rows))) deliveryHistory = log.data.rows;
       }
-      deliveryReports = items;
-      renderReports(items);
-      setText(status, items.length ? "" : configured ? "Chưa có ticket mới." : "Chưa bật báo cáo cho Microbig.");
-      if (!agentNumber) {
-        agentDashboard.classList.remove("show-agent");
-        agentBody.replaceChildren(element("p", "agent-note", status.textContent));
-        agentDetailKey = "";
-        return;
-      }
-      if (alone) {
-        agentBody.replaceChildren(element("p", "agent-note", agentWanted !== null ? "Đang tải ticket…" : "Ticket này chưa có báo cáo Agent."));
-        agentDetailKey = "";
-        agentItem = null;
-        return;
-      }
-      const detail = await request("/api/agent-reports/" + agentNumber);
-      if (!detail?.ok) throw new Error();
-      const item = await detail.json();
-      if (fresh() && item.number === agentNumber) renderAgentReport(item);
-    } catch {
+      await readSelectedTicket(fresh);
       if (!fresh()) return;
-      const message = "Không tải được báo cáo. Vui lòng thử lại.";
-      setText(status, message);
-      agentBody.replaceChildren(element("p", "agent-error", message));
-      agentDetailKey = "";
+      agentWanted = null;
+      renderDelivery();
+      if (agentNumber && ownerSelected() && (agentItem || deliveryTicket)) void pollProgress();
+      else scheduleProgressPoll();
     } finally {
-      if (fresh()) void refreshDelivery().finally(() => {
-        if (fresh()) paintTicketCount();
-        void pollProgress();
-      });
       if (fresh() && !document.hidden) agentTimer = setTimeout(refreshAgentReports, 15000);
     }
   }
 
   agentList.addEventListener("click", event => {
-    const button = event.target.closest("button[data-issue]");
-    if (!button) return;
-    agentNumber = Number(button.dataset.issue);
-    agentAddress(agentNumber);
-    agentDashboard.classList.add("show-agent");
-    agentDetailKey = "";
-    agentBody.replaceChildren(element("p", "agent-note", "Đang tải báo cáo…"));
-    void refreshAgentReports().then(() => {
-      if (phone.matches && agentDashboard.classList.contains("show-agent")) agentBody.querySelector("h2")?.focus();
-    });
+    const button = event.target.closest("button[data-key]");
+    const card = button && boardCards().find(row => row.key === button.dataset.key);
+    if (!card) return;
+    const area = deliveryInDetail() && canDecide(card.project_id) && deliveryTickets().some(t => t.number === card.number)
+      ? deliveryArea : card.area;
+    setDeliveryArea(area, card.number, card.project_id);
   });
   $("agent-refresh").addEventListener("click", refreshAgentReports);
   $("agent-back").addEventListener("click", () => {
-    const input = $("agent-confirm");
-    if (input) input.value = "";
-    if (agentFromBoard) { setDeliveryArea("overview", null); return; }
-    history.replaceState(null, "", "#agent-reports");
-    agentDashboard.classList.remove("show-agent");
-    (agentList.hidden ? deliveryList : agentList).querySelector('[aria-current="true"]')?.focus();
+    if (history.state?.fromTicketBoard) history.back();
+    else setDeliveryArea("overview", null);
   });
 
-  // --- GĐ3 Microbig -------------------------------------------------------------
+  // --- GĐ3 ----------------------------------------------------------------------
   // The server decides what is allowed; this block shows it, locks what cannot be
   // used right now and confirms every command, with the Admin password unless it was typed a short while ago.
   const deliveryBar = $("delivery-bar");
@@ -7484,7 +7596,6 @@
   const deliveryView = $("delivery-view");
   const deliveryCard = $("delivery-card");
   const deliveryDetail = $("delivery-detail");
-  const deliveryList = $("delivery-list");
   const deliveryDialog = $("delivery-confirm");
   const deliveryPassword = $("delivery-confirm-password");
   const deliverySelect = $("delivery-area");
@@ -7493,27 +7604,27 @@
   const deliverySteps = ["GĐ1", "GĐ2", "Đề xuất", "Bản vá", "PR & CI", "Triển khai", "Phản hồi"];
   // state: [area, who holds the work, label, tone]
   const deliveryStates = new Map([
-    ["tracking", ["ticket", "sys", "Đang chờ hệ thống", "run"]],
+    ["tracking", ["ticket", "sys", "Chờ Agent", "hold"]],
     ["patch_pending", ["ticket", "owner", "Chờ duyệt bản vá", "need"]],
-    ["pr_pending", ["pr", "owner", "Chưa có PR", "need"]],
+    ["pr_pending", ["pr", "owner", "Chờ tạo hoặc liên kết PR", "need"]],
     ["pr_creating", ["pr", "sys", "Đang tạo PR", "run"]],
     ["pr_unknown", ["pr", "owner", "Tạo PR chưa rõ kết quả", "danger"]],
-    ["ci_wait", ["pr", "sys", "Đang chờ CI", "run"]],
+    ["ci_wait", ["pr", "sys", "Chờ CI", "run"]],
     ["pr_blocked", ["pr", "owner", "PR bị chặn", "danger"]],
-    ["approval_void", ["pr", "owner", "Phê duyệt đã hủy", "danger"]],
-    ["merge_wait", ["pr", "owner", "Chờ merge thủ công", "need"]],
-    ["merge_queued", ["pr", "sys", "Xếp hàng tự merge", "run"]],
+    ["approval_void", ["pr", "owner", "Cần duyệt lại PR đã đổi", "danger"]],
+    ["merge_wait", ["pr", "owner", "Chờ bạn merge", "need"]],
+    ["merge_queued", ["pr", "sys", "Chờ tự merge", "hold"]],
     ["merging", ["pr", "sys", "Đang merge", "run"]],
-    ["merge_unknown", ["pr", "owner", "Đã gọi merge, chưa có biên nhận", "danger"]],
-    ["merge_hold", ["pr", "owner", "Giữ: merge chưa được xác nhận", "danger"]],
+    ["merge_unknown", ["pr", "owner", "Chưa có biên nhận merge", "danger"]],
+    ["merge_hold", ["pr", "owner", "Chưa xác nhận được merge", "danger"]],
     ["deploy_wait", ["pr", "sys", "Đang chờ triển khai", "run"]],
     ["deploy_unverified", ["pr", "owner", "Chưa xác minh triển khai", "danger"]],
-    ["content_wait", ["reply", "sys", "Chờ đủ nội dung", "run"]],
+    ["content_wait", ["reply", "sys", "Chờ đủ nội dung", "hold"]],
     ["reply_wait", ["reply", "owner", "Chờ duyệt phản hồi", "need"]],
-    ["reply_queued", ["reply", "sys", "Đang xếp hàng gửi", "run"]],
-    ["reply_held", ["reply", "owner", "Giữ: chưa xác minh tin gốc", "danger"]],
-    ["reply_unknown", ["reply", "owner", "Gửi chưa rõ kết quả", "danger"]],
-    ["reply_hold_final", ["reply", "owner", "Giữ: không thấy tin", "danger"]],
+    ["reply_queued", ["reply", "sys", "Chờ gửi phản hồi", "hold"]],
+    ["reply_held", ["reply", "owner", "Chưa xác minh tin gốc", "danger"]],
+    ["reply_unknown", ["reply", "owner", "Chưa rõ đã gửi chưa", "danger"]],
+    ["reply_hold_final", ["reply", "owner", "Không thấy tin sau đối soát", "danger"]],
     ["replied", ["reply", "done", "Đã gửi phản hồi", "ok"]],
     ["self_replied", ["reply", "done", "Đã tự trả lời", "ok"]],
     ["skipped", ["reply", "done", "Đã bỏ qua phản hồi", "idle"]],
@@ -7583,7 +7694,7 @@
   const deliveryEditElsewhere = new Set(["pr_pending", "pr_unknown", "ci_wait", "pr_blocked", "approval_void",
     "merge_wait", "merge_queued", "merging", "merge_unknown", "merge_hold", "deploy_wait", "content_wait"]);
   const deliverySwitches = [
-    ["enabled", "Bật GĐ3 cho Microbig", "Chỉ nhận ticket mới sau thời điểm bật. Tắt sẽ tắt luôn ba mục dưới và thu hồi ủy quyền đang chờ."],
+    ["enabled", "Bật GĐ3", "Chỉ nhận ticket mới sau thời điểm bật. Tắt sẽ tắt luôn ba mục dưới và thu hồi ủy quyền đang chờ."],
     ["auto_merge", "Tự merge cho ticket mới", "Agent merge khi đủ điều kiện. Tắt sẽ thu hồi ngay ủy quyền đang chờ."],
     ["auto_send", "Tự gửi phản hồi cho ticket duyệt từng bước", "Ticket bạn đã cho Agent xử lý thì luôn tự trả lời khi triển khai xong, không cần mục này. Tắt sẽ thu hồi ngay mọi ủy quyền đang chờ."],
     ["ops_alert", "Gửi cảnh báo tới nhóm Ops", "Cảnh báo luôn hiện trên Admin dù tắt mục này."]
@@ -7654,21 +7765,13 @@
   const deliveryProofs = [["on_main", "1 · Commit merge nằm trên main"], ["run", "2 · Workflow Prototype CI and deploy"],
     ["job", "3 · Job Verify prototype"], ["pages_smoke", "4 · Triển khai Pages và smoke"],
     ["version", "5 · prototype-version.txt đúng SHA"]];
-  const dayFormat = new Intl.DateTimeFormat("vi-VN", {
-    day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23"
-  });
-
   let delivery = null;
   let deliveryArea = null;
-  let deliveryNumber = null;
   let deliveryTicket = null;
   let deliveryHistory = [];
-  let deliveryRequest = 0;
-  let deliveryFailed = false;
   let deliveryToast = "";
   let deliveryReports = [];
   let deliveryKey = "";
-  let deliveryCardKey = "";
   let deliveryFocus = false;
   let deliveryRowAt = -1000;
   let boardCardLeft = null;
@@ -7685,72 +7788,41 @@
   const deliveryInDetail = () => deliveryArea === "pr" || deliveryArea === "reply";
   const short = value => typeof value === "string" ? value.slice(0, 8) : "—";
 
-  function stamp(value) {
-    const date = new Date(typeof value === "number" ? value * 1000 : value);
-    return Number.isNaN(date.getTime()) ? "—" : dayFormat.format(date);
-  }
-
-  // The new loop stops on purpose and says why; the next move is the Owner's.
-  const agentStopped = new Map([["execution-failed", "Agent đã dừng"], ["stale", "Đề xuất đã cũ"],
-    ["gd2-unclear", "GĐ2 cần thêm thông tin"]]);
-
   const gd2Asks = new Map([
-    ["GĐ2 cần thêm thông tin", "Bấm Trả lời GĐ2, chọn một câu có sẵn hoặc tự ghi. GĐ2 chạy lại sau khoảng một phút rồi đưa đề xuất để bạn duyệt."],
-    ["Chưa cần sửa mã", "GĐ2 đã hiểu việc nhưng lúc này không có tệp nào phải sửa, lý do ở phần Đề xuất xử lý. Khi có thêm ảnh, video hoặc quyết định thì bấm Trả lời GĐ2 để làm tiếp."],
-    ["GĐ2 đã dừng", "GĐ2 gặp lỗi và không tự chạy lại. Bấm Trả lời GĐ2 rồi chọn Phân tích lại, hoặc ghi chỉ dẫn mới."]
+    ["gd2-unclear", "GĐ2 cần thêm thông tin. Chọn một câu có sẵn hoặc ghi câu trả lời của bạn."],
+    ["idle", "GĐ2 đã hiểu việc và chưa cần sửa tệp nào. Khi có thông tin mới, bạn có thể trả lời để làm tiếp."],
+    ["waiting-gd2", "GĐ2 không tự chạy lại. Chọn phân tích lại hoặc ghi chỉ dẫn mới."]
   ]);
 
   const cancelling = state => state === "cancelling" || state === "cancelled";
 
-  function stateInfo(ticket) {
-    const report = deliveryReports.find(item => item.number === ticket.number);
+  function stateInfo(ticket, report = deliveryReports.find(item => item.number === ticket.number)) {
     const state = cancelling(report?.state) ? report.state : ticket.state;
-    if (cancelling(state)) return { area: "ticket", who: state === "cancelled" ? "done" : "sys",
-      label: agentLabels.get(state), tone: state === "cancelled" ? "idle" : "hold" };
-    const [area, who, label, tone] = deliveryStates.get(ticket.state) || ["ticket", "sys", "Chưa xác định", "idle"];
+    if (cancelling(state)) return { area: "ticket", who: state === "cancelled" ? "done" : "sys", ...reportInfo({ state }) };
+    const [area, who, label, tone] = deliveryStates.get(state) || ["ticket", "sys", "Chưa xác định", "idle"];
     const info = { area, who, label, tone };
-    if (ticket.paused) return { ...info, label: "Đang dừng", tone: "hold", who: "owner" };
-    if (ticket.state === "tracking") {
-      if (report?.state === "awaiting-approval") return { ...info, who: "owner", label: "Chờ duyệt đề xuất", tone: "need" };
-      if (report?.state === "waiting-gd2" && report.gd2_state === "failed") return { ...info, who: "owner", label: "GĐ2 đã dừng", tone: "danger" };
-      if (report?.state === "waiting-gd2" && report.gd2_state === "quota") return { ...info, label: "Chờ hạn mức", tone: "hold" };
-      if (report?.idle) return { ...info, who: "owner", label: "Chưa cần sửa mã", tone: "need" };
-      if (report?.native && agentStopped.has(report.state)) return { ...info, who: "owner", label: agentStopped.get(report.state), tone: "danger" };
+    if (ticket.paused) return { ...info, label: "Đã tạm dừng", tone: "hold", who: "owner" };
+    if (state === "tracking" && report) {
+      const done = ["closed", "rejected"].includes(report.state);
+      return { ...info, ...reportInfo(report), who: done ? "done" : report.actions?.length || report.answerable ? "owner" : "sys" };
     }
     if (ticket.state === "pr_blocked" && ticket.reason === "agent_fixing") {
-      return { ...info, who: "sys", label: "Agent đang sửa lỗi CI", tone: "run" };
+      return { ...info, who: "sys", label: "Đang sửa lỗi CI", tone: "run" };
     }
     if (ticket.state === "reply_wait" && ticket.reason === "agent_checking") {
-      return { ...info, who: "sys", label: "Agent đang kiểm website thật", tone: "run" };
+      return { ...info, who: "sys", label: "Đang kiểm tra website thật", tone: "run" };
     }
     const alert = (deliveryOverview()?.alerts || []).find(a => a.ticket === ticket.number
       && (a.kind === "no_run" || a.kind === "slow_run"));
     if (alert && ticket.state === "deploy_wait") {
-      return { ...info, who: "owner", tone: "danger", label: alert.kind === "no_run" ? "Cảnh báo: chưa thấy run" : "Cảnh báo: chạy quá lâu" };
+      return { ...info, who: "owner", tone: "danger", label: alert.kind === "no_run" ? "Chưa thấy lượt triển khai" : "Triển khai quá lâu" };
     }
     return info;
   }
 
-  function actionable(ticket) {
-    if (deliveryPending.has(ticket.number) || delivery?.stale) return false;
-    const info = stateInfo(ticket);
-    if (info.who !== "owner") return false;
-    if (info.label === "Chờ duyệt đề xuất" || ticket.state === "tracking" && !ticket.paused) return true;
-    return ticket.actions.length > 0;
-  }
-
-  function deliveryTag(text, tone) {
-    const tag = element("span", "delivery-tag", text);
-    tag.dataset.tone = tone;
-    return tag;
-  }
-
-  function deliveryButton(label, className, run, key) {
-    const button = element("button", "action-btn" + (className ? " " + className : ""), label);
-    button.type = "button";
-    if (key) button.dataset.key = key;
-    button.addEventListener("click", run);
-    return button;
+  function nextDecision(actions, info) {
+    if (info.who && info.who !== "owner") return null;
+    return actions.find(move => !move.why && !["stop_ticket", "cancel", "open_pr", "recheck", "verify_source"].includes(move.action));
   }
 
   function deliveryCardBlock(title, ...nodes) {
@@ -7789,10 +7861,8 @@
 
   function deliveryToastNode() {
     if (!deliveryToast) return null;
-    const node = element("p", "delivery-toast", deliveryToast);
-    node.setAttribute("role", "status");
-    if (boardUndo) node.append(deliveryButton("Hoàn tác", "", boardUndo, "board-undo"));
-    return node;
+    const action = deliveryToast.tone === "ok" && boardUndo ? deliveryButton("Hoàn tác", "", boardUndo, "board-undo") : null;
+    return showNotice(element("p", "delivery-toast"), { ...deliveryToast, action });
   }
 
   // Why a command cannot be used right now; an empty string when it can.
@@ -7805,16 +7875,18 @@
       if (!policy.enabled) return "GĐ3 đang tắt. Chỉ xem, đọc lại và đối soát.";
       if (policy.stopped) return "Đang dừng khẩn cấp. Chỉ xem, đọc lại và đối soát.";
     }
-    if (ticket.actions.includes(action)) return "";
+    if (ticket.actions?.includes(action)) return "";
     if (action === "approve_send") {
       if (ticket.draft?.needs_description) return "Viết phần mô tả trong nháp trước khi gửi.";
       return "Chưa đủ điều kiện gửi.";
     }
-    const code = ticket.blocked.find(value => deliveryBlocks.has(value));
+    const code = ticket.blocked?.find(value => deliveryBlocks.has(value));
     return code ? deliveryBlocks.get(code) : "Chưa dùng được ở trạng thái này.";
   }
 
   function deliveryOffered(action, ticket) {
+    // A summary only lists the actions. The detail also carries the evidence behind a lock.
+    if (!ticket.pr || !ticket.ops || !ticket.blocked) return ticket.actions?.includes(action);
     if (action === "reconcile") return ticket.ops.length > 0;
     if (action === "approve_patch" || action === "rework") return !ticket.blocked.includes("rework_pending");
     if (action === "merge" || action === "approve_head" || action === "open_pr") return openPulls(ticket).length > 0;
@@ -7836,22 +7908,32 @@
     const danger = action === "reject_patch" || action === "skip";
     const button = deliveryButton(label, primary ? "delivery-primary" : danger ? "delivery-danger" : "",
       () => openTicketAction(action, ticket.number), "action-" + action);
-    button.disabled = Boolean(deliveryLock(action, ticket));
-    return button;
+    const why = deliveryLock(action, ticket);
+    if (!why) return button;
+    button.disabled = true;
+    const wrap = element("div", "delivery-locked");
+    const note = element("span", "delivery-why", why);
+    note.id = "lock-" + action;
+    button.setAttribute("aria-describedby", note.id);
+    wrap.append(button, note);
+    return wrap;
   }
 
   function nextCard(ticket, area) {
-    const info = stateInfo(ticket);
+    const report = agentItem?.number === ticket.number && ownerSelected() ? agentItem : deliveryReports.find(row => row.number === ticket.number);
+    const info = stateInfo(ticket, report);
+    const choices = ticketActions(ticket, report);
+    const can = action => choices.some(move => move.action === action && !move.why);
     const card = element("section", "delivery-card delivery-next");
     card.setAttribute("aria-label", "Việc tiếp theo");
     if (cancelling(ticket.state) || deliveryReports.some(row => row.number === ticket.number && cancelling(row.state))) {
       card.append(element("h3", "", info.label), element("p", "", "Ticket không nhận thêm công việc. Lịch sử được giữ."));
       return card;
     }
-    if (deliveryPending.has(ticket.number)) {
+    if (deliveryPending.has(reportKey(ticket.number))) {
       card.dataset.who = "sys";
       card.append(element("p", "delivery-kicker", "ĐANG CHỜ HỆ THỐNG"),
-        element("h3", "", deliveryPending.get(ticket.number).label),
+        element("h3", "", deliveryPending.get(reportKey(ticket.number)).label),
         element("p", "", "Không cần bấm lại. Trạng thái tự cập nhật khi worker trả kết quả."));
       return card;
     }
@@ -7864,15 +7946,15 @@
     const failedDeploy = !ticket.paused && ticket.ops.some(op => op.kind === "deploy");
     if (failedDeploy && ![primary, ...secondary, ...more].includes("reconcile")) secondary = [...secondary, "reconcile"];
     // GĐ2 waits for a word of the Owner: say what to do, and what to do when there is nothing to say yet.
-    const asks = ticket.state === "tracking" && !ticket.paused && gd2Asks.get(info.label);
+    const asks = ticket.state === "tracking" && can("answer") && report?.csrf_token && gd2Asks.get(report.idle ? "idle" : report.state);
     if (asks) {
-      [title, text, secondary, more] = [info.label, asks + " Chưa muốn làm lúc này thì bấm Dừng ticket này, tiếp tục lại lúc nào cũng được.", ["stop_ticket"], []];
-    } else if (ticket.state === "tracking" && info.tone === "danger" && !ticket.paused) {
+      [title, text, secondary, more] = [info.label, asks, ["stop_ticket"], []];
+    } else if (ticket.state === "tracking" && !ticket.paused && can("refresh")) {
       title = info.label;
-      text = "Xem lý do trong báo cáo bên dưới. Muốn làm tiếp thì bấm Phân tích lại, rồi duyệt đề xuất mới.";
-    } else if (ticket.state === "tracking" && info.who === "owner" && !ticket.paused) {
+      text = "Xem lý do trong báo cáo bên dưới. Bạn có thể yêu cầu phân tích lại.";
+    } else if (ticket.state === "tracking" && !ticket.paused && can("approve")) {
       title = "Cho phép Agent xử lý";
-      text = "Xem đề xuất rồi bấm Duyệt và thực thi trong báo cáo bên dưới. Đây là lần cho phép duy nhất tới khi có PR.";
+      text = "Xem đề xuất rồi bấm Duyệt và thực thi trong báo cáo bên dưới.";
     } else if (info.label === "Chờ hạn mức") {
       title = info.label;
       text = "Có hạn mức là GĐ2 tự chạy tiếp, bạn chưa cần làm gì. Muốn chạy ngay thì đổi tài khoản hoặc đổi model trong AI & Provider.";
@@ -7899,9 +7981,14 @@
         && deliveryResults.has(ticket.reason)) {
       text = "Bước tự động đã dừng: " + deliveryResults.get(ticket.reason) + ". Hệ thống không tự thử lại, bạn quyết định tiếp.";
     }
-    card.dataset.who = ticket.paused ? "hold" : info.who === "owner" ? "me" : info.who;
-    const kicker = ticket.paused ? "ĐANG DỪNG" : info.who === "owner" ? "VIỆC TIẾP THEO · CẦN BẠN"
-      : info.who === "sys" ? "VIỆC TIẾP THEO · HỆ THỐNG ĐANG CHỜ" : "ĐÃ XONG";
+    const mine = nextDecision(choices, info);
+    if (!mine && info.who === "owner" && !ticket.paused) {
+      title = info.label;
+      text = "Chưa có quyết định nào cần bạn xác nhận. Xem chi tiết bên dưới.";
+    }
+    card.dataset.who = ticket.paused ? "hold" : mine ? "me" : info.who === "done" ? "done" : "sys";
+    const kicker = ticket.paused ? "ĐÃ TẠM DỪNG" : mine ? "VIỆC TIẾP THEO · CẦN BẠN"
+      : info.who === "done" ? "ĐÃ XONG" : "VIỆC TIẾP THEO · HỆ THỐNG ĐANG CHỜ";
     card.append(element("p", "delivery-kicker", kicker), element("h3", "", title), element("p", "", text));
     const reasons = ticket.blocked.filter(code => deliveryBlocks.has(code));
     if (reasons.length) {
@@ -7924,7 +8011,7 @@
         () => setDeliveryArea(home, ticket.number), "goto"));
       card.append(actions);
     } else {
-      const offered = action => deliveryOffered(action, ticket);
+      const offered = action => choices.some(move => move.action === action);
       const shown = element("div", "delivery-actions");
       if (primary && offered(primary)) shown.append(actionNode(primary, ticket, true));
       for (const action of secondary.filter(offered)) shown.append(actionNode(action, ticket, false));
@@ -7943,9 +8030,6 @@
         details.append(element("summary", "", "Thao tác khác"), row);
         card.append(details);
       }
-      const locks = new Set([primary, ...secondary, ...more].filter(action => action && offered(action))
-        .map(action => deliveryLock(action, ticket)).filter(Boolean));
-      if (locks.size) card.append(element("p", "delivery-why", [...locks].join(" ")));
     }
     const last = ticket.last_command;
     if (last?.status === "rejected") {
@@ -7956,34 +8040,24 @@
   }
 
   // The live panel already shows every step of these tickets.
-  const followed = ticket => Boolean(deliveryReports.find(item => item.number === ticket.number)?.progress);
+  const followed = ticket => Boolean((agentItem?.number === ticket.number ? agentItem :
+    deliveryReports.find(item => item.number === ticket.number))?.progress?.length);
 
   function stepNodes(ticket) {
     if (followed(ticket)) return [];
-    const done = ["replied", "self_replied", "skipped"].includes(ticket.state);
+    const info = stateInfo(ticket);
+    const done = ["replied", "self_replied"].includes(ticket.state);
     const index = done ? deliverySteps.length : ticket.state === "rejected" ? 3 : ticket.step - 1;
-    const list = element("ol", "delivery-steps");
-    list.setAttribute("aria-label", "Tiến trình ticket");
-    deliverySteps.forEach((name, i) => {
-      const item = element("li", i < index ? "done" : i === index ? "now" : "", (i < index ? "✓ " : "") + name);
-      if (i === index) item.setAttribute("aria-current", "step");
-      list.append(item);
-    });
-    const summary = element("p", "delivery-steps-short", done ? "Đã qua đủ 7 bước"
-      : "Đang ở bước " + (index + 1) + "/7: " + deliverySteps[index]);
-    return [list, summary];
+    const how = done ? "done" : ["skipped", "rejected"].includes(ticket.state) ? "skipped"
+      : info.tone === "danger" ? "failed" : info.tone === "hold" ? "hold" : info.who === "owner" ? "wait" : "active";
+    return ticket.step ? [renderStepper(deliverySteps, [index, how])] : [];
   }
 
   function detailHead(ticket) {
-    const info = stateInfo(ticket);
-    const head = element("div", "agent-line");
-    const title = element("h2", "", "#" + ticket.number + (ticket.title ? " · " + ticket.title : ""));
-    title.tabIndex = -1;
-    head.append(title, deliveryTag(info.label, info.tone));
-    return head;
+    return ticketHeading(reportProjectId(), ticket.number, ticket.title, stateInfo(ticket, agentItem || undefined), ticket.issue_url || agentItem?.issue_url);
   }
 
-  const modeText = ticket => "PersonalProjectJob/microbig · thuộc GĐ3 · merge "
+  const modeText = ticket => reportName() + " · GĐ3 · merge "
     + (ticket.auto.merge ? "được ủy quyền" : "thủ công") + ", " + (ticket.auto.send ? "tự gửi" : "duyệt phản hồi");
 
   function proofCard(pull, proofs) {
@@ -8021,7 +8095,7 @@
     }
     if (!ticket.pr.length) {
       return [deliveryCardBlock("PR", element("p", "", "Chưa có PR cho ticket này."),
-        pairs([["Repo", "PersonalProjectJob/microbig"], ["Đích bắt buộc", "main"]])), proofCard(null, null)];
+        pairs([["Repo", reportProject()?.repo || "—"], ["Đích bắt buộc", "main"]])), proofCard(null, null)];
     }
     const nodes = [];
     for (const pull of ticket.pr) {
@@ -8053,6 +8127,8 @@
     return source.code === "ok" && /^[a-f0-9]{64}$/.test(source.source_sha || "") ? "pass" : "fail";
   }
 
+  const sourceName = source => source.chat_id ? "Nhóm " + source.chat_id : reportName();
+
   function replyArea(ticket) {
     const state = ticket.state;
     const draft = ticket.draft;
@@ -8061,7 +8137,7 @@
     const source = ticket.source;
     const quote = element("p", "delivery-quote", source.text || "Không có nội dung để hiển thị.");
     nodes.push(deliveryCardBlock("Tin gốc của ticket #" + ticket.number,
-      element("p", "agent-note", "Microbig-DEV" + (source.topic_id ? " · topic " + source.topic_id : "")
+      element("p", "agent-note", sourceName(source) + (source.topic_id ? " · topic " + source.topic_id : "")
         + " · tin " + source.message_id), quote));
     let body = null;
     if (ticket.receipt?.status === "sent" && ticket.receipt.message_id) {
@@ -8079,10 +8155,9 @@
           + "sửa sau đó thì chờ bạn duyệt gửi."
           : "Chế độ: Owner duyệt trước khi gửi.";
       const early = deliveryEditElsewhere.has(state);
-      const lock = early ? deliveryLock("edit_draft", ticket) : "";
       body = deliveryCardBlock("Nháp phản hồi (r" + draft.revision + ")",
         element("p", "delivery-quote", draft.text), element("p", "agent-note", note),
-        early ? actionNode("edit_draft", ticket, false) : null, lock ? element("p", "delivery-why", lock) : null);
+        early ? actionNode("edit_draft", ticket, false) : null);
     } else {
       body = deliveryCardBlock("Nháp phản hồi", element("p", "agent-note",
         "Chưa có nháp. Nháp được tạo sau khi duyệt bản vá."));
@@ -8145,72 +8220,60 @@
     return details;
   }
 
-  function deliveryEmpty(title, text, ...buttons) {
-    const box = element("div", "delivery-empty");
-    const row = element("div", "delivery-actions");
-    row.append(...buttons);
-    box.append(element("h2", "", title), element("p", "agent-note", text), row);
-    return box;
-  }
-
   // --- The board: who holds each ticket now. A card can be dragged to the column of its next step; that only opens
   // the confirmation of this step. The server still decides what is allowed and asks for the password. ---
   const boardColumns = [["mine", "Cần bạn", "Không có việc nào chờ bạn."], ["confirm", "Đã xác nhận", "Chưa có ticket chờ sửa mã."],
     ["work", "Đang phân tích và sửa", "Chưa có ticket nào."], ["ship", "PR và triển khai", "Chưa có ticket nào."],
     ["done", "Xong", "Chưa có ticket nào xong."], ["cancel", "Đã hủy", "Chưa có ticket nào bị hủy."]];
   const columnTitle = place => boardColumns.find(([key]) => key === place)[1];
-  const boardMine = new Set(["awaiting-approval", "gd2-unclear", "needs-human", "held", "execution-failed", "stale", "waiting-model",
-    "model-blocked", "invalid"]);
-  const boardHints = new Map([["Chờ duyệt đề xuất", "Đọc đề xuất rồi duyệt"], ["Chờ duyệt", "Đọc đề xuất rồi duyệt"],
-    ["GĐ2 cần thêm thông tin", "Trả lời câu hỏi của GĐ2"], ["GĐ2 đã dừng", "Xem lý do rồi cho GĐ2 làm lại"],
-    ["Chưa cần sửa mã", "Đọc lý do, trả lời nếu muốn làm tiếp"], ["Agent đã dừng", "Xem lý do rồi quyết định"],
-    ["Đề xuất đã cũ", "Yêu cầu phân tích lại"], ["Cần chọn lại model", "Chọn model ở AI & Provider"],
-    ["Chờ chọn model", "Chọn model ở AI & Provider"], ["Đang dừng", "Mở ticket để tiếp tục"], ["Chờ kiểm tra", "Kiểm tra bản vá"],
-    ["Cần kiểm tra", "Xem lý do trong ticket"], ["Cần bổ sung", "Bổ sung thông tin vào ticket"]]);
   const boardDone = 8;
+  const ticketTime = value => {
+    const seconds = typeof value === "number" ? value : Date.parse(value) / 1000;
+    return Number.isFinite(seconds) && seconds > 0 ? seconds : undefined;
+  };
 
-  function reportCard(item) {
-    const place = cancelling(item.state) ? "cancel" : ["closed", "rejected"].includes(item.state) ? "done"
-      : item.state === "queued" || item.line?.stage === "gd3" && !item.line.running ? "confirm"
-      : boardMine.has(item.state) || item.idle || item.state === "waiting-gd2" && item.gd2_state === "failed" ? "mine"
-      : item.state === "review-ready" ? (item.native ? "ship" : "mine") : "work";
-    const label = reportState(place === "confirm" ? "queued" : item.state, item).textContent;
-    const tone = place === "cancel" ? item.state === "cancelled" ? "idle" : "hold" : place === "done" ? "idle" : item.gd2_state === "quota" && place === "work" ? "hold" : place !== "mine" ? "run"
-      : ["awaiting-approval", "review-ready", "waiting-model"].includes(item.state) || item.idle ? "need" : "danger";
-    return { number: item.number, title: item.title, area: "ticket", at: item.seen, step: null, place, label, tone,
-      line: place === "work" || place === "confirm" ? item.line : null };
+  function reportCard(report, ticket) {
+    const id = reportProjectId(), number = ticket?.number ?? report.number;
+    const status = ticket ? stateInfo(ticket, report) : { area: "ticket", ...reportInfo(report) };
+    const cancelled = cancelling(report?.state) || cancelling(ticket?.state);
+    const pending = deliveryPending.has(reportKey(number));
+    const actions = ticketActions(ticket, report);
+    const first = nextDecision(actions, status);
+    const mine = Boolean(first);
+    const followsReport = !ticket || ticket.state === "tracking" && !ticket.paused;
+    const closed = status.who === "done" || followsReport && ["closed", "rejected"].includes(report?.state);
+    const confirm = report?.state === "queued" || report?.line?.stage === "gd3" && !report.line.running;
+    const place = cancelled ? "cancel" : mine ? "mine" : closed ? "done" : followsReport && confirm ? "confirm"
+      : status.area !== "ticket" || followsReport && report?.state === "review-ready" ? "ship" : "work";
+    return { ...status, number, project_id: id, key: reportKey(number), title: ticket?.title || report?.title || "Ticket #" + number,
+      at: ticketTime(ticket?.updated_at) || ticketTime(report?.updated_at || report?.seen), place, mine, actions,
+      hint: first ? boardWords.get(first.action) || deliveryLabels.get(first.action) : "",
+      step: ticket?.step, line: followsReport && ["work", "confirm"].includes(place) ? report?.line : null,
+      ...(pending && !cancelled ? { label: "Đang ghi lệnh của bạn", tone: "run" } : {}) };
   }
 
   function boardCards() {
-    const main = activeProjectId === "all" || activeProjectId === "legacy" ? (boardSource?.items || []).map(row => {
-      const running = gd2ActiveStatuses.has(row.status), failed = row.status === "failed" || !gd2StatusLabels.has(row.status);
-      return { number: row.number, legacy: true, at: row.updated_at || undefined, title: row.title || "Tiến trình GĐ2",
-        label: gd2StatusLabels.get(row.status) || "Chưa xác định", place: running ? "work" : failed ? "mine" : "done",
-        tone: running ? "run" : failed ? "danger" : "idle", hint: "Xem tiến trình GĐ2" };
-    }) : [];
-    if (otherProject()) return main;
-    const tickets = deliveryTickets(), reports = new Map(deliveryReports.map(item => [item.number, item]));
-    const cards = tickets.map(ticket => {
-      const { area, who, label, tone } = stateInfo(ticket), report = reports.get(ticket.number);
-      reports.delete(ticket.number);
-      if (cancelling(report?.state) || cancelling(ticket.state)) {
-        return { number: ticket.number, title: ticket.title || report?.title, area, label, tone, place: "cancel", at: report?.seen };
+    const rows = new Map();
+    for (const row of boardSource?.items || []) {
+      const id = projectId(row);
+      if (!inScope(id)) continue;
+      const key = ticketKey(id, row.number);
+      rows.set(key, { ...sessionInfo(row), number: row.number, key, project_id: id, area: "ticket",
+        at: ticketTime(row.updated_at), title: row.title || "Ticket #" + row.number, detail: row.last_detail,
+        place: ["published", "done"].includes(row.status) ? "done" : "work", actions: [], mine: false });
+    }
+    if (inScope(reportProjectId())) {
+      const reports = new Map(deliveryReports.map(item => [reportKey(item.number), item]));
+      for (const ticket of deliveryTickets()) {
+        const key = reportKey(ticket.number);
+        rows.set(key, reportCard(reports.get(key), ticket));
+        reports.delete(key);
       }
-      const card = { number: ticket.number, title: ticket.title, area, label, tone, step: ticket.step, at: Date.parse(ticket.updated_at) / 1000,
-        place: who === "owner" ? "mine" : who === "done" ? "done" : area === "ticket" ? "work" : "ship" };
-      if (deliveryPending.has(ticket.number)) return { ...card, label: "Đang ghi lệnh của bạn", tone: "run", place: area === "ticket" ? "work" : "ship" };
-      // "Waiting for the system" hides what the Agent does, and that it may wait for the Owner.
-      if (ticket.state === "tracking" && who === "sys" && report) {
-        const { place, label: said, tone: color, line } = reportCard(report);
-        return { ...card, place, label: said, tone: color, line };
-      }
-      const hint = card.place === "mine" && ticket.state !== "tracking" && !ticket.paused ? deliveryNext.get(ticket.state)?.[0] : "";
-      return { ...card, hint };
-    });
-    const all = [...cards, ...[...reports.values()].map(reportCard)];
-    const asked = boardAsk && all.find(card => card.number === boardAsk.number);
+      for (const [key, report] of reports) rows.set(key, reportCard(report, null));
+    }
+    const asked = boardAsk && rows.get(boardAsk.key);
     if (asked) Object.assign(asked, { place: boardAsk.to, label: "Chờ bạn xác nhận", tone: "need", hint: "", line: null, asked: true });
-    return all.concat(main);
+    return [...rows.values()];
   }
 
   /** The cards of one Agent in the order it takes them: the running one, then the line. */
@@ -8228,7 +8291,7 @@
     ["skip", "Bỏ qua phản hồi"], ["reject_patch", "Từ chối bản vá"], ["stop_ticket", "Dừng ticket này"], ["resume_ticket", "Cho chạy tiếp"],
     ["approve", "Duyệt, cho Agent sửa"], ["reject", "Từ chối đề xuất"], ["refresh", "Phân tích lại"], ["answer", "Trả lời để GĐ2 làm tiếp"],
     ["cancel", "Hủy ticket và đóng issue"]]);
-  const approvals = new Set(["approve_patch", "create_pr", "approve_head", "merge", "approve_send"]);
+  const reportSteps = new Map([["approve", "confirm"], ["answer", "work"], ["refresh", "work"], ["reject", "done"]]);
 
   function cancelLock(ticket, report) {
     const state = ticket?.state;
@@ -8239,46 +8302,46 @@
     if (["reply_queued", "reply_unknown"].includes(state)) return "Phản hồi đang chờ gửi hoặc chưa rõ kết quả.";
     if (ticket?.cancel_reason === "merged" || /^(deploy_|content_|reply_)/.test(state)) return "PR đã merge.";
     if (ticket?.cancel_reason) return "Còn thao tác chưa rõ kết quả.";
+    if (sourceErrors.has("delivery")) return "Chưa đọc được trạng thái GĐ3.";
     if (delivery?.stale) return "Cần cập nhật trạng thái GĐ3 trước.";
-    if (report?.state === "invalid" || !agentOrder || report && !report.can_cancel) return "Chưa ghi được quyết định hủy.";
+    if (sourceErrors.has("reports") || !report?.can_cancel) return "Chưa ghi được quyết định hủy.";
     return "";
   }
 
-  /** The steps of a card: [{action, to, why}], at most one for each column. `why` says what is missing now. */
-  function boardMoves(card) {
-    if (card.legacy) return [];
-    const ticket = deliveryTickets().find(t => t.number === card.number), report = deliveryReports.find(item => item.number === card.number);
-    const moves = [], add = (action, to, why = "") => {
-      if (to !== card.place && !moves.some(move => move.to === to)) moves.push({ action, to, why });
+  // The server grants each action separately. A queue order is never a permission to decide.
+  function ticketActions(ticket, report) {
+    const id = ticket?.project_id || report?.project_id || reportProjectId();
+    if (!canDecide(id) || cancelling(ticket?.state) || cancelling(report?.state)) return [];
+    const moves = [];
+    const number = ticket?.number ?? report?.number;
+    if (deliveryPending.has(reportKey(number))) return moves;
+    const add = (action, to, why = "") => {
+      if (!moves.some(move => move.action === action)) moves.push({ action, to, why });
     };
-    if (card.asked || card.place === "cancel") return moves;
+    if (report && reportStates.has(report.state) && (!ticket || ticket.state === "tracking" && !ticket.paused)) {
+      const blocked = sourceErrors.has("reports") ? "Cần làm mới báo cáo Agent." : "";
+      for (const action of report.actions || []) {
+        if (reportSteps.has(action)) add(action, reportSteps.get(action), blocked);
+      }
+      if (report.answerable) add("answer", "work", blocked);
+    }
+    if (ticket && supportsStage(id, "gd3")) {
+      let [, , primary, secondary = [], more = []] = deliveryNext.get(ticket.state) || [];
+      if (ticket.paused) [primary, secondary, more] = ["resume_ticket", [], []];
+      else if (ticket.reason === "agent_fixing" && ticket.state === "pr_blocked") [primary, secondary, more] = [null, ["recheck"], ["stop_ticket"]];
+      if (!ticket.paused && ticket.ops?.some(op => op.kind === "deploy")) secondary = [...secondary, "reconcile"];
+      for (const action of [primary, ...secondary, ...more]) {
+        if (!action || !deliveryOffered(action, ticket)) continue;
+        const to = action === "resume_ticket" ? (stateInfo(ticket).area === "ticket" ? "work" : "ship") : boardSteps.get(action);
+        add(action, to, deliveryLock(action, ticket));
+      }
+    }
     add("cancel", "cancel", cancelLock(ticket, report));
-    if (card.place === "done" || deliveryPending.has(card.number)) return moves;
-    if (ticket?.paused) {
-      add("resume_ticket", card.area === "ticket" ? "work" : "ship", deliveryLock("resume_ticket", ticket));
-      return moves;
-    }
-    if (card.place === "mine" && report && (!ticket || ticket.state === "tracking")) {
-      const why = agentOrder ? "" : "Admin chưa ghi được quyết định.";
-      if (report.state === "awaiting-approval") {
-        if (report.actions?.includes("refresh")) add("refresh", "work", why);
-        else {
-          add("approve", "confirm", why);
-          if (report.answerable) add("answer", "work", why);
-        }
-        add("reject", "done", why);
-      } else if (report.state === "gd2-unclear" || report.state === "waiting-gd2") add("answer", "work", why);
-      else if (["execution-failed", "stale", "model-blocked"].includes(report.state)) add("refresh", "work", why);
-      return moves;
-    }
-    const [, , primary, secondary = [], more = []] = ticket && deliveryNext.get(ticket.state) || [];
-    for (const action of [primary, ...secondary, ...more]) {
-      if (!boardSteps.has(action)) continue;
-      const why = deliveryLock(action, { blocked: [], ...ticket });
-      if (approvals.has(action)) add(action, "confirm", why);
-      add(action, boardSteps.get(action), why);
-    }
     return moves;
+  }
+
+  function boardMoves(card) {
+    return card.asked ? [] : card.actions.filter(move => move.to);
   }
 
   let boardAsk = null; // {number, to}: dropped, and not confirmed yet
@@ -8287,22 +8350,24 @@
   let boardDrag = null;
 
   /** Opens the confirmation of a step. The card already stands in its new column and goes back when it is not confirmed. */
-  async function askBoardMove(number, { action, to }) {
+  async function askBoardMove(card, { action, to }) {
+    const { number, key } = card;
+    if (!canDecide(card.project_id) || !boardCards().find(row => row.key === key)?.actions.some(m => m.action === action && !m.why)) return;
     const id = {};
-    boardAsk = { number, to };
+    boardAsk = { key, to };
     askBoardMove.last = id;
     deliveryToast = "";
     boardUndo = null;
     deliveryKey = "";
     renderDelivery();
-    const mine = () => askBoardMove.last === id && boardAsk?.number === number && active && view === "agents" && deliveryArea === "overview";
+    const mine = () => askBoardMove.last === id && boardAsk?.key === key && key === reportKey(number) && active && view === "agents" && deliveryArea === "overview";
     const fail = message => {
       if (!mine()) return;
       boardAsk = null;
-      deliveryToast = message;
+      deliveryToast = { tone: "danger", text: message };
       deliveryKey = "";
       renderDelivery();
-      deliveryView.querySelector('[data-key="card-' + number + '"]')?.focus({ preventScroll: true });
+      deliveryView.querySelector('[data-key="card-' + key + '"]')?.focus({ preventScroll: true });
     };
     const decision = decisionLabels.has(action);
     try {
@@ -8311,14 +8376,17 @@
       if (!response?.ok) throw new Error();
       const item = await response.json();
       if (!mine()) return;
-      deliveryPressed = deliveryView.querySelector('[data-key="card-' + number + '"]');
+      if (item.number !== number || item.project_id && item.project_id !== card.project_id) throw new Error();
+      deliveryPressed = deliveryView.querySelector('[data-key="card-' + key + '"]');
       if (decision) {
-        const allowed = action === "cancel" ? item.can_cancel : action === "answer" ? item.answerable : item.actions?.includes(action);
+        const allowed = ticketActions(deliveryTickets().find(t => t.number === number), item)
+          .some(move => move.action === action && !move.why);
         if (!allowed) return fail("#" + number + " đã đổi, chưa ghi nhận gì. Mở ticket để xem bản mới.");
         openDeliveryDialog(decisionSpec(action, item));
         return;
       }
-      const reason = deliveryLock(action, item);
+      const reason = ticketActions(item, deliveryReports.find(row => row.number === number))
+        .find(move => move.action === action)?.why ?? "Ticket đã đổi. Hãy xem lại.";
       if (reason) return fail("#" + number + ": " + reason);
       deliveryTicket = item;
       openTicketAction(action, number);
@@ -8344,7 +8412,7 @@
         headers: { "Content-Type": "application/json", "X-CSRF-Token": item.csrf_token },
         body: JSON.stringify({ action, confirm_password: password }) });
       spec.accepted = () => {
-        deliveryPending.delete(number);
+        deliveryPending.delete(reportKey(number));
         deliveryReports = [...deliveryReports.filter(row => row.number !== number), { number, title: item.title, seen: item.seen, state: "cancelling" }];
         return "Đang hủy #" + number + ". Chờ GitHub xác nhận đóng issue.";
       };
@@ -8378,19 +8446,22 @@
     spec.body.push(element("p", "agent-note", action === "approve" ? approvalText(item) : action === "answer" ? answerNote
       : action === "reject" ? "Agent không sửa mã cho đề xuất này. Lịch sử được giữ." : "Agent phân tích lại từ đầu. Đề xuất mới sẽ cần bạn duyệt."));
     spec.guard = () => {
-      const now = deliveryReports.find(row => row.number === number);
-      return !now || now.state !== item.state ? "Báo cáo đã đổi. Đóng hộp và xem lại." : answer && !answer.value.trim() ? "Hãy ghi câu trả lời." : "";
+      const now = selectedKey() === reportKey(number) ? agentItem : deliveryReports.find(row => row.number === number);
+      if (!now || now.state !== item.state || now.revision && now.revision !== item.revision || !reportDecisions(now).includes(action)
+          || action === "approve" && carries !== agentCarries(item)) return "Báo cáo đã đổi. Đóng hộp và xem lại.";
+      return answer && !answer.value.trim() ? "Hãy ghi câu trả lời." : "";
     };
     spec.send = password => request("/api/agent-reports/" + number + "/decision", { method: "POST",
       headers: { "Content-Type": "application/json", "X-CSRF-Token": item.csrf_token },
       body: JSON.stringify({ action, revision: item.revision, confirm_password: password,
         ...(answer ? { note: answer.value.trim() } : {}), ...(carries ? { delivery: true } : {}) }) });
     spec.accepted = reply => {
-      if (answer) agentNotes.delete(number);
+      if (answer) agentNotes.delete(reportKey(number));
       // Shown at once; the next reading brings what the server made of it.
       const line = action === "approve" ? { stage: "gd3", running: false } : action === "reject" ? null : { stage: "gd2", running: false };
       deliveryReports = deliveryReports.map(row => row.number !== number ? row
-        : { ...row, idle: false, line, state: { approve: "queued", reject: "rejected", refresh: "refreshing", answer: "refreshing" }[action] });
+        : { ...row, actions: [], answerable: false, idle: false, line,
+          state: { approve: "queued", reject: "rejected", refresh: "refreshing", answer: "refreshing" }[action] });
       if (reply.delivery === false) return "Đã duyệt #" + number + ". GĐ3 chưa nhận được quyền, bạn sẽ cần duyệt bản vá.";
       return { approve: "Đã duyệt #" + number + ". Agent sẽ sửa khi tới lượt.", reject: "Đã từ chối đề xuất #" + number + ".",
         refresh: "GĐ2 sẽ phân tích lại #" + number + ".", answer: "Đã gửi câu trả lời. GĐ2 làm tiếp #" + number + " sau khoảng một phút." }[action];
@@ -8401,11 +8472,12 @@
   /** Saves the order of the lines. The board shows it at once and takes it back when the server refuses. */
   async function saveBoardOrder(numbers, text, undo = true) {
     const before = agentOrder;
+    const id = reportProjectId();
     const mine = { order: numbers, seen: before };
-    if (!before || JSON.stringify(numbers) === JSON.stringify(before)) return;
+    if (!canDecide(id) || !inScope(id) || !before || JSON.stringify(numbers) === JSON.stringify(before)) return;
     agentOrder = numbers;
-    deliveryToast = text;
-    boardUndo = undo ? () => saveBoardOrder(before, "Đã trả lại thứ tự cũ.", false) : null;
+    const saving = deliveryToast = text ? { tone: "run", text: "Đang lưu thứ tự…" } : null;
+    boardUndo = null;
     deliveryKey = "";
     renderDelivery();
     let problem = "Chưa rõ đã lưu thứ tự hay chưa. Đang đọc lại.";
@@ -8414,11 +8486,19 @@
       const response = await request("/api/agent-reports/order", { method: "POST",
         headers: { "Content-Type": "application/json", "X-CSRF-Token": agentToken }, body: JSON.stringify(mine) });
       if (!response) return;
-      if (response.ok) return void refreshAgentReports();
+      if (response.ok) {
+        if (saving && deliveryToast === saving) {
+          deliveryToast = { tone: "ok", text };
+          boardUndo = undo ? () => saveBoardOrder(before, "Đã trả lại thứ tự cũ.", false) : null;
+          renderDelivery();
+        }
+        return void refreshAgentReports();
+      }
       problem = response.status === 409 ? "Hàng chờ vừa đổi ở nơi khác. Đang đọc lại, hãy xếp lại nếu cần." : "Không lưu được thứ tự. Đã trả lại như cũ.";
     } catch { /* told below */ } finally { boardSaving--; }
+    if (id !== reportProjectId() || !inScope(id) || view !== "agents") return;
     if (agentOrder === numbers) agentOrder = before;
-    deliveryToast = problem;
+    deliveryToast = { tone: "danger", text: problem };
     boardUndo = null;
     deliveryKey = "";
     renderDelivery();
@@ -8427,64 +8507,41 @@
 
   /** Puts a ticket at a place of its line, 0 first. The other line keeps its order. */
   function placeInLine(number, index) {
-    const cards = boardCards(), stage = cards.find(card => card.number === number)?.line?.stage;
-    if (!stage) return;
+    const cards = boardCards(), stage = cards.find(card => card.key === reportKey(number))?.line?.stage;
+    if (!stage || !agentOrder) return;
     const lines = { gd2: boardLine(cards, "gd2"), gd3: boardLine(cards, "gd3") };
     const line = lines[stage].map(card => card.number).filter(other => other !== number);
     line.splice(index, 0, number);
     const other = stage === "gd2" ? lines.gd3 : lines.gd2;
     if (line.join() === lines[stage].map(card => card.number).join()) return;
-    void saveBoardOrder([...line, ...other.map(card => card.number)],
-      index ? "#" + number + " xếp thứ " + (index + 1) + " trong hàng chờ." : "#" + number + " là việc kế tiếp của Agent.");
-  }
-
-  function ago(seconds) {
-    const minutes = Math.floor((Date.now() / 1000 - seconds) / 60);
-    if (!Number.isFinite(minutes)) return "";
-    return minutes < 1 ? "vừa xong" : minutes < 60 ? minutes + " phút" : minutes < 1440 ? Math.floor(minutes / 60) + " giờ" : Math.floor(minutes / 1440) + " ngày";
-  }
-
-  async function openBoardProgress(number) {
-    const dialog = $("board-progress"), body = $("board-progress-body");
-    const key = String(number);
-    dialog.dataset.ticket = key;
-    setText($("board-progress-title"), boardSource.main + " · #" + key);
-    setText(body, "Đang tải tiến trình GĐ2…");
-    dialog.showModal();
-    try {
-      const response = await request("/api/gd2/progress/" + key + "?project=legacy");
-      if (!response?.ok) throw new Error();
-      const { progress } = await response.json();
-      if (!dialog.open || dialog.dataset.ticket !== key) return;
-      if (!progress || progress.issue_number !== number) throw new Error();
-      paintGd2Panel(body, progress, number);
-    } catch {
-      if (dialog.open && dialog.dataset.ticket === key) setText(body, "Không tải được tiến trình GĐ2 của ticket này.");
-    }
+    // Only replace slots from this line. Unloaded tickets and the other Agent keep their places.
+    const queued = new Set(line), otherNumbers = new Set(other.map(card => card.number));
+    let at = 0;
+    const order = agentOrder.map(id => queued.has(id) ? line[at++] : id);
+    order.push(...line.slice(at));
+    for (const id of otherNumbers) if (!agentOrder.includes(id)) order.push(id);
+    const partial = agentOrder.some(id => !queued.has(id) && !otherNumbers.has(id));
+    void saveBoardOrder(order, partial ? ""
+      : index ? "#" + number + " xếp thứ " + (index + 1) + " trong hàng chờ." : "#" + number + " là việc kế tiếp của Agent.");
   }
 
   function boardCard(card, index = -1, line = []) {
     const item = element("li", "board-item"), button = element("button", "board-card"), top = element("span", "agent-line"), foot = element("span", "board-foot");
     button.type = "button";
-    const key = (card.legacy ? "legacy-" : "") + card.number;
+    const key = card.key;
     button.dataset.key = "card-" + key;
     top.append(element("b", "", "#" + card.number), deliveryTag(card.label, card.tone));
-    if (activeProjectId === "all" && boardSource?.items.length) {
-      button.append(element("span", "board-project-name", card.legacy ? boardSource.main
-        : seenProjects.get(String(boardSource.report_project)) || "Microbig"));
-    }
-    button.append(top, element("strong", "", card.title || "Chưa đọc được tên ticket"));
-    const hint = card.legacy || card.place === "mine" ? card.hint || boardHints.get(card.label) : "";
-    if (hint) button.append(element("span", "board-hint", hint + " ›"));
-    const since = ago(card.at), step = card.place === "done" ? 0 : card.step;
+    if (activeProjectId === "all") button.append(element("span", "board-project-name", projectName(card)));
+    button.append(top, element("strong", "", card.title));
+    if (card.detail && card.detail !== card.title) button.append(element("span", "agent-note", card.detail));
+    if (card.hint) button.append(element("span", "board-hint", card.hint + " ›"));
+    const step = card.place === "done" ? 0 : card.step;
     foot.append(element("span", index === 0 ? "board-next" : "", index === 0 ? "Việc kế tiếp" : index > 0 ? "Thứ " + (index + 1) + " trong hàng"
-      : step ? "Bước " + step + "/7 · " + deliverySteps[step - 1] : ""),
-      element("span", "", since === "vừa xong" || !since ? since : card.place === "mine" ? "chờ " + since : since + " trước"));
+      : deliverySteps[step - 1] || ""), ticketStamp(card));
     button.append(foot);
     button.addEventListener("click", event => {
-      if (card.legacy) return void openBoardProgress(card.number);
       deliveryRowAt = event.timeStamp;
-      setDeliveryArea(card.area, card.number, true);
+      setDeliveryArea(card.area, card.number, card.project_id);
     });
     item.dataset.number = key;
     item.append(button);
@@ -8492,14 +8549,12 @@
     if (moves.some(move => !move.why) || sorted) item.dataset.drag = sorted ? "line" : "step";
     const locked = moves.find(move => move.action === "cancel")?.why;
     if (locked) button.append(element("span", "board-lock", "Không thể hủy. " + locked));
-    // A delivery approval can be dropped on two columns. Offer the same action just once.
     const actions = [];
-    for (const [to, title] of boardColumns) {
-      const move = moves.find(entry => entry.to === to);
-      if (!move || actions.some(item => item.operation === move.action)) continue;
-      const { action, why } = move;
-      actions.push({ operation: action, group: "Chuyển trạng thái", text: title + " · " + boardWords.get(action) + (why ? " · " + why : ""),
-        disabled: Boolean(why), run: () => void askBoardMove(card.number, move) });
+    for (const move of moves) {
+      const { action, why, to } = move;
+      actions.push({ operation: action, group: "Chuyển trạng thái",
+        text: (to === card.place ? "" : columnTitle(to) + " · ") + boardWords.get(action) + (why ? " · " + why : ""),
+        disabled: Boolean(why), run: () => void askBoardMove(card, move) });
     }
     if (sorted) {
       const put = (operation, text, to, disabled) => actions.push({ operation, group: "Thứ tự trong hàng chờ",
@@ -8510,7 +8565,7 @@
     }
     if (actions.length) {
       const more = rowActions("#" + card.number, actions, true);
-      more.querySelector(".icon-btn").dataset.key = "more-" + card.number;
+      more.querySelector(".icon-btn").dataset.key = "more-" + key;
       item.append(more);
     }
     return item;
@@ -8552,7 +8607,7 @@
       board.previousElementSibling.scrollLeft = boardPosition.strip;
       board.querySelectorAll(".board-stack").forEach((stack, i) => { stack.scrollTop = boardPosition.tops[i]; });
       markColumn(board, boardPosition.current, false);
-    } else if (board && otherProject()) {
+    } else if (board && readOnlyScope()) {
       const first = board.querySelector(".board-item")?.closest(".board-column");
       if (first) {
         if (first.getBoundingClientRect().right <= board.getBoundingClientRect().right + 1) markColumn(board, first.dataset.place);
@@ -8563,7 +8618,7 @@
     boardDropped = null;
     if (!before?.size) return;
     for (const [number, [node, now]] of spots()) {
-      const was = from?.number === Number(number) ? from : before.get(number)?.[1];
+      const was = from?.key === number ? from : before.get(number)?.[1];
       if (!was || !now.width || Math.abs(was.left - now.left) + Math.abs(was.top - now.top) < 2) continue;
       node.animate([{ transform: `translate(${was.left - now.left}px, ${was.top - now.top}px)` }, { transform: "none" }],
         { duration: 220, easing: "cubic-bezier(.2, .8, .2, 1)" });
@@ -8574,18 +8629,20 @@
   let boardPress = null;
   const inside = (box, x, y) => x >= box.left && x <= box.right && y >= box.top && y <= box.bottom;
 
-  function dropNode(tag, { action, to, why }, where) {
+  function dropNode(tag, { action, to, why, choices }, where) {
     const node = element(tag, "board-drop"), label = element("div");
     node.dataset.place = to;
     node.dataset.state = why ? "no" : "ok";
-    label.append(element("strong", "", boardWords.get(action)), element("span", "", why || where));
+    label.append(element("strong", "", choices ? "Chọn thao tác" : boardWords.get(action)),
+      element("span", "", choices ? choices.map(choice => boardWords.get(choice.action)).join(" / ") : why || where));
     node.append(label);
     return node;
   }
 
   function startBoardDrag() {
-    const { item, button, x, y } = boardPress, number = Number(item.dataset.number);
-    const card = boardCards().find(one => one.number === number), board = item.closest(".board");
+    const { item, button, x, y } = boardPress;
+    const card = boardCards().find(one => one.key === item.dataset.number), board = item.closest(".board");
+    const number = card?.number;
     clearTimeout(boardPress.timer);
     if (!card || !board || deliveryDialog.open) { boardPress = null; return; }
     const box = item.getBoundingClientRect(), ghost = element("div", "board-ghost"), copy = button.cloneNode(true);
@@ -8605,7 +8662,9 @@
     });
     const dock = hiddenTarget ? element("div", "board-dock") : null;
     for (const column of columns) {
-      const move = moves.find(one => one.to === column.dataset.place);
+      const choices = moves.filter(one => one.to === column.dataset.place && one.to !== card.place);
+      const enabled = choices.filter(move => !move.why);
+      const move = enabled.length > 1 ? { to: column.dataset.place, choices: enabled } : enabled[0] || choices[0];
       if (!move) {
         if (column.dataset.place !== card.place) column.dataset.dim = "";
         continue;
@@ -8694,7 +8753,7 @@
     if (!drag) return;
     boardDrag = null;
     const box = drag.ghost.getBoundingClientRect(), place = drag.list ? [...drag.list.children].indexOf(drag.item) : -1;
-    boardDropped = { number: drag.number, left: box.left, top: box.top };
+    boardDropped = { key: drag.card.key, left: box.left, top: box.top };
     drag.ghost.remove();
     drag.dock?.remove();
     for (const { node } of drag.drops) node.remove();
@@ -8712,9 +8771,15 @@
     deliveryHeld = 0;
     deliveryOwed = false;
     deliveryKey = "";
-    if (move && !move.why) return void askBoardMove(drag.number, move);
+    if (move?.choices) {
+      // A drop cannot decide between sending and skipping a response. Reuse the keyboard/touch menu.
+      const menu = drag.item.querySelector(".icon-btn");
+      setTimeout(() => { if (menu?.isConnected) { menu.focus(); menu.click(); } });
+      return;
+    }
+    if (move && !move.why) return void askBoardMove(drag.card, move);
     if (move) {
-      deliveryToast = "#" + drag.number + " chưa chuyển được. " + move.why;
+      deliveryToast = { tone: "danger", text: "#" + drag.number + " chưa chuyển được. " + move.why };
       boardUndo = null;
     } else if (drop && drag.moved && inside(drag.scroller.getBoundingClientRect(), drag.x, drag.y)) placeInLine(drag.number, place);
     renderDelivery();
@@ -8757,8 +8822,34 @@
   // What a menu held back is drawn once it is closed.
   deliveryView.addEventListener("focusout", () => setTimeout(releaseDelivery));
 
-  function boardNode() {
-    const wrap = element("div", "board-wrap"), strip = element("nav", "board-status"), board = element("div", "board"), cards = boardCards();
+  // Decisions put problems first, then the oldest item. Other tickets show the latest news first.
+  function ticketOrder(a, b) {
+    if (a.mine !== b.mine) return Number(b.mine) - Number(a.mine);
+    return a.mine ? (b.tone === "danger") - (a.tone === "danger") || (a.at || 0) - (b.at || 0) : (b.at || 0) - (a.at || 0);
+  }
+
+  function boardNode(cards) {
+    const wrap = element("div", "board-wrap"), strip = element("nav", "board-status"), board = element("div", "board");
+    const warnings = cards.filter(card => !card.mine && card.tone === "danger");
+    if (warnings.length) {
+      const notice = element("div", "delivery-notice board-warnings");
+      notice.dataset.tone = "danger";
+      notice.append(element("strong", "", "Cần kiểm tra (" + warnings.length + ")"));
+      for (const card of warnings) {
+        const link = element("a", "delivery-link", join(projectName(card) + " #" + card.number, card.label));
+        link.href = ticketHref(card.project_id, card.number);
+        link.addEventListener("click", event => {
+          if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+          event.preventDefault();
+          setDeliveryArea(card.area, card.number, card.project_id);
+        });
+        notice.append(link);
+      }
+      wrap.append(notice);
+    }
+    const unavailable = activeProjectId !== "all" && !supportsStage(activeProjectId, "gd2");
+    const incomplete = sourceErrors.has("board") || !readOnlyScope() && (sourceErrors.has("reports") || sourceErrors.has("delivery"));
+    if (!cards.length && !incomplete) wrap.append(element("p", "agent-note", "Chưa có ticket trong dự án này."));
     strip.setAttribute("aria-label", "Trạng thái ticket");
     board.dataset.project = activeProjectId;
     wrap.append(strip, board);
@@ -8780,9 +8871,7 @@
       markColumn(board, next.dataset.place);
     });
     for (const [place, title, empty] of boardColumns) {
-      const rows = cards.filter(card => card.place === place);
-      // What waits for the Owner: trouble first, then the longest wait. Elsewhere: the latest news first.
-      rows.sort((a, b) => place === "mine" ? (b.tone === "danger") - (a.tone === "danger") || (a.at || 0) - (b.at || 0) : (b.at || 0) - (a.at || 0));
+      const rows = cards.filter(card => card.place === place).sort(ticketOrder);
       const column = element("section", "board-column"), list = element("ul", "board-cards");
       column.id = "board-" + place;
       column.dataset.place = place;
@@ -8792,17 +8881,19 @@
       jump.dataset.key = "status-" + place;
       jump.dataset.place = place;
       jump.setAttribute("aria-controls", column.id);
-      jump.append(element("span", "delivery-count", String(rows.length)));
+      const unused = unavailable || readOnlyScope() && ["mine", "confirm", "ship", "cancel"].includes(place);
+      const count = unused ? "Không áp dụng" : !rows.length && incomplete ? "—" : String(rows.length);
+      jump.append(element("span", unused ? "agent-note" : "delivery-count", count));
       jump.addEventListener("click", () => {
         board.scrollLeft += column.getBoundingClientRect().left - board.getBoundingClientRect().left;
         markColumn(board, place);
       });
       strip.append(jump);
       const stack = element("div", "board-stack");
-      column.append(countHeading(title, rows.length), stack);
-      if (!rows.length) stack.append(element("p", "agent-note", empty));
+      column.append(countHeading(title, unused ? "" : count), stack);
+      if (!rows.length) stack.append(element("p", "agent-note", unused ? "Không áp dụng" : incomplete ? "Chưa đọc đủ dữ liệu." : empty));
       const stage = place === "work" ? "gd2" : place === "confirm" ? "gd3" : null;
-      const waiting = stage && agentOrder ? boardLine(rows, stage) : [];
+      const waiting = stage && agentOrder && canDecide(reportProjectId()) ? boardLine(rows, stage) : [];
       for (const card of waiting) rows.splice(rows.indexOf(card), 1);
       const most = place === "done" ? boardDone : rows.length;
       list.append(...rows.slice(0, most).map(card => boardCard(card)));
@@ -8828,7 +8919,7 @@
 
   // The menu tells on every page how many tickets wait for the Owner.
   function paintTicketCount() {
-    const count = boardCards().filter(card => card.place === "mine").length, badge = $("nav-agent-count");
+    const count = boardCards().filter(card => card.mine).length, badge = $("nav-agent-count");
     badge.hidden = !count;
     setText(badge, count ? number(count) : "");
     badge.title = count ? number(count) + " ticket cần bạn" : "";
@@ -8836,31 +8927,31 @@
     else $("agent-view-link").removeAttribute("aria-label");
   }
 
-  let ticketTimer = null;
-  async function watchTickets() {
+  let ticketTimer = null, ticketWatcher = null, ticketGeneration = 0;
+  function stopTicketWatcher() {
+    ticketGeneration++;
     clearTimeout(ticketTimer);
-    if (!active) return;
-    const current = session, elsewhere = () => active && current === session && view !== "agents"; // that page reads them itself
+    ticketWatcher?.abort();
+    ticketWatcher = null;
+  }
+
+  async function watchTickets() {
+    stopTicketWatcher();
+    if (!active || view === "agents") return;
+    const generation = ticketGeneration;
+    const fresh = () => active && generation === ticketGeneration && view !== "agents";
     try {
-      if (elsewhere() && !document.hidden) {
-        const [reports, state, source] = await Promise.all([request("/api/agent-reports"), request("/api/delivery"), readBoardSource()]);
-        if (reports?.ok && state && elsewhere()) {
-          const { items, chat_id: chat } = await reports.json(), data = state.ok ? await state.json() : null;
-          if (elsewhere()) {
-            agentChat = chat ?? null;
-            setBoardSource(source);
-            deliveryReports = items;
-            delivery = data?.configured === true ? data : null;
-            paintTicketCount();
-            deliveryReports = [];
-            delivery = null;
-          }
-        }
+      if (!document.hidden) {
+        ticketWatcher = new AbortController();
+        await readTicketSources(fresh, false, ticketWatcher.signal);
       }
     } catch {
       // The number on the menu stays; the next reading corrects it.
     } finally {
-      if (active && current === session) ticketTimer = setTimeout(watchTickets, 60000);
+      if (fresh()) {
+        ticketWatcher = null;
+        ticketTimer = setTimeout(watchTickets, 60000);
+      }
     }
   }
 
@@ -8889,27 +8980,42 @@
 
   function countHeading(text, count) {
     const heading = element("h3", "", text + " ");
-    heading.append(element("span", "delivery-count", String(count)));
+    if (count !== "") heading.append(element("span", "delivery-count", String(count)));
     return heading;
   }
 
-  function overviewNodes() {
+  function ticketLimits() {
+    const notes = [];
+    const add = (name, shown, total) => {
+      if (total > shown) notes.push(name + " · Đang hiện " + number(shown) + "/" + number(total));
+    };
+    if (boardSource && inScope(projectId(boardSource.items[0] || {}))) add(boardSource.main, boardSource.items.length, boardSource.total);
+    if (inScope(reportProjectId())) {
+      add("Báo cáo Agent · " + reportName(), deliveryReports.length, reportSource?.total);
+      if (deliveryTickets().length >= 200) notes.push("GĐ3 · " + reportName() + " · Nguồn chỉ hiển thị tối đa 200 ticket.");
+    }
+    return notes.join(" · ");
+  }
+
+  function overviewNodes(cards) {
     const overview = deliveryOverview();
     const tickets = deliveryTickets();
     const head = element("div", "agent-line board-heading");
     const link = element("a", "delivery-link", "Quản lý dự án");
     link.href = "#secrets/projects";
     head.append(element("h2", "", "Bảng ticket"));
-    if (overview && !otherProject()) {
+    if (overview && hasDelivery()) {
       const stamp = element("span", "agent-note");
-      stamp.append(element("span", "board-updated", "Cập nhật "), time(overview.heartbeat_at));
+      stamp.append(element("span", "board-updated", "GĐ3 · Cập nhật "), dateTime(ticketTime(overview.heartbeat_at)));
       head.append(stamp);
     }
     head.append(link);
-    if (otherProject()) return [head, boardNode()];
+    const limits = ticketLimits();
+    if (limits) head.append(element("span", "agent-note board-limits", limits));
+    if (readOnlyScope()) return [head, boardNode(cards)];
     const about = element("p", "agent-note", matchMedia("(pointer: coarse), (max-width: 767px)").matches
       ? "Dùng ⋯ hoặc giữ thẻ để chuyển bước." : "Dùng ⋯ hoặc kéo thẻ để chuyển trạng thái và xếp lại hàng chờ.");
-    if (!overview) return [head, about, boardNode()];
+    if (!overview || !hasDelivery()) return [head, about, boardNode(cards)];
     const alerts = element("section", "delivery-card");
     alerts.setAttribute("aria-label", "Cảnh báo Admin");
     const alertList = element("ul", "delivery-list-rows");
@@ -8929,14 +9035,14 @@
     alerts.append(countHeading("Cảnh báo Admin", found), alertList, element("p", "agent-note",
       "Gửi thêm tới nhóm Ops: " + (overview.policy.ops_alert ? "đang bật" : "đang tắt") + ". Không bao giờ gửi lỗi vào nhóm nguồn."));
     const policy = overview.policy;
-    const mode = deliveryCardBlock("Chế độ cho ticket mới", pairs([["GĐ3", policy.enabled ? "Đang bật" : "Đang tắt"],
+    const mode = deliveryCardBlock("Chế độ cho ticket mới · " + reportName(), pairs([["GĐ3", policy.enabled ? "Đang bật" : "Đang tắt"],
       ["Merge", policy.auto_merge ? "Agent được ủy quyền" : "Thủ công (mặc định)"],
       ["Phản hồi", policy.auto_send ? "Tự gửi khi đủ điều kiện" : "Tự gửi với ticket đã cho Agent xử lý, còn lại Owner duyệt"],
       ["Xếp hàng tự làm", tickets.filter(t => t.state === "merge_queued" || t.state === "reply_queued").length + " ticket"]]));
-    if (found) return [head, about, alerts, boardNode(), mode]; // trouble stands above the board
+    if (found) return [head, about, alerts, boardNode(cards), mode]; // trouble stands above the board
     const grid = element("div", "delivery-grid");
     grid.append(alerts, mode);
-    return [head, about, boardNode(), grid];
+    return [head, about, boardNode(cards), grid];
   }
 
   function switchRow([key, title, text]) {
@@ -8967,7 +9073,7 @@
 
   function configNodes() {
     const policy = element("section", "delivery-card");
-    policy.append(element("h3", "", "Chính sách GĐ3 · Microbig"), ...deliverySwitches.map(switchRow));
+    policy.append(element("h3", "", "Chính sách GĐ3 · " + reportName()), ...deliverySwitches.map(switchRow));
     if (deliveryPending.has("policy")) {
       policy.append(element("p", "delivery-why", "Đang chờ worker: " + deliveryPending.get("policy").label));
     }
@@ -9013,10 +9119,12 @@
     const policy = deliveryPolicy();
     const phase = $("delivery-phase");
     const unknown = !policy;
-    setText(phase, unknown ? "GĐ3: chưa đọc được trạng thái" : !policy.enabled ? "GĐ3: đang tắt"
-      : policy.stopped ? "GĐ3: đang dừng khẩn cấp" : agentOff.includes("gd3") ? "GĐ3: không nhận việc mới" : "GĐ3: đang bật");
+    phase.hidden = !hasDelivery();
+    setText(phase, (activeProjectId === "all" ? reportName() + " · " : "") + (unknown ? "GĐ3: chưa đọc được trạng thái" : !policy.enabled ? "GĐ3: đang tắt"
+      : policy.stopped ? "GĐ3: đang dừng khẩn cấp" : agentOff.includes("gd3") ? "GĐ3: không nhận việc mới" : "GĐ3: đang bật"));
     phase.dataset.tone = unknown || !policy.enabled ? "idle" : policy.stopped ? "danger" : agentOff.includes("gd3") ? "idle" : "ok";
     const stop = $("delivery-stop");
+    stop.hidden = !hasDelivery();
     const resume = Boolean(policy?.stopped);
     setText(stop, resume ? "Tiếp tục GĐ3" : "Dừng khẩn cấp");
     stop.classList.toggle("delivery-primary", resume);
@@ -9026,6 +9134,8 @@
     for (const [area] of deliveryAreas) {
       const tab = $("delivery-tab-" + area);
       const selected = area === deliveryArea;
+      tab.hidden = !hasDelivery() && !["overview", "ticket"].includes(area);
+      deliverySelect.querySelector('[value="' + area + '"]').hidden = tab.hidden;
       tab.setAttribute("aria-selected", String(selected));
       tab.tabIndex = selected ? 0 : -1;
     }
@@ -9045,11 +9155,20 @@
       if (button) box.append(button);
       notices.push(box);
     };
-    const refresh = () => deliveryButton("Làm mới", "", () => refreshAgentReports(), "refresh");
-    if (deliveryFailed) add("need", "Không tải được trạng thái GĐ3.", "Chưa có thao tác nào được thực hiện.", refresh());
-    else if (delivery.stale) add("need", overview ? "Dữ liệu cũ (" + time(overview.heartbeat_at) + ")." : "Worker GĐ3 chưa ghi trạng thái.",
+    const refresh = () => deliveryButton("Thử lại", "", () => refreshAgentReports(), "refresh");
+    const names = { reports: "báo cáo Agent", board: "tiến trình GĐ2", delivery: "trạng thái GĐ3",
+      history: "lịch sử GĐ3", reportDetail: "báo cáo của ticket", shipDetail: "chi tiết GĐ3 của ticket" };
+    for (const [key] of sourceErrors) {
+      const at = sourceTimes.get(sourceTimeKey(key));
+      add("danger", "Không tải được " + names[key] + ".", at ? "Lần đọc thành công gần nhất " + dateTime(at) + "." : "", refresh());
+    }
+    if (boardSource?.complete === false) add("need", "Chưa đọc đủ danh sách dự án.", "", refresh());
+    if (hasDelivery() && delivery.stale && !sourceErrors.has("delivery")) add("need", overview ? "Dữ liệu cũ (" + time(overview.heartbeat_at) + ")." : "Chưa có trạng thái GĐ3.",
       "Các thao tác GĐ3 đang khóa, trừ dừng khẩn cấp.", refresh());
-    if (policy) {
+    if (!delivery && !sourceErrors.has("delivery") && !readOnlyScope() && supportsStage(reportProjectId(), "gd3")) {
+      add("idle", "GĐ3 · " + reportName(), "Chưa cấu hình dịch vụ. Các báo cáo hiện có vẫn xem được.");
+    }
+    if (hasDelivery() && policy) {
       if (!policy.enabled && deliveryArea !== "config") {
         add("idle", "GĐ3 đang tắt.", "Không tạo PR, không merge, không gửi. Duyệt đề xuất, xem và tải bản vá vẫn dùng được.",
           areaButton("config", "Mở cấu hình GĐ3"));
@@ -9063,37 +9182,7 @@
         add("need", "Chưa được ghi GitHub.", "Không tạo được PR và không merge được. Vẫn xem được trạng thái.");
       }
     }
-    if (deliveryToast && !deliveryInDetail()) {
-      add("idle", "Thông báo:", deliveryToast);
-    }
     redraw(deliveryNotice, notices);
-  }
-
-  function deliveryListNodes() {
-    const tickets = deliveryTickets();
-    const mine = tickets.filter(t => actionable(t) && stateInfo(t).area === deliveryArea);
-    const rest = tickets.filter(t => !mine.includes(t));
-    const nodes = [];
-    for (const [title, rows] of [["Cần bạn làm ở khu này", mine], ["Ticket GĐ3 khác", rest]]) {
-      if (!rows.length) continue;
-      const heading = element("li", "delivery-group");
-      heading.append(element("h3", "", title + " (" + rows.length + ")"));
-      nodes.push(heading);
-      for (const ticket of rows) {
-        const info = stateInfo(ticket);
-        const item = element("li");
-        const button = element("button");
-        button.type = "button";
-        button.dataset.issue = button.dataset.key = String(ticket.number);
-        button.setAttribute("aria-current", String(ticket.number === deliveryNumber));
-        const top = element("span", "agent-line");
-        top.append(element("b", "", "#" + ticket.number), deliveryTag(info.label, info.tone));
-        button.append(top, element("strong", "", ticket.title));
-        item.append(button);
-        nodes.push(item);
-      }
-    }
-    return nodes;
   }
 
   // A redraw replaces the controls, and every poll carries a new worker heartbeat. While a press is under way
@@ -9114,62 +9203,51 @@
   }
 
   function renderDelivery() {
-    if (delivery && (deliveryHeld || boardDrag || $("board-progress").open || deliveryView.querySelector(".row-menu:not([hidden])"))) {
+    const main = agentDashboard;
+    if (main.hidden) {
+      for (const node of [deliveryNotice, deliveryView, deliveryCard, deliveryDetail]) node.replaceChildren();
+      deliveryKey = "";
+      return;
+    }
+    if (deliveryHeld || boardDrag || deliveryView.querySelector(".row-menu:not([hidden])")) {
       deliveryOwed = true;
       return;
     }
-    const main = agentDashboard;
-    const outside = !main.hidden && otherProject();
-    if (!delivery && !outside) {
-      main.classList.remove("delivery-on", "delivery-wide", "delivery-detailed");
-      for (const node of [deliveryBar, deliveryNotice, deliveryView, deliveryCard, deliveryDetail, deliveryList]) node.hidden = true;
-      for (const node of [deliveryNotice, deliveryView, deliveryCard, deliveryDetail, deliveryList]) node.replaceChildren();
-      deliveryKey = deliveryCardKey = "";
-      agentList.hidden = agentBody.hidden = false;
-      if (deliveryReports.length) renderReports(deliveryReports);
-      return;
+    if (!deliveryArea || !hasDelivery() && !["overview", "ticket"].includes(deliveryArea)) {
+      deliveryArea = agentNumber ? "ticket" : "overview";
     }
     const overview = deliveryOverview();
-    if (outside) deliveryArea = "overview";
-    else if (!deliveryArea) deliveryArea = overview?.policy.enabled || deliveryReports.length ? "overview" : "ticket";
-    const tickets = deliveryTickets();
-    if (!tickets.some(t => t.number === deliveryNumber)) {
-      deliveryNumber = (tickets.find(t => actionable(t) && stateInfo(t).area === deliveryArea) || tickets[0])?.number ?? null;
-    }
-    const number = deliveryInDetail() ? deliveryNumber : agentNumber;
-    const ticket = deliveryTicket?.number === number ? deliveryTicket : null;
-    const key = JSON.stringify([delivery?.stale, overview, deliveryArea, number, ticket, deliveryReports, activeProjectId, boardSource,
-      deliveryHistory, deliveryFailed, deliveryToast, [...deliveryPending], boardAsk, agentOrder, Boolean(boardUndo)]);
+    const ticket = ownerSelected() && deliveryTicket?.number === agentNumber ? deliveryTicket : null;
+    const cards = boardCards();
+    const key = JSON.stringify([delivery?.stale, overview, deliveryArea, selectedKey(), ticket, deliveryReports, activeProjectId, boardSource,
+      deliveryHistory, [...sourceErrors], deliveryToast, [...deliveryPending], boardAsk, agentOrder, Boolean(boardUndo), agentItem, reportSource?.total]);
     main.classList.add("delivery-on");
     deliveryBar.hidden = deliveryNotice.hidden = false;
     deliveryView.dataset.area = deliveryArea;
+    renderAgentScope();
     renderDeliveryBar();
-    if (deliveryReports.length) renderReports(deliveryReports);
-    if (key === deliveryKey) return;
+    renderReports(cards);
+    setText($("agent-status"), cards.length || sourceErrors.size ? ticketLimits() : "Chưa có ticket trong dự án này.");
+    if (key === deliveryKey && !deliveryFocus && !boardCardLeft) return;
     deliveryKey = key;
-    if (outside) deliveryNotice.replaceChildren();
-    else renderDeliveryNotice();
-    const hasTickets = tickets.length > 0;
+    renderDeliveryNotice();
     let wide = null;
     if (deliveryArea === "config") {
-      wide = overview ? configNodes() : [deliveryEmpty("Chưa đọc được cấu hình", "Worker GĐ3 chưa ghi trạng thái.")];
-    } else if (deliveryArea === "overview" && (hasTickets || deliveryReports.length || otherProject() || boardSource?.items.length)) {
-      wide = overviewNodes();
-    } else if (deliveryArea !== "ticket" && !hasTickets) {
-      wide = [overview?.policy.enabled
-        ? deliveryEmpty("Chưa có ticket GĐ3 mới", "GĐ3 đã bật. Ticket tạo trước thời điểm bật không được đưa vào đây.",
-          areaButton("ticket", "Xem báo cáo Agent hiện có", true))
-        : deliveryEmpty("GĐ3 đang tắt", "Báo cáo Agent hiện có vẫn dùng được ở Xử lý ticket.",
-          areaButton("ticket", "Mở Xử lý ticket", true), areaButton("config", "Mở Cấu hình & lịch sử"))];
+      wide = overview ? configNodes() : [deliveryEmpty("Chưa đọc được cấu hình", "Chưa có trạng thái GĐ3.")];
+    } else if (deliveryArea === "overview") {
+      wide = overviewNodes(cards);
+    } else if (!agentNumber) {
+      wide = [deliveryEmpty("Chưa có ticket ở khu này", "Chọn một ticket trên bảng để xem chi tiết.",
+        areaButton("overview", "Mở bảng ticket", true))];
     }
     main.classList.toggle("delivery-wide", Boolean(wide));
     deliveryView.hidden = !wide;
     withBoardMotion(() => redraw(deliveryView, wide ? [deliveryToastNode(), ...wide] : []));
     const detailed = !wide && deliveryInDetail();
     main.classList.toggle("delivery-detailed", detailed);
-    deliveryList.hidden = deliveryDetail.hidden = !detailed;
-    agentList.hidden = agentBody.hidden = detailed;
-    redraw(deliveryList, detailed ? deliveryListNodes() : []);
+    deliveryDetail.hidden = !detailed;
+    agentList.hidden = false;
+    agentBody.hidden = detailed;
     redraw(deliveryDetail, !detailed ? [] : !ticket ? [element("p", "agent-note", "Đang tải ticket…")]
       : [deliveryToastNode(), detailHead(ticket), element("p", "agent-note", modeText(ticket)), ...stepNodes(ticket),
         nextCard(ticket, deliveryArea), followed(ticket) ? showProgress(deliveryProgress, ticket.number, true) : null,
@@ -9178,120 +9256,73 @@
     redraw(deliveryCard, deliveryCard.hidden ? [] : !ticket ? [deliveryToastNode()]
       : [deliveryToastNode(), detailHead(ticket), element("p", "agent-note", modeText(ticket)), ...stepNodes(ticket), nextCard(ticket, "ticket")]);
     if (deliveryFocus) {
-      const host = detailed ? deliveryDetail : deliveryArea !== "ticket" ? deliveryView
-        : deliveryCard.hidden || !ticket ? agentBody : deliveryCard;
+      const host = detailed ? deliveryDetail : deliveryArea !== "ticket" ? deliveryView : !ticket ? agentBody : deliveryCard;
       const title = host.querySelector("h2");
-      if (title && (!detailed || ticket)) {
+      if (title) {
         deliveryFocus = false;
         title.tabIndex = -1;
         title.focus({ preventScroll: true });
         window.scrollTo(0, 0);
       }
     }
+    if (boardCardLeft && deliveryArea === "overview") {
+      const card = deliveryView.querySelector('[data-key="card-' + CSS.escape(boardCardLeft) + '"]');
+      const details = card?.closest("details");
+      if (details) details.open = true;
+      const target = card || deliveryView.querySelector("h2");
+      if (target) {
+        if (!card) target.tabIndex = -1;
+        target.focus();
+      }
+      boardCardLeft = null;
+    }
   }
 
   function settlePending() {
     for (const [target, sent] of deliveryPending) {
-      const view = target === "policy" ? deliveryPolicy() : deliveryTickets().find(t => t.number === target);
+      const view = target === "policy" ? deliveryPolicy() : deliveryTickets().find(t => reportKey(t.number) === target);
       if (!view || view.revision !== sent.revision) deliveryPending.delete(target);
     }
   }
 
-  /** Opens the ticket of the address once it is known where it is. True when that starts a new reading. */
-  function openWanted() {
-    const wanted = agentWanted, ticket = deliveryTickets().find(t => t.number === wanted);
-    agentWanted = null;
-    if (wanted === null) return false;
-    const found = ticket || deliveryReports.some(item => item.number === wanted);
-    // Existing deep links always name a Microbig ticket.
-    if (found && otherProject()) {
-      selectProject("all", { reload: false });
-      renderAgentScope();
-    }
-    if (found && delivery) {
-      setDeliveryArea(ticket ? stateInfo(ticket).area : "ticket", wanted, true);
-      return true;
-    }
-    if (found) agentDashboard.classList.add("show-agent"); // no board without GĐ3: the report itself
-    else {
-      history.replaceState(null, "", "#agent-reports");
-      deliveryArea = "overview";
-      deliveryToast = "Không tìm thấy ticket #" + wanted + " ở đây.";
-    }
-    return false;
-  }
-
-  async function refreshDelivery() {
-    const id = ++deliveryRequest;
-    const fresh = () => active && view === "agents" && id === deliveryRequest;
-    try {
-      const response = await request("/api/delivery");
-      if (!response || !fresh()) return;
-      if (response.status === 404) { delivery = null; openWanted(); renderDelivery(); return; }
-      if (!response.ok) throw new Error();
-      const data = await response.json();
-      if (!fresh()) return;
-      delivery = data.configured === true ? data : null;
-      deliveryFailed = false;
-      if (!delivery) { openWanted(); renderDelivery(); return; }
-      settlePending();
-      if (openWanted()) return;
-      if (!deliveryArea) deliveryArea = deliveryPolicy()?.enabled || deliveryReports.length ? "overview" : "ticket";
-      if (!deliveryTickets().some(t => t.number === deliveryNumber)) deliveryNumber = null;
-      if (deliveryArea === "config") {
-        const history = await request("/api/delivery/history");
-        if (history?.ok) deliveryHistory = (await history.json()).rows;
-        if (!fresh()) return;
-      }
-      if (deliveryInDetail() && deliveryNumber === null) {
-        deliveryNumber = (deliveryTickets().find(t => actionable(t) && stateInfo(t).area === deliveryArea)
-          || deliveryTickets()[0])?.number ?? null;
-      }
-      const number = deliveryInDetail() ? deliveryNumber : deliveryArea === "ticket" ? agentNumber : null;
-      if (deliveryTickets().some(t => t.number === number)) {
-        const detail = await request("/api/delivery/tickets/" + number);
-        if (!fresh()) return;
-        deliveryTicket = detail?.ok ? await detail.json() : null;
-        if (!fresh()) return;
-      } else deliveryTicket = null;
-      renderDelivery();
-      // A half-typed password is never thrown away; the next poll catches up.
-      if (agentItem?.number === agentNumber && agentDetailKey && !agentTyping()) renderAgentReport(agentItem);
-    } catch {
-      if (!fresh() || !delivery) return;
-      deliveryFailed = true;
-      delivery = { ...delivery, stale: true };
-      renderDelivery();
-    }
-  }
-
-  function setDeliveryArea(area, number, fromBoard = false) {
+  function setDeliveryArea(area, number, id = reportProjectId(), fromAddress = false) {
     rememberBoard();
-    const left = area === "overview" && agentFromBoard ? /\/(\d+)$/.exec(location.hash)?.[1] ?? boardCardLeft : null;
-    agentFromBoard = fromBoard;
-    boardCardLeft = fromBoard ? number : null;
-    agentDashboard.classList.toggle("from-board", fromBoard);
-    setText($("agent-back"), fromBoard ? "‹ Bảng ticket" : "Danh sách ticket");
-    agentAddress(number);
-    deliveryArea = area;
-    deliveryToast = "";
-    boardUndo = null;
-    deliveryFocus = number !== null;
-    if (number !== null) {
-      if (area === "ticket") {
-        agentNumber = number;
-        agentDetailKey = "";
-        agentBody.replaceChildren(element("p", "agent-note", "Đang tải báo cáo…"));
-      } else deliveryNumber = number;
-      agentDashboard.classList.add("show-agent");
-    } else {
-      if (area === "pr" || area === "reply") deliveryNumber = null;
-      agentDashboard.classList.remove("show-agent");
+    const previous = selectedKey();
+    if (!number && ["ticket", "pr", "reply"].includes(area)) {
+      const candidates = boardCards().filter(row => area === "ticket" ||
+        canDecide(row.project_id) && deliveryTickets().some(t => t.number === row.number));
+      const first = candidates.find(row => row.key === previous) || candidates.find(row => row.mine && row.area === area)
+        || candidates.find(row => row.area === area) || candidates[0];
+      number = first?.number ?? null;
+      id = first?.project_id;
     }
-    deliveryKey = "";
-    renderDelivery();
-    // Back on the board: at the card it came from, which may be in another column by now.
-    if (left && !document.activeElement?.closest("#delivery-bar")) deliveryView.querySelector('[data-key="card-' + left + '"]')?.focus();
+    const target = number ? ticketKey(id, number) : null;
+    if (!fromAddress) {
+      const hash = number ? ticketHref(id, number) : "#agent-reports";
+      if (target && location.hash === "#agent-reports" && deliveryArea === "overview") {
+        history.replaceState({ ticketBoard: { key: target, project: activeProjectId, position: boardPosition } }, "", location.hash);
+        history.pushState({ fromTicketBoard: true }, "", hash);
+      } else if (location.hash !== hash) history.replaceState(number ? history.state : null, "", hash);
+    }
+    if (area === "overview" && previous && !boardCardLeft) boardCardLeft = previous;
+    agentWanted = null;
+    ticketProject = number ? id : null;
+    agentNumber = number;
+    agentDashboard.classList.toggle("from-board", Boolean(number));
+    agentDashboard.classList.toggle("show-agent", Boolean(number));
+    setText($("agent-back"), "‹ Bảng ticket");
+    deliveryArea = area;
+    deliveryKey = deliveryToast = "";
+    boardAsk = boardUndo = null;
+    deliveryFocus = Boolean(number);
+    for (const key of ["reportDetail", "shipDetail", "history"]) sourceErrors.delete(key);
+    if (target !== previous || !target) {
+      deliveryTicket = agentItem = null;
+      agentDetailKey = "";
+      agentBody.replaceChildren(element("p", "agent-note", "Đang tải ticket…"));
+      stopTicketReads();
+    }
+    if (boardSource || reportSource || delivery) renderDelivery();
     void refreshAgentReports();
   }
 
@@ -9425,7 +9456,7 @@
     } else if (action === "approve_send") {
       spec.title = "Gửi một phản hồi vào tin gốc · #" + number;
       spec.ok = "Gửi phản hồi";
-      spec.body.push(pairs([["Nhóm", "Microbig-DEV"], ["Topic", ticket.source.topic_id || "Không dùng topic cho tin gốc"],
+      spec.body.push(pairs([["Nhóm", sourceName(ticket.source)], ["Topic", ticket.source.topic_id || "Không dùng topic cho tin gốc"],
         ["Trả lời tin", ticket.source.message_id]]),
       element("p", "agent-note", "Tin gốc"), element("p", "delivery-quote", ticket.source.text),
       element("p", "agent-note", "Nội dung được duyệt (nháp r" + ticket.draft.revision + ")"),
@@ -9506,20 +9537,23 @@
   }
 
   function openTicketAction(action, number) {
-    const ticket = deliveryTicket?.number === number ? deliveryTicket : null;
+    const currentTicket = () => (boardAsk?.key || selectedKey()) === reportKey(number) && canDecide(reportProjectId())
+      && deliveryTicket?.number === number ? deliveryTicket : null;
+    const ticket = currentTicket();
     if (!ticket || deliveryDialog.open) return;
     const reason = deliveryLock(action, ticket);
     if (reason) {
-      deliveryToast = reason;
+      deliveryToast = { tone: "danger", text: reason };
       renderDelivery();
       return;
     }
     const spec = ticketSpec(action, ticket);
     spec.guard = () => {
-      const current = deliveryTickets().find(t => t.number === number);
-      if (!current) return "Không còn thấy ticket này.";
-      if (current.revision !== spec.revision) return "Ticket đã đổi. Đóng hộp và xem lại.";
-      return deliveryLock(action, ticket) || spec.blocked || "";
+      const current = currentTicket();
+      const summary = deliveryTickets().find(t => t.number === number);
+      if (!current || boardAsk && !summary) return "Không còn thấy ticket này.";
+      if (current.revision !== spec.revision || summary && summary.revision !== spec.revision) return "Ticket đã đổi. Đóng hộp và xem lại.";
+      return deliveryLock(action, current) || spec.blocked || "";
     };
     openDeliveryDialog(spec);
   }
@@ -9603,11 +9637,13 @@
       deliverySending = false;
       $("delivery-cancel").disabled = false;
       if (response.status === 202 && reply.accepted) {
-        deliveryToast = spec.accepted ? spec.accepted(reply) : acceptedText(spec, reply);
+        const caution = reply.delivery === false || reply.revocation === "pending" || reply.inflight?.length;
+        deliveryToast = { tone: caution ? "need" : "ok", text: spec.accepted ? spec.accepted(reply) : acceptedText(spec, reply) };
+        boardUndo = null;
         boardAsk = null;
         // A stop must never look finished while revocation is unconfirmed.
         if (!spec.send && spec.action !== "emergency_stop" && reply.revocation !== "pending") {
-          deliveryPending.set(spec.ticket ?? "policy", { revision: spec.revision, label: spec.title });
+          deliveryPending.set(spec.ticket == null ? "policy" : reportKey(spec.ticket), { revision: spec.revision, label: spec.title });
         }
         deliveryDialog.close();
         deliveryKey = "";
@@ -9639,15 +9675,15 @@
   }
 
   function closeDelivery() {
-    deliveryRequest++;
     deliverySpec = null;
     deliverySending = false;
     deliveryPassword.value = "";
     if (deliveryDialog.open) deliveryDialog.close();
-    delivery = deliveryTicket = boardAsk = boardUndo = agentOrder = boardPosition = null;
-    deliveryReports = [];
+    // Keep the three summaries for the project filter and the navigation count until logout.
+    deliveryTicket = boardAsk = boardUndo = agentOrder = boardPosition = null;
+    agentToken = "";
     deliveryHistory = [];
-    deliveryFailed = false;
+    deliveryArea = null;
     deliveryToast = "";
     setConfirm(0);
     renderDelivery();
@@ -9670,22 +9706,18 @@
     $("delivery-tab-" + area).addEventListener("click", () => setDeliveryArea(area, null));
   }
   $("delivery-tabs").addEventListener("keydown", event => {
-    const index = deliveryAreas.findIndex(a => a[0] === deliveryArea);
-    const count = deliveryAreas.length;
+    const visible = deliveryAreas.filter(([area]) => !$("delivery-tab-" + area).hidden);
+    const index = visible.findIndex(a => a[0] === deliveryArea);
+    const count = visible.length;
     const next = { ArrowRight: (index + 1) % count, ArrowLeft: (index + count - 1) % count, Home: 0, End: count - 1 }[event.key];
     if (next === undefined) return;
     event.preventDefault();
-    setDeliveryArea(deliveryAreas[next][0], null);
-    $("delivery-tab-" + deliveryAreas[next][0]).focus();
+    setDeliveryArea(visible[next][0], null);
+    $("delivery-tab-" + visible[next][0]).focus();
   });
   deliverySelect.addEventListener("change", () => setDeliveryArea(deliverySelect.value, null));
   wrapControl(deliverySelect);
   wrapControl($("board-project"));
-  $("board-progress").addEventListener("close", () => {
-    $("board-progress-body").replaceChildren();
-    setText($("board-progress-title"), "");
-    releaseDelivery();
-  });
   agentDashboard.addEventListener("pointerdown", holdDelivery, true);
   agentDashboard.addEventListener("keydown", event => {
     if (event.key === " " && event.target.closest("button")) holdDelivery();
@@ -9704,18 +9736,6 @@
     if (control && !deliveryDialog.contains(control)) deliveryPressed = control;
   }, true);
   $("delivery-stop").addEventListener("click", openStop);
-  deliveryList.addEventListener("click", event => {
-    const button = event.target.closest("button[data-issue]");
-    if (!button) return;
-    deliveryNumber = Number(button.dataset.issue);
-    agentAddress(deliveryNumber);
-    agentDashboard.classList.add("show-agent");
-    deliveryToast = "";
-    deliveryFocus = phone.matches;
-    deliveryKey = "";
-    renderDelivery();
-    void refreshDelivery();
-  });
   // The second click of a double click lands on the new view; ignore it.
   agentDashboard.addEventListener("click", event => {
     if (event.detail > 1 && event.timeStamp - deliveryRowAt < 700) {
@@ -9787,7 +9807,7 @@
     const titleNode = $("topbar-title");
     if (!groupNode && !titleNode) return;
     let group = "Giám sát";
-    let title = "Theo dõi batch";
+    let title = "Batch tin nhắn";
     if (view === "runs") title = "Nhật ký lượt";
     else if (view === "costs") title = "Chi phí";
     else if (view === "agents") title = "Báo cáo Agent";
@@ -9797,11 +9817,13 @@
     }
     if (groupNode) setText(groupNode, group);
     if (titleNode) setText(titleNode, title);
+    document.title = join(title, activeProject()?.name || "Tất cả dự án", "Listener Admin");
   }
 
   function applyResourceTab(tab) {
     resourceTab = Object.hasOwn(resourceMeta, tab) ? tab : "all";
     if (secretsDashboard) secretsDashboard.dataset.resourceTab = resourceTab;
+    paintReadTimes();
     const meta = resourceMeta[resourceTab] || resourceMeta.all;
     if ($("secrets-title")) setText($("secrets-title"), meta.title);
     if ($("secrets-subtitle")) setText($("secrets-subtitle"), meta.subtitle);
@@ -9816,12 +9838,21 @@
     const oldAccounts = secretTabMatch?.[1] === "accounts";
     const secretAnchor = oldAccounts ? [location.hash, "secret-card-codex-accounts"] : /^#(secret-card-[\w.-]+)$/.exec(location.hash);
     const nextResourceTab = oldAccounts ? "models" : secretTabMatch ? secretTabMatch[1] : "all";
-    const ticketMatch = /^#agent-reports(?:\/([1-9]\d{0,9}))?$/.exec(location.hash);
+    const ticketMatch = /^#agent-reports(?:\/(?:(\w[\w-]{0,63})\/)?([1-9]\d{0,9}))?$/.exec(location.hash);
     const nextView = location.hash === "#secrets" || secretTabMatch || secretAnchor ? "secrets"
       : location.hash === "#costs" ? "costs"
       : ticketMatch ? "agents"
       : id !== null || location.hash === "#runs" ? "runs" : "batches";
     if (narrowNav.matches) closeSidebarDrawer();
+    if (view === "secrets" && (nextView !== view || nextResourceTab !== resourceTab)) {
+      monitorRequest++;
+      for (const input of secretsDashboard.querySelectorAll('input[type="password"], #vendors-code')) input.value = "";
+      paintSecretHint();
+      stagesPassword.value = "";
+      stageAsked = null;
+      if (stagesDialog.open) stagesDialog.close();
+      closeModelsDialog();
+    }
     if (nextView === view) {
       if (view === "runs") {
         updatePhoneView();
@@ -9829,7 +9860,7 @@
       } else if (view === "costs") {
         refreshCosts();
       } else if (view === "agents") {
-        openAgentAddress(Number(ticketMatch[1]) || null);
+        openAgentAddress(ticketMatch);
       } else if (view === "secrets") {
         applyResourceTab(nextResourceTab);
         if (secretAnchor) scrollSecretAnchor(secretAnchor[1]);
@@ -9839,8 +9870,15 @@
       }
       return;
     }
-    if (view === "agents") stopAgentReports();
+    const leavingBoard = view === "agents";
+    if (leavingBoard) stopAgentReports();
+    else stopTicketReads();
     view = nextView;
+    if (view === "agents") stopTicketWatcher();
+    else if (leavingBoard) void watchTickets();
+    // Pause belongs to the screen that was visible when the button was pressed.
+    paused = false;
+    pausedAt = null;
     const batchView = view === "batches";
     const runView = view === "runs";
     const costView = view === "costs";
@@ -9891,8 +9929,7 @@
     } else if (view === "agents") {
       stopRunUpdates();
       stopBatchUpdates();
-      if (ticketMatch[1]) openAgentAddress(Number(ticketMatch[1]));
-      else refreshAgentReports();
+      openAgentAddress(ticketMatch);
     } else {
       stopBatchUpdates();
       stopRunUpdates();
@@ -9924,9 +9961,22 @@
   function showLogin(message) {
     session++;
     active = false;
-    deliveryArea = deliveryNumber = null;
+    try { sessionStorage.removeItem(monitorKey); } catch { /* Storage is optional. */ }
+    costsDays = 7;
+    costsStage = "all";
+    document.title = "Listener Admin";
+    deliveryArea = ticketProject = reportSource = delivery = null;
+    deliveryReports = [];
+    agentOff = [];
+    sourceErrors.clear();
+    sourceTimes.clear();
+    for (const panel of [agentProgress, deliveryProgress]) {
+      delete panel.dataset.key;
+      panel.replaceChildren();
+    }
+    agentNotes.clear();
     deliveryPending.clear();
-    clearTimeout(ticketTimer);
+    stopTicketWatcher();
     $("nav-agent-count").hidden = $("logout").hidden = true;
     batchFilter = $("batch-search").value = "";
     view = null;
@@ -9935,11 +9985,10 @@
     document.body.classList.add("is-login");
     closeSidebarDrawer();
     closeProjectSwitcher(false);
-    switcherProjectRequest?.abort();
+    switcherProjectRequest?.controller.abort();
     switcherProjectRequest = null;
     switcherProjectData = null;
     boardSource = null;
-    knownChats.clear();
     seenProjects.clear();
     activeProjectId = "all";
     rebuildProjectCatalog();
@@ -9976,8 +10025,6 @@
     costsRequest?.abort();
     costsRequest = null;
     costsData = null;
-    clearTimeout(gd2PollTimer);
-    gd2PollTimer = null;
     secretsRequest = null;
     secretsSnapshot = null;
     secretsData = null;
@@ -10014,7 +10061,9 @@
     $("secrets-other").open = false;
     $("secrets-other").hidden = true;
     $("secrets-overview").replaceChildren();
-    $("secrets-updated").removeAttribute("datetime");
+    resourceReads.clear();
+    setStatus($("quota-status"), "");
+    setText($("quota-read"), "");
     setStatus($("secrets-updated"), "");
     $("secret-history-rows").replaceChildren();
     $("secret-history-table").hidden = true;
@@ -10028,6 +10077,7 @@
     $("startup-status").hidden = true;
     if (dialog.open) dialog.close();
     runs.clear();
+    runSources = batchSources = null;
     batches.clear();
     batchRoundCache.clear();
     batchId = null;
@@ -10056,9 +10106,19 @@
     if (invalid) $("password").focus();
   }
 
-  function showDashboard() {
+  async function showDashboard() {
     active = true;
-    session++;
+    const current = ++session;
+    const saved = savedMonitorFilters();
+    if (saved) {
+      // Validate the saved scope before issuing the first request for amounts or runs.
+      await loadProjectsForSwitcher();
+      if (!active || session !== current) return;
+      activeProjectId = projectById(saved.project)?.id || "all";
+      costsDays = saved.days;
+      costsStage = saved.stage;
+      syncCostFilters();
+    }
     connected = false;
     everConnected = false;
     paused = false;
@@ -10075,6 +10135,7 @@
     $("live-status").hidden = false;
     $("pause-button").hidden = false;
     $("view-nav").hidden = $("logout").hidden = false;
+    if (!saved) void loadProjectsForSwitcher();
     syncView();
     refreshSecrets();
     void watchTickets();
@@ -10084,7 +10145,7 @@
     const response = await request("/api/me");
     if (!response) return;
     if (!response.ok) throw new Error();
-    showDashboard();
+    await showDashboard();
   }
 
   $("login-form").addEventListener("submit", async event => {
@@ -10134,7 +10195,7 @@
   function setFilter(value) {
     filters[filterKey] = value;
     const button = $(filterKey + "-filter");
-    const label = filterKey === "model" ? "Model" : "Chat";
+    const label = filterKey === "model" ? "Model" : "Nhóm";
     button.textContent = (value ? label + ": " + value : label) + " ▾";
     button.setAttribute("aria-pressed", String(Boolean(value)));
     dialog.close();
@@ -10142,7 +10203,7 @@
   }
 
   $("model-filter").addEventListener("click", () => openFilter("model", "Tên model chứa"));
-  $("chat-filter").addEventListener("click", () => openFilter("chat", "Mã chat"));
+  $("chat-filter").addEventListener("click", () => openFilter("chat", "Mã nhóm"));
   $("filter-form").addEventListener("submit", event => {
     event.preventDefault();
     setFilter($("filter-value").value.trim());
@@ -10162,9 +10223,13 @@
 
   $("pause-button").addEventListener("click", () => {
     paused = !paused;
+    pausedAt = paused ? Date.now() / 1000 : null;
+    scheduleProgressPoll();
     if (view === "batches") {
-      if (paused) stopBatchUpdates();
-      else refreshBatches();
+      if (paused) {
+        if (batchConnected) stopBatchUpdates();
+        else clearTimeout(batchTimer);
+      } else refreshBatches();
       renderLive();
       return;
     }
@@ -10260,11 +10325,18 @@
       void loadProjects(false);
     }
   });
-  $("secrets-refresh-btn")?.addEventListener("click", () => {
-    void refreshSecrets();
-    void refreshSecretHistory();
-    if (view === "secrets" && resourceTab === "projects" && !projectRequest && secretsData?.csrf_token) {
-      void loadProjects(false);
+  $("secrets-refresh-btn")?.addEventListener("click", async () => {
+    const models = resourceTab === "models" || resourceTab === "all";
+    const projects = resourceTab === "projects" || (resourceTab === "all" && projectData);
+    if (models) {
+      void loadMicrobigModels();
+      void loadVendors();
+    }
+    if (resourceTab === "history" || resourceTab === "all") void refreshSecretHistory();
+    const payload = await refreshSecrets();
+    if (projects && view === "secrets" && !projectRequest && (payload || secretsData)?.csrf_token) {
+      if (projectForm.hidden) void loadProjects(false);
+      else void loadStages();
     }
   });
   $("project-switcher-btn")?.addEventListener("click", () => {
@@ -10307,9 +10379,13 @@
     }
   });
   document.addEventListener("visibilitychange", () => {
+    scheduleProgressPoll();
     if (view === "agents") {
-      if (document.hidden) clearTimeout(agentTimer);
-      else refreshAgentReports();
+      if (document.hidden) {
+        clearTimeout(agentTimer);
+        agentRequest++;
+        stopTicketReads();
+      } else refreshAgentReports();
     }
     if (document.hidden) stopSecretPolling();
     else {
@@ -10325,18 +10401,14 @@
   for (const button of document.querySelectorAll("[data-cost-days]")) {
     button.addEventListener("click", () => {
       costsDays = Number(button.dataset.costDays);
-      for (const item of document.querySelectorAll("[data-cost-days]")) {
-        item.setAttribute("aria-pressed", String(item === button));
-      }
+      saveMonitorFilters();
       refreshCosts();
     });
   }
   for (const button of document.querySelectorAll("[data-cost-stage]")) {
     button.addEventListener("click", () => {
       costsStage = button.dataset.costStage;
-      for (const item of document.querySelectorAll("[data-cost-stage]")) {
-        item.setAttribute("aria-pressed", String(item === button));
-      }
+      saveMonitorFilters();
       refreshCosts();
     });
   }
