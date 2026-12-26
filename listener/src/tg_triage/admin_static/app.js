@@ -8353,7 +8353,7 @@
       }
       panel.append(row);
     }
-    if (ticket.reason && repos.length) panel.append(element("p", "agent-note", ticket.reason));
+    if (ticket.reason && repos.length && ticket.reason !== stateInfo(ticket).label) panel.append(element("p", "agent-note", ticket.reason));
     if (ticket.reply?.text || ticket.draft?.text) panel.append(element("p", "delivery-quote", ticket.reply?.text || ticket.draft.text));
     if (ticket.state === "replied" && replyReceipt(ticket)) panel.append(element("p", "agent-ok", "Đã trả lời · Tin #" + replyReceipt(ticket)));
     const actions = element("div", "delivery-actions");
