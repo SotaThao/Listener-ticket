@@ -215,6 +215,43 @@ using('stopping the ticket stops the Agent', async f => {
   assert.deepEqual([out.state, out.code], ['failed', 'cancelled'])
 })
 
+const cancelTicket = f => place(dirname(f.cfg.jobs), { 'decisions/101.cancel.json': JSON.stringify({ number: 101, action: 'cancel' }) })
+
+using('a cancelled ticket cannot start a GĐ3 fix or repair under a new job id', async f => {
+  cancelTicket(f)
+  for (const kind of ['fix', 'repair']) {
+    const id = '101-' + kind + '-0123456789abcdef'
+    place(f.cfg.jobs, { [id + '.json']: JSON.stringify(job(f.main, { id, kind })) })
+    assert.equal(await sweepJobs(f.cfg, fakes(f)), 0)
+    assert.equal(existsSync(join(f.cfg.jobs, id + '.started')), false)
+    assert.equal(JSON.parse(readFileSync(join(f.cfg.jobs, id + '.result'))).code, 'cancelled')
+  }
+})
+
+using('a ticket-wide cancellation interrupts the running GĐ3 Agent before its job marker arrives', async f => {
+  let aborted = false, uploaded = false
+  const out = await run(f, {
+    agent: ({ signal }) => new Promise((_, reject) => {
+      signal.addEventListener('abort', () => { aborted = true; reject(new Error('cancelled')) })
+      cancelTicket(f)
+    }),
+    upload: async () => { uploaded = true },
+  })
+  assert.deepEqual([aborted, uploaded, out.code, out.files], [true, false, 'cancelled', undefined])
+})
+
+using('GĐ3 does not upload evidence or deliver files if cancelled during the last check', async f => {
+  const sent = []
+  const out = await run(f, {
+    run: async (work, cwd, command) => {
+      if (command.join(' ') === 'npm run build') cancelTicket(f)
+      return { code: 0 }
+    },
+    upload: async () => { sent.push('upload'); return [] },
+  })
+  assert.deepEqual([sent, out.code, out.files], [[], 'cancelled', undefined])
+})
+
 using('dependencies are installed once and never shared', async f => {
   let installs = 0
   const install = async (w, folder) => { installs += 1; place(folder, { 'node_modules/x/index.js': 'x' }) }
@@ -279,6 +316,71 @@ test('a symlink is never followed', { skip: process.platform === 'win32' }, asyn
 
 const PLAN = { status: 'ready', summary: 's', findings: [{ path: 'src/a.tsx', observation: 'o' }], proposed: ['p'], checks: ['c'], questions: [] }
 const RESULT = '### 1. Tóm tắt\n- **Trạng thái GĐ2:** Đã tái hiện\n'
+
+function gd2Case(f, number = 101, version = 1) {
+  const ticket = join(f.cfg.tickets, 'bug/ticket-' + number)
+  place(ticket, { 'TASK.md': '# PersonalProjectJob/microbig · bug · #' + number + ' · v' + version + '\n' })
+  return { ...options({ MICROBIG_STATE: dirname(f.cfg.jobs) }), ticketsRoot: f.cfg.tickets, stateFile: join(f.root, 's.json'),
+    usageFile: join(f.root, 'u.jsonl'), progressDir: join(f.root, 'gd2'), beforeTicket() {}, ghToken: 'fake',
+    githubApiBase: 'http://127.0.0.1:1', agent: async ({ ticketDir }) => {
+      place(ticketDir, { 'PLAN.json': JSON.stringify(PLAN), 'RESULT.md': RESULT })
+      return { provider: 'codex', model: 'fake' }
+    } }
+}
+
+using('GĐ2 skips new revisions of cancelled tickets and moves on to the next one', async f => {
+  const seen = []
+  cancelTicket(f)
+  gd2Case(f, 102)
+  for (const version of [1, 2]) {
+    const opts = gd2Case(f, 101, version)
+    await sweepOnce({ ...opts, skipPublish: true, beforeTicket: ({ task }) => { seen.push(task.issueNumber) } })
+  }
+  assert.deepEqual(seen, [102])
+})
+
+using('GĐ2 aborts a running Agent without fallback, publishing or retrying', async f => {
+  const seen = []
+  const opts = { ...gd2Case(f),
+    routing: { primary: { connection: 'app_server', model: 'one' }, fallback: { connection: 'app_server', model: 'two' } },
+    agent: ({ signal, model }) => new Promise((_, reject) => {
+      seen.push(model)
+      signal.addEventListener('abort', () => { seen.push('abort'); reject(new Error('cancelled')) })
+      cancelTicket(f)
+    }), checkResult: () => seen.push('publish') }
+  assert.equal(await sweepOnce(opts), 0)
+  assert.equal(await sweepOnce(opts), 0)
+  assert.deepEqual(seen, ['one', 'abort'])
+  assert.equal(existsSync(opts.stateFile), false)
+})
+
+using('GĐ2 picks up the new queue order after a cancellation interrupts a ticket', async f => {
+  const opts = gd2Case(f), seen = []
+  for (const number of [102, 103]) gd2Case(f, number)
+  const processed = await sweepOnce({ ...opts, skipPublish: true, beforeTicket: ({ task }) => {
+    seen.push(task.issueNumber)
+    if (task.issueNumber === 101) {
+      cancelTicket(f)
+      place(dirname(f.cfg.jobs), { 'decisions/queue-order.json': JSON.stringify({ order: [103, 102] }) })
+    }
+  } })
+  assert.deepEqual([processed, seen], [2, [101, 103, 102]])
+})
+
+using('GĐ2 checks for cancellation again between reading the issue and patching it', async f => {
+  const seen = []
+  const server = createServer((request, response) => {
+    seen.push(request.method)
+    cancelTicket(f)
+    response.end(JSON.stringify({ body: 'existing' }))
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  try {
+    const opts = { ...gd2Case(f), githubApiBase: 'http://127.0.0.1:' + server.address().port }
+    assert.equal(await sweepOnce(opts), 0)
+    assert.deepEqual(seen, ['GET'])
+  } finally { server.closeAllConnections(); server.close() }
+})
 
 using('GĐ2 publishes only a usable report, with the source of the newest main', async f => {
   writeFileSync(f.cfg.routes, JSON.stringify({ projects: [{ id: 1498903305, mode: 'live', repo: 'PersonalProjectJob/microbig', token: 't' }] }))

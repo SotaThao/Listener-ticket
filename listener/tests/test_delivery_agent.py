@@ -9,7 +9,7 @@ from unittest import mock
 
 from tests import test_agent_reports as reports
 from tests.delivery_support import ACTOR, FILE_A, FILE_B, Install, agent_answer, agent_fix, agent_jobs
-from tg_triage import microbig_models
+from tg_triage import admin, delivery_gate, microbig_models
 from tg_triage import delivery_files as files
 from tg_triage import delivery_flow as flow
 from tg_triage import delivery_github
@@ -655,6 +655,95 @@ class JobLog(unittest.TestCase):
                 self.assertEqual(len(sent), 1)
 
 
+class CancelDelivery(unittest.TestCase):
+    def setUp(self):
+        self.env = env = Install()
+        self.addCleanup(env.close)
+        (env.review / "decisions").chmod(0o700)
+        env.enable()
+
+    def cancel(self):
+        env = self.env
+        admin._save_decision(env.review, 101, None, "cancel", ACTOR, env.clock(), delivery=env.admin)
+
+    def test_a_queued_merge_is_revoked_and_the_pr_stays_open_even_after_a_late_report(self):
+        env = self.env
+        env.to_merge_wait()
+        pr = env.view(101)["pr"][0]["number"]
+        merge = env.body("merge", 101, env.merge_payload(101))
+        self.assertEqual(env.admin.command(merge, ACTOR)[0], 202)
+        before = env.github.writes()
+        self.cancel()
+        self.assertEqual(env.admin.command(merge, ACTOR), (409, dict(error="cancel_not_allowed")))
+        self.assertTrue(delivery_gate.cancelled(env.paths, 101))
+        env.cycle(2)
+        self.assertEqual((env.state(101), env.view(101)["actions"]), ("cancelling", []))
+        env.report(101, state="cancelled")
+        env.cycle()
+        env.report(101)
+        env.cycle()
+        self.assertEqual((env.state(101), env.view(101)["actions"]), ("cancelled", []))
+        env.command("resume_ticket", 101, expect=409)
+        self.assertEqual((env.github.pulls[pr]["state"], env.github.writes(), env.outbox()), ("open", before, []))
+        self.assertEqual(env.new_ticket(102), 102)
+        self.assertEqual(env.state(102), "patch_pending")
+
+    def test_even_an_old_ops_permit_and_a_late_alert_cannot_send_on_a_cancelled_ticket(self):
+        env = self.env
+        env.new_ticket()
+        env.switch("ops_alert")
+        publish = env.worker._ops
+
+        def alert(key):
+            env.worker.store.alert(key, 101, "held")
+            publish()
+
+        with mock.patch.object(env.worker, "_ops", side_effect=lambda: alert("first")):
+            env.cycle()
+        permit, = env.outbox("ops")
+        permit["vector"]["tickets"] = {}  # permits written before this release
+        files.write_json(env.paths.outbox / (permit["id"] + ".json"), permit)
+        self.cancel()
+        env.send()
+        self.assertEqual(env.receipt(permit["id"])["code"], "revoked")
+        with mock.patch.object(env.worker, "_ops", side_effect=lambda: alert("late")):
+            env.cycle()
+        self.assertEqual([p["id"] for p in env.outbox("ops")], [permit["id"]])
+        self.assertEqual(env.telegram.sent, [])
+
+    def test_stop_ticket_is_required_even_when_the_ticket_is_paused_and_gd3_is_off(self):
+        env = self.env
+        env.new_ticket()
+        env.command("stop_ticket", 101)
+        env.switch("enabled", False)
+        self.cancel()
+        self.assertTrue(delivery_gate.cancelled(env.paths, 101))
+        self.assertTrue((env.review / "decisions" / "101.cancel.json").exists())
+
+    def test_no_re_admission_when_intake_has_not_yet_seen_the_report(self):
+        env = self.env
+        env.github.add_issue(101)
+        env.gd1_ticket(101)
+        env.report(101)
+        self.cancel()
+        env.cycle(2)
+        self.assertIsNone(env.view(101))
+
+    def test_a_merge_claim_that_beats_the_cancel_refuses_even_before_the_next_overview(self):
+        env = self.env
+        env.to_merge_wait()
+        original = env.worker._finish
+        def finish(*args):
+            original(*args)
+            with self.assertRaises(admin.CancelRefused):
+                self.cancel()
+        with mock.patch.object(env.worker, "_finish", side_effect=finish) as hook:
+            env.command("merge", 101, env.merge_payload(101))
+            hook.assert_called_once()
+        self.assertEqual(env.state(101), "deploy_wait")
+        self.assertFalse((env.review / "decisions" / "101.cancel.json").exists())
+
+
 class FakeDelivery:
     def __init__(self, answer):
         self.answer, self.calls = answer, []
@@ -680,6 +769,61 @@ class AdminDecision(unittest.TestCase):
         status, _, answer = case.http.request(case.detail + "/decision", method="POST", cookie=case.cookie, body=body,
                                               headers=case.headers)
         return status, json.loads(answer)
+
+    def cancel_target(self):
+        env = Install()
+        self.addCleanup(env.close)
+        env.enable()
+        env.new_ticket()
+        template = dict(env.view(101), number=34)
+        files.write_json(env.paths.tickets / "34.json", template)
+        return env, template
+
+    def test_cancel_is_refused_by_the_server_for_outward_unknown_merged_and_finished_states(self):
+        env, template = self.cancel_target()
+        body = dict(self.case.choice, action="cancel")
+        for state in ("pr_creating", "pr_unknown", "merging", "merge_unknown", "reply_queued", "reply_unknown",
+                      "deploy_wait", "deploy_unverified", "content_wait", "reply_wait", "reply_held", "reply_hold_final",
+                      "replied", "skipped", "self_replied", "rejected"):
+            with self.subTest(state=state):
+                files.write_json(env.paths.tickets / "34.json", dict(template, state=state, paused=True))
+                self.assertEqual(self.post(body, env.admin), (409, dict(error="cancel_not_allowed")))
+        for partial in (dict(pr=[dict(merge_sha="a"*40)]), dict(ops=[dict(status="unknown")])):
+            files.write_json(env.paths.tickets / "34.json", dict(template, state="ci_wait", **partial))
+            self.assertEqual(self.post(body, env.admin)[0], 409)
+        self.assertEqual(list(self.case.inbox.iterdir()), [])
+        self.assertFalse(delivery_gate.cancelled(env.paths, 34))
+
+    def test_cancel_requires_a_fresh_matching_delivery_view(self):
+        env, ticket = self.cancel_target()
+        body = dict(self.case.choice, action="cancel")
+        for bad in (dict(ticket, number=35), dict(ticket, store_id="old"), {}):
+            files.write_json(env.paths.tickets / "34.json", bad)
+            self.assertEqual(self.post(body, env.admin), (409, dict(error="cancel_unconfirmed")))
+        files.write_json(env.paths.tickets / "34.json", ticket)
+        env.clock.advance(181)
+        self.assertEqual(self.post(body, env.admin), (409, dict(error="cancel_unconfirmed")))
+        self.assertFalse(delivery_gate.cancelled(env.paths, 34))
+
+    def test_retry_after_revocation_but_before_the_decision_survives_a_new_revision(self):
+        env, ticket = self.cancel_target()
+        self.assertIsNone(env.admin.stop_for_cancel(34, ACTOR))
+        self.assertEqual(list(self.case.inbox.iterdir()), [])
+        files.write_json(env.paths.tickets / "34.json", dict(ticket, revision=ticket["revision"] + 1, paused=True))
+        self.assertEqual(self.post(dict(self.case.choice, action="cancel"), env.admin), (202, dict(accepted=True)))
+        self.assertTrue((self.case.inbox / "34.cancel.json").exists())
+
+    def test_cancel_never_claims_success_until_the_stop_is_confirmed(self):
+        env, _ = self.cancel_target()
+        body = dict(self.case.choice, action="cancel")
+        for result in (("pending", []), ("confirmed", [dict(kind="merge", ticket=34)])):
+            with mock.patch.object(delivery_gate, "revoke", return_value=result):
+                self.assertEqual(self.post(body, env.admin), (409, dict(error="cancel_unconfirmed")))
+                self.assertEqual(list(self.case.inbox.iterdir()), [])
+        self.assertEqual(self.post(body, env.admin), (202, dict(accepted=True)))
+        self.assertTrue(delivery_gate.cancelled(env.paths, 34))
+        commands = [files.read_json(path) for path in env.paths.commands.glob("*.json")]
+        self.assertEqual([c["action"] for c in commands if c["ticket"] == 34], ["stop_ticket"])
 
     def test_only_an_informed_approval_reaches_gd3(self):
         choice, delivery = self.case.choice, FakeDelivery(True)

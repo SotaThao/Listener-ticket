@@ -173,6 +173,9 @@ class Sender:
 
     def _check_route(self, permit):
         """Local reads only, so the claim can repeat them after every network wait."""
+        # Older Ops permits carry only the group switch in their vector.
+        if gate.cancelled(self.paths, permit["ticket"]):
+            raise Refusal("revoked")
         try:
             route = read_route(self.routes)
         except (OSError, ValueError, KeyError, TypeError):

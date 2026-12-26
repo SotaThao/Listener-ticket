@@ -230,11 +230,22 @@ def stale_reason(permit_vector, ledger, state):
     return None
 
 
+def cancelled(paths, number):
+    """A permanent stop also covers permissions granted after the original stop_ticket."""
+    if not str(number).isdigit():
+        return True
+    try:
+        (paths.revoke / f"{number}.cancel").lstat()
+    except FileNotFoundError:
+        return False
+    return True
+
+
 def check(paths, permit_vector):
     """One reading of ledger, state and markers. Call under the lock before claiming."""
     if not valid_vector(permit_vector):
         return "revoked"
-    if blocked_by(markers(paths), permit_vector):
+    if any(cancelled(paths, n) for n in permit_vector["tickets"]) or blocked_by(markers(paths), permit_vector):
         return "revoked"
     return stale_reason(permit_vector, read_ledger(paths), read_state(paths))
 

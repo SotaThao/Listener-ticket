@@ -944,6 +944,25 @@ def _gd2_progress_index(root=GD2_TICKETS_ROOT, state_path=GD2_STATE_PATH, progre
     return by_issue, items
 
 
+def _board_progress(sources, items):
+    """The main Listener has GĐ2 only. Never match these issue numbers to Microbig decisions."""
+    name = sources[0].repo.rsplit("/", 1)[-1] or sources[0].name
+    projects = [dict(project=s.project, project_name=s.name) for s in sources if s.project is not None]
+    rows = []
+    seen = set()
+    for item in items:
+        number = item.get("issue_number")
+        if type(number) is not int or number <= 0 or number in seen:
+            continue
+        seen.add(number)
+        title = item.get("verdict") or item.get("result_summary") or item.get("last_detail")
+        rows.append(dict(number=number, status=item.get("status"), title=_bounded(title, 180),
+                         updated_at=_count(item.get("updated_at"))))
+        if len(rows) == 50:
+            break
+    return dict(projects=projects, main=name, report_project=_REPORT_REPO_ID, items=rows)
+
+
 def _gd2_progress_for_ref(ref, source=MAIN):
     if not ref:
         return None
@@ -1840,13 +1859,14 @@ def _public_workflow_models(value):
     return public
 
 
-# The independent worker accepts a bounded Owner decision for an exact report revision.
+# A cancel follows the ticket. Every other Owner decision follows one exact report revision.
 LOG = logging.getLogger(__name__)
 _REPORTS = Path("/var/lib/microbig-review")
 _REPORT_REPO = "PersonalProjectJob/microbig"
 _REPORT_REPO_ID = 1498903305
 _REPORT_STATES = frozenset(("waiting-model", "model-blocked", "waiting-gd2", "gd2-unclear", "running", "awaiting-approval", "retry", "held", "closed", "needs-human",
-                            "new", "executing", "rejected", "stale", "execution-failed", "review-ready"))
+                            "new", "executing", "rejected", "stale", "execution-failed", "review-ready",
+                            "cancelling", "cancelled"))
 
 
 _REPORT_GENERATION = "ac9e9f70348e4c04bd11cca287804e3b"
@@ -1908,17 +1928,32 @@ def _answerable(data):
             or data["state"] == "waiting-gd2" and data.get("gd2_state") == "failed")
 
 
-def _save_decision(directory, number, revision, action, actor, now, note=None):
-    # The worker owns reports. Admin can only publish one immutable choice per report.
-    item = _agent_reports(directory, f"/api/agent-reports/{number}")
-    offered = item and (item.get("answerable") if action == "answer" else action in item.get("actions", ()))
-    if not offered or item.get("revision") != revision:
-        raise FileExistsError("expired decision")
-    record = dict(number=number, revision=revision, action=action, actor=actor, at=int(now))
-    if note is not None:
-        record["note"] = note
+class CancelRefused(Exception):
+    pass
+
+
+def _save_decision(directory, number, revision, action, actor, now, note=None, delivery=None):
+    # Only the worker owns reports. A replacement report cannot invalidate a ticket-wide stop.
+    cancel = action == "cancel"
+    item = _agent_reports(directory, f"/api/agent-reports/{number}", summary=cancel)
     folder = directory / "decisions"
-    destination = folder / f"{number}-{revision}.json"
+    record = dict(number=number, action=action, actor=actor, at=int(now))
+    if cancel:
+        if not item or not item.get("can_cancel"):
+            raise CancelRefused("cancel_not_allowed")
+        if delivery is not None:
+            problem = delivery.stop_for_cancel(number, actor)
+            if problem:
+                raise CancelRefused(problem)
+        destination = folder / f"{number}.cancel.json"
+    else:
+        offered = item and (item.get("answerable") if action == "answer" else action in item.get("actions", ()))
+        if not offered or item.get("revision") != revision:
+            raise FileExistsError("expired decision")
+        record["revision"] = revision
+        if note is not None:
+            record["note"] = note
+        destination = folder / f"{number}-{revision}.json"
     tmp = folder / (".pending-" + secrets.token_hex(16))
     with tmp.open("xb") as stream:
         try:
@@ -2026,16 +2061,21 @@ def _report(directory, number, full, enabled=False):
                 completed=integer(data.get("completed")), gd2_state=text(data.get("gd2_state"), 20))
     if data["state"] == "gd2-unclear" and data["plan"].get("idle") is True:
         view["idle"] = True
-    if enabled and (_answerable(data) or data["state"] in ("stale", "model-blocked")):
+    folder = directory / "decisions"
+    if data["state"] != "cancelled" and (folder / f"{number}.cancel.json").exists():
+        view["state"] = "cancelling"
+    if enabled and view["state"] not in ("closed", "rejected", "cancelling", "cancelled"):
+        view["can_cancel"] = True
+    if enabled and view["state"] == data["state"] and (_answerable(data) or data["state"] in ("stale", "model-blocked")):
         revision = hashlib.sha256(raw).hexdigest()
-        folder = directory / "decisions"
         try:
             decision = json.loads(_report_file(folder, f"{number}-{revision}.json", 16384))
         except FileNotFoundError:
             if full:
-                view.update(revision=revision, actions=_decision_actions(directory, data))
-                if _answerable(data):
-                    view["answerable"] = True
+                view["revision"] = revision
+            view["actions"] = _decision_actions(directory, data)
+            if _answerable(data):
+                view["answerable"] = True
         else:
             if decision["number"] != number or decision["revision"] != revision:
                 raise ValueError("invalid decision")
@@ -2071,7 +2111,8 @@ def _report(directory, number, full, enabled=False):
                                       path=text(event.get("path"), 250), ms=integer(event.get("ms")),
                                       start=integer(event.get("start")), end=integer(event.get("end"))))
     view.update(_agent_work(directory, number, data))
-    if data["state"] in ("awaiting-approval", "executing", "stale", "execution-failed", "review-ready", "rejected", "gd2-unclear"):
+    if (data["state"] in ("awaiting-approval", "executing", "stale", "execution-failed", "review-ready", "rejected", "gd2-unclear")
+            or data["state"] in ("cancelling", "cancelled") and data.get("plan")):
         plan = data["plan"]
         findings = [dict(path=text(f.get("path"), 250), observation=text(f.get("observation")))
                     for f in plan["findings"][:10] if isinstance(f, dict)]
@@ -2171,7 +2212,7 @@ def _agent_work(directory, number, data):
     return view
 
 
-def _agent_reports(directory, path):
+def _agent_reports(directory, path, *, summary=False):
     match = re.fullmatch(r"/api/agent-reports(?:/([1-9][0-9]{0,9})(/preview\.png|/changes\.patch|/progress|/(?:before|after|live)\.png)?)?", path)
     if not match:
         return None
@@ -2197,7 +2238,7 @@ def _agent_reports(directory, path):
     number = int(match[1])
     if number <= start["floor"]:
         return None
-    item = _report(directory, number, True, enabled)
+    item = _report(directory, number, not summary, enabled)
     if not match[2]:
         return item
     if match[2] == "/progress":
@@ -2388,6 +2429,11 @@ class _Handler(BaseHTTPRequestHandler):
                     fields.update(("selected", "catalog"))
                     if "only" in args:  # the slots a trial is about; checked with the selection
                         fields.add("only")
+                if number is not None and args.get("action") == "cancel":
+                    if "note" in args or "delivery" in args:
+                        raise ValueError()
+                    if "revision" not in args:
+                        fields.remove("revision")
                 # Sent only by a page that told the Owner this approval also covers the pull request and the reply.
                 deliver = number is not None and args.pop("delivery", False)
                 note = args.pop("note", None) if number is not None else None
@@ -2397,10 +2443,10 @@ class _Handler(BaseHTTPRequestHandler):
                 password = args.pop("confirm_password", None)
                 if args.keys() != fields or type(deliver) is not bool or deliver and args["action"] != "approve":
                     raise ValueError()
-                action, revision = args["action"], args["revision"]
-                actions = ("check", "save", "restore") if number is None else ("approve", "reject", "refresh", "answer")
-                if (action not in actions or not isinstance(revision, str)
-                        or not _REPORT_ID.fullmatch(revision)):
+                action, revision = args["action"], args.get("revision")
+                actions = ("check", "save", "restore") if number is None else ("approve", "reject", "refresh", "answer", "cancel")
+                if action not in actions or "revision" in fields and (
+                        not isinstance(revision, str) or not _REPORT_ID.fullmatch(revision)):
                     raise ValueError()
                 correct, retry, problem = self._confirmed(sid, password, number is not None)
                 del password
@@ -2428,7 +2474,10 @@ class _Handler(BaseHTTPRequestHandler):
                     self._json(202 if action == "check" else 200, {"accepted": True})
             else:
                 try:
-                    _save_decision(_REPORTS, number, revision, action, actor, self.server.clock(), note)
+                    _save_decision(_REPORTS, number, revision, action, actor, self.server.clock(), note,
+                                   self.server.delivery)
+                except CancelRefused as error:
+                    self._json(409, {"error": str(error)})
                 except (FileNotFoundError, FileExistsError):
                     self._json(409, {"error": "report_changed"})
                 except (OSError, KeyError, TypeError, ValueError, RecursionError):
@@ -3024,7 +3073,7 @@ class _Handler(BaseHTTPRequestHandler):
                 else:
                     self._respond(200, result, "image/png")
             else:
-                if result.get("actions") or result.get("answerable") or "order" in result:
+                if result.get("actions") or result.get("answerable") or result.get("can_cancel") or "order" in result:
                     context = self.server.sessions.context(self._sid())
                     if context is None:
                         self._json(401, {"error": "unauthorized"})
@@ -3060,6 +3109,10 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/gd2/progress":
             _, items = _gd2_progress_index()
+            if self.path == "/api/gd2/progress?board=1":
+                found, complete = self._sources()
+                self._json(200, dict(_board_progress(found, items), complete=complete))
+                return
             self._json(200, {"items": items[:50], "server_time": self.server.clock()})
             return
         if path.startswith("/api/gd2/progress/"):

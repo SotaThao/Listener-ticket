@@ -1,6 +1,7 @@
-"""Microbig-only review and approved private patches. Never execute repository code or write to GitHub."""
+"""Microbig-only review and private patches. The only GitHub write is an Owner-requested issue closure."""
 import base64
 import hashlib
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
@@ -88,8 +89,16 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 def get(path):
-    req = urllib.request.Request(API + path, headers={'Authorization': 'Bearer ' + token(),
-        'Accept': 'application/vnd.github+json', 'User-Agent': 'microbig-review'}, method='GET')
+    return request(path)
+
+def close_issue(number):
+    return request('/issues/' + str(number), close=True)
+
+def request(path, *, close=False):
+    data = json.dumps(dict(state='closed', state_reason='not_planned')).encode() if close else None
+    req = urllib.request.Request(API + path, data=data, headers={'Authorization': 'Bearer ' + token(),
+        'Accept': 'application/vnd.github+json', 'User-Agent': 'microbig-review',
+        'Content-Type': 'application/json'}, method='PATCH' if close else 'GET')
     op = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect)
     with op.open(req, timeout=12) as stream:
         data = stream.read(4_000_001)
@@ -100,20 +109,21 @@ def identity():
     repo = get('')
     need(repo['id'] == RID and repo['full_name'] == REPO and not repo['archived'])
 
-def check_issue(root, issue):
+def check_issue(root, issue, *, closing=False):
     number, message, kind = root
     labels = {v['name'] for v in issue['labels']}
-    need(kind in TYPES and issue['number'] == number and issue['id'] > 0
+    need(kind in TYPES and type(issue['number']) is int and issue['number'] == number
+         and type(issue['id']) is int and issue['id'] > 0
          and issue['html_url'] == WEB + '/issues/' + str(number)
          and issue['repository_url'] == API and 'pull_request' not in issue
          and issue['user']['id'] == ACTOR)
     if issue['state'] == 'closed':
         return 'closed'
-    if 'needs-human' in labels:
+    if 'needs-human' in labels and not closing:
         return 'needs-human'
     body = issue.get('body') or ''
     need(issue['state'] == 'open' and {'source:telegram', kind} <= labels
-         and body.splitlines()[:1] == [f'<!-- tg:{GROUP}:{message} -->'])
+         and type(body) is str and body.splitlines()[:1] == [f'<!-- tg:{GROUP}:{message} -->'])
     return 'open'
 
 def atomic(path, data):
@@ -215,28 +225,66 @@ def ticket_digest(issue):
     return hashlib.sha256(content).hexdigest()
 
 
-def decision_for(dest, number):
-    # Hash the same bytes served to the Owner, including the PNG digest and source commit.
-    revision = hashlib.sha256(dest.read_bytes()).hexdigest()
+def read_decision(number, name):
     folder = STATE / 'decisions'
-    path = folder / f'{number}-{revision}.json'
+    path = folder / name
     if not path.exists():
         return None
     import stat
     need(not folder.is_symlink() and not path.is_symlink())
     meta = path.stat()
-    need(stat.S_ISREG(meta.st_mode) and meta.st_size <= 16384)
+    need(stat.S_ISREG(meta.st_mode) and meta.st_nlink == 1 and meta.st_size <= 16384)
     if os.name == 'posix':
         need(meta.st_uid == os.getuid() and not meta.st_mode & 0o077)
     decision = load(path)
+    need(type(decision['number']) is int and decision['number'] == number
+         and re.fullmatch(r'admin-ui\.[a-f0-9]{12}', decision['actor'])
+         and type(decision['at']) is int and decision['at'] > 0)
+    return decision
+
+
+def decision_for(dest, number):
+    # Hash the same bytes served to the Owner, including the PNG digest and source commit.
+    revision = hashlib.sha256(dest.read_bytes()).hexdigest()
+    decision = read_decision(number, f'{number}-{revision}.json')
+    if decision is None:
+        return None
     note = decision.pop('note', None)
     need((note is not None) == (decision.get('action') == 'answer') and (note is None or type(note) is str and note.strip()))
     need(set(decision) == {'number','revision','action','actor','at'}
-         and decision['revision'] == revision and decision['number'] == number
-         and decision['action'] in ('approve','reject','refresh','answer')
-         and re.fullmatch(r'admin-ui\.[a-f0-9]{12}', decision['actor'])
-         and type(decision['at']) is int and decision['at'] > 0)
+         and decision['revision'] == revision and decision['action'] in ('approve','reject','refresh','answer'))
     return decision if note is None else dict(decision, note=note)
+
+
+def cancelling(number):
+    return (STATE / 'decisions' / f'{number}.cancel.json').exists()
+
+
+def cancel_ticket(root, doc, dest):
+    number = root[0]
+    decision = read_decision(number, f'{number}.cancel.json')
+    need(decision is not None and set(decision) == {'number','action','actor','at'} and decision['action'] == 'cancel')
+    if doc['state'] != 'cancelling':
+        doc.update(state='cancelling', cancel=decision)
+        save(dest, doc)
+    # GĐ2 watches the immutable decision directly. Also stop every old or current GĐ3 job.
+    for path in (STATE / 'jobs').glob(f'{number}-*.json'):
+        if re.fullmatch(r'\d+-(fix|repair|live)-[0-9a-f]{16}', path.stem) and not path.with_suffix('.result').exists():
+            path.with_suffix('.cancel').touch()
+    identity()
+    issue = get('/issues/' + str(number))
+    status = check_issue(root, issue, closing=True)
+    need(issue['id'] == doc.get('issue_id', issue['id']))
+    if status != 'closed':
+        if 'issue_id' not in doc:
+            # Before GĐ2's first result there is no issue id yet. Bind retries before the PATCH.
+            doc['issue_id'] = issue['id']
+            save(dest, doc)
+        result = close_issue(number)
+        need(check_issue(root, result) == 'closed' and result['id'] == issue['id'])
+    doc.update(state='cancelled', issue_id=issue['id'], ended=int(time.time()))
+    save(dest, doc)
+    return 'cancelled'
 
 
 def answers(number):
@@ -487,9 +535,12 @@ def job_file(key, suffix):
 
 def start_job(kind, number, record, path, **fields):
     """Name the job in `record` first: a crash in between is then a failed job, never a second one."""
+    need(not number or not cancelling(number))
     key = f'{number}-{kind}-{secrets.token_hex(8)}'
     record.update(job=key, authority=authority(number))
     save(path, record)
+    if number and cancelling(number):
+        return
     save(job_file(key, '.json'), dict(schema=1, id=key, number=number, kind=kind, at=int(time.time()), **fields))
 
 
@@ -589,6 +640,8 @@ def end_fix(root, floor, doc, dest):
             steps=[said(v, 400) for v in words['steps'][:12]],
             images={k: v for k, v in result['images'].items() if k in ('before.png', 'after.png') and type(v) is str},
             checks=[dict(name=said(c['name'], 40), ok=c['ok'] is True, seconds=int(c['seconds'])) for c in result['checks'][:8]])
+        if cancelling(root[0]):
+            return None
         atomic(STATE / f'issue-{root[0]}.patch', patch)
         doc.update(state='review-ready', patch_sha=hashlib.sha256(patch).hexdigest(), changed=changed,
                    execution_verified=True)
@@ -734,6 +787,8 @@ def end_repair(root, floor, doc, request, answer, out):
             digest = hashlib.sha256(patch).hexdigest()
             need(digest != request['patch_sha'])
             verify_ticket(root, floor, doc)
+            if cancelling(number):
+                return None
             atomic(STATE / f'fix-{number}-{digest}.patch', patch)
             answer.update(state='done', patch_sha=digest, changed=changed)
     except Exception as exc:
@@ -744,6 +799,10 @@ def end_repair(root, floor, doc, request, answer, out):
 
 
 def handle_decision(root, floor, doc, dest):
+    if doc['state'] == 'cancelled':
+        return None
+    if doc['state'] == 'cancelling' or cancelling(root[0]):
+        return cancel_ticket(root, doc, dest)
     if doc['state'] == 'executing' and 'job' in doc:
         return end_fix(root, floor, doc, dest)
     if doc['state'] == 'executing':
@@ -762,6 +821,8 @@ def handle_decision(root, floor, doc, dest):
                         seen=int(time.time()), attempts=0))
         return 'new'
     decision = decision_for(dest, root[0])
+    if cancelling(root[0]):
+        return cancel_ticket(root, doc, dest)
     if not decision:
         return None
     action = decision['action']
@@ -792,15 +853,21 @@ def tick():
     need((marker['repo'], marker['generation'], marker['group']) == (RID, GEN, GROUP))
     floor = marker['floor']
     need(type(floor) is int and floor >= 33 and (STATE / 'jobs').is_dir())
-    for root in candidates(floor):
+    # A failing close must neither lose its place nor starve another ticket.
+    closed = False
+    for root in sorted(candidates(floor), key=lambda row: not cancelling(row[0])):
         try:
             result = process(root, floor)
-        except (OSError, ValueError, KeyError, TypeError, RecursionError) as exc:
+        except (OSError, HTTPException, ValueError, KeyError, TypeError, RecursionError) as exc:
             # A damaged receipt must not stall unrelated Microbig tickets.
             print('issue', root[0], 'invalid', type(exc).__name__)
             continue
-        if result:
+        if result == 'cancelled':
+            closed = True
+        elif result:
             return result
+    if closed:
+        return 'cancelled'
     # Never run a probe ahead of an actionable ticket or an Owner decision.
     try:
         # The Agent loops use another CLI than the App Server, so they have to try the model themselves.
@@ -820,13 +887,12 @@ def process(root, floor):
                                                seen=int(time.time()))
     need(doc['number'] == n and doc['message'] == message)
     result = handle_decision(root, floor, doc, dest)
-    if result:
-        print('issue', n, result)
-        return result
     # The last three are left by the earlier version, which made its own analysis.
-    if doc['state'] not in ('new','waiting-gd2','retry','running','waiting-model'):
-        return None
-    result = propose(root, doc, dest)
+    if not result and doc['state'] in ('new','waiting-gd2','retry','running','waiting-model') and not cancelling(n):
+        result = propose(root, doc, dest)
+    # A decision can arrive while we read GitHub or check a result.
+    if doc['state'] != 'cancelled' and cancelling(n):
+        result = cancel_ticket(root, doc, dest)
     if result:
         print('issue', n, result)
     return result

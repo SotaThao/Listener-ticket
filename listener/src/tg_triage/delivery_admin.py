@@ -96,7 +96,7 @@ class DeliveryAdmin:
 
     # --- commands ----------------------------------------------------------------
 
-    def _check(self, action, number, revision, payload):
+    def _check(self, action, number, revision, payload, for_cancel):
         """Refuse what the current view cannot support. The worker checks again."""
         view = self.overview()
         overview = view["overview"]
@@ -107,7 +107,8 @@ class DeliveryAdmin:
         if view["stale"]:
             raise Rejected(409, "stale")
         policy = overview["policy"]
-        if action not in _ALWAYS:
+        stop = for_cancel and action == "stop_ticket"
+        if action not in _ALWAYS and not stop:
             if not policy["enabled"]:
                 raise Rejected(409, "disabled")
             if policy["stopped"]:
@@ -135,7 +136,7 @@ class DeliveryAdmin:
         if action in ("merge", "approve_head"):
             for item in payload["tickets"]:
                 other = self._view_of(item["number"], overview)
-                if other is None or other["revision"] != item["revision"]:
+                if other is None or other["revision"] != item["revision"] or gate.cancelled(self.paths, item["number"]):
                     raise Rejected(409, "revision_changed")
 
     def _publish(self, command, ledger):
@@ -166,10 +167,10 @@ class DeliveryAdmin:
         except FileExistsError:
             pass
 
-    def command(self, body, actor):
+    def command(self, body, actor, *, for_cancel=False):
         """(status, response) for one authenticated command."""
         try:
-            return 202, self._command(body, actor)
+            return 202, self._command(body, actor, for_cancel)
         except Rejected as error:
             return error.status, dict(error=error.code)
         except gate.RevokeFailed:
@@ -177,13 +178,17 @@ class DeliveryAdmin:
         except (gate.LockBusy, OSError, KeyError, TypeError, AttributeError):
             return 503, dict(error="unavailable")
 
-    def _command(self, body, actor):
+    def _command(self, body, actor, for_cancel):
         action, number, revision, payload = (body.get(name) for name in FIELDS)
         if (set(body) != set(FIELDS) or not isinstance(action, str) or not valid_payload(action, payload)
                 or type(revision) is not int or revision < 0
                 or (action in POLICY_ACTIONS) != (number is None)
                 or (number is not None and (type(number) is not int or number <= 0))):
             raise Rejected(400, "bad_request")
+        # A replay of an earlier grant must not look successful after cancellation.
+        if number is not None and not (for_cancel and action == "stop_ticket") and (
+                gate.cancelled(self.paths, number) or (self.decisions / f"{number}.cancel.json").exists()):
+            raise Rejected(409, "cancel_not_allowed")
         counter = restriction(action, payload)
         # The command answers for the worker database whose view the Owner was looking at. A rebuilt
         # database restarts its revisions, so the same click must also get a new identity there.
@@ -195,7 +200,7 @@ class DeliveryAdmin:
         if action != "emergency_stop" and (self.paths.commands / f"{command_id}.json").exists():
             return dict(accepted=True, command_id=command_id, revocation="confirmed" if counter else None,
                         inflight=inflight() if counter else [])
-        self._check(action, number, revision, payload)
+        self._check(action, number, revision, payload, for_cancel)
         command = dict(command_id=command_id, action=action, ticket=number, revision=revision,
                        payload=payload, actor=actor, at=int(self.clock()), store=store)
         if counter:
@@ -206,6 +211,43 @@ class DeliveryAdmin:
                                          now=self.clock())
         self._publish(command, ledger)
         return dict(accepted=True, command_id=command_id, revocation=None, inflight=[])
+
+    def _cancel_target(self, number):
+        view = self.overview()
+        if view["stale"]:
+            raise Rejected(409, "cancel_unconfirmed")
+        overview = view["overview"]
+        ticket = self._view_of(number, overview)
+        if ticket is None:
+            if (self.paths.tickets / f"{number}.json").exists() or any(t["number"] == number for t in overview["tickets"]):
+                raise Rejected(409, "cancel_unconfirmed")
+        elif ticket["number"] != number:
+            raise Rejected(409, "cancel_unconfirmed")
+        elif ticket.get("cancel_reason") or flow.cancel_reason(ticket):
+            raise Rejected(409, "cancel_not_allowed")
+        return ticket
+
+    def stop_for_cancel(self, number, actor):
+        """Do not acknowledge a cancel on a pending revocation or an outward call in flight."""
+        try:
+            ticket = self._cancel_target(number)
+            if ticket is not None:
+                status, result = self.command(dict(action="stop_ticket", ticket=number, revision=ticket["revision"],
+                                                   payload={}), actor, for_cancel=True)
+                if status != 202 or result.get("revocation") != "confirmed" or result["inflight"]:
+                    return "cancel_unconfirmed"
+            # A claim could have won the lock since the first read. Block future grants too,
+            # even if intake has yet to discover the ticket or the worker database is rebuilt.
+            with gate.lock(self.paths, self.lock_timeout):
+                current = self._cancel_target(number)
+                if ((current is not None and ticket is None) or gate.unfinished_claims(self.paths, ticket=number)):
+                    return "cancel_unconfirmed"
+                self._exclusive(self.paths.revoke / f"{number}.cancel", dict(schema=1, ticket=number))
+        except Rejected as error:
+            return error.code
+        except (gate.LockBusy, OSError, KeyError, TypeError, ValueError, AttributeError):
+            return "cancel_unconfirmed"
+        return None
 
     def permit(self, number, report_revision, actor):
         """Record that approving this proposal also lets GĐ3 carry it to a pull request and a reply.

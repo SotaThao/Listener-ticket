@@ -1,5 +1,6 @@
 """Offline-only trigger and Admin tests. No network access outside the test HTTP server."""
 import importlib.util
+import io
 import json
 import sqlite3
 import tempfile
@@ -84,6 +85,80 @@ class ReaderTests(unittest.TestCase):
         self.assertFalse(self.dest.exists())
         worker.identity.side_effect = None
         self.assertEqual(worker.tick(), "awaiting-approval")
+
+    def cancel(self):
+        (self.path / "decisions").mkdir(mode=0o700)
+        worker.save(self.path / "decisions" / "34.cancel.json",
+                    dict(number=34, action="cancel", actor="admin-ui.0123456789ab", at=123))
+
+    def test_cancel_before_gd2_closes_only_the_bound_issue_once(self):
+        self.gd2(status="running")
+        self.assertEqual(worker.tick(), "idle")
+        self.cancel()
+        with patch.object(worker.urllib.request, "build_opener") as opener:
+            def close(request, **kwargs):
+                self.assertEqual(worker.load(self.dest)["state"], "cancelling")
+                self.assertEqual((request.method, request.full_url), ("PATCH", worker.API + "/issues/34"))
+                self.assertEqual(json.loads(request.data), dict(state="closed", state_reason="not_planned"))
+                return io.BytesIO(json.dumps(dict(ISSUE, state="closed")).encode())
+            opener.return_value.open.side_effect = close
+            self.assertEqual(worker.tick(), "cancelled")
+            self.gd2(version=2)
+            self.assertEqual(worker.tick(), "idle")
+            self.assertEqual(opener.return_value.open.call_count, 1)
+        self.assertEqual((worker.load(self.dest)["state"], self.jobs()), ("cancelled", []))
+
+    def test_retry_after_a_lost_patch_response_keeps_the_first_issue_identity(self):
+        self.gd2(status="running")
+        self.assertEqual(worker.tick(), "idle")
+        self.cancel()
+        with patch.object(worker, "close_issue", side_effect=TimeoutError()) as close:
+            self.assertEqual(worker.tick(), "idle")
+            self.assertEqual(worker.load(self.dest)["issue_id"], ISSUE["id"])
+            worker.get.return_value = dict(ISSUE, id=12346)
+            self.assertEqual(worker.tick(), "idle")
+            worker.get.return_value = dict(ISSUE, state="closed")
+            self.assertEqual(worker.tick(), "cancelled")
+            close.assert_called_once_with(34)
+
+    def test_failed_or_unconfirmed_close_retries_without_blocking_the_next_issue(self):
+        self.assertEqual(worker.tick(), "awaiting-approval")
+        self.cancel()
+        worker.candidates.return_value = [ROOT, (35, 78, "bug")]
+        gd2_folder(worker.FOLDERS, 35, GD2)
+        other = dict(ISSUE, number=35, id=12346, html_url=worker.WEB + "/issues/35", state="closed")
+        worker.get.side_effect = lambda path: ISSUE if path.endswith("/34") else other
+        with patch.object(worker, "close_issue", side_effect=[TimeoutError(), ISSUE, dict(ISSUE, state="closed")]) as close:
+            self.assertEqual(worker.tick(), "closed")
+            self.assertEqual(worker.load(self.path / "issue-35.json")["state"], "closed")
+            self.assertEqual(worker.load(self.dest)["state"], "cancelling")
+            self.assertEqual(worker.tick(), "idle")
+            self.assertEqual(worker.load(self.dest)["state"], "cancelling")
+            self.assertEqual(worker.tick(), "cancelled")
+            self.assertEqual(close.call_count, 3)
+
+    def test_cancel_never_writes_a_different_issue_and_treats_closed_as_success(self):
+        self.assertEqual(worker.tick(), "awaiting-approval")
+        self.cancel()
+        with patch.object(worker, "close_issue") as close:
+            for wrong in (dict(id=12346), dict(user={"id": 7}), dict(pull_request={}), dict(number=47),
+                          dict(repository_url="other"), dict(body="wrong"), dict(body=["wrong"]), dict(id=12345.0),
+                          dict(labels=[dict(name="needs-human")])):
+                worker.get.return_value = dict(ISSUE, **wrong)
+                self.assertEqual(worker.tick(), "idle")
+                self.assertEqual(worker.load(self.dest)["state"], "cancelling")
+            worker.get.return_value = dict(ISSUE, state="closed")
+            self.assertEqual(worker.tick(), "cancelled")
+            close.assert_not_called()
+
+    def test_a_malformed_cancel_never_authorises_a_write(self):
+        self.cancel()
+        worker.save(self.path / "decisions" / "34.cancel.json",
+                    dict(number=34, action="cancel", actor="bad", at=123))
+        with patch.object(worker, "close_issue") as close:
+            self.assertEqual(worker.tick(), "idle")
+            close.assert_not_called()
+            self.assertFalse(self.dest.exists())
 
     def test_reports_left_by_the_earlier_version(self):
         for state, expected in (("retry", "awaiting-approval"), ("running", "awaiting-approval"),

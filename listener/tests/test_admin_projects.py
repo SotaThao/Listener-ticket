@@ -118,6 +118,20 @@ class AdminProjectTests(service.AdminServiceTests):
         self.assertEqual(self.read(f"/api/gd2/progress/12?project={PROJECT}")["progress"]["issue_number"], 12)
         self.assertIsNone(self.read("/api/gd2/progress/12")["progress"])
 
+    def test_board_lists_each_project_and_only_a_short_summary_of_each_main_ticket(self):
+        item = dict(issue_number=12, status="running", last_detail="x" * 300, updated_at=100, trace_steps=["private"])
+        items = [item, item, dict(item, issue_number=True)] + [dict(item, issue_number=n) for n in range(13, 80)]
+        with patch.object(admin, "_gd2_progress_index", return_value=({12: item}, items)):
+            board = self.read("/api/gd2/progress?board=1")
+            self.assertEqual(board["report_project"], PROJECT)
+            self.assertTrue(board["complete"])
+            self.assertEqual(board["projects"], [dict(project=PROJECT, project_name="Shop"), dict(project=2, project_name="Idle")])
+            self.assertEqual([row["number"] for row in board["items"]], list(range(12, 62)))
+            self.assertEqual(board["items"][0], dict(number=12, status="running", title="x" * 180, updated_at=100))
+            self.assertNotIn("t" * 20, json.dumps(board))
+            self.assertEqual(self.read("/api/gd2/progress/12?project=legacy")["progress"], item)
+            self.assertEqual(self.read("/api/gd2/progress")["items"], items[:50])
+
     def test_batches_of_a_project_with_what_its_agents_cost(self):
         for db, name, started, chat in ((self.db, "main", 10, service.CHAT), (self.other, "shop", 20, GROUP)):
             init_store(db, recover_pending=False)

@@ -34,7 +34,14 @@ export function projectToken(file) {
   return item.token
 }
 
-async function git(args, { token, env = {}, cwd } = {}) {
+/** A ticket-wide stop survives new messages, new plans and a new job id. */
+export function ticketCancelled(state, number) {
+  try {
+    return Boolean(lstatSync(join(state, 'decisions', number + '.cancel.json'), { throwIfNoEntry: false }))
+  } catch { return true } // never work when the stop cannot be checked
+}
+
+async function git(args, { token, env = {}, cwd, signal } = {}) {
   const auth = token ? {
     GIT_CONFIG_COUNT: '1',
     GIT_CONFIG_KEY_0: 'http.https://github.com/.extraheader',
@@ -44,7 +51,7 @@ async function git(args, { token, env = {}, cwd } = {}) {
   if (process.platform === 'win32') base.SystemRoot = process.env.SystemRoot
   try {
     const { stdout } = await run(GIT, ['-c', 'core.autocrlf=false', '-c', 'core.hooksPath=' + devNull, ...args],
-      { cwd, env: { ...base, ...auth, ...env }, maxBuffer: 32 << 20, timeout: 300000 })
+      { cwd, env: { ...base, ...auth, ...env }, maxBuffer: 32 << 20, timeout: 300000, signal })
     return stdout
   } catch (error) {
     // The command line and its environment stay out of logs and reports.
@@ -53,9 +60,9 @@ async function git(args, { token, env = {}, cwd } = {}) {
 }
 
 /** Bring the mirror to the newest main and return its commit. */
-export async function syncMirror({ mirror, token, remote = REMOTE }) {
+export async function syncMirror({ mirror, token, remote = REMOTE, signal }) {
   if (!existsSync(join(mirror, 'HEAD'))) await git(['init', '--quiet', '--bare', mirror])
-  await git(['--git-dir', mirror, 'fetch', '--quiet', '--no-tags', '--prune', remote, '+refs/heads/main:refs/heads/main'], { token })
+  await git(['--git-dir', mirror, 'fetch', '--quiet', '--no-tags', '--prune', remote, '+refs/heads/main:refs/heads/main'], { token, signal })
   return (await git(['--git-dir', mirror, 'rev-parse', 'refs/heads/main'])).trim()
 }
 
