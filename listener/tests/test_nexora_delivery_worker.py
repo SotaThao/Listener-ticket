@@ -278,6 +278,37 @@ class Worker(Scenario):
         self.assertEqual(len(self.fe.writes('/git/refs')), 1)
         self.assertFalse(self.fe.pulls)
 
+    def test_closing_write_gate_with_one_draft_revokes_unfinished_creation(self):
+        self.propose()
+        original = worker.Store.link
+        def interrupt(store, *args):
+            original(store, *args)
+            raise KeyboardInterrupt
+        with patch.object(worker.Store, 'link', interrupt), self.assertRaises(KeyboardInterrupt):
+            self.tick()
+        self.gates['github_write'] = False
+        self.tick()
+        self.assertFalse(self.view['permitted'])
+        self.assertEqual(len(self.view['prs']), 1)
+        self.gates['github_write'] = True
+        self.tick()
+        self.assertEqual(len(self.fe.pulls), 1)
+        self.assertIn('execute', self.view['actions'])
+        self.command('execute', report_revision=self.rev)
+        self.tick()
+        self.assertEqual(len(self.fe.pulls), 2)
+
+    def test_restart_repairs_missing_claim_result_without_repeating_the_write(self):
+        self.drafts()
+        path = next(p for p in self.paths.claims.glob('*.json') if files.read_json(p).get('kind') == 'create_ref')
+        result = path.with_suffix('.result.json')
+        result.unlink()  # Worker exited after committing done but before publishing the result.
+        self.assertTrue(gate.unfinished_claims(self.paths, ticket=N))
+        self.tick()
+        self.assertFalse(gate.unfinished_claims(self.paths, ticket=N))
+        self.assertEqual(files.read_json(result)['status'], 'done')
+        self.assertEqual(len(self.fe.writes('^/git/refs$')), 1)
+
     def test_revoke_after_reservation(self):
         self.propose()
         original = worker.Worker.reserve

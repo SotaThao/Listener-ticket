@@ -159,7 +159,8 @@ class Worker:
                         if row["state"] == "merging" and not (cfg["github_write"] and cfg["merge_" + row["target"]]):
                             self.s.void_approvals(n, "merge", row["number"])
                             self.s.cell(row, state="approval_void")
-                    if before["github_write"] and not cfg["github_write"] and grant and not self.s.links(n):
+                    if (before["github_write"] and not cfg["github_write"] and grant
+                            and len(self.s.links(n)) < len(TARGETS) * len(json.loads(ticket["report"])["scope"])):
                         self.void(n)
             self.s.run("UPDATE policy SET gates=?", json.dumps(cfg))
             self.s.run("DELETE FROM deploy_slot WHERE pr NOT IN (SELECT number FROM prs WHERE state IN "
@@ -167,6 +168,11 @@ class Worker:
 
     def tick(self):
         self.s.run("UPDATE operations SET status='unknown' WHERE status='reserved'")
+        # A crash can separate the committed result from its receipt for Admin.
+        for op in self.s.all("SELECT claim,status,finished_at FROM operations WHERE finished_at IS NOT NULL"):
+            path = self.paths.claims / f"{op['claim']}.result.json"
+            if not path.exists():
+                files.write_json(path, dict(schema=1, status=op["status"], at=int(_timestamp(op["finished_at"]))))
         self.sync()
         self.commands()
         self.sync()
