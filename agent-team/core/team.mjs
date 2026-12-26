@@ -300,6 +300,15 @@ export function openTeam(path, { readOnly = false } = {}) {
       })
     },
 
+    /** A summary for the Owner that belongs to no ticket. `title` is its first line and names the period: each is said once. */
+    summary: (loai, title, text) => together(() => {
+      if (one("SELECT 1 FROM tin WHERE ticket IS NULL AND loai = ? AND substr(noi_dung, 1, ?) = ?", loai, title.length + 1, title + '\n')) return false
+      tell(null, 'owner', loai, title + '\n' + text)
+      return true
+    }),
+    startedBefore: ms => Boolean(one('SELECT 1 FROM su_kien WHERE luc < ? LIMIT 1', new Date(ms).toISOString())),
+    lastSummary: loai => one('SELECT noi_dung FROM tin WHERE ticket IS NULL AND loai = ? ORDER BY id DESC LIMIT 1', loai)?.noi_dung.split('\n', 1)[0] ?? null,
+
     /** Back into the queue, as it was: this one cannot go on now, and others can. */
     release(claim) {
       together(() => set(holding(claim).id, { nguoi_giu: null, khoa: null }))
@@ -562,6 +571,9 @@ export function openTeam(path, { readOnly = false } = {}) {
     }, 'BEGIN'),
     get: id => shown(row(id)),
     history: id => all('SELECT * FROM su_kien WHERE ticket = ? ORDER BY id', id).map(({ du_lieu, ...event }) => ({ ...event, du_lieu: JSON.parse(du_lieu) })),
+    /** The whole history of every ticket something happened to since then (ms). */
+    since: from => all('SELECT * FROM su_kien WHERE ticket IN (SELECT ticket FROM su_kien WHERE luc >= ?) ORDER BY ticket, id', new Date(from).toISOString())
+      .map(({ du_lieu, ...event }) => ({ ...event, du_lieu: JSON.parse(du_lieu) })),
     list: state => all('SELECT id FROM ticket' + (state ? ' WHERE trang_thai = ?' : '') + ' ORDER BY uu_tien, vao', ...(state ? [state] : [])).map(({ id }) => shown(row(id))),
     /** How many wait and how many are being worked on, for each bot. */
     queues: () => Object.fromEntries(Object.keys(ROLES).filter(bot => bot !== 'owner').map(bot => {

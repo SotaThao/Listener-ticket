@@ -18,7 +18,7 @@ window.agentTeam = parts => {
     "tra-ban-sua": "Đã có bản sửa", "mat-may": "Mất kết nối máy", "nghiem-thu-dat": "Nghiệm thu đạt", "khong-dat": "Không đạt, sửa lại", "da-tao-pr": "Đã có PR", "ci-loi": "CI không đạt", "bat-dau-merge": "Bắt đầu merge",
     "da-merge": "Đã merge và triển khai", "merge-loi": "Merge có vấn đề", "kiem-dat": "Trang thật đã đúng", "kiem-khong-dat": "Trang thật chưa đúng", "hoi-owner": "Hỏi Owner", "tra-loi": "Owner trả lời",
     "uu-tien": "Đổi ưu tiên", "uy-quyen": "Ủy quyền merge", "thu-hoi": "Thu hồi ủy quyền", dung: "Dừng ticket" };
-  let data = null, ticket = null, listKey = "", bodyKey = "", drawn = null, timer = 0, asked = 0, shown = false;
+  let data = null, ticket = null, numbers = null, listKey = "", bodyKey = "", drawn = null, timer = 0, asked = 0, shown = false;
 
   const chosen = () => Number(/^#agent-team\/([1-9]\d{0,9})$/.exec(location.hash)?.[1]) || null;
   const when = iso => new Date(iso).toLocaleString("vi-VN", { hour: "2-digit", minute: "2-digit", day: "2-digit", month: "2-digit" });
@@ -182,7 +182,54 @@ window.agentTeam = parts => {
       deliveryTag(channel.loi ? "Lỗi kết nối" : channel.bat ? "Đang bật" : "Đã tắt", channel.loi ? "danger" : channel.bat ? "ok" : "hold"), deliveryButton("Sửa", "", () => decide({ id: null, ...channelSpec(channel) }), "team-kenh-" + channel.ma)]) : line("Chưa gán kênh nào."),
     deliveryButton("Gán kênh", "", () => decide({ id: null, ...channelSpec(null) }), "team-kenh")));
     nodes.push(deliveryCardBlock("Dự án", rows(data.du_an, project => [nameOf(project.ten, project.loi || project.repo), project.loi && deliveryTag("Hồ sơ lỗi", "danger")])));
+    nodes.push(numbersNode());
     return nodes;
+  }
+
+  // --- numbers ------------------------------------------------------------------
+  // Only on request: they are counted from the whole history of every ticket of the period.
+  const span = ({ n, phut }) => n ? (phut < 90 ? phut + " phút" : Math.round(phut / 6) / 10 + " giờ") + " · " + n + " lần" : "Chưa có";
+  const share = ({ dat, tong, ty_le }) => tong ? dat + "/" + tong + " (" + ty_le + "%)" : "Chưa có";
+  const levels = { de: "dễ", vua: "vừa", kho: "khó", "chua-ro": "chưa rõ độ khó" };
+  const few = item => item.du ? null : deliveryTag("Chưa đủ 10 để so sánh", "idle");
+  const part = (title, ...nodes) => { const node = element("section"); node.append(element("p", "agent-note", title), ...nodes); return node; };
+
+  async function count(days) {
+    numbers = { days };
+    draw();
+    let next;
+    try {
+      const response = await request("/api/agent-team/kpi/" + days);
+      if (!response) return;
+      if (!response.ok) throw new Error();
+      next = { days, found: (await response.json()).so_lieu };
+    } catch { next = { days, failed: true }; }
+    if (numbers?.days !== days || !data) return; // another period was chosen, or the page was closed
+    numbers = next;
+    draw();
+  }
+
+  function numbersNode() {
+    const choices = element("div", "delivery-actions"), k = numbers?.found, nodes = [];
+    choices.append(...[7, 30, 90].map(days => { const button = deliveryButton(days + " ngày", "", () => { void count(days); }, "team-kpi-" + days); button.setAttribute("aria-pressed", String(numbers?.days === days)); return button; }));
+    if (!numbers) nodes.push(line("Chọn khoảng thời gian để đếm từ lịch sử ticket."));
+    else if (numbers.failed) nodes.push(line("Chưa đếm được số liệu. Các phần khác vẫn chạy bình thường."));
+    else if (!k) nodes.push(line("Đang đếm…"));
+    else {
+      const [listener, ba, dev, qa] = k.bot;
+      nodes.push(part("Ticket và tốc độ, giá trị giữa", pairs([["Ticket", k.ticket.moi + " mới · " + k.ticket.xong + " xong · " + k.ticket.dung + " dừng · " + k.ticket.dang_mo + " đang mở"],
+        ["Duyệt đến bắt đầu", span(k.toc_do.xep_hang)], ["Bắt đầu đến bản sửa", span(k.toc_do.sua)], ["Bản sửa đến PR", span(k.toc_do.giao)],
+        ["Token mỗi ticket xong", k.token_moi_ticket === null ? "Chưa có" : k.token_moi_ticket.toLocaleString("vi-VN")]])),
+      part("Thời gian chờ bạn, không tính cho máy hay model", pairs([["Duyệt", span(k.owner.duyet)], ["Quyết định", span(k.owner.quyet)], ["Merge", span(k.owner.merge)]])),
+      part("Từng model", k.model.length ? rows(k.model, item => [nameOf(item.model, ["đạt ngay lần đầu " + share(item.dat_lan_dau).toLowerCase(), ...item.theo_do_kho.map(one => levels[one.do_kho] + " " + share(one)), "sửa " + span(item.sua).toLowerCase(), item.token.toLocaleString("vi-VN") + " token"].join(" · ")), few(item)]) : line("Chưa có.")),
+      part("Từng máy", k.may.length ? rows(k.may, item => [nameOf(item.may, "được giao " + item.giao + " · có bản sửa " + item.ban_sua + " · mất kết nối khi đang làm " + item.mat + " · chuyển sang máy khác " + item.chuyen_di), few(item)]) : line("Chưa có.")),
+      part("Từng bot", pairs([["Listener", listener.theo_kenh.map(item => (item.kenh === "owner" ? "bạn giao" : item.kenh) + ": " + item.ticket + " ticket").join(" · ") || "Chưa có"],
+        ["BA", ba.lam_ro + " lần làm rõ · " + ba.bi_tra + " lần bị hỏi lại · " + ba.hoi_khach + " lần hỏi khách"], ["DEV", dev.de_xuat + " đề xuất · " + dev.bi_tra + " bị bạn trả lại"],
+        ["QA & Release", qa.nghiem_thu + " lần nghiệm thu đạt · " + qa.ci_loi + " lần CI không đạt sau đó · trang thật đúng " + share(qa.kiem_trang).toLowerCase()]])),
+      ...(k.lap_lai.length ? [part("Lặp lại ở nhiều ticket. Bạn quyết định có tạo ticket cải tiến không", rows(k.lap_lai, item => [nameOf(item.ten + ": " + item.ticket.length + " ticket", item.ticket.slice(0, 12).map(one => projectName(one.du_an) + " #" + one.so).join(", "))]))] : []),
+      element("p", "agent-note", "Chưa đo được: " + k.chua_do.join(", ").toLowerCase() + "."));
+    }
+    return deliveryCardBlock("Số liệu", choices, ...nodes);
   }
 
   // --- drawing ------------------------------------------------------------------
@@ -209,7 +256,7 @@ window.agentTeam = parts => {
         if (focused) button.focus({ preventScroll: true });
       });
     }
-    const view = JSON.stringify(id === null ? { ...data, csrf_token: "", confirm_seconds: 0, may: data.may.map(machine => ({ ...machine, luc: 0 })) } : ticket && [ticket.ticket, ticket.da_xem, ticket.tien_do]);
+    const view = JSON.stringify(id === null ? { ...data, csrf_token: "", confirm_seconds: 0, numbers, may: data.may.map(machine => ({ ...machine, luc: 0 })) } : ticket && [ticket.ticket, ticket.da_xem, ticket.tien_do]);
     if (view === bodyKey) return;
     bodyKey = view;
     const open = new Set([...body.querySelectorAll("details[open][data-key]")].map(node => node.dataset.key)), focus = body.contains(document.activeElement) ? document.activeElement.dataset.key : "";
@@ -255,6 +302,6 @@ window.agentTeam = parts => {
     look: load,
     show() { main.hidden = false; shown = true; void load(); },
     hide() { main.hidden = true; shown = false; },
-    close() { asked++; clearTimeout(timer); main.hidden = true; shown = false; data = ticket = null; listKey = bodyKey = ""; $("team-list").replaceChildren(); body.replaceChildren(); $("team-view-link").hidden = $("nav-team-count").hidden = true; },
+    close() { asked++; clearTimeout(timer); main.hidden = true; shown = false; data = ticket = numbers = null; listKey = bodyKey = ""; $("team-list").replaceChildren(); body.replaceChildren(); $("team-view-link").hidden = $("nav-team-count").hidden = true; },
   };
 };

@@ -2662,9 +2662,9 @@ class _Handler(BaseHTTPRequestHandler):
         elif team is None:
             self._json(200, {"configured": False})
         else:
-            match = re.fullmatch(r"/api/agent-team(?:/tickets/([1-9][0-9]{0,9}))?", path)
+            match = re.fullmatch(r"/api/agent-team(?:/tickets/([1-9][0-9]{0,9})|/kpi/(7|30|90))?", path)
             try:
-                answer = match and team.ask(**(dict(op="ticket", id=int(match[1])) if match[1] else dict(op="view")))
+                answer = match and team.ask(**(dict(op="ticket", id=int(match[1])) if match[1] else dict(op="kpi", ngay=int(match[2])) if match[2] else dict(op="view")))
             except agent_team_admin.Unavailable:
                 self._unavailable()
                 return

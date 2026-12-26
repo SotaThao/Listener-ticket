@@ -120,7 +120,7 @@ class AgentTeamAdminTests(unittest.TestCase):
         team.answer = {"ok": False, "code": "behind", "message": "Ticket vừa thay đổi."}
         self.assertEqual(self.command(headers, password=PASSWORD), (409, {"error": "refused", "message": "Ticket vừa thay đổi."}))
         self.assertEqual(self.request("/api/agent-team/tickets/9", headers=headers)[0], 404)
-        for path in ("/api/agent-team/tickets/0", "/api/agent-team/tickets/1/x", "/api/agent-team/other"):
+        for path in ("/api/agent-team/tickets/0", "/api/agent-team/tickets/1/x", "/api/agent-team/other", "/api/agent-team/kpi/8", "/api/agent-team/kpi"):
             team.answer = {"ok": True}
             self.assertEqual(self.request(path, headers=headers)[0], 404, path)
         team.answer = None
@@ -180,6 +180,13 @@ class AgentTeamAdminTests(unittest.TestCase):
         after = team.ask(op="view")
         self.assertEqual(after["nhom_cho"][0]["nhom"], "31")
         self.assertEqual(after["nhom_con_lai"], page["nhom_con_lai"] - 1)
+
+    @unittest.skipUnless(READY, "needs Node with node:sqlite")
+    def test_the_numbers_come_from_the_real_program_and_need_a_session(self):
+        self.serve(self.queue("team.create('owner', { du_an: 'demo', so: 7, tieu_de: 'Đổi màu', noi_dung: 'Đổi màu nút' })"))
+        self.assertEqual(self.request("/api/agent-team/kpi/7")[0], 401)
+        status, page, _ = self.request("/api/agent-team/kpi/7", headers=self.session())
+        self.assertEqual((status, page["ngay"], page["so_lieu"]["ticket"]), (200, 7, {"moi": 1, "xong": 0, "dung": 0, "dang_mo": 1}))
 
     @unittest.skipUnless(READY, "needs Node with node:sqlite")
     def test_a_ticket_is_approved_through_the_real_program(self):
