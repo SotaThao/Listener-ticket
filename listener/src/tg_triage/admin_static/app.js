@@ -6723,7 +6723,7 @@
     if (result.missing || result.failed) return result;
     if (!data || data.progress === undefined || data.project_id && data.project_id !== id || data.progress && (data.progress.issue_number !== number
         || data.progress.project_id && data.progress.project_id !== id)) return { failed: true };
-    return { project_id: id, number, title: data.title, gd2: data.progress };
+    return { project_id: id, number, title: data.title, headline: data.headline, gd2: data.progress };
   }
 
   const journeyLine = panel => panel.closest(".round")?.querySelector("[data-gd2-fallback]"); // the same news, above
@@ -7418,9 +7418,13 @@
     return block;
   }
 
-  function ticketHeading(id, number, title, status, url) {
+  const ticketTitle = item => item?.headline || item?.title;
+
+  function ticketHeading(id, number, ticket, status, url) {
+    const title = ticketTitle(ticket);
     const top = element("div", "agent-line");
     const heading = element("h2", "", "#" + number + (title && title !== "Ticket #" + number ? " · " + title : ""));
+    if (ticket?.headline) heading.title = ticket.title;
     heading.tabIndex = -1;
     top.append(heading);
     if (status) top.append(deliveryTag(status.label, status.tone));
@@ -7439,7 +7443,7 @@
     const key = JSON.stringify([item, selectedKey(), Boolean(deliveryTicket), reportDecisions(item), agentCarries(item)]);
     agentItem = item;
     if (agentDetailKey === key) return;
-    const top = ticketHeading(ticketProject, item.number, item.title, reportInfo(item), item.issue_url);
+    const top = ticketHeading(ticketProject, item.number, item, reportInfo(item), item.issue_url);
     const meta = [reportName(), item.main && "main @ " + item.main.slice(0, 8)];
     if (item.chat_id) meta.push("Nhóm " + item.chat_id);
     if (item.models) {
@@ -7565,14 +7569,14 @@
       if (data.missing || canDecide(id)) showTicketProblem("Không tìm thấy ticket #" + number + ".", false);
       else {
         agentDetailKey = "";
-        agentBody.replaceChildren(ticketHeading(id, number, data.title || card?.title),
+        agentBody.replaceChildren(ticketHeading(id, number, data.title ? data : card),
           element("p", "agent-note", "Chưa có tiến trình GĐ2 cho ticket #" + number + "."));
       }
     } else {
       const key = JSON.stringify([selectedKey(), data.title, card?.title, data.gd2.status, data.gd2.last_action, data.gd2.ticket_url]);
       if (agentDetailKey !== key) {
         agentDetailKey = key;
-        agentBody.replaceChildren(ticketHeading(id, number, data.title || card?.title, sessionInfo(data.gd2), data.gd2.ticket_url),
+        agentBody.replaceChildren(ticketHeading(id, number, data.title ? data : card, sessionInfo(data.gd2), data.gd2.ticket_url),
           element("p", "agent-note", projectName({ project_id: id })), showProgress(agentProgress, number, true));
       }
       paintProgress(agentProgress, data);
@@ -8167,7 +8171,7 @@
   }
 
   function detailHead(ticket) {
-    return ticketHeading(ticket.project_id, ticket.number, ticket.title, stateInfo(ticket, agentItem || undefined), ticket.issue_url || agentItem?.issue_url);
+    return ticketHeading(ticket.project_id, ticket.number, ticket, stateInfo(ticket, agentItem || undefined), ticket.issue_url || agentItem?.issue_url);
   }
 
   const modeText = ticket => reportName() + " · GĐ3 · merge "
@@ -8563,7 +8567,7 @@
     const confirm = report?.state === "queued" || report?.line?.stage === "gd3" && !report.line.running;
     const place = cancelled ? "cancel" : mine ? "mine" : closed ? "done" : followsReport && confirm ? "confirm"
       : status.area !== "ticket" || followsReport && report?.state === "review-ready" ? "ship" : "work";
-    return { ...status, number, project_id: id, key: ticketKey(id, number), title: ticket?.title || report?.title || "Ticket #" + number,
+    return { ...status, number, project_id: id, key: ticketKey(id, number), title: ticketTitle(ticket) || ticketTitle(report) || "Ticket #" + number,
       at: ticketTime(ticket?.updated_at) || ticketTime(report?.updated_at || report?.seen), place, mine, actions,
       hint: first ? first.word || deliveryLabels.get(first.action) : "",
       step: ticket?.step, line: followsReport && ["work", "confirm"].includes(place) ? report?.line : null,
@@ -8577,7 +8581,7 @@
       if (!inScope(id)) continue;
       const key = ticketKey(id, row.number);
       rows.set(key, { ...sessionInfo(row), number: row.number, key, project_id: id, area: "ticket",
-        at: ticketTime(row.updated_at), title: row.title || "Ticket #" + row.number, detail: row.last_detail,
+        at: ticketTime(row.updated_at), title: ticketTitle(row) || "Ticket #" + row.number, detail: row.last_detail,
         place: ["published", "done"].includes(row.status) ? "done" : "work", actions: [], mine: false });
     }
     for (const id of feeds.keys()) {
@@ -8834,7 +8838,7 @@
         body: JSON.stringify({ ...projectBody(item.project_id), action, confirm_password: password }) });
       spec.accepted = () => {
         deliveryPending.delete(reportKey(item));
-        feed(item.project_id).reports.items = [...reportsFor(item.project_id).filter(row => row.number !== number), { project_id: item.project_id, number, title: item.title, seen: item.seen, state: "cancelling" }];
+        feed(item.project_id).reports.items = [...reportsFor(item.project_id).filter(row => row.number !== number), { project_id: item.project_id, number, title: ticketTitle(item), seen: item.seen, state: "cancelling" }];
         return "Đang hủy #" + number + ". Chờ GitHub xác nhận đóng issue.";
       };
       return spec;
@@ -9523,7 +9527,7 @@
       }
       const ticket = tickets.find(t => t.number === alert.ticket);
       if (!ticket) continue;
-      alertList.append(overviewRow(ticket.number, ticket.title,
+      alertList.append(overviewRow(ticket.number, ticketTitle(ticket),
         (deliveryAlerts.get(alert.kind) || alert.kind) + " · " + stamp(alert.first_at), stateInfo(ticket).area));
     }
     const found = alertList.childElementCount;

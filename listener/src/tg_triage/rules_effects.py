@@ -222,6 +222,14 @@ def _ready_details(present):
     return {detail: present[fact].value for fact,detail in _READY_DETAIL_KEYS if fact in present}
 
 
+def _ready_action(intent, present):
+    if intent == 'task':
+        return 'work'
+    if intent == 'bug':
+        return 'observed'
+    return 'proposal' if 'proposal' in present and present['proposal'].value.strip() else 'problem'
+
+
 def _ready_summary(intent, present):
     """Owner 2026-11-05 ("Áp cả hai"): one readable sentence, not '; '-joined facts.
 
@@ -229,14 +237,25 @@ def _ready_summary(intent, present):
     A missing part is dropped; an empty result falls back to the old joined values.
     """
     value=lambda name: ' '.join(present[name].value.split()) if name in present else ''
-    obj=value('object')
-    if intent=='task': parts,sep=(value('work'),obj),' — '
-    elif intent=='bug': parts,sep=(obj,value('observed')),': '
-    else: parts,sep=(value('proposal') or value('problem'),obj),' — '
+    obj, action = value('object'), value(_ready_action(intent, present))
+    parts, sep = ((obj, action), ': ') if intent == 'bug' else ((action, obj), ' — ')
     text=sep.join(part for part in parts if part)
     if not text:
         text='; '.join(present[name].value for name in ('object','observed','work','problem','proposal') if name in present)
     return text[:200]
+
+
+def _ready_classification(intent, present):
+    from .issue_format import redact_public_ticket_text, ticket_headline
+    from .models import Classification
+
+    def fact(name):
+        return redact_public_ticket_text(present[name].value) if name in present else ""
+
+    summary = _ready_summary(intent, present)
+    action = fact(_ready_action(intent, present))
+    title = ticket_headline(action, subject=fact('object'), bug=intent == 'bug')
+    return Classification(intent, 1.0, title or ticket_headline(redact_public_ticket_text(summary)), summary, 'medium')
 
 
 def _bug_rehearsal(pipeline):
@@ -246,15 +265,13 @@ def _bug_rehearsal(pipeline):
 
 def _create_single(pipeline, source, topic, decision, evidence_messages=None, members=None, document_reads=(), *, related=None, refs=(), pulled_keys=()):
     from dataclasses import replace
-    from .models import Classification
     from .pipeline import Plan
     from . import group_notices
     values = [decision.present[name].value for name in ('object','observed','work','problem','proposal') if name in decision.present]
     if not values or decision.intent not in ('bug','task','feedback'): raise ValueError('invalid ready facts')
     from .issue_format import plain_present
     present = plain_present(decision.present)  # stored facts are already sanitized; format_issue sanitizes again
-    summary = _ready_summary(decision.intent,present)
-    classification = Classification(decision.intent,1.0,summary[:80],summary,'medium')
+    classification = _ready_classification(decision.intent, present)
     members = list(members or [source])
     pulled = set(map(tuple, pulled_keys))
     current = [m for m in members if (m.chat_id, m.message_id) not in pulled]

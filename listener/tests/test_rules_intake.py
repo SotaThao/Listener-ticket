@@ -2163,7 +2163,7 @@ class RulesReadyTicketBodyTests(RulesBootstrapTests):
         task=self.created('{"groups":[{"message_ids":[42],"facts":{"intent":{"value":"task","source_ids":[42]},'
                           '"object":{"value":"function này","source_ids":[42]},"work":{"value":"gán lại function","source_ids":[42]}}}]}',
                           'function này cần gán lại function')
-        self.assertEqual('[task] gán lại function — function này',task.title)
+        self.assertEqual('[task] Gán lại function',task.title)
         self.assertIn('gán lại function — function này',self.section(task.body,'Tóm tắt'))
         self.assertNotIn(';',task.title)
         bug=self.created('{"groups":[{"message_ids":[42],"facts":{"intent":{"value":"bug","source_ids":[42]},'
@@ -2173,7 +2173,21 @@ class RulesReadyTicketBodyTests(RulesBootstrapTests):
         feedback=self.created('{"groups":[{"message_ids":[42],"facts":{"intent":{"value":"feedback","source_ids":[42]},'
                               '"problem":{"value":"khó tìm giao dịch","source_ids":[42]},"proposal":{"value":"thêm bộ lọc ngày","source_ids":[42]}}}]}',
                               'khó tìm giao dịch, nên thêm bộ lọc ngày')
-        self.assertEqual('[feedback] thêm bộ lọc ngày',feedback.title)
+        self.assertEqual('[feedback] Thêm bộ lọc ngày',feedback.title)
+
+    def test_ready_titles_keep_the_point_and_keep_the_chat_in_the_body(self):
+        for intent, subject, key, value, expected in (
+            ('task', 'video này đã up', 'work', 'xem video này đã up dùng được ko', 'Kiểm tra video đã tải lên'),
+            ('bug', 'Tên MICRO BAC', 'observed', 'bị lệch. CSDL ghi liền "MICROBAC", nhãn và web ghi tách "MICRO BAC"',
+             'Tên MICRO BAC: cách viết không thống nhất'),
+            ('feedback', 'báo cáo doanh thu', 'proposal', 'thêm bộ lọc ngày', 'Báo cáo doanh thu: thêm bộ lọc ngày'),
+        ):
+            with self.subTest(intent=intent):
+                fields = {'intent': intent, 'object': subject, key: value}
+                facts = {k: {'value': v, 'source_ids': [42]} for k, v in fields.items()}
+                issue = self.created(json.dumps({'groups': [{'message_ids': [42], 'facts': facts}]}), subject + ' ' + value)
+                self.assertEqual(issue.title, f'[{intent}] {expected}')
+                self.assertIn(value, issue.body)
 
     def test_ready_footer_names_markdown_rule_not_command_tier(self):
         issue=self.created('{"groups":[{"message_ids":[42],"facts":{"intent":{"value":"task","source_ids":[42]},'

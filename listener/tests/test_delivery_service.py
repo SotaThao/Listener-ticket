@@ -129,6 +129,20 @@ class AdminApi(unittest.TestCase):
         self.assertRegex(command["actor"], r"^admin-ui\.[a-f0-9]{12}$")
         self.assertNotIn(PASSWORD, json.dumps(command))
 
+    def test_overview_uses_a_short_title_without_changing_the_original_issue(self):
+        title = '[bug] Tên MICRO BAC: bị lệch. CSDL ghi liền "MICROBAC", nhãn và web ghi tách "MI'
+        self.env.github.add_issue(101, title=title)
+        self.env.gd1_ticket(101)
+        self.env.report(101, None)
+        self.env.cycle()
+        headers = self.session()
+        overview = json.loads(self.request("/api/delivery", headers=headers)[2])["overview"]
+        ticket = json.loads(self.request("/api/delivery/tickets/101", headers=headers)[2])
+        self.assertEqual(overview["tickets"][0]["headline"], "Tên MICRO BAC: cách viết không thống nhất")
+        self.assertEqual(ticket["title"], title)
+        self.assertEqual(ticket["headline"], overview["tickets"][0]["headline"])
+        self.assertEqual(self.env.github.issues[101]["title"], title)
+
     def test_views_require_a_session_and_carry_the_patch(self):
         for path in ("/api/delivery", "/api/delivery/history", "/api/delivery/tickets/101"):
             self.assertEqual(self.request(path)[0], 401)

@@ -13,7 +13,7 @@ from .published_evidence import compose_creation_body
 from . import rules_creation_store as creation
 from .decision_rules import Field
 from .issue_format import format_issue, plain_present
-from .models import Classification, Decision
+from .models import Decision
 from .rules_pending_store import RulesHalt, _creation_effect_proof, release_parent_pull_rows
 from .store import _to_message
 
@@ -246,7 +246,7 @@ def _stored_evidence(intent):
 
 def _issue_plan(intent, plan, messages, *, preview=False, include_evidence=True, media=None,
                 source_evidence_allowed=False, private_chat=False, evidence_max_bytes=evidence_format.EVIDENCE_MAX_BYTES):
-    from .rules_effects import _ready_details, _ready_summary, _related_lines
+    from .rules_effects import _ready_classification, _ready_details, _related_lines
 
     # The stored facts were sanitized once by the assistant guard; format_issue sanitizes again.
     present = plain_present({name: Field(**field) for name, field in plan['present'].items()})
@@ -254,8 +254,7 @@ def _issue_plan(intent, plan, messages, *, preview=False, include_evidence=True,
         from .issue_format import redact_public_ticket_text
         present = {name: replace(field, value=redact_public_ticket_text(field.value))
                    for name, field in present.items()}
-    summary = _ready_summary(plan['intent'], present)
-    classification = Classification(plan['intent'], 1.0, summary[:80], summary, 'medium')
+    classification = _ready_classification(plan['intent'], present)
     details = _ready_details(present)
     anchor = messages[0]
     notes = _related_lines(plan['related'], plan['refs'])

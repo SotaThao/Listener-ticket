@@ -5,12 +5,44 @@ from datetime import timedelta
 from unittest.mock import patch
 
 from tg_triage.issue_format import (MAX_QUOTED_MESSAGES, TOTAL_QUOTE_BUDGET, format_issue, plain_inline,
-                                    plain_present, sanitize, strip_image_marker, telegram_link)
+                                    plain_present, sanitize, strip_image_marker, telegram_link, ticket_headline)
 from tg_triage.github_issues import GitHubIssues
 from tg_triage.pipeline import Pipeline
 from tg_triage.store import Store
 from tests.helpers import (FAKE_TOKEN, NOW, Clock, FakeCaseModel, FakeGitHub, FakeHTTP, classification, config, message,
                            ticket)
+
+
+class TicketHeadlineTests(unittest.TestCase):
+    def test_legacy_chat_is_shortened_without_guessing_the_outcome(self):
+        for title, expected in (
+            ("[task] xem video này đã up dùng được ko — video này đã up", "Kiểm tra video đã tải lên"),
+            ("[task] Anh ơi, nhờ anh kiểm tra giúp em lỗi đăng nhập với ạ — đăng nhập", "Kiểm tra lỗi đăng nhập"),
+            ("[task] Chào anh, anh check giúp em cái này với — đơn hàng 123", "Kiểm tra đơn hàng 123"),
+            ("[task] Em nhờ team check giúp em mã 500 với ạ — API", "API: Kiểm tra mã 500"),
+            ("[feedback] Em muốn thêm bộ lọc ngày nhé — báo cáo", "Báo cáo: thêm bộ lọc ngày"),
+            ("[bug] iOS 17.2: chưa nhận OTP. Đã thử lại.", "iOS 17.2: chưa nhận OTP"),
+            ("[bug] .NET 8: không nhận cấu hình", ".NET 8: không nhận cấu hình"),
+            ("[bug] Đăng nhập: Đăng nhập không gửi OTP", "Đăng nhập không gửi OTP"),
+            ("[bug] Màn hình thanh toán sau khi chọn chuyển khoản ngân hàng: không lưu được hóa đơn",
+             "Màn hình thanh toán: không lưu được hóa đơn"),
+            ("[task] sửa — báo cáo PDF", "Sửa báo cáo PDF"),
+            ("Kiểm tra mã P-001", "Kiểm tra mã P-001"),
+            ("[bug] Check-in: ko nhận mã QR", "Check-in: không nhận mã QR"),
+        ):
+            with self.subTest(title=title):
+                self.assertEqual(ticket_headline(title), expected)
+                self.assertEqual(ticket_headline(expected), expected)
+
+    def test_long_titles_keep_whole_words_and_do_not_expose_contact_details_or_links(self):
+        text = "không xuất được hóa đơn điện tử của khách hàng dùng tài khoản doanh nghiệp"
+        title = ticket_headline(text, subject="POS", bug=True)
+        self.assertLessEqual(len(title), 64)
+        self.assertTrue(title.startswith("POS: không xuất được hóa đơn") and title.endswith("…"), title)
+        self.assertIn(title[:-1] + " ", "POS: " + text)
+        self.assertNotIn("example", ticket_headline("Gửi tới qa@example.com tại https://example.org/a?token=hidden"))
+        self.assertEqual(ticket_headline("Xem https:\u200b//example.org/a?token=hidden"), "Xem liên kết")
+        self.assertEqual(ticket_headline(None), "")
 
 
 class IssueFormatTests(unittest.TestCase):
