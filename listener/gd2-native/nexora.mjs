@@ -99,6 +99,7 @@ export function planHooks(state = STATE, tips = () => ({ be:master('be'), fe:mas
     beforeTicket(item) {
       if (!eligible(item)) return
       const {ticketDir,task} = item
+      item.taskSha = sha(read(join(ticketDir,'TASK.md'),4096))
       for (const file of ['PLAN.json','RESULT.md','plan-meta.json']) rmSync(join(ticketDir,file), { force:true })
       try { item.bases = tips() } catch { item.bases = null }
       item.extraPrompt = instructions + JSON.stringify(item.bases) + '\nTrả lời từ trang quản trị: ' + JSON.stringify(task.answers || [])
@@ -112,6 +113,7 @@ export function planHooks(state = STATE, tips = () => ({ be:master('be'), fe:mas
       const meta = join(ticketDir,'plan-meta.json')
       rmSync(meta,{force:true})
       try {
+        need(item.taskSha===sha(read(join(ticketDir,'TASK.md'),4096)),'task')
         const raw = read(file)
         if (secret(raw)) { rmSync(file); return }
         readPlan(ticketDir,{raw, validate: plan => validate(plan, f => exists(bases,f))})

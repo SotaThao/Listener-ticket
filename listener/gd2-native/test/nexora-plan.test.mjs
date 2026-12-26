@@ -106,8 +106,10 @@ test('published bytes are bound to the receipt, never mint one for an already pr
     if (options.method === 'PATCH') { body = JSON.parse(options.body).body; writes++ }
     return { ok:true, json:async () => ({body}) }
   })
-  const publish = () => publishTicketResult({...item,ghToken:'fake',receipt:true})
-  assert.equal((await publish()).body_sha,sha(body))
+  const publish = () => publishTicketResult({...item,ghToken:'fake',receipt:sha('task')})
+  const receipt = await publish()
+  assert.equal(receipt.body_sha,sha(body))
+  assert.equal(receipt.task_sha,sha('task'))
   assert.equal((await publish()).body_sha,undefined)
   assert.equal(writes,1)
 })

@@ -301,7 +301,7 @@ export async function publishTicketResult({
   }
   return {
     published: true,
-    ...(receipt ? { body_sha: createHash('sha256').update(nextBody).digest('hex') } : {}),
+    ...(receipt ? { task_sha: receipt, body_sha: createHash('sha256').update(nextBody).digest('hex') } : {}),
     issueNumber: task.issueNumber,
     revSha: task.revSha,
     screenshots: pngs.length,

@@ -65,6 +65,7 @@ class Review(unittest.TestCase):
                              publish=dict(published=True, revSha=REV, issueNumber=5, body_sha=files.digest(body)))
         self.task = self.ticket / "TASK.md"
         put(self.task, f"# {BE.name} · bug · #5 · v1\n\n<!-- {REV} -->\n".encode())
+        self.progress["publish"]["task_sha"] = files.digest(self.task.read_bytes())
         put(self.ticket / "logs/progress.json", self.progress)
         put(self.ticket / "RESULT.md", b"OK")
         self.plan(PLAN)
@@ -115,6 +116,7 @@ class Review(unittest.TestCase):
         for path, bad in [
             (self.ticket/"PLAN.json", b"{}"), (self.ticket/"RESULT.md", b"other"),
             (self.task, self.task.read_bytes().replace(REV.encode(), b"0"*64)),
+            (self.task, self.task.read_bytes()+b"changed"),
             (self.ticket/"logs/progress.json", dict(self.progress,status="done",publish=dict(reason="already_published"))),
             (self.ticket/"logs/progress.json", dict(self.progress,answers=1))]:
             old = path.read_bytes()
@@ -172,6 +174,35 @@ class Review(unittest.TestCase):
         gate.write_ledger(self.paths,self.ledger)
         self.tick()
         self.assertTrue(job.with_suffix(".cancel").exists())
+        self.assertFalse(list(self.state.glob("*.patch")))
+
+    def test_wrong_owner_decision_or_ticket_after_queue_stops_the_job(self):
+        self.tick()
+        revision = self.approve()
+        self.grant(revision)
+        key = self.tick()["job"]
+        self.issue["state"] = "closed"
+        self.assertNotEqual(self.tick()["state"],"executing")
+        self.assertTrue((self.jobs/(key+".cancel")).is_file())
+
+    def test_approval_must_be_bound_to_queue_bytes(self):
+        self.tick()
+        self.grant(self.approve())
+        job = self.tick()["job"]
+        path = self.jobs/(job+".json")
+        nx.authorized(self.paths,self.state,job)
+        put(path,dict(load_json(path),scope={"fe":["src/new.ts"]}))
+        with self.assertRaises(ValueError):
+            nx.authorized(self.paths,self.state,job)
+
+    def test_scope_failure_requires_another_analysis(self):
+        def stop(answer):
+            answer.update(state="stopped",code="needs_scope")
+        doc = self.run_fix(stop)
+        self.assertEqual(doc["state"],"stale")
+        revision = self.approve("refresh")
+        self.tick()
+        self.assertEqual(load_json(self.state/"answers/5.json")["refresh"],revision)
         self.assertFalse(list(self.state.glob("*.patch")))
 
     def test_wrong_generation_or_stale_read_never_queues(self):

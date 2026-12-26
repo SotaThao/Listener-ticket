@@ -407,7 +407,7 @@ async function runTicket(item, opts, { signal, guard }) {
       progress.setStage('publish', 'publish_github', 'Tải ảnh evidence và cập nhật GitHub Issue', { status: 'publishing' })
       pub = await publishTicketResult({
         signal, guard,
-        receipt: Boolean(item.extraPrompt),
+        receipt: item.taskSha,
         ticketDir,
         task,
         ghToken: (typeof opts.ghToken === 'function' ? opts.ghToken() : opts.ghToken) ?? readGhToken(opts.secretsDir || SECRETS_DIR),

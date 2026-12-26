@@ -196,7 +196,7 @@ class Review:
             rev = files.digest(rev+values)
         progress = load(folder/"logs/progress.json",2 << 20)
         pub = progress["publish"]
-        need(header and progress["revision"] == int(header[1]) and progress["issue_number"] == n
+        need(header and pub["task_sha"] == files.digest(task) and progress["revision"] == int(header[1]) and progress["issue_number"] == n
              and progress["ticket_ref"] == f"{BE.name}#{n}" and progress.get("answers",0) == len(answer["items"])
              and progress["status"] == "published" and pub["published"] is True and pub["issueNumber"] == n
              and pub["revSha"] == rev and pub["body_sha"] == files.digest(issue["body"])
@@ -271,9 +271,24 @@ class Review:
             for kind in ("check","live"):
                 self.followup(kind,old,dest)
             return
-        if old.get("state") in ("rejected","execution-failed","stale"):
+        if old.get("state") == "rejected":
             return
-        issue = self.issue(n,row,config["actor"],mark["enabled_at"])
+        if old.get("state") in ("stale","execution-failed"):
+            decision = review.decision_for(dest,n,self.state)
+            if not decision or decision["action"] not in ("refresh","answer"):
+                return
+            self.revise(n,decision)
+            save(dest,dict(old,state="waiting-gd2"))
+            return
+        try:
+            issue = self.issue(n,row,config["actor"],mark["enabled_at"])
+        except ERRORS:
+            if old.get("state") == "executing":
+                self.stop(old["job"])
+                save(dest,dict(old,state="stale"))
+            elif old.get("state") == "awaiting-approval":
+                save(dest,dict(old,state="held"))
+            raise
         doc = dict(project_id=NEXORA,number=n,issue_id=issue["id"],chat_id=row["chat_id"],message=row["message_id"],
                    state="gd2-unclear",title=review.clean(issue["title"][:240]), ticket_digest=review.ticket_digest(issue),
                    models=microbig_models.settings(self.settings)["selected"],rev_sha=None,plan_meta_sha=None,bases={},
@@ -302,20 +317,25 @@ class Review:
             return
         action, revision = decision["action"], decision["revision"]
         if action in ("answer","refresh"):
-            answers = self.answers(n)
-            if answers.get("refresh") != revision:
-                answers["refresh"] = revision
-                if action == "answer":
-                    need(not contains_secret(decision["note"]))
-                    answers["items"].append(dict(revision=revision,at=decision["at"],note=decision["note"][:2000]))
-                path = self.state/f"answers/{n}.json"
-                path.parent.mkdir(mode=0o700,exist_ok=True)
-                need(len(files.canonical(answers)) < 65536)
-                save(path,answers)
+            self.revise(n,decision)
         elif action == "reject":
             save(dest,dict(doc,state="rejected",decision=dict(action=action,revision=revision)))
         elif action == "approve" and doc["state"] == "awaiting-approval":
             self.begin(doc,dest,revision)
+
+    def revise(self, n, decision):
+        answers = self.answers(n)
+        revision = decision["revision"]
+        if answers.get("refresh") == revision:
+            return
+        answers["refresh"] = revision
+        if decision["action"] == "answer":
+            need(not contains_secret(decision["note"]))
+            answers["items"].append(dict(revision=revision,at=decision["at"],note=decision["note"][:2000]))
+        path = self.state/f"answers/{n}.json"
+        path.parent.mkdir(mode=0o700,exist_ok=True)
+        need(len(files.canonical(answers)) < 65536)
+        save(path,answers)
 
     def tick(self, config, rows, read_at=None):
         self.read_at = self.clock() if read_at is None else read_at
@@ -374,7 +394,8 @@ class Review:
             return
         if answer["state"] != "done":
             note = "Cần duyệt lại phạm vi tệp." if answer["code"] == "needs_scope" else "Chưa kiểm được bản sửa."
-            save(dest,dict(doc,state="execution-failed",plan=dict(doc["plan"],questions=[note])))
+            save(dest,dict(doc,state="stale" if answer["code"] == "needs_scope" else "execution-failed",
+                           plan=dict(doc["plan"],questions=[note])))
             return
         scope, result = scope_of(doc["plan"]), answer["result"]
         need(set(result) == {"status","reason","paths","cause","change","page","steps","reply"}
@@ -472,9 +493,23 @@ def authorized(paths, state, key):
     app = Review(state,None,paths,None,None)
     with gate.lock(paths):
         job = load(app.jobs/(key+".json"))
-        need(job["id"] == key and not (app.jobs/(key+".cancel")).exists())
+        raw = files.read_bytes(state/f"issue-{n}.json",131072,mode=0o600)
+        report = json.loads(raw)
+        need(job["id"] == key and job["kind"] == kind and job["number"] == report["number"] == n
+             and job["scope"] == scope_of(report["plan"]) and job["plan"] == report["plan"]
+             and job["bases"] == report["bases"] and report["project_id"] == NEXORA
+             and report["models"]["execution"] == dict(model=job["model"],effort=job["effort"])
+             and not (app.jobs/(key+".cancel")).exists())
         req = app.request("execute" if kind == "fix" else kind,n,job["report_revision"])
         need(req == load(app.jobs/(key+".permit")))
+        if kind == "fix":
+            need(report["state"] == "executing" and report.pop("job") == key
+                 and report.pop("decision") == dict(action="approve",revision=job["report_revision"]))
+            report["state"] = "awaiting-approval"
+            need(files.digest(files.canonical(report)+b"\n") == job["report_revision"])
+        else:
+            need(report["state"] == "review-ready" and files.digest(raw) == job["report_revision"]
+                 and job["live"] == req and load(app.jobs/f"{n}-{kind}.active")["job"] == key)
 
 
 def main():
