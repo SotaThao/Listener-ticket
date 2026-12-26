@@ -487,7 +487,7 @@ window.fetch = async (path, options = {}) => {
   return path === "/api/agent-reports" ? reply(200, { ...await response.json(), order, csrf_token: "b".repeat(64) }) : response;
 };
 """
-DRAG_FLOW = r"""
+DRAG_START = r"""
 (async () => {
   // Virtual time draws no frames: animations are finished by hand, and a dialog says itself that it was closed.
   const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -521,6 +521,8 @@ DRAG_FLOW = r"""
   try {
     location.hash = "#agent-reports"; dispatchEvent(new HashChangeEvent("hashchange"));
     await until(() => card(64) && line(), "board");
+"""
+DRAG_FLOW = DRAG_START + r"""
     expect(line() === "#69,#70,#71" && column("work").textContent.includes("Việc kế tiếp"), "line " + line());
     // The columns say what a drop does.
     await lift(64);
@@ -635,6 +637,186 @@ DRAG_FLOW = r"""
     await until(() => location.hash === "#agent-reports/1498903305/69", "opens");
     document.title = "DRAG_PASS";
   } catch (error) { document.title = "DRAG_FAIL " + error.message; }
+})();
+"""
+# Each ticket has its own revision, CSRF token and response, even in one selection.
+GROUP_HTTP = r"""
+const proposal = reports.find(row => row.number === 64);
+for (const number of [73, 74]) reports.push({ ...proposal, number, title: "Sửa mẫu " + number,
+  revision: String(number).repeat(32), csrf_token: String(number + 1).repeat(32) });
+reports.push(gd1(79, "Đợi sửa mã", "queued", 2, { can_cancel: true, line: { stage: "gd3", running: false } }));
+tickets.push({ ...tickets.find(row => row.number === 61), number: 81, revision: 3, title: "Phản hồi khác" },
+  { ...tickets.find(row => row.number === 72), number: 82, title: "Dùng chung PR" });
+const groupFetch = window.fetch;
+let wrongProject = false, rejected = 0, writing = false;
+window.fetch = async (path, options = {}) => {
+  const reply = (status, data) => new Response(JSON.stringify(data), { status });
+  if (wrongProject && path === "/api/agent-reports/73") return reply(200, { ...proposal, number: 73, project_id: "legacy" });
+  if (path.endsWith("/decision") || path === "/api/delivery/commands") {
+    const body = JSON.parse(options.body), number = body.ticket || Number(path.split("/")[3]);
+    const row = reports.find(row => row.number === number);
+    posted.push([path, body, options.headers["X-CSRF-Token"]]);
+    if (writing || number === rejected) return reply(409, { error: "report_changed" });
+    if (body.confirm_password === "wrong") return reply(401, { error: "reauth_failed" });
+    writing = true;
+    await new Promise(resolve => setTimeout(resolve, 20));
+    writing = false;
+    if (row) Object.assign(row, { state: body.action === "cancel" ? "cancelling" : "queued", actions: [], answerable: false,
+      line: body.action === "cancel" ? null : { stage: "gd3", running: false } });
+    return reply(202, { accepted: true });
+  }
+  return groupFetch(path, options);
+};
+"""
+GROUP_FLOW = DRAG_START + r"""
+    const select = () => document.querySelector('[data-key="board-select"]');
+    const actions = () => document.querySelector('[data-key="board-actions"]');
+    const press = number => card(number).getAttribute("aria-pressed");
+    const escape = () => dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    const send = async (password = "right") => {
+      $("delivery-confirm-password").value = password;
+      $("delivery-ok").click(); await sleep(180);
+      if (!dialog.open) dialog.dispatchEvent(new Event("close"));
+    };
+    const pick = (...numbers) => {
+      select().click();
+      for (const number of numbers) card(number).click();
+      expect(numbers.every(number => press(number) === "true"), "picked " + numbers.join());
+    };
+    const choose = action => {
+      actions().click();
+      const menu = document.querySelector(".board-menu[open]");
+      expect(menu && menu.querySelector('[data-operation="' + action + '"]:enabled'), "choice " + action);
+      menu.querySelector('[data-operation="' + action + '"]').click();
+    };
+    const drag = async (number, where) => {
+      await lift(number);
+      expect(document.querySelectorAll("[data-lifted]").length === 2 && document.querySelector(".board-drag-count").textContent === "2 thẻ", "group lifted");
+      drop(middle(target(where))); clean("group drop"); await sleep(25);
+    };
+    card(64).dispatchEvent(new MouseEvent("click", { ctrlKey: true, bubbles: true }));
+    expect(press(64) === "true" && press(69) === "false" && card(66).disabled, "shortcut and closed ticket");
+    expect(document.querySelector('[data-key="card-legacy-47"]').disabled, "same number in a read-only project");
+    card(64).click(); expect(press(64) === "false" && !actions(), "untick");
+    escape(); expect(press(64) === null, "escape selection");
+    pick(64, 61);
+    expect(!card(64).parentElement.dataset.drag && !card(61).parentElement.dataset.drag
+      && document.querySelector(".board-tools").textContent.includes("Không có thao tác chung"), "no guessed action for Xong");
+    select().click();
+    pick(64, 72);
+    await lift(72);
+    expect(!target("confirm") && !target("ship") && target("cancel"), "only a shared action");
+    escape(); clean("escape group");
+    expect(press(64) === "true" && press(72) === "true", "keep selection after drag cancelled");
+    await drag(64, "cancel");
+    await until(() => dialog.open, "cancel group");
+    expect(!posted.length && dialog.textContent.includes("đóng issue trên GitHub") && dialog.querySelectorAll(".board-review").length === 2, "preview group");
+    cancel();
+    expect([64, 72].every(n => column("mine").contains(card(n)) && press(n) === "true") && !posted.length, "both restored");
+    select().click();
+    // Two non-adjacent cards are inserted in the order of the Agent, not click order.
+    pick(71, 69);
+    await lift(71);
+    card(70).scrollIntoView({ block: "center" });
+    const box = card(70).getBoundingClientRect();
+    const before = [box.left + 25, box.top + 3];
+    fire("pointermove", document.body, before);
+    expect(document.querySelector('[data-insert="before"]')?.contains(card(70)) &&
+      getComputedStyle(document.querySelector(".board-ghost .board-card")).visibility === "hidden", "insertion line not covered");
+    drop(before); await sleep(120);
+    await until(() => line() === "#79 / #69,#71,#70", () => "group queue " + line() + JSON.stringify(posted));
+    expect(posted.length === 1 && posted[0][1].order.join() === "69,71,70,79", "one order");
+    document.querySelector('[data-key="board-undo"]').click(); await sleep(100);
+    expect(line() === "#79 / #69,#70,#71", "undo group " + line());
+    posted.length = 0;
+    pick(69, 71);
+    await lift(71);
+    order = [70, 69, 71, 79];
+    document.dispatchEvent(new Event("visibilitychange")); await sleep(120);
+    card(70).scrollIntoView({ block: "center" });
+    const other = card(70).getBoundingClientRect();
+    drop([other.left + 25, other.top + 3]);
+    expect(!posted.length && line() === "#79 / #70,#69,#71" && $("delivery-view").textContent.includes("Hãy chọn lại vị trí."), "stale insertion");
+    await sleep(25);
+    choose("first");
+    await until(() => posted.length && line() === "#79 / #69,#71,#70", "group menu above other tickets");
+    expect(posted[0][1].seen.join() === "70,69,71,79" && posted[0][1].order.join() === "69,71,70,79", "queue seen");
+    await sleep(120); posted.length = 0;
+    pick(64, 73);
+    wrongProject = true;
+    await drag(73, "confirm");
+    await until(() => $("delivery-view").textContent.includes("Không tải được #73"), "wrong project");
+    expect(!dialog.open && !posted.length && column("mine").contains(card(64)), "no partial preview");
+    wrongProject = false;
+    choose("approve");
+    await until(() => dialog.open, "guard every proposal");
+    const changed = reports.find(row => row.number === 73);
+    changed.revision = "c".repeat(64); changed.title = "Đã cập nhật";
+    document.dispatchEvent(new Event("visibilitychange"));
+    await until(() => card(73).textContent.includes("Đã cập nhật"), "new data during review");
+    await send();
+    expect(dialog.open && $("delivery-ok").disabled && !posted.length && dialog.textContent.includes("#73"), "preflight before first write");
+    cancel();
+    changed.revision = "73".repeat(32); changed.title = "Bản mới";
+    document.dispatchEvent(new Event("visibilitychange"));
+    await until(() => card(73).textContent.includes("Bản mới") && press(64) === "true", "selection survived refresh");
+    choose("answer");
+    await until(() => dialog.open, "separate answers");
+    const fields = [...dialog.querySelectorAll("textarea")];
+    expect(fields.length === 2 && fields[0].id !== fields[1].id && fields.every(field => field.labels.length), "answer IDs");
+    cancel();
+    await drag(64, "confirm");
+    await until(() => dialog.open && [64, 73].every(n => column("confirm").contains(card(n))), "confirm group");
+    expect(dialog.textContent.includes("Ticket #64") && dialog.textContent.includes("Ticket #73") && !posted.length, "both proposals");
+    await send("wrong");
+    expect(dialog.open && posted.length === 1 && dialog.textContent.includes("Mật khẩu Admin không đúng"), "password rejection stops the group");
+    posted.length = 0;
+    await send();
+    await until(() => !dialog.open && press(64) === null, "both approved");
+    expect(posted.length === 2 && posted[0][0].endsWith("/64/decision") && posted[0][1].confirm_password === "right" &&
+      posted[0][1].revision === rev && posted[0][2] === "b".repeat(64) && posted[1][0].endsWith("/73/decision") &&
+      !("confirm_password" in posted[1][1]) && posted[1][1].revision === "73".repeat(32) && posted[1][2] === "74".repeat(32)
+      && posted.every(([, body]) => body.action === "approve"), "individual checks " + JSON.stringify(posted));
+    posted.length = 0;
+    pick(72, 82); choose("merge");
+    await until(() => dialog.open, "shared pull");
+    await send();
+    expect(dialog.open && dialog.textContent.includes("PR #12 trùng") && !posted.length, "reject duplicate pull");
+    cancel(); select().click();
+    pick(61, 81); await drag(61, "done");
+    const menu = await until(() => document.querySelector(".board-menu[open]"), "explicit choice");
+    expect(!dialog.open && menu.querySelector('[data-operation="skip"]') && !posted.length, "no guessed reply");
+    menu.querySelector('[data-operation="skip"]').click();
+    await until(() => dialog.open, "skip confirmation");
+    const reasons = [...dialog.querySelectorAll("textarea")];
+    reasons[0].value = "Một"; reasons[1].value = "Hai";
+    await send();
+    expect(!dialog.open && posted.length === 2 && posted.every(([path, body]) => path === "/api/delivery/commands" && body.action === "skip")
+      && posted[0][1].payload.note === "Một" && posted[1][1].payload.note === "Hai" && posted[1][1].revision === 3, "independent commands " + JSON.stringify(posted));
+    posted.length = 0;
+    pick(69, 70, 71);
+    rejected = 70;
+    choose("cancel");
+    await until(() => dialog.open, "partial cancellation");
+    await send();
+    expect(dialog.open && posted.length === 2 && posted[0][0].endsWith("/69/decision") && posted[1][0].endsWith("/70/decision") &&
+      posted.every(([, body]) => body.action === "cancel" && !("revision" in body)) && $("delivery-ok").disabled
+      && dialog.textContent.includes("1/3 thẻ (#69)") && dialog.textContent.includes("Dừng ở #70") && !dialog.textContent.includes("Chưa ghi nhận gì"),
+      "stop after refusal " + JSON.stringify(posted));
+    cancel();
+    expect(column("cancel").contains(card(69)) && [70, 71].every(n => column("work").contains(card(n))), "only accepted card moved");
+    pick(70, 71);
+    $("board-project").value = "legacy"; $("board-project").dispatchEvent(new Event("change", { bubbles: true }));
+    await until(() => !select() && !card(70), "read-only scope");
+    $("board-project").value = "all"; $("board-project").dispatchEvent(new Event("change", { bubbles: true }));
+    await until(() => card(70) && press(70) === null && !actions(), "selection cleared on project change");
+    pick(70, 71);
+    Object.assign(reports.find(row => row.number === 71), { state: "closed", can_cancel: false, line: null });
+    document.dispatchEvent(new Event("visibilitychange"));
+    await until(() => press(70) === null && !actions() && $("delivery-view").textContent.includes("Hãy chọn lại nhóm"), "stale group discarded");
+    expect(document.documentElement.scrollWidth <= innerWidth && posted.length === 2, "no overflow or extra write");
+    document.title = "GROUP_PASS";
+  } catch (error) { document.title = "GROUP_FAIL " + error.message; }
 })();
 """
 # Long independent lines. A new heartbeat and the start of one job force a redraw.
@@ -1664,8 +1846,12 @@ window.fetch = async (path, options) => {
     def test_monitor_pause_and_source_recovery_in_browser(self):
         fixture = ANSWER_HTTP + BOARD_HTTP + OVERVIEW_HTTP + r"""
 const original = window.fetch;
-let reads = 0, broken = true;
+let reads = 0, broken = true, holdRefresh = false, releaseRefresh;
 window.fetch = async (path, options) => {
+  if (holdRefresh && path === "/api/runs/" + (base + 41)) {
+    holdRefresh = false;
+    await new Promise(resolve => { releaseRefresh = resolve; });
+  }
   if (path.startsWith("/api/gd2/progress/90?project=")) {
     reads++;
     return broken ? new Response("", {status: 503}) : new Response(JSON.stringify({
@@ -1686,8 +1872,12 @@ window.fetch = async (path, options) => {
     await until(() => gd2().includes("Không tải được tiến trình"), "read error");
     expect(first(".journey-timeline").textContent.includes("Không tải được tiến trình"), "read error in summary");
     expect(!gd2().includes("đang chờ") && !first("#run-gd2 .gd2-stepper"), "invented queue");
+    holdRefresh = true;
+    emit("run.updated", allRuns.find(row => row.run_id === base + 41));
+    await until(() => releaseRefresh, "refresh in flight");
     $("pause-button").click();
     const before = reads;
+    releaseRefresh();
     await sleep(5300);
     expect(reads === before && $("connection-label").textContent.includes("Tạm dừng lúc"), "auto refresh while paused");
     broken = false;
@@ -1923,6 +2113,14 @@ window.fetch = async (path, options) => {
         for viewport in (320, 390, 1024, 1440, 2048):
             with self.subTest(viewport=viewport):
                 self.assertEqual(self.headless_title(viewport, ANSWER_HTTP + BOARD_HTTP + DRAG_HTTP, DRAG_FLOW, "batches"), "DRAG_PASS")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
+                         "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
+    def test_drags_selected_cards_as_a_group_in_browser(self):
+        for viewport in (320, 390, 1440):
+            with self.subTest(viewport=viewport):
+                mock = ANSWER_HTTP + BOARD_HTTP + DRAG_HTTP + BOARD_PROJECT_HTTP + GROUP_HTTP
+                self.assertEqual(self.headless_title(viewport, mock, GROUP_FLOW, "batches"), "GROUP_PASS")
 
     @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
                          "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
@@ -2315,6 +2513,14 @@ order = [5, 69, 74, 2, 70, 71];
     expect(path === "/api/agent-reports/order" && body.seen.join() === "5,69,74,2,70,71" &&
       body.order.join() === "5,70,74,2,69,71", JSON.stringify(body));
     expect(!find(".delivery-toast"), "partial queue should not claim first place");
+    find('[data-key="board-select"]').click();
+    for (const number of [71, 69]) find('[data-key="card-1498903305-' + number + '"]').click();
+    find('[data-key="board-actions"]').click();
+    find('.board-menu[open] [data-operation="first"]').click();
+    await until(() => posted.length, "save group order");
+    const [groupPath, group] = posted.shift();
+    expect(groupPath === path && group.seen.join() === body.order.join() && group.order.join() === "5,69,74,2,71,70", JSON.stringify(group));
+    expect(!find(".delivery-toast"), "group keeps unloaded and other-stage slots");
 """)
         self.assertEqual(self.headless_title(1440, mock, flow, "agent-reports"), "TICKET_PASS")
 
