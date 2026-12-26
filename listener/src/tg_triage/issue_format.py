@@ -351,6 +351,75 @@ def _clean_title(value) -> str:
     return redact(sanitize(value, inline=True, escape_html=False)) if isinstance(value, str) else ""
 
 
+_HEADLINE_LIMIT = 64  # Leave room for [feedback] in the 80-character GitHub title.
+_TITLE_TYPE = re.compile(r"^\[(bug|task|feedback)\]\s*", re.I)
+_ADDRESSEE = r"(?:anh|chị|bạn|team|ad)"
+_GREETING = re.compile(rf"^(?:(?:xin )?chào {_ADDRESSEE}|{_ADDRESSEE} ơi)[!, ]+", re.I)
+_REQUEST = re.compile(rf"^(?:(?:em|mình|tôi) (?:(?:muốn|cần) |(?=nhờ |phiền )))?(?:(?:nhờ|phiền) {_ADDRESSEE} "
+                      rf"|{_ADDRESSEE} (?=check |xem |kiểm tra ))?", re.I)
+_HELP = re.compile(r"\b(?:giúp|giùm|hộ) (?:em|mình|anh|chị|tôi)\b", re.I)
+_COURTESY = re.compile(r"(?:[ ,]+(?:với|ạ|nhé|nha|nhen|nhá))+$", re.I)
+_CONTEXT = re.compile(r"[,;] | (?:sau khi|trước khi|khi|trong trường hợp|để|nếu|vì|do|tại|trên) ", re.I)
+
+
+def _title_phrase(value):
+    value = " ".join(redact(strip_image_marker(value)).split())
+    value = _SOURCE_URL.sub("liên kết", value.replace(":\u200b//", "://"))
+    value = _REQUEST.sub("", _GREETING.sub("", value)).rstrip(" ,.!?")
+    value = " ".join(_HELP.sub("", value).split())
+    value = _COURTESY.sub("", value) or value
+    value = re.sub(r"\bnày (?=đã )", "", value, flags=re.I)
+    value = re.sub(r"\bđã up\b", "đã tải lên", value, flags=re.I)
+    value = re.sub(r"(?<!\S)ko(?!\S)", "không", value)
+    return re.sub(r"(?<!\S)đc(?!\S)", "được", value)
+
+
+def _brief(value, limit):
+    if len(value) <= limit:
+        return value
+    # Prefer a complete clause. Only use an ellipsis when a word boundary is all we have.
+    clauses = [m.start() for m in _CONTEXT.finditer(value) if 12 <= m.start() <= limit]
+    if clauses:
+        return value[:clauses[-1]]
+    end = value.rfind(" ", 1, limit)
+    return value[:end if end > 0 else limit - 1].rstrip(",;:–—") + "…"
+
+
+def ticket_headline(value, *, subject=None, bug=False):
+    """Use the action or symptom once. Old issues have these same facts joined in their title."""
+    if subject is None:
+        value = " ".join(strip_image_marker(value).split())
+        prefix = _TITLE_TYPE.match(value)
+        value = _TITLE_TYPE.sub("", value)
+        if " — " in value and not (prefix and prefix[1].lower() == "bug"):
+            value, _, subject = value.partition(" — ")
+        elif ": " in value and (not prefix or prefix[1].lower() == "bug"):
+            subject, _, value = value.partition(": ")
+            bug = True
+    topic = re.sub(r" này$", "", _title_phrase(subject or ""), flags=re.I)
+    phrase = _title_phrase(value)
+    if (bug and topic and re.search(r"\b(?:ghi|viết) liền\b", phrase, re.I)
+            and re.search(r"\b(?:ghi|viết) (?:tách|rời)\b", phrase, re.I)):
+        phrase = "cách viết không thống nhất"
+    else:
+        phrase = re.split(r"[.!?;]\s+", phrase, maxsplit=1)[0]
+    check = re.fullmatch(r"(?:(?:xem|check|kiểm tra) )?(.+?) (?:có )?dùng được (?:không|ko|k)", phrase, re.I)
+    if check:
+        phrase = "Kiểm tra " + check[1]
+    else:
+        phrase = re.sub(r"^check(?= |$)", "Kiểm tra", phrase, flags=re.I)
+    if topic and not re.search(r"(?<!\w)" + re.escape(topic) + r"(?!\w)", phrase, re.I):
+        phrase = re.sub(r" (?:cái|phần) này$", "", phrase, flags=re.I)
+        if not phrase or phrase.casefold() in ("xem", "kiểm tra", "sửa", "thêm", "cập nhật"):
+            phrase = (phrase + " " + topic).strip()
+        else:
+            # Keep the symptom even when the subject includes a long reproduction scenario.
+            topic = _brief(topic, max(24, _HEADLINE_LIMIT - len(phrase) - 2))
+            phrase = topic + ": " + _brief(phrase, _HEADLINE_LIMIT - len(topic) - 2)
+    phrase = _brief(phrase, _HEADLINE_LIMIT)
+    return phrase[:1].upper() + phrase[1:] if phrase[:2].islower() else phrase
+
+
 TIME_FORMAT = "%d/%m %H:%M"
 RULE_ID = re.compile(r"R\d+")
 MAX_DETAIL_CHARS = 500

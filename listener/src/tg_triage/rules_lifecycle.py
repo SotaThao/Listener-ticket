@@ -534,7 +534,7 @@ def _create_related_episode(pipeline,q,source,answer,proof,plan,*,direct=False):
 def _create_related_episode_inner(pipeline,q,source,answer,proof,plan,*,direct=False):
     """Create the first explicitly confirmed recurrence with readback and no replay."""
     from dataclasses import replace
-    from .models import Classification, Decision
+    from .models import Decision
     from .issue_format import format_issue, plain_present
     from .followups import _recurrence_body
     from .rules_pending_store import RulesHalt
@@ -575,8 +575,7 @@ def _create_related_episode_inner(pipeline,q,source,answer,proof,plan,*,direct=F
         values=[ready.present[name].value for name in ('object','observed','work','problem','proposal') if name in ready.present]
         if not values: return defer()
         present=plain_present(ready.present)
-        summary=rules_effects._ready_summary(ready.intent,present)
-        classification=Classification(ready.intent,1.0,summary[:80],summary,'medium')
+        classification=rules_effects._ready_classification(ready.intent, present)
     except (ValueError,KeyError,TypeError):
         return defer()
     try:

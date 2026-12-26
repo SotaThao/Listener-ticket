@@ -40,6 +40,7 @@ from .codex_model import CLEAR_BACKUP, CODEX_MODEL_NAME, MODEL_CHECK_FAILURES, f
 from .code_redact import redact_text
 from .code_repro_trace import PHASE_CODE_REPRO, parse_turn_key
 from .config import MODEL_RE, ConfigError, SUPPORTED_PROVIDERS, _validate_admin_secret_stat
+from .issue_format import ticket_headline
 from .secrets_store import AUDIT_BLOCK_MESSAGES, CODEX_NAME, RESOURCE_LABELS, SecretError, SecretsStore, STATUS_LABELS
 
 
@@ -1033,6 +1034,13 @@ def _ticket_titles(source, numbers):
     return titles
 
 
+def _add_headline(view):
+    # The original issue title is still needed to check what an Owner is confirming.
+    title = view.get("title")
+    if title and (headline := ticket_headline(title)) and headline != title:
+        view["headline"] = headline
+
+
 def _board_progress(sources, items):
     """Read-only ticket summaries. Count distinct tickets before limiting the visible rows."""
     main = _ticket_project(sources[0])
@@ -1050,6 +1058,7 @@ def _board_progress(sources, items):
         rows.append(dict(main, number=number, status=item.get("status"), title=titles.get(number, f"Ticket #{number}"),
                          last_action=_bounded(item.get("last_action"), 100), last_detail=_bounded(item.get("last_detail"), 180),
                          stage=_bounded(item.get("stage"), 24), updated_at=_count(item.get("updated_at"))))
+        _add_headline(rows[-1])
     return dict(projects=projects, main=main["project_name"], report_project=_REPORT_REPO_ID, items=rows, total=len(unique))
 
 
@@ -2283,6 +2292,7 @@ def _report(directory, number, full, enabled=False, nx=None, groups=()):
     stages = [stage for stage in ("gd2", "gd3") if _progress_path(directory, number, stage, nx).is_file()]
     if stages:
         view.update(progress=stages, native=True)
+    _add_headline(view)
     if not full:
         line = _agent_line(directory, number, data, view["state"], nx)
         return dict(view, line=line) if line else view
@@ -3013,6 +3023,7 @@ class _Handler(BaseHTTPRequestHandler):
                 project = self._report_project(nx)
                 for ticket in (result.get("overview") or {}).get("tickets", []):
                     ticket.update(project)
+                    _add_headline(ticket)
                 self._json(200, dict(result, **project, csrf_token=context[0]))
             return
         result = None
@@ -3024,6 +3035,7 @@ class _Handler(BaseHTTPRequestHandler):
                 if result is not None:
                     repo = nx.repository("be").name if nx else _REPORT_REPO
                     result = dict(result, **self._report_project(nx), issue_url=f"https://github.com/{repo}/issues/{match[1]}")
+                    _add_headline(result)
         if result is None:
             self._json(404, {"error": "not_found"})
         else:
@@ -3503,8 +3515,10 @@ class _Handler(BaseHTTPRequestHandler):
             item = _agent_progress_index(source).get(int(ident))
             project = _ticket_project(source)
             title = _ticket_titles(source, [int(ident)]).get(int(ident)) if item else None
-            self._json(200, dict(project, title=title, progress=dict(item, **project) if item else None,
-                                 server_time=self.server.clock()))
+            view = dict(project, title=title, progress=dict(item, **project) if item else None,
+                        server_time=self.server.clock())
+            _add_headline(view)
+            self._json(200, view)
             return
         route, _, identifier = path.removeprefix("/api/").partition("/")
         if not path.startswith("/api/") or route not in ("runs", "batches", "rounds"):

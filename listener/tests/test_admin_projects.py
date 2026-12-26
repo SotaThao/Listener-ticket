@@ -251,7 +251,7 @@ class AdminProjectTests(service.AdminServiceTests):
     def test_board_checks_the_repository_for_the_title_and_counts_before_limiting(self):
         for column in ("issue_number INTEGER", "title TEXT", "processed_at INTEGER"):
             self.db.execute("ALTER TABLE messages ADD COLUMN " + column)
-        self.db.execute("UPDATE messages SET issue_number=1, title='Correct', issue_url='https://github.com/own/Nexora/issues/1'")
+        self.db.execute("UPDATE messages SET issue_number=1, title='thêm bộ lọc ngày — báo cáo doanh thu', issue_url='https://github.com/own/Nexora/issues/1'")
         self.db.execute("INSERT INTO messages (chat_id,message_id,received_at,sender_name,text,decision,issue_number,title,issue_url) "
                         "VALUES (1,2,'now','A','B','issue',2,'Wrong','https://github.com/own/shop/issues/2')")
         items = [dict(issue_number=n, status="queued", last_action="quota", last_detail="Chờ đến 21 giờ") for n in range(1, 52)]
@@ -261,9 +261,12 @@ class AdminProjectTests(service.AdminServiceTests):
             board = self.read("/api/gd2/progress?board=1")
             self.assertEqual((len(board["items"]), board["total"]), (50, 51))
             one, two = board["items"][:2]
-            self.assertEqual((one["project_name"], one["title"], one["last_action"]), ("Nexora", "Correct", "quota"))
+            self.assertEqual((one["project_name"], one["headline"], one["last_action"]),
+                             ("Nexora", "Báo cáo doanh thu: thêm bộ lọc ngày", "quota"))
             self.assertEqual(two["title"], "Ticket #2")
-            self.assertEqual(self.read("/api/gd2/progress/1?project=legacy")["title"], "Correct")
+            detail = self.read("/api/gd2/progress/1?project=legacy")
+            self.assertEqual(detail["title"], "thêm bộ lọc ngày — báo cáo doanh thu")
+            self.assertEqual(detail["headline"], one["headline"])
             self.assertEqual(self.read("/api/gd2/progress/51?project=legacy")["progress"]["issue_number"], 51)
             self.assertIsNone(self.read(f"/api/gd2/progress/51?project={PROJECT}")["progress"])
 

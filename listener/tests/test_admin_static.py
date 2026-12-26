@@ -1586,7 +1586,7 @@ window.fetch = async (path, options = {}) => {
       result_summary: "- **Kết luận:** Đã sửa lỗi đặt lịch." } });
   if (path === path47) {
     if (slow) await new Promise(resolve => { late = resolve; });
-    return json({ ...mainProject, title: mainRows[0].title, progress: activeProgress });
+    return json({ ...mainProject, title: mainRows[0].title, headline: mainRows[0].headline, progress: activeProgress });
   }
   if (path === "/api/gd2/progress/89?project=legacy") return json({ ...mainProject, title: mainRows[2].title,
     progress: { ...mainRows[2], issue_number: 89, last_detail: "Dùng lại được từ 21 giờ." } });
@@ -2136,6 +2136,33 @@ window.fetch = async (path, options) => {
         for viewport in (390, 1440):
             with self.subTest(viewport=viewport):
                 self.assertEqual(self.headless_title(viewport, ANSWER_HTTP + BOARD_HTTP + DRAG_HTTP + CONFIRM_HTTP, CONFIRM_FLOW, "batches"), "CONFIRM_PASS")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
+                         "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
+    def test_board_project_fits_beside_the_area_without_repeating_the_name_in_browser(self):
+        mock = TICKET_HTTP.replace("Nexora", "telegram-agent") + r"""
+Object.assign(mainRows[0], { title: "[task] xem video này đã up dùng được ko — video này đã up", headline: "Kiểm tra video đã tải lên" });
+"""
+        flow = TICKET_FLOW.replace("CHECK_TICKET", r"""
+    await until(() => card("legacy-47") && card("1498903305-47"), "both projects");
+    pick("legacy");
+    await until(() => visible($("agent-scope")), "read-only project");
+    await document.fonts.ready;
+    const picker = $("board-project");
+    expect(picker.selectedOptions[0].text === "telegram-agent" && visible(picker), "project name");
+    expect(!visible(find(".board-project .control-full")), "clipped project repeated on a new line");
+    expect(!visible($("delivery-stop")) && !visible($("delivery-phase")), "GĐ2 only");
+    $("agent-scope-clear").click();
+    expect(picker.value === "all" && document.activeElement === picker, "return to all projects");
+    const row = card("legacy-47");
+    expect(row.querySelector("strong").textContent === mainRows[0].headline && !row.textContent.includes("[task]"), "concise card");
+    row.click();
+    await until(() => find("#agent-body h2")?.textContent.includes(mainRows[0].headline), "same headline in detail");
+    expect(find("#agent-body h2").title === mainRows[0].title, "original title available");
+""")
+        for viewport in (320, 390, 768, 1440, 1920):
+            with self.subTest(viewport=viewport):
+                self.assertEqual(self.headless_title(viewport, mock, flow, "agent-reports"), "TICKET_PASS")
 
     @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
                          "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")

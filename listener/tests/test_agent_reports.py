@@ -246,15 +246,19 @@ class ReportApiTests(unittest.TestCase):
     def test_scoped_data_and_no_external_writes(self):
         self.save("start.json",BASE)
         d=dict(number=34,state="awaiting-approval",token="MUST_NOT_RETURN",plan=PLAN,
+               title="[task] xem video này đã up dùng được ko — video này đã up",
                tools=[dict(tool="read_ticket",status="ok",raw="MUST_NOT_RETURN")])
         self.save("issue-34.json",d)
         self.save("issue-32.json",dict(d,number=32))
         status,_,body=self.http.request(self.api,cookie=self.cookie)
         self.assertEqual([item["number"] for item in json.loads(body)["items"]],[34])
         self.assertEqual(json.loads(body)["chat_id"],worker.GROUP)
+        self.assertEqual(json.loads(body)["items"][0]["headline"], "Kiểm tra video đã tải lên")
         status,_,body=self.http.request(self.api+"/34",cookie=self.cookie)
         self.assertEqual(status,200)
         self.assertNotIn(b"MUST_NOT_RETURN",body)
+        self.assertEqual(json.loads(body)["title"], d["title"])
+        self.assertEqual(json.loads(body)["headline"], "Kiểm tra video đã tải lên")
         self.assertEqual(json.loads(body)["plan"]["summary"],PLAN["summary"])
         for suffix in ("/32","/034","/../34","/34/preview.png","/34%2fpreview.png"):
             self.assertEqual(self.http.request(self.api+suffix,cookie=self.cookie)[0],404)
