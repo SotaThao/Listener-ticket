@@ -225,8 +225,8 @@ def ticket_digest(issue):
     return hashlib.sha256(content).hexdigest()
 
 
-def read_decision(number, name):
-    folder = STATE / 'decisions'
+def read_decision(number, name, state=None):
+    folder = (state or STATE) / 'decisions'
     path = folder / name
     if not path.exists():
         return None
@@ -243,10 +243,10 @@ def read_decision(number, name):
     return decision
 
 
-def decision_for(dest, number):
+def decision_for(dest, number, state=None):
     # Hash the same bytes served to the Owner, including the PNG digest and source commit.
     revision = hashlib.sha256(dest.read_bytes()).hexdigest()
-    decision = read_decision(number, f'{number}-{revision}.json')
+    decision = read_decision(number, f'{number}-{revision}.json', state)
     if decision is None:
         return None
     note = decision.pop('note', None)

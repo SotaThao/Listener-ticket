@@ -1,0 +1,21 @@
+[Unit]
+Description=Capture the Nexora baseline once before activation
+After=network-online.target
+ConditionPathExists=!/var/lib/nexora-review/start.json
+
+[Service]
+Type=oneshot
+User=tglistener
+Group=tglistener
+SupplementaryGroups=nxdelivery-rw
+UMask=0077
+LoadCredential=github-read:/etc/tg-delivery-nexora/github-read
+ExecStart=/opt/agentfleet/listener/.venv/bin/python -I -B /opt/agentfleet/gd2/nexora/nexora_review.py init
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ReadWritePaths=/var/lib/nexora-review
+InaccessiblePaths=-/var/lib/microbig-delivery -/var/lib/agentfleet/tg/projects -/var/lib/agentfleet/tg/gateway.session -/run/tg-gd2 -/run/tg-gd2-codex -/etc/tg-triage/secrets -/run/tg-triage-secretd -/etc/tg-delivery-nexora/github-read

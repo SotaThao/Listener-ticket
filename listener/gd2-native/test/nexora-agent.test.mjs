@@ -1,0 +1,360 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { available, execute, sweep, CHECKS, modelHost } from '../nexora-agent.mjs'
+import { save } from '../nexora.mjs'
+
+const BE = 'backend/src/X.cs', FE = 'src/x.ts'
+const scenario = {role:'public',steps:[{do:'open',path:'/login'}],expect:{what:'text',at:{role:'heading'},right:'Mới',wrong:'Cũ'}}
+const first = 'const x = 1;\n', last = 'const x = 2;\n'
+const png = x => Buffer.concat([Buffer.from('89504e470d0a1a0a0000000d494844520000050000000320','hex'),Buffer.alloc(2000,x)])
+function put(path,data) {
+  mkdirSync(dirname(path), {recursive:true})
+  writeFileSync(path,data)
+}
+function setup(t) {
+  const root = mkdtempSync(join(tmpdir(),'nx-'))
+  t.after(() => rmSync(root,{recursive:true,force:true}))
+  const jobs = join(root,'jobs')
+  mkdirSync(jobs)
+  const scope = {be:[BE],fe:[FE]}
+  const bases = {}
+  const mirror = repo => join(root,repo,'.git')
+  for (const [repo,[path]] of Object.entries(scope)) {
+    const cwd = join(root,repo)
+    put(join(cwd,path),first)
+    put(join(cwd,'private.txt'),'private')
+    const git = (...args) => execFileSync('/usr/bin/git',args,{cwd}).toString().trim()
+    git('init','-q')
+    git('add','.')
+    git('-c','user.name=test','-c','user.email=test@localhost','commit','-qm','base')
+    bases[repo] = git('rev-parse','HEAD')
+    git('update-ref','refs/remotes/origin/master',bases[repo])
+  }
+  const id = '5-fix-'+'a'.repeat(16)
+  const job = {schema:1,id,kind:'fix',number:5,model:'gpt-6.3-astra',effort:'high',scope,bases,
+    report_revision:'b'.repeat(64),at:Math.floor(Date.now()/1000),plan:{status:'ready',summary:'x',questions:[],options:[],
+      findings:Object.entries(scope).map(([repo,[path]])=>({repo,path,observation:'x'})),
+      checks:['/login Cũ Mới'],proposed:['Sửa tiêu đề']}}
+  save(join(jobs,id+'.json'),job)
+  mkdirSync(join(root,'decisions'))
+  save(join(root,'decisions/gd3-enabled.json'),{on:true,actor:'admin-ui.'+'b'.repeat(12),at:job.at})
+  const calls = []
+  const deps = {
+    root,jobs,work:join(root,'work'),mirror,permit:()=>true,ready:()=>true,
+    models:join(root,'models.json'),
+    build:async (dir,cmd) => {
+      calls.push(cmd.join(' '))
+      assert.equal(existsSync(join(dir,'.git')),false)
+      assert.equal(readFileSync(join(dir,'private.txt'),'utf8'),'private')
+      return 0
+    },
+    observe:async (dir,example,stage) => {
+      assert.deepEqual(example,scenario)
+      calls.push(stage)
+      for (const [repo,[path]] of Object.entries(scope)) {
+        assert.equal(readFileSync(join(dir,repo,path),'utf8'),stage==='before' ? first : last)
+      }
+      return {status:stage==='before'?'still':'fixed',png:png(stage==='before'?1:2)}
+    },
+    ask:async (dir,phase) => {
+      calls.push(phase)
+      assert.equal(existsSync(join(dir,'repo/fe/private.txt')),false)
+      if (phase==='case') return scenario
+      for (const [repo,[path]] of Object.entries(scope)) put(join(dir,'repo',repo,path),last)
+      return {status:'fixed',reason:'',paths:[],cause:'Sai nhãn',change:'Sửa nhãn',steps:['Mở trang'],reply:'Đã sửa nhãn'}
+    },
+  }
+  const answer = () => JSON.parse(readFileSync(join(jobs,id+'.result')))
+  return {root,jobs,deps,job,id,calls,answer}
+}
+
+test('exact snapshots, trusted reproduction before editing, clean independent build per repo', async t => {
+  const {deps,job,calls,root} = setup(t)
+  const out = await execute(job,deps)
+  assert.equal(out.state,'done',JSON.stringify(out))
+  assert.deepEqual(out.files,{be:{[BE]:last},fe:{[FE]:last}})
+  assert.ok(calls.indexOf('before') < calls.indexOf('fix') && calls.indexOf('fix') < calls.indexOf('after'))
+  assert.deepEqual(calls.slice(-8),['dotnet restore backend/Nexora.sln','dotnet build backend/Nexora.sln --no-restore',
+    'pnpm install --frozen-lockfile','pnpm typecheck','pnpm test','pnpm lint:tokens','pnpm build:staging','after'])
+  assert.equal(out.checks.fe.length,5)
+  assert.equal(out.checks.be.length,2)
+  assert.equal(readFileSync(join(root,'fe',FE),'utf8'),first)
+  assert.equal(existsSync(join(deps.work,job.id)),false)
+})
+
+test('a fault that does not show here is fixed all the same, with the reason and without pictures', async t => {
+  for (const [observe,reason] of [[async ()=>({status:'unsure',note:'Chưa có phiên đăng nhập cho vai này.'}),/phiên/],
+    [async ()=>({status:'fixed',png:png(1)}),/không hiện lỗi/],[async ()=>{ throw new Error('x') },/Không chạy được/],[async ()=>null,/Không chạy được/]]) {
+    const {job,deps,calls,jobs} = setup(t)
+    deps.observe = observe
+    const out = await execute(job,deps)
+    assert.equal(out.state,'done',JSON.stringify(out))
+    assert.match(out.unproved,reason)
+    assert.deepEqual(out.evidence,{})
+    assert.equal(out.checks.fe.length,5)
+    assert.ok(calls.includes('fix'))
+    assert.deepEqual(JSON.parse(readFileSync(join(jobs,job.id+'.case'))),scenario)
+  }
+})
+
+test('a case in the wrong form is asked for once more', async t => {
+  for (const [bad,state] of [[1,'done'],[2,'failed']]) {
+    const {job,deps} = setup(t)
+    const ask = deps.ask
+    let asked = 0
+    deps.ask = async (dir,phase,ctx) => {
+      if (phase!=='case') return ask(dir,phase,ctx)
+      if (asked++) assert.match(ctx.hint,/sai mẫu/)
+      return asked<=bad ? {...scenario,steps:[]} : scenario
+    }
+    assert.equal((await execute(job,deps)).state,state)
+    assert.equal(asked,2)
+  }
+})
+
+test('waiting behind a repair does not use up the time of a job', async t => {
+  const {job,deps} = setup(t)
+  job.at -= 6900
+  assert.equal((await execute(job,deps)).state,'done')
+})
+
+test('wrong base, failed command, a fix that shows no change, identical evidence and mutation are closed',async t => {
+  for (const failure of ['base','build','mutate','same','after','cancel','timeout']) {
+    const {job,deps,calls,jobs} = setup(t)
+    if (failure==='base') job.bases.be = '0'.repeat(40)
+    if (failure==='build') deps.build = async () => 2
+    if (failure==='mutate') deps.build = async dir => { put(join(dir,'private.txt'),'change'); return 0 }
+    if (failure==='same') deps.observe = async (_,__,stage) => ({status:stage==='before'?'still':'fixed',png:png(1)})
+    if (failure==='after') deps.observe = async (_,__,stage) => stage==='before' ? {status:'still',png:png(1)} : {status:'unsure',note:'x'}
+    if (failure==='cancel') deps.build = async () => { put(join(jobs,job.id+'.cancel'),''); return 0 }
+    if (failure==='timeout') job.at -= 7300
+    const out = await execute(job,deps)
+    assert.notEqual(out.state,'done',failure)
+    assert.equal(out.files,undefined)
+    if (!['same','after'].includes(failure)) assert.equal(calls.includes('fix'),false,failure)
+  }
+})
+
+test('refuse unapproved paths, missing files, links, modes, secrets and EF changes after editing', async t => {
+  for (const [key,change] of Object.entries({
+    extra:dir=>put(join(dir,'be/backend/extra.cs'),last),
+    missing:dir=>rmSync(join(dir,'fe',FE)),
+    mode:dir=>chmodSync(join(dir,'be',BE),0o755),
+    link:dir=>{rmSync(join(dir,'be',BE));symlinkSync('/etc/passwd',join(dir,'be',BE))},
+    secret:dir=>put(join(dir,'fe',FE),'ghp_'+'x'.repeat(25)),
+    ef:dir=>put(join(dir,'be',BE),'context.Database.MigrateAsync();'),
+    schema:dir=>put(join(dir,'be',BE),'var query = "ALTER TABLE x";'),
+    oversize:dir=>put(join(dir,'fe',FE),'a'.repeat(120001)),
+    hidden:dir=>put(join(dir,'fe',FE),'value\u200b'),
+  })) {
+    const {job,deps} = setup(t)
+    const ask = deps.ask
+    deps.ask = async (dir,phase) => {
+      const result = await ask(dir,phase)
+      if (phase==='fix') change(join(dir,'repo'))
+      return result
+    }
+    const out = await execute(job,deps)
+    assert.notEqual(out.state,'done',key)
+    assert.equal(out.files,undefined)
+  }
+})
+
+test('one shot queue waits on resources and does not rerun interrupted jobs',async t => {
+  const {jobs,id,deps,answer,calls} = setup(t)
+  deps.ready = () => false
+  await sweep(deps)
+  assert.equal(existsSync(join(jobs,id+'.started')),false)
+  deps.ready = () => true
+  put(join(jobs,id+'.started'),'')
+  await sweep(deps)
+  assert.equal(answer().code,'interrupted')
+  assert.deepEqual(calls,[])
+  const gb = 2**30
+  assert.equal(available(8*gb,40*gb,false),true)
+  for (const args of [[7*gb,40*gb,false],[8*gb,39*gb,false],[8*gb,40*gb,true]]) assert.equal(available(...args),false)
+})
+
+test('permission checked on entry and return and all models restricted to allowlisted TLS',async t => {
+  const {deps,answer,calls} = setup(t)
+  deps.permit = () => !calls.includes('after')
+  await sweep(deps)
+  assert.equal(answer().state,'failed')
+  assert.equal(answer().files,undefined)
+  assert.ok(modelHost('chatgpt.com:443','codex'))
+  for (const h of ['chatgpt.com:80','evil.chatgpt.com:443','chatgpt.com@localhost:443','127.0.0.1:443','github.com:443'])
+    assert.equal(modelHost(h,'codex'),false)
+})
+
+test('check verifies the requested merge tree and never calls a model',async t => {
+  const {deps,job,calls} = setup(t)
+  const git = deps.mirror('fe')
+  const tree = execFileSync('git',['--git-dir',git,'rev-parse',job.bases.fe+'^{tree}']).toString().trim()
+  job.kind = 'check'
+  job.id = job.id.replace('-fix-','-check-')
+  job.live = {repo:'fe',tree_sha:tree,base_sha:job.bases.fe,head_sha:'b'.repeat(40),target:'staging'}
+  deps.merge = async () => ({mirror:git,tree})
+  assert.equal((await execute(job,deps)).state,'done')
+  assert.equal(calls.length,CHECKS.fe.length)
+  job.live.tree_sha = 'a'.repeat(40)
+  assert.notEqual((await execute(job,deps)).state,'done')
+  assert.equal(calls.length,CHECKS.fe.length)
+})
+
+test('fallback starts from the original and has to reproduce again', async t => {
+  const {job,deps,calls} = setup(t)
+  const ask = deps.ask
+  save(deps.models,{selected:{execution: {model:job.model,effort:job.effort},execution_fallback:{model:'claude:spare',effort:'high'}}})
+  let failures = 0
+  deps.ask = async (dir,phase,ctx) => {
+    if (phase==='fix' && !failures++) {
+      put(join(dir,'repo',FE),'tainted')
+      throw new Error('quota')
+    }
+    if (phase==='case') assert.equal(readFileSync(join(dir,'repo','fe',FE),'utf8'),first)
+    return ask(dir,phase,ctx)
+  }
+  assert.equal((await execute(job,deps)).state,'done')
+  assert.equal(calls.filter(x=>x==='before').length,2)
+})
+
+test('off switch, mismatched job and cancel never reach a model',async t => {
+  for (const reason of ['off','invalid','cancel']) {
+    const {deps,job,calls,jobs,root} = setup(t)
+    if (reason==='off') rmSync(join(root,'decisions/gd3-enabled.json'))
+    if (reason==='invalid') save(join(jobs,job.id+'.json'),{...job,number:8})
+    if (reason==='cancel') put(join(jobs,job.id+'.cancel'),'')
+    await sweep(deps)
+    assert.deepEqual(calls,[])
+  }
+})
+
+test('sandbox refuses foreign roots and never gives a build a model login or host networking', () => {
+  const script = new URL('../nexora-agent.sh',import.meta.url)
+  const body = readFileSync(script,'utf8')
+  assert.match(body,/--unshare-all/)
+  assert.match(body,/--clearenv/)
+  assert.doesNotMatch(body,/--share-net|--bind \/run |--ro-bind \/etc /)
+  assert.ok(body.indexOf('--build') < body.indexOf('auth.json'))
+  assert.match(body,/SKIP_DB_INITIALIZATION true/)
+  assert.match(body,/DOTNET_STARTUP_HOOKS/)
+  assert.match(body,/npm_config_offline true/)
+  assert.match(body,/--ro-bind "\$work\/repo"/)
+  assert.throws(()=>execFileSync('bash',[script.pathname,'--build','/tmp','node','--version'],{stdio:'ignore'}))
+  const unit = readFileSync(new URL('../../../systemd/nexora-gd3.service',import.meta.url),'utf8')
+  for (const s of ['MemoryMax=6G','CPUQuota=400%','size=20G','/usr/bin/flock','ConditionPathIsDirectory=/var/lib/nexora-review/jobs'])
+    assert.ok(unit.includes(s),s)
+  assert.doesNotMatch(unit,/github-token|GH_TOKEN/)
+})
+
+test('installer stages pinned tools, rolls back on errors and never activates a project',()=>{
+  const script = new URL('../install-nexora.sh',import.meta.url)
+  const source = readFileSync(script,'utf8')
+  execFileSync('bash',['-n',script.pathname])
+  assert.match(source,/trap rollback EXIT/)
+  assert.match(source,/sha512sum --check/)
+  assert.match(source,/sha256sum --check/)
+  assert.match(source,/^dotnet=8\.0\.\d+$/m)
+  assert.match(source,/^pnpm=10\.\d+\.\d+$/m)
+  assert.match(source,/^node=24\.\d+\.\d+$/m)
+  assert.doesNotMatch(source,/systemctl (enable|start|restart)|mkdir.*\/jobs|\sNEXORA_PLAN=1/)
+  assert.equal((source.match(/^(\w+)_hash=[a-f0-9]{128}$/gm)||[]).length,2)
+  for (const name of ['nexora-review.service','nexora-review.timer','tg-gd2-native.service.d/nexora.conf']) {
+    const unit = readFileSync(new URL('../../../systemd/'+name,import.meta.url),'utf8')
+    assert.doesNotMatch(unit,/NEXORA_PLAN=1|github-token|GH_TOKEN/)
+    if (name==='nexora-review.service') {
+      assert.match(unit,/ConditionPathExists=\/var\/lib\/nexora-review\/start.json/)
+      assert.match(unit,/LoadCredential=github-read:/)
+    }
+  }
+})
+
+test('waiting for the exact master tip does not burn the one start mark',async t=>{
+  const {deps,job,jobs} = setup(t)
+  save(join(jobs,job.id+'.json'),{...job,bases:{...job.bases,fe:'0'.repeat(40)}})
+  await sweep(deps)
+  assert.equal(existsSync(join(jobs,job.id+'.started')),false)
+  assert.equal(existsSync(join(jobs,job.id+'.result')),false)
+})
+
+test('a before-build cache is never reused by independent checks',async t=>{
+  const {deps,job} = setup(t)
+  const cache = join(deps.work,job.id,'cache-fe','marker')
+  const build = deps.build
+  let installs = 0, reused = false
+  deps.build = async (dir,cmd)=>{
+    if (cmd[1]==='install') {
+      installs++
+      reused = existsSync(cache)
+      put(cache,'generated')
+    }
+    return build(dir,cmd)
+  }
+  assert.equal((await execute(job,deps)).state,'done')
+  assert.equal(installs,2)
+  assert.equal(reused,false)
+})
+
+function advance(f, path, text, detached = false) {
+  const cwd = join(f.root,'fe')
+  const git = (...args)=>execFileSync('/usr/bin/git',args,{cwd}).toString().trim()
+  put(join(cwd,path),text)
+  git('add','.')
+  const parent = detached ? [] : ['-p',f.job.bases.fe]
+  const tip = git('-c','user.name=test','-c','user.email=test@localhost','commit-tree',git('write-tree'),...parent,'-m','next')
+  git('update-ref','refs/remotes/origin/master',tip)
+  return tip
+}
+
+test('R1: GĐ2 keeps the analysis parent only across descendant tips preserving every approved blob', async t=>{
+  const {planHooks,REPOS} = await import('../nexora.mjs')
+  for (const variant of ['unrelated','edited','rewritten']) {
+    const f = setup(t)
+    const {root,job,deps} = f
+    const tips = {...job.bases}
+    const hooks = planHooks(root,()=>({...tips}),()=>true,deps.mirror)
+    save(join(root,'start.json'),{repo:REPOS.be.id,project_id:'legacy',generation:'a'.repeat(32),groups:[-10],floor:4,enabled_at:1})
+    const ticketDir = join(root,'ticket')
+    put(join(ticketDir,'TASK.md'),'x')
+    const item = {ticketDir,task:{repo:REPOS.be.name,issueNumber:5,revSha:'9'.repeat(64)}}
+    await hooks.beforeTicket(item)
+    tips.fe = advance(f,variant==='edited'?FE:'private.txt','new',variant==='rewritten')
+    put(join(ticketDir,'RESULT.md'),'report')
+    save(join(ticketDir,'PLAN.json'),job.plan)
+    await hooks.checkResult(item)
+    const meta = join(ticketDir,'plan-meta.json')
+    assert.equal(existsSync(meta),variant==='unrelated',variant)
+    if (variant==='edited') assert.equal(item.planProblem,'Tệp đã duyệt vừa đổi trên master, cần phân tích lại')
+    if (existsSync(meta)) assert.deepEqual(JSON.parse(readFileSync(meta)).bases,job.bases)
+  }
+})
+
+test('R1: a busy master does not change the parent or the clean check tree', async t=>{
+  const f = setup(t)
+  advance(f,'private.txt','new')
+  await sweep(f.deps)
+  assert.ok(existsSync(join(f.jobs,f.id+'.result')))
+  assert.equal(f.answer().state,'done')
+  assert.notEqual(f.job.bases.fe,execFileSync('git',['--git-dir',f.deps.mirror('fe'),'rev-parse','origin/master']).toString().trim())
+})
+
+test('R1: edits to an approved file before or during the run prevent release',async t=>{
+  for (const when of ['before','during','rewrite']) {
+    const f = setup(t)
+    if (when==='before') advance(f,FE,'changed')
+    if (when==='rewrite') advance(f,'private.txt','another root',true)
+    const observe = f.deps.observe
+    f.deps.observe = async (...args)=>{
+      if (when==='during' && args[2]==='after') advance(f,FE,'changed')
+      return observe(...args)
+    }
+    const out = await execute(f.job,f.deps)
+    assert.equal(out.state,'failed',when)
+    if (when!=='rewrite') assert.equal(out.reason,'Tệp đã duyệt vừa đổi trên master, cần phân tích lại')
+    assert.equal(out.files,undefined)
+  }
+})

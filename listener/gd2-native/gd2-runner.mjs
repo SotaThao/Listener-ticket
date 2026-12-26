@@ -309,7 +309,7 @@ async function runTicket(item, opts, { signal, guard }) {
   // Other projects check the ticket and prepare its source here.
   if (opts.beforeTicket) await opts.beforeTicket(item, signal)
   guard()
-  const prompt = buildPrompt(ticketDir, task, opts.agentMd || AGENT_MD)
+  const prompt = buildPrompt(ticketDir, task, opts.agentMd || AGENT_MD) + (item.extraPrompt || '')
   const routing = (typeof opts.routing === 'function' ? opts.routing() : opts.routing) || readModelRouting(opts.secretsDir || SECRETS_DIR)
   const ownerSession = opts.ownerSession ?? (existsSync(OWNER_SESSION) ? OWNER_SESSION : null)
   const staffSession = opts.staffSession ?? (existsSync(STAFF_SESSION) ? STAFF_SESSION : null)
@@ -389,6 +389,7 @@ async function runTicket(item, opts, { signal, guard }) {
       progress.setStage(`fallback_${next.stage}`, 'fallback', `${name} lỗi (${err.message}) → chuyển sang ${next.model}`, { provider: next.provider, model: next.model })
       // What the first model left half done must not pass for the work of the second.
       for (const file of ['PLAN.json', 'RESULT.md']) rmSync(join(ticketDir, file), { force: true })
+      if (item.taskSha) rmSync(join(ticketDir, 'plan-meta.json'), { force: true })
       try {
         guard()
         runResult = await next.run()
@@ -407,6 +408,7 @@ async function runTicket(item, opts, { signal, guard }) {
       progress.setStage('publish', 'publish_github', 'Tải ảnh evidence và cập nhật GitHub Issue', { status: 'publishing' })
       pub = await publishTicketResult({
         signal, guard,
+        receipt: item.taskSha,
         ticketDir,
         task,
         ghToken: (typeof opts.ghToken === 'function' ? opts.ghToken() : opts.ghToken) ?? readGhToken(opts.secretsDir || SECRETS_DIR),
@@ -450,6 +452,7 @@ async function runTicket(item, opts, { signal, guard }) {
       ...(finalTrace ? { trace_steps: finalTrace } : {}),
       usage,
       publish: pub,
+      ...(item.planProblem ? {plan_problem:item.planProblem} : {}),
       verdict,
       result_summary: summary,
       last_action: 'done',
@@ -608,6 +611,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     process.exit(0)
   }
   const opts = options()
+  if (process.env.NEXORA_PLAN === '1') Object.assign(opts, (await import('./nexora.mjs')).planHooks())
   if (process.argv.includes('--once')) {
     await sweepOnce(opts)
     process.exit(0)
