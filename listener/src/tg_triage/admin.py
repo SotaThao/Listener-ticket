@@ -2388,16 +2388,21 @@ def _agent_progress(directory, number, stage):
         return None
 
 
-def _job_image(directory, number, name, env=None):
+def _job_image(directory, number, name, env=None, nx=None):
     source = f"live-{number}.json" if name == "live" else f"issue-{number}.json"
     data = json.loads(_report_file(directory, source, 131072))
     if env and (data.get("env") != env or data.get("number") != number):
         return None
-    job = (data if name == "live" else data.get("agent") or {}).get("job") or data.get("job")
+    source = data if name == "live" else data.get("agent") or {}
+    evidence = source.get("evidence") or {} if nx else None
+    job = (evidence.get("job") if name == "live" and nx else source.get("job")) or data.get("job")
+    if nx and (not isinstance(evidence, dict) or not evidence.get(name+".png")
+               or not isinstance(job, str) or job.split("-")[1:2] != ["live" if name == "live" else "fix"]):
+        return None
     if type(job) is not str or not _JOB.fullmatch(job) or job.split("-")[0] != str(number):
         return None
     png = _report_file(directory / "jobs", f"{job}-{name}.png", 8 << 20)
-    if not png.startswith(b"\x89PNG\r\n\x1a\n"):
+    if not png.startswith(b"\x89PNG\r\n\x1a\n") or nx and hashlib.sha256(png).hexdigest() != evidence[name+".png"]:
         raise ValueError("invalid image")
     return png
 
@@ -2422,10 +2427,13 @@ def _agent_work(directory, number, data, nx=None):
             checks=_checks(agent.get("checks", [])),
             images=[name for name in ("before", "after") if _JOB.fullmatch(job) and job.startswith(f"{number}-")
                     and (directory / "jobs" / f"{job}-{name}.png").is_file()])
-        with suppress(OSError, ValueError, AttributeError):
+        with suppress(OSError, ValueError, TypeError, AttributeError):
             live = json.loads(_report_file(directory, f"live-{number}.json", 16384))
             if nx:
-                if live.get("number") == number and live.get("env") in TARGETS and _JOB.fullmatch(live.get("job") or ""):
+                evidence = live.get("evidence") or {}
+                job = evidence.get("job") or ""
+                if (live.get("number") == number and live.get("env") in TARGETS and _JOB.fullmatch(job)
+                        and job.startswith(f"{number}-live-") and evidence.get("live.png")):
                     view["live_image"] = live["env"]
                 return view
             view["live"] = dict({key: _bounded(live.get(key), 400) for key in ("state", "verdict", "code", "note")},
@@ -2465,7 +2473,7 @@ def _agent_reports(directory, path, *, summary=False, nx=None, repo=None, env=No
         return dict(number=number, state=item["state"],
                     **{stage: _agent_progress(directory, number, stage) for stage in ("gd2", "gd3")})
     if match[2][1:-4] in _JOB_IMAGES:
-        return _job_image(directory, number, match[2][1:-4], env)
+        return _job_image(directory, number, match[2][1:-4], env, nx)
     if match[2] == "/changes.patch":
         if nx:
             item = item.get("patches", {}).get(repo, {})
@@ -3431,7 +3439,10 @@ class _Handler(BaseHTTPRequestHandler):
                 return
             try:
                 found, _ = self._sources()
-                source = _project_filter(parse_qs(self.path.partition("?")[2]), found) or found[0]
+                query = parse_qs(self.path.partition("?")[2], keep_blank_values=True, max_num_fields=1)
+                if query and (set(query) != {"project"} or query["project"][0] in ("", "all")):
+                    raise ValueError()
+                source = _project_filter(query, found) or found[0]
             except ValueError:
                 self._json(404, {"error": "not_found"})
                 return
