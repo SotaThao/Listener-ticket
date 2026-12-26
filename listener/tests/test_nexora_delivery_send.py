@@ -205,6 +205,47 @@ class Sender(Release):
         self.tick()
         self.assertIn('edit_draft', self.view['actions'])
         self.assertFalse(self.telegram.sent)
+        text = files.frames()['completion'].replace('{mô tả}', 'bộ lọc')
+        gate.revoke(self.paths, 'reply', N, dict(actor='admin'), lambda *a:None)
+        self.command('edit_draft', draft_revision=self.view['reply']['revision'], text=text)
+        self.tick()
+        self.deliver()
+        self.assertFalse(self.telegram.sent)
+        self.assertIn('approve_send', self.view['actions'])
+        reply = self.view['reply']
+        self.command('approve_send', draft_revision=reply['revision'], draft_sha=reply['draft_sha'],
+                     source_sha=self.view['source']['source_sha'])
+        self.tick()
+        self.deliver()
+        self.assertEqual(len(self.telegram.sent), 1)
+
+    def test_edit_while_telegram_verifies_does_not_bypass_manual_approval(self):
+        self.stage()
+        self.approve(target='master')
+        frame = files.frames()['completion']
+        # Remove the description before the ticket becomes eligible.
+        self.command('edit_draft', draft_revision=self.view['reply']['revision'], text=frame)
+        self.tick()
+        self.assertEqual(self.view['reply']['text'], frame)
+        self.fe.merge(43)
+        self.built(self.fe, 'master')
+        self.samples()
+        self.live_result()
+        self.deliver()
+        self.command('edit_draft', draft_revision=self.view['reply']['revision'],
+                     text=frame.replace('{mô tả}', 'bộ lọc'))
+        self.tick()
+        self.deliver()
+        self.assertFalse(self.telegram.sent)
+        self.assertIn('approve_send', self.view['actions'])
+
+    def test_admin_refuses_invalid_draft_without_revoking(self):
+        self.drafts()
+        before = gate.read_ledger(self.paths)
+        status, _ = self.env.admin.command(dict(action='edit_draft', ticket=N, revision=self.view['revision'],
+            payload=dict(draft_revision=self.view['reply']['revision'], text='https://host.invalid')), 'admin')
+        self.assertEqual(status, 409)
+        self.assertEqual(gate.read_ledger(self.paths), before)
 
     def test_invalid_description(self):
         self.drafts()

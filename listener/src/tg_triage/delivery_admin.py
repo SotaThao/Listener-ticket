@@ -205,6 +205,8 @@ class DeliveryAdmin:
             draft = ticket.get("reply") or {}
             if draft.get("draft_revision") != payload["draft_revision"]:
                 raise Rejected(409, "revision_changed")
+            if action == "edit_draft" and flow.check_text(files.frames()["completion"], payload["text"]):
+                raise Rejected(409, "bad_request")
             if action == "approve_send":
                 if not self.telegram_send or ticket["gates"].get("telegram_send") is not True:
                     raise Rejected(409, "gate_closed")

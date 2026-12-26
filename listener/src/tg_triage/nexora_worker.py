@@ -985,10 +985,12 @@ class Worker:
         if self.settle_reply(n, rid):
             return
         previous = self.s.one("SELECT * FROM sends WHERE ticket=?", n)
-        if self.gates()["telegram_send"] is not True:
+        draft = self.s.draft(n)
+        missing = needs_description(self.frame, draft["text"]) or check_text(self.frame, draft["text"])
+        if self.gates()["telegram_send"] is not True or missing:
             self.s.void_approvals(n, "reply")
             self.s.update_ticket(n, content_changed=1, bump=False)
-        t, draft = self.s.ticket(n), self.s.draft(n)
+        t = self.s.ticket(n)
         vector["tickets"][str(n)]["reply"] = draft["reply_seq"]
         require(not gate.check(self.paths, vector), REVOKED)
         self.s.replace("releases", ticket=n, release_id=rid, versions=json.dumps(versions), checked_at=self.now())
@@ -1011,7 +1013,7 @@ class Worker:
         approval = self.s.approval(n, "reply")
         origin = "owner" if approval else "auto"
         if kind == "send":
-            if needs_description(self.frame, draft["text"]) or check_text(self.frame, draft["text"]):
+            if missing:
                 self.s.move(n, "reply_wait", reason="Cần duyệt mô tả trước khi gửi")
                 return
             if not self.gates()["telegram_send"]:
