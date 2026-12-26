@@ -342,7 +342,7 @@ class Worker:
                    status,self.s.now(),json.dumps(result),key)
         files.write_json(self.paths.claims / f"{claim}.result.json",dict(schema=1,status=status,at=self.now()))
 
-    def write(self,n,repo,kind,target,binding,vector,payload,call,*,pr=None,observed=None):
+    def write(self,n,repo,kind,target,binding,vector,payload,call,*,pr=None,observed=None,precheck=None):
         key = f"{NEXORA}:{self.s.policy()['generation']}:{n}:{repo}:{kind}:{target}:{binding}"
         old = self.s.one("SELECT * FROM operations WHERE op_key=?",key)
         if old:
@@ -357,9 +357,13 @@ class Worker:
         self.issue(self.entry(n),kind=="close_issue")
         claim = self.reserve(key,n,kind,target,vector,pr,payload)
         try:
+            if precheck:
+                precheck()
             self.authorise(n,kind,target,vector)
         except ERRORS:
             self.finish(key,claim,"not_sent")
+            if kind=="merge":
+                raise Hold("Đã bỏ nháp nhưng chưa thể gộp, cần đối soát") from None
             raise
         try:
             result = call()
@@ -378,6 +382,12 @@ class Worker:
                 continue
             item = report["patches"][key]
             patch = files.read_bytes(self.paths.inbox / f"issue-{n}-{key}-{item['patch_sha']}.patch",65536)
+            hub = self.github[key]
+            pins = self.gates()["workflow_blob"][key]
+            for target in TARGETS:
+                version = git.ref(hub,target)
+                require(hub.get(f"/contents/{repo.workflow_path}?ref={version}")["sha"]==git.sha(pins[target]),
+                        "Quy trình dựng khác bản đã ghim")
             prepared[key] = git.prepare(self.github[key],repo,item,report,patch)
         for key,tree in prepared.items():
             hub, item = self.github[key],report["patches"][key]
@@ -449,6 +459,9 @@ class Worker:
 
     def cancel(self,n,issue):
         hub = self.github["be"]
+        if issue["state"]=="closed":
+            for op in self.s.all("SELECT * FROM operations WHERE ticket=? AND kind='close_issue' AND status='unknown'",n):
+                self.finish(op["op_key"],op["claim"],"done","closed")
         require(not gate.unfinished_claims(self.paths,ticket=n)
                 and not self.s.one("SELECT 1 FROM operations WHERE ticket=? AND status IN ('unknown','reserved')",n),
                 UNKNOWN)
@@ -574,6 +587,14 @@ class Worker:
                 return self.read_merge(n,row,pr,vector)
             base,tree,_,_ = git.preview(hub,row,pr,report["patches"][repo])
             require((base,tree)==(row["base_sha"],row["tree_sha"]) and git.method(hub,info,target)==method,CHANGED)
+            def confirm():
+                require(git.method(hub,info,target)==method, REVOKED)
+                current = git.pull(hub,info,row)
+                require(current["draft"] is (kind=="ready") and current["merged"] is False
+                        and current["merge_commit_sha"]==pr["merge_commit_sha"]
+                        and current["base"]["sha"]==base==git.ref(hub,target)
+                        and current["mergeable"] is True
+                        and (kind=="ready" or current["mergeable_state"]=="clean"), CHANGED)
             if kind=="ready":
                 node = pr["node_id"]
                 require(isinstance(node,str) and node)
@@ -582,12 +603,12 @@ class Worker:
                     require(result["id"]==node and result["isDraft"] is False,UNKNOWN)
                     return node
                 self.write(n,repo,kind,target,binding,vector,node,call,pr=row["number"],
-                           observed=node if pr["draft"] is False else None)
+                           observed=node if pr["draft"] is False else None,precheck=confirm)
             else:
                 require(pr["draft"] is False and pr["mergeable_state"]=="clean",CHANGED)
                 payload = dict(sha=row["head_sha"],merge_method=method)
                 self.write(n,repo,kind,target,binding,vector,payload,
-                           lambda:hub.put(f"/pulls/{number}/merge",payload)["sha"],pr=row["number"])
+                           lambda:hub.put(f"/pulls/{number}/merge",payload)["sha"],pr=row["number"],precheck=confirm)
         self.read_merge(n,row,git.pull(hub,info,row),vector)
 
     def read_merge(self,n,row,pr,vector):

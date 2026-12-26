@@ -366,3 +366,77 @@ class Worker(Scenario):
         self.gates['github_write'] = True
         self.tick()
         self.assertFalse(self.fe.writes())
+
+    def test_missing_ledger_voids_approval(self):
+        self.drafts()
+        self.approve()
+        self.paths.ledger.unlink()
+        self.tick()
+        self.assertFalse(self.overview['policy']['enabled'])
+        self.assertNotIn('external_wait',[p['state'] for p in self.view['prs']])
+        self.assertFalse((self.paths.fixes / 'execute-101.json').exists())
+
+    def test_wrong_master_tree_and_changed_patch_held(self):
+        self.drafts()
+        # GitHub may propose a result other than the approved bytes.
+        preview = self.fe.pulls[43]['merge_commit_sha']
+        self.fe.commits[preview]['tree'] = self.fe.tree({'src/demo.ts':self.fe.blob(b'unexpected')})
+        self.tick()
+        self.assertFalse(any(p['actions'] for p in self.view['prs']))
+
+    def test_branch_rules_rechecked_after_reserving(self):
+        self.fe.right = True
+        self.drafts()
+        original = worker.Worker.reserve
+        def change(w,key,n,kind,*args):
+            claim = original(w,key,n,kind,*args)
+            if kind=='merge':
+                self.fe.right=False
+            return claim
+        with patch.object(worker.Worker,'reserve',change):
+            self.approve('merge')
+        self.assertFalse(self.fe.writes('merge'))
+        self.assertIn('nháp', self.view['reason'])
+
+    def test_cancel_confirmed_after_response_loss(self):
+        self.drafts()
+        files.write_json(self.paths.revoke / '101.cancel', dict(schema=1,ticket=N))
+        def lost(*args):
+            self.be.issue['state']='closed'
+            raise GitHubError()
+        with patch.object(self.be,'patch',side_effect=lost) as call:
+            self.tick()
+            self.tick()
+            self.assertEqual(call.call_count,1)
+        self.assertEqual(self.view['state'],'cancelled')
+
+    def test_external_approval_invalid_if_base_moves(self):
+        self.drafts()
+        self.approve()
+        p = self.fe.pulls[42]
+        p['base']['sha'] = self.fe.refs['staging'] = SHA
+        p['merge_commit_sha'] = self.fe.commit(self.fe.commits[p['head']['sha']]['tree'],[SHA,p['head']['sha']])
+        self.tick()
+        self.assertEqual(self.view['prs'][0]['state'],'merge_wait')
+        self.fe.merge()
+        self.tick()
+        self.assertEqual(self.view['prs'][0]['state'],'merge_unknown')
+
+    def test_invalid_preapproval_issue_actor(self):
+        self.propose()
+        self.be.issue['user']['id'] = 999
+        self.tick()
+        self.assertFalse(self.fe.writes())
+
+    def test_unknown_branch_recovered_without_ref_replay(self):
+        self.fe.fail('POST','^/git/refs$',applied=True)
+        self.drafts()
+        self.tick()
+        self.assertEqual(len(self.fe.writes('/git/refs')),1)
+        self.assertEqual(len(self.view['prs']),2)
+
+    def test_pr_must_bind_master_workflow_even_before_listener_writes(self):
+        self.propose()
+        self.gates['workflow_blob']['fe']['staging']='1'*40
+        self.tick()
+        self.assertFalse(self.fe.writes())

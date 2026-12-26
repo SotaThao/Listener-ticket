@@ -104,7 +104,7 @@ def validate_patch(repo, item, report, patch):
                           patch, re.M), "Không được đổi loại tệp")
     if repo == "be":
         require(not re.search(rb"^\+.*(?:\b(?:Migrate(?:Async)?|EnsureCreated(?:Async)?|EnsureDeleted(?:Async)?|"
-                              rb"MigrationBuilder|ExecuteSql\w*|HasColumn\w*)\b|(?:CREATE|ALTER|DROP)\s+TABLE)",
+                              rb"MigrationBuilder|ModelBuilder|ToTable|IEntityTypeConfiguration|OnModelCreating|ExecuteSql\w*|HasColumn\w*)\b|(?:CREATE|ALTER|DROP)\s+TABLE)",
                               patch, re.I | re.M), "Không được thay cấu trúc dữ liệu")
 
 
@@ -182,6 +182,11 @@ def run(paths, *, review_state=P.reports, source_db, now=None, profile_path=PROF
             written.append(n)
         except (OSError, ValueError, KeyError, AttributeError, TypeError, RecursionError):
             continue
+    # A refresh can run twice in one second. Withdraw invalid entries even if their stamp still matches.
+    for name in files.names(paths.inbox):
+        match = re.fullmatch(r"issue-(\d+)\.json",name)
+        if match and int(match[1]) not in written:
+            (paths.inbox / name).unlink(missing_ok=True)
     # Publish the snapshot last. Readers require the same timestamp on every entry.
     files.write_json(paths.inbox / "route.json", dict(route, live=owned(site, source_db)))
     return written

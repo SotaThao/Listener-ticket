@@ -126,3 +126,19 @@ class Intake(Setup):
             s.link(N, 'be', 'staging', 44, 'branch', SHA, SHA, [])
         self.assertEqual(len(s.linked_tickets(rows[0]['number'])), 1)
         self.assertIn('release_id', {r['name'] for r in s.all('PRAGMA table_info(sends)')})
+
+    def test_same_second_bad_report_cannot_reuse_inbox(self):
+        self.source()
+        self.report()
+        self.assertEqual(self.export(),[N])
+        self.env.write(self.env.review / 'issue-101-fe.patch', b'changed')
+        self.assertEqual(self.export(),[])
+        self.assertFalse((self.paths.inbox/'issue-101.json').exists())
+
+    def test_no_schema_migration_hidden_in_change(self):
+        for expression in ('db.Database.MigrateAsync();', 'new MigrationBuilder()', 'Database.EnsureCreated();',
+                           'modelBuilder.Entity<Demo>().ToTable("Changed");','db.ExecuteSqlRaw(sql);'):
+            patch = ('--- a/backend/Demo.cs\n+++ b/backend/Demo.cs\n@@ -1 +1 @@\n-x\n+'+expression+'\n').encode()
+            item = dict(base_sha=SHA,patch_sha=files.digest(patch),changed=[PATHS['be']],checks=checks('be'))
+            with self.assertRaises(ValueError,msg=expression):
+                intake.validate_patch('be', item, dict(bases={'be':SHA},scope={'be':[PATHS['be']]}), patch)
