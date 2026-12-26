@@ -220,7 +220,7 @@ def deliver(github, ask):
     newest = bool(head) and github.get(f"/compare/{main}...{head}").get("behind_by") == 0
     wanted = {**contents(at_main), **accepted(at_main, files)}
     if not newest or contents(read._main_tree(head)[1]) != wanted:
-        if head and mark(number) not in github.get("/git/commits/" + head).get("message", "") and head != ask.get("over"):
+        if head and mark(number) not in github.get("/git/commits/" + head).get("message", "").splitlines() and head != ask.get("over"):
             return {"status": "foreign", "head": head}
         entries = [{"path": path, "mode": at_main.get(path, {}).get("mode", "100644"), "type": "blob", "sha": github.post(
             "/git/blobs", {"content": base64.b64encode(text.encode()).decode(), "encoding": "base64"})["sha"]}
@@ -259,6 +259,28 @@ def deliver(github, ask):
     return {"status": "done", "pr": pull["number"], "head": head}
 
 
+def deployment(github, commit, pinned):
+    """The proofs that a commit of main is live. `pinned`: the workflow that has to have deployed it."""
+    proofs = Reader(github, pinned)._evidence(commit)[0]
+    if proofs["version"] == "fail":  # a later merge may be live already, and it contains this one
+        live = github.version()
+        if live and github.get(f"/compare/{commit}...{live}").get("status") == "ahead":
+            proofs["version"] = "pass"
+    return {"deployed": flow.proof_status(proofs), "proofs": proofs}
+
+
+def landing(github, ask):
+    """Is a pull request, whatever became of its ticket, on its way online? Only reads."""
+    pull = github.get(f"/pulls/{ask['pr']}")
+    if pull.get("number") != ask["pr"]:
+        raise Refused("pr")
+    if not pull.get("merged"):
+        return {"status": "open" if pull.get("state") == "open" else "closed"}
+    commit = pull["merge_commit_sha"]
+    return {"status": "merged", "commit": commit,
+            **deployment(github, commit, github.get(f"/contents/{flow.WORKFLOW_PATH}?ref={commit}").get("sha"))}
+
+
 def look(github, ask):
     """What GitHub says about the pull request now, and after the merge about the deployment."""
     pull = github.get(f"/pulls/{ask['pr']}")
@@ -272,12 +294,7 @@ def look(github, ask):
                     "reasons": ["other_content"], "proofs": {"content": "fail"}}
         # The workflow that deployed must be the one that was there when the change was approved.
         pinned = github.get(f"/contents/{flow.WORKFLOW_PATH}?ref={ask['main']}").get("sha")
-        proofs = Reader(github, pinned)._evidence(commit)[0]
-        if proofs["version"] == "fail":  # a later merge may be live already, and it contains this one
-            live = github.version()
-            if live and github.get(f"/compare/{commit}...{live}").get("status") == "ahead":
-                proofs["version"] = "pass"
-        return {"status": "merged", "commit": commit, "head": head, "deployed": flow.proof_status(proofs), "proofs": proofs}
+        return {"status": "merged", "commit": commit, "head": head, **deployment(github, commit, pinned)}
     if pull.get("state") != "open":
         return {"status": "closed", "head": head}
     read = Reader(github)
@@ -337,7 +354,7 @@ def without_parameters(match):
     # Bare hosts and relative paths are common in chat. A sentence ending in "?" is not a URL.
     value = match[0]
     base, marker, rest = re.split(r"([?#])", value, maxsplit=1) if "?" in value or "#" in value else (value, "", "")
-    if not rest or not ("/" in base or "." in base or re.match(r"[^\s=&?#]+=", rest)):
+    if not rest or not ("/" in base or "." in base or re.search(r"[=&%]", rest)):
         return value
     return base + rest[len(rest.rstrip(".,;:!)]}>\"'`")):]
 
@@ -369,8 +386,8 @@ def issues_page(github, page, size=100):
     return items
 
 
-def issue(github, ask):
-    """The issue for a group of messages. Its mark says which one, so asking again finds it instead of making another."""
+def find(github, ask):
+    """The issue made for a group of messages, if there is one. Its mark says which."""
     found = marked("tin", ask["source"])
     for page in itertools.count(1):  # to the very end: a page that cannot be read raises, and nothing is made
         items = issues_page(github, page)
@@ -378,7 +395,14 @@ def issue(github, ask):
             if found in (item.get("body") or "") and "pull_request" not in item:
                 return {"status": "done", "number": item["number"]}
         if not items:
-            break
+            return {"status": "missing"}
+
+
+def issue(github, ask):
+    """The issue for a group of messages. Asking again finds it instead of making another."""
+    there = find(github, ask)
+    if there["status"] == "done":
+        return there
     title = redact(sanitize(clean(ask["title"]), inline=True, escape_html=False))[:200] or "Yêu cầu chưa có tiêu đề"
     quotes, size, texts = [], 0, [text for text in ask["messages"] if text.strip()]
     for text in texts:  # GitHub refuses a body of more than 65536 characters, and would refuse it for ever
@@ -387,12 +411,12 @@ def issue(github, ask):
             quotes.append(f"Còn {len(texts) - len(quotes)} tin, xem trong Admin.")
             break
         quotes.append(quote)
-    lines = ["### Nội dung người gửi", *(quotes or ["Chỉ có ảnh."]), *([f"Kèm {ask['pictures']} ảnh, xem trong Admin."] if ask.get("pictures") else []), found]
+    lines = ["### Nội dung người gửi", *(quotes or ["Chỉ có ảnh."]), *([f"Kèm {ask['pictures']} ảnh, xem trong Admin."] if ask.get("pictures") else []), marked("tin", ask["source"])]
     made = github.post("/issues", {"title": title, "body": "\n\n".join(lines), "labels": [LABEL]})
     return {"status": "done", "number": made["number"]}
 
 
-ASKS = {"deliver": deliver, "look": look, "merge": merge, "issue": issue}
+ASKS = {"deliver": deliver, "look": look, "merge": merge, "issue": issue, "find": find, "landing": landing}
 
 
 def answer(ask, github=None):

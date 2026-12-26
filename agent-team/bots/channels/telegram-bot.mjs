@@ -34,14 +34,22 @@ export function telegramBot(name, { token }, { fetch = globalThis.fetch, api = '
   const address = message => ({ kenh: `${name}:${message.chat.id}`, ma: String(message.message_id), nguoi: String(message.from?.id ?? message.sender_chat?.id ?? '') })
   let last
   return {
-    async receive(cursor, { wanted = () => true, signal, attempts = last?.cursor === cursor ? last?.attempts : 0 } = {}) {
+    async receive(cursor, { wanted = () => true, arrived = () => {}, signal, attempts = last?.cursor === cursor ? last?.attempts : 0 } = {}) {
       const updates = await call('getUpdates', { ...(cursor ? { offset: Number(cursor) } : {}), timeout: SECONDS, allowed_updates: ['message'] }, signal)
+      // All of them have arrived now. Whether they are wanted must not depend on how long a picture takes.
+      const take = new Set(updates.filter(({ message }) => {
+        if (!message || message.from?.is_bot) return false
+        const { kenh, ma, nguoi } = address(message)
+        return wanted(kenh, nguoi, ma)
+      }))
+      if (take.size) arrived()
       const messages = []
-      for (const [index, { update_id, message }] of updates.entries()) {
-        if (!message || message.from?.is_bot) continue
+      for (const [index, update] of updates.entries()) {
+        if (!take.has(update)) continue
+        const { update_id, message } = update
         const { kenh, ma, nguoi } = address(message), noi_dung = message.text ?? message.caption ?? ''
         const image = message.photo?.at(-1) ?? (/^image\/(?:png|jpeg|webp)$/.test(message.document?.mime_type || '') ? message.document : null)
-        if ((!noi_dung.trim() && !image) || !wanted(kenh, nguoi, ma)) continue
+        if ((!noi_dung.trim() && !image) || !wanted(kenh, nguoi, ma)) continue // the sender may have been taken off the list by now
         const pictures = []
         let missing = ''
         if (image) try { pictures.push(await picture(image.file_id, signal)) } catch (error) {

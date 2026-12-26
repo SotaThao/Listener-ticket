@@ -14,10 +14,12 @@ const assigned = (ctx, connection) => ctx.team.channels().filter(channel => chan
 /** Do `body` for every channel, with the project it was assigned to. One that fails holds up no other (MM-101); it is said at the end. */
 async function everyChannel(ctx, body) {
   let busy = false, trouble
-  for (const { ma } of assigned(ctx)) {
+  // A channel that is off comes along as long as something of it may already be an issue on GitHub.
+  const working = () => ctx.team.channels().filter(channel => channel.bat || ctx.team.incoming(channel.ma, 'tao').length)
+  for (const { ma } of working()) {
     if (ctx.team.stopped('listener')) break
     // Another channel may have been reassigned while we waited for AI or GitHub.
-    const channel = assigned(ctx).find(c => c.ma === ma)
+    const channel = working().find(c => c.ma === ma)
     if (!channel) continue
     try { busy = await body(ctx.of(channel.du_an), channel) || busy } catch (error) {
       if (error.quota) throw error // the same for all of them
@@ -31,23 +33,29 @@ async function everyChannel(ctx, body) {
 /** One look at one connection. A connection that does not work holds up no other (MM-101). */
 export async function receive(ctx, name, connection, signal) {
   const created = [], saved = ctx.team.cursor(name, { withRetry: true })
-  let routing
+  // The project of each message, or false. Decided once, when it arrives: fetching its picture may take long, and may fail.
+  const routed = new Map(Object.entries(saved.retry?.projects || {}))
+  const keep = () => ctx.team.keepRouting(name, saved.cursor, { attempts: saved.retry?.attempts, projects: Object.fromEntries(routed) })
   try {
     // The connection waits for messages. A channel switched on meanwhile counts at once, one that moved keeps its project.
     const before = new Map(assigned(ctx, name).map(channel => [channel.ma, channel.du_an]))
     const now = kenh => ctx.team.channels().find(channel => channel.ma === kenh)
-    const kept = (kenh, ma) => saved.retry?.projects[`${kenh}/${ma}`]
-    const original = (kenh, ma) => kept(kenh, ma) ?? before.get(kenh) ?? now(kenh)?.du_an
-    const wanted = (kenh, nguoi, ma) => {
-      const channel = now(kenh)
-      return Boolean(channel && (channel.bat || kept(kenh, ma)) && original(kenh, ma) && (nguoi === undefined || !channel.nguoi_gui || channel.nguoi_gui.includes(nguoi)))
+    const allowed = (channel, nguoi) => nguoi === undefined || !channel.nguoi_gui || channel.nguoi_gui.includes(nguoi)
+    const route = (kenh, nguoi, ma) => {
+      const key = `${kenh}/${ma}`
+      if (routed.has(key)) return routed.get(key)
+      const channel = now(kenh), du_an = Boolean(channel?.bat && allowed(channel, nguoi)) && (before.get(kenh) ?? channel.du_an)
+      if (ma !== undefined) routed.set(key, du_an)
+      return du_an
     }
-    const { messages, cursor, pending, attempts } = await connection.receive(saved.cursor, { wanted, signal, attempts: saved.retry?.attempts })
-    const accepted = messages.filter(m => wanted(m.kenh, m.nguoi, m.ma)).map(m => ({ ...m, du_an: original(m.kenh, m.ma), da_nhan: Boolean(kept(m.kenh, m.ma)), anh: [] }))
-    routing = { attempts: saved.retry?.attempts, projects: { ...saved.retry?.projects, ...Object.fromEntries([...messages, ...pending || []].map(({ kenh, ma, nguoi }) => [`${kenh}/${ma}`, wanted(kenh, nguoi, ma) && original(kenh, ma)])) } }
+    const wanted = (kenh, nguoi, ma) => Boolean(route(kenh, nguoi, ma) && now(kenh) && allowed(now(kenh), nguoi))
+    // Kept before the first picture is fetched: the program may be stopped right there, and the batch comes again.
+    const arrived = () => { if (routed.size) keep() }
+    const { messages, cursor, pending, attempts } = await connection.receive(saved.cursor, { wanted, arrived, signal, attempts: saved.retry?.attempts })
+    const accepted = messages.filter(m => wanted(m.kenh, m.nguoi, m.ma)).map(m => ({ ...m, du_an: route(m.kenh, m.nguoi, m.ma), da_nhan: true, anh: [] }))
     // Only retain routing decisions, never the pictures or text of a batch that Telegram will deliver again.
     let retry = cursor === saved.cursor ? saved.retry : undefined
-    if (pending) retry = { attempts, projects: Object.fromEntries(pending.map(({ kenh, ma, nguoi }) => [`${kenh}/${ma}`, wanted(kenh, nguoi, ma) && original(kenh, ma)])) }
+    if (pending) retry = { attempts, projects: Object.fromEntries(pending.map(({ kenh, ma, nguoi }) => [`${kenh}/${ma}`, route(kenh, nguoi, ma)])) }
     const folder = join(ctx.home, 'anh')
     function savePicture(data) {
       const file = createHash('sha256').update(data).digest('hex').slice(0, 32) + (data[0] === 0x89 ? '.png' : data[0] === 0xff ? '.jpg' : '.webp')
@@ -65,8 +73,8 @@ export async function receive(ctx, name, connection, signal) {
     return ctx.team.received(name, accepted, cursor, { savePicture, retry })
   } catch (error) {
     for (const file of created) rmSync(file, { force: true })
-    // The batch comes again. Remember whose it was, or a channel moved meanwhile would take it to another repository.
-    if (routing) try { ctx.team.keepRouting(name, saved.cursor, routing) } catch { /* the store does not answer at all */ }
+    // The batch comes again. Remember whose it was, or a channel moved or switched off meanwhile would lose it to another repository.
+    if (routed.size) try { keep() } catch { /* the store does not answer at all */ }
     if (signal?.aborted) return 0
     ctx.team.connectionFailed(name, error.message)
     throw Object.assign(new Error(`${name}: ${error.message}`), { again: true })
@@ -170,8 +178,14 @@ async function makeChannel(ctx, channel) {
     const groups = Map.groupBy(ctx.team.incoming(channel.ma, 'tao'), message => message.nhom)
     for (const [first, messages] of groups) {
       const source = `${channel.ma}/${first}`, texts = messages.map(message => message.noi_dung), pictures = messages.flatMap(message => message.anh).length
-      if (ctx.team.stopped('listener') || !assigned(ctx).some(c => c.ma === channel.ma && c.du_an === channel.du_an)) return false
-      const { status, code, number } = await github(ctx, { op: 'issue', source, title: messages[0].tieu_de, messages: texts, pictures })
+      const now = ctx.team.channels().find(c => c.ma === channel.ma && c.du_an === channel.du_an)
+      if (ctx.team.stopped('listener') || !now) return false
+      // Switched off: no new issue. But the one that was asked for may be there, and only its number got lost.
+      const { status, code, number } = await github(ctx, now.bat ? { op: 'issue', source, title: messages[0].tieu_de, messages: texts, pictures } : { op: 'find', source })
+      if (status === 'missing') {
+        askOwner(ctx.team, channel.ma, messages, messages[0].luu_y, 'Kênh bị tắt trước khi tạo ticket. Chọn ticket đang mở, hoặc bật lại kênh rồi tạo ticket mới.')
+        continue
+      }
       if (status === 'refused' && code === 'github_422') {
         askOwner(ctx.team, channel.ma, messages, messages[0].luu_y, 'GitHub từ chối tạo ticket 3 lần (422).')
         continue
@@ -190,7 +204,7 @@ async function makeChannel(ctx, channel) {
     return groups.size > 0
 }
 
-export const sortMessages = (all, signal) => everyChannel(all, (ctx, channel) => sortChannel(ctx, channel, signal))
+export const sortMessages = (all, signal) => everyChannel(all, async (ctx, channel) => channel.bat && sortChannel(ctx, channel, signal))
 export const makeTickets = all => everyChannel(all, makeChannel)
 
 /** Make the tickets before sorting the next channel, so it can see them even in the same round (EC-60). */
@@ -198,7 +212,7 @@ export async function sortAndMake(all, signal) {
   let quota
   const busy = await everyChannel(all, async (ctx, channel) => {
     let sorted, made
-    try { if (!quota) sorted = await sortChannel(ctx, channel, signal) }
+    try { if (!quota && channel.bat) sorted = await sortChannel(ctx, channel, signal) }
     catch (error) { if (!error.quota) throw error; quota = error }
     finally { made = await makeChannel(ctx, channel) } // a sort failure must not hold up a previous decision (MM-101)
     return made || sorted

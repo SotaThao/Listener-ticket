@@ -179,7 +179,7 @@ test('a secret in DEV notes refuses the result before images, fix or Owner escal
   assert.equal(s.team.get(id).ban_sua, null)
   assert.ok(!json(s.team.history(id)).includes(key))
   assert.equal((await fix(s.ctx, s.dev())).trang_thai, 'dang-kiem')
-  assert.equal(uploads, 1)
+  assert.equal(uploads, 2) // before and after
   assert.deepEqual(s.team.history(id).at(-1).du_lieu.luu_y, ['Kiểm màn hẹp'])
 })
 
@@ -465,19 +465,25 @@ test('a start written down by an older program does not bring back the steps of 
   }
   assert.equal((await fix(ctx, claim)).trang_thai, 'dang-kiem')
   assert.equal(source, 'const a = 1;')
+  // Said once more with the step, or every restart would leave out what was saved since.
+  assert.ok(team.history(id).findLast(e => e.su_kien === 'bat-dau').du_lieu.buoc > 0)
 })
 
-for (const stop of ['ticket', 'everything', 'nothing']) test('pictures of DEV go to GitHub only while it may work: stopped ' + stop, async t => {
+for (const stop of ['ticket', 'everything', 'between', 'nothing']) test('pictures of DEV go to GitHub only while it may work: stopped ' + stop, async t => {
   const uploads = [], s = await setup(t), id = s.toFix(), { ctx, team } = s, { run } = ctx.deps
-  ctx.deps.upload = async ({ pngs }) => { uploads.push(pngs); return [] }
+  ctx.deps.upload = async ({ pngs: [name] }) => {
+    uploads.push(name)
+    if (stop === 'between') team.event('owner', id, 'dung', { ly_do: 'Dừng' })
+    return [{ name, url: 'https://example.org/' + name }]
+  }
   ctx.deps.run = async (...args) => {
     if (stop === 'ticket' && team.get(id).trang_thai === 'dang-lam') team.event('owner', id, 'dung', { ly_do: 'Dừng' })
     if (stop === 'everything') team.setStopped('owner', 'tat-ca', true)
     return run(...args)
   }
-  if (stop === 'ticket') await assert.rejects(fix(ctx, s.dev()), code('stale'))
+  if (['ticket', 'between'].includes(stop)) await assert.rejects(fix(ctx, s.dev()), code('stale'))
   else assert.equal((await fix(ctx, s.dev())).trang_thai, 'dang-kiem')
-  assert.equal(uploads.length, stop === 'nothing' ? 1 : 0)
+  assert.deepEqual(uploads, { nothing: ['before.png', 'after.png'], between: ['before.png'] }[stop] || [])
 })
 
 test('DEV cannot hand over a picture nobody can open', async t => {

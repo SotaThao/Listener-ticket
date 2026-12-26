@@ -181,9 +181,16 @@ export async function runJob(ctx, job, { bot, agent = ctx.deps.agent, check = tr
       if (JSON.stringify(changedFiles(source.repo, source.tree, job.scope, project.tep)) !== JSON.stringify(files)) throw new Refused('changed_by_checks')
       keep(names)
       let uploaded = []
-      if (bot === 'dev' && names.length && mayUpload()) {
+      if (bot === 'dev' && names.length) {
         progress.setStage('check', 'upload_evidence', 'Tải ảnh trước và sau lên GitHub')
-        try { uploaded = await ctx.deps.upload({ ticketDir: work, task, pngs: names }) } catch (error) { console.error(`[${bot}] ${project.ma}#${job.number}: chưa tải được ảnh: ${error.message}`) }
+        try {
+          for (const name of names) { // one by one: the Owner may stop it in between. Half of the pictures is no evidence.
+            if (!mayUpload()) { uploaded = []; break }
+            uploaded.push(...await ctx.deps.upload({ ticketDir: work, task, pngs: [name] }))
+          }
+        } catch (error) {
+          uploaded = []
+           console.error(`[${bot}] ${project.ma}#${job.number}: chưa tải được ảnh: ${error.message}`) }
       }
       guard()
       Object.assign(out, { state: 'done', files, checks, evidence: names, images: Object.fromEntries(uploaded.map(image => [image.name, image.url])), result })

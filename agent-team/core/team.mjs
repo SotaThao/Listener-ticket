@@ -54,7 +54,7 @@ const said = value => typeof value === 'string' && value.trim() !== ''
 
 export function openTeam(path, { readOnly = false } = {}) {
   const db = new DatabaseSync(path, { readOnly })
-  db.exec('PRAGMA busy_timeout = 10000')
+  db.exec('PRAGMA busy_timeout = 60000') // a busy computer: several bots and the Owner write to the same file
   if (!readOnly) db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON')
 
   const all = (sql, ...given) => db.prepare(sql).all(...given)
@@ -97,7 +97,13 @@ export function openTeam(path, { readOnly = false } = {}) {
       db.exec('PRAGMA user_version = 3;')
     }
     // Only set when the channel moved to another project while the message was being received.
-    if (!one("SELECT 1 FROM pragma_table_info('tin_den') WHERE name = 'du_an'")) db.exec('ALTER TABLE tin_den ADD COLUMN du_an TEXT')
+    if (!one("SELECT 1 FROM pragma_table_info('tin_den') WHERE name = 'du_an'")) {
+      db.exec('ALTER TABLE tin_den ADD COLUMN du_an TEXT')
+      for (const { thu_tu, luu_y } of all("SELECT thu_tu, luu_y FROM tin_den WHERE trang_thai = 'hoi-owner' AND luu_y IS NOT NULL")) {
+        const [, du_an] = /^Kênh đã chuyển từ dự án (\S+) sang /.exec(JSON.parse(luu_y)[0]) || [] // it was only written down in words
+        if (du_an) run('UPDATE tin_den SET du_an = ? WHERE thu_tu = ?', du_an, thu_tu)
+      }
+    }
   })
 
   const row = id => {
@@ -409,11 +415,6 @@ export function openTeam(path, { readOnly = false } = {}) {
         )) throw new Refused('busy', 'Kênh còn ticket mở hoặc tin chờ nên chưa đổi dự án được.')
         run('INSERT INTO kenh (ma, du_an, chi_doc, bat, nguoi_gui) VALUES (?, ?, ?, ?, ?) ON CONFLICT (ma) DO UPDATE SET du_an = excluded.du_an, chi_doc = excluded.chi_doc, bat = excluded.bat, nguoi_gui = excluded.nguoi_gui',
           ma, du_an, Number(Boolean(chi_doc)), Number(Boolean(bat)), nguoi_gui && JSON.stringify(nguoi_gui))
-        // The same thing may come in on another channel while this one is off. An old decision must not make a second ticket of it later.
-        if (!bat) for (const { nhom, tin } of all("SELECT nhom, group_concat(ma, ', ' ORDER BY thu_tu) tin FROM tin_den WHERE kenh = ? AND trang_thai = 'tao' GROUP BY nhom", ma)) {
-          run("UPDATE tin_den SET trang_thai = 'hoi-owner' WHERE kenh = ? AND nhom = ? AND trang_thai = 'tao'", ma, nhom)
-          tell(null, 'owner', 'tin-khong-ro', `${ma}: Kênh bị tắt khi đang tạo ticket cho tin ${tin}. Chọn ticket đang mở, hoặc bật lại kênh rồi tạo ticket mới.`)
-        }
       })
     },
     channels: () => all(`SELECT kenh.*, ket_noi.loi, (SELECT count(*) FROM tin_den WHERE kenh = kenh.ma AND tin_den.trang_thai IN ('moi', 'tao', 'hoi-owner')) tin_cho
@@ -431,7 +432,7 @@ export function openTeam(path, { readOnly = false } = {}) {
         let kept = 0
         for (const { kenh, ma, nguoi, noi_dung, tra_loi = null, anh = [], pictures, du_an, da_nhan } of messages) {
           const channel = one('SELECT * FROM kenh WHERE ma = ?', kenh)
-          // `da_nhan`: it came while the channel was on, only its picture had to be fetched again.
+          // `da_nhan`: it came while the channel was on, and only its picture took longer.
           if (!kenh.startsWith(connection + ':') || !channel || !(channel.bat || da_nhan) || (channel.nguoi_gui && !JSON.parse(channel.nguoi_gui).includes(nguoi))) continue
           if (!run('INSERT OR IGNORE INTO tin_den (kenh, ma, nguoi, noi_dung, tra_loi, anh) VALUES (?, ?, ?, ?, ?, ?)', kenh, ma, nguoi, noi_dung, tra_loi, JSON.stringify(anh)).changes) continue
           kept++
@@ -462,7 +463,7 @@ export function openTeam(path, { readOnly = false } = {}) {
     connectionWorks: connection => run('UPDATE ket_noi SET loi = NULL WHERE ten = ? AND loi IS NOT NULL', connection),
     /** Messages of a channel: 'moi' is not sorted yet, 'tao' becomes a ticket together with the others of its group. */
     incoming(kenh, state, { waitForIssuesOf } = {}) {
-      // Until GitHub replies, the classifier cannot see this project's pending tickets. A channel that is off has none, see setChannel.
+      // Until GitHub replies, the classifier cannot see this project's pending tickets. One of a channel that is off counts too: Listener looks whether GitHub has it.
       if (waitForIssuesOf && one("SELECT 1 FROM tin_den t JOIN kenh k ON k.ma = t.kenh WHERE k.du_an = ? AND t.trang_thai = 'tao'", waitForIssuesOf)) return []
       return all('SELECT * FROM tin_den WHERE kenh = ? AND trang_thai = ? ORDER BY thu_tu', kenh, state)
         .map(({ anh, luu_y, ...message }) => ({ ...message, anh: JSON.parse(anh), ...(luu_y && { luu_y: JSON.parse(luu_y) }) }))

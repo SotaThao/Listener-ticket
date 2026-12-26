@@ -14,13 +14,14 @@ const stale = () => new Refused('stale', 'Hàng chờ vừa thay đổi. Dừng 
 
 /** Recheck here and let the client check the same turn again before each write, without passing the claim key. */
 function guardFor({ home, team, project }, request, ticket) {
-  const issue = request.op === 'issue', guard = { file: join(home, 'team.sqlite'), project: project.ma }
+  const issue = ['issue', 'find'].includes(request.op), guard = { file: join(home, 'team.sqlite'), project: project.ma }
   if (team.stopped(issue ? 'listener' : 'giao')) throw new Refused('stopped', 'Owner đã tạm dừng. Không ghi lên GitHub.')
   if (issue) {
     const channel = request.source.slice(0, request.source.lastIndexOf('/'))
-    if (!team.channels().some(c => c.ma === channel && c.bat && c.du_an === project.ma)) throw stale()
+    if (!team.channels().some(c => c.ma === channel && (c.bat || request.op === 'find') && c.du_an === project.ma)) throw stale()
     return guard
   }
+  if (request.op === 'landing') return guard // only reads
   // A caller delivering by number can only refer to a claimed ticket of this project.
   if (!ticket && request.op === 'deliver') ticket = team.list('dang-giao').find(t => t.du_an === project.ma && t.so === request.number && t.nguoi_giu)
   if (!ticket) throw stale()
@@ -37,7 +38,8 @@ export async function github(ctx, request, ticket) {
   const token = ctx.token(), guard = guardFor(ctx, request, ticket)
   const answer = await ctx.deps.github({ ...request, project: ctx.project.github, guard }, token), name = 'github ' + ctx.project.ma
   if (answer.status === 'stale') throw stale()
-  const key = JSON.stringify([ctx.home, ctx.project.ma, request.op, request.source ?? request.number, request.pr, request.head])
+  const key = JSON.stringify([ctx.home, ctx.project.ma, request.op, request.source ?? request.number, request.pr, request.head,
+    ticket?.vao, request.title, request.messages]) // a new fix or another text is a new request
   if (answer.status === 'error' && answer.code === 'github_422') {
     const count = (rejected.get(key) || 0) + 1
     if (count >= 3) {
@@ -95,21 +97,21 @@ const WHY = { changes_requested: 'có người yêu cầu sửa', draft: 'PR đa
 // A look that found nothing on its way online is not repeated for the same stop of a ticket.
 const settled = new Map()
 
-/** A merge can still be going online, or have failed to, after its ticket went to the Owner or was stopped. The next one waits
- *  for it. Once the Owner has decided about a deployment that failed, it holds up nobody any more. */
+/** A merge can still be going online, or have failed to, whatever became of its ticket: the Owner was asked, stopped it, had it
+ *  done again, or merged it by hand later. The next one waits. A deployment that failed waits only for what the Owner decides. */
 async function leftDeploying(ctx, project) {
   let found = false
-  for (const ticket of ctx.team.list().filter(t => t.du_an === project && ['cho-owner', 'da-dung'].includes(t.trang_thai) && t.pr && t.duyet && t.ban_sua)) {
+  // Those that wait for their merge are looked at anyway. The others are at the site already, or have no pull request.
+  for (const ticket of ctx.team.list().filter(t => t.du_an === project && t.pr && !['cho-merge', 'da-trien-khai', 'hoan-thanh'].includes(t.trang_thai))) {
     const key = `${ctx.home} ${ticket.id}`, asked = ticket.trang_thai === 'cho-owner'
     if (settled.get(key) === ticket.vao) continue
-    const history = ctx.team.history(ticket.id)
-    if (history.findLastIndex(e => e.su_kien === 'da-merge') > history.findLastIndex(e => e.su_kien === 'da-tao-pr')) continue
+    const history = ctx.team.history(ticket.id), last = name => history.findLastIndex(e => e.su_kien === name)
+    if (last('da-merge') > last('da-tao-pr')) continue
     try {
-      const order = request(ctx, ticket, loadFix(ctx, ticket), history)
-      const seen = await github(ctx, { op: 'look', ...order, report: { ...order.report, luu_y: [] } }, ticket) // only reads
-      if (seen.status === 'refused') found ||= asked
+      const seen = await github(ctx, { op: 'landing', number: ticket.so, pr: ticket.pr })
+      if (seen.status === 'refused') found ||= asked || last('bat-dau-merge') > last('da-tao-pr') // our own request may have arrived
       else if (seen.status === 'merged' && seen.deployed !== 'verified' && (asked || seen.deployed === 'waiting')) found = true
-      else settled.set(key, ticket.vao)
+      else if (seen.status !== 'open') settled.set(key, ticket.vao) // an open one may still be merged by hand
     } catch (error) {
       if (!error.again && !(error instanceof Refused)) throw error
       if (error.again || asked) found = true

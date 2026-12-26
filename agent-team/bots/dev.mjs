@@ -75,8 +75,9 @@ export async function fix(ctx, claim) {
   // The journal numbers steps across approvals, even when both proposals use exactly the same commit.
   // An older program did not write down where it began: after a second approval nobody knows whose code those steps hold.
   const first = history.find(event => event.su_kien === 'duyet').id === approval
-  const start = begun ? begun.du_lieu.buoc ?? (first ? 0 : lease.buoc_moi_nhat) : lease.buoc_moi_nhat
-  if (!begun) say('bat-dau', { duyet: approval, main: lease.base, buoc: start })
+  const start = begun?.du_lieu.buoc ?? (begun && first ? 0 : lease.buoc_moi_nhat)
+  // Written down now in that case as well, or every restart would move it past the steps saved since.
+  if (begun?.du_lieu.buoc === undefined) say('bat-dau', { duyet: approval, main: lease.base, buoc: start })
   let why = '', steps = lease.buoc_moi_nhat
   for (const failures = new Map(); ;) {
     const job = { id: newId(ticket, earlier ? 'repair' : 'fix'), number: ticket.so, kind: earlier ? 'repair' : 'fix', main: lease.base, title: ticket.tieu_de, scope,

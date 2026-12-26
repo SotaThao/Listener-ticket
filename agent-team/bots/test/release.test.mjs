@@ -73,6 +73,24 @@ test('repeated GitHub 422 yields the delivery queue to the next ticket while a t
   assert.equal(s.team.claim('giao', 'giao').id, next)
 })
 
+test('a 422 of an earlier fix or text does not count for the next one', async t => {
+  const s = await setup(t, {}, { github: async () => ({ status: 'error', code: 'github_422' }) }), { ctx, team } = s
+  const id = queued(s, 11, { pr: 111 }), { ban_sua } = team.get(id), proof = team.history(id).findLast(e => e.su_kien === 'nghiem-thu-dat').du_lieu
+  await watch(ctx)
+  await watch(ctx)
+  team.event('owner', id, 'dung', { ly_do: 'Sửa lại' })
+  team.event('owner', id, 'tra-loi', { den: 'san-sang', noi_dung: 'Làm lại' })
+  s.assign(id)
+  team.event('dev', id, 'tra-ban-sua', { thay_doi: 'x', cac_buoc: ['x'], checks: ['TC-1: x'], ban_sua }, s.dev().key)
+  team.event('qa', id, 'nghiem-thu-dat', proof, team.claim('qa', 'qa').key)
+  team.event('giao', id, 'da-tao-pr', { pr: 111 }, team.claim('giao', 'giao').key)
+  await watch(ctx)
+  assert.equal(team.get(id).trang_thai, 'cho-merge')
+  team.setChannel('owner', { ma: 'tg:1', du_an: 'demo' })
+  const issue = title => github(ctx, { op: 'issue', source: 'tg:1/4', title, messages: ['Ảnh'] })
+  for (const title of ['Ảnh', 'Ảnh', 'Ảnh lớn']) await assert.rejects(issue(title), /422/)
+})
+
 test('repeated 422 during PR watching also reaches the Owner', async t => {
   for (const op of ['look', 'merge']) {
     const s = await released(t, { [op]: { status: 'error', code: 'github_422' } }, true)
@@ -237,6 +255,7 @@ test('one merge at a time, also when another one is still being deployed', async
 
 for (const [why, first, then, blocks] of [
   ['stopped by the Owner while it is being deployed', merged, merged, true],
+  ['stopped and then done again while it is being deployed', merged, merged, true],
   ['whose deployment failed', { ...merged, deployed: 'unverified', proofs: { version: 'fail' } }, { ...merged, deployed: 'unverified', proofs: { version: 'fail' } }, true],
   ['whose merge nobody can confirm', { status: 'error', code: 'github_422' }, { status: 'error', code: 'github_422' }, true],
   ['that was closed', { status: 'closed', head: 'h1' }, { status: 'closed', head: 'h1' }, false],
@@ -252,6 +271,7 @@ for (const [why, first, then, blocks] of [
   const id = queued(s, 11, { pr: 111 }), next = queued(s, 12, { pr: 112 })
   for (let i = 0; i < 3; i++) await watch(s.ctx)
   if (first === merged) s.team.event('owner', id, 'dung', { ly_do: 'Dừng' })
+  if (why.includes('done again')) s.team.event('owner', id, 'tra-loi', { den: 'dang-de-xuat', noi_dung: 'Làm lại' })
   assert.notEqual(s.team.get(id).trang_thai, 'cho-merge')
   waiting = false
   answer = then
@@ -269,6 +289,40 @@ for (const [why, first, then, blocks] of [
     assert.equal(looks.length, before, 'a settled one is not asked again')
   }
   assert.equal(s.team.get(next).trang_thai, 'cho-merge')
+})
+
+test('the next merge waits when our request for a stopped ticket may have arrived and GitHub cannot say', async t => {
+  let answer = ready
+  const merges = [], error = code => ({ status: 'error', code }), s = await setup(t, {}, { github: async ({ op, pr }) => {
+    if (op === 'merge') { merges.push(pr); return error('github_0') }
+    return pr === 111 ? answer : ready
+  } })
+  const id = queued(s, 11, { pr: 111 })
+  queued(s, 12, { pr: 112 })
+  await watch(s.ctx)
+  s.team.event('owner', id, 'dung', { ly_do: 'Dừng' })
+  answer = error('github_422')
+  for (let i = 0; i < 4; i++) await watch(s.ctx)
+  assert.deepEqual(merges, [111])
+})
+
+test('the next merge waits for a pull request that was merged by hand after its ticket was stopped', async t => {
+  let answer = ready, waiting = true
+  const merges = [], s = await setup(t, {}, { github: async ({ op, pr }) => {
+    if (op === 'merge') merges.push(pr)
+    return pr === 111 ? answer : op === 'look' ? { ...ready, reasons: waiting ? ['ci_running'] : [] } : merged
+  } })
+  const id = queued(s, 11, { pr: 111 })
+  queued(s, 12, { pr: 112 })
+  s.team.event('owner', id, 'dung', { ly_do: 'Dừng' })
+  await watch(s.ctx)
+  answer = merged
+  waiting = false
+  await watch(s.ctx)
+  assert.deepEqual(merges, [])
+  answer = { ...merged, deployed: 'verified' }
+  await watch(s.ctx)
+  assert.deepEqual(merges, [112])
 })
 
 for (const reasons of [['behind_main'], []]) test('the program neither updates nor merges a pull request without its evidence: ' + (reasons[0] || 'ready'), async t => {
@@ -367,6 +421,12 @@ test('the common GitHub call checks Listener and its channel before opening an i
   s.team.setChannel('owner', { ma: 'tg:1', du_an: 'khac' })
   await assert.rejects(issue(), { code: 'stale' })
   assert.deepEqual(ops, [])
+  const find = () => github(s.ctx, { op: 'find', source: 'tg:1/4' })
+  await assert.rejects(find(), { code: 'stale' })
+  s.team.setChannel('owner', { ma: 'tg:1', du_an: 'demo', bat: false })
+  await assert.rejects(issue(), { code: 'stale' })
+  await find() // only reads
+  assert.deepEqual(ops, ['find'])
 })
 
 for (const lost of ['look', 'merge']) test('an unknown ' + lost + ' blocks only its project until the next look', async t => {

@@ -26,6 +26,7 @@ async function listening(t, sort, more = {}) {
   const issues = new Map(), sent = [], box = []
   const s = await setup(t, { sort }, { github: async request => {
     if (more.github) { const answer = more.github(request); if (answer) return answer }
+    if (request.op === 'find') return issues.has(request.source) ? { status: 'done', number: issues.get(request.source).number } : { status: 'missing' }
     if (!issues.has(request.source)) issues.set(request.source, { ...request, number: ++number })
     return { status: 'done', number: issues.get(request.source).number }
   } })
@@ -224,7 +225,7 @@ test('a channel switched off with a pending issue does not hold up the others of
   const s = await listening(t, options => {
     const { tin_moi } = JSON.parse(readFileSync(join(options.ticketDir, 'TIN.json')))
     sorted({ tin: tin_moi.map(m => m.ma), loai: 'moi', tieu_de: 'Ảnh méo' })(options)
-  }, { github: request => request.source === 'tg:1/10' && { status: 'error', code: 'github_503' } })
+  }, { github: request => request.op === 'issue' && request.source === 'tg:1/10' && { status: 'error', code: 'github_503' } })
   const { ctx, team } = s
   s.says('10', 'Ảnh bị méo')
   await receive(ctx, 'tg', s.connection)
@@ -237,7 +238,7 @@ test('a channel switched off with a pending issue does not hold up the others of
   assert.deepEqual([...s.issues.keys()], ['tg:2/20'])
   // The decision made before the switch is not carried out later: it may be the same thing. The Owner sees both.
   assert.deepEqual([team.incoming('tg:1', 'tao').length, team.incoming('tg:1', 'hoi-owner').length], [0, 1])
-  assert.match(s.told().at(-1)[1], /tg:1.*tắt.*10/)
+  assert.match(s.told().at(-1)[1], /tg:1: Tin 10 .*tắt/)
   const choose = more => team.resolveGroup('owner', { kenh: 'tg:1', nhom: '10', ...more })
   assert.throws(() => choose({ tieu_de: 'Ảnh' }), { code: 'channel' })
   team.setChannel('owner', { ma: 'tg:1', du_an: 'demo' })
@@ -246,6 +247,31 @@ test('a channel switched off with a pending issue does not hold up the others of
   const { id } = team.ticketAt('tg:2', '20')
   choose({ ticket: id })
   assert.equal(team.ticketAt('tg:1', '10').id, id)
+})
+
+test('an issue whose number got lost is found again after its channel was switched off', async t => {
+  let lost = true
+  const s = await listening(t, options => {
+    const { tin_moi, ticket_dang_mo: [open] } = JSON.parse(readFileSync(join(options.ticketDir, 'TIN.json')))
+    sorted({ tin: tin_moi.map(m => m.ma), ...(open ? { loai: 'bo-sung', ticket: open.ticket } : { loai: 'moi', tieu_de: 'Ảnh méo' }) })(options)
+  }, { github: request => {
+    if (!lost) return
+    lost = false
+    s.issues.set(request.source, { ...request, number: 301 })
+    return { status: 'error', code: 'github_0' }
+  } })
+  const { ctx, team } = s
+  s.says('10', 'Ảnh bị méo')
+  await receive(ctx, 'tg', s.connection)
+  await assert.rejects(sortAndMake(ctx), /github_0/)
+  team.setChannel('owner', { ma: 'tg:1', du_an: 'demo', bat: false })
+  team.setChannel('owner', { ma: 'tg:2', du_an: 'demo' })
+  s.says('20', 'Ảnh bị méo', { kenh: 'tg:2' })
+  await receive(ctx, 'tg', s.connection)
+  await sortAndMake(ctx)
+  await sortAndMake(ctx)
+  assert.deepEqual([[...s.issues.keys()], team.list().map(ticket => ticket.so)], [['tg:1/10'], [301]])
+  assert.equal(team.ticketAt('tg:2', '20').id, team.ticketAt('tg:1', '10').id)
 })
 
 test('a channel switched off while AI sorts it keeps its messages unsorted', async t => {
@@ -355,13 +381,13 @@ test('an Owner pause during sorting or a channel switched off between issues sto
   await makeTickets(s.ctx)
   assert.equal(s.issues.size, 0)
   s.team.setStopped('owner', 'listener', false)
-  await assert.rejects(makeTickets(s.ctx), { code: 'state' }) // switched off while the first issue was being made
-  assert.deepEqual([[...s.issues.keys()], s.team.list().length], [['tg:1/1'], 0])
+  await makeTickets(s.ctx) // switched off while the first issue was being made: that one is there, the next is not begun
+  assert.deepEqual([[...s.issues.keys()], s.team.list().length, s.team.incoming('tg:1', 'hoi-owner').map(m => m.ma)], [['tg:1/1'], 1, ['2']])
+  failing = false
   channel(true)
   await makeTickets(s.ctx)
   assert.equal(s.issues.size, 1)
-  failing = false
-  for (const nhom of ['1', '2']) s.team.resolveGroup('owner', { kenh: 'tg:1', nhom, tieu_de: 'Lỗi ' + nhom })
+  s.team.resolveGroup('owner', { kenh: 'tg:1', nhom: '2', tieu_de: 'Lỗi 2' })
   await makeTickets(s.ctx)
   assert.deepEqual([[...s.issues.keys()], s.team.list().length], [['tg:1/1', 'tg:1/2'], 2])
 })
@@ -777,6 +803,23 @@ for (const [when, first] of [['switched on', { bat: false }], ['assigned', null]
   const bot = telegramBot('tg', { token: '' }, { fetch: async () => { team.setChannel('owner', { ma, du_an: 'demo' }); return telegramAnswer([update]) } })
   assert.equal(await receive(ctx, 'tg', bot), 1)
   assert.deepEqual([team.incoming(ma, 'moi').length, team.cursor('tg')], [1, '2'])
+})
+
+for (const change of ['switched off', 'moved']) test('messages that have arrived are kept when their channel is ' + change + ' while a picture is fetched', async t => {
+  const { ctx, team } = await listening(t, () => {}), photo = { photo: [{ file_id: 'photo' }] }
+  const updates = [telegramUpdate(1, { text: 'Ảnh bị méo' }), telegramUpdate(2, photo), telegramUpdate(3, { text: 'Xem giúp' })]
+  const bot = telegramBot('tg', { token: '' }, { fetch: async url => {
+    if (url.endsWith('/getUpdates')) return telegramAnswer(updates)
+    if (url.endsWith('/getFile')) {
+      // The program may be killed right here. Then the batch comes again.
+      assert.deepEqual(team.cursor('tg', { withRetry: true }), { cursor: null, retry: { projects: { 'tg:1/10': 'demo', 'tg:1/20': 'demo', 'tg:1/30': 'demo' } } })
+      team.setChannel('owner', change === 'moved' ? { ma: 'tg:1', du_an: 'khac' } : { ma: 'tg:1', du_an: 'demo', bat: false })
+      return telegramAnswer({ file_path: 'photos/a.jpg' })
+    }
+    return { ok: true, arrayBuffer: async () => new Uint8Array([0xff, 1]).buffer }
+  } })
+  assert.equal(await receive(ctx, 'tg', bot), 3)
+  assert.deepEqual(team.incoming('tg:1', change === 'moved' ? 'hoi-owner' : 'moi').map(m => m.anh.length), [0, 1, 0])
 })
 
 test('a picture that has to be fetched again is kept when its channel is switched off meanwhile', async t => {

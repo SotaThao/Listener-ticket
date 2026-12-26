@@ -552,6 +552,26 @@ test('a v1 queue retains pending messages and ticket history when opened with no
   try { assert.deepEqual(reopened.incoming('tg:1', 'tao')[0].luu_y, ['Khung hẹp']) } finally { reopened.close() }
 })
 
+test('a message kept back by an older program can still go to a ticket of the project it was written for', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'team-du-an-')), file = join(dir, 'team.sqlite')
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }))
+  const before = openTeam(file)
+  before.setChannel('owner', { ma: 'tg:1', du_an: 'demo' })
+  before.setChannel('owner', { ma: 'tg:2', du_an: 'demo' })
+  const { id } = before.create('listener', { du_an: 'demo', so: 2, tieu_de: 'Ảnh', noi_dung: 'Ảnh', nguon: 'tg:2/1' })
+  before.setChannel('owner', { ma: 'tg:1', du_an: 'khac' })
+  before.received('tg', [{ kenh: 'tg:1', ma: '8', nguoi: '2', noi_dung: 'Ảnh méo', du_an: 'demo' }], '8')
+  before.close()
+  const db = new DatabaseSync(file)
+  try { db.exec('ALTER TABLE tin_den DROP COLUMN du_an') } finally { db.close() }
+  const team = openTeam(file)
+  try {
+    assert.equal(team.reviewGroups(10, 100)[0].du_an_cu, 'demo')
+    team.resolveGroup('owner', { kenh: 'tg:1', nhom: '8', ticket: id })
+    assert.equal(team.messagesOf(id).at(-1).ma, '8')
+  } finally { team.close() }
+})
+
 test('many processes at once: no ticket is given twice', async t => {
   const { team, file, add } = given(t)
   for (let i = 0; i < 30; i++) add()

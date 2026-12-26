@@ -240,6 +240,14 @@ class Deliver(Case):
         self.assertEqual("done", self.do("deliver", pr=done["pr"], over=head)["status"])
         self.assertIn(head, self.github.ancestors(BRANCH))
 
+    def test_a_commit_of_a_ticket_whose_number_begins_the_same_is_foreign(self):
+        done, number = self.do("deliver"), self.ask["number"]
+        for other, status in ((f"{number}1", "foreign"), (number, "done")):
+            head = self.github.refs[BRANCH] = self.github.commit(
+                self.github.tree({**self.github.files_at(BRANCH), FILE_B: self.github.blob(b"other\n")}), [done["head"]])
+            self.github.commits[head]["message"] = f"x\n\nRefs #{other}\n{github_cli.mark(other)}"
+            self.assertEqual(status, self.do("deliver", pr=done["pr"])["status"])
+
     def test_refused_files(self):
         for files, scope, code in (({FILE_A: FIXED}, [], "scope"), ({FILE_A: FIXED, FILE_B: "x\n"}, [FILE_A], "scope"),
                                    ({"src/new.js": "x\n"}, ["src/new.js"], "path"), ({".github/a.yml": "x\n"}, [".github/a.yml"], "path"),
@@ -440,6 +448,19 @@ class LookAndMerge(Case):
         self.github.deploy(commit, conclusion="failure", site=False)
         self.assertEqual("unverified", self.do("look", pr=ready["pr"])["deployed"])
 
+    def test_landing_says_only_whether_it_is_on_its_way(self):
+        ready = self.ready()
+        landing = lambda: {k: v for k, v in self.do("landing", pr=ready["pr"]).items() if k != "proofs"}
+        self.assertEqual({"status": "open"}, landing())
+        commit = self.do("merge", **ready)["commit"]
+        before = len(self.github.writes(""))
+        self.assertEqual({"status": "merged", "commit": commit, "deployed": "waiting"}, landing())
+        self.github.deploy(commit)
+        self.assertEqual("verified", landing()["deployed"])
+        self.github.deploy(commit, conclusion="failure", site=False)
+        self.assertEqual("unverified", landing()["deployed"])
+        self.assertEqual(before, len(self.github.writes("")))
+
     def test_a_later_merge_is_live_already(self):
         ready = self.ready()
         commit = self.do("merge", **ready)["commit"]
@@ -468,6 +489,13 @@ class Issue(Case):
         self.assertEqual({"status": "done", "number": 2}, self.put("Khác", source="tg:-100/6"))
         self.assertEqual(2, len(self.github.issues))
 
+    def test_find_only_looks(self):
+        self.assertEqual({"status": "missing"}, self.do("find", source="tg:-100/5"))
+        self.put("Ảnh bị méo")
+        self.assertEqual({"status": "done", "number": 1}, self.do("find", source="tg:-100/5"))
+        self.assertEqual({"status": "missing"}, self.do("find", source="tg:-100/6"))
+        self.assertEqual([("POST", "/issues")], self.github.writes("/issues"))
+
     def test_retry_finds_the_source_mark_even_if_the_label_was_removed(self):
         self.github.fail("POST", "/issues", applied=True)
         self.assertEqual("error", self.put("Ảnh méo")["status"])
@@ -495,7 +523,8 @@ class Issue(Case):
 
     def test_a_quote_or_a_bare_query_does_not_end_what_is_removed(self):
         for link in ("https://example.org/p?name=O'Neil&client=PrivateA", 'example.org/p?q="a"&client=PrivateA', "https://example.org/p?q=<b>&client=PrivateA",
-                     "https://example.org/p?q=`x`&client=PrivateA", "?client=PrivateA&order=PrivateB", "#token=PrivateA"):
+                     "https://example.org/p?q=`x`&client=PrivateA", "?client=PrivateA&order=PrivateB", "#token=PrivateA",
+                     "orders?preview&client=PrivateA", "?preview&client=PrivateA", "orders#x&client=PrivateA", "orders?client%3DPrivateA"):
             with self.subTest(link=link):
                 self.assertNotIn("Private", github_cli.clean(f"Xem {link} rồi báo lại."))
                 self.assertIn("rồi báo lại.", github_cli.clean(f"Xem {link} rồi báo lại."))
