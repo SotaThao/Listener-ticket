@@ -186,6 +186,22 @@ window.fetch = async (path, options = {}) => {
   return boardFetch(path, options);
 };
 """
+# The main Listener and Microbig both have a ticket numbered 47. Another project has no Agent yet.
+BOARD_PROJECT_HTTP = r"""
+const projectFetch = window.fetch;
+const mainProgress = { issue_number: 47, status: "running", updated_at: Math.floor(now - 3600),
+  last_detail: "Đang kiểm tra màn hình đặt lịch", ticket_url: "https://github.com/own/nexora/issues/47" };
+window.fetch = async (path, options = {}) => {
+  if (path.startsWith("/api/gd2/progress")) {
+    asked.push((options.method || "GET") + " " + path);
+    if (path === "/api/gd2/progress?board=1") return new Response(JSON.stringify({ main: "Nexora", report_project: 1498903305,
+      projects: [{ project: 1498903305, project_name: "Microbig" }, { project: 777, project_name: "NailHub" }], complete: true,
+      items: [{ number: 47, status: mainProgress.status, updated_at: mainProgress.updated_at, title: mainProgress.last_detail }] }));
+    if (path === "/api/gd2/progress/47?project=legacy") return new Response(JSON.stringify({ progress: mainProgress }));
+  }
+  return projectFetch(path, options);
+};
+"""
 # The board of tickets: who holds each one, a card opens its step, and Back returns to the card.
 BOARD_FLOW = r"""
 (async () => {
@@ -212,11 +228,12 @@ BOARD_FLOW = r"""
     go("#agent-reports");
     await until(() => card(47), "board");
     expect(numbers("mine").split(",").slice(-3).join() === "#61,#64,#68" && numbers("mine").includes("#47") && numbers("mine").includes("#67"), "mine " + numbers("mine"));
-    expect(numbers("work") === "#65" && numbers("ship") === "#62" && numbers("done") === "#63,#66", ["work", "ship", "done"].map(numbers).join(" / "));
+    expect(numbers("work") === "#65,#47" && numbers("ship") === "#62" && numbers("done") === "#63,#66", ["work", "ship", "done"].map(numbers).join(" / "));
     expect(card(64).textContent.includes("Đọc đề xuất rồi duyệt") && card(64).textContent.includes("chờ 2 giờ") && card(64).textContent.includes("Bước 2/7"), card(64).textContent);
     expect(card(62).textContent.includes("1 giờ trước") && !card(62).querySelector(".board-hint"), card(62).textContent);
     const tops = new Set([...document.querySelectorAll(".board-column")].map(node => Math.round(node.getBoundingClientRect().top)));
-    expect(tops.size === (innerWidth < 768 ? 4 : innerWidth < 1200 ? 2 : 1), "columns in " + tops.size + " rows");
+    expect(tops.size === 1 && [...document.querySelectorAll(".board-column")].map(node => node.dataset.place).join() ===
+      "mine,confirm,work,ship,done,cancel", "six columns in one row");
     fits("board");
     // A card opens its ticket in the area of its step, with an address of its own.
     card(61).click();
@@ -242,15 +259,42 @@ BOARD_FLOW = r"""
     go("#agent-reports/999");
     await until(() => card(47) && $("delivery-view").textContent.includes("Không tìm thấy ticket #999"), "unknown ticket");
     expect(location.hash === "#agent-reports", "address of the board");
-    // Another project chosen: the tickets stay, and the page says whose they are.
-    expect(!seen($("agent-scope")), "no notice for all projects");
+    const picker = $("board-project");
+    const swap = id => { picker.value = id; picker.dispatchEvent(new Event("change")); };
+    const strip = document.querySelector(".board-status");
+    if (innerWidth >= 1440) expect(strip.offsetWidth < strip.parentElement.clientWidth && strip.scrollWidth <= strip.clientWidth + 1, "compact status strip");
+    expect(!seen($("agent-scope")) && picker.value === "all" && card(47).textContent.includes("Microbig")
+      && card("legacy-47").textContent.includes("Nexora"), "distinct projects on one board");
+    // One selector in the sidebar and on the board. No delivery controls on another project's ticket.
     $("project-switcher-btn").click();
     [...document.querySelectorAll("#project-switcher-list [data-project-id]")].find(b => b.textContent.includes("NailHub")).click();
     await until(() => seen($("agent-scope")), "scope notice");
-    expect(card(47) && $("agent-scope").textContent.includes("Trang này chỉ có ticket của Microbig-DEV."), $("agent-scope").textContent);
+    expect(picker.value === "777" && !document.querySelector(".board-card") && !seen($("delivery-stop")) &&
+      $("agent-scope").textContent.includes("NailHub") && seen(document.querySelector('.delivery-view a[href="#secrets/projects"]')), "empty project");
     fits("scope");
+    swap("legacy");
+    expect(!card(47) && card("legacy-47") && !document.querySelector(".board-item[data-drag], .board-item .profiles-actions")
+      && !seen($("delivery-phase")) && $("nav-agent-count").hidden, "GĐ2 is read-only");
+    card("legacy-47").focus();
+    card("legacy-47").click();
+    await until(() => $("board-progress-body").textContent.includes(mainProgress.last_detail), "GĐ2 detail");
+    expect($("board-progress-title").textContent === "Nexora · #47" && location.hash === "#agent-reports", "GĐ2 number");
+    $("board-progress").querySelector("button").click();
+    expect(document.activeElement === card("legacy-47"), "back to project card");
+    mainProgress.last_detail = "Đã nhận thay đổi";
+    document.dispatchEvent(new Event("visibilitychange"));
+    await until(() => card("legacy-47")?.textContent.includes(mainProgress.last_detail), "project refresh");
+    expect(picker.value === "legacy" && !card(47), "project persists");
+    swap("1498903305");
+    expect(!card("legacy-47") && card(47) && seen($("delivery-phase")) && $("project-switcher-label").textContent === "Microbig"
+      && $("nav-agent-count").textContent === "5", "Microbig actions return");
+    card(61).click();
+    await until(() => seen($("delivery-detail")), "Microbig detail before changing project");
+    swap("legacy");
+    await until(() => card("legacy-47") && !seen($("delivery-detail")), "return to project board");
+    expect(location.hash === "#agent-reports" && !asked.some(path => path.startsWith("POST /api/agent-reports")), "changes never post a decision");
     $("agent-scope-clear").click();
-    expect(!seen($("agent-scope")), "notice gone");
+    expect(!seen($("agent-scope")) && picker.value === "all" && card(47) && card("legacy-47"), "all again");
     $("logout").click();
     await until(() => seen($("login-form")), "login");
     expect(asked.includes("POST /api/logout") && $("nav-agent-count").hidden && !seen($("logout")), "logged out");
@@ -381,6 +425,9 @@ reports.push(gd1(69, "Đổi giờ mở cửa", "waiting-gd2", 4, { gd2_state: "
   gd1(70, "Ảnh bìa bị mờ", "waiting-gd2", 3, { gd2_state: "pending", line: { stage: "gd2", running: false } }),
   gd1(71, "Thêm nút gọi", "waiting-gd2", 2, { gd2_state: "pending", line: { stage: "gd2", running: false } }));
 reports.find(item => item.number === 65).line = { stage: "gd2", running: true };
+Object.assign(reports.find(item => item.number === 67), { answerable: true, actions: ["refresh"] });
+reports.push(gd1(72, "Chờ bạn merge", "review-ready", 3));
+for (const row of reports) if (row.state !== "closed") Object.assign(row, { can_cancel: true, csrf_token: "b".repeat(64) });
 Object.assign(reports.find(item => item.number === 64), { actions: ["approve", "reject"], answerable: true, csrf_token: "b".repeat(64) });
 tickets.push({ ...tickets.find(item => item.number === 62), number: 72, title: "Chờ bạn merge", state: "merge_wait", actions: ["merge", "stop_ticket"], updated_at: iso(3),
   pr: [{ number: 12, url: "#", state: "open", head_sha: "d".repeat(40), base_sha: "e".repeat(40), merge_sha: null, tickets: [{ number: 72, revision: 1 }], differs: [] }] });
@@ -392,6 +439,10 @@ window.fetch = async (path, options = {}) => {
     if (refuse) return reply(refuse, { error: "order_changed" });
     order = JSON.parse(options.body).order;
     return reply(200, { order });
+  }
+  if (path === "/api/agent-reports/72/decision" && posted.at(-1)[1].action === "cancel") {
+    Object.assign(reports.find(row => row.number === 72), { state: "cancelling", can_cancel: false });
+    return reply(202, { accepted: true });
   }
   if (path === "/api/agent-reports/64/decision") {
     if (posted.at(-1)[1].confirm_password !== "right") return reply(401, { error: "reauth_failed" });
@@ -428,8 +479,7 @@ DRAG_FLOW = r"""
     document.getAnimations().forEach(one => one.finish());
     return at;
   };
-  const target = place => document.querySelector(".board-dock") ? [...document.querySelectorAll(".board-dock > .board-drop")].find(node =>
-    node.textContent.includes(column(place).querySelector("h3").firstChild.textContent.trim()) || node.dataset.state === "no") : column(place).querySelector(".board-drop");
+  const target = place => document.querySelector('.board-dock > [data-place="' + place + '"]') || column(place).querySelector(".board-drop");
   const drop = at => { fire("pointermove", document.body, at); fire("pointerup", document.body, at); };
   const clean = what => expect(!document.querySelector(".board-ghost, .board-dock, .board-drop, .is-dragging, [data-lifted], [data-dim]"), "left behind after " + what);
   const dialog = $("delivery-confirm"), cancel = () => { $("delivery-cancel").click(); dialog.dispatchEvent(new Event("close")); };
@@ -440,36 +490,43 @@ DRAG_FLOW = r"""
     expect(line() === "#69,#70,#71" && column("work").textContent.includes("Việc kế tiếp"), "line " + line());
     // The columns say what a drop does.
     await lift(64);
-    expect(target("work").textContent.includes("Duyệt, cho Agent sửa") && target("done").textContent.includes("Từ chối đề xuất"), "words");
+    expect(target("confirm").textContent.includes("Duyệt, cho Agent sửa") && target("done").textContent.includes("Từ chối đề xuất")
+      && target("work").textContent.includes("Trả lời") && target("cancel").textContent.includes("đóng issue"), "words");
     expect("dim" in column("ship").dataset && !column("ship").querySelector(".board-drop"), "no step to that column");
-    expect(Boolean(document.querySelector(".board-dock")) === innerWidth < 1200, "bar at the bottom");
-    if (innerWidth < 1200) expect(document.querySelector(".board-dock").getBoundingClientRect().bottom <= innerHeight + 1, "bar in view");
+    const dock = document.querySelector(".board-dock"), board = document.querySelector(".board");
+    expect(Boolean(dock) === (board.scrollWidth > board.clientWidth + 1), "bar when targets are out of view");
+    if (dock) expect(dock.children.length === 4 && dock.getBoundingClientRect().bottom <= innerHeight + 1 && dock.getBoundingClientRect().top >= 0, "bar in view");
     // Escape, a drop elsewhere and a short touch change nothing.
     dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     clean("escape");
+    if (kind === "touch") {
+      const at = await lift(64);
+      fire("pointerup", document.body, at);
+      clean("hold without dragging");
+    }
     await lift(64); drop([2, 2]); clean("outside");
     await sleep(300);
     expect(!dialog.open && !posted.length && column("mine").contains(card(64)) && location.hash === "#agent-reports", "nothing happened");
     // A drop asks, with the proposal at hand; Cancel puts the card back.
-    await lift(64); let to = middle(target("work"));
+    await lift(64); let to = middle(target("confirm"));
     fire("pointermove", document.body, to);
-    expect("over" in target("work").dataset, "target marked");
+    expect("over" in target("confirm").dataset, "target marked");
     drop(to); clean("drop");
     await until(() => dialog.open, "dialog");
-    expect(column("work").contains(card(64)) && card(64).textContent.includes("Chờ bạn xác nhận"), "card waits in its new column");
+    expect(column("confirm").contains(card(64)) && card(64).textContent.includes("Chờ bạn xác nhận"), "card waits in its new column");
     expect($("delivery-confirm-title").textContent === "Duyệt đề xuất · #64" && dialog.textContent.includes("Giữ khung 4:3.") && dialog.textContent.includes("Agent sẽ làm"), dialog.textContent);
     expect(dialog.getBoundingClientRect().width <= innerWidth && !posted.length, "nothing sent yet");
     cancel();
     await until(() => !dialog.open && column("mine").contains(card(64)), () => "back " + [dialog.open, card(64)?.textContent, document.activeElement.outerHTML.slice(0, 80), $("delivery-view").textContent.slice(0, 200)]);
     await until(() => document.activeElement === card(64), "focus back");
     // The right password carries it out.
-    await lift(64); drop(middle(target("work")));
+    await lift(64); drop(middle(target("confirm")));
     await until(() => dialog.open, "dialog again");
     const send = async password => { $("delivery-confirm-password").value = password; $("delivery-ok").click(); await sleep(150); if (!dialog.open) dialog.dispatchEvent(new Event("close")); };
     await send("wrong");
     expect(dialog.open && dialog.textContent.includes("Mật khẩu Admin không đúng"), "wrong password");
     await send("right");
-    await until(() => !dialog.open && line() === "#69,#70,#71 / #64", () => "approved " + [line(), dialog.open, card(64)?.textContent, JSON.stringify(posted), dialog.textContent.slice(-120)]);
+    await until(() => !dialog.open && line() === "#64 / #69,#70,#71", () => "approved " + [line(), dialog.open, card(64)?.textContent, JSON.stringify(posted), dialog.textContent.slice(-120)]);
     const [path, body] = posted.at(-1);
     expect(path === "/api/agent-reports/64/decision" && body.action === "approve" && body.revision === rev && !("note" in body), JSON.stringify(body));
     expect($("delivery-view").textContent.includes("Đã duyệt #64"), "said so");
@@ -485,29 +542,51 @@ DRAG_FLOW = r"""
     const first = middle(card(69));
     fire("pointermove", document.body, [first[0], first[1]]); await sleep(200);
     drop([middle(card(69))[0], card(69).getBoundingClientRect().top - 30]);
-    await until(() => line() === "#71,#69,#70 / #64", () => "sorted " + line()); clean("sorting");
+    await until(() => line() === "#64 / #71,#69,#70", () => "sorted " + line()); clean("sorting");
     expect(JSON.stringify(posted[0]) === JSON.stringify(["/api/agent-reports/order", { order: [71, 69, 70, 64], seen: [] }]), JSON.stringify(posted));
     expect($("delivery-view").textContent.includes("#71 là việc kế tiếp của Agent."), "toast");
     await sleep(20);
     [...document.querySelectorAll("#delivery-view button")].find(b => b.textContent === "Hoàn tác").click();
-    await until(() => line() === "#69,#70,#71 / #64" && posted.length === 2, () => "undone " + line() + JSON.stringify(posted) + $("delivery-view").textContent.slice(0, 90));
+    await until(() => line() === "#64 / #69,#70,#71" && posted.length === 2, () => "undone " + line() + JSON.stringify(posted) + $("delivery-view").textContent.slice(0, 90));
     expect(JSON.stringify(posted[1][1]) === JSON.stringify({ order: [], seen: [71, 69, 70, 64] }), JSON.stringify(posted[1]));
     const menu = number => document.querySelector(`[data-key="more-${number}"]`);
     menu(70).click();
     const entry = [...menu(70).nextElementSibling.children].find(b => b.textContent === "Lên một bậc");
     expect(document.activeElement.closest(".row-menu") && entry && !entry.disabled, "menu");
     entry.click();
-    await until(() => line() === "#70,#69,#71 / #64", () => "menu sorts " + line());
+    await until(() => line() === "#64 / #70,#69,#71", () => "menu sorts " + line());
     expect(document.activeElement === menu(70), "focus stays with the card");
     // Another page was faster: the board shows the order of the server again.
     refuse = 409; order = [71];
     menu(71).click(); [...menu(71).nextElementSibling.children].find(b => b.textContent === "Lên một bậc").click();
-    await until(() => $("delivery-view").textContent.includes("Hàng chờ vừa đổi ở nơi khác") && line() === "#71,#69,#70 / #64", () => "refused " + line());
+    await until(() => $("delivery-view").textContent.includes("Hàng chờ vừa đổi ở nơi khác") && line() === "#64 / #71,#69,#70", () => "refused " + line());
     // The step is in the menu too.
-    menu(72).click(); [...menu(72).nextElementSibling.children].find(b => b.textContent === "Merge vào main").click();
+    menu(72).click();
+    const choices = menu(72).nextElementSibling;
+    expect(choices.querySelectorAll('[data-operation="merge"]').length === 1 && choices.textContent.includes("Đã xác nhận · Merge vào main"), "one merge");
+    choices.querySelector('[data-operation="merge"]').click();
     await until(() => dialog.open, "dialog from the menu");
     cancel();
     await until(() => !dialog.open, "closed again");
+    // A failed analysis stays a refresh even when the ticket also accepts a written answer.
+    await lift(67); drop(middle(target("work")));
+    await until(() => dialog.open, "refresh dialog");
+    expect($("delivery-confirm-title").textContent === "Phân tích lại · #67", "same action as on the target");
+    cancel();
+    await until(() => !dialog.open, "closed after refresh");
+    posted.length = 0;
+    await lift(72); drop(middle(target("cancel")));
+    await until(() => dialog.open, "cancel dialog");
+    expect(!posted.length && dialog.textContent.includes("đóng issue trên GitHub") && dialog.textContent.includes("Tin nhắn GĐ1")
+      && dialog.textContent.includes("vẫn mở") && dialog.textContent.includes("không được merge"), dialog.textContent);
+    cancel();
+    await until(() => column("mine").contains(card(72)) && !posted.length, "cancel dismissed");
+    await lift(72); drop(middle(target("cancel")));
+    await until(() => dialog.open, "cancel again");
+    await send("right");
+    await until(() => column("cancel").contains(card(72)) && card(72).textContent.includes("Đang hủy"), "cancel requested");
+    expect(JSON.stringify(posted) === JSON.stringify([["/api/agent-reports/72/decision", { action: "cancel", confirm_password: "right" }]])
+      && !menu(72) && !document.querySelector('[data-key="board-undo"]'), "one permanent ticket decision " + JSON.stringify(posted));
     if (kind === "touch") {
       const at = middle(card(69));
       fire("pointerdown", card(69), at); fire("pointermove", document.body, [at[0], at[1] - 30]); await sleep(400);
@@ -521,6 +600,101 @@ DRAG_FLOW = r"""
   } catch (error) { document.title = "DRAG_FAIL " + error.message; }
 })();
 """
+# Long independent lines. A new heartbeat and the start of one job force a redraw.
+BOARD_SCROLL_HTTP = r"""
+for (let i = 0; i < 14; i++) {
+  reports.push(gd1(100 + i, "Giữ bộ lọc khi xem lại báo cáo", "queued", i + 1, { can_cancel: true, line: { stage: "gd3", running: false } }));
+  reports.push(gd1(200 + i, "Xem nhanh lịch hẹn trong ngày", "waiting-gd2", i + 1, { can_cancel: true, line: { stage: "gd2", running: false } }));
+}
+reports.push(gd1(90, "Bỏ trường địa chỉ thứ hai", "cancelled", 5),
+  gd1(91, "Gộp nút tải báo cáo", "executing", 1, { can_cancel: true, line: { stage: "gd3", running: false } }));
+tickets.push(gd3(81, "Chờ tạo PR", "pr_pending", 5, 2, { actions: ["create_pr"] }),
+  gd3(82, "Đổi head", "approval_void", 5, 2, { actions: ["approve_head"] }));
+tickets.find(item => item.number === 61).actions = ["approve_send"];
+tickets.find(item => item.number === 68).actions = ["approve_patch"];
+const longFetch = window.fetch;
+window.fetch = async (path, options) => {
+  const response = await longFetch(path, options);
+  if (path !== "/api/delivery") return response;
+  const data = await response.json();
+  data.overview.heartbeat_at = Math.floor(now);
+  data.overview.capabilities.github_write = true;
+  return new Response(JSON.stringify(data));
+};
+"""
+BOARD_SCROLL_FLOW = r"""
+(async () => {
+  const expect = (value, what) => { if (!value) throw new Error(what); };
+  const until = async (check, name) => {
+    for (let i = 0; i < 200; i++) { if (check()) return; await new Promise(resolve => setTimeout(resolve, 25)); }
+    throw new Error("timeout " + name);
+  };
+  const find = selector => document.querySelector(selector);
+  const board = () => find(".board"), column = place => find('.board-column[data-place="' + place + '"]');
+  const stack = place => column(place).querySelector(".board-stack");
+  const key = (button, value) => button.dispatchEvent(new KeyboardEvent("keydown", { key: value, bubbles: true, cancelable: true }));
+  const trigger = id => find('[data-key="more-' + id + '"]');
+  const status = place => find('[data-key="status-' + place + '"]');
+  const selected = place => status(place).getAttribute("aria-current") === "true";
+  const jump = place => {
+    status(place).click();
+    const rect = column(place).getBoundingClientRect(), view = board().getBoundingClientRect();
+    expect(rect.left >= view.left - 1 && rect.right <= view.right + 1 && selected(place), "in view " + place);
+  };
+  try {
+    location.hash = "#agent-reports"; dispatchEvent(new HashChangeEvent("hashchange"));
+    await until(() => trigger(100), "long board");
+    expect(document.documentElement.scrollWidth <= innerWidth && board().scrollWidth > board().clientWidth, "only the board scrolls");
+    expect(getComputedStyle(board()).scrollSnapType.includes("x"), "snap");
+    if (innerWidth <= 390) expect(Math.abs(column("mine").offsetWidth / board().clientWidth - .86) < .01, "next column peeks");
+    expect(status("confirm").textContent.includes("15") && status("cancel").textContent.includes("1"), "counts");
+    expect(column("confirm").textContent.includes("Chờ sửa mã") && !column("work").textContent.includes("Chờ sửa mã"), "right queue");
+    expect(column("ship").textContent.includes("Chưa rõ kết quả merge."), "locked on the card");
+    for (const [id, step] of [[64, "approve"], [68, "approve_patch"], [81, "create_pr"], [82, "approve_head"], [72, "merge"], [61, "approve_send"]]) {
+      const choices = trigger(id).nextElementSibling.querySelectorAll('[data-operation="' + step + '"]');
+      expect(choices.length === 1 && !choices[0].disabled && choices[0].textContent.startsWith("Đã xác nhận · "), "one approval " + step);
+    }
+    expect(!trigger(67).nextElementSibling.textContent.includes("Đã xác nhận"), "no approval for refresh");
+    jump("confirm");
+    stack("confirm").scrollTop = 150;
+    jump("work");
+    stack("work").scrollTop = 220;
+    const left = board().scrollLeft, first = board();
+    expect(left > 0 && stack("work").scrollTop === 220 && stack("confirm").scrollTop === 150, "independent scroll");
+    reports.find(row => row.number === 91).line.running = true;
+    document.dispatchEvent(new Event("visibilitychange"));
+    await until(() => board() !== first && column("work").textContent.includes("#91"), "agent started");
+    expect(board().scrollLeft === left && selected("work") && stack("work").scrollTop === 220
+      && stack("confirm").scrollTop === 150, "positions on redraw");
+    // Let Chromium settle the restored scroll snap before the next keyboard gesture.
+    await new Promise(resolve => setTimeout(resolve, 250));
+    key(status("work"), "End");
+    expect(selected("cancel") && document.activeElement === status("cancel") && column("cancel").textContent.includes("#90"), "end");
+    key(status("cancel"), "Home"); key(status("mine"), "ArrowRight");
+    expect(selected("confirm") && document.activeElement === status("confirm"), "keyboard");
+    trigger(101).click();
+    document.getAnimations().forEach(animation => animation.finish());
+    const menu = find(".board-menu[open]"), box = menu.getBoundingClientRect();
+    expect(menu.textContent.includes("Chuyển trạng thái") && menu.textContent.includes("Thứ tự trong hàng chờ"), "groups");
+    expect(box.top >= 0 && box.bottom <= innerHeight + 1 && box.left >= 0 && box.right <= innerWidth + 1, "menu fits");
+    if (innerWidth <= 390) expect(box.bottom >= innerHeight - 1 && [...menu.querySelectorAll("button")].every(button =>
+      button.getBoundingClientRect().height >= 43.5), "sheet at the bottom with touch targets");
+    key(document.activeElement, "Escape");
+    expect(!menu.open && document.activeElement === trigger(101), "escape restores focus");
+    trigger(101).click();
+    menu.dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: 1, clientY: 1 }));
+    expect(!menu.open && document.activeElement === trigger(101), "backdrop restores focus");
+    jump("ship");
+    trigger(62).click();
+    const locked = find('.board-menu[open] [data-operation="cancel"]');
+    expect(locked.disabled && locked.textContent.includes("Chưa rõ kết quả merge."), "locked in menu");
+    key(document.activeElement, "Escape");
+    expect(!posted.length && document.documentElement.scrollWidth <= innerWidth, "no decision or page overflow");
+    document.title = "SCROLL_PASS";
+  } catch (error) { document.title = "SCROLL_FAIL " + error.message; }
+})();
+"""
+
 # One password carries the steps of many tickets for a while; the switches ask every time.
 CONFIRM_HTTP = r"""
 Object.assign(reports.find(item => item.number === 64), { answerable: false });
@@ -557,7 +731,7 @@ CONFIRM_FLOW = r"""
   const go = hash => { location.hash = hash; dispatchEvent(new HashChangeEvent("hashchange")); };
   const menu = (number, text) => {
     const button = document.querySelector(`[data-key="more-${number}"]`); button.click();
-    [...button.nextElementSibling.children].find(b => b.textContent === text).click();
+    [...button.nextElementSibling.children].find(b => b.textContent.endsWith(" · " + text)).click();
   };
   const ok = async password => { if (password) field.value = password; $("delivery-ok").click(); await sleep(150); if (!dialog.open) dialog.dispatchEvent(new Event("close")); };
   const cancel = () => { $("delivery-cancel").click(); dialog.dispatchEvent(new Event("close")); };
@@ -1329,14 +1503,22 @@ class AdminStaticTests(unittest.TestCase):
     def test_the_board_shows_who_holds_each_ticket_in_browser(self):
         for viewport in (390, 1024, 1440):
             with self.subTest(viewport=viewport):
-                self.assertEqual(self.headless_title(viewport, ANSWER_HTTP + BOARD_HTTP, BOARD_FLOW, "batches"), "BOARD_PASS")
+                self.assertEqual(self.headless_title(viewport, ANSWER_HTTP + BOARD_HTTP + BOARD_PROJECT_HTTP, BOARD_FLOW, "batches"), "BOARD_PASS")
 
     @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
                          "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
     def test_a_card_is_dragged_to_its_next_step_or_up_the_line_in_browser(self):
-        for viewport in (390, 1024, 1440):
+        for viewport in (320, 390, 1024, 1440, 2048):
             with self.subTest(viewport=viewport):
                 self.assertEqual(self.headless_title(viewport, ANSWER_HTTP + BOARD_HTTP + DRAG_HTTP, DRAG_FLOW, "batches"), "DRAG_PASS")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
+                         "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
+    def test_board_scroll_and_sheet_on_long_columns_in_browser(self):
+        for viewport in (320, 390, 768, 1024):
+            with self.subTest(viewport=viewport):
+                mock = ANSWER_HTTP + BOARD_HTTP + DRAG_HTTP + BOARD_SCROLL_HTTP
+                self.assertEqual(self.headless_title(viewport, mock, BOARD_SCROLL_FLOW, "batches"), "SCROLL_PASS")
 
     @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
                          "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
@@ -1507,6 +1689,10 @@ class AdminStaticTests(unittest.TestCase):
         }.items():
             with self.subTest(ident=ident):
                 self.assertEqual(ids[ident][0], tag)
+        # Icon-only buttons: the name is in the label, and a failed sign-out has its own line.
+        self.assertEqual(ids["logout"][1].get("aria-label"), "Đăng xuất")
+        self.assertTrue(ids["theme-toggle"][1].get("aria-label"))
+        self.assertIn("logout-error", ids)
         self.assertEqual(ids["res-projects-link"][1].get("href"), "#secrets/projects")
         self.assertNotIn("res-accounts-link", ids)  # the Codex accounts are on the page of the models
         self.assertEqual(ids["res-models-link"][1].get("href"), "#secrets/models")
@@ -1625,6 +1811,8 @@ function state(state) {
   must(panel.getBoundingClientRect().width > 0 && panel.getBoundingClientRect().height > 0, "editor zero size");
   must(getComputedStyle(panel).position === "static" && panel.parentElement.id === "secret-card-gh-token",
     "key editor should open inside its card");
+  // Measure the target in the open card, after its entrance transform.
+  panel.parentElement.getAnimations().forEach(animation => animation.finish());
   must(byId("secret-value").getBoundingClientRect().height >= 44, "key target too small");
   must(byId("secret-restart-option").hidden && !byId("secret-restart").checked, "stopped bot offered restart");
   must(byId("secret-bot-warning").innerText.includes("sau khi có GO"), "missing stopped bot instructions");
@@ -2634,10 +2822,19 @@ async function until(expect, why) {
   await until(() => document.querySelector('[data-secret-action="set"]'), "v2 initial render");
   // Light default -> toggle to Dark -> back to Light
   must((document.documentElement.dataset.theme || "light") === "light", "default theme must be light");
-  byId("theme-toggle").click();
+  const toggle = byId("theme-toggle"), icons = () => ["theme-sun", "theme-moon"]
+    .filter(id => getComputedStyle(byId(id)).display !== "none").join();
+  must(toggle.closest(".app-topbar") && toggle.getClientRects().length, "theme button not visible in the top bar");
+  must(innerWidth - toggle.getBoundingClientRect().right < 40, "theme button not at the right edge");
+  must(icons() === "theme-sun" && toggle.title === "Chuyển sang giao diện tối", "light icon: " + icons());
+  toggle.click();
   must(document.documentElement.dataset.theme === "dark", "theme toggle did not switch to dark");
-  byId("theme-toggle").click();
+  must(icons() === "theme-moon" && toggle.getAttribute("aria-label") === "Chuyển sang giao diện sáng", "dark icon: " + icons());
+  toggle.click();
   must(document.documentElement.dataset.theme === "light", "theme toggle did not switch back to light");
+  // The bot's state is short in the sidebar; the process number is in the hint and on the page of the keys.
+  must(/^Bot (đang|chưa)/.test(byId("sidebar-bot-state").textContent) && !byId("sidebar-bot-state").textContent.includes("PID"),
+    "sidebar bot state: " + byId("sidebar-bot-state").textContent);
 
   // Resource sub-view routing (#secrets/keys, #secrets/history, #secrets/models, #secrets)
   for (const [linkId, expectedTab] of [

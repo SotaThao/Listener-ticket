@@ -363,6 +363,8 @@ class Worker:
         entry = self._inbox(number)
         if entry is None or not 0 <= self.clock() - entry["at"] <= INBOX_MAX_AGE:
             return "source_stale"
+        if entry["report"]["state"] in flow.CANCEL_STATES or gate.cancelled(self.paths, number):
+            return "revoked"
         ticket = self.store.ticket(number)
         activation = self.store.one("SELECT generation FROM activations WHERE id=?", ticket["activation_id"])
         if activation["generation"] != self.route["generation"] or entry["generation"] != activation["generation"]:
@@ -461,6 +463,8 @@ class Worker:
             ticket = self.store.ticket(number)
             if ticket is None:
                 raise Refused("not_found")
+            if action != "stop_ticket" and (ticket["state"] in flow.CANCEL_STATES or gate.cancelled(self.paths, number)):
+                raise Refused("revoked")
             current = ticket["revision"]
         if narrowing(action, payload):
             return
@@ -1056,6 +1060,13 @@ class Worker:
                 raise Refused("operation_pending")
             if row and kind == "merge" and row["status"] == "reconciled":
                 raise Refused("operation_pending")
+            # A completed claim can precede the next overview. Keep cancellation locked
+            # from here until the worker publishes the actual PR or merge outcome.
+            for n in tickets:
+                path = self.paths.tickets / f"{n}.json"
+                if path.exists():
+                    view = files.read_json(path, 1 << 20)
+                    files.write_json(path, dict(view, cancel_reason="outcome_pending"))
             self.store.replace("operations", op_key=op_key, kind=kind, ticket=ticket, pr=pr,
                                payload=json.dumps(payload), vector=json.dumps(vector), claim=claim,
                                status="reserved", reserved_at=self.store.now())
@@ -1520,9 +1531,19 @@ class Worker:
     def _refresh_one(self, number):
         entry = self._inbox(number)
         ticket = self.store.ticket(number)
-        if entry is None or ticket["state"] in flow.FINAL_STATES:
+        if entry is None:
             return
         report = entry["report"]
+        if report["state"] in flow.CANCEL_STATES and (
+                ticket["state"] not in flow.FINAL_STATES or ticket["state"] == "cancelling"):
+            if ticket["state"] != report["state"]:
+                with self.store.tx():
+                    self._void_waiting("worker", number)
+                    self.store.update_ticket(number, paused=1)
+                    self.store.move(number, report["state"])
+            return
+        if ticket["state"] in flow.FINAL_STATES or gate.cancelled(self.paths, number):
+            return
         values = {}
         if ticket["state"] == "pr_pending" and self._replaced(number):
             self._withdraw(number, reason="report_changed")
@@ -1559,6 +1580,7 @@ class Worker:
     def _admit_one(self, number, activation):
         entry = self._inbox(number)
         if (entry is None or entry["generation"] != activation["generation"] or number <= activation["floor"]
+                or entry["report"]["state"] in flow.CANCEL_STATES or gate.cancelled(self.paths, number)
                 or self.clock() - entry["at"] > INBOX_MAX_AGE):
             return
         # The message and its ticket must both fall inside this activation.
@@ -1599,7 +1621,8 @@ class Worker:
                               "JOIN tickets k ON k.number=t.ticket WHERE p.merge_sha IS NULL")
         wanted = []
         for row in rows:
-            states = {t["state"] for t in self.store.linked_tickets(row["pr"])}
+            states = {t["state"] for t in self.store.linked_tickets(row["pr"])
+                      if not gate.cancelled(self.paths, t["number"])}
             if states & set(PR_STATES):
                 wanted.append(row["pr"])
         self._each(wanted, self._pull)
@@ -2315,8 +2338,12 @@ class Worker:
         ledger, policy = gate.read_ledger(self.paths), self.store.policy()
         for row in self.store.all("SELECT * FROM alerts WHERE outbox_id IS NULL AND cleared_at IS NULL "
                                   "AND ticket IS NOT NULL ORDER BY first_at LIMIT 3"):
+            if gate.cancelled(self.paths, row["ticket"]):
+                self.store.clear_alerts(row["ticket"], row["kind"])
+                continue
             text = self.frames["ops"].replace("{number}", str(row["ticket"])).replace("{reason}", row["kind"])
-            outbox_id = self._publish("ops", row["ticket"], vector=gate.vector(ledger, ops_off=policy["ops_off"]),
+            vector = gate.vector(ledger, [row["ticket"]], ops_off=policy["ops_off"])
+            outbox_id = self._publish("ops", row["ticket"], vector=vector,
                                       chat_id=self.route["ops_group"], text=text, draft_sha=files.digest(text))
             if outbox_id:
                 self.store.run("UPDATE alerts SET outbox_id=? WHERE alert_key=?", outbox_id, row["alert_key"])
@@ -2361,9 +2388,13 @@ class Worker:
         summaries = []
         for ticket in self.store.tickets()[:200]:
             view = self._ticket_view(ticket, now, gates, alerts)
+            view["cancel_reason"] = flow.cancel_reason(view)
+            view["open_pr"] = any(pr["state"] == "open" for pr in view["pr"])
+            if gate.cancelled(self.paths, ticket["number"]):
+                view["actions"] = []
             files.write_json(self.paths.tickets / f"{ticket['number']}.json", view)
             summaries.append({k: view[k] for k in ("number", "title", "state", "paused", "reason", "revision",
-                                                   "step", "actions", "updated_at")})
+                                                   "step", "actions", "updated_at", "cancel_reason", "open_pr")})
         actions = ["set_policy"]
         actions.append("resume" if now["stopped"] else "emergency_stop")
         files.write_json(self.paths.view / "overview.json", dict(

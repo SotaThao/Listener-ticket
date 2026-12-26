@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { sweepOnce } from './gd2-runner.mjs'
 import { helps, MODELS, stageModels, stageOn, SWITCHES } from './stage-settings.mjs'
 import { holdsSecret, runAgent, vendorsFolder } from './vendor-agent.mjs'
-import { exportTree, inOrder, projectToken, Refused, REPO, PROJECT_ID, syncMirror } from './microbig-workspace.mjs'
+import { exportTree, inOrder, projectToken, Refused, REPO, PROJECT_ID, syncMirror, ticketCancelled } from './microbig-workspace.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const strings = (value, max) => Array.isArray(value) && value.length <= max
@@ -40,11 +40,11 @@ const asSent = text => text.replace(/\r/g, '').replace(/\u200b/g, '').replace(/\
   .replace(/&(lt|gt|amp);/g, (_, name) => ({ lt: '<', gt: '>', amp: '&' })[name])
 
 /** What the reporter wrote, word for word: GĐ1 keeps it in the ticket and hands over only a summary. */
-export async function originalMessages({ number, token, api = 'https://api.github.com' }) {
+export async function originalMessages({ number, token, api = 'https://api.github.com', signal }) {
   const get = async path => {
     let response
     try {
-      response = await fetch(`${api}/repos/${REPO}/issues/${number}${path}`, { signal: AbortSignal.timeout(20000),
+      response = await fetch(`${api}/repos/${REPO}/issues/${number}${path}`, { signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(20000)]) : AbortSignal.timeout(20000),
         headers: { accept: 'application/vnd.github+json', authorization: `Bearer ${token}`, 'user-agent': 'microbig-gd2' } })
     } catch { throw new Refused('messages', 'network') }
     if (!response.ok) throw new Refused('messages', `HTTP ${response.status}`)
@@ -69,8 +69,8 @@ export function ownerAnswers(state, number) {
 }
 
 /** Keep one read-only copy of main for the Agent; `current` always points to a complete one. */
-export async function refreshSource({ mirror, sources, token, remote }) {
-  const sha = await syncMirror({ mirror, token, remote })
+export async function refreshSource({ mirror, sources, token, remote, signal }) {
+  const sha = await syncMirror({ mirror, token, remote, signal })
   const dir = join(sources, sha)
   if (!existsSync(dir)) {
     const tmp = join(sources, sha + '.tmp')
@@ -112,6 +112,7 @@ export function options(env = process.env) {
       try { return statSync(file, { throwIfNoEntry: false })?.mtimeMs } catch { return undefined }
     }).join(),
     order: tickets => inOrder(answered, tickets, item => item.task.issueNumber),
+    cancelled: ({ task }) => ticketCancelled(answered, task.issueNumber),
     // A new answer makes it a new piece of work, also after the last allowed attempt.
     revise({ task }) {
       const items = ownerAnswers(answered, task.issueNumber)
@@ -119,16 +120,17 @@ export function options(env = process.env) {
       task.answers = items
       task.revSha = createHash('sha256').update(task.revSha + JSON.stringify(items)).digest('hex')
     },
-    async beforeTicket({ ticketDir, task }) {
+    async beforeTicket({ ticketDir, task }, signal) {
       if (task.repo !== REPO) throw new Refused('repo')
       // Results of an earlier attempt must not pass for this one.
       for (const name of ['PLAN.json', 'RESULT.md']) rmSync(join(ticketDir, name), { force: true })
-      const messages = await originalMessages({ number: task.issueNumber, token: token() })
+      const messages = await originalMessages({ number: task.issueNumber, token: token(), signal })
+      signal?.throwIfAborted()
       if (messages) writeFileSync(join(ticketDir, 'context', 'messages.md'), messages + '\n', { mode: 0o600 })
       const owner = join(ticketDir, 'context', 'owner.md')
       rmSync(owner, { force: true })
       if (task.answers) writeFileSync(owner, task.answers.map((a, i) => `### Lần ${i + 1}\n${a.note}`).join('\n\n') + '\n', { mode: 0o600 })
-      await refreshSource({ mirror: join(data, 'main.git'), sources: join(data, 'source'), token: token() })
+      await refreshSource({ mirror: join(data, 'main.git'), sources: join(data, 'source'), token: token(), signal })
     },
     checkResult({ ticketDir }) {
       const plan = readPlan(ticketDir)

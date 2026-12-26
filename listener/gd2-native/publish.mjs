@@ -33,7 +33,7 @@ function loadPlaywright() {
   return null
 }
 
-export async function uploadEvidenceImages({ ticketDir, task, pngs, githubSession = DEFAULT_GH_SESSION }) {
+export async function uploadEvidenceImages({ ticketDir, task, pngs, githubSession = DEFAULT_GH_SESSION, signal, guard }) {
   if (!pngs.length || !githubSession || !existsSync(githubSession)) return []
   const pw = loadPlaywright()
   if (!pw?.chromium) return []
@@ -61,7 +61,10 @@ export async function uploadEvidenceImages({ ticketDir, task, pngs, githubSessio
     headless: true,
     args: ['--no-sandbox', '--disable-dev-shm-usage'],
   })
+  const stop = () => browser.close().catch(() => {})
+  signal?.addEventListener('abort', stop, { once: true })
   try {
+    guard?.()
     const context = await browser.newContext({ storageState: githubSession })
     const page = await context.newPage()
     const issueUrl = `https://github.com/${task.repo}/issues/${task.issueNumber}`
@@ -76,10 +79,12 @@ export async function uploadEvidenceImages({ ticketDir, task, pngs, githubSessio
       await textarea.fill('')
       const fileInput = scope.locator('input[type=file]').last()
       if (await fileInput.count()) {
+        guard?.()
         await fileInput.setInputFiles({ name: item.name, mimeType: 'image/png', buffer: item.buf })
       } else {
         const btn = scope.getByRole('button', { name: /Paste, drop, or click to add files/i }).last()
         const [chooser] = await Promise.all([page.waitForEvent('filechooser'), btn.click()])
+        guard?.()
         await chooser.setFiles({ name: item.name, mimeType: 'image/png', buffer: item.buf })
       }
       await page.waitForFunction(
@@ -96,6 +101,7 @@ export async function uploadEvidenceImages({ ticketDir, task, pngs, githubSessio
     }
     writeFileSync(cachePath, JSON.stringify(cache, null, 2) + '\n', { mode: 0o600 })
   } finally {
+    signal?.removeEventListener('abort', stop)
     await browser.close()
   }
 
@@ -237,6 +243,7 @@ export async function publishTicketResult({
   provider = 'unknown',
   force = false,
   evidenceNote = ticketDir,
+  signal, guard,
 }) {
   const resultPath = join(ticketDir, 'RESULT.md')
   if (!existsSync(resultPath)) throw new Error('missing_RESULT.md')
@@ -254,9 +261,12 @@ export async function publishTicketResult({
     'content-type': 'application/json',
   }
 
-  const getResp = await fetch(url, { headers, signal: AbortSignal.timeout(30000) })
+  const timeout = () => signal ? AbortSignal.any([signal, AbortSignal.timeout(30000)]) : AbortSignal.timeout(30000)
+  guard?.()
+  const getResp = await fetch(url, { headers, signal: timeout() })
   if (!getResp.ok) throw new Error(`github_get_${getResp.status}`)
   const issue = await getResp.json()
+  guard?.()
   const existingBody = issue.body || ''
   const revTag = `<!-- gd2-native-rev:${task.revSha} -->`
   if (!force && existingBody.includes(revTag)) {
@@ -267,7 +277,7 @@ export async function publishTicketResult({
   let uploadError = null
   if (pngs.length) {
     try {
-      uploaded = await uploadEvidenceImages({ ticketDir, task, pngs, githubSession })
+      uploaded = await uploadEvidenceImages({ ticketDir, task, pngs, githubSession, signal, guard })
     } catch (err) {
       uploadError = err.message
       console.error(`[gd2-native] Image upload fallback for #${task.issueNumber}: ${err.message}`)
@@ -277,11 +287,12 @@ export async function publishTicketResult({
   const formattedMd = formatUnifiedResult({ resultMd, intent: task.intent, uploaded, pngs, ticketDir: evidenceNote })
   const nextBody = composeIssueBody({ existingBody, formattedMd, revTag, provider })
 
+  guard?.()
   const patchResp = await fetch(url, {
     method: 'PATCH',
     headers,
     body: JSON.stringify({ body: nextBody }),
-    signal: AbortSignal.timeout(30000),
+    signal: timeout(),
   })
   if (!patchResp.ok) {
     const errText = await patchResp.text().catch(() => '')

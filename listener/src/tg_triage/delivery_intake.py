@@ -12,7 +12,7 @@ import time
 
 from . import delivery_files as files
 from .code_redact import redact_text
-from .delivery_flow import ASSET, GROUP, MIDDLE_LIMIT, REPO, RID, SHA1, SHA256
+from .delivery_flow import ASSET, CANCEL_STATES, GROUP, MIDDLE_LIMIT, REPO, RID, SHA1, SHA256
 
 REVIEW_STATE = Path("/var/lib/microbig-review")
 LEGACY_ROOT = Path("/var/lib/agentfleet/tg")
@@ -40,7 +40,7 @@ ORDER BY f.issue_number
 """
 _REPORT_STATES = ("waiting-model", "model-blocked", "waiting-gd2", "gd2-unclear", "running", "awaiting-approval", "retry",
                   "held", "closed", "needs-human", "new", "executing", "rejected", "stale",
-                  "execution-failed", "review-ready")
+                  "execution-failed", "review-ready", *CANCEL_STATES)
 
 
 def _agent_file(folder, name, limit):
@@ -91,6 +91,8 @@ def _report(folder, number):
     data = json.loads(raw)
     if not isinstance(data, dict) or data.get("number") != number or data.get("state") not in _REPORT_STATES:
         raise ValueError("report")
+    if data["state"] != "cancelled" and (folder / "decisions" / f"{number}.cancel.json").exists():
+        data["state"] = "cancelling"
     title = data.get("title") if isinstance(data.get("title"), str) else ""
     report = dict(state=data["state"], revision=files.digest(raw), main=None, patch_sha=None, changed=[],
                   title=redact_text(title[:240]), rework_command=None, decision=None, scope=[], reply=None, agent=None)
@@ -207,8 +209,9 @@ def run(paths, *, review_state=REVIEW_STATE, source_db=None, routes=LEGACY_ROOT 
                             received_at=row["received_at"]),
                 followups_open=row["followups_open"], report=report, at=now))
             written.append(number)
-            _export_fix(paths, review_state, number, now)
-            _export_live(paths, review_state, number, now)
+            if report["state"] not in CANCEL_STATES:
+                _export_fix(paths, review_state, number, now)
+                _export_live(paths, review_state, number, now)
         except (OSError, ValueError, KeyError, TypeError, RecursionError) as error:
             print("delivery intake", number, "skipped", type(error).__name__)
     cleanup(paths, set(written), now)

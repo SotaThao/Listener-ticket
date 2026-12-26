@@ -76,6 +76,95 @@ class DecisionTests(unittest.TestCase):
         self.assertEqual(worker.tick(),"idle")
         self.assertEqual(self.runner.jobs(),[])
 
+    def test_cancel_needs_csrf_and_password_and_refuses_extra_fields(self):
+        request = dict(action="cancel")
+        self.assertEqual(self.post(request), 401)
+        self.assertEqual(self.post(dict(request, confirm_password="wrong")), 401)
+        request["confirm_password"] = service.PASSWORD
+        self.assertEqual(self.post(request, headers={**self.headers, "X-CSRF-Token": "0"*64}), 403)
+        for extra in (dict(note="ok"), dict(note=None), dict(delivery=True), dict(delivery=False), dict(revision="bad"), dict(number=34)):
+            self.assertEqual(self.post(dict(request, **extra)), 400)
+        self.assertEqual(list(self.inbox.iterdir()), [])
+
+    def test_concurrent_cancels_have_one_receipt_for_the_ticket(self):
+        request = dict(action="cancel", confirm_password=service.PASSWORD)
+        with ThreadPoolExecutor(2) as pool:
+            self.assertEqual(sorted(pool.map(self.post, [request, request])), [202, 409])
+        receipt, = self.inbox.iterdir()
+        self.assertEqual(receipt.name, "34.cancel.json")
+        decision = worker.load(receipt)
+        self.assertEqual(set(decision), {"number", "action", "actor", "at"})
+        self.assertEqual((decision["number"], decision["action"]), (34, "cancel"))
+        self.assertEqual((self.post(request), self.post()), (409, 409))
+        self.assertEqual(worker.load(receipt), decision)
+        item = self.get()
+        self.assertEqual(item["state"], "cancelling")
+        self.assertFalse({"can_cancel", "actions", "answerable", "csrf_token"} & set(item))
+
+    def test_cancel_wins_over_a_pending_decision_and_a_concurrent_new_report(self):
+        self.assertEqual(self.post(), 202)
+        self.assertEqual(self.get()["state"], "queued")
+        # The proposal was replaced while the dialog was open. Its old revision is immaterial.
+        worker.save(self.dest, dict(worker.load(self.dest), state="held"))
+        self.assertEqual(self.post(dict(action="cancel", revision=self.choice["revision"])), 202)
+        worker.save(self.dest, dict(worker.load(self.dest), state="awaiting-approval"))
+        self.assertEqual(self.get()["state"], "cancelling")
+        with patch.object(worker, "close_issue", return_value=dict(reports.ISSUE, state="closed")):
+            self.assertEqual(worker.tick(), "cancelled")
+        self.assertEqual((self.get()["state"], self.runner.jobs()), ("cancelled", []))
+        self.assertEqual(self.post(), 409)
+
+    def test_cancel_arriving_as_the_worker_reads_an_answer_wins(self):
+        self.assertEqual(self.post(dict(self.choice, action="answer", note="Tiếp tục")), 202)
+        read = worker.decision_for
+
+        def concurrent(*args):
+            decision = read(*args)
+            self.assertEqual(self.post(dict(action="cancel")), 202)
+            return decision
+
+        with patch.object(worker, "decision_for", side_effect=concurrent), \
+                patch.object(worker, "close_issue", return_value=dict(reports.ISSUE, state="closed")):
+            self.assertEqual(worker.tick(), "cancelled")
+        self.assertFalse(worker.answers(34))
+        self.assertEqual(self.get()["plan"]["summary"], worker.load(self.dest)["plan"]["summary"])
+
+    def test_cancel_is_available_while_waiting_running_held_or_failed(self):
+        original = worker.load(self.dest)
+        for state in ("new", "waiting-gd2", "running", "held", "executing", "execution-failed", "model-blocked",
+                      "stale", "gd2-unclear", "needs-human", "waiting-model", "retry"):
+            with self.subTest(state=state):
+                worker.save(self.dest, dict(original, state=state))
+                self.assertTrue(self.get()["can_cancel"])
+                self.assertEqual(self.post(dict(action="cancel", confirm_password=service.PASSWORD)), 202)
+                (self.inbox / "34.cancel.json").unlink()
+        for state in ("closed", "rejected", "cancelling", "cancelled"):
+            worker.save(self.dest, dict(original, state=state))
+            self.assertNotIn("can_cancel", self.get())
+            self.assertEqual(self.post(dict(action="cancel")), 409)
+        self.assertEqual(list(self.inbox.iterdir()), [])
+
+    def test_cancel_without_a_revision_stops_an_executing_job_even_when_it_answers_late(self):
+        self.assertEqual(self.post(), 202)
+        self.assertEqual(worker.tick(), "executing")
+        job, = self.runner.jobs()
+        worker.job_file(job["id"], ".started").touch()
+        self.assertEqual(self.post(dict(action="cancel")), 202)  # same session, still confirmed
+        def fail(number):
+            self.assertTrue(worker.job_file(job["id"], ".cancel").exists())
+            self.assertEqual(worker.load(self.dest)["state"], "cancelling")
+            raise TimeoutError()
+        with patch.object(worker, "close_issue", side_effect=fail):
+            self.assertEqual(worker.tick(), "idle")
+        agent_fix(self.root, job, {FILE: AFTER})
+        self.runner.gd2(version=2)
+        with patch.object(worker, "close_issue", return_value=dict(reports.ISSUE, state="closed")) as close:
+            self.assertEqual(worker.tick(), "cancelled")
+            self.assertEqual(worker.tick(), "idle")
+            close.assert_called_once_with(34)
+        self.assertFalse(self.patch.exists())
+        self.assertEqual((self.get()["state"], len(self.runner.jobs())), ("cancelled", 1))
+
     def test_expired_session_and_lockout(self):
         for _ in range(4):
             self.assertEqual(self.post(dict(self.choice,confirm_password="bad")),401)
@@ -188,7 +277,8 @@ class DecisionTests(unittest.TestCase):
         self.assertEqual(worker.tick(), "idle")
         item = self.get()
         self.assertEqual((item["state"], item["gd2_state"]), ("waiting-gd2", "quota"))
-        self.assertFalse({"actions", "answerable", "csrf_token"} & set(item))
+        self.assertFalse({"actions", "answerable"} & set(item))
+        self.assertTrue(item["can_cancel"] and item["csrf_token"])
         self.runner.gd2()
         self.assertEqual(worker.tick(), "awaiting-approval")
 
@@ -228,7 +318,7 @@ class DecisionTests(unittest.TestCase):
         self.assertEqual(len(self.runner.jobs()),1)
         detail = self.get()
         self.assertNotIn("actions",detail)
-        self.assertNotIn("csrf_token",detail)
+        self.assertTrue(detail["can_cancel"] and detail["csrf_token"])
         self.assertEqual(detail["changed"],[FILE])
         self.assertIn("+"+AFTER,detail["patch"])
         url = self.detail + "/changes.patch"

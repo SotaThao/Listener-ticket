@@ -45,6 +45,7 @@
   let switcherProjectRequest = null;
   const knownChats = new Map();
   let projectCatalog = [];
+  let boardSource = null;
   const timeFormat = new Intl.DateTimeFormat("vi-VN", {
     hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23"
   });
@@ -338,18 +339,18 @@
     document.querySelector('meta[name="color-scheme"]')?.setAttribute("content", currentTheme);
     const label = isDark ? "Giao diện: Tối" : "Giao diện: Sáng";
     const toggle = $("theme-toggle");
-    if (toggle) toggle.setAttribute("aria-pressed", String(isDark));
+    if (toggle) {
+      toggle.title = isDark ? "Chuyển sang giao diện sáng" : "Chuyển sang giao diện tối";
+      toggle.setAttribute("aria-label", toggle.title);
+    }
     const loginToggle = $("login-theme-toggle");
     if (loginToggle) {
       loginToggle.setAttribute("aria-pressed", String(isDark));
       setText(loginToggle, label);
     }
-    const sun = $("theme-sun");
-    if (sun) sun.hidden = isDark;
-    const moon = $("theme-moon");
-    if (moon) moon.hidden = !isDark;
-    const themeLabel = $("theme-label");
-    if (themeLabel) setText(themeLabel, label);
+    // The icon is the theme in use. An SVG has no .hidden property, only the attribute.
+    $("theme-sun")?.toggleAttribute("hidden", isDark);
+    $("theme-moon")?.toggleAttribute("hidden", !isDark);
     writeStorage(themeStorageKey, currentTheme);
   }
 
@@ -410,18 +411,6 @@
     return projectCatalog.find(item => item.id === activeProjectId) || projectCatalog[0] || null;
   }
 
-  function matchesProjectChat(chatId) {
-    if (activeProjectId === "all") return true;
-    const proj = activeProject();
-    if (!proj || proj.id === "all") return true;
-    if (chatId == null) return false;
-    const num = Number(chatId);
-    if (!Number.isFinite(num)) return false;
-    if (proj.excludeGroups) return !proj.excludeGroups.has(num);
-    if (proj.groupSet) return proj.groupSet.has(num);
-    return true;
-  }
-
   // The server names the project of every run, batch and cost. What has none belongs to the main Listener.
   const mainProject = "Dự án hiện tại";
   const seenProjects = new Map();
@@ -470,7 +459,7 @@
       const legacyGroups = (data.legacy_groups || []).map(Number).filter(Number.isFinite);
       next.push({
         id: "legacy",
-        name: mainProject,
+        name: boardSource?.main || mainProject,
         repo: data.legacy_repo || "",
         sub: join(data.legacy_repo || "Luồng mặc định",
           data.wildcard ? "Tất cả nhóm còn lại" : number(legacyGroups.length) + " nhóm"),
@@ -479,7 +468,7 @@
         excludeGroups: data.wildcard ? namedGroups : null,
         badge: data.live_allowed ? "Đang chạy" : "Chạy thử",
         tone: "ok",
-        searchText: normalizeSearch(["Dự án hiện tại", data.legacy_repo, ...legacyGroups.map(String)].join(" "))
+        searchText: normalizeSearch([mainProject, boardSource?.main, data.legacy_repo, ...legacyGroups.map(String)].join(" "))
       });
       for (const item of data.projects || []) {
         const groups = (item.groups || []).map(Number).filter(Number.isFinite);
@@ -501,9 +490,9 @@
           searchText: normalizeSearch([item.name, item.repo, state, ...titles, ...groups.map(String)].join(" "))
         });
       }
-    } else if (seenProjects.size) {
+    } else if ((seenProjects.size || boardSource) && !activeProjectId.startsWith("chat:")) {
       // The rows on the page already say which projects there are, also while the bot is not running.
-      for (const [id, name] of [["legacy", mainProject], ...seenProjects]) {
+      for (const [id, name] of [["legacy", boardSource?.main || mainProject], ...seenProjects]) {
         next.push({ id, name, sub: "", groups: null, groupSet: null, excludeGroups: null, badge: "", tone: "",
           searchText: normalizeSearch(name) });
       }
@@ -542,7 +531,11 @@
     rebuildProjectCatalog();
     if (view === "batches") applyProjectFilterToBatches(false);
     else if (view === "runs") renderList();
-    else if (view === "agents") renderAgentScope();
+    else if (view === "agents") {
+      renderAgentScope();
+      renderDelivery();
+      paintTicketCount();
+    }
   }
 
   function updateProjectSwitcherUI() {
@@ -555,6 +548,14 @@
     if (pill) pill.hidden = !active || proj.id === "all";
     const pillName = $("project-scope-name");
     if (pillName) setText(pillName, proj.id === "all" ? "" : proj.name);
+    const picker = $("board-project");
+    const choices = projectCatalog.map(item => [item.id, item.id === "all" ? "Tất cả" : item.name]);
+    const key = JSON.stringify(choices);
+    if (picker.dataset.choices !== key) {
+      picker.replaceChildren(...choices.map(([id, name]) => new Option(name, id)));
+      picker.dataset.choices = key;
+    }
+    picker.value = proj.id;
   }
 
   function isProjectSwitcherOpen() {
@@ -667,7 +668,7 @@
     if (view === "batches") applyProjectFilterToBatches(true);
     else if (view === "runs") changeFilters();
     else if (view === "costs") refreshCosts();
-    else if (view === "agents") renderAgentScope();
+    else if (view === "agents") changeBoardProject();
   }
 
   function monitorProject(id) {
@@ -2292,7 +2293,7 @@
       const boxHead = element("div", "gd2-feedback-head");
       boxHead.append(element("strong", "", join("Kết quả GĐ2", progress.verdict)));
       const ticketUrl = progress.ticket_url || fallbackTicketUrl;
-      if (ticketUrl) {
+      if (/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/issues\/\d+$/.test(ticketUrl)) {
         const ghLink = element("a", "gd2-ticket-btn", "Xem chi tiết trên Ticket " + (progress.ticket_label || (issueNum ? "#" + issueNum : "")) + " ↗");
         ghLink.href = ticketUrl;
         ghLink.target = "_blank";
@@ -3164,15 +3165,19 @@
       transitioning: "Đang chuyển trạng thái", unknown: "Chưa xác nhận"
     };
     const indicator = $("secret-bot-state");
-    const botText = "Bot: " + join(botLabel[bot.state], bot.state === "running" ? "PID " + bot.pid : null);
+    const botText = "Bot: " + join(botLabel[bot.state], bot.state === "running" ? "mã tiến trình (PID) " + bot.pid : null);
     indicator.dataset.state = bot.state;
     setText(indicator, botText);
     const sidebarBotState = $("sidebar-bot-state");
     if (sidebarBotState) {
       sidebarBotState.dataset.state = bot.state;
-      setText(sidebarBotState, botText);
+      setText(sidebarBotState, { running: "Bot đang chạy", stopped: "Bot đang dừng",
+        transitioning: "Bot đang chuyển" }[bot.state] || "Bot chưa rõ");
       const pill = sidebarBotState.closest(".sidebar-bot-pill");
-      if (pill) pill.dataset.state = bot.state;
+      if (pill) {
+        pill.dataset.state = bot.state;
+        pill.title = botText + (bot.state === "running" ? ". Số này đổi mỗi khi bot khởi động lại." : "");
+      }
     }
     const sidebarBotDot = $("sidebar-bot-dot");
     if (sidebarBotDot) sidebarBotDot.dataset.state = bot.state;
@@ -3348,14 +3353,27 @@
   let profilePlace = null; // the account whose row holds the form, the device code and the answer
 
   /** The step a row needs is a button, everything else is behind "⋯". `run` gets the control that focus returns to. */
-  function rowActions(name, items) {
+  function rowActions(name, items, onBoard = false) {
     const host = element("div", "profiles-actions"), root = element("div", "row-more");
-    const more = element("button", "icon-btn", "⋯"), menu = element("div", "switcher-popover row-menu");
+    const more = element("button", "icon-btn", "⋯"), menu = element(onBoard ? "dialog" : "div", "switcher-popover row-menu");
     const show = open => {
       menu.hidden = !open;
       more.setAttribute("aria-expanded", String(open));
+      if (!onBoard) return;
+      if (open) {
+        menu.showModal();
+        const box = more.getBoundingClientRect();
+        menu.style.setProperty("--menu-x", Math.max(8, Math.min(innerWidth - menu.offsetWidth - 8, box.right - menu.offsetWidth)) + "px");
+        menu.style.setProperty("--menu-y", Math.max(8, Math.min(innerHeight - menu.offsetHeight - 8, box.bottom + 6)) + "px");
+      } else if (menu.open) {
+        menu.close();
+        more.focus({ preventScroll: true });
+      }
     };
-    for (const { operation, text, main, tone, disabled, run } of items) {
+    let lastGroup;
+    for (const { operation, text, main, tone, disabled, run, group } of items) {
+      if (group && group !== lastGroup) menu.append(element("h4", "board-menu-group", group));
+      lastGroup = group;
       const button = element("button", main ? "action-btn" : "switcher-opt", text);
       button.type = "button";
       button.dataset.operation = operation;
@@ -3370,15 +3388,28 @@
     }
     if (!menu.childElementCount) return host;
     more.type = "button";
-    more.disabled = items.every(item => item.disabled);
+    more.disabled = !onBoard && items.every(item => item.disabled);
     more.setAttribute("aria-label", "Thao tác khác với " + name);
     root.tabIndex = -1; // Safari does not focus a pressed button; the focus must not leave the menu for that
     show(false);
     more.addEventListener("click", () => {
       show(menu.hidden);
-      if (!menu.hidden) menu.firstElementChild.focus();
+      if (!menu.hidden) menu.querySelector("button:enabled")?.focus({ preventScroll: true });
     });
-    root.addEventListener("focusout", event => { if (!root.contains(event.relatedTarget)) show(false); });
+    if (onBoard) {
+      // The top layer escapes both scrolling axes. Native dialog also confines keyboard focus.
+      menu.classList.add("board-menu");
+      menu.setAttribute("aria-label", "Thao tác với ticket " + name);
+      more.setAttribute("aria-haspopup", "dialog");
+      const close = element("button", "action-btn", "Đóng");
+      close.type = "button";
+      close.addEventListener("click", () => show(false));
+      menu.append(close);
+      menu.addEventListener("cancel", event => { event.preventDefault(); show(false); });
+      menu.addEventListener("click", event => {
+        if (event.target === menu && !inside(menu.getBoundingClientRect(), event.clientX, event.clientY)) show(false);
+      });
+    } else root.addEventListener("focusout", event => { if (!root.contains(event.relatedTarget)) show(false); });
     root.addEventListener("keydown", event => {
       if (event.key !== "Escape" || menu.hidden) return;
       event.stopPropagation();
@@ -5222,7 +5253,8 @@
   const agentList = $("agent-list");
   const agentBody = $("agent-body");
   const decisionLabels = new Map([
-    ["approve", "Duyệt và thực thi"], ["reject", "Từ chối"], ["refresh", "Phân tích lại"], ["answer", "Gửi cho GĐ2"]
+    ["approve", "Duyệt và thực thi"], ["reject", "Từ chối"], ["refresh", "Phân tích lại"], ["answer", "Gửi cho GĐ2"],
+    ["cancel", "Hủy ticket"]
   ]);
   // What the Owner is writing to GĐ2, by ticket: a refresh of the page never loses it.
   const agentNotes = new Map();
@@ -7003,6 +7035,7 @@
 
   const agentLabels = new Map([
     ["new", "Chờ phân tích"], ["queued", "Đã duyệt"], ["executing", "Đang thực thi"],
+    ["cancelling", "Đang hủy"], ["cancelled", "Đã hủy"],
     ["review-ready", "Chờ kiểm tra"], ["rejected", "Đã từ chối"], ["stale", "Đề xuất đã cũ"],
     ["execution-failed", "Cần kiểm tra"], ["refreshing", "Chờ phân tích lại"],
     ["waiting-gd2", "Đợi GĐ2"], ["running", "Đang phân tích"], ["retry", "Đợi thử lại"],
@@ -7075,6 +7108,7 @@
   });
 
   function stopAgentReports() {
+    $("board-progress").close();
     agentWanted = null;
     clearTimeout(agentTimer);
     clearTimeout(progressTimer);
@@ -7095,7 +7129,7 @@
     if (value === "review-ready" && item?.native) return element("span", "agent-ok", "Đã sửa xong");
     if (value === "waiting-gd2" && item?.gd2_state === "failed") return element("span", "agent-error", "GĐ2 đã dừng");
     if (value === "waiting-gd2" && item?.gd2_state === "quota") return element("span", "agent-wait", "Chờ hạn mức");
-    if (item?.idle) return element("span", "agent-wait", "Chưa cần sửa mã");
+    if (value === "gd2-unclear" && item?.idle) return element("span", "agent-wait", "Chưa cần sửa mã");
     const tone = ["invalid", "held", "execution-failed", "stale", "gd2-unclear"].includes(value) ? "agent-error"
       : value === "review-ready" ? "agent-ok" : "agent-wait";
     return element("span", tone, agentLabels.get(value) || "Chưa xác định");
@@ -7147,12 +7181,50 @@
     }
   }
 
-  // The tickets come from one group. With another project chosen the page says so instead of hiding work that waits.
-  function renderAgentScope() {
-    const outside = agentChat !== null && !matchesProjectChat(agentChat);
-    $("agent-scope").hidden = !outside;
-    if (outside) setText($("agent-scope-text"), "Bạn đang chọn dự án " + (activeProject()?.name || "") + ". Trang này chỉ có ticket của Microbig-DEV.");
+  // GĐ3 and Owner decisions belong to one repository, even when two projects have the same issue number.
+  function otherProject() {
+    if (activeProjectId === "all") return false;
+    if (activeProjectId === "legacy") return true;
+    if (boardSource && !activeProjectId.startsWith("chat:")) return activeProjectId !== String(boardSource.report_project);
+    return !activeProject()?.groupSet?.has(agentChat);
   }
+
+  async function readBoardSource() {
+    try {
+      const response = await request("/api/gd2/progress?board=1");
+      const data = response?.ok ? await response.json() : null;
+      if (Array.isArray(data?.projects) && Array.isArray(data.items)) return data;
+    } catch { /* a missing GĐ2 feed must not hide the Microbig board */ }
+    return null;
+  }
+
+  function setBoardSource(data) {
+    if (!data) return;
+    boardSource = data;
+    for (const row of data.projects) seenProjects.set(String(row.project), row.project_name);
+    rebuildProjectCatalog();
+  }
+
+  function renderAgentScope() {
+    const outside = otherProject();
+    agentDashboard.toggleAttribute("data-other-project", outside);
+    $("agent-scope").hidden = !outside;
+    if (outside) setText($("agent-scope-text"), activeProjectId === "legacy"
+      ? !boardSource ? "Chưa tải được tiến trình GĐ2." : "Chỉ xem tiến trình GĐ2 của " + boardSource.main + "."
+      : boardSource?.complete === false ? "Chưa đọc đủ danh sách dự án."
+      : "Chưa có báo cáo Agent cho " + (activeProject()?.name || "dự án này") + ".");
+  }
+
+  function changeBoardProject() {
+    renderAgentScope();
+    boardAsk = boardUndo = null;
+    deliveryKey = deliveryToast = "";
+    if (otherProject() && deliveryArea !== "overview") setDeliveryArea("overview", null);
+    else renderDelivery();
+    paintTicketCount();
+  }
+
+  $("board-project").addEventListener("change", event => selectProject(event.target.value));
 
   $("agent-scope-clear").addEventListener("click", () => {
     selectProject("all");
@@ -7266,7 +7338,9 @@
         ["retry", "Hệ thống sẽ thử lại khi có thể."], ["held", "Đã tạm dừng sau nhiều lần thử. Cần kiểm tra nhật ký dịch vụ."],
         ["waiting-model", "Kiểm tra model Microbig trong AI & Provider. Agent sẽ tiếp tục khi cả hai lựa chọn khả dụng."],
         ["model-blocked", "Model đã chọn không khả dụng. Chọn lại trong AI & Provider rồi yêu cầu phân tích lại."],
-        ["needs-human", "Cần người xử lý bổ sung thông tin."], ["closed", "Ticket đã đóng. Agent không tiếp tục xử lý."]
+        ["needs-human", "Cần người xử lý bổ sung thông tin."], ["closed", "Ticket đã đóng. Agent không tiếp tục xử lý."],
+        ["cancelling", "Đang chờ GitHub xác nhận đóng issue. Hệ thống sẽ thử lại nếu cần."],
+        ["cancelled", "Issue trên GitHub đã đóng. Tin nhắn GĐ1 và lịch sử vẫn được giữ."]
       ]);
       left.append(element("p", "agent-note", notes.get(item.state) || "Chưa có đề xuất."));
     }
@@ -7321,7 +7395,8 @@
     const status = $("agent-status");
     if (!agentListKey) setText(status, "Đang tải báo cáo…");
     try {
-      const result = await request("/api/agent-reports");
+      const [result, source] = await Promise.all([request("/api/agent-reports"),
+        !deliveryArea || deliveryArea === "overview" ? readBoardSource() : null]);
       if (!result?.ok) throw new Error();
       const { items, configured, chat_id: chat = null, order = null, csrf_token: token = "", confirm_seconds: kept = 0, off = [] } = await result.json();
       if (!fresh()) return;
@@ -7334,6 +7409,7 @@
       if (!boardSaving) agentOrder = order; // a reading that began before the change would bring the old one
       agentToken = token;
       agentChat = chat;
+      setBoardSource(source);
       renderAgentScope();
       // A ticket of GĐ3 may have no report yet. It is never swapped for another one behind its own address.
       const alone = !items.some(item => item.number === agentNumber)
@@ -7528,6 +7604,8 @@
     ["github_error", "GitHub trả lỗi."], ["github_denied", "Token GitHub của GĐ3 bị từ chối hoặc thiếu quyền."]
   ]);
   const deliveryRefusals = new Map([
+    ["cancel_not_allowed", "Không thể hủy ở trạng thái hiện tại. Đóng hộp và kiểm tra lại ticket."],
+    ["cancel_unconfirmed", "Chưa xác nhận được việc dừng GĐ3. Ticket chưa được hủy. Hãy làm mới và kiểm tra lại."],
     ["revision_changed", "Dữ liệu đã đổi. Chưa ghi nhận gì. Đóng hộp này và xem lại bản mới."],
     ["report_changed", "Báo cáo đã đổi. Chưa ghi nhận gì."], ["ticket_changed", "Ticket GitHub đã đổi. Chưa ghi nhận gì."],
     ["not_allowed", "Thao tác không còn hợp với trạng thái hiện tại."], ["disabled", "GĐ3 đang tắt. Chưa ghi nhận gì."],
@@ -7622,12 +7700,17 @@
     ["GĐ2 đã dừng", "GĐ2 gặp lỗi và không tự chạy lại. Bấm Trả lời GĐ2 rồi chọn Phân tích lại, hoặc ghi chỉ dẫn mới."]
   ]);
 
+  const cancelling = state => state === "cancelling" || state === "cancelled";
+
   function stateInfo(ticket) {
+    const report = deliveryReports.find(item => item.number === ticket.number);
+    const state = cancelling(report?.state) ? report.state : ticket.state;
+    if (cancelling(state)) return { area: "ticket", who: state === "cancelled" ? "done" : "sys",
+      label: agentLabels.get(state), tone: state === "cancelled" ? "idle" : "hold" };
     const [area, who, label, tone] = deliveryStates.get(ticket.state) || ["ticket", "sys", "Chưa xác định", "idle"];
     const info = { area, who, label, tone };
     if (ticket.paused) return { ...info, label: "Đang dừng", tone: "hold", who: "owner" };
     if (ticket.state === "tracking") {
-      const report = deliveryReports.find(item => item.number === ticket.number);
       if (report?.state === "awaiting-approval") return { ...info, who: "owner", label: "Chờ duyệt đề xuất", tone: "need" };
       if (report?.state === "waiting-gd2" && report.gd2_state === "failed") return { ...info, who: "owner", label: "GĐ2 đã dừng", tone: "danger" };
       if (report?.state === "waiting-gd2" && report.gd2_state === "quota") return { ...info, label: "Chờ hạn mức", tone: "hold" };
@@ -7761,6 +7844,10 @@
     const info = stateInfo(ticket);
     const card = element("section", "delivery-card delivery-next");
     card.setAttribute("aria-label", "Việc tiếp theo");
+    if (cancelling(ticket.state) || deliveryReports.some(row => row.number === ticket.number && cancelling(row.state))) {
+      card.append(element("h3", "", info.label), element("p", "", "Ticket không nhận thêm công việc. Lịch sử được giữ."));
+      return card;
+    }
     if (deliveryPending.has(ticket.number)) {
       card.dataset.who = "sys";
       card.append(element("p", "delivery-kicker", "ĐANG CHỜ HỆ THỐNG"),
@@ -8068,8 +8155,10 @@
 
   // --- The board: who holds each ticket now. A card can be dragged to the column of its next step; that only opens
   // the confirmation of this step. The server still decides what is allowed and asks for the password. ---
-  const boardColumns = [["mine", "Cần bạn", "Không có việc nào chờ bạn."], ["work", "Đang phân tích và sửa", "Chưa có ticket nào."],
-    ["ship", "PR và triển khai", "Chưa có ticket nào."], ["done", "Xong", "Chưa có ticket nào xong."]];
+  const boardColumns = [["mine", "Cần bạn", "Không có việc nào chờ bạn."], ["confirm", "Đã xác nhận", "Chưa có ticket chờ sửa mã."],
+    ["work", "Đang phân tích và sửa", "Chưa có ticket nào."], ["ship", "PR và triển khai", "Chưa có ticket nào."],
+    ["done", "Xong", "Chưa có ticket nào xong."], ["cancel", "Đã hủy", "Chưa có ticket nào bị hủy."]];
+  const columnTitle = place => boardColumns.find(([key]) => key === place)[1];
   const boardMine = new Set(["awaiting-approval", "gd2-unclear", "needs-human", "held", "execution-failed", "stale", "waiting-model",
     "model-blocked", "invalid"]);
   const boardHints = new Map([["Chờ duyệt đề xuất", "Đọc đề xuất rồi duyệt"], ["Chờ duyệt", "Đọc đề xuất rồi duyệt"],
@@ -8081,21 +8170,32 @@
   const boardDone = 8;
 
   function reportCard(item) {
-    const label = reportState(item.state, item).textContent;
-    const place = ["closed", "rejected"].includes(item.state) ? "done"
+    const place = cancelling(item.state) ? "cancel" : ["closed", "rejected"].includes(item.state) ? "done"
+      : item.state === "queued" || item.line?.stage === "gd3" && !item.line.running ? "confirm"
       : boardMine.has(item.state) || item.idle || item.state === "waiting-gd2" && item.gd2_state === "failed" ? "mine"
       : item.state === "review-ready" ? (item.native ? "ship" : "mine") : "work";
-    const tone = place === "done" ? "idle" : item.gd2_state === "quota" && place === "work" ? "hold" : place !== "mine" ? "run"
+    const label = reportState(place === "confirm" ? "queued" : item.state, item).textContent;
+    const tone = place === "cancel" ? item.state === "cancelled" ? "idle" : "hold" : place === "done" ? "idle" : item.gd2_state === "quota" && place === "work" ? "hold" : place !== "mine" ? "run"
       : ["awaiting-approval", "review-ready", "waiting-model"].includes(item.state) || item.idle ? "need" : "danger";
     return { number: item.number, title: item.title, area: "ticket", at: item.seen, step: null, place, label, tone,
-      line: place === "work" ? item.line : null };
+      line: place === "work" || place === "confirm" ? item.line : null };
   }
 
   function boardCards() {
+    const main = activeProjectId === "all" || activeProjectId === "legacy" ? (boardSource?.items || []).map(row => {
+      const running = gd2ActiveStatuses.has(row.status), failed = row.status === "failed" || !gd2StatusLabels.has(row.status);
+      return { number: row.number, legacy: true, at: row.updated_at || undefined, title: row.title || "Tiến trình GĐ2",
+        label: gd2StatusLabels.get(row.status) || "Chưa xác định", place: running ? "work" : failed ? "mine" : "done",
+        tone: running ? "run" : failed ? "danger" : "idle", hint: "Xem tiến trình GĐ2" };
+    }) : [];
+    if (otherProject()) return main;
     const tickets = deliveryTickets(), reports = new Map(deliveryReports.map(item => [item.number, item]));
     const cards = tickets.map(ticket => {
       const { area, who, label, tone } = stateInfo(ticket), report = reports.get(ticket.number);
       reports.delete(ticket.number);
+      if (cancelling(report?.state) || cancelling(ticket.state)) {
+        return { number: ticket.number, title: ticket.title || report?.title, area, label, tone, place: "cancel", at: report?.seen };
+      }
       const card = { number: ticket.number, title: ticket.title, area, label, tone, step: ticket.step, at: Date.parse(ticket.updated_at) / 1000,
         place: who === "owner" ? "mine" : who === "done" ? "done" : area === "ticket" ? "work" : "ship" };
       if (deliveryPending.has(ticket.number)) return { ...card, label: "Đang ghi lệnh của bạn", tone: "run", place: area === "ticket" ? "work" : "ship" };
@@ -8110,7 +8210,7 @@
     const all = [...cards, ...[...reports.values()].map(reportCard)];
     const asked = boardAsk && all.find(card => card.number === boardAsk.number);
     if (asked) Object.assign(asked, { place: boardAsk.to, label: "Chờ bạn xác nhận", tone: "need", hint: "", line: null, asked: true });
-    return all;
+    return all.concat(main);
   }
 
   /** The cards of one Agent in the order it takes them: the running one, then the line. */
@@ -8126,15 +8226,34 @@
   const boardWords = new Map([["approve_patch", "Duyệt bản vá"], ["create_pr", "Tạo PR"], ["merge", "Merge vào main"], ["approve_head", "Duyệt lại head mới"],
     ["recheck", "Đọc lại bằng chứng"], ["verify_source", "Kiểm tra lại tin gốc"], ["rework", "Yêu cầu làm lại"], ["approve_send", "Duyệt và gửi phản hồi"],
     ["skip", "Bỏ qua phản hồi"], ["reject_patch", "Từ chối bản vá"], ["stop_ticket", "Dừng ticket này"], ["resume_ticket", "Cho chạy tiếp"],
-    ["approve", "Duyệt, cho Agent sửa"], ["reject", "Từ chối đề xuất"], ["refresh", "Phân tích lại"], ["answer", "Trả lời để GĐ2 làm tiếp"]]);
+    ["approve", "Duyệt, cho Agent sửa"], ["reject", "Từ chối đề xuất"], ["refresh", "Phân tích lại"], ["answer", "Trả lời để GĐ2 làm tiếp"],
+    ["cancel", "Hủy ticket và đóng issue"]]);
+  const approvals = new Set(["approve_patch", "create_pr", "approve_head", "merge", "approve_send"]);
+
+  function cancelLock(ticket, report) {
+    const state = ticket?.state;
+    if (ticket?.cancel_reason === "finished" || ["closed", "rejected"].includes(report?.state) && !report.can_cancel
+        || ["replied", "self_replied", "skipped", "rejected"].includes(state)) return "Ticket đã kết thúc.";
+    if (["pr_creating", "pr_unknown"].includes(state)) return "Chưa rõ kết quả tạo PR.";
+    if (["merging", "merge_unknown"].includes(state)) return "Chưa rõ kết quả merge.";
+    if (["reply_queued", "reply_unknown"].includes(state)) return "Phản hồi đang chờ gửi hoặc chưa rõ kết quả.";
+    if (ticket?.cancel_reason === "merged" || /^(deploy_|content_|reply_)/.test(state)) return "PR đã merge.";
+    if (ticket?.cancel_reason) return "Còn thao tác chưa rõ kết quả.";
+    if (delivery?.stale) return "Cần cập nhật trạng thái GĐ3 trước.";
+    if (report?.state === "invalid" || !agentOrder || report && !report.can_cancel) return "Chưa ghi được quyết định hủy.";
+    return "";
+  }
 
   /** The steps of a card: [{action, to, why}], at most one for each column. `why` says what is missing now. */
   function boardMoves(card) {
+    if (card.legacy) return [];
     const ticket = deliveryTickets().find(t => t.number === card.number), report = deliveryReports.find(item => item.number === card.number);
     const moves = [], add = (action, to, why = "") => {
       if (to !== card.place && !moves.some(move => move.to === to)) moves.push({ action, to, why });
     };
-    if (card.asked || card.place === "done" || deliveryPending.has(card.number)) return moves;
+    if (card.asked || card.place === "cancel") return moves;
+    add("cancel", "cancel", cancelLock(ticket, report));
+    if (card.place === "done" || deliveryPending.has(card.number)) return moves;
     if (ticket?.paused) {
       add("resume_ticket", card.area === "ticket" ? "work" : "ship", deliveryLock("resume_ticket", ticket));
       return moves;
@@ -8142,7 +8261,11 @@
     if (card.place === "mine" && report && (!ticket || ticket.state === "tracking")) {
       const why = agentOrder ? "" : "Admin chưa ghi được quyết định.";
       if (report.state === "awaiting-approval") {
-        add("approve", "work", why);
+        if (report.actions?.includes("refresh")) add("refresh", "work", why);
+        else {
+          add("approve", "confirm", why);
+          if (report.answerable) add("answer", "work", why);
+        }
         add("reject", "done", why);
       } else if (report.state === "gd2-unclear" || report.state === "waiting-gd2") add("answer", "work", why);
       else if (["execution-failed", "stale", "model-blocked"].includes(report.state)) add("refresh", "work", why);
@@ -8150,7 +8273,10 @@
     }
     const [, , primary, secondary = [], more = []] = ticket && deliveryNext.get(ticket.state) || [];
     for (const action of [primary, ...secondary, ...more]) {
-      if (boardSteps.has(action)) add(action, boardSteps.get(action), deliveryLock(action, { blocked: [], ...ticket }));
+      if (!boardSteps.has(action)) continue;
+      const why = deliveryLock(action, { blocked: [], ...ticket });
+      if (approvals.has(action)) add(action, "confirm", why);
+      add(action, boardSteps.get(action), why);
     }
     return moves;
   }
@@ -8178,7 +8304,7 @@
       renderDelivery();
       deliveryView.querySelector('[data-key="card-' + number + '"]')?.focus({ preventScroll: true });
     };
-    const decision = ["approve", "reject", "refresh", "answer"].includes(action);
+    const decision = decisionLabels.has(action);
     try {
       const response = await request((decision ? "/api/agent-reports/" : "/api/delivery/tickets/") + number);
       if (!mine()) return;
@@ -8187,9 +8313,9 @@
       if (!mine()) return;
       deliveryPressed = deliveryView.querySelector('[data-key="card-' + number + '"]');
       if (decision) {
-        const chosen = action === "refresh" && item.answerable ? "answer" : action;
-        if (chosen === "answer" ? !item.answerable : !item.actions?.includes(chosen)) return fail("#" + number + " đã đổi, chưa ghi nhận gì. Mở ticket để xem bản mới.");
-        openDeliveryDialog(decisionSpec(chosen, item));
+        const allowed = action === "cancel" ? item.can_cancel : action === "answer" ? item.answerable : item.actions?.includes(action);
+        if (!allowed) return fail("#" + number + " đã đổi, chưa ghi nhận gì. Mở ticket để xem bản mới.");
+        openDeliveryDialog(decisionSpec(action, item));
         return;
       }
       const reason = deliveryLock(action, item);
@@ -8207,6 +8333,23 @@
     intro.append(element("b", "", "Ticket #" + number), document.createTextNode(item.title ? " · " + item.title : ""));
     const titles = { approve: "Duyệt đề xuất", reject: "Từ chối đề xuất", refresh: "Phân tích lại", answer: "Trả lời GĐ2" };
     const spec = { title: titles[action] + " · #" + number, ok: decisionLabels.get(action), action, ticket: number, revision: 0, body: [intro], payload: () => ({}) };
+    if (action === "cancel") {
+      const current = () => deliveryTickets().find(ticket => ticket.number === number);
+      spec.title = "Hủy ticket #" + number + "?";
+      spec.body.push(element("p", "", "Agent sẽ ngừng xử lý và đóng issue trên GitHub. Tin nhắn GĐ1 và lịch sử vẫn được giữ."),
+        element("p", "agent-note", current()?.open_pr ? "PR đang mở sẽ được giữ nguyên và không được merge."
+          : "Nếu có PR đang mở, PR vẫn mở và không được merge."));
+      spec.guard = () => cancelLock(current(), deliveryReports.find(row => row.number === number));
+      spec.send = password => request("/api/agent-reports/" + number + "/decision", { method: "POST",
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": item.csrf_token },
+        body: JSON.stringify({ action, confirm_password: password }) });
+      spec.accepted = () => {
+        deliveryPending.delete(number);
+        deliveryReports = [...deliveryReports.filter(row => row.number !== number), { number, title: item.title, seen: item.seen, state: "cancelling" }];
+        return "Đang hủy #" + number + ". Chờ GitHub xác nhận đóng issue.";
+      };
+      return spec;
+    }
     const carries = action === "approve" && agentCarries(item);
     if (plan) {
       const box = element("div", "board-plan");
@@ -8301,13 +8444,37 @@
     return minutes < 1 ? "vừa xong" : minutes < 60 ? minutes + " phút" : minutes < 1440 ? Math.floor(minutes / 60) + " giờ" : Math.floor(minutes / 1440) + " ngày";
   }
 
+  async function openBoardProgress(number) {
+    const dialog = $("board-progress"), body = $("board-progress-body");
+    const key = String(number);
+    dialog.dataset.ticket = key;
+    setText($("board-progress-title"), boardSource.main + " · #" + key);
+    setText(body, "Đang tải tiến trình GĐ2…");
+    dialog.showModal();
+    try {
+      const response = await request("/api/gd2/progress/" + key + "?project=legacy");
+      if (!response?.ok) throw new Error();
+      const { progress } = await response.json();
+      if (!dialog.open || dialog.dataset.ticket !== key) return;
+      if (!progress || progress.issue_number !== number) throw new Error();
+      paintGd2Panel(body, progress, number);
+    } catch {
+      if (dialog.open && dialog.dataset.ticket === key) setText(body, "Không tải được tiến trình GĐ2 của ticket này.");
+    }
+  }
+
   function boardCard(card, index = -1, line = []) {
     const item = element("li", "board-item"), button = element("button", "board-card"), top = element("span", "agent-line"), foot = element("span", "board-foot");
     button.type = "button";
-    button.dataset.key = "card-" + card.number;
+    const key = (card.legacy ? "legacy-" : "") + card.number;
+    button.dataset.key = "card-" + key;
     top.append(element("b", "", "#" + card.number), deliveryTag(card.label, card.tone));
+    if (activeProjectId === "all" && boardSource?.items.length) {
+      button.append(element("span", "board-project-name", card.legacy ? boardSource.main
+        : seenProjects.get(String(boardSource.report_project)) || "Microbig"));
+    }
     button.append(top, element("strong", "", card.title || "Chưa đọc được tên ticket"));
-    const hint = card.place === "mine" ? card.hint || boardHints.get(card.label) : "";
+    const hint = card.legacy || card.place === "mine" ? card.hint || boardHints.get(card.label) : "";
     if (hint) button.append(element("span", "board-hint", hint + " ›"));
     const since = ago(card.at), step = card.place === "done" ? 0 : card.step;
     foot.append(element("span", index === 0 ? "board-next" : "", index === 0 ? "Việc kế tiếp" : index > 0 ? "Thứ " + (index + 1) + " trong hàng"
@@ -8315,24 +8482,34 @@
       element("span", "", since === "vừa xong" || !since ? since : card.place === "mine" ? "chờ " + since : since + " trước"));
     button.append(foot);
     button.addEventListener("click", event => {
+      if (card.legacy) return void openBoardProgress(card.number);
       deliveryRowAt = event.timeStamp;
       setDeliveryArea(card.area, card.number, true);
     });
-    item.dataset.number = String(card.number);
+    item.dataset.number = key;
     item.append(button);
     const moves = boardMoves(card), sorted = index >= 0 && line.length > 1;
-    if (moves.length || sorted) item.dataset.drag = sorted ? "line" : "step";
-    // Everything a drag can do is also here, for the keyboard, a screen reader and whoever does not drag.
-    const actions = moves.map(({ action, to, why }) => ({ operation: action, text: boardWords.get(action) + (why ? " · " + why : ""), disabled: Boolean(why),
-      run: more => { more.focus(); void askBoardMove(card.number, { action, to }); } }));
+    if (moves.some(move => !move.why) || sorted) item.dataset.drag = sorted ? "line" : "step";
+    const locked = moves.find(move => move.action === "cancel")?.why;
+    if (locked) button.append(element("span", "board-lock", "Không thể hủy. " + locked));
+    // A delivery approval can be dropped on two columns. Offer the same action just once.
+    const actions = [];
+    for (const [to, title] of boardColumns) {
+      const move = moves.find(entry => entry.to === to);
+      if (!move || actions.some(item => item.operation === move.action)) continue;
+      const { action, why } = move;
+      actions.push({ operation: action, group: "Chuyển trạng thái", text: title + " · " + boardWords.get(action) + (why ? " · " + why : ""),
+        disabled: Boolean(why), run: () => void askBoardMove(card.number, move) });
+    }
     if (sorted) {
-      const put = (operation, text, to, disabled) => actions.push({ operation, text, disabled, run: more => { more.focus(); placeInLine(card.number, to); } });
+      const put = (operation, text, to, disabled) => actions.push({ operation, group: "Thứ tự trong hàng chờ",
+        text, disabled, run: () => placeInLine(card.number, to) });
       put("first", "Làm việc này trước tiên", 0, index === 0);
       put("up", "Lên một bậc", index - 1, index === 0);
       put("down", "Xuống một bậc", index + 1, index === line.length - 1);
     }
-    if (actions.some(action => !action.disabled)) {
-      const more = rowActions("#" + card.number, actions);
+    if (actions.length) {
+      const more = rowActions("#" + card.number, actions, true);
       more.querySelector(".icon-btn").dataset.key = "more-" + card.number;
       item.append(more);
     }
@@ -8341,12 +8518,47 @@
 
   const calm = matchMedia("(prefers-reduced-motion: reduce)");
   let boardDropped = null; // {number, left, top}: where the hand let go of a card
+  let boardPosition = null;
+
+  function rememberBoard() {
+    const board = deliveryView.querySelector(".board");
+    if (!board?.clientWidth) return;
+    boardPosition = { project: board.dataset.project, left: board.scrollLeft, current: board.dataset.current, strip: board.previousElementSibling.scrollLeft,
+      tops: [...board.querySelectorAll(".board-stack")].map(stack => stack.scrollTop) };
+  }
+
+  function markColumn(board, place, reveal = true) {
+    board.dataset.current = place;
+    const strip = board.previousElementSibling;
+    for (const button of strip.children) {
+      const current = button.dataset.place === place;
+      button.setAttribute("aria-current", String(current));
+      if (!current || !reveal) continue;
+      const box = button.getBoundingClientRect(), view = strip.getBoundingClientRect();
+      if (box.left < view.left) strip.scrollLeft += box.left - view.left;
+      else if (box.right > view.right) strip.scrollLeft += box.right - view.right;
+    }
+  }
 
   /** Redraws the board; a card that stands elsewhere now glides there, so the eye can follow it. */
   function withBoardMotion(run) {
     const spots = () => new Map([...deliveryView.querySelectorAll(".board-item")].map(node => [node.dataset.number, [node, node.getBoundingClientRect()]]));
     const before = calm.matches ? null : spots();
+    rememberBoard();
     run();
+    const board = deliveryView.querySelector(".board");
+    if (board && boardPosition?.project === board.dataset.project) {
+      board.scrollLeft = boardPosition.left;
+      board.previousElementSibling.scrollLeft = boardPosition.strip;
+      board.querySelectorAll(".board-stack").forEach((stack, i) => { stack.scrollTop = boardPosition.tops[i]; });
+      markColumn(board, boardPosition.current, false);
+    } else if (board && otherProject()) {
+      const first = board.querySelector(".board-item")?.closest(".board-column");
+      if (first) {
+        if (first.getBoundingClientRect().right <= board.getBoundingClientRect().right + 1) markColumn(board, first.dataset.place);
+        else board.previousElementSibling.querySelector('[data-place="' + first.dataset.place + '"]').click();
+      }
+    }
     const from = boardDropped;
     boardDropped = null;
     if (!before?.size) return;
@@ -8362,8 +8574,9 @@
   let boardPress = null;
   const inside = (box, x, y) => x >= box.left && x <= box.right && y >= box.top && y <= box.bottom;
 
-  function dropNode(tag, { action, why }, where) {
+  function dropNode(tag, { action, to, why }, where) {
     const node = element(tag, "board-drop"), label = element("div");
+    node.dataset.place = to;
     node.dataset.state = why ? "no" : "ok";
     label.append(element("strong", "", boardWords.get(action)), element("span", "", why || where));
     node.append(label);
@@ -8383,49 +8596,60 @@
     ghost.style.width = box.width + "px";
     copy.style.transformOrigin = (x - box.left) + "px " + (y - box.top) + "px";
     const columns = [...board.querySelectorAll(".board-column")], moves = boardMoves(card), drops = [];
-    // With the columns side by side the target is always in view. Otherwise the steps come to the hand, in a bar at the bottom.
-    const row = new Set(columns.map(node => Math.round(node.getBoundingClientRect().top))).size === 1;
-    const dock = row || !moves.length ? null : element("div", "board-dock");
+    const bounds = board.getBoundingClientRect();
+    const hiddenTarget = columns.some(column => {
+      if (!moves.some(move => move.to === column.dataset.place && !move.why)) return false;
+      const rect = column.getBoundingClientRect();
+      return rect.left < Math.max(0, bounds.left) - 1 || rect.right > Math.min(innerWidth, bounds.right) + 1
+        || rect.bottom < 44 || rect.top > innerHeight - 44;
+    });
+    const dock = hiddenTarget ? element("div", "board-dock") : null;
     for (const column of columns) {
-      const move = moves.find(one => one.to === column.dataset.place), title = boardColumns.find(([place]) => place === column.dataset.place)[1];
+      const move = moves.find(one => one.to === column.dataset.place);
       if (!move) {
         if (column.dataset.place !== card.place) column.dataset.dim = "";
         continue;
       }
       const cover = dropNode("div", move, "Thả vào đây");
       column.append(cover);
-      drops.push({ move, node: cover, box: () => column.getBoundingClientRect(), tall: row });
-      if (dock) {
-        const zone = dropNode("div", move, "Sang cột " + title);
+      drops.push({ move, node: cover, box: () => column.getBoundingClientRect(), column: true });
+      if (dock && !move.why) {
+        const zone = dropNode("div", move, columnTitle(move.to));
         dock.append(zone);
         drops.unshift({ move, node: zone, box: () => zone.getBoundingClientRect() });
       }
     }
-    let scroller = board;
-    while (scroller && !(/auto|scroll/.test(getComputedStyle(scroller).overflowY) && scroller.scrollHeight > scroller.clientHeight)) scroller = scroller.parentElement;
-    for (const node of [dock, ghost]) {
+    const scroller = item.closest(".board-stack");
+    // The dock must stay readable even when it opens right under a held card.
+    for (const node of [ghost, dock]) {
       if (!node) continue;
       agentDashboard.append(node);
       node.popover = "manual"; // above everything, whatever the panels around it do
       node.showPopover?.();
     }
     boardDrag = { ...boardPress, number, card, board, ghost, dock, drops, dx: x - box.left, dy: y - box.top, target: null, moved: false,
-      list: item.dataset.drag === "line" ? item.parentElement : null, scroller: scroller || document.scrollingElement };
+      originX: x, originY: y,
+      list: item.dataset.drag === "line" ? item.parentElement : null, scroller };
     boardPress = null;
     item.dataset.lifted = "";
     board.classList.add("is-dragging");
     getSelection()?.removeAllRanges();
     if (boardDrag.touch) navigator.vibrate?.(12);
     moveBoardDrag(boardDrag.x, boardDrag.y);
+    const drag = boardDrag;
     const edge = () => {
-      if (!boardDrag) return;
-      const { scroller: page, y: at } = boardDrag, whole = page === document.scrollingElement;
-      const top = whole ? 0 : page.getBoundingClientRect().top;
-      const bottom = boardDrag.dock ? boardDrag.dock.getBoundingClientRect().top : whole ? innerHeight : Math.min(innerHeight, page.getBoundingClientRect().bottom);
-      const by = boardDrag.target?.node.closest(".board-dock") ? 0 : at < top + 72 ? -(top + 72 - at) / 5 : at > bottom - 72 ? (at - bottom + 72) / 5 : 0;
-      if (by) {
-        page.scrollBy(0, Math.max(-16, Math.min(16, by)));
-        moveBoardDrag(boardDrag.x, boardDrag.y);
+      if (drag !== boardDrag) return;
+      const { x, y } = drag, docked = drag.target?.node.closest(".board-dock");
+      const speed = (at, start, end) => Math.max(-16, Math.min(16, at < start + 56 ? (at - start - 56) / 4
+        : at > end - 56 ? (at - end + 56) / 4 : 0));
+      const rect = board.getBoundingClientRect(), stack = scroller.getBoundingClientRect();
+      const dx = drag.touch || docked || !inside(rect, x, y) ? 0 : speed(x, rect.left, rect.right);
+      const dy = !drag.list || docked || x < stack.left || x > stack.right ? 0
+        : speed(y, Math.max(0, stack.top), Math.min(stack.bottom, dock?.getBoundingClientRect().top ?? innerHeight));
+      if (dx || dy) {
+        board.scrollLeft += dx;
+        scroller.scrollTop += dy;
+        moveBoardDrag(x, y);
       }
       requestAnimationFrame(edge);
     };
@@ -8436,10 +8660,8 @@
     const drag = boardDrag;
     Object.assign(drag, { x, y });
     drag.ghost.style.translate = (x - drag.dx) + "px " + (y - drag.dy) + "px";
-    const found = drag.drops.find(({ box, tall }) => {
-      const area = box();
-      return tall ? x >= area.left && x <= area.right && y >= area.top - 40 : inside(area, x, y);
-    }) || null;
+    const inBoard = inside(drag.board.getBoundingClientRect(), x, y);
+    const found = drag.drops.find(({ box, column }) => (!column || inBoard) && inside(box(), x, y)) || null;
     if (found !== drag.target) {
       drag.target?.node.removeAttribute("data-over");
       if (found) found.node.dataset.over = "";
@@ -8447,7 +8669,9 @@
     }
     drag.ghost.dataset.over = found ? found.move.why ? "no" : "ok" : "";
     drag.ghost.toggleAttribute("data-docked", Boolean(found?.node.closest(".board-dock"))); // the words under it stay readable
-    if (!drag.list || found) return;
+    if (!drag.list || found || !inBoard) return;
+    const stack = drag.scroller.getBoundingClientRect();
+    if (x < stack.left || x > stack.right) return;
     // The card itself stays in the page and the others step aside: a finger keeps its target that way.
     const top = drag.list.getBoundingClientRect().top;
     for (const other of [...drag.list.children]) {
@@ -8481,6 +8705,8 @@
     const swallow = event => { event.preventDefault(); event.stopImmediatePropagation(); };
     window.addEventListener("click", swallow, true);
     setTimeout(() => window.removeEventListener("click", swallow, true));
+    // A long press alone can reveal a target under the finger. It is not a drop.
+    if (drag.touch && Math.hypot(drag.x - drag.originX, drag.y - drag.originY) < 7) drop = false;
     const move = drop ? drag.target?.move : null;
     clearTimeout(deliveryHeld);
     deliveryHeld = 0;
@@ -8490,7 +8716,7 @@
     if (move) {
       deliveryToast = "#" + drag.number + " chưa chuyển được. " + move.why;
       boardUndo = null;
-    } else if (drop && drag.moved) placeInLine(drag.number, place);
+    } else if (drop && drag.moved && inside(drag.scroller.getBoundingClientRect(), drag.x, drag.y)) placeInLine(drag.number, place);
     renderDelivery();
   }
 
@@ -8513,7 +8739,10 @@
   });
   window.addEventListener("pointerup", event => {
     const held = boardDrag || boardPress;
-    if (held && event.pointerId === held.pointer) endBoardDrag(true);
+    if (held && event.pointerId === held.pointer) {
+      if (boardDrag) moveBoardDrag(event.clientX, event.clientY);
+      endBoardDrag(true);
+    }
   });
   window.addEventListener("pointercancel", () => endBoardDrag(false));
   window.addEventListener("blur", () => endBoardDrag(false));
@@ -8529,37 +8758,72 @@
   deliveryView.addEventListener("focusout", () => setTimeout(releaseDelivery));
 
   function boardNode() {
-    const board = element("div", "board"), cards = boardCards();
+    const wrap = element("div", "board-wrap"), strip = element("nav", "board-status"), board = element("div", "board"), cards = boardCards();
+    strip.setAttribute("aria-label", "Trạng thái ticket");
+    board.dataset.project = activeProjectId;
+    wrap.append(strip, board);
+    strip.addEventListener("keydown", event => {
+      const index = [...strip.children].indexOf(event.target), last = strip.childElementCount - 1;
+      const next = { ArrowRight: Math.min(last, index + 1), ArrowLeft: Math.max(0, index - 1), Home: 0, End: last }[event.key];
+      if (next === undefined) return;
+      event.preventDefault();
+      strip.children[next].focus({ preventScroll: true });
+      strip.children[next].click();
+    });
+    board.addEventListener("scroll", () => {
+      const edge = board.getBoundingClientRect(), columns = [...board.children];
+      const selected = columns.find(column => column.dataset.place === board.dataset.current).getBoundingClientRect();
+      if (selected.left >= edge.left - 1 && selected.right <= edge.right + 1) return;
+      const left = column => Math.abs(column.getBoundingClientRect().left - edge.left);
+      const next = board.scrollLeft + board.clientWidth >= board.scrollWidth - 1 ? columns.at(-1)
+        : columns.reduce((best, column) => left(column) < left(best) ? column : best);
+      markColumn(board, next.dataset.place);
+    });
     for (const [place, title, empty] of boardColumns) {
       const rows = cards.filter(card => card.place === place);
       // What waits for the Owner: trouble first, then the longest wait. Elsewhere: the latest news first.
       rows.sort((a, b) => place === "mine" ? (b.tone === "danger") - (a.tone === "danger") || (a.at || 0) - (b.at || 0) : (b.at || 0) - (a.at || 0));
       const column = element("section", "board-column"), list = element("ul", "board-cards");
+      column.id = "board-" + place;
       column.dataset.place = place;
       column.setAttribute("aria-label", title);
-      column.append(countHeading(title, rows.length));
-      if (!rows.length) column.append(element("p", "agent-note", empty));
-      const lines = place !== "work" || !agentOrder ? [] : [["gd2", "Chờ phân tích"], ["gd3", "Chờ sửa mã"]]
-        .map(([stage, name]) => [name, boardLine(rows, stage)]).filter(([, waiting]) => waiting.length);
-      for (const card of lines.flatMap(([, waiting]) => waiting)) rows.splice(rows.indexOf(card), 1);
+      const jump = element("button", "chip", title + " ");
+      jump.type = "button";
+      jump.dataset.key = "status-" + place;
+      jump.dataset.place = place;
+      jump.setAttribute("aria-controls", column.id);
+      jump.append(element("span", "delivery-count", String(rows.length)));
+      jump.addEventListener("click", () => {
+        board.scrollLeft += column.getBoundingClientRect().left - board.getBoundingClientRect().left;
+        markColumn(board, place);
+      });
+      strip.append(jump);
+      const stack = element("div", "board-stack");
+      column.append(countHeading(title, rows.length), stack);
+      if (!rows.length) stack.append(element("p", "agent-note", empty));
+      const stage = place === "work" ? "gd2" : place === "confirm" ? "gd3" : null;
+      const waiting = stage && agentOrder ? boardLine(rows, stage) : [];
+      for (const card of waiting) rows.splice(rows.indexOf(card), 1);
       const most = place === "done" ? boardDone : rows.length;
       list.append(...rows.slice(0, most).map(card => boardCard(card)));
-      if (rows.length) column.append(list);
-      for (const [name, waiting] of lines) {
+      if (rows.length) stack.append(list);
+      if (waiting.length) {
+        const name = stage === "gd3" ? "Chờ sửa mã" : "Chờ phân tích";
         const line = element("ul", "board-cards board-line");
         line.setAttribute("aria-label", name + ", việc làm trước ở trên");
         line.append(...waiting.map((card, index) => boardCard(card, index, waiting)));
-        column.append(element("h4", "board-line-name", name + " · Agent làm từ trên xuống"), line);
+        stack.append(element("h4", "board-line-name", name + " · Agent làm từ trên xuống"), line);
       }
       if (rows.length > most) {
         const more = element("details", "delivery-more"), rest = element("ul", "board-cards");
         rest.append(...rows.slice(most).map(card => boardCard(card)));
         more.append(element("summary", "", "Xem thêm " + (rows.length - most) + " ticket"), rest);
-        column.append(more);
+        stack.append(more);
       }
       board.append(column);
     }
-    return board;
+    markColumn(board, "mine", false);
+    return wrap;
   }
 
   // The menu tells on every page how many tickets wait for the Owner.
@@ -8579,10 +8843,12 @@
     const current = session, elsewhere = () => active && current === session && view !== "agents"; // that page reads them itself
     try {
       if (elsewhere() && !document.hidden) {
-        const [reports, state] = await Promise.all([request("/api/agent-reports"), request("/api/delivery")]);
+        const [reports, state, source] = await Promise.all([request("/api/agent-reports"), request("/api/delivery"), readBoardSource()]);
         if (reports?.ok && state && elsewhere()) {
-          const { items } = await reports.json(), data = state.ok ? await state.json() : null;
+          const { items, chat_id: chat } = await reports.json(), data = state.ok ? await state.json() : null;
           if (elsewhere()) {
+            agentChat = chat ?? null;
+            setBoardSource(source);
             deliveryReports = items;
             delivery = data?.configured === true ? data : null;
             paintTicketCount();
@@ -8630,10 +8896,19 @@
   function overviewNodes() {
     const overview = deliveryOverview();
     const tickets = deliveryTickets();
-    const head = element("div", "agent-line");
-    head.append(element("h2", "", "Bảng ticket"), element("span", "agent-note", overview ? "Cập nhật " + time(overview.heartbeat_at) : ""));
-    const about = element("p", "agent-note", "Bấm vào thẻ để xem ticket. "
-      + (matchMedia("(pointer: coarse)").matches ? "Giữ thẻ rồi kéo" : "Kéo thẻ") + " sang cột khác để chuyển bước, hoặc lên xuống trong hàng chờ để chọn việc Agent làm trước.");
+    const head = element("div", "agent-line board-heading");
+    const link = element("a", "delivery-link", "Quản lý dự án");
+    link.href = "#secrets/projects";
+    head.append(element("h2", "", "Bảng ticket"));
+    if (overview && !otherProject()) {
+      const stamp = element("span", "agent-note");
+      stamp.append(element("span", "board-updated", "Cập nhật "), time(overview.heartbeat_at));
+      head.append(stamp);
+    }
+    head.append(link);
+    if (otherProject()) return [head, boardNode()];
+    const about = element("p", "agent-note", matchMedia("(pointer: coarse), (max-width: 767px)").matches
+      ? "Dùng ⋯ hoặc giữ thẻ để chuyển bước." : "Dùng ⋯ hoặc kéo thẻ để chuyển trạng thái và xếp lại hàng chờ.");
     if (!overview) return [head, about, boardNode()];
     const alerts = element("section", "delivery-card");
     alerts.setAttribute("aria-label", "Cảnh báo Admin");
@@ -8839,12 +9114,13 @@
   }
 
   function renderDelivery() {
-    if (delivery && (deliveryHeld || boardDrag || deliveryView.querySelector(".row-menu:not([hidden])"))) {
+    if (delivery && (deliveryHeld || boardDrag || $("board-progress").open || deliveryView.querySelector(".row-menu:not([hidden])"))) {
       deliveryOwed = true;
       return;
     }
     const main = agentDashboard;
-    if (!delivery) {
+    const outside = !main.hidden && otherProject();
+    if (!delivery && !outside) {
       main.classList.remove("delivery-on", "delivery-wide", "delivery-detailed");
       for (const node of [deliveryBar, deliveryNotice, deliveryView, deliveryCard, deliveryDetail, deliveryList]) node.hidden = true;
       for (const node of [deliveryNotice, deliveryView, deliveryCard, deliveryDetail, deliveryList]) node.replaceChildren();
@@ -8854,14 +9130,15 @@
       return;
     }
     const overview = deliveryOverview();
-    if (!deliveryArea) deliveryArea = overview?.policy.enabled || deliveryReports.length ? "overview" : "ticket";
+    if (outside) deliveryArea = "overview";
+    else if (!deliveryArea) deliveryArea = overview?.policy.enabled || deliveryReports.length ? "overview" : "ticket";
     const tickets = deliveryTickets();
     if (!tickets.some(t => t.number === deliveryNumber)) {
       deliveryNumber = (tickets.find(t => actionable(t) && stateInfo(t).area === deliveryArea) || tickets[0])?.number ?? null;
     }
     const number = deliveryInDetail() ? deliveryNumber : agentNumber;
     const ticket = deliveryTicket?.number === number ? deliveryTicket : null;
-    const key = JSON.stringify([delivery.stale, delivery.overview, deliveryArea, number, ticket, deliveryReports,
+    const key = JSON.stringify([delivery?.stale, overview, deliveryArea, number, ticket, deliveryReports, activeProjectId, boardSource,
       deliveryHistory, deliveryFailed, deliveryToast, [...deliveryPending], boardAsk, agentOrder, Boolean(boardUndo)]);
     main.classList.add("delivery-on");
     deliveryBar.hidden = deliveryNotice.hidden = false;
@@ -8870,12 +9147,13 @@
     if (deliveryReports.length) renderReports(deliveryReports);
     if (key === deliveryKey) return;
     deliveryKey = key;
-    renderDeliveryNotice();
+    if (outside) deliveryNotice.replaceChildren();
+    else renderDeliveryNotice();
     const hasTickets = tickets.length > 0;
     let wide = null;
     if (deliveryArea === "config") {
       wide = overview ? configNodes() : [deliveryEmpty("Chưa đọc được cấu hình", "Worker GĐ3 chưa ghi trạng thái.")];
-    } else if (deliveryArea === "overview" && (hasTickets || deliveryReports.length)) {
+    } else if (deliveryArea === "overview" && (hasTickets || deliveryReports.length || otherProject() || boardSource?.items.length)) {
       wide = overviewNodes();
     } else if (deliveryArea !== "ticket" && !hasTickets) {
       wide = [overview?.policy.enabled
@@ -8925,6 +9203,11 @@
     agentWanted = null;
     if (wanted === null) return false;
     const found = ticket || deliveryReports.some(item => item.number === wanted);
+    // Existing deep links always name a Microbig ticket.
+    if (found && otherProject()) {
+      selectProject("all", { reload: false });
+      renderAgentScope();
+    }
     if (found && delivery) {
       setDeliveryArea(ticket ? stateInfo(ticket).area : "ticket", wanted, true);
       return true;
@@ -8944,13 +9227,13 @@
     try {
       const response = await request("/api/delivery");
       if (!response || !fresh()) return;
-      if (response.status === 404) { delivery = null; renderDelivery(); openWanted(); return; }
+      if (response.status === 404) { delivery = null; openWanted(); renderDelivery(); return; }
       if (!response.ok) throw new Error();
       const data = await response.json();
       if (!fresh()) return;
       delivery = data.configured === true ? data : null;
       deliveryFailed = false;
-      if (!delivery) { renderDelivery(); openWanted(); return; }
+      if (!delivery) { openWanted(); renderDelivery(); return; }
       settlePending();
       if (openWanted()) return;
       if (!deliveryArea) deliveryArea = deliveryPolicy()?.enabled || deliveryReports.length ? "overview" : "ticket";
@@ -8983,6 +9266,7 @@
   }
 
   function setDeliveryArea(area, number, fromBoard = false) {
+    rememberBoard();
     const left = area === "overview" && agentFromBoard ? /\/(\d+)$/.exec(location.hash)?.[1] ?? boardCardLeft : null;
     agentFromBoard = fromBoard;
     boardCardLeft = fromBoard ? number : null;
@@ -9023,7 +9307,10 @@
     $("delivery-confirm-body").replaceChildren(...spec.body.filter(Boolean));
     const ok = $("delivery-ok");
     ok.textContent = spec.ok;
+    ok.classList.toggle("delivery-danger", spec.action === "cancel");
+    ok.classList.toggle("delivery-primary", spec.action !== "cancel");
     ok.disabled = false;
+    setText($("delivery-cancel"), spec.action === "cancel" ? "Quay lại" : "Hủy");
     $("delivery-cancel").disabled = false;
     deliveryPassword.value = "";
     deliveryPassword.removeAttribute("aria-invalid");
@@ -9357,7 +9644,7 @@
     deliverySending = false;
     deliveryPassword.value = "";
     if (deliveryDialog.open) deliveryDialog.close();
-    delivery = deliveryTicket = boardAsk = boardUndo = agentOrder = null;
+    delivery = deliveryTicket = boardAsk = boardUndo = agentOrder = boardPosition = null;
     deliveryReports = [];
     deliveryHistory = [];
     deliveryFailed = false;
@@ -9393,6 +9680,12 @@
   });
   deliverySelect.addEventListener("change", () => setDeliveryArea(deliverySelect.value, null));
   wrapControl(deliverySelect);
+  wrapControl($("board-project"));
+  $("board-progress").addEventListener("close", () => {
+    $("board-progress-body").replaceChildren();
+    setText($("board-progress-title"), "");
+    releaseDelivery();
+  });
   agentDashboard.addEventListener("pointerdown", holdDelivery, true);
   agentDashboard.addEventListener("keydown", event => {
     if (event.key === " " && event.target.closest("button")) holdDelivery();
@@ -9645,6 +9938,7 @@
     switcherProjectRequest?.abort();
     switcherProjectRequest = null;
     switcherProjectData = null;
+    boardSource = null;
     knownChats.clear();
     seenProjects.clear();
     activeProjectId = "all";
@@ -9662,9 +9956,12 @@
     const sidebarBotState = $("sidebar-bot-state");
     if (sidebarBotState) {
       delete sidebarBotState.dataset.state;
-      setText(sidebarBotState, "Bot: Chưa xác nhận");
+      setText(sidebarBotState, "Bot chưa rõ");
       const pill = sidebarBotState.closest(".sidebar-bot-pill");
-      if (pill) delete pill.dataset.state;
+      if (pill) {
+        delete pill.dataset.state;
+        pill.removeAttribute("title");
+      }
     }
     const sidebarBotDot = $("sidebar-bot-dot");
     if (sidebarBotDot) delete sidebarBotDot.dataset.state;
@@ -9928,12 +10225,13 @@
   });
   $("logout").addEventListener("click", async () => {
     $("logout").disabled = true;
+    setStatus($("logout-error"), "");
     try {
       const response = await request("/api/logout", { method: "POST" });
       if (response?.ok) showLogin("Bạn đã đăng xuất.");
       else if (response) throw new Error();
     } catch {
-      setText($("logout").lastElementChild, "Chưa đăng xuất được. Thử lại");
+      setStatus($("logout-error"), "Chưa đăng xuất được. Thử lại.");
     } finally {
       $("logout").disabled = false;
     }

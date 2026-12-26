@@ -284,10 +284,31 @@ function quotaText(resetAt, provider = 'codex') {
 }
 const showWaiting = (progress, { resetAt, provider }) => progress.finish('queued', { last_action: 'quota', last_detail: quotaText(resetAt, provider) })
 
+/** Abort a running step, and check again at handoffs that could beat the next poll. */
+export function watchCancellation(cancelled) {
+  const controller = new AbortController()
+  const poll = () => { if (cancelled?.()) controller.abort(new Error('cancelled')) }
+  const timer = cancelled && setInterval(poll, 500)
+  return {
+    signal: cancelled ? controller.signal : undefined,
+    guard() { poll(); controller.signal.throwIfAborted() },
+    close() { clearInterval(timer) },
+  }
+}
+
 export async function processTicket(item, opts = {}) {
+  const watch = watchCancellation(opts.cancelled && (() => opts.cancelled(item)))
+  try {
+    watch.guard()
+    return await runTicket(item, opts, watch)
+  } finally { watch.close() }
+}
+
+async function runTicket(item, opts, { signal, guard }) {
   const { ticketDir, task } = item
   // Other projects check the ticket and prepare its source here.
-  if (opts.beforeTicket) await opts.beforeTicket(item)
+  if (opts.beforeTicket) await opts.beforeTicket(item, signal)
+  guard()
   const prompt = buildPrompt(ticketDir, task, opts.agentMd || AGENT_MD)
   const routing = (typeof opts.routing === 'function' ? opts.routing() : opts.routing) || readModelRouting(opts.secretsDir || SECRETS_DIR)
   const ownerSession = opts.ownerSession ?? (existsSync(OWNER_SESSION) ? OWNER_SESSION : null)
@@ -324,6 +345,7 @@ export async function processTicket(item, opts = {}) {
         proxyServer,
         codexBin: opts.codexBin,
         codexHome: opts.codexHome,
+        signal,
         onProgress: ev => progress.onAgentProgress(ev),
       }) }
     }
@@ -338,6 +360,7 @@ export async function processTicket(item, opts = {}) {
         staffSession,
         proxyServer,
         see: VENDOR_SEES,
+        signal,
         codexBin: opts.vendorSandbox || VENDOR_SANDBOX,
         // The sandbox only takes a ticket folder below this root, and shows no other ticket.
         env: { GD2_TICKETS_ROOT: root, MICROBIG_DATA: root },
@@ -352,8 +375,10 @@ export async function processTicket(item, opts = {}) {
     const first = opts.forceFlash ? flash(routing.primary || routing.fallback) : use(routing.primary || routing.fallback)
     progress.setStage(first.stage, `start_${first.stage === 'flash' ? 'flash' : first.provider}`, `Khởi chạy ${first.model}`, { provider: first.provider, model: first.model })
     try {
+      guard()
       runResult = await first.run()
     } catch (err) {
+      guard()
       // Common models without a second one: the ticket waits or fails. Only the old setting had Flash as its default.
       const next = routing.shared && !routing.fallback ? null : use(routing.fallback)
       if (!next || first.stage === 'flash' || (next.provider === first.provider && next.model === first.model)) throw err
@@ -365,6 +390,7 @@ export async function processTicket(item, opts = {}) {
       // What the first model left half done must not pass for the work of the second.
       for (const file of ['PLAN.json', 'RESULT.md']) rmSync(join(ticketDir, file), { force: true })
       try {
+        guard()
         runResult = await next.run()
       } catch (second) {
         // Neither can work now. That is not the ticket's fault, so it waits for whichever is back first.
@@ -373,11 +399,14 @@ export async function processTicket(item, opts = {}) {
       }
     }
 
+    guard()
     if (opts.checkResult) await opts.checkResult(item)
+    guard()
     let pub = { skipped: true, reason: 'no_publish' }
     if (!opts.skipPublish) {
       progress.setStage('publish', 'publish_github', 'Tải ảnh evidence và cập nhật GitHub Issue', { status: 'publishing' })
       pub = await publishTicketResult({
+        signal, guard,
         ticketDir,
         task,
         ghToken: (typeof opts.ghToken === 'function' ? opts.ghToken() : opts.ghToken) ?? readGhToken(opts.secretsDir || SECRETS_DIR),
@@ -386,6 +415,7 @@ export async function processTicket(item, opts = {}) {
         ...(opts.evidenceNote ? { evidenceNote: opts.evidenceNote } : {}),
       })
     }
+    guard()
     const finishedAt = Date.now()
     const usage = runResult.usage || {}
     recordUsage({
@@ -427,7 +457,8 @@ export async function processTicket(item, opts = {}) {
     })
     return { runResult, publish: pub }
   } catch (err) {
-    if (err.quota) showWaiting(progress, err)
+    if (signal?.aborted || opts.cancelled?.(item)) progress.finish('failed', { last_action: 'cancelled', last_detail: 'Đã dừng theo yêu cầu hủy ticket.' })
+    else if (err.quota) showWaiting(progress, err)
     else progress.finish('failed', {
       stage: 'failed',
       error: err.message,
@@ -451,6 +482,7 @@ export async function sweepOnce(opts = {}) {
   while (tickets.length && (opts.enabled?.() ?? true)) {
     const item = tickets.shift()
     tried.add(item.key)
+    if (opts.cancelled?.(item)) continue
     if (opts.revise) {
       try { opts.revise(item) } catch (err) { console.error(`[gd2-native] Skipped ${item.key}: ${err.message}`); continue }
     }
@@ -479,7 +511,10 @@ export async function sweepOnce(opts = {}) {
       processed++
       console.log(`[gd2-native] Done ${item.key}: provider=${outcome.runResult.provider} publish=${JSON.stringify(outcome.publish)}`)
     } catch (err) {
-      if (err.quota) {
+      if (opts.cancelled?.(item)) {
+        // The installer pairs each Processing line with a terminal status before restarting an idle loop.
+        console.log(`[gd2-native] Done ${item.key}: cancelled`)
+      } else if (err.quota) {
         // Not the ticket's fault: it keeps its attempts and starts again later.
         const now = Date.now(), wait = opts.quotaWaitMs ?? QUOTA_WAIT_MS
         const soon = err.resetAt > now + 60000 && err.resetAt < now + wait
@@ -488,17 +523,18 @@ export async function sweepOnce(opts = {}) {
         saveState(state, stateFile)
         console.error(`[gd2-native] Out of quota at ${item.key}, next try ${new Date(state.quota.nextTryAt).toISOString()}`)
         continue
+      } else {
+        const attempts = (prevFail && prevFail.revSha === item.task.revSha ? prevFail.attempts : 0) + 1
+        state.failed[item.key] = {
+          revSha: item.task.revSha,
+          attempts,
+          lastError: err.message,
+          failedAt: new Date().toISOString(),
+          nextRetryAt: attempts < maxAttempts ? Date.now() + retryBackoffMs : null,
+        }
+        saveState(state, stateFile)
+        console.error(`[gd2-native] Error ${item.key} (attempt ${attempts}/${maxAttempts}): ${err.message}`)
       }
-      const attempts = (prevFail && prevFail.revSha === item.task.revSha ? prevFail.attempts : 0) + 1
-      state.failed[item.key] = {
-        revSha: item.task.revSha,
-        attempts,
-        lastError: err.message,
-        failedAt: new Date().toISOString(),
-        nextRetryAt: attempts < maxAttempts ? Date.now() + retryBackoffMs : null,
-      }
-      saveState(state, stateFile)
-      console.error(`[gd2-native] Error ${item.key} (attempt ${attempts}/${maxAttempts}): ${err.message}`)
     }
     // A ticket takes minutes. Whoever was moved up meanwhile is next, not whoever stood there before.
     if (opts.order) tickets = list().filter(next => !tried.has(next.key))

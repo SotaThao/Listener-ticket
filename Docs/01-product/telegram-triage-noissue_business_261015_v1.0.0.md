@@ -1,6 +1,6 @@
 # Telegram triage — nguồn quy tắc nghiệp vụ duy nhất
 
-**Version**: v1.18.94 · **Updated**: 2026-12-26 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
+**Version**: v1.18.96 · **Updated**: 2026-12-26 (Asia/Saigon) · **Owner/state lineage**: AlexChu · **Executor**: Codex / owner AlexChu
 
 **Status**: Nguồn nghiệp vụ của code THINKING trong PR #43 theo yêu cầu user. Bản chuẩn hóa trước đó đối chiếu THINKPAD với baseline `9746ef2`; implementation mới thêm controller, journal SQLite và prompt gọn. Kết quả review/test/installed/deploy do controller báo bằng evidence riêng, không suy từ hash tài liệu. Không replay các tin cũ. Chỉ tạo ticket thật trong kiểm thử khi user đã yêu cầu rõ, như luồng đọc hai file và tạo ticket; không tự tạo việc giả.
 
@@ -454,15 +454,19 @@ Khi Owner chọn model của vendor nào, nội dung ticket, ảnh và mã ngu�
 
 Với model của GĐ2 và GĐ3, Owner nhập lại mật khẩu Admin khi **Chạy thử**, **Lưu thay đổi** hoặc **Quay về lần lưu trước**. Lưu xong, hệ thống tự chạy thử bằng cùng lần nhập đó; chạy thử không đạt thì báo lý do, lựa chọn đã lưu vẫn giữ. Kiểm tra dùng dữ liệu mẫu, có thể tốn hạn mức và giữ nguyên cấu hình. Phép kiểm tra chạy bằng chính vòng Agent của GĐ2 và GĐ3, không qua App Server, và không phải chờ lượt sửa đang chạy. Sau khi lưu, kiểm tra chỉ gồm ô vừa đổi, cả ô dự phòng; các ô trùng lựa chọn được kiểm tra một lần. Lưu hoặc khôi phục áp dụng cho đề xuất mới, không cần khởi động lại dịch vụ. Mỗi báo cáo Microbig giữ hai model chính từ lúc có đề xuất tới khi sửa xong; model dự phòng lấy theo lựa chọn hiện tại lúc cần tới. Báo cáo cũ giữ mặc định. **Báo cáo Agent** phân biệt lựa chọn dự kiến và model đã chạy. Nếu tài khoản không dùng được model đã lưu và không có dự phòng, lượt sửa dừng, nêu lý do và cho phép Owner yêu cầu phân tích lại.
 
-**Quyết định của Owner.** Trong **Báo cáo Agent**, Owner kiểm tra đề xuất và các tệp liên quan rồi xác nhận **Từ chối** hoặc **Duyệt và thực thi** bằng mật khẩu Admin. Nhập một lần dùng cho các bước của mọi ticket trong 30 phút, trong thời gian đó mỗi lần duyệt vẫn có hộp xác nhận; nút **Khóa duyệt** kết thúc sớm. Công tắc GĐ3, key, tài khoản, model và dự án luôn hỏi mật khẩu. Từ chối kết thúc lượt. Mỗi quyết định chỉ áp dụng một lần cho đúng phiên bản đã xem. Báo cáo cũ thiếu dấu đối chiếu nội dung hoặc ảnh cần **Phân tích lại** trước khi duyệt. Phân tích lại luôn tạo lượt cần duyệt mới.
+**Quyết định của Owner.** Trong **Báo cáo Agent**, Owner kiểm tra đề xuất và các tệp liên quan rồi xác nhận **Từ chối** hoặc **Duyệt và thực thi** bằng mật khẩu Admin. Nhập một lần dùng cho các bước của mọi ticket trong 30 phút, trong thời gian đó mỗi lần duyệt vẫn có hộp xác nhận; nút **Khóa duyệt** kết thúc sớm. Công tắc GĐ3, key, tài khoản, model và dự án luôn hỏi mật khẩu. Từ chối kết thúc lượt và giữ issue mở. Quyết định về đề xuất chỉ áp dụng một lần cho đúng phiên bản đã xem. Báo cáo cũ thiếu dấu đối chiếu nội dung hoặc ảnh cần **Phân tích lại** trước khi duyệt. Phân tích lại luôn tạo lượt cần duyệt mới.
 
-**Kiểm trước và sau khi Agent sửa.** Trước khi giao việc và trước khi nhận kết quả, dịch vụ kiểm tra lại nguồn GĐ1, nhóm, quyền xử lý, trạng thái và nội dung ticket. Kết quả được đối chiếu với `main` thật, áp dụng thử bằng Git và so sánh với nội dung cần sửa. Nếu thông tin đã thay đổi, lượt chạy bị gián đoạn hoặc kiểm tra thất bại, hệ thống dừng và yêu cầu phân tích lại. Khi thành công, Owner xem ảnh trước, ảnh sau, thay đổi và tải bản vá ở **Chờ kiểm tra**. Dịch vụ không ghi GitHub, gửi Telegram hoặc triển khai website. Khi dự án đổi phiên dữ liệu hoặc nhóm, cần kiểm tra lại liên kết trên máy chủ trước khi tiếp tục.
+**Bảng ticket Microbig.** Các cột lần lượt là **Cần bạn · Đã xác nhận · Đang phân tích và sửa · PR và triển khai · Xong · Đã hủy**. Thả thẻ vào **Đã xác nhận** để duyệt và làm tiếp đúng bước ghi trên đích thả. Đề xuất đã duyệt chờ sửa mã ở đây đến khi Agent bắt đầu. Trên điện thoại, vuốt ngang qua từng cột, cuộn dọc riêng và dùng **⋯ → Chuyển trạng thái** để làm cùng việc như kéo thẻ.
+
+**Hủy ticket.** Owner xác nhận trong hộp thoại bằng mật khẩu Admin hoặc lần xác nhận còn hiệu lực trong 30 phút. Hủy áp dụng cho cả ticket, kể cả khi báo cáo đổi, Agent đang chạy, chờ hoặc gặp lỗi. Hệ thống thu hồi quyền GĐ3 nếu có, dừng Agent rồi đóng đúng issue trên GitHub với lý do không thực hiện. Giữ tin nhắn GĐ1, lịch sử và PR đang mở. Agent không merge PR hay gửi phản hồi. Chưa xác nhận được việc thu hồi thì báo chưa hủy. Khi đã nhận, trang ghi **Đang hủy** đến khi GitHub xác nhận đã đóng. Lỗi được thử lại ở lượt sau. Quyết định đang chờ, tin mới và kết quả đến muộn không làm ticket chạy lại. Không có Hoàn tác. Khóa hủy khi ticket đã xong, đã merge hoặc khi việc tạo PR, merge, gửi phản hồi đang diễn ra hay chưa rõ kết quả.
+
+**Kiểm trước và sau khi Agent sửa.** Trước khi giao việc và trước khi nhận kết quả, dịch vụ kiểm tra lại nguồn GĐ1, nhóm, quyền xử lý, trạng thái và nội dung ticket. Kết quả được đối chiếu với `main` thật, áp dụng thử bằng Git và so sánh với nội dung cần sửa. Nếu thông tin đã thay đổi, lượt chạy bị gián đoạn hoặc kiểm tra thất bại, hệ thống dừng và yêu cầu phân tích lại. Khi thành công, Owner xem ảnh trước, ảnh sau, thay đổi và tải bản vá ở **Chờ kiểm tra**. Bước kiểm và tạo bản vá không ghi GitHub, gửi Telegram hoặc triển khai website. Khi dự án đổi phiên dữ liệu hoặc nhóm, cần kiểm tra lại liên kết trên máy chủ trước khi tiếp tục.
 
 Ở cả hai chế độ **Thử nghiệm** và **Ghi ticket thật**, Listener có thể dùng ảnh để phân tích tin theo giới hạn và quyền cho phép ở TG-15. Ảnh phải thuộc nhóm nguồn của dự án hoặc nằm trong câu trả lời đúng câu hỏi của dự án tại nhóm Ops. Listener kiểm tra lại ảnh trước khi tải và xóa bản tạm sau khi xử lý. Dự án mới không đính kèm ảnh gốc vào ticket GitHub.
 
 **Vòng Agent của Microbig.** Owner duyệt ngày 24/12/2026; chỉ chạy sau khi người vận hành bật. GĐ2 tái hiện lỗi trên website, nêu nguyên nhân, hướng sửa và phạm vi. Agent đọc cả nguyên văn tin gốc và tin bổ sung trên ticket, gồm liên kết; liên kết không mở được thì nêu rõ cần cấp quyền. GĐ2 chưa rõ thì Admin nêu câu cần hỏi và không cho duyệt. Sau khi được duyệt, Agent làm trên bản sao `main` mới nhất: tái hiện lại và chụp ảnh trước, sửa nguyên nhân gốc, chạy lại đúng tình huống và chụp ảnh sau. Hệ thống chỉ kiểm kết quả: đủ ảnh, chỉ tệp đã duyệt cộng test mới, không có bí mật, lint, typecheck, test và build đạt, quyền duyệt còn hiệu lực. Agent dừng và hỏi Owner khi không tái hiện được, cần sửa rộng hơn, cần quyết định nội dung hay nghiệp vụ, hoặc phải đụng tới triển khai, mật khẩu, dữ liệu. Agent không giữ quyền GitHub hay Telegram và không thấy dữ liệu của Listener. Admin hiển thị tiến trình trực tiếp của GĐ2 và GĐ3: bước hiện tại, từng vòng suy luận và công cụ, ảnh, thời gian, token, lý do dừng. Lượt bị ngắt không tự chạy lại.
 
-**Tiếp nối GĐ3 cho Microbig.** GĐ3 đưa một bản vá đã qua **Chờ kiểm tra** tới PR, CI, merge, xác minh triển khai và một phản hồi theo TG-35. Mọi lớp đều tắt khi cài: cờ cấu hình, công tắc **Bật GĐ3**, cổng ghi GitHub, cổng merge và cổng gửi Telegram. Chỉ nhận ticket Microbig-DEV tạo sau thời điểm Owner bật, đúng ID repo, nhóm và phiên dữ liệu; không chạy bù. GĐ3 chạy bằng tiến trình và dữ liệu riêng với quyền ghi riêng. Dịch vụ phân tích và thực thi ở trên vẫn không ghi GitHub; chỉ tiến trình giao hàng của GĐ3 tạo nhánh, PR và merge. Khi ticket thuộc GĐ3 và trang đã nêu phạm vi, **Duyệt và thực thi** là lần cho phép duy nhất cho đúng đề xuất đó: Agent sửa các tệp đã nêu, tiến trình giao hàng commit và tạo PR vào `main`; CI lỗi thì Agent sửa tiếp trong đúng các tệp đó, commit nối tiếp vào cùng PR, tối đa 2 lượt, sau đó giữ và báo Owner. Owner merge; triển khai đủ bằng chứng thì trả lời theo TG-35. Bước tự động bị từ chối thì dừng và chờ Owner, không tự thử lại. Dừng ticket, dừng khẩn cấp hoặc tắt GĐ3 thu hồi lần cho phép. Không có lần cho phép này thì duyệt bản vá là lần duyệt riêng, sau duyệt đề xuất. Merge mặc định thủ công; tự merge chỉ áp dụng cho ticket nhận sau khi Owner bật. Khi tắt, dừng khẩn cấp, thiếu quyền, thiếu cấu hình hoặc lỗi, GĐ3 không ghi ra ngoài, còn GĐ1, GĐ2, Nexora và Báo cáo Agent hiện có giữ nguyên. Duyệt, lệnh và yêu cầu làm lại chỉ có hiệu lực với đúng bộ dữ liệu GĐ3 đã tạo ra chúng; mất hoặc khởi tạo lại dữ liệu thì không dùng lại lệnh cũ, Owner phải bật và duyệt lại. Không xác định được đúng một PR do GĐ3 đã tạo, hoặc PR đó đã được liên kết cho ticket khác, thì giữ ticket để Owner liên kết đúng PR; không tạo thêm PR và không đổi quyền, liên kết hay phê duyệt đã ghi. Thiết kế: [Engineering GĐ3](../02-engineering/microbig-delivery-noissue_engineering_261223_v1.0.0.md).
+**Tiếp nối GĐ3 cho Microbig.** GĐ3 đưa một bản vá đã qua **Chờ kiểm tra** tới PR, CI, merge, xác minh triển khai và một phản hồi theo TG-35. Mọi lớp đều tắt khi cài: cờ cấu hình, công tắc **Bật GĐ3**, cổng ghi GitHub, cổng merge và cổng gửi Telegram. Chỉ nhận ticket Microbig-DEV tạo sau thời điểm Owner bật, đúng ID repo, nhóm và phiên dữ liệu; không chạy bù. GĐ3 chạy bằng tiến trình và dữ liệu riêng với quyền ghi riêng. Chỉ tiến trình giao hàng của GĐ3 tạo nhánh, PR và merge. Dịch vụ kiểm báo cáo dùng quyền sẵn có của dự án để đóng issue khi Owner xác nhận hủy. Quyền của tiến trình giao hàng không đổi. Khi ticket thuộc GĐ3 và trang đã nêu phạm vi, **Duyệt và thực thi** là lần cho phép duy nhất cho đúng đề xuất đó: Agent sửa các tệp đã nêu, tiến trình giao hàng commit và tạo PR vào `main`; CI lỗi thì Agent sửa tiếp trong đúng các tệp đó, commit nối tiếp vào cùng PR, tối đa 2 lượt, sau đó giữ và báo Owner. Owner merge; triển khai đủ bằng chứng thì trả lời theo TG-35. Bước tự động bị từ chối thì dừng và chờ Owner, không tự thử lại. Dừng ticket, dừng khẩn cấp hoặc tắt GĐ3 thu hồi lần cho phép. Không có lần cho phép này thì duyệt bản vá là lần duyệt riêng, sau duyệt đề xuất. Merge mặc định thủ công; tự merge chỉ áp dụng cho ticket nhận sau khi Owner bật. Khi tắt, dừng khẩn cấp, thiếu quyền, thiếu cấu hình hoặc lỗi, GĐ3 không ghi ra ngoài, còn GĐ1, GĐ2, Nexora và Báo cáo Agent hiện có giữ nguyên. Duyệt, lệnh và yêu cầu làm lại chỉ có hiệu lực với đúng bộ dữ liệu GĐ3 đã tạo ra chúng; mất hoặc khởi tạo lại dữ liệu thì không dùng lại lệnh cũ, Owner phải bật và duyệt lại. Không xác định được đúng một PR do GĐ3 đã tạo, hoặc PR đó đã được liên kết cho ticket khác, thì giữ ticket để Owner liên kết đúng PR; không tạo thêm PR và không đổi quyền, liên kết hay phê duyệt đã ghi. Thiết kế: [Engineering GĐ3](../02-engineering/microbig-delivery-noissue_engineering_261223_v1.0.0.md).
 
 Trước model và trước resume write, issue URL gốc phải canonical khớp repo cấu hình và issue number lưu tin cậy. Thiếu/mismatch thì hỏi Owner, không write/đoán link. Chấp nhận khác hoa thường cùng repo; query/URL giả không hợp lệ.
 
@@ -4912,12 +4916,12 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/pyproject.toml": "4f90accea359a9e13ff4cc11539042925635192699d61f8bfc451fe1c034ced6",
     "listener/src/tg_triage/__init__.py": "a0d704101dd43989f394a4c0ca7d54624c9e13eec981f932e47b3b0106cff595",
     "listener/src/tg_triage/__main__.py": "5e4919626e118d28e6357bb0968fd4d2963fa3c9009ff01a6f045088c2182b3f",
-    "listener/src/tg_triage/admin.py": "9f08af6b276dd8b08043b89d0451c341f3dca9b47dc3c73b98a7dbfc16ebe172",
+    "listener/src/tg_triage/admin.py": "5e4bc4988c1564d33c2574244bfe531358fbe893e1d6451620efce85964a1bc7",
     "listener/src/tg_triage/admin_journey.py": "d6b60bb241a86abe8b315caa0e8a99bb0df04f1b62556a06c50977f71344784c",
     "listener/src/tg_triage/admin_sources.py": "348f9c1189c05c9e9c09845fa8eacf430be591038767c9adcd6e845c352ba82c",
-    "listener/src/tg_triage/admin_static/app.css": "e00d33713f7114ba9c83f23b850d3b7d0a62e6b264d4e38b0a2d2c9d3edbdf6d",
-    "listener/src/tg_triage/admin_static/app.js": "551c127337ab161a61efc3d9d6d62df4a7a49d9835b98c56c1611be511b2012c",
-    "listener/src/tg_triage/admin_static/index.html": "340e20dd98f395b80b17651876993aa97c62ce05108a9936d8a1316831486204",
+    "listener/src/tg_triage/admin_static/app.css": "95f90bed34828c0f00da90361a6218b3613a1e7de912475768edce4fc615af3f",
+    "listener/src/tg_triage/admin_static/app.js": "4f1b9d004783d90fa313bba71fa63636fcd324b70309b0d5b8be272a8631a5f5",
+    "listener/src/tg_triage/admin_static/index.html": "868f4738744ffd8af5d3bc4206b93136d0067eb79558315ba64a0a862ac06f33",
     "listener/src/tg_triage/analysis_choices.py": "596f09a18aef815a1ec8e8a8af79535d55a32ddbe9bd6bffea3b0cbde0aadda1",
     "listener/src/tg_triage/analysis_task.py": "f91cf1e28732c6a585eca133000065bb9c21fecb50354046ea02c791ed3def3c",
     "listener/src/tg_triage/app_server_quota.py": "2554f71e892df1d68bf7696fcdc78b7ce1072f5291ac810bc46fa6fbeebd7e51",
@@ -4967,16 +4971,16 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/src/tg_triage/collection_log.py": "b83ae339a193e7401e65932c3aa18b290a167d403fa925b8e4410fe467385b3c",
     "listener/src/tg_triage/config.py": "052c6bb6507e28ba25f12071c548134de708272346976060456382ad49c19504",
     "listener/src/tg_triage/decision_rules.py": "f132ebba7da5fbc9455ba961c72e95938601549345480db8e2b880cc86e26b45",
-    "listener/src/tg_triage/delivery_admin.py": "4c4e9c89db39be4a0a96838cf2a6eb5555ab8946bfb7cc0331fa2ec7d9ae4172",
+    "listener/src/tg_triage/delivery_admin.py": "921ab3e8b27d3102b9be9afeb5197d1188405678219746e11a162e84cbafa797",
     "listener/src/tg_triage/delivery_cli.py": "f91d5de439dd6e6f1200e9912d8100b8869ff7a7c02abbbb20ab636d8aca6daa",
     "listener/src/tg_triage/delivery_files.py": "b6b4405d4f09cbb41f3b1c9f3d12e2ab5b51f92bc4404f702134c0ecd57e5478",
-    "listener/src/tg_triage/delivery_flow.py": "bc1a065e26063db2be3f2687467a9488ec97dfe7ed526e15a749e5f1dc9490c7",
-    "listener/src/tg_triage/delivery_gate.py": "cc8b0ffde063bdaa74bc5b8ebbbacc97086d414b96dd59ff3383f6053f2f5451",
+    "listener/src/tg_triage/delivery_flow.py": "44fd2f2ab43da4e33c1da79a104b26014e6b22c58bd6c49d71b122a75a4b336a",
+    "listener/src/tg_triage/delivery_gate.py": "7302606e7c9cb1bb28ce2bb67ab3a30515edcf8680bda03c321e5b2f51dea5aa",
     "listener/src/tg_triage/delivery_github.py": "8add403e8d522b4bee241f40f8f46571e8bbc28ac89fd7e960f3314e3f1b07fd",
-    "listener/src/tg_triage/delivery_intake.py": "59ae24414268639779d19aabe8ae7431bba1a31fb622c0868c0ced9caeed619b",
-    "listener/src/tg_triage/delivery_send.py": "c978f7bd3b6cf1ecb14dca8e8d31d125c803f1640e72a40c3c3b8e4a0bec6f2a",
+    "listener/src/tg_triage/delivery_intake.py": "b5f4b4e2ff1bde40cb7578bb21f6c6d324c4664a87eb95dc8e2f4562054ebe79",
+    "listener/src/tg_triage/delivery_send.py": "e727e1eb823f9333a17024cb1abbddb9a096eb6b16aef2614383ffd2f72af2a2",
     "listener/src/tg_triage/delivery_store.py": "62892bfead89d0008c46f32f7bbc7099c61c721c4e7dac7faee379ca34dcae09",
-    "listener/src/tg_triage/delivery_worker.py": "9e125278a497538e8676285d7ab833a32e1061ba33d43481f911187e46e9a62d",
+    "listener/src/tg_triage/delivery_worker.py": "81b644f3bfc01167067f5f68ebca52ed8b891798d2cfb30639f58e5d2eb5ee20",
     "listener/src/tg_triage/document_processing.py": "c2ee264bacb8145116156305cfafef22472ec72f0ad9a4bbb309153c76599abe",
     "listener/src/tg_triage/document_reader.py": "e24ccde2c8402ff6e62292f0eb0241a9baa3df3b2a4dffef0f465d253eecd3c8",
     "listener/src/tg_triage/editor_live.py": "8a2835720b514ae6ddc722a0fbcc2e1af196461253178fb0273e45c59cf07fd6",
@@ -5085,7 +5089,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/tests/fixtures/github_projects_schema.json": "cffb8201874afbe5107f3e7b65f39ff486727ffd44eca9e786162c43cd698497",
     "listener/tests/test_admin_decide.py": "f5b8d32e046242551251260545e76d8b87d2049521d3c5a76ef9a5d8802584c5",
     "listener/tests/test_admin_service.py": "f2db2b5123d440199ec3f6d932b0592646a3d5e5d8551d1dddbeecfd83e1cc91",
-    "listener/tests/test_admin_static.py": "5c3c93add4cfdb9791b62410618b8a385956d3f169b5f0ea1d2c9536514ff28c",
+    "listener/tests/test_admin_static.py": "4e2b32919ee2c3c4167aac478aab7c1613093eaf34b5f4cd99aea104dd2408e8",
     "listener/tests/test_assistant_contract.py": "370d8adda39967bef2a23d7dc05d81c015e9fb9c6e890dce705e3710a8b64e10",
     "listener/tests/test_assistant_decide_turn.py": "f248acd02f66817f6f3dc48ba4ff4cf435444b6e8f6a8f1b85dd6bb5ad34da96",
     "listener/tests/test_assistant_pack_format.py": "cbd5169b2b3a0ff201d1f60f8bd9e042e7ad5502fcd3e54d0fd41e903dd2769c",
@@ -5175,7 +5179,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/rules/readiness.md": "ed17d39ed8b7d21f3fd0a652dbd74d82a3d38757503f1501be75b60b6ef06e8c",
     "listener/rules/examples.md": "29a7645b677ad3ca80e55f9df9ea1013cf6ecf94da1be5a00edff2706d1ecaee"
   },
-  "runtime_fingerprint": "9138d56b32f23b7533ec3818492e5d40c4021a807460711e6ae5e9c19f2da3f5"
+  "runtime_fingerprint": "f26f49b85bee76224c94323dad5788575ec03626a027fcb72e13956bdbfce046"
 }
 ```
 
@@ -5218,6 +5222,8 @@ flowchart TD
 
 | Version | Ngày giờ (Asia/Saigon) | Tác giả | Thay đổi |
 |---|---|---|---|
+| v1.18.96 | 2026-12-26 09:27 | Codex / AlexChu | Admin có thêm Đã xác nhận và Đã hủy, dải trạng thái gọn, cuộn bảng theo cột và menu chuyển trạng thái. Có thể xem chung hoặc chuyển theo từng dự án. Thẻ của dự án gốc chỉ mở tiến trình GĐ2. Hủy dừng Agent và đóng issue Microbig sau khi kiểm đúng nguồn. Giữ lịch sử và PR đang mở. Quy tắc xử lý tin GĐ1 không đổi. Owner yêu cầu ngày 26/12/2026. |
+| v1.18.95 | 2026-12-26 08:20 | Claude Code / AlexChu | Admin: nút đổi giao diện sáng, tối thành icon ở góc phải đầu trang; cuối thanh bên còn một hàng gồm trạng thái bot và nút icon Đăng xuất. Quy tắc xử lý tin không đổi. Owner yêu cầu ngày 26/12/2026. |
 | v1.18.94 | 2026-12-26 01:05 | Claude Code / AlexChu | Admin: chạy thử và lưu model chỉ thử ô vừa đổi; không đổi ô nào mà bấm Chạy thử thì thử tất cả. Quy tắc xử lý tin không đổi. Owner yêu cầu ngày 26/12/2026. |
 | v1.18.93 | 2026-12-26 00:45 | Claude Code / AlexChu | Admin: GĐ2 và GĐ3 dùng một bộ model chung cho mọi dự án, có model dự phòng cho từng giai đoạn; menu Dự án có công tắc bật, tắt GĐ2 và GĐ3 theo dự án. Quy tắc xử lý tin của GĐ1 không đổi. Owner yêu cầu ngày 26/12/2026. |
 | v1.18.92 | 2026-12-25 23:20 | Claude Code / AlexChu | Admin: Theo dõi batch, Nhật ký lượt và Chi phí gộp dữ liệu của mọi dự án, lọc chung bằng một bộ chọn dự án; Chi phí có thêm GĐ3 và bảng theo dự án. Phiên GĐ3 ghi lại token, kể cả phiên không đạt. Quy tắc xử lý tin không đổi. Owner yêu cầu ngày 25/12/2026. |

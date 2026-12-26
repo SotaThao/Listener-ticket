@@ -4,8 +4,8 @@ import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync,
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isLoginError, splitModel, vendorName } from './codex-agent.mjs'
-import { createProgressTracker, recordUsage } from './gd2-runner.mjs'
-import { changedFiles, commitBaseline, dependencies, exportTree, inOrder, projectToken, Refused, REPO, PROJECT_ID, syncMirror, treeOf, writeFiles } from './microbig-workspace.mjs'
+import { createProgressTracker, recordUsage, watchCancellation } from './gd2-runner.mjs'
+import { changedFiles, commitBaseline, dependencies, exportTree, inOrder, projectToken, Refused, REPO, PROJECT_ID, syncMirror, ticketCancelled, treeOf, writeFiles } from './microbig-workspace.mjs'
 import { uploadEvidenceImages } from './publish.mjs'
 import { helps, MODELS, stageModels, stageOn, SWITCHES } from './stage-settings.mjs'
 import { holdsSecret, runAgent } from './vendor-agent.mjs'
@@ -51,6 +51,7 @@ function writeJson(file, value) {
 /** Run one command in the same sandbox as the Agent. Only the end of its output is kept. */
 export function sandboxed(sandbox, workdir, cwd, command, { signal, minutes = 15 } = {}) {
   return new Promise((resolve, reject) => {
+    signal?.throwIfAborted()
     const child = spawn(sandbox, ['--run', cwd, ...command], {
       stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, GD2_TICKET_DIR: workdir },
     })
@@ -119,7 +120,8 @@ function agentStage(kind, work) {
   return has('after.png') ? 'prove' : 'fix'
 }
 
-async function prepare(job, work, cfg, deps) {
+async function prepare(job, work, cfg, deps, { signal, guard }) {
+  guard()
   const context = join(work, 'context')
   mkdirSync(join(work, 'evidence'), { recursive: true })
   mkdirSync(context, { recursive: true })
@@ -142,17 +144,21 @@ async function prepare(job, work, cfg, deps) {
   }
   writeFileSync(join(context, 'APPROVED.json'), JSON.stringify({ title: job.title, ...job.plan, scope: job.scope }, null, 2))
   const mirror = join(cfg.data, 'main.git')
-  await deps.sync({ mirror, token: deps.token() })
+  await deps.sync({ mirror, token: deps.token(), signal })
+  guard()
   const tree = await treeOf(mirror, job.main)
   const repo = join(work, 'repo')
   await exportTree(mirror, job.main, repo)
   await commitBaseline(repo)
+  guard()
   if (job.kind === 'repair') {
     writeFiles(repo, job.files)
     writeFileSync(join(context, 'CI.json'), JSON.stringify(job.ci, null, 2))
   }
   const must = async (cwd, command, minutes) => {
-    const { code, tail } = await deps.run(work, cwd, command, { minutes })
+    guard()
+    const { code, tail } = await deps.run(work, cwd, command, { minutes, signal })
+    guard()
     if (code !== 0) throw new Refused('prepare', `${command.join(' ')}: ${tail.trim().split('\n').at(-1)?.slice(0, 200) || code}`)
   }
   await dependencies({ cache: join(work, '..', 'deps'), dir: repo, install: folder => deps.install(work, folder, must) })
@@ -211,6 +217,10 @@ export function pastUsage(cfg) {
   for (const [ended, job, state, usage, started] of past.sort((a, b) => a[0] - b[0])) writeUsage(cfg, job, state, usage, started, ended)
 }
 
+function cancelled(cfg, job) {
+  return existsSync(join(cfg.jobs, job.id + '.cancel')) || Boolean(job.number && ticketCancelled(dirname(cfg.jobs), job.number))
+}
+
 export async function processJob(job, cfg, overrides = {}) {
   const deps = {
     agent: runAgent,
@@ -231,16 +241,14 @@ export async function processJob(job, cfg, overrides = {}) {
   let used // the last count the Agent gave, also when it was stopped before its end
   const progress = createProgressTracker({ key: job.id, ticketDir: work, task }, began, cfg.progressDir, 'Chuẩn bị mã nguồn main và môi trường')
   progress.setStage('prepare', 'prepare', job.kind === 'live' ? 'Chuẩn bị kiểm tra website thật' : 'Chuẩn bị mã nguồn main và môi trường', splitModel(job.model))
-  const abort = new AbortController()
-  const cancel = join(cfg.jobs, job.id + '.cancel')
-  const watch = setInterval(() => { if (existsSync(cancel)) abort.abort() }, 3000)
-  const guard = () => { if (existsSync(cancel)) throw new Refused('cancelled') }
+  const watch = watchCancellation(() => cancelled(cfg, job))
+  const { signal, guard } = watch
   try {
-    let source = await prepare(job, work, cfg, deps)
+    let source = await prepare(job, work, cfg, deps, watch)
     guard()
     const ask = (choice, minutes) => deps.agent({
       ticketDir: work, prompt: prompt(job, work), model: choice.model, effort: choice.effort, storageState: null, staffSession: null,
-      codexBin: cfg.sandbox, timeoutMs: minutes * 60000, signal: abort.signal,
+      codexBin: cfg.sandbox, timeoutMs: minutes * 60000, signal,
       onProgress: event => {
         if (event.usage) used = event.usage
         progress.onAgentProgress({ ...event, stage: agentStage(job.kind, work) })
@@ -250,10 +258,11 @@ export async function processJob(job, cfg, overrides = {}) {
     try {
       run = await ask(job, MINUTES[job.kind])
     } catch (error) {
+      guard()
       const spare = cfg.models ? stageModels(cfg.models, 'execution').fallback : null
       const minutes = Math.min(MINUTES[job.kind], LATEST[job.kind] - (Date.now() - began) / 60000)
       // Work that took all its time is too big, whoever does it.
-      if (!helps(spare, job.model) || abort.signal.aborted || /_timeout$/.test(error.message) || minutes < MINUTES.live) throw error
+      if (!helps(spare, job.model) || /_timeout$/.test(error.message) || minutes < MINUTES.live) throw error
       const next = splitModel(spare.model), name = vendorName(splitModel(job.model).provider)
       console.error(`[gd3-microbig] ${job.id}: ${name} failed (${error.message}), falling back to ${spare.model}`)
       writeUsage(cfg, job, 'failed', used, began, Date.now())
@@ -263,7 +272,7 @@ export async function processJob(job, cfg, overrides = {}) {
       progress.setStage('prepare', 'fallback', `${name} ${error.quota ? 'hết hạn mức' : 'lỗi'} → chuyển sang ${next.model}`, next)
       // It starts from a clean copy: what the first model left half done is nobody's work.
       for (const file of readdirSync(work)) if (file !== 'logs') rmSync(join(work, file), { recursive: true, force: true })
-      source = await prepare(job, work, cfg, deps)
+      source = await prepare(job, work, cfg, deps, watch)
       guard()
       run = await ask(spare, minutes)
     }
@@ -290,12 +299,15 @@ export async function processJob(job, cfg, overrides = {}) {
       for (const [name, command] of CHECKS) {
         progress.setStage('check', name, 'npm run ' + name)
         const started = Date.now()
-        let { code, tail } = await deps.run(work, source.repo, command, { signal: abort.signal })
-        if (code !== 0 && name === TWICE && !abort.signal.aborted) {
+        guard()
+        let { code, tail } = await deps.run(work, source.repo, command, { signal })
+        guard()
+        if (code !== 0 && name === TWICE) {
           writeFileSync(join(work, 'logs', 'check-test-unit-first.log'), tail)
           console.log(`[gd3-microbig] ${job.id} ${name} again: ${failedTests(tail).join('; ')}`)
           progress.setStage('check', name, 'npm run ' + name + ' (chạy lại một lần)')
-          ;({ code, tail } = await deps.run(work, source.repo, command, { signal: abort.signal }))
+          ;({ code, tail } = await deps.run(work, source.repo, command, { signal }))
+          guard()
         }
         checks.push({ name, ok: code === 0, seconds: Math.round((Date.now() - started) / 1000) })
         if (code !== 0) {
@@ -312,8 +324,10 @@ export async function processJob(job, cfg, overrides = {}) {
       if (job.kind === 'fix') {
         progress.setStage('check', 'upload_evidence', 'Tải ảnh trước và sau lên GitHub')
         try {
-          uploaded = await deps.upload({ ticketDir: work, task, pngs: names })
+          guard()
+          uploaded = await deps.upload({ ticketDir: work, task, pngs: names, signal, guard })
         } catch (error) {
+          guard()
           console.error(`[gd3-microbig] #${job.number} evidence not uploaded: ${error.message}`)
         }
       }
@@ -326,14 +340,14 @@ export async function processJob(job, cfg, overrides = {}) {
       result_summary: (job.kind === 'live' ? result.note : result.change) || null })
   } catch (error) {
     // The abort can surface as any error of the step it interrupted.
-    const code = abort.signal.aborted ? 'cancelled' : error.code || error.message
+    const code = signal.aborted || cancelled(cfg, job) ? 'cancelled' : error.code || error.message
     const known = error instanceof Refused || error instanceof Stopped
     Object.assign(out, { state: error instanceof Stopped ? 'stopped' : 'failed', code: String(code).slice(0, 40),
       reason: error.reason || (known ? error.detail : '') || '', ...(error.paths?.length ? { paths: error.paths } : {}) })
     if (!known) console.error(`[gd3-microbig] ${job.id}: ${error.message}`)
     progress.finish('failed', { error: out.reason || out.code, last_action: 'error', last_detail: out.reason || out.code })
   } finally {
-    clearInterval(watch)
+    watch.close()
     tidy(work)
     writeUsage(cfg, job, out.state, used, since, Date.now(), model)
   }
@@ -402,7 +416,7 @@ export async function sweepJobs(cfg, overrides, wanted = () => true) {
     const result = join(cfg.jobs, id + '.result')
     const started = join(cfg.jobs, id + '.started')
     if (existsSync(started)) { tidy(join(cfg.data, 'work', id)); writeJson(result, { ...base, code: 'interrupted' }); continue }
-    if (existsSync(join(cfg.jobs, id + '.cancel'))) { writeJson(result, { ...base, code: 'cancelled' }); continue }
+    if (cancelled(cfg, base)) { writeJson(result, { ...base, code: 'cancelled' }); continue }
     // Switched off for this project: a new fix waits, and its time to start does not run out. What has begun is brought to its end.
     if (base.kind === 'fix' && cfg.switches && !stageOn(cfg.switches, PROJECT_ID, 'gd3')) { utimesSync(join(cfg.jobs, name), new Date(), new Date()); continue }
     writeFileSync(started, '', { mode: 0o600 })
@@ -410,7 +424,8 @@ export async function sweepJobs(cfg, overrides, wanted = () => true) {
     try {
       const job = readJson(join(cfg.jobs, name))
       if (job.id !== id || job.number !== base.number || job.kind !== base.kind) throw new Refused('job')
-      writeJson(result, await (job.kind === 'probe' ? processProbe : processJob)(job, cfg, overrides))
+      const answer = await (job.kind === 'probe' ? processProbe : processJob)(job, cfg, overrides)
+      writeJson(result, cancelled(cfg, job) ? { ...base, code: 'cancelled' } : answer)
     } catch (error) {
       console.error(`[gd3-microbig] ${id}: ${error.message}`)
       writeJson(result, { ...base, code: 'job' })

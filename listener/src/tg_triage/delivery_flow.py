@@ -19,7 +19,8 @@ SHA256 = re.compile("[0-9a-f]{64}")
 PLACEHOLDER = "{mô tả}"
 TEXT_LIMIT = 400
 MIDDLE_LIMIT = 200
-FINAL_STATES = frozenset(("replied", "self_replied", "skipped", "rejected"))
+CANCEL_STATES = ("cancelling", "cancelled")
+FINAL_STATES = frozenset(("replied", "self_replied", "skipped", "rejected", *CANCEL_STATES))
 PROOFS = ("on_main", "run", "job", "pages_smoke", "version")
 
 # Product 5.4: one primary action plus the secondary ones, per displayed state.
@@ -54,7 +55,24 @@ ACTIONS = {
 PASSIVE_ACTIONS = frozenset(("recheck", "reconcile"))
 
 
+def cancel_reason(ticket):
+    """A partial merge counts even when another PR has brought the ticket back to CI."""
+    state = ticket["state"]
+    if state in FINAL_STATES:
+        return "finished"
+    if ticket.get("release") or any(pr.get("merge_sha") or pr["state"] == "merged" for pr in ticket.get("pr", ())):
+        return "merged"
+    if state in ("deploy_wait", "deploy_unverified", "content_wait", "reply_wait", "reply_held", "reply_hold_final"):
+        return "merged"
+    if ticket.get("ops") or state not in ("tracking", "patch_pending", "pr_pending", "ci_wait", "pr_blocked",
+                                          "approval_void", "merge_wait", "merge_queued", "merge_hold"):
+        return "outcome_pending"
+    return None
+
+
 def actions(state, *, enabled, stopped, paused=False, needs_description=False):
+    if state in CANCEL_STATES:
+        return []
     if paused:
         result = ("resume_ticket",)
     else:
