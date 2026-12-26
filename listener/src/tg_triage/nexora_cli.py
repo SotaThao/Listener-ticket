@@ -20,14 +20,12 @@ SWITCHES = ("github_write", "merge_staging", "merge_master")
 
 
 def read_gates(path=GATES):
-    closed = dict(github_write=False, merge_staging=False, merge_master=False, allowed_issues=[], workflow_blob={})
+    closed = dict(github_write=False, merge_staging=False, merge_master=False, allowed_issues=[])
     try:
         value = tomllib.loads(files.read_bytes(path, 4096, mode=0o644).decode())
         require(set(value) == set(closed) and all(type(value[k]) is bool for k in SWITCHES))
-        allowed, pins = value["allowed_issues"], value["workflow_blob"]
+        allowed = value["allowed_issues"]
         require(isinstance(allowed, list) and all(map(positive, allowed)) and len(set(allowed)) == len(allowed))
-        require(set(pins) == {"be", "fe"} and all(set(pins[r]) == set(TARGETS)
-                and all(git.sha(pins[r][t]) for t in TARGETS) for r in pins))
         return value
     except ERRORS:
         return closed
@@ -79,11 +77,6 @@ def preflight(github, gates, *, profile_path=PROFILE):
             label = f"{repo.key} · {target} · "
             method = git.method(hub, repo, target)
             line(label + "quyền gộp", method, method or "Chờ nhóm gộp trên GitHub")
-            try:
-                actual = git.sha(hub.get(f"/contents/{repo.workflow_path}?ref={target}")["sha"])
-            except ERRORS:
-                actual = None
-            line(label + "mã quy trình", actual and actual == gates["workflow_blob"].get(repo.key, {}).get(target), actual)
             try:
                 page = proof.page(repo, target)
                 ok = page["status"] == 200 and (page["content_type"] == "text/plain" if repo.rollout_step else

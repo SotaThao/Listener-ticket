@@ -1,4 +1,5 @@
 """Use real gate files, intake, SQLite, git apply and two independent GitHub object graphs."""
+import re
 from unittest.mock import patch
 
 from tests.delivery_support import FakeGitHub
@@ -14,6 +15,7 @@ class Hub(FakeGitHub):
         super().__init__(clock)
         self.repo = P.repository(repo)
         self.right, self.scopes, self.conflict, self.truncated = False, {'repo'}, False, False
+        self.lazy = False
         self.path = PATHS[repo]
         self.refs = dict(master=SHA, main=SHA)
         self.commits[SHA] = dict(tree=self.tree({self.path: self.blob(b'old\n')}), parents=[])
@@ -24,13 +26,50 @@ class Hub(FakeGitHub):
                           html_url='https://github.com/' + P.repository('be').name + '/issues/101')
         self.issues.clear()
 
+    def push(self, target, **changes):
+        """Somebody else's merge into a target branch."""
+        files_now = dict(self.files_at(target))
+        for name, data in changes.items():
+            files_now[self.path if name == 'approved' else name] = self.blob(data)
+        self.refs[target] = self.commit(self.tree(files_now), [self.refs[target]])
+        return self.refs[target]
+
+    def combined(self, head, tip):
+        """Three-way merge by file; None on a conflict."""
+        ours, theirs = self.files_at(tip), self.files_at(head)
+        base = self.files_at(self.commits[head]['parents'][0])
+        result = dict(ours)
+        for name in theirs:
+            if theirs[name] != base.get(name):
+                if ours.get(name) not in (base.get(name), theirs[name]):
+                    return None
+                result[name] = theirs[name]
+        return self.tree(result)
+
+    def refresh(self, pr):
+        """As GitHub does it: base.sha never moves, the first read after a push only starts the computation."""
+        tip, head = self.refs[pr['base']['ref']], pr['head']['sha']
+        if pr['state'] != 'open' or self.commits[pr['merge_commit_sha']]['parents'][0] == tip:
+            return
+        if self.lazy and pr.get('mergeable') is not None:
+            pr.update(mergeable=None, mergeable_state='unknown')
+            return
+        tree = self.combined(head, tip)
+        pr.update(mergeable=tree is not None, mergeable_state='clean' if tree else 'dirty')
+        if tree:
+            pr['merge_commit_sha'] = self.commit(tree, [tip, head])
+
     def get(self, path):
+        path = path.removesuffix('?per_page=1&page=2')
+        if match := re.match(r'/actions/workflows/\d+/runs\?branch=(\w+)&per_page=50$', path):
+            self.calls.append(('GET', path))
+            return dict(workflow_runs=[dict(r) for r in self.runs if r['head_branch'] == match[1]])
+        if match := re.fullmatch(r'/pulls/(\d+)', path):
+            self.refresh(self.pulls[int(match[1])])
         if path == '':
             self.calls.append(('GET', path))
             return dict(id=self.repo.id, full_name=self.repo.name, permissions=dict(push=True),
                         allow_merge_commit=True, allow_squash_merge=True, delete_branch_on_merge=False)
-        if path.startswith('/contents/'):
-            return dict(sha=self.workflow_blob)
         if path.startswith('/branches/'):
             if path.endswith('/protection'):
                 return dict(restrictions=None, required_status_checks=None, required_pull_request_reviews=None,
@@ -41,11 +80,14 @@ class Hub(FakeGitHub):
                         rules=self.pages('/rules/branches/staging'))
         if path.startswith('/git/trees/'):
             key = path.split('/')[-1]
-            tree = []
+            folders, tree = {}, []
             for name, value in self.trees[key].items():
                 folder, sep, rest = name.partition('/')
-                tree.append(dict(path=folder, type='tree' if sep else 'blob', mode='040000' if sep else '100644',
-                                 sha=self.tree({rest: value}) if sep else value))
+                if sep:
+                    folders.setdefault(folder, {})[rest] = value
+                else:
+                    tree.append(dict(path=name, type='blob', mode='100644', sha=value))
+            tree += [dict(path=name, type='tree', mode='040000', sha=self.tree(value)) for name, value in folders.items()]
             return dict(tree=tree, truncated=self.truncated)
         if path.startswith('/pulls/') and self.conflict:
             return dict(super().get(path), mergeable=False)
@@ -59,8 +101,6 @@ class Hub(FakeGitHub):
             return [rule] if self.right else [rule, dict(type='update', ruleset_id=1)]
         if path.startswith('/rulesets?'):
             return [dict(id=1, enforcement='active')]
-        if path.startswith('/actions/workflows/'):
-            return list(self.runs)
         return super().pages(path, key)
 
     def post(self, path, body):
@@ -71,7 +111,7 @@ class Hub(FakeGitHub):
         failure = self._enter('POST', path)
         if failure and not failure['applied']:
             self._raise(failure)
-        assert body['draft'] is True and 'Refs vlink-group/vlink-nexora#101' in body['body']
+        assert body['draft'] is True and 'Refs vlink-group/vlink-nexora#10' in body['body']
         number = len(self.pulls) + 42
         branch, target = body['head'], body['base']
         head, base = self.refs[branch], self.refs[target]
@@ -80,7 +120,9 @@ class Hub(FakeGitHub):
         pr['base'].update(sha=base, repo=dict(full_name=self.repo.name, id=self.repo.id))
         pr.update(draft=True, node_id=f'node{number}', body=body['body'],
                   merge_commit_sha=self.commit(self.commits[head]['tree'], [base, head]))
-        self.pr_files[number] = [dict(filename=self.path, status='modified', sha=self.files_at(head)[self.path])]
+        before = self.files_at(self.commits[head]['parents'][0])
+        self.pr_files[number] = [dict(filename=name, status='modified', sha=value)
+                                 for name, value in self.files_at(head).items() if before[name] != value]
         if failure:
             self._raise(failure)
         return dict(number=number)
@@ -90,11 +132,10 @@ class Hub(FakeGitHub):
         self.pulls[int(node_id[4:])]['draft'] = False
         return dict(id=node_id, isDraft=False)
 
-    def merge(self, number=42, *, squash=False, wrong_base=False):
+    def merge(self, number=42, *, squash=False, tree=None):
         p = self.pulls[number]
-        head = p['head']['sha']
-        sha = self.commit(self.commits[head]['tree'],
-                          ([SHA if wrong_base else p['base']['sha']] + ([] if squash else [head])))
+        head, tip = p['head']['sha'], self.refs[p['base']['ref']]
+        sha = self.commit(tree or self.combined(head, tip), [tip] + ([] if squash else [head]))
         p.update(draft=False, state='closed', merged=True, merged_at=self.clock.iso(), merge_commit_sha=sha)
         self.refs[p['base']['ref']] = sha
         return sha
@@ -122,8 +163,7 @@ class Scenario(Setup):
         self.gh = {repo: Hub(repo, self.clock) for repo in ('be', 'fe')}
         self.be, self.fe = self.gh.values()
         self.gates = dict(allowed_issues=[N], github_write=True, merge_staging=True, merge_master=True,
-                          telegram_send=True, workflow_blob={repo:{t:h.workflow_blob for t in ('staging', 'master')}
-                                                           for repo, h in self.gh.items()})
+                          telegram_send=True)
         gate.write_ledger(self.paths, gate.new_ledger(self.clock()))
 
     def tick(self):
@@ -268,16 +308,29 @@ class Worker(Scenario):
         self.fe.pulls[42]['base']['sha'] = self.fe.refs['staging'] = SHA
         self.approve('merge')
         self.assertFalse(self.fe.writes('graphql|merge'))
-        self.fe.pulls[43]['head']['sha'] = SHA
+        for number in (42, 43):
+            self.fe.pulls[number]['head']['sha'] = SHA
         self.tick()
         self.assertFalse(any(p['actions'] for p in self.view['prs']))
 
-    def test_squash_and_wrong_parent(self):
+    def test_squash_must_carry_the_approved_files(self):
         self.drafts()
         self.approve()
-        self.fe.merge(squash=True, wrong_base=True)
+        self.fe.merge(squash=True, tree=self.fe.tree({'src/demo.ts': self.fe.blob(b'other\n')}))
         self.tick()
         self.assertEqual(self.view['prs'][0]['state'], 'merge_unknown')
+        self.assertIn('khác bản đã duyệt', self.view['reason'])
+
+    def test_merge_without_approval_waits_for_the_owner(self):
+        self.drafts()
+        self.fe.merge()
+        self.tick()
+        self.assertEqual(self.view['prs'][0]['state'], 'merge_unknown')
+        self.assertEqual(self.view['prs'][0]['actions'], ['approve_external'])
+        self.approve()
+        self.tick()
+        self.assertEqual(self.view['prs'][0]['state'], 'deploy_wait')
+        self.assertFalse(self.fe.writes('merge|graphql'))
 
     def test_off_and_floor(self):
         self.be.issues[N] = self.be.issue
@@ -317,8 +370,7 @@ class Worker(Scenario):
 
     def test_exact_preview_required_for_unchecked_tree(self):
         self.drafts()
-        preview = self.fe.pulls[42]['merge_commit_sha']
-        self.fe.commits[preview]['tree'] = self.fe.tree({'src/demo.ts':self.fe.blob(b'new\n'), 'other':SHA})
+        self.fe.push('staging', other=b'x')
         self.tick()
         req = files.read_json(self.paths.fixes / 'check-101.json')
         result = dict(req, state='done', checks=checks('fe'), reason='')
@@ -335,8 +387,10 @@ class Worker(Scenario):
         self.drafts()
         self.assertNotIn('merge', self.view['prs'][0]['actions'])
         self.fe.pr_files[43].append(dict(filename='extra', status='added', sha=SHA))
+        self.fe.push('master', other=b'x')
         self.tick()
-        self.assertFalse(any(p['actions'] for p in self.view['prs']))
+        self.assertEqual(self.view['prs'][1]['state'], 'approval_void')
+        self.assertIn('khác bản vá', self.view['prs'][1]['reason'])
 
     def test_expired_command(self):
         self.fe.right = True
@@ -353,7 +407,8 @@ class Worker(Scenario):
         self.approve()
         self.fe.pulls[42]['head']['sha'] = SHA
         self.tick()
-        self.assertTrue(self.view['cancel_reason'])
+        self.assertEqual(self.view['prs'][0]['state'], 'approval_void')
+        self.assertFalse(self.view['prs'][0]['actions'])
         self.assertFalse(self.fe.writes('merge|graphql'))
 
     def test_writes_fail_closed_if_one_gate_unknown(self):
@@ -372,14 +427,6 @@ class Worker(Scenario):
         self.assertFalse(self.overview['policy']['enabled'])
         self.assertNotIn('external_wait', [p['state'] for p in self.view['prs']])
         self.assertFalse((self.paths.fixes / 'execute-101.json').exists())
-
-    def test_wrong_master_tree_and_changed_patch_held(self):
-        self.drafts()
-        # GitHub may propose a result other than the approved bytes.
-        preview = self.fe.pulls[43]['merge_commit_sha']
-        self.fe.commits[preview]['tree'] = self.fe.tree({'src/demo.ts':self.fe.blob(b'unexpected')})
-        self.tick()
-        self.assertFalse(any(p['actions'] for p in self.view['prs']))
 
     def test_branch_rules_rechecked_after_reserving(self):
         self.fe.right = True
@@ -407,17 +454,106 @@ class Worker(Scenario):
             self.assertEqual(call.call_count, 1)
         self.assertEqual(self.view['state'], 'cancelled')
 
-    def test_external_approval_invalid_if_base_moves(self):
+    def test_external_approval_survives_other_merges(self):
+        self.fe.lazy = True
         self.drafts()
         self.approve()
-        p = self.fe.pulls[42]
-        p['base']['sha'] = self.fe.refs['staging'] = SHA
-        p['merge_commit_sha'] = self.fe.commit(self.fe.commits[p['head']['sha']]['tree'], [SHA, p['head']['sha']])
+        for step in range(3):
+            self.fe.push('staging', **{f'src/other{step}.ts': b'x'})
+            self.tick()
+            self.assertEqual(self.view['prs'][0]['state'], 'external_wait', self.view)
+        self.fe.merge()
+        self.fe.push('staging', later=b'x')
         self.tick()
-        self.assertEqual(self.view['prs'][0]['state'], 'merge_wait')
+        self.assertEqual(self.view['prs'][0]['state'], 'deploy_wait')
+
+    def test_conflict_withdraws_and_heals(self):
+        self.drafts()
+        self.approve()
+        old = self.fe.refs['staging']
+        self.fe.push('staging', approved=b'conflict\n')
+        self.tick()
+        self.assertEqual(self.view['prs'][0]['state'], 'approval_void')
+        self.assertIn('xung đột', self.view['reason'])
+        self.fe.push('staging', approved=b'old\n')
+        self.assertNotEqual(self.fe.refs['staging'], old)
+        self.tick()
+        self.assertEqual(self.view['prs'][0]['actions'], ['approve_external'])
+
+    def test_older_base_is_good_until_its_files_change(self):
+        self.propose()
+        self.fe.push('master', other=b'x')
+        self.tick()
+        self.assertEqual(len(self.view['prs']), 2, self.view)
+        self.assertEqual(self.fe.commits[self.view['prs'][0]['head_sha']]['parents'], [SHA])
+
+    def test_changed_approved_file_needs_a_new_analysis(self):
+        self.propose()
+        self.fe.push('master', approved=b'other\n')
+        self.tick()
+        self.assertFalse(self.fe.writes())
+        self.assertIn('phân tích lại', self.view['reason'])
+
+    def test_work_the_agent_did_not_take_is_given_out_again(self):
+        self.propose()
+        self.report(state='awaiting-approval', digest=self.digest)
+        self.clock.advance(901)
+        self.tick()
+        self.assertIn('cần giao lại', self.view['reason'])
+        self.tick()
+        self.assertIn('execute', self.view['actions'])
+
+    def test_waiting_ticket_costs_few_requests(self):
+        self.drafts(('be', 'fe'))
+        self.approve(repo='be')
+        before = len(self.be.calls) + len(self.fe.calls)
+        self.tick()
+        self.assertLessEqual(len(self.be.calls) + len(self.fe.calls) - before, 12)
+
+    def test_team_may_close_or_edit_the_issue_after_the_drafts(self):
+        self.drafts()
+        self.approve()
+        self.be.issue.update(state='closed', title='Đã sửa')
         self.fe.merge()
         self.tick()
-        self.assertEqual(self.view['prs'][0]['state'], 'merge_unknown')
+        self.assertEqual(self.view['prs'][0]['state'], 'deploy_wait', self.view)
+
+    def test_stopped_ticket_can_be_given_out_again(self):
+        self.drafts()
+        self.approve()
+        self.command('stop_ticket')
+        self.tick()
+        self.command('resume_ticket')
+        self.tick()
+        self.assertIn('execute', self.view['actions'])
+        self.command('execute', report_revision=self.rev)
+        self.tick()
+        self.tick()
+        self.assertEqual(self.view['prs'][0]['actions'], ['approve_external'])
+        self.assertEqual(len(self.fe.writes('^/pulls$')), 2)
+
+    def test_refused_write_is_repeated_only_when_asked(self):
+        self.fe.fail('POST', '^/pulls$', status=403)
+        self.drafts()
+        self.tick()
+        self.assertEqual(len(self.fe.writes('^/pulls$')), 1)
+        self.assertIn('recheck', self.view['actions'])
+        self.command('recheck')
+        self.tick()
+        self.assertEqual(len(self.view['prs']), 2, self.view)
+
+    def test_failed_tree_check_is_repeated_only_when_asked(self):
+        self.drafts()
+        self.fe.push('staging', other=b'x')
+        self.tick()
+        path = self.paths.fixes / 'check-101.json'
+        first = files.read_json(path)
+        self.env.write(self.env.review / 'check-101.json', dict(first, state='failed', checks=[], reason='build'))
+        self.tick()
+        self.assertIn('không đạt', self.view['reason'])
+        self.command('recheck')
+        self.tick()
+        self.assertNotEqual(files.read_json(path)['request_id'], first['request_id'])
 
     def test_invalid_preapproval_issue_actor(self):
         self.propose()
@@ -431,12 +567,6 @@ class Worker(Scenario):
         self.tick()
         self.assertEqual(len(self.fe.writes('/git/refs')), 1)
         self.assertEqual(len(self.view['prs']), 2)
-
-    def test_pr_must_bind_master_workflow_even_before_listener_writes(self):
-        self.propose()
-        self.gates['workflow_blob']['fe']['staging']='1'*40
-        self.tick()
-        self.assertFalse(self.fe.writes())
 
     def test_profile_missing_never_creates_runtime_state(self):
         self.profile.unlink()

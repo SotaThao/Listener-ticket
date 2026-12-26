@@ -68,10 +68,29 @@ class Sender(Release):
 
     def test_release_reverted(self):
         self.ready()
-        self.fe.refs['master'] = self.fe.pulls[43]['base']['sha']
+        self.fe.refs['master'] = self.fe.commits[self.fe.refs['master']]['parents'][0]
         self.tick()
         self.deliver()
         self.assertFalse(self.telegram.sent)
+
+    def test_listener_restart_does_not_lose_the_reply(self):
+        self.stage()
+        self.approve(target='master')
+        self.fe.merge(43)
+        self.built(self.fe, 'master')
+        self.samples()
+        self.live_result()
+        # Neither the question about the source message nor the reply is taken in time.
+        for kind in ('verify', 'send'):
+            before = set(self.paths.outbox.iterdir())
+            self.clock.advance(70)
+            self.tick()
+            fresh = [files.read_json(p) for p in set(self.paths.outbox.iterdir()) - before]
+            self.assertTrue(any(p['kind'] == kind for p in fresh), (kind, self.view["state"], self.view["reason"], fresh))
+            self.deliver()
+            self.tick()
+        self.assertEqual(self.view['state'], 'replied', self.view)
+        self.assertEqual(len(self.telegram.sent), 1)
 
     def test_stale_release_view(self):
         self.ready()

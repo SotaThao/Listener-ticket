@@ -10,7 +10,7 @@ from . import delivery_files as files, delivery_gate as gate, nexora_git as git,
 from .delivery_flow import SHA256, PLACEHOLDER, check_text, needs_description
 from .delivery_github import GitHubError
 from .delivery_profiles import NEXORA, TARGETS
-from .delivery_worker import _COMMAND_KEYS, _timestamp, issue_digest, narrowing
+from .delivery_worker import RETRY_CODES, _COMMAND_KEYS, _timestamp, issue_digest, narrowing, Worker as Microbig
 from .nexora_flow import MERGES, cell_actions, next_step, positive, validate_command
 from .nexora_intake import (P, PROFILE, WEB, ENTRY_KEYS, REPORT_KEYS, ROUTE_KEYS, checked,
                             read_profile, require, Hold)
@@ -22,6 +22,14 @@ UNKNOWN = "Chưa rõ kết quả ghi, cần đối soát"
 REVOKED = "Quyền đã hết hiệu lực"
 STALE = "Thiếu dữ liệu nguồn mới"
 CHANGED = "Dữ liệu đã đổi, cần duyệt lại"
+UNAPPROVED = "Nhóm đã gộp khi chưa duyệt, cần bạn xác nhận"
+# Repeating these cannot do harm: Git objects are addressed by content, closing a closed issue does nothing.
+REPEATABLE = ("create_tree", "create_commit", "close_issue")
+AGENT_WAIT = 2 * 3600  # the Agent runs one heavy job at a time, a check may stand behind a repair
+
+
+class Stuck(Hold):
+    """Nothing will change by waiting; the Owner can have it tried again."""
 
 
 def reason(error):
@@ -29,7 +37,7 @@ def reason(error):
         return "Chưa đọc được GitHub"
     if isinstance(error, subprocess.SubprocessError):
         return "Không áp được bản vá"
-    return str(error) if type(error) is Hold else "Thiếu dữ kiện bàn giao"
+    return str(error) if isinstance(error, Hold) else "Thiếu dữ kiện bàn giao"
 
 
 def run(paths, github, *, gates, clock=time.time, monotonic=time.monotonic, profile_path=PROFILE):
@@ -52,11 +60,17 @@ class Worker:
         self.site = site
         self.s = Store(paths.db / "delivery.sqlite3", clock=clock)
         self.store_id = self.s.policy()["store_id"]
-        self.actions, self.pending, self.outgoing = {}, {}, []
+        self.actions, self.pending, self.outgoing, self.tips = {}, {}, [], {}
         self.frame = files.frames()["completion"]
 
     def now(self):
         return int(self.clock())
+
+    def tip(self, repo, target):
+        """One reading of a branch serves the whole pass; every write reads it again itself."""
+        if (repo, target) not in self.tips:
+            self.tips[repo, target] = git.ref(self.github[repo], target)
+        return self.tips[repo, target]
 
     def route(self):
         route = files.read_json(self.paths.inbox / "route.json", 4096, keys=ROUTE_KEYS)
@@ -83,14 +97,18 @@ class Worker:
         old = self.s.ticket(n)
         if old:
             require(old["activation_id"] == active["id"] and old["issue_id"] == item["issue_id"]
-                    and old["ticket_digest"] == item["ticket_digest"] and old["chat_id"] == src["chat_id"]
-                    and old["message_id"] == src["message_id"], CHANGED)
+                    and (old["ticket_digest"] == item["ticket_digest"] or self.s.links(n))
+                    and old["chat_id"] == src["chat_id"] and old["message_id"] == src["message_id"], CHANGED)
         return item
 
     def issue(self, item, cancel=False):
         hub, n, src = self.github["be"], item["number"], item["source"]
         git.repository(hub, P.repository("be"))
         issue = hub.get(f"/issues/{n}")
+        if self.s.links(n):
+            # The approved work is on GitHub. The team may now edit, label or close the issue as it likes.
+            require(issue["number"] == n and issue["id"] == item["issue_id"], CHANGED)
+            return issue, None
         labels = {l["name"] for l in issue["labels"]}
         marker = f"<!-- tg:{src['chat_id']}:{src['message_id']} -->"
         active = self.s.one("SELECT enabled_at FROM activations WHERE disabled_at IS NULL")
@@ -144,6 +162,8 @@ class Worker:
                     if before["github_write"] and not cfg["github_write"] and grant and not self.s.links(n):
                         self.void(n)
             self.s.run("UPDATE policy SET gates=?", json.dumps(cfg))
+            self.s.run("DELETE FROM deploy_slot WHERE pr NOT IN (SELECT number FROM prs WHERE state IN "
+                       "('merging','merged','merge_unknown','deploy_wait','deploy_unverified'))")
 
     def tick(self):
         self.s.run("UPDATE operations SET status='unknown' WHERE status='reserved'")
@@ -157,9 +177,11 @@ class Worker:
                     continue
                 try:
                     self.advance(n)
+                except git.Waiting:
+                    pass
                 except ERRORS as error:
                     if self.s.ticket(n):
-                        self.actions.pop(n, None)
+                        self.actions[n] = ["recheck"] if isinstance(error, Stuck) else []
                         state = next((p["state"] for p in self.s.links(n) if p["state"] in
                                       ("deploy_wait", "deploy_unverified", "merge_unknown")), "hold")
                         self.s.move(n, state, reason=reason(error))
@@ -255,12 +277,28 @@ class Worker:
             self.s.update_ticket(n)
         elif a in MERGES:
             row, = [r for r in self.s.links(n) if (r["repo"], r["target"]) == (p["repo"], p["target"])]
-            require(row["state"] == "merge_wait" and self.s.approval(n, "execute")
-                    and row["github_number"] == p["pr"] and all(row[k] == p[k] for k in
-                    ("head_sha", "base_sha", "tree_sha")) and (a != "merge" or row["can_merge"]), CHANGED)
+            require(self.s.approval(n, "execute") and row["github_number"] == p["pr"]
+                    and row["head_sha"] == p["head_sha"], CHANGED)
+            if a == "merge":
+                require(row["state"] == "merge_wait" and row["can_merge"]
+                        and all(row[k] == p[k] for k in ("base_sha", "tree_sha")), CHANGED)
+            else:
+                require(row["state"] == "merge_wait" or row["reason"] == UNAPPROVED, CHANGED)
             self.pending[n] = c
+        elif a == "confirm_live":
+            # The Agent cannot see everything. The Owner looked at this very release and says that it is fixed.
+            check = self.s.one("SELECT * FROM live_checks WHERE ticket=? AND env=? AND release_id=? AND status IN "
+                               "('still','unsure','failed') ORDER BY rowid DESC", n, p["env"], p["release_id"])
+            require(check, CHANGED)
+            self.s.run("UPDATE live_checks SET status='fixed',note=?,at=? WHERE request_id=?",
+                       "Chủ dự án đã tự kiểm và xác nhận hết lỗi", self.now(), check["request_id"])
+            self.s.update_ticket(n)
         elif a == "recheck":
             self.s.run("UPDATE live_checks SET status='void' WHERE ticket=? AND status IN ('still','unsure','failed')", n)
+            # Whatever did reach GitHub is found by the reads that come before every write.
+            self.s.run("UPDATE operations SET result='\"retry\"' WHERE ticket=? AND status IN ('not_sent','unknown')", n)
+            (self.paths.fixes / f"check-{n}.json").unlink(missing_ok=True)
+            self.s.update_ticket(n, verify_id=None)
         else:
             self.reply_command(c)
 
@@ -285,14 +323,19 @@ class Worker:
             return self.cancel(n, issue)
         if ticket["paused"]:
             return
+        linked = bool(self.s.links(n))
+        if linked:
+            report = json.loads(ticket["report"])
         grant = self.s.approval(n, "execute")
         if not grant:
-            if not self.s.links(n) and report["state"] in ("awaiting-approval", "executing", "review-ready"):
+            if linked:
+                self.actions[n] = ["execute"]
+            elif report["state"] in ("awaiting-approval", "executing", "review-ready"):
                 revision = report["decision"] or report["revision"]
                 if ticket["report_revision"] != revision:
                     self.s.update_ticket(n, report=json.dumps(report), report_revision=revision)
                 self.actions[n] = ["execute"]
-            self.s.move(n, "tracking", reason="Chưa giao việc")
+            self.s.move(n, "tracking", reason="Đã dừng, cần giao lại" if linked else "Chưa giao việc")
             return
         vector = json.loads(grant["vector"])
         proposal = json.loads(ticket["report"])
@@ -304,6 +347,10 @@ class Worker:
             files.write_json(request, dict(schema=1, number=n, report_revision=grant["binding_sha"],
                              store_id=self.store_id, vector=vector, at=grant["at"]))
         if report["state"] != "review-ready":
+            if report["state"] == "awaiting-approval" and self.clock()-grant["at"] > 900:
+                # The Agent takes work for fifteen minutes after it was given out.
+                self.void(n)
+                raise Hold("Agent chưa nhận việc, cần giao lại")
             self.s.move(n, "tracking", reason="Đang chờ bản sửa")
             return
         require(report["decision"] == grant["binding_sha"] and set(report["patches"]) == set(report["scope"]), CHANGED)
@@ -317,6 +364,8 @@ class Worker:
                 text = self.frame
             self.draft(n, text, "template" if text == self.frame else "agent")
         if len(self.s.links(n)) < len(report["patches"])*2:
+            if not prefix:
+                prefix = self.s.links(n)[0]["branch"].split("/")[0]
             self.create(n, report, vector, prefix)
         self.inspect(n, report, vector)
 
@@ -330,7 +379,7 @@ class Worker:
                 and gate.read_state(self.paths) == self.state()
                 and (kind not in ("ready", "merge") or cfg["merge_" + target] is True)
                 and (closing and gate.cancelled(self.paths, n) or not closing and not ticket["paused"]
-                     and item["report"]["revision"] == ticket["patch_sha"]
+                     and (item["report"]["revision"] == ticket["patch_sha"] or self.s.links(n))
                      and self.s.approval(n, "execute")), REVOKED)
 
     def reserve(self, key, n, kind, target, vector, pr, payload):
@@ -355,11 +404,15 @@ class Worker:
             require(old["payload"] == files.digest(payload), CHANGED)
             if old["status"] == "done":
                 return json.loads(old["result"])
-            if old["status"] == "unknown" and observed is not None:
+            if observed is not None:
                 self.finish(key, old["claim"], "done", observed)
                 return observed
-            raise Hold(UNKNOWN if old["status"] != "not_sent" else "Chưa ghi, cần kiểm tra quyền")
-        require(observed is None, CHANGED)
+            if old["result"] != '"retry"' and not (old["status"] == "unknown" and kind in REPEATABLE):
+                raise Stuck(UNKNOWN if old["status"] == "unknown" else "GitHub từ chối ghi, cần kiểm tra quyền")
+            self.s.run("DELETE FROM operations WHERE op_key=?", key)
+            self.s.audit("worker", "retry", ticket=n, pr=pr, detail=kind)
+        else:
+            require(observed is None, CHANGED)
         self.issue(self.entry(n), kind == "close_issue")
         claim = self.reserve(key, n, kind, target, vector, pr, payload)
         try:
@@ -367,7 +420,8 @@ class Worker:
                 precheck()
             self.authorise(n, kind, target, vector)
         except ERRORS:
-            self.finish(key, claim, "not_sent")
+            # Our own check stopped it before the call, so the next pass may simply try again.
+            self.finish(key, claim, "not_sent", "retry")
             if kind == "merge":
                 raise Hold("Đã bỏ nháp nhưng chưa thể gộp, cần đối soát") from None
             raise
@@ -376,7 +430,7 @@ class Worker:
         except ERRORS as exc:
             certain = isinstance(exc, GitHubError) and not exc.applied_possible
             self.finish(key, claim, "not_sent" if certain else "unknown")
-            raise Hold("GitHub từ chối ghi" if certain else UNKNOWN) from None
+            raise Stuck("GitHub từ chối ghi, cần kiểm tra quyền" if certain else UNKNOWN) from None
         self.finish(key, claim, "done", result)
         return result
 
@@ -388,12 +442,6 @@ class Worker:
                 continue
             item = report["patches"][key]
             patch = files.read_bytes(self.paths.inbox / f"issue-{n}-{key}-{item['patch_sha']}.patch", 65536)
-            hub = self.github[key]
-            pins = self.gates()["workflow_blob"][key]
-            for target in TARGETS:
-                version = git.ref(hub, target)
-                require(hub.get(f"/contents/{repo.workflow_path}?ref={version}")["sha"] == git.sha(pins[target]),
-                        "Quy trình dựng khác bản đã ghim")
             prepared[key] = git.prepare(self.github[key], repo, item, report, patch)
         for key, tree in prepared.items():
             hub, item = self.github[key], report["patches"][key]
@@ -402,11 +450,11 @@ class Worker:
             title = branch
             body = f"Refs {P.repository('be').name}#{n}"
             def post(kind, path, data, *, target="branch", observed=None):
-                def send():
-                    require(git.ref(hub, "master") == item["base_sha"], CHANGED)
+                def precheck():
+                    git.usable_base(hub, item, git.ref(hub, "master"))
                     if kind == "create_pr":
                         require(git.ref(hub, branch) == head, CHANGED)
-                    self.authorise(n, kind, target, vector)
+                def send():
                     result = hub.post(path, data)
                     if kind in ("create_tree", "create_commit"):
                         return git.sha(result["sha"])
@@ -414,7 +462,8 @@ class Worker:
                         require(positive(result["number"]))
                         return result["number"]
                     return result["ref"]
-                return self.write(n, key, kind, target, patch, vector, data, send, observed=observed)
+                return self.write(n, key, kind, target, patch, vector, data, send, observed=observed,
+                                  precheck=precheck)
             tree_id = post("create_tree", "/git/trees", tree)
             head = post("create_commit", "/git/commits", dict(tree=tree_id, parents=[item["base_sha"]],
                                                             message=title + "\n\n" + body))
@@ -435,30 +484,34 @@ class Worker:
                 require(len(matches) <= 1, UNKNOWN)
                 if matches:
                     p = matches[0]
-                    require(p["head"]["sha"] == head and p["body"] == body and p["state"] == "open"
-                            and p["draft"] is True, CHANGED)
+                    require(p["head"]["sha"] == head and p["state"] == "open", CHANGED)
                 number = post("create_pr", "/pulls", dict(title=title, body=body, head=branch, base=target, draft=True),
                               target=target, observed=matches[0]["number"] if matches else None)
                 row = dict(github_number=number, branch=branch, target=target, head_sha=head)
                 pr = git.pull(hub, P.repository(key), row)
-                require(pr["draft"] is True and pr["state"] == "open" and pr["body"] == body, CHANGED)
+                require(pr["state"] == "open", CHANGED)
                 if not any(r["repo"] == key and r["target"] == target for r in self.s.links(n)):
                     self.s.link(n, key, target, number, branch, head, git.sha(pr["base"]["sha"]), item["changed"])
 
     def check_tree(self, n, row, vector):
+        """True when exactly this tree passed; an earlier base of the same head is enough for the team's merge."""
         path = self.paths.fixes / f"check-{n}.json"
         identity = {k:row[k] for k in ("repo", "target", "head_sha", "base_sha", "tree_sha")}
-        if path.exists():
-            request = files.read_json(path)
-            if all(request[k] == v for k, v in identity.items()) and request["vector"] == vector:
-                result = self.paths.inbox / path.name
-                if result.exists():
-                    value = files.read_json(result)
-                    if (value["request_id"] == request["request_id"] and value["number"] == n
-                            and all(value[k] == v for k, v in identity.items()) and value["state"] == "done"
-                            and checked(row["repo"], value["checks"])):
-                        return
+        request = files.read_json(path) if path.exists() else {}
+        if (all(request.get(k) == row[k] for k in ("repo", "target", "head_sha")) and request["vector"] == vector):
+            exact = all(request[k] == v for k, v in identity.items())
+            result = self.paths.inbox / path.name
+            value = files.read_json(result) if result.exists() else {}
+            if (value.get("request_id") == request["request_id"] and value["number"] == n
+                    and all(value[k] == request[k] for k in identity)):
+                if value["state"] != "done" or not checked(row["repo"], value["checks"]):
+                    raise Stuck("Kiểm cây gộp thử không đạt")
+                if exact or not row["can_merge"]:
+                    return exact
+            elif self.now()-request["at"] <= AGENT_WAIT:
                 raise Hold("Đang chờ kiểm cây gộp thử")
+            else:
+                raise Stuck("Agent chưa trả kết quả kiểm cây gộp thử")
         files.write_json(path, dict(schema=1, number=n, request_id=secrets.token_hex(16), **identity,
                          vector=vector, store_id=self.store_id, at=self.now()))
         raise Hold("Đang chờ kiểm cây gộp thử")
@@ -469,10 +522,10 @@ class Worker:
             for op in self.s.all("SELECT * FROM operations WHERE ticket=? AND kind='close_issue' AND status='unknown'", n):
                 self.finish(op["op_key"], op["claim"], "done", "closed")
         require(not gate.unfinished_claims(self.paths, ticket=n)
-                and not self.s.one("SELECT 1 FROM operations WHERE ticket=? AND status IN ('unknown','reserved')", n),
-                UNKNOWN)
+                and not self.s.one("SELECT 1 FROM operations WHERE ticket=? AND status IN ('unknown','reserved') "
+                                   "AND kind='merge'", n), UNKNOWN)
         for row in self.s.links(n):
-            require(git.pull(self.github[row["repo"]], P.repository(row["repo"]), row)["merged"] is False, CHANGED)
+            require(self.github[row["repo"]].get(f"/pulls/{row['github_number']}")["merged"] is False, CHANGED)
         if issue["state"] != "closed":
             info = git.repository(hub, P.repository("be"))
             if info["permissions"]["push"] is not True or "repo" not in hub.scopes:
@@ -483,153 +536,186 @@ class Worker:
         require(self.issue(self.entry(n), True)[0]["state"] == "closed", UNKNOWN)
         self.s.move(n, "cancelled", reason="Đã hủy")
 
+    def withdraw(self, n, row, why):
+        """The approval of one cell no longer fits. The cell recovers as soon as the facts do."""
+        for kind in MERGES:
+            self.s.void_approvals(n, kind, row["number"])
+        self.pending.pop(n, None)
+        self.s.cell(row, state="approval_void", can_merge=0, head_tree=None, reason=why)
+
+    def look(self, n, row, report, vector):
+        """Bring one open or merged pull request up to date. Returns it, or None when nothing more is to be read."""
+        if row["merge_sha"]:
+            return None
+        hub, target = self.github[row["repo"]], row["target"]
+        try:
+            pr = git.pull(hub, P.repository(row["repo"]), row)
+            if pr["merged"] is True:
+                self.read_merge(n, row, pr, report, vector)
+                return None
+            tip = self.tip(row["repo"], target)
+            if row["base_sha"] == tip and row["head_tree"] and pr["mergeable"] is not False and pr["state"] == "open":
+                return pr
+            tree, head_tree, carried = git.preview(hub, row, pr, report["patches"][row["repo"]], tip)
+        except git.Waiting:
+            return pr
+        except Hold as error:
+            self.withdraw(n, row, str(error))
+            return None
+        if row["state"] == "merging":
+            self.withdraw(n, row, "Nhánh đích vừa đổi, cần duyệt lại")
+        self.s.cell(row, base_sha=tip, tree_sha=tree, head_tree=head_tree, carried=carried)
+        return pr
+
     def inspect(self, n, report, vector):
         rows = self.s.links(n)
-        pulls, previews = {}, {}
-        for row in rows:
-            key = row["repo"], row["target"]
-            hub = self.github[row["repo"]]
-            try:
-                pr = git.pull(hub, P.repository(row["repo"]), row)
-            except ValueError:
-                self.s.cell(row, state="approval_void", reason=CHANGED)
-                self.void(n)
-                raise
-            pulls[key] = pr
-            if pr["merged"] is True:
-                if not row["merge_sha"]:
-                    self.read_merge(n, row, pr, vector)
-            else:
-                require(not row["merge_sha"], CHANGED)
-        for row in rows:
-            key = row["repo"], row["target"]
-            if row["merge_sha"]:
-                continue
-            pr = pulls[key]
-            hub = self.github[row["repo"]]
-            try:
-                base, tree, checked_tree, carried = git.preview(hub, row, pr, report["patches"][row["repo"]])
-            except ERRORS:
-                self.s.void_approvals(n, "merge", row["number"])
-                self.s.void_approvals(n, "approve_external", row["number"])
-                self.s.cell(row, state="approval_void", can_merge=0)
-                raise Hold("PR xung đột hoặc chưa có cây gộp hợp lệ")
-            if row["base_sha"] != base or row["tree_sha"] not in (None, tree):
-                self.s.void_approvals(n, "merge", row["number"])
-                self.s.void_approvals(n, "approve_external", row["number"])
-                self.pending.pop(n, None)
-                self.s.cell(row, state="approval_void", can_merge=0)
-            self.s.cell(row, base_sha=base, tree_sha=tree, carried=carried)
-            previews[key] = checked_tree
+        pulls = {(r["repo"], r["target"]):self.look(n, r, report, vector) for r in rows}
         for row in rows:
             if row["merge_sha"]:
-                self.deploy(n, row)
+                self.deploy(n, row, report)
         live = self.live(n)
         step = next_step(report["patches"], {(r["repo"], r["target"]):r["state"] for r in rows},
                          {k:v["verdict"] for k, v in live.items()})
         if not step:
             raise Hold("Chưa đủ PR")
-        if step[0] in ("live", "reply"):
-            if step[0] == "reply":
-                return self.reply(n, rows, vector)
-            if not self.release(n, rows, step[1], vector):
-                return
-            return self.inspect(n, report, vector)
+        if step[0] == "reply":
+            return self.reply(n, rows, vector)
+        if step[0] == "live":
+            if self.release(n, rows, step[1], vector):
+                self.inspect(n, report, vector)
+            return
         row, = [r for r in rows if (r["repo"], r["target"]) == step]
-        if row["merge_sha"]:
-            raise Hold("Đang chờ triển khai")
-        if previews[step] != row["tree_sha"]:
-            self.check_tree(n, row, vector)
-        hub, repo = self.github[step[0]], P.repository(step[0])
-        target, pr = row["target"], pulls[step]
-        cfg = self.gates()
-        method = git.method(hub, repo, target) if cfg["github_write"] and cfg["merge_" + target] else None
-        if row["state"] not in ("merging", "external_wait"):
-            require(pr["draft"] is True, CHANGED)
-            self.s.cell(row, state="merge_wait", can_merge=int(bool(method)),
+        command, pr = self.pending.get(n), pulls[step]
+        if row["state"] == "merge_unknown":
+            if row["reason"] != UNAPPROVED:
+                raise Hold(row["reason"])
+            self.s.move(n, "merge_unknown", reason=UNAPPROVED)
+            self.actions[n] = ["approve_external"]
+            if command:
+                self.accept(n, row, command, vector)
+                self.look(n, row, report, vector)
+            return
+        if not pr:
+            raise Hold(row["reason"] or CHANGED)
+        if not row["head_tree"]:
+            raise Hold("GitHub đang tính cây gộp thử")
+        if row["state"] == "external_wait" and self.merge_approval(n, row, vector):
+            self.s.move(n, "external_wait", reason="Chờ nhóm Nexora gộp trên GitHub")
+            return
+        hub, target, cfg = self.github[step[0]], row["target"], self.gates()
+        method = (git.method(hub, P.repository(step[0]), target)
+                  if cfg["github_write"] and cfg["merge_" + target] else None)
+        self.s.cell(row, can_merge=int(bool(method)))
+        exact = row["head_tree"] == row["tree_sha"] or self.check_tree(n, row, vector)
+        if row["state"] != "merging":
+            self.s.cell(row, state="merge_wait", can_merge=int(bool(method and exact)),
                         reason=None if method else "Chưa có quyền gộp bằng Listener")
             self.s.move(n, "merge_wait")
-            self.actions[n] = cell_actions(row["state"], bool(method))
-            c = self.pending.get(n)
-            if not c:
+            self.actions[n] = cell_actions(row["state"], bool(row["can_merge"]))
+            if not command:
                 return
-            payload, action = c["payload"], c["action"]
-            require(action in self.actions[n] and payload == self.binding(n, row)
-                    and gate.vector(c["ledger"], [n]) == vector, CHANGED)
-            with gate.lock(self.paths), self.s.tx():
-                require(not gate.check(self.paths, vector), REVOKED)
-                slot = self.s.one("SELECT * FROM deploy_slot")
-                require(not slot or slot["pr"] == row["number"], "Đang chờ lượt triển khai")
-                self.s.replace("deploy_slot", id=1, pr=row["number"], taken_at=self.s.now())
-                self.grant(c, action, files.digest(payload), vector, row["number"])
-                state = "external_wait" if action == "approve_external" else "merging"
-                self.s.cell(row, state=state)
-                self.s.move(n, state)
-                self.actions.pop(n, None)
+            self.accept(n, row, command, vector)
         if row["state"] == "merging":
             self.merge(n, row, report, vector, method)
 
-    def binding(self, n, row):
-        return dict(repo=row["repo"], target=row["target"], pr=row["github_number"], head_sha=row["head_sha"],
-                    base_sha=row["base_sha"], tree_sha=row["tree_sha"], staging_release_id=None
-                    if row["target"] == "staging" else self.live(n)["staging"]["release_id"])
+    def accept(self, n, row, command, vector):
+        payload, action = command["payload"], command["action"]
+        binding = self.binding(n, row, action)
+        require(action in self.actions[n] and all(payload[k] == v for k, v in binding.items())
+                and gate.vector(command["ledger"], [n]) == vector, CHANGED)
+        with gate.lock(self.paths), self.s.tx():
+            require(not gate.check(self.paths, vector), REVOKED)
+            if action == "merge":
+                slot = self.s.one("SELECT * FROM deploy_slot")
+                require(not slot or slot["pr"] == row["number"], "Đang chờ lượt triển khai")
+                self.s.replace("deploy_slot", id=1, pr=row["number"], taken_at=self.s.now())
+            for kind in MERGES:
+                self.s.void_approvals(n, kind, row["number"])
+            self.grant(command, action, files.digest(binding), vector, row["number"])
+            if row["state"] != "merge_unknown":
+                state = "external_wait" if action == "approve_external" else "merging"
+                self.s.cell(row, state=state, reason=None)
+                self.s.move(n, state)
+            self.actions.pop(n, None)
 
-    def approval(self, n, row, vector):
-        kind = "approve_external" if row["state"] == "external_wait" else "merge"
-        approval = self.s.approval(n, kind, row["number"])
-        require(approval and json.loads(approval["vector"]) == vector and not gate.check(self.paths, vector)
-                and approval["binding_sha"] == files.digest(self.binding(n, row)), REVOKED)
-        return approval
+    def binding(self, n, row, kind):
+        """The team merges into a branch that others move too, so only the Listener's own merge binds base and tree."""
+        value = dict(repo=row["repo"], target=row["target"], pr=row["github_number"], head_sha=row["head_sha"],
+                     staging_release_id=None if row["target"] == "staging"
+                     else self.live(n).get("staging", {}).get("release_id"))
+        return value if kind == "approve_external" else dict(value, base_sha=row["base_sha"], tree_sha=row["tree_sha"])
+
+    def merge_approval(self, n, row, vector):
+        for kind in MERGES:
+            approval = self.s.approval(n, kind, row["number"])
+            if (approval and json.loads(approval["vector"]) == vector and not gate.check(self.paths, vector)
+                    and approval["binding_sha"] == files.digest(self.binding(n, row, kind))):
+                return approval
+        return None
 
     def merge(self, n, row, report, vector, method):
         repo, target, number = row["repo"], row["target"], row["github_number"]
         hub, info = self.github[repo], P.repository(repo)
         binding = f"{number}:{row['head_sha']}:{row['base_sha']}"
+        def settle(kind, result):
+            for op in self.s.all("SELECT * FROM operations WHERE pr=? AND kind=? AND status!='done'", row["number"], kind):
+                self.finish(op["op_key"], op["claim"], "done", result)
         for kind in ("ready", "merge"):
-            approval = self.approval(n, row, vector)
-            require(method and 0 <= self.clock()-approval["at"] <= 900, REVOKED)
+            approval = self.merge_approval(n, row, vector)
+            if not (method and approval and approval["kind"] == "merge" and 0 <= self.clock()-approval["at"] <= 900):
+                self.withdraw(n, row, "Lượt duyệt gộp đã hết hiệu lực")
+                raise Hold("Lượt duyệt gộp đã hết hiệu lực")
             pr = git.pull(hub, info, row)
             if pr["merged"]:
-                return self.read_merge(n, row, pr, vector)
-            base, tree, _, _ = git.preview(hub, row, pr, report["patches"][repo])
-            require((base, tree) == (row["base_sha"], row["tree_sha"]) and git.method(hub, info, target) == method, CHANGED)
+                return self.read_merge(n, row, pr, report, vector)
+            tip = git.ref(hub, target)
+            if tip != row["base_sha"] or git.preview(hub, row, pr, report["patches"][repo], tip)[0] != row["tree_sha"]:
+                self.withdraw(n, row, "Nhánh đích vừa đổi, cần duyệt lại")
+                raise Hold("Nhánh đích vừa đổi, cần duyệt lại")
             def confirm():
                 require(git.method(hub, info, target) == method, REVOKED)
                 current = git.pull(hub, info, row)
                 require(current["draft"] is (kind == "ready") and current["merged"] is False
-                        and current["merge_commit_sha"] == pr["merge_commit_sha"]
-                        and current["base"]["sha"] == base == git.ref(hub, target)
+                        and current["merge_commit_sha"] == pr["merge_commit_sha"] and tip == git.ref(hub, target)
                         and current["mergeable"] is True
                         and (kind == "ready" or current["mergeable_state"] == "clean"), CHANGED)
             if kind == "ready":
+                if pr["draft"] is False:
+                    settle("ready", pr["node_id"])
+                    continue
                 node = pr["node_id"]
                 require(isinstance(node, str) and node)
                 def call():
                     result = hub.ready(node)
                     require(result["id"] == node and result["isDraft"] is False, UNKNOWN)
                     return node
-                self.write(n, repo, kind, target, binding, vector, node, call, pr=row["number"],
-                           observed=node if pr["draft"] is False else None, precheck=confirm)
+                self.write(n, repo, kind, target, binding, vector, node, call, pr=row["number"], precheck=confirm)
             else:
-                require(pr["draft"] is False and pr["mergeable_state"] == "clean", CHANGED)
+                if pr["mergeable_state"] != "clean":
+                    raise git.Waiting("GitHub đang tính cây gộp thử")
                 payload = dict(sha=row["head_sha"], merge_method=method)
                 self.write(n, repo, kind, target, binding, vector, payload,
                            lambda:hub.put(f"/pulls/{number}/merge", payload)["sha"], pr=row["number"], precheck=confirm)
-        self.read_merge(n, row, git.pull(hub, info, row), vector)
+        self.read_merge(n, row, git.pull(hub, info, row), report, vector)
 
-    def read_merge(self, n, row, pr, vector):
+    def read_merge(self, n, row, pr, report, vector):
+        """Read on every pass until it fits, so a merge that looked odd for a moment heals by itself."""
+        self.tips.pop((row["repo"], row["target"]), None)
         try:
-            approval = self.approval(n, row, vector)
-            require(_timestamp(pr["merged_at"]) >= approval["at"], CHANGED)
-            version = git.merged(self.github[row["repo"]], row, pr)
-        except ERRORS:
-            self.s.cell(row, state="merge_unknown", reason="Đã gộp nhưng chưa khớp bản duyệt")
-            raise Hold("Đã gộp nhưng chưa khớp bản duyệt")
+            version, base, tree = git.merged(self.github[row["repo"]], row, pr, report["patches"][row["repo"]],
+                                             self.tip(row["repo"], row["target"]))
+        except Hold as error:
+            self.s.cell(row, state="merge_unknown", reason=str(error))
+            return
+        approval = self.merge_approval(n, row, vector)
+        if not approval:
+            self.s.cell(row, state="merge_unknown", reason=UNAPPROVED, base_sha=base, tree_sha=tree)
+            return
         with self.s.tx():
-            for op in self.s.all("SELECT * FROM operations WHERE pr=? AND kind='merge' AND status='unknown'",
+            for op in self.s.all("SELECT * FROM operations WHERE pr=? AND kind='merge' AND status!='done'",
                                  row["number"]):
                 self.finish(op["op_key"], op["claim"], "done", version)
-            self.s.cell(row, state="merged", merge_sha=version, merged_at=pr["merged_at"], reason=None)
+            self.s.cell(row, state="merged", merge_sha=version, merged_at=pr["merged_at"], reason=None, can_merge=0)
             self.s.run("UPDATE approvals SET status='used' WHERE id=?", approval["id"])
             self.s.move(n, "merged")
 
@@ -637,51 +723,60 @@ class Worker:
         return {r["env"]:dict(release_id=r["release_id"], verdict=r["status"], note=r["note"], at=r["at"])
                 for r in self.s.all("SELECT * FROM live_checks WHERE ticket=? AND status!='void' ORDER BY rowid", n)}
 
-    def deploy(self, n, row):
+    def demote(self, n, row):
+        """What was proved about this branch is no longer true: prove it and check the site again."""
+        target, pr = row["target"], row["number"]
+        self.s.run("UPDATE deployments SET status='unverified' WHERE pr=?", pr)
+        self.s.run("UPDATE live_checks SET status='void' WHERE ticket=? AND (env=? OR env='master')", n, target)
+        self.s.run("DELETE FROM releases WHERE ticket=?", n)
+        self.s.void_approvals(n, "reply")
+        (self.paths.view / "releases" / f"{n}.json").unlink(missing_ok=True)
+        for other in self.s.links(n):
+            if not other["merge_sha"] and other["state"] in ("merging", "external_wait", "merge_wait"):
+                self.withdraw(n, other, "Bản đang chạy đã đổi, cần kiểm lại trước")
+
+    def deploy(self, n, row, report):
         repo, target, pr = P.repository(row["repo"]), row["target"], row["number"]
-        hub = self.github[repo.key]
-        last = self.s.one("SELECT * FROM deployments WHERE pr=? ORDER BY rowid DESC", pr)
-        version, facts, error = row["merge_sha"], {}, None
+        hub, tip = self.github[repo.key], self.tip(repo.key, target)
+        paths = report["patches"][repo.key]["changed"]
+        last = self.s.one("SELECT * FROM deployments WHERE pr=?", pr)
+        need = last["need"] if last else row["merge_sha"]
+        if not last or last["tip"] != tip:
+            # Later work by others leaves the result standing unless it touched the same files.
+            if not git.contains(hub, row["merge_sha"], tip):
+                if last and last["status"] == "verified":
+                    with self.s.tx():
+                        self.demote(n, row)
+                self.s.cell(row, state="deploy_unverified", reason="Bản sửa không còn trên nhánh đích")
+                raise Hold(f"{repo.key} · {target} · Bản sửa không còn trên nhánh đích")
+            if not git.contains(hub, need, tip) or not git.same_files(hub, need, tip, paths):
+                need = tip
+        if last and last["status"] == "verified" and last["need"] == need:
+            self.s.run("UPDATE deployments SET tip=? WHERE pr=?", tip, pr)
+            if row["state"] != "verified":
+                self.s.cell(row, state="verified", reason=None)
+            return
+        if last and last["need"] != need:
+            with self.s.tx():
+                self.demote(n, row)
+            last = None
+        facts, message = {}, "Đang đợi ba lần đọc giờ trang"
         try:
-            version = git.ref(hub, target)
-            if version != row["merge_sha"]:
-                comparison = hub.get(f"/compare/{row['merge_sha']}...{version}")
-                require(comparison["status"] == "ahead" and comparison["base_commit"]["sha"] == row["merge_sha"],
-                        "Đã đổi lịch sử nhánh")
-                paths = json.loads(row["scope"])
-                require(git.entries(hub, git.commit(hub, version)[0], paths) == git.entries(hub, row["tree_sha"], paths),
-                        "Bản mới không còn nguyên bản sửa")
-            pin = self.gates()["workflow_blob"][repo.key][target]
-            facts = proof.observe(hub, repo, target, version, pin, self.now(), json.loads(last["proofs"]) if last else {})
-            require(git.ref(hub, target) == version, CHANGED)
-        except ERRORS as exc:
-            error = reason(exc)
-        ok = bool(facts.get("served")) and not error
-        run = facts.get("run", {})
+            facts = proof.observe(hub, repo, target, need, self.now(), json.loads(last["proofs"]) if last else {})
+        except ERRORS as error:
+            message = reason(error)
+        ok, run = bool(facts.get("served")), facts.get("run", {})
+        first = last["first_seen"] if last else self.now()
+        if ok:
+            message = None
+        elif self.now()-first > (300 if message == proof.NO_RUN else 2100):
+            message += " · Quá giờ chờ"
         with self.s.tx():
-            if last and last["status"] == "verified" and (not ok or (version, run.get("id"), run.get("attempt")) !=
-                    (last["merge_sha"], last["run_id"], last["attempt"])):
-                self.s.run("UPDATE deployments SET status='unverified' WHERE pr=?", pr)
-                self.s.run("UPDATE live_checks SET status='void' WHERE ticket=? AND (env=? OR env='master')", n, target)
-                self.s.run("DELETE FROM releases WHERE ticket=?", n)
-                self.s.void_approvals(n, "reply")
-                (self.paths.view / "releases" / f"{n}.json").unlink(missing_ok=True)
-                for other in self.s.links(n):
-                    if not other["merge_sha"] and other["state"] in ("merging", "external_wait", "merge_wait"):
-                        for kind in MERGES:
-                            self.s.void_approvals(n, kind, other["number"])
-                        self.s.cell(other, state="approval_void")
-                        self.s.run("DELETE FROM deploy_slot WHERE pr=?", other["number"])
-                self.pending.pop(n, None)
-            first = last["first_seen"] if last and last["merge_sha"] == version else self.now()
-            message = None if ok else error or "Đang đợi ba lần đọc giờ trang"
-            if message and self.now()-first > (300 if error == proof.NO_RUN else 2100):
-                message += " · Quá giờ chờ"
-            self.s.replace("deployments", pr=pr, merge_sha=version, run_id=run.get("id"), attempt=run.get("attempt"),
-                           status="verified" if ok else "waiting", proofs=json.dumps(facts),
-                           first_seen=first, verified_at=self.now() if ok else None)
-            self.s.cell(row, state="verified" if ok else "deploy_wait" if not error or error == proof.NO_RUN
-                        else "deploy_unverified", reason=message)
+            self.s.replace("deployments", pr=pr, merge_sha=facts.get("version", need), run_id=run.get("id"),
+                           attempt=run.get("attempt"), status="verified" if ok else "waiting",
+                           proofs=json.dumps(facts), first_seen=first, verified_at=self.now() if ok else None,
+                           need=need, tip=tip)
+            self.s.cell(row, state="verified" if ok else "deploy_wait", reason=message)
             if ok:
                 self.s.run("DELETE FROM deploy_slot WHERE pr=?", pr)
         if not ok:
@@ -699,21 +794,26 @@ class Worker:
                 self.s.insert("live_checks", ticket=n, env=env, release_id=rid, request_id=request,
                               status="requested", at=self.now())
                 files.write_json(self.paths.fixes / f"live-{n}.json", dict(schema=1, number=n, request_id=request,
-                                 report_revision=self.s.ticket(n)["report_revision"], env=env, release_id=rid,
+                                 report_revision=self.s.ticket(n)["patch_sha"], env=env, release_id=rid,
                                  versions=versions, store_id=self.store_id, vector=vector, at=self.now()))
             return False
-        if check["status"] != "requested" or self.now()-check["at"] > 600:
+        if check["status"] != "requested" or self.now()-check["at"] > AGENT_WAIT:
             if check["status"] == "requested":
                 self.s.run("UPDATE live_checks SET status='failed' WHERE request_id=?", check["request_id"])
-            self.actions[n] = ["recheck"]
-            self.s.move(n, "live_hold", reason="Chưa xác nhận hết lỗi")
+                check["status"] = "failed"
+            self.actions[n] = ["recheck", "confirm_live"]
+            self.s.move(n, "live_hold", reason={"still": "Agent thấy vẫn còn lỗi", "unsure": "Agent không tự kiểm được"}
+                        .get(check["status"], "Agent chưa trả kết quả kiểm trang"))
             return False
         path = self.paths.inbox / f"live-{n}.json"
         if not path.exists():
             return False
         result = files.read_json(path, 65536, keys="schema number request_id env release_id state verdict note evidence at".split())
-        if result["request_id"] != check["request_id"] or result["state"] != "done":
+        if result["request_id"] != check["request_id"]:
             return False
+        if result["state"] != "done":
+            self.s.run("UPDATE live_checks SET status='failed' WHERE request_id=?", check["request_id"])
+            return self.release(n, rows, env, vector)
         require(result["number"] == n and result["release_id"] == rid and result["env"] == env
                 and result["verdict"] in ("fixed", "still", "unsure") and result["evidence"]
                 and isinstance(result["evidence"], (list, dict, str)) and check["at"] <= result["at"] <= self.now()
@@ -721,7 +821,7 @@ class Worker:
         self.s.run("UPDATE live_checks SET status=?,note=? WHERE request_id=?", result["verdict"],
                    result["note"][:400], check["request_id"])
         self.s.update_ticket(n)
-        return result["verdict"] == "fixed"
+        return result["verdict"] == "fixed" or self.release(n, rows, env, vector)
 
     def views(self):
         policy = self.effective()
@@ -747,7 +847,8 @@ class Worker:
                 cell = {k:row[k] for k in ("repo", "target", "head_sha", "base_sha", "tree_sha", "state", "reason",
                                             "merge_sha", "carried")}
                 cell.update(pr=number, url=f"https://github.com/{repo.name}/pull/{number}", can_merge=bool(row["can_merge"]),
-                            actions=[a for a in actions if a in MERGES] if row["state"] == "merge_wait" else [],
+                            actions=[a for a in actions if a in MERGES] if row["state"] == "merge_wait"
+                            or row["reason"] == UNAPPROVED else [],
                             run_id=None, attempt=None, proofs={})
                 dep = self.s.one("SELECT * FROM deployments WHERE pr=? ORDER BY rowid DESC", row["number"])
                 if dep:
@@ -756,8 +857,9 @@ class Worker:
                     summary = f"Mang theo {row['carried']} thay đổi đã có trên master"
                     cell["reason"] = " · ".join(filter(None, (summary, cell["reason"])))
                 prs.append(cell)
-            blocked = any(p["merge_sha"] or p["state"] in ("merge_unknown", "merging", "approval_void") for p in prs)
-            blocked = blocked or self.s.one("SELECT 1 FROM operations WHERE ticket=? AND status='unknown'", n)
+            blocked = any(p["merge_sha"] or p["state"] in ("merge_unknown", "merging") for p in prs)
+            blocked = blocked or self.s.one("SELECT 1 FROM operations WHERE ticket=? AND status='unknown' "
+                                            "AND kind='merge'", n)
             summary = dict(project_id=NEXORA, number=n, revision=t["revision"], state=t["state"], reason=t["reason"],
                            actions=actions, paused=bool(t["paused"]), title=json.loads(t["report"])["title"])
             tickets.append(summary)
@@ -805,12 +907,20 @@ class Worker:
         require(value["id"] == key and value["at"] <= self.clock())
         return value
 
+    def fate(self, permit, created):
+        """Unclaimed and expired, for example during a restart of the Listener, means that nothing was sent."""
+        return Microbig._outbox_fate(self, permit, created)
+
     def settle_reply(self, n, rid):
         previous = self.s.one("SELECT * FROM sends WHERE ticket=?", n)
         if previous and previous["status"] != "not_sent":
             receipt = self.receipt(previous["outbox_id"])
-            if not receipt and self.clock()-previous["at"] <= 90:
+            fate = None if receipt else self.fate(previous["outbox_id"], previous["at"])
+            if not receipt and not fate:
                 return True
+            if fate == "expired":
+                self.s.run("UPDATE sends SET status='not_sent',code='expired' WHERE ticket=?", n)
+                return False
             status = receipt["status"] if receipt else "unknown"
             if status == "sent" and (receipt["draft_sha"] != previous["draft_sha"]
                                    or receipt["source_sha"] != previous["source_sha"]
@@ -848,10 +958,14 @@ class Worker:
         self.s.move(n, "reply_wait")
         if not t["source_sha"] and t["verify_id"]:
             receipt = self.receipt(t["verify_id"])
+            permit = self.paths.outbox / (t["verify_id"] + ".json")
             if not receipt:
-                raise Hold("Đang chờ xác nhận tin gốc")
-            require(receipt["status"] == "verified" and SHA256.fullmatch(receipt["source_sha"]), "Chưa xác nhận tin gốc")
-            t = self.s.update_ticket(n, source_sha=receipt["source_sha"], topic_id=receipt["topic_id"])
+                if permit.exists() and not self.fate(t["verify_id"], files.read_json(permit)["created_at"]):
+                    raise Hold("Đang chờ xác nhận tin gốc")
+            elif receipt["status"] == "verified" and SHA256.fullmatch(receipt["source_sha"]):
+                t = self.s.update_ticket(n, source_sha=receipt["source_sha"], topic_id=receipt["topic_id"])
+            elif receipt["code"] not in RETRY_CODES:
+                raise Stuck("Chưa xác nhận được tin gốc trên Telegram")
         kind = "send" if t["source_sha"] else "verify"
         approval = self.s.approval(n, "reply")
         origin = "owner" if approval else "auto"
@@ -864,13 +978,13 @@ class Worker:
             if approval:
                 require(approval["binding_sha"] == rid and json.loads(approval["vector"]) == vector
                         and 0 <= self.clock()-approval["at"] <= 900, REVOKED)
-            elif previous or t["content_changed"]:
+            elif previous and previous["code"] != "expired" or t["content_changed"]:
                 self.actions[n] = ["approve_send"]
                 return
         permit_id = secrets.token_hex(16)
         with gate.lock(self.paths), self.s.tx():
             item = self.entry(n)
-            require(not gate.check(self.paths, vector) and item["report"]["revision"] == t["patch_sha"], REVOKED)
+            require(not gate.check(self.paths, vector), REVOKED)
             permit = dict(schema=1, id=permit_id, kind=kind, ticket=n, store_id=self.store_id, generation=item["generation"],
                           chat_id=t["chat_id"], message_id=t["message_id"], topic_id=t["topic_id"], text=draft["text"],
                           draft_revision=draft["revision"], draft_sha=draft["draft_sha"], source_sha=t["source_sha"],

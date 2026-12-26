@@ -19,7 +19,7 @@ CREATE TABLE tickets(number INTEGER PRIMARY KEY, activation_id INTEGER NOT NULL 
  UNIQUE(chat_id,message_id));
 CREATE TABLE prs(number INTEGER PRIMARY KEY, repo TEXT NOT NULL CHECK(repo IN ('be','fe')),
  github_number INTEGER NOT NULL, target TEXT NOT NULL CHECK(target IN ('staging','master')),
- head_sha TEXT NOT NULL, base_sha TEXT NOT NULL, tree_sha TEXT, branch TEXT NOT NULL, state TEXT NOT NULL,
+ head_sha TEXT NOT NULL, base_sha TEXT NOT NULL, tree_sha TEXT, head_tree TEXT, branch TEXT NOT NULL, state TEXT NOT NULL,
  merge_sha TEXT, merged_at TEXT, carried INTEGER, reason TEXT, can_merge INTEGER DEFAULT 0,
  UNIQUE(repo,github_number), UNIQUE(number,repo,target));
 CREATE TABLE ticket_prs(ticket INTEGER NOT NULL REFERENCES tickets(number), pr INTEGER NOT NULL UNIQUE,
@@ -34,9 +34,9 @@ CREATE TABLE operations(op_key TEXT PRIMARY KEY,
  claim TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('reserved','done','not_sent','unknown')),
  reserved_at TEXT NOT NULL, finished_at TEXT, result TEXT);
 CREATE TABLE deploy_slot(id INTEGER PRIMARY KEY CHECK(id=1), pr INTEGER REFERENCES prs(number), taken_at TEXT);
-CREATE TABLE deployments(pr INTEGER REFERENCES prs(number), merge_sha TEXT NOT NULL,
+CREATE TABLE deployments(pr INTEGER PRIMARY KEY REFERENCES prs(number), merge_sha TEXT NOT NULL,
  run_id INTEGER, attempt INTEGER, proofs TEXT NOT NULL, status TEXT NOT NULL, first_seen INTEGER NOT NULL,
- verified_at INTEGER, PRIMARY KEY(pr,merge_sha));
+ verified_at INTEGER, need TEXT NOT NULL, tip TEXT NOT NULL);
 CREATE TABLE live_checks(request_id TEXT PRIMARY KEY, ticket INTEGER REFERENCES tickets(number), env TEXT NOT NULL,
  release_id TEXT NOT NULL, status TEXT NOT NULL, note TEXT, at INTEGER NOT NULL);
 CREATE UNIQUE INDEX pending ON live_checks(ticket,env,release_id) WHERE status='requested';

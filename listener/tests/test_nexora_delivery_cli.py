@@ -4,7 +4,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from tests.test_nexora_delivery_worker import Scenario
-from tests.test_nexora_delivery_intake import GROUP, N, P, SHA
+from tests.test_nexora_delivery_intake import GROUP, N, P
 from tg_triage import delivery_cli, nexora_cli as cli
 from tg_triage.__main__ import main
 
@@ -47,8 +47,6 @@ class Preflight(Scenario):
             self.assertFalse(cfg['github_write'])
             self.assertEqual(cfg['allowed_issues'], [])
         data = f'github_write=true\nmerge_staging=false\nmerge_master=false\nallowed_issues=[101]\n'
-        for repo in ('be', 'fe'):
-            data += f'[workflow_blob.{repo}]\nstaging="{SHA}"\nmaster="{SHA}"\n'
         self.env.write(path, data.encode())
         self.assertTrue(cli.read_gates(path)['github_write'])
         self.assertFalse(cli.read_gates(path)['merge_master'])

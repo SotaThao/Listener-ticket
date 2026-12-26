@@ -34,6 +34,9 @@ def validate_command(profile, action, ticket, payload):
                         for k in ("head_sha", "base_sha", "tree_sha"))
                 and (release is None if payload["target"] == "staging"
                      else isinstance(release, str) and bool(SHA256.fullmatch(release))))
+    if action == "confirm_live":
+        return (set(payload) == {"env", "release_id"} and payload["env"] in TARGETS
+                and isinstance(payload["release_id"], str) and bool(SHA256.fullmatch(payload["release_id"])))
     return (action in COMMANDS and valid_payload(action, payload)
             and (action != "set_policy" or payload["key"] in ("enabled", "auto_send")))
 

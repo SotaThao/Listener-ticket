@@ -47,14 +47,12 @@ class NexoraSender(Sender):
                 or item["project_id"] != P.project or item["number"] != n or item["issue_id"] != p["issue_id"]
                 or item["generation"] != route["generation"] or p["generation"] != route["generation"]
                 or source["chat_id"] != p["chat_id"] or source["message_id"] != p["message_id"]
-                or item["followups_open"] or item["report"]["state"] != "review-ready"):
+                or item["followups_open"]):
             raise Refusal("route_changed")
         row = source_rows(site, self.source_db, n-1).get(n)
         if not row or any(row[k] != source[k] for k in ("message_id", "chat_id", "text", "received_at")):
             raise Refusal("source_changed")
         self._release(p)
-        if set(item["report"]["patches"]) != set(p["versions"]):
-            raise Refusal("version_changed")
         if p["kind"] == "send":
             view = files.read_json(self.paths.tickets / f"{n}.json")
             live = view["live"]["master"]

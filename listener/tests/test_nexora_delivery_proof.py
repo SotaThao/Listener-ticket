@@ -26,7 +26,6 @@ class Release(Scenario):
         run.update(workflow_id=repo.workflow_id, path=repo.workflow_path,
                    name=proof.workflow_name(repo), head_repository=dict(full_name=repo.name, id=repo.id),
                    repository=dict(full_name=repo.name, id=repo.id), html_url=f'https://github.com/{repo.name}/actions/runs/{rid}')
-        hub.files_at(version)[repo.workflow_path] = hub.workflow_blob
         start = int(self.clock())
         self.clock.advance(7)
         jobs = [dict(id=rid*10 + i, name=name, status='completed', conclusion='success', run_id=rid, run_attempt=1,
@@ -36,6 +35,7 @@ class Release(Scenario):
         if repo.rollout_step:
             jobs[1]['steps']=[dict(name=repo.rollout_step, conclusion='success', status='completed')]
         hub.jobs[rid, 1] = jobs
+        run.update(run_started_at=jobs[0]['started_at'], updated_at=jobs[1]['completed_at'])
         self.pages[repo.key, target] = dict(status=200, content_type='text/plain' if repo.rollout_step else 'text/html',
                                            last_modified=formatdate(start + 1, usegmt=True))
         return jobs
@@ -89,15 +89,11 @@ class Proof(Release):
         self.assertEqual(self.view['prs'][0]['proofs']['served'], 'rollout')
         self.assertEqual(self.view['prs'][2]['actions'], ['approve_external'])
 
-    def test_fe_three_reads_pinned_workflow_and_live_binding(self):
+    def test_fe_three_reads_and_live_binding(self):
         self.drafts()
         self.approve()
         self.fe.merge(squash=True)
         self.built(self.fe, 'staging')
-        self.gates['workflow_blob']['fe']['staging'] = SHA
-        self.samples()
-        self.assertFalse((self.paths.fixes/'live-101.json').exists())
-        self.gates['workflow_blob']['fe']['staging'] = self.fe.workflow_blob
         self.tick()
         self.tick()
         self.clock.advance(10)
@@ -113,18 +109,77 @@ class Proof(Release):
         self.live_result()
         self.assertEqual(self.view['prs'][1]['actions'], ['approve_external'])
 
-    def test_overlap_and_page_outside_build(self):
+    def test_page_outside_build(self):
         self.drafts()
         self.approve()
         self.fe.merge()
-        jobs = self.built(self.fe, 'staging')
+        self.built(self.fe, 'staging')
         self.pages['fe', 'staging']['last_modified']=formatdate(int(self.clock()) + 5, usegmt=True)
         self.samples()
         self.assertFalse((self.paths.fixes/'live-101.json').exists())
-        jobs2 = self.built(self.fe, 'staging')
-        jobs[0].update(started_at=jobs2[0]['started_at'], completed_at=jobs2[0]['completed_at'])
+        self.assertIn('chưa chạy bản mới', self.view['reason'])
+
+    def test_overlap_with_a_build_that_lacks_the_merge(self):
+        self.drafts()
+        self.approve()
+        old = self.built(self.fe, 'staging')
+        self.fe.merge()
+        new = self.built(self.fe, 'staging')
+        for job, other in zip(old, new):
+            job.update(started_at=other['started_at'], completed_at=other['completed_at'])
+        self.fe.runs[0].update(run_started_at=self.fe.runs[1]['run_started_at'], updated_at=self.fe.runs[1]['updated_at'])
         self.samples()
         self.assertFalse((self.paths.fixes/'live-101.json').exists())
+
+    def test_missing_run_is_healed_by_the_next_build(self):
+        self.drafts()
+        self.approve()
+        self.fe.merge()
+        self.tick()
+        self.assertIn('Chưa thấy lần dựng', self.view['reason'])
+        self.fe.push('staging', other=b'x')
+        self.built(self.fe, 'staging')
+        self.samples()
+        self.assertEqual(self.view['prs'][0]['state'], 'verified')
+
+    def test_live_request_names_the_finished_report(self):
+        self.drafts()
+        self.approve()
+        self.fe.merge()
+        self.built(self.fe, 'staging')
+        self.samples()
+        request = files.read_json(self.paths.fixes / 'live-101.json')
+        self.assertEqual(request['report_revision'], files.digest((self.env.review / 'issue-101.json').read_bytes()))
+        self.live_result('unsure', state='failed')
+        self.assertIn('recheck', self.view['actions'])
+
+    def test_owner_may_confirm_what_the_agent_could_not_see(self):
+        self.drafts()
+        self.approve()
+        self.fe.merge()
+        self.built(self.fe, 'staging')
+        self.samples()
+        release = self.view['live']['staging']['release_id']
+        self.command('confirm_live', env='staging', release_id=release)
+        self.tick()
+        self.assertFalse(self.view['prs'][1]['actions'])
+        self.live_result('unsure')
+        self.assertIn('confirm_live', self.view['actions'])
+        self.command('confirm_live', env='staging', release_id='0' * 64)
+        self.tick()
+        self.assertFalse(self.view['prs'][1]['actions'])
+        self.command('confirm_live', env='staging', release_id=release)
+        self.tick()
+        self.assertEqual(self.view['prs'][1]['actions'], ['approve_external'])
+        self.assertIn('Chủ dự án', self.view['live']['staging']['note'])
+
+    def test_network_error_takes_nothing_back(self):
+        self.stage()
+        self.fe.fail('GET', 'git/ref/heads/staging')
+        self.tick()
+        self.assertEqual(self.view['live']['staging']['verdict'], 'fixed')
+        self.tick()
+        self.assertIn('approve_external', self.view['prs'][1]['actions'])
 
     def test_staging_revert_voids_master(self):
         self.stage()
@@ -134,13 +189,23 @@ class Proof(Release):
         self.assertNotIn('external_wait', [p['state'] for p in self.view['prs']])
         self.assertNotEqual(self.view['live'].get('staging', {}).get('verdict'), 'fixed')
 
-    def test_same_sha_rebuilt_needs_another_live_check(self):
+    def test_later_work_leaves_the_result_unless_it_touches_the_files(self):
         self.stage()
         previous = self.view['live']['staging']['release_id']
+        self.fe.push('staging', other=b'x')
         self.built(self.fe, 'staging')
         self.samples()
-        self.assertNotEqual(self.view['live']['staging']['release_id'], previous)
+        self.assertEqual(self.view['live']['staging']['release_id'], previous)
+        self.assertEqual(self.view['prs'][1]['actions'], ['approve_external'])
+        self.fe.push('staging', approved=b'newer\n')
+        self.tick()
         self.assertFalse(self.view['prs'][1]['actions'])
+        self.assertNotIn('staging', self.view['live'])
+        self.built(self.fe, 'staging')
+        self.samples()
+        self.live_result()
+        self.assertNotEqual(self.view['live']['staging']['release_id'], previous)
+        self.assertEqual(self.view['prs'][1]['actions'], ['approve_external'])
 
     def test_all_four_cells_staging_before_master(self):
         self.drafts(('be', 'fe'))

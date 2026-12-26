@@ -8,8 +8,12 @@ import tempfile
 from .code_redact import contains_secret
 from .delivery_flow import SHA1, changes_requested
 from .delivery_github import GitHubError
-from .nexora_intake import require, validate_patch
+from .nexora_intake import Hold, require, validate_patch
 from .nexora_flow import positive
+
+
+class Waiting(Hold):
+    """GitHub is still working something out. Nothing is decided in this pass, nothing is withdrawn."""
 
 
 def sha(value):
@@ -79,6 +83,28 @@ def commit(hub, version):
     return sha(obj["tree"]["sha"]), [sha(p["sha"]) for p in obj["parents"]]
 
 
+def contains(hub, version, tip):
+    """Whether `version` is part of the history that ends at `tip`."""
+    if version == tip:
+        return True
+    # The second page of a comparison has no files, which can be megabytes on a busy branch.
+    value = hub.get(f"/compare/{version}...{tip}?per_page=1&page=2")
+    require(value["base_commit"]["sha"] == version)
+    return value["status"] in ("ahead", "identical")
+
+
+def same_files(hub, before, after, paths):
+    return before == after or (entries(hub, commit(hub, before)[0], paths)
+                               == entries(hub, commit(hub, after)[0], paths))
+
+
+def usable_base(hub, item, tip):
+    """Others merge into master many times a day. An older base is good while its files are untouched."""
+    base = item["base_sha"]
+    require(contains(hub, base, tip), "Bản gốc không còn trong lịch sử master, cần phân tích lại")
+    require(same_files(hub, base, tip, item["changed"]), "Tệp đã duyệt vừa đổi trên master, cần phân tích lại")
+
+
 def entries(hub, tree, paths):
     result, seen = {}, {}
     for path in paths:
@@ -104,7 +130,7 @@ def prepare(hub, repo, item, report, patch):
     info = repository(hub, repo)
     require(info["delete_branch_on_merge"] is False, "Cần giữ nhánh sau khi gộp thử")
     base = item["base_sha"]
-    require(ref(hub, "master") == base, "Nhánh master đã đổi, cần duyệt lại")
+    usable_base(hub, item, ref(hub, "master"))
     tree, _ = commit(hub, base)
     originals = entries(hub, tree, item["changed"])
     with tempfile.TemporaryDirectory(prefix="nx-patch-") as tmp:
@@ -142,45 +168,48 @@ def pull(hub, repo, row):
     require(pr["number"] == row["github_number"] and head["ref"] == row["branch"]
             and base["ref"] == row["target"] and all(end["repo"]["id"] == repo.id
             and end["repo"]["full_name"] == repo.name for end in (head, base)), "Sai kho hoặc nhánh PR")
-    require(head["sha"] == row["head_sha"] == ref(hub, row["branch"]), "Nhánh nguồn đã đổi")
+    require(head["sha"] == row["head_sha"], "Nhánh nguồn đã đổi")
     return pr
 
 
-def preview(hub, row, pr, item):
-    base, head = sha(pr["base"]["sha"]), row["head_sha"]
-    require(pr["state"] == "open" and pr["merged"] is False and pr["mergeable"] is True
-            and pr["mergeable_state"] in ("clean", "blocked", "unstable", "has_hooks", "draft"),
-            "PR xung đột hoặc chưa có kết quả gộp thử")
-    require(base == ref(hub, row["target"]), "Nhánh đích đã đổi")
+def preview(hub, row, pr, item, tip):
+    """The would-be merge of the approved head into `tip`: its tree, the tree already checked, commits carried."""
+    head = row["head_sha"]
+    require(pr["state"] == "open" and pr["merged"] is False, "PR đã đóng trên GitHub")
+    if pr["mergeable"] is None or pr["mergeable_state"] == "unknown":
+        raise Waiting("GitHub đang tính cây gộp thử")
+    require(pr["mergeable"] is True and pr["mergeable_state"] in ("clean", "blocked", "unstable", "has_hooks", "draft"),
+            "PR xung đột với nhánh đích")
     require(not changes_requested(hub.pages(f"/pulls/{pr['number']}/reviews")), "Có yêu cầu sửa PR")
     tree, parents = commit(hub, pr["merge_commit_sha"])
-    require(parents == [base, head], "Cây gộp thử không khớp hai nhánh")
+    # base.sha of a pull request stays at an old commit. The parents of the test merge tell the truth.
+    if parents != [tip, head]:
+        raise Waiting("GitHub đang tính cây gộp thử")
     checked_tree, sources = commit(hub, head)
     require(sources == [item["base_sha"]], "Nhánh sửa phải có đúng một lần ghi")
     if row["target"] == "master":
         expected = entries(hub, checked_tree, item["changed"])
-        require(entries(hub, tree, item["changed"]) == expected, "Cây master không giữ đúng bản sửa")
-        if base != item["base_sha"]:
-            ancestor = hub.get(f"/compare/{item['base_sha']}...{base}")
-            require(ancestor["status"] == "ahead" and entries(hub, commit(hub, base)[0], item["changed"]) ==
-                    entries(hub, commit(hub, item["base_sha"])[0], item["changed"]), "Tệp gốc trên master đã đổi")
         diff = hub.pages(f"/pulls/{pr['number']}/files")
         require(len(diff) == len(expected) and all(f["status"] == "modified" for f in diff)
                 and {f["filename"]: f["sha"] for f in diff} == {p: v["sha"] for p, v in expected.items()},
                 "PR vào master khác bản vá")
         carried = 0
     else:
-        comparison = hub.get(f"/compare/{base}...{item['base_sha']}")
-        carried = comparison["ahead_by"]
-        require(comparison["base_commit"]["sha"] == base and type(carried) is int and carried >= 0,
-                "Chưa đếm được thay đổi đi kèm")
-    return base, tree, checked_tree, carried
+        carried = hub.get(f"/compare/{tip}...{item['base_sha']}?per_page=1&page=2")["ahead_by"]
+        require(type(carried) is int and carried >= 0, "Chưa đếm được thay đổi đi kèm")
+    return tree, checked_tree, carried
 
 
-def merged(hub, row, pr):
-    version = sha(pr["merge_commit_sha"])
+def merged(hub, row, pr, item, tip):
+    """What was merged, by whichever way. More commits may already lie on top of it."""
+    version, head = sha(pr["merge_commit_sha"]), row["head_sha"]
     tree, parents = commit(hub, version)
-    require(pr["merged"] is True and pr["merged_at"] and pr["state"] == "closed"
-            and tree == row["tree_sha"] and parents in ([row["base_sha"]], [row["base_sha"], row["head_sha"]])
-            and ref(hub, row["target"]) == version, "Bản gộp khác bản đã duyệt hoặc nhánh đích đã đổi")
-    return version
+    require(pr["merged_at"] and parents and (len(parents) == 1 or parents[1:] == [head]),
+            "Lần gộp không chứa bản đã duyệt")
+    require(contains(hub, version, tip), "Lần gộp không còn trên nhánh đích")
+    if len(parents) == 1:
+        # A squash names no source, so the files have to speak for it.
+        found = entries(hub, tree, item["changed"])
+        known = [commit(hub, head)[0], *([row["tree_sha"]] if row["tree_sha"] else [])]
+        require(any(entries(hub, t, item["changed"]) == found for t in known), "Tệp sau khi gộp khác bản đã duyệt")
+    return version, parents[0], tree
