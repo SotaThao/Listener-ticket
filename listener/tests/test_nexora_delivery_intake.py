@@ -98,13 +98,13 @@ class Intake(Setup):
         for path in ('src/test.js', 'src/foo/index.tsx'):
             self.assertTrue(intake.allowed('fe', path))
         self.assertFalse(intake.checked('fe', checks('fe')[:-1]))
-        self.assertFalse(intake.checked('be', [dict(c,name='pnpm '+c['name']) for c in checks('be')]))
+        self.assertFalse(intake.checked('be', [dict(c, name='pnpm ' + c['name']) for c in checks('be')]))
         self.assertFalse(intake.checked('be', [dict(c, ok=False) for c in checks('be')]))
 
     def test_no_other_profile_or_pre_activation_source(self):
         self.source()
         self.report()
-        self.env.write(self.env.review / 'start.json', dict(self.start, enabled_at=int(self.clock())+1))
+        self.env.write(self.env.review / 'start.json', dict(self.start, enabled_at=int(self.clock()) + 1))
         self.assertEqual(self.export(), [])
         self.env.write(self.profile, dict(SITE, ops_group=GROUP))
         with self.assertRaises(ValueError):
@@ -122,7 +122,7 @@ class Intake(Setup):
         rows = s.links(N)
         self.assertEqual(len(rows), 4)
         self.assertEqual(len({r['number'] for r in rows}), 4)
-        self.assertEqual([r['github_number'] for r in rows], [42,43,42,43])
+        self.assertEqual([r['github_number'] for r in rows], [42, 43, 42, 43])
         with self.assertRaises(sqlite3.IntegrityError):
             s.link(N, 'be', 'staging', 44, 'branch', SHA, SHA, [])
         self.assertEqual(len(s.linked_tickets(rows[0]['number'])), 1)
@@ -131,15 +131,15 @@ class Intake(Setup):
     def test_same_second_bad_report_cannot_reuse_inbox(self):
         self.source()
         self.report()
-        self.assertEqual(self.export(),[N])
+        self.assertEqual(self.export(), [N])
         self.env.write(self.env.review / 'issue-101-fe.patch', b'changed')
-        self.assertEqual(self.export(),[])
+        self.assertEqual(self.export(), [])
         self.assertFalse((self.paths.inbox/'issue-101.json').exists())
 
     def test_no_schema_migration_hidden_in_change(self):
         for expression in ('db.Database.MigrateAsync();', 'new MigrationBuilder()', 'Database.EnsureCreated();',
-                           'modelBuilder.Entity<Demo>().ToTable("Changed");','db.ExecuteSqlRaw(sql);'):
-            patch = ('--- a/backend/Demo.cs\n+++ b/backend/Demo.cs\n@@ -1 +1 @@\n-x\n+'+expression+'\n').encode()
-            item = dict(base_sha=SHA,patch_sha=files.digest(patch),changed=[PATHS['be']],checks=checks('be'))
-            with self.assertRaises(ValueError,msg=expression):
-                intake.validate_patch('be', item, dict(bases={'be':SHA},scope={'be':[PATHS['be']]}), patch)
+                           'modelBuilder.Entity<Demo>().ToTable("Changed");', 'db.ExecuteSqlRaw(sql);'):
+            patch = ('--- a/backend/Demo.cs\n+++ b/backend/Demo.cs\n@@ -1 +1 @@\n-x\n+' + expression + '\n').encode()
+            item = dict(base_sha=SHA, patch_sha=files.digest(patch), changed=[PATHS['be']], checks=checks('be'))
+            with self.assertRaises(ValueError, msg=expression):
+                intake.validate_patch('be', item, dict(bases={'be':SHA}, scope={'be':[PATHS['be']]}), patch)

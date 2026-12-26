@@ -192,7 +192,7 @@ def run(paths, *, review_state=P.reports, source_db, now=None, profile_path=PROF
             continue
     # A refresh can run twice in one second. Withdraw invalid entries even if their stamp still matches.
     for name in files.names(paths.inbox):
-        match = re.fullmatch(r"issue-(\d+)\.json",name)
+        match = re.fullmatch(r"issue-(\d+)\.json", name)
         if match and int(match[1]) not in written:
             (paths.inbox / name).unlink(missing_ok=True)
     # Publish the snapshot last. Readers require the same timestamp on every entry.

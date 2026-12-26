@@ -159,14 +159,14 @@ def preview(hub, row, pr, item):
     require(sources == [item["base_sha"]], "Nhánh sửa phải có đúng một lần ghi")
     if row["target"] == "master":
         expected = entries(hub, checked_tree, item["changed"])
-        require(entries(hub,tree,item["changed"])==expected,"Cây master không giữ đúng bản sửa")
+        require(entries(hub, tree, item["changed"]) == expected, "Cây master không giữ đúng bản sửa")
         if base != item["base_sha"]:
             ancestor = hub.get(f"/compare/{item['base_sha']}...{base}")
-            require(ancestor["status"]=="ahead" and entries(hub,commit(hub,base)[0],item["changed"]) ==
-                    entries(hub,commit(hub,item["base_sha"])[0],item["changed"]), "Tệp gốc trên master đã đổi")
+            require(ancestor["status"] == "ahead" and entries(hub, commit(hub, base)[0], item["changed"]) ==
+                    entries(hub, commit(hub, item["base_sha"])[0], item["changed"]), "Tệp gốc trên master đã đổi")
         diff = hub.pages(f"/pulls/{pr['number']}/files")
         require(len(diff) == len(expected) and all(f["status"] == "modified" for f in diff)
-                and {f["filename"]: f["sha"] for f in diff} == {p: v["sha"] for p,v in expected.items()},
+                and {f["filename"]: f["sha"] for f in diff} == {p: v["sha"] for p, v in expected.items()},
                 "PR vào master khác bản vá")
         carried = 0
     else:

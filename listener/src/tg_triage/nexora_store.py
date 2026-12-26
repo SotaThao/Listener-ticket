@@ -76,7 +76,7 @@ class Store(BaseStore):
         if changes:
             with self.tx():
                 ticket = self.linked_tickets(row["number"])[0]["number"]
-                self.run("UPDATE prs SET " + ",".join(k+"=?" for k in changes) + " WHERE number=?",
+                self.run("UPDATE prs SET " + ",".join(k + "=?" for k in changes) + " WHERE number=?",
                          *changes.values(), row["number"])
                 self.audit("worker", "pr", ticket=ticket, pr=row["number"], detail=changes)
                 self.update_ticket(ticket)
