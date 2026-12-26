@@ -9,10 +9,12 @@ from contextlib import closing
 import hashlib
 import itertools
 import json
+import os
 from pathlib import Path
 import re
 import sqlite3
 import sys
+import threading
 
 from tg_triage import delivery_flow as flow
 from tg_triage.code_redact import REDACTED, contains_secret, is_denied
@@ -345,23 +347,30 @@ def merge(github, ask):
 
 
 # The way people write it in a chat, on top of what code_redact knows.
-SPOKEN = re.compile(r"(?i)(?<!\w)((?:mật\s*khẩu|mat\s*khau|mk|pass(?:word|wd|code)?|pwd|pin|otp|token|secret|api[ _-]?key|khóa)"
-                    r"\s*(?:(?:mới|của\s+\w+)\s*)?(?::|=|\blà\b|\bis\b)\s*)(\S+[^\n,;]*)")  # it may have spaces in it
-LINK = re.compile(r"\S+")  # up to the next space: a quote or a bracket inside a value must not end it
+CODE = r"mật\s*khẩu|mat\s*khau|mk|pass(?:word|wd|code)?|pwd|otp|mã\s+xác\s+(?:thực|minh|nhận)"
+WHOSE = r"(?:\s+(?:mới|cũ|hiện\s+tại|tạm|tài\s+khoản|đăng\s+nhập|admin|wifi|của\s+\w+|này))*"
+SPOKEN = re.compile(rf"(?i)(?<!\w)((?:{CODE}|pin|token|secret|api[ _-]?key|khóa){WHOSE}"
+                    r"\s*(?::|=|\blà\b|\bis\b)\s*)(\S+[^\n,;]*)")  # it may have spaces in it
+# Without "is" only what does not look like a word: a digit or a sign in it, or a capital in the middle.
+UNSAID = re.compile(rf"(?<!\w)((?i:{CODE}){WHOSE}\s+)(?=\S*(?:\d|[a-z][A-Z]|[@#$%^&*_]))\S{{4,}}")
+MAIL_IN_LINK = re.compile(r"(?<![\w.+-])[\w.+-]+%40[\w.-]+\w")
+LINK = re.compile(r"""(?:=["'“][^"'”\n]*["'”]|\S)+""")  # up to the next space that is not inside a quoted value
 
 
 def without_parameters(match):
     # Bare hosts and relative paths are common in chat. A sentence ending in "?" is not a URL.
     value = match[0]
     base, marker, rest = re.split(r"([?#])", value, maxsplit=1) if "?" in value or "#" in value else (value, "", "")
-    if not rest or not ("/" in base or "." in base or re.search(r"[=&%]", rest)):
+    if not rest or not ("/" in base or "." in base or re.search(r"[=&%/]", rest)):
         return value
     return base + rest[len(rest.rstrip(".,;:!)]}>\"'`")):]
 
 
 def clean(text):
-    text = LINK.sub(without_parameters, text)
-    text = redact(redact_public_ticket_text(SPOKEN.sub(lambda match: match[1] + REDACTED, text)))
+    text = MAIL_IN_LINK.sub("[email đã ẩn]", LINK.sub(without_parameters, text))
+    for said in (SPOKEN, UNSAID):
+        text = said.sub(lambda match: match[1] + REDACTED, text)
+    text = redact(redact_public_ticket_text(text))
     text = re.sub(r"(?i)(?<!\w)ftp://\S+", "[liên kết đã ẩn]", text)
     return re.sub(r"(?i)(?<!\w)www(?=\.)", lambda match: match[0] + "\u200b", text)
 
@@ -390,7 +399,12 @@ def find(github, ask):
     """The issue made for a group of messages, if there is one. Its mark says which."""
     found = marked("tin", ask["source"])
     for page in itertools.count(1):  # to the very end: a page that cannot be read raises, and nothing is made
-        items = issues_page(github, page)
+        try:
+            items = issues_page(github, page)
+        except GitHubError as error:
+            if error.status != 422:
+                raise
+            raise GitHubError(0) from None  # only the list was refused, not the issue: it may be there, so look again
         for item in items:
             if found in (item.get("body") or "") and "pull_request" not in item:
                 return {"status": "done", "number": item["number"]}
@@ -436,5 +450,20 @@ def answer(ask, github=None):
         return {"status": "error", "code": type(error).__name__}
 
 
+def end_with_caller():
+    """The pipe closes when the program that asked is gone. Its next start asks again, so nothing may be written here any more."""
+    while os.read(0, 1024):
+        pass
+    os._exit(1)
+
+
+def main():
+    request = json.loads(sys.stdin.readline())
+    threading.Thread(target=end_with_caller, daemon=True).start()
+    json.dump(answer(request), sys.stdout)
+    sys.stdout.flush()
+    os._exit(0)  # the thread still waits for the pipe
+
+
 if __name__ == "__main__":
-    json.dump(answer(json.load(sys.stdin)), sys.stdout)
+    main()

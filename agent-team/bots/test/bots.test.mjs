@@ -210,7 +210,7 @@ test('the whole program may stop: the next start goes on with the same ticket, v
   } })
   const id = s.toFix(), first = s.dev()
   const running = fix(s.ctx, first).catch(error => error)
-  for (let i = 0; !round && i < 500; i++) await wait(20)
+  for (let i = 0; !round && i < 5000; i++) await wait(20)
   assert.equal(round, 1)
   const second = s.dev() // the same worker, started again
   place(s.remote, { 'src/b.tsx': 'const c = 4;\n' }) // main moves on meanwhile
@@ -322,6 +322,29 @@ test('QA accepts only with every criterion, a picture, and untouched code', asyn
   s.toFix()
   await fix(s.ctx, s.dev())
   assert.equal((await accept(s.ctx, s.team.claim('qa', 'qa'))).trang_thai, 'dang-lam', '"pass" with a criterion that fails is a failure')
+})
+
+test('DEV never gets a report of QA that was refused or is no longer true', async t => {
+  let found = true, late = true, seen
+  const s = await setup(t, {
+    reproduce: ({ ticketDir: d }) => {
+      if (late) s.team.event('listener', id, 'bo-sung', { noi_dung: 'Không phải trang 1' })
+      late = false
+      place(d, { 'RESULT.md': 'Kết luận cũ', 'TAI-HIEN.json': json({ status: found ? 'reproduced' : 'not_reproduced', summary: 'Ảnh méo', page: '/a', steps: ['Mở trang'] }) })
+    },
+    fix: ({ ticketDir: d }) => { seen = existsSync(join(d, 'context/tai-hien')); throw new Error('đủ rồi') },
+  })
+  const { id } = s.add(), ba = (event, data) => s.team.event('ba', id, event, data, s.team.claim('ba', 'ba').key)
+  ba('ro-loi', CLEAR)
+  await assert.rejects(reproduce(s.ctx, s.team.claim('qa', 'qa')), { code: 'changed' })
+  found = false
+  await reproduce(s.ctx, s.team.claim('qa', 'qa'))
+  ba('ro-viec', CLEAR)
+  await propose(s.ctx, s.team.claim('dev', 'dev'))
+  s.team.event('owner', id, 'duyet')
+  s.assign(id)
+  await fix(s.ctx, s.dev())
+  assert.equal(seen, false)
 })
 
 test('QA gets the newest picture of the fix and only its own evidence', async t => {

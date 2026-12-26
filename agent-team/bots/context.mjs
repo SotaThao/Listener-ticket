@@ -158,11 +158,17 @@ export async function ticketFolder(ctx, ticket) {
   return dir
 }
 
-export const reportOf = (ctx, number) => join(ctx.home, 'tai-hien', `${ctx.project.ma}-${number}`)
+const reportAt = (ctx, number, vao) => join(ctx.home, 'tai-hien', `${ctx.project.ma}-${number}-${vao}`)
+/** The report that goes with the last thing QA said about it. None when that was "cannot reproduce", or when it was refused. */
+export function reportOf(ctx, number) {
+  const ticket = ctx.team.list().find(t => t.du_an === ctx.project.ma && t.so === number), history = ticket ? ctx.team.history(ticket.id) : []
+  const at = history.findLastIndex(e => ['tai-hien-duoc', 'khong-tai-hien'].includes(e.su_kien))
+  return history[at]?.su_kien === 'tai-hien-duoc' ? reportAt(ctx, number, history.slice(0, at).findLast(e => e.tu !== e.den).id) : null
+}
 /** The report of QA and its pictures, as QA left them. DEV works in the folder of the ticket afterwards, and what it leaves
  *  there must not reach QA as evidence of its own (MM-75). */
 export function keepReport(ctx, ticket, dir) {
-  const kept = reportOf(ctx, ticket.so), from = join(dir, 'evidence')
+  const kept = reportAt(ctx, ticket.so, ticket.vao), from = join(dir, 'evidence')
   rmSync(kept, { recursive: true, force: true })
   mkdirSync(join(kept, 'evidence'), { recursive: true, mode: 0o700 })
   writeFileSync(join(kept, 'RESULT.md'), left(dir, 'RESULT.md'), { mode: 0o600 })

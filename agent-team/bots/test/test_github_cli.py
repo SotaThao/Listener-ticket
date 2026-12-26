@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import re
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -590,6 +591,33 @@ class Issue(Case):
         for text in ("Hunter2xyz", "S3cret-pass", "Abc@12345", "0901234567", "an@example.com", "@SotaThao", "#12", "<img", "token=abc", "tg:-100/5"):
             self.assertNotIn(text, issue["title"] + issue["body"], text)
         self.assertIn("/san-pham bị lỗi", issue["body"])
+
+    def test_ways_to_say_a_password_and_what_only_looks_like_one(self):
+        for text in ("Mật khẩu DemoZulu", "Mật khẩu tài khoản là DemoZulu", "mật khẩu hiện tại là DemoZulu", "mk đăng nhập: DemoZulu", "Mã OTP DemoZulu1 của bạn",
+                     "mã xác thực là DemoZulu", "/order?client=\"Nguyen DemoZulu\" nhé", "#/order/DemoZulu", "example.org/u/DemoZulu%40example.org"):
+            self.assertNotIn("DemoZulu", github_cli.clean(text), text)
+        self.assertNotIn("123456", github_cli.clean("Mã OTP 123456 của bạn"))
+        for text in ("Quên mật khẩu thì bấm vào đâu", "Đổi mật khẩu không được", "Nhập mã OTP xong bị treo", "Lỗi #119 tăng 5%", "Sao vậy?", 'đặt tên="Ảnh lớn" bị lỗi'):
+            self.assertEqual(text, github_cli.clean(text))
+
+    def test_the_program_ends_with_the_one_that_asked(self):
+        code = "import sys, time; sys.path[:0] = sys.argv[1:]; import github_cli; github_cli.answer = lambda ask: time.sleep(60); github_cli.main()"
+        child = subprocess.Popen([sys.executable, "-c", code, str(ROOT / "listener/src"), str(ROOT / "agent-team/bots")], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.addCleanup(child.stdout.close)
+        self.addCleanup(child.kill)
+        child.stdin.write(b"{}\n")
+        child.stdin.flush()
+        with self.assertRaises(subprocess.TimeoutExpired):
+            child.wait(1)
+        child.stdin.close()
+        self.assertEqual(1, child.wait(20))
+
+    def test_a_refused_list_does_not_count_as_a_refused_issue(self):
+        # The number may only have got lost: after three of those the messages would leave the queue, and the next issue be a second one.
+        with mock.patch.object(self.github, "get", side_effect=GitHubError(422)):
+            self.assertEqual({"status": "error", "code": "github_0"}, self.put("Ảnh"))
+            self.assertEqual({"status": "error", "code": "github_0"}, self.do("find", source="tg:-100/5"))
+        self.assertEqual({}, self.github.issues)
 
     def test_a_message_that_imitates_the_mark(self):
         self.put("x " + github_cli.marked("tin", "tg:-100/6"))

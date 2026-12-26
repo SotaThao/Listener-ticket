@@ -523,6 +523,22 @@ test('a temporary refusal on one channel lets another send before retrying and p
   assert.deepEqual(sent, ['11', '21', '11', '12'])
 })
 
+test('a message for another project never enters this one, also when its channel comes back before the picture is there', async t => {
+  const s = await listening(t, () => {}), { ctx, team } = s
+  const move = du_an => team.setChannel('owner', { ma: 'tg:1', du_an, nguoi_gui: du_an === 'khac' ? ['99'] : null })
+  let polls = 0, first = true
+  const bot = () => telegramBot('tg', { token: '' }, { fetch: async url => {
+    if (url.endsWith('/getUpdates')) { if (!polls++) move('khac'); return telegramAnswer([telegramUpdate(1, { caption: 'Ảnh của dự án khác', photo: [{ file_id: 'photo' }] })]) }
+    if (first) { first = false; return { status: 503, json: async () => ({ ok: false }) } }
+    if (url.endsWith('/getFile')) return telegramAnswer({ file_path: 'photos/a.jpg' })
+    return { ok: true, arrayBuffer: async () => new Uint8Array([0xff, 1]).buffer }
+  } })
+  await receive(ctx, 'tg', bot())
+  move('demo')
+  assert.equal(await receive(ctx, 'tg', bot()), 1)
+  assert.deepEqual([team.incoming('tg:1', 'moi').length, team.reviewGroups(10, 100).map(g => [g.du_an, g.du_an_cu])], [0, [['demo', 'khac']]])
+})
+
 test('a rejected issue goes to the Owner after repeated 422 and the next group is processed', async t => {
   const s = await listening(t, sorted({ tin: ['1'], loai: 'moi', tieu_de: 'Ảnh' }, { tin: ['2'], loai: 'moi', tieu_de: 'Nút' }),
     { github: request => request.source === 'tg:1/1' && { status: 'error', code: 'github_422' } })
@@ -617,6 +633,7 @@ test('an answer finds its ticket: by reply without AI, otherwise by what the AI 
   await s.round()
   assert.deepEqual([s.team.get(id).trang_thai, s.calls.length], ['dang-lam-ro', 1])
   ask()
+  await sendOne(s.ctx, 'l', { tg: s.connection })
   s.says('6', 'Máy bảng nữa')
   await s.round()
   assert.equal(s.team.get(id).trang_thai, 'dang-lam-ro')
@@ -625,6 +642,28 @@ test('an answer finds its ticket: by reply without AI, otherwise by what the AI 
   assert.match(readFileSync(join(await ticketFolder(s.ctx, s.team.get(id)), 'context/messages.md'), 'utf8'), /iPhone[\s\S]*Máy bảng nữa/)
   await clarify(s.ctx, s.team.claim('ba', 'ba'))
   assert.match(s.calls.at(-1).prompt, /context\/luu-y.md[\s\S]*Thêm thiết bị/)
+})
+
+test('a late answer to an earlier question does not cancel the next one, which has not been sent yet', async t => {
+  const s = await listening(t, sorted({ tin: ['1'], loai: 'moi', tieu_de: 'Ảnh méo' }))
+  s.says('1', 'Ảnh bị méo')
+  await s.round()
+  const { id } = s.team.list()[0], state = () => s.team.get(id).trang_thai
+  const ask = cau_hoi => s.team.event('ba', id, 'hoi-khach', { cau_hoi }, s.team.claim('ba', 'ba').key)
+  const send = () => sendOne(s.ctx, 'l', { tg: s.connection })
+  ask('Trình duyệt nào ạ?')
+  await send()
+  s.says('5', 'Chrome', { tra_loi: '901' })
+  await s.round()
+  ask('Màn hình rộng bao nhiêu ạ?')
+  s.says('6', 'Chrome bản mới', { tra_loi: '901' })
+  await s.round()
+  assert.deepEqual([state(), s.team.history(id).at(-1).su_kien], ['cho-khach', 'bo-sung'])
+  await send()
+  assert.deepEqual(s.sent.map(m => m[1]), ['Trình duyệt nào ạ?', 'Màn hình rộng bao nhiêu ạ?'])
+  s.says('7', '390', { tra_loi: '902' })
+  await s.round()
+  assert.equal(state(), 'dang-lam-ro')
 })
 
 test('a failed document export cannot repeat a message already recorded in the queue', async t => {
@@ -805,7 +844,7 @@ for (const [when, first] of [['switched on', { bat: false }], ['assigned', null]
   assert.deepEqual([team.incoming(ma, 'moi').length, team.cursor('tg')], [1, '2'])
 })
 
-for (const change of ['switched off', 'moved']) test('messages that have arrived are kept when their channel is ' + change + ' while a picture is fetched', async t => {
+for (const change of ['switched off', 'moved', 'moved to other senders']) test('messages that have arrived are kept when their channel is ' + change + ' while a picture is fetched', async t => {
   const { ctx, team } = await listening(t, () => {}), photo = { photo: [{ file_id: 'photo' }] }
   const updates = [telegramUpdate(1, { text: 'Ảnh bị méo' }), telegramUpdate(2, photo), telegramUpdate(3, { text: 'Xem giúp' })]
   const bot = telegramBot('tg', { token: '' }, { fetch: async url => {
@@ -813,13 +852,13 @@ for (const change of ['switched off', 'moved']) test('messages that have arrived
     if (url.endsWith('/getFile')) {
       // The program may be killed right here. Then the batch comes again.
       assert.deepEqual(team.cursor('tg', { withRetry: true }), { cursor: null, retry: { projects: { 'tg:1/10': 'demo', 'tg:1/20': 'demo', 'tg:1/30': 'demo' } } })
-      team.setChannel('owner', change === 'moved' ? { ma: 'tg:1', du_an: 'khac' } : { ma: 'tg:1', du_an: 'demo', bat: false })
+      team.setChannel('owner', change.startsWith('moved') ? { ma: 'tg:1', du_an: 'khac', nguoi_gui: change === 'moved' ? null : ['99'] } : { ma: 'tg:1', du_an: 'demo', bat: false })
       return telegramAnswer({ file_path: 'photos/a.jpg' })
     }
     return { ok: true, arrayBuffer: async () => new Uint8Array([0xff, 1]).buffer }
   } })
   assert.equal(await receive(ctx, 'tg', bot), 3)
-  assert.deepEqual(team.incoming('tg:1', change === 'moved' ? 'hoi-owner' : 'moi').map(m => m.anh.length), [0, 1, 0])
+  assert.deepEqual(team.incoming('tg:1', change === 'switched off' ? 'moi' : 'hoi-owner').map(m => m.anh.length), [0, 1, 0])
 })
 
 test('a picture that has to be fetched again is kept when its channel is switched off meanwhile', async t => {

@@ -1277,7 +1277,7 @@ class AdminStaticTests(unittest.TestCase):
         return (STATIC_DIR / name).read_text(encoding="utf-8")
 
     def test_files_exist_in_listener_package(self):
-        for name in ("index.html", "app.css", "app.js"):
+        for name in ("index.html", "app.css", "app.js", "team.js"):
             with self.subTest(name=name):
                 self.assertTrue((STATIC_DIR / name).is_file())
                 self.assertTrue(self.read(name).strip())
@@ -1301,15 +1301,16 @@ class AdminStaticTests(unittest.TestCase):
                 self.assertFalse(any(attr.startswith("on") for attr in attrs))
 
     def test_javascript_avoids_parser_and_execution_sinks(self):
-        script = self.read("app.js")
-        self.assertNotRegex(
-            script,
-            r"\b(?:innerHTML|outerHTML|insertAdjacentHTML|eval)\b"
-            r"|\bdocument\s*\.\s*write(?:ln)?\b|\bnew\s+Function\b",
-        )
+        for name in ("app.js", "team.js"):
+            with self.subTest(name=name):
+                self.assertNotRegex(
+                    self.read(name),
+                    r"\b(?:innerHTML|outerHTML|insertAdjacentHTML|eval)\b"
+                    r"|\bdocument\s*\.\s*write(?:ln)?\b|\bnew\s+Function\b",
+                )
 
     def test_assets_have_no_external_references(self):
-        for name in ("index.html", "app.css", "app.js"):
+        for name in ("index.html", "app.css", "app.js", "team.js"):
             with self.subTest(name=name):
                 self.assertNotRegex(self.read(name), re.compile(r"https?://", re.IGNORECASE))
 

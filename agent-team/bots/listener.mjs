@@ -38,17 +38,23 @@ export async function receive(ctx, name, connection, signal) {
   const keep = () => ctx.team.keepRouting(name, saved.cursor, { attempts: saved.retry?.attempts, projects: Object.fromEntries(routed) })
   try {
     // The connection waits for messages. A channel switched on meanwhile counts at once, one that moved keeps its project.
-    const before = new Map(assigned(ctx, name).map(channel => [channel.ma, channel.du_an]))
+    const before = new Map(assigned(ctx, name).map(channel => [channel.ma, channel]))
     const now = kenh => ctx.team.channels().find(channel => channel.ma === kenh)
     const allowed = (channel, nguoi) => nguoi === undefined || !channel.nguoi_gui || channel.nguoi_gui.includes(nguoi)
     const route = (kenh, nguoi, ma) => {
       const key = `${kenh}/${ma}`
       if (routed.has(key)) return routed.get(key)
-      const channel = now(kenh), du_an = Boolean(channel?.bat && allowed(channel, nguoi)) && (before.get(kenh) ?? channel.du_an)
+      const channel = now(kenh), old = before.get(kenh), moved = channel && old && old.du_an !== channel.du_an
+      // Moved while we waited: nobody can say for which of the two it was written. The Owner is asked, wherever the channel goes next.
+      const du_an = Boolean(channel?.bat && (allowed(channel, nguoi) || moved && allowed(old, nguoi))) && (moved ? [old.du_an, channel.du_an] : channel.du_an)
       if (ma !== undefined) routed.set(key, du_an)
       return du_an
     }
-    const wanted = (kenh, nguoi, ma) => Boolean(route(kenh, nguoi, ma) && now(kenh) && allowed(now(kenh), nguoi))
+    // Somebody taken off the list meanwhile is refused. The list of another project does not count: the Owner gets the message.
+    const wanted = (kenh, nguoi, ma) => {
+      const du_an = route(kenh, nguoi, ma), channel = now(kenh)
+      return Boolean(du_an && channel && (Array.isArray(du_an) || du_an !== channel.du_an || allowed(channel, nguoi)))
+    }
     // Kept before the first picture is fetched: the program may be stopped right there, and the batch comes again.
     const arrived = () => { if (routed.size) keep() }
     const { messages, cursor, pending, attempts } = await connection.receive(saved.cursor, { wanted, arrived, signal, attempts: saved.retry?.attempts })
@@ -85,7 +91,7 @@ export async function receive(ctx, name, connection, signal) {
 function add(ctx, ticket, messages, luu_y) {
   if (STATES[ticket.trang_thai].het) return false
   const noi_dung = messages.map(message => message.noi_dung).filter(text => text.trim()).join('\n\n') || '(chỉ có ảnh)'
-  sender(ctx, ticket, 'listener')(ticket.trang_thai === 'cho-khach' ? 'khach-tra-loi' : 'bo-sung', { noi_dung, luu_y }, messages)
+  sender(ctx, ticket, 'listener')(ctx.team.answers(ticket.id) ? 'khach-tra-loi' : 'bo-sung', { noi_dung, luu_y }, messages)
   return true
 }
 

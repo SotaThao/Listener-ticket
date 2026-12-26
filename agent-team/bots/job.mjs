@@ -70,7 +70,8 @@ async function prepare(ctx, job, work, signal) {
   mkdirSync(context, { recursive: true })
   const given = ['anh', 'request.md', 'messages.md', 'owner.md', 'luu-y.md', 'ban-giao'].map(name => ['context/' + name, name])
   for (const [from, to] of given) if (existsSync(join(ticket, from))) cpSync(join(ticket, from), join(context, to), { recursive: true })
-  if (existsSync(reportOf(ctx, job.number))) cpSync(reportOf(ctx, job.number), join(context, 'tai-hien'), { recursive: true })
+  const report = reportOf(ctx, job.number)
+  if (report && existsSync(report)) cpSync(report, join(context, 'tai-hien'), { recursive: true })
   if (job.kind === 'live') {
     for (const [name, source] of [['before.png', job.source], ['after.png', job.after]]) {
       const picture = join(cfg.jobs, `${source}-${name}`)

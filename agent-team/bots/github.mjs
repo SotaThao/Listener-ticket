@@ -18,6 +18,7 @@ export function askGitHub(request, token) {
     child.on('close', code => {
       try { resolve(JSON.parse(out)) } catch { reject(new Error(`github_cli kết thúc với mã ${code}`)) }
     })
-    child.stdin.end(JSON.stringify({ ...request, token }))
+    // Left open: when this program is gone the pipe closes, and the other one must not write to GitHub any more.
+    child.stdin.write(JSON.stringify({ ...request, token }) + '\n')
   })
 }

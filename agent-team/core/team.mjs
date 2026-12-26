@@ -97,13 +97,7 @@ export function openTeam(path, { readOnly = false } = {}) {
       db.exec('PRAGMA user_version = 3;')
     }
     // Only set when the channel moved to another project while the message was being received.
-    if (!one("SELECT 1 FROM pragma_table_info('tin_den') WHERE name = 'du_an'")) {
-      db.exec('ALTER TABLE tin_den ADD COLUMN du_an TEXT')
-      for (const { thu_tu, luu_y } of all("SELECT thu_tu, luu_y FROM tin_den WHERE trang_thai = 'hoi-owner' AND luu_y IS NOT NULL")) {
-        const [, du_an] = /^Kênh đã chuyển từ dự án (\S+) sang /.exec(JSON.parse(luu_y)[0]) || [] // it was only written down in words
-        if (du_an) run('UPDATE tin_den SET du_an = ? WHERE thu_tu = ?', du_an, thu_tu)
-      }
-    }
+    if (!one("SELECT 1 FROM pragma_table_info('tin_den') WHERE name = 'du_an'")) db.exec('ALTER TABLE tin_den ADD COLUMN du_an TEXT')
   })
 
   const row = id => {
@@ -433,14 +427,18 @@ export function openTeam(path, { readOnly = false } = {}) {
         for (const { kenh, ma, nguoi, noi_dung, tra_loi = null, anh = [], pictures, du_an, da_nhan } of messages) {
           const channel = one('SELECT * FROM kenh WHERE ma = ?', kenh)
           // `da_nhan`: it came while the channel was on, and only its picture took longer.
-          if (!kenh.startsWith(connection + ':') || !channel || !(channel.bat || da_nhan) || (channel.nguoi_gui && !JSON.parse(channel.nguoi_gui).includes(nguoi))) continue
+          if (!kenh.startsWith(connection + ':') || !channel || !(channel.bat || da_nhan)) continue
+          // The list of a new project says nothing about a message for the old one. The Owner gets that one below.
+          const [from, to = channel.du_an] = [du_an].flat() // two of them: it moved before the message came, see `receive`
+          const moved = from && (from !== channel.du_an || from !== to)
+          if (!(moved && da_nhan) && channel.nguoi_gui && !JSON.parse(channel.nguoi_gui).includes(nguoi)) continue
           if (!run('INSERT OR IGNORE INTO tin_den (kenh, ma, nguoi, noi_dung, tra_loi, anh) VALUES (?, ?, ?, ?, ?, ?)', kenh, ma, nguoi, noi_dung, tra_loi, JSON.stringify(anh)).changes) continue
           kept++
           // Check both the sender and duplicates before writing any file.
           if (pictures?.length && savePicture) run('UPDATE tin_den SET anh = ? WHERE kenh = ? AND ma = ?', JSON.stringify(pictures.map(savePicture)), kenh, ma)
-          if (du_an && du_an !== channel.du_an) {
-            const why = `Kênh đã chuyển từ dự án ${du_an} sang ${channel.du_an} trong lúc nhận tin.`
-            run("UPDATE tin_den SET trang_thai = 'hoi-owner', nhom = ma, luu_y = ?, du_an = ? WHERE kenh = ? AND ma = ?", JSON.stringify([why]), du_an, kenh, ma)
+          if (moved) {
+            const why = `Kênh đã chuyển từ dự án ${from} sang ${to} trong lúc nhận tin.`
+            run("UPDATE tin_den SET trang_thai = 'hoi-owner', nhom = ma, luu_y = ?, du_an = ? WHERE kenh = ? AND ma = ?", JSON.stringify([why]), from !== channel.du_an ? from : to, kenh, ma)
             tell(null, 'owner', 'tin-khong-ro', `${kenh}/${ma}: ${why} Vui lòng kiểm tra trước khi chọn ticket.`)
           }
         }
@@ -515,7 +513,14 @@ export function openTeam(path, { readOnly = false } = {}) {
       if (current.du_an !== projectOf(kenh) && messages.some(m => m.du_an !== current.du_an)) throw wrongProject()
       if (current.nguon === 'owner' || STATES[current.trang_thai].het) throw new Refused('state', 'Chọn ticket của khách đang mở.')
       const noi_dung = messages.map(m => m.noi_dung).filter(text => text.trim()).join('\n\n') || '(chỉ có ảnh)'
-      return team.event('listener', ticket, current.trang_thai === 'cho-khach' ? 'khach-tra-loi' : 'bo-sung', { noi_dung, luu_y }, undefined, undefined, messages)
+      return team.event('listener', ticket, team.answers(ticket) ? 'khach-tra-loi' : 'bo-sung', { noi_dung, luu_y }, undefined, undefined, messages)
+    },
+    /** Would a message for this ticket answer its question? Not while the question still waits to be sent: then it is about something earlier. */
+    answers(id) {
+      const { trang_thai, vao } = row(id)
+      if (trang_thai !== 'cho-khach') return false
+      const asked = all("SELECT den, trang_thai FROM tin WHERE ticket = ? AND hoi = ? AND trang_thai <> 'huy'", id, vao)
+      return !asked.length || asked.some(m => m.den !== 'khach' || m.trang_thai !== 'cho')
     },
     /** The ticket a message belongs to: one the customer sent, or one we sent. */
     ticketAt(kenh, ma) {

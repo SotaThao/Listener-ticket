@@ -88,7 +88,8 @@ test('a 422 of an earlier fix or text does not count for the next one', async t 
   assert.equal(team.get(id).trang_thai, 'cho-merge')
   team.setChannel('owner', { ma: 'tg:1', du_an: 'demo' })
   const issue = title => github(ctx, { op: 'issue', source: 'tg:1/4', title, messages: ['Ảnh'] })
-  for (const title of ['Ảnh', 'Ảnh', 'Ảnh lớn']) await assert.rejects(issue(title), /422/)
+  for (const title of ['Ảnh', 'Ảnh', 'Ảnh lớn', 'Ảnh', 'Ảnh']) await assert.rejects(issue(title), /422/)
+  assert.deepEqual(await issue('Ảnh'), { status: 'refused', code: 'github_422' })
 })
 
 test('repeated 422 during PR watching also reaches the Owner', async t => {
@@ -286,7 +287,8 @@ for (const [why, first, then, blocks] of [
   if (!blocks) {
     const before = looks.length
     await watch(s.ctx)
-    assert.equal(looks.length, before, 'a settled one is not asked again')
+    // A closed one can be opened and merged by somebody, so it is asked again, but only right before a merge.
+    assert.equal(looks.length, before + (why === 'that was closed' ? 1 : 0), 'a settled one is not asked again')
   }
   assert.equal(s.team.get(next).trang_thai, 'cho-merge')
 })
@@ -323,6 +325,64 @@ test('the next merge waits for a pull request that was merged by hand after its 
   answer = { ...merged, deployed: 'verified' }
   await watch(s.ctx)
   assert.deepEqual(merges, [112])
+})
+
+test('the next merge waits for a closed pull request that somebody opened again and merged', async t => {
+  let answer = { status: 'closed', head: 'h1' }, waiting = true
+  const merges = [], looks = [], s = await setup(t, {}, { github: async ({ op, pr }) => {
+    if (op === 'merge') merges.push(pr)
+    if (pr === 111) { looks.push(op); return answer }
+    return op === 'look' ? { ...ready, reasons: waiting ? ['ci_running'] : [] } : merged
+  } })
+  const id = queued(s, 11, { pr: 111 })
+  queued(s, 12, { pr: 112 })
+  s.team.event('owner', id, 'dung', { ly_do: 'Dừng' })
+  await watch(s.ctx)
+  await watch(s.ctx)
+  assert.equal(looks.length, 1, 'not asked every round')
+  answer = merged
+  waiting = false
+  await watch(s.ctx)
+  await watch(s.ctx)
+  assert.deepEqual(merges, [])
+  answer = { ...merged, deployed: 'verified' }
+  await watch(s.ctx)
+  assert.deepEqual(merges, [112])
+})
+
+test('the next merge waits for the earlier pull request of a ticket that was started again', async t => {
+  let answer = { ...merged, deployed: 'unverified', reasons: ['other_content'], proofs: { content: 'fail' } }, waiting = true
+  const merges = [], s = await setup(t, {}, { github: async ({ op, pr }) => {
+    if (op === 'merge') merges.push(pr)
+    return pr === 111 ? answer : op === 'look' ? { ...ready, reasons: waiting ? ['ci_running'] : [] } : merged
+  } })
+  const id = queued(s, 11, { pr: 111 })
+  queued(s, 12, { pr: 112 })
+  await watch(s.ctx)
+  s.team.event('owner', id, 'tra-loi', { den: 'san-sang', noi_dung: 'Làm lại' })
+  assert.equal(s.team.get(id).pr, null)
+  answer = merged
+  waiting = false
+  await watch(s.ctx)
+  assert.deepEqual(merges, [])
+  answer = { ...merged, deployed: 'verified' }
+  await watch(s.ctx)
+  assert.deepEqual(merges, [112])
+})
+
+test('the next merge waits, and the Owner hears why, when GitHub keeps refusing to show the pull request of a stopped ticket', async t => {
+  const merges = [], s = await setup(t, {}, { github: async ({ op, pr }) => {
+    if (op === 'merge') merges.push(pr)
+    return pr === 111 ? { status: 'error', code: 'github_422' } : op === 'look' ? ready : merged
+  } })
+  const id = queued(s, 11, { pr: 111 })
+  queued(s, 12, { pr: 112 })
+  s.team.event('owner', id, 'dung', { ly_do: 'Dừng' })
+  for (let i = 0; i < 7; i++) await watch(s.ctx)
+  assert.deepEqual(merges, [])
+  const told = []
+  for (let m; (m = s.team.takeMessage('dieu-phoi', 'o')); s.team.messageSent('o', m.id, 'x')) told.push(m.noi_dung)
+  assert.equal(told.filter(text => /PR #111/.test(text)).length, 1)
 })
 
 for (const reasons of [['behind_main'], []]) test('the program neither updates nor merges a pull request without its evidence: ' + (reasons[0] || 'ready'), async t => {
