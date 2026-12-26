@@ -114,6 +114,7 @@ td code{white-space:nowrap}
 .row span.v{border-color:var(--good);color:var(--good);background:transparent}
 .blocks{display:flex;gap:5px;height:74px}
 .blocks span{flex:1;display:grid;place-items:center;text-align:center;font-size:13px;line-height:1.3;border-radius:6px;background:var(--soft);border:1px solid var(--line);padding:4px}
+.lanes{display:grid;grid-template-columns:repeat(2,1fr);gap:12px;margin:14px 0}.lanes .box{margin:0}@media(max-width:760px){.lanes{grid-template-columns:1fr}}
 .prop ul{margin:0 0 12px;padding-left:20px;max-width:76ch}
 .prop li{margin-bottom:5px}
 footer{padding:14px 0 60px}
@@ -130,7 +131,7 @@ footer{padding:14px 0 60px}
 <header>
   <h1>Kiến trúc hiện tại của Listener-ticket và đề xuất</h1>
   <p>Hệ thống biến tin nhắn trong nhóm Telegram thành GitHub issue, cho Agent kiểm chứng issue đó. Với Microbig, nó đi tiếp tới bản sửa đã lên website.</p>
-  <p class="meta">Khảo sát <code>main</code> tại <code>a012d63</code>, 25/12/2026. Chỉ đọc repo, không truy cập máy chủ gw-01.</p>
+  <p class="meta">Khảo sát <code>main</code> tại <code>a012d63</code>, 25/12/2026. Chỉ đọc repo; riêng phần Admin có đối chiếu với gw-01. Đề xuất 6 cập nhật theo <code>7c669d2</code> cùng ngày.</p>
   <div class="stages">
     <div class="g1"><b>GĐ1 · Ghi ticket</b><p>Đọc tin, phân loại, tạo hoặc bổ sung issue. Dùng cho mọi dự án.</p></div>
     <div class="g2"><b>GĐ2 · Tái hiện</b><p>Agent mở website thật, chụp ảnh, tìm nguyên nhân, cập nhật issue. Có ở Nexora và Microbig.</p></div>
@@ -139,7 +140,7 @@ footer{padding:14px 0 60px}
 </header>
 
 <nav aria-label="Mục lục"><div>
-  <a href="#duong-di">Đường đi</a><a href="#tien-trinh">Tiến trình</a><a href="#gd1">Bên trong GĐ1</a><a href="#agent">Agent và model</a><a href="#de-xuat">Đề xuất</a><a href="#chua-ro">Chưa xác minh</a>
+  <a href="#duong-di">Đường đi</a><a href="#tien-trinh">Tiến trình</a><a href="#gd1">Bên trong GĐ1</a><a href="#agent">Agent và model</a><a href="#cai-dat">Admin</a><a href="#menu">Menu cài đặt</a><a href="#lien-ket">Liên kết UI</a><a href="#ux">Trải nghiệm</a><a href="#thao-tac">Thao tác cài đặt</a><a href="#de-xuat">Đề xuất</a><a href="#chua-ro">Chưa xác minh</a>
 </div></nav>
 
 <main>
@@ -202,6 +203,121 @@ footer{padding:14px 0 60px}
   <p>Khác biệt ở dòng cuối là lý do của <a href="#p2">đề xuất 2</a>.</p>
 </section>
 
+<section id="cai-dat">
+  <h2>Admin: nhóm trang Tài nguyên &amp; Cài đặt</h2>
+  <p>Menu có sáu mục, nhưng khi bấm lưu, thay đổi đi theo một trong bốn đường khác nhau. Khung nét đứt là đường không để lại dấu trong Lịch sử thay đổi.</p>
+  <div class="lanes"><div class="box shut"><b>1. secretd</b><div class="chips"><span>Key &amp; Secrets</span><span>Tài khoản Codex</span><span>Model: Assistant</span><span>Model: Dự phòng</span><span>Model: Code Repro</span></div><p class="cap">Ai ghi: tiến trình root<br>Lưu ở: <code>/etc/tg-triage/secrets/</code></p><p class="cap">Lịch sử: <b style="color:var(--good)">có, kèm thông báo Telegram</b></p></div><div class="box open"><b>2. Listener</b><div class="chips"><span>Dự án</span></div><p class="cap">Ai ghi: bot, nên bot dừng thì không sửa được<br>Lưu ở: <code>project-routes.json</code></p><p class="cap">Lịch sử: <b style="color:var(--bad)">không có</b></p></div><div class="box open"><b>3. Admin tự ghi</b><div class="chips"><span>Model: Agent Microbig</span></div><p class="cap">Ai ghi: trang Admin<br>Lưu ở: <code>microbig-models.json</code></p><p class="cap">Lịch sử: <b style="color:var(--bad)">không có, chỉ giữ một bản trước</b></p></div><div class="box open"><b>4. microbig-vendors</b><div class="chips"><span>Model: Kết nối vendor</span></div><p class="cap">Ai ghi: tiến trình root, chạy khi được gọi<br>Lưu ở: <code>/data/agent-vendors/</code></p><p class="cap">Lịch sử: <b style="color:var(--bad)">không có, chỉ có trong journal máy chủ</b></p></div></div>
+  <p>Hai mục còn lại chỉ để xem: Tổng quan và Lịch sử thay đổi.</p>
+  <h3>Mỗi lựa chọn model áp dụng cho đâu</h3>
+  <div class="scroll"><table>
+    <thead><tr><th>Thẻ trên trang AI &amp; Model</th><th>GĐ1</th><th>GĐ2 Nexora</th><th>GĐ2 và GĐ3 Microbig</th></tr></thead>
+    <tbody>
+      <tr><th>Assistant</th><td>Có</td><td><b style="color:var(--bad)">Có, trang không ghi</b></td><td>Không</td></tr>
+      <tr><th>Dự phòng khi hết hạn mức</th><td>Có</td><td><b style="color:var(--bad)">Không</b>, luôn chuyển sang DeepSeek</td><td>Không, GĐ2 chờ</td></tr>
+      <tr><th>Agent Microbig</th><td>Không</td><td>Không</td><td>Có</td></tr>
+      <tr><th>Code Repro</th><td>Chỉ tính năng Code Repro của bot</td><td>Không, trừ worker cũ</td><td>Không</td></tr>
+    </tbody>
+  </table></div>
+  <h3>Năm điểm lệch</h3>
+  <ul>
+    <li><b>Model của Nexora bị ẩn.</b> Đổi model Assistant cũng đổi model GĐ2 Nexora. Dù bạn chọn “Chờ App Server”, khi Codex lỗi GĐ2 Nexora vẫn gửi ticket sang DeepSeek. Bản đang chạy trên gw-01 cũng vậy.</li>
+    <li><b>Lịch sử thiếu ba trong bốn đường.</b> Chuyển dự án sang Ghi ticket thật, đổi model Microbig, kết nối và gỡ vendor đều không hiện. Trang chỉ cho xem 10 dòng mới nhất.</li>
+    <li><b>Token GitHub nằm ngoài trang Key.</b> Token riêng của dự án và token giao hàng không hiện ở đó, nên không ai được nhắc khi sắp hết hạn.</li>
+    <li><b>Một câu đã sai.</b> Trang ghi đăng nhập vendor “chỉ Agent Microbig dùng”, nhưng phần Dự phòng của GĐ1 cũng dùng được.</li>
+    <li><b>Tổng quan mới có năm ô.</b> Chưa có dự án, vendor và Agent Microbig.</li>
+  </ul>
+  <p>Nên giữ: Admin không có Internet, không tự ghi được key, và luôn hỏi lại mật khẩu khi lưu. Cách sửa nằm ở <a href="#p7">đề xuất 7, 8 và 9</a>.</p>
+</section>
+
+<section id="menu">
+  <h2>Admin: menu cài đặt chia đã hợp lý chưa</h2>
+  <p>Chưa. Menu chia theo loại kỹ thuật, còn bạn nghĩ theo việc, nên một việc thường nằm ở nhiều nơi.</p>
+  <div class="scroll"><table>
+    <thead><tr><th>Việc của bạn</th><th>Phải vào</th></tr></thead>
+    <tbody>
+      <tr><th>Thêm đăng nhập AI</th><td>Codex ở <b>Tài khoản Codex</b>; Claude, Antigravity ở <b>AI &amp; Model</b></td></tr>
+      <tr><th>Đổi AI cho Microbig</th><td><b>AI &amp; Model</b> và <b>Tài khoản Codex</b></td></tr>
+      <tr><th>Thay token GitHub của Microbig</th><td><b>Dự án</b> và <b style="color:var(--bad)">máy chủ</b>, không phải Key &amp; Secrets</td></tr>
+      <tr><th>Bật, tắt GĐ3 hay tự merge</th><td><b style="color:var(--bad)">Không có trong nhóm này</b>, nằm ở Báo cáo Agent</td></tr>
+      <tr><th>Xem ai đã đổi gì</th><td><b>Lịch sử thay đổi</b> và lịch sử riêng của GĐ3</td></tr>
+    </tbody>
+  </table></div>
+  <h3>Điểm cần sửa</h3>
+  <ul>
+    <li><b>Tổng quan không phải tổng quan.</b> Sau năm ô tình trạng là toàn bộ thẻ của năm mục kia, dài 7,4 màn hình trên điện thoại.</li>
+    <li><b>AI &amp; Model lẫn hai việc:</b> kết nối hãng, và chọn nơi nào dùng model nào.</li>
+    <li><b>Cảnh báo dẫn sai chỗ.</b> Dải “key sắp hết hạn” mở Tổng quan, không mở đúng key cần thay.</li>
+    <li><b>Nhãn dự án không có tác dụng ở đây.</b> Chọn Microbig thì nhãn vẫn hiện, nhưng key và tài khoản Codex áp dụng cho cả hệ thống.</li>
+    <li><b>Tên chồng nhau.</b> Hai trang “Tổng quan”; ba tên “Key &amp; cấu hình”, “Key &amp; Secrets”, “Key &amp; tài khoản”.</li>
+  </ul>
+  <p>Mục Dự án là rõ nhất và nên giữ. Menu đề xuất nằm ở <a href="#p14">đề xuất 14</a>.</p>
+</section>
+
+<section id="lien-ket">
+  <h2>Admin: các trang nối với nhau ra sao</h2>
+  <p>Tôi bấm thử từng liên kết trên giao diện thật, dùng dữ liệu mẫu. Khung nét đứt là nơi không có địa chỉ riêng: tải lại trang hoặc gửi link đều mất chỗ đang xem.</p>
+  <div class="lanes">
+    <div class="box open"><b>Một batch</b><div class="chips"><span>→ Lượt</span><span>→ GitHub</span></div><p class="cap">Tải lại: về batch đầu danh sách</p></div>
+    <div class="box shut"><b>Một lượt · <code>#run-15</code></b><div class="chips"><span>→ GitHub</span></div><p class="cap">Tải lại: giữ đúng lượt, mất bộ lọc</p></div>
+    <div class="box open"><b>Chi phí, đang lọc 30 ngày</b><div class="chips"><span>→ Lượt</span><span>→ GitHub</span></div><p class="cap">Tải lại: về 7 ngày, tất cả giai đoạn</p></div>
+    <div class="box open"><b>Một báo cáo Agent</b><div class="chips"><span>→ GitHub</span></div><p class="cap">Tải lại: về khu Tổng quan. Bấm lùi: rời trang Báo cáo</p></div>
+    <div class="box shut"><b>Một mục cài đặt · <code>#secrets/models</code></b><div class="chips"><span>→ Tài khoản Codex</span></div><p class="cap">Tải lại: giữ đúng mục</p></div>
+    <div class="box open"><b>Dự án đang xem</b><div class="chips"><span>→ Batch</span></div><p class="cap">Tải lại: về “Tất cả dự án”</p></div>
+  </div>
+  <h3>Sáu điểm lệch, nặng trước</h3>
+  <ul>
+    <li><b>Chi phí không theo dự án đang chọn.</b> Chọn Microbig, trang vẫn hiện nhãn “Microbig” nhưng tiền và ticket là của mọi dự án. Trong mẫu thử, menu đếm 8 lượt, còn trang này cộng 16. Báo cáo Agent cũng vậy: chọn Nexora vẫn thấy ticket Microbig.</li>
+    <li><b>Báo cáo Agent không có địa chỉ.</b> Không gửi được link “duyệt ticket này”. Mở ticket rồi bấm lùi thì rời luôn trang, dễ gặp nhất trên điện thoại.</li>
+    <li><b>Các trang nối nhau bằng GitHub.</b> Batch, lượt và chi phí không mở thẳng được báo cáo Agent của cùng ticket, và báo cáo không dẫn ngược lại.</li>
+    <li><b>Trang cài đặt mở ra ở giữa.</b> Cuộn xuống ở Tổng quan rồi bấm AI &amp; Model thì tiêu đề nằm ngoài màn hình.</li>
+    <li><b>Địa chỉ sai không báo gì.</b> Trang batch hiện ra, còn thanh địa chỉ giữ nguyên.</li>
+    <li><b>Lệch nhỏ.</b> Menu ghi “Tổng quan”, trang ghi “Key &amp; cấu hình”. Tab trình duyệt luôn là “Listener Admin”. Link ticket lúc mở tab mới, lúc thay luôn trang Admin.</li>
+  </ul>
+  <p>Đang tốt: cả mười mục menu mở đúng trang, link sâu vẫn giữ sau khi đăng nhập, lùi và tiến chạy đúng giữa batch, lượt và chi phí. Cách sửa nằm ở <a href="#p10">đề xuất 10 và 11</a>.</p>
+</section>
+
+<section id="ux">
+  <h2>Admin: dùng thật thì thế nào</h2>
+  <p>Tôi đi theo bảy việc thường ngày trên bản dựng với dữ liệu mẫu.</p>
+  <div class="scroll"><table>
+    <thead><tr><th>Việc của bạn</th><th>Kết quả thử</th><th>Đánh giá</th></tr></thead>
+    <tbody>
+      <tr><th>Biết có ticket đang chờ</th><td>Vào thẳng trang batch, menu không đếm, không có lời nhắc</td><td><b style="color:var(--bad)">Yếu</b></td></tr>
+      <tr><th>Tìm batch bị lỗi</th><td>Mỗi dòng chỉ có tên nhóm, mã và số tin. Không có bộ lọc hay ô tìm</td><td><b style="color:var(--bad)">Yếu</b></td></tr>
+      <tr><th>Đổi model</th><td>Bốn ô mật khẩu, mười nút. Rời trang thì mất lựa chọn, không báo</td><td><b style="color:var(--bad)">Yếu</b></td></tr>
+      <tr><th>Xem chi phí trên điện thoại</th><td>Dài 19 màn hình, link chỉ cao 16 px</td><td><b style="color:var(--bad)">Yếu</b></td></tr>
+      <tr><th>Trả lời một ticket</th><td>Ba lần bấm, có câu soạn sẵn. Chữ đang gõ còn nguyên cả khi hết phiên</td><td><b style="color:var(--good)">Tốt</b></td></tr>
+      <tr><th>Dừng khẩn cấp</th><td>Luôn hiện ở Báo cáo Agent, nói rõ hậu quả</td><td><b style="color:var(--good)">Tốt</b></td></tr>
+      <tr><th>Mất kết nối</th><td>Báo rõ, giữ dữ liệu cũ. Riêng ô “Bot: Đang chạy” vẫn xanh</td><td>Khá</td></tr>
+    </tbody>
+  </table></div>
+  <p>Nền tảng tốt: chữ đủ tương phản ở cả giao diện sáng và tối, không tràn ngang trên điện thoại, viền focus luôn hiện. Còn thiếu nút Đăng xuất và link bỏ qua menu cho người dùng bàn phím. Cách sửa nằm ở <a href="#p12">đề xuất 12 và 13</a>.</p>
+</section>
+
+<section id="thao-tac">
+  <h2>Trang cài đặt: vướng ở thao tác nào</h2>
+  <p>Tôi làm các thao tác chính ở sáu trang, gồm cả nhập sai mật khẩu, lỗi và lúc đang chờ. Có sáu lỗi nên sửa, xếp theo mức ảnh hưởng.</p>
+  <div class="scroll"><table>
+    <thead><tr><th>Bạn làm</th><th>Bây giờ</th><th>Nên là</th></tr></thead>
+    <tbody>
+      <tr><th>Dán key mới, gõ sai mật khẩu</th><td><b style="color:var(--bad)">Mất key vừa dán</b></td><td>Giữ key, chỉ xóa ô mật khẩu</td></tr>
+      <tr><th>Mở form Thay key, sang trang Tài khoản Codex</th><td><b style="color:var(--bad)">Mọi nút bị khóa, không nói lý do</b></td><td>Chỉ khóa khi có thao tác đang chạy, ghi rõ lý do</td></tr>
+      <tr><th>Đang điền form dự án, bấm Làm mới</th><td><b style="color:var(--bad)">Mất cả form, không hỏi</b></td><td>Cập nhật danh sách, giữ form</td></tr>
+      <tr><th>Bấm Cấu hình ở Microbig</th><td><b style="color:var(--bad)">Form hiện dưới dự án cuối danh sách</b></td><td>Mở ngay dưới dòng Microbig</td></tr>
+      <tr><th>Kết nối vendor trên điện thoại</th><td><b style="color:var(--bad)">Nút “Mở trang đăng nhập” bị thanh đầu trang che</b></td><td>Chừa khoảng trống khi tự cuộn</td></tr>
+      <tr><th>Thêm tài khoản Codex, gõ sai mật khẩu</th><td><b style="color:var(--bad)">Form đóng, mất tên vừa gõ</b></td><td>Giữ form và tên</td></tr>
+    </tbody>
+  </table></div>
+  <h3>Phần đang làm tốt</h3>
+  <ul>
+    <li>Rời trang khi đang thay key hoặc đang chờ mã thiết bị, quay lại vẫn theo dõi tiếp được.</li>
+    <li>Form dự án, form vendor và lựa chọn model còn nguyên khi gõ sai mật khẩu.</li>
+    <li>Lỗi đọc repo và key hỏng đều được báo rõ, ngay trong form.</li>
+    <li>Bốn trang thử trên điện thoại không tràn ngang.</li>
+  </ul>
+  <p>Cách sửa nằm ở <a href="#p15">đề xuất 15</a>. Kết quả từng trang và các điểm nhỏ nằm trong bản Markdown.</p>
+</section>
+
 <section id="de-xuat">
   <h2>Đề xuất, theo thứ tự nên làm</h2>
   <p>Việc 2 quan trọng nhất. Việc 1 nhỏ và mở đường cho nó.</p>
@@ -211,7 +327,16 @@ footer{padding:14px 0 60px}
     <a href="#p3"><span>3</span><span>Chạy kiểm tự động trên mỗi PR</span><span>Vừa</span><span>Tiếp theo</span></a>
     <a href="#p4"><span>4</span><span>Gỡ GĐ2 Python cũ</span><span>Vừa</span><span>Sau khi có việc 3</span></a>
     <a href="#p5"><span>5</span><span>Gom cấu hình Microbig về một file dự án</span><span>Vừa</span><span>Khi dự án khác cần GĐ3</span></a>
-    <a href="#p6"><span>6</span><span>Chia nhỏ <code>rules_intake.py</code></span><span>Lớn</span><span>Làm dần, mỗi lần sửa tới</span></a>
+    <a href="#p6"><span>6</span><span>Chia nhỏ <code>rules_intake.py</code></span><span>Lớn</span><span><b style="color:var(--good)">Đã xong</b>, PR #105</span></a>
+    <a href="#p7"><span>7</span><span>Hiện đúng model của GĐ2 Nexora</span><span>Nhỏ</span><span>Ngay, làm được độc lập</span></a>
+    <a href="#p8"><span>8</span><span>Một lịch sử cho cả bốn đường ghi của Admin</span><span>Vừa</span><span>Sau việc 7</span></a>
+    <a href="#p9"><span>9</span><span>Hiện đủ token GitHub ở trang Key</span><span>Nhỏ</span><span>Cùng việc 8</span></a>
+    <a href="#p10"><span>10</span><span>Sửa Chi phí theo dự án và lỗi điều hướng nhỏ</span><span>Nhỏ</span><span>Ngay, làm được độc lập</span></a>
+    <a href="#p11"><span>11</span><span>Địa chỉ riêng và nối chéo theo ticket</span><span>Vừa</span><span>Sau việc 10</span></a>
+    <a href="#p12"><span>12</span><span>Đưa việc cần bạn làm lên trước</span><span>Vừa</span><span>Cùng việc 10</span></a>
+    <a href="#p13"><span>13</span><span>Một cách lưu cho mọi cài đặt</span><span>Vừa</span><span>Sau việc 12</span></a>
+    <a href="#p14"><span>14</span><span>Xếp lại menu Tài nguyên &amp; Cài đặt</span><span>Vừa</span><span>Trước việc 13, cùng việc 7</span></a>
+    <a href="#p15"><span>15</span><span>Sửa sáu lỗi thao tác ở trang cài đặt</span><span>Nhỏ</span><span>Ngay, làm được độc lập</span></a>
   </div>
 
   <article class="prop" id="p1">
@@ -288,22 +413,129 @@ footer{padding:14px 0 60px}
   </article>
 
   <article class="prop" id="p6">
-    <h3>6. Chia nhỏ <code>rules_intake.py</code></h3>
-    <p>File này dài 4.114 dòng, có hàm dài 648 dòng, và thuộc nhóm file Python được sửa nhiều nhất từ 01/12.</p>
+    <h3>6. Chia nhỏ <code>rules_intake.py</code> <b style="color:var(--good)">· Đã xong</b></h3>
+    <p>PR #105 đã tách file này thành 7 module. Chỉ chuyển chỗ, không đổi hành vi.</p>
     <div class="ba">
-      <div><h4>Bây giờ</h4><div class="blocks"><span>rules_intake.py<br>4.114 dòng</span></div></div>
+      <div><h4>Trước</h4><div class="blocks"><span>rules_intake.py<br>4.114 dòng</span></div></div>
       <i aria-hidden="true">→</i>
-      <div><h4>Sau khi sửa</h4><div class="blocks"><span>Lọc trước</span><span>Đánh giá</span><span>Vòng đời</span><span>Kéo tin cha</span><span>Ghi issue</span></div></div>
+      <div><h4>Bây giờ</h4><div class="row"><span>Nhận tin, chạy lại</span>→<span class="v">rules_intake · 311</span></div><div class="row"><span>Lọc trước, đánh giá</span>→<span class="v">rules_evaluation · 419</span></div><div class="row"><span>Xử lý một nhóm tin</span>→<span class="v">rules_batch · 946</span></div><div class="row"><span>Tin đơn, reply, bổ sung</span>→<span class="v">rules_replies · 718</span></div><div class="row"><span>Ticket liên quan, tái diễn</span>→<span class="v">rules_lifecycle · 763</span></div><div class="row"><span>Kéo tin gốc</span>→<span class="v">rules_parent_pull · 387</span></div><div class="row"><span>Tạo ticket, nối bình luận</span>→<span class="v">rules_effects · 341</span></div><div class="row"><span>Hỏi và báo ở nhóm xử lý</span>→<span class="v">rules_ops · 267</span></div><p class="cap">Số bên phải là số dòng.</p></div>
     </div>
-    <ul><li>Tách từng phần khi có việc cần sửa ở đó. Không viết lại một lượt.</li></ul>
+    <ul><li>Còn lại: hàm <code>_process_batch_inner</code> dài 648 dòng được chuyển nguyên. Chia nhỏ hàm này là sửa logic, nên làm riêng.</li></ul>
+  </article>
+
+  <article class="prop" id="p7">
+    <h3>7. Hiện đúng model của GĐ2 Nexora</h3>
+    <p>Trang AI &amp; Model chưa cho biết lựa chọn nào điều khiển Nexora.</p>
+    <div class="ba">
+      <div><h4>Bây giờ</h4><div class="row"><span>Assistant</span>→<span class="">GĐ1</span></div><div class="row"><span>Assistant</span>→<span class="x">GĐ2 Nexora, không ghi trên trang</span></div><div class="row"><span>Codex hết hạn mức</span>→<span class="x">DeepSeek, bất kể lựa chọn</span></div></div>
+      <i aria-hidden="true">→</i>
+      <div><h4>Sau khi sửa</h4><div class="row"><span>Assistant</span>→<span class="v">ghi rõ: GĐ1 và GĐ2 Nexora</span></div><div class="row"><span>Codex hết hạn mức</span>→<span class="v">theo đúng lựa chọn của bạn</span></div></div>
+    </div>
+    <ul><li><b>Cần bạn quyết:</b> khi Codex hết hạn mức, GĐ2 Nexora nên chờ hay chuyển sang DeepSeek?</li></ul>
+  </article>
+
+  <article class="prop" id="p8">
+    <h3>8. Một lịch sử cho cả bốn đường ghi</h3>
+    <p>Trang Lịch sử chỉ thấy những gì đi qua <code>secretd</code>.</p>
+    <div class="ba">
+      <div><h4>Bây giờ</h4><div class="row"><span>Key, tài khoản, model GĐ1</span>→<span class="v">Lịch sử</span></div><div class="row"><span>Dự án, Microbig, vendor</span>→<span class="x">không có</span></div></div>
+      <i aria-hidden="true">→</i>
+      <div><h4>Sau khi sửa</h4><div class="row"><span>Cả bốn đường</span>→<span class="v">Lịch sử, lọc theo mục</span></div></div>
+    </div>
+    <ul><li>Ghi lúc nào, mục nào, đổi từ đâu sang đâu. Không ghi giá trị key.</li><li>Làm phần Dự án trước, vì chuyển sang Ghi ticket thật có tác động lớn nhất.</li></ul>
+  </article>
+
+  <article class="prop" id="p9">
+    <h3>9. Hiện đủ token GitHub ở trang Key</h3>
+    <p>Thay token Microbig hiện phải nhớ nhiều nơi, mà trang Key không liệt kê.</p>
+    <div class="ba">
+      <div><h4>Bây giờ</h4><div class="row"><span>Token của bot</span>→<span class="v">Key &amp; Secrets</span></div><div class="row"><span>Token dự án, token giao hàng</span>→<span class="x">không hiện</span></div></div>
+      <i aria-hidden="true">→</i>
+      <div><h4>Sau khi sửa</h4><div class="row"><span>Mọi token GitHub</span>→<span class="v">Key &amp; Secrets, chỉ xem</span></div></div>
+    </div>
+    <ul><li>Hiện có hay chưa, thay lần cuối và ngày hết hạn. Chưa cần chuyển nơi lưu.</li></ul>
+  </article>
+
+  <article class="prop" id="p10">
+    <h3>10. Sửa Chi phí theo dự án và lỗi điều hướng nhỏ</h3>
+    <p>Trang Chi phí hiện nhãn dự án nhưng cộng tiền của mọi dự án.</p>
+    <div class="ba">
+      <div><h4>Bây giờ</h4><div class="row"><span>Chọn Microbig</span>→<span class="x">chi phí mọi dự án</span></div><div class="row"><span>Đổi mục cài đặt</span>→<span class="x">mở ra ở giữa trang</span></div></div>
+      <i aria-hidden="true">→</i>
+      <div><h4>Sau khi sửa</h4><div class="row"><span>Chọn Microbig</span>→<span class="v">chi phí Microbig</span></div><div class="row"><span>Đổi mục cài đặt</span>→<span class="v">mở ở đầu trang</span></div></div>
+    </div>
+    <ul><li>Địa chỉ lạ thì báo rõ. Tên menu, tiêu đề trang và tab trình duyệt dùng chung một nguồn. Link ticket luôn mở tab mới.</li></ul>
+  </article>
+
+  <article class="prop" id="p11">
+    <h3>11. Địa chỉ riêng và nối chéo theo ticket</h3>
+    <p>Mã ticket là thứ chung của batch, lượt, chi phí và báo cáo, nên dùng nó để nối.</p>
+    <div class="ba">
+      <div><h4>Bây giờ</h4><div class="row"><span>Batch</span>→<span>Lượt</span>→<span>GitHub</span></div><div class="row"><span>Báo cáo Agent</span>→<span>GitHub</span></div></div>
+      <i aria-hidden="true">→</i>
+      <div><h4>Sau khi sửa</h4><div class="row"><span>Batch, lượt, chi phí</span>⇄<span class="v">Báo cáo Agent #47</span></div><div class="row"><span>Telegram</span>→<span class="v">đúng ticket cần duyệt</span></div></div>
+    </div>
+    <ul><li>Dự án và bộ lọc nằm trong địa chỉ, nên tải lại không mất. Các link cũ vẫn chạy.</li></ul>
+  </article>
+
+  <article class="prop" id="p12">
+    <h3>12. Đưa việc cần bạn làm lên trước</h3>
+    <p>Mở Admin là phải thấy ngay còn việc gì chờ mình.</p>
+    <div class="ba">
+      <div><h4>Bây giờ</h4><div class="row"><span class="x">Báo cáo Agent</span></div><div class="row"><span class="x">Microbig-DEV · #00019f3ac1d2 · Đã xử lý · 3 tin</span></div></div>
+      <i aria-hidden="true">→</i>
+      <div><h4>Sau khi sửa</h4><div class="row"><span class="v">Báo cáo Agent · 2 việc chờ bạn</span></div><div class="row"><span class="v">13:22 · “Ảnh sản phẩm bị vỡ…” · Lỗi xử lý</span></div></div>
+    </div>
+    <ul><li>Thêm bộ lọc “Cần xem” cho batch. Trạng thái dùng chữ tiếng Việt.</li><li>Trên điện thoại, bảng lượt ở Chi phí chỉ hiện 10 dòng, có nút xem thêm.</li></ul>
+  </article>
+
+  <article class="prop" id="p13">
+    <h3>13. Một cách lưu cho mọi cài đặt</h3>
+    <p>Phần GĐ3 đã có hộp xác nhận tốt. Các trang cài đặt nên dùng chung hộp đó.</p>
+    <div class="ba">
+      <div><h4>Bây giờ</h4><div class="row"><span>AI &amp; Model</span>→<span class="x">4 ô mật khẩu nằm sẵn</span></div><div class="row"><span>Rời trang</span>→<span class="x">mất lựa chọn, không báo</span></div></div>
+      <i aria-hidden="true">→</i>
+      <div><h4>Sau khi sửa</h4><div class="row"><span>Kiểm tra và lưu</span>→<span class="v">một hộp: đổi gì, áp dụng đâu, mật khẩu</span></div><div class="row"><span>Rời trang</span>→<span class="v">giữ lại và báo chưa lưu</span></div></div>
+    </div>
+    <ul><li>Làm cùng lúc: nút Đăng xuất và link bỏ qua menu.</li></ul>
+  </article>
+
+  <article class="prop" id="p14">
+    <h3>14. Xếp lại menu Tài nguyên &amp; Cài đặt</h3>
+    <p>Vẫn sáu mục, đổi tên bốn mục và chuyển một thẻ. Địa chỉ cũ vẫn chạy.</p>
+    <div class="scroll"><table>
+      <thead><tr><th>Bây giờ</th><th>Đề xuất</th><th>Thay đổi</th></tr></thead>
+      <tbody>
+        <tr><th>Tổng quan</th><td><b style="color:var(--good)">Tình trạng</b></td><td>Chỉ còn các ô, việc cần xử lý lên đầu. Bấm ô nào mở đúng mục đó</td></tr>
+        <tr><th>Dự án</th><td>Dự án</td><td>Hiện thêm model đang dùng và trạng thái GĐ3</td></tr>
+        <tr><th>Tài khoản Codex</th><td><b style="color:var(--good)">Kết nối AI</b></td><td>Nhận thêm thẻ Kết nối vendor: mọi đăng nhập AI ở một nơi</td></tr>
+        <tr><th>AI &amp; Model</th><td><b style="color:var(--good)">Model</b></td><td>Chỉ chọn model, xếp theo GĐ1, GĐ2 Nexora, GĐ2 và GĐ3 Microbig</td></tr>
+        <tr><th>Key &amp; Secrets</th><td><b style="color:var(--good)">Key hệ thống</b></td><td>Thêm token dự án và token giao hàng, chỉ xem</td></tr>
+        <tr><th>Lịch sử thay đổi</th><td>Lịch sử thay đổi</td><td>Gộp mọi nguồn, kể cả GĐ3</td></tr>
+      </tbody>
+    </table></div>
+    <ul><li>Công tắc GĐ3 vẫn ở Báo cáo Agent, cạnh nút Dừng khẩn cấp. Trang Dự án chỉ hiện trạng thái và dẫn tới đó.</li><li>Ẩn nhãn dự án ở trang cài đặt, thay bằng dòng “Áp dụng cho” trên từng thẻ.</li></ul>
+  </article>
+
+  <article class="prop" id="p15">
+    <h3>15. Sửa sáu lỗi thao tác ở trang cài đặt</h3>
+    <p>Việc nhỏ, không cần chờ đề xuất 13 hay 14.</p>
+    <div class="ba">
+      <div><h4>Bây giờ</h4><div class="row"><span>Sai mật khẩu</span>→<span class="x">mất key, mất tên tài khoản</span></div><div class="row"><span>Form key đang mở</span>→<span class="x">khóa trang khác</span></div><div class="row"><span>Làm mới</span>→<span class="x">xóa form dự án</span></div></div>
+      <i aria-hidden="true">→</i>
+      <div><h4>Sau khi sửa</h4><div class="row"><span>Sai mật khẩu</span>→<span class="v">chỉ nhập lại mật khẩu</span></div><div class="row"><span>Form key đang mở</span>→<span class="v">trang khác dùng bình thường</span></div><div class="row"><span>Làm mới</span>→<span class="v">giữ form đang điền</span></div></div>
+    </div>
+    <ul><li>Key vẫn bị xóa khỏi trang khi lưu xong, đóng form hoặc rời trang.</li><li>Form dự án mở ngay dưới dòng đang sửa. Nút xác nhận Gỡ dùng màu đỏ.</li></ul>
   </article>
 </section>
 
 <section id="chua-ro">
   <h2>Chưa xác minh</h2>
   <ul>
+    <li>Chương trình GĐ2 Nexora trên gw-01 khác bản trong <code>main</code>. Mới so đoạn chọn model.</li>
     <li>Dịch vụ nào đang chạy, unit thật và cấu hình đang dùng trên gw-01.</li>
-    <li>Bộ test đầy đủ chưa chạy. Kiểm chính sách và kiểm rule pack đã chạy, đều đạt.</li>
+    <li>Test Node của vòng Agent chưa chạy. Bộ test Python (4.973 test), kiểm chính sách và kiểm rule pack đều đạt tại <code>7c669d2</code>.</li>
+    <li>Liên kết và trải nghiệm giao diện mới thử với dữ liệu mẫu, chưa thử trên bản đang chạy. Lỗi và thời gian chờ thật từ GitHub, OpenAI hay Telegram cũng chưa thử.</li>
     <li>Con số 1.766 dòng ở đề xuất 4 tính từ phân tích import, cần rà lại trước khi xóa.</li>
   </ul>
 </section>
