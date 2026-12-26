@@ -233,6 +233,23 @@ class Review(unittest.TestCase):
         self.assertEqual(self.tick()["state"],"stale")
         self.assertTrue(list(self.jobs.glob("*.cancel")))
 
+    def test_an_outage_does_not_hide_a_failed_or_overdue_repair(self):
+        def lost(path):
+            raise GitHubError(503)
+        def outage(answer):
+            self.gh["be"].get.side_effect = lost
+        def failed(answer):
+            outage(answer)
+            for k in ("files","checks","evidence"):
+                del answer[k]
+            answer.update(state="failed",code="checks",reason="fe · test không đạt",result=None)
+        self.assertEqual(self.run_fix(failed)["state"],"execution-failed")
+        self.setUp()
+        self.assertEqual(self.run_fix(outage)["state"],"executing")
+        self.now += 6100
+        self.assertEqual(self.tick()["state"],"stale")
+        self.assertTrue(list(self.jobs.glob("*.cancel")))
+
     def test_a_repeated_analysis_that_fails_again_can_be_repeated(self):
         (self.ticket/"plan-meta.json").unlink()
         first = self.tick()

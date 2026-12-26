@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { asked, available, execute, sweep, CHECKS, faults, relayHost } from '../nexora-agent.mjs'
+import { answered, available, execute, sweep, CHECKS, faults, relayHost } from '../nexora-agent.mjs'
 import { save } from '../nexora.mjs'
 
 const BE = 'backend/src/X.cs', FE = 'src/x.ts'
@@ -45,7 +45,7 @@ function setup(t) {
   save(join(root,'decisions/gd3-enabled.json'),{on:true,actor:'admin-ui.'+'b'.repeat(12),at:job.at})
   const calls = []
   const deps = {
-    root,jobs,work:join(root,'work'),mirror,permit:()=>true,ready:()=>true,
+    root,jobs,pause:1,work:join(root,'work'),mirror,permit:()=>true,ready:()=>true,
     models:join(root,'models.json'),
     packages:async (dir,repo) => { calls.push('packages '+repo); return {code:0,out:''} },
     build:async (dir,cmd) => {
@@ -149,11 +149,39 @@ test('a fix that could not be seen afterwards goes on without proof', async t =>
 })
 
 test('only a clear no takes the right away', () => {
-  const run = (...answers) => { let n = 0; return [asked(()=>({status:answers[n++]})),n] }
-  assert.deepEqual(run(0),[true,1])
-  assert.deepEqual(run(75,null,0),[true,3])
-  assert.deepEqual(run(1,0),[false,1])
-  assert.deepEqual(run(75,75,75,0),[false,3])
+  assert.deepEqual([0,1,75,null].map(status=>answered({status})),[true,false,null,null])
+})
+
+test('a busy lock delays a job, but does not start, stop or lose it', async t => {
+  const {job,jobs,deps,id,calls,answer} = setup(t)
+  deps.permit = () => null
+  await sweep(deps)
+  assert.deepEqual([existsSync(join(jobs,id+'.started')),existsSync(join(jobs,id+'.result')),calls.length],[false,false,0])
+  let busy = 0
+  deps.permit = () => calls.includes('after') && busy++<6 ? null : true
+  await sweep(deps)
+  assert.equal(answer().state,'done')
+  assert.ok(busy>6)
+  assert.equal(job.id,id)
+})
+
+test('a failed read of the mirror or GitHub is repeated, a changed source is not', async t => {
+  const {job,deps,calls} = setup(t)
+  const mirror = deps.mirror
+  let bad = 0
+  deps.mirror = repo => calls.includes('after') && bad++<3 ? '/nowhere' : mirror(repo)
+  const out = await execute(job,deps)
+  assert.equal(out.state,'done',JSON.stringify(out))
+  assert.ok(bad>3)
+  const other = setup(t)
+  const git = other.deps.mirror('fe')
+  const tree = execFileSync('git',['--git-dir',git,'rev-parse',other.job.bases.fe+'^{tree}']).toString().trim()
+  Object.assign(other.job,{kind:'check',id:other.id.replace('-fix-','-check-'),
+    live:{repo:'fe',tree_sha:tree,base_sha:other.job.bases.fe,head_sha:other.job.bases.fe,target:'staging'}})
+  let reads = 0
+  other.deps.merge = async () => { if (reads++<2) throw new Error('GitHub 503'); return {mirror:git,tree} }
+  assert.equal((await execute(other.job,other.deps)).state,'done')
+  assert.equal(reads,3)
 })
 
 test('a fix that leaves the fault on the page is tried once more, with a true reason', async t => {
@@ -267,7 +295,7 @@ test('check verifies the requested merge tree and never calls a model',async t =
 })
 
 test('a merge may carry the faults of both parents, but none of its own',async t => {
-  const line = name => `src/${name}(3,7): error TS2322: Type x.\n`
+  const line = name => { const [file,at=3] = name.split(':'); return `src/${file}(${at},7): error TS2322: Type x.\n` }
   const run = async (repo,...names) => {
     const {deps,job,calls} = setup(t)
     const git = deps.mirror(repo)
@@ -286,6 +314,9 @@ test('a merge may carry the faults of both parents, but none of its own',async t
   assert.equal(good.state,'done',JSON.stringify(good))
   assert.equal(good.checks.fe.find(c=>c.name==='typecheck').known,3)
   assert.match((await run('fe',['a.ts','c.ts'],['b.ts','c.ts'],['a.ts','c.ts','c.ts']))[0].reason,/thêm lỗi: src\/c.ts/)
+  // The same words on two lines of one file, one from each parent, are two faults.
+  assert.equal((await run('fe',['a.ts:10'],['a.ts:42'],['a.ts:11','a.ts:43']))[0].state,'done')
+  assert.equal((await run('fe',['a.ts:10'],['a.ts:10'],['a.ts:10','a.ts:42']))[0].state,'failed')
   const [be,calls] = await run('be')
   assert.equal(be.state,'done',JSON.stringify(be))
   assert.deepEqual(calls,['packages be','restore','build'])
@@ -392,6 +423,9 @@ test('faults the source already had do not stop a fix, new ones go back to the A
   const tsc = (...names) => ({code:names.length?2:0,out:'> tsc --noEmit\n'+names.map((n,i)=>`src/${n}(${i+3},7): error TS2322: Type x.\n  detail\n`).join('')})
   assert.deepEqual(faults('typecheck',tsc('a.tsx','b.ts').out),['src/a.tsx TS2322: Type x.','src/b.ts TS2322: Type x.'])
   assert.deepEqual(faults('test','\x1b[31m FAIL \x1b[39m src/a.test.ts > sum > adds\n⎯⎯ Unhandled Rejection ⎯⎯\n'),['src/a.test.ts > sum > adds','Unhandled Rejection'])
+  const stray = text => faults('test',`⎯⎯⎯ Unhandled Errors ⎯⎯⎯\n\nVitest caught 1 unhandled error.\n\n⎯⎯⎯ Unhandled Rejection ⎯⎯⎯\n${text}\n ❯ src/a.ts:3:1\n`)
+  assert.deepEqual(stray('Error: mất kết nối'),['Unhandled Rejection Error: mất kết nối'])
+  assert.notDeepEqual(stray('TypeError: x'),stray('Error: mất kết nối'))
   assert.deepEqual(faults('build:staging','x(1,2): error TS1: y'),[])
   assert.deepEqual(faults('typecheck',"error TS2688: Cannot find type definition file for 'x'.\nsrc/a b.ts(1,2): error TS1: y\n"),
     ["TS2688: Cannot find type definition file for 'x'.",'src/a b.ts TS1: y'])

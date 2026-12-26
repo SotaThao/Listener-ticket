@@ -155,7 +155,7 @@ export async function inspect(env,example,opts={}) {
   let browser, code = 'answer'
   // A write that also happens while a page loads says nothing about the step. One that only a step causes does.
   // `bad` holds the reads that failed last time: a page without its data also hides the fault.
-  const seen = {acting:false,early:new Set(),wrote:false,api:false,bad:new Map(),answers:new Map()}
+  const seen = {acting:false,early:new Set(),wrote:false,api:false,bad:new Map(),open:new Set(),answers:new Map()}
   const bad = (...kinds) => [...seen.bad.values()].find(kind=>kinds.includes(kind))
   const signal = opts.signal ? AbortSignal.any([opts.signal,AbortSignal.timeout(150000)]) : AbortSignal.timeout(150000)
   const close = ()=>browser?.close().catch(()=>{})
@@ -172,6 +172,7 @@ export async function inspect(env,example,opts={}) {
     page.on('download',download=>void download.cancel())
     await context.routeWebSocket('**/*',socket=>void socket.close())
     await context.route('**/*',async route=>{
+      const read = {}
       try {
         const request = route.request(), url = request.url(), method = request.method(), type = request.resourceType()
         if (!['GET','HEAD'].includes(method) && url.startsWith(REPOS.be[env]+'/')) {
@@ -182,6 +183,7 @@ export async function inspect(env,example,opts={}) {
         const kind = permitted({url,method,type},env)
         need(kind && (type!=='document' || kind==='site' && request.frame()===page.mainFrame()))
         const data = kind==='api' && ['fetch','xhr'].includes(type)
+        if (data) seen.open.add(read)
         const response = await (opts.get || loadWeb)(url,{signal,method,kind,type,headers:kind==='api'?passed(request.headers()):{}})
           .catch(error=>{ if (data) seen.bad.set(url,'page'); throw error })
         const {status=200,body,contentType} = response
@@ -189,7 +191,7 @@ export async function inspect(env,example,opts={}) {
         if (kind==='api') {
           if (data) {
             if (status===401 && example.role!=='public') seen.bad.set(url,'expired')
-            else if (status===403 || status>=500) seen.bad.set(url,'refused')
+            else if (status>=400) seen.bad.set(url,'refused')
             else seen.bad.delete(url)
             if (status>=200 && status<300) seen.api = true
           }
@@ -199,7 +201,7 @@ export async function inspect(env,example,opts={}) {
           }
         }
         await route.fulfill({status,headers,body})
-      } catch { await route.abort().catch(()=>{}) }
+      } catch { await route.abort().catch(()=>{}) } finally { seen.open.delete(read) }
     })
     const settle = ()=>page.waitForLoadState('networkidle',{timeout:8000}).catch(()=>{})
     const wait = {timeout:8000}
@@ -224,15 +226,16 @@ export async function inspect(env,example,opts={}) {
     // Right counts once it has held for a second. Wrong has to last, since the page may still be filling in.
     code = 'answer'
     let status = null, held = 0
-    for (let i=0; i<18 && !(status==='fixed' && held>=3); i++) {
-      const now = await sample(page,example.expect,seen.answers).catch(()=>null)
+    // While a read is under way the page may still change, so nothing counts yet.
+    for (let i=0; i<(seen.open.size?36:18) && !(status==='fixed' && held>=3); i++) {
+      const now = seen.open.size ? null : await sample(page,example.expect,seen.answers).catch(()=>null)
       held = now===status ? held+1 : 1
       status = now
       await delay(500,null,{signal})
     }
     need(!seen.wrote,'write')
     need(!bad('expired'),'expired')
-    need(!bad('page'),'page')
+    need(!bad('page') && !seen.open.size,'page')
     // The fault itself may be a refused read, so that one only speaks against a good result.
     need(status!=='fixed' || !bad('refused'),'refused')
     need(status && held>=3 && page.url().startsWith(origin+'/') && (!opts.requireApi || seen.api),'answer')

@@ -314,6 +314,28 @@ class Review:
         (self.jobs/(key+".cancel")).touch(exist_ok=True)
 
     def process(self, n, row, config, mark):
+        try:
+            self.advance(n,row,config,mark)
+        except ERRORS as error:
+            if temporary(error):
+                self.overdue(self.state/f"issue-{n}.json",n)
+            raise
+
+    def overdue(self, dest, n):
+        """An outage keeps work alive, but not beyond its own time, and a repair that failed needs nothing from outside."""
+        doc = load(dest) if dest.exists() else {}
+        if doc.get("state") != "executing":
+            return
+        try:
+            answer = self.result(doc["job"],"fix",n)
+            if answer and answer["state"] != "done":
+                self.end_fix(doc,dest)
+        except ERRORS as error:
+            if not temporary(error):
+                self.stop(doc["job"])
+                save(dest,dict(doc,state="stale"))
+
+    def advance(self, n, row, config, mark):
         dest = self.state/f"issue-{n}.json"
         old = load(dest) if dest.exists() else {}
         if old.get("state") == "review-ready":

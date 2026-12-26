@@ -6,6 +6,7 @@ import { createServer } from 'node:http'
 import { connect } from 'node:net'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import { splitModel } from './codex-agent.mjs'
 import { createProgressTracker, recordUsage, watchCancellation } from './gd2-runner.mjs'
@@ -160,12 +161,16 @@ function edits(folder, originals) {
 
 // The branches of the team carry type errors of their own, and their pipeline does not look. A fix may not add any.
 const FAULT = {
-  typecheck:/^(?:(.+?)\(\d+,\d+\): )?error (TS\d+: .*)$/gm,
-  test:/^ *(?:FAIL +(.+?)|⎯+ (Unhandled \w+).*)$/gm,
+  typecheck:/^(?:(.+?)(?<at>\(\d+,\d+\)): )?error (TS\d+: .*)$/gm,
+  test:/^ *(?:FAIL +(.+?)|⎯+ (Unhandled (?!Errors\b)\w+).*(?:\n\s*([^\s⎯].*))?)$/gm,
 }
-export function faults(name,out) {
+/** Named without the line, which moves with every edit. `placed` keeps it in front, to tell the same fault in two trees from two. */
+export function faults(name,out,placed=false) {
   const plain = out.replace(/\x1b\[[\d;]*m/g,'')
-  const found = FAULT[name] ? [...plain.matchAll(FAULT[name])].map(m=>m.slice(1).filter(Boolean).join(' ').slice(0,300)) : []
+  const found = FAULT[name] ? [...plain.matchAll(FAULT[name])].map(m=>{
+    const at = m.groups?.at
+    return (placed && at ? at+' ' : '')+m.slice(1).filter(part=>part && part!==at).join(' ').slice(0,300)
+  }) : []
   // One that cannot be named cannot be compared either, so then none counts as known.
   return name==='typecheck' && plain.match(/\berror TS\d+/g)?.length!==found.length ? [] : found
 }
@@ -208,7 +213,10 @@ async function check(dir, trees, changes, ctx, before=false) {
         ctx.fresh = fresh
         throw new Refused('checks',repo+' · '+name+(before?' không đạt ngay trên mã gốc':fresh.length?' thêm lỗi: '+fresh[0].slice(0,200):' không đạt'))
       }
-      if (before) ctx.known[name] = either(ctx.known[name] || [],found)
+      if (before) {
+        ctx.placed[name] = either(ctx.placed[name] || [],code===0 ? [] : faults(name,out,true))
+        ctx.known[name] = ctx.placed[name].map(x=>x.replace(/^\(\d+,\d+\) /,''))
+      }
       checks[repo].push({name,ok:true,seconds:Math.round((Date.now()-start)/1000),...(found.length?{known:found.length}:{})})
     }
     verify(cwd,trees[repo],changes[repo])
@@ -223,6 +231,7 @@ async function merge(req,work,signal) {
   const token = readFileSync(join(process.env.CREDENTIALS_DIRECTORY,'github-read'),'utf8').trim()
   const response = await fetch('https://api.github.com/repos/'+repo.name+'/pulls?state=open&base='+req.target+'&per_page=100',
     {headers:{authorization:'Bearer '+token},redirect:'error',signal:AbortSignal.any([signal,AbortSignal.timeout(20000)])})
+  if (response.status>=500 || [403,429].includes(response.status)) throw new Error('GitHub '+response.status)
   need(response.ok && !response.headers.get('link'),'merge')
   // GitHub leaves base.sha of a request where it was when the target moves on. The parents of the merge below are what counts.
   const prs = (await response.json()).filter(pr=>pr.head.repo?.id===repo.id && pr.base.repo?.id===repo.id
@@ -300,7 +309,7 @@ function evidence(ctx, name, observation, expected) {
 
 async function fix(ctx) {
   const {job,deps,work} = ctx
-  current(job,deps)
+  await steady(ctx,()=>current(job,deps))
   const agent = join(work,'agent'), dir = join(work,'repo')
   const originals = {}, trees = {}
   for (const [repo,paths] of Object.entries(job.scope)) {
@@ -336,7 +345,7 @@ async function fix(ctx) {
   const prev = shown && evidence(ctx,'before.png',before,'still')
   ctx.hint = shown ? 'Đã tái hiện được lỗi tại máy.' : 'Chưa tái hiện được tại máy: '+before.note
   remove(dir)
-  current(job,deps)
+  await steady(ctx,()=>current(job,deps))
   let result, files, checks, after
   for (let again=true;; again=false) {
     result = await model(agent,'fix',ctx)
@@ -373,7 +382,7 @@ async function fix(ctx) {
     need(prev!==next,'evidence')
     proof = {evidence:{'before.png':prev,'after.png':next}}
   }
-  current(job,deps)
+  await steady(ctx,()=>current(job,deps))
   if (example) save(join(deps.jobs,job.id+'.case'),example)
   return {result,files,checks,...proof}
 }
@@ -387,13 +396,27 @@ async function look(ctx,dir,example,stage) {
 }
 
 // A busy machine or lock is no answer. Only a clear no takes the right away.
-export function asked(call) {
-  for (let i=0; i<3; i++) {
-    const {status} = call()
-    if (status===0) return true
-    if (status!==null && status!==75) return false
+export const answered = ({status}) => status===0 ? true : status===null || status===75 ? null : false
+
+/** Nothing starts or is handed over without a clear yes, but a yes may take a while. */
+async function granted(deps,id,until) {
+  for (;;) {
+    const yes = deps.permit(id)
+    if (yes!==null || Date.now()>=until) return yes===true
+    await delay(deps.pause ?? 5000)
   }
-  return false
+}
+
+/** A read that failed is tried again; an answer that says no is final. */
+async function steady(ctx,action) {
+  for (let left=5;; left--) {
+    ctx.guard()
+    try { return await action() } catch (error) {
+      ctx.guard()
+      if (!left || error instanceof Refused && error.code!=='sync') throw error
+      await delay(ctx.deps.pause ?? 20000,null,{signal:ctx.signal})
+    }
+  }
 }
 
 const failure = (job,code,reason) => ({schema:1,id:job.id,number:job.number,kind:job.kind,state:'failed',code,reason,result:null})
@@ -416,15 +439,15 @@ export async function execute(job,deps) {
       if (cancelled(deps,job) || Date.now()>=deadline) return true
       if (Date.now()-last<15000) return false
       last = Date.now()
-      return !deps.permit(job.id)
+      return deps.permit(job.id)===false
     })
-    const ctx = {job,deps,work,progress,deadline,modelTime:2700000,choice:job,known:{},...watch,
+    const ctx = {job,deps,work,progress,deadline,modelTime:2700000,choice:job,known:{},placed:{},...watch,
       stage:(name,text)=>progress.setStage(name,name,text,splitModel(job.model))}
     watch.guard()
     let answer
     if (job.kind==='check') {
       const {repo,tree_sha:expected} = job.live
-      const src = await deps.merge(job.live,work,watch.signal)
+      const src = await steady(ctx,()=>deps.merge(job.live,work,watch.signal))
       need(SHA.test(expected) && src.tree===expected && Object.hasOwn(job.scope,repo),'merge')
       const dir = join(work,'repo')
       // The merge brings together the faults of the target and those of master, which the approved head carries.
@@ -448,7 +471,7 @@ export async function execute(job,deps) {
       }
     }
     watch.guard()
-    need(deps.permit(job.id),'cancelled')
+    need(await granted(deps,job.id,deadline),'cancelled')
     progress.finish('done',{stage:'done',last_detail:'Đã kiểm xong'})
     return {...failure(job,'',''),state:'done',...answer}
   } catch (error) {
@@ -485,7 +508,9 @@ export async function sweep(deps) {
     let answer
     try {
       const job = json(file+'.json')
-      need(job.id===id && !cancelled(deps,base) && deps.permit(id),'cancelled')
+      const yes = deps.permit(id)
+      if (yes===null) return
+      need(job.id===id && !cancelled(deps,base) && yes,'cancelled')
       validateJob(job)
       if (kind==='fix') {
         try { current(job,deps) } catch (error) {
@@ -496,7 +521,7 @@ export async function sweep(deps) {
       }
       writeFileSync(file+'.started','',{flag:'wx',mode:0o600})
       answer = await execute(job,deps)
-      if (cancelled(deps,base) || !deps.permit(id)) answer = failure(base,'cancelled','Quyền đã bị thu hồi')
+      if (cancelled(deps,base) || !await granted(deps,id,Date.now()+300000)) answer = failure(base,'cancelled','Quyền đã bị thu hồi')
     } catch (err) {
       if (err.code==='EEXIST') return
       answer = failure(base,'job','Thiếu quyền hoặc dữ liệu việc')
@@ -521,13 +546,13 @@ if (process.argv[1]===fileURLToPath(import.meta.url)) {
   const browser = await import('./nexora-browser.mjs')
   const deps = {root:STATE,jobs:join(STATE,'jobs'),work:join(WORK,'work'),models:join(SETTINGS,MODELS),
     ready,mirror,ask,merge,observe:browser.observe,live:browser.live,
-    permit:id=>asked(()=>spawnSync('/opt/agentfleet/listener/.venv/bin/python',['-I','-B',join(HERE,'nexora_review.py'),'permit',id],
+    permit:id=>answered(spawnSync('/opt/agentfleet/listener/.venv/bin/python',['-I','-B',join(HERE,'nexora_review.py'),'permit',id],
       {stdio:'ignore',timeout:5000})),
     ...programs}
   // The lock of the service makes this the only process here, so whatever is left belongs to a job that was cut off.
   for (const name of readdirSync(deps.work)) if (JOB.test(name)) remove(join(deps.work,name))
   for (;;) {
     await sweep(deps)
-    await new Promise(resolve=>setTimeout(resolve,5000))
+    await delay(5000)
   }
 }

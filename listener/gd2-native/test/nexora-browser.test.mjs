@@ -77,7 +77,7 @@ test('Chromium follows the steps, reads with the session and never writes', {ski
     if (free) free--; else await new Promise(go=>waiting.push(go))
     try { return await look(...args) } finally { if (waiting.length) waiting.shift()(); else free++ }
   }
-  const look = async (body,changes={},{status=200,role='owner',requireApi}={}) => {
+  const look = async (body,changes={},{status=200,role='owner',requireApi,wait}={}) => {
     const reads = []
     const codes = [status].flat()
     const answer = await inspect('master',{...example,role,...changes},{launch,requireApi,
@@ -86,6 +86,7 @@ test('Chromium follows the steps, reads with the session and never writes', {ski
         reads.push([method,kind,url,headers])
         const status = kind==='api' && codes.length>1 ? codes.shift() : codes[0]
         if (kind==='api' && !status) throw new Error('lost')
+        if (kind==='api' && wait) await new Promise(go=>setTimeout(go,wait))
         return kind==='api' ? {status,contentType:'application/json',body:Buffer.from('{"data":{"items":[{"name":"Mới","price":5}]}}')}
           : {contentType:'text/html; charset=utf-8',body:'<html><body>'+body+'</body></html>'}
       }})
@@ -156,6 +157,12 @@ test('Chromium follows the steps, reads with the session and never writes', {ski
         })
       assert.equal((await run('<h1>Mới</h1>',{},{requireApi:true})).status,'unsure')
       assert.equal((await run(page,none,{status:404,requireApi:true})).status,'unsure')
+    },
+    'one good read does not cover another that failed or is still under way':async ()=>{
+      const page = '<main>Đơn hàng</main><script>'+call()+'.then(()=>'+call('GET','/api/v1/orders')+').then(r=>{if(r.ok)document.body.append(document.createElement("li"))})</script>'
+      const none = {expect:{what:'count',at:{css:'li'},anchor:{css:'main'},right:0,wrong:1}}
+      await each([429,404,500],async code=>assert.equal((await run(page,none,{status:[200,code],requireApi:true})).status,'unsure',String(code)))
+      assert.equal((await run(page,none,{requireApi:true,wait:5500})).status,'still')
     },
     'a read that works the second time counts, and a refused read may be the fault':async ()=>{
       const twice = '<h1>Mới</h1><script>'+call()+'.then(()=>'+call()+')</script>'
