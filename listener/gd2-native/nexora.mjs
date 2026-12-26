@@ -72,7 +72,7 @@ export function validate(plan, exists = () => true) {
 
 const instructions = '\nNgoài RESULT.md, ghi PLAN.json riêng, không đăng, không chứa bí mật. Đọc bằng git show tại đúng mã master bên dưới, bản trên đĩa có thể cũ. '
   + 'Mẫu {"status":"ready","summary":"Nguyên nhân","findings":[{"repo":"fe","path":"src/x.ts","observation":"Lý do"}],"proposed":["Cách sửa"],"checks":["Cách kiểm"],"questions":[],"options":[]}. '
-  + 'Chỉ chọn tối đa 6 tệp có thật trong fe/src hoặc be/backend, không sửa cấu trúc dữ liệu. Tối đa 12 câu mỗi mục, 1200 ký tự mỗi câu, 4 lựa chọn. Còn câu hỏi thì dùng unclear.\n'
+  + 'Chỉ chọn tối đa 6 tệp có thật trong fe/src hoặc be/backend, không sửa cấu trúc dữ liệu. Trong checks nêu đường dẫn trang, vai, chữ sai và chữ đúng cần đối chiếu. Tối đa 12 câu mỗi mục, 1200 ký tự mỗi câu, 4 lựa chọn. Còn câu hỏi thì dùng unclear.\n'
 
 export function planHooks(state = STATE, tips = () => ({ be:master('be'), fe:master('fe') }),
   exists = (bases,f) => original(f.repo,bases[f.repo],f.path) !== undefined) {
