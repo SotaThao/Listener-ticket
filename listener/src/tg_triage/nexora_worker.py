@@ -6,7 +6,7 @@ import sqlite3
 import subprocess
 import time
 
-from . import delivery_files as files, delivery_gate as gate, nexora_git as git
+from . import delivery_files as files, delivery_gate as gate, nexora_git as git, nexora_proof as proof
 from .delivery_flow import SHA256
 from .delivery_github import GitHubError
 from .delivery_profiles import NEXORA, TARGETS
@@ -159,7 +159,9 @@ class Worker:
                 except ERRORS as error:
                     if self.s.ticket(n):
                         self.actions.pop(n, None)
-                        self.s.move(n, "hold", reason=reason(error))
+                        state = next((p["state"] for p in self.s.links(n) if p["state"] in
+                                      ("deploy_wait","deploy_unverified","merge_unknown")), "hold")
+                        self.s.move(n, state, reason=reason(error))
                         (self.paths.view / "releases" / f"{n}.json").unlink(missing_ok=True)
         self.views()
 
@@ -493,16 +495,23 @@ class Worker:
                 self.s.cell(row,state="approval_void",can_merge=0)
             self.s.cell(row,base_sha=base,tree_sha=tree,carried=carried)
             previews[key] = checked_tree
+        for row in rows:
+            if row["merge_sha"]:
+                self.deploy(n,row)
         live = self.live(n)
         step = next_step(report["patches"],{(r["repo"],r["target"]):r["state"] for r in rows},
                          {k:v["verdict"] for k,v in live.items()})
         if not step:
             raise Hold("Chưa đủ PR")
         if step[0] in ("live","reply"):
-            return self.release(n,rows,step,vector)
+            if step[0]=="reply":
+                return self.reply(n,rows,vector)
+            if not self.release(n,rows,step[1],vector):
+                return
+            return self.inspect(n,report,vector)
         row, = [r for r in rows if (r["repo"],r["target"]) == step]
         if row["merge_sha"]:
-            return self.deploy(n,row)
+            raise Hold("Đang chờ triển khai")
         if previews[step] != row["tree_sha"]:
             self.check_tree(n,row,vector)
         hub, repo = self.github[step[0]], P.repository(step[0])
@@ -595,8 +604,90 @@ class Worker:
                 for r in self.s.all("SELECT * FROM live_checks WHERE ticket=? AND status!='void' ORDER BY rowid",n)}
 
     def deploy(self,n,row):
-        self.s.cell(row,state="deploy_wait")
-        self.s.move(n,"deploy_wait")
+        repo,target,pr = P.repository(row["repo"]),row["target"],row["number"]
+        hub = self.github[repo.key]
+        last = self.s.one("SELECT * FROM deployments WHERE pr=? ORDER BY rowid DESC",pr)
+        version, facts, error = row["merge_sha"],{},None
+        try:
+            version = git.ref(hub,target)
+            if version != row["merge_sha"]:
+                comparison = hub.get(f"/compare/{row['merge_sha']}...{version}")
+                require(comparison["status"]=="ahead" and comparison["base_commit"]["sha"]==row["merge_sha"],
+                        "Đã đổi lịch sử nhánh")
+                paths = json.loads(row["scope"])
+                require(git.entries(hub,git.commit(hub,version)[0],paths)==git.entries(hub,row["tree_sha"],paths),
+                        "Bản mới không còn nguyên bản sửa")
+            pin = self.gates()["workflow_blob"][repo.key][target]
+            facts = proof.observe(hub,repo,target,version,pin,self.now(),json.loads(last["proofs"]) if last else {})
+            require(git.ref(hub,target)==version,CHANGED)
+        except ERRORS as exc:
+            error = reason(exc)
+        ok = bool(facts.get("served")) and not error
+        run = facts.get("run",{})
+        with self.s.tx():
+            if last and last["status"]=="verified" and (not ok or (version,run.get("id"),run.get("attempt")) !=
+                    (last["merge_sha"],last["run_id"],last["attempt"])):
+                self.s.run("UPDATE deployments SET status='unverified' WHERE pr=?",pr)
+                self.s.run("UPDATE live_checks SET status='void' WHERE ticket=? AND (env=? OR env='master')",n,target)
+                self.s.run("DELETE FROM releases WHERE ticket=?",n)
+                self.s.void_approvals(n,"reply")
+                (self.paths.view / "releases" / f"{n}.json").unlink(missing_ok=True)
+                for other in self.s.links(n):
+                    if not other["merge_sha"] and other["state"] in ("merging","external_wait","merge_wait"):
+                        for kind in MERGES:
+                            self.s.void_approvals(n,kind,other["number"])
+                        self.s.cell(other,state="approval_void")
+                        self.s.run("DELETE FROM deploy_slot WHERE pr=?",other["number"])
+                self.pending.pop(n,None)
+            first = last["first_seen"] if last and last["merge_sha"]==version else self.now()
+            message = None if ok else error or "Đang đợi ba lần đọc giờ trang"
+            if message and self.now()-first > (300 if error==proof.NO_RUN else 2100):
+                message += " · Quá giờ chờ"
+            self.s.replace("deployments",pr=pr,merge_sha=version,run_id=run.get("id"),attempt=run.get("attempt"),
+                           status="verified" if ok else "waiting",proofs=json.dumps(facts),
+                           first_seen=first,verified_at=self.now() if ok else None)
+            self.s.cell(row,state="verified" if ok else "deploy_wait" if not error or error==proof.NO_RUN
+                        else "deploy_unverified", reason=message)
+            if ok:
+                self.s.run("DELETE FROM deploy_slot WHERE pr=?",pr)
+        if not ok:
+            raise Hold(f"{repo.key} · {target} · {message}")
+
+    def release(self,n,rows,env,vector):
+        rid,versions = proof.release(self.s,rows,env)
+        self.s.move(n,"live_wait",reason=f"Đang kiểm trang {env}")
+        check = self.s.one("SELECT * FROM live_checks WHERE ticket=? AND env=? AND release_id=? "
+                           "AND status!='void' ORDER BY rowid DESC",n,env,rid)
+        if not check:
+            request = secrets.token_hex(16)
+            with gate.lock(self.paths), self.s.tx():
+                require(not gate.check(self.paths,vector),REVOKED)
+                self.s.insert("live_checks",ticket=n,env=env,release_id=rid,request_id=request,
+                              status="requested",at=self.now())
+                files.write_json(self.paths.fixes / f"live-{n}.json",dict(schema=1,number=n,request_id=request,
+                                 report_revision=self.s.ticket(n)["report_revision"],env=env,release_id=rid,
+                                 versions=versions,store_id=self.store_id,vector=vector,at=self.now()))
+            return False
+        if check["status"]!="requested" or self.now()-check["at"]>600:
+            if check["status"]=="requested":
+                self.s.run("UPDATE live_checks SET status='failed' WHERE request_id=?",check["request_id"])
+            self.actions[n] = ["recheck"]
+            self.s.move(n,"live_hold",reason="Chưa xác nhận hết lỗi")
+            return False
+        path = self.paths.inbox / f"live-{n}.json"
+        if not path.exists():
+            return False
+        result = files.read_json(path,65536,keys="schema number request_id env release_id state verdict note evidence at".split())
+        if result["request_id"]!=check["request_id"] or result["state"]!="done":
+            return False
+        require(result["number"]==n and result["release_id"]==rid and result["env"]==env
+                and result["verdict"] in ("fixed","still","unsure") and result["evidence"]
+                and isinstance(result["evidence"],(list,dict,str)) and check["at"]<=result["at"]<=self.now()
+                and isinstance(result["note"],str) and not gate.check(self.paths,vector),"Thiếu bằng chứng kiểm trang")
+        self.s.run("UPDATE live_checks SET status=?,note=? WHERE request_id=?",result["verdict"],
+                   result["note"][:400],check["request_id"])
+        self.s.update_ticket(n)
+        return result["verdict"]=="fixed"
 
     def views(self):
         policy = self.effective()
@@ -616,6 +707,9 @@ class Worker:
                 cell.update(pr=number,url=f"https://github.com/{repo.name}/pull/{number}",can_merge=bool(row["can_merge"]),
                             actions=[a for a in actions if a in MERGES] if row["state"]=="merge_wait" else [],
                             run_id=None,attempt=None,proofs={})
+                dep = self.s.one("SELECT * FROM deployments WHERE pr=? ORDER BY rowid DESC",row["number"])
+                if dep:
+                    cell.update(run_id=dep["run_id"],attempt=dep["attempt"],proofs=json.loads(dep["proofs"]))
                 prs.append(cell)
             blocked = any(p["merge_sha"] or p["state"] in ("merge_unknown","merging","approval_void") for p in prs)
             blocked = blocked or self.s.one("SELECT 1 FROM operations WHERE ticket=? AND status='unknown'",n)

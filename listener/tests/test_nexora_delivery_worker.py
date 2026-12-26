@@ -32,6 +32,8 @@ class Hub(FakeGitHub):
             self.calls.append(('GET', path))
             return dict(id=self.repo.id, full_name=self.repo.name, permissions=dict(push=True),
                         allow_merge_commit=True, allow_squash_merge=True, delete_branch_on_merge=False)
+        if path.startswith('/contents/'):
+            return dict(sha=self.workflow_blob)
         if path.startswith('/branches/'):
             if path.endswith('/protection'):
                 return dict(restrictions=None, required_status_checks=None, required_pull_request_reviews=None,
