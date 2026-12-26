@@ -15,7 +15,7 @@ const types = {'.html':'text/html','.js':'application/javascript','.css':'text/c
   '.woff2':'font/woff2','.ico':'image/x-icon'}
 // Pictures and fonts the pages take from elsewhere. A fixed list: a changed page must not reach a host of its choice.
 const elsewhere = new Set(['fonts.googleapis.com','fonts.gstatic.com','cdn-icons-png.flaticon.com','images.unsplash.com'])
-const why = {session:'Chưa có phiên đăng nhập cho vai này.',expired:'Phiên đăng nhập đã hết hạn.',page:'Không mở được trang.',
+const why = {session:'Chưa có phiên đăng nhập cho vai này.',expired:'Phiên đăng nhập đã hết hạn.',refused:'Máy chủ từ chối hoặc lỗi khi trang đọc dữ liệu.',page:'Không mở được trang.',
   write:'Phải ghi dữ liệu thật mới kiểm được.',element:'Không thấy phần tử cần kiểm.',case:'Cách kiểm không hợp lệ.',
   fixture:'Chưa có dữ liệu mẫu để chạy máy chủ tại máy.',answer:'Trang không cho kết quả rõ ràng.'}
 const unsure = note => ({status:'unsure',note:note || why.answer})
@@ -154,7 +154,9 @@ async function sample(page,{what,at,name,path,anchor,right,wrong},answers) {
 export async function inspect(env,example,opts={}) {
   let browser, code = 'answer'
   // A write that also happens while a page loads says nothing about the step. One that only a step causes does.
-  const seen = {acting:false,early:new Set(),wrote:false,expired:false,lost:false,api:false,answers:new Map()}
+  // `bad` holds the reads that failed last time: a page without its data also hides the fault.
+  const seen = {acting:false,early:new Set(),wrote:false,api:false,bad:new Map(),answers:new Map()}
+  const bad = (...kinds) => [...seen.bad.values()].find(kind=>kinds.includes(kind))
   const signal = opts.signal ? AbortSignal.any([opts.signal,AbortSignal.timeout(150000)]) : AbortSignal.timeout(150000)
   const close = ()=>browser?.close().catch(()=>{})
   try {
@@ -179,13 +181,18 @@ export async function inspect(env,example,opts={}) {
         }
         const kind = permitted({url,method,type},env)
         need(kind && (type!=='document' || kind==='site' && request.frame()===page.mainFrame()))
+        const data = kind==='api' && ['fetch','xhr'].includes(type)
         const response = await (opts.get || loadWeb)(url,{signal,method,kind,type,headers:kind==='api'?passed(request.headers()):{}})
-          .catch(error=>{ if (kind==='api') seen.lost = true; throw error })
+          .catch(error=>{ if (data) seen.bad.set(url,'page'); throw error })
         const {status=200,body,contentType} = response
         const headers = {...response.headers,'content-type':contentType,'cache-control':'no-store','x-content-type-options':'nosniff'}
         if (kind==='api') {
-          seen.api = true
-          if (status===401 && example.role!=='public') seen.expired = true
+          if (data) {
+            if (status===401 && example.role!=='public') seen.bad.set(url,'expired')
+            else if (status===403 || status>=500) seen.bad.set(url,'refused')
+            else seen.bad.delete(url)
+            if (status>=200 && status<300) seen.api = true
+          }
           Object.assign(headers,{'access-control-allow-origin':origin,'access-control-allow-credentials':'true'})
           if (contentType.includes('json') && body.length) {
             try { seen.answers.set(new URL(url).pathname,JSON.parse(body)) } catch { /* shown to the page as it is */ }
@@ -224,14 +231,16 @@ export async function inspect(env,example,opts={}) {
       await delay(500,null,{signal})
     }
     need(!seen.wrote,'write')
-    need(status==='fixed' || !seen.expired,'expired')
-    need(status==='fixed' || !seen.lost,'page')
+    need(!bad('expired'),'expired')
+    need(!bad('page'),'page')
+    // The fault itself may be a refused read, so that one only speaks against a good result.
+    need(status!=='fixed' || !bad('refused'),'refused')
     need(status && held>=3 && page.url().startsWith(origin+'/') && (!opts.requireApi || seen.api),'answer')
     if (example.expect.at) await find(page,example.expect.at).first().scrollIntoViewIfNeeded({timeout:2000}).catch(()=>{})
     return {status,png:await page.screenshot({animations:'disabled',timeout:10000})}
   } catch (error) {
     if (why[error.code]) code = error.code
-    return unsure(why[seen.wrote ? 'write' : seen.expired ? 'expired' : code])
+    return unsure(why[seen.wrote ? 'write' : bad('expired') || code])
   } finally { signal.removeEventListener('abort',close); await close() }
 }
 
@@ -285,7 +294,9 @@ export async function live(ctx,model,evidence,probe=inspect) {
   const report = JSON.parse(raw)
   need(sha(raw)===job.report_revision && report.number===job.number && report.state==='review-ready'
     && new RegExp('^'+job.number+'-fix-[a-f0-9]{16}$').test(report.job),'revision')
-  const example = ctx.example = JSON.parse(read(join(deps.jobs,report.job+'.case')))
+  const file = join(deps.jobs,report.job+'.case')
+  if (!existsSync(file)) return {result:unsure('Lỗi này không kiểm được trên trang, bạn cần tự kiểm.')}
+  const example = ctx.example = JSON.parse(read(file))
   need(validCase(example),'case')
   const observed = await probe(job.live.env,example,{signal:ctx.signal,requireApi:!!job.scope.be})
   if (!observed.png || !['fixed','still'].includes(observed.status)) return {result:unsure(observed.note)}

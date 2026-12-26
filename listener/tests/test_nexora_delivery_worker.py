@@ -669,6 +669,27 @@ class Worker(Scenario):
         self.tick()
         self.assertIn('execute', self.view['actions'])
 
+    def test_a_repair_that_failed_gives_its_approval_back(self):
+        for state in ('stale', 'execution-failed'):
+            with self.subTest(state):
+                self.setUp()
+                self.propose()
+                self.report(state=state, digest=self.digest)
+                self.tick()
+                self.assertEqual((self.view['state'], self.view['permitted']), ('tracking', False))
+                self.assertIn('xem báo cáo', self.view['reason'])
+                self.assertNotIn('execute', self.view['actions'])
+                self.assertFalse((self.paths.fixes / 'execute-101.json').exists())
+                self.report(state='waiting-gd2', digest=self.digest)
+                self.tick()
+                new = self.report(state='awaiting-approval', revision='e' * 64, digest=self.digest)
+                self.tick()
+                self.assertIn('execute', self.view['actions'])
+                self.command('execute', report_revision=new)
+                self.tick()
+                self.assertTrue(self.view['permitted'])
+                self.assertFalse(self.fe.writes())
+
     def test_waiting_ticket_costs_few_requests(self):
         self.drafts(('be', 'fe'))
         self.approve(repo='be')

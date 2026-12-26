@@ -6,10 +6,12 @@ import sqlite3
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from tg_triage import delivery_files as files, delivery_gate as gate
+from tg_triage.delivery_github import GitHubError
 from tg_triage.delivery_profiles import profile, NEXORA
+from tg_triage.nexora_intake import allowed
 from tools.microbig_review import nexora_review as nx
 
 P = profile(NEXORA)
@@ -199,11 +201,58 @@ class Review(unittest.TestCase):
             put(path,bad)
             self.assertNotEqual(self.tick()["state"],"awaiting-approval")
             put(path,old)
-        self.tips["fe"] = "1"*40
-        self.assertNotEqual(self.tick()["state"],"awaiting-approval")
-        self.tips.update(BASES)
         self.issue["body"] += "changed"
         self.assertNotEqual(self.tick()["state"],"awaiting-approval")
+
+    def test_nothing_starts_or_stops_while_the_mirror_or_github_lags(self):
+        doc = self.tick()
+        self.tips["fe"] = "1"*40  # pushed a moment ago, the mirror does not have it yet
+        self.assertEqual(self.tick(),doc)
+        self.grant(self.approve())
+        self.assertEqual(self.tick(),doc)
+        self.assertFalse(list(self.jobs.iterdir()))
+        self.tips.update(BASES)
+        doc = self.tick()
+        self.assertEqual(doc["state"],"executing")
+        read = self.gh["be"].get.side_effect
+        def lost(path):
+            raise GitHubError(503)
+        self.gh["be"].get.side_effect = lost
+        self.assertEqual(self.tick(),doc)
+        self.gh["be"].get.side_effect = read
+        self.tips["fe"] = "1"*40
+        self.assertEqual(self.tick(),doc)
+        self.tips.update(BASES)
+        with patch.object(nx.gate,"check",side_effect=gate.LockBusy):
+            self.assertEqual(self.tick(),doc)
+        self.assertEqual(self.tick(),doc)
+        self.assertFalse(list(self.jobs.glob("*.cancel")))
+        def gone(path):
+            raise GitHubError(404)
+        self.gh["be"].get.side_effect = gone
+        self.assertEqual(self.tick()["state"],"stale")
+        self.assertTrue(list(self.jobs.glob("*.cancel")))
+
+    def test_a_repeated_analysis_that_fails_again_can_be_repeated(self):
+        (self.ticket/"plan-meta.json").unlink()
+        first = self.tick()
+        self.assertEqual(first["state"],"gd2-unclear")
+        seen = {self.approve("refresh")}
+        for status in ("failed","published"):
+            self.tick()
+            self.assertEqual(self.tick()["state"],"waiting-gd2")
+            for old in (dict(status=status,started_at=self.now-60),dict(status="running",started_at=self.now),
+                        dict(status="queued",started_at=self.now)):
+                put(self.ticket/"logs/progress.json",dict(self.progress,**old))
+                self.assertEqual(self.tick()["state"],"waiting-gd2",old)
+            put(self.ticket/"logs/progress.json",dict(self.progress,status=status,started_at=self.now))
+            again = self.tick()
+            self.assertEqual(again["state"],"gd2-unclear")
+            self.assertEqual(self.tick(),again)
+            self.now += 60
+            revision = self.approve("refresh")
+            self.assertNotIn(revision,seen)
+            seen.add(revision)
 
     def test_issue_must_be_open_matching_and_eligible(self):
         for bad in [dict(state="closed"),dict(user=dict(id=41)),dict(labels=[dict(name="needs-human")]),
@@ -288,6 +337,16 @@ class Review(unittest.TestCase):
         self.tick()
         self.assertFalse(list(self.jobs.iterdir()))
         self.assertRaises(ValueError,self.app.tick,CONFIG,{5:ROW},self.now-181)
+
+    def test_both_languages_accept_the_same_paths(self):
+        names = ["Service/X","Latest","DeploymentService","app/[id]/index","(shop)/page","Pay/PayTests","Pay/PayTest","X.Tests/Demo","tests/X",
+                 "Migrations/X","XModelSnapshot","ci/x","infra","docker-x","x.sql","settings","a b","../x",".env","a//x","bin/x","_layout","-x","é"]
+        paths = [(r,(f"backend/{n}.cs" if r == "be" else f"src/{n}.tsx")) for r in ("be","fe") for n in names]
+        code = "import {allowed} from './gd2-native/nexora.mjs'; console.log(JSON.stringify(JSON.parse(process.argv[1]).map(p=>allowed(...p))))"
+        node = json.loads(subprocess.check_output(["node","--input-type=module","-e",code,json.dumps(paths)]))
+        self.assertEqual([(p,allowed(*p)) for p in paths],[(p,ok) for p,ok in zip(paths,node)])
+        self.assertTrue(allowed("fe","src/app/[id]/index.tsx") and allowed("fe","src/(shop)/page.tsx") and allowed("be","backend/Latest.cs"))
+        self.assertFalse(allowed("be","backend/Pay/PayTests.cs") or allowed("xx","src/x.ts"))
 
     def test_nodes_and_profile_agree(self):
         code = "import {REPOS,STATE,WORK} from './gd2-native/nexora.mjs'; console.log(JSON.stringify([REPOS,STATE,WORK]))"
@@ -437,6 +496,20 @@ class Review(unittest.TestCase):
                 self.assertEqual((answer["request_id"],answer["state"]),(f"{i:032x}","failed"))
                 self.assertIn(words,(answer["note"] if kind == "live" else answer["reason"]).replace("Agent không trả","không trả"))
                 self.assertNotEqual(self.ask(kind,f"{i+100:032x}"),job)
+
+    def test_a_request_cut_off_before_its_job_was_written_starts_over(self):
+        self.run_fix()
+        for i, (kind, last) in enumerate((k,s) for k in ("live","check") for s in (".permit",".json")):
+            with self.subTest(kind=kind,last=last):
+                job = self.ask(kind,f"{i:032x}")
+                for suffix in (".permit",".json")[(last == ".json"):]:
+                    (self.jobs/(job+suffix)).unlink()
+                self.tick()
+                new = load_json(self.jobs/f"5-{kind}.active")["job"]
+                self.assertNotEqual(new,job)
+                self.assertTrue((self.jobs/(new+".json")).exists() and (self.jobs/(new+".permit")).exists())
+                self.tick()
+                self.assertEqual(load_json(self.jobs/f"5-{kind}.active")["job"],new)
 
     def test_missing_check_or_changed_path_never_reaches_patch(self):
         for change in (lambda a:a["checks"]["fe"].pop(),lambda a:a["files"]["fe"].update({"src/y.ts":"x"}),

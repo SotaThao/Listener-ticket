@@ -13,11 +13,11 @@ import sys
 import time
 
 from tg_triage import admin_sources, delivery_files as files, delivery_gate as gate, delivery_intake, microbig_models
-from tg_triage.code_redact import contains_secret, is_denied
+from tg_triage.code_redact import contains_secret
 from tg_triage.config import load_database_path
 from tg_triage.delivery_github import GitHub, GitHubError
 from tg_triage.delivery_profiles import NEXORA, MICROBIG, profile
-from tg_triage.nexora_intake import known
+from tg_triage.nexora_intake import allowed, known
 
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -30,9 +30,6 @@ BE = P.repository("be")
 WEB = "https://github.com/" + BE.name
 SHA = re.compile("[a-f0-9]{40}")
 DIGEST = re.compile("[a-f0-9]{64}")
-DENIED = re.compile(r"(?:^|/)(?:migrations?|[^/]*ModelSnapshot|sql|docker\w*|deploy(?:ment)?s?|infra(?:structure)?|"
-                    r"ci|workflows?|appsettings\w*|settings|env|dependencies|lock|node_modules|package(?:s|-lock)?|"
-                    r"pnpm-lock|yarn|obj|bin|tests?)(?:[./-]|$)|\.(?:lock|sql|env|tests?)(?:[./]|$)", re.I)
 ERRORS = (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError, GitHubError,
           gate.LockBusy, subprocess.SubprocessError)
 CHECKS = {"fe":["install","typecheck","test","lint:tokens","build:staging"], "be":["restore","build"]}
@@ -44,6 +41,16 @@ BASE_CHANGED = "Tệp đã duyệt vừa đổi trên master, cần phân tích 
 
 class ChangedBase(ValueError):
     pass
+
+
+class Later(ValueError):
+    """Nothing is known to have changed. The next round looks again."""
+
+
+def temporary(error):
+    """GitHub, the lock or the mirror did not answer. That takes no right away and stops no work."""
+    return (isinstance(error,(Later,gate.LockBusy,subprocess.TimeoutExpired))
+            or isinstance(error,GitHubError) and error.status not in (404,410))
 
 
 MISSING = "Thiếu dữ liệu kiểm chứng"
@@ -101,13 +108,6 @@ def config_for(database):
     return config
 
 
-def editable(repo, path):
-    return (repo in ("be","fe") and isinstance(path,str) and len(path) <= 250
-            and re.fullmatch("backend/.+[.]cs" if repo == "be" else r"src/.+[.](?:[jt]sx?|s?css)", path)
-            and all(re.fullmatch(r"[A-Za-z0-9_()\[\]-][A-Za-z0-9_.()\[\]-]*", part) for part in path.split("/"))
-            and not DENIED.search(path) and not is_denied(path))
-
-
 def sentence(value):
     return type(value) is str and value.strip() and len(value) <= 1200 and not review.INVISIBLE.search(value)
 
@@ -122,7 +122,7 @@ def scope_of(plan):
     scope = {}
     for f in plan["findings"]:
         repo, path = f["repo"], f["path"]
-        need(set(f) == {"repo","path","observation"} and sentence(f["observation"]) and editable(repo,path)
+        need(set(f) == {"repo","path","observation"} and sentence(f["observation"]) and allowed(repo,path)
              and path not in scope.setdefault(repo,[]), "Tệp ngoài phạm vi cho phép")
         scope[repo].append(path)
     return {k:sorted(v) for k,v in scope.items()}
@@ -160,7 +160,8 @@ class Review:
                                   stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=10).returncode
             if code == 1:
                 raise ChangedBase(BASE_CHANGED)
-            need(code == 0,"Bản master chưa đồng bộ")
+            if code:
+                raise Later("Bản master chưa đồng bộ")
 
     def mark(self, config):
         m = load(self.start,4096)
@@ -217,6 +218,18 @@ class Review:
         except FileNotFoundError:
             return dict(number=n,items=[])
 
+    def attempt(self, n):
+        """Has the latest analysis come to its end? One the Owner asked for makes a new report, even if it says the same."""
+        asked = self.answers(n)
+        folders = [self.folders / kind / f"ticket-{n}/logs/progress.json" for kind in ("bug","task","feedback")]
+        try:
+            path, = [x for x in folders if x.is_file()]
+            progress = json.loads(files.read_bytes(path,2 << 20,mode=0o640))
+            ended = progress["status"] in ("failed","done","published") and progress.get("started_at",0) >= asked.get("asked",0)
+        except ERRORS:
+            ended = False
+        return ended, asked.get("refresh")
+
     def proposal(self, doc, issue):
         n = doc["number"]
         folders = [self.folders / kind / f"ticket-{n}" for kind in ("bug","task","feedback")]
@@ -266,7 +279,8 @@ class Review:
             return False
 
     def request(self, kind, n, revision):
-        need(self.read_at is None or 0 <= self.clock()-self.read_at <= 180, "Nguồn đã cũ")
+        if self.read_at is not None and not 0 <= self.clock()-self.read_at <= 180:
+            raise Later("Nguồn đã cũ")
         fields = {"schema","number","store_id","vector","at"}
         fields.update({"execute":{"report_revision"}, "live":{"report_revision","env","release_id","versions","request_id"},
                        "check":{"request_id","repo","target","head_sha","base_sha","tree_sha"}}[kind])
@@ -317,7 +331,9 @@ class Review:
             return
         try:
             issue = self.issue(n,row,config["actor"],mark["enabled_at"])
-        except ERRORS:
+        except ERRORS as error:
+            if temporary(error):
+                raise
             if old.get("state") == "executing":
                 self.stop(old["job"])
                 save(dest,dict(old,state="stale"))
@@ -333,8 +349,13 @@ class Review:
             self.proposal(doc,issue)
         except ChangedBase:
             doc["plan"]["questions"] = [BASE_CHANGED]
-        except ERRORS:
-            pass
+        except ERRORS as error:
+            if temporary(error):
+                raise
+        if doc["state"] == "gd2-unclear":
+            ended, doc["attempt"] = self.attempt(n)
+            if not ended:
+                doc["state"] = "waiting-gd2"
         if old.get("state") == "executing":
             key = old["job"]
             try:
@@ -345,6 +366,8 @@ class Review:
                     need((self.jobs/(key+".started")).exists() or self.clock()-req["at"] <= WAIT)
                 self.end_fix(old,dest)
             except ERRORS as error:
+                if temporary(error):
+                    raise
                 self.stop(key)
                 if isinstance(error,ChangedBase) or doc["plan"]["questions"] == [BASE_CHANGED]:
                     old["plan"]["questions"] = [BASE_CHANGED]
@@ -369,7 +392,7 @@ class Review:
         revision = decision["revision"]
         if answers.get("refresh") == revision:
             return
-        answers["refresh"] = revision
+        answers.update(refresh=revision,asked=int(self.clock()))
         if decision["action"] == "answer":
             need(not contains_secret(decision["note"]))
             answers["items"].append(dict(revision=revision,at=decision["at"],note=decision["note"][:2000]))
@@ -501,7 +524,8 @@ class Review:
                 else:
                     need(req["repo"] in doc["patches"] and req["target"] in ("staging","master")
                          and all(SHA.fullmatch(req[k]) for k in ("head_sha","base_sha","tree_sha")))
-                if active.get("request_id") != req["request_id"]:
+                # Cut off between these writes, the request has no job yet and starts over.
+                if active.get("request_id") != req["request_id"] or not (self.jobs/(key+".json")).exists():
                     if key:
                         self.stop(key)
                     key = f"{n}-{kind}-{secrets.token_hex(8)}"
@@ -515,9 +539,9 @@ class Review:
                 if out.exists() and load(out)["request_id"] == req["request_id"]:
                     return
                 need(req == load(self.jobs/(key+".permit")))
-        except gate.LockBusy:
-            return
-        except ERRORS:
+        except ERRORS as error:
+            if temporary(error):
+                return
             if key and not (self.jobs/(key+".result")).exists():
                 self.stop(key)
             return
@@ -604,5 +628,7 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except gate.LockBusy:
+        sys.exit(75)  # the Agent asks again instead of dropping its work
     except (*ERRORS, sqlite3.Error):
         sys.exit("Không xác nhận được nguồn, phiên hoặc quyền Nexora.")

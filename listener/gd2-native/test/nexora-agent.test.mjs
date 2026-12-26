@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { available, execute, sweep, CHECKS, faults, relayHost } from '../nexora-agent.mjs'
+import { asked, available, execute, sweep, CHECKS, faults, relayHost } from '../nexora-agent.mjs'
 import { save } from '../nexora.mjs'
 
 const BE = 'backend/src/X.cs', FE = 'src/x.ts'
@@ -104,8 +104,8 @@ test('a fault that does not show here is fixed all the same, with the reason and
 })
 
 test('a case in the wrong form is asked for once more', async t => {
-  for (const [bad,state] of [[1,'done'],[2,'failed']]) {
-    const {job,deps} = setup(t)
+  for (const bad of [1,2]) {
+    const {job,deps,jobs,calls} = setup(t)
     const ask = deps.ask
     let asked = 0
     deps.ask = async (dir,phase,ctx) => {
@@ -113,9 +113,47 @@ test('a case in the wrong form is asked for once more', async t => {
       if (asked++) assert.match(ctx.hint,/sai mẫu/)
       return asked<=bad ? {...scenario,steps:[]} : scenario
     }
-    assert.equal((await execute(job,deps)).state,state)
+    const out = await execute(job,deps)
+    assert.equal(out.state,'done',JSON.stringify(out))
     assert.equal(asked,2)
+    if (bad===1) continue
+    assert.match(out.unproved,/chưa viết được/)
+    assert.equal(existsSync(join(jobs,job.id+'.case')),false)
+    assert.ok(!calls.includes('before') && !calls.includes('after'))
   }
+})
+
+test('a fault that no page shows goes on to staging with the reason of the Agent', async t => {
+  const {job,deps,jobs} = setup(t)
+  const ask = deps.ask
+  let asked = 0
+  deps.ask = async (dir,phase,ctx) => phase==='case' ? (asked++,{none:'Lỗi tính lương chạy nền'}) : ask(dir,phase,ctx)
+  const out = await execute(job,deps)
+  assert.equal(out.state,'done',JSON.stringify(out))
+  assert.equal(asked,1)
+  assert.match(out.unproved,/Không kiểm được trên trang: Lỗi tính lương/)
+  assert.deepEqual([out.evidence,out.result.page],[{},'/'])
+  assert.equal(existsSync(join(jobs,job.id+'.case')),false)
+})
+
+test('a fix that could not be seen afterwards goes on without proof', async t => {
+  const {job,deps} = setup(t)
+  const observe = deps.observe
+  let looks = 0
+  deps.observe = async (dir,example,stage) => stage==='before' ? observe(dir,example,stage) : (looks++,{status:'unsure',note:'Không mở được trang.'})
+  const out = await execute(job,deps)
+  assert.equal(out.state,'done',JSON.stringify(out))
+  assert.equal(looks,2)
+  assert.match(out.unproved,/Đã thấy lỗi trên bản cũ.*Không mở được/)
+  assert.deepEqual(out.evidence,{})
+})
+
+test('only a clear no takes the right away', () => {
+  const run = (...answers) => { let n = 0; return [asked(()=>({status:answers[n++]})),n] }
+  assert.deepEqual(run(0),[true,1])
+  assert.deepEqual(run(75,null,0),[true,3])
+  assert.deepEqual(run(1,0),[false,1])
+  assert.deepEqual(run(75,75,75,0),[false,3])
 })
 
 test('a fix that leaves the fault on the page is tried once more, with a true reason', async t => {
@@ -144,19 +182,18 @@ test('waiting behind a repair does not use up the time of a job', async t => {
 })
 
 test('wrong base, failed command, a fix that shows no change, identical evidence and mutation are closed',async t => {
-  for (const failure of ['base','build','mutate','same','after','cancel','timeout']) {
+  for (const failure of ['base','build','mutate','same','cancel','timeout']) {
     const {job,deps,calls,jobs} = setup(t)
     if (failure==='base') job.bases.be = '0'.repeat(40)
     if (failure==='build') deps.build = async () => ({code:2,out:''})
     if (failure==='mutate') deps.build = async dir => { put(join(dir,'private.txt'),'change'); return {code:0,out:''} }
     if (failure==='same') deps.observe = async (_,__,stage) => ({status:stage==='before'?'still':'fixed',png:png(1)})
-    if (failure==='after') deps.observe = async (_,__,stage) => stage==='before' ? {status:'still',png:png(1)} : {status:'unsure',note:'x'}
     if (failure==='cancel') deps.build = async () => { put(join(jobs,job.id+'.cancel'),''); return {code:0,out:''} }
     if (failure==='timeout') job.at -= 7300
     const out = await execute(job,deps)
     assert.notEqual(out.state,'done',failure)
     assert.equal(out.files,undefined)
-    if (!['same','after'].includes(failure)) assert.equal(calls.includes('fix'),false,failure)
+    if (failure!=='same') assert.equal(calls.includes('fix'),false,failure)
   }
 })
 
@@ -219,13 +256,39 @@ test('check verifies the requested merge tree and never calls a model',async t =
   const tree = execFileSync('git',['--git-dir',git,'rev-parse',job.bases.fe+'^{tree}']).toString().trim()
   job.kind = 'check'
   job.id = job.id.replace('-fix-','-check-')
-  job.live = {repo:'fe',tree_sha:tree,base_sha:job.bases.fe,head_sha:'b'.repeat(40),target:'staging'}
+  job.live = {repo:'fe',tree_sha:tree,base_sha:job.bases.fe,head_sha:job.bases.fe,target:'staging'}
   deps.merge = async () => ({mirror:git,tree})
   assert.equal((await execute(job,deps)).state,'done')
-  assert.equal(calls.length,2*CHECKS.fe.length+1)
+  // Both parents get packages, install, typecheck and test. The merge gets all five.
+  assert.equal(calls.length,2*4+1+CHECKS.fe.length)
   job.live.tree_sha = 'a'.repeat(40)
   assert.notEqual((await execute(job,deps)).state,'done')
-  assert.equal(calls.length,2*CHECKS.fe.length+1)
+  assert.equal(calls.length,2*4+1+CHECKS.fe.length)
+})
+
+test('a merge may carry the faults of both parents, but none of its own',async t => {
+  const line = name => `src/${name}(3,7): error TS2322: Type x.\n`
+  const run = async (repo,...names) => {
+    const {deps,job,calls} = setup(t)
+    const git = deps.mirror(repo)
+    const tree = execFileSync('git',['--git-dir',git,'rev-parse',job.bases[repo]+'^{tree}']).toString().trim()
+    Object.assign(job,{kind:'check',id:job.id.replace('-fix-','-check-'),
+      live:{repo,tree_sha:tree,base_sha:job.bases[repo],head_sha:job.bases[repo],target:'staging'}})
+    deps.merge = async () => ({mirror:git,tree})
+    deps.build = async (_,cmd) => {
+      calls.push(cmd[1])
+      const out = cmd[1]==='typecheck' ? names.shift().map(line).join('') : ''
+      return {code:out?2:0,out}
+    }
+    return [await execute(job,deps),calls]
+  }
+  const [good] = await run('fe',['a.ts','c.ts'],['b.ts','c.ts'],['a.ts','b.ts','c.ts'])
+  assert.equal(good.state,'done',JSON.stringify(good))
+  assert.equal(good.checks.fe.find(c=>c.name==='typecheck').known,3)
+  assert.match((await run('fe',['a.ts','c.ts'],['b.ts','c.ts'],['a.ts','c.ts','c.ts']))[0].reason,/thêm lỗi: src\/c.ts/)
+  const [be,calls] = await run('be')
+  assert.equal(be.state,'done',JSON.stringify(be))
+  assert.deepEqual(calls,['packages be','restore','build'])
 })
 
 test('fallback starts from the original and has to reproduce again', async t => {
@@ -330,8 +393,11 @@ test('faults the source already had do not stop a fix, new ones go back to the A
   assert.deepEqual(faults('typecheck',tsc('a.tsx','b.ts').out),['src/a.tsx TS2322: Type x.','src/b.ts TS2322: Type x.'])
   assert.deepEqual(faults('test','\x1b[31m FAIL \x1b[39m src/a.test.ts > sum > adds\n⎯⎯ Unhandled Rejection ⎯⎯\n'),['src/a.test.ts > sum > adds','Unhandled Rejection'])
   assert.deepEqual(faults('build:staging','x(1,2): error TS1: y'),[])
+  assert.deepEqual(faults('typecheck',"error TS2688: Cannot find type definition file for 'x'.\nsrc/a b.ts(1,2): error TS1: y\n"),
+    ["TS2688: Cannot find type definition file for 'x'.",'src/a b.ts TS1: y'])
+  assert.deepEqual(faults('typecheck',tsc('a.tsx').out+'  src/b.ts:1:2 - error TS1: y\n'),[])
   for (const [runs,state,known] of [[[tsc('a.tsx'),tsc('a.tsx')],'done',1],[[tsc('a.tsx'),tsc()],'done'],[[tsc('a.tsx'),tsc('a.tsx','a.tsx'),tsc('a.tsx')],'done',1],
-    [[tsc(),tsc('n.ts'),tsc('n.ts')],'failed'],[[tsc('a.tsx'),{...tsc('a.tsx'),code:134}],'failed'],[[{code:1,out:'crash'}],'failed']]) {
+    [[tsc(),tsc('n.ts'),tsc('n.ts')],'failed'],[[tsc('a.tsx'),{...tsc('a.tsx'),code:134}],'failed'],[[tsc('a.tsx'),{code:2,out:tsc('a.tsx').out+'?? error TS9'}],'failed'],[[{code:1,out:'crash'}],'failed']]) {
     const {job,deps,calls} = setup(t)
     const {build,ask} = deps
     let n = 0

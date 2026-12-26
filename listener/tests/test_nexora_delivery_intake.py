@@ -95,7 +95,7 @@ class Intake(Setup):
         for path in ('backend/a/Migrations/X.cs', 'backend/XModelSnapshot.cs', 'backend/../X.cs',
                      'backend/X.sql', 'backend/.env.cs', 'backend/X\u200b.cs', 'backend/X.Tests/Demo.cs'):
             self.assertFalse(intake.allowed('be', path), path)
-        for path in ('src/test.js', 'src/foo/index.tsx'):
+        for path in ('src/latest.js', 'src/foo/[id]/index.tsx', 'src/(shop)/page.tsx'):
             self.assertTrue(intake.allowed('fe', path))
         self.assertFalse(intake.checked('fe', checks('fe')[:-1]))
         self.assertFalse(intake.checked('be', [dict(c, name='pnpm ' + c['name']) for c in checks('be')]))

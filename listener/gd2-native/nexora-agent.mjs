@@ -160,12 +160,20 @@ function edits(folder, originals) {
 
 // The branches of the team carry type errors of their own, and their pipeline does not look. A fix may not add any.
 const FAULT = {
-  typecheck:/^(\S+?)\(\d+,\d+\): error (TS\d+: .*)$/gm,
+  typecheck:/^(?:(.+?)\(\d+,\d+\): )?error (TS\d+: .*)$/gm,
   test:/^ *(?:FAIL +(.+?)|⎯+ (Unhandled \w+).*)$/gm,
 }
 export function faults(name,out) {
   const plain = out.replace(/\x1b\[[\d;]*m/g,'')
-  return FAULT[name] ? [...plain.matchAll(FAULT[name])].map(m=>m.slice(1).filter(Boolean).join(' ').slice(0,300)) : []
+  const found = FAULT[name] ? [...plain.matchAll(FAULT[name])].map(m=>m.slice(1).filter(Boolean).join(' ').slice(0,300)) : []
+  // One that cannot be named cannot be compared either, so then none counts as known.
+  return name==='typecheck' && plain.match(/\berror TS\d+/g)?.length!==found.length ? [] : found
+}
+
+/** The faults of both, each as often as the side that has it more often. */
+function either(a,b) {
+  const rest = [...a]
+  return a.concat(b.filter(x=>{ const i = rest.indexOf(x); if (i>=0) rest.splice(i,1); return i<0 }))
 }
 
 /** What the source itself already fails is kept in `known`; afterwards only something new counts. */
@@ -184,7 +192,8 @@ async function check(dir, trees, changes, ctx, before=false) {
       need(code===0,'packages','Không tải được thư viện của '+repo.toUpperCase()+(refused?.length?', kho gói chưa được phép: '+refused.join(', '):''))
     }
     for (const [name,...cmd] of CHECKS[repo]) {
-      if (before && name==='lint:tokens') continue
+      // The page is only looked at before a fix, so only then does the source itself have to be built.
+      if (before && (name==='lint:tokens' || name==='build:staging' && ctx.job.kind==='check')) continue
       const start = Date.now()
       ctx.guard()
       need(until>start,'timeout')
@@ -199,7 +208,7 @@ async function check(dir, trees, changes, ctx, before=false) {
         ctx.fresh = fresh
         throw new Refused('checks',repo+' · '+name+(before?' không đạt ngay trên mã gốc':fresh.length?' thêm lỗi: '+fresh[0].slice(0,200):' không đạt'))
       }
-      if (before) ctx.known[name] = found
+      if (before) ctx.known[name] = either(ctx.known[name] || [],found)
       checks[repo].push({name,ok:true,seconds:Math.round((Date.now()-start)/1000),...(found.length?{known:found.length}:{})})
     }
     verify(cwd,trees[repo],changes[repo])
@@ -215,8 +224,9 @@ async function merge(req,work,signal) {
   const response = await fetch('https://api.github.com/repos/'+repo.name+'/pulls?state=open&base='+req.target+'&per_page=100',
     {headers:{authorization:'Bearer '+token},redirect:'error',signal:AbortSignal.any([signal,AbortSignal.timeout(20000)])})
   need(response.ok && !response.headers.get('link'),'merge')
+  // GitHub leaves base.sha of a request where it was when the target moves on. The parents of the merge below are what counts.
   const prs = (await response.json()).filter(pr=>pr.head.repo?.id===repo.id && pr.base.repo?.id===repo.id
-    && pr.base.ref===req.target && pr.head.sha===req.head_sha && pr.base.sha===req.base_sha)
+    && pr.base.ref===req.target && pr.head.sha===req.head_sha)
   need(prs.length===1 && Number.isSafeInteger(prs[0].number) && prs[0].number>0,'merge')
   const dest = join(work,'merge.git')
   const env = {PATH:'/usr/bin:/bin',GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'/dev/null',GIT_TERMINAL_PROMPT:'0'}
@@ -239,7 +249,8 @@ role: public, owner hoặc staff. steps: tối đa 15, bước đầu là open. 
 at: {"role","name"}, {"label"}, {"text"}, {"testid"} hoặc {"css"}; nhiều phần tử giống nhau thì thêm "nth" từ 0.
 expect.what: text (có chữ, bỏ at là cả trang), visible (at, true/false), count (at, số), attribute (at,name), json (path của API trang đã đọc, name dạng data.items.0.name).
 right là kết quả đúng, wrong là kết quả sai của lỗi. Không nêu được một bên thì ghi null. visible, count bằng 0 hoặc null cần thêm "anchor": phần tử chỉ hiện khi trang đã tải xong.
-Trang chỉ được đọc: bước nào lưu, gửi, xóa sẽ bị chặn, hãy kiểm phần nhìn thấy trước đó. Đọc mã trong repo để lấy đúng chữ và phần tử. Chọn đúng dấu hiệu của lỗi, không chọn thứ luôn đúng.`,
+Trang chỉ được đọc: bước nào lưu, gửi, xóa sẽ bị chặn, hãy kiểm phần nhìn thấy trước đó. Đọc mã trong repo để lấy đúng chữ và phần tử. Chọn đúng dấu hiệu của lỗi, không chọn thứ luôn đúng.
+Lỗi không hiện trên trang nào (ví dụ chỉ ở máy chủ) thì ghi {"none":"lý do ngắn"}.`,
   fix:'Chỉ sửa tệp trong repo, giữ quyền tệp. Cấm thay cấu trúc dữ liệu, SQL, EF hoặc thêm tệp. Ghi RESULT.json gồm status (fixed, needs_scope, blocked), reason, paths (mảng), cause, change, steps (mảng các bước tái hiện), reply (mô tả ngắn không có tên hoặc mã).',
   live:'Chỉ xem ảnh live.png và đối chiếu phép kiểm. Ghi RESULT.json gồm status (fixed, still, unsure) và note. Không đủ bằng chứng thì chọn unsure.',
 }
@@ -263,9 +274,10 @@ async function ask(dir,phase,ctx) {
     model_calls:usage.model_calls || 0,tokens_in:usage.tokens_in || 0,tokens_out:usage.tokens_out || 0,
     cache_hit_tokens:usage.cache_hit_tokens || 0,reasoning_tokens:usage.reasoning_tokens || 0,published:false},
   join(ctx.deps.root,'gd3-usage.jsonl'))
-  const raw = read(file)
+  let raw
+  try { raw = read(file) } catch (error) { if (phase==='case') return null; throw error }
   need(!secret(raw),'secret')
-  return JSON.parse(raw)
+  try { return JSON.parse(raw) } catch (error) { if (phase==='case') return null; throw error }
 }
 
 async function model(dir,phase,ctx) {
@@ -305,18 +317,21 @@ async function fix(ctx) {
       writeFileSync(file,text,{mode:0o600})
     }
   }
+  const none = value => exact(value,'none') && typeof value.none==='string' && /^[^\p{Cc}\p{Cf}]{1,300}$/u.test(value.none.trim())
   let example = await model(agent,'case',ctx)
-  if (!validCase(example)) {
+  if (!validCase(example) && !none(example)) {
     ctx.hint = 'Bản CASE.json trước sai mẫu. Viết lại đúng mẫu.'
     example = await model(agent,'case',ctx)
   }
-  need(validCase(example),'case','Agent chưa viết được cách kiểm')
+  // Without a way to look at it the fix still stands: staging and the Owner prove it.
+  const blind = none(example) ? 'Không kiểm được trên trang: '+example.none.trim() : validCase(example) ? '' : 'Agent chưa viết được cách kiểm trên trang.'
+  if (blind) example = null
   ctx.example = example
   need(!Object.keys(edits(join(agent,'repo'),originals)).length,'scope')
   await check(dir,trees,{},ctx,true)
   ctx.guard()
   // GĐ2 has seen the fault on the site. Showing it here as well is wanted, but not every fault shows without real data.
-  const before = await look(ctx,dir,example,'before')
+  const before = blind ? {status:'unsure',note:blind} : await look(ctx,dir,example,'before')
   const shown = before.status==='still'
   const prev = shown && evidence(ctx,'before.png',before,'still')
   ctx.hint = shown ? 'Đã tái hiện được lỗi tại máy.' : 'Chưa tái hiện được tại máy: '+before.note
@@ -326,7 +341,7 @@ async function fix(ctx) {
   for (let again=true;; again=false) {
     result = await model(agent,'fix',ctx)
     if (result.status==='needs_scope') throw new Refused('needs_scope','Cần duyệt lại phạm vi tệp')
-    result.page = example.steps[0].path
+    result.page = example ? example.steps[0].path : '/'
     need(result.status==='fixed' && !secret(JSON.stringify(result)),'result')
     files = edits(join(agent,'repo'),originals)
     need(Object.keys(files).length===Object.keys(job.scope).length,'scope')
@@ -352,13 +367,14 @@ async function fix(ctx) {
   }
   ctx.guard()
   let proof = {evidence:{},unproved:before.note}
-  if (shown) {
+  if (after?.status==='unsure') proof.unproved = 'Đã thấy lỗi trên bản cũ nhưng chưa xem được bản đã sửa: '+after.note
+  else if (shown) {
     const next = evidence(ctx,'after.png',after,'fixed')
     need(prev!==next,'evidence')
     proof = {evidence:{'before.png':prev,'after.png':next}}
   }
   current(job,deps)
-  save(join(deps.jobs,job.id+'.case'),example)
+  if (example) save(join(deps.jobs,job.id+'.case'),example)
   return {result,files,checks,...proof}
 }
 
@@ -368,6 +384,16 @@ async function look(ctx,dir,example,stage) {
   ctx.guard()
   if (seen?.status==='fixed' && stage==='before') return {status:'unsure',note:'Bản master chạy tại máy không hiện lỗi này.'}
   return seen?.status ? seen : {status:'unsure',note:'Không chạy được trang tại máy.'}
+}
+
+// A busy machine or lock is no answer. Only a clear no takes the right away.
+export function asked(call) {
+  for (let i=0; i<3; i++) {
+    const {status} = call()
+    if (status===0) return true
+    if (status!==null && status!==75) return false
+  }
+  return false
 }
 
 const failure = (job,code,reason) => ({schema:1,id:job.id,number:job.number,kind:job.kind,state:'failed',code,reason,result:null})
@@ -401,9 +427,12 @@ export async function execute(job,deps) {
       const src = await deps.merge(job.live,work,watch.signal)
       need(SHA.test(expected) && src.tree===expected && Object.hasOwn(job.scope,repo),'merge')
       const dir = join(work,'repo')
-      const base = await checkout(src.mirror,job.live.base_sha,join(dir,repo))
-      await check(dir,{[repo]:base},{},ctx,true)
-      remove(dir)
+      // The merge brings together the faults of the target and those of master, which the approved head carries.
+      for (const side of repo==='fe' ? [job.live.base_sha,job.live.head_sha] : []) {
+        const tree = await checkout(src.mirror,side,join(dir,repo))
+        await check(dir,{[repo]:tree},{},ctx,true)
+        remove(dir)
+      }
       const tree = await checkout(src.mirror,src.tree,join(dir,repo))
       answer = {result:{},checks:await check(dir,{[repo]:tree},{},ctx)}
     } else {
@@ -492,8 +521,8 @@ if (process.argv[1]===fileURLToPath(import.meta.url)) {
   const browser = await import('./nexora-browser.mjs')
   const deps = {root:STATE,jobs:join(STATE,'jobs'),work:join(WORK,'work'),models:join(SETTINGS,MODELS),
     ready,mirror,ask,merge,observe:browser.observe,live:browser.live,
-    permit:id=>spawnSync('/opt/agentfleet/listener/.venv/bin/python',['-I','-B',join(HERE,'nexora_review.py'),'permit',id],
-      {stdio:'ignore',timeout:5000}).status===0,
+    permit:id=>asked(()=>spawnSync('/opt/agentfleet/listener/.venv/bin/python',['-I','-B',join(HERE,'nexora_review.py'),'permit',id],
+      {stdio:'ignore',timeout:5000})),
     ...programs}
   // The lock of the service makes this the only process here, so whatever is left belongs to a job that was cut off.
   for (const name of readdirSync(deps.work)) if (JOB.test(name)) remove(join(deps.work,name))

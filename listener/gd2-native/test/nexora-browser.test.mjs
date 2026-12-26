@@ -77,12 +77,15 @@ test('Chromium follows the steps, reads with the session and never writes', {ski
     if (free) free--; else await new Promise(go=>waiting.push(go))
     try { return await look(...args) } finally { if (waiting.length) waiting.shift()(); else free++ }
   }
-  const look = async (body,changes={},{status=200,role='owner'}={}) => {
+  const look = async (body,changes={},{status=200,role='owner',requireApi}={}) => {
     const reads = []
-    const answer = await inspect('master',{...example,role,...changes},{launch,
+    const codes = [status].flat()
+    const answer = await inspect('master',{...example,role,...changes},{launch,requireApi,
       storage:()=>({cookies:[],origins:[{origin:web,localStorage:[{name:'nexora_auth_tokens',value:'"t"'}]}]}),
       get:async (url,{method,kind,headers})=>{
         reads.push([method,kind,url,headers])
+        const status = kind==='api' && codes.length>1 ? codes.shift() : codes[0]
+        if (kind==='api' && !status) throw new Error('lost')
         return kind==='api' ? {status,contentType:'application/json',body:Buffer.from('{"data":{"items":[{"name":"Mới","price":5}]}}')}
           : {contentType:'text/html; charset=utf-8',body:'<html><body>'+body+'</body></html>'}
       }})
@@ -142,6 +145,23 @@ test('Chromium follows the steps, reads with the session and never writes', {ski
       const seen = await run('<h1>Cũ</h1><script>'+call()+'.then(r=>r.text())</script>',{},{status:401})
       assert.deepEqual([seen.status,seen.note],['unsure','Phiên đăng nhập đã hết hạn.'])
     },
+    'a page that did not get its data proves nothing, even when it shows no fault':async ()=>{
+      const page = '<main>Đơn hàng</main><script>'+call()+'.then(r=>r.text()).catch(()=>{})</script>'
+      const none = {expect:{what:'count',at:{css:'li'},anchor:{css:'main'},right:0,wrong:2}}
+      await each([[401,'unsure',/hết hạn/],[0,'unsure',/Không mở được/],[500,'unsure',/từ chối hoặc lỗi/],[403,'unsure',/từ chối hoặc lỗi/],[200,'fixed']],
+        async ([status,verdict,note])=>{
+          const seen = await run(page,none,{status,requireApi:true})
+          assert.equal(seen.status,verdict,String(status))
+          if (note) assert.match(seen.note,note)
+        })
+      assert.equal((await run('<h1>Mới</h1>',{},{requireApi:true})).status,'unsure')
+      assert.equal((await run(page,none,{status:404,requireApi:true})).status,'unsure')
+    },
+    'a read that works the second time counts, and a refused read may be the fault':async ()=>{
+      const twice = '<h1>Mới</h1><script>'+call()+'.then(()=>'+call()+')</script>'
+      assert.equal((await run(twice,{},{status:[500,200],requireApi:true})).status,'fixed')
+      assert.equal((await run('<h1>Cũ</h1><script>'+call()+'</script>',{},{status:500})).status,'still')
+    },
     'leaving the site, frames, sockets and new windows go nowhere':async ()=>{
       await each(['location.replace("https://other.invalid/")','new WebSocket("wss://other.invalid/")','window.open("https://other.invalid/")',
         'document.body.append(Object.assign(document.createElement("iframe"),{src:"https://nexoratouch.com/pay"}))',
@@ -175,6 +195,10 @@ test('a live verdict needs the exact approved case, a fresh capture and agreemen
   assert.deepEqual((await verify({status:'unsure',note:'Hết hạn'})).result,{status:'unsure',note:'Hết hạn'})
   assert.equal((await verify({...picture,status:'still'})).result.status,'unsure')
   assert.equal((await verify(picture,async()=>({status:'fixed',note:''}))).result.status,'unsure')
+  rmSync(join(root,job+'.case'))
+  const blind = await live(ctx,()=>assert.fail('asked'),()=>assert.fail('evidence'),()=>assert.fail('opened'))
+  assert.equal(blind.result.status,'unsure')
+  assert.match(blind.result.note,/tự kiểm/)
   save(join(root,job+'.case'),{...example,steps:[]})
   await assert.rejects(()=>verify(picture))
   save(join(root,job+'.case'),example)

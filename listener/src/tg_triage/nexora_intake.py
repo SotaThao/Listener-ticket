@@ -74,18 +74,17 @@ def source_rows(profile, database, floor):
         db.close()
 
 
+# The one rule for both sides, the same as `allowed` in nexora.mjs. A path one side accepts and the other refuses blocks a ticket.
+DENIED = re.compile(r"(?:^|/)(?:migrations?|[^/]*ModelSnapshot|sql|docker\w*|deploy(?:ment)?s?|infra(?:structure)?|"
+                    r"ci|workflows?|appsettings\w*|settings|env|dependencies|lock|node_modules|package(?:s|-lock)?|"
+                    r"pnpm-lock|yarn|obj|bin|tests?)(?:[./-]|$)|\.(?:lock|sql|env|tests?)(?:[./]|$)", re.I)
+
+
 def allowed(repo, path):
-    if not isinstance(path, str) or len(path) > 250 or is_denied(path):
-        return False
-    pattern = {"be": r"backend/[\w./-]+\.cs", "fe": r"src/[\w./-]+\.(?:[jt]sx?|s?css)"}.get(repo)
-    if not pattern or not re.fullmatch(pattern, path, re.ASCII):
-        return False
-    parts = path.lower().split("/")
-    return not any(not p or p.startswith((".", "appsettings", "docker", "deployment"))
-                   or p in ("migrations", "infra", "infrastructure", "deploy", "ci", "sql", "node_modules")
-                   or p.endswith(("modelsnapshot.cs", ".sql.cs"))
-                   or repo == "be" and re.search(r"(?:^|\.)tests?(?:\.|$)|tests?\.cs$", p)
-                   for p in parts)
+    return bool(repo in ("be", "fe") and isinstance(path, str) and len(path) <= 250
+                and re.fullmatch(r"backend/.+\.cs" if repo == "be" else r"src/.+\.(?:[jt]sx?|s?css)", path)
+                and all(re.fullmatch(r"[A-Za-z0-9_()\[\]-][A-Za-z0-9_.()\[\]-]*", part) for part in path.split("/"))
+                and not DENIED.search(path) and not re.search(r"[a-z0-9_]Tests?\.cs$", path) and not is_denied(path))
 
 
 def known(item):

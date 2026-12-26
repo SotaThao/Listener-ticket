@@ -94,6 +94,8 @@ test('path policy precedes extension allowlist', () => {
   for (const bad of ['.github/workflows/x','node_modules/x','a/../b','a/.env','a/docker/x','pnpm-lock','package-lock','settings','infra/x','x.sql']) {
     assert.equal(allowed('fe','src/'+bad+'.ts'),false,bad)
   }
+  for (const bad of ['Pay/PayTests.cs','Pay/PayTest.cs']) assert.equal(allowed('be','backend/'+bad),false,bad)
+  assert.ok(allowed('be','backend/Latest.cs') && allowed('be','backend/DeploymentService.cs'))
   assert.ok(allowed('be','backend/Service/X.cs') && allowed('fe','src/app/[id]/index.tsx'))
 })
 

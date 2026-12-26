@@ -38,6 +38,7 @@ export function allowed(repo, path) {
   return typeof path === 'string' && path.length <= 250
     && (repo === 'be' ? /^backend\/.+\.cs$/.test(path) : repo === 'fe' && /^src\/.+\.(?:[jt]sx?|s?css)$/.test(path))
     && path.split('/').every(x => /^[a-zA-Z0-9_()[\]-][a-zA-Z0-9_.()[\]-]*$/.test(x) && !forbidden.test(x))
+    && !/[a-z0-9_]Tests?\.cs$/.test(path)
 }
 
 export const mirror = repo => '/data/repos/' + REPOS[repo].name.split('/')[1] + '/.git'

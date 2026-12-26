@@ -341,15 +341,22 @@ class Worker:
         if linked:
             report = json.loads(ticket["report"])
         grant = self.s.approval(n, "execute")
+        idle = not linked and report["state"] not in ("awaiting-approval", "executing", "review-ready")
+        if grant and idle:
+            # The Agent gave up or the ticket is analysed again. The report offers the next step, a new approval starts it.
+            self.void(n)
+            grant = None
         if not grant:
             if linked:
                 self.actions[n] = ["execute"]
-            elif report["state"] in ("awaiting-approval", "executing", "review-ready"):
+            elif not idle:
                 revision = report["decision"] or report["revision"]
                 if ticket["report_revision"] != revision:
                     self.s.update_ticket(n, report=json.dumps(report), report_revision=revision)
                 self.actions[n] = ["execute"]
-            self.s.move(n, "tracking", reason="Đã dừng, cần giao lại" if linked else "Chưa giao việc")
+            self.s.move(n, "tracking", reason="Đã dừng, cần giao lại" if linked else
+                        "Chưa sửa được, xem báo cáo để chọn bước tiếp" if report["state"] in ("stale", "execution-failed")
+                        else "Chưa giao việc")
             return
         vector = json.loads(grant["vector"])
         proposal = json.loads(ticket["report"])
