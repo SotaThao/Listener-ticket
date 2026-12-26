@@ -121,6 +121,8 @@ node agent-team/bots/run.mjs <cài đặt.json> dev <tên máy>
 }
 ```
 
+`run.mjs` tự báo cho sandbox thư mục dữ liệu và ticket của hệ này. Những thứ sau vẫn lấy theo mặc định của tg-triage, đổi bằng biến môi trường: Codex và phiên đăng nhập (`MICROBIG_CODEX`, `CODEX_LOGIN`), vendor khác (`MICROBIG_VENDORS`), phiên tải ảnh bằng chứng (`GD2_GITHUB_SESSION`), Node và trình duyệt (`GD2_NODE`, `PLAYWRIGHT_BROWSERS_PATH`), Python (`AGENT_TEAM_PYTHON`).
+
 Admin cần `AGENT_TEAM_FILE` (tệp `team.sqlite` trong `home`), và `AGENT_TEAM_PROGRAM` nếu mã không ở `/opt/agent-team`. Dịch vụ Admin đang chạy với `ProtectSystem=strict` và `MemoryMax=256M`. Khi cài phải thêm `ReadWritePaths` cho `home` và xem lại mức bộ nhớ, vì mỗi lần hỏi khởi động một tiến trình Node.
 
 ## 6. Giới hạn
@@ -151,3 +153,4 @@ Dữ liệu SQLite, kho Git và tiến trình là thật; AI, GitHub và Telegra
 |---|---|---|
 | v1.0.0 | 2026-12-26 | Bản đầu, phần 1 |
 | v1.1.0 | 2026-12-26 | Phần 2 đến 4: các bot, GitHub, Listener, Điều phối, trang Năm bot; bảng dùng lại và kết quả rà mã Python |
+| v1.1.1 | 2026-12-26 | Listener phân loại tin trong thư mục mà sandbox cho phép; `run.mjs` báo thư mục của hệ này cho sandbox |

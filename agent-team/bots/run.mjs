@@ -9,7 +9,7 @@ import { openTeam } from '../core/team.mjs'
 import { init } from '../step-journal/store.mjs'
 import { clarify } from './ba.mjs'
 import { telegramBot } from './channels/telegram-bot.mjs'
-import { context } from './context.mjs'
+import { context, sandboxEnv } from './context.mjs'
 import { assign, lookAtMachines, report } from './coordinator.mjs'
 import { fix, propose } from './dev.mjs'
 import { makeTickets, receive, sendOne, sortMessages } from './listener.mjs'
@@ -63,6 +63,7 @@ async function main() {
   }
   const settings = JSON.parse(readFileSync(file, 'utf8')), team = openTeam(join(settings.home, 'team.sqlite'))
   const ctx = context({ home: settings.home, team, project: settings.du_an, models: settings.models, routes: settings.routes, sandbox: settings.sandbox, quota: settings.quota })
+  Object.assign(process.env, sandboxEnv(ctx))
   if (bot === 'dev' && may && !existsSync(join(ctx.journal, 'journal.git'))) await init({ home: ctx.journal, project: settings.du_an, remote: settings.nhat_ky })
   const stop = new AbortController(), name = may ? `${bot}-${may}` : bot
   for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => process.exit(0)) // what was saved is saved; the next start takes the ticket back

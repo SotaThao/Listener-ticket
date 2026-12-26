@@ -49,9 +49,9 @@ const TRIES = 3
 const failed = new Map() // how often the messages of a channel could not be sorted, since this program started
 
 async function askAgent(ctx, channel, messages, open, signal) {
-  const root = join(ctx.home, 'phan-loai')
+  const root = join(ctx.cfg.data, 'work') // the sandbox opens no other folder than this and those of the tickets
   mkdirSync(root, { recursive: true, mode: 0o700 })
-  const dir = mkdtempSync(join(root, 'viec-')), { model, effort } = modelFor(ctx, 'analysis'), began = Date.now()
+  const dir = mkdtempSync(join(root, 'tin-')), { model, effort } = modelFor(ctx, 'analysis'), began = Date.now()
   let usage
   try {
     writeFileSync(join(dir, 'TIN.json'), JSON.stringify({ tin_moi: messages.map(({ ma, nguoi, noi_dung, tra_loi, anh }) => ({ ma, nguoi, noi_dung, tra_loi, anh: anh.length })),

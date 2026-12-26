@@ -1,11 +1,12 @@
 // The small repository and the fakes of GĐ3's own tests, with a queue and a journal of this system around them.
+import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 import { DONE, fakes, fixture, place, png } from '../../../listener/gd2-native/test/support.mjs'
 import { openTeam } from '../../core/team.mjs'
 import { STEP } from '../../step-journal/note.mjs'
 import { init } from '../../step-journal/store.mjs'
-import { context } from '../context.mjs'
+import { context, sandboxEnv } from '../context.mjs'
 
 export { DONE, place, png }
 export const note = (title, more = '') => `# ${title}\n${more}\n` + STEP.map(h => `\n## ${h}\n\nNội dung ${h}\n`).join('')
@@ -13,6 +14,12 @@ export const PLAN = { status: 'ready', summary: 'Sai số', findings: [{ path: '
 export const CLEAR = { tieu_chi: ['Ảnh giữ đúng tỷ lệ'], uu_tien: 2, do_kho: 'vua' }
 const json = value => JSON.stringify(value)
 export const wait = ms => new Promise(done => setTimeout(done, ms))
+
+/** The folders microbig-sandbox.sh lets an Agent work in, see `allowed` there. */
+export const opens = ({ MICROBIG_DATA, GD2_TICKETS_ROOT }, dir) => {
+  const under = root => relative(root, dir).replaceAll('\\', '/')
+  return /^work\/[^/.]/.test(under(MICROBIG_DATA)) || /^[^/.][^/]*\/ticket-./.test(under(GD2_TICKETS_ROOT))
+}
 
 /** `agents`: { reproduce, propose, fix, repair, accept, live }, each gets the options of runAgent and may spoil things. */
 export async function setup(t, agents = {}, more = {}) {
@@ -33,6 +40,7 @@ export async function setup(t, agents = {}, more = {}) {
   const deps = fakes(f, { agent: async options => {
     const name = kind(options.prompt)
     calls.push({ name, ...options })
+    assert.ok(opens(sandboxEnv(ctx), options.ticketDir), 'the sandbox refuses ' + options.ticketDir)
     await good[name](options)
     return { usage: { tokens_in: 5, tokens_out: 1 } }
   }, refresh: async ({ mirror }) => deps.sync({ mirror }), ...more })

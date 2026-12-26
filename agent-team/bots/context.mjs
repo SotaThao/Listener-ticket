@@ -19,6 +19,9 @@ const HERE = dirname(fileURLToPath(import.meta.url))
 const GUIDES = join(HERE, '..', '..', 'listener', 'gd2-native')
 export const FOREVER = 2 ** 31 - 1 // the longest a timer of Node can wait: work has no time limit (MM-26)
 
+/** What microbig-sandbox.sh has to know: the folders of this system, never those of tg-triage. */
+export const sandboxEnv = ({ cfg }) => ({ MICROBIG_DATA: cfg.data, GD2_TICKETS_ROOT: cfg.tickets, GD2_CODEX_BIN: cfg.sandbox })
+
 /** `home` belongs to this system alone. The settings of the Owner (models) are read where Admin keeps them. */
 export function context({ home, team, project = 'microbig', models, routes, sandbox = '', quota = {}, deps = {} }) {
   const cfg = { jobs: join(home, 'jobs'), progressDir: join(home, 'progress', 'dev'), usage: join(home, 'usage.jsonl'), data: join(home, 'data'), tickets: join(home, 'tickets'), routes, sandbox }
