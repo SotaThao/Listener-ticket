@@ -287,6 +287,26 @@ class Projects(unittest.TestCase):
             self.assertEqual(service.decisions, self.decisions)
             start.assert_called_once()
 
+    def test_board_gets_the_current_release_status_but_no_message_content(self):
+        self.install()
+        item = self.overview["tickets"][0]
+        item.update(state="replied", actions=[])
+        self.ticket.update(state="replied", actions=[], receipt=dict(status="sent", message_id=73),
+                           reply=dict(text="Không công bố trên bảng."), cancel_reason="Cần đối soát")
+        self.publish()
+        def summary():
+            return self.get("/api/delivery?project=legacy")["overview"]["tickets"][0]
+        self.assertEqual(summary()["receipt"], self.ticket["receipt"])
+        self.assertNotIn("reply", summary())
+        self.ticket["revision"] += 1
+        self.publish()
+        self.assertFalse(summary().get("receipt"))
+        self.ticket.update(revision=2, state="merge_wait")
+        item.update(state="merge_wait", actions=["approve_external"])
+        self.publish()
+        self.assertTrue(summary()["cancel_reason"])
+        self.assertEqual(summary()["prs"][0]["pr"], 42)
+
     def test_scoped_views_patches_and_images(self):
         self.install()
         files.write_json(self.paths.view / "history.json", dict(schema=1, rows=[dict(ticket=101)]))

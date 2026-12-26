@@ -83,6 +83,8 @@ class DeliveryAdmin:
         """A ticket view only counts when the database behind the current overview wrote it.
 
         The files of a lost or replaced database stay on disk; they are never served or acted on."""
+        if type(number) is not int or number <= 0:
+            return None
         value = self._json(self.paths.tickets / f"{number}.json", 1 << 20)
         if value is None or overview is None or value.get("store_id") != overview.get("store_id"):
             return None
@@ -90,6 +92,22 @@ class DeliveryAdmin:
                              or type(value.get("revision")) is not int):
             return None
         return value
+
+    def board(self):
+        """Attach only the facts behind a board action or a receipt, never a message or patch."""
+        result = self.overview()
+        overview = result["overview"]
+        for summary in (overview or {}).get("tickets", []):
+            if summary.get("state") in ("tracking", "cancelled"):
+                continue
+            ticket = self._view_of(summary.get("number"), overview)
+            if not ticket or any(summary.get(k) != ticket.get(k) for k in ("revision", "state")):
+                summary.update(actions=[], cancel_reason="Thiếu trạng thái mới nhất")
+                continue
+            for key in ("cancel_reason", "receipt", "live", "prs", "gates"):
+                if key in ticket:
+                    summary[key] = ticket[key]
+        return result
 
     def merge_target(self, number, payload):
         """Look up by GitHub identity before deciding whether a remembered password counts."""

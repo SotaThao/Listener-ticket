@@ -35,7 +35,10 @@ class Source:
         return ("gd1", "gd2") if self.project is None else ("gd1",)
 
     def catalogue_entry(self):
-        return dict(self.identity(), repo=self.repo, stages=self.stages, owner_decisions=self.agents is not None)
+        entry = dict(self.identity(), repo=self.repo, stages=self.stages, owner_decisions=self.agents is not None)
+        if self.project is None and self.agents:
+            entry["release_repos"] = {r.key: r.name for r in profile(NEXORA).repositories}
+        return entry
 
     def public(self, run_id):
         return run_id if run_id is None else self.slot * RUN_BASE + run_id

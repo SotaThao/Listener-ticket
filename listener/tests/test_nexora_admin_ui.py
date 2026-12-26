@@ -1,0 +1,238 @@
+"""Chromium exercises the shipped board against the two independent Admin feeds."""
+import os
+import unittest
+
+from tests import test_admin_static as ui
+
+HTTP = ui.TICKET_HTTP + r"""
+const previous = window.fetch, nx = { ...mainProject, repo:"vlink-group/vlink-nexora", owner_decisions:true,
+  stages:["gd1","gd2","gd3"], release_repos:{be:"vlink-group/vlink-nexora",fe:"vlink-group/vlink-nexora-fe"} };
+const nxReport = (n, title, state, more={}) => gd1(n, title, state, 1, {...mainProject, csrf_token:rev, can_cancel:true, ...more});
+const nxReports = [nxReport(47, "Giữ bộ lọc sau khi tải lại", "awaiting-approval", { actions:["approve","reject"],
+  bases:{fe:"d".repeat(40)}, chat_id:-1001, models:{analysis:{model:"gpt-5.4",effort:"high"},
+  execution:{model:"gpt-5.4",effort:"high"}}, plan:{...report.plan, questions:[], summary:"Bộ lọc trở về mặc định.",
+  findings:[{repo:"fe",path:"src/view.ts",observation:"Chưa đọc lại lựa chọn."}], proposed:["Khôi phục lựa chọn."], checks:["Tải lại trang."]} }),
+  ...[69,70].map(n=>nxReport(n, n===69?"Lọc lịch theo ngày":"In lại hóa đơn", "waiting-gd2", {line:{stage:"gd2",running:false}}))];
+const pr = (repo,target,state,extra={}) => {
+  const pr = target==="master"?43:42;
+  return {repo,target,state,pr,url:"https://github.com/"+nx.release_repos[repo]+"/pull/"+pr, head_sha:"a".repeat(40),
+    base_sha:"b".repeat(40),tree_sha:"c".repeat(40),actions:state==="merge_wait"?["approve_external"]:[],can_merge:false,
+    reason:state==="merge_wait"?"Chưa có quyền gộp bằng Listener.":"",carried:repo==="be"?12:9,
+    ...(state==="verified"?{merge_sha:"d".repeat(40),run_id:490,attempt:1,
+       proofs:{run:{id:490,attempt:1},build_job:{id:91},deploy_job:{id:92},served:repo==="be"?"rollout":"page_time"}}:{}), ...extra};
+};
+const release = (number,title,state,prs,extra={}) => ({...mainProject,number,title,state,prs,revision:4,
+  actions:prs.flatMap(cell=>cell.actions),gates:{github_write:true,merge_staging:false,merge_master:false,telegram_send:false},
+  live:{},updated_at:now-180, ...extra});
+const passed = {verdict:"fixed",release_id:"e".repeat(64),note:"Đã giữ đúng lựa chọn."};
+const nxTickets = [release(47,nxReports[0].title,"tracking",[],{actions:["execute"]}),
+  release(72,"Giữ lựa chọn khi tải lại", "merge_wait",[pr("fe","staging","merge_wait"), pr("fe","master","draft")]),
+  release(73,"Cập nhật giờ hẹn trên lịch", "merge_wait",["be","fe"].flatMap(repo=>[pr(repo,"staging","verified"),
+    pr(repo,"master",repo==="be"?"merge_wait":"draft")]),{live:{staging:passed}}),
+  release(74,"Chọn chi nhánh khi đặt lịch","external_wait",[pr("be","staging","external_wait"),pr("be","master","draft")]),
+  release(75,"Hiển thị giá sau giảm","deploy_wait",[pr("fe","staging","deploy_wait",{merge_sha:"d".repeat(40)}),pr("fe","master","draft")]),
+  release(76,"Đồng bộ số chỗ còn lại","deploy_unverified",[pr("be","staging","verified"),pr("be","master","draft")],
+    {live:{staging:{...passed,verdict:"still",note:"Số chỗ vẫn chưa đổi."}}}),
+  release(77,"Ghi nhớ bộ lọc ngày","replied",[pr("fe","staging","verified"),pr("fe","master","verified")],
+    {live:{staging:passed,master:passed},receipt:{status:"sent",message_id:860},reply:{text:"Lỗi đã được sửa."}})];
+for(const t of nxTickets.slice(1)){
+  const repos=[...new Set(t.prs.map(cell=>cell.repo))];
+  const parts=repos.map(r=>[r,r==="fe"?"src/calendar.ts":"Api/Calendar.cs"]);
+  const patch=(r,path)=>({changed:[path],patch:"--- a/"+path+"\n+++ b/"+path+"\n@@ -4 +4 @@\n-return initial;\n+return selected;",
+    checks:[{name:r==="be"?"build":"typecheck",ok:true,seconds:10}]});
+  nxReports.push(nxReport(t.number,t.title,"review-ready",{chat_id:-1001,
+    issue_url:"https://github.com/"+nx.repo+"/issues/"+t.number,
+    plan:{summary:t.title,proposed:["Giữ đúng dữ liệu khi tải lại."],checks:["Mở lại và đối chiếu."],questions:[],
+      findings:parts.map(([repo,path])=>({repo,path,observation:"Đang lấy giá trị mặc định."}))},
+    agent:{cause:"Giá trị mặc định ghi đè lựa chọn.",change:"Đã đọc lại lựa chọn.",steps:[],images:[],checks:[]},
+    bases:Object.fromEntries(repos.map(r=>[r,"b".repeat(40)])),patches:Object.fromEntries(parts.map(([r,p])=>[r,patch(r,p)]))}));
+}
+const nxGates={github_write:true,telegram_send:false};
+let nxOrder=[], waitReport=false, finishRead, nxError=false;
+window.fetch=async(path,opt={})=>{
+  const json=(data,status=200)=>new Response(JSON.stringify(data),{status});
+  const url=new URL(path,"http://test"), base=url.pathname, n=Number(base.split("/").at(-1));
+  if(path==="/api/projects")return json({complete:true,projects:[nx,{...shop,stages:nx.stages,owner_decisions:true}]});
+  if(opt.method==="POST" && JSON.parse(opt.body||"{}").project==="legacy"){
+    const body=JSON.parse(opt.body);posted.push([base,body]);
+    if(base.endsWith("/order")){nxOrder=body.order;return json({order:nxOrder})}
+    return json({accepted:true},202);
+  }
+  if(url.searchParams.get("project")!=="legacy")return previous(path,opt);
+  traffic.push(path);
+  if(base==="/api/agent-reports")return nxError?json({},503):json({...mainProject,items:nxReports,order:nxOrder,csrf_token:rev,confirm_seconds:1200});
+  if(base==="/api/delivery")return json({...mainProject,configured:true,stale:false,csrf_token:rev,overview:{tickets:nxTickets,
+    policy:{enabled:true,stopped:false,revision:3,auto_send:false},heartbeat_at:now,gates:nxGates,
+    actions:["set_policy","emergency_stop"]}});
+  if(base==="/api/delivery/history")return json({rows:[]});
+  if(base.endsWith("/progress"))return json({...mainProject,number:47,gd2:{status:"done"},gd3:null});
+  if(waitReport && base.endsWith("/agent-reports/47"))await new Promise(r=>{finishRead=r});
+  const item=(base.startsWith("/api/delivery/")?nxTickets:nxReports).find(t=>t.number===n);
+  return item?json(item):json({},404);
+};
+"""
+
+
+@unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"), "offline Chromium")
+class Board(unittest.TestCase):
+    read = ui.AdminStaticTests.read
+    headless_title = ui.AdminStaticTests.headless_title
+
+    def check(self, steps, width=1440):
+        flow = ui.TICKET_FLOW.replace("CHECK_TICKET", steps).replace(
+            'expect(!posted.length, "read-only flow sent a command");', 'expect(posted.every(([,b])=>b.project==="legacy"),"cross-project command");')
+        self.assertEqual(self.headless_title(width, HTTP, flow, "agent-reports"), "TICKET_PASS")
+
+    def test_project_keys_and_late_detail(self):
+        self.check(r"""
+        await until(()=>card("legacy-47")?.textContent.includes("Giữ bộ lọc"),"own report");
+        expect(card("1498903305-47").textContent.includes("Chốt hình"),"other report");
+        waitReport=true;card("legacy-47").click();await until(()=>finishRead,"request");
+        pick("1498903305");go("1498903305/47");finishRead();
+        await until(()=>$("delivery-card").textContent.includes("Chốt hình"),"late response");
+        expect(!$("agent-body").textContent.includes("Giữ bộ lọc"),"mixed detail");
+        """)
+
+    def test_drag_order_and_confirm_have_a_project(self):
+        prefix = ui.DRAG_FLOW.split("    expect(line()")[0].replace("card-1498903305-", "card-legacy-").replace("card(64)", "card(47)")
+        flow = prefix + r"""
+        await lift(47);drop(middle(target("confirm")));await until(()=>dialog.open,"approval");
+        expect(dialog.textContent.includes("src/view.ts") && dialog.textContent.includes("staging"),"scope");
+        $("delivery-ok").click();await until(()=>posted.length,"decision");
+        expect(posted[0][1].project==="legacy" && posted[0][1].delivery===true,"wrong project");
+        await until(()=>!dialog.open,"saved");dialog.dispatchEvent(new Event("close"));
+        const menu=document.querySelector('[data-key="more-legacy-70"]');menu.click();
+        const up=[...menu.nextElementSibling.children].find(b=>b.textContent==="Lên một bậc");
+        up.focus();up.click();await until(()=>posted.length===2,"keyboard order");
+        expect(posted[1][1].project==="legacy" && posted[1][1].order.join()==="70,69","wrong queue");
+        document.title="OK";
+        }catch(e){document.title="FAIL "+e.message}
+        })();
+        """
+        for width in (390,1440):
+            with self.subTest(width=width):
+                self.assertEqual(self.headless_title(width,HTTP,flow,"agent-reports"),"OK")
+
+    def test_release_actions_have_one_destination_and_fresh_password(self):
+        for width in (390,1440):
+            with self.subTest(width=width):
+                self.check(r"""
+                await until(()=>card("legacy-73"),"both repos");card("legacy-73").click();
+                await until(()=>find(".release-panel"),"release panel");
+                expect(document.querySelectorAll(".release-cell").length===4,"one cell per PR");
+                expect(find(".release-panel").textContent.includes("PR không chạy CI"),"CI");
+                find(".release-cell .delivery-primary").click();
+                expect(visible($("delivery-confirm-password")),"master reused password");
+                $("delivery-confirm-password").value="right";$("delivery-ok").click();
+                await until(()=>posted.length,"approval");
+                const body=posted[0][1], p=body.payload;
+                expect(body.project==="legacy" && body.action==="approve_external" && p.repo==="be"
+                  && p.target==="master" && p.pr===43 && p.staging_release_id===passed.release_id,"binding");
+                """,width)
+
+    def test_staging_and_missing_facts(self):
+        self.check(r"""
+        await until(()=>card("legacy-72"),"one repo");card("legacy-72").click();
+        const panel=await until(()=>find(".release-panel"),"staging");
+        expect(panel.textContent.includes("Mang theo 9 thay đổi đã có trên master"),"carry");
+        panel.querySelector(".delivery-primary").click();
+        expect(!visible($("delivery-confirm-password")) && $("delivery-confirm").textContent.includes("Mang theo 9"),"confirm");
+        $("delivery-cancel").click();
+        go("legacy/75");await until(()=>find(".release-panel")?.textContent.includes("Chưa thấy lần dựng"),"missing run");
+        expect(!find(".release-cell .delivery-primary"),"missing facts");
+        go("legacy/76");await until(()=>find(".release-panel")?.textContent.includes("Số chỗ vẫn chưa đổi."),"failed live");
+        go("legacy/77");await until(()=>find(".release-panel")?.textContent.includes("860"),"receipt");
+        expect(!posted.length,"unexpected write");
+        """)
+
+    def test_incomplete_proofs_bad_links_and_receipts_close_the_step(self):
+        self.check(r"""
+        await until(()=>card("legacy-72"),"one repo");
+        nxTickets[1].prs[0].url="https://github.com/"+nx.release_repos.be+"/pull/42";
+        card("legacy-72").click();
+        const panel=await until(()=>find(".release-panel"),"bad url");
+        expect(!panel.querySelector(".release-cell .delivery-primary") && !panel.querySelector(".release-cell").querySelector("a"),"wrong repo");
+        nxTickets[2].prs[0].proofs={};go("legacy/73");
+        await until(()=>find(".release-panel")?.textContent.includes("Thiếu bằng chứng"),"missing evidence");
+        expect(!find(".release-cell").textContent.includes("Đã chạy đúng bản"),"green without proof");
+        expect(!find(".release-cell .delivery-primary"),"merge with missing build");
+        nxTickets.at(-1).receipt.status="unknown";go("legacy/77");
+        await until(()=>$("delivery-card").textContent.includes("Thiếu biên nhận"),"missing receipt");
+        expect(!$("delivery-card").textContent.includes("Đã trả lời"),"no receipt");
+        expect(!posted.length,"unexpected write");
+        """)
+
+    def test_draft_and_send_bind_to_the_selected_ticket(self):
+        setup = r"""
+        await until(()=>card("legacy-77"),"replied");
+        const t=nxTickets.at(-1);
+        t.receipt=null;t.actions=["edit_draft","approve_send"];t.state="reply_wait";
+        nxGates.telegram_send=t.gates.telegram_send=true;refresh();t.reply={revision:2,draft_revision:2,text:"Đã sửa bộ lọc.",draft_sha:rev,source_sha:rev};
+        t.source={chat_id:-1001,message_id:855,source_sha:rev};
+        card("legacy-77").click();await until(()=>find(".release-panel"),"reply panel");
+        """
+        self.check(setup + r"""
+        find('[data-key="action-edit_draft"]').click();
+        const field=await until(()=>$("delivery-field-draft"),"draft");
+        expect(field.value===t.reply.text,"wrong draft");
+        field.value="Đã giữ bộ lọc.";$("delivery-ok").click();await until(()=>posted.length,"save");
+        const body=posted[0][1];
+        expect(body.ticket===77 && body.payload.draft_revision===2 && body.payload.text===field.value,"wrong edit");
+        """)
+        self.check(setup + r"""
+        find('[data-key="action-approve_send"]').click();
+        await until(()=>$("delivery-confirm").textContent.includes("855"),"destination");
+        $("delivery-ok").click();await until(()=>posted.length,"reply");
+        const body=posted[0][1];
+        expect(body.ticket===77 && body.payload.draft_revision===2 && body.payload.source_sha===rev,"wrong reply");
+        """,390)
+
+    def test_no_send_without_release_or_open_gate(self):
+        self.check(r"""
+        await until(()=>card("legacy-77"),"replied");
+        const t=nxTickets.at(-1);
+        t.receipt=null;t.actions=["approve_send"];t.state="reply_wait";t.live.master.verdict="unsure";
+        card("legacy-77").click();await until(()=>find(".release-panel"),"panel");
+        expect(!find('[data-key="action-approve_send"]:enabled'),"unverified reply");
+        expect(!posted.length,"unexpected write");
+        """)
+
+    def test_each_approval_needs_both_drafts_and_the_exact_permission(self):
+        self.check(r"""
+        await until(()=>card("legacy-72"),"one repo");
+        const t=nxTickets[1], c=t.prs[0], second=t.prs.pop();
+        card("legacy-72").click();
+        const panel=await until(()=>find(".release-panel"),"one missing PR");
+        expect(!panel.querySelector(".delivery-primary") && panel.textContent.includes("Chưa có PR"),"missing draft");
+        t.prs.push(second);c.actions.push("merge");t.actions.push("merge");c.can_merge=true;t.gates.merge_staging=true;
+        refresh();await until(()=>find(".release-cell .delivery-primary"),"team approval");
+        expect(!find('[data-key="merge-staging-fe"]'),"operator gate closed");
+        nxGates.merge_staging=true;refresh();
+        const merge=await until(()=>find('[data-key="merge-staging-fe"]'),"Listener approval");merge.click();
+        expect($("delivery-confirm").textContent.includes("Gộp bằng Listener"),"separate action");
+        $("delivery-ok").click();await until(()=>posted.length,"merge");
+        expect(posted[0][1].action==="merge" && posted[0][1].payload.staging_release_id===null,"wrong path");
+        """)
+
+    def test_partial_and_bad_view_have_no_fallback_approval(self):
+        self.check(r"""
+        await until(()=>card("legacy-73"),"two repos");
+        const t=nxTickets[2];t.prs[2].merge_sha=null;t.prs[2].state="draft";t.prs[2].proofs={};
+        card("legacy-73").click();
+        const panel=await until(()=>find(".release-panel"),"partial");
+        expect(panel.textContent.includes("Đã gộp một phần") && !panel.querySelector(".delivery-primary"),"partial release");
+        nxTickets[1].prs=null;go("legacy/72");
+        await until(()=>$("delivery-card").textContent.includes("Thiếu dữ liệu PR"),"missing PRs");
+        expect(!find(".release-cell .delivery-primary"),"bad view");
+        """)
+
+    def test_missing_evidence_or_closed_gate_disables_approval(self):
+        self.check(r"""
+        await until(()=>card("legacy-73"),"both repos");
+        nxTickets[2].prs[1].actions.push("merge");nxTickets[2].live={};
+        card("legacy-73").click();
+        await until(()=>find(".release-panel"),"panel");
+        expect(!find(".release-cell .delivery-primary"),"missing staging proof");
+        expect(find(".release-panel").textContent.includes("bản thử"),"reason");
+        expect(!posted.length,"no writes");
+        """)

@@ -2958,7 +2958,7 @@ class _Handler(BaseHTTPRequestHandler):
                 # Flag off: nothing of GĐ3 is read from disk.
                 self._json(200, {"configured": False})
             else:
-                result = delivery.overview()
+                result = delivery.board() if nx else delivery.overview()
                 project = self._report_project(nx)
                 for ticket in (result.get("overview") or {}).get("tickets", []):
                     ticket.update(project)
