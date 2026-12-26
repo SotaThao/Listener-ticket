@@ -2647,7 +2647,8 @@ class _Handler(BaseHTTPRequestHandler):
             else:
                 answer = self.server.agent_team.ask(op="do", actor=actor, **args)
                 if answer["ok"]:
-                    self._json(202, {"accepted": True})
+                    # The install command of a machine is shown once and is kept nowhere, not in a log either.
+                    self._json(202, dict({"accepted": True}, **({"install": answer["ket_qua"]} if args["action"] == "may-them" else {})))
                 else:
                     self._json(409, {"error": "refused", "message": answer["message"]})
         except agent_team_admin.Unavailable:
@@ -2662,9 +2663,9 @@ class _Handler(BaseHTTPRequestHandler):
         elif team is None:
             self._json(200, {"configured": False})
         else:
-            match = re.fullmatch(r"/api/agent-team(?:/tickets/([1-9][0-9]{0,9})|/kpi/(7|30|90))?", path)
+            match = re.fullmatch(r"/api/agent-team(?:/tickets/([1-9][0-9]{0,9})|/kpi/(7|30|90)|/machine-guide/(windows|linux|macos))?", path)
             try:
-                answer = match and team.ask(**(dict(op="ticket", id=int(match[1])) if match[1] else dict(op="kpi", ngay=int(match[2])) if match[2] else dict(op="view")))
+                answer = match and team.ask(**(dict(op="ticket", id=int(match[1])) if match[1] else dict(op="kpi", ngay=int(match[2])) if match[2] else {"op": "huong-dan", "he": match[3]} if match[3] else dict(op="view")))
             except agent_team_admin.Unavailable:
                 self._unavailable()
                 return

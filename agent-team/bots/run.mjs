@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // Runs one bot:  node run.mjs <settings.json> <listener|ba|dev|qa|giao|dieu-phoi> [machine]
+// or the gate for the machines the Owner added on Admin:  node run.mjs <settings.json> cong-may
 // `dev` with a machine fixes what was given to that machine, without one it writes the proposals. Every bot is a process of
 // its own, so one that stands still holds up nobody else (MM-96). Stopping it is always safe: it goes on where it was.
 // A bot serves every project: which one it works for is written on the ticket it takes.
@@ -7,6 +8,8 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { openTeam } from '../core/team.mjs'
+import { handsOf } from '../machines/hands.mjs'
+import { runGate } from '../machines/main.mjs'
 import { clarify } from './ba.mjs'
 import { telegramBot } from './channels/telegram-bot.mjs'
 import { context, sender } from './context.mjs'
@@ -69,13 +72,17 @@ export const connect = settings => Object.fromEntries(Object.entries(settings.ke
 }))
 
 async function main() {
-  const [file, bot, may] = process.argv.slice(2)
-  if (!file || !existsSync(file) || !['listener', 'ba', 'dev', 'qa', 'giao', 'dieu-phoi'].includes(bot)) {
-    console.error('Cách dùng: node run.mjs <cài đặt.json> <listener|ba|dev|qa|giao|dieu-phoi> [tên máy]')
+  const [file, bot, may, far] = process.argv.slice(2)
+  if (!file || !existsSync(file) || !['listener', 'ba', 'dev', 'qa', 'giao', 'dieu-phoi', 'cong-may'].includes(bot)) {
+    console.error('Cách dùng: node run.mjs <cài đặt.json> <listener|ba|dev|qa|giao|dieu-phoi|cong-may> [tên máy]')
     process.exit(1)
   }
   const settings = JSON.parse(readFileSync(file, 'utf8')), team = openTeam(join(settings.home, 'team.sqlite'))
-  const ctx = context({ home: settings.home, team, models: settings.models, routes: settings.routes, sandbox: settings.sandbox, quota: settings.quota, journals: settings.nhat_ky })
+  if (bot === 'cong-may') { const gate = await runGate({ settings: file, given: settings, team }); console.log(`[cong-may] ${gate.address.url}`); for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => { gate.close(); process.exit(0) }); return }
+  // Started by the gate: the Agent works on that machine, and the gate says whether it is there.
+  const remote = far === '--xa' && process.send
+  if (remote) process.on('disconnect', () => process.exit(0))
+  const ctx = context({ home: settings.home, team, models: settings.models, routes: settings.routes, sandbox: settings.sandbox, quota: settings.quota, journals: settings.nhat_ky, ...(remote ? { deps: { agent: handsOf(process) } } : {}) })
   Object.assign(process.env, sandboxEnv(ctx))
   const stop = new AbortController(), name = may ? `${bot}-${may}` : bot
   for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => process.exit(0)) // what was saved is saved; the next start takes the ticket back
@@ -89,7 +96,7 @@ async function main() {
   }
   const failures = new Map(), tickets = () => turn(ctx, bot, name, { may, failures })
   const more = something => something ? 0 : PAUSE
-  if (may) { const beat = () => { try { team.beat(may) } catch (error) { console.error(`[${name}] ${error.message}`) } }; beat(); setInterval(beat, 20000) }
+  if (may && !remote) { const beat = () => { try { team.beat(may) } catch (error) { console.error(`[${name}] ${error.message}`) } }; beat(); setInterval(beat, 20000) }
   if (bot === 'listener') {
     const connections = connect(settings)
     await Promise.all([

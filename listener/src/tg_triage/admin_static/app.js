@@ -10049,7 +10049,7 @@
 
   // The page of the five bots lives in team.js and is built from the parts of this one.
   teamView = window.agentTeam?.({ $, element, setText, setStatus, reconcileRows, request, renderStepper, renderTrace, deliveryButton, deliveryTag,
-    deliveryCardBlock, pairs, textArea, textInput, dialogField, fieldValue, wrapControl, openDeliveryDialog, setConfirm, active: () => active });
+    deliveryCardBlock, pairs, textArea, textInput, dialogField, fieldValue, wrapControl, openDeliveryDialog, setConfirm, secretCommand, active: () => active });
 
   initTheme();
   initSidebar();

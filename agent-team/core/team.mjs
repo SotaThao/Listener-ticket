@@ -98,6 +98,8 @@ export function openTeam(path, { readOnly = false } = {}) {
     }
     // Only set when the channel moved to another project while the message was being received.
     if (!one("SELECT 1 FROM pragma_table_info('tin_den') WHERE name = 'du_an'")) db.exec('ALTER TABLE tin_den ADD COLUMN du_an TEXT')
+    // A machine that is being tried, checked again or removed gets no new ticket (MM-86, MM-89).
+    if (!one("SELECT 1 FROM pragma_table_info('may') WHERE name = 'san_sang'")) db.exec('ALTER TABLE may ADD COLUMN san_sang INTEGER NOT NULL DEFAULT 1')
   })
 
   const row = id => {
@@ -189,6 +191,7 @@ export function openTeam(path, { readOnly = false } = {}) {
       const may = change.may ?? ticket.may
       const busy = one("SELECT so FROM ticket WHERE may = ? AND trang_thai = 'dang-lam' AND id <> ?", may, id)
       if (busy && event === 'giao-may') throw new Refused('machine', `${may} đang làm ticket #${busy.so}.`)
+      if (event === 'giao-may' && one('SELECT 1 FROM may WHERE ten = ? AND san_sang = 0', may)) throw new Refused('machine', `${may} chưa sẵn sàng nhận việc.`)
       // During QA or CI the machine may have taken another ticket. Keep the repair and its files in the queue.
       if (busy) Object.assign(change, { trang_thai: 'san-sang', may: null })
     }
@@ -539,11 +542,14 @@ export function openTeam(path, { readOnly = false } = {}) {
     },
 
     /** A machine says that it is there. */
-    beat(ten, now = Date.now()) {
+    beat(ten, now = Date.now(), ready = true) {
       worker(ten)
-      run('INSERT INTO may (ten, luc, tu) VALUES (?, ?, 0) ON CONFLICT (ten) DO UPDATE SET tu = CASE WHEN excluded.luc - luc > ? THEN excluded.luc ELSE tu END, luc = excluded.luc', ten, now, LOST)
+      run('INSERT INTO may (ten, luc, tu, san_sang) VALUES (?, ?, 0, ?) ON CONFLICT (ten) DO UPDATE SET tu = CASE WHEN excluded.luc - luc > ? THEN excluded.luc ELSE tu END, luc = excluded.luc, san_sang = excluded.san_sang', ten, now, Number(ready), LOST)
     },
-    machines: (now = Date.now()) => all('SELECT * FROM may ORDER BY tu, ten').map(({ ten, luc, tu, nghi }) => ({ ten, luc, nghi: nghi === 1, noi: now - luc <= LOST, on_dinh: now - luc <= LOST && now - tu >= STEADY,
+    machineReady: (ten, ready) => run('UPDATE may SET san_sang = ? WHERE ten = ?', Number(ready), ten),
+    /** It was removed. What it did stays in the history of the tickets. */
+    forgetMachine: ten => run('DELETE FROM may WHERE ten = ?', ten),
+    machines: (now = Date.now()) => all('SELECT * FROM may ORDER BY tu, ten').map(({ ten, luc, tu, nghi, san_sang }) => ({ ten, luc, nghi: nghi === 1, san_sang: san_sang === 1, noi: now - luc <= LOST, on_dinh: now - luc <= LOST && now - tu >= STEADY,
       dang_lam: null, du_an: null, ...one("SELECT so dang_lam, du_an FROM ticket WHERE may = ? AND trang_thai = 'dang-lam'", ten) })),
     /** Maintenance: it finishes what it has and gets nothing new. */
     restMachine(by, ten, on) {

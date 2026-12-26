@@ -248,12 +248,12 @@ Admin cần `AGENT_TEAM_FILE` (tệp `team.sqlite` trong `home`), và `AGENT_TEA
 - **Loại dự án:** hồ sơ hiện hợp với dự án có website, nhánh chính tên `main`, và triển khai bằng GitHub Actions có tệp phiên bản. Dự án không có website, ví dụ thư viện hay app di động, cần thêm mã. Sandbox chỉ có sẵn Node, trình duyệt và công cụ hệ thống; ngôn ngữ khác phải cài thêm.
 - **Chuyển ticket sang dự án khác** chưa có. Giao nhầm thì dừng ticket và giao lại.
 - **Quyền vào tệp dữ liệu.** Lõi chặn sai vai nhưng không xác thực người gọi. Ai ghi được tệp dữ liệu thì làm được mọi việc, nên agent không được có quyền vào đó. Admin chạy bằng tài khoản `tglistener`, vì vậy khi cài cần quyết định tài khoản và quyền của `home`.
-- **Máy trạm ở xa chưa chạy được.** DEV phải chạy trên máy giữ tệp dữ liệu. Nối qua Orca hoặc SSH chưa viết.
+- **Máy trạm ở xa** chạy qua cổng máy của #115, xem `worker-machines-115_engineering`. Chưa thử trên máy thật.
 - **Báo cáo cho Owner** gửi qua một kết nối bot, chưa qua tài khoản Telegram của trợ lý.
 - **Telegram:** bot trong nhóm phải tắt chế độ riêng tư mới đọc được tin. Mỗi token chỉ một hệ thống dùng.
 - **Issue GitHub** không tự đóng và không tự bình luận.
 - **Số liệu chưa đo được:** tin bị Listener bỏ sót, lỗi bị mở lại trong 14 ngày, thời gian máy kết nối, tiêu chí bị Owner sửa. Hàng chờ chưa ghi các dữ kiện này; Admin nói rõ thay vì hiện số 0.
-- **Chưa có:** trang thêm máy có hướng dẫn (#115), bộ nối kênh thứ hai.
+- **Chưa có:** bộ nối kênh thứ hai.
 - **Merge:** giữa lần xem cuối và lúc GitHub merge còn một khoảng rất ngắn. GitHub từ chối nếu nhánh của PR đã đổi, nhưng không từ chối nếu chỉ `main` đổi.
 
 ## 7. Kiểm thử

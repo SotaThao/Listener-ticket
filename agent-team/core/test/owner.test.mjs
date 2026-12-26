@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { newSecret, openMachines } from '../../machines/registry.mjs'
 import { readProject } from '../projects.mjs'
 import { openTeam } from '../team.mjs'
 
@@ -156,6 +157,35 @@ test('bots, channels, machines and unclear messages are changed from the page', 
   assert.equal(act('tin', { tin: lost.id, da_toi: false }).ok, true)
   assert.equal(team.takeMessage('listener', 'gửi').noi_dung, lost.noi_dung)
   assert.equal(act('tin', { tin: lost.id, da_toi: false }).code, 'state')
+})
+
+test('the Owner adds, approves, checks and removes a machine, and only the answer holds its command', t => {
+  const { dir, team, ask, act } = given(t), file = join(dir, 'machines.sqlite')
+  assert.deepEqual(ask({ op: 'view' }).may_tram, { cong: { dia_chi: null, chay: false }, ds: [] })
+  assert.equal(existsSync(file), false, 'looking makes no file')
+  assert.equal(act('may-them', { ten: 'Bàn 1', he: 'linux' }).code, 'gate')
+  const gate = openMachines(file)
+  try {
+    gate.gateAt('http://100.64.0.1:8790')
+    assert.equal(act('may-them', { ten: 'Bàn 1', he: 'dos' }).code, 'data')
+    const { ket_qua } = act('may-them', { ten: 'Bàn 1', he: 'linux' }), code = ket_qua.lenh.match(/[\w-]{43}/)[0], key = newSecret()
+    assert.ok(ket_qua.lenh.includes('http://100.64.0.1:8790/cai.mjs'))
+    assert.equal(act('may-duyet', { may: 'Bàn 1' }).ok, false, 'nothing has connected yet')
+    const real = { ten_may: 'pc', he: 'linux', he_dieu_hanh: 'Linux 6', tai_khoan: 'agent' }, check = dat => [{ ma: 'dia', ten: 'Ổ đĩa', dat, bat_buoc: true, ghi_chu: '' }]
+    gate.enrol({ ma: code, khoa: key, that: real, kiem: check(false) })
+    assert.equal(act('may-duyet', { may: 'Bàn 1' }).ok, false, 'a check is not good')
+    gate.seen('Bàn 1', { that: real, kiem: check(true) })
+    const seen = JSON.stringify(ask({ op: 'view' }))
+    assert.ok(!seen.includes(key) && !seen.includes(code), 'no key on the page')
+    assert.equal(act('may-duyet', { may: 'Bàn 1' }).ok, true)
+    assert.equal(gate.list()[0].trang_thai, 'dang-thu')
+    gate.tested('Bàn 1', { dat: true })
+    assert.equal(act('may-kiem', { may: 'Bàn 1' }).ok, true)
+    assert.equal(act('may-go', { may: 'Bàn 1', ngay: 'true' }).ok, true)
+    assert.equal(act('may-go', { may: 'máy lạ' }).ok, false)
+    assert.deepEqual([ask({ op: 'huong-dan', he: 'linux' }).muc.length, ask({ op: 'huong-dan', he: 'dos' }).code], [8, 'data'])
+    assert.equal(team.list().length, 1)
+  } finally { gate.close() }
 })
 
 test('a wrong path makes no empty system, and bad input is an answer, not a crash', t => {

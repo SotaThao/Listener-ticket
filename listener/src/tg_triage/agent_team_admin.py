@@ -10,8 +10,8 @@ import subprocess
 
 LOG = logging.getLogger(__name__)
 LIMIT = 4 << 20
-# Giving a permission, starting again and opening a channel always ask for the password. The rest may use the 30 minutes.
-ALWAYS_ASK = frozenset(("uy-quyen", "chay-lai", "kenh"))
+# Giving a permission, starting again, opening a channel and letting a machine in or out always ask for the password. The rest may use the 30 minutes.
+ALWAYS_ASK = frozenset(("uy-quyen", "chay-lai", "kenh", "may-them", "may-duyet", "may-go"))
 
 
 class Unavailable(Exception):

@@ -262,12 +262,12 @@ test('a real key of this machine is found even when it has no known shape', t =>
   assert.equal(holdsSecret('một câu bình thường'), false)
 })
 
-test('the queue and the journal stand alone, the bots only import from the Agent runner of tg-triage', () => {
+test('the queue and the journal stand alone, the bots and the machines only import from the Agent runner of tg-triage', () => {
   const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..'), runner = join(root, '..', 'listener', 'gd2-native')
   const files = readdirSync(root, { recursive: true }).filter(name => name.endsWith('.mjs'))
   assert.ok(files.length > 8)
   for (const name of files) {
     const from = [...readFileSync(join(root, name), 'utf8').matchAll(/^import .* from '(\.[^']*)'/gm)].map(match => join(root, dirname(name), match[1]))
-    for (const path of from) assert.ok(path.startsWith(root) || (name.startsWith('bots') && path.startsWith(runner)), `${name} dùng ${path}`)
+    for (const path of from) assert.ok(path.startsWith(root) || (/^(?:bots|machines)\b/.test(name) && path.startsWith(runner)), `${name} dùng ${path}`)
   }
 })

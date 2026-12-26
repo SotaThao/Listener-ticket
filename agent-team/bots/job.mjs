@@ -141,7 +141,7 @@ export async function runJob(ctx, job, { bot, agent = ctx.deps.agent, check = tr
     guard()
     const [guide, order] = ROLE[job.kind]
     const run = await agent({
-      ticketDir: work, model: job.model, effort: job.effort, storageState: null, staffSession: null, codexBin: cfg.sandbox, timeoutMs: FOREVER, signal,
+      ticketDir: work, model: job.model, effort: job.effort, project, storageState: null, staffSession: null, codexBin: cfg.sandbox, timeoutMs: FOREVER, signal,
       prompt: brief(ctx, [guide], work, { so: job.number, tieu_de: job.title }, `\n${order} vào \`${join(work, 'RESULT.json')}\`.`),
       onProgress: event => {
         if (event.usage) out.usage = event.usage

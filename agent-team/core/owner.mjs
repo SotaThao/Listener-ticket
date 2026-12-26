@@ -2,9 +2,11 @@
 // What the Admin page may ask and do, one request for each start:  node owner.mjs <data file>  with JSON on stdin.
 // Admin has already checked who it is and the password. Only what an Owner decides is possible here, nothing of a bot.
 import { existsSync, readFileSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { dirname, join } from 'node:path'
 import { refreshHandoff } from '../bots/context.mjs'
 import { numbers, repeatedText } from '../bots/summary.mjs'
+import { guide, installCommand } from '../machines/guide.mjs'
+import { openMachines, SYSTEMS } from '../machines/registry.mjs'
 import { Refused } from '../step-journal/note.mjs'
 import { notesOf, noteText } from './contracts.mjs'
 import { ROLES, STATES } from './flow.mjs'
@@ -20,6 +22,30 @@ const brief = ({ id, du_an, so, tieu_de, trang_thai, ten_trang_thai, uu_tien, ma
 const clipped = value => typeof value === 'string' ? value.length > 2000 ? value.slice(0, 2000) + '…' : value
   : Array.isArray(value) ? value.map(clipped) : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([name, item]) => [name, clipped(item)])) : value
 
+/** The machines are in a file of their own. A fault there takes only their card from the page. */
+function withMachines(body) {
+  const machines = openMachines(join(dirname(file), 'machines.sqlite'))
+  try { return body(machines) } finally { machines.close() }
+}
+function machinesOf() {
+  if (!existsSync(join(dirname(file), 'machines.sqlite'))) return { cong: { dia_chi: null, chay: false }, ds: [] }
+  try { return withMachines(machines => ({ cong: machines.gate(), ds: machines.list() })) } catch (error) {
+    console.error(error.stack)
+    return { cong: { dia_chi: null, chay: false }, ds: [], loi: 'Chưa đọc được dữ liệu máy trạm. Việc nhận tin và ticket không bị ảnh hưởng.' }
+  }
+}
+const MACHINE = {
+  'may-them': (machines, data) => {
+    const { dia_chi, chay } = machines.gate()
+    if (!chay) throw new Refused('gate', 'Cổng máy trên máy chủ chưa chạy, nên máy mới chưa kết nối được.')
+    return { lenh: installCommand(data.he, dia_chi, machines.add(data)), phut: 15 }
+  },
+  'may-huy': (machines, { may }) => machines.cancel(may),
+  'may-duyet': (machines, { may }) => machines.approve(may),
+  'may-kiem': (machines, { may }) => machines.recheck(may),
+  'may-go': (machines, { may, ngay }) => machines.remove(may, ngay === true),
+}
+
 const ASKS = {
   view(team) {
     const all = team.list(), open = all.filter(ticket => !STATES[ticket.trang_thai].het)
@@ -28,7 +54,7 @@ const ASKS = {
       tin: chi_tiet.map(m => m.ma), anh: chi_tiet.reduce((sum, m) => sum + m.anh, 0), noi_dung: chi_tiet.find(m => m.noi_dung.trim())?.noi_dung || '' }))
     return { bot: Object.entries(team.queues()).map(([ma, queue]) => ({ ma, ten: ROLES[ma], ...queue })), tam_dung: team.stops(), dung_het: team.stops().some(stop => stop.bot === EVERYTHING),
       ticket: [...open, ...all.filter(ticket => STATES[ticket.trang_thai].het).sort((a, b) => b.vao - a.vao).slice(0, 50)].map(brief),
-      may: team.machines(), kenh: team.channels(), khong_ro: team.unclear(), nhom_cho, nhom_con_lai: (groups[0]?.total || 0) - groups.length, du_an: listProjects(dirname(file)) }
+      may: team.machines(), may_tram: machinesOf(), kenh: team.channels(), khong_ro: team.unclear(), nhom_cho, nhom_con_lai: (groups[0]?.total || 0) - groups.length, du_an: listProjects(dirname(file)) }
   },
   ticket(team, { id }) {
     const { ticket, history, tin } = team.snapshot(id)
@@ -37,6 +63,11 @@ const ASKS = {
     ticket.luu_y = notesOf(history)
     if (ticket.de_xuat && ticket.luu_y.length) ticket.de_xuat.cach_sua += '\n\n' + noteText(ticket.luu_y)
     return { ticket, lich_su: history.slice(-200).map(event => ({ ...event, du_lieu: clipped(event.du_lieu), ten_vai: ROLES[event.vai], ten_den: STATES[event.den].ten })), da_xem: history.at(-1).id, tin }
+  },
+  /** The steps for one system, with the results of the machine that is being added when it is named. */
+  'huong-dan': (_, { he }) => {
+    if (!Object.hasOwn(SYSTEMS, he)) throw new Refused('data', 'Chọn Windows, Linux hoặc macOS.')
+    return { he, muc: guide(he) }
   },
   /** Only on request: it reads the history of every ticket of the period. */
   kpi(team, { ngay }) {
@@ -60,6 +91,7 @@ const ASKS = {
       if (ticket) refreshHandoff({ home: dirname(file), team }, ticket)
     }
     else if (action === 'tao') { known(data.du_an); return { id: team.create('owner', data).id } }
+    else if (Object.hasOwn(MACHINE, action)) return { ket_qua: withMachines(machines => MACHINE[action](machines, data)) ?? null }
     else throw new Refused('data', 'Không có thao tác này.')
     return {}
   },

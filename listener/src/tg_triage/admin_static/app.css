@@ -3165,14 +3165,14 @@ main {
   overflow-wrap: anywhere;
 }
 
-#secrets-dashboard .secret-command {
+:is(#secrets-dashboard, #team-body) .secret-command {
   display: flex;
   gap: var(--sp-2);
   align-items: center;
   flex-wrap: wrap;
 }
 
-#secrets-dashboard .secret-command code {
+:is(#secrets-dashboard, #team-body) .secret-command code {
   flex: 1 1 220px;
   min-width: 0;
   padding: 8px 10px;
@@ -3184,11 +3184,11 @@ main {
   border-radius: var(--r-xs);
 }
 
-#secrets-dashboard .secret-command button {
+:is(#secrets-dashboard, #team-body) .secret-command button {
   min-height: 44px;
 }
 
-#secrets-dashboard .secret-copy-buffer {
+:is(#secrets-dashboard, #team-body) .secret-copy-buffer {
   position: fixed;
   inset: 0 auto auto 0;
   opacity: 0;
@@ -6564,7 +6564,13 @@ a.delivery-link { display: inline-flex; align-items: center; justify-content: ce
 .team-head { display: grid; gap: var(--sp-3); }
 .team-bullets { margin: 0; padding-inline-start: 20px; overflow-wrap: anywhere; }
 .team-said { white-space: pre-wrap; overflow-wrap: anywhere; }
-#team-body .delivery-actions [aria-pressed="true"] { border-color: currentColor; font-weight: 650; }
+#team-body .team-choices .action-btn { flex: 0 1 auto; }
+#team-body .team-choices [aria-pressed="true"] { border-color: currentColor; background: var(--option-selected); }
+.team-guide { display: grid; gap: var(--sp-3); padding-block: var(--sp-3); border-block: 1px solid var(--border); }
+.team-steps { display: grid; gap: var(--sp-4); list-style: none; margin: 0; padding: 0; }
+.team-steps > li { display: grid; gap: var(--sp-2); min-width: 0; }
+.team-steps .team-line { display: flex; flex-wrap: wrap; gap: var(--sp-2); align-items: center; }
+#team-body .team-info { min-width: 40px; border-radius: 999px; font-weight: 700; }
 .team-messages { max-height: 32dvh; overflow: auto; }
 .team-messages label { padding-block: var(--sp-2); cursor: pointer; }
 .team-messages label + label { border-top: 1px solid var(--border); }
