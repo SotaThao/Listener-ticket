@@ -90,7 +90,7 @@ def source_rows(config, database, floor):
 
 def config_for(database):
     path = P.config / "profile.json"
-    config = json.loads(files.read_bytes(path, 4096))
+    config = json.loads(files.read_bytes(path, 4096, mode=0o644))
     need(path.stat().st_uid == 0 and set(config) == {"actor","groups","ops_group"})
     groups = config["groups"]
     need(type(config["actor"]) is int and config["actor"] > 0 and type(groups) is list and groups

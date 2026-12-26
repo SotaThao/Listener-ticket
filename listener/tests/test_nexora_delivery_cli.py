@@ -39,6 +39,17 @@ class Preflight(Scenario):
                                     and ('đạt' if repo.key == 'be' else 'thiếu') in l for l in lines))
                 self.assertIn(repo.site(target), text.getvalue())
 
+    def test_review_accepts_the_public_profile_but_requires_root_ownership(self):
+        from tools.microbig_review import nexora_review
+        self.profile.chmod(0o644)
+        with patch.object(nexora_review, 'P', config=self.profile.parent), patch.object(Path, 'stat') as stat:
+            stat.return_value.st_mode = 0o100644
+            stat.return_value.st_uid = 0
+            self.assertEqual(nexora_review.config_for(self.env.legacy)['groups'], [GROUP])
+            stat.return_value.st_uid = 1001
+            with self.assertRaises(ValueError):
+                nexora_review.config_for(self.env.legacy)
+
     def test_missing_and_odd_gates(self):
         path = self.profile.parent / 'gates.toml'
         for data in ('', 'github_write=true', 'allowed_issues=[true]', 'github_write=true\nother=1'):
