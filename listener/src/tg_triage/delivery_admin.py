@@ -4,6 +4,7 @@ Admin can only narrow authority (ledger counter or block marker) and record what
 the Owner asked for.  It never grants authority, never calls GitHub or Telegram.
 Authentication stays in admin.py; this module assumes it already passed.
 """
+import json
 import logging
 from pathlib import Path
 import threading
@@ -12,6 +13,7 @@ import time
 from . import delivery_files as files
 from . import delivery_flow as flow
 from . import delivery_gate as gate
+from .delivery_profiles import TARGETS
 from .delivery_worker import POLICY_ACTIONS, narrowing, valid_payload
 
 LOG = logging.getLogger(__name__)
@@ -42,7 +44,8 @@ class Rejected(Exception):
 
 
 class DeliveryAdmin:
-    def __init__(self, paths, *, decisions, telegram_send=False, clock=time.time, lock_timeout=2.0):
+    def __init__(self, paths, *, decisions, telegram_send=False, clock=time.time, lock_timeout=2.0, profile=None):
+        self.profile = profile
         self.paths = paths
         self.decisions = Path(decisions)
         self.telegram_send = telegram_send is True
@@ -61,6 +64,16 @@ class DeliveryAdmin:
 
     def overview(self):
         value = self._json(self.paths.view / "overview.json", 1 << 20)
+        if self.profile and value is not None:
+            if (value.get("project_id") != self.profile.project or not value.get("store_id")
+                    or type(value.get("heartbeat_at")) not in (int, float) or value["heartbeat_at"] > self.clock()
+                    or not isinstance(value.get("policy"), dict) or not isinstance(value.get("gates"), dict)
+                    or any(type(value["policy"].get(k)) is not bool for k in ("enabled", "stopped"))
+                    or type(value["policy"].get("revision")) is not int
+                    or not isinstance(value.get("tickets"), list)
+                    or any(not isinstance(t, dict) or t.get("project_id") != self.profile.project
+                           for t in value["tickets"])):
+                value = None
         stale = value is None or self.clock() - value.get("heartbeat_at", 0) > STALE_AFTER
         if value is not None:
             value.setdefault("gates", {})["telegram_send"] = self.telegram_send
@@ -70,15 +83,51 @@ class DeliveryAdmin:
         """A ticket view only counts when the database behind the current overview wrote it.
 
         The files of a lost or replaced database stay on disk; they are never served or acted on."""
+        if type(number) is not int or number <= 0:
+            return None
         value = self._json(self.paths.tickets / f"{number}.json", 1 << 20)
         if value is None or overview is None or value.get("store_id") != overview.get("store_id"):
             return None
+        if self.profile and (value.get("project_id") != self.profile.project or value.get("number") != number
+                             or type(value.get("revision")) is not int):
+            return None
         return value
+
+    def board(self):
+        """Attach only the facts behind a board action or a receipt, never a message or patch."""
+        result = self.overview()
+        overview = result["overview"]
+        for summary in (overview or {}).get("tickets", []):
+            if summary.get("state") in ("tracking", "cancelled"):
+                continue
+            ticket = self._view_of(summary.get("number"), overview)
+            if not ticket or any(summary.get(k) != ticket.get(k) for k in ("revision", "state")):
+                summary.update(actions=[], cancel_reason="Thiếu trạng thái mới nhất")
+                continue
+            for key in ("cancel_reason", "receipt", "live", "prs", "gates"):
+                if key in ticket:
+                    summary[key] = ticket[key]
+        return result
+
+    def merge_target(self, number, payload):
+        """Look up by GitHub identity before deciding whether a remembered password counts."""
+        if type(number) is not int or number <= 0 or not isinstance(payload, dict):
+            return None
+        ticket = self._view_of(number, self.overview()["overview"])
+        if not ticket or not isinstance(ticket.get("prs"), list):
+            return None
+        matches = [cell.get("target") for cell in ticket["prs"] if isinstance(cell, dict)
+                   and cell.get("repo") == payload.get("repo") and cell.get("pr") == payload.get("pr")]
+        if len(matches) == 1 and matches[0] in TARGETS and matches[0] == payload.get("target"):
+            return matches[0]
+        return None
 
     def ticket(self, number):
         value = self._view_of(number, self.overview()["overview"])
         if value is None:
             return None
+        if self.profile:
+            return value
         patch = None
         patch_sha = (value.get("report") or {}).get("patch_sha")
         if isinstance(patch_sha, str) and flow.SHA256.fullmatch(patch_sha):
@@ -95,6 +144,62 @@ class DeliveryAdmin:
         return dict(rows=value["rows"] if value else [])
 
     # --- commands ----------------------------------------------------------------
+
+    def _check_release(self, action, ticket, payload, overview):
+        # The shared validator checks syntax. Authority comes only from this revision of the worker view.
+        number = ticket["number"]
+        if ([row.get("revision") for row in overview["tickets"] if row.get("number") == number] != [ticket["revision"]]
+                or not isinstance(ticket.get("actions"), list) or action not in ticket["actions"]
+                or ticket.get("paused") and action != "resume_ticket"):
+            raise Rejected(409, "not_allowed")
+        if action in ("merge", "approve_external"):
+            target = payload["target"]
+            matches = [p for p in ticket["prs"] if p["repo"] == payload["repo"] and p["target"] == target]
+            if (len(matches) != 1 or ticket["state"] != "merge_wait" or matches[0]["state"] != "merge_wait"
+                    or matches[0].get("merge_sha") or action not in matches[0]["actions"]
+                    or any(matches[0][k] != payload[k] for k in ("pr", "head_sha", "base_sha", "tree_sha"))):
+                raise Rejected(409, "revision_changed")
+            cell = matches[0]
+            if target == "staging":
+                if type(cell.get("carried")) is not int or cell["carried"] < 0:
+                    raise Rejected(409, "not_allowed")
+            else:
+                live = ticket["live"].get("staging", {})
+                if live.get("verdict") != "fixed" or live.get("release_id") != payload["staging_release_id"]:
+                    raise Rejected(409, "revision_changed")
+            if action == "merge" and (cell.get("can_merge") is not True or any(
+                    view.get("gates", {}).get(key) is not True for view in (ticket, overview)
+                    for key in ("github_write", "merge_" + target))):
+                raise Rejected(409, "gate_closed")
+        elif action == "execute":
+            report = ticket["report"]
+            revision = payload["report_revision"]
+            if ticket["state"] != "tracking" or (report.get("decision") or report.get("revision")) != revision:
+                raise Rejected(409, "revision_changed")
+            try:
+                path = self.decisions / f"{number}-{revision}.json"
+                decision = json.loads(files.read_bytes(path, 16384, mode=0o600))
+                current = files.read_bytes(self.profile.reports / f"issue-{number}.json", 131072, mode=0o600)
+            except FileNotFoundError:
+                raise Rejected(409, "not_allowed") from None
+            if files.digest(current) != revision:
+                raise Rejected(409, "revision_changed")
+            if (not decision or decision.get("number") != number or decision.get("revision") != revision
+                    or decision.get("action") != "approve"):
+                raise Rejected(409, "not_allowed")
+        elif action in ("edit_draft", "approve_send"):
+            draft = ticket.get("reply") or {}
+            if draft.get("draft_revision") != payload["draft_revision"]:
+                raise Rejected(409, "revision_changed")
+            if action == "approve_send":
+                if not self.telegram_send or ticket["gates"].get("telegram_send") is not True:
+                    raise Rejected(409, "gate_closed")
+                live = ticket["live"].get("master", {})
+                if (ticket["state"] != "reply_wait" or live.get("verdict") != "fixed"
+                        or not flow.SHA256.fullmatch(live.get("release_id") or "")
+                        or ticket["source"].get("source_sha") != payload["source_sha"]
+                        or any(draft.get(k) != payload[k] for k in ("draft_sha", "source_sha"))):
+                    raise Rejected(409, "revision_changed")
 
     def _check(self, action, number, revision, payload, for_cancel):
         """Refuse what the current view cannot support. The worker checks again."""
@@ -123,6 +228,10 @@ class DeliveryAdmin:
         ticket = self._view_of(number, overview)
         if ticket is None:
             raise Rejected(404, "not_found")
+        if self.profile and not narrow:
+            if revision != ticket["revision"]:
+                raise Rejected(409, "revision_changed")
+            return self._check_release(action, ticket, payload, overview)
         if narrow:
             return
         if revision != ticket["revision"]:
@@ -143,7 +252,7 @@ class DeliveryAdmin:
         """Write the command with the ledger snapshot it was accepted against. Keeps the first copy."""
         action, number, payload = command["action"], command["ticket"], command["payload"]
         numbers = {number} if number is not None else set()
-        if action in ("merge", "approve_head"):
+        if not self.profile and action in ("merge", "approve_head"):
             numbers.update(item["number"] for item in payload["tickets"])
         snapshot = {key: ledger[key] for key in ("ledger_id", "stop", "disable", "auto_merge_off",
                                                  "auto_send_off", "ops_off")}
@@ -175,16 +284,23 @@ class DeliveryAdmin:
             return error.status, dict(error=error.code)
         except gate.RevokeFailed:
             return 503, dict(error="revoke_failed")
-        except (gate.LockBusy, OSError, KeyError, TypeError, AttributeError):
+        except (gate.LockBusy, OSError, KeyError, TypeError, AttributeError, ImportError, ValueError):
             return 503, dict(error="unavailable")
 
     def _command(self, body, actor, for_cancel):
         action, number, revision, payload = (body.get(name) for name in FIELDS)
-        if (set(body) != set(FIELDS) or not isinstance(action, str) or not valid_payload(action, payload)
+        cell_action = self.profile and action in ("merge", "approve_external")
+        if (set(body) != set(FIELDS) or not isinstance(action, str) or not isinstance(payload, dict)
+                or (not cell_action and not valid_payload(action, payload))
+                or (self.profile and action == "set_policy" and payload["key"] not in ("enabled", "auto_send"))
                 or type(revision) is not int or revision < 0
                 or (action in POLICY_ACTIONS) != (number is None)
                 or (number is not None and (type(number) is not int or number <= 0))):
             raise Rejected(400, "bad_request")
+        if self.profile and action not in ("emergency_stop", "stop_ticket"):
+            from .nexora_flow import validate_command
+            if validate_command(self.profile, action, number, payload) is not True:
+                raise Rejected(409, "not_allowed")
         # A replay of an earlier grant must not look successful after cancellation.
         if number is not None and not (for_cancel and action == "stop_ticket") and (
                 gate.cancelled(self.paths, number) or (self.decisions / f"{number}.cancel.json").exists()):
@@ -197,10 +313,14 @@ class DeliveryAdmin:
         command_id = files.digest("|".join((str(store), action, str(number), str(revision),
                                             files.canonical(payload).decode())))
         inflight = lambda: gate.unfinished_claims(self.paths, ticket=number)
+        if self.profile:
+            # Even a repeated click has to match the current cell and its authority.
+            self._check(action, number, revision, payload, for_cancel)
         if action != "emergency_stop" and (self.paths.commands / f"{command_id}.json").exists():
             return dict(accepted=True, command_id=command_id, revocation="confirmed" if counter else None,
                         inflight=inflight() if counter else [])
-        self._check(action, number, revision, payload, for_cancel)
+        if not self.profile:
+            self._check(action, number, revision, payload, for_cancel)
         command = dict(command_id=command_id, action=action, ticket=number, revision=revision,
                        payload=payload, actor=actor, at=int(self.clock()), store=store)
         if counter:
@@ -223,6 +343,12 @@ class DeliveryAdmin:
                 raise Rejected(409, "cancel_unconfirmed")
         elif ticket["number"] != number:
             raise Rejected(409, "cancel_unconfirmed")
+        elif self.profile:
+            if (ticket.get("cancel_reason") or ticket.get("ops") or not isinstance(ticket.get("prs"), list)
+                    or ticket["state"] in ("merge_unknown", "merging", "reply_unknown", "replied")
+                    or any(p.get("merge_sha") or p["state"] not in ("draft", "merge_wait", "external_wait", "approval_void")
+                           for p in ticket["prs"])):
+                raise Rejected(409, "cancel_not_allowed")
         elif ticket.get("cancel_reason") or flow.cancel_reason(ticket):
             raise Rejected(409, "cancel_not_allowed")
         return ticket

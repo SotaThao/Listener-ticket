@@ -33,6 +33,7 @@ from . import admin_sources, microbig_models
 from . import classification_log, codex_accounts, codex_quota, pricing_catalog, secret_ipc, vendor_connect, workflow_models as workflows
 from . import vendor_quota
 from .admin_sources import MAIN, RUN_BASE
+from .delivery_profiles import MICROBIG, NEXORA, TARGETS, profile
 from .assistant_contract import PHASE_DECIDE
 from .codex_app_relay import EFFORT_VALUES
 from .codex_model import CLEAR_BACKUP, CODEX_MODEL_NAME, MODEL_CHECK_FAILURES, format_route, is_model, is_vendor, parse_route
@@ -1230,6 +1231,8 @@ def _batch_detail(db, batch_id, source=MAIN, found=()):
 def _agent_logs(source):
     if source.project is None:
         yield "gd2", GD2_USAGE_PATH
+        if source.agents:
+            yield "gd3", source.agents / "gd3-usage.jsonl"
     elif source.agents:
         for stage in ("gd2", "gd3"):
             yield stage, source.agents / f"{stage}-usage.jsonl"
@@ -1982,9 +1985,9 @@ def _public_workflow_models(value):
 
 # A cancel follows the ticket. Every other Owner decision follows one exact report revision.
 LOG = logging.getLogger(__name__)
-_REPORTS = Path("/var/lib/microbig-review")
+_REPORTS = profile(MICROBIG).reports
 _REPORT_REPO = "PersonalProjectJob/microbig"
-_REPORT_REPO_ID = 1498903305
+_REPORT_REPO_ID = int(MICROBIG)
 _REPORT_STATES = frozenset(("waiting-model", "model-blocked", "waiting-gd2", "gd2-unclear", "running", "awaiting-approval", "retry", "held", "closed", "needs-human",
                             "new", "executing", "rejected", "stale", "execution-failed", "review-ready",
                             "cancelling", "cancelled"))
@@ -1998,9 +2001,26 @@ _JOB = re.compile(r"[1-9][0-9]{0,9}-(?:fix|repair|live)-[0-9a-f]{16}")
 _JOB_IMAGES = ("before", "after", "live")
 
 
-def _decision_enabled(directory, start):
+def _review_start(directory, nx):
+    start = json.loads(_report_file(directory, "start.json", 4096))
+    if type(start["floor"]) is not int or start["floor"] < 0:
+        raise ValueError("invalid floor")
+    if nx:
+        groups = start["groups"]
+        if (start["project_id"] != nx.project or start["repo"] != nx.repository("be").id
+                or not re.fullmatch("[a-f0-9]{32}", start["generation"])
+                or type(start["enabled_at"]) is not int or start["enabled_at"] <= 0
+                or type(groups) is not list or not groups or any(type(g) is not int or g >= 0 for g in groups)
+                or len(set(groups)) != len(groups)):
+            raise ValueError("wrong source")
+    elif (start["repo"], start["group"]) != (_REPORT_REPO_ID, -1005964032909):
+        raise ValueError("wrong project")
+    return start
+
+
+def _decision_enabled(directory, start, nx=None):
     folder = directory / "decisions"
-    if (start.get("generation") != _REPORT_GENERATION or start["floor"] < 33 or
+    if (not nx and (start.get("generation") != _REPORT_GENERATION or start["floor"] < 33) or
             folder.is_symlink() or not folder.is_dir()):
         return False
     meta = folder.stat()
@@ -2016,12 +2036,30 @@ def _models_enabled(directory):
             and type(start.get("floor")) is int and _decision_enabled(directory, start))
 
 
-def _decision_actions(directory, data):
+def _proposal_ready(data, nx):
+    plan = data["plan"]
+    findings = plan.get("findings")
+    bases = data.get("bases")
+    if (plan.get("status") != "ready" or plan.get("questions") != [] or not plan.get("summary")
+            or not plan.get("proposed") or not plan.get("checks") or not findings or len(findings) > 6
+            or not isinstance(bases, dict) or not bases or not set(bases) <= {r.key for r in nx.repositories}
+            or any(not re.fullmatch("[a-f0-9]{40}", sha) for sha in bases.values())
+            or any(not _REPORT_ID.fullmatch(data.get(key) or "") for key in ("plan_meta_sha", "rev_sha"))):
+        return False
+    return all(isinstance(f, dict) and f.get("repo") in bases and f.get("path") and f.get("observation")
+               for f in findings)
+
+
+def _decision_actions(directory, data, nx=None):
+    if nx and data["state"] == "gd2-unclear":
+        return ["refresh"]
     if data["state"] in ("stale", "execution-failed", "model-blocked"):
         return ["refresh"]
     if data["state"] != "awaiting-approval":
         return []
-    if not _REPORT_ID.fullmatch(data.get("ticket_digest", "")):
+    if nx and not _proposal_ready(data, nx):
+        return ["refresh", "reject"]
+    if not _REPORT_ID.fullmatch(data.get("ticket_digest") or ""):
         return ["refresh", "reject"]
     if data["plan"].get("ui"):
         try:
@@ -2029,7 +2067,10 @@ def _decision_actions(directory, data):
         except (OSError, ValueError):
             return ["refresh", "reject"]
     try:
-        microbig_models.pinned(data)
+        if nx:
+            microbig_models.validate(data.get("models"))
+        else:
+            microbig_models.pinned(data)
     except ValueError:
         return ["refresh", "reject"]
     return ["approve", "reject"]
@@ -2053,10 +2094,10 @@ class CancelRefused(Exception):
     pass
 
 
-def _save_decision(directory, number, revision, action, actor, now, note=None, delivery=None):
+def _save_decision(directory, number, revision, action, actor, now, note=None, delivery=None, nx=None):
     # Only the worker owns reports. A replacement report cannot invalidate a ticket-wide stop.
     cancel = action == "cancel"
-    item = _agent_reports(directory, f"/api/agent-reports/{number}", summary=cancel)
+    item = _agent_reports(directory, f"/api/agent-reports/{number}", summary=cancel, nx=nx)
     folder = directory / "decisions"
     record = dict(number=number, action=action, actor=actor, at=int(now))
     if cancel:
@@ -2126,33 +2167,54 @@ def _queue_order(directory):
     return order if type(order) is list and all(type(number) is int for number in order) else []
 
 
-def _stages_off(directory):
+def _stages_off(directory, nx=None):
     """The stages that start nothing new for this project. The Agents take a file they cannot read for off as well."""
     try:
-        return [stage for stage, on in microbig_models.switches(directory)[str(_REPORT_REPO_ID)].items() if not on]
+        state = microbig_models.switches(_REPORTS, directory)[nx.project] if nx else microbig_models.switches(directory)[MICROBIG]
+        return [stage for stage, on in state.items() if not on]
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return ["gd2", "gd3"]
 
 
-def _save_queue_order(directory, order, seen, actor, now):
+def _save_queue_order(directory, order, seen, actor, now, nx=None):
     """Only which ticket the Agent takes first. It allows nothing: every step still waits for its own approval."""
-    start = json.loads(_report_file(directory, "start.json", 4096))
-    if not _decision_enabled(directory, start):
+    start = _review_start(directory, nx)
+    if not _decision_enabled(directory, start, nx):
         raise FileExistsError("reports are read-only")
     if any(number <= start["floor"] or not (directory / f"issue-{number}.json").is_file() for number in order):
         raise ValueError("unknown ticket")
+    if nx:
+        for number in order:
+            _report(directory, number, False, nx=nx, groups=start["groups"])
     with _ORDER_LOCK:
         if _queue_order(directory) != seen:
             raise FileExistsError("another page changed the order")
         microbig_models._publish(directory / "decisions" / "queue-order.json", dict(order=order, actor=actor, at=int(now)))
 
 
-def _agent_line(directory, number, data, state):
+def _progress_path(directory, number, stage, nx):
+    folder = GD2_PROGRESS_DIR if nx and stage == "gd2" else directory / "progress" / stage
+    return folder / f"ticket-{number}.json"
+
+
+def _progress_record(directory, number, stage, nx):
+    path = _progress_path(directory, number, stage, nx)
+    if nx:
+        # Both native trackers publish 0640 snapshots. Only the issue repository owns ticket numbers.
+        from .delivery_files import read_bytes
+        data = json.loads(read_bytes(path, _PROGRESS_LIMIT))
+        if data["issue_number"] != number or data["ticket_ref"].casefold() != f"{nx.repository('be').name}#{number}":
+            raise ValueError("wrong progress source")
+        return data
+    return json.loads(_report_file(path.parent, path.name, _PROGRESS_LIMIT))
+
+
+def _agent_line(directory, number, data, state, nx=None):
     """Which Agent this ticket waits for and whether its turn has come, or None when no Agent has work on it."""
     if state in ("new", "refreshing") or state == "waiting-gd2" and data.get("gd2_state") != "failed":
         status, finished = "", 0
         with suppress(OSError, ValueError, KeyError, TypeError, RecursionError):
-            progress = json.loads(_report_file(directory / "progress" / "gd2", f"ticket-{number}.json", _PROGRESS_LIMIT))
+            progress = _progress_record(directory, number, "gd2", nx)
             status, finished = progress["status"], _count(progress.get("finished_at"))
         if state != "refreshing" and status in ("published", "done") and finished >= _count(data.get("seen")):
             return None  # done, and shown to the Owner within a minute
@@ -2164,11 +2226,17 @@ def _agent_line(directory, number, data, state):
     return None
 
 
-def _report(directory, number, full, enabled=False):
+def _report(directory, number, full, enabled=False, nx=None, groups=()):
     raw = _report_file(directory, f"issue-{number}.json", 131072)
     data = json.loads(raw)
     if not isinstance(data, dict) or data.get("number") != number or data.get("state") not in _REPORT_STATES:
         raise ValueError("invalid report")
+    if nx and (data.get("project_id") != nx.project or data.get("chat_id") not in groups
+               or type(data.get("message")) is not int or data["message"] < 1
+               or type(data.get("issue_id")) is not int or data["issue_id"] < 1):
+        raise ValueError("wrong ticket source")
+    if not nx and data.get("project_id", MICROBIG) != MICROBIG:
+        raise ValueError("wrong project")
     def text(value, limit=1200):
         return value[:limit] if type(value) is str else ""
     def texts(values):
@@ -2195,7 +2263,7 @@ def _report(directory, number, full, enabled=False):
         except FileNotFoundError:
             if full:
                 view["revision"] = revision
-            view["actions"] = _decision_actions(directory, data)
+            view["actions"] = _decision_actions(directory, data, nx)
             if _answerable(data):
                 view["answerable"] = True
         else:
@@ -2203,27 +2271,36 @@ def _report(directory, number, full, enabled=False):
                 raise ValueError("invalid decision")
             view["state"] = {"approve": "queued", "reject": "rejected", "refresh": "refreshing",
                              "answer": "refreshing"}[decision["action"]]
+            if nx and decision["action"] == "approve" and "approve" in _decision_actions(directory, data, nx):
+                view["approved_revision"] = revision
             view["decided_at"] = integer(decision["at"])
             view["updated_at"] = max(view["updated_at"], view["decided_at"])
-    stages = [stage for stage in ("gd2", "gd3") if (directory / "progress" / stage / f"ticket-{number}.json").is_file()]
+    stages = [stage for stage in ("gd2", "gd3") if _progress_path(directory, number, stage, nx).is_file()]
     if stages:
         view.update(progress=stages, native=True)
     if not full:
-        line = _agent_line(directory, number, data, view["state"])
+        line = _agent_line(directory, number, data, view["state"], nx)
         return dict(view, line=line) if line else view
+    repo = nx.repository("be").name if nx else _REPORT_REPO
     view.update(main=sha(data.get("main")), gd2_sha=sha(data.get("gd2_sha")),
                 model=text(data.get("model"), 100), effort=text(data.get("effort"), 12),
-                issue_url=f"https://github.com/{_REPORT_REPO}/issues/{number}", tools=[],
+                issue_url=f"https://github.com/{repo}/issues/{number}", tools=[],
                 attempts=integer(data.get("attempts")), next=integer(data.get("next")))
-    if data.get("model"):
+    if nx:
+        view.update(chat_id=data["chat_id"], bases={r.key: sha(data["bases"][r.key]) for r in nx.repositories
+                                                  if r.key in (data.get("bases") or {})})
+        with suppress(ValueError):
+            view["models"] = microbig_models.validate(data.get("models"))
+            view.update(view["models"]["analysis"])
+    elif data.get("model"):
         try:
             view["models"] = microbig_models.pinned(data)
             view["analysis_verified"] = bool(data.get("plan"))
             view["execution_verified"] = data.get("execution_verified") is True or data["state"] == "review-ready"
         except ValueError:
             pass
-    if "decision" in data:
-        view["decided_at"] = integer(data["decision"]["at"])
+    if data.get("decision"):
+        view["decided_at"] = integer(data["decision"].get("at"))
     view["reason"] = text(data.get("reason"), 40)
     view["analysis_calls"] = len(data.get("tools", [])[:12])
     for event in data.get("tools", [])[:12] + data.get("execution_tools", [])[:17]:
@@ -2233,11 +2310,12 @@ def _report(directory, number, full, enabled=False):
             view["tools"].append(dict(tool=event["tool"], status=text(event.get("status"), 16),
                                       path=text(event.get("path"), 250), ms=integer(event.get("ms")),
                                       start=integer(event.get("start")), end=integer(event.get("end"))))
-    view.update(_agent_work(directory, number, data))
+    view.update(_agent_work(directory, number, data, nx))
     if (data["state"] in ("awaiting-approval", "executing", "stale", "execution-failed", "review-ready", "rejected", "gd2-unclear")
             or data["state"] in ("cancelling", "cancelled") and data.get("plan")):
         plan = data["plan"]
-        findings = [dict(path=text(f.get("path"), 250), observation=text(f.get("observation")))
+        findings = [dict(path=text(f.get("path"), 250), observation=text(f.get("observation")),
+                         **({"repo": text(f.get("repo"), 2)} if nx else {}))
                     for f in plan["findings"][:10] if isinstance(f, dict)]
         view["plan"] = dict(summary=text(plan["summary"]), findings=findings, ui=plan.get("ui") is True,
                             proposed=texts(plan["proposed"]), checks=texts(plan["checks"]),
@@ -2245,7 +2323,19 @@ def _report(directory, number, full, enabled=False):
                             options=[v for v in texts(plan.get("options"))[:4] if v])
         if plan.get("ui"):
             view["preview_sha"] = data.get("preview_sha")
-        if data["state"] == "review-ready":
+        if nx and data["state"] == "review-ready":
+            view["patches"] = {}
+            for r in nx.repositories:
+                part = data["patches"].get(r.key)
+                if not part:
+                    continue
+                patch = _report_file(directory, f"issue-{number}-{r.key}.patch", _PATCH_LIMIT)
+                if (not patch or hashlib.sha256(patch).hexdigest() != part["patch_sha"]
+                        or part["base_sha"] != view["bases"].get(r.key)):
+                    raise ValueError("invalid patch")
+                view["patches"][r.key] = dict(patch=patch.decode(), patch_sha=part["patch_sha"],
+                                              changed=texts(part["changed"]), checks=_checks(part["checks"]))
+        elif data["state"] == "review-ready":
             patch = _report_file(directory, f"issue-{number}.patch", _PATCH_LIMIT)
             if not patch or hashlib.sha256(patch).hexdigest() != data["patch_sha"]:
                 raise ValueError("invalid patch")
@@ -2296,10 +2386,10 @@ def _progress_cost(view):
                                          ts=view.get("updated_at") or view.get("started_at"))
 
 
-def _agent_progress(directory, number, stage):
+def _agent_progress(directory, number, stage, nx=None):
     """What the Agent of one stage is doing, in the shape GĐ2 already writes. None when there is nothing to show."""
     try:
-        data = json.loads(_report_file(directory / "progress" / stage, f"ticket-{number}.json", _PROGRESS_LIMIT))
+        data = _progress_record(directory, number, stage, nx)
         if data["issue_number"] != number or data["status"] not in ("running", "publishing", "published", "done", "failed", "queued"):
             return None
         usage = data["usage"]
@@ -2320,19 +2410,31 @@ def _agent_progress(directory, number, stage):
         return None
 
 
-def _job_image(directory, number, name):
+def _job_image(directory, number, name, env=None, nx=None):
     source = f"live-{number}.json" if name == "live" else f"issue-{number}.json"
     data = json.loads(_report_file(directory, source, 131072))
-    job = (data if name == "live" else data.get("agent") or {}).get("job")
+    if env and (data.get("env") != env or data.get("number") != number):
+        return None
+    source = data if name == "live" else data.get("agent") or {}
+    evidence = source.get("evidence") or {} if nx else None
+    job = (evidence.get("job") if name == "live" and nx else source.get("job")) or data.get("job")
+    if nx and (not isinstance(evidence, dict) or not evidence.get(name+".png")
+               or not isinstance(job, str) or job.split("-")[1:2] != ["live" if name == "live" else "fix"]):
+        return None
     if type(job) is not str or not _JOB.fullmatch(job) or job.split("-")[0] != str(number):
         return None
     png = _report_file(directory / "jobs", f"{job}-{name}.png", 8 << 20)
-    if not png.startswith(b"\x89PNG\r\n\x1a\n"):
+    if not png.startswith(b"\x89PNG\r\n\x1a\n") or nx and hashlib.sha256(png).hexdigest() != evidence[name+".png"]:
         raise ValueError("invalid image")
     return png
 
 
-def _agent_work(directory, number, data):
+def _checks(items):
+    return [dict(name=_bounded(c["name"], 40), ok=c["ok"] is True, seconds=_count(c["seconds"]))
+            for c in items[:8]]
+
+
+def _agent_work(directory, number, data, nx=None):
     """The Agent's own account of a fix, and what it saw on the real page. Empty for reports of the old loop."""
     view = {"native": True} if data["state"] == "waiting-gd2" and (directory / "jobs").is_dir() else {}
     if type(data.get("note")) is str and data["note"]:
@@ -2340,29 +2442,36 @@ def _agent_work(directory, number, data):
     agent = data.get("agent")
     if data["state"] == "review-ready" and type(agent) is dict:
         view["native"] = True
+        job = agent.get("job") or data.get("job") or ""
         view["agent"] = dict(
             {key: _bounded(agent.get(key), 1200) for key in ("cause", "change", "page")},
             steps=[_bounded(step, 400) for step in agent["steps"][:12]],
-            checks=[dict(name=_bounded(c["name"], 40), ok=c["ok"] is True, seconds=_count(c["seconds"]))
-                    for c in agent["checks"][:8]],
-            images=[name for name in ("before", "after") if (directory / "jobs" / f"{agent['job']}-{name}.png").is_file()])
-        with suppress(OSError, ValueError, AttributeError):
+            checks=_checks(agent.get("checks", [])),
+            images=[name for name in ("before", "after") if _JOB.fullmatch(job) and job.startswith(f"{number}-")
+                    and (directory / "jobs" / f"{job}-{name}.png").is_file()])
+        with suppress(OSError, ValueError, TypeError, AttributeError):
             live = json.loads(_report_file(directory, f"live-{number}.json", 16384))
+            if nx:
+                evidence = live.get("evidence") or {}
+                job = evidence.get("job") or ""
+                if (live.get("number") == number and live.get("env") in TARGETS and _JOB.fullmatch(job)
+                        and job.startswith(f"{number}-live-") and evidence.get("live.png")):
+                    view["live_image"] = live["env"]
+                return view
             view["live"] = dict({key: _bounded(live.get(key), 400) for key in ("state", "verdict", "code", "note")},
                                 image=(directory / "jobs" / f"{live.get('job')}-live.png").is_file())
     return view
 
 
-def _agent_reports(directory, path, *, summary=False):
+def _agent_reports(directory, path, *, summary=False, nx=None, repo=None, env=None):
     match = re.fullmatch(r"/api/agent-reports(?:/([1-9][0-9]{0,9})(/preview\.png|/changes\.patch|/progress|/(?:before|after|live)\.png)?)?", path)
     if not match:
         return None
-    if not (directory / "start.json").exists():
+    if directory is None or not (directory / "start.json").exists():
         return {"configured": False, "items": []} if not match[1] else None
-    start = json.loads(_report_file(directory, "start.json", 4096))
-    if (start["repo"], start["group"]) != (1498903305, -1005964032909) or type(start["floor"]) is not int:
-        raise ValueError("wrong project")
-    enabled = _decision_enabled(directory, start)
+    start = _review_start(directory, nx)
+    enabled = _decision_enabled(directory, start, nx)
+    groups = start.get("groups", ())
     if not match[1]:
         numbers = sorted((int(m[1]) for p in directory.glob("issue-*.json")
                           if (m := re.fullmatch(r"issue-([1-9][0-9]{0,9})\.json", p.name))
@@ -2370,24 +2479,26 @@ def _agent_reports(directory, path, *, summary=False):
         items = []
         for number in numbers[:100]:
             try:
-                items.append(_report(directory, number, False, enabled))
+                items.append(_report(directory, number, False, enabled, nx, groups))
             except (OSError, ValueError, KeyError, TypeError, RecursionError):
                 items.append(dict(number=number, state="invalid", title=""))
-        return {"configured": True, "chat_id": start["group"], "items": items, "total": len(numbers),
+        return {"configured": True, **({} if nx else {"chat_id": start["group"]}), "items": items, "total": len(numbers),
                 **({"order": _queue_order(directory)} if enabled else {}),
-                **({"off": off} if enabled and (off := _stages_off(directory)) else {})}
+                **({"off": off} if enabled and (off := _stages_off(directory, nx)) else {})}
     number = int(match[1])
     if number <= start["floor"]:
         return None
-    item = _report(directory, number, not summary, enabled)
+    item = _report(directory, number, not summary, enabled, nx, groups)
     if not match[2]:
         return item
     if match[2] == "/progress":
         return dict(number=number, state=item["state"],
-                    **{stage: _agent_progress(directory, number, stage) for stage in ("gd2", "gd3")})
+                    **{stage: _agent_progress(directory, number, stage, nx) for stage in ("gd2", "gd3")})
     if match[2][1:-4] in _JOB_IMAGES:
-        return _job_image(directory, number, match[2][1:-4])
+        return _job_image(directory, number, match[2][1:-4], env, nx)
     if match[2] == "/changes.patch":
+        if nx:
+            item = item.get("patches", {}).get(repo, {})
         return item["patch"].encode() if item.get("patch") else None
     if item.get("plan", {}).get("ui") is not True:
         return None
@@ -2397,7 +2508,7 @@ def _agent_reports(directory, path, *, summary=False):
 class AdminServer(ThreadingHTTPServer):
     def __init__(self, address, db_path, password_hash_file, *, session_hours=12, clock=time.time,
                  secrets_store=None, required_secrets=frozenset(), telegram_session_path="",
-                 secret_client=secret_ipc.request, vendor_client=vendor_connect.request, delivery=None):
+                 secret_client=secret_ipc.request, vendor_client=vendor_connect.request, delivery=None, nexora=None):
         host = ipaddress.IPv4Address(address[0])
         if not (host.is_loopback or host in ipaddress.IPv4Network("100.64.0.0/10")):
             raise ConfigError("admin.bind: expected a loopback or Tailscale IPv4 address and port")
@@ -2412,6 +2523,7 @@ class AdminServer(ThreadingHTTPServer):
         self.secret_posts = threading.BoundedSemaphore(2)
         self.project_posts = threading.BoundedSemaphore(2)
         self.delivery = delivery
+        self.nexora = nexora
         self.delivery_posts = threading.BoundedSemaphore(2)
         self.streams = threading.BoundedSemaphore(4)
         super().__init__(address, _Handler)
@@ -2552,6 +2664,31 @@ class _Handler(BaseHTTPRequestHandler):
             return None, None
         return sid, actor
 
+    def _scope(self, project):
+        selected = profile(project)
+        if not selected.repositories:
+            return None, _REPORTS, self.server.delivery
+        main = self._sources()[0][0]
+        return selected, main.agents, self.server.nexora if main.agents else None
+
+    def _read_scope(self, path):
+        query = parse_qs(self.path.partition("?")[2], keep_blank_values=True, max_num_fields=3)
+        if any(len(values) != 1 for values in query.values()):
+            raise ValueError()
+        scope = self._scope(query.pop("project", [MICROBIG])[0])
+        nx = scope[0]
+        if nx and path.endswith("/changes.patch"):
+            if query.get("repo", [""])[0] not in {r.key for r in nx.repositories}:
+                raise ValueError()
+        elif nx and path.endswith("/live.png"):
+            if query.get("env", [""])[0] not in TARGETS:
+                raise ValueError()
+        elif query:
+            raise ValueError()
+        if len(query) > 1:
+            raise ValueError()
+        return *scope, {key: v[0] for key, v in query.items()}
+
     def _agent_decision(self, number):
         self.close_connection = True
         sid, actor = self._change_allowed()
@@ -2566,6 +2703,11 @@ class _Handler(BaseHTTPRequestHandler):
                 if args is None:
                     return
                 fields = {"revision", "action"}
+                if number is not None:
+                    nx, directory, delivery = self._scope(args.pop("project", MICROBIG))
+                    if directory is None:
+                        self._json(409, {"error": "disabled"})
+                        return
                 if number is None:
                     fields.update(("selected", "catalog"))
                     if "only" in args:  # the slots a trial is about; checked with the selection
@@ -2620,8 +2762,7 @@ class _Handler(BaseHTTPRequestHandler):
                     self._json(202 if action == "check" else 200, {"accepted": True})
             else:
                 try:
-                    _save_decision(_REPORTS, number, revision, action, actor, self.server.clock(), note,
-                                   self.server.delivery)
+                    _save_decision(directory, number, revision, action, actor, self.server.clock(), note, delivery, nx)
                 except CancelRefused as error:
                     self._json(409, {"error": str(error)})
                 except (FileNotFoundError, FileExistsError):
@@ -2632,8 +2773,7 @@ class _Handler(BaseHTTPRequestHandler):
                     result = {"accepted": True}
                     if deliver:
                         # The decision stands even when GĐ3 could not record the permission.
-                        result["delivery"] = (self.server.delivery is not None
-                                              and self.server.delivery.permit(number, revision, actor))
+                        result["delivery"] = delivery is not None and delivery.permit(number, revision, actor)
                     self._json(202, result)
         finally:
             self.server.project_posts.release()
@@ -2666,11 +2806,14 @@ class _Handler(BaseHTTPRequestHandler):
             args = self._read_secret_body(4096)
             if args is None:
                 return
+            nx, directory, _ = self._scope(args.pop("project", MICROBIG))
+            if directory is None:
+                raise FileExistsError()
             if args.keys() != {"order", "seen"} or not all(
                     type(value) is list and len(value) <= 100 and len(set(value)) == len(value)
                     and all(type(number) is int and 0 < number <= 9999999999 for number in value) for value in args.values()):
                 raise ValueError()
-            _save_queue_order(_REPORTS, args["order"], args["seen"], actor, self.server.clock())
+            _save_queue_order(directory, args["order"], args["seen"], actor, self.server.clock(), nx)
         except (FileNotFoundError, FileExistsError):
             self._json(409, {"error": "order_changed"})
         except (secret_ipc.RemoteError, ValueError, TypeError):
@@ -2679,6 +2822,18 @@ class _Handler(BaseHTTPRequestHandler):
             self._unavailable()
         else:
             self._json(200, {"order": args["order"]})
+
+    def _stage_roots(self):
+        common = _REPORTS if _models_enabled(_REPORTS) else None
+        main = self._sources()[0][0].agents if self.server.nexora else None
+        if main:
+            nx = profile(NEXORA)
+            try:
+                if not _decision_enabled(main, _review_start(main, nx), nx):
+                    main = None
+            except (OSError, ValueError, TypeError, KeyError, RecursionError):
+                main = None
+        return common, main
 
     def _stage_switch(self):
         """Whether a stage starts new work for a project. It concerns every ticket, so it always asks for the password."""
@@ -2704,10 +2859,12 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json(429, {"error": "locked", "retry_after": retry}, retry_after=retry)
             elif not correct:
                 self._json(401, {"error": problem})
-            elif not _models_enabled(_REPORTS):
-                self._json(409, {"error": "settings_changed"})
             else:
-                self._json(200, {"projects": microbig_models.switch(_REPORTS, args["project"], args["stage"], args["on"], actor)})
+                common, main = self._stage_roots()
+                if not common and not main:
+                    self._json(409, {"error": "settings_changed"})
+                    return
+                self._json(200, {"projects": microbig_models.switch(common, args["project"], args["stage"], args["on"], actor, main)})
         except (secret_ipc.RemoteError, ValueError, TypeError):
             self._json(400, {"error": "bad_request"})
         except (OSError, KeyError, AttributeError, RecursionError):
@@ -2782,11 +2939,21 @@ class _Handler(BaseHTTPRequestHandler):
                 if args is None:
                     return
                 password = args.pop("confirm_password", None)
+                nx, _, delivery = self._scope(args.pop("project", MICROBIG))
                 if args.keys() != {"action", "ticket", "revision", "payload"}:
                     raise ValueError()
                 # Switches and resuming reach every ticket, so they always ask. Stopping only takes rights away.
-                correct, retry, problem = self._confirmed(
-                    sid, password, type(args["ticket"]) is int or args["action"] == "emergency_stop")
+                remember = type(args["ticket"]) is int or args["action"] == "emergency_stop"
+                if nx and delivery and args["action"] in ("merge", "approve_external"):
+                    target = delivery.merge_target(args["ticket"], args["payload"])
+                    if not target:
+                        self._json(409, {"error": "revision_changed"})
+                        return
+                    remember = target != "master"
+                    if not remember and password is None:
+                        self._json(401, {"error": "reauth_required"})
+                        return
+                correct, retry, problem = self._confirmed(sid, password, remember)
                 del password
             except (secret_ipc.RemoteError, ValueError, TypeError):
                 self._json(400, {"error": "bad_request"})
@@ -2797,15 +2964,17 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json(429, {"error": "locked", "retry_after": retry}, retry_after=retry)
             elif not correct:
                 self._json(401, {"error": problem})
-            elif self.server.delivery is None:
+            elif delivery is None:
                 self._json(409, {"error": "disabled"})
             else:
-                self._json(*self.server.delivery.command(args, actor))
+                self._json(*delivery.command(args, actor))
         finally:
             self.server.delivery_posts.release()
 
-    def _report_project(self):
+    def _report_project(self, nx=None):
         found, _ = self._sources()
+        if nx:
+            return _ticket_project(found[0])
         source = next((s for s in found if s.project == _REPORT_REPO_ID), None)
         return _ticket_project(source) if source else dict(project=_REPORT_REPO_ID, project_id=str(_REPORT_REPO_ID),
                                                            project_name=_REPORT_REPO.rsplit("/", 1)[-1])
@@ -2815,14 +2984,18 @@ class _Handler(BaseHTTPRequestHandler):
         if context is None:
             self._json(401, {"error": "unauthorized"})
             return
-        delivery = self.server.delivery
+        try:
+            nx, _, delivery, _ = self._read_scope(path)
+        except ValueError:
+            self._json(400, {"error": "bad_request"})
+            return
         if path == "/api/delivery":
             if delivery is None:
                 # Flag off: nothing of GĐ3 is read from disk.
                 self._json(200, {"configured": False})
             else:
-                result = delivery.overview()
-                project = self._report_project()
+                result = delivery.board() if nx else delivery.overview()
+                project = self._report_project(nx)
                 for ticket in (result.get("overview") or {}).get("tickets", []):
                     ticket.update(project)
                 self._json(200, dict(result, **project, csrf_token=context[0]))
@@ -2834,7 +3007,8 @@ class _Handler(BaseHTTPRequestHandler):
             elif match := re.fullmatch(r"/api/delivery/tickets/([1-9][0-9]{0,9})", path):
                 result = delivery.ticket(int(match[1]))
                 if result is not None:
-                    result = dict(result, **self._report_project(), issue_url=f"https://github.com/{_REPORT_REPO}/issues/{match[1]}")
+                    repo = nx.repository("be").name if nx else _REPORT_REPO
+                    result = dict(result, **self._report_project(nx), issue_url=f"https://github.com/{repo}/issues/{match[1]}")
         if result is None:
             self._json(404, {"error": "not_found"})
         else:
@@ -3189,7 +3363,8 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json(401, {"error": "unauthorized"})
                 return
             try:
-                result = {"projects": microbig_models.switches(_REPORTS)} if _models_enabled(_REPORTS) else {}
+                state = microbig_models.switches(*self._stage_roots())
+                result = {"projects": state} if state else {}
             except (OSError, KeyError, ValueError, TypeError, AttributeError, RecursionError):
                 self._unavailable()
             else:
@@ -3211,7 +3386,12 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/agent-reports" or path.startswith("/api/agent-reports/"):
             try:
-                result = _agent_reports(_REPORTS, path)
+                nx, directory, _, filters = self._read_scope(path)
+            except ValueError:
+                self._json(400, {"error": "bad_request"})
+                return
+            try:
+                result = _agent_reports(directory, path, nx=nx, **filters)
             except FileNotFoundError:
                 result = None
             except (OSError, ValueError, TypeError, KeyError, RecursionError):
@@ -3224,14 +3404,15 @@ class _Handler(BaseHTTPRequestHandler):
                     number = path.split("/")[3]
                     self.send_response(200)
                     self.send_header("Content-Type", "application/octet-stream")
-                    self.send_header("Content-Disposition", f'attachment; filename="microbig-{number}.patch"')
+                    prefix = f"nexora-{filters['repo']}" if nx else "microbig"
+                    self.send_header("Content-Disposition", f'attachment; filename="{prefix}-{number}.patch"')
                     self.send_header("Content-Length", str(len(result)))
                     self.end_headers()
                     self.wfile.write(result)
                 else:
                     self._respond(200, result, "image/png")
             else:
-                project = self._report_project()
+                project = self._report_project(nx)
                 result.update(project)
                 for item in result.get("items", []):
                     item.update(project)
@@ -3295,7 +3476,10 @@ class _Handler(BaseHTTPRequestHandler):
                 return
             try:
                 found, _ = self._sources()
-                source = _project_filter(parse_qs(self.path.partition("?")[2]), found) or found[0]
+                query = parse_qs(self.path.partition("?")[2], keep_blank_values=True, max_num_fields=1)
+                if query and (set(query) != {"project"} or query["project"][0] in ("", "all")):
+                    raise ValueError()
+                source = _project_filter(query, found) or found[0]
             except ValueError:
                 self._json(404, {"error": "not_found"})
                 return
@@ -3338,7 +3522,10 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(200, value)
 
     def _sources(self):
-        return admin_sources.sources(self.server.db_path, {_REPORT_GENERATION: _REPORTS})
+        agents = {_REPORT_GENERATION: _REPORTS}
+        if self.server.nexora:
+            agents[NEXORA] = profile(NEXORA).reports
+        return admin_sources.sources(self.server.db_path, agents)
 
     @contextmanager
     def _databases(self):
@@ -3519,26 +3706,37 @@ def serve(config, db_path):
     except OSError:
         raise ConfigError("admin: process hardening unavailable") from None
     delivery = _delivery(config)
+    nexora = _delivery(config, profile(NEXORA))
     with AdminServer(config.address, db_path, config.password_hash_file,
                      session_hours=config.session_hours, secrets_store=SecretsStore(config.secrets),
                      required_secrets=config.required_secrets,
-                     telegram_session_path=config.telegram_session_path, delivery=delivery) as server:
+                     telegram_session_path=config.telegram_session_path, delivery=delivery, nexora=nexora) as server:
         try:
             server.serve_forever()
         finally:
             if delivery is not None:
                 delivery.close()
+            if nexora is not None:
+                nexora.close()
 
 
-def _delivery(config):
+def _delivery(config, nx=None):
     """GĐ3 Admin, or None when the flag is off or it cannot start; Admin runs either way."""
-    if not config.delivery_enabled:
+    if nx:
+        if (getattr(config, "delivery_nexora_enabled", False) is not True
+                or os.environ.get("GH_REPO", "").strip().casefold() != nx.repository("be").name):
+            return None
+    elif not config.delivery_enabled:
         return None
     try:
         from . import delivery_admin, delivery_files
 
-        delivery = delivery_admin.DeliveryAdmin(delivery_files.Paths(), decisions=_REPORTS / "decisions",
-                                                telegram_send=config.delivery_telegram_send)
+        if nx:
+            delivery = delivery_admin.DeliveryAdmin(delivery_files.Paths(nx.delivery), decisions=nx.reports / "decisions",
+                                                    telegram_send=config.delivery_nexora_telegram_send, profile=nx)
+        else:
+            delivery = delivery_admin.DeliveryAdmin(delivery_files.Paths(), decisions=_REPORTS / "decisions",
+                                                    telegram_send=config.delivery_telegram_send)
         delivery.start()
         return delivery
     except Exception as error:
