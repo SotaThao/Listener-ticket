@@ -7472,7 +7472,8 @@
         ["waiting-model", "Kiểm tra model của " + reportName() + " trong AI & Provider. Agent sẽ tiếp tục khi cả hai lựa chọn khả dụng."],
         ["model-blocked", "Model đã chọn không khả dụng. Chọn lại trong AI & Provider rồi yêu cầu phân tích lại."],
         ["needs-human", "Cần người xử lý bổ sung thông tin."], ["closed", "Ticket đã đóng. Agent không tiếp tục xử lý."],
-        ["cancelling", "Đang chờ GitHub xác nhận đóng issue. Hệ thống sẽ thử lại nếu cần."],
+        ["cancelling", staged(item.project_id) ? "Đã nhận yêu cầu hủy, Agent không làm tiếp. Nếu chưa có PR nào được gộp, hệ thống sẽ đóng issue trên GitHub."
+          : "Đang chờ GitHub xác nhận đóng issue. Hệ thống sẽ thử lại nếu cần."],
         ["cancelled", "Issue trên GitHub đã đóng. Tin nhắn GĐ1 và lịch sử vẫn được giữ."]
       ]);
       left.append(element("p", "agent-note", notes.get(item.state) || "Chưa có đề xuất."));
@@ -8319,7 +8320,9 @@
 
   function releasePanel(ticket) {
     if (!releaseCells(ticket)) return deliveryCardBlock("PR và triển khai", element("p", "delivery-why", "Thiếu dữ liệu PR. Hãy tải lại."));
-    if (!ticket.prs.length && ticket.state === "cancelled") return null;
+    // A PR the team had merged before the cancel stays merged. The reason names it.
+    const merged = ticket.state === "cancelled" && ticket.reason && ticket.reason !== "Đã hủy" ? element("p", "delivery-why", ticket.reason) : null;
+    if (!ticket.prs.length && ticket.state === "cancelled") return merged && deliveryCardBlock("PR và triển khai", merged);
     if (!ticket.prs.length && ticket.state === "tracking") {
       if (agentItem?.approved_revision && !ticket.permitted) {
         return deliveryCardBlock("Chưa giao việc", element("p", "agent-note", "Đã duyệt đề xuất. Cần đối chiếu lại trước khi giao việc."),
@@ -8331,6 +8334,7 @@
     }
     const panel = deliveryCardBlock("PR và triển khai", element("p", "agent-note", "PR không chạy CI. Hệ thống dựng sau khi gộp."));
     panel.classList.add("release-panel");
+    if (merged) panel.append(merged);
     const repos = Object.keys(projectById(ticket.project_id)?.release_repos || {}).filter(key => ticket.prs.some(p => p.repo === key));
     if (!repos.length) panel.append(element("p", "agent-note", ticket.reason || "Chưa có PR."));
     for (const [target, title] of Object.entries(environments)) {

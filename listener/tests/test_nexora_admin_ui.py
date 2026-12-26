@@ -296,6 +296,8 @@ class Board(unittest.TestCase):
         expect(!$("delivery-card").textContent.includes("Đã hủy"),"too early");
         ticket.state="cancelled";ticket.reason="Đã hủy";refresh();
         await until(()=>$("delivery-card").querySelector(".delivery-tag")?.textContent==="Đã hủy","confirmed");
+        ticket.reason="Đã hủy xử lý. PR BE #5 đã gộp, nhóm cần xử lý.";refresh();
+        await until(()=>$("delivery-card").textContent.includes("PR BE #5 đã gộp"),"merged before the cancel");
         expect(!posted.length,"unexpected write");
         """)
 
