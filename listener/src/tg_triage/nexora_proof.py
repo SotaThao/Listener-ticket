@@ -24,6 +24,14 @@ def page(repo, target):
                     last_modified=response.headers.get("Last-Modified"))
 
 
+def page_time(reading):
+    require(reading["status"] == 200 and reading["content_type"] == "text/html" and reading["last_modified"],
+            "Thiếu giờ cập nhật trang")
+    modified = parsedate_to_datetime(reading["last_modified"])
+    require(modified.tzinfo, "Thiếu giờ cập nhật trang")
+    return modified.timestamp()
+
+
 def succeeded(value):
     return value["status"] == "completed" and value["conclusion"] == "success"
 
@@ -83,11 +91,7 @@ def observe(hub, repo, target, need, now, previous):
         require(len(steps) == 1 and succeeded(steps[0]), "Thiếu bước Wait for rollout đạt")
         require(reading["status"] == 200 and reading["content_type"] == "text/plain", "Chưa đọc được trạng thái máy chủ")
         return dict(record(repo, target, run, build, deploy), served="rollout", step=repo.rollout_step, health=reading)
-    require(reading["status"] == 200 and reading["content_type"] == "text/html" and reading["last_modified"],
-            "Thiếu giờ cập nhật trang")
-    modified = parsedate_to_datetime(reading["last_modified"])
-    require(modified.tzinfo, "Thiếu giờ cập nhật trang")
-    modified, covering = modified.timestamp(), []
+    modified, covering = page_time(reading), []
     for run in recent:
         if _timestamp(run["run_started_at"]) <= modified <= _timestamp(run["updated_at"]):
             build, = [j for j in jobs(hub, run, run["run_attempt"]) if j["name"] == repo.build_job]

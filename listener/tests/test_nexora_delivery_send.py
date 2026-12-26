@@ -14,6 +14,8 @@ from tg_triage.delivery_profiles import NEXORA
 class Sender(Release):
     def setUp(self):
         super().setUp()
+        self.gates_file = self.profile.with_name('gates.toml')
+        self.gates_file.write_text('github_write=false\nmerge_staging=false\nmerge_master=false\nallowed_issues=[101,102]\n')
         self.telegram = self.env.telegram
         self.telegram.add(GROUP, 1010, 'Ảnh bị lệch trên điện thoại', topic=9)
         self.journal = Path(self.env.tmp) / 'nexora-delivery-send.sqlite3'
@@ -24,7 +26,7 @@ class Sender(Release):
     def deliver(self):
         asyncio.run(self.sender.tick())
 
-    def ready(self):
+    def ready(self, *, queue=True):
         self.stage()
         self.approve(target='master')
         self.fe.merge(43)
@@ -34,7 +36,8 @@ class Sender(Release):
         self.live_result()
         self.assertEqual(self.view['state'], 'reply_wait', self.view)
         self.deliver()
-        self.tick()
+        if queue:
+            self.tick()
 
     def test_single_reply_and_duplicate_across_activation(self):
         self.ready()
@@ -90,6 +93,53 @@ class Sender(Release):
             self.deliver()
             self.tick()
         self.assertEqual(self.view['state'], 'replied', self.view)
+        self.assertEqual(len(self.telegram.sent), 1)
+
+    def test_removed_from_allowlist_after_claim(self):
+        self.ready()
+        claim = self.sender._claim
+        def remove(p):
+            stamp = claim(p)
+            self.gates_file.write_text(self.gates_file.read_text().replace('[101,102]', '[102]'))
+            return stamp
+        with patch.object(self.sender, '_claim', remove):
+            self.deliver()
+        self.assertFalse(self.telegram.sent)
+
+    def test_missing_gates_prevent_sending(self):
+        self.ready()
+        self.gates_file.unlink()
+        self.deliver()
+        self.assertFalse(self.telegram.sent)
+
+    def test_unreadable_gates_prevent_sending(self):
+        self.ready()
+        self.gates_file.write_text('bad toml')
+        self.deliver()
+        self.assertFalse(self.telegram.sent)
+
+    def test_older_page_before_send_withdraws_master_proof(self):
+        self.ready(queue=False)
+        self.pages['fe', 'master']['last_modified'] = self.pages['fe', 'staging']['last_modified']
+        self.tick()
+        self.deliver()
+        self.assertFalse(self.telegram.sent)
+        self.assertNotIn('master', self.view['live'])
+        self.assertIn('bản cũ', self.view['reason'])
+        self.assertFalse((self.paths.view / 'releases/101.json').exists())
+        self.built(self.fe, 'master')
+        self.samples()
+        self.assertEqual(self.view['live']['master']['verdict'], 'requested')
+
+    def test_later_page_is_checked_only_when_issuing_a_send(self):
+        self.ready(queue=False)
+        self.built(self.fe, 'master')
+        with patch('tg_triage.nexora_proof.page', wraps=self.page) as page:
+            self.tick()
+            self.tick()
+            self.deliver()
+            self.tick()
+            page.assert_called_once_with(self.fe.repo, 'master')
         self.assertEqual(len(self.telegram.sent), 1)
 
     def test_stale_release_view(self):

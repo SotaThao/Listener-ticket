@@ -803,7 +803,8 @@ class Worker:
             last = None
         facts, message = {}, "Đang đợi ba lần đọc giờ trang"
         try:
-            facts = proof.observe(hub, repo, target, need, self.now(), json.loads(last["proofs"]) if last else {})
+            previous = json.loads(last["proofs"]) if last and last["status"] == "waiting" else {}
+            facts = proof.observe(hub, repo, target, need, self.now(), previous)
         except ERRORS as error:
             message = reason(error)
         ok, run = bool(facts.get("served")), facts.get("run", {})
@@ -1024,6 +1025,16 @@ class Worker:
             elif previous and previous["code"] != "expired" or t["content_changed"]:
                 self.actions[n] = ["approve_send"]
                 return
+            if "fe" in versions:
+                row, = [r for r in rows if r["repo"] == "fe" and r["target"] == "master"]
+                dep = self.s.one("SELECT proofs FROM deployments WHERE pr=?", row["number"])
+                start = _timestamp(json.loads(dep["proofs"])["build_job"]["started_at"])
+                if proof.page_time(proof.page(P.repository("fe"), "master")) < start:
+                    why = "Trang thật đang chạy bản cũ, cần kiểm lại trước khi gửi"
+                    with self.s.tx():
+                        self.demote(n, row)
+                        self.s.cell(row, state="deploy_unverified", reason=why)
+                    raise Hold(why)
         permit_id = secrets.token_hex(16)
         with gate.lock(self.paths), self.s.tx():
             item = self.entry(n)

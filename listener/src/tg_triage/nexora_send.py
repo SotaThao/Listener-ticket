@@ -2,6 +2,7 @@
 from . import delivery_files as files, delivery_gate as gate
 from .delivery_flow import SHA1, SHA256
 from .delivery_send import Sender, Refusal, _PERMIT_KEYS
+from .nexora_cli import read_gates
 from .nexora_flow import positive
 from .nexora_intake import P, PROFILE, ROUTE_KEYS, ENTRY_KEYS, read_profile, source_rows
 
@@ -36,6 +37,8 @@ class NexoraSender(Sender):
                 or not 0 <= self.clock()-p["created_at"] <= 60 or p["expires_at"] != p["created_at"] + 60
                 or not 0 <= self.clock()-p["inbox_at"] <= 180 or gate.check(self.paths, p["vector"])
                 or set(p["vector"]["tickets"]) != {str(n)}):
+            raise Refusal("revoked")
+        if n not in read_gates(self.profile_path.with_name("gates.toml"))["allowed_issues"]:
             raise Refusal("revoked")
         site = read_profile(self.profile_path)
         route = files.read_json(self.paths.inbox / "route.json", 4096, keys=ROUTE_KEYS)
