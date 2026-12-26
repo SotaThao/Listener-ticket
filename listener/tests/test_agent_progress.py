@@ -3,8 +3,11 @@ import hashlib
 import json
 import time
 import unittest
+from functools import partial
+from pathlib import Path
 from unittest.mock import patch
 
+from tg_triage import admin
 from tests import test_agent_reports as reports
 
 PNG = b"\x89PNG\r\n\x1a\n"
@@ -62,6 +65,48 @@ class ProgressApiTests(reports.ReportApiTests):
             self.assertNotIn(hidden, json.dumps(data))
         self.assertEqual(self.get("/34")["progress"], ["gd3"])
         self.assertEqual(self.get("")["items"][0]["progress"], ["gd3"])
+
+    def test_old_progress_only_exposes_bounded_fields_cost_and_publish_result(self):
+        record = progress(ticket_ref="own/shop#34", ticket_url="javascript:bad()", last_detail="x" * 300,
+                          publish=dict(commentId=41, uploadedImages=3, secret="MUST_NOT_RETURN"),
+                          recent_steps=[dict(turn=i, action="call", detail=SECRET, private="MUST_NOT_RETURN") for i in range(30)])
+        record["usage"]["secret"] = "MUST_NOT_RETURN"
+        record["trace_steps"] *= 80
+        view = admin._gd2_enrich_record(record)
+        self.assertEqual((len(view["trace_steps"]), len(view["recent_steps"]), len(view["last_detail"])), (150, 25, 200))
+        self.assertEqual(view["ticket_url"], "https://github.com/own/shop/issues/34")
+        fallback = admin._gd2_enrich_record(dict(record, ticket_ref="MUST_NOT_RETURN", ticket_url=view["ticket_url"]))
+        self.assertEqual(fallback["ticket_ref"], "own/shop#34")
+        self.assertEqual(view["publish"], dict(skipped=False, commentId=41, uploadedImages=3))
+        self.assertIsNotNone(view["cost_estimate"])
+        self.assertNotIn("ticket_key", view)
+        for hidden in (SECRET, "MUST_NOT_RETURN", "javascript:"):
+            self.assertNotIn(hidden, json.dumps(view))
+        old = admin._gd2_enrich_record(dict(record, usage=None, issue_number=35, trace_steps=[1], recent_steps=None,
+                                            publish={"skipped": True}))
+        self.assertIsNone(old["ticket_url"])
+        self.assertIsNone(old["cost_estimate"])
+        self.assertEqual((old["trace_steps"], old["recent_steps"], old["publish"]), ([], [], {"skipped": True}))
+
+    def test_an_old_result_file_does_not_prove_publication_or_zero_cost(self):
+        ticket = self.root / "ticket-34"
+        (ticket / "logs").mkdir(parents=True)
+        (ticket / "RESULT.md").write_text("Analysis")
+        (ticket / "logs" / "uploaded-images.json").write_text("[]")
+        item = admin._gd2_ticket_progress(ticket, "test", {"test": "ok"}, {})
+        self.assertEqual((item["status"], item["usage"], item["publish"], item["cost_estimate"]), ("done", {}, None, None))
+        self.assertIn("Chưa có thông tin", item["last_detail"])
+
+    def test_the_report_list_counts_the_eligible_files_but_does_not_limit_the_detail(self):
+        for n in range(32, 135):
+            self.save(f"issue-{n}.json", dict(number=n, state="running", seen=100, started=120))
+        listing = self.get("")
+        self.assertEqual((len(listing["items"]), listing["total"], listing["items"][-1]["number"]), (100, 101, 35))
+        item = self.get("/34")
+        self.assertEqual((item["project_id"], item["number"], item["updated_at"]), ("1498903305", 34, 120))
+        self.assertEqual(listing["items"][0]["project_id"], item["project_id"])
+        self.assertEqual(self.get()["project_name"], item["project_name"])
+        self.get("/33", 404)
 
     def test_a_dead_or_cancelled_run_is_not_shown_as_running(self):
         self.report()
@@ -137,6 +182,32 @@ class ProgressApiTests(reports.ReportApiTests):
         shown = self.get()["gd2"]
         self.assertEqual((shown["status"], shown["last_detail"]), ("queued", "Hết hạn mức Codex, dùng lại được từ 21:05 ngày 24/12."))
         self.assertEqual(self.get("")["items"][0]["gd2_state"], "quota")
+
+    def test_board_retries_a_partial_write_and_signals_persistently_bad_records(self):
+        folder = self.root / "progress/gd2"
+        index = partial(admin._gd2_progress_index, root=None, state_path=None, progress_dir=folder)
+        self.enterContext(patch.object(admin, "_gd2_progress_index", index))
+        self.enterContext(patch.object(admin, "GD2_USAGE_PATH", self.root / "usage.jsonl"))
+        self.raw("progress/gd2/ticket-34.json", b"{")
+
+        def board():
+            status, _, body = self.http.request("/api/gd2/progress?board=1", cookie=self.cookie)
+            self.assertEqual(status, 200)
+            return json.loads(body)
+
+        broken = board()
+        self.assertTrue(broken["records_incomplete"])
+        self.assertTrue(broken["complete"])
+        self.raw("progress/gd2/ticket-34.json", b"{}")
+        self.assertTrue(board()["records_incomplete"])
+        with patch.object(Path, "read_text", side_effect=["{", json.dumps(progress())]):
+            recovered = board()
+        self.assertFalse(recovered["records_incomplete"])
+        self.assertEqual([row["number"] for row in recovered["items"]], [34])
+        self.assertNotIn("MUST_NOT_RETURN", json.dumps(recovered))
+        self.raw("progress/gd2/ticket-34.json", json.dumps(progress()).encode())
+        self.raw("usage.jsonl", b"{\n")
+        self.assertTrue(board()["records_incomplete"])
 
     def test_broken_progress_never_breaks_the_report(self):
         self.report()

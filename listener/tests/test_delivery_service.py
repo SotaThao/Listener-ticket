@@ -139,6 +139,8 @@ class AdminApi(unittest.TestCase):
         self.assertTrue(value["overview"]["gates"]["telegram_send"])
         ticket = json.loads(self.request("/api/delivery/tickets/101", headers=headers)[2])
         self.assertIn("+const a = 10;", ticket["patch"])
+        self.assertEqual(ticket["issue_url"], "https://github.com/PersonalProjectJob/microbig/issues/101")
+        self.assertEqual(ticket["project_id"], value["overview"]["tickets"][0]["project_id"])
         self.assertEqual(self.request("/api/delivery/tickets/999", headers=headers)[0], 404)
         self.assertEqual(self.request("/api/delivery/history", headers=headers)[0], 200)
 

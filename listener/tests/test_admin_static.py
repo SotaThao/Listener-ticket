@@ -136,12 +136,12 @@ ASK_FLOW = r"""
         || !card.textContent.includes("Dừng ticket này") || !list.textContent.includes("Chờ hạn mức")) throw new Error(card.textContent);
       const panel = await until(() => document.querySelector(".gd2-panel .gd2-feedback-banner"), "banner");
       if (panel.dataset.tone !== "warn" || panel.textContent !== "Lý do chờHết hạn mức Codex, dùng lại được từ 21:05 ngày 24/12.") throw new Error(panel.textContent);
-      if (document.querySelector(".gd2-pill").textContent !== "GĐ2 · Đang chờ" || byText("Trả lời GĐ2")) throw new Error("pill");
+      if (document.querySelector(".gd2-panel .delivery-tag").textContent !== "GĐ2 · Chờ hạn mức" || byText("Trả lời GĐ2")) throw new Error("pill");
       document.title = "ASK_PASS";
       return;
     }
     await until(() => byText("Trả lời GĐ2"), "jump");
-    const next = document.querySelector(".delivery-next"), title = MODE === "idle" ? "Chưa cần sửa mã" : "GĐ2 đã dừng";
+    const next = document.querySelector(".delivery-next"), title = MODE === "idle" ? "Chưa cần sửa mã" : "GĐ2 gặp lỗi";
     if (next.querySelector("h3").textContent !== title || !next.textContent.includes("Dừng ticket này")) throw new Error(next.textContent);
     if (next.dataset.who !== "me" || !document.getElementById("agent-list").textContent.includes(title)) throw new Error("list");
     if (MODE !== "idle" && !byText("Phân tích lại theo các chỉ dẫn trước của tôi.")) throw new Error("retry");
@@ -155,11 +155,11 @@ const now = Date.now() / 1000, iso = hours => new Date((now - hours * 3600) * 10
 const gd3 = (number, title, state, step, hours, more = {}) => ({ ...ticket, number, title, state, step, updated_at: iso(hours), actions: [], ...more });
 const gd1 = (number, title, state, hours, more = {}) => ({ number, title, state, seen: now - hours * 3600, native: true, progress: [],
   tools: [], attempts: 1, revision: rev, actions: [], ...more });
-const tickets = [ticket, gd3(61, "Nút gửi bị che trên iPhone", "reply_wait", 7, 30), gd3(62, "Báo cáo ngày thiếu cột giảm giá", "merging", 4, 1),
+const tickets = [ticket, gd3(61, "Nút gửi bị che trên iPhone", "reply_wait", 7, 30, { actions: ["approve_send", "skip"] }), gd3(62, "Báo cáo ngày thiếu cột giảm giá", "merging", 5, 1),
   gd3(63, "Đổi màu nút đặt bàn", "replied", 7, 50), gd3(64, "Chọn máy POS khi bán gift card", "tracking", 2, 2),
-  gd3(68, "Bản vá chưa có báo cáo", "patch_pending", 3, 0.5)];
-const reports = [report, gd1(64, "Chọn máy POS khi bán gift card", "awaiting-approval", 3, { plan: { ...report.plan, questions: [] } }), gd1(65, "Tổng tiền không khớp trong bảng lương của thợ", "running", 0.2),
-  gd1(66, "Ticket đã đóng trên GitHub", "closed", 90), gd1(67, "Danh mục cần chọn theo từng sản phẩm", "execution-failed", 5)];
+  gd3(68, "Bản vá chưa có báo cáo", "patch_pending", 4, 0.5, { actions: ["approve_patch"] })];
+const reports = [report, gd1(64, "Chọn máy POS khi bán gift card", "awaiting-approval", 3, { actions: ["approve", "reject"], plan: { ...report.plan, questions: [] } }), gd1(65, "Tổng tiền không khớp trong bảng lương của thợ", "running", 0.2),
+  gd1(66, "Ticket đã đóng trên GitHub", "closed", 90), gd1(67, "Danh mục cần chọn theo từng sản phẩm", "execution-failed", 5, { actions: ["refresh"] })];
 const boardFetch = window.fetch, asked = [], batchRows = () => {
   const row = (batch_id, hours, preview, results, tickets, status = "finished", chat_id = -1005964032909) => ({ batch_id, chat_id, chat_label: chat_id === -7 ? "NailHub Dev" : "Microbig-DEV",
     started_at: now - hours * 3600, status, message_count: 2, sender: "Khách A", preview, results, tickets });
@@ -213,7 +213,7 @@ BOARD_FLOW = r"""
   const $ = id => document.getElementById(id), seen = node => Boolean(node?.getClientRects().length);
   const column = place => document.querySelector(`.board-column[data-place="${place}"]`);
   const numbers = place => [...column(place).querySelectorAll(".board-card b")].map(node => node.textContent).join();
-  const card = number => document.querySelector(`[data-key="card-${number}"]`);
+  const card = number => document.querySelector(`[data-key="card-${typeof number === "number" ? "1498903305-" : ""}${number}"]`);
   const go = hash => { location.hash = hash; dispatchEvent(new HashChangeEvent("hashchange")); };
   const fits = what => {
     expect(document.documentElement.scrollWidth <= innerWidth, what + " width " + document.documentElement.scrollWidth);
@@ -229,7 +229,8 @@ BOARD_FLOW = r"""
     await until(() => card(47), "board");
     expect(numbers("mine").split(",").slice(-3).join() === "#61,#64,#68" && numbers("mine").includes("#47") && numbers("mine").includes("#67"), "mine " + numbers("mine"));
     expect(numbers("work") === "#65,#47" && numbers("ship") === "#62" && numbers("done") === "#63,#66", ["work", "ship", "done"].map(numbers).join(" / "));
-    expect(card(64).textContent.includes("Đọc đề xuất rồi duyệt") && card(64).textContent.includes("chờ 2 giờ") && card(64).textContent.includes("Bước 2/7"), card(64).textContent);
+    expect(card(64).textContent.includes("Duyệt, cho Agent sửa") && card(64).textContent.includes("2 giờ trước")
+      && card(64).textContent.includes("GĐ2") && !card(64).textContent.includes("2/7"), card(64).textContent);
     expect(card(62).textContent.includes("1 giờ trước") && !card(62).querySelector(".board-hint"), card(62).textContent);
     const tops = new Set([...document.querySelectorAll(".board-column")].map(node => Math.round(node.getBoundingClientRect().top)));
     expect(tops.size === 1 && [...document.querySelectorAll(".board-column")].map(node => node.dataset.place).join() ===
@@ -238,7 +239,7 @@ BOARD_FLOW = r"""
     // A card opens its ticket in the area of its step, with an address of its own.
     card(61).click();
     await until(() => seen($("delivery-detail")) && $("delivery-detail").textContent.includes("Nút gửi bị che"), "ticket 61");
-    expect(location.hash === "#agent-reports/61" && $("delivery-tab-reply").getAttribute("aria-selected") === "true", location.hash);
+    expect(location.hash === "#agent-reports/1498903305/61" && $("delivery-tab-reply").getAttribute("aria-selected") === "true", location.hash);
     expect(seen($("agent-back")) && $("agent-back").textContent === "‹ Bảng ticket", "way back");
     fits("ticket");
     $("agent-back").click();
@@ -246,19 +247,21 @@ BOARD_FLOW = r"""
     expect(document.activeElement === card(61) && location.hash === "#agent-reports", "focus returns to the card, " + location.hash);
     // The Back button of the browser does the same.
     card(65).click();
-    await until(() => location.hash === "#agent-reports/65" && $("agent-body").textContent.includes("Tổng tiền"), "ticket 65");
+    await until(() => location.hash === "#agent-reports/1498903305/65" && $("agent-body").textContent.includes("Tổng tiền"), "ticket 65");
     history.back();
     await until(() => card(65), "back");
     // A ticket without a report is itself, not the first report of the list.
     go("#agent-reports/68");
     await until(() => $("agent-body").textContent === "Ticket này chưa có báo cáo Agent." && $("delivery-card").textContent.includes("#68"), "ticket 68");
-    expect(location.hash === "#agent-reports/68" && $("delivery-card").textContent.includes("Xem thay đổi rồi duyệt bản vá"), location.hash);
-    // An address opens the ticket at once; one that is not there says so on the board.
+    expect(location.hash === "#agent-reports/1498903305/68" && $("delivery-card").textContent.includes("Xem thay đổi rồi duyệt bản vá"), location.hash);
+    // The old address still opens the writable project. An unknown ticket keeps its own address.
     go("#agent-reports/62");
     await until(() => seen($("delivery-detail")) && $("delivery-detail").textContent.includes("thiếu cột giảm giá"), "address");
     go("#agent-reports/999");
-    await until(() => card(47) && $("delivery-view").textContent.includes("Không tìm thấy ticket #999"), "unknown ticket");
-    expect(location.hash === "#agent-reports", "address of the board");
+    await until(() => $("agent-body").textContent.includes("Không tìm thấy ticket #999"), "unknown ticket");
+    expect(location.hash === "#agent-reports/1498903305/999" && $("agent-body").querySelectorAll('[data-tone="danger"]').length === 1, "single error");
+    $("agent-back").click();
+    await until(() => card(47), "back from missing");
     const picker = $("board-project");
     const swap = id => { picker.value = id; picker.dispatchEvent(new Event("change")); };
     const strip = document.querySelector(".board-status");
@@ -277,9 +280,11 @@ BOARD_FLOW = r"""
       && !seen($("delivery-phase")) && $("nav-agent-count").hidden, "GĐ2 is read-only");
     card("legacy-47").focus();
     card("legacy-47").click();
-    await until(() => $("board-progress-body").textContent.includes(mainProgress.last_detail), "GĐ2 detail");
-    expect($("board-progress-title").textContent === "Nexora · #47" && location.hash === "#agent-reports", "GĐ2 number");
-    $("board-progress").querySelector("button").click();
+    await until(() => $("agent-body").textContent.includes(mainProgress.last_detail), "GĐ2 detail");
+    expect($("agent-body").textContent.includes("Nexora") && location.hash === "#agent-reports/legacy/47"
+      && document.activeElement === $("agent-body").querySelector("h2"), "GĐ2 number");
+    $("agent-back").click();
+    await until(() => card("legacy-47"), "main board back");
     expect(document.activeElement === card("legacy-47"), "back to project card");
     mainProgress.last_detail = "Đã nhận thay đổi";
     document.dispatchEvent(new Event("visibilitychange"));
@@ -309,15 +314,18 @@ let missing = [];
 class OverviewSource extends EventTarget { constructor() { super(); window.liveSource = this;
   setTimeout(() => this.dispatchEvent(new MessageEvent("hello", { data: JSON.stringify({ server_time: now }) })), 5); } close() {} }
 OverviewSource.CLOSED = 2; window.EventSource = OverviewSource;
-const inShop = { project: shop, project_name: "Microbig" };
-const oneRun = (id, minutes, more = {}) => ({ run_id: id, latest_run_id: id, round_count: 1, message_count: 2, image_count: 0, chat_id: -7, chat_label: "Nexora QA",
+const inShop = { project: shop, project_id: String(shop), project_name: "Microbig" };
+const inMain = { project_id: "legacy", project_name: "Nexora" };
+const catalogue = [{ ...inMain, repo: "own/Nexora", stages: ["gd1", "gd2"], owner_decisions: false },
+  { project_id: String(shop), project_name: "Microbig", repo: "PersonalProjectJob/microbig", stages: ["gd1", "gd2", "gd3"], owner_decisions: true }];
+const oneRun = (id, minutes, more = {}) => ({ ...inMain, run_id: id, latest_run_id: id, round_count: 1, message_count: 2, image_count: 0, chat_id: -7, chat_label: "Nexora QA",
   created_at: now - minutes * 60, updated_at: now - minutes * 60, final_state: "READY", phase: "assistant_decide", activity_label: "GĐ1 · Phân loại (Trợ lý)",
   provider: "codex", model: "gpt-6.3-astra", model_calls: 2, tool_calls: 0, latency_ms: 4200, tokens_in: 900, tokens_out: 80,
   cost_estimate: { cost_usd: 0.0104, billing_mode: "oauth_equivalent", billing_label: "Quy đổi API" }, ...more });
 const shopRun = (number, minutes, more = {}) => oneRun(base + number, minutes, { ...inShop, chat_id: -1005964032909, chat_label: "Microbig-DEV", ...more });
 const allRuns = [oneRun(812, 3), shopRun(41, 6, { ticket_ref: "https://github.com/PersonalProjectJob/microbig/issues/90" }), oneRun(811, 9, { final_state: "HOLD" }), shopRun(40, 15)];
 const allBatches = [["m-1", 0.1, "Khách báo không in được bill"], ["n-1", 0.4, "Đổi giờ mở cửa ngày lễ"], ["m-2", 30, "Ảnh menu bị lệch trên iPhone"]].map(([batch_id, hours, preview]) => ({
-  batch_id, chat_id: -7, chat_label: "Nexora QA", ...(batch_id[0] === "m" ? { ...inShop, chat_id: -1005964032909, chat_label: "Microbig-DEV" } : {}),
+  ...inMain, batch_id, chat_id: -7, chat_label: "Nexora QA", ...(batch_id[0] === "m" ? { ...inShop, chat_id: -1005964032909, chat_label: "Microbig-DEV" } : {}),
   started_at: now - hours * 3600, status: "finished", message_count: 2, sender: "Khách A", preview, results: { issue: 2 }, tickets: [90] }));
 const usage = (turns, input, usd, more = {}) => ({ turns, model_turns: turns, zero_token_turns: 0, tokens_in: input, cache_hit_tokens: input / 2, tokens_out: input / 20,
   reasoning_tokens: 0, cost_usd: usd, api_cost_usd: 0, oauth_equivalent_usd: usd, cache_hit_rate: 50, avg_cost_usd: usd / turns, ...more });
@@ -327,24 +335,29 @@ const costsOf = (project, stage) => {
   const sum = (some, at) => some.reduce((total, row) => total + row[at], 0), of = some => usage(sum(some, 2), sum(some, 3), sum(some, 4));
   const names = { gd1: "GĐ1 · Phân loại & Tiếp nhận", gd2: "GĐ2 · Tái hiện QA", gd3: "GĐ3 · Sửa mã & kiểm tra" };
   const group = at => [...new Set(rows.map(row => row[at]))].map(key => [key, rows.filter(row => row[at] === key)]);
-  const total = of(rows), who = id => id === "legacy" ? { project: null, project_name: "Dự án hiện tại" } : inShop;
-  const ticket = (id, label, costs) => ({ ...who(id), ticket_key: id + label, ticket_label: label, ticket_url: "https://github.com/own/repo/issues/" + label.slice(1), latest_ts: now - 900,
+  const total = of(rows), who = id => id === "legacy" ? { project: null, ...inMain } : inShop;
+  const ticket = (id, label, costs) => ({ ...who(id), ticket_key: id + label, ticket_label: label, ticket_url: "https://github.com/" + catalogue.find(entry => entry.project_id === id).repo + "/issues/" + label.slice(1), latest_ts: now - 900,
     latest_run_id: id === "legacy" ? 812 : base + 41, total_turns: 3, total_tokens_in: 2.1e6, total_cache_hit_tokens: 1e6, total_tokens_out: 4e4,
     total_cost_usd: costs.reduce((a, b) => a + b), ...Object.fromEntries(costs.flatMap((usd, i) => [["gd" + (i + 1) + "_turns", usd ? 1 : 0], ["gd" + (i + 1) + "_cost_usd", usd]])) });
-  const tickets = [ticket(String(shop), "#90", [0.03, 1.42, 2.88]), ticket("legacy", "#90", [0.05, 0.97, 0])].filter(row => !project || String(row.project ?? "legacy") === project);
+  const tickets = [ticket(String(shop), "#90", [0.03, 1.42, 2.88]), ticket("legacy", "#90", [0.05, 0.97, null])].filter(row => !project || String(row.project ?? "legacy") === project);
   return { missing, summary: { ...total, stage, total_cost_usd: total.cost_usd, total_turns: total.turns, unknown_model_turns: 0, avg_cost_per_model_turn: total.avg_cost_usd },
-    by_stage: group(1).map(([key, some]) => ({ ...of(some), stage: key, stage_label: names[key] })),
+    by_stage: Object.keys(names).filter(key => (stage === "all" || stage === key)
+      && catalogue.some(entry => (!project || entry.project_id === project) && entry.stages.includes(key)))
+      .map(key => ({ ...of(rows.filter(row => row[1] === key)), stage: key, stage_label: names[key] })),
     by_project: group(0).map(([key, some]) => ({ ...of(some), ...who(key), repo: key === "legacy" ? "own/nexora" : "PersonalProjectJob/microbig",
-      ...Object.fromEntries(["gd1", "gd2", "gd3"].map(name => [name + "_cost_usd", sum(some.filter(row => row[1] === name), 4)])) })),
+      ...Object.fromEntries(["gd1", "gd2", "gd3"].map(name => [name + "_cost_usd",
+        catalogue.find(entry => entry.project_id === key).stages.includes(name) ? sum(some.filter(row => row[1] === name), 4) : null])) })),
     by_activity: group(1).map(([key, some]) => ({ ...of(some), activity_key: key, activity_label: names[key], stage: key })), by_ticket: tickets,
     ticket_totals: { ticket_count: tickets.length, total_cost_usd: 5.35, avg_cost_per_ticket: 2.67 }, by_model: [],
-    recent_turns: [{ ...inShop, id: "gd3:1", run_id: null, ts: now - 900, stage: "gd3", activity_label: "GĐ3 · Sửa mã", provider: "codex", model: "gpt-6.3-astra", model_calls: 1,
-      latency_ms: 900000, final_state: "FAILED", ticket_ref: "PersonalProjectJob/microbig#90", tokens_in: 9e5, cache_hit_tokens: 6e5, tokens_out: 2e4, cost_usd: 2.88,
+    recent_turns: project === "legacy" || !["all", "gd3"].includes(stage) ? [] : [{ ...inShop, id: "gd3:1", run_id: null, ts: now - 900, stage: "gd3", activity_label: "GĐ3 · Sửa mã", provider: "codex", model: "gpt-6.3-astra", model_calls: 1,
+      latency_ms: 900000, final_state: "FAILED", ticket_ref: "PersonalProjectJob/microbig#90",
+      ticket_label: "#90", ticket_url: "https://github.com/PersonalProjectJob/microbig/issues/90", tokens_in: 9e5, cache_hit_tokens: 6e5, tokens_out: 2e4, cost_usd: 2.88,
       billing_mode: "oauth_equivalent", billing_label: "Quy đổi API" }] };
 };
 window.fetch = async (path, options = {}) => {
   const reply = (status, data) => new Response(JSON.stringify(data), { status }), url = new URL(path, "http://admin.test"), query = url.searchParams;
   called.push(path);
+  if (url.pathname === "/api/projects") return reply(200, { complete: true, projects: catalogue });
   const chosen = row => !query.get("project") || String(row.project ?? "legacy") === query.get("project");
   const note = missing.length ? { missing } : {}, there = row => !missing.includes(row.project_name) && chosen(row);
   if (url.pathname === "/api/runs") return reply(200, { runs: allRuns.filter(there), next_before: null, ...note });
@@ -353,11 +366,29 @@ window.fetch = async (path, options = {}) => {
   if (url.pathname === "/api/batches") return reply(200, { batches: allBatches.filter(there), ...note });
   if (url.pathname.startsWith("/api/batches/")) return reply(200, { batch: allBatches.find(row => row.batch_id === url.pathname.split("/").pop()), messages: [],
     cost_summary: { runs_count: 2, gd1_runs: 2, gd1_cost_usd: 0.03, gd1_tokens_in: 900, gd1_tokens_out: 80, gd2_tickets: ["#90"], gd2_cost_usd: 1.42, gd2_tokens_in: 6e5, gd2_tokens_out: 9e3,
-      gd3_tickets: ["#90"], gd3_cost_usd: 2.88, gd3_tokens_in: 9e5, gd3_tokens_out: 2e4, total_cost_usd: 4.33, total_tokens_in: 1500900, total_tokens_out: 29080, cache_hit_rate: 52, tokens_in: 1500900, tokens_out: 29080 } });
+      gd3_tickets: ["#90"], gd3_cost_usd: 2.88, gd3_tokens_in: 9e5, gd3_tokens_out: 2e4, total_cost_usd: 0.03, total_tokens_in: 900, total_tokens_out: 80, cache_hit_rate: 52, tokens_in: 900, tokens_out: 80 } });
   if (url.pathname === "/api/costs") return reply(200, costsOf(query.get("project"), query.get("stage")));
   return overviewFetch(path, options);
 };
 """
+MONITOR_FLOW = r"""
+(async () => {
+  const $ = id => document.getElementById(id), first = selector => document.querySelector(selector);
+  const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const expect = (value, what) => { if (!value) throw new Error(what); };
+  const until = async (check, what) => {
+    for (let i = 0; i < 200; i++) { if (check()) return; await sleep(25); }
+    throw new Error("timeout " + what);
+  };
+  const choose = id => {
+    if (innerWidth < 768 && !document.body.classList.contains("sidebar-open")) $("sidebar-toggle").click();
+    $("project-switcher-btn").click();
+    first('#project-switcher-list [data-project-id="' + id + '"]').click();
+  };
+  const emit = (event, data) => liveSource.dispatchEvent(new MessageEvent(event, { data: JSON.stringify(data) }));
+  try {
+"""
+
 OVERVIEW_FLOW = r"""
 (async () => {
   const until = async (check, what) => {
@@ -374,8 +405,10 @@ OVERVIEW_FLOW = r"""
     [...document.querySelectorAll("#project-switcher-list [data-project-id]")].find(node => node.textContent.includes(name)).click(); };
   try {
     await until(() => batches() === "m-1,n-1,m-2", "batches of both projects " + batches());
-    expect([...document.querySelectorAll("#batches-list .proj-tag")].map(node => node.textContent).join() === "Microbig,Dự án hiện tại,Microbig", "names on the batches");
-    await until(() => $("batch-kpis").textContent.includes("GĐ1 + GĐ2 + GĐ3 (#90)"), "three stages of a batch");
+    expect([...document.querySelectorAll("#batches-list .proj-tag")].map(node => node.textContent).join() === "Microbig,Nexora,Microbig", "names on the batches");
+    await until(() => $("batch-kpis").textContent.includes("Chi phí ticket liên quan · GĐ3"), "related tickets");
+    expect($("batch-kpis").querySelector("strong").textContent === "$0.0300" &&
+      $("batch-kpis").textContent.includes("$1.42") && $("batch-kpis").textContent.includes("$2.88"), "batch is GĐ1 only");
     choose("Microbig");
     await until(() => batches() === "m-1,m-2", "one project " + batches());
     // The same choice holds on the next page, and the server does the filtering there.
@@ -394,7 +427,8 @@ OVERVIEW_FLOW = r"""
     go("#costs");
     await until(() => costs() === "GĐ1,GĐ2,GĐ3", "stages " + costs());
     expect(seen($("costs-project-card")) && $("costs-project-rows").rows.length === 2, "table of the projects");
-    expect($("costs-ticket-rows").textContent.includes("#90 Microbig") && $("costs-ticket-rows").rows[0].cells.length === 6, $("costs-ticket-rows").textContent);
+    expect($("costs-ticket-rows").rows[0].textContent.includes("#90") && $("costs-ticket-rows").rows[0].textContent.includes("Microbig") &&
+      $("costs-ticket-rows").rows[0].cells.length === 6, $("costs-ticket-rows").textContent);
     expect($("costs-turns-rows").textContent.includes("GĐ3 · Sửa mã Microbig"), $("costs-turns-rows").textContent);
     expect(document.documentElement.scrollWidth <= innerWidth, "width " + document.documentElement.scrollWidth);
     const small = innerWidth < 768 ? [...document.querySelectorAll("#costs-dashboard :is(button, input, select)")].filter(node => seen(node) && node.getBoundingClientRect().height < 43.5) : [];
@@ -403,8 +437,8 @@ OVERVIEW_FLOW = r"""
     await until(() => costs() === "GĐ3", "only GĐ3 " + costs());
     document.querySelector('[data-cost-stage="all"]').click();
     await until(() => costs() === "GĐ1,GĐ2,GĐ3", "all stages again");
-    [...$("costs-project-rows").querySelectorAll("button")].find(node => node.textContent === "Dự án hiện tại").click();
-    await until(() => costs() === "GĐ1,GĐ2" && $("costs-status").textContent.includes("Dự án hiện tại"), "one project " + $("costs-status").textContent);
+    [...$("costs-project-rows").querySelectorAll("button")].find(node => node.textContent === "Nexora").click();
+    await until(() => costs() === "GĐ1,GĐ2" && $("costs-status").textContent.includes("Nexora"), "one project " + $("costs-status").textContent);
     expect($("costs-project-card").hidden && seen($("project-scope-pill")), "the filter shows on top");
     $("project-scope-clear").click();
     await until(() => costs() === "GĐ1,GĐ2,GĐ3", "every project again");
@@ -462,7 +496,7 @@ DRAG_FLOW = r"""
     throw new Error("timeout " + (typeof what === "function" ? what() : what));
   };
   const expect = (value, what) => { if (!value) throw new Error(what); };
-  const $ = id => document.getElementById(id), card = number => document.querySelector(`#delivery-view [data-key="card-${number}"]`);
+  const $ = id => document.getElementById(id), card = number => document.querySelector(`#delivery-view [data-key="card-1498903305-${number}"]`);
   const column = place => document.querySelector(`.board-column[data-place="${place}"]`);
   const line = () => [...document.querySelectorAll(".board-line")].map(list => [...list.querySelectorAll(".board-card b")].map(b => b.textContent).join()).join(" / ");
   const middle = node => { const box = node.getBoundingClientRect(); return [box.left + box.width / 2, box.top + Math.min(box.height / 2, 60)]; };
@@ -544,12 +578,11 @@ DRAG_FLOW = r"""
     drop([middle(card(69))[0], card(69).getBoundingClientRect().top - 30]);
     await until(() => line() === "#64 / #71,#69,#70", () => "sorted " + line()); clean("sorting");
     expect(JSON.stringify(posted[0]) === JSON.stringify(["/api/agent-reports/order", { order: [71, 69, 70, 64], seen: [] }]), JSON.stringify(posted));
-    expect($("delivery-view").textContent.includes("#71 là việc kế tiếp của Agent."), "toast");
-    await sleep(20);
+    await until(() => $("delivery-view").querySelector('.delivery-toast[data-tone="ok"]')?.textContent.includes("#71 là việc kế tiếp của Agent."), "confirmed order");
     [...document.querySelectorAll("#delivery-view button")].find(b => b.textContent === "Hoàn tác").click();
     await until(() => line() === "#64 / #69,#70,#71" && posted.length === 2, () => "undone " + line() + JSON.stringify(posted) + $("delivery-view").textContent.slice(0, 90));
     expect(JSON.stringify(posted[1][1]) === JSON.stringify({ order: [], seen: [71, 69, 70, 64] }), JSON.stringify(posted[1]));
-    const menu = number => document.querySelector(`[data-key="more-${number}"]`);
+    const menu = number => document.querySelector(`[data-key="more-1498903305-${number}"]`);
     menu(70).click();
     const entry = [...menu(70).nextElementSibling.children].find(b => b.textContent === "Lên một bậc");
     expect(document.activeElement.closest(".row-menu") && entry && !entry.disabled, "menu");
@@ -560,16 +593,20 @@ DRAG_FLOW = r"""
     refuse = 409; order = [71];
     menu(71).click(); [...menu(71).nextElementSibling.children].find(b => b.textContent === "Lên một bậc").click();
     await until(() => $("delivery-view").textContent.includes("Hàng chờ vừa đổi ở nơi khác") && line() === "#64 / #71,#69,#70", () => "refused " + line());
+    expect($("delivery-view").querySelector('.delivery-toast[data-tone="danger"][role="alert"]') && !document.querySelector('[data-key="board-undo"]'), "failed order");
     // The step is in the menu too.
     menu(72).click();
     const choices = menu(72).nextElementSibling;
-    expect(choices.querySelectorAll('[data-operation="merge"]').length === 1 && choices.textContent.includes("Đã xác nhận · Merge vào main"), "one merge");
+    expect(choices.querySelectorAll('[data-operation="merge"]').length === 1 && choices.textContent.includes("PR và triển khai · Merge vào main"), "one merge");
     choices.querySelector('[data-operation="merge"]').click();
     await until(() => dialog.open, "dialog from the menu");
     cancel();
     await until(() => !dialog.open, "closed again");
-    // A failed analysis stays a refresh even when the ticket also accepts a written answer.
+    // A written answer and refresh lead to the same column. A drop must let the Owner choose.
     await lift(67); drop(middle(target("work")));
+    const choose = await until(() => document.querySelector(".board-menu[open]"), "choice after drop");
+    expect(!dialog.open && choose.querySelector('[data-operation="answer"]'), "answer also available");
+    choose.querySelector('[data-operation="refresh"]').click();
     await until(() => dialog.open, "refresh dialog");
     expect($("delivery-confirm-title").textContent === "Phân tích lại · #67", "same action as on the target");
     cancel();
@@ -595,7 +632,7 @@ DRAG_FLOW = r"""
     }
     // A plain press still opens the ticket.
     fire("pointerdown", card(69), middle(card(69))); fire("pointerup", document.body, middle(card(69))); await sleep(20); card(69).click();
-    await until(() => location.hash === "#agent-reports/69", "opens");
+    await until(() => location.hash === "#agent-reports/1498903305/69", "opens");
     document.title = "DRAG_PASS";
   } catch (error) { document.title = "DRAG_FAIL " + error.message; }
 })();
@@ -609,7 +646,7 @@ for (let i = 0; i < 14; i++) {
 reports.push(gd1(90, "Bỏ trường địa chỉ thứ hai", "cancelled", 5),
   gd1(91, "Gộp nút tải báo cáo", "executing", 1, { can_cancel: true, line: { stage: "gd3", running: false } }));
 tickets.push(gd3(81, "Chờ tạo PR", "pr_pending", 5, 2, { actions: ["create_pr"] }),
-  gd3(82, "Đổi head", "approval_void", 5, 2, { actions: ["approve_head"] }));
+  gd3(82, "Đổi head", "approval_void", 5, 2, { actions: ["approve_head"], pr: [{ state: "open" }] }));
 tickets.find(item => item.number === 61).actions = ["approve_send"];
 tickets.find(item => item.number === 68).actions = ["approve_patch"];
 const longFetch = window.fetch;
@@ -633,7 +670,7 @@ BOARD_SCROLL_FLOW = r"""
   const board = () => find(".board"), column = place => find('.board-column[data-place="' + place + '"]');
   const stack = place => column(place).querySelector(".board-stack");
   const key = (button, value) => button.dispatchEvent(new KeyboardEvent("keydown", { key: value, bubbles: true, cancelable: true }));
-  const trigger = id => find('[data-key="more-' + id + '"]');
+  const trigger = id => find('[data-key="more-1498903305-' + id + '"]');
   const status = place => find('[data-key="status-' + place + '"]');
   const selected = place => status(place).getAttribute("aria-current") === "true";
   const jump = place => {
@@ -652,7 +689,7 @@ BOARD_SCROLL_FLOW = r"""
     expect(column("ship").textContent.includes("Chưa rõ kết quả merge."), "locked on the card");
     for (const [id, step] of [[64, "approve"], [68, "approve_patch"], [81, "create_pr"], [82, "approve_head"], [72, "merge"], [61, "approve_send"]]) {
       const choices = trigger(id).nextElementSibling.querySelectorAll('[data-operation="' + step + '"]');
-      expect(choices.length === 1 && !choices[0].disabled && choices[0].textContent.startsWith("Đã xác nhận · "), "one approval " + step);
+      expect(choices.length === 1 && !choices[0].disabled && choices[0].textContent.startsWith((id === 64 ? "Đã xác nhận" : id === 61 ? "Xong" : "PR và triển khai") + " · "), "one approval " + step);
     }
     expect(!trigger(67).nextElementSibling.textContent.includes("Đã xác nhận"), "no approval for refresh");
     jump("confirm");
@@ -730,7 +767,7 @@ CONFIRM_FLOW = r"""
   const byText = text => [...document.querySelectorAll("#agent-dashboard button")].find(b => b.textContent === text && seen(b));
   const go = hash => { location.hash = hash; dispatchEvent(new HashChangeEvent("hashchange")); };
   const menu = (number, text) => {
-    const button = document.querySelector(`[data-key="more-${number}"]`); button.click();
+    const button = document.querySelector(`[data-key="more-1498903305-${number}"]`); button.click();
     [...button.nextElementSibling.children].find(b => b.textContent.endsWith(" · " + text)).click();
   };
   const ok = async password => { if (password) field.value = password; $("delivery-ok").click(); await sleep(150); if (!dialog.open) dialog.dispatchEvent(new Event("close")); };
@@ -738,9 +775,9 @@ CONFIRM_FLOW = r"""
   addEventListener("close", event => { if (event.isTrusted) event.stopImmediatePropagation(); }, true);
   try {
     go("#agent-reports");
-    await until(() => document.querySelector('[data-key="more-64"]'), "board");
+    await until(() => document.querySelector('[data-key="more-1498903305-64"]'), "board");
     expect(!seen(lock), "nothing to lock yet");
-    await until(() => $("delivery-phase").textContent === "GĐ3: không nhận việc mới", () => "stage off " + $("delivery-phase").textContent);
+    await until(() => $("delivery-phase").textContent === "Microbig · GĐ3: không nhận việc mới", () => "stage off " + $("delivery-phase").textContent);
     expect(seen($("stages-off")) && $("stages-off").textContent.startsWith("GĐ3 · Sửa lỗi đang tắt cho Microbig"), $("stages-off").textContent);
     menu(64, "Duyệt, cho Agent sửa"); await until(() => dialog.open, "first dialog");
     expect(seen(field) && dialog.textContent.includes("Nhập một lần, dùng cho mọi ticket trong 30 phút."), dialog.textContent);
@@ -774,7 +811,7 @@ CONFIRM_FLOW = r"""
     cancel();
     // The time ran out on the server: the same dialog asks, nothing is lost.
     if (innerWidth < 768) { $("delivery-area").value = "overview"; $("delivery-area").dispatchEvent(new Event("change", { bubbles: true })); } else $("delivery-tab-overview").click();
-    await until(() => document.querySelector('[data-key="more-73"], [data-key="card-73"]') && seen(lock), "board again");
+    await until(() => document.querySelector('[data-key="more-1498903305-73"], [data-key="card-1498903305-73"]') && seen(lock), "board again");
     $("delivery-stop").click(); await until(() => dialog.open, "stop dialog");
     expect(!seen(field), "stopping is quick");
     left = 0; await ok();
@@ -849,6 +886,13 @@ PICKER = r"""
   const bar = () => $("models-bar").hidden ? "" : $("models-bar-text").textContent;
   const confirm = password => { $("models-password").value = password; $("models-confirm-ok").click(); };
   const save = password => { $("models-save").click(); confirm(password); };
+  const tryGroup = id => {
+    $(id).click();
+    if (!$("models-confirm").open || !$("models-password").disabled || !$("models-password").hidden
+        || !$("models-confirm-list").children.length || !$("models-confirm-note").textContent.includes("hạn mức"))
+      throw new Error("GĐ1 trial confirmation " + id);
+    $("models-confirm-ok").click();
+  };
 """
 # The models of Microbig: Codex without a prefix, every other vendor by name. The server gets the ids unchanged.
 MODELS_HTTP = r"""
@@ -902,17 +946,18 @@ PICKER
     expect($("mb-analysis-pop").querySelector("output").textContent === "high", "the effort stays when the new model has it");
     document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
     expect($("mb-analysis-pop").hidden, "closed by a press elsewhere");
-    expect(bar() === "2 thay đổi chưa lưu" && $("mb-execution").closest(".model-slot").innerText.includes("Đang dùng: Qwen · qwen4-coder · medium"), bar());
+    expect(bar() === "2 thay đổi chưa lưu trong 1 nhóm" && $("mb-execution").closest(".model-slot").innerText.includes("Đang dùng: Qwen · qwen4-coder · medium"), bar());
     pick(spare, "claude-opus-5-6"); shut(spare);
     expect($("models-save").disabled && bar().includes("GĐ2: dự phòng cần model của hãng khác"), "one quota for both " + bar());
     pick(spare, "gpt-6.3-astra"); slide(spare, 1); shut(spare);
     save("sai"); await until(() => $("models-confirm-error").textContent === "Sai mật khẩu Admin.", "wrong password");
     expect($("models-confirm-list").innerText.includes("Cấu hình cũ → Dùng chung dòng này"), "says what else changes");
+    expect($("models-confirm-ok").textContent === "Lưu thay đổi" && $("models-confirm-note").innerText.includes("lưu trước") && $("models-password-note").innerText.includes("30 phút"), "scope and order");
     expect($("models-confirm").open && !$("models-password").value && shown("mb-analysis") === "claude-opus-5-6 | Claude · high" && sent.length === 0, "nothing is lost");
-    confirm("x"); await until(() => bar() === "Đã lưu xong Phân tích và sửa lỗi.", "saved " + bar());
+    confirm("x"); await until(() => bar() === "Đã lưu xong Phân tích và sửa lỗi. Xem kết quả chạy thử trong nhóm." && $("models-bar").dataset.tone === "need", "saved " + bar());
     expect(!$("models-confirm").open && $("models-save").hidden, "nothing left to save");
     const told = $("mb-result").textContent;
-    expect(told === "Chạy thử chưa thành công: Claude · claude-opus-5-6 đăng nhập hoặc khóa không được nhận, hãy kết nối lại.", told);
+    expect($("mb-result").getAttribute("role") === "alert" && told === "Đã lưu. Chạy thử chưa thành công: Claude · claude-opus-5-6 đăng nhập hoặc khóa không được nhận, hãy kết nối lại.", told);
     expect(sent.map(body => body.action).join() === "save,check" && sent[1].revision === state.revision, "tried after it is saved");
     expect(!sent[0].only && sent[1].only.join() === "analysis,analysis_fallback,execution", "a slot without a model is not tried " + sent[1].only);
     slide(spare, 0); shut(spare); expect(shown(spare).endsWith("low"), shown(spare)); $("mb-check").click();
@@ -960,7 +1005,7 @@ STAGES_FLOW = r"""
   const send = password => { $("stages-password").value = password; $("stages-confirm-ok").click(); };
   try {
     await until(() => $("stage-7-gd2"), "switches");
-    expect(read("legacy") === "GĐ1 · Đọc tin Đang chạy / GĐ2 · Phân tích Đang bật / GĐ3 · Sửa lỗi Chưa có cho dự án này", read("legacy"));
+    expect(read("legacy") === "GĐ1 · Đọc tin Ghi ticket thật / GĐ2 · Phân tích Đang bật / GĐ3 · Sửa lỗi Chưa có cho dự án này", read("legacy"));
     expect(read(7) === "GĐ1 · Đọc tin Ghi ticket thật / GĐ2 · Phân tích Đang bật / GĐ3 · Sửa lỗi Đang tắt", read(7));
     expect(read(8) === "GĐ1 · Đọc tin Thử nghiệm / GĐ2 · Phân tích Chưa có cho dự án này / GĐ3 · Sửa lỗi Chưa có cho dự án này", read(8));
     expect($("stage-7-gd2").checked && !$("stage-7-gd3").checked && $("stage-7-gd2").getAttribute("aria-label") === "GĐ2 · Phân tích cho Microbig", "says which one");
@@ -975,7 +1020,7 @@ STAGES_FLOW = r"""
     expect(JSON.stringify(stagePosts.at(-1)) === JSON.stringify({ project: "7", stage: "gd2", on: false, csrf: "b".repeat(64) }), JSON.stringify(stagePosts.at(-1)));
     expect(document.activeElement === $("stage-7-gd2") && $("project-status").textContent === "Đã tắt GĐ2 · Phân tích cho Microbig.", $("project-status").textContent);
     expect($("stage-legacy-gd2").checked, "the other project goes on");
-    $("stage-7-gd3").click(); expect($("stages-confirm-ok").textContent === "Bật", "on"); $("stages-confirm-cancel").click();
+    $("stage-7-gd3").click(); expect($("stages-confirm-ok").textContent === "Bật" && $("stages-confirm-note").textContent.includes("đã duyệt khi Agent sẵn sàng"), "on"); $("stages-confirm-cancel").click();
     expect(!$("stages-confirm").open && !$("stage-7-gd3").checked && stagePosts.length === 2, "cancel");
     expect(document.documentElement.scrollWidth <= innerWidth, "width");
     document.title = "STAGES_PASS";
@@ -1021,18 +1066,18 @@ PICKER
     slide(picture, 2); expect(shown(picture) === "gemini-4-neon | Antigravity · high", shown(picture)); shut(picture);
     expect(document.activeElement === $(picture), "focus returns");
     pick(text, "claude-opus-5-6"); shut(text);
-    $("assistant-models-check").click();
+    tryGroup("assistant-models-check");
     await until(() => result() === "Chạy thử thành công. Chưa lưu.", "checked");
     expect(!$("assistant-models-result").textContent && !wfPosts.some(post => post.name === wfAssistant) && document.querySelector("#models-units .model-unit").contains($(text)), "one row, one button for both");
     const chosen = { primary: { connection: "vendor", model: "claude:claude-opus-5-6", effort: "low" }, fallback: { connection: "vendor", model: "antigravity:gemini-4-neon", effort: "high" } };
     expect(JSON.stringify(told()) === JSON.stringify(chosen) && !("confirm_password" in wfPosts.at(-1).body), JSON.stringify(told()));
-    expect(bar() === "2 thay đổi chưa lưu", "a check saves nothing");
-    wfFailure = "picture_not_seen"; $("assistant-models-check").click();
+    expect(bar() === "2 thay đổi chưa lưu trong 1 nhóm", "a check saves nothing");
+    wfFailure = "picture_not_seen"; tryGroup("assistant-models-check");
     await until(() => result().includes("không nhìn thấy ảnh mẫu"), "picture"); wfFailure = null;
     save("x");
     await until(() => result() === "Đã lưu. Áp dụng từ lượt kế tiếp.", "saved");
     await until(() => bar() === "Đã lưu xong Dự phòng khi đọc tin.", bar());
-    const before = wfPosts.length; pick(picture, "claude-opus-5-6"); shut(picture); $("assistant-models-check").click();
+    const before = wfPosts.length; pick(picture, "claude-opus-5-6"); shut(picture); tryGroup("assistant-models-check");
     await until(() => result() === "Dự phòng cho tin có ảnh Claude · claude-opus-5-6 · high dùng được. Chưa lưu.", "only the changed one");
     expect(wfPosts.length === before + 1 && wfPosts.at(-1).name === lmName, "the first model has not changed, so it is not tried again");
     pick(picture, "gemini-4-neon"); slide(picture, 2); shut(picture); expect(!bar().includes("chưa lưu"), "back " + bar());
@@ -1067,21 +1112,21 @@ PICKER
     expect(offered(main) === own + astra + vendors, offered(main));
     expect(offered(repro) === ["Không có dự phòng", defaultModel + " | Codex", otherModel + " | Codex"].join(" / ") + astra + vendors, offered(repro));
     expect(offered(codeMain) === [defaultModel + " | Codex", otherModel + " | Codex"].join(" / ") + astra + vendors, offered(codeMain));
-    pick(main, "gpt-6.3-astra"); shut(main); $("assistant-models-check").click(); wfHoldCheck = false;
+    pick(main, "gpt-6.3-astra"); shut(main); tryGroup("assistant-models-check"); wfHoldCheck = false;
     const second = () => JSON.stringify(JSON.parse(wfPosts.findLast(post => post.name === wfAssistant).body.value).fallback);
     await until(() => result("assistant-models").includes("Chạy thử thành công"), "check");
     expect(!wfPosts.some(post => post.name === lmName), "the fallback for reading was not touched");
     expect(second() === JSON.stringify(lmFlash), "GĐ2 still uses what was saved here");
     lmModels.shared = true; location.hash = "#costs"; await until(() => $("secrets-dashboard").hidden, "away"); location.hash = "#secrets/models";
-    await until(() => !$("secrets-dashboard").hidden && $("mb-adopt").hidden, "common"); $("assistant-models-check").click();
+    await until(() => !$("secrets-dashboard").hidden && $("mb-adopt").hidden, "common"); tryGroup("assistant-models-check");
     await until(() => second() === "null", "GĐ2 has models of its own"); await until(() => !$("models-discard").hidden, "done");
     $("models-discard").click();
 
     pick(repro, "claude-opus-5-6"); shut(repro);
     expect(shown(repro) === "claude-opus-5-6 | Claude · low", shown(repro));
-    modelExperiment.complete = true; modelExperiment.check = "auth"; $("codex-model-check").click();
+    modelExperiment.complete = true; modelExperiment.check = "auth"; tryGroup("codex-model-check");
     await until(() => result("codex-model").includes("chạy thử") || result("codex-model").includes("xác thực"), "refused");
-    modelExperiment.check = null; $("codex-model-check").click();
+    modelExperiment.check = null; tryGroup("codex-model-check");
     await until(() => result("codex-model").includes("dùng được. Chưa lưu."), result("codex-model"));
     expect(result("codex-model") === "Dự phòng Claude · claude-opus-5-6 · low dùng được. Chưa lưu." && sent() === defaultModel + " | claude:claude-opus-5-6 low", sent());
     save(sentinelPassword);
@@ -1108,7 +1153,7 @@ PICKER
     pick(main, "deepseek-flash"); slide(main, 1); shut(main);
     pick(lmName + "-primary", "gpt-6.3-astra"); shut(lmName + "-primary");
     pick(codeMain, "gemini-4-neon"); shut(codeMain); pick(repro, "gpt-6.3-astra"); shut(repro);
-    expect(bar() === "4 thay đổi chưa lưu" && !$("models-save").disabled, "Codex can help another provider " + bar());
+    expect(bar() === "4 thay đổi chưa lưu trong 3 nhóm" && !$("models-save").disabled, "Codex can help another provider " + bar());
     save(sentinelPassword); await until(() => bar().startsWith("Đã lưu xong"), bar());
     const told = name => JSON.parse(wfPosts.findLast(post => post.name === name).body.value).primary;
     expect(JSON.stringify(told(wfAssistant)) === JSON.stringify({ connection: "vendor", model: "deepseek:deepseek-flash", effort: "high" }), JSON.stringify(told(wfAssistant)));
@@ -1174,18 +1219,20 @@ AI_PAGE_FLOW = r"""
     expect($("profiles-current").textContent === "Đang dùng: work" && !seen("profiles-current") && $("profiles-count").textContent === "4 tài khoản" && row("work").querySelector("strong").textContent === "a***@example.com", "accounts");
     expect(shown(row("work")) === "⋯" && shown(row("du-phong")) === "Đăng nhập lại,⋯" && shown(row("kho")) === "Chuyển sang,⋯", "the next step of each account");
     const quota = root => [...root.querySelectorAll(".quota-line, .quota small")].filter(n => n.getClientRects().length).map(n => n.textContent.replace(/ lúc .*/, "")).join("|");
-    expect(quota(row("work")) === "Tuầnđã dùng 100%|Làm mới|5 giờđã dùng 0%" && row("work").querySelector("progress").value === 100, "limits " + quota(row("work")));
-    expect(quota(row("kho")) === "Tuầnđã dùng 42%|5 giờđã dùng 83%|Làm mới" && [...row("kho").querySelectorAll(".quota-line")].map(n => n.dataset.tone).join() === ",warn", "little left " + quota(row("kho")));
+    expect(quota(row("work")) === "Tuầnđã dùng 100%|Đặt lại|5 giờđã dùng 0%|Đặt lại" && row("work").querySelector("progress").value === 100, "limits " + quota(row("work")));
+    expect(quota(row("kho")) === "Tuầnđã dùng 42%|Đặt lại|5 giờđã dùng 83%|Đặt lại" && [...row("kho").querySelectorAll(".quota-line")].map(n => n.dataset.tone).join() === ",warn", "little left " + quota(row("kho")));
     expect(!quota(row("du-phong")) && quota(row("moi")) === "Bấm Kiểm tra để đọc mức đã dùng" && !quota(document.querySelector("#profiles-quota").parentElement), "no numbers");
     const other = name => quota(document.querySelector(`li[data-vendor="${name}"]`));
-    expect(other("antigravity") === "Gemini|Tuầnđã dùng 14%|5 giờđã dùng 0%|Claude and GPT|Tuầnđã dùng 88%|Làm mới|5 giờđã dùng 30%", "a group of models has its own limits " + other("antigravity"));
-    expect(other("moonshotai") === "Số dư 12.50 USD" && other("claude") === "Hãng này chưa có cách đọc mức đã dùng" && !other("deepseek"), "money, or nothing to read");
-    const said = () => $("quota-read").textContent, ask = $("quota-refresh"), first = said();
-    expect(seen("quota-ask") && first.startsWith("Quota đọc lúc ") && $("quota-read").getAttribute("aria-live") === "off", "the time of the last reading " + first);
-    ask.focus(); ask.click(); await until(() => said() === "Chưa gửi được yêu cầu. Vui lòng thử lại." && !ask.hasAttribute("aria-disabled"), "refused " + said());
-    ask.click(); ask.click(); expect(said() === "Đang đọc quota…" && ask.getAttribute("aria-disabled") === "true" && document.activeElement === ask, "waiting");
-    await until(() => pvRead.codex > 1798201000 || said() !== "Đang đọc quota…", "reading"); expect(said() === "Đang đọc quota…", "both readers have to answer");
-    await until(() => !ask.hasAttribute("aria-disabled"), "read"); expect(said().startsWith("Quota đọc lúc ") && said() !== first && other("moonshotai") === "Số dư 9.10 USD", "new numbers " + said());
+    expect(other("antigravity") === "Gemini|Tuầnđã dùng 14%|Đặt lại|5 giờđã dùng 0%|Đặt lại|Claude and GPT|Tuầnđã dùng 88%|Đặt lại|5 giờđã dùng 30%|Đặt lại", "a group of models has its own limits " + other("antigravity"));
+    expect(other("moonshotai") === "Số dư $12.50" && other("claude") === "Hãng này chưa có cách đọc mức đã dùng" && !other("deepseek"), "money, or nothing to read");
+    const said = () => $("quota-status").textContent, ask = $("quota-refresh"), first = $("quota-read").textContent;
+    expect(seen("quota-ask") && /Codex \d{2}\/\d{2}\/\d{4} \d\d:\d\d · Các hãng khác \d{2}\/\d{2}\/\d{4} \d\d:\d\d/.test(first)
+      && $("quota-read").getAttribute("aria-live") === "off", first);
+    ask.focus(); ask.click(); await until(() => said().includes("Chưa gửi được yêu cầu") && !ask.hasAttribute("aria-disabled"), "refused " + said());
+    expect($("quota-read").textContent === first && $("quota-status").getAttribute("role") === "alert", "retain both read times");
+    ask.click(); ask.click(); expect(said() === "Đang đọc hạn mức…" && ask.getAttribute("aria-disabled") === "true" && document.activeElement === ask, "waiting");
+    await until(() => pvRead.codex > 1798201000 || said() !== "Đang đọc hạn mức…", "reading"); expect(said() === "Đang đọc hạn mức…", "both readers have to answer");
+    await until(() => !ask.hasAttribute("aria-disabled"), "read"); expect(!said() && $("quota-read").textContent !== first && other("moonshotai") === "Số dư $9.10", "new numbers " + said());
     expect(pvAsked.length === 2 && pvAsked.every(([method, token]) => method === "POST" && token === "a".repeat(64)), "one request for each press");
     $("models-more").click(); expect(document.activeElement === $(vendors), "to the list"); await until(() => reads("vendors-title"), "vendors title " + top("vendors-title"));
     $("profiles-toggle").click(); expect(!row("work").getClientRects().length && seen("profiles-current") && quota($("profiles-quota").parentElement).startsWith("Tuầnđã dùng 100%") && $("profiles-toggle").getAttribute("aria-expanded") === "false", "closed"); $("profiles-toggle").click();
@@ -1291,7 +1338,7 @@ ANSWER_FLOW = r"""
   const byText = text => [...document.querySelectorAll("button")].find(b => b.textContent === text && b.getClientRects().length);
   try {
     location.hash = "#agent-reports"; dispatchEvent(new HashChangeEvent("hashchange"));
-    if (innerWidth < 768) (await until(() => document.querySelector('[data-key="card-47"]'), "card")).click();
+    if (innerWidth < 768) (await until(() => document.querySelector('[data-key="card-1498903305-47"]'), "card")).click();
     else (await until(() => byText("Xử lý ticket"), "area")).click();
     const jump = await until(() => byText("Trả lời GĐ2"), "jump");
     const answer = () => document.getElementById("agent-answer");
@@ -1317,6 +1364,89 @@ ANSWER_FLOW = r"""
     expect(sent[1].action === "answer" && sent[1].note === "Duyệt mẫu cho cả 27 sản phẩm" && sent[1].revision === "a".repeat(64), "body");
     document.title = "ANSWER_PASS";
   } catch (error) { document.title = "ANSWER_FAIL " + error.message; }
+})();
+"""
+
+
+TICKET_HTTP = ANSWER_HTTP + BOARD_HTTP + DRAG_HTTP + BOARD_PROJECT_HTTP + r"""
+const ticketFetch = window.fetch, bad = new Set(), traffic = [];
+const mainProject = { project_id: "legacy", project_name: "Nexora" };
+const shop = { project_id: "1498903305", project_name: "Microbig" };
+let configured = true, late, slow = false;
+const activeProgress = { ...mainProgress, ...mainProject, stage: "reproduce", started_at: Math.floor(now - 4200), updated_at: Math.floor(now - 180),
+  provider: "codex", model: "gpt-6.3-astra", usage: { tokens_in: 1280, tokens_out: 331 }, evidence_count: 2,
+  turn: 2, tool_calls_count: 1, cost_estimate: { cost_usd: 0.0125, billing_mode: "api" },
+  trace_steps: [{ kind: "tool", round: 1, seq: 1, tool: "browser_navigate", summary: "Kiểm tra màn hình đặt lịch" },
+    { kind: "message", round: 2, seq: 2, text: "Đã kiểm tra lịch hẹn." }] };
+const review = reports.find(item => item.number === 64);
+Object.assign(review, { actions: ["refresh", "reject"], answerable: false });
+const merge = tickets.find(item => item.number === 72);
+Object.assign(merge, { step: 5, open_pr: true, title: "Sửa lỗi đặt lịch hẹn" });
+Object.assign(merge.pr[0], { files: ["app.js"], uncovered: [], checked: true, reasons: [] });
+Object.assign(reports.find(item => item.number === 72), { title: merge.title, progress: ["gd2", "gd3"], changed: ["app.js"],
+  patch: "+ const enabled = true;", plan: { ...report.plan, questions: [] } });
+const mainRow = (number, title, status, more = {}) => ({ ...mainProject, number, title, status,
+  updated_at: Math.floor(now - 180), ...more });
+const mainRows = [mainRow(47, "Không thể đặt lịch vào ngày mai", "running", { stage: "reproduce", last_detail: activeProgress.last_detail }),
+  mainRow(88, "Không lưu được ghi chú", "failed"), mainRow(89, "Thiếu bộ lọc lịch hẹn", "queued", { last_action: "quota" })];
+const path47 = "/api/gd2/progress/47?project=legacy";
+window.fetch = async (path, options = {}) => {
+  const json = (data, status = 200) => new Response(JSON.stringify(data), { status });
+  traffic.push(path);
+  if (bad.has(path)) return json({}, 503);
+  if (path === "/api/projects") return json({ complete: true, projects: [
+    { ...mainProject, repo: "own/nexora", stages: ["gd1", "gd2"], owner_decisions: false },
+    { ...shop, repo: "PersonalProjectJob/microbig", stages: ["gd1", "gd2", "gd3"], owner_decisions: true }] });
+  if (path === "/api/delivery" && !configured) return json({ configured: false });
+  if (path === "/api/agent-reports/34") return json({ ...shop, ...gd1(34, "Báo cáo cũ", "closed", 300) });
+  if (path === "/api/agent-reports/72/progress") return json({ ...shop, number: 72, state: "review-ready",
+    gd2: { status: "published" }, gd3: { status: "done", stage: "done",
+      result_summary: "- **Kết luận:** Đã sửa lỗi đặt lịch." } });
+  if (path === path47) {
+    if (slow) await new Promise(resolve => { late = resolve; });
+    return json({ ...mainProject, title: mainRows[0].title, progress: activeProgress });
+  }
+  if (path === "/api/gd2/progress/89?project=legacy") return json({ ...mainProject, title: mainRows[2].title,
+    progress: { ...mainRows[2], issue_number: 89, last_detail: "Dùng lại được từ 21 giờ." } });
+  if (path === "/api/gd2/progress/88?project=legacy") return json({ ...mainProject, title: mainRows[1].title,
+    progress: { ...mainRows[1], issue_number: 88, error: "Không tải được trang đặt lịch." } });
+  if (path === "/api/gd2/progress/3?project=legacy") return json({ ...mainProject, title: "Lịch hẹn cũ",
+    progress: { ...mainProject, issue_number: 3, status: "done", publish: { skipped: true },
+      result_summary: "## Ghi nhận\n- **Kết luận:** Đã tìm ra nguyên nhân.\n- Dòng thứ ba vẫn còn.",
+      recent_steps: [{ action: "read", turn: 1, detail: "Đọc lịch hẹn" }] } });
+  if (path === "/api/gd2/progress/2?project=legacy") return json({ ...mainProject, progress: null });
+  const response = await ticketFetch(path, options);
+  if (path === "/api/gd2/progress?board=1") return json({ ...await response.json(), total: 51, items: mainRows });
+  if (path === "/api/agent-reports") return json({ ...await response.json(), ...shop, total: 101 });
+  if (path === "/api/delivery") {
+    const data = await response.json();
+    data.overview.capabilities.github_write = true;
+    return json({ ...data, ...shop });
+  }
+  if (path === "/api/delivery/tickets/72") return json({ ...await response.json(), ...shop,
+    issue_url: "https://github.com/PersonalProjectJob/microbig/issues/72" });
+  return response;
+};
+"""
+
+TICKET_FLOW = r"""
+(async () => {
+  const $ = id => document.getElementById(id), find = selector => document.querySelector(selector);
+  const card = key => find('[data-key="card-' + key + '"]'), visible = node => Boolean(node?.getClientRects().length);
+  const expect = (value, what) => { if (!value) throw new Error(what); };
+  const go = hash => { location.hash = "#agent-reports/" + hash; dispatchEvent(new HashChangeEvent("hashchange")); };
+  const pick = id => { $("board-project").value = id; $("board-project").dispatchEvent(new Event("change")); };
+  const until = async (check, what) => {
+    for (let i = 0; i < 260; i++) { const value = check(); if (value) return value; await new Promise(r => setTimeout(r, 25)); }
+    throw new Error("timeout " + what + " " + location.hash);
+  };
+  const refresh = () => $("agent-refresh").click();
+  try {
+    CHECK_TICKET
+    expect(document.documentElement.scrollWidth <= innerWidth, "page overflow");
+    expect(!posted.length, "read-only flow sent a command");
+    document.title = "TICKET_PASS";
+  } catch (error) { document.title = "TICKET_FAIL " + error.message; }
 })();
 """
 
@@ -1373,12 +1503,12 @@ class AdminStaticTests(unittest.TestCase):
 
     def test_superseded_run_uses_neutral_badge_and_action_label(self):
         script = self.read("app.js")
-        self.assertIn('["SUPERSEDED", "CHAT"]', script)
+        self.assertIn('["SUPERSEDED", ["Đã thay thế", "idle"]]', script)
         self.assertIn('["SUPERSEDED", "Đã thay thế"]', script)
 
     def test_code_repro_run_labels_and_listener_step(self):
         script = self.read("app.js")
-        self.assertIn('["CODE_REPRO", "CHAT"]', script)
+        self.assertIn('["CODE_REPRO", ["Tái hiện trên mã nguồn", "idle"]]', script)
         self.assertIn('["CODE_REPRO", "Tái hiện trên code (chỉ đọc)"]', script)
         self.assertIn('step.link === "listener"', script)
         self.assertIn('run.phase === "code_repro"', script)
@@ -1414,7 +1544,7 @@ class AdminStaticTests(unittest.TestCase):
         self.assertIn(("label", {"for": "batch-scope"}), markup.elements)
         self.assertEqual(ids["batch-trace"][1]["aria-labelledby"], "batch-trace-title")
         self.assertEqual(ids["run-view-link"][1]["href"], "#runs")
-        self.assertEqual(ids["pause-button"][1]["aria-label"], "Tạm dừng cập nhật realtime")
+        self.assertEqual(ids["pause-button"][1]["aria-label"], "Tạm dừng cập nhật trực tiếp")
         for label in (
             "Mật khẩu", "Đầu vào", "Thinking & công cụ", "Đầu ra của trợ lý",
             "Code quyết định", "Danh sách", "Theo lượt mới nhất", "Tải thêm",
@@ -1479,6 +1609,288 @@ class AdminStaticTests(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
                          "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
+    def test_switching_project_clears_the_old_run_and_stale_costs_in_browser(self):
+        fixture = ANSWER_HTTP + BOARD_HTTP + OVERVIEW_HTTP + r"""
+const original = window.fetch;
+let fail = false;
+allRuns[0].cost_estimate = { cost_usd: null, billing_mode: "unknown" };
+window.fetch = async (path, options) => {
+  if (path.startsWith("/api/costs?") && fail) return new Response("", { status: 503 });
+  return original(path, options);
+};
+"""
+        flow = MONITOR_FLOW + r"""
+    await until(() => $("run-meta").textContent.includes("Chưa có giá"), "unpriced run");
+    expect(!$("run-meta").textContent.includes("$0"), "unknown treated as zero");
+    document.querySelectorAll("#runs-list button")[1].click();
+    await until(() => !$("run-detail").hidden && $("run-meta").textContent.includes("Microbig"), "shop run");
+    choose("legacy");
+    expect(location.hash === "#runs" && !document.body.classList.contains("show-detail"), "old address");
+    await until(() => !$("run-detail").hidden && $("run-meta").textContent.includes("Nexora"), "main run");
+    expect(!$("run-detail").textContent.includes("Microbig") && $("nav-agent-count").hidden, "wrong scope");
+    location.hash = "#run-" + (base + 41);
+    await until(() => location.hash === "#runs" && $("run-detail").hidden, "direct address outside scope");
+    location.hash = "#costs";
+    await until(() => $("costs-stage-rows").rows.length === 2, "main stage rows");
+    expect(first('[data-cost-stage="gd3"]').hidden && $("costs-stages-note").textContent.includes("Nexora không có GĐ3"), "absent stage");
+    expect(!$("costs-stage-foot").textContent.includes("3 giai đoạn"), "three-stage total");
+    fail = true;
+    $("costs-refresh").click();
+    await until(() => $("costs-status").textContent.includes("Dữ liệu cũ"), "same scope");
+    expect(!$("costs-kpis").hidden, "old scope lost");
+    first('[data-cost-days="30"]').click();
+    await until(() => $("costs-status").textContent.includes("Không tải được"), "new scope failure");
+    expect($("costs-kpis").hidden && !$("costs-stage-rows").rows.length && !$("costs-status").textContent.includes("Dữ liệu cũ"), "stale amounts");
+    fail = false;
+    choose(String(shop));
+    await until(() => $("costs-stage-rows").rows.length === 3, "shop stage rows");
+    expect(!$("nav-run-count").textContent && !first('[data-cost-stage="gd3"]').hidden, "old count or stage");
+    if (innerWidth < 768) expect(!document.body.classList.contains("sidebar-open") && document.activeElement === $("sidebar-toggle"), "drawer");
+    first('[data-cost-stage="gd3"]').click();
+    await until(() => $("costs-stage-rows").rows.length === 1, "GĐ3");
+    choose("legacy");
+    await until(() => $("costs-stage-rows").rows.length === 2, "reset unsupported stage");
+    expect(first('[data-cost-stage="all"]').getAttribute("aria-pressed") === "true", "all stages");
+    document.title = "FLOW_PASS";
+  } catch (error) { document.title = "FLOW_FAIL " + error.message; }
+})();
+"""
+        for viewport in (390, 1440):
+            with self.subTest(viewport=viewport):
+                self.assertEqual(self.headless_title(viewport, fixture, flow, "runs"), "FLOW_PASS")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
+                         "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
+    def test_monitor_pause_and_source_recovery_in_browser(self):
+        fixture = ANSWER_HTTP + BOARD_HTTP + OVERVIEW_HTTP + r"""
+const original = window.fetch;
+let reads = 0, broken = true;
+window.fetch = async (path, options) => {
+  if (path.startsWith("/api/gd2/progress/90?project=")) {
+    reads++;
+    return broken ? new Response("", {status: 503}) : new Response(JSON.stringify({
+      project_id: String(shop), progress: { issue_number: 90, status: "failed", last_detail: "Thất bại" }
+    }));
+  }
+  if (path.startsWith("/api/runs?") && path.includes("state=hold-errors")) {
+    return new Response(JSON.stringify({runs: allRuns.filter(row => row.has_error && row.project === shop), next_before: null}));
+  }
+  return original(path, options);
+};
+"""
+        flow = MONITOR_FLOW + r"""
+    await until(() => $("runs-list").children.length === 4, "initial runs");
+    choose(String(shop));
+    await until(() => $("run-title").textContent.includes("#41") && !$("run-detail").hidden, "run #41");
+    const gd2 = () => $("run-gd2").textContent;
+    await until(() => gd2().includes("Không tải được tiến trình"), "read error");
+    expect(first(".journey-timeline").textContent.includes("Không tải được tiến trình"), "read error in summary");
+    expect(!gd2().includes("đang chờ") && !first("#run-gd2 .gd2-stepper"), "invented queue");
+    $("pause-button").click();
+    const before = reads;
+    await sleep(5300);
+    expect(reads === before && $("connection-label").textContent.includes("Tạm dừng lúc"), "auto refresh while paused");
+    broken = false;
+    $("pause-button").click();
+    await until(() => gd2().includes("GĐ2 gặp lỗi") && first(".journey-timeline").textContent.includes("GĐ2 gặp lỗi"), "summary and panel");
+    first('[data-filter="hold-errors"]').click();
+    await until(() => $("list-status").textContent.includes("Không có lượt"), "error filter");
+    $("pause-button").click();
+    emit("run.created", oneRun(923, 0, { has_error: true }));
+    emit("run.created", shopRun(91, 0, { has_error: false }));
+    const run = shopRun(92, 0, { has_error: true });
+    emit("run.created", run);
+    expect($("connection-label").textContent.includes("1 cập nhật"), "pending count outside scope");
+    $("pause-button").click();
+    expect($("runs-list").children.length === 1 && $("runs-list").textContent.includes("#92"), "server error flag");
+    missing = ["Microbig"];
+    emit("sources", { missing, missing_sources: [{...inShop, stage: "gd1"}] });
+    await until(() => $("list-status").textContent.includes("Microbig"), "missing source");
+    emit("run.updated", run);
+    expect($("list-status").textContent.includes("Microbig"), "new event hid missing source");
+    missing = [];
+    emit("sources", { missing, missing_sources: [] });
+    await until(() => !$("list-status").textContent.includes("Microbig"), "source recovered");
+    $("pause-button").click();
+    location.hash = "#batches";
+    await until(() => $("batches-list").querySelectorAll(".batch-item").length === 2, "first read while switching screens");
+    $("batch-search").value = "iPhone";
+    $("batch-search").dispatchEvent(new Event("input"));
+    expect($("nav-batch-count").textContent === "1", "batch count follows search");
+    document.title = "FLOW_PASS";
+  } catch (error) { document.title = "FLOW_FAIL " + error.message; }
+})();
+"""
+        for viewport in (390, 1440):
+            with self.subTest(viewport=viewport):
+                self.assertEqual(self.headless_title(viewport, fixture, flow, "runs"), "FLOW_PASS")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
+                         "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
+    def test_catalogue_unavailable_never_makes_a_chat_a_project_in_browser(self):
+        fixture = ANSWER_HTTP + BOARD_HTTP + OVERVIEW_HTTP + r"""
+const original = window.fetch;
+window.fetch = async (path, options) => {
+  if (path === "/api/projects" || path.includes("progress?board=1")) return new Response("", {status: 503});
+  return original(path, options);
+};
+"""
+        flow = MONITOR_FLOW + r"""
+    await until(() => $("runs-list").childElementCount === 4, "old server");
+    $("project-switcher-btn").click();
+    await until(() => $("project-switcher-list").textContent.includes("Tải lại"), "retry after catalogue failure");
+    expect(!first('[data-project-id^="chat:"]'), "chat offered as a project");
+    first('[data-project-id="legacy"]').click();
+    await until(() => $("runs-list").childElementCount === 2, "fallback by project");
+    expect(!called.some(path => path.includes("chat=")), "sent chat for a project");
+    document.title = "FLOW_PASS";
+  } catch (error) { document.title = "FLOW_FAIL " + error.message; }
+})();
+"""
+        for viewport in (1440,):
+            with self.subTest(viewport=viewport):
+                self.assertEqual(self.headless_title(viewport, fixture, flow, "runs"), "FLOW_PASS")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
+                         "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
+    def test_monitor_filters_survive_a_reload_without_changing_the_address_in_browser(self):
+        fixture = ANSWER_HTTP + BOARD_HTTP + OVERVIEW_HTTP + r"""
+const reloaded = performance.getEntriesByType("navigation")[0]?.type === "reload";
+"""
+        flow = MONITOR_FLOW + r"""
+    await until(() => $("costs-stage-rows").rows.length, "first stage");
+    if (!reloaded) {
+      choose(String(shop));
+      first('[data-cost-days="30"]').click();
+      first('[data-cost-stage="gd2"]').click();
+      await until(() => $("costs-stage-rows").rows.length === 1 && $("costs-status").textContent.includes("30 ngày"), "saved filters");
+      location.reload();
+      return;
+    }
+    expect(location.hash === "#costs" && !location.search.includes("project"), "address");
+    expect($("project-switcher-label").textContent === "Microbig" && document.title.includes("Chi phí") &&
+      document.title.includes("Microbig"), "project name and page title");
+    expect(first('[data-cost-stage="gd2"]').getAttribute("aria-pressed") === "true" &&
+      first('[data-cost-days="30"]').getAttribute("aria-pressed") === "true", "restored controls");
+    const query = new URL(called.find(path => path.startsWith("/api/costs?")), "http://admin.test").searchParams;
+    expect(query.get("project") === String(shop) && query.get("days") === "30" && query.get("stage") === "gd2", "restored before fetching");
+    document.title = "FLOW_PASS";
+  } catch (error) { document.title = "FLOW_FAIL " + error.message; }
+})();
+"""
+        for viewport in (390, 1440):
+            with self.subTest(viewport=viewport):
+                self.assertEqual(self.headless_title(viewport, fixture, flow, "costs"), "FLOW_PASS")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
+                         "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
+    def test_monitor_ticket_links_use_repository_and_project_in_browser(self):
+        fixture = ANSWER_HTTP + BOARD_HTTP + OVERVIEW_HTTP + r"""
+const original = window.fetch;
+const issueIn = project => "https://github.com/" + project.repo + "/issues/90";
+allRuns[0].ticket_ref = "#90";
+allRuns[0].ticket_url = issueIn(catalogue[0]);
+allRuns[0].created_at = allRuns[0].updated_at = now - 400 * 86400;
+window.fetch = async (path, options) => {
+  const reply = await original(path, options);
+  if (path.startsWith("/api/batches/")) {
+    const data = await reply.json();
+    data.messages = [{message_id: 1, run_ids: [], text: "test", issue_url: issueIn(catalogue[data.batch.project ? 1 : 0])}];
+    return new Response(JSON.stringify(data));
+  }
+  return reply;
+};
+"""
+        flow = MONITOR_FLOW + r"""
+    const checkLinks = (root, project) => {
+      const links = [...root.querySelectorAll(".ticket-links a")];
+      expect(links.length === 2 && links[0].hash === "#agent-reports/" + project.project_id + "/90"
+        && links[1].href === issueIn(project) && links[1].textContent === "GitHub", "ticket links " + links.map(a => a.href));
+    };
+    await until(() => first("#batch-messages .ticket-links"), "batch links");
+    checkLinks($("batch-messages"), catalogue[1]);
+    expect(!first("#batch-messages button a"), "ticket link inside button");
+    choose("legacy");
+    await until(() => first('#batch-messages a[href="#agent-reports/legacy/90"]'), "main batch");
+    checkLinks($("batch-messages"), catalogue[0]);
+    location.hash = "#run-812";
+    await until(() => first("#run-decision .ticket-links a"), "decision");
+    checkLinks($("run-decision"), catalogue[0]);
+    expect($("run-decision").textContent.includes("Sẵn sàng tạo ticket"), "decision vocabulary");
+    const year = String(new Date(allRuns[0].created_at * 1000).getFullYear());
+    expect($("run-meta").textContent.includes(year), "year of old run");
+    location.hash = "#costs";
+    await until(() => $("costs-stage-rows").rows.length === 2, "main costs");
+    choose("all");
+    await until(() => $("costs-ticket-rows").rows.length === 2, "all costs");
+    checkLinks($("costs-ticket-rows").rows[0], catalogue[1]);
+    checkLinks($("costs-ticket-rows").rows[1], catalogue[0]);
+    checkLinks($("costs-turns-rows").rows[0], catalogue[1]);
+    expect($("costs-ticket-rows").rows[1].cells[3].textContent === "Không áp dụng", "unsupported GĐ3");
+    expect($("costs-turns-rows").textContent.includes("gặp lỗi"), "failure vocabulary");
+    document.title = "FLOW_PASS";
+  } catch (error) { document.title = "FLOW_FAIL " + error.message; }
+})();
+"""
+        for viewport in (390, 1440):
+            with self.subTest(viewport=viewport):
+                self.assertEqual(self.headless_title(viewport, fixture, flow, "batches"), "FLOW_PASS")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
+                         "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
+    def test_monitor_partial_costs_and_unpriced_turns_in_browser(self):
+        fixture = ANSWER_HTTP + BOARD_HTTP + OVERVIEW_HTTP + r"""
+const otherFetch = window.fetch;
+window.fetch = async (path, options) => {
+  if (!path.startsWith("/api/costs?")) return otherFetch(path, options);
+  const data = costsOf("legacy", "gd1");
+  data.missing_sources = [{ ...inShop, stage: "gd1" }];
+  if (path.includes("days=1&")) {
+    Object.assign(data.by_project[0], { missing_stages: ["gd1"], partial: true });
+    data.missing_sources = [{ ...inMain, stage: "gd1" }];
+    return new Response(JSON.stringify(data));
+  }
+  data.by_project.push({ ...inShop, partial: true, missing_stages: ["gd1"], turns: 0, model_turns: 0, cost_usd: null, gd1_cost_usd: null });
+  for (const row of [data.summary, data.by_project[0], ...data.by_stage, ...data.by_activity, ...data.by_ticket, data.ticket_totals]) {
+    Object.assign(row, { unknown_model_turns: 1, model_turns: 1, turns: 1, total_turns: 1, gd1_unknown_model_turns: 1,
+      gd1_cost_usd: null, cost_usd: null, total_cost_usd: null, avg_cost_usd: null, avg_cost_per_model_turn: null,
+      avg_cost_per_ticket: null, api_cost_usd: null, oauth_equivalent_usd: null });
+  }
+  return new Response(JSON.stringify(data));
+};
+"""
+        flow = MONITOR_FLOW + r"""
+    await until(() => $("costs-project-rows").rows.length === 2, "partial projects");
+    const status = $("costs-status").textContent;
+    expect(status.includes("Tạm tính") && status.includes("Microbig · GĐ1") && status.includes("1 lượt chưa có bảng giá"), status);
+    expect($("costs-kpis").textContent.includes("0/1 lượt có giá"), "wrong model denominator");
+    for (const id of ["costs-kpis", "costs-stage-rows", "costs-activity-rows", "costs-ticket-summary"]) {
+      const text = $(id).textContent;
+      expect(text.includes("Chưa có giá") && !text.includes("$0"), id + " " + text);
+    }
+    const [main, shopRow] = $("costs-project-rows").rows;
+    expect(shopRow.textContent.includes("Thiếu GĐ1") && shopRow.cells[1].textContent === "—" && shopRow.cells[2].textContent === "—", shopRow.textContent);
+    expect(main.lastElementChild.textContent === "—" && shopRow.lastElementChild.textContent === "—", "partial share");
+    expect(document.documentElement.scrollWidth <= innerWidth, "horizontal overflow");
+    first('[data-cost-days="1"]').click();
+    await until(() => $("costs-project-rows").rows.length === 1, "one partly readable source");
+    const partly = $("costs-project-rows").rows[0];
+    expect(partly.cells[2].textContent.includes("Tạm tính") && partly.cells[5].textContent.includes("Tạm tính"), partly.textContent);
+    location.hash = "#batches";
+    await until(() => $("batch-kpis").textContent.includes("GĐ3"), "shop batch");
+    choose("legacy");
+    await until(() => $("batch-kpis").textContent.includes("GĐ2") && !$("batch-content").hidden, "main batch");
+    expect(!$("batch-kpis").textContent.includes("GĐ3"), "unsupported related stage");
+    document.title = "FLOW_PASS";
+  } catch (error) { document.title = "FLOW_FAIL " + error.message; }
+})();
+"""
+        for viewport in (390, 1440):
+            with self.subTest(viewport=viewport):
+                self.assertEqual(self.headless_title(viewport, fixture, flow, "costs"), "FLOW_PASS")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
+                         "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
     def test_every_project_is_on_the_overview_pages_in_browser(self):
         for viewport in (390, 1440):
             with self.subTest(viewport=viewport):
@@ -1526,6 +1938,218 @@ class AdminStaticTests(unittest.TestCase):
         for viewport in (390, 1440):
             with self.subTest(viewport=viewport):
                 self.assertEqual(self.headless_title(viewport, ANSWER_HTTP + BOARD_HTTP + DRAG_HTTP + CONFIRM_HTTP, CONFIRM_FLOW, "batches"), "CONFIRM_PASS")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
+                         "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
+    def test_board_without_delivery_and_old_ticket_addresses_in_browser(self):
+        mock = TICKET_HTTP + r"""
+configured = false;
+"""
+        flow = TICKET_FLOW.replace("CHECK_TICKET", r"""
+    await until(() => card("legacy-47") && card("1498903305-47"), "both projects");
+    expect(visible($("board-project")) && !visible($("delivery-stop")) && !visible($("delivery-tab-pr")), "GĐ3 not configured");
+    expect($("delivery-view").textContent.includes("Đang hiện 3/51") && $("delivery-view").textContent.includes("/101"), "limits");
+    expect($("delivery-notice").textContent.includes("Chưa cấu hình"), "not a disabled policy");
+    pick("legacy");
+    expect(!visible($("nav-agent-count")) && find(".board-warnings").textContent.includes("#88")
+      && card("legacy-88").querySelector('[data-tone="danger"]'), "only a warning");
+    expect(card("legacy-89").querySelector('[data-tone="hold"]').textContent === "Chờ hạn mức", "quota on card");
+    for (const key of ["mine", "confirm", "ship", "cancel"]) expect($("board-" + key).textContent.includes("Không áp dụng"), key);
+    card("legacy-89").click();
+    await until(() => find('#agent-body .gd2-step[data-state="hold"]'), "waiting step");
+    expect(!$("agent-body").textContent.includes("quota") && !$("agent-body").querySelector(".gd2-pulse-dot")
+      && $("agent-body").textContent.includes("21 giờ"), "wait reason");
+    go("legacy/3");
+    await until(() => $("agent-body").textContent.includes("Dòng thứ ba vẫn còn"), "outside 50");
+    expect(find('#agent-body .gd2-step[data-state="skipped"]') && $("agent-body").textContent.includes("Đọc lịch hẹn"), "old trace");
+    expect(!traffic.includes("/api/agent-reports/3"), "no report lookup for main");
+    go("34");
+    await until(() => $("agent-body").textContent.includes("Báo cáo cũ"), "outside 100");
+    expect(location.hash === "#agent-reports/1498903305/34", "old address");
+""")
+        for viewport in (390, 1440):
+            with self.subTest(viewport=viewport):
+                self.assertEqual(self.headless_title(viewport, mock, flow, "agent-reports"), "TICKET_PASS")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
+                         "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
+    def test_ticket_read_errors_are_independent_and_recoverable_in_browser(self):
+        mock = TICKET_HTTP + r"""
+bad.add("/api/agent-reports");
+"""
+        flow = TICKET_FLOW.replace("CHECK_TICKET", r"""
+    const notice = $("delivery-notice");
+    await until(() => card("legacy-47") && card("1498903305-68"), "surviving sources");
+    expect(!card("1498903305-47")?.textContent.includes("Cần bổ sung") && notice.textContent.includes("báo cáo Agent"), "report outage");
+    bad.clear(); bad.add("/api/gd2/progress?board=1"); notice.querySelector("button").click();
+    await until(() => card("1498903305-65") && notice.textContent.includes("tiến trình GĐ2"), "board outage");
+    expect(card("legacy-47") && notice.textContent.includes("Lần đọc thành công"), "retained data");
+    bad.clear(); bad.add("/api/delivery"); refresh();
+    await until(() => notice.textContent.includes("trạng thái GĐ3"), "delivery outage");
+    expect(card("1498903305-68") && !card("1498903305-68").closest("[data-drag]"), "stale action disabled");
+    bad.clear(); bad.add(path47); card("legacy-47").click();
+    await until(() => find('#agent-body [data-tone="danger"]'), "read failure");
+    expect(!find(".delivery-toast") && location.hash === "#agent-reports/legacy/47", "single error with address");
+    bad.clear(); $("agent-body").querySelector("button").click();
+    await until(() => $("agent-body").textContent.includes(mainRows[0].title), "retry");
+    go("legacy/2");
+    await until(() => $("agent-body").textContent.includes("Chưa có tiến trình"), "empty");
+    expect(!$("agent-body").textContent.includes("Không tải được") && !find('#agent-body [role="alert"]'), "different empty state");
+""")
+        for viewport in (390, 1440):
+            with self.subTest(viewport=viewport):
+                self.assertEqual(self.headless_title(viewport, mock, flow, "agent-reports"), "TICKET_PASS")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
+                         "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
+    def test_ticket_decisions_and_current_state_are_consistent_in_browser(self):
+        mock = TICKET_HTTP
+        flow = TICKET_FLOW.replace("CHECK_TICKET", r"""
+    await until(() => card("1498903305-72"), "ticket board");
+    const menu = n => find('[data-key="more-1498903305-' + n + '"]').nextElementSibling;
+    expect(menu(61).querySelector('[data-operation="skip"]:not(:disabled)') &&
+      menu(61).querySelector('[data-operation="approve_send"]:not(:disabled)'), "send and skip");
+    expect(menu(64).querySelector('[data-operation="refresh"]') && !menu(64).querySelector('[data-operation="approve"],[data-operation="answer"]'),
+      "queue does not grant approval");
+    const count = $("nav-agent-count").textContent;
+    card("1498903305-64").click();
+    await until(() => find(".agent-approval"), "proposal");
+    expect(!find("#agent-answer") && !$("delivery-card").textContent.includes("Trả lời GĐ2")
+      && $("agent-body").textContent.includes("Phân tích lại"), "actual choices");
+    expect(find('#agent-list [data-key="1498903305-68"]') && find('#agent-list [data-key="legacy-47"]')
+      && find('#agent-list [data-key="1498903305-47"]'), "one list");
+    expect($("agent-list").querySelector("h3").textContent === "Cần bạn (" + count + ")", "same count");
+    expect($("agent-list").querySelector("button").dataset.key === "1498903305-67", "same first decision");
+    find('#agent-list [data-key="1498903305-72"]').click();
+    await until(() => find('#delivery-detail .agent-line [data-tone="need"]')?.textContent === "Chờ bạn merge" && find("#delivery-detail .gd2-stepper"), "merge");
+    expect(find("#delivery-detail .gd2-stepper").dataset.steps === "9", "nine steps");
+    expect(find('#delivery-detail a[href="https://github.com/PersonalProjectJob/microbig/issues/72"]'), "GitHub issue");
+    $("delivery-tab-ticket").click();
+    await until(() => $("delivery-card").textContent.includes("Chờ bạn merge") && find("#agent-body .gd2-stepper"), "same status");
+    expect(!$("agent-body").textContent.includes("Đã sửa xong") && $("agent-body").textContent.includes("Đã xong phiên sửa mã"), "session under ticket");
+    expect(find('#agent-list [aria-current="true"]').dataset.key === "1498903305-72", "selection");
+    find('#agent-list [data-key="1498903305-68"]').click();
+    await until(() => find("#delivery-card .gd2-stepper")?.dataset.steps === "7", "seven steps");
+    expect(find('#agent-list [aria-current="true"]').dataset.key === "1498903305-68", "shipping only");
+""")
+        for viewport in (390, 1440):
+            with self.subTest(viewport=viewport):
+                self.assertEqual(self.headless_title(viewport, mock, flow, "agent-reports"), "TICKET_PASS")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
+                         "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
+    def test_switching_project_outside_the_board_updates_the_ticket_count_in_browser(self):
+        flow = TICKET_FLOW.replace("CHECK_TICKET", r"""
+    await until(() => card("legacy-47") && $("nav-agent-count").textContent, "board");
+    const expected = $("nav-agent-count").textContent;
+    location.hash = "#batches";
+    await until(() => $("agent-dashboard").hidden, "outside board");
+    const choose = id => {
+      $("project-switcher-btn").click();
+      find('#project-switcher-list [data-project-id="' + id + '"]').click();
+    };
+    choose("legacy");
+    expect($("nav-agent-count").hidden, "no decisions on this project");
+    choose("1498903305");
+    expect(!$("nav-agent-count").hidden && $("nav-agent-count").textContent === expected, "same count without a new poll");
+""")
+        self.assertEqual(self.headless_title(1440, TICKET_HTTP, flow, "agent-reports"), "TICKET_PASS")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
+                         "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
+    def test_a_read_only_problem_and_a_changed_decision_in_browser(self):
+        mock = TICKET_HTTP + r"""
+tickets.push(gd3(79, "Không thấy kết quả merge", "merge_hold", 5, 1, { actions: ["recheck"] }));
+"""
+        flow = TICKET_FLOW.replace("CHECK_TICKET", r"""
+    await until(() => card("1498903305-79"), "failed merge");
+    expect(find('.board-warnings a[href="#agent-reports/1498903305/79"]')
+      && card("1498903305-79").closest(".board-column").dataset.place === "ship", "read-only verification is not a decision");
+    card("1498903305-64").click();
+    await until(() => $("agent-confirm"), "decision");
+    const password = $("agent-confirm"), button = find(".agent-approval .agent-controls button");
+    password.focus(); password.value = "right";
+    Object.assign(review, { revision: "f".repeat(64), title: "Đề xuất đã thay đổi" });
+    tickets.find(item => item.number === 64).title = review.title;
+    refresh();
+    await until(() => find('#agent-list [data-key="1498903305-64"]').textContent.includes(review.title), "new revision");
+    button.click();
+    await until(() => $("agent-body").textContent.includes("Báo cáo đã đổi"), "changed approval refused");
+""")
+        for viewport in (390, 1440):
+            with self.subTest(viewport=viewport):
+                self.assertEqual(self.headless_title(viewport, mock, flow, "agent-reports"), "TICKET_PASS")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
+                         "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
+    def test_ticket_progress_preserves_the_trace_across_polls_in_browser(self):
+        mock = TICKET_HTTP
+        flow = TICKET_FLOW.replace("CHECK_TICKET", r"""
+    await until(() => find('#agent-body .gd2-stepper[data-steps="4"]'), "direct page");
+    expect($("agent-body").querySelector('a[href="https://github.com/own/nexora/issues/47"]') && $("agent-body").textContent.includes("0.0125"), "cost and link");
+    const filter = find('#agent-body [data-mode="message"]');
+    expect(filter.textContent === "Kết luận (1)" && find('#agent-body [data-mode="thinking"]').textContent === "Suy luận (0)", "types");
+    filter.focus(); filter.click();
+    const opened = () => find('#agent-body details[data-key="gd2-round-2"]');
+    expect(opened().open, "conclusion open");
+    Object.assign(activeProgress, { turn: 3, last_detail: "Đã sang vòng tiếp theo" });
+    await until(() => $("agent-body").textContent.includes("Đã sang vòng tiếp theo"), "live reading");
+    expect(opened().open && document.activeElement.dataset.mode === "message" && find('#agent-body [data-mode="message"]').ariaPressed === "true", "focus and filter");
+    bad.add(path47); refresh();
+    await until(() => find(".progress-error"), "error with data");
+    expect($("agent-body").textContent.includes("Đã sang vòng tiếp theo"), "kept reading");
+    bad.clear();
+    Object.assign(activeProgress, { status: "published", publish: { commentId: 31, uploadedImages: 2 } });
+    find(".progress-error button").click();
+    await until(() => $("agent-body").textContent.includes("GitHub #31"), "result");
+    expect(!find(".progress-error") && !find(".agent-approval") && !visible($("delivery-stop")) &&
+      !traffic.some(path => path.startsWith("/api/agent-reports/47")), "no project collision");
+""")
+        for viewport in (390, 1440):
+            with self.subTest(viewport=viewport):
+                self.assertEqual(self.headless_title(viewport, mock, flow, "agent-reports/legacy/47"), "TICKET_PASS")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
+                         "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
+    def test_ticket_switch_ignores_a_late_same_number_response_in_browser(self):
+        mock = TICKET_HTTP + r"""
+slow = true;
+"""
+        flow = TICKET_FLOW.replace("CHECK_TICKET", r"""
+    await until(() => late, "held progress");
+    go("1498903305/47");
+    await until(() => $("agent-answer"), "report");
+    late();
+    await new Promise(r => setTimeout(r, 80));
+    expect($("agent-answer") && !$("agent-body").textContent.includes(mainRows[0].title), "no stale result");
+    expect(find('#agent-list [aria-current="true"]').dataset.key === "1498903305-47", "selected project");
+    slow = false; find('#agent-list [data-key="legacy-47"]').click();
+    await until(() => find("#agent-body .gd2-stepper"), "main progress");
+    expect(!find(".agent-approval") && !visible($("delivery-stop")) && location.hash === "#agent-reports/legacy/47", "no owner controls");
+""")
+        for viewport in (390, 1440):
+            with self.subTest(viewport=viewport):
+                self.assertEqual(self.headless_title(viewport, mock, flow, "agent-reports/legacy/47"), "TICKET_PASS")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
+                         "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
+    def test_run_uses_the_shared_ticket_progress_in_browser(self):
+        mock = PROVIDER_HTTP + "const runFetch = window.fetch;" + TICKET_HTTP + r"""
+Object.assign(detail.run, { project_id: "legacy", project_name: "Nexora", ticket_url: activeProgress.ticket_url, gd2_progress: activeProgress });
+const withTicket = window.fetch;
+window.fetch = async (path, options) => path.startsWith("/api/runs") ? runFetch(path, options) : withTicket(path, options);
+"""
+        flow = TICKET_FLOW.replace("CHECK_TICKET", r"""
+    await until(() => find('#run-gd2 .gd2-stepper[data-steps="4"]'), "same stepper");
+    expect(find('#run-gd2 a[href="#agent-reports/legacy/47"]') && find('#run-gd2 a[target="_blank"]').textContent === "GitHub", "separate links");
+    expect(find('#run-gd2 [data-mode="message"]').textContent === "Kết luận (1)", "same trace");
+    Object.assign(activeProgress, { status: "done", publish: { skipped: true } });
+    await until(() => find('#run-gd2 .gd2-step[data-state="skipped"]'), "same reader");
+    expect(traffic.includes(path47) && !traffic.includes("/api/agent-reports/47/progress"), "scoped read");
+""")
+        for viewport in (390, 1440):
+            with self.subTest(viewport=viewport):
+                self.assertEqual(self.headless_title(viewport, mock, flow, "run-9"), "TICKET_PASS")
 
     def test_the_page_names_the_time_the_server_keeps(self):
         self.assertIn(f"trong {admin.CONFIRM_SECONDS // 60} phút.", self.read("app.js"))
@@ -1575,6 +2199,606 @@ class AdminStaticTests(unittest.TestCase):
         for viewport in (390, 1440):
             with self.subTest(viewport=viewport):
                 self.assertEqual(self.headless_title(viewport, CODEX_HTTP + STAGES_HTTP, STAGES_FLOW, "secrets/projects"), "STAGES_PASS")
+
+    def assert_settings_flow(self, mock, steps, fragment="secrets/models", widths=(390, 1440)):
+        flow = r"""
+(async () => {
+  const until = async (check, what) => {
+    for (let i = 0; i < 200; i++) { if (check()) return; await new Promise(r => setTimeout(r, 25)); }
+    throw new Error("timeout " + what);
+  };
+  const expect = (value, what) => { if (!value) throw new Error(what); };
+""" + PICKER + """
+  try {
+""" + steps + """
+    expect(document.documentElement.scrollWidth <= innerWidth, "horizontal overflow");
+    document.title = "SETTINGS_PASS";
+  } catch (e) { document.title = "SETTINGS_FAIL " + e.message; }
+})();
+"""
+        for viewport in widths:
+            with self.subTest(viewport=viewport):
+                self.assertEqual(self.headless_title(viewport, mock, flow, fragment), "SETTINGS_PASS")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"), "requires a preinstalled Chromium for offline UI")
+    def test_transferred_batches_follow_the_physical_database(self):
+        fixture = ANSWER_HTTP + BOARD_HTTP + OVERVIEW_HTTP + r"""
+const beforeOutage = window.fetch;
+const moved = { ...allBatches[0], source_project_id: "legacy" };
+let offline = null;
+window.fetch = async (path, options) => {
+  if (path !== "/api/batches") return beforeOutage(path, options);
+  return new Response(JSON.stringify({ batches: offline === inMain ? [] : [moved],
+    missing_sources: offline ? [{ ...offline, stage: "gd1", history_for: offline === inMain ? [String(shop)] : [] }] : [] }));
+};
+"""
+        flow = MONITOR_FLOW + r"""
+    const list = $("batches-list");
+    await until(() => list.textContent.includes(moved.preview), "initial batch");
+    choose(String(shop));
+    const poll = () => { $("pause-button").click(); $("pause-button").click(); };
+    offline = inMain; poll();
+    await until(() => list.textContent.includes("Dữ liệu cũ"), "retained transferred batch");
+    expect($("batches-status").textContent.includes("Nexora"), "source hidden by project filter");
+    offline = inShop; moved.preview = "Bản mới của nhóm đã chuyển"; poll();
+    await until(() => list.textContent.includes(moved.preview), "fresh main row wins");
+    expect(!list.textContent.includes("Dữ liệu cũ"), "wrong database marked stale");
+    document.title = "FLOW_PASS";
+  } catch (error) { document.title = "FLOW_FAIL " + error.message; }
+})();
+"""
+        self.assertEqual(self.headless_title(1440, fixture, flow, "batches"), "FLOW_PASS")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"), "requires a preinstalled Chromium for offline UI")
+    def test_project_change_resumes_the_batch_list_and_runs(self):
+        fixture = ANSWER_HTTP + BOARD_HTTP + OVERVIEW_HTTP + r"""
+const next = allBatches.shift();
+allBatches.splice(1);
+"""
+        flow = MONITOR_FLOW + r"""
+    await until(() => first(".batch-item"), "main batch");
+    $("pause-button").click();
+    expect($("pause-button").ariaPressed === "true", "paused");
+    allBatches.push(next);
+    choose(String(shop));
+    await until(() => $("batches-list").textContent.includes(next.preview), "new list");
+    expect($("pause-button").ariaPressed === "false", "batch pause leaked");
+    location.hash = "#runs";
+    await until(() => $("runs-list").children.length === 2, "shop runs");
+    $("pause-button").click();
+    emit("run.created", shopRun(99, 0));
+    choose(String(shop));
+    expect($("pause-button").ariaPressed === "true" && $("connection-label").textContent.includes("1 cập nhật"),
+      "selecting the same project lost the pause or pending changes");
+    choose("legacy");
+    await until(() => $("runs-list").textContent.includes("#812"), "main runs");
+    expect($("pause-button").ariaPressed === "false", "run pause leaked");
+    document.title = "FLOW_PASS";
+  } catch (error) { document.title = "FLOW_FAIL " + error.message; }
+})();
+"""
+        self.assertEqual(self.headless_title(1440, fixture, flow, "batches"), "FLOW_PASS")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"), "requires a preinstalled Chromium for offline UI")
+    def test_ticket_without_a_report_reads_its_own_projects_gd2(self):
+        mock = TICKET_HTTP + r"""
+configured = false;
+const scoped = "/api/gd2/progress/19?project=1498903305", beforeProgress = window.fetch;
+window.fetch = async (path, options) => {
+  if (path !== scoped) return beforeProgress(path, options);
+  traffic.push(path);
+  return new Response(JSON.stringify({ ...shop, title: "Trước báo cáo", progress: {
+    ...activeProgress, ...shop, issue_number: 19, ticket_url: "https://github.com/PersonalProjectJob/microbig/issues/19" } }));
+};
+"""
+        flow = TICKET_FLOW.replace("CHECK_TICKET", r"""
+    await until(() => find("#agent-body .gd2-stepper"), "scoped GĐ2 before Agent report");
+    expect(traffic.includes(scoped) && $("agent-body").textContent.includes("Trước báo cáo"), "wrong source");
+    expect(!find(".agent-approval, #agent-answer") && !visible($("delivery-stop")) &&
+      !find('#agent-body [data-operation]'), "unexpected decision controls");
+""")
+        self.assertEqual(self.headless_title(1440, mock, flow, "agent-reports/1498903305/19"), "TICKET_PASS")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"), "requires a preinstalled Chromium for offline UI")
+    def test_board_order_preserves_the_slots_of_unloaded_tickets(self):
+        mock = TICKET_HTTP + r"""
+reports.push(gd1(74, "Chờ sửa mã", "queued", 1, { line: { stage: "gd3", running: false } }));
+order = [5, 69, 74, 2, 70, 71];
+"""
+        flow = TICKET_FLOW.replace("CHECK_TICKET", r"""
+    const menu = () => find('[data-key="more-1498903305-70"]');
+    await until(() => menu(), "queue");
+    menu().click();
+    [...menu().nextElementSibling.children].find(b => b.textContent === "Lên một bậc").click();
+    await until(() => posted.length, "save order");
+    const [path, body] = posted.shift();
+    expect(path === "/api/agent-reports/order" && body.seen.join() === "5,69,74,2,70,71" &&
+      body.order.join() === "5,70,74,2,69,71", JSON.stringify(body));
+    expect(!find(".delivery-toast"), "partial queue should not claim first place");
+""")
+        self.assertEqual(self.headless_title(1440, mock, flow, "agent-reports"), "TICKET_PASS")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"), "requires a preinstalled Chromium for offline UI")
+    def test_hanging_ticket_source_times_out_retries_and_aborts_on_leave(self):
+        mock = TICKET_HTTP + r"""
+const beforeHang = window.fetch, schedule = window.setTimeout, timeouts = [];
+let hangs = 0, aborted = 0;
+window.setTimeout = (fn, delay, ...args) => schedule(fn, delay === 15000 ? 150 : delay, ...args);
+AbortSignal.timeout = ms => {
+  timeouts.push(ms);
+  const timer = new AbortController();
+  schedule(() => timer.abort(), ms === 8000 ? 500 : ms);
+  return timer.signal;
+};
+window.fetch = async (path, options = {}) => {
+  if (path !== "/api/delivery") return beforeHang(path, options);
+  hangs++;
+  return new Promise((_, reject) => options.signal?.addEventListener("abort", () => {
+    aborted++; reject(new DOMException("aborted", "AbortError"));
+  }));
+};
+"""
+        flow = TICKET_FLOW.replace("CHECK_TICKET", r"""
+    await until(() => card("legacy-47") && card("1498903305-65") && $("delivery-notice").textContent.includes("trạng thái GĐ3"), "other sources");
+    expect(aborted === 1 && timeouts.includes(8000), "eight second deadline");
+    await until(() => hangs === 2, "automatic retry");
+    location.hash = "#batches";
+    await new Promise(resolve => setTimeout(resolve, 60));
+    expect(aborted >= 2, "pending read survived navigation");
+""")
+        self.assertEqual(self.headless_title(1440, mock, flow, "agent-reports"), "TICKET_PASS")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"), "requires a preinstalled Chromium for offline UI")
+    def test_partial_board_keeps_the_previous_gd2_rows_until_recovery(self):
+        mock = TICKET_HTTP + r"""
+let partial = false;
+const beforePartial = window.fetch;
+window.fetch = async (path, options) => {
+  const result = await beforePartial(path, options);
+  if (!partial || path !== "/api/gd2/progress?board=1") return result;
+  return new Response(JSON.stringify({ ...await result.json(), records_incomplete: true,
+    items: [mainRow(89, "Đã đọc bản mới", "running")] }));
+};
+"""
+        flow = TICKET_FLOW.replace("CHECK_TICKET", r"""
+    const note = $("delivery-notice");
+    await until(() => card("legacy-47"), "initial read");
+    partial = true; refresh();
+    await until(() => note.textContent.includes("tiến trình GĐ2"), "record warning");
+    expect(card("legacy-47") && card("legacy-89").textContent.includes("Đã đọc bản mới") &&
+      note.textContent.includes("Lần đọc thành công") && !note.textContent.includes("danh sách dự án"), "wrong rows or source");
+    partial = false; mainRows.shift(); note.querySelector("button").click();
+    await until(() => !card("legacy-47") && !note.textContent.includes("tiến trình GĐ2"), "complete source replaces cache");
+""")
+        self.assertEqual(self.headless_title(1440, mock, flow, "agent-reports"), "TICKET_PASS")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"), "requires a preinstalled Chromium for offline UI")
+    def test_older_navigation_poll_cannot_replace_a_newer_count(self):
+        mock = TICKET_HTTP + r"""
+configured = false;
+let release, calls = 0, scheduled = 0;
+const beforePoll = window.fetch, schedule = window.setTimeout;
+window.setTimeout = (fn, delay, ...args) => {
+  if (fn.name === "watchTickets" && delay === 60000) scheduled++;
+  return schedule(fn, delay, ...args);
+};
+window.fetch = async (path, options) => {
+  if (path === "/api/agent-reports" && ++calls === 1) {
+    await new Promise(resolve => { release = resolve; });
+    return new Response(JSON.stringify({ ...shop, items: [] }));
+  }
+  return beforePoll(path, options);
+};
+"""
+        flow = TICKET_FLOW.replace("CHECK_TICKET", r"""
+    await until(() => release && $("project-switcher-btn"), "first poll");
+    $("project-switcher-btn").click();
+    find('#project-switcher-list [data-project-id="1498903305"]').click();
+    const count = await until(() => $("nav-agent-count").textContent, "second poll");
+    release();
+    await new Promise(resolve => setTimeout(resolve, 80));
+    expect($("nav-agent-count").textContent === count && scheduled === 1, "stale count or extra timer " + scheduled);
+""")
+        self.assertEqual(self.headless_title(1440, mock, flow, "batches"), "TICKET_PASS")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"), "requires a preinstalled Chromium for offline UI")
+    def test_ticket_read_times_require_a_real_read_of_the_same_detail(self):
+        mock = TICKET_HTTP + r"""
+configured = false;
+"""
+        flow = TICKET_FLOW.replace("CHECK_TICKET", r"""
+    const notice = $("delivery-notice");
+    await until(() => $("agent-answer"), "report only");
+    expect(!traffic.includes("/api/delivery/tickets/47"), "delivery disabled");
+    configured = true; bad.add("/api/delivery/tickets/47"); refresh();
+    await until(() => notice.textContent.includes("chi tiết GĐ3 của ticket"), "first delivery failure");
+    const invented = notice.textContent.includes("Lần đọc thành công");
+    bad.clear(); bad.add("/api/agent-reports/72"); go("1498903305/72");
+    await until(() => notice.textContent.includes("báo cáo của ticket"), "second ticket report failure");
+    expect(!invented && !notice.textContent.includes("Lần đọc thành công"), "time belongs to another read");
+    bad.clear(); refresh();
+    await until(() => !notice.textContent.includes("báo cáo của ticket") && traffic.filter(p => p === "/api/agent-reports/72").length > 1, "recovery");
+    bad.add("/api/agent-reports/72"); refresh();
+    await until(() => notice.textContent.includes("Lần đọc thành công"), "last good read of this ticket");
+""")
+        self.assertEqual(self.headless_title(1440, mock, flow, "agent-reports/1498903305/47"), "TICKET_PASS")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"), "requires a preinstalled Chromium for offline UI")
+    def test_run_live_progress_keeps_an_earlier_round_open_and_focused(self):
+        mock = PROVIDER_HTTP + "const runFetch = window.fetch;" + TICKET_HTTP + r"""
+Object.assign(detail.run, { ...mainProject, ticket_url: activeProgress.ticket_url, gd2_progress: activeProgress });
+const withTicket = window.fetch;
+window.fetch = async (path, options) => path.startsWith("/api/runs") ? runFetch(path, options) : withTicket(path, options);
+"""
+        flow = TICKET_FLOW.replace("CHECK_TICKET", r"""
+    const round = () => find('#run-gd2 details[data-key$="gd2-round-1"]');
+    await until(() => round(), "first round");
+    round().open = true; round().querySelector("summary").focus();
+    activeProgress.last_detail = "Đã có bước mới";
+    await until(() => $("run-gd2").textContent.includes("Đã có bước mới"), "live update");
+    expect(round().open && document.activeElement === round().querySelector("summary"), "lost disclosure or focus");
+""")
+        self.assertEqual(self.headless_title(1440, mock, flow, "run-9"), "TICKET_PASS")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"), "requires a preinstalled Chromium for offline UI")
+    def test_settings_queued_models_require_the_confirmed_revision(self):
+        mock = (CODEX_HTTP + CODEX_MODEL_HTTP + "const wfLegacyFound = false, PICTURES = true;"
+                + WORKFLOW_HTTP + LIMITS_HTTP + r"""
+modelExperiment.complete = true;
+let release, postedModels = 0, reads = 0;
+const queued = window.fetch;
+window.fetch = async (path, options = {}) => {
+  if (wfJob && path === "/api/secrets/jobs/" + wfJob.id) await new Promise(resolve => { release = resolve; });
+  if (path === "/api/agent-reports/models") {
+    if (options.method === "POST") postedModels++;
+    else reads++;
+  }
+  return queued(path, options);
+};
+""")
+        self.assert_settings_flow(mock, r"""
+    const first = "assistant-models-primary", repro = "codex-model-primary", next = "mb-analysis";
+    await until(() => shown(first).includes("gpt-fixture") && shown(repro).includes(defaultModel) && shown(next).includes("gpt"), "groups");
+    pick(first, "gpt-catalog"); shut(first);
+    pick(repro, otherModel); shut(repro);
+    pick(next, "gemini-4-neon"); shut(next);
+    save(sentinelPassword);
+    await until(() => release && !$("models-confirm").open, "first job accepted");
+    const locked = $(next).disabled && $(repro).disabled, before = reads;
+    lmModels.revision = "s".repeat(64);
+    $("secrets-refresh-btn").click();
+    await until(() => reads > before, "new revision");
+    await new Promise(resolve => setTimeout(resolve, 50));
+    release();
+    await until(() => modelExperiment.posts.length && !modelExperiment.job &&
+      !$(first).disabled && !$(repro).disabled && !$(next).disabled, "queue done");
+    expect(locked && !postedModels && wfPosts.length === 1, "pending lock " + locked + ", unexpected posts " + postedModels);
+    expect(modelExperiment.posts.length === 1 && modelExperiment.posts[0].body.confirm_password === sentinelPassword,
+      "unchanged group skipped or password lost");
+    expect(shown(next).includes("gemini") && $("mb-result").textContent.includes("Chưa gửi"), "draft needs confirmation");
+""", widths=(1440,))
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"), "requires a preinstalled Chromium for offline UI")
+    def test_settings_navigation_clears_credentials_and_closes_confirmations(self):
+        mock = (CODEX_HTTP + CODEX_MODEL_HTTP + "const wfLegacyFound = false, PICTURES = true;"
+                + WORKFLOW_HTTP + LIMITS_HTTP + STAGES_HTTP)
+        self.assert_settings_flow(mock, r"""
+    const change = async tab => {
+      location.hash = "#secrets/" + tab;
+      await until(() => $("secrets-dashboard").dataset.resourceTab === tab, tab);
+    };
+    await until(() => $("stage-7-gd3") && shown("mb-analysis").includes("gpt"), "projects and models");
+    const row = document.querySelector('.project-stages[data-project="7"]').parentNode;
+    [...row.querySelectorAll("button")].find(b => b.textContent === "Cấu hình").click();
+    $("project-credential").value = "custom";
+    $("project-credential").dispatchEvent(new Event("change"));
+    $("project-token").value = "draft-token";
+    $("project-password").value = "draft-password";
+    $("stage-7-gd3").click();
+    $("stages-password").value = "stage-password";
+    await change("models");
+    expect(!$("project-token").value && !$("project-password").value, "project credentials left behind");
+    expect(!$("stages-confirm").open && !$("stages-password").value, "stage dialog left behind");
+    pick("mb-analysis", "gemini-4-neon"); shut("mb-analysis");
+    $("models-save").click();
+    $("models-password").value = "model-password";
+    await change("projects");
+    expect(!$("models-confirm").open && !$("models-password").value, "model dialog left behind");
+    await change("models");
+    expect(shown("mb-analysis").includes("gemini") && !stagePosts.length, "draft or stage state changed");
+""", "secrets/projects", widths=(1440,))
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"), "requires a preinstalled Chromium for offline UI")
+    def test_settings_monitor_waits_for_the_named_project_and_offers_retry(self):
+        mock = CODEX_HTTP + STAGES_HTTP + r"""
+const earlier = window.fetch;
+let requests = 0, release, ready = false;
+const main = { project_id: "legacy", project_name: "Nexora", stages: ["gd1", "gd2"], repo: "o/nexora" };
+const added = { project_id: "8", project_name: "Dự án mới", stages: ["gd1"], repo: "o/moi" };
+window.fetch = async (path, options) => {
+  if (path !== "/api/projects") return earlier(path, options);
+  if (++requests > 1 && !ready) {
+    await new Promise(resolve => { release = resolve; });
+    return new Response("{}", { status: 503 });
+  }
+  return new Response(JSON.stringify({ complete: true, projects: ready ? [main, added] : [main] }));
+};
+"""
+        self.assert_settings_flow(mock, r"""
+    const row = () => document.querySelector('.project-stages[data-project="8"]')?.parentNode;
+    await until(() => row() && release, "projects while catalogue pending");
+    [...row().querySelectorAll("button")].find(b => b.textContent === "Theo dõi").click();
+    await new Promise(resolve => setTimeout(resolve, 60));
+    expect(location.hash === "#secrets/projects", "opened all projects during read");
+    release();
+    await until(() => $("project-status").querySelector("button"), "retry");
+    expect(location.hash === "#secrets/projects", "opened all projects on failure");
+    ready = true;
+    $("project-status").querySelector("button").click();
+    await until(() => location.hash === "#batches", "monitor");
+    expect($("project-switcher-btn").textContent.includes("Dự án mới"), "wrong project");
+""", "secrets/projects", widths=(1440,))
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"), "requires a preinstalled Chromium for offline UI")
+    def test_settings_refresh_keeps_draft_and_distinguishes_stale_sources(self):
+        mock = (CODEX_HTTP + CODEX_MODEL_HTTP + "const wfLegacyFound = false, PICTURES = true;"
+                + WORKFLOW_HTTP + LIMITS_HTTP + AI_PAGE_HTTP + r"""
+lmModels.shared = true;
+lmModels.previous = { ...lmModels.selected };
+lmModels.selected.execution_fallback = null;
+lmModels.selected.analysis_fallback = { model: "claude:claude-opus-5-6", effort: "low" };
+let reads = 0, vendors = 0, resources = 0, postedModels = 0;
+const beforeRefresh = window.fetch;
+window.fetch = async (path, options = {}) => {
+  if (path === "/api/projects") return new Response(JSON.stringify({ complete: true, projects: [
+    { project_id: "legacy", project_name: "Nexora", repo: "vlink/nexora", stages: ["gd1", "gd2"], owner_decisions: false }
+  ] }));
+  if (path === "/api/secrets") resources++;
+  if (path === "/api/agent-reports/vendors") vendors++;
+  if (path === "/api/agent-reports/models") {
+    if (options.method === "POST") postedModels++;
+    else if (++reads === 2) return new Response("{}", { status: 503 });
+  }
+  return beforeRefresh(path, options);
+};
+""")
+        self.assert_settings_flow(mock, r"""
+    const source = name => $("secrets-updated").querySelector('[data-source="' + name + '"]');
+    const savedAt = () => source("models").querySelector("time")?.dateTime;
+    await until(() => shown("mb-analysis").includes("gpt") && source("vendors")?.querySelector("time"), "models and vendors");
+    await until(() => source("keys")?.querySelector("time"), "first accounts read");
+    const at = savedAt(), firstKey = source("keys").querySelector("time").dateTime;
+    pick("mb-analysis", "gemini-4-neon"); shut("mb-analysis");
+    $("secrets-refresh-btn").click();
+    await until(() => source("models").dataset.tone === "danger", "failed read");
+    expect(savedAt() === at && $("models-save").disabled && bar().includes("chưa lưu"), "stale draft");
+    await until(() => source("keys").querySelector("time")?.dateTime !== firstKey, "second accounts read");
+    expect(source("vendors").dataset.tone !== "danger", "independent sources");
+    $("secrets-refresh-btn").click();
+    await until(() => reads >= 3 && vendors >= 3 && resources >= 3, "all sources");
+    await until(() => source("models").dataset.tone !== "danger", "recovery");
+    expect(!$("models-save").disabled, "save still disabled " + bar());
+    expect(source("models").dataset.tone !== "danger" && shown("mb-analysis").includes("gemini"), "draft was lost");
+    $("models-discard").click();
+    $("mb-rollback").click();
+    if (innerWidth < 768) expect([...$("models-confirm").querySelectorAll("button")].every(b => b.offsetHeight >= 44), "model target");
+    const note = $("models-confirm-note").textContent;
+    expect(note.includes("thôi dùng chung") && note.includes("GĐ2 của Nexora") && note.includes("claude-opus"), note);
+    lmModels.revision = "z".repeat(64);
+    $("secrets-refresh-btn").click();
+    await until(() => reads === 4, "new revision");
+    await new Promise(r => setTimeout(r, 60));
+    confirm("example");
+    await until(() => !$("models-confirm").open, "close stale dialog");
+    expect(!postedModels && $("mb-result").textContent.includes("thay đổi"), "restored an unreviewed revision");
+""")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"), "requires a preinstalled Chromium for offline UI")
+    def test_settings_lock_failure_is_an_alert_and_has_no_undo(self):
+        mock = ANSWER_HTTP + BOARD_HTTP + DRAG_HTTP + CONFIRM_HTTP + r"""
+left = 1800;
+const beforeLock = window.fetch;
+window.fetch = (path, options) => path === "/api/agent-reports/confirm-end"
+  ? Promise.resolve(new Response("{}", { status: 503 })) : beforeLock(path, options);
+"""
+        self.assert_settings_flow(mock, r"""
+    await until(() => !$("confirm-lock").hidden, "unlocked");
+    $("confirm-lock").click();
+    const toast = () => document.querySelector(".delivery-toast");
+    await until(() => toast()?.textContent.includes("Chưa khóa"), "failed lock");
+    expect(toast().dataset.tone === "danger" && toast().getAttribute("role") === "alert" && !toast().querySelector("button"), "false success");
+""", "agent-reports")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"), "requires a preinstalled Chromium for offline UI")
+    def test_settings_projects_use_capabilities_and_only_confirmed_switches(self):
+        mock = CODEX_HTTP + STAGES_HTTP + r"""
+const catalogue = [
+  { project_id: "legacy", project_name: "Nexora", repo: "vlink/nexora", stages: ["gd1", "gd2"], owner_decisions: false },
+  { project_id: "7", project_name: "Cửa hàng", repo: "o/microbig", stages: ["gd1", "gd2", "gd3"], owner_decisions: true },
+  { project_id: "8", project_name: "Dự án mới", repo: "o/moi", stages: ["gd1"], owner_decisions: false }
+];
+const listed = window.fetch;
+let stageMode = "ok", reads = 0, botState = "running";
+window.fetch = async (path, options = {}) => {
+  if (path === "/api/secrets") {
+    const reply = await (await listed(path, options)).json();
+    await new Promise(r => setTimeout(r, 300)); // the list of projects is drawn first
+    reply.bot = { ...reply.bot, state: botState };
+    return new Response(JSON.stringify(reply));
+  }
+  if (path === "/api/projects") return new Response(JSON.stringify({ complete: true, projects: catalogue }));
+  if (path === "/api/agent-reports/stages") {
+    reads++;
+    if (stageMode === "error") return new Response("{}", { status: 503 });
+    if (stageMode === "off") return new Response(JSON.stringify({ configured: false }));
+  }
+  return listed(path, options);
+};
+"""
+        self.assert_settings_flow(mock, r"""
+    const row = id => document.querySelector('.project-stages[data-project="' + id + '"]')?.parentNode;
+    await until(() => $("stage-7-gd3"), "projects");
+    expect(row("legacy").querySelector("strong").textContent === "Nexora", row("legacy").innerText);
+    expect(row("legacy").textContent.includes("không có GĐ3") && !$("stage-legacy-gd3"), "no third stage");
+    await until(() => row("legacy").textContent.includes("Đang chạy"), "state of the bot arrives after the list");
+    expect(row("legacy").textContent.includes("Chỉ xem cấu hình nhóm và kho mã") && row("legacy").textContent.includes("Đang chạy"), "rights, and the state of the bot it runs in");
+    expect(row("7").textContent.includes("Đang chạy"), "a process of its own");
+    expect(row("7").querySelector("strong").textContent === "Cửa hàng", "use catalogue name");
+    $("stage-legacy-gd2").click();
+    if (innerWidth < 768) expect([...$("stages-confirm").querySelectorAll("button")].every(b => b.offsetHeight >= 44), "stage target");
+    expect($("stages-confirm-title").textContent.endsWith("Nexora") && $("stages-password-note").innerText.includes("30 phút"), "which project");
+    $("stages-confirm-cancel").click();
+    stageMode = "off"; $("secrets-refresh-btn").click();
+    await until(() => row("7")?.textContent.includes("Dịch vụ chưa cấu hình"), "unconfigured service");
+    expect(!$("stage-7-gd3") && row("legacy").textContent.includes("không có GĐ3"), "no imaginary switches");
+    stageMode = "error"; $("secrets-refresh-btn").click();
+    await until(() => $("stages-status").querySelector("button"), "read failed");
+    expect($("stages-status").getAttribute("role") === "alert" && row("7").textContent.includes("Chưa đọc được"), "explicit error");
+    stageMode = "ok"; $("stages-status").querySelector("button").click();
+    await until(() => $("stage-7-gd3") && reads >= 4, "retry");
+    expect(!stagePosts.length && $("stages-status").hidden, "retry only reads");
+    for (const [state, text] of [["stopped", "Cần kiểm tra"], ["unknown", "Chưa rõ trạng thái chạy"]]) {
+      botState = state; $("secrets-refresh-btn").click();
+      await until(() => row("legacy")?.textContent.includes(text), "bot " + state);
+      expect(row("7").textContent.includes("Đang chạy"), "the other project keeps its own state");
+    }
+""", "secrets/projects")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"), "requires a preinstalled Chromium for offline UI")
+    def test_settings_older_list_keeps_group_confirmation_and_separates_drafts(self):
+        mock = CODEX_HTTP + STAGES_HTTP + r"""
+Object.assign(stageList, { wildcard: true, live_allowed: false, legacy_repo: "" });
+const noCatalogue = window.fetch;
+window.fetch = async (path, options) => path === "/api/projects" ? new Response("{}", { status: 503 }) : noCatalogue(path, options);
+"""
+        self.assert_settings_flow(mock, r"""
+    await until(() => $("stage-legacy-gd2"), "fallback");
+    const row = $("stage-legacy-gd2").closest(".project-stages").parentNode;
+    expect(row.querySelector("strong").textContent === "Dự án chính" && row.textContent.includes("Thử nghiệm"), row.innerText);
+    expect(!row.textContent.includes("Xem bản nháp") && !row.textContent.includes("Chỉ xem"), "no extra rights");
+    expect([...row.querySelectorAll("button")].some(node => node.textContent === "Xác nhận phạm vi nhóm"), "wildcard confirmation");
+""", "secrets/projects")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"), "requires a preinstalled Chromium for offline UI")
+    def test_settings_stopped_group_save_names_unattempted_groups(self):
+        mock = (CODEX_HTTP + CODEX_MODEL_HTTP + "const wfLegacyFound = false, PICTURES = true;"
+                + WORKFLOW_HTTP + LIMITS_HTTP + r"""
+const grouped = window.fetch;
+window.fetch = async (path, options) => path === "/api/secrets/assistant-models"
+  ? new Response(JSON.stringify({ error: "helper_unavailable" }), { status: 503 }) : grouped(path, options);
+""")
+        self.assert_settings_flow(mock, r"""
+    const main = "assistant-models-primary", repro = "codex-model-primary";
+    await until(() => shown(main).includes("gpt-fixture") && shown(repro).includes(defaultModel), "groups");
+    pick(main, "gpt-catalog"); shut(main);
+    pick(repro, otherModel); shut(repro);
+    expect(bar().includes("trong 2 nhóm"), bar());
+    save("example");
+    await until(() => bar().includes("1 nhóm chưa gửi"), "stopped groups");
+    expect(!modelExperiment.posts.length && $("codex-model-result").textContent.includes("Chưa gửi"), "mistaken attempt");
+    expect($("assistant-models-result").getAttribute("role") === "alert" && shown(repro).includes(otherModel), "keep refused draft");
+""")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"), "requires a preinstalled Chromium for offline UI")
+    def test_settings_trial_cooldown_counts_down_without_replaying_previous_success(self):
+        mock = MODELS_HTTP + r"""
+Object.assign(state.selected, { execution: state.selected.analysis, analysis_fallback: null, execution_fallback: null });
+state.shared = true;
+state.check = { state: "ok", selected: state.selected, at: 100, retry_after: 1 };
+let tries = 0;
+const beforeTrial = window.fetch;
+window.fetch = async (path, options = {}) => {
+  if (path === "/api/agent-reports/models" && options.method === "POST") {
+    tries++;
+    delete state.check.retry_after;
+    return new Response(JSON.stringify({ error: "check_cooldown", retry_after: 2 }), { status: 429 });
+  }
+  return beforeTrial(path, options);
+};
+"""
+        self.assert_settings_flow(mock, r"""
+    const check = $("mb-check"), result = $("mb-result");
+    await until(() => result.textContent.includes("thành công") && check.textContent.includes("1 giây"), "server wait");
+    expect(check.disabled && !tries, "no automatic retry");
+    await until(() => !check.disabled, "cooldown ended");
+    check.click();
+    const choices = $("models-confirm-list").innerText;
+    expect(choices.includes("GĐ2") && choices.includes("GĐ3") && !$("models-password").disabled, "both slots, one password");
+    confirm("example");
+    await until(() => check.disabled && check.textContent.includes("2 giây"), "server refused");
+    expect(result.textContent.includes("30 giây") && result.dataset.tone === "danger" && !result.textContent.includes("thành công"), result.textContent);
+    check.click(); expect(!$("models-confirm").open, "cannot try early");
+    await until(() => !check.disabled && check.textContent === "Chạy thử", "ready");
+    expect(tries === 1, "no replay");
+""")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"), "requires a preinstalled Chromium for offline UI")
+    def test_settings_history_has_readable_actions_and_missing_dates(self):
+        mock = CODEX_HTTP + r"""
+const historyEntries = [
+  { ts: "2026-12-07T19:00:00", action: "set", name: "codex-auth", actor: "owner", result: "saved_next_start" },
+  { ts: null, action: "set", name: "codex-model", actor: "owner", result: "verify_failed" },
+  { ts: "invalid", action: "rollback", name: "assistant-models", actor: "owner", result: "rollback_failed" }
+];
+const historyFetch = window.fetch;
+window.fetch = async (path, options) => path === "/api/secrets/history"
+  ? new Response(JSON.stringify({ entries: historyEntries })) : historyFetch(path, options);
+"""
+        self.assert_settings_flow(mock, r"""
+    const rows = $("secret-history-rows").children;
+    await until(() => rows.length === 3, "read history");
+    expect(rows[0].cells[0].textContent === "07/12/2026 19:00" && rows[0].textContent.includes("Đổi tài khoản Codex"), rows[0].textContent);
+    expect(rows[1].cells[0].textContent === "—" && rows[1].textContent.includes("Lưu model") && rows[1].textContent.includes("Xác minh thất bại"), rows[1].textContent);
+    expect(rows[2].cells[0].textContent === "—" && rows[2].textContent.includes("Khôi phục thất bại"), rows[2].textContent);
+    historyEntries.length = 0; $("secrets-refresh-btn").click();
+    await until(() => !rows.length && $("secret-history-status").textContent.includes("trong phạm vi này"), "honest empty history");
+""", "secrets/history")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"), "requires a preinstalled Chromium for offline UI")
+    def test_settings_failed_gd1_read_keeps_choices_without_blocking_the_shared_trial(self):
+        mock = (CODEX_HTTP + CODEX_MODEL_HTTP + "const wfLegacyFound = false, PICTURES = true;"
+                + WORKFLOW_HTTP + LIMITS_HTTP + AI_PAGE_HTTP + r"""
+const previousFetch = window.fetch;
+let secretReads = 0;
+pvAccounts.managed = false;
+lmModels.shared = true;
+window.fetch = async (path, options) => {
+  if (path === "/api/secrets" && ++secretReads === 2) return new Response("{}", { status: 503 });
+  return previousFetch(path, options);
+};
+""")
+        self.assert_settings_flow(mock, r"""
+    const main = "assistant-models-primary";
+    await until(() => shown(main).includes("gpt-fixture") && !$("mb-check").disabled, "both groups");
+    const link = $("secret-card-codex-auth")?.querySelector('a[href="#secrets/accounts"]');
+    expect(link && link.textContent.includes("AI & Provider"), "single account link");
+    pick(main, "gpt-catalog"); shut(main); $("secrets-refresh-btn").click();
+    await until(() => $("secrets-status").getAttribute("role") === "alert", "failed key read");
+    expect($("models-save").disabled && $(main).disabled && !$("mb-check").disabled, "independent service");
+    expect(shown(main).includes("gpt-catalog") && bar().includes("chưa lưu"), "preserve choice");
+    $("secrets-refresh-btn").click();
+    await until(() => !$("models-save").disabled && !$(main).disabled, "recovered");
+    expect(shown(main).includes("gpt-catalog") && secretReads === 3, "draft lost");
+""")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"), "requires a preinstalled Chromium for offline UI")
+    def test_settings_shared_formatters_keep_missing_money_and_tokens_distinct_from_zero(self):
+        mock = ANSWER_HTTP + BOARD_HTTP + OVERVIEW_HTTP + r"""
+const costsFetch = window.fetch;
+window.fetch = async (path, options) => {
+  const response = await costsFetch(path, options);
+  if (!path.startsWith("/api/costs")) return response;
+  const data = await response.json();
+  Object.assign(data.by_stage[0], { tokens_in: null, cache_hit_tokens: null, tokens_out: 0, reasoning_tokens: null,
+    api_cost_usd: null, oauth_equivalent_usd: 0, cost_usd: 0.00001 });
+  return new Response(JSON.stringify(data));
+};
+"""
+        self.assert_settings_flow(mock, r"""
+    await until(() => $("costs-stage-rows").querySelector("strong"), "amounts");
+    const cells = [...$("costs-stage-rows").rows[0].cells].slice(2).map(cell => cell.textContent);
+    expect(cells.join("|") === "—|0|—|$0|<$0.0001", cells.join("|"));
+""", "costs")
 
     def test_provider_marks_are_drawn_from_the_page_itself(self):
         page = self.read("index.html")
@@ -2171,12 +3395,12 @@ function cleared() {
   must(byId("secret-form").hidden && !byId("secret-close").disabled && byId("secret-close").textContent === "Đóng", "terminal state");
   const account = () => [...byId("secret-codex-account").children].map(node => node.textContent);
   await until(() => account().includes("a***@example.com"), "account rows not refreshed");
-  must(account().slice(0, 5).join("|") === "Tài khoản|a***@example.com|Gói|Plus|Verify lúc"
+  must(account().slice(0, 5).join("|") === "Tài khoản|a***@example.com|Gói|Plus|Xác minh"
     && /\d\d\/\d\d\/2026 \d\d:\d\d/.test(account()[5]) && account().slice(6).join("|") === "Bản trước|Có",
     "account metadata rows");
   await until(() => !byId("secret-history-table").hidden, "history not refreshed");
   must(byId("secret-history-rows").innerText.includes("Đã lưu, áp dụng ở kết nối kế tiếp"), "history label");
-  must(byId("secret-history-rows").innerText.includes("codex-auth"), "history key");
+  must(byId("secret-history-rows").innerText.includes("Đổi tài khoản Codex") && !byId("secret-history-rows").innerText.includes("codex-auth"), "history account");
   await closePanel();
   must(document.activeElement === codexButton() && codexButton().textContent === "Đổi tài khoản", "focus or label after close");
 
@@ -2446,8 +3670,8 @@ PICKER
     // An id typed by hand goes to the connection that can take it.
     const alias = "gpt-Exact.Custom";
     typeIn(main, alias, "Dùng ID “" + alias + "” | Codex"); shut(main);
-    expect(bar() === "1 thay đổi chưa lưu", bar());
-    $("assistant-models-check").click();
+    expect(bar() === "1 thay đổi chưa lưu trong 1 nhóm", bar());
+    tryGroup("assistant-models-check");
     await until(() => wfPosts.length === 1, "pending check");
     const stored = sessionStorage.getItem("listener-admin.codex-choice-job"), retry = JSON.parse(stored);
     expect(retry.id === wfPosts[0].id && retry.name === wfAssistant && retry.action === "check"
@@ -2478,13 +3702,13 @@ PICKER
     // Unsaved choices survive a refresh and a visit to another page. The key form names itself when it is in the way.
     $("secrets-refresh-btn").click(); location.hash = "#costs";
     await until(() => $("secrets-dashboard").hidden, "left"); location.hash = "#secrets/models";
-    await until(() => !$("secrets-dashboard").hidden && bar() === "1 thay đổi chưa lưu", "back " + bar());
+    await until(() => !$("secrets-dashboard").hidden && bar() === "1 thay đổi chưa lưu trong 1 nhóm", "back " + bar());
     expect(shown(main).startsWith(alias), "the draft stays");
     location.hash = "#secrets/keys";
     const key = await until(() => document.querySelector('[data-secret-name="gh-token"][data-secret-action="set"]:enabled'), "key button");
     key.click(); await until(() => bar().includes("Form thay key đang mở ở Key & Secrets"), bar());
     expect($("models-save").disabled && !$(main).disabled, "choosing goes on, saving waits");
-    $("secret-close").click(); await until(() => bar() === "1 thay đổi chưa lưu", bar());
+    $("secret-close").click(); await until(() => bar() === "1 thay đổi chưa lưu trong 1 nhóm", bar());
 
     save(sentinelPassword);
     await until(() => result(wfAssistant).includes("Assistant vẫn dùng model như trước"), "saved, but not in use yet: " + result(wfAssistant));
@@ -2532,7 +3756,7 @@ PICKER
 
   // The level alone is a change. Refusals keep the dialog or the choice.
   $(main).click(); slide(main, 3); shut(main);
-  must(shown(main) === defaultModel + " | Codex · high" && bar() === "1 thay đổi chưa lưu", bar());
+  must(shown(main) === defaultModel + " | Codex · high" && bar() === "1 thay đổi chưa lưu trong 1 nhóm", bar());
   $("models-save").click(); $("models-confirm-ok").click();
   must(!model.posts.length, "sent without a password");
   confirm("wrong");
@@ -2582,8 +3806,8 @@ PICKER
   must(input.selectionStart === 3 && input.selectionEnd === 6 && !$(main + "-pop").hidden, "a status refresh moved the caret or closed the menu");
   rows(main)[0].click(); slide(main, 2); shut(main);
   must(shown(main) === "model.preview | Codex · medium", shown(main));
-  await refreshModelStatus(); must(shown(main) === "model.preview | Codex · medium" && bar() === "1 thay đổi chưa lưu", "refresh lost a typed id");
-  $("codex-model-check").click();
+  await refreshModelStatus(); must(shown(main) === "model.preview | Codex · medium" && bar() === "1 thay đổi chưa lưu trong 1 nhóm", "refresh lost a typed id");
+  tryGroup("codex-model-check");
   await until(() => result().includes("model.preview · medium") && result().includes("Chưa lưu"), "custom success");
   must(sent().action === "check" && sent().body.value === "custom/model.preview medium" && !Object.hasOwn(sent().body, "confirm_password"), "check payload");
   await until(() => !$("models-save").hidden, "check over"); save(sentinelPassword); await saved("save custom");
@@ -2714,8 +3938,8 @@ const text = node => node.textContent.replace(/\s+/g, " ").trim();
   must(bad.querySelector("pre").textContent.includes('"path": "src/pages"'), "tool args missing");
   must(text(last.querySelector(".lbl")) === "Lần gọi 2", "last model label");
 
-  must(text(document.querySelector("#run-badge .badge")) === "CODE_REPRO"
-    && document.querySelector("#run-badge .badge").classList.contains("CHAT"), "badge");
+  must(text(document.querySelector("#run-badge .badge")) === "Tái hiện trên mã nguồn"
+    && document.querySelector("#run-badge .badge").dataset.tone === "idle", "badge");
   must(text(document.querySelector("#run-decision")).includes("Tái hiện trên code (chỉ đọc)"), "action label");
   const heading = document.querySelector("#run-decision").closest("article").querySelector("h3");
   must(text(heading) === "4Kết luận Code Repro", "decision heading: " + text(heading));
