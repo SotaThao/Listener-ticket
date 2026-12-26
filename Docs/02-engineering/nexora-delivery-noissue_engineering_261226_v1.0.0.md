@@ -153,6 +153,10 @@ Từ 21 đến 26/12, `staging` nhận 40 (BE) và 46 (FE) lần gộp, `master`
 5. **Bằng chứng.** Mọi lần dựng đạt có chứa lần gộp đều chứng minh được, nên lần dựng bị thiếu hoặc bị hủy sẽ được lần dựng kế tiếp bù. Không ghim mã băm quy trình. Tên quy trình, công việc và bước đọc trực tiếp từ lần chạy.
 6. **Kết quả đã đạt** vẫn đứng khi có bản mới, miễn các tệp đã duyệt chưa đổi. Nếu đổi thì chứng minh và kiểm trang lại trên bản mới.
 7. **Không có ngõ cụt.** Mỗi trạng thái là kết thúc, chờ một việc có thật, hoặc có nút cho chủ dự án.
+8. **Nhóm gộp khi chưa duyệt.** Giữ lại và hỏi chủ dự án. Xác nhận xong thì chạy tiếp từ bước triển khai.
+9. **Tái hiện tại máy là nên có, không bắt buộc.** GĐ2 đã tái hiện trên trang. Không dựng lại được thì vẫn sửa, phải qua đủ các lệnh kiểm và ghi rõ **Chưa tái hiện được tại máy**. Trang thử là nơi chứng minh.
+10. **Chủ dự án tự xác nhận.** Khi Agent không kiểm được trang hoặc báo còn lỗi, chủ dự án có thể tự kiểm rồi xác nhận hết lỗi cho đúng bản đó. Lịch sử ghi rõ ai xác nhận. Trang thật cần nhập lại mật khẩu.
+11. **Đọc GitHub.** `base.sha` của PR không đi theo nhánh đích và `mergeable` thường trống trong lúc GitHub đang tính, nên lấy nền từ cha của lần gộp thử. Mỗi lượt chỉ tính lại PR khi nhánh đích đổi, để không chạm hạn mức 5.000 lượt đọc mỗi giờ.
 
 ## 6. Chứng minh bản chạy và kiểm trang
 
