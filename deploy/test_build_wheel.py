@@ -101,6 +101,14 @@ class StageRootFixtureTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Unexpected source archive path'):
             build_wheel.archive_sources(archive, 'nailhub', commit)
 
+    def test_every_nexora_unit_reaches_the_staged_tests(self):
+        # The deploy tool runs the package tests from the stage, where a unit missing from the list does not exist.
+        systemd = Path(__file__).resolve().parents[1] / 'systemd'
+        units = {'systemd/' + path.relative_to(systemd).as_posix() for path in systemd.rglob('*')
+                 if path.is_file() and 'nexora' in path.relative_to(systemd).as_posix()}
+        self.assertTrue(units)
+        self.assertEqual(units - set(build_wheel.OPTIONAL_TEST_ROOT_FILES['listener']), set())
+
     def test_the_assistant_scripts_are_optional_listener_only_fixtures(self):
         listener = set(build_wheel.OPTIONAL_TEST_ROOT_FILES['listener'])
         self.assertTrue(set(LISTENER_FIXTURES) <= listener)
