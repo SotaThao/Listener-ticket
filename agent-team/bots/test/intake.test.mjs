@@ -7,12 +7,13 @@ import { describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { telegramBot } from '../channels/telegram-bot.mjs'
 import { clarify } from '../ba.mjs'
-import { ticketFolder } from '../context.mjs'
+import { guide, ticketFolder } from '../context.mjs'
 import { assign, lookAtMachines, report } from '../coordinator.mjs'
-import { makeTickets, receive, sendOne, sortMessages } from '../listener.mjs'
+import { makeTickets, receive, sendOne, sortAndMake, sortMessages } from '../listener.mjs'
 import { quotaOf } from '../quota.mjs'
+import { watch } from '../release.mjs'
 import { turn } from '../run.mjs'
-import { CLEAR, place, png, setup } from './support.mjs'
+import { CLEAR, PLAN, note, place, png, setup } from './support.mjs'
 
 const json = value => JSON.stringify(value)
 const sorted = (...viec) => ({ ticketDir: d }) => place(d, { 'PHAN-LOAI.json': json({ viec }) })
@@ -34,6 +35,74 @@ async function listening(t, sort, more = {}) {
 }
 
 describe('intake', { concurrency: 4 }, () => {
+test('every JSON example in the role guides runs through the queue, from the first messages to the reply', async t => {
+  const examples = (role, count = 1) => {
+    const entries = [...guide(role + '.md').matchAll(/\x60{3}json\s+([\s\S]*?)\x60{3}/g)].map(match => JSON.parse(match[1]))
+    assert.equal(entries.length, count, role)
+    return entries
+  }
+  const answer = (role, file, extra = {}) => {
+    const [result] = examples(role)
+    return ({ ticketDir }) => place(ticketDir, { ...extra, [file]: json(result) })
+  }
+  const [ready, toBA, toQA] = examples('DEV-DE-XUAT', 3), plans = [toBA, toQA, ready]
+  const requests = [], replies = []
+  const { team, ctx } = await setup(t, {
+    sort: answer('LISTENER', 'PHAN-LOAI.json'),
+    ba: answer('BA', 'LAM-RO.json'),
+    reproduce: answer('QA-TAI-HIEN', 'TAI-HIEN.json', { 'RESULT.md': 'Ảnh bị kéo dài.', 'evidence/01.png': png() }),
+    propose: ({ ticketDir }) => place(ticketDir, { 'PLAN.json': json(plans.shift()) }),
+    fix: answer('DEV-SUA', 'RESULT.json', { 'repo/src/a.tsx': 'const a = 10;\nconst b = 2;\n',
+      'journal/buoc-01.md': note('Đã sửa'), 'evidence/before.png': png(1), 'evidence/after.png': png(2) }),
+    accept: answer('QA-NGHIEM-THU', 'NGHIEM-THU.json', { 'evidence/check.png': png(3) }),
+    live: answer('QA-TRANG-THAT', 'RESULT.json', { 'evidence/live.png': png(4) }),
+  }, { github: async request => {
+    requests.push(request)
+    if (request.op === 'issue') return { status: 'done', number: 102 }
+    if (request.op === 'deliver') return { status: 'done', pr: 7, head: 'h' }
+    return { status: 'merged', head: 'h', commit: 'c', deployed: 'verified' }
+  } })
+  team.setChannel('owner', { ma: 'tg:1', du_an: 'demo' })
+  const old = team.create('listener', { du_an: 'demo', so: 101, tieu_de: 'Cũ', noi_dung: 'Cũ', nguon: 'tg:1/11' })
+  team.event('ba', old.id, 'hoi-owner', { cau_hoi: 'Trang nào?' }, team.claim('ba', 'ba').key)
+  team.received('tg', ['12', '13', '14', '15'].map(ma => ({ ma, kenh: 'tg:1', nguoi: '7', noi_dung: 'Tin ' + ma })), '15')
+  await sortMessages(ctx)
+  await makeTickets(ctx)
+  assert.equal(team.history(old.id).at(-1).su_kien, 'bo-sung')
+  assert.equal(team.incoming('tg:1', 'bo-qua')[0].ma, '15')
+  const { id, noi_dung } = team.list().find(ticket => ticket.so === 102)
+  assert.equal(noi_dung, 'Tin 12\n\nTin 13')
+  const step = async (by, expected, may) => {
+    assert.equal(await turn(ctx, by, by, { may }), 0, by)
+    assert.equal(team.get(id).trang_thai, expected, by)
+  }
+  await step('ba', 'dang-tai-hien')
+  await step('qa', 'dang-de-xuat')
+  await step('dev', 'dang-lam-ro')
+  await step('ba', 'dang-tai-hien')
+  await step('qa', 'dang-de-xuat')
+  await step('dev', 'dang-tai-hien')
+  await step('qa', 'dang-de-xuat')
+  await step('dev', 'cho-duyet')
+  team.event('owner', id, 'duyet')
+  team.beat('A')
+  await step('dieu-phoi', 'dang-lam')
+  await step('dev', 'dang-kiem', 'A')
+  await step('qa', 'dang-giao')
+  await step('giao', 'cho-merge')
+  await watch(ctx)
+  await step('qa', 'hoan-thanh')
+  const folder = join(ctx.cfg.tickets, 'demo/ticket-102/context/ban-giao')
+  assert.deepEqual(readdirSync(folder).sort(), ['ban-sua.md', 'de-xuat.md', 'nghiem-thu.md', 'so-ban-giao.md', 'tai-hien.md', 'yeu-cau.md'])
+  assert.match(readFileSync(join(folder, 'so-ban-giao.md'), 'utf8'), /tra-ba[\s\S]*tra-qa[\s\S]*da-tao-pr[\s\S]*da-merge[\s\S]*kiem-dat/)
+  assert.match(readFileSync(join(folder, 'nghiem-thu.md'), 'utf8'), /TC-1.*360 px/)
+  assert.deepEqual(requests.find(request => request.op === 'deliver').report.luu_y, ['Ảnh chụp ở khung dọc.', 'Theo dõi ảnh cũ trong bộ nhớ đệm.'])
+  assert.ok(await sendOne(ctx, 'listener', { tg: { send: async (...args) => { replies.push(args); return '16' } } }))
+  assert.equal(replies.length, 1)
+  assert.deepEqual([replies[0][0], replies[0][2]], ['1', '12'])
+  assert.doesNotMatch(replies[0][1], /khung dọc|bộ nhớ đệm/)
+})
+
 test('messages become one ticket with their pictures, chatter does not', async t => {
   const s = await listening(t, sorted({ tin: ['1', '2'], loai: 'moi', tieu_de: 'Ảnh méo' }, { tin: ['3'], loai: 'bo-qua' }))
   s.says('1', 'Ảnh bị méo'); s.says('2', '', { pictures: [png(9)] }); s.says('3', 'Cảm ơn')
@@ -47,21 +116,51 @@ test('messages become one ticket with their pictures, chatter does not', async t
 
 test('it stops anywhere and goes on without a second ticket', async t => {
   let fail = true
-  const s = await listening(t, sorted({ tin: ['1'], loai: 'moi', tieu_de: 'A' }), { github: () => fail && { status: 'error', code: 'github_0' } })
+  const s = await listening(t, sorted({ tin: ['1'], loai: 'moi', tieu_de: 'A', luu_y: ['Xem ảnh gốc'] }), { github: () => fail && { status: 'error', code: 'github_0' } })
   s.says('1', 'Ảnh bị méo')
   await assert.rejects(s.round(), error => error.again)
   assert.equal(s.team.list().length, 0)
   fail = false
   await makeTickets(s.ctx)
   assert.equal(s.team.list().length, 1)
+  const [{ id }] = s.team.list()
+  assert.deepEqual(s.team.history(id)[0].du_lieu.luu_y, ['Xem ảnh gốc'])
+  assert.ok(!JSON.stringify([...s.issues.values()]).includes('Xem ảnh gốc'), 'internal note stays out of the issue')
   // It dies between the ticket and the messages.
   s.team.sort('tg:1', '1', 'tao', { nhom: '1', tieu_de: 'A' })
   await makeTickets(s.ctx)
   assert.deepEqual([s.team.list().length, s.issues.size], [1, 1])
 })
 
+test('a channel that cannot be sorted does not keep back a ticket that was decided', async t => {
+  const s = await listening(t, () => { throw new Error('AI hỏng') })
+  s.says('1', 'Ảnh méo'); s.says('2', 'Tin mới')
+  await receive(s.ctx, 'tg', s.connection)
+  s.team.sort('tg:1', '1', 'tao', { nhom: '1', tieu_de: 'A' })
+  await assert.rejects(sortAndMake(s.ctx), /AI hỏng/)
+  assert.equal(s.team.list().length, 1)
+})
+
+test('Listener rejects the whole grouping before saving any note with a key, then retries cleanly', async t => {
+  const key = 'ghp_' + 'a1B2'.repeat(9)
+  const groups = [sorted({ tin: ['1'], loai: 'moi', tieu_de: 'Ảnh' }, { tin: ['2'], loai: 'moi', tieu_de: 'Nút', luu_y: ['Xem ' + key] }),
+    sorted({ tin: ['1', '2'], loai: 'moi', tieu_de: 'Ảnh', luu_y: ['Ghi chú mới'] })]
+  const s = await listening(t, options => groups.shift()(options))
+  s.says('1', 'Ảnh'); s.says('2', 'Nút')
+  await assert.rejects(s.round(), error => error.code === 'secret' && !error.message.includes(key))
+  assert.equal(s.issues.size, 0)
+  assert.equal(s.team.incoming('tg:1', 'moi').length, 2)
+  assert.equal(s.team.incoming('tg:1', 'tao').length, 0)
+  assert.throws(() => s.team.sort('tg:1', '1', 'tao', { nhom: '1', luu_y: [key] }), { code: 'secret' })
+  assert.ok(!json(s.team.incoming('tg:1', 'moi')).includes(key))
+  await s.round()
+  const [ticket] = s.team.list()
+  assert.deepEqual(s.team.history(ticket.id)[0].du_lieu.luu_y, ['Ghi chú mới'])
+  assert.ok(!json(s.team.history(ticket.id)).includes(key))
+})
+
 test('an answer finds its ticket: by reply without AI, otherwise by what the AI says', async t => {
-  const answers = [sorted({ tin: ['1'], loai: 'moi', tieu_de: 'Ảnh méo' }), sorted({ tin: ['6'], loai: 'bo-sung', ticket: 301 })]
+  const answers = [sorted({ tin: ['1'], loai: 'moi', tieu_de: 'Ảnh méo' }), sorted({ tin: ['6'], loai: 'bo-sung', ticket: 301, luu_y: ['Thêm thiết bị'] })]
   const s = await listening(t, options => answers.shift()(options))
   s.says('1', 'Ảnh bị méo')
   await s.round()
@@ -79,6 +178,23 @@ test('an answer finds its ticket: by reply without AI, otherwise by what the AI 
   assert.match(s.calls[1].prompt, /Listener/)
   assert.deepEqual(s.team.history(id).filter(event => event.su_kien === 'khach-tra-loi').map(event => event.du_lieu.noi_dung), ['iPhone', 'Máy bảng nữa'])
   assert.match(readFileSync(join(await ticketFolder(s.ctx, s.team.get(id)), 'context/messages.md'), 'utf8'), /iPhone[\s\S]*Máy bảng nữa/)
+  await clarify(s.ctx, s.team.claim('ba', 'ba'))
+  assert.match(s.calls.at(-1).prompt, /context\/luu-y.md[\s\S]*Thêm thiết bị/)
+})
+
+test('a failed document export cannot repeat a message already recorded in the queue', async t => {
+  const s = await listening(t, sorted({ tin: ['1'], loai: 'moi', tieu_de: 'Ảnh' }))
+  s.says('1', 'Ảnh méo')
+  await s.round()
+  const [ticket] = s.team.list(), saved = s.ctx.cfg.tickets
+  s.says('2', 'Ở trang đầu', { tra_loi: '1' })
+  s.ctx.cfg.tickets = join(s.root, 'file-instead-of-folder')
+  writeFileSync(s.ctx.cfg.tickets, '')
+  try { await s.round() } finally { s.ctx.cfg.tickets = saved }
+  await s.round()
+  assert.equal(s.team.history(ticket.id).filter(event => event.su_kien === 'bo-sung').length, 1)
+  const dir = await ticketFolder(s.ctx, s.team.get(ticket.id))
+  assert.match(readFileSync(join(dir, 'context/ban-giao/yeu-cau.md'), 'utf8'), /Ở trang đầu/)
 })
 
 test('what the AI says is only taken when it fits; after three times the Owner reads the messages', async t => {
@@ -184,7 +300,7 @@ test('BA: clear, a question for the customer, a question for the Owner', async t
 async function ready(t, quota) {
   const s = await setup(t), { id } = s.add(), { team } = s
   team.event('ba', id, 'ro-viec', CLEAR, team.claim('ba', 'ba').key)
-  team.event('dev', id, 'de-xuat', { nguyen_nhan: 'x', cach_sua: 'x', tep: ['src/a.tsx'] }, team.claim('dev', 'dev').key)
+  team.event('dev', id, 'de-xuat', { ke_hoach: PLAN, nguyen_nhan: 'x', cach_sua: 'x', tep: ['src/a.tsx'] }, team.claim('dev', 'dev').key)
   team.event('owner', id, 'duyet')
   const file = join(s.root, 'quota.json')
   s.ctx.quota = { codex: file }
@@ -218,7 +334,7 @@ test('from 95 percent the Owner decides once for this approval', async t => {
   again.team.beat('A')
   await assign(again.ctx, again.take())
   team.event('owner', again.id, 'tra-loi', { den: 'dang-de-xuat' })
-  team.event('dev', again.id, 'de-xuat', { nguyen_nhan: 'x', cach_sua: 'y', tep: ['src/a.tsx'] }, team.claim('dev', 'dev').key)
+  team.event('dev', again.id, 'de-xuat', { ke_hoach: PLAN, nguyen_nhan: 'x', cach_sua: 'y', tep: ['src/a.tsx'] }, team.claim('dev', 'dev').key)
   team.event('owner', again.id, 'duyet')
   assert.equal((await assign(again.ctx, again.take())).trang_thai, 'cho-owner')
   const other = await ready(t, 99)

@@ -3,9 +3,10 @@
 import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { validateNotes } from '../core/contracts.mjs'
 import { STATES } from '../core/flow.mjs'
 import { Refused } from '../step-journal/note.mjs'
-import { answerOf, FOREVER, guide, modelFor, spend, words } from './context.mjs'
+import { answerOf, FOREVER, modelFor, roleGuide, sender, spend, ticketFolder, words } from './context.mjs'
 import { github } from './release.mjs'
 import { holdsSecret } from './tg-triage.mjs'
 
@@ -47,12 +48,10 @@ export async function receive(ctx, name, connection, signal) {
 }
 
 /** More for a ticket that is already there. False when the ticket is over and this must be something new. */
-function add(ctx, ticket, messages) {
+function add(ctx, ticket, messages, luu_y) {
   if (STATES[ticket.trang_thai].het) return false
   const noi_dung = messages.map(message => message.noi_dung).filter(text => text.trim()).join('\n\n') || '(chỉ có ảnh)'
-  // In this order: a stop in between repeats what the customer said, and never loses it.
-  ctx.team.event('listener', ticket.id, ticket.trang_thai === 'cho-khach' ? 'khach-tra-loi' : 'bo-sung', { noi_dung })
-  for (const message of messages) ctx.team.sort(message.kenh, message.ma, 'xong', { ticket: ticket.id })
+  sender(ctx, ticket, 'listener')(ticket.trang_thai === 'cho-khach' ? 'khach-tra-loi' : 'bo-sung', { noi_dung, luu_y }, messages)
   return true
 }
 
@@ -69,14 +68,15 @@ async function askAgent(ctx, channel, messages, open, signal) {
       ticket_dang_mo: open.map(ticket => ({ ticket: ticket.so, tieu_de: ticket.tieu_de, trang_thai: ticket.ten_trang_thai,
         ...(ticket.trang_thai === 'cho-khach' ? { dang_hoi: ctx.team.history(ticket.id).findLast(event => event.su_kien === 'hoi-khach').du_lieu.cau_hoi } : {}) })) }, null, 2))
     usage = (await ctx.deps.agent({ ticketDir: dir, model, effort, storageState: null, staffSession: null, codexBin: ctx.cfg.sandbox, timeoutMs: FOREVER, signal,
-      prompt: [guide('LISTENER.md'), '\n---\n# Việc hiện tại', `- **Thư mục:** \`${dir}\``, '\nHãy phân loại các tin trong `TIN.json` và ghi `PHAN-LOAI.json`.'].join('\n') }))?.usage
+      prompt: [roleGuide(['LISTENER.md']), '\n---\n# Việc hiện tại', `- **Thư mục:** \`${dir}\``, '\nHãy phân loại các tin trong `TIN.json` và ghi `PHAN-LOAI.json`.'].join('\n') }))?.usage
     const { viec } = answerOf(dir, 'PHAN-LOAI.json'), left = new Map(messages.map(message => [message.ma, message]))
     if (!Array.isArray(viec)) throw new Refused('result', 'PHAN-LOAI.json thiếu viec.')
     const groups = viec.map(item => {
       const members = (Array.isArray(item?.tin) ? item.tin : []).map(ma => { const found = left.get(String(ma)); left.delete(String(ma)); return found })
       const ticket = open.find(ticket => ticket.so === item?.ticket), title = words(item?.tieu_de, 100)
       if (!members.length || members.includes(undefined) || !['moi', 'bo-sung', 'bo-qua', 'khong-ro'].includes(item.loai) || (item.loai === 'bo-sung' && !ticket) || (item.loai === 'moi' && !title)) throw new Refused('result', 'PHAN-LOAI.json không khớp với các tin.')
-      return { loai: item.loai, members, ticket, title }
+      validateNotes(item.luu_y)
+      return { loai: item.loai, members, ticket, title, luu_y: item.luu_y }
     })
     if (left.size) throw new Refused('result', `PHAN-LOAI.json bỏ sót tin ${[...left.keys()].join(', ')}.`)
     return groups
@@ -111,13 +111,14 @@ export async function sortMessages(all, signal) {
       failed.delete(channel.ma)
       groups = [{ loai: 'khong-ro', members: messages }] // the Owner reads them instead
     }
-    for (const { loai, members, ticket, title } of groups) {
-      if (loai === 'bo-sung' && add(ctx, team.get(ticket.id), members)) continue
-      if (loai === 'moi') for (const message of members) team.sort(channel.ma, message.ma, 'tao', { nhom: members[0].ma, tieu_de: title })
-      else if (loai === 'bo-qua') for (const message of members) team.sort(channel.ma, message.ma, 'bo-qua')
+    for (const { loai, members, ticket, title, luu_y } of groups) {
+      if (loai === 'bo-sung' && add(ctx, team.get(ticket.id), members, luu_y)) continue
+      const group = members.map(message => message.ma)
+      if (loai === 'moi') team.sort(channel.ma, group, 'tao', { nhom: group[0], tieu_de: title, luu_y })
+      else if (loai === 'bo-qua') team.sort(channel.ma, group, 'bo-qua')
       else {
         team.notice(null, 'tin-khong-ro', `${channel.ma}: ${members.map(message => message.noi_dung).join('\n').slice(0, 1000)}`)
-        for (const message of members) team.sort(channel.ma, message.ma, 'hoi-owner')
+        team.sort(channel.ma, group, 'hoi-owner')
       }
     }
   })
@@ -133,12 +134,22 @@ export async function makeTickets(all) {
       const source = `${channel.ma}/${first}`, texts = messages.map(message => message.noi_dung), pictures = messages.flatMap(message => message.anh).length
       const { status, code, number } = await github(ctx, { op: 'issue', source, title: messages[0].tieu_de, messages: texts, pictures })
       if (status !== 'done') throw new Error(`GitHub không nhận ticket: ${code}`)
-      const ticket = ctx.team.create('listener', { du_an: channel.du_an, so: number, tieu_de: messages[0].tieu_de, noi_dung: texts.filter(text => text.trim()).join('\n\n') || '(chỉ có ảnh)', nguon: source })
-      for (const message of messages) ctx.team.sort(channel.ma, message.ma, 'xong', { ticket: ticket.id })
+      const ticket = ctx.team.create('listener', { du_an: channel.du_an, so: number, tieu_de: messages[0].tieu_de, noi_dung: texts.filter(text => text.trim()).join('\n\n') || '(chỉ có ảnh)', nguon: source, luu_y: messages[0].luu_y })
+      ctx.team.sort(channel.ma, messages.map(message => message.ma), 'xong', { ticket: ticket.id })
+      await ticketFolder(ctx, ticket)
       made = true
     }
   })
   return made
+}
+
+/** One round. A channel that cannot be sorted keeps back no ticket that was already decided (MM-101). */
+export async function sortAndMake(all, signal) {
+  let sorted = false, trouble
+  try { sorted = await sortMessages(all, signal) } catch (error) { trouble = error }
+  const made = await makeTickets(all)
+  if (trouble) throw trouble
+  return made || sorted
 }
 
 /** One message to a customer. What cannot be sent there goes to the Owner (MM-100). */

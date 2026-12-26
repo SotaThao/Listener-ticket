@@ -2,15 +2,16 @@
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
-import { DONE, fakes, fixture, place, png } from '../../../listener/gd2-native/test/support.mjs'
+import { DONE as FIXED, fakes, fixture, place, png } from '../../../listener/gd2-native/test/support.mjs'
 import { openTeam } from '../../core/team.mjs'
 import { STEP } from '../../step-journal/note.mjs'
-import { context } from '../context.mjs'
+import { context, guide } from '../context.mjs'
 import { sandboxEnv } from '../tg-triage.mjs'
 
-export { DONE, place, png }
+export { place, png }
+export const DONE = { ...FIXED, checks: ['TC-1: Ảnh sau giữ đúng tỷ lệ'] }
 export const note = (title, more = '') => `# ${title}\n${more}\n` + STEP.map(h => `\n## ${h}\n\nNội dung ${h}\n`).join('')
-export const PLAN = { status: 'ready', summary: 'Sai số', findings: [{ path: 'src/a.tsx', observation: 'Số sai' }], proposed: ['Đổi số'], checks: ['Ảnh đúng'], questions: [], options: [] }
+export const PLAN = { status: 'ready', summary: 'Sai số', findings: [{ path: 'src/a.tsx', observation: 'Số sai' }], proposed: ['Đổi số'], checks: ['TC-1: Ảnh đúng'], questions: [], options: [] }
 export const CLEAR = { tieu_chi: ['Ảnh giữ đúng tỷ lệ'], uu_tien: 2, do_kho: 'vua' }
 const json = value => JSON.stringify(value)
 export const wait = ms => new Promise(done => setTimeout(done, ms))
@@ -36,8 +37,8 @@ export async function setup(t, agents = {}, more = {}) {
     propose: ({ ticketDir: d }) => place(d, { 'PLAN.json': json(PLAN) }),
     fix: ({ ticketDir: d }) => place(d, { 'evidence/before.png': png(1), 'repo/src/a.tsx': 'const a = 10;\nconst b = 2;\n', 'evidence/after.png': png(2), 'journal/buoc-01.md': note('Đã sửa'), 'RESULT.json': json(DONE) }),
     repair: ({ ticketDir: d }) => place(d, { 'repo/src/a.tsx': 'const a = 11;\nconst b = 2;\n', 'journal/buoc-02.md': note('Sửa lại'), 'RESULT.json': json(DONE) }),
-    accept: ({ ticketDir: d }) => place(d, { 'evidence/check.png': png(3), 'NGHIEM-THU.json': json({ status: 'pass', note: 'Đúng', criteria: [{ ok: true, seen: 'Ảnh đúng tỷ lệ' }] }) }),
-    live: ({ ticketDir: d }) => place(d, { 'evidence/live.png': png(4), 'RESULT.json': json({ status: 'fixed', note: 'Đã hết lỗi' }) }),
+    accept: ({ ticketDir: d }) => place(d, { 'evidence/check.png': png(3), 'NGHIEM-THU.json': json({ status: 'pass', note: 'Đúng', criteria: [{ id: 'TC-1', ok: true, seen: 'Ảnh đúng tỷ lệ' }] }) }),
+    live: ({ ticketDir: d }) => place(d, { 'evidence/live.png': png(4), 'RESULT.json': json({ status: 'fixed', note: 'Đã hết lỗi', criteria: [{ id: 'TC-1', ok: true, seen: 'Ảnh đúng tỷ lệ' }] }) }),
     ba: ({ ticketDir: d }) => place(d, { 'LAM-RO.json': json({ status: 'bug', summary: 'Ảnh méo', criteria: CLEAR.tieu_chi, priority: 2, difficulty: 'vua', questions: [] }) }),
     ...agents,
   }
@@ -46,6 +47,8 @@ export async function setup(t, agents = {}, more = {}) {
   const deps = fakes(f, { agent: async options => {
     const name = kind(options.prompt)
     calls.push({ name, ...options })
+    const roles = { sort: 'LISTENER', ba: 'BA', reproduce: 'QA-TAI-HIEN', propose: 'DEV-DE-XUAT', fix: 'DEV-SUA', repair: 'DEV-SUA', accept: 'QA-NGHIEM-THU', live: 'QA-TRANG-THAT' }
+    assert.ok(options.prompt.startsWith(guide('TEAM.md') + '\n' + guide(roles[name] + '.md')), name + ' must receive the team rules first')
     assert.ok(opens(sandboxEnv(ctx), options.ticketDir), 'the sandbox refuses ' + options.ticketDir)
     await good[name](options)
     return { usage: { tokens_in: 5, tokens_out: 1 } }

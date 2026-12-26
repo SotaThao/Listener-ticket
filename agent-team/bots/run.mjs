@@ -9,10 +9,10 @@ import { fileURLToPath } from 'node:url'
 import { openTeam } from '../core/team.mjs'
 import { clarify } from './ba.mjs'
 import { telegramBot } from './channels/telegram-bot.mjs'
-import { context } from './context.mjs'
+import { context, sender } from './context.mjs'
 import { assign, lookAtMachines, report } from './coordinator.mjs'
 import { fix, propose } from './dev.mjs'
-import { makeTickets, receive, sendOne, sortMessages } from './listener.mjs'
+import { receive, sendOne, sortAndMake } from './listener.mjs'
 import { accept, live, reproduce } from './qa.mjs'
 import { deliver, watch } from './release.mjs'
 import { sandboxEnv } from './tg-triage.mjs'
@@ -45,7 +45,11 @@ export async function turn(ctx, by, name, { may, failures = new Map(), work = WO
     if (count < TRIES) return PAUSE
     failures.delete(key)
     const why = `Bot ${by} không làm được sau ${TRIES} lần: ${error.message}`
-    if (team.holds(claim)) team.event(by, ticket.id, ticket.trang_thai === 'da-trien-khai' ? 'kiem-khong-dat' : 'hoi-owner', { cau_hoi: why, ly_do: why }, claim.key)
+    if (team.holds(claim)) {
+      const say = sender(ctx, claim, by)
+      if (ticket.trang_thai === 'da-trien-khai') say('kiem-khong-dat', { ly_do: why, chua_ket_luan: true })
+      else say('hoi-owner', { cau_hoi: why, ly_do: why })
+    }
     return 0
   }
 }
@@ -82,7 +86,7 @@ async function main() {
     const connections = connect(settings)
     await Promise.all([
       ...Object.entries(connections).map(([key, connection]) => loop(async () => { await receive(ctx, key, connection, stop.signal); return 1000 })),
-      loop(async () => { if (team.stopped('listener')) return PAUSE; const sorted = await sortMessages(ctx, stop.signal); return more(await makeTickets(ctx) || sorted) }),
+      loop(async () => { if (team.stopped('listener')) return PAUSE; return more(await sortAndMake(ctx, stop.signal)) }),
       loop(async () => more(await sendOne(ctx, name, connections))),
     ])
   } else if (bot === 'giao') {

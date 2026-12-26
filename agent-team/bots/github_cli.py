@@ -66,6 +66,8 @@ def shas(files):
 def exactly(github, number, files):
     """The pull request changes these files to this content, and nothing else."""
     listed = github.pages(f"/pulls/{number}/files")
+    if any(item.get("previous_filename") or item.get("status") in ("removed", "renamed") for item in listed):
+        return False
     return {item["filename"]: item.get("sha") for item in listed} == {path: blob_sha(text) for path, text in files.items()}
 
 
@@ -85,6 +87,21 @@ def check_files(files, scope, at_main):
 def deliver(github, ask):
     """The branch of the ticket is main plus the accepted files, and one open pull request brings it to main."""
     number, files, read = ask["number"], ask["files"], Reader(github)
+    report = dict(ask["report"])
+    notes = report.pop("luu_y", [])
+    if agent := report.get("agent"):
+        report["agent"] = {**agent, "cause": public_text(agent["cause"]), "change": public_text(agent["change"]),
+                           "checks": [{**check, "name": public_text(check["name"], 200)} for check in agent["checks"]]}
+    body, title = flow.pr_body(number, report), flow.quoted(public_text(ask["title"], 200))
+    # A stricter filter or a note in an older ticket must not prevent delivery forever.
+    safe = [line for line in notes if not contains_secret(line)]
+    public = [text for line in safe if (text := flow.quoted(public_text(line, 600)))]
+    if len(public) > 30:
+        public = public[:30] + [f"Còn {len(public) - 30} lưu ý, xem trong Admin."]
+    if len(safe) != len(notes):
+        public.append("Có lưu ý đã bị ẩn vì có thể chứa khóa hoặc token.")
+    if public:
+        body += "\n\n### Lưu ý\n" + "\n".join("- " + text for text in public)
     pull = github.get(f"/pulls/{ask['pr']}") if ask.get("pr") else None
     if pull and pull.get("merged"):
         return {"status": "merged", "commit": pull["merge_commit_sha"]}
@@ -111,7 +128,7 @@ def deliver(github, ask):
             "/git/blobs", {"content": base64.b64encode(text.encode()).decode(), "encoding": "base64"})["sha"]}
             for path, text in sorted(files.items())]
         commit = github.post("/git/commits", {
-            "message": f"{branch}\n\n{flow.quoted(ask['title'])}\n\nRefs #{number}\n{mark(number)}",
+            "message": f"{branch}\n\n{title}\n\nRefs #{number}\n{mark(number)}",
             "tree": github.post("/git/trees", {"base_tree": tree, "tree": entries})["sha"],
             "parents": [main] if not head else [head] if newest else [head, main]})["sha"]
         # Never forced. GitHub refuses it when somebody else moved the branch meanwhile.
@@ -121,10 +138,11 @@ def deliver(github, ask):
             github.post("/git/refs", {"ref": "refs/heads/" + branch, "sha": commit})
         head = commit
     if pull is None:
-        found = [item for item in github.pages(f"/pulls?state=open&base=main&head={flow.REPO.split('/')[0]}:{branch}")
-                 if (item["head"].get("repo") or {}).get("full_name") == flow.REPO]
-        pull = found[0] if found else None
-    text = {"title": f"{branch}: {flow.quoted(ask['title'])}"[:200], "body": flow.pr_body(number, ask["report"])}
+        # Closed ones too: the answer to our own request may have got lost before somebody closed it. A merged one is over.
+        found = [item for item in github.pages(f"/pulls?state=all&base=main&head={flow.REPO.split('/')[0]}:{branch}")
+                 if (item["head"].get("repo") or {}).get("full_name") == flow.REPO and not (item.get("merged_at") or item.get("merged"))]
+        pull = next((item for item in found if item.get("state") == "open"), found[0] if found else None)
+    text = {"title": f"{branch}: {title}"[:200], "body": body}
     if pull is None:
         pull = github.post("/pulls", {**text, "head": branch, "base": "main"})
     elif pull.get("state") != "open" or any(pull.get(name) != value for name, value in text.items()):
@@ -176,11 +194,18 @@ def merge(github, ask):
 
 # The way people write it in a chat, on top of what code_redact knows.
 SPOKEN = re.compile(r"(?i)(?<!\w)((?:mật\s*khẩu|mat\s*khau|mk|pass(?:word|wd|code)?|pwd|pin|otp|token|secret|api[ _-]?key|khóa)"
-                    r"\s*(?:(?:mới|của\s+\w+)\s*)?(?::|=|\blà\b|\bis\b)\s*)(\S+)")
+                    r"\s*(?:(?:mới|của\s+\w+)\s*)?(?::|=|\blà\b|\bis\b)\s*)(\S+[^\n,;]*)")  # it may have spaces in it
+BARE_LINK = re.compile(r"(?i)(?<!\w)(?:www\.|ftp://)\S+")
 
 
 def clean(text):
-    return redact_public_ticket_text(SPOKEN.sub(lambda match: match[1] + REDACTED, text))
+    return redact(redact_public_ticket_text(SPOKEN.sub(lambda match: match[1] + REDACTED, text)))
+
+
+def public_text(text, limit=4000):
+    """What an Agent or a person wrote, for a pull request that everybody may read. A line that may hold a key is left out."""
+    lines = ["[đã ẩn]" if contains_secret(line) else BARE_LINK.sub("", clean(line)) for line in str(text).splitlines()]
+    return "\n".join(lines)[:limit]
 
 
 def issue(github, ask):
@@ -190,7 +215,13 @@ def issue(github, ask):
         if found in (item.get("body") or "") and "pull_request" not in item:
             return {"status": "done", "number": item["number"]}
     title = redact(sanitize(clean(ask["title"]), inline=True, escape_html=False))[:200] or "Yêu cầu chưa có tiêu đề"
-    quotes = [_quote(clean(text), 4000) for text in ask["messages"] if text.strip()]
+    quotes, size, texts = [], 0, [text for text in ask["messages"] if text.strip()]
+    for text in texts:  # GitHub refuses a body of more than 65536 characters, and would refuse it for ever
+        quote = _quote(clean(text), 4000)
+        if (size := size + len(quote)) > 50000:
+            quotes.append(f"Còn {len(texts) - len(quotes)} tin, xem trong Admin.")
+            break
+        quotes.append(quote)
     lines = ["### Nội dung người gửi", *(quotes or ["Chỉ có ảnh."]), *([f"Kèm {ask['pictures']} ảnh, xem trong Admin."] if ask.get("pictures") else []), found]
     made = github.post("/issues", {"title": title, "body": "\n\n".join(lines), "labels": [LABEL]})
     return {"status": "done", "number": made["number"]}

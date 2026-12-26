@@ -1,6 +1,6 @@
 // Điều phối: gives an approved ticket to a machine, moves it when the machine is gone, and tells the Owner. No AI here.
 import { Refused } from '../step-journal/note.mjs'
-import { modelFor } from './context.mjs'
+import { modelFor, sender } from './context.mjs'
 import { quotaOf } from './quota.mjs'
 
 const FULL = 95 // MM-54
@@ -9,7 +9,7 @@ const when = seconds => seconds ? new Date(seconds * 1000).toLocaleString('vi-VN
 /** A ticket that is ready, or that has lost its machine. Without a machine it waits; it is nobody's failure. */
 export async function assign(ctx, claim) {
   const { ticket } = claim, { team } = ctx, moving = ticket.trang_thai === 'dang-chuyen'
-  const say = (event, data) => team.event('dieu-phoi', ticket.id, event, data, claim.key)
+  const say = sender(ctx, claim, 'dieu-phoi')
   const history = team.history(ticket.id), answered = history.findLast(event => event.su_kien === 'tra-loi')?.du_lieu
   const chosen = modelFor(ctx, 'execution'), model = answered?.model || (moving ? ticket.model : `${chosen.model}@${chosen.effort}`)
   // Asked once for each approval: the Owner who sends it back here has decided to go on (MM-55).
@@ -34,7 +34,7 @@ export function lookAtMachines(ctx) {
   for (const ticket of team.list('dang-lam')) {
     const machine = machines.find(machine => machine.ten === ticket.may)
     if (machine?.noi) continue
-    try { team.event('dieu-phoi', ticket.id, 'mat-may', { ly_do: `${ticket.may} mất kết nối.` }) } catch (error) { if (!(error instanceof Refused)) throw error } // it has just handed over its work
+    try { sender(ctx, ticket, 'dieu-phoi')('mat-may', { ly_do: `${ticket.may} mất kết nối.` }) } catch (error) { if (!(error instanceof Refused)) throw error } // it has just handed over its work
   }
 }
 

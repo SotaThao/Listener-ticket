@@ -21,7 +21,7 @@ function given(t) {
 }
 const toApproval = ({ says }) => {
   says('ba', 'ro-viec', { tieu_chi: ['Đúng tỷ lệ'], uu_tien: 2, do_kho: 'de' })
-  says('dev', 'de-xuat', { nguyen_nhan: 'Sai số', cach_sua: 'Đổi số', tep: ['a.tsx'] })
+  says('dev', 'de-xuat', { ke_hoach: { checks: ['TC-1: Ảnh đúng tỷ lệ'] }, nguyen_nhan: 'Sai số', cach_sua: 'Đổi số', tep: ['a.tsx'] })
 }
 
 test('the page shows every ticket, bot, channel and machine, and no key of a bot', t => {
@@ -36,6 +36,18 @@ test('the page shows every ticket, bot, channel and machine, and no key of a bot
   assert.deepEqual([view.may[0].ten, view.kenh[0].ma, view.dung_het], ['máy A', 'telegram:nhom', false])
   assert.equal(one.da_xem, team.history(id).at(-1).id)
   assert.ok(!JSON.stringify([view, one]).includes('khoa'), 'khóa của lượt không ra khỏi hàng chờ')
+})
+
+test('Admin and the approval notice show collected notes once without changing what DEV proposed', t => {
+  const { id, team, says, ask } = given(t)
+  says('ba', 'ro-viec', { tieu_chi: ['Đúng tỷ lệ'], uu_tien: 2, do_kho: 'de', luu_y: ['Màn hẹp'] })
+  says('dev', 'de-xuat', { ke_hoach: { checks: ['TC-1: Xem ảnh'] }, nguyen_nhan: 'Sai số', cach_sua: 'Đổi số', tep: ['a.tsx'], luu_y: ['Màn hẹp', 'Ảnh cũ'] })
+  const { ticket } = ask({ op: 'ticket', id })
+  const text = 'Lưu ý\n- Màn hẹp\n- Ảnh cũ'
+  assert.deepEqual(ticket.luu_y, ['Màn hẹp', 'Ảnh cũ'])
+  assert.equal(ticket.de_xuat.cach_sua, 'Đổi số\n\n' + text)
+  assert.equal(team.get(id).de_xuat.cach_sua, 'Đổi số')
+  assert.equal(team.takeMessage('dieu-phoi', 'dp').noi_dung, text)
 })
 
 test('the Owner decides on what was on the screen, and the history says who', t => {

@@ -93,7 +93,7 @@ window.fetch = async (path, options = {}) => {
   if (path === "/api/agent-team") return reply(200, MODE === "none" ? { configured: false } : { ...common, ok: true, dung_het: false, tam_dung: [], ticket: [other, one], kenh: [], khong_ro: [], du_an: [{ ma: "demo", ten: "Dự án thử", repo: "To-Chuc/demo" }, { ma: "kho", ten: "kho", loi: "thiếu repo" }],
     may: [{ ten: "Máy A", luc: 1, nghi: false, noi: false, on_dinh: false, dang_lam: null }], bot: [{ ma: "dev", ten: "DEV", cho: 0, dang_lam: 1, tin_cho_gui: 0, tam_dung: false }] });
   if (path === "/api/agent-team/tickets/1") return reply(200, { ...common, ok: true, lich_su: past, da_xem: past.at(-1).id, tin: 0, tien_do: null, ticket: { ...one, noi_dung: "Ảnh bị méo", nguon: "owner", do_kho: "de", duyet: 0,
-    tieu_chi: ["Đúng tỷ lệ"], de_xuat: { nguyen_nhan: "a", cach_sua: "b", tep: ["src/a.tsx"] }, model: null, commit_merge: null } });
+    tieu_chi: ["Đúng tỷ lệ"], de_xuat: { nguyen_nhan: "a", cach_sua: "b", tep: ["src/a.tsx"], ke_hoach: { checks: ["TC-1: Đo khung ảnh"] } }, model: null, commit_merge: null } });
   if (path === "/api/agent-team/commands") {
     sent.push(JSON.parse(options.body));
     if (sent.length === 1) return reply(409, { error: "refused", message: "Ticket vừa thay đổi." });
@@ -137,6 +137,7 @@ TEAM_FLOW = r"""
     $("team-list").querySelector("button").click();
     dispatchEvent(new HashChangeEvent("hashchange"));
     await until(() => $("team-body").querySelector("h2")?.textContent === "#7 Ảnh <b>méo</b>", "the title is text, not markup");
+    expect($("team-body").textContent.includes("DEV sẽ kiểm") && $("team-body").textContent.includes("TC-1: Đo khung ảnh"), "how DEV will check each criterion is shown before the approval");
     expect($("team-body").querySelectorAll(".gd2-step").length === 8, "a task has no step to reproduce a bug");
     expect(document.documentElement.scrollWidth <= innerWidth, "nothing is wider than the page");
     press("team-duyet");

@@ -4,6 +4,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { Refused } from '../step-journal/note.mjs'
+import { notesOf, noteText } from './contracts.mjs'
 import { ROLES, STATES } from './flow.mjs'
 import { listProjects, readProject } from './projects.mjs'
 import { EVERYTHING, openTeam } from './team.mjs'
@@ -22,6 +23,9 @@ const ASKS = {
   },
   ticket(team, { id }) {
     const ticket = team.get(id), history = team.history(id)
+    // Admin already displays the proposed change. Add the notes only to this view, never to the approved plan.
+    ticket.luu_y = notesOf(history)
+    if (ticket.de_xuat && ticket.luu_y.length) ticket.de_xuat.cach_sua += '\n\n' + noteText(ticket.luu_y)
     return { ticket, lich_su: history.slice(-200).map(event => ({ ...event, ten_vai: ROLES[event.vai], ten_den: STATES[event.den].ten })), da_xem: history.at(-1).id, tin: team.messagesOf(id).length }
   },
   do(team, { action, id, data = {}, seen, actor }) {

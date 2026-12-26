@@ -3,7 +3,7 @@ import { existsSync, renameSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { Refused } from '../step-journal/note.mjs'
 import { init, open } from '../step-journal/store.mjs'
-import { loadFix, newId, saveFix, session, spend, ticketFolder, whileHeld } from './context.mjs'
+import { loadFix, newId, saveFix, sender, session, spend, ticketFolder, whileHeld, words } from './context.mjs'
 import { runJob } from './job.mjs'
 import { journaled } from './journaled.mjs'
 import { holdsSecret, readPlan, treeOf } from './tg-triage.mjs'
@@ -12,9 +12,13 @@ export async function propose(ctx, claim) {
   const { ticket } = claim
   const dir = await session(ctx, claim, { bot: 'dev', guides: ['DEV-DE-XUAT.md'], results: ['PLAN.json'],
     order: 'Hãy tìm nguyên nhân, đề xuất cách sửa và ghi `PLAN.json` theo vai DEV.' })
-  const plan = readPlan(dir)
-  if (holdsSecret(JSON.stringify(plan))) throw new Refused('secret', 'Đề xuất có khóa hoặc token.')
-  const say = (event, data) => ctx.team.event('dev', ticket.id, event, data, claim.key)
+  const { luu_y, ...plan } = readPlan(dir)
+  if (holdsSecret(JSON.stringify({ ...plan, luu_y }))) throw new Refused('secret', 'Đề xuất có khóa hoặc token.')
+  const say = sender(ctx, claim, 'dev', luu_y)
+  if (plan.return_to !== undefined) {
+    if (plan.status !== 'unclear' || !['ba', 'qa'].includes(plan.return_to)) throw new Refused('plan', 'return_to chỉ nhận ba hoặc qa khi status là unclear.')
+    return say('tra-' + plan.return_to, { ly_do: words(plan.summary), cau_hoi: plan.questions.map(q => words(q)).join('\n') })
+  }
   const paths = [...new Set(plan.findings.map(finding => finding.path))]
   if (plan.status !== 'ready' || !paths.length) return say('hoi-owner', { cau_hoi: [plan.summary, ...plan.questions].join('\n'), goi_y: plan.options || [] })
   const files = await treeOf(ctx.mirror, 'refs/heads/main')
@@ -43,7 +47,7 @@ export async function fix(ctx, claim) {
   await ticketFolder(ctx, ticket) // what the Owner and the customer have said since
   // A merge ends the work on an approval: what comes after it starts from the new main.
   const approval = team.history(ticket.id).findLast(event => ['duyet', 'da-merge'].includes(event.su_kien)).id
-  const say = (event, data) => team.event('dev', ticket.id, event, data, claim.key)
+  const say = sender(ctx, claim, 'dev')
   let earlier = null
   try { earlier = loadFix(ctx, ticket) } catch { /* the first fix */ }
   if (earlier?.approval !== approval) earlier = null // of a proposal that no longer counts
@@ -73,13 +77,16 @@ export async function fix(ctx, claim) {
     const out = await whileHeld(ctx, claim, signal => runJob(ctx, job, { bot: 'dev', signal, agent: options => agent({ ...options, agent: ctx.deps.agent }) }))
     spend(ctx, ticket, 'dev', model, out.usage, began, out.state)
     if (!team.holds(claim)) throw new Refused('stale', 'Ticket đã bị dừng hoặc giao cho lượt khác.')
+    if (out.invalidNotes) throw out.invalidNotes
     if (out.state === 'done') {
+      // No new picture means the page looks as before (DEV-SUA.md). A new one replaces the old one, also when its upload failed.
+      const seen = out.evidence.includes('after.png'), { 'after.png': old, ...kept } = earlier?.images || {}
       const saved = { id: job.id, number: ticket.so, approval, main: lease.base, files: out.files, checks: out.checks, evidence: out.evidence,
-        images: Object.keys(out.images || {}).length ? out.images : earlier?.images || {}, result: earlier ? { ...earlier.result, ...Object.fromEntries(Object.entries(out.result).filter(([, value]) => value?.length)) } : out.result,
-        pictures: earlier?.pictures || job.id, buoc: steps }
-      return say('tra-ban-sua', { ban_sua: saveFix(ctx, saved) })
+        images: { ...kept, ...(old && !seen ? { 'after.png': old } : {}), ...out.images }, result: earlier ? { ...earlier.result, ...Object.fromEntries(Object.entries(out.result).filter(([, value]) => value?.length)) } : out.result,
+        pictures: earlier?.pictures || job.id, after: seen ? job.id : earlier?.after ?? earlier?.pictures, buoc: steps }
+      return say('tra-ban-sua', { ban_sua: saveFix(ctx, saved), checks: out.result.checks, luu_y: out.luu_y })
     }
-    if (out.state === 'stopped') return say('hoi-owner', { cau_hoi: out.reason + (out.paths?.length ? `\nTệp cần thêm: ${out.paths.join(', ')}` : '') })
+    if (out.state === 'stopped') return say('hoi-owner', { cau_hoi: out.reason + (out.paths?.length ? `\nTệp cần thêm: ${out.paths.join(', ')}` : ''), luu_y: out.luu_y })
     if (/rate_limited|quota/.test(out.code)) throw Object.assign(new Error('rate_limited'), { quota: true })
     // It ended without a fix. Another try only makes sense when it got further, and not for the same reason again and again (MM-77).
     why = `${out.code}${out.reason ? ': ' + out.reason : ''}`

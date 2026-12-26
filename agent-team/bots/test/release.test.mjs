@@ -149,10 +149,10 @@ test('one merge at a time, also when another one is still being deployed', async
   const s = await released(t, {}, true)
   const other = s.team.create('listener', { du_an: 'demo', so: 200, tieu_de: 'x', noi_dung: 'x', nguon: 'tg:1/200' }).id
   s.team.event('ba', other, 'ro-viec', { tieu_chi: ['x'], uu_tien: 2, do_kho: 'de' }, s.team.claim('ba', 'ba').key)
-  s.team.event('dev', other, 'de-xuat', { nguyen_nhan: 'x', cach_sua: 'x', tep: ['src/b.tsx'], ke_hoach: {} }, s.team.claim('dev', 'dev').key)
+  s.team.event('dev', other, 'de-xuat', { nguyen_nhan: 'x', cach_sua: 'x', tep: ['src/b.tsx'], ke_hoach: { checks: ['TC-1: Kiểm tra'] } }, s.team.claim('dev', 'dev').key)
   s.team.event('owner', other, 'duyet'); s.assign(other); s.team.event('owner', other, 'uy-quyen')
-  s.team.event('dev', other, 'tra-ban-sua', { ban_sua: s.team.get(s.id).ban_sua }, s.dev().key)
-  s.team.event('qa', other, 'nghiem-thu-dat', { bang_chung: 'x' }, s.team.claim('qa', 'qa').key)
+  s.team.event('dev', other, 'tra-ban-sua', { checks: ['TC-1: Đã kiểm'], ban_sua: s.team.get(s.id).ban_sua }, s.dev().key)
+  s.team.event('qa', other, 'nghiem-thu-dat', { criteria: [{ id: 'TC-1', ok: true, seen: 'Đạt' }], bang_chung: 'x' }, s.team.claim('qa', 'qa').key)
   s.team.event('giao', other, 'da-tao-pr', { pr: 10 }, s.team.claim('giao', 'giao').key)
   await watch(s.ctx)
   assert.equal(s.ops().filter(op => op === 'merge').length, 1)

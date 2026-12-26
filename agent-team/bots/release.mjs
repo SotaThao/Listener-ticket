@@ -1,7 +1,8 @@
 // The program half of QA & Release: no AI, and the only bot that writes code to GitHub. It checks the accepted fix once
 // more, keeps one pull request for each ticket, watches it, and merges only what the Owner allowed for that ticket.
 import { Refused } from '../step-journal/note.mjs'
-import { loadFix, whileHeld } from './context.mjs'
+import { notesOf } from '../core/contracts.mjs'
+import { loadFix, sender, whileHeld } from './context.mjs'
 import { inCopy } from './qa.mjs'
 import { holdsSecret } from './tg-triage.mjs'
 
@@ -16,10 +17,11 @@ export async function github(ctx, request) {
   return answer
 }
 
-const request = (ctx, ticket, fix) => ({
+const request = (ctx, ticket, fix, history = ctx.team.history(ticket.id)) => ({
   number: ticket.so, title: ticket.tieu_de, files: fix.files, scope: ticket.de_xuat.tep, main: fix.main, ...(ticket.pr ? { pr: ticket.pr } : {}),
-  over: ctx.team.history(ticket.id).findLast(event => event.vai === 'giao' && event.du_lieu.la)?.du_lieu.la, // the Owner has been told about this commit
-  report: { changed: Object.keys(fix.files), patch_sha: ticket.ban_sua.split('@')[1], agent: { cause: fix.result.cause, change: fix.result.change, images: fix.images, checks: fix.checks } },
+  over: history.findLast(event => event.vai === 'giao' && event.du_lieu.la)?.du_lieu.la, // the Owner has been told about this commit
+  report: { changed: Object.keys(fix.files), patch_sha: ticket.ban_sua.split('@')[1], luu_y: notesOf(history),
+    agent: { cause: fix.result.cause, change: fix.result.change, images: fix.images, checks: fix.checks } },
 })
 const REFUSED = { scope: 'có tệp ngoài phạm vi đã duyệt', path: 'có tệp không được tự sửa', secret: 'có khóa hoặc token' }
 
@@ -36,7 +38,7 @@ async function bring(ctx, ticket, fix) {
 /** Accepted by the AI. That is not enough (MM-98): the checks of the project run here again, on a clean copy. */
 export async function deliver(ctx, claim) {
   const { ticket } = claim, fix = loadFix(ctx, ticket)
-  const say = (event, data) => ctx.team.event('giao', ticket.id, event, data, claim.key)
+  const say = sender(ctx, claim, 'giao')
   const out = await whileHeld(ctx, claim, signal => inCopy(ctx, ticket, fix, 'giao', { check: true, signal }))
   if (!ctx.team.holds(claim)) throw new Refused('stale', 'Ticket đã bị dừng hoặc giao cho lượt khác.')
   if (out.code === 'checks') return say('khong-dat', { ly_do: out.reason })
@@ -84,7 +86,7 @@ async function watchProject(ctx, tickets) {
 
 /** Returns true when this pull request is being deployed now. */
 async function decide(ctx, ticket, fix, seen, deploying) {
-  const { team } = ctx, say = (event, data) => team.event('giao', ticket.id, event, data)
+  const { team } = ctx, say = sender(ctx, ticket, 'giao')
   if (seen.status === 'merged') {
     if (seen.deployed === 'waiting') return true
     if (seen.deployed !== 'verified') {

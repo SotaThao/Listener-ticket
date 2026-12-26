@@ -4,9 +4,11 @@ import { existsSync, readFileSync, readdirSync, symlinkSync, writeFileSync } fro
 import { join } from 'node:path'
 import { describe, test } from 'node:test'
 import { loadFix } from '../context.mjs'
+import { clarify } from '../ba.mjs'
 import { readProject } from '../../core/projects.mjs'
 import { fix, propose } from '../dev.mjs'
 import { accept, inCopy, live, reproduce } from '../qa.mjs'
+import { deliver, watch } from '../release.mjs'
 import { CHECKS } from '../../../listener/gd2-native/microbig-gd3.mjs'
 import { PROJECT_ID, REPO } from '../../../listener/gd2-native/microbig-workspace.mjs'
 import { CLEAR, DONE, note, place, PLAN, png, setup, wait } from './support.mjs'
@@ -21,7 +23,7 @@ test('QA reproduces, DEV proposes from its report, DEV fixes, QA accepts and loo
   team.event('ba', id, 'ro-loi', CLEAR, ba.key)
   assert.equal((await reproduce(ctx, team.claim('qa', 'qa'))).trang_thai, 'dang-de-xuat')
   const proposed = await propose(ctx, team.claim('dev', 'dev'))
-  assert.deepEqual([proposed.trang_thai, proposed.de_xuat.tep, proposed.de_xuat.ke_hoach.checks], ['cho-duyet', ['src/a.tsx'], ['Ảnh đúng']])
+  assert.deepEqual([proposed.trang_thai, proposed.de_xuat.tep, proposed.de_xuat.ke_hoach.checks], ['cho-duyet', ['src/a.tsx'], ['TC-1: Ảnh đúng']])
   assert.ok(existsSync(join(ctx.cfg.tickets, 'demo/ticket-101/RESULT.md')), 'DEV reads what QA left')
   team.event('owner', id, 'duyet')
   s.assign(id)
@@ -40,6 +42,141 @@ test('QA reproduces, DEV proposes from its report, DEV fixes, QA accepts and loo
   assert.ok(accepting.prompt.includes(CLEAR.tieu_chi[0]) && !accepting.prompt.includes('Đã hiểu'), 'QA gets the criteria and not the thinking of DEV')
   for (const call of s.calls) assert.ok(call.timeoutMs > 24 * 86400000, 'no time limit')
   assert.equal(readFileSync(ctx.cfg.usage, 'utf8').trim().split('\n').length, 5)
+})
+
+test('notes and queue documents reach each bot, the Owner, the PR and the live check', async t => {
+  const notes = ['Chú ý tin gốc', 'Kiểm cả màn hẹp', 'Chờ tải xong', 'Ảnh dùng chung', 'Thử xoay ngang', 'Theo dõi bộ nhớ đệm']
+  const files = ['so-ban-giao.md', 'yeu-cau.md', 'tai-hien.md', 'de-xuat.md', 'ban-sua.md', 'nghiem-thu.md']
+  const docs = dir => join(dir, 'context/ban-giao')
+  const check = (options, index) => {
+    const text = readFileSync(join(options.ticketDir, 'context/luu-y.md'), 'utf8')
+    for (const note of notes.slice(0, index)) assert.ok(text.includes(note) && options.prompt.includes(note), note)
+    const folder = docs(options.ticketDir)
+    assert.deepEqual(readdirSync(folder).sort(), files.slice(0, Math.max(2, index)).sort())
+    if (index === 5) {
+      const given = join(options.ticketDir, 'context')
+      assert.match(readFileSync(join(folder, 'ban-sua.md'), 'utf8'), /Lời của DEV, chưa kiểm.*QA phải tự kiểm/)
+      assert.ok(!existsSync(join(options.ticketDir, 'journal')))
+      for (const name of readdirSync(given, { recursive: true }).filter(name => /\.(md|json)$/.test(name))) {
+        assert.doesNotMatch(readFileSync(join(given, name), 'utf8'), /NHAT_KY_RIENG/, name)
+      }
+      assert.doesNotMatch(options.prompt, /NHAT_KY_RIENG/)
+    }
+    return [notes[index]]
+  }
+  const requests = []
+  const s = await setup(t, {
+    ba: o => place(o.ticketDir, { 'LAM-RO.json': json({ status: 'bug', summary: 'Ảnh méo', criteria: CLEAR.tieu_chi, priority: 2, difficulty: 'de', luu_y: check(o, 1) }) }),
+    reproduce: o => place(o.ticketDir, { 'RESULT.md': 'Ảnh méo', 'TAI-HIEN.json': json({ status: 'reproduced', summary: 'Ảnh méo', steps: ['Mở trang'], luu_y: check(o, 2) }) }),
+    propose: o => place(o.ticketDir, { 'PLAN.json': json({ ...PLAN, journal: 'NHAT_KY_RIENG', luu_y: check(o, 3) }) }),
+    fix: o => place(o.ticketDir, { 'evidence/before.png': png(1), 'evidence/after.png': png(2), 'repo/src/a.tsx': 'const a = 10;\n',
+      'journal/buoc-01.md': note('NHAT_KY_RIENG'), 'RESULT.json': json({ ...DONE, luu_y: check(o, 4) }) }),
+    accept: o => place(o.ticketDir, { 'evidence/check.png': png(3), 'NGHIEM-THU.json': json({ status: 'pass', note: 'Đạt',
+      criteria: [{ id: 'TC-1', ok: true, seen: 'Ảnh đúng' }], luu_y: check(o, 5) }) }),
+    live: o => {
+      check(o, 6)
+      place(o.ticketDir, { 'evidence/live.png': png(4), 'RESULT.json': json({ status: 'fixed', note: 'Đã hết lỗi', criteria: [{ id: 'TC-1', ok: true, seen: 'Ảnh đúng tỷ lệ' }], luu_y: ['Đã kiểm trên trang thật'] }) })
+    },
+  }, { github: async request => {
+    requests.push(request)
+    return request.op === 'deliver' ? { status: 'done', pr: 7, head: 'h1' } : { status: 'merged', head: 'h1', commit: 'c1', deployed: 'verified' }
+  } })
+  const { team, ctx } = s
+  const { id } = team.create('listener', { du_an: 'demo', so: 101, tieu_de: 'Ảnh', noi_dung: 'Ảnh méo', nguon: 'tg:1/1', luu_y: [notes[0]] })
+  await clarify(ctx, team.claim('ba', 'ba'))
+  await reproduce(ctx, team.claim('qa', 'qa'))
+  await propose(ctx, team.claim('dev', 'dev'))
+  const [[kind, message]] = s.told()
+  assert.equal(kind, 'can-duyet')
+  for (const note of notes.slice(0, 4)) assert.ok(message.includes(note))
+  team.event('owner', id, 'duyet')
+  s.assign(id)
+  await fix(ctx, s.dev())
+  const folder = docs(join(ctx.cfg.tickets, 'demo/ticket-101'))
+  writeFileSync(join(folder, 'nghiem-thu.md'), 'NHAT_KY_RIENG')
+  writeFileSync(join(folder, 'ban-sua.md'), 'NHAT_KY_RIENG')
+  await accept(ctx, team.claim('qa', 'qa'))
+  assert.match(readFileSync(join(folder, 'nghiem-thu.md'), 'utf8'), /TC-1.*Ảnh đúng/)
+  await deliver(ctx, team.claim('giao', 'giao'))
+  assert.deepEqual(requests[0].report.luu_y, notes)
+  await watch(ctx)
+  assert.equal((await live(ctx, team.claim('qa', 'qa'))).trang_thai, 'hoan-thanh')
+  assert.deepEqual(team.history(id).at(-1).du_lieu.luu_y, ['Đã kiểm trên trang thật'])
+  assert.deepEqual(readdirSync(folder).sort(), files.sort())
+  assert.match(readFileSync(join(folder, 'nghiem-thu.md'), 'utf8'), /Trang thật đạt[\s\S]*Đã hết lỗi/)
+  assert.match(readFileSync(join(folder, 'so-ban-giao.md'), 'utf8'), /da-tao-pr[\s\S]*da-merge[\s\S]*kiem-dat.*Hoàn thành/)
+})
+
+test('a live verdict needs its own observations, while an inconclusive check reaches the Owner', async t => {
+  const answers = [{ status: 'fixed' }, { status: 'still' }, { status: 'fixed', criteria: [{ id: 'TC-1', ok: false, seen: 'Còn méo' }] }, { status: 'unsure' }]
+  const s = await setup(t, { live: ({ ticketDir: d }) => place(d, { 'evidence/live.png': png(4),
+    'RESULT.json': json({ note: 'Kiểm ảnh', ...answers.shift() }) }) })
+  const id = await s.toDeliver(), { team, ctx } = s
+  team.event('giao', id, 'da-tao-pr', { pr: 7 }, team.claim('giao', 'giao').key)
+  team.event('giao', id, 'da-merge', { commit: 'abc', boi: 'owner' })
+  const check = () => live(ctx, team.claim('qa', 'qa'))
+  for (let i = 0; i < 3; i++) {
+    await assert.rejects(check(), /criteria/)
+    assert.equal(team.get(id).trang_thai, 'da-trien-khai')
+  }
+  assert.equal((await check()).trang_thai, 'cho-owner')
+  assert.equal(team.history(id).at(-1).du_lieu.chua_ket_luan, true)
+  assert.equal(team.takeMessage('listener', 'listener'), null)
+})
+
+test('two criteria survive a round trip by ID, even when QA checks the second one first', async t => {
+  const checks = ['TC-1: Đúng tỷ lệ', 'TC-2: Có mô tả']
+  const criteria = [{ id: 'TC-2', ok: true, seen: 'Chữ rõ' }, { id: 'TC-1', ok: true, seen: 'Ảnh rõ' }]
+  const s = await setup(t, {
+    propose: ({ ticketDir: d, prompt }) => {
+      assert.match(prompt, /TC-2: Mô tả/)
+      place(d, { 'PLAN.json': json({ ...PLAN, checks }) })
+    },
+    fix: ({ ticketDir: d }) => place(d, { 'evidence/before.png': png(1), 'evidence/after.png': png(2), 'repo/src/a.tsx': 'const a = 10;\n',
+      'journal/buoc-01.md': note('Đã sửa'), 'RESULT.json': json({ ...DONE, checks }) }),
+    accept: ({ ticketDir: d }) => place(d, { 'evidence/check.png': png(3), 'NGHIEM-THU.json': json({ status: 'pass', note: 'Đạt', criteria }) }),
+  })
+  const { id } = s.add(), { team, ctx } = s
+  team.event('ba', id, 'ro-viec', { ...CLEAR, tieu_chi: ['Tỷ lệ', 'Mô tả'] }, team.claim('ba', 'ba').key)
+  await propose(ctx, team.claim('dev', 'dev'))
+  team.event('owner', id, 'duyet')
+  s.assign(id)
+  await fix(ctx, s.dev())
+  assert.deepEqual(team.history(id).at(-1).du_lieu.checks, checks)
+  await accept(ctx, team.claim('qa', 'qa'))
+  const result = team.history(id).at(-1).du_lieu
+  assert.deepEqual(result.criteria, criteria)
+  assert.match(result.bang_chung, /TC-2 Đạt: Mô tả — Chữ rõ/)
+  assert.match(result.bang_chung, /TC-1 Đạt: Tỷ lệ — Ảnh rõ/)
+})
+
+test('an incomplete DEV result never gets published or sent to QA', async t => {
+  let uploads = 0
+  const s = await setup(t, { fix: ({ ticketDir: d }) => place(d, { 'evidence/before.png': png(1), 'evidence/after.png': png(2),
+    'repo/src/a.tsx': 'const a = 10;\n', 'RESULT.json': json({ ...DONE, checks: ['TC-2: Khác'] }) }) }, { upload: async () => { uploads++; return [] } })
+  const id = s.toFix()
+  assert.equal((await fix(s.ctx, s.dev())).trang_thai, 'cho-owner')
+  assert.match(s.team.history(id).at(-1).du_lieu.cau_hoi, /checks.*TC-1/)
+  assert.equal(uploads, 0)
+  assert.equal(s.team.get(id).ban_sua, null)
+})
+
+test('a secret in DEV notes refuses the result before images, fix or Owner escalation, and a clean retry works', async t => {
+  const key = 'ghp_' + 'a1B2'.repeat(9)
+  let uploads = 0, tries = 0
+  const s = await setup(t, { fix: ({ ticketDir: d }) => place(d, { 'repo/src/a.tsx': 'const a = 10;\n',
+    'evidence/before.png': png(1), 'evidence/after.png': png(2),
+    'RESULT.json': json({ ...DONE, luu_y: [tries++ ? 'Kiểm màn hẹp' : 'Đừng ghi ' + key] }) }) },
+  { upload: async () => { uploads++; return [] } })
+  const id = s.toFix()
+  await assert.rejects(fix(s.ctx, s.dev()), error => error.code === 'secret' && error.field === 'luu_y' && !error.message.includes(key))
+  assert.equal(uploads, 0)
+  assert.equal(s.team.get(id).trang_thai, 'dang-lam')
+  assert.equal(s.team.get(id).ban_sua, null)
+  assert.ok(!json(s.team.history(id)).includes(key))
+  assert.equal((await fix(s.ctx, s.dev())).trang_thai, 'dang-kiem')
+  assert.equal(uploads, 1)
+  assert.deepEqual(s.team.history(id).at(-1).du_lieu.luu_y, ['Kiểm màn hẹp'])
 })
 
 test('an interrupted DEV goes on from its last step, with its code and its pictures', async t => {
@@ -93,7 +230,7 @@ test('no step and no fix: DEV asks the Owner instead of trying for ever', async 
 })
 
 test('a fix that QA refuses goes back to DEV with the reason, and starts from the refused code', async t => {
-  const s = await setup(t, { accept: ({ ticketDir: d }) => place(d, { 'NGHIEM-THU.json': json({ status: 'fail', note: 'Điện thoại vẫn méo', criteria: [{ ok: false, seen: 'méo' }] }) }),
+  const s = await setup(t, { accept: ({ ticketDir: d }) => place(d, { 'NGHIEM-THU.json': json({ status: 'fail', note: 'Điện thoại vẫn méo', criteria: [{ id: 'TC-1', ok: false, seen: 'méo' }] }) }),
     repair: ({ ticketDir: d }) => {
       assert.equal(readFileSync(join(d, 'repo/src/a.tsx'), 'utf8'), 'const a = 10;\nconst b = 2;\n')
       assert.match(readFileSync(join(d, 'context/CI.json'), 'utf8'), /Điện thoại vẫn méo/)
@@ -113,6 +250,26 @@ test('DEV says when it needs more files or a decision', async t => {
   const id = s.toFix()
   await fix(s.ctx, s.dev())
   assert.match(s.team.history(id).at(-1).du_lieu.cau_hoi, /Cần sửa thêm b\n.*src\/b\.tsx/)
+})
+
+test('a DEV question follows the ticket to BA or QA and disappears from the next handoff', async t => {
+  for (const peer of ['ba', 'qa']) {
+    const problem = { status: 'unclear', return_to: peer, summary: 'Thiếu kích thước', questions: ['Khung rộng bao nhiêu?'], proposed: [], findings: [], checks: [] }
+    const s = await setup(t, { propose: ({ ticketDir: d }) => place(d, { 'PLAN.json': json(problem) }) })
+    const { id } = s.add(), { team, ctx } = s
+    team.event('ba', id, 'ro-loi', CLEAR, team.claim('ba', 'ba').key)
+    team.event('qa', id, 'tai-hien-duoc', { cach_tai_hien: 'Mở trang' }, team.claim('qa', 'qa').key)
+    await propose(ctx, team.claim('dev', 'dev'))
+    team.event('listener', id, 'bo-sung', { noi_dung: 'Trang đầu' })
+    await (peer === 'ba' ? clarify : reproduce)(ctx, team.claim(peer, peer))
+    const { ticketDir, prompt } = s.calls.at(-1)
+    const file = join(ticketDir, 'context', 'cau-hoi.md')
+    assert.ok(prompt.includes('context/cau-hoi.md') && prompt.includes(problem.questions[0]))
+    assert.match(readFileSync(file, 'utf8'), /Thiếu kích thước\s+Khung rộng bao nhiêu\?/)
+    if (peer === 'ba') await reproduce(ctx, team.claim('qa', 'qa'))
+    assert.equal((await propose(ctx, team.claim('dev', 'dev'))).trang_thai, 'cho-owner')
+    assert.equal(existsSync(file), false)
+  }
 })
 
 test('a proposal outside the source, on guarded files or without an answer goes to the Owner', async t => {
@@ -140,7 +297,7 @@ test('the profile of Microbig says what tg-triage has in its code', () => {
 })
 
 test('QA accepts only with every criterion, a picture, and untouched code', async t => {
-  const pass = { status: 'pass', note: 'Đúng', criteria: [{ ok: true, seen: 'Đúng' }] }
+  const pass = { status: 'pass', note: 'Đúng', criteria: [{ id: 'TC-1', ok: true, seen: 'Đúng' }] }
   const bad = [
     ({ ticketDir: d }) => place(d, { 'evidence/check.png': png(3), 'NGHIEM-THU.json': json({ ...pass, criteria: [] }) }),
     ({ ticketDir: d }) => place(d, { 'NGHIEM-THU.json': json(pass) }),
@@ -154,10 +311,47 @@ test('QA accepts only with every criterion, a picture, and untouched code', asyn
     await assert.rejects(accept(s.ctx, s.team.claim('qa', 'qa')))
     assert.equal(s.team.get(id).trang_thai, 'dang-kiem')
   }
-  const s = await setup(t, { accept: ({ ticketDir: d }) => place(d, { 'evidence/check.png': png(3), 'NGHIEM-THU.json': json({ ...pass, criteria: [{ ok: false, seen: 'méo' }] }) }) })
+  const s = await setup(t, { accept: ({ ticketDir: d }) => place(d, { 'evidence/check.png': png(3), 'NGHIEM-THU.json': json({ ...pass, criteria: [{ id: 'TC-1', ok: false, seen: 'méo' }] }) }) })
   s.toFix()
   await fix(s.ctx, s.dev())
   assert.equal((await accept(s.ctx, s.team.claim('qa', 'qa'))).trang_thai, 'dang-lam', '"pass" with a criterion that fails is a failure')
+})
+
+test('QA gets the newest picture of the fix and only its own evidence', async t => {
+  let seen
+  const s = await setup(t, {
+    reproduce: ({ ticketDir: d }) => place(d, { 'RESULT.md': 'Ảnh méo ở đầu trang', 'TAI-HIEN.json': json({ status: 'reproduced', summary: 'Ảnh méo', page: '/a', steps: ['Mở trang'] }), 'evidence/01.png': png(5) }),
+    propose: ({ ticketDir: d }) => place(d, { 'PLAN.json': json(PLAN), 'evidence/extra.md': 'Suy nghĩ của DEV', 'evidence/dev.png': png(6), 'RESULT.md': 'DEV viết đè' }),
+    repair: ({ ticketDir: d }) => place(d, { 'evidence/after.png': png(7), 'repo/src/a.tsx': 'const a = 11;\nconst b = 2;\n', 'RESULT.json': json(DONE) }),
+    accept: ({ ticketDir: d }) => {
+      const context = join(d, 'context')
+      seen = [readFileSync(join(context, 'before.png')), readFileSync(join(context, 'after.png')), readdirSync(join(context, 'tai-hien/evidence')), readFileSync(join(context, 'tai-hien/RESULT.md'), 'utf8')]
+      place(d, { 'NGHIEM-THU.json': json({ status: 'fail', note: 'Vẫn méo', criteria: [{ id: 'TC-1', ok: false, seen: 'méo' }] }) })
+    },
+  })
+  const { id } = s.add()
+  await clarify(s.ctx, s.team.claim('ba', 'ba'))
+  await reproduce(s.ctx, s.team.claim('qa', 'qa'))
+  await propose(s.ctx, s.team.claim('dev', 'dev'))
+  s.team.event('owner', id, 'duyet')
+  s.assign(id)
+  for (const after of [2, 7]) {
+    await fix(s.ctx, s.dev())
+    await accept(s.ctx, s.team.claim('qa', 'qa'))
+    assert.deepEqual(seen, [png(1), png(after), ['01.png'], 'Ảnh méo ở đầu trang'])
+  }
+})
+
+test('an empty report is no reproduction, and a verdict says which criterion lacks what', async t => {
+  const s = await setup(t, { reproduce: ({ ticketDir: d }) => place(d, { 'RESULT.md': ' \n', 'TAI-HIEN.json': json({ status: 'reproduced', summary: 'Méo', steps: ['Mở'] }) }),
+    accept: ({ ticketDir: d }) => place(d, { 'evidence/check.png': png(3), 'NGHIEM-THU.json': json({ status: 'pass', note: 'Đúng', criteria: [{ id: 'TC-1', ok: true, seen: '' }] }) }) })
+  s.add()
+  await clarify(s.ctx, s.team.claim('ba', 'ba'))
+  await assert.rejects(reproduce(s.ctx, s.team.claim('qa', 'qa')), code('result'))
+  s.team.event('owner', s.team.list()[0].id, 'dung', { ly_do: 'thử' })
+  s.toFix()
+  await fix(s.ctx, s.dev())
+  await assert.rejects(accept(s.ctx, s.team.claim('qa', 'qa')), /criteria\.TC-1\.seen/)
 })
 
 test('the program runs the checks of the project itself; QA does not run them twice', async t => {

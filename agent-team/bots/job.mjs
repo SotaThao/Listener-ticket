@@ -3,7 +3,9 @@
 import { createHash } from 'node:crypto'
 import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { brief, FOREVER } from './context.mjs'
+import { validateResult } from '../core/contracts.mjs'
+import { Refused as InvalidAnswer } from '../step-journal/note.mjs'
+import { answerOf, brief, FOREVER, reportOf } from './context.mjs'
 import { commitBaseline, createProgressTracker, exportTree, holdsSecret, pngSize, readResult, Refused, splitModel, treeOf, writeFiles } from './tg-triage.mjs'
 
 const JOB = /^\d{1,10}-(?:fix|repair|live)-[0-9a-f]{16}$/
@@ -65,13 +67,13 @@ async function prepare(ctx, job, work, signal) {
   const context = join(work, 'context'), { project, cfg } = ctx, ticket = join(cfg.tickets, project.ma, 'ticket-' + job.number)
   mkdirSync(join(work, 'evidence'), { recursive: true })
   mkdirSync(context, { recursive: true })
-  for (const [from, to] of [['context/anh', 'anh'], ['context/request.md', 'request.md'], ['context/messages.md', 'messages.md'], ['context/owner.md', 'owner.md'], ['RESULT.md', 'tai-hien/RESULT.md'], ['evidence', 'tai-hien/evidence']]) {
-    if (existsSync(join(ticket, from))) cpSync(join(ticket, from), join(context, to), { recursive: true })
-  }
+  const given = ['anh', 'request.md', 'messages.md', 'owner.md', 'luu-y.md', 'ban-giao'].map(name => ['context/' + name, name])
+  for (const [from, to] of given) if (existsSync(join(ticket, from))) cpSync(join(ticket, from), join(context, to), { recursive: true })
+  if (existsSync(reportOf(ctx, job.number))) cpSync(reportOf(ctx, job.number), join(context, 'tai-hien'), { recursive: true })
   if (job.kind === 'live') {
-    for (const name of ['before.png', 'after.png']) {
-      const picture = join(cfg.jobs, `${job.source}-${name}`)
-      if (JOB.test(job.source || '') && existsSync(picture)) copyFileSync(picture, join(context, name))
+    for (const [name, source] of [['before.png', job.source], ['after.png', job.after]]) {
+      const picture = join(cfg.jobs, `${source}-${name}`)
+      if (JOB.test(source || '') && existsSync(picture)) copyFileSync(picture, join(context, name))
     }
     writeFileSync(join(context, 'LIVE.json'), JSON.stringify({ page: job.page, steps: job.steps, change: job.change, cause: job.cause }, null, 2))
     return null
@@ -146,9 +148,17 @@ export async function runJob(ctx, job, { bot, agent = ctx.deps.agent, check = tr
     })
     if (run?.usage) out.usage = run.usage
     guard()
+    // The shared runner reads only its own fields. Keep the ticket fields from the same Agent reply.
+    const answer = bot === 'dev' || job.kind === 'live' ? answerOf(work, 'RESULT.json') : {}
+    out.luu_y = answer.luu_y
     const result = readResult(work, job.kind), pictures = join(work, 'evidence')
+    if (bot === 'dev') {
+      result.checks = answer.checks
+      validateResult(result, job.plan)
+    }
     const keep = names => { for (const name of names) copyFileSync(join(pictures, name), join(cfg.jobs, `${job.id}-${name}`)) }
     if (job.kind === 'live') {
+      result.criteria = answer.criteria
       pngSize(join(pictures, 'live.png'))
       keep(['live.png'])
       Object.assign(out, { state: 'done', result, evidence: ['live.png'] })
@@ -167,7 +177,7 @@ export async function runJob(ctx, job, { bot, agent = ctx.deps.agent, check = tr
       if (JSON.stringify(changedFiles(source.repo, source.tree, job.scope, project.tep)) !== JSON.stringify(files)) throw new Refused('changed_by_checks')
       keep(names)
       let uploaded = []
-      if (job.kind === 'fix') {
+      if (bot === 'dev' && names.length) {
         progress.setStage('check', 'upload_evidence', 'Tải ảnh trước và sau lên GitHub')
         try { uploaded = await ctx.deps.upload({ ticketDir: work, task, pngs: names }) } catch (error) { console.error(`[${bot}] ${project.ma}#${job.number}: chưa tải được ảnh: ${error.message}`) }
       }
@@ -179,9 +189,11 @@ export async function runJob(ctx, job, { bot, agent = ctx.deps.agent, check = tr
   } catch (error) {
     // The abort can surface as any error of the step it interrupted. An Agent may also have stopped on purpose.
     const code = signal.aborted ? 'cancelled' : error.code || error.message, stopped = ['blocked', 'needs_scope'].includes(error.code), known = stopped || error instanceof Refused
-    Object.assign(out, { state: stopped ? 'stopped' : 'failed', code: String(code).slice(0, 40), reason: error.reason || (known ? error.detail : '') || '',
+    // Retry a rejected answer through the normal bot loop, even when DEV has no new step to resume.
+    if (!signal.aborted && error instanceof InvalidAnswer && error.field === 'luu_y') out.invalidNotes = error
+    Object.assign(out, { state: stopped ? 'stopped' : 'failed', code: String(code).slice(0, 40), reason: error instanceof InvalidAnswer ? error.message : error.reason || (known ? error.detail : '') || '',
       ...(error.checks ? { checks: error.checks } : {}), ...(error.paths?.length ? { paths: error.paths } : {}) })
-    if (!known) console.error(`[${bot}] ${project.ma} ${job.id}: ${error.message}`)
+    if (!known && !(error instanceof InvalidAnswer)) console.error(`[${bot}] ${project.ma} ${job.id}: ${error.message}`)
     progress.finish('failed', { error: out.reason || out.code, last_action: 'error', last_detail: out.reason || out.code })
   } finally {
     // The pictures and the changes are handed over by now: only the logs and the result stay, for looking back.

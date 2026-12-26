@@ -97,6 +97,72 @@ class Deliver(Case):
         self.assertEqual(done, self.do("deliver"))
         self.assertEqual(writes, len(self.github.writes()))
 
+    def test_notes_follow_the_same_pr_without_mentions_or_private_data(self):
+        done = self.do("deliver")
+        pull = self.github.pulls[done["pr"]]
+        self.assertNotIn("### Lưu ý", pull["body"])
+        self.ask["report"]["luu_y"] = ["Kiểm thêm màn hình hẹp", "Xem lại @ai #3\n[mở](https://example.org)", "Mật khẩu là abcdef"]
+        self.assertEqual(done, self.do("deliver", pr=done["pr"]))
+        body = self.github.pulls[done["pr"]]["body"]
+        self.assertIn("### Lưu ý\n- Kiểm thêm màn hình hẹp\n- Xem lại", body)
+        for text in ("@ai", "#3", "https://example.org", "abcdef"):
+            self.assertNotIn(text, body)
+        writes = len(self.github.writes())
+        self.assertEqual(done, self.do("deliver", pr=done["pr"]))
+        self.assertEqual(writes, len(self.github.writes()))
+
+    def test_secret_notes_are_hidden_once_and_never_block_delivery_or_retries(self):
+        token = "ghp_" + "a1B2" * 9
+        hidden = "Có lưu ý đã bị ẩn vì có thể chứa khóa hoặc token."
+        self.ask["report"]["luu_y"] = ["Không hiện cả câu " + token, "Chỉ kiểm khung hẹp", 'password = "private-example"']
+        with mock.patch.object(self.github, "post", wraps=self.github.post) as posted:
+            done = self.do("deliver")
+            self.assertEqual("done", done["status"])
+            for private in (token, "Không hiện cả câu", "password =", "private-example"):
+                self.assertNotIn(private, str(posted.call_args_list))
+        body = self.github.pulls[done["pr"]]["body"]
+        self.assertIn("### Lưu ý\n- Chỉ kiểm khung hẹp\n- " + hidden, body)
+        self.assertEqual(1, body.count(hidden))
+        writes = len(self.github.writes())
+        self.assertEqual(done, self.do("deliver", pr=done["pr"]))
+        self.assertEqual(writes, len(self.github.writes()))
+        self.ask["report"]["luu_y"] = ["Chỉ có khóa " + token]
+        with mock.patch.object(self.github, "patch", wraps=self.github.patch) as patched:
+            self.assertEqual(done, self.do("deliver", pr=done["pr"]))
+            self.assertNotIn(token, str(patched.call_args_list))
+        self.assertTrue(self.github.pulls[done["pr"]]["body"].endswith("### Lưu ý\n- " + hidden))
+
+    def test_nothing_private_in_the_title_the_commit_or_the_text(self):
+        token = "ghp_" + "a1B2" * 9
+        self.ask["title"] = "Mật khẩu là hoa sen trắng, không vào được"
+        self.ask["report"]["agent"].update(cause="Gọi 0912 345 678\nDùng " + token, change="mk: abc def\nXem www.example.org/a")
+        self.ask["report"]["luu_y"] = ["Pass là một hai ba"]
+        done = self.do("deliver")
+        public = json.dumps([self.github.pulls[done["pr"]], self.github.commits[done["head"]].get("message")], ensure_ascii=False)
+        for private in ("hoa", "sen", "trắng", "0912", "345 678", token, "abc", "def", "www.", "hai ba"):
+            self.assertNotIn(private, public)
+        self.assertIn("không vào được", public)
+
+    def test_very_many_notes_still_fit(self):
+        self.ask["report"]["luu_y"] = [f"Lưu ý {i} " + "x" * 900 for i in range(200)]
+        body = self.github.pulls[self.do("deliver")["pr"]]["body"]
+        self.assertLess(len(body), 60000)
+        self.assertIn("Còn 170 lưu ý", body)
+
+    def test_a_pull_request_closed_after_a_lost_answer_is_used_again_and_a_merged_one_is_not(self):
+        first = self.do("deliver")["pr"]
+        self.github.pulls[first]["state"] = "closed"
+        self.assertEqual(first, self.do("deliver")["pr"])
+        self.assertEqual("open", self.github.pulls[first]["state"])
+        self.github.pulls[first].update(state="closed", merged_at="2026-12-26T00:00:00Z")
+        self.assertNotEqual(first, self.do("deliver")["pr"])
+
+    def test_a_renamed_file_is_other_content(self):
+        pr = self.ready()["pr"]
+        self.assertEqual([], self.do("look", pr=pr)["reasons"])
+        self.github.pr_files[pr][0].update(status="renamed", previous_filename=FILE_B)
+        self.assertIn("other_content", self.do("look", pr=pr)["reasons"])
+
     def test_a_lost_answer_makes_nothing_twice(self):
         for method, path in (("POST", "/git/refs"), ("POST", "/pulls$")):
             with self.subTest(path):
@@ -222,6 +288,13 @@ class LookAndMerge(Case):
 class Issue(Case):
     def put(self, *messages, **more):
         return self.do("issue", **{"source": "tg:-100/5", "title": "Ảnh méo", "messages": messages, **more})
+
+    def test_many_long_messages_fit_and_the_phone_number_is_left_out(self):
+        self.put("Gọi 0912 345 678", *["dài " * 900] * 30)
+        body = self.github.issues[1]["body"]
+        self.assertLess(len(body), 60000)
+        self.assertRegex(body, r"Còn \d+ tin, xem trong Admin")
+        self.assertNotIn("0912", body)
 
     def test_once_for_each_source(self):
         self.github.fail("POST", "/issues", applied=True)

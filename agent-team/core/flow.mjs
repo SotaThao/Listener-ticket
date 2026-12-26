@@ -1,6 +1,7 @@
 // The life of a ticket: who may say what in which state, and where the ticket goes next. No clock and no storage here.
 // Business rules: section 6.1 and MM-91..MM-110 of the multi-machine agent team document.
 import { Refused } from '../step-journal/note.mjs'
+import { CONTRACTS as C, number, oneOf, text, validate } from './contracts.mjs'
 
 export const ROLES = {
   listener: 'Listener', ba: 'BA', dev: 'DEV',
@@ -30,20 +31,24 @@ export const BEFORE_APPROVAL = ['dang-lam-ro', 'dang-tai-hien', 'dang-de-xuat']
 export const HOLDS_FILES = ['dang-lam', 'dang-chuyen', 'dang-kiem', 'dang-giao', 'cho-merge']
 export const REPAIRS = 1, MOVES = 2 // MM-26, MM-24
 
-const text = value => typeof value === 'string' && value.trim() !== ''
-const texts = value => Array.isArray(value) && value.length > 0 && value.every(text)
-const number = value => Number.isInteger(value) && value > 0
-const oneOf = (...list) => value => list.includes(value)
-const file = value => text(value) && !/^[/\\]|^[a-z]:|[*?\0]|\/$/i.test(value) && !value.split(/[/\\]/).some(part => part === '..' || part === '')
-const files = value => texts(value) && value.every(file)
-
+const on = (contract, go) => ({ [contract.event]: { ...contract, go } })
 const to = trang_thai => () => ({ trang_thai })
 const ask = by => ({ by, need: { cau_hoi: text }, go: to('cho-owner') })
-const clear = trang_thai => ({ by: 'ba', need: { tieu_chi: texts, uu_tien: oneOf(1, 2, 3), do_kho: oneOf('de', 'vua', 'kho') },
-  // The Owner decides the priority. What BA says counts only until then.
-  go: (t, d) => ({ trang_thai, tieu_chi: d.tieu_chi, do_kho: d.do_kho, ...(t.uu_tien_owner ? {} : { uu_tien: d.uu_tien }) }) })
+// The Owner decides the priority. What BA says counts only until then.
+// Other criteria are another scope: what the Owner approved, and the permission to merge it, are gone (MM-119, EC-80).
+const clear = trang_thai => (t, d) => ({ trang_thai, tieu_chi: d.tieu_chi, do_kho: d.do_kho, ...(t.uu_tien_owner ? {} : { uu_tien: d.uu_tien }),
+  ...(t.duyet && JSON.stringify(t.tieu_chi) !== JSON.stringify(d.tieu_chi) ? { duyet: 0, uy_quyen: 0 } : {}) })
+// The last BA classification and the Owner's answer live in the queue, never in the Agent's reply.
+const askPeer = (contract, destination) => on(contract, (ticket, data, history) => {
+  if (ticket.duyet) return { trang_thai: 'cho-owner' }
+  if (contract === C.toQA && history.findLast(e => [C.bug.event, C.work.event].includes(e.su_kien))?.su_kien !== C.bug.event) {
+    throw new Refused('not_bug', 'Chỉ ticket lỗi mới được trả QA để tái hiện.')
+  }
+  const last = history.findLast(e => e.su_kien === contract.event || (e.vai === 'owner' && e.su_kien === 'tra-loi'))
+  return { trang_thai: last?.su_kien === contract.event ? 'cho-owner' : destination }
+})
 /** One repair for each ticket, shared by the acceptance and CI (MM-105). */
-const repair = by => ({ by, need: { ly_do: text }, go: t => t.vong_sua < REPAIRS ? { trang_thai: 'dang-lam', vong_sua: t.vong_sua + 1 } : { trang_thai: 'cho-owner' } })
+const repair = t => t.vong_sua < REPAIRS ? { trang_thai: 'dang-lam', vong_sua: t.vong_sua + 1 } : { trang_thai: 'cho-owner' }
 /** Merged, but not the way it should be: the deployment failed, or a newer fix was still on its way. */
 const badMerge = { by: 'giao', need: { commit: text, ly_do: text }, go: (t, d) => ({ trang_thai: 'cho-owner', commit_merge: d.commit }) }
 const BACK = ['dang-lam-ro', 'dang-tai-hien', 'dang-de-xuat', 'san-sang']
@@ -55,52 +60,51 @@ const back = { by: 'owner', need: { den: oneOf(...BACK) }, go(t, d) {
 } }
 
 const EVENTS = {
-  'dang-lam-ro': { 'hoi-khach': { by: 'ba', need: { cau_hoi: text }, go(t) {
+  'dang-lam-ro': { ...on(C.askCustomer, t => {
     if (t.nguon === 'owner') throw new Refused('no_customer', 'Ticket do Owner giao, không có khách để hỏi. Dùng hoi-owner.')
     return { trang_thai: 'cho-khach' }
-  } }, 'hoi-owner': ask('ba'), 'ro-loi': clear('dang-tai-hien'), 'ro-viec': clear('dang-de-xuat') },
+  }), 'hoi-owner': ask('ba'), ...on(C.bug, clear('dang-tai-hien')), ...on(C.work, clear('dang-de-xuat')) },
   // The Owner may answer for a customer who cannot be reached on the channel.
-  'cho-khach': { 'khach-tra-loi': { by: 'listener', need: { noi_dung: text }, go: to('dang-lam-ro') }, 'tra-loi': back },
+  'cho-khach': { ...on(C.reply, to('dang-lam-ro')), 'tra-loi': back },
   'dang-tai-hien': {
-    'tai-hien-duoc': { by: 'qa', need: { cach_tai_hien: text }, go: to('dang-de-xuat') },
-    'khong-tai-hien': { by: 'qa', need: { ly_do: text }, go: to('dang-lam-ro') },
+    ...on(C.reproduced, to('dang-de-xuat')),
+    ...on(C.missing, to('dang-lam-ro')),
     'hoi-owner': ask('qa'),
   },
   'dang-de-xuat': {
+    ...askPeer(C.toBA, 'dang-lam-ro'), ...askPeer(C.toQA, 'dang-tai-hien'),
     // A new proposal is a new scope: the approval and the permission to merge of the old one are gone (MM-41).
-    'de-xuat': { by: 'dev', need: { nguyen_nhan: text, cach_sua: text, tep: files },
-      go: (t, d) => ({ trang_thai: 'cho-duyet', de_xuat: { nguyen_nhan: d.nguyen_nhan, cach_sua: d.cach_sua, tep: d.tep, ...(d.ke_hoach ? { ke_hoach: d.ke_hoach } : {}) }, duyet: 0, uy_quyen: 0 }) },
+    ...on(C.proposal, (t, d) => ({ trang_thai: 'cho-duyet', de_xuat: { nguyen_nhan: d.nguyen_nhan, cach_sua: d.cach_sua, tep: d.tep, ke_hoach: d.ke_hoach }, duyet: 0, uy_quyen: 0 })),
     'hoi-owner': ask('dev'),
   },
   'cho-duyet': {
     duyet: { by: 'owner', go: () => ({ trang_thai: 'san-sang', duyet: 1, vong_sua: 0, chuyen: 0 }) },
     'tra-lai': { by: 'owner', need: { ly_do: text }, go: to('dang-de-xuat') },
   },
-  'san-sang': { 'giao-may': { by: 'dieu-phoi', need: { may: text, model: text }, go: (t, d) => ({ trang_thai: 'dang-lam', may: d.may, model: d.model }) },
+  'san-sang': { ...on(C.assign, (t, d) => ({ trang_thai: 'dang-lam', may: d.may, model: d.model })),
     'hoi-owner': ask('dieu-phoi') },
   'dang-lam': {
     'bat-dau': { by: 'dev', need: { duyet: number, main: text }, go: () => ({}) }, // which approval, on which version of main
-    'tra-ban-sua': { by: 'dev', need: { ban_sua: text }, go: (t, d) => ({ trang_thai: 'dang-kiem', ban_sua: d.ban_sua }) },
+    ...on(C.fix, (t, d) => ({ trang_thai: 'dang-kiem', ban_sua: d.ban_sua })),
     'hoi-owner': ask('dev'),
     'mat-may': { by: 'dieu-phoi', need: { ly_do: text }, go: t => ({ trang_thai: t.chuyen < MOVES ? 'dang-chuyen' : 'cho-owner' }) },
   },
-  'dang-chuyen': { 'giao-may': { by: 'dieu-phoi', need: { may: text, model: text, ly_do: text },
-    go: (t, d) => ({ trang_thai: 'dang-lam', may: d.may, model: d.model, chuyen: t.chuyen + 1 }) }, 'hoi-owner': ask('dieu-phoi') },
-  'dang-kiem': { 'nghiem-thu-dat': { by: 'qa', need: { bang_chung: text }, go: to('dang-giao') }, 'khong-dat': repair('qa'), 'hoi-owner': ask('qa') },
+  'dang-chuyen': { ...on(C.reassign, (t, d) => ({ trang_thai: 'dang-lam', may: d.may, model: d.model, chuyen: t.chuyen + 1 })), 'hoi-owner': ask('dieu-phoi') },
+  'dang-kiem': { ...on(C.accepted, to('dang-giao')), ...on(C.rejected, repair), 'hoi-owner': ask('qa') },
   'dang-giao': { 'da-tao-pr': { by: 'giao', need: { pr: number }, go(t, d) {
     if (t.pr && t.pr !== d.pr) throw new Refused('second_pr', `Ticket đã có PR #${t.pr}. Sửa tiếp trên PR đó.`) // MM-15
     return { trang_thai: 'cho-merge', pr: d.pr }
-  } }, 'khong-dat': repair('giao'), 'hoi-owner': ask('giao'), 'merge-loi': badMerge },
-  'cho-merge': { 'ci-loi': repair('giao'), 'hoi-owner': ask('giao'),
+  } }, ...on(C.checks, repair), 'hoi-owner': ask('giao'), 'merge-loi': badMerge },
+  'cho-merge': { ...on(C.ci, repair), 'hoi-owner': ask('giao'),
     // Said right before the merge. It is refused in the same moment the Owner has taken the permission back.
     'bat-dau-merge': { by: 'giao', need: { head: text }, go(t) {
       if (!t.uy_quyen) throw new Refused('not_authorized', 'Ticket chưa được Owner ủy quyền merge.')
       return {}
     } },
     // Merged and live. This has happened on GitHub, whoever did it, so nothing here may refuse it.
-    'da-merge': { by: 'giao', need: { commit: text, boi: oneOf('owner', 'chuong-trinh') }, go: (t, d) => ({ trang_thai: 'da-trien-khai', commit_merge: d.commit }) },
+    ...on(C.merged, (t, d) => ({ trang_thai: 'da-trien-khai', commit_merge: d.commit })),
     'merge-loi': badMerge },
-  'da-trien-khai': { 'kiem-dat': { by: 'qa', need: { bang_chung: text }, go: to('hoan-thanh') }, 'kiem-khong-dat': { by: 'qa', need: { ly_do: text }, go: to('cho-owner') } },
+  'da-trien-khai': { ...on(C.live, to('hoan-thanh')), ...on(C.liveFailed, to('cho-owner')) },
   'cho-owner': { 'tra-loi': back },
   'hoan-thanh': {},
   'da-dung': { 'tra-loi': back },
@@ -119,15 +123,14 @@ const ALWAYS = {
 }
 
 /** What changes on the ticket when `by` says `event`. Throws Refused when it may not, or says too little. */
-export function next(ticket, by, event, data = {}) {
+export function next(ticket, by, event, data = {}, history = []) {
   const state = STATES[ticket.trang_thai]
   const own = Object.hasOwn(EVENTS[ticket.trang_thai], event) ? EVENTS[ticket.trang_thai][event] : null
   const rule = own || (!state.het && Object.hasOwn(ALWAYS, event) ? ALWAYS[event] : null)
   if (!rule) throw new Refused('state', `Ticket đang ở "${state.ten}", không nhận "${event}".`)
   if (rule.by !== by) throw new Refused('role', `${ROLES[by] || by} không được làm "${event}".`)
-  const bad = Object.entries(rule.need || {}).filter(([name, valid]) => !valid(data?.[name])).map(([name]) => name)
-  if (bad.length) throw new Refused('data', `"${event}" thiếu hoặc sai: ${bad.join(', ')}.`)
-  return { change: rule.go(ticket, data), claimed: Boolean(own) && state.lam === by }
+  validate(rule.need, event, data, ticket)
+  return { change: rule.go(ticket, data, history), claimed: Boolean(own) && state.lam === by }
 }
 
 const plain = path => path.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '').normalize('NFC').toLowerCase()
