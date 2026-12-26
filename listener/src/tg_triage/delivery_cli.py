@@ -8,6 +8,7 @@ from . import delivery_files as files
 from . import delivery_flow as flow
 from . import delivery_gate as gate
 from .delivery_github import GitHub, GitHubError
+from .delivery_profiles import MICROBIG, NEXORA, profile
 
 UNITS = ("tg-triage-delivery-intake.service", "tg-triage-delivery-intake.timer",
          "tg-triage-delivery.service", "tg-triage-delivery.timer", "tg-triage-delivery.path")
@@ -33,7 +34,8 @@ def add_commands(commands):
     intake = commands.add_parser("delivery-intake", help="copy read-only GĐ1/Agent facts for GĐ3")
     preflight = commands.add_parser("delivery-preflight", help="read-only GĐ3 install check")
     for command in (worker, intake, preflight):
-        command.add_argument("--root", type=Path, default=files.ROOT)
+        command.add_argument("--project", choices=(MICROBIG, NEXORA), default=MICROBIG)
+        command.add_argument("--root", type=Path)
     for command in (worker, preflight):
         command.add_argument("--gates", type=Path)
         command.add_argument("--token-file", type=Path)
@@ -54,10 +56,28 @@ def _token(path):
     return value if value and not any(c.isspace() for c in value) else None
 
 
+def _overlaps_nexora(args):
+    other = profile(NEXORA)
+    for key in ("root", "review_state", "routes", "gates", "token_file"):
+        value = getattr(args, key, None)
+        if value is not None:
+            path = Path(value).resolve()
+            if any(path == p or path in p.parents or p in path.parents for p in
+                   (other.delivery, other.reports, other.config, other.work)):
+                return True
+    return False
+
+
 def run_worker(args):
+    if getattr(args, "project", MICROBIG) == NEXORA:
+        from . import nexora_cli
+        return nexora_cli.run(args)
+    if _overlaps_nexora(args):
+        print("Sai đường dẫn dự án")
+        return 1
     from .delivery_worker import GATES_PATH, Worker, read_gates
 
-    paths = files.Paths(args.root)
+    paths = files.Paths(args.root or files.ROOT)
     token = _token(args.token_file)
     gates = args.gates or GATES_PATH
     worker = Worker(paths, GitHub(token) if token else None, gates=lambda: read_gates(gates))
@@ -67,6 +87,12 @@ def run_worker(args):
 
 
 def run_intake(args):
+    if getattr(args, "project", MICROBIG) == NEXORA:
+        from . import nexora_cli
+        return nexora_cli.run(args)
+    if _overlaps_nexora(args):
+        print("Sai đường dẫn dự án")
+        return 1
     from . import delivery_intake as intake
 
     options = {}
@@ -74,7 +100,7 @@ def run_intake(args):
         options["review_state"] = args.review_state
     if args.routes:
         options["routes"] = args.routes
-    written = intake.run(files.Paths(args.root), **options)
+    written = intake.run(files.Paths(args.root or files.ROOT), **options)
     print("delivery intake exported", len(written))
     return 0
 
@@ -194,10 +220,16 @@ def preflight(paths, github, *, gates, units=Path("/etc/systemd/system"), review
 
 
 def run_preflight(args):
+    if getattr(args, "project", MICROBIG) == NEXORA:
+        from . import nexora_cli
+        return nexora_cli.run(args)
+    if _overlaps_nexora(args):
+        print("Sai đường dẫn dự án")
+        return 1
     from .delivery_worker import GATES_PATH, read_gates
 
     token = _token(args.token_file)
-    report = preflight(files.Paths(args.root), GitHub(token) if token else None,
+    report = preflight(files.Paths(args.root or files.ROOT), GitHub(token) if token else None,
                        gates=read_gates(args.gates or GATES_PATH))
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0 if report["ok"] else 1

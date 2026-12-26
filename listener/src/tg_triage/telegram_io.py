@@ -1159,7 +1159,7 @@ async def run(config, pipeline):
     git_home = None
     sweep_wake = None
     assistant_runtime = getattr(pipeline, 'assistant_runtime', None)
-    delivery = None
+    delivery = nexora_delivery = None
 
     async def initialize():
         await client.connect()
@@ -1206,6 +1206,15 @@ async def run(config, pipeline):
                 delivery = delivery_send.start(client, config)
             except Exception as error:
                 LOG.warning("Delivery sender not started exception=%s", type(error).__name__)
+        if getattr(config, "delivery_nexora_enabled", False) is True:
+            try:
+                from . import delivery_send
+                from .delivery_profiles import NEXORA
+                nexora_delivery = delivery_send.start(client, config, profile=NEXORA)
+                if delivery and nexora_delivery:
+                    nexora_delivery[0].spacing = delivery[0].spacing
+            except Exception as error:
+                LOG.warning("Nexora sender not started exception=%s", type(error).__name__)
         attach_downloader = getattr(pipeline, "set_media_downloader", None)
         if attach_downloader is not None:
             attach_downloader(make_media_downloader(client, asyncio.get_running_loop()))
@@ -1260,11 +1269,15 @@ async def run(config, pipeline):
         if repro is not None:
             repro.request_stop()
         try:
-            if delivery is not None:
-                sender, delivery_task = delivery
-                delivery_task.cancel()
-                await asyncio.wait([delivery_task], timeout=5)
-                sender.close()
+            for running in (delivery, nexora_delivery):
+                if running is not None:
+                    try:
+                        sender, delivery_task = running
+                        delivery_task.cancel()
+                        await asyncio.wait([delivery_task], timeout=5)
+                        sender.close()
+                    except Exception as error:
+                        LOG.warning("Delivery close failed exception=%s", type(error).__name__)
             if notice_task is not None:
                 notice_task.cancel()
                 await asyncio.gather(notice_task, return_exceptions=True)

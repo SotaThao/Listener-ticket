@@ -83,7 +83,7 @@ def iso(timestamp):
 
 
 class Store:
-    def __init__(self, path, *, clock):
+    def __init__(self, path, *, clock, schema=SCHEMA):
         self.clock = clock
         fresh = not path.exists()
         self.db = sqlite3.connect(path, timeout=2.0, isolation_level=None)
@@ -95,7 +95,7 @@ class Store:
             self.db.close()
             raise RuntimeError("delivery database version not supported")
         if version == 0:
-            self.db.executescript("BEGIN;" + SCHEMA + "PRAGMA user_version=1;COMMIT;")
+            self.db.executescript("BEGIN;" + schema + "PRAGMA user_version=1;COMMIT;")
         if fresh and os.name == "posix":
             os.chmod(path, 0o600)
         self.db.execute("INSERT OR IGNORE INTO policy(id,store_id) VALUES(1,?)", (secrets.token_hex(16),))
