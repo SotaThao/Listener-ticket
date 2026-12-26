@@ -13,7 +13,7 @@ dependencies = ["telethon>=1.45,<2", "agentfleet-common==1.0.0", "Pillow==13.0.0
 where = ["src"]
 
 [tool.setuptools.package-data]
-tg_triage = ["gd2_assets.sha256", "admin_static/index.html", "admin_static/app.css", "admin_static/app.js"]
+tg_triage = ["gd2_assets.sha256", "admin_static/index.html", "admin_static/app.css", "admin_static/app.js", "admin_static/team.js"]
 
 [tool.setuptools.data-files]
 "share/tg-triage/editor" = ["editor/editor.mjs", "editor/live.mjs", "editor/boundary.mjs", "editor/browser.mjs"]

@@ -80,6 +80,142 @@ RESULT_FLOW = r"""
 """
 
 
+# The page of the five bots: what waits for the Owner, one decision, a refusal in the server's own words, and no page without that system.
+TEAM_HTTP = r"""
+const sent = [], stamp = "2026-12-26T01:00:00Z", groups = [{ du_an: "demo", kenh: "tg:1", nhom: "8", tin: ["8", "9"], anh: 2, noi_dung: "\n",
+  chi_tiet: [{ ma: "8", anh: 1, noi_dung: "" }, { ma: "9", anh: 1, noi_dung: "" }] }];
+const lost = ["tg:1/5", "tg:2/22"].map((nguon, i) => ({ id: 4 + i, ticket: 1, so: 7, du_an: "demo", noi_dung: "Ảnh nào?", nguon }));
+const placed = [];
+const one = { id: 1, du_an: "demo", so: 7, tieu_de: "Ảnh <b>méo</b>", trang_thai: "cho-duyet", ten_trang_thai: "Chờ duyệt", uu_tien: 2, may: null, pr: null, nguoi_giu: null, uy_quyen: 0, khach: true };
+const other = { ...one, id: 2, so: 6, tieu_de: "Đổi màu", trang_thai: "cho-khach", ten_trang_thai: "Chờ khách" };
+const event = (id, vai, su_kien, tu, den, du_lieu = {}) => ({ id, luc: stamp, vai, ten_vai: vai, su_kien, tu, den, luot: 1, du_lieu });
+const past = [event(1, "listener", "tao", null, "dang-lam-ro"), event(2, "ba", "ro-viec", "dang-lam-ro", "dang-de-xuat"), event(3, "dev", "de-xuat", "dang-de-xuat", "cho-duyet")];
+window.fetch = async (path, options = {}) => {
+  const reply = (status, data) => new Response(JSON.stringify(data), { status }), common = { configured: MODE !== "none", csrf_token: "b".repeat(64), confirm_seconds: 0 };
+  if (path === "/api/me") return reply(200, {});
+  if (path === "/api/agent-team") return reply(200, MODE === "none" ? { configured: false } : { ...common, ok: true, dung_het: false, tam_dung: [], ticket: [other, one], kenh: [], khong_ro: lost, nhom_cho: groups, nhom_con_lai: 5, du_an: [{ ma: "demo", ten: "Dự án thử", repo: "To-Chuc/demo" }, { ma: "kho", ten: "kho", loi: "thiếu repo" }],
+    may: [{ ten: "Máy A", luc: 1, nghi: false, noi: false, on_dinh: false, dang_lam: null }], bot: [{ ma: "dev", ten: "DEV", cho: 0, dang_lam: 1, tin_cho_gui: 0, tam_dung: false }] });
+  if (path === "/api/agent-team/tickets/1") return reply(200, { ...common, ok: true, lich_su: past, da_xem: past.at(-1).id, tin: 0, tien_do: null, ticket: { ...one, noi_dung: "Ảnh bị méo", nguon: "owner", do_kho: "de", duyet: 0,
+    tieu_chi: ["Đúng tỷ lệ"], de_xuat: { nguyen_nhan: "a", cach_sua: "b", tep: ["src/a.tsx"], ke_hoach: { checks: ["TC-1: Đo khung ảnh"] } }, model: null, commit_merge: null } });
+  if (path === "/api/agent-team/tickets/2") return reply(200, { ...common, ok: true, da_xem: 2, ticket: { ...other, nguon: "tg:1/8", noi_dung: "Đổi màu", tieu_chi: null },
+    lich_su: [past[0], event(2, "ba", "hoi-khach", "dang-lam-ro", "cho-khach", { cau_hoi: "Màu nào?" })] });
+  if (path === "/api/agent-team/commands") {
+    const command = JSON.parse(options.body);
+    if (["nhom", "tin"].includes(command.action)) { placed.push(command); return reply(202, { accepted: true }); }
+    sent.push(command);
+    if (sent.length === 1) return reply(409, { error: "refused", message: "Ticket vừa thay đổi." });
+    Object.assign(one, { trang_thai: "san-sang", ten_trang_thai: "Sẵn sàng" });
+    past.push(event(4, "owner", "duyet", "cho-duyet", "san-sang"));
+    return reply(202, { accepted: true });
+  }
+  return reply(404, {});
+};
+"""
+TEAM_FLOW = r"""
+(async () => {
+  const until = async (check, what) => {
+    for (let i = 0; i < 200; i++) { const value = check(); if (value) return value; await new Promise(r => setTimeout(r, 25)); }
+    throw new Error("timeout " + what);
+  };
+  const expect = (value, what) => { if (!value) throw new Error(what); };
+  const $ = id => document.getElementById(id), seen = node => Boolean(node?.getClientRects().length);
+  const go = hash => { location.hash = hash; dispatchEvent(new HashChangeEvent("hashchange")); };
+  const press = key => document.querySelector('#team-body [data-key="' + key + '"]').click();
+  const confirm = async () => { $("delivery-confirm-password").value = "secret"; $("delivery-confirm-form").requestSubmit(); };
+  addEventListener("close", event => { if (event.isTrusted) event.stopImmediatePropagation(); }, true); // it would come seconds late
+  try {
+    if (MODE === "none") {
+      await until(() => $("team-status").textContent.includes("chưa được cài"), "answer");
+      expect($("team-view-link").hidden, "no link without the five bots");
+      document.title = "TEAM_PASS";
+      return;
+    }
+    await until(() => !$("team-view-link").hidden, "five bots are configured");
+    go("#agent-team");
+    await until(() => $("team-list").children.length === 2, "list");
+    expect($("team-list").textContent.indexOf("#7") < $("team-list").textContent.indexOf("#6"), "what waits for the Owner comes first");
+    $("team-overview").click();
+    await until(() => seen($("team-body")) && $("team-body").textContent.includes("Mất kết nối"), "overview");
+    expect($("nav-team-count").textContent === "9" && $("team-status").textContent.includes("9 việc"), "one ticket, two receipts and all six groups");
+    expect($("team-body").textContent.includes("5 nhóm"), "remaining groups");
+    expect($("team-list").textContent.includes("Dự án thử · Ưu tiên 2") && $("team-body").textContent.includes("Hồ sơ lỗi"), "the project of a ticket, and a profile that is wrong");
+    press("team-kenh");
+    expect([...$("delivery-field-project").options].map(option => option.value).join() === "demo", "only a project we know can be chosen");
+    $("delivery-cancel").click();
+    $("delivery-confirm").dispatchEvent(new Event("close"));
+    const placing = async (key, fill, what, wanted) => {
+      press(key);
+      fill();
+      await confirm();
+      const got = await until(() => placed.shift(), what);
+      expect(JSON.stringify(got.data) === JSON.stringify(wanted), what + " " + JSON.stringify(got));
+      await until(() => !$("delivery-confirm").open, what + " closed");
+      $("delivery-confirm").dispatchEvent(new Event("close"));
+    };
+    expect($("team-body").textContent.includes("Chỉ có ảnh") && $("team-body").textContent.includes("tin 8, 9 · 2 ảnh"), "pictures without words are shown with their codes");
+    const choices = () => [...$("delivery-confirm-body").querySelectorAll('input[type="checkbox"]')];
+    await placing("team-nhom-tg:1/8", () => { $("delivery-field-title").value = "Ảnh mờ"; }, "a new ticket", { kenh: "tg:1", nhom: "8", tin: ["8", "9"], tieu_de: "Ảnh mờ" });
+    await placing("team-nhom-tg:1/8", () => {
+      const select = $("delivery-field-target");
+      expect([...select.options].map(option => option.value).join() === ",2,1,bo-qua", "the open tickets of the project and skip");
+      choices()[1].click();
+      select.value = "1";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+      expect(!seen($("delivery-field-title")), "no title for a ticket that is there");
+    }, "a ticket that is open", { kenh: "tg:1", nhom: "8", tin: ["8"], ticket: 1 });
+    await placing("team-nhom-tg:1/8", () => {
+      const select = $("delivery-field-target"), [first, last] = choices();
+      expect($("delivery-confirm").scrollWidth <= $("delivery-confirm").clientWidth, "message choices fit the dialog");
+      select.value = "bo-qua";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+      expect(first.labels[0].textContent.includes("8") && last.labels[0].textContent.includes("9"), "one labelled choice per message");
+      first.click(); last.click();
+      expect(!first.checkValidity(), "cannot skip without a selection");
+      last.click();
+      expect(first.checkValidity(), "any selection is enough");
+      expect(!seen($("delivery-field-title")), "skip needs no title");
+    }, "skip selected message", { kenh: "tg:1", nhom: "8", tin: ["9"], bo_qua: true });
+    Object.assign(groups[0], { du_an: "kho", du_an_cu: "demo" }); // the channel was given to another project after the message came
+    dispatchEvent(new HashChangeEvent("hashchange"));
+    await until(() => $("team-body").textContent.includes("kho · tg:1"), "the group under the new project");
+    await placing("team-nhom-tg:1/8", () => {
+      const select = $("delivery-field-target");
+      expect($("delivery-confirm-body").textContent.includes("Lúc nhận tin, kênh thuộc Dự án thử. Ticket mới sẽ vào kho."), "both projects are named");
+      expect([...select.options].map(option => option.text).join("|").includes("Dự án thử #7"), "tickets of the project at that time can still be chosen");
+      select.value = "1";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    }, "a ticket of the project at that time", { kenh: "tg:1", nhom: "8", tin: ["8", "9"], ticket: 1 });
+    const checkMessage = (node, source) => expect(["#7", "Ảnh nào?", source].every(text => node.textContent.includes(text)), "missing context " + source);
+    for (const m of lost) checkMessage(document.querySelector('[data-key="team-tin-' + m.id + 'true"]').closest("li"), m.nguon);
+    await placing("team-tin-4true", () => { checkMessage($("delivery-confirm-body"), "tg:1/5"); $("delivery-field-receipt").value = "91"; }, "the code of a message that arrived", { tin: 4, da_toi: true, ma_tin: "91" });
+    await placing("team-tin-5false", () => checkMessage($("delivery-confirm-body"), "tg:2/22"), "retry on just one channel", { tin: 5, da_toi: false });
+    go("#agent-team/2");
+    await until(() => document.querySelector('[data-key="team-tra-loi"]'), "waiting for a customer");
+    press("team-tra-loi");
+    expect([...$("delivery-field-to").options].map(o => o.value).join() === "dang-lam-ro", "only BA before there are criteria");
+    $("delivery-cancel").click();
+    $("delivery-confirm").dispatchEvent(new Event("close"));
+    $("team-list").querySelector("button").click();
+    dispatchEvent(new HashChangeEvent("hashchange"));
+    await until(() => $("team-body").querySelector("h2")?.textContent === "#7 Ảnh <b>méo</b>", "the title is text, not markup");
+    expect($("team-body").textContent.includes("DEV sẽ kiểm") && $("team-body").textContent.includes("TC-1: Đo khung ảnh"), "how DEV will check each criterion is shown before the approval");
+    expect($("team-body").querySelectorAll(".gd2-step").length === 8, "a task has no step to reproduce a bug");
+    expect(document.documentElement.scrollWidth <= innerWidth, "nothing is wider than the page");
+    press("team-duyet");
+    expect($("delivery-confirm-body").textContent.includes("src/a.tsx"), "the files are named before the approval");
+    await confirm();
+    await until(() => $("delivery-confirm-error").textContent === "Ticket vừa thay đổi.", "the refusal in its own words");
+    $("delivery-cancel").click();
+    $("delivery-confirm").dispatchEvent(new Event("close"));
+    press("team-duyet");
+    await confirm();
+    await until(() => $("team-body").textContent.includes("Sẵn sàng"), "approved");
+    expect(JSON.stringify(sent[1]) === JSON.stringify({ action: "duyet", id: 1, seen: 3, data: {}, confirm_password: "secret" }), "what was sent " + JSON.stringify(sent[1]));
+    expect(!document.querySelector('#team-body [data-key="team-duyet"]'), "it cannot be approved twice");
+    document.title = "TEAM_PASS";
+  } catch (error) { document.title = "TEAM_FAIL " + error.message; }
+})();
+"""
 # One ticket on which GĐ2 asks the Owner. Everything the page reads is made up here.
 ANSWER_HTTP = r"""
 const sent = [];
@@ -1151,7 +1287,7 @@ class AdminStaticTests(unittest.TestCase):
         self.assertEqual(markup.inline_content, [])
         self.assertEqual(
             [attrs.get("src") for tag, attrs in markup.elements if tag == "script"],
-            ["/static/app.js"],
+            ["/static/team.js", "/static/app.js"],
         )
         self.assertEqual(
             [attrs.get("href") for tag, attrs in markup.elements
@@ -1261,12 +1397,12 @@ class AdminStaticTests(unittest.TestCase):
         self.assertTrue(executable.is_file(), "TG_TRIAGE_TEST_HEADLESS must point to an installed executable")
         markup = self.read("index.html").replace(
             '<link rel="stylesheet" href="/static/app.css">', "<style>" + self.read("app.css") + "</style>"
-        ).replace('<script defer src="/static/app.js"></script>', "")
+        ).replace('<script defer src="/static/app.js"></script>', "").replace('<script defer src="/static/team.js"></script>', "")
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             fixture = root / "fixture.html"
             fixture.write_text(markup.replace("</body>", "".join(
-                "<script>" + script + "</script>" for script in (mock, self.read("app.js"), flow)
+                "<script>" + script + "</script>" for script in (mock, self.read("team.js"), self.read("app.js"), flow)
             ) + "</body>"), encoding="utf-8")
             result = subprocess.run([
                 str(executable), "--headless", "--disable-background-networking",
@@ -1291,6 +1427,13 @@ class AdminStaticTests(unittest.TestCase):
         for viewport in (390, 1440):
             with self.subTest(viewport=viewport):
                 self.assertEqual(self.headless_title(viewport, MOCK_HTTP, DELIVERY_FIELD_FLOW), "DELIVERY_FIELD_PASS")
+
+    @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
+                         "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
+    def test_the_owner_decides_on_the_page_of_the_five_bots_in_browser(self):
+        for viewport, mode in ((390, "on"), (1440, "on"), (1440, "none")):
+            with self.subTest(viewport=viewport, mode=mode):
+                self.assertEqual(self.headless_title(viewport, f'const MODE = "{mode}";' + TEAM_HTTP, TEAM_FLOW, "agent-team" if mode == "none" else "batches"), "TEAM_PASS")
 
     @unittest.skipUnless(os.environ.get("TG_TRIAGE_TEST_HEADLESS"),
                          "set TG_TRIAGE_TEST_HEADLESS to a preinstalled Chromium/headless shell for offline UI")
