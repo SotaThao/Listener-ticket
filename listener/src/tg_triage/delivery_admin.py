@@ -179,8 +179,11 @@ class DeliveryAdmin:
             try:
                 path = self.decisions / f"{number}-{revision}.json"
                 decision = json.loads(files.read_bytes(path, 16384, mode=0o600))
+                current = files.read_bytes(self.profile.reports / f"issue-{number}.json", 131072, mode=0o600)
             except FileNotFoundError:
                 raise Rejected(409, "not_allowed") from None
+            if files.digest(current) != revision:
+                raise Rejected(409, "revision_changed")
             if (not decision or decision.get("number") != number or decision.get("revision") != revision
                     or decision.get("action") != "approve"):
                 raise Rejected(409, "not_allowed")

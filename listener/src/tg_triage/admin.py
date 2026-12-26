@@ -2271,6 +2271,8 @@ def _report(directory, number, full, enabled=False, nx=None, groups=()):
                 raise ValueError("invalid decision")
             view["state"] = {"approve": "queued", "reject": "rejected", "refresh": "refreshing",
                              "answer": "refreshing"}[decision["action"]]
+            if nx and decision["action"] == "approve" and "approve" in _decision_actions(directory, data, nx):
+                view["approved_revision"] = revision
             view["decided_at"] = integer(decision["at"])
             view["updated_at"] = max(view["updated_at"], view["decided_at"])
     stages = [stage for stage in ("gd2", "gd3") if _progress_path(directory, number, stage, nx).is_file()]

@@ -6598,7 +6598,8 @@
   function progressNodes(panel, stage, progress) {
     const running = runningStates.has(progress.status);
     const head = element("div", "gd2-progress-head");
-    const work = stage === "gd2" ? "GĐ2" : { repair: "Sửa lỗi CI", live: "Kiểm website thật" }[progress.intent] || "GĐ3";
+    const work = stage === "gd2" ? "GĐ2" : { repair: "Sửa lỗi CI",
+      live: staged(panel.dataset.project) ? "Kiểm tra trang" : "Kiểm website thật" }[progress.intent] || "GĐ3";
     const { label, tone } = sessionInfo(progress, stage);
     const pill = deliveryTag(label.startsWith(work) ? label : work + " · " + label, tone);
     head.append(pill, element("strong", "gd2-current-step", join(
@@ -6641,7 +6642,7 @@
     const sessions = [data.gd2, data.gd3];
     panel.nextPoll = sessions.some(item => runningStates.has(item?.status)) ? Date.now() + 2000
       : sessions.some(item => item?.status === "queued") ? Date.now() + 5000 : null;
-    const key = JSON.stringify([data, ticket?.state, ticket?.reason, ticket?.paused, ticket?.live]);
+    const key = JSON.stringify([data, ticket?.state, ticket?.reason, ticket?.paused, ticket?.live, ticket?.receipt]);
     for (const node of panel.querySelectorAll("[data-elapsed]")) {
       if (data[node.dataset.elapsed]) setText(node, progressElapsed(data[node.dataset.elapsed]));
     }
@@ -6652,7 +6653,7 @@
     const focused = panel.contains(active) ? active.dataset.key || active.closest("details[data-key]")?.dataset.key : null;
     const fixing = data.gd3 || ["queued", "executing", "execution-failed", "review-ready"].includes(data.state);
     const nodes = [element("h3", "", "Tiến trình")];
-    const phases = staged(ticketProject) ? [...agentPhases.slice(0, 4), "PR nháp", "Gộp PR", ...agentPhases.slice(6)] : agentPhases;
+    const phases = staged(data.project_id) ? [...agentPhases.slice(0, 4), "PR nháp", "Gộp PR", ...agentPhases.slice(6)] : agentPhases;
     if (fixing) nodes.push(renderStepper(phases, agentStep(data.gd3, data.state, ticket)));
     else if (data.gd2) nodes.push(renderStepper(owner ? analysisPhases : analysisPhases.slice(0, -1), analysisStep(data.gd2, data.state, owner)));
     else nodes.push(element("p", "agent-note", "Chưa có tiến trình GĐ2."));
@@ -6704,7 +6705,7 @@
     if (canDecide(id)) {
       const result = await ticketSource(scopedPath("/api/agent-reports/" + number + "/progress", id));
       const data = result.data;
-      if (!result.missing) return data?.number === number && (!data.project_id || data.project_id === id)
+      if (!result.missing) return data?.number === number && (data.project_id ?? defaultOwnerId()) === id
         ? { ...data, project_id: id } : { failed: true };
     }
     return readGd2Progress(id, number);
@@ -6748,7 +6749,7 @@
     }, Math.max(0, due - Date.now()));
   }
 
-  async function pollProgress(panel = deliveryInDetail() ? deliveryProgress : agentProgress, reads = new Map()) {
+  async function pollProgress(panel = deliveryDetail.hidden ? agentProgress : deliveryProgress, reads = new Map()) {
     if (!active || document.hidden || !panel.isConnected || panel.closest("[hidden]")) return;
     const { project, issue, key } = panel.dataset;
     const generation = progressRequest, token = {};
@@ -7004,7 +7005,7 @@
 
   function executionResult(item) {
     const notes = new Map([
-      ["queued", "Đã duyệt. Agent sẽ thực thi khi có lượt trống."],
+      ["queued", item.bases && !deliveryTicket?.permitted ? "Đã duyệt. Chưa giao việc." : "Đã duyệt. Agent sẽ thực thi khi có lượt trống."],
       ["refreshing", "Đang đợi phân tích lại. Đề xuất mới sẽ cần bạn duyệt."],
       ["executing", "Agent đang sửa và kiểm tra trên bản sao riêng."],
       ["rejected", "Đã từ chối. Agent không sửa mã."],
@@ -7732,7 +7733,7 @@
     ["rejected", ["Đã từ chối bản vá", "Không tạo PR. Lịch sử được giữ.", null, [], []]]
   ]);
   const deliveryLabels = new Map([
-    ["approve_patch", "Duyệt bản vá"], ["rework", "Yêu cầu làm lại"], ["reject_patch", "Từ chối"],
+    ["execute", "Giao việc đã duyệt"], ["approve_patch", "Duyệt bản vá"], ["rework", "Yêu cầu làm lại"], ["reject_patch", "Từ chối"],
     ["create_pr", "Tạo PR"], ["link_pr", "Liên kết PR có sẵn"], ["recheck", "Đọc lại bằng chứng"],
     ["reconcile", "Ghi đối soát"], ["approve_head", "Duyệt lại head mới"], ["merge", "Merge vào main"],
     ["approve_send", "Duyệt và gửi"], ["edit_draft", "Sửa nháp"], ["skip", "Bỏ qua"],
@@ -7845,7 +7846,7 @@
   const cancelling = state => state === "cancelling" || state === "cancelled";
 
   function stateInfo(ticket, report = reportsFor(ticket.project_id).find(item => item.number === ticket.number)) {
-    const state = cancelling(report?.state) ? report.state : ticket.state;
+    const state = cancelling(report?.state) && ticket.state !== "cancelled" ? report.state : ticket.state;
     if (cancelling(state)) return { area: "ticket", who: state === "cancelled" ? "done" : "sys", ...reportInfo({ state }) };
     const [area, who, label, tone] = deliveryStates.get(state) || ["ticket", "sys", "Chưa xác định", "idle"];
     const info = { area, who, label, tone };
@@ -7944,6 +7945,10 @@
       if (policy.stopped) return "Đang dừng khẩn cấp. Chỉ xem, đọc lại và đối soát.";
     }
     if (staged(ticket.project_id)) {
+      if (action === "execute") {
+        if (ticket.permitted !== false || !agentItem?.approved_revision || agentItem.approved_revision !== ticket.report?.revision
+            || !agentItem.plan || !agentCarries(agentItem)) return "Chưa đối chiếu được đề xuất đã duyệt.";
+      }
       if (action === "edit_draft" && !Number.isInteger(ticket.reply?.draft_revision)) return "Thiếu mã bản nháp.";
       if (action === "approve_send") {
         if (ticket.gates?.telegram_send !== true || deliveryOverview(ticket.project_id)?.gates?.telegram_send !== true) return "Chưa mở quyền gửi Telegram.";
@@ -8179,6 +8184,7 @@
 
   function releaseLock(ticket, cell) {
     const policy = deliveryPolicy(ticket.project_id);
+    if (reportsFor(ticket.project_id).some(r => r.number === ticket.number && cancelling(r.state))) return "Đã yêu cầu hủy ticket.";
     if (!policy?.enabled || policy.stopped || shipFor(ticket.project_id)?.stale) return "GĐ3 đang tắt, tạm dừng hoặc thiếu dữ liệu mới.";
     if (deliveryPending.has(reportKey(ticket))) return "Đang chờ ghi nhận lệnh.";
     const cells = releaseCells(ticket);
@@ -8268,9 +8274,15 @@
 
   function releasePanel(ticket) {
     if (!releaseCells(ticket)) return deliveryCardBlock("PR và triển khai", element("p", "delivery-why", "Thiếu dữ liệu PR. Hãy tải lại."));
+    if (!ticket.prs.length && ticket.state === "cancelled") return null;
     if (!ticket.prs.length && ticket.state === "tracking") {
-      return agentItem?.state === "queued" && !ticket.permitted
-        ? deliveryCardBlock("Chưa giao việc", element("p", "agent-note", "Đã duyệt đề xuất. Chờ xác nhận quyền sửa mã.")) : null;
+      if (agentItem?.state === "queued" && !ticket.permitted) {
+        return deliveryCardBlock("Chưa giao việc", element("p", "agent-note", "Đã duyệt đề xuất. Cần đối chiếu lại trước khi giao việc."),
+          ticket.actions?.includes("execute") ? actionNode("execute", ticket, true) : null);
+      }
+      const pause = ticket.paused ? "resume_ticket" : "stop_ticket";
+      return ticket.actions?.includes(pause) && (ticket.paused || ticket.permitted)
+        ? deliveryCardBlock(ticket.paused ? "Đã tạm dừng" : "Đã giao việc", actionNode(pause, ticket, false)) : null;
     }
     const panel = deliveryCardBlock("PR và triển khai", element("p", "agent-note", "PR không chạy CI. Hệ thống dựng sau khi gộp."));
     panel.classList.add("release-panel");
@@ -8294,7 +8306,7 @@
       }
       panel.append(row);
     }
-    if (ticket.reason) panel.append(element("p", "agent-note", ticket.reason));
+    if (ticket.reason && repos.length) panel.append(element("p", "agent-note", ticket.reason));
     if (ticket.reply?.text || ticket.draft?.text) panel.append(element("p", "delivery-quote", ticket.reply?.text || ticket.draft.text));
     if (ticket.state === "replied" && replyReceipt(ticket)) panel.append(element("p", "agent-ok", "Đã trả lời · Tin #" + replyReceipt(ticket)));
     const actions = element("div", "delivery-actions");
@@ -8576,6 +8588,7 @@
     if (ticket && staged(id)) {
       // The board opens the ticket. Only a cell can authorize its particular repository and target.
       if (releaseCells(ticket)?.some(cell => releaseActions(ticket, cell).length)) add("review_release");
+      if (report?.approved_revision && agentCarries(report) && deliveryPolicy(id)?.enabled && !deliveryPolicy(id).stopped) add("execute");
       for (const action of ["approve_send", "recheck", "stop_ticket", "resume_ticket"]) {
         if (ticket.actions?.includes(action)) add(action, boardSteps.get(action), deliveryLock(action, ticket));
       }
@@ -8658,7 +8671,9 @@
     if (action === "cancel") {
       const current = () => deliveryTickets(item.project_id).find(ticket => ticket.number === number);
       spec.title = "Hủy ticket #" + number + "?";
-      spec.body.push(element("p", "", "Agent sẽ ngừng xử lý và đóng issue trên GitHub. Tin nhắn GĐ1 và lịch sử vẫn được giữ."),
+      spec.body.push(element("p", "", staged(item.project_id)
+        ? "Ngừng xử lý ticket. Nếu Listener thiếu quyền, nhóm cần đóng phiếu trên GitHub. Chỉ khi GitHub xác nhận đã đóng mới tính là đã hủy."
+        : "Agent sẽ ngừng xử lý và đóng issue trên GitHub. Tin nhắn GĐ1 và lịch sử vẫn được giữ."),
         element("p", "agent-note", current()?.open_pr ? "PR đang mở sẽ được giữ nguyên và không được merge."
           : "Nếu có PR đang mở, PR vẫn mở và không được merge."));
       spec.guard = () => cancelLock(current(), reportsFor(item.project_id).find(row => row.number === number));
@@ -9684,7 +9699,11 @@
     const spec = { project: ticket.project_id, title: label + " · #" + number, ok: label, action, ticket: number, revision: ticket.revision,
       body: [intro], payload: () => ({}) };
     const note = text => spec.body.push(element("p", "", text));
-    if (action === "approve_patch") {
+    if (action === "execute") {
+      const revision = agentItem.approved_revision;
+      spec.body = decisionSpec("approve", agentItem).body;
+      spec.payload = () => ({ report_revision: revision });
+    } else if (action === "approve_patch") {
       spec.payload = () => ({ report_revision: report.revision, patch_sha: report.patch_sha, main: report.main });
       note((report.changed?.length || 0) + " tệp · main @ " + short(report.main) + " · bản vá " + short(report.patch_sha));
       const patch = element("pre", "agent-diff", ticket.patch || "Chưa đọc được bản vá.");

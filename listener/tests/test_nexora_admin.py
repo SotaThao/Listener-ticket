@@ -212,6 +212,24 @@ class Projects(unittest.TestCase):
         self.assertEqual(self.post(body,self.headers)[0], 409)
         self.assertFalse(list(self.paths.commands.iterdir()))
 
+    def test_retry_only_the_approved_revision_that_still_exists(self):
+        self.install()
+        self.ticket.update(state="tracking", actions=["execute"], prs=[], permitted=False)
+        self.publish()
+        revision = self.ticket["report"]["revision"]
+        body = dict(project=NEXORA, ticket=101, revision=2, action="execute", confirm_password=http.PASSWORD,
+                    payload=dict(report_revision=revision))
+        self.change(self.detail + "/decision", 202, action="approve", revision=revision, confirm_password=http.PASSWORD)
+        item = self.get(self.detail + "?project=legacy")
+        self.assertEqual(item["approved_revision"],revision)
+        self.assertEqual(self.get(self.api + "?project=legacy")["items"][0]["approved_revision"],revision)
+        self.save("issue-101.json",dict(self.report,title="Đã đổi"))
+        self.assertEqual(self.post(body,self.headers)[0],409)
+        self.assertFalse(list(self.paths.commands.iterdir()))
+        self.save("issue-101.json",self.report)
+        self.assertEqual(self.post(body,self.headers)[0],202)
+        self.assertEqual(len(list(self.paths.commands.iterdir())),1)
+
     def test_only_fresh_production_and_current_source_allow_reply(self):
         self.install()
         self.server.nexora.telegram_send = True
@@ -332,6 +350,16 @@ class Projects(unittest.TestCase):
         self.assertFalse(self.get(path)["projects"][NEXORA]["gd3"])
         self.change(path,400,stage="gd3",on=True,confirm_password=http.PASSWORD)
         self.assertTrue(local.is_symlink())
+
+    def test_approval_is_retained_but_never_handed_out_to_an_old_report(self):
+        self.install()
+        revision = self.ticket["report"]["revision"]
+        self.ticket.update(state="tracking", actions=["execute"], prs=[])
+        self.publish()
+        self.change(self.detail + "/decision", 202, action="approve",revision=revision,confirm_password=http.PASSWORD)
+        self.save("issue-101.json",dict(self.report,title="Đã đổi"))
+        self.assertFalse(self.server.nexora.permit(101,revision,"admin-ui."+"a"*12))
+        self.assertFalse(list(self.paths.commands.iterdir()))
 
     def test_progress_reads_the_main_analysis_and_the_local_fix_only(self):
         self.install()

@@ -44,7 +44,7 @@ for(const t of nxTickets.slice(1)){
     issue_url:"https://github.com/"+nx.repo+"/issues/"+t.number,
     plan:{summary:t.title,proposed:["Giữ đúng dữ liệu khi tải lại."],checks:["Mở lại và đối chiếu."],questions:[],
       findings:parts.map(([repo,path])=>({repo,path,observation:"Đang lấy giá trị mặc định."}))},
-    agent:{cause:"Giá trị mặc định ghi đè lựa chọn.",change:"Đã đọc lại lựa chọn.",steps:[],images:[],checks:[]},
+    progress:["gd2","gd3"],agent:{cause:"Giá trị mặc định ghi đè lựa chọn.",change:"Đã đọc lại lựa chọn.",steps:[],images:[],checks:[]},
     bases:Object.fromEntries(repos.map(r=>[r,"b".repeat(40)])),patches:Object.fromEntries(parts.map(([r,p])=>[r,patch(r,p)]))}));
 }
 const nxGates={github_write:true,telegram_send:false}, nxPolicy={enabled:true,stopped:false,revision:3,auto_send:false};
@@ -65,7 +65,12 @@ window.fetch=async(path,opt={})=>{
     policy:nxPolicy,heartbeat_at:now,gates:nxGates,
     actions:["set_policy","emergency_stop"]}});
   if(base==="/api/delivery/history")return json({rows:[{ticket:73,action:"approve_external",at:now-120,actor:"Admin"}]});
-  if(base.endsWith("/progress"))return json({...mainProject,number:47,gd2:{status:"done"},gd3:null});
+  if(base.endsWith("/progress")){
+    const number=Number(base.split("/").at(-2));
+    const data={status:"done",trace_steps:[],provider:"codex",model:"gpt-6.3-astra",stage:"done",updated_at:now-150};
+    return json({...mainProject,number,state:"review-ready",gd2:{...data,status:"published"},
+      gd3:{...data,intent:"fix",verdict:"Đã kiểm trên bản sao riêng."}});
+  }
   if(waitReport && base.endsWith("/agent-reports/47"))await new Promise(r=>{finishRead=r});
   const item=(base.startsWith("/api/delivery/")?nxTickets:nxReports).find(t=>t.number===n);
   return item?json(item):json({},404);
@@ -162,6 +167,16 @@ class Board(unittest.TestCase):
         expect(!posted.length,"unexpected write");
         """)
 
+    def test_ticket_loads_both_progress_and_each_repository_patch(self):
+        self.check(r"""
+        await until(()=>card("legacy-73"),"both");card("legacy-73").click();
+        await until(()=>$("agent-body").textContent.includes("Đã kiểm trên bản sao riêng."),"load progress");
+        expect(traffic.includes("/api/agent-reports/73/progress?project=legacy"),"project progress");
+        expect(!$("agent-body").textContent.includes("PR & CI"),"no CI on PR");
+        const links=[...$("agent-body").querySelectorAll("a")].map(node=>node.getAttribute("href"));
+        for(const repo of ["be","fe"])expect(links.includes("/api/agent-reports/73/changes.patch?project=legacy&repo="+repo),"patch "+repo);
+        """,390)
+
     def test_draft_and_send_bind_to_the_selected_ticket(self):
         setup = r"""
         await until(()=>card("legacy-77"),"replied");
@@ -194,6 +209,38 @@ class Board(unittest.TestCase):
         t.receipt=null;t.actions=["approve_send"];t.state="reply_wait";t.live.master.verdict="unsure";
         card("legacy-77").click();await until(()=>find(".release-panel"),"panel");
         expect(!find('[data-key="action-approve_send"]:enabled'),"unverified reply");
+        expect(!posted.length,"unexpected write");
+        """)
+
+    def test_retry_opens_the_same_approved_scope_before_any_execute(self):
+        self.check(r"""
+        await until(()=>card("legacy-47"),"proposal");
+        const item=nxReports[0], ticket=nxTickets[0];
+        Object.assign(ticket,{report:{revision:rev},permitted:false});
+        Object.assign(item,{actions:[],state:"queued",approved_revision:rev});
+        refresh();await until(()=>card("legacy-47")?.textContent.includes("Chưa giao việc"),"approval waiting");
+        card("legacy-47").click();
+        const retry=await until(()=>find('[data-key="action-execute"]'),"retry action");
+        expect(!posted.length,"automatic retry");
+        retry.click();await until(()=>$("delivery-confirm").open,"reconfirm");
+        const text=$("delivery-confirm").textContent;
+        expect(text.includes("src/view.ts") && text.includes("staging") && text.includes("master"),"unseen scope");
+        $("delivery-ok").click();await until(()=>posted.length,"approved retry");
+        expect(posted[0][1].action==="execute" && posted[0][1].payload.report_revision===rev,"wrong binding");
+        """,390)
+
+    def test_cancel_waits_for_github_and_only_the_worker_can_confirm_it(self):
+        self.check(r"""
+        await until(()=>card("legacy-47"),"proposal");
+        const item=nxReports[0], ticket=nxTickets[0];
+        Object.assign(item,{state:"cancelling",actions:[],can_cancel:false});
+        Object.assign(ticket,{state:"hold",actions:[],reason:"Cần nhóm đóng phiếu"});
+        refresh();await until(()=>card("legacy-47")?.textContent.includes("Đang hủy"),"request only");
+        card("legacy-47").click();
+        await until(()=>$("delivery-card").textContent.includes("Cần nhóm đóng phiếu"),"manual close");
+        expect(!$("delivery-card").textContent.includes("Đã hủy"),"too early");
+        ticket.state="cancelled";ticket.reason="Đã hủy";refresh();
+        await until(()=>$("delivery-card").querySelector(".delivery-tag")?.textContent==="Đã hủy","confirmed");
         expect(!posted.length,"unexpected write");
         """)
 
