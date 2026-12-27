@@ -76,6 +76,7 @@ Gửi xong mà mất trả lời là "chưa rõ" (không có `sent`), không g�
 
 - Thẻ Telegram: nút chính **Kết nối tài khoản Telegram**, nút phụ **Dùng bot thay thế**.
 - Hộp đăng nhập giữ đúng bước khi tải lại trang. Owner bấm Đóng thì hộp không tự mở lại; nút chính đổi thành **Tiếp tục đăng nhập Telegram**.
+- Cạnh nhãn `api_id` và `api_hash` có nút `i` mở bảng hướng dẫn 5 bước lấy khóa từ địa chỉ máy chủ trả về (mặc định đóng, đóng bằng nút hoặc `Esc`).
 - Ô `api_hash`, số điện thoại, mã và mật khẩu đều bị che và bị xóa ngay khi gửi. Trang chỉ hiện 2 số cuối của số điện thoại.
 
 ## 7. Gói cài
