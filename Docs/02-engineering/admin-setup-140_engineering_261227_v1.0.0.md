@@ -33,7 +33,7 @@ Quyết định kiến trúc:
 - Admin, bộ chạy và Listener cùng sửa `cai-dat.json`, nên `updateOwnerSettings` cho từng bên sửa một lượt (`cai-dat.khoa`).
 - `settingsOf(file)` đọc tệp máy chủ rồi gộp từng mục có trong `<home>/cai-dat.json` (mục nào có ở tệp Owner thì thay toàn bộ mục đó của tệp máy chủ; không có `cai-dat.json` thì chạy nguyên như trước).
 - Tệp `cai-dat.json` hỏng: `readOwnerSettings` ném `Refused('settings', ...)`, Admin báo lỗi rõ trong `cai_dat.loi`, không ghi đè và không làm mất dữ liệu.
-- Token kết nối Telegram được lưu riêng tại `<home>/ket-noi/<ten>.token` (thư mục `0700`, tệp `0600`), không nằm trong `cai-dat.json`.
+- Token kết nối Telegram được lưu riêng tại `<home>/ket-noi/<ten>.token` (thư mục `0700`, tệp `0600`), không nằm trong `cai-dat.json`. Tài khoản thật (`telegram-user`) có thư mục riêng, xem `telegram-account-140_engineering_261227_v1.0.0.md`.
 
 ### 2.2. Bộ chạy và hàng đợi yêu cầu (`agent-team/bots/supervisor.mjs`, `agent-team/core/requests.mjs`)
 
@@ -58,6 +58,8 @@ Quyết định kiến trúc:
   - `gh-bat-dau`, `gh-khoa`, `gh-kiem` đều đi qua đường này; `owner.mjs` không tự gọi `fetch` hay `spawn`.
 
 ### 2.3. Telegram và nơi nhận báo cáo
+
+Phần này nói về bot. Trang mời kết nối tài khoản Telegram thật trước, bot là lựa chọn phụ; phần tài khoản thật ở `telegram-account-140_engineering_261227_v1.0.0.md`.
 
 - `ket-noi-them` (`ALWAYS_ASK`): bộ chạy kiểm `getMe`, `getWebhookInfo`, `can_read_all_group_messages`. Token sai hoặc đang bật webhook thì từ chối không lưu gì. Privacy còn bật vẫn lưu kèm hướng dẫn `/setprivacy`. Chặn kết nối một bot dưới hai tên. Một tên gắn với một bot mãi mãi, kể cả sau khi gỡ (bảng `ket_noi_bot`): mỗi bot tự đánh số tin, nên bot mới dưới tên cũ sẽ bị coi là đã đọc và mất tin khách. Muốn đổi bot thì thêm tên mới. Telegram bận hoặc lỗi (429, 5xx) không bị coi là token sai.
 - `ket-noi-kiem`: kiểm lại token, webhook và quyền đọc nhóm; cập nhật trạng thái lỗi vào `ket_noi.loi`.
@@ -130,7 +132,7 @@ Chạy bằng `sudo` từ bản giải nén của kho mã nguồn (`deploy/agent
    sudo bash deploy/agent-team/install-agent-team.sh enable
    ```
    Khi xong, lệnh in địa chỉ Admin mới (ví dụ `http://<IP>:8788/`).
-4. **Hoàn tất cấu hình trên trang Admin mới:** đăng nhập bằng mật khẩu vừa đặt, kết nối GitHub, thêm dự án, thêm kết nối Telegram, gán kênh và chọn nơi nhận báo cáo.
+4. **Hoàn tất cấu hình trên trang Admin mới:** đăng nhập bằng mật khẩu vừa đặt, kết nối GitHub, thêm dự án, kết nối tài khoản Telegram (hoặc bot), gán kênh và chọn nơi nhận báo cáo.
 5. **Kiểm tra tình trạng bất cứ lúc nào:**
    ```bash
    sudo bash deploy/agent-team/install-agent-team.sh status

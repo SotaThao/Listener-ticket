@@ -2645,7 +2645,8 @@ class _Handler(BaseHTTPRequestHandler):
                     raise ValueError()
                 if args["action"] == "tin" and (type(args["data"]) is not dict or type(args["data"].get("da_toi")) is not bool):
                     raise ValueError()
-                correct, retry, problem = self._confirmed(sid, password, args["action"] not in agent_team_admin.ALWAYS_ASK)
+                correct, retry, problem = ((True, 0, None) if args["action"] in agent_team_admin.NEVER_ASK
+                                           else self._confirmed(sid, password, args["action"] not in agent_team_admin.ALWAYS_ASK))
                 del password
             except (secret_ipc.RemoteError, ValueError, TypeError):
                 self._json(400, {"error": "bad_request"})

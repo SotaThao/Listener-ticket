@@ -3,10 +3,13 @@
 Runs on Windows and Linux without touching the host system.
 """
 
+import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -211,6 +214,41 @@ class AgentTeamPackageStaticTests(unittest.TestCase):
         secret_re = re.compile(r"\b(?:gh[opusr]_[A-Za-z0-9_]{10,}|github_pat_[A-Za-z0-9_]{10,}|sk-[A-Za-z0-9_-]{20,})\b")
         for path in (SCRIPT, BOT_UNIT, ADMIN_UNIT, TMPFILES):
             self.assertIsNone(secret_re.search(path.read_text(encoding="utf-8")), f"secret-like literal in {path.name}")
+
+    @unittest.skipUnless(os.name == "posix" and shutil.which("bash"), "needs bash on Linux or macOS")
+    def test_telethon_is_found_with_its_dist_info_or_named_as_missing(self):
+        text = SCRIPT.read_text(encoding="utf-8")
+        body = re.search(r"^find_telethon\(\) \{.*?^\}$", text, re.S | re.M).group(0)
+        # Told before anything is written, and copied into the release.
+        self.assertLess(text.index("missing+=(\"Thiếu gói cho tài khoản Telegram"), text.index('stage/lib/"'))
+        with tempfile.TemporaryDirectory() as tmp:
+            site = Path(tmp) / "lib" / "python3.12" / "site-packages"
+
+            def find():
+                return subprocess.run(["bash", "-c", body + "\nfind_telethon"], capture_output=True, text=True,
+                                      env={"PATH": os.environ["PATH"], "PYTHON_BIN": sys.executable, "VENV_DIR": tmp})
+
+            def put(name, version, folder):
+                (site / name).mkdir(parents=True, exist_ok=True)
+                (site / name / "__init__.py").write_text("", encoding="utf-8")
+                (site / folder).mkdir()
+                (site / folder / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n", encoding="utf-8")
+
+            self.assertEqual((find().returncode, find().stderr.strip()), (1, "telethon, pyaes, rsa, pyasn1"))
+            put("telethon", "1.44.0", "Telethon-1.44.0.dist-info")
+            put("pyaes", "1.6.1", "pyaes-1.6.1.dist-info")
+            put("rsa", "4.9.1", "rsa-4.9.1.dist-info")
+            old = find()
+            self.assertEqual(old.returncode, 1)
+            self.assertIn("1.44.0", old.stderr)
+            self.assertIn("pyasn1", old.stderr)
+            shutil.rmtree(site / "Telethon-1.44.0.dist-info")
+            put("telethon", "1.46.0", "telethon-1.46.0.dist-info")
+            put("pyasn1", "0.6.1", "pyasn1-0.6.1.dist-info")
+            good = find()
+            self.assertEqual(good.returncode, 0, good.stderr)
+            self.assertEqual([Path(line).name for line in good.stdout.splitlines()],
+                             ["telethon", "telethon-1.46.0.dist-info", "pyaes", "pyaes-1.6.1.dist-info", "rsa", "rsa-4.9.1.dist-info", "pyasn1", "pyasn1-0.6.1.dist-info"])
 
     def test_installer_script_passes_bash_syntax_check(self):
         bash = shutil.which("bash")

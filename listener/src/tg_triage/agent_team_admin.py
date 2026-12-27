@@ -16,8 +16,10 @@ ALWAYS_ASK = frozenset((
     "may-them", "may-duyet", "may-go",
     "gh-bat-dau", "gh-khoa", "gh-go",
     "ket-noi-them", "ket-noi-go", "bao-cao-chon",
-    "du-an-luu", "du-an-bo",
+    "du-an-luu", "du-an-bo", "tk-them",
 ))
+# The next steps of a Telegram login. The password was asked for its first step, and these work only with the random `phien` which that step gave.
+NEVER_ASK = frozenset(("tk-ma", "tk-mat-khau", "tk-huy"))
 # Explicit allowlist of commands whose non-secret `ket_qua` is returned to the Admin page as `result`.
 RESULT_ACTIONS = frozenset((
     "gh-bat-dau", "gh-khoa", "gh-kiem", "gh-go", "gh-huy",
@@ -25,6 +27,7 @@ RESULT_ACTIONS = frozenset((
     "bao-cao-chon", "bao-cao-gio", "bao-cao-thu", "bao-cao-tat",
     "du-an-doc", "du-an-luu", "du-an-bo",
     "he-chay-lai",
+    "tk-them", "tk-ma", "tk-mat-khau", "tk-huy",
 ))
 
 

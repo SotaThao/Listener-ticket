@@ -107,6 +107,20 @@ class AgentTeamAdminTests(unittest.TestCase):
             self.assertEqual(self.command(headers, action)[0], 400, action)
         self.assertEqual(len(team.asked), done)
 
+    def test_the_next_steps_of_a_telegram_login_need_the_session_and_the_token_but_no_password(self):
+        team = self.serve(Fake(self.root))
+        headers = self.session()
+        team.asked.clear()
+        team.answer = {"ok": True, "ket_qua": {"buoc": "mat-khau"}}
+        self.assertFalse(agent_team_admin.NEVER_ASK & agent_team_admin.ALWAYS_ASK)
+        self.assertEqual(self.command(headers, "tk-them")[0], 400)
+        for action in sorted(agent_team_admin.NEVER_ASK):
+            self.assertEqual(self.command({}, action)[0], 401, action)
+            self.assertEqual(self.command(dict(headers, **{"X-CSRF-Token": "0" * 64}), action)[0], 403, action)
+            self.assertEqual(self.command(headers, action), (202, {"accepted": True, "result": {"buoc": "mat-khau"}}), action)
+        self.assertEqual([asked["action"] for asked in team.asked], sorted(agent_team_admin.NEVER_ASK))
+        self.assertEqual(self.command(headers, "duyet"), (401, {"error": "reauth_required"}), "it does not confirm anything else")
+
     def test_the_request_has_exactly_one_shape(self):
         team = self.serve(Fake(self.root))
         headers = self.session()
@@ -682,6 +696,99 @@ class AgentTeamAdminTests(unittest.TestCase):
         for token in (gh_secret, tg_secret):
             self.assertNotIn(token, log_text, "token leaked in supervisor log")
         self.assertEqual(proc.poll(), None)
+
+    @unittest.skipUnless(READY, "needs Node with node:sqlite")
+    def test_a_real_telegram_account_from_login_to_report_through_admin_http(self):
+        import shutil as files
+        import sqlite3
+        source = PROGRAM.parents[1] / "bots" / "test" / "telethon-gia"
+        fake = self.root / "telethon-gia"
+        files.copytree(source, fake, ignore=files.ignore_patterns("__pycache__"))
+        server = fake / "may-chu"
+        (server / "phien").mkdir(parents=True)
+        account = {"id": 700100, "username": "chu_shop", "ten": "Chủ Shop", "phone": "+84900112233", "api_id": 1234567,
+                   "api_hash": "0123456789abcdef0123456789abcdef", "ma": "58231", "mat_khau": "mat khau hai lop bi mat"}
+        (server / "tai-khoan.json").write_text(json.dumps({account["phone"]: {key: value for key, value in account.items() if key != "phone"}}), encoding="utf-8")
+        private_text, unassigned_text = "RIENG_TU_BI_MAT_5511", "CHUA_GAN_BI_MAT_7722"
+        secrets = (account["api_hash"], account["phone"], account["phone"][1:], account["ma"], account["mat_khau"], private_text, unassigned_text)
+        group, person = -1001000000001, 555001
+
+        def say(number, text, **more):
+            message = dict({"cua": account["id"], "chat": group, "loai": "nhom", "ten_chat": "Nhóm Khách", "nguoi": 4201, "ten_nguoi": "Khách A", "ma": number, "noi_dung": text}, **more)
+            with open(server / "tin.jsonl", "a", encoding="utf-8") as out:
+                out.write(json.dumps(message, ensure_ascii=False) + "\n")
+
+        home = self.root / "tk-home"
+        self.serve(agent_team_admin.configured({"AGENT_TEAM_FILE": os.fspath(home / "team.sqlite"), "AGENT_TEAM_PROGRAM": os.fspath(PROGRAM), "AGENT_TEAM_NODE": NODE}))
+        headers, replies = self.session(), []
+        (home / "projects").mkdir(parents=True)
+        for name in ("microbig.json", "microbig.md"):
+            files.copy(PROGRAM.parents[1] / "projects" / name, home / "projects" / name.replace("microbig", "demo"))
+        proc, log_file = self.start_supervisor(home, extra_env={"PYTHONPATH": os.fspath(fake), "PYTHONDONTWRITEBYTECODE": "1", "AGENT_TEAM_TG_POLL_SECONDS": "1"})
+
+        def do(action, data, password=None):
+            status, reply = self.command(headers, action, password, id=None, seen=None, data=data)
+            replies.append(reply)
+            self.assertEqual(status, 202, (action, reply))
+            return reply.get("result")
+
+        def look(check, what):
+            for _ in range(120):
+                page = self.request("/api/agent-team", headers=headers)[1]
+                replies.append(page)
+                found = check(page)
+                if found:
+                    return found
+                time.sleep(0.15)
+            self.fail(what + "\n" + log_file.read_text(encoding="utf-8", errors="replace")[-2000:])
+
+        first = {"ten": "tai-khoan", "api_id": str(account["api_id"]), "api_hash": account["api_hash"], "so": account["phone"]}
+        self.assertEqual(self.command(headers, "tk-them", id=None, seen=None, data=first)[0], 400, "the first step asks for the password")
+        step = do("tk-them", first, PASSWORD)
+        self.assertEqual((step["buoc"], step["so_cuoi"]), ("ma", "33"))
+        self.assertEqual(do("tk-ma", {"phien": step["phien"], "ma": account["ma"]})["buoc"], "mat-khau")
+        self.assertEqual(do("tk-mat-khau", {"phien": step["phien"], "mat_khau": account["mat_khau"]})["ten_bot"], "chu_shop")
+
+        # A private chat leaves nothing, an unassigned group only its name.
+        say(1, private_text, chat=person, loai="rieng", ten_chat="Người Lạ Riêng", nguoi=person, ten_nguoi="Người Lạ Riêng")
+        say(2, unassigned_text)
+        place = look(lambda page: next((c for c in page["kenh_thay"] if c["ma"].endswith(str(group))), None), "the group was not seen")
+        self.assertEqual((place["ma"], place["ten"], place["nguoi_thay"][0]["ma"]), (f"tai-khoan:{group}", "Nhóm Khách", "4201"))
+        do("kenh", {"ma": place["ma"], "du_an": "demo", "nguoi_gui": ["4201"], "chi_doc": False, "bat": True}, PASSWORD)
+        time.sleep(1.5)  # the gate looks at the channels every second
+        say(3, "Trang chủ bị lệch khung")
+
+        def queued(_page):
+            with sqlite3.connect(os.fspath(home / "team.sqlite")) as db:
+                rows = db.execute("SELECT ma, noi_dung FROM tin_den").fetchall()
+            db.close()
+            return rows
+        self.assertEqual(look(queued, "the customer message is not in the queue"), [("3", "Trang chủ bị lệch khung")])
+
+        code = do("bao-cao-chon", {"ket_noi": "tai-khoan"}, PASSWORD)
+        self.assertEqual(code["url"], "https://t.me/chu_shop?text=" + code["ma"])
+        time.sleep(1.5)
+        say(4, code["ma"], chat=person, loai="rieng", ten_chat="Owner", nguoi=person, ten_nguoi="Owner")
+        look(lambda page: (page["cai_dat"].get("bao_cao") or {}).get("den") == str(person), "the report has no place")
+        self.assertTrue(do("bao-cao-thu", {}, PASSWORD)["da_gui"])
+        sent = [json.loads(row) for row in (server / "gui.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual({row["chat"] for row in sent}, {person}, "nothing goes to anybody else")
+        self.assertIn("Tin thử", sent[-1]["noi_dung"])
+
+        self.assertIsNone(proc.poll())
+        if os.path.isdir("/proc"):  # what any user of the machine can read about a process
+            lines = b"\n".join(p.read_bytes() for p in Path("/proc").glob("[0-9]*/cmdline") if p.exists())
+            for secret in secrets:
+                self.assertNotIn(secret.encode(), lines)
+        places = {"Admin": json.dumps(replies, ensure_ascii=False).encode(), "log": log_file.read_bytes()}
+        for file in home.rglob("*"):
+            if file.is_file() and not file.name.startswith(("phien.session", "khoa.json")):
+                places[str(file)] = file.read_bytes()
+        for where, raw in places.items():
+            for secret in (*secrets, "Người Lạ Riêng"):
+                self.assertNotIn(secret.encode(), raw, where)
+        self.assertTrue(do("ket-noi-go", {"ten": "tai-khoan"}, PASSWORD)["da_dang_xuat"])
+        self.assertFalse((home / "ket-noi" / "tai-khoan").exists())
 
     def test_only_agent_team_config_validation_and_no_storage_required(self):
         from tg_triage import config as cfg_mod

@@ -13,7 +13,9 @@ export const OWNER_KEYS = Object.freeze(['ket_noi', 'bao_cao', 'nhat_ky', 'bot_o
 export const CONN_NAME_RE = /^[a-z][a-z0-9-]{0,30}$/
 
 const OWNER_KEY_SET = new Set(OWNER_KEYS)
-const CONN_META_KEYS = new Set(['loai', 'khoa', 'bot_id', 'ten_bot', 'quyen_doc_nhom', 'kiem_luc'])
+const CONN_KINDS = ['telegram-bot', 'telegram-user']
+// Of a real account `bot_id` and `ten_bot` are its own number and username, `ten_hien` its name, `so_cuoi` the end of its phone number.
+const CONN_META_KEYS = new Set(['loai', 'khoa', 'bot_id', 'ten_bot', 'quyen_doc_nhom', 'kiem_luc', 'ten_hien', 'so_cuoi'])
 const REPORT_KEYS = new Set(['ket_noi', 'den', 'gio', 'ten_den'])
 const BOT_ORCA_KEYS = new Set(['ten'])
 const isPosix = () => process.platform !== 'win32'
@@ -104,7 +106,7 @@ export function validateOwnerSettings(data, { home } = {}) {
           throw new Refused('settings', `Kết nối "${name}" chứa khóa không được phép: "${k}".`)
         }
       }
-      if (entry.loai !== 'telegram-bot' || !said(entry.khoa)) {
+      if (!CONN_KINDS.includes(entry.loai) || !said(entry.khoa)) {
         throw new Refused('settings', `Kết nối "${name}" thiếu loại hoặc đường dẫn tệp khóa hợp lệ.`)
       }
       if (home) {
@@ -117,6 +119,12 @@ export function validateOwnerSettings(data, { home } = {}) {
       }
       if (entry.ten_bot !== undefined && typeof entry.ten_bot !== 'string') {
         throw new Refused('settings', `ten_bot của kết nối "${name}" không hợp lệ.`)
+      }
+      if (entry.loai === 'telegram-user' && !entry.bot_id) {
+        throw new Refused('settings', `Kết nối "${name}" thiếu mã tài khoản.`)
+      }
+      if (entry.ten_hien !== undefined && typeof entry.ten_hien !== 'string' || entry.so_cuoi !== undefined && !/^\d{0,2}$/.test(entry.so_cuoi)) {
+        throw new Refused('settings', `Tên hoặc số cuối của kết nối "${name}" không hợp lệ.`)
       }
       if (entry.quyen_doc_nhom !== undefined && typeof entry.quyen_doc_nhom !== 'boolean') {
         throw new Refused('settings', `quyen_doc_nhom của kết nối "${name}" không hợp lệ.`)
@@ -254,37 +262,50 @@ export function reportPendingFile(home) {
   return file
 }
 
-export function readReportChallengeState(home, now = Date.now()) {
+function pendingChallenge(home, now) {
   const file = reportPendingFile(home)
   const info = lstatSync(file, { throwIfNoEntry: false })
   if (!info?.isFile()) return null
   try {
     const data = JSON.parse(readFileSync(file, 'utf8'))
-    if (!data || typeof data !== 'object' || !Number.isFinite(data.het_han) || now >= data.het_han) return null
-    return { ket_noi: data.ket_noi, het_han: data.het_han }
+    return data && typeof data === 'object' && Number.isFinite(data.het_han) && now < data.het_han ? data : null
   } catch { return null }
+}
+
+export function readReportChallengeState(home, now = Date.now()) {
+  const data = pendingChallenge(home, now)
+  return data && { ket_noi: data.ket_noi, het_han: data.het_han }
+}
+
+/** What a real account compares a private message with. Without it no private chat is read at all. */
+export function reportCodeWaiting(home, ket_noi, now = Date.now()) {
+  const data = pendingChallenge(home, now)
+  return data?.ket_noi === ket_noi && /^[0-9a-f]{64}$/.test(data.bam) ? { bam: data.bam, het_han: data.het_han } : null
 }
 
 export function clearReportChallenge(home) {
   rmSync(reportPendingFile(home), { force: true })
 }
 
-/** Create a one-time report destination link. Only the SHA-256 hash is stored on disk (mode 0600, 15 min TTL). */
-export function createReportChallenge(home, { ket_noi, ten_bot, now = Date.now() }) {
+/** Create a one-time report destination link. Only the SHA-256 hash is stored on disk (mode 0600, 15 min TTL).
+ *  A real account cannot be started like a bot: the Owner sends it the code as a message, which the link only prepares. */
+export function createReportChallenge(home, { ket_noi, ten_bot, loai, now = Date.now() }) {
+  const real = loai === 'telegram-user'
   if (typeof ket_noi !== 'string' || !CONN_NAME_RE.test(ket_noi)) {
     throw new Refused('data', 'Kết nối Telegram không hợp lệ.')
   }
-  if (typeof ten_bot !== 'string' || !BOT_USERNAME_RE.test(ten_bot)) {
+  const named = typeof ten_bot === 'string' && BOT_USERNAME_RE.test(ten_bot)
+  if (!real && !named) {
     throw new Refused('telegram', 'Chưa rõ tên bot Telegram. Hãy kiểm tra kết nối Telegram trước.')
   }
   const code = randomBytes(18).toString('base64url')
   const bam = createHash('sha256').update(code).digest('hex')
   const het_han = now + REPORT_CHALLENGE_TTL_MS
   writeJsonAtomic(home, reportPendingFile(home), { ket_noi, bam, het_han, tao_luc: now })
-  return { ket_noi, url: `https://t.me/${ten_bot}?start=${code}`, het_han, phut: 15 }
+  return { ket_noi, url: named ? `https://t.me/${ten_bot}?${real ? 'text' : 'start'}=${code}` : null, het_han, phut: 15, ...(real ? { ma: code } : {}) }
 }
 
-/** Verify /start <code_payload> in a private chat. Invalid/expired/reused codes return false silently. */
+/** Verify the code of /start <code>, or of a message to a real account, in a private chat. Invalid/expired/reused codes return false silently. */
 export function verifyAndConsumeReportChallenge(home, { ket_noi, payload, chatId, chatName = '', now = Date.now() }) {
   if (typeof payload !== 'string' || payload.length < 16 || payload.length > 64) return false
   const file = reportPendingFile(home)

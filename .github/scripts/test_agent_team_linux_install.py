@@ -233,7 +233,7 @@ def test_missing_prerequisites():
     print("==> [1] Failure case: missing prerequisites must fail without writing anything")
     res = run(["bash", str(INSTALLER), "install", "--dia-chi", "127.0.0.1", "--cong-admin", str(ADMIN_PORT)], check=False)
     assert res.returncode != 0, "expected install to fail when prerequisites are missing"
-    for needle in ("tglistener", "codexapp", "/opt/microbig-tools", "/opt/agentfleet/gd2", "agentfleet_common"):
+    for needle in ("tglistener", "codexapp", "/opt/microbig-tools", "/opt/agentfleet/gd2", "agentfleet_common", "telethon, pyaes, rsa, pyasn1"):
         assert needle in res.stderr, f"expected {needle!r} in missing-prerequisites stderr:\n{res.stderr}"
     assert_not_created()
 
@@ -282,6 +282,13 @@ def provision_host():
     (af_dir / "__init__.py").write_text(FAKE_COMMON_INIT, encoding="utf-8")
     (af_dir / "ai_transport.py").write_text(FAKE_AI_TRANSPORT, encoding="utf-8")
     (af_dir / "model_lock.py").write_text(FAKE_MODEL_LOCK, encoding="utf-8")
+    # Empty stand-ins for Telethon: this test checks the package, bots/test checks the program.
+    for name, version in (("telethon", "1.46.0"), ("pyaes", "1.6.1"), ("rsa", "4.9.1"), ("pyasn1", "0.6.1")):
+        (af_dir.parent / name).mkdir(exist_ok=True)
+        (af_dir.parent / name / "__init__.py").write_text(f'__version__ = "{version}"\n', encoding="utf-8")
+        info = af_dir.parent / f"{name}-{version}.dist-info"
+        info.mkdir(exist_ok=True)
+        (info / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n", encoding="utf-8")
     run(["chmod", "-R", "a+rX", "/opt/agentfleet/listener"])
 
     # Shared read-only files the five-bot runner genuinely reads.
@@ -515,6 +522,15 @@ def main():
 
         headers, view = wait_for_admin_and_bots()
         assert view["bo_chay"]["co_models"] is True
+        # Real Telegram accounts: the library comes with the release, and nothing runs for them before one is connected.
+        assert "telegram" not in view["bo_chay"]["bot"], view["bo_chay"]["bot"]
+        loaded = run(["runuser", "-u", "tglistener", "--", "/usr/bin/env", f"PYTHONPATH={rel1}/lib", "/usr/bin/python3", "-B", "-c",
+                      "import telethon, pyaes, rsa, pyasn1; print(telethon.__file__)"]).stdout.strip()
+        assert loaded == f"{rel1}/lib/telethon/__init__.py", loaded
+        for name in ("telethon", "pyaes", "rsa", "pyasn1"):
+            assert list(Path(rel1, "lib").glob(f"{name}-*.dist-info")), f"no .dist-info of {name} in the release"
+        assert Path(rel1, "agent-team/bots/channels/telegram_user.py").is_file()
+        assert run(["pgrep", "-f", "telegram_user.py"], check=False).returncode != 0, "no account, no program"
 
         # Verify only_agent_team allowlist on real Admin service.
         st_me, me_data, _ = http_req("GET", "/api/me", headers={"Cookie": headers["Cookie"]})

@@ -2,6 +2,7 @@
 // Runs one bot:  node run.mjs <settings.json> <listener|ba|dev|qa|giao|dieu-phoi> [machine]
 // or every bot under the supervisor:  node run.mjs <settings.json> tat-ca
 // or the gate for the machines the Owner added on Admin:  node run.mjs <settings.json> cong-may
+// or the gate that has the sessions of real Telegram accounts, started by the supervisor:  node run.mjs <settings.json> telegram
 // or one command of the bot of Orca, see orca-bot.mjs:  node run.mjs <settings.json> bot xem
 // `dev` with a machine fixes what was given to that machine, without one it writes the proposals. Every bot is a process of
 // its own, so one that stands still holds up nobody else (MM-96). Stopping it is always safe: it goes on where it was.
@@ -16,6 +17,7 @@ import { handsOf } from '../machines/hands.mjs'
 import { runGate } from '../machines/main.mjs'
 import { clarify } from './ba.mjs'
 import { telegramBot } from './channels/telegram-bot.mjs'
+import { telegramUser } from './channels/telegram-user.mjs'
 import { context, sender } from './context.mjs'
 import { assign, checkGitHub, lookAtMachines, report, withoutGitHub } from './coordinator.mjs'
 import { fix, propose } from './dev.mjs'
@@ -25,12 +27,13 @@ import { accept, live, reproduce } from './qa.mjs'
 import { deliver, watch } from './release.mjs'
 import { summarize } from './summary.mjs'
 import { runSupervisor } from './supervisor.mjs'
+import { runTelegramGate } from './telegram-gate.mjs'
 import { sandboxEnv } from './tg-triage.mjs'
 
 const WORK = { 'dang-lam-ro': clarify, 'dang-tai-hien': reproduce, 'dang-de-xuat': propose, 'san-sang': assign, 'dang-chuyen': assign, 'dang-lam': fix, 'dang-kiem': accept, 'dang-giao': deliver, 'da-trien-khai': live }
 const TRIES = 3 // MM-77: the same ticket failing again and again goes to the Owner
 const PAUSE = 5000, LATER = 60000
-const KINDS = { 'telegram-bot': telegramBot }
+const KINDS = { 'telegram-bot': telegramBot, 'telegram-user': telegramUser }
 
 /** One ticket of this bot. Returns how long to wait before the next: 0 when there may be more to do. */
 export async function turn(ctx, by, name, { may, failures = new Map(), work = WORK, skipProjects, leave } = {}) {
@@ -83,6 +86,10 @@ export function connect(settings, team = null) {
       team.connectionFailed(name, msg, true)
       continue
     }
+    if (loai === 'telegram-user') { // its key and its session are the gate's alone
+      out[name] = KINDS[loai](name, { home: settings.home })
+      continue
+    }
     let token
     try {
       token = readFileSync(khoa, 'utf8').trim()
@@ -100,8 +107,8 @@ export function connect(settings, team = null) {
 
 async function main() {
   const [file, bot, may, far] = process.argv.slice(2)
-  if (!file || !existsSync(file) || !['tat-ca', 'listener', 'ba', 'dev', 'qa', 'giao', 'dieu-phoi', 'cong-may', 'bot'].includes(bot)) {
-    console.error('Cách dùng: node run.mjs <cài đặt.json> <tat-ca|listener|ba|dev|qa|giao|dieu-phoi|cong-may|bot> [tên máy, hoặc lệnh của bot]')
+  if (!file || !existsSync(file) || !['tat-ca', 'listener', 'ba', 'dev', 'qa', 'giao', 'dieu-phoi', 'cong-may', 'telegram', 'bot'].includes(bot)) {
+    console.error('Cách dùng: node run.mjs <cài đặt.json> <tat-ca|listener|ba|dev|qa|giao|dieu-phoi|cong-may|telegram|bot> [tên máy, hoặc lệnh của bot]')
     process.exit(1)
   }
   if (bot === 'tat-ca') {
@@ -134,6 +141,23 @@ async function main() {
     const gate = await runGate({ settings: file, given: settings, team })
     console.log(`[cong-may] ${gate.address.url}`)
     bindShutdown(() => gate.close())
+    return
+  }
+  if (bot === 'telegram') {
+    // Not `bindShutdown`: the sessions have to be closed before this process ends, or the next one finds them open.
+    const end = code => { team.close(); process.exit(code) }
+    let gate, over = false
+    const stopGate = () => { over = true; gate?.close().then(() => end(0)) }
+    for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, stopGate)
+    if (process.env.AGENT_TEAM_SUPERVISED === '1' && process.connected) {
+      process.on('message', msg => { if (msg?.lenh === 'dung') stopGate() })
+      process.on('disconnect', stopGate)
+    }
+    try { gate = await runTelegramGate({ file, home: settings.home, team, onEnd: () => end(1) }) } catch (error) {
+      console.error(`[telegram] ${error.message}`)
+      end(1)
+    }
+    if (over) stopGate()
     return
   }
   if (bot === 'bot') {

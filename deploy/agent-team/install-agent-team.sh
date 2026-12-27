@@ -116,6 +116,32 @@ find_agentfleet_common() {
   return 1
 }
 
+# In đường dẫn của Telethon và các gói nó cần trong môi trường Python của hệ cũ, kèm thư mục .dist-info.
+# Thiếu gói nào thì in tên gói đó ra stderr và trả về khác 0.
+find_telethon() {
+  "$PYTHON_BIN" -I -B - "$VENV_DIR"/lib/python*/site-packages <<'PY'
+import importlib.metadata as md, os, re, sys
+
+found, missing = [], []
+for name in ("telethon", "pyaes", "rsa", "pyasn1"):
+    for site in sys.argv[1:]:
+        dist = next(iter(md.distributions(name=name, path=[site])), None)
+        package = os.path.join(site, name)
+        info = os.fspath(dist._path) if dist else ""
+        if info.endswith(".dist-info") and os.path.isfile(os.path.join(package, "__init__.py")):
+            if name == "telethon" and not ((1, 45) <= tuple(int(n) for n in re.findall(r"\d+", dist.version)[:2]) < (2,)):
+                missing.append(f"telethon từ 1.45 đến dưới 2 (đang có {dist.version})")
+            found += [package, info]
+            break
+    else:
+        missing.append(name)
+if missing:
+    print(", ".join(missing), file=sys.stderr)
+    raise SystemExit(1)
+print("\n".join(found))
+PY
+}
+
 # Kiểm tra cổng còn trống hoặc chỉ đang do đúng dịch vụ agent-team* của chính mình giữ.
 check_port_free() {
   local addr=$1 port=$2 owner_unit=$3
@@ -465,6 +491,11 @@ cmd_install() {
   if ! af_common=$(find_agentfleet_common); then
     missing+=("Thiếu gói agentfleet_common trong $VENV_DIR (cần môi trường Python của Listener hệ cũ).")
   fi
+  local tele_paths="" tele_missing=""
+  if [ "$has_python" -eq 1 ] && ! tele_paths=$(find_telethon 2>/dev/null); then
+    tele_missing=$(find_telethon 2>&1 >/dev/null || true)
+    missing+=("Thiếu gói cho tài khoản Telegram trong $VENV_DIR: $tele_missing.")
+  fi
   if ! id -u tglistener >/dev/null 2>&1; then
     missing+=("Thiếu tài khoản tglistener. Tạo bằng: sudo useradd --system --no-create-home --shell /usr/sbin/nologin tglistener")
   fi
@@ -617,7 +648,13 @@ cmd_install() {
   find "$stage/listener/src/tg_triage" -type d -name __pycache__ -exec rm -rf -- {} +
 
   cp -aL "$af_common" "$stage/lib/agentfleet_common"
-  find "$stage/lib/agentfleet_common" -type d -name __pycache__ -exec rm -rf -- {} +
+  # Telethon cho bots/channels/telegram_user.py, chạy bằng $PYTHON_BIN với PYTHONPATH trỏ tới lib/.
+  local tele_path
+  while IFS= read -r tele_path; do
+    cp -aL "$tele_path" "$stage/lib/"
+  done <<<"$tele_paths"
+  find "$stage/lib" -type d -name __pycache__ -exec rm -rf -- {} +
+  PYTHONPATH="$stage/lib" "$PYTHON_BIN" -B -c 'import telethon, pyaes, rsa, pyasn1' || die "Không nạp được Telethon từ bản phát hành."
 
   install -m 0644 "$SRC/systemd/agent-team.service" "$stage/systemd/agent-team.service"
   install -m 0644 "$SRC/systemd/agent-team-admin.service" "$stage/systemd/agent-team-admin.service"
