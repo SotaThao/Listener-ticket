@@ -45,9 +45,12 @@ if (what === 'account list') {
       inactiveCodexAccounts: Object.keys(state.accounts).filter(id => id !== state.selected).map(id => ({ accountId: id === 'system' ? null : id, rateLimits: limits(state.accounts[id]) })) } })
 }
 if (what === 'account select') { state.selected = flag('account'); ok({}) }
-if (what === 'repo add') { const path = flag('path'); git(path, 'rev-parse', 'HEAD'); ok({ repo: { id: 'r1', path } }) }
-if (what === 'terminal create') { state.terminal = 'term_' + state.log.length; ok({ terminal: { handle: state.terminal } }) }
-if (what === 'terminal close' || what === 'project setup-delete') ok({})
+if (what === 'repo add') { const path = flag('path'); git(path, 'rev-parse', 'HEAD'); state.repo = { id: 'r1', path }; ok({ repo: state.repo }) }
+if (what === 'repo list') ok({ repos: [state.repo, ...(state.otherRepos || [])].filter(Boolean) })
+if (what === 'terminal create') { state.title = flag('title'); state.terminal = 'term_' + state.log.length; ok({ terminal: { handle: state.terminal } }) }
+if (what === 'terminal list') ok({ terminals: [{ title: state.title, handle: state.terminal }, ...(state.otherTerminals || [])] })
+if (what === 'terminal close') { (state.closed ??= []).push(flag('terminal')); ok({}) }
+if (what === 'project setup-delete') { (state.deleted ??= []).push(flag('setup')); ok({}) }
 if (what === 'worktree create') {
   const path = join(dirname(FILE), 'cay', flag('name')), repo = JSON.parse(readFileSync(state.home + '/orca.json', 'utf8')).kho
   const kho = join(state.home, 'kho', Object.keys(repo).at(-1))

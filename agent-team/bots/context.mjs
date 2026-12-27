@@ -7,7 +7,7 @@ import { criterionLines, isPeerReturn, notesOf, noteText, validateNotes } from '
 import { readProject } from '../core/projects.mjs'
 import { Refused } from '../step-journal/note.mjs'
 import { askGitHub } from './github.mjs'
-import { displayLine, displayText, handoffDocs } from './handoff.mjs'
+import { decidedBy, displayLine, displayText, handoffDocs } from './handoff.mjs'
 import { createProgressTracker, exportTree, holdsSecret, recordUsage, runAgent, sandboxed, splitModel, stageModels, syncMirror, tokenOf, uploadEvidenceImages } from './tg-triage.mjs'
 
 const ROLES = join(dirname(fileURLToPath(import.meta.url)), '..', 'roles')
@@ -133,7 +133,7 @@ function writeContext(ctx, ticket, history, sources, given) {
     messages.map(text => displayText(text).replace(/^/gm, '> ')).join('\n\n---\n\n'))
   put('request.md', [`# ${displayLine(ticket.tieu_de)}`, ...(ticket.tieu_chi ? ['## Tiêu chí nghiệm thu', criterionLines(ticket).map(displayLine).join('\n')] : []),
     ...of('khong-tai-hien').slice(-1).map(event => '## Lần tái hiện trước không thành\n' + displayText(event.du_lieu.ly_do))].join('\n\n'))
-  put('owner.md', of('tra-loi', 'tra-lai', 'duyet').map(event => event.du_lieu.noi_dung || event.du_lieu.ly_do).filter(Boolean).map((text, i) => `### Lần ${i + 1}\n${displayText(text)}`).join('\n\n'))
+  put('owner.md', of('tra-loi', 'tra-lai', 'duyet').map(event => [event.du_lieu.noi_dung || event.du_lieu.ly_do, decidedBy(event)]).filter(([text]) => text).map(([text, who], i) => `### Lần ${i + 1} · ${who}\n${displayText(text)}`).join('\n\n'))
   // The pictures of the customer, where the guides look for them.
   const pictures = join(given, 'anh')
   for (const { anh } of sources) for (const file of anh) {

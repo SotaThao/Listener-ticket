@@ -1,14 +1,12 @@
 // Điều phối: gives an approved ticket to a machine, moves it when the machine is gone, and tells the Owner. No AI here.
+import { lastMachine, MOVES } from '../core/flow.mjs'
+import { DECIDED, heading } from '../core/owner-mail.mjs'
 import { Refused } from '../step-journal/note.mjs'
 import { modelFor, sender } from './context.mjs'
 import { quotaOf } from './quota.mjs'
-import { oneLine } from './summary.mjs'
 
 const FULL = 95 // MM-54
 const when = seconds => seconds ? new Date(seconds * 1000).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' }) : ''
-
-/** The machines that can take a ticket now. */
-export const freeMachines = team => team.machines().filter(machine => machine.on_dinh && machine.san_sang && !machine.nghi && machine.dang_lam === null)
 
 /** What the next turn of DEV works with: the model, and the version of main of its first turn. */
 export function workOf(ctx, ticket, history) {
@@ -25,16 +23,23 @@ export async function assign(ctx, claim) {
   const say = sender(ctx, claim, 'dieu-phoi')
   const history = team.history(ticket.id)
   const { model, main } = workOf(ctx, ticket, history)
+  const [machine] = team.places(ticket.id), last = lastMachine(ticket)
+  if (!machine && last) {
+    const old = team.machines().find(one => one.ten === ticket.may)
+    // One that works on something else comes free again. One that is gone may never.
+    const why = !old ? 'không còn trong danh sách' : old.nghi ? 'đang nghỉ' : !old.noi ? 'mất kết nối'
+      : !old.san_sang ? 'chưa sẵn sàng nhận việc' : !old.on_dinh ? 'chưa kết nối ổn định' : null
+    if (why) return say('hoi-owner', { het_luot: true, cau_hoi: `Ticket đã chuyển máy ${MOVES} lần và ${ticket.may} ${why}. Cho làm tiếp thì ticket được chọn máy khác.` })
+  }
   // Asked once for each approval: the Owner who sends it back here has decided to go on (MM-55).
   const asked = history.findLast(event => event.vai === 'dieu-phoi' && event.su_kien === 'hoi-owner' && event.du_lieu.quota), approved = history.findLast(event => event.su_kien === 'duyet')
   const quota = quotaOf(model.split('@')[0], ctx.quota)
-  if (quota?.used >= FULL && !(asked && asked.id > approved.id && asked.du_lieu.quota === model)) {
+  if ((machine || !last) && quota?.used >= FULL && !(asked && asked.id > approved.id && asked.du_lieu.quota === model)) {
     return say('hoi-owner', { quota: model, cau_hoi: `Tài khoản của ${model.split('@')[0]} đã dùng ${quota.used}%${quota.resets ? `, làm mới lúc ${when(quota.resets)}` : ''}. Vẫn giao, chờ, hay đổi model? Vẫn giao thì có thể hết giữa chừng.` })
   }
-  const [machine] = freeMachines(team) // the lost one too, once it has stayed long enough
   if (!machine) {
     team.release(claim)
-    team.notice(ticket.id, 'cho-may', 'Chưa có máy nào rảnh và đang kết nối.')
+    team.notice(ticket.id, 'cho-may', last ? `Đã chuyển máy ${MOVES} lần nên chờ ${ticket.may} rảnh.` : 'Chưa có máy nào rảnh và đang kết nối.')
     throw Object.assign(new Error('chưa có máy'), { again: true, released: true })
   }
   return say('giao-may', { may: machine.ten, model, main, ...(moving ? { ly_do: machine.ten === ticket.may ? `${ticket.may} đã kết nối lại và ổn định, làm tiếp ở đó.` : `${ticket.may} mất kết nối, chuyển sang ${machine.ten}.` } : {}) })
@@ -55,14 +60,14 @@ const TEXT = {
   'can-duyet': 'Có đề xuất cần duyệt.', 'can-quyet': 'Cần Owner quyết định:', 'mat-may': 'Đang chuyển máy:', 'cho-merge': 'Chờ merge:', xong: 'Đã xong và đã kiểm trên trang thật.',
   'khach-bo-sung': 'Người gửi bổ sung sau khi đã duyệt. Tự merge đã tắt:', 'khong-ro-da-gui': 'Không rõ tin này đã tới người gửi chưa. Xem trên kênh rồi xác nhận trong Admin:',
   'chuyen-khach': 'Không gửi được cho người gửi. Nhờ Owner chuyển:', 'kenh-loi': 'Kết nối không hoạt động:', 'tin-khong-ro': 'Tin không chắc là việc gì:', 'cho-may': 'Đang chờ máy:', 'het-quota': 'Hết hạn mức AI:', loi: 'Bot gặp lỗi:',
-  'bot-quyet': 'Bot Orca đã quyết:', 'bot-im': 'Bot Orca chưa trả lời:',
+  'bot-quyet': DECIDED, 'bot-im': 'Bot Orca chưa trả lời:',
   'bao-cao-ngay': 'Báo cáo ngày', 'bao-cao-tuan': 'Số liệu tuần',
 }
 /** One message to the Owner. It is only done with its receipt, otherwise the same one is sent again (MM-64). */
 export async function report(ctx, name, send) {
   const message = ctx.team.takeMessage('dieu-phoi', name)
   if (!message) return false
-  const { ticket } = message, head = ticket ? `[${ticket.du_an}] #${ticket.so} ${oneLine(ticket.tieu_de)}` : 'Hệ năm bot'
+  const { ticket } = message, head = ticket ? heading(ticket) : 'Hệ năm bot'
   try {
     const source = message.loai === 'chuyen-khach' && ticket?.nguon
     ctx.team.messageSent(name, message.id, await send([head, TEXT[message.loai] || message.loai, source, message.noi_dung].filter(Boolean).join('\n')))

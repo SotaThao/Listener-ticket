@@ -43,8 +43,11 @@ window.agentTeam = parts => {
   const line = text => element("p", "", text);
 
   /** What the full authority is, in the same words wherever it is given. */
-  const fullMeans = () => [bullets(["Bot Orca quyết thay bạn: duyệt đề xuất, chọn máy, trả lời câu hỏi của các bot.", "Hệ thống tự merge và triển khai khi QA và CI đều đạt.", "Ticket vẫn về lại bạn khi hết lượt sửa, hết lượt chuyển máy, hoặc merge có vấn đề."]),
-    line("Quyền hết khi dừng ticket, khi merge xong hoặc gặp sự cố, hay khi tiêu chí đổi hoặc người gửi bổ sung sau lúc duyệt. Bạn thu hồi được bất cứ lúc nào.")];
+  const fullMeans = () => [bullets(["Bot Orca được duyệt đề xuất, chọn máy và trả lời câu hỏi của các bot. Hệ thống tự merge và triển khai khi QA và CI đều đạt.",
+    "Nếu thư không gửi được hoặc bot im lặng 10 phút, bạn sẽ quyết việc đang chờ duyệt hoặc trả lời. Điều phối có thể tự chọn máy.",
+    "Sau hai lần chuyển, chỉ máy cũ được nhận lại việc. Nếu máy bận, ticket sẽ chờ. Nếu máy không dùng được hoặc hết lượt sửa, bạn quyết cách làm tiếp."]),
+    line("Nếu đề xuất đã được duyệt lúc bạn cấp quyền hoặc được duyệt sau đó, quyền sẽ hết khi tiêu chí đổi hoặc người gửi bổ sung, kể cả khi DEV đã lập lại đề xuất."),
+    line("Bạn có thể thu hồi bất cứ lúc nào. Quyền cũng hết khi dừng ticket, merge xong hoặc gặp sự cố khi merge.")];
 
   function actions(t) {
     const list = [], id = t.id, name = "#" + t.so, add = (action, label, style, spec) => list.push(deliveryButton(label, style, () => decide({ id, action, title: label + " · " + name, ok: label, ...spec() }), "team-" + action + (label === "Ủy quyền toàn bộ" ? "-toan-bo" : "")));
@@ -60,8 +63,8 @@ window.agentTeam = parts => {
       for (const [value, text] of places) {
         if (value === "san-sang" ? t.duyet : value === "dang-lam-ro" || t.tieu_chi?.length) select.append(new Option(text, value));
       }
-      const from = ticket.lich_su.findLast(event => event.su_kien === "hoi-owner")?.du_lieu, model = from?.quota ? textInput("model", "", false) : null;
-      select.value = from?.den || (from?.quota ? "san-sang" : t.trang_thai === "cho-khach" ? "dang-lam-ro" : select.value);
+      const from = ticket.lich_su.findLast(event => event.den === t.trang_thai && event.tu !== event.den)?.du_lieu, model = from?.quota ? textInput("model", "", false) : null;
+      select.value = from?.den || (from?.quota || from?.het_luot ? "san-sang" : t.trang_thai === "cho-khach" ? "dang-lam-ro" : select.value);
       if (select.selectedIndex < 0) select.selectedIndex = 0;
       const field = dialogField("Làm tiếp từ đâu", select);
       queueMicrotask(() => wrapControl(select));
@@ -98,7 +101,7 @@ window.agentTeam = parts => {
     buttons.append(...actions(t));
     const question = stopped || t.trang_thai === "cho-khach" ? came?.du_lieu.cau_hoi || came?.du_lieu.ly_do : "";
     const nodes = [head, deliveryCardBlock("Hiện tại", pairs([["Dự án", projectName(t.du_an)], ["Trạng thái", deliveryTag(t.ten_trang_thai, tones[t.trang_thai] || "run")], ["Ưu tiên", t.uu_tien], ["Độ khó", { de: "Dễ", vua: "Vừa", kho: "Khó" }[t.do_kho] || "Chưa rõ"],
-      ["Nguồn", t.nguon === "owner" ? "Owner giao" : t.nguon], ...(t.may ? [["Máy", t.may], ["Model", t.model]] : []), ...(t.pr ? [["PR", "#" + t.pr]] : []), ["Ủy quyền", t.uy_quyen === FULL ? "Toàn bộ, bot Orca quyết" : t.uy_quyen ? "Tự merge" : "Chưa"]]),
+      ["Nguồn", t.nguon === "owner" ? "Owner giao" : t.nguon], ...(t.may ? [["Máy", t.may], ["Model", t.model]] : []), ...(t.pr ? [["PR", "#" + t.pr]] : []), ["Ủy quyền", t.uy_quyen === FULL ? "Toàn bộ" : t.uy_quyen ? "Tự merge" : "Chưa"]]),
     question && quote(question), buttons.childElementCount ? buttons : null)];
     if (t.de_xuat) nodes.push(deliveryCardBlock("Đề xuất", element("p", "team-said", t.de_xuat.nguyen_nhan), element("p", "team-said", t.de_xuat.cach_sua), element("p", "agent-note", "Tệp được sửa"), bullets(t.de_xuat.tep),
       ...(t.de_xuat.ke_hoach?.checks?.length ? [element("p", "agent-note", "DEV sẽ kiểm"), bullets(t.de_xuat.ke_hoach.checks)] : [])));
@@ -112,7 +115,9 @@ window.agentTeam = parts => {
     const history = element("ol", "team-rows");
     for (const event of [...ticket.lich_su].reverse()) {
       const row = element("li"), text = event.du_lieu.cau_hoi || event.du_lieu.ly_do || event.du_lieu.noi_dung || event.du_lieu.bang_chung || "", order = event.du_lieu.lenh, what = element("div", "team-name");
-      what.append(element("div", "", event.ten_vai + ": " + (event.su_kien === "uy-quyen" && event.du_lieu.toan_bo ? "Ủy quyền toàn bộ" : said[event.su_kien] || event.su_kien)), ...[text, order && "Theo lệnh của bạn: “" + order + "”"].filter(Boolean).map(note => element("div", "agent-note team-said", note)));
+      const action = event.su_kien === "uy-quyen" && event.du_lieu.toan_bo ? "Ủy quyền toàn bộ"
+        : event.su_kien === "mat-may" && event.du_lieu.con_noi ? "Chủ động chuyển máy" : said[event.su_kien] || event.su_kien;
+      what.append(element("div", "", event.ten_vai + ": " + action), ...[text, order && "Theo lệnh của bạn: “" + order + "”"].filter(Boolean).map(note => element("div", "agent-note team-said", note)));
       row.append(what, element("span", "agent-note", when(event.luc)));
       history.append(row);
     }
@@ -297,7 +302,7 @@ window.agentTeam = parts => {
       const once = element("label", "agent-note"), box = element("input");
       box.type = "checkbox";
       once.append(box, " Không chờ bước đang làm, chuyển việc ngay");
-      act("may-go", item.trang_thai === "dang-go" ? "Gỡ ngay" : "Gỡ máy", "delivery-danger", [work ? "Việc #" + work + " được chuyển sang máy khác sau khi lưu xong bước đang làm." : "Máy không có việc nào.", "Máy mất quyền kết nối và tự xóa khóa. Lịch sử được giữ.", ...(work && item.trang_thai !== "dang-go" ? [once] : [])],
+      act("may-go", item.trang_thai === "dang-go" ? "Gỡ ngay" : "Gỡ máy", "delivery-danger", [work ? "Việc #" + work + " sẽ được chuyển sang máy khác sau khi lưu xong bước đang làm nếu còn lượt chuyển. Nếu hết lượt, bạn quyết cách làm tiếp." : "Máy không có việc nào.", "Máy mất quyền kết nối và tự xóa khóa. Lịch sử được giữ.", ...(work && item.trang_thai !== "dang-go" ? [once] : [])],
         { payload: () => ({ may: ten, ngay: item.trang_thai === "dang-go" || box.checked }) });
     }
     const facts = real ? [systems[real.he] || real.he, real.ten_may, real.dia_con === null ? "" : "trống " + real.dia_con + " GB", real.orca ? "Orca " + real.orca.replace(/^orca\s*/i, "") : "chưa có Orca", real.ai ? real.ai + " đã đăng nhập" : "chưa đăng nhập AI", ago(item.luc)]
@@ -378,7 +383,7 @@ window.agentTeam = parts => {
       part("Từng model", k.model.length ? rows(k.model, item => [nameOf(item.model, ["đạt ngay lần đầu " + share(item.dat_lan_dau).toLowerCase(), ...item.theo_do_kho.map(one => levels[one.do_kho] + " " + share(one)), "sửa " + span(item.sua).toLowerCase(), item.token.toLocaleString("vi-VN") + " token"].join(" · ")), few(item)]) : line("Chưa có.")),
       part("Từng máy", k.may.length ? rows(k.may, item => [nameOf(item.may, "được giao " + item.giao + " · có bản sửa " + item.ban_sua + " · mất kết nối khi đang làm " + item.mat + " · chuyển sang máy khác " + item.chuyen_di), few(item)]) : line("Chưa có.")),
       part("Từng bot", pairs([["Listener", listener.theo_kenh.map(item => (item.kenh === "owner" ? "bạn giao" : item.kenh) + ": " + item.ticket + " ticket").join(" · ") || "Chưa có"],
-        ["BA", ba.lam_ro + " lần làm rõ · " + ba.bi_tra + " lần bị hỏi lại · " + ba.hoi_khach + " lần hỏi khách"], ["DEV", dev.de_xuat + " đề xuất · " + dev.bi_tra + " bị bạn trả lại"],
+        ["BA", ba.lam_ro + " lần làm rõ · " + ba.bi_tra + " lần bị hỏi lại · " + ba.hoi_khach + " lần hỏi khách"], ["DEV", dev.de_xuat + " đề xuất · " + dev.bi_tra + " bị trả lại"],
         ["QA & Release", qa.nghiem_thu + " lần nghiệm thu đạt · " + qa.ci_loi + " lần CI không đạt sau đó · trang thật đúng " + share(qa.kiem_trang).toLowerCase()]])),
       ...(k.lap_lai.length ? [part("Lặp lại ở nhiều ticket. Bạn quyết định có tạo ticket cải tiến không", rows(k.lap_lai, item => [nameOf(item.ten + ": " + item.ticket.length + " ticket", item.ticket.slice(0, 12).map(one => projectName(one.du_an) + " #" + one.so).join(", "))]))] : []),
       element("p", "agent-note", "Chưa đo được: " + k.chua_do.join(", ").toLowerCase() + "."));

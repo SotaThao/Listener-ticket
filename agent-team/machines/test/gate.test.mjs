@@ -1,7 +1,7 @@
 // Restarts, lost machines and late messages across the boundary between the gate and DEV.
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -38,7 +38,7 @@ test('11 a second start invalidates the first before any further change or resul
   assert.throws(() => desk.take('A', 'test', { luot: first.luot, ...late }), { code: 'gone' })
   assert.throws(() => desk.take('A', 'test', late), { code: 'gone' })
   assert.deepEqual(answers, [])
-  desk.take('A', 'test', { luot: second.luot, tep: [['repo/b', data('new')]], xong: { ket_qua: {} } })
+  desk.take('A', 'test', { luot: second.luot, so: 1, tep: [['repo/b', data('new')]], xong: { ket_qua: {} } })
   assert.equal(answers.length, 1)
   assert.equal(readFileSync(join(dir, 'repo/a'), 'utf8'), 'start')
   assert.equal(readFileSync(join(dir, 'repo/b'), 'utf8'), 'new')
@@ -74,7 +74,7 @@ test('12 a restart in the same PID cannot deliver the previous result to a new j
   const second = await start('second')
   assert.notEqual(first.id, second.id)
   assert.throws(() => desk.take('A', first.id, { luot: first.luot, xong: { ket_qua: {} } }), { code: 'gone' })
-  desk.take('A', second.id, { luot: second.luot, xong: { ket_qua: { usage: { model_calls: 2 } } } })
+  desk.take('A', second.id, { luot: second.luot, so: 1, xong: { ket_qua: { usage: { model_calls: 2 } } } })
   assert.equal((await second.done).usage.model_calls, 2)
 })
 
@@ -165,14 +165,14 @@ test('23 and 24 DEV passes original modes through IPC and an unsupported chmod c
   assert.deepEqual(goc, [[path, data('old\n'), 1]])
   assert.equal(tep.find(([name]) => name === 'repo/run.sh')[2], 1)
   if (process.platform === 'win32') {
-    assert.throws(() => desk.take('A', id, { luot, tep: [['repo/run.sh', data('changed'), 0]] }), /quyền chạy/)
+    assert.throws(() => desk.take('A', id, { luot, so: 1, tep: [['repo/run.sh', data('changed'), 0]] }), /quyền chạy/)
     assert.equal(readFileSync(join(repo, path), 'utf8'), 'new\n')
   } else {
     chmodSync(join(repo, path), 0o644)
     const tree = new Map([[path, { sha: 'old', mode: '100755' }]])
     assert.throws(() => changedFiles(repo, tree, [path], { bo_qua: /^(?!)$/ }), { code: 'file_mode' })
   }
-  desk.take('A', id, { luot, tep: [['repo/run.sh', data('unchanged mode'), null]], xong: { ket_qua: {} } })
+  desk.take('A', id, { luot, so: 2, tep: [['repo/run.sh', data('unchanged mode'), null]], xong: { ket_qua: {} } })
   await done
 })
 
@@ -187,4 +187,14 @@ test('guide separates sudo npm from the sign-ins of the unprivileged machine use
       for (const item of ai.lenh.slice(1)) assert.doesNotMatch(item.lenh, /sudo/)
     }
   }
+})
+
+test('a machine is told nothing about the folders of the host, and the paths fit its own system', async t => {
+  const dir = join(temp(t), 'tài khoản', 'work'), desk = deskOf()
+  for (const name of ['repo', 'journal']) mkdirSync(join(dir, name), { recursive: true })
+  desk.give('A', { id: 'v1', dir, model: 'gpt', prompt: `Thư mục: \`${dir}\`\nGhi vào \`${join(dir, 'journal', 'buoc-01.md')}\` và \`${dir}\\RESULT.json\`. Giữ C:\\khác.`, bo_qua: '^(?!)', chuan_bi: [] }, { events() {}, answer() {} })
+  const job = await desk.hand('A', 'v1')
+  assert.ok(!JSON.stringify(job).includes('tài khoản'))
+  assert.equal(job.prompt.replaceAll(job.dir, '/home/a/cay'), 'Thư mục: `/home/a/cay`\nGhi vào `/home/a/cay/journal/buoc-01.md` và `/home/a/cay/RESULT.json`. Giữ C:\\khác.')
+  desk.drop('A')
 })

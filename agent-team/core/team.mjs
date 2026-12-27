@@ -5,8 +5,10 @@ import { createHash, randomBytes } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { Refused } from '../step-journal/note.mjs'
 import { CONTRACTS, isPeerReturn, notesOf, noteText, validate, validateNotes } from './contracts.mjs'
-import { BEFORE_APPROVAL, botCan, FULL, HOLDS_FILES, MERGE, next, ROLES, sharedFile, STATES } from './flow.mjs'
+import { BEFORE_APPROVAL, BOT_SILENT, botCan, FULL, HOLDS_FILES, lastMachine, MERGE, MOVES, next, permission, ROLES, sharedFile, STATES } from './flow.mjs'
 import { isCode } from './projects.mjs'
+import { decision } from './owner-mail.mjs'
+import { dayState, trackDay } from './day-state.mjs'
 
 const SCHEMA = `
 CREATE TABLE ticket (
@@ -50,7 +52,7 @@ const BOT_SAID = { duyet: 'Đã duyệt đề xuất', 'tra-lai': 'Đã trả l�
 const messageText = ({ loai, noi_dung }) => !noi_dung && ['ket-qua', 'chuyen-khach'].includes(loai) ? RESULT : noi_dung
 export const EVERYTHING = 'tat-ca'
 const LOST = 60000, STEADY = 600000 // MM-19: silent for this long is disconnected; EC-21: back for this long before it gets work again
-const BOT_SILENT = 600000 // no sign of the bot of Orca for this long: the program chooses the machine, and the page shows the decision to the Owner again
+const SOON = 60000 // the desk tells the bot of Orca within this time, or it is not running
 const sha256 = data => createHash('sha256').update(data).digest('hex')
 const said = value => typeof value === 'string' && value.trim() !== ''
 
@@ -62,6 +64,15 @@ export function openTeam(path, { readOnly = false } = {}) {
   const all = (sql, ...given) => db.prepare(sql).all(...given)
   const one = (sql, ...given) => db.prepare(sql).get(...given)
   const run = (sql, ...given) => db.prepare(sql).run(...given)
+  const history = id => all('SELECT * FROM su_kien WHERE ticket = ? ORDER BY id', id).map(({ du_lieu, ...event }) => ({ ...event, du_lieu: JSON.parse(du_lieu) }))
+  const set = (id, change) => {
+    const names = Object.keys(change)
+    if (!names.length) return
+    run(`UPDATE ticket SET ${names.map(name => name + ' = ?').join(', ')} WHERE id = ?`,
+      ...names.map(name => JSON_FIELDS.includes(name) ? JSON.stringify(change[name]) : change[name]), id)
+  }
+  const log = (ticket, vai, event, from, to, data) => Number(run('INSERT INTO su_kien (ticket, luc, vai, su_kien, tu, den, luot, du_lieu) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    ticket.id, new Date().toISOString(), vai, event, from, to, ticket.luot, JSON.stringify(data ?? {})).lastInsertRowid)
   /** All or nothing, and one writer at a time over every process. */
   function together(body, start = 'BEGIN IMMEDIATE') {
     db.exec(start)
@@ -104,13 +115,44 @@ export function openTeam(path, { readOnly = false } = {}) {
     if (!one("SELECT 1 FROM pragma_table_info('may') WHERE name = 'san_sang'")) db.exec('ALTER TABLE may ADD COLUMN san_sang INTEGER NOT NULL DEFAULT 1')
     // Up to when each summary for the Owner has looked, also when there was nothing to say.
     db.exec('CREATE TABLE IF NOT EXISTS da_tong_hop (loai TEXT PRIMARY KEY, luc INTEGER NOT NULL) STRICT')
-    // What the bot of Orca was asked (`yeu_cau`, see botAsk): when, whether it arrived, and when it last looked at that ticket.
-    // As ticket 0 when it was last there at all.
+    const columns = table => all('SELECT name FROM pragma_table_info(?)', table).map(column => column.name)
+    const mail = columns('bot_viec')
+    // Only the two legacy layouts predate expiry. Never revoke a new grant on a subsequent open.
+    if (!mail.length || mail.includes('vao')) {
+      run(`INSERT INTO su_kien (ticket, luc, vai, su_kien, tu, den, luot, du_lieu)
+        SELECT id, ?, 'dieu-phoi', 'thu-hoi', trang_thai, trang_thai, luot, ? FROM ticket WHERE uy_quyen <> 0`, new Date().toISOString(), JSON.stringify({ ly_do: 'Nâng cấp hàng chờ. Owner cấp lại quyền nếu cần.' }))
+      db.exec('UPDATE ticket SET uy_quyen = 0')
+      if (mail.includes('vao')) {
+        db.exec('ALTER TABLE bot_viec RENAME COLUMN vao TO yeu_cau')
+        if (!mail.includes('toi')) db.exec('ALTER TABLE bot_viec ADD COLUMN toi INTEGER NOT NULL DEFAULT 0')
+        else db.exec('UPDATE bot_viec SET toi = 0')
+      }
+    }
+    if (!columns('ticket').includes('da_duyet')) {
+      db.exec('ALTER TABLE ticket ADD COLUMN da_duyet INTEGER NOT NULL DEFAULT 0; UPDATE ticket SET da_duyet = duyet;')
+      // Only numbered queues can still have a grant, and their program did not end it at every change of scope. A revised
+      // proposal may also have cleared the approval flag. The history says what still holds.
+      for (const ticket of all("SELECT * FROM ticket WHERE uy_quyen <> 0 OR id IN (SELECT ticket FROM su_kien WHERE su_kien = 'duyet')")) {
+        const { given = 0, agreed } = history(ticket.id).map(permission()).at(-1) ?? {}
+        if (agreed) set(ticket.id, { da_duyet: 1 })
+        if (given >= ticket.uy_quyen) continue
+        log(ticket, 'dieu-phoi', 'thu-hoi', ticket.trang_thai, ticket.trang_thai, { ly_do: 'Nâng cấp hàng chờ. Quyền cũ đã hết hiệu lực, Owner cấp lại nếu cần.' })
+        set(ticket.id, { uy_quyen: 0 })
+      }
+    }
+    // `lan` distinguishes an invitation sent again after the machine became unavailable from a duplicate delivery.
     db.exec('CREATE TABLE IF NOT EXISTS bot_viec (ticket INTEGER NOT NULL, yeu_cau INTEGER NOT NULL, luc INTEGER NOT NULL, toi INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (ticket, yeu_cau)) STRICT')
-    // Old rows recorded an attempt before sending. Retry them with the same number, never assume delivery.
-    if (one("SELECT 1 FROM pragma_table_info('bot_viec') WHERE name = 'vao'")) db.exec(`
-      ALTER TABLE bot_viec RENAME COLUMN vao TO yeu_cau;
-      ALTER TABLE bot_viec ADD COLUMN toi INTEGER NOT NULL DEFAULT 0;`)
+    if (!mail.includes('lan')) db.exec(`
+      ALTER TABLE bot_viec ADD COLUMN lan INTEGER NOT NULL DEFAULT 0;
+      UPDATE tin SET hoi = (SELECT vao FROM ticket WHERE id = tin.ticket AND trang_thai = 'cho-owner')
+        WHERE loai = 'can-quyet' AND hoi IS NULL AND trang_thai IN ('cho', 'dang-gui')
+        AND id IN (SELECT max(id) FROM tin WHERE loai = 'can-quyet' GROUP BY ticket);`)
+    // From when to when (ms) the bot of Orca had a request, for the page, the reports and the numbers alike. Outside of it the Owner decides.
+    db.exec('CREATE TABLE IF NOT EXISTS bot_giu (id INTEGER PRIMARY KEY, ticket INTEGER NOT NULL, yeu_cau INTEGER NOT NULL, tu INTEGER NOT NULL, den INTEGER NOT NULL) STRICT')
+    db.exec('CREATE INDEX IF NOT EXISTS bot_giu_viec ON bot_giu (ticket, yeu_cau, id)')
+    if (!mail.includes('lan')) run(`INSERT INTO bot_giu (ticket, yeu_cau, tu, den)
+      SELECT ticket, yeu_cau, luc, luc + ? FROM bot_viec WHERE toi = 1`, BOT_SILENT)
+    trackDay(db, LOST)
     // The project a channel left, each time. Going away and coming back leaves no other trace.
     db.exec('CREATE TABLE IF NOT EXISTS doi_kenh (id INTEGER PRIMARY KEY AUTOINCREMENT, kenh TEXT NOT NULL, du_an TEXT NOT NULL) STRICT')
   })
@@ -121,18 +163,42 @@ export function openTeam(path, { readOnly = false } = {}) {
     for (const name of JSON_FIELDS) found[name] = JSON.parse(found[name] ?? 'null')
     return found
   }
-  const shown = ({ khoa, da_doc, bo_sung, ...ticket }) => ({ ...ticket, ten_trang_thai: STATES[ticket.trang_thai].ten })
-  const set = (id, change) => {
-    const names = Object.keys(change)
-    if (!names.length) return
-    run(`UPDATE ticket SET ${names.map(name => name + ' = ?').join(', ')} WHERE id = ?`,
-      ...names.map(name => JSON_FIELDS.includes(name) ? JSON.stringify(change[name]) : change[name]), id)
-  }
-  const log = (ticket, vai, event, from, to, data) => Number(run('INSERT INTO su_kien (ticket, luc, vai, su_kien, tu, den, luot, du_lieu) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-    ticket.id, new Date().toISOString(), vai, event, from, to, ticket.luot, JSON.stringify(data ?? {})).lastInsertRowid)
+  const shown = ({ khoa, da_doc, bo_sung, da_duyet, ...ticket }) => ({ ...ticket, ten_trang_thai: STATES[ticket.trang_thai].ten })
   const tell = (id, den, loai, noi_dung = '', nguon = null, hoi = null) => run('INSERT INTO tin (ticket, den, loai, noi_dung, nguon, hoi) VALUES (?, ?, ?, ?, ?, ?)', id, den, loai, noi_dung, nguon, hoi)
   const notice = (id, kind, text, at) => {
     if (!one("SELECT 1 FROM tin WHERE ticket = ? AND den = 'owner' AND loai = ? AND noi_dung = ? AND hoi = ?", id, kind, text, at)) tell(id, 'owner', kind, text, null, at)
+  }
+  /** The Owner hears once for each request that the bot of Orca does not answer, whatever the reason was each time. */
+  const silent = (id, text, number) => { if (!one("SELECT 1 FROM tin WHERE ticket = ? AND den = 'owner' AND loai = 'bot-im' AND hoi = ?", id, number)) tell(id, 'owner', 'bot-im', text, null, number) }
+  const hold = (id, number, from, to) => run('INSERT INTO bot_giu (ticket, yeu_cau, tu, den) VALUES (?, ?, ?, ?)', id, number, from, to)
+  const invite = (id, number, now) => run(`INSERT INTO bot_viec (ticket, yeu_cau, luc) VALUES (?, ?, ?)
+    ON CONFLICT (ticket, yeu_cau) DO UPDATE SET luc = excluded.luc WHERE luc < 0`, id, number, now)
+  const label = (id, number) => {
+    const again = one('SELECT lan FROM bot_viec WHERE ticket = ? AND yeu_cau = ?', id, number)?.lan
+    return String(number) + (again ? '-' + (again + 1) : '')
+  }
+  const current = (id, number, name) => number === team.botAsk(id) && (name === undefined || name === label(id, number))
+  /** The bot of Orca does not have these requests any more, including ones still on the way. */
+  const takeBack = (which, ...given) => {
+    const now = Date.now()
+    run(`UPDATE bot_giu SET den = max(tu, ?) WHERE den > ? AND ${which}`, now, now, ...given)
+    run(`UPDATE bot_viec SET toi = 0, luc = -1, lan = lan + 1 WHERE ticket <> 0 AND luc >= 0 AND ${which}`, ...given)
+  }
+  // Recheck under the same write lock as the assignment or receipt. A machine may be busy and free again between desk polls.
+  const withdrawIfUnavailable = id => {
+    if (team.botAsked(id) && !team.botTurn(id)) takeBack('ticket = ? AND yeu_cau = ?', id, team.botAsk(id))
+  }
+  function recheckChoices() {
+    for (const pending of all(`SELECT id FROM ticket t WHERE trang_thai IN ('san-sang', 'dang-chuyen') AND uy_quyen = ?
+      AND EXISTS (SELECT 1 FROM bot_viec WHERE ticket = t.id AND yeu_cau >= t.vao AND luc >= 0)`, FULL)) withdrawIfUnavailable(pending.id)
+  }
+  // A machine may go away and return before the desk polls. Recheck only when the set of choices shrinks.
+  function machineChange(change) {
+    return together(() => {
+      const result = change()
+      if (result.changes) recheckChoices()
+      return result
+    })
   }
   const channelOf = ticket => ticket.nguon.slice(0, Math.max(0, ticket.nguon.lastIndexOf('/')))
   const projectOf = kenh => one('SELECT du_an FROM kenh WHERE ma = ?', kenh)?.du_an
@@ -142,7 +208,15 @@ export function openTeam(path, { readOnly = false } = {}) {
   const deferred = new Set() // Try the other channels first after a refusal, without reordering any channel's messages.
   const refused = new Set() // The same for single messages to the Owner: one that is refused must not hold back a decision behind it.
   const waiting = (den, name) => all("SELECT * FROM tin WHERE den = ? AND (trang_thai = 'cho' OR trang_thai = 'dang-gui' AND nguoi_giu = ?) ORDER BY id", den, name)
-    .find(message => den === 'owner' ? !refused.has(message.id) : (!deferred.has(channelOf(message)) && one('SELECT bat FROM kenh WHERE ma = ?', channelOf(message))?.bat !== 0))
+    .find(message => den === 'owner' ? !refused.has(message.id) && !withBot(message) : (!deferred.has(channelOf(message)) && one('SELECT bat FROM kenh WHERE ma = ?', channelOf(message))?.bat !== 0))
+  /** A question the bot of Orca has, or gets in a moment, is not put to the Owner as well. It goes out when the bot does not answer. */
+  const withBot = ({ loai, hoi, ticket }) => {
+    if (loai !== 'can-quyet' || hoi === null) return false
+    const asked = team.botAsked(ticket)
+    if (asked?.toi) return team.botDecides(ticket)
+    if (asked?.luc === 0 || !asked && team.botSeen() === null) return false
+    return team.botTurn(ticket) !== null && Date.now() - Date.parse(one('SELECT luc FROM su_kien WHERE id = ?', hoi).luc) < SOON
+  }
   // An answer can arrive while the question is being sent, or while the Owner checks a missing receipt.
   const retryState = `CASE WHEN loai = 'hoi' AND NOT EXISTS
     (SELECT 1 FROM ticket WHERE id = tin.ticket AND trang_thai = 'cho-khach' AND vao = tin.hoi) THEN 'huy' ELSE 'cho' END`
@@ -175,7 +249,7 @@ export function openTeam(path, { readOnly = false } = {}) {
       }
     }
     if (ticket.trang_thai === 'cho-duyet') tell(ticket.id, 'owner', 'can-duyet', noteText(notesOf(team.history(ticket.id))))
-    if (ticket.trang_thai === 'cho-owner') tell(ticket.id, 'owner', 'can-quyet', why)
+    if (ticket.trang_thai === 'cho-owner') tell(ticket.id, 'owner', 'can-quyet', why, null, ticket.vao)
     if (ticket.trang_thai === 'dang-chuyen') tell(ticket.id, 'owner', 'mat-may', why)
     if (ticket.trang_thai === 'cho-merge' && !ticket.uy_quyen) tell(ticket.id, 'owner', 'cho-merge', 'PR #' + ticket.pr)
     if (ticket.trang_thai === 'hoan-thanh') tell(ticket.id, 'owner', 'xong')
@@ -211,19 +285,28 @@ export function openTeam(path, { readOnly = false } = {}) {
       const may = change.may ?? ticket.may
       const busy = one("SELECT so FROM ticket WHERE may = ? AND trang_thai = 'dang-lam' AND id <> ?", may, id)
       if (busy && event === 'giao-may') throw new Refused('machine', `${may} đang làm ticket #${busy.so}.`)
-      if (event === 'giao-may' && one('SELECT 1 FROM may WHERE ten = ? AND san_sang = 0', may)) throw new Refused('machine', `${may} chưa sẵn sàng nhận việc.`)
-      // During QA or CI the machine may have taken another ticket. Keep the repair and its files in the queue.
-      if (busy) Object.assign(change, { trang_thai: 'san-sang', may: null })
+      // Since somebody chose it the Owner may have let it rest or removed it, or its connection may have gone (EC-21).
+      const open = team.machines().some(machine => machine.ten === may && machine.on_dinh && machine.san_sang && !machine.nghi)
+      if (event === 'giao-may' && !open) throw new Refused('machine', `${may} chưa sẵn sàng nhận việc hoặc chưa kết nối ổn định.`)
+      // During QA or CI the machine may have taken another ticket. Keep the repair and its files in the queue, and where it was.
+      if (busy || !open || event !== 'giao-may' && lastMachine(ticket) && !team.places(id).length) change.trang_thai = 'san-sang'
     }
     const den = change.trang_thai || ticket.trang_thai
     if (isPeerReturn(event) && den === 'cho-owner') {
       data = { ...data, tra: event, den: ticket.trang_thai, cau_hoi: data.ly_do + '\n' + data.cau_hoi }
       event = 'hoi-owner'
     }
+    // A machine the bot leaves although it is there has not failed.
+    if (event === 'mat-may' && by === 'bot-orca' && team.machines().some(machine => machine.ten === ticket.may && machine.noi)) data = { ...data, con_noi: true }
+    if (event === 'mat-may' && den === 'cho-owner') data = { ...data, het_luot: true, cau_hoi: `${data.ly_do} Ticket đã chuyển máy ${MOVES} lần. Cho làm tiếp thì ticket được chọn máy khác.` }
     const at = log(ticket, by, event, ticket.trang_thai, den, data)
+    // Close the old request even if the desk never polls again. A new grant gets its own number. Not before the event is written:
+    // a millisecond between them would count as a wait for the Owner.
+    if (ticket.uy_quyen === FULL && (change.trang_thai || event === 'uy-quyen' || change.uy_quyen === 0)) takeBack('ticket = ?', id)
     if (event === 'bo-sung') change.bo_sung = at
     if (change.trang_thai) Object.assign(change, { vao: at, nguoi_giu: null, khoa: null })
     set(id, change)
+    if (change.trang_thai === 'dang-lam') recheckChoices()
     if (ticket.trang_thai === 'cho-khach' && change.trang_thai) {
       run(`UPDATE tin SET trang_thai = 'huy' WHERE ticket = ? AND trang_thai = 'cho'
         AND (loai = 'hoi' OR (loai = 'chuyen-khach' AND hoi = ?))`, id, ticket.vao)
@@ -241,10 +324,9 @@ export function openTeam(path, { readOnly = false } = {}) {
     if (by === 'bot-orca' && !half) {
       const moved = ticket.trang_thai === 'dang-chuyen' && event === 'giao-may'
       const action = moved ? `Đã chuyển máy từ ${ticket.may} sang ${data.may}` : BOT_SAID[event] + (event === 'uy-quyen' && data.toan_bo ? ' toàn bộ' : '')
-      tell(id, 'owner', 'bot-quyet', [action, !moved && data.may, data.uu_tien && `Mức ${data.uu_tien}`, data.ly_do || data.noi_dung,
-        said(data.lenh) && `Theo lệnh của bạn: “${data.lenh}”`].filter(Boolean).join('\n'))
+      for (const text of decision(ticket, [action, !moved && data.may, data.uu_tien && `Mức ${data.uu_tien}`, data.ly_do || data.noi_dung], data.lenh)) tell(id, 'owner', 'bot-quyet', text)
     }
-    if (ticket.duyet && ['bo-sung', 'khach-tra-loi'].includes(event)) tell(id, 'owner', 'khach-bo-sung', data.noi_dung)
+    if ((ticket.duyet || ticket.da_duyet) && ['bo-sung', 'khach-tra-loi'].includes(event)) tell(id, 'owner', 'khach-bo-sung', data.noi_dung)
     return shown(after)
   }
 
@@ -302,9 +384,24 @@ export function openTeam(path, { readOnly = false } = {}) {
         if (stopped(by)) return null
         const inStates = `trang_thai IN (${states.map(() => '?').join()})` + (may ? ' AND may = ?' : '')
         const given = [...states, ...(may ? [may] : [])]
-        const found = one(`SELECT id FROM ticket WHERE nguoi_giu = ? AND ${inStates}`, name, ...given)
-          || all(`SELECT id FROM ticket WHERE nguoi_giu IS NULL AND ${inStates} ORDER BY uu_tien, vao`, ...given)
-            .find(({ id }) => { const t = row(id); return !skipProjects?.has(t.du_an) && !leave(t) && (t.trang_thai !== 'san-sang' || !blockedBy(t)) })
+        let waiting
+        const eligible = candidate => {
+          const t = row(candidate.id)
+          if (skipProjects?.has(t.du_an) || leave(t) || t.trang_thai === 'san-sang' && blockedBy(t)) return false
+          // A ticket that can only wait, for its own busy machine or for any at all, must not hold up the others: one of them
+          // may have a machine, or a question for the Owner.
+          if (by === 'dieu-phoi' && (lastMachine(t) ? team.machines().some(m => m.ten === t.may && m.noi && m.on_dinh && m.san_sang && !m.nghi && m.dang_lam !== null)
+            : !team.places(t.id).length)) {
+            waiting ??= candidate
+            return false
+          }
+          return true
+        }
+        // A grant or another ticket may have changed what this worker can do since its last run.
+        const held = one(`SELECT id FROM ticket WHERE nguoi_giu = ? AND ${inStates}`, name, ...given)
+        const resume = held && (by !== 'dieu-phoi' || eligible(held))
+        const found = resume ? held : all(`SELECT id FROM ticket WHERE nguoi_giu IS NULL AND ${inStates} ORDER BY uu_tien, vao`, ...given).find(eligible) ?? waiting
+        if (held && held !== found) set(held.id, { nguoi_giu: null, khoa: null })
         if (!found) return null
         const key = randomBytes(24).toString('base64url'), ticket = row(found.id)
         set(ticket.id, { nguoi_giu: name, khoa: sha256(key), luot: ticket.luot + 1, da_doc: ticket.bo_sung })
@@ -338,6 +435,7 @@ export function openTeam(path, { readOnly = false } = {}) {
     }),
     summedUp: loai => one('SELECT luc FROM da_tong_hop WHERE loai = ?', loai)?.luc ?? null,
     firstEvent: () => { const { luc } = one('SELECT min(luc) luc FROM su_kien'); return luc && Date.parse(luc) },
+    dayAt: to => dayState(db, to, LOST),
     /** The state every ticket was in at that time (ms): Map id → state. */
     statesAt: ms => new Map(all('SELECT ticket, den FROM su_kien WHERE id IN (SELECT max(id) FROM su_kien WHERE luc < ? GROUP BY ticket)', new Date(ms).toISOString()).map(({ ticket, den }) => [ticket, den])),
 
@@ -372,60 +470,90 @@ export function openTeam(path, { readOnly = false } = {}) {
       return after
     }).at(-1)),
 
+    /** The machines that can take work now. */
+    freeMachines: () => team.machines().filter(machine => machine.on_dinh && machine.san_sang && !machine.nghi && machine.dang_lam === null),
+    /** Where this ticket can go now. The machine it was on comes first, and after the last move it is the only one. */
+    places(id) {
+      const ticket = row(id), free = team.freeMachines(), own = free.filter(machine => machine.ten === ticket.may)
+      return lastMachine(ticket) ? own : [...own, ...free.filter(machine => machine.ten !== ticket.may)]
+    },
+
     /** What the bot of Orca should decide on this ticket now: 'duyet', 'tra-loi', 'giao-may', or null when it is not its turn.
      *  Work is only for it when it can be given to somebody: `free` says whether a machine is there. */
     botTurn(id, free) {
       const ticket = row(id), event = { 'cho-duyet': 'duyet', 'cho-owner': 'tra-loi', 'san-sang': 'giao-may', 'dang-chuyen': 'giao-may' }[ticket.trang_thai]
       if (!event || ticket.uy_quyen !== FULL || stopped('bot-orca') || !botCan(ticket, event, team.history(id))) return null
-      return event === 'giao-may' && (!free || blockedBy(ticket)) ? null : event
+      if (event !== 'giao-may') return event
+      // A general free-machine hint says nothing about the one machine still allowed.
+      const available = lastMachine(ticket) ? free !== false && team.places(id).length : free ?? team.places(id).length
+      return available && !blockedBy(ticket) ? event : null
     },
 
     /** The number of what the bot of Orca is asked now: it changes with each state of the ticket and each time the Owner gives the authority. */
     botAsk: id => Math.max(row(id).vao, one("SELECT max(id) id FROM su_kien WHERE ticket = ? AND su_kien = 'uy-quyen'", id).id ?? 0),
     /** What it was asked now: { luc, toi }, or null. `toi`: the message arrived. */
-    botAsked: id => one('SELECT luc, toi FROM bot_viec WHERE ticket = ? AND yeu_cau = ?', id, team.botAsk(id)) ?? null,
-    // The turn and the request number must agree even if the Owner acts while the desk is sending other mail.
-    botRequest: (id, free) => together(() => {
+    botAsked: id => one('SELECT luc, toi FROM bot_viec WHERE ticket = ? AND yeu_cau = ? AND luc >= 0', id, team.botAsk(id)) ?? null,
+    // Record a send before it starts. Even before its receipt, the bot can see that its choice no longer exists.
+    botRequest: (id, free, sending = false) => together(() => {
       const wants = team.botTurn(id, free)
-      return wants ? { wants, number: team.botAsk(id), delivered: Boolean(team.botAsked(id)?.toi) } : null
-    }, 'BEGIN'),
+      if (!wants) return null
+      const number = team.botAsk(id), asked = team.botAsked(id)
+      if (sending && !asked) invite(id, number, Date.now())
+      return { wants, number, name: label(id, number), delivered: Boolean(asked?.toi) }
+    }, sending ? 'BEGIN IMMEDIATE' : 'BEGIN'),
+    /** What it was asked cannot be done now: no machine is left, or it was stopped. It may have looked and gone away, so it is asked
+     *  anew, under another name, when it can. */
+    botUnable: id => { if (team.botAsked(id)) together(() => withdrawIfUnavailable(id)) },
     /** Called inside claim. Bound the wait even when sending has not begun. A failed send (luc = 0) releases it immediately. */
     botWait(id, now = Date.now()) {
       const number = team.botAsk(id), asked = team.botAsked(id)
       if (!asked) {
-        run('INSERT INTO bot_viec (ticket, yeu_cau, luc) VALUES (?, ?, ?)', id, number, now)
+        invite(id, number, now)
         return true
       }
       if (!asked.luc) return false
       if (now - asked.luc < BOT_SILENT) return true
-      notice(id, 'bot-im', 'Chương trình tự chọn máy cho ticket này.', number)
+      silent(id, 'Chương trình tự chọn máy cho ticket này.', number)
       return false
     },
     /** Record a receipt only after sending. A restart retries an unconfirmed request with the same number. */
-    botTold: (id, number, now = Date.now()) => { run('INSERT INTO bot_viec (ticket, yeu_cau, luc, toi) VALUES (?, ?, ?, 1) ON CONFLICT (ticket, yeu_cau) DO UPDATE SET toi = 1, luc = excluded.luc WHERE toi = 0', id, number, now) },
-    botMissed: (id, number, reason) => together(() => {
+    botTold: (id, number, now = Date.now(), name) => together(() => {
+      if (!current(id, number, name)) return
+      if (run('INSERT INTO bot_viec (ticket, yeu_cau, luc, toi) VALUES (?, ?, ?, 1) ON CONFLICT (ticket, yeu_cau) DO UPDATE SET toi = 1, luc = excluded.luc WHERE toi = 0', id, number, now).changes) {
+        hold(id, number, now, now + BOT_SILENT)
+        withdrawIfUnavailable(id)
+      }
+    }),
+    botMissed: (id, number, reason, now = Date.now(), name) => together(() => {
       const wants = team.botTurn(id, true)
-      if (!wants || team.botAsk(id) !== number) return
+      if (!wants || !current(id, number, name)) return
       if (reason) {
         if (team.botAsked(id)?.toi) return
         run('INSERT INTO bot_viec (ticket, yeu_cau, luc) VALUES (?, ?, 0) ON CONFLICT (ticket, yeu_cau) DO UPDATE SET luc = 0', id, number)
+        if (!one('SELECT 1 FROM bot_giu WHERE ticket = ? AND yeu_cau = ?', id, number)) hold(id, number, now, now) // from here the Owner is waited for
       }
       const fallback = wants === 'giao-may' ? 'Chương trình tự chọn máy cho ticket này.' : 'Bạn quyết trong Admin, hoặc mở lại Orca.'
-      notice(id, 'bot-im', [reason, fallback].filter(Boolean).join(' '), number)
+      silent(id, [reason, fallback].filter(Boolean).join(' '), number)
     }),
     /** It was there: it answers with the commands of orca-bot.mjs. Looking at one ticket is no sign that it works on another. */
-    botHere(id, now = Date.now()) {
+    botHere: (id, now = Date.now()) => together(() => {
       run('INSERT INTO bot_viec (ticket, yeu_cau, luc) VALUES (0, 0, ?) ON CONFLICT (ticket, yeu_cau) DO UPDATE SET luc = excluded.luc', now)
-      if (id) run('UPDATE bot_viec SET luc = ? WHERE ticket = ? AND yeu_cau = ? AND toi = 1', now, id, team.botAsk(id))
-    },
+      const number = id && team.botAsk(id)
+      if (!id || !run('UPDATE bot_viec SET luc = ? WHERE ticket = ? AND yeu_cau = ? AND toi = 1', now, id, number).changes) return
+      // It goes on, or takes the request back from the Owner.
+      const last = one('SELECT id, den FROM bot_giu WHERE ticket = ? AND yeu_cau = ? ORDER BY id DESC LIMIT 1', id, number)
+      if (last?.den >= now) run('UPDATE bot_giu SET den = ? WHERE id = ?', now + BOT_SILENT, last.id)
+      else hold(id, number, now, now + BOT_SILENT)
+    }),
+    /** Every time it had a request: Map "ticket yeu_cau" → [{ tu, den }], in order. */
+    botHeld: () => Map.groupBy(all('SELECT * FROM bot_giu ORDER BY id'), held => held.ticket + ' ' + held.yeu_cau),
     /** It was asked and is still expected to answer. After a long silence nobody counts on it. */
     botBusy(id, now = Date.now()) {
-      const asked = team.botAsked(id)
-      return Boolean(asked?.toi) && now - asked.luc < BOT_SILENT
+      return Boolean(one('SELECT 1 FROM bot_giu WHERE ticket = ? AND yeu_cau = ? AND tu <= ? AND den > ?', id, team.botAsk(id), now, now))
     },
     botSeen: () => one('SELECT luc FROM bot_viec WHERE ticket = 0')?.luc ?? null,
     /** The bot decides this now, so nobody waits for the Owner. */
-    botDecides: id => row(id).uy_quyen === FULL && team.botBusy(id) && team.botTurn(id, true) !== null,
+    botDecides: id => row(id).uy_quyen === FULL && team.botBusy(id) && team.botTurn(id) !== null,
 
     /** The next message to send. A restart finds what was being sent: the Owner gets it again (MM-64), a customer does not,
      *  because it may have arrived. Then the Owner is asked (MM-25). */
@@ -442,6 +570,10 @@ export function openTeam(path, { readOnly = false } = {}) {
         if (den === 'owner') run(`UPDATE tin SET trang_thai = 'huy' WHERE den = 'owner' AND loai = 'chuyen-khach' AND hoi IS NOT NULL
           AND (trang_thai = 'cho' OR (trang_thai = 'dang-gui' AND nguoi_giu = ?))
           AND NOT EXISTS (SELECT 1 FROM ticket WHERE id = tin.ticket AND trang_thai = 'cho-khach' AND vao = tin.hoi)`, name)
+        // The same for a question to the Owner that was answered meanwhile. What the bot decided is told in a message of its own.
+        if (den === 'owner') run(`UPDATE tin SET trang_thai = 'huy' WHERE den = 'owner' AND loai = 'can-quyet'
+          AND (trang_thai = 'cho' OR (trang_thai = 'dang-gui' AND nguoi_giu = ?))
+          AND NOT EXISTS (SELECT 1 FROM ticket WHERE id = tin.ticket AND trang_thai = 'cho-owner' AND vao = tin.hoi)`, name)
         if (den === 'khach' && stopped(by)) return null // the Owner still hears everything
         // A channel that is switched off keeps its messages, and the other channels do not wait for it (MM-101).
         let found = waiting(den, name)
@@ -501,7 +633,10 @@ export function openTeam(path, { readOnly = false } = {}) {
     setStopped(by, bot, on) {
       if (by !== 'owner') throw new Refused('role', 'Chỉ Owner được tạm dừng hoặc cho chạy lại.')
       if (bot !== EVERYTHING && (!Object.hasOwn(ROLES, bot) || bot === 'owner')) throw new Refused('data', 'Không có bot này.')
-      if (on) run('INSERT OR IGNORE INTO tam_dung (bot, luc) VALUES (?, ?)', bot, new Date().toISOString())
+      if (on) together(() => {
+        run('INSERT OR IGNORE INTO tam_dung (bot, luc) VALUES (?, ?)', bot, new Date().toISOString())
+        if (['bot-orca', EVERYTHING].includes(bot)) takeBack('TRUE')
+      })
       else run('DELETE FROM tam_dung WHERE bot = ?', bot)
     },
     stopped,
@@ -649,17 +784,21 @@ export function openTeam(path, { readOnly = false } = {}) {
     /** A machine says that it is there. */
     beat(ten, now = Date.now(), ready = true) {
       worker(ten)
-      run('INSERT INTO may (ten, luc, tu, san_sang) VALUES (?, ?, 0, ?) ON CONFLICT (ten) DO UPDATE SET tu = CASE WHEN excluded.luc - luc > ? THEN excluded.luc ELSE tu END, luc = excluded.luc, san_sang = excluded.san_sang', ten, now, Number(ready), LOST)
+      const update = () => run('INSERT INTO may (ten, luc, tu, san_sang) VALUES (?, ?, 0, ?) ON CONFLICT (ten) DO UPDATE SET tu = CASE WHEN excluded.luc - luc > ? THEN excluded.luc ELSE tu END, luc = excluded.luc, san_sang = excluded.san_sang', ten, now, Number(ready), LOST)
+      if (!ready && one('SELECT san_sang FROM may WHERE ten = ?', ten)?.san_sang) machineChange(update)
+      else update()
     },
-    machineReady: (ten, ready) => run('UPDATE may SET san_sang = ? WHERE ten = ?', Number(ready), ten),
+    machineReady: (ten, ready) => ready ? run('UPDATE may SET san_sang = 1 WHERE ten = ?', ten)
+      : machineChange(() => run('UPDATE may SET san_sang = 0 WHERE ten = ? AND san_sang = 1', ten)),
     /** It was removed. What it did stays in the history of the tickets. */
-    forgetMachine: ten => run('DELETE FROM may WHERE ten = ?', ten),
+    forgetMachine: ten => machineChange(() => run('DELETE FROM may WHERE ten = ?', ten)),
     machines: (now = Date.now()) => all('SELECT * FROM may ORDER BY tu, ten').map(({ ten, luc, tu, nghi, san_sang }) => ({ ten, luc, nghi: nghi === 1, san_sang: san_sang === 1, noi: now - luc <= LOST, on_dinh: now - luc <= LOST && now - tu >= STEADY,
       dang_lam: null, du_an: null, ...one("SELECT so dang_lam, du_an FROM ticket WHERE may = ? AND trang_thai = 'dang-lam'", ten) })),
     /** Maintenance: it finishes what it has and gets nothing new. */
     restMachine(by, ten, on) {
       if (by !== 'owner') throw new Refused('role', 'Chỉ Owner được cho máy nghỉ.')
-      if (!run('UPDATE may SET nghi = ? WHERE ten = ?', Number(Boolean(on)), ten).changes) throw new Refused('data', 'Không có máy này.')
+      const update = () => run('UPDATE may SET nghi = ? WHERE ten = ?', Number(Boolean(on)), ten)
+      if (!(on ? machineChange(update) : update()).changes) throw new Refused('data', 'Không có máy này.')
     },
     /** Messages the Owner has to look up on the channel, see settleMessage. */
     unclear: () => all(`SELECT m.id, m.ticket, t.du_an, t.so, m.loai, m.noi_dung, m.nguon
@@ -687,7 +826,7 @@ export function openTeam(path, { readOnly = false } = {}) {
     get: id => shown(row(id)),
     /** The newest entry of its history: what somebody who decides has to have seen. */
     version: id => one('SELECT max(id) id FROM su_kien WHERE ticket = ?', id).id,
-    history: id => all('SELECT * FROM su_kien WHERE ticket = ? ORDER BY id', id).map(({ du_lieu, ...event }) => ({ ...event, du_lieu: JSON.parse(du_lieu) })),
+    history,
     /** The whole history of every ticket something happened to since then (ms). */
     since: from => all('SELECT * FROM su_kien WHERE ticket IN (SELECT ticket FROM su_kien WHERE luc >= ?) ORDER BY ticket, id', new Date(from).toISOString())
       .map(({ du_lieu, ...event }) => ({ ...event, du_lieu: JSON.parse(du_lieu) })),

@@ -33,19 +33,24 @@ export const BEFORE_APPROVAL = ['dang-lam-ro', 'dang-tai-hien', 'dang-de-xuat']
 /** From here to the merge the files of the ticket belong to it alone (MM-53). */
 export const HOLDS_FILES = ['dang-lam', 'dang-chuyen', 'dang-kiem', 'dang-giao', 'cho-merge']
 export const REPAIRS = 1, MOVES = 2 // MM-26, MM-24
+export const lastMachine = t => Boolean(t.may) && t.chuyen >= MOVES
+// No sign of the bot of Orca for this long: the program chooses the machine, and a decision is the Owner's again.
+export const BOT_SILENT = 600000
 
 const on = (contract, go) => ({ [contract.event]: { ...contract, go } })
 const to = trang_thai => () => ({ trang_thai })
 // A foreign commit or a problem at merge is outside the approved delivery.
 export const mergeProblem = (state, data = {}) => state === 'cho-merge' || Boolean(data.la)
 const ask = by => ({ by, need: { cau_hoi: text }, go: (t, d) => ({ trang_thai: 'cho-owner', ...(mergeProblem(t.trang_thai, d) ? { uy_quyen: 0 } : {}) }) })
-// More from the customer may change what was approved. Before an approval there is nothing yet that could change.
-const kept = t => t.uy_quyen === FULL && !t.duyet ? FULL : 0
+// More from the customer may change what was approved. Before an approval there is nothing yet that could change. `da_duyet`: something
+// was approved under the present authority. Unlike `duyet` it outlives a new proposal, which would else hide that change.
+const approved = t => t.duyet || t.da_duyet
+const kept = t => t.uy_quyen === FULL && !approved(t) ? FULL : 0
 // The Owner decides the priority. What BA says counts only until then.
 // Other criteria are another scope: what the Owner approved, and the permission to merge it, are gone (MM-119, EC-80).
 export const changedCriteria = (before, after) => JSON.stringify(before) !== JSON.stringify(after)
 const clear = trang_thai => (t, d) => ({ trang_thai, tieu_chi: d.tieu_chi, do_kho: d.do_kho, ...(t.uu_tien_owner ? {} : { uu_tien: d.uu_tien }),
-  ...(t.duyet && changedCriteria(t.tieu_chi, d.tieu_chi) ? { duyet: 0, uy_quyen: 0 } : {}) })
+  ...(approved(t) && changedCriteria(t.tieu_chi, d.tieu_chi) ? { duyet: 0, da_duyet: 0, uy_quyen: 0 } : {}) })
 // The last BA classification and the Owner's answer live in the queue, never in the Agent's reply.
 const askPeer = (contract, destination) => on(contract, (ticket, data, history) => {
   if (ticket.duyet) return { trang_thai: 'cho-owner' }
@@ -62,7 +67,15 @@ const repair = t => t.vong_sua < REPAIRS ? { trang_thai: 'dang-lam', vong_sua: t
 const badMerge = { by: 'giao', need: { commit: text, ly_do: text }, go: (t, d) => ({ trang_thai: 'cho-owner', commit_merge: d.commit, uy_quyen: 0 }) }
 // After a merge, both a fresh approval and another try on the old plan need a PR of their own.
 // The Owner opens the repair and the moves again by letting it go on. The bot by itself does not: those limits hold for it too.
-const ready = (t, d, history, autonomous) => ({ trang_thai: 'san-sang', duyet: 1, ...(autonomous ? {} : { vong_sua: 0, chuyen: 0 }), ...(t.commit_merge ? { pr: null, commit_merge: null } : {}) })
+// Only a fresh Owner approval or work after a merge starts on any machine.
+const ready = (t, d, history, autonomous) => ({ trang_thai: 'san-sang', duyet: 1, da_duyet: 1, ...(autonomous ? {} : { vong_sua: 0, chuyen: 0 }),
+  ...(t.trang_thai === 'cho-duyet' && !autonomous || t.commit_merge ? { may: null } : {}), ...(t.commit_merge ? { pr: null, commit_merge: null } : {}) })
+/** Another machine under the same approval is a move, whichever way the ticket came back to be given out. The same machine is none. */
+function give(t, d) {
+  const moved = Boolean(t.may) && t.may !== d.may
+  if (moved && lastMachine(t)) throw new Refused('limit', `Ticket đã chuyển máy ${MOVES} lần. Chỉ giao lại ${t.may}, hoặc để Owner quyết.`)
+  return { trang_thai: 'dang-lam', may: d.may, model: d.model, chuyen: t.chuyen + Number(moved) }
+}
 const BACK = ['dang-lam-ro', 'dang-tai-hien', 'dang-de-xuat', 'san-sang']
 const back = { by: 'owner', need: { den: oneOf(...BACK) }, go(t, d, history, autonomous) {
   // An empty answer would only start the same question again (MM-118).
@@ -97,7 +110,7 @@ const EVENTS = {
     duyet: { by: 'owner', bot: true, go: ready },
     'tra-lai': { by: 'owner', bot: true, need: { ly_do: text }, go: to('dang-de-xuat') },
   },
-  'san-sang': { ...on({ ...C.assign, bot: true }, (t, d) => ({ trang_thai: 'dang-lam', may: d.may, model: d.model })),
+  'san-sang': { ...on({ ...C.assign, bot: true }, give),
     'hoi-owner': ask('dieu-phoi') },
   'dang-lam': {
     'bat-dau': { by: 'dev', need: { duyet: number, main: text }, go: () => ({}) }, // which approval, on which version of main
@@ -105,7 +118,7 @@ const EVENTS = {
     'hoi-owner': ask('dev'),
     'mat-may': { by: 'dieu-phoi', bot: true, need: { ly_do: text }, go: t => ({ trang_thai: t.chuyen < MOVES ? 'dang-chuyen' : 'cho-owner' }) },
   },
-  'dang-chuyen': { ...on({ ...C.reassign, bot: true }, (t, d) => ({ trang_thai: 'dang-lam', may: d.may, model: d.model, chuyen: t.chuyen + 1 })), 'hoi-owner': ask('dieu-phoi') },
+  'dang-chuyen': { ...on({ ...C.reassign, bot: true }, give), 'hoi-owner': ask('dieu-phoi') },
   'dang-kiem': { ...on(C.accepted, to('dang-giao')), ...on(C.rejected, repair), 'hoi-owner': ask('qa') },
   'dang-giao': { ...on(C.missingProof, to('dang-kiem')), 'da-tao-pr': { by: 'giao', need: { pr: number }, go(t, d) {
     if (t.pr && t.pr !== d.pr) throw new Refused('second_pr', `Ticket đã có PR #${t.pr}. Sửa tiếp trên PR đó.`) // MM-15
@@ -132,9 +145,9 @@ const ALWAYS = {
   'uu-tien': { by: 'owner', bot: true, need: { uu_tien: oneOf(1, 2, 3) }, go: (t, d) => ({ uu_tien: d.uu_tien, uu_tien_owner: 1 }) },
   // The full authority includes the approval, so it may be given before there is a proposal.
   'uy-quyen': { by: 'owner', bot: 'lenh', go(t, d) {
-    if (d.toan_bo === true) return { uy_quyen: FULL }
+    if (d.toan_bo === true) return { uy_quyen: FULL, da_duyet: t.duyet }
     if (!t.duyet) throw new Refused('not_approved', 'Duyệt đề xuất trước, rồi mới ủy quyền merge.')
-    return { uy_quyen: MERGE }
+    return { uy_quyen: MERGE, da_duyet: t.duyet }
   } },
   'thu-hoi': { by: 'owner', bot: true, go: () => ({ uy_quyen: 0 }) },
   // Whoever opens it again decides anew what it may do by itself.
@@ -142,25 +155,55 @@ const ALWAYS = {
 }
 
 const RETURNS = 2 // proposals the bot may send back by itself before it has to approve one or leave it to the Owner
+export const autonomous = event => event.vai === 'bot-orca' && !text.valid(event.du_lieu?.lenh)
 /** May the bot of Orca say this? With `lenh`, the words the Owner has just said to it, it passes on a decision of the Owner.
  *  By itself it decides only with the full authority, and never round the limits that bring a ticket to the Owner. */
 function botMay(ticket, event, { lenh }, rule, history) {
   if (text.valid(lenh)) return
   if (rule.bot === 'lenh') throw new Refused('not_authorized', 'Việc này cần lệnh trực tiếp của Owner. Ghi nguyên văn lệnh đó vào --lenh.')
   if (ticket.uy_quyen !== FULL) throw new Refused('not_authorized', 'Ticket chưa được ủy quyền toàn bộ, và chưa có lệnh trực tiếp của Owner.')
-  const since = history.slice(history.findLastIndex(e => e.su_kien === 'uy-quyen') + 1), own = e => e.vai === 'bot-orca' && !text.valid(e.du_lieu?.lenh)
-  if (event === 'tra-lai' && since.filter(e => own(e) && e.su_kien === event).length >= RETURNS) throw new Refused('limit', `Bot đã trả lại đề xuất ${RETURNS} lần. Duyệt, hoặc để Owner quyết.`)
+  const since = history.slice(history.findLastIndex(e => e.su_kien === 'uy-quyen') + 1)
+  if (event === 'tra-lai' && since.filter(e => autonomous(e) && e.su_kien === event).length >= RETURNS) throw new Refused('limit', `Bot đã trả lại đề xuất ${RETURNS} lần. Duyệt, hoặc để Owner quyết.`)
   if (event !== 'tra-loi') return
   const cause = history.findLast(e => e.den === 'cho-owner' && e.tu !== e.den)
-  // `la`: somebody else changed the pull request. What to do with that content is not in what was approved.
-  if (cause?.su_kien !== 'hoi-owner' || mergeProblem(cause.tu, cause.du_lieu)) throw new Refused('limit', 'Ticket đã hết lượt sửa, hoặc merge hay trang thật có vấn đề. Owner phải quyết.')
+  // `la`: somebody else changed the pull request. What to do with that content is not in what was approved. `het_luot`: no move is left.
+  if (cause?.su_kien !== 'hoi-owner' || mergeProblem(cause.tu, cause.du_lieu) || cause.du_lieu?.het_luot) throw new Refused('limit', 'Ticket đã hết lượt sửa hoặc lượt chuyển máy, hoặc merge hay trang thật có vấn đề. Owner phải quyết.')
   const asker = e => history.findLast(other => other.id < e.id && other.den === 'cho-owner' && other.tu !== other.den)?.vai
-  if (since.some(e => own(e) && e.su_kien === event && asker(e) === cause.vai)) throw new Refused('limit', `Bot đã trả lời ${ROLES[cause.vai]} một lần. Câu này để Owner quyết.`)
+  if (since.some(e => autonomous(e) && e.su_kien === event && asker(e) === cause.vai)) throw new Refused('limit', `Bot đã trả lời ${ROLES[cause.vai]} một lần. Câu này để Owner quyết.`)
 }
 
 /** Would the bot be allowed to do this by itself now? */
 export const botCan = (ticket, event, history) => { try { botMay(ticket, event, {}, {}, history); return true } catch { return false } }
 
+// Replay in order for reports and upgrades. The current proposal (plan) and an approval in this grant (agreed) can differ.
+export function permission() {
+  let given = 0, plan = false, agreed = false, criteria = null
+  return ({ su_kien: name, tu, du_lieu }) => {
+    const data = du_lieu ?? {}
+    if (['uy-quyen', 'tao'].includes(name)) {
+      given = data.toan_bo === true ? FULL : name === 'uy-quyen' ? MERGE : 0
+      agreed = plan
+    }
+    if (['thu-hoi', 'da-merge', 'merge-loi', 'dung'].includes(name) || name === 'hoi-owner' && mergeProblem(tu, data)) given = 0
+    if (['bo-sung', 'khach-tra-loi'].includes(name) && (agreed || given !== FULL)) given = 0
+    if (name === 'duyet') plan = agreed = true
+    if (name === 'de-xuat') {
+      plan = false
+      if (given !== FULL) given = 0
+    }
+    if (['ro-loi', 'ro-viec'].includes(name)) {
+      if (agreed && changedCriteria(criteria, data.tieu_chi)) { plan = agreed = false; given = 0 }
+      criteria = data.tieu_chi
+    }
+    return { given, agreed }
+  }
+}
+/** Who has to decide in this state with this permission: 'owner', 'bot' (of Orca), or null when nobody has to. */
+export function decider(state, given, history) {
+  if (state === 'cho-merge') return given ? null : 'owner'
+  const event = { 'cho-duyet': 'duyet', 'cho-owner': 'tra-loi' }[state]
+  return !event ? null : botCan({ uy_quyen: given }, event, history) ? 'bot' : 'owner'
+}
 /** What changes on the ticket when `by` says `event`. Throws Refused when it may not, or says too little. */
 export function next(ticket, by, event, data = {}, history = []) {
   const state = STATES[ticket.trang_thai]

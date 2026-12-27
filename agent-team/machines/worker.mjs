@@ -7,7 +7,7 @@
 // The installed program stays as it is in `app`. A newer one is put next to it, in `ban/<version>`, and only used once it is complete.
 import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -18,7 +18,7 @@ import { turnOff, turnOn } from './autostart.mjs'
 import { accounts } from './accounts.mjs'
 import { look as check, run, system } from './checks.mjs'
 import { orcaHands } from './orca.mjs'
-import { changes, decode, encode, look, put, versionOf } from './pack.mjs'
+import { changes, encode, file, look, put, receiver, temporary, versionOf } from './pack.mjs'
 
 const HOME = process.env.AGENT_TEAM_MAY_HOME || join(homedir(), '.agent-team'), CONFIG = join(HOME, 'may.json')
 const SELF = fileURLToPath(import.meta.url), ROOT = join(dirname(SELF), '..', '..'), NEWER = join(HOME, 'ban'), USED = join(HOME, 'ban.txt')
@@ -30,6 +30,7 @@ const MARK = /^journal\/buoc-\d{1,3}\.(?:ok|sua)$/, UNREAD = 6
 /** Ends early when `signal` fires. */
 const wait = (ms, signal) => sleep(ms, undefined, { signal }).catch(error => { if (!signal?.aborted) throw error })
 const say = text => console.log(`${new Date().toLocaleTimeString('vi-VN')} ${text}`)
+const receive = receiver()
 
 /** One request to the gate. `status` on the error: what the gate said; without it the gate was not reached. */
 export async function call({ url, khoa }, method, path, value, stop) {
@@ -38,12 +39,19 @@ export async function call({ url, khoa }, method, path, value, stop) {
     const timeout = AbortSignal.timeout(600000)
     response = await fetch(url + path, { method, headers: khoa ? { Authorization: 'Bearer ' + khoa } : {}, body: value === undefined ? undefined : await encode(value), redirect: 'error', signal: stop ? AbortSignal.any([stop, timeout]) : timeout })
   } catch (error) { throw new Error(`không tới được cổng máy (${error.cause?.code || error.name})`) }
-  const data = Buffer.from(await response.arrayBuffer())
+  const read = () => receive(response.body, undefined, undefined, response.headers.get('content-length'))
   if (!response.ok) {
-    const answer = await decode(data).catch(() => ({}))
-    throw Object.assign(new Error(answer.loi || 'HTTP ' + response.status), { status: response.status })
+    const answer = await read().catch(() => ({}))
+    throw Object.assign(new Error(answer.loi || 'HTTP ' + response.status), { status: response.status, waiting: answer.cho })
   }
-  return decode(data) // a truncated receipt does not prove that either side has the files
+  return read() // a truncated receipt does not prove that either side has the files
+}
+
+async function beat(link, data, signal) {
+  try { return await call(link, 'POST', '/nhip', data, signal) } catch (error) {
+    if (error.status === 403 && error.waiting?.trang_thai === 'cho-duyet') return error.waiting
+    throw error
+  }
 }
 
 /** A command of the project, as its profile gives it. */
@@ -92,6 +100,15 @@ function outbox(dir, ours) {
       if (old) { settled.set(path, old); previous.set(path, old) }
       else { settled.delete(path); previous.delete(path) }
     }
+    // A note freezes a step. Equal timestamps and lengths cannot vouch for its code.
+    if (!last && [...settled].some(([path, entry]) => path.startsWith('journal/') && entry.sha !== previous.get(path)?.sha)) {
+      for (const path of settled.keys()) if (path.startsWith('repo/')) settled.delete(path)
+      for (const path of now.keys()) if (path.startsWith('repo/')) now.delete(path)
+      for (const [path, entry] of look(dir, path => path.startsWith('repo') && ours(path), undefined, { last: true })) {
+        settled.set(path, entry)
+        now.set(path, entry)
+      }
+    }
     before = now
     let news
     try { news = changes(dir, previous, settled) } catch (error) { before = new Map(); throw error }
@@ -104,11 +121,11 @@ function outbox(dir, ours) {
 
 /** Do the job `id`. `hands`: where it is done and by whom, see orca.mjs. Resolves when the gate has the result, or no longer wants it. */
 export async function work(link, id, { hands, every = SYNC, stop = new AbortController() }) {
-  const ask = (method, value) => call(link, method, '/viec/' + id, value, stop.signal)
-  const gone = error => [401, 410].includes(error.status)
+  let sequence = 0
+  const ask = (method, value) => call(link, method, '/viec/' + id, value && { ...value, so: ++sequence }, stop.signal)
+  const gone = error => [401, 403, 410].includes(error.status)
   let events = [], inFlight, watch, refused
   const cancel = new AbortController(), signal = AbortSignal.any([stop.signal, cancel.signal])
-  const marks = new Map() // what the host has said about each note, so that it can say again what got lost
   try {
     const job = await ask('GET'), skip = new RegExp(job.bo_qua)
     // The code as it was, so the changes so far show as changes.
@@ -123,7 +140,12 @@ export async function work(link, id, { hands, every = SYNC, stop = new AbortCont
     }
     if (stop.signal.aborted) return false
     const repo = join(dir, 'repo')
-    const ours = path => path === 'RESULT.json' || /^journal(?:\/buoc-\d{1,3}\.md)?$/.test(path) || /^(?:evidence|logs)(?:\/[^/]+)?$/.test(path) || path === 'repo' || (path.startsWith('repo/') && !skip.test(path.slice(5)))
+    const ours = path => path === 'RESULT.json' || /^journal(?:\/buoc-\d{1,3}\.md)?$/.test(path) || /^(?:evidence|logs)(?:\/[^/]+)?$/.test(path) || path === 'repo' || (path.startsWith('repo/') && !temporary(path) && !skip.test(path.slice(5)))
+    const marks = () => {
+      // A locked or disappearing mark is unconfirmed. It must not block cancellation or the result.
+      try { return [...look(dir, path => path === 'journal' || MARK.test(path)).keys()].map(path => file(dir, path).slice(0, 2)) }
+      catch { return [] }
+    }
     /** Send what is new. A note counts when it has stayed the same between two looks, and takes the code of that moment along. */
     const send = async xong => {
       if (refused) return ask('POST', { luot: job.luot, xong: { loi: { message: 'machine_files', reason: refused.message } } })
@@ -134,10 +156,9 @@ export async function work(link, id, { hands, every = SYNC, stop = new AbortCont
       }
       const said = events.splice(0)
       try {
-        const answer = await ask('POST', { luot: job.luot, dau: [...marks], su_kien: said, ...packet?.news, xong })
+        const answer = await ask('POST', { luot: job.luot, dau: marks(), su_kien: said, ...packet?.news, xong })
         packet?.received()
         put(dir, answer, path => MARK.test(path))
-        for (const [path, data] of answer.tep || []) marks.set(path, data)
       } catch (error) {
         events = [...said, ...events].slice(-500)
         throw error
@@ -147,7 +168,6 @@ export async function work(link, id, { hands, every = SYNC, stop = new AbortCont
     try {
       for (const name of ['evidence', 'journal', 'logs']) mkdirSync(join(dir, name), { recursive: true })
       put(dir, { tep: job.tep, xoa: [...changed].filter(path => !now.has(path)) })
-      for (const [path, data] of job.tep) if (MARK.test(path)) marks.set(path, data)
       collect = outbox(dir, ours)
       watch = setInterval(() => {
         if (inFlight || signal.aborted) return
@@ -189,11 +209,29 @@ export async function work(link, id, { hands, every = SYNC, stop = new AbortCont
   }
 }
 
-const readConfig = () => { try { return JSON.parse(readFileSync(CONFIG, 'utf8')) } catch { return null } }
-function keep(value) {
-  writeFileSync(CONFIG + '.tmp', JSON.stringify(value), { mode: 0o600 })
-  if (!WIN) chmodSync(CONFIG + '.tmp', 0o600)
-  renameSync(CONFIG + '.tmp', CONFIG)
+const PENDING = join(HOME, 'may-cho.json')
+const readConfig = (file = CONFIG) => { try { return JSON.parse(readFileSync(file, 'utf8')) } catch (error) { if (error.code === 'ENOENT') return null; throw error } }
+function keep(value, file = CONFIG) {
+  writeFileSync(file + '.tmp', JSON.stringify(value), { mode: 0o600 })
+  if (!WIN) chmodSync(file + '.tmp', 0o600)
+  renameSync(file + '.tmp', file)
+}
+// The registration response may have been lost on either side of the gate's commit.
+async function reconcile(allowCurrent = false) {
+  const pending = readConfig(PENDING), current = readConfig()
+  if (pending && pending.khoa !== current?.khoa) {
+    let answer
+    try { answer = await beat(pending, {}, AbortSignal.timeout(10000)) } catch (error) {
+      if (error.status !== 401) {
+        if (!allowCurrent || !current) throw error
+        say('Chưa xác nhận được lần ghi tên mới. Vẫn dùng cấu hình cũ và sẽ thử lại.')
+        return current
+      }
+    }
+    if (answer) keep({ ...pending, ten: answer.ten })
+  }
+  if (pending) rmSync(PENDING, { force: true })
+  return readConfig()
 }
 const readText = path => { try { return readFileSync(path, 'utf8').trim() } catch { return '' } }
 const version = () => readText(join(ROOT, 'ban.txt'))
@@ -224,10 +262,16 @@ async function update(link, expected) {
   use(ban)
 }
 
+/** A version that has reached the gate is good. A later stop, such as the computer going down, is no reason to go back. */
+function proven(entry) {
+  const ban = readText(USED)
+  if (valid(ban) && programOf(ban) === entry) rmSync(join(NEWER, ban, 'truoc.txt'), { force: true })
+}
 /** A new program may pass "ban" yet fail before its first beat. Do not keep starting the same broken version. */
 function rollBack(entry) {
   const ban = readText(USED)
   if (!valid(ban) || programOf(ban) !== entry) return false
+  if (!existsSync(join(NEWER, ban, 'truoc.txt'))) return false // it has worked before, see proven()
   const previous = readText(join(NEWER, ban, 'truoc.txt'))
   writeFileSync(BAD, JSON.stringify({ ban, at: Date.now() }))
   if (previous !== ban && complete(previous)) use(previous)
@@ -258,32 +302,51 @@ async function install(url, ma) {
   console.log('Kết quả tự kiểm:\n' + printed(found.kiem))
   // The key is kept before the gate learns it. Without the answer the code would be used up and the key lost.
   await configuring(async () => {
-    const old = readConfig()
-    keep({ url, khoa })
+    await reconcile()
+    keep({ url, khoa }, PENDING)
     try {
       const { ten } = await call({ url }, 'POST', '/ghi-ten', { ma, khoa, ...found, that: { ...found.that, ban: version() } })
       keep({ url, khoa, ten })
+      rmSync(PENDING, { force: true })
       console.log('\nĐã ghi tên máy "' + ten + '". Mở Admin, trang Năm bot, mục Máy trạm để xem và duyệt.')
-    } catch (error) { if (error.status) { if (old) keep(old); else rmSync(CONFIG, { force: true }) } throw error }
+    } catch (error) { if (error.status === 400) rmSync(PENDING, { force: true }); throw error }
   })
   if (process.env.AGENT_TEAM_MAY_AUTOSTART === '0') return
-  try { turnOn(system(), { node: process.execPath, worker: SELF, uid: String(process.getuid?.() ?? '') }); console.log('Chương trình đã chạy và sẽ tự chạy khi mở máy. Có thể đóng cửa sổ này.') }
+  try { turnOn(system(), { node: process.execPath, worker: existsSync(APP) ? APP : SELF, uid: String(process.getuid?.() ?? '') }); console.log('Chương trình đã chạy và sẽ tự chạy khi mở máy. Có thể đóng cửa sổ này.') }
   catch (error) { console.log(`Chưa đặt được tự chạy (${String(error.stderr || error.message).trim().split('\n')[0]}). Chạy bằng tay: node "${SELF}" chay`) }
 }
 
 /** Beats, checks and works until it is removed or there is a new version. */
 async function serve() {
   lock = await acquire('dang-chay.sqlite', true)
-  if (process.connected && newest() !== SELF) return NEW_VERSION // a waiting child may have missed an update
-  const link = await configuring(readConfig)
-  if (!link) { console.error('Máy này chưa cài. Chạy lệnh cài trong Admin.'); return 0 }
-  const ours = () => readConfig()?.khoa === link.khoa
+  if (process.connected && realpathSync(newest()) !== realpathSync(SELF)) return NEW_VERSION // a waiting child may have missed an update
   let current = null, running, checked = 0, asked = true, state = '', stop = new AbortController(), off = [], counted = 0, broken = {}, ready = false
-  try { broken = JSON.parse(readText(BAD)) || {} } catch { /* no failed version */ }
+  try { broken = { ...JSON.parse(readText(BAD)), rollback: true } } catch { /* no failed version */ }
   const hands = orcaHands({ home: HOME, off: () => off, log: say })
+  const forget = async () => {
+    try { return await hands.forget() } catch (error) { say('Chưa dọn hết trong Orca: ' + error.message); return false }
+  }
+  let link
+  for (;;) {
+    try { link = await configuring(() => reconcile(true)); break } catch (error) {
+      say('Chưa đối soát được lần ghi tên, sẽ thử lại: ' + error.message)
+      await wait(BEAT)
+    }
+  }
+  if (!link) {
+    if (existsSync(join(HOME, 'orca.json')) && !await forget()) say('Còn việc cần dọn trong Orca. Chạy lại khi Orca sẵn sàng.')
+    console.error('Máy này chưa cài. Chạy lệnh cài trong Admin.')
+    return 0
+  }
+  const ours = () => readConfig()?.khoa === link.khoa
+  let lastCheck = Date.now()
   await hands.clean().catch(error => say('chưa dọn được việc cũ: ' + error.message))
   for (;;) {
     try {
+      if (!current && existsSync(PENDING) && Date.now() - lastCheck >= WAIT_CHECK) {
+        await configuring(() => reconcile(true))
+        lastCheck = Date.now()
+      }
       if (!current && !ours() && !await configuring(ours)) return NEW_VERSION
       let found = {}
       if (!current && (asked || Date.now() - checked > (['cho-duyet', 'thu-loi'].includes(state) ? WAIT_CHECK : LATER_CHECK))) { found = await check(HOME, { gate: true }); found.that.ban = version() }
@@ -294,16 +357,25 @@ async function serve() {
         counted = Date.now()
         found.tai_khoan = await accounts().catch(() => undefined)
       }
-      const answer = await call(link, 'POST', '/nhip', { ...found, viec: current })
+      const checking = current, answer = await beat(link, { ...found, viec: checking })
+      if (current && (answer.huy || answer.viec && answer.viec !== current)) {
+        stop.abort()
+        await running
+      }
       if (!ready && process.connected) { process.send({ ready: true }); ready = true }
       off = answer.tat || []
       if (found.kiem) { checked = Date.now(); asked = false }
       if (answer.trang_thai !== state) say('trạng thái: ' + (state = answer.trang_thai))
       asked ||= answer.kiem_lai
-      if (!current && version() && answer.ban !== version() && !(broken.ban === answer.ban && Date.now() - broken.at < LATER_CHECK)) {
+      if (!current && version() && answer.ban !== version() && !(broken.ban === answer.ban && (broken.rollback || Date.now() - broken.at < LATER_CHECK))) {
         try { await update(link, answer.ban); say('đã tải bản mới'); return NEW_VERSION } catch (error) { broken = { ban: answer.ban, at: Date.now() }; say('chưa đổi được sang bản mới, vẫn chạy bản cũ: ' + error.message) }
       }
-      if (answer.viec && !current) {
+      if (answer.viec && !current && checking !== answer.viec) {
+        if (!await hands.ready()) {
+          say('Đang chờ Orca xác nhận đã dừng Agent cũ. Sẽ thử lại.')
+          await wait(BEAT)
+          continue
+        }
         current = answer.viec
         stop = new AbortController()
         say('nhận việc ' + current)
@@ -314,16 +386,21 @@ async function serve() {
         stop.abort()
         await running
         // Installed again meanwhile: the new key is not ours to delete.
-        if (ours()) await hands.forget().catch(error => say('chưa dọn hết trong Orca: ' + error.message))
-        return configuring(() => {
+        const code = await configuring(async () => {
+          // A refusal from the old gate says nothing about a pending registration at another one.
+          try { await reconcile() } catch (error) {
+            say('Chưa đối soát được lần ghi tên, sẽ thử lại: ' + error.message)
+            return
+          }
           if (!ours()) { say('Máy vừa được cài lại, chạy tiếp với cài đặt mới.'); return NEW_VERSION }
+          const clean = await forget()
           rmSync(CONFIG, { force: true })
           if (process.env.AGENT_TEAM_MAY_AUTOSTART !== '0') turnOff(system(), { node: process.execPath, worker: SELF, uid: String(process.getuid?.() ?? '') })
-          say('Máy này đã được gỡ trong Admin. Đã xóa khóa và dữ liệu việc.')
+          say(clean ? 'Máy này đã được gỡ trong Admin. Đã xóa khóa và dữ liệu việc.' : 'Máy này đã được gỡ trong Admin. Còn việc cần dọn trong Orca. Chạy lại khi Orca sẵn sàng.')
           return 0
         })
-      }
-      say(error.message)
+        if (code !== undefined) return code
+      } else say(error.message)
     }
     await wait(BEAT)
   }
@@ -334,7 +411,7 @@ async function supervise() {
   for (;;) {
     const entry = newest(), child = spawn(process.execPath, [entry, 'lam'], { stdio: ['inherit', 'inherit', 'inherit', 'ipc'], windowsHide: true })
     let ready = false
-    child.on('message', message => { ready ||= message?.ready === true })
+    child.on('message', message => { if (message?.ready === true && !ready) { ready = true; proven(entry) } })
     const end = signal => { child.kill(signal); process.exit(0) }
     for (const signal of ['SIGTERM', 'SIGINT']) process.removeAllListeners(signal).once(signal, () => end(signal))
     const code = await new Promise(done => { child.on('close', done); child.on('error', () => done(1)) })
@@ -352,12 +429,13 @@ async function main([what, url, code]) {
     if (process.connected) process.once('disconnect', () => process.exit(NEW_VERSION))
     process.exit(await serve())
   }
-  if (what === 'ban') return console.log(version())
-  if (what === 'kiem') { const link = readConfig(), gate = link && await call(link, 'POST', '/nhip', {}).then(() => true, () => false); return console.log(printed((await check(HOME, { gate })).kiem)) }
+  if (what === 'ban') return console.log(version() + (url === 'cai' ? ' pending' : ''))
+  if (what === 'kiem') { const link = readConfig(), gate = link && await beat(link, {}).then(() => true, () => false); return console.log(printed((await check(HOME, { gate })).kiem)) }
   const place = { node: process.execPath, worker: SELF, uid: String(process.getuid?.() ?? '') }
   if (what === 'tu-chay') return turnOn(system(), place)
   if (what === 'thoi-tu-chay') return turnOff(system(), place)
   console.error('Cách dùng: node worker.mjs cai <địa chỉ> <mã> | chay | kiem | tu-chay | thoi-tu-chay | ban')
   process.exitCode = 1
 }
-if (process.argv[1] && SELF === process.argv[1]) main(process.argv.slice(2)).catch(error => { console.error(error.message); process.exitCode = 1 })
+// Node gives the real path here, but the one that was typed there (macOS: /tmp is a link).
+if (process.argv[1] && realpathSync(SELF) === realpathSync(process.argv[1])) main(process.argv.slice(2)).catch(error => { console.error(error.message); process.exitCode = 1 })

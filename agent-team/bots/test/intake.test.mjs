@@ -150,6 +150,7 @@ test('two channels in one round see the same project, share one ticket and get a
   step('ba', 'ro-viec', CLEAR)
   step('dev', 'de-xuat', { main: s.main, ke_hoach: PLAN, nguyen_nhan: 'x', cach_sua: 'x', tep: ['src/a.tsx'] })
   team.event('owner', id, 'duyet')
+  team.beat('A')
   step('dieu-phoi', 'giao-may', { may: 'A', model: 'm' })
   step('dev', 'tra-ban-sua', { thay_doi: 'Giữ tỷ lệ', cac_buoc: ['Mở ảnh'], checks: PLAN.checks, ban_sua: 'bản sửa' }, 'A')
   const passed = { ban_sua: 'bản sửa', anh: 'bản sửa-check.png', sha256: 'b'.repeat(64), criteria: [{ id: 'TC-1', ok: true, seen: 'Ảnh đúng' }], bang_chung: 'ảnh' }
@@ -1037,12 +1038,14 @@ test('quota: the fullest window, and "not known" when it is old, unreadable or o
 })
 
 test('a silent machine loses its ticket to another one, but not when all are silent', async t => {
-  const s = await ready(t), now = Date.now()
-  s.team.beat('A', now - 120000)
+  const s = await ready(t)
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
+  s.team.beat('A')
   s.team.event('dieu-phoi', s.id, 'giao-may', { may: 'A', model: 'm@high' }, s.take().key)
+  t.mock.timers.tick(120000)
   lookAtMachines(s.ctx)
   assert.equal(s.state(), 'dang-lam')
-  s.team.beat('B', now)
+  s.team.beat('B')
   lookAtMachines(s.ctx)
   assert.equal(s.state(), 'dang-chuyen')
   const ticket = await assign(s.ctx, s.take())
@@ -1053,11 +1056,13 @@ test('a silent machine loses its ticket to another one, but not when all are sil
 })
 
 test('a lost machine that is back for good may get its ticket again when there is no other', async t => {
-  const s = await ready(t), now = Date.now()
-  s.team.beat('A', now - 900000)
+  const s = await ready(t)
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
+  s.team.beat('A')
   s.team.event('dieu-phoi', s.id, 'giao-may', { may: 'A', model: 'm@high' }, s.take().key)
+  t.mock.timers.tick(250000)
   s.team.event('dieu-phoi', s.id, 'mat-may', { ly_do: 'A mất kết nối.' })
-  for (let at = now - 650000; at <= now; at += 50000) s.team.beat('A', at)
+  for (let i = 0; i <= 13; i++) { if (i) t.mock.timers.tick(50000); s.team.beat('A') }
   assert.equal((await assign(s.ctx, s.take())).may, 'A')
   assert.match(s.team.history(s.id).at(-1).du_lieu.ly_do, /đã kết nối lại/)
 })

@@ -1,18 +1,25 @@
 // Numbers for the Owner, counted from what the queue wrote down while the bots worked. No AI and no marks the bots give
 // themselves (MM-60): only the Owner, CI, the machines and the live page say whether something was good.
-import { botCan, changedCriteria, FULL, mergeProblem, STATES } from './flow.mjs'
+import { autonomous, decider, permission, STATES } from './flow.mjs'
 
 export const ENOUGH = 10 // MM-61: with fewer tickets the numbers are shown and nothing is compared
 const OWNER = { 'cho-duyet': 'duyet', 'cho-owner': 'quyet', 'cho-merge': 'merge' }
 const REPEATED = 3
+const SOON = 60000 // as in team.mjs: the desk tells the bot of Orca within this time
 /** What the queue does not record. It is said on the page, so an empty place is not taken for a zero. */
 export const NOT_MEASURED = ['Tin bị Listener bỏ sót', 'Lỗi bị mở lại trong 14 ngày', 'Thời gian máy kết nối', 'Tiêu chí nghiệm thu bị Owner sửa', 'Token của lượt sửa chạy qua Orca trên máy trạm (Orca không báo)']
+
+/** The machine failed. The bot of Orca can also leave one that is still there. */
+export const lostMachine = event => event.su_kien === 'mat-may' && !event.du_lieu?.con_noi
 
 const median = list => {
   if (!list.length) return null
   const sorted = [...list].sort((a, b) => a - b), middle = sorted.length >> 1
   return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2
 }
+// Subtract only recorded time with the bot, clipped to this part of the wait.
+const ownersPart = (held, from, to) => held.reduce((left, { tu, den }) =>
+  left - Math.max(0, Math.min(den, to) - Math.max(tu, from)), to - from)
 const minutes = list => ({ n: list.length, phut: list.length ? Math.round(median(list) / 6000) / 10 : null })
 const rate = (good, all) => ({ dat: good, tong: all, ty_le: all ? Math.round(good / all * 100) : null })
 const group = () => {
@@ -24,8 +31,9 @@ const group = () => {
  * `tickets`: as the queue shows them. `events`: the whole history of every ticket something happened to since `from`.
  * `usage`: the lines of the usage file. `from` and `to` in ms. Something counts in the period in which it ended.
  * `open`: how many tickets were not finished at `to`; without it the ones that are not finished now.
+ * `held`: when the bot of Orca had which request, see botHeld in team.mjs; without it, always when it had the authority.
  */
-export function kpi({ tickets, events, usage = [], open = tickets.filter(ticket => !STATES[ticket.trang_thai].het).length }, from, to) {
+export function kpi({ tickets, events, usage = [], held, open = tickets.filter(ticket => !STATES[ticket.trang_thai].het).length }, from, to) {
   const within = ms => ms >= from && ms < to, byId = new Map(tickets.map(ticket => [ticket.id, ticket])), histories = Map.groupBy(events, event => event.ticket)
   const count = {}, wait = { duyet: [], quyet: [], merge: [] }, speed = { xep_hang: [], sua: [], giao: [] }
   const models = group(), machines = group(), channels = group(), repeated = group(), done = new Set(), stopped = new Set()
@@ -34,46 +42,44 @@ export function kpi({ tickets, events, usage = [], open = tickets.filter(ticket 
 
   for (const [id, history] of histories) {
     const ticket = byId.get(id)
-    // `round`: everything that belongs to one approval. `since`: from when the Owner is waited for in this state, null while nobody waits for them.
-    let round = null, entered = null, since = null, waited = null, criteria = null, held = 0, authorized = 0, approved = false, merged = false, level = null
+    // `round`: everything that belongs to one approval. `who` decides since `since`, on the request `asked`. `waited`: how long the Owner
+    // was waited for in this state, null when never. `paused`: the same over the whole ticket.
+    let round = null, who = null, since = null, asked = null, waited = null, paused = 0, merged = false, level = null
+    const permitted = permission()
     /** Since `start`, without the time in which the Owner had to say something (MM-62). */
-    const span = (start, now) => start && now - start.at - (held - start.held)
+    const span = (start, now) => start && now - start.at - (paused - start.paused)
     for (const [index, event] of history.entries()) {
       const at = Date.parse(event.luc), now = within(at), name = event.su_kien, data = event.du_lieu ?? {}
       if (now) count[name] = (count[name] || 0) + 1
+      // With the permission to merge nobody waits for the Owner there, and with the full one the bot of Orca decides the rest while it
+      // answers. The permission can come and go while the ticket stays where it is.
+      const { given } = permitted(event), then = decider(event.den, given, history.slice(0, index + 1))
+      // More text from the customer or another priority changes nothing about what the bot was asked: its time goes on.
+      const goesOn = who === 'bot' && then === 'bot' && event.den === event.tu && name !== 'uy-quyen'
+      if (who && !goesOn) {
+        // The bot of Orca can also look and decide by itself, before anybody has told it.
+        // Until the desk has told it a few seconds pass; when it then kept the request to the end, nobody waited for the Owner.
+        const had = held?.get(id + ' ' + asked) ?? [], alone = !had.length || had[0].tu - since <= SOON && !ownersPart(had, had[0].tu, at)
+        const itself = alone && autonomous(event) && event.tu !== event.den
+        const part = who === 'owner' ? at - since : held && !itself ? ownersPart(had, since, at) : 0
+        if (who === 'owner' || part) waited += part
+      }
       if (event.den !== event.tu) {
-        const asked = OWNER[event.tu]
-        if (asked && entered !== null) {
-          held += at - entered
-          if (since !== null) waited += at - since
-          if (now && waited !== null) wait[asked].push(waited)
+        if (waited !== null) {
+          paused += waited
+          if (now) wait[OWNER[event.tu]].push(waited)
         }
-        entered = at
-        since = waited = null
+        waited = null
       }
-      const here = { at, held }
-      if (['uy-quyen', 'tao'].includes(name)) authorized = data.toan_bo === true ? FULL : Number(name === 'uy-quyen')
-      if (['thu-hoi', 'da-merge', 'merge-loi', 'dung'].includes(name) || name === 'hoi-owner' && mergeProblem(event.tu, data)) authorized = 0
-      if (['bo-sung', 'khach-tra-loi'].includes(name) && (approved || authorized !== FULL)) authorized = 0
-      if (name === 'de-xuat' && authorized !== FULL) authorized = 0
-      if (['duyet', 'de-xuat'].includes(name)) approved = name === 'duyet'
-      if (['ro-loi', 'ro-viec'].includes(name)) {
-        if (approved && changedCriteria(criteria, data.tieu_chi)) { approved = false; authorized = 0 }
-        criteria = data.tieu_chi
-        level = data.do_kho ?? level
-      }
-      // With the permission to merge nobody waits for the Owner there, and with the full one the bot of Orca decides the rest.
-      // The permission can come and go while the ticket stays where it is.
-      const other = event.den === 'cho-merge' ? authorized : authorized === FULL && (event.den === 'cho-duyet'
-        || event.den === 'cho-owner' && botCan({ uy_quyen: authorized }, 'tra-loi', history.slice(0, index + 1)))
-      if (!OWNER[event.den] || other) {
-        if (since !== null) waited += at - since
-        since = null
-      } else since ??= at
+      const here = { at, paused }
+      if (['ro-loi', 'ro-viec'].includes(name)) level = data.do_kho ?? level
+      if (event.den !== event.tu || name === 'uy-quyen') asked = event.id
+      who = then
+      if (!goesOn) since = at
       if (['da-merge', 'merge-loi'].includes(name)) merged = true
       // Another try on the approved plan is the same approval, unless its fix was merged: DEV begins anew then as well.
       if (name === 'duyet' || event.den === 'san-sang' && ['owner', 'bot-orca'].includes(event.vai) && (merged || !round)) {
-        round = { approved: here, level: level ?? ticket?.do_kho ?? 'chua-ro' }
+        round = { approved: here, level: level ?? ticket?.do_kho ?? 'chua-ro', may: !merged && autonomous(event) ? round?.may : null }
         merged = false
       } else if (name === 'giao-may') {
         round ??= {}
@@ -92,7 +98,7 @@ export function kpi({ tickets, events, usage = [], open = tickets.filter(ticket 
       } else if (name === 'da-tao-pr' && round?.fixed) {
         if (now && !round.delivered) speed.giao.push(span(round.fixed, at))
         round.delivered = true
-      } else if (name === 'mat-may' && round?.may && now) machine(round.may).mat++
+      } else if (lostMachine(event) && round?.may && now) machine(round.may).mat++
       // Sent back to the same machine: the repair is timed like one that is given to another machine.
       else if (['khong-dat', 'ci-loi'].includes(name) && event.den === 'dang-lam' && round) round.given = here
       // The first fix of an approval is judged once: by the acceptance or CI, or by the merge that let it through. What was
@@ -113,9 +119,10 @@ export function kpi({ tickets, events, usage = [], open = tickets.filter(ticket 
       if (name === 'kiem-dat') done.add(id)
       if (name === 'dung') stopped.add(id)
       const undecided = name === 'kiem-khong-dat' && data.chua_ket_luan
-      if (['khong-dat', 'thieu-bang-chung', 'ci-loi', 'tra-lai', 'tra-ba', 'mat-may', 'merge-loi', 'kiem-khong-dat'].includes(name) && !undecided || name === 'hoi-owner') {
-        const key = name === 'hoi-owner' ? name + ':' + event.vai : name
-        repeated.of(key, () => ({ su_kien: name, vai: event.vai, lan: 0, ticket: new Set() })).lan++
+      if (['khong-dat', 'thieu-bang-chung', 'ci-loi', 'tra-lai', 'tra-ba', 'merge-loi', 'kiem-khong-dat'].includes(name) && !undecided || name === 'hoi-owner' || lostMachine(event)) {
+        // Who asks, and who sends a proposal back, are different troubles. What the bot of Orca only passes on is of the Owner.
+        const vai = name === 'tra-lai' && !autonomous(event) ? 'owner' : event.vai, key = ['hoi-owner', 'tra-lai'].includes(name) ? name + ':' + vai : name
+        repeated.of(key, () => ({ su_kien: name, vai, lan: 0, ticket: new Set() })).lan++
         repeated.of(key).ticket.add(id)
       }
       if (undecided) count.chua_ket_luan = (count.chua_ket_luan || 0) + 1

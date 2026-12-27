@@ -16,12 +16,12 @@ function start(t, given) {
 
 test('18 an old result cannot hide a quota stop and the next account resumes the same job', async t => {
   const f = start(t, { plays: [{ ends: 'failed', uses: 100, says: 'You have hit your usage limit', files: { 'journal/old.md': 'step' } },
-    { ends: 'succeeded', files: { 'RESULT.json': 'fresh' } }] })
+    { ends: 'succeeded', files: { 'RESULT.json': '"fresh"' } }] })
   writeFileSync(join(f.ticketDir, 'RESULT.json'), 'stale')
   await f.go()
   assert.deepEqual(f.state().used.map(row => row[0]), ['a', 'b'])
   assert.equal(f.state().selected, 'system')
-  assert.equal(readFileSync(join(f.ticketDir, 'RESULT.json'), 'utf8'), 'fresh')
+  assert.equal(JSON.parse(readFileSync(join(f.ticketDir, 'RESULT.json'), 'utf8')), 'fresh')
   assert.equal(readFileSync(join(f.ticketDir, 'journal/old.md'), 'utf8'), 'step')
 })
 
@@ -92,4 +92,26 @@ test('20 a stop interrupts a worker-show command that never answers in time', as
   assert.ok(existsSync(marker))
   assert.ok(Date.now() - at < 10000)
   assert.deepEqual(f.state().stopped, [f.state().work.id])
+})
+
+test('R12 partial JSON at quota resumes on another account and accepts a valid BOM result', async t => {
+  const f = start(t, { plays: [
+    { ends: 'failed', uses: 100, says: 'You have hit your usage limit', files: { 'RESULT.json': '{"status":' } },
+    { ends: 'succeeded', files: { 'RESULT.json': '\uFEFF{"status":"fixed"}' } },
+  ] })
+  await f.go()
+  assert.deepEqual(f.state().used.map(([id]) => id), ['a', 'b'])
+  assert.equal(readFileSync(join(f.ticketDir, 'RESULT.json'), 'utf8'), '\uFEFF{"status":"fixed"}')
+})
+
+test('R12 a finished Agent with invalid JSON reports the file instead of waiting', async t => {
+  const f = start(t, { plays: [{ ends: 'succeeded', files: { 'RESULT.json': '{' } }] })
+  await assert.rejects(f.go(), { message: 'agent_stopped', reason: /RESULT.json.*JSON/ })
+  assert.equal(f.state().used.length, 1)
+})
+
+test('R12 a stale question cannot keep a failed dispatch waiting on a partial result', async t => {
+  const f = start(t, { plays: [{ ends: 'failed', asks: 'Old question', files: { 'RESULT.json': '{"value":' } }] })
+  await assert.rejects(f.go({ signal: AbortSignal.timeout(10000) }), { message: 'agent_stopped', reason: /RESULT.json.*JSON/ })
+  assert.equal(f.state().work.looks, 1)
 })

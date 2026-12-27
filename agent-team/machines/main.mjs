@@ -17,7 +17,7 @@ export function childrenOf({ settings, desk, start = ten => fork(RUN, [settings,
     has: ten => running.has(ten),
     start(ten) {
       if (running.has(ten) || Date.now() < (rest.get(ten) ?? 0)) return
-      const child = start(ten)
+      const owner = desk.registration(ten), child = start(ten)
       running.set(ten, child)
       const tell = message => { if (running.get(ten) === child && child.connected) child.send(message) }
       child.on('message', ({ viec, huy }) => {
@@ -26,7 +26,7 @@ export function childrenOf({ settings, desk, start = ten => fork(RUN, [settings,
           events: su_kien => tell({ id: viec.id, su_kien }),
           // The DEV that cancelled already knows. A refusal here would turn into a question to the Owner.
           answer: answer => { if (!answer.huy) tell({ id: viec.id, ...answer }) },
-        })
+        }, owner)
         if (huy) desk.drop(ten, huy)
       })
       const end = why => { if (running.get(ten) !== child) return; running.delete(ten); rest.set(ten, Date.now() + pause); desk.drop(ten); log(`[cong-may] DEV của ${ten} dừng: ${why}`) }

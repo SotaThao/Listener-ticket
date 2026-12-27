@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { request } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -16,7 +17,7 @@ import { desk as makeDesk, gateAddress, gateServer, tend } from '../gate.mjs'
 import { guide, installCommand } from '../guide.mjs'
 import { handsOf } from '../hands.mjs'
 import { childrenOf } from '../main.mjs'
-import { put, safePath } from '../pack.mjs'
+import { put, safePath, WIRE } from '../pack.mjs'
 import { CODE_LIFE, newSecret, openMachines } from '../registry.mjs'
 import { PAGE, trySample } from '../sample.mjs'
 import { accounts, choose, readAccounts, shortened } from '../accounts.mjs'
@@ -249,7 +250,8 @@ test('what a machine sends outside its places is refused and changes nothing', a
   place(dir, { 'context/request.md': 'a', 'repo/a.txt': 'a' })
   desk.give('A', { id: 'v1', dir, model: 'm', effort: 'high', prompt: '', cai_dat: null, chuan_bi: [], bo_qua: '^(?:node_modules)$' }, { events() {}, answer() {} })
   const { luot } = await call(link, 'GET', '/viec/v1')
-  const x = Buffer.from('x').toString('base64'), send = (tep, more, at = link) => call(at, 'POST', '/viec/v1', { luot, tep, ...more })
+  let sequence = 0
+  const x = Buffer.from('x').toString('base64'), send = (tep, more, at = link) => call(at, 'POST', '/viec/v1', { luot, so: ++sequence, tep, ...more })
   for (const path of ['context/request.md', 'repo/node_modules/a/index.js', 'repo/.git/config', '../x', 'journal/buoc-01.ok', 'APPROVED.json']) await assert.rejects(send([[path, x, 0]]), { status: 400 }, path)
   await assert.rejects(send([], { xoa: ['context/request.md'] }), { status: 400 })
   await assert.rejects(send([['repo/a.txt', x, 0]], {}, other), { status: 410 }, 'the job of another machine')
@@ -270,6 +272,7 @@ function given(team, may) {
   say('ba', 'ro-viec', { tom_tat: 'a', pham_vi: 'a', tieu_chi: ['a'], uu_tien: 2, do_kho: 'de' })
   say('dev', 'de-xuat', { main: 'a'.repeat(40), nguyen_nhan: 'a', cach_sua: 'a', tep: ['a.css'], ke_hoach: { checks: ['TC-1: a'] } })
   team.event('owner', id, 'duyet')
+  if (!team.machines().some(machine => machine.ten === may)) team.beat(may)
   say('dieu-phoi', 'giao-may', { may, model: 'm@high' })
   return id
 }
@@ -302,7 +305,7 @@ test('removing a machine waits for the next saved step, moves the ticket, ends i
   f.look()
   assert.deepEqual([f.team.get(id).trang_thai, one(f.machines, 'A').trang_thai, f.team.machines()[0].san_sang], ['dang-lam', 'dang-go', false])
   place(dir, { 'journal/buoc-01.ok': 'a' })
-  f.desk.take('A', 'v1', { luot })
+  f.desk.take('A', 'v1', { luot, so: 1 })
   f.look()
   assert.deepEqual([f.team.get(id).trang_thai, one(f.machines, 'A').trang_thai, f.machines.byKey(khoa), f.team.machines(), f.desk.has('A')], ['dang-chuyen', 'da-go', null, [], false])
   assert.deepEqual([f.team.history(id).at(-1).du_lieu.ly_do, f.team.history(id).at(-2).du_lieu.may], ['Owner gỡ máy A.', 'A'])
@@ -420,7 +423,7 @@ test('through Orca a ticket has a worktree of its own, the result comes back, an
   assert.deepEqual([now.used, now.selected], [[['a1', 'codex', 'gpt@x', 'high']], 'system'], 'the account that has used least, and the choice of the person comes back')
   assert.ok(now.spec.includes(seen.at) && !now.spec.includes(dir) && now.spec.includes('browser.mjs'))
   assert.ok(events.some(event => /a1\*\*\*@ex/.test(event.detail)) && events.some(event => event.detail === 'Đã xong'))
-  assert.deepEqual([existsSync(seen.at), spawnSync('git', ['branch', '--list', 'demo-7'], { cwd: join(f.home, 'kho', 'demo'), encoding: 'utf8' }).stdout, f.said], [false, '', []])
+  assert.deepEqual([existsSync(seen.at), spawnSync('git', ['branch', '--list', 'demo-7', 'demo-7-*'], { cwd: join(f.home, 'kho', 'demo'), encoding: 'utf8' }).stdout, f.said], [false, '', []])
   assert.ok(s)
 })
 
@@ -486,4 +489,79 @@ test('sign-ins are read without a full address, and one can be switched off for 
   machines.account('A', 'codex/a1', false)
   assert.deepEqual((await call(link, 'POST', '/nhip', {})).tat, [])
   assert.ok(f)
+})
+
+test('R2 HTTP replacement cannot read or finish the previous ticket even with its name and job id', async t => {
+  const f = floor(t), { machines, team } = f, { desk, url } = await gate(t, machines)
+  const old = { url, khoa: ready(machines) }, next = { url, khoa: newSecret() }, dir = temp(t)
+  f.look()
+  const id = given(team, 'A'), answers = []
+  place(dir, { 'repo/a': 'customer' })
+  desk.give('A', { id: 'prior', dir, bo_qua: '^(?!)' }, { events() {}, answer: value => answers.push(value) })
+  const { luot } = await call(old, 'GET', '/viec/prior')
+  machines.seen('A', { kiem: BAD })
+  const ma = machines.add({ ten: 'A', he: 'linux', thay: true })
+  await call({ url }, 'POST', '/ghi-ten', { ma, khoa: next.khoa, that: REAL, kiem: GOOD })
+  assert.deepEqual(answers, [{ huy: true }])
+  for (const [link, status] of [[next, 403], [old, 401]]) {
+    await assert.rejects(call(link, 'POST', '/nhip', {}), error => error.status === status && !error.waiting?.viec)
+    await assert.rejects(call(link, 'GET', '/viec/prior'), { status })
+    await assert.rejects(call(link, 'POST', '/viec/prior', { luot, so: 1, xoa: ['repo/a'], xong: {} }), { status })
+  }
+  assert.equal(readFileSync(join(dir, 'repo/a'), 'utf8'), 'customer')
+  f.look()
+  assert.equal(team.get(id).trang_thai, 'dang-chuyen')
+  assert.equal(team.history(id).at(-1).su_kien, 'mat-may')
+  machines.approve('A')
+  await assert.rejects(call(next, 'GET', '/viec/prior'), { status: 403 })
+  machines.tested('A', { dat: true })
+  await assert.rejects(call(next, 'GET', '/viec/prior'), { status: 410 })
+})
+
+test('R10 HTTP heartbeat distinguishes running, replaced and stopped work', async t => {
+  const { machines } = registry(t), { desk, url } = await gate(t, machines), link = { url, khoa: ready(machines) }
+  const offer = id => desk.give('A', { id, dir: temp(t), bo_qua: '^(?!)' }, { events() {}, answer() {} })
+  const beat = async () => {
+    const { viec, huy } = await call(link, 'POST', '/nhip', { viec: 'j' })
+    return [viec, huy]
+  }
+  offer('j')
+  assert.deepEqual(await beat(), ['j', false])
+  desk.drop('A')
+  assert.deepEqual(await beat(), [null, true])
+  offer('k')
+  assert.deepEqual(await beat(), ['k', true])
+})
+
+test('R2 reusing a key cannot revive the old registration or finish an in-flight handoff', async t => {
+  const { machines } = registry(t), desk = makeDesk({ machines }), khoa = ready(machines)
+  const old = machines.byKey(khoa).lan, answers = []
+  desk.give('A', { id: 'task', dir: temp(t), bo_qua: '^(?!)' }, { events() {}, answer: value => answers.push(value) })
+  const request = desk.hand('A', 'task', old)
+  machines.seen('A', { kiem: BAD })
+  machines.enrol({ ma: machines.add({ ten: 'A', he: 'linux', thay: true }), khoa, that: REAL, kiem: GOOD })
+  machines.approve('A')
+  machines.tested('A', { dat: true })
+  await assert.rejects(request, { code: 'gone' })
+  assert.notEqual(machines.byKey(khoa).lan, old)
+  assert.throws(() => machines.seen('A', { kiem: BAD }, Date.now(), old), { code: 'gone' })
+  assert.equal(machines.byKey(khoa).trang_thai, 'san-sang')
+  assert.deepEqual(answers, [{ huy: true }])
+})
+
+test('R13 HTTP rejects oversized registration, heartbeat and job headers without waiting for their bodies', async t => {
+  const { machines } = registry(t), { url } = await gate(t, machines), key = ready(machines)
+  for (const [path, size] of [['/ghi-ten', 300 << 10], ['/nhip', 300 << 10], ['/viec/j', WIRE + 1]]) {
+    const status = await new Promise((resolve, reject) => {
+      const req = request(url + path, { method: 'POST', headers: { Authorization: 'Bearer ' + key, 'Content-Length': size } }, res => {
+        res.resume()
+        res.once('end', () => { resolve(res.statusCode); req.destroy() })
+      })
+      req.on('error', reject)
+      req.setTimeout(5000, () => req.destroy(new Error('Gate waited for an oversized body')))
+      req.flushHeaders()
+    })
+    assert.equal(status, 400, path)
+  }
+  assert.equal((await call({ url, khoa: key }, 'POST', '/nhip', {})).trang_thai, 'san-sang')
 })
