@@ -410,6 +410,10 @@ window.fetch = async (path, options = {}) => {
     if (cmd.action === "bao-cao-chon" && MODE === "account") return reply(202, { accepted: true, result: { ket_noi: cmd.data.ket_noi, ma: "OneTimeCode1234567890", het_han: Date.now() + 900000, phut: 15,
       url: caiDat.ket_noi[0].ten_bot ? "https://t.me/chu_shop?text=OneTimeCode1234567890" : null } });
     if (cmd.action === "ket-noi-go") { caiDat.ket_noi = []; return reply(202, { accepted: true, result: { ten: cmd.data.ten, da_go: true, da_dang_xuat: false, huong_dan: "Mở ứng dụng Telegram, vào Thiết bị rồi gỡ." } }); }
+    if (cmd.action === "kenh-quet") {
+      kenhThay.splice(0, kenhThay.length, { ma: "tai-khoan:-100999", ten: "Nhóm Thử Microbig", loai: "nhom", nguoi_thay: [], lan_cuoi: Date.now() });
+      return reply(202, { accepted: true, result: { nhom: [{ ma: "tai-khoan:-100999", ten: "Nhóm Thử Microbig", ket_noi: "tai-khoan", da_gan: false }], loi: [] } });
+    }
     if (cmd.action === "bao-cao-chon") return reply(202, { accepted: true, result: { ket_noi: "tg-chinh", url: "https://t.me/shop_bot?start=OneTimeCode1234567890", het_han: Date.now() + 900000, phut: 15 } });
     if (cmd.action === "du-an-doc") return reply(202, { accepted: true, result: { ma_repo: 5050, repo: cmd.data.repo, ten: "Cửa hàng", trang_that: "https://shop.example/", workflows: [{ id: 77, name: "Deploy", path: ".github/workflows/deploy.yml", jobs: [{ name: "Build", steps: ["Deploy Pages", "Verify Site"] }] }] } });
     if (cmd.action === "du-an-luu") {
@@ -608,6 +612,7 @@ TEAM_ACCOUNT_FLOW = r"""
     };
     const buttons = [...document.querySelectorAll("#team-card-telegram .delivery-actions button")].map(node => node.textContent);
     expect(buttons[0] === "Kết nối tài khoản Telegram" && buttons[1] === "Dùng bot thay thế", "the account first, the bot second");
+    expect(getComputedStyle(document.querySelector('#team-card-telegram [data-key="team-tk-add"]')).backgroundImage !== "none", "primary telegram button keeps its gradient fill");
     press("team-tk-add");
     const about = $("delivery-confirm-body"), dlg = $("delivery-confirm");
     expect(["thiết bị đăng nhập mới", "chỉ lưu tin của nhóm bạn đã gán", "hạn chế tài khoản gửi tự động"].every(text => about.textContent.includes(text)), "three things are said before");
@@ -675,6 +680,20 @@ TEAM_ACCOUNT_FLOW = r"""
     await closed("code made");
     await until(() => card().includes("OneTimeCode1234567890"), "code shown");
     expect(document.querySelector('#team-card-telegram a')?.href.startsWith("https://t.me/chu_shop?text=") && card().includes("gửi đúng mã này cho @chu_shop"), "code and link");
+
+    // Scan live Telegram groups right inside the "Gán kênh" dialog and pick one to fill Mã kênh.
+    press("team-kenh");
+    await until(() => $("delivery-confirm").open, "channel dialog");
+    const scanInDialog = $("delivery-confirm-body").querySelector('[data-key="team-kenh-scan"]');
+    expect(Boolean(scanInDialog), "scan button inside channel dialog");
+    scanInDialog.click();
+    const pickedRadio = await until(() => $("delivery-confirm-body").querySelector('input[name="team-scanned-group"][value="tai-khoan:-100999"]'), "scanned group radio");
+    expect(sent.findLast(c => c.action === "kenh-quet") && !("confirm_password" in sent.findLast(c => c.action === "kenh-quet")), "scan needs no password");
+    pickedRadio.click();
+    expect($("delivery-field-channel").value === "tai-khoan:-100999", "picking scanned group fills channel code");
+    fits("channel dialog with scanned groups");
+    $("delivery-cancel").click();
+    $("delivery-confirm").dispatchEvent(new Event("close"));
     Object.assign(caiDat.ket_noi[0], { ten_bot: null, loi: "Telegram yêu cầu chờ.", cho_den: Date.now() + 600000 });
     dispatchEvent(new HashChangeEvent("hashchange"));
     await until(() => card().includes("Đang chờ Telegram") && card().includes("yêu cầu chờ đến"), "how long to wait");

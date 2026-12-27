@@ -166,6 +166,11 @@ const TELEGRAM_ACTIONS = {
     if (!CONN_NAME_RE.test(name)) throw new Refused('data', 'Tên kết nối không hợp lệ.')
     return sendRequest(dirname(file), { action: 'ket-noi-kiem', data: { ten: name } })
   },
+  'kenh-quet': async (_team, { ten } = {}) => {
+    const name = text(ten)
+    if (name && !CONN_NAME_RE.test(name)) throw new Refused('data', 'Tên kết nối không hợp lệ.')
+    return sendRequest(dirname(file), { action: 'kenh-quet', data: name ? { ten: name } : {} })
+  },
   'ket-noi-go': async (team, { ten }) => {
     const home = dirname(file)
     const name = typeof ten === 'string' ? ten.trim() : ''

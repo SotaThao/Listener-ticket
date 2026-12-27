@@ -6431,6 +6431,7 @@ a.delivery-link { display: inline-flex; align-items: center; justify-content: ce
 #team-step h2:focus { outline: none; }
 #team-step .secret-command code { font-size: var(--t-lg); text-align: center; }
 .delivery-confirm .delivery-actions { justify-content: flex-end; margin-top: 0; }
+#delivery-confirm-body .delivery-actions { justify-content: flex-start; }
 .delivery-confirm .action-btn { max-width: 100%; white-space: normal; }
 :is(.delivery-actions, .delivery-bar, .delivery-notice, .delivery-empty, .delivery-card) .action-btn { min-height: 44px; }
 .delivery-field { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-1); }
@@ -6727,9 +6728,13 @@ a.delivery-link { display: inline-flex; align-items: center; justify-content: ce
 .team-bullets { margin: 0; padding-inline-start: 20px; overflow-wrap: anywhere; }
 ol.team-bullets > li + li { margin-block-start: var(--sp-1); }
 .team-said { white-space: pre-wrap; overflow-wrap: anywhere; }
-#team-body .team-choices { width: fit-content; max-width: 100%; }
-#team-body .team-choices .action-btn { flex: 0 1 auto; min-height: 36px; box-shadow: none; background: transparent; }
-#team-body .team-choices [aria-pressed="true"] { background: var(--glass-pill); box-shadow: var(--shadow-liquid); color: var(--fg); font-weight: 600; }
+#team-body .team-choices .action-btn { flex: 0 1 auto; }
+#team-body .team-choices [aria-pressed="true"] { border-color: currentColor; background: var(--option-selected); color: var(--accent); font-weight: 600; }
+#team-body .costs-filter-group.team-choices { width: fit-content; max-width: 100%; }
+#team-body .costs-filter-group.team-choices .action-btn { min-height: 36px; box-shadow: none; background: transparent; }
+#team-body .costs-filter-group.team-choices .action-btn:not([aria-pressed="true"]):hover { background: var(--hover); color: var(--fg); }
+#team-body .costs-filter-group.team-choices .action-btn:not([aria-pressed="true"])::after { opacity: 0; }
+#team-body .costs-filter-group.team-choices .action-btn[aria-pressed="true"] { background: var(--glass-pill); box-shadow: var(--shadow-liquid); color: var(--accent); font-weight: 600; }
 .team-guide { display: grid; gap: var(--sp-3); padding-block: var(--sp-3); border-block: 1px solid var(--border); }
 .team-guide[hidden] { display: none; }
 .team-steps { display: grid; gap: var(--sp-4); list-style: none; margin: 0; padding: 0; }

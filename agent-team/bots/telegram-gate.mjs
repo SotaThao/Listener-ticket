@@ -149,6 +149,10 @@ export async function runTelegramGate({ file, home, team, log = console.error, o
       await look() // it may have been connected this very moment
       return program.order('kiem', { ten })
     },
+    async nhom({ ten }) {
+      await look()
+      return program.order('nhom', { ten })
+    },
     /** Log out of Telegram and delete the files. They go in any case. */
     async go({ ten }) {
       held.add(ten)

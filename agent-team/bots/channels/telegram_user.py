@@ -571,6 +571,25 @@ class Connection:
             raise Problem(LOGGED_OUT, ma="mat-phien")
         return account_of(me)
 
+    async def dialogs(self, limit=100):
+        """Groups and supergroups this account is in. Never private chats, broadcast channels, or message text."""
+        client = self.alive()
+        try:
+            found = await asyncio.wait_for(client.get_dialogs(limit=limit), 30)
+        except Exception as error:
+            raise login_problem(error)
+        out, seen = [], set()
+        for dialog in found or ():
+            chat = getattr(dialog, "id", None)
+            entity = getattr(dialog, "entity", None)
+            if type(chat) is not int or chat in seen or getattr(entity, "broadcast", False):
+                continue
+            if is_group(chat, entity) is True:
+                seen.add(chat)
+                title = getattr(dialog, "name", None) or name_of(entity) or str(chat)
+                out.append(dict(chat=str(chat), ten=str(title).replace("\r", " ").replace("\n", " ").strip()[:120]))
+        return dict(nhom=out)
+
     async def log_out(self):
         client = self.client
         return bool(client and not self.problem and await quietly(client.log_out(), 10))
@@ -677,6 +696,9 @@ class Program:
     async def kiem(self, ten):
         return await self.connection(ten).check()
 
+    async def nhom(self, ten):
+        return await self.connection(ten).dialogs()
+
     async def dang_nhap(self, phien, **given):
         login = self.logins[phien] = Login(given)
         try:
@@ -696,7 +718,7 @@ class Program:
         login = self.logins.pop(phien, None)
         return dict(da_dang_xuat=bool(login and await login.close(dang_xuat)))
 
-    ORDERS = ("cau_hinh", "dong", "nhan", "gui", "kiem", "dang_nhap", "ma", "mat_khau", "bo_dang_nhap")
+    ORDERS = ("cau_hinh", "dong", "nhan", "gui", "kiem", "nhom", "dang_nhap", "ma", "mat_khau", "bo_dang_nhap")
 
     async def answer(self, request):
         number, order = request.pop("id", None), str(request.pop("lenh", "")).replace("-", "_")
