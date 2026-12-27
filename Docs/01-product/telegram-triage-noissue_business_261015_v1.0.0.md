@@ -4914,7 +4914,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/pyproject.toml": "201e9f4609107a099c4ba54e706e0297467fefe936a6b7ca0f0fe00704cd67b6",
     "listener/src/tg_triage/__init__.py": "a0d704101dd43989f394a4c0ca7d54624c9e13eec981f932e47b3b0106cff595",
     "listener/src/tg_triage/__main__.py": "2709fcbf33f2b0111eb5c15948ac73d5e827d468f0429e385a1e481fa5cea7ba",
-    "listener/src/tg_triage/admin.py": "ce632bd507827d6eca7b52b8eef576ab92d7f8d64b1b902c2b6df4f96c022a89",
+    "listener/src/tg_triage/admin.py": "a6aae4e91d90796cbed1fd6e816c4bac81672bfe2b894d311476db6268861ad9",
     "listener/src/tg_triage/admin_journey.py": "d6b60bb241a86abe8b315caa0e8a99bb0df04f1b62556a06c50977f71344784c",
     "listener/src/tg_triage/admin_sources.py": "348f9c1189c05c9e9c09845fa8eacf430be591038767c9adcd6e845c352ba82c",
     "listener/src/tg_triage/admin_static/app.css": "7570fae6b45c50d45a26f9a7da3618befcdc549974369d12ad6965ee91e6099f",
@@ -5179,7 +5179,7 @@ Một block JSON duy nhất bên dưới là chỉ mục truy vết của chính
     "listener/rules/readiness.md": "ed17d39ed8b7d21f3fd0a652dbd74d82a3d38757503f1501be75b60b6ef06e8c",
     "listener/rules/examples.md": "29a7645b677ad3ca80e55f9df9ea1013cf6ecf94da1be5a00edff2706d1ecaee"
   },
-  "runtime_fingerprint": "3e3ef639a591f0b703292611c7b74953e2279dab0fbdb08d6dd3371af1e9a3b7"
+  "runtime_fingerprint": "84c56618c9bb28135f42f77e0dd70194295b99c985281ed4bbc377f299da7d72"
 }
 ```
 

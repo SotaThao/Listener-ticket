@@ -3073,6 +3073,8 @@ class _Handler(BaseHTTPRequestHandler):
             except OSError:
                 self._json(404, {"error": "not_found"})
             else:
+                if path == "/" and self.server.only_agent_team:  # before the login too, so not in app.js
+                    body = body.replace(b"Listener Admin", b"Agent system")
                 self._respond(200, body, content_type)
             return
         if path.startswith("/api/") and not self._authorized():

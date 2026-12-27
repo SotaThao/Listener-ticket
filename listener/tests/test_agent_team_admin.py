@@ -781,6 +781,18 @@ class AgentTeamAdminTests(unittest.TestCase):
         self.assertEqual(self.request("/api/me", headers=headers)[0], 401)
         self.assertIsNotNone(team)
 
+    def test_the_page_carries_its_own_name_before_the_login(self):
+        for only, there, gone in ((True, b"Agent system", b"Listener Admin"), (False, b"<title>Listener Admin</title>", b"<title>Agent system")):
+            self.serve(Fake(self.root), only_agent_team=only)
+            conn = http.client.HTTPConnection(*self.address, timeout=10)
+            try:
+                conn.request("GET", "/")
+                page = conn.getresponse().read()
+            finally:
+                conn.close()
+            self.assertIn(there, page)
+            self.assertNotIn(gone, page)
+
     def test_default_mode_me_omits_agent_team_only_and_keeps_legacy_routes(self):
         self.serve(Fake(self.root), only_agent_team=False)
         headers = self.session()
