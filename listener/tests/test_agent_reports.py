@@ -344,6 +344,8 @@ class ClosedSyncTests(unittest.TestCase):
         self.path = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(worker, "STATE", self.path))
         self.enterContext(patch.object(worker, "FOLDERS", self.path / "folders"))
+        # Root on the server can read the real ledger, and its counters would end the job of a test.
+        self.enterContext(patch.object(worker, "DELIVERY", self.path / "delivery"))
         worker.save(self.path / "start.json", BASE)
         (self.path / "jobs").mkdir()
         self.enterContext(patch.object(worker, "token", return_value="test"))
