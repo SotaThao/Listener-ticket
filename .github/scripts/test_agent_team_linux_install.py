@@ -272,7 +272,7 @@ def provision_host():
     env["PATH"] = f"{tools_dir / 'bin'}:{env.get('PATH', '')}"
     env["PLAYWRIGHT_BROWSERS_PATH"] = str(gd2_dir / "browsers")
     run([str(tools_dir / "bin" / "npm"), "--prefix", str(gd2_dir), "install", "--no-save", "playwright"], env=env)
-    run([str(gd2_dir / "node_modules" / ".bin" / "playwright"), "install", "--with-deps", "chromium"], env=env)
+    run([str(gd2_dir / "node_modules" / ".bin" / "playwright"), "install", "chromium"], env=env)
     run(["chmod", "-R", "a+rX", str(gd2_dir)])
 
     # Minimal self-written fake agentfleet_common inside fake .venv.

@@ -53,6 +53,7 @@ function cleanup() {
 function classifyFailure(text, errorCode) {
   if (errorCode === 'ENOENT') return 'Máy chủ chưa cài GitHub CLI (gh). Cài gh rồi thử lại.'
   const lower = scrubSecret(text).toLowerCase()
+  if (/unknown (?:flag|command)/.test(lower)) return 'GitHub CLI (gh) trên máy chủ không hợp với bản này. Cập nhật gh rồi thử lại.'
   if (/expired|timed out|timeout/.test(lower)) return 'Mã xác nhận đã hết hạn. Bấm Kết nối GitHub để tạo mã mới.'
   if (/access_denied|denied|refused|rejected|declined/.test(lower)) return 'Bạn đã từ chối xác nhận trên GitHub.'
   if (/cancel|interrupt|aborted/.test(lower)) return 'Đã hủy kết nối GitHub.'
@@ -69,7 +70,8 @@ async function main() {
 
   const bin = process.env.AGENT_TEAM_GH || 'gh'
   const isScript = /\.mjs$/i.test(bin)
-  const ghArgs = ['auth', 'login', '--hostname', 'github.com', '--web', '--git-protocol', 'https', '--skip-ssh-key', '--insecure-storage']
+  // Ubuntu ships gh 2.46, which has no --skip-ssh-key. With https gh asks nothing about SSH keys, so it is not needed.
+  const ghArgs = ['auth', 'login', '--hostname', 'github.com', '--web', '--git-protocol', 'https', '--insecure-storage']
   const child = spawn(isScript ? process.execPath : bin, isScript ? [bin, ...ghArgs] : ghArgs, {
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,

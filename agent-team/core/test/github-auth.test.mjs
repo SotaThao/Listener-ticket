@@ -60,6 +60,9 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 const cfg = JSON.parse(readFileSync(process.env.FAKE_GH_CFG, 'utf8'))
 const logFile = process.env.FAKE_GH_LOG
+// What gh 2.46 of Ubuntu knows, and how it answers to anything else.
+const strange = process.argv.slice(2).find(arg => arg.startsWith('--') && !['--hostname', '--web', '--git-protocol', '--insecure-storage', '--scopes', '--with-token'].includes(arg))
+if (strange) { console.error('unknown flag: ' + strange); process.exit(1) }
 if (logFile) {
   writeFileSync(logFile, JSON.stringify({
     argv: process.argv.slice(2),
@@ -207,7 +210,7 @@ test('gh device sign-in runs detached in its own GH_CONFIG_DIR, strips host toke
 
   // Verify gh CLI flags and stripped personal env vars.
   const logged = JSON.parse(readFileSync(ghLog, 'utf8'))
-  assert.deepEqual(logged.argv, ['auth', 'login', '--hostname', 'github.com', '--web', '--git-protocol', 'https', '--skip-ssh-key', '--insecure-storage'])
+  assert.deepEqual(logged.argv, ['auth', 'login', '--hostname', 'github.com', '--web', '--git-protocol', 'https', '--insecure-storage'])
   assert.ok(logged.ghConfigDir.startsWith(join(f.home, 'github')))
   assert.deepEqual([logged.ghToken, logged.githubToken], [null, null])
 
