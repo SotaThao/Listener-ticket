@@ -365,7 +365,7 @@ window.fetch = async (path, options = {}) => {
   if (path === "/api/agent-team") return reply(200, {
     ...common,
     chua_khoi_tao: MODE === "fresh",
-    thong_bao: MODE === "fresh" ? "Bộ chạy năm bot chưa chạy lần nào trên máy chủ." : null,
+    thong_bao: MODE === "fresh" ? "Bộ chạy Agent system chưa chạy lần nào trên máy chủ." : null,
     bo_chay: sup, cai_dat: caiDat, ket_qua_yeu_cau: [],
     dung_het: false, tam_dung: [], bot_orca: { tam_dung: false, luc: null },
     ticket: [], may, may_tram: { cong: { dia_chi: null, chay: false }, ds: [] },
@@ -411,7 +411,7 @@ TEAM_SETUP_FLOW = r"""
     await until(() => $("team-card-setup"), "setup card");
     if (MODE === "fresh") {
       expect($("team-status").textContent.includes("chưa chạy lần nào"), "fresh status");
-      expect($("team-body").textContent.includes("Bộ chạy năm bot chưa chạy lần nào"), "fresh message");
+      expect($("team-body").textContent.includes("Bộ chạy Agent system chưa chạy lần nào"), "fresh message");
       expect(!$("team-body").textContent.includes("Chưa đọc được"), "no generic error on empty home");
       expect(document.documentElement.scrollWidth <= innerWidth, "fresh fits");
       document.title = "SETUP_PASS";

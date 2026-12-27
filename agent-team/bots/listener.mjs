@@ -63,7 +63,7 @@ export async function receive(ctx, name, connection, signal) {
       const acceptedStart = verifyAndConsumeReportChallenge(ctx.home, { ket_noi: name, payload, chatId, chatName: ten })
       if (!acceptedStart) return
       try {
-        await connection.send(chatId, 'Đã xác nhận: cuộc trò chuyện này sẽ nhận báo cáo từ hệ năm bot.')
+        await connection.send(chatId, 'Đã xác nhận: cuộc trò chuyện này sẽ nhận báo cáo từ Agent system.')
       } catch { /* destination is already saved */ }
     }
     const { messages, cursor, pending, attempts } = await connection.receive(saved.cursor, { wanted, arrived, onUnassigned, onStart, signal, attempts: saved.retry?.attempts })

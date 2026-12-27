@@ -2697,7 +2697,7 @@ class _Handler(BaseHTTPRequestHandler):
                         "ok": True,
                         "configured": True,
                         "chua_khoi_tao": True,
-                        "thong_bao": "Bộ chạy năm bot chưa chạy lần nào trên máy chủ.",
+                        "thong_bao": "Bộ chạy Agent system chưa chạy lần nào trên máy chủ.",
                         "bo_chay": {"chay": False, "nhip": None, "bat_dau": None, "cong_may": False, "co_models": None, "routes_du_an": [], "bot": {}},
                         "cai_dat": {"ket_noi": [], "bao_cao": None, "bao_cao_dang_cho": None, "nhat_ky": {}, "bot_orca": None, "loi": None},
                         "ket_qua_yeu_cau": [],
@@ -3073,6 +3073,8 @@ class _Handler(BaseHTTPRequestHandler):
             except OSError:
                 self._json(404, {"error": "not_found"})
             else:
+                if path == "/" and self.server.only_agent_team:  # before the login too, so not in app.js
+                    body = body.replace(b"Listener Admin", b"Agent system")
                 self._respond(200, body, content_type)
             return
         if path.startswith("/api/") and not self._authorized():

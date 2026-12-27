@@ -1,5 +1,5 @@
 #!/bin/bash
-# Cài và quản lý gói hệ năm bot (agent-team) trên máy chủ Linux, đứng cạnh hệ cũ.
+# Cài và quản lý gói Agent system (agent-team) trên máy chủ Linux, đứng cạnh hệ cũ.
 # Không sửa, không khởi động lại và không ghi vào tệp nào của hệ cũ (tg-triage*, microbig-*, tg-gd2*).
 # Chạy bằng root từ bản giải nén của kho mã nguồn.
 #   install [--dia-chi <IPv4>] [--cong-admin 8788] [--cong-may 8790]
@@ -683,7 +683,7 @@ EOF
 
   # 4. Hỏi mật khẩu Admin nếu chưa có (qua admin-passwd, không lưu mật khẩu dạng rõ).
   if [ ! -f "$ADMIN_PASSWD" ]; then
-    printf 'Thiết lập mật khẩu cho trang Admin hệ năm bot:\n'
+    printf 'Thiết lập mật khẩu cho trang Admin Agent system:\n'
     PYTHONPATH="$rel_dir/listener/src:$rel_dir/lib" PYTHONUTF8=1 PYTHONDONTWRITEBYTECODE=1 \
       "$PYTHON_BIN" -m tg_triage admin-passwd --out "$ADMIN_PASSWD" \
       || die "Chưa tạo được mật khẩu Admin."
@@ -812,7 +812,7 @@ cmd_enable() {
     rm -f "$STAGED_LINK"
   fi
   prune_releases
-  printf 'Đã bật hệ năm bot (bản %s).\n' "$(basename "$target")"
+  printf 'Đã bật Agent system (bản %s).\n' "$(basename "$target")"
   printf 'Địa chỉ Admin: http://%s/\n' "$admin_bind"
 }
 
@@ -930,7 +930,7 @@ cmd_remove() {
   systemctl daemon-reload 2>/dev/null || true
   systemctl reset-failed "$UNIT_BOT" "$UNIT_ADMIN" 2>/dev/null || true
   rm -rf "$OPT_DIR"
-  printf 'Đã gỡ dịch vụ và mã nguồn hệ năm bot (%s).\n' "$OPT_DIR"
+  printf 'Đã gỡ dịch vụ và mã nguồn Agent system (%s).\n' "$OPT_DIR"
   printf 'Dữ liệu và cấu hình vẫn được GIỮ NGUYÊN để bạn tự quyết định:\n'
   printf '  - Dữ liệu : %s\n' "$DATA_DIR"
   printf '  - Cấu hình: %s\n' "$ETC_DIR"

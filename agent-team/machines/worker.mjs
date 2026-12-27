@@ -308,7 +308,7 @@ async function install(url, ma) {
       const { ten } = await call({ url }, 'POST', '/ghi-ten', { ma, khoa, ...found, that: { ...found.that, ban: version() } })
       keep({ url, khoa, ten })
       rmSync(PENDING, { force: true })
-      console.log('\nĐã ghi tên máy "' + ten + '". Mở Admin, trang Năm bot, mục Máy trạm để xem và duyệt.')
+      console.log('\nĐã ghi tên máy "' + ten + '". Mở Admin, trang Agent system, mục Máy trạm để xem và duyệt.')
     } catch (error) { if (error.status === 400) rmSync(PENDING, { force: true }); throw error }
   })
   if (process.env.AGENT_TEAM_MAY_AUTOSTART === '0') return

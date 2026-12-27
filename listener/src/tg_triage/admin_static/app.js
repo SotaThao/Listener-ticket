@@ -9488,7 +9488,7 @@
     if (view === "runs") title = "Nhật ký lượt";
     else if (view === "costs") title = "Chi phí";
     else if (view === "agents") title = "Báo cáo Agent";
-    else if (view === "team") title = "Năm bot";
+    else if (view === "team") title = "Agent system";
     else if (view === "secrets") {
       group = "Tài nguyên & Cài đặt";
       title = (resourceMeta[resourceTab] || resourceMeta.all).title;

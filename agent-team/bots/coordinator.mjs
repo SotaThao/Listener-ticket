@@ -135,7 +135,7 @@ const TEXT = {
 export async function report(ctx, name, send) {
   const message = ctx.team.takeMessage('dieu-phoi', name)
   if (!message) return false
-  const { ticket } = message, head = ticket ? heading(ticket) : 'Hệ năm bot'
+  const { ticket } = message, head = ticket ? heading(ticket) : 'Agent system'
   try {
     const source = message.loai === 'chuyen-khach' && ticket?.nguon
     ctx.team.messageSent(name, message.id, await send([head, TEXT[message.loai] || message.loai, source, message.noi_dung].filter(Boolean).join('\n')))

@@ -10,7 +10,7 @@ owner: AlexChu
 
 # Engineering #140 · Cài đặt và vận hành hệ năm bot trên trang Admin
 
-- **Ticket:** #140 · **Phạm vi tài liệu này:** Phần 1, Phần 2 (tách cài đặt, bộ chạy, Telegram, quản lý dự án, trang Năm bot) và Phần 3 (gói cài Linux đứng cạnh hệ cũ).
+- **Ticket:** #140 · **Phạm vi tài liệu này:** Phần 1, Phần 2 (tách cài đặt, bộ chạy, Telegram, quản lý dự án, trang Agent system) và Phần 3 (gói cài Linux đứng cạnh hệ cũ).
 
 ## 1. Bối cảnh và ràng buộc máy chủ
 
@@ -74,7 +74,7 @@ Quyết định kiến trúc:
 - `du-an-bo` (`ALWAYS_ASK`): chỉ xóa tệp trong `<home>/projects/`, từ chối khi còn ticket đang mở, kênh đang bật hoặc dự án chỉ đi kèm mã nguồn.
 - Lệnh nhập trên form tách bằng `parseCommandLine` (hỗ trợ dấu nháy đơn/kép, không qua shell).
 
-### 2.5. Admin HTTP và trang Năm bot
+### 2.5. Admin HTTP và trang Agent system
 
 - `agent_team_admin.py`: mở rộng `ALWAYS_ASK` thêm `ket-noi-them`, `ket-noi-go`, `bao-cao-chon`, `du-an-luu`, `du-an-bo`; định nghĩa `RESULT_ACTIONS` rõ ràng để `admin.py` trả `result` cho đúng các thao tác cần thiết. Bỏ truyền biến môi trường gọi mạng/gh cho `owner.mjs`.
 - `admin.py`: khi `GET /api/agent-team` gặp `code == "missing"` (`home` chưa có `team.sqlite`), trả HTTP 200 với `chua_khoi_tao: true` để trang nói rõ bộ chạy chưa chạy lần nào thay vì báo lỗi chung.
