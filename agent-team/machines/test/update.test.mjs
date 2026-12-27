@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
@@ -24,7 +24,7 @@ test('22 killing a real update at the probe leaves a bootable app, then chay run
   const next = f.start('chay')
   await until(() => f.starts.some(item => item.ban === f.offer.ban), 'new worker')
   assert.equal(f.version(), f.offer.ban)
-  assert.equal(readFileSync(probe, 'utf8'), pathToFileURL(join(f.home, 'ban', f.offer.ban, worker)).href)
+  assert.equal(readFileSync(probe, 'utf8'), pathToFileURL(join(realpathSync(f.home), 'ban', f.offer.ban, worker)).href)
   assert.deepEqual(readFileSync(join(f.app, worker)), before)
   assert.ok(existsSync(other))
   await f.stop(next)
@@ -76,8 +76,14 @@ test('22 browser locates the same HOME and tools under app and ban without inher
     const file = pathToFileURL(join(dir, 'agent-team/machines/browser.mjs'))
     const source = 'import { chromium } from ' + JSON.stringify(file.href) + '; console.log(chromium.path)'
     const path = execFileSync(process.execPath, ['--input-type=module', '--eval', source], { env, encoding: 'utf8', windowsHide: true }).trim()
-    assert.equal(path, join(f.home, 'browsers'))
+    assert.equal(path, join(realpathSync(f.home), 'browsers'))
   }
+})
+
+test('the program also starts when its folder is reached through a link', async t => {
+  const f = await station(t), link = join(f.root, 'link')
+  symlinkSync(f.app, link, 'junction')
+  for (const dir of [f.app, link]) assert.equal(execFileSync(process.execPath, [join(dir, 'agent-team/machines/worker.mjs'), 'ban'], { env: f.env, encoding: 'utf8', windowsHide: true }).trim(), f.original.ban)
 })
 
 test('R7 a rolled-back release stays blocked beyond ten minutes until its id changes', async t => {

@@ -7,7 +7,7 @@
 // The installed program stays as it is in `app`. A newer one is put next to it, in `ban/<version>`, and only used once it is complete.
 import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -313,7 +313,7 @@ async function install(url, ma) {
 /** Beats, checks and works until it is removed or there is a new version. */
 async function serve() {
   lock = await acquire('dang-chay.sqlite', true)
-  if (process.connected && newest() !== SELF) return NEW_VERSION // a waiting child may have missed an update
+  if (process.connected && realpathSync(newest()) !== realpathSync(SELF)) return NEW_VERSION // a waiting child may have missed an update
   let current = null, running, checked = 0, asked = true, state = '', stop = new AbortController(), off = [], counted = 0, broken = {}, ready = false
   try { broken = { ...JSON.parse(readText(BAD)), rollback: true } } catch { /* no failed version */ }
   const hands = orcaHands({ home: HOME, off: () => off, log: say })
@@ -431,4 +431,5 @@ async function main([what, url, code]) {
   console.error('Cách dùng: node worker.mjs cai <địa chỉ> <mã> | chay | kiem | tu-chay | thoi-tu-chay | ban')
   process.exitCode = 1
 }
-if (process.argv[1] && SELF === process.argv[1]) main(process.argv.slice(2)).catch(error => { console.error(error.message); process.exitCode = 1 })
+// Node gives the real path here, but the one that was typed there (macOS: /tmp is a link).
+if (process.argv[1] && realpathSync(SELF) === realpathSync(process.argv[1])) main(process.argv.slice(2)).catch(error => { console.error(error.message); process.exitCode = 1 })
